@@ -1608,13 +1608,43 @@ for (const backend of testBackends()) {
       expect(earlyInCharge).not.toBeNull();
       expect(earlyInCharge!.rows.map(r => r.fact).join('\n')).toContain('Nora Example');
 
-      // 6b. "Who ran <Company> before 2024?" retains unslotted "<Person> ran <Company>." alongside slotted leads while excluding benchmark tests
+      // 6b. "Who ran <Company> before 2024?" retains active/passive entity-object leads while excluding hyphenated compounds & passive prepositional mentions
+      await engine.executeRaw(
+        'INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from) VALUES ' +
+        "($1, 'companies/summit-crest-example', 'Summit Crest Example was run by Pia Example.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2019-06-01T00:00:00Z'::timestamptz), " +
+        "($1, 'companies/summit-crest-example', 'We ran Summit Crest Example-specific benchmarks.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2023-06-01T00:00:00Z'::timestamptz), " +
+        "($1, 'companies/summit-crest-example', 'A proposal for Summit Crest Example was run by legal counsel for approval.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2023-07-01T00:00:00Z'::timestamptz)",
+        [sourceId],
+      );
       const ranEntity = await readSlotHistory(engine, 'Who ran Summit Crest Example before 2024?', scope, readScope, AS_OF);
       expect(ranEntity).not.toBeNull();
       const ranEntityText = ranEntity!.rows.map(r => r.fact).join('\n');
       expect(ranEntityText).toContain('Mina Example ran Summit Crest Example.');
+      expect(ranEntityText).toContain('Summit Crest Example was run by Pia Example.');
       expect(ranEntityText).toContain('Nora Example');
       expect(ranEntityText).not.toContain('benchmark tests');
+      expect(ranEntityText).not.toContain('Example-specific benchmarks');
+      expect(ranEntityText).not.toContain('legal counsel for approval');
+
+      // 6c. Domain modifier "early intervention" stays intact (not stripped to "intervention"), and "suppliers of <Entity> hardware" keeps explicit hardware scope
+      await putPage(engine, sourceId, 'companies/harbor-care-example', page('company', 'Harbor Care Example', 'Clinic group.'));
+      await engine.executeRaw(
+        'INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from, dimension, value, value_hash, dim_status) VALUES ' +
+        "($1, 'companies/harbor-care-example', 'Harbor Care Example used EarlyCare Example for early intervention.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2022-01-10T00:00:00Z'::timestamptz, 'vendor:early_intervention', 'EarlyCare Example', $2, 'active'), " +
+        "($1, 'companies/harbor-care-example', 'Harbor Care Example used GeneralInt Example for intervention.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2022-02-10T00:00:00Z'::timestamptz, 'vendor:intervention', 'GeneralInt Example', $3, 'active'), " +
+        "($1, 'companies/harbor-care-example', 'Harbor Care Example used SwiftMove Example for logistics.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2022-03-10T00:00:00Z'::timestamptz, 'vendor:logistics', 'SwiftMove Example', $4, 'active'), " +
+        "($1, 'companies/harbor-care-example', 'Harbor Care Example used PayFast Example for payroll.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2022-04-10T00:00:00Z'::timestamptz, 'vendor:payroll', 'PayFast Example', $5, 'active')",
+        [sourceId, valueHash('EarlyCare Example'), valueHash('GeneralInt Example'), valueHash('SwiftMove Example'), valueHash('PayFast Example')],
+      );
+      const earlyInt = await readSlotHistory(engine, 'Which early intervention providers did Harbor Care Example use before 2024?', scope, readScope, AS_OF);
+      expect(earlyInt).not.toBeNull();
+      const earlyIntText = earlyInt!.rows.map(r => r.fact).join('\n');
+      expect(earlyIntText).toContain('EarlyCare Example');
+      expect(earlyIntText).not.toContain('GeneralInt Example');
+
+      const hardwareSuppliers = await readSlotHistory(engine, 'Who were the suppliers of Harbor Care Example hardware before 2024?', scope, readScope, AS_OF);
+      expect(hardwareSuppliers).not.toBeNull();
+      expect(hardwareSuppliers!.rows).toHaveLength(0);
     }, 60_000);
   });
 }

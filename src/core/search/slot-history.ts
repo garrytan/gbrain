@@ -394,7 +394,6 @@ const SCOPE_STOPWORDS = new Set([
   'per', 'beyond', 'behind', 'beside', 'besides', 'near', 'above', 'below', 'outside', 'inside', 'despite',
   'toward', 'towards', 'against', 'off', 'out', 'up', 'down',
   'globally', 'worldwide', 'internationally', 'regionally', 'locally',
-  'early', 'earlier', 'late', 'later', 'mid', 'recently', 'originally', 'initially', 'previously', 'formerly',
   'january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december',
   'jan', 'feb', 'mar', 'apr', 'jun', 'jul', 'aug', 'sep', 'sept', 'oct', 'nov', 'dec',
 ]);
@@ -418,7 +417,8 @@ const BASE_CUE_WORDS: Readonly<Record<string, ReadonlySet<string>>> = {
   ]),
 };
 
-const SCOPE_PHRASE_ATOM = String.raw`(?!(?:and|or)\b)[\p{L}\p{N}-]+(?:\s+(?!(?:and|or)\b)[\p{L}\p{N}-]+)?`;
+const TEMPORAL_SCOPE_QUALIFIER = String.raw`(?:(?:early|earlier|late|later|mid|back)(?:[\s-]+(?:\d{4}|q[1-4]|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|spring|summer|fall|autumn|winter)\b|\s+(?:in|on|at|during|before|after|since|until|till|from|to|by|then)\b)|(?:prior|up)\s+to\b|(?:just|right)\s+(?:before|after|prior|around|in|on|at|until|till|now|then)\b|(?:last|past|next)\s+(?:year|month|week|day|quarter|decade|spring|summer|fall|autumn|winter|\d{4}|q[1-4])\b|(?:spring|summer|fall|autumn|winter)\s+\d{4}\b|(?:recently|initially)\b)`;
+const SCOPE_PHRASE_ATOM = String.raw`(?!(?:and|or)\b|${TEMPORAL_SCOPE_QUALIFIER})[\p{L}\p{N}-]+(?:\s+(?!(?:and|or)\b|${TEMPORAL_SCOPE_QUALIFIER})[\p{L}\p{N}-]+)?`;
 const SCOPE_PHRASE_LIST = String.raw`${SCOPE_PHRASE_ATOM}(?:\s+(?:and|or|&)\s+${SCOPE_PHRASE_ATOM})*`;
 
 const KNOWN_VERB_SCOPE_RE: Readonly<Record<string, RegExp>> = {
@@ -432,7 +432,7 @@ const EXPLICIT_SCOPE_RE: Readonly<Record<string, readonly RegExp[]>> = {
   lead: [
     new RegExp(String.raw`\b(${SCOPE_PHRASE_LIST})\s+(leads?|leaders?)\b`, 'giu'),
     new RegExp(String.raw`\bheads?\s+of\s+(${SCOPE_PHRASE_LIST})\b`, 'giu'),
-    new RegExp(String.raw`\bin\s+charge\s+of\s+(?:(?:the|its|their|our)\s+|['’]s?\s+)?(?!(?:on|in|at|before|after|since|until|till|during|from|over|between|when|as|by|for|to|with|without|through|throughout|around|about)\b)(${SCOPE_PHRASE_LIST})\b`, 'giu'),
+    new RegExp(String.raw`\bin\s+charge\s+of\s+(?:(?:the|its|their|our)\s+|['’]s?\s+)?(?!(?:on|in|at|before|after|since|until|till|during|from|over|between|when|while|as|by|for|to|with|without|through|throughout|around|about)\b)(${SCOPE_PHRASE_LIST})\b`, 'giu'),
     new RegExp(String.raw`\b(?:leads?|leaders?|heads?|dris?)\b[^?!.;]{0,60}\bfor\s+(?:(?:its|their|our|the)\s+|['’]s?\s+)?(${SCOPE_PHRASE_LIST})\b`, 'giu'),
   ],
   vendor: [
@@ -885,12 +885,13 @@ const PASSIVE_SUPPLIED_AFTER_RE = new RegExp(String.raw`^\s+${SUPPLY_ADV}supplie
 const ACTIVE_SUPPLY_AFTER_RE = new RegExp(String.raw`^\s+(?:(?:has|have|had)\s+${SUPPLY_ADV}(?:supplied|been\s+supplying)|(?:is|are|was|were)\s+${SUPPLY_ADV}supplying|(?:did|does|do)\s+${SUPPLY_ADV}supply|been\s+supplying|${SUPPLY_ADV}(?:supplied(?!\s+by\b)|supplies|supplying|supply))\b`, 'iu');
 const LEAD_VERB_BEFORE_RE = /\b(?:runs?|ran|running|(?:headed|heading)(?:\s+up)?)\s+(?:the\s+)?$/i;
 const LEAD_OBJECT_AFTER_RE = new RegExp(
-  String.raw`^\s*(?:[.,;!?()[\]:—–-]|$)`
+  String.raw`^\s*(?:[.,;!?()[\]:—]|$)|^\s+[–-](?=\s|$)`
   + String.raw`|^\s+(?:for|from|since|until|till|before|after|during|in|at|as|between|throughout|over|through|with|without|while|when|where|and|but|or|then|out\s+of|prior\s+to|starting|ending|beginning|previously|formerly|initially|originally|historically|briefly|temporarily|jointly|together|independently|remotely|locally|successfully|effectively|exclusively)\b`
   + String.raw`|^\s+(?:on|first|last|earlier|solo|alone|directly)\b${LEAD_ARTIFACT_VETO}`
   + String.raw`|^(?:['’]s)?\s+${LEAD_OBJECT_GUARD}`,
   'iu',
 );
+const PASSIVE_LEAD_SUBJECT_BEFORE_RE = /(?:^|[.;:!?()[\],—–]|\b(?:that|where|when|while|and|but|though|although|because|since))\s*(?:the\s+)?$/i;
 const PASSIVE_LEAD_RUN_AFTER_RE = /^\s+(?:(?:has|have|had)\s+been|was|were|is|are)\s+(?:(?:previously|formerly|originally|initially|also|still)\s+)?run\s+by\b/i;
 
 function entityKindWordsFor(slug: string, pageType?: string | null): Set<string> {
@@ -910,11 +911,11 @@ function stripEntityName(
   slug: string,
   pageTitle: string | null,
   pageType?: string | null,
-): { attrQuery: string; scopeQuery: string; entityIsSupplySubject: boolean; entityIsLeadObject: boolean } {
+): { attrQuery: string; entityIsSupplySubject: boolean; entityIsLeadObject: boolean } {
   const candidates = [pageTitle, slug.split('/').pop()?.replace(/-/g, ' ')]
     .map(s => (s ? (s.toLowerCase().match(WORD_SPAN_RE) ?? []) : []))
     .filter(words => words.length > 0);
-  if (!candidates.length) return { attrQuery: query, scopeQuery: query, entityIsSupplySubject: false, entityIsLeadObject: false };
+  if (!candidates.length) return { attrQuery: query, entityIsSupplySubject: false, entityIsLeadObject: false };
   const kindWords = entityKindWordsFor(slug, pageType);
   const spans = [...query.matchAll(WORD_SPAN_RE)].map(m => ({
     word: m[0]!.toLowerCase(),
@@ -951,7 +952,7 @@ function stripEntityName(
       mask.push([spans[startIdx]!.start, spans[endIdx]!.end]);
     }
   }
-  if (!mask.length) return { attrQuery: query, scopeQuery: query, entityIsSupplySubject: false, entityIsLeadObject: false };
+  if (!mask.length) return { attrQuery: query, entityIsSupplySubject: false, entityIsLeadObject: false };
   mask.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
   const mergedMask: Array<[number, number]> = [];
   for (const [s, e] of mask) {
@@ -962,7 +963,6 @@ function stripEntityName(
   let entityIsSupplySubject = false;
   let entityIsLeadObject = false;
   let out = '';
-  let scopeOut = '';
   let cursor = 0;
   for (const [s, e] of mergedMask) {
     const before = query.slice(0, s);
@@ -976,24 +976,17 @@ function stripEntityName(
     }
     if (
       (LEAD_VERB_BEFORE_RE.test(before) && LEAD_OBJECT_AFTER_RE.test(after))
-      || PASSIVE_LEAD_RUN_AFTER_RE.test(after)
+      || (PASSIVE_LEAD_SUBJECT_BEFORE_RE.test(before) && PASSIVE_LEAD_RUN_AFTER_RE.test(after))
     ) {
       entityIsLeadObject = true;
     }
-    if (s > cursor) {
-      const gap = query.slice(cursor, s);
-      out += gap;
-      scopeOut += gap;
-    }
+    if (s > cursor) out += query.slice(cursor, s);
     if (e > cursor) {
-      const isPossessive = /^['’]s\b/i.test(after) || (/s$/i.test(query.slice(s, e)) && !/['’]$/.test(before) && /^['’]\s/.test(after));
       out += ' ';
-      scopeOut += isPossessive ? ' ' : ' , ';
       cursor = e;
     }
   }
-  const tail = query.slice(cursor);
-  return { attrQuery: out + tail, scopeQuery: scopeOut + tail, entityIsSupplySubject, entityIsLeadObject };
+  return { attrQuery: out + query.slice(cursor), entityIsSupplySubject, entityIsLeadObject };
 }
 
 export async function readSlotHistory(
@@ -1011,7 +1004,7 @@ export async function readSlotHistory(
   const named = page ? { source_id: page.source_id, entity_slug: page.slug } : await matchUnbackedKey(engine, query, scope);
   if (!named) return null;
 
-  const { attrQuery, scopeQuery, entityIsSupplySubject } = stripEntityName(query, named.entity_slug, page?.title ?? null, page?.type ?? null);
+  const { attrQuery, entityIsSupplySubject } = stripEntityName(query, named.entity_slug, page?.title ?? null, page?.type ?? null);
   let allDims = matchedHistoryDimensions(attrQuery, asOf);
   if (entityIsSupplySubject && !VENDOR_NOUN_CUE.test(attrQuery)) {
     allDims = allDims.filter(d => d !== 'vendor');
@@ -1031,7 +1024,7 @@ export async function readSlotHistory(
       readSlotRows(engine, scope, slotTargets, { includeScoped }),
       readEntityDatedFacts(engine, scope, keys.source_id, keys.slugs, { allowedDimensions: expandAllowedDimensions(allDims), targetWindows }),
     ]);
-    const { rows: slotRows, narrowedScopes } = filterScopedSlotRows(rawSlotRows, slotDims, scopeQuery, keys, page?.title ?? null);
+    const { rows: slotRows, narrowedScopes } = filterScopedSlotRows(rawSlotRows, slotDims, attrQuery, keys, page?.title ?? null);
     const slotted = orderSlotStints(slotRows, windows, keys.canonical);
     const evaluatedSlotIds = new Set(rawSlotRows.map(r => Number(r.id)));
     const unslottedPool = datedRows.filter(r => !evaluatedSlotIds.has(Number(r.id)));
