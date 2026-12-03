@@ -1267,10 +1267,10 @@ most of why the open-PR count grew. To preview a body locally without writing
 anything, save the event payload and run
 `bun scripts/fix-wave-closeout.ts --event <payload.json> --dry-run`.
 
-Like the gate, it uses `pull_request_target`: the workflow and script come from the
-default branch, it sparse-checks-out only the script, and it never checks out or
-runs PR code. Permissions are `{}` at the top and `contents: read` plus
-`pull-requests: write` for the one job.
+Because it acts only on merged same-repo PRs, it runs on `pull_request` (`closed`)
+rather than `pull_request_target`, explicitly sparse-checks-out only the script
+from `ref: master`, and never checks out or runs PR code. Permissions are `{}` at
+the top and `contents: read` plus `pull-requests: write` for the one job.
 
 ## Checking out PRs from garrytan-agents
 
