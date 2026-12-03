@@ -1836,7 +1836,7 @@
               },
               "why": "The plan lists which steps raise each score component, what they cost and the reachable maximum; it changes nothing."
             },
-            "message": "Brain score 20/100 (embed 0/35, links 0/25, timeline density (entity and event pages) 10/15, orphans 0/15, dead-links 10/10)",
+            "message": "Brain score 31/100 (embed off by choice, links 0/25, timeline density (entity and event pages) 10/15, orphans 0/15, dead-links 10/10)",
             "name": "brain_score",
             "priority": "hygiene",
             "status": "warn"
@@ -5832,7 +5832,7 @@
               },
               "why": "The plan lists which steps raise each score component, what they cost and the reachable maximum; it changes nothing."
             },
-            "fix": "Brain score 20/100 (embed 0/35, links 0/25, timeline density (entity and event pages) 10/15, orphans 0/15, dead-links 10/10)",
+            "fix": "Brain score 31/100 (embed off by choice, links 0/25, timeline density (entity and event pages) 10/15, orphans 0/15, dead-links 10/10)",
             "name": "brain_score",
             "priority": "hygiene",
             "status": "warn",
@@ -7918,7 +7918,7 @@
               },
               "why": "The plan lists which steps raise each score component, what they cost and the reachable maximum; it changes nothing."
             },
-            "message": "Brain score 20/100 (embed 0/35, links 0/25, timeline density (entity and event pages) 10/15, orphans 0/15, dead-links 10/10)",
+            "message": "Brain score 31/100 (embed off by choice, links 0/25, timeline density (entity and event pages) 10/15, orphans 0/15, dead-links 10/10)",
             "name": "brain_score",
             "priority": "hygiene",
             "status": "warn"
@@ -11926,7 +11926,7 @@
               },
               "why": "The plan lists which steps raise each score component, what they cost and the reachable maximum; it changes nothing."
             },
-            "fix": "Brain score 20/100 (embed 0/35, links 0/25, timeline density (entity and event pages) 10/15, orphans 0/15, dead-links 10/10)",
+            "fix": "Brain score 31/100 (embed off by choice, links 0/25, timeline density (entity and event pages) 10/15, orphans 0/15, dead-links 10/10)",
             "name": "brain_score",
             "priority": "hygiene",
             "status": "warn",
