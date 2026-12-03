@@ -373,11 +373,13 @@ fn remove_guest_mark(tx: &mut dyn KvWrite, id: &Identity, _: Mode) -> Result<boo
 /// The store keeps one promotion per `(guest page, target)`, so a row the primary deleted takes it away only when no
 /// other row can still hold the same tuple; else the promotion stays and names the smallest such row. Another row can
 /// hold the tuple when its entry names it, or when its entry has no tuple (written before the identity carried it)
-/// and the row owns no record anywhere, which is what a row looks like whose record a same-tuple row overwrote. An
-/// entry with no tuple finds the tuple of the row to remove from the record that names the row. A reconcile pass
+/// and the row owns no record anywhere, which is what a row looks like whose record a same-tuple row overwrote. A row
+/// whose entry names the tuple wins over one with no tuple, which may belong to another promotion; a row being
+/// replaced keeps the record rather than hand it to a row with no tuple. An entry with no
+/// tuple finds the tuple of the row to remove from the record that names the row. A reconcile pass
 /// gives every entry the tuple; until then a promotion may stay a little longer than the primary's rows hold it,
 /// never shorter.
-fn remove_guest_promotion(tx: &mut dyn KvWrite, id: &Identity, _: Mode) -> Result<bool> {
+fn remove_guest_promotion(tx: &mut dyn KvWrite, id: &Identity, mode: Mode) -> Result<bool> {
     let promotion = need!(id, "id", u64);
     let records = crate::guest_promotions::stored_promotions(&*tx)?;
     let (page, source, slug) = match (
@@ -398,25 +400,35 @@ fn remove_guest_promotion(tx: &mut dyn KvWrite, id: &Identity, _: Mode) -> Resul
         .filter(|(t, _)| *t != tuple)
         .map(|(_, r)| r.id)
         .collect();
-    let mut survivor: Option<u64> = None;
+    // The smallest row whose entry names the tuple, and the smallest row with no tuple that may hold it.
+    let (mut exact, mut maybe): (Option<u64>, Option<u64>) = (None, None);
     super::for_each_entry(&*tx, "guest_promotions", &mut |_, entry| {
         let other = &entry.identity;
         let Some(n) = number::<u64>(other, "id").filter(|n| *n != promotion) else {
             return true;
         };
-        let holds = match (
+        let slot = match (
             number::<u64>(other, "guest_page_id"),
             text(other, "target_source_id"),
             text(other, "target_slug"),
         ) {
-            (Some(p), Some(src), Some(slg)) => p == tuple.0 && src == tuple.1 && slg == tuple.2,
-            _ => !owners.contains(&n),
+            (Some(p), Some(src), Some(slg)) if p == tuple.0 && src == tuple.1 && slg == tuple.2 => {
+                &mut exact
+            }
+            (Some(_), Some(_), Some(_)) => return true,
+            _ if owners.contains(&n) => return true,
+            _ => &mut maybe,
         };
-        if holds {
-            survivor = Some(survivor.map_or(n, |s| s.min(n)));
-        }
+        *slot = Some(slot.map_or(n, |s| s.min(n)));
         true
     })?;
+    // A row with no tuple may be a row of another promotion, so it names the record only when no row of the tuple
+    // lives; a later delete of that row still finds the record by its id. A row being replaced still lives, so then
+    // the record keeps naming it: the row's new version is checked against its own generation, not another's.
+    let survivor = exact.or(match mode {
+        Mode::Replace => maybe.map(|_| promotion),
+        Mode::Delete => maybe,
+    });
     crate::guest_promotions::remove_promotion_at(
         tx, promotion, tuple.0, &tuple.1, &tuple.2, survivor,
     )
