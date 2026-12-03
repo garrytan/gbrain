@@ -706,7 +706,7 @@ statement timeout), and taking a lease such as an embed or extract lock
 `GBRAIN_DIRECT_POOL_BY_COMMAND=0` restores the earlier behavior: every command
 may open the full 3-connection direct pool.
 
-When the sum does not fit, run fewer long-running processes (for example one
+When the combined connection count from [pool sizing](../ENGINES.md#pool-sizing) does not fit, run fewer long-running processes (for example one
 shared `gbrain serve --http` instead of one stdio `serve` per agent session),
 or raise the pooler's limit. Do not lower a long-running process below 6.
 
@@ -742,7 +742,7 @@ names the boot phase that never finished (`source_preflight`,
 `writeback_config`, `mcp_connect`, `source_scope`, `persistence_consumer`,
 `resolve_ipc_bind`, `startup_sweep`) and the pool pressure
 (`pool=<tracked checkouts>/<pool max>`). When the pool is below 6 or saturated,
-the fix is `export GBRAIN_POOL_SIZE=6` plus pooler sizing as above; otherwise
+the fix is `export GBRAIN_POOL_SIZE=6` plus [pooler sizing](../ENGINES.md#pool-sizing); otherwise
 check the configured provider endpoints for the named phase, or raise the
 timeout.
 
@@ -2075,7 +2075,7 @@ steps (`stop --delete`, `seed`, `start --plan`, `start --yes --expect`), and it 
    refuses `engine_capability_missing` (see "The Rust engine shell" above).
 4. Store engine type in `~/.gbrain/config.json`: `{ "engine": "myengine", ... }`
 5. Add tests. The test suite should be engine-agnostic where possible... same test cases, different engine constructor.
-6. Document in this file + add a design doc in `docs/`
+6. Document user-facing setup in [docs/ENGINES.md](../ENGINES.md) and internals in this file + add a design doc in `docs/`
 
 ### What you DON'T need to touch
 

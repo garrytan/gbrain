@@ -106,10 +106,14 @@ describe('error code registry (agent contract v1)', () => {
 
   test('every registry docs anchor resolves', async () => {
     const { CODES, codeEntry } = await import('../src/core/error-catalogue.ts');
+    const guideAnchors = anchorsOf('docs/guides/error-codes.md');
+    const catalogAnchors = anchorsOf('docs/reference/error-codes-catalog.md');
     const unresolved: string[] = [];
     for (const code of Object.keys(CODES)) {
       const [path, anchor] = codeEntry(code)!.docs.split('#');
       if (!anchorsOf(path!).has(anchor!)) unresolved.push(`${code} → ${path}#${anchor}`);
+      if (!guideAnchors.has(code)) unresolved.push(`${code} missing anchor in docs/guides/error-codes.md`);
+      if (!catalogAnchors.has(code)) unresolved.push(`${code} missing anchor in docs/reference/error-codes-catalog.md`);
     }
     expect(unresolved).toEqual([]);
   });

@@ -3,8 +3,10 @@
 Design system and voice contract for `admin/` (the Vite + React operator SPA)
 and the calibration/CLI user-facing surfaces.
 
-This doc is the calibration target for `/plan-design-review` and `/design-review`.
-When a question is "does this UI fit the system?", the answer is here.
+This doc is the live calibration target for `/plan-design-review` and `/design-review`,
+reflecting the implemented tokens in `admin/src/index.css` (which supersede earlier
+aesthetic notes in `admin/DESIGN.md` where values differ). When a question is "does
+this UI fit the system?", the answer is here.
 
 ## Voice
 
@@ -52,9 +54,9 @@ surface.
 
 - `--font-sans`: `Inter, system-ui, sans-serif` (14px body, 1.5 line-height).
 - `--font-mono`: `JetBrains Mono, monospace` (numbers, slugs, code, terminal data).
-- 200px left sidebar (3px `--accent` left border on active item); main content
-  area fills the remaining width (max 720px for text-heavy pages like
-  `Calibration`, 960px for tables like `RequestLog`).
+- 200px left sidebar (3px `--accent` left border on active item); `.main` is
+  fluid (`flex: 1`, `padding: 24px 32px`, no max-width cap on data/table pages
+  like `RequestLog`; keep prose blocks around 720px max for readability).
 - Linear-calm density: 24px between sections, 16px between row groups, 8px
   within a row. No 3-column feature grids, decorative blobs, or icons in
   colored circles. Cards earn their frame.
