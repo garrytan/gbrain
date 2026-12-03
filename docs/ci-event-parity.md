@@ -529,14 +529,18 @@ with `bun run rust:build`. Then it runs, one Bun process per file, the files tha
 workflow runs (the list is in the workflow's test step; the PostgreSQL files run against its service container)
 every `test/engine-parity/*.test.ts` file with the Rust arm (`GBRAIN_TEST_RUST_ARM=1`), and the Rust arm of four
 parity files outside that directory that the unit suite runs without it. A build first deletes any addon the
-restored build directory holds, so only that build's output passes. A missing addon, a
-failed test or a file in which no test passed fails the job. It is outside `cheap-tier` and `test-status`; the
+restored build directory holds, so only that build's output passes. A missing addon fails the job. Each file's
+Bun process writes a JUnit report, and `scripts/ci-rust-addon-lane-verdict.ts` passes the file only when the
+process exits 0 and its own report shows the file finished with no failure and at least one test run, so a summary
+printed by a nested Bun process never counts. A parity file must also prove its Rust arm ran: the harness's
+`[rust arm] <file>:` line with at least one case, or, for the four files outside the directory, a test run in the
+describe block that exists only on the Rust arm. `coverage.test.ts` opens no engine and needs no such proof. It is outside `cheap-tier` and `test-status`; the
 repository owner marks it required in branch protection. A new pull request head cancels the run for the old one;
 every push to master keeps its own run.
 
 Measured by hand on 2026-12-03 against master at `0dd1ac2958` on an 8-core machine: the test step's 79 files
 (16 lanes and 63 parity files) took 151 seconds with a 4-process pool, and a cold addon build took 3 minutes
-25 seconds. The four parity files added later took under 8 seconds each. Expect about 6 to 8 minutes per head on an addon cache hit and about 12 to 15 minutes on a cold build.
+25 seconds. The four parity files added later took under 8 seconds each. In CI a head with an addon cache hit took 4 to 5 minutes; expect about 12 to 15 minutes on a cold build.
 
 ## Harness check
 

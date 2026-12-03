@@ -11,7 +11,7 @@ name: Rust addon required
 # its process exits non-zero, when any test fails, or when no test passed.
 #
 # Event parity (docs/ci-event-parity.md): named exception. This workflow has no path filter, unlike
-# rust-engine.yml, so it runs on every pull request and every push to master (about 6 to 8 minutes on an addon cache hit,
+# rust-engine.yml, so it runs on every pull request and every push to master (about 4 to 5 minutes on an addon cache hit,
 # about 12 to 15 on a cold build). The merge queue and the schedules do not run it; every push to master does, with the
 # same file list.
 # The parity files repeat on rust-engine.yml's addon job, which runs them on pull requests and pushes that touch its
@@ -162,9 +162,10 @@ jobs:
             exit 1
           fi
           ls -l "$addon"
-      # One Bun process per file, as many at once as the runner has CPUs, longest files first. A file passes only when
-      # its process exits 0, at least one test passed and none failed. Every file's log is printed in its own group
-      # after the pool ends.
+      # One Bun process per file, as many at once as the runner has CPUs, longest files first. Each process writes a JUnit
+      # report, and scripts/ci-rust-addon-lane-verdict.ts passes a file only when its process exits 0 and its own report
+      # shows the file finished with no failure and at least one test run. A parity lane must also show the Rust arm ran.
+      # Every file's log is printed in its own group after the pool ends.
       - name: Addon tests (files no other workflow runs, parity suite Rust arm)
         timeout-minutes: 25
         shell: bash
@@ -178,46 +179,56 @@ jobs:
           pool="$RUNNER_TEMP/test-pool"
           mkdir -p "$pool"
           : > "$pool/order.txt"
-          # A lane is a numbered pair of files, <id>.name and <id>.cmd; only the digit ids pass through xargs.
+          # lane <name> <Rust proof> <test file> <command before the file>. A lane is a numbered set of files (<id>.name,
+          # .file, .proof, .cmd); only the digit ids pass through xargs. The proof is none, harness (the parity harness's
+          # "[rust arm] <file>:" line counts at least one case) or suite:<describe block that runs only on the Rust arm>.
           lanes=0
           lane() {
             lanes=$((lanes + 1)); id="$(printf '%03d' "$lanes")"
-            printf '%s\n' "$1" > "$pool/$id.name"; printf '%s\n' "$2" > "$pool/$id.cmd"; echo "$id" >> "$pool/order.txt"
+            printf '%s\n' "$1" > "$pool/$id.name"; printf '%s\n' "$2" > "$pool/$id.proof"; printf '%s\n' "$3" > "$pool/$id.file"
+            printf '%s --reporter=junit --reporter-outfile=%q %q\n' "$4" "$pool/$id.xml" "$3" > "$pool/$id.cmd"
+            echo "$id" >> "$pool/order.txt"
           }
           t='timeout 900 bun test --timeout=240000'
           pg="env DATABASE_URL=$(printf '%q' "$PG_URL") GBRAIN_TEST_ALLOW_DATABASE_URL=1"
           # Files that load the addon and that no other workflow runs, longest first (measured).
-          lane shadow-seed-pieces "$t test/shadow-seed-pieces.test.ts"
-          lane shadow-replay "$t test/shadow-replay.serial.test.ts"
-          lane e2e-shadow-follow-no-delay "$pg $t test/e2e/shadow-follow-no-delay.test.ts"
-          lane shadow-follow-no-delay "$t test/shadow-follow-no-delay.test.ts"
-          lane rust-engine-shadow "$t test/rust-engine-shadow.test.ts"
-          lane e2e-shadow-seed-state "$pg $t test/e2e/shadow-seed-state.test.ts"
-          lane backup-rust-restore-interrupt "$t test/backup-rust-restore-interrupt.test.ts"
-          lane shadow-seed-state "$t test/shadow-seed-state.test.ts"
-          lane backup-restore-brain-id "$t test/backup-restore-brain-id.test.ts"
-          lane backup-restore-brain-id-postgres "$pg $t test/backup-restore-brain-id.test.ts"
-          lane rust-engine-restore-safety "$t test/rust-engine-restore-safety.test.ts"
-          lane engine-status "$t test/engine-status.test.ts"
-          lane whoami-shared-owner-change "$t test/whoami-shared-owner-change.test.ts"
-          lane backup-rust-preflight "$t test/backup-rust-preflight.test.ts"
-          lane rust-engine-addon-loader "$t test/rust-engine-addon-loader.test.ts"
-          lane backup-rust-cli "$t test/backup-rust-cli.serial.test.ts"
+          lane shadow-seed-pieces none test/shadow-seed-pieces.test.ts "$t"
+          lane shadow-replay none test/shadow-replay.serial.test.ts "$t"
+          lane e2e-shadow-follow-no-delay none test/e2e/shadow-follow-no-delay.test.ts "$pg $t"
+          lane shadow-follow-no-delay none test/shadow-follow-no-delay.test.ts "$t"
+          lane rust-engine-shadow none test/rust-engine-shadow.test.ts "$t"
+          lane e2e-shadow-seed-state none test/e2e/shadow-seed-state.test.ts "$pg $t"
+          lane backup-rust-restore-interrupt none test/backup-rust-restore-interrupt.test.ts "$t"
+          lane shadow-seed-state none test/shadow-seed-state.test.ts "$t"
+          lane backup-restore-brain-id none test/backup-restore-brain-id.test.ts "$t"
+          lane backup-restore-brain-id-postgres none test/backup-restore-brain-id.test.ts "$pg $t"
+          lane rust-engine-restore-safety none test/rust-engine-restore-safety.test.ts "$t"
+          lane engine-status none test/engine-status.test.ts "$t"
+          lane whoami-shared-owner-change none test/whoami-shared-owner-change.test.ts "$t"
+          lane backup-rust-preflight none test/backup-rust-preflight.test.ts "$t"
+          lane rust-engine-addon-loader none test/rust-engine-addon-loader.test.ts "$t"
+          lane backup-rust-cli none test/backup-rust-cli.serial.test.ts "$t"
           # Parity files outside test/engine-parity whose Rust arm no other workflow runs (the unit suite runs them
           # without it).
           r="env GBRAIN_TEST_RUST_ARM=1 timeout 900 bun test --timeout=60000"
-          lane st-write-move-parity "$r test/st-write-move-parity.test.ts"
-          lane vector-embedding-parity "$r test/vector-embedding-parity.test.ts"
-          lane ns-read-move-parity "$r test/ns-read-move-parity.test.ts"
-          lane loop-members-request-abort "$r test/loop-members-request-abort.test.ts"
+          lane st-write-move-parity "suite:the Rust write members before and after: master's statements on PGLite against Rust" \
+            test/st-write-move-parity.test.ts "$r"
+          lane vector-embedding-parity "suite:vectors and embeddings (rust)" \
+            test/vector-embedding-parity.test.ts "$r"
+          lane ns-read-move-parity "suite:the Rust members before and after: master's loop reads on PGLite against Rust" \
+            test/ns-read-move-parity.test.ts "$r"
+          lane loop-members-request-abort "suite:rust" \
+            test/loop-members-request-abort.test.ts "$r"
           # Every parity file with the Rust arm. The lifecycle file checks that initSchema on an existing brain keeps
-          # its data, so it runs without the PGLite snapshot. A discovery that finds no parity file fails the step.
+          # its data, so it runs without the PGLite snapshot. coverage.test.ts checks the suite's wiring and opens no
+          # engine, so it is the one file with no Rust proof. A discovery that finds no parity file fails the step.
           parity=0
           while IFS= read -r file; do
             parity=$((parity + 1))
-            cold=''
+            cold=''; proof=harness
             [ "$(basename "$file")" = lifecycle.test.ts ] && cold='GBRAIN_NO_SNAPSHOT=1'
-            lane "parity-$(basename "$file" .test.ts)" "env $cold GBRAIN_TEST_RUST_ARM=1 timeout 900 bun test --timeout=60000 $(printf '%q' "$file")"
+            [ "$(basename "$file")" = coverage.test.ts ] && proof=none
+            lane "parity-$(basename "$file" .test.ts)" "$proof" "$file" "env $cold GBRAIN_TEST_RUST_ARM=1 timeout 900 bun test --timeout=60000"
           done < <(ls -S test/engine-parity/*.test.ts)
           if [ "$parity" -eq 0 ]; then
             echo "::error::No test/engine-parity/*.test.ts file was found, so the parity suite's Rust arm would not run."
@@ -248,13 +259,11 @@ jobs:
             fi
             ran=$((ran + 1))
             read -r rc secs < "$pool/$id.rc"
-            passed="$({ grep -Eo '^ *[0-9]+ pass$' "$pool/$id.log" || true; } | tail -n 1 | tr -dc 0-9)"
-            fails="$({ grep -Eo '^ *[0-9]+ fail$' "$pool/$id.log" || true; } | tail -n 1 | tr -dc 0-9)"
-            passed="${passed:-0}"; fails="${fails:-0}"
-            if [ "$rc" = 0 ] && [ "$fails" = 0 ] && [ "$passed" -gt 0 ]; then
-              echo "::group::$name (${secs}s, $passed passed)"; cat "$pool/$id.log"; echo "::endgroup::"
+            if verdict="$(bun scripts/ci-rust-addon-lane-verdict.ts "$(cat "$pool/$id.file")" "$rc" "$pool/$id.xml" \
+                "$pool/$id.log" "$(cat "$pool/$id.proof")" 2>&1)"; then
+              echo "::group::$name (${secs}s, $verdict)"; cat "$pool/$id.log"; echo "::endgroup::"
             else
-              echo "::error::$name failed (exit $rc, $passed passed, $fails failed, ${secs}s): $(cat "$pool/$id.cmd")"
+              echo "::error::$name failed (${secs}s): $verdict: $(cat "$pool/$id.cmd")"
               cat "$pool/$id.log"
               failed+=("$name")
             fi
