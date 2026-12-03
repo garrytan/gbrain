@@ -8,8 +8,11 @@
 //! - the multi-writer part, `cNN_<name>_multi_writer`: the same rule with writers that are independent explicit
 //!   transactions or hosts, on a store opened with multi-user mode on (asserted at every open). It calls the
 //!   frozen interfaces I-1 to I-5 through `common::mu`. A part whose owning lane has not landed its member stays
-//!   `#[ignore = "multi_writer"]` and fails loudly, naming the lane, when run with
-//!   `cargo test -p gbrain-store --test multi_writer_conformance -- --ignored multi_writer`.
+//!   ignored and fails loudly, naming the lane, when run with
+//!   `cargo test -p gbrain-store --test multi_writer_conformance -- --ignored multi_writer`. Its ignore reason is
+//!   `multi_writer: owner <lane>; waits on <what>; due <date>` when an owner and a due date are agreed (the matrix row in
+//!   test/engine-parity/multi-writer-cases.ts carries the same owner and date in `storeTests.waits`), and plain
+//!   `multi_writer` while no owner is named.
 //!
 //! Un-pending a case is a one-line edit: the owning lane replaces its stub in `common/mu.rs`, and the
 //! twin starts passing. `mu_adapter_stubs_are_still_pending` lists the stubs so that edit is visible.
@@ -787,24 +790,28 @@ fn assert_lost(e: &StoreError, reason: LostReason, what: &str) {
     );
 }
 
-/// C06 twin, the managed write guard's lease fence once explicit transactions stop holding the writer
-/// (M3): a transaction that passed its drain lease fence and then paused past the lease's expiry
-/// commits nothing, on a cursor-only write path as on a guarded page write. Today an explicit
-/// transaction holds the writer (`serialized_transactions`), so no takeover can commit while it is
-/// open, and the fence is checked at the transaction's start time, as Postgres checks `now()` once
-/// under `FOR KEY SHARE`. The multi-writer mode must recheck every recorded fence at commit against
-/// the current clock, or refuse `engine_capability_missing` while `serialized_transactions` is off.
+/// C06 twin, the managed write guard's lease fence when explicit transactions do not hold the writer
+/// (a multi-user brain, whose explicit transactions run optimistically): a transaction that passed its
+/// drain lease fence and then paused past the lease's expiry commits nothing, on a cursor-only write
+/// path as on a guarded page write. Its statements read the time at the transaction's start, as
+/// Postgres reads `now()`, so only the commit sees the pause: the commit reads every recorded fence
+/// again at the current clock. (While an explicit transaction holds the writer, `serialized_transactions`,
+/// no takeover can commit while it is open, as Postgres's `FOR KEY SHARE` row lock keeps the lock.)
 #[test]
-#[ignore = "multi_writer"]
 fn c06_fenced_transaction_rechecks_its_lease_at_commit_multi_writer() {
-    let b = brain("c06-fence");
+    let b = memory_env::brain_mu("c06-fence");
     b.set_brain_enabled(true).unwrap();
     let holder = "00000000-0000-4000-8000-0000000000c6";
     let fenced = |write: &dyn Fn(&Store) -> gbrain_store::error::Result<Value>| {
         b.acquire_cycle_lock("drain", &lock(1, holder, 1.0))
             .unwrap()
             .expect("the drain lease");
-        let tx = b.begin_transaction(false).unwrap();
+        // An optimistic transaction (I-1), the explicit transaction multi-user mode runs: it does not hold the writer.
+        let tx = b.begin_bound(host_options(1)).unwrap();
+        assert!(
+            tx.transaction_optimistic(),
+            "the transaction holds the writer"
+        );
         let passed = tx
             .sync_store_rows("lease_fence", &[json!("drain"), json!(holder)])
             .unwrap();
@@ -2077,7 +2084,7 @@ fn c16_format_upgrade_runs_once_under_concurrent_openers() {
 /// `rust-mu`, both routes): five engines open an older brain at once, one owns and upgrades it, four are clients, and its commit log
 /// start and newest commit equal those of a brain a lone opener upgraded.
 #[test]
-#[ignore = "multi_writer"]
+#[ignore = "multi_writer: owner L3 server; waits on L3 g1 and the L3 store heads ca51d235a9, 0adb191731, ac012c801e; due 2026-12-09"]
 fn c16_format_upgrade_runs_once_under_concurrent_openers_multi_writer() {
     mu::pending_member::<()>(
         L3_SERVER,
@@ -2149,7 +2156,7 @@ fn c17_a_second_raw_opener_is_refused_with_a_typed_store_locked() {
 /// engine C17 (test/engine-parity/multi-writer-conformance.test.ts, `rust-mu`): the second opener is a client of the owner, and 48
 /// calls in flight when the owner exits all succeed (plain Rust ends them `owner_unavailable`).
 #[test]
-#[ignore = "multi_writer"]
+#[ignore = "multi_writer: owner L3 server; waits on L3 g1 and the L3 store heads ca51d235a9, 0adb191731, ac012c801e; due 2026-12-09"]
 fn c17_second_opener_becomes_a_client_never_an_error_multi_writer() {
     mu::pending_member::<()>(
         L3_SERVER,
@@ -2200,7 +2207,7 @@ fn c18_sixty_four_writers_no_busy_error() {
 /// that are owner-socket clients), and its Rust cell is pending: a client process's `admitJob` is refused `engine_capability_missing`
 /// (capability `minion_queue`), because its policy argument carries functions that do not cross the owner socket.
 #[test]
-#[ignore = "multi_writer"]
+#[ignore = "multi_writer: owner L3 server; waits on L3 g1 and the L3 store heads ca51d235a9, 0adb191731, ac012c801e; due 2026-12-09"]
 fn c18_sixty_four_writers_no_busy_error_multi_writer() {
     mu::pending_member::<()>(
         L3_SERVER,
@@ -2886,7 +2893,7 @@ fn c21_read_your_writes_token_on_a_second_connection() {
 /// C21, commit position as a token: a write acknowledged on one connection is seen by another given the token, which is the
 /// commit position as `cp1:<sequence>.<index>`; the commit log reaches it.
 #[test]
-#[ignore = "multi_writer"]
+#[ignore = "multi_writer: owner L3 server; waits on L3 g1 and the L3 store heads ca51d235a9, 0adb191731, ac012c801e; due 2026-12-09"]
 fn c21_read_your_writes_token_on_a_second_connection_multi_writer() {
     let dir = TempDir::new("c21m");
     let store = Arc::new(open_optimistic(&dir));

@@ -175,7 +175,7 @@ scanTextColumns	lifecycle	yes	18	no	yes	yes	serves
 pauseManagedPersistence	lifecycle	yes	2	no	yes	yes	serves
 restoreManagedPersistence	lifecycle	no	0	no	-	-	-
 withManagedPersistencePaused	lifecycle	yes	10	no	yes	yes	serves
-getPage	pages	yes	385	yes	yes	yes	serves
+getPage	pages	yes	386	yes	yes	yes	serves
 readPageSnapshot	pages	yes	153	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	11	no	yes	yes	serves
 lockPageKeys	pages	yes	20	no	yes	yes	serves

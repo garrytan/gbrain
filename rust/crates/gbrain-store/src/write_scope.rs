@@ -21,7 +21,10 @@
 //!    a lock change another writer commits meanwhile fails the run's commit (`write_conflict`) and
 //!    the retry reads the lock again. On Postgres the fence's `FOR KEY SHARE` row lock keeps the
 //!    lock in place until the transaction ends, so the re-check never refuses there; here it is
-//!    what a run that lost the lock between attempts meets.
+//!    what a run that lost the lock between attempts meets. An optimistic transaction (multi-user
+//!    mode) does not hold the writer, and its statements read the time at its start, so its commit
+//!    reads every recorded fence again at the current clock: a lease that expired or was taken
+//!    while it was open refuses `lease_lost` and the commit keeps nothing.
 //!
 //! The guarded rows, by key:
 //!
@@ -137,8 +140,9 @@ impl WriteScope {
 
     /// Reads every recorded fence again through `run`, the run's own write handle (its own lock
     /// writes included; the reads join its read set): `lease_lost` for the first lock whose live
-    /// token is not the recorded one.
-    fn check_fences(&self, run: &dyn KvRead) -> Result<()> {
+    /// token is not the recorded one. An optimistic transaction's commit calls it too, at the
+    /// current clock (`Store::commit_owned_at`).
+    pub(crate) fn check_fences(&self, run: &dyn KvRead) -> Result<()> {
         for (lock, token) in &self.fences {
             let live = crate::jobs::live_lock_token(run, lock, self.now)?;
             if !live.is_some_and(|t| t.eq_ignore_ascii_case(token)) {

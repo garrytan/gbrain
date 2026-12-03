@@ -32,7 +32,7 @@
  * `test/engine-parity/coverage.tsv`, so it must be an array literal of
  * string literals.
  */
-import { afterAll, beforeAll, expect, test } from 'bun:test';
+import { afterAll, beforeAll, expect, spyOn, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { enableBeliefLedger } from '../../src/core/belief/coverage.ts';
@@ -41,6 +41,7 @@ import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
 import { resetPgliteState, truncateCascade } from '../helpers/reset-pglite.ts';
 import { WRITE_GATE_SCAN_BASELINE_KEY } from '../../src/core/write-gate-schema.ts';
+import * as persistenceService from '../../src/core/persistence/service.ts';
 import { disposePersistenceConsumer } from '../../src/core/persistence/service.ts';
 import type { TestBackend } from '../helpers/test-backends.ts';
 import { armHas, isCapabilityRefusal, missingCapability, type EngineCapability, type ParityArmName } from './arm-capabilities.ts';
@@ -253,7 +254,7 @@ export type RemoteWriteSite = keyof typeof REMOTE_WRITE_REFUSALS;
  */
 export function REMOTE_WRITE_STOP(site: RemoteWriteSite, noEffect?: (engine: BrainEngine) => Promise<void>): NonNullable<ParityCaseOpts['rustMultiuserStop']> {
   const refusal = REMOTE_WRITE_REFUSALS[site];
-  return { code: REMOTE_WRITE_CODE, message: `${refusal.message} (${refusal.capability})`, owner: 'L4 per-user remote writes', due: '2026-12-02', served: true, ...(noEffect && { noEffect }) };
+  return { code: REMOTE_WRITE_CODE, message: `${refusal.message} (${refusal.capability})`, owner: 'L4 per-user remote writes', due: '2026-12-09', served: true, ...(noEffect && { noEffect }) };
 }
 
 /** Whether `pin` is armed on this run: the store is multi-user, and a served-only pin needs the served arm. */
@@ -852,6 +853,19 @@ export function recordingEngine(engine: BrainEngine, calls: Set<string>, refusal
 }
 
 /**
+ * Every engine object a persistence consumer was started on since the harness last stopped the write queue. The registry
+ * in src/core/persistence/service.ts is keyed on the engine object and cannot be listed, so the harness records each
+ * start (a pass-through spy on startPersistenceConsumer that calls the real one) and stopWriteQueue stops them all.
+ * Test-only: product code is unchanged.
+ */
+const consumersStarted = new Set<BrainEngine>();
+const realStartPersistenceConsumer = persistenceService.startPersistenceConsumer;
+spyOn(persistenceService, 'startPersistenceConsumer').mockImplementation((engine, config) => {
+  consumersStarted.add(engine);
+  return realStartPersistenceConsumer(engine, config);
+});
+
+/**
  * Stop the persistence write queue a case started, before the next reset or the arm's close. A write operation starts a
  * consumer keyed on the engine object the case receives (the recording wrapper `given`, which no arm lifecycle or reset
  * knows), and the reset does not stop it: its projection and effect work ran into the next case's reset, a Postgres
@@ -861,7 +875,11 @@ export function recordingEngine(engine: BrainEngine, calls: Set<string>, refusal
  */
 async function stopWriteQueue(...engines: BrainEngine[]): Promise<void> {
   let failure: unknown;
-  for (const engine of engines) {
+  // Also every other engine object a write started a consumer on since the last stop: a wrapper a case built around the
+  // engine it received (a Proxy, as keepingRefusals in timeline-add.test.ts) keys a consumer of its own that no arm knows.
+  const started = [...consumersStarted];
+  consumersStarted.clear();
+  for (const engine of new Set([...engines, ...started])) {
     try { await disposePersistenceConsumer(engine); } catch (error) { failure ??= error; }
   }
   if (failure !== undefined) throw failure;

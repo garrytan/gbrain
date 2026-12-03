@@ -68,10 +68,26 @@ export interface MwCase {
   /** The exact typed BrainEngine members the engine-level case calls (also its parityTest `methods`). */
   members: readonly string[];
   /** Cargo test names in multi_writer_conformance.rs: run on a `runs` store cell; listed (not run) when pending. */
-  storeTests: { runnable: readonly string[]; pending: readonly string[] };
+  storeTests: {
+    runnable: readonly string[];
+    pending: readonly string[];
+    /**
+     * For a pending test with an agreed owner and due date: who un-pends it, what it waits on, and when (YYYY-MM-DD). Its
+     * Rust `#[ignore]` reason is `multi_writer: owner <owner>; waits on <waitsOn>; due <due>` (test/multi-writer-cases.test.ts
+     * checks both agree). A pending test with no entry has no named owner yet.
+     */
+    waits?: Readonly<Record<string, MwStoreWait>>;
+  };
   cells: Readonly<Record<MwArm, MwCell>>;
   /** Further engine-level scenarios of this case (see MW_VARIANT_IDS). */
   variants?: readonly MwVariant[];
+}
+
+/** Who un-pends a pending Rust store twin, what it waits on, and the date it is due. */
+export interface MwStoreWait {
+  owner: string;
+  waitsOn: string;
+  due: string;
 }
 
 export interface MwVariant {
@@ -89,6 +105,12 @@ export interface MwVariant {
 }
 
 /** Shorthands for the rows below. */
+/** The server lane's store twins wait on its g1 push and its store heads, none on rust-engine/multiuser yet; due with the multi-user landing on master. */
+const L3_G1_WAIT: MwStoreWait = {
+  owner: 'L3 server',
+  waitsOn: 'L3 g1 and the L3 store heads ca51d235a9, 0adb191731, ac012c801e',
+  due: '2026-12-09',
+};
 const RUNS: MwCell = { status: 'runs' };
 const na = (why: string): MwCell => ({ status: 'n/a', why });
 const pending = (owner: string, why: string): MwCell => ({ status: 'pending', owner, why });
@@ -209,8 +231,8 @@ export const MW_CASES: readonly MwCase[] = [
     reference: 'compare',
     members: ['acquireCycleLock', 'transaction', 'assertCycleLease', 'putPage', 'readPageSnapshot'],
     storeTests: {
-      runnable: ['c06_stale_holder_data_write_refused_by_its_token', 'c06_old_holder_cannot_refresh_release_or_write_after_a_takeover', 'c06_partitioned_host_claims_and_leases_are_refused_by_reason', 'c06_stale_holder_data_write_refused_by_its_token_multi_writer', 'c06_partitioned_host_old_epoch_work_refused_multi_writer'],
-      pending: ['c06_fenced_transaction_rechecks_its_lease_at_commit_multi_writer'],
+      runnable: ['c06_stale_holder_data_write_refused_by_its_token', 'c06_old_holder_cannot_refresh_release_or_write_after_a_takeover', 'c06_partitioned_host_claims_and_leases_are_refused_by_reason', 'c06_stale_holder_data_write_refused_by_its_token_multi_writer', 'c06_partitioned_host_old_epoch_work_refused_multi_writer', 'c06_fenced_transaction_rechecks_its_lease_at_commit_multi_writer'],
+      pending: [],
     },
     cells: {
       pglite: RUNS, postgres: RUNS,
@@ -410,6 +432,7 @@ export const MW_CASES: readonly MwCase[] = [
     storeTests: {
       runnable: ['c16_format_upgrade_runs_once_under_concurrent_openers'],
       pending: ['c16_format_upgrade_runs_once_under_concurrent_openers_multi_writer'],
+      waits: { c16_format_upgrade_runs_once_under_concurrent_openers_multi_writer: L3_G1_WAIT },
     },
     cells: {
       pglite: na('PGLite has one connection: a brain cannot be opened twice'),
@@ -445,6 +468,7 @@ export const MW_CASES: readonly MwCase[] = [
     storeTests: {
       runnable: ['c17_a_second_raw_opener_is_refused_with_a_typed_store_locked'],
       pending: ['c17_second_opener_becomes_a_client_never_an_error_multi_writer'],
+      waits: { c17_second_opener_becomes_a_client_never_an_error_multi_writer: L3_G1_WAIT },
     },
     cells: {
       pglite: na('PGLite refuses a second opener by design'), postgres: RUNS,
@@ -480,6 +504,7 @@ export const MW_CASES: readonly MwCase[] = [
     storeTests: {
       runnable: ['c18_sixty_four_writers_no_busy_error'],
       pending: ['c18_sixty_four_writers_no_busy_error_multi_writer'],
+      waits: { c18_sixty_four_writers_no_busy_error_multi_writer: L3_G1_WAIT },
     },
     cells: {
       pglite: na('PGLite is in-memory and one connection: seven writer processes cannot share it'), postgres: RUNS,
@@ -537,6 +562,7 @@ export const MW_CASES: readonly MwCase[] = [
     storeTests: {
       runnable: ['c21_read_your_writes_token_on_a_second_connection'],
       pending: ['c21_read_your_writes_token_on_a_second_connection_multi_writer'],
+      waits: { c21_read_your_writes_token_on_a_second_connection_multi_writer: L3_G1_WAIT },
     },
     cells: {
       pglite: na('PGLite has one connection'),
