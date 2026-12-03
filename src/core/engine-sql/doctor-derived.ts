@@ -157,52 +157,73 @@ const RECORDED_TOMBSTONES_SQL = `SELECT p.id, p.source_id, p.slug,
     WHERE p.deleted_at IS NOT NULL AND p.deleted_at < now() - ($1 || ' hours')::interval AND NOT EXISTS (SELECT 1 FROM op_checkpoints dg WHERE dg.op = 'sync-identity-downgrade' AND dg.fingerprint = p.id::text
     AND dg.completed_keys->0->>'disposition' IS NULL AND p.deleted_at = (dg.completed_keys->0->>'old_deleted_at')::timestamptz) AND NOT (p.type='atom' AND p.frontmatter->>'retired_by'='managed-reextract'
     AND p.deleted_at > now() - interval '30 days'
-    AND p.id IN (SELECT held.id FROM (WITH retired AS (
+    AND p.id IN (SELECT held.id FROM (WITH retired AS MATERIALIZED (
       SELECT p.id, p.source_id, p.slug, CASE WHEN NULLIF(p.frontmatter->>'source_slug','') IS NOT NULL THEN 'slug:'||(p.frontmatter->>'source_slug')
       WHEN NULLIF(p.frontmatter->>'source_path','') IS NOT NULL THEN 'path:'||(p.frontmatter->>'source_path') END AS okey, NULLIF(p.frontmatter->>'source_slug','') AS origin_slug,
              COALESCE(NULLIF(p.frontmatter->>'source_slug',''), p.frontmatter->>'source_path') AS origin,
-             regexp_replace(COALESCE(p.frontmatter->>'source_hash',''),'^pending:','') AS hash, p.frontmatter->>'retired_at' AS retired_at
+             regexp_replace(COALESCE(p.frontmatter->>'source_hash',''),'^pending:','') AS hash, p.frontmatter->>'retired_at' AS retired_at,
+             first_value(regexp_replace(COALESCE(p.frontmatter->>'source_hash',''),'^pending:','')) OVER (
+               PARTITION BY p.source_id, CASE WHEN NULLIF(p.frontmatter->>'source_slug','') IS NOT NULL THEN 'slug:'||(p.frontmatter->>'source_slug')
+      WHEN NULLIF(p.frontmatter->>'source_path','') IS NOT NULL THEN 'path:'||(p.frontmatter->>'source_path') END
+               ORDER BY p.frontmatter->>'retired_at' COLLATE "C" DESC NULLS LAST, p.id DESC
+             ) AS latest_hash
         FROM pages p
        WHERE p.type='atom' AND p.deleted_at IS NOT NULL AND p.frontmatter->>'retired_by'='managed-reextract' AND NULLIF(p.frontmatter->>'imported_from','') IS NULL
          AND (true)
-    ), latest AS (
-      SELECT DISTINCT ON (source_id, okey) source_id, okey, hash FROM retired WHERE okey IS NOT NULL
-       ORDER BY source_id, okey, retired_at COLLATE "C" DESC NULLS LAST, id DESC
-    ), live AS (
-      SELECT p.source_id, CASE WHEN NULLIF(p.frontmatter->>'source_slug','') IS NOT NULL THEN 'slug:'||(p.frontmatter->>'source_slug')
-      WHEN NULLIF(p.frontmatter->>'source_path','') IS NOT NULL THEN 'path:'||(p.frontmatter->>'source_path') END AS okey, array_agg(DISTINCT regexp_replace(COALESCE(p.frontmatter->>'source_hash',''),'^pending:','')) AS hashes
-        FROM pages p WHERE p.type='atom' AND p.deleted_at IS NULL AND NULLIF(p.frontmatter->>'imported_from','') IS NULL AND (true)
-       GROUP BY 1, 2
+    ), retired_origin_set AS MATERIALIZED (
+      SELECT COALESCE(jsonb_object_agg(k, true), '{}'::jsonb) AS s
+        FROM (SELECT DISTINCT jsonb_build_array(source_id, okey)::text AS k FROM retired WHERE okey IS NOT NULL) x
+    ), live_atoms AS MATERIALIZED (
+      SELECT p.source_id, p.slug, CASE WHEN NULLIF(p.frontmatter->>'source_slug','') IS NOT NULL THEN 'slug:'||(p.frontmatter->>'source_slug')
+      WHEN NULLIF(p.frontmatter->>'source_path','') IS NOT NULL THEN 'path:'||(p.frontmatter->>'source_path') END AS okey, regexp_replace(COALESCE(p.frontmatter->>'source_hash',''),'^pending:','') AS hash
+        FROM pages p
+       WHERE p.type='atom' AND p.deleted_at IS NULL AND NULLIF(p.frontmatter->>'imported_from','') IS NULL AND (true)
+         AND EXISTS (SELECT 1 FROM retired WHERE okey IS NOT NULL)
+         AND (SELECT s FROM retired_origin_set) ? jsonb_build_array(p.source_id, CASE WHEN NULLIF(p.frontmatter->>'source_slug','') IS NOT NULL THEN 'slug:'||(p.frontmatter->>'source_slug')
+      WHEN NULLIF(p.frontmatter->>'source_path','') IS NOT NULL THEN 'path:'||(p.frontmatter->>'source_path') END)::text
+    ), live_hash_map AS MATERIALIZED (
+      SELECT COALESCE(jsonb_object_agg(k, bounds), '{}'::jsonb) AS m
+        FROM (
+          SELECT jsonb_build_array(source_id, okey)::text AS k, jsonb_build_array(min(hash), max(hash)) AS bounds
+            FROM live_atoms
+           GROUP BY 1
+        ) x
+    ), live_gen_map AS MATERIALIZED (
+      SELECT COALESCE(jsonb_object_agg(k, gen), '{}'::jsonb) AS m
+        FROM (
+          SELECT jsonb_build_array(lg.source_id, lg.owner_key, la.okey)::text AS k, max(lg.generation) AS gen
+            FROM live_atoms la
+            JOIN derived_generation_items a ON a.item_key=la.slug
+             AND a.action IN ('published','kept','adopted','revived') AND NOT a.pending
+            JOIN derived_generations lg ON lg.id=a.generation_id
+             AND lg.source_id=la.source_id AND lg.kind='atom' AND lg.state='live'
+           GROUP BY 1
+        ) x
+    ), classified AS (
+      SELECT r.id, r.source_id, r.slug, r.okey, r.origin_slug, r.origin, r.hash, r.retired_at, r.latest_hash,
+             o.id AS origin_page_id,
+             COALESCE((((SELECT m FROM live_hash_map) -> jsonb_build_array(r.source_id, r.okey)::text) ->> 0) <> r.hash
+               OR (((SELECT m FROM live_hash_map) -> jsonb_build_array(r.source_id, r.okey)::text) ->> 1) <> r.hash, false) AS hash_replaced,
+             COALESCE(bool_or(((SELECT m FROM live_gen_map) ->> jsonb_build_array(g.source_id, g.owner_key, r.okey)::text)::int >= g.generation), false) AS ledger_replaced,
+             max(g.id) FILTER (WHERE g.state='live') AS ledger_generation
+        FROM retired r
+        LEFT JOIN pages o ON o.source_id=r.source_id AND o.slug=r.origin_slug AND o.deleted_at IS NULL
+        LEFT JOIN (
+          derived_generation_items i
+          JOIN derived_generations g ON g.id=i.generation_id AND g.kind='atom' AND g.state IN ('live','superseded')
+        ) ON i.item_key=r.slug AND i.action='retired' AND g.source_id=r.source_id
+       GROUP BY r.id, r.source_id, r.slug, r.okey, r.origin_slug, r.origin, r.hash, r.retired_at, r.latest_hash, o.id
     )
-    SELECT r.id, r.source_id, r.slug, CASE WHEN r.origin_slug IS NOT NULL THEN 'page' ELSE 'transcript' END AS origin_kind, r.origin,
-           o.id AS origin_page_id, r.hash, r.retired_at,
-           (r.okey IS NOT NULL AND (r.origin_slug IS NULL OR o.id IS NOT NULL)) AS origin_live,
-           ((lv.hashes IS NOT NULL AND NOT (lv.hashes <@ ARRAY[r.hash])) OR EXISTS (SELECT 1 FROM derived_generation_items i JOIN derived_generations g ON g.id=i.generation_id
-             JOIN derived_generations lg ON lg.source_id=g.source_id AND lg.kind=g.kind AND lg.owner_key=g.owner_key
-               AND lg.state='live' AND lg.generation>=g.generation
-             WHERE g.source_id=r.source_id AND g.kind='atom' AND g.state IN ('live','superseded')
-               AND i.item_key=r.slug AND i.action='retired'
-               AND EXISTS (SELECT 1 FROM derived_generation_items a JOIN pages ap ON ap.source_id=lg.source_id AND ap.slug=a.item_key
-                 AND ap.type='atom' AND ap.deleted_at IS NULL AND NULLIF(ap.frontmatter->>'imported_from','') IS NULL AND (CASE WHEN NULLIF(ap.frontmatter->>'source_slug','') IS NOT NULL THEN 'slug:'||(ap.frontmatter->>'source_slug')
-      WHEN NULLIF(ap.frontmatter->>'source_path','') IS NOT NULL THEN 'path:'||(ap.frontmatter->>'source_path') END)=r.okey
-                 WHERE a.generation_id=lg.id AND a.action IN ('published','kept','adopted','revived') AND NOT a.pending))) AS replaced,
-           COALESCE(l.hash = r.hash, false) AS latest,
-           (r.okey IS NOT NULL AND (r.origin_slug IS NULL OR o.id IS NOT NULL) AND NOT COALESCE(((lv.hashes IS NOT NULL AND NOT (lv.hashes <@ ARRAY[r.hash])) OR EXISTS (SELECT 1 FROM derived_generation_items i JOIN derived_generations g ON g.id=i.generation_id
-             JOIN derived_generations lg ON lg.source_id=g.source_id AND lg.kind=g.kind AND lg.owner_key=g.owner_key
-               AND lg.state='live' AND lg.generation>=g.generation
-             WHERE g.source_id=r.source_id AND g.kind='atom' AND g.state IN ('live','superseded')
-               AND i.item_key=r.slug AND i.action='retired'
-               AND EXISTS (SELECT 1 FROM derived_generation_items a JOIN pages ap ON ap.source_id=lg.source_id AND ap.slug=a.item_key
-                 AND ap.type='atom' AND ap.deleted_at IS NULL AND NULLIF(ap.frontmatter->>'imported_from','') IS NULL AND (CASE WHEN NULLIF(ap.frontmatter->>'source_slug','') IS NOT NULL THEN 'slug:'||(ap.frontmatter->>'source_slug')
-      WHEN NULLIF(ap.frontmatter->>'source_path','') IS NOT NULL THEN 'path:'||(ap.frontmatter->>'source_path') END)=r.okey
-                 WHERE a.generation_id=lg.id AND a.action IN ('published','kept','adopted','revived') AND NOT a.pending))), false)
-             AND COALESCE(l.hash = r.hash, false)) AS restorable,
-           (SELECT g.id FROM derived_generation_items i JOIN derived_generations g ON g.id=i.generation_id
-             WHERE g.source_id=r.source_id AND g.kind='atom' AND g.state='live' AND i.item_key=r.slug AND i.action='retired' ORDER BY g.id DESC LIMIT 1) AS ledger_generation
-      FROM retired r
-      LEFT JOIN pages o ON o.source_id=r.source_id AND o.slug=r.origin_slug AND o.deleted_at IS NULL
-      LEFT JOIN live lv ON lv.source_id=r.source_id AND lv.okey=r.okey
-      LEFT JOIN latest l ON l.source_id=r.source_id AND l.okey=r.okey) held WHERE held.restorable)) AND NOT (COALESCE(p.frontmatter->>'retired_by','') IN ('extract-atoms','managed-reextract','stale-atoms','life-chronicle','generation-restore','synthesis-resynthesis','synthesis-cleanup')
+    SELECT c.id, c.source_id, c.slug, CASE WHEN c.origin_slug IS NOT NULL THEN 'page' ELSE 'transcript' END AS origin_kind, c.origin,
+           c.origin_page_id, c.hash, c.retired_at,
+           (c.okey IS NOT NULL AND (c.origin_slug IS NULL OR c.origin_page_id IS NOT NULL)) AS origin_live,
+           (c.hash_replaced OR c.ledger_replaced) AS replaced,
+           (c.okey IS NOT NULL AND COALESCE(c.latest_hash = c.hash, false)) AS latest,
+           (c.okey IS NOT NULL AND (c.origin_slug IS NULL OR c.origin_page_id IS NOT NULL)
+             AND NOT COALESCE(c.hash_replaced OR c.ledger_replaced, false)
+             AND COALESCE(c.latest_hash = c.hash, false)) AS restorable,
+           c.ledger_generation
+      FROM classified c) held WHERE held.restorable)) AND NOT (COALESCE(p.frontmatter->>'retired_by','') IN ('extract-atoms','managed-reextract','stale-atoms','life-chronicle','generation-restore','synthesis-resynthesis','synthesis-cleanup')
     AND p.deleted_at > now() - interval '1 day' * (SELECT COALESCE(MAX(CASE WHEN c.value ~ '^[0-9]{1,3}$' THEN CASE WHEN c.value::int BETWEEN 3 AND 365
   THEN c.value::int END END), 30) FROM config c WHERE c.key = 'generations.restore_days')) AND (NOT EXISTS (SELECT 1 FROM op_checkpoints dop WHERE dop.op = 'derived-origin-park' AND dop.fingerprint = p.id::text) OR p.id = ANY($2::int[]))
       AND EXISTS (SELECT 1 FROM belief_events e WHERE e.source_id = p.source_id AND e.subject_kind = 'coverage')
@@ -449,57 +470,73 @@ export function listUnpricedDerivationModels(raw: EngineRawRead): Promise<Unpric
 
 export interface RestorableAtomRetirementRow { source_id: string; count: number; origins: number; oldest: string | null; newest: string | null; hold_until: string }
 
-const ATOM_RETIREMENTS_CTE_SQL = `WITH retired AS (
+const ATOM_RETIREMENTS_CTE_SQL = `WITH retired AS MATERIALIZED (
       SELECT p.id, p.source_id, p.slug, CASE WHEN NULLIF(p.frontmatter->>'source_slug','') IS NOT NULL THEN 'slug:'||(p.frontmatter->>'source_slug')
       WHEN NULLIF(p.frontmatter->>'source_path','') IS NOT NULL THEN 'path:'||(p.frontmatter->>'source_path') END AS okey, NULLIF(p.frontmatter->>'source_slug','') AS origin_slug,
              COALESCE(NULLIF(p.frontmatter->>'source_slug',''), p.frontmatter->>'source_path') AS origin,
-             regexp_replace(COALESCE(p.frontmatter->>'source_hash',''),'^pending:','') AS hash, p.frontmatter->>'retired_at' AS retired_at
+             regexp_replace(COALESCE(p.frontmatter->>'source_hash',''),'^pending:','') AS hash, p.frontmatter->>'retired_at' AS retired_at,
+             first_value(regexp_replace(COALESCE(p.frontmatter->>'source_hash',''),'^pending:','')) OVER (
+               PARTITION BY p.source_id, CASE WHEN NULLIF(p.frontmatter->>'source_slug','') IS NOT NULL THEN 'slug:'||(p.frontmatter->>'source_slug')
+      WHEN NULLIF(p.frontmatter->>'source_path','') IS NOT NULL THEN 'path:'||(p.frontmatter->>'source_path') END
+               ORDER BY p.frontmatter->>'retired_at' COLLATE "C" DESC NULLS LAST, p.id DESC
+             ) AS latest_hash
         FROM pages p
        WHERE p.type='atom' AND p.deleted_at IS NOT NULL AND p.frontmatter->>'retired_by'='managed-reextract' AND NULLIF(p.frontmatter->>'imported_from','') IS NULL
          AND (p.source_id=ANY($1::text[]))
-    ), retired_origins AS (
-      SELECT DISTINCT source_id, okey FROM retired WHERE okey IS NOT NULL
-    ), latest AS (
-      SELECT DISTINCT ON (source_id, okey) source_id, okey, hash FROM retired WHERE okey IS NOT NULL
-       ORDER BY source_id, okey, retired_at COLLATE "C" DESC NULLS LAST, id DESC
-    ), live AS (
-      SELECT p.source_id, CASE WHEN NULLIF(p.frontmatter->>'source_slug','') IS NOT NULL THEN 'slug:'||(p.frontmatter->>'source_slug')
-      WHEN NULLIF(p.frontmatter->>'source_path','') IS NOT NULL THEN 'path:'||(p.frontmatter->>'source_path') END AS okey, array_agg(DISTINCT regexp_replace(COALESCE(p.frontmatter->>'source_hash',''),'^pending:','')) AS hashes
+    ), retired_origin_set AS MATERIALIZED (
+      SELECT COALESCE(jsonb_object_agg(k, true), '{}'::jsonb) AS s
+        FROM (SELECT DISTINCT jsonb_build_array(source_id, okey)::text AS k FROM retired WHERE okey IS NOT NULL) x
+    ), live_atoms AS MATERIALIZED (
+      SELECT p.source_id, p.slug, CASE WHEN NULLIF(p.frontmatter->>'source_slug','') IS NOT NULL THEN 'slug:'||(p.frontmatter->>'source_slug')
+      WHEN NULLIF(p.frontmatter->>'source_path','') IS NOT NULL THEN 'path:'||(p.frontmatter->>'source_path') END AS okey, regexp_replace(COALESCE(p.frontmatter->>'source_hash',''),'^pending:','') AS hash
         FROM pages p
-        JOIN retired_origins ro ON ro.source_id=p.source_id AND ro.okey=(CASE WHEN NULLIF(p.frontmatter->>'source_slug','') IS NOT NULL THEN 'slug:'||(p.frontmatter->>'source_slug')
-      WHEN NULLIF(p.frontmatter->>'source_path','') IS NOT NULL THEN 'path:'||(p.frontmatter->>'source_path') END)
        WHERE p.type='atom' AND p.deleted_at IS NULL AND NULLIF(p.frontmatter->>'imported_from','') IS NULL AND (p.source_id=ANY($1::text[]))
-       GROUP BY 1, 2
+         AND EXISTS (SELECT 1 FROM retired WHERE okey IS NOT NULL)
+         AND (SELECT s FROM retired_origin_set) ? jsonb_build_array(p.source_id, CASE WHEN NULLIF(p.frontmatter->>'source_slug','') IS NOT NULL THEN 'slug:'||(p.frontmatter->>'source_slug')
+      WHEN NULLIF(p.frontmatter->>'source_path','') IS NOT NULL THEN 'path:'||(p.frontmatter->>'source_path') END)::text
+    ), live_hash_map AS MATERIALIZED (
+      SELECT COALESCE(jsonb_object_agg(k, bounds), '{}'::jsonb) AS m
+        FROM (
+          SELECT jsonb_build_array(source_id, okey)::text AS k, jsonb_build_array(min(hash), max(hash)) AS bounds
+            FROM live_atoms
+           GROUP BY 1
+        ) x
+    ), live_gen_map AS MATERIALIZED (
+      SELECT COALESCE(jsonb_object_agg(k, gen), '{}'::jsonb) AS m
+        FROM (
+          SELECT jsonb_build_array(lg.source_id, lg.owner_key, la.okey)::text AS k, max(lg.generation) AS gen
+            FROM live_atoms la
+            JOIN derived_generation_items a ON a.item_key=la.slug
+             AND a.action IN ('published','kept','adopted','revived') AND NOT a.pending
+            JOIN derived_generations lg ON lg.id=a.generation_id
+             AND lg.source_id=la.source_id AND lg.kind='atom' AND lg.state='live'
+           GROUP BY 1
+        ) x
+    ), classified AS (
+      SELECT r.id, r.source_id, r.slug, r.okey, r.origin_slug, r.origin, r.hash, r.retired_at, r.latest_hash,
+             o.id AS origin_page_id,
+             COALESCE((((SELECT m FROM live_hash_map) -> jsonb_build_array(r.source_id, r.okey)::text) ->> 0) <> r.hash
+               OR (((SELECT m FROM live_hash_map) -> jsonb_build_array(r.source_id, r.okey)::text) ->> 1) <> r.hash, false) AS hash_replaced,
+             COALESCE(bool_or(((SELECT m FROM live_gen_map) ->> jsonb_build_array(g.source_id, g.owner_key, r.okey)::text)::int >= g.generation), false) AS ledger_replaced,
+             max(g.id) FILTER (WHERE g.state='live') AS ledger_generation
+        FROM retired r
+        LEFT JOIN pages o ON o.source_id=r.source_id AND o.slug=r.origin_slug AND o.deleted_at IS NULL
+        LEFT JOIN (
+          derived_generation_items i
+          JOIN derived_generations g ON g.id=i.generation_id AND g.kind='atom' AND g.state IN ('live','superseded')
+        ) ON i.item_key=r.slug AND i.action='retired' AND g.source_id=r.source_id
+       GROUP BY r.id, r.source_id, r.slug, r.okey, r.origin_slug, r.origin, r.hash, r.retired_at, r.latest_hash, o.id
     )
-    SELECT r.id, r.source_id, r.slug, CASE WHEN r.origin_slug IS NOT NULL THEN 'page' ELSE 'transcript' END AS origin_kind, r.origin,
-           o.id AS origin_page_id, r.hash, r.retired_at,
-           (r.okey IS NOT NULL AND (r.origin_slug IS NULL OR o.id IS NOT NULL)) AS origin_live,
-           ((lv.hashes IS NOT NULL AND NOT (lv.hashes <@ ARRAY[r.hash])) OR EXISTS (SELECT 1 FROM derived_generation_items i JOIN derived_generations g ON g.id=i.generation_id
-             JOIN derived_generations lg ON lg.source_id=g.source_id AND lg.kind=g.kind AND lg.owner_key=g.owner_key
-               AND lg.state='live' AND lg.generation>=g.generation
-             WHERE g.source_id=r.source_id AND g.kind='atom' AND g.state IN ('live','superseded')
-               AND i.item_key=r.slug AND i.action='retired'
-               AND EXISTS (SELECT 1 FROM derived_generation_items a JOIN pages ap ON ap.source_id=lg.source_id AND ap.slug=a.item_key
-                 AND ap.type='atom' AND ap.deleted_at IS NULL AND NULLIF(ap.frontmatter->>'imported_from','') IS NULL AND (CASE WHEN NULLIF(ap.frontmatter->>'source_slug','') IS NOT NULL THEN 'slug:'||(ap.frontmatter->>'source_slug')
-      WHEN NULLIF(ap.frontmatter->>'source_path','') IS NOT NULL THEN 'path:'||(ap.frontmatter->>'source_path') END)=r.okey
-                 WHERE a.generation_id=lg.id AND a.action IN ('published','kept','adopted','revived') AND NOT a.pending))) AS replaced,
-           COALESCE(l.hash = r.hash, false) AS latest,
-           (r.okey IS NOT NULL AND (r.origin_slug IS NULL OR o.id IS NOT NULL) AND NOT COALESCE(((lv.hashes IS NOT NULL AND NOT (lv.hashes <@ ARRAY[r.hash])) OR EXISTS (SELECT 1 FROM derived_generation_items i JOIN derived_generations g ON g.id=i.generation_id
-             JOIN derived_generations lg ON lg.source_id=g.source_id AND lg.kind=g.kind AND lg.owner_key=g.owner_key
-               AND lg.state='live' AND lg.generation>=g.generation
-             WHERE g.source_id=r.source_id AND g.kind='atom' AND g.state IN ('live','superseded')
-               AND i.item_key=r.slug AND i.action='retired'
-               AND EXISTS (SELECT 1 FROM derived_generation_items a JOIN pages ap ON ap.source_id=lg.source_id AND ap.slug=a.item_key
-                 AND ap.type='atom' AND ap.deleted_at IS NULL AND NULLIF(ap.frontmatter->>'imported_from','') IS NULL AND (CASE WHEN NULLIF(ap.frontmatter->>'source_slug','') IS NOT NULL THEN 'slug:'||(ap.frontmatter->>'source_slug')
-      WHEN NULLIF(ap.frontmatter->>'source_path','') IS NOT NULL THEN 'path:'||(ap.frontmatter->>'source_path') END)=r.okey
-                 WHERE a.generation_id=lg.id AND a.action IN ('published','kept','adopted','revived') AND NOT a.pending))), false)
-             AND COALESCE(l.hash = r.hash, false)) AS restorable,
-           (SELECT g.id FROM derived_generation_items i JOIN derived_generations g ON g.id=i.generation_id
-             WHERE g.source_id=r.source_id AND g.kind='atom' AND g.state='live' AND i.item_key=r.slug AND i.action='retired' ORDER BY g.id DESC LIMIT 1) AS ledger_generation
-      FROM retired r
-      LEFT JOIN pages o ON o.source_id=r.source_id AND o.slug=r.origin_slug AND o.deleted_at IS NULL
-      LEFT JOIN live lv ON lv.source_id=r.source_id AND lv.okey=r.okey
-      LEFT JOIN latest l ON l.source_id=r.source_id AND l.okey=r.okey`;
+    SELECT c.id, c.source_id, c.slug, CASE WHEN c.origin_slug IS NOT NULL THEN 'page' ELSE 'transcript' END AS origin_kind, c.origin,
+           c.origin_page_id, c.hash, c.retired_at,
+           (c.okey IS NOT NULL AND (c.origin_slug IS NULL OR c.origin_page_id IS NOT NULL)) AS origin_live,
+           (c.hash_replaced OR c.ledger_replaced) AS replaced,
+           (c.okey IS NOT NULL AND COALESCE(c.latest_hash = c.hash, false)) AS latest,
+           (c.okey IS NOT NULL AND (c.origin_slug IS NULL OR c.origin_page_id IS NOT NULL)
+             AND NOT COALESCE(c.hash_replaced OR c.ledger_replaced, false)
+             AND COALESCE(c.latest_hash = c.hash, false)) AS restorable,
+           c.ledger_generation
+      FROM classified c`;
 const ATOM_RETIREMENTS_SQL = `
       SELECT p.source_id, count(*)::int AS count,
              count(DISTINCT c.origin_kind||':'||c.origin)::int AS origins, min(c.retired_at) AS oldest, max(c.retired_at) AS newest,
