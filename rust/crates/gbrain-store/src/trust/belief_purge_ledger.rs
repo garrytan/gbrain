@@ -692,8 +692,9 @@ mod tests {
     }
 
     fn insert(store: &Store, e: &Ev) {
+        let ek = format!("{:04x}", e.n);
         let row: EventInsert = serde_json::from_value(json!({
-            "event_key": format!("{:04x}", e.n), "source_id": e.source, "source_incarnation": e.incarnation,
+            "event_key": ek, "source_id": e.source, "source_incarnation": e.incarnation,
             "page_lifetime": e.lifetime, "slug": "people/a", "subject_kind": e.kind, "subject_key": e.key,
             "event_type": "asserted", "origin": "live", "trust_tier": "owner", "writer_tier": null,
             "tier_basis": "row", "visibility": "world", "publication_id": PUB, "ord": 1,

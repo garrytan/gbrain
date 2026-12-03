@@ -184,12 +184,13 @@ inputs"): `recordDerivationEdges` writes them and `listDerivedRows` reads one ho
 | `countDerivedRowTaint` | `count_derived_row_taint`: pages, takes or timeline entries whose `write_origin` holds a `taint_inputs` key (jsonb `?`), and of those the ones stored `external_untrusted` | `SELECT count(*) FILTER (…) … FROM <table>` |
 | `countDerivedFactTaint` | served by `facts/trust_owner.rs` `count_derived_fact_taint` (rust/docs/store/facts.md) | `SELECT count(*) FILTER (…) … FROM facts` |
 | `countDerivedFactTaint` | `count_derived_fact_taint` in `facts/trust_owner.rs` (rust/docs/store/facts.md): the same count on facts | `SELECT count(*) FILTER (…) … FROM facts` |
-| `stampPageFrontmatter` | `stamp_page_frontmatter`: merges `retired_by`/`retired_at` into soft-deleted pages, or `source_hash` into live `atom` pages; a page the merge leaves unchanged is not written | `UPDATE pages SET frontmatter=frontmatter\|\|jsonb_build_object(…) WHERE …` |
+| `stampPageFrontmatter` | `stamp_page_frontmatter`: merges `retired_by`/`retired_at` into soft-deleted pages, or `source_hash` into live `atom` pages; a page whose stored text the merge leaves as it was is not written, and a merge that changes only a number's scale (`1.50` as `1.5`) is written without a new revision | `UPDATE pages SET frontmatter=frontmatter\|\|jsonb_build_object(…) WHERE …` |
 
 Rust guesses and gaps (1x parity):
 
 - A frontmatter stamp that changes a page moves its revision, as the `gbrain_advance_page_revision` trigger does; a
-  stamp that changes nothing keeps it (Postgres runs the `UPDATE` and the trigger sees no content change either).
+  stamp that changes nothing keeps it (Postgres runs the `UPDATE` and the trigger sees no content change either). A stamp
+  that changes only a number's scale writes its digits and keeps the revision, as jsonb `=` sees no change.
 - `propagateTierLowering` (src/core/trust/propagation.ts) walks the rows derived from a lowered row through
   `derivedRowsFrom`, lowers them and queues `needs_rederive` through `executeRaw`, so on a Rust brain every
   `lowerToDerivedTier` that lowers a row then stops with `raw_sql`.
@@ -290,7 +291,7 @@ the family adds no key prefix. Versions have no by-id index: the version reads s
   no-reader policy (`noReaders`). `pickValidTimeEdition` serves the same callers when the caller's snapshot policy is
   the canonical one for those readers: a version that names readers is visible when one of them is in the policy's
   identity, and a private version when the page's source is a private-readable source and the page is not a pinned
-  question. Both pinned by `test/engine-parity/valid-time-member-reads.test.ts` and `tests/valid_time.rs`.
+  question. Both pinned by `test/engine-parity/valid-time-member-reads.test.ts` and `tests/valid_time.rs`. A labelled-only caller (row 32e-b-5) is served too: its snapshot text adds the labelled-only conjunct of a version, which the store reads as the version's own readers naming the caller or the live page passing the labelled-only test (`live_labelled`, asked once per page, as `getVersions` does), for the pick's visibility and for the successor that withholds a reason. An audience of several identities refuses. Pinned by `test/engine-parity/labelled-only-floors.test.ts`.
 - The other TypeScript members refuse a caller page policy that is not the no-caller one and a cursor, limit or id that is
   not an integer; the trust scan reads pages, facts, takes and timeline entries. The store refuses any other
   table and a NUL byte with `invalid_argument`.

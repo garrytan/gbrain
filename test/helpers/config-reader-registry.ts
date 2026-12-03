@@ -65,6 +65,7 @@ export const INTERNAL_CONFIG_STATE: readonly InternalConfigState[] = [
   { key: 'embedding_migration.state', reason: 'gbrain migrate-embeddings resume state' },
   { key: 'embedding_migration.completed', reason: 'gbrain migrate-embeddings completion marker' },
   { key: 'embed.backfill_skip_reported', reason: 'once-only marker for the embed_backfill_skipped notice on a keyless brain (embed-backfill-submit.ts)' },
+  { key: 'embed.restamp.cursor', reason: 'keyset page-id cursor for the bounded embedding signature restamp (embedding-restamp.ts), bound to the active signature and column; wraps to 0 at end of pages and resets when signature or column changes' },
   { key: 'facts.drain_state', reason: 'facts drain scheduler state (facts/drain.ts)' },
   { key: 'facts.absorb_retry.state', reason: 'dead facts-absorb re-submit set (facts/dead-absorb-retry.ts); gbrain facts retry-dead edits it' },
   { key: 'google.file_modes_notice', reason: 'one-time upgrade notice marker (v0.60.31 migration)' },
@@ -114,6 +115,7 @@ export interface UnresolvedConfigRead {
 const P = 'parameter' as const;
 
 export const UNRESOLVED_CONFIG_READS: readonly UnresolvedConfigRead[] = [
+  { file: 'src/commands/skill-share.ts', expr: 'proposalKey(id)', why: 'non-publishing team skill share proposal record key under SHARE_PROPOSAL_KEY_PREFIX (shared_skills.share_proposal.v1.<uuid>, internal skill-share state)' },
   { file: 'src/core/policy/approvals.ts', expr: 'bindingKey(binding)', why: 'the one-time approval index key of a binding (policy.approval.by.<digest>, internal policy state under the policy.approval. prefix)' },
   { file: 'src/core/policy/approvals.ts', expr: 'index', why: 'pruneApprovalRecords walks the policy.approval.by.<digest> keys listConfigKeys returns (internal policy state)' },
   { file: 'src/core/ledger/store.ts', expr: 'key', why: 'pruneDispatchedIndex walks the ledger.dispatched.<hash> keys listConfigKeys returns (internal ledger state)' },
@@ -137,6 +139,7 @@ export const UNRESOLVED_CONFIG_READS: readonly UnresolvedConfigRead[] = [
   { file: 'src/commands/skillpack/harness.ts', expr: 'key', why: P },
   { file: 'src/core/advisor/collect-setup-smells.ts', expr: 'key', why: P },
   { file: 'src/core/config-db-merge.ts', expr: 'key', why: 'listConfigKeys walk filtered to the cycle. and provider_chat_options. prefixes' },
+  { file: 'src/core/config-snapshot.ts', expr: 'key', why: P },
   { file: 'src/core/config.ts', expr: 'key', why: P },
   { file: 'src/core/connectors/sync.ts', expr: 'key', why: P },
   { file: 'src/core/connectors/sync.ts', expr: 'key', why: P },
@@ -166,6 +169,7 @@ export const UNRESOLVED_CONFIG_READS: readonly UnresolvedConfigRead[] = [
   { file: 'src/core/generations/config.ts', expr: 'bound.key', why: 'readGenerationsConfig walk over GENERATION_BOUNDS (the five generations.* keys, each registered in KNOWN_CONFIG_KEYS)' },
   { file: 'src/core/import-file.ts', expr: 'key', why: P },
   { file: 'src/core/import-screen.ts', expr: 'key', why: P },
+  { file: 'src/core/import-screen.ts', expr: 'key', why: P },
   { file: 'src/core/line-grammar.ts', expr: 'key', why: P },
   { file: 'src/core/line-grammar.ts', expr: 'key', why: P },
   { file: 'src/core/line-grammar.ts', expr: 'key', why: P },
@@ -177,6 +181,8 @@ export const UNRESOLVED_CONFIG_READS: readonly UnresolvedConfigRead[] = [
   { file: 'src/core/model-config.ts', expr: 'opts.deprecatedConfigKey', why: 'model-tier resolver option; callers pass legacy model keys' },
   { file: 'src/core/pace-mode.ts', expr: 'k', why: P },
   { file: 'src/core/page-body/limits.ts', expr: 'key', why: P },
+  { file: 'src/core/persistence/config-snapshot.ts', expr: 'name', why: P },
+  { file: 'src/core/persistence/group-publish.ts', expr: 'name', why: P },
   { file: 'src/core/persistence/group-publish.ts', expr: 'name', why: P },
   { file: 'src/core/persistence/memory-proposals.ts', expr: 'spec.key', why: 'Object.entries walk over PROPOSAL_LIMIT_KEYS (registered in config-runtime-keys.ts)' },
   { file: 'src/core/persistence/page-mutations.ts', expr: 'name', why: P },
@@ -197,8 +203,10 @@ export const UNRESOLVED_CONFIG_READS: readonly UnresolvedConfigRead[] = [
   { file: 'src/core/rust-engine/store-members/config.ts', expr: 'key', why: P },
   // readSyncAdmissionSettingRow reads the sync admission setting under the config key its doctor check names.
   { file: 'src/core/rust-engine/store-members/doctor-checkpoints.ts', expr: 'key', why: P },
-  // link-queries.ts reads the link extraction generation (a registered const key) and hands a `(key) => getConfig(brain,
-  // key)` adapter to effectiveRangesEnabled; the scan reads `brain`, the store member's first argument.
+  // link-queries.ts reads the link extraction generation (a registered const key) and hands `(key) => getConfig(brain,
+  // key)` adapters to primeRelationSemantics and effectiveRangesEnabled; the scan reads `brain`, the store member's
+  // first argument, and the helpers' own getConfig reads carry the keys and are scanned there.
+  { file: 'src/core/rust-engine/store-members/link-queries.ts', expr: 'brain', why: P },
   { file: 'src/core/rust-engine/store-members/link-queries.ts', expr: 'brain', why: P },
   { file: 'src/core/rust-engine/store-members/link-queries.ts', expr: 'brain', why: P },
   // The store getConfig member takes the native brain first and the key second, so the scan reads `brain`; both calls

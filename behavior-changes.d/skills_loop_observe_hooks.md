@@ -1,0 +1,4 @@
+---
+kind: add
+---
+Skills you change by hand or with another tool are now recorded in the local skill save log too (saver observed): with skill loading on, each Claude Code or Codex session start runs gbrain skills saves --refresh in the background, which records skills created, changed or deleted in the folders the harness loads, metadata only (folder, name, hashes, file list, never contents); its first look at a folder records nothing. Each finished save line now carries tree_sha256, a hash over every file in the skill. A tool such as gskills can hear about each save as it happens by placing one owner-only executable in GBRAIN_HOME/.gbrain/hooks/skill-saved.d/; gbrain skills hooks lists them and gbrain doctor reports them as skill_save_hooks. gbrain skills retire and gbrain skills candidates are available now (they were listed as planned before). Guide: docs/guides/skill-development.md#skill-saved-hooks.

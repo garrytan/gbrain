@@ -22,6 +22,7 @@ import { unverifiedExtractionFragment } from '../extraction-review.ts';
 import { privatePagesFilterForCaller } from './private-visibility.ts';
 import { chunkVisibleFilter, requiresSafeChunks, safeChunksFilter, servedTextProjectionFilter } from './safe-chunks.ts';
 import { pageEligibleSql } from '../eligibility/sql.ts';
+import { RETIRED_ATOMS_EXCLUDE_PREFIX } from './source-boost.ts';
 import type { TrustTier } from '../trust/tier.ts';
 
 /**
@@ -129,7 +130,9 @@ export function buildHardExcludeClause(slugColumn: string, prefixes: string[]): 
   if (!prefixes.length) return '';
   const likes = prefixes
     .filter(p => p.length > 0)
-    .map(p => `${slugColumn} LIKE ${buildLikePrefixLiteral(p)}`)
+    .map(p => p === RETIRED_ATOMS_EXCLUDE_PREFIX
+      ? `${slugColumn} LIKE ${buildLikePrefixLiteral(p)} OR ${slugColumn} LIKE 'atoms/%/${escapeLikePattern('_')}%'`
+      : `${slugColumn} LIKE ${buildLikePrefixLiteral(p)}`)
     .join(' OR ');
   if (!likes) return '';
   return `AND NOT (${likes})`;

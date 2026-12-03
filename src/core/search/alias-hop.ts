@@ -5,6 +5,7 @@
  */
 
 import type { SearchResult } from '../types.ts';
+import { isHardExcludedSlug } from './source-boost.ts';
 import { pageLeadSource, projectedLead } from '../page-window/bounded-lead.ts';
 import { isIdentityEntity } from '../entities/resolve.ts';
 import { normalizeAlias } from './alias-normalize.ts';
@@ -74,7 +75,7 @@ export function identityTypeAllowed(type: string | undefined | null, opts: Pick<
 /** True when an identity injection must skip `slug` under the caller's excludes. */
 export function isExcludedIdentity(slug: string, opts: Pick<IdentityTierOpts, 'excludeSlugs' | 'excludeSlugPrefixes'>): boolean {
   if (opts.excludeSlugs?.includes(slug)) return true;
-  return opts.excludeSlugPrefixes?.some((p) => slug.startsWith(p)) ?? false;
+  return opts.excludeSlugPrefixes ? isHardExcludedSlug(slug, opts.excludeSlugPrefixes) : false;
 }
 
 /**

@@ -81,6 +81,8 @@ export interface FileDiagnostics {
   truncated: boolean;
   sessions: number;
   zeroSessionsReason?: string;
+  /** First per-session parse failure when a multi-session store yielded valid sessions around a bad row. */
+  partialError?: string;
   /**
    * File was understood and simply has no importable text turns (a grok
    * session that is only system + tool/reasoning traffic). Not host-format

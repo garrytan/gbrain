@@ -22,6 +22,7 @@ import { runPhaseGradeTakes } from '../src/core/cycle/grade-takes.ts';
 import { runPhaseCalibrationProfile } from '../src/core/cycle/calibration-profile.ts';
 import type { OperationContext } from '../src/core/operations.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import { withEmptyOwnerIdentityMembers } from './helpers/owner-identity-members.ts';
 import { withTakeProposalMembers } from './helpers/take-proposal-members.ts';
 
 function buildCtx(engine: BrainEngine): OperationContext {
@@ -129,11 +130,11 @@ describe('phases consume deadlineAtMs (red on master: option was ignored)', () =
   });
 
   test('calibration_profile with the job budget inside the reserve skips cleanly (warn + deadline_hit)', async () => {
-    const engine = withTakeProposalMembers({
+    const engine = withEmptyOwnerIdentityMembers(withTakeProposalMembers({
       kind: 'pglite',
       async executeRaw<T>(): Promise<T[]> { return [] as T[]; },
       async getConfig() { return null; },
-    } as unknown as BrainEngine);
+    } as unknown as BrainEngine));
     const result = await runPhaseCalibrationProfile(buildCtx(engine), {
       deadlineAtMs: Date.now() - 1,
     });

@@ -6,7 +6,7 @@ This family moves a page to a new slug, keeps the old slug as an alias of the ne
 alias names a page answers to, and keeps a page's contextual retrieval state. In PGLite these are
 the `slug_aliases` and `page_aliases` tables and the `pages.contextual_retrieval_mode` and
 `pages.corpus_generation` columns. The key tag is the reserved `k`. These records were part of format 1 and
-changed no format number; the store is at format 14 now ([format.md](format.md)). Text
+changed no format number; the store is at format 20 now ([format.md](format.md)). Text
 parts of a key are joined with a `0x00` byte.
 
 | Key | Value | Mirrors |
@@ -67,6 +67,9 @@ with notes `rename` (an existing row keeps its notes). Then the old slug's `page
 to the new slug; a row the new slug already had is kept once. Between the two, the rename calls
 `cascade::rename_slug_rows` (PGLite `moveSlugBindings` steps 1-6); the page alias move is steps 7
 and 8.
+
+`brain.recordRenameAlias(sourceId, oldSlug, newSlug)` does the same two writes without moving a page. A source that
+does not exist is `source_not_found` and nothing is written, as the source foreign key of both tables refuses it.
 
 Where this engine differs from PGLite:
 

@@ -525,3 +525,86 @@ fn a_transient_interruption_is_charged_to_the_claim_that_holds_it_and_schedules_
         "$2::uuid"
     );
 }
+
+#[test]
+fn a_deferred_write_is_stamped_running_only_once_it_is_released() {
+    let s = setup();
+    let id = foreground(&s, 1);
+    // Held for its import: the source has not moved off the commit the write waits on.
+    edit(&s, &id, |r| {
+        r.state = "deferred".into();
+        r.extra.insert("deferred_import_from".into(), json!(""));
+    });
+    let refused = s.stamp_lane_head_claim(&stamp(&id)).unwrap_err();
+    assert!(
+        refused.message.contains("writer_upgrade_required"),
+        "{refused:?}"
+    );
+    let row = s.read_write_request_by_id(&id).unwrap().unwrap();
+    assert_eq!(row["state"], "deferred");
+    assert_eq!(row["execution_token"], Value::Null);
+    // The import it waited on moved: the write is released and takes the claim.
+    edit(&s, &id, |r| {
+        r.extra.insert("deferred_import_from".into(), json!("old"));
+    });
+    let claimed = s.stamp_lane_head_claim(&stamp(&id)).unwrap().unwrap();
+    assert_eq!(claimed["state"], "running");
+    assert_eq!(claimed["execution_token"], TOKEN);
+}
+
+fn long_stamp(id: &str) -> ClaimStamp {
+    serde_json::from_value(json!({ "id": id, "token": TOKEN, "leaseMs": 1e30, "phaseJson": null }))
+        .unwrap()
+}
+
+#[test]
+fn a_lease_no_timestamp_can_hold_refuses_every_claim_before_anything_changes() {
+    let s = setup();
+    let a = lane_head(&s, 1, RUN);
+    for refused in [
+        s.stamp_write_claim(&long_stamp(&a)).unwrap_err(),
+        s.stamp_lane_head_claim(&long_stamp(&a)).unwrap_err(),
+    ] {
+        assert!(refused.message.contains("out of range"), "{refused:?}");
+    }
+    let row = s.read_write_request_by_id(&a).unwrap().unwrap();
+    assert_eq!(row["state"], "queued");
+    assert_eq!(row["execution_token"], Value::Null);
+    // A held claim keeps its lease when the renewal's lease is refused.
+    s.stamp_lane_head_claim(&stamp(&a)).unwrap().unwrap();
+    let before = s.read_write_request_by_id(&a).unwrap().unwrap();
+    assert!(s.renew_write_claim(&long_stamp(&a)).is_err());
+    let renew = json!({
+        "kind": "renew_claims", "leaseMs": 1e30,
+        "members": [{ "id": a, "token": TOKEN }],
+    });
+    assert!(
+        s.group_write(&serde_json::from_value(renew).unwrap())
+            .is_err()
+    );
+    assert_eq!(s.read_write_request_by_id(&a).unwrap().unwrap(), before);
+}
+
+#[test]
+fn a_follower_claim_with_a_lease_no_timestamp_can_hold_refuses_and_claims_nothing() {
+    let s = setup();
+    let head = lane_head(&s, 1, RUN);
+    let follower = admit_intent(
+        &s,
+        2,
+        WT,
+        json!({ "kind": "managed_sync_import", "lane": RUN, "group": request_id(1) }),
+    );
+    let claim = json!({
+        "kind": "claim_followers", "worktreeId": WT, "headSequence": "0", "group": format!("sync:{}", request_id(1)),
+        "max": 10, "leaseMs": 1e30, "owner": {},
+    });
+    let refused = s
+        .group_write(&serde_json::from_value(claim).unwrap())
+        .unwrap_err();
+    assert!(refused.message.contains("out of range"), "{refused:?}");
+    for id in [head, follower] {
+        let row = s.read_write_request_by_id(&id).unwrap().unwrap();
+        assert_eq!(row["state"], "queued", "{id}");
+    }
+}

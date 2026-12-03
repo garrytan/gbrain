@@ -1,10 +1,11 @@
 /**
  * The owner-only gate of `gbrain serve --http` and the legacy HTTP transport when the serving process is a second
  * process on the brain host: another process owns the multi-user Rust brain, and this one reaches it as the owner's
- * client (owner-ipc), with no store of its own to open a principal session in. Until per-user access lifts (ruling
- * A1), only the owner's own key gets in on every front. Without the gate, another member's key got in here with no
- * session, and its calls crossed the owner socket as hand reads (owner-ipc/routes.ts OWNER_IPC_REMOTE_HAND_READS) that
- * the owner does not scope by itself.
+ * client (owner-ipc), with no store of its own to open a principal session in. A member's calls from such a process
+ * cross the owner socket as hand reads (owner-ipc/routes.ts OWNER_IPC_REMOTE_HAND_READS), which the brain server does
+ * not yet scope by itself, so a member key stays out here until it does (ruled 2026-11-28); members get in on the
+ * process that owns the store (rust-serve-http*.serial.test.ts). Without the gate, another member's key got in here
+ * with no session.
  *
  * Mode: this process sets GBRAIN_RUST_MULTIUSER=1 in-run (after the preload) and spawns the owner with it; the test
  * asserts the child owns a multi-user store and this engine is its client with `brainMultiuser` true.

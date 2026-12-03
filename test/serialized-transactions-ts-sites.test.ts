@@ -25,9 +25,13 @@ import * as factsPurge from '../src/core/rust-engine/store-members/facts-purge.t
 import * as factsRest from '../src/core/rust-engine/store-members/facts-rest.ts';
 import * as factsWritePath from '../src/core/rust-engine/store-members/facts-write-path.ts';
 import * as fenceHolds from '../src/core/rust-engine/store-members/fence-holds.ts';
+import * as groupPublish from '../src/core/rust-engine/store-members/group-publish-store.ts';
+import * as guestNotes from '../src/core/rust-engine/store-members/guest-notes.ts';
 import * as jobsClientGrants from '../src/core/rust-engine/store-members/jobs-client-grants.ts';
 import * as jobsQueue from '../src/core/rust-engine/store-members/jobs-queue.ts';
 import * as managedSyncOrphans from '../src/core/rust-engine/store-members/managed-sync-orphans.ts';
+import * as managedSyncStore from '../src/core/rust-engine/store-members/managed-sync-store.ts';
+import { SYNC_LOCKING_READS, SYNC_STATEMENTS, type SyncStatementName } from '../src/core/engine-sql/managed-sync-store.ts';
 import * as memoryMutationReads from '../src/core/rust-engine/store-members/memory-mutation-reads.ts';
 import * as secretStore from '../src/core/rust-engine/store-members/secret-store.ts';
 import * as transactionsMembers from '../src/core/rust-engine/store-members/transactions.ts';
@@ -37,6 +41,7 @@ import * as linkQueries from '../src/core/rust-engine/store-members/link-queries
 import * as mentionPass from '../src/core/rust-engine/store-members/mention-pass.ts';
 import * as persistenceAdmission from '../src/core/rust-engine/store-members/persistence-admission.ts';
 import * as persistence from '../src/core/rust-engine/store-members/persistence.ts';
+import * as persistenceUpkeep from '../src/core/rust-engine/store-members/persistence-upkeep.ts';
 import * as publicationJournal from '../src/core/rust-engine/store-members/publication-journal.ts';
 import * as repairApplies from '../src/core/rust-engine/store-members/repair-applies.ts';
 import * as repairBookkeeping from '../src/core/rust-engine/store-members/repair-bookkeeping.ts';
@@ -88,8 +93,8 @@ const ORIGIN = { sourceId: 's', slug: 'a', expectedRevision: null } as never;
 
 /** The engine the store-factory members run on (`this`); none of them reads it before the call. */
 const thisEngine = {} as RustEngine;
-/** A bound clone (inside a transaction): members that open their own transaction outside one run straight through. */
-const boundEngine = { _txScope: {} } as unknown as RustEngine;
+/** An engine whose transaction hands the body the given brain: the derived-link members run in `atomically` (engine.transaction, then openStore). */
+const txEngine = (brain: StoreBrain) => ({ transaction: (fn: (tx: unknown) => unknown) => fn({ openStore: () => ({ brain }) }) }) as unknown as RustEngine;
 
 /** An engine that serves managed mode: topologyStore refuses every call while the managed_persistence hold is on (managed-hold.ts). */
 const managedEngine = { capabilities: new Set(['managed_persistence']) } as unknown as RustEngine;
@@ -117,8 +122,8 @@ const CASES: Array<[site: string, run: (brain: StoreBrain) => Promise<unknown>]>
   ['readPersistenceBrain', async brain => readPersistenceBrain(rustEngine(brain), { lock: 'update' })],
   ['readManagedMode.afterRead', async brain => readManagedMode(takenOverEngine(brain), { lock: 'update' })],
   ['readPersistenceBrain.afterRead', async brain => readPersistenceBrain(takenOverEngine(brain), { lock: 'update' })],
-  ['replaceDerivedLinks.wanted', brain => linkQueries.replaceDerivedLinks(brain, ORIGIN, [], WANTED)],
-  ['replaceDerivedLinksBatch.wanted', brain => linkQueries.replaceDerivedLinksBatch.call(boundEngine, brain, [{ origin: ORIGIN, links: [], opts: WANTED }] as never)],
+  ['replaceDerivedLinks.wanted', brain => linkQueries.replaceDerivedLinks.call(txEngine(brain), brain, ORIGIN, [], WANTED)],
+  ['replaceDerivedLinksBatch.wanted', brain => linkQueries.replaceDerivedLinksBatch.call(txEngine(brain), brain, [{ origin: ORIGIN, links: [], opts: WANTED }] as never)],
   ['readOAuthClientReceiptGrant', brain => accessGrants.readOAuthClientReceiptGrant(brain, 'c', { lock: true })],
   ['readAccessTokenReceiptGrant', brain => accessGrants.readAccessTokenReceiptGrant(brain, UUID, { lock: true })],
   ['readOAuthClientMemberGrant', brain => accessGrants.readOAuthClientMemberGrant(brain, 'c', { lock: true })],
@@ -199,13 +204,20 @@ const CASES: Array<[site: string, run: (brain: StoreBrain) => Promise<unknown>]>
   ['topologyStore.shareLocalWriter', async brain => (await topologyStore.topologyStore.call(managedEngine, brain)).shareLocalWriter(UUID)],
   ['topologyStore.lockWorktrees', async brain => (await topologyStore.topologyStore.call(managedEngine, brain)).lockWorktrees([UUID])],
   ['topologyStore.lockChange', async brain => (await topologyStore.topologyStore.call(managedEngine, brain)).lockChange(UUID)],
+  ['claimGuestNotePublication', brain => guestNotes.claimGuestNotePublication.call(thisEngine, brain, 's', UUID)],
+  ['persistenceUpkeep.lockCompactionReceipt', async brain => (await persistenceUpkeep.persistenceUpkeepStore(brain)).lockCompactionReceipt(UUID, null)],
+  ['persistenceUpkeep.lockRearmableEffects', async brain => (await persistenceUpkeep.persistenceUpkeepStore(brain)).lockRearmableEffects([UUID], 'c')],
+  ['groupPublish.claimFollowers', async brain => (await groupPublish.groupPublishStore.call(managedEngine, brain)).claimFollowers({ worktree_id: UUID, sequence: 1 }, 'sync:g', 1, 1000, {} as never)],
+  ['groupPublish.completeGroup', async brain => (await groupPublish.groupPublishStore.call(managedEngine, brain)).completeGroup([], ['brain'], 'v', null)],
+  ['groupPublish.clearRecoveries', async brain => (await groupPublish.groupPublishStore.call(managedEngine, brain)).clearRecoveries([], ['brain'], UUID)],
+  ['runSyncStatement', brain => managedSyncStore.runSyncStatement.call(managedEngine, brain, 'lease_fence', ['l', 't'])],
 ];
 
 /** The conditional sites called with the lock off: the member is unchanged, so it never refuses. */
 const NO_LOCK: Array<[site: string, run: (brain: StoreBrain) => Promise<unknown>]> = [
   ['readManagedMode', async brain => readManagedMode(rustEngine(brain))],
   ['readPersistenceBrain', async brain => readPersistenceBrain(rustEngine(brain))],
-  ['replaceDerivedLinks.wanted', brain => linkQueries.replaceDerivedLinks(brain, ORIGIN, [])],
+  ['replaceDerivedLinks.wanted', brain => linkQueries.replaceDerivedLinks.call(txEngine(brain), brain, ORIGIN, [])],
   ['writerRelease.configuredSources', async brain => (await writerRelease.writerReleaseStore.call(thisEngine, brain)).configuredSources(false)],
   ['readOAuthClientReceiptGrant', brain => accessGrants.readOAuthClientReceiptGrant(brain, 'c')],
   ['readAccessTokenReceiptGrant', brain => accessGrants.readAccessTokenReceiptGrant(brain, UUID, { lock: false })],
@@ -269,6 +281,19 @@ describe('TypeScript lock skips refuse without serialized_transactions', () => {
 
   test.each(NO_LOCK)('%s without the lock option does not refuse', async (_site, run) => {
     expect(isRefusal(await thrown(() => run(fakeBrain(false))))).toBe(false);
+  });
+
+  test('runSyncStatement refuses at every locking read and at nothing else', async () => {
+    const names = Object.keys(SYNC_STATEMENTS) as SyncStatementName[];
+    const refused: string[] = [];
+    for (const name of names) {
+      const error = await thrown(() => managedSyncStore.runSyncStatement.call(managedEngine, fakeBrain(false), name, []));
+      if (isRefusal(error)) refused.push(name);
+      // A statement that does not lock reaches the store (the fake store throws there).
+      else expect(String((error as Error | undefined)?.message), name).toMatch(/^store call /);
+    }
+    expect(refused.sort()).toEqual([...SYNC_LOCKING_READS].sort());
+    expect(refused.length).toBe(13);
   });
 
   test('a closed store handle (serializedTransactions null) refuses engine_closed, so a lock is never acknowledged on an ended transaction', async () => {

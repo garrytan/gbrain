@@ -156,6 +156,12 @@ const PINS: Pin[] = [
     OR lower(COALESCE(pages.frontmatter->>'status', '')) ~ '(^|[^a-z])(alias|redirect|redirected)([^a-z]|$)')`, params: ['s1', ['people/x', 'people/y']] }],
   },
   {
+    from: "src/core/facts/slot-tagging.ts:108 tagSlots",
+    member: 'listLiveEntityPages',
+    run: e => e.listLiveEntityPages('s1', ['people/x', 'companies/y']),
+    statements: [{ digest: { length: 7755, sha256: '8ce391f1d210acc52bc6d3b2acab52463a09bcba6e618f0a1a7e6dfcc7fa9cf1' }, params: ['s1', ['people/x', 'companies/y']] }],
+  },
+  {
     from: "src/core/facts/subject-infer.ts:257 liveFactEntityPage",
     member: 'readLiveFactEntityPage',
     label: "local",
@@ -246,7 +252,7 @@ const PINS: Pin[] = [
     member: 'listContestedProposalPairs',
     label: "remote, private hidden",
     run: e => e.listContestedProposalPairs([1, 2], { remote: true, excludePrivate: true }),
-    statements: [{ digest: { length: 50374, sha256: 'a3a91758257ac11f8dcf466f56b6dc20cab5423399a4e9e11bf58076479a422f' }, params: [[1, 2]] }],
+    statements: [{ digest: { length: 50660, sha256: 'b513320b4864dc1fc552712b32fc8bc8c420a2a276dc5a698b38cfe888c075c3' }, params: [[1, 2]] }],
   },
   {
     from: "src/core/facts/contested-claims.ts:36 withDecideContested",
@@ -548,7 +554,7 @@ const PINS: Pin[] = [
     member: 'listSlotRows',
     label: "remote, trust floor, two sources",
     run: e => e.listSlotRows(scopeB, [{ source_id: 's1', entity_slug: 'people/x', dimension: 'role' }, { source_id: 's1', entity_slug: 'people/y', dimension: 'city' }]),
-    statements: [{ digest: { length: 26314, sha256: '566a0d10f739436b1ebf4c5e1c3c55683dbe83b740b3cf88f5a95a514e2a56bf' }, params: [['s1', 's2'], ['cli:extract-conversation-facts:terminal:v2', 'cli:extract-conversation-facts:non-extractable:v2', 'cli:extract-conversation-facts:terminal'], ['s1', 's1'], ['people/x', 'people/y'], ['role', 'city']] }],
+    statements: [{ digest: { length: 26457, sha256: '6253faf140051137247cb5f6c486045b6cb73f51ccfd984e4550a935c782f28a' }, params: [['s1', 's2'], ['cli:extract-conversation-facts:terminal:v2', 'cli:extract-conversation-facts:non-extractable:v2', 'cli:extract-conversation-facts:terminal'], ['s1', 's1'], ['people/x', 'people/y'], ['role', 'city']] }],
   },
   {
     from: "src/core/search/fact-relevance.ts:293 poolUnbackedKeys",
@@ -566,7 +572,7 @@ const PINS: Pin[] = [
     member: 'listPoolUnbackedKeys',
     label: "remote, trust floor, two sources",
     run: e => e.listPoolUnbackedKeys(scopeB, ['people/x'], 3),
-    statements: [{ digest: { length: 26129, sha256: '9a3b8ac9c1f38568d08233187437c829ff3bf12c375e3464ee9309b617b2d29f' }, params: [['s1', 's2'], ['cli:extract-conversation-facts:terminal:v2', 'cli:extract-conversation-facts:non-extractable:v2', 'cli:extract-conversation-facts:terminal'], ['people/x'], 3] }],
+    statements: [{ digest: { length: 26272, sha256: '6796a27d1a412e7d265c1fb02f968eb830f0bbf81e7c429710a5f51e81dc9628' }, params: [['s1', 's2'], ['cli:extract-conversation-facts:terminal:v2', 'cli:extract-conversation-facts:non-extractable:v2', 'cli:extract-conversation-facts:terminal'], ['people/x'], 3] }],
   },
   {
     // Master e821edba7f (#10495, #10288): an undated fact ranks as of created_at and is never a call-off cue
@@ -589,7 +595,7 @@ const PINS: Pin[] = [
     member: 'listCallOffCueFacts',
     label: "remote, trust floor, two sources",
     run: e => e.listCallOffCueFacts(scopeB, [{ source_id: 's1', entity_slug: 'people/x' }]),
-    statements: [{ digest: { length: 26443, sha256: '98bd3912b3f7facdcdfe12db86780739356a7c298723e854916eb4a9ceba323a' }, params: [['s1', 's2'], ['cli:extract-conversation-facts:terminal:v2', 'cli:extract-conversation-facts:non-extractable:v2', 'cli:extract-conversation-facts:terminal'], CALL_OFF_REGEX, ['s1'], ['people/x'], 50] }],
+    statements: [{ digest: { length: 26586, sha256: '8682db12a5af2650c48391f20fb6354fce3bc37f9f88aaa650cb5286905af0e3' }, params: [['s1', 's2'], ['cli:extract-conversation-facts:terminal:v2', 'cli:extract-conversation-facts:non-extractable:v2', 'cli:extract-conversation-facts:terminal'], CALL_OFF_REGEX, ['s1'], ['people/x'], 50] }],
   },
   {
     from: "src/core/search/fact-relevance.ts:355 poolEntityPairs",
@@ -607,7 +613,7 @@ const PINS: Pin[] = [
     member: 'listPoolEntityPairs',
     label: "remote, trust floor, every filter",
     run: e => e.listPoolEntityPairs(scopeB, { entities: [{ sourceId: 's1', slug: 'people/x' }], sessionId: 'sess', since: new Date('2026-01-02T03:04:05Z'), grep: 'a_b', includeExpired: true }),
-    statements: [{ digest: { length: 26108, sha256: '6ef200c2a992b158d7e36c34578d1aa1803c7e3b17f78b554ccef82d94fed6ce' }, params: [['s1', 's2'], ['cli:extract-conversation-facts:terminal:v2', 'cli:extract-conversation-facts:non-extractable:v2', 'cli:extract-conversation-facts:terminal'], ['s1'], ['people/x'], 'sess', '2026-01-02T03:04:05.000Z', '%a\\_b%'] }],
+    statements: [{ digest: { length: 26251, sha256: '7348da8e62a3059d2f2b1df793f6fcb79b42fde9014e60fedd6c39c1ef47c40b' }, params: [['s1', 's2'], ['cli:extract-conversation-facts:terminal:v2', 'cli:extract-conversation-facts:non-extractable:v2', 'cli:extract-conversation-facts:terminal'], ['s1'], ['people/x'], 'sess', '2026-01-02T03:04:05.000Z', '%a\\_b%'] }],
   },
   {
     from: 'src/core/search/fact-relevance.ts:224 collectFactCandidates (nearest); the text is the NEW renumbered one, see the header',

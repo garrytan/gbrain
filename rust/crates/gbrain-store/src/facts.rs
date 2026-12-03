@@ -99,6 +99,7 @@ pub mod quote;
 pub mod quoted;
 pub mod recall;
 pub mod reconcile;
+pub mod relevance_history;
 pub mod relink;
 pub mod relink_writes;
 pub mod remember_reads;
@@ -134,13 +135,14 @@ pub(crate) use page_purges::has_page_purges;
 pub use privacy::{LabelledOnly, PrivacyPolicy};
 pub(crate) use privacy::{
     OwnerOnlyCache, access_id, access_readers, caller_version_hidden, chronicle_depth,
-    concept_inputs, declared_slugs, hidden_by_provenance_page, live_labelled,
+    concept_inputs, declared_slugs, edition_hidden, hidden_by_provenance_page, live_labelled,
     names_no_readers_or_rules, owner_reads_page, page_hidden, page_hidden_with, privacy_allows,
-    stamped_rules, successor_withholds_reason, version_hidden,
+    stamped_rules, successor_withholds_reason,
 };
 use privacy::{hidden_by_private_provenance, hidden_by_private_provenance_with};
 pub use widen::VisibilityWidening;
-use widen::{visibility_admits, world_admits};
+use widen::visibility_admits;
+pub(crate) use widen::world_admits;
 
 use crate::chunks::embedding_dimensions;
 use crate::config::read_config;
@@ -164,7 +166,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-const ROW: u8 = 0x01;
+pub(crate) const ROW: u8 = 0x01;
 const BY_SOURCE: u8 = 0x02;
 const BY_ENTITY: u8 = 0x03;
 const BY_PAGE: u8 = 0x04;
@@ -548,9 +550,12 @@ fn index_keys(r: &FactRecord) -> Vec<(Vec<u8>, Option<&'static str>)> {
         &r.value_hash,
         &r.source_markdown_slug,
     ) {
-        let mut key = text_key(STINT, &[&r.source_id, entity, dim, hash, slug]);
-        key.extend_from_slice(&time_bytes(r.valid_from_us));
-        out.push((key, Some(STINT_INDEX)));
+        // A NULL `valid_from` is distinct from every other in the unique index: an undated row holds no stint.
+        if r.valid_from().is_some() {
+            let mut key = text_key(STINT, &[&r.source_id, entity, dim, hash, slug]);
+            key.extend_from_slice(&time_bytes(r.valid_from_us));
+            out.push((key, Some(STINT_INDEX)));
+        }
     }
     out
 }
@@ -651,6 +656,9 @@ pub(crate) fn stint_holder(
     slug: &str,
     valid_from_us: i64,
 ) -> Result<Option<u64>> {
+    if valid_from_us == UNDATED_US {
+        return Ok(None);
+    }
     let mut key = text_key(STINT, &[source_id, entity, dimension, value_hash, slug]);
     key.extend_from_slice(&time_bytes(valid_from_us));
     Ok(read.get(&key)?.as_deref().and_then(keys::be8))
@@ -1471,6 +1479,8 @@ fn new_record(
     if input.confidence_null {
         return Err(not_null("confidence"));
     }
+    // A value that narrows to zero is out of range for a `real`, as `float4in` refuses it.
+    crate::takes::real(confidence, op)?;
     let mut row = FactRecord {
         source_id: source_id.to_string(),
         entity_slug: input.entity_slug.clone(),
@@ -2451,7 +2461,8 @@ fn drop_rekey_duplicates(
             sms?,
             r.dimension.clone()?,
             r.value_hash.clone()?,
-            r.valid_from_us,
+            // `dropRekeyDuplicates` ranks only rows with `valid_from IS NOT NULL`.
+            r.valid_from()?,
         ))
     };
     let moving_ids: HashSet<u64> = moving.iter().map(|r| r.id).collect();

@@ -332,6 +332,67 @@ fn check_seed(read: &dyn KvRead, seed_id: &str) -> Result<SeedManifest> {
     Ok(manifest)
 }
 
+/// Whether the store holds the digest entry of a mark of a page, a fact, a take or a timeline entry with no mark for it:
+/// the trace a follow of v0.60.789.0 or older leaves on a store this build seeded. Such a build keeps no mark of a fact,
+/// a take or a timeline entry, so it stores the entry of a new one and drops the mark, and the entry then tells every
+/// later pass that the store matches the primary. It keeps page marks but read their ids as numbers, so its removal of a
+/// page mark spelled `'007'` cleared the mark of page 7 and left the entry of `'7'`. This build stores every such mark
+/// it is given an entry for, and removes a mark with its entry,
+/// so on a store only it wrote every entry has its mark. A row id spelled other than its number (`'007'`) is skipped: its
+/// removal leaves the mark of the row it spells to the plain spelling (`owner_only_marks::mark_row_id`). The entries are
+/// read [`ROW_MARK_BATCH`] at a time and the check stops at the first batch that holds an entry with no mark, so the
+/// memory it takes does not grow with the marks the store keeps. It runs once per open
+/// (`owner_only_marks::check_mirror_at_open`), never per read.
+pub(crate) fn row_mark_dropped(read: &dyn KvRead) -> Result<bool> {
+    row_mark_dropped_in_batches(read, ROW_MARK_BATCH)
+}
+
+/// The most mark entries [`row_mark_dropped`] holds at once. A scan cannot read other keys while it runs on every store
+/// backend, so each batch is collected first and its marks are looked up after the scan ends.
+const ROW_MARK_BATCH: usize = 512;
+
+pub(crate) fn row_mark_dropped_in_batches(read: &dyn KvRead, batch: usize) -> Result<bool> {
+    let relation = "owner_only_marks";
+    let end = prefix_end(&digest_prefix(relation)).unwrap_or_else(|| vec![0xFF; 64]);
+    let mut start = digest_key(relation, &[]);
+    loop {
+        let mut entries: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+        read.scan(&start, &end, false, &mut |key, value| {
+            entries.push((key.to_vec(), value.to_vec()));
+            entries.len() < batch.max(1)
+        })?;
+        let full = entries.len() >= batch.max(1);
+        for (_, value) in &entries {
+            let entry = Entry::decode(value)?;
+            let (Some(table), Some(row_id)) = (
+                entry.identity.get("row_table"),
+                entry.identity.get("row_id"),
+            ) else {
+                continue;
+            };
+            if !matches!(
+                table.as_str(),
+                "pages" | "facts" | "takes" | "timeline_entries"
+            ) {
+                continue;
+            }
+            let Some(id) = crate::owner_only_marks::mark_row_id(row_id) else {
+                continue;
+            };
+            if !crate::owner_only_marks::is_row_marked(read, table, id)? {
+                return Ok(true);
+            }
+        }
+        match entries.pop() {
+            Some((mut last, _)) if full => {
+                last.push(0);
+                start = last;
+            }
+            _ => return Ok(false),
+        }
+    }
+}
+
 fn check_seed_id(seed_id: &str) -> Result<()> {
     if seed_id.is_empty() || seed_id.contains('\0') {
         return Err(invalid("shadow_seed: the seed id must be non-empty text"));
@@ -549,6 +610,8 @@ impl<'a> Apply<'a> {
     /// Reads what the call needs of the store; first in the write transaction.
     fn begin(&mut self, tx: &mut dyn KvWrite, seed_id: &str) -> Result<()> {
         check_seed(&*tx, seed_id)?;
+        // The first write of a seed that resumed a store at the native number moves it (`seed::claim` does the same).
+        super::set_seeded_format(tx)?;
         self.fences = Fences::load(&*tx, self.relation)?;
         Ok(())
     }
@@ -787,11 +850,24 @@ impl<'a> Apply<'a> {
         }
     }
 
+    /// Whether a row with identity `id` holds the unique natural keys of the relation. A row of an allow rule
+    /// holds its key only while it is live: the Postgres index is partial (`WHERE removed_at IS NULL`), so any
+    /// number of revoked rules share a key, whatever their `removed_at`. A null column is not in an identity.
+    fn holds_keys(&self, id: &Identity) -> bool {
+        match self.relation {
+            "trust_allow_rules" => !id.contains_key("removed_at"),
+            _ => true,
+        }
+    }
+
     /// Whether the row takes a unique natural key its old version did not hold.
     fn moves_key(&self, todo: &Todo) -> bool {
         let Some(old) = &todo.old else {
             return false;
         };
+        if !self.holds_keys(&todo.fresh) {
+            return false;
+        }
         self.follow.unique.iter().any(|set| {
             set.iter().any(|col| todo.fresh.contains_key(*col))
                 && set.iter().any(|col| old.get(*col) != todo.fresh.get(*col))
@@ -848,7 +924,9 @@ impl<'a> Apply<'a> {
                 found.keys_of[i].push(id);
             }
             for (set, index) in unique.iter().zip(&mut by_key) {
-                if set.iter().any(|col| todo.fresh.contains_key(*col)) {
+                if self.holds_keys(&todo.fresh)
+                    && set.iter().any(|col| todo.fresh.contains_key(*col))
+                {
                     let values = set.iter().map(|col| text(&todo.fresh, col)).collect();
                     let next = found.first_row.len();
                     let id = *index.entry(values).or_insert(next);
@@ -868,7 +946,7 @@ impl<'a> Apply<'a> {
             }
             let mut keys: Vec<usize> = by_held.get(&entry.identity).copied().into_iter().collect();
             for (set, index) in unique.iter().zip(&by_key) {
-                if !index.is_empty() {
+                if !index.is_empty() && self.holds_keys(&entry.identity) {
                     let values: KeyValues =
                         set.iter().map(|col| text(&entry.identity, col)).collect();
                     keys.extend(index.get(&values));
@@ -1004,7 +1082,7 @@ impl Store {
             }
         }
         let with_row: BTreeSet<&Vec<u8>> = digests.iter().map(|d| &d.sort).collect();
-        self.write_as(seed_trust(), |tx| {
+        let result = self.write_as(seed_trust(), |tx| {
             let mut apply = Apply::new(relation, generation)?;
             apply.begin(tx, seed_id)?;
             for (sort, key) in &sorts {
@@ -1014,7 +1092,9 @@ impl Store {
             }
             apply.upsert_all(tx, rows, &digests)?;
             apply.finish(tx)
-        })
+        })?;
+        self.publish_seeded_format()?;
+        Ok(result)
     }
 
     /// `replaceInterval(seedId, relation, generation, lo, hi, rows, digests)`: the primary holds
@@ -1047,7 +1127,7 @@ impl Store {
             }
         }
         let given: BTreeSet<&Vec<u8>> = digests.iter().map(|d| &d.sort).collect();
-        self.write_as(seed_trust(), |tx| {
+        let result = self.write_as(seed_trust(), |tx| {
             let mut apply = Apply::new(relation, generation)?;
             apply.begin(tx, seed_id)?;
             // The interval copies a snapshot, not a primary write: like a seed batch, it holds nothing the store did not
@@ -1068,7 +1148,34 @@ impl Store {
                 .fences
                 .raise(tx, lo.as_deref(), hi.as_deref(), generation)?;
             apply.finish(tx)
-        })
+        })?;
+        self.publish_seeded_format()?;
+        Ok(result)
+    }
+
+    /// `storedSeedId()`: the id of the seed that owns the store (the seed record every follow call checks), or `None`
+    /// for a store no seed has written to. Read only. A child that opens the store beside a `seed.json` asks it to
+    /// be sure the store is the one that file names.
+    /// The id of the seed that owns the brain directory `dir`, or `None` when no seed has written to it, read without
+    /// opening the store: `FORMAT` and the format record are checked as an open checks them, then the seed record is
+    /// read from a read-only record file. Nothing is written, and a store at an older native format is read as it is
+    /// (an open would upgrade it first). Errors: `format_unknown`, `store_io` for a record file that is missing or was
+    /// not closed cleanly, `store_locked` while a writable handle has it open.
+    pub fn stored_seed_id_at(dir: &std::path::Path) -> Result<Option<String>> {
+        crate::format::read(dir)?;
+        let kv = crate::redb_kv::RedbReadOnlyKv::open_path(&dir.join(crate::format::RECORDS_FILE))?;
+        let read = crate::kv::Kv::snapshot(&kv)?;
+        if let Some(stored) = get_json::<crate::StoredFormat>(&*read, &keys::meta("format"))? {
+            crate::format::check_version(stored.format_version)?;
+        }
+        Ok(get_json::<SeedManifest>(&*read, &keys::meta(MANIFEST))?
+            .map(|manifest| manifest.seed_id))
+    }
+
+    pub fn stored_seed_id(&self) -> Result<Option<String>> {
+        let read = self.read()?;
+        Ok(get_json::<SeedManifest>(&*read, &keys::meta(MANIFEST))?
+            .map(|manifest| manifest.seed_id))
     }
 
     /// `relationDigest(seedId, relation, lo, hi)`: the entry count and the digest of the entries

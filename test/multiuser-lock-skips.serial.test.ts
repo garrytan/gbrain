@@ -19,6 +19,7 @@ import { loadRustAddon, type RustAddon } from '../src/core/rust-engine/addon-loa
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { openRustEngine, type RustEngine } from '../src/core/rust-engine.ts';
 import { MULTIUSER_PROVEN } from '../src/core/rust-engine/lock-skip-guarantees.ts';
+import { SYNC_LOCKING_READS, type SyncStatementName } from '../src/core/engine-sql/managed-sync-store.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { readManagedMode, readPersistenceBrain } from '../src/core/persistence/managed-mode.ts';
 import { closeOpenLoop, upsertOpenLoop } from '../src/core/loops/loops-store.ts';
@@ -139,6 +140,8 @@ interface Case {
   /** A probe that takes no lock of the member under test: the same change must leave it alone (the rerun above comes from the lock). */
   readonly without?: Probe;
   readonly observe?: (first: unknown, second: unknown) => void;
+  /** The probe commits a write the proof depends on (a claim, a completion): the control runs on an engine of its own. */
+  readonly writes?: true;
 }
 
 /** A barrier of `n` first runs: each run's first call waits until all `n` arrived; a rerun passes at once. */
@@ -187,6 +190,31 @@ const BESPOKE = {
 /** The cycle lock the two cycle-lock guards read, taken by a lease-fenced writer (lane L5, test/helpers/rust-host-fence.ts). */
 const CYCLE_LOCK = 'gbrain-sync:default';
 const RETIRE_TARGET = { cursorKey: 'k', sourceId: 'default', incarnation: null, runId: null, requestId: null } as never;
+
+/** The request id the guest-note claim sets as `gbrain.guest_note`, and the pending request of the cursor row. */
+const GUEST_REQUEST = 'c0000000-0000-4000-8000-0000000000ff';
+
+/** A queued write request of the default source (one per request id), with the worktree and intent the case gives. */
+async function insertRequest(e: RustEngine, requestId: string, slug: string, extra: { worktreeId?: string; intent?: Record<string, unknown> } = {}) {
+  const source = await e.readSourceMembership('default');
+  return e.insertWriteRequest({ principalKind: 'local_cli', principalId: 'lock-skips', requestId, operation: 'put_page', sourceId: 'default',
+    sourceIncarnation: source!.incarnation, pageId: null, slug, worktreeId: extra.worktreeId ?? null, topologyGeneration: null, digest: requestId.slice(-1).repeat(64),
+    intent: extra.intent ?? {}, authority: {}, intentBytes: 10, terminalReservation: 4096, targetKind: 'page', protocolVersion: 1, admitterVersion: 'v-test',
+    admitterHostId: null, counterKeys: ['brain'], clientRequestId: null, state: 'queued', deferredRefreshId: null } as never) as Promise<{ id: string; sequence: string }>;
+}
+
+/** Cancels a queued request outside any transaction (its counters released). */
+const cancelQueued = (e: RustEngine, id: string) => e.cancelWriteRow({ id, state: 'cancelled', expectState: 'queued', expectExecutionToken: null, outcome: null,
+  errorCode: 'cancelled', errorMessage: 'x', consumerVersion: 'v', consumerHostId: null, errorDetail: null, resultBytes: 100, counterKeys: ['brain'], intentBytes: 10,
+  retainedBytes: 512, terminalReservation: 4096, probePurges: false } as never);
+
+/** The locking sync statements a case probes (each must be in SYNC_LOCKING_READS, and every one of those must be probed). */
+const SYNC_PROBED = new Set<string>();
+/** A probe that runs one managed-sync statement through `runSyncStatement` with the parameters `params(ctx)`. */
+function syncProbe(name: SyncStatementName, params: (ctx: any) => unknown[]): Probe {
+  SYNC_PROBED.add(name);
+  return (tx, ctx) => tx.runSyncStatement(name, params(ctx));
+}
 
 const CASES: Case[] = [
   // ------------------------------------------------------------- cycle-lock rows (written only under a host's lease fence)
@@ -617,6 +645,148 @@ const CASES: Case[] = [
     without: (tx, origin) => tx.replaceDerivedLinks(origin, [], { wanted: { producers: ['body'], rows: [], readAt: null } } as never),
     change: (e) => e.insertSource({ id: 'ghost', name: 'ghost', local_path: null, config: {} }),
   },
+  // ---------------------------------------------------------------- guest-note publication (the guest source row)
+  {
+    name: 'guest source row: a writer change committed before the commit reruns claimGuestNotePublication and the rerun reads the new writers',
+    sites: ['claimGuestNotePublication'],
+    setup: async (e) => {
+      await e.insertSource({ id: 'guests', name: 'guests', local_path: null, config: {} });
+      await e.upsertGuestSource('guests', ['member:alice-example'], 'external_untrusted');
+    },
+    probe: async (tx) => (await tx.claimGuestNotePublication('guests', GUEST_REQUEST))?.writers,
+    change: (e) => e.upsertGuestSource('guests', ['member:charlie-example'], 'external_untrusted'),
+    without: (tx) => tx.getConfig('lock_skips.unrelated'),
+    observe: (first, second) => {
+      expect(first).toEqual(['member:alice-example']);
+      expect(second).toEqual(['member:alice-example', 'member:charlie-example']);
+    },
+  },
+  // ---------------------------------------------------------------- the write journal's upkeep and the managed sync's request reads
+  {
+    name: 'write request row: a cancellation committed before the commit reruns the compaction receipt lock and request_for_update',
+    sites: ['persistenceUpkeep.lockCompactionReceipt', 'runSyncStatement'],
+    setup: async (e) => { liftManagedHold(e); return (await insertRequest(e, 'c0000000-0000-4000-8000-000000000001', 'notes/upkeep')).id; },
+    probe: [
+      async (tx, id) => ((await tx.persistenceUpkeepStore()).lockCompactionReceipt(id, null) as Promise<{ state: string } | null>).then((r) => r?.state),
+      syncProbe('request_for_update', (id) => [id]),
+    ],
+    change: (e, id) => cancelQueued(e, id),
+    without: (tx) => tx.getConfig('lock_skips.unrelated'),
+    observe: (first, second) => { if (typeof first === 'string') { expect(first).toBe('queued'); expect(second).toBe('cancelled'); } },
+  },
+  {
+    name: 'effect rows: an effect queued for the request before the commit reruns lockRearmableEffects',
+    sites: ['persistenceUpkeep.lockRearmableEffects'],
+    setup: async (e) => (await insertRequest(e, 'c0000000-0000-4000-8000-000000000002', 'notes/rearm')).id,
+    probe: async (tx, id) => (await tx.persistenceUpkeepStore()).lockRearmableEffects([id], 'withheld_by_mirror'),
+    change: (e, id) => e.insertWithdrawalEffects({ requestId: id, sourceId: 'default', targets: [] }),
+  },
+  // ---------------------------------------------------------------- grouped publication (the follower rows and the counters)
+  {
+    name: 'group rows: a follower cancelled before the commit reruns groupPublish.claimFollowers and the rerun claims nothing',
+    sites: ['groupPublish.claimFollowers'],
+    writes: true,
+    setup: async (e) => {
+      liftManagedHold(e);
+      await addWorktree(e);
+      const head = await insertRequest(e, 'c0000000-0000-4000-8000-000000000003', 'notes/head', { worktreeId: WORKTREE, intent: { group: 'g' } });
+      const follower = await insertRequest(e, 'c0000000-0000-4000-8000-000000000004', 'notes/follower', { worktreeId: WORKTREE, intent: { group: 'g' } });
+      return { head: { worktree_id: WORKTREE, sequence: head.sequence }, follower: follower.id };
+    },
+    probe: async (tx, ctx) => (await (await tx.groupPublishStore()).claimFollowers(ctx.head, 'sync:g', 10, 60_000, { host: 'lock-skips' })).map((r) => r.id),
+    change: (e, ctx) => cancelQueued(e, ctx.follower),
+    observe: (first, second) => { expect((first as string[]).length).toBe(1); expect(second).toEqual([]); },
+  },
+  {
+    name: 'counter rows: a counter change committed before the commit reruns groupPublish.completeGroup and groupPublish.clearRecoveries',
+    sites: ['groupPublish.completeGroup', 'groupPublish.clearRecoveries'],
+    writes: true,
+    setup: async (e) => {
+      liftManagedHold(e);
+      await addWorktree(e);
+      // The counter rows both statements lock (admission creates them; the journal rows here are inserted directly).
+      await e.lockPersistenceCounters(['brain']);
+      const head = await insertRequest(e, 'c0000000-0000-4000-8000-000000000005', 'notes/head', { worktreeId: WORKTREE, intent: { group: 'g' } });
+      const claimed = await insertRequest(e, 'c0000000-0000-4000-8000-000000000006', 'notes/claimed', { worktreeId: WORKTREE, intent: { group: 'g' } });
+      const recovered = await insertRequest(e, 'c0000000-0000-4000-8000-000000000007', 'notes/recovered', { worktreeId: WORKTREE, intent: { group: 'g' } });
+      const bystander = await insertRequest(e, 'c0000000-0000-4000-8000-000000000008', 'notes/bystander');
+      const group = await e.groupPublishStore();
+      const rows = await group.claimFollowers({ worktree_id: WORKTREE, sequence: head.sequence }, 'sync:g', 10, 60_000, { host: 'lock-skips' });
+      const token = (id: string) => rows.find((r) => r.id === id)!.execution_token!;
+      // The recovered member: its recovery recorded, then completed, so its record is a terminal member's to clear.
+      const record = { kind: 'lock-skips' };
+      expect(await group.recordRecoveries([{ id: recovered.id, token: token(recovered.id), record, bytes: 10 }], 10, ['brain'], undefined)).toEqual([recovered.id]);
+      const member = (id: string) => ({ id, token: token(id), outcome: '{}', need: 0, principalKey: 'local_cli:lock-skips', retained: 0 });
+      expect((await group.completeGroup([member(recovered.id)], ['brain'], 'v-test', null)).map((r) => r.id)).toEqual([recovered.id]);
+      return { member: member(claimed.id), recovered: { id: recovered.id, record }, bystander: bystander.id };
+    },
+    probe: [
+      async (tx, ctx) => (await (await tx.groupPublishStore()).completeGroup([ctx.member], ['brain'], 'v-test', null)).map((r) => r.id),
+      async (tx, ctx) => (await tx.groupPublishStore()).clearRecoveries([ctx.recovered], ['brain'], WORKTREE),
+    ],
+    // The bystander's cancellation releases its counters: the brain counter both statements lock changes, and nothing else they read.
+    change: (e, ctx) => cancelQueued(e, ctx.bystander),
+  },
+  // ---------------------------------------------------------------- the managed sync's locking statements (runSyncStatement)
+  {
+    name: 'sync cursor row: a checkpoint write committed before the commit reruns the cursor statements that lock it',
+    sites: ['runSyncStatement'],
+    setup: async (e) => {
+      liftManagedHold(e);
+      await e.runSyncStatement('cursor_insert', ['managed-sync', 'lock-skips', JSON.stringify([{ runId: 'run-1', index: 0, pending: { requestId: GUEST_REQUEST, intent: { kind: 'x' } } }])]);
+      await e.runSyncStatement('cursor_insert', ['managed-connector', 'lock-skips', JSON.stringify([{ keys: [] }])]);
+    },
+    probe: [
+      syncProbe('cursor_keys_locked', () => ['lock-skips']),
+      syncProbe('sync_cursor_fence', () => ['lock-skips']),
+      syncProbe('cursor_head_locked', () => ['lock-skips']),
+      syncProbe('pending_intent_held', () => ['managed-sync', 'lock-skips', JSON.stringify({ kind: 'x' })]),
+      syncProbe('connector_checkpoint_locked', () => ['lock-skips']),
+    ],
+    change: async (e) => {
+      await e.runSyncStatement('checkpoint_touch', ['managed-sync', 'lock-skips']);
+      await e.runSyncStatement('checkpoint_touch', ['managed-connector', 'lock-skips']);
+    },
+    without: (tx) => tx.getConfig('lock_skips.unrelated'),
+  },
+  {
+    name: 'cycle-lock row: a refresh committed before the commit reruns the lease statements that lock it',
+    sites: ['runSyncStatement'],
+    setup: async (e) => {
+      liftManagedHold(e);
+      await registerHostLease(e, 'consumer:lock-skips');
+      return lockCycleUnderFence(e, CYCLE_LOCK);
+    },
+    probe: [
+      syncProbe('lease_fence', (lock) => [lock.id, lock.acquisitionToken]),
+      syncProbe('connector_lease', (lock) => [lock.id, lock.acquisitionToken, lock.acquiredAt]),
+    ],
+    change: async (_e, lock) => { expect(await lock.refresh()).toBe(true); },
+  },
+  {
+    name: 'page row: a page rewritten before the commit reruns pages_revisions_shared',
+    sites: ['runSyncStatement'],
+    setup: async (e) => {
+      liftManagedHold(e);
+      return (await e.putPage('notes/sync', { type: 'note', title: 'S', compiled_truth: 'Body.', timeline: '' })).id;
+    },
+    probe: syncProbe('pages_revisions_shared', (id) => ['default', [id]]),
+    change: (e) => e.putPage('notes/sync', { type: 'note', title: 'S', compiled_truth: 'Changed.', timeline: '' }),
+  },
+  {
+    name: 'worktree row: a worktree registered before the commit reruns worktree_lock and worktree_shared',
+    sites: ['runSyncStatement'],
+    setup: async (e) => { liftManagedHold(e); },
+    probe: [syncProbe('worktree_lock', () => [WORKTREE]), syncProbe('worktree_shared', () => [WORKTREE])],
+    change: addWorktree,
+  },
+  {
+    name: 'source row: a source written before the commit reruns the source statements that share-lock it',
+    sites: ['runSyncStatement'],
+    setup: async (e) => { liftManagedHold(e); },
+    probe: [syncProbe('source_local_path_shared', () => ['default']), syncProbe('source_canonical_git_shared', () => ['default'])],
+    change: (e) => e.updateSourceConfig('default', { canonical: 'git' }),
+  },
 ];
 
 /** The unrelated change of the control run: a config key no case reads. */
@@ -629,7 +799,9 @@ describe('multi-user lock skips: the guarantee that replaces the lock holds with
         const engine = await open();
         const ctx = await c.setup?.(engine);
         // Control: a committed write to a row the member does not read leaves the transaction alone.
-        const control = await rerunsOnChange(engine, (tx) => probe(tx, ctx), unrelatedChange);
+        const controlEngine = c.writes ? await open() : engine;
+        const controlCtx = c.writes ? await c.setup?.(controlEngine) : ctx;
+        const control = await rerunsOnChange(controlEngine, (tx) => probe(tx, controlCtx), unrelatedChange);
         expect(control.runs, `probe ${index} reran on an unrelated write`).toBe(1);
         // The row the SQL locks changes before the commit: the commit is refused and the callback runs again.
         const proof = await rerunsOnChange(engine, (tx) => probe(tx, ctx), (e) => c.change(e, ctx));
@@ -836,5 +1008,10 @@ describe('multi-user lock skips: the guarantee that replaces the lock holds with
     for (const c of [...CASES, ...Object.values(BESPOKE)]) for (const site of c.sites) bySite.set(site, [...(bySite.get(site) ?? []), c.name]);
     expect(own.filter(([site, row]) => !bySite.get(site)?.includes(row.test.slice(FILE.length + 2))).map(([site]) => site)).toEqual([]);
     expect(new Set(CASES.map((c) => c.name)).size).toBe(CASES.length);
+  });
+
+  test('every locking read statement runSyncStatement asserts for is probed by a case, and nothing else is', () => {
+    expect([...SYNC_PROBED].sort()).toEqual([...SYNC_LOCKING_READS].sort());
+    expect(SYNC_LOCKING_READS.size).toBe(13);
   });
 });

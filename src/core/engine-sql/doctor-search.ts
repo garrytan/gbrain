@@ -9,6 +9,8 @@
  * (rust/crates/gbrain-store/src/cli_reads/doctor_search.rs, rust/docs/store/cli-reads-doctor-search.md).
  */
 import type { EngineRawRead } from './cli-reads-ops.ts';
+import { escapeLikePattern } from '../cjk.ts';
+import { RETIRED_ATOMS_EXCLUDE_PREFIX } from '../search/source-boost.ts';
 import { GIT_HOLD_SUMMARY_OP } from './sync-hold-op.ts';
 
 export type { EngineRawRead } from './cli-reads-ops.ts';
@@ -108,6 +110,27 @@ const PAGES_HIDDEN_BY_PREFIX_IN_SOURCES_SQL = `SELECT COUNT(DISTINCT p.id)::int 
          AND p.slug LIKE $1 ESCAPE '\\'
          AND p.source_id = ANY($2::text[])`;
 
+/**
+ * The retired-atoms prefix (`atoms/_`, source-boost.ts RETIRED_ATOMS_EXCLUDE_PREFIX) hides nested retired folders as
+ * well (`atoms/<kind>/_...`), so its count also takes the slugs of that shape (master's doctor read, GST-4658).
+ */
+const RETIRED_ATOMS_HIDDEN_PATTERN = `${escapeLikePattern(RETIRED_ATOMS_EXCLUDE_PREFIX)}%`;
+// chunk-visibility-ok: the exclude-policy audit count with the nested retired-atoms shape added
+const PAGES_HIDDEN_BY_RETIRED_ATOMS_SQL = `SELECT COUNT(DISTINCT p.id)::int AS n
+       FROM pages p
+       JOIN sources s ON s.id = p.source_id
+       WHERE EXISTS (SELECT 1 FROM content_chunks cc WHERE cc.page_id = p.id)
+         AND p.deleted_at IS NULL AND ((p.text_projection_revision = p.knowledge_revision) IS TRUE OR (p.text_projection_revision = '00000000-0000-0000-0000-000000000153'::uuid) IS TRUE) AND NOT s.archived AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'quarantine') AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'pinned_question')
+         AND (p.slug LIKE $1 ESCAPE '\\' OR p.slug LIKE 'atoms/%/\\_%' ESCAPE '\\')`;
+// chunk-visibility-ok: the same statement scoped to the caller's sources
+const PAGES_HIDDEN_BY_RETIRED_ATOMS_IN_SOURCES_SQL = `SELECT COUNT(DISTINCT p.id)::int AS n
+       FROM pages p
+       JOIN sources s ON s.id = p.source_id
+       WHERE EXISTS (SELECT 1 FROM content_chunks cc WHERE cc.page_id = p.id)
+         AND p.deleted_at IS NULL AND ((p.text_projection_revision = p.knowledge_revision) IS TRUE OR (p.text_projection_revision = '00000000-0000-0000-0000-000000000153'::uuid) IS TRUE) AND NOT s.archived AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'quarantine') AND NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'pinned_question')
+         AND (p.slug LIKE $1 ESCAPE '\\' OR p.slug LIKE 'atoms/%/\\_%' ESCAPE '\\')
+         AND p.source_id = ANY($2::text[])`;
+
 /** The statement of each read, for the test that pins them to the text the checks built. */
 export const DOCTOR_SEARCH_SQL = {
   orphanedAliasCounts: ORPHANED_ALIAS_COUNTS_SQL,
@@ -170,9 +193,10 @@ export async function countSegmentedRecentPages(raw: EngineRawRead, sourceIds: s
 
 /** Chunked pages search serves (live, projected, unarchived source, not quarantined or pinned) whose slug matches the LIKE `pattern` (`\` escapes). */
 export async function countPagesHiddenByPrefix(raw: EngineRawRead, pattern: string, sourceIds: string[] | null): Promise<number> {
+  const retired = pattern === RETIRED_ATOMS_HIDDEN_PATTERN;
   const [row] = sourceIds
-    ? await raw<{ n: string | number }>(PAGES_HIDDEN_BY_PREFIX_IN_SOURCES_SQL, [pattern, sourceIds])
-    : await raw<{ n: string | number }>(PAGES_HIDDEN_BY_PREFIX_SQL, [pattern]);
+    ? await raw<{ n: string | number }>(retired ? PAGES_HIDDEN_BY_RETIRED_ATOMS_IN_SOURCES_SQL : PAGES_HIDDEN_BY_PREFIX_IN_SOURCES_SQL, [pattern, sourceIds])
+    : await raw<{ n: string | number }>(retired ? PAGES_HIDDEN_BY_RETIRED_ATOMS_SQL : PAGES_HIDDEN_BY_PREFIX_SQL, [pattern]);
   return Number(row?.n ?? 0);
 }
 

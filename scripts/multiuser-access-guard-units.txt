@@ -1,0 +1,35 @@
+# The access-guard unit files the multi-user trunk's push CI runs, one Bun process per file
+# (.github/workflows/rust-multiuser-selfcheck.yml, job access-guards; scripts/ci-rust-multiuser-access-guards.sh).
+# They pin who may read what on a multi-user Rust brain. One path per line; '#' lines and blank lines are skipped.
+test/rust-access-derivation-coverage.test.ts
+test/access-enforcement-guard.test.ts
+test/access-folder-derivation.test.ts
+test/rust-access-derive.serial.test.ts
+test/rust-access-record.serial.test.ts
+test/shadow-driver-accessor-guard.test.ts
+test/rust-engine-member-access.test.ts
+test/rust-engine-member-families-unique.test.ts
+test/rust-engine-owner-context.test.ts
+test/rust-engine-owner-only-form-in.test.ts
+test/rust-engine-private-reads.test.ts
+test/rust-private-reads-policy.test.ts
+test/rust-privacy-policy-field-names.test.ts
+test/rust-remote-links-writer-policy.test.ts
+test/rust-writer-policy-shapes.test.ts
+test/rust-owner-read-policy.test.ts
+test/rust-served-frame-access-wiring.test.ts
+test/rust-served-member-lists.test.ts
+test/rust-owner-ipc-frame-access.test.ts
+test/rust-owner-ipc-read-classes.test.ts
+test/rust-owner-ipc-remote-scope.test.ts
+test/rust-census-member-pass.test.ts
+test/takes-holders-read-guard.test.ts
+test/owner-label-guard.test.ts
+test/owned-folder-guards.test.ts
+test/write-through-leak-guard-alias-7203.test.ts
+test/raw-query-routing-guard.test.ts
+test/n3-typed-read-guards.test.ts
+test/remote-read-floor.test.ts
+test/policy-enforcement.test.ts
+test/shadow-evidence.test.ts
+test/engine-sql-caller-raw-sql-pins.test.ts

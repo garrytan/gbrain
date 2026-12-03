@@ -15,7 +15,7 @@ use super::{
 };
 use crate::cli_reads::pg_text::pg_lower;
 use crate::journal::request_held_staging_ids;
-use crate::kv::KvRead;
+use crate::kv::{KvRead, prefix_end};
 use crate::links::no_nul;
 use crate::{Result, Store, StoreError};
 use serde_json::{Value, json};
@@ -68,6 +68,72 @@ pub(super) fn recorded_by_live(read: &dyn KvRead) -> Result<HashSet<(String, Str
         }
     }
     Ok(out)
+}
+
+/// One claim-sweep chunk: the source's texts that no manifest row names, after `after` in sha order, at most
+/// `CLAIM_SWEEP_ROWS` of them, ending before the first text at or past `chunk_bytes` bytes of the texts before it. The scan
+/// starts at the first key after the cursor and stops at the chunk's end, so it reads the chunk's rows and no record of the
+/// rest of the source (`ORDER BY t.sha256 LIMIT 4096` over `sha256 > cursor`). A record is read when the scan reaches it.
+fn claim_chunk(
+    read: &dyn KvRead,
+    source_id: &str,
+    prefix: &[u8],
+    after: &[u8],
+    named: &HashSet<(String, String)>,
+    chunk_bytes: i64,
+) -> Result<Vec<(Vec<u8>, String, TextRecord)>> {
+    // The smallest sha above the cursor is the cursor with a zero byte appended.
+    let mut from = prefix.to_vec();
+    from.extend_from_slice(after);
+    from.push(0);
+    let end = prefix_end(prefix).unwrap_or_else(|| vec![0xFF; 64]);
+    let mut chunk = Vec::new();
+    let mut running = 0i64;
+    let mut failure = None;
+    read.scan(&from, &end, false, &mut |key, value| {
+        let sha = &key[prefix.len()..];
+        let hex = to_hex(sha);
+        if named.contains(&(source_id.to_string(), hex.clone())) {
+            return true;
+        }
+        if chunk.len() == CLAIM_SWEEP_ROWS {
+            return false;
+        }
+        #[cfg(test)]
+        probe::note_text_read();
+        let text = match serde_json::from_slice::<TextRecord>(value) {
+            Ok(text) => text,
+            Err(e) => {
+                failure = Some(StoreError::from(e));
+                return false;
+            }
+        };
+        // `sum(byte_len) OVER (ORDER BY sha256) - byte_len`: the bytes before this text. The sum only grows, so the
+        // first text at or past `chunk_bytes` ends the chunk.
+        let before = running;
+        running += text.byte_len;
+        if before >= chunk_bytes {
+            return false;
+        }
+        chunk.push((key.to_vec(), hex, text));
+        true
+    })?;
+    failure.map_or(Ok(chunk), Err)
+}
+
+/// What the claim sweep read, for the test that bounds it.
+#[cfg(test)]
+mod probe {
+    use std::cell::Cell;
+
+    thread_local! {
+        /// The text records the claim sweep deserialized on this thread.
+        pub(super) static TEXTS_READ: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(super) fn note_text_read() {
+        TEXTS_READ.with(|n| n.set(n.get() + 1));
+    }
 }
 
 impl Store {
@@ -175,27 +241,7 @@ impl Store {
             let mut prefix = kind_key(TEXT);
             prefix.extend_from_slice(source_id.as_bytes());
             prefix.push(0);
-            // `ORDER BY t.sha256 LIMIT 4096`: the key order is the sha order.
-            let mut chunk: Vec<(Vec<u8>, String, TextRecord)> = Vec::new();
-            let mut running = 0i64;
-            for (key, text) in collect::<TextRecord>(&*tx, &prefix)? {
-                let sha = key[prefix.len()..].to_vec();
-                let hex = to_hex(&sha);
-                if sha <= after || named.contains(&(source_id.to_string(), hex.clone())) {
-                    continue;
-                }
-                if chunk.len() == CLAIM_SWEEP_ROWS {
-                    break;
-                }
-                // `sum(byte_len) OVER (ORDER BY sha256) - byte_len`: the bytes before this text. The sum only grows, so the
-                // first text at or past `chunk_bytes` ends the chunk.
-                let before = running;
-                running += text.byte_len;
-                if before >= chunk_bytes {
-                    break;
-                }
-                chunk.push((key, hex, text));
-            }
+            let chunk = claim_chunk(&*tx, source_id, &prefix, &after, &named, chunk_bytes)?;
             let last = chunk.last().map(|(_, hex, _)| hex.clone());
             let recorded = recorded_by_live(&*tx)?;
             let mut deleted = Vec::new();
@@ -218,5 +264,164 @@ impl Store {
             shas.sort();
             Ok(json!({ "last": last, "deleted": shas }))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sha2::{Digest, Sha256};
+
+    /// The texts `claim 00000 even` ... of varying lengths, staged in the default source; `(sha bytes, body)` in sha order.
+    fn staged(store: &Store, count: usize) -> Vec<(Vec<u8>, String)> {
+        let mut bodies = Vec::new();
+        let mut inputs = Vec::new();
+        for i in 0..count {
+            let kind = if i % 2 == 0 { "even" } else { "odd" };
+            let body = format!("claim {i:05} {kind}{}\n", "x".repeat(i % 7));
+            inputs.push(crate::page_body::SegmentTextInput {
+                sha256: to_hex(&Sha256::digest(body.as_bytes())),
+                body: to_hex(body.as_bytes()),
+                line_count: 1,
+            });
+            bodies.push((Sha256::digest(body.as_bytes()).to_vec(), body));
+        }
+        store
+            .stage_segment_texts("default", &inputs, &Default::default())
+            .unwrap();
+        bodies.sort();
+        bodies
+    }
+
+    /// The statement as the SQL reads it, over every text in sha order: `sha256 > cursor`, `LIMIT 4096`, the bytes before a
+    /// text under `chunk_bytes`. `(last sha hex, the chunk's bodies)`.
+    fn expected(
+        texts: &[(Vec<u8>, String)],
+        after: &[u8],
+        chunk_bytes: i64,
+    ) -> (Option<String>, Vec<String>) {
+        let mut chunk: Vec<&(Vec<u8>, String)> = Vec::new();
+        let mut running = 0i64;
+        for text in texts.iter().filter(|(sha, _)| sha.as_slice() > after) {
+            if chunk.len() == CLAIM_SWEEP_ROWS {
+                break;
+            }
+            let before = running;
+            running += text.1.len() as i64;
+            if before >= chunk_bytes {
+                break;
+            }
+            chunk.push(text);
+        }
+        (
+            chunk.last().map(|(sha, _)| to_hex(sha)),
+            chunk.iter().map(|(_, body)| body.clone()).collect(),
+        )
+    }
+
+    fn read_count() -> usize {
+        probe::TEXTS_READ.with(|n| n.get())
+    }
+
+    fn sweep(store: &Store, cursor: &str, forms: &[&str], chunk_bytes: i64) -> (Value, usize) {
+        probe::TEXTS_READ.with(|n| n.set(0));
+        let forms: Vec<String> = forms.iter().map(|f| f.to_string()).collect();
+        let out = store
+            .sweep_page_texts_for_claims("default", cursor, &forms, chunk_bytes)
+            .unwrap();
+        (out, read_count())
+    }
+
+    #[test]
+    fn a_claim_sweep_chunk_reads_its_rows_not_the_whole_source() {
+        let store = crate::test_support::store();
+        let texts = staged(&store, 600);
+        // A 100-byte budget takes a handful of texts (20 to 26 bytes each) and stops at the first one at or past it.
+        let (first, read) = sweep(&store, "", &["no such claim"], 100);
+        let (last, bodies) = expected(&texts, &[], 100);
+        assert_eq!(first, json!({ "last": last, "deleted": [] }));
+        assert!((4..=6).contains(&bodies.len()), "{} rows", bodies.len());
+        assert!(
+            read <= bodies.len() + 1,
+            "a chunk of {} rows read {read} of 600 texts",
+            bodies.len()
+        );
+        // From a cursor deep in the source it reads from there: the texts before the cursor are not read.
+        let cursor = to_hex(&texts[500].0);
+        let (next, read) = sweep(&store, &cursor, &["no such claim"], 100);
+        let (last, bodies) = expected(&texts, &texts[500].0, 100);
+        assert_eq!(next, json!({ "last": last, "deleted": [] }));
+        assert!(
+            read <= bodies.len() + 1,
+            "a chunk of {} rows after the cursor read {read} of 600 texts",
+            bodies.len()
+        );
+        // A chunk at the row limit reads one text more than the limit and no further.
+        let (_, read) = sweep(&store, "", &["no such claim"], i64::MAX);
+        assert_eq!(read, 600, "a budget that fits the source reads all of it");
+    }
+
+    #[test]
+    fn a_claim_sweep_chunk_has_the_rows_order_and_cursor_of_the_whole_source_read() {
+        let store = crate::test_support::store();
+        let count = CLAIM_SWEEP_ROWS + 120;
+        let texts = staged(&store, count);
+        let forms = ["no such claim"];
+        let cursors: Vec<Vec<u8>> = vec![
+            vec![],
+            vec![0x80],
+            vec![0x80, 0x01],
+            texts[0].0.clone(),
+            texts[1000].0.clone(),
+            // A cursor that is no sha: the first key after it, not the one at it.
+            {
+                let mut c = texts[2000].0.clone();
+                c[31] = c[31].wrapping_sub(1);
+                if c.as_slice() > texts[2000].0.as_slice() {
+                    texts[1999].0.clone()
+                } else {
+                    c
+                }
+            },
+            texts[count - 1].0.clone(),
+            vec![0xff; 32],
+        ];
+        for after in &cursors {
+            for chunk_bytes in [0, 1, 25, 100, 5_000, 40_000, i64::MAX] {
+                let (got, read) = sweep(&store, &to_hex(after), &forms, chunk_bytes);
+                let (last, bodies) = expected(&texts, after, chunk_bytes);
+                assert_eq!(
+                    got,
+                    json!({ "last": last, "deleted": [] }),
+                    "after {} for {chunk_bytes} bytes",
+                    to_hex(after)
+                );
+                assert!(
+                    read <= bodies.len() + 1,
+                    "{read} read for {} rows",
+                    bodies.len()
+                );
+            }
+        }
+        // The full chunk is the 4096 limit, with the 4097th text left for the next statement.
+        let (full, _) = sweep(&store, "", &forms, i64::MAX);
+        assert_eq!(full["last"], json!(to_hex(&texts[CLAIM_SWEEP_ROWS - 1].0)));
+        // What it deletes: the texts of the chunk holding a form, in sha order, and no others.
+        let cursor = to_hex(&texts[3990].0);
+        let (swept, _) = sweep(&store, &cursor, &["even"], i64::MAX);
+        let (last, bodies) = expected(&texts, &texts[3990].0, i64::MAX);
+        let want: Vec<String> = texts
+            .iter()
+            .filter(|(_, body)| bodies.contains(body) && body.contains("even"))
+            .map(|(sha, _)| to_hex(sha))
+            .collect();
+        assert_eq!(swept, json!({ "last": last, "deleted": want }));
+        let left = store
+            .read_segment_texts(
+                "default",
+                &texts.iter().map(|(s, _)| to_hex(s)).collect::<Vec<_>>(),
+            )
+            .unwrap();
+        assert_eq!(left.len(), count - want.len());
     }
 }

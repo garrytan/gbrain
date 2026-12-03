@@ -438,7 +438,11 @@ export async function readOpCheckpointCompletedKeys(raw: EngineRawRead, op: stri
 }
 
 /** The forecast journal's filters (forecast-journal.ts readPredictions). */
-export interface PredictionQuery { sourceIds: string[] | null; holder: string | null; about: string | null; since: string | null; until: string | null }
+export interface PredictionQuery {
+  sourceIds: string[] | null; holder: string | null; about: string | null; since: string | null; until: string | null;
+  /** Owner-holder aliases: when set and non-empty, a take of any of them matches and `holder` is ignored. */
+  holders?: readonly string[] | null;
+}
 /** One prediction (forecast-journal.ts TakeRow). */
 export interface PredictionRow {
   id: number | string; source_id: string; page_slug: string; row_num: number; claim: string; kind: string; holder: string; weight: number | string | null;
@@ -453,12 +457,12 @@ export async function readForecastPredictions(raw: EngineRawRead, q: PredictionQ
        FROM takes t JOIN pages p ON p.id = t.page_id
       WHERE p.deleted_at IS NULL AND t.active AND t.kind <> 'fact'
         AND ($1::text[] IS NULL OR p.source_id = ANY($1::text[]))
-        AND ($2::text IS NULL OR t.holder = $2)
+        AND ($2::text[] IS NULL OR t.holder = ANY($2::text[]))
         AND ($3::text IS NULL OR left(p.slug, length($3)) = $3)
         AND ($4::text IS NULL OR t.since_date >= $4)
         AND ($5::text IS NULL OR t.since_date <= $5)
       ORDER BY p.source_id COLLATE "C", p.slug COLLATE "C", t.row_num`,
-    [q.sourceIds, q.holder, q.about, q.since, q.until]);
+    [q.sourceIds, q.holders?.length ? [...q.holders] : q.holder ? [q.holder] : null, q.about, q.since, q.until]);
 }
 
 /** A ledger event that dates a prediction (forecast-journal.ts recordedPredictionTimes). */

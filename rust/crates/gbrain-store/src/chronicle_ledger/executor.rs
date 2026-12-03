@@ -11,10 +11,11 @@ use super::{LedgerRecord, decode, page_prefix, row_key, row_prefix};
 use crate::chronicle_state::ChronicleLedgerRow;
 use crate::cli_reads::entities::arrow_text;
 use crate::env::iso;
-use crate::error::{PAGE_NOT_FOUND, Result, StoreError};
+use crate::error::{PAGE_NOT_FOUND, Result, SOURCE_NOT_FOUND, StoreError};
 use crate::kv::{KvRead, scan_prefix};
 use crate::pages::{PageRecord, all_pages, read_page, read_page_by_id};
 use crate::persistence::projection_queue::parse_timestamptz;
+use crate::sources::read_source;
 use crate::timeline::{TimelineRecord, recompute_latest, remove_entry};
 use crate::{Store, get_json, keys, put_json};
 use serde::Deserialize;
@@ -242,6 +243,13 @@ impl Store {
         };
         let now = self.env.now_micros();
         self.write(|tx| {
+            // The foreign keys of `chronicle_page_state`, checked in that order, in the transaction that writes.
+            if read_source(&*tx, &q.source_id)?.is_none() {
+                return Err(StoreError::new(
+                    SOURCE_NOT_FOUND,
+                    format!("queueCampaignRow: no source {:?}", q.source_id),
+                ));
+            }
             if q.page_id < 0 || read_page_by_id(&*tx, q.page_id as u64)?.is_none() {
                 return Err(StoreError::new(
                     PAGE_NOT_FOUND,
@@ -415,7 +423,7 @@ impl Store {
                     "compiled_truth": compiled,
                     "body_storage": if segmented { "segmented" } else { "inline" },
                     "body_bytes": body_bytes,
-                    "frontmatter": crate::jsonb::order_map(p.frontmatter.clone()),
+                    "frontmatter": crate::jsonb::order_map((*p.frontmatter).clone()),
                     "effective_date": p.effective_date_us.map(iso),
                     "effective_date_source": p.effective_date_source,
                     "content_hash": p.content_hash,
@@ -563,7 +571,7 @@ impl Store {
             .transpose()?;
         self.update_row(k, |r| {
             r.next_attempt_at = at.clone();
-            true
+            Ok(true)
         })
     }
 
@@ -576,16 +584,33 @@ impl Store {
     ) -> Result<()> {
         self.update_row(k, |r| {
             if r.cost_attempts.contains(&attempt) {
-                return false;
+                return Ok(false);
             }
-            r.cost_usd = Some(r.cost_usd.unwrap_or(0.0) + cost_usd);
+            // The sum is a NUMERIC in SQL; a total this store cannot hold as a finite amount is refused before the
+            // amount or the attempt marker is written.
+            let total = r.cost_usd.unwrap_or(0.0) + cost_usd;
+            if !total.is_finite() {
+                return Err(StoreError::invalid(
+                    "addAttemptCost: value out of range: overflow",
+                ));
+            }
+            r.cost_usd = Some(total);
             r.cost_attempts.push(attempt);
-            true
+            Ok(true)
         })
     }
 
     /// `finish(key, f)`: records the outcome while the row is still at attempt `f.attempt`.
     pub fn chronicle_finish(&self, k: &ChronicleKeyTuple, f: &ChronicleFinish) -> Result<()> {
+        // The ledger's states (`chronicle_page_state_state_check`); any other is refused with no column changed.
+        if !matches!(
+            f.state.as_str(),
+            "pending" | "skipped" | "extracted" | "failed"
+        ) {
+            return Err(StoreError::invalid(
+                "finish: state must be pending, skipped, extracted or failed",
+            ));
+        }
         let next = f
             .next_attempt_at
             .as_ref()
@@ -594,7 +619,7 @@ impl Store {
         let now = self.env.now_micros();
         self.update_row(k, |r| {
             if r.attempts != f.attempt {
-                return false;
+                return Ok(false);
             }
             r.state = f.state.clone();
             r.reason = f.reason.clone();
@@ -615,21 +640,21 @@ impl Store {
             }
             r.judge_input_failures += f.failures;
             r.updated_at = now;
-            true
+            Ok(true)
         })
     }
 
     fn update_row(
         &self,
         k: &ChronicleKeyTuple,
-        change: impl Fn(&mut LedgerRecord) -> bool,
+        change: impl Fn(&mut LedgerRecord) -> Result<bool>,
     ) -> Result<()> {
         let Some(key) = tuple_key(k) else {
             return Ok(());
         };
         self.write(|tx| {
             if let Some(mut r) = get_json::<LedgerRecord>(&*tx, &key)?
-                && change(&mut r)
+                && change(&mut r)?
             {
                 put_json(tx, &key, &r)?;
             }

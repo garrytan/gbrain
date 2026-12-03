@@ -63,6 +63,7 @@ import { takesOperations } from './ops/takes.ts';
 import { tagsOperations } from './ops/tags.ts';
 import { linksOperations } from './ops/links.ts';
 import { timelineOperations } from './ops/timeline.ts';
+import { viewsOperations } from './ops/views.ts';
 
 // MANAGED_LINK_SOURCES moved to ops/links.ts with the add_link op; re-exported
 // so every existing importer of operations.ts is unchanged.
@@ -175,6 +176,7 @@ export const operations: Operation[] = [
   ...linksOperations,
   // Timeline (add_timeline_entry, get_timeline) — ops/timeline.ts
   ...timelineOperations,
+  ...viewsOperations,
   // Admin (get_stats, get_health, run_doctor, get_versions, revert_version
   // + get_brain_identity) — ops/admin.ts; get_write_attribution — ops/attribution.ts; confirm_memory — ops/trust.ts
   ...adminOperations, ...attributionOperations, ...trustOperations,

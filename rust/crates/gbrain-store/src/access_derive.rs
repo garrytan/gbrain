@@ -1796,7 +1796,13 @@ fn derive_fact(
             let baseline_cur = reference(cur2, base_patch, !open, s);
             let baseline = fact_fragment(form, &baseline_cur, cx);
             if text == baseline {
-                return Some(fact_flags(&baseline, s));
+                let mut m = fact_flags(&baseline, s);
+                // `recordRenderingFlag(base)`: the baseline renders inside a caller record (the open form, or any record
+                // with a remote policy), where the folder state is the record's own, never the live pending prefixes.
+                if baseline_cur.is_some() {
+                    m.insert("callerRecord".into(), json!(true));
+                }
+                return Some(m);
             }
         }
         if !caller_readers {
@@ -1903,6 +1909,8 @@ fn derive_fact(
                     m.insert("provenancePrivacyOff".into(), json!(true));
                 }
                 merge_flags(&mut m, &grants.flags);
+                // `recordRenderingFlag(record)`: every reader record renders inside a caller record.
+                m.insert("callerRecord".into(), json!(true));
                 // A member's lineage read (never an owner record: its text holds no lineage reference). The lineage case of the
                 // first form is read off the canonical text (the provenance page judged by lineage); the second form has none.
                 if kind.member_lineage {
@@ -1963,9 +1971,70 @@ fn derive_floor_policy(cur: &Cur, s: &AccessSettings) -> Derived {
     if text == fresh {
         return floor(&fresh, !a.restricted);
     }
+    if let Some((record, flags)) = match_floor_record(cur, s, &text) {
+        let Derived::Value(Value::Object(mut m)) = floor(&record, !a.restricted) else {
+            unreachable!("floor is a value")
+        };
+        merge_flags(&mut m, &flags);
+        return Derived::Value(Value::Object(m));
+    }
     Derived::Refuse(
-        "the remote provenance floor for a caller whose labelled-only grant, folder coverage or relaxed privacy changes it",
+        "the remote provenance floor for a caller whose labelled-only audience, relaxed privacy or other grants change it",
     )
+}
+
+/// `matchFloorRecord(text)` (private-provenance.ts): the remote provenance floor of a labelled-only caller, or of a caller
+/// whose record holds pending folder prefixes, when the caller's text equals the floor rendered for a fresh record of exactly
+/// those grants (its `restricted` and `owner` flags, its folder coverage, and for a labelled-only caller its identity,
+/// satisfied rules, actor and lineage read). None for any other caller, a labelled-only audience of several identities and
+/// an owner that is also labelled-only. The flags are `labelledOnly`, `folderCoverage` and `callerRecord`.
+fn match_floor_record(
+    cur: &Cur,
+    s: &AccessSettings,
+    text: &FactKey,
+) -> Option<(FactKey, Map<String, Value>)> {
+    let a = eff(cur, s);
+    let labelled = a.labelled_only;
+    let cov = a.folder_coverage.clone();
+    if !labelled && cov.is_empty() {
+        return None;
+    }
+    if labelled && a.owner {
+        return None;
+    }
+    let grants = caller_reference(cur, s)?;
+    let mut patch = Patch {
+        restricted: Some(a.restricted),
+        owner: Some(a.owner),
+        ..Patch::default()
+    };
+    if !cov.is_empty() {
+        patch.folder_coverage = Some(cov.clone());
+    }
+    if labelled {
+        patch.identity = Some(a.identity.clone());
+        patch.satisfied_rule_ids = Some(a.satisfied_rule_ids.clone());
+        if let Some(actor) = a.actor.clone() {
+            patch.actor = Some(Some(actor));
+        }
+        patch = with_grants(patch, &grants.record);
+    }
+    let sql = fact_floor(&reference(cur, patch, false, s), Cx { s, norm: true });
+    if *text != sql {
+        return None;
+    }
+    let mut flags = Map::new();
+    if let Some(l) = grants.flags.get("labelledOnly").filter(|_| labelled) {
+        flags.insert("labelledOnly".into(), l.clone());
+    }
+    if !cov.is_empty() {
+        flags.insert(
+            "folderCoverage".into(),
+            serde_json::to_value(&cov).unwrap_or(Value::Null),
+        );
+    }
+    flags.insert("callerRecord".into(), json!(true));
+    Some((sql, flags))
 }
 
 /// `storeMemberReadPolicy` and `storeOwnerReadPolicy`.
@@ -2113,12 +2182,19 @@ fn derive_remote_floor(cur: &Cur, s: &AccessSettings) -> Derived {
         ..Patch::default()
     };
     let fresh = fact_floor(&fresh_record(&patch, s), cx);
-    if got != fresh {
-        return Derived::Refuse(
-            "a remote provenance floor the store does not model (a labelled-only caller, folder coverage or a relaxed privacy setting)",
-        );
+    if got == fresh {
+        return floor(&fresh, a.restricted);
     }
-    floor(&fresh, a.restricted)
+    let Some((record, flags)) = match_floor_record(cur, s, &got) else {
+        return Derived::Refuse(
+            "a remote provenance floor the store does not model (a labelled-only audience, a relaxed privacy setting or other grants)",
+        );
+    };
+    let Derived::Value(Value::Object(mut m)) = floor(&record, a.restricted) else {
+        unreachable!("floor is a value")
+    };
+    merge_flags(&mut m, &flags);
+    Derived::Value(Value::Object(m))
 }
 
 /// `callerMember()` (access/member-facts.ts).
@@ -2228,7 +2304,8 @@ fn derive_visibility(cur: &Cur, s: &AccessSettings, list: Option<&[String]>) -> 
             let fresh_pfs = eff(&fresh_cur, s).private_fact_sources;
             let mut m = Map::new();
             if let Some(member) = caller_member(&fresh_cur, s) {
-                // `callerReadersPagePolicy(readers)`, or `callerFoldersPagePolicy(readers, folders)`, with the outer `open` flag.
+                // `callerFoldersPagePolicy(readers, folders)`, with empty folders for the reader record, and the outer `open`
+                // flag: always the caller record's form, so the store judges the member page by the record's own coverage.
                 let mut pp = Patch {
                     identity: Some(readers.identity.clone()),
                     private_readable_sources: Some(readers.private_readable_sources.clone()),
@@ -2242,8 +2319,8 @@ fn derive_visibility(cur: &Cur, s: &AccessSettings, list: Option<&[String]>) -> 
                 let page = page_caller(&reference(cur2, pp, false, s), Cx { s, norm: false });
                 let mut policy = page_flags(&page, s);
                 with_readers(&mut policy, readers);
+                policy.insert("callerRecord".into(), json!(true));
                 if folders {
-                    policy.insert("callerRecord".into(), json!(true));
                     if !satisfied.is_empty() {
                         policy.insert("satisfiedRuleIds".into(), json!(satisfied));
                     }
@@ -2261,6 +2338,22 @@ fn derive_visibility(cur: &Cur, s: &AccessSettings, list: Option<&[String]>) -> 
             m.insert("privateFactSources".into(), json!(fresh_pfs));
             return Some(Value::Object(m));
         }
+        // The remote owner's records (`ownerMemberRecords`): the member page is judged by the owner read rule.
+        for (record, policy) in owner_member_records(cur2, s, readers) {
+            let mut patch = record;
+            patch.private_fact_sources = Some(pfs.clone());
+            let fresh_cur = reference(cur2, patch, false, s);
+            if text != visibility_key(list, &fresh_cur, cx) {
+                continue;
+            }
+            let mut m = Map::new();
+            if let Some(member) = caller_member(&fresh_cur, s) {
+                m.insert("member".into(), json!(member));
+                m.insert("memberPagePolicy".into(), with_open(policy, open_flag));
+            }
+            m.insert("privateFactSources".into(), json!(pfs));
+            return Some(Value::Object(m));
+        }
         None
     });
     match widen {
@@ -2269,6 +2362,62 @@ fn derive_visibility(cur: &Cur, s: &AccessSettings, list: Option<&[String]>) -> 
             "a visibility list widened by member pages or grants for a caller the store does not model",
         ),
     }
+}
+
+/// `ownerMemberRecords(readers)` (private-provenance.ts): for the remote owner, the owner record a member-page admission is
+/// compared with and, for the owner's lineage read, the same record with `lineage`; each with the page policy the store
+/// judges the member page by (`callerRecord`, and `ownerRead` for the lineage read). Empty for a caller that is not the owner.
+fn owner_member_records(
+    cur: &Cur,
+    s: &AccessSettings,
+    readers: &Readers,
+) -> Vec<(Patch, Map<String, Value>)> {
+    let access = eff(cur, s);
+    if !access.owner {
+        return vec![];
+    }
+    let satisfied = access.satisfied_rule_ids.clone();
+    let cov = access.folder_coverage.clone();
+    let mut base = readers_patch(readers);
+    base.satisfied_rule_ids = Some(satisfied.clone());
+    base.folder_coverage = Some(cov.clone());
+    base.hide_private = Some(access.hide_private);
+    base.restricted = Some(access.restricted);
+    base.owner = Some(true);
+    if access.owner_reads == Some(true) {
+        base.owner_reads = Some(true);
+    }
+    let mut records = vec![(base.clone(), false)];
+    if owner_lineage_served(&access) {
+        let mut lineage = base;
+        lineage.lineage = Some(true);
+        records.push((lineage, true));
+    }
+    records
+        .into_iter()
+        .map(|(record, owner_read)| {
+            let page = page_caller(
+                &reference(cur, record.clone(), false, s),
+                Cx { s, norm: false },
+            );
+            let mut policy = page_flags(&page, s);
+            with_readers(&mut policy, readers);
+            if !satisfied.is_empty() {
+                policy.insert("satisfiedRuleIds".into(), json!(satisfied));
+            }
+            if !cov.is_empty() {
+                policy.insert(
+                    "folderCoverage".into(),
+                    serde_json::to_value(&cov).unwrap_or(Value::Null),
+                );
+            }
+            policy.insert("callerRecord".into(), json!(true));
+            if owner_read {
+                policy.insert("ownerRead".into(), json!(true));
+            }
+            (record, policy)
+        })
+        .collect()
 }
 
 /// `{ honorAliases: false, entityPrivacy: false, ownerOnly }` for a member-access text (no privacy part).
@@ -2715,7 +2864,22 @@ fn derive_snapshot_policy(
             hide_private: Some(true),
             ..Patch::default()
         };
-        (text == snapshot_key(&reference(cur2, patch, false, s), s)).then_some(true)
+        if text == snapshot_key(&reference(cur2, patch.clone(), false, s), s) {
+            return Some(true);
+        }
+        // A labelled-only caller's snapshot text adds the labelled-only conjunct of a version; the reference record carries
+        // the caller's folder rules and pending prefixes and its grants (`callerReference`; an audience of several
+        // identities has none and refuses).
+        let grants = caller_reference(cur2, s)?;
+        if grants.record.labelled_only != Some(true) {
+            return None;
+        }
+        let a = eff(cur2, s);
+        let mut record = with_grants(patch, &grants.record);
+        record.satisfied_rule_ids = Some(a.satisfied_rule_ids.clone());
+        record.folder_coverage = Some(a.folder_coverage.clone());
+        record.restricted = Some(a.restricted);
+        (text == snapshot_key(&reference(cur2, record, false, s), s)).then_some(true)
     });
     match served {
         Some(_) => Derived::Value(json!(true)),

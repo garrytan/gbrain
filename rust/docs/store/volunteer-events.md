@@ -1,5 +1,7 @@
 # The brain store: volunteered-page events
 
+Some TypeScript files and parity tests this page names reach master in later changes. A release without them does not offer what those files describe for a Rust brain.
+
 Part of the telemetry family ([telemetry.md](telemetry.md)); the rules in [rust/README.md](../../README.md) ("The brain
 store") apply.
 
@@ -16,6 +18,6 @@ The store keeps `context_volunteer_events`: one row per page the proactive conte
 | `brain.deleteVolunteerEventsOlderThan(ttlDays)` | the number of events older than `ttlDays` days, deleted (`volunteered_at < now() - interval`, the 90-day purge of the dream cycle's purge phase, `purgeStaleVolunteerEvents`); a day count that is not a number refuses with `invalid_argument` |
 | `brain.deleteVolunteerEventsForSlugs(sourceId, slugs)` | the number of events of that source that name one of `slugs`, deleted (`deletePurgedNameStoreRows`, the name-store scrub of a page purge); no slug deletes nothing |
 
-A hard page delete drops the page's events (`scrubPurgedNameStores`), and removing a source drops the source's events
+The bulk hard deletes (`deletePages` and `purgeDeletedPages`) drop the page's events (`scrubPurgedNameStores`; `volunteer_events::scrub_purged_slugs`, called by `scrub_purged_slugs` in `page_ops.rs`). The single `deletePage` does not: it removes the page and its versions only, so the events stay. Removing a source drops the source's events
 (`removedSourceScrubCtes`), as on the SQL engines. A purge probe of `context_volunteer_events` searches the stored events,
 and the receipt's `slug_key` probe of the store counts the events that still name the slug (`countPurgeProbe`).

@@ -32,6 +32,7 @@
 | Doctor `links_extraction_lag` says "N page(s) failed link extraction 3 runs in a row and are held", or `extract --stale` lists failed pages | Read each page's code (`unknown_source`: the page's source row is gone; restore the source or delete the page), fix the cause, then `gbrain extract --stale [--source-id <id>] --retry-held` | agent | none | `gbrain extract --stale --dry-run --json`: `held: 0` |
 | `gbrain apply-migrations --yes` or `gbrain upgrade` stops with `Migration <N> … exhausted retries` / SQLSTATE 57014 and the schema stays behind (`migrations_pending`, reason `still_behind`) | upgrade first (#7108: long backfills run in committed batches), then follow the error's or doctor `schema_version`'s `fix` ([migration statement timeout](#migration-statement-timeout)) | agent; a longer `--statement-timeout` or ending a session only after the user agrees | none for a rerun | `gbrain doctor --only schema_version --json` |
 | `gbrain apply-migrations`, `gbrain upgrade` or `gbrain init` stops with `foreign_table` ("`<schema>.<table>.<column>` is `<type>`, but gbrain's `<table>` needs `<type>`"), or an older release stopped at v210 with `operator does not exist: timestamp with time zone > bigint` | a table another application created under one of gbrain's names (`oauth_tokens`, `oauth_clients`, `oauth_codes`) is in the same schema; nothing was changed. Ask the user, then move that table or give gbrain its own database ([foreign table](#foreign-table)) and run `gbrain apply-migrations --force-schema --yes` | user (the other application's table); agent for the rerun | none for the rerun | `gbrain doctor --only schema_version --json` |
+| A member's call on a multi-user Rust brain is refused `permission_denied` with `member_wire_closed`, `grant_moved`, `session_identity_header` or `session_identity_argument` in its detail | follow the error's `suggestion` ([member key refusals](multi-user-refusals.md)); for `member_wire_closed`, connect the member through the brain host's `gbrain serve --http` | agent | none | the same call answers |
 | A gbrain call failed with a code you don't recognize | follow `fix.next` ([protocol](../protocol/AGENT_OPERATOR_v1.md)); `gbrain errors <code>` | agent | as the fix's `consent` | the fix's `verify` |
 | A graph read omits a relationship you know existed, or says someone still works somewhere they left | the default read returns relationships true today: repeat with `status: "all"` or `as_of`; to record an end, add a dated timeline line (`Ended works_at [[companies/x]]`) or `add_link ... valid_until` ([temporal edges](temporal-edges.md)) | agent | none | `gbrain doctor --only edge_validity --json` |
 | A command exited 3 (`confirmation_required`) | relay `user_message`; run `fix.command` only after the user agrees | agent, after the user agrees | the payload's `effects` | the fix's `verify` |
@@ -1001,9 +1002,11 @@ them.** Every doctor check has a priority (`src/core/doctor-priority.ts`):
 `gbrain doctor --priority p0 --json` runs only the entries that emit a p0
 check and reports only p0 checks (and a `connection` check that did not pass,
 so an outage never reads as clean), and exits 1 only on a p0 failure.
-`--priority hygiene` is the weekly sweep; `--priority all` (the default) is
+`--priority hygiene` is the weekly sweep (still surfacing a non-ok `connection`
+check in `checks`, `priority_counts` and the `Priority:` summary line so a
+database outage never reads as clean); `--priority all` (the default) is
 the full report, unchanged. Every report, with or without the flag, carries a
-`priority` on each check and `priority_counts` (`p0_failures`, `p0_warnings`,
+`priority` on each check and each `top_issues[]` entry alongside `priority_counts` (`p0_failures`, `p0_warnings`,
 `p0_unknown`, `hygiene_failures`, `hygiene_warnings`, `hygiene_unknown`; an
 unknown is a check that did not finish or could not look, counted apart from
 warnings, and an advisory warning such as the optional autopilot install is

@@ -110,8 +110,7 @@ pub(crate) struct EdgeRecord {
     pub from_symbol_qualified: String,
     pub to_symbol_qualified: String,
     pub edge_type: String,
-    #[serde(deserialize_with = "crate::jsonb::de_value")]
-    pub edge_metadata: Value,
+    pub edge_metadata: crate::jsonb_exact::Exact<Value>,
     pub source_id: Option<String>,
     pub created_at_us: i64,
 }
@@ -667,7 +666,7 @@ impl Store {
                         from_symbol_qualified: from_symbol,
                         to_symbol_qualified: to_symbol,
                         edge_type,
-                        edge_metadata: metadata,
+                        edge_metadata: metadata.into(),
                         source_id: e.source_id.clone(),
                         created_at_us: now,
                     };

@@ -29,7 +29,7 @@ impl Store {
                 "type": p.page_type,
                 "trust_tier": p.trust_tier.unwrap_or_else(|| "unknown".to_owned()),
                 "title": p.title,
-                "frontmatter": crate::jsonb::order_map(p.frontmatter),
+                "frontmatter": crate::jsonb::order_map(p.frontmatter.into_inner()),
             })
         }))
     }

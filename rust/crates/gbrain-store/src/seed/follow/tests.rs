@@ -10,11 +10,13 @@ use crate::test_support::store;
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 
+mod allow_rules;
 mod batch;
 mod displace;
 mod evidence;
 mod fences;
 mod owner_only;
+mod promotions;
 mod stream;
 mod swaps;
 
@@ -176,6 +178,15 @@ fn relation_digest_refuses_a_foreign_seed_an_unseeded_store_and_an_unknown_relat
 }
 
 #[test]
+fn the_stored_seed_id_is_the_seed_that_owns_the_store_and_none_for_an_unseeded_one() {
+    assert_eq!(store().stored_seed_id().unwrap(), None);
+    assert_eq!(
+        seeded_config().stored_seed_id().unwrap().as_deref(),
+        Some(SEED)
+    );
+}
+
+#[test]
 fn fact_fingerprints_give_the_normalized_and_the_raw_text_hash() {
     let both = super::fact_fingerprints(&[
         "Hello,  World.".to_owned(),
@@ -196,11 +207,11 @@ fn fact_fingerprints_give_the_normalized_and_the_raw_text_hash() {
 #[test]
 fn import_with_digests_stores_an_entry_per_row_stored_skipped_and_dropped() {
     let s = store();
-    // owner_only_marks drops the rows of any table but pages.
+    // owner_only_marks drops the rows of a table the store has no mark for.
     let rows = || {
         vec![
             row(&[("row_table", "pages"), ("row_id", "7")]),
-            row(&[("row_table", "facts"), ("row_id", "3")]),
+            row(&[("row_table", "sources"), ("row_id", "vault")]),
         ]
     };
     s.import_relation("seed-1", "pages", vec![]).unwrap();
@@ -1756,6 +1767,10 @@ const R_LIVE: &str = "01a1efa3-9ee6-701e-ada3-d202d5776740";
 
 /// Every stored entry but the store's own bookkeeping (counters, the manifest, digest entries).
 fn snapshot(s: &Store) -> Vec<(Vec<u8>, Vec<u8>)> {
+    // Every write's pre-fold step moves some pending keyword records into the postings
+    // (`keyword/prefold.rs`), so the snapshot compares the folded index: the same answers, one
+    // layout.
+    s.write(|w| crate::keyword::fold_pending(w)).unwrap();
     let read = s.read().unwrap();
     let mut out = Vec::new();
     crate::kv::KvRead::scan(&*read, &[], &[0xFF; 64], false, &mut |k, v| {

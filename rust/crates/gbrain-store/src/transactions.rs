@@ -595,6 +595,11 @@ struct State {
     touched: Cell<bool>,
     /// The commit meta of the statements merged into the base (`Layer::meta`).
     meta: CommitMeta,
+    /// The transaction in the brain's record of writes in flight (`write_watch.rs`); released once the transaction has
+    /// committed or rolled back. Declared last, so a transaction dropped without an end releases it after its rollback.
+    /// Registered only with multi-user mode off: in multi-user mode the transaction's registration (`open_writes.rs`)
+    /// holds the cycle's listing instant back.
+    in_flight: Option<crate::write_watch::WatchGuard>,
 }
 
 /// An open transaction. Shared by the bound [`Store`] and every reader it hands out.
@@ -1118,6 +1123,17 @@ impl State {
     /// raises the sequences in a write of their own, as an optimistic one does: either way a
     /// rollback's only log record holds counter operations, never data.
     fn roll_back(&mut self, kv: &Arc<dyn Kv>, fencer: &crate::primary::Fencer) -> Result<()> {
+        let result = self.roll_back_writes(kv, fencer);
+        // Nothing the transaction wrote is visible now, so it no longer holds the listing instant back.
+        self.in_flight = None;
+        result
+    }
+
+    fn roll_back_writes(
+        &mut self,
+        kv: &Arc<dyn Kv>,
+        fencer: &crate::primary::Fencer,
+    ) -> Result<()> {
         let Some(mut base) = self.base.take() else {
             return Ok(());
         };
@@ -1545,6 +1561,13 @@ impl Store {
         } else {
             crate::open_writes::Registration::none()
         };
+        // Noted before the transaction's clock starts, so the start it holds back is never later than the clock's.
+        // Multi-user mode holds the instant back through the registration above (`open_writes.rs`) instead.
+        let in_flight = if self.multiuser() {
+            None
+        } else {
+            Some(self.writes.begin(self.env.now_micros()))
+        };
         let tx = Arc::new(OpenTransaction {
             state: Mutex::new(State {
                 base: Some(base),
@@ -1557,6 +1580,7 @@ impl Store {
                 optimistic,
                 touched: Cell::new(false),
                 meta: CommitMeta::default(),
+                in_flight,
             }),
             exclusive: Mutex::new(()),
             kv: self.kv.clone(),
@@ -1764,6 +1788,7 @@ impl Store {
             let meta = std::mem::take(&mut state.meta);
             if tx.opened_read_only {
                 drop(base);
+                state.in_flight = None;
                 return Ok(CommitPosition::end_of(tx.kv.version()?));
             }
             let mut base = base;
@@ -1771,8 +1796,15 @@ impl Store {
             if !meta.is_empty() {
                 base.set_commit_meta(meta);
             }
-            let at = base.commit_position()?;
+            let committed = base.commit_position();
+            // The pages the transaction wrote are visible now (or it failed and wrote none).
+            state.in_flight = None;
+            let at = committed?;
             self.note_commit(at);
+            // A seed call inside the transaction wrote the seeded number in the transaction's own view, so its publication
+            // (`FORMAT`, the handle) found nothing committed then. The commit is durable here, so a failure to write `FORMAT`
+            // does not fail it: the handle keeps the number `FORMAT` holds and the next writable open repairs `FORMAT`.
+            let _ = self.publish_seeded_format();
             return Ok(at);
         }
         // Every end that commits nothing below goes through this: data dropped, ids written
@@ -1797,6 +1829,16 @@ impl Store {
         // Merging can take time: the deadline is checked again right before the commit is handed on.
         if deadline_passed(tx.deadline) {
             return abort(&mut state, transaction_deadline());
+        }
+        // This transaction does not hold the writer, so a lease can expire or be taken while it is open,
+        // and its statements read the time at its start (`TransactionClock`). Every drain lease fence it
+        // passed is read again here at the current clock, through the base (the reads join its read set,
+        // so a lock another writer changed meanwhile fails the commit): `lease_lost`, nothing kept.
+        if !tx.opened_read_only {
+            let fences = self.write_context.scope(|| self.env.clock_micros());
+            if let Err(error) = state.base().and_then(|base| fences.check_fences(base)) {
+                return abort(&mut state, error);
+            }
         }
         // The primary fence is judged again at the commit, inside the base (`primary.rs`).
         let fence = if tx.opened_read_only {
@@ -1863,6 +1905,10 @@ impl Store {
             && !tx.opened_read_only
         {
             self.note_commit(*at);
+            // A seed call inside the transaction wrote the seeded number in the transaction's own view, so its publication
+            // (`FORMAT`, the handle) found nothing committed then. The commit is durable here, so a failure to write `FORMAT`
+            // does not fail it: the handle keeps the number `FORMAT` holds and the next writable open repairs `FORMAT`.
+            let _ = self.publish_seeded_format();
         }
         outcome
     }

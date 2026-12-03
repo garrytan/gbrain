@@ -96,8 +96,7 @@ impl Store {
         let mut rows: Vec<FactRecord> = source_rows(&*self.read()?, &a.source_id)?
             .into_iter()
             .filter(|f| {
-                f.expired_at_us.is_none()
-                    && f.valid_from().is_some_and(|from| iso(from)[..10] == a.day)
+                f.expired_at_us.is_none() && f.valid_from().is_some_and(|v| iso(v)[..10] == a.day)
             })
             .collect();
         rows.sort_by_key(|f| f.id);

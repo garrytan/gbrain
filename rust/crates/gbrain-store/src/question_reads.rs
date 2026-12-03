@@ -47,8 +47,8 @@ fn fact_hash(f: &FactRecord) -> String {
 
 /// Whether the evidence read keeps `f`: live (not expired, not superseded, `valid_until` unset or after `now`), its
 /// provenance page (live or soft-deleted) not quarantined, neither its provenance nor its entity page soft-deleted
-/// (`projectionEligibleSql('facts')`; the store keeps no `needs_rederive` rows), and its provenance page not a question,
-/// synthesis or pinned-question page.
+/// and the fact not marked in `needs_rederive` by a purge (`projectionEligibleSql('facts')`), and its provenance page not
+/// a question, synthesis or pinned-question page.
 fn evidence_fact(read: &dyn KvRead, f: &FactRecord, now: i64) -> Result<bool> {
     if f.expired_at_us.is_some()
         || f.superseded_by.is_some()
@@ -56,7 +56,7 @@ fn evidence_fact(read: &dyn KvRead, f: &FactRecord, now: i64) -> Result<bool> {
     {
         return Ok(false);
     }
-    if hidden_by_deleted_page(read, f)? {
+    if hidden_by_deleted_page(read, f)? || crate::facts::hidden_by_rederive(read, f)? {
         return Ok(false);
     }
     Ok(

@@ -901,7 +901,7 @@ fn second_host_promotion_keeps_clock_floor_and_positions_multi_writer() {
 /// moved (L5 hosts: the old primary is fenced), and the same handover runs with the log records in the server's wire frame
 /// (L3 server).
 #[test]
-#[ignore = "multi_writer"]
+#[ignore = "multi_writer: owners L5 hosts (the old primary's EpochMoved fence) and L3 server (the wire frame); due 2026-12-09"]
 fn second_host_promotion_fences_the_old_primary_and_runs_over_the_wire_multi_writer() {
     for optimistic in MODES {
         let a_dir = TempDir::new("promo-fence-a");

@@ -10,7 +10,7 @@ use crate::error::StoreError;
 use crate::facts::{OwnerOnlyCache, PrivacyPolicy, hidden_by_policy, read_fact};
 use crate::journal::{RequestRecord, read_writer_record};
 use crate::kv::{KvRead, scan_prefix};
-use crate::owner_only::{OwnerOnlyForm, OwnerOnlySources};
+use crate::owner_only::OwnerOnlyForm;
 use crate::pages::{VersionRecord, read_page_by_id};
 use crate::persistence::uuid_param;
 use crate::takes::take_at;
@@ -106,23 +106,16 @@ pub enum RowAttributionTarget {
 
 /// A take's or timeline entry's own owner-only test for a caller who is not the owner. The
 /// closed form hides every row while the brain holds an owner-only source or a mark. The
-/// function form reads the row's own lineage behind its guard: marked, or derived (by its
-/// recorded inputs, `derivation_inputs.rs`) from an owner-only row. The row's page is tested
-/// apart, as in SQL. A target that names no form takes `closed`.
+/// function form reads the row's own lineage (`owner_only_marks.rs`; the seed copies the marks of takes and timeline
+/// entries) while the guard is on: marked, or derived (by its recorded inputs, `derivation_inputs.rs`) from an
+/// owner-only row. The row's page is tested apart, as in SQL. A target that names no form takes `closed`.
 fn row_owner_only_hidden(
     read: &dyn KvRead,
     form: OwnerOnlyForm,
     table: &str,
     id: u64,
 ) -> Result<bool> {
-    match form {
-        OwnerOnlyForm::Off => Ok(false),
-        OwnerOnlyForm::Closed => Ok(OwnerOnlySources::read(read)?.guarded()),
-        OwnerOnlyForm::Fn => {
-            let sources = OwnerOnlySources::read(read)?;
-            Ok(sources.guarded() && sources.row_lineage(read, table, id, None)?)
-        }
-    }
+    crate::owner_only::row_owner_only(read, form, table, id)
 }
 
 fn version_row(v: &VersionRecord) -> Value {

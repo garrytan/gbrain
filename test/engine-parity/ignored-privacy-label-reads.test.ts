@@ -64,6 +64,17 @@ parityTest('the bulk read excludes a page a folder rule covers, a page naming re
   return { bySlug, bySince };
 });
 
+parityTest('honorAliases: false includes recognized alias-only pages while still excluding visibility, readers and folder rules', { methods: ['readIgnoredPrivacyLabelPages', 'putPage', 'softDeletePage'] }, async (engine, backend) => {
+  await seed(engine, backend);
+  await engine.putPage('notes/alias-only', { type: 'note', title: 'alias-only', compiled_truth: 'body', frontmatter: { access: 'private', mark: 'alias-only' } });
+  const slugs = ['notes/open', 'notes/alias-only', 'secret/folder', 'notes/readers', 'notes/recognized'];
+  const honored = marks(await engine.readIgnoredPrivacyLabelPages('default', { slugs }, { honorAliases: true }));
+  const ignored = marks(await engine.readIgnoredPrivacyLabelPages('default', { slugs }, { honorAliases: false }));
+  expect(honored).toEqual(['open']);
+  expect(ignored).toEqual(['alias-only', 'open']);
+  return { honored, ignored };
+});
+
 parityTest('the limit applies to the pages that pass, not to the pages scanned', { methods: ['readIgnoredPrivacyLabelPages', 'putPage', 'softDeletePage'] }, async (engine, backend) => {
   await seed(engine, backend);
   const limited = await engine.readIgnoredPrivacyLabelPages('default', { since: '2000-01-01T00:00:00Z' }, { limit: 1 });

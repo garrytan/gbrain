@@ -99,11 +99,11 @@
         },
         "event": {
           "type": "string",
-          "description": "created, updated, restored (gbrain skills undo put a kept version back), deleted (gbrain skills retire removed the folder; skill_md_sha256 and files are null) or pending (a save into this folder started; no later created or updated means only that folder needs a look). Unknown values: ignore."
+          "description": "created, updated, restored (gbrain skills undo put a kept version back), deleted (gbrain skills retire, or observed capture, saw the folder removed; skill_md_sha256 and files are null) or pending (a save into this folder started; no later created or updated means only that folder needs a look). Unknown values: ignore."
         },
         "saver": {
           "type": "string",
-          "description": "skill-creator, skillify, skillify-scaffold, gbrain-activate, gbrain-undo, gbrain-retire, manual, ... Unknown values: ignore."
+          "description": "skill-creator, skillify, skillify-scaffold, gbrain-activate, gbrain-undo, gbrain-retire, gbrain-follow, manual, observed (gbrain skills saves --refresh saw a change made by hand or by another tool: a net change at that moment, not one exact save), ... Unknown values: ignore."
         },
         "prev_skill_md_sha256": {
           "type": [
@@ -128,6 +128,10 @@
           "type": "string",
           "description": "gbrain-undo: the version (gbrain skills versions) that was live before the restore."
         },
+        "tree_sha256": {
+          "type": "string",
+          "description": "A finished save other than deleted: SHA-256 over every file's path, execute bit and bytes and every symlink's target in the folder (depth 4, dot entries, node_modules and the top-level skillopt/ left out). Absent on lines written before it existed."
+        },
         "skill": {
           "type": "string",
           "description": "The frontmatter name (pending: the folder name)."
@@ -148,8 +152,30 @@
           "properties": {
             "kind": {
               "type": "string",
-              "description": "folder. Unknown kinds: ignore."
+              "description": "folder or brain_source. Unknown kinds: ignore."
+            },
+            "source_id": {
+              "type": "string",
+              "description": "When target.kind is brain_source, the followed or published source id."
+            },
+            "pack_id": {
+              "type": "string",
+              "description": "When target.kind is brain_source, the canonical pack id."
             }
+          }
+        },
+        "origin": {
+          "type": "object",
+          "description": "Optional provenance for followed or remote-origin saves.",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "description": "local, followed or remote."
+            },
+            "principal": { "type": "string" },
+            "machine": { "type": "string" },
+            "qualified_id": { "type": "string" },
+            "revision": { "type": "string" }
           }
         },
         "skill_md_sha256": {

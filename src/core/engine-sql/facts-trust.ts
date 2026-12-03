@@ -11,7 +11,7 @@ import { claimBucketSql } from '../facts/typed-claim.ts';
 import { CONVERSATION_SLOT_SQL } from '../chronicle/ontology.ts';
 import { PAGE_EXTRACTION_SOURCE_LIST, contextHeadSql } from '../facts/gone-page-facts.ts';
 import { factsFtsDocument, getFtsLanguage, headStemsSql } from '../fts-language.ts';
-import { ownerReadPolicyFragment, privateFactFilterForCaller, privateFactFilterForReader, privateProvenanceFilterUnderPolicy, readPolicyFragment, remoteProvenanceFloorSql, remoteReadFloorSql } from '../search/private-visibility.ts';
+import { ownerReadPolicyFragment, privatePagesFilterFragment, withoutCallerAccess, privateFactFilterForCaller, privateFactFilterForReader, privateProvenanceFilterUnderPolicy, readPolicyFragment, remoteProvenanceFloorSql, remoteReadFloorSql } from '../search/private-visibility.ts';
 import { factVisibilitySql, grantedPrivateFactSql, onOwnedMemoryPageSql, withdrawalCoversFactSql, withdrawalReachedFactSql } from '../access/member-facts.ts';
 import { retiredPageSql } from '../entities/resolve.ts';
 import { MARK_NEEDS_REDERIVE_SQL } from '../facts/derivation-inputs.ts';
@@ -22,6 +22,7 @@ import { quarantinedProvenanceFilterFragment } from '../quarantine.ts';
 import { projectionEligibleSql } from '../eligibility/sql.ts';
 import { claimPendingSql } from '../trust/claim-state.ts';
 import { escapeLikePattern } from '../cjk.ts';
+import { addDays } from '../temporal-grammar.ts';
 import { SAVED_FACT_COLLAPSE_COLUMNS, type CollapseColumns } from '../search/saved-fact-collapse.ts';
 import type { SavedFactMatch } from '../search/saved-facts-match.ts';
 import type { EntityFact } from '../search/entity-facts.ts';
@@ -105,7 +106,7 @@ export function poolWhere(scope: FactPoolScope, filters: FactPoolFilters | undef
  * (gone-page-facts.ts), so a superseded fact filed on or extracted from that page would otherwise come back. Only an
  * ontology observation's page is provenance; a conversation fact's slot (GBRA-574 B2) is filed on its page.
  */
-function endedFactSql(): SqlFragment {
+export function endedFactSql(): SqlFragment {
   return sqlFragment`(f.superseded_by IS NOT NULL OR (f.expired_at IS NULL AND f.valid_until <= now()))
   AND NOT EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = f.source_id AND w.visibility = f.visibility
     AND w.fact_hash IN (gbrain_fact_fingerprint(f.fact), gbrain_fact_fingerprint_v2(f.fact), gbrain_fact_fingerprint_v1(f.fact)) AND ${trustedSql(withdrawalCoversFactSql('w', 'f'))})
@@ -114,6 +115,19 @@ function endedFactSql(): SqlFragment {
   AND (f.source_markdown_slug IS NOT NULL OR f.source <> ALL(${[...pageExtractionSources()]}::text[])
     OR EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = f.source_id AND hp.slug = ${trustedSql(contextHeadSql('f'))}))`;
 }
+
+/**
+ * The same predicate as `endedFactSql()` as constant text, for the one caller that composes raw SQL outside engine-sql
+ * (entity-views.ts timeline, master #10865): the page-extraction sources are inlined as literals instead of a bound array.
+ * Keep it in step with `endedFactSql()`.
+ */
+export const ENDED_FACT_SQL = `(f.superseded_by IS NOT NULL OR (f.expired_at IS NULL AND f.valid_until <= now()))
+  AND NOT EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = f.source_id AND w.visibility = f.visibility
+    AND w.fact_hash IN (gbrain_fact_fingerprint(f.fact), gbrain_fact_fingerprint_v2(f.fact), gbrain_fact_fingerprint_v1(f.fact)) AND ${withdrawalCoversFactSql('w', 'f')})
+  AND (f.source_markdown_slug IS NULL OR (f.dimension IS NOT NULL AND NOT ${CONVERSATION_SLOT_SQL})
+    OR EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = f.source_id AND hp.slug = f.source_markdown_slug))
+  AND (f.source_markdown_slug IS NOT NULL OR f.source <> ALL(ARRAY[${PAGE_EXTRACTION_SOURCE_LIST.map(s => `'${s}'`).join(', ')}]::text[])
+    OR EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = f.source_id AND hp.slug = ${contextHeadSql('f')}))`;
 
 /** The comparable-embedding predicate: same model, current text hash, same dimensions. */
 function comparable(model: string, dims: number | null): SqlFragment {
@@ -124,7 +138,7 @@ function comparable(model: string, dims: number | null): SqlFragment {
 export interface RelevanceVector { literal: string; type: 'vector' | 'halfvec'; model: string; dims: number }
 
 /** Which pool arm a `listFactsForRelevance` read runs. */
-export type RelevanceArm = 'keyword' | 'entity' | 'entity_ended';
+export type RelevanceArm = 'keyword' | 'entity' | 'entity_ended' | 'entity_dated';
 
 export interface FactRelevanceQuery {
   arm: RelevanceArm;
@@ -136,6 +150,13 @@ export interface FactRelevanceQuery {
   terms?: string;
   /** The entity arms' named entity. */
   entity?: { sourceId: string; slug: string };
+  /**
+   * The `entity_dated` arm (GST-4534): one entity's dated facts across all its keys. `entity.slug` is unused; the keys are `slugs`.
+   * Slotted rows are restricted to `allowedDimensions` when it is non-empty (a scoped `base:scope` dimension matches by its
+   * base too; unslotted rows stay eligible); `targetWindows`
+   * (inclusive day ranges) rank the rows a window holds or spans first, round-robin by window.
+   */
+  dated?: { slugs: readonly string[]; allowedDimensions?: readonly string[]; targetWindows?: ReadonlyArray<{ start: string; end: string }> };
   limit: number;
 }
 
@@ -182,6 +203,7 @@ export async function listFactsForRelevance(raw: EngineRawRead, transaction: Eng
     return customPlan<FactRelevanceRow>(transaction, sqlFragment`SELECT ${trustedSql(FACT_POOL_COLUMNS)}, ${sim} FROM facts f WHERE ${poolWhere(q.scope, q.filters)} AND ${doc} @@ ${tsq}
        ORDER BY (${doc} @@ plainto_tsquery('${trustedSql(getFtsLanguage())}'::regconfig, ${q.terms ?? ''})) DESC, ts_rank_cd(${doc}, ${tsq}) DESC, COALESCE(f.valid_from, f.created_at) DESC, f.id DESC LIMIT ${q.limit}`);
   }
+  if (q.arm === 'entity_dated') return listEntityDatedRows(raw, q);
   const named = q.entity!;
   // GST-3170: a future-dated fact ranks as of when it was written, and #10288 an undated one as of when it was saved;
   // each active branch keeps an index-ordered scan.
@@ -194,6 +216,57 @@ export async function listFactsForRelevance(raw: EngineRawRead, transaction: Eng
     : sqlFragment`SELECT ${trustedSql(FACT_POOL_COLUMNS)}, ${sim} FROM facts f WHERE ${poolWhere(q.scope, { ...q.filters, includeExpired: true })} AND ${endedFactSql()} AND f.source_id = ${named.sourceId} AND f.entity_slug = ${named.slug}
        ORDER BY ${ranked} LIMIT ${q.limit}`);
   return raw<FactRelevanceRow>(text, params);
+}
+
+/**
+ * GST-4534: readable dated facts (`valid_from IS NOT NULL`, active dim_status) of one source's entity keys: the active rows plus
+ * the ended rows that are not retired conversation slots (`endedFactSql()`), each branch read under the pool's read policy, at
+ * most `limit` per branch. Both branches' rows come back (the caller de-duplicates by id); without windows each branch is newest
+ * `valid_from` first, with windows the rows a window holds (tier 2) or spans (tier 1) come first, round-robin by window.
+ */
+async function listEntityDatedRows(raw: EngineRawRead, q: FactRelevanceQuery): Promise<FactRelevanceRow[]> {
+  const d = q.dated!;
+  const named = q.entity!;
+  const dims = d.allowedDimensions?.length ? [...d.allowedDimensions] : null;
+  const windows = d.targetWindows?.length ? [...d.targetWindows] : null;
+  const branch = (pool: SqlFragment, extra: SqlFragment): SqlFragment => {
+    const dimSql = dims
+      ? sqlFragment` AND (f.dimension IS NULL OR f.dimension = ANY(${dims}::text[]) OR split_part(f.dimension, ':', 1) = ANY(${dims}::text[]))`
+      : sqlFragment``;
+    const baseWhere = sqlFragment`${pool}${extra} AND COALESCE(f.dim_status, 'active') = 'active'
+         AND f.source_id = ${named.sourceId} AND f.entity_slug = ANY(${[...d.slugs]}::text[])
+         AND f.valid_from IS NOT NULL${dimSql}`;
+    const cols = trustedSql(FACT_POOL_COLUMNS);
+    if (!windows) return sqlFragment`SELECT ${cols} FROM facts f WHERE ${baseWhere} ORDER BY f.valid_from DESC, f.id DESC LIMIT ${q.limit}`;
+    return sqlFragment`WITH w(idx, s, e) AS (
+         SELECT idx, s, e FROM unnest(${windows.map(w => `${w.start}T00:00:00Z`)}::timestamptz[], ${windows.map(w => `${addDays(w.end, 1)}T00:00:00Z`)}::timestamptz[]) WITH ORDINALITY AS t(s, e, idx)
+       ), matched AS (
+         SELECT ${cols},
+           COALESCE((SELECT MAX(CASE WHEN f.valid_from >= w.s AND f.valid_from < w.e THEN 2 WHEN f.valid_from < w.s AND (f.valid_until IS NULL OR f.valid_until > w.s) THEN 1 ELSE 0 END) FROM w), 0) AS _wtier,
+           COALESCE(
+             (SELECT MIN(w.idx) FROM w WHERE f.valid_from >= w.s AND f.valid_from < w.e),
+             (SELECT MIN(w.idx) FROM w WHERE f.valid_from < w.s AND (f.valid_until IS NULL OR f.valid_until > w.s)),
+             0
+           ) AS _widx
+         FROM facts f
+         WHERE ${baseWhere}
+       ), ranked AS (
+         SELECT f.*,
+           ROW_NUMBER() OVER (PARTITION BY f._widx ORDER BY f._wtier DESC, f.valid_from DESC, f.id DESC) AS _wrank
+         FROM matched f
+       )
+       SELECT ${cols} FROM ranked f
+       ORDER BY (CASE WHEN f._wtier > 0 THEN 1 ELSE 0 END) DESC,
+         CASE WHEN f._wtier > 0 THEN f._wrank ELSE 0 END ASC,
+         f._wtier DESC, f.valid_from DESC, f.id DESC
+       LIMIT ${q.limit}`;
+  };
+  const active = branch(poolWhere(q.scope, undefined), sqlFragment``);
+  const ended = branch(poolWhere(q.scope, { includeExpired: true }),
+    sqlFragment` AND ${endedFactSql()} AND NOT (f.dimension IS NOT NULL AND ${trustedSql(conversationSlotSql())} AND (f.expired_at IS NOT NULL OR f.superseded_by IS NOT NULL))`);
+  const run = (fragment: SqlFragment) => { const { text, params } = renderFragment(fragment); return raw<FactRelevanceRow>(text, params); };
+  const [activeRows, endedRows] = await Promise.all([run(active), run(ended)]);
+  return [...activeRows, ...endedRows];
 }
 
 export interface UncomparableFactsQuery {
@@ -605,6 +678,20 @@ const LIVE_PERSON_TITLES = `SELECT slug, title FROM pages WHERE source_id = $1 A
 export async function listLivePersonTitles(raw: EngineRawRead, sourceId: string, slugs: string[]): Promise<Array<{ slug: string; title: string | null }>> {
   const { text } = renderFragment(sqlFragment`${trustedSql(LIVE_PERSON_TITLES)}${trustedSql(retiredPageSql('pages'))}`);
   return raw<{ slug: string; title: string | null }>(text, [sourceId, slugs]);
+}
+
+export interface LiveEntityPageRow { slug: string; title: string | null; type: string | null; world_readable: boolean }
+
+/**
+ * GST-4795: the slug, title and type of each named live, non-retired page of the source, with whether the no-caller
+ * page policy lets every reader of the source read it (`world_readable`). The slot tagger keeps the entity pages
+ * among them and withholds a restricted page from a world-visibility fact.
+ */
+export async function listLiveEntityPages(raw: EngineRawRead, sourceId: string, slugs: string[]): Promise<LiveEntityPageRow[]> {
+  const head = `SELECT p.slug, p.title, p.type, (${withoutCallerAccess(() => privatePagesFilterFragment('p'))}) AS world_readable FROM pages p
+    WHERE p.source_id = $1 AND p.deleted_at IS NULL AND p.slug = ANY($2::text[]) AND NOT `;
+  const { text } = renderFragment(sqlFragment`${trustedSql(head)}${trustedSql(retiredPageSql('p'))}`);
+  return raw<LiveEntityPageRow>(text, [sourceId, slugs]);
 }
 
 const LIVE_ENTITY_PAGE = 'SELECT p.slug, p.type FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL ';

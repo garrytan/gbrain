@@ -15,8 +15,8 @@
  * A frame with no access record runs under the narrowest view (served/session-calls.ts), so it needs no check.
  * The write path re-reads the stored grant again (persistence/authority.ts authorizeWrite and authorizePageVisibility),
  * so a claim that passes here still writes only inside its grant.
- * The same check bounds a non-owner connection once A1 lifts, alongside the record the session proved for it
- * (owner-ipc/frame-access.ts).
+ * The same check bounds a member key's connection, whose claim the session replaces with the stored grant, alongside
+ * the record the session proved for it (owner-ipc/frame-access.ts).
  */
 import type { BrainEngine } from '../../engine.ts';
 import { opError, type AuthInfo, type Operation } from '../../ops/contract.ts';

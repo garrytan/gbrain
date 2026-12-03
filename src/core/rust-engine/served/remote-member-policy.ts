@@ -14,7 +14,8 @@
  * (remote-arg-scope.ts pageIdRefsInGrant) and readable to the caller (persistence/page-visibility.ts remotePageAccess, under the
  * caller's access record and remote mark, which the served session set for this call). One id that names no page the
  * caller may read refuses the whole call with `permission_denied`, and nothing is stamped. The same page-id pre-check guards
- * the reads keyed by page ids the client chose (PAGE_ID_GUARDS), with reason `read_out_of_scope`. The guest marks read
+ * the reads keyed by page ids the client chose (PAGE_ID_GUARDS), with reason `read_out_of_scope`, and the reads keyed by fact
+ * ids the client chose (served/remote-fact-guard.ts) check each id against the facts the caller may read the same way. The guest marks read
  * also admits a soft-deleted page the caller may read (coordinator ruling EMBER-L3-g1-cap:1313-PST, note 3a).
  *
  * Two members answer by their output or their lookup form, not by page ids: `nextLivePageAfter` (served/remote-scan-guard.ts) steps
@@ -33,6 +34,7 @@ import type { BrainEngine } from '../../engine.ts';
 import { retrievalEventPolicy } from './retrieval-event-policy.ts';
 import { nextReadablePage } from './remote-scan-guard.ts';
 import { pageIdRefsInGrant, remoteArgScope, type CallRoute } from './remote-arg-scope.ts';
+import { remoteFactIdGuard } from './remote-fact-guard.ts';
 
 type Member = (...args: unknown[]) => Promise<unknown>;
 /** The page ids one call names, read from its arguments; a value that is not a list of safe integers is refused. */
@@ -75,6 +77,9 @@ export function remoteMemberPolicy(engine: object, member: string, method: Membe
   // Output-aware guards (served/remote-scan-guard.ts): the answer, not the arguments, is checked.
   if (member === 'nextLivePageAfter') return (...args) => (isRemoteCaller() ? nextReadablePage(engine, plain)(...args) : plain(...args));
   if (member === 'readAccessMembers') return async (...args) => (isRemoteCaller() && !byMemberId(args[0]) ? Promise.reject(directoryRefused()) : plain(...args));
+  // The fact-id pre-check (served/remote-fact-guard.ts): memory_recall's date and own-page reads name fact ids the client chose.
+  const factGuarded = remoteFactIdGuard(engine, member, plain, isRemoteCaller);
+  if (factGuarded) return factGuarded;
   const guard = Object.hasOwn(PAGE_ID_GUARDS, member) ? PAGE_ID_GUARDS[member]! : undefined;
   if (!guard) return plain;
   return async (...args) => {

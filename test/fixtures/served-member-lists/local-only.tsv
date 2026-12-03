@@ -127,6 +127,7 @@ countRecentDreamSynthSubmissions	owner process only: a gbrain command, a job wor
 countRedactedFacts	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
 countRelinkCandidates	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
 countRepoBoundSources	ruling A default
+countReusedManagedAtoms	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
 countRowTrustTiers	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
 countSafeIndexPending	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
 countSearchVectorRows	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
@@ -518,6 +519,7 @@ listLiveConceptMemberRevisions	owner process only: a gbrain command, a job worke
 listLiveDreamCycleLocks	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
 listLiveDuplicateRows	run_doctor and write path only: run_doctor crosses whole and the brain server runs it as the owner (admin scope); a remote caller's write crosses whole and runs on the server, or is refused
 listLiveEmbedSegments	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
+listLiveEntityPages	write path only: conversation fact extraction reads it while it writes facts (slot tagging); a remote caller's write crosses whole and runs on the server, or is refused
 listLiveFencePageIds	run_doctor and write path only: run_doctor crosses whole and the brain server runs it as the owner (admin scope); a remote caller's write crosses whole and runs on the server, or is refused
 listLiveGenerationItems	ruling A default
 listLiveGenerationRetirements	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it

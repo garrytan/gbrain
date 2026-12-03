@@ -34,7 +34,7 @@ a hosted brain is already connected (`setup_hosted_connection`: setup never
 creates a second, local brain), or another owner holds the target
 (`setup_owner_conflict`: a live PGLite server it did not register, an entry it
 did not write (a plain `<gbrain> serve` entry of this install, as
-`claude mcp add gbrain -- <gbrain> serve` writes, is adopted instead and kept on `--remove`), another install's receipt, or the `bootstrap harness` lane;
+`claude mcp add gbrain -- <gbrain> serve` writes, is adopted instead and kept on `--remove`; on Codex, valid `[mcp_servers.<name>.env]` user env overrides and `[mcp_servers.<name>.tools.*]` tool-policy subtables are preserved verbatim instead of conflicting), another install's receipt, or the `bootstrap harness` lane;
 for Codex also the bootstrap Codex hook lane on an event setup would wire).
 Each code's fix is in [setup refusals](repair.md#setup-refusals).
 
@@ -422,6 +422,23 @@ block printed to paste. `gbrain connect --install` and
 install, and the thin-client `GBRAIN-INSTRUCTIONS.md` starts with it.
 `gbrain doctor` (`harness_wiring`) warns when a registered harness's block is
 missing, stale or damaged, with a fix that rewrites only the block.
+
+**Owner card.** Beside the block, `gbrain setup` writes a short owner card with
+its own markers: the brain owner's name, aliases, email addresses and owner
+page, as `gbrain identity --card` reads them from the brain, so the agent
+knows whom it works for. It tells the agent that only an exact match on one of
+those email addresses identifies the owner, never a name alone. It never carries phone numbers, never goes into a
+project file (`--scope project`, Cursor), and is removed (or never written) for
+a hosted or remote brain (a Claude Code or Codex entry with a URL counts), for a
+brain that serves several people, and for a file that resolves (through
+symlinks) into a git repository. It is read from the brain setup pinned
+(`--brain` or an earlier setup), through the running serve when a session holds
+the brain open. Setup prints one `owner`
+line naming the file it wrote, so a file you keep in public dotfiles is never a
+surprise. `--no-owner-card` removes the card and remembers the opt-out,
+`--owner-card` opts back in, and `--no-instructions` and `--remove` take it out
+with the block. Edit the owner's page to change what it says; a re-run of setup
+rewrites the card from the page.
 
 A rule in the system prompt is easy for a model to pass over, so the same rule
 also rides each turn where the harness has a per-turn hook: Claude Code and

@@ -340,7 +340,12 @@ export async function forwardOwnerOperation(ctx: OperationContext, name: string,
       const journaled = rustMultiuserOfOwner(connection.hello.capabilities)
         && connection.closed && error instanceof OperationError && error.code === 'owner_unavailable'
         && (error as { reason?: unknown }).reason === 'outcome_unknown';
-      if ((!isOwnerHandoff(error) && !journaled) || resends >= HANDOFF_RESENDS) throw namingRequestId(error, name, sent, requestId, params.request_id !== undefined);
+      // The owner went away after the `connection.closed` check above but before the request left (the awaits for the
+      // registration and the settings yield): nothing was sent, so the call goes back to that check, which runs the
+      // election again; the new owner takes it, or this process runs it when it became the owner.
+      const notSent = connection.closed && error instanceof OperationError && error.code === 'owner_unavailable'
+        && (error as { reason?: unknown }).reason === 'not_sent';
+      if ((!isOwnerHandoff(error) && !journaled && !notSent) || resends >= HANDOFF_RESENDS) throw namingRequestId(error, name, sent, requestId, params.request_id !== undefined);
       await untilOwnerClosed(connection);
       return { rerun: true };
     });

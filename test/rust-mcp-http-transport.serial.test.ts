@@ -6,12 +6,11 @@
  * Mode: the brain is created and seeded with the switch off (members, the owner member, tokens), then reopened with
  * GBRAIN_RUST_MULTIUSER=1 set in-run, and the test asserts its store reports `multiuser: true`.
  *
- * 1. Protects: the transport's /health answers ok without raw SQL; the brain owner's own key gets in over /mcp, each
- *    tool call in a principal session the store opened from the request's bearer token, released after it; every
- *    other key (another member's, an unbound one) is refused before any tool runs; unknown keys and no key get 401;
- *    the owner's page reads refuse typed (fail closed) until lane L4 models member lineage on a Rust brain.
- * 2. Fails on: a /health that needs raw SQL; an owner call refused for the missing access_control capability; a
- *    non-owner key that reads; a session left open; an owner read that comes back wider than the store models.
+ * 1. Protects: the transport's /health answers ok without raw SQL; a key bound to an enabled member (the brain owner's
+ *    or another member's) gets in over /mcp, each tool call in a principal session the store opened from the request's
+ *    bearer token, released after it; an unbound key is refused before any tool runs; unknown keys and no key get 401.
+ * 2. Fails on: a /health that needs raw SQL; an owner call refused for the missing access_control capability; a member
+ *    key refused; an unbound key that reads; a session left open.
  * 3. Existing coverage: rust-serve-http.serial.test.ts covers the OAuth `serve --http` app; nothing covered this
  *    transport on a Rust brain.
  * 4. Seam: none below HTTP: the real transport over a real socket, the real bearer check, the real store session.
@@ -121,13 +120,19 @@ describeAddon('the legacy HTTP MCP transport on a multi-user Rust brain', () => 
       .toEqual({ ok: true, code: r.isError ? 'write_pending' : undefined });
   });
 
-  test('another member\'s key and an unbound key are refused before any tool runs; a session never lingers', async () => {
+  test('another member\'s key gets in: its call runs in a session the store opened, released after the call', async () => {
     const before = sessionMark(sessions);
-    for (const bearer of ['secret-alice', 'secret-unbound']) {
-      const r = await callTool(bearer, 'get_page', { slug: 'notes/hello' });
-      expect({ bearer, isError: r.isError, code: r.code }).toEqual({ bearer, isError: true, code: 'permission_denied' });
-      expect(r.text).not.toContain('Hello from the owner.');
-    }
+    const r = await callTool('secret-alice', 'get_page', { slug: 'notes/hello' });
+    expect({ isError: r.isError, code: r.code }).toEqual({ isError: false, code: undefined });
+    expect(r.text).toContain('Hello from the owner.');
+    expect(await sessionDelta(sessions, before)).toEqual({ read: { opened: 1, released: 1 }, write: { opened: 0, released: 0 }, live: 0, inTable: false });
+  });
+
+  test('an unbound key is refused before any tool runs; a session never lingers', async () => {
+    const before = sessionMark(sessions);
+    const r = await callTool('secret-unbound', 'get_page', { slug: 'notes/hello' });
+    expect({ isError: r.isError, code: r.code }).toEqual({ isError: true, code: 'permission_denied' });
+    expect(r.text).not.toContain('Hello from the owner.');
     expect(await sessionDelta(sessions, before)).toEqual({ read: { opened: 0, released: 0 }, write: { opened: 0, released: 0 }, live: 0, inTable: false });
   });
 

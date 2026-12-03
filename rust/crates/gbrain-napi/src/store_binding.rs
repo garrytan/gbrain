@@ -105,6 +105,9 @@ pub struct BrainOpenOptions {
     /// them (the store validates them, and reads them only with the commit log on).
     pub replica_ack_timeout_ms: Option<String>,
     pub replica_ack_max_waiters: Option<String>,
+    /// Leave a store that holds a seed record at the format number it has, instead of moving it to the seeded-store
+    /// number (`OpenOptions::keep_seed_format`). The shadow seed passes it when it opens a store it may resume.
+    pub keep_seed_format: Option<bool>,
 }
 
 #[napi]
@@ -372,6 +375,7 @@ impl Brain {
                         opts.replica_ack_env.push((name.into(), text));
                     }
                 }
+                opts.keep_seed_format = options.keep_seed_format.unwrap_or(false);
             }
             // Holding the slot while opening makes a second `open` on this handle wait, then see
             // the brain open.

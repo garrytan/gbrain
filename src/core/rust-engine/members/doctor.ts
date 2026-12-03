@@ -28,6 +28,7 @@ export const DOCTOR_MEMBERS = {
   listOrphanGenerationCandidates: 'health',
   readAtomProvenanceCounts: 'health',
   listBodyRecheckGroups: 'health',
+  countReusedManagedAtoms: 'health',
   readBodyRecheckPage: 'health',
   listBodyRecheckVersions: 'health',
   readExtractRollup7d: 'health',

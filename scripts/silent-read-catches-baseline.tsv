@@ -68,7 +68,6 @@ src/commands/doctor/check-fix.ts#keylessEnablementFix	catch_empty	1
 src/commands/doctor/checks/behavior-changes.ts#checkBehaviorChanges	catch_empty	1
 src/commands/doctor/checks/calibration.ts#checkContextualRetrievalCoverage	catch_empty	1
 src/commands/doctor/checks/calibration.ts#checkLinkResolutionOpportunity	promise_catch_empty	1
-src/commands/doctor/checks/calibration.ts#checkSubagentHealth	promise_catch_empty	1	sync 13b: the read is a typed engine member on the Rust trunk; master's tree reads it through the sql tag or executeRaw, which this guard counts under another metric or not at all; the handler is unchanged from master
 src/commands/doctor/checks/chat-fallback.ts#checkChatFallbackChain	catch_empty	2
 src/commands/doctor/checks/chat-fallback.ts#userCapKeys	catch_empty	1
 src/commands/doctor/checks/connectors.ts#connectorsHealthCheck	catch_empty	1
@@ -1268,9 +1267,9 @@ src/core/repo-visibility.ts#writeVisibilityCache	catch_empty	1
 src/core/runtime-build.ts#installedVersion	catch_empty	1
 src/core/runtime-build.ts#runtimeInstallRoot	catch_empty	1
 src/core/rust-engine.ts#RustEngine._forceEnd	promise_catch_empty	2	sync 13b: Rust engine cleanup after a failure, where the original error is rethrown next; a failed rollback or close must not hide it
-src/core/rust-engine.ts#RustEngine._open	promise_catch_empty	1
-src/core/rust-engine.ts#RustEngine._open>onLock	promise_catch_empty	1	sync 13b: Rust engine cleanup after a failure, where the original error is rethrown next; a failed rollback or close must not hide it
-src/core/rust-engine.ts#RustEngine._open>onLock<anon@3>	promise_catch_empty	1	sync 13b: the read is a typed engine member on the Rust trunk; master's tree reads it through the sql tag or executeRaw, which this guard counts under another metric or not at all; the handler is unchanged from master
+src/core/rust-engine.ts#RustEngine._openAdmitted	promise_catch_empty	1
+src/core/rust-engine.ts#RustEngine._openAdmitted>onLock	promise_catch_empty	1	sync 13b: Rust engine cleanup after a failure, where the original error is rethrown next; a failed rollback or close must not hide it
+src/core/rust-engine.ts#RustEngine._openAdmitted>onLock<anon@3>	promise_catch_empty	1	sync 13b: the read is a typed engine member on the Rust trunk; master's tree reads it through the sql tag or executeRaw, which this guard counts under another metric or not at all; the handler is unchanged from master
 src/core/rust-engine.ts#RustEngine._openGatedTransaction	promise_catch_empty	4	sync 13b: Rust engine cleanup after a failure, where the original error is rethrown next; a failed rollback or close must not hide it
 src/core/rust-engine/addon-loader.ts#readCachedManifest	catch_empty	1
 src/core/rust-engine/chunk-input.ts#defaultModel	catch_empty	1
@@ -1410,10 +1409,8 @@ src/core/setup/launcher-lanes.ts#readJson	catch_empty	1
 src/core/setup/local-receipts.ts#parse	catch_empty	1
 src/core/setup/openclaw-skill-plugin.ts#openclawRoster	catch_empty	1
 src/core/setup/openclaw-skill-plugin.ts#readOpenclawSkillState	catch_empty	1
-src/core/setup/openclaw-skill-plugin.ts#turnOpenclawSkillOff	catch_empty	1
 src/core/setup/openclaw-turn-plugin.ts#installedAccess	catch_empty	1
 src/core/setup/openclaw-turn-plugin.ts#openclawPluginRegistered	catch_empty	1
-src/core/setup/openclaw-turn-plugin.ts#removeOpenclawTurnPlugin	catch_empty	1
 src/core/setup/pi-skill-extension.ts#readPiSkillState	catch_empty	1
 src/core/setup/skill-resolver-config.ts#readJsonObjectSafe	catch_empty	1
 src/core/setup/skills-block.ts#codexPairedIndex	catch_empty	1
@@ -1476,10 +1473,8 @@ src/core/skills/resolver/catalog-files.ts#readReceipt	catch_empty	1
 src/core/skills/resolver/config.ts#readResolverSection	catch_empty	1
 src/core/skills/resolver/daily-log.ts#appendDailyLog	promise_catch_empty	1
 src/core/skills/resolver/daily-log.ts#appendDailyLogSync	catch_empty	1
-src/core/skills/resolver/daily-log.ts#readRecentDailyLog	catch_empty	1
 src/core/skills/resolver/frontmatter.ts#yamlFields	catch_empty	1
 src/core/skills/resolver/hook-lane.ts#HOOK_SPECIFIC_IO.read	catch_empty	1
-src/core/skills/resolver/hook-lane.ts#scheduleStaleRebuilds	catch_empty	1
 src/core/skills/resolver/hook-lane.ts#skillResolverOwner	catch_empty	1
 src/core/skills/resolver/lock.ts#releaseLeaseAsync	catch_empty	1
 src/core/skills/resolver/resolve.ts#turnStaleness	catch_empty	1

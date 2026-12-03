@@ -124,6 +124,8 @@ export interface RunCheckpoint {
    * steps it took until the single held-out check writes it.
    */
   champion?: { epoch: number; step: number; steps: number; edits: EditOp[] };
+  /** GUARD: per-task selection medians of best_skill_text, so a resumed run keeps directional regret. */
+  best_per_task?: Array<{ task_id: string; median: number }>;
   cumulative_cost_usd: number;
   /** Ledger rows banked across segments. Absent on legacy checkpoints. */
   models_used?: ModelUsageRow[];

@@ -9,16 +9,18 @@ import type { RustEngine } from '../../rust-engine.ts';
 import type { StoreBrain } from '../store.ts';
 import type { GuestDeleteCheckRow, GuestMarkInsert, GuestMarkRow, GuestPromotionLink, GuestRefPageRow } from '../../engine-sql/guest-notes.ts';
 import type { GuestSourceLookupRow } from '../../engine.ts';
-import { storeCall, type StoreMember } from './common.ts';
+import { assertStoreSerializedTransactions, storeCall, type StoreMember } from './common.ts';
 import { applyTransactionSettings } from './transactions.ts';
 import { storePagePolicy } from './private-provenance.ts';
 
 /**
  * The source's guest record's writers, and, when it has one, `gbrain.guest_note` set to `requestId` in the store's write
- * trust settings for the rest of the transaction, as the SQL statement's `set_config` does for the matched row. The
- * store serializes its writes, so the share lock has nothing more to hold.
+ * trust settings for the rest of the transaction, as the SQL statement's `set_config` does for the matched row. The SQL's
+ * share lock is skipped: one writer holds it (single-user), or the guest record read through the transaction's handle is
+ * in its read set, so a writer change committed before the commit reruns the publication (multi-user, MULTIUSER_PROVEN).
  */
 export const claimGuestNotePublication = async function claimGuestNotePublication(this: RustEngine, brain: StoreBrain, sourceId: string, requestId: string): Promise<{ writers: string[] } | null> {
+  assertStoreSerializedTransactions(brain, 'claimGuestNotePublication');
   const row: GuestSourceLookupRow = await storeCall({ member: 'claimGuestNotePublication', sourceId }, () => brain.readGuestSourceRow(sourceId));
   if (row.source_id === null) return null;
   await applyTransactionSettings.call(this, brain, ['gbrain.guest_note'], [requestId]);

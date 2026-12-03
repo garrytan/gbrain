@@ -11,7 +11,7 @@
  * pins the new text; test/engine-parity/facts-rest-sites.test.ts pins the rows).
  */
 import { CONVERSATION_SLOT_SQL } from '../chronicle/ontology.ts';
-import type { SlotRow } from '../facts/slots.ts';
+import { SCOPED_SLOT_BASES, type SlotRow } from '../facts/slots.ts';
 import type { FactCandidate } from '../search/fact-relevance.ts';
 import type { HnswIterativeScanMode } from '../search/hnsw-iterative-scan.ts';
 import { RETRACTION } from '../search/saved-facts-match.ts';
@@ -25,6 +25,7 @@ import {
 } from './facts-trust.ts';
 import type { FactRowSqlShape } from './facts.ts';
 import { pageReadFilter } from '../search/read-policy-sql.ts';
+import { memberFactAdmitSql } from '../access/member-facts.ts';
 import type { PageReadScope } from '../types.ts';
 
 // The vetted builder below is named in scripts/check-engine-sql-dynamic.ts: it wraps one constant fragment.
@@ -46,6 +47,9 @@ export async function readFactsEmbeddingColumn(raw: EngineRawRead): Promise<{ ty
 }
 
 export type SlotFactRow = SlotRow & Omit<FactCandidate, 'entity'>;
+
+/** `includeScoped`: a slot of a SCOPED_SLOT_BASES dimension (lead, vendor) also matches the rows of its `base:scope` dimensions. */
+export interface SlotRowsOptions { includeScoped?: boolean }
 export type CueFactRow = FactCandidate;
 export type { FactRowSqlShape };
 export type PoolFactRow = FactCandidate & { similarity?: number | null };
@@ -149,12 +153,22 @@ export async function listNearestFacts(raw: EngineRawRead, transaction: EngineRa
  * has passed still ends the value before it; withdrawn and superseded rows never do.
  */
 export async function listSlotRows(raw: EngineRawRead, scope: FactPoolScope,
-  slots: ReadonlyArray<{ source_id: string; entity_slug: string; dimension: string }>): Promise<SlotFactRow[]> {
+  slots: ReadonlyArray<{ source_id: string; entity_slug: string; dimension: string }>, opts?: SlotRowsOptions): Promise<SlotFactRow[]> {
+  const includeScoped = opts?.includeScoped === true && slots.some(s => SCOPED_SLOT_BASES.has(s.dimension));
+  const slotSources = slots.map(s => s.source_id), slotEntities = slots.map(s => s.entity_slug), slotDimensions = slots.map(s => s.dimension);
+  const match = includeScoped
+    ? sqlFragment`EXISTS (
+         SELECT 1 FROM unnest(${slotSources}::text[], ${slotEntities}::text[], ${slotDimensions}::text[]) AS s(source_id, entity_slug, dimension)
+         WHERE f.source_id = s.source_id AND f.entity_slug = s.entity_slug
+           AND (f.dimension = s.dimension OR (s.dimension = ANY(${[...SCOPED_SLOT_BASES]}::text[]) AND f.dimension LIKE s.dimension || ':%'))
+       )`
+    : sqlFragment`(f.source_id, f.entity_slug, f.dimension) IN (SELECT * FROM unnest(${slotSources}::text[], ${slotEntities}::text[], ${slotDimensions}::text[]))`;
   const { text, params } = renderFragment(sqlFragment`SELECT ${trustedSql(FACT_POOL_COLUMNS)} FROM facts f
      WHERE ${poolWhere(scope, { includeExpired: true })} AND f.expired_at IS NULL AND f.superseded_by IS NULL AND f.dimension IS NOT NULL AND f.value_hash IS NOT NULL AND COALESCE(f.dim_status, 'active') = 'active' AND ${trustedSql(conversationSlotSql())}
-       AND (f.source_id, f.entity_slug, f.dimension) IN (SELECT * FROM unnest(${slots.map(s => s.source_id)}::text[], ${slots.map(s => s.entity_slug)}::text[], ${slots.map(s => s.dimension)}::text[]))
+       AND ${match}
      ORDER BY f.valid_from, f.id`);
-  return raw<SlotFactRow>(text, params);
+  const rows = await raw<SlotFactRow>(text, params);
+  return rows.map(r => ({ ...r, id: Number(r.id) }));
 }
 
 /**
@@ -189,6 +203,30 @@ export async function listPoolEntityPairs(raw: EngineRawRead, scope: FactPoolSco
 /** The whole fact rows of these ids within these sources (recall's final read; the caller strips the embedding). */
 export async function listFactRowsByIds(raw: EngineRawRead, sourceIds: readonly string[], ids: readonly number[]): Promise<FactRowSqlShape[]> {
   return raw<FactRowSqlShape>('SELECT * FROM facts WHERE source_id = ANY($1::text[]) AND id = ANY($2::bigint[])', [[...sourceIds], [...ids]]);
+}
+
+/** One fact's written day: `d` is `YYYY-MM-DD` in UTC, as the database writes it (a driver's timestamp parse reads years 1-99 as 19xx). */
+export interface FactWrittenDateRow { id: number | string; d: string }
+
+/** The statement `ops/qm-memory.ts` ran through `executeRaw` for memory_recall's dates, byte for byte. A fact with no event date (`valid_from` is nullable since migration v339) gets the day it was saved. */
+export const FACT_WRITTEN_DATES_SQL = `SELECT id, to_char(COALESCE(valid_from, created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS d FROM facts WHERE id = ANY($1::bigint[])`;
+
+/** The written day of each of the facts `ids` (memory_recall's date column); a missing id has no row, and the rows come in no set order. */
+export async function readFactWrittenDates(raw: EngineRawRead, ids: readonly number[]): Promise<FactWrittenDateRow[]> {
+  return raw<FactWrittenDateRow>(FACT_WRITTEN_DATES_SQL, [[...ids]]);
+}
+
+/** One fact id of the caller's own member page (`readOwnMemberFactIds`). */
+export interface OwnMemberFactIdRow { id: number | string }
+
+/**
+ * The facts among `ids` in `sourceId` that sit on the current caller's own member page, by `memberFactAdmitSql` (private facts on the
+ * caller's live member page that names it, while the caller may read that page). The statement is the one `ownMemberFactIds`
+ * (access/member-facts.ts) ran through `executeRaw`, byte for byte: the caller renders the admission text, so it names the caller's member.
+ */
+export async function readOwnMemberFactIds(raw: EngineRawRead, sourceId: string, ids: readonly number[]): Promise<OwnMemberFactIdRow[]> {
+  const { text, params } = renderFragment(sqlFragment`SELECT id FROM facts WHERE id = ANY(${[...ids]}::bigint[]) AND source_id = ${sourceId} AND ${trustedSql(memberFactAdmitSql('facts'))}`);
+  return raw<OwnMemberFactIdRow>(text, params);
 }
 
 /**

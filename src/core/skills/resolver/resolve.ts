@@ -66,9 +66,9 @@ import { ResolverError } from './errors.ts';
 import { appendDailyLogSync, RESOLVER_LOG } from './daily-log.ts';
 import { ensureDir, writeFileAtomic } from './fsutil.ts';
 import { EXCLUDE_MAX, MATCH_STRENGTHS, type MatchStrength, STRENGTH_FIELDS, TOP_GATE_DEFAULT, TOP_GATE_MAX, TOP_K_DEFAULT, TOP_K_MAX } from './limits.ts';
-import { IndexReader, RANKER_ID, RANKER_VERSION } from './index-format.ts';
+import { EXACT_NAME_PREFIX, IndexReader, RANKER_ID, RANKER_VERSION } from './index-format.ts';
 import { assertCatalogName, catalogFile, logsDir, resolverHome } from './paths.ts';
-import { isAcknowledgement, maxIdf, mentionsSkill, rankIndex, reasonText, type Ranked, type RankResult } from './rank.ts';
+import { extractSelectorCandidates, isAcknowledgement, maxIdf, mentionsSkillNormalized, rankIndex, reasonText, type Ranked, type RankResult } from './rank.ts';
 import { commitSession, freshState, loadSession, sessionKey, type SessionState, type TurnDelta } from './session.ts';
 import { PICKER_FULL_CATALOG_MAX, PICKER_SHORTLIST, pickSkills, routerTimeoutMs, type PickerSkill, type PickOutcome, type RouterFallbackCode } from './router.ts';
 import { readBounded } from './fsutil.ts';
@@ -142,8 +142,8 @@ export interface ResolveOptions {
   hidden?: readonly string[];
   namesOnly?: boolean;
   explainTarget?: string;
-  /** Let the turn call the model picker when skills.resolver.router is on. Only the command line and the Claude Code and Codex hook lanes pass it. */
-  router?: boolean;
+  /** Let the turn call the model picker. Pass true for global skills.resolver.router (CLI and Claude Code/Codex hook lanes) or 'openclaw' for the separate skills.resolver.per_harness.openclaw.router opt-in (OpenClaw plugin worker only). */
+  router?: boolean | 'openclaw';
   /** Word matching only, whatever the settings say: no skill vectors (so the message never goes to the embedding provider), no model picker and no rebuild stamp. gbrain propose passes it (d14). */
   offline?: boolean;
   env?: NodeJS.ProcessEnv;
@@ -229,7 +229,7 @@ interface Loaded extends OpenedCatalog { stale: string | null }
 
 /** Where a turn gets its settings and catalogs: the cold path reads them every turn, a warm handle (handle.ts) keeps them. */
 export interface TurnSource {
-  settings(home: string, env?: NodeJS.ProcessEnv): ResolverSettings;
+  settings(home: string, env?: NodeJS.ProcessEnv, harness?: string): ResolverSettings;
   open(home: string, name: string): OpenedCatalog;
   /** Called once per turn with every catalog it opened. */
   done(opened: OpenedCatalog[]): void;
@@ -322,6 +322,79 @@ export function errorTurnOutput(err: ResolverError, opts: { shadow?: boolean; ca
 const PICKER_RENDER_RESERVE_MS = 20;
 const PICKER_FILE_CAP_BYTES = 16 * 1024 * 1024;
 
+interface ShortlistCand { c: number; doc: number; score: number; name: string; id: string }
+
+function cmpShortlist(a: ShortlistCand, b: ShortlistCand): number {
+  return b.score - a.score
+    || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
+    || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+    || (a.c - b.c);
+}
+
+/** Merge eligible shortlist candidates across catalogs by size-normalized BM25F score (or signal-balanced global RRF when vectors are active) with caller catalog precedence and deterministic tie-breaking. */
+function selectPickerShortlist(
+  loaded: readonly OpenedCatalog[],
+  ranks: readonly RankResult[],
+  cos: readonly (Float64Array | null)[],
+  others: boolean,
+  excluded: ReadonlySet<string>,
+  isShadowed: (id: string, c: number) => boolean,
+  offer: (c: number, doc: number) => void,
+  offeredSize: () => number,
+  check: () => void,
+): void {
+  const hasVectors = cos.some(Boolean);
+  if (!hasVectors && ranks.every(r => r.ranked.length === 0)) return;
+  let checked = 0;
+  const lexical: ShortlistCand[] = [];
+  loaded.forEach((l, c) => {
+    const scale = maxIdf(l.ix.n);
+    for (const r of ranks[c]!.ranked) {
+      if ((++checked & 255) === 0) check();
+      const m = l.ix.meta(r.doc);
+      if (m.dep || (others && m.aud) || excluded.has(m.id) || isShadowed(m.id, c)) continue;
+      lexical.push({ c, doc: r.doc, score: scale > 0 ? r.score / scale : r.score, name: m.name, id: m.id });
+    }
+  });
+  lexical.sort(cmpShortlist);
+  check();
+  if (!hasVectors) {
+    for (const item of lexical) {
+      if (offeredSize() >= PICKER_SHORTLIST) break;
+      offer(item.c, item.doc);
+    }
+    return;
+  }
+  const vecCands: ShortlistCand[] = [];
+  loaded.forEach((l, c) => {
+    const a = cos[c];
+    if (!a) return;
+    for (let d = 0; d < l.ix.n; d++) {
+      if ((++checked & 255) === 0) check();
+      if (a[d]! < 0) continue;
+      const m = l.ix.meta(d);
+      if (m.dep || (others && m.aud) || excluded.has(m.id) || isShadowed(m.id, c)) continue;
+      vecCands.push({ c, doc: d, score: a[d]!, name: m.name, id: m.id });
+    }
+  });
+  vecCands.sort(cmpShortlist);
+  check();
+  const rrf = new Map<string, { item: ShortlistCand; rLex: number; rVec: number }>();
+  lexical.forEach((item, i) => { rrf.set(`${item.c}:${item.doc}`, { item, rLex: 1 / (RRF_K + i), rVec: 0 }); });
+  vecCands.forEach((item, i) => {
+    const k = `${item.c}:${item.doc}`;
+    const rVec = 1 / (RRF_K + i);
+    const prev = rrf.get(k);
+    if (prev) prev.rVec = rVec;
+    else rrf.set(k, { item, rLex: 0, rVec });
+  });
+  const merged = [...rrf.values()].map(({ item, rLex, rVec }) => ({ ...item, score: Math.max(rLex, rVec) + 0.25 * Math.min(rLex, rVec) }));
+  for (const item of merged.sort(cmpShortlist)) {
+    if (offeredSize() >= PICKER_SHORTLIST) break;
+    offer(item.c, item.doc);
+  }
+}
+
 /** A catalog's picker.json descriptions by id, or null when it is missing or from another build (the index's summaries are used then). */
 function readPickerDescriptions(home: string, c: OpenedCatalog): Map<string, string> | null {
   try {
@@ -369,7 +442,8 @@ async function resolveInner(input: ReturnType<typeof normalizeTurnInput>, opts: 
   const check = opts.deadlineMs === undefined ? () => {} : () => {
     if (performance.now() - t0 > opts.deadlineMs!) throw new ResolverError('skill_resolve_timeout', `The resolver ran past its ${opts.deadlineMs} ms deadline; nothing was committed.`, { suggestion: 'The turn proceeds without a block; check the index size with gbrain skills index status.' });
   };
-  const settings = source.settings(home, opts.env);
+  const routerScope = opts.router === 'openclaw' ? 'openclaw' : undefined;
+  const settings = source.settings(home, opts.env, routerScope);
   const budget = opts.sessionTokenBudget === undefined ? settings.sessionTokenBudget : validateSessionTokenBudget(opts.sessionTokenBudget, 'sessionTokenBudget');
   const names = opts.catalogs?.length ? [...new Set(opts.catalogs.map(assertCatalogName))] : defaultCatalogs(home);
   const loaded: Loaded[] = [];
@@ -484,22 +558,27 @@ async function resolveInner(input: ReturnType<typeof normalizeTurnInput>, opts: 
       return [...score.keys()].sort((x, y) => score.get(y)! - score.get(x)! || tie(x, y)).map(d => wordAt.get(d) ?? { doc: d, score: 0, norm: 0 });
     };
 
+    const excluded = new Set([...input.exclude, ...(opts.hidden ?? [])]);
+    const isShadowed = (id: string, c: number): boolean => {
+      for (let k = 0; k < c; k++) if (loaded[k]!.ix.hasId(id, check)) return true;
+      return false;
+    };
     const offered = new Map<string, { c: number; doc: number }>();
     let pick: Extract<PickOutcome, { ok: true }> | null = null;
     if (pickerOn) {
       const descriptions = loaded.map(l => readPickerDescriptions(home, l));
-      const offer = (c: number, doc: number) => { const m = metaOf(c, doc); if (!m.dep && !(others && m.aud) && !offered.has(m.id)) offered.set(m.id, { c, doc }); };
-      if (total <= PICKER_FULL_CATALOG_MAX) loaded.forEach((l, c) => { for (let d = 0; d < l.ix.n; d++) offer(c, d); });
+      const offer = (c: number, doc: number) => { const m = metaOf(c, doc); if (!m.dep && !(others && m.aud) && !excluded.has(m.id) && !isShadowed(m.id, c) && !offered.has(m.id)) offered.set(m.id, { c, doc }); };
+      const fullCatalog = total <= PICKER_FULL_CATALOG_MAX;
+      if (fullCatalog) loaded.forEach((l, c) => { for (let d = 0; d < l.ix.n; d++) offer(c, d); });
       else {
         await awaitVectors();
-        const lists = loaded.map((_, c) => fused(c, -Infinity));
-        for (let i = 0; i < Math.max(...lists.map(r => r.length)) && offered.size < PICKER_SHORTLIST; i++) loaded.forEach((_, c) => { const r = lists[c]![i]; if (r && offered.size < PICKER_SHORTLIST) offer(c, r.doc); });
+        selectPickerShortlist(loaded, ranks, cos, others, excluded, isShadowed, offer, () => offered.size, check);
       }
       const skills: PickerSkill[] = [...offered].map(([id, { c, doc }]) => ({ id, description: loaded[c]!.receipt.catalog.hints === 'names_only' ? '' : descriptions[c]?.get(id) ?? metaOf(c, doc).summary }));
       const r0 = performance.now();
       const left = leftNow();
       const wait = routerTimeoutMs(input.harness, settings.router) - (r0 - waitStart);
-      const outcome: PickOutcome | null = offered.size === 0 && !settings.router.invalid ? null : left < 1 || wait < 1 ? { ok: false, code: 'timeout', model: settings.router.model, usd: 0 } : await pickSkills(home, input.message, skills, settings.router, Math.min(wait, left), env, opts.now);
+      const outcome: PickOutcome | null = offered.size === 0 && !settings.router.invalid ? null : left < 1 || wait < 1 ? { ok: false, code: 'timeout', model: settings.router.model, usd: 0 } : await pickSkills(home, input.message, skills, settings.router, Math.min(wait, left), env, opts.now, { cacheSystem: fullCatalog });
       base.router = !outcome ? { mode: 'picker', answered_by: 'words', model: settings.router.model, ms: 0, est_usd: 0, fallback: null }
         : { mode: 'picker', answered_by: outcome.ok ? 'picker' : 'words', model: outcome.model, ms: Math.round(performance.now() - r0), est_usd: outcome.usd, fallback: outcome.ok ? null : { code: outcome.code } };
       check();
@@ -513,7 +592,20 @@ async function resolveInner(input: ReturnType<typeof normalizeTurnInput>, opts: 
     await awaitVectors();
     const order = loaded.map((_, c) => fused(c, floorFor));
     const nearHit = cos.some(a => a?.some(x => x >= floorFor));
-    if (!pick && ranks.every(r => r.idfSum === 0) && !nearHit) return finish({ ...base, no_skill: true, no_skill_reason: 'no_match', block_reason: 'no_match' }, { tokens: 0, suggested: [], resuggested: [] });
+    const normMsg = input.message.normalize('NFKC').toLowerCase();
+    const selectorCands = extractSelectorCandidates(normMsg);
+    const exactDocs: number[][] = loaded.map(l => {
+      if (selectorCands.length === 0) return [];
+      const docs: number[] = [];
+      const hitDocs = new Set<number>();
+      for (const tok of selectorCands) {
+        const ti = l.ix.termIndex(`${EXACT_NAME_PREFIX}${tok}`);
+        if (ti < 0) continue;
+        for (const d of l.ix.postings(ti).docs) if (!hitDocs.has(d)) { hitDocs.add(d); docs.push(d); }
+      }
+      return docs;
+    });
+    if (!pick && ranks.every(r => r.idfSum === 0) && !nearHit && exactDocs.every(d => d.length === 0)) return finish({ ...base, no_skill: true, no_skill_reason: 'no_match', block_reason: 'no_match' }, { tokens: 0, suggested: [], resuggested: [] });
 
     interface Cand { c: number; doc: number; score: number; id: string; explicit: boolean; picked?: boolean }
     const near = (x: { c: number; doc: number }) => (cos[x.c] ? cos[x.c]![x.doc]! >= floorFor : false);
@@ -523,7 +615,6 @@ async function resolveInner(input: ReturnType<typeof normalizeTurnInput>, opts: 
       const fields = ranks[x.c]!.matchedFields(x.doc).fields;
       return STRENGTH_FIELDS.find(f => f !== 'body' && fields[f]?.length) ?? (near(x) ? 'vector' : 'body');
     };
-    const excluded = new Set([...input.exclude, ...(opts.hidden ?? [])]);
     const floor = MATCH_STRENGTHS.indexOf(input.min_match_strength ?? 'body');
     const window: Cand[] = [];
     const seen = new Set<string>();
@@ -532,12 +623,22 @@ async function resolveInner(input: ReturnType<typeof normalizeTurnInput>, opts: 
       if (window.length < kEff && !excluded.has(x.id) && (x.explicit || !metaOf(x.c, x.doc).dep) && !(others && metaOf(x.c, x.doc).aud) && MATCH_STRENGTHS.indexOf(strengthOf(x)) <= floor) window.push(x);
     };
     loaded.forEach((_, c) => {
+      let checked = 0;
       for (const r of ranks[c]!.ranked) {
+        if (window.length >= kEff) break;
         if (!ranks[c]!.nameHits.has(r.doc)) continue;
+        if ((++checked & 63) === 0) check();
         const m = metaOf(c, r.doc);
-        if (!seen.has(m.id) && mentionsSkill(input.message, m.id, m.name)) admit({ c, doc: r.doc, score: r.score, id: m.id, explicit: true });
+        if (!seen.has(m.id) && !isShadowed(m.id, c) && mentionsSkillNormalized(normMsg, m.id, m.name)) admit({ c, doc: r.doc, score: r.score, id: m.id, explicit: true });
+      }
+      for (const d of exactDocs[c]!) {
+        if (window.length >= kEff) break;
+        if ((++checked & 63) === 0) check();
+        const m = metaOf(c, d);
+        if (!seen.has(m.id) && !isShadowed(m.id, c) && mentionsSkillNormalized(normMsg, m.id, m.name)) admit({ c, doc: d, score: 0, id: m.id, explicit: true });
       }
     });
+    if (!pick && ranks.every(r => r.idfSum === 0) && !nearHit && window.length === 0) return finish({ ...base, no_skill: true, no_skill_reason: 'no_match', block_reason: 'no_match' }, { tokens: 0, suggested: [], resuggested: [] });
     for (const id of pick?.ids ?? []) {
       const at = offered.get(id)!;
       if (!seen.has(id)) admit({ ...at, score: ranks[at.c]!.ranked.find(r => r.doc === at.doc)?.score ?? 0, id, explicit: false, picked: true });
@@ -549,7 +650,7 @@ async function resolveInner(input: ReturnType<typeof normalizeTurnInput>, opts: 
         const r = order[c]![i];
         if (!r) return;
         const m = metaOf(c, r.doc);
-        if (!seen.has(m.id)) admit({ c, doc: r.doc, score: r.score, id: m.id, explicit: false });
+        if (!seen.has(m.id) && !isShadowed(m.id, c)) admit({ c, doc: r.doc, score: r.score, id: m.id, explicit: false });
       });
       check();
     }

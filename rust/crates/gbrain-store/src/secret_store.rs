@@ -449,7 +449,7 @@ pub(crate) fn holds_marker(text: &str, id: &str) -> bool {
 /// `pageHoldsSql('p', id)`: whether the page's inline columns, raw data, timeline rows, takes, outgoing link contexts or
 /// facts hold the marker of entry `id`.
 fn page_holds(read: &dyn KvRead, page: &PageRecord, id: &str) -> Result<bool> {
-    let frontmatter = serde_json::to_string(&Value::Object(page.frontmatter.clone()))?;
+    let frontmatter = serde_json::to_string(&Value::Object((*page.frontmatter).clone()))?;
     let inline = format!(
         "{} {} {} {}",
         page.title,
@@ -1117,6 +1117,17 @@ impl Store {
             if read_entry(&*tx, &o.entry_id)?.is_none() {
                 return Err(violation("secret_store_occurrence_entry_id_fkey"));
             }
+            // `page_id INTEGER REFERENCES pages(id)`: a given id no page holds (0 and a negative id included) fails
+            // the insert here, after the filter and the duplicate check have let the row through.
+            if let Some(raw) = page_id {
+                let held = match id_of(raw) {
+                    Some(id) => read_page_by_id(&*tx, id)?.is_some(),
+                    None => false,
+                };
+                if !held {
+                    return Err(violation("secret_store_occurrence_page_id_fkey"));
+                }
+            }
             let id = tx.allocate(&keys::meta(NEXT_OCCURRENCE_ID), 1)?;
             put_occurrence(
                 tx,
@@ -1198,7 +1209,7 @@ impl Store {
         };
         let segmented = crate::page_body::read_body_state(&*read, page.id)?
             .is_some_and(|s| s.body_storage == "segmented");
-        let frontmatter = serde_json::to_string(&Value::Object(page.frontmatter.clone()))?;
+        let frontmatter = serde_json::to_string(&Value::Object((*page.frontmatter).clone()))?;
         let text = format!(
             "{}{}{}{}",
             page.title,
@@ -1265,5 +1276,77 @@ mod tests {
             1_763_500_000_123_000
         );
         assert!(parse_us("t", "nope").is_err());
+    }
+
+    const MAC: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+
+    fn entry() -> BackupEntry {
+        BackupEntry {
+            id: ID.into(),
+            source_id: "default".into(),
+            rule: "github_token".into(),
+            ciphertext: "c".into(),
+            nonce: "n".into(),
+            tag: "t".into(),
+            key_id: "0123456789abcdef".into(),
+            key_host: "host".into(),
+            value_mac: MAC.into(),
+            status: "active".into(),
+            created_at: "2026-01-01T00:00:00.000Z".into(),
+            updated_at: "2026-01-01T00:00:00.000Z".into(),
+        }
+    }
+
+    fn occurrence(commit: Option<&str>, slug: Option<&str>) -> BackupOccurrence {
+        BackupOccurrence {
+            entry_id: ID.into(),
+            source_id: "default".into(),
+            slug: slug.map(Into::into),
+            field: "compiled_truth".into(),
+            origin: "repair".into(),
+            commit_sha: commit.map(Into::into),
+            path: None,
+            line: None,
+            pre_field_sha256: None,
+            created_by: "test".into(),
+            created_at: "2026-01-01T00:00:00.000Z".into(),
+        }
+    }
+
+    /// Postgres declares `page_id INTEGER REFERENCES pages(id)`: an insert of a page id no page holds fails with the
+    /// foreign-key violation, so no row is stored. A given id Rust cannot hold as a page id (negative) names no page either.
+    #[test]
+    fn a_given_page_id_that_names_no_page_is_a_foreign_key_violation_and_stores_nothing() {
+        let store = crate::test_support::store();
+        assert!(store.insert_backup_secret_entry(&entry()).unwrap());
+        for page_id in [999_999, 0, -1] {
+            for o in [
+                occurrence(Some("abc123"), Some("notes/a")),
+                occurrence(None, None),
+            ] {
+                let err = store
+                    .insert_backup_secret_occurrence(&o, Some(page_id))
+                    .expect_err("a dangling page id must refuse");
+                assert_eq!(err.code, CONSTRAINT_VIOLATION, "{err:?}");
+                assert!(
+                    err.message.contains("secret_store_occurrence_page_id_fkey"),
+                    "unexpected refusal: {err:?}"
+                );
+            }
+        }
+        assert!(store.list_secret_occurrences(ID).unwrap().is_empty());
+        // A row Postgres filters out before the insert (a page place with no page of that slug) is skipped, not refused.
+        assert!(
+            !store
+                .insert_backup_secret_occurrence(&occurrence(None, Some("notes/a")), Some(999_999))
+                .unwrap()
+        );
+        // No page id at all stores the occurrence with none.
+        assert!(
+            store
+                .insert_backup_secret_occurrence(&occurrence(Some("abc123"), Some("notes/a")), None)
+                .unwrap()
+        );
+        assert_eq!(store.list_secret_occurrences(ID).unwrap().len(), 1);
     }
 }

@@ -27,9 +27,12 @@ import { assertSafeE2eDatabaseUrl } from '../helpers/db-guard.ts';
 import { persistencePostgresTemplate } from '../helpers/persistence-postgres.ts';
 import { openReadSource, type ReadSource } from '../../src/shadow/read-pool.ts';
 import { installWriterHooks } from '../../src/shadow/writer-hooks.ts';
+import { installCaptureHooks } from '../../src/shadow/capture-hooks.ts';
+import { captureReader, closeCaptureReaders } from '../../src/shadow/pg-capture.ts';
 import { confirmSeal, quietSince, sealMark } from '../../src/shadow/seal.ts';
 import * as sealModule from '../../src/shadow/seal.ts';
 import { readSeedRecord, SEED_RECORD_VERSION, writeSeedRecord, type SeedRecord } from '../../src/shadow/seed.ts';
+import { heldConfig, type HeldConfig } from '../../src/shadow/config-held.ts';
 import { intervalDigest, rowDigest, sortKey } from '../../src/shadow/follow-digest.ts';
 
 const d = hasDatabase() ? describe : describe.skip;
@@ -49,25 +52,30 @@ const url = (): string => (engine as unknown as { connectedDatabaseUrl: string }
 const deps = (r: ReadSource = reads) => ({ dir, reads: r, postgres: true as const, primary: engine, rpc: copyRpc as never });
 
 /**
- * The follow child's answer about the copy's `config` relation (seal.ts `config_differs`): the row count and the interval
- * digest of the rows it was told. The digest is computed here from a plain SELECT with the shared byte contract
- * (follow-digest.ts), not through the seal's own paging. `copy` null: the copy mirrors Postgres (every session whose
- * config the follower has applied); a value: the copy as it was when `copyNow()` took it, so a later write is one the copy
- * has not seen. `copyFails`: the child does not answer.
+ * The follow child's two answers about the copy's `config` (seal.ts `config_differs`): the row count and interval digest
+ * of the rows it was told (`relationDigest`, the shared byte contract, follow-digest.ts), and the settings the store holds
+ * (config-held.ts `configHeld`). Both are computed here from a plain SELECT, not through the seal's own paging. `copy`
+ * null: the copy mirrors Postgres (every session whose config the follower has applied); a value: the copy as it was when
+ * `copyNow()` took it, so a later write is one the copy has not seen. `copyFails`: the child does not answer.
  */
-let copy: { rows: number; digest: string } | null = null;
+interface CopyConfig { rows: number; told: { rows: number; digest: string }; held: HeldConfig }
+let copy: CopyConfig | null = null;
 let copyFails = false;
 const configRows = async (): Promise<Array<{ key: string; value: string | null }>> =>
   engine.executeRaw<{ key: string; value: string | null }>('SELECT key::text AS key, value::text AS value FROM config ORDER BY key COLLATE "C"');
-async function configDigestNow(): Promise<{ rows: number; digest: string }> {
+async function configDigestNow(): Promise<CopyConfig> {
+  const all = await configRows();
   const key = [{ name: 'key', type: 'text', category: 'S', collatable: true, generated: false }];
-  const rows = (await configRows()).map((r) => ({ sort: sortKey(key, [r.key]), digest: rowDigest({ key: r.key, value: r.value }) }));
-  return { rows: rows.length, digest: intervalDigest(rows).toString('hex') };
+  const rows = all.map((r) => ({ sort: sortKey(key, [r.key]), digest: rowDigest({ key: r.key, value: r.value }) }));
+  return { rows: rows.length, told: { rows: rows.length, digest: intervalDigest(rows).toString('hex') }, held: heldConfig(all.map((r) => [r.key, r.value ?? ''] as const)) };
 }
 const copyNow = async (): Promise<void> => { copy = await configDigestNow(); };
+/** Whether an rpc is one of the seal's two config questions. */
+const configQuestion = (method: string, args: Record<string, unknown>): boolean => method === 'configHeld' || (method === 'relationDigest' && args.relation === 'config');
 async function copyRpc(method: string, args: Record<string, unknown> = {}): Promise<unknown> {
   if (copyFails) throw new Error('the child did not answer');
-  if (method === 'relationDigest' && args.relation === 'config') return copy ?? configDigestNow();
+  if (method === 'relationDigest' && args.relation === 'config') return (copy ?? await configDigestNow()).told;
+  if (method === 'configHeld') return (copy ?? await configDigestNow()).held;
   throw new Error(`unexpected rpc ${method}`);
 }
 
@@ -110,11 +118,11 @@ function fakeRpc(token: string | null, onConfirm?: (args: Record<string, unknown
   const calls: Array<{ method: string; args: Record<string, unknown> }> = [];
   const rpc = (async (method: string, args: Record<string, unknown> = {}) => {
     // The seal's config comparison asks the copy (copyRpc); it is not one of the calls these tests pin.
-    if (method === 'relationDigest') return copyRpc(method, args);
+    if (configQuestion(method, args)) return copyRpc(method, args);
     calls.push({ method, args });
     if (method === 'state') return { pending_seal: { db_at: token } };
     if (method === 'confirmSeal') await onConfirm?.(args);
-    if (method === 'commitSeal') await onCommit?.();
+    if (method === 'commitSeal') { await onCommit?.(); return { confirmed: true }; }
     return {};
   }) as never;
   return { calls, rpc };
@@ -291,7 +299,7 @@ d('the seal change token on Postgres', () => {
 
   // `config` also holds real settings (access.owner_member, ...). Its counter is not counted, so what stands between a
   // disconnected foreign writer's change and a seal is the comparison of every config row with the copy's (seal.ts
-  // `config_differs`), read in the seal's own snapshot.
+  // `config_differs`), read in a snapshot opened after the check's activity read.
   describe('config_differs', () => {
     const setting = "INSERT INTO config (key, value) VALUES ('access.owner_member', 'alice') ON CONFLICT (key) DO UPDATE SET value = 'alice'";
     /** A seeded setting, the basis, and the copy as it stands then; then `write` runs from a connection that is gone before the seal is read. */
@@ -324,6 +332,43 @@ d('the seal change token on Postgres', () => {
       const basis = await foreignConfigWrite('psql-config-deleted', "DELETE FROM config WHERE key = 'access.owner_member'");
       expect(await sealAt(basis)).toEqual({ refused: 'config_differs' });
       expect(await quietSince(deps(), basis)).toEqual({ ok: false, reason: 'config_differs' });
+    }, 60_000);
+
+    /**
+     * Reads whose snapshot is open before a foreign setting write: right after the check's first snapshot-taking
+     * statement (the statistics snapshot clear, which comes before the activity read), a connection writes `write`,
+     * commits and is gone. The activity read then sees no writer, and the `config` counter is not counted.
+     */
+    function writeAfterSnapshot(app: string, write: string): { reads: ReadSource; fired: () => boolean } {
+      let fired = false;
+      const racing: ReadSource = {
+        pauseMs: reads.pauseMs, close: async () => {},
+        read: (fn, opts) => reads.read((tx, query, marks) => fn(tx, (async (text: string, params?: unknown[]) => {
+          const out = await (query as (t: string, p?: unknown[]) => Promise<unknown>)(text, params);
+          if (!fired && text.includes('pg_stat_clear_snapshot')) {
+            fired = true;
+            const sql = connection(app);
+            await sql.unsafe(write);
+            await finish(sql, app);
+          }
+          return out;
+        }) as typeof query, marks), opts),
+      };
+      return { reads: racing, fired: () => fired };
+    }
+
+    test('a setting committed by a connection that is gone after the check opened its snapshot is refused at close and at the next start (config_differs)', async () => {
+      await engine.executeRaw(setting);
+      const basis = (await readBasis())!;
+      await copyNow();
+      const atClose = writeAfterSnapshot('psql-config-after-snapshot-close', "UPDATE config SET value = 'mallory' WHERE key = 'access.owner_member'");
+      expect(await sealAt(basis, atClose.reads)).toEqual({ refused: 'config_differs' });
+      expect(atClose.fired()).toBe(true);
+      await engine.executeRaw(setting);
+      await copyNow();
+      const atStart = writeAfterSnapshot('psql-config-after-snapshot-start', "UPDATE config SET value = 'mallory' WHERE key = 'access.owner_member'");
+      expect(await quietSince(deps(atStart.reads), basis)).toEqual({ ok: false, reason: 'config_differs' });
+      expect(atStart.fired()).toBe(true);
     }, 60_000);
 
     test('a bookkeeping-only session whose config matches the copy still seals, and the next start accepts it', async () => {
@@ -373,7 +418,7 @@ d('the seal change token on Postgres', () => {
       const { calls, rpc: fake } = fakeRpc(basis);
       const inner = fake as unknown as (method: string, args: Record<string, unknown>) => Promise<unknown>;
       const rpc = (async (method: string, args: Record<string, unknown> = {}) => {
-        if (method === 'relationDigest' && ++digestCalls === 2) {
+        if (method === 'configHeld' && ++digestCalls === 2) {
           const answer = await inner(method, args); // the copy as it stood before the write
           const sql = connection('psql-config-in-window');
           await sql.unsafe("UPDATE config SET value = 'mallory' WHERE key = 'access.owner_member'");
@@ -390,6 +435,42 @@ d('the seal change token on Postgres', () => {
       expect(await sealAt(basis)).toEqual({ refused: 'config_differs' });
       expect(await quietSince(deps(), basis)).toEqual({ ok: false, reason: 'config_differs' });
     }, 60_000);
+
+    // A setting that a connection commits after the second confirmation read and before the commit is in neither read:
+    // the copy never applied it, and the child's commit re-read compares the store with itself. So after the commit the
+    // serving process reads the database's settings once more, in a fresh snapshot, against the copy's answers asked
+    // just before, and revokes the committed seal on any difference (invalid, with a full obligation).
+    describe('a setting written after the second confirmation read and before the commit', () => {
+      /** The seeded setting, the basis and the copy as it stands; `write` runs from a connection that is gone before the commit returns. */
+      async function confirmOver(write: string): Promise<{ basis: string; outcome: Awaited<ReturnType<typeof confirmSeal>>; calls: Array<{ method: string; args: Record<string, unknown> }> }> {
+        await engine.executeRaw(setting);
+        const basis = (await readBasis())!;
+        await copyNow();
+        const { calls, rpc } = fakeRpc(basis, undefined, async () => {
+          const sql = connection('psql-config-before-commit');
+          await sql.unsafe(write);
+          await finish(sql, 'psql-config-before-commit');
+        });
+        const outcome = await confirmSeal({ ...deps(), rpc });
+        return { basis, outcome, calls };
+      }
+
+      test('a changed value revokes the committed seal (config_differs)', async () => {
+        const { basis, outcome, calls } = await confirmOver("UPDATE config SET value = 'mallory' WHERE key = 'access.owner_member'");
+        expect(await configDigestNow()).not.toEqual(copy!); // the test cannot pass for the wrong reason: the copy never applied it
+        expect(calls.map((c) => c.method)).toEqual(['state', 'confirmSeal', 'commitSeal', 'revokeSeal']);
+        expect(calls[3]!.args).toEqual({ reason: 'config_differs' });
+        expect(outcome).toEqual({ doubt: null }); // revoked and acknowledged: no basis is carried
+        expect(await quietSince(deps(), basis)).toEqual({ ok: false, reason: 'config_differs' });
+      }, 60_000);
+
+      test('control: the same write with no settings difference keeps the commit (no revoke)', async () => {
+        const { basis, outcome, calls } = await confirmOver("UPDATE config SET value = 'alice' WHERE key = 'access.owner_member'");
+        expect(await configDigestNow()).toEqual(copy!); // a write ran, and the settings still match the copy
+        expect(calls.map((c) => c.method)).toEqual(['state', 'confirmSeal', 'commitSeal']);
+        expect(outcome).toEqual({ doubt: null, basis });
+      }, 60_000);
+    });
 
     // The serving process writes a setting of its own at start (the persistence consumer's compaction record). Its follower
     // has not sent that write to the copy when the next session's confirmation reads the copy, so the two differ for a moment.
@@ -452,8 +533,89 @@ d('the seal change token on Postgres', () => {
     // The commit is sent only after the second read was quiet too.
     expect(calls.map((c) => c.method)).toEqual(['state', 'confirmSeal', 'commitSeal']);
     expect(calls[1]!.args).toEqual({ db_at: token, ok: true, reason: null });
-    expect(calls[2]!.args).toEqual({ db_at: token });
+    // The commit hands back the store settings digest the second read compared (the copy mirrors Postgres here).
+    expect(calls[2]!.args).toEqual({ db_at: token, held: (await configDigestNow()).held });
   }, 60_000);
+
+  /**
+   * The write-capture reader (pg-capture.ts) opens its own one-connection pool, with this process's connection name, and
+   * ticks every 250 ms, so its backend is never idle for the seal's settle window. Master had no reader, and a quiet
+   * session confirmed its seal without a full pass. The seal leaves that connection out only by the pid its driver holds,
+   * and only while it is this process's live reader of the primary; any other connection still blocks the seal.
+   */
+  describe("this process's write-capture reader", () => {
+    const TICKS = "SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND query LIKE '/* shadow capture tick */%' AND pid <> pg_backend_pid()";
+    const tickPids = async (): Promise<number[]> => (await engine.executeRaw<{ pid: number }>(TICKS)).map((r) => Number(r.pid));
+    /** Waits until exactly one backend runs the reader's tick other than `not`, and returns its pid. */
+    const tickingPid = async (not?: number): Promise<number> => {
+      for (let i = 0; i < 200; i++) {
+        const pids = (await tickPids()).filter((pid) => pid !== not);
+        if (pids.length === 1) return pids[0]!;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      throw new Error('the capture reader never ticked');
+    };
+    /**
+     * As a second session runs it: the capture is installed, the previous session sealed with no reader open (a close
+     * shuts its reader before the seal), and this session's reader is open and ticking when its confirm runs.
+     */
+    const sealedThenTicking = async (): Promise<{ token: string; pid: number }> => {
+      await installCaptureHooks(engine, dir);
+      const token = await sealed();
+      await captureReader(engine).start();
+      return { token, pid: await tickingPid() };
+    };
+    /** `r` with `hook` run once, just before the seal's activity read (after the read named this process's connections). */
+    const beforeActivity = (r: ReadSource, hook: () => Promise<void>): ReadSource => {
+      let ran = false;
+      return {
+        pauseMs: r.pauseMs,
+        close: () => r.close(),
+        read: (fn, opts) => r.read((tx, query, marks) => fn(tx, (async (sql: string, params?: unknown[]) => {
+          if (!ran && sql.includes(') AS recent,')) { ran = true; await hook(); }
+          return query(sql as never, params as never);
+        }) as never, marks), opts),
+      };
+    };
+    afterEach(async () => { await closeCaptureReaders(); }, 30_000);
+
+    test('an open, ticking capture reader does not refuse a quiet seal confirm (master: a quiet session confirms the seal without a full pass)', async () => {
+      const { token } = await sealedThenTicking();
+      expect(await quietSince(deps(), token)).toEqual({ ok: true });
+      const { calls, rpc } = fakeRpc(token);
+      expect(await confirmSeal({ ...deps(), rpc })).toEqual({ doubt: null, basis: token });
+      expect(calls.map((c) => c.method)).toEqual(['state', 'confirmSeal', 'commitSeal']);
+      expect(calls[1]!.args).toEqual({ db_at: token, ok: true, reason: null });
+    }, 60_000);
+
+    test('a reader that reconnects (a new backend pid) during the confirm still refuses it: the trust is proven by pid, not by the name', async () => {
+      const { token, pid: first } = await sealedThenTicking();
+      // The reader's backend ends between the read that named this process's connections and the activity read; its next
+      // tick reconnects with a new pid and the same name. The pid proven before the read is no longer the pool's.
+      const r = beforeActivity(reads, async () => {
+        await engine.executeRaw('SELECT pg_terminate_backend($1)', [first]);
+        await tickingPid(first);
+      });
+      const { calls, rpc } = fakeRpc(token);
+      expect(await confirmSeal({ ...deps(r), rpc })).toEqual({ doubt: null });
+      expect(calls.map((c) => c.method)).toEqual(['state', 'confirmSeal']);
+      expect(calls[1]!.args).toEqual({ db_at: token, ok: false, reason: 'own_backends_unproven' });
+    }, 60_000);
+
+    test('control: another pool with the same connection name, running the same tick, still refuses the seal while the reader is open', async () => {
+      const { token, pid: reader } = await sealedThenTicking();
+      const impostor = new PostgresEngine();
+      await impostor.connect({ engine: 'postgres', database_url: url(), poolSize: 1 });
+      let stop = false;
+      const loop = (async () => { while (!stop) { await impostor.executeRaw('/* shadow capture tick */ SELECT pg_current_snapshot()::text AS snap').catch(() => undefined); await new Promise((x) => setTimeout(x, 100)); } })();
+      try {
+        expect((await tickingPid(reader))).not.toBe(reader);
+        const { calls, rpc } = fakeRpc(token);
+        await confirmSeal({ ...deps(), rpc });
+        expect(calls[1]!.args).toEqual({ db_at: token, ok: false, reason: 'other_backend_recent' });
+      } finally { stop = true; await loop; await impostor.disconnect(); }
+    }, 60_000);
+  });
 
   test('a commit the child does not acknowledge is revoked (seal_commit_unacknowledged): a lost answer does not prove it was not applied', async () => {
     const token = await sealed();
@@ -557,7 +719,7 @@ d('the seal change token on Postgres', () => {
     await engine.executeRaw(`CREATE ROLE ${role} NOLOGIN BYPASSRLS`); // the read turns row security off, as the brain owner may
     await engine.executeRaw(`GRANT USAGE ON SCHEMA public TO ${role}`);
     await engine.executeRaw(`GRANT SELECT ON ALL TABLES IN SCHEMA public TO ${role}`);
-    const wrapped: ReadSource = { pauseMs: reads.pauseMs, close: async () => {}, read: (fn) => reads.read(async (tx, query) => { await query(`SET LOCAL ROLE ${role}`); return fn(tx, query); }) };
+    const wrapped: ReadSource = { pauseMs: reads.pauseMs, close: async () => {}, read: (fn) => reads.read(async (tx, query, marks) => { await query(`SET LOCAL ROLE ${role}`); return fn(tx, query, marks); }) };
     return { reads: wrapped, drop: async () => { await engine.executeRaw(`DROP OWNED BY ${role}`).catch(() => undefined); await engine.executeRaw(`DROP ROLE IF EXISTS ${role}`).catch(() => undefined); } };
   }
 

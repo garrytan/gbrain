@@ -1,23 +1,31 @@
 /**
- * Who a protocol v3 connection is (interface I-6 stub; decisions 4, 5 and 8 of the L3 plan).
+ * Who a protocol v3 connection is (interface I-6 stub; decisions 4, 5 and 8 of the L3 plan; per-user access in the
+ * store, docs/designs/rust-engine/multi-user-server.md "M2: per-user access").
  *
- * Until per-user access in the store (lane L4) passes its self-check, the server lets in exactly one kind of
- * credential over the network: an owner server token. That is a legacy access token the brain owner minted on the
- * server host with `gbrain auth create <name> --rust-server-owner` (trusted local CLI only), whose id the brain config
- * key `rust_server.owner_token_ids` lists. The server accepts it only when every one of these holds, else it refuses
- * `permission_denied` before any call runs (fail closed):
+ * The server lets in two kinds of credential over the network, else it refuses `permission_denied` before any call
+ * runs (fail closed).
+ *
+ * An owner server token: a legacy access token the brain owner minted on the server host with
+ * `gbrain auth create <name> --rust-server-owner` (trusted local CLI only), whose id the brain config key
+ * `rust_server.owner_token_ids` lists. The server accepts it only when every one of these holds:
  *  - it verifies through the HTTP server's bearer check (`verifyAccessToken`) with no degraded grant projection,
- *  - its principal is a legacy token whose id the owner list names (an OAuth client never is, until L4),
+ *  - its principal is a legacy token whose id the owner list names (an OAuth client never is),
  *  - its scopes include read, write and admin,
  *  - it has no operation allow-list, no source grant (the no-grant floor: write source `default`, no read-source list),
  *    no slug-prefix fence, no takes-holder list, no member or act-for binding, no attest right and no trust floor.
  * Such a principal runs under the owner's trusted local view (`Scope::trusted_local`, I-6). A Unix-socket v3 peer
  * whose OS user the kernel proved is the local owner too.
  *
+ * A member key: a live legacy token or OAuth client credential the store binds to an enabled member, on a store in
+ * multi-user mode. Its floor is remote (every call is a remote caller's, and the hello tells the client so), and the
+ * server builds its access record, member claim and grant from the store when it admits it and at every recheck; the
+ * client's own are never used (owner-ipc/frame-access.ts, served/session.ts). Ruling A1 (2026-12-01): member keys stay
+ * off the served wire until the server pins for the client-scoped reads land, so MEMBER_KEYS_ON_SERVED_WIRE is false
+ * and a member key refuses `member_wire_closed`, naming the host's `gbrain serve --http`, which serves members today.
+ *
  * Provenance (decision 8): the principal sets the authority floor. The owner floor is trusted local; a frame's
  * `remote: true` only narrows a call to a remote caller. `remote: false` from a principal whose floor is remote
- * refuses (`remote_mismatch`). No non-owner principal exists before L4, so every accepted connection has the owner
- * floor today.
+ * refuses (`remote_mismatch`).
  *
  * Freshness (decision 5): `recheck` re-verifies the token; the server calls it at most every RECHECK_MS for a live
  * connection and refuses new work as soon as it fails.
@@ -28,6 +36,10 @@
  */
 import type { BrainEngine } from '../../engine.ts';
 import type { CallerAccess } from '../../search/private-visibility.ts';
+import type { AuthInfo as GrantInfo } from '../../ops/contract.ts';
+import { memberClaimOf, type MemberClaim } from '../../member-claim.ts';
+import { remoteCallerAccess } from '../../access/caller.ts';
+import { storeMultiuser } from '../access-self-check.ts';
 import { servedAuthRefused } from './errors.ts';
 
 export const OWNER_TOKEN_IDS_CONFIG_KEY = 'rust_server.owner_token_ids';
@@ -56,12 +68,18 @@ export function probeCallRefusal(principal: AuthenticatedPrincipal, kind: string
   const allowed = kind === 'call' && member === PROBE_TOKEN_MEMBER && frame.txn === undefined && frame.access === undefined;
   return allowed ? null : servedAuthRefused('probe_only', member);
 }
+/**
+ * Ruling A1 (2026-12-01): whether a member key may connect over the served wire. False until the server pins for the
+ * client-scoped reads land (test/fixtures/served-member-lists/a1-arg-guards.tsv): a member's client sends those reads
+ * with every tool, and without the pins the server would answer them for the scope the client picked.
+ */
+export const MEMBER_KEYS_ON_SERVED_WIRE = false;
 /** How old a connection's last credential check may be when the server admits a call. */
 export const RECHECK_MS = 2_000;
 
 export interface AuthenticatedPrincipal {
-  kind: 'local_owner' | 'owner_token' | 'probe_token';
-  /** A stable key for request ids: `local_owner`, `owner_token:<id>` or `probe_token:<id>`. */
+  kind: 'local_owner' | 'owner_token' | 'probe_token' | 'member_token';
+  /** A stable key for request ids: `local_owner`, `owner_token:<id>`, `probe_token:<id>` or `member_token:<principal kind>:<id>`. */
   key: string;
   /** True when every call on the connection is a remote caller's (never for the owner floor). */
   floorRemote: boolean;
@@ -72,6 +90,10 @@ export interface AuthenticatedPrincipal {
    * another is refused (owner-ipc/frame-access.ts). Unset for the owner's floor, whose frames narrow its trusted view.
    */
   record?: CallerAccess;
+  /** A member key's member claim, built from its stored grant: every call runs under it, never the frame's. */
+  claim?: MemberClaim;
+  /** A member key's stored grant (the bearer check's answer without the token): a whole operation runs under it. */
+  grant?: GrantInfo;
 }
 
 export const LOCAL_OWNER: AuthenticatedPrincipal = Object.freeze({ kind: 'local_owner', key: 'local_owner', floorRemote: false });
@@ -164,6 +186,8 @@ export interface VerifyDeps {
   /** The probe token ids and expiry times (default: the brain config key `rust_server.probe_token_ids`). */
   probeExpiries?: (engine: BrainEngine) => Promise<Map<string, number> | null>;
   now?: () => number;
+  /** Whether member keys may connect (default: MEMBER_KEYS_ON_SERVED_WIRE); the tests open the wire before it opens. */
+  memberWire?: () => boolean;
 }
 
 async function defaultVerify(engine: BrainEngine, token: string): Promise<AuthInfo> {
@@ -181,20 +205,21 @@ export async function authenticateToken(engine: BrainEngine, token: unknown, dep
   let info: AuthInfo;
   try { info = await (deps.verify ?? defaultVerify)(engine, token); } catch { throw servedAuthRefused('token_invalid', null); }
   const principal = info.principal;
-  if (!principal || principal.kind !== 'legacy_token' || typeof principal.id !== 'string') throw servedAuthRefused('token_not_owner', null);
-  // A probe token is checked first: an id on both lists gets the narrower principal. An unreadable probe list admits
-  // no probe token; the owner check below still applies to the rest.
-  const probeAt = (await (deps.probeExpiries ?? probeTokenExpiries)(engine))?.get(principal.id);
-  if (probeAt !== undefined) {
-    if (probeTokenRestriction(info) !== null) throw servedAuthRefused('token_not_owner', null);
-    const own = typeof info.expiresAt === 'number' ? info.expiresAt * 1000 : undefined;
-    const expiresAt = own === undefined ? probeAt : Math.min(own, probeAt);
-    if (expiresAt <= (deps.now ?? Date.now)()) throw servedAuthRefused('token_expired', null);
-    return { kind: 'probe_token', key: `probe_token:${principal.id}`, floorRemote: false, expiresAt };
+  if (!principal || typeof principal.id !== 'string') throw servedAuthRefused('token_not_owner', null);
+  if (principal.kind === 'legacy_token') {
+    // A probe token is checked first: an id on both lists gets the narrower principal. An unreadable probe list admits
+    // no probe token; the owner check below still applies to the rest.
+    const probeAt = (await (deps.probeExpiries ?? probeTokenExpiries)(engine))?.get(principal.id);
+    if (probeAt !== undefined) {
+      if (probeTokenRestriction(info) !== null) throw servedAuthRefused('token_not_owner', null);
+      const own = typeof info.expiresAt === 'number' ? info.expiresAt * 1000 : undefined;
+      const expiresAt = own === undefined ? probeAt : Math.min(own, probeAt);
+      if (expiresAt <= (deps.now ?? Date.now)()) throw servedAuthRefused('token_expired', null);
+      return { kind: 'probe_token', key: `probe_token:${principal.id}`, floorRemote: false, expiresAt };
+    }
   }
-  const owners = await (deps.ownerIds ?? ownerTokenIds)(engine);
-  if (!owners.has(principal.id)) throw servedAuthRefused('token_not_owner', null);
-  if (ownerTokenRestriction(info) !== null) throw servedAuthRefused('token_not_owner', null);
+  const owners = principal.kind === 'legacy_token' ? await (deps.ownerIds ?? ownerTokenIds)(engine) : new Set<string>();
+  if (!owners.has(principal.id) || ownerTokenRestriction(info) !== null) return await memberPrincipal(engine, info, deps);
   const expiries = await (deps.ownerExpiries ?? ownerTokenExpiries)(engine);
   if (expiries === null) throw servedAuthRefused('token_expired', null);
   const listed = expiries.get(principal.id);
@@ -202,6 +227,33 @@ export async function authenticateToken(engine: BrainEngine, token: unknown, dep
   const expiresAt = listed === undefined ? own : own === undefined ? listed : Math.min(own, listed);
   if (expiresAt !== undefined && expiresAt <= (deps.now ?? Date.now)()) throw servedAuthRefused('token_expired', null);
   return { kind: 'owner_token', key: `owner_token:${principal.id}`, floorRemote: false, ...(expiresAt !== undefined ? { expiresAt } : {}) };
+}
+
+/**
+ * The principal of a credential that is not an owner server token: a member key when the store is multi-user and the
+ * bearer check bound the access token to an enabled member (it refuses a disabled or removed member's binding), else
+ * `token_not_owner`; an OAuth client's key is never a member key. An act-for binding does not cross the served wire.
+ * While the wire is closed (ruling A1) a member key refuses `member_wire_closed`. Its record is the one the HTTP server's dispatch builds for the same grant.
+ */
+async function memberPrincipal(engine: BrainEngine, info: AuthInfo, deps: VerifyDeps): Promise<AuthenticatedPrincipal> {
+  const principal = info.principal as { kind?: unknown; id: string };
+  const member = info.member as { id?: unknown } | null | undefined;
+  const store = (engine as { openStoreIfOpen?: (member: string) => object | null }).openStoreIfOpen?.('servedMember');
+  if (principal.kind !== 'legacy_token' || !member || typeof member.id !== 'string'
+    || (Array.isArray(info.mayActFor) && info.mayActFor.length > 0) || !store || !storeMultiuser(store)) {
+    throw servedAuthRefused('token_not_owner', null);
+  }
+  if (!(deps.memberWire ?? (() => MEMBER_KEYS_ON_SERVED_WIRE))()) throw servedAuthRefused('member_wire_closed', null);
+  const expiresAt = typeof info.expiresAt === 'number' ? info.expiresAt * 1000 : undefined;
+  if (expiresAt !== undefined && expiresAt <= (deps.now ?? Date.now)()) throw servedAuthRefused('token_expired', null);
+  const { token: _token, ...stored } = info;
+  const grant = stored as unknown as GrantInfo;
+  let record: CallerAccess;
+  try { record = await remoteCallerAccess(engine, grant, [], 'http', null, undefined, false) as CallerAccess; }
+  catch { throw servedAuthRefused('token_invalid', null); }
+  const claim = memberClaimOf({ auth: grant, sourceId: typeof grant.sourceId === 'string' ? grant.sourceId : 'default' });
+  return { kind: 'member_token', key: `member_token:${principal.kind}:${principal.id}`, floorRemote: true, record, claim, grant,
+    ...(expiresAt !== undefined ? { expiresAt } : {}) };
 }
 
 /** Re-verifies a connection's token: the same principal, or the refusal that ends new work on the connection. */

@@ -6,7 +6,6 @@
 //! pages a full sync reconciles, and the stored side a rename's identity check compares.
 //! `listQuarantinedSlugs` names the live pages its link and timeline extraction skips.
 
-use crate::cli_reads::pg_text::fm_text;
 use crate::error::{CONSTRAINT_VIOLATION, Result, StoreError};
 use crate::facts::{OwnerOnlyCache, PrivacyPolicy};
 use crate::kv::{KvRead, scan_prefix};
@@ -190,7 +189,7 @@ struct PageOrigin {
     #[serde(default)]
     title: Option<String>,
     #[serde(default)]
-    frontmatter: Map<String, Value>,
+    frontmatter: crate::jsonb_exact::Exact<Map<String, Value>>,
     #[serde(default)]
     source_path: Option<String>,
     #[serde(default)]
@@ -287,7 +286,7 @@ impl Store {
                     slug: page.slug,
                     bytes,
                     segmented,
-                    frontmatter: page.frontmatter,
+                    frontmatter: page.frontmatter.into_inner(),
                     state,
                     reason,
                 });
@@ -329,7 +328,7 @@ impl Store {
         let read = self.read()?;
         let mut rows = Vec::new();
         scan_live_origins(&*read, source_id, &mut |page| {
-            let fm_id = fm_text(&page.frontmatter, "id");
+            let fm_id = page.frontmatter.field_text("id");
             let by_id = fm_id.as_deref().is_some_and(|id| ids.contains(id));
             let by_title = page
                 .title
@@ -415,7 +414,7 @@ impl Store {
             .map(|s| PlainSyncSourceRow {
                 local_path: s.local_path,
                 last_commit: s.last_commit,
-                config: s.config,
+                config: s.config.into_inner(),
             }))
     }
 
@@ -430,7 +429,7 @@ impl Store {
                 id: s.id,
                 local_path: s.local_path,
                 archived: s.archived,
-                config: s.config,
+                config: s.config.into_inner(),
                 default_has_pages,
             })
             .collect())
@@ -573,7 +572,7 @@ impl Store {
                 name: Some(name.to_string()),
                 local_path: local_path.map(str::to_string),
                 last_sync_at_us: None,
-                config: config.clone(),
+                config: config.clone().into(),
                 incarnation: self.env.new_uuid(),
                 archived: false,
                 created_at_us: self.env.now_micros(),

@@ -32,7 +32,7 @@
  * `test/engine-parity/coverage.tsv`, so it must be an array literal of
  * string literals.
  */
-import { afterAll, beforeAll, expect, test } from 'bun:test';
+import { afterAll, beforeAll, expect, spyOn, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { enableBeliefLedger } from '../../src/core/belief/coverage.ts';
@@ -41,6 +41,7 @@ import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
 import { resetPgliteState, truncateCascade } from '../helpers/reset-pglite.ts';
 import { WRITE_GATE_SCAN_BASELINE_KEY } from '../../src/core/write-gate-schema.ts';
+import * as persistenceService from '../../src/core/persistence/service.ts';
 import { disposePersistenceConsumer } from '../../src/core/persistence/service.ts';
 import type { TestBackend } from '../helpers/test-backends.ts';
 import { armHas, isCapabilityRefusal, missingCapability, type EngineCapability, type ParityArmName } from './arm-capabilities.ts';
@@ -134,12 +135,12 @@ export interface ParityCaseOpts {
   /**
    * Rust only, and only while the Rust store runs multi-user (`rustArmMultiuser() !== 'off'`: either rust-mu route, or a lane
    * that started with the switch on): the case ends on a refusal the multi-user session gate gives by design until its owner's
-   * work lands (a non-owner key, refused `permission_denied` with the owner-only text). On such a run the scenario must end on
-   * a `MultiuserStopError` (the scenario calls `stopOnOwnerOnlyRefusal` where it sees the refusal) carrying exactly this `code`
+   * work lands (the case's key is bound to no member, refused `permission_denied` with the session text and `reason=mint`). On such a run the scenario must end on
+   * a `MultiuserStopError` (the scenario calls `stopOnUnboundKeyRefusal` where it sees the refusal) carrying exactly this `code`
    * and `message`, and `noEffect` (when given) must then find that nothing the case would have written exists. The case counts
    * as a known gap of the multi-user run (never as equal), and the pin FAILS when the case does not stop that way (it flips
    * back when keys open: remove the pin) or its `due` date has passed. With the switch off the option does nothing at all.
-   * Use `OWNER_ONLY_STOP()` for the pin the owner-only gate needs. A pin with `served: true` (`REMOTE_WRITE_STOP()`) is armed only
+   * Use `UNBOUND_KEY_STOP()` for the pin an unbound fixture key needs. A pin with `served: true` (`REMOTE_WRITE_STOP()`) is armed only
    * on the served arm (GBRAIN_TEST_RUST_SERVED=1) while the store is multi-user: elsewhere the case runs and compares as before.
    */
   rustMultiuserStop?: { code: string; message: string; owner: string; due: string; noEffect?: (engine: BrainEngine) => Promise<void>; served?: true };
@@ -212,13 +213,23 @@ export function rustArmModeProblem(resolved: boolean | undefined, mode: 'off' | 
     : 'the rust-mu arm ran a store that did not resolve multi-user mode';
 }
 
-/** The owner-only session gate's refusal (the server lane): `permission_denied`, with this text in its message. */
-export const OWNER_ONLY_CODE = 'permission_denied';
-export const OWNER_ONLY_MESSAGE = "only the brain owner's own key is admitted";
+/**
+ * The multi-user session gate's refusal of a key bound to no member (principal-session.ts, `reason=mint`): `permission_denied`,
+ * with this text in its message and the detail. The gate admits a key bound to any enabled member; these cases mint keys bound
+ * to none (the same fixture runs on every arm), so on a multi-user store they stop here until the fixtures bind their keys.
+ */
+export const UNBOUND_KEY_CODE = 'permission_denied';
+export const UNBOUND_KEY_MESSAGE = 'This credential cannot open a multi-user session on this brain.';
+export const UNBOUND_KEY_DETAIL = 'reason=mint';
+/**
+ * The served Rust arm's storeless front refuses the same unbound key at its owner-only gate (served/http-session.ts `ownerOnlyGate`):
+ * `front=served owner_member=unset credential_member=none`. The two details are the only session-gate refusals the matcher takes.
+ */
+export const UNBOUND_KEY_SERVED_DETAIL = 'credential_member=none';
 
-/** The pin for a case the owner-only gate refuses while the store is multi-user; `noEffect` asserts nothing was written. */
-export function OWNER_ONLY_STOP(noEffect?: (engine: BrainEngine) => Promise<void>): NonNullable<ParityCaseOpts['rustMultiuserStop']> {
-  return { code: OWNER_ONLY_CODE, message: OWNER_ONLY_MESSAGE, owner: 'L4 non-owner keys', due: '2026-12-02', ...(noEffect && { noEffect }) };
+/** The pin for a case whose unbound key the gate refuses while the store is multi-user; `noEffect` asserts nothing was written. */
+export function UNBOUND_KEY_STOP(noEffect?: (engine: BrainEngine) => Promise<void>): NonNullable<ParityCaseOpts['rustMultiuserStop']> {
+  return { code: UNBOUND_KEY_CODE, message: UNBOUND_KEY_MESSAGE, owner: 'L4 member-bound fixture keys', due: '2026-12-06', ...(noEffect && { noEffect }) };
 }
 
 /**
@@ -243,7 +254,7 @@ export type RemoteWriteSite = keyof typeof REMOTE_WRITE_REFUSALS;
  */
 export function REMOTE_WRITE_STOP(site: RemoteWriteSite, noEffect?: (engine: BrainEngine) => Promise<void>): NonNullable<ParityCaseOpts['rustMultiuserStop']> {
   const refusal = REMOTE_WRITE_REFUSALS[site];
-  return { code: REMOTE_WRITE_CODE, message: `${refusal.message} (${refusal.capability})`, owner: 'L4 per-user remote writes', due: '2026-12-02', served: true, ...(noEffect && { noEffect }) };
+  return { code: REMOTE_WRITE_CODE, message: `${refusal.message} (${refusal.capability})`, owner: 'L4 per-user remote writes', due: '2026-12-09', served: true, ...(noEffect && { noEffect }) };
 }
 
 /** Whether `pin` is armed on this run: the store is multi-user, and a served-only pin needs the served arm. */
@@ -259,23 +270,24 @@ export class MultiuserStopError extends Error {
 
 /**
  * Call where a scenario sees the reply of a call to a served tool or route. While the Rust store runs multi-user and the reply
- * is the owner-only gate's refusal (code and message text both present), throw `MultiuserStopError` (the harness accepts it
+ * is the session gate's refusal of an unbound key (code, message text and one of the two known details, `reason=mint` or `credential_member=none`, all present), throw `MultiuserStopError` (the harness accepts it
  * only for a case that pins it). `mustNotContain` are strings the call would have returned had it run (a page body): the
  * refusal carrying one means the call ran. Anything else, and any run with the switch off, returns and changes nothing.
  */
-export function stopOnOwnerOnlyRefusal(reply: unknown, mustNotContain: readonly string[] = [], mode = rustArmMultiuser()): void {
+export function stopOnUnboundKeyRefusal(reply: unknown, mustNotContain: readonly string[] = [], mode = rustArmMultiuser()): void {
   if (mode === 'off') return;
   const text = typeof reply === 'string' ? reply : JSON.stringify(reply ?? '');
-  if (!text.includes(OWNER_ONLY_CODE) || !text.includes(OWNER_ONLY_MESSAGE)) return;
+  if (!text.includes(UNBOUND_KEY_CODE) || !text.includes(UNBOUND_KEY_MESSAGE)) return;
+  if (!text.includes(UNBOUND_KEY_DETAIL) && !text.includes(UNBOUND_KEY_SERVED_DETAIL)) return;
   const leaked = mustNotContain.filter((needle) => text.includes(needle));
-  if (leaked.length > 0) throw new Error(`the owner-only gate refused the call, yet its reply carries what the call would have returned (${leaked.join(', ')}): ${text.slice(0, 300)}`);
-  throw new MultiuserStopError(OWNER_ONLY_CODE, `${OWNER_ONLY_CODE}: ${OWNER_ONLY_MESSAGE}`);
+  if (leaked.length > 0) throw new Error(`the session gate refused the unbound key, yet its reply carries what the call would have returned (${leaked.join(', ')}): ${text.slice(0, 300)}`);
+  throw new MultiuserStopError(UNBOUND_KEY_CODE, `${UNBOUND_KEY_CODE}: ${UNBOUND_KEY_MESSAGE}`);
 }
 
 /**
  * Call where a scenario sees the reply of a remote put_page. While the Rust store runs multi-user and the reply is the served client's
  * refusal of a remote write at `site` (code, message and capability all present), throw `MultiuserStopError` (the harness accepts it
- * only for a case that pins it with `REMOTE_WRITE_STOP(site)`). `mustNotContain` as in `stopOnOwnerOnlyRefusal`. Anything else, and any
+ * only for a case that pins it with `REMOTE_WRITE_STOP(site)`). `mustNotContain` as in `stopOnUnboundKeyRefusal`. Anything else, and any
  * run with the switch off, returns and changes nothing.
  */
 export function stopOnRemoteWriteRefusal(reply: unknown, site: RemoteWriteSite, mustNotContain: readonly string[] = [], mode = rustArmMultiuser()): void {
@@ -841,6 +853,19 @@ export function recordingEngine(engine: BrainEngine, calls: Set<string>, refusal
 }
 
 /**
+ * Every engine object a persistence consumer was started on since the harness last stopped the write queue. The registry
+ * in src/core/persistence/service.ts is keyed on the engine object and cannot be listed, so the harness records each
+ * start (a pass-through spy on startPersistenceConsumer that calls the real one) and stopWriteQueue stops them all.
+ * Test-only: product code is unchanged.
+ */
+const consumersStarted = new Set<BrainEngine>();
+const realStartPersistenceConsumer = persistenceService.startPersistenceConsumer;
+spyOn(persistenceService, 'startPersistenceConsumer').mockImplementation((engine, config) => {
+  consumersStarted.add(engine);
+  return realStartPersistenceConsumer(engine, config);
+});
+
+/**
  * Stop the persistence write queue a case started, before the next reset or the arm's close. A write operation starts a
  * consumer keyed on the engine object the case receives (the recording wrapper `given`, which no arm lifecycle or reset
  * knows), and the reset does not stop it: its projection and effect work ran into the next case's reset, a Postgres
@@ -850,7 +875,11 @@ export function recordingEngine(engine: BrainEngine, calls: Set<string>, refusal
  */
 async function stopWriteQueue(...engines: BrainEngine[]): Promise<void> {
   let failure: unknown;
-  for (const engine of engines) {
+  // Also every other engine object a write started a consumer on since the last stop: a wrapper a case built around the
+  // engine it received (a Proxy, as keepingRefusals in timeline-add.test.ts) keys a consumer of its own that no arm knows.
+  const started = [...consumersStarted];
+  consumersStarted.clear();
+  for (const engine of new Set([...engines, ...started])) {
     try { await disposePersistenceConsumer(engine); } catch (error) { failure ??= error; }
   }
   if (failure !== undefined) throw failure;

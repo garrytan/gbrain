@@ -19,11 +19,12 @@
  *  - Why existing coverage misses it: no parity case reads a slug that is both an alias and a (hidden) page, and the
  *    alias cases in pages.test.ts and sync-aliases.test.ts never pass `excludePrivate`.
  *  - Seam: none for the parity cases (typed methods only; the alias is made by renaming a page, then the old slug is
- *    written again). The Rust arm's `readPageSnapshot` member does not carry these options yet and stops on that typed
- *    refusal, which a parity case counts as a pass, so plain tests read the Rust store through its own handle with
- *    the options and policy the SQL arms use and must return the same answers.
+ *    written again). Every caller record below, an audience of several members included, is answered by the Rust arm's
+ *    `readPageSnapshot` member and must equal PGLite's answers (no stop pin). The plain tests also read the Rust store
+ *    through its own handle with the options and policy the SQL arms use and must return the same answers.
  */
 import { describe, expect, test } from 'bun:test';
+import { AUDIENCE_DERIVATION_PIN, audienceDerivationStop } from './audience-derivation-stop.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { PageInput } from '../../src/core/types.ts';
 import { PageSnapshotAmbiguousError } from '../../src/core/page-state/types.ts';
@@ -166,15 +167,16 @@ const rustStore = (engine: BrainEngine): RustStore =>
 const SOURCE_PAIR = ['default', 'other'] as const;
 
 /**
- * Which caller records the Rust store's page policy expresses. The rest (an audience of several members) are refused
- * before any read, so they never reach the store's exact-slug check. When the store learns one of them, this list
+ * Which caller records the Rust store's page policy expresses. A caller whose policy the store cannot express is refused
+ * before any read, so it never reaches the store's exact-slug check. When the store learns one of them, this list
  * changes and the case above then asserts that caller's answers. (The trunk store also serves a labelled-only member,
- * which the sync-21 master tree still listed as refused, and an owner's lineage read, which the store's owner read rule
- * serves since rust-engine/owner-fact-reads 609ac570a8.)
+ * which the sync-21 master tree still listed as refused, an owner's lineage read, which the store's owner read rule
+ * serves since rust-engine/owner-fact-reads 609ac570a8, and an audience of several members: the store judges a page by
+ * every member of it, `PrivacyPolicy.audience`.)
  */
 const RUST_CALLER_POLICY = {
-  served: ['a named member', 'a labelled-only member', 'an owner read', 'a caller with a private-readable grant for the source'],
-  refused: ['an audience of two members'],
+  served: ['a named member', 'a labelled-only member', 'an audience of two members', 'an owner read', 'a caller with a private-readable grant for the source'],
+  refused: [] as string[],
 };
 
 /** Where the legacy read lands in a brain with two allowed sources: the page's source and `self` or `target`, or `ambiguous`. */
@@ -299,10 +301,11 @@ describe('engine parity: a hidden page at an aliased slug fails closed', () => {
 
   parityTest(
     'for an audience of two members, a hidden page at an aliased slug answers nothing, a visible one itself',
-    { methods: ['putPage', 'updateSlug', 'readPageSnapshot'] },
+    // With the store deriving the access policy, the audience read refuses by name (audience-derivation-stop.ts).
+    { methods: ['putPage', 'updateSlug', 'readPageSnapshot'], ...AUDIENCE_DERIVATION_PIN },
     async (engine) => {
       await seedCaller(engine, CALLERS[2]!);
-      const got = await callerReads(callerEngineRead(engine, CALLERS[2]!));
+      const got = await audienceDerivationStop(() => callerReads(callerEngineRead(engine, CALLERS[2]!)));
       expectCallerAnswers(got);
       return got;
     },
@@ -411,7 +414,8 @@ describe('engine parity: a hidden page at an aliased slug fails closed', () => {
       await seedCaller(arm.engine, c);
       let policy: ReturnType<typeof storePageTextPolicy>;
       try {
-        policy = withCallerAccess(c.access, () => storePageTextPolicy('readPageSnapshot', () => privatePagesFilterForCaller('p'), { callerReaders: true }));
+        // The options the `readPageSnapshot` member passes (store-members/pages.ts): reader identities and an audience of several members.
+        policy = withCallerAccess(c.access, () => storePageTextPolicy('readPageSnapshot', () => privatePagesFilterForCaller('p'), { callerReaders: true, audience: true }));
       } catch (e) {
         expect(String((e as Error).message)).toContain('excludePrivate for a caller whose member pages, grants or lineage widen the policy');
         refused.push(c.name);

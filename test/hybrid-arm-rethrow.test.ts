@@ -213,8 +213,10 @@ describe('no PGLite or Postgres path raises engine_capability_missing', () => {
     // refuse on a brain without raw SQL before they write (refuseHandoverWrites). core/persistence/connector-kind-stop.ts raises it
     // only when the engine's kind is 'rust' (refuseUnservedManagedConnector returns first on PGLite and Postgres): a managed sync of
     // a connector kind the Rust store does not serve yet refuses before any fetch (row 74a).
+    // core/persistence/unbound-source.ts raises it only behind `lacksRawSql(engine)`, false on PGLite and Postgres: a database-only
+    // write to a source with no canonical owner refuses on an engine without raw SQL before it is admitted.
     expect(callers.sort()).toEqual(['core/access/handover.ts', 'core/persistence/connector-kind-stop.ts',
-      'core/persistence/topology-stop.ts', 'core/sql-engine-kind.ts', 'mcp/engine-access-refusal.ts']);
+      'core/persistence/topology-stop.ts', 'core/persistence/unbound-source.ts', 'core/sql-engine-kind.ts', 'mcp/engine-access-refusal.ts']);
     // Shared-skill publish and activation no longer raise it: since the Rust skill-adoption follow-up (PR 10527) a swapped
     // Rust brain runs both through core/shared-skills/rust-publication.ts behind isRustBrain.
     // test-reads-source-ok[structural]: the guard proves where the only raiser is called from, which no runtime probe can show.

@@ -1,18 +1,17 @@
 {
   "lane": "unit",
   "unit": "milliseconds",
-  "run": "46374294023",
-  "commit": "57fdfbda89dac7f871c7a1ee6caf98c476b438c7",
+  "run": "46834206050",
+  "commit": "28d7087da1bf9f4095bb1bb7ccdb8adf894b3683",
   "source": "github",
-  "measuredFiles": 5802,
-  "totalFiles": 6116,
+  "measuredFiles": 5892,
+  "totalFiles": 6206,
   "mergeExisting": true,
-  "trunkFill": {
-    "run": "44896557949",
-    "commit": "cac1af275f848097edbc801cb90edb642663f820",
-    "source": "github",
-    "addedFiles": 325,
-    "note": "Rust trunk only: unit files with no mined weight take their time from the trunk's last green Test run; every existing weight is unchanged."
-  },
-  "coverageOnly": []
+  "coverageOnly": [
+    {
+      "addedFiles": 325,
+      "run": "46374294023",
+      "commit": "57fdfbda89dac7f871c7a1ee6caf98c476b438c7"
+    }
+  ]
 }

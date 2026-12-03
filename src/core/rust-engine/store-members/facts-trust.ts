@@ -3,7 +3,8 @@
  * (rust/crates/gbrain-store/src/facts/trust.rs and facts/saved_match.rs). A member not exported here refuses with
  * `engine_capability_missing`.
  *
- * Served: `listFactsForRelevance` (the keyword and entity arms), `countUncomparableFacts`, `matchSavedFacts` and `countDerivedFactTaint`. The pool's trust floor and
+ * Served: `listFactsForRelevance` (the keyword and entity arms, and the `entity_ended` and `entity_dated` history arms, which
+ * read the withdrawal ledger: rust/crates/gbrain-store/src/facts/relevance_history.rs), `countUncomparableFacts`, `matchSavedFacts` and `countDerivedFactTaint`. The pool's trust floor and
  * flagged-fact suppression go to the store, which reads each fact's stamped `trust_tier` and its write-gate receipts. The
  * store answers the rest of the pool's read policy exactly when the world-only rule is the plain `world` one or a
  * widening the store models (fact-visibility.ts), the privacy policy is one the store models (private-provenance.ts),
@@ -18,8 +19,7 @@
  * named page or a recorded input page (`derivation_inputs`) marks a fact quoted.
  *
  * `listRestatedPrivateCopies` is served by facts-trust-reads.ts; `readFactForOwnerAction`, `listStandingPreferences` and
- * `countDerivedFactTaint` by facts-trust-owner.ts. The `entity_ended` arm reads the withdrawal ledger through
- * `gbrain_fact_fingerprint`, which no store read joins yet.
+ * `countDerivedFactTaint` by facts-trust-owner.ts.
  *
  * `readEntityNewestFacts` (search/entity-facts.ts) is served under the same rules: a remote caller reads the private-provenance
  * policy, and a world-only one whose private-facts grant widens the visibility refuses.
@@ -34,14 +34,13 @@ import { refuseMember, storeCall, storeFtsConfig, type StoreMember } from './com
 import { storePrivacyPolicy } from './private-provenance.ts';
 import { poolArgs } from './fact-pool.ts';
 import { withDates } from '../store-codec.ts';
-import { assertOwnerTierFloor } from '../../engine-sql/facts-trust.ts';
+import { assertOwnerTierFloor, type FactRelevanceQuery } from '../../engine-sql/facts-trust.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 type Row = Record<string, unknown>;
 
 export const listFactsForRelevance: Member<'listFactsForRelevance'> = async (brain, q) => {
   const member = 'listFactsForRelevance';
-  if (q.arm === 'entity_ended') refuseMember(member, 'the history arm reads the withdrawal ledger');
   const ftsConfig = q.arm === 'keyword' ? storeFtsConfig(member, 'the keyword arm in FTS language') : undefined;
   if (q.vector && q.vector.type !== 'halfvec') refuseMember(member, 'a vector-typed facts embedding column');
   const pool = poolArgs(member, q.scope, q.filters);
@@ -51,11 +50,21 @@ export const listFactsForRelevance: Member<'listFactsForRelevance'> = async (bra
     ...(q.vector ? { vector: { literal: q.vector.literal, model: q.vector.model, dims: q.vector.dims } } : {}),
     terms: q.terms ?? '',
     ...(q.entity ? { entity: { sourceId: q.entity.sourceId, slug: q.entity.slug } } : {}),
+    ...(q.arm === 'entity_dated' && q.dated ? { dated: storeDated(q.dated) } : {}),
     limit: q.limit,
     ...(ftsConfig ? { ftsConfig } : {}),
   }));
   return rows.map(row => withDates(row, ['valid_from', 'valid_until', 'created_at']) as unknown as Awaited<ReturnType<BrainEngine['listFactsForRelevance']>>[number]);
 };
+
+/** The `entity_dated` arm's keys, slot dimensions and inclusive day windows, as the store reads them (facts/relevance_history.rs `DatedArg`). */
+function storeDated(d: NonNullable<FactRelevanceQuery['dated']>): Row {
+  return {
+    slugs: [...d.slugs],
+    ...(d.allowedDimensions ? { allowedDimensions: [...d.allowedDimensions] } : {}),
+    ...(d.targetWindows ? { targetWindows: d.targetWindows.map(w => ({ start: w.start, end: w.end })) } : {}),
+  };
+}
 
 export const countUncomparableFacts: Member<'countUncomparableFacts'> = async (brain, q) => {
   const member = 'countUncomparableFacts';

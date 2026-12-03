@@ -116,7 +116,7 @@ fn with_origin(
     row["origin_frontmatter"] = json!(
         origin
             .as_ref()
-            .map(|o| crate::jsonb::order_map(o.frontmatter.clone()))
+            .map(|o| crate::jsonb::order_map((*o.frontmatter).clone()))
     );
     row["origin_folder_restricted"] = json!(restricted);
     Ok(row)

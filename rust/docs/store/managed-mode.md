@@ -1,5 +1,7 @@
 # Managed mode on the Rust store
 
+Some TypeScript files and parity tests this page names reach master in later changes. A release without them does not offer what those files describe for a Rust brain.
+
 A managed brain keeps its pages as files in a Git checkout; every write goes to the database and to
 that checkout. A single-host Rust store reports the `managed_persistence` capability
 (`src/core/rust-engine/store-capabilities.ts`), and the members below serve managed mode; the

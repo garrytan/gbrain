@@ -1,9 +1,11 @@
 import { afterAll, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { linuxStatIsDead } from '../src/core/bounded-child-exec.ts';
 import { execFileBounded, isDurabilityHardenedAsync } from '../src/core/brain-repo-durability.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 const dir = mkdtempSync(join(tmpdir(), 'gbrain-bounded-exec-'));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -137,4 +139,98 @@ test('#6932: a caller-set termGraceMs lets a slow-to-clean-up child remove its l
   expect(await stop()).toBe(true);
   rmSync(lock, { force: true });
   expect(await stop(10_000)).toBe(false);
+}, 30_000);
+
+test('linuxStatIsDead classifies Linux Z and X/x exit states as dead and active states as alive', () => {
+  expect(linuxStatIsDead('13809 (sleep) Z 1 13809 13809 0 -1')).toBe(true);
+  expect(linuxStatIsDead('13809 (sleep) X 0 -1 -1 0 -1')).toBe(true);
+  expect(linuxStatIsDead('13809 (sleep) x 0 -1 -1 0 -1')).toBe(true);
+  expect(linuxStatIsDead('42 (odd ) comm) X 0 -1 -1 0 -1')).toBe(true);
+  expect(linuxStatIsDead('13809 (sleep) S 12360 13809 13809 0 -1')).toBe(false);
+  expect(linuxStatIsDead('13809 (sleep) R 12360 13809 13809 0 -1')).toBe(false);
+  expect(linuxStatIsDead('13809 (sleep) D 12360 13809 13809 0 -1')).toBe(false);
+  expect(linuxStatIsDead('13809 (sleep) T 12360 13809 13809 0 -1')).toBe(false);
+  expect(linuxStatIsDead('malformed')).toBe(false);
+});
+
+test('killTree kills descendants on Linux even when ps fails and catches late-forked/setsid descendants', async () => {
+  if (process.platform !== 'linux') return;
+  const pidAlive = (pid: number): boolean => {
+    try { process.kill(pid, 0); } catch { return false; }
+    try { return !linuxStatIsDead(readFileSync(`/proc/${pid}/stat`, 'utf8')); } catch { return false; }
+  };
+
+  // Forced probe 1: shadow ps with a failing stub; Linux /proc + process-group kill still terminates the grandchild.
+  const fakeBin = join(dir, 'fake-ps-bin');
+  mkdirSync(fakeBin, { recursive: true });
+  writeFileSync(join(fakeBin, 'ps'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  const script = join(dir, 'killtree-no-ps.sh');
+  const pidFile = join(dir, 'killtree-no-ps.pid');
+  writeFileSync(script, `#!/bin/sh\nsleep 30 &\necho $! > '${pidFile}.tmp' && mv '${pidFile}.tmp' '${pidFile}'\nwait\n`, { mode: 0o755 });
+  chmodSync(script, 0o755);
+  const abort1 = new AbortController();
+  let grandchild1 = 0;
+  try {
+    await withEnv({ PATH: `${fakeBin}:${process.env.PATH ?? ''}` }, async () => {
+      const run = execFileBounded(script, [], { timeout: 30_000, termGraceMs: 10_000, signal: abort1.signal, killTree: true });
+      for (const until = performance.now() + 10_000; !existsSync(pidFile) && performance.now() < until;) await Bun.sleep(10);
+      expect(existsSync(pidFile)).toBe(true);
+      grandchild1 = Number(readFileSync(pidFile, 'utf8').trim());
+      expect(grandchild1).toBeGreaterThan(0);
+      abort1.abort();
+      expect((await run).error).toMatchObject({ code: 'ABORT_ERR', killed: true });
+      expect(pidAlive(grandchild1)).toBe(false);
+    });
+  } finally {
+    if (grandchild1 > 0) try { process.kill(grandchild1, 'SIGKILL'); } catch { /* gone */ }
+  }
+
+  // Forced probe 2: child forks a new closed-stdio grandchild during its SIGTERM trap and stays alive until SIGKILL escalation; re-scan catches it.
+  const lateScript = join(dir, 'killtree-late-fork.sh');
+  const lateReady = join(dir, 'killtree-late-fork.ready');
+  const latePidFile = join(dir, 'killtree-late-fork.pid');
+  writeFileSync(lateScript, [
+    '#!/bin/sh',
+    `on_term() { sleep 30 </dev/null >/dev/null 2>&1 & echo $! > '${latePidFile}.tmp' && mv '${latePidFile}.tmp' '${latePidFile}'; wait; }`,
+    'trap on_term TERM',
+    `touch '${lateReady}'`,
+    'while :; do sleep 0.05; done',
+    '',
+  ].join('\n'), { mode: 0o755 });
+  const abort2 = new AbortController();
+  let grandchild2 = 0;
+  try {
+    const run = execFileBounded(lateScript, [], { timeout: 30_000, termGraceMs: 250, signal: abort2.signal, killTree: true });
+    for (const until = performance.now() + 10_000; !existsSync(lateReady) && performance.now() < until;) await Bun.sleep(10);
+    expect(existsSync(lateReady)).toBe(true);
+    abort2.abort();
+    expect((await run).error).toMatchObject({ code: 'ABORT_ERR', killed: true });
+    expect(existsSync(latePidFile)).toBe(true);
+    grandchild2 = Number(readFileSync(latePidFile, 'utf8').trim());
+    expect(grandchild2).toBeGreaterThan(0);
+    expect(pidAlive(grandchild2)).toBe(false);
+  } finally {
+    if (grandchild2 > 0) try { process.kill(grandchild2, 'SIGKILL'); } catch { /* gone */ }
+  }
+
+  // Forced probe 3: descendant calls setsid (leaves child's PGID); /proc ppid-tree walk still catches and kills it.
+  if (Bun.which('setsid')) {
+    const setsidScript = join(dir, 'killtree-setsid.sh');
+    const setsidPidFile = join(dir, 'killtree-setsid.pid');
+    writeFileSync(setsidScript, `#!/bin/sh\nsetsid sleep 30 </dev/null >/dev/null 2>&1 &\necho $! > '${setsidPidFile}.tmp' && mv '${setsidPidFile}.tmp' '${setsidPidFile}'\nwait\n`, { mode: 0o755 });
+    const abort3 = new AbortController();
+    let grandchild3 = 0;
+    try {
+      const run = execFileBounded(setsidScript, [], { timeout: 30_000, termGraceMs: 5_000, signal: abort3.signal, killTree: true });
+      for (const until = performance.now() + 10_000; !existsSync(setsidPidFile) && performance.now() < until;) await Bun.sleep(10);
+      expect(existsSync(setsidPidFile)).toBe(true);
+      grandchild3 = Number(readFileSync(setsidPidFile, 'utf8').trim());
+      expect(grandchild3).toBeGreaterThan(0);
+      abort3.abort();
+      expect((await run).error).toMatchObject({ code: 'ABORT_ERR', killed: true });
+      expect(pidAlive(grandchild3)).toBe(false);
+    } finally {
+      if (grandchild3 > 0) try { process.kill(grandchild3, 'SIGKILL'); } catch { /* gone */ }
+    }
+  }
 }, 30_000);

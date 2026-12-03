@@ -18,7 +18,7 @@ use std::collections::HashSet;
 
 use super::effects::all_effects;
 use super::housekeeping::HousekeepingRow;
-use super::op_checkpoint::{delete_op_checkpoint_in, parent_key};
+use super::op_checkpoint::{delete_op_checkpoint_in, parent_key, write_op_checkpoint_record_in};
 use super::projection_queue::parse_timestamptz;
 use super::worktrees::{
     SOURCE_BINDING, SourceBindingRecord, read_host_record, read_worktree_record, scan_records,
@@ -163,6 +163,11 @@ pub(super) fn op_row(
     fingerprint: &str,
 ) -> Result<Option<HousekeepingRow>> {
     get_json::<HousekeepingRow>(read, &parent_key(op, fingerprint)?)
+}
+
+/// The float8 cast's refusal of a value no double holds.
+fn float8_out_of_range() -> StoreError {
+    StoreError::invalid("value out of range for type double precision")
 }
 
 /// `completed_keys->0`: the first element, or None for an empty or non-array value.
@@ -319,12 +324,14 @@ fn run_read(read: &dyn KvRead, env: &dyn Env, name: &str, p: &[Value]) -> Result
         "source_row" => match read_source(read, &text(p, 0)?)? {
             Some(s) => rows(vec![json!({
                 "incarnation": s.incarnation, "archived": s.archived, "local_path": s.local_path,
-                "last_commit": s.last_commit, "config": Value::Object(s.config.clone()),
+                "last_commit": s.last_commit, "config": Value::Object((*s.config).clone()),
             })]),
             None => rows(vec![]),
         },
         "source_config" | "source_trust_config" => match read_source(read, &text(p, 0)?)? {
-            Some(s) => rows(vec![json!({ "config": Value::Object(s.config.clone()) })]),
+            Some(s) => rows(vec![
+                json!({ "config": Value::Object((*s.config).clone()) }),
+            ]),
             None => rows(vec![]),
         },
         "source_local_path" | "source_local_path_shared" => {
@@ -429,14 +436,14 @@ fn run_read(read: &dyn KvRead, env: &dyn Env, name: &str, p: &[Value]) -> Result
                     first_text(row, "sourceId").as_deref() == Some(source.as_str())
                         && first_text(row, "incarnation").as_deref() == Some(incarnation.as_str())
                 })
-                .map(|(fingerprint, row)| {
+                .map(|(fp, row)| {
                     let done = first_text(&row, "done").unwrap_or_else(|| "false".into()) == "true";
                     let value = json!({
-                        "key": fingerprint, "done": done,
+                        "key": fp, "done": done,
                         "company_receipt_id": first_text(&row, "companyReceiptId"),
                         "run_id": first_text(&row, "runId"),
                     });
-                    (row.updated_at_us, fingerprint, value)
+                    (row.updated_at_us, fp, value)
                 })
                 .collect();
             // ORDER BY updated_at DESC, fingerprint COLLATE "C".
@@ -452,12 +459,26 @@ fn run_read(read: &dyn KvRead, env: &dyn Env, name: &str, p: &[Value]) -> Result
                 .into_iter()
                 .filter(|(fingerprint, _)| fingerprint.starts_with(&prefix))
                 .collect();
-            let usd: f64 = matched
-                .iter()
-                .filter_map(|(_, row)| {
-                    first_text(row, "usd").and_then(|n| n.trim().parse::<f64>().ok())
-                })
-                .sum();
+            // `sum((completed_keys->0->>'usd')::numeric)::float8`: a null amount adds nothing, text that is not a
+            // number is the numeric cast's error, and a total (or a lone amount) no double holds is the float8
+            // cast's error.
+            let mut usd = 0.0_f64;
+            let mut infinite_input = false;
+            for (_, row) in &matched {
+                let Some(amount) = first_text(row, "usd") else {
+                    continue;
+                };
+                let n = crate::jobs::numeric_text(&amount)?;
+                let said_infinity = amount.to_ascii_lowercase().contains("inf");
+                if n.is_infinite() && !said_infinity {
+                    return Err(float8_out_of_range());
+                }
+                infinite_input |= n.is_infinite();
+                usd += n;
+            }
+            if usd.is_infinite() && !infinite_input {
+                return Err(float8_out_of_range());
+            }
             rows(vec![json!({ "usd": usd, "rows": matched.len() })])
         }
 
@@ -772,13 +793,13 @@ fn run_read(read: &dyn KvRead, env: &dyn Env, name: &str, p: &[Value]) -> Result
         // ---- markers and the origin checks
         "source_commit_config" => match read_source(read, &text(p, 0)?)? {
             Some(s) => rows(vec![
-                json!({ "last_commit": s.last_commit, "config": Value::Object(s.config.clone()) }),
+                json!({ "last_commit": s.last_commit, "config": Value::Object((*s.config).clone()) }),
             ]),
             None => rows(vec![]),
         },
         "source_state" => match read_source(read, &text(p, 0)?)? {
             Some(s) => rows(vec![
-                json!({ "incarnation": s.incarnation, "last_commit": s.last_commit, "config": Value::Object(s.config.clone()) }),
+                json!({ "incarnation": s.incarnation, "last_commit": s.last_commit, "config": Value::Object((*s.config).clone()) }),
             ]),
             None => rows(vec![]),
         },
@@ -844,8 +865,9 @@ fn run_read(read: &dyn KvRead, env: &dyn Env, name: &str, p: &[Value]) -> Result
                     let noop = json_text(outcome.and_then(|o| o.get("noop"))).is_some_and(|t| t == "true" || t == "t");
                     let chunks = json_text(outcome.and_then(|o| o.get("chunks"))).and_then(|n| n.trim().parse::<i64>().ok());
                     json!({
-                        "id": r.id, "state": r.state, "kind": kind_of(&r), "renamed": r.intent.get("renameFrom").is_some(),
-                        "status": json_text(outcome.and_then(|o| o.get("status"))), "noop": noop, "chunks": chunks,
+                        "id": r.id, "slug": r.slug, "page_id": r.page_id, "state": r.state, "kind": kind_of(&r), "renamed": r.intent.get("renameFrom").is_some(),
+                        "status": json_text(outcome.and_then(|o| o.get("status"))), "revision": json_text(outcome.and_then(|o| o.get("revision"))),
+                        "noop": noop, "chunks": chunks,
                     })
                 })
                 .collect())
@@ -1331,7 +1353,7 @@ fn run_read(read: &dyn KvRead, env: &dyn Env, name: &str, p: &[Value]) -> Result
             rows(found.map(|r| json!({ "id": r.id })).into_iter().collect())
         }
         "config_all" => rows(
-            crate::config::scan_config(read, "")?
+            crate::config::scan_config(read, "", Some(crate::config::BULK_EXCLUDED_CONFIG_PREFIX))?
                 .into_iter()
                 .map(|(key, value)| json!({ "key": key, "value": value }))
                 .collect(),
@@ -1463,10 +1485,15 @@ fn run_read(read: &dyn KvRead, env: &dyn Env, name: &str, p: &[Value]) -> Result
             rows(all_requests(read)?
                 .into_iter()
                 .filter(|r| r.state == "committed" && ids.contains(&r.id.to_lowercase()))
-                .map(|r| json!({
-                    "id": r.id, "kind": kind_of(&r), "source_path": json_text(r.intent.get("sourcePath")),
-                    "renamed": r.intent.get("renameFrom").is_some(),
-                }))
+                .map(|r| {
+                    let outcome = r.outcome.as_ref();
+                    let noop = json_text(outcome.and_then(|o| o.get("noop"))).is_some_and(|t| t == "true" || t == "t");
+                    json!({
+                        "id": r.id, "slug": r.slug, "page_id": r.page_id, "kind": kind_of(&r), "source_path": json_text(r.intent.get("sourcePath")),
+                        "renamed": r.intent.get("renameFrom").is_some(), "noop": noop,
+                        "revision": json_text(outcome.and_then(|o| o.get("revision"))),
+                    })
+                })
                 .collect())
         }
         "page_origin_by_id" => {
@@ -2002,7 +2029,9 @@ fn run_write(tx: &mut dyn KvWrite, env: &dyn Env, name: &str, p: &[Value]) -> Re
             rows(vec![])
         }
         "slice_put" => {
-            put_row(tx, env, &text(p, 0)?, &text(p, 1)?, jsonb_param(p, 2)?)?;
+            // The table's own rules apply: the records are a JSON array and hold no NUL.
+            let (op, fingerprint, value) = (text(p, 0)?, text(p, 1)?, jsonb_param(p, 2)?);
+            write_op_checkpoint_record_in(tx, env, &op, &fingerprint, Some(&value))?;
             rows(vec![])
         }
         "slice_clear" => {

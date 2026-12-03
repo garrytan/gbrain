@@ -26,13 +26,10 @@ import { declarePersistenceProtocol, isPersistenceDeclaration } from '../../src/
 import { isPipelinableSearchRead } from '../../src/core/postgres-engine/search-settings.ts';
 import { newMirrorCounters } from '../../src/shadow/mirror.ts';
 import { wrapShadowEngine } from '../../src/shadow/wrapper.ts';
-import { samplePostgresWritesForTests, createWriteSampler } from '../../src/shadow/write-capture.ts';
+import { createWriteSampler } from '../../src/shadow/write-capture.ts';
 import { assertSafeE2eDatabaseUrl } from '../helpers/db-guard.ts';
 import { readSqlTrace, type StatementRecord } from '../helpers/statement-counter.ts';
 import { withEnv } from '../helpers/with-env.ts';
-// These cases test the Postgres write comparison itself, which ships off (POSTGRES_SAMPLING_OFF); the switch is put back after this file.
-beforeAll(() => samplePostgresWritesForTests(true));
-afterAll(() => samplePostgresWritesForTests(false));
 
 const pooled = process.env.GBRAIN_PGBOUNCER_URL;
 const pooledAdmin = process.env.GBRAIN_PGBOUNCER_DIRECT_URL;
@@ -461,7 +458,7 @@ describe.skipIf(!(pooled && pooledAdmin) && !direct)('the shadow-wrapped warm la
     try { await admin.unsafe(`DROP DATABASE IF EXISTS ${own} WITH (FORCE)`); } finally { await admin.end(); }
   });
 
-  test('the declaration reaches the socket before BEGIN is answered, every later statement follows that answer, and the page is committed and booked in_transaction with no preimage read', async () => {
+  test('the declaration reaches the socket before BEGIN is answered, every later statement follows that answer, and the page is committed with no preimage read; with no capture installed its sample is capture_unbounded', async () => {
     const declaration = "SELECT set_config('gbrain.persistence_protocol','2',true)";
     expect(isPersistenceDeclaration(declaration)).toBe(true);
     const sent: Array<Record<string, unknown>> = [];
@@ -494,10 +491,10 @@ describe.skipIf(!(pooled && pooledAdmin) && !direct)('the shadow-wrapped warm la
     const preimage = records.filter((r) => /shadow write preimage/.test(r.sql));
     expect(declared.conn).toBe(begin.conn);
     expect(declared.t < end(begin)).toBe(true); // the caller's pipelineFirst reached the driver through the shadow wrapper
-    expect(preimage).toEqual([]); // a write in a transaction reads nothing for its sample (ruling 0055 C; master read a preimage here)
+    expect(preimage).toEqual([]); // a write in a transaction reads nothing before or during it: its sample comes from the write capture after commit
     expect(afterDeclaration.length).toBeGreaterThan(0);
     expect(afterDeclaration.every((r) => r.t >= end(begin))).toBe(true); // nothing else goes out ahead of BEGIN's answer
     expect(title).toBe('Warm Lane First');
-    expect(sent.filter((e) => e.op === 'putPage').map((e) => [e.outcome, e.reason])).toEqual([['uncomparable', 'in_transaction']]); // booked at its call, never a full sample
+    expect(sent.filter((e) => e.op === 'putPage').map((e) => [e.outcome, e.reason])).toEqual([['uncomparable', 'capture_unbounded']]); // no capture on this database, so no reader: never a full sample
   }, 180_000);
 });

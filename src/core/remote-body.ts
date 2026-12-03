@@ -1,8 +1,10 @@
+import { createHash } from 'node:crypto';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFenceFor, renderFactsTable } from './facts-fence.ts';
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END } from './takes-fence.ts';
 import { sanitizeText } from './batch-rows.ts';
 import { stripMaterializedMarkers } from './timeline-marker.ts';
 import { protectedRegions, type FencePair } from './fence-scan.ts';
+import { normalizeLoweredClaim } from './facts/withdrawal-schema.ts';
 
 // Index 0 is the facts pair: its world rows are re-rendered, never dropped.
 export const PROTECTED_PAIRS: readonly FencePair[] = [
@@ -59,4 +61,82 @@ export function renderFactsRegion(region: string, includeWithdrawn = false, omit
     // A protected block that cannot be parsed is omitted, never echoed.
   }
   return '';
+}
+
+/**
+ * #10922: world-visible body as it read before active facts-fence withdrawals hid `forgotten` rows, or null when no
+ * world row on the page was withdrawn (less `omitRows`). Used to prove a quote was actually removed by a withdrawal
+ * rather than by a prose edit coinciding with an unrelated source-wide withdrawal.
+ */
+export function bodyBeforeWithdrawals(body: string, omitRows?: ReadonlySet<number>): string | null {
+  if (typeof body !== 'string') return null;
+  const clean = stripMaterializedMarkers(sanitizeText(body));
+  const { regions, truncatedAt } = protectedRegions(clean, PROTECTED_PAIRS);
+  const output: string[] = [];
+  let cursor = 0;
+  let hasWithdrawnWorld = false;
+  for (const region of regions) {
+    output.push(clean.slice(cursor, region.start));
+    cursor = region.end;
+    if (region.pair !== 0) continue;
+    try {
+      const parsed = parseFactsFenceFor(clean.slice(region.start, region.end), { reader: true });
+      if (parsed.warnings.length !== 0) continue;
+      const world = parsed.facts.filter(row => row.visibility === 'world' && !omitRows?.has(row.rowNum));
+      if (world.some(row => row.forgotten)) hasWithdrawnWorld = true;
+      output.push(renderFactsTable(world.map(row => (row.forgotten ? { ...row, active: true, forgotten: false } : row))));
+    } catch {
+      // Unparseable facts fence contributes nothing.
+    }
+  }
+  if (!hasWithdrawnWorld) return null;
+  output.push(truncatedAt === -1 ? clean.slice(cursor) : clean.slice(cursor, truncatedAt));
+  return output.join('');
+}
+
+/**
+ * #10922: world facts-fence rows in `body` whose claim fingerprint matches one of `hashes` (the exact normalized and
+ * raw hashes `overlayWithdrawalBody` checks). Used when a withdrawn or purged row was already removed from the current
+ * page body before an empty rescan and must be verified against a prior `page_versions` snapshot.
+ */
+/** The withdrawal/purge fingerprint forms of `claim` (current normalized, v1 lowered, raw). */
+export function claimWithdrawalHashes(claim: string): string[] {
+  if (!claim) return [];
+  const lowered = claim.trim().toLowerCase().replace(/\s+/g, ' ');
+  return [
+    createHash('sha256').update(normalizeLoweredClaim(lowered)).digest('hex'),
+    createHash('sha256').update(lowered).digest('hex'),
+    createHash('sha256').update(claim).digest('hex'),
+  ];
+}
+
+export function claimMatchesWithdrawalHashes(claim: string, hashes: ReadonlySet<string>): boolean {
+  if (!claim || !hashes.size) return false;
+  return claimWithdrawalHashes(claim).some(hash => hashes.has(hash));
+}
+
+export function withdrawnClaimsMatchingHashes(body: string, hashes: ReadonlySet<string>): Array<{ text: string; matchedHashes: string[] }> {
+  if (typeof body !== 'string' || !hashes.size || !body.includes(FACTS_FENCE_BEGIN)) return [];
+  const clean = stripMaterializedMarkers(sanitizeText(body));
+  const { regions } = protectedRegions(clean, PROTECTED_PAIRS);
+  const matched: Array<{ text: string; matchedHashes: string[] }> = [];
+  for (const region of regions) {
+    if (region.pair !== 0) continue;
+    try {
+      const parsed = parseFactsFenceFor(clean.slice(region.start, region.end), { reader: true });
+      if (parsed.warnings.length !== 0) continue;
+      for (const row of parsed.facts) {
+        if (row.visibility !== 'world') continue;
+        const matchedHashes = claimWithdrawalHashes(row.claim).filter(hash => hashes.has(hash));
+        if (!matchedHashes.length) continue;
+        matched.push(
+          { text: row.claim, matchedHashes },
+          { text: renderFactsTable([{ ...row, active: true, forgotten: false }]), matchedHashes },
+        );
+      }
+    } catch {
+      // Unparseable facts fence contributes nothing.
+    }
+  }
+  return matched;
 }

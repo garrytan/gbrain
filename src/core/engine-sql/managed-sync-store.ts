@@ -16,6 +16,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import type { LeaseToken } from './lease-token.ts';
+import { BULK_CONFIG_EXCLUDED_WHERE } from '../config-snapshot.ts';
 import { CONNECTOR_SYNC_STATEMENTS } from './managed-connector-statements.ts';
 import { KERNEL_PAGE_BY_ID_SQL, KERNEL_PAGE_BY_ID_UNMANIFESTED_SQL, KERNEL_PAGES_BY_SLUG_SQL, KERNEL_PAGES_BY_SLUG_UNMANIFESTED_SQL, REFUSED_CHECKPOINT_SQL, UNFINISHED_PAGE_REQUEST_SQL } from '../persistence/sync-run-sql.ts';
 
@@ -263,8 +264,8 @@ export const SYNC_STATEMENTS = {
   // Carried requests, the checkout heads and the converged watermark (sync-pass-carried.ts, sync-pass-readers.ts, sync-pass-batch.ts).
   open_pass_requests: { kind: 'read', sql: `SELECT id::text AS id FROM persistence_requests WHERE source_id=$1 AND state IN ('queued','running','recovering')
       AND intent->>'kind' IN ('managed_sync_import','managed_sync_delete') AND (intent->>'passId'=$2 OR id=ANY($3::uuid[])) ORDER BY sequence LIMIT $4` },
-  settle_carried: { kind: 'read', sql: `SELECT id::text AS id, state, intent->>'kind' AS kind, intent ? 'renameFrom' AS renamed, outcome->>'status' AS status,
-      COALESCE((outcome->>'noop')::boolean, false) AS noop, (outcome->>'chunks')::int AS chunks FROM persistence_requests WHERE id=ANY($1::uuid[]) ORDER BY sequence` },
+  settle_carried: { kind: 'read', sql: `SELECT id::text AS id, slug, page_id, state, intent->>'kind' AS kind, intent ? 'renameFrom' AS renamed, outcome->>'status' AS status,
+      outcome->>'revision' AS revision, COALESCE((outcome->>'noop')::boolean, false) AS noop, (outcome->>'chunks')::int AS chunks FROM persistence_requests WHERE id=ANY($1::uuid[]) ORDER BY sequence` },
   checkout_heads: { kind: 'read', sql: `SELECT b.source_id, h.local_path, b.relative_path
     FROM persistence_source_bindings b JOIN persistence_host_bindings h ON h.worktree_id=b.worktree_id AND h.host_id=$2::uuid
     WHERE b.source_id=ANY($1::text[])` },
@@ -334,7 +335,8 @@ export const SYNC_STATEMENTS = {
   admission_settings: { kind: 'read', sql: "SELECT set_config('synchronous_commit','on',true),set_config('lock_timeout',$1,true),set_config('statement_timeout',$2,true)" },
   worktree_lock: { kind: 'read', sql: 'SELECT id FROM persistence_worktrees WHERE id=$1::uuid FOR UPDATE' },
   source_unfinished_request: { kind: 'read', sql: "SELECT id FROM persistence_requests WHERE source_id=$1 AND (state IN ('queued','running','recovering') OR recovery IS NOT NULL) LIMIT 1" },
-  config_all: { kind: 'read', sql: 'SELECT key,value FROM config' },
+  // The bulk config read leaves out the archive-ledger keys (BULK_CONFIG_EXCLUDED_WHERE, #10881); the store's scan does the same.
+  config_all: { kind: 'read', sql: `SELECT key,value FROM config WHERE ${BULK_CONFIG_EXCLUDED_WHERE}` },
 
   // The discovery's page reads (sync-discovery.ts).
   live_origin_pages: { kind: 'read', sql: 'SELECT slug,source_path,id FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND source_path IS NOT NULL' },
@@ -354,8 +356,8 @@ export const SYNC_STATEMENTS = {
   inflight_open_work: { kind: 'read', sql: `SELECT 1 FROM persistence_requests r WHERE r.source_id=$1 AND (r.state IN ('queued','running','recovering') AND (r.page_id=ANY($2::int[]) OR r.intent->>'sourcePath'=ANY($3::text[]) OR r.intent->>'path'=ANY($3::text[]))
         OR EXISTS (SELECT 1 FROM persistence_effects e WHERE e.request_id=r.id AND e.kind='git' AND e.state IN ('queued','running')
           AND (r.page_id=ANY($2::int[]) OR r.intent->>'sourcePath'=ANY($3::text[]) OR r.intent->>'path'=ANY($3::text[]) OR e.data->>'relative_path'=ANY($3::text[])))) LIMIT 1` },
-  inflight_committed: { kind: 'read', sql: `SELECT id::text AS id, intent->>'kind' AS kind, intent->>'sourcePath' AS source_path,
-    intent ? 'renameFrom' AS renamed FROM persistence_requests WHERE id=ANY($1::uuid[]) AND state='committed'` },
+  inflight_committed: { kind: 'read', sql: `SELECT id::text AS id, slug, page_id, intent->>'kind' AS kind, intent->>'sourcePath' AS source_path,
+    intent ? 'renameFrom' AS renamed, COALESCE((outcome->>'noop')::boolean, false) AS noop, outcome->>'revision' AS revision FROM persistence_requests WHERE id=ANY($1::uuid[]) AND state='committed'` },
   open_inflight_request: { kind: 'read', sql: `SELECT r.id FROM persistence_requests r WHERE r.source_id=$1 AND r.state IN ('queued','running','recovering')
     AND (r.page_id=ANY($2::int[]) OR r.intent->>'sourcePath'=ANY($3::text[])) ORDER BY r.sequence LIMIT 1` },
   legacy_markers_insert: { kind: 'write', sql: `INSERT INTO op_checkpoints(op,fingerprint,completed_keys,updated_at)
@@ -425,6 +427,15 @@ export const SYNC_STATEMENTS = {
 } as const satisfies Record<string, SyncStatement>;
 
 export type SyncStatementName = keyof typeof SYNC_STATEMENTS;
+
+/**
+ * The read statements whose text takes a row lock (`FOR UPDATE`, `FOR SHARE`, `FOR KEY SHARE`, `FOR NO KEY UPDATE`), read
+ * from the text itself so a new one is counted. The Rust store answers them with no lock, so its `runSyncStatement` asserts
+ * the skip first (store-members/managed-sync-store.ts). A write statement whose lock covers only what the same statement
+ * reads and writes (`connector_state_put`) is one store write, atomic in both store modes, and is not in the set.
+ */
+export const SYNC_LOCKING_READS: ReadonlySet<SyncStatementName> = new Set((Object.keys(SYNC_STATEMENTS) as SyncStatementName[])
+  .filter(name => SYNC_STATEMENTS[name].kind === 'read' && /\bFOR\s+(?:UPDATE|SHARE|KEY\s+SHARE|NO\s+KEY\s+UPDATE)\b/i.test(SYNC_STATEMENTS[name].sql)));
 
 /** The bounds `executeRaw` takes beside its parameters. */
 export interface SyncStatementOptions { signal?: AbortSignal; timeoutMs?: number; deadlineAt?: number; jitOff?: boolean; prepare?: boolean;

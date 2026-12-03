@@ -25,8 +25,8 @@
  */
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../../engine.ts';
-import { CROWDED_LIMIT, ROLE_MAILBOXES, findTypedDuplicateGroups, personPageTypes, strictNameFold, type EntityPage } from '../duplicates.ts';
-import { namesAgree } from '../name-variants.ts';
+import { CROWDED_LIMIT, FREE_MAIL_DOMAINS, findTypedDuplicateGroups, isRoleAddress, personPageTypes, strictNameFold, type EntityPage } from '../duplicates.ts';
+import { nameWords, namesAgree } from '../name-variants.ts';
 import { decidedSets } from '../identity-decisions.ts';
 import { withEngineScope } from '../../engine-scope.ts';
 import { isOwnerOnlySourceConfig } from '../../access/owner-only.ts';
@@ -64,6 +64,10 @@ export interface PersonPage {
   /** Not every reader may read it (see readPeople): never searched on the web. */
   restricted: boolean;
   entity_id: string | null;
+  /** Frontmatter aliases (require full-name + surname match for C2 former-name checks). */
+  aliases?: string[];
+  /** Explicit frontmatter former/maiden name fields (maiden_name, former_name, birth_name, nee). */
+  explicitFormerNames?: string[];
 }
 
 export interface CandidatePair {
@@ -90,8 +94,9 @@ export interface PeopleScan {
 }
 
 const SENSITIVITY_KEYS = ['tags', 'groups', 'relationship', 'relation', 'family', 'minor', 'is_minor', 'age', 'born', 'birth_year', 'birthday', 'birthdate'];
+const EXPLICIT_FORMER_NAME_KEYS = ['maiden_name', 'former_name', 'birth_name', 'nee'];
 const PERSON_KEYS = ['email', 'emails', 'phone', 'phones', 'company', 'employer', 'organization', 'job_title', 'role', 'position', 'visibility',
-  'readable_by', ...SENSITIVITY_KEYS];
+  'readable_by', 'aliases', ...EXPLICIT_FORMER_NAME_KEYS, ...SENSITIVITY_KEYS];
 const EXA_PERSON_KEYS = [...PERSON_KEYS, ...EXA_WORK_FIELDS, ...EXA_SITE_FIELDS];
 const LINK_CLUE_CAP = 20;
 const FAMILY_WORDS = new Set(['family', 'spouse', 'wife', 'husband', 'mother', 'father', 'mom', 'mum', 'dad', 'parent', 'son', 'daughter', 'child',
@@ -154,7 +159,57 @@ export function phoneHandle(raw: string, countryCode: string): string | null {
   return ext ? `p:${phone};ext=${ext}` : `p:${phone}`;
 }
 
-export const isRoleHandle = (h: string) => h.startsWith('e:') && ROLE_MAILBOXES.has(h.slice(2, h.indexOf('@')));
+export const isRoleHandle = (h: string, personNames?: readonly string[]) => h.startsWith('e:') && isRoleAddress(h.slice(2), personNames);
+
+const SHARED_ORG_GITHUB_TOKENS: ReadonlySet<string> = new Set([
+  'releases', 'release', 'engineering', 'team', 'teams', 'ops', 'devops', 'infra', 'infrastructure',
+  'security', 'secops', 'support', 'admin', 'admins', 'helpdesk', 'service', 'services', 'bot', 'bots',
+  'deploy', 'deployments', 'automation', 'platform', 'maintainers', 'contributors', 'billing', 'sales',
+  'marketing', 'noreply', 'official', 'org',
+]);
+
+/**
+ * True when a GitHub login reads as a shared organization, release, team or automation account
+ * (e.g. `releases-acme-01`, `engineering-harbor`, `acme-bot`) rather than a personal handle.
+ * Words that belong to either person's own name stay personal.
+ */
+export function isSharedOrgGithubHandle(handle: string, personNames?: readonly string[]): boolean {
+  const raw = handle.trim().toLowerCase();
+  if (!raw) return false;
+  const nameTokens = personNames?.length ? new Set(personNames.flatMap(n => nameWords(n))) : null;
+  const parts = raw.split(/[-_]+/).map(p => p.replace(/\d+$/, '')).filter(Boolean);
+  if (!parts.length) return false;
+  return parts.some(w => SHARED_ORG_GITHUB_TOKENS.has(w) && !(nameTokens && nameTokens.has(w)));
+}
+
+const NON_CORPORATE_MAIL_DOMAINS: ReadonlySet<string> = new Set([...FREE_MAIL_DOMAINS, 'mail.example', 'mail.invalid']);
+
+function emailDomain(handle: string): string | null {
+  if (!handle.startsWith('e:')) return null;
+  const at = handle.indexOf('@');
+  return at > 2 ? handle.slice(at + 1).toLowerCase() : null;
+}
+
+/**
+ * True when two person pages share an email on a corporate (non-free-mail) domain while each page
+ * also holds a different unshared email on that same domain: characteristic of a shared team/group
+ * alias listed alongside two colleagues' own mailboxes at the same organization.
+ */
+function hasDisjointSameCorporateDomainEmails(a: PersonPage, b: PersonPage, shared: readonly string[]): boolean {
+  const sharedSet = new Set(shared);
+  const sharedDomains = new Set<string>();
+  for (const h of shared) {
+    const d = emailDomain(h);
+    if (d && !NON_CORPORATE_MAIL_DOMAINS.has(d)) sharedDomains.add(d);
+  }
+  if (!sharedDomains.size) return false;
+  for (const domain of sharedDomains) {
+    const onlyA = [...a.handles].some(h => !sharedSet.has(h) && emailDomain(h) === domain);
+    const onlyB = [...b.handles].some(h => !sharedSet.has(h) && emailDomain(h) === domain);
+    if (onlyA && onlyB) return true;
+  }
+  return false;
+}
 
 /**
  * Family or minor, from tags, groups, a relationship field or a birth date (frontmatter only). use 'web' (the Exa block)
@@ -201,7 +256,9 @@ function toPerson(row: { source_id: string; slug: string; page_id: number; title
       exaSites: EXA_SITE_FIELDS.flatMap(field => first(k[field]) ?? []),
     } : {}),
     sensitive: sensitivityOf(k), hold: sensitivityOf(k, new Date(), 'link'), nonPerson: readsAsNonPerson(title),
-    restricted: visibility !== 'world' || strings(k.readable_by).length > 0, entity_id: row.identity?.entity_id ?? null };
+    restricted: visibility !== 'world' || strings(k.readable_by).length > 0, entity_id: row.identity?.entity_id ?? null,
+    ...((() => { const aliases = strings(k.aliases); return aliases.length ? { aliases } : {}; })()),
+    ...((() => { const explicitFormerNames = EXPLICIT_FORMER_NAME_KEYS.flatMap(f => strings(k[f])); return explicitFormerNames.length ? { explicitFormerNames } : {}; })()) };
 }
 
 /** Every live person page, keyed by pageKey; `restricted` holds only the frontmatter rule until markRestricted runs. */
@@ -286,11 +343,15 @@ export function classify(a: PersonPage, b: PersonPage, fa: EntityPage | undefine
   idCarriers: IdCarriers = new Map()): { base: BaseClass; names: boolean | null; shared: string[]; why: string[] } | null {
   const names = namesAgree(a.title, b.title);
   const sameSource = a.source_id === b.source_id;
+  const personNames = [a.title, b.title];
   const why: string[] = [];
   const xa = exclusiveValues(fa);
   const xb = exclusiveValues(fb);
+  const kaKey = pageKey(a);
+  const kbKey = pageKey(b);
   const contested = (id: string, v: string) => (idCarriers.get(`${id}\t${v}`) ?? [])
-    .some(p => namesAgree(p.title, a.title) === false || namesAgree(p.title, b.title) === false);
+    .some(p => pageKey(p) !== kaKey && pageKey(p) !== kbKey && (namesAgree(p.title, a.title) === false || namesAgree(p.title, b.title) === false));
+  const isNonPersonLinkedin = (v: string) => v.startsWith('company/');
   let sharedId = false;
   let contestedId = false;
   let differingId = false;
@@ -299,19 +360,39 @@ export function classify(a: PersonPage, b: PersonPage, fa: EntityPage | undefine
     if (!kb) continue;
     const common = [...ka.values].filter(v => kb.values.has(v));
     if (!common.length) { differingId = true; why.push(`different ${ka.key}`); continue; }
-    if (common.every(v => contested(id, v))) { contestedId = true; why.push(`shared ${ka.key} also on a page with another name`); }
-    else { sharedId = true; why.push(`shared ${ka.key}`); }
+    let usable = false;
+    const reasons = new Set<string>();
+    for (const v of common) {
+      if (ka.key === 'github' && isSharedOrgGithubHandle(v, personNames)) {
+        reasons.add('shared github is an organization or role account');
+      } else if (ka.key === 'linkedin' && isNonPersonLinkedin(v)) {
+        reasons.add('shared linkedin is an organization page');
+      } else if (contested(id, v)) {
+        reasons.add(`shared ${ka.key} also on a page with another name`);
+      } else {
+        usable = true;
+      }
+    }
+    if (usable) {
+      sharedId = true; why.push(`shared ${ka.key}`);
+    } else {
+      contestedId = true; why.push(...reasons);
+    }
   }
   const shared = [...a.handles].filter(h => b.handles.has(h)).sort();
   if (differingId || (!sharedId && contestedId)) return { base: 'C6', names, shared, why };
+  if (shared.length && hasDisjointSameCorporateDomainEmails(a, b, shared)) {
+    return { base: 'C6', names, shared, why: [...why, ...shared.map(h => (h.startsWith('e:') ? 'shared email' : 'shared phone')), 'each page also holds a different email at the same domain'] };
+  }
   if (sharedId) {
-    if (names !== true) return { base: 'C6', names, shared, why: [...why, 'names disagree'] };
-    return { base: sameSource ? 'C7' : 'C3', names, shared, why };
+    if (names === true) return { base: sameSource ? 'C7' : 'C3', names, shared, why };
+    if (!shared.length || sameSource) return { base: 'C6', names, shared, why: [...why, 'names disagree'] };
   }
   if (shared.length) {
     why.push(...shared.map(h => (h.startsWith('e:') ? 'shared email' : 'shared phone')));
-    if (shared.some(isRoleHandle)) return { base: 'C6', names, shared, why: [...why, 'role address'] };
+    if (shared.some(h => isRoleHandle(h, personNames))) return { base: 'C6', names, shared, why: [...why, 'role address'] };
     if (shared.some(h => (carriers.get(h)?.length ?? 0) > 2)) return { base: 'C6', names, shared, why: [...why, 'a third person page holds it'] };
+    if (hasDisjointSameCorporateDomainEmails(a, b, shared)) return { base: 'C6', names, shared, why: [...why, 'each page also holds a different email at the same domain'] };
     if (sameSource) return names === true ? { base: 'C7', names, shared, why } : { base: 'C6', names, shared, why: [...why, 'names disagree'] };
     return { base: names === true ? 'C1' : 'C2', names, shared, why };
   }

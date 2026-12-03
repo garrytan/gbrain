@@ -6,7 +6,7 @@
  * carry what the callers write (outcomes, codes, durations, scrubbed stack
  * frames), never turn text. Leaf module.
  */
-import { appendFileSync, readdirSync, readFileSync, statSync, unlinkSync } from 'node:fs';
+import { appendFileSync, closeSync, constants as fsConstants, fstatSync, openSync, readdirSync, readSync, statSync, unlinkSync } from 'node:fs';
 import { appendFile, readdir, stat, unlink } from 'node:fs/promises';
 import { join } from 'node:path';
 
@@ -15,6 +15,7 @@ export const DAILY_LOG_DAY_CAP_BYTES = 2 * 1024 * 1024;
 
 export interface DailyLog { prefix: string; ext: string }
 export const LANE_LOG: DailyLog = { prefix: 'lane', ext: '.jsonl' };
+export const OPENCLAW_LOG: DailyLog = { prefix: 'openclaw', ext: '.jsonl' };
 export const RESOLVER_LOG: DailyLog = { prefix: 'resolver', ext: '.log' };
 
 const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
@@ -52,13 +53,39 @@ export function appendDailyLogSync(dir: string, log: DailyLog, line: string, now
   appendFileSync(p, line, { mode: 0o600 });
 }
 
-/** The last `maxBytes` of today's and yesterday's files, oldest first ('' when there are none). */
-export function readRecentDailyLog(dir: string, log: DailyLog, maxBytes: number, now = Date.now()): string | null {
-  const parts: string[] = [];
-  for (const ms of [now - 86_400_000, now]) {
-    try { parts.push(readFileSync(join(dir, dailyLogFile(log, ms)), 'utf8')); } catch { /* none that day */ }
+function readTailBytes(path: string, maxBytes: number): Buffer | null {
+  if (maxBytes <= 0) return Buffer.alloc(0);
+  let fd = -1;
+  try {
+    fd = openSync(path, fsConstants.O_RDONLY | (fsConstants.O_NONBLOCK ?? 0));
+    const st = fstatSync(fd);
+    if (!st.isFile()) return null;
+    const len = Math.min(st.size, maxBytes);
+    if (len <= 0) return Buffer.alloc(0);
+    const buf = Buffer.alloc(len);
+    const pos = st.size - len;
+    let off = 0;
+    while (off < len) {
+      const n = readSync(fd, buf, off, len - off, pos + off);
+      if (n <= 0) break;
+      off += n;
+    }
+    return off === len ? buf : buf.subarray(0, off);
+  } catch { // silent-read-ok: missing or unreadable daily log file means no turns logged on that UTC day
+    return null;
   }
-  if (!parts.length) return null;
-  const text = parts.join('');
-  return text.length > maxBytes ? text.slice(-maxBytes) : text;
+  finally { if (fd >= 0) try { closeSync(fd); } catch { /* ignore */ } }
+}
+
+/** The last `maxBytes` bytes of today's and yesterday's files, oldest first (null when neither exists). Uses bounded positional tail reads so large uncapped logs never load whole files into memory. */
+export function readRecentDailyLog(dir: string, log: DailyLog, maxBytes: number, now = Date.now()): string | null {
+  const cap = Math.max(0, Math.floor(maxBytes));
+  const today = readTailBytes(join(dir, dailyLogFile(log, now)), cap);
+  const remaining = Math.max(0, cap - (today?.length ?? 0));
+  const yesterday = remaining > 0 ? readTailBytes(join(dir, dailyLogFile(log, now - 86_400_000)), remaining) : null;
+  if (today === null && yesterday === null) return null;
+  const chunks: Buffer[] = [];
+  if (yesterday && yesterday.length > 0) chunks.push(yesterday);
+  if (today && today.length > 0) chunks.push(today);
+  return chunks.length ? Buffer.concat(chunks).toString('utf8') : '';
 }

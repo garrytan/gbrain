@@ -345,7 +345,7 @@ mod tests {
                 mime_type: None,
                 size_bytes: None,
                 content_hash: "h".into(),
-                metadata: serde_json::json!({}),
+                metadata: serde_json::json!({}).into(),
                 created_at_us: 0,
             };
             let mut key = vec![crate::keys::RAW_FILES, 0x02];

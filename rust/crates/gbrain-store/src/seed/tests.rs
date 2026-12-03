@@ -200,7 +200,7 @@ fn sources_are_copied_verbatim_and_retries_skip() {
     ]);
     let r = import(&s, "sources", vec![wiki.clone(), default.clone()]);
     assert_eq!((r.imported, r.skipped), (2, 0));
-    assert_eq!(r.unmapped_columns, vec!["last_commit".to_string()]);
+    assert!(r.unmapped_columns.is_empty(), "{:?}", r.unmapped_columns);
 
     let read = s.read().unwrap();
     let got = read_source(&*read, "wiki").unwrap().unwrap();
@@ -210,6 +210,13 @@ fn sources_are_copied_verbatim_and_retries_skip() {
     assert_eq!(got.config.get("federated"), Some(&json!(false)));
     assert_eq!(got.incarnation, INCARNATION);
     assert_eq!(got.created_at_us, us("2025-12-31T23:59:59Z"));
+    // The commit a source's last git sync reached comes across, and a source without one keeps none.
+    assert_eq!(got.last_commit.as_deref(), Some("deadbeef"));
+    assert_eq!(
+        s.read_source_last_commit("wiki").unwrap().as_deref(),
+        Some("deadbeef")
+    );
+    assert_eq!(s.read_source_last_commit("default").unwrap(), None);
     let default_source = read_source(&*read, "default").unwrap().unwrap();
     assert_eq!(default_source.incarnation, REV);
     assert_eq!(default_source.created_at_us, us("2025-01-01T00:00:00Z"));
@@ -634,7 +641,7 @@ fn facts_keep_ids_tiers_and_embeddings() {
 }
 
 #[test]
-fn an_undated_fact_seeds_at_its_save_time_and_counts_a_loss() {
+fn an_undated_fact_seeds_undated_as_postgres_keeps_it() {
     let s = seeded_pages();
     let mut fact = row(&[
         ("id", "502"),
@@ -646,10 +653,12 @@ fn an_undated_fact_seeds_at_its_save_time_and_counts_a_loss() {
     fact.insert("valid_from".into(), None);
     let r = import(&s, "facts", vec![fact]);
     assert_eq!(r.imported, 1);
-    assert_eq!(r.losses.get("fact_unknown_event_date"), Some(&1));
+    assert_eq!(r.losses.get("fact_unknown_event_date"), None);
     let read = s.read().unwrap();
     let got = read_fact(&*read, 502).unwrap().unwrap();
-    assert_eq!(got.valid_from_us, us("2026-01-01T12:00:00Z"));
+    assert_eq!(got.valid_from(), None, "valid_from stays NULL");
+    assert_eq!(got.valid_from_us, crate::facts::UNDATED_US);
+    assert_eq!(got.created_at_us, us("2026-01-01T12:00:00Z"));
 }
 
 fn take_row(id: &str, row_num: &str, claim: &str) -> SeedRow {

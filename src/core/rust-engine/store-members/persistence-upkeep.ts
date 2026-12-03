@@ -12,7 +12,7 @@
 import type { PersistenceUpkeepStore } from '../../engine-sql/persistence-upkeep.ts';
 import { requestRow } from '../store-codec.ts';
 import type { StoreBrain } from '../store.ts';
-import { storeCall } from './common.ts';
+import { assertStoreSerializedTransactions, storeCall } from './common.ts';
 
 const MEMBER = 'persistenceUpkeepStore';
 
@@ -20,13 +20,21 @@ export const persistenceUpkeepStore = async (brain: StoreBrain): Promise<Persist
   const call = <T>(op: string, ...args: unknown[]) => storeCall({ member: MEMBER }, () => brain.persistenceUpkeep(op, args)) as Promise<T>;
   return {
     limitCompactionWaits: async () => {},
-    lockCompactionReceipt: async (id, completedBefore) => requestRow(await call('lockCompactionReceipt', id, completedBefore)) as never,
+    // The two locking reads skip their row locks (FOR UPDATE, FOR UPDATE SKIP LOCKED): one writer holds them (single-user),
+    // or what they read through the transaction's handle is in its read set (multi-user, MULTIUSER_PROVEN).
+    async lockCompactionReceipt(id, completedBefore) {
+      assertStoreSerializedTransactions(brain, 'persistenceUpkeep.lockCompactionReceipt');
+      return requestRow(await call('lockCompactionReceipt', id, completedBefore)) as never;
+    },
     hasUnfinishedEffect: (requestId) => call<boolean>('hasUnfinishedEffect', requestId),
     newestSyncReceiptId: (worktreeId) => call<string | null>('newestSyncReceiptId', worktreeId),
     requestEffectBytes: (requestId) => call<string>('requestEffectBytes', requestId),
     markReceiptCompacted: async (id, retained) => { await call('markReceiptCompacted', id, retained); },
     releaseTerminalBytes: async (keys, freed) => { await call('releaseTerminalBytes', [...keys], freed); },
-    lockRearmableEffects: (requestIds, code) => call('lockRearmableEffects', [...requestIds], code),
+    async lockRearmableEffects(requestIds, code) {
+      assertStoreSerializedTransactions(brain, 'persistenceUpkeep.lockRearmableEffects');
+      return call('lockRearmableEffects', [...requestIds], code);
+    },
     rearmEffect: async (id, dataJson) => { await call('rearmEffect', id, dataJson); },
     renewHeldEffectClaim: (id, token) => call<boolean>('renewHeldEffectClaim', id, token),
     floorPreparationAttempts: async (id, limit) => { await call('floorPreparationAttempts', id, limit); },

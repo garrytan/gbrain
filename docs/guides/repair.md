@@ -2242,8 +2242,11 @@ The preview lists a retired atom only when all of these hold:
   (a `stale-atoms` retirement is never listed);
 - its origin is still there: a live page of the same source (`source_slug`), or
   a transcript (`source_path`);
-- no live atom of the same origin carries a different source hash, so no later
-  extraction replaced it;
+- no live atom of the same origin carries a different source hash, and no atom
+  generation that retired this atom has a live successor of the same owner (at
+  the same or a later generation) that owns a live atom of this origin (so
+  neither a newer-hash nor a same-hash live replacement is revived as a
+  duplicate);
 - it belongs to the origin's most recently retired generation (its source hash
   is the hash of the origin's latest `managed-reextract` retirement), so an older
   generation that a later non-empty extraction replaced is never revived.
@@ -2270,10 +2273,15 @@ The batch purge (the maintenance cycle, `gbrain pages purge-deleted` and the
 unmanaged bulk delete) holds every atom the preview would list for 30 days
 after its deletion instead of the usual 72 hours, so an operator who upgrades
 late can still restore it. An explicit `gbrain delete <slug> --purge` is not
-held. Doctor `atom_retirements_restorable` warns while such atoms exist, with
-their count, origins, oldest and newest retirement and the date the first hold
-ends; its fix is the read-only preview. Show the user the preview before
-running the apply.
+held. Intentional withdrawal and rename retirements stamp `retired_by: extract-atoms`
+rather than `managed-reextract`, so `atoms-restore` never offers to revive
+withdrawn or private-renamed claims. Doctor `atom_retirements_restorable`
+warns on the exact same restorable set (both legacy and generation-ledger-recorded
+retirements), with their count, origins, oldest and newest retirement and the
+date the first hold ends; its fix is the read-only preview. When a doctor run
+cannot finish within its budget and replays a cached result, it marks the check
+`exact: false` and notes that counts may be stale. Show the user the preview
+before running the apply.
 
 ### Atom fence rows
 
@@ -5565,7 +5573,14 @@ The message names the guide for the harness you asked for (OpenClaw:
   starts this install's own gbrain binary with `serve` alone and no env but
   this install's `GBRAIN_HOME` is not refused: setup adopts it, rewrites it to
   start through its launcher with the surface it served (`mcp_surface`, else
-  `full`, unless you pass `--surface`) and keeps it on `--remove`. Any other bare
+  `full`, unless you pass `--surface`) and keeps it on `--remove`. On Codex,
+  valid `[mcp_servers.<name>.env]` user env override subtables (without a
+  conflicting brain or database selector such as `GBRAIN_HOME`, `GBRAIN_SOURCE`,
+  `GBRAIN_BRAIN_ID`, `GBRAIN_DATABASE_URL`, `DATABASE_URL` or `HOME`) and
+  `[mcp_servers.<name>.tools.*]` tool-policy subtables are preserved verbatim
+  rather than treated as an edited entry; `--remove` preserves the server entry
+  whenever user subtables remain so Codex is never left with an orphaned
+  transport-less server. Any other bare
   `claude mcp add` or `codex mcp add` registration is the usual cause: keep
   it and run `gbrain setup <claude-code|codex> --instructions-only`, which
   adds the brain-first block and the per-turn hook and leaves the entry alone.

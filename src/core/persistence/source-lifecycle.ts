@@ -31,6 +31,7 @@ import { assertWriterAdminUnlocked } from './admin-lock.ts';
 import { rebindContentReceipts } from '../shared-skills/receipt-root.ts';
 import { assertLinkedWorktreeIntact } from './worktree-link.ts';
 import { requireTopologyRawSql } from './topology-stop.ts';
+import { scrubCapturedSource } from './capture-scrub.ts';
 
 export interface SourceLifecycleInput {
   operation:'add'|'claim'|'archive'|'restore'|'remove'|'purge'|'rebind'|'reclone';
@@ -354,6 +355,7 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
         pagesDeleted+=await store.countSourcePages(input.sourceId);
         await store.deleteSourceIncarnation(input.sourceId,incarnation);
         await store.rescrubRemovedSource(input.sourceId);
+        await scrubCapturedSource(tx,input.sourceId); // images of pages deleted before the purge, which no batch returned, hold their bodies too
         await store.deleteSourceBinding(input.sourceId,incarnation);
         await supersedeTopologyRetires(tx,input.sourceId,incarnation,principal,requestId);
         await store.deleteManagedSyncCursors(input.sourceId);

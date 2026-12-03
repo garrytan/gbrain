@@ -43,6 +43,13 @@ function buildMockEngine(opts: { scorecard: TakesScorecard; userHolder?: string 
       if (key === 'emotional_weight.user_holder') return opts.userHolder ?? null;
       return null;
     },
+    // The cold-start diagnostics read the takes directly: no takes found.
+    async executeRaw<T>(): Promise<T[]> {
+      return [];
+    },
+    async readAccessMembers() { return []; },
+    async listGoogleSourceMembers() { return []; },
+    async listOwnerMemberLinks() { return []; },
     // The typed members: the unchanged check never matches, and the insert is captured as the spec it was given.
     async isCalibrationProfileUnchanged() {
       return false;

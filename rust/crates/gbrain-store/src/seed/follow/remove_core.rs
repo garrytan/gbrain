@@ -190,7 +190,15 @@ pub(super) static SPECS: &[(&str, Follow)] = &[
     ("oauth_clients", follow(&["client_id"], remove_client)),
     ("guest_sources", follow(&["source_id"], remove_guest_source)),
     ("guest_marks", follow(&["page_id"], remove_guest_mark)),
-    ("guest_promotions", follow(&["id"], remove_guest_promotion)),
+    // The link tuple is in the identity, with no `unique` key: a brain that skipped the unique index (it held
+    // duplicates) holds several rows of one tuple, and the remover keeps the promotion while one of them lives.
+    (
+        "guest_promotions",
+        follow(
+            &["id", "guest_page_id", "target_source_id", "target_slug"],
+            remove_guest_promotion,
+        ),
+    ),
 ];
 
 /// `version` is the store's own schema version; the store's migrations own it.
@@ -310,9 +318,20 @@ fn remove_take(tx: &mut dyn KvWrite, id: &Identity, mode: Mode) -> Result<bool> 
 
 fn remove_mark(tx: &mut dyn KvWrite, id: &Identity, _: Mode) -> Result<bool> {
     match need!(id, "row_table") {
-        "pages" => crate::owner_only_marks::remove_mark(tx, need!(id, "row_id", u64)),
         // The row id of a global mark is a name, not a number.
         "*" => crate::owner_only_marks::remove_global_mark(tx, need!(id, "row_id")),
+        table @ ("pages" | "facts" | "takes" | "timeline_entries") => {
+            // A row id spelled other than its number (`'007'`) names no row on the primary, so its removal unmarks
+            // none here: the mark of row 7 may still stand as `'7'` (`mark_row_id`).
+            let Some(row_id) = crate::owner_only_marks::mark_row_id(need!(id, "row_id")) else {
+                return Ok(false);
+            };
+            if table == "pages" {
+                crate::owner_only_marks::remove_mark(tx, row_id)
+            } else {
+                crate::owner_only_marks::remove_row_mark(tx, table, row_id)
+            }
+        }
         _ => Ok(false),
     }
 }
@@ -350,8 +369,32 @@ fn remove_guest_mark(tx: &mut dyn KvWrite, id: &Identity, _: Mode) -> Result<boo
     crate::guest_marks::remove_mark(tx, need!(id, "page_id", u64))
 }
 
+/// The store keeps one promotion per `(guest page, target)`, so a row the primary deleted takes it away only when no
+/// other stored row holds the same tuple; else the promotion stays and names the smallest such row. An entry written
+/// before the identity carried the tuple has no tuple to look up, and removes the promotion by `id`.
 fn remove_guest_promotion(tx: &mut dyn KvWrite, id: &Identity, _: Mode) -> Result<bool> {
-    crate::guest_promotions::remove_promotion(tx, need!(id, "id", u64))
+    let promotion = need!(id, "id", u64);
+    let (Some(page), Some(source), Some(slug)) = (
+        number::<u64>(id, "guest_page_id"),
+        text(id, "target_source_id"),
+        text(id, "target_slug"),
+    ) else {
+        return crate::guest_promotions::remove_promotion(tx, promotion);
+    };
+    let mut survivor: Option<u64> = None;
+    super::for_each_entry(&*tx, "guest_promotions", &mut |_, entry| {
+        let other = &entry.identity;
+        if let Some(n) = number::<u64>(other, "id")
+            && n != promotion
+            && number::<u64>(other, "guest_page_id") == Some(page)
+            && text(other, "target_source_id") == Some(source)
+            && text(other, "target_slug") == Some(slug)
+        {
+            survivor = Some(survivor.map_or(n, |s| s.min(n)));
+        }
+        true
+    })?;
+    crate::guest_promotions::remove_promotion_at(tx, promotion, page, source, slug, survivor)
 }
 
 fn remove_client(tx: &mut dyn KvWrite, id: &Identity, _: Mode) -> Result<bool> {

@@ -6206,6 +6206,17 @@
         ],
         "flagOnScopes": []
       },
+      "readFactWrittenDates#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
       "readFederationExposedPages#hidden": {
         "flagOffLanes": [
           "pool"
@@ -7065,6 +7076,17 @@
         "flagOnScopes": []
       },
       "readOntologyRival#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
+      "readOwnMemberFactIds#member": {
         "flagOffLanes": [
           "pool"
         ],
@@ -9922,6 +9944,7 @@
         "countReferrerRows": "none",
         "countRelinkCandidates": "none",
         "countRepoBoundSources": "none",
+        "countReusedManagedAtoms": "none",
         "countRowTrustTiers": "none",
         "countSafeIndexPending": "none",
         "countSearchVectorRows": "none",
@@ -10702,6 +10725,7 @@
         "listLiveDreamCycleLocks": "none",
         "listLiveDuplicateRows": "none",
         "listLiveEmbedSegments": "none",
+        "listLiveEntityPages": "none",
         "listLiveFencePageIds": "none",
         "listLiveGenerationItems": "none",
         "listLiveGenerationRetirements": "none",
@@ -11455,6 +11479,7 @@
         "readFactWithdrawalClaim": "none",
         "readFactWithdrawnBacking": "none",
         "readFactWithdrawnRow": "none",
+        "readFactWrittenDates": "none",
         "readFactsEmbeddingColumn": "none",
         "readFactsFtsIndexState": "none",
         "readFalseStampedChunkCounts": "none",
@@ -11658,6 +11683,7 @@
         "readOpenPassWork": "none",
         "readOriginIndexState": "none",
         "readOrphanedManagedSyncFailureRows": "none",
+        "readOwnMemberFactIds": "none",
         "readOwnedLinks": "none",
         "readOwnerHostBinding": "none",
         "readOwnerOnlySourceConfig": "none",

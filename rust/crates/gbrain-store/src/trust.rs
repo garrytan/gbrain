@@ -80,7 +80,7 @@ pub(crate) use row_trust::{RowTrust, check_insert, stamp_row};
 pub(crate) use write_gate::activation_suppressed;
 
 pub(crate) use stamp::{
-    OriginStamp, StampRow, TrustTable, TrustTier, WriteTrust, page_frontmatter_content,
+    OriginStamp, StampRow, TrustTable, TrustTier, WriteTrust, page_frontmatter_content_exact,
     snapshot_version, stamp,
 };
 

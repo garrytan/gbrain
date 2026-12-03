@@ -194,3 +194,22 @@ fn the_access_read_and_the_held_report_judge_the_page_by_the_no_caller_policy() 
         ]
     );
 }
+
+#[test]
+fn a_tombstone_window_too_large_for_a_timestamp_is_refused_and_a_large_one_is_not_past() {
+    let dir = TempDir::new("concept-window-range");
+    let store = open(&dir);
+    hold(&store, "concepts/held", 1, json!({}));
+    for hours in [1e30, -1e30, 1e15, f64::MAX] {
+        let err = store.read_tombstone_window(1, hours).unwrap_err();
+        assert!(err.to_string().contains("out of range"), "{hours}: {err}");
+    }
+    // Two billion hours is about 228,000 years: inside a timestamp, so the window ends and has not passed.
+    let window = store.read_tombstone_window(1, 2e9).unwrap().unwrap();
+    assert!(!window.past, "{}", window.until);
+    assert!(
+        window.until.ends_with('Z') && window.until.len() > 20,
+        "{}",
+        window.until
+    );
+}

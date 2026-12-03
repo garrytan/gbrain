@@ -199,6 +199,7 @@ export async function connectServed(url: string, opts: ConnectServedOptions = {}
   let socket: Socket;
   let hello!: ServedConnection['hello'];
   let caps = new Set<string>();
+  let floorRemote = false; // the hello said this credential allows only remote callers (a member key, served/auth.ts)
   let closedByUser = false;
   let lastPosition: CommitPositionWire | null = null;
   let reconnecting: Promise<void> | null = null;
@@ -233,6 +234,7 @@ export async function connectServed(url: string, opts: ConnectServedOptions = {}
           }
           hello = frame as unknown as ServedConnection['hello'];
           caps = new Set(Array.isArray(frame.caps) ? frame.caps.filter((c): c is string => typeof c === 'string') : []);
+          floorRemote = frame.floor === 'remote';
           socket = s;
           resolve();
           return;
@@ -424,7 +426,8 @@ export async function connectServed(url: string, opts: ConnectServedOptions = {}
   };
 
   const request = (kind: 'call' | 'fn', member: string, args: unknown[], ropts: { txn?: string } = {}): Promise<unknown> => {
-    const remote = callerIsRemote();
+    // On a remote-floor connection every call is a remote caller's (decision 8), whatever this process's caller is.
+    const remote = floorRemote || callerIsRemote();
     // The same refusal a local second process gives, before anything is sent; the server checks again on its side.
     if (remote && !remoteWholeOperationCall(kind, member, args) && !(kind === 'call' && OWNER_IPC_REMOTE_SIDE_WRITES.has(member)) && (kind === 'fn' || !OWNER_IPC_REMOTE_READS.has(member)) && !ropts.txn) {
       return Promise.reject(ownerIpcRefusal(member, kind === 'fn' ? 'a remote caller\'s whole operation is not sent to the brain owner' : 'a remote caller\'s write is not sent to the brain owner'));
@@ -444,10 +447,12 @@ export async function connectServed(url: string, opts: ConnectServedOptions = {}
     }
     for (const signal of signals) if (signal.aborted) return Promise.reject(ownerCallCancelled(member, false));
     const { deadlineAt, readDeadlineAt } = callDeadline();
-    const record = callerAccessRecord();
+    // A remote-floor connection sends no access record and no member claim: the server applies the ones the store holds
+    // for its credential (B3), and would refuse a different record.
+    const record = floorRemote ? null : callerAccessRecord();
     const scope = callerScope();
     // A remote side write names the client it is for (member-claim.ts); the server checks the write against it.
-    const claim = remote ? currentMemberClaim() : null;
+    const claim = remote && !floorRemote ? currentMemberClaim() : null;
     // Read-your-writes (I-2): a token the caller holds (read-position.ts) goes with the call; only a server with positions reads it.
     const minPosition = caps.has('positions') ? currentReadPosition() : undefined;
     const frame: Record<string, unknown> = {

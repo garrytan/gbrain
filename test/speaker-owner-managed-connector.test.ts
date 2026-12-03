@@ -44,7 +44,7 @@ test('managed brain, bound source: the sync\'s marker names the bound member and
     expect(page).toMatchObject({ journaled: true, kind: 'connector_v2_import' });
     const [read] = await readSpeakerOwners(engine, [{ source_id: f.id, slug: page!.slug }]);
     expect(read).toMatchObject({ status: 'trusted',
-      marker: { label: `Reader Example <${ACCOUNT}>`, basis: 'gmail_sent', turns: 1, member: `bob-example-${engine.kind}` } });
+      marker: { label: 'Reader Example', basis: 'gmail_sent', turns: 1, member: `bob-example-${engine.kind}` } });
 
     const [req] = await engine.executeRaw<{ id: string; principal_kind: string; principal_id: string | null }>(
       'SELECT r.id, r.principal_kind, r.principal_id FROM pages p JOIN persistence_requests r ON r.id = p.revision_write_request_id WHERE p.source_id = $1 AND p.slug = $2',

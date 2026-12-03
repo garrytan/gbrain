@@ -20,10 +20,18 @@ mod chronicle;
 mod core;
 mod decide;
 mod decode;
+#[cfg(test)]
+mod exact_numbers_tests;
 mod follow;
 mod format_5;
+#[cfg(test)]
+mod format_tests;
 mod history;
 mod not_copied;
+#[cfg(test)]
+mod number_text_tests;
+#[cfg(test)]
+mod older_build_tests;
 mod privacy;
 mod spend;
 mod state;
@@ -40,18 +48,21 @@ pub(crate) use format_5::carry_over as carry_over_format_5;
 /// `RESEED_STEPS`).
 pub const RESEED_STEPS: &str = "gbrain engine shadow stop --delete (deletes the store, ledger and reports), then gbrain engine shadow seed, then gbrain engine shadow start --plan, then gbrain engine shadow start --yes --expect <plan_hash> to turn shadow mode on again";
 pub(crate) use follow::relation_digest_stream_until;
+pub(crate) use follow::row_mark_dropped;
 pub use follow::{
     AllocatorCheck, DigestInput, EntryInfo, FactFingerprints, FollowResult, IntervalDigest,
     KeyInput, MAX_ENTRIES, UNSUPPORTED, fact_fingerprints, relation_digest_stream,
 };
 pub use not_copied::{GapRows, LossKind, NOT_COPIED, NotCopied};
 
-use crate::error::{CONSTRAINT_VIOLATION, INVALID_ARGUMENT, INVALID_STATE, Result, StoreError};
+use crate::error::{
+    CONSTRAINT_VIOLATION, INVALID_ARGUMENT, INVALID_STATE, Result, STORE_IO, StoreError,
+};
 use crate::kv::{KvRead, KvWrite, scan_prefix};
 use crate::pages::{PageRecord, read_page_by_id};
 use crate::sources::{read_source, source_key};
 use crate::trust::{TrustTier, WriteTrust};
-use crate::{Store, get_json, keys, put_json};
+use crate::{Store, StoredFormat, format, get_json, keys, put_json};
 use decode::Row;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -242,11 +253,13 @@ impl Store {
     /// seed owns the store, like an import.
     pub fn seed_owner_only_held(&self, seed_id: &str) -> Result<bool> {
         check_seed_id(seed_id)?;
-        self.write_as(seed_trust(), |tx| {
+        let wrote = self.write_as(seed_trust(), |tx| {
             let manifest = claim(tx, seed_id)?;
             put_json(tx, &keys::meta(MANIFEST), &manifest)?;
             crate::owner_only_marks::hold(tx)
-        })
+        })?;
+        self.publish_seeded_format()?;
+        Ok(wrote)
     }
 
     /// [`Store::import_relation`], storing a digest entry per row when `digests` align with `rows`.
@@ -259,7 +272,7 @@ impl Store {
     ) -> Result<ImportResult> {
         let spec = relation_spec(relation)?;
         check_seed_id(seed_id)?;
-        self.write_as(seed_trust(), |tx| {
+        let result = self.write_as(seed_trust(), |tx| {
             let mut manifest = claim(tx, seed_id)?;
             // The primary's flag decides whether the seed holds (`seed_owner_only_held`, called before any row), not a row.
             let held_before = crate::owner_only_marks::held(&*tx)?;
@@ -295,7 +308,9 @@ impl Store {
             result.unmapped_columns = unmapped.into_iter().collect();
             result.losses = losses.0;
             Ok(result)
-        })
+        })?;
+        self.publish_seeded_format()?;
+        Ok(result)
     }
 }
 
@@ -321,6 +336,9 @@ fn claim(tx: &mut dyn KvWrite, seed_id: &str) -> Result<SeedManifest> {
                 ),
             ));
         }
+        // A store the seed of an earlier build left at the native number moves with the first write of this seed that
+        // resumes it (a writable open that kept the number, `OpenOptions::keep_seed_format`).
+        set_seeded_format(tx)?;
         return Ok(manifest);
     }
     let fresh = [
@@ -370,13 +388,119 @@ fn claim(tx: &mut dyn KvWrite, seed_id: &str) -> Result<SeedManifest> {
             ),
         ));
     }
-    // This build keeps global marks and the held record: say so, or the mark state reads closed (owner_only_marks.rs).
-    tx.put(&keys::meta(crate::owner_only_marks::MIRROR_STAMP), b"1")?;
+    // This build keeps global marks, the held record and the marks of rows: say so, or the mark state reads closed (owner_only_marks.rs).
+    tx.put(
+        &keys::meta(crate::owner_only_marks::MIRROR_MARKER),
+        crate::owner_only_marks::MIRROR_VERSION,
+    )?;
+    // A seeded store has its own format number (`format::SEEDED_FORMAT_VERSION`), in the transaction that claims it.
+    set_seeded_format(tx)?;
     Ok(SeedManifest {
         seed_id: seed_id.to_owned(),
         started_at_us: crate::env::transaction_clock::transaction_now().unwrap_or_default(),
         relations: BTreeMap::new(),
     })
+}
+
+/// Moves the format record of a store at the native format to the seeded-store number (`format::SEEDED_FORMAT_VERSION`).
+/// A store already at that number is left alone; a record at an older native format is not moved here, because the open
+/// upgrades it first (`Store::open_kv_in`), and a record at any other number is not this build's to rewrite.
+pub(super) fn set_seeded_format(tx: &mut dyn KvWrite) -> Result<()> {
+    let key = keys::meta("format");
+    let Some(mut stored) = get_json::<StoredFormat>(&*tx, &key)? else {
+        return Ok(());
+    };
+    if stored.format_version == format::FORMAT_VERSION {
+        stored.format_version = format::SEEDED_FORMAT_VERSION;
+        put_json(tx, &key, &stored)?;
+    }
+    Ok(())
+}
+
+/// `set_seeded_format` when the store holds a seed record: the native upgrade calls it in its own transaction.
+pub(crate) fn set_seeded_format_if_seeded(tx: &mut dyn KvWrite) -> Result<()> {
+    if tx.get(&keys::meta(MANIFEST))?.is_some() {
+        set_seeded_format(tx)?;
+    }
+    Ok(())
+}
+
+/// Every writable open of an existing store: a store that holds a seed record but is not at the seeded-store number (the
+/// seed of an earlier build wrote it at the native number) is moved to `format::SEEDED_FORMAT_VERSION`, so a build
+/// without the owner-only row marks refuses it on open. `stored` is the format record after the native upgrade; the one
+/// returned is the record the store holds now. A read-only open writes nothing and returns `stored`: it reads the
+/// store as it is, which this build understands at either number. Every seeded store is moved, whatever its mirror
+/// marker says: one whose marker is not this build's reads closed and needs a reseed anyway
+/// (`owner_only_marks::mirror_gap`), so moving it takes no rollback path a person could use. An open that asks to keep the
+/// number (`OpenOptions::keep_seed_format`, the seed resuming a partial store) does not call this: the seed moves the
+/// store with its first write.
+pub(crate) fn mark_seeded_at_open(
+    kv: &dyn crate::kv::Kv,
+    stored: StoredFormat,
+) -> Result<StoredFormat> {
+    if format::is_seeded(stored.format_version)
+        || kv.is_read_only()
+        || kv.snapshot()?.get(&keys::meta(MANIFEST))?.is_none()
+    {
+        return Ok(stored);
+    }
+    // Exclusive, as `upgrade_format` is: two opens at once run one after the other.
+    let mut tx = kv.begin_write_exclusive()?;
+    if tx.get(&keys::meta(MANIFEST))?.is_none() {
+        return Ok(stored);
+    }
+    set_seeded_format(&mut *tx)?;
+    let now = get_json::<StoredFormat>(&*tx, &keys::meta("format"))?.unwrap_or(stored);
+    tx.commit()?;
+    Ok(now)
+}
+
+/// Held while a seed call publishes the seeded number: the check of the handle, the `FORMAT` write and the handle
+/// update run as one step. `format::write` goes through one temporary file, so two calls writing at once would have
+/// one rename consume the other's file and fail after their records committed. The lock is process-wide, so two
+/// handles on one directory in this process are covered too; publishing is rare (once per store) and short.
+static PUBLISH_FORMAT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+impl Store {
+    /// After a seed call committed: `FORMAT` follows the committed record by atomic rename (as a restore's brain id
+    /// does), then the open handle reports the seeded-store number; the next open repairs `FORMAT` if this is cut short.
+    /// A failure to write `FORMAT`, or a `FORMAT` that is missing, fails the call (`STORE_IO`) and leaves the handle at
+    /// the number `FORMAT` holds, so the retry stores nothing again and writes `FORMAT` then (after the next open, for a
+    /// missing file).
+    /// Calls publish one at a time (`PUBLISH_FORMAT`), and each looks at the handle again once it holds the lock, so
+    /// concurrent calls on one store all succeed: the first writes `FORMAT`, the others find the number published.
+    /// It reads the committed state, so a call inside a transaction publishes nothing until the transaction commits
+    /// (`Store::commit_transaction` calls it).
+    pub(crate) fn publish_seeded_format(&self) -> Result<()> {
+        if format::is_seeded(self.info().format_version) {
+            return Ok(());
+        }
+        let _publishing = PUBLISH_FORMAT.lock().unwrap_or_else(|e| e.into_inner());
+        if format::is_seeded(self.info().format_version) {
+            return Ok(());
+        }
+        let stored: Option<StoredFormat> = get_json(&*self.kv.snapshot()?, &keys::meta("format"))?;
+        let Some(stored) = stored.filter(|s| format::is_seeded(s.format_version)) else {
+            return Ok(());
+        };
+        if let Some(dir) = &self.dir {
+            // A `FORMAT` that is missing (deleted while the store is open) is not rebuilt here: the call fails and the
+            // handle stays at the number it had, rather than reporting a number no file holds. The next open writes
+            // `FORMAT` from the committed record, and a retry then finds the number published.
+            let Some(mut on_disk) = format::read(dir)? else {
+                return Err(StoreError::new(
+                    STORE_IO,
+                    "FORMAT is missing from the brain directory, so the seeded store format could not be published; reopen the store to rebuild it",
+                ));
+            };
+            on_disk.format_version = stored.format_version;
+            format::write(dir, &on_disk)?;
+        }
+        // After the file: the handle reports the number only once `FORMAT` holds it, so a call whose write failed is
+        // not mistaken for a published one when it is retried.
+        self.set_format_version(stored.format_version);
+        Ok(())
+    }
 }
 
 fn note_unmapped(spec: &Relation, row: &Row, out: &mut BTreeSet<String>) {
@@ -412,7 +536,8 @@ fn relation_spec(relation: &str) -> Result<&'static Relation> {
     }
 }
 
-/// Raises the id counter `name` past `id`.
+/// Raises the id counter `name` past `id`. An id whose successor does not fit a counter is `invalid_argument`, and the
+/// counter stays as it was.
 pub(crate) fn raise_counter(tx: &mut dyn KvWrite, name: &str, id: u64) -> Result<()> {
     let key = keys::meta(name);
     let current = match tx.get(&key)? {
@@ -421,7 +546,12 @@ pub(crate) fn raise_counter(tx: &mut dyn KvWrite, name: &str, id: u64) -> Result
         None => 1,
     };
     if id >= current {
-        tx.put(&key, &(id + 1).to_be_bytes())?;
+        let next = id.checked_add(1).ok_or_else(|| {
+            StoreError::invalid(format!(
+                "id {id} is beyond the supported id range of {name}"
+            ))
+        })?;
+        tx.put(&key, &next.to_be_bytes())?;
     }
     Ok(())
 }

@@ -1,14 +1,17 @@
 /**
- * The owner-only gate (ruling A1) of `gbrain serve --http` and the legacy HTTP transport when the serving process is a
- * served client of a multi-user brain server (protocol v3): the client has no store to open a principal session in, so
- * the gate reads the brain's owner member from the server and admits only a credential bound to it.
+ * The owner-only gate of `gbrain serve --http` and the legacy HTTP transport when the serving process is a served client
+ * of a multi-user brain server (protocol v3): the client has no store to open a principal session in, so the gate reads
+ * the brain's owner member from the server and admits only a credential bound to it. Members get in on the brain host's
+ * own HTTP server (rust-serve-http*.serial.test.ts); a served front admits them only once it builds the member's record
+ * from the store (ruled 2026-11-28; the todo case below is that test, written first).
  *
  * Mode: the owner opens with GBRAIN_RUST_MULTIUSER=1 set in-run (after the preload); the test asserts its store reports
  * `multiuser: true` and the client reports `served` and `multi_writer`.
  *
- * 1. Protects: over a served client, the owner's own key gets in; another member's key and an unbound key
- *    are refused `permission_denied` with the owner-only message and read nothing, on both HTTP surfaces.
- * 2. Fails on: a gate that only looks for a local store (a served client then serves every key, A1 bypassed).
+ * 1. Protects: over a served client, the owner's own key gets in; another member's key and an unbound key are refused
+ *    `permission_denied` with the session message and read nothing, on both HTTP surfaces.
+ * 2. Fails on: a gate that only looks for a local store, or admits any bound key (a served client then serves a member
+ *    with no record of its own: it reads only world pages and cannot read back a page it wrote).
  * 3. Existing coverage: rust-serve-http*.serial.test.ts run the gate on the process that owns the store.
  * 4. Seam: none below HTTP: a real owner, a real v3 listener, a real served client, the real apps.
  */
@@ -31,6 +34,7 @@ const describeAddon = HAVE_ADDON ? describe : describe.skip;
 
 const saved = process.env.GBRAIN_RUST_MULTIUSER;
 const SERVER_TOKEN = 'served-gate-owner-server-token';
+const ALICE_BODY = 'Alice own page canary seven.';
 const BODY = 'Hello from the owner.';
 let dir = '';
 let owner: RustEngine;
@@ -78,6 +82,8 @@ describeAddon('the owner-only gate on a served client of a multi-user brain serv
     await token('alice-key', 'secret-alice', 'alice-example');
     await token('unbound-key', 'secret-unbound', null);
     await owner.putPage('notes/hello', { type: 'note', title: 'Hello', compiled_truth: BODY, timeline: '' } as never);
+    await owner.putPage('notes/alice-own', { type: 'note', title: 'Alice own', compiled_truth: ALICE_BODY, timeline: '',
+      frontmatter: { readable_by: ['member:alice-example'] } } as never);
     listener = await listenServed(owner.ownerServer()!, { host: '127.0.0.1', port: 0 });
     client = openRustEngine({ addon, databasePath: dir, served: { url: `gbrain+tcp://127.0.0.1:${listener.port}`, token: SERVER_TOKEN } });
     await client.connect({ engine: 'rust', database_path: dir } as never);
@@ -114,13 +120,22 @@ describeAddon('the owner-only gate on a served client of a multi-user brain serv
       expect(r.text).toContain('owner-key');
     });
 
-    test(`${surface}: another member's key and an unbound key are refused with the owner-only message and read nothing`, async () => {
+    test(`${surface}: another member's key and an unbound key are refused with the session message and read nothing`, async () => {
       for (const bearer of ['secret-alice', 'secret-unbound']) {
         const r = await call(port(), bearer, 'get_page', { slug: 'notes/hello' });
         expect({ bearer, isError: r.isError, code: r.code }).toEqual({ bearer, isError: true, code: 'permission_denied' });
-        expect(r.text).toContain("only the brain owner's own key is admitted");
+        expect(r.text).toContain('cannot open a multi-user session on this brain');
         expect(r.text).not.toContain(BODY);
       }
+    });
+
+    // Todo until the served front builds a member's record from the store (as owner-ipc/frame-access.ts does) and the
+    // server serves a member's reads (ruled 2026-11-28). Admitting members with no record made this fail with
+    // page_not_found: the member's calls crossed with no record, so it read only world pages. Run with `--todo`.
+    test.todo(`${surface}: another member reads its own readers-only page`, async () => {
+      const r = await call(port(), 'secret-alice', 'get_page', { slug: 'notes/alice-own' });
+      expect({ isError: r.isError, code: r.code }).toEqual({ isError: false, code: undefined });
+      expect(r.text).toContain(ALICE_BODY);
     });
   }
 });

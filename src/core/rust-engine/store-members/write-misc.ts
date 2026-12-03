@@ -219,7 +219,7 @@ export const hasSynopsisFrontmatterOverride: StoreMember<[], boolean> = async (b
  * under a rule of its source or a pending prefix is restricted; the store has no row-level security, so the unreadable
  * part is always false.
  */
-export const isFolderRestricted: StoreMember<[sourceId: string, slug: string], boolean> = (brain, sourceId, slug) =>
+export const isFolderRestricted: StoreMember<[sourceId: string, slug: string, opts?: { timeoutMs?: number }], boolean> = (brain, sourceId, slug) =>
   storeCall({ member: 'isFolderRestricted', sourceId }, () => brain.isFolderRestricted(sourceId, slug));
 
 /** Each source with folder access state and its newest applied revision, by source id (gbrain-store `access_rules`). */

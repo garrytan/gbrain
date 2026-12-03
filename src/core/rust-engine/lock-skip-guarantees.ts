@@ -115,6 +115,13 @@ export const MULTIUSER_PROVEN: Readonly<Record<string, ProvenLockSkip>> = {
   'topologyStore.sharePrincipal': { guarantee: 'read-set', test: 'test/multiuser-lock-skips.serial.test.ts::principal rows: a revocation committed before the commit reruns the topology principal shares' },
   'topologyStore.shareLocalWriter': { guarantee: 'read-set', test: 'test/multiuser-lock-skips.serial.test.ts::principal rows: a revocation committed before the commit reruns the topology principal shares' },
   'topologyStore.lockChange': { guarantee: 'read-set', test: 'test/multiuser-lock-skips.serial.test.ts::topology change row: a recovery cleared before the commit reruns topologyStore.lockChange and the rerun reads the cleared row' },
+  claimGuestNotePublication: { guarantee: 'read-set', test: 'test/multiuser-lock-skips.serial.test.ts::guest source row: a writer change committed before the commit reruns claimGuestNotePublication and the rerun reads the new writers' },
+  'persistenceUpkeep.lockCompactionReceipt': { guarantee: 'read-set', test: 'test/multiuser-lock-skips.serial.test.ts::write request row: a cancellation committed before the commit reruns the compaction receipt lock and request_for_update' },
+  'persistenceUpkeep.lockRearmableEffects': { guarantee: 'read-set', test: 'test/multiuser-lock-skips.serial.test.ts::effect rows: an effect queued for the request before the commit reruns lockRearmableEffects' },
+  'groupPublish.claimFollowers': { guarantee: 'read-set', test: 'test/multiuser-lock-skips.serial.test.ts::group rows: a follower cancelled before the commit reruns groupPublish.claimFollowers and the rerun claims nothing' },
+  'groupPublish.completeGroup': { guarantee: 'read-set', test: 'test/multiuser-lock-skips.serial.test.ts::counter rows: a counter change committed before the commit reruns groupPublish.completeGroup and groupPublish.clearRecoveries' },
+  'groupPublish.clearRecoveries': { guarantee: 'read-set', test: 'test/multiuser-lock-skips.serial.test.ts::counter rows: a counter change committed before the commit reruns groupPublish.completeGroup and groupPublish.clearRecoveries' },
+  runSyncStatement: { guarantee: 'read-set', test: 'test/multiuser-lock-skips.serial.test.ts::sync cursor row: a checkpoint write committed before the commit reruns the cursor statements that lock it' },
 };
 
 /** Whether `site` may skip its lock while explicit transactions run optimistically. */

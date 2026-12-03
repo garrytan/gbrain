@@ -262,7 +262,8 @@ jobs:
   # its 28 shards over (570.4 s and 570.2 s); 32 shards brought its largest to 499.6 s
   # (87.7%). On 2026-11-30 (GST-4399) master's longest arms job ran 594 s of a
   # 14.5-minute Test run (46450912014), the last lane of the critical path; 40 shards
-  # bring the largest to ~360 s. The job runs both arms of
+  # bring master's largest to ~360 s, and the trunk takes the same 40.
+  # The job runs both arms of
   # every listed file: the unit shards skip *.slow.test.ts, so this lane is the
   # only GitHub lane that runs the PGLite side of the listed slow
   # testBackends() suites.

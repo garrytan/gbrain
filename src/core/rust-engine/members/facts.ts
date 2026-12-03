@@ -431,6 +431,7 @@ export const FACTS_MEMBERS = {
   lockSourceShared: 'facts',
   listOversizedStaleFacts: 'facts',
   listLivePersonTitles: 'facts',
+  listLiveEntityPages: 'facts',
   readLiveFactEntityPage: 'facts',
   lockAgentWritebackSetting: 'facts',
   listFactsToRetireFromPage: 'facts',
@@ -466,6 +467,8 @@ export const FACTS_MEMBERS = {
   listCallOffCueFacts: 'facts',
   listPoolEntityPairs: 'facts',
   listFactRowsByIds: 'facts',
+  readFactWrittenDates: 'facts',
+  readOwnMemberFactIds: 'facts',
   listPooledFactRows: 'facts',
   listReadablePageSlugs: 'facts',
 

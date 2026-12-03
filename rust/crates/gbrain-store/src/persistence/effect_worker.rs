@@ -53,18 +53,28 @@ pub(super) fn effect_id(text: &str) -> Result<i64> {
 }
 
 /// `$N::double precision*interval '1 millisecond'`, in microseconds.
-fn delay_us(ms: f64) -> Result<i64> {
-    if !ms.is_finite() {
+/// An interval past what a 64-bit microsecond count holds refuses, and never saturates.
+pub(super) fn delay_us(ms: f64) -> Result<i64> {
+    let us = (ms * 1000.0).round();
+    // 2^63 is exactly representable: `-2^63 <= us < 2^63` is the i64 range.
+    if !us.is_finite() || !(-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&us)
+    {
         return Err(StoreError::invalid(format!(
             "interval out of range: {ms} milliseconds"
         )));
     }
-    Ok((ms * 1000.0).round() as i64)
+    Ok(us as i64)
+}
+
+/// `now + interval`: a timestamp that no 64-bit microsecond count holds refuses.
+pub(super) fn after(now: i64, delay_us: i64) -> Result<i64> {
+    now.checked_add(delay_us)
+        .ok_or_else(|| StoreError::invalid("timestamp out of range"))
 }
 
 /// `jsonb_array_length(COALESCE(data->'parked','[]'::jsonb))>0`: a `parked` that is no array
 /// refuses, as `jsonb_array_length` does.
-fn has_parked(data: &Value) -> Result<bool> {
+pub(super) fn has_parked(data: &Value) -> Result<bool> {
     match data.get("parked") {
         None => Ok(false),
         Some(Value::Array(items)) => Ok(!items.is_empty()),
@@ -533,21 +543,21 @@ pub(crate) fn settle_effect_in(
         Settle::Retry => {
             e.state = "queued".into();
             e.error_code = spec.reason.clone();
-            e.next_attempt_at_us = now + delay.unwrap_or(0);
+            e.next_attempt_at_us = after(now, delay.unwrap_or(0))?;
             release(&mut e, now);
         }
         Settle::RetryBusy => {
             e.state = "queued".into();
             e.error_code = Some("writer_busy".into());
             e.data = merged(&e.data, payload.as_ref().unwrap_or(&Value::Null));
-            e.next_attempt_at_us = now + delay.unwrap_or(0);
+            e.next_attempt_at_us = after(now, delay.unwrap_or(0))?;
             release(&mut e, now);
         }
         Settle::Requeue => {
             e.state = "queued".into();
             e.data = payload.unwrap_or(Value::Null);
             e.error_code = spec.reason.clone();
-            e.next_attempt_at_us = now + delay.unwrap_or(0);
+            e.next_attempt_at_us = after(now, delay.unwrap_or(0))?;
             release(&mut e, now);
         }
         Settle::Park => {

@@ -279,7 +279,10 @@ pub(crate) fn verify(read: &dyn KvRead, max_pages: Option<u64>) -> Result<Keywor
                 || matches!(
                     k.get(1),
                     Some(
-                        &(keys::KW_CHUNK_PENDING | keys::KW_PAGE_PENDING | keys::KW_PENDING_COUNT)
+                        &(keys::KW_CHUNK_PENDING
+                            | keys::KW_PAGE_PENDING
+                            | keys::KW_PENDING_COUNT
+                            | keys::KW_PREFOLD_CURSOR)
                     )
                 );
             let stale = record_doc(k).is_some_and(is_pending);
