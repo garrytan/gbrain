@@ -85,8 +85,8 @@ for (const backend of testBackends()) {
 
       // Connector source holding a meeting note — must stay quoted even if its tier were owner-promoted.
       await engine.executeRaw(
-        `INSERT INTO sources (id, name, config) VALUES ($1, $2, $3::jsonb) ON CONFLICT (id) DO NOTHING`,
-        ['meetings-conn', 'Meetings Connector', JSON.stringify({ kind: 'meetings', federated: true })],
+        `INSERT INTO sources (id, name, config) VALUES ($1, $2, '{"kind":"meetings","federated":true}'::jsonb) ON CONFLICT (id) DO NOTHING`,
+        ['meetings-conn', 'Meetings Connector'],
       );
 
       await asOwner(engine, async tx => {
@@ -394,8 +394,8 @@ for (const backend of testBackends()) {
     test('guest source, inline untrusted fence block, and pre-upgrade fenced put_page round-trip stay safe', async () => {
       // Guest source meeting page must stay quoted even if owner-promoted.
       await engine.executeRaw(
-        `INSERT INTO sources (id, name, config) VALUES ($1, $2, $3::jsonb) ON CONFLICT (id) DO NOTHING`,
-        ['guest-meetings', 'Guest Meetings', JSON.stringify({ guest: true, federated: true })],
+        `INSERT INTO sources (id, name, config) VALUES ($1, $2, '{"guest":true,"federated":true}'::jsonb) ON CONFLICT (id) DO NOTHING`,
+        ['guest-meetings', 'Guest Meetings'],
       );
       const GUEST_MEETING = 'meetings/2026-08-30-guest-notes';
       const FENCE_LOWERED_MEETING = 'meetings/2026-08-31-fence-lowered';
@@ -1103,8 +1103,8 @@ for (const engineCase of testBackends().map(beliefEngineCase)) {
       await b.engine.transaction(tx => withTrustPromotion(tx, 'user_confirmed', () => withWriteTrust(tx, {
         tier: 'user_confirmed', origin: { channel: 'owner:confirm' },
       }, () => tx.executeRaw(
-        "UPDATE pages SET trust_tier = 'user_confirmed', write_origin = $1::jsonb WHERE source_id = $2 AND slug = $3",
-        [JSON.stringify({ channel: 'owner:confirm' }), b.sourceId, histOrigSlug],
+        "UPDATE pages SET trust_tier = 'user_confirmed', write_origin = '{\"channel\":\"owner:confirm\"}'::jsonb WHERE source_id = $1 AND slug = $2",
+        [b.sourceId, histOrigSlug],
       ))));
       await new Promise(resolve => setTimeout(resolve, 20));
       const [{ t: confirmAtRaw }] = await b.engine.executeRaw<{ t: string }>("SELECT (date_trunc('milliseconds', clock_timestamp()) + interval '1 millisecond')::text AS t");
