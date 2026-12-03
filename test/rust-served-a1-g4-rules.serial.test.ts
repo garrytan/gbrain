@@ -244,14 +244,12 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
     });
   });
 
-  test('an owner-bound caller with a grant of every source gets the answer the owner gives in process for its own identity, on both routes', async () => {
-    // In process the rules of dana show every reader they name; the served answer shows dana only the readers she holds.
-    expect(folder(await owner.readFolderAccess(IDENTITY[tokenIds.dana!]!))).toEqual({
-      rules: ['default:team-a=group:team-a+member:dana-member', 'spare:carol=member:carol-example+member:dana-member'], coverage: ['default:pending/', 'spare:pending/'],
-    });
-    expect(await both('readFolderAccess', [IDENTITY[tokenIds.dana!]], dana, folder)).toEqual(twice({
-      rules: ['default:team-a=member:dana-member', 'spare:carol=member:dana-member'], coverage: ['default:pending/', 'spare:pending/'],
-    }));
+  test('an owner-bound caller with a grant of every source gets the answer the owner gives in process for any readers, on both routes', async () => {
+    // The brain owner's credential: the readers it names are read as sent and every reader a rule names is shown, as in process.
+    for (const readers of [IDENTITY[tokenIds.dana!]!, [`member:${ALICE}`], [`member:${BOB}`, `member:${CAROL}`], []]) {
+      expect(await both('readFolderAccess', [readers], dana, folder)).toEqual(twice(folder(await owner.readFolderAccess(readers))));
+    }
+    expect((folder(await owner.readFolderAccess([`member:${ALICE}`])) as { rules: string[] }).rules.length).toBeGreaterThan(0);
   });
 
   test('the access member read answers the caller\'s own row, and a member a page the caller may read names without the email, on both routes', async () => {
@@ -291,13 +289,15 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
     }
   });
 
-  test('an owner-bound caller with a grant of every source reads a member a page it may read names as in process, without the email unless it is its own, on both routes', async () => {
-    const inProcess = (await owner.readAccessMembers({ id: CAROL })) as unknown as Row[];
-    expect(await both('readAccessMembers', [{ id: CAROL }], dana, same)).toEqual(twice(inProcess.map(r => ({ ...r, email: null }))));
-    const own = (await owner.readAccessMembers({ id: DANA })) as unknown as Row[];
-    expect(await both('readAccessMembers', [{ id: DANA }], dana, same)).toEqual(twice(own));
-    expect(members(own)).toEqual(['dana-member|dana-member@example.test|person|']);
+  test('an owner-bound caller with a grant of every source reads any member by id as in process, the email included, on both routes', async () => {
+    for (const id of [CAROL, DANA, EVE, BOB]) {
+      const inProcess = (await owner.readAccessMembers({ id })) as unknown as Row[];
+      expect(inProcess.length).toBe(1);
+      expect(await both('readAccessMembers', [{ id }], dana, same)).toEqual(twice(inProcess));
+    }
+    expect(members((await owner.readAccessMembers({ id: EVE })) as unknown as Row[])).toEqual(['eve|eve@example.test|person|']);
   });
+
 
   const ids = (over: Partial<Record<'requestIds' | 'oauthClientIds' | 'legacyTokenIds' | 'localWriterIds', unknown>> = {}) =>
     ({ requestIds: [], oauthClientIds: [], legacyTokenIds: [], localWriterIds: [], ...over });
@@ -365,17 +365,13 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
     });
   });
 
-  test('an owner-bound caller with a grant of every source reads the requests and principals of the pages it may read as in process, and no other, on both routes', async () => {
-    // Dana is the brain owner here, and the owner reads no page that names other readers: dana reads the two pages that name her.
-    const asked = ids({ requestIds: [REQ.hush!, REQ.team!], legacyTokenIds: [tokenIds.dana!, tokenIds.bob!] });
+  test('an owner-bound caller with a grant of every source reads the names behind any request or principal as in process, on both routes', async () => {
+    const asked = ids({ requestIds: [REQ.hush!, REQ.team!, REQ.open!, REQ.away!], legacyTokenIds: [tokenIds.dana!, tokenIds.bob!, tokenIds.alice!] });
     const inProcess = names(await owner.readWriteAttributionNames(asked as never));
-    expect((inProcess as { requests: string[] }).requests.length).toBe(2);
+    expect((inProcess as { requests: string[] }).requests.length).toBe(4);
     expect(await both('readWriteAttributionNames', [asked], dana, names)).toEqual(twice(inProcess));
-    expect({
-      requestOfAPageNamingOthers: await both('readWriteAttributionNames', [ids({ requestIds: [REQ.open!] })], dana, names),
-      requestOfAnotherSource: await both('readWriteAttributionNames', [ids({ requestIds: [REQ.away!] })], dana, names),
-      principalOfAHiddenRequest: await both('readWriteAttributionNames', [ids({ legacyTokenIds: [tokenIds.alice!] })], dana, names),
-    }).toEqual({ requestOfAPageNamingOthers: twice(OUT), requestOfAnotherSource: twice(OUT), principalOfAHiddenRequest: twice(OUT) });
+    // A caller with no grant still reads nothing: the owner-bound claim holds a grant here, a call with no claim holds none.
+    expect(await both('readWriteAttributionNames', [asked], null, names)).toEqual(twice(OUT));
   });
 
   test('a cancelled attribution read stops before it reads a request', async () => {
