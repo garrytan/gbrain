@@ -44,7 +44,7 @@
  *    readPageSnapshot of the lowercased spelling).
  */
 import { describe, expect } from 'bun:test';
-import { parityArms } from './harness.ts';
+import { MultiuserStopError, parityArms, rustArmMultiuser } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { operationsByName, type OperationContext } from '../../src/core/operations.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
@@ -61,6 +61,22 @@ const arms = parityArms(testBackends());
 const parityTest: typeof arms.parityTest = (name, opts, scenario) => arms.parityTest(name, opts, async (engine, ...rest) => {
   try { return await scenario(engine, ...rest); } finally { await disposePersistenceConsumer(engine); }
 });
+
+/**
+ * A multi-user Rust store keeps a commit log from the open that made it, so a shadow seed refuses it by design (seed.rs: "a seed
+ * needs a new store"). The four cases that plant a stored spelling by seeding (a Rust put never stores one) end there on a
+ * multi-user arm, as a pinned known gap of that run (SEED_ON_LOG_STOP), until a log store has a seed route for tests.
+ */
+const SEED_REFUSAL = 'shadow_seed: the store is not empty';
+const SEED_ON_LOG_STOP = { code: 'invalid_state', message: SEED_REFUSAL, owner: 'multi-user trunk: a test seed route for a commit-log store', due: '2026-12-09' };
+async function seedPages(brain: { importRelation(...args: unknown[]): Promise<unknown> }, seedId: string, rows: unknown[]): Promise<void> {
+  try {
+    await brain.importRelation(seedId, 'pages', rows, null);
+  } catch (e) {
+    if (rustArmMultiuser() !== 'off' && e instanceof Error && e.message.includes(SEED_REFUSAL)) throw new MultiuserStopError('invalid_state', e.message);
+    throw e;
+  }
+}
 
 const NFC_CAFE = 'notes/café';
 const NFC_ZOE = 'people/zoë-example';
@@ -247,7 +263,7 @@ describe('engine parity: slug normal form', () => {
     expect(result).toEqual({ deleted: { slug, status: 'soft_deleted', noop: false }, restored: { slug, status: 'restored' }, live: true, body: 'Body.' });
     return result;
   });
-  parityTest('two stored spellings of one slug, one with a capital: a read that finds neither exactly never answers the other one', { methods: ['readPageSnapshot', 'getPage'] }, async (engine, backend) => {
+  parityTest('two stored spellings of one slug, one with a capital: a read that finds neither exactly never answers the other one', { methods: ['readPageSnapshot', 'getPage'], rustMultiuserStop: SEED_ON_LOG_STOP }, async (engine, backend) => {
     // One lowercase decomposed row and one composed row with a capital accent: both normalize to the asked slug, and the
     // caller's spelling matches neither exactly.
     const nfd = 'notes/pair-cafe\u0301';
@@ -260,7 +276,7 @@ describe('engine parity: slug normal form', () => {
       const now = new Date().toISOString();
       const row = (id: string, slug: string, title: string) => ({ id, source_id: 'default', slug, type: 'note', title, compiled_truth: `${title}.`,
         timeline: '', frontmatter: '{}', knowledge_revision: randomUUID(), created_at: now, updated_at: now });
-      await store.brain.importRelation('seed-pair-spellings', 'pages', [row('90061', nfd, 'Decomposed'), row('90062', capital, 'Capital')], null);
+      await seedPages(store.brain, 'seed-pair-spellings', [row('90061', nfd, 'Decomposed'), row('90062', capital, 'Capital')]);
     } else {
       for (const [slug, title] of [[nfd, 'Decomposed'], [capital, 'Capital']] as const) {
         await engine.putPage('notes/pair-seed', { type: 'note', title, compiled_truth: `${title}.`, timeline: '' });
@@ -285,7 +301,7 @@ describe('engine parity: slug normal form', () => {
       .toEqual({ code: 'invalid_params', detail: 'ambiguous_slug', namesBoth: true });
     return answer;
   });
-  parityTest('a put by the exact spelling of a page stored with capitals is refused, and no lowercase twin is written', { methods: ['readPageSnapshot', 'listPages'] }, async (engine, backend) => {
+  parityTest('a put by the exact spelling of a page stored with capitals is refused, and no lowercase twin is written', { methods: ['readPageSnapshot', 'listPages'], rustMultiuserStop: SEED_ON_LOG_STOP }, async (engine, backend) => {
     const stored = 'Notes/Seed-Cap';
     const lower = 'notes/seed-cap';
     if (backend === 'rust') {
@@ -293,8 +309,8 @@ describe('engine parity: slug normal form', () => {
       // stores the capital row the way a seed does.
       const store = await (engine as unknown as { storeFor(member: string): Promise<{ brain: { importRelation(...args: unknown[]): Promise<unknown> } }> }).storeFor('getPage');
       const now = new Date().toISOString();
-      await store.brain.importRelation('seed-slug-normalize', 'pages', [{ id: '90001', source_id: 'default', slug: stored, type: 'note', title: 'Cap', compiled_truth: 'Old.',
-        timeline: '', frontmatter: '{}', knowledge_revision: randomUUID(), created_at: now, updated_at: now }], null);
+      await seedPages(store.brain, 'seed-slug-normalize', [{ id: '90001', source_id: 'default', slug: stored, type: 'note', title: 'Cap', compiled_truth: 'Old.',
+        timeline: '', frontmatter: '{}', knowledge_revision: randomUUID(), created_at: now, updated_at: now }]);
     } else {
       await engine.putPage(lower, { type: 'note', title: 'Cap', compiled_truth: 'Old.', timeline: '' });
       await engine.executeRaw('UPDATE pages SET slug = $1 WHERE slug = $2', [stored, lower]);
@@ -387,7 +403,7 @@ describe('engine parity: slug normal form', () => {
       rows: [stored], tags: ['added'], timeline: ['added entry'], changed: true, appended: true });
     return result;
   });
-  parityTest('a capital spelling never answers its lowercase look-alike: get_page and the snapshot batch read the exact key (case-only collision)', { methods: ['readPageSnapshot', 'readPageSnapshotsBatch'] }, async (engine, backend) => {
+  parityTest('a capital spelling never answers its lowercase look-alike: get_page and the snapshot batch read the exact key (case-only collision)', { methods: ['readPageSnapshot', 'readPageSnapshotsBatch'], rustMultiuserStop: SEED_ON_LOG_STOP }, async (engine, backend) => {
     const stored = 'Notes/Case-Report';
     const lower = 'notes/case-report';
     if (backend === 'rust') {
@@ -395,8 +411,8 @@ describe('engine parity: slug normal form', () => {
       // an empty store, so the capital row goes in first.
       const store = await (engine as unknown as { storeFor(member: string): Promise<{ brain: { importRelation(...args: unknown[]): Promise<unknown> } }> }).storeFor('getPage');
       const now = new Date().toISOString();
-      await store.brain.importRelation('seed-case-collision', 'pages', [{ id: '90021', source_id: 'default', slug: stored, type: 'note', title: 'Capital', compiled_truth: 'Capital.',
-        timeline: '', frontmatter: '{}', knowledge_revision: randomUUID(), created_at: now, updated_at: now }], null);
+      await seedPages(store.brain, 'seed-case-collision', [{ id: '90021', source_id: 'default', slug: stored, type: 'note', title: 'Capital', compiled_truth: 'Capital.',
+        timeline: '', frontmatter: '{}', knowledge_revision: randomUUID(), created_at: now, updated_at: now }]);
     } else {
       await engine.putPage('notes/case-report-seed', { type: 'note', title: 'Capital', compiled_truth: 'Capital.', timeline: '' });
       await engine.executeRaw('UPDATE pages SET slug = $1 WHERE slug = $2', [stored, 'notes/case-report-seed']);
@@ -426,7 +442,7 @@ describe('engine parity: slug normal form', () => {
     return result;
   });
 
-  parityTest('every write by the exact spelling of a capital-stored page changes that row in place, with no lowercase twin (the merge base answered page_not_found)', { methods: ['putPage', 'readPageSnapshot'] }, async (engine, backend) => {
+  parityTest('every write by the exact spelling of a capital-stored page changes that row in place, with no lowercase twin (the merge base answered page_not_found)', { methods: ['putPage', 'readPageSnapshot'], rustMultiuserStop: SEED_ON_LOG_STOP }, async (engine, backend) => {
     const stored = 'Notes/Write-Cap';
     const lower = 'notes/write-cap';
     if (backend === 'rust') {
@@ -436,8 +452,8 @@ describe('engine parity: slug normal form', () => {
       // then refuses at its exact read (store-members/pages.ts exactSlug, RUST_ENGINE.md row 50) before it writes anything.
       const store = await (engine as unknown as { storeFor(member: string): Promise<{ brain: { importRelation(...args: unknown[]): Promise<unknown> } }> }).storeFor('getPage');
       const now = new Date().toISOString();
-      await store.brain.importRelation('seed-write-cap', 'pages', [{ id: '90041', source_id: 'default', slug: stored, type: 'note', title: 'Cap', compiled_truth: 'Body.',
-        timeline: '', frontmatter: '{}', knowledge_revision: randomUUID(), created_at: now, updated_at: now }], null);
+      await seedPages(store.brain, 'seed-write-cap', [{ id: '90041', source_id: 'default', slug: stored, type: 'note', title: 'Cap', compiled_truth: 'Body.',
+        timeline: '', frontmatter: '{}', knowledge_revision: randomUUID(), created_at: now, updated_at: now }]);
       await engine.putPage('Notes/Other-Cap', { type: 'note', title: 'Other', compiled_truth: 'Other.', timeline: '' });
       expect(await engine.readPageSnapshot('Notes/Other-Cap', { sourceId: 'default' })).toBeNull();
       expect((await engine.readPageSnapshot('notes/other-cap', { sourceId: 'default' }))?.page.slug).toBe('notes/other-cap');
