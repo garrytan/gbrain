@@ -4,7 +4,7 @@ import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 import { configDir } from '../config.ts';
 import { flushDirectory } from '../fs-durable.ts';
 import { gitChildEnv } from '../git-env.ts';
-import { HARDENED_GIT_ARGS, noLazyFetchEnv } from '../hardened-git.ts';
+import { HARDENED_GIT_ARGS, noLazyFetchEnv, unbornHead } from '../hardened-git.ts';
 import { execFileSync } from '../spawn.ts';
 import { opError, OperationError } from '../ops/contract.ts';
 
@@ -42,7 +42,8 @@ export function enclosingGitMetadata(root: string): string | null {
  * under a dotfiles home) belongs to none, and so does a `.git`, its own or an enclosing one, that is not a repository
  * (#9430). A Git read that fails for another reason keeps the enclosing checkout, unless the root has its own invalid
  * `.git`: an empty file or a gitdir file pointing nowhere fails every Git read there, so nothing proves the enclosing
- * checkout tracks it.
+ * checkout tracks it. An enclosing repository with no commit yet (a fresh `git init`) tracks nothing and excludes
+ * nothing, so its directories stay with it.
  */
 export function checkoutGitMetadata(root: string): string | null {
   const own = gitMetadataDirectory(root);
@@ -50,7 +51,10 @@ export function checkoutGitMetadata(root: string): string | null {
   const enclosing = enclosingGitMetadata(dirname(root));
   if (!enclosing) return null;
   try { execFileSync('git', [...HARDENED_GIT_ARGS, '-C', root, 'rev-parse', '--verify', '--quiet', 'HEAD:./'], { stdio: 'ignore', timeout: 10_000, env: gitChildEnv(noLazyFetchEnv()) }); }
-  catch (error) { if ((error as { status?: unknown }).status === 1 || existsSync(join(root, '.git')) || !isGitDirectory(enclosing)) return null; }
+  catch (error) {
+    if (existsSync(join(root, '.git')) || !isGitDirectory(enclosing)) return null;
+    if ((error as { status?: unknown }).status === 1 && !unbornHead(root)) return null;
+  }
   return enclosing;
 }
 export function belongsToGitCheckout(root: string): boolean {
@@ -155,10 +159,15 @@ function validForeignMarker(kind: 'reservation' | 'stamp' | 'managed', root: str
   if (kind === 'managed') return value.managed === true && foreign(value.brain_id);
   if (!isRootBrainId(value.token) || !foreign(value.brainId) || !isRootBrainId(value.worktreeId)) return false;
   if (kind === 'stamp') {
-    return typeof value.root === 'string' && isAbsolute(value.root)
-      && typeof value.device === 'string' && UNSIGNED_INT.test(value.device)
-      && typeof value.inode === 'string' && SIGNED_INODE.test(value.inode)
-      && typeof value.birth === 'string' && UNSIGNED_INT.test(value.birth);
+    if (value.root !== root || typeof value.device !== 'string' || !UNSIGNED_INT.test(value.device)
+      || typeof value.inode !== 'string' || !SIGNED_INODE.test(value.inode)
+      || typeof value.birth !== 'string' || !UNSIGNED_INT.test(value.birth)) return false;
+    // A stamp is evidence only for the directory it was written in: a copy carried to another directory names another root,
+    // inode or birth time (the birth tolerance is samePhysicalBirth's, physical-root-record.ts). A failed stat throws: no evidence.
+    const info = statSync(root, { bigint: true }), birth = BigInt(value.birth);
+    const drift = birth > info.birthtimeNs ? birth - info.birthtimeNs : info.birthtimeNs - birth;
+    return value.device === info.dev.toString() && value.inode === info.ino.toString()
+      && (drift === 0n || birth !== 0n && info.birthtimeNs !== 0n && drift <= 1_000n);
   }
   return isRootBrainId(value.hostId) && value.root === root
     && typeof value.coordinationPath === 'string' && isAbsolute(value.coordinationPath) && !value.coordinationPath.includes('\0')
@@ -176,10 +185,12 @@ export function verifiedForeignRootEvidence(path: string, brainId: string, regis
     let targetVerified = 0;
     for (const { root, marker, kind } of coveringRootMarkers(target)) {
       if (!seen.has(marker)) {
-        let value: unknown;
-        try { value = readVerifiedRecord(marker, kind !== 'managed'); }
-        catch (error) { if (error instanceof Error) return false; throw error; }
-        if (!validForeignMarker(kind, root, value && typeof value === 'object' ? value as Record<string, unknown> : null, foreign)) return false;
+        let valid: boolean;
+        try {
+          const value: unknown = readVerifiedRecord(marker, kind !== 'managed');
+          valid = validForeignMarker(kind, root, value && typeof value === 'object' ? value as Record<string, unknown> : null, foreign);
+        } catch (error) { if (error instanceof Error) return false; throw error; }
+        if (!valid) return false;
         seen.add(marker);
       }
       targetVerified += 1;

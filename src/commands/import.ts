@@ -1056,7 +1056,7 @@ export async function runImport(
   // ledger + bookmark via the shared gate (applySyncFailureGate). Skipping the
   // internal handling here prevents double-recording (which would double-count
   // the auto-skip `attempts` streak) and a competing bookmark write.
-  if (gitHead && !opts.managedBookmark && !managedImport) {
+  if (gitHead && !opts.managedBookmark && !managedImport && !isForeignManagedRead()) {
     // Record failures into the central JSONL so doctor can surface them.
     // Use gitHead as the commit so a later sync can tell "same broken
     // state as last time" from "new broken state." Source-scoped (#1939 #2).
@@ -1092,7 +1092,7 @@ export async function runImport(
     // rule live in ownsGlobalSyncAnchor (shared with writeSyncAnchor's
     // legacy branch in sync.ts, so the two layers cannot drift).
     const { ownsGlobalSyncAnchor } = await import('../core/sync.ts');
-    const { owns, configured } = isForeignManagedRead() ? { owns: false, configured: null } : await ownsGlobalSyncAnchor(engine, sourceId, dir);
+    const { owns, configured } = await ownsGlobalSyncAnchor(engine, sourceId, dir);
     throwIfInterrupted();
 
     if (owns) {
@@ -1107,7 +1107,7 @@ export async function runImport(
       }
       await engine.setConfig('sync.last_run', new Date().toISOString());
       await engine.setConfig('sync.repo_path', dir);
-    } else if ((sourceId ?? 'default') === 'default' && !isForeignManagedRead()) {
+    } else if ((sourceId ?? 'default') === 'default') {
       console.error(
         `\n[import] sync.repo_path stays at ${configured ?? '(unset)'} — NOT repointing to "${dir}". ` +
         `Sync bookmarks were not advanced. If this directory IS your brain repo, run: ` +
@@ -1173,8 +1173,8 @@ export async function runImport(
       }
       let isGitTracked = false;
       if (row?.local_path) {
-        const { belongsToGitCheckout } = await import('../core/persistence/root-registry.ts');
-        isGitTracked = belongsToGitCheckout(row.local_path);
+        const { belongsToGitCheckout, enclosingRepoHasCommit } = await import('../core/persistence/root-registry.ts');
+        isGitTracked = belongsToGitCheckout(row.local_path) || enclosingRepoHasCommit(row.local_path, (await engine.getSource(sourceId))?.last_commit);
       }
       if (row?.local_path && coversRegisteredRoot && !sourceConfigHasRemoteUrl(row.config) && !isGitTracked && !isConnectorManaged) {
         throwIfInterrupted();

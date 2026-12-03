@@ -74,7 +74,7 @@ export async function reservePhysicalRoot(tx: SqlEngine, path: string, opts: Phy
   assertNoPhysicalRootOverlap(root);
   return reservation;
 }
-export async function foreignPhysicalRootRefusalFor(tx: SqlEngine, root: string, exit: { sourceId: string; operation: 'add' | 'claim' }): Promise<OperationError | null> {
+export async function foreignPhysicalRootRefusalFor(tx: SqlEngine, root: string, exit: { sourceId: string; operation: 'add' | 'claim'; requestedPath?: string }): Promise<OperationError | null> {
   const brainId = await sqlPhysicalRootFacts(tx).brainId();
   const foreign = brainId && describeForeignPhysicalRoot(root, brainId);
   return foreign ? foreignPhysicalRootRefusal(foreign, exit) : null;

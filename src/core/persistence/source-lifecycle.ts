@@ -203,7 +203,7 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
       throw await movedPhysicalRootRefusal(engine,root.worktree,exit,hostIdFor(engine),own.local_path)??missingCheckoutError(input.sourceId,own.local_path);
   }
   if(input.dryRun) {
-    try { await inspectTopologyPhysicalRoot(engine,input.sourceId,root?.worktree,{relocation:input.operation==='rebind',operation:input.operation}); }
+    try { await inspectTopologyPhysicalRoot(engine,input.sourceId,root?.worktree,{relocation:input.operation==='rebind',operation:input.operation,requestedPath:root?.source}); }
     catch(error) {
       if(input.automaticClaim&&error instanceof OperationError&&error.detail==='foreign_ownership_marker') throw foreignPhysicalRootError();
       throw error;
@@ -215,7 +215,12 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
     // connection checked out. The final transaction rejects new pending mirrors.
     const manifests=new Map<string,WorktreeManifest>();
     let missingCheckout:string|undefined;
-    for(const path of new Set([...bindings.map(binding=>binding.local_path!).filter(Boolean),...(root?[root.worktree]:[])])) {
+    const currentBinding=bindings.find(binding=>binding.source_id===input.sourceId);
+    const sameBinding=!!root&&!!currentBinding?.local_path&&containsPath(currentBinding.local_path,root.worktree)
+      &&nativeFilesystemPath(join(currentBinding.local_path,currentBinding.relative_path))===nativeFilesystemPath(root.source);
+    // A re-claim of a source its binding already covers (a hoisted pre-upgrade binding at the enclosing checkout) installs
+    // nothing at root.worktree, so only the bound worktree is hashed, as the dry run assumes.
+    for(const path of new Set([...bindings.map(binding=>binding.local_path!).filter(Boolean),...(root&&!(input.operation==='claim'&&sameBinding)?[root.worktree]:[])])) {
       if(!existsSync(path)) {
         if(input.operation==='add'&&input.createDirectory&&path===root?.worktree)continue;
         // #5219: retiring may skip a vanished checkout; the transaction proves the source is empty and its sole member.
@@ -230,7 +235,7 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
       manifests.set(path,manifest);
     }
     // #6099: a rebind compares the new directory in the scope of the current checkout's manifest (Git-tracked files for a Git checkout).
-    const currentRoot=bindings.find(binding=>binding.source_id===input.sourceId)?.local_path;
+    const currentRoot=currentBinding?.local_path;
     if(input.operation==='rebind'&&root&&currentRoot&&currentRoot!==root.worktree&&manifests.has(currentRoot)&&manifests.has(root.worktree)
       &&storedManifestScope(manifests.get(currentRoot))!==storedManifestScope(manifests.get(root.worktree)))
       manifests.set(root.worktree,worktreeManifest(root.worktree,{progress:humanManifestProgress(),scope:storedManifestScope(manifests.get(currentRoot))}));
@@ -298,9 +303,6 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
         user_message:`Removing source '${input.sourceId}' deletes its pages from the brain. Its files on disk stay. Do you want to go ahead?`}});
     if(missingCheckout) await assertRetirableWithoutCheckout(tx,input.sourceId,missingCheckout);
     const worktrees=bindings.map(binding=>binding.worktree_id);
-    const currentBinding=bindings.find(binding=>binding.source_id===input.sourceId);
-    const sameBinding=!!root&&!!currentBinding?.local_path&&containsPath(currentBinding.local_path,root.worktree)
-      &&nativeFilesystemPath(join(currentBinding.local_path,currentBinding.relative_path))===nativeFilesystemPath(root.source);
     if(input.operation==='claim'&&currentBinding&&!sameBinding)
       throw opError('writer_transfer_required','The source already has a different canonical binding. Use rebind or verified ownership transfer.',
         `Source '${input.sourceId}' is already bound to another directory or host; nothing was claimed. Inspect the binding with the command in fix. Moving it (gbrain sources set-path on this host, or a writer transfer between hosts) is a topology change for the user to decide.`,
@@ -409,7 +411,7 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
     if(error instanceof OperationError&&error.detail==='physical_root_moved'&&root&&!input.automaticClaim)
       throw await movedPhysicalRootRefusal(engine,root.worktree,exit,hostIdFor(engine))??error;
     if(error instanceof OperationError&&error.detail==='foreign_ownership_marker'&&root&&!input.automaticClaim&&(input.operation==='add'||input.operation==='claim'))
-      throw await foreignPhysicalRootRefusalFor(engine,root.worktree,{sourceId:input.sourceId,operation:input.operation})??error;
+      throw await foreignPhysicalRootRefusalFor(engine,root.worktree,{sourceId:input.sourceId,operation:input.operation,requestedPath:root.source})??error;
     throw error;
   });
 }

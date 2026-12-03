@@ -91,10 +91,10 @@ function assertBindingPhysicalRoot(item: TopologyBinding, sourceId: string, addi
  * new root. Read-only: it takes no lock and writes no stamp, reservation or row.
  */
 export async function inspectTopologyPhysicalRoot(engine: BrainEngine, sourceId: string, additionalRoot?: string,
-  opts: { relocation?: boolean; operation?: string } = {}): Promise<void> {
+  opts: { relocation?: boolean; operation?: string; requestedPath?: string } = {}): Promise<void> {
   const binding = await getWorktreeBinding(engine, sourceId);
   if (binding && binding.owner_host_id === hostIdFor(engine) && binding.coordination_path) assertBindingPhysicalRoot(binding, sourceId, additionalRoot, opts);
-  if (additionalRoot && (opts.operation === 'add' || opts.operation === 'claim')) await inspectClaimedPhysicalRoot(engine, sourceId, additionalRoot, opts.operation, hostIdFor(engine));
+  if (additionalRoot && (opts.operation === 'add' || opts.operation === 'claim')) await inspectClaimedPhysicalRoot(engine, sourceId, additionalRoot, opts.operation, hostIdFor(engine), opts.requestedPath);
 }
 
 /** #8625: the checkout root a claim of `path` reserves (its Git top, as claimWorktree resolves it), or null for a missing path. */
@@ -110,10 +110,10 @@ export function claimedWorktreeRoot(path: string): string | null {
  * `physical_root_moved` when it is a checkout of this host that moved. The claim reserves `root` itself only when no
  * local binding encloses it (otherwise it reuses that worktree's root), so only then does this predict the refusal.
  */
-export async function inspectClaimedPhysicalRoot(engine: BrainEngine, sourceId: string, root: string, operation: 'add' | 'claim', hostId: string | null): Promise<void> {
+export async function inspectClaimedPhysicalRoot(engine: BrainEngine, sourceId: string, root: string, operation: 'add' | 'claim', hostId: string | null, requestedPath?: string): Promise<void> {
   const local = hostId ? await engine.executeRaw<{ local_path: string | null }>('SELECT local_path FROM persistence_host_bindings WHERE host_id=$1::uuid', [hostId]) : [];
   if (local.some(row => row.local_path && containsPath(row.local_path, root))) return;
-  const foreign = await foreignPhysicalRootRefusalFor(engine, root, { sourceId, operation });
+  const foreign = await foreignPhysicalRootRefusalFor(engine, root, { sourceId, operation, requestedPath });
   if (foreign) throw foreign;
   if (!existsSync(join(root, PHYSICAL_ROOT_MARKER)) || readPhysicalRootReservation(root)) return;
   throw await movedPhysicalRootRefusal(engine, root, { sourceId, operation }, hostId) ?? physicalRootError();

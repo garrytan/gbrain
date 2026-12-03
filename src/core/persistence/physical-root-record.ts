@@ -83,7 +83,7 @@ function readPrivate(path: string): unknown | null {
   let fd: number | undefined;
   try {
     if (lstatSync(path).isSymbolicLink()) throw physicalRootError();
-    fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    fd = openSync(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)); // a FIFO must not block the owner walk
     const info = fstatSync(fd);
     if (!info.isFile() || info.size > 16_384) throw physicalRootError();
     if (process.platform !== 'win32' && (info.mode & 0o077) !== 0) throw ownershipRecordNotPrivateError();
@@ -323,17 +323,18 @@ export function foreignPhysicalRootError(): OperationError {
   error.suggestion = 'Nothing changed. Run the source add or writer claim command with --dry-run on the brain host to identify the owner and see the recovery options.';
   return error;
 }
-export function foreignPhysicalRootRefusal(foreign: ForeignPhysicalRoot, exit: { sourceId: string; operation: 'add' | 'claim' }): OperationError {
+/** `requestedPath`: the directory the user asked for. The owning root (possibly an ancestor, such as a whole home) is named, but the read-only import exit offers only what was asked for. */
+export function foreignPhysicalRootRefusal(foreign: ForeignPhysicalRoot, exit: { sourceId: string; operation: 'add' | 'claim'; requestedPath?: string }): OperationError {
   const error = foreignPhysicalRootError();
-  const root = shellQuote(foreign.root), markers = foreign.markers.map(shellQuote).join(' and ');
+  const root = shellQuote(foreign.root), requested = shellQuote(exit.requestedPath ?? foreign.root), markers = foreign.markers.map(shellQuote).join(' and ');
   const command = exit.operation === 'add' ? 'gbrain sources add' : 'gbrain sources writer claim';
   error.message = `The directory ${root} belongs to brain ${foreign.ownerBrainId}, not this brain (${foreign.thisBrainId}). Ownership is recorded in ${markers}.`;
-  error.suggestion = `Two managed brains cannot write the same directory. To import its files read-only into this brain without claiming write ownership, run gbrain import ${root} --no-embed. `
+  error.suggestion = `Two managed brains cannot write the same directory. To import its files read-only into this brain without claiming write ownership, run gbrain import ${requested} --no-embed. `
     + 'To hand over a live directory, first preview deactivation in the owning brain\'s home with gbrain sources writer deactivate --dry-run and follow its instructions. '
     + `Only if brain ${foreign.ownerBrainId} is permanently retired or deleted, remove ${markers} and rerun your ${command} ${shellQuote(exit.sourceId)} command.`;
   error.fix = { ask_user: true, actor: 'user', consent: [], requires_exclusive: false, docs: error.docs,
     why: 'Only the user can confirm whether the owning brain still uses this directory.',
-    user_message: `Brain ${foreign.ownerBrainId} owns ${root}. Do you want to import a read-only copy, transfer the live directory, or confirm the owning brain is permanently retired?` };
+    user_message: `Brain ${foreign.ownerBrainId} owns ${root}. Do you want to import a read-only copy${requested === root ? '' : ` of ${requested}`}, transfer the live directory, or confirm the owning brain is permanently retired?` };
   return error;
 }
 /**

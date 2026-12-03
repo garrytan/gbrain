@@ -32,7 +32,10 @@ import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { claimWorktree, getWorktreeBinding } from '../src/core/persistence/ownership.ts';
 import { runPersistenceAdministration } from '../src/core/persistence/administration.ts';
 import { PHYSICAL_ROOT_MARKER, physicalRootReservationPath } from '../src/core/persistence/physical-root-record.ts';
-import { enclosingRepoHasCommit, recordManagedRoots } from '../src/core/persistence/root-registry.ts';
+import { checkoutGitMetadata, enclosingRepoHasCommit, recordManagedRoots, verifiedForeignRootEvidence } from '../src/core/persistence/root-registry.ts';
+import { foreignCheckout, gitDurabilityPolicy } from '../src/core/persistence/git-durability-policy.ts';
+import { inspectDurabilityCheckout } from '../src/core/persistence/git-durability-administration.ts';
+import { clearFailures, recordFailures, unacknowledgedSyncFailures } from '../src/core/sync-failure-ledger.ts';
 import { refreshWorktree } from '../src/core/persistence/worktree-refresh.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { runManagedSourceLifecycle } from '../src/core/persistence/source-lifecycle.ts';
@@ -666,6 +669,197 @@ for (const kind of testBackends()) describe(`GST-4933 A7 owner-marker fixes (${k
     await withEnv({ GBRAIN_HOME: homeA }, async () => {
       await runManagedSourceLifecycle(engineA, { operation: 'remove', sourceId: srcForeignGit, confirmDestructive: true });
       await runManagedSourceLifecycle(engineA, { operation: 'remove', sourceId: srcEnc, confirmDestructive: true });
+    });
+  }, 180_000);
+
+  test('(e) Pass 3: an unborn enclosing repo hoists while a committed one isolates, and an enclosed plain root never inherits or enables Git durability', async () => {
+    const base = join(scratch, `pass3-git-${randomUUID().slice(0, 8)}`);
+    const unborn = join(base, 'unborn');
+    mkdirSync(join(unborn, 'first'), { recursive: true });
+    git(unborn, 'init', '-q', '-b', 'main');
+    // #1: no commit yet proves nothing about tracking, so the fresh repository stays the shared worktree.
+    expect(checkoutGitMetadata(join(unborn, 'first'))).toBe(join(unborn, '.git'));
+    expect(claimedWorktreeRoot(join(unborn, 'first'))).toBe(unborn);
+
+    const outer = makeDotfilesHome(join(base, 'user-home'));
+    const notes = join(outer, 'notes');
+    mkdirSync(notes, { recursive: true });
+    mkdirSync(join(outer, 'wiki'), { recursive: true });
+    writeFileSync(join(outer, 'wiki', 'acme-example.md'), noteMd('Acme Example', 'Tracked wiki page.'));
+    git(outer, 'add', 'wiki/acme-example.md');
+    git(outer, 'commit', '-qm', 'track wiki');
+    expect(checkoutGitMetadata(notes)).toBeNull();
+    expect(claimedWorktreeRoot(notes)).toBe(notes);
+    expect(checkoutGitMetadata(join(outer, 'wiki'))).toBe(join(outer, '.git'));
+
+    // #2: the enclosing dotfiles repository is hardened; the untracked folder bound on its own must not commit into it.
+    mkdirSync(join(outer, '.git', 'hooks'), { recursive: true });
+    writeFileSync(join(outer, '.git', 'hooks', 'post-commit'), '#!/bin/sh\n# gbrain brain-durability post-commit hook (v0.42.44+)\n', { mode: 0o755 });
+    expect(await gitDurabilityPolicy(null, outer)).toEqual({ durable: true, source: 'legacy_hook' });
+    expect(await gitDurabilityPolicy({ git_durability: 'enabled' }, outer)).toEqual({ durable: true, source: 'binding' });
+    expect(await gitDurabilityPolicy(null, notes)).toMatchObject({ durable: false });
+    expect(await gitDurabilityPolicy({ git_durability: 'enabled' }, notes)).toMatchObject({ durable: false });
+    await expect(inspectDurabilityCheckout(outer)).resolves.toMatchObject({ branch: 'main' });
+    await expect(inspectDurabilityCheckout(notes)).rejects.toMatchObject({ code: 'git_checkout_required' });
+    await expect(inspectDurabilityCheckout(join(outer, 'wiki'), outer)).resolves.toMatchObject({ branch: 'main' });
+    const unhooked = async () => false;
+    expect(await foreignCheckout(engineA, 'enclosed-src', { git_durability: null, local_path: notes, relative_path: '' }, unhooked)).toBe(false);
+    expect(await foreignCheckout(engineA, 'enclosed-src', { git_durability: null, local_path: outer, relative_path: 'wiki' }, unhooked)).toBe(true);
+  }, 180_000);
+
+  test('(f) Pass 3: a foreign refusal offers the requested subdirectory, a copied stamp never passes foreign-read admission, and a FIFO marker cannot hang the owner walk', async () => {
+    const base = join(scratch, `pass3-foreign-${randomUUID().slice(0, 8)}`);
+    const homeA = join(base, 'home-a');
+    const homeB = join(base, 'home-b');
+    const homeC = join(base, 'home-c');
+    for (const home of [homeA, homeB, homeC]) mkdirSync(home, { recursive: true });
+    const owned = makeDotfilesHome(join(base, 'user-home'));
+    const requested = join(owned, 'notes');
+    mkdirSync(requested, { recursive: true });
+    writeFileSync(join(requested, 'alice-example.md'), noteMd('Alice Example', 'Notes under a home another brain owns.'));
+    const srcA = `p3a-${randomUUID().slice(0, 6)}`;
+    const srcB = `p3b-${randomUUID().slice(0, 6)}`;
+    await withEnv({ GBRAIN_HOME: homeA, GBRAIN_SOURCE: undefined }, async () => {
+      await registerLocalWriter(engineA, 'cli');
+      await runManagedSourceLifecycle(engineA, { operation: 'add', sourceId: srcA, path: owned, requireGitContent: false });
+    });
+
+    // #3: the owning root is named, but the read-only import exit is the directory the user asked for, never the whole home.
+    await withEnv({ GBRAIN_HOME: homeB, GBRAIN_SOURCE: undefined }, async () => {
+      await registerLocalWriter(engineB, 'cli');
+      for (const dryRun of [true, false]) {
+        const err = await refusalOf(runManagedSourceLifecycle(engineB, { operation: 'add', sourceId: srcB, path: requested, requireGitContent: false, dryRun }));
+        expect(err).toMatchObject({ code: 'recovery_required', detail: 'foreign_ownership_marker' });
+        expect(err!.message).toContain(`'${owned}' belongs to brain ${brainIdA}`);
+        expect(err!.suggestion).toContain(`gbrain import '${requested}' --no-embed`);
+        expect(err!.suggestion).not.toContain(`gbrain import '${owned}' --no-embed`);
+        expect(err!.fix!.user_message).toContain(`'${requested}'`);
+      }
+      await runManagedSourceLifecycle(engineB, { operation: 'add', sourceId: srcB });
+      try {
+        const adminErr = await refusalOf(runPersistenceAdministration(engineB, 'writer_claim', { source_id: srcB, path: requested, dry_run: true }));
+        expect(adminErr).toMatchObject({ code: 'recovery_required', detail: 'foreign_ownership_marker' });
+        expect(adminErr!.suggestion).toContain(`gbrain import '${requested}' --no-embed`);
+        const remoteErr = await refusalOf(runManagedSourceLifecycle(engineB, { operation: 'claim', sourceId: srcB, path: requested, automaticClaim: true, dryRun: true }));
+        expect(remoteErr).toMatchObject({ code: 'recovery_required', detail: 'foreign_ownership_marker' });
+        expect(`${remoteErr!.message} ${remoteErr!.suggestion}`).not.toContain(base);
+        expect(`${remoteErr!.message} ${remoteErr!.suggestion}`).not.toContain(brainIdA);
+      } finally {
+        await runManagedSourceLifecycle(engineB, { operation: 'remove', sourceId: srcB, confirmDestructive: true });
+      }
+      await disposePersistenceConsumer(engineB);
+    });
+
+    // #4: a stamp is evidence only for the directory it was written in (recorded root and device, inode, birth time).
+    const stampPath = join(owned, PHYSICAL_ROOT_MARKER);
+    expect(verifiedForeignRootEvidence(owned, brainIdClassic, [])).toBe(true);
+    const copied = join(base, 'copied');
+    mkdirSync(copied, { recursive: true });
+    writeFileSync(join(copied, 'carol-example.md'), noteMd('Carol Example', 'A folder holding a copied stamp.'));
+    writeFileSync(join(copied, PHYSICAL_ROOT_MARKER), readFileSync(stampPath), { mode: 0o600 });
+    expect(verifiedForeignRootEvidence(copied, brainIdClassic, [])).toBe(false);
+    await withEnv({ GBRAIN_HOME: homeC, GBRAIN_SOURCE: undefined }, async () => {
+      const copySrc = `p3c-${randomUUID().slice(0, 6)}`;
+      await engineClassic.executeRaw('INSERT INTO sources(id,name,local_path) VALUES($1,$1,NULL)', [copySrc]);
+      const copyErr = await refusalOf(runImport(engineClassic, ['--no-embed', '--source', copySrc, copied]));
+      expect(copyErr).toBeInstanceOf(ImportAbortError);
+      expect(copyErr!.message).toContain('writer_coordinator_required');
+    });
+    writeFileSync(join(copied, PHYSICAL_ROOT_MARKER), JSON.stringify({ ...JSON.parse(readFileSync(stampPath, 'utf8')), root: copied }), { mode: 0o600 });
+    expect(verifiedForeignRootEvidence(copied, brainIdClassic, [])).toBe(false);
+
+    // #5: a FIFO where an ancestor's stamp or reservation belongs must not block the walk (a blocked child is killed, status null).
+    if (process.platform !== 'win32') {
+      const fifoParent = join(base, 'fifo-parent');
+      const fifoChild = join(fifoParent, 'child');
+      mkdirSync(fifoChild, { recursive: true });
+      execFileSync('mkfifo', [join(fifoParent, PHYSICAL_ROOT_MARKER), physicalRootReservationPath(fifoParent)]);
+      const script = join(base, 'describe-foreign.ts');
+      writeFileSync(script, `import { describeForeignPhysicalRoot } from ${JSON.stringify(join(REPO_ROOT, 'src', 'core', 'persistence', 'physical-root-record.ts'))};\n`
+        + 'console.log(JSON.stringify(describeForeignPhysicalRoot(process.argv[2]!, process.argv[3]!)));\n');
+      const walk = spawnSync(process.execPath, ['run', script, fifoChild, randomUUID()], { cwd: REPO_ROOT, encoding: 'utf8', timeout: 30_000 });
+      expect(walk.status).toBe(0);
+      expect(walk.stdout.trim()).toBe('null');
+    }
+
+    await withEnv({ GBRAIN_HOME: homeA, GBRAIN_SOURCE: undefined }, async () => {
+      await runManagedSourceLifecycle(engineA, { operation: 'remove', sourceId: srcA, confirmDestructive: true });
+    });
+  }, 180_000);
+
+  test('(g) Pass 3: an upgraded hoisted re-claim hashes only its bound worktree, and a foreign or upgraded-Git import leaves the failure ledger and freshness alone', async () => {
+    const base = join(scratch, `pass3-import-${randomUUID().slice(0, 8)}`);
+    const homeA = join(base, 'home-a');
+    const homeC = join(base, 'home-c');
+    for (const home of [homeA, homeC]) mkdirSync(home, { recursive: true });
+
+    // #6: the hoisted binding lives at the enclosing repository; the untracked subdirectory holds a symlink the tree scope refuses.
+    const parent = makeDotfilesHome(join(base, 'user-home'));
+    const child = join(parent, 'child-notes');
+    mkdirSync(child, { recursive: true });
+    writeFileSync(join(child, 'bob-example.md'), noteMd('Bob Example', 'Child note.'));
+    const foreignRepo = makeDotfilesHome(join(base, 'foreign-git'));
+    writeFileSync(join(foreignRepo, 'notes.md'), noteMd('Notes', 'A page in a repository another brain manages.'));
+    git(foreignRepo, 'add', 'notes.md');
+    git(foreignRepo, 'commit', '-qm', 'add notes');
+    const srcParent = `p3p-${randomUUID().slice(0, 6)}`;
+    const srcHoisted = `p3h-${randomUUID().slice(0, 6)}`;
+    const srcForeign = `p3f-${randomUUID().slice(0, 6)}`;
+    await withEnv({ GBRAIN_HOME: homeA, GBRAIN_SOURCE: undefined }, async () => {
+      await registerLocalWriter(engineA, 'cli');
+      await runManagedSourceLifecycle(engineA, { operation: 'add', sourceId: srcParent, path: parent, requireGitContent: false });
+      await runManagedSourceLifecycle(engineA, { operation: 'add', sourceId: srcForeign, path: foreignRepo, requireGitContent: false });
+      const binding = await getWorktreeBinding(engineA, srcParent);
+      await engineA.transaction(async (tx) => {
+        await tx.executeRaw(`SELECT set_config('gbrain.topology_change', 'on', true)`);
+        await tx.executeRaw(`INSERT INTO sources(id, name, local_path, config, archived) VALUES($1, $1, $2, '{}', false)`, [srcHoisted, child]);
+        const [srcRow] = await tx.executeRaw<{ incarnation: string }>(`SELECT incarnation::text AS incarnation FROM sources WHERE id=$1`, [srcHoisted]);
+        await tx.executeRaw(
+          `INSERT INTO persistence_source_bindings(source_id, source_incarnation, worktree_id, relative_path, topology_generation)
+           VALUES($1, $2::uuid, $3::uuid, 'child-notes', $4)`,
+          [srcHoisted, srcRow!.incarnation, binding!.worktree_id, binding!.topology_generation],
+        );
+      });
+      symlinkSync('bob-example.md', join(child, 'latest.md'));
+      await expect(runManagedSourceLifecycle(engineA, { operation: 'claim', sourceId: srcHoisted, path: child, dryRun: true })).resolves.toMatchObject({ dry_run: true });
+      await expect(runManagedSourceLifecycle(engineA, { operation: 'claim', sourceId: srcHoisted, path: child })).resolves.toMatchObject({ operation: 'claim' });
+      await runManagedSourceLifecycle(engineA, { operation: 'remove', sourceId: srcHoisted, confirmDestructive: true });
+      await runManagedSourceLifecycle(engineA, { operation: 'remove', sourceId: srcParent, confirmDestructive: true });
+    });
+
+    await withEnv({ GBRAIN_HOME: homeC, GBRAIN_SOURCE: undefined }, async () => {
+      // #7: a read-only import of a foreign repository's notes.md must not heal the destination's own notes.md failure.
+      recordFailures('default', [{ path: 'notes.md', error: 'parse error in the destination source' }], 'a'.repeat(40));
+      try {
+        const foreignRes = await runImport(engineClassic, ['--no-embed', foreignRepo]);
+        expect(foreignRes.errors).toBe(0);
+        expect(foreignRes.imported).toBeGreaterThan(0);
+        expect(unacknowledgedSyncFailures().map(failure => `${failure.source_id}:${failure.path}`)).toContain('default:notes.md');
+      } finally {
+        clearFailures('default', ['notes.md']);
+      }
+
+      // #8: a source that synced from the enclosing repository before the upgrade stays on Git sync, so import must not stamp freshness.
+      const classicOuter = makeDotfilesHome(join(base, 'classic-outer'));
+      const upgraded = join(classicOuter, 'plain-notes');
+      mkdirSync(upgraded, { recursive: true });
+      writeFileSync(join(upgraded, 'carol-example.md'), noteMd('Carol Example', 'Synced from the enclosing repository before the upgrade.'));
+      const srcUpgraded = `p3u-${randomUUID().slice(0, 6)}`;
+      await engineClassic.executeRaw(`INSERT INTO sources(id, name, local_path, last_commit, config, archived) VALUES($1, $1, $2, $3, '{}', false)`,
+        [srcUpgraded, upgraded, git(classicOuter, 'rev-parse', 'HEAD')]);
+      try {
+        expect(await plainDirectorySyncRoot(engineClassic, { sourceId: srcUpgraded }, false)).toBeNull();
+        const upgradedRes = await runImport(engineClassic, ['--no-embed', '--source', srcUpgraded, upgraded]);
+        expect(upgradedRes.errors).toBe(0);
+        const [synced] = await engineClassic.executeRaw<{ last_sync_at: unknown }>(`SELECT last_sync_at FROM sources WHERE id=$1`, [srcUpgraded]);
+        expect(synced?.last_sync_at).toBeNull();
+      } finally {
+        await engineClassic.executeRaw('DELETE FROM sources WHERE id=$1', [srcUpgraded]);
+      }
+    });
+
+    await withEnv({ GBRAIN_HOME: homeA, GBRAIN_SOURCE: undefined }, async () => {
+      await runManagedSourceLifecycle(engineA, { operation: 'remove', sourceId: srcForeign, confirmDestructive: true });
     });
   }, 180_000);
 });

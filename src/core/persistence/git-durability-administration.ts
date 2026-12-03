@@ -18,7 +18,7 @@
 import { chmodSync, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { execFileBounded } from '../bounded-child-exec.ts';
-import { classifyGitCheckout } from '../git-checkout.ts';
+import { classifyGitCheckout, isGitCheckoutRoot } from '../git-checkout.ts';
 import { durableSsrfFlags, GIT_ENV, GIT_ENV_AUTH, GIT_SSRF_SUBCOMMAND_FLAGS } from '../git-remote.ts';
 import { gitChildEnv } from '../git-env.ts';
 import { NON_FAST_FORWARD } from './effect-git.ts';
@@ -77,12 +77,13 @@ async function git(root: string, args: string[], auth = false): Promise<{ code: 
  * The checkout must be a Git checkout on a born branch before durability can
  * be enabled: a detached HEAD would push the wrong ref, and an unborn branch
  * (a fresh `init --git` root with no commit yet, #6332) has nothing to push
- * and is named as such, not as a detached HEAD.
+ * and is named as such, not as a detached HEAD. GST-4933: `worktreeRoot` (the bound worktree root; `root` itself unless
+ * `root` is a source folder inside it) must hold the `.git`: a folder a checkout only encloses is not that checkout.
  */
-export async function inspectDurabilityCheckout(root: string): Promise<{ branch: string; remote: string | null; merge: string | null }> {
+export async function inspectDurabilityCheckout(root: string, worktreeRoot = root): Promise<{ branch: string; remote: string | null; merge: string | null }> {
   const checkout = classifyGitCheckout(root);
-  if (checkout !== 'git') {
-    throw opError('git_checkout_required', `${root} is not inside a Git checkout, so its Git effects have nothing to commit to.`,
+  if (checkout !== 'git' || !isGitCheckoutRoot(worktreeRoot)) {
+    throw opError('git_checkout_required', `${root} is not ${checkout === 'git' ? 'the root of' : 'inside'} a Git checkout, so its Git effects have nothing to commit to.`,
       'Initialize the canonical root as a Git repository (git init, a first commit, and a remote) on the brain host, then rerun; a database-only source needs no Git durability.');
   }
   const symbolic = await git(root, ['symbolic-ref', '--quiet', '--short', 'HEAD']);

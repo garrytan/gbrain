@@ -140,14 +140,14 @@ async function writerClaim(engine: BrainEngine, params: Record<string, unknown>)
   // #8625: a moved checkout at the root the claim reserves is named with its exit.
   const worktree = claimedWorktreeRoot(root);
   if (params.dry_run) {
-    if (worktree) await inspectClaimedPhysicalRoot(engine, sourceId, worktree, 'claim', existingHostIdFor(engine));
+    if (worktree) await inspectClaimedPhysicalRoot(engine, sourceId, worktree, 'claim', existingHostIdFor(engine), root);
     return { dry_run: true, action: 'writer_claim', source_id: sourceId, path: root, current: await getWorktreeBinding(engine, sourceId, existingHostIdFor(engine)), ...notice };
   }
   const expectedState = await requireWriterAdminIntent(engine, 'writer_claim', params);
   try { return { claimed: true, binding: await claimWorktree(engine, sourceId, root, undefined, expectedState), ...notice }; }
   catch (error) {
     if (worktree && error instanceof OperationError && error.detail === 'foreign_ownership_marker' && !error.fix)
-      throw await foreignPhysicalRootRefusalFor(engine, worktree, { sourceId, operation: 'claim' }) ?? error;
+      throw await foreignPhysicalRootRefusalFor(engine, worktree, { sourceId, operation: 'claim', requestedPath: root }) ?? error;
     if (!(error instanceof OperationError) || error.detail !== 'physical_root_moved' || !worktree) throw error;
     throw await movedPhysicalRootRefusal(engine, worktree, { sourceId, operation: 'claim' }, existingHostIdFor(engine)) ?? error;
   }
