@@ -120,7 +120,7 @@ export interface MigrationPageColumns {
   sealed: boolean;
   /** Who wrote the page's live text (GST-4056), kept only while the stored author hash still names the text `contentHash` (the copier's source text); else null; absent from a store that keeps no author (the Rust store, rust/docs/store/seed.md). */
   content_author?: string | null;
-  /** The page's own timeline rows (those with no event page: event rows travel with `copyMigrationEventTimeline`), newest date first, as JSON; absent from a store that returns the timeline through `getTimeline` (the Rust store). */
+  /** The page's own timeline rows (those with no event page: event rows travel with `copyMigrationEventTimeline`), newest date first, as JSON; the Rust store composes it from `listStoredTimelineRows`. */
   raw_timeline?: unknown;
 }
 

@@ -101,10 +101,12 @@ describe('engine parity: gbrain migrate from each source engine', () => {
   parityTest('a seeded brain migrates to PGLite with the same target rows on every source engine', {
     methods: ['putPage', 'addTag', 'addTimelineEntry', 'putRawData', 'addLink', 'writeManualLinkTransitions', 'insertFact', 'upsertOpenLoop',
       'setConfig', 'readManagedModeRows', 'getStats', 'listAllPageRefs', 'getPage', 'getLinks', 'readEngineMigrationHistory', 'readMigrationRows',
-      'readMigrationPageColumns', 'listManualLinkTransitions', 'countLiveTimelineEntries', 'listConfigKeys', 'getConfigValues'],
+      'readMigrationPageColumns', 'listManualLinkTransitions', 'countLiveTimelineEntries', 'listConfigKeys', 'getConfigValues', 'markNeedsRederive'],
     timeout: 120_000,
   }, async (engine, backend) => {
     await seed(engine, backend);
+    // A page a purge marked keeps its own timeline rows through the copy.
+    await engine.markNeedsRederive('pages', [String((await engine.getPage(NOTE))!.id)], 'default', null, 'input_purged', []);
     const home = mkdtempSync(join(tmpdir(), 'gbrain-migrate-parity-home-'));
     const targetPath = join(mkdtempSync(join(tmpdir(), 'gbrain-migrate-parity-target-')), 'brain.pglite');
     try {

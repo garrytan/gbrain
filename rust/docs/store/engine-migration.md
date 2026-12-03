@@ -15,7 +15,7 @@ The reads `gbrain migrate --to <engine>` makes of the brain it moves, so a Rust 
 The members compose two reads in TypeScript from methods the store already serves:
 
 - `readMigrationRows('sources')` maps `listSourceRecords()` to the 13 columns the copier carries. `config_json` is the config as JSON text.
-- `readMigrationPageColumns(slug, sourceId)` reads `readPageSnapshot(slug, { sourceId, includeDeleted: true })` and takes the origin, kind and provenance columns. `sealed` is true when the text projection revision equals the knowledge revision (two missing revisions are equal, as `IS NOT DISTINCT FROM` says).
+- `readMigrationPageColumns(slug, sourceId)` reads `readPageSnapshot(slug, { sourceId, includeDeleted: true })` and takes the origin, kind and provenance columns. `sealed` is true when the text projection revision equals the knowledge revision (two missing revisions are equal, as `IS NOT DISTINCT FROM` says). `raw_timeline` is `listStoredTimelineRows(sourceId, slug)` (the page's own rows with no event page, hidden or not) as `{ date, source, summary, detail }`, by date then id, newest first, as the SQL read's `json_agg` orders it; `getTimeline` would hide a row a purge marked and the copy would drop it.
 
 All six members are reported under the capability of their family: `persistence_journal`, `sources`, `pages`, `links` and `timeline`.
 
