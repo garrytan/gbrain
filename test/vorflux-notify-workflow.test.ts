@@ -169,14 +169,18 @@ const run = (over: Record<string, unknown>) => ({
 describe('vorflux-notify.yml triggers and safety', () => {
   test('pushes and label changes no longer start a run; the digest runs at :05 and :35', () => {
     const on = WORKFLOW.on;
-    expect(on.pull_request_target.types).toEqual(['closed']);
+    expect(on.pull_request.branches).toEqual(['master']);
+    expect(on.pull_request.types).toEqual(['closed']);
+    expect(on).not.toHaveProperty('pull_request_target');
+    expect(SOURCE).not.toContain('pull_request_target');
     expect(on.workflow_run.workflows).toEqual(['Test', 'E2E Tests', 'macOS 26 validation']);
     expect(on.workflow_run['branches-ignore']).toEqual(['master', 'gh-readonly-queue/**']);
     expect(on.schedule).toEqual([{ cron: '5,35 * * * *' }]);
     expect(Object.keys(on).sort()).toEqual(
-      ['issue_comment', 'pull_request_review', 'pull_request_review_comment', 'pull_request_target', 'schedule', 'workflow_dispatch', 'workflow_run'].sort(),
+      ['issue_comment', 'pull_request', 'pull_request_review', 'pull_request_review_comment', 'schedule', 'workflow_dispatch', 'workflow_run'].sort(),
     );
     expect(WORKFLOW.permissions).toEqual({});
+    expect(NOTIFY.permissions).toEqual({ checks: 'read', 'pull-requests': 'read' });
   });
 
   test('nothing is checked out, no expression reaches a script, and the hook URL only travels on stdin', () => {
@@ -209,9 +213,11 @@ describe('job-level if: which events start a runner', () => {
     ['Capy review', 'pull_request_review', { pull_request: ember, review: { id: 9, user: { login: 'capy-ai[bot]' }, body: '' } }, true],
     ['maintainer review with a body', 'pull_request_review', { pull_request: ember, review: { id: 9, user: { login: 'garrytan' }, body: 'why?' } }, true],
     ['maintainer review with no body', 'pull_request_review', { pull_request: ember, review: { id: 9, user: { login: 'garrytan' }, body: null } }, false],
-    ['Rust engine pull request closed', 'pull_request_target', { action: 'closed', pull_request: ember }, true],
-    ['other pull request closed', 'pull_request_target', { action: 'closed', pull_request: other }, false],
-    ['push to a Rust engine pull request', 'pull_request_target', { action: 'synchronize', pull_request: ember, sender: { login: 'alice-example' } }, false],
+    ['Rust engine pull request closed', 'pull_request', { action: 'closed', pull_request: ember }, true],
+    ['Rust engine fork pull request closed', 'pull_request', { action: 'closed', pull_request: fork }, false],
+    ['other pull request closed', 'pull_request', { action: 'closed', pull_request: other }, false],
+    ['push to a Rust engine pull request', 'pull_request', { action: 'synchronize', pull_request: ember, sender: { login: 'alice-example' } }, false],
+    ['legacy pull_request_target closed event', 'pull_request_target', { action: 'closed', pull_request: ember }, false],
     ['failed full-ci Test run', 'workflow_run', { workflow_run: run({}) }, true],
     ['timed-out full-ci E2E run', 'workflow_run', { workflow_run: run({ name: 'E2E Tests', conclusion: 'timed_out' }) }, true],
     ['failed labelled macOS 26 validation run', 'workflow_run', { workflow_run: run({ name: 'macOS 26 validation', event: 'pull_request' }) }, true],
@@ -337,10 +343,17 @@ describe.skipIf(!canRunScripts)('notify script (fake gh and curl)', () => {
   });
 
   test('a merge posts the merge commit with a stable delivery id', () => {
-    const r = runScript(NOTIFY_RUN, { ...base, EVENT_NAME: 'pull_request_target', PR_NUMBER: '7', AUTHOR: 'garrytan', HEAD_SHA: sha, MERGED: 'true', MERGE_SHA: 'b'.repeat(40) }, {});
+    const r = runScript(NOTIFY_RUN, { ...base, EVENT_NAME: 'pull_request', PR_NUMBER: '7', AUTHOR: 'garrytan', HEAD_SHA: sha, MERGED: 'true', MERGE_SHA: 'b'.repeat(40) }, {});
     expect(r.status).toBe(0);
     expect(r.body.event).toBe('merged');
     expect(r.body.delivery_id).toBe('merged:7:' + 'b'.repeat(40));
+  });
+
+  test('an unmerged close posts a closed event with the head sha delivery id', () => {
+    const r = runScript(NOTIFY_RUN, { ...base, EVENT_NAME: 'pull_request', PR_NUMBER: '7', AUTHOR: 'garrytan', HEAD_SHA: sha, MERGED: 'false', MERGE_SHA: '' }, {});
+    expect(r.status).toBe(0);
+    expect(r.body.event).toBe('closed');
+    expect(r.body.delivery_id).toBe('closed:7:' + sha);
   });
 
   const failedRun = { ...base, EVENT_NAME: 'workflow_run', RUN_NAME: 'Test', RUN_BRANCH: 'vorflux/x', RUN_SUITE: '42', HEAD_SHA: sha, AUTHOR: 'garrytan' };
@@ -546,5 +559,51 @@ describe.skipIf(!canRunScripts)('digest script (fake gh and curl)', () => {
     const r = runScript(DIGEST_RUN, { ...env, VORFLUX_HOOK_URL: '' }, fixtures('2026-11-21T18:07:31Z'));
     expect(r.status).toBe(1);
     expect(r.out).toContain('The VORFLUX_HOOK_URL secret is empty');
+  });
+
+  test('a closed PR whose pull_request notify did not run (such as a conflicting unmerged close) is reconciled in the digest', () => {
+    const r = runScript(DIGEST_RUN, env, {
+      ...runFixtures('2026-11-21T18:07:31Z', '2026-11-21T17:35:12Z'),
+      [R + 'issues?labels=rust-engine&state=open&per_page=100']: [],
+      [R + 'issues?labels=rust-engine&state=closed&' + SINCE]: [
+        { number: 20, updated_at: IN, pull_request: {} },
+        { number: 21, updated_at: IN, pull_request: {} },
+        { number: 22, updated_at: IN, pull_request: {} },
+        { number: 23, updated_at: IN, pull_request: {} },
+        { number: 24, updated_at: IN, pull_request: {} },
+      ],
+      [R + 'pulls/20']: { number: 20, state: 'closed', closed_at: IN, merged_at: null, merge_commit_sha: null, head: { sha: A, ref: 'vorflux/conflict', repo: { full_name: 'garrytan/gbrain' } } },
+      [R + 'pulls/21']: { number: 21, state: 'closed', closed_at: IN, merged_at: null, merge_commit_sha: null, head: { sha: B, ref: 'vorflux/already-rang', repo: { full_name: 'garrytan/gbrain' } } },
+      [R + 'pulls/22']: { number: 22, state: 'closed', closed_at: IN, merged_at: IN, merge_commit_sha: 'c'.repeat(40), head: { sha: 'd'.repeat(40), ref: 'vorflux/transition-merge', repo: { full_name: 'garrytan/gbrain' } } },
+      [R + 'pulls/23']: { number: 23, state: 'closed', closed_at: IN, merged_at: null, merge_commit_sha: null, head: { sha: 'e'.repeat(40), ref: 'vorflux/reopened-then-closed', repo: { full_name: 'garrytan/gbrain' } } },
+      [R + 'pulls/24']: { number: 24, state: 'closed', closed_at: EARLY, merged_at: null, merge_commit_sha: null, head: { sha: 'f'.repeat(40), ref: 'vorflux/closed-earlier', repo: { full_name: 'garrytan/gbrain' } } },
+      [R + 'actions/workflows/77/runs?event=pull_request&head_sha=' + A + '&status=success&per_page=100']: { workflow_runs: [] },
+      [R + 'actions/workflows/77/runs?event=pull_request&head_sha=' + B + '&status=success&per_page=100']: { workflow_runs: [{ updated_at: '2026-11-21T17:45:20Z' }] },
+      [R + 'actions/workflows/77/runs?event=pull_request&head_sha=' + 'd'.repeat(40) + '&status=success&per_page=100']: { workflow_runs: [] },
+      [R + 'actions/workflows/77/runs?event=pull_request&head_sha=' + 'e'.repeat(40) + '&status=success&per_page=100']: { workflow_runs: [{ updated_at: EARLY }] },
+      [R + 'activity?ref=refs%2Fheads%2Fvorflux%2Fconflict&time_period=day&per_page=100']: [],
+      [R + 'activity?ref=refs%2Fheads%2Fvorflux%2Falready-rang&time_period=day&per_page=100']: [],
+      [R + 'activity?ref=refs%2Fheads%2Fvorflux%2Ftransition-merge&time_period=day&per_page=100']: [],
+      [R + 'activity?ref=refs%2Fheads%2Fvorflux%2Freopened-then-closed&time_period=day&per_page=100']: [],
+      [R + 'activity?ref=refs%2Fheads%2Fvorflux%2Fclosed-earlier&time_period=day&per_page=100']: [],
+      [R + 'issues/20/events?per_page=100']: [],
+      [R + 'issues/21/events?per_page=100']: [],
+      [R + 'issues/22/events?per_page=100']: [],
+      [R + 'issues/23/events?per_page=100']: [],
+      [R + 'issues/24/events?per_page=100']: [],
+      [R + 'pulls/20/reviews?per_page=100']: [],
+      [R + 'pulls/21/reviews?per_page=100']: [],
+      [R + 'pulls/22/reviews?per_page=100']: [],
+      [R + 'pulls/23/reviews?per_page=100']: [],
+      [R + 'pulls/24/reviews?per_page=100']: [],
+      [R + 'issues/comments?' + SINCE]: [],
+      [R + 'pulls/comments?' + SINCE]: [],
+    });
+    expect(r.status).toBe(0);
+    expect(r.body.items).toEqual([
+      { pr: 20, kind: 'closed', head_sha: A, delivery_id: 'closed:20:' + A },
+      { pr: 22, kind: 'merged', head_sha: 'd'.repeat(40), merge_commit_sha: 'c'.repeat(40), delivery_id: 'merged:22:' + 'c'.repeat(40) },
+      { pr: 23, kind: 'closed', head_sha: 'e'.repeat(40), delivery_id: 'closed:23:' + 'e'.repeat(40) },
+    ]);
   });
 });
