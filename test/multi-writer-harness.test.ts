@@ -17,7 +17,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { assertMultiuserCapabilityName, recordingEngine, rustArmModeProblem, rustArmMultiuser, rustMultiuserSwitch, checkMwArm, checkRustArm, mwArmPlan, runMwCase, rustMultiuserView, MultiuserStopError, multiuserStopArmed, UNBOUND_KEY_DETAIL, UNBOUND_KEY_MESSAGE, UNBOUND_KEY_STOP, pinnedMultiuserStop, REMOTE_WRITE_REFUSALS, REMOTE_WRITE_STOP, stopOnUnboundKeyRefusal, stopOnRemoteWriteRefusal, type MwArmHandle, type MwArmStarted, type RustTally } from './engine-parity/harness.ts';
@@ -797,3 +797,16 @@ describe('the commit log check on a served client', () => {
   });
 });
 
+
+describe('the multi-user stop pins the harness exports', () => {
+  // A pin no parity case uses stops nothing, yet its own self-tests still turn red on its due date: a pin whose last case is gone
+  // must go with it. The harness text is read statically (exported functions named *_STOP that return a rustMultiuserStop pin).
+  test('every multi-user stop pin the harness exports is used by a parity case', () => {
+    const dir = join(import.meta.dir, 'engine-parity');
+    const harness = readFileSync(join(dir, 'harness.ts'), 'utf8');
+    const pins = [...harness.matchAll(/export function ([A-Z][A-Z0-9_]*_STOP)\(/g)].map((m) => m[1]!);
+    const cases = readdirSync(dir).filter((f) => f.endsWith('.test.ts')).map((f) => readFileSync(join(dir, f), 'utf8'));
+    const unused = pins.filter((pin) => !cases.some((text) => new RegExp(`\\b${pin}\\(`).test(text)));
+    expect(unused).toEqual([]);
+  });
+});
