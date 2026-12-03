@@ -21,6 +21,9 @@ import {
   hashContent,
   parseArgs,
   resolveModel,
+  ADAPTIVE_CLASSIFIER_MAX_TOKENS,
+  buildCallModelOpts,
+  isTruncatedTrial,
   PROMPT_TEMPLATE,
   MODEL_ID,
   MODEL_ALIASES,
@@ -293,6 +296,23 @@ test('parseArgs: rejects unknown flags', () => {
 
 test('MODEL_ID matches the default opus alias', () => {
   expect(MODEL_ID).toBe(MODEL_ALIASES.opus);
+});
+
+test('buildCallModelOpts gives adaptive-only Opus 5.5 headroom and low effort', () => {
+  expect(buildCallModelOpts('anthropic:claude-opus-5-5')).toEqual({
+    maxTokens: ADAPTIVE_CLASSIFIER_MAX_TOKENS,
+    providerOptions: { anthropic: { thinking: { type: 'adaptive' }, effort: 'low' } },
+  });
+  expect(buildCallModelOpts('anthropic:claude-sonnet-5-5')).toEqual({
+    maxTokens: 64,
+    thinking: 'off',
+  });
+});
+
+test('isTruncatedTrial flags length-truncated empty replies without misclassifying normal slugs', () => {
+  expect(isTruncatedTrial('length', '')).toBe(true);
+  expect(isTruncatedTrial('stop', '')).toBe(false);
+  expect(isTruncatedTrial('length', 'enrich')).toBe(false);
 });
 
 test('PROMPT_TEMPLATE contains both placeholders', () => {

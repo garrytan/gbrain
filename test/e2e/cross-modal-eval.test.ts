@@ -74,9 +74,31 @@ function makeChatStub(scoresBySlot: Record<string, number[]>) {
 
 describe('gbrain eval cross-modal — judge call shape (#4338 data boundary)', () => {
   test('callSlot sends EVALUATOR_SYSTEM_PROMPT as `system` and the data-bounded prompt as the user turn', async () => {
-    const seen: Array<{ system?: string; messages?: Array<{ role: string; content: string }>; thinking?: string }> = [];
-    const chatStub = mock(async (opts: { model?: string; system?: string; messages?: Array<{ role: string; content: string }>; thinking?: string }) => {
-      seen.push({ system: opts.system, messages: opts.messages, thinking: opts.thinking });
+    const seen: Array<{
+      model?: string;
+      system?: string;
+      messages?: Array<{ role: string; content: string }>;
+      thinking?: string;
+      maxTokens?: number;
+      providerOptions?: Record<string, unknown>;
+    }> = [];
+    const chatStub = mock(
+      async (opts: {
+        model?: string;
+        system?: string;
+        messages?: Array<{ role: string; content: string }>;
+        thinking?: string;
+        maxTokens?: number;
+        providerOptions?: Record<string, unknown>;
+      }) => {
+        seen.push({
+          model: opts.model,
+          system: opts.system,
+          messages: opts.messages,
+          thinking: opts.thinking,
+          maxTokens: opts.maxTokens,
+          providerOptions: opts.providerOptions,
+        });
       const model = opts.model ?? '';
       return {
         text: JSON.stringify({ scores: { goal: { score: 8 }, depth: { score: 8 } }, overall: 8, improvements: ['1. x'] }),
@@ -111,8 +133,17 @@ describe('gbrain eval cross-modal — judge call shape (#4338 data boundary)', (
       expect(call.messages![0]!.role).toBe('user');
       expect(call.messages![0]!.content).toContain('<task_to_grade>');
       expect(call.messages![0]!.content).toContain('<candidate_output>\nsample output content\n</candidate_output>');
-      // #5331: the judge turns thinking off so its JSON fits the output cap.
-      expect(call.thinking).toBe('off');
+      // #5331: non-adaptive judges turn thinking off; adaptive-only Opus 5.5
+      // sends low-effort adaptive thinking at the 4096-token judge cap.
+      if (call.model === 'anthropic:claude-opus-5-5') {
+        expect(call.thinking).toBeUndefined();
+        expect(call.maxTokens).toBe(4096);
+        expect(call.providerOptions).toEqual({
+          anthropic: { thinking: { type: 'adaptive' }, effort: 'low' },
+        });
+      } else {
+        expect(call.thinking).toBe('off');
+      }
     }
   });
 });

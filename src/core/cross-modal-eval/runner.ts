@@ -16,6 +16,7 @@
 import { join } from 'path';
 
 import { chat as gwChat, thinkingOffOutputCap } from '../ai/gateway.ts';
+import { isNativeAnthropicAdaptiveOnly } from '../ai/thinking-off.ts';
 import type { ChatMessage } from '../ai/gateway.ts';
 import { aggregate } from './aggregate.ts';
 import type { AggregateResult, SlotResult } from './aggregate.ts';
@@ -57,6 +58,33 @@ export interface SlotConfig {
   id: string;
   /** "<provider>:<modelId>" string consumed by gateway.ts:resolveChatProvider. */
   model: string;
+}
+
+/** Output cap floor for native Anthropic adaptive-only judges (Opus 5.5, Fable 5.x); mirrors grade-takes.ts. */
+export const CROSS_MODAL_ADAPTIVE_MAX_TOKENS = 4096;
+
+export interface CrossModalSlotCallOptions {
+  maxTokens: number;
+  thinking?: 'off';
+  providerOptions?: { anthropic: { thinking: { type: 'adaptive' }; effort: 'low' } };
+  budgetedOutputTokens: number;
+}
+
+/** Resolve chat options and budgeted output cap for one cross-modal judge slot. */
+export function resolveCrossModalSlotCallOptions(modelId: string, requestedMaxTokens: number): CrossModalSlotCallOptions {
+  if (isNativeAnthropicAdaptiveOnly(modelId)) {
+    const cap = Math.max(requestedMaxTokens, CROSS_MODAL_ADAPTIVE_MAX_TOKENS);
+    return {
+      maxTokens: cap,
+      providerOptions: { anthropic: { thinking: { type: 'adaptive' }, effort: 'low' } },
+      budgetedOutputTokens: cap,
+    };
+  }
+  return {
+    maxTokens: requestedMaxTokens,
+    thinking: 'off',
+    budgetedOutputTokens: thinkingOffOutputCap(modelId, requestedMaxTokens),
+  };
 }
 
 export interface RunEvalOpts {
@@ -225,14 +253,16 @@ async function callSlot(
     const messages: ChatMessage[] = [
       { role: 'user', content: prompt },
     ];
+    const callOpts = resolveCrossModalSlotCallOptions(slot.model, opts.maxTokens);
     const result = await gwChat({
       model: slot.model,
       system: EVALUATOR_SYSTEM_PROMPT,
       messages,
-      maxTokens: opts.maxTokens,
+      maxTokens: callOpts.maxTokens,
       abortSignal: opts.abortSignal,
       allowFallback: false,
-      thinking: 'off',
+      ...(callOpts.thinking ? { thinking: callOpts.thinking } : {}),
+      ...(callOpts.providerOptions ? { providerOptions: callOpts.providerOptions } : {}),
     });
 
     const parsed = parseModelJSON(result.text ?? '');
@@ -400,7 +430,7 @@ export function estimateCost(slots: SlotConfig[], cycles: number, maxTokens: num
   let perCycle = 0;
   let largestCap = maxTokens;
   for (const slot of slots) {
-    const cap = thinkingOffOutputCap(slot.model, maxTokens);
+    const cap = resolveCrossModalSlotCallOptions(slot.model, maxTokens).budgetedOutputTokens;
     largestCap = Math.max(largestCap, cap);
     if (cap !== maxTokens) {
       notes.push(`(${slot.model}): cannot turn thinking off; its calls send and are priced at a ${cap}-token output cap`);

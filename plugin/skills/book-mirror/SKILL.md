@@ -444,7 +444,7 @@ command retries those other failures.
 
 ### Model: Opus by default
 
-The default is the deep tier (Opus). Sonnet works (`--model claude-sonnet-5-5`)
+The default model is `claude-opus-5-5`. Sonnet works (`--model claude-sonnet-5-5`)
 but mirror quality drops noticeably — the
 texture that makes the analysis feel like it was written by someone who
 knows the reader needs Opus-grade reasoning.

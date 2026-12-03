@@ -25,6 +25,7 @@ import { createHash } from 'node:crypto';
 import { execSync } from 'node:child_process';
 
 import { chat } from '../../src/core/ai/gateway.ts';
+import { isNativeAnthropicAdaptiveOnly } from '../../src/core/ai/thinking-off.ts';
 import { configureEvalGateway } from '../../src/eval/shared/gateway-bootstrap.ts';
 import { ANTHROPIC_PRICING } from '../../src/core/anthropic-pricing.ts';
 import { DEFAULT_ALIASES } from '../../src/core/model-config.ts';
@@ -68,6 +69,10 @@ export interface RunRow {
   correct: 0 | 1;
   /** Lenient score: predicted is in the same dispatcher area as expected (T1a). */
   correct_lenient: 0 | 1;
+  /** Provider finish reason when reported (e.g. 'stop', 'length'). */
+  stop_reason?: string;
+  /** True when the reply hit the output token limit before emitting a slug (invalid trial, excluded from accuracy). */
+  truncated?: boolean;
   model: string;
   input_tokens: number;
   output_tokens: number;
@@ -325,16 +330,41 @@ export function parseArgs(argv: string[]): ParsedArgs {
 // Gateway wrapper (mockable via __setChatTransportForTests)
 // ---------------------------------------------------------------------------
 
-async function callModel(prompt: string, modelFull: string): Promise<{ text: string; input_tokens: number; output_tokens: number; latency_ms: number }> {
+/** Output cap for always-thinking Anthropic models (Opus 5.5, Fable 5.x) so reasoning does not starve the slug. */
+export const ADAPTIVE_CLASSIFIER_MAX_TOKENS = 2048;
+
+export function buildCallModelOpts(modelFull: string): {
+  maxTokens: number;
+  thinking?: 'off';
+  providerOptions?: { anthropic: { thinking: { type: 'adaptive' }; effort: 'low' } };
+} {
+  if (isNativeAnthropicAdaptiveOnly(modelFull)) {
+    return {
+      maxTokens: ADAPTIVE_CLASSIFIER_MAX_TOKENS,
+      providerOptions: { anthropic: { thinking: { type: 'adaptive' }, effort: 'low' } },
+    };
+  }
+  return { maxTokens: 64, thinking: 'off' };
+}
+
+export function isTruncatedTrial(stopReason: string | undefined, predicted: string): boolean {
+  return stopReason === 'length' && predicted.length === 0;
+}
+
+async function callModel(prompt: string, modelFull: string): Promise<{ text: string; stop_reason?: string; input_tokens: number; output_tokens: number; latency_ms: number }> {
   const t0 = Date.now();
+  const opts = buildCallModelOpts(modelFull);
   const result = await chat({
     model: modelFull,
     messages: [{ role: 'user', content: prompt }],
-    maxTokens: 64,
+    maxTokens: opts.maxTokens,
     allowFallback: false,
+    ...(opts.thinking ? { thinking: opts.thinking } : {}),
+    ...(opts.providerOptions ? { providerOptions: opts.providerOptions } : {}),
   });
   return {
     text: result.text,
+    stop_reason: result.stopReason,
     input_tokens: result.usage.input_tokens,
     output_tokens: result.usage.output_tokens,
     latency_ms: Date.now() - t0,
@@ -498,14 +528,17 @@ export async function main(argv: string[]): Promise<number> {
   let completed = 0;
   async function processTuple(t: Tuple): Promise<RunRow> {
     const prompt = buildPrompt(variants[t.variant], t.fixture.intent);
-    const { text, input_tokens, output_tokens, latency_ms } = await callModel(prompt, modelFull);
+    const { text, stop_reason, input_tokens, output_tokens, latency_ms } = await callModel(prompt, modelFull);
     const predicted = parseModelResponse(text);
-    const correct = scoreFixture(predicted, t.fixture.expected_skill);
-    const correct_lenient = scoreFixtureLenient(
-      predicted,
-      t.fixture.expected_skill,
-      dispatcherListsByVariant[t.variant] ?? new Map(),
-    );
+    const truncated = isTruncatedTrial(stop_reason, predicted);
+    const correct = truncated ? 0 : scoreFixture(predicted, t.fixture.expected_skill);
+    const correct_lenient = truncated
+      ? 0
+      : scoreFixtureLenient(
+        predicted,
+        t.fixture.expected_skill,
+        dispatcherListsByVariant[t.variant] ?? new Map(),
+      );
     const row: RunRow = {
       kind: 'run',
       fixture_id: t.fixture_id,
@@ -516,6 +549,8 @@ export async function main(argv: string[]): Promise<number> {
       expected: t.fixture.expected_skill,
       correct,
       correct_lenient,
+      ...(stop_reason ? { stop_reason } : {}),
+      ...(truncated ? { truncated: true } : {}),
       model: modelFull,
       input_tokens,
       output_tokens,
@@ -551,7 +586,7 @@ export async function main(argv: string[]): Promise<number> {
     lenientSummary[variant] = { training: [], held_out: [] };
     for (const corpus of ['training', 'held_out'] as const) {
       for (const seed of SEEDS) {
-        const subset = runRows.filter(r => r.variant === variant && r.corpus === corpus && r.seed === seed);
+        const subset = runRows.filter(r => r.variant === variant && r.corpus === corpus && r.seed === seed && !r.truncated);
         if (subset.length === 0) continue;
         strictSummary[variant][corpus].push(subset.reduce((a, r) => a + r.correct, 0) / subset.length);
         lenientSummary[variant][corpus].push(subset.reduce((a, r) => a + r.correct_lenient, 0) / subset.length);
@@ -577,6 +612,10 @@ export async function main(argv: string[]): Promise<number> {
   }
   process.stderr.write('\nLENIENT counts a prediction as correct if it shares a dispatcher area with the expected target.\n');
   process.stderr.write('For variants without "(dispatcher for: ...)" clauses (baseline, resolver-of-resolvers), LENIENT == STRICT.\n');
+  const truncatedCount = runRows.filter(r => r.truncated).length;
+  if (truncatedCount > 0) {
+    process.stderr.write(`\nWARNING: ${truncatedCount} trial(s) truncated at maxTokens with empty prediction (excluded from accuracy).\n`);
+  }
   process.stderr.write('\nReceipt + runs written to: ' + outputPath + '\n');
 
   return 0;
