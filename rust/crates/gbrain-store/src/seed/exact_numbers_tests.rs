@@ -544,3 +544,70 @@ fn the_text_scan_finds_the_frontmatter_digits_postgres_keeps() {
         );
     }
 }
+
+/// A seeded jsonb number whose fraction is all zeros (`1.00`, `0.00`) keeps its scale in the
+/// residual text scan after the brain is closed and opened again, as `data::text` prints it on
+/// Postgres: a scan for `1.00` never reports a clean brain while the number stays.
+#[test]
+fn the_text_scan_keeps_an_all_zero_fraction_after_a_reopen() {
+    use crate::test_support::mem_kv;
+    use crate::{OpenOptions, SystemEnv};
+    use std::sync::Arc;
+    let kv = mem_kv();
+    {
+        let s = Store::open_kv(kv.clone(), Arc::new(SystemEnv), OpenOptions::default()).unwrap();
+        let page = row(&[
+            ("id", "7"),
+            ("source_id", "default"),
+            ("slug", SLUG),
+            ("type", "person"),
+            ("title", TITLE),
+            ("compiled_truth", BODY),
+            ("timeline", ""),
+            ("frontmatter", "{}"),
+            ("created_at", "2026-01-02 03:04:05+00"),
+            ("updated_at", "2026-02-03 04:05:06+00"),
+            ("knowledge_revision", REV),
+            ("text_projection_revision", REV),
+        ]);
+        assert_eq!(
+            s.import_relation(SEED, "pages", vec![page])
+                .unwrap()
+                .imported,
+            1
+        );
+        let raws = [("5", "crustdata", "1.00"), ("6", "happenstance", "0.00")]
+            .iter()
+            .map(|(id, source, data)| {
+                row(&[
+                    ("id", id),
+                    ("page_id", "7"),
+                    ("source", source),
+                    ("data", data),
+                    ("fetched_at", "2026-03-05 06:07:08+00"),
+                ])
+            })
+            .collect();
+        assert_eq!(
+            s.import_relation(SEED, "raw_data", raws).unwrap().imported,
+            2
+        );
+    }
+    let s = Store::open_kv(kv, Arc::new(SystemEnv), OpenOptions::default()).unwrap();
+    for needle in ["1.00", "0.00"] {
+        let hits = s
+            .scan_text_columns(&crate::eval_harness_catalog::TextScanQuery {
+                pattern: needle.into(),
+                tables: None,
+                active_only: false,
+                limit: None,
+            })
+            .unwrap();
+        let data: Vec<&str> = hits
+            .iter()
+            .filter(|h| h["column"] == "data")
+            .map(|h| h["value"].as_str().unwrap())
+            .collect();
+        assert_eq!(data, vec![needle], "needle {needle}: {hits:?}");
+    }
+}
