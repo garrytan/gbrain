@@ -5,7 +5,7 @@ import { OperationError } from '../ops/contract.ts';
 import type { SqlEngine } from './model.ts';
 import { readManagedMode, readPersistenceBrain } from './managed-mode.ts';
 import { viewedEngine } from './switches.ts';
-import { canonicalFilesystemPath, checkoutGitMetadata, isRootBrainId, managedRootMarkerFor, recordManagedRoots, registeredManagedRootRecords, verifiedForeignRootEvidence, type ManagedRootRecord } from './root-registry.ts';
+import { canonicalFilesystemPath, checkoutGitMetadata, isRootBrainId, managedRootMarkerFor, recordManagedRoots, registeredManagedRootRecords, supportsVerifiedForeignMarkerRead, verifiedForeignRootEvidence, type ManagedRootRecord } from './root-registry.ts';
 import type { BrainEngine } from '../engine.ts';
 
 interface FileCapability { roots: string[]; active: boolean; }
@@ -90,13 +90,15 @@ export async function assertLegacyFilesystemWriter(engine: RootsEngine & Partial
   opts: { allowForeignManagedRead?: boolean } = {}): Promise<void> {
   await refreshManagedFilesystemRoots(engine);
   if (opts.allowForeignManagedRead && !hasFilesystemPublication(path)) {
-    const overlaps = (root: string) => encloses(root, path) || encloses(path, root);
-    const owners = registeredManagedRootRecords(true).filter(row => overlaps(row.root)).map(row => row.brain_id);
-    for (const [brainId, roots] of managedRoots) if ([...roots.keys()].some(overlaps)) owners.push(brainId);
-    if (!owners.length && !managedRootMarkerFor(path)) return;
-    const brain = await readPersistenceBrain(engine);
-    if (brain.enabled === false && isRootBrainId(brain.brain_id) && typeof engine.listSourceLocalPaths === 'function'
-      && !(await engine.listSourceLocalPaths()).some(overlaps) && verifiedForeignRootEvidence(path, brain.brain_id, owners)) return;
+    if (!managedFilesystemRootFor(path)) return;
+    if (supportsVerifiedForeignMarkerRead()) {
+      const overlaps = (root: string) => encloses(root, path) || encloses(path, root);
+      const owners = registeredManagedRootRecords(true).filter(row => overlaps(row.root)).map(row => row.brain_id);
+      for (const [brainId, roots] of managedRoots) if ([...roots.keys()].some(overlaps)) owners.push(brainId);
+      const brain = await readPersistenceBrain(engine);
+      if (brain.enabled === false && isRootBrainId(brain.brain_id) && typeof engine.listSourceLocalPaths === 'function'
+        && !(await engine.listSourceLocalPaths()).some(overlaps) && verifiedForeignRootEvidence(path, brain.brain_id, owners)) return;
+    }
   }
   assertManagedFilesystemWrite(path);
 }

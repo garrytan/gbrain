@@ -30,7 +30,9 @@ import { withSourceFilesystemLock } from '../src/core/minions/source-filesystem.
 import { assertLegacyFilesystemWriter } from '../src/core/persistence/filesystem-guard.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { claimWorktree, getWorktreeBinding } from '../src/core/persistence/ownership.ts';
+import { runPersistenceAdministration } from '../src/core/persistence/administration.ts';
 import { PHYSICAL_ROOT_MARKER, physicalRootReservationPath } from '../src/core/persistence/physical-root-record.ts';
+import { recordManagedRoots } from '../src/core/persistence/root-registry.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import { runManagedSourceLifecycle } from '../src/core/persistence/source-lifecycle.ts';
 import { claimedWorktreeRoot } from '../src/core/persistence/topology-locks.ts';
@@ -182,7 +184,7 @@ for (const kind of testBackends()) describe(`GST-4933 A7 owner-marker fixes (${k
       expect(existsSync(join(notes, PHYSICAL_ROOT_MARKER))).toBe(true);
       expect(existsSync(physicalRootReservationPath(notes))).toBe(true);
       expect(git(outer, 'status', '--porcelain')).not.toContain('.gbrain-owner-');
-      // Plain-directory sync works end-to-end on the untracked subdir without invoking Git on outer.
+      // Plain-directory sync works end-to-end on the untracked subdir as a plain folder instead of syncing outer.
       expect(await plainDirectorySyncRoot(engineA, { sourceId: srcA }, true)).toBe(notes);
       const synced = await performSync(engineA, { sourceId: srcA, noPull: true, noEmbed: true });
       expect(synced).toMatchObject({ status: 'synced', added: 1 });
@@ -210,6 +212,26 @@ for (const kind of testBackends()) describe(`GST-4933 A7 owner-marker fixes (${k
       const bound = await claimWorktree(engineClassic, preSrc, preUntracked);
       expect(bound.local_path).toBe(preUntracked);
       expect(existsSync(join(outer, PHYSICAL_ROOT_MARKER))).toBe(false);
+
+      // Upgrade compatibility: an existing source under an enclosing repo that already synced from that repo
+      // (last_commit is present in outer's Git history) stays on Git sync instead of throwing checkout_missing.
+      const upgradedSrc = `upg-${randomUUID().slice(0, 6)}`;
+      const upgradedDir = join(outer, 'upgraded-untracked');
+      mkdirSync(upgradedDir, { recursive: true });
+      const outerHead = git(outer, 'rev-parse', 'HEAD');
+      await engineClassic.executeRaw('INSERT INTO sources(id,name,local_path,last_commit) VALUES($1,$1,$2,$3)', [upgradedSrc, upgradedDir, outerHead]);
+      expect(await plainDirectorySyncRoot(engineClassic, { sourceId: upgradedSrc }, false)).toBeNull();
+
+      // By contrast, a former Git repo whose .git was deleted inside an unrelated dotfiles home (last_commit not in outer)
+      // still refuses checkout_missing.
+      const lostSrc = `lost-${randomUUID().slice(0, 6)}`;
+      const lostDir = join(outer, 'lost-repo-dir');
+      mkdirSync(lostDir, { recursive: true });
+      await engineClassic.executeRaw('INSERT INTO sources(id,name,local_path,last_commit) VALUES($1,$1,$2,$3)', [lostSrc, lostDir, '0123456789abcdef0123456789abcdef01234567']);
+      await expect(plainDirectorySyncRoot(engineClassic, { sourceId: lostSrc }, false)).rejects.toMatchObject({
+        code: 'sync_not_applicable',
+        reason: 'checkout_missing',
+      });
     });
 
     // createDirectory: true for a not-yet-existing connector dir under dotfiles home stays rooted at itself.
@@ -274,6 +296,19 @@ for (const kind of testBackends()) describe(`GST-4933 A7 owner-marker fixes (${k
       const subRes = await runImport(engineClassic, ['--no-embed', '--source', subSrc, nested]);
       expect(subRes.errors).toBe(0);
       expect(subRes.imported).toBe(1);
+
+      // Unrelated unmanaged directory imports cleanly even when persistence/managed-roots holds other roots.
+      const unrelatedManaged = join(base, 'unrelated-managed');
+      const unrelatedPlain = join(base, 'unrelated-plain');
+      mkdirSync(unrelatedManaged, { recursive: true });
+      mkdirSync(unrelatedPlain, { recursive: true });
+      writeFileSync(join(unrelatedPlain, 'dana-example.md'), noteMd('Dana Example', 'Unrelated plain note.'));
+      recordManagedRoots(brainIdA, [{ local_path: unrelatedManaged, source_id: 'other-src' }]);
+      const plainSrc = `imp-plain-${randomUUID().slice(0, 6)}`;
+      await engineClassic.executeRaw('INSERT INTO sources(id,name,local_path) VALUES($1,$1,NULL)', [plainSrc]);
+      const plainRes = await runImport(engineClassic, ['--no-embed', '--source', plainSrc, unrelatedPlain]);
+      expect(plainRes.errors).toBe(0);
+      expect(plainRes.imported).toBe(1);
 
       // Actual legacy filesystem write and plain withSourceFilesystemLock STILL refuse writer_coordinator_required.
       await expect(assertLegacyFilesystemWriter(engineClassic, join(notes, 'alice-example.md')))
@@ -389,18 +424,37 @@ for (const kind of testBackends()) describe(`GST-4933 A7 owner-marker fixes (${k
         expect(err!.fix!.user_message).toContain(brainIdA);
       }
 
-      // 2. Remote / automaticClaim stays strictly path-free and foreign-brain-id-free.
+      // 2. Remote / automaticClaim (both dryRun and real) stays strictly path-free and foreign-brain-id-free.
+      // Also verify writer_claim administration dry-run and real paths enrich with gbrain sources writer claim.
       await runManagedSourceLifecycle(engineB, { operation: 'add', sourceId: srcB });
       try {
-        const remoteClaimErr = await refusalOf(runManagedSourceLifecycle(engineB, {
-          operation: 'claim', sourceId: srcB, path: notes, automaticClaim: true,
+        for (const dryRun of [true, false]) {
+          const remoteClaimErr = await refusalOf(runManagedSourceLifecycle(engineB, {
+            operation: 'claim', sourceId: srcB, path: notes, automaticClaim: true, dryRun,
+          }));
+          expect(remoteClaimErr).toMatchObject({ code: 'recovery_required', detail: 'foreign_ownership_marker' });
+          expect(remoteClaimErr!.message).not.toContain(parent);
+          expect(remoteClaimErr!.message).not.toContain(brainIdA);
+          expect(remoteClaimErr!.message).not.toContain('.gbrain-owner-');
+          expect(remoteClaimErr!.suggestion).not.toContain(parent);
+          expect(remoteClaimErr!.suggestion).not.toContain(brainIdA);
+        }
+
+        const adminDryErr = await refusalOf(runPersistenceAdministration(engineB, 'writer_claim', {
+          source_id: srcB, path: notes, dry_run: true,
         }));
-        expect(remoteClaimErr).toMatchObject({ code: 'recovery_required', detail: 'foreign_ownership_marker' });
-        expect(remoteClaimErr!.message).not.toContain(parent);
-        expect(remoteClaimErr!.message).not.toContain(brainIdA);
-        expect(remoteClaimErr!.message).not.toContain('.gbrain-owner-');
-        expect(remoteClaimErr!.suggestion).not.toContain(parent);
-        expect(remoteClaimErr!.suggestion).not.toContain(brainIdA);
+        expect(adminDryErr).toMatchObject({ code: 'recovery_required', detail: 'foreign_ownership_marker' });
+        expect(adminDryErr!.message).toContain(reservationPath);
+        expect(adminDryErr!.suggestion).toContain('gbrain sources writer claim');
+
+        const statusRes = await runPersistenceAdministration(engineB, 'writer_status', { source_id: srcB });
+        const adminState = String((statusRes as { admin_state?: string }).admin_state ?? '');
+        const adminRealErr = await refusalOf(runPersistenceAdministration(engineB, 'writer_claim', {
+          source_id: srcB, path: notes, admin_intent: 'writer_claim', expected_state: adminState,
+        }));
+        expect(adminRealErr).toMatchObject({ code: 'recovery_required', detail: 'foreign_ownership_marker' });
+        expect(adminRealErr!.message).toContain(reservationPath);
+        expect(adminRealErr!.suggestion).toContain('gbrain sources writer claim');
       } finally {
         await runManagedSourceLifecycle(engineB, { operation: 'remove', sourceId: srcB, confirmDestructive: true });
       }

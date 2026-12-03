@@ -20,7 +20,7 @@ import { assertSourceFilesystemActive } from '../../core/minions/source-filesyst
 import { currentJobSignal } from '../../core/minions/submission-authority.ts';
 import { buildPartialResult } from '../../core/sync-lock.ts';
 import type { SyncOpts, SyncResult } from '../sync.ts';
-import { belongsToGitCheckout } from '../../core/persistence/root-registry.ts';
+import { belongsToGitCheckout, enclosingRepoHasCommit } from '../../core/persistence/root-registry.ts';
 
 
 /**
@@ -45,13 +45,16 @@ export async function plainDirectorySyncRoot(engine: BrainEngine, opts: SyncOpts
   } catch { return null; }
   if (belongsToGitCheckout(root)) return null;
   if (!managed && await isAnchorOwnedSyncPath(engine, opts, root)) return null;
-  if (source.last_commit) throw opError('sync_not_applicable',
+  if (source.last_commit) {
+    if (enclosingRepoHasCommit(root, source.last_commit)) return null;
+    throw opError('sync_not_applicable',
     `Sync refused for source ${sourceId}: it last synced from Git commit ${source.last_commit.slice(0, 12)}, but ${root} is no longer inside a Git checkout.`,
     `Ask the user whether the checkout was moved or deleted. Restore the Git checkout at ${root} (or point the source at where it now lives) and sync again. Nothing was synced.`,
     { reason: 'checkout_missing', why: 'Importing a former Git checkout as a plain directory would overwrite pages edited since the last commit and stop deletions from propagating.',
       fix: { argv: ['gbrain', 'sources', 'status', sourceId], consent: [], actor: 'user', ask_user: true, requires_exclusive: false,
         user_message: `Source ${sourceId} used to sync from a Git checkout at ${root}, but that folder is no longer a Git checkout. Was it moved or deleted? Restore it (or tell me where it lives now) and I will sync again.`,
         why: 'Shows the source and its registered path; nothing changes until the checkout is back.' } });
+  }
   return root;
 }
 

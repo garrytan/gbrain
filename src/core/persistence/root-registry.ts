@@ -55,6 +55,17 @@ export function checkoutGitMetadata(root: string): string | null {
 export function belongsToGitCheckout(root: string): boolean {
   return existsSync(join(root, '.git')) || checkoutGitMetadata(root) !== null;
 }
+/** True when an enclosing Git repository holds `commit` (a source previously synced from that enclosing repo before upgrade). */
+export function enclosingRepoHasCommit(root: string, commit: string | null | undefined): boolean {
+  if (!commit || !/^[0-9a-f]{7,64}$/i.test(commit) || !enclosingGitMetadata(dirname(root))) return false;
+  try {
+    execFileSync('git', ['-C', root, 'cat-file', '-e', `${commit}^{commit}`], { stdio: 'ignore', timeout: 10_000, env: gitChildEnv() });
+    return true;
+  } catch (error) { return (error as { status?: unknown }).status === 0; }
+}
+export function supportsVerifiedForeignMarkerRead(): boolean {
+  return constants.O_NOFOLLOW !== undefined;
+}
 /** #9430: Git's own test for a repository directory: HEAD, plus objects/ and refs/ in its common directory (`commondir` in a linked worktree). */
 function isGitDirectory(metadata: string): boolean {
   if (!existsSync(join(metadata, 'HEAD'))) return false;
@@ -121,7 +132,7 @@ function readVerifiedRecord(file: string, privateMode: boolean) {
   const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   try {
     const info = fstatSync(fd);
-    if (!info.isFile() || info.size > 16_384 || privateMode && process.platform !== 'win32' && (info.mode & 0o077) !== 0) throw new Error('Invalid ownership record');
+    if (!info.isFile() || info.size > 16_384 || privateMode && (info.mode & 0o077) !== 0) throw new Error('Invalid ownership record');
     const bytes = Buffer.alloc(info.size + 1);
     let offset = 0;
     for (;;) {
