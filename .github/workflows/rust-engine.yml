@@ -452,7 +452,7 @@ jobs:
         uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
         with:
           path: rust/target/addon/gbrain_engine.linux-x64-glibc.node
-          key: rust-addon-handoff-${{ github.run_id }}-linux-x64-glibc
+          key: ${{ format('rust-addon-handoff-{0}-linux-x64-glibc', github.run_id) }}
       - name: Keep the compiler cache
         if: steps.sccachestart.outcome == 'success'
         timeout-minutes: 5
@@ -521,7 +521,7 @@ jobs:
         uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
         with:
           path: rust/target/addon/gbrain_engine.linux-x64-glibc.node
-          key: rust-addon-handoff-${{ github.run_id }}-linux-x64-glibc
+          key: ${{ format('rust-addon-handoff-{0}-linux-x64-glibc', github.run_id) }}
           restore-keys: |
             ${{ needs.linux-addon.outputs.key }}
           fail-on-cache-miss: true
@@ -905,7 +905,7 @@ jobs:
         uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
         with:
           path: rust/target/addon/gbrain_engine.linux-x64-glibc.node
-          key: rust-addon-handoff-${{ github.run_id }}-linux-x64-glibc
+          key: ${{ format('rust-addon-handoff-{0}-linux-x64-glibc', github.run_id) }}
           restore-keys: |
             ${{ needs.linux-addon.outputs.key }}
           fail-on-cache-miss: true
@@ -1014,7 +1014,7 @@ jobs:
         uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
         with:
           path: rust/target/addon/gbrain_engine.linux-x64-glibc.node
-          key: rust-addon-handoff-${{ github.run_id }}-linux-x64-glibc
+          key: ${{ format('rust-addon-handoff-{0}-linux-x64-glibc', github.run_id) }}
           restore-keys: |
             ${{ needs.linux-addon.outputs.key }}
           fail-on-cache-miss: true
