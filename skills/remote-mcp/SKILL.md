@@ -130,7 +130,9 @@ gbrain mcp expose --yes                # your own devices (tailnet only)
 gbrain mcp expose --funnel --yes       # a cloud agent must reach it
 ```
 
-Options: `--port N` (default 3131), `--surface verbs|starter|full` (default
+Options: `--port N` (default 3131; 1 to 65535: the service needs a fixed port,
+so `--port 0` is refused. For a one-off foreground server on a free port, run
+`gbrain serve --http --port 0`, which prints the port the system picked), `--surface verbs|starter|full` (default
 `full`, mirrors `serve --http`), `--enable-dcr`, `--no-tailscale` (publish
 nothing; just install the service), `--no-service` (publish only; the
 operator runs `serve` themselves), `--no-install` (fail instead of
