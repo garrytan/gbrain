@@ -7,7 +7,7 @@ mod common;
 use common::{TempDir, open};
 use gbrain_store::Store;
 use gbrain_store::facts::InsertFactsArgs;
-use gbrain_store::facts::PagePurgeUpsert;
+use gbrain_store::facts::{PagePurgeScope, PagePurgeUpsert};
 use gbrain_store::facts::purge_ledger::FactPurgeInsert;
 use gbrain_store::facts::take_purges::TakePurgeInsert;
 use gbrain_store::links::AddLinkOptions;
@@ -490,6 +490,98 @@ fn a_pages_stored_body_versions_and_cascade_counts() {
 }
 
 #[test]
+fn a_scoped_tombstone_delete_clears_only_the_scope_and_reports_no_request_for_a_hash_only_clear() {
+    let (_dir, store) = brain("page-purge-scoped");
+    let upsert = |hashes: &[&str], request: Option<&str>| {
+        store
+            .upsert_page_purges(&args::<PagePurgeUpsert>(json!({ "sourceId": "default",
+                "contentHashes": hashes, "slug": SLUG, "requestId": request })))
+            .unwrap();
+    };
+    upsert(&["h1", "h2"], Some(REQ));
+    upsert(&["h3"], Some(REQ2));
+    upsert(&["h4"], None);
+    let scope = |request: Option<&str>, hashes: Option<&[&str]>| PagePurgeScope {
+        request_id: request.map(str::to_string),
+        content_hashes: hashes.map(|h| h.iter().map(|s| s.to_string()).collect()),
+    };
+    // An empty scope names nothing; a request that is not a UUID is refused.
+    let empty = scope(None, None);
+    assert!(
+        store
+            .delete_page_purge_tombstones("default", SLUG, Some(&empty))
+            .unwrap()
+            .is_empty()
+    );
+    let bad = scope(Some("nope"), None);
+    assert!(
+        store
+            .delete_page_purge_tombstones("default", SLUG, Some(&bad))
+            .is_err()
+    );
+    // The request's rows report its id (any case); a hash-only clear reports none.
+    let by_both = scope(Some(&REQ.to_lowercase()), Some(&["h4", "nope"]));
+    assert_eq!(
+        store
+            .delete_page_purge_tombstones("default", SLUG, Some(&by_both))
+            .unwrap(),
+        vec![Some(REQ.to_lowercase()), Some(REQ.to_lowercase()), None]
+    );
+    assert_eq!(store.count_page_purge_tombstones("default", SLUG).unwrap(), 1);
+    // A hash that is also in the request's rows still reports the request id.
+    assert_eq!(
+        store
+            .delete_page_purge_tombstones("default", SLUG, Some(&scope(Some(REQ2), Some(&["h3"]))))
+            .unwrap(),
+        vec![Some(REQ2.to_string())]
+    );
+    assert_eq!(store.count_page_purge_tombstones("default", SLUG).unwrap(), 0);
+}
+
+#[test]
+fn a_scoped_tombstone_delete_matches_the_client_request_id_through_the_request_row() {
+    let (_dir, store) = brain("page-purge-scoped-row");
+    let incarnation = store.read_source_membership("default").unwrap().unwrap()["incarnation"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let keys = vec!["brain".to_string()];
+    let client = "b0000000-0000-4000-8000-0000000000c1";
+    let insert = |client_id: &str| -> String {
+        store.lock_persistence_counters(&keys).unwrap();
+        let insert: WriteRequestInsert = args(json!({
+            "principalKind": "local_cli", "principalId": "parity-writer", "requestId": client_id,
+            "operation": "delete_page", "sourceId": "default", "sourceIncarnation": incarnation, "pageId": null,
+            "slug": SLUG, "worktreeId": null, "topologyGeneration": null, "digest": "digest", "intent": { "purge": true },
+            "authority": {}, "intentBytes": 10, "terminalReservation": 4096, "targetKind": "page",
+            "protocolVersion": 1, "admitterVersion": "v-test", "admitterHostId": null, "counterKeys": keys,
+            "clientRequestId": null, "state": "queued", "deferredRefreshId": null,
+        }));
+        store.insert_write_request(&insert).unwrap()["id"].as_str().unwrap().to_owned()
+    };
+    let row_id = insert(client);
+    let other_row = insert("b0000000-0000-4000-8000-0000000000c2");
+    let upsert = |hash: &str, request: &str| {
+        store
+            .upsert_page_purges(&args::<PagePurgeUpsert>(json!({ "sourceId": "default",
+                "contentHashes": [hash], "slug": SLUG, "requestId": request })))
+            .unwrap();
+    };
+    // The tombstones name the request row's id; the scope names the client request id the row was admitted under.
+    upsert("h1", &row_id);
+    upsert("h2", &other_row);
+    let scope = PagePurgeScope { request_id: Some(client.to_uppercase()), content_hashes: None };
+    assert_eq!(
+        store.delete_page_purge_tombstones("default", SLUG, Some(&scope)).unwrap(),
+        vec![Some(row_id.to_lowercase())]
+    );
+    assert_eq!(store.count_page_purge_tombstones("default", SLUG).unwrap(), 1);
+    // A request row of another source does not count.
+    let other = PagePurgeScope { request_id: Some(client.to_string()), content_hashes: None };
+    assert!(store.delete_page_purge_tombstones("nobody", SLUG, Some(&other)).unwrap().is_empty());
+}
+
+#[test]
 fn page_tombstones_list_newest_first_and_the_delete_returns_the_request_of_each() {
     let (_dir, store) = brain("page-purge-tombstones");
     let upsert = |source: &str, hashes: &[&str], slug: &str, request: Option<&str>| {
@@ -542,14 +634,14 @@ fn page_tombstones_list_newest_first_and_the_delete_returns_the_request_of_each(
             .is_empty()
     );
     // The delete returns each removed tombstone's request id and leaves the other slug and source alone.
-    let cleared = store.delete_page_purge_tombstones("default", SLUG).unwrap();
+    let cleared = store.delete_page_purge_tombstones("default", SLUG, None).unwrap();
     assert_eq!(
         cleared,
         vec![Some(REQ.to_lowercase()), Some(REQ.to_lowercase())]
     );
     assert!(
         store
-            .delete_page_purge_tombstones("default", SLUG)
+            .delete_page_purge_tombstones("default", SLUG, None)
             .unwrap()
             .is_empty()
     );
@@ -561,7 +653,7 @@ fn page_tombstones_list_newest_first_and_the_delete_returns_the_request_of_each(
     );
     assert_eq!(store.count_page_purge_tombstones("other", SLUG).unwrap(), 1);
     assert_eq!(
-        store.delete_page_purge_tombstones("other", SLUG).unwrap(),
+        store.delete_page_purge_tombstones("other", SLUG, None).unwrap(),
         vec![None]
     );
     // The fact and take tombstones of the cleared request go by request id.

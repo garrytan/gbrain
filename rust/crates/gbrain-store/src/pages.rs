@@ -334,6 +334,22 @@ pub struct ReadScope {
     pub exact_slug: bool,
 }
 
+/// Options of `deletePage`: the source, and `ifUnchanged`, the revision (or content hash) the page must still hold.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DeletePageOptions {
+    pub source_id: Option<String>,
+    pub if_unchanged: Option<UnchangedGuard>,
+}
+
+/// The state a guarded delete expects: `revision` (null for none) and `contentHash`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct UnchangedGuard {
+    pub revision: Option<String>,
+    pub content_hash: Option<String>,
+}
+
 /// Options of `getTags`: the scope, `liveOnly` (a soft-deleted page has no tags) and the page
 /// policy `excludePrivate` names (a page it hides has no tags), as `engine-sql/tags.ts` reads them.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -1911,6 +1927,28 @@ impl Store {
         })
     }
 
+    /// `deletePage(slug, { sourceId, ifUnchanged })`: `delete_page`, but the row goes only while it still holds the
+    /// revision the caller read, as `knowledge_revision::text = $revision` does; with no revision, only a row whose
+    /// revision is null and whose content hash equals `content_hash`. A page here always has a revision, so a null
+    /// revision matches no row. A page that changed (or is gone) stays untouched.
+    pub fn delete_page_if_unchanged(
+        &self,
+        slug: &str,
+        source_id: Option<&str>,
+        revision: Option<&str>,
+        _content_hash: Option<&str>,
+    ) -> Result<()> {
+        self.write(|tx| {
+            let source = source_id.unwrap_or(DEFAULT_SOURCE);
+            if let Some(page) = read_page(&*tx, source, slug)?
+                && revision.is_some_and(|r| page.knowledge_revision == r)
+            {
+                remove_page(tx, &page)?;
+            }
+            Ok(())
+        })
+    }
+
     /// `getTags(slug, opts)`, sorted. A page the `exclude_private` page policy hides has no tags.
     pub fn get_tags(&self, slug: &str, scope: &ReadScope) -> Result<Vec<String>> {
         let read = self.read()?;
@@ -3455,6 +3493,38 @@ mod tests {
             .unwrap();
         put_at(&store, "b", Some("notes/a.md"), Some("other")).unwrap();
         assert_eq!(origin_keys(&store).len(), 2);
+    }
+
+    #[test]
+    fn a_guarded_delete_removes_a_page_only_while_it_holds_the_revision_read() {
+        let store = crate::test_support::store();
+        put_at(&store, "a", None, None).unwrap();
+        let live = |slug: &str| {
+            read_page(&*store.read().unwrap(), DEFAULT_SOURCE, slug)
+                .unwrap()
+                .is_some()
+        };
+        let revision = read_page(&*store.read().unwrap(), DEFAULT_SOURCE, "a")
+            .unwrap()
+            .unwrap()
+            .knowledge_revision;
+        // A stale revision, a null revision (this store never has one) and another source leave the page.
+        store
+            .delete_page_if_unchanged("a", None, Some("stale"), None)
+            .unwrap();
+        store.delete_page_if_unchanged("a", None, None, None).unwrap();
+        store
+            .delete_page_if_unchanged("a", Some("other"), Some(&revision), None)
+            .unwrap();
+        assert!(live("a"));
+        // The revision it holds removes it; a repeat, or a page that is gone, is not an error.
+        store
+            .delete_page_if_unchanged("a", None, Some(&revision), None)
+            .unwrap();
+        assert!(!live("a"));
+        store
+            .delete_page_if_unchanged("a", None, Some(&revision), None)
+            .unwrap();
     }
 
     #[test]

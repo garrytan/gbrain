@@ -1223,7 +1223,12 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
    * Unlike `deletePages` it scrubs nothing else: the page purge, its main
    * caller, scrubs those stores itself and records them in its receipt.
    */
-  deletePage(slug: string, opts?: { sourceId?: string }): Promise<void>;
+  /**
+   * With `ifUnchanged` (verify's probe cleanup) the row goes only while it still holds the revision (or, for a row with no
+   * revision yet, the content hash) the caller read: a page that changed since stays, and the caller re-reads to tell. A
+   * revision of null matches a row whose revision is null; a store that never has a null revision matches none.
+   */
+  deletePage(slug: string, opts?: { sourceId?: string; ifUnchanged?: { revision: string | null; contentHash: string | null } }): Promise<void>;
   /**
    * v0.41.19.0 — batch delete: single SQL round-trip via
    * `DELETE FROM pages WHERE slug = ANY($1::text[]) AND source_id = $2

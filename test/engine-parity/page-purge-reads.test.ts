@@ -380,6 +380,29 @@ describe('engine parity: page purge reads and tombstone commands', () => {
     return out;
   });
 
+  parityTest('deletePagePurgeTombstones with a scope clears only the scope\'s tombstones: a request\'s report their id, a content-hash-only clear reports none', {
+    methods: ['upsertPagePurges', 'insertFactPurge', 'insertTakePurge', 'deletePagePurgeTombstones', 'countPagePurgeTombstones'],
+  }, async (engine, backend) => {
+    await seed(engine, backend);
+    await engine.upsertPagePurges({ sourceId: SRC, contentHashes: ['hash-doomed-3'], slug: 'notes/doomed', requestId: REQ2 });
+    await engine.upsertPagePurges({ sourceId: SRC, contentHashes: ['hash-doomed-4'], slug: 'notes/doomed', requestId: null });
+    const count = () => engine.countPagePurgeTombstones(SRC, 'notes/doomed');
+    const before = await count();
+    const empty = await engine.deletePagePurgeTombstones(SRC, 'notes/doomed', {});
+    const otherSource = await engine.deletePagePurgeTombstones('other', 'notes/doomed', { contentHashes: ['hash-doomed-3'] });
+    const otherSlug = await engine.deletePagePurgeTombstones(SRC, 'notes/gone', { contentHashes: ['hash-doomed-3'] });
+    const badUuid = await engine.deletePagePurgeTombstones(SRC, 'notes/doomed', { requestId: 'not-a-uuid' }).then(() => 'allowed', () => 'refused');
+    const afterNothing = await count();
+    const byHashOnly = await engine.deletePagePurgeTombstones(SRC, 'notes/doomed', { contentHashes: ['hash-doomed-3', 'hash-doomed-4', 'no-such-hash'] });
+    const afterHash = await count();
+    const byRequest = await engine.deletePagePurgeTombstones(SRC, 'notes/doomed', { requestId: REQ.toUpperCase(), contentHashes: [] });
+    const out = { before, empty, otherSource, otherSlug, badUuid, afterNothing, byHashOnly, afterHash, byRequest, after: await count(), keptOtherSlug: await engine.countPagePurgeTombstones(SRC, 'notes/gone') };
+    expect(out.byHashOnly).toEqual([null, null]);
+    expect(out.byRequest).toEqual([REQ, REQ]);
+    expect(out).toMatchObject({ before: 4, empty: [], otherSource: [], otherSlug: [], afterNothing: 4, afterHash: 2, after: 0, keptOtherSlug: 1 });
+    return out;
+  });
+
   parityTest('listPageLinkStreams, listPagePurgeTombstones and listPagePurgeRows answer directly: one source or all, newest first, up to a limit, an unknown page or source empty', {
     methods: ['putPage', 'addLink', 'upsertPagePurges', 'listPageLinkStreams', 'listPagePurgeTombstones', 'listPagePurgeRows'],
   }, async (engine, backend) => {

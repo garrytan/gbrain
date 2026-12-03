@@ -122,8 +122,8 @@ async function legacyOriginScope(brain: StoreBrain, sourceId: string): Promise<S
   return source ? sourceOriginScope(sourceId, source.local_path, source.config?.slug_root_mode) : undefined;
 }
 
-export const deletePage: StoreMember<[slug: string, opts?: { sourceId?: string }], void> = async (brain, slug, opts) => {
-  const scope = takeOptions('deletePage', opts, ['sourceId']);
+export const deletePage: StoreMember<[slug: string, opts?: { sourceId?: string; ifUnchanged?: { revision: string | null; contentHash: string | null } }], void> = async (brain, slug, opts) => {
+  const scope = takeOptions('deletePage', opts, ['sourceId', 'ifUnchanged']);
   await refuseLegacySpelling(brain, 'deletePage', slug, scope.sourceId as string | undefined);
   await storeCall({ member: 'deletePage', slug }, () => brain.deletePage(slug, scope));
 };

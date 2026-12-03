@@ -338,7 +338,10 @@ describe('engine parity: link reads', () => {
         const ownFirst = rows.slice(0, own.length).every(r => r.source_id === sourceId);
         for (const r of rows) expect(typeof r.knowledge_revision).toBe('string');
         for (const r of rows) revisions.set(`${r.source_id}:${r.slug}`, r.knowledge_revision);
-        return { ownFirst, rows: sorted(rows.map(r => `${r.source_id}:${r.slug}:${r.type}`)) };
+        // The origin source's rows carry the page's UTC update time with microseconds; another source's rows carry null.
+        const stamps = sorted(rows.map(r => `${r.source_id}:${r.slug}:${r.source_id === sourceId ? /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{6}Z$/.test(r.updated_at_iso ?? '') : r.updated_at_iso === null}`));
+        expect(stamps.every(x => x.endsWith(':true'))).toBe(true);
+        return { ownFirst, rows: sorted(rows.map(r => `${r.source_id}:${r.slug}:${r.type}`)), stamps };
       };
       const slugs = ['people/alice-example', 'people/bob-example', 'people/carol-example', 'people/dave-example', 'people/gone', 'companies/acme-example', 'people/alice-example'];
       const plain = await view('default', slugs, []);

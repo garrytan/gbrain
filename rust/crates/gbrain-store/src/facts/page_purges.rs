@@ -31,10 +31,19 @@ use crate::error::{Result, StoreError};
 use crate::kv::{KvRead, scan_prefix};
 use crate::links::no_nul;
 use crate::pages::PageRecord;
+use crate::persistence::all_requests;
 use crate::sources::require_source;
 use crate::{get_json, keys, put_json};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
+
+/// What a scoped `deletePagePurgeTombstones` clears: the tombstones of one purge request and those holding one of the
+/// content hashes (an empty hash list names none, as the SQL's `content_hash=ANY(NULL)` does).
+#[derive(Debug, Clone, Default)]
+pub struct PagePurgeScope {
+    pub request_id: Option<String>,
+    pub content_hashes: Option<Vec<String>>,
+}
 
 /// The byte after `keys::FACT` that marks a page purge row.
 const ROW: u8 = 0x0C;
@@ -348,21 +357,59 @@ impl Store {
     }
 
     /// `deletePagePurgeTombstones`: removes the source's tombstones under the slug and returns each one's request id
-    /// (null when it has none), in content-hash order. The caller holds the source's write lock: the store admits one
-    /// write transaction at a time.
+    /// (null when it has none), in content-hash order. With a `scope` it removes only the tombstones the scope names:
+    /// those of its request (the client request id, or the id of the request row that wrote them) and those holding one
+    /// of its content hashes; a tombstone cleared by content hash alone reports no request id. The caller holds the
+    /// source's write lock: the store admits one write transaction at a time.
     pub fn delete_page_purge_tombstones(
         &self,
         source_id: &str,
         slug: &str,
+        scope: Option<&PagePurgeScope>,
     ) -> Result<Vec<Option<String>>> {
         let op = "deletePagePurgeTombstones";
         no_nul(op, &[("sourceId", source_id), ("slug", slug)])?;
+        let wanted = match scope.and_then(|s| s.request_id.as_deref()) {
+            None => None,
+            Some(text) if is_uuid(text) => Some(text.to_lowercase()),
+            Some(_) => {
+                return Err(StoreError::invalid(format!(
+                    "{op}: requestId is not a UUID"
+                )));
+            }
+        };
         self.write(|tx| {
+            // The request rows of this source admitted under the client request id: a tombstone names either id.
+            let rows: BTreeSet<String> = match &wanted {
+                None => BTreeSet::new(),
+                Some(w) => all_requests(&*tx)?
+                    .into_iter()
+                    .filter(|r| r.source_id == source_id && r.request_id.to_lowercase() == *w)
+                    .map(|r| r.id.to_lowercase())
+                    .collect(),
+            };
             let mut requests = Vec::new();
             for (_, hash, record) in purge_rows(&*tx, Some(source_id), op)? {
-                if record.slug == slug {
+                if record.slug != slug {
+                    continue;
+                }
+                let by_request = wanted.as_ref().is_some_and(|w| {
+                    record
+                        .request_id
+                        .as_deref()
+                        .map(str::to_lowercase)
+                        .is_some_and(|id| id == *w || rows.contains(&id))
+                });
+                let by_hash = scope
+                    .and_then(|s| s.content_hashes.as_ref())
+                    .is_some_and(|hashes| hashes.contains(&hash));
+                if scope.is_none() || by_request || by_hash {
                     tx.delete(&row_key(source_id, &hash))?;
-                    requests.push(record.request_id);
+                    requests.push(if scope.is_none() || by_request {
+                        record.request_id
+                    } else {
+                        None
+                    });
                 }
             }
             Ok(requests)

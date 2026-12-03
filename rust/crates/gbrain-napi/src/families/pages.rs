@@ -125,7 +125,8 @@ impl Brain {
         })
     }
 
-    /// `deletePage(slug, { sourceId? }?)`: removes the page for good. Resolves `null`.
+    /// `deletePage(slug, { sourceId?, ifUnchanged? }?)`: removes the page for good, or with `ifUnchanged` only while it
+    /// still holds the revision (or content hash) named. Resolves `null`.
     #[napi]
     pub fn delete_page<'env>(
         &self,
@@ -134,8 +135,16 @@ impl Brain {
         options: Option<Value>,
     ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| {
-            let scope: gbrain_store::pages::ReadScope = arg(options, "deletePage options")?;
-            s.delete_page(&slug, scope.source_id.as_deref())
+            let opts: gbrain_store::pages::DeletePageOptions = arg(options, "deletePage options")?;
+            match opts.if_unchanged {
+                Some(guard) => s.delete_page_if_unchanged(
+                    &slug,
+                    opts.source_id.as_deref(),
+                    guard.revision.as_deref(),
+                    guard.content_hash.as_deref(),
+                ),
+                None => s.delete_page(&slug, opts.source_id.as_deref()),
+            }
         })
     }
 
