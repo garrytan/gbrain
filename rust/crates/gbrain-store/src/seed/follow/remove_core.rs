@@ -2,9 +2,10 @@
 
 use super::{Custom, Follow, Identity, Mode, Replace, number, text};
 use crate::error::Result;
-use crate::kv::KvWrite;
+use crate::kv::{KvRead, KvWrite};
 use crate::pages::{read_page_by_id, write_page};
 use crate::{keys, seed::Importer, seed::Losses, seed::Outcome, seed::decode::Row};
+use std::collections::BTreeSet;
 
 /// A column the remover finds the row by; a missing one is a row it cannot locate.
 macro_rules! need {
@@ -190,7 +191,15 @@ pub(super) static SPECS: &[(&str, Follow)] = &[
     ("oauth_clients", follow(&["client_id"], remove_client)),
     ("guest_sources", follow(&["source_id"], remove_guest_source)),
     ("guest_marks", follow(&["page_id"], remove_guest_mark)),
-    ("guest_promotions", follow(&["id"], remove_guest_promotion)),
+    // The link tuple is in the identity, with no `unique` key: a brain that skipped the unique index (it held
+    // duplicates) holds several rows of one tuple, and the remover keeps the promotion while one of them lives.
+    (
+        "guest_promotions",
+        follow(
+            &["id", "guest_page_id", "target_source_id", "target_slug"],
+            remove_guest_promotion,
+        ),
+    ),
 ];
 
 /// `version` is the store's own schema version; the store's migrations own it.
@@ -361,8 +370,86 @@ fn remove_guest_mark(tx: &mut dyn KvWrite, id: &Identity, _: Mode) -> Result<boo
     crate::guest_marks::remove_mark(tx, need!(id, "page_id", u64))
 }
 
+/// The store keeps one promotion per `(guest page, target)`, so a row the primary deleted takes it away only when no
+/// other row can still hold the same tuple; else the promotion stays and names the smallest such row. Another row can
+/// hold the tuple when its entry names it, or when its entry has no tuple (written before the identity carried it)
+/// and the row owns no record anywhere, which is what a row looks like whose record a same-tuple row overwrote. An
+/// entry with no tuple finds the tuple of the row to remove from the record that names the row. A reconcile pass
+/// gives every entry the tuple; until then a promotion may stay a little longer than the primary's rows hold it,
+/// never shorter.
 fn remove_guest_promotion(tx: &mut dyn KvWrite, id: &Identity, _: Mode) -> Result<bool> {
-    crate::guest_promotions::remove_promotion(tx, need!(id, "id", u64))
+    let promotion = need!(id, "id", u64);
+    let records = crate::guest_promotions::stored_promotions(&*tx)?;
+    let (page, source, slug) = match (
+        number::<u64>(id, "guest_page_id"),
+        text(id, "target_source_id"),
+        text(id, "target_slug"),
+    ) {
+        (Some(page), Some(source), Some(slug)) => (page, source.to_owned(), slug.to_owned()),
+        _ => match records.iter().find(|(_, r)| r.id == promotion) {
+            Some((tuple, _)) => tuple.clone(),
+            None => return Ok(false),
+        },
+    };
+    let tuple = (page, source, slug);
+    // Rows that own the record of another tuple do not hold this one.
+    let owners: BTreeSet<u64> = records
+        .iter()
+        .filter(|(t, _)| *t != tuple)
+        .map(|(_, r)| r.id)
+        .collect();
+    let mut survivor: Option<u64> = None;
+    super::for_each_entry(&*tx, "guest_promotions", &mut |_, entry| {
+        let other = &entry.identity;
+        let Some(n) = number::<u64>(other, "id").filter(|n| *n != promotion) else {
+            return true;
+        };
+        let holds = match (
+            number::<u64>(other, "guest_page_id"),
+            text(other, "target_source_id"),
+            text(other, "target_slug"),
+        ) {
+            (Some(p), Some(src), Some(slg)) => p == tuple.0 && src == tuple.1 && slg == tuple.2,
+            _ => !owners.contains(&n),
+        };
+        if holds {
+            survivor = Some(survivor.map_or(n, |s| s.min(n)));
+        }
+        true
+    })?;
+    crate::guest_promotions::remove_promotion_at(
+        tx, promotion, tuple.0, &tuple.1, &tuple.2, survivor,
+    )
+}
+
+/// Whether an older call would overwrite the record of a newer row: the record at the row's tuple names another row
+/// whose entry is at a generation above the call's. The store keeps one record per tuple, so the older row is not
+/// stored; its entry still is (it holds the tuple when the newer row goes). A record whose row has no entry, or one at
+/// or below the call's generation, is replaced as before.
+pub(super) fn promotion_shadowed(read: &dyn KvRead, row: &Row, generation: u64) -> Result<bool> {
+    let (Some(id), Some(page), Some(source), Some(slug)) = (
+        row.id("id")?,
+        row.id("guest_page_id")?,
+        row.value("target_source_id"),
+        row.value("target_slug"),
+    ) else {
+        return Ok(false);
+    };
+    let Some(held) = crate::guest_promotions::stored_promotion(read, page, source, slug)? else {
+        return Ok(false);
+    };
+    if held.id == id {
+        return Ok(false);
+    }
+    let mut newest = 0;
+    super::for_each_entry(read, "guest_promotions", &mut |_, entry| {
+        if number::<u64>(&entry.identity, "id") == Some(held.id) {
+            newest = entry.generation;
+            return false;
+        }
+        true
+    })?;
+    Ok(newest > generation)
 }
 
 fn remove_client(tx: &mut dyn KvWrite, id: &Identity, _: Mode) -> Result<bool> {

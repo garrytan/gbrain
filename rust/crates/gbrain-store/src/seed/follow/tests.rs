@@ -15,6 +15,7 @@ mod displace;
 mod evidence;
 mod fences;
 mod owner_only;
+mod promotions;
 mod stream;
 mod swaps;
 

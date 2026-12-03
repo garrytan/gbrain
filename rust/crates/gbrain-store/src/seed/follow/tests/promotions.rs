@@ -1,0 +1,323 @@
+//! The follow and guest promotions: the store keeps one promotion per `(guest page, target)`, so a row the primary
+//! deleted takes the promotion away only when no other stored row holds the same tuple. A brain whose primary skipped
+//! the unique index (`guest_promotions_link_key`, v314) can hold several rows of one tuple.
+
+use super::super::{Entry, read_entry, write_entry};
+use super::*;
+use crate::guest_promotions::{PromotionRecord, page_promoted, promotion_key};
+use crate::{get_json, put_json};
+
+const SLUG: &str = "notes/a";
+
+/// A promotion row of guest page 7 at `default/notes/a`.
+fn promotion(id: &str) -> SeedRow {
+    row(&[
+        ("id", id),
+        ("guest_page_id", "7"),
+        ("target_source_id", "default"),
+        ("target_slug", SLUG),
+        ("promoted_by_kind", "cli"),
+        ("promoted_by_id", "local"),
+        ("promoted_at", "2026-01-03 03:04:05+00"),
+        ("request_id", "00000000-0000-4000-8000-000000000002"),
+    ])
+}
+
+/// Page 7 and the rows `ids`, in one import: the record holds the row stored last.
+fn promoted(ids: &[u8]) -> Store {
+    let s = linked_pages();
+    let rows = ids.iter().map(|n| promotion(&n.to_string())).collect();
+    let digests: Vec<DigestInput> = ids.iter().map(|n| dig(*n)).collect();
+    s.import_relation_with_digests(SEED, "guest_promotions", rows, &digests)
+        .unwrap();
+    s
+}
+
+fn record(s: &Store) -> Option<u64> {
+    get_json::<PromotionRecord>(&*s.read().unwrap(), &promotion_key(7, "default", SLUG))
+        .unwrap()
+        .map(|r| r.id)
+}
+
+fn holds(s: &Store) -> bool {
+    page_promoted(&*s.read().unwrap(), 7).unwrap()
+}
+
+fn delete_row(s: &Store, id: u8) {
+    s.replace_relation_rows(
+        SEED,
+        "guest_promotions",
+        1,
+        &[key(id, &[("id", &id.to_string())])],
+        &[],
+        &[],
+    )
+    .unwrap();
+}
+
+#[test]
+fn deleting_one_of_two_rows_with_one_tuple_keeps_the_promotion_for_the_other() {
+    let s = promoted(&[5, 6]);
+    assert_eq!(record(&s), Some(6));
+    delete_row(&s, 6);
+    assert!(holds(&s), "the row 5 still holds the tuple");
+    assert_eq!(record(&s), Some(5), "the record names a live row");
+}
+
+#[test]
+fn a_reconcile_interval_that_drops_one_of_two_rows_with_one_tuple_keeps_the_promotion() {
+    let s = promoted(&[5, 6]);
+    s.replace_interval(
+        SEED,
+        "guest_promotions",
+        1,
+        Some("06"),
+        Some("07"),
+        &[],
+        &[],
+    )
+    .unwrap();
+    assert!(holds(&s));
+    assert_eq!(record(&s), Some(5));
+}
+
+#[test]
+fn deleting_the_last_row_of_the_tuple_takes_the_promotion_away() {
+    let s = promoted(&[5, 6]);
+    delete_row(&s, 6);
+    delete_row(&s, 5);
+    assert!(!holds(&s));
+    assert_eq!(record(&s), None);
+}
+
+#[test]
+fn deleting_the_row_the_record_does_not_name_leaves_the_record_alone() {
+    let s = promoted(&[5, 6]);
+    delete_row(&s, 5);
+    assert!(holds(&s));
+    assert_eq!(record(&s), Some(6));
+    delete_row(&s, 6);
+    assert!(!holds(&s), "the row 6 was the last of the tuple");
+}
+
+/// The entry of row `id` as a build before the tuple was in the identity wrote it.
+fn old_entry(s: &Store, id: u8) {
+    s.write(|tx| {
+        let sort = [id];
+        let mut entry = read_entry(&*tx, "guest_promotions", &sort)?.unwrap();
+        entry.identity.retain(|column, _| column == "id");
+        write_entry(tx, "guest_promotions", &sort, &entry)
+    })
+    .unwrap();
+}
+
+fn identity(s: &Store, id: u8) -> Vec<String> {
+    let entry: Entry = read_entry(&*s.read().unwrap(), "guest_promotions", &[id])
+        .unwrap()
+        .unwrap();
+    entry.identity.into_keys().collect()
+}
+
+#[test]
+fn an_entry_written_before_the_tuple_was_in_the_identity_removes_the_promotion_by_its_id() {
+    let s = promoted(&[6]);
+    old_entry(&s, 6);
+    assert_eq!(identity(&s, 6), ["id"]);
+    delete_row(&s, 6);
+    assert!(!holds(&s));
+}
+
+#[test]
+fn a_reconcile_over_unchanged_rows_gives_every_entry_the_tuple() {
+    let s = promoted(&[5, 6]);
+    old_entry(&s, 5);
+    old_entry(&s, 6);
+    s.replace_interval(
+        SEED,
+        "guest_promotions",
+        1,
+        None,
+        None,
+        &[promotion("5"), promotion("6")],
+        &[dig(5), dig(6)],
+    )
+    .unwrap();
+    let all = ["guest_page_id", "id", "target_slug", "target_source_id"];
+    assert_eq!(identity(&s, 5), all);
+    assert_eq!(identity(&s, 6), all);
+}
+
+/// Row `id` of the tuple, replayed at `generation` as the follower gets it from the primary.
+fn replay(s: &Store, generation: u64, id: u8) {
+    s.replace_relation_rows(
+        SEED,
+        "guest_promotions",
+        generation,
+        &[key(id, &[("id", &id.to_string())])],
+        &[promotion(&id.to_string())],
+        &[dig(id)],
+    )
+    .unwrap();
+}
+
+fn delete_row_at(s: &Store, generation: u64, id: u8) {
+    s.replace_relation_rows(
+        SEED,
+        "guest_promotions",
+        generation,
+        &[key(id, &[("id", &id.to_string())])],
+        &[],
+        &[],
+    )
+    .unwrap();
+}
+
+/// The shape a brain followed by an older build has: rows 5 and 6 of one tuple, the record naming row 5 (that build let
+/// the older row's replay overwrite the record) and both entries holding only their ids.
+fn replayed_by_an_older_build() -> Store {
+    let s = linked_pages();
+    replay(&s, 6, 6);
+    replay(&s, 4, 5);
+    s.write(|tx| {
+        let mut stored =
+            get_json::<PromotionRecord>(&*tx, &promotion_key(7, "default", SLUG))?.unwrap();
+        stored.id = 5;
+        put_json(tx, &promotion_key(7, "default", SLUG), &stored)
+    })
+    .unwrap();
+    assert_eq!(record(&s), Some(5));
+    old_entry(&s, 5);
+    old_entry(&s, 6);
+    s
+}
+
+#[test]
+fn a_delete_of_the_older_row_keeps_the_promotion_the_newer_row_holds_when_the_entries_have_no_tuple()
+ {
+    let s = replayed_by_an_older_build();
+    delete_row_at(&s, 5, 5);
+    assert!(holds(&s), "row 6 still holds the tuple");
+    assert_eq!(record(&s), Some(6), "the record names the row that lives");
+    delete_row_at(&s, 7, 6);
+    assert!(!holds(&s), "row 6 was the last of the tuple");
+}
+
+#[test]
+fn a_delete_of_a_row_with_a_tuple_keeps_the_promotion_a_row_with_no_tuple_holds() {
+    let s = replayed_by_an_older_build();
+    // A reconcile gave row 5 its tuple; row 6 still holds only its id.
+    s.write(|tx| {
+        let mut entry = read_entry(&*tx, "guest_promotions", &[5])?.unwrap();
+        entry.identity.extend([
+            ("guest_page_id".to_owned(), "7".to_owned()),
+            ("target_source_id".to_owned(), "default".to_owned()),
+            ("target_slug".to_owned(), SLUG.to_owned()),
+        ]);
+        write_entry(tx, "guest_promotions", &[5], &entry)
+    })
+    .unwrap();
+    delete_row_at(&s, 5, 5);
+    assert!(holds(&s));
+    assert_eq!(record(&s), Some(6));
+}
+
+#[test]
+fn entries_with_no_tuple_on_different_tuples_each_take_their_promotion_away() {
+    let s = linked_pages();
+    let other = row(&[
+        ("id", "8"),
+        ("guest_page_id", "7"),
+        ("target_source_id", "default"),
+        ("target_slug", "notes/b"),
+        ("promoted_by_kind", "cli"),
+        ("promoted_by_id", "local"),
+        ("promoted_at", "2026-01-03 03:04:05+00"),
+        ("request_id", "00000000-0000-4000-8000-000000000002"),
+    ]);
+    s.import_relation_with_digests(
+        SEED,
+        "guest_promotions",
+        vec![promotion("5"), other],
+        &[dig(5), dig(8)],
+    )
+    .unwrap();
+    old_entry(&s, 5);
+    old_entry(&s, 8);
+    delete_row_at(&s, 1, 5);
+    assert!(!holds_at(&s, SLUG), "row 5 was the only row of its tuple");
+    assert!(holds_at(&s, "notes/b"), "row 8 holds the other tuple");
+    delete_row_at(&s, 1, 8);
+    assert!(!holds(&s));
+}
+
+fn holds_at(s: &Store, slug: &str) -> bool {
+    get_json::<PromotionRecord>(&*s.read().unwrap(), &promotion_key(7, "default", slug))
+        .unwrap()
+        .is_some()
+}
+
+/// Row `id` of the tuple, promoted by `by`.
+fn promotion_by(id: u8, by: &str) -> SeedRow {
+    let mut r = promotion(&id.to_string());
+    r.insert("promoted_by_id".to_owned(), Some(by.to_owned()));
+    r
+}
+
+fn replay_by(s: &Store, generation: u64, id: u8, by: &str) {
+    s.replace_relation_rows(
+        SEED,
+        "guest_promotions",
+        generation,
+        &[key(id, &[("id", &id.to_string())])],
+        &[promotion_by(id, by)],
+        &[dig(id)],
+    )
+    .unwrap();
+}
+
+fn promoted_by(s: &Store) -> Option<String> {
+    get_json::<PromotionRecord>(&*s.read().unwrap(), &promotion_key(7, "default", SLUG))
+        .unwrap()
+        .map(|r| r.promoted_by_id)
+}
+
+#[test]
+fn an_older_generation_row_does_not_overwrite_the_record_of_a_newer_row_with_the_same_tuple() {
+    let s = linked_pages();
+    replay_by(&s, 6, 6, "newer");
+    replay_by(&s, 4, 5, "older");
+    assert_eq!(record(&s), Some(6), "the newer row keeps the record");
+    assert_eq!(promoted_by(&s).as_deref(), Some("newer"));
+    // The older row is still a row of the tuple: it holds the promotion when the newer one is deleted.
+    delete_row_at(&s, 7, 6);
+    assert!(holds(&s));
+    assert_eq!(record(&s), Some(5));
+    delete_row_at(&s, 8, 5);
+    assert!(!holds(&s));
+}
+
+#[test]
+fn a_newer_generation_row_overwrites_the_record_of_an_older_row_with_the_same_tuple() {
+    let s = linked_pages();
+    replay_by(&s, 4, 5, "older");
+    replay_by(&s, 6, 6, "newer");
+    assert_eq!(record(&s), Some(6));
+    assert_eq!(promoted_by(&s).as_deref(), Some("newer"));
+    replay_by(&s, 9, 5, "newest");
+    assert_eq!(
+        record(&s),
+        Some(5),
+        "a row replayed at a newer generation takes the record"
+    );
+    assert_eq!(promoted_by(&s).as_deref(), Some("newest"));
+}
+
+#[test]
+fn a_row_changed_at_an_older_generation_than_the_holder_leaves_the_holders_record_alone() {
+    let s = linked_pages();
+    replay_by(&s, 4, 5, "older");
+    replay_by(&s, 6, 6, "newer");
+    replay_by(&s, 5, 5, "changed");
+    assert_eq!(record(&s), Some(6));
+    assert_eq!(promoted_by(&s).as_deref(), Some("newer"));
+}

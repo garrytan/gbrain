@@ -22,7 +22,19 @@ foreign key's `ON DELETE CASCADE`); the target is text, so a purge of the target
 
 The rows are also read by `readGuestMarks` (`promoted`) and the concept rebuild's attachment kinds (`guest_promotions`).
 The seed copies `guest_promotions` rows after the pages (seed/privacy.rs) and raises the id counter past each row's id;
-the shadow follower removes a row by its `id`.
+the shadow follower removes a row by its `id` and its link tuple. The store keeps one record per tuple, so when the
+primary holds several rows of one tuple (a brain that skipped the unique index, which v314 does when it finds
+duplicates), a deleted row takes the record away only if no other stored row holds the tuple; else the record stays and
+names the smallest remaining row. An entry written before the identity carried the tuple finds the tuple from the record that names its row, and
+counts another entry with no tuple as a holder when that row owns no record of its own (a same-tuple row overwrote it), so
+a duplicate promotion is no longer lost on a delete before a reconcile pass. Until one ends, the record can stay
+a little longer than the primary's rows hold it, never shorter.
+A follow replay is generation-aware: a row replayed at an older generation than the row whose record holds the tuple does not
+replace that record's promoter, time or request (its digest entry is still stored, so it holds the tuple when the newer row
+is deleted); a row replayed at a newer generation does.
+Known limit: when the row whose record holds the tuple is deleted and another row still holds it, the record moves to
+that row but keeps the deleted row's promoter, time and request. The store keeps no copy of the other row's values, so
+the promotion is kept with the older attribution until a format change stores them.
 
 Not reachable: `hidden` true. On Postgres a role that row-level security keeps from reading `guest_sources` reads it
 true and guest admission refuses with `writer_coordinator_required`; the store has no roles (named loss 32m-5 of

@@ -932,6 +932,36 @@ impl Brain {
         })
     }
 
+    /// `listOpenPassCheckpointBlockers({ passOp, sourceIds })`: the sources whose open pass has its
+    /// checkpoint request pending, each as `{ source_id, worktree_id, checkpoint }`
+    /// (`src/core/engine-sql/doctor-terminal.ts`).
+    #[napi]
+    pub fn list_open_pass_checkpoint_blockers<'env>(
+        &self,
+        env: &'env Env,
+        spec: Value,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            s.list_open_pass_checkpoint_blockers(&required(
+                spec,
+                "listOpenPassCheckpointBlockers spec",
+            )?)
+        })
+    }
+
+    /// `listWorktreeBlockerRequests({ worktreeId, checkpoint })`: up to 20 recovery rows and 20 pending sync
+    /// requests of the worktree, one row per request.
+    #[napi]
+    pub fn list_worktree_blocker_requests<'env>(
+        &self,
+        env: &'env Env,
+        spec: Value,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            s.list_worktree_blocker_requests(&required(spec, "listWorktreeBlockerRequests spec")?)
+        })
+    }
+
     /// `readIdentityDowngradeRows({ op, sourceIds })`: the open identity-downgrade records, oldest
     /// first, each with the live slugs at its new path (`src/core/engine-sql/sync-status-reads.ts`).
     #[napi]

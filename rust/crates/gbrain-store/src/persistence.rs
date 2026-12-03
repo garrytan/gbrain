@@ -103,6 +103,7 @@ mod managed_sync_store;
 mod noop_settle;
 mod notifier;
 mod op_checkpoint;
+mod pass_blockers;
 
 /// Whether an `op_checkpoints` parent row (`op`, `fingerprint`) exists. A part holding NUL names no row.
 pub(crate) fn op_checkpoint_exists(read: &dyn KvRead, op: &str, fingerprint: &str) -> Result<bool> {
@@ -167,6 +168,7 @@ pub use notifier::{
     NotifierCoverage, NotifierLeaseClaim, NotifierStateError, NotifierStatePatch, WantedMarkerInput,
 };
 pub use op_checkpoint::AtomGenerationBump;
+pub use pass_blockers::{OpenPassBlockersSpec, WorktreeBlockersSpec};
 pub use topology_store::{TopologyRead, TopologyWrite};
 mod trust_scan_cursor;
 mod upkeep;
