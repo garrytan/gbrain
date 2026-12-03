@@ -129,6 +129,9 @@ async function ownerOnlyGate(engine: OwnerGateEngine, front: 'served' | 'owner_c
   }
   if (live) return { session: front === 'owner_client' ? undefined : { run: (_member, _opts, fn) => fn() }, admitted: true };
   const { denied } = await import('../principal-session.ts');
-  const refusal = denied(`front=${front} owner_member=${owner ? 'set' : 'unset'} credential_member=${typeof member?.id === 'string' ? 'other' : 'none'}`);
+  // An OAuth client is refused whoever it is bound to (the store verifies only its own access-token keys), so its detail
+  // names its kind, never another member.
+  const who = credential?.kind === 'oauth_client' ? 'credential_kind=oauth_client' : `credential_member=${typeof member?.id === 'string' ? 'other' : 'none'}`;
+  const refusal = denied(`front=${front} owner_member=${owner ? 'set' : 'unset'} ${who}`);
   return { session: { run: () => Promise.reject(refusal) }, admitted: false };
 }

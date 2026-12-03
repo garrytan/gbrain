@@ -88,8 +88,8 @@ describe('engine parity: OAuth client registration', () => {
 
   parityTest('serve --http --enable-dcr: a remote client registers, takes a client_credentials token and calls a tool',
     { methods: ['putPage', 'insertOauthClient', 'readOauthClient'], timeout: 120_000,
-      // The client is bound to the brain owner, yet the host's session gate verifies bearers against access_tokens only, so on a multi-user
-      // store it refuses this OAuth token (OAUTH_TOKEN_HOST_STOP, host arms only: the served front reads the bound member and runs the case).
+      // The client is bound to the brain owner, yet a multi-user brain verifies bearers against access_tokens only, so it refuses this
+      // OAuth token on every multi-user arm: the host's session gate and the network server's owner-only front (OAUTH_TOKEN_HOST_STOP).
       rustMultiuserStop: OAUTH_TOKEN_HOST_STOP() }, async (engine) => {
       await engine.putPage('notes/dcr-example', { type: 'note', title: 'DCR example', compiled_truth: 'A page read after a dynamic registration.', timeline: '' });
       const app = express();

@@ -231,16 +231,18 @@ export function MEMBER_KEY_SERVED_STOP(noEffect?: (engine: BrainEngine) => Promi
 }
 
 /**
- * The host's session gate refuses an OAuth client-credentials token however the client is bound (`permission_denied`, `reason=mint`):
- * the store admits only a bearer it verifies against its own `access_tokens` records (rust/crates/gbrain-store/src/scope.rs; napi
- * `mintScope`), and an OAuth token is not one. The served front reads the token's bound member instead, so the served arm admits the
- * owner's client and the case runs there; this pin is armed on the multi-user arms that are not served.
+ * A multi-user brain refuses an OAuth client-credentials token however the client is bound (`permission_denied`): the host's
+ * session gate with `reason=mint`, since the store admits only a bearer it verifies against its own `access_tokens` records
+ * (rust/crates/gbrain-store/src/scope.rs; napi `mintScope`) and an OAuth token is not one; the network server's owner-only
+ * front (served/http-session.ts) with `OAUTH_TOKEN_SERVED_DETAIL`, since it admits only the owner's own access-token key.
+ * This pin is armed on every multi-user arm, served or not.
  */
 export const OAUTH_TOKEN_DETAIL = 'reason=mint';
+export const OAUTH_TOKEN_SERVED_DETAIL = 'front=served owner_member=set credential_kind=oauth_client';
 
-/** The pin for a case whose OAuth token the host's session gate cannot verify while the store is multi-user (armed off the served arm); there is nothing to check for no effect. */
+/** The pin for a case whose OAuth token a multi-user brain cannot verify (armed on every multi-user arm); there is nothing to check for no effect. */
 export function OAUTH_TOKEN_HOST_STOP(): NonNullable<ParityCaseOpts['rustMultiuserStop']> {
-  return { code: SESSION_REFUSAL_CODE, message: SESSION_REFUSAL_MESSAGE, owner: 'L4 OAuth tokens in multi-user sessions', due: '2026-12-31', served: false };
+  return { code: SESSION_REFUSAL_CODE, message: SESSION_REFUSAL_MESSAGE, owner: 'L4 OAuth tokens in multi-user sessions', due: '2026-12-31' };
 }
 
 /**
@@ -256,9 +258,10 @@ function stopOnSessionRefusal(reply: unknown, detail: string, mustNotContain: re
   throw new MultiuserStopError(SESSION_REFUSAL_CODE, `${SESSION_REFUSAL_CODE}: ${SESSION_REFUSAL_MESSAGE}`);
 }
 
-/** Call where a scenario sees the reply of a call made with an OAuth token; throws `MultiuserStopError` on the host's `reason=mint` refusal (see `OAUTH_TOKEN_HOST_STOP`). */
+/** Call where a scenario sees the reply of a call made with an OAuth token; throws `MultiuserStopError` on the host's `reason=mint` refusal or the served front's OAuth refusal (see `OAUTH_TOKEN_HOST_STOP`). */
 export function stopOnOauthTokenRefusal(reply: unknown, mustNotContain: readonly string[] = [], mode = rustArmMultiuser()): void {
   stopOnSessionRefusal(reply, OAUTH_TOKEN_DETAIL, mustNotContain, mode);
+  stopOnSessionRefusal(reply, OAUTH_TOKEN_SERVED_DETAIL, mustNotContain, mode);
 }
 
 /** Whether `pin` is armed on this run: the store is multi-user, and a served-only pin needs the served arm. */
