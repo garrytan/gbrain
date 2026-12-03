@@ -32,7 +32,8 @@ import { drainProjections, queuePageProjection } from '../core/page-state/projec
 import { carryChunkMetadata } from '../core/embed-stale.ts';
 import { normalizeAliasList } from '../core/search/alias-normalize.ts';
 import { withReservedConfigWrite } from '../core/config-snapshot.ts';
-import { copyMigrationNeedsRederive } from './migrate-needs-rederive.ts';
+import { copyMigrationEventTimeline, copyMigrationNeedsRederive } from './migrate-needs-rederive.ts';
+export { copyMigrationEventTimeline };
 export { copyMigrationNeedsRederive };
 
 interface MigrateOpts {
@@ -93,7 +94,7 @@ export function migrationTargetId(config: EngineConfig): string {
 }
 
 export function manifestMatchesTarget(manifest: MigrateManifest, targetId: string): boolean {
-  return manifest.schema_version === 2 && manifest.target_id === targetId;
+  return manifest.schema_version === 3 && manifest.target_id === targetId;
 }
 
 function makeManifestKey(sourceId: string, slug: string): string {
@@ -496,50 +497,6 @@ export async function copyPageLinksToTarget(
 }
 
 /**
- * Copies the event timeline rows (`event_page_id` set) once every page exists on the target, each with its event page,
- * so a mark or delete of the event page still hides the row there. `copyPageToTarget` copies a page's own rows only: an
- * event row written through `addTimelineEntry` would lose its event page and read as a plain row. A row whose depth or
- * event page is soft-deleted or did not land is left out. Returns the rows written.
- */
-export async function copyMigrationEventTimeline(source: BrainEngine, target: BrainEngine, failedKeys: ReadonlySet<string> = new Set()): Promise<number> {
-  const allRows = await source.executeRaw<{
-    page_slug: string; page_source_id: string; event_slug: string; event_source_id: string;
-    date: string; source: string; summary: string; detail: string | null; event_deleted: boolean;
-  }>(
-    `SELECT p.slug AS page_slug, p.source_id AS page_source_id, ep.slug AS event_slug, ep.source_id AS event_source_id,
-            te.date::text AS date, te.source, te.summary, te.detail, (ep.deleted_at IS NOT NULL) AS event_deleted
-       FROM timeline_entries te JOIN pages p ON p.id = te.page_id JOIN pages ep ON ep.id = te.event_page_id
-      WHERE p.deleted_at IS NULL ORDER BY te.id`);
-  if (allRows.length === 0) return 0;
-  // A resumed v2 manifest from an older copier may have written event rows (including those whose event page is now
-  // soft-deleted) as plain rows (event_page_id IS NULL); clear all of them first so deleted events never leak and live
-  // events cannot collide with idx_timeline_dedup on the event insert below.
-  await target.executeRaw(
-    `DELETE FROM timeline_entries te
-      USING jsonb_to_recordset($1::text::jsonb) AS r(page_slug text, page_source_id text, date text, source text, summary text),
-            pages p
-      WHERE p.slug = r.page_slug AND p.source_id = r.page_source_id
-        AND te.page_id = p.id AND te.event_page_id IS NULL
-        AND te.date = r.date::date AND md5(te.summary) = md5(r.summary) AND te.source IS NOT DISTINCT FROM r.source`, [JSON.stringify(allRows)]);
-  const rows = allRows.filter(
-    r => !r.event_deleted
-      && !failedKeys.has(makeManifestKey(r.page_source_id, r.page_slug))
-      && !failedKeys.has(makeManifestKey(r.event_source_id, r.event_slug)),
-  );
-  if (rows.length === 0) return 0;
-  return (await target.executeRaw(
-    `INSERT INTO timeline_entries (page_id, date, source, summary, detail, event_page_id)
-     SELECT p.id, r.date::date, r.source, r.summary, r.detail, ep.id
-       FROM jsonb_to_recordset($1::text::jsonb) AS r(page_slug text, page_source_id text, event_slug text, event_source_id text,
-                                                    date text, source text, summary text, detail text)
-       JOIN pages p ON p.slug = r.page_slug AND p.source_id = r.page_source_id
-       JOIN pages ep ON ep.slug = r.event_slug AND ep.source_id = r.event_source_id
-     ON CONFLICT (event_page_id, date) WHERE event_page_id IS NOT NULL
-     DO UPDATE SET summary = EXCLUDED.summary, detail = EXCLUDED.detail, page_id = EXCLUDED.page_id, source = EXCLUDED.source
-     RETURNING id`, [JSON.stringify(rows)])).length;
-}
-
-/**
  * postgres.js's UNDEFINED_VALUE guard rejects any bound parameter that is JS
  * `undefined` — unlike PGLite, it will not silently treat it as SQL NULL.
  * A page read back from a PGLite source can carry `undefined` for a column
@@ -664,6 +621,12 @@ export async function copyPageToTarget(
   const timeline = Array.isArray(rawTimeline)
     ? rawTimeline
     : await source.getTimeline(page.slug, { ...sourceOpts, limit: 2_147_483_647 });
+  if (typeof target.executeRaw === 'function') {
+    await target.executeRaw(
+      'DELETE FROM timeline_entries WHERE page_id = (SELECT id FROM pages WHERE slug = $1 AND source_id = $2) AND event_page_id IS NULL',
+      [page.slug, page.source_id ?? 'default'],
+    );
+  }
   for (const entry of timeline) {
     await target.addTimelineEntry(page.slug, {
       date: entry.date,
@@ -1133,7 +1096,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
       completed_slugs: [],
       target_engine: opts.targetEngine,
       target_id: targetId,
-      schema_version: 2,
+      schema_version: 3,
       started_at: new Date().toISOString(),
     };
   }

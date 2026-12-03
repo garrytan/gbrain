@@ -5,7 +5,7 @@
  * PGLite runs the same statements. Every read was unscoped on master
  * (EO4 inventory), so reads take `LegacyUnscopedRead`.
  */
-import { rederiveHiddenSql } from '../eligibility/sql.ts';
+import { pageHasMarkedTakeSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 import { pageReadFilter } from '../search/read-policy-sql.ts';
 import { clampSearchLimit } from '../engine.ts';
 import type {
@@ -147,8 +147,11 @@ export async function getRecentSalience(exec: LegacyUnscopedRead, opts: Salience
         fallback: { halflifeDays: 1, coefficient: 1.0 },
       });
     const restricted = opts.takesHoldersAllowList !== undefined;
-    const emotionalSql = restricted ? '0' : 'p.emotional_weight';
-    const touchedSql = restricted ? 'p.updated_at' : 'GREATEST(p.updated_at, COALESCE(p.salience_touched_at, p.updated_at))';
+    const hasMarkedTake = pageHasMarkedTakeSql('p');
+    const emotionalSql = restricted ? '0' : `CASE WHEN ${hasMarkedTake} THEN 0 ELSE p.emotional_weight END`;
+    const touchedSql = restricted
+      ? 'p.updated_at'
+      : `CASE WHEN ${hasMarkedTake} THEN p.updated_at ELSE GREATEST(p.updated_at, COALESCE(p.salience_touched_at, p.updated_at)) END`;
     const holderCondition = restricted ? sqlFragment`AND t.holder = ANY(${opts.takesHoldersAllowList!}::text[])` : sqlFragment``;
     // Scope is already bound above; use the shared live/privacy predicate
     // before ranking and LIMIT, including for holder-unrestricted callers.

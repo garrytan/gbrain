@@ -135,3 +135,58 @@ export async function copyMigrationNeedsRederive(source: BrainEngine, target: Br
   };
   return typeof target.transaction === 'function' ? target.transaction(writeTarget) : writeTarget(target);
 }
+
+function makeManifestKey(sourceId: string, slug: string): string {
+  return sourceId === 'default' ? slug : `${sourceId}::${slug}`;
+}
+
+/**
+ * Copies the event timeline rows (`event_page_id` set) once every page exists on the target, each with its event page,
+ * so a mark or delete of the event page still hides the row there. `copyPageToTarget` copies a page's own rows only: an
+ * event row written through `addTimelineEntry` would lose its event page and read as a plain row. Also clears any legacy
+ * plain event rows left by older copiers (including soft-deleted or hard-purged events) before inserting.
+ */
+export async function copyMigrationEventTimeline(source: BrainEngine, target: BrainEngine, failedKeys: ReadonlySet<string> = new Set()): Promise<number> {
+  const allRows = await source.executeRaw<{
+    page_slug: string; page_source_id: string; event_slug: string; event_source_id: string;
+    date: string; source: string; summary: string; detail: string | null; event_deleted: boolean;
+  }>(
+    `SELECT p.slug AS page_slug, p.source_id AS page_source_id, ep.slug AS event_slug, ep.source_id AS event_source_id,
+            te.date::text AS date, te.source, te.summary, te.detail, (ep.deleted_at IS NOT NULL) AS event_deleted
+       FROM timeline_entries te JOIN pages p ON p.id = te.page_id JOIN pages ep ON ep.id = te.event_page_id
+      WHERE p.deleted_at IS NULL ORDER BY te.id`);
+  // An older copier wrote event rows (including those whose event page was later soft-deleted or hard-purged) as plain
+  // rows (event_page_id IS NULL); always clear every legacy life-chronicle event plain row and any plain row matching a
+  // source event row before inserting, even when allRows is empty.
+  await target.executeRaw(
+    `DELETE FROM timeline_entries te
+      WHERE te.event_page_id IS NULL
+        AND (
+          te.source LIKE 'life-chronicle:event:%'
+          OR EXISTS (
+            SELECT 1
+              FROM jsonb_to_recordset($1::text::jsonb) AS r(page_slug text, page_source_id text, date text, source text, summary text)
+              JOIN pages p ON p.slug = r.page_slug AND p.source_id = r.page_source_id
+             WHERE te.page_id = p.id
+               AND te.date = r.date::date AND md5(te.summary) = md5(r.summary)
+               AND te.source IS NOT DISTINCT FROM r.source
+          )
+        )`, [JSON.stringify(allRows)]);
+  if (allRows.length === 0) return 0;
+  const rows = allRows.filter(
+    r => !r.event_deleted
+      && !failedKeys.has(makeManifestKey(r.page_source_id, r.page_slug))
+      && !failedKeys.has(makeManifestKey(r.event_source_id, r.event_slug)),
+  );
+  if (rows.length === 0) return 0;
+  return (await target.executeRaw(
+    `INSERT INTO timeline_entries (page_id, date, source, summary, detail, event_page_id)
+     SELECT p.id, r.date::date, r.source, r.summary, r.detail, ep.id
+       FROM jsonb_to_recordset($1::text::jsonb) AS r(page_slug text, page_source_id text, event_slug text, event_source_id text,
+                                                    date text, source text, summary text, detail text)
+       JOIN pages p ON p.slug = r.page_slug AND p.source_id = r.page_source_id
+       JOIN pages ep ON ep.slug = r.event_slug AND ep.source_id = r.event_source_id
+     ON CONFLICT (event_page_id, date) WHERE event_page_id IS NOT NULL
+     DO UPDATE SET summary = EXCLUDED.summary, detail = EXCLUDED.detail, page_id = EXCLUDED.page_id, source = EXCLUDED.source
+     RETURNING id`, [JSON.stringify(rows)])).length;
+}

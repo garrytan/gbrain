@@ -96,6 +96,16 @@ export function rederiveHiddenSql(table: EligibilityTable, alias: string): strin
 }
 
 /**
+ * True when page `alias` owns any take row marked in `needs_rederive`. Salience
+ * reads treat `pages.emotional_weight` as 0 (and `salience_touched_at` as unset)
+ * while any take on the page is marked so neither a stale cached weight nor an
+ * in-flight `recompute_emotional_weight` write can leak a purged take's signal.
+ */
+export function pageHasMarkedTakeSql(alias: string): string {
+  return `EXISTS (SELECT 1 FROM takes elig_mt JOIN needs_rederive elig_mtnr ON elig_mtnr.derived_table = 'takes' AND elig_mtnr.derived_id = elig_mt.id::text WHERE elig_mt.page_id = ${alias}.id)`;
+}
+
+/**
  * True when a live page returned by a raw snapshot read (`engine.getPage`) is
  * hidden by `needs_rederive`. Uses `livePageIdsAt` (served on PGLite, Postgres,
  * and Rust) for live reads and falls back to `pageAwaitsRederive` when

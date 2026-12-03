@@ -96,9 +96,24 @@ pub(crate) fn page_columns(
     Ok(())
 }
 
+/// True when `page_id` owns any take row marked in `needs_rederive` (`pageHasMarkedTakeSql`).
+/// Keeps cached `emotional_weight` and `salience_touched_at` hidden even if an in-flight
+/// recomputation writes stale weight back after the mark commits (#10924).
+fn page_has_marked_take(read: &dyn KvRead, page_id: u64) -> Result<bool> {
+    for t in page_takes(read, page_id)? {
+        if is_marked(read, "takes", t.id)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// The `emotional_weight` a page reads, as `page_columns` reports it: the stored weight, else the
 /// column default 0. The `'salience'` order of `listEnrichCandidates` sorts on it.
 pub(crate) fn emotional_weight(read: &dyn KvRead, page_id: u64) -> Result<f64> {
+    if page_has_marked_take(read, page_id)? {
+        return Ok(0.0);
+    }
     Ok(real_out(weight_of(record(read, page_id)?)))
 }
 
@@ -383,7 +398,7 @@ impl Store {
             {
                 continue;
             }
-            let rec = if restricted {
+            let rec = if restricted || page_has_marked_take(&*read, page.id)? {
                 None
             } else {
                 record(&*read, page.id)?
@@ -462,7 +477,7 @@ impl Store {
                 continue;
             }
             let count = counted_takes(&*read, page.id, &input.holders)?.len();
-            let emotional = if restricted {
+            let emotional = if restricted || page_has_marked_take(&*read, page.id)? {
                 0.0
             } else {
                 f64::from(weight_of(record(&*read, page.id)?)) * 5.0

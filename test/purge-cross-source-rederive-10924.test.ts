@@ -708,10 +708,27 @@ describe('#10924: cross-source purge needs_rederive hiding across all read surfa
         expect(computeEmotionalWeight({ tags: afterInputs.tags, takes: afterInputs.takes })).toBe(0);
       });
 
-      // Pre-upgrade stale emotional_weight on a page with an already-marked take is also cleared by v348.
+      // Simulated in-flight recompute race: writing stale weight back after the mark still reads as 0 on every salience surface.
       await engine.setEmotionalWeightBatch([{ slug, source_id: 'default', weight: initialEw }]);
-      await engine.executeRaw(v348.sql);
+      const racedRecent = (await engine.getRecentSalience({ days: 30, limit: 10, slugPrefix: slug })).find(r => r.slug === slug)!;
+      expect(racedRecent.emotional_weight).toBe(0);
       expect((await engine.getSalienceScores([{ slug, source_id: 'default' }])).get(`default::${slug}`)).toBe(0);
+      // Pre-upgrade stale emotional_weight on a page with an already-marked take is also scrubbed in storage by v348.
+      await engine.executeRaw(v348.sql);
+      const [ewAfterV348] = await engine.executeRaw<{ emotional_weight: number }>('SELECT emotional_weight FROM pages WHERE source_id = $1 AND slug = $2', ['default', slug]);
+      expect(Number(ewAfterV348!.emotional_weight)).toBe(0);
+
+      // Real production purge writer (hideDerivedRows) also scrubs pages.emotional_weight directly on storage and reads.
+      const { hideDerivedRows } = await import('../src/core/facts/derivation-inputs.ts');
+      const prodSlug = 'notes/cedar-salience-prod-purge-example';
+      await importFromContent(engine, prodSlug, `---\ntitle: Cedar Prod Purge Salience\ntype: note\n---\n\nProd purge salience note.\n`, { noEmbed: true, sourceId: 'default' });
+      await callOp(engine, 'takes_add', { slug: prodSlug, claim: 'Cedar prod purge claim', kind: 'take', holder: 'world', weight: 0.8, source: 'fixture' });
+      await engine.setEmotionalWeightBatch([{ slug: prodSlug, source_id: 'default', weight: initialEw }]);
+      const [prodTake] = await engine.listTakes({ page_slug: prodSlug, active: true });
+      await hideDerivedRows(engine, [{ table: 'takes', id: String(prodTake!.id), depth: 1 }], { sourceId: 'default', requestId: null, reason: 'input_purged' });
+      const [ewAfterPurge] = await engine.executeRaw<{ emotional_weight: number }>('SELECT emotional_weight FROM pages WHERE source_id = $1 AND slug = $2', ['default', prodSlug]);
+      expect(Number(ewAfterPurge!.emotional_weight)).toBe(0);
+      expect((await engine.getSalienceScores([{ slug: prodSlug, source_id: 'default' }])).get(`default::${prodSlug}`)).toBe(0);
     }
   }), 120_000);
 
@@ -891,10 +908,11 @@ describe('#10924: cross-source purge needs_rederive hiding across all read surfa
     ]);
     await dst.executeRaw('DELETE FROM timeline_entries WHERE event_page_id IS NOT NULL');
     await dst.addTimelineEntry(DEPTH, { date: '2026-05-01', source: `life-chronicle:event:${MARKED}`, summary: `Marked event row ${SECRET_TOKEN}`, detail: '' }, { sourceId: 'default' });
-    // Old v2 copier also wrote plain rows for soft-deleted event pages: cleanup must remove them even when no live event rows land.
+    // Old v2 copier also wrote plain rows for soft-deleted or hard-purged event pages: cleanup must remove them even when 0 event rows survive in source.
     await dst.addTimelineEntry(DEPTH, { date: '2026-05-02', source: `life-chronicle:event:${GONE}`, summary: 'Gone event row', detail: '' }, { sourceId: 'default' });
+    await dst.addTimelineEntry(DEPTH, { date: '2026-05-09', source: 'life-chronicle:event:events/hard-purged-event', summary: 'Hard purged event summary', detail: '' }, { sourceId: 'default' });
     expect(await copyMigrationEventTimeline(src, dst, new Set([MARKED, LIVE]))).toBe(0);
-    expect(await dst.executeRaw("SELECT id FROM timeline_entries WHERE date = '2026-05-02'")).toEqual([]);
+    expect(await dst.executeRaw("SELECT id FROM timeline_entries WHERE date IN ('2026-05-02', '2026-05-09')")).toEqual([]);
     expect(await copyMigrationEventTimeline(src, dst)).toBe(2);
     const reconciled = await dst.executeRaw<{ event_slug: string | null }>(
       `SELECT ep.slug AS event_slug FROM timeline_entries te LEFT JOIN pages ep ON ep.id = te.event_page_id WHERE te.date = '2026-05-01'`,

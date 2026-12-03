@@ -616,6 +616,14 @@ mod tests {
         assert_eq!(recent()["take_count"], 0);
         assert_eq!(recent()["take_avg_weight"], 0.0);
         assert_eq!(score(), 0.0);
+        // Even if an in-flight recomputation writes stale weight back after the mark commits, reads stay 0.
+        store
+            .set_emotional_weight_batch(&[input(json!({
+                "slug": slug, "source_id": "default", "weight": 0.18,
+            }))])
+            .unwrap();
+        assert_eq!(recent()["emotional_weight"], 0.0);
+        assert_eq!(score(), 0.0);
         assert!(
             store
                 .batch_load_emotional_inputs(Some(&[slug.to_string()]))

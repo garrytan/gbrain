@@ -4,7 +4,7 @@ import { chunkGenerationProbe, currentTextProjectionFilter, protectedBodyFilter,
 import { hasReadPolicy, pageReadFilter } from './read-policy-sql.ts';
 import { ownerWidened } from './private-visibility.ts';
 import { relationshipFilterSql } from '../link-validity.ts';
-import { rederiveHiddenSql } from '../eligibility/sql.ts';
+import { pageHasMarkedTakeSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 import { rankingLinkSql } from '../link-ranking-policy.ts';
 
 /** Narrow query dependency shared by both engines. */
@@ -339,7 +339,7 @@ export async function readSalienceScores(query: ReadQuery, refs: PageRef[], scop
   }
   const rows = await query<{ slug: string; source_id: string; score: number }>(`
     SELECT p.slug, p.source_id,
-      (${restricted ? '0' : 'COALESCE(p.emotional_weight, 0) * 5'} + ln(1 + COUNT(DISTINCT t.id))) AS score
+      (${restricted ? '0' : `CASE WHEN ${pageHasMarkedTakeSql('p')} THEN 0 ELSE COALESCE(p.emotional_weight, 0) * 5 END`} + ln(1 + COUNT(DISTINCT t.id))) AS score
     FROM pages p JOIN unnest($1::text[], $2::text[]) AS u(slug, source_id)
       ON p.slug = u.slug AND p.source_id = u.source_id
     LEFT JOIN takes t ON t.page_id = p.id AND t.active = TRUE AND ${rederiveHiddenSql('takes', 't')} ${holder}
