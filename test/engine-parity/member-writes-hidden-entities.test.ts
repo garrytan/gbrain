@@ -39,10 +39,11 @@ const putRecord = (engine: import('../../src/core/engine.ts').BrainEngine, slug:
     frontmatter: { household_schema: 1, status: 'active', ...frontmatter } });
 const noEffect = async (engine: import('../../src/core/engine.ts').BrainEngine) => { expect((await engine.getPage(HIDDEN))?.compiled_truth).toBe(SECRET_TEXT); };
 
-/** The owner, speaking for itself, files a team record about a child page derived from an owner-only source. `emptySourceList`
- * makes the brain's owner-only source list read empty while the page keeps its lineage, as a Rust brain keeps a page's
- * owner-only mark after its last owner-only source is removed. */
-async function ownerLineageCase(engine: import('../../src/core/engine.ts').BrainEngine, emptySourceList: boolean) {
+/** The owner files a team record about a child page derived from an owner-only source, speaking for itself through an
+ * audience header (`header`) or with its own key alone. `emptySourceList` makes the brain's owner-only source list read
+ * empty while the page keeps its lineage, as a Rust brain keeps a page's owner-only mark after its last owner-only source
+ * is removed. */
+async function ownerLineageCase(engine: import('../../src/core/engine.ts').BrainEngine, emptySourceList: boolean, header = true) {
   const CHILD = 'people/child-example';
   const TEAM = 'team-a-example';
   const OWNER_KEY = 'tok-owner-lineage';
@@ -57,12 +58,12 @@ async function ownerLineageCase(engine: import('../../src/core/engine.ts').Brain
   await engine.insertAccessToken({ name: `owner-${OWNER_KEY}`, token_hash: hashToken(OWNER_KEY), scopes: ['read', 'write'], permissions: {}, source_grant: 'default',
     source_id: null, federated_read: null, allowed_operations: null, takes_holders: null } as never);
   await bindKey(engine, { token: `owner-${OWNER_KEY}` }, 'owner');
-  await bindCredential(engine, await legacyTokenByName(engine, `owner-${OWNER_KEY}`), { mayActFor: [`member:${FIXTURE_OWNER}`] });
+  if (header) await bindCredential(engine, await legacyTokenByName(engine, `owner-${OWNER_KEY}`), { mayActFor: [`member:${FIXTURE_OWNER}`] });
   if (emptySourceList) (engine as { readOwnerOnlySourcesPresent: () => Promise<boolean> }).readOwnerOnlySourcesPresent = async () => false;
   const live = await startServeHttp(engine, { surface: 'full' });
   try {
     const result = await callTool(live.base, OWNER_KEY, 'household_add', { kind: 'deadline', title: 'tickets-example', due: '2027-01-15', team: TEAM, about: [CHILD],
-      request_id: randomUUID(), _meta: { hot_memory: 'off' } }, { 'X-Gbrain-On-Behalf-Of': FIXTURE_OWNER });
+      request_id: randomUUID(), _meta: { hot_memory: 'off' } }, header ? { 'X-Gbrain-On-Behalf-Of': FIXTURE_OWNER } : {});
     const body = JSON.parse(result.content[0]?.text || '{}');
     expect({ isError: result.isError ?? false, basis: body.placement_basis }).toEqual({ isError: false, basis: 'child_subject' });
     const stored = await engine.getPage(body.slug as string);
@@ -296,6 +297,11 @@ describe('a member\'s calls that find a private page by name or by subject', () 
   parityTest('household_add by the owner on behalf of itself about a page still marked owner-only after its source list reads empty stores the placement its reply names', {
     requires: 'raw_sql', methods: ['putPage', 'insertAccessToken', 'getPage'], timeout: 120_000,
   }, (engine) => ownerLineageCase(engine, true));
+
+  // The owner's own key, with no audience, likewise.
+  parityTest('household_add by the owner\'s own key about a page still marked owner-only after its source list reads empty stores the placement its reply names', {
+    requires: 'raw_sql', methods: ['putPage', 'insertAccessToken', 'getPage'], timeout: 120_000,
+  }, (engine) => ownerLineageCase(engine, true, false));
 
   // A remote caller that gives a readable subject its role re-places the records about it; a second subject it cannot read
   // weighs on that exactly as a missing page does, in the reply's records_replaced and in what is written.
