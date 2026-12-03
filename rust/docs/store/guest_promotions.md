@@ -32,6 +32,9 @@ a little longer than the primary's rows hold it, never shorter.
 A follow replay is generation-aware: a row replayed at an older generation than the row whose record holds the tuple does not
 replace that record's promoter, time or request (its digest entry is still stored, so it holds the tuple when the newer row
 is deleted); a row replayed at a newer generation does.
+Known limit: when the row whose record holds the tuple is deleted and another row still holds it, the record moves to
+that row but keeps the deleted row's promoter, time and request. The store keeps no copy of the other row's values, so
+the promotion is kept with the older attribution until a format change stores them.
 
 Not reachable: `hidden` true. On Postgres a role that row-level security keeps from reading `guest_sources` reads it
 true and guest admission refuses with `writer_coordinator_required`; the store has no roles (named loss 32m-5 of
