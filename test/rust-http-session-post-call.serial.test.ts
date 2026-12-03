@@ -114,6 +114,23 @@ describe('a call whose owner changed while it ran, on a front with no store of i
     });
   }
 
+  test('the owner\'s key revoked, or rebound to another member, while the call ran: refused on both fronts', async () => {
+    const row = { value: { id: 'key-example', member_id: OWNER, revoked_at: null, grant_revision: 3 } as Record<string, unknown> | null };
+    for (const kind of ['served', 'owner_client'] as const) {
+      owner.value = OWNER;
+      const engine = { ...front(kind), readActiveAccessTokenByHash: async () => row.value };
+      const run = (change: () => void) => withHttpPrincipalSession(engine as never, 'bearer', async () => { change(); return done; }, { id: OWNER }, 3) as Promise<{ isError?: boolean }>;
+      const steady = await run(() => {});
+      const revoked = await run(() => { row.value = null; });
+      row.value = { id: 'key-example', member_id: OWNER, revoked_at: null, grant_revision: 3 };
+      const rebound = await run(() => { row.value = { id: 'key-example', member_id: OTHER, revoked_at: null, grant_revision: 3 }; });
+      row.value = { id: 'key-example', member_id: OWNER, revoked_at: null, grant_revision: 3 };
+      const rescoped = await run(() => { row.value = { id: 'key-example', member_id: OWNER, revoked_at: null, grant_revision: 4 }; });
+      expect({ kind, steady: steady.isError, revoked: revoked.isError, rebound: rebound.isError, rescoped: rescoped.isError })
+        .toEqual({ kind, steady: undefined, revoked: true, rebound: true, rescoped: true });
+    }
+  });
+
   test('a result that is not a tool result is refused with the typed error instead', async () => {
     owner.value = OWNER;
     const got = await failure(withHttpPrincipalSession(front('owner_client') as never, 'bearer', async () => { owner.value = OTHER; return 'ran'; }, { id: OWNER }));
