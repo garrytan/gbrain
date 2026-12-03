@@ -41,6 +41,8 @@ export const readEmbedBacklogRows: Member<'readEmbedBacklogRows'> = async (brain
 /** The unchanged-body recheck (engine-sql/doctor-derived.ts listBodyRecheckGroups, readBodyRecheckPage, listBodyRecheckVersions). */
 export const listBodyRecheckGroups: Member<'listBodyRecheckGroups'> = async (brain) =>
   storeCall({ member: 'listBodyRecheckGroups' }, () => brain.listBodyRecheckGroups());
+export const countReusedManagedAtoms: Member<'countReusedManagedAtoms'> = async brain =>
+  storeCall({ member: 'countReusedManagedAtoms' }, async () => Number(await brain.countReusedManagedAtoms()));
 export const readBodyRecheckPage: Member<'readBodyRecheckPage'> = async (brain, pageId) =>
   storeCall({ member: 'readBodyRecheckPage' }, () => brain.readBodyRecheckPage(Number(pageId)));
 export const listBodyRecheckVersions: Member<'listBodyRecheckVersions'> = async (brain, pageId) =>

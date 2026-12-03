@@ -299,6 +299,7 @@
           "countReferrerRows: (target: { sources: readonly string[]; slugs: readonly string[]; }, scope: ReferrerRowScope) => Promise<number>",
           "countRelinkCandidates: (sourceId: string) => Promise<number>",
           "countRepoBoundSources: () => Promise<number>",
+          "countReusedManagedAtoms: () => Promise<number>",
           "countRowTrustTiers: (table: TrustTierTable) => Promise<RowTrustTierCount[]>",
           "countSafeIndexPending: (sourceIds?: string[]) => Promise<RebuildableCounts>",
           "countSearchVectorRows: () => Promise<{ pages: number; chunks: number; }>",
@@ -1063,6 +1064,7 @@
           "listLiveDreamCycleLocks: (graceSecs: number) => Promise<LiveDreamCycleLock[]>",
           "listLiveDuplicateRows: (sourceId: string, factIds: readonly number[], visibility: string, fingerprint: string) => Promise<LiveDuplicateRow[]>",
           "listLiveEmbedSegments: (pageId: number) => Promise<LiveEmbedSegmentRow[]>",
+          "listLiveEntityPages: (sourceId: string, slugs: string[]) => Promise<LiveEntityPageRow[]>",
           "listLiveFencePageIds: (pageIds: readonly number[]) => Promise<number[]>",
           "listLiveGenerationItems: (key: GenerationRowKey) => Promise<Array<{ item_key: string; identity_hash: string; }>>",
           "listLiveGenerationRetirements: (sourceIds: string[], restoreDays: number) => Promise<GenerationRetirementRow[]>",
@@ -1335,7 +1337,7 @@
           "listSharedSkillPackRoots: (hostId: string) => Promise<SharedSkillPackRoot[]>",
           "listSimilarActiveFacts: (opts: { sourceId: string; factId: number; remote: boolean; excludePrivate: boolean; minCosine: number; limit: number; }) => Promise<SimilarActiveFacts>",
           "listSingleFactMetadata: (opts: { sourceId: string; ids: number[]; remoteFloor: boolean; }) => Promise<SingleFactMetadataRow[]>",
-          "listSlotRows: (scope: FactPoolScope, slots: ReadonlyArray<{ source_id: string; entity_slug: string; dimension: string; }>) => Promise<SlotFactRow[]>",
+          "listSlotRows: (scope: FactPoolScope, slots: ReadonlyArray<{ source_id: string; entity_slug: string; dimension: string; }>, opts?: SlotRowsOptions) => Promise<SlotFactRow[]>",
           "listSlugAliases: (sourceId: string) => Promise<SlugAliasRow[]>",
           "listSlugPathCandidates: (sourceIds: string[] | null) => Promise<SlugPathCandidate[]>",
           "listSlugSpellingCandidates: (afterId: number) => Promise<SlugSpellingCandidateRow[]>",
@@ -3753,6 +3755,7 @@
           "countReferrerRows: (target: { sources: readonly string[]; slugs: readonly string[]; }, scope: ReferrerRowScope) => Promise<number>",
           "countRelinkCandidates: (sourceId: string) => Promise<number>",
           "countRepoBoundSources: () => Promise<number>",
+          "countReusedManagedAtoms: () => Promise<number>",
           "countRowTrustTiers: (table: TrustTierTable) => Promise<RowTrustTierCount[]>",
           "countSafeIndexPending: (sourceIds?: string[]) => Promise<RebuildableCounts>",
           "countSearchVectorRows: () => Promise<{ pages: number; chunks: number; }>",
@@ -4519,6 +4522,7 @@
           "listLiveDreamCycleLocks: (graceSecs: number) => Promise<LiveDreamCycleLock[]>",
           "listLiveDuplicateRows: (sourceId: string, factIds: readonly number[], visibility: string, fingerprint: string) => Promise<LiveDuplicateRow[]>",
           "listLiveEmbedSegments: (pageId: number) => Promise<LiveEmbedSegmentRow[]>",
+          "listLiveEntityPages: (sourceId: string, slugs: string[]) => Promise<LiveEntityPageRow[]>",
           "listLiveFencePageIds: (pageIds: readonly number[]) => Promise<number[]>",
           "listLiveGenerationItems: (key: GenerationRowKey) => Promise<{ item_key: string; identity_hash: string; }[]>",
           "listLiveGenerationRetirements: (sourceIds: string[], restoreDays: number) => Promise<GenerationRetirementRow[]>",
@@ -4791,7 +4795,7 @@
           "listSharedSkillPackRoots: (hostId: string) => Promise<SharedSkillPackRoot[]>",
           "listSimilarActiveFacts: (opts: { sourceId: string; factId: number; remote: boolean; excludePrivate: boolean; minCosine: number; limit: number; }) => Promise<SimilarActiveFacts>",
           "listSingleFactMetadata: (opts: { sourceId: string; ids: number[]; remoteFloor: boolean; }) => Promise<SingleFactMetadataRow[]>",
-          "listSlotRows: (scope: FactPoolScope, slots: ReadonlyArray<{ source_id: string; entity_slug: string; dimension: string; }>) => Promise<SlotFactRow[]>",
+          "listSlotRows: (scope: FactPoolScope, slots: ReadonlyArray<{ source_id: string; entity_slug: string; dimension: string; }>, opts?: SlotRowsOptions) => Promise<SlotFactRow[]>",
           "listSlugAliases: (sourceId: string) => Promise<SlugAliasRow[]>",
           "listSlugPathCandidates: (sourceIds: string[] | null) => Promise<SlugPathCandidate[]>",
           "listSlugSpellingCandidates: (afterId: number) => Promise<SlugSpellingCandidateRow[]>",
@@ -8816,6 +8820,7 @@
           "countReferrerRows: (target: { sources: readonly string[]; slugs: readonly string[]; }, scope: LinkTemporalSql.ReferrerRowScope) => Promise<number>",
           "countRelinkCandidates: (sourceId: string) => Promise<number>",
           "countRepoBoundSources: () => Promise<number>",
+          "countReusedManagedAtoms: () => Promise<number>",
           "countRowTrustTiers: (table: DoctorFactsTrustSql.TrustTierTable) => Promise<DoctorFactsTrustSql.RowTrustTierCount[]>",
           "countSafeIndexPending: (sourceIds?: string[]) => Promise<DoctorDerivedSql.RebuildableCounts>",
           "countSearchVectorRows: () => Promise<{ pages: number; chunks: number; }>",
@@ -9580,6 +9585,7 @@
           "listLiveDreamCycleLocks: (graceSecs: number) => Promise<DreamCycleSql.LiveDreamCycleLock[]>",
           "listLiveDuplicateRows: (sourceId: string, factIds: readonly number[], visibility: string, fingerprint: string) => Promise<LiveDuplicateRow[]>",
           "listLiveEmbedSegments: (pageId: number) => Promise<LiveEmbedSegmentRow[]>",
+          "listLiveEntityPages: (sourceId: string, slugs: string[]) => Promise<LiveEntityPageRow[]>",
           "listLiveFencePageIds: (pageIds: readonly number[]) => Promise<number[]>",
           "listLiveGenerationItems: (key: GenerationRowKey) => Promise<Array<{ item_key: string; identity_hash: string; }>>",
           "listLiveGenerationRetirements: (sourceIds: string[], restoreDays: number) => Promise<DoctorDerivedSql.GenerationRetirementRow[]>",
@@ -9852,7 +9858,7 @@
           "listSharedSkillPackRoots: (hostId: string) => Promise<SharedSkillPackRoot[]>",
           "listSimilarActiveFacts: (opts: { sourceId: string; factId: number; remote: boolean; excludePrivate: boolean; minCosine: number; limit: number; }) => Promise<SimilarActiveFacts>",
           "listSingleFactMetadata: (opts: { sourceId: string; ids: number[]; remoteFloor: boolean; }) => Promise<SingleFactMetadataRow[]>",
-          "listSlotRows: (scope: FactPoolScope, slots: ReadonlyArray<{ source_id: string; entity_slug: string; dimension: string; }>) => Promise<SlotFactRow[]>",
+          "listSlotRows: (scope: FactPoolScope, slots: ReadonlyArray<{ source_id: string; entity_slug: string; dimension: string; }>, opts?: SlotRowsOptions) => Promise<SlotFactRow[]>",
           "listSlugAliases: (sourceId: string) => Promise<SlugAliasRow[]>",
           "listSlugPathCandidates: (sourceIds: string[] | null) => Promise<DoctorPagesSql.SlugPathCandidate[]>",
           "listSlugSpellingCandidates: (afterId: number) => Promise<SlugSpellingCandidateRow[]>",
@@ -14996,6 +15002,7 @@
           "countReferrerRows: (target: { sources: readonly string[]; slugs: readonly string[]; }, scope: linkTemporalImpl.ReferrerRowScope) => Promise<number>",
           "countRelinkCandidates: (sourceId: string) => Promise<number>",
           "countRepoBoundSources: () => Promise<number>",
+          "countReusedManagedAtoms: () => Promise<number>",
           "countRowTrustTiers: (table: doctorFactsTrustImpl.TrustTierTable) => Promise<doctorFactsTrustImpl.RowTrustTierCount[]>",
           "countSafeIndexPending: (sourceIds?: string[]) => Promise<doctorDerivedImpl.RebuildableCounts>",
           "countSearchVectorRows: () => Promise<{ pages: number; chunks: number; }>",
@@ -15761,6 +15768,7 @@
           "listLiveDreamCycleLocks: (graceSecs: number) => Promise<dreamCycleImpl.LiveDreamCycleLock[]>",
           "listLiveDuplicateRows: (sourceId: string, factIds: readonly number[], visibility: string, fingerprint: string) => Promise<repairAppliesImpl.LiveDuplicateRow[]>",
           "listLiveEmbedSegments: (pageId: number) => Promise<segmentedWritesImpl.LiveEmbedSegmentRow[]>",
+          "listLiveEntityPages: (sourceId: string, slugs: string[]) => Promise<factsTrustImpl.LiveEntityPageRow[]>",
           "listLiveFencePageIds: (pageIds: readonly number[]) => Promise<number[]>",
           "listLiveGenerationItems: (key: generationsImpl.GenerationRowKey) => Promise<{ item_key: string; identity_hash: string; }[]>",
           "listLiveGenerationRetirements: (sourceIds: string[], restoreDays: number) => Promise<doctorDerivedImpl.GenerationRetirementRow[]>",
@@ -16033,7 +16041,7 @@
           "listSharedSkillPackRoots: (hostId: string) => Promise<writeMiscImpl.SharedSkillPackRoot[]>",
           "listSimilarActiveFacts: (opts: { sourceId: string; factId: number; remote: boolean; excludePrivate: boolean; minCosine: number; limit: number; }) => Promise<factsPurgeImpl.SimilarActiveFacts>",
           "listSingleFactMetadata: (opts: { sourceId: string; ids: number[]; remoteFloor: boolean; }) => Promise<factsPurgeImpl.SingleFactMetadataRow[]>",
-          "listSlotRows: (scope: factsTrustImpl.FactPoolScope, slots: ReadonlyArray<{ source_id: string; entity_slug: string; dimension: string; }>) => Promise<factsRecallImpl.SlotFactRow[]>",
+          "listSlotRows: (scope: factsTrustImpl.FactPoolScope, slots: ReadonlyArray<{ source_id: string; entity_slug: string; dimension: string; }>, opts?: factsRecallImpl.SlotRowsOptions) => Promise<factsRecallImpl.SlotFactRow[]>",
           "listSlugAliases: (sourceId: string) => Promise<aliasFanoutReadsImpl.SlugAliasRow[]>",
           "listSlugPathCandidates: (sourceIds: string[] | null) => Promise<doctorPagesImpl.SlugPathCandidate[]>",
           "listSlugSpellingCandidates: (afterId: number) => Promise<slugSpellingRepairImpl.SlugSpellingCandidateRow[]>",
@@ -18892,7 +18900,7 @@
         "kind": "type",
         "name": "CatalogHandleOptions",
         "signature": [
-          "{ audience?: \"owner\" | \"others\" | undefined; home?: string | undefined; failOpen?: boolean | undefined; deadlineMs?: number | undefined; sessionTokenBudget?: number | undefined; loadHint?: string | undefined; readRoot?: string | undefined; hidden?: readonly string[] | undefined; namesOnly?: boolean | undefined; explainTarget?: string | undefined; router?: boolean | undefined; offline?: boolean | undefined; env?: NodeJS.ProcessEnv | undefined; now?: (() => number) | undefined; }"
+          "{ audience?: \"owner\" | \"others\" | undefined; home?: string | undefined; failOpen?: boolean | undefined; deadlineMs?: number | undefined; sessionTokenBudget?: number | undefined; loadHint?: string | undefined; readRoot?: string | undefined; hidden?: readonly string[] | undefined; namesOnly?: boolean | undefined; explainTarget?: string | undefined; router?: boolean | \"openclaw\" | undefined; offline?: boolean | undefined; env?: NodeJS.ProcessEnv | undefined; now?: (() => number) | undefined; }"
         ]
       },
       {
@@ -18912,7 +18920,7 @@
         "kind": "type",
         "name": "CatalogTurnOptions",
         "signature": [
-          "{ audience?: \"owner\" | \"others\" | undefined; failOpen?: boolean | undefined; deadlineMs?: number | undefined; sessionTokenBudget?: number | undefined; loadHint?: string | undefined; readRoot?: string | undefined; hidden?: readonly string[] | undefined; namesOnly?: boolean | undefined; explainTarget?: string | undefined; router?: boolean | undefined; offline?: boolean | undefined; now?: (() => number) | undefined; }"
+          "{ audience?: \"owner\" | \"others\" | undefined; failOpen?: boolean | undefined; deadlineMs?: number | undefined; sessionTokenBudget?: number | undefined; loadHint?: string | undefined; readRoot?: string | undefined; hidden?: readonly string[] | undefined; namesOnly?: boolean | undefined; explainTarget?: string | undefined; router?: boolean | \"openclaw\" | undefined; offline?: boolean | undefined; now?: (() => number) | undefined; }"
         ]
       },
       {
@@ -19004,7 +19012,7 @@
           "now?: (() => number) | undefined",
           "offline?: boolean | undefined",
           "readRoot?: string | undefined",
-          "router?: boolean | undefined",
+          "router?: boolean | \"openclaw\" | undefined",
           "sessionTokenBudget?: number | undefined"
         ],
         "name": "ResolveOptions"

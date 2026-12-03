@@ -196,6 +196,7 @@ pub use crate::env::{Env, SystemEnv};
 pub use crate::error::{Result, StoreError};
 pub use crate::format::{
     FORMAT_VERSION, FORMAT_VERSIONS, FormatRecord, LOG_FORMAT_VERSION, OPENED_FORMATS,
+    SEEDED_FORMAT_VERSION,
 };
 pub use crate::kv::{FileBackend, Kv, KvRead, KvWrite};
 pub use crate::write_origin::WriteOrigin;
@@ -242,6 +243,12 @@ pub struct OpenOptions {
     /// multi-user mode (`multiuser` or its config row, I-0.v2); off, or with the mode off, the store writes, reads
     /// and returns exactly what it did before they existed.
     pub multiuser_writes: MultiUserWrites,
+    /// Leave the format number of a store that holds a seed record as the store has it, instead of moving it to
+    /// `format::SEEDED_FORMAT_VERSION` (`seed::mark_seeded_at_open`). For the seed that resumes a partial store: it
+    /// checks that the build and the schema match the ones that started the seed before it writes a row, and a build
+    /// that refuses the resume must leave a store the build that started the seed still opens. The seed's first write
+    /// to the store moves it (`seed::claim`, the follow writers), so no row of this build is stored at the native number.
+    pub keep_seed_format: bool,
     /// False: the directory must already hold a brain (its record file); `open_dir` creates no file or folder
     /// and refuses with `store_missing` otherwise, also when the store moves away during the open. True (the default) creates a missing brain, as before.
     pub create_missing: bool,
@@ -286,6 +293,7 @@ impl Default for OpenOptions {
             multiuser: false,
             withhold_serialized_transactions: false,
             multiuser_writes: MultiUserWrites::default(),
+            keep_seed_format: false,
             create_missing: true,
             replica_ack_env: Vec::new(),
         }
@@ -432,7 +440,10 @@ fn open_records_as(
 fn upgrade_before_occ(kv: &dyn Kv, known: &[u32]) -> Result<()> {
     let stored: Option<StoredFormat> = get_json(&*kv.snapshot()?, &keys::meta("format"))?;
     match stored {
-        Some(s) if known.contains(&s.format_version) && s.format_version < FORMAT_VERSION => {
+        Some(s)
+            if known.contains(&s.format_version)
+                && format::needs_native_upgrade(s.format_version) =>
+        {
             upgrade_format(kv).map(|_| ())
         }
         _ => Ok(()),
@@ -794,7 +805,9 @@ impl Store {
                     kv.enable_commit_log(log_settings())?;
                     log_enabled = true;
                 }
-                let stored = if log.base_format < FORMAT_VERSION {
+                // A native base below this build's format is upgraded to `FORMAT_VERSION`; a seeded store's number
+                // (`format::SEEDED_FORMAT_VERSION`) is not a step in that line, so a log brain over one is not upgraded.
+                let stored = if format::needs_native_upgrade(log.base_format) {
                     if fail_closed {
                         return Err(primary::not_served_open("upgrade the store format"));
                     }
@@ -813,13 +826,23 @@ impl Store {
                         "the format record names a commit log on a format without one",
                     ));
                 }
-                let stored = if stored.format_version < FORMAT_VERSION {
+                // A native store below this build's format is upgraded to `FORMAT_VERSION`; a seeded store is not a step in
+                // that line (`format::SEEDED_FORMAT_VERSION`), and a native store that holds a seed record from an
+                // earlier build moves to the seeded number after the upgrade (`seed::mark_seeded_at_open`).
+                let stored = if format::needs_native_upgrade(stored.format_version) {
                     if fail_closed {
                         return Err(primary::not_served_open("upgrade the store format"));
                     }
                     upgrade_format(&*kv)?
                 } else {
                     stored
+                };
+                // A fail-closed open writes nothing (`primary.rs`), so it leaves the number where it is; the next open
+                // that may write moves it.
+                let stored = if options.keep_seed_format || fail_closed {
+                    stored
+                } else {
+                    seed::mark_seeded_at_open(&*kv, stored)?
                 };
                 (held_assumed, mirror_dropped_assumed) = open_native_marks(&*kv, fail_closed)?;
                 (stored, false)
@@ -841,7 +864,10 @@ impl Store {
                 } else {
                     put_json(&mut *tx, &keys::meta("format"), &fresh)?;
                     // This build's store: its own source writers hold (`owner_only_marks::mark_native_at_open`).
-                    tx.put(&owner_only_marks::native_key(), b"1")?;
+                    tx.put(
+                        &owner_only_marks::native_key(),
+                        owner_only_marks::NATIVE_VERSION,
+                    )?;
                     seed(&mut *tx, &*env, &options)?;
                     tx.commit()?;
                     (fresh, true)
@@ -1091,6 +1117,14 @@ impl Store {
 
     pub fn brain_id(&self) -> String {
         self.info().brain_id
+    }
+
+    /// A seed call moved the committed store to the seeded-store number (`seed::publish_seeded_format`).
+    pub(crate) fn set_format_version(&self, version: u32) {
+        self.info
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .format_version = version;
     }
 
     /// A restore gave the committed store a fresh brain id (`restore_quarantine`).
@@ -1672,7 +1706,8 @@ pub const DEFAULT_WRITE_GATE_DETECTOR_VERSION: u32 = 2;
 /// record, `keyword/pending.rs`), 13 or older to 14 deletes the legacy word postings
 /// (`legacy_postings.rs`) and 14 to 20 writes nothing (a brain before 20 has no pre-folded
 /// keyword key, `keyword/prefold.rs`). The format record is re-read inside the transaction:
-/// another handle on the same records may have upgraded the brain first.
+/// another handle on the same records may have upgraded the brain first. A seeded store (`SEEDED_FORMAT_VERSION`) is
+/// not upgraded: the seed moves a store to that number (`seed::mark_seeded_at_open`) after its native upgrade.
 fn upgrade_format(kv: &dyn Kv) -> Result<StoredFormat> {
     upgrade_format_to(kv, FORMAT_VERSION)
 }
@@ -1691,7 +1726,7 @@ fn upgrade_format_to(kv: &dyn Kv, target: u32) -> Result<StoredFormat> {
         .log
         .map_or(stored.format_version, |log| log.base_format);
     format::check_version(base)?;
-    if base >= target {
+    if format::is_seeded(base) || base >= target {
         return Ok(stored);
     }
     if base == 1 {
@@ -1769,6 +1804,12 @@ fn upgrade_format_to(kv: &dyn Kv, target: u32) -> Result<StoredFormat> {
         None => stored.format_version = target,
     }
     put_json(&mut *tx, &keys::meta("format"), &stored)?;
+    // A store an earlier build seeded (it holds a seed record) moves to the seeded number in this same transaction,
+    // so no commit leaves it at the native number, where a build of the native line would open it and read it
+    // without its row marks. This holds for an open that keeps the seed's number too: the upgrade has already
+    // changed that number, so no build that opened the store before can open it now.
+    seed::set_seeded_format_if_seeded(&mut *tx)?;
+    let stored = get_json(&*tx, &keys::meta("format"))?.unwrap_or(stored);
     tx.commit()?;
     Ok(stored)
 }
@@ -2278,11 +2319,12 @@ mod older_build_tests {
             assert_refused(&dir, &known, n + 1);
             let _ = fs::remove_dir_all(dir.parent().unwrap());
         }
-        // This build's own list: every format from 1 to 9, then 12, 13, 14 and its own (formats 10,
-        // 11, 15, 17 and 19 belong to other lanes, 16 is void and 18 is the commit log format, which
-        // `OPENED_FORMATS` lists and `FORMAT_VERSIONS` does not).
+        // This build's own list: every format from 1 to 9, then 12, 13, 14, the seeded-store number and its own
+        // (formats 10, 11, 15 and 17 belong to other lanes, 16 is void and 18 is the commit log format, which
+        // `OPENED_FORMATS` lists and `FORMAT_VERSIONS` does not; 19 is the seeded-store number,
+        // `format::SEEDED_FORMAT_VERSION`, which no build of the native line knows).
         let mut own: Vec<u32> = (1..=9).collect();
-        own.extend([12, 13, 14, FORMAT_VERSION]);
+        own.extend([12, 13, 14, format::SEEDED_FORMAT_VERSION, FORMAT_VERSION]);
         assert_eq!(FORMAT_VERSIONS, own.as_slice());
     }
 }

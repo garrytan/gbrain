@@ -431,6 +431,7 @@ export const FACTS_MEMBERS = {
   lockSourceShared: 'facts',
   listOversizedStaleFacts: 'facts',
   listLivePersonTitles: 'facts',
+  listLiveEntityPages: 'facts',
   readLiveFactEntityPage: 'facts',
   lockAgentWritebackSetting: 'facts',
   listFactsToRetireFromPage: 'facts',

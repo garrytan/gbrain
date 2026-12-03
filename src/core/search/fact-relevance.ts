@@ -257,9 +257,14 @@ export async function countUncomparableFacts(engine: BrainEngine, scope: FactPoo
  * the pool's read policy, so a row the caller cannot see never shapes a window the caller sees; ordered by valid_from, id.
  * A row whose stored valid_until has passed still ends the value before it; withdrawn and superseded rows never do.
  */
-export async function readSlotRows(engine: BrainEngine, scope: FactPoolScope, slots: ReadonlyArray<{ source_id: string; entity_slug: string; dimension: string }>): Promise<Array<SlotRow & Omit<FactCandidate, 'entity'>>> {
+export async function readSlotRows(
+  engine: BrainEngine,
+  scope: FactPoolScope,
+  slots: ReadonlyArray<{ source_id: string; entity_slug: string; dimension: string }>,
+  opts?: { includeScoped?: boolean },
+): Promise<Array<SlotRow & Omit<FactCandidate, 'entity'>>> {
   if (!slots.length) return [];
-  return engine.listSlotRows(scope, slots);
+  return engine.listSlotRows(scope, slots, opts);
 }
 
 /** Maximum dated facts read per branch for one entity in the general temporal-history arm. */

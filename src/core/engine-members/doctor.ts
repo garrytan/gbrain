@@ -110,6 +110,8 @@ export interface DoctorMembers {
   readAtomProvenanceCounts(): Promise<DoctorDerivedSql.AtomProvenanceCounts | undefined>;
   /** The unchanged-body recheck's drifted atom groups of live inline pages, by page id then source hash (at most 200). */
   listBodyRecheckGroups(): Promise<DoctorDerivedSql.BodyRecheckGroup[]>;
+  /** The drifted managed atoms of live pages a run reused at the page's current content (#10886): counted as unchanged, not in the groups. */
+  countReusedManagedAtoms(): Promise<number>;
   /** The body storage and body columns of the page with this id, or null. */
   readBodyRecheckPage(pageId: number): Promise<DoctorDerivedSql.BodyRecheckPage | null>;
   /** The newest 20 inline versions of the page that hold a body, newest first. */

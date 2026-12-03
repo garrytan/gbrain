@@ -2,7 +2,7 @@
  * The facts write-path, repair and fence-cycle members (src/core/engine-sql/facts-trust.ts, facts-repair.ts and
  * facts-cycle.ts), served from the facts store (rust/crates/gbrain-store/src/facts/write_path.rs):
  * `listLivePageTitles`, `listPageAliasNames`, `listCaptureDuplicateCandidates`, `computeFactFingerprints`,
- * `listOversizedStaleFacts`, `listLivePersonTitles`, `listFenceRowClaims`, `adoptFactIntoFence`,
+ * `listOversizedStaleFacts`, `listLivePersonTitles`, `listLiveEntityPages`, `listFenceRowClaims`, `adoptFactIntoFence`,
  * `readSourceCheckoutPath`, `listPageStates` and `countSegmentedVersionsOfPage`, plus `readPendingWriteReceipt` (the
  * persistence request store) and `lockSourceShared`.
  *
@@ -13,6 +13,8 @@
 import type { BrainEngine } from '../../engine.ts';
 import { assertStoreSerializedTransactions, storeCall, type StoreMember } from './common.ts';
 import { readWriteRequest } from './persistence.ts';
+import { storePageTextPolicy } from './private-provenance.ts';
+import { privatePagesFilterFragment, withoutCallerAccess } from '../../search/private-visibility.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 
@@ -31,6 +33,13 @@ export const listPageAliasNames: Member<'listPageAliasNames'> = async (brain, so
 export const listLivePersonTitles: Member<'listLivePersonTitles'> = async (brain, sourceId, slugs) => {
   if (!slugs.length) return [];
   return storeCall({ member: 'listLivePersonTitles' }, () => brain.listLivePersonTitles({ sourceId, slugs: [...slugs] }));
+};
+
+/** The no-caller page policy, whatever the caller: `world_readable` is whether every reader of the source can read the page. */
+export const listLiveEntityPages: Member<'listLiveEntityPages'> = async (brain, sourceId, slugs) => {
+  if (!slugs.length) return [];
+  const policy = withoutCallerAccess(() => storePageTextPolicy('listLiveEntityPages', () => privatePagesFilterFragment('p'), { noReaders: true }));
+  return storeCall({ member: 'listLiveEntityPages', sourceId }, () => brain.listLiveEntityPages({ sourceId, slugs: [...slugs], policy }));
 };
 
 export const listCaptureDuplicateCandidates: Member<'listCaptureDuplicateCandidates'> = async (brain, opts) => {

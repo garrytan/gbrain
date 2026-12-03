@@ -39,6 +39,10 @@ export interface StoreOpenOptions {
   writeOrigin?: boolean;
   /** This machine's host id, the write origin the sub-switches stamp; sent only with one of them. */
   hostId?: string;
+  /** False: the directory must already hold a brain (the open rejects `store_missing`). */
+  createMissing?: boolean;
+  /** Leave a store that holds a seed record at the format number it has (`OpenRustStoreOptions.keepSeedFormat`). */
+  keepSeedFormat?: boolean;
 }
 
 /**
@@ -149,6 +153,12 @@ export interface RustStore {
     seedId: string, relation: string, generation: number, lo: string | null, hi: string | null,
     rows: SeedRow[], digests: SeedDigest[],
   ): Promise<SeedFollowResult>;
+  /**
+   * The id of the seed that owns this store (the seed record every follow call checks), or null for a store no seed has
+   * written to. Read only (rust/docs/store/seed.md). An addon built before this read lacks it: the call rejects, never
+   * guesses. Not a BrainEngine member.
+   */
+  storedSeedId(): Promise<string | null>;
   /** The entry count and digest of the digest entries with a sort key in `[lo, hi)` (hex; null is unbounded). */
   relationDigest(seedId: string, relation: string, lo: string | null, hi: string | null): Promise<SeedIntervalDigest>;
   /**
@@ -369,17 +379,33 @@ export interface SeedImportResult {
 
 const NO_HELD_RECORD = 'this addon has no seedOwnerOnlyHeld: install the addon built with this gbrain';
 
+const NO_STORED_SEED_ID = 'this addon has no storedSeedId: install the addon built with this gbrain';
+
+/** How a caller opens the store beyond its path. */
+export interface OpenRustStoreOptions {
+  /**
+   * Leave a store that holds a seed record at the format number it has. The shadow seed passes it when it opens a
+   * store it may resume: it checks the build and the schema before it writes a row, and its first write moves the
+   * store to the seeded-store number (rust/docs/store/format.md, format 19).
+   */
+  keepSeedFormat?: boolean;
+  /** A created brain records this as its embedding identity; an existing brain keeps its own. */
+  embedding?: { model: string; dimensions: number };
+  /** False: the directory must already hold a brain; nothing is created and the open rejects `store_missing`. */
+  createMissing?: boolean;
+  /** This machine's write origin: its host id, or a way to mint one when the store resolves multi-user mode on and none was sent. */
+  origin?: { hostId?: string; mint?: () => string };
+  /** Test seam (groundwork G1): the store reports no `serialized_transactions`, so every lock skip refuses. */
+  withholdSerializedTransactions?: boolean;
+  /** The brain's folders are unseeded (served-brain gating): the opened brain and its read lane are marked (`markFoldersUnseeded`). */
+  foldersUnseeded?: boolean;
+}
+
 /**
  * Opens (or creates) the brain store at `databasePath`. A second open of the same directory rejects `rust_store_locked`.
- * A created brain records `embedding` as its embedding identity; an existing brain keeps its own.
+ * A created brain records `options.embedding` as its embedding identity; an existing brain keeps its own.
  */
-export async function openRustStore(
-  addon: object,
-  databasePath: string,
-  embedding?: { model: string; dimensions: number },
-  origin?: { hostId?: string; mint?: () => string },
-  opts: { createMissing?: boolean; withholdSerializedTransactions?: boolean; foldersUnseeded?: boolean } = {},
-): Promise<RustStore> {
+export async function openRustStore(addon: object, databasePath: string, options: OpenRustStoreOptions = {}): Promise<RustStore> {
   const { Pool, Brain } = addon as StoreAddon;
   const pool = new Pool(STORE_POOL_THREADS, STORE_READ_THREADS);
   const brain = new Brain(pool);
@@ -407,23 +433,24 @@ export async function openRustStore(
     const base = {
       schemaVersion: LATEST_SCHEMA_VERSION, createdBy: 'gbrain', chunkStrategy: SEED_CHUNK_STRATEGY,
       writeGateDetectorVersion: WRITE_GATE_DETECTOR_VERSION,
-      ...(embedding ? { embeddingModel: embedding.model, embeddingDimensions: embedding.dimensions } : {}),
+      ...(options.embedding ? { embeddingModel: options.embedding.model, embeddingDimensions: options.embedding.dimensions } : {}),
       // The environment half only: the store adds its own config row and reports the resolved answer (`multiuser`).
       ...(rustMultiuserFromEnv() ? { multiuser: true } : {}),
       // Sent only when the store must already be there, so every other open sends what it always sent.
-      ...(opts.createMissing === false ? { createMissing: false } : {}),
-      ...(opts.withholdSerializedTransactions ? { withholdSerializedTransactions: true } : {}),
+      ...(options.createMissing === false ? { createMissing: false } : {}),
+      ...(options.keepSeedFormat ? { keepSeedFormat: true } : {}),
+      ...(options.withholdSerializedTransactions ? { withholdSerializedTransactions: true } : {}),
     };
     let info: { multiuser?: unknown; commit_log?: unknown } | null;
     try {
-      info = await brain.open(databasePath, { ...base, ...writes(origin?.hostId) }) as typeof info;
+      info = await brain.open(databasePath, { ...base, ...writes(options.origin?.hostId) }) as typeof info;
     } catch (error) {
       // The store resolved multi-user mode on (its config row) and write origin needs this machine's id, which was not
       // sent because the mode was not known before the open: name the machine now and open again. Nothing was written.
-      const needsHost = (writeOriginOn || commitLogOn) && !origin?.hostId && origin?.mint
+      const needsHost = (writeOriginOn || commitLogOn) && !options.origin?.hostId && options.origin?.mint
         && String((error as { message?: unknown } | null)?.message ?? '').includes(HOST_ID_REQUIRED_TEXT);
       if (!needsHost) throw error;
-      info = await brain.open(databasePath, { ...base, ...writes(origin!.mint!()) }) as typeof info;
+      info = await brain.open(databasePath, { ...base, ...writes(options.origin!.mint!()) }) as typeof info;
     }
     multiuser = info?.multiuser === true;
     commitLog = info?.commit_log === true;
@@ -441,7 +468,7 @@ export async function openRustStore(
     }
   };
   const readBrain = typeof brain.withReadLane === 'function' ? brain.withReadLane() as StoreBrain : brain;
-  if (opts.foldersUnseeded === true) { markFoldersUnseeded(brain); markFoldersUnseeded(readBrain); }
+  if (options.foldersUnseeded === true) { markFoldersUnseeded(brain); markFoldersUnseeded(readBrain); }
   return {
     brain,
     readBrain,
@@ -457,6 +484,10 @@ export async function openRustStore(
     holdOwnerOnly: seedId => call('seedOwnerOnlyHeld', () => {
       if (typeof brain.seedOwnerOnlyHeld !== 'function') throw new Error(NO_HELD_RECORD);
       return brain.seedOwnerOnlyHeld(seedId);
+    }),
+    storedSeedId: () => call('storedSeedId', () => {
+      if (typeof brain.storedSeedId !== 'function') throw new Error(NO_STORED_SEED_ID);
+      return brain.storedSeedId();
     }),
     replaceRelationRows: (seedId, relation, generation, keys, rows, digests) =>
       call('replaceRelationRows', () => brain.replaceRelationRows(seedId, relation, generation, keys, rows, digests)),
@@ -489,6 +520,28 @@ export async function openRustStore(
  * "Verifying a copy"). A damaged file is the `integrity` verdict, not a rejection; a file that is missing or was not
  * closed cleanly rejects `rust_store_unreadable`.
  */
+/**
+ * Which seed owns the brain directory `dir`, read through a read-only open that writes nothing (`Pool.storedSeedIdAt`): `read` is
+ * false, with no seed id, when that open cannot run (an addon built before it, a record file a crash left open, a store another
+ * handle holds, or any other failure), so the caller asks through its own open instead. Never throws.
+ */
+export async function storedSeedIdAt(addon: object, dir: string): Promise<{ read: true; seedId: string | null } | { read: false }> {
+  const { Pool } = addon as { Pool?: new (threads: number) => StorePool & { storedSeedIdAt?: (dir: string) => Promise<unknown> } };
+  if (typeof Pool !== 'function') return { read: false };
+  let pool: (StorePool & { storedSeedIdAt?: (dir: string) => Promise<unknown> }) | null = null;
+  try {
+    pool = new Pool(1);
+    if (typeof pool.storedSeedIdAt !== 'function') return { read: false };
+    const held = await pool.storedSeedIdAt(dir);
+    if (held === null || typeof held === 'string') return { read: true, seedId: held };
+    return { read: false };
+  } catch { // silent-read-ok: a read-only open that cannot run hands the question to the caller's own open, which reports its error
+    return { read: false };
+  } finally {
+    await pool?.shutdown(STORE_SHUTDOWN_WAIT_MS).then(() => undefined, () => undefined);
+  }
+}
+
 export async function verifyStoreDir(addon: object, dir: string, expected?: StoreSnapshotManifest): Promise<StoreVerifyReport> {
   const { Pool } = addon as { Pool: new (threads: number) => StorePool & { verifyStoreDir?: (dir: string, options: object) => Promise<unknown> } };
   const pool = new Pool(1);

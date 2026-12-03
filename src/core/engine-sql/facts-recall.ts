@@ -11,7 +11,7 @@
  * pins the new text; test/engine-parity/facts-rest-sites.test.ts pins the rows).
  */
 import { CONVERSATION_SLOT_SQL } from '../chronicle/ontology.ts';
-import type { SlotRow } from '../facts/slots.ts';
+import { SCOPED_SLOT_BASES, type SlotRow } from '../facts/slots.ts';
 import type { FactCandidate } from '../search/fact-relevance.ts';
 import type { HnswIterativeScanMode } from '../search/hnsw-iterative-scan.ts';
 import { RETRACTION } from '../search/saved-facts-match.ts';
@@ -47,6 +47,9 @@ export async function readFactsEmbeddingColumn(raw: EngineRawRead): Promise<{ ty
 }
 
 export type SlotFactRow = SlotRow & Omit<FactCandidate, 'entity'>;
+
+/** `includeScoped`: a slot of a SCOPED_SLOT_BASES dimension (lead, vendor) also matches the rows of its `base:scope` dimensions. */
+export interface SlotRowsOptions { includeScoped?: boolean }
 export type CueFactRow = FactCandidate;
 export type { FactRowSqlShape };
 export type PoolFactRow = FactCandidate & { similarity?: number | null };
@@ -150,12 +153,22 @@ export async function listNearestFacts(raw: EngineRawRead, transaction: EngineRa
  * has passed still ends the value before it; withdrawn and superseded rows never do.
  */
 export async function listSlotRows(raw: EngineRawRead, scope: FactPoolScope,
-  slots: ReadonlyArray<{ source_id: string; entity_slug: string; dimension: string }>): Promise<SlotFactRow[]> {
+  slots: ReadonlyArray<{ source_id: string; entity_slug: string; dimension: string }>, opts?: SlotRowsOptions): Promise<SlotFactRow[]> {
+  const includeScoped = opts?.includeScoped === true && slots.some(s => SCOPED_SLOT_BASES.has(s.dimension));
+  const slotSources = slots.map(s => s.source_id), slotEntities = slots.map(s => s.entity_slug), slotDimensions = slots.map(s => s.dimension);
+  const match = includeScoped
+    ? sqlFragment`EXISTS (
+         SELECT 1 FROM unnest(${slotSources}::text[], ${slotEntities}::text[], ${slotDimensions}::text[]) AS s(source_id, entity_slug, dimension)
+         WHERE f.source_id = s.source_id AND f.entity_slug = s.entity_slug
+           AND (f.dimension = s.dimension OR (s.dimension = ANY(${[...SCOPED_SLOT_BASES]}::text[]) AND f.dimension LIKE s.dimension || ':%'))
+       )`
+    : sqlFragment`(f.source_id, f.entity_slug, f.dimension) IN (SELECT * FROM unnest(${slotSources}::text[], ${slotEntities}::text[], ${slotDimensions}::text[]))`;
   const { text, params } = renderFragment(sqlFragment`SELECT ${trustedSql(FACT_POOL_COLUMNS)} FROM facts f
      WHERE ${poolWhere(scope, { includeExpired: true })} AND f.expired_at IS NULL AND f.superseded_by IS NULL AND f.dimension IS NOT NULL AND f.value_hash IS NOT NULL AND COALESCE(f.dim_status, 'active') = 'active' AND ${trustedSql(conversationSlotSql())}
-       AND (f.source_id, f.entity_slug, f.dimension) IN (SELECT * FROM unnest(${slots.map(s => s.source_id)}::text[], ${slots.map(s => s.entity_slug)}::text[], ${slots.map(s => s.dimension)}::text[]))
+       AND ${match}
      ORDER BY f.valid_from, f.id`);
-  return raw<SlotFactRow>(text, params);
+  const rows = await raw<SlotFactRow>(text, params);
+  return rows.map(r => ({ ...r, id: Number(r.id) }));
 }
 
 /**

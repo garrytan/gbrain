@@ -1801,6 +1801,10 @@ impl Store {
             state.in_flight = None;
             let at = committed?;
             self.note_commit(at);
+            // A seed call inside the transaction wrote the seeded number in the transaction's own view, so its publication
+            // (`FORMAT`, the handle) found nothing committed then. The commit is durable here, so a failure to write `FORMAT`
+            // does not fail it: the handle keeps the number `FORMAT` holds and the next writable open repairs `FORMAT`.
+            let _ = self.publish_seeded_format();
             return Ok(at);
         }
         // Every end that commits nothing below goes through this: data dropped, ids written
@@ -1901,6 +1905,10 @@ impl Store {
             && !tx.opened_read_only
         {
             self.note_commit(*at);
+            // A seed call inside the transaction wrote the seeded number in the transaction's own view, so its publication
+            // (`FORMAT`, the handle) found nothing committed then. The commit is durable here, so a failure to write `FORMAT`
+            // does not fail it: the handle keeps the number `FORMAT` holds and the next writable open repairs `FORMAT`.
+            let _ = self.publish_seeded_format();
         }
         outcome
     }

@@ -22,7 +22,7 @@ export async function unchangedBodyAtoms(engine: BrainEngine): Promise<number> {
   const groups = await engine.listBodyRecheckGroups();
   const json = <T>(v: unknown): T => (typeof v === 'string' ? JSON.parse(v) : v) as T;
   const narrative = (body: { compiled_truth: string; timeline: string | null }) => [stripFenceSections(body.compiled_truth), stripFenceSections(body.timeline ?? '')];
-  let unchanged = 0;
+  let unchanged = await engine.countReusedManagedAtoms();
   for (const group of groups) {
     const page = await engine.readBodyRecheckPage(group.page_id);
     if (!page || isSegmentedPage(page as { body_storage: BodyStorage | null }) || page.compiled_truth == null) continue;

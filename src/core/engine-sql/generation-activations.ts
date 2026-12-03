@@ -50,7 +50,7 @@ const SETTLE_MEMBER_SQL = `UPDATE derived_generation_items SET pending=false
 
 const PENDING_MEMBERS_SQL = `SELECT g.source_id, g.kind, g.owner_key, g.id AS generation_id, g.activation_id, i.item_key AS slug, i.action AS item_action, i.identity_hash AS identity
        FROM derived_generation_items i JOIN derived_generations g ON g.id=i.generation_id
-      WHERE i.pending AND g.state='live' AND g.source_id=ANY($1::text[]) AND ($2::text IS NULL OR g.kind=$2) ORDER BY g.source_id COLLATE "C", g.kind COLLATE "C", g.owner_key COLLATE "C", i.item_key COLLATE "C"`;
+      WHERE i.pending AND g.state='live' AND g.source_id=ANY($1::text[]) AND ($2::text IS NULL OR g.kind=$2) ORDER BY g.source_id COLLATE "C", g.kind COLLATE "C", g.owner_key COLLATE "C", (i.action='retired') ASC, i.item_key COLLATE "C"`;
 
 const ORPHAN_CANDIDATES_SQL = `SELECT a.source_id, a.kind, a.owner_key, a.id AS activation_id, m->>'slug' AS slug, a.created_at::text AS created_at
        FROM derived_generation_activations a CROSS JOIN LATERAL jsonb_array_elements(a.members) m
@@ -95,7 +95,7 @@ export async function settleGenerationMember(raw: EngineRawRead, activationId: s
   await raw(SETTLE_MEMBER_SQL, [activationId, slug]);
 }
 
-/** The pending items of the live generations of `sourceIds` (one kind when given), in key and item order. */
+/** The pending items of the live generations of `sourceIds` (one kind when given), in key order, a retired item after its owner's other items (#10922), then item order. */
 export async function listPendingGenerationMembers(raw: EngineRawRead, sourceIds: readonly string[], kind: string | null): Promise<PendingGenerationMemberRow[]> {
   return raw<PendingGenerationMemberRow>(PENDING_MEMBERS_SQL, [[...sourceIds], kind]);
 }

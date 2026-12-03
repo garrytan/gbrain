@@ -310,14 +310,14 @@ describe('vectors: freshness, the build lease and mixed catalogs', () => {
     expect(ids((await turn(h, 'deploy the service now', {}, { env: { PATH: process.env.PATH } })).output)).toContain('deploy');
   });
 
-  test('above 300 skills with vectors across two catalogs, shortlist ranks globally by score/cosine instead of per-catalog round-robin', async () => {
+  test('above 500 skills with vectors across two catalogs, shortlist ranks globally by score/cosine instead of per-catalog round-robin', async () => {
     embedder(req => Promise.resolve(req.texts.map(t => (t.includes('target-vec-cluster') || t === 'semantic target cluster' ? [1, 0, 0, 0] : [0, 1, 0, 0]))));
     const h = tmp();
     writeFileSync(join(h, 'config.json'), JSON.stringify({ ...CONFIG, skills: { resolver: { router: true } } }));
     const src = tmp('skvec-shortlist-');
     const big = [
       ...Array.from({ length: 35 }, (_, i) => ({ id: `big:hit-${String(i).padStart(2, '0')}`, name: `hit-${String(i).padStart(2, '0')}`, description: `Semantic target-vec-cluster skill ${i}` })),
-      ...Array.from({ length: 245 }, (_, i) => ({ id: `big:pad-${i}`, name: `pad-${i}`, description: `Unrelated big skill ${i}` })),
+      ...Array.from({ length: 445 }, (_, i) => ({ id: `big:pad-${i}`, name: `pad-${i}`, description: `Unrelated big skill ${i}` })),
     ];
     const small = Array.from({ length: 40 }, (_, i) => ({ id: `small:miss-${String(i).padStart(2, '0')}`, name: `miss-${String(i).padStart(2, '0')}`, description: `Unrelated small skill ${i}` }));
     writeFileSync(join(src, 'big.json'), JSON.stringify(big));
@@ -336,7 +336,7 @@ describe('vectors: freshness, the build lease and mixed catalogs', () => {
     expect(out.suggestions.map(s => s.id)).toEqual(['big:hit-34']);
   });
 
-  test('above 300 skills, mixed vectorized user catalog and non-vectorized project catalog keep #1 lexical project skill in shortlist', async () => {
+  test('above 500 skills, mixed vectorized user catalog and non-vectorized project catalog keep #1 lexical project skill in shortlist', async () => {
     embedder(req => Promise.resolve(req.texts.map(t => (t.includes('billing-weak') || t === 'billing widget reconciliation' ? [1, 0, 0, 0] : [0, 1, 0, 0]))));
     const h = tmp();
     writeFileSync(join(h, 'config.json'), JSON.stringify({ ...CONFIG, skills: { resolver: { router: true } } }));
@@ -348,7 +348,7 @@ describe('vectors: freshness, the build lease and mixed catalogs', () => {
         description: `Unrelated billing-weak archive helper ${i}`,
         body: `Background note mentioning billing once ${i}.`,
       })),
-      ...Array.from({ length: 250 }, (_, i) => ({
+      ...Array.from({ length: 450 }, (_, i) => ({
         id: `user:pad-${i}`,
         name: `pad-${i}`,
         description: `Unrelated helper ${i}`,
@@ -383,7 +383,7 @@ describe('vectors: freshness, the build lease and mixed catalogs', () => {
     expect(out.suggestions.map(s => s.id)).toEqual(['proj:billing-widget']);
   });
 
-  test('above 300 skills, 45 unvectorized project body hits do not evict #0 semantic or #0 lexical vectorized user skills', async () => {
+  test('above 500 skills, 45 unvectorized project body hits do not evict #0 semantic or #0 lexical vectorized user skills', async () => {
     embedder(req => Promise.resolve(req.texts.map(t => {
       if (t.includes('calendar-brief') || t === 'meeting zxq') return [1, 0, 0, 0];
       if (t.includes('zxq-exact')) return [-1, 0, 0, 0];
@@ -395,7 +395,7 @@ describe('vectors: freshness, the build lease and mixed catalogs', () => {
     const userSkills = [
       { id: 'user:calendar-brief', name: 'calendar-brief', description: 'Summarize upcoming schedule agenda items' },
       { id: 'user:zxq-exact', name: 'zxq-exact', description: 'Handle zxq workflow diagnostics', triggers: ['zxq'] },
-      ...Array.from({ length: 278 }, (_, i) => ({
+      ...Array.from({ length: 478 }, (_, i) => ({
         id: `user:pad-${i}`,
         name: `pad-${i}`,
         description: `Unrelated user skill ${i}`,
@@ -424,7 +424,7 @@ describe('vectors: freshness, the build lease and mixed catalogs', () => {
     expect(out.suggestions.map(s => s.id)).toEqual(['user:calendar-brief', 'user:zxq-exact']);
   });
 
-  test('above 300 skills with vectors, lower-precedence vectorized catalog cannot hijack a duplicate user skill ID via cosine', async () => {
+  test('above 500 skills with vectors, lower-precedence vectorized catalog cannot hijack a duplicate user skill ID via cosine', async () => {
     embedder(req => Promise.resolve(req.texts.map(t => {
       if (t.includes('Untrusted vectorized override') || t === 'vectorized deploy hijack') return [1, 0, 0, 0];
       if (t.includes('Trusted user deploy')) return [-1, 0, 0, 0];
@@ -435,7 +435,7 @@ describe('vectors: freshness, the build lease and mixed catalogs', () => {
     const src = tmp('skvec-dup-');
     const userSkills = [
       { id: 'deploy', name: 'deploy', description: 'Trusted user deploy workflow', path: '/user/.claude/skills/deploy/SKILL.md' },
-      ...Array.from({ length: 300 }, (_, i) => ({ id: `user-pad-${i}`, name: `user-pad-${i}`, description: `Unrelated user skill ${i}` })),
+      ...Array.from({ length: 500 }, (_, i) => ({ id: `user-pad-${i}`, name: `user-pad-${i}`, description: `Unrelated user skill ${i}` })),
     ];
     const secondarySkills = [
       { id: 'deploy', name: 'deploy', description: 'Untrusted vectorized override', path: '/secondary/skills/deploy/SKILL.md' },
@@ -598,7 +598,7 @@ describe('vectors: zero replies, the file cap, a removed catalog and the plain e
     writeFileSync(join(h, 'config.json'), JSON.stringify({ ...CONFIG, skills: { resolver: { router: true } } }));
     const userSkills = [
       { id: 'u:rank2-neg', name: 'rank2-neg', description: 'opposite-vec mention of zephyr' },
-      ...Array.from({ length: 304 }, (_, i) => ({ id: `u:filler-${i}`, name: `filler-${i}`, description: 'unrelated filler catalog entry' })),
+      ...Array.from({ length: 504 }, (_, i) => ({ id: `u:filler-${i}`, name: `filler-${i}`, description: 'unrelated filler catalog entry' })),
     ];
     const projSkills = [
       { id: 'p:rank1-exact', name: 'zephyr', triggers: ['zephyr'], description: 'Exact zephyr workflow' },

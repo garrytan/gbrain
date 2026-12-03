@@ -22,7 +22,7 @@ import { doctorVerify } from '../check-fix.ts';
 import { configDir } from '../../../core/config.ts';
 import { catalogStatus, listCatalogs } from '../../../core/skills/resolver/build.ts';
 import { logsDir } from '../../../core/skills/resolver/paths.ts';
-import { LANE_LOG, readRecentDailyLog } from '../../../core/skills/resolver/daily-log.ts';
+import { LANE_LOG, OPENCLAW_LOG, readRecentDailyLog } from '../../../core/skills/resolver/daily-log.ts';
 import { CLAUDE_PLUGINS_CATALOG, projectCatalogPrefix, userCatalogName } from '../../../core/skills/resolver/hook-lane.ts';
 import { readResolverConfig, resolverHarnesses } from '../../../core/setup/skill-resolver-config.ts';
 import { ROUTER_MAX_USD_PER_DAY_MAX, routerSettings } from '../../../core/skills/resolver/config.ts';
@@ -70,18 +70,26 @@ const ROUTER_SETUP_CODES = ['missing_key', 'no_pricing', 'config_invalid'];
 const ROUTER_CAP_NEAR = 0.8;
 
 function recentRouter(home: string, now = Date.now()): Omit<SkillResolverRouterView, 'spent_usd' | 'cap_usd' | 'day' | 'today'> {
-  const text = readRecentDailyLog(logsDir(home), LANE_LOG, LOG_TAIL_BYTES * 16, now) ?? '';
+  const rows: { ts: number; at: string; by: unknown; code: string | null }[] = [];
+  for (const log of [LANE_LOG, OPENCLAW_LOG]) {
+    const text = readRecentDailyLog(logsDir(home), log, LOG_TAIL_BYTES * 16, now) ?? '';
+    for (const line of text.split('\n')) {
+      let j: { at?: unknown; router?: { by?: unknown; code?: unknown } };
+      try { j = JSON.parse(line); } catch { continue; }
+      const ts = typeof j.at === 'string' ? Date.parse(j.at) : NaN;
+      if (!j.router || !Number.isFinite(ts) || now - ts > 86_400_000) continue;
+      if (j.router.by !== 'picker' && typeof j.router.code !== 'string') continue;
+      rows.push({ ts, at: j.at as string, by: j.router.by, code: typeof j.router.code === 'string' ? j.router.code : null });
+    }
+  }
+  rows.sort((a, b) => a.ts - b.ts);
   const out = { turns: 0, picker: 0, fallbacks: {} as Record<string, number>, last: null as string | null, last_at: null as string | null };
-  for (const line of text.split('\n')) {
-    let j: { at?: unknown; router?: { by?: unknown; code?: unknown } };
-    try { j = JSON.parse(line); } catch { continue; }
-    if (!j.router || typeof j.at !== 'string' || now - Date.parse(j.at) > 86_400_000) continue;
-    if (j.router.by !== 'picker' && typeof j.router.code !== 'string') continue;
+  for (const r of rows) {
     out.turns++;
-    if (j.router.by === 'picker') out.picker++;
-    if (typeof j.router.code === 'string') out.fallbacks[j.router.code] = (out.fallbacks[j.router.code] ?? 0) + 1;
-    out.last = typeof j.router.code === 'string' ? j.router.code : null;
-    out.last_at = j.at;
+    if (r.by === 'picker') out.picker++;
+    if (r.code) out.fallbacks[r.code] = (out.fallbacks[r.code] ?? 0) + 1;
+    out.last = r.code;
+    out.last_at = r.at;
   }
   try {
     if (out.last_at && statSync(join(home, 'config.json')).mtimeMs > Date.parse(out.last_at)) { out.last = null; out.last_at = null; }
@@ -136,11 +144,14 @@ export async function skillResolverView(home = configDir()): Promise<SkillResolv
   const openclaw = await openclawSkillView(home);
   const pi = await piSkillView(home);
   const cursor = await cursorSkillView(home);
-  if (harnesses.length === 0 && !recent && !(cfg.state === 'ok' && on.length) && !openclaw && !pi && !cursor) return null;
   const section = cfg.state === 'ok' ? ((cfg.doc.skills as { resolver?: Record<string, unknown> } | undefined)?.resolver ?? {}) : {};
   const rs = routerSettings(section);
+  const ocRs = routerSettings(section, 'openclaw');
+  const routerOn = rs.on || ocRs.on;
+  if (harnesses.length === 0 && !recent && !(cfg.state === 'ok' && on.length) && !openclaw && !pi && !cursor && !routerOn) return null;
   const now = Date.now();
-  const router = rs.on ? { ...recentRouter(home, now), ...(await readRouterSpend(home, now).then(x => ({ spent_usd: x.charged_usd, day: x.day }))), cap_usd: rs.maxUsdPerDay, today: new Date(now).toISOString().slice(0, 10) } : null;
+  const capUsd = rs.on ? rs.maxUsdPerDay : ocRs.maxUsdPerDay;
+  const router = routerOn ? { ...recentRouter(home, now), ...(await readRouterSpend(home, now).then(x => ({ spent_usd: x.charged_usd, day: x.day }))), cap_usd: capUsd, today: new Date(now).toISOString().slice(0, 10) } : null;
   return { config: cfg.state, harnesses, recent: recent ?? { turns: 0, outcomes: {}, errors: {} }, ...(router ? { router } : {}), ...(openclaw ? { openclaw } : {}), ...(pi ? { pi } : {}), ...(cursor ? { cursor } : {}) };
 }
 

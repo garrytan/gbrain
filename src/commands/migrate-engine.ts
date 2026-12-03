@@ -395,8 +395,8 @@ export async function copyMigrationConfig(
   source: BrainEngine,
   target: BrainEngine,
 ): Promise<{ copied: number; skipped: string[] }> {
-  const all = await source.getAllConfig();
-  const rows = Object.keys(all).sort().map(key => ({ key, value: all[key]! }));
+  // Every row, including the archive ledgers `getAllConfig` leaves out (#10900): keys, then their stored values.
+  const rows = (await source.getConfigValues(await source.listConfigKeys(''))).sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   const skipped: string[] = [];
   let copied = 0;
   await withReservedConfigWrite(async () => {

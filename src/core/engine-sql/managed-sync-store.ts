@@ -16,6 +16,7 @@
  */
 import type { BrainEngine } from '../engine.ts';
 import type { LeaseToken } from './lease-token.ts';
+import { BULK_CONFIG_EXCLUDED_WHERE } from '../config-snapshot.ts';
 import { CONNECTOR_SYNC_STATEMENTS } from './managed-connector-statements.ts';
 import { KERNEL_PAGE_BY_ID_SQL, KERNEL_PAGE_BY_ID_UNMANIFESTED_SQL, KERNEL_PAGES_BY_SLUG_SQL, KERNEL_PAGES_BY_SLUG_UNMANIFESTED_SQL, REFUSED_CHECKPOINT_SQL, UNFINISHED_PAGE_REQUEST_SQL } from '../persistence/sync-run-sql.ts';
 
@@ -334,7 +335,8 @@ export const SYNC_STATEMENTS = {
   admission_settings: { kind: 'read', sql: "SELECT set_config('synchronous_commit','on',true),set_config('lock_timeout',$1,true),set_config('statement_timeout',$2,true)" },
   worktree_lock: { kind: 'read', sql: 'SELECT id FROM persistence_worktrees WHERE id=$1::uuid FOR UPDATE' },
   source_unfinished_request: { kind: 'read', sql: "SELECT id FROM persistence_requests WHERE source_id=$1 AND (state IN ('queued','running','recovering') OR recovery IS NOT NULL) LIMIT 1" },
-  config_all: { kind: 'read', sql: 'SELECT key,value FROM config' },
+  // The bulk config read leaves out the archive-ledger keys (BULK_CONFIG_EXCLUDED_WHERE, #10881); the store's scan does the same.
+  config_all: { kind: 'read', sql: `SELECT key,value FROM config WHERE ${BULK_CONFIG_EXCLUDED_WHERE}` },
 
   // The discovery's page reads (sync-discovery.ts).
   live_origin_pages: { kind: 'read', sql: 'SELECT slug,source_path,id FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND source_path IS NOT NULL' },

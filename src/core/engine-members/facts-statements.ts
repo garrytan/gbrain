@@ -810,6 +810,8 @@ export interface FactsStatementMembers {
   listOversizedStaleFacts(opts: { sourceId?: string; model: string; dims: number; maxTokens: number }): Promise<FactsTrustSql.OversizedStaleFactRow[]>;
   /** The slug and title of each named live, non-retired person page of the source. */
   listLivePersonTitles(sourceId: string, slugs: string[]): Promise<Array<{ slug: string; title: string | null }>>;
+  /** The slug, title, type and no-caller readability of each named live, non-retired page of the source (GST-4795). */
+  listLiveEntityPages(sourceId: string, slugs: string[]): Promise<FactsTrustSql.LiveEntityPageRow[]>;
   /** The live page `slug` of the source, with the remote read floor when `excludePrivate`, or null. */
   readLiveFactEntityPage(sourceId: string, slug: string, excludePrivate?: boolean): Promise<{ slug: string; type: string | null } | null>;
   /** Takes the advisory lock that serializes changes to one memory setting for the rest of the transaction. */
@@ -869,7 +871,7 @@ export interface FactsStatementMembers {
   /** Each fact's source, holding page slug and entity (search/evidence-date.ts), any source and state, in no set order. */
   listFactHoldingRefs(ids: readonly number[]): Promise<FactsRecallSql.FactHoldingRefRow[]>;
   /** Every active conversation slot row of the given slots under the pool read policy, by valid_from, id. */
-  listSlotRows(scope: FactsTrustSql.FactPoolScope, slots: ReadonlyArray<{ source_id: string; entity_slug: string; dimension: string }>): Promise<FactsRecallSql.SlotFactRow[]>;
+  listSlotRows(scope: FactsTrustSql.FactPoolScope, slots: ReadonlyArray<{ source_id: string; entity_slug: string; dimension: string }>, opts?: FactsRecallSql.SlotRowsOptions): Promise<FactsRecallSql.SlotFactRow[]>;
   /** The (source, entity) pairs among `keys` that hold an active pool fact and have no live page. */
   listPoolUnbackedKeys(scope: FactsTrustSql.FactPoolScope, keys: readonly string[], limit: number): Promise<Array<{ source_id: string; entity_slug: string }>>;
   /** The newest cue facts that retract or call off a fact, per (source, entity) pair, under the pool read policy. */
