@@ -147,7 +147,7 @@ export async function runSyncInner(engine: BrainEngine, args: string[], opts: { 
 }
 
 async function runRoutedSync(engine: BrainEngine, args: string[], flags: ReturnType<typeof parseSyncFlags>, opts: { ownSignals?: boolean } = {}): Promise<void> {
-  const { repoPath, dryRun, skipFailed, syncAll, jsonOut } = flags;
+  const { repoPath, dryRun, skipFailed, syncAll, jsonOut, noExtract, noSchemaPack } = flags;
   let { noEmbed } = flags;
   const fanout = parseSyncFanoutFlags(args, syncAll);
   await refuseManagedForbiddenFlags(engine, flags, args);
@@ -169,6 +169,8 @@ async function runRoutedSync(engine: BrainEngine, args: string[], flags: ReturnT
     dryRun,
     jsonOut,
     noEmbed,
+    noExtract,
+    noSchemaPack,
   });
   const { sourceId, companyPolicy, embeddingCredentialError } = cli;
   noEmbed = cli.noEmbed;
@@ -296,9 +298,9 @@ async function runSyncBreakLock(
 async function resolveCliSyncSource(
   engine: BrainEngine,
   args: string[],
-  input: { repoPath: string | undefined; srcSubpath?: string; exclude?: string[]; includeHidden?: string[]; syncAll: boolean; dryRun: boolean; jsonOut: boolean; noEmbed: boolean },
+  input: { repoPath: string | undefined; srcSubpath?: string; exclude?: string[]; includeHidden?: string[]; syncAll: boolean; dryRun: boolean; jsonOut: boolean; noEmbed: boolean; noExtract?: boolean; noSchemaPack?: boolean },
 ): Promise<{ sourceId: string; companyPolicy: Awaited<ReturnType<typeof getCompanyBrainProfile>> | null; noEmbed: boolean; embeddingCredentialError: Error | undefined }> {
-  const { repoPath, srcSubpath, exclude, includeHidden, syncAll, dryRun, jsonOut } = input;
+  const { repoPath, srcSubpath, exclude, includeHidden, syncAll, dryRun, jsonOut, noExtract, noSchemaPack } = input;
   let { noEmbed } = input;
   // v0.18.0 Step 5: --source resolves to a sources(id) row. Falls back
   // to pre-v0.17 global config (sync.repo_path + sync.last_commit) when
@@ -368,6 +370,8 @@ async function resolveCliSyncSource(
       exclude,
       includeHidden,
       noEmbed,
+      noExtract,
+      noSchemaPack,
       dryRun,
       explicitSource: Boolean(explicitSource),
     });

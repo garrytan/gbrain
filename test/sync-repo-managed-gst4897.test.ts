@@ -267,7 +267,8 @@ describe('GST-4897: gbrain sync --repo <path> on managed brains', () => {
     expect(fileRes.status).toBe(2);
     const fileEnv = parseJsonEnvelope(fileRes.stdout);
     expect(fileEnv.code).toBe('invalid_params');
-    expect(fileEnv.fix?.argv).toEqual(['gbrain', 'import', singleFile, '--no-embed', '--source', 'default', '--brain', 'host']);
+    // Never auto-run an explicit file import (could overwrite DB edits or bypass #4583 default-write guard).
+    expect(fileEnv.fix?.argv).toEqual(['gbrain', 'sources', 'list', '--json', '--brain', 'host']);
     expect(runFixArgv(home, fileEnv.fix.argv).status).toBe(0);
   }, 180_000);
 
@@ -467,6 +468,69 @@ describe('GST-4897: gbrain sync --repo <path> on managed brains', () => {
     expect(exclEnv.code).toBe('source_changed');
     expect(exclEnv.fix?.argv).toEqual(['gbrain', 'sources', 'list', '--json', '--brain', 'host']);
   }, 180_000);
+
+  test('Option A edge cases: plain-dir subdir dry-run, --exclude on plain dir, --no-extract/--no-schema-pack redirects, .gbrain-source dotfile, 0-commit git on multi-source brain, and relative-anchor precedence', async () => {
+    const { root, home } = initFreshHome();
+
+    // (2) --exclude on unregistered plain dir emits read-only sources list instead of dropping --exclude in import
+    const exclPlain = makePlainDir(root, 'excl-plain', 'Alice Example', 'alice-example');
+    const exclPlainRes = runCli(home, ['sync', '--repo', exclPlain, '--exclude', 'private/**', '--json']);
+    expect(exclPlainRes.status).toBe(1);
+    const exclPlainEnv = parseJsonEnvelope(exclPlainRes.stdout);
+    expect(exclPlainEnv.code).toBe('sync_not_applicable');
+    expect(exclPlainEnv.reason).toBe('unregistered_repo');
+    expect(exclPlainEnv.fix?.argv).toEqual(['gbrain', 'sources', 'list', '--json', '--brain', 'host']);
+
+    // (3) Same-source subdirectory on a registered PLAIN source redirects preserving --dry-run, --no-embed, --no-extract, --no-schema-pack
+    const plainSrc = makePlainDir(root, 'reg-plain', 'Bob Example', 'bob-example');
+    expect(runCli(home, ['sources', 'add', 'reg-plain', '--path', plainSrc]).status).toBe(0);
+    const plainSubRes = runCli(home, ['sync', '--repo', join(plainSrc, 'people'), '--dry-run', '--no-extract', '--no-schema-pack', '--json']);
+    expect(plainSubRes.status).toBe(1);
+    const plainSubEnv = parseJsonEnvelope(plainSubRes.stdout);
+    expect(plainSubEnv.code).toBe('source_changed');
+    expect(plainSubEnv.fix?.argv).toEqual(['gbrain', 'sync', '--dry-run', '--no-embed', '--no-extract', '--no-schema-pack', '--source', 'reg-plain', '--brain', 'host']);
+    expect(runFixArgv(home, plainSubEnv.fix.argv).status).toBe(0);
+
+    // (5) Unrelated directory containing a .gbrain-source dotfile pointing at reg-plain is NOT misclassified as a subdirectory of reg-plain
+    const dotfileDir = makePlainDir(root, 'dotfile-other', 'Carol Example', 'carol-example');
+    writeFileSync(join(dotfileDir, '.gbrain-source'), 'reg-plain\n');
+    const dotRes = runCli(home, ['sync', '--repo', dotfileDir, '--json']);
+    expect(dotRes.status).toBe(1);
+    const dotEnv = parseJsonEnvelope(dotRes.stdout);
+    expect(dotEnv.code).toBe('sync_not_applicable');
+    expect(dotEnv.reason).toBe('unregistered_repo');
+    expect(dotEnv.message).not.toContain('subdirectory');
+
+    // (7) 0-commit git repo on a brain with a non-default source never emits `sources add --force`
+    const unbornMulti = makePlainDir(root, 'unborn-multi', 'Dana Example', 'dana-example');
+    execFileSync('git', ['init', '-q'], { cwd: unbornMulti });
+    const unbornRes = runCli(home, ['sync', '--repo', unbornMulti, '--json']);
+    expect(unbornRes.status).toBe(1);
+    const unbornEnv = parseJsonEnvelope(unbornRes.stdout);
+    expect(unbornEnv.code).toBe('sync_not_applicable');
+    expect(unbornEnv.reason).toBe('unregistered_repo');
+    expect(unbornEnv.fix?.argv).toEqual(['gbrain', 'sources', 'list', '--json', '--brain', 'host']);
+    expect(unbornEnv.suggestion).toContain('initial commit');
+
+    // (4) Relative stored anchor (local_path = '.') with --repo ./ still hits sync_anchor_relative before managed repo classification
+    await withEnv({ HOME: home, GBRAIN_HOME: home }, async () => {
+      const cfg = loadConfig()!;
+      const engine = await createEngine(cfg);
+      await engine.connect(cfg);
+      try {
+        await engine.executeRaw("BEGIN");
+        await engine.executeRaw("SET LOCAL gbrain.topology_change = 'on'");
+        await engine.executeRaw('UPDATE sources SET local_path = $1 WHERE id = $2', ['.', 'default']);
+        await engine.executeRaw("COMMIT");
+      } finally {
+        await engine.disconnect();
+      }
+    });
+    const relRes = runCli(home, ['sync', '--source', 'default', '--repo', './', '--json'], root);
+    expect(relRes.status).toBe(3);
+    const relEnv = parseJsonEnvelope(relRes.stdout);
+    expect(relEnv.code).toBe('sync_anchor_relative');
+  }, 240_000);
 
   test('CLI help accurately documents sync --source and sync --repo', () => {
     const home = makeTempDir('gbrain-gst4897-help-');
