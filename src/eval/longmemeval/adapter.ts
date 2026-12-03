@@ -52,6 +52,8 @@ export interface LongMemEvalQuestion {
   haystack_dates?: string[];
   /** Ground truth: which haystack sessions actually contain the answer. */
   answer_session_ids: string[];
+  /** The date the question is asked on (the reader's `Current Date:` line); some splits omit it. */
+  question_date?: string;
 }
 
 export interface PageInputForImport {

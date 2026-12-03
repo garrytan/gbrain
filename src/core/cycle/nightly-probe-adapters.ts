@@ -128,7 +128,9 @@ export const PROBE_QA_DIMENSIONS: string[] = [
   // as "invented" and correct answers fail (verified empirically — a
   // correct "before + dates" answer scored 4/10 on such a dimension).
   'CORRECTNESS — Does the hypothesis state the same fact as the expected answer? A terse direct answer is ideal.',
-  'DIRECTNESS — Does it answer THIS question without hedging or padding or answering something else?',
+  // #7501: a clause that anchors a relative date or names the fact the
+  // answer rests on is part of a correct answer, not padding.
+  'DIRECTNESS — Does it answer THIS question without hedging or padding or answering something else? One short clause that anchors a relative date to the question date or names the fact the answer rests on is not padding.',
 ];
 
 /**
