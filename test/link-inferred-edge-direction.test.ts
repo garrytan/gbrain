@@ -970,5 +970,30 @@ describe('inferred link edge direction and type — person works at fund that in
       const edges = await allEdges();
       expect(typedFrom(edges, BOB)).toEqual([`${BOB} --works_at-> ${FUND}`]);
     });
+
+    test('joined relative markdown link as CTO emits works_at without bleeding onto the next timeline entry', async () => {
+      const slugs = new Set([ACME, BETA]);
+      const localResolver: SlugResolver = {
+        resolve: async (name: string) => {
+          const cleaned = name.replace(/^\[\[|\]\]$/g, '').trim().toLowerCase().replace(/\s+/g, '-');
+          for (const s of slugs) if (s === cleaned || s.endsWith('/' + cleaned)) return s;
+          return null;
+        },
+        resolveBasenameMatches: async () => [],
+      };
+      const content = [
+        'Alice is CTO of Beta Example.',
+        '',
+        '## Timeline',
+        '',
+        '- **2019-02-01** | linkedin — Joined [Acme](../companies/acme-example) as CTO',
+        '- **2024-06-01** | note — Met [Beta](../companies/beta-example) at a conference',
+      ].join('\n');
+      const { candidates } = await extractPageLinks(ALICE, content, {}, 'person', localResolver, { targetType, skipFrontmatter: true });
+      expect(candidates.map(c => `${c.targetSlug}:${c.linkType}`).sort()).toEqual([
+        `${ACME}:works_at`,
+        `${BETA}:mentions`,
+      ]);
+    });
   });
 });
