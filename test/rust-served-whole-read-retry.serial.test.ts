@@ -58,7 +58,7 @@ const OWNER = 'alice-example';
 const MEMBER = 'dana-member';
 const OTHER = 'bob-example';
 const CONTEXT = { sourceId: 'default', transport: 'http', admissionOrigin: 'interactive' };
-const RECEIPT = (n: number) => `b0000000-0000-4000-8000-0000000000e${n}`;
+const RECEIPT = (n: number) => `b0000000-0000-4000-8000-0000000000e${n.toString(16)}`;
 let dir = '';
 let owner: RustEngine;
 let listener: ServedListener;
@@ -66,7 +66,7 @@ const peers: Socket[] = [];
 
 type Claim = Record<string, unknown>;
 type Who = { token: string; id: string; claim: Claim };
-const people: Record<'dana' | 'danaRevoked' | 'danaPage' | 'danaSkills' | 'danaTag' | 'danaRace' | 'bob' | 'memberKey', Who> = {} as never;
+const people: Record<'dana' | 'danaRevoked' | 'danaPage' | 'danaSkills' | 'danaTag' | 'danaRace' | 'danaCancel' | 'danaDup' | 'danaDeadline' | 'danaExtra' | 'danaExtraRun' | 'bob' | 'memberKey', Who> = {} as never;
 
 const engineOf = () => owner as unknown as BrainEngine;
 const ctxOf = (auth: Claim) => ({ engine: engineOf(), config: { engine: 'rust' }, remote: true, dryRun: false, sourceId: 'default', auth, logger: { info() {}, warn() {}, error() {} } }) as unknown as OperationContext;
@@ -91,7 +91,7 @@ async function receiptOf(who: Who, slug: string, requestId: string): Promise<voi
   await seedTypedRequest(engineOf(), { source: 'default', slug, state: 'committed', requestId, principalKind: principal.kind, principalId: principal.id, authority, intent: { kind: 'put_page', slug } });
 }
 
-type Peer = { socket: Socket; send(frame: object): void; next(): Promise<Record<string, unknown>> };
+type Peer = { socket: Socket; send(frame: object): void; next(): Promise<Record<string, unknown>>; unread(): number };
 /** A raw protocol v3 peer past its hello with `token`, speaking request ids (the test sends frames by hand). */
 function rawPeer(token: string): Promise<Peer> {
   return new Promise(resolve => {
@@ -100,7 +100,7 @@ function rawPeer(token: string): Promise<Peer> {
       const waiters: Array<(f: Record<string, unknown>) => void> = [];
       readLengthFrames(socket, { maxFrameBytes: () => 1 << 26, budget: byteBudget(1 << 30), onFrame: f => { const w = waiters.shift(); if (w) w(f); else queue.push(f); }, onBad: () => {} });
       const peer: Peer = { socket, send: f => { socket.write(encodeLengthFrame(f)!); },
-        next: () => queue.length ? Promise.resolve(queue.shift()!) : new Promise<Record<string, unknown>>(r => waiters.push(r)) };
+        next: () => queue.length ? Promise.resolve(queue.shift()!) : new Promise<Record<string, unknown>>((r, fail) => { waiters.push(r); setTimeout(() => fail(new Error('no frame within 8 s')), 8000).unref(); }), unread: () => queue.length };
       peer.send({ t: 'hello', v: 3, version: 3, caps: ['request_ids', 'positions'], auth: { scheme: 'bearer', token } });
       void peer.next().then(() => { peers.push(socket); resolve(peer); });
     });
@@ -110,13 +110,50 @@ function rawPeer(token: string): Promise<Peer> {
 
 type Outcome = { ok: true; value: unknown } | { ok: false; code: unknown; reason: unknown };
 let frameId = 0;
-/** One whole operation of `claim` under request id `req` (`retry` marks a resend after a lost answer). */
-async function whole(peer: Peer, req: string, name: string, params: Record<string, unknown>, claim: Claim | null, retry = false): Promise<Outcome> {
-  peer.send({ t: 'fn', id: ++frameId, name: OWNER_RUN_OPERATION, args: encodeValue([name, params, CONTEXT, { auth: claim }]), req, remote: true, ...(retry ? { retry: true } : {}) });
-  const reply = await peer.next();
+/** Sends one whole operation of `claim` under request id `req` (`retry` marks a resend after a lost answer); returns the frame id. */
+function sendWhole(peer: Peer, req: string, name: string, params: Record<string, unknown>, claim: Claim | null, retry = false, extra: Record<string, unknown> = {}): number {
+  const id = ++frameId;
+  peer.send({ t: 'fn', id, name: OWNER_RUN_OPERATION, args: encodeValue([name, params, CONTEXT, { auth: claim }]), req, remote: true, ...(retry ? { retry: true } : {}), ...extra });
+  return id;
+}
+function outcomeOf(reply: Record<string, unknown>): Outcome {
   if (reply.ok === true) return { ok: true, value: (decodeValue(reply.value as Wire) as { result: unknown }).result };
   const e = decodeError(reply.error as Wire) as { code?: unknown; reason?: unknown };
   return { ok: false, code: e.code, reason: e.reason };
+}
+/** One whole operation of `claim` under request id `req`, answered. */
+async function whole(peer: Peer, req: string, name: string, params: Record<string, unknown>, claim: Claim | null, retry = false): Promise<Outcome> {
+  sendWhole(peer, req, name, params, claim, retry);
+  return outcomeOf(await peer.next());
+}
+/**
+ * Everything `peer` sent before is prepared by the server when this probe is answered: a connection prepares its frames one at a
+ * time, and the probe (a whole operation that does not cross) is refused while it is prepared, before it reaches the owner's queue
+ * where the paused read holds its place. It is the barrier that proves a resend has reached the server and found its original
+ * running, with no sleep.
+ */
+async function prepared(peer: Peer): Promise<void> {
+  const id = sendWhole(peer, Bun.randomUUIDv7(), 'get_page', { slug: 'notes/dana-race' }, null);
+  expect((await peer.next()).id).toBe(id);
+}
+/**
+ * Pauses the first run of get_write_request for `receipt` after it has passed every check and holds its answer (a test-local
+ * wrapper on the registered operation, no product seam): `reached` resolves when it is paused, `release()` lets it return.
+ */
+function pauseRead(receipt: string) {
+  const op = operationsByName.get_write_request!;
+  const handler = op.handler;
+  let entered!: () => void; const reached = new Promise<void>(r => { entered = r; });
+  let release!: () => void; const gate = new Promise<void>(r => { release = r; });
+  const ran: string[] = [];
+  op.handler = async (ctx, params) => {
+    const id = String((params as { request_id?: unknown }).request_id);
+    ran.push(id);
+    const result = await handler(ctx, params);
+    if (id === receipt && ran.filter(r => r === receipt).length === 1) { entered(); await gate; }
+    return result;
+  };
+  return { reached, release, runs: () => ran.filter(r => r === receipt).length, restore: () => { release(); op.handler = handler; } };
 }
 const refusal = (o: Outcome) => o.ok ? 'answered' : `${String(o.code)}/${String(o.reason)}`;
 const stateOf = (o: Outcome) => o.ok ? (o.value as { state?: unknown }).state : refusal(o);
@@ -143,6 +180,11 @@ describeAddon('a retried remote whole read and a member key\'s whole read over t
     people.danaSkills = await mint('token-dana-skills', MEMBER, publisher);
     people.danaTag = await mint('token-dana-tag', MEMBER, ['read', 'write']);
     people.danaRace = await mint('token-dana-race', MEMBER, ['read', 'write']);
+    people.danaCancel = await mint('token-dana-cancel', MEMBER, ['read', 'write']);
+    people.danaDup = await mint('token-dana-dup', MEMBER, ['read', 'write']);
+    people.danaDeadline = await mint('token-dana-deadline', MEMBER, ['read', 'write']);
+    people.danaExtra = await mint('token-dana-extra', MEMBER, ['read', 'write']);
+    people.danaExtraRun = await mint('token-dana-extra-run', MEMBER, ['read', 'write']);
     people.bob = await mint('token-bob-example', OTHER, ['read', 'write']);
     people.memberKey = await mint('key-dana-member', MEMBER, ['read', 'write']);
     await owner.putPage('notes/dana-page', { type: 'note', title: 'Dana page', compiled_truth: 'A page dana-member writes.', timeline: '', frontmatter: {} } as never);
@@ -152,6 +194,11 @@ describeAddon('a retried remote whole read and a member key\'s whole read over t
     await receiptOf(people.danaRevoked, 'notes/dana-page', RECEIPT(1));
     await receiptOf(people.danaPage, 'notes/dana-page', RECEIPT(2));
     await receiptOf(people.danaRace, 'notes/dana-race', RECEIPT(5));
+    await receiptOf(people.danaCancel, 'notes/dana-race', RECEIPT(6));
+    await receiptOf(people.danaDup, 'notes/dana-race', RECEIPT(7));
+    await receiptOf(people.danaDeadline, 'notes/dana-race', RECEIPT(8));
+    await receiptOf(people.danaExtra, 'notes/dana-race', RECEIPT(9));
+    await receiptOf(people.danaExtraRun, 'notes/dana-race', RECEIPT(10));
     await receiptOf(people.bob, 'notes/key-page', RECEIPT(3));
     await receiptOf(people.memberKey, 'notes/key-page', RECEIPT(4));
     listener = await listenServed(owner.ownerServer()!, { host: '127.0.0.1', port: 0 });
@@ -236,29 +283,114 @@ describeAddon('a retried remote whole read and a member key\'s whole read over t
     } finally { op.handler = handler; }
   });
 
-  // Value: protects=a resend that arrives while the original whole read is still running is re-authorized, not handed the original's answer; fails_when=the resend attaches to the running read and is answered after its credential was revoked; why_new=RequestTable.begin attached every resend of a running call, a read included, so a revocation between the original's authorization and its answer was never seen by the resend
+  // Value: protects=a resend that arrives while the original whole read is still running is re-authorized, not handed the original's answer; fails_when=the resend attaches to the running read and is answered after its credential was revoked; why_new=RequestTable.begin attached a resend to a running read
   test('a whole read resent while the original is still running waits for it and then runs again: the resend is refused once the credential is revoked, the original is answered', async () => {
-    const op = operationsByName.get_write_request!;
-    const handler = op.handler;
-    let entered!: () => void; const reached = new Promise<void>(r => { entered = r; });
-    let release!: () => void; const gate = new Promise<void>(r => { release = r; });
-    let runs = 0;
-    // The read has passed every authorization check and holds its answer: it pauses before returning (the test-local wrapper, no product seam).
-    op.handler = async (ctx, params) => { runs++; const result = await handler(ctx, params); if (runs === 1) { entered(); await gate; } return result; };
+    const pause = pauseRead(RECEIPT(5));
     try {
       const first = await rawPeer(OWNER_TOKEN);
       const second = await rawPeer(OWNER_TOKEN);
       const who = people.danaRace;
       const req = Bun.randomUUIDv7();
       const original = whole(first, req, 'get_write_request', { request_id: RECEIPT(5) }, who.claim);
-      await reached;
+      await pause.reached;
       await owner.revokeAccessToken(who.id);
-      const resend = whole(second, req, 'get_write_request', { request_id: RECEIPT(5) }, who.claim, true);
-      await new Promise(r => setTimeout(r, 300)); // the resend has reached the server and found the read running
-      release();
-      expect({ original: stateOf(await original), resend: refusal(await resend), runs })
+      sendWhole(second, req, 'get_write_request', { request_id: RECEIPT(5) }, who.claim, true);
+      await prepared(second); // the server has prepared the resend: it found the read running (the original is still paused)
+      pause.release();
+      expect({ original: stateOf(await original), resend: refusal(outcomeOf(await second.next())), runs: pause.runs() })
         .toEqual({ original: 'committed', resend: 'permission_denied/credential_revoked', runs: 1 });
-    } finally { release(); op.handler = handler; }
+    } finally { pause.restore(); }
+  });
+
+  // Value: protects=a cancelled resend that waits for a running read never runs and never replies; fails_when=the cancel frame finds nothing to abort because the waiting resend is in no table; why_new=review G8
+  test('a resend waiting for its running original is cancelled by a cancel frame: it never runs and never replies', async () => {
+    const pause = pauseRead(RECEIPT(6));
+    try {
+      const first = await rawPeer(OWNER_TOKEN);
+      const second = await rawPeer(OWNER_TOKEN);
+      const req = Bun.randomUUIDv7();
+      const original = whole(first, req, 'get_write_request', { request_id: RECEIPT(6) }, people.danaCancel.claim);
+      await pause.reached;
+      const resendId = sendWhole(second, req, 'get_write_request', { request_id: RECEIPT(6) }, people.danaCancel.claim, true);
+      await prepared(second);
+      second.send({ t: 'cancel', id: resendId });
+      await prepared(second); // the cancel frame was read before this probe
+      pause.release();
+      expect(stateOf(await original)).toBe('committed');
+      await prepared(second); // the next answer on the second connection is the probe's, never the cancelled resend's
+      await new Promise(r => setTimeout(r, 200)); // a negative: nothing may arrive late either
+      expect({ runs: pause.runs(), lateFrames: second.unread() }).toEqual({ runs: 1, lateFrames: 0 });
+    } finally { pause.restore(); }
+  });
+
+  // Value: protects=the frame id of a waiting resend stays reserved: a frame that reuses it is refused as a duplicate; fails_when=the waiting resend is in no table and the id is free; why_new=review G8
+  test('a frame that reuses the id of a resend waiting for its running original is refused as a duplicate id, and the waiting resend still runs afterwards', async () => {
+    const pause = pauseRead(RECEIPT(7));
+    try {
+      const first = await rawPeer(OWNER_TOKEN);
+      const second = await rawPeer(OWNER_TOKEN);
+      const req = Bun.randomUUIDv7();
+      const original = whole(first, req, 'get_write_request', { request_id: RECEIPT(7) }, people.danaDup.claim);
+      await pause.reached;
+      const resendId = sendWhole(second, req, 'get_write_request', { request_id: RECEIPT(7) }, people.danaDup.claim, true);
+      await prepared(second);
+      sendWhole(second, Bun.randomUUIDv7(), 'get_write_request', { request_id: RECEIPT(2) }, people.danaPage.claim, false, { id: resendId });
+      const duplicate = await second.next();
+      pause.release();
+      const resend = outcomeOf(await second.next());
+      expect({ duplicateId: duplicate.id, duplicate: refusal(outcomeOf(duplicate)), original: stateOf(await original), resend: stateOf(resend), runs: pause.runs() })
+        .toEqual({ duplicateId: resendId, duplicate: 'DUPLICATE_PLACEHOLDER', original: 'committed', resend: 'committed', runs: 2 });
+    } finally { pause.restore(); }
+  });
+
+  // Value: protects=a resend waiting for its running original ends at its own deadline with a timeout that ran nothing; fails_when=the deadline is evaluated only when the original settles; why_new=review G8
+  test('a resend waiting for a running original ends at its own deadline: timeout, not started, and it never runs', async () => {
+    const pause = pauseRead(RECEIPT(8));
+    try {
+      const first = await rawPeer(OWNER_TOKEN);
+      const second = await rawPeer(OWNER_TOKEN);
+      const req = Bun.randomUUIDv7();
+      const original = whole(first, req, 'get_write_request', { request_id: RECEIPT(8) }, people.danaDeadline.claim);
+      await pause.reached;
+      sendWhole(second, req, 'get_write_request', { request_id: RECEIPT(8) }, people.danaDeadline.claim, true, { deadline_at: Date.now() + 400 });
+      const resend = outcomeOf(await second.next()); // answered at the deadline while the original is still paused
+      pause.release();
+      expect({ resend: refusal(resend), original: stateOf(await original), runs: pause.runs() })
+        .toEqual({ resend: 'timeout/not_started', original: 'committed', runs: 1 });
+    } finally { pause.restore(); }
+  });
+
+  // Value: protects=a whole read with an extra parameter key its handler ignores is still re-authorized on every resend; fails_when=the re-run rule is decided by the parameter keys, so an accepted extra key falls back to the stored record; why_new=review G7
+  test('a finished whole read that carried an extra, ignored parameter key is refused on a resend once its credential is revoked, never answered from the record', async () => {
+    const p = await rawPeer(OWNER_TOKEN);
+    const who = people.danaExtra;
+    const params = { request_id: RECEIPT(9), ignored_extra_key: true };
+    const req = Bun.randomUUIDv7();
+    const before = stateOf(await whole(p, req, 'get_write_request', params, who.claim));
+    await owner.revokeAccessToken(who.id);
+    const resent = refusal(await whole(p, req, 'get_write_request', params, who.claim));
+    const retried = refusal(await whole(p, req, 'get_write_request', params, who.claim, true));
+    expect({ before, resent, retried }).toEqual({ before: 'committed', resent: 'permission_denied/credential_revoked', retried: 'permission_denied/credential_revoked' });
+  });
+
+  // Value: protects=a resend with an extra, ignored parameter key that arrives while the original runs is re-authorized; fails_when=the extra key sends it down the attach path with the original's answer; why_new=review G7
+  test('a whole read with an extra, ignored parameter key resent while the original is still running waits and is refused once the credential is revoked', async () => {
+    const pause = pauseRead(RECEIPT(10));
+    try {
+      const first = await rawPeer(OWNER_TOKEN);
+      const second = await rawPeer(OWNER_TOKEN);
+      const who = people.danaExtraRun;
+      const params = { request_id: RECEIPT(10), ignored_extra_key: true };
+      const req = Bun.randomUUIDv7();
+      const original = whole(first, req, 'get_write_request', params, who.claim);
+      await pause.reached;
+      await owner.revokeAccessToken(who.id);
+      sendWhole(second, req, 'get_write_request', params, who.claim, true);
+      await prepared(second);
+      pause.release();
+      expect({ original: stateOf(await original), resend: refusal(outcomeOf(await second.next())), runs: pause.runs() })
+        .toEqual({ original: 'committed', resend: 'permission_denied/credential_revoked', runs: 1 });
+    } finally { pause.restore(); }
   });
 
   // Value: protects=a write resent while the original is still running keeps the attach rule (answered with the original's outcome, run once); fails_when=the wait-and-rerun rule of reads is applied to a write; why_new=the running-read change must not touch the write dedup
