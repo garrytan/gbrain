@@ -6,6 +6,7 @@ Usage: gbrain setup claude-code [flags]
        gbrain setup openclaw|opencode|cursor [flags]   (after the harness's own
          MCP registration: writes the brain-first rule and per-turn hook; without it
          agents in a new session seldom call gbrain)
+       gbrain setup verify [--json] [--source <id>]   (verify brain, round-trip, surface, wiring and hook)
 
 Resolves the brain, source, transport, launcher and registration owner first and
 prints them; refuses before writing anything when another owner holds the target.

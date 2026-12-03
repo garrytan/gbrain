@@ -2066,11 +2066,11 @@ export async function runBootstrap(args: string[], opts: RunBootstrapOpts = {}):
   }
 
   const home = resolveGbrainHome();
+  if (sub === 'verify' && !rest.includes('--workspace')) {
+    const sv = await import('./setup-verify.ts');
+    if (sv.isSetupOnlyInstall(process.cwd(), home)) return sv.runSetupVerify(rest, { delegatedFromBootstrap: true });
+  }
   const t0 = Date.now();
-  // The install log records the PHASE name, and the hooks subcommand is the
-  // 'wire' phase (status.ts phase list) — one mapping, used at every log site.
-  // 'harness' is its own log phase (NOT a status.ts phase — that list is
-  // CI-pinned; install.jsonl phase names are free-form telemetry).
   const logPhaseName = sub === 'hooks' ? 'wire' : sub;
 
   let ws: string;

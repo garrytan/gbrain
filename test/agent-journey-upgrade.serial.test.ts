@@ -193,7 +193,16 @@ describe('(1) existing scripts after the upgrade', () => {
 
 describe('(2) scheduled jobs: cron and autopilot invocations, non-TTY', () => {
   let h: DoctorHome;
-  beforeAll(async () => { h = await upgradedBrain('upgrade-cron'); }, 180_000);
+  beforeAll(async () => {
+    h = await upgradedBrain('upgrade-cron');
+    const engine = new PGLiteEngine();
+    await engine.connect({ engine: 'pglite', database_path: join(h.home, '.gbrain', 'brain.pglite') });
+    try {
+      await engine.executeRaw('UPDATE pages SET links_extracted_at = NULL');
+    } finally {
+      await engine.disconnect();
+    }
+  }, 180_000);
 
   test('the one listed flip: doctor --remediate with runnable work now stops for consent (exit 3, nothing submitted)', async () => {
     const table = changelogSection('### Behavior changes for scripts and agents');
