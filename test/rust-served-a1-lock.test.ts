@@ -9,15 +9,21 @@
  *    - the protocol v3 network admission (served/auth.ts authenticateToken) refuses every principal that is not a listed
  *      owner token with read, write and admin and no narrowing, and the principal it returns has the owner floor (never
  *      a remote floor, never a store-built record);
- *    - no served module builds a principal with a remote floor, and the principal kinds are the two owner kinds plus the
- *      engine swap's probe token, which the session lets make only the `readPersistenceBrainId` call (no row here);
- *    - a multi-user HTTP session opens only for the owner's own key (principal-session.ts gives the owner-only refusal,
- *      and the store's owner gate in rust/crates/gbrain-store/src/scope.rs refuses any member but the owner member;
- *      test/rust-principal-session.serial.test.ts runs that refusal on a real store).
+ *    - the principal kinds are the two owner kinds, the engine swap's probe token (the session lets it make only the
+ *      `readPersistenceBrainId` call, no row here) and the member key; the member key is the only principal built with a
+ *      remote floor, and served/auth.ts refuses it `member_wire_closed` before it is built while
+ *      MEMBER_KEYS_ON_SERVED_WIRE is false (test/rust-served-auth-union.test.ts runs that refusal); no other served
+ *      module builds a remote floor or a store-built record;
+ *    - a multi-user HTTP session opens only for a live key bound to an enabled member of a brain with a live owner
+ *      member, and every call runs under the grant and caller record the store builds for that member, never a scope
+ *      the client sent (principal-session.ts; the member gate and its revalidation in
+ *      rust/crates/gbrain-store/src/scope.rs; test/rust-principal-session.serial.test.ts runs the gate on a real store).
+ *      That path never reads the a1-arg-guards.tsv members with client-chosen scope arguments.
  *    Every row is a served remote read with no page-id guard, names its hazard in one line, and the rows are sorted and
  *    unique.
- * 2. Fails on: a change that admits a non-owner principal (an OAuth client, a narrowed or unlisted token, a remote floor,
- *    a store-built record, a session for another member) while the file has rows; a row for a member that is not served
+ * 2. Fails on: a change that admits a non-owner principal on the served wire (an OAuth client, a narrowed or unlisted
+ *    token, a member key past the closed wire, a remote floor or a store-built record outside the member key) or opens an
+ *    HTTP session without the store's member gate, while the file has rows; a row for a member that is not served
  *    or that a page-id guard already checks; a row with no hazard.
  * 3. Seam: the bearer check and the owner list are injected into authenticateToken (no brain is opened); the other
  *    checks read the source files as they are.
@@ -194,13 +200,22 @@ describe('while the A1 pin file has rows or a hand read has no class, only the o
     expect({ kind: owner.kind, floorRemote: owner.floorRemote, record: owner.record }).toEqual({ kind: 'owner_token', floorRemote: false, record: undefined });
   });
 
-  test('the principal kinds are the two owner kinds and the gated probe kind, and no served module builds a remote floor or a store-built record', () => {
+  test('the principal kinds are the two owner kinds, the gated probe kind and the wire-closed member kind, and only the member key builds a remote floor', () => {
     if (!locked) return; // the lock holds while the pin file has rows or a hand read has no class
     // The two owner kinds plus the engine swap's probe token. The probe kind is not a retrieval caller: the session
     // refuses every call but `readPersistenceBrainId`, and every transaction, before it runs, and that one call's
     // a1-arg-guards.tsv row is the host-identity row (no page data). A new kind, or a probe gate that stops guarding calls or transactions, fails here.
     const auth = read('src/core/rust-engine/served/auth.ts');
-    expect(auth).toContain("kind: 'local_owner' | 'owner_token' | 'probe_token';");
+    expect(auth).toContain("kind: 'local_owner' | 'owner_token' | 'probe_token' | 'member_token';");
+    // The member key (ruling A1): the wire stays closed while this lock holds, and the closed-wire refusal comes before
+    // the member principal is built. Opening the wire, or moving the build above the refusal, fails here.
+    expect(auth).toContain('export const MEMBER_KEYS_ON_SERVED_WIRE = false;');
+    const wireGuard = "if (!(deps.memberWire ?? (() => MEMBER_KEYS_ON_SERVED_WIRE))()) throw servedAuthRefused('member_wire_closed', null);";
+    const memberBuild = "return { kind: 'member_token', key: `member_token:${principal.kind}:${principal.id}`, floorRemote: true, record, claim, grant,";
+    const memberFn = auth.slice(auth.indexOf('async function memberPrincipal('), auth.indexOf('export async function recheckToken('));
+    expect(memberFn.indexOf(wireGuard)).toBeGreaterThan(-1);
+    expect(memberFn.indexOf(memberBuild)).toBeGreaterThan(memberFn.indexOf(wireGuard));
+    expect(auth.split(memberBuild).length).toBe(2);
     expect(auth).toContain("export const PROBE_TOKEN_MEMBER = 'readPersistenceBrainId';");
     expect(auth).toContain("const allowed = kind === 'call' && member === PROBE_TOKEN_MEMBER && frame.txn === undefined && frame.access === undefined;");
     expect(auth).toContain("return { kind: 'probe_token', key: `probe_token:${principal.id}`, floorRemote: false, expiresAt };");
@@ -212,16 +227,26 @@ describe('while the A1 pin file has rows or a hand read has no class, only the o
     const probeRow = rows.find(r => r.member === 'readPersistenceBrainId');
     expect(probeRow === undefined ? null : probeRow.hazard).toBe('host brain id, no page data; one remote read: the A1 swap probe token\'s only allowed call');
     const dir = 'src/core/rust-engine/served';
+    // The member key's one build is the only remote floor; every other served module builds none.
     const hits = readdirSync(join(ROOT, dir)).filter(f => f.endsWith('.ts'))
-      .filter(f => /floorRemote:\s*true|\brecord:\s*(?!CallerAccess)\w/.test(read(`${dir}/${f}`).replace(/^\s*(\*|\/\/).*$/gm, '')));
+      .filter(f => /floorRemote:\s*true|\brecord:\s*(?!CallerAccess)\w/.test(read(`${dir}/${f}`).replace(/^\s*(\*|\/\/).*$/gm, '').split(memberBuild).join('')));
     expect(hits).toEqual([]);
   });
 
-  test('a multi-user HTTP session opens only for the owner\'s own key', () => {
+  test('a multi-user HTTP session opens only through the store\'s member gate, and each call runs under the store\'s grant and record', () => {
     if (!locked) return; // the lock holds while the pin file has rows or a hand read has no class
-    expect(read('src/core/rust-engine/principal-session.ts')).toContain("only the brain owner\\'s own key is admitted for now");
+    // The session admits any enabled member's live key (multi-user mode only), but never a scope the client sent: the
+    // grant is the store-verified token row, each call is revalidated first, and the caller record is the store's own.
+    const session = read('src/core/rust-engine/principal-session.ts');
+    expect(session).toContain("if (!storeMultiuser(store)) throw denied('reason=multiuser_off');");
+    expect(session).toContain('handle = String((await brain.mintScope(bearer) as { handle: string }).handle);');
+    expect(session).toContain('const grant = grantFromTokenRow(row as never);');
+    expect(session).toContain('try { await brain.checkScope(handle); } catch (error) { released = true; asDenied(error, `reason=revalidate member=${member}`); }');
+    expect(session).toContain('record = await brain.scopeCallerRecord(handle, {');
+    expect(session).toContain('return withoutCallerAccess(() => withCallerAccess(record as Partial<CallerAccess>,');
     const scope = read('rust/crates/gbrain-store/src/scope.rs');
     expect(scope).toContain('let owner = store.live_owner_member()?.ok_or_else(refused)?;');
-    expect(scope).toContain('if principal.member_id.as_deref() != Some(owner.as_str()) {');
+    expect(scope.split('if !store.member_is_active(principal.member_id.as_deref())? {').length).toBe(3); // admit and revalidate
+    expect(scope).toContain('if store.live_owner_member()?.as_deref() != Some(owner_member.as_str()) {');
   });
 });
