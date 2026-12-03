@@ -47,6 +47,7 @@ import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { isTimeoutError, pushDegraded } from './hybrid/degraded.ts';
 import { isMissingSchemaObject } from '../utils.ts';
 import { normalizeAlias } from './alias-normalize.ts';
+import { isPageHiddenByRederive } from '../eligibility/sql.ts';
 import { isLookupShapedQuery } from './query-intent.ts';
 import { applySupersedeDownrank } from './hybrid.ts';
 import { identityTypeAllowed, isExcludedIdentity } from './alias-hop.ts';
@@ -142,9 +143,19 @@ export async function structuralExactLookup(
           : [undefined];
     for (const scope of scopes) {
       try {
-        const page = scope != null
+        let page = scope != null
           ? await engine.getPage(q, { sourceId: scope, excludePrivate: opts.excludePrivate })
           : await engine.getPage(q, { excludePrivate: opts.excludePrivate }); // gbrain-allow-unscoped-getpage — read-only first-match; no paired write
+        if (page && await isPageHiddenByRederive(engine, page)) {
+          if (scope == null && typeof engine.listPages === 'function') {
+            const liveSiblings = await engine.listPages({ slugPrefix: q, excludePrivate: opts.excludePrivate, limit: MAX_SLUG_PROBE_SOURCES });
+            const alt = liveSiblings.find(r => r.slug === q && (r.source_id ?? 'default') !== (page!.source_id ?? 'default'));
+            page = alt ? await engine.getPage(q, { sourceId: alt.source_id, excludePrivate: opts.excludePrivate }) : null;
+            if (page && await isPageHiddenByRederive(engine, page)) page = null;
+          } else {
+            page = null;
+          }
+        }
         if (!page) continue;
         push({
           page_id: page.id,

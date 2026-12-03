@@ -96,6 +96,30 @@ export function rederiveHiddenSql(table: EligibilityTable, alias: string): strin
 }
 
 /**
+ * True when a live page returned by a raw snapshot read (`engine.getPage`) is
+ * hidden by `needs_rederive`. Uses `livePageIdsAt` (served on PGLite, Postgres,
+ * and Rust) for live reads and falls back to `pageAwaitsRederive` when
+ * `includeDeleted` is set or `livePageIdsAt` is unavailable on a mock engine.
+ */
+export async function isPageHiddenByRederive(
+  engine: {
+    livePageIdsAt?: (refs: Array<{ slug: string; source_id: string }>) => Promise<number[]>;
+    pageAwaitsRederive?: (pageId: number) => Promise<boolean>;
+  },
+  page: { id: number; slug: string; source_id?: string | null },
+  opts?: { includeDeleted?: boolean },
+): Promise<boolean> {
+  if (!opts?.includeDeleted && typeof engine.livePageIdsAt === 'function') {
+    const live = await engine.livePageIdsAt([{ slug: page.slug, source_id: page.source_id ?? 'default' }]);
+    return !live.includes(page.id);
+  }
+  if (typeof engine.pageAwaitsRederive === 'function') {
+    return engine.pageAwaitsRederive(page.id);
+  }
+  return false;
+}
+
+/**
  * The whole row predicate for one projection table under a policy. Always
  * hides deleted-page and quarantined-page projections and rows awaiting re-derivation.
  * Gate holds never reach these tables (write_gate_holds) and purged rows are

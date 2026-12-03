@@ -579,6 +579,48 @@ describe('#10924: cross-source purge needs_rederive hiding across all read surfa
       expect(rawChunks.length).toBeGreaterThan(0);
       const userChunkPage = await engine.getChunkPage('people/alice-marked-example', { sourceId: 'default', fromIndex: 0, limit: 20 });
       expect(userChunkPage.chunks).toEqual([]);
+
+      // 4. Exact-slug search and redirect-stub collapse must NOT leak the marked page or shadow a live sibling in another source.
+      await callOp(engine, 'sources_add', { id: 'fixture-sibling', federated: true });
+      await importFromContent(
+        engine,
+        'people/alice-marked-example',
+        `---\ntitle: Alice Public Sibling\ntype: person\n---\n\nPublic sibling note in fixture-sibling.\n`,
+        { noEmbed: true, sourceId: 'fixture-sibling' },
+      );
+      await importFromContent(
+        engine,
+        'people/alice-redirect-stub-example',
+        `---\ntitle: Alice Redirect Stub\ntype: person\nredirect_to: people/alice-marked-example\n---\n\nMoved to [[people/alice-marked-example]] for market days.\n`,
+        { noEmbed: true, sourceId: 'default' },
+      );
+
+      // Exact-slug search scoped to default returns nothing (marked page hidden); unscoped returns only the live sibling.
+      const exactScoped = await callOp(engine, 'search', { query: 'people/alice-marked-example', source_id: 'default', limit: 10 });
+      expect(JSON.stringify(exactScoped)).not.toContain(SECRET_TOKEN);
+      expect(JSON.stringify(exactScoped)).not.toContain('Alice Marked');
+
+      const exactUnscoped = await callOp(engine, 'search', { query: 'people/alice-marked-example', source_id: '__all__', limit: 10 }) as Array<{ slug: string; source_id?: string }>;
+      expect(JSON.stringify(exactUnscoped)).not.toContain(SECRET_TOKEN);
+      expect(exactUnscoped.some(r => r.slug === 'people/alice-marked-example' && r.source_id === 'fixture-sibling')).toBe(true);
+
+      // Searching for the redirect stub must NOT pull the marked redirect target's secret into search results.
+      const redirectSearch = await callOp(engine, 'search', { query: 'Alice Redirect Stub market days', source_id: 'default', limit: 10 });
+      expect(JSON.stringify(redirectSearch)).not.toContain(SECRET_TOKEN);
+
+      // Keyless anyWordFill (multi-word query where only some terms match) must not surface the marked page or consume fill slots.
+      await importFromContent(
+        engine,
+        'notes/cedar-fill-survivor-example',
+        `---\ntitle: Cedar Fill Survivor\ntype: note\n---\n\nUnrelated market schedule note with orchid token.\n`,
+        { noEmbed: true, sourceId: 'default' },
+      );
+      const fillSearch = await callOp(engine, 'search', { query: 'orchid person notes', source_id: 'default', limit: 5 });
+      expect(JSON.stringify(fillSearch)).not.toContain(SECRET_TOKEN);
+      expect(JSON.stringify(fillSearch)).toContain('notes/cedar-fill-survivor-example');
+
+      // Attribution on a marked page rejects with page_not_found.
+      await expect(callOp(engine, 'get_write_attribution', { slug: 'people/alice-marked-example' })).rejects.toThrow();
     }
   }), 120_000);
 });
