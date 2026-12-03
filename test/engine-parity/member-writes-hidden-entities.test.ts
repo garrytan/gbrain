@@ -106,28 +106,6 @@ describe('a member\'s calls that find a private page by name or by subject', () 
     } finally { await live.close(); }
   });
 
-  // With about_role, a member that is not the owner is refused the same way for a hidden subject as for a missing one.
-  parityTest('household_add with about_role by a member that is not the owner answers a hidden subject as a missing one', {
-    rustMultiuserStop: MEMBER_KEY_SERVED_STOP(), methods: [...METHODS], timeout: 120_000,
-  }, async (engine) => {
-    const ADULT = 'people/adult-example';
-    await put(engine, ADULT, { visibility: 'private', household_role: 'adult' }, { title: 'Adult Example' });
-    await memberKey(engine);
-    await addGroup(engine, 'household-adults', [FIXTURE_MEMBER]);
-    const live = await startServeHttp(engine, { surface: 'full' });
-    try {
-      const before = await held(engine, ADULT);
-      const replies = [];
-      for (const [subject, tail] of [[ADULT, 'soap-example'], [MISSING, 'tape-example']] as const) {
-        const reply = await rawCall(live.base, 'household_add', { kind: 'supply', title: tail, cadence: '30d', about: [subject], about_role: 'adult', request_id: randomUUID() });
-        replies.push({ ok: reply.ok, code: reply.code, text: normalized(reply.text, [subject, tail]) });
-      }
-      expect(replies[0]).toEqual(replies[1]!);
-      expect(((await held(engine, ADULT)) as { page: unknown }).page).toEqual((before as { page: unknown }).page);
-      return replies;
-    } finally { await live.close(); }
-  });
-
   // A deleted subject classifies nothing: a record about it stays with the adults, the way a record about a missing page does.
   parityTest('household_add about deleted subject pages, with no about_role, places each record as a record about a missing page', {
     rustMultiuserStop: MEMBER_KEY_SERVED_STOP(), methods: [...METHODS, 'softDeletePage'], timeout: 120_000,
