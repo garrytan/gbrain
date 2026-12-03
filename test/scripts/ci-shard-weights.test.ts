@@ -273,6 +273,38 @@ describe('workflow shard-weight caching and required check preservation', () => 
       const saveSteps = wf.jobs[jobName]!.steps!.filter(s => s.uses?.startsWith('actions/cache/save@'));
       expect(saveSteps.some(s => s.if?.includes(`steps.update-weights.outputs.${outputKey} == 'true'`) && s.with?.key?.includes('github.run_attempt'))).toBe(true);
     }
+
+    // actions/cache hashes the exact path list into the cache version: every restore
+    // for a lane across all workflows must use the exact same path block as its save.
+    const normPath = (p?: string) => (p ?? '').trim().split('\n').map(l => l.trim()).filter(Boolean).join('\n');
+    const allWorkflows = [testWf, e2eWf, pgWf, stressWf];
+    const savePaths = new Map<string, string>();
+    const restorePaths = new Map<string, string[]>();
+    for (const wf of allWorkflows) {
+      for (const job of Object.values(wf.jobs)) {
+        for (const step of job.steps ?? []) {
+          const m = /shard-weights-v1-([a-z0-9-]+)-/.exec(step.with?.key ?? '');
+          if (!m) continue;
+          const lane = m[1]!;
+          if (step.uses?.startsWith('actions/cache/save@')) {
+            savePaths.set(lane, normPath(step.with?.path));
+          } else if (step.uses?.startsWith('actions/cache/restore@')) {
+            const list = restorePaths.get(lane) ?? [];
+            list.push(normPath(step.with?.path));
+            restorePaths.set(lane, list);
+          }
+        }
+      }
+    }
+    for (const lane of ['unit', 'serial', 'e2e', 'pg-arms', 'stress']) {
+      const expected = savePaths.get(lane);
+      expect(expected, `missing save path for ${lane}`).toBeDefined();
+      const restores = restorePaths.get(lane) ?? [];
+      expect(restores.length, `missing restore steps for ${lane}`).toBeGreaterThan(0);
+      for (const p of restores) {
+        expect(p, `cache path mismatch for ${lane}`).toBe(expected!);
+      }
+    }
   });
 
   test('preserves all ruleset 24519255 required check job names', () => {
@@ -288,11 +320,16 @@ describe('workflow shard-weight caching and required check preservation', () => 
 
   test('run-e2e.sh writes GBRAIN_E2E_TIMINGS_OUT only when all files pass', () => {
     const root = makeTemp('gbrain-cw-e2e-out-');
+    const childEnv: Record<string, string | undefined> = { ...process.env, DATABASE_URL: '' };
+    delete childEnv.COVERAGE_DIR;
+    delete childEnv.GBRAIN_TEST_RECEIPT_DIR;
+    delete childEnv.SHARD;
+
     const passOut = join(root, 'pass-timings.json');
     const passRes = spawnSync('bash', [join(REPO, 'scripts', 'run-e2e.sh'), 'test/scripts/check-no-committed-shard-weights.test.ts'], {
       cwd: REPO,
       encoding: 'utf8',
-      env: { ...process.env, GBRAIN_E2E_TIMINGS_OUT: passOut, DATABASE_URL: '' },
+      env: { ...childEnv, GBRAIN_E2E_TIMINGS_OUT: passOut },
     });
     expect(passRes.status, passRes.stdout + passRes.stderr).toBe(0);
     expect(existsSync(passOut)).toBe(true);
@@ -305,7 +342,7 @@ describe('workflow shard-weight caching and required check preservation', () => 
     const failRes = spawnSync('bash', [join(REPO, 'scripts', 'run-e2e.sh'), failFile], {
       cwd: REPO,
       encoding: 'utf8',
-      env: { ...process.env, GBRAIN_E2E_TIMINGS_OUT: failOut, DATABASE_URL: '' },
+      env: { ...childEnv, GBRAIN_E2E_TIMINGS_OUT: failOut },
     });
     expect(failRes.status).toBe(1);
     expect(existsSync(failOut)).toBe(false);

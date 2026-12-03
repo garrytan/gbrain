@@ -9,7 +9,7 @@
  *
  * Weights live in GitHub Actions cache + per-run frozen artifacts — never
  * committed to git. On a cold cache, every lane falls back cleanly to
- * deterministic uniform sharding inside its CI timeout.
+ * deterministic uniform sharding until the next non-reused master run warms it.
  *
  * Usage:
  *   bun scripts/ci-shard-weights.ts update \

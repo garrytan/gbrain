@@ -733,7 +733,7 @@ once in its planning job, freezes it as a workflow artifact so every matrix
 shard and rerun sees the exact same partition, and updates a 5-run sliding-window
 median on `master` push/schedule runs via `scripts/ci-shard-weights.ts`
 (non-blocking; harvests passing shards even on partial failures so cold caches
-warm on the first run). Untracked/deleted files prune automatically; new files
+warm on the first non-reused master push or nightly schedule run). Untracked/deleted files prune automatically; new files
 fall back to corpus p75; a cold cache falls back deterministically to uniform
 partitioning. Locally, `bun run weights:mine` writes to `.context/shard-weights/`
 (gitignored) and `GBRAIN_SHARD_WEIGHTS_DIR` overrides the lookup directory.

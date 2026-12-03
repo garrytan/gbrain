@@ -81,25 +81,37 @@ jobs:
       - name: Restore unit shard weights
         uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
         with:
-          path: .context/shard-weights/test-weights.json
+          path: |
+            .context/shard-weights/test-weights.json
+            .context/shard-weights/test-weights.history.json
+            .context/shard-weights/test-weights.metadata.json
           key: ${{ format('shard-weights-v1-unit-{0}', github.sha) }}
           restore-keys: shard-weights-v1-unit-
       - name: Restore serial shard weights
         uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
         with:
-          path: .context/shard-weights/serial-weights.json
+          path: |
+            .context/shard-weights/serial-weights.json
+            .context/shard-weights/serial-weights.history.json
+            .context/shard-weights/serial-weights.metadata.json
           key: ${{ format('shard-weights-v1-serial-{0}', github.sha) }}
           restore-keys: shard-weights-v1-serial-
       - name: Restore E2E shard weights
         uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
         with:
-          path: .context/shard-weights/e2e-weights.json
+          path: |
+            .context/shard-weights/e2e-weights.json
+            .context/shard-weights/e2e-weights.history.json
+            .context/shard-weights/e2e-weights.metadata.json
           key: ${{ format('shard-weights-v1-e2e-{0}', github.sha) }}
           restore-keys: shard-weights-v1-e2e-
       - name: Restore pg-arms shard weights
         uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
         with:
-          path: .context/shard-weights/postgres-arm-weights.json
+          path: |
+            .context/shard-weights/postgres-arm-weights.json
+            .context/shard-weights/postgres-arm-weights.history.json
+            .context/shard-weights/postgres-arm-weights.metadata.json
           key: ${{ format('shard-weights-v1-pg-arms-{0}', github.sha) }}
           restore-keys: shard-weights-v1-pg-arms-
       - name: Plan
@@ -270,4 +282,4 @@ jobs:
             .context/shard-weights/stress-iteration-weights.json
             .context/shard-weights/stress-iteration-weights.history.json
             .context/shard-weights/stress-iteration-weights.metadata.json
-          key: ${{ format('shard-weights-v1-stress-{0}-{1}-{2}', github.sha, github.run_id, github.run_attempt) }}
+          key: ${{ format('shard-weights-v1-stress-{0}-{1}-{2}-{3}', github.sha, github.run_id, github.run_attempt, inputs.mode) }}

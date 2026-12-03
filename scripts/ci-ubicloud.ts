@@ -97,7 +97,7 @@ import { runScript, type RunScriptOpts } from "./ubicloud/run-script.ts";
 import { expiringVmName } from "./ubicloud/reap-expired.ts";
 import { buildTypecheckState, portableBuildInfo, typecheckBuildInfo } from "./ubicloud/typecheck-state.ts";
 import { ARM_SHARDS, ARM_STEP_TIMEOUT_MS, ARM_WORKERS, armMakespan, armShards, armWeights, readArmsList } from "./postgres-unit-arms.ts";
-import { UNIT_SHARD_BUDGET_MS, UNIT_SHARDS, defaultWeightsPath, loadWeights, partition, unitShardPlan } from "./sharding.ts";
+import { UNIT_SHARD_BUDGET_MS, UNIT_SHARDS, defaultWeightsPath, loadWeights, unitShardPlan } from "./sharding.ts";
 
 const ROOT = resolve(import.meta.dir, "..");
 const RUNNER = join(ROOT, "scripts/ubicloud/ubi-runner.sh");
@@ -632,23 +632,12 @@ async function main() {
   console.log("  slowest items:");
   for (const r of [...all].sort((a, b) => b.ms - a.ms).slice(0, 8)) console.log(`    ${Math.round(r.ms / 1000)}s ${r.lane} ${r.file}`);
 
-  // The pg-arms lane's proof that unit-postgres-arms fits: each shard of the
-  // workflow's own partition, its ARM_WORKERS workers' makespan over this run's
-  // measured file durations (both arms, as this lane runs them). When local
-  // cached pg-arms weights are absent (cold checkout), partition by this run's
-  // measured durations so a cold uniform layout does not trip false timeouts.
+  // The pg-arms lane's proof that unit-postgres-arms fits: score the exact
+  // partition persistence-validation runs (cached LPT when weights are present,
+  // uniform fallback when cold) against this run's measured file durations.
   const cachedArmWeights = opts.lanes.has("pg-arms") ? armWeights(ROOT, false) : new Map<string, number>();
-  const measuredArmWeights = new Map<string, number>();
-  if (opts.lanes.has("pg-arms")) {
-    for (const file of inventory["pg-arms"]) {
-      const ms = results.get(weightKey("pg-arms", file))?.ms;
-      if (typeof ms === "number" && ms > 0) measuredArmWeights.set(file, ms);
-    }
-  }
   const armPartition = opts.lanes.has("pg-arms")
-    ? (cachedArmWeights.size > 0
-      ? armShards(ROOT, inventory["pg-arms"], ARM_SHARDS)
-      : partition(inventory["pg-arms"], measuredArmWeights, ARM_SHARDS).map((shard) => [...shard].sort()))
+    ? armShards(ROOT, inventory["pg-arms"], ARM_SHARDS)
     : [];
   const armShardReport = armPartition.map((files, i) => ({
     shard: i + 1,
@@ -656,7 +645,7 @@ async function main() {
     ms: armMakespan(files, (file) => results.get(weightKey("pg-arms", file))?.ms ?? 0),
   }));
   if (armShardReport.length) {
-    const modeNote = cachedArmWeights.size > 0 ? "unit-postgres-arms partition" : "cold cache: partitioned by this run's measured durations";
+    const modeNote = cachedArmWeights.size > 0 ? "unit-postgres-arms partition" : "cold cache uniform partition";
     console.log(`  pg-arms shards (${modeNote}, ${ARM_SHARDS} shards of ${ARM_WORKERS} workers, step timeout ${ARM_STEP_TIMEOUT_MS / 1000}s each):`);
     for (const s of armShardReport) console.log(`    ${s.shard}/${ARM_SHARDS}: ${Math.round(s.ms / 1000)}s across ${s.files} files`);
   }
