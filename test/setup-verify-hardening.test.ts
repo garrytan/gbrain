@@ -25,6 +25,7 @@ import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { GBrainConfig } from '../src/core/config.ts';
 import { isProbeMarkdown, isProbeMarkdownOnDisk, runRoundtrip, VERIFY_PROBE_ENTITY_SLUG, VERIFY_PROBE_SLUG } from '../src/core/bootstrap/verify.ts';
+import { probeHashesFor } from '../src/core/bootstrap/verify-probe.ts';
 import { ensureHookLauncher, hookLauncherPath } from '../src/core/setup/hook-launcher.ts';
 import type { LocalSetupRecord } from '../src/core/setup/local-receipts.ts';
 import { smokeStdioRegistration, type HarnessRegistration } from '../src/commands/doctor/checks/harness-wiring.ts';
@@ -721,6 +722,7 @@ describe('gbrain setup verify hardening (R147 review blockers)', () => {
       expect(await eng.getPage(VERIFY_PROBE_SLUG, { sourceId: 'default' })).not.toBeNull();
       expect(rt.checks.find((c) => c.id === 'probe_cleanup')?.detail).toContain('simulated snapshot read outage');
     } finally {
+      snapFail = false;
       await eng.deletePage(VERIFY_PROBE_SLUG, { sourceId: 'default' });
       await eng.deletePage(VERIFY_PROBE_ENTITY_SLUG, { sourceId: 'default' });
     }
@@ -754,6 +756,49 @@ describe('gbrain setup verify hardening (R147 review blockers)', () => {
     } finally {
       await eng.executeRaw(`DELETE FROM fact_purges WHERE source_id = $1 AND request_id = $2::uuid`, ['default', userReqId]);
       await eng.executeRaw(`DELETE FROM page_purges WHERE source_id = $1 AND request_id = $2::uuid`, ['default', userReqId]);
+    }
+  }, 60_000);
+
+  test('B3b: hash-only probe unpurge never expands across a shared user request_id to clear edited-version or fact/take tombstones', async () => {
+    const sharedUserReqId = randomUUID();
+    const probeHash = probeHashesFor(VERIFY_PROBE_ENTITY_SLUG)[0]!;
+    const editedUserHash = 'user-edited-probe-version-hash-0002';
+    const userFactHash = 'user-edited-probe-fact-hash-0002';
+    const userTakeHash = 'user-edited-probe-take-hash-0002';
+    await eng.executeRaw(
+      `INSERT INTO page_purges(source_id, content_hash, slug, request_id) VALUES ($1, $2, $3, $4::uuid), ($1, $5, $3, $4::uuid)`,
+      ['default', probeHash, VERIFY_PROBE_ENTITY_SLUG, sharedUserReqId, editedUserHash],
+    );
+    await eng.executeRaw(
+      `INSERT INTO fact_purges(source_id, visibility, subject, fact_hash, request_id, actor, reason) VALUES ($1, 'world', $2, $3, $4::uuid, 'user', 'user edited probe purge')`,
+      ['default', VERIFY_PROBE_ENTITY_SLUG, userFactHash, sharedUserReqId],
+    );
+    await eng.executeRaw(
+      `INSERT INTO take_purges(source_id, subject, claim_hash, request_id) VALUES ($1, $2, $3, $4::uuid)`,
+      ['default', VERIFY_PROBE_ENTITY_SLUG, userTakeHash, sharedUserReqId],
+    );
+    try {
+      const rt = await runRoundtrip(eng, '', 'default', repoLess());
+      expect(rt.checks.filter((c) => !c.ok)).toEqual([]);
+      const remainingPages = await eng.executeRaw<{ content_hash: string }>(
+        `SELECT content_hash FROM page_purges WHERE source_id = $1 AND slug = $2`,
+        ['default', VERIFY_PROBE_ENTITY_SLUG],
+      );
+      expect(remainingPages).toEqual([{ content_hash: editedUserHash }]);
+      const remainingFacts = await eng.executeRaw<{ fact_hash: string }>(
+        `SELECT fact_hash FROM fact_purges WHERE source_id = $1 AND request_id = $2::uuid`,
+        ['default', sharedUserReqId],
+      );
+      expect(remainingFacts).toEqual([{ fact_hash: userFactHash }]);
+      const remainingTakes = await eng.executeRaw<{ claim_hash: string }>(
+        `SELECT claim_hash FROM take_purges WHERE source_id = $1 AND request_id = $2::uuid`,
+        ['default', sharedUserReqId],
+      );
+      expect(remainingTakes).toEqual([{ claim_hash: userTakeHash }]);
+    } finally {
+      await eng.executeRaw(`DELETE FROM take_purges WHERE source_id = $1 AND request_id = $2::uuid`, ['default', sharedUserReqId]);
+      await eng.executeRaw(`DELETE FROM fact_purges WHERE source_id = $1 AND request_id = $2::uuid`, ['default', sharedUserReqId]);
+      await eng.executeRaw(`DELETE FROM page_purges WHERE source_id = $1 AND request_id = $2::uuid`, ['default', sharedUserReqId]);
     }
   }, 60_000);
 });

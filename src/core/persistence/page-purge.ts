@@ -585,16 +585,16 @@ export async function unpurgePage(ctx: OperationContext, p: Record<string, unkno
   const hashes = scope?.contentHashes?.length ? [...scope.contentHashes] : null;
   return ctx.engine.transaction(async tx => {
     await tx.executeRaw('SELECT id FROM sources WHERE id=$1 FOR UPDATE', [sourceId]);
-    const cleared = await tx.executeRaw<{ request_id: string | null }>(
-      `WITH matched AS (SELECT DISTINCT request_id FROM page_purges WHERE source_id=$1 AND slug=$2 AND request_id IS NOT NULL
-        AND (($4::uuid IS NOT NULL AND request_id=$4::uuid) OR ($5::text[] IS NOT NULL AND content_hash=ANY($5::text[]))))
-      DELETE FROM page_purges WHERE source_id=$1 AND slug=$2
-        AND (NOT $3::boolean OR ($4::uuid IS NOT NULL AND request_id=$4::uuid) OR ($5::text[] IS NOT NULL AND content_hash=ANY($5::text[]))
-          OR (request_id IS NOT NULL AND request_id IN (SELECT request_id FROM matched)))
-      RETURNING request_id::text`,
+    const cleared = await tx.executeRaw<{ request_id: string | null; by_request: boolean }>(
+      `DELETE FROM page_purges WHERE source_id=$1 AND slug=$2
+        AND (NOT $3::boolean
+          OR ($4::uuid IS NOT NULL AND (request_id=$4::uuid OR request_id IN (SELECT id FROM persistence_requests WHERE source_id=$1 AND request_id=$4::uuid)))
+          OR ($5::text[] IS NOT NULL AND content_hash=ANY($5::text[])))
+      RETURNING request_id::text,
+        ($4::uuid IS NOT NULL AND (request_id=$4::uuid OR request_id IN (SELECT id FROM persistence_requests WHERE source_id=$1 AND request_id=$4::uuid))) AS by_request`,
       [sourceId, slug, scoped, scope?.requestId ?? null, hashes],
     );
-    const requests = cleared.map(r => r.request_id).filter((id): id is string => !!id);
+    const requests = [...new Set(cleared.filter(r => !scoped || r.by_request).map(r => r.request_id).filter((id): id is string => !!id))];
     const facts = requests.length ? (await tx.executeRaw('DELETE FROM fact_purges WHERE source_id=$1 AND request_id=ANY($2::uuid[]) RETURNING 1', [sourceId, requests])).length : 0;
     const takes = requests.length ? (await tx.executeRaw('DELETE FROM take_purges WHERE source_id=$1 AND request_id=ANY($2::uuid[]) RETURNING 1', [sourceId, requests])).length : 0;
     return { slug, source_id: sourceId, cleared: cleared.length, fact_tombstones_cleared: facts, take_tombstones_cleared: takes,
