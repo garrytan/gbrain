@@ -297,7 +297,7 @@ const entity: Operation = {
           `Pass either name: "Alice Example" for one full card, or names: ["Alice Example", "WGCO"] (up to ${ENTITY_NAMES_MAX}) for compact rows.`);
       }
       const t0 = Date.now();
-      const { degraded, ...out } = await lookupEntityNames(ctx.engine, walk.home, names, { remote: ctx.remote !== false, sources: walk.sources, surfaceCeiling: ctx.surfaceCeiling, variants: p.variants !== false,
+      const { degraded, ...out } = await lookupEntityNames(ctx.engine, walk.home, names, { remote: ctx.remote !== false, sources: walk.sources, pinnedSource: typeof p.source_id === 'string' && p.source_id.trim() !== '', surfaceCeiling: ctx.surfaceCeiling, variants: p.variants !== false,
         emitNotice: n => ctx.emitNotice?.(n) });
       // A failed lookup read is marked degraded (the shape search uses), never left as a clean found:false row.
       if (degraded?.length) ctx.emitResponseMeta?.('retrieval', { degraded });

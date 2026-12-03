@@ -202,7 +202,7 @@ graph signals, the full `delivered` object):
 {"query": "acme-example renewal terms", "fields": "full"}
 ```
 
-`_meta.retrieval.rows` reports `"lean"` or `"full"` for every remote call.
+`_meta.retrieval.rows` reports `"lean"` or `"full"` when `include_meta: true` is set (or for local CLI / thin clients).
 
 | Client | Rows by default | How to get full rows |
 | --- | --- | --- |
@@ -246,9 +246,9 @@ rows only fill free slots, so `limit` caps the whole result.
 
 ## Recent facts in `_meta.brain_hot_memory`
 
-Remote MCP calls omit `_meta.brain_hot_memory` by default. Pass
-`include_meta: true` (on `entity`, `search`, `query`, or `recall`), request
-`_meta.include_meta: true`, or `_meta.hot_memory: "on"` to attach up to 10
+Remote MCP calls omit `_meta.brain_hot_memory` by default, even when a tool
+call passes `include_meta: true`. Pass request-level `_meta.include_meta: true`
+or `_meta.hot_memory: "on"` to attach up to 10
 recent facts from the connection's write source. Shared-channel harnesses can
 pin `_meta.hot_memory: "off"` (which overrides `include_meta: true`). Details:
 [MCP_META_CHANNELS.md](../protocol/MCP_META_CHANNELS.md#brain_hot_memory).

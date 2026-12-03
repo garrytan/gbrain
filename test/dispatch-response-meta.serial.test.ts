@@ -59,7 +59,7 @@ function callSearch(metaHook?: () => Promise<Record<string, unknown> | undefined
     remote: true,
     transport: 'http',
     sourceId: 'default',
-    ...(metaHook ? { metaHook } : {}),
+    ...(metaHook ? { metaHook, ...(includeMeta ? { includeMeta: true } : {}) } : {}),
   });
 }
 

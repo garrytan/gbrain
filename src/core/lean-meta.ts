@@ -70,7 +70,7 @@ export function leanDeliveredField(value: unknown): Record<string, unknown> | un
   if (!value || typeof value !== 'object') return undefined;
   const d = value as { unit?: unknown; reason?: unknown; truncated?: unknown };
   const truncated = d.truncated === true ? { truncated: true } : {};
-  if (d.reason === 'long_page' || d.reason === 'long_page_chunk') return { unit: d.unit, reason: d.reason, ...truncated };
+  if (d.reason === 'long_page' || d.reason === 'long_page_chunk' || d.reason === 'conversation_over_budget') return { unit: d.unit, reason: d.reason, ...truncated };
   if (d.truncated === true) return truncated;
   return undefined;
 }
@@ -154,12 +154,18 @@ export function leanRetrievalMeta(raw: unknown): Record<string, unknown> | undef
   const out: Record<string, unknown> = {};
 
   if (Array.isArray(r.degraded)) {
+    const embeddingDisabled = r.degraded.some(
+      entry => !!entry && typeof entry === 'object'
+        && (entry as { stage?: unknown }).stage === 'embed_unavailable'
+        && (entry as { reason?: unknown }).reason === 'embedding_disabled',
+    );
     const active = r.degraded.filter(entry => {
       if (!entry || typeof entry !== 'object') return false;
       const d = entry as { stage?: unknown; reason?: unknown };
       if (typeof d.stage !== 'string') return false;
       if (RANKING_ONLY_DEGRADED_STAGES.has(d.stage as DegradedStage)) return false;
       if (d.stage === 'embed_unavailable' && d.reason === 'embedding_disabled') return false;
+      if (embeddingDisabled && d.stage === 'keyword_zero') return false;
       return true;
     });
     if (active.length > 0) out.degraded = active;
@@ -179,8 +185,9 @@ export function leanRetrievalMeta(raw: unknown): Record<string, unknown> | undef
     }
   }
 
-  if (r.token_budget && typeof r.token_budget === 'object' && Number((r.token_budget as { dropped?: unknown }).dropped) > 0) {
-    out.token_budget = r.token_budget;
+  if (r.token_budget && typeof r.token_budget === 'object') {
+    const tb = r.token_budget as { dropped?: unknown; truncated?: unknown };
+    if (Number(tb.dropped) > 0 || tb.truncated === true) out.token_budget = r.token_budget;
   }
 
   if (r.projection_readiness && typeof r.projection_readiness === 'object' && (r.projection_readiness as { ready?: unknown }).ready !== true) {
@@ -266,7 +273,13 @@ export function recallDeliveredField(delivered: unknown, fullMeta: boolean): Rec
   return Object.keys(out).length > 0 ? out : undefined;
 }
 
-/** Resolve `fullMeta` and whether `metaHook` (`_meta.brain_hot_memory`) should run for an MCP dispatch call. */
+/**
+ * Resolve `fullMeta` and whether `metaHook` (`_meta.brain_hot_memory`) should
+ * run for an MCP dispatch call. Model-controlled tool arg `include_meta` restores
+ * full card/delivery/retrieval/access diagnostics without enabling hot memory;
+ * hot memory stays harness-controlled via request `_meta.hot_memory: "on"`,
+ * request `_meta.include_meta: true`, or local/thin-client defaults.
+ */
 export function resolveDispatchMetaMode(
   opts: LeanMetaContext & { hotMemoryOff?: boolean; hotMemoryOn?: boolean },
   params: Record<string, unknown> | undefined,
@@ -274,7 +287,25 @@ export function resolveDispatchMetaMode(
   const fullMeta = includeFullMeta({ remote: opts.remote ?? true, thinClient: opts.thinClient, includeMeta: opts.includeMeta }, params);
   const hotOff = opts.hotMemoryOff === true || (params as { _meta?: { hot_memory?: unknown } } | undefined)?._meta?.hot_memory === 'off';
   const hotOn = opts.hotMemoryOn === true || hotMemoryOnIn(params);
-  return { fullMeta, wantHotMemory: !hotOff && (fullMeta || hotOn) };
+  const inMeta = includeMetaIn(params);
+  const harnessFullMeta = opts.includeMeta === true
+    || inMeta === true
+    || (opts.includeMeta !== false && inMeta !== false && (opts.remote === false || opts.thinClient === true));
+  return { fullMeta, wantHotMemory: !hotOff && (harnessFullMeta || hotOn) };
+}
+
+/**
+ * Remove response-preference keys (`include_meta`, `hot_memory`) from
+ * `params._meta` after dispatch resolves them so managed write handlers do not
+ * hash them into idempotency digests, while preserving `_meta.session_id`.
+ */
+export function stripResponseMetaParams(params: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
+  if (!params || !params._meta || typeof params._meta !== 'object' || Array.isArray(params._meta)) return params;
+  const meta = params._meta as Record<string, unknown>;
+  if (!Object.prototype.hasOwnProperty.call(meta, 'include_meta') && !Object.prototype.hasOwnProperty.call(meta, 'hot_memory')) return params;
+  const { include_meta: _im, hot_memory: _hm, ...restMeta } = meta;
+  const { _meta: _m, ...restParams } = params;
+  return Object.keys(restMeta).length > 0 ? { ...restParams, _meta: restMeta } : restParams;
 }
 
 /** Build the optional `_meta.access` entry: omitted for lean unbound single-user calls, preserved when active or fullMeta. */

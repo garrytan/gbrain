@@ -106,8 +106,8 @@ Hermes lists gbrain's tools only inside `tool_search`'s description, so with an
 MCP connection the rule also names them (`mcp__gbrain__recall`, `mcp__gbrain__entity`
 and the rest) and says to find them with `tool_search`.
 
-Opting in (`include_meta: true` or `_meta.hot_memory: "on"`) also attaches
-`_meta.brain_hot_memory`, which can include other sessions' facts; see
+Harness opt-in (request `_meta.include_meta: true` or `_meta.hot_memory: "on"`)
+attaches `_meta.brain_hot_memory`, which can include other sessions' facts; see
 [the channel's contract](../protocol/MCP_META_CHANNELS.md#brain_hot_memory).
 
 ## Direct config (equally supported)

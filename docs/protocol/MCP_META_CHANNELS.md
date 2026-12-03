@@ -30,7 +30,7 @@ shape for it.
 
 | Key | Producer | Contents |
 |-----|----------|----------|
-| `brain_hot_memory` | dispatch `metaHook` on stdio and HTTP (`getBrainHotMemoryMeta`, [details](#brain_hot_memory)) | Opt-in hot-memory facts (`include_meta: true` or `_meta.hot_memory: "on"`, unless `_meta.hot_memory: "off"`); each fact carries `trust_tier` and `origin`, and `suppressed` (`{withheld, review}`, present only when non-zero) counts unconfirmed agent-written facts withheld, never their content |
+| `brain_hot_memory` | dispatch `metaHook` on stdio and HTTP (`getBrainHotMemoryMeta`, [details](#brain_hot_memory)) | Harness opt-in hot-memory facts (request `_meta.include_meta: true` or `_meta.hot_memory: "on"`, unless `_meta.hot_memory: "off"`; tool-arg `include_meta` does not enable it); each fact carries `trust_tier` and `origin`, and `suppressed` (`{withheld, review}`, present only when non-zero) counts unconfirmed agent-written facts withheld, never their content |
 | `degraded` | dispatch (`src/core/degraded-stamp.ts`), on every transport | `{reasons: [...]}`: present only when the result is partial or degraded; sorted, unique stable codes ([AGENT_OPERATOR_v1.md, Degraded stamp](AGENT_OPERATOR_v1.md#degraded-stamp)). Mirrored as the last content block, `[gbrain degraded: <codes>] …` |
 | `retrieval` | `search`/`query` op handlers; `recall` and `find_experts` emit `{degraded[]}` when their page search degraded | Lean MCP default sends only active signals (`degraded[]`, `rerank_degraded`, `coverage`, `held_files`, non-current `freshness`, `crag` when `escalate_to_think` is true, `page_cap`, `explain_target`, billable `cost`, `answer_id`/`feedback`, `saved_facts`, `fanout`, `other_names`, `type_filter_notice`, keyword paging, dropped `token_budget`/`delivery`, non-ready `projection_readiness`). Pass `include_meta: true` (or local CLI / thin client) for full diagnostics (`returned_count`, `retrieved_count`, `vector_enabled`, `expansion_applied`, `cache`, `rows`, `delivery`, full `crag`/`freshness`, `timings`; [search-explain.md](../guides/search-explain.md#see-where-the-time-went)) |
 | `access` | dispatch (`appliedAccessSummary`, `src/core/access/caller.ts`) | The view the call was answered under (`member`, `groups`, `audience`, `policy_rev`, `relaxation`, optional `actor`/`code`/`requester_scope`). Always sent when access control is active or `include_meta: true` is set; omitted on lean remote calls with the unbound single-user default view. `whoami` returns the same object as `access.applied` ([access designations](../guides/access-designations.md)). |
@@ -43,10 +43,10 @@ shape for it.
 The brain's recent facts, attached to tool results so a harness can keep them
 in front of the model without a separate call.
 
-**When it is sent.** Opt-in on remote MCP calls over stdio (`gbrain serve`)
-and HTTP (`gbrain serve --http`) when the request passes `include_meta: true`
-(tool arg or request `_meta.include_meta`) or `_meta.hot_memory: "on"`, and
-default on for local CLI / thin-client calls. Never sent on `recall`,
+**When it is sent.** Harness opt-in on remote MCP calls over stdio (`gbrain serve`)
+and HTTP (`gbrain serve --http`) when the request passes `_meta.include_meta: true`
+or `_meta.hot_memory: "on"` (tool-arg `include_meta: true` restores cards and
+diagnostics without enabling hot memory), and default on for local CLI / thin-client calls. Never sent on `recall`,
 `extract_facts`, `forget_fact`, calls naming their own sources (`source_ids`
 or another `source_id`), errors, or any call carrying `_meta.hot_memory: "off"`
 (which overrides `include_meta: true` for shared channels). Best-effort: if it

@@ -32,7 +32,9 @@ import {
   leanResponseMeta,
   leanRetrievalMeta,
   recallDeliveredField,
+  resolveDispatchMetaMode,
   shouldKeepDeliveryMeta,
+  stripResponseMetaParams,
 } from '../src/core/lean-meta.ts';
 import { asOwner } from './helpers/owner-tier.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -287,7 +289,7 @@ describe('lean MCP default and include_meta opt-in (PGLite end-to-end)', () => {
     expect(lean._meta?.access).toBeUndefined();
     expect(fullBody.card.referenced_by).toBeDefined();
     expect(fullBody.card.alias_guidance).toBeDefined();
-    expect(full._meta?.brain_hot_memory).toBeDefined();
+    expect(full._meta?.brain_hot_memory).toBeUndefined();
     expect(full._meta?.access).toBeDefined();
     expect(lean.content[0]!.text.length).toBeLessThan(full.content[0]!.text.length * 0.75);
     expect(JSON.stringify(lean).length).toBeLessThan(JSON.stringify(full).length * 0.75);
@@ -327,7 +329,7 @@ describe('lean MCP default and include_meta opt-in (PGLite end-to-end)', () => {
         dispatchToolCall(engine, op, { query: 'pricing', include_meta: true }, starterOpts()));
       expect(lean._meta).toBeUndefined();
       expect((full._meta?.retrieval as Record<string, unknown>)?.timings).toBeDefined();
-      expect(full._meta?.brain_hot_memory).toBeDefined();
+      expect(full._meta?.brain_hot_memory).toBeUndefined();
       expect(full._meta?.access).toBeDefined();
       expect(JSON.stringify(lean).length).toBeLessThan(JSON.stringify(full).length * 0.75);
       const rows = JSON.parse(lean.content[0]!.text) as Array<Record<string, unknown>>;
@@ -364,11 +366,68 @@ describe('lean MCP default and include_meta opt-in (PGLite end-to-end)', () => {
     expect(rFullBody.results.every((r: { delivered?: Record<string, unknown> }) => typeof r.delivered?.tokens === 'number')).toBe(true);
     expect(JSON.stringify(recallLean).length).toBeLessThan(JSON.stringify(recallFull).length);
 
-    // Privacy invariant: hot_memory "off" overrides include_meta: true.
+    // Harness opt-in via _meta.hot_memory: "on" / _meta.include_meta: true enables hot memory; "off" still wins.
+    const harnessOn = await withEnv(KEYLESS_ENV, () =>
+      dispatchToolCall(engine, 'search', { query: 'pricing', _meta: { include_meta: true } }, starterOpts()));
+    expect(harnessOn._meta?.brain_hot_memory).toBeDefined();
     const channelOff = await withEnv(KEYLESS_ENV, () =>
-      dispatchToolCall(engine, 'search', { query: 'pricing', include_meta: true, _meta: { hot_memory: 'off' } }, starterOpts()));
+      dispatchToolCall(engine, 'search', { query: 'pricing', _meta: { include_meta: true, hot_memory: 'off' } }, starterOpts()));
     expect(channelOff._meta?.brain_hot_memory).toBeUndefined();
     expect((channelOff._meta?.retrieval as Record<string, unknown>)?.timings).toBeDefined();
+  });
+
+  test('Option A regressions: hot memory decoupled from tool-arg include_meta, source_id preserved on names next, conversation_over_budget, paired keyword_zero, token_budget.truncated, and _meta stripped from write params', async () => {
+    // 1. Decoupling: tool-arg include_meta restores diagnostics/card without enabling hot memory.
+    expect(resolveDispatchMetaMode({ remote: true }, { include_meta: true })).toEqual({ fullMeta: true, wantHotMemory: false });
+    expect(resolveDispatchMetaMode({ remote: true }, { _meta: { include_meta: true } })).toEqual({ fullMeta: true, wantHotMemory: true });
+    expect(resolveDispatchMetaMode({ remote: true }, { _meta: { hot_memory: 'on' } })).toEqual({ fullMeta: false, wantHotMemory: true });
+    expect(resolveDispatchMetaMode({ remote: true, includeMeta: true }, { _meta: { hot_memory: 'off' } })).toEqual({ fullMeta: true, wantHotMemory: false });
+
+    // Following entity(names, source_id) preserves source_id and never leaks hot memory.
+    const pinnedBatch = await withEnv(KEYLESS_ENV, () =>
+      dispatchToolCall(engine, 'entity', { names: ['people/alice-example'], source_id: 'default' }, starterOpts()));
+    const pinnedNext = JSON.parse(pinnedBatch.content[0]!.text).results[0].next;
+    expect(pinnedNext).toEqual({ tool: 'entity', arguments: { name: 'people/alice-example', include_meta: true, source_id: 'default' } });
+    const pinnedCard = await withEnv(KEYLESS_ENV, () =>
+      dispatchToolCall(engine, pinnedNext.tool, pinnedNext.arguments, starterOpts()));
+    expect(JSON.parse(pinnedCard.content[0]!.text).card.referenced_by?.length).toBeGreaterThan(0);
+    expect(pinnedCard._meta?.brain_hot_memory).toBeUndefined();
+
+    // 2. conversation_over_budget preserves unit + reason in leanDeliveredField and recallDeliveredField.
+    expect(leanDeliveredField({ unit: 'chunk', tokens: 120, truncated: false, reason: 'conversation_over_budget' })).toEqual({
+      unit: 'chunk', reason: 'conversation_over_budget',
+    });
+    expect(recallDeliveredField({
+      unit: 'chunk', chunk_ids: [7], match_spans: [{ chunk_id: 7, start: 0, end: 20 }], tokens: 120, truncated: false, reason: 'conversation_over_budget',
+    }, false)).toEqual({
+      unit: 'chunk', reason: 'conversation_over_budget', chunk_ids: [7], match_spans: [{ chunk_id: 7, start: 0, end: 20 }],
+    });
+
+    // 3. Paired keyword_zero suppresses only alongside embedding_disabled, not real provider errors.
+    expect(leanRetrievalMeta({
+      degraded: [{ stage: 'embed_unavailable', reason: 'embedding_disabled' }, { stage: 'keyword_zero' }],
+    })).toBeUndefined();
+    expect(leanRetrievalMeta({
+      degraded: [{ stage: 'embed_unavailable', reason: 'provider_error' }, { stage: 'keyword_zero' }],
+    })).toEqual({
+      degraded: [{ stage: 'embed_unavailable', reason: 'provider_error' }, { stage: 'keyword_zero' }],
+    });
+
+    // 4. token_budget kept when truncated === true even with dropped === 0.
+    expect(leanRetrievalMeta({ token_budget: { budget: 100, used: 100, dropped: 0, kept: 1, truncated: true } })).toEqual({
+      token_budget: { budget: 100, used: 100, dropped: 0, kept: 1, truncated: true },
+    });
+
+    // 5. Response-only _meta keys are stripped before handlers compute write requestIntent while _meta.session_id stays.
+    expect(stripResponseMetaParams({ fact: 'x', _meta: { include_meta: true, hot_memory: 'off' } })).toEqual({ fact: 'x' });
+    expect(stripResponseMetaParams({ fact: 'x', _meta: { include_meta: true, session_id: 's1' } })).toEqual({ fact: 'x', _meta: { session_id: 's1' } });
+    const reqId = '11111111-1111-4111-8111-111111111111';
+    const w1 = await withEnv(KEYLESS_ENV, () =>
+      dispatchToolCall(engine, 'remember', { fact: 'Replay test fact', provenance: 'test', request_id: reqId }, { remote: true, transport: 'stdio', sourceId: 'default' }));
+    const w2 = await withEnv(KEYLESS_ENV, () =>
+      dispatchToolCall(engine, 'remember', { fact: 'Replay test fact', provenance: 'test', request_id: reqId, _meta: { include_meta: true, hot_memory: 'off' } }, { remote: true, transport: 'stdio', sourceId: 'default' }));
+    expect(w1.isError).toBeFalsy();
+    expect(w2.isError).toBeFalsy();
   });
 
   test('local CLI and thin client stay full by default and honor include_meta: false', async () => {

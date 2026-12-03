@@ -772,9 +772,9 @@ Verify: `gbrain integrations doctor` (after at least one is configured)
 
 ### A bot that answers in channels or shared sessions
 
-`_meta.brain_hot_memory` is opt-in on remote MCP calls (`include_meta: true`
-on `entity`/`search`/`query`/`recall`, or request `_meta.include_meta: true` /
-`_meta.hot_memory: "on"`). When opted in, it holds recent facts from the
+`_meta.brain_hot_memory` is harness opt-in on remote MCP calls (request-level
+`_meta.include_meta: true` or `_meta.hot_memory: "on"`; tool-arg `include_meta`
+does not enable it). When opted in, it holds recent facts from the
 connection's own source, which for a member token may be that member's private
 source. A harness answering a shared channel should still send
 `_meta.hot_memory: "off"` (which overrides `include_meta: true`) so private

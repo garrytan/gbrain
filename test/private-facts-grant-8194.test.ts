@@ -240,7 +240,7 @@ for (const kind of testBackends()) {
     }, 120_000);
 
     test('the hot-memory cache never serves a payload read under the grant to a credential without it', async () => {
-      const hot = async (who: string) => JSON.stringify((await call(tokens[who], 'search', { query: 'orchardline canary', fields: 'full', include_meta: true }, { metaHook: getBrainHotMemoryMeta, sessionId: 'pf-hot-session' })).meta?.brain_hot_memory ?? null);
+      const hot = async (who: string) => JSON.stringify((await call(tokens[who], 'search', { query: 'orchardline canary', fields: 'full', _meta: { include_meta: true } }, { metaHook: getBrainHotMemoryMeta, sessionId: 'pf-hot-session' })).meta?.brain_hot_memory ?? null);
       __resetHotMemoryCacheForTests();
       const cold = await hot('facts-plain');
       __resetHotMemoryCacheForTests();
