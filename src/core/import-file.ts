@@ -14,6 +14,7 @@ import { readFileSync, statSync, lstatSync } from 'fs';
 import { basename, extname, resolve } from 'path';
 import { pathToFileURL } from 'node:url';
 import { getImportOriginUri, tagImportOriginUri } from './duplicate-import-check.ts';
+import { realpathOrResolve } from './path-confine.ts';
 import { createHash } from 'crypto';
 import type { BrainEngine, FileSpec } from './engine.ts';
 import { classifyImportHold, parseMarkdown, resolveParsedSubtype, type ParseOpts, type ParsedMarkdown } from './markdown.ts';
@@ -1054,7 +1055,7 @@ export async function importFromFile(
     return importCodeFile(engine, relativePath, content, tagImportOriginUri({
       noEmbed: opts.noEmbed,
       sourceId: opts.sourceId, history: opts.history,
-    }, pathToFileURL(resolve(filePath)).href));
+    }, pathToFileURL(realpathOrResolve(filePath)).href));
   }
 
   const preInferenceParsed = parseMarkdown(content, relativePath, { validate: true });
@@ -1849,7 +1850,7 @@ export async function importImageFile(
   opts: ImportImageOptions = {},
 ): Promise<ImportResult> {
   if (needsEngineScope(engine)) return withEngineScope(engine, () => importImageFile(engine, filePath, relativePath, opts));
-  const imageOriginUri = getImportOriginUri(opts) ?? (!opts.prepare ? pathToFileURL(resolve(filePath)).href : undefined);
+  const imageOriginUri = getImportOriginUri(opts) ?? (!opts.prepare ? pathToFileURL(realpathOrResolve(filePath)).href : undefined);
   if (!opts.prepare) await assertUnmanagedCanonicalWriter(engine, 'direct file import', { sourceId: opts.sourceId ?? 'default' });
   if (!opts.noEmbed && await embeddingSendBlocked(engine)) opts = { ...opts, noEmbed: true };
   // Defense-in-depth: reject symlinks before reading bytes.
