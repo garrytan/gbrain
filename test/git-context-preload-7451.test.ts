@@ -12,6 +12,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join, resolve } from 'path';
 import { GIT_LOCAL_ENV_VARS } from '../src/core/git-env.ts';
+import { GIT_IDENTITY_ENV_VARS } from './helpers/git-identity-env.ts';
 
 const REPO_ROOT = resolve(import.meta.dir, '..');
 const dirs: string[] = [];
@@ -89,6 +90,49 @@ test('env', () => {
     const extra: Record<string, string> = { GIT_CONFIG_PARAMETERS: "'core.bare=true'", GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.bare', GIT_CONFIG_VALUE_0: 'true', GIT_SSH_COMMAND: 'ssh -o BatchMode=yes' };
     for (const key of GIT_LOCAL_ENV_VARS) if (!(key in extra)) extra[key] = '/nonexistent-git-context';
     const result = runProbe(check, extra);
+    expect(result.output).toContain('1 pass');
+    expect(result.exitCode).toBe(0);
+  }, 60_000);
+
+  test('the preload drops inherited GIT_AUTHOR_*, GIT_COMMITTER_*, and EMAIL while allowing explicit per-spawn overrides', () => {
+    const { root } = outerRepo();
+    const repo = join(root, 'author-repo');
+    const check = join(root, 'git-identity-probe.test.ts');
+    writeFileSync(check, [
+      "import { expect, test } from 'bun:test';",
+      "import { execFileSync } from 'node:child_process';",
+      "import { writeFileSync } from 'node:fs';",
+      "import { join } from 'node:path';",
+      "test('inherited git identity env vars are stripped', () => {",
+      '  for (const key of ' + JSON.stringify(GIT_IDENTITY_ENV_VARS) + ') expect(process.env[key]).toBeUndefined();',
+      '  const repo = ' + JSON.stringify(repo) + ';',
+      "  const git = (args: string[], env?: NodeJS.ProcessEnv) => execFileSync('git', args, { encoding: 'utf8', env }).trim();",
+      "  git(['init', '-q', repo]);",
+      "  writeFileSync(join(repo, 'a.txt'), 'one\\n');",
+      "  git(['-C', repo, 'add', 'a.txt']);",
+      "  git(['-C', repo, '-c', 'user.name=Fixture Writer', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', 'first']);",
+      "  expect(git(['-C', repo, 'log', '-1', '--format=%an|%ae|%cn|%ce'])).toBe('Fixture Writer|fixture@example.invalid|Fixture Writer|fixture@example.invalid');",
+      "  writeFileSync(join(repo, 'b.txt'), 'two\\n');",
+      "  git(['-C', repo, 'add', 'b.txt']);",
+      "  git(['-C', repo, 'commit', '-qm', 'second'], {",
+      '    ...process.env,',
+      "    GIT_AUTHOR_NAME: 'Explicit Author',",
+      "    GIT_AUTHOR_EMAIL: 'explicit@example.invalid',",
+      "    GIT_COMMITTER_NAME: 'Explicit Committer',",
+      "    GIT_COMMITTER_EMAIL: 'committer@example.invalid',",
+      '  });',
+      "  expect(git(['-C', repo, 'log', '-1', '--format=%an|%ae|%cn|%ce'])).toBe('Explicit Author|explicit@example.invalid|Explicit Committer|committer@example.invalid');",
+      '});',
+    ].join('\n') + '\n');
+    const result = runProbe(check, {
+      GIT_AUTHOR_NAME: 'Polluted Author',
+      GIT_AUTHOR_EMAIL: 'polluted-author@example.invalid',
+      GIT_AUTHOR_DATE: '2000-01-01T00:00:00Z',
+      GIT_COMMITTER_NAME: 'Polluted Committer',
+      GIT_COMMITTER_EMAIL: 'polluted-committer@example.invalid',
+      GIT_COMMITTER_DATE: '2000-01-01T00:00:00Z',
+      EMAIL: 'polluted@example.invalid',
+    });
     expect(result.output).toContain('1 pass');
     expect(result.exitCode).toBe(0);
   }, 60_000);
