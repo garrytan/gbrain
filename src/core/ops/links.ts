@@ -33,7 +33,8 @@ import {
   assertSourceInCallerScope,
 } from './context.ts';
 import { listWantedPages } from '../wanted-links-store.ts';
-import { privateLinkOriginFilterForCaller, privatePagesFilterForCaller } from '../search/private-visibility.ts';
+import { currentCallerAccess, privateLinkOriginFilterForCaller, privatePagesFilterForCaller } from '../search/private-visibility.ts';
+import { scopedRawRead } from './scoped-raw-read.ts';
 import type { OperationContext } from './contract.ts';
 import type { Link, PageReadPolicy } from '../types.ts';
 import { ALL_SOURCES } from '../source-id.ts';
@@ -483,7 +484,8 @@ const list_link_sources: Operation = {
   params: {},
   handler: async (ctx) => {
     const policy = await readPolicyOpts(ctx);
-    if (ctx.remote === false && !policy.excludePrivate) {
+    const caller = currentCallerAccess();
+    if (ctx.remote === false && !caller.applyRemoteReadPolicy && !policy.excludePrivate) {
       return ctx.engine.listLinkSources(sourceScopeOpts(ctx));
     }
     const scope = linkReadScopeOpts(ctx);
@@ -510,7 +512,9 @@ const list_link_sources: Operation = {
         privateLinkOriginFilterForCaller('l'),
       );
     }
-    const rows = await ctx.engine.executeRaw<{ link_source: string | null; count: number }>(
+    const rows = await scopedRawRead<{ link_source: string | null; count: number }>(
+      ctx.engine,
+      scope,
       `SELECT l.link_source, COUNT(*)::int AS count
        FROM links l
        JOIN pages f ON f.id = l.from_page_id

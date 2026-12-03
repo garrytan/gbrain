@@ -33,6 +33,7 @@ import { openSegmentedBody } from '../page-body/read-range.ts';
 import { segmentedReadDocument } from '../page-window/segmented.ts';
 import { getVersionsKnownAsOf, KNOWN_AS_OF_PARAM, VERSIONS_DIFF_PARAM } from './known-as-of.ts';
 import type { GetVersionsOpts, PageVersionRows } from '../page-state/version-types.ts';
+import { scopedRawRead } from './scoped-raw-read.ts';
 import { STATS_BY_PARAMS, statsBy, wantsStatsBy } from './stats-by.ts';
 
 // --- Admin ---
@@ -239,15 +240,24 @@ async function versionsThroughAlias<B extends boolean = true>(ctx: OperationCont
       const scopeSql = opts.sourceIds && opts.sourceIds.length > 0
         ? (scopeParams.push(opts.sourceIds), 'AND source_id = ANY($3::text[])')
         : opts.sourceId ? (scopeParams.push(opts.sourceId), 'AND source_id = $3') : '';
-      const pageRows = await ctx.engine.executeRaw<{ id: number | string; source_id: string; deleted_at: unknown }>(
-        `SELECT id, source_id, deleted_at FROM pages WHERE id = ANY($1::bigint[]) OR (slug = $2 AND deleted_at IS NULL ${scopeSql})`,
+      const pageRows = await scopedRawRead<{ id: number | string | null; source_id: string | null; deleted_at: unknown; present: boolean }>(
+        ctx.engine,
+        opts,
+        `SELECT id, source_id, deleted_at, TRUE AS present FROM pages WHERE id = ANY($1::bigint[]) OR (slug = $2 AND deleted_at IS NULL ${scopeSql})
+         UNION ALL
+         SELECT NULL::bigint, NULL::text, NULL::timestamptz, FALSE AS present`,
         scopeParams,
       );
-      if (pageRows.some(r => r.deleted_at != null)) {
-        const liveSources = [...new Set(pageRows.filter(r => r.deleted_at == null).map(r => r.source_id))];
-        rows = liveSources.length > 0
-          ? await ctx.engine.getVersions<B>(slug, { ...opts, sourceId: undefined, sourceIds: liveSources })
-          : [] as unknown as PageVersionRows<B>;
+      if (pageRows.length > 0) {
+        const liveRows = pageRows.filter(r => r.present && r.deleted_at == null && r.id != null && r.source_id != null);
+        const liveIds = new Set(liveRows.map(r => String(r.id)));
+        if (rows.some(r => r.page_id != null && !liveIds.has(String(r.page_id)))) {
+          const liveSources = [...new Set(liveRows.map(r => r.source_id as string))];
+          rows = liveSources.length > 0
+            ? (await ctx.engine.getVersions<B>(slug, { ...opts, sourceId: undefined, sourceIds: liveSources }))
+                .filter(r => r.page_id != null && liveIds.has(String(r.page_id))) as unknown as PageVersionRows<B>
+            : [] as unknown as PageVersionRows<B>;
+        }
       }
     }
   }
@@ -283,7 +293,8 @@ const get_versions: Operation = {
     if (p.known_as_of !== undefined) return getVersionsKnownAsOf(ctx, p, limit);
     if (p.diff !== undefined || p.source_id !== undefined) throw opError('invalid_params', 'get_versions: diff and source_id need known_as_of.', 'Pass known_as_of (an ISO 8601 instant) with them, or drop them for the snapshot list.');
     const opts = { ...(await readPolicyOpts(ctx)), limit: limit + 1 };
-    const hideDeleted = (ctx.remote !== false && !currentCallerAccess().owner) || (ctx.remote === false && opts.excludePrivate === true);
+    const caller = currentCallerAccess();
+    const hideDeleted = (ctx.remote !== false || caller.applyRemoteReadPolicy || opts.excludePrivate === true) && !caller.owner;
     const page = <T>(rows: T[]): T[] => {
       reportVersionPage(ctx, p, { limit, clampedFrom, truncated: rows.length > limit });
       return rows.slice(0, limit);

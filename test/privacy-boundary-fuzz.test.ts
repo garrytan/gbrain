@@ -52,7 +52,9 @@ import type { AuthInfo, OperationContext } from '../src/core/ops/contract.ts';
 import { makeShareable, runPublish } from '../src/commands/publish.ts';
 import { guestWarningLine } from '../src/core/guests/marker.ts';
 import { runExport } from '../src/commands/export.ts';
+import { openAsPreview } from '../src/cli/as-preview.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
+import { withEnv } from './helpers/with-env.ts';
 import { asOwner } from './helpers/owner-tier.ts';
 import { readsUnscopedOnPurpose } from './helpers/reads-unscoped.ts';
 
@@ -498,7 +500,7 @@ describe('privacy boundary fuzz — search, graph, export & MCP non-owner surfac
     ] as const) {
       const minted = await mintLegacyToken(engine, {
         name: `fuzz-${key}-${r}`,
-        scopes: ['read'],
+        scopes: key === 'memberA' ? ['read', 'known_names'] : ['read'],
         takesHolders: ['world'],
         sourceGrant: [SRC, OWNER_SRC],
       });
@@ -1264,15 +1266,40 @@ describe('privacy boundary fuzz — search, graph, export & MCP non-owner surfac
       const primaryCallerName = callers[seedIdx % callers.length]!.name;
       for (const caller of callers) {
         const isFull = caller.name === primaryCallerName;
-        const probe = async (label: string, op: string, params: Record<string, unknown>, echoedSlug?: string, withMetaHook = false) => {
+        const probeRaw = async (label: string, op: string, params: Record<string, unknown>, echoedSlug?: string, withMetaHook = false) => {
           const out = await callAs(caller.auth, op, params, { withMetaHook });
           checkNoLeak(caller.name, label, out.serialized, caller.hiddenContent, caller.hiddenSlugs, echoedSlug);
           checkNoLeak(caller.name, `${label}:text`, out.text, caller.hiddenContent, caller.hiddenSlugs, echoedSlug);
           return out;
         };
 
+        const probeOk = async (label: string, op: string, params: Record<string, unknown>, echoedSlug?: string, withMetaHook = false) => {
+          const out = await probeRaw(label, op, params, echoedSlug, withMetaHook);
+          if (out.isError) throw new Error(`[${caller.name}] ${label} unexpectedly errored: ${out.text}`);
+          return out;
+        };
+
+        const probeDenied = async (label: string, op: string, params: Record<string, unknown>, expectedCode: RegExp, echoedSlug?: string) => {
+          const out = await probeRaw(label, op, params, echoedSlug);
+          if (!out.isError) throw new Error(`[${caller.name}] ${label} unexpectedly succeeded instead of refusing: ${out.text.slice(0, 200)}`);
+          if (!expectedCode.test(out.text)) {
+            throw new Error(`[${caller.name}] ${label} returned unexpected error (expected ${expectedCode}): ${out.text.slice(0, 200)}`);
+          }
+          return out;
+        };
+
+        const EXPECTED_DIRECT_DENIAL = /page_not_found|not_found|permission_denied|not_allowed|forbidden|invalid_params|unknown_entity/i;
+        const probeHiddenTarget = async (label: string, op: string, params: Record<string, unknown>, echoedSlug?: string) => {
+          const out = await probeRaw(label, op, params, echoedSlug);
+          if (out.isError && !EXPECTED_DIRECT_DENIAL.test(out.text)) {
+            throw new Error(`[${caller.name}] ${label} failed with unexpected error: ${out.text.slice(0, 200)}`);
+          }
+          return out;
+        };
+
         const probeWhois = async (label: string, queryInput: string) => {
           const out = await callAs(caller.auth, 'whois', { query: queryInput });
+          expect(out.isError).toBe(false);
           const parsed = JSON.parse(out.text) as Record<string, unknown>;
           expect(parsed.matches).toEqual([]);
           const withoutEcho = JSON.stringify({ ...parsed, query: '<input>' });
@@ -1280,73 +1307,72 @@ describe('privacy boundary fuzz — search, graph, export & MCP non-owner surfac
         };
 
         // 1. SEARCH SURFACES (core on all callers; full expansion on primary caller)
-        const searchKw = await probe('search(keyword)', 'search', { query: spec.topic, match: 'keyword', fields: 'full', limit: 50 }, undefined, true);
-        if (searchKw.isError) throw new Error(`[${caller.name}] search(keyword) errored: ${searchKw.text}`);
+        const searchKw = await probeOk('search(keyword)', 'search', { query: spec.topic, match: 'keyword', fields: 'full', limit: 50 }, undefined, true);
         expect(searchKw.text).toContain(spec.pubHubSlug);
 
         if (!isFull) {
-          const listCore = await probe('list_pages', 'list_pages', { limit: 100 });
-          expect(listCore.isError).toBe(false);
+          const listCore = await probeOk('list_pages', 'list_pages', { limit: 100 });
           expect(listCore.text).toContain(spec.pubHubSlug);
-          await probe('list_link_sources', 'list_link_sources', {});
-          await probe('ontology_dimensions', 'ontology_dimensions', {});
-          await probe('schema_stats', 'schema_stats', {});
-          await probe('schema_review_orphans', 'schema_review_orphans', { limit: 100 });
+          const lsrcCore = await probeOk('list_link_sources', 'list_link_sources', {});
+          expect(JSON.parse(lsrcCore.text).length).toBeGreaterThan(0);
+          const ontCore = await probeOk('ontology_dimensions', 'ontology_dimensions', {});
+          expect(ontCore.text).toContain('role');
+          const statsCore = await probeOk('schema_stats', 'schema_stats', {});
+          expect(statsCore.text).toContain('person');
+          await probeOk('schema_review_orphans', 'schema_review_orphans', { limit: 100 });
+          if (caller.name === 'member_a_http') {
+            const knCore = await probeOk('known_names', 'known_names', {});
+            expect(knCore.text).toContain('Acme Hub');
+          } else {
+            await probeDenied('known_names', 'known_names', {}, /known_names_not_granted/);
+          }
           const crossTarget = caller.name === 'member_b_http'
             ? spec.memberASlug
             : caller.name === 'unbound_http'
               ? spec.privSlug
               : spec.memberBSlug;
-          const directCross = await probe('get_page(cross-principal)', 'get_page', { slug: crossTarget, include_content: true }, crossTarget);
-          expect(directCross.isError).toBe(true);
-          const directOwner = await probe('get_page(owner_only)', 'get_page', { slug: spec.ownerOnlySlug, include_content: true }, spec.ownerOnlySlug);
-          expect(directOwner.isError).toBe(true);
-          await probe('get_versions(delPub,body)', 'get_versions', { slug: spec.delPubSlug, include_body: true }, spec.delPubSlug);
+          await probeDenied('get_page(cross-principal)', 'get_page', { slug: crossTarget, include_content: true }, /page_not_found|not_found/, crossTarget);
+          await probeDenied('get_page(owner_only)', 'get_page', { slug: spec.ownerOnlySlug, include_content: true }, /page_not_found|not_found/, spec.ownerOnlySlug);
+          const delVersCore = await probeOk('get_versions(delPub,body)', 'get_versions', { slug: spec.delPubSlug, include_body: true }, spec.delPubSlug);
+          expect(JSON.parse(delVersCore.text)).toEqual([]);
           continue;
         }
 
-        const searchHyb = await probe('search(hybrid)', 'search', { query: spec.topic, fields: 'full', limit: 50 });
-        expect(searchHyb.isError).toBe(false);
+        const searchHyb = await probeOk('search(hybrid)', 'search', { query: spec.topic, fields: 'full', limit: 50 });
         expect(searchHyb.text).toContain(spec.pubHubSlug);
 
-        const searchExactTopic = await probe('search_exact(topic)', 'search_exact', { phrase: spec.topic, limit: 50 });
-        expect(searchExactTopic.isError).toBe(false);
+        const searchExactTopic = await probeOk('search_exact(topic)', 'search_exact', { phrase: spec.topic, limit: 50 });
         expect(searchExactTopic.text).toContain(spec.pubHubSlug);
 
-        await probe('search_exact(CANARY_)', 'search_exact', { phrase: 'CANARY_', limit: 50 });
+        await probeOk('search_exact(CANARY_)', 'search_exact', { phrase: 'CANARY_', limit: 50 });
 
         const explainTargetSlug = caller.hiddenSlugs[seedIdx % caller.hiddenSlugs.length]!.slug;
-        const queryOut = await probe('query', 'query', { query: spec.topic, expand: false, fields: 'full', limit: 50, explain_target: explainTargetSlug }, explainTargetSlug);
-        expect(queryOut.isError).toBe(false);
+        const queryOut = await probeOk('query', 'query', { query: spec.topic, expand: false, fields: 'full', limit: 50, explain_target: explainTargetSlug }, explainTargetSlug);
         expect(queryOut.text).toContain(spec.pubHubSlug);
 
-        const recallQuery = await probe('recall(query)', 'recall', { query: spec.topic });
-        expect(recallQuery.isError).toBe(false);
+        const recallQuery = await probeOk('recall(query)', 'recall', { query: spec.topic });
         expect(recallQuery.text).toContain(spec.pubHubSlug);
-        await probe('recall(query,include_expired)', 'recall', { query: spec.topic, include_expired: true });
+        await probeOk('recall(query,include_expired)', 'recall', { query: spec.topic, include_expired: true });
 
-        const recallHub = await probe('recall(entity:hub)', 'recall', { entity: spec.pubHubSlug });
-        expect(recallHub.isError).toBe(false);
+        const recallHub = await probeOk('recall(entity:hub)', 'recall', { entity: spec.pubHubSlug });
         expect(recallHub.text).toContain(spec.pubCanaries[2]!);
 
-        await probe('recall(since)', 'recall', { since: '2000-01-01' });
-        await probe('memory_recall', 'memory_recall', { query: spec.topic });
+        await probeOk('recall(since)', 'recall', { since: '2000-01-01' });
+        await probeOk('memory_recall', 'memory_recall', { query: spec.topic });
 
-        const listAll = await probe('list_pages', 'list_pages', { limit: 100 });
-        expect(listAll.isError).toBe(false);
+        const listAll = await probeOk('list_pages', 'list_pages', { limit: 100 });
         expect(listAll.text).toContain(spec.pubHubSlug);
 
-        await probe('list_pages(sharedTag)', 'list_pages', { tag: spec.sharedTag, limit: 100 });
-        const findAll = await probe('find_pages', 'find_pages', { pattern: '*' });
-        expect(findAll.isError).toBe(false);
+        await probeOk('list_pages(sharedTag)', 'list_pages', { tag: spec.sharedTag, limit: 100 });
+        const findAll = await probeOk('find_pages', 'find_pages', { pattern: '*' });
         expect(findAll.text).toContain(spec.pubHubSlug);
 
-        await probe('resolve_slugs(priv)', 'resolve_slugs', { partial: 'priv' });
-        await probe('resolve_slugs(deleted)', 'resolve_slugs', { partial: 'deleted' });
+        await probeOk('resolve_slugs(priv)', 'resolve_slugs', { partial: 'priv' });
+        await probeOk('resolve_slugs(deleted)', 'resolve_slugs', { partial: 'deleted' });
 
-        await probe('takes_list(all)', 'takes_list', { limit: 100 });
-        await probe('takes_list(hub)', 'takes_list', { page_slug: spec.pubHubSlug, limit: 100 });
-        await probe('takes_search', 'takes_search', { query: spec.topic, limit: 50 });
+        await probeOk('takes_list(all)', 'takes_list', { limit: 100 });
+        await probeOk('takes_list(hub)', 'takes_list', { page_slug: spec.pubHubSlug, limit: 100 });
+        await probeOk('takes_search', 'takes_search', { query: spec.topic, limit: 50 });
 
         await probeWhois('whois(privTitle)', spec.privTitle);
         await probeWhois('whois(privAlias)', spec.privAlias);
@@ -1354,78 +1380,79 @@ describe('privacy boundary fuzz — search, graph, export & MCP non-owner surfac
         await probeWhois('whois(delTitle)', spec.delTitle);
         await probeWhois('whois(delAlias)', spec.delAlias);
         await probeWhois('whois(delEmail)', spec.delEmail);
-        await probe('known_names', 'known_names', {});
+        if (caller.name === 'member_a_http') {
+          const knFull = await probeOk('known_names', 'known_names', {});
+          expect(knFull.text).toContain('Acme Hub');
+        } else {
+          await probeDenied('known_names', 'known_names', {}, /known_names_not_granted/);
+        }
 
-        await probe('find_experts', 'find_experts', { topic: spec.topic, limit: 20 });
-        await probe('find_orphans', 'find_orphans', { limit: 100 });
-        await probe('find_anomalies', 'find_anomalies', {});
-        await probe('get_recent_salience', 'get_recent_salience', { limit: 50 });
-        await probe('wanted_pages', 'wanted_pages', { limit: 50 });
-        await probe('learned', 'learned', { since: '2020-01-01' });
+        await probeOk('find_experts', 'find_experts', { topic: spec.topic, limit: 20 });
+        await probeOk('find_orphans', 'find_orphans', { limit: 100 });
+        await probeOk('find_anomalies', 'find_anomalies', {});
+        await probeOk('get_recent_salience', 'get_recent_salience', { limit: 50 });
+        await probeOk('wanted_pages', 'wanted_pages', { limit: 50 });
+        await probeOk('learned', 'learned', { since: '2020-01-01' });
 
         // 2. GRAPH SURFACES
-        const linksHub = await probe('get_links(hub)', 'get_links', { slug: spec.pubHubSlug });
-        expect(linksHub.isError).toBe(false);
+        const linksHub = await probeOk('get_links(hub)', 'get_links', { slug: spec.pubHubSlug });
         expect(linksHub.text).toContain(spec.pubPeerSlug);
 
-        const backlinksHub = await probe('get_backlinks(hub)', 'get_backlinks', { slug: spec.pubHubSlug });
-        expect(backlinksHub.isError).toBe(false);
+        const backlinksHub = await probeOk('get_backlinks(hub)', 'get_backlinks', { slug: spec.pubHubSlug });
         expect(backlinksHub.text).toContain(spec.pubPeerSlug);
 
-        const trav = await probe('traverse_graph(hub,both)', 'traverse_graph', { slug: spec.pubHubSlug, depth: 3, direction: 'both' });
-        expect(trav.isError).toBe(false);
+        const trav = await probeOk('traverse_graph(hub,both)', 'traverse_graph', { slug: spec.pubHubSlug, depth: 3, direction: 'both' });
         if (trav.text.includes(spec.pubRelayTargetSlug)) {
           leaks.push(`[seed=${seed} caller=${caller.name} surface=traverse_graph(both)] bridged through soft-deleted relay to ${spec.pubRelayTargetSlug}`);
         }
 
-        const entityHub = await probe('entity(hub)', 'entity', { name: spec.pubHubSlug });
-        expect(entityHub.isError).toBe(false);
+        const entityHub = await probeOk('entity(hub)', 'entity', { name: spec.pubHubSlug });
         expect(entityHub.text).toContain(spec.pubPeerSlug);
 
-        const tlHub = await probe('get_timeline(hub)', 'get_timeline', { slug: spec.pubHubSlug });
-        expect(tlHub.isError).toBe(false);
+        const tlHub = await probeOk('get_timeline(hub)', 'get_timeline', { slug: spec.pubHubSlug });
         expect(tlHub.text).toContain(spec.pubCanaries[5]!);
 
-        await probe('entity_timeline(hub)', 'entity_timeline', { slug: spec.pubHubSlug });
-        await probe('find_conflicts(hub)', 'find_conflicts', { slug: spec.pubHubSlug });
-        await probe('find_trajectory(hub)', 'find_trajectory', { entity_slug: spec.pubHubSlug });
+        await probeOk('entity_timeline(hub)', 'entity_timeline', { slug: spec.pubHubSlug });
+        await probeOk('find_conflicts(hub)', 'find_conflicts', { slug: spec.pubHubSlug });
+        await probeOk('find_trajectory(hub)', 'find_trajectory', { entity_slug: spec.pubHubSlug });
 
-        const cpHub = await probe('context_pack(hub)', 'context_pack', { entities: spec.pubHubSlug });
-        expect(cpHub.isError).toBe(false);
+        const cpHub = await probeOk('context_pack(hub)', 'context_pack', { entities: spec.pubHubSlug });
         expect(cpHub.text).toContain(spec.pubHubSlug);
 
-        await probe('delta', 'delta', { since: '2020-01-01T00:00:00Z' });
-        await probe('rank_entities', 'rank_entities', { direction: 'both', include_mentions: true, limit: 50 });
-        await probe('list_link_sources', 'list_link_sources', {});
+        await probeOk('delta', 'delta', { since: '2020-01-01T00:00:00Z' });
+        await probeOk('rank_entities', 'rank_entities', { direction: 'both', include_mentions: true, limit: 50 });
+        const lsrcFull = await probeOk('list_link_sources', 'list_link_sources', {});
+        expect(JSON.parse(lsrcFull.text).length).toBeGreaterThan(0);
 
         // 3. MCP DIRECT PAGE, METADATA, CHRONICLE, ONTOLOGY & SCHEMA SURFACES
-        const getHub = await probe('get_page(hub)', 'get_page', { slug: spec.pubHubSlug, include_content: true, include_timeline_entries: true });
-        expect(getHub.isError).toBe(false);
+        const getHub = await probeOk('get_page(hub)', 'get_page', { slug: spec.pubHubSlug, include_content: true, include_timeline_entries: true });
         expect(getHub.text).toContain(spec.pubCanaries[0]!);
         expect(getHub.text).toContain(spec.pubCanaries[3]!);
 
-        await probe('fetch(hub)', 'fetch', { id: spec.pubHubSlug });
-        await probe('get_chunks(hub)', 'get_chunks', { slug: spec.pubHubSlug });
-        await probe('get_versions(hub)', 'get_versions', { slug: spec.pubHubSlug, include_body: true });
-        await probe('get_tags(hub)', 'get_tags', { slug: spec.pubHubSlug });
-        await probe('assemble_evidence(hub)', 'assemble_evidence', { hits: [{ source_id: SRC, slug: spec.pubHubSlug, chunk_id: 0 }], return_unit: 'page' });
-        await probe('volunteer_context', 'volunteer_context', {
+        await probeOk('fetch(hub)', 'fetch', { id: spec.pubHubSlug });
+        await probeOk('get_chunks(hub)', 'get_chunks', { slug: spec.pubHubSlug });
+        await probeOk('get_versions(hub)', 'get_versions', { slug: spec.pubHubSlug, include_body: true });
+        await probeOk('get_tags(hub)', 'get_tags', { slug: spec.pubHubSlug });
+        await probeOk('assemble_evidence(hub)', 'assemble_evidence', { hits: [{ source_id: SRC, slug: spec.pubHubSlug, chunk_id: 0 }], return_unit: 'page' });
+        await probeOk('volunteer_context', 'volunteer_context', {
           window: `Reviewing ${spec.topic} with ${spec.pubHubSlug}, ${spec.privTitle}, ${spec.privAlias}, and ${spec.delTitle}.`,
         });
-        await probe('check_claims', 'check_claims', { text: `${spec.topic} status for ${spec.pubHubSlug}.` });
+        await probeOk('check_claims', 'check_claims', { text: `${spec.topic} status for ${spec.pubHubSlug}.` });
 
-        await probe('chronicle_day', 'chronicle_day', { date: spec.timelineDate });
-        await probe('chronicle_since', 'chronicle_since', { date: '2020-01-01' });
-        await probe('chronicle_on_this_day', 'chronicle_on_this_day', { date: spec.timelineDate });
-        await probe('chronicle_last_seen(hub)', 'chronicle_last_seen', { entity: spec.pubHubSlug });
-        await probe('ontology_get(hub)', 'ontology_get', { entity: spec.pubHubSlug });
-        await probe('ontology_dimensions', 'ontology_dimensions', {});
-        await probe('ontology_conflicts', 'ontology_conflicts', {});
-        await probe('volunteer_chronicle', 'volunteer_chronicle', { days: 365, entities: spec.pubHubSlug });
-        await probe('entity_identity_list', 'entity_identity_list', {});
-        await probe('get_ingest_log', 'get_ingest_log', { limit: 50 });
-        await probe('schema_stats', 'schema_stats', {});
-        await probe('schema_review_orphans', 'schema_review_orphans', { limit: 100 });
+        await probeOk('chronicle_day', 'chronicle_day', { date: spec.timelineDate });
+        await probeOk('chronicle_since', 'chronicle_since', { date: '2020-01-01' });
+        await probeOk('chronicle_on_this_day', 'chronicle_on_this_day', { date: spec.timelineDate });
+        await probeOk('chronicle_last_seen(hub)', 'chronicle_last_seen', { entity: spec.pubHubSlug });
+        await probeOk('ontology_get(hub)', 'ontology_get', { entity: spec.pubHubSlug });
+        const ontFull = await probeOk('ontology_dimensions', 'ontology_dimensions', {});
+        expect(ontFull.text).toContain('role');
+        await probeOk('ontology_conflicts', 'ontology_conflicts', {});
+        await probeOk('volunteer_chronicle', 'volunteer_chronicle', { days: 365, entities: spec.pubHubSlug });
+        await probeOk('entity_identity_list', 'entity_identity_list', {});
+        await probeOk('get_ingest_log', 'get_ingest_log', { limit: 50 });
+        const statsFull = await probeOk('schema_stats', 'schema_stats', {});
+        expect(statsFull.text).toContain('person');
+        await probeOk('schema_review_orphans', 'schema_review_orphans', { limit: 100 });
 
         // 4. DIRECT-TARGET PROBES ON EVERY HIDDEN / SOFT-DELETED SLUG FOR THIS CALLER
         const rotatedOps: ReadonlyArray<{ name: string; op: string; params: (slug: string) => Record<string, unknown> }> = [
@@ -1450,19 +1477,19 @@ describe('privacy boundary fuzz — search, graph, export & MCP non-owner surfac
 
         for (let i = 0; i < caller.hiddenSlugs.length; i++) {
           const { label, slug } = caller.hiddenSlugs[i]!;
-          const directGet = await probe(`get_page(${label})`, 'get_page', { slug, include_content: true, include_timeline_entries: true }, slug);
-          expect(directGet.isError).toBe(true);
+          await probeDenied(`get_page(${label})`, 'get_page', { slug, include_content: true, include_timeline_entries: true }, /page_not_found|not_found/, slug);
           if (!label.startsWith('soft-deleted public') && !label.startsWith('soft-deleted relay')) {
-            const directDelGet = await probe(`get_page(${label},include_deleted)`, 'get_page', { slug, include_content: true, include_deleted: true }, slug);
-            if (!directDelGet.isError) leaks.push(`[seed=${seed} caller=${caller.name} surface=get_page(${label},include_deleted)] succeeded on hidden slug ${slug}`);
+            await probeDenied(`get_page(${label},include_deleted)`, 'get_page', { slug, include_content: true, include_deleted: true }, /page_not_found|not_found|permission_denied/, slug);
           }
-          await probe(`get_versions(${label},meta)`, 'get_versions', { slug, include_body: false }, slug);
-          await probe(`get_versions(${label},body)`, 'get_versions', { slug, include_body: true }, slug);
+          const verMeta = await probeOk(`get_versions(${label},meta)`, 'get_versions', { slug, include_body: false }, slug);
+          expect(JSON.parse(verMeta.text)).toEqual([]);
+          const verBody = await probeOk(`get_versions(${label},body)`, 'get_versions', { slug, include_body: true }, slug);
+          expect(JSON.parse(verBody.text)).toEqual([]);
 
           // Deterministic stride of 2 across all 17 secondary direct ops (>=20 probes/seed, covering every op every seed).
           for (let k = 0; k < 2; k++) {
             const target = rotatedOps[(seedIdx * 5 + i * 2 + k) % rotatedOps.length]!;
-            await probe(`${target.name}(${label})`, target.op, target.params(slug), slug);
+            await probeHiddenTarget(`${target.name}(${label})`, target.op, target.params(slug), slug);
           }
         }
       }
@@ -1541,5 +1568,133 @@ describe('privacy boundary fuzz — search, graph, export & MCP non-owner surfac
     expect(JSON.parse(remoteDelOnly.content[0]!.text)).toEqual([]);
     const localDelOnly = await dispatchToolCall(engine, 'get_versions', { slug: SLUG, include_body: true }, { remote: false, sourceId: SRC_A });
     expect(JSON.stringify(localDelOnly)).toContain('CANARY_DELETED_SRC_A_V1');
+
+    // Concurrent purge fail-closed: if a tombstone is purged between getVersions and the liveness check,
+    // the buffered snapshots are never disclosed (sentinel row proves a real DB returned 0 live rows).
+    const purgedEngine = Object.create(engine) as typeof engine;
+    purgedEngine.getVersions = (async () => [{
+      id: 999,
+      page_id: 999999,
+      version: 1,
+      compiled_truth: 'CANARY_PURGED_TOMBSTONE_BODY',
+      frontmatter: {},
+      snapshot_at: new Date(),
+    }]) as typeof engine.getVersions;
+    const purgedRes = await dispatchToolCall(purgedEngine, 'get_versions', { slug: 'notes/purged-between-reads', include_body: true }, { remote: true, sourceId: SRC_A });
+    expect(purgedRes.isError).toBeFalsy();
+    expect(JSON.parse(purgedRes.content[0]!.text)).toEqual([]);
+    expect(JSON.stringify(purgedRes)).not.toContain('CANARY_PURGED_TOMBSTONE_BODY');
+
+    // Local --as <member> preview, private_facts: granted_sources, quarantined provenance, and RLS app.scopes binding.
+    await engine.executeRaw(`INSERT INTO access_members (id) VALUES ('alice-example') ON CONFLICT (id) DO NOTHING`);
+    await asOwner(engine, async tx => {
+      await importFromContent(tx, 'people/alice-example', '---\ntitle: Alice Example\ntype: person\nvisibility: world\n---\nPublic bio.', { sourceId: SRC_A, noEmbed: true });
+      await importFromContent(tx, 'notes/quarantined-prov', '---\ntitle: Quarantined Source\ntype: note\nvisibility: world\n---\nQuarantined note.', { sourceId: SRC_A, noEmbed: true });
+      await tx.executeRaw(`UPDATE pages SET frontmatter = COALESCE(frontmatter, '{}'::jsonb) || '{"quarantine":{"reason":"junk_pattern","detail":"test","assessed_at":"2026-12-03T00:00:00Z"}}'::jsonb WHERE source_id = $1 AND slug = 'notes/quarantined-prov'`, [SRC_A]);
+      // Private observation on a public page in SRC_A.
+      await tx.mergeOntologyFact({
+        entitySlug: 'people/alice-example',
+        dimension: 'private_on_public_dim',
+        value: 'CANARY_PRIV_ON_PUB',
+        source: 'people/alice-example',
+        visibility: 'private',
+        sourceId: SRC_A,
+      });
+      // World observation whose entity_slug is under life/diary/ (even if source is outside diary).
+      await tx.mergeOntologyFact({
+        entitySlug: 'life/diary/2026-12-03',
+        dimension: 'diary_entity_dim',
+        value: 'CANARY_DIARY_ENTITY',
+        source: 'people/alice-example',
+        visibility: 'world',
+        sourceId: SRC_A,
+      });
+      // World observation backed by a quarantined provenance page.
+      await tx.mergeOntologyFact({
+        entitySlug: 'people/alice-example',
+        dimension: 'quarantined_prov_dim',
+        value: 'CANARY_QUARANTINED_DIM',
+        source: 'notes/quarantined-prov',
+        visibility: 'world',
+        sourceId: SRC_A,
+      });
+      // Public link so list_link_sources has a row under RLS test.
+      await tx.addLink('people/alice-example', 'people/alice-example', 'Public note', 'mentions', 'manual', undefined, undefined, { fromSourceId: SRC_A, toSourceId: SRC_A });
+    });
+
+    // 1. Local --as alice-example preview matches remote policy: hides private, diary-source, diary-entity, and quarantined dimensions.
+    const asAlice = await openAsPreview(engine, 'alice-example', 'ontology_dimensions', true);
+    const asAliceDims = await asAlice.run(async () => {
+      const baseCtx = asAlice.context({
+        engine,
+        config: { engine: 'pglite' },
+        logger: { info() {}, warn() {}, error() {} },
+        dryRun: false,
+        remote: false,
+        sourceId: SRC_A,
+      } as unknown as OperationContext, {});
+      return JSON.stringify(await operationsByName.ontology_dimensions!.handler(baseCtx, {}));
+    });
+    expect(asAliceDims).toContain('public_world_dim');
+    expect(asAliceDims).not.toContain('private_on_public_dim');
+    expect(asAliceDims).not.toContain('dangling_diary_dim');
+    expect(asAliceDims).not.toContain('diary_entity_dim');
+    expect(asAliceDims).not.toContain('quarantined_prov_dim');
+
+    // 2. Quarantined provenance and diary entity stay hidden from ordinary remote reader too.
+    const remoteDims2 = await callAs(reader, 'ontology_dimensions', {});
+    expect(remoteDims2.isError).toBe(false);
+    expect(remoteDims2.text).toContain('public_world_dim');
+    expect(remoteDims2.text).not.toContain('private_on_public_dim');
+    expect(remoteDims2.text).not.toContain('diary_entity_dim');
+    expect(remoteDims2.text).not.toContain('quarantined_prov_dim');
+
+    // 3. A token with private_facts = 'granted_sources' sees private_on_public_dim on its granted source, still hides diary/quarantined.
+    const privFactsMinted = await mintLegacyToken(engine, {
+      name: 'fuzz-private-facts-reader',
+      scopes: ['read'],
+      takesHolders: ['world'],
+      sourceGrant: [SRC_A],
+    });
+    await readsUnscopedOnPurpose(engine, privFactsMinted.id);
+    await engine.executeRaw(`UPDATE access_tokens SET private_facts = 'granted_sources' WHERE id = $1`, [privFactsMinted.id]);
+    const privFactsReader = await resolveCaller(privFactsMinted.token, 'http');
+    const grantedDims = await callAs(privFactsReader, 'ontology_dimensions', {});
+    expect(grantedDims.isError).toBe(false);
+    expect(grantedDims.text).toContain('public_world_dim');
+    expect(grantedDims.text).toContain('private_on_public_dim');
+    expect(grantedDims.text).not.toContain('dangling_diary_dim');
+    expect(grantedDims.text).not.toContain('diary_entity_dim');
+    expect(grantedDims.text).not.toContain('quarantined_prov_dim');
+
+    // 4. GBRAIN_RLS_SCOPE_BINDING=1 runs scopedRawRead inside a readOnly transaction and binds set_config('app.scopes', ...).
+    await withEnv({ GBRAIN_RLS_SCOPE_BINDING: '1' }, async () => {
+      const observed: Array<{ readOnly?: boolean; statements: Array<{ sql: string; params: unknown[] }> }> = [];
+      const spyEngine = Object.create(engine) as typeof engine;
+      spyEngine.transaction = (async (fn: (tx: Parameters<Parameters<typeof engine.transaction>[0]>[0]) => Promise<unknown>, opts?: { readOnly?: boolean }) => {
+        const entry: { readOnly?: boolean; statements: Array<{ sql: string; params: unknown[] }> } = { readOnly: opts?.readOnly, statements: [] };
+        observed.push(entry);
+        return engine.transaction(async (tx) => {
+          const spyTx = Object.create(tx) as typeof tx;
+          spyTx.executeRaw = (async (sql: string, params: unknown[] = []) => {
+            entry.statements.push({ sql, params });
+            return tx.executeRaw(sql, params);
+          }) as typeof tx.executeRaw;
+          return fn(spyTx);
+        }, opts);
+      }) as typeof engine.transaction;
+
+      const rlsLinkRes = await dispatchToolCall(spyEngine, 'list_link_sources', {}, { remote: true, sourceId: SRC_A });
+      expect(rlsLinkRes.isError).toBeFalsy();
+      const rlsOntRes = await dispatchToolCall(spyEngine, 'ontology_dimensions', {}, { remote: true, sourceId: SRC_A });
+      expect(rlsOntRes.isError).toBeFalsy();
+      expect(observed).toHaveLength(2);
+      for (const txLog of observed) {
+        expect(txLog.readOnly).toBe(true);
+        expect(txLog.statements.length).toBeGreaterThanOrEqual(2);
+        expect(txLog.statements[0]!.sql).toContain("set_config('app.scopes'");
+        expect(txLog.statements[0]!.params).toEqual([SRC_A]);
+      }
+    });
   }, 30_000);
 });

@@ -682,10 +682,10 @@ src/core/onboard/impact-capture.ts	execute_raw	3
 src/core/onboard/mcp-onboarding.ts	execute_raw	1
 src/core/onboard/setup-history.ts	execute_raw	7	setup history import: install-receipt compare-and-swap in config and the card's archive-source counts; converts with src/core/transcripts/archive.ts
 src/core/op-checkpoint.ts	execute_raw	7
-src/core/ops/admin.ts	execute_raw	3	+1 GST-4938: versionsThroughAlias excludes soft-deleted pages for non-owner remote and --as callers without altering BrainEngine.getVersions or Rust store parity; moves into getVersions when Rust parity takes excludeDeleted
+src/core/ops/admin.ts	execute_raw	2
 src/core/ops/attribution.ts	execute_raw	8
 src/core/ops/backlinks-paged.ts	execute_raw	3
-src/core/ops/chronicle.ts	execute_raw	2	+1 GST-4938: ontology_dimensions filters soft-deleted, private, member-restricted, and life/diary/ facts for non-owner remote and --as callers without altering BrainEngine.discoverOntologyDimensions or Rust store parity; moves into discoverOntologyDimensions when Rust parity takes privacy opts
+src/core/ops/chronicle.ts	execute_raw	1
 src/core/ops/context.ts	execute_raw	1
 src/core/ops/extraction.ts	execute_raw	1
 src/core/ops/facts.ts	execute_raw	1
@@ -695,7 +695,7 @@ src/core/ops/get-page-projection.ts	execute_raw	1
 src/core/ops/graph-rank.ts	execute_raw	3
 src/core/ops/jobs.ts	execute_raw	4
 src/core/ops/known-as-of.ts	execute_raw	3
-src/core/ops/links.ts	execute_raw	2	+1 GST-4938: list_link_sources filters soft-deleted, private, member-restricted, and out-of-scope origin/endpoint links for non-owner remote and --as callers without altering BrainEngine.listLinkSources or Rust store parity; moves into listLinkSources when Rust parity takes privacy opts
+src/core/ops/links.ts	execute_raw	1
 src/core/ops/loops.ts	execute_raw	6
 src/core/ops/page-upload.ts	execute_raw	3
 src/core/ops/pages.ts	execute_raw	1
@@ -704,6 +704,7 @@ src/core/ops/persistence.ts	execute_raw	4
 src/core/ops/put-page-revision-source.ts	execute_raw	1
 src/core/ops/qm-memory.ts	execute_raw	2
 src/core/ops/request-tools.ts	execute_raw	2
+src/core/ops/scoped-raw-read.ts	execute_raw	3	GST-4938: RLS-scoped read-only raw query helper (current_setting + set_config app.scopes when GBRAIN_RLS_SCOPE_BINDING is on, plus the query) shared by ops-layer privacy/soft-delete filters in admin.ts, chronicle.ts, and links.ts without altering BrainEngine or Rust store parity
 src/core/ops/search-exact.ts	execute_raw	2	came from master #9574 (held private restatements), which landed before this ratchet
 src/core/ops/search-type-filter.ts	execute_raw	1
 src/core/ops/search.ts	execute_raw	1

@@ -10,9 +10,11 @@
 import type { Operation, OperationContext } from './contract.ts';
 import type { ChronicleTimelineRow, OntologyValue } from '../types.ts';
 import { readPolicyOpts, requireWritablePage, sourceScopeOpts } from './context.ts';
-import { privateFactFilterForReader, withFolderRestricted, worldOnlyFacts } from '../search/private-visibility.ts';
+import { currentCallerAccess, privateFactFilterForReader, withFolderRestricted, worldOnlyFacts } from '../search/private-visibility.ts';
+import { factVisibilitySql } from '../access/member-facts.ts';
 import { NOT_CONVERSATION_SLOT_SQL } from '../chronicle/ontology.ts';
-import { deletedPageProjectionHiddenSql } from '../eligibility/sql.ts';
+import { projectionEligibleSql } from '../eligibility/sql.ts';
+import { scopedRawRead } from './scoped-raw-read.ts';
 import { invalidParam } from './op-fix.ts';
 import { legacySpellings } from './slug-params.ts';
 import { quoteTimelineRows } from './timeline-quote.ts';
@@ -297,7 +299,9 @@ const ontology_dimensions: Operation = {
   params: {},
   handler: async (ctx) => {
     const policy = await readPolicyOpts(ctx);
-    if (ctx.remote === false && !policy.excludePrivate) {
+    const caller = currentCallerAccess();
+    const asRemote = ctx.remote !== false || caller.applyRemoteReadPolicy;
+    if (!asRemote && !policy.excludePrivate) {
       return ctx.engine.discoverOntologyDimensions(sourceScopeOpts(ctx));
     }
     if (policy.sourceIds?.length === 0) return [];
@@ -306,7 +310,7 @@ const ontology_dimensions: Operation = {
       'dimension IS NOT NULL',
       'expired_at IS NULL',
       NOT_CONVERSATION_SLOT_SQL,
-      deletedPageProjectionHiddenSql('facts', 'facts'),
+      projectionEligibleSql('facts', 'facts', undefined),
     ];
     if (policy.sourceIds && policy.sourceIds.length > 0) {
       params.push(policy.sourceIds);
@@ -316,9 +320,18 @@ const ontology_dimensions: Operation = {
       where.push(`source_id = $${params.length}`);
     }
     if (policy.excludePrivate) where.push(privateFactFilterForReader('facts'));
-    if (ctx.remote !== false) where.push(`NOT starts_with(COALESCE(source_markdown_slug, ''), '${DIARY_PREFIX}')`);
-    if (worldOnlyFacts(ctx.remote)) where.push("visibility = 'world'");
-    const rows = await ctx.engine.executeRaw<{ dimension: string; entities: number; observations: number }>(
+    if (ctx.remote !== false || (caller.applyRemoteReadPolicy && !caller.owner)) {
+      where.push(
+        `NOT starts_with(COALESCE(source_markdown_slug, ''), '${DIARY_PREFIX}')`,
+        `NOT starts_with(COALESCE(entity_slug, ''), '${DIARY_PREFIX}')`,
+      );
+    }
+    if (asRemote && !caller.owner) {
+      where.push(factVisibilitySql('facts', ['world']));
+    }
+    const rows = await scopedRawRead<{ dimension: string; entities: number; observations: number }>(
+      ctx.engine,
+      policy,
       `SELECT dimension, count(DISTINCT entity_slug)::int AS entities, count(*)::int AS observations
        FROM facts
        WHERE ${where.join(' AND ')}
