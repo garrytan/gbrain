@@ -291,6 +291,7 @@ describe('default ToolAnnotations (#5952, ported)', () => {
     const expectedTrue = [
       'delete_page', 'purge_deleted_pages', 'forget', 'forget_fact', 'purge_fact',
       'sources_remove', 'put_page', 'put_pages', 'edit_page', 'commit_page_upload',
+      'put_raw_data', 'file_upload', 'file_register', 'submit_agent',
       'delete_skill', 'put_skill', 'prune_skill_revisions', 'remove_tag', 'remove_link',
       'takes_remove', 'cancel_write_request', 'abort_page_upload', 'cancel_job',
       'revert_version', 'learned_undo', 'correct', 'code_traversal_cache_clear',

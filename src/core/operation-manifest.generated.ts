@@ -465,7 +465,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "name": "put_page",
     "idempotent": true,
     "outputRedaction": "no_stored_text",
-    "description": "Complete content REPLACES the whole page: read get_page include_content:true; its revision is expected_revision. Keep a request_id UUID; retry with identical arguments. Remote: existing [[links]] become mentions; typed links skip (stdio sweeps later, HTTP does not). Edits: edit_page; appends: append_page; >3: put_pages.",
+    "description": "Complete content REPLACES the whole page: read get_page include_content:true; its revision is expected_revision. Keep a request_id UUID; retry with identical arguments. Remote callers: existing-page [[links]] become mentions; typed links are skipped (stdio `gbrain serve` sweeps later, `gbrain serve --http` does not self-sweep). Edits: edit_page; appends: append_page; >3: put_pages.",
     "params": {
       "source_id": {
         "type": "string",
@@ -3853,7 +3853,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "write",
     "area": "pages",
     "effect": "brain",
-    "destructive": false
+    "destructive": true
   },
   {
     "name": "get_raw_data",
@@ -4128,7 +4128,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "localOnly": true,
     "area": "files",
     "effect": "brain",
-    "destructive": false
+    "destructive": true
   },
   {
     "name": "file_url",
@@ -4192,7 +4192,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "area": "files",
     "effect": "brain",
-    "destructive": false
+    "destructive": true
   },
   {
     "name": "file_verify",
@@ -5503,7 +5503,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "agent",
     "area": "jobs",
     "effect": "brain",
-    "destructive": false
+    "destructive": true
   },
   {
     "name": "get_agent_job",
