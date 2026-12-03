@@ -415,12 +415,20 @@ describe('gbrain import extracts wikilink and frontmatter graph edges by default
     const home = makeTempDir('gbrain-imp-priority-home-');
     await withEnv({ GBRAIN_HOME: home }, () => runImport(engine, [notes, '--no-embed', '--json'], { noExtract: true }));
 
-    const summary = await extractImportLinks(engine, {
-      sourceId: 'default',
-      managed: false,
-      importedSlugs: ['companies/acme-example', 'people/alice-example'],
-      maxPages: 2,
-    });
+    const listStaleSpy = spyOn(engine, 'listStalePagesForExtraction');
+    let summary: Awaited<ReturnType<typeof extractImportLinks>>;
+    try {
+      summary = await extractImportLinks(engine, {
+        sourceId: 'default',
+        managed: false,
+        importedSlugs: ['companies/acme-example', 'people/alice-example'],
+        maxPages: 2,
+      });
+      // Imported slugs run first via indexed lookup without scanning older stale backlog bodies.
+      expect(listStaleSpy).not.toHaveBeenCalled();
+    } finally {
+      listStaleSpy.mockRestore();
+    }
     expect(summary).not.toBeNull();
     expect(summary!.pagesProcessed).toBe(2);
     expect(summary!.linksCreated).toBeGreaterThanOrEqual(2);
@@ -518,5 +526,29 @@ describe('gbrain import extracts wikilink and frontmatter graph edges by default
       "  7 page(s) still pending link extraction — run 'gbrain extract --stale --source-id notes' to finish",
     ]);
     expect(importLinksJsonFields({ linksCreated: 4, pagesProcessed: 2, staleRemaining: 0 })).toEqual({ links_created: 4 });
+  }, 60_000);
+
+  test('unmanaged extractStaleFromDB bounds maxPages by attempted rows even when pages are attendance-blocked', async () => {
+    for (let i = 1; i <= 5; i++) {
+      await engine.putPage(`meetings/blocked-${i}`, {
+        type: 'meeting',
+        title: `Blocked Meeting ${i}`,
+        compiled_truth: `Waiting on [[people/missing-${i}]].`,
+        frontmatter: { type: 'meeting', title: `Blocked Meeting ${i}`, attendees: [`[[people/missing-${i}]]`] },
+      });
+    }
+    const res = await extractStaleFromDB(engine, {
+      dryRun: false,
+      jsonMode: false,
+      quiet: true,
+      includeFrontmatter: true,
+      sourceIdFilter: 'default',
+      catchUp: false,
+      mentions: false,
+      maxPages: 2,
+    });
+    expect(res.pagesProcessed).toBe(0);
+    expect(res.skippedAttendanceIncomplete).toBe(2);
+    expect(res.staleRemaining).toBe(5);
   }, 60_000);
 });
