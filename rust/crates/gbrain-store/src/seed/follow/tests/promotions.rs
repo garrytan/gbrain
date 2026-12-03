@@ -146,3 +146,105 @@ fn a_reconcile_over_unchanged_rows_gives_every_entry_the_tuple() {
     assert_eq!(identity(&s, 5), all);
     assert_eq!(identity(&s, 6), all);
 }
+
+/// Row `id` of the tuple, replayed at `generation` as the follower gets it from the primary.
+fn replay(s: &Store, generation: u64, id: u8) {
+    s.replace_relation_rows(
+        SEED,
+        "guest_promotions",
+        generation,
+        &[key(id, &[("id", &id.to_string())])],
+        &[promotion(&id.to_string())],
+        &[dig(id)],
+    )
+    .unwrap();
+}
+
+fn delete_row_at(s: &Store, generation: u64, id: u8) {
+    s.replace_relation_rows(
+        SEED,
+        "guest_promotions",
+        generation,
+        &[key(id, &[("id", &id.to_string())])],
+        &[],
+        &[],
+    )
+    .unwrap();
+}
+
+/// The shape a brain followed by an older build has: row 6 replayed at generation 6, then the older row 5 at
+/// generation 4 over the same tuple, so the record names row 5 and both entries hold only their ids.
+fn replayed_by_an_older_build() -> Store {
+    let s = linked_pages();
+    replay(&s, 6, 6);
+    replay(&s, 4, 5);
+    assert_eq!(record(&s), Some(5), "the older replay took the record");
+    old_entry(&s, 5);
+    old_entry(&s, 6);
+    s
+}
+
+#[test]
+fn a_delete_of_the_older_row_keeps_the_promotion_the_newer_row_holds_when_the_entries_have_no_tuple()
+ {
+    let s = replayed_by_an_older_build();
+    delete_row_at(&s, 5, 5);
+    assert!(holds(&s), "row 6 still holds the tuple");
+    assert_eq!(record(&s), Some(6), "the record names the row that lives");
+    delete_row_at(&s, 7, 6);
+    assert!(!holds(&s), "row 6 was the last of the tuple");
+}
+
+#[test]
+fn a_delete_of_a_row_with_a_tuple_keeps_the_promotion_a_row_with_no_tuple_holds() {
+    let s = replayed_by_an_older_build();
+    // A reconcile gave row 5 its tuple; row 6 still holds only its id.
+    s.write(|tx| {
+        let mut entry = read_entry(&*tx, "guest_promotions", &[5])?.unwrap();
+        entry.identity.extend([
+            ("guest_page_id".to_owned(), "7".to_owned()),
+            ("target_source_id".to_owned(), "default".to_owned()),
+            ("target_slug".to_owned(), SLUG.to_owned()),
+        ]);
+        write_entry(tx, "guest_promotions", &[5], &entry)
+    })
+    .unwrap();
+    delete_row_at(&s, 5, 5);
+    assert!(holds(&s));
+    assert_eq!(record(&s), Some(6));
+}
+
+#[test]
+fn entries_with_no_tuple_on_different_tuples_each_take_their_promotion_away() {
+    let s = linked_pages();
+    let other = row(&[
+        ("id", "8"),
+        ("guest_page_id", "7"),
+        ("target_source_id", "default"),
+        ("target_slug", "notes/b"),
+        ("promoted_by_kind", "cli"),
+        ("promoted_by_id", "local"),
+        ("promoted_at", "2026-01-03 03:04:05+00"),
+        ("request_id", "00000000-0000-4000-8000-000000000002"),
+    ]);
+    s.import_relation_with_digests(
+        SEED,
+        "guest_promotions",
+        vec![promotion("5"), other],
+        &[dig(5), dig(8)],
+    )
+    .unwrap();
+    old_entry(&s, 5);
+    old_entry(&s, 8);
+    delete_row_at(&s, 1, 5);
+    assert!(!holds_at(&s, SLUG), "row 5 was the only row of its tuple");
+    assert!(holds_at(&s, "notes/b"), "row 8 holds the other tuple");
+    delete_row_at(&s, 1, 8);
+    assert!(!holds(&s));
+}
+
+fn holds_at(s: &Store, slug: &str) -> bool {
+    get_json::<PromotionRecord>(&*s.read().unwrap(), &promotion_key(7, "default", slug))
+        .unwrap()
+        .is_some()
+}

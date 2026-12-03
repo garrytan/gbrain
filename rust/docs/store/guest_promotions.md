@@ -25,7 +25,10 @@ The seed copies `guest_promotions` rows after the pages (seed/privacy.rs) and ra
 the shadow follower removes a row by its `id` and its link tuple. The store keeps one record per tuple, so when the
 primary holds several rows of one tuple (a brain that skipped the unique index, which v314 does when it finds
 duplicates), a deleted row takes the record away only if no other stored row holds the tuple; else the record stays and
-names the smallest remaining row. Until one full reconcile pass ends, a duplicate guest promotion written before this fix can still be lost when one of its rows is deleted.
+names the smallest remaining row. An entry written before the identity carried the tuple finds the tuple from the record that names its row, and
+counts another entry with no tuple as a holder when that row owns no record of its own (a same-tuple row overwrote it), so
+a duplicate promotion is no longer lost on a delete before a reconcile pass. Until one ends, the record can stay
+a little longer than the primary's rows hold it, never shorter.
 
 Not reachable: `hidden` true. On Postgres a role that row-level security keeps from reading `guest_sources` reads it
 true and guest admission refuses with `writer_coordinator_required`; the store has no roles (named loss 32m-5 of

@@ -124,36 +124,51 @@ pub(crate) fn seed_promotion(
     Ok(true)
 }
 
-/// The shadow follower's removal of the row the primary deleted, found by its `id` (a digest entry written before
-/// the identity carried the link tuple names nothing else); false when the store holds none. A tuple-aware caller
-/// uses [`remove_promotion_at`].
-pub(crate) fn remove_promotion(tx: &mut dyn KvWrite, id: u64) -> Result<bool> {
-    let mut found = None;
+/// A stored promotion record with the tuple its key holds: `(guest page id, target source, target slug)`.
+pub(crate) type StoredPromotion = ((u64, String, String), PromotionRecord);
+
+/// Every stored promotion record with its tuple, in key order. The shadow follower uses it to find the tuple of a
+/// digest entry written before the identity carried the tuple, and to tell which rows already own a record.
+pub(crate) fn stored_promotions(read: &dyn KvRead) -> Result<Vec<StoredPromotion>> {
+    let tag = keys::GUEST_PROMOTION.len();
+    let mut out = Vec::new();
     let mut failure = None;
-    scan_prefix(
-        &*tx,
-        &keys::GUEST_PROMOTION,
-        false,
-        &mut |key, value| match serde_json::from_slice::<PromotionRecord>(value) {
-            Ok(row) if row.id == id => {
-                found = Some(key.to_vec());
-                false
+    scan_prefix(read, &keys::GUEST_PROMOTION, false, &mut |key, value| {
+        let parsed = (|| {
+            let row = serde_json::from_slice::<PromotionRecord>(value).map_err(StoreError::from)?;
+            let page = key
+                .get(tag..tag + 8)
+                .and_then(|b| <[u8; 8]>::try_from(b).ok())
+                .map(u64::from_be_bytes);
+            let rest = key.get(tag + 8..).unwrap_or_default();
+            let split = rest.iter().position(|b| *b == 0);
+            match (page, split) {
+                (Some(page), Some(at)) => Ok((
+                    (
+                        page,
+                        String::from_utf8_lossy(&rest[..at]).into_owned(),
+                        String::from_utf8_lossy(&rest[at + 1..]).into_owned(),
+                    ),
+                    row,
+                )),
+                _ => Err(StoreError::new(
+                    crate::error::STORE_CORRUPT,
+                    "a guest promotion key does not hold a page id, a target source and a target slug",
+                )),
             }
-            Ok(_) => true,
+        })();
+        match parsed {
+            Ok(entry) => {
+                out.push(entry);
+                true
+            }
             Err(e) => {
-                failure = Some(StoreError::from(e));
+                failure = Some(e);
                 false
             }
-        },
-    )?;
-    if let Some(e) = failure {
-        return Err(e);
-    }
-    let Some(key) = found else {
-        return Ok(false);
-    };
-    tx.delete(&key)?;
-    Ok(true)
+        }
+    })?;
+    failure.map_or(Ok(out), Err)
 }
 
 /// The removal of the row `id` that the primary deleted from the promotion at its tuple. The store holds one record per
