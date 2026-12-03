@@ -207,4 +207,4 @@ export const SKILL_CLIENT_GUIDANCE = {
  * test/operations-descriptions.test.ts.
  */
 export const CAPTURE_DESCRIPTION =
-  "Quick note: slugged under inbox/ by date + hash (idempotent). put_page sets slug/type; remember saves entity facts.";
+  "Quick note (\"just remember this\"): slugged under inbox/ by date + hash (idempotent). put_page sets slug/type; remember saves facts.";

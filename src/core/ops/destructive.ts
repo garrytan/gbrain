@@ -8,21 +8,24 @@
  * boolean `destructiveHint` for every mutating tool without loading handlers.
  *
  * Classification rule (MCP ToolAnnotations spec):
- * - `true`: may delete, purge, expire/withdraw, remove, unlink, unpin, cancel,
- *   abort, revoke, clear, prune, revert/undo, pause/stop active work, or
- *   overwrite/replace existing page, skill, take, policy, config, or schema
- *   content/fields in place (including if destructive in any input mode).
- * - `false`: strictly additive, restorative, or non-destructive (creating or
- *   appending notes, facts, tags, links, timeline entries, takes, observations,
- *   logs, ledger entries, holds, watches, uploads, memberships, confirmations,
- *   restores, resumes, retries, replays, unmutes, discovery, or notice toggles).
+ * - `true`: may delete, purge, expire/withdraw/supersede, remove, unlink, unpin,
+ *   cancel, reverse, abort, revoke, archive, clear, prune, revert/undo,
+ *   pause/stop active work, narrow policies/surfaces/readers, re-run/dispatch
+ *   destructive jobs, or overwrite/replace existing page, fact, link, ledger,
+ *   skill, take, policy, config, or schema content/fields in place (including
+ *   when destructive in any input mode).
+ * - `false`: strictly additive, restorative, or non-destructive across every
+ *   input mode (appending text/timeline entries, adding tags/takes/observations
+ *   without superseding, staging upload chunks, restoring soft-deleted pages,
+ *   creating collision-checked records, recording confirmations/feedback/watches/
+ *   acknowledgments/holds, or notice toggles).
  *
  * No silent default: any new mutating op missing from this map (and without an
  * inline `destructive` field) fails test/ops-mutation-tags.test.ts and omits
  * `destructiveHint` at runtime (falling back to MCP's conservative `true`).
  */
 export const OP_DESTRUCTIVE: Readonly<Record<string, boolean>> = {
-  // --- Destructive: deletes, purges, expirations, withdrawals ---
+  // --- Destructive: deletes, purges, expirations, withdrawals, supersessions ---
   delete_page: true,
   purge_deleted_pages: true,
   forget: true,
@@ -32,38 +35,52 @@ export const OP_DESTRUCTIVE: Readonly<Record<string, boolean>> = {
   delete_skill: true,
   prune_skill_revisions: true,
   sources_remove: true,
+  remember: true,
+  extract_facts: true,
+  loops_close: true,
+  ontology_propose: true,
 
-  // --- Destructive: removals, unlinks, unpins, cancels, aborts, revocations ---
+  // --- Destructive: removals, unlinks, unpins, cancels, reversals, aborts, revocations, archives ---
   remove_tag: true,
   remove_link: true,
   takes_remove: true,
   entity_identity_unlink: true,
+  entity_identity_link: true,
   cancel_write_request: true,
   abort_page_upload: true,
   cancel_job: true,
   pause_job: true,
   unwatch: true,
   leave_brain: true,
+  join_brain: true,
   questions_unpin: true,
   loops_mute: true,
   extraction_review: true,
+  log_action: true,
+  household_mark: true,
 
   // --- Destructive: whole-page or in-place content, field, policy, config, or schema overwrites ---
   put_page: true,
   put_pages: true,
+  capture: true,
   edit_page: true,
   commit_page_upload: true,
   revert_version: true,
   correct: true,
   learned_undo: true,
+  add_link: true,
+  extract_entities: true,
   put_skill: true,
   import_skill_proposal: true,
   set_skill_policy: true,
   set_memory_writeback: true,
+  request_tools: true,
+  propose_decide: true,
   storage_update: true,
   takes_update: true,
   takes_supersede: true,
   takes_rebuild: true,
+  household_add: true,
   household_replace: true,
   questions_refresh: true,
   run_skillopt: true,
@@ -71,68 +88,50 @@ export const OP_DESTRUCTIVE: Readonly<Record<string, boolean>> = {
   file_upload: true,
   file_register: true,
 
-  // --- Destructive: sync/job dispatch with destructive modes, cache wipe, embedding migration, schema mutations ---
+  // --- Destructive: sync/job dispatch/replay with destructive modes, cache wipe, embedding migration, schema mutations ---
   sync_brain: true,
+  connector_sync: true,
   submit_job: true,
   submit_agent: true,
+  retry_job: true,
+  resume_job: true,
+  replay_job: true,
+  run_onboard: true,
   code_traversal_cache_clear: true,
   migrate_embeddings: true,
   schema_apply_mutations: true,
 
-  // --- Non-destructive / additive: memory, notes, facts, timeline, tags, links, entities ---
-  remember: false,
-  capture: false,
+  // --- Non-destructive / strictly additive or restorative ---
   append_page: false,
   restore_page: false,
   begin_page_upload: false,
   upload_page_part: false,
   add_tag: false,
-  add_link: false,
   add_timeline_entry: false,
   confirm_memory: false,
   promote_guest_note: false,
-  extract_facts: false,
-  extract_entities: false,
-  entity_identity_link: false,
   memory_write: false,
   memory_propose: false,
   memory_conversation_mode: false,
-
-  // --- Non-destructive / additive: takes, chronicle, ontology, feedback, ingest, files, storage, sources ---
   rate_answer: false,
   takes_add: false,
   takes_resolve: false,
-  ontology_propose: false,
   chronicle_backfill: false,
   log_ingest: false,
   storage_register: false,
   sources_add: false,
-  connector_sync: false,
-
-  // --- Non-destructive / additive: skills enrollment, ledger/holds, job recovery/watches, loops, household, questions, onboarding ---
   retain_skill_revision: false,
-  join_brain: false,
   sync_brain_skills: false,
-  log_action: false,
   policy_reserve: false,
-  retry_job: false,
-  resume_job: false,
-  replay_job: false,
   send_job_message: false,
   watch_job: false,
   watch_write_request: false,
   watch_cron: false,
   accept_wakeshift_terms: false,
   think: false,
-  request_tools: false,
-  run_onboard: false,
-  loops_close: false,
   loops_unmute: false,
-  household_add: false,
-  household_mark: false,
   questions_pin: false,
   mute_notice: false,
   learned_keep: false,
   onboarding_off: false,
-  propose_decide: false,
 };

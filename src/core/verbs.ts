@@ -67,7 +67,7 @@ const remember: Operation = {
   name: 'remember',
   idempotent: true,
   outputRedaction: 'no_stored_text',
-  description: 'Save {fact, provenance (required), `entity` (recall needs it)} or items[]. Branch on `status`; write_pending: poll get_write_request.',
+  description: 'Save {fact, provenance (required), `entity` (subject; recall needs it)} or items[]. Branch on `status`; write_pending: poll get_write_request.',
   callShape: REMEMBER_CALL_SHAPE,
   params: {
     ...AGENT_CONTENT_PARAMS,
@@ -106,7 +106,7 @@ const remember: Operation = {
     },
     share: {
       type: 'boolean',
-      description: 'Private for members, shared for owner; true shares with source readers (not for people).',
+      description: 'Members private, owner shared; true shares to source. Not for facts about a person.',
     },
     visibility: {
       type: 'string',
@@ -124,7 +124,7 @@ const remember: Operation = {
   mutating: true,
   scope: 'write',
   verb: true,
-  annotations: { title: 'remember (memory write)', destructiveHint: false, idempotentHint: true },
+  annotations: { title: 'remember (memory write)', destructiveHint: true, idempotentHint: true },
   handler: async (ctx, p) => {
     const [{ verbError }, { parseTtlParam }] = await Promise.all([import('./ops/contract.ts'), import('./ops/facts.ts')]);
     if (p.items !== undefined) {

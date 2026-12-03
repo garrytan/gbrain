@@ -12,7 +12,7 @@ const correct: Operation = {
   idempotent: true,
   writeInference: 'none',
   outputRedaction: 'no_stored_text',
-  description: 'Only when the user states a standing rule (required): saves it and replaces/withdraws fact_id; MCP may await owner approval. Fact fix without rule: remember with replaces. Branch on state/next.',
+  description: 'Only when user states a standing rule (rule, required): saves it and replaces/withdraws fact_id; MCP may await owner approval. Fact fix without rule: remember with replaces. Branch on state/next.',
   params: {
     rule: { type: 'string', description: 'Required; the user\'s words.' },
     fact_id: { type: 'string', description: 'The wrong fact.' },

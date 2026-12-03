@@ -14,7 +14,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "name": "remember",
     "idempotent": true,
     "outputRedaction": "no_stored_text",
-    "description": "Save {fact, provenance (required), `entity` (recall needs it)} or items[]. Branch on `status`; write_pending: poll get_write_request.",
+    "description": "Save {fact, provenance (required), `entity` (subject; recall needs it)} or items[]. Branch on `status`; write_pending: poll get_write_request.",
     "callShape": "A valid call: {\"fact\": \"<one claim>\", \"entity\": \"<subject-slug>\", \"provenance\": \"<where you learned it, with the date>\"}; several: items: [{fact, entity, provenance}, ...]. provenance (where the fact came from) is required.",
     "params": {
       "source_id": {
@@ -89,7 +89,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "share": {
         "type": "boolean",
-        "description": "Private for members, shared for owner; true shares with source readers (not for people)."
+        "description": "Members private, owner shared; true shares to source. Not for facts about a person."
       },
       "visibility": {
         "type": "string",
@@ -136,7 +136,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "verb": true,
     "annotations": {
       "title": "remember (memory write)",
-      "destructiveHint": false,
+      "destructiveHint": true,
       "idempotentHint": true
     },
     "cliHints": {
@@ -147,7 +147,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "area": "memory-verbs",
     "effect": "brain",
-    "destructive": false
+    "destructive": true
   },
   {
     "name": "entity",
@@ -778,7 +778,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "name": "capture",
     "idempotent": true,
     "outputRedaction": "no_stored_text",
-    "description": "Quick note: slugged under inbox/ by date + hash (idempotent). put_page sets slug/type; remember saves entity facts.",
+    "description": "Quick note (\"just remember this\"): slugged under inbox/ by date + hash (idempotent). put_page sets slug/type; remember saves facts.",
     "params": {
       "source_id": {
         "type": "string",
@@ -881,7 +881,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "hidden": true
     },
     "effect": "brain",
-    "destructive": false
+    "destructive": true
   },
   {
     "name": "fetch",
@@ -2256,7 +2256,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "area": "links",
     "effect": "brain",
-    "destructive": false
+    "destructive": true
   },
   {
     "name": "remove_link",
@@ -3717,7 +3717,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "area": "skills",
     "effect": "brain",
-    "destructive": false
+    "destructive": true
   },
   {
     "name": "sync_brain_skills",
@@ -4484,7 +4484,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "idempotent": true,
     "writeInference": "none",
     "outputRedaction": "no_stored_text",
-    "description": "Only when the user states a standing rule (required): saves it and replaces/withdraws fact_id; MCP may await owner approval. Fact fix without rule: remember with replaces. Branch on state/next.",
+    "description": "Only when user states a standing rule (rule, required): saves it and replaces/withdraws fact_id; MCP may await owner approval. Fact fix without rule: remember with replaces. Branch on state/next.",
     "params": {
       "rule": {
         "type": "string",
@@ -4892,11 +4892,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "annotations": {
       "title": "log_action (action ledger)",
-      "destructiveHint": false
+      "destructiveHint": true
     },
     "area": "action-ledger",
     "effect": "brain",
-    "destructive": false
+    "destructive": true
   },
   {
     "name": "ledger",
@@ -5304,11 +5304,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "outputRedaction": {
       "exempt": "admin-scoped job introspection: job params and results are operator data, not retrieved brain text"
     },
-    "description": "Cancel a waiting, active or delayed job (needs admin scope).",
+    "description": "Cancel a waiting, active, or delayed job. Needs admin scope.",
     "params": {
       "id": {
         "type": "number",
-        "description": "ID.",
+        "description": "Job id.",
         "required": true
       }
     },
@@ -5337,7 +5337,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "admin",
     "area": "jobs",
     "effect": "brain",
-    "destructive": false
+    "destructive": true
   },
   {
     "name": "get_job_progress",
@@ -5398,7 +5398,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "admin",
     "area": "jobs",
     "effect": "brain",
-    "destructive": false
+    "destructive": true
   },
   {
     "name": "replay_job",
@@ -5423,7 +5423,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "mutating": true,
     "area": "jobs",
     "effect": "brain",
-    "destructive": false
+    "destructive": true
   },
   {
     "name": "send_job_message",
@@ -6666,7 +6666,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "read",
     "mutating": true,
     "effect": "brain",
-    "destructive": false
+    "destructive": true
   },
   {
     "name": "get_recent_salience",
@@ -6843,7 +6843,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "hidden": true
     },
     "effect": "brain",
-    "destructive": false
+    "destructive": true
   },
   {
     "name": "chronicle_day",
@@ -7059,7 +7059,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "area": "ontology",
     "effect": "brain",
-    "destructive": false
+    "destructive": true
   },
   {
     "name": "ontology_dimensions",
@@ -7267,7 +7267,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "area": "entities",
     "effect": "brain",
-    "destructive": false
+    "destructive": true
   },
   {
     "name": "extraction_pending",
@@ -7406,7 +7406,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "area": "entities",
     "effect": "brain",
-    "destructive": false
+    "destructive": true
   },
   {
     "name": "entity_identity_unlink",
@@ -7514,7 +7514,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "write",
     "area": "memory",
     "effect": "brain",
-    "destructive": false
+    "destructive": true
   },
   {
     "name": "recall",
@@ -8882,7 +8882,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "admin",
     "area": "admin",
     "effect": "brain",
-    "destructive": false
+    "destructive": true
   },
   {
     "name": "run_skillopt",
@@ -9084,7 +9084,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "write",
     "area": "loops",
     "effect": "brain",
-    "destructive": false
+    "destructive": true
   },
   {
     "name": "loops_mute",
@@ -9374,7 +9374,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "write",
     "area": "household",
     "effect": "brain",
-    "destructive": false
+    "destructive": true
   },
   {
     "name": "household_mark",
@@ -9436,7 +9436,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "write",
     "area": "household",
     "effect": "brain",
-    "destructive": false
+    "destructive": true
   },
   {
     "name": "household_replace",
@@ -9952,7 +9952,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "scope": "write",
     "annotations": {
-      "destructiveHint": false,
+      "destructiveHint": true,
       "idempotentHint": true
     },
     "cliHints": {
@@ -9961,6 +9961,6 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "area": "onboarding",
     "effect": "brain",
-    "destructive": false
+    "destructive": true
   }
 ];

@@ -55,7 +55,7 @@ const log_action: Operation = {
   idempotent: true,
   outputRedaction: { exempt: 'derived ledger fields (action id, status, claim basis, which evidence refs resolved); no page text' },
   cliHints: { name: 'log-action', hidden: true },
-  annotations: { title: 'log_action (action ledger)', destructiveHint: false },
+  annotations: { title: 'log_action (action ledger)', destructiveHint: true },
   handler: async (ctx, p) => {
     const verb = verbOf(ctx, 'log_action', p.verb);
     if (ctx.dryRun) return { dry_run: true, action: 'log_action', verb };

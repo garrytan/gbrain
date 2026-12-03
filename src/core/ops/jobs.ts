@@ -772,9 +772,9 @@ const cancel_job: Operation = {
   name: 'cancel_job',
   idempotent: false,
   outputRedaction: { exempt: 'admin-scoped job introspection: job params and results are operator data, not retrieved brain text' },
-  description: 'Cancel a waiting, active or delayed job (needs admin scope).',
+  description: 'Cancel a waiting, active, or delayed job. Needs admin scope.',
   params: {
-    id: { type: 'number', description: 'ID.', required: true },
+    id: { type: 'number', description: 'Job id.', required: true },
   },
   mutating: true,
   scope: 'admin',

@@ -287,11 +287,15 @@ describe('default ToolAnnotations (#5952, ported)', () => {
     expect(badReadOnly).toEqual([]);
   });
 
-  test('GST-4935: delete, purge, forget, overwrite, remove, and cancel ops are destructiveHint: true; additive writes are false', () => {
+  test('GST-4935: delete, purge, forget, overwrite, mixed-mode, remove, and cancel ops are destructiveHint: true; strictly additive/restorative writes are false', () => {
     const expectedTrue = [
       'delete_page', 'purge_deleted_pages', 'forget', 'forget_fact', 'purge_fact',
-      'sources_remove', 'put_page', 'put_pages', 'edit_page', 'commit_page_upload',
+      'sources_remove', 'put_page', 'put_pages', 'capture', 'edit_page', 'commit_page_upload',
       'put_raw_data', 'file_upload', 'file_register', 'submit_agent',
+      'remember', 'extract_facts', 'extract_entities', 'add_link', 'ontology_propose',
+      'log_action', 'retry_job', 'resume_job', 'replay_job', 'run_onboard',
+      'loops_close', 'household_add', 'household_mark', 'join_brain', 'request_tools',
+      'propose_decide', 'entity_identity_link', 'connector_sync',
       'delete_skill', 'put_skill', 'prune_skill_revisions', 'remove_tag', 'remove_link',
       'takes_remove', 'cancel_write_request', 'abort_page_upload', 'cancel_job',
       'revert_version', 'learned_undo', 'correct', 'code_traversal_cache_clear',
@@ -302,11 +306,11 @@ describe('default ToolAnnotations (#5952, ported)', () => {
       expect(defs.get(name)?.annotations?.destructiveHint, name + ' destructiveHint').toBe(true);
     }
     const expectedFalse = [
-      'remember', 'capture', 'append_page', 'add_link', 'add_tag', 'add_timeline_entry',
-      'restore_page', 'memory_write', 'memory_propose', 'log_action', 'policy_reserve',
-      'request_tools', 'memory_conversation_mode', 'mute_notice', 'think', 'takes_add',
-      'sources_add', 'join_brain', 'learned_keep', 'questions_pin', 'household_add',
-      'household_mark', 'loops_close', 'begin_page_upload', 'upload_page_part',
+      'append_page', 'add_tag', 'add_timeline_entry', 'restore_page', 'confirm_memory',
+      'promote_guest_note', 'memory_write', 'memory_propose', 'policy_reserve',
+      'memory_conversation_mode', 'mute_notice', 'think', 'takes_add', 'takes_resolve',
+      'sources_add', 'storage_register', 'learned_keep', 'questions_pin', 'onboarding_off',
+      'loops_unmute', 'watch_job', 'begin_page_upload', 'upload_page_part',
     ];
     for (const name of expectedFalse) {
       expect(defs.get(name)?.annotations?.destructiveHint, name + ' destructiveHint').toBe(false);

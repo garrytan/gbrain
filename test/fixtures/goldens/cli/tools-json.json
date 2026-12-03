@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 348424,
-    "stdoutSha256": "719276360a5404f53df9ffd47e18ded2d9d66b021c9cab7eac83880f4ae9c1dd",
+    "stdoutBytes": 348452,
+    "stdoutSha256": "4c96a6b113caa41e90eecfa806482d04e3e6556d126e40f70900aeb66eb65370",
     "toolNames": [
       "remember",
       "entity",
@@ -239,7 +239,7 @@
     ],
     "tools": [
       {
-        "description": "Save {fact, provenance (required), `entity` (recall needs it)} or items[]. Branch on `status`; write_pending: poll get_write_request.",
+        "description": "Save {fact, provenance (required), `entity` (subject; recall needs it)} or items[]. Branch on `status`; write_pending: poll get_write_request.",
         "idempotent": true,
         "local_only": false,
         "mutating": true,
@@ -350,7 +350,7 @@
               "type": "string"
             },
             "share": {
-              "description": "Private for members, shared for owner; true shares with source readers (not for people).",
+              "description": "Members private, owner shared; true shares to source. Not for facts about a person.",
               "type": "boolean"
             },
             "source_id": {
@@ -1003,7 +1003,7 @@
         "scope": "admin"
       },
       {
-        "description": "Quick note: slugged under inbox/ by date + hash (idempotent). put_page sets slug/type; remember saves entity facts.",
+        "description": "Quick note (\"just remember this\"): slugged under inbox/ by date + hash (idempotent). put_page sets slug/type; remember saves facts.",
         "idempotent": true,
         "local_only": false,
         "mutating": true,
@@ -4978,7 +4978,7 @@
         "scope": "read"
       },
       {
-        "description": "Only when the user states a standing rule (required): saves it and replaces/withdraws fact_id; MCP may await owner approval. Fact fix without rule: remember with replaces. Branch on state/next.",
+        "description": "Only when user states a standing rule (rule, required): saves it and replaces/withdraws fact_id; MCP may await owner approval. Fact fix without rule: remember with replaces. Branch on state/next.",
         "idempotent": true,
         "local_only": false,
         "mutating": true,
@@ -5818,7 +5818,7 @@
         "scope": "admin"
       },
       {
-        "description": "Cancel a waiting, active or delayed job (needs admin scope).",
+        "description": "Cancel a waiting, active, or delayed job. Needs admin scope.",
         "idempotent": false,
         "local_only": false,
         "mutating": true,
@@ -5830,7 +5830,7 @@
         "schema": {
           "properties": {
             "id": {
-              "description": "ID.",
+              "description": "Job id.",
               "type": "number"
             }
           },

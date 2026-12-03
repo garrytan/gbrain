@@ -71,7 +71,7 @@ Every non-localOnly operation on the MCP surface: 205 tools across 33 areas. **S
 
 | Tool | Description | Scope | Starter | Gate |
 |---|---|---|---|---|
-| `correct` | Only when the user states a standing rule (required): saves it and replaces/withdraws fact_id; MCP may await owner approval. | write | yes |  |
+| `correct` | Only when user states a standing rule (rule, required): saves it and replaces/withdraws fact_id; MCP may await owner approval. | write | yes |  |
 
 ## discovery
 
@@ -137,7 +137,7 @@ Every non-localOnly operation on the MCP surface: 205 tools across 33 areas. **S
 | Tool | Description | Scope | Starter | Gate |
 |---|---|---|---|---|
 | `accept_wakeshift_terms` | Record that the user agreed to the agreement step a watch tool returned (agreement_required): this brain operator's terms and privacy policy and Wakeshift's Connector Terms and Privacy Policy. | write |  | `mcp.publish_wakeshift` |
-| `cancel_job` | Cancel a waiting, active or delayed job (needs admin scope). | admin | yes |  |
+| `cancel_job` | Cancel a waiting, active, or delayed job. | admin | yes |  |
 | `get_agent_job` | Poll a submit_agent job: status, result, queue_position. | agent | yes |  |
 | `get_job` | Get job status and details by ID. | admin |  |  |
 | `get_job_progress` | Get structured progress for a running job. | admin |  |  |
@@ -208,7 +208,7 @@ Every non-localOnly operation on the MCP surface: 205 tools across 33 areas. **S
 | `entity` | Person/company/account card, zero LLM. | read | yes |  |
 | `forget` | Expire a remembered fact by its fact_id (never a page slug). | write | yes |  |
 | `recall` | Read facts by entity, since or session_id; `query` also searches pages. | read | yes |  |
-| `remember` | Save {fact, provenance (required), `entity` (recall needs it)} or items[]. | write | yes |  |
+| `remember` | Save {fact, provenance (required), `entity` (subject; recall needs it)} or items[]. | write | yes |  |
 | `synthesize` | [EXPENSIVE / SLOW: LLM calls] Cited answer to a broad question across pages. | read | yes |  |
 
 ## onboarding
@@ -237,7 +237,7 @@ Every non-localOnly operation on the MCP surface: 205 tools across 33 areas. **S
 | `append_page` | Add text to the end of a page, in time proportional to the text: use it for logs and conversations instead of re-putting a large page. | write |  |  |
 | `begin_page_upload` | Start writing a page too large for one request: then upload_page_part from part 0 and commit_page_upload. | write |  |  |
 | `cancel_write_request` | Cancel your accepted write before it publishes; returns the receipt. | write | yes |  |
-| `capture` | Quick note: slugged under inbox/ by date + hash (idempotent). | write | yes |  |
+| `capture` | Quick note ("just remember this"): slugged under inbox/ by date + hash (idempotent). | write | yes |  |
 | `commit_page_upload` | Write an upload's page once every part is sent; returns put_page's receipt. | write |  |  |
 | `delete_page` | Soft-delete a page and remove its markdown file from the source working tree (the source local_path, or sync.repo_path when the source has none). | write |  |  |
 | `edit_page` | Change part of a page: prefer this over put_page for small changes. | write | yes |  |
