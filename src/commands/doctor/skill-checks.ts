@@ -5,7 +5,7 @@
  * doctor.ts) and buildChecks consumes them.
  */
 import { isManagedFilesystemPath } from '../../core/persistence/filesystem-guard.ts';
-import { join, resolve as resolvePath, sep } from 'path';
+import { join, normalize, resolve as resolvePath, sep } from 'path';
 import { existsSync, readFileSync, readdirSync, realpathSync } from 'fs';
 import type { SkillsDirSource } from '../../core/repo-root.ts';
 import type { BrainEngine } from '../../core/engine.ts';
@@ -147,11 +147,10 @@ export function skillsManifestIntegrityCheck(skillsDir: string): Check {
  * can't be located.
  */
 function canonicalPath(p: string): string {
-  const resolved = resolvePath(p);
   try {
-    return realpathSync(resolved);
+    return realpathSync(p);
   } catch {
-    return resolved;
+    return normalize(p);
   }
 }
 
@@ -160,10 +159,10 @@ function isInsideGbrainRepoCheckout(
   opts?: { source?: SkillsDirSource | 'explicit' | 'none' | null; cwd?: string },
 ): boolean {
   if (opts?.source === 'install_path') return false;
-  const resolvedRoot = resolvePath(gbrainRoot);
-  if (resolvedRoot.split(sep).includes('node_modules')) return false;
+  if (normalize(gbrainRoot).split(sep).includes('node_modules')) return false;
   const cwd = canonicalPath(opts?.cwd ?? process.cwd());
   const root = canonicalPath(gbrainRoot);
+  if (root.split(sep).includes('node_modules')) return false;
   return cwd === root || cwd.startsWith(root + sep);
 }
 
@@ -179,7 +178,6 @@ export function skillCurrencyCheck(
   }
   if (
     opts?.source === 'install_path' ||
-    resolvePath(targetWorkspace) === resolvePath(gbrainRoot) ||
     canonicalPath(targetWorkspace) === canonicalPath(gbrainRoot)
   ) {
     if (isInsideGbrainRepoCheckout(gbrainRoot, opts)) {
