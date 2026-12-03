@@ -13,6 +13,8 @@ import { join } from 'node:path';
 import { loadRustAddon } from '../src/core/rust-engine/addon-loader.ts';
 import { openRustEngine, type RustEngine } from '../src/core/rust-engine.ts';
 import { openPrincipalSession } from '../src/core/rust-engine/principal-session.ts';
+import { OperationError } from '../src/core/ops/contract.ts';
+import { OPTIMISTIC_TRANSACTION_RETRIES } from '../src/core/rust-engine/optimistic-transaction.ts';
 import { hashToken } from '../src/core/utils.ts';
 import { rustArmAddonPath } from './engine-parity/rust-arm.ts';
 
@@ -26,6 +28,8 @@ const ids: Record<string, string> = {};
 const store = () => engine.openStore('principal-commit-test');
 const page = { type: 'note', title: 'Mid call', compiled_truth: 'written by a session call', frontmatter: {} } as never;
 const code = async (p: Promise<unknown>) => { try { await p; return 'ok'; } catch (e) { return (e as { code?: string }).code ?? String(e); } };
+/** Revokes a key natively, so a transaction's callback can run it. */
+const revokeToken = (id: string) => (store().brain as unknown as { revokeAccessToken(id: string): Promise<unknown> }).revokeAccessToken(id);
 /** A config write that does not go through the engine's re-entry guard, so a transaction's callback can run it. */
 const nativeSetConfig = (key: string, value: string) => (store().brain as unknown as { setConfig(k: string, v: string): Promise<unknown> }).setConfig(key, value);
 
@@ -135,5 +139,65 @@ describe('a write transaction of a principal session', () => {
       expect(outcome).toBe('permission_denied');
     } finally { session.release(); for (const h of minted) newBrain?.releaseScope(h); }
     expect(await engine.getPage('notes/old-session-after-reopen')).toBeNull();
+  });
+
+  test('a refused begin is the session\'s own permission_denied error, as every other session refusal is', async () => {
+    const session = await openPrincipalSession(store(), 'secret-owner');
+    let caught: unknown;
+    try {
+      await session.run('put_page', { readOnly: false }, async () => {
+        await engine.setConfig('access.owner_member', 'alice-example');
+        return engine.transaction(async (tx) => { await tx.putPage('notes/refused-error-type', page); });
+      });
+    } catch (e) { caught = e; } finally { session.release(); await engine.setConfig('access.owner_member', 'owner-example'); }
+    expect(caught).toBeInstanceOf(OperationError);
+    expect((caught as OperationError).code).toBe('permission_denied');
+    expect(await engine.getPage('notes/refused-error-type')).toBeNull();
+  });
+
+  test('a key revoked while the last allowed run of a contended transaction runs is refused permission_denied, not reported as contention', async () => {
+    const aliceId = await token('alice-key-last-run', 'secret-alice-last-run', 'alice-example');
+    const session = await openPrincipalSession(store(), 'secret-alice-last-run');
+    let runs = 0;
+    try {
+      const outcome = await code(session.run('put_page', { readOnly: false }, () => engine.transaction(async (tx) => {
+        runs++;
+        await tx.getConfig('zz.contended');
+        await tx.putPage('notes/last-run', page);
+        // Every run loses to another writer of the setting it read; the last allowed run also sees its key revoked.
+        await nativeSetConfig('zz.contended', `run-${runs}`);
+        if (runs === OPTIMISTIC_TRANSACTION_RETRIES + 1) await revokeToken(aliceId);
+      })));
+      expect(outcome).toBe('permission_denied');
+    } finally { session.release(); }
+    expect(runs).toBe(OPTIMISTIC_TRANSACTION_RETRIES + 1);
+    expect(await engine.getPage('notes/last-run')).toBeNull();
+  });
+
+  test('a begin that meets another run\'s key lock queues for it and runs again instead of failing with write_conflict', async () => {
+    let release!: () => void;
+    const open = new Promise<void>((resolve) => { release = resolve; });
+    let reachedSecondRun!: () => void;
+    const inSecondRun = new Promise<void>((resolve) => { reachedSecondRun = resolve; });
+    let aRuns = 0;
+    // A reads the owner setting and loses to a write of it, so its second run holds that key's lock while it waits.
+    const a = engine.transaction(async (tx) => {
+      aRuns++;
+      await tx.getConfig('access.owner_member');
+      await tx.putPage('notes/lock-holder', page);
+      if (aRuns === 1) { await nativeSetConfig('access.owner_member', 'alice-example'); await nativeSetConfig('access.owner_member', 'owner-example'); return; }
+      reachedSecondRun();
+      await open;
+    });
+    await inSecondRun;
+    const session = await openPrincipalSession(store(), 'secret-owner');
+    try {
+      const timer = setTimeout(release, 300);
+      const b = code(session.run('put_page', { readOnly: false }, () => engine.transaction(async (tx) => { await tx.putPage('notes/queued-begin', page); })));
+      const [, outcome] = await Promise.all([a, b]);
+      clearTimeout(timer);
+      expect(outcome).toBe('ok');
+    } finally { release(); session.release(); }
+    expect((await engine.getPage('notes/queued-begin'))?.slug).toBe('notes/queued-begin');
   });
 });
