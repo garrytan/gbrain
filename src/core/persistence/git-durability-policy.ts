@@ -21,10 +21,10 @@
  * untouched), so a request keeps its one Git effect and the worker's ordinary
  * claim runs it.
  */
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { isDurabilityHardenedAsync } from '../brain-repo-durability.ts';
 import { classifyGitCheckout } from '../git-checkout.ts';
-import { isOwnGitCheckoutRoot } from './root-registry.ts';
+import { hasOwnGitFile, isOwnGitCheckoutRoot } from './root-registry.ts';
 export { isOwnGitCheckoutRoot };
 import type { SqlEngine } from './model.ts';
 import type { WorktreeBinding } from './ownership.ts';
@@ -41,7 +41,8 @@ export type GitDurabilityPolicy = { durable: boolean; source: 'binding' | 'legac
  * durability: it never inherits the checkout's hook and never commits or pushes there.
  */
 export function enclosedPlainRoot(root: string): boolean {
-  return classifyGitCheckout(root) === 'git' && !isOwnGitCheckoutRoot(root);
+  const resolved = resolve(root), parent = dirname(resolved);
+  return classifyGitCheckout(resolved) === 'git' && parent !== resolved && classifyGitCheckout(parent) === 'git' && !isOwnGitCheckoutRoot(resolved) && !hasOwnGitFile(resolved);
 }
 
 /** The policy for `root` under `binding`; `probe` is the legacy hook probe, used only when nothing is recorded. */

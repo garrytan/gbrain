@@ -124,12 +124,15 @@ for (const kind of testBackends()) describe(`GST-4933 A7 owner-marker fixes (${k
       engineB = new PGLiteEngine(); await engineB.connect({}); await engineB.initSchema();
       engineClassic = new PGLiteEngine(); await engineClassic.connect({}); await engineClassic.initSchema();
     }
-    await engineA.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
-    await engineB.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
-    await engineClassic.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+    // When GBRAIN_PGLITE_SNAPSHOT is active, every fresh PGLiteEngine clones the same snapshotted brain_id.
+    // Assign distinct brain_ids so engineA, engineB, and engineClassic always represent three separate brains.
+    await engineA.executeRaw('UPDATE persistence_brain SET brain_id=$1::uuid, enabled=true WHERE singleton=1', [randomUUID()]);
+    await engineB.executeRaw('UPDATE persistence_brain SET brain_id=$1::uuid, enabled=true WHERE singleton=1', [randomUUID()]);
+    await engineClassic.executeRaw('UPDATE persistence_brain SET brain_id=$1::uuid, enabled=false WHERE singleton=1', [randomUUID()]);
     brainIdA = (await engineA.executeRaw<{ id: string }>('SELECT brain_id::text AS id FROM persistence_brain WHERE singleton=1'))[0]!.id;
     brainIdB = (await engineB.executeRaw<{ id: string }>('SELECT brain_id::text AS id FROM persistence_brain WHERE singleton=1'))[0]!.id;
     brainIdClassic = (await engineClassic.executeRaw<{ id: string }>('SELECT brain_id::text AS id FROM persistence_brain WHERE singleton=1'))[0]!.id;
+    expect(new Set([brainIdA, brainIdB, brainIdClassic]).size).toBe(3);
   }, 180_000);
 
   afterAll(async () => {
@@ -930,6 +933,8 @@ for (const kind of testBackends()) describe(`GST-4933 A7 owner-marker fixes (${k
       expect(belongsToGitCheckout(strayGit)).toBe(false);
       expect(belongsToGitCheckout(danglingGit)).toBe(false);
       expect(enclosedPlainRoot(strayGit)).toBe(true);
+      // #6210: a dangling .git file (broken linked worktree) stops Git at root/.git, so enclosedPlainRoot stays false and probes fail closed.
+      expect(enclosedPlainRoot(danglingGit)).toBe(false);
       expect(await gitDurabilityPolicy({ git_durability: 'enabled' }, strayGit)).toEqual({ durable: false, source: 'no_hook' });
       await expect(inspectDurabilityCheckout(strayGit)).rejects.toMatchObject({ code: 'git_checkout_required' });
       const strayRefresh = await refusalOf(refreshWorktree(engineA, srcStray));

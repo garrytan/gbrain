@@ -62,6 +62,11 @@ export function isOwnGitCheckoutRoot(root: string): boolean {
   const own = gitMetadataDirectory(root);
   return own !== null && isGitDirectory(own);
 }
+/** True when `root` itself has a non-directory `.git` file (such as a linked-worktree `gitdir:` file), where Git stops instead of walking up (#6210). */
+export function hasOwnGitFile(root: string): boolean {
+  const git = join(root, '.git');
+  return existsSync(git) && !statSync(git).isDirectory();
+}
 export function belongsToGitCheckout(root: string): boolean {
   return checkoutGitMetadata(root) !== null;
 }
