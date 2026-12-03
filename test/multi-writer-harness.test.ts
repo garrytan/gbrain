@@ -20,7 +20,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { assertMultiuserCapabilityName, recordingEngine, rustArmModeProblem, rustArmMultiuser, rustMultiuserSwitch, checkMwArm, checkRustArm, mwArmPlan, runMwCase, rustMultiuserView, MultiuserStopError, multiuserStopArmed, SESSION_REFUSAL_MESSAGE, MEMBER_KEY_SERVED_DETAIL, MEMBER_KEY_SERVED_STOP, OAUTH_TOKEN_DETAIL, OAUTH_TOKEN_HOST_STOP, stopOnOauthTokenRefusal, stopOnMemberKeyRefusal, type MwArmHandle, type ParityCaseOpts, type MwArmStarted, type RustTally } from './engine-parity/harness.ts';
+import { assertMultiuserCapabilityName, recordingEngine, rustArmModeProblem, rustArmMultiuser, rustMultiuserSwitch, checkMwArm, checkRustArm, mwArmPlan, runMwCase, rustMultiuserView, MultiuserStopError, multiuserStopArmed, SESSION_REFUSAL_MESSAGE, MEMBER_KEY_SERVED_DETAIL, MEMBER_KEY_SERVED_STOP, OAUTH_TOKEN_DETAIL, OAUTH_TOKEN_SERVED_DETAIL, OAUTH_TOKEN_HOST_STOP, stopOnOauthTokenRefusal, stopOnMemberKeyRefusal, type MwArmHandle, type ParityCaseOpts, type MwArmStarted, type RustTally } from './engine-parity/harness.ts';
 import { checkRustTally } from './engine-parity/rust-tally.ts';
 import { MW_ARMS, type MwArm, type MwCase, type MwCell } from './engine-parity/multi-writer-cases.ts';
 import { type LedgerLine } from './engine-parity/multi-writer-ledger.ts';
@@ -704,12 +704,17 @@ describe('rustMultiuserStop: a case pinned to a refusal the multi-user store giv
       expect(pin).toMatchObject({ code: 'permission_denied', message: SESSION_REFUSAL_MESSAGE, served: true });
     });
 
-    test('OAUTH_TOKEN_HOST_STOP is the mirror pin: armed while the store is multi-user and the arm is not served, on the host\'s `reason=mint` refusal only', async () => {
+    test('OAUTH_TOKEN_HOST_STOP is armed on every multi-user arm, served or not, on the host\'s `reason=mint` refusal and the served front\'s OAuth refusal only', async () => {
       const pin = OAUTH_TOKEN_HOST_STOP();
       expect([multiuserStopArmed(pin, 'env', false), multiuserStopArmed(pin, 'config', false), multiuserStopArmed(pin, 'ambient', false)]).toEqual([true, true, true]);
-      expect([multiuserStopArmed(pin, 'env', true), multiuserStopArmed(pin, 'off', false)]).toEqual([false, false]);
+      expect([multiuserStopArmed(pin, 'env', true), multiuserStopArmed(pin, 'config', true), multiuserStopArmed(pin, 'off', false), multiuserStopArmed(pin, 'off', true)]).toEqual([true, true, false, false]);
       const host = withDetail(OAUTH_TOKEN_DETAIL);
+      const served = withDetail(OAUTH_TOKEN_SERVED_DETAIL);
+      expect(OAUTH_TOKEN_SERVED_DETAIL).toBe('front=served owner_member=set credential_kind=oauth_client');
       expect(() => stopOnOauthTokenRefusal(host, ['a page body'], 'env')).toThrow(MultiuserStopError);
+      expect(() => stopOnOauthTokenRefusal(served, ['a page body'], 'config')).toThrow(MultiuserStopError);
+      expect(() => stopOnOauthTokenRefusal(served, [], 'off')).not.toThrow();
+      expect(() => stopOnMemberKeyRefusal(served, [], 'env')).not.toThrow(); // an OAuth refusal is never taken as a member key's stop
       expect(() => stopOnOauthTokenRefusal(host, [], 'off')).not.toThrow();
       expect(() => stopOnOauthTokenRefusal(refusalText, [], 'env')).not.toThrow(); // the served front's member refusal is another stop
       expect(() => stopOnMemberKeyRefusal(host, [], 'env')).not.toThrow();

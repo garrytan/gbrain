@@ -206,6 +206,18 @@ describe('the owner-only front re-reads the owner\'s key at admission', () => {
       expect(await run(engine, 'owner-example', { kind: 'legacy_token' } as never)).toBe('permission_denied');
     });
 
+    test(`${front}: an OAuth bearer's refusal names its kind, and never says it belongs to another member`, async () => {
+      const detail = async (memberId: string | undefined) => withHttpPrincipalSession(fakeEngine(front, 'owner-example'), OWNER_KEY, async session => {
+        try { await session!.run('get_page', { readOnly: true, privateReadableSources: [], privateFactSources: [] }, async () => 'admitted'); return 'admitted'; }
+        catch (error) { return String((error as { detail?: unknown }).detail ?? (error as { data?: { detail?: unknown } }).data?.detail ?? ''); }
+      }, memberId === undefined ? null : { id: memberId }, undefined, { kind: 'oauth_client', id: 'client-example' });
+      for (const memberId of ['owner-example', 'bob-example', undefined]) {
+        const text = await detail(memberId);
+        expect(text).toBe(`front=${front} owner_member=set credential_kind=oauth_client`);
+        expect(text).not.toContain('credential_member=');
+      }
+    });
+
     test(`${front}: a legacy key whose id is not the row the bearer names is refused`, async () => {
       expect(await run(fakeEngine(front, 'owner-example'), 'owner-example', { kind: 'legacy_token', id: 'tok-other' })).toBe('permission_denied');
     });
