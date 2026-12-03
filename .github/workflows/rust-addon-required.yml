@@ -165,7 +165,8 @@ jobs:
           ls -l "$addon"
       # One Bun process per file, as many at once as the runner has CPUs, longest files first. Each process writes a JUnit
       # report, and scripts/ci-rust-addon-lane-verdict.ts passes a file only when its process exits 0 and its own report
-      # shows the file finished with no failure and at least one test run. A parity lane must also show the Rust arm ran.
+      # shows the file finished with no failure and at least one test run, and the lane's proof that its addon tests or
+      # its Rust arm ran holds.
       # Every file's log is printed in its own group after the pool ends.
       - name: Addon tests (files no other workflow runs, parity suite Rust arm)
         timeout-minutes: 25
@@ -182,9 +183,11 @@ jobs:
           : > "$pool/order.txt"
           # lane <name> <Rust proof> <test file> <command before the file>. A lane is a numbered set of files (<id>.name,
           # .file, .proof, .cmd); only the digit ids pass through xargs. The proof (scripts/ci-rust-addon-lane-verdict.ts)
-          # is all (no test skipped), test:<an addon test that ran> (a file that skips other tests by engine kind),
-          # suite:<a describe block that runs only on the Rust arm, with a test run>, harness (the parity harness's
-          # "[rust arm] <file>:" line counts at least one case) or none (coverage.test.ts only).
+          # is all:<n> (no test skipped and at least <n>, the file's test count, ran; lower <n> in the commit that
+          # removes a test), test:<n>:<name> (every run of an addon test, at least <n>, in a file that skips other
+          # tests by engine kind; clauses join with " && "), suite:<a describe block that runs only on the Rust arm,
+          # with a test run>, harness (the parity harness's "[rust arm] <file>:" line counts at least one case) or none
+          # (coverage.test.ts only).
           lanes=0
           lane() {
             lanes=$((lanes + 1)); id="$(printf '%03d' "$lanes")"
@@ -195,25 +198,26 @@ jobs:
           t='timeout 900 bun test --timeout=240000'
           pg="env DATABASE_URL=$(printf '%q' "$PG_URL") GBRAIN_TEST_ALLOW_DATABASE_URL=1"
           # Files that load the addon and that no other workflow runs, longest first (measured).
-          lane shadow-seed-pieces all test/shadow-seed-pieces.test.ts "$t"
-          lane shadow-replay all test/shadow-replay.serial.test.ts "$t"
-          lane e2e-shadow-follow-no-delay 'test:with the real follower, the Rust copy agrees with the primary after reconcile' \
+          lane shadow-seed-pieces all:23 test/shadow-seed-pieces.test.ts "$t"
+          lane shadow-replay all:3 test/shadow-replay.serial.test.ts "$t"
+          # The follower files register both addon tests once per engine: twice on Postgres (pools of 1 and 4).
+          lane e2e-shadow-follow-no-delay "test:2:with the real follower, the Rust copy agrees with the primary after reconcile && test:2:a page deleted and recreated before a recheck leaves nothing of the old page once the dirty passes run" \
             test/e2e/shadow-follow-no-delay.test.ts "$pg $t"
-          lane shadow-follow-no-delay 'test:with the real follower, the Rust copy agrees with the primary after reconcile' \
+          lane shadow-follow-no-delay "test:1:with the real follower, the Rust copy agrees with the primary after reconcile && test:1:a page deleted and recreated before a recheck leaves nothing of the old page once the dirty passes run" \
             test/shadow-follow-no-delay.test.ts "$t"
-          lane rust-engine-shadow all test/rust-engine-shadow.test.ts "$t"
-          lane e2e-shadow-seed-state all test/e2e/shadow-seed-state.test.ts "$pg $t"
-          lane backup-rust-restore-interrupt all test/backup-rust-restore-interrupt.test.ts "$t"
-          lane shadow-seed-state all test/shadow-seed-state.test.ts "$t"
-          lane backup-restore-brain-id all test/backup-restore-brain-id.test.ts "$t"
-          lane backup-restore-brain-id-postgres all test/backup-restore-brain-id.test.ts "$pg $t"
-          lane rust-engine-restore-safety all test/rust-engine-restore-safety.test.ts "$t"
-          lane engine-status all test/engine-status.test.ts "$t"
+          lane rust-engine-shadow all:107 test/rust-engine-shadow.test.ts "$t"
+          lane e2e-shadow-seed-state all:8 test/e2e/shadow-seed-state.test.ts "$pg $t"
+          lane backup-rust-restore-interrupt all:14 test/backup-rust-restore-interrupt.test.ts "$t"
+          lane shadow-seed-state all:9 test/shadow-seed-state.test.ts "$t"
+          lane backup-restore-brain-id all:3 test/backup-restore-brain-id.test.ts "$t"
+          lane backup-restore-brain-id-postgres all:3 test/backup-restore-brain-id.test.ts "$pg $t"
+          lane rust-engine-restore-safety all:12 test/rust-engine-restore-safety.test.ts "$t"
+          lane engine-status all:15 test/engine-status.test.ts "$t"
           lane whoami-shared-owner-change 'suite:whoami shared on a real rust brain while the owner changes' \
             test/whoami-shared-owner-change.test.ts "$t"
-          lane backup-rust-preflight all test/backup-rust-preflight.test.ts "$t"
-          lane rust-engine-addon-loader all test/rust-engine-addon-loader.test.ts "$t"
-          lane backup-rust-cli all test/backup-rust-cli.serial.test.ts "$t"
+          lane backup-rust-preflight all:6 test/backup-rust-preflight.test.ts "$t"
+          lane rust-engine-addon-loader all:16 test/rust-engine-addon-loader.test.ts "$t"
+          lane backup-rust-cli all:6 test/backup-rust-cli.serial.test.ts "$t"
           # Parity files outside test/engine-parity whose Rust arm no other workflow runs (the unit suite runs them
           # without it).
           r="env GBRAIN_TEST_RUST_ARM=1 timeout 900 bun test --timeout=60000"

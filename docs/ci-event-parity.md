@@ -533,9 +533,10 @@ restored build directory holds, so only that build's output passes. A missing ad
 Bun process writes a JUnit report, and `scripts/ci-rust-addon-lane-verdict.ts` passes the file only when the
 process exits 0 and its own report shows the file finished with no failure and at least one test run, so a summary
 printed by a nested Bun process never counts. Every count in the report must match the test results under it, so a
-counter with no result behind it fails. An addon file must also show its addon tests ran: no test skipped, or, for
-the two files that skip tests by engine kind, the named addon test ran, or, for `whoami-shared-owner-change`, a test
-ran in its Rust block. A parity file must prove its Rust arm ran: the harness's `[rust arm] <file>:` line with at
+counter with no result behind it, or a test outside the file, fails. An addon file must also show its addon tests
+ran: no test skipped and at least the file's test count run, or, for the two files that skip tests by engine kind,
+every run of both named addon tests (once per engine or pool), or, for `whoami-shared-owner-change`, a test run in
+its Rust block. A change that removes a test from an addon file lowers that count in the workflow. A parity file must prove its Rust arm ran: the harness's `[rust arm] <file>:` line with at
 least one case, or, for the four files outside the directory, a test run in the describe block that exists only on
 the Rust arm. `coverage.test.ts` opens no engine and needs no such proof. It is outside `cheap-tier` and `test-status`; the
 repository owner marks it required in branch protection. A new pull request head cancels the run for the old one;

@@ -10,14 +10,17 @@
  *    none, so a summary line printed by a nested process can never count;
  *  - every count in the report (tests, skipped, failures, on the root and on each suite) matches the <testcase>
  *    elements under it, so a counter with no test result behind it cannot pass;
- *  - the report's one file is the lane's file, with no failed testcase and at least one testcase that ran;
- *  - the Rust proof the lane names is present:
- *      none          no proof (only the parity suite's coverage.test.ts, which opens no engine);
- *      all           no test in the file was skipped, so every addon test ran (most addon lanes);
- *      test:<name>   a test <name>, which needs the addon, ran (an addon lane whose file skips other tests by design);
- *      harness       the parity harness's own line for this file, `[rust arm] <file>: A equal to PGLite, B stopped on a
- *                    typed refusal, C expected divergences`, with A + B + C > 0. Only a Rust arm prints it;
- *      suite:<name>  a describe block <name>, which runs only on the Rust arm, ran at least one testcase.
+ *  - every testcase sits inside the report's one file, which is the lane's file, with no failed testcase and at least
+ *    one testcase that ran;
+ *  - every clause of the Rust proof the lane names holds (clauses are joined by " && "):
+ *      none             no proof (only the parity suite's coverage.test.ts, which opens no engine);
+ *      all:<n>          no test in the file was skipped and at least <n> ran, so every addon test ran and a test list
+ *                       that a loop builds cannot shrink unseen (most addon lanes; <n> is the file's test count);
+ *      test:<n>:<name>  at least <n> tests named <name>, which need the addon, ran and none of them was skipped (an addon
+ *                       lane whose file skips other tests by design; <n> counts each engine or pool that registers it);
+ *      harness          the parity harness's own line for this file, `[rust arm] <file>: A equal to PGLite, B stopped on
+ *                       a typed refusal, C expected divergences`, with A + B + C > 0. Only a Rust arm prints it;
+ *      suite:<name>     a describe block <name>, which runs only on the Rust arm, ran at least one testcase.
  *
  * Usage: bun scripts/ci-rust-addon-lane-verdict.ts <file> <exit code> <junit path> <log path> <proof>
  * Prints one line; exits 0 when the lane passed and 1 when it did not.
@@ -91,6 +94,7 @@ function parseJunit(xml: string): { root: Suite; suites: Suite[]; testcases: Tes
       continue;
     }
     if (tag === 'testcase') {
+      if (!open.some((o) => o.tag === 'testsuite')) return 'the JUnit report has a testcase outside a testsuite';
       const testcase: Testcase = { name: attributes(attrText).name ?? '', skipped: false, failed: false };
       if (selfClosing) tally(testcase); else open.push({ tag, testcase });
       continue;
@@ -115,30 +119,45 @@ function parseJunit(xml: string): { root: Suite; suites: Suite[]; testcases: Tes
   return { root, suites, testcases };
 }
 
-function rustProof(input: LaneInput, file: Suite, suites: Suite[], testcases: Testcase[]): string | null {
-  const { proof, log } = input;
-  if (proof === 'none') return null;
-  if (proof === 'all') {
-    return file.counted.skipped === 0 ? null : `${file.counted.skipped} test(s) were skipped, so not every addon test ran`;
-  }
-  if (proof === 'harness') {
+const COUNT_CLAUSE = /^(all|test):(\d+)(?::([\s\S]+))?$/;
+
+function proofClause(clause: string, input: LaneInput, file: Suite, suites: Suite[], testcases: Testcase[]): string | null {
+  if (clause === 'none') return null;
+  if (clause === 'harness') {
     const name = input.file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const marker = new RegExp(`^\\[rust arm\\] ${name}: (\\d+) equal to PGLite, (\\d+) stopped on a typed refusal, (\\d+) expected divergences$`, 'gm');
-    const lines = [...log.matchAll(marker)];
+    const lines = [...input.log.matchAll(marker)];
     if (lines.length !== 1) return `expected one "[rust arm] ${input.file}:" line from the parity harness, found ${lines.length}`;
     const cases = Number(lines[0][1]) + Number(lines[0][2]) + Number(lines[0][3]);
     return cases > 0 ? null : 'the parity harness ran no case on the Rust arm';
   }
-  if (proof.startsWith('suite:')) {
-    const name = proof.slice('suite:'.length);
+  if (clause.startsWith('suite:')) {
+    const name = clause.slice('suite:'.length);
     const n = suites.filter((s) => s.depth > 1 && s.attrs.name === name).reduce((sum, s) => sum + ran(s.counted), 0);
     return n > 0 ? null : `the Rust-arm block "${name}" ran no test`;
   }
-  if (proof.startsWith('test:')) {
-    const name = proof.slice('test:'.length);
-    return testcases.some((t) => t.name === name && !t.skipped) ? null : `the addon test "${name}" did not run`;
+  const m = COUNT_CLAUSE.exec(clause);
+  if (m && m[1] === 'all' && m[3] === undefined) {
+    const want = Number(m[2]);
+    if (file.counted.skipped !== 0) return `${file.counted.skipped} test(s) were skipped, so not every addon test ran`;
+    return ran(file.counted) >= want ? null : `${ran(file.counted)} test(s) ran, fewer than the ${want} this file's addon tests need`;
   }
-  return `unknown proof "${proof}"`;
+  if (m && m[1] === 'test' && m[3] !== undefined) {
+    const [want, name] = [Number(m[2]), m[3]];
+    const named = testcases.filter((t) => t.name === name);
+    const skipped = named.filter((t) => t.skipped).length;
+    if (skipped) return `${skipped} run(s) of the addon test "${name}" were skipped`;
+    return named.length >= want ? null : `the addon test "${name}" ran ${named.length} time(s), fewer than ${want}`;
+  }
+  return `unknown proof "${clause}"`;
+}
+
+function rustProof(input: LaneInput, file: Suite, suites: Suite[], testcases: Testcase[]): string | null {
+  for (const clause of input.proof.split(' && ')) {
+    const missing = proofClause(clause, input, file, suites, testcases);
+    if (missing) return missing;
+  }
+  return null;
 }
 
 export function laneVerdict(input: LaneInput): LaneVerdict {
