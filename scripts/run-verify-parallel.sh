@@ -243,6 +243,7 @@ CHECKS=(
   "check:sync-run-state"
   "check:schema-migrations"
   "check:schema-fresh"
+  "check:pglite-fresh-schema"
   # W7 (refactor wave 1): workflow phrases the wave retired stay out of the
   # docs agents follow (CLAUDE.md, AGENTS.md, CONTRIBUTING.md, docs/, skills/).
   "check:retired-phrases"
