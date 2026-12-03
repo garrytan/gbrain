@@ -426,13 +426,14 @@ export async function copyMigrationNeedsRederive(source: BrainEngine, target: Br
     request_id: string | null; reason: string; marked_at: string;
     page_slug: string | null; page_source_id: string | null;
     tl_page_slug: string | null; tl_page_source_id: string | null;
-    tl_date: string | null; tl_summary: string | null;
+    tl_date: string | null; tl_summary: string | null; tl_source: string | null; tl_detail: string | null;
   }>;
   try {
     rows = await source.executeRaw(
       `SELECT n.derived_table, n.derived_id, n.source_id, n.request_id::text AS request_id, n.reason, n.marked_at::text AS marked_at,
               p.slug AS page_slug, p.source_id AS page_source_id,
-              tep.slug AS tl_page_slug, tep.source_id AS tl_page_source_id, te.date::text AS tl_date, te.summary AS tl_summary
+              tep.slug AS tl_page_slug, tep.source_id AS tl_page_source_id,
+              te.date::text AS tl_date, te.summary AS tl_summary, te.source AS tl_source, te.detail AS tl_detail
          FROM needs_rederive n
          LEFT JOIN pages p ON n.derived_table = 'pages' AND n.derived_id ~ '^[0-9]+$' AND p.id = n.derived_id::bigint
          LEFT JOIN timeline_entries te ON n.derived_table = 'timeline_entries' AND n.derived_id ~ '^[0-9]+$' AND te.id = n.derived_id::bigint
@@ -457,6 +458,8 @@ export async function copyMigrationNeedsRederive(source: BrainEngine, target: Br
                   SELECT tte.id::text FROM timeline_entries tte JOIN pages ttp ON ttp.id = tte.page_id
                    WHERE ttp.slug = r.tl_page_slug AND ttp.source_id = r.tl_page_source_id
                      AND tte.date = r.tl_date::date AND tte.summary = r.tl_summary
+                     AND tte.source IS NOT DISTINCT FROM r.tl_source
+                     AND tte.detail IS NOT DISTINCT FROM r.tl_detail
                    ORDER BY tte.id DESC LIMIT 1
                 )
                 WHEN r.derived_table IN ('pages', 'timeline_entries', 'takes') THEN NULL
@@ -465,14 +468,16 @@ export async function copyMigrationNeedsRederive(source: BrainEngine, target: Br
               r.source_id, r.request_id::uuid AS request_id, r.reason, r.marked_at::timestamptz AS marked_at
          FROM jsonb_to_recordset($1::text::jsonb) AS r(
            derived_table text, derived_id text, source_id text, request_id text, reason text, marked_at text,
-           page_slug text, page_source_id text, tl_page_slug text, tl_page_source_id text, tl_date text, tl_summary text
+           page_slug text, page_source_id text, tl_page_slug text, tl_page_source_id text,
+           tl_date text, tl_summary text, tl_source text, tl_detail text
          )
      )
      INSERT INTO needs_rederive (derived_table, derived_id, source_id, request_id, reason, marked_at)
-     SELECT derived_table, target_id, source_id, request_id, reason, marked_at
+     SELECT DISTINCT ON (derived_table, target_id) derived_table, target_id, source_id, request_id, reason, marked_at
        FROM resolved
       WHERE target_id IS NOT NULL
         AND (source_id IS NULL OR EXISTS (SELECT 1 FROM sources s WHERE s.id = resolved.source_id))
+      ORDER BY derived_table, target_id, marked_at DESC
      ON CONFLICT (derived_table, derived_id) DO UPDATE
        SET source_id = EXCLUDED.source_id, request_id = EXCLUDED.request_id, reason = EXCLUDED.reason, marked_at = EXCLUDED.marked_at
      RETURNING derived_id`,

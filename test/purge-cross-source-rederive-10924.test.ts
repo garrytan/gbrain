@@ -509,9 +509,23 @@ describe('#10924: cross-source purge needs_rederive hiding across all read surfa
         summary: 'Marked timeline event',
         detail: 'Detail line',
       }, { sourceId: 'default' });
+      // Also seed three timeline twins on the live anchor page sharing (date, summary) across distinct sources:
+      // two marked (must NOT collide with SQLSTATE 21000) and one unmarked (must stay visible on target).
+      for (const source of ['meeting-a', 'meeting-b', 'meeting-c']) {
+        await src.addTimelineEntry('wiki/mig-anchor-example', {
+          date: '2026-04-12',
+          source,
+          summary: 'Shared timeline event',
+          detail: `Detail from ${source}`,
+        }, { sourceId: 'default' });
+      }
+      const markedTwins = await src.executeRaw<{ id: number }>(
+        "SELECT id FROM timeline_entries WHERE summary = 'Shared timeline event' AND source IN ('meeting-a', 'meeting-b') ORDER BY id",
+      );
+      expect(markedTwins.length).toBe(2);
       await src.executeRaw(
-        "INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason) VALUES ('pages', $1, 'default', 'input_purged')",
-        [String(markedRow!.id)],
+        "INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason) VALUES ('pages', $1, 'default', 'input_purged'), ('timeline_entries', $2, 'default', 'input_purged'), ('timeline_entries', $3, 'default', 'input_purged')",
+        [String(markedRow!.id), String(markedTwins[0]!.id), String(markedTwins[1]!.id)],
       );
 
       const pages = await src.executeRaw<Record<string, unknown>>(
@@ -525,18 +539,20 @@ describe('#10924: cross-source purge needs_rederive hiding across all read surfa
         await copyPageLinksToTarget(src, dst, { slug: String(p.slug), source_id: String(p.source_id) });
       }
       const copiedMarks = await copyMigrationNeedsRederive(src, dst);
-      expect(copiedMarks).toBe(1);
+      expect(copiedMarks).toBe(3);
 
       const [dstLinksCount] = await dst.executeRaw<{ n: string }>('SELECT count(*)::text AS n FROM links');
       expect(Number(dstLinksCount!.n)).toBe(1);
       const [dstTlCount] = await dst.executeRaw<{ n: string }>('SELECT count(*)::text AS n FROM timeline_entries');
-      expect(Number(dstTlCount!.n)).toBe(1);
+      expect(Number(dstTlCount!.n)).toBe(4);
 
       await expect(callOp(dst, 'get_page', { slug: 'wiki/mig-marked-example' })).rejects.toThrow();
       const dstSearch = await callOp(dst, 'search', { query: 'Migration Marked', limit: 10 });
       expect(JSON.stringify(dstSearch)).not.toContain(SECRET_TOKEN);
       expect(await dst.getLinks('wiki/mig-marked-example', { sourceId: 'default' })).toEqual([]);
       expect(await dst.getTimeline('wiki/mig-marked-example', { sourceId: 'default' })).toEqual([]);
+      const anchorTimeline = await dst.getTimeline('wiki/mig-anchor-example', { sourceId: 'default' });
+      expect(anchorTimeline.map(t => t.source)).toEqual(['meeting-c']);
       expect(await callOp(dst, 'get_page', { slug: 'wiki/mig-anchor-example' })).toBeDefined();
     }
   }), 120_000);
