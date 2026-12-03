@@ -63,7 +63,7 @@ const TAKES = `${TAKES_FENCE_BEGIN}\n| # | claim | kind | who | weight | since |
  * takes fences, a page-role phrase near the end, then a timeline of dated bullets.
  */
 export function equivalencePage(): string {
-  const parts = ['---\ntype: person\ntitle: Equivalence Example\n---\n\nIntro: met [[companies/c1-example]] early.\n\n## Related\n\n', prose(600_000, 11),
+  const parts = ['---\ntype: person\ntitle: Equivalence Example\n---\n\nIntro: met [[companies/c1-example]] and [[companies/c3-example]] early.\n\n## Related\n\n', prose(600_000, 11),
     '\n\n- [[companies/c2-example]]\n\n'];
   for (let i = 0; i < 6; i++) {
     parts.push(`## Section ${i}\n\n${prose(240_000, 20 + i)}\n\n`);
