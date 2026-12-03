@@ -28,6 +28,7 @@ import {
   SYNOPSIS_PROMPT_OVERHEAD_CHARS,
 } from './page-summary.ts';
 import { reservationCostUsd } from './budget/reservation-cost.ts';
+import { thinkingOffOutputCap } from './ai/gateway.ts';
 import type { CRMode } from './types.ts';
 import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
 
@@ -211,7 +212,8 @@ export async function planSynopsisSweep(engine: BrainEngine, opts: {
     inputTokens += Math.ceil((pageChunks * (docChars + SYNOPSIS_PROMPT_OVERHEAD_CHARS) + chunkChars) / 4);
     embeddedChars += chunkChars + pageChunks * SYNOPSIS_WRAPPER_CHARS;
   }
-  const outputTokens = chunks * maxTokens;
+  const effectiveMaxTokens = thinkingOffOutputCap(opts.synopsisModel, maxTokens);
+  const outputTokens = chunks * effectiveMaxTokens;
   const synopsisUsd = chunks === 0 ? 0 : reservationCostUsd(opts.synopsisModel, 'chat', inputTokens, outputTokens);
   const embeddingUsd = opts.embeddingPricePerMTok == null ? null : (Math.ceil(embeddedChars / 3.5) / 1_000_000) * opts.embeddingPricePerMTok;
   return {
