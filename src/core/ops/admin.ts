@@ -24,7 +24,7 @@ import { VERSION } from '../../version.ts';
 import { resolveActiveEmbeddingColumnFromEngine } from '../search/embedding-column.ts';
 import { memoizedHealth } from '../health-memo.ts';
 import { remoteReadPolicySql } from '../persistence/page-visibility.ts';
-import { worldOnlyFacts } from '../search/private-visibility.ts';
+import { currentCallerAccess, worldOnlyFacts } from '../search/private-visibility.ts';
 import { LARGE_PAGES_CAPABILITY } from './get-page-body.ts';
 import { GUEST_MARKER_CAPABILITY } from '../guests/marker.ts';
 import { KNOWN_NAMES_CAPABILITY } from './known-names.ts';
@@ -32,7 +32,8 @@ import { isSegmentedPage, pageBodyBytes } from '../page-body/page-shape.ts';
 import { openSegmentedBody } from '../page-body/read-range.ts';
 import { segmentedReadDocument } from '../page-window/segmented.ts';
 import { getVersionsKnownAsOf, KNOWN_AS_OF_PARAM, VERSIONS_DIFF_PARAM } from './known-as-of.ts';
-import type { GetVersionsOpts } from '../page-state/version-types.ts';
+import type { GetVersionsOpts, PageVersionRows } from '../page-state/version-types.ts';
+import { scopedRawRead } from './scoped-raw-read.ts';
 import { STATS_BY_PARAMS, statsBy, wantsStatsBy } from './stats-by.ts';
 
 // --- Admin ---
@@ -229,8 +230,37 @@ const run_doctor: Operation = {
  * keeps the slug even when the caller cannot see it. The history read then applies every scope, privacy and readers
  * predicate to the surviving page, so an old slug never shows more than that page's own slug would.
  */
-async function versionsThroughAlias<B extends boolean = true>(ctx: OperationContext, slug: string, opts: GetVersionsOpts<B>) {
-  const rows = await ctx.engine.getVersions<B>(slug, opts);
+async function versionsThroughAlias<B extends boolean = true>(ctx: OperationContext, slug: string, opts: GetVersionsOpts<B>, hideDeleted: boolean) {
+  if (opts.sourceIds?.length === 0) return [] as unknown as PageVersionRows<B>;
+  let rows = await ctx.engine.getVersions<B>(slug, opts);
+  if (hideDeleted && rows.length > 0) {
+    const ids = [...new Set(rows.map(r => r.page_id).filter(id => id != null).map(String))];
+    if (ids.length > 0) {
+      const scopeParams: unknown[] = [ids, slug];
+      const scopeSql = opts.sourceIds && opts.sourceIds.length > 0
+        ? (scopeParams.push(opts.sourceIds), 'AND source_id = ANY($3::text[])')
+        : opts.sourceId ? (scopeParams.push(opts.sourceId), 'AND source_id = $3') : '';
+      const pageRows = await scopedRawRead<{ id: number | string | null; source_id: string | null; deleted_at: unknown; present: boolean }>(
+        ctx.engine,
+        opts,
+        `SELECT id, source_id, deleted_at, TRUE AS present FROM pages WHERE id = ANY($1::bigint[]) OR (slug = $2 AND deleted_at IS NULL ${scopeSql})
+         UNION ALL
+         SELECT NULL::bigint, NULL::text, NULL::timestamptz, FALSE AS present`,
+        scopeParams,
+      );
+      if (pageRows.length > 0) {
+        const liveRows = pageRows.filter(r => r.present && r.deleted_at == null && r.id != null && r.source_id != null);
+        const liveIds = new Set(liveRows.map(r => String(r.id)));
+        if (rows.some(r => r.page_id != null && !liveIds.has(String(r.page_id)))) {
+          const liveSources = [...new Set(liveRows.map(r => r.source_id as string))];
+          rows = liveSources.length > 0
+            ? (await ctx.engine.getVersions<B>(slug, { ...opts, sourceId: undefined, sourceIds: liveSources }))
+                .filter(r => r.page_id != null && liveIds.has(String(r.page_id))) as unknown as PageVersionRows<B>
+            : [] as unknown as PageVersionRows<B>;
+        }
+      }
+    }
+  }
   if (rows.length > 0) return rows;
   const snapshot = await ctx.engine.readPageSnapshot(slug, { sourceId: opts.sourceId, sourceIds: opts.sourceIds, excludePrivate: opts.excludePrivate,
     resolveAlias: true, preserveExactIdentity: true, requireLiveSource: true });
@@ -263,20 +293,22 @@ const get_versions: Operation = {
     if (p.known_as_of !== undefined) return getVersionsKnownAsOf(ctx, p, limit);
     if (p.diff !== undefined || p.source_id !== undefined) throw opError('invalid_params', 'get_versions: diff and source_id need known_as_of.', 'Pass known_as_of (an ISO 8601 instant) with them, or drop them for the snapshot list.');
     const opts = { ...(await readPolicyOpts(ctx)), limit: limit + 1 };
+    const caller = currentCallerAccess();
+    const hideDeleted = (ctx.remote !== false || caller.applyRemoteReadPolicy || opts.excludePrivate === true) && !caller.owner;
     const page = <T>(rows: T[]): T[] => {
       reportVersionPage(ctx, p, { limit, clampedFrom, truncated: rows.length > limit });
       return rows.slice(0, limit);
     };
     if (p.include_body !== true) {
       // An adapter that ignores includeBody never leaks an unsanitized body through the metadata default.
-      const metadata = page(await versionsThroughAlias(ctx, p.slug as string, { ...opts, includeBody: false }))
+      const metadata = page(await versionsThroughAlias(ctx, p.slug as string, { ...opts, includeBody: false }, hideDeleted))
         .map(v => { const { compiled_truth: _b, timeline: _t, ...rest } = v as typeof v & { compiled_truth?: unknown; timeline?: unknown }; return rest; });
       const sized = [];
       const reason = await remoteReasons(ctx, String(p.slug), metadata);
       for (const v of metadata) sized.push({ ...await remoteVersionSize(ctx, v), ...reason(v) });
       return canReadWriteAttribution(ctx) ? attributeVersions(ctx.engine, sized) : sized;
     }
-    const plain = page(await versionsThroughAlias(ctx, p.slug as string, opts));
+    const plain = page(await versionsThroughAlias(ctx, p.slug as string, opts, hideDeleted));
     const versions = canReadWriteAttribution(ctx) ? await attributeVersions(ctx.engine, plain) : plain;
     // Wave B: a segmented version's body is never returned whole; body_ref names its size (no read serves an older segmented body yet, #7800).
     const out = [];

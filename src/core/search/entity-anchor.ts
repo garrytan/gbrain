@@ -22,6 +22,7 @@ import type { PageReadScope, SearchResult } from '../types.ts';
 import { PINNED_QUESTION_MARKER } from '../questions/identity.ts';
 import { isFactEntityPage } from '../entities/resolve.ts';
 import { pageReadFilter } from './read-policy-sql.ts';
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { rankingLinkSql } from '../link-ranking-policy.ts';
 import { containsTokenRun, isTitleMentionedInQuery, tokenizeTitle } from './title-match.ts';
 import { enforceTokenBudget } from './token-budget.ts';
@@ -37,11 +38,11 @@ const escapeRegex = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'
 /** The entity page (when live) and up to `limit` pages that link to it or name it, newest first. */
 export async function entityAnchoredPages(engine: BrainEngine, sourceId: string, entitySlug: string, limit = MAX_ANCHORED): Promise<{ entity: AnchoredPage | null; pages: AnchoredPage[] }> {
   const [entity] = await engine.executeRaw<{ id: number; title: string | null }>(
-    'SELECT id, title FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL', [sourceId, entitySlug]);
+    `SELECT id, title FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'pages')}`, [sourceId, entitySlug]);
   const names = [...new Set([entitySlug.split('/').pop()!, ...(entity?.title ? [entity.title] : [])].filter(n => n.length >= 3))];
   const pattern = `\\m(${names.map(escapeRegex).join('|')})\\M`;
   const rows = await engine.executeRaw<{ id: number; slug: string }>(
-    `SELECT p.id, p.slug FROM pages p WHERE p.source_id = $1 AND p.deleted_at IS NULL AND p.slug <> $2
+    `SELECT p.id, p.slug FROM pages p WHERE p.source_id = $1 AND p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')} AND p.slug <> $2
        AND p.type NOT IN ('question', 'synthesis') AND NOT (p.frontmatter ? '${PINNED_QUESTION_MARKER}')
        AND (p.compiled_truth ~* $3 OR ($4::integer IS NOT NULL AND EXISTS (SELECT 1 FROM links l WHERE l.from_page_id = p.id AND l.to_page_id = $4::integer AND ${rankingLinkSql('l')})))
      ORDER BY COALESCE(p.effective_date, p.updated_at) DESC, p.id DESC LIMIT ${limit}`,
@@ -52,7 +53,7 @@ export async function entityAnchoredPages(engine: BrainEngine, sourceId: string,
 /** The newest pages under a slug prefix (question and synthesis pages excluded). */
 export async function prefixAnchoredPages(engine: BrainEngine, sourceId: string, prefix: string, limit = MAX_ANCHORED): Promise<AnchoredPage[]> {
   const rows = await engine.executeRaw<{ id: number; slug: string }>(
-    `SELECT id, slug FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND slug LIKE $2
+    `SELECT id, slug FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'pages')} AND slug LIKE $2
        AND type NOT IN ('question', 'synthesis') AND NOT (frontmatter ? '${PINNED_QUESTION_MARKER}')
      ORDER BY COALESCE(effective_date, updated_at) DESC, id DESC LIMIT ${limit}`,
     [sourceId, `${prefix.replace(/[\\%_]/g, '\\$&')}%`]);

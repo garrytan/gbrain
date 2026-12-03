@@ -13,7 +13,7 @@ Every non-localOnly operation on the MCP surface: 205 tools across 33 areas. **S
 | `get_action` | Read one logged action by action_id or by the request_id you sent. | read | yes |  |
 | `ledger` | Totals of the outside actions you can read for a window: minutes saved (confirmed by the user vs estimated), spent and saved per currency split by evidenced, user_confirmed and estimated, by verb and by counterparty, plus live budget holds. | read |  |  |
 | `ledger_entries` | List the outside actions you can read in a window, newest first: verb, status, amounts, minutes saved, claim basis and approval per action. | read |  |  |
-| `log_action` | After you act for the user outside this brain (send, spend, cancel...), record it. | write | yes |  |
+| `log_action` | Record an outside action (send, spend, cancel...). | write | yes |  |
 
 ## admin
 
@@ -71,7 +71,7 @@ Every non-localOnly operation on the MCP surface: 205 tools across 33 areas. **S
 
 | Tool | Description | Scope | Starter | Gate |
 |---|---|---|---|---|
-| `correct` | Only when the user states a standing rule (rule, required): saves it and replaces fact_id with corrected_fact (or withdraws it); over MCP it often waits for owner approval first. | write | yes |  |
+| `correct` | Only when user states a standing rule (rule, required): saves it and replaces/withdraws fact_id; MCP may await owner approval. | write | yes |  |
 
 ## discovery
 
@@ -137,7 +137,7 @@ Every non-localOnly operation on the MCP surface: 205 tools across 33 areas. **S
 | Tool | Description | Scope | Starter | Gate |
 |---|---|---|---|---|
 | `accept_wakeshift_terms` | Record that the user agreed to the agreement step a watch tool returned (agreement_required): this brain operator's terms and privacy policy and Wakeshift's Connector Terms and Privacy Policy. | write |  | `mcp.publish_wakeshift` |
-| `cancel_job` | Cancel a waiting, active or delayed job you may manage. | admin | yes |  |
+| `cancel_job` | Cancel a waiting, active or delayed job you may manage (admin). | admin | yes |  |
 | `get_agent_job` | Poll a submit_agent job: status, result, queue_position. | agent | yes |  |
 | `get_job` | Get job status and details by ID. | admin |  |  |
 | `get_job_progress` | Get structured progress for a running job. | admin |  |  |
@@ -149,7 +149,7 @@ Every non-localOnly operation on the MCP surface: 205 tools across 33 areas. **S
 | `resume_job` | Resume a paused background job (back to waiting). | admin |  |  |
 | `retry_job` | Re-queue a failed or dead background job. | admin |  |  |
 | `send_job_message` | Send a sidechannel message to a running job's inbox (for jobs that read steering messages). | admin |  |  |
-| `submit_agent` | Submit an agent job (agent scope; tools and budget bound to your client). | agent | yes |  |
+| `submit_agent` | Submit an agent job (agent scope; client-bound tools and budget). | agent | yes |  |
 | `submit_job` | Submit a background job. | admin |  |  |
 | `unwatch` | Stop watching: ends this connection's open Wakeshift watches on one job, write request or cron (or one watch by its id), so no wake comes for it. | write |  | `mcp.publish_wakeshift` |
 | `wait_job` | Wait until a job is completed, failed, dead or cancelled (at most 55 s per call), then return it like get_job plus terminal. | admin |  |  |
@@ -196,7 +196,7 @@ Every non-localOnly operation on the MCP surface: 205 tools across 33 areas. **S
 | Tool | Description | Scope | Starter | Gate |
 |---|---|---|---|---|
 | `get_memory_settings` | Memory writeback settings: the mode agents follow, the exact rule text, every mode's rule, background capture state, and whether you may change it. | read |  |  |
-| `memory_conversation_mode` | Use when the user says "save everything from here" (all) or "stop saving" (off): returns this conversation's memory rule. | write | yes |  |
+| `memory_conversation_mode` | Returns this conversation's memory rule when user says "save everything" (all) or "stop saving" (off). | write | yes |  |
 | `set_memory_writeback` | Change the brain-wide writeback mode agents are told to follow (inherit uses the operator's setting). | admin |  | `mcp.publish_memory_settings` |
 
 ## memory-verbs
@@ -237,7 +237,7 @@ Every non-localOnly operation on the MCP surface: 205 tools across 33 areas. **S
 | `append_page` | Add text to the end of a page, in time proportional to the text: use it for logs and conversations instead of re-putting a large page. | write |  |  |
 | `begin_page_upload` | Start writing a page too large for one request: then upload_page_part from part 0 and commit_page_upload. | write |  |  |
 | `cancel_write_request` | Cancel your accepted write before it publishes; returns the receipt. | write | yes |  |
-| `capture` | Quick note ("just remember this"): slugged under inbox/ by date + content hash, so recapturing is idempotent. | write | yes |  |
+| `capture` | Quick note ("just remember this"): slugged under inbox/ by date + hash (idempotent). | write | yes |  |
 | `commit_page_upload` | Write an upload's page once every part is sent; returns put_page's receipt. | write |  |  |
 | `delete_page` | Soft-delete a page and remove its markdown file from the source working tree (the source local_path, or sync.repo_path when the source has none). | write |  |  |
 | `edit_page` | Change part of a page: prefer this over put_page for small changes. | write | yes |  |
@@ -371,7 +371,7 @@ Every non-localOnly operation on the MCP surface: 205 tools across 33 areas. **S
 
 | Tool | Description | Scope | Starter | Gate |
 |---|---|---|---|---|
-| `add_timeline_entry` | Append a dated entry to a page timeline. | write | yes |  |
+| `add_timeline_entry` | Append a dated timeline entry (replays no-op; Timeline section needs no call). | write | yes |  |
 | `entity_timeline` | Zero-LLM dated history of one entity: timeline entries, mentions on other pages, and dated facts (superseded/ended marked), oldest first with citations. | read | yes |  |
 | `find_conflicts` | Zero-LLM conflict view of one entity: attributes where notes or facts give 2+ values, newest first with page#paragraph or fact citations. | read | yes |  |
 | `get_timeline` | Get timeline entries for a page, optionally filtered by date window. | read |  |  |

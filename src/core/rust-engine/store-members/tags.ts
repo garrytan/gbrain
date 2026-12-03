@@ -18,15 +18,10 @@ export const getTags: StoreMember<[slug: string, opts?: GetTagsOpts], string[]> 
   const scope = takeOptions('getTags', opts, ['sourceId', 'sourceIds', 'liveOnly']);
   // An id that names no source (an empty string) matches nothing in PGLite; the store would read it as "no scope".
   const sourceIds = namedSourceIds((scope.sourceIds as unknown[] | undefined)?.length ? (scope.sourceIds as unknown[]) : [scope.sourceId ?? 'default']);
-  const tags = new Set<string>();
-  for (const sourceId of sourceIds) {
-    const found: string[] = await storeCall({ member: 'getTags', slug }, () =>
-      scope.liveOnly === true
-        ? brain.readPageSnapshot(slug, { sourceId }).then((snapshot: { tags: string[] } | null) => snapshot?.tags ?? [])
-        : brain.getTags(slug, { sourceId }));
-    for (const tag of found) tags.add(tag);
-  }
-  return [...tags].sort();
+  if (!sourceIds.length) return [];
+  const tags: string[] = await storeCall({ member: 'getTags', slug }, () =>
+    brain.getTags(slug, { sourceIds, liveOnly: scope.liveOnly === true }));
+  return tags.sort();
 };
 
 /** Removes the page's import-claimed tags that are not in `keep`; a missing page is no error. */

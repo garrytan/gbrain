@@ -24,6 +24,7 @@
  * one statement per word, keeps RARITY_MAX_TERMS.
  */
 import { chunkVisibleFilter } from './safe-chunks.ts';
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { orFallbackTokens } from './sql-ranking.ts';
 
 /** Title-arm OR retries of at most this many words rank rare words first (engine-sql/titles.ts rankByRarity). */
@@ -46,7 +47,7 @@ export function rareTermPagesSql(ftsLang: string): string {
     CROSS JOIN LATERAL (SELECT websearch_to_tsquery('${ftsLang}', u.term) AS q) t
     CROSS JOIN LATERAL (SELECT count(*)::int AS chunks, array_agg(DISTINCT x.page_id) AS page_ids FROM (
       SELECT cc.page_id FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
-      WHERE numnode(t.q) > 0 AND cc.search_vector @@ t.q AND cc.modality = 'text' AND ${chunkVisibleFilter('p', 'cc')}
+      WHERE numnode(t.q) > 0 AND cc.search_vector @@ t.q AND cc.modality = 'text' AND p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')} AND ${chunkVisibleFilter('p', 'cc')}
       LIMIT $2::int + 1) x) m
     ORDER BY u.ord`;
 }
