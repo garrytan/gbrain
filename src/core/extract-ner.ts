@@ -20,6 +20,8 @@ import type { LinkBatchInput } from './engine.ts';
 import { buildGazetteer, findMentionedEntities, type Gazetteer } from './by-mention.ts';
 import { isCrossSourceLinksEnabled } from './link-extraction.ts';
 import { inferLinkTypeFromPack } from './schema-pack/link-inference.ts';
+import { runRegexBounded } from './schema-pack/redos-guard.ts';
+import { edgeTakesVerb, endsWithOtherOrgName, isDelegatedRelativeClause, isPassiveNerBefore, nerClauseBeforeMention } from './link-target-roles.ts';
 import { loadActivePackForLocalEngine, packSupportsNerInference } from './schema-pack/best-effort.ts';
 import { isQuarantined } from './quarantine.ts';
 import { renderFragment, sqlFragment } from './engine-sql/fragment.ts';
@@ -89,6 +91,50 @@ export function inferNerLinkType(
   } catch {
     return null;
   }
+}
+
+function inferScopedNerVerb(
+  pack: Parameters<typeof inferLinkTypeFromPack>[0],
+  sourceType: string,
+  sourceSlug: string,
+  targetSlug: string,
+  targetType: string | undefined,
+  clause: string,
+  otherOrgNames?: readonly string[],
+): string | null {
+  if (!targetType || !clause.trim()) return null;
+  const rules = [
+    ...pack.link_types.filter(lt => lt.inference?.page_type),
+    ...pack.link_types.filter(lt => !lt.inference?.page_type),
+  ];
+  let best: { verb: string; end: number } | null = null;
+  for (const lt of rules) {
+    const rule = lt.inference;
+    if (!rule || (!rule.page_type && !rule.target_type && !rule.regex)) continue;
+    if (rule.page_type && rule.page_type !== targetType) continue;
+    if (!edgeTakesVerb(sourceType, lt.name, targetSlug, targetType)) continue;
+    if (!rule.regex) return lt.name;
+    let match: RegExpMatchArray | null = null;
+    try { match = runRegexBounded(rule.regex, clause); } catch { continue; }
+    if (!match || match.index === undefined) continue;
+    let lastMatch = match;
+    let cursor = match.index + Math.max(1, match[0].length);
+    while (cursor < clause.length) {
+      let next: RegExpMatchArray | null = null;
+      try { next = runRegexBounded(rule.regex, clause.slice(cursor)); } catch { break; }
+      if (!next || next.index === undefined) break;
+      lastMatch = Object.assign([...next], { index: cursor + next.index }) as RegExpMatchArray;
+      cursor = (lastMatch.index ?? cursor) + Math.max(1, next[0].length);
+    }
+    const start = lastMatch.index ?? 0;
+    const end = start + lastMatch[0].length;
+    if (isPassiveNerBefore(lt.name, clause.slice(start))) continue;
+    const beforeVerb = clause.slice(0, start);
+    if (isDelegatedRelativeClause(sourceType, beforeVerb, sourceSlug)) continue;
+    if (sourceType === 'person' && endsWithOtherOrgName(beforeVerb, otherOrgNames)) continue;
+    if (!best || end > best.end) best = { verb: lt.name, end };
+  }
+  return best?.verb ?? null;
 }
 
 /**
@@ -180,10 +226,17 @@ export async function extractNerLinks(
     });
     if (mentions.length === 0) continue;
 
-    for (const m of mentions) {
+    const ordered = [...mentions].sort((a, b) => a.offset - b.offset);
+    const seenOrgNames: string[] = [];
+    let prevEnd = 0;
+    for (const m of ordered) {
       const targetType = targetTypeMap.get(`${m.source_id}::${m.slug}`);
-      const context = getContextWindow(body, m.offset, m.name.length);
-      const verb = inferNerLinkType(pack.manifest, targetType, context);
+      const clause = nerClauseBeforeMention(body, m.offset, prevEnd, CONTEXT_WINDOW_CHARS);
+      prevEnd = Math.max(prevEnd, m.offset + m.name.length);
+      const verb = inferScopedNerVerb(pack.manifest, page.type, slug, m.slug, targetType, clause, seenOrgNames);
+      if (targetType === 'company' || targetType === 'fund' || (!targetType && m.slug.startsWith('companies/'))) {
+        seenOrgNames.push(m.name);
+      }
       if (!verb) continue;
 
       batch.push({
