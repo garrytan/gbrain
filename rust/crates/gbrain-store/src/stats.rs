@@ -21,6 +21,7 @@
 //! `getHealth` counts only the chunks of live pages without `embed_skip`. The salience weight of
 //! the `'salience'` enrich order comes from the salience family. See rust/docs/store/stats.md.
 
+use crate::generations::needs_rederive::page_marked;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::chunks::read_chunks;
@@ -687,7 +688,11 @@ impl Store {
         let read = self.read()?;
         let mut rows = Vec::new();
         for page in all_pages(&*read)? {
-            if !live(&page) || !in_scope(&scope, &page) || !input.types.contains(&page.page_type) {
+            if !live(&page)
+                || !in_scope(&scope, &page)
+                || !input.types.contains(&page.page_type)
+                || page_marked(&*read, page.id)?
+            {
                 continue;
             }
             // `char_length(p.compiled_truth)` is NULL for a segmented page, so PGLite's
@@ -783,6 +788,7 @@ impl Store {
                 || quarantined(&page)
                 || !open_sources.contains(&page.source_id)
                 || !in_scope(&scope, &page)
+                || page_marked(&*read, page.id)?
             {
                 continue;
             }

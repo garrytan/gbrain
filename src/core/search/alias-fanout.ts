@@ -27,6 +27,7 @@
 import type { BrainEngine } from '../engine.ts';
 import type { SearchOpts, SearchResult } from '../types.ts';
 import { normalizeAlias } from './alias-normalize.ts';
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { ALIAS_ORIGIN_RANK, titleName, type AliasOrigin } from '../mentions/aliases.ts';
 import { readIdentitySiblings } from '../mentions/siblings.ts';
 import { linkableTypesFor, loadSourcePack, readMentionPolicy } from '../mentions/policy.ts';
@@ -109,6 +110,7 @@ export async function resolveQueryEntities(engine: BrainEngine, query: string, s
     return engine.executeRaw<{ slug: string; source_id: string; t: string }>(
       `SELECT slug, source_id, lower(title) AS t FROM pages
         WHERE lower(title) = ANY($1::text[]) AND source_id = ANY($2::text[]) AND type = ANY($3::text[]) AND deleted_at IS NULL
+        AND ${rederiveHiddenSql('pages', 'pages')}
         ${scope.excludePrivate ? `AND ${privatePagesFilterForCaller('pages')}` : ''}`, [norms, sources, types]).catch(() => []);
   })();
   const [aliasHits, titleRows, caseRows] = await Promise.all([
