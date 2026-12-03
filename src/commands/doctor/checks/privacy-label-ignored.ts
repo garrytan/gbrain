@@ -34,7 +34,7 @@ import {
   PRIVACY_LABEL_KEYS,
   privacyLabelKeySql,
   SCAN_CAP,
-  sourceHasRepo,
+  sourceRepoMode,
 } from '../../../core/search/ignored-privacy-labels.ts';
 import { readHonorAliases } from '../../../core/search/private-visibility.ts';
 import { edgeTrimSql } from '../../../core/edge-whitespace.ts';
@@ -301,12 +301,22 @@ async function scopeRepoMode(engine: BrainEngine, sourceIds: string[] | undefine
 /** Sources read to decide whether the git sentence applies; past this many, it applies. */
 const REPO_SOURCES = 50;
 
-/** Whether any source in scope keeps pages in a git checkout (sourceHasRepo); a repo-less brain gets no git sentence. */
-async function scopeHasRepo(engine: BrainEngine, sourceIds?: string[]): Promise<boolean> {
+/**
+ * Which sources in scope keep pages in a git checkout, and whether any is a canonical-git binding (sourceRepoMode, the
+ * typed twin of scopeRepoMode); a repo-less brain gets no git sentence. Past REPO_SOURCES sources it answers fail-safe:
+ * a non-canonical repo, as scopeRepoMode does on a failed read.
+ */
+async function typedScopeRepoMode(engine: BrainEngine, sourceIds?: string[]): Promise<{ hasRepo: boolean; canonicalGit: boolean; nonCanonicalRepo: boolean }> {
   const rows = (await engine.listSourceRecords()).filter(({ id }) => !sourceIds || sourceIds.includes(id));
-  if (rows.length > REPO_SOURCES) return true;
-  for (const { id } of rows) if (await sourceHasRepo(engine, id)) return true;
-  return false;
+  if (rows.length > REPO_SOURCES) return { hasRepo: true, canonicalGit: false, nonCanonicalRepo: true };
+  let canonicalGit = false;
+  let nonCanonicalRepo = false;
+  for (const { id } of rows) {
+    const mode = await sourceRepoMode(engine, id);
+    if (mode.canonicalGit) canonicalGit = true;
+    else if (mode.hasRepo) nonCanonicalRepo = true;
+  }
+  return { hasRepo: canonicalGit || nonCanonicalRepo, canonicalGit, nonCanonicalRepo };
 }
 
 async function typedPrivacyLabelIgnoredCheck(engine: BrainEngine, sourceIds?: string[]): Promise<Check> {
@@ -317,21 +327,38 @@ async function typedPrivacyLabelIgnoredCheck(engine: BrainEngine, sourceIds?: st
     const scanned = Math.min(rows[0]?.scanned ?? 0, SCAN_CAP);
     const capped = (rows[0]?.scanned ?? 0) > SCAN_CAP;
     const labels = rows.map(r => ({ key: r.key, value: r.raw.trim(), pages: r.pages, plainly_private: plainlyPrivate(r.raw),
+      recognized_alias: r.is_string && isRecognizedPrivacyAlias(r.key, r.raw),
       ...(r.is_string && r.raw.length <= WHERE_VALUE_CHARS && !r.raw.includes(',') ? { listable: r.raw } : {}) }));
-    const details = { pages: scanned, values: labels.slice(0, VALUE_ROWS).map(({ listable: _l, ...rest }) => rest), value_count: rows[0]?.groups ?? 0,
+    const details = { pages: scanned, values: labels.slice(0, VALUE_ROWS).map(({ listable: _l, recognized_alias: _r, ...rest }) => rest), value_count: rows[0]?.groups ?? 0,
       values_truncated: (rows[0]?.groups ?? 0) > VALUE_ROWS, count: capped ? 'lower_bound' : 'exact', truncated: capped, scan_cap: SCAN_CAP, honor_aliases: honorAliases };
     if (!labels.length) {
       return { name, status: 'ok', details, message: 'No page relies on an access or confidentiality value gbrain does not recognize.' };
     }
-    const git = await scopeHasRepo(engine, sourceIds);
-    Object.assign(details, { git });
+    const repo = await typedScopeRepoMode(engine, sourceIds);
+    Object.assign(details, { git: repo.hasRepo, canonical_git: repo.canonicalGit });
     const warned = labels.filter(l => l.plainly_private);
     const shown = labels.slice(0, MESSAGE_VALUES).map(l => `${l.key}: ${displayLabelValue(l.value)} (${l.pages})`).join(', ');
     const more = details.value_count > MESSAGE_VALUES ? ` and ${details.value_count - MESSAGE_VALUES} more value(s)` : '';
-    const message = `${scanned}${capped ? '+' : ''} page(s) carry an access or confidentiality value gbrain does not recognize and no visibility: ${shown}${more}. `
-      + (honorAliases ? '' : 'visibility.honor_aliases is off, so gbrain reads no access or confidentiality value as private, not even private, restricted, confidential or secret. ')
-      + `gbrain ignores these values, so remote callers read these pages like unlabelled ones${git ? ' and the label does not keep them out of git' : ''}. `
-      + 'To keep a page private, add visibility: private to its frontmatter (gbrain rewrites no label itself).';
+    // The same sentences as the raw-SQL path (privacyLabelIgnoredCheck), which has no restricted-page arm here.
+    const hasAlias = !honorAliases && labels.some(l => l.recognized_alias);
+    const hasUnrecognized = honorAliases || labels.some(l => !l.recognized_alias);
+    const canonicalOnly = repo.canonicalGit && !repo.nonCanonicalRepo;
+    const gitSentence = !repo.hasRepo
+      ? ''
+      : honorAliases
+        ? ' and the label does not keep them out of git'
+        : canonicalOnly && hasAlias && !hasUnrecognized
+          ? ' (recognized alias values still stay out of git on canonical-git sources)'
+          : canonicalOnly && hasAlias && hasUnrecognized
+            ? '; unrecognized values do not keep them out of git (recognized alias values still stay out of git on canonical-git sources)'
+            : ' and the label does not keep them out of git';
+    const lead = honorAliases
+      ? `${scanned}${capped ? '+' : ''} page(s) carry an access or confidentiality value gbrain does not recognize and no visibility: ${shown}${more}. `
+        + `gbrain ignores these values, so remote callers read these pages like unlabelled ones${gitSentence}. `
+      : `${scanned}${capped ? '+' : ''} page(s) carry an access or confidentiality value gbrain does not honor for remote reads and no visibility: ${shown}${more}. `
+        + 'visibility.honor_aliases is off, so gbrain reads no access or confidentiality value as private for remote callers, not even private, restricted, confidential or secret. '
+        + `Remote callers read these pages like unlabelled ones${gitSentence}. `;
+    const message = `${lead}To keep a page private, add visibility: private to its frontmatter (gbrain rewrites no label itself).`;
     // Past the rows the engine classified (CLASSIFY_ROWS on PGLite and Postgres, fewer on the Rust engine), a clean answer is unknown.
     if (!warned.length && (capped || details.value_count > rows.length)) {
       return { name, status: 'warn', fix_unavailable_reason: 'operator_judgement', details: { ...details, ...boundUnknownDetails(capped ? 'scan_cap' : 'classify_cap') },
