@@ -5,6 +5,7 @@
  * (docs/designs/refactor-wave-1/w1-inventory.md). `listAllSources` was
  * unscoped on master (EO4 inventory), so it takes `LegacyUnscopedRead`.
  */
+import { rehomeNeedsRederiveSql } from '../facts/purge-schema.ts';
 import type { SourceDetailRow, SourceRow } from '../engine.ts';
 import { SOURCE_CONFIG_OBJECT_SQL } from '../source-config-sql.ts';
 import { jsonbParam, type RawQuery, type SqlExecutor } from './executor.ts';
@@ -692,13 +693,16 @@ export interface SourceDeleteResult { deleted: boolean; stranded: number }
  * kept one would make a same-id replacement read as claimed), the source's managed-sync cursors (`op_checkpoints`,
  * #8741) and the removedSourceScrubCtes rows, in one statement; a second statement repeats the scrub once the row is
  * gone, unless a source with this id exists again by then. A source with pages goes only when the pages cascade
- * (#7072); otherwise nothing is deleted and `stranded` counts the pages. `expiredArchiveOnly` deletes only an
+ * (#7072); otherwise nothing is deleted and `stranded` counts the pages. #10924: the statement first moves a `needs_rederive`
+ * mark filed under this source for a row another source owns to that source (rehomeNeedsRederiveSql; `$1` is the id, the first value),
+ * so the delete's cascade never removes another source's mark. `expiredArchiveOnly` deletes only an
  * archived source whose window has elapsed (EXPIRED_ARCHIVE_SQL). An unknown source returns `deleted: false`.
  */
 export async function deleteSourceRecord(exec: SqlExecutor, id: string, opts: { expiredArchiveOnly?: boolean } = {}): Promise<SourceDeleteResult> {
   const expired = opts.expiredArchiveOnly ? sqlFragment`AND ${trustedSql(EXPIRED_ARCHIVE_SQL)}` : sqlFragment``;
   const { rows } = await exec.run<{ id: string | null; stranded: number }>(sqlFragment`
-    WITH stranded AS (SELECT count(*)::int AS n FROM pages WHERE source_id = ${id} AND NOT ${trustedSql(PAGES_CASCADE_SQL)}),
+    WITH rehomed AS (${trustedSql(rehomeNeedsRederiveSql('$1'))}),
+       stranded AS (SELECT count(*)::int AS n FROM pages WHERE source_id = ${id} AND NOT ${trustedSql(PAGES_CASCADE_SQL)}),
        gone AS (DELETE FROM sources WHERE id = ${id} ${expired} AND (SELECT n FROM stranded) = 0 RETURNING id, incarnation),
        unbound AS (DELETE FROM persistence_source_bindings b USING gone
                     WHERE b.source_id = gone.id AND b.source_incarnation = gone.incarnation),

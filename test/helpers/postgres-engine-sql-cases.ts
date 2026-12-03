@@ -1483,7 +1483,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'removePageFrontmatterKeys': OOS.writeGuards,
   'setPageType': OOS.writeGuards,
   'readMigrationRows': OOS.engineMigration, 'readMigrationPageColumns': OOS.engineMigration, 'readEngineMigrationHistory': OOS.engineMigration,
-  'countLiveTimelineEntries': OOS.engineMigration, 'listManualLinkTransitions': OOS.engineMigration,
+  'countLiveTimelineEntries': OOS.engineMigration, 'readMigrationRederiveState': OOS.engineMigration, 'listManualLinkTransitions': OOS.engineMigration,
   'readDrainLeaseBeacon': OOS.cycleLocks, 'writeDrainLeaseHolder': OOS.cycleLocks, 'refreshDrainLeaseHolder': OOS.cycleLocks,
   'releaseDrainLeaseHolder': OOS.cycleLocks,
   // sources

@@ -128,7 +128,7 @@ describe('engine parity: gbrain migrate from each source engine', () => {
   parityTest('the source-side migration reads answer the same on every engine', {
     methods: ['putPage', 'addTag', 'addTimelineEntry', 'putRawData', 'addLink', 'writeManualLinkTransitions', 'insertFact', 'upsertOpenLoop',
       'setConfig', 'createVersion', 'softDeletePage', 'readEngineMigrationHistory', 'readMigrationRows', 'readMigrationPageColumns',
-      'listManualLinkTransitions', 'countLiveTimelineEntries'],
+      'listManualLinkTransitions', 'countLiveTimelineEntries', 'readMigrationRederiveState', 'markNeedsRederive', 'getLinks'],
     timeout: 60_000,
   }, async (engine, backend) => {
     await seed(engine, backend);
@@ -139,11 +139,24 @@ describe('engine parity: gbrain migrate from each source engine', () => {
     const loops = (await engine.readMigrationRows('open_loops'))!;
     const suppressions = (await engine.readMigrationRows('loop_suppressions'))!;
     const before = { history: await engine.readEngineMigrationHistory(), timeline: await engine.countLiveTimelineEntries() };
+    const unmarked = await engine.readMigrationRederiveState();
+    // #10924: a mark lands under the source of the row it names, and the read answers that row's identity.
+    const noted = (await engine.getPage(NOTE))!;
+    await engine.markNeedsRederive('pages', [String(noted.id)], 'default', null, 'input_purged', []);
+    const marked = await engine.readMigrationRederiveState();
+    const rederive = {
+      unmarked: { marks: unmarked.marks.length, events: unmarked.events.length },
+      marks: marked.marks.map(m => ({ table: m.derived_table, source: m.source_id, reason: m.reason, page: m.page_slug, pageSource: m.page_source_id, timestamped: m.marked_at != null })),
+      events: marked.events.length,
+      // The copy reads a marked page's links with includeRederiveHidden; every other read still hides them.
+      hiddenLinks: (await engine.getLinks(NOTE, { sourceId: 'default' })).length,
+      copiedLinks: (await engine.getLinks(NOTE, { sourceId: 'default', includeRederiveHidden: true })).map(l => [l.to_slug, l.link_type, l.link_source]),
+    };
     await engine.createVersion(NOTE);
     await engine.softDeletePage(NOTE);
     const after = { history: await engine.readEngineMigrationHistory(), timeline: await engine.countLiveTimelineEntries() };
     return {
-      before, after,
+      before, after, rederive,
       // A soft-deleted page keeps its columns and its manual statements.
       deletedPage: (await engine.readMigrationPageColumns(NOTE, 'default'))?.source_path ?? null,
       missingPage: await engine.readMigrationPageColumns('notes/none-example', 'default'),

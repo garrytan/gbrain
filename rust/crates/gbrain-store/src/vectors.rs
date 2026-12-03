@@ -38,6 +38,7 @@ use crate::embeddings::{
 };
 use crate::error::{Result, StoreError};
 use crate::facts::{OwnerOnlyCache, PrivacyPolicy};
+use crate::generations::needs_rederive::page_marked;
 use crate::keyword::{DateBound, DateWindow, frontmatter_holds, parse_trust_floor};
 use crate::kv::{KvRead, KvWrite};
 use crate::pages::{PageRecord, read_page_by_id};
@@ -488,7 +489,7 @@ fn page_passes(
             && !page
                 .chunker_version
                 .is_some_and(|v| v >= SAFE_FENCE_CHUNKER_VERSION));
-    if hidden {
+    if hidden || page_marked(read, page.id)? {
         return Ok(false);
     }
     if let Some(policy) = &options.exclude_private
@@ -1393,12 +1394,11 @@ fn search_takes(
         let Some(page) = page.as_ref() else {
             continue;
         };
-        let eligible = !options.eligible_only
-            || (page.deleted_at_us.is_none()
-                && !page.frontmatter.contains_key("quarantine")
-                && !crate::generations::needs_rederive::is_marked(read, "takes", take.id)?
-                && !crate::generations::needs_rederive::is_marked(read, "pages", page.id)?);
-        if !take_in_scope(&options.source_ids, &page.source_id) || !eligible {
+        let eligible = page.deleted_at_us.is_none() && !page.frontmatter.contains_key("quarantine");
+        if !take_in_scope(&options.source_ids, &page.source_id)
+            || (options.eligible_only && !eligible)
+            || crate::generations::take_hidden_by_rederive(read, take.id, take.page_id)?
+        {
             continue;
         }
         if crate::takes::private_take(read, take, page, &options.exclude_private)? {

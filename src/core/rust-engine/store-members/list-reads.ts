@@ -81,11 +81,17 @@ export const listAliasCandidatePages: StoreMember<[type: string, sourceId: strin
 export const listLinkCandidatePages: StoreMember<[type: string, sourceId: string | undefined, limit: number], PageBodyRow[]> = async (brain, type, sourceId, limit) =>
   (await storeCall({ member: 'listLinkCandidatePages' }, () => brain.listLinkCandidatePages(type, sourceId || null, limit))) as PageBodyRow[];
 
+/** The type-orphan reads' scope: the source scope and the page policy (`excludePrivate`, as `findTypeOrphans` takes it). */
+function orphanScope(member: string, scope: SourceIdScope): Record<string, unknown> {
+  const taken = takeOptions(member, scope, ['sourceId', 'sourceIds', 'excludePrivate']);
+  return { sourceId: taken.sourceId, sourceIds: taken.sourceIds, excludePrivate: storePagePolicy(member, taken.excludePrivate, { callerReaders: true }) ?? null };
+}
+
 export const countLivePagesByType: StoreMember<[scope: SourceIdScope], Array<{ type: string | null; n: string }>> = async (brain, scope) =>
-  (await storeCall({ member: 'countLivePagesByType' }, () => brain.countLivePagesByType(takeOptions('countLivePagesByType', scope, ['sourceId', 'sourceIds'])))) as Array<{ type: string | null; n: string }>;
+  (await storeCall({ member: 'countLivePagesByType' }, () => brain.countLivePagesByType(orphanScope('countLivePagesByType', scope)))) as Array<{ type: string | null; n: string }>;
 
 export const listTypeOrphanRows: StoreMember<[scope: SourceIdScope, undeclared: readonly string[], limit: number], Array<{ slug: string; source_id: string; type: string | null }>> = async (brain, scope, undeclared, limit) =>
-  (await storeCall({ member: 'listTypeOrphanRows' }, () => brain.listTypeOrphanRows(takeOptions('listTypeOrphanRows', scope, ['sourceId', 'sourceIds']), [...undeclared], limit))) as Array<{ slug: string; source_id: string; type: string | null }>;
+  (await storeCall({ member: 'listTypeOrphanRows' }, () => brain.listTypeOrphanRows(orphanScope('listTypeOrphanRows', scope), [...undeclared], limit))) as Array<{ slug: string; source_id: string; type: string | null }>;
 
 export const readStaleMentionScan: StoreMember<[limit: number], { pages: MentionScanPageRow[]; links: MentionScanLinkRow[] }> = async (brain, limit) =>
   (await storeCall({ member: 'readStaleMentionScan' }, () => brain.readStaleMentionScan(limit))) as { pages: MentionScanPageRow[]; links: MentionScanLinkRow[] };

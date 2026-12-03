@@ -107,10 +107,10 @@ describe('engine parity: take trust reads', () => {
     const superseded = await read(pageId, 2);
     const quarantined = await read(quarantinedId, 1);
     expect(agent).toEqual({ id: 'take@1', source_id: 'default', claim: 'agent claim', trust_tier: 'agent_written',
-      write_origin: { zz: 1, a: { y: 1, x: 2 }, mm: 3 }, active: true, quarantined: false, originKeys: ['a', 'mm', 'zz'] });
+      write_origin: { zz: 1, a: { y: 1, x: 2 }, mm: 3 }, active: true, quarantined: false, needs_rederive: false, originKeys: ['a', 'mm', 'zz'] });
     expect(superseded).toMatchObject({ claim: 'old claim', active: false, quarantined: false });
     expect(quarantined).toEqual({ id: 'take@1', source_id: 'default', claim: 'quarantined claim', trust_tier: 'unknown',
-      write_origin: null, active: true, quarantined: true, originKeys: null });
+      write_origin: null, active: true, quarantined: true, needs_rederive: false, originKeys: null });
     const missing = await engine.readTakeTrustRef(987654321);
     expect(missing).toBeNull();
     return { agent, superseded, quarantined, missing, inner: Object.keys((agent.write_origin as Record<string, Record<string, number>>).a!) };

@@ -261,4 +261,5 @@ export const LEDGER_MEMBERS = {
   readMigrationPageColumns: 'pages',
   listManualLinkTransitions: 'links',
   countLiveTimelineEntries: 'timeline',
+  readMigrationRederiveState: 'timeline',
 } as const satisfies Partial<Record<keyof BrainEngine, MemberClass>>;

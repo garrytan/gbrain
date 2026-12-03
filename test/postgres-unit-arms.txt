@@ -441,6 +441,7 @@ test/engine-parity/migrate-embeddings-usage.test.ts
 test/engine-parity/migrate-engine-source.test.ts
 test/engine-parity/mirror-read-only-flag.test.ts
 test/engine-parity/mixed-set-forwarding.test.ts
+test/engine-parity/needs-rederive-pages.test.ts
 test/engine-parity/notifier-freshness.test.ts
 test/engine-parity/notifier-resident.test.ts
 test/engine-parity/notifier.test.ts
@@ -1240,6 +1241,7 @@ test/provenance-stamps-7873.test.ts
 test/publish-redact-unpushed-gst2988.test.ts
 test/purge-age-coordinated.test.ts
 test/purge-context-facts-8859.test.ts
+test/purge-cross-source-rederive-10924.test.ts
 test/purge-expires-page-facts.test.ts
 test/purge-fact.test.ts
 test/purge-global-marker.test.ts

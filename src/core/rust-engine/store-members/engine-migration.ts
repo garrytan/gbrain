@@ -6,7 +6,7 @@
  * rust/docs/store/engine-migration.md.
  */
 import type {
-  EngineMigrationHistory, ManualLinkTransition, MigrationPageColumns, MigrationRows, MigrationTable,
+  EngineMigrationHistory, ManualLinkTransition, MigrationPageColumns, MigrationRederiveState, MigrationRows, MigrationTable,
 } from '../../engine-sql/engine-migration.ts';
 import { MIGRATION_SOURCE_COLUMNS } from '../../engine-sql/engine-migration.ts';
 import type { SourceRecordRow } from '../../engine.ts';
@@ -73,6 +73,9 @@ export const readMigrationPageColumns: StoreMember<[slug: string, sourceId: stri
 
 export const listManualLinkTransitions: StoreMember<[slug: string, sourceId: string], ManualLinkTransition[]> = (brain, slug, sourceId) =>
   storeCall({ member: 'listManualLinkTransitions', slug }, () => brain.listManualLinkTransitions(sourceId, slug));
+
+export const readMigrationRederiveState: StoreMember<[], MigrationRederiveState> = (brain) =>
+  storeCall({ member: 'readMigrationRederiveState' }, () => brain.readMigrationRederiveState());
 
 export const countLiveTimelineEntries: StoreMember<[], number> = async (brain) =>
   Number(await storeCall({ member: 'countLiveTimelineEntries' }, () => brain.countLiveTimelineEntries()));

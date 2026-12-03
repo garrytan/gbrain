@@ -80,7 +80,8 @@ src/commands/jobs/smoke.ts	execute_raw	2
 src/commands/jobs/work.ts	execute_raw	1
 src/commands/loops.ts	execute_raw	1
 src/commands/migrate-embeddings.ts	execute_raw	6
-src/commands/migrate-engine.ts	execute_raw	17
+src/commands/migrate-engine.ts	execute_raw	18	sync 23 merge of master 3e8dc2e552 (#10924): +1 delete outgoing target links before recopy on resume, +1 insert SQL NULL link_source preserving NULL, +1 clear target plain timeline rows before recopy; all write the target, which has no typed member for them (the origin-link read stays the typed getLinks)
+src/commands/migrate-needs-rederive.ts	execute_raw	4	sync 23 merge of master 3e8dc2e552 (#10924): copyMigrationNeedsRederive (2 target writes) + copyMigrationEventTimeline (2 target writes: reconcile stale rows, batch upsert); the source reads go through readMigrationRederiveState
 src/commands/migrations/v0_14_0.ts	execute_raw	2
 src/commands/migrations/v0_16_0.ts	execute_raw	1
 src/commands/migrations/v0_18_0-storage-backfill.ts	execute_raw	6
@@ -210,7 +211,7 @@ src/core/db-lock.ts	execute_raw	1
 src/core/db.ts	driver_call	2
 src/core/db.ts	sql_template	4
 src/core/derived-links.ts	execute_raw	10
-src/core/eligibility/explain.ts	execute_raw	3
+src/core/eligibility/explain.ts	execute_raw	2
 src/core/embed-backfill-stall.ts	execute_raw	1
 src/core/embed-backfill-submit.ts	execute_raw	2
 src/core/embed-facts.ts	execute_raw	8
@@ -328,6 +329,7 @@ src/core/ops/jobs.ts	execute_raw	3
 src/core/ops/known-as-of.ts	execute_raw	3
 src/core/ops/page-upload.ts	execute_raw	2
 src/core/ops/qm-memory.ts	execute_raw	1
+src/core/ops/scoped-raw-read.ts	execute_raw	3	GST-4938 (master #10972): RLS-scoped read-only raw query helper (current_setting + set_config app.scopes when GBRAIN_RLS_SCOPE_BINDING is on, plus the query) shared by ops-layer privacy/soft-delete filters in admin.ts, chronicle.ts, and links.ts without altering BrainEngine or Rust store parity
 src/core/ops/storage-manifest.ts	execute_raw	1
 src/core/ops/trust.ts	execute_raw	1
 src/core/oversized-backfill.ts	execute_raw	6

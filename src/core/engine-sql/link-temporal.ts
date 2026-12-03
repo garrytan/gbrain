@@ -19,6 +19,7 @@ import {
   privateLinkOriginFilterForCaller, privatePagesFilterForCaller, privatePagesFilterFragment,
 } from '../search/private-visibility.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { temporalLinkJoinSql, temporalLinkTypes, TEMPORAL_LINK_SELECT_SQL } from '../link-validity.ts';
 import {
   buildRelationshipStateWrite, temporalKeys,
@@ -26,7 +27,7 @@ import {
 } from '../link-relationships.ts';
 import { pipelined } from '../page-state/transactions.ts';
 import {
-  REFERRER_RECORD_PAGES_SQL, referrerTargetSourcesSql, referrerCountSql, referrerGroupsSql, referrerPageDetailsSql, referrerRecordCandidatesSql,
+  REFERRER_RECORD_PAGES_SQL, referrerFilters, referrerTargetSourcesSql, referrerCountSql, referrerGroupsSql, referrerPageDetailsSql, referrerRecordCandidatesSql,
   referrerRowsSql, referrerTargetCountsSql, referrerTypesSql,
 } from '../mentions/referrers-sql.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
@@ -381,7 +382,7 @@ export async function listPageStatusByRef(exec: Exec, refs: ReadonlyArray<{ sour
   const quarantine = scope.includeQuarantined ? sqlFragment`` : sqlFragment` AND ${trustedSql(quarantineFilterFragment('p'))}`;
   return rows<{ source_id: string; slug: string; status: unknown }>(exec, sqlFragment`SELECT p.source_id, p.slug, p.frontmatter->'status' AS status
        FROM pages p JOIN unnest(${refs.map(r => r.source_id)}::text[], ${refs.map(r => r.slug)}::text[]) AS u(s, g) ON p.source_id = u.s AND p.slug = u.g
-      WHERE p.deleted_at IS NULL AND p.frontmatter ? 'status'${priv}${quarantine}`);
+      WHERE p.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'p'))} AND p.frontmatter ? 'status'${priv}${quarantine}`);
 }
 
 /** The raw rows of referring pages' record metadata: frontmatter `status` by id, and their amends / supersedes links. */
@@ -398,15 +399,16 @@ export interface RecordMetadataRows {
 export async function listRecordMetadataRows(exec: Exec, pageIds: readonly number[],
   scope: { referrerSources: readonly string[]; excludePrivate: boolean; includeQuarantined?: boolean }): Promise<RecordMetadataRows> {
   if (!pageIds.length) return { status: [], links: [] };
-  const linkPriv = scope.excludePrivate ? sqlFragment` AND ${trustedSql(privateLinkOriginFilterForCaller('l'))}` : sqlFragment``;
+  const linkPriv = trustedSql(referrerFilters({ excludePrivate: scope.excludePrivate }).linkPriv);
   const targetPriv = scope.excludePrivate ? sqlFragment` AND ${trustedSql(privatePagesFilterForCaller('t'))}` : sqlFragment``;
   const targetQuarantine = scope.includeQuarantined ? sqlFragment`` : sqlFragment` AND ${trustedSql(quarantineFilterFragment('t'))}`;
   const [status, links] = await Promise.all([
-    exec.executeRaw<{ id: number; status: unknown }>(`SELECT id, frontmatter->'status' AS status FROM pages WHERE id = ANY($1::int[])`, [[...pageIds]]),
+    exec.executeRaw<{ id: number; status: unknown }>(`SELECT id, frontmatter->'status' AS status FROM pages WHERE id = ANY($1::int[]) AND ${rederiveHiddenSql('pages', 'pages')}`, [[...pageIds]]),
     rows<{ from_id: number; slug: string; link_type: string; since: string | null }>(exec,
       sqlFragment`SELECT DISTINCT l.from_page_id AS from_id, t.slug COLLATE "C" AS slug, l.link_type,
               CASE WHEN l.link_type = 'amends' THEN to_char(r.first_start, 'YYYY-MM-DD') END AS since
-         FROM links l JOIN pages t ON t.id = l.to_page_id AND t.deleted_at IS NULL AND t.source_id = ANY(${[...scope.referrerSources]}::text[])${targetPriv}${targetQuarantine}
+         FROM links l JOIN pages f ON f.id = l.from_page_id AND ${trustedSql(rederiveHiddenSql('pages', 'f'))}
+         JOIN pages t ON t.id = l.to_page_id AND t.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 't'))} AND t.source_id = ANY(${[...scope.referrerSources]}::text[])${targetPriv}${targetQuarantine}
          LEFT JOIN link_relationships r ON r.from_page_id = l.from_page_id AND r.to_page_id = l.to_page_id
               AND r.link_type = l.link_type AND r.scope = ${scope.excludePrivate ? 'world' : 'all'}
         WHERE l.from_page_id = ANY(${[...pageIds]}::int[]) AND l.link_type IN ('amends', 'supersedes')${linkPriv}

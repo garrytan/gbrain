@@ -299,7 +299,10 @@ async function counterpartyEmails(engine: BrainEngine, cp: BriefCounterparty): P
   const rows: Array<{ v: unknown }> = await Promise.all([
     engine.readEntityAliasRows(cp.source_id, [cp.slug]),
     engine.readLivePageFrontmatter(cp.source_id, cp.slug),
-  ]).then(([aliases, page]) => [
+    // A page marked for re-derivation (`needs_rederive`) hides its aliases and its frontmatter emails alike: the same
+    // live, unmarked page read the entity pages use.
+    engine.readBriefEntityPages(cp.source_id, [cp.slug], { privacy: 'none' }),
+  ]).then(([aliases, page, unmarked]) => unmarked.length === 0 ? [] : [
     ...aliases.filter((a) => a.alias_norm.includes('@')).map((a) => ({ v: a.alias_norm })),
     ...(page ? [{ v: page.frontmatter?.email ?? null }, { v: page.frontmatter?.emails ?? null }] : []),
   ]).catch((err: unknown) => { rethrowCapabilityRefusal(err); return []; });

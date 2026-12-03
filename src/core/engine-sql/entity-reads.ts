@@ -3,6 +3,7 @@
  * implementation for both engines, so the call sites can name a typed engine member and a Rust brain can answer them.
  * Each statement is the one its call site ran, with the same parameters; the call site keeps its own fallbacks.
  */
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
 import type { SqlExecutor } from './executor.ts';
 import { extractionLagStatement } from './pages.ts';
@@ -546,11 +547,11 @@ const escapeRegex = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'
  */
 export async function readEntityAnchoredPages(exec: TimedRawRead, sourceId: string, entitySlug: string): Promise<EntityAnchoredPages> {
   const [entity] = await exec.executeRaw<{ id: number; title: string | null }>(
-    'SELECT id, title FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL', [sourceId, entitySlug]);
+    `SELECT id, title FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'pages')}`, [sourceId, entitySlug]);
   const names = [...new Set([entitySlug.split('/').pop()!, ...(entity?.title ? [entity.title] : [])].filter(n => n.length >= 3))];
   const pattern = `\\m(${names.map(escapeRegex).join('|')})\\M`;
   const rows = await exec.executeRaw<{ id: number; slug: string }>(
-    `SELECT p.id, p.slug FROM pages p WHERE p.source_id = $1 AND p.deleted_at IS NULL AND p.slug <> $2
+    `SELECT p.id, p.slug FROM pages p WHERE p.source_id = $1 AND p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')} AND p.slug <> $2
        AND p.type NOT IN ('question', 'synthesis') AND NOT (p.frontmatter ? 'pinned_question')
        AND (p.compiled_truth ~* $3 OR ($4::integer IS NOT NULL AND EXISTS (SELECT 1 FROM links l WHERE l.from_page_id = p.id AND l.to_page_id = $4::integer AND l.link_type <> ALL(ARRAY['amends']::text[]))))
      ORDER BY COALESCE(p.effective_date, p.updated_at) DESC, p.id DESC LIMIT 10`,
@@ -596,7 +597,7 @@ export async function readImageSealProbe(exec: TimedRawRead, sourceId: string, s
  */
 export async function readPrefixAnchoredPages(exec: TimedRawRead, sourceId: string, prefix: string): Promise<Array<{ id: number; slug: string }>> {
   const rows = await exec.executeRaw<{ id: number; slug: string }>(
-    `SELECT id, slug FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND slug LIKE $2
+    `SELECT id, slug FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'pages')} AND slug LIKE $2
        AND type NOT IN ('question', 'synthesis') AND NOT (frontmatter ? 'pinned_question')
      ORDER BY COALESCE(effective_date, updated_at) DESC, id DESC LIMIT 10`,
     [sourceId, `${prefix.replace(/[\\%_]/g, '\\$&')}%`]);
