@@ -130,7 +130,9 @@ export function harnessFinishLines(
     const label = HARNESS_DISPLAY_NAME[harness];
     lines.push(opts.dryRun
       ? `Harness: ${label} (\`${check.binary}\`) was not found on PATH or in standard install locations; previewing config writes only.`
-      : `Harness: ${label} (\`${check.binary}\`) was not found on PATH or in standard install locations. Brain and config files are ready, but ${label} is not installed yet.`);
+      : opts.state
+        ? `Harness: ${label} (\`${check.binary}\`) was not found on PATH or in standard install locations. Brain and config files are ready, but ${label} is not installed yet.`
+        : `Harness: ${label} (\`${check.binary}\`) was not found on PATH or in standard install locations; ${label} wiring did not complete.`);
   }
   if (opts.state) {
     if (harness === 'codex') {
@@ -165,23 +167,46 @@ export function rewriteMissingHarnessNotices(
   notices: Notice[],
   harness: BinaryHarnessId,
   check: HarnessBinaryCheck | undefined,
+  opts: { dryRun?: boolean; wired?: boolean } = {},
 ): Notice[] {
   if (!check || check.found) return notices;
-  const lead = missingHarnessFirstRunLead(HARNESS_DISPLAY_NAME[harness], check.binary);
-  const WHY_PREFIX = 'Setup is complete and memory works now.';
-  const MSG_PREFIX = 'gbrain is set up, so memory works now.';
+  const label = HARNESS_DISPLAY_NAME[harness];
+  const writtenLead = missingHarnessFirstRunLead(label, check.binary);
+  const dryRun = opts.dryRun ?? false;
+  const wired = opts.wired ?? true;
+  const targetLead = dryRun
+    ? {
+        why: `Dry run only: no files were written. No \`${check.binary}\` binary was found on PATH or in standard install locations, so ${label} is not installed yet.`,
+        userLead: `Dry run only: no files were written, and no \`${check.binary}\` binary was found on PATH or in standard install locations.`,
+      }
+    : wired
+      ? writtenLead
+      : {
+          why: `The brain is ready, but no \`${check.binary}\` binary was found on PATH or in standard install locations and ${label} wiring did not complete. Tell the user to install ${label} and resolve the wiring error above.`,
+          userLead: `gbrain created the brain, but no \`${check.binary}\` binary was found on PATH or in standard install locations and ${label} wiring did not complete. Install ${label}, then fix the wiring error above.`,
+        };
+  const whyPrefixes = dryRun || !wired ? ['Setup is complete and memory works now.', writtenLead.why] : ['Setup is complete and memory works now.'];
+  const msgPrefixes = dryRun || !wired ? ['gbrain is set up, so memory works now.', writtenLead.userLead] : ['gbrain is set up, so memory works now.'];
   return notices.map((n) => {
     if (n.code !== 'first_run_decisions') return n;
     let changed = false;
     let why = n.why;
     let user_message = n.user_message;
-    if (why.startsWith(WHY_PREFIX)) {
-      why = `${lead.why}${why.slice(WHY_PREFIX.length)}`;
-      changed = true;
+    for (const p of whyPrefixes) {
+      if (why.startsWith(p)) {
+        why = `${targetLead.why}${why.slice(p.length)}`;
+        changed = true;
+        break;
+      }
     }
-    if (user_message?.startsWith(MSG_PREFIX)) {
-      user_message = `${lead.userLead}${user_message.slice(MSG_PREFIX.length)}`;
-      changed = true;
+    if (user_message) {
+      for (const p of msgPrefixes) {
+        if (user_message.startsWith(p)) {
+          user_message = `${targetLead.userLead}${user_message.slice(p.length)}`;
+          changed = true;
+          break;
+        }
+      }
     }
     return changed ? { ...n, why, user_message } : n;
   });

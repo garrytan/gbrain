@@ -18,7 +18,9 @@ import {
   harnessUnchangedLine,
   rewriteMissingHarnessNotices,
 } from '../src/commands/setup-harness-binary.ts';
-import type { Notice } from '../src/core/agent-output.ts';
+import { brainShapeDecision, withBrainShape } from '../src/commands/setup-brain-layout.ts';
+import { withHistoryDecision, type HistoryOutcome } from '../src/commands/setup-history.ts';
+import { buildInitFirstRunNotices, setupFirstRunNotices } from '../src/commands/init-first-run.ts';
 import { runCli } from './helpers/cli-spawn.ts';
 import { type Box, claudeJson, codexToml, createSetupFixture, settings, setup } from './helpers/setup-fixture.ts';
 
@@ -170,23 +172,58 @@ describe('detectHarnessBinary (unit)', () => {
     expect(harnessFinishLines('claude-code', missing, { state: false, remove: false, dryRun: true })).toEqual([
       'Harness: Claude Code (`claude`) was not found on PATH or in standard install locations; previewing config writes only.',
     ]);
+    expect(harnessFinishLines('claude-code', missing, { state: false, remove: false, dryRun: false })).toEqual([
+      'Harness: Claude Code (`claude`) was not found on PATH or in standard install locations; Claude Code wiring did not complete.',
+    ]);
     expect(harnessFinishLines('claude-code', missing, { state: true, remove: true, dryRun: false })).toEqual([]);
     expect(harnessFinishLines('claude-code', present, { state: true, remove: false, dryRun: false })).toEqual([
       'Next: open a new Claude Code session (config is read at session start) and check that /mcp lists gbrain.',
     ]);
 
-    const fallback: Notice = {
-      code: 'first_run_decisions',
-      kind: 'ask',
-      why: 'Setup is complete and memory works now. One optional choice remains; nothing is written until the user answers.',
-      user_message: 'gbrain is set up, so memory works now. Want a personal or company brain?',
+    const shapeFallback = withBrainShape([], brainShapeDecision('claude-code'));
+    const [rewrittenShape] = rewriteMissingHarnessNotices(shapeFallback, 'claude-code', missing, { dryRun: false, wired: true });
+    expect(rewrittenShape!.why).not.toContain('Setup is complete and memory works now.');
+    expect(rewrittenShape!.user_message).not.toContain('gbrain is set up, so memory works now.');
+    expect(rewrittenShape!.user_message).toContain('no `claude` binary was found');
+    expect(rewrittenShape!.user_message).toContain('Want a personal or company brain?');
+    expect(rewriteMissingHarnessNotices(shapeFallback, 'claude-code', present)).toEqual(shapeFallback);
+
+    const [dryShape] = rewriteMissingHarnessNotices(shapeFallback, 'claude-code', missing, { dryRun: true, wired: false });
+    expect(dryShape!.why).not.toContain('config files were written');
+    expect(dryShape!.user_message).not.toContain('config files were written');
+    expect(dryShape!.user_message).toContain('Dry run only: no files were written');
+
+    const fakeHistory: HistoryOutcome = {
+      version: 1,
+      status: 'offered',
+      stages: [],
+      sessions_found: 1,
+      sessions_imported: 0,
+      no_history: false,
+      decision: {
+        id: 'hist-1',
+        stage: 'latest',
+        sessions: 1,
+        expires_at: '2026-12-31T00:00:00Z',
+        accept_argv: ['gbrain', 'setup', 'claude-code', '--history-decision', 'hist-1'],
+        decline_argv: ['gbrain', 'setup', 'claude-code', '--history', 'decline'],
+      },
+      card: null,
+      exit: 0,
+      lines: [],
     };
-    const [rewritten] = rewriteMissingHarnessNotices([fallback], 'claude-code', missing);
-    expect(rewritten!.why).not.toContain('Setup is complete and memory works now.');
-    expect(rewritten!.user_message).not.toContain('gbrain is set up, so memory works now.');
-    expect(rewritten!.user_message).toContain('no `claude` binary was found');
-    expect(rewritten!.user_message).toContain('Want a personal or company brain?');
-    expect(rewriteMissingHarnessNotices([fallback], 'claude-code', present)).toEqual([fallback]);
+    const historyFallback = withHistoryDecision([], fakeHistory);
+    const [rewrittenHistory] = rewriteMissingHarnessNotices(historyFallback, 'claude-code', missing, { dryRun: false, wired: true });
+    expect(rewrittenHistory!.why).not.toContain('Setup is complete and memory works now.');
+    expect(rewrittenHistory!.user_message).not.toContain('gbrain is set up, so memory works now.');
+    expect(rewrittenHistory!.user_message).toContain('no `claude` binary was found');
+
+    const initNotices = buildInitFirstRunNotices({ searchMode: { mode: 'conservative', reason: 'keyless' } });
+    const setupNotices = setupFirstRunNotices(initNotices, 'Claude Code', { harnessInstalled: false, harnessBinary: 'claude' });
+    const [unwiredNotice] = rewriteMissingHarnessNotices(setupNotices, 'claude-code', missing, { dryRun: false, wired: false });
+    expect(unwiredNotice!.why).not.toContain('config files were written');
+    expect(unwiredNotice!.user_message).not.toContain('config files were written');
+    expect(unwiredNotice!.user_message).toContain('wiring did not complete');
   });
 });
 
@@ -199,6 +236,7 @@ describe('gbrain setup: harness binary detection (CLI)', () => {
     expect(dry.exitCode, dry.stderr).toBe(0);
     expect(dry.stdout).toContain('Harness: Claude Code (`claude`) was not found');
     expect(dry.stdout).toContain('previewing config writes only');
+    expect(dry.stdout).not.toContain('config files were written');
 
     const human = await setup(b, ['claude-code'], env);
     expect(human.exitCode, human.stderr).toBe(0);
