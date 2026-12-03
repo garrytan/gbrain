@@ -21,7 +21,7 @@ import { gbrainPath } from './config.ts';
 import { execFileSync } from './spawn.ts';
 import { gitChildEnv } from './git-env.ts';
 import type { Action } from './agent-output.ts';
-import { agentBlock } from './agent-markers.ts';
+import { directiveBlock } from './agent-markers.ts';
 import { managedPersistenceEnabled } from './persistence/ownership.ts';
 import type { SqlEngine } from './persistence/model.ts';
 
@@ -137,9 +137,9 @@ export function urlClonePullBlockSummary(block: UrlClonePullBlock): string {
 }
 
 /** The stderr lines sync prints for a pull an owned clone's local changes blocked. */
-export function formatUrlClonePullBlock(block: UrlClonePullBlock): string {
+export function formatUrlClonePullBlock(block: UrlClonePullBlock, opts: { human?: boolean } = {}): string {
   const preview = block.fix.argv!.join(' ');
-  return `[gbrain] ${block.code}: ${block.message}\n` + agentBlock({
+  return `[gbrain] ${block.code}: ${block.message}\n` + directiveBlock({
     ask: block.fix.user_message,
     why: block.fix.why,
     risk: 'Each restored file is backed up under ~/.gbrain/backups/url-clone-fences/ first; a file with any other local edit is listed and left untouched.',
@@ -149,5 +149,5 @@ export function formatUrlClonePullBlock(block: UrlClonePullBlock): string {
     if_yes: `Run ${preview}, then the apply command it prints (--apply --expect <hash> --yes), then gbrain sync --source ${block.source_id}.`,
     if_no: 'Every sync of this source keeps stopping at the pull; its pages stay at the last pulled commit.',
     verify: block.fix.verify!.argv!.join(' '),
-  });
+  }, { human: opts.human });
 }
