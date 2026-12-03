@@ -1264,7 +1264,6 @@ export async function resolveSlugWithAliasDetailed(
         FROM slug_aliases a LEFT JOIN pages p ON p.source_id = a.source_id AND p.slug = a.canonical_slug
         WHERE a.alias_slug = ${slug}
           AND a.source_id = ANY(${sources}::text[]) ${privacy}
-          AND ${trustedSql(rederiveHiddenSql('pages', 'p'))}
         ORDER BY array_position(${sources}::text[], a.source_id), a.id
       `);
       if (rows.length === 0) return null;

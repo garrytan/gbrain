@@ -334,19 +334,15 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
-        assert!(
-            store
-                .get_chunks(marked, &Default::default())
-                .unwrap()
-                .is_empty()
-        );
-        assert_eq!(
-            store
-                .get_chunks(visible, &Default::default())
-                .unwrap()
-                .len(),
-            1
-        );
+        let marked_page = store
+            .get_chunk_page(marked, &input(json!({"fromIndex": 0, "limit": 10})))
+            .unwrap();
+        assert!(marked_page["chunks"].as_array().unwrap().is_empty());
+        assert_eq!(marked_page["total_chunks"], 0);
+        let visible_page = store
+            .get_chunk_page(visible, &input(json!({"fromIndex": 0, "limit": 10})))
+            .unwrap();
+        assert_eq!(visible_page["chunks"].as_array().unwrap().len(), 1);
     }
 
     #[test]

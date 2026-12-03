@@ -1284,14 +1284,8 @@ impl Store {
             let Some(record) = read_slug_alias(&*read, source, slug)? else {
                 continue;
             };
-            let canonical = read_page(&*read, source, &record.canonical_slug)?;
-            if let Some(page) = &canonical
-                && page_marked(&*read, page.id)?
-            {
-                continue;
-            }
             if let Some(policy) = exclude_private {
-                let visible = match canonical {
+                let visible = match read_page(&*read, source, &record.canonical_slug)? {
                     Some(page) => {
                         page.deleted_at_us.is_none()
                             && !owner_only.page_hidden(&*read, &page, policy)?

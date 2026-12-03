@@ -76,10 +76,11 @@ export function activationSuppressedSql(table: EligibilityTable, alias: string):
 }
 
 /**
- * A row a purge hid because one of its derivation inputs was purged
- * (`needs_rederive`, written by facts/derivation-inputs.ts) never surfaces,
- * even on reads that include expired or inactive rows, until a deriver
- * regenerates it.
+ * A row marked in `needs_rederive` (written by facts/derivation-inputs.ts on
+ * purge or trust/propagation.ts on cross-source tier lowering) never surfaces
+ * on read surfaces, even on reads that include expired or inactive rows.
+ * Marks fail closed until an explicit rebuild or re-derivation removes or
+ * replaces the row; ordinary `put_page` edits do not clear them.
  */
 export function rederiveHiddenSql(table: EligibilityTable, alias: string): string {
   const unmarked = (relation: EligibilityTable, id: string) =>

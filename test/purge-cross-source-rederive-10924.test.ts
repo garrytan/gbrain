@@ -45,6 +45,9 @@ import { operations } from '../src/core/operations.ts';
 import { runExactScan } from '../src/core/search/exact-scan.ts';
 import { defaultEvidenceRetriever, runPhaseGradeTakes } from '../src/core/cycle/grade-takes.ts';
 import { explainTrust } from '../src/core/eligibility/explain.ts';
+import { propagateTierLowering } from '../src/core/trust/propagation.ts';
+import { exactPersonMatches } from '../src/core/apple-contacts/identity-match.ts';
+import { copyMigrationNeedsRederive, copyPageLinksToTarget, copyPageToTarget } from '../src/commands/migrate-engine.ts';
 import { mintLegacyToken } from '../src/core/token-mint.ts';
 import { callTool, startServeHttp } from './helpers/live-mcp-servers.ts';
 import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
@@ -61,6 +64,9 @@ const SURVIVOR_SLUG = 'wiki/cedar-public-schedule-example';
 const home = mkdtempSync(join(tmpdir(), 'gbrain-rederive-10924-'));
 const engines: BrainEngine[] = [];
 const cleanups: Array<() => Promise<void>> = [];
+let migSrc!: PGLiteEngine;
+let migDst!: PGLiteEngine;
+let writePathEngine!: PGLiteEngine;
 
 function opCtx(engine: BrainEngine, remote = false, sourceId = 'default'): OperationContext {
   return {
@@ -97,6 +103,14 @@ beforeAll(async () => withEnv({ GBRAIN_HOME: home }, async () => {
   await registerLocalWriter(pglite, 'cli');
   engines.push(pglite);
   cleanups.push(() => pglite.disconnect());
+  migSrc = new PGLiteEngine();
+  migDst = new PGLiteEngine();
+  writePathEngine = new PGLiteEngine();
+  for (const e of [migSrc, migDst, writePathEngine]) {
+    await e.connect({});
+    await e.initSchema();
+    cleanups.push(() => e.disconnect());
+  }
   const url = process.env.DATABASE_URL;
   if (url) {
     const pg = await isolatedPersistencePostgres(url);
@@ -392,4 +406,179 @@ describe('#10924: cross-source purge needs_rederive hiding across all read surfa
       expect(carriesSecret(searchAfterSourceDelete)).toBe(false);
     }
   }), 300_000);
+
+  test('propagateTierLowering cross-source defer stores derived source_id and clears query_cache', async () => withEnv({ GBRAIN_HOME: home }, async () => {
+    for (const engine of engines) {
+      await callOp(engine, 'sources_add', { id: 'fixture-tier', federated: true });
+      await importFromContent(
+        engine,
+        'wiki/cedar-source-note-example',
+        `---\ntitle: Cedar Source Note\ntype: concept\n---\n\nCedar source note.\n`,
+        { noEmbed: true, sourceId: 'fixture-tier' },
+      );
+      await importFromContent(
+        engine,
+        'synthesis/cedar-tier-derived-example',
+        `---\ntitle: Cedar Tier Derived\ntype: concept\n---\n\nCedar derived synthesis.\n`,
+        { noEmbed: true, sourceId: 'default' },
+      );
+      const [inputRow] = await engine.executeRaw<{ id: number }>(
+        "SELECT id FROM pages WHERE source_id = 'fixture-tier' AND slug = 'wiki/cedar-source-note-example'",
+      );
+      const [seededDerived] = await engine.executeRaw<{ id: number }>(
+        "SELECT id FROM pages WHERE source_id = 'default' AND slug = 'synthesis/cedar-tier-derived-example'",
+      );
+      expect(inputRow).toBeDefined();
+      expect(seededDerived).toBeDefined();
+
+      await engine.transaction(tx => withCoordinatedWrite(tx, ['default', 'fixture-tier'], async () => {
+        await recordDerivationInputs(
+          tx,
+          { table: 'pages', id: seededDerived!.id, sourceId: 'default' },
+          [{ table: 'pages', id: inputRow!.id }],
+        );
+      }, TEST_WRITE_ATTRIBUTION));
+
+      await engine.transaction(async tx => {
+        await tx.executeRaw("SELECT set_config('gbrain.topology_change','on',true)");
+        await tx.executeRaw('UPDATE persistence_brain SET enabled = true WHERE singleton = 1');
+      });
+
+      const [derivedRow] = await engine.executeRaw<{ id: number }>(
+        "SELECT id FROM pages WHERE source_id = 'default' AND slug = 'synthesis/cedar-tier-derived-example'",
+      );
+      expect(derivedRow).toBeDefined();
+
+      await engine.executeRaw(
+        "INSERT INTO query_cache (id, query_text, source_id, results) VALUES ('cedar-tier-cache-key', 'cedar derived', 'default', '[]'::jsonb) ON CONFLICT (id) DO NOTHING",
+      );
+
+      await engine.transaction(tx => withCoordinatedWrite(tx, ['fixture-tier'], async () => {
+        await tx.executeRaw("UPDATE pages SET trust_tier = 'external_untrusted' WHERE id = $1", [inputRow!.id]);
+        await propagateTierLowering(tx, [{ table: 'pages', id: inputRow!.id }]);
+      }, TEST_WRITE_ATTRIBUTION));
+
+      const [mark] = await engine.executeRaw<{ source_id: string | null; reason: string }>(
+        "SELECT source_id, reason FROM needs_rederive WHERE derived_table = 'pages' AND derived_id = $1",
+        [String(derivedRow!.id)],
+      );
+      expect(mark).toEqual({ source_id: 'default', reason: 'input_lowered' });
+
+      const cached = await engine.executeRaw<{ id: string }>(
+        "SELECT id FROM query_cache WHERE id = 'cedar-tier-cache-key'",
+      );
+      expect(cached).toHaveLength(0);
+
+      await engine.transaction(async tx => {
+        await tx.executeRaw("SELECT set_config('gbrain.topology_change','on',true)");
+        await tx.executeRaw('UPDATE persistence_brain SET enabled = false WHERE singleton = 1');
+        await tx.executeRaw("DELETE FROM sources WHERE id = 'fixture-tier'");
+      });
+      await expect(callOp(engine, 'get_page', { slug: 'synthesis/cedar-tier-derived-example' })).rejects.toThrow();
+    }
+  }), 120_000);
+
+  test('engine migration preserves links, timeline, and needs_rederive hiding on marked pages', async () => withEnv({ GBRAIN_HOME: home }, async () => {
+    const src = migSrc;
+    const dst = migDst;
+    {
+      await importFromContent(
+        src,
+        'wiki/mig-anchor-example',
+        `---\ntitle: Migration Anchor\ntype: concept\n---\n\nAnchor note.\n`,
+        { noEmbed: true, sourceId: 'default' },
+      );
+      await importFromContent(
+        src,
+        'wiki/mig-marked-example',
+        `---\ntitle: Migration Marked\ntype: concept\n---\n\nMarked secret ${SECRET_TOKEN}.\n`,
+        { noEmbed: true, sourceId: 'default' },
+      );
+      const [markedRow] = await src.executeRaw<{ id: number }>(
+        "SELECT id FROM pages WHERE source_id = 'default' AND slug = 'wiki/mig-marked-example'",
+      );
+      expect(markedRow).toBeDefined();
+
+      await src.addLink('wiki/mig-marked-example', 'wiki/mig-anchor-example', 'cites anchor', 'mention', undefined, undefined, undefined, {
+        fromSourceId: 'default',
+        toSourceId: 'default',
+      });
+      await src.addTimelineEntry('wiki/mig-marked-example', {
+        date: '2026-04-10',
+        source: 'audit',
+        summary: 'Marked timeline event',
+        detail: 'Detail line',
+      }, { sourceId: 'default' });
+      await src.executeRaw(
+        "INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason) VALUES ('pages', $1, 'default', 'input_purged')",
+        [String(markedRow!.id)],
+      );
+
+      const pages = await src.executeRaw<Record<string, unknown>>(
+        'SELECT * FROM pages WHERE deleted_at IS NULL ORDER BY id',
+      );
+      expect(pages.length).toBe(2);
+      for (const p of pages) {
+        await copyPageToTarget(src, dst, p as unknown as Parameters<typeof copyPageToTarget>[2]);
+      }
+      for (const p of pages) {
+        await copyPageLinksToTarget(src, dst, { slug: String(p.slug), source_id: String(p.source_id) });
+      }
+      const copiedMarks = await copyMigrationNeedsRederive(src, dst);
+      expect(copiedMarks).toBe(1);
+
+      const [dstLinksCount] = await dst.executeRaw<{ n: string }>('SELECT count(*)::text AS n FROM links');
+      expect(Number(dstLinksCount!.n)).toBe(1);
+      const [dstTlCount] = await dst.executeRaw<{ n: string }>('SELECT count(*)::text AS n FROM timeline_entries');
+      expect(Number(dstTlCount!.n)).toBe(1);
+
+      await expect(callOp(dst, 'get_page', { slug: 'wiki/mig-marked-example' })).rejects.toThrow();
+      const dstSearch = await callOp(dst, 'search', { query: 'Migration Marked', limit: 10 });
+      expect(JSON.stringify(dstSearch)).not.toContain(SECRET_TOKEN);
+      expect(await dst.getLinks('wiki/mig-marked-example', { sourceId: 'default' })).toEqual([]);
+      expect(await dst.getTimeline('wiki/mig-marked-example', { sourceId: 'default' })).toEqual([]);
+      expect(await callOp(dst, 'get_page', { slug: 'wiki/mig-anchor-example' })).toBeDefined();
+    }
+  }), 120_000);
+
+  test('internal write paths keep seeing marked pages while user-facing reads hide them', async () => withEnv({ GBRAIN_HOME: home }, async () => {
+    const engine = writePathEngine;
+    {
+      await importFromContent(
+        engine,
+        'people/alice-marked-example',
+        `---\ntitle: Alice Marked\ntype: person\nemail: alice-marked@example.test\naliases:\n  - people/alice-alias-example\n---\n\nPerson notes with ${SECRET_TOKEN}.\n`,
+        { noEmbed: true, sourceId: 'default' },
+      );
+      const [personRow] = await engine.executeRaw<{ id: number }>(
+        "SELECT id FROM pages WHERE source_id = 'default' AND slug = 'people/alice-marked-example'",
+      );
+      expect(personRow).toBeDefined();
+      await engine.executeRaw(
+        "INSERT INTO slug_aliases (source_id, alias_slug, canonical_slug, notes) VALUES ('default', 'people/alice-alias-example', 'people/alice-marked-example', 'fixture') ON CONFLICT DO NOTHING",
+      );
+      await engine.executeRaw(
+        "INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason) VALUES ('pages', $1, 'default', 'input_purged')",
+        [String(personRow!.id)],
+      );
+
+      // 1. Apple/Google contacts matcher still finds the marked person page so it won't unlink existing identities,
+      // while user-facing whois hides it.
+      const contactFound = await exactPersonMatches(engine, 'apple-contacts', ['alice-marked@example.test'], [], 'US');
+      expect(contactFound.pages.some(p => p.slug === 'people/alice-marked-example')).toBe(true);
+      const userWhois = await callOp(engine, 'whois', { query: 'alice-marked@example.test' }) as { matches?: unknown[] };
+      expect(JSON.stringify(userWhois)).not.toContain('people/alice-marked-example');
+
+      // 2. Write-path alias resolver still resolves the alias while user-facing get_page refuses it.
+      const resolved = await engine.resolveSlugWithAlias('people/alice-alias-example', 'default');
+      expect(resolved).toBe('people/alice-marked-example');
+      await expect(callOp(engine, 'get_page', { slug: 'people/alice-marked-example' })).rejects.toThrow();
+
+      // 3. Raw getChunks (used by import-chunk-reuse) still reads chunks while user-facing getChunkPage hides them.
+      const rawChunks = await engine.getChunks('people/alice-marked-example', { sourceId: 'default' });
+      expect(rawChunks.length).toBeGreaterThan(0);
+      const userChunkPage = await engine.getChunkPage('people/alice-marked-example', { sourceId: 'default', fromIndex: 0, limit: 20 });
+      expect(userChunkPage.chunks).toEqual([]);
+    }
+  }), 120_000);
 });
