@@ -68,7 +68,19 @@ const REMOTE_AUTHORITY: SubmissionAuthority = {
 /** The values that must never cross: the job queue tokens and the submission authority's own marker. */
 const SECRETS = [BEACON, TERMINAL_TOKEN, AUTHORITY_MARK, 'remote_generic'];
 
-const ADMIN = { token: 'parity-admin', clientId: 'admin-example', scopes: ['read', 'write', 'admin'] };
+/**
+ * The admin caller is the brain owner's credential (bound to alice-example, who ensureOwner makes the owner): the multi-user
+ * job fence (ops/jobs.ts agentOwnerFence) shows the whole queue only to an admin credential bound to the brain owner, and
+ * fences every other remote caller, admin scope included, to the jobs its own principal submitted.
+ */
+const ADMIN = { token: 'parity-admin', clientId: 'admin-example', scopes: ['read', 'write', 'admin'], member: { id: 'alice-example', groups: [] } };
+
+/** alice-example owns the brain (a no-op once it does). */
+async function ensureOwner(engine: BrainEngine): Promise<void> {
+  if ((await getMember(engine, 'alice-example')) !== null) return;
+  await addMember(engine, 'alice-example');
+  await setOwner(engine, 'alice-example');
+}
 
 function values(name: string, extra: Partial<JobInsertValues> = {}): JobInsertValues {
   return {
@@ -111,6 +123,7 @@ type Seeded = { base: number; waiting: number; active: number; completed: number
  * waiting jobs, so a limit of two has a next page.
  */
 async function seed(engine: BrainEngine): Promise<Seeded> {
+  await ensureOwner(engine);
   const owner = await add(engine, 'owner-job');
   expect(Number((await engine.claimNextJob(claimSpec('owner:tok', 'owner-job', 'default')))?.id)).toBe(owner);
   await engine.completeJob(owner, 'owner:tok');
@@ -349,6 +362,7 @@ const LOCK = 'locktoken-5b9e2c71-parity';
 
 /** A running job (claimed with LOCK, with progress) and a waiting one; returns their ids. */
 async function seedLocked(engine: BrainEngine): Promise<{ active: number; waiting: number }> {
+  await ensureOwner(engine);
   const active = await add(engine, 'locked-job');
   expect(Number((await engine.claimNextJob(claimSpec(LOCK, 'locked-job', 'default')))?.id)).toBe(active);
   expect(await engine.updateJobProgress(active, LOCK, { step: 1, of: 3 })).toBe(true);
@@ -357,17 +371,14 @@ async function seedLocked(engine: BrainEngine): Promise<{ active: number; waitin
 }
 
 /**
- * A member credential the server verifies: alice-example owns the brain, bob-example is a member, and a legacy token
- * with `scopes` is bound to bob-example. The answer is the verified grant (principal legacy_token, member bob-example).
+ * A member credential the server verifies: alice-example owns the brain, and a legacy token with `scopes` is bound to
+ * alice-example. The answer is the verified grant (principal legacy_token, member alice-example). Bound to the owner, an
+ * admin-scoped one sees the whole queue; a read-only one is fenced by the job owner fence like any non-admin caller.
  */
 async function memberAuth(engine: BrainEngine, scopes: string[], tokenName: string): Promise<Record<string, unknown>> {
-  if ((await getMember(engine, 'alice-example')) === null) {
-    await addMember(engine, 'alice-example');
-    await setOwner(engine, 'alice-example');
-    await addMember(engine, 'bob-example');
-  }
+  await ensureOwner(engine);
   const minted = await mintLegacyToken(engine, { name: tokenName, scopes, takesHolders: ['world'], sourceGrant: ['default'] });
-  await bindCredential(engine, { kind: 'token', id: minted.id }, { member: 'bob-example' });
+  await bindCredential(engine, { kind: 'token', id: minted.id }, { member: 'alice-example' });
   const auth = await new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), engine }).verifyAccessToken(minted.token);
   return auth as unknown as Record<string, unknown>;
 }
@@ -382,14 +393,14 @@ function lockFields(body: unknown): unknown {
 describe("a running job's lock token", () => {
   /**
    * No op caller gets the raw lock token of a running job: a local stdio caller, a remote admin caller over MCP stdio and
-   * MCP HTTP, and a member's admin credential (legacy token bound to bob-example, verified by the server; on a served
+   * MCP HTTP, and the owner's own admin token (legacy token bound to alice-example, verified by the server; on a served
    * route its claim crosses to the brain server). get_job and list_jobs keep the lock_token key and show '[redacted]'
    * for a held lock and null for none (the private_queue_owner_token form); get_job_progress has no lock_token key.
    */
   parityTest('get_job, get_job_progress and list_jobs (with and without fields) show it as [redacted] to every op caller',
     { methods: ['admitJob', 'claimNextJob', 'updateJobProgress'], timeout: 240_000 }, async (engine) => {
       const s = await seedLocked(engine);
-      const member = await memberAuth(engine, ['read', 'write', 'admin'], 'bob-admin');
+      const member = await memberAuth(engine, ['read', 'write', 'admin'], 'owner-admin');
       const callers: Array<[string, Record<string, unknown> | undefined, Record<string, unknown>]> = [
         ['local stdio', undefined, { remote: false }],
         ['remote stdio admin', ADMIN, {}],
@@ -452,7 +463,7 @@ describe("a running job's lock token", () => {
       await resetArm(arm);
       const engine = arm.engine;
       const s = await seedLocked(engine);
-      const reader = await memberAuth(engine, ['read'], 'bob-read');
+      const reader = await memberAuth(engine, ['read'], 'owner-read');
       const served = arm.backend === 'rust' && rustServedRequested();
       const get = await call(engine, 'get_job', { id: s.active }, reader, { transport: 'http' });
       const list = await call(engine, 'list_jobs', {}, reader, { transport: 'http' });
@@ -477,8 +488,8 @@ describe("a member's claimed grant on a job read", () => {
   /**
    * A member's job read on a served route crosses with its claimed grant, and the brain server checks the claim against
    * the store before the op runs (served/remote-claim.ts verifyRemoteClaim, from owner-ipc/owner-ops.ts runOperation):
-   *  - the honest claim of bob-example's admin token answers (the lock as '[redacted]');
-   *  - a claim that widens bob-example's read token to admin is refused, reason scope_widened;
+   *  - the honest claim of alice-example's admin token answers (the lock as '[redacted]');
+   *  - a claim that widens alice-example's read token to admin is refused, reason scope_widened;
    *  - the admin token's claim after the token is revoked is refused, reason credential_revoked.
    * In process (PGLite, Postgres, a Rust arm that is not served) dispatch takes the grant it is given: the MCP HTTP layer
    * verifies the bearer before dispatch (GBrainOAuthProvider.verifyAccessToken), so the in-process answer to the same
@@ -489,8 +500,8 @@ describe("a member's claimed grant on a job read", () => {
       await resetArm(arm);
       const engine = arm.engine;
       const s = await seedLocked(engine);
-      const admin = await memberAuth(engine, ['read', 'write', 'admin'], 'bob-admin');
-      const reader = await memberAuth(engine, ['read'], 'bob-read');
+      const admin = await memberAuth(engine, ['read', 'write', 'admin'], 'owner-admin');
+      const reader = await memberAuth(engine, ['read'], 'owner-read');
       const widened = { ...reader, scopes: ['read', 'write', 'admin'] };
       const served = arm.backend === 'rust' && rustServedRequested();
       const http = { transport: 'http' };
