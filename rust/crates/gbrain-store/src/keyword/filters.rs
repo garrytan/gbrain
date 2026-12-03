@@ -6,6 +6,7 @@
 //! the boost map as ordered `[prefix, factor]` pairs, the collapsed query, the slug handles, the
 //! date bounds as UTC microseconds), so the store applies exactly the predicates it is given.
 
+use crate::generations::needs_rederive::page_marked;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -219,6 +220,7 @@ impl<'a> PageFilter<'a> {
         let o = self.options;
         if page.deleted_at_us.is_some()
             || !served(page)
+            || page_marked(read, page.id)?
             || (o.require_safe_chunks && !safe_chunks(page))
             || HIDING_FRONTMATTER_KEYS
                 .iter()

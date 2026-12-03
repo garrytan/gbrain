@@ -84,7 +84,7 @@ const remember: Operation = {
     },
     ttl: {
       type: 'string',
-      description: '"30d", "12h", ISO; omit = never.',
+      description: '"30d", "12h", ISO; omit=never.',
     },
     valid_from: {
       type: 'string',
@@ -106,7 +106,7 @@ const remember: Operation = {
     },
     share: {
       type: 'boolean',
-      description: 'Members save privately, owner shared; true: all source readers recall it. Not for facts about a person.',
+      description: 'Members private, owner shared; true shares to source. Not for facts about a person.',
     },
     visibility: {
       type: 'string',
@@ -124,7 +124,7 @@ const remember: Operation = {
   mutating: true,
   scope: 'write',
   verb: true,
-  annotations: { title: 'remember (memory write)', idempotentHint: true },
+  annotations: { title: 'remember (memory write)', destructiveHint: true, idempotentHint: true },
   handler: async (ctx, p) => {
     const [{ verbError }, { parseTtlParam }] = await Promise.all([import('./ops/contract.ts'), import('./ops/facts.ts')]);
     if (p.items !== undefined) {

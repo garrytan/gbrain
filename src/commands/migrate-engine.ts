@@ -32,6 +32,9 @@ import { drainProjections, queuePageProjection } from '../core/page-state/projec
 import { carryChunkMetadata } from '../core/embed-stale.ts';
 import { normalizeAliasList } from '../core/search/alias-normalize.ts';
 import { withReservedConfigWrite } from '../core/config-snapshot.ts';
+import { copyMigrationEventTimeline, copyMigrationNeedsRederive } from './migrate-needs-rederive.ts';
+export { copyMigrationEventTimeline };
+export { copyMigrationNeedsRederive };
 
 interface MigrateOpts {
   targetEngine: 'postgres' | 'pglite';
@@ -91,7 +94,7 @@ export function migrationTargetId(config: EngineConfig): string {
 }
 
 export function manifestMatchesTarget(manifest: MigrateManifest, targetId: string): boolean {
-  return manifest.schema_version === 2 && manifest.target_id === targetId;
+  return manifest.schema_version === 3 && manifest.target_id === targetId;
 }
 
 function makeManifestKey(sourceId: string, slug: string): string {
@@ -199,11 +202,14 @@ async function targetHasFactRows(target: BrainEngine): Promise<boolean> {
   }
 }
 
-async function factsColumns(engine: BrainEngine): Promise<string[]> {
-  const rows = await engine.executeRaw<{ column_name: string }>(`
-    SELECT column_name FROM information_schema.columns
-     WHERE table_schema = current_schema() AND table_name = 'facts'
-     ORDER BY ordinal_position`);
+/** A table's columns; none when the table is absent. A failed probe throws: read as "absent" it would skip every row of the table. */
+async function tableColumns(engine: BrainEngine, table: string): Promise<string[]> {
+  const rows = await engine.executeRaw<{ column_name: string }>(
+    `SELECT column_name FROM information_schema.columns
+      WHERE table_schema = current_schema() AND table_name = $1
+      ORDER BY ordinal_position`,
+    [table],
+  );
   return rows.map(r => r.column_name);
 }
 
@@ -261,21 +267,9 @@ export async function copyMigrationSimpleTable(
   table: 'open_loops' | 'loop_suppressions',
   onRow?: () => void,
 ): Promise<MigrateSimpleTableResult> {
-  const colsOf = async (engine: BrainEngine): Promise<string[]> => {
-    try {
-      const rows = await engine.executeRaw<{ column_name: string }>(
-        `SELECT column_name FROM information_schema.columns
-          WHERE table_schema = current_schema() AND table_name = $1`,
-        [table],
-      );
-      return rows.map((r) => r.column_name);
-    } catch {
-      return [];
-    }
-  };
-  const sourceCols = await colsOf(source);
+  const sourceCols = await tableColumns(source, table);
   if (sourceCols.length === 0) return { copied: 0, failed: [], table_missing: true };
-  const targetColSet = new Set(await colsOf(target));
+  const targetColSet = new Set(await tableColumns(target, table));
   if (targetColSet.size === 0) return { copied: 0, failed: [], table_missing: true };
   const cols = sourceCols.filter((c) => targetColSet.has(c));
 
@@ -318,11 +312,11 @@ export async function copyMigrationFacts(
   target: BrainEngine,
   onRow?: () => void,
 ): Promise<MigrateFactsResult> {
-  const sourceCols = await factsColumns(source);
+  const sourceCols = await tableColumns(source, 'facts');
   if (sourceCols.length === 0) {
     return { copied: 0, failed: [], embeddings_dropped: 0, table_missing: true };
   }
-  const targetColSet = new Set(await factsColumns(target));
+  const targetColSet = new Set(await tableColumns(target, 'facts'));
   const cols = sourceCols.filter(c => targetColSet.has(c));
 
   const selectList = cols
@@ -346,20 +340,21 @@ export async function copyMigrationFacts(
 
   const result: MigrateFactsResult = { copied: 0, failed: [], embeddings_dropped: 0, table_missing: false };
   const chainPairs: Array<{ id: unknown; superseded_by: unknown }> = [];
+  const insertFactRow = (vals: unknown[]) => target.executeRaw(insertSql, vals);
   for (const raw of rows) {
     const row = nullifyUndefinedColumns(raw);
     if (row.superseded_by != null) chainPairs.push({ id: row.id, superseded_by: row.superseded_by });
     // Pass 1 inserts with superseded_by NULL (see the two-pass note above).
     const values = cols.map(c => (c === 'superseded_by' ? null : row[c]));
     try {
-      await target.executeRaw(insertSql, values);
+      await insertFactRow(values);
       result.copied++;
     } catch (e) {
       if (embIdx !== -1 && values[embIdx] != null) {
         try {
           const withoutEmbedding = [...values];
           withoutEmbedding[embIdx] = null;
-          await target.executeRaw(insertSql, withoutEmbedding);
+          await insertFactRow(withoutEmbedding);
           result.copied++;
           result.embeddings_dropped++;
           onRow?.();
@@ -429,17 +424,57 @@ export async function copyPageLinksToTarget(
   page: MigratePageRef,
   failedKeys: ReadonlySet<string> = new Set(),
 ): Promise<number> {
-  const links = await source.getLinks(page.slug, { sourceId: page.source_id });
+  let links: Array<{ from_slug: string; to_slug: string; to_source_id?: string; context?: string | null; link_type: string;
+    link_source?: string | null; origin_slug?: string | null; origin_source_id?: string | null; origin_field?: string | null }>;
+  if (typeof source.executeRaw === 'function') {
+    const [rawPage] = await source.executeRaw<{ links: unknown }>(
+      `SELECT COALESCE((SELECT json_agg(json_build_object('from_slug', f.slug, 'to_slug', t.slug, 'to_source_id', t.source_id, 'context', pl.context, 'link_type', pl.link_type,
+                                  'link_source', pl.link_source, 'origin_slug', o.slug, 'origin_source_id', o.source_id, 'origin_field', pl.origin_field) ORDER BY pl.id)
+                          FROM links pl JOIN pages f ON f.id = pl.from_page_id JOIN pages t ON t.id = pl.to_page_id
+                          LEFT JOIN pages o ON o.id = pl.origin_page_id
+                         WHERE pl.from_page_id = p.id AND t.deleted_at IS NULL AND (pl.origin_page_id IS NULL OR o.deleted_at IS NULL)), '[]'::json) AS links
+         FROM pages p WHERE p.slug = $1 AND p.source_id = $2 AND p.deleted_at IS NULL`,
+      [page.slug, page.source_id],
+    );
+    const parsed = rawPage ? (typeof rawPage.links === 'string' ? JSON.parse(rawPage.links) : rawPage.links) : [];
+    links = Array.isArray(parsed) ? parsed : [];
+  } else {
+    links = await source.getLinks(page.slug, { sourceId: page.source_id });
+  }
+  if (typeof target.executeRaw === 'function') {
+    await target.executeRaw(
+      `DELETE FROM links WHERE from_page_id = (SELECT id FROM pages WHERE slug = $1 AND source_id = $2)`,
+      [page.slug, page.source_id],
+    );
+  }
   let copied = 0;
   for (const link of links) {
     const toSourceId = link.to_source_id ?? page.source_id;
     if (failedKeys.has(makeManifestKey(toSourceId, link.to_slug))) continue;
-    await target.addLink(
-      link.from_slug, link.to_slug,
-      link.context, link.link_type,
-      undefined, undefined, undefined,
-      { fromSourceId: page.source_id, toSourceId },
-    );
+    const originSourceId = link.origin_source_id ?? page.source_id;
+    if (link.origin_slug && failedKeys.has(makeManifestKey(originSourceId, link.origin_slug))) continue;
+    if (link.link_source === null && typeof target.executeRaw === 'function') {
+      await target.executeRaw(
+        `WITH ep AS (
+           SELECT (SELECT id FROM pages WHERE slug = $1 AND source_id = $2) AS from_id,
+                  (SELECT id FROM pages WHERE slug = $3 AND source_id = $4) AS to_id,
+                  (SELECT id FROM pages WHERE slug = $5 AND source_id = $6) AS origin_id
+         )
+         INSERT INTO links (from_page_id, to_page_id, link_type, context, link_source, origin_page_id, origin_field)
+         SELECT ep.from_id, ep.to_id, $7, $8, NULL, ep.origin_id, $9 FROM ep
+          WHERE ep.from_id IS NOT NULL AND ep.to_id IS NOT NULL AND ($5::text IS NULL OR ep.origin_id IS NOT NULL)
+         ON CONFLICT (from_page_id, to_page_id, link_type, link_source, origin_page_id) DO UPDATE SET
+           context = EXCLUDED.context, origin_field = EXCLUDED.origin_field`,
+        [link.from_slug, page.source_id, link.to_slug, toSourceId, link.origin_slug ?? null, originSourceId, link.link_type || '', link.context ?? null, link.origin_field ?? null],
+      );
+    } else {
+      await target.addLink(
+        link.from_slug, link.to_slug,
+        link.context ?? undefined, link.link_type,
+        link.link_source ?? undefined, link.origin_slug ?? undefined, link.origin_field ?? undefined,
+        { fromSourceId: page.source_id, toSourceId, originSourceId },
+      );
+    }
     copied++;
   }
   // Temporal typed edges: manual dated statements (add_link valid_from /
@@ -516,10 +551,12 @@ export async function copyPageToTarget(
   // #6286: the full row travels: origin, kind and provenance columns `Page` does not carry are read from the source row.
   const [row] = await source.executeRaw<{ page_kind: PageKind | null; source_path: string | null; effective_date: Date | string | null; effective_date_source: EffectiveDateSource | null;
     import_filename: string | null; source_kind: string | null; source_uri: string | null; ingested_via: string | null; ingested_at: Date | string | null; sealed: boolean;
-    content_author: string | null }>(
+    content_author: string | null; raw_timeline: unknown }>(
     `SELECT page_kind,source_path,effective_date,effective_date_source,import_filename,source_kind,source_uri,ingested_via,ingested_at,
             CASE WHEN content_author_hash = content_hash AND content_hash = $3 THEN content_author END AS content_author,
-            text_projection_revision IS NOT DISTINCT FROM knowledge_revision AS sealed
+            text_projection_revision IS NOT DISTINCT FROM knowledge_revision AS sealed,
+            COALESCE((SELECT json_agg(json_build_object('date', te.date::text, 'source', te.source, 'summary', te.summary, 'detail', te.detail) ORDER BY te.date DESC, te.id DESC)
+                        FROM timeline_entries te WHERE te.page_id = pages.id AND te.event_page_id IS NULL), '[]'::json) AS raw_timeline
        FROM pages WHERE slug=$1 AND source_id=$2`, [page.slug, page.source_id ?? 'default', page.content_hash ?? null]);
   const asDate = (value: Date | string | null | undefined) => value == null ? null : value instanceof Date ? value : new Date(value);
   await target.putPage(page.slug, nullifyUndefinedColumns({
@@ -578,7 +615,18 @@ export async function copyPageToTarget(
   // in both engines, so a page with a longer history silently lost everything
   // past its newest 100 entries — pass an explicit unbounded limit (max int4,
   // safely above any real per-page timeline).
-  const timeline = await source.getTimeline(page.slug, { ...sourceOpts, limit: 2_147_483_647 });
+  const rawTimeline = row?.raw_timeline == null
+    ? null
+    : (typeof row.raw_timeline === 'string' ? JSON.parse(row.raw_timeline) : row.raw_timeline) as Array<{ date: string; source: string; summary: string; detail: string }>;
+  const timeline = Array.isArray(rawTimeline)
+    ? rawTimeline
+    : await source.getTimeline(page.slug, { ...sourceOpts, limit: 2_147_483_647 });
+  if (typeof target.executeRaw === 'function') {
+    await target.executeRaw(
+      'DELETE FROM timeline_entries WHERE page_id = (SELECT id FROM pages WHERE slug = $1 AND source_id = $2) AND event_page_id IS NULL',
+      [page.slug, page.source_id ?? 'default'],
+    );
+  }
   for (const entry of timeline) {
     await target.addTimelineEntry(page.slug, {
       date: entry.date,
@@ -1048,7 +1096,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
       completed_slugs: [],
       target_engine: opts.targetEngine,
       target_id: targetId,
-      schema_version: 2,
+      schema_version: 3,
       started_at: new Date().toISOString(),
     };
   }
@@ -1154,6 +1202,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
       linksCopied += await copyPageLinksToTarget(sourceEngine, targetEngine, page, failedKeys);
       progress.tick(1);
     }
+    rowCounts.timeline_entries += await copyMigrationEventTimeline(sourceEngine, targetEngine, failedKeys);
     progress.finish();
 
     // Copy facts (#4350): hot memory has no markdown mirror for
@@ -1163,6 +1212,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     factsResult = await copyMigrationFacts(sourceEngine, targetEngine, () => progress.tick(1));
     openLoopsResult = await copyMigrationSimpleTable(sourceEngine, targetEngine, 'open_loops', () => progress.tick(1));
     loopSuppressionsResult = await copyMigrationSimpleTable(sourceEngine, targetEngine, 'loop_suppressions', () => progress.tick(1));
+    await copyMigrationNeedsRederive(sourceEngine, targetEngine);
     progress.finish();
     loopRowsFailed = reportLoopRowFailures({ open_loops: openLoopsResult, loop_suppressions: loopSuppressionsResult }, opts);
     if (factsResult.failed.length > 0) {
@@ -1310,9 +1360,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     // counts. Both sides use the identical predicate.
     let sourceTimelineCount: number | undefined;
     try {
-      const rows = await sourceEngine.executeRaw<{ count: string }>(COPIED_TIMELINE_COUNT_SQL);
-      sourceTimelineCount = Number(rows[0]?.count ?? NaN);
-      if (!Number.isFinite(sourceTimelineCount)) sourceTimelineCount = undefined;
+      sourceTimelineCount = await countCopiedTimeline(sourceEngine);
     } catch { /* older schema: skip the timeline parity check */ }
     await verifyTarget(targetEngine, sourceStats.page_count, sourceTimelineCount);
   } catch (e) {
@@ -1328,7 +1376,9 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
  * migration copies listPages() output, which excludes soft-deleted pages, so
  * whole-table counts false-WARNed whenever a soft-deleted page still owned
  * timeline rows on the source. Shared by the source read and verifyTarget so
- * the two sides can never drift; throws on pre-deleted_at schemas, which the
+ * the two sides can never drift; an event row whose event page is soft-deleted
+ * is not copied (copyMigrationEventTimeline), so it is not counted either;
+ * throws on pre-deleted_at schemas, which the
  * callers' try/catch already fail-opens to "skip the parity check".
  * Exported for the test surface only.
  */
@@ -1336,7 +1386,14 @@ export const COPIED_TIMELINE_COUNT_SQL =
   `SELECT count(*)::text AS count
      FROM timeline_entries te
      JOIN pages p ON p.id = te.page_id
-    WHERE p.deleted_at IS NULL`;
+     LEFT JOIN pages ep ON ep.id = te.event_page_id
+    WHERE p.deleted_at IS NULL AND (te.event_page_id IS NULL OR ep.deleted_at IS NULL)`;
+
+async function countCopiedTimeline(engine: BrainEngine): Promise<number | undefined> {
+  const rows = await engine.executeRaw<{ count: string }>(COPIED_TIMELINE_COUNT_SQL);
+  const count = Number(rows[0]?.count ?? NaN);
+  return Number.isFinite(count) ? count : undefined;
+}
 
 /**
  * Lightweight doctor-style verify run against the migrated target.
@@ -1357,8 +1414,7 @@ async function verifyTarget(engine: BrainEngine, expectedPages: number, expected
   // the copied (live) page set on BOTH sides — see COPIED_TIMELINE_COUNT_SQL.
   if (expectedTimelineEntries !== undefined) {
     try {
-      const rows = await engine.executeRaw<{ count: string }>(COPIED_TIMELINE_COUNT_SQL);
-      const targetTimeline = Number(rows[0]?.count ?? NaN);
+      const targetTimeline = (await countCopiedTimeline(engine)) ?? NaN;
       if (targetTimeline === expectedTimelineEntries) {
         console.log(`  ok  timeline entries: ${targetTimeline} (matches source)`);
       } else {

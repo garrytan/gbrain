@@ -17,6 +17,7 @@ import { opError, type Operation, type OperationContext } from './contract.ts';
 import type { McpCall } from '../agent-output.ts';
 import { opTransport, paramUse, readFix } from './op-fix.ts';
 import { readHolders, readPolicyOpts } from './context.ts';
+import { isPageHiddenByRederive } from '../eligibility/sql.ts';
 import { storedTrustTier, type TrustTier, type WriteOrigin } from '../trust/tier.ts';
 import { ownerOnlyTakeAllowedSql, ownerOnlyTimelineAllowedSql, privateFactFilterForReader, worldOnlyFacts } from '../search/private-visibility.ts';
 
@@ -161,7 +162,7 @@ const get_write_attribution: Operation = {
     }
     const policy = await readPolicyOpts(ctx);
     const page = await ctx.engine.getPage(slug, policy);
-    if (!page?.id) {
+    if (!page?.id || await isPageHiddenByRederive(ctx.engine, page)) {
       throw opError('page_not_found', `No page '${slug}' is visible to this caller.`,
         'Find the exact slug by searching (fix), then call again with it. Pages outside your source grant read as missing.',
         { docs: DOCS, ...(SLUG.test(slug) ? { fix: readFix('Searches for pages near the slug you passed.', { argv: ['gbrain', 'search', slug], mcp: { tool: 'search', arguments: { query: slug } } }) } : {}) });
