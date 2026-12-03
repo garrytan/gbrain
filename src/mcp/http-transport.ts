@@ -49,7 +49,7 @@ import { qmMemoryToolResult } from '../core/ops/qm-memory.ts';
 import { isCallable, publishGatesFromDisabled } from '../core/ops/callable.ts';
 import type { AuthInfo } from '../core/operations.ts';
 import { VERSION } from '../version.ts';
-import { audienceRefusal, dispatchToolCall, requestLogStatusForResult, errorResult } from './dispatch.ts';
+import { audienceRefusal, dispatchToolCall, requestLogStatusForResult, errorResult, type DispatchOpts } from './dispatch.ts';
 import { GBRAIN_CLIENT_HEADER, isGbrainThinClient, resolveResultRowsMode, resultRowsForRequest } from './result-rows.ts';
 import { parseStrictParamsMode } from './validate-params.ts';
 import { filterOpsForSurface, clampSurface, advertisedOps, resolveAdvertisedSurface, type McpSurface } from './surface.ts';
@@ -219,6 +219,15 @@ function qmAudienceRefusal(req: Request, body: { method?: string; params?: any; 
 async function healthProbe(engine: BrainEngine, sql: ReturnType<typeof sqlQueryForEngine>): Promise<void> {
   if (rustHttpServing(engine as never)) await engine.getConfig('version');
   else await sql`SELECT 1`;
+}
+
+/** The result of one resources/list or resources/read of the legacy HTTP transport, read in `principalSession` when the multi-user gate opened one; throws for an unknown or unavailable resource. */
+async function readResource(engine: BrainEngine, method: string, uri: unknown, auth: AuthInfo, ctx: Pick<DispatchOpts, 'sourceId' | 'allowedOps' | 'surface' | 'config'> & { fileConfig?: Parameters<typeof resolveAuthCapabilities>[2] | null },
+  principalSession: DispatchOpts['principalSession']) {
+  const resources = createSkillResources(engine, async () => ({ ...(principalSession ? { principalSession } : {}), remote: true, transport: 'http', auth, sourceId: ctx.sourceId, allowedOps: ctx.allowedOps, surface: ctx.surface, config: ctx.config }));
+  if (method === 'resources/list') return { resources: [{ uri: CAPABILITIES_URI, name: 'GBrain capabilities', mimeType: 'application/json' }, ...await resources.list()] };
+  if (uri !== CAPABILITIES_URI) return await resources.read(uri as string, principalSession);
+  return { contents: [{ uri: CAPABILITIES_URI, mimeType: 'application/json', text: JSON.stringify(await resolveAuthCapabilities(auth, engine, ctx.fileConfig ?? { engine: engine.kind })) }] };
 }
 
 export async function startHttpTransport(opts: HttpTransportOptions) {
@@ -506,22 +515,11 @@ export async function startHttpTransport(opts: HttpTransportOptions) {
       if (method === 'resources/list' || method === 'resources/read') {
         // A multi-user Rust brain gates a resource request as it gates a tool call: the refusal comes before anything is listed or read.
         try {
-          return await withHttpResourceSession(engine, auth.auth?.token, async principalSession => {
-            const resources = createSkillResources(engine, async () => ({ ...(principalSession ? { principalSession } : {}), remote: true, transport: 'http',
-              auth: auth.auth!, sourceId: auth.sourceId ?? 'default', allowedOps: surfaceAllowedOps, surface, config: operationConfig }));
-            try {
-              const result = method === 'resources/list'
-                ? { resources: [{ uri: CAPABILITIES_URI, name: 'GBrain capabilities', mimeType: 'application/json' }, ...await resources.list()] }
-                : params?.uri === CAPABILITIES_URI
-                  ? { contents: [{ uri: CAPABILITIES_URI, mimeType: 'application/json', text: JSON.stringify(await resolveAuthCapabilities(auth.auth!, engine, fileConfig ?? { engine: engine.kind })) }] }
-                  : await resources.read(params?.uri, principalSession);
-              logRequest(auth.tokenName!, method, 'success', Date.now() - startedMs);
-              return Response.json({ jsonrpc: '2.0', id, result }, { headers: corsHeaders(origin) });
-            } catch {
-              logRequest(auth.tokenName!, method, 'error', Date.now() - startedMs);
-              return Response.json({ jsonrpc: '2.0', id, error: { code: -32602, message: 'Unknown or unavailable resource' } }, { headers: corsHeaders(origin) });
-            }
-          }, auth.auth?.member, auth.auth?.principal?.kind === 'legacy_token' ? auth.auth.grantRevision : undefined, auth.auth?.principal);
+          const read = await withHttpResourceSession(engine, auth.auth?.token, principalSession => readResource(engine, method, params?.uri, auth.auth!, { sourceId: auth.sourceId ?? 'default',
+            allowedOps: surfaceAllowedOps, surface, config: operationConfig, fileConfig }, principalSession).then(result => ({ result }), () => null),
+            auth.auth?.member, auth.auth?.principal?.kind === 'legacy_token' ? auth.auth.grantRevision : undefined, auth.auth?.principal);
+          logRequest(auth.tokenName!, method, read ? 'success' : 'error', Date.now() - startedMs);
+          return Response.json({ jsonrpc: '2.0', id, ...(read ?? { error: { code: -32602, message: 'Unknown or unavailable resource' } }) }, { headers: corsHeaders(origin) });
         } catch (error) {
           const refused = resourceRefusal(error);
           if (!refused) throw error;
