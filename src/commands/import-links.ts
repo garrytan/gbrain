@@ -87,8 +87,9 @@ export async function extractImportLinks(
     if (isEngineCapabilityRefusal(e)) throw e;
     if (opts.signal?.aborted) return null;
     if (requestSignal()?.aborted) throw e;
+    const sourceFlag = opts.sourceId && opts.sourceId !== 'default' ? ` --source-id ${opts.sourceId}` : '';
     console.error(
-      `  Warning: post-import link extraction did not finish (${e instanceof Error ? e.message : String(e)}); run 'gbrain extract --stale' to retry.`,
+      `  Warning: post-import link extraction did not finish (${e instanceof Error ? e.message : String(e)}); run 'gbrain extract --stale --include-frontmatter${sourceFlag}' to retry.`,
     );
     return null;
   }
@@ -111,7 +112,7 @@ export function importLinksSummaryLines(links: ImportLinkExtractionSummary | nul
   const lines = [`  ${links.linksCreated} links extracted (${links.pagesProcessed} pages)`];
   if (links.staleRemaining > 0) {
     lines.push(
-      `  ${links.staleRemaining} page(s) still pending link extraction — run 'gbrain extract --stale${sourceId ? ` --source-id ${sourceId}` : ''}' to finish`,
+      `  ${links.staleRemaining} page(s) still pending link extraction — run 'gbrain extract --stale --include-frontmatter${sourceId ? ` --source-id ${sourceId}` : ''}' to finish`,
     );
   }
   return lines;

@@ -103,7 +103,18 @@ async function runCli(
     Object.entries(process.env).filter(
       ([k]) =>
         !k.startsWith('GBRAIN_')
-        && !['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'VOYAGE_API_KEY', 'JEV_TYPESAFE_API_KEY'].includes(k),
+        && !k.startsWith('PG')
+        && ![
+          'DATABASE_URL',
+          'SUPABASE_DB_URL',
+          'DIRECT_DATABASE_URL',
+          'DATABASE_DIRECT_URL',
+          'OPENAI_API_KEY',
+          'ANTHROPIC_API_KEY',
+          'GEMINI_API_KEY',
+          'VOYAGE_API_KEY',
+          'JEV_TYPESAFE_API_KEY',
+        ].includes(k),
     ),
   ) as Record<string, string>;
   const proc = Bun.spawn(['bun', 'run', `${REPO}/src/cli.ts`, ...args], {
@@ -524,7 +535,7 @@ describe('gbrain import extracts wikilink and frontmatter graph edges by default
     expect(importLinksJsonFields(partial)).toEqual({ links_created: 4, links_stale_remaining: 7 });
     expect(importLinksSummaryLines(partial, 'notes')).toEqual([
       '  4 links extracted (2 pages)',
-      "  7 page(s) still pending link extraction — run 'gbrain extract --stale --source-id notes' to finish",
+      "  7 page(s) still pending link extraction — run 'gbrain extract --stale --include-frontmatter --source-id notes' to finish",
     ]);
     expect(importLinksJsonFields({ linksCreated: 4, pagesProcessed: 2, staleRemaining: 0 })).toEqual({ links_created: 4 });
   }, 60_000);
