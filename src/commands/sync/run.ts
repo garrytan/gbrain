@@ -357,6 +357,7 @@ async function resolveCliSyncSource(
       repoPath,
       srcSubpath,
       noEmbed,
+      dryRun,
       explicitSource: Boolean(explicitSource),
     });
   }

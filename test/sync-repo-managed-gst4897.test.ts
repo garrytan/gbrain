@@ -238,7 +238,7 @@ describe('GST-4897: gbrain sync --repo <path> on managed brains', () => {
     expect(r2.status).toBe(1);
     const env2 = parseJsonEnvelope(r2.stdout);
     expect(env2.code).toBe('source_changed');
-    expect(env2.fix?.argv).toEqual(['gbrain', 'sync', '--no-pull', '--source', 'notes-alpha', '--brain', 'host']);
+    expect(env2.fix?.argv).toEqual(['gbrain', 'sync', '--no-pull', '--no-embed', '--source', 'notes-alpha', '--brain', 'host']);
     expect(runFixArgv(home, env2.fix.argv).status).toBe(0);
 
     // Explicit --source default with unregistered plain dir
@@ -328,6 +328,113 @@ describe('GST-4897: gbrain sync --repo <path> on managed brains', () => {
     expect(bareEnv.code).toBe('sync_not_applicable');
     expect(bareEnv.reason).toBe('content_directory');
   }, 120_000);
+
+  test('enclosing parent redirects single Git/plain child preserving --dry-run/--no-embed, and lists multiple children without suggesting overlapping sources add', () => {
+    const { root, home } = initFreshHome();
+    const parentGit = join(root, 'workspace-git');
+    mkdirSync(parentGit, { recursive: true });
+    const childGit = makeGitRepo(parentGit, 'child-git', 'Alice Example', 'alice-example');
+    expect(runCli(home, ['sources', 'add', 'child-git', '--path', childGit]).status).toBe(0);
+
+    // Single Git child: --dry-run --no-embed preserved on redirect Fix
+    const dryRedirect = runCli(home, ['sync', '--repo', parentGit, '--dry-run', '--no-embed', '--json']);
+    expect(dryRedirect.status).toBe(1);
+    const dryEnv = parseJsonEnvelope(dryRedirect.stdout);
+    expect(dryEnv.code).toBe('source_changed');
+    expect(dryEnv.fix?.argv).toEqual(['gbrain', 'sync', '--no-pull', '--dry-run', '--no-embed', '--source', 'child-git', '--brain', 'host']);
+    expect(runFixArgv(home, dryEnv.fix.argv).status).toBe(0);
+
+    // Single Git child without dry-run: Fix runs verbatim and syncs
+    const gitRedirect = runCli(home, ['sync', '--repo', parentGit, '--json']);
+    expect(gitRedirect.status).toBe(1);
+    const gitEnv = parseJsonEnvelope(gitRedirect.stdout);
+    expect(gitEnv.code).toBe('source_changed');
+    expect(gitEnv.fix?.argv).toEqual(['gbrain', 'sync', '--no-pull', '--no-embed', '--source', 'child-git', '--brain', 'host']);
+    expect(runFixArgv(home, gitEnv.fix.argv).status).toBe(0);
+
+    // Single plain-dir child: no --no-pull on redirect Fix
+    const parentPlain = join(root, 'workspace-plain');
+    mkdirSync(parentPlain, { recursive: true });
+    const childPlain = makePlainDir(parentPlain, 'child-plain', 'Bob Example', 'bob-example');
+    expect(runCli(home, ['sources', 'add', 'child-plain', '--path', childPlain]).status).toBe(0);
+    const plainRedirect = runCli(home, ['sync', '--repo', parentPlain, '--json']);
+    expect(plainRedirect.status).toBe(1);
+    const plainEnv = parseJsonEnvelope(plainRedirect.stdout);
+    expect(plainEnv.code).toBe('source_changed');
+    expect(plainEnv.fix?.argv).toEqual(['gbrain', 'sync', '--no-embed', '--source', 'child-plain', '--brain', 'host']);
+    expect(runFixArgv(home, plainEnv.fix.argv).status).toBe(0);
+
+    // Parent enclosing two registered sources: never offers overlapping `sources add`
+    const multiParent = join(root, 'workspace-multi');
+    mkdirSync(multiParent, { recursive: true });
+    const childA = makeGitRepo(multiParent, 'sub-a', 'Carol Example', 'carol-example');
+    const childB = makeGitRepo(multiParent, 'sub-b', 'Dana Example', 'dana-example');
+    expect(runCli(home, ['sources', 'add', 'sub-a', '--path', childA]).status).toBe(0);
+    expect(runCli(home, ['sources', 'add', 'sub-b', '--path', childB]).status).toBe(0);
+    const multiRes = runCli(home, ['sync', '--repo', multiParent, '--json']);
+    expect(multiRes.status).toBe(1);
+    const multiEnv = parseJsonEnvelope(multiRes.stdout);
+    expect(multiEnv.code).toBe('source_changed');
+    expect(multiEnv.message).toContain('sub-a');
+    expect(multiEnv.message).toContain('sub-b');
+    expect(multiEnv.fix?.argv).toEqual(['gbrain', 'sources', 'list', '--json', '--brain', 'host']);
+    expect(runFixArgv(home, multiEnv.fix.argv).status).toBe(0);
+  }, 240_000);
+
+  test('--dry-run on unregistered repo/folder never emits executable write fix, and missing --src-subpath never widens to parent root', () => {
+    const { root, home } = initFreshHome();
+    const gitRepo = makeGitRepo(root, 'dry-git', 'Alice Example', 'alice-example');
+    const plainDir = makePlainDir(root, 'dry-plain', 'Bob Example', 'bob-example');
+
+    // --dry-run on unregistered git repo emits read-only sources list, never sources add
+    const dryGit = runCli(home, ['sync', '--repo', gitRepo, '--dry-run', '--json']);
+    expect(dryGit.status).toBe(1);
+    const dryGitEnv = parseJsonEnvelope(dryGit.stdout);
+    expect(dryGitEnv.code).toBe('sync_not_applicable');
+    expect(dryGitEnv.reason).toBe('unregistered_repo');
+    expect(dryGitEnv.fix?.argv).toEqual(['gbrain', 'sources', 'list', '--json', '--brain', 'host']);
+
+    // --dry-run on unregistered plain dir emits read-only sources list, never import
+    const dryPlain = runCli(home, ['sync', '--repo', plainDir, '--dry-run', '--json']);
+    expect(dryPlain.status).toBe(1);
+    const dryPlainEnv = parseJsonEnvelope(dryPlain.stdout);
+    expect(dryPlainEnv.code).toBe('sync_not_applicable');
+    expect(dryPlainEnv.reason).toBe('unregistered_repo');
+    expect(dryPlainEnv.fix?.argv).toEqual(['gbrain', 'sources', 'list', '--json', '--brain', 'host']);
+
+    // Missing --src-subpath refuses that exact subpath (not_found), never widens to gitRepo
+    const badSub = runCli(home, ['sync', '--repo', gitRepo, '--src-subpath', 'typo-dir', '--json']);
+    expect(badSub.status).toBe(1);
+    const badSubEnv = parseJsonEnvelope(badSub.stdout);
+    expect(badSubEnv.code).toBe('not_found');
+    expect(badSubEnv.message).toContain('typo-dir');
+    expect(badSubEnv.fix?.argv).toEqual(['gbrain', 'sources', 'list', '--json', '--brain', 'host']);
+
+    // Non-directory --src-subpath refuses invalid_params, never widens to gitRepo
+    const fileSub = runCli(home, ['sync', '--repo', gitRepo, '--src-subpath', 'people/alice-example.md', '--json']);
+    expect(fileSub.status).toBe(2);
+    const fileSubEnv = parseJsonEnvelope(fileSub.stdout);
+    expect(fileSubEnv.code).toBe('invalid_params');
+    expect(fileSubEnv.fix?.argv).toEqual(['gbrain', 'sources', 'list', '--json', '--brain', 'host']);
+  }, 180_000);
+
+  test('active DB-only non-default source prevents unscoped plain-dir Fix from writing into default', () => {
+    const { root, home } = initFreshHome();
+    const plainDir = makePlainDir(root, 'db-only-plain', 'Alice Example', 'alice-example');
+
+    // Create an active DB-only non-default source (no --path)
+    const addDbOnly = runCli(home, ['sources', 'add', 'db-notes']);
+    expect(addDbOnly.status).toBe(0);
+
+    const res = runCli(home, ['sync', '--repo', plainDir, '--json']);
+    expect(res.status).toBe(1);
+    const env = parseJsonEnvelope(res.stdout);
+    expect(env.code).toBe('sync_not_applicable');
+    expect(env.reason).toBe('unregistered_repo');
+    expect(env.fix?.argv).toEqual(['gbrain', 'sources', 'add', 'db-only-plain', '--path', plainDir, '--brain', 'host']);
+    expect(runFixArgv(home, env.fix.argv).status).toBe(0);
+    expect(runCli(home, ['sync', '--repo', plainDir]).status).toBe(0);
+  }, 180_000);
 
   test('CLI help accurately documents sync --source and sync --repo', () => {
     const home = makeTempDir('gbrain-gst4897-help-');
