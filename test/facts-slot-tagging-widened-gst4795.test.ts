@@ -1608,6 +1608,39 @@ for (const backend of testBackends()) {
       expect(earlyInCharge).not.toBeNull();
       expect(earlyInCharge!.rows.map(r => r.fact).join('\n')).toContain('Nora Example');
 
+      // 6a2. Relative-duration phrase "two years ago" after entity does not become a department scope; scoped "operations two years ago" still isolates operations
+      await engine.executeRaw(
+        'INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from, dimension, value, value_hash, dim_status) VALUES ' +
+        "($1, 'companies/summit-crest-example', 'Lina Example led operations at Summit Crest Example.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2024-06-01T00:00:00Z'::timestamptz, 'lead:ops', 'Lina Example', $2, 'active')",
+        [sourceId, valueHash('Lina Example')],
+      );
+      await engine.executeRaw(
+        'INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from) VALUES ' +
+        "($1, 'companies/summit-crest-example', 'Summit Crest Example ran a customer-led survey in 2025.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2025-04-01T00:00:00Z'::timestamptz), " +
+        "($1, 'companies/summit-crest-example', 'Summit Crest Example hosted instructor-led training in 2025.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2025-05-01T00:00:00Z'::timestamptz)",
+        [sourceId],
+      );
+      const twoYearsAgoInCharge = await readSlotHistory(engine, 'Who was in charge of Summit Crest Example two years ago?', scope, readScope, AS_OF);
+      expect(twoYearsAgoInCharge).not.toBeNull();
+      const twoYearsAgoText = twoYearsAgoInCharge!.rows.map(r => r.fact).join('\n');
+      expect(twoYearsAgoText).toContain('Nora Example');
+      expect(twoYearsAgoText).toContain('Lina Example');
+      expect(twoYearsAgoText).not.toContain('customer-led survey');
+      expect(twoYearsAgoText).not.toContain('instructor-led training');
+
+      const inCharge2022 = await readSlotHistory(engine, 'Who was in charge of Summit Crest Example in 2022?', scope, readScope, AS_OF);
+      expect(inCharge2022).not.toBeNull();
+      const inCharge2022Text = inCharge2022!.rows.map(r => r.fact).join('\n');
+      expect(inCharge2022Text).toContain('Nora Example');
+      expect(inCharge2022Text).not.toContain('customer-led survey');
+      expect(inCharge2022Text).not.toContain('instructor-led training');
+
+      const opsTwoYearsAgo = await readSlotHistory(engine, "Who was in charge of Summit Crest Example's operations two years ago?", scope, readScope, AS_OF);
+      expect(opsTwoYearsAgo).not.toBeNull();
+      const opsTwoYearsAgoText = opsTwoYearsAgo!.rows.map(r => r.fact).join('\n');
+      expect(opsTwoYearsAgoText).toContain('Lina Example');
+      expect(opsTwoYearsAgoText).not.toContain('Owen Example');
+
       // 6b. "Who ran <Company> before 2024?" retains active/passive entity-object leads while excluding hyphenated compounds & passive prepositional mentions
       await engine.executeRaw(
         'INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from) VALUES ' +
