@@ -281,21 +281,24 @@ export function estimateCost(
 export function formatCostEstimate(
   numCalls: number,
   modelFull: string,
-): { costUsd: number | null; effectiveMaxTokens: number; line: string } {
+  inputTokensPerCall = 1000,
+): { costUsd: number | null; effectiveMaxTokens: number; inputTokensPerCall: number; line: string } {
   const normalized = normalizeModelFull(modelFull);
   const effectiveMaxTokens = effectiveMaxOutputTokens(normalized);
-  const costUsd = estimateCost(numCalls, normalized, 1000, effectiveMaxTokens);
+  const costUsd = estimateCost(numCalls, normalized, inputTokensPerCall, effectiveMaxTokens);
   if (costUsd === null) {
     return {
       costUsd: null,
       effectiveMaxTokens,
-      line: `Estimated cost: unknown (${normalized} is not in canonical pricing; ${numCalls} LLM calls at up to ${effectiveMaxTokens} output tokens/call).`,
+      inputTokensPerCall,
+      line: `Estimated cost: unknown (${normalized} is not in canonical pricing; ${numCalls} LLM calls assuming ~${inputTokensPerCall} input and up to ${effectiveMaxTokens} output tokens/call).`,
     };
   }
   return {
     costUsd,
     effectiveMaxTokens,
-    line: `Estimated worst-case cost: ~$${costUsd.toFixed(2)} for ${numCalls} LLM calls via ${normalized} (up to ${effectiveMaxTokens} output tokens/call).`,
+    inputTokensPerCall,
+    line: `Estimated cost: ~$${costUsd.toFixed(2)} for ${numCalls} LLM calls via ${normalized} (assuming ~${inputTokensPerCall} input and up to ${effectiveMaxTokens} output tokens/call).`,
   };
 }
 
@@ -476,8 +479,13 @@ and 'correct_lenient' (predicted and expected are in the same dispatcher area).
 Summary reports both.
 `;
 
-async function maybePromptCost(numCalls: number, modelFull: string, autoConfirm: boolean): Promise<boolean> {
-  const { line } = formatCostEstimate(numCalls, modelFull);
+async function maybePromptCost(
+  numCalls: number,
+  modelFull: string,
+  autoConfirm: boolean,
+  inputTokensPerCall = 1000,
+): Promise<boolean> {
+  const { line } = formatCostEstimate(numCalls, modelFull, inputTokensPerCall);
   process.stderr.write(`${line}\n`);
   if (autoConfirm) return true;
   if (!process.stdin.isTTY) {
@@ -566,7 +574,12 @@ export async function main(argv: string[]): Promise<number> {
 
   // Cost-estimate prompt (skipped for tiny --limit runs to keep dev iteration fast).
   if (totalCalls >= 20) {
-    const proceed = await maybePromptCost(totalCalls, modelFull, args.yes);
+    const totalPromptChars = workQueue.reduce(
+      (sum, t) => sum + buildPrompt(variants[t.variant], t.fixture.intent).length,
+      0,
+    );
+    const estInputTokens = Math.max(1, Math.ceil(totalPromptChars / (workQueue.length * 4)));
+    const proceed = await maybePromptCost(totalCalls, modelFull, args.yes, estInputTokens);
     if (!proceed) {
       process.stderr.write('Aborted.\n');
       return 1;

@@ -179,6 +179,12 @@ test('estimateCost + formatCostEstimate price the effective output cap across pr
   const sol = formatCostEstimate(225, 'openai:gpt-6.2-sol');
   expect(sol.effectiveMaxTokens).toBe(64);
   expect(sol.costUsd!).toBeCloseTo(0.594, 3);
+  expect(sol.line).toContain('~1000 input');
+  expect(sol.line).not.toContain('worst-case');
+
+  const solLargePrompt = formatCostEstimate(225, 'openai:gpt-6.2-sol', 2000);
+  expect(solLargePrompt.costUsd!).toBeCloseTo(1.044, 3);
+  expect(solLargePrompt.line).toContain('~2000 input');
 });
 
 test('hashContent: produces stable 16-char hex prefix', () => {
@@ -419,6 +425,60 @@ test('summarizeRuns counts truncated trials as misses and matches rescore.mjs on
     // cells: [variant, strict held-out, strict training, lenient held-out, lenient training]
     expect(cells[1]).toBe('50.0% ± 0.0%');
     expect(cells[3]).toBe('50.0% ± 0.0%');
+
+    // ASCII '->' dispatcher variant: same-area lenient hit + truncated miss must match 0% strict / 50% lenient in both live and rescore.mjs.
+    const asciiVariantContent = '- **Brain ops**: manage pages -> `brain-ops` (dispatcher for: enrich, query)\n';
+    writeFileSync(join(dir, 'ascii-area.md'), asciiVariantContent, 'utf8');
+    const dispatcherLists = parseDispatcherLists(asciiVariantContent);
+    const asciiRows: RunRow[] = [
+      {
+        kind: 'run',
+        fixture_id: 0,
+        corpus: 'held_out',
+        variant: 'ascii-area' as RunRow['variant'],
+        seed: 1,
+        predicted: 'query',
+        expected: 'enrich',
+        correct: scoreFixture('query', 'enrich'),
+        correct_lenient: scoreFixtureLenient('query', 'enrich', dispatcherLists),
+        stop_reason: 'stop',
+        model: 'anthropic:claude-opus-5-5',
+        input_tokens: 100,
+        output_tokens: 5,
+        latency_ms: 10,
+        ts: '2026-12-03T00:00:03.000Z',
+      },
+      {
+        kind: 'run',
+        fixture_id: 1,
+        corpus: 'held_out',
+        variant: 'ascii-area' as RunRow['variant'],
+        seed: 1,
+        predicted: '',
+        expected: 'enrich',
+        correct: 0,
+        correct_lenient: 0,
+        stop_reason: 'length',
+        truncated: true,
+        model: 'anthropic:claude-opus-5-5',
+        input_tokens: 100,
+        output_tokens: 2048,
+        latency_ms: 20,
+        ts: '2026-12-03T00:00:04.000Z',
+      },
+    ];
+    const asciiSummary = summarizeRuns(asciiRows, ['ascii-area']);
+    expect(asciiSummary.strictSummary['ascii-area'].held_out).toEqual([0]);
+    expect(asciiSummary.lenientSummary['ascii-area'].held_out).toEqual([0.5]);
+
+    const asciiFile = join(dir, 'run-ascii.jsonl');
+    writeFileSync(asciiFile, [receipt, ...asciiRows].map(r => JSON.stringify(r)).join('\n') + '\n', 'utf8');
+    const asciiRes = spawnSync('node', [join(evalDir, 'rescore.mjs'), asciiFile, dir], { encoding: 'utf8' });
+    expect(asciiRes.status).toBe(0);
+    const asciiLine = asciiRes.stdout.split('\n').find(l => l.startsWith('ascii-area')) ?? '';
+    const asciiCells = asciiLine.split('|').map(c => c.trim());
+    expect(asciiCells[1]).toBe('0.0% ± 0.0%');
+    expect(asciiCells[3]).toBe('50.0% ± 0.0%');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
