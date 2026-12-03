@@ -700,6 +700,14 @@ export interface OperationContext {
   /** GST-4958: pre-PR gbrain-stdio-bridge without +compact-catalog (X-Gbrain-Client). Shape only, never authority. */
   legacyBridgeCatalog?: boolean;
   /**
+   * Opt-in full metadata and verbose card/delivery fields (`include_meta: true`
+   * or request `_meta.include_meta: true`). Remote MCP callers default to lean
+   * (false); trusted local CLI callers and thin clients default to full (true).
+   * Shape only, never authority: safety, trust, and active degraded signals
+   * always remain intact.
+   */
+  includeMeta?: boolean;
+  /**
    * Whether this caller can call `opName` on its surface right now: the MCP
    * dispatch predicate (the stdio session's surface after any `request_tools`
    * widening, the HTTP client's effective surface and scopes under the

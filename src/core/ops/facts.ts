@@ -6,6 +6,7 @@ import { loadSearchModeConfig, resolveSearchMode } from '../search/mode.ts';
 import { WRITE_REQUEST_PARAM } from '../persistence/params.ts';
 import { parseWriteRequestId } from '../persistence/preconditions.ts';
 import { countEvidenceTokens, deliverEvidence, effectivePlan, resolveEvidencePlan, type DeliveryMeta, type EvidencePlan } from '../search/evidence-delivery.ts';
+import { INCLUDE_META_PARAM, includeFullMeta, recallDeliveredField, shouldKeepDeliveryMeta } from '../lean-meta.ts';
 import { withFactDateHeaders } from '../search/evidence-date.ts';
 import { fenceTranscriptText, quoteFacts, quoteSearchRows } from '../search/transcript-quote.ts';
 import { randomUUID } from 'node:crypto';
@@ -302,14 +303,14 @@ const recall: Operation = {
   mutating: false,
   idempotent: true,
   outputRedaction: { retrieval: { localVerbatim: ['facts'] } },
-  description: 'Read facts by entity, since or session_id; `query` also searches pages. Remote callers: world facts only. One card: entity; reasoning: synthesize.',
+  description: 'Facts by entity, since or session_id; `query` also searches pages. Remote: world facts only. Card: entity; reasoning: synthesize.',
   params: {
-    entity: { type: 'string', description: 'Entity slug; its facts.' },
-    question: { type: 'string', description: 'Rank facts by relevance to it.' },
+    entity: { type: 'string', description: 'Entity slug.' },
+    question: { type: 'string', description: 'Rank facts by relevance.' },
     query: { type: 'string', description: 'Search pages and rank facts.' },
-    budget_tokens: { type: 'number', description: 'Token budget; facts pack first.' },
+    budget_tokens: { type: 'number', description: 'Token budget (facts first).' },
     budget_policy: { type: 'string', enum: ['facts_first', 'query_first'], description: 'Default facts_first.', fullSurfaceOnly: true },
-    source_id: { type: 'string', description: 'One readable source.' },
+    source_id: { type: 'string', description: 'One source.' },
     source_ids: { ...SOURCE_IDS_PARAM, fullSurfaceOnly: true },
     since: { type: 'string', description: 'ISO 8601 or "8 hours ago".' },
     include_undated: { type: 'boolean', description: 'With since: also facts with no event date saved inside the window.', fullSurfaceOnly: true },
@@ -321,6 +322,7 @@ const recall: Operation = {
     include_pending: { type: 'boolean', description: 'Pending count.', fullSurfaceOnly: true },
     return_unit: { type: 'string', enum: ['chunk', 'window', 'section', 'page', 'auto'], description: 'results[] unit (see search).', fullSurfaceOnly: true },
     return_window: { type: 'number', description: 'Window 1-3.', fullSurfaceOnly: true },
+    include_meta: INCLUDE_META_PARAM,
     min_trust: MIN_TRUST_PARAM,
     max_chars: { type: 'integer', minimum: MEMORY_RECALL_MAX_CHARS.min, description: `Cap on fact (then results) text, ${MEMORY_RECALL_MAX_CHARS.min}-${MEMORY_RECALL_MAX_CHARS.max}; whole items only, truncated says if cut.`, fullSurfaceOnly: true },
   },
@@ -601,6 +603,7 @@ const recall: Operation = {
     const budgetPacking = recallBudgetPacking(p.budget_policy, queryText, budgetTokens, { rows, packedFacts, searchResults, packedResults }, recallResultCost(delivery)), contested: ContestedLookup = {};
 
     let observedUnavailable = false;
+    const fullMeta = includeFullMeta(ctx, p);
     const out = {
       facts: await withDecideContested(ctx.engine, await withFactDateHeaders(ctx.engine, await stampRowTrust(ctx.engine, 'facts', packedFacts.map(r => ({ // #5575 A6 trust labels; GBRA-216 dp contested
         id: r.id,
@@ -647,19 +650,16 @@ const recall: Operation = {
       protocol_version: MEMORY_VERBS_VERSION,
       ...(queryText
         ? {
-            results: packedResults.map(r => ({
-              slug: r.slug,
-              title: r.title,
-              chunk: r.chunk_text,
-              evidence: r.evidence,
-              create_safety: r.create_safety,
-              provenance: r.slug,
-              // #4830: a row without a source takes the scope's single source; a federated read leaves it absent.
-              ...((r.source_id ?? scalarSource) ? { source_id: r.source_id ?? scalarSource } : {}),
-              ...(r.delivered ? { delivered: r.delivered } : {}), ...(r.quoted ? { quoted: r.quoted } : {}),
-              ...(r.relational ? { relational: r.relational } : {}),
-              ...(r.trust_tier ? { trust_tier: r.trust_tier, origin: r.origin, ...(r.unconfirmed ? { unconfirmed: true } : {}) } : {}),
-            })),
+            results: packedResults.map(r => {
+              const delivered = recallDeliveredField(r.delivered, fullMeta);
+              return {
+                slug: r.slug, title: r.title, chunk: r.chunk_text, evidence: r.evidence, create_safety: r.create_safety, provenance: r.slug,
+                ...((r.source_id ?? scalarSource) ? { source_id: r.source_id ?? scalarSource } : {}), // #4830: scalar source or absent on federated
+                ...(delivered ? { delivered } : {}), ...(r.quoted ? { quoted: r.quoted } : {}),
+                ...(r.relational ? { relational: r.relational } : {}),
+                ...(r.trust_tier ? { trust_tier: r.trust_tier, origin: r.origin, ...(r.unconfirmed ? { unconfirmed: true } : {}) } : {}),
+              };
+            }),
             ...(searchDegraded ? { search_degraded: searchDegraded } : {}),
             ...(searchDegraded ? {} : await searchAnswerFeedback(ctx, 'recall', packedResults)),
           }
@@ -668,7 +668,7 @@ const recall: Operation = {
         ? { budget_tokens: budgetTokens, budget_used: budgetUsed, dropped_count: droppedCount }
         : {}),
       ...(budgetPacking ? { budget_packing: budgetPacking } : {}),
-      ...(delivery ? { delivery } : {}),
+      ...(delivery && (fullMeta || shouldKeepDeliveryMeta(delivery)) ? { delivery } : {}),
     };
     recordRecallOutcome(out);
     if (!pageSearchCounted) recordLookupTelemetry(ctx.engine, RECALL_TELEMETRY_MODE);

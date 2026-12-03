@@ -128,7 +128,7 @@ describe('source resolution inside a request snapshot', () => {
 
 describe('MCP hot-memory hook', () => {
   test('runs beside a read op and reads the withdrawal watermark and the trust generation together', async () => {
-    const call = () => dispatchToolCall(engine, 'search', { query: 'alpha' }, { remote: true, sourceId: 'default', transport: 'stdio', metaHook: getBrainHotMemoryMeta });
+    const call = () => dispatchToolCall(engine, 'search', { query: 'alpha' }, { remote: true, sourceId: 'default', transport: 'stdio', hotMemoryOn: true, metaHook: getBrainHotMemoryMeta });
     await call();
     __resetHotMemoryCacheForTests();
     const records = await traced(call);
@@ -180,7 +180,7 @@ describe('MCP stdio warm search (real startMcpServer)', () => {
       return responses.get(id);
     };
     const logged = () => readFileSync(log, 'utf8').split('\n').filter(Boolean).map(line => JSON.parse(line) as DepthRecord);
-    const searchCall = (id: number) => send({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'search', arguments: { query: 'alpha' } } });
+    const searchCall = (id: number) => send({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'search', arguments: { query: 'alpha' }, _meta: { hot_memory: 'on' } } });
     try {
       send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'round-trips', version: '0' } } });
       await waitFor(1);

@@ -556,7 +556,8 @@ threads: call `entity` with `name` for the full card.
 
 Every found row and each of its `siblings` carries `referenced_by_count` (the
 full card's count, every link source) and a row-level `next`, `{ tool: "entity",
-arguments: { name: <slug> } }`, the call that returns that page's full card,
+arguments: { name: <slug>, include_meta: true } }` on remote MCP (without
+`include_meta` locally), the call that returns that page's full card,
 under `entity.names_references` (default on; `false` drops both). When
 `entity.record_types` names page types (empty by default, so records are off),
 each found row and sibling also carries `records[]` (below). The found page and
@@ -621,7 +622,7 @@ record view, below):
 
 - `referenced_by_count` — distinct pages with any inbound link to the entity,
   every link source included (`backlink_count` keeps excluding mentions).
-- `referenced_by[]` — those pages grouped by pack-canonical type:
+- `referenced_by[]` (omitted by default on lean remote MCP; pass `include_meta: true`, and likewise for complete non-degraded `coverage`, `aka_sources`, `alias_guidance`, `identity_excerpt`, and edge `context`) — those pages grouped by pack-canonical type:
   `{ canonical_type, total, rows[], next? }`, groups ordered by their newest
   row. Each row: `{ slug, title, type, canonical_type, date, date_source,
   preview }`; `date` is `COALESCE(effective_date, updated_at)`, rows newest
@@ -633,7 +634,7 @@ record view, below):
   `requires_surface: "starter"`.
 - `coverage` — `{ state, pending_pages, last_pass_at, degraded? }` with
   `state` one of `complete`, `pending`, `disabled`, `type_not_linkable`,
-  `failed`. A miss carries `coverage` at the top level. Any state but
+  `failed`. A miss carries `coverage` at the top level (degraded/incomplete by default on lean remote MCP; pass `include_meta: true` for complete). Any state but
   `complete` sets `degraded: true` and adds a `[gbrain notice mention_index]`
   block. Coverage means recognized names within the caller's source.
 - `open_threads` (best-effort in v1): active commitment-kind facts + timeline
@@ -674,7 +675,7 @@ the full surface does, and every surface accepts them.
 Every card carries `card.entity.source_id`, every `names` row `source_id`,
 and each suggestion its `source_id`: `(source_id, slug)` is the entity's
 identity, and two pages sharing a slug in two sources are two entities. A
-row's `next` names `source_id` when the page is outside the home source.
+row's `next` names `source_id` when `source_id` was pinned or the page is outside the home source.
 
 #### entity open_threads loop backing (additive)
 

@@ -54,17 +54,17 @@ const DEGRADED_META = {
   degraded: [{ stage: 'embed_unavailable' }],
 };
 
-function callSearch(metaHook?: () => Promise<Record<string, unknown> | undefined>) {
-  return dispatchToolCall(engineStub, 'search', { query: 'anything at all' }, {
+function callSearch(metaHook?: () => Promise<Record<string, unknown> | undefined>, includeMeta?: boolean) {
+  return dispatchToolCall(engineStub, 'search', { query: 'anything at all', ...(includeMeta ? { include_meta: true } : {}) }, {
     remote: true,
     transport: 'http',
     sourceId: 'default',
-    ...(metaHook ? { metaHook } : {}),
+    ...(metaHook ? { metaHook, ...(includeMeta ? { includeMeta: true } : {}) } : {}),
   });
 }
 
 describe('dispatch response meta (WP2/D3/D8)', () => {
-  test('empty results → second content block + _meta.retrieval', async () => {
+  test('empty results → second content block + active _meta.retrieval.degraded (full counts behind include_meta)', async () => {
     nextResults = [];
     nextMeta = DEGRADED_META;
     const out = await callSearch();
@@ -83,26 +83,33 @@ describe('dispatch response meta (WP2/D3/D8)', () => {
     expect(out.content[2].text).toContain('0 results');
     expect(out.content[2].text).toContain('retrieved 3');
     expect(out.content[2].text).toContain('degraded: embed_unavailable');
-    const retrieval = (out._meta as Record<string, any>).retrieval;
+    const leanRetrieval = (out._meta as Record<string, any>).retrieval;
+    expect(leanRetrieval.degraded).toEqual([{ stage: 'embed_unavailable' }]);
+    expect(leanRetrieval.returned_count).toBeUndefined();
+    const full = await callSearch(undefined, true);
+    const retrieval = (full._meta as Record<string, any>).retrieval;
     expect(retrieval.returned_count).toBe(0);
     expect(retrieval.retrieved_count).toBe(3);
     expect(retrieval.degraded).toEqual([{ stage: 'embed_unavailable' }]);
   });
 
-  test('clean miss → second block says retrieval healthy, degraded absent', async () => {
+  test('clean miss → second block says retrieval healthy, lean omits _meta.retrieval, include_meta restores it', async () => {
     nextResults = [];
     nextMeta = { vector_enabled: true, expansion_applied: false, detail_resolved: null };
     const out = await callSearch();
     expect(out.content.length).toBe(3);
     expect(out.content[1].text).toContain('Keyword matches: 0 pages');
     expect(out.content[2].text).toContain('retrieval healthy');
-    const retrieval = (out._meta as Record<string, any>).retrieval;
+    expect((out._meta as Record<string, any> | undefined)?.retrieval).toBeUndefined();
+    expect((out._meta as Record<string, any> | undefined)?.degraded).toBeUndefined();
+    const full = await callSearch(undefined, true);
+    const retrieval = (full._meta as Record<string, any>).retrieval;
     expect(retrieval.degraded).toBeUndefined();
     expect(retrieval.vector_enabled).toBe(true);
-    expect((out._meta as Record<string, any>).degraded).toBeUndefined();
+    expect((full._meta as Record<string, any>).degraded).toBeUndefined();
   });
 
-  test('non-empty results → body + degraded_recall notice only, _meta.retrieval still present (D3: on ALL responses)', async () => {
+  test('non-empty results → body + degraded_recall notice, active degraded kept in lean and full counts in include_meta', async () => {
     nextResults = [{ page_id: 1, source_id: 'default', slug: 'a', chunk_text: 'x' }];
     nextMeta = DEGRADED_META;
     const out = await callSearch();
@@ -111,21 +118,22 @@ describe('dispatch response meta (WP2/D3/D8)', () => {
     expect(out.content[1].text).toStartWith('[gbrain search] Rows are a ranked top-K');
     expect(out.content[2].text).toStartWith('[gbrain notice degraded_recall kind=degraded]');
     expect(out.content[3].text).toStartWith('[gbrain degraded: embed_unavailable]');
-    const retrieval = (out._meta as Record<string, any>).retrieval;
-    expect(retrieval.returned_count).toBe(1);
+    expect((out._meta as Record<string, any>).retrieval.degraded).toEqual([{ stage: 'embed_unavailable' }]);
+    const full = await callSearch(undefined, true);
+    expect((full._meta as Record<string, any>).retrieval.returned_count).toBe(1);
   });
 
   test('metaHook failure never drops the retrieval key (per-key isolation)', async () => {
     nextResults = [];
     nextMeta = DEGRADED_META;
-    const out = await callSearch(async () => { throw new Error('hot memory down'); });
+    const out = await callSearch(async () => { throw new Error('hot memory down'); }, true);
     expect((out._meta as Record<string, any>).retrieval).toBeDefined();
   });
 
-  test('metaHook keys merge alongside retrieval, not over it', async () => {
+  test('metaHook keys merge alongside retrieval when opted in, not over it', async () => {
     nextResults = [];
     nextMeta = DEGRADED_META;
-    const out = await callSearch(async () => ({ brain_hot_memory: { facts: [] } }));
+    const out = await callSearch(async () => ({ brain_hot_memory: { facts: [] } }), true);
     const meta = out._meta as Record<string, any>;
     expect(meta.retrieval).toBeDefined();
     expect(meta.brain_hot_memory).toEqual({ facts: [] });

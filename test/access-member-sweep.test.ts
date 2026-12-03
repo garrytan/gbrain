@@ -71,7 +71,7 @@ for (const kind of testBackends()) {
     async function call(as: Who, op: string, params: Record<string, unknown>): Promise<{ ok: boolean; all: string }> {
       const auth = await provider().verifyAccessToken(tokens[as.token]!) as unknown as AuthInfo;
       const run = dispatchToolCall(engine, op, { ...params }, {
-        remote: true, transport: 'http', auth, sourceId: SRC, takesHoldersAllowList: ['world'], sessionId: fixture.sessionId,
+        remote: true, transport: 'http', auth, sourceId: SRC, takesHoldersAllowList: ['world'], sessionId: fixture.sessionId, includeMeta: true,
         ...(as.actor !== undefined ? { actor: { header: as.actor } } : {}),
         metaHook: (name, ctx) => getBrainHotMemoryMeta(name, ctx),
       }).then(out => ({ ok: out.isError !== true, all: out.content.map(c => c.text).join('\n') + JSON.stringify(out._meta ?? {}) + JSON.stringify(out.structuredContent ?? {}) }),

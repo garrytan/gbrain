@@ -34,6 +34,7 @@
  */
 
 import type { OperationContext } from '../ops/contract.ts';
+import { leanDeliveredField } from '../lean-meta.ts';
 
 export type ResultRows = 'lean' | 'full';
 
@@ -85,10 +86,8 @@ export function leanRow(row: Record<string, unknown>, opts: { keepId?: boolean }
     else if (key === 'provenance' && value === 'generated') out[key] = value;
     else if (key === 'precedence' && value !== 'curated') out[key] = value;
     else if (key === 'delivered') {
-      const d = value as { unit?: unknown; reason?: unknown; truncated?: unknown };
-      const truncated = d.truncated === true ? { truncated: true } : {};
-      if (d.reason === 'long_page' || d.reason === 'long_page_chunk') out[key] = { unit: d.unit, reason: d.reason, ...truncated };
-      else if (d.truncated === true) out[key] = truncated;
+      const lean = leanDeliveredField(value);
+      if (lean) out[key] = lean;
     }
   }
   return out;

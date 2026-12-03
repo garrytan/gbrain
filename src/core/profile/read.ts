@@ -121,7 +121,7 @@ export async function readProfile(ctx: OperationContext, readable: string[], eli
     remote: ctx.remote !== false, readerRemote: ctx.remote !== false, includeReferences: false, surfaceCeiling: ctx.surfaceCeiling, sources, variants: false,
     omitQuarantined: ctx.remote !== false,
   }).catch(() => { partial = true; return null; });
-  const relationships = (card?.card?.edges ?? []).map(e => ({ type: e.type, direction: e.direction, slug: e.slug, context: e.context }));
+  const relationships = (card?.card?.edges ?? []).map(e => ({ type: e.type, direction: e.direction, slug: e.slug, context: e.context ?? null }));
   const faceted = items.filter(i => i.facet !== null);
   return {
     entity: { slug: self.source_id && sources.length === 0 ? null : self.slug, basis: self.basis },
