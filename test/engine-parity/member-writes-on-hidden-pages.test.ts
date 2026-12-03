@@ -1,6 +1,7 @@
 /**
  * BrainEngine parity — a member's write onto a page it cannot read, through `gbrain serve --http` (every write tool that
- * names a page and checks, before it writes, whether that page exists).
+ * names a page and checks, before it writes, whether that page exists, and the household tools that do the same lookup
+ * themselves: household_add by the slug its title makes and by the subject page it names, household_mark).
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: a member's key (a member that is not the brain owner) calls each write tool on the owner's private page
@@ -20,7 +21,8 @@
 import { describe, expect } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { MEMBER_KEY_SERVED_STOP, parityArms, stopOnMemberKeyRefusal } from './harness.ts';
-import { bindKey } from './bound-key.ts';
+import { bindKey, FIXTURE_MEMBER } from './bound-key.ts';
+import { addGroup } from '../../src/core/access/members.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { callTool, startServeHttp } from '../helpers/live-mcp-servers.ts';
@@ -60,17 +62,17 @@ async function call(base: string, tool: string, args: Record<string, unknown>): 
 }
 
 /** Everything a write tool could change on or around the hidden page. */
-async function held(engine: BrainEngine): Promise<unknown> {
-  const page = await engine.getPage(HIDDEN, { includeDeleted: true });
+async function held(engine: BrainEngine, slug = HIDDEN): Promise<unknown> {
+  const page = await engine.getPage(slug, { includeDeleted: true });
   return {
     page: page && { text: page.compiled_truth, timeline: page.timeline, frontmatter: page.frontmatter, deleted: page.deleted_at ?? null, updated: String(page.updated_at) },
-    tags: await engine.getTags(HIDDEN),
-    links: (await engine.getLinks(HIDDEN)).map(l => `${l.from_slug}>${l.to_slug}:${l.link_type}`),
-    backlinks: (await engine.getBacklinks(HIDDEN)).map(l => `${l.from_slug}>${l.to_slug}:${l.link_type}`),
+    tags: await engine.getTags(slug),
+    links: (await engine.getLinks(slug)).map(l => `${l.from_slug}>${l.to_slug}:${l.link_type}`),
+    backlinks: (await engine.getBacklinks(slug)).map(l => `${l.from_slug}>${l.to_slug}:${l.link_type}`),
     openLinks: (await engine.getLinks(OPEN)).map(l => `${l.from_slug}>${l.to_slug}:${l.link_type}`),
-    raw: await engine.getRawData(HIDDEN),
-    ontology: await engine.getOntology(HIDDEN, { asof: '2031-01-01' }),
-    takes: await engine.listTakes({ page_slug: HIDDEN } as never),
+    raw: await engine.getRawData(slug),
+    ontology: await engine.getOntology(slug, { asof: '2031-01-01' }),
+    takes: await engine.listTakes({ page_slug: slug } as never),
     slugs: [...(await engine.getAllSlugs())].sort(),
   };
 }
@@ -121,6 +123,47 @@ describe('a member\'s write tools on a private page', () => {
         expect(after).toEqual(before);
         expect((after as { page: { text: string } }).page.text).toBe(SECRET_TEXT);
         return { tool: name, onHidden, onMissingRefused: !onMissing.ok, alike: JSON.stringify(onHidden) === JSON.stringify(onMissing) };
+      } finally {
+        await live.close();
+      }
+    });
+  }
+});
+
+/** The household record page `household_add` names from a title (kind bill, no slug): the slug a member's call would write. */
+const HOUSEHOLD_SLUG = 'household/money/bill/water-example';
+const HOUSEHOLD_SECRET = 'Water example private ledger text';
+
+/** The household tools a member can call that look a page up before they write. */
+const HOUSEHOLD: Array<{ name: string; tool: string; noop?: boolean; args: Record<string, unknown>; page: string; inHouseholdGroup?: boolean }> = [
+  // household_add names its record's slug from the title: a hidden page already at that slug is a collision to refuse, not a create.
+  { name: 'household_add onto a private page at its slug', tool: 'household_add', page: HOUSEHOLD_SLUG, args: { kind: 'bill', title: 'Water example', due: '2026-12-10', request_id: randomUUID() } },
+  // household_add about a subject page: a private subject page is not one the member can name.
+  { name: 'household_add about a private subject page', tool: 'household_add', page: HIDDEN, inHouseholdGroup: true, args: { kind: 'bill', title: 'Other example', due: '2026-12-10', about: [HIDDEN], about_role: 'adult', request_id: randomUUID() } },
+  { name: 'household_mark on a private household record', tool: 'household_mark', page: HOUSEHOLD_SLUG, args: { slug: HOUSEHOLD_SLUG, event: 'paid', request_id: randomUUID() } },
+];
+
+describe('a member\'s household tools on a private page', () => {
+  for (const { name, tool, args, page, inHouseholdGroup } of HOUSEHOLD) {
+    parityTest(`${name} the member cannot read is refused and changes nothing`, {
+      rustMultiuserStop: MEMBER_KEY_SERVED_STOP(async engine => {
+        expect((await engine.getPage(page))?.compiled_truth).toBe(page === HIDDEN ? SECRET_TEXT : HOUSEHOLD_SECRET);
+      }),
+      methods: ['putPage', 'insertAccessToken', 'getPage', 'getTags', 'getLinks', 'getBacklinks', 'getRawData', 'getOntology', 'listTakes', 'getAllSlugs'], timeout: 120_000,
+    }, async (engine) => {
+      await put(engine, HIDDEN, { visibility: 'private' });
+      await engine.putPage(HOUSEHOLD_SLUG, { type: 'person' as never, title: 'Water example', compiled_truth: HOUSEHOLD_SECRET, timeline: '', frontmatter: { visibility: 'private' } });
+      await memberKey(engine);
+      // A member in the household group is a reader of the bill the call places, so the call reaches its subject lookup.
+      if (inHouseholdGroup) await addGroup(engine, 'household-adults', [FIXTURE_MEMBER]);
+      const live = await startServeHttp(engine, { surface: 'full' });
+      try {
+        const before = [await held(engine, HIDDEN), await held(engine, HOUSEHOLD_SLUG)];
+        const onHidden = await call(live.base, tool, args);
+        const after = [await held(engine, HIDDEN), await held(engine, HOUSEHOLD_SLUG)];
+        expect(onHidden.ok).toBe(false);
+        expect(after).toEqual(before);
+        return { tool: name, onHidden };
       } finally {
         await live.close();
       }
