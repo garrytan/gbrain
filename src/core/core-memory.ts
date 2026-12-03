@@ -22,7 +22,7 @@ import { quarantineFilterFragment } from './quarantine.ts';
 import { compareTrust, OWNER_TIER_FLOOR, type TrustTier } from './trust/tier.ts';
 import type { ReadEligibility } from './eligibility/policy.ts';
 import { proactiveEligibility } from './eligibility/registry.ts';
-import { activationSuppressedSql, pageEligibleSql } from './eligibility/sql.ts';
+import { activationSuppressedSql, pageEligibleSql, rederiveHiddenSql } from './eligibility/sql.ts';
 import { compactTrustLabel, needsDataEnvelope, renderTrustedText, trustFields } from './eligibility/labels.ts';
 import { PAGE_MAX_BYTES } from './page-size-policy.ts';
 import { heldRowsForCaller } from './eligibility/fence-overlay.ts';
@@ -250,7 +250,7 @@ interface CoreRow { id: number | string; source_id: string; slug: string; title:
  */
 export async function listCorePages(exec: RawExec, opts: ListCorePagesOpts = {}): Promise<Array<CorePage & { suppressed?: boolean }>> {
   const params: unknown[] = [];
-  const where = [`p.deleted_at IS NULL`, `p.frontmatter @> '{"always_load": true}'::jsonb`];
+  const where = [`p.deleted_at IS NULL`, rederiveHiddenSql('pages', 'p'), `p.frontmatter @> '{"always_load": true}'::jsonb`];
   if (opts.sourceIds) {
     params.push([...opts.sourceIds]);
     where.push(`p.source_id = ANY($${params.length}::text[])`);
