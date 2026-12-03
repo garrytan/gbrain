@@ -60,7 +60,7 @@ Capabilities with no member in the table, so never reported: `entity_identities`
 |---|---|---|---|
 | `executeRaw` | raw_sql | no | remember (src/core/persistence/memory-mutations.ts source lookup), forget, and every raw-SQL caller; the engine never serves it by design (D18), so each caller needs a typed member |
 | `readLedgerSource` | persistence_journal | no | import on a fresh brain |
-| `hasUnsealedPages` | chunks | no | search and query gap check; the refusal is caught and read as false, so results can be silently incomplete |
+| `hasUnsealedPages` | chunks | no | the remote search and query gap check, which trusted CLI calls skip; where a remote call reaches it, the refusal is caught and read as false, so results can be silently incomplete |
 | `readManagedModeRows` | persistence_journal | yes | reading a brain's storage mode; every LongMemEval call in the counted v0.60.777.0 wave refused here |
 | capability `managed_persistence` | - | no | every write on a managed brain; gbrain init turns managed storage on, and the swap refuses a managed brain |
 | `transaction` | transactions | yes | multi-statement writes; a second process that reaches the brain over the owner socket always refuses transaction callbacks, so the put_page, remember and import command paths stop there where they open a transaction (single forwarded calls such as putPage still run) |

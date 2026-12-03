@@ -13,7 +13,7 @@
     },
     {
       "member": "hasUnsealedPages",
-      "blocks": "search and query gap check; the refusal is caught and read as false, so results can be silently incomplete"
+      "blocks": "the remote search and query gap check, which trusted CLI calls skip; where a remote call reaches it, the refusal is caught and read as false, so results can be silently incomplete"
     },
     {
       "member": "readManagedModeRows",

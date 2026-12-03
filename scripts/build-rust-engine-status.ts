@@ -41,7 +41,7 @@ export interface EngineFacts {
   allCapabilities: readonly string[];
 }
 
-const cell = (s: string) => s.replace(/\|/g, '\\|');
+const cell = (s: string) => s.replace(/\s*\n\s*/g, ' ').replace(/\|/g, '\\|');
 
 function pct(n: number, d: number): string {
   return d === 0 ? '0.0%' : `${((100 * n) / d).toFixed(1)}%`;
@@ -56,17 +56,26 @@ export function validateInputs(raw: unknown): StatusInputs {
   for (const key of ['watched', 'parts', 'must_fix', 'open_findings'] as const) {
     if (!Array.isArray(v![key])) fail(`${key} must be a list`);
   }
+  const text = (x: unknown): boolean => typeof x === 'string' && x.trim() !== '';
   for (const w of v!.watched!) {
     if (!w.member === !w.capability) fail('each watched entry names exactly one of member or capability');
-    if (typeof w.blocks !== 'string' || !w.blocks.trim()) fail('each watched entry needs blocks');
+    if (!text(w.blocks)) fail('each watched entry needs blocks');
   }
-  for (const p of v!.parts!) if (!Number.isInteger(p.pr)) fail(`part ${p.part} needs a PR number`);
-  for (const m of v!.must_fix!) if (!m.source) fail(`must_fix "${m.item}" needs a source`);
-  for (const f of v!.open_findings!) if (!f.source || !Number.isInteger(f.count)) fail('each open finding needs a source and a count');
+  for (const p of v!.parts!) {
+    if (!text(p.part) || !text(p.title) || !text(p.state)) fail('each part needs a part, a title and a state');
+    if (!Number.isInteger(p.pr) || p.pr <= 0) fail(`part ${p.part} needs a PR number`);
+  }
+  for (const m of v!.must_fix!) {
+    if (!text(m.item) || !text(m.gate) || !text(m.state)) fail('each must_fix item needs an item, a gate and a state');
+    if (!text(m.source)) fail(`must_fix "${m.item}" needs a source`);
+  }
+  for (const f of v!.open_findings!) {
+    if (!text(f.source) || !text(f.summary) || !Number.isInteger(f.count) || f.count < 0) fail('each open finding needs a source, a summary and a count of 0 or more');
+  }
   const g = v!.latest_gate as Record<string, unknown> | undefined;
   if (!g || typeof g !== 'object') fail('latest_gate must be an object');
   for (const key of ['repo', 'path', 'status', 'build', 'generated_at', 'verdicts', 'headline'] as const) {
-    if (typeof g![key] !== 'string' || !(g![key] as string).trim()) fail(`latest_gate needs a non-empty ${key}`);
+    if (!text(g![key])) fail(`latest_gate needs a non-empty ${key}`);
   }
   return v as StatusInputs;
 }
@@ -188,7 +197,7 @@ export const OPTIONAL_ENGINE_MEMBERS: ReadonlySet<string> = new Set(['holdSchema
  */
 export function undefinedImplementedMembers(proto: object = RustEngine.prototype): Set<string> {
   const missing = Object.entries(RUST_ENGINE_MEMBERS as Record<string, string>)
-    .filter(([m, c]) => c === 'implemented' && !INSTANCE_FIELDS.has(m) && !(m in proto))
+    .filter(([m, c]) => c === 'implemented' && !INSTANCE_FIELDS.has(m) && typeof (proto as Record<string, unknown>)[m] !== 'function')
     .map(([m]) => m);
   const required = missing.filter((m) => !OPTIONAL_ENGINE_MEMBERS.has(m));
   if (required.length) throw new Error(`RustEngine lacks required BrainEngine member(s): ${required.join(', ')}`);

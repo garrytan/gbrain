@@ -9,11 +9,14 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import {
   currentFacts, OPTIONAL_ENGINE_MEMBERS, renderStatus, undefinedImplementedMembers, validateInputs, type EngineFacts, type StatusInputs,
 } from '../scripts/build-rust-engine-status.ts';
 import { RustEngine } from '../src/core/rust-engine.ts';
 import { RUST_ENGINE_MEMBERS } from '../src/core/rust-engine/members.ts';
+
+const ROOT = join(import.meta.dir, '..');
 
 const facts: EngineFacts = {
   members: { connect: 'implemented', holdLock: 'implemented', getPage: 'pages', putPage: 'pages', executeRaw: 'raw_sql' },
@@ -51,6 +54,11 @@ describe('renderStatus', () => {
     expect(page).toContain('never reported: `telemetry`.');
   });
 
+  test('keeps a multi-line hand-kept cell inside its table row', () => {
+    const page = renderStatus(facts, { ...inputs, must_fix: [{ item: 'first\n\nsecond', source: 'PR 2', gate: 'g', state: 'open' }] });
+    expect(page).toContain('| first second | PR 2 | g | open |');
+  });
+
   test('marks each watched member and capability by what the tree serves', () => {
     const page = renderStatus(facts, inputs);
     expect(page).toContain('| `executeRaw` | raw_sql | no | remember |');
@@ -80,8 +88,15 @@ describe('validateInputs', () => {
     expect(() => validateInputs({ ...inputs, latest_gate: { ...inputs.latest_gate, verdicts: '   ' } })).toThrow('non-empty verdicts');
   });
 
+  test('refuses a blank must-fix source, a part with no state and a negative finding count', () => {
+    expect(() => validateInputs({ ...inputs, must_fix: [{ item: 'x', source: '  ', gate: 'g', state: 'open' }] })).toThrow('needs a source');
+    const { state: _s, ...part } = inputs.parts[0];
+    expect(() => validateInputs({ ...inputs, parts: [part] })).toThrow('needs a part, a title and a state');
+    expect(() => validateInputs({ ...inputs, open_findings: [{ source: 'PR 1', summary: 's', count: -1 }] })).toThrow('count of 0 or more');
+  });
+
   test('accepts the committed docs/designs/rust-engine/status-inputs.json', () => {
-    const raw = JSON.parse(readFileSync('docs/designs/rust-engine/status-inputs.json', 'utf8'));
+    const raw = JSON.parse(readFileSync(join(ROOT, 'docs/designs/rust-engine/status-inputs.json'), 'utf8'));
     const parsed = validateInputs(raw);
     expect(parsed.schema_version).toBe(1);
     expect(parsed.watched.length).toBeGreaterThan(0);
@@ -107,13 +122,15 @@ describe('currentFacts', () => {
   });
 
   test('throws when a required member is missing from the prototype', () => {
-    const bare = Object.fromEntries(Object.keys(RUST_ENGINE_MEMBERS).filter((m) => m !== 'reconnect' && !OPTIONAL_ENGINE_MEMBERS.has(m)).map((m) => [m, true]));
+    const bare = Object.fromEntries(Object.keys(RUST_ENGINE_MEMBERS).filter((m) => m !== 'reconnect' && !OPTIONAL_ENGINE_MEMBERS.has(m)).map((m) => [m, () => undefined]));
     expect(() => undefinedImplementedMembers(bare)).toThrow('lacks required BrainEngine member(s): reconnect');
-    expect(undefinedImplementedMembers({ ...bare, reconnect: true })).toEqual(new Set(OPTIONAL_ENGINE_MEMBERS));
+    expect(() => undefinedImplementedMembers({ ...bare, reconnect: undefined })).toThrow('lacks required BrainEngine member(s): reconnect');
+    expect(undefinedImplementedMembers({ ...bare, reconnect: () => undefined })).toEqual(new Set(OPTIONAL_ENGINE_MEMBERS));
   });
 
   test('lists only members BrainEngine declares optional', () => {
-    const engineSource = readFileSync('src/core/engine.ts', 'utf8');
+    // test-reads-source-ok[structural]: optional members exist only as `name?` in the BrainEngine type, which has no runtime form.
+    const engineSource = readFileSync(join(ROOT, 'src/core/engine.ts'), 'utf8');
     for (const m of OPTIONAL_ENGINE_MEMBERS) expect(engineSource).toMatch(new RegExp(`\\b${m}\\?[<(:]`));
   });
 });
