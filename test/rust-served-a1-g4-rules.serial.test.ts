@@ -30,7 +30,7 @@
  */
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openRustEngine, type RustEngine } from '../src/core/rust-engine.ts';
@@ -41,6 +41,10 @@ import { __resetPrivateVisibilityCacheForTests, withCallerAccess } from '../src/
 import { withMemberClaim, type MemberClaim } from '../src/core/member-claim.ts';
 import { remoteArgScope } from '../src/core/rust-engine/served/remote-arg-scope.ts';
 import { withRequestSignal } from '../src/core/request-signal.ts';
+import { readPageBodyPolicy } from '../src/core/page-body/limits.ts';
+import { importStreamedMarkdownFile } from '../src/core/page-body/streamed-import.ts';
+import { GIT_HOLD_OP } from '../src/core/engine-sql/persistence-journal.ts';
+import { conversationBody } from './helpers/conversation-page.ts';
 import { createRustMember, createRustSource, loadRustArmAddon, rustAccessBrain, rustArmAddonPath, RUST_MULTIUSER_CONFIG_KEY } from './engine-parity/rust-arm.ts';
 
 const HAVE_ADDON = existsSync(rustArmAddonPath());
@@ -385,5 +389,170 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
       const outcome = await withRequestSignal(ctrl.signal, () => asCaller(() => scoped(ids({ requestIds: [REQ.open!] })), alice)).then(() => 'answered', (e: { name?: string }) => String(e.name));
       expect({ outcome, calls }).toEqual({ outcome: 'AbortError', calls: 0 });
     } finally { spy.mockRestore(); }
+  });
+
+  // ---- Group C: reads keyed by page ids (and page-and-chunk ids) the client chose ----
+
+  const PAGE_ID: Record<string, number> = {};
+  const SEG: Record<string, { pageId: number; chunks: number[] }> = {};
+  const HOLD_PATH: Record<string, string> = { open: 'notes/household-open.md', hush: 'notes/household-hush.md', spare: 'notes/spare-carol.md' };
+  const HOLD_SOURCE: Record<string, string> = { open: 'default', hush: 'default', spare: 'spare' };
+
+  beforeAll(async () => {
+    for (const [name, slug, sourceId] of [['open', 'notes/household-open', 'default'], ['hush', 'notes/household-hush', 'default'], ['team', 'notes/team-open', 'team'], ['spare', 'notes/spare-carol', 'spare']] as const) {
+      PAGE_ID[name] = Number((await owner.getPage(slug, { sourceId }))!.id);
+    }
+    // A hold on three of the pages: the readable page, the hushed page of the same source, and the page of `spare`.
+    for (const name of Object.keys(HOLD_PATH)) {
+      const sourceId = HOLD_SOURCE[name]!;
+      const incarnation = (await owner.readSourceMembership(sourceId))!.incarnation;
+      const path = HOLD_PATH[name]!;
+      await owner.writeOpCheckpointRecord(GIT_HOLD_OP, `${sourceId}:${incarnation}:${path}`, [{ version: 1, source_id: sourceId, incarnation, path, page_id: PAGE_ID[name], held_at: '2026-01-01T00:00:00.000Z', code: 'invalid_frontmatter' }] as never);
+    }
+    // Two segmented pages in `default`: one the household reads, one only carol and dana read.
+    await owner.setConfig('pages.segmented_storage', 'on');
+    for (const [name, readers] of [['open', [`member:${ALICE}`, `member:${BOB}`]], ['hush', [`member:${CAROL}`, `member:${DANA}`]]] as const) {
+      const slug = `notes/seg-${name}`;
+      const file = join(dir, `${slug.replaceAll('/', '-')}.md`);
+      writeFileSync(file, `---\ntype: note\ntitle: ${slug}\nreadable_by: [${readers.map(r => `"${r}"`).join(', ')}]\n---\n\n${conversationBody(256 * 1024, { seed: name === 'open' ? 11 : 12 })}\n`);
+      expect((await importStreamedMarkdownFile(owner, file, `${slug}.md`, { noEmbed: true }, statSync(file), await readPageBodyPolicy(owner))).status).toBe('imported');
+      SEG[name] = { pageId: Number((await owner.getPage(slug))!.id), chunks: (await owner.getChunks(slug)).map(c => Number(c.id)) };
+      expect(SEG[name]!.chunks.length).toBeGreaterThan(2);
+    }
+    __resetPrivateVisibilityCacheForTests();
+  }, 300_000);
+
+  const REFUSED = 'permission_denied:read_out_of_scope';
+
+  test('the page-keyed reads answer a page the caller may read, and refuse a list that names one it may not, whatever the id, on both routes', async () => {
+    const readsOf: Array<[string, (ids: number[]) => unknown[]]> = [
+      ['readPageRevisionAttribution', ids => [ids[0]]],
+      ['readPageTitlesById', ids => [ids]],
+      ['readReferrerRecordPages', ids => [ids]],
+    ];
+    for (const [member, args] of readsOf) {
+      const inProcess = async (ids: number[], claim: MemberClaim) => asCaller(() => (owner as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>)[member]!(...args(ids)), claim);
+      const single = member === 'readPageRevisionAttribution';
+      const outcome = {
+        readable: await both(member, args([PAGE_ID.open!]), alice, same),
+        hushed: await both(member, args([PAGE_ID.hush!]), alice, same),
+        grantedButUnreadable: await both(member, args([PAGE_ID.team!]), alice, same),
+        outsideTheGrant: await both(member, args([PAGE_ID.spare!]), alice, same),
+        noSuchPage: await both(member, args([987654321]), alice, same),
+        notAnId: await both(member, [single ? 'x' : ['x']], alice, same),
+        noClaim: await both(member, args([PAGE_ID.open!]), null, same),
+        unbound: await both(member, args([PAGE_ID.open!]), unbound, same),
+        ...(single ? {} : {
+          readableAndHushed: await both(member, args([PAGE_ID.open!, PAGE_ID.hush!]), alice, same),
+          readableAndOutside: await both(member, args([PAGE_ID.open!, PAGE_ID.spare!]), alice, same),
+          empty: await both(member, args([]), alice, same),
+        }),
+      };
+      expect({ member, outcome }).toEqual({ member, outcome: {
+        readable: twice(await inProcess([PAGE_ID.open!], alice)),
+        hushed: twice(REFUSED), grantedButUnreadable: twice(REFUSED), outsideTheGrant: twice(REFUSED), noSuchPage: twice(REFUSED),
+        notAnId: twice(REFUSED), noClaim: twice(REFUSED), unbound: twice(REFUSED),
+        ...(single ? {} : { readableAndHushed: twice(REFUSED), readableAndOutside: twice(REFUSED), empty: twice(await inProcess([], alice)) }),
+      } });
+    }
+    // The in-process answer for the hushed page is not empty: the refusal is the guard's, not an empty page.
+    expect(await owner.readPageTitlesById([PAGE_ID.hush!])).toEqual([{ id: PAGE_ID.hush!, title: 'Household hush' }]);
+  });
+
+  test('an owner-bound caller with a grant of every source reads the page-keyed answers of the pages it may read as in process, and is refused the others, on both routes', async () => {
+    // dana reads the hushed page and the team page; the household page names alice and bob alone, so the brain owner is refused it as in process it reads nothing of it.
+    const ids = [PAGE_ID.hush!, PAGE_ID.team!];
+    const inProcess = async <T>(fn: () => Promise<T>) => asCaller(fn, dana);
+    expect(await both('readPageTitlesById', [ids], dana, same)).toEqual(twice(await inProcess(() => owner.readPageTitlesById(ids))));
+    expect(await both('readReferrerRecordPages', [ids], dana, same)).toEqual(twice(await inProcess(() => owner.readReferrerRecordPages(ids))));
+    expect(await both('readPageRevisionAttribution', [PAGE_ID.hush!], dana, same)).toEqual(twice(await inProcess(() => owner.readPageRevisionAttribution(PAGE_ID.hush!))));
+    expect((await owner.readPageTitlesById(ids)).length).toBe(2);
+    expect(await both('readPageTitlesById', [[...ids, PAGE_ID.open!]], dana, same)).toEqual(twice(REFUSED));
+    expect(await both('readPageTitlesById', [[PAGE_ID.spare!]], dana, same)).toEqual(twice(REFUSED));
+  });
+
+  /** The hold rows of a held-hit answer as lines: each hold as `source:path`, then the count. */
+  const holdLines: Pick = v => {
+    const rows = v as Array<{ record: { source_id: string; path: string } | null; could_affect: number | string | null }>;
+    return { holds: rows.filter(r => r.record).map(r => `${r.record!.source_id}:${r.record!.path}`).sort(), count: rows.filter(r => !r.record).map(r => Number(r.could_affect)) };
+  };
+  /** The relevance pattern the search builds for one query word. */
+  const word = (w: string) => `(^|[^[:alnum:]])${w}([^[:alnum:]]|$)`;
+  const heldQuery = (pageIds: number[], sourceIds: string[], types: string[] = ['note'], patterns: string[] = [word('household')]) => [{ pageIds: pageIds.map(String), sourceIds, types, patterns }];
+
+  test('the held hit read answers the holds of the pages the caller may read in the sources it holds, and counts nothing it may not read, on both routes', async () => {
+    const every = Object.values(PAGE_ID);
+    // In process, for the same hostile query, every hold is named and the type and title tests count every held file of every source.
+    expect(holdLines(await owner.readHeldHitRows(heldQuery(every, ALL)[0] as never))).toEqual({
+      holds: ['default:notes/household-hush.md', 'default:notes/household-open.md', 'spare:notes/spare-carol.md'], count: [3],
+    });
+    // A type or a title word names held files too, with no page named: in process it counts them, of any page.
+    expect(holdLines(await owner.readHeldHitRows(heldQuery([], ALL)[0] as never))).toEqual({ holds: [], count: [3] });
+    expect(holdLines(await owner.readHeldHitRows(heldQuery([], ALL, [], [word('hush')])[0] as never))).toEqual({ holds: [], count: [1] });
+    expect({
+      typeOfAHiddenPage: await both('readHeldHitRows', heldQuery([], ALL), alice, holdLines),
+      titleWordOfAHiddenPage: await both('readHeldHitRows', heldQuery([], ALL, [], [word('hush')]), alice, holdLines),
+      hostile: await both('readHeldHitRows', heldQuery(every, ALL), alice, holdLines),
+      readableOnly: await both('readHeldHitRows', heldQuery([PAGE_ID.open!], ['default']), alice, holdLines),
+      hushedOnly: await both('readHeldHitRows', heldQuery([PAGE_ID.hush!], ['default']), alice, holdLines),
+      noPageNamed: await both('readHeldHitRows', heldQuery([], ALL), alice, holdLines),
+      sourceOutsideTheGrant: await both('readHeldHitRows', heldQuery(every, ['spare']), alice, holdLines),
+      noSource: await both('readHeldHitRows', heldQuery(every, []), alice, holdLines),
+      noClaim: await both('readHeldHitRows', heldQuery(every, ALL), null, holdLines),
+      notIds: await both('readHeldHitRows', [{ pageIds: ['x', '1e3', '-1', ''], sourceIds: ALL, types: [], patterns: [] }], alice, holdLines),
+    }).toEqual({
+      // A type or title word is never counted for the caller: it would show whether a page it may not read is held. The count is the holds of the pages it may read that the query names.
+      typeOfAHiddenPage: twice({ holds: [], count: [0] }),
+      titleWordOfAHiddenPage: twice({ holds: [], count: [0] }),
+      // The hold of the readable page, and a count of that one hold: the hushed page and the page of `spare` are not named in the count.
+      hostile: twice({ holds: ['default:notes/household-open.md'], count: [1] }),
+      readableOnly: twice({ holds: ['default:notes/household-open.md'], count: [1] }),
+      hushedOnly: twice({ holds: [], count: [0] }),
+      noPageNamed: twice({ holds: [], count: [0] }),
+      sourceOutsideTheGrant: twice({ holds: [], count: [0] }),
+      noSource: twice({ holds: [], count: [0] }),
+      noClaim: twice({ holds: [], count: [0] }),
+      notIds: twice({ holds: [], count: [0] }),
+    });
+  });
+
+  test('an owner-bound caller with a grant of every source reads the holds of the pages it may read as in process, on both routes', async () => {
+    // dana reads the hushed page, not the household page: the hold of the household page is not sent, and the count is that of the pages it may read.
+    const query = heldQuery([PAGE_ID.hush!], ALL, [], []);
+    const inProcess = holdLines(await asCaller(() => owner.readHeldHitRows(query[0] as never), dana));
+    expect(inProcess).toEqual({ holds: ['default:notes/household-hush.md'], count: [1] });
+    expect(await both('readHeldHitRows', query, dana, holdLines)).toEqual(twice(inProcess));
+    expect(await both('readHeldHitRows', heldQuery([PAGE_ID.hush!, PAGE_ID.open!, PAGE_ID.spare!], ALL, [], []), dana, holdLines)).toEqual(twice(inProcess));
+    expect(holdLines(await owner.readHeldHitRows(heldQuery([PAGE_ID.hush!, PAGE_ID.open!], ALL, [], [])[0] as never)).holds.length).toBe(2);
+  });
+
+  test('the segment region read answers the chunks of a page the caller may read, and nothing for a page it may not or a chunk of another page, on both routes', async () => {
+    const hits = (page: string, chunks: number[]) => chunks.map(chunkId => ({ pageId: SEG[page]!.pageId, chunkId }));
+    const regions: Pick = v => (v as Array<{ chunk_id: number; byte_start: number }>).map(r => `${r.chunk_id}@${r.byte_start}`);
+    const own = hits('open', SEG.open!.chunks);
+    const hushed = hits('hush', SEG.hush!.chunks);
+    const crossed = [{ pageId: SEG.open!.pageId, chunkId: SEG.hush!.chunks[0]! }];
+    const inProcess = regions(await asCaller(() => owner.readSegmentRegions!(own), alice));
+    expect((inProcess as string[]).length).toBe(own.length);
+    expect(regions(await owner.readSegmentRegions!(hushed)).length).toBe(hushed.length);
+    expect({
+      readable: await both('readSegmentRegions', [own], alice, regions),
+      hushed: await both('readSegmentRegions', [hushed], alice, regions),
+      mixed: await both('readSegmentRegions', [[...own, ...hushed]], alice, regions),
+      chunkOfAnotherPage: await both('readSegmentRegions', [crossed], alice, regions),
+      emptyList: await both('readSegmentRegions', [[]], alice, regions),
+      noClaim: await both('readSegmentRegions', [own], null, regions),
+      notHits: await both('readSegmentRegions', [[{ pageId: 'x', chunkId: 1 }, { pageId: 1 }, null, 7]], alice, regions),
+    }).toEqual({
+      readable: twice(inProcess), hushed: twice([]), mixed: twice(inProcess), chunkOfAnotherPage: twice([]), emptyList: twice([]), noClaim: twice([]), notHits: twice([]),
+    });
+  });
+
+  test('an owner-bound caller with a grant of every source reads the regions of a page it may read as in process, on both routes', async () => {
+    const regions: Pick = v => (v as Array<{ chunk_id: number; byte_start: number }>).map(r => `${r.chunk_id}@${r.byte_start}`);
+    const hushed = SEG.hush!.chunks.map(chunkId => ({ pageId: SEG.hush!.pageId, chunkId }));
+    const inProcess = regions(await asCaller(() => owner.readSegmentRegions!(hushed), dana));
+    expect((inProcess as string[]).length).toBe(hushed.length);
+    expect(await both('readSegmentRegions', [hushed], dana, regions)).toEqual(twice(inProcess));
   });
 });
