@@ -163,12 +163,16 @@ function conflictKey(error: unknown): string | null {
  */
 export async function refuseIfSessionLost(engine: RustEngine, handle: string | undefined, deadlineAt?: number): Promise<void> {
   if (handle === undefined) return;
-  // The read view, so the check never queues behind writes; bounded by what is left of the transaction's time, and past it
-  // the transaction's own deadline error. The store's answer is taken out of the race so only a real deadline is the timer's.
-  const store = await engine.storeFor('transaction');
-  const brain = readView(store) as unknown as { checkScope(handle: string): Promise<unknown> };
-  const answer = brain.checkScope(handle).then(() => null, (error: unknown) => ({ error }));
-  const failed = await raceDeadline(answer, deadlineAt, () => undefined);
+  if (deadlineAt !== undefined && deadlineAt <= Date.now()) throw deadlineError('transaction');
+  // The store's open and the read are both bounded by what is left of the transaction's time, and past it the
+  // transaction's own deadline error. The read view, so the check never queues behind writes. The store's answer is taken
+  // out of the race so only a real deadline is the timer's.
+  const checked = (async (): Promise<{ error: unknown } | null> => {
+    const store = await engine.storeFor('transaction');
+    const brain = readView(store) as unknown as { checkScope(handle: string): Promise<unknown> };
+    return brain.checkScope(handle).then(() => null, (error: unknown) => ({ error }));
+  })();
+  const failed = await raceDeadline(checked, deadlineAt, () => undefined);
   if (failed === null) return;
   const mapped = mapStoreError(failed.error, { member: 'transaction' });
   if (storeErrorCode(mapped) === 'permission_denied') throw denied('reason=transaction');
@@ -197,6 +201,12 @@ function isConflict(error: unknown): boolean {
 /** Runs `work` against `deadlineAt`: past it, `onTimeout` runs and the promise rejects with `deadlineError`. */
 function raceDeadline<T>(work: Promise<T>, deadlineAt: number | undefined, onTimeout: () => void): Promise<T> {
   if (deadlineAt === undefined) return work;
+  // A deadline already passed is the deadline error at once: no timer to lose a race to a read that settled already.
+  if (deadlineAt <= Date.now()) {
+    work.catch(() => undefined); // silent-read-ok: the deadline error is the answer; a late failure of the work is not
+    onTimeout();
+    return Promise.reject(deadlineError('transaction'));
+  }
   return new Promise<T>((resolve, reject) => {
     let settled = false;
     // setDeadlineTimer, not setTimeout: a deadline more than 2^31 - 1 ms away must not fire at once (owner-ipc/timer.ts).
