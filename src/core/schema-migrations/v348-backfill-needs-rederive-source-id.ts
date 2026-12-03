@@ -1,5 +1,5 @@
 import type { Migration } from './types.ts';
-import { rehomeNeedsRederiveSql } from '../facts/purge-schema.ts';
+import { clearMarkedTakeEmotionalWeightSql, rehomeNeedsRederiveSql } from '../facts/purge-schema.ts';
 
 // Applied by src/core/migrate.ts on the next initSchema(); see docs/ENGINES.md
 // ("Canonical schema sources") for when schema.sql or a TS fragment also changes.
@@ -13,5 +13,5 @@ export const v348: Migration = {
   version: 348,
   name: 'backfill_needs_rederive_source_id',
   idempotent: true,
-  sql: rehomeNeedsRederiveSql(),
+  sql: `WITH rehomed AS (${rehomeNeedsRederiveSql()} RETURNING 1) ${clearMarkedTakeEmotionalWeightSql()}`,
 };

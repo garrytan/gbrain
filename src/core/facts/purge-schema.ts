@@ -117,6 +117,16 @@ export function rehomeNeedsRederiveSql(scopeParam?: string): string {
 }
 
 /**
+ * #10924: clears cached `pages.emotional_weight` on any page that owns a `needs_rederive`-marked take so a marked take
+ * cannot keep inflating salience scores until the next recomputation. Idempotent.
+ */
+export function clearMarkedTakeEmotionalWeightSql(): string {
+  return `UPDATE pages SET emotional_weight = 0.0, emotional_weight_recomputed_at = NULL
+    WHERE id IN (SELECT DISTINCT t.page_id FROM needs_rederive nr JOIN takes t ON t.id = ${rederiveRowIdSql('nr')} WHERE nr.derived_table = 'takes')
+      AND (emotional_weight <> 0.0 OR emotional_weight_recomputed_at IS NOT NULL)`;
+}
+
+/**
  * The guards. Installed by the migration only (facts and takes are created by
  * migrations, not schema.sql). Each serializes with a purge through a shared
  * lock on the source row, which the purge holds FOR UPDATE while it writes the

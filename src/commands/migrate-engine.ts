@@ -502,24 +502,31 @@ export async function copyPageLinksToTarget(
  * event page is soft-deleted or did not land is left out. Returns the rows written.
  */
 export async function copyMigrationEventTimeline(source: BrainEngine, target: BrainEngine, failedKeys: ReadonlySet<string> = new Set()): Promise<number> {
-  const rows = (await source.executeRaw<{ page_slug: string; page_source_id: string; event_slug: string; event_source_id: string }>(
+  const allRows = await source.executeRaw<{
+    page_slug: string; page_source_id: string; event_slug: string; event_source_id: string;
+    date: string; source: string; summary: string; detail: string | null; event_deleted: boolean;
+  }>(
     `SELECT p.slug AS page_slug, p.source_id AS page_source_id, ep.slug AS event_slug, ep.source_id AS event_source_id,
-            te.date::text AS date, te.source, te.summary, te.detail
+            te.date::text AS date, te.source, te.summary, te.detail, (ep.deleted_at IS NOT NULL) AS event_deleted
        FROM timeline_entries te JOIN pages p ON p.id = te.page_id JOIN pages ep ON ep.id = te.event_page_id
-      WHERE p.deleted_at IS NULL AND ep.deleted_at IS NULL ORDER BY te.id`))
-    .filter(r => !failedKeys.has(makeManifestKey(r.page_source_id, r.page_slug)) && !failedKeys.has(makeManifestKey(r.event_source_id, r.event_slug)));
-  if (rows.length === 0) return 0;
-  const payload = JSON.stringify(rows);
-  // A resumed v2 manifest from an older copier may have written these event rows as plain rows (event_page_id IS NULL),
-  // which would collide with idx_timeline_dedup on the event insert below; clear those legacy rows first.
+      WHERE p.deleted_at IS NULL ORDER BY te.id`);
+  if (allRows.length === 0) return 0;
+  // A resumed v2 manifest from an older copier may have written event rows (including those whose event page is now
+  // soft-deleted) as plain rows (event_page_id IS NULL); clear all of them first so deleted events never leak and live
+  // events cannot collide with idx_timeline_dedup on the event insert below.
   await target.executeRaw(
     `DELETE FROM timeline_entries te
-      USING jsonb_to_recordset($1::text::jsonb) AS r(page_slug text, page_source_id text, event_slug text, event_source_id text,
-                                                     date text, source text, summary text, detail text),
+      USING jsonb_to_recordset($1::text::jsonb) AS r(page_slug text, page_source_id text, date text, source text, summary text),
             pages p
       WHERE p.slug = r.page_slug AND p.source_id = r.page_source_id
         AND te.page_id = p.id AND te.event_page_id IS NULL
-        AND te.date = r.date::date AND md5(te.summary) = md5(r.summary) AND te.source = r.source`, [payload]);
+        AND te.date = r.date::date AND md5(te.summary) = md5(r.summary) AND te.source IS NOT DISTINCT FROM r.source`, [JSON.stringify(allRows)]);
+  const rows = allRows.filter(
+    r => !r.event_deleted
+      && !failedKeys.has(makeManifestKey(r.page_source_id, r.page_slug))
+      && !failedKeys.has(makeManifestKey(r.event_source_id, r.event_slug)),
+  );
+  if (rows.length === 0) return 0;
   return (await target.executeRaw(
     `INSERT INTO timeline_entries (page_id, date, source, summary, detail, event_page_id)
      SELECT p.id, r.date::date, r.source, r.summary, r.detail, ep.id
@@ -529,7 +536,7 @@ export async function copyMigrationEventTimeline(source: BrainEngine, target: Br
        JOIN pages ep ON ep.slug = r.event_slug AND ep.source_id = r.event_source_id
      ON CONFLICT (event_page_id, date) WHERE event_page_id IS NOT NULL
      DO UPDATE SET summary = EXCLUDED.summary, detail = EXCLUDED.detail, page_id = EXCLUDED.page_id, source = EXCLUDED.source
-     RETURNING id`, [payload])).length;
+     RETURNING id`, [JSON.stringify(rows)])).length;
 }
 
 /**

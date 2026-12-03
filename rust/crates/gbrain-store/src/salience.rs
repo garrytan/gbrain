@@ -70,6 +70,18 @@ pub(crate) fn remove_page_rows(tx: &mut dyn KvWrite, page: &PageRecord) -> Resul
     tx.delete(&key(page.id))
 }
 
+/// Resets a page's cached `emotional_weight` to `0.0` without moving `salience_touched_at`,
+/// matching SQL `markNeedsRederive` when a take on that page is marked (#10924).
+pub(crate) fn clear_emotional_weight(tx: &mut dyn KvWrite, page_id: u64) -> Result<()> {
+    if let Some(mut rec) = record(&*tx, page_id)?
+        && rec.emotional_weight != 0.0
+    {
+        rec.emotional_weight = 0.0;
+        put_json(tx, &key(page_id), &rec)?;
+    }
+    Ok(())
+}
+
 /// Adds `emotional_weight` and `salience_touched_at` to a page that has a record. A page without
 /// one reads its `PAGE_ROW_DEFAULTS` values (weight 0, no touch time), as the column defaults do.
 pub(crate) fn page_columns(
@@ -279,16 +291,16 @@ impl Store {
                 continue;
             }
             let tags: BTreeSet<&str> = page.tags.iter().map(String::as_str).collect();
-            let takes: Vec<Value> = page_takes(&*read, page.id)?
-                .into_iter()
-                .filter(|t| t.active)
-                .map(|t| {
-                    json!({
+            let mut takes = Vec::new();
+            for t in page_takes(&*read, page.id)? {
+                if t.active && !crate::generations::take_hidden_by_rederive(&*read, t.id, page.id)?
+                {
+                    takes.push(json!({
                         "holder": t.holder, "weight": real_out(t.weight), "kind": t.kind,
                         "active": t.active,
-                    })
-                })
-                .collect();
+                    }));
+                }
+            }
             out.push(json!({
                 "slug": page.slug, "source_id": page.source_id, "tags": tags, "takes": takes,
             }));

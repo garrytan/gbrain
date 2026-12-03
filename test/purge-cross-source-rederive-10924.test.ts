@@ -671,27 +671,47 @@ describe('#10924: cross-source purge needs_rederive hiding across all read surfa
   }), 120_000);
 
   test('a directly marked take on an unmarked page adds nothing to salience', async () => withEnv({ GBRAIN_HOME: home }, async () => {
+    const { computeEmotionalWeight } = await import('../src/core/cycle/emotional-weight.ts');
     for (const engine of engines) {
       const slug = 'notes/cedar-salience-example';
       await importFromContent(engine, slug, `---\ntitle: Cedar Salience\ntype: note\n---\n\nCedar salience note.\n`, { noEmbed: true, sourceId: 'default' });
       await callOp(engine, 'takes_add', { slug, claim: 'Cedar salience claim', kind: 'take', holder: 'world', weight: 0.8, source: 'fixture' });
+      // Pre-compute emotional_weight while the take is live (0.18 from 1 world-held weight-0.8 take), adding 0.9 to score.
+      const beforeInputs = (await engine.batchLoadEmotionalInputs([slug])).find(r => r.slug === slug)!;
+      expect(beforeInputs.takes.length).toBe(1);
+      const initialEw = computeEmotionalWeight({ tags: beforeInputs.tags, takes: beforeInputs.takes });
+      expect(initialEw).toBeCloseTo(0.18, 5);
+      await engine.setEmotionalWeightBatch([{ slug, source_id: 'default', weight: initialEw }]);
+
       await engine.transaction(async tx => {
         const recent = async () => (await tx.getRecentSalience({ days: 30, limit: 10, slugPrefix: slug })).find(r => r.slug === slug)!;
         const score = async () => (await tx.getSalienceScores([{ slug, source_id: 'default' }])).get(`default::${slug}`)!;
         const before = await recent();
+        expect(before.emotional_weight).toBeCloseTo(0.18, 5);
         expect(before.take_count).toBe(1);
         expect(before.take_avg_weight).toBeCloseTo(0.8, 5);
-        const scoreBefore = await score();
+        expect(await score()).toBeCloseTo(initialEw * 5 + Math.log(2), 5);
 
         const [take] = await tx.listTakes({ page_slug: slug, active: true });
         await tx.markNeedsRederive('takes', [String(take!.id)], 'default', null, 'input_purged', []);
 
         const after = await recent();
+        expect(after.emotional_weight).toBe(0);
         expect(after.take_count).toBe(0);
         expect(after.take_avg_weight).toBe(0);
-        expect(before.score - after.score).toBeCloseTo(Math.log(2), 6);
-        expect(scoreBefore - await score()).toBeCloseTo(Math.log(2), 6);
+        // Must match the exact no-take baseline: zero emotional weight and zero takes.
+        expect(await score()).toBe(0);
+        expect(before.score - after.score).toBeCloseTo(initialEw * 5 + Math.log(2), 5);
+
+        const afterInputs = (await tx.batchLoadEmotionalInputs([slug])).find(r => r.slug === slug)!;
+        expect(afterInputs.takes).toEqual([]);
+        expect(computeEmotionalWeight({ tags: afterInputs.tags, takes: afterInputs.takes })).toBe(0);
       });
+
+      // Pre-upgrade stale emotional_weight on a page with an already-marked take is also cleared by v348.
+      await engine.setEmotionalWeightBatch([{ slug, source_id: 'default', weight: initialEw }]);
+      await engine.executeRaw(v348.sql);
+      expect((await engine.getSalienceScores([{ slug, source_id: 'default' }])).get(`default::${slug}`)).toBe(0);
     }
   }), 120_000);
 
@@ -726,6 +746,26 @@ describe('#10924: cross-source purge needs_rederive hiding across all read surfa
     const sevenHits = await structuralExactLookup(engine, sevenSlug, {});
     expect(sevenHits.map(h => [h.slug, h.source_id])).toEqual([[sevenSlug, 'fixture-z-seventh-live']]);
     expect(JSON.stringify(sevenHits)).not.toContain(SECRET_TOKEN);
+
+    // Federated grant of 7 sources (first 5 marked, 6th live, 7th outside) finds the 6th and stays inside the grant.
+    const grantSources = ['fixture-marked-1', 'fixture-marked-2', 'fixture-marked-3', 'fixture-marked-4', 'fixture-marked-5', 'fixture-z-seventh-live'];
+    const fedHits = await structuralExactLookup(engine, sevenSlug, { sourceIds: grantSources });
+    expect(fedHits.map(h => [h.slug, h.source_id])).toEqual([[sevenSlug, 'fixture-z-seventh-live']]);
+    const restrictedGrant = await structuralExactLookup(engine, sevenSlug, { sourceIds: ['fixture-marked-1', 'fixture-marked-2', 'fixture-marked-3', 'fixture-marked-4', 'fixture-marked-5', 'fixture-marked-6'] });
+    expect(restrictedGrant).toEqual([]);
+
+    // Unscoped lookup when the newest match lives in an archived source (absent from listAllSources) still finds an active sibling.
+    const archSlug = 'notes/cedar-archived-shadow';
+    await callOp(engine, 'sources_add', { id: 'fixture-archived-first', federated: true });
+    await importFromContent(engine, archSlug, `---\ntitle: Archived Active Live\ntype: note\n---\n\nLive active sibling.\n`, { noEmbed: true, sourceId: 'fixture-cedar-b' });
+    await engine.executeRaw("UPDATE pages SET updated_at = now() - interval '2 days' WHERE source_id = 'fixture-cedar-b' AND slug = $1", [archSlug]);
+    await importFromContent(engine, archSlug, `---\ntitle: Archived Marked First\ntype: note\n---\n\nArchived marked ${SECRET_TOKEN}.\n`, { noEmbed: true, sourceId: 'fixture-archived-first' });
+    const [archRow] = await engine.executeRaw<{ id: number }>("SELECT id FROM pages WHERE source_id = 'fixture-archived-first' AND slug = $1", [archSlug]);
+    await engine.executeRaw("INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason) VALUES ('pages', $1, 'fixture-archived-first', 'input_purged')", [String(archRow!.id)]);
+    await engine.executeRaw("UPDATE sources SET archived = true WHERE id = 'fixture-archived-first'");
+    const archHits = await structuralExactLookup(engine, archSlug, {});
+    expect(archHits.map(h => [h.slug, h.source_id])).toEqual([[archSlug, 'fixture-cedar-b']]);
+    expect(JSON.stringify(archHits)).not.toContain(SECRET_TOKEN);
   }), 120_000);
 
   test('a failed column probe stops the facts and open-loop copies instead of reading as a missing table', async () => {
@@ -851,11 +891,35 @@ describe('#10924: cross-source purge needs_rederive hiding across all read surfa
     ]);
     await dst.executeRaw('DELETE FROM timeline_entries WHERE event_page_id IS NOT NULL');
     await dst.addTimelineEntry(DEPTH, { date: '2026-05-01', source: `life-chronicle:event:${MARKED}`, summary: `Marked event row ${SECRET_TOKEN}`, detail: '' }, { sourceId: 'default' });
+    // Old v2 copier also wrote plain rows for soft-deleted event pages: cleanup must remove them even when no live event rows land.
+    await dst.addTimelineEntry(DEPTH, { date: '2026-05-02', source: `life-chronicle:event:${GONE}`, summary: 'Gone event row', detail: '' }, { sourceId: 'default' });
+    expect(await copyMigrationEventTimeline(src, dst, new Set([MARKED, LIVE]))).toBe(0);
+    expect(await dst.executeRaw("SELECT id FROM timeline_entries WHERE date = '2026-05-02'")).toEqual([]);
     expect(await copyMigrationEventTimeline(src, dst)).toBe(2);
     const reconciled = await dst.executeRaw<{ event_slug: string | null }>(
       `SELECT ep.slug AS event_slug FROM timeline_entries te LEFT JOIN pages ep ON ep.id = te.event_page_id WHERE te.date = '2026-05-01'`,
     );
     expect(reconciled).toEqual([{ event_slug: MARKED }]);
+
+    // Direct takes mark on an unmarked page with a canonical takes fence survives engine migration and a subsequent extract-takes run.
+    const TAKE_SLUG = 'wiki/mig-direct-take-example';
+    await importFromContent(src, TAKE_SLUG, `---\ntitle: Direct Take Page\ntype: note\n---\n\nDirect take migration note.\n`, { noEmbed: true, sourceId: 'default' });
+    await callOp(src, 'takes_add', { slug: TAKE_SLUG, claim: `Marked migrated claim ${SECRET_TOKEN}`, kind: 'take', holder: 'world', weight: 0.8, source: 'fixture' });
+    await callOp(src, 'takes_add', { slug: TAKE_SLUG, claim: 'Clean migrated claim', kind: 'take', holder: 'world', weight: 0.6, source: 'fixture' });
+    const { extractTakes } = await import('../src/core/cycle/extract-takes.ts');
+    const srcTakes = await src.listTakes({ page_slug: TAKE_SLUG, active: true });
+    const markedTake = srcTakes.find(t => t.claim.includes(SECRET_TOKEN))!;
+    await src.markNeedsRederive('takes', [String(markedTake.id)], 'fixture-stale', null, 'input_purged', []);
+    const [takePageRow] = await src.executeRaw<Record<string, unknown>>('SELECT * FROM pages WHERE slug = $1', [TAKE_SLUG]);
+    await copyPageToTarget(src, dst, takePageRow as unknown as Parameters<typeof copyPageToTarget>[2]);
+    await copyMigrationNeedsRederive(src, dst);
+    expect((await dst.listTakes({ page_slug: TAKE_SLUG, active: true })).map(t => t.claim)).toEqual([]);
+    await extractTakes(dst, { slugs: [TAKE_SLUG], sourceId: 'default' });
+    const dstVisibleTakes = await dst.listTakes({ page_slug: TAKE_SLUG, active: true });
+    expect(dstVisibleTakes.map(t => t.claim)).toEqual(['Clean migrated claim']);
+    expect(JSON.stringify(dstVisibleTakes)).not.toContain(SECRET_TOKEN);
+    const [migratedTakeMark] = await dst.executeRaw<{ source_id: string }>("SELECT source_id FROM needs_rederive WHERE derived_table = 'takes'");
+    expect(migratedTakeMark?.source_id).toBe('default');
   }), 120_000);
 
   test('a mark an older release filed under another source is re-homed by v348 and by deleteSourceRow', async () => withEnv({ GBRAIN_HOME: home }, async () => {

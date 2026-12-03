@@ -1,12 +1,13 @@
-import type { BrainEngine } from '../core/engine.ts';
+import type { BrainEngine, TakeBatchInput } from '../core/engine.ts';
 import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
 import { rederiveOwnerSql, rederiveRowIdSql } from '../core/facts/purge-schema.ts';
 
 /**
  * Copies the `needs_rederive` marks to the target after every page, timeline row and fact has landed, so a row a purge
- * or a trust lowering hid on the source stays hidden on the target. Page and timeline ids are reassigned by the copy,
- * so those marks are matched by the row's identity; fact ids travel unchanged. Each mark lands under the source of the
- * row it names (#10924: an older release filed a cross-source mark under the purged input's source), and a
+ * or a trust lowering hid on the source stays hidden on the target. Page, timeline and take ids are reassigned by the
+ * copy, so those marks are matched by the row's identity (marked takes are seeded on the target by `(page_id, row_num)`
+ * so a later `extract-takes` upserts in place and keeps the hold); fact ids travel unchanged. Each mark lands under the
+ * source of the row it names (#10924: an older release filed a cross-source mark under the purged input's source), and a
  * `derived_id` that is not a row id never reaches a bigint cast. Returns the marks written.
  */
 export async function copyMigrationNeedsRederive(source: BrainEngine, target: BrainEngine): Promise<number> {
@@ -16,17 +17,27 @@ export async function copyMigrationNeedsRederive(source: BrainEngine, target: Br
     page_slug: string | null; page_source_id: string | null;
     tl_page_slug: string | null; tl_page_source_id: string | null;
     tl_date: string | null; tl_summary: string | null; tl_source: string | null; tl_detail: string | null;
+    take_page_slug: string | null; take_page_source_id: string | null; take_row_num: number | null;
+    take_claim: string | null; take_kind: string | null; take_holder: string | null;
+    take_weight: number | string | null; take_since_date: string | null; take_until_date: string | null;
+    take_source: string | null; take_active: boolean | null;
   }>;
   try {
     rows = await source.executeRaw(
       `SELECT n.derived_table, n.derived_id, COALESCE(n.owner_source_id, n.source_id) AS source_id, n.request_id::text AS request_id, n.reason, n.marked_at::text AS marked_at,
               p.slug AS page_slug, p.source_id AS page_source_id,
               tep.slug AS tl_page_slug, tep.source_id AS tl_page_source_id,
-              te.date::text AS tl_date, te.summary AS tl_summary, te.source AS tl_source, te.detail AS tl_detail
+              te.date::text AS tl_date, te.summary AS tl_summary, te.source AS tl_source, te.detail AS tl_detail,
+              tp.slug AS take_page_slug, tp.source_id AS take_page_source_id, t.row_num AS take_row_num,
+              t.claim AS take_claim, t.kind AS take_kind, t.holder AS take_holder,
+              t.weight AS take_weight, t.since_date AS take_since_date, t.until_date AS take_until_date,
+              t.source AS take_source, t.active AS take_active
          FROM (SELECT nr.*, ${rederiveRowIdSql('nr')} AS row_id, ${rederiveOwnerSql('nr')} AS owner_source_id FROM needs_rederive nr) n
          LEFT JOIN pages p ON n.derived_table = 'pages' AND p.id = n.row_id
          LEFT JOIN timeline_entries te ON n.derived_table = 'timeline_entries' AND te.id = n.row_id
-         LEFT JOIN pages tep ON tep.id = te.page_id`,
+         LEFT JOIN pages tep ON tep.id = te.page_id
+         LEFT JOIN takes t ON n.derived_table = 'takes' AND t.id = n.row_id
+         LEFT JOIN pages tp ON tp.id = t.page_id AND tp.deleted_at IS NULL`,
     );
   } catch (err) { // silent-read-ok: older pre-needs_rederive schema has no table to copy; real read errors still throw
     rethrowCapabilityRefusal(err);
@@ -35,41 +46,92 @@ export async function copyMigrationNeedsRederive(source: BrainEngine, target: Br
     throw err;
   }
   if (rows.length === 0) return 0;
-  const inserted = await target.executeRaw<{ derived_id: string }>(
-    `WITH resolved AS (
-       SELECT r.derived_table,
-              CASE
-                WHEN r.derived_table = 'pages' AND r.page_slug IS NOT NULL THEN (
-                  SELECT tp.id::text FROM pages tp WHERE tp.slug = r.page_slug AND tp.source_id = r.page_source_id
-                )
-                WHEN r.derived_table = 'timeline_entries' AND r.tl_page_slug IS NOT NULL THEN (
-                  SELECT tte.id::text FROM timeline_entries tte JOIN pages ttp ON ttp.id = tte.page_id
-                   WHERE ttp.slug = r.tl_page_slug AND ttp.source_id = r.tl_page_source_id
-                     AND tte.date = r.tl_date::date AND tte.summary = r.tl_summary
-                     AND tte.source IS NOT DISTINCT FROM r.tl_source
-                     AND tte.detail IS NOT DISTINCT FROM r.tl_detail
-                   ORDER BY tte.id DESC LIMIT 1
-                )
-                WHEN r.derived_table IN ('pages', 'timeline_entries', 'takes') THEN NULL
-                ELSE r.derived_id
-              END AS target_id,
-              r.source_id, r.request_id::uuid AS request_id, r.reason, r.marked_at::timestamptz AS marked_at
-         FROM jsonb_to_recordset($1::text::jsonb) AS r(
-           derived_table text, derived_id text, source_id text, request_id text, reason text, marked_at text,
-           page_slug text, page_source_id text, tl_page_slug text, tl_page_source_id text,
-           tl_date text, tl_summary text, tl_source text, tl_detail text
-         )
-     )
-     INSERT INTO needs_rederive (derived_table, derived_id, source_id, request_id, reason, marked_at)
-     SELECT DISTINCT ON (derived_table, target_id) derived_table, target_id, source_id, request_id, reason, marked_at
-       FROM resolved
-      WHERE target_id IS NOT NULL
-        AND (source_id IS NULL OR EXISTS (SELECT 1 FROM sources s WHERE s.id = resolved.source_id))
-      ORDER BY derived_table, target_id, marked_at DESC
-     ON CONFLICT (derived_table, derived_id) DO UPDATE
-       SET source_id = EXCLUDED.source_id, request_id = EXCLUDED.request_id, reason = EXCLUDED.reason, marked_at = EXCLUDED.marked_at
-     RETURNING derived_id`,
-    [JSON.stringify(rows)],
-  );
-  return inserted.length;
+  const writeTarget = async (tx: BrainEngine): Promise<number> => {
+    // Seed marked take rows on the target inside the same transaction so the hold binds to their target take id
+    // atomically and survives later extract-takes without any exposed window.
+    const takeRows = rows.filter(r => r.derived_table === 'takes' && r.take_page_slug != null && r.take_page_source_id != null && r.take_row_num != null);
+    if (takeRows.length > 0) {
+      const pageCache = new Map<string, { id: number; slug: string; source_id: string } | null>();
+      const batch = new Map<string, TakeBatchInput>();
+      const affectedPages = new Map<string, { slug: string; source_id: string }>();
+      for (const r of takeRows) {
+        const key = `${r.take_page_source_id}\0${r.take_page_slug}`;
+        let tp = pageCache.get(key);
+        if (tp === undefined) {
+          const found = await tx.getPage(r.take_page_slug!, { sourceId: r.take_page_source_id! });
+          tp = found ? { id: found.id, slug: found.slug, source_id: found.source_id ?? r.take_page_source_id! } : null;
+          pageCache.set(key, tp);
+        }
+        if (!tp) continue;
+        const rowNum = Number(r.take_row_num);
+        const batchKey = `${tp.id}:${rowNum}`;
+        if (!batch.has(batchKey)) {
+          batch.set(batchKey, {
+            page_id: tp.id,
+            row_num: rowNum,
+            claim: r.take_claim ?? '',
+            kind: (r.take_kind ?? 'take') as TakeBatchInput['kind'],
+            holder: r.take_holder ?? 'self',
+            weight: Number(r.take_weight ?? 0.5),
+            since_date: r.take_since_date ?? null,
+            until_date: r.take_until_date ?? null,
+            source: r.take_source ?? null,
+            active: r.take_active ?? true,
+          });
+        }
+        affectedPages.set(key, { slug: tp.slug, source_id: tp.source_id });
+      }
+      if (batch.size > 0) {
+        await tx.addTakesBatch([...batch.values()]);
+        if (typeof tx.setEmotionalWeightBatch === 'function') {
+          await tx.setEmotionalWeightBatch([...affectedPages.values()].map(p => ({ ...p, weight: 0 })));
+        }
+      }
+    }
+    const inserted = await tx.executeRaw<{ derived_id: string }>(
+      `WITH resolved AS (
+         SELECT r.derived_table,
+                CASE
+                  WHEN r.derived_table = 'pages' AND r.page_slug IS NOT NULL THEN (
+                    SELECT tp.id::text FROM pages tp WHERE tp.slug = r.page_slug AND tp.source_id = r.page_source_id
+                  )
+                  WHEN r.derived_table = 'timeline_entries' AND r.tl_page_slug IS NOT NULL THEN (
+                    SELECT tte.id::text FROM timeline_entries tte JOIN pages ttp ON ttp.id = tte.page_id
+                     WHERE ttp.slug = r.tl_page_slug AND ttp.source_id = r.tl_page_source_id
+                       AND tte.date = r.tl_date::date AND tte.summary = r.tl_summary
+                       AND tte.source IS NOT DISTINCT FROM r.tl_source
+                       AND tte.detail IS NOT DISTINCT FROM r.tl_detail
+                     ORDER BY tte.id DESC LIMIT 1
+                  )
+                  WHEN r.derived_table = 'takes' AND r.take_page_slug IS NOT NULL AND r.take_row_num IS NOT NULL THEN (
+                    SELECT tt.id::text FROM takes tt JOIN pages ttp ON ttp.id = tt.page_id
+                     WHERE ttp.slug = r.take_page_slug AND ttp.source_id = r.take_page_source_id
+                       AND tt.row_num = r.take_row_num
+                     LIMIT 1
+                  )
+                  WHEN r.derived_table IN ('pages', 'timeline_entries', 'takes') THEN NULL
+                  ELSE r.derived_id
+                END AS target_id,
+                r.source_id, r.request_id::uuid AS request_id, r.reason, r.marked_at::timestamptz AS marked_at
+           FROM jsonb_to_recordset($1::text::jsonb) AS r(
+             derived_table text, derived_id text, source_id text, request_id text, reason text, marked_at text,
+             page_slug text, page_source_id text, tl_page_slug text, tl_page_source_id text,
+             tl_date text, tl_summary text, tl_source text, tl_detail text,
+             take_page_slug text, take_page_source_id text, take_row_num int
+           )
+       )
+       INSERT INTO needs_rederive (derived_table, derived_id, source_id, request_id, reason, marked_at)
+       SELECT DISTINCT ON (derived_table, target_id) derived_table, target_id, source_id, request_id, reason, marked_at
+         FROM resolved
+        WHERE target_id IS NOT NULL
+          AND (source_id IS NULL OR EXISTS (SELECT 1 FROM sources s WHERE s.id = resolved.source_id))
+        ORDER BY derived_table, target_id, marked_at DESC
+       ON CONFLICT (derived_table, derived_id) DO UPDATE
+         SET source_id = EXCLUDED.source_id, request_id = EXCLUDED.request_id, reason = EXCLUDED.reason, marked_at = EXCLUDED.marked_at
+       RETURNING derived_id`,
+      [JSON.stringify(rows)],
+    );
+    return inserted.length;
+  };
+  return typeof target.transaction === 'function' ? target.transaction(writeTarget) : writeTarget(target);
 }

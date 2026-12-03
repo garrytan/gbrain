@@ -276,6 +276,12 @@ impl Store {
                     None => row,
                 };
                 put_json(tx, &key, &row)?;
+                if a.table == "takes"
+                    && let Some(take_id) = parse_row_id(id)
+                    && let Some(take) = crate::takes::read_take(&*tx, take_id)?
+                {
+                    crate::salience::clear_emotional_weight(tx, take.page_id)?;
+                }
             }
             Ok(())
         })
@@ -567,24 +573,57 @@ mod tests {
                 .as_f64()
                 .unwrap()
         };
+        store
+            .set_emotional_weight_batch(&[input(json!({
+                "slug": slug, "source_id": "default", "weight": 0.18,
+            }))])
+            .unwrap();
         assert_eq!(recent()["take_count"], 2);
-        assert!((score() - 3f64.ln()).abs() < 1e-9);
+        assert_eq!(
+            store
+                .batch_load_emotional_inputs(Some(&[slug.to_string()]))
+                .unwrap()[0]["takes"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
         mark_row(
             &store,
             "takes",
             store.find_take_id(id as i64, 2).unwrap().unwrap(),
         );
+        // Marking a take immediately clears cached emotional_weight and excludes it from recomputation inputs.
+        assert_eq!(recent()["emotional_weight"], 0.0);
         assert_eq!(recent()["take_count"], 1);
         assert_eq!(recent()["take_avg_weight"], 0.5);
         assert!((score() - 2f64.ln()).abs() < 1e-9);
+        assert_eq!(
+            store
+                .batch_load_emotional_inputs(Some(&[slug.to_string()]))
+                .unwrap()[0]["takes"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
         mark_row(
             &store,
             "takes",
             store.find_take_id(id as i64, 1).unwrap().unwrap(),
         );
+        assert_eq!(recent()["emotional_weight"], 0.0);
         assert_eq!(recent()["take_count"], 0);
         assert_eq!(recent()["take_avg_weight"], 0.0);
         assert_eq!(score(), 0.0);
+        assert!(
+            store
+                .batch_load_emotional_inputs(Some(&[slug.to_string()]))
+                .unwrap()[0]["takes"]
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

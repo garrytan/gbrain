@@ -36,10 +36,10 @@ export async function batchLoadEmotionalInputs(exec: LegacyUnscopedRead, slugs?:
               FROM tags GROUP BY page_id
           ),
           page_takes AS (
-            SELECT page_id, json_agg(json_build_object(
-                     'holder', holder, 'weight', weight, 'kind', kind, 'active', active
+            SELECT t.page_id, json_agg(json_build_object(
+                     'holder', t.holder, 'weight', t.weight, 'kind', t.kind, 'active', t.active
                    )) AS takes
-              FROM takes WHERE active = TRUE GROUP BY page_id
+              FROM takes t WHERE t.active = TRUE AND ${trustedSql(rederiveHiddenSql('takes', 't'))} GROUP BY t.page_id
           )
           SELECT p.slug, p.source_id,
                  COALESCE(pt.tags, ARRAY[]::text[]) AS tags,
@@ -55,10 +55,10 @@ export async function batchLoadEmotionalInputs(exec: LegacyUnscopedRead, slugs?:
               FROM tags GROUP BY page_id
           ),
           page_takes AS (
-            SELECT page_id, json_agg(json_build_object(
-                     'holder', holder, 'weight', weight, 'kind', kind, 'active', active
+            SELECT t.page_id, json_agg(json_build_object(
+                     'holder', t.holder, 'weight', t.weight, 'kind', t.kind, 'active', t.active
                    )) AS takes
-              FROM takes WHERE active = TRUE GROUP BY page_id
+              FROM takes t WHERE t.active = TRUE AND ${trustedSql(rederiveHiddenSql('takes', 't'))} GROUP BY t.page_id
           )
           SELECT p.slug, p.source_id,
                  COALESCE(pt.tags, ARRAY[]::text[]) AS tags,

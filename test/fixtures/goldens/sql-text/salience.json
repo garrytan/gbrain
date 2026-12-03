@@ -7,8 +7,8 @@
           {
             "lane": "pool",
             "params": [],
-            "sql": "WITH page_tags AS ( SELECT page_id, array_agg(DISTINCT tag) AS tags FROM tags GROUP BY page_id ), page_takes AS ( SELECT page_id, json_agg(json_build_object( 'holder', holder, 'weight', weight, 'kind', kind, 'active', active )) AS takes FROM takes WHERE active = TRUE GROUP BY page_id ) SELECT p.slug, p.source_id, COALESCE(pt.tags, ARRAY[]::text[]) AS tags, COALESCE(pk.takes, '[]'::json) AS takes FROM pages p LEFT JOIN page_tags pt ON pt.page_id = p.id LEFT JOIN page_takes pk ON pk.page_id = p.id",
-            "textSha256": "299bff9decd634701f54f9009f8bd3dc914780ded7583f02f3c80ec65d0c0395"
+            "sql": "WITH page_tags AS ( SELECT page_id, array_agg(DISTINCT tag) AS tags FROM tags GROUP BY page_id ), page_takes AS ( SELECT t.page_id, json_agg(json_build_object( 'holder', t.holder, 'weight', t.weight, 'kind', t.kind, 'active', t.active )) AS takes FROM takes t WHERE t.active = TRUE AND NOT EXISTS (SELECT 1 FROM needs_rederive elig_nr WHERE elig_nr.derived_table = 'takes' AND elig_nr.derived_id = t.id::text) AND NOT EXISTS (SELECT 1 FROM needs_rederive elig_nr WHERE elig_nr.derived_table = 'pages' AND elig_nr.derived_id = t.page_id::text) GROUP BY t.page_id ) SELECT p.slug, p.source_id, COALESCE(pt.tags, ARRAY[]::text[]) AS tags, COALESCE(pk.takes, '[]'::json) AS takes FROM pages p LEFT JOIN page_tags pt ON pt.page_id = p.id LEFT JOIN page_takes pk ON pk.page_id = p.id",
+            "textSha256": "47eb5720f5404bbd8d0aa52add12b7abf73f5a419e0481f175854e3eb90891f5"
           }
         ],
         "slugs": [
@@ -17,8 +17,8 @@
             "params": [
               "array<string>"
             ],
-            "sql": "WITH page_tags AS ( SELECT page_id, array_agg(DISTINCT tag) AS tags FROM tags GROUP BY page_id ), page_takes AS ( SELECT page_id, json_agg(json_build_object( 'holder', holder, 'weight', weight, 'kind', kind, 'active', active )) AS takes FROM takes WHERE active = TRUE GROUP BY page_id ) SELECT p.slug, p.source_id, COALESCE(pt.tags, ARRAY[]::text[]) AS tags, COALESCE(pk.takes, '[]'::json) AS takes FROM pages p LEFT JOIN page_tags pt ON pt.page_id = p.id LEFT JOIN page_takes pk ON pk.page_id = p.id WHERE p.slug = ANY($1::text[])",
-            "textSha256": "46d9e845728591c514669e7b3e31f7e8eacc0c446823fc6322b42ddb8813c4d0"
+            "sql": "WITH page_tags AS ( SELECT page_id, array_agg(DISTINCT tag) AS tags FROM tags GROUP BY page_id ), page_takes AS ( SELECT t.page_id, json_agg(json_build_object( 'holder', t.holder, 'weight', t.weight, 'kind', t.kind, 'active', t.active )) AS takes FROM takes t WHERE t.active = TRUE AND NOT EXISTS (SELECT 1 FROM needs_rederive elig_nr WHERE elig_nr.derived_table = 'takes' AND elig_nr.derived_id = t.id::text) AND NOT EXISTS (SELECT 1 FROM needs_rederive elig_nr WHERE elig_nr.derived_table = 'pages' AND elig_nr.derived_id = t.page_id::text) GROUP BY t.page_id ) SELECT p.slug, p.source_id, COALESCE(pt.tags, ARRAY[]::text[]) AS tags, COALESCE(pk.takes, '[]'::json) AS takes FROM pages p LEFT JOIN page_tags pt ON pt.page_id = p.id LEFT JOIN page_takes pk ON pk.page_id = p.id WHERE p.slug = ANY($1::text[])",
+            "textSha256": "a71584f8a18c434938198b1864ccedc856447f34f1c9e0e5dc141f7ce2a43abd"
           }
         ]
       },
