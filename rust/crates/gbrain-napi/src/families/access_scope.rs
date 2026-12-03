@@ -371,4 +371,50 @@ mod tests {
         // A close frees every slot.
         assert!(t.insert(1, 1, scope).is_ok());
     }
+
+    #[test]
+    fn only_a_refusal_drops_the_handle_a_store_fault_keeps_it() {
+        let scope = Scope::trusted_local(&json!({}));
+        let table = Mutex::new(ScopeTable::default());
+        let handle = table.lock().unwrap().insert(1, 0, scope).unwrap();
+        let live = |t: &Mutex<ScopeTable>| t.lock().unwrap().get(&handle, 1, 0).is_some();
+        for code in ["store_io", "store_corrupt"] {
+            let fault = Err(StoreError::new(code, "the disk failed"));
+            assert_eq!(settle_check(&table, &handle, fault).unwrap_err().code, code);
+            assert!(live(&table), "{code} keeps the handle for the next call");
+        }
+        assert!(settle_check(&table, &handle, Ok(())).is_ok());
+        assert!(live(&table), "a live answer keeps it");
+        assert_eq!(
+            settle_check(&table, &handle, Err(refused()))
+                .unwrap_err()
+                .code,
+            "permission_denied"
+        );
+        assert!(!live(&table), "a refusal drops it");
+    }
+
+    #[test]
+    fn only_the_spelling_the_table_prints_names_a_session() {
+        let mut t = ScopeTable::default();
+        let scope = Scope::trusted_local(&json!({}));
+        let h = t.insert(1, 0, scope).unwrap();
+        let (id, number) = h.split_once('.').unwrap();
+        for bad in [
+            format!("{id}.0{number}"),
+            format!("{id}.00{number}"),
+            format!("{id}.+{number}"),
+            format!("0{id}.{number}"),
+            format!("+{id}.{number}"),
+            format!("{}.{number}", id.to_uppercase()),
+        ] {
+            assert!(t.get(&bad, 1, 0).is_none(), "{bad:?} is not the handle");
+            t.forget(&bad);
+        }
+        assert!(
+            t.get(&h, 1, 0).is_some(),
+            "no other spelling resolved or released it"
+        );
+        assert!(t.get(&format!("{id}.{number}"), 1, 0).is_some());
+    }
 }
