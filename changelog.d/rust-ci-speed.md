@@ -2,7 +2,7 @@
 
 ### Changed
 - The Rust engine workflow builds the Linux addon in one job and hands it to every Linux job that needs it, instead of each job building its own.
-- Linux addon builds that miss the addon cache reuse compiled crates through a compiler cache, so they spend less time compiling.
+- Linux addon builds that miss the addon cache reuse compiled crates through a compiler cache, so they compile less.
 - The shadow seed and follow tests now run as two jobs at the same time, one on PGLite and one on PostgreSQL, instead of one after the other.
 - The macOS addon cache now names the runner image and the macOS SDK, so an image or Xcode update builds the addon again. The macOS snapshot build has its own time limit.
 - The addon hand-off between jobs is kept for seven days. A job re-run after that takes the same addon from the cache, even when the first run's smoke test failed, and a re-run of all jobs replaces the hand-off instead of failing.
