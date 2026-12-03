@@ -27,7 +27,7 @@ const MARKED: Record<string, number> = {
 const REVIEWED: Record<string, { count: number; why: string }> = {
   'src/core/pglite-engine.ts': { count: 2, why: 'engine methods forwarding to engine-sql/pages.ts' },
   'src/core/postgres-engine.ts': { count: 2, why: 'engine methods forwarding to engine-sql/pages.ts' },
-  'src/core/engine-sql/pages.ts': { count: 4, why: 'the engine implementations themselves (deletePage, its ifUnchanged guarded form, the batch and purge deletes)' },
+  'src/core/engine-sql/pages.ts': { count: 4, why: 'the engine implementations themselves (deletePage, its ifUnchanged guarded form used by setup verify's unmanaged probe delete, the batch and purge deletes)' },
   'src/core/rust-engine/store-members/pages.ts': { count: 1, why: 'the Rust engine deletePage member forwarding to the native store, as the PGLite and Postgres engine methods forward to engine-sql' },
   'src/core/rust-engine/store-members/page-ops.ts': { count: 1, why: 'the Rust engine deletePages member forwarding to the native store, as the PGLite and Postgres engine methods forward to engine-sql' },
   'src/core/persistence/page-purge.ts': { count: 1, why: 'inside deletePageWithSegments, whose callers are MARKED' },
