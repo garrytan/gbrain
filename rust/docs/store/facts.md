@@ -16,7 +16,7 @@ typed claims. Each member gives the answer PGLite gives today, odd behavior incl
 | `listFactsByEntity`, `listFactsSince`, `listFactsBySession` | Filtered lists, newest first, with `limit` and `offset`; `listFactsByEntity` ranks a fact dated in the future by its `created_at`. A `visibility` list without `private` is widened for a member or a private-facts grant (see [Visibility widening](#visibility-widening-factswidenrs)). `grep` is a pre-built ILIKE pattern, folded with Postgres `lower()` one code point at a time. A read eligibility applies as on `listSupersessions` (also on `listFactsKeyset`). |
 | `listFactsKeyset` | Oldest first by `(created_at, id)` after a microsecond ISO cursor. |
 | (the four list reads) | With a read eligibility (`eligible`, `minTrust`, `suppressFlagged`) each applies `projectionEligibleSql('facts')`, as `listSupersessions` does: it also hides a row whose live provenance page is quarantined, a row below the trust floor and, under suppression, a flagged agent-written-or-lower row. A policy with no floor and no suppression still hides the quarantined page's rows. |
-| `listSupersessions` | Superseded rows, newest supersession first. With a read eligibility (`eligible`, `minTrust`, `suppressFlagged`) it applies `projectionEligibleSql('facts')`: it also hides a row whose live provenance page is quarantined, a row below the trust floor and, under suppression, a flagged agent-written-or-lower row (`trust::TrustPolicy`). The store keeps no `needs_rederive` queue hides a row a purge marked (`generations/needs_rederive.rs`). |
+| `listSupersessions` | Superseded rows, newest supersession first. With a read eligibility (`eligible`, `minTrust`, `suppressFlagged`) it applies `projectionEligibleSql('facts')`: it also hides a row whose live provenance page is quarantined, a row below the trust floor and, under suppression, a flagged agent-written-or-lower row (`trust::TrustPolicy`). Direct and parent-page `needs_rederive` marks (`generations/needs_rederive.rs` `fact_hidden_by_rederive`) hide matching rows unconditionally. |
 | `countUnconsolidatedFacts`, `getFactsHealth` | Counts of active rows (and the five entities with the most). |
 | `findCandidateDuplicates` | The recency arm: active same-entity rows, newest first, capped by `k`. The keyword arm (`keyword`, `factText`): the same rows less audit checkpoints, kept when `to_tsvector(config, fact)` matches the OR of the claim's `plainto_tsquery(config, …)` lexemes (`ftsConfig`: `english` or `german`) (`keyword::or_of_lexemes`; none matches nothing), ordered by `ts_rank_cd` descending, then `created_at` and `id` descending. The cosine arm (`embedding`, no `keyword`): the same rows less audit checkpoints, kept when comparable (a vector from `embeddingModel`, `embedded_text_hash = md5(fact)`, the query's width), ordered by `halfvec` cosine distance to the query (cast to `halfvec` too; NaN last; equal distances by id). The keyword arm with an `embedding` keeps only the comparable rows and does not read the vector. An `embedding` with no (or an empty) `embeddingModel` finds nothing. The member refuses the keyword arm when `GBRAIN_FTS_LANGUAGE` is neither `english` nor `german` (no Snowball port). |
 | `consolidateFact` | Stamps `consolidated_at` and `consolidated_into`. |
@@ -196,11 +196,9 @@ counter is `M next_facts_id`.
 | `F 0x0F source visibility subject fact_hash` | `PurgeRecord` (JSON: `request_id`, `actor`, `reason`, `purged_at_us`) | One `fact_purges` row (primary key `(source_id, visibility, subject, fact_hash)`); `facts/purge_ledger.rs`. |
 | `F 0x10 source subject claim_hash` | `TakePurgeRecord` (JSON: `request_id`, `purged_at_us`) | One `take_purges` row (primary key `(source_id, subject, claim_hash)`); `facts/take_purges.rs`. Stays at `0x10`. |
 | `F 0x11 source kind value` | `SuppressionRecord` (JSON: `id`, `created_at_us`) | One `loop_suppressions` row (unique `(source_id, kind, value)`); `facts/loops/mutes.rs`. Its counter is `M next_loop_suppressions_id`. Store formats 6 and older kept these rows at `F 0x10`, the take purge ledger's prefix, so every take purge read scanned the mutes; format 7 moved them (see "Sub-tags" below). |
-
-| `F 0x12 kind source_id day` | `RollupRecord` (JSON: the counts, `cost_usd`, `halt_reasons`, `updated_at_us`) | One `extract_rollup_7d` row (primary key `(kind, source_id, day)`, `day` as `YYYY-MM-DD`); `facts/extract_rollup.rs`. |
 Sub-tags: each record kind has its own byte after `F`, assigned in the module that writes it. `0x0E`
-is retired (the v0.60.766.0 addon's inline generation ledger) and must not be reused; `0x13` is the
-next free byte. `crates/gbrain-store/tests/key_registry.rs` scans the store source for every
+is retired (the v0.60.766.0 addon's inline generation ledger) and must not be reused; `0x12` is the
+next free byte (an earlier draft gave it to the extract rollup, which lives under `A 0x0A` instead; see below). `crates/gbrain-store/tests/key_registry.rs` scans the store source for every
 `(family, sub-tag)` a module declares and fails when two record kinds share one, so a new kind takes
 a free byte or the build fails. Format 7 split `F 0x10`: take purges kept it and the loop mutes moved
 to `0x11` (the loop mutes were the smaller set to move; a brain's mutes are a handful, its take
@@ -340,7 +338,7 @@ Each member is one store call (a scan of the fact rows, no SQL). The TypeScript 
 | `findBulkFactDays` | the bulk days of unarchived sources under a `rule`, with top sources and self-dated claims | served; refused when a count threshold is not an integer or the share is not finite |
 | `maxFenceRowNum` | the largest `row_num` of a page coordinate, 0 for none | served |
 | `listStoredFenceFactRows` | the numbered rows of a page coordinate, oldest id first | served |
-| `countWorldFacts` | the entity card's unexpired fact count under its visibility and privacy | served; a trust floor (`eligibility.floor`) and `suppressFlagged` apply `trust::TrustPolicy` to the fact's stamped tier and its write-gate receipts; `excludePrivate` serves a caller with a reader identity and a private-readable grant (`callerReaders`) and refuses any other caller whose rendering is not the store's policy. Deleted and quarantined pages are always hidden, and `needs_rederive` hides a row a purge marked (`generations/needs_rederive.rs`) |
+| `countWorldFacts` | the entity card's unexpired fact count under its visibility and privacy | served; a trust floor (`eligibility.floor`) and `suppressFlagged` apply `trust::TrustPolicy` to the fact's stamped tier and its write-gate receipts; `excludePrivate` serves a caller with a reader identity and a private-readable grant (`callerReaders`) and refuses any other caller whose rendering is not the store's policy. Deleted, quarantined, and `needs_rederive`-marked rows or parent pages are always hidden (`generations/needs_rederive.rs`). |
 
 ## Group 5: purge, withdrawal, relink and fence repair (`facts/purge.rs`)
 
@@ -904,7 +902,7 @@ provenance page carries no `quarantine` key (a soft-deleted page still counts, a
 provenance page hides the row; then the entity, session, `since` (on `valid_from`) and `grep` filters.
 
 - A `minTrust` floor and `suppressFlagged` apply `trust::TrustPolicy` to the fact's stamped tier and its
-  write-gate receipts, as the SQL's trust floor and suppression clauses do. The `needs_rederive` anti-join hides a row a purge marked (`generations/needs_rederive.rs`).
+  write-gate receipts, as the SQL's trust floor and suppression clauses do. Direct and parent-page `needs_rederive` marks are enforced via `generations/needs_rederive.rs` (`fact_hidden_by_rederive`).
 - `similarity` is `1 - cosine distance` for a row whose vector has the query's model and length and whose
   `embedded_text_hash` is `md5(fact)`, else NULL. Distances are `f32` sums as `facts/embedding.rs`
   computes them, so values equal PGLite's to about 1e-6, not bit for bit. A `vector`-typed (not
@@ -1643,26 +1641,35 @@ It holds every line of rust-5a's copy (`5801031e37`), so either merge keeps one 
 The native fact writer applies the purge-ledger guard and stamps write attribution. Inputs whose PGLite outcome the store cannot
 reproduce refuse in the member with `engine_capability_missing`.
 
-## Extract rollup (`facts/extract_rollup.rs`, family `extract_rollup`)
+## Extract rollup (`extract_bookkeeping.rs`, family `extract_bookkeeping`)
 
-Served on Rust: `upsertExtractRollup` (src/core/engine-sql/extract-bookkeeping.ts). The family also serves the two
-doctor reads of the rollup, `brain.readExtractRollup7d({ withExpected })` and `brain.listRecordedHaltReasons7d()`, for
-the `readExtractRollup7d` and `listRecordedHaltReasons7d` members (doctor's `extract_health` check).
+The rollup is not a facts record and has no `F` key. Its rows are `A 0x0A <kind> 0x00 <source_id> 0x00 <day YYYY-MM-DD>`
+(`keys::TAKE`, sub-tag `ROLLUP_DAY`), one `extract_rollup_7d` row each, in `crates/gbrain-store/src/extract_bookkeeping.rs`.
+The full contract is [extract-bookkeeping.md](extract-bookkeeping.md). The addon exports two rollup methods, in
+`crates/gbrain-napi/src/families/extract_bookkeeping.rs`:
+
+- `upsertExtractRollupDay(delta)`: the write below. `delta` is `{ kind, sourceId, day, costUsd, haltCount, evalFailCount,
+  evalPassCount, roundCompletedCount, expectedLimitCount, rollupWriteFailures, haltReason? }`.
+- `listExtractRollupDays(since)`: the stored rows of days on or after `since`, in key order.
+
+The store has no native `upsertExtractRollup`, `readExtractRollup7d` or `listRecordedHaltReasons7d`. The 7-day windowing
+(`CURRENT_DATE - 7`), the per-kind sums, `last_halt_age_days` and the halt-reason list are TypeScript aggregation over
+`listExtractRollupDays`, not store behavior. The rules below that describe a read (the window, the per-kind sums, the
+byte-order sort) are what that aggregation is to do, not something the addon returns.
 
 - The writer is the SQL's insert-or-add. A new `(kind, source_id, day)` row takes the event's values; an existing row
   adds them. `halt_reasons` starts as `{}` with no reason and `{reason: halts}` with one; on conflict a reason adds
   `halts` to its bucket. `updated_at` is the write time.
-- `form: 'pre_v141'` is the statement of a brain behind migration v141: it adds the expected-limit stops to
-  `halt_count` and leaves `expected_limit_count` and `halt_reasons` alone.
+- The store has no pre-v141 form: its rows always carry `expected_limit_count`, and the TypeScript member refuses `preV141`.
 - `cost_usd` is a `REAL`, kept and added as a 4-byte float. A value that does not fit refuses with `invalid_argument`,
   as Postgres's `value out of range` does. Postgres keeps `NaN` and `Infinity` in a `REAL`; the store refuses them.
 - The counts are `INT`: a sum past 2^31 - 1 refuses with `invalid_argument`, as `integer out of range` does. A day that
   is not a date refuses as the `::date` cast does.
-- The reads take the rows with `day >= CURRENT_DATE - 7`; `CURRENT_DATE` is the UTC date, as the writer's default day
-  is. `readExtractRollup7d` resolves one row per kind: the `REAL` sum as a 4-byte float, the `INT` sums,
+- The 7-day reads, in TypeScript over `listExtractRollupDays`, take the rows with `day >= CURRENT_DATE - 7` (the UTC
+  date). `readExtractRollup7d` is to resolve one row per kind: the `REAL` sum as a 4-byte float, the `INT` sums,
   `expected_limit_count` (0 when `withExpected` is false), `last_updated_at` as ISO text, and `last_halt_age_days`
-  (days since the newest day with a halt; null without one). `listRecordedHaltReasons7d` resolves `{ kind, reason, n }`
-  in (kind, reason) order.
-- Kinds and reasons sort in byte order. Postgres sorts them by the database collation, which can differ for kinds
+  (days since the newest day with a halt; null without one). `listRecordedHaltReasons7d` is to resolve `{ kind, reason, n }`
+  in (kind, reason) order. The store itself only returns the rows, each with `updated_at_us`.
+- Kinds and reasons sort in byte order (the keys do). Postgres sorts them by the database collation, which can differ for kinds
   that hold punctuation.
 - The table has no foreign key, so deleting a source keeps its rollup rows, as in Postgres.

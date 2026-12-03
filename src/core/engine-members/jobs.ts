@@ -15,7 +15,7 @@ import type { OauthClientPatch, OauthClientPatchGuard, OauthClientPatched, Oauth
 import type { PrivateQueueHealthRow, QueueDivergence, QueueDivergenceSpec, QueueHealthSignals, QueueHealthSpec, QueueWedgeRow, QueueWedgeSignals, UntakenWaitingJobs, WaitingByQueueRow } from '../engine-sql/jobs-health.ts';
 import type { SubagentFailureFallback, SubagentMessageInsert, SubagentMessageRow, SubagentOneshotLedgerRow, SubagentRetainedPutPage, SubagentToolInsert, SubagentToolOrder, SubagentToolRow, SubagentToolStart, SubagentToolTarget, SubagentWriteOutcome } from '../engine-sql/jobs-subagent.ts';
 import type { AccessTokenScopeRow } from '../engine-sql/access-tokens.ts';
-import type { EngineMigrationHistory, ManualLinkTransition, MigrationPageColumns, MigrationRows, MigrationTable } from '../engine-sql/engine-migration.ts';
+import type { EngineMigrationHistory, ManualLinkTransition, MigrationPageColumns, MigrationRederiveState, MigrationRows, MigrationTable } from '../engine-sql/engine-migration.ts';
 
 export interface JobsMembers {
   // ============================================================
@@ -206,6 +206,8 @@ export interface JobsMembers {
   listManualLinkTransitions(slug: string, sourceId: string): Promise<ManualLinkTransition[]>;
   /** Timeline rows of live pages. */
   countLiveTimelineEntries(): Promise<number>;
+  /** The `needs_rederive` marks with their rows' identity, and the event and life-chronicle timeline rows of live pages (`gbrain migrate --to`, so a hidden row stays hidden on the target). */
+  readMigrationRederiveState(): Promise<MigrationRederiveState>;
 
   // Minion job counts and last-run reads for the status surfaces (engine-sql/jobs-status.ts): `gbrain status`, `jobs stats`,
   // the facts drain backlog, source health and the sync status report. Windows are seconds.

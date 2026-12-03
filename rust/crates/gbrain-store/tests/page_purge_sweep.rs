@@ -836,6 +836,148 @@ fn journal_reads_of_an_empty_brain_and_bad_inputs() {
     );
 }
 
+/// Fills the stores a slug scrub empties, for the page at (`source`, `slug`): two page aliases, one take proposal, one
+/// open loop and one rename into the slug (which also leaves the slug alias that names it).
+fn fill_slug_stores(store: &Store, source: &str, slug: &str, tag: &str) {
+    store
+        .set_page_aliases(
+            slug,
+            source,
+            &[format!("{tag}-first"), format!("{tag}-second")],
+        )
+        .unwrap();
+    let proposal: gbrain_store::takes::TakeProposalInput = args(json!({
+        "sourceId": source, "pageSlug": slug, "contentHash": "h1", "promptVersion": "p1",
+        "proposalRunId": "run-1", "claimText": format!("claim of {tag}"), "kind": "take",
+        "holder": "people/alice", "weight": 0.5, "modelId": "m" }));
+    assert!(store.insert_take_proposal(&proposal).unwrap().is_some());
+    let at = "2026-03-01T10:00:00.000Z";
+    let open_loop: gbrain_store::facts::loops::OpenLoopUpsert = args(json!({
+        "sourceId": source, "dedupKey": format!("loop-{tag}"), "loopType": "commitment_owed_by_me",
+        "summary": "send it", "evidence": [], "detector": "manual", "pageSlug": slug,
+        "lastActivityAt": at, "openedAt": at }));
+    store.upsert_open_loop(&open_loop).unwrap();
+    store
+        .record_rename_alias(source, &format!("{tag}-before"), slug)
+        .unwrap();
+}
+
+fn slug_store_rows(store: &Store, source: &str, slug: &str) -> Vec<(String, i64)> {
+    [
+        "take_proposals",
+        "open_loops",
+        "page_aliases",
+        "slug_aliases",
+    ]
+    .into_iter()
+    .map(|kind| {
+        let q: gbrain_store::facts::purge_store_probe::StoreProbeArgs = args(json!({
+                "probe": { "kind": "slug_key", "store": kind, "sourceId": source, "slug": slug },
+                "rows": 10 }));
+        (kind.to_string(), store.count_purge_store_probe(&q).unwrap())
+    })
+    .collect()
+}
+
+fn counts(removed: &Value) -> Vec<(String, i64)> {
+    [
+        "take_proposals",
+        "open_loops",
+        "core_edit_notices",
+        "page_aliases",
+        "slug_aliases",
+        "slug_rename_history",
+    ]
+    .into_iter()
+    .map(|k| (k.to_string(), removed["removed"][k].as_i64().unwrap()))
+    .collect()
+}
+
+fn pairs(rows: &[(&str, i64)]) -> Vec<(String, i64)> {
+    rows.iter().map(|(k, n)| (k.to_string(), *n)).collect()
+}
+
+#[test]
+fn the_slug_scrub_removes_every_store_row_of_the_named_slugs_and_keeps_the_rest() {
+    let (_dir, store) = brain("sweep-slugs-populated");
+    // The target slug in the swept source, and three controls: another slug in that source and the target's slug
+    // in another source.
+    fill_slug_stores(&store, "other", "notes/a", "target");
+    fill_slug_stores(&store, "other", "notes/b", "sibling");
+    fill_slug_stores(&store, "default", "notes/a", "elsewhere");
+    let full = pairs(&[
+        ("take_proposals", 1),
+        ("open_loops", 1),
+        ("page_aliases", 2),
+        ("slug_aliases", 1),
+    ]);
+    for (source, slug) in [
+        ("other", "notes/a"),
+        ("other", "notes/b"),
+        ("default", "notes/a"),
+    ] {
+        assert_eq!(
+            slug_store_rows(&store, source, slug),
+            full,
+            "{source} {slug}"
+        );
+    }
+
+    // The slug named twice is scrubbed once; every store reports what it held.
+    let out = store
+        .delete_purged_slug_store_rows("other", &["notes/a".to_string(), "notes/a".to_string()])
+        .unwrap();
+    assert_eq!(
+        counts(&out),
+        pairs(&[
+            ("take_proposals", 1),
+            ("open_loops", 1),
+            ("core_edit_notices", 0),
+            ("page_aliases", 2),
+            ("slug_aliases", 1),
+            ("slug_rename_history", 1),
+        ])
+    );
+    assert_eq!(out["secretStore"], false);
+    // The target is gone from the four probed stores; the controls hold every row they had.
+    let none = pairs(&[
+        ("take_proposals", 0),
+        ("open_loops", 0),
+        ("page_aliases", 0),
+        ("slug_aliases", 0),
+    ]);
+    assert_eq!(slug_store_rows(&store, "other", "notes/a"), none);
+    assert_eq!(slug_store_rows(&store, "other", "notes/b"), full);
+    assert_eq!(slug_store_rows(&store, "default", "notes/a"), full);
+    // A second call finds nothing of the target, so its rename row went with the first.
+    let again = store
+        .delete_purged_slug_store_rows("other", &["notes/a".to_string()])
+        .unwrap();
+    assert_eq!(
+        counts(&again),
+        pairs(&[
+            ("take_proposals", 0),
+            ("open_loops", 0),
+            ("core_edit_notices", 0),
+            ("page_aliases", 0),
+            ("slug_aliases", 0),
+            ("slug_rename_history", 0),
+        ])
+    );
+    // The controls' own rename rows were kept: they go with their own slug and source, once each.
+    for (source, slug) in [("other", "notes/b"), ("default", "notes/a")] {
+        let out = store
+            .delete_purged_slug_store_rows(source, &[slug.to_string()])
+            .unwrap();
+        assert_eq!(counts(&out)[5], ("slug_rename_history".to_string(), 1));
+        assert_eq!(
+            slug_store_rows(&store, source, slug),
+            none,
+            "{source} {slug}"
+        );
+    }
+}
+
 #[test]
 fn the_slug_store_scrub_counts_each_store_and_leaves_other_slugs_and_sources() {
     let (_dir, store) = brain("sweep-slugs");

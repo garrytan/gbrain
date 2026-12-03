@@ -78,12 +78,24 @@ export const KEEP_HIDDEN_AT = `CASE WHEN needs_rederive.derived_table='pages' AN
 
 /**
  * The mark's whole statement (the engine-sql member markNeedsRederive sends it as it is): constant text plus KEEP_HIDDEN_AT, no
- * value in the text. $1 table, $2 ids, $3 source, $4 request, $5 reason, $6 the pages this transaction just hid (used twice).
+ * value in the text. $1 table, $2 ids, $3 source, $4 request, $5 reason, $6 the pages this transaction just hid (used twice), $7 the
+ * ids as row ids (null for an id that is not a canonical non-negative signed 64-bit one). A row that exists is filed under its own
+ * source (#10924: a page's and a fact's own, a take's and a timeline row's their page's); `$3` only files a row that is gone.
  */
 export const MARK_NEEDS_REDERIVE_SQL = `INSERT INTO needs_rederive(derived_table,derived_id,source_id,request_id,reason,marked_at)
-      SELECT $1,d.id,$3,$4::uuid,$5,COALESCE((SELECT p.deleted_at FROM pages p WHERE d.id=ANY($6::text[]) AND p.id::text=d.id),now()) FROM unnest($2::text[]) AS d(id)
-      ON CONFLICT (derived_table,derived_id) DO UPDATE SET reason=EXCLUDED.reason,request_id=EXCLUDED.request_id,
+      SELECT $1,d.id,COALESCE(CASE $1
+        WHEN 'pages' THEN (SELECT p.source_id FROM pages p WHERE p.id=d.row_id)
+        WHEN 'facts' THEN (SELECT f.source_id FROM facts f WHERE f.id=d.row_id)
+        WHEN 'takes' THEN (SELECT p.source_id FROM takes t JOIN pages p ON p.id=t.page_id WHERE t.id=d.row_id)
+        WHEN 'timeline_entries' THEN (SELECT p.source_id FROM timeline_entries te JOIN pages p ON p.id=te.page_id WHERE te.id=d.row_id)
+        END,$3),$4::uuid,$5,COALESCE((SELECT p.deleted_at FROM pages p WHERE d.id=ANY($6::text[]) AND p.id=d.row_id),now())
+      FROM unnest($2::text[],$7::bigint[]) AS d(id,row_id)
+      ON CONFLICT (derived_table,derived_id) DO UPDATE SET source_id=EXCLUDED.source_id,reason=EXCLUDED.reason,request_id=EXCLUDED.request_id,
         marked_at=CASE WHEN EXCLUDED.derived_id=ANY($6::text[]) THEN EXCLUDED.marked_at ELSE ${KEEP_HIDDEN_AT} END`;
+
+/** `$7` of MARK_NEEDS_REDERIVE_SQL: each id when it is a canonical non-negative signed 64-bit row id, else null. */
+export const rederiveRowIds = (ids: readonly string[]): Array<string | null> =>
+  ids.map(id => /^(0|[1-9]\d{0,18})$/.test(id) && BigInt(id) <= 9223372036854775807n ? id : null);
 
 /** #9653: a delete of a page already hidden this way (a person's or a sync's) ends the automatic purge's hold on it. */
 export async function releaseHiddenMoment(tx: BrainEngine, pageId: number): Promise<void> {

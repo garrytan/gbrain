@@ -22,6 +22,7 @@
  */
 import type { FindPagesQuery, FoundPage, FoundPages, UntrustedReadPolicy } from '../page-find.ts';
 import type { PageCountQuery, PageCounts, TypeGrouper } from '../page-counts.ts';
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { pageReadFilter } from '../search/read-policy-sql.ts';
 import { buildHardExcludeClause } from '../search/sql-ranking.ts';
 import type { ScopedRead } from './brands.ts';
@@ -35,7 +36,7 @@ function visiblePages(scope: { sourceId?: string; sourceIds?: string[]; untruste
       ? sqlFragment`AND p.source_id = ${scope.sourceId}`
       : sqlFragment``;
   const policy = scope.untrusted ? trustedSql(`AND ${pageReadFilter('p', scope.untrusted, [], true)}`) : sqlFragment``;
-  return sqlFragment`p.deleted_at IS NULL AND NOT s.archived ${source} ${policy}`;
+  return sqlFragment`p.deleted_at IS NULL AND NOT s.archived AND ${trustedSql(rederiveHiddenSql('pages', 'p'))} ${source} ${policy}`;
 }
 
 const normalizeFound = compileRowNormalizer<FoundPage & { total: number }>({ total: 'bigint' });

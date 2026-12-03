@@ -16,8 +16,10 @@ of the chronicle (`src/core/chronicle/ledger.ts`, `ledger-stats.ts`). The SQL fo
 | `brain.readChronicleLedger()` | `{ counts, reasons, calls, principals }` over the automatic rows. `counts` are pending (any age) and extracted, failed and skipped over the last 7 days, with the known spend, the unpriced calls and the incomplete records. `reasons` are `{ state, reason, n }` for skipped and failed rows, by count then byte of reason. `calls` counts the 24-hour reservations. `principals` are the five busiest, by calls then byte of principal (`kind:id`, `unattributed` for a missing kind) |
 | `brain.hasChronicleSkipDecision(sourceId, pageId, contentHash, extractorVersion, reason)` | true when the row of that page revision is `skipped` with that reason (`engine-sql/chronicle-events.ts`), false otherwise |
 
-A row written by `upsertChronicleRow` keeps the default cost (none), unpriced (false) and attempts (0), and its
-`next_attempt_at` is kept as the text given.
+`upsertChronicleRow` reads `next_attempt_at` as a timestamp: a text that is not one is refused `invalid_argument` before any row is touched,
+and a valid one is stored normalized to ISO text, not as given (none stays none). A new row starts with no cost,
+unpriced false and attempts 0. A repeat of an existing row keeps that row's `cost_usd`, `unpriced` and `attempts`; it
+replaces the decision columns and `next_attempt_at`, and clears the campaign columns.
 
 ## Executor
 

@@ -19,32 +19,23 @@ widen it:
 
 | Precedence | Source | `surface_source` |
 |---|---|---|
-| 1 | `GBRAIN_SURFACE` in the server's env (`verbs`, `starter` or `full`) | `env` |
-| 2 | `--surface <verbs\|starter\|full>` | `flag` |
+| 1 | `GBRAIN_SURFACE` in the server's env (`verbs`, `core`, `starter` or `full`) | `env` |
+| 2 | `--surface <verbs\|core\|starter\|full>` | `flag` |
 | 3 | config `mcp_surface` | `config` |
-| 4 | `full` | `default` |
+| 4 | `full` (emits a stderr warning naming `--surface core`) | `default` |
 
-`serve` prints `surface=<x> (source: …)` on stderr at start; `whoami`,
-`gbrain://capabilities` and the status-only `gbrain_status` report `surface`
-and `surface_source`. An invalid `GBRAIN_SURFACE` never stops the server: it
-is ignored with a stderr line, and the first successful tool result carries
-one `surface_env_invalid` info notice naming the surface actually served.
-`serve --http` ignores `GBRAIN_SURFACE` (its ceiling widens only through an
-explicit `--surface` restart; `GBRAIN_MCP_FORCE_SURFACE` narrows it).
+`serve` logs `surface=<x> (source: …)` on stderr (bare `serve` also warns that
+`full` loads ~200 tools (~40K+ tokens) and recommends `--surface core`, 25 tools under 5K tokens; upgrade HTTP `serve` before pinning OAuth clients to `core`);
+`whoami`, `gbrain://capabilities`, and `gbrain_status` report `surface` and
+`surface_source`. Invalid `GBRAIN_SURFACE` logs to stderr and emits one
+`surface_env_invalid` notice. `serve --http` ignores `GBRAIN_SURFACE`.
 
-**Registrations.** Every stdio registration gbrain writes takes its surface
-from `registrationProfile(harness)` in `src/core/mcp-registration.ts`: Codex
-pins `full`; Claude Code, opencode and other hosts pin `starter` listing the
-memory verbs (`--advertise verbs`). That covers readiness's `harness_wiring`
-fix, `gbrain init`'s quickstart line and `gbrain bootstrap hooks` for Claude
-Code, Codex and opencode; the Claude Code and Codex plugins pin `full`.
-`gbrain config set mcp.default_surface_<claude_code|codex|hermes> full|starter`
-turns one harness's default (`config unset` restores the shipped one).
-`gbrain init --surface` and `gbrain bootstrap hooks --surface` pick another.
-`bootstrap hooks` never narrows an existing install: a matching registration
-is kept untouched, and a replaced one keeps its form (a pinned `--surface x`
-stays `x`, a bare `serve` stays bare). The OpenClaw plugin manifest runs a
-bare `serve`, so config `mcp_surface` decides there.
+**Registrations.** Every stdio registration uses `registrationProfile(harness)`
+in `src/core/mcp-registration.ts`: Codex pins `core` (25 pure memory tools,
+<5K tokens); Claude Code, opencode, and others pin `starter --advertise verbs`;
+the plugins keep `full`. `gbrain config set mcp.default_surface_<claude_code|codex|hermes> core|starter|full`
+overrides one harness's default (`config unset` restores it). `bootstrap hooks`
+never narrows an existing entry; the OpenClaw bundle runs bare `serve`.
 
 **Bootstrap starter gaps.** The tools bootstrap's workspace instructions name
 that `starter` lacks, with their CLI equivalents:
@@ -128,7 +119,7 @@ resolves to hidden (fail-closed consent posture), never a failed list.
 
 ```bash
 gbrain auth clients --usage            # who needs it? (op counts, surface, last seen)
-gbrain auth rescope-client <client_id> --surface starter   # verbs | starter | full | clear
+gbrain auth rescope-client <client_id> --surface starter   # verbs | core | starter | full | clear
 ```
 
 Usage counts only successful calls (`success` / `success_with_warnings`) —
@@ -167,7 +158,7 @@ SELECT created_at, params FROM mcp_request_log
 self-registrations):
 
 ```bash
-gbrain config set mcp.default_surface_dcr starter   # verbs | starter | full
+gbrain config set mcp.default_surface_dcr starter   # verbs | core | starter | full
 ```
 
 Dual-plane read (DB > file), applied on each client's next request,
@@ -228,7 +219,7 @@ header. Paste it into `src/mcp/surface.ts` (replacing
 `FALLBACK_DAILY_OPS`) — the script never edits files. Then:
 
 ```bash
-bun test test/mcp-surface.test.ts        # membership + monotonicity: verbs ⊆ starter ⊆ full
+bun test test/mcp-surface.test.ts        # membership + monotonicity: verbs ⊆ core ⊆ starter ⊆ full
 bun run scripts/generate-tool-catalog.ts # refresh the Starter column; freshness guard fails CI otherwise
 ```
 
@@ -346,7 +337,7 @@ Clients read the new text at their next initialize (reconnect the harness).
   it to restore the fail-closed default. Use it when the gate itself
   misbehaves (e.g. a probe error blanking legitimate remote reads) while
   you diagnose.
-- **`GBRAIN_MCP_FORCE_SURFACE=verbs|starter|full`** — narrow-only clamp
+- **`GBRAIN_MCP_FORCE_SURFACE=verbs|core|starter|full`** — narrow-only clamp
   (FOV-6a): it `min()`s into every resolved surface and can NEVER widen
   past the configured ceiling; widening requires an explicit `--surface`
   restart. Use it to clamp a misbehaving deployment down to verbs without

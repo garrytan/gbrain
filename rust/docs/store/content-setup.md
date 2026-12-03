@@ -1,17 +1,22 @@
 # Content-root setup
 
-Every `gbrain init` runs content-root setup (`setupSharedBrainContent`, `src/core/shared-skills/setup.ts`). A
-database-only init (`gbrain init --pglite --db-only`, and `gbrain init --rust`, which is always database-only) asks
-two questions before it records a database-only receipt. Both are typed members; the SQL for PGLite and Postgres is
-in `src/core/engine-sql/content-setup.ts`.
+`gbrain init` runs content-root setup (`setupSharedBrainContent`, `src/core/shared-skills/setup.ts`) after it opens a
+PGLite or Postgres brain. `gbrain init` has no `--rust` flag (`src/commands/init.ts` rejects it as an unknown flag), and
+it never opens a Rust store: when the existing config already names the `rust` engine and no engine flag is given, init
+reports the brain and leaves the config unchanged (`reportKeptRustBrain`, `src/commands/init-existing-engine.ts`). So no
+Rust brain reaches content-root setup through init.
 
-| Member | Answer on this engine | PGLite / Postgres |
-| --- | --- | --- |
-| `readFreshContentDatabase()` | `info().created`: the store creates its brain when it opens one, so a database is new exactly when this open created it | no `pages`, `config` or `persistence_brain` table yet (`to_regclass`), read before `initSchema` |
-| `readContentSetupSource(sourceId)` | `brain.readContentSetupSource(sourceId)`: `{ id, incarnation, local_path }` of the source record when it exists and is not archived, else null | `SELECT id,incarnation,local_path FROM sources WHERE id=$1 AND NOT archived` |
+The setup's two reads still go through `executeRaw`, on PGLite and Postgres alike: the fresh-database check
+(`isNewContentDatabase`, `to_regclass` of `pages`, `config` and `persistence_brain`) and the source row
+(`SELECT id,incarnation,local_path FROM sources WHERE id=$1 AND NOT archived`). No TypeScript calls a typed member for
+either, and `src/core/engine-sql/content-setup.ts` does not exist.
 
-## Not served
+## What the store has
 
-A content root (`--content-root`, `--git`, or the default owned root of `init --pglite`) claims the root and turns
-managed mode on. `gbrain init --rust` is always database-only: it refuses `--content-root` and `--git` by name and
-creates nothing. A managed Rust brain is set up apart from init, by claiming a checkout (`gbrain sources writer claim`).
+| Member | Answer |
+| --- | --- |
+| `readContentSetupSource(sourceId)` (`content_setup.rs`) | `{ id, incarnation, local_path }` of the source record when it exists and is not archived, else null |
+| `info().created` | true when this open created the brain, which is what a fresh-database check would read |
+
+Nothing in `src` calls either for content setup yet. A managed Rust brain is set up apart from init, by claiming a
+checkout (`gbrain sources writer claim`).

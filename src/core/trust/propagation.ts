@@ -17,6 +17,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { derivedRowsFrom, KEEP_HIDDEN_AT, type DerivationRef } from '../facts/derivation-inputs.ts';
 import { readManagedMode } from '../persistence/managed-mode.ts';
+import { clearRebuildableCache } from '../persistence/rebuildable-cache.ts';
 import { appendRetierEvents, retierInputCauses } from '../belief/retier.ts';
 import { compareTrust, storedTrustTier, trustRankSql, trustTierFromRankSql, type TrustTier } from './tier.ts';
 
@@ -76,10 +77,17 @@ export async function propagateTierLowering(tx: BrainEngine, inputs: readonly De
     }
   }
   if (deferred.length) {
-    await tx.executeRaw(`INSERT INTO needs_rederive(derived_table, derived_id, source_id, reason)
+    await tx.executeRaw(`WITH marked AS (
+      INSERT INTO needs_rederive(derived_table, derived_id, source_id, reason)
       SELECT d.derived_table, d.derived_id, d.source_id, 'input_lowered' FROM jsonb_to_recordset($1::text::jsonb) AS d(derived_table text, derived_id text, source_id text)
-      ON CONFLICT (derived_table, derived_id) DO UPDATE SET reason = EXCLUDED.reason, marked_at = ${KEEP_HIDDEN_AT}`,
+      ON CONFLICT (derived_table, derived_id) DO UPDATE SET source_id = EXCLUDED.source_id, reason = EXCLUDED.reason, marked_at = ${KEEP_HIDDEN_AT}
+      RETURNING derived_table, derived_id
+    )
+    UPDATE pages SET emotional_weight = 0.0, emotional_weight_recomputed_at = NULL
+     WHERE id IN (SELECT DISTINCT t.page_id FROM takes t JOIN marked m ON m.derived_table = 'takes' AND m.derived_id = t.id::text)
+       AND (emotional_weight <> 0.0 OR emotional_weight_recomputed_at IS NOT NULL)`,
     [JSON.stringify(deferred.map(d => ({ derived_table: d.table, derived_id: d.id, source_id: d.source_id })))]);
+    await clearRebuildableCache(tx, 'query_cache');
   }
   const { queueTierProjection } = await import('./page-write.ts');
   for (const row of lowered) if (row.table !== 'timeline_entries') await queueTierProjection(tx, row.table, row.id);

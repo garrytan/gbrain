@@ -46,4 +46,13 @@ impl Brain {
     pub fn count_live_timeline_entries<'env>(&self, env: &'env Env) -> napi::Result<Object<'env>> {
         self.run(env, move |s| s.count_live_timeline_entries())
     }
+
+    /// `readMigrationRederiveState()`: `{ marks, events }`, the marks with their rows' identity and the event timeline rows.
+    #[napi]
+    pub fn read_migration_rederive_state<'env>(
+        &self,
+        env: &'env Env,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| s.read_migration_rederive_state())
+    }
 }

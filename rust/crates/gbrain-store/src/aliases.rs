@@ -49,6 +49,7 @@ use crate::error::{
 };
 use crate::facts::purge_probe::{EachRow, ProbeCell, ProbeRow};
 use crate::facts::{OwnerOnlyCache, PrivacyPolicy};
+use crate::generations::needs_rederive::page_marked;
 use crate::kv::{KvRead, KvWrite, scan_prefix};
 use crate::page_columns::PageColumns;
 use crate::pages::{
@@ -1125,6 +1126,9 @@ impl Store {
         // The owner-only sources are read once per call, on the first page it judges.
         let owner_only = RefCell::new(OwnerOnlyCache::default());
         let readable = |page: &PageRecord| -> Result<bool> {
+            if page_marked(&*read, page.id)? {
+                return Ok(false);
+            }
             if let Some(policy) = &scope.exclude_private
                 && owner_only.borrow_mut().page_hidden(&*read, page, policy)?
             {
@@ -1237,10 +1241,11 @@ impl Store {
             let Some(page) = page else {
                 continue;
             };
-            if query
-                .source_ids
-                .as_ref()
-                .is_some_and(|ids| !ids.iter().any(|id| id == source))
+            if page_marked(&*read, page.id)?
+                || query
+                    .source_ids
+                    .as_ref()
+                    .is_some_and(|ids| !ids.iter().any(|id| id == source))
             {
                 continue;
             }

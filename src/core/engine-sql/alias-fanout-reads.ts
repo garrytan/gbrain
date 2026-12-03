@@ -15,6 +15,7 @@
 import type { LegacyUnscopedRead } from './brands.ts';
 import { sqlFragment, trustedSql } from './fragment.ts';
 import { rows } from './search-reads.ts';
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { privatePagesFilterForCaller } from '../search/private-visibility.ts';
 
 /** A live page whose lower-cased title is one of the asked titles: `t` is `lower(title)`. */
@@ -42,7 +43,7 @@ export async function findPagesByTitles(
   const privacy = opts?.excludePrivate ? sqlFragment` AND ${trustedSql(privatePagesFilterForCaller('pages'))}` : sqlFragment``;
   return rows<TitleHitRow>(exec, sqlFragment`SELECT slug, source_id, lower(title) AS t FROM pages
     WHERE lower(title) = ANY(${[...titleNorms]}::text[]) AND source_id = ANY(${[...sourceIds]}::text[])
-      AND type = ANY(${[...types]}::text[]) AND deleted_at IS NULL${privacy}
+      AND type = ANY(${[...types]}::text[]) AND deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'pages'))}${privacy}
     ORDER BY source_id COLLATE "C", slug COLLATE "C"`);
 }
 

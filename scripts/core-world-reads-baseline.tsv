@@ -905,9 +905,10 @@ src/core/pooler-notice.ts	fs_import	1	W7: filesystem boundary moves to the local
 src/core/post-upgrade-notice.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/post-upgrade-notice.ts	process_env	2	W6: settings plane out of the core
 src/core/post-upgrade-reembed.ts	process_env	1	W6: settings plane out of the core
-src/core/postgres-engine.ts	process_env	3	W6: settings plane out of the core
+src/core/postgres-engine.ts	process_env	2	W6: settings plane out of the core
 src/core/postgres-engine/init-schema-lock.ts	process_env	1	W6: settings plane out of the core
 src/core/postgres-engine/jit-off-statement.ts	module_collection	1	W6: per-engine state, or mark as a constant table
+src/core/postgres-engine/rls-scope-binding.ts	process_env	1	W6: settings plane out of the core (moved unchanged from src/core/postgres-engine.ts; net +0)
 src/core/postgres-engine/schema-lock-timeout.ts	process_env	1	W6: settings plane out of the core
 src/core/preferences.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/preferences.ts	module_collection	1	W6: per-engine state, or mark as a constant table

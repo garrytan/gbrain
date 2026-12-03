@@ -87,6 +87,9 @@ pub use derivation_inputs::DerivationInputsArgs;
 pub(crate) use derivation_inputs::{
     derived_closure, derived_from, has_inputs, hop_limit, inputs_of, lineage_reaches,
 };
+pub(crate) use needs_rederive::{
+    fact_hidden_by_rederive, page_marked, take_hidden_by_rederive, timeline_hidden_by_rederive,
+};
 pub use page_rows::GenerationPageRowsQuery;
 pub use repair::RepairFilter;
 

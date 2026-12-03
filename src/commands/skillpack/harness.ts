@@ -319,9 +319,8 @@ async function stubPreflight(gbrainRoot: string, slugs: readonly string[]): Prom
     }
 
     // (3) surface warn — best-effort, local config only.
-    const dbSurface = await dualPlaneConfig(engine, 'mcp_surface');
-    const surface = dbSurface ?? (config as { mcp_surface?: string } | null)?.mcp_surface;
-    if (surface === 'verbs') {
+    const surface = (config as { mcp_surface?: string } | null)?.mcp_surface;
+    if (surface === 'verbs' || surface === 'core') {
       console.error(
         `warn: your configured MCP surface is '${surface}', which does not expose get_skill\n` +
           '      The stubs need surface starter or full, plus explicit operation grants\n' +

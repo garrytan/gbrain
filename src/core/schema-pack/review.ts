@@ -15,6 +15,7 @@ import { runDetect } from './detect.ts';
 import { loadActivePack } from './load-active.ts';
 import { loadActivePackForLocalEngine } from './best-effort.ts';
 import { storedTypeMissesPack, type TypeUsagePack } from './type-usage.ts';
+import { privatePagesFilterForCaller } from '../search/private-visibility.ts';
 import { loadConfig, gbrainPath, configPath } from '../config.ts';
 import { existsSync, writeFileSync, mkdirSync, appendFileSync } from 'node:fs';
 import { dirname } from 'node:path';
@@ -131,9 +132,12 @@ export interface TypeOrphansResult {
 export async function findTypeOrphans(
   engine: BrainEngine,
   manifest: (TypeUsagePack & { name: string }) | null,
-  scope: { sourceId?: string; sourceIds?: string[] },
+  scope: { sourceId?: string; sourceIds?: string[]; excludePrivate?: boolean },
   limit: number,
 ): Promise<TypeOrphansResult> {
+  if (scope.sourceIds?.length === 0) {
+    return { orphan_count: 0, orphans: [], undeclared_types: [], pack: manifest?.name ?? null, truncated: false };
+  }
   const typeRows = await engine.countLivePagesByType(scope);
   const missing = typeRows.filter((r) => (manifest ? storedTypeMissesPack(r.type, manifest) : !r.type));
   const undeclared = missing

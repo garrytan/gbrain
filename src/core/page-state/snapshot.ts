@@ -3,6 +3,7 @@ import { FACT_SPACE_CLASS } from '../facts/withdrawal-schema.ts';
 import { privatePagesFilterForCaller } from '../search/private-visibility.ts';
 import type { ReadQuery } from '../search/read-enrichment.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
+import { pageHasMarkedTakeSql } from '../eligibility/sql.ts';
 import { rowToPage } from '../utils.ts';
 import type { BrainEngine } from '../engine.ts';
 import { hasCapability } from '../engine-capabilities.ts';
@@ -167,7 +168,9 @@ async function readSnapshotStatement(query: ReadQuery, slug: string, opts?: Page
   if (!rows.length) return null;
   const row = rows[0];
   if (opts?.requireUnambiguous && Number(row.snapshot_matches) > 1) throw new PageSnapshotAmbiguousError();
-  const page = rowToPage(row);
+  const maskSalience = (Number(row.emotional_weight ?? 0) !== 0 || row.salience_touched_at != null)
+    && (await query<{ has: boolean }>(`SELECT (${pageHasMarkedTakeSql('p')}) AS has FROM pages p WHERE p.id = $1`, [row.id]))[0]?.has === true;
+  const page = rowToPage(maskSalience ? { ...row, emotional_weight: 0, salience_touched_at: null } : row);
   const raw = (typeof row.snapshot_global_purges === 'string' ? JSON.parse(row.snapshot_global_purges) : row.snapshot_global_purges) as { count?: unknown; latest?: unknown } | null;
   const globalPurges: GlobalPurgeMarker = { count: Number(raw?.count ?? 0), latest: raw?.latest == null ? null : String(raw.latest), world_only: opts?.excludePrivate === true };
   const withdrawals = [...row.snapshot_withdrawals as PageWithdrawal[], ...await resolveGlobalPurges(query, page.source_id, globalPurges,

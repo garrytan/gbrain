@@ -347,3 +347,64 @@ fn an_unfinished_page_request_read_answers_nothing_for_a_store_without_requests(
         .is_empty()
     );
 }
+
+#[test]
+fn a_cursor_swap_compares_its_header_the_way_postgres_jsonb_does() {
+    let dir = TempDir::new("managed-sync-store");
+    let store = open(&dir);
+    let swap = |before: &str, next: &str| {
+        write(
+            &store,
+            "cursor_swap",
+            json!(["managed-sync", "k1", before, next]),
+        )
+        .len()
+    };
+    assert_eq!(
+        write(
+            &store,
+            "cursor_insert",
+            json!(["managed-sync", "k1", r#"[{"index":1.0,"done":false}]"#])
+        )
+        .len(),
+        1
+    );
+    assert_eq!(
+        swap(r#"[{"index":2}]"#, r#"[{"index":9}]"#),
+        0,
+        "a really different header still loses"
+    );
+    assert_eq!(
+        swap(
+            r#"[{"done":false,"index":1}]"#,
+            r#"[{"index":2.50,"done":false}]"#
+        ),
+        1,
+        "1.0 is 1 and key order does not count, as in jsonb"
+    );
+    assert_eq!(
+        swap(
+            r#"[{"index":2.5,"done":false}]"#,
+            r#"[{"index":3,"done":true}]"#
+        ),
+        1,
+        "2.50 is 2.5"
+    );
+    assert_eq!(
+        swap(
+            r#"[{"index":3.0000000000000001,"done":true}]"#,
+            r#"[{"index":7,"done":true}]"#
+        ),
+        0,
+        "every digit of the expected header counts, though it reads as the same f64"
+    );
+    assert_eq!(
+        swap(
+            r#"[{"done":true,"index":3}]"#,
+            r#"[{"index":4,"done":true}]"#
+        ),
+        1,
+        "the refused swap left the header unchanged"
+    );
+    assert_eq!(swap(r#"[{"index":3,"done":false}]"#, r#"[{"index":4}]"#), 0);
+}

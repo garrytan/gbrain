@@ -87,7 +87,7 @@ export async function exactPersonMatches(engine: BrainEngine, sourceId: string, 
   const { text, params } = exactIdentityStatement({
     probes: { titleKeys: [], titleRaw: '', basenames: [], aliasKeys: [], emails: [...new Set([...emails.map(e => e.trim()), ...emailKeys])],
       phones: [...new Set(phoneKeys.flatMap(p => phoneProbeDigits(p, countryCode)))] },
-    sourceIds, types: { types: ['person'], per_source: [] }, limit: CANDIDATE_CAP + 1,
+    sourceIds, types: { types: ['person'], per_source: [] }, includeMarked: true, limit: CANDIDATE_CAP + 1,
   });
   const rows = await engine.executeRaw<ExactIdentityRow>(text, params);
   const matched = new Map<string, MatchedKey[]>();

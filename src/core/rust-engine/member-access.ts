@@ -373,7 +373,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readMcpRollupPrunedBefore', 'readMeetingPage', 'readMemberPageReadable', 'readMemberPageWithdrawal',
   'readMemoryProposal', 'readMentionGenerations', 'readMentionIndexStatus', 'readMentionLastPass',
   'readMentionPageRevisions', 'readMentionPolicyFingerprints', 'readMentionStatusStates', 'readMigrationPageColumns',
-  'readMigrationRows', 'readMirrorGateRows', 'readMovedBeliefLifetimes', 'readNamedEntitySlugs',
+  'readMigrationRederiveState', 'readMigrationRows', 'readMirrorGateRows', 'readMovedBeliefLifetimes', 'readNamedEntitySlugs',
   'readNewestBeliefEvent', 'readNewestConversationFactId', 'readNewestTimelineEntryId', 'readNoopEmbeddingCandidates',
   'readNotifierFirstDue', 'readNotifierLease', 'readNotifierSources', 'readNotifierStatusRows',
   'readOAuthClientMemberGrant', 'readOAuthClientReceiptGrant', 'readOAuthClientWriteGrant', 'readOauthAccessTokenRows',

@@ -39,6 +39,7 @@ import { sweepRequestsForGroups, type IntentRedactionTarget } from '../persisten
 import { declarePersistenceProtocol } from '../persistence/protocol.ts';
 import { mayHaveLegacyFingerprint } from './legacy-fingerprint.ts';
 import { legacyFingerprintV2Sql } from '../facts/withdrawal-schema.ts';
+import { clearRebuildableCache } from '../persistence/rebuildable-cache.ts';
 import { sweepPeopleStores } from '../people/purge.ts';
 
 export const PURGE_MIRROR_FILE = 'purge-events.jsonl';
@@ -234,6 +235,7 @@ async function replayOne(tx: BrainEngine, intent: PurgeMirrorIntent, ledger: boo
   const derivedRows = walk.rows.filter(r => !purgedHere.has(`${r.table}:${r.id}`));
   const targets = ledger ? await derivedBeliefTargets(tx, src, derivedRows) : [];
   await hideDerivedRows(tx, derivedRows, { sourceId: src, requestId: intent.request, reason: 'restore replay' });
+  if (derivedRows.length) await clearRebuildableCache(tx, 'query_cache');
   await removeRows();
   const outcome: ReplayOutcome = (claims.length || replayFault === 'always_complete') && walkable && !walk.truncated ? 'complete' : 'partial';
   if (!ledger) return outcome;

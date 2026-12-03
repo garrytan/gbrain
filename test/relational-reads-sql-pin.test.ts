@@ -13,6 +13,7 @@ import { pageReadFilter } from '../src/core/search/read-policy-sql.ts';
 import { buildVisibilityClause } from '../src/core/search/sql-ranking.ts';
 import { boundedBodyPrefixSql } from '../src/core/page-window/bounded-lead.ts';
 import { retiredPageSql } from '../src/core/entities/resolve.ts';
+import { rederiveHiddenSql } from '../src/core/eligibility/sql.ts';
 import type { PageReadPolicy } from '../src/core/types.ts';
 import { makeFakeSql } from './helpers/fake-postgres-sql.ts';
 
@@ -88,7 +89,7 @@ describe('the relational seed admit read sends the hand-written Postgres stateme
 
   test('readSeedTitleSlugs', async () => {
     const old = await sent(e => e.executeRaw(
-      `SELECT slug FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND type = ANY($2::text[])
+      `SELECT slug FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'pages')} AND type = ANY($2::text[])
            AND lower(title) = lower($3) AND NOT ${retiredPageSql('pages')} LIMIT 2`, ['default', ['company', 'person'], 'Acme Example']));
     const typed = await sent(e => e.readSeedTitleSlugs('default', ['company', 'person'], 'Acme Example'));
     expect(old).toHaveLength(1);

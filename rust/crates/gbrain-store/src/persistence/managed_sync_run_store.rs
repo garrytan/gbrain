@@ -22,6 +22,7 @@ use super::{RequestRecord, all_requests, json_text, request_by_id, uuid_param};
 use crate::chunks::{in_live_body, read_chunks, read_segment_view, segmented};
 use crate::env::Env;
 use crate::error::{Result, StoreError};
+use crate::jsonb_exact::Exact;
 use crate::kv::{KvRead, KvWrite};
 use crate::pages::{PageRecord, all_pages};
 
@@ -388,8 +389,12 @@ pub(super) fn write(
         }
         "cursor_swap" => {
             let (op, fingerprint) = (text(p, 0)?, text(p, 1)?);
-            let (before, next) = (jsonb_param(p, 2)?, jsonb_param(p, 3)?);
-            if op_row(&*tx, &op, &fingerprint)?.is_some_and(|row| row.completed_keys == before) {
+            // `completed_keys=$3::text::jsonb` is jsonb equality: `1.0` is `1`, key order does not
+            // count, and every digit of the expected text counts (`1.0000000000000001` is not `1`).
+            let before = Exact::<Value>::from_pg_text(&text(p, 2)?)
+                .ok_or_else(|| StoreError::invalid("a jsonb parameter is not valid JSON"))?;
+            let next = jsonb_param(p, 3)?;
+            if op_row(&*tx, &op, &fingerprint)?.is_some_and(|row| before == row.completed_keys) {
                 put_row(tx, env, &op, &fingerprint, next)?;
                 rows(vec![json!({ "fingerprint": fingerprint })])
             } else {

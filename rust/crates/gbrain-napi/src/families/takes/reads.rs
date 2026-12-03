@@ -96,7 +96,7 @@ impl Brain {
     }
 
     /// `readTakeTrustRef(id)`: `{ id, source_id, claim, trust_tier, write_origin, active,
-    /// quarantined }` or null.
+    /// quarantined, needs_rederive }` or null.
     #[napi]
     pub fn read_take_trust_ref<'env>(&self, env: &'env Env, id: f64) -> napi::Result<Object<'env>> {
         self.run(env, move |s| s.read_take_trust_ref(whole(id, "id")?))

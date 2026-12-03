@@ -61,8 +61,10 @@ fn day(value: &str) -> Result<&str> {
         && digits(5..7)
         && digits(8..10)
     {
-        let (m, d) = (&value[5..7], &value[8..10]);
-        if ("01"..="12").contains(&m) && ("01"..="31").contains(&d) {
+        // A day the month has, by the leap rule, as `::date` reads it: `2026-02-31` is refused.
+        let n = |r: std::ops::Range<usize>| value[r].parse::<i64>().unwrap_or(0);
+        let (y, m, d) = (n(0..4), n(5..7), n(8..10));
+        if crate::env::days_in_month(y, m).is_some_and(|days| (1..=days).contains(&d)) {
             return Ok(value);
         }
     }

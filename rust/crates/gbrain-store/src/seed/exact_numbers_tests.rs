@@ -453,3 +453,94 @@ fn an_atom_whose_seeded_origin_slug_is_a_kept_integer_is_hidden_when_the_origin_
     // `frontmatter ->> 'source_slug'` names the private page, so the atom is not served.
     assert!(!crate::facts::privacy::privacy_allows(&*read, &atom, true).unwrap());
 }
+
+#[test]
+fn a_dream_stamp_that_merges_a_new_number_replaces_the_digits_the_old_one_kept() {
+    // `frontmatter || '{"score": 1}'`: the key takes the merged `1`, not the stored 1.0000000000000001
+    // an `f64` cannot tell from it; the keys the merge does not name keep every digit.
+    let s = store();
+    let page = row(&[
+        ("id", "9"),
+        ("source_id", "default"),
+        ("slug", "dream/page"),
+        ("type", "note"),
+        ("title", "dream"),
+        ("compiled_truth", "x"),
+        ("timeline", ""),
+        (
+            "frontmatter",
+            r#"{"big": 98765432109876543210, "score": 1.0000000000000001}"#,
+        ),
+        ("created_at", "2026-01-02 03:04:05+00"),
+        ("updated_at", "2026-02-03 04:05:06+00"),
+        ("knowledge_revision", REV),
+        ("text_projection_revision", REV),
+    ]);
+    assert_eq!(
+        s.import_relation(SEED, "pages", vec![page])
+            .unwrap()
+            .imported,
+        1
+    );
+    let text = |key: &str| {
+        crate::pages::read_page(&*s.read().unwrap(), "default", "dream/page")
+            .unwrap()
+            .unwrap()
+            .frontmatter
+            .field_text(key)
+    };
+    assert_eq!(text("score").as_deref(), Some("1.0000000000000001"));
+    let stamp = serde_json::from_value(serde_json::json!({
+        "slug": "dream/page", "sourceId": "default", "cycleDate": "2026-03-01",
+        "clearSeat": false, "frontmatter": { "score": 1 },
+    }))
+    .unwrap();
+    s.stamp_dream_page_provenance(&stamp).unwrap();
+    assert_eq!(text("score").as_deref(), Some("1"));
+    assert_eq!(text("big").as_deref(), Some("98765432109876543210"));
+    assert_eq!(text("dream_cycle_date").as_deref(), Some("2026-03-01"));
+}
+
+/// The residual text scan (`scanTextColumns`) finds the digits a seeded frontmatter keeps, in the page and in its version, as
+/// `frontmatter::text` prints them on Postgres: a scan for `1.50` or a 20-digit id never reports a clean brain while they stay.
+#[test]
+fn the_text_scan_finds_the_frontmatter_digits_postgres_keeps() {
+    let s = seeded();
+    for needle in ["1.50", "98765432109876543210"] {
+        let hits = s
+            .scan_text_columns(&crate::eval_harness_catalog::TextScanQuery {
+                pattern: needle.into(),
+                tables: None,
+                active_only: false,
+                limit: None,
+            })
+            .unwrap();
+        let frontmatter: Vec<(&str, &str)> = hits
+            .iter()
+            .filter(|h| h["column"] == "frontmatter")
+            .map(|h| (h["table"].as_str().unwrap(), h["value"].as_str().unwrap()))
+            .collect();
+        assert_eq!(frontmatter.len(), 2, "needle {needle}: {hits:?}");
+        assert!(
+            frontmatter.iter().any(|(table, _)| *table == "pages"),
+            "needle {needle}"
+        );
+        assert!(
+            frontmatter.iter().all(|(_, value)| *value == FRONTMATTER),
+            "needle {needle}"
+        );
+        // Restricted to pages, the page's own frontmatter still answers.
+        let pages = s
+            .scan_text_columns(&crate::eval_harness_catalog::TextScanQuery {
+                pattern: needle.into(),
+                tables: Some(vec!["pages".into()]),
+                active_only: false,
+                limit: None,
+            })
+            .unwrap();
+        assert!(
+            pages.iter().any(|h| h["column"] == "frontmatter"),
+            "needle {needle}"
+        );
+    }
+}
