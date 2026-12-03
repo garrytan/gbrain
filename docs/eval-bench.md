@@ -905,7 +905,7 @@ Unknown flags exit 1 before any work starts.
 | `--expansion-replay FILE` | off | Serve the `expansion_variants` recorded in FILE (a prior `--expansion` run) instead of calling the LLM, so cells differ only in their knobs; implies `--expansion`. A question missing from FILE is an `expansion_replay_miss` error row and the run exits 1 |
 | `--expansion-variant-budget B` | not pinned | Pin `search.expansion_variant_budget`: `legacy` (every RRF list weight 1) or a number in (0, 4] — the total RRF weight shared by the expansion variant lists (the original list always keeps weight 1) |
 | `--top-k K` | 8 | Retrieve K chunk rows per question; `recall_*@k` is scored over the distinct sessions among those K rows (the published rows use `--top-k 5`) |
-| `--reader-mode direct\|notes` | notes | Notes-first evidence extraction and reasoning followed by a concise answer; `direct` preserves the original v3 reader prompt and 512-token output cap. This is an eval-reader default, not a `gbrain think` change |
+| `--reader-mode direct\|notes\|terse` | notes | Notes-first evidence extraction and reasoning followed by a concise answer; `direct` preserves the original v3 reader prompt and 512-token output cap; `terse` is the direct prompt with an explicit instruction to leave out history, background, qualifiers and citations the question did not ask for (512 tokens; the nightly probe's reader). This is an eval-reader default, not a `gbrain think` change |
 | `--reader-max-tokens N` | 1024 for notes; 512 for direct | Positive integer reader output cap; notes with 512 reproduces the measured treatment's original budget, including cutoff risk. `max_tokens` completions fail rather than scoring partial text |
 | `--mode M` | `balanced` (or an injected config snapshot) | Search mode `conservative` / `balanced` / `tokenmax`, resolved through `src/core/search/mode.ts` so retrieval matches production under that mode. No mode implies `--expansion` |
 | `--reranker on\|off` | not pinned (bundle decides) | Pin `search.reranker.enabled` for the run (beats any injected snapshot and any `--search-pin` on the key). The reranker gate keys on the RESOLVED pin — flag, `--search-pin`, snapshot or bundle: whenever the run resolves to reranker on, readiness is preflighted (exit 2 with the fix if it cannot run) and the run exits non-zero if any row fell through un-reranked (`reranker_skipped_rows`). A `balanced`/`tokenmax` run with no `VOYAGE_API_KEY` therefore refuses to start (exit 2 with the fix text; a resume holding un-reranked rows exits 1) — pass `--reranker off` or set the key. A run in which every question errored also exits 1 |
@@ -1300,10 +1300,13 @@ bun test test/nightly-quality-probe.test.ts
 score for your brain. It answers the 10 committed questions in
 `test/fixtures/longmemeval-nightly.jsonl` from an isolated in-memory
 benchmark brain, with your search mode, reranker and model routes, and has
-three judges grade the answers. It uses the direct reader (`--reader-mode
-direct`, the original terse prompt and 512-token budget), because the judges
-grade directness and the default notes reader's notes and reasoning would be
-graded as the answer (#6627). Standalone `gbrain eval longmemeval` runs keep
+three judges grade the answers. It uses the terse reader (`--reader-mode
+terse`, the direct prompt plus an instruction to leave out history and
+citations the question did not ask for, 512-token budget), because the judges
+grade directness: the default notes reader's notes and reasoning would be
+graded as the answer (#6627), and the direct reader's extra sentence of
+history failed correct answers (#7501). The judges also see each question's
+date, so relative dates are graded against the day the question was asked. Standalone `gbrain eval longmemeval` runs keep
 the notes default. A PASS says the retrieval-plus-answer
 pipeline and the judges work end to end tonight; it says nothing about the
 pages in your own brain. The fixture is embedded in the gbrain binary, so

@@ -109,6 +109,10 @@ describe('#7501: DIRECTNESS guidance', () => {
     expect(directness).toContain('is not padding');
   });
 
+  test('a full-sentence answer that restates the subject counts as direct', () => {
+    expect(directness).toContain('A full sentence that restates the subject is direct.');
+  });
+
   test('every probe dimension stays comma-free (--dimensions splits on commas)', () => {
     for (const d of PROBE_QA_DIMENSIONS) expect(d).not.toContain(',');
   });

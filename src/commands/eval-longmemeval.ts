@@ -250,7 +250,7 @@ const LME_FLAGS: LmeFlag[] = [
     apply: (o, v) => { o.limit = Number(v); if (!Number.isInteger(o.limit) || o.limit < 1) throw new Error(`--limit must be a positive integer (got: ${v})`); } },
   { name: '--model', arg: 'M', help: ['Override answer-generation model (default: resolveModel).'],
     apply: (o, v) => { o.model = v; } },
-  { name: '--reader-mode', arg: 'direct|notes', help: ['Reader instruction: notes (default, 1024 tokens) extracts evidence before a concise answer; direct preserves the prior prompt (512 tokens).'],
+  { name: '--reader-mode', arg: 'direct|notes|terse', help: ['Reader instruction: notes (default, 1024 tokens) extracts evidence before a concise answer; direct preserves the prior prompt (512 tokens); terse is direct that also leaves out history and citations the question did not ask for (512 tokens, the nightly probe\'s reader).'],
     apply: (o, v) => { o.readerMode = v; resolveReaderConfig({ mode: v }); } },
   { name: '--reader-max-tokens', arg: 'N', help: ['Override the reader output budget (positive integer; use 512 to reproduce the original notes treatment).'],
     apply: (o, v) => { o.readerMaxTokens = Number(v); resolveReaderConfig({ maxTokens: o.readerMaxTokens }); } },
