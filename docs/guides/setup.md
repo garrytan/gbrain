@@ -1,18 +1,14 @@
 # Connect an agent with `gbrain setup`
 
-`gbrain setup claude-code` and `gbrain setup codex` give Claude Code or Codex
-memory in one command: a brain (the existing one, or a new keyless local
-brain), a stdio MCP entry, the read-context hooks and a short
-[brain-first instruction block](#brain-first-instructions), verified with the same
-smoke test `gbrain doctor --only harness_wiring` runs. Setup changes only what
-it records, and `--remove` undoes exactly that.
+`gbrain setup claude-code` and `gbrain setup codex` give Claude Code or Codex memory in one command: a brain (existing or new keyless local), a stdio MCP entry, read-context hooks, and a [brain-first instruction block](#brain-first-instructions), verified with the `harness_wiring` smoke. Setup changes only what it records; `--remove` undoes it.
 
-**Say to your agent:** *"set up gbrain memory for Claude Code"* (or *"for Codex"*) — *"preview what gbrain setup would change"* — *"remove the gbrain setup from Codex"*. The agent runs `gbrain setup claude-code` or `gbrain setup codex` (with `--dry-run` or `--remove`).
+**Say to your agent:** *"set up gbrain memory for Claude Code"* (or *"for Codex"*) — *"preview what gbrain setup would change"* — *"remove the gbrain setup from Codex"*.
 
 ```bash
 bun install -g github:garrytan/gbrain
-gbrain setup codex --dry-run   # the resolved target and every step; writes nothing
+gbrain setup codex --dry-run   # preview target and steps; writes nothing
 gbrain setup codex             # wire and verify (or: gbrain setup claude-code)
+gbrain setup verify            # re-verify brain, round-trip, surface, wiring and hook
 gbrain setup codex --remove    # remove only what setup wrote
 ```
 

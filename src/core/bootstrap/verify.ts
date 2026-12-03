@@ -109,6 +109,10 @@ export interface VerifyOpts {
   sweepBudgetMs?: number;
   /** Skip the hooks IPC smoke (tests that don't stage a settings file). */
   skipHooksSmoke?: boolean;
+  /** Allow DB-only roundtrip when the verified source has no local_path (repo-less setup install). */
+  repoLess?: boolean;
+  /** Override probe write-through directory (`null` skips filesystem cleanup on repo-less installs). */
+  brainDir?: string | null;
   log?: (line: string) => void;
 }
 
@@ -199,8 +203,8 @@ deterministic edge to extract.
 /** Remove any prior probe state [G13]: page rows (hard — verify is a trusted
  * local caller and the probe is not user content), reconciled probe facts,
  * and write-through files under brain/. Best-effort, never throws. */
-async function sweepProbeLeftovers(engine: BrainEngine, ws: string, sourceId: string): Promise<void> {
-  await removeProbes(engine, ws, sourceId);
+async function sweepProbeLeftovers(engine: BrainEngine, ws: string, sourceId: string, brainDir?: string | null): Promise<void> {
+  await removeProbes(engine, ws, sourceId, brainDir);
 }
 
 /**
@@ -215,9 +219,10 @@ async function sweepProbeLeftovers(engine: BrainEngine, ws: string, sourceId: st
  * unpurge path after its purge, and on every sweep, which also clears leftovers
  * of earlier runs. Probe pages are not user content.
  */
-async function removeProbes(engine: BrainEngine, ws: string, sourceId: string): Promise<string[]> {
+async function removeProbes(engine: BrainEngine, ws: string, sourceId: string, brainDir?: string | null): Promise<string[]> {
   const warnings: string[] = [];
   const managed = await managedPersistenceEnabled(engine);
+  const probeDir = brainDir === undefined ? join(ws, 'brain') : brainDir;
   for (const slug of [VERIFY_PROBE_SLUG, VERIFY_PROBE_ENTITY_SLUG]) {
     try {
       if (managed) {
@@ -235,9 +240,9 @@ async function removeProbes(engine: BrainEngine, ws: string, sourceId: string): 
     } catch {
       /* page_purges may not exist on a pre-migration brain — doctor_green names that */
     }
-    if (managed) continue;
+    if (managed || probeDir === null) continue;
     try {
-      rmSync(join(ws, 'brain', `${slug}.md`), { force: true });
+      rmSync(join(probeDir, `${slug}.md`), { force: true });
     } catch {
       /* best effort */
     }
@@ -264,7 +269,7 @@ async function removeProbes(engine: BrainEngine, ws: string, sourceId: string): 
 // Individual checks (each returns a VerifyCheck; never throws)
 // ---------------------------------------------------------------------------
 
-async function checkDoctorGreen(engine: BrainEngine): Promise<VerifyCheck> {
+export async function checkDoctorGreen(engine: BrainEngine): Promise<VerifyCheck> {
   const id = 'doctor_green';
   try {
     // The cheapest existing health probe: config round-trip + schema probe.
@@ -797,7 +802,7 @@ interface RoundtripOutcome {
 /** The G1/CX2-5 core: put_page (real op, remote:false) → committed file under
  * brain/ → sweep → graph floor via link tables → get_page → search → magic
  * moment (keyless fence fact) → delete probes. */
-async function runRoundtrip(
+export async function runRoundtrip(
   engine: BrainEngine,
   ws: string,
   sourceId: string,
@@ -809,7 +814,7 @@ async function runRoundtrip(
   const getPage = findOp('get_page');
   const queryOp = findOp('query');
 
-  await sweepProbeLeftovers(engine, ws, sourceId);
+  await sweepProbeLeftovers(engine, ws, sourceId, opts.brainDir);
 
   // #6001: the probe section runs under one try/finally so the fixed-slug
   // probes are removed on every exit, including the early returns below.
@@ -824,11 +829,11 @@ async function runRoundtrip(
         write_through?: { written: boolean; path?: string; skipped?: string; error?: string };
       };
       const wt = res.write_through;
-      const expectedFile = join(ws, 'brain', `${VERIFY_PROBE_SLUG}.md`);
+      const expectedFile = opts.brainDir === null ? null : join(opts.brainDir ?? join(ws, 'brain'), `${VERIFY_PROBE_SLUG}.md`);
       if (wt?.written && wt.path && existsSync(wt.path)) {
         writeThroughDetail = `file materialized at ${wt.path}`;
         checks.push({ id: 'roundtrip', ok: true, detail: `put_page landed in DB and ${writeThroughDetail}` });
-      } else if (existsSync(expectedFile)) {
+      } else if (expectedFile && existsSync(expectedFile)) {
         checks.push({ id: 'roundtrip', ok: true, detail: `put_page landed in DB and file materialized at ${expectedFile}` });
       } else if (wt?.skipped === 'disabled_by_config') {
         // DB-only by operator choice (`sync.write_through=false`), not a broken
@@ -843,6 +848,8 @@ async function runRoundtrip(
             `put_page landed in DB; no file under brain/ because sync.write_through is disabled by config — ` +
             `agent writes stay DB-only (run \`gbrain config set sync.write_through true\` to materialize repo files)`,
         });
+      } else if (opts.repoLess) {
+        checks.push({ id: 'roundtrip', ok: true, detail: `put_page landed in DB (repo-less source '${sourceId}')` });
       } else {
         // [G1] A green verify with an empty repo is impossible: name the
         // write-through problem explicitly.
@@ -939,7 +946,7 @@ async function runRoundtrip(
     // pages until the 72h purge) — using it here left two probe tombstones in
     // the user's brain after every verify run, visible to include_deleted
     // readers and pinned as residue by the Postgres e2e cleanup assertion.
-    const deleteWarnings = await removeProbes(engine, ws, sourceId);
+    const deleteWarnings = await removeProbes(engine, ws, sourceId, opts.brainDir);
     if (deleteWarnings.length > 0) {
       checks.push({ id: 'probe_cleanup', ok: false, warn: true, detail: `probe deletion incomplete: ${deleteWarnings.join('; ')}` });
     }

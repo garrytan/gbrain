@@ -195,22 +195,19 @@ Useful for: team mounts, brain-as-a-service deployments, dev machines without di
 ## Verifying the install
 
 ```bash
-gbrain bootstrap verify           # the whole install contract; exits non-zero on failure
+gbrain setup verify               # brain, write/recall round-trip, surface, wiring and hook; exits non-zero on failure
 gbrain doctor --json              # full health check
 gbrain models                     # which AI models are configured for what
 gbrain models doctor              # 1-token probe per configured model
 ```
 
-If anything's yellow, `gbrain doctor` names the fix command in the message. Most issues are missing API keys or stale schema (`gbrain upgrade --force-schema`). For the manual check-by-check runbook, see [docs/GBRAIN_VERIFY.md](GBRAIN_VERIFY.md).
+Full identity workspaces (`gbrain bootstrap`) use `gbrain bootstrap verify`. If anything's yellow, `gbrain doctor` names the fix command; see [docs/GBRAIN_VERIFY.md](GBRAIN_VERIFY.md) for manual checks.
 
 ## Troubleshooting
 
 ### PGLite crashes at startup (`RuntimeError: Aborted()`)
 
-This crash (typically first seen after a macOS upgrade) is **not** a
-macOS/WASM incompatibility — an unclean shutdown tore the data dir's
-write-ahead log, and every subsequent open fails WAL replay. The short
-version of the recovery ladder:
+This crash (often after a macOS upgrade) is **not** a macOS/WASM incompatibility — an unclean shutdown tore the data dir's WAL and replay fails. Recovery ladder:
 
 1. **Auto-repair (default):** run any gbrain command — gbrain detects the
    abort, resets the WAL in place (data preserved, backup kept), and

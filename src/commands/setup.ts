@@ -493,11 +493,9 @@ function describeConsent(c: SetupConsent, events: string[], out: Out, harness: S
 const EQUALS_FLAGS = ['--members-file', '--members'] as const;
 
 export async function runSetup(argv: string[], deps: { openclaw?: { bin?: string | null; run?: OpenclawRun } } = {}): Promise<number> {
+  if (argv[0] === 'verify') return (await import('./setup-verify.ts')).runSetupVerify(argv.slice(1));
   const args = argv.flatMap((a) => { const flag = EQUALS_FLAGS.find((f) => a.startsWith(`${f}=`)); return flag ? [flag, a.slice(flag.length + 1)] : [a]; });
-  if (args.includes('--help') || args.includes('-h') || args.length === 0) {
-    console.log(SETUP_HELP);
-    return 0;
-  }
+  if (args.includes('--help') || args.includes('-h') || args.length === 0) { console.log(SETUP_HELP); return 0; }
   const parsed = parseFlags(args);
   const out: Out = { json: args.includes('--json'), lines: [], notes: [] };
   if (typeof parsed === 'string') {
