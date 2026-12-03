@@ -48,7 +48,9 @@ const MAX_GENERAL_HISTORY_ROWS = 40;
 const MAX_FALLBACK_EMPTY_ROWS = 16;
 const MAX_FALLBACK_SPARSE_ROWS = 12;
 
-const LIST_CUE = /\b(oldest first|newest first|held)\b/i;
+const ORDER_LIST_CUE = /\b(?:oldest first|newest first)\b/i;
+const HELD_LIST_CUE = /(?<!\b(?:be|being|is|are|get|gets|getting|stay|stays|kept|keep|keeps|keeping|remain|remains|remained)\s+)\bheld(?!\s+(?:up|back|off|over|out|down|on|responsible|accountable|liable|captive|hostage|steady|firm|constant)\b)\b/i;
+const PRESENT_VENUE_HELD_RE = /\b(?:where|when)\s+(?:is|are)\b[^?!.;]{0,80}\bheld\b/i;
 
 const EVERY_UNIT_BLOCK = '(?:day|days|week|weeks|month|months|year|years|hour|hours|minute|minutes|morning|mornings|afternoon|evening|night|weekday|weekdays|weekend|weekends|monday|tuesday|wednesday|thursday|friday|saturday|sunday|time|single|other)';
 const EVERY_STINT_CUE = new RegExp(
@@ -64,10 +66,16 @@ const EVERY_STINT_CUE = new RegExp(
  * concurrent peers and instead ride the general dated-fact history arm with their fact cues and aliases below.
  * Only strictly single-valued-per-entity dimensions carry a non-null plural regex.
  */
+const LEAD_ORG_OBJECTS = '(?:operations|ops|engineering|eng|product|security|finance|accounting|marketing|infrastructure|infra|customer support|support|logistics|design|hr|people ops|human resources|comms|communications|sales|company|org|organization|team|division|department|group|unit|business|office|branch|site|project|program|platform)';
+const LEAD_ARTIFACT_VETO = String.raw`(?!\s+(?:(?!\b(?:at|for|of|in|on|over|since|before|after|during|from|until|with|by)\b)[\p{L}\p{N}-]+\s+){0,3}(?:tests?|benchmarks?|scripts?|jobs?|pipelines?|builds?|queries|migrations?|experiments?|evals?|checks?|audits?|scans?|reports?|simulations?|drills?|workshops?|interviews?|sprints?|campaigns?|ads?|models?|servers?|nodes?|containers?|clusters?|backups?|deployments?|deploys?|suites?|runners?|tasks?|processes?|services?|workloads?|metrics?|logs?|demos?|trials?|pilots?|reviews?|sessions?|meetings?|calls?|syncs?|events?|studies|analyses|analysis)\b)`;
+const LEAD_OBJECT_GUARD = String.raw`(?:(?:the|its|their|our)\s+)?${LEAD_ORG_OBJECTS}\b${LEAD_ARTIFACT_VETO}`;
+const WHO_EPISTEMIC_CLAUSE = String.raw`(?:(?:did|do|does)\s+(?:i|we|you|they|he|she|people|everyone|(?:my|our|your|the)\s+(?:notes?|records?|docs?|logs?|memory))\s+(?:think|believe|know|assume|hear|understand|expect|recall|remember|suppose|say|report|mention|show|record)|(?:had|have|has)\s+(?:i|we|you|they|he|she)\s+(?:been\s+(?:told|informed|led\s+to\s+believe)|heard|thought|believed|known|assumed|understood)|(?:was|were)\s+(?:i|we|you|they|he|she)\s+(?:told|informed|led\s+to\s+believe)|(?:was|were)\s+(?:thought|believed|known|said|reported|assumed|understood|supposed)\s+to\s+(?:be|have(?:\s+been)?))`;
+const RUN_DATE_FOLLOW = String.raw`(?:over|since|before|after|during|from|between|historically|previously|formerly|throughout|as\s+of|at\s+th(?:e|at)\s+time|in\s+(?:\d{4}|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*|q[1-4])|on\s+(?:\d{4}-\d{2}-\d{2}|\d{1,2}\/\d{1,2}\/\d{2,4}|\d{1,2}\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*\s+\d{1,2}))`;
+
 const DIMENSION_CUES: ReadonlyArray<readonly [string, RegExp, RegExp | null]> = [
   ['role', /\b(roles?|titles?|jobs?|positions?|work(?:s|ed|ing)? as)\b/i, /\b(roles|titles|jobs|positions)\b/i],
-  ['employer', /\b(employers?|compan(?:y|ies)|work(?:s|ed|ing)? (?:at|for))\b/i, /\b(employers|companies)\b/i],
-  ['location', /\b(cit(?:y|ies)|locations?|headquarters|hq|head offices?|headquartered|located|lived|lives?|living|based in|relocat(?:e|ed|es|ing)|moved)\b/i, /\b(cities|locations)\b/i],
+  ['employer', /\b(employers?|compan(?:y|ies)|work(?:s|ed|ing)? (?:at|for)|where\b[^?!.;]{0,80}\b(?:(?<!\b(?:the|a|an|this|that|these|those|my|your|his|her|its|our|their|some|any|no|all|more|such)\s+)(?<!['’]s\s+)work(?:s|ed|ing)?(?!\s+(?:out|off|up|through|around|well|properly|correctly|hard|late|overtime|polic(?:y|ies)|permits?|visas?|orders?|items?|logs?|schedules?|hours|done|completed|published|presented|performed)\b)|employed))\b/i, /\b(employers|companies)\b/i],
+  ['location', /\b(cit(?:y|ies)|locations?|headquarters|hq|head offices?|headquartered|located|lived|lives?|living|based in|where\b[^?!.;]{0,80}\bbased(?!\s+on\b)|relocat(?:e|ed|es|ing)|moved)\b/i, /\b(cities|locations)\b/i],
   ['team', /\b(teams|departments?|divisions?|squads?|(?:which|what|every|each|the|his|her|their|'s)\s+team(?!\s+leads?\b))\b/i, null],
   ['manager', /\b(managers?|boss(?:es)?|supervisors?|report(?:s|ed|ing)? to)\b/i, null],
   ['compensation', /\b(compensations?|salar(?:y|ies)|wages?|stipends?|paychecks?|pay bands?)\b/i, /\b(compensations|salaries|wages|stipends|paychecks|pay bands)\b/i],
@@ -80,7 +88,10 @@ const DIMENSION_CUES: ReadonlyArray<readonly [string, RegExp, RegExp | null]> = 
   ['pricing', /\b(pric(?:e|es|ing)|fees?|rates?)\b/i, null],
   ['valuation', /\b(valuations?|market caps?)\b/i, /\b(valuations|market caps)\b/i],
   ['budget', /\b(budgets?|spending limits?|spend caps?|spending caps?)\b/i, null],
-  ['lead', /\b(lead(?!\s+time\b)|(?<!\b(?:sales|inbound|outbound|qualified|marketing|warm|cold|pipeline|generated|converted|prospect|customer|new|monthly|weekly|daily)\s)leads(?!\s+time\b)|leaders?|[\p{L}]+_leads?(?!\s+time\b)|heads? of [\p{L}]+|who (?:(?:has|have|had) (?:(?:ever|previously|formerly) )?(?:been )?|(?:was|were) (?:(?:previously|formerly) )?)?(?:led|leading|(?:headed|heading)(?!\s+(?:to|toward|towards|back|home|out|into|over|down|away|off|north|south|east|west)\b)|overseen|oversaw|overseeing|(?:run|runs|ran|running)(?=\s+(?:(?:the|its|their|our)\s+|['’]s\s+)?(?:operations|ops|engineering|eng|product|security|finance|accounting|marketing|infrastructure|infra|customer support|support|logistics|design|hr|people ops|human resources|comms|communications|sales|company|org|organization|team|division|department|group|unit|business|office|branch|site|project|program|platform|it|them)\b(?!\s+(?:(?!\b(?:at|for|of|in|on|over|since|before|after|during|from|until|with|by)\b)[\p{L}\p{N}-]+\s+){0,3}(?:tests?|benchmarks?|scripts?|jobs?|pipelines?|builds?|queries|migrations?|experiments?|evals?|checks?|audits?|scans?|reports?|simulations?|drills?|workshops?|interviews?|sprints?|campaigns?|ads?|models?|servers?|nodes?|containers?|clusters?|backups?|deployments?|deploys?|suites?|runners?|tasks?|processes?|services?|workloads?|metrics?|logs?|demos?|trials?|pilots?|reviews?|sessions?|meetings?|calls?|syncs?|events?|studies|analyses|analysis)\b)|\s+(?:over|since|before|after|during|from|between|historically|previously|formerly|throughout|in\s+\d{4})\b|\s*[?!.;,]|$))|(?:run|runs|ran|running) (?:the )?(?:operations|ops|engineering|product|security|finance|accounting|marketing|infrastructure|infra|customer support|support|logistics|design|hr|people ops|human resources|comms|communications|sales) (?:at|for|of)|(?:led|headed|overseen) by|in charge of|dris?)\b/iu, null],
+  ['lead', new RegExp(
+    String.raw`\b(lead(?!\s+time\b)|(?<!\b(?:sales|inbound|outbound|qualified|marketing|warm|cold|pipeline|generated|converted|prospect|customer|new|monthly|weekly|daily)\s)leads(?!\s+time\b)|leaders?|[\p{L}]+_leads?(?!\s+time\b)|heads? of [\p{L}]+|who\s+(?:${WHO_EPISTEMIC_CLAUSE}\s+)?(?:(?:has|have|had)\s+(?:(?:ever|previously|formerly)\s+)?(?:been\s+)?|(?:is|are|was|were)\s+(?:(?:previously|formerly|still)\s+)?)?(?:led(?!\s+(?:to|up\s+to|into|away|astray|off|out|on)\b)|leading(?!\s+(?:to|up\s+to|into|away|astray|off|out|on)\b)|(?:headed|heading)(?!\s+(?:to|toward|towards|back|home|out|into|over|down|away|off|north|south|east|west)\b)|overseen|oversaw|overseeing|(?:run|runs|ran|running)(?=\s+(?:(?:the|its|their|our)\s+|['’]s\s+)?(?:${LEAD_ORG_OBJECTS}|it|them)\b${LEAD_ARTIFACT_VETO}|\s+${RUN_DATE_FOLLOW}\b|\s*[?!.;,]|$))|(?:run|runs|ran|running) (?:the )?(?:operations|ops|engineering|product|security|finance|accounting|marketing|infrastructure|infra|customer support|support|logistics|design|hr|people ops|human resources|comms|communications|sales) (?:at|for|of)|(?:led|headed|overseen) by|in charge of|dris?)\b`,
+    'iu',
+  ), null],
   ['vendor', /\b(vendors?|suppliers?|providers?|contractors?|supplied|supplying|to supply|(?<!(?:\b(?:the|what|which|their|its|our|his|her|some|any|more|extra|new|spare|raw|these|those|office|medical|cleaning|school|art|craft|pet|building|emergency|lab|kitchen|shipping|packing|safety)|['’]s)\s)supplies)\b/i, null],
   ['owner', /\b(owners?|points? of contact)\b/i, null],
   ['policy', /\b(polic(?:y|ies)|rules?|refund windows?|return windows?|slas?|quotas?|thresholds?)\b/i, null],
@@ -92,7 +103,7 @@ const DIMENSION_CUES: ReadonlyArray<readonly [string, RegExp, RegExp | null]> = 
 /** Deterministic fact-text cues used to match unslotted dated facts when a query names a slot dimension. */
 const DIMENSION_FACT_CUES: ReadonlyMap<string, RegExp> = new Map([
   ['role', /\b(roles?|titles?|jobs?|positions?|promoted|hired as|joined as|became|worked as|began as|started (?:out )?as|named|appointed|ceo|cto|cfo|coo|vp|director|manager|engineer|analyst|intern|lead|architect|head of|chief)\b/i],
-  ['employer', /\b(employers?|compan(?:y|ies)|works? (?:at|for)|worked (?:at|for)|joined|left|quit|resigned|hired (?:by|at)|employed (?:by|at))\b/i],
+  ['employer', /\b(employers?|compan(?:y|ies)|work(?:s|ed|ing)? (?:at|for)|started (?:(?:a|an|the|his|her|their)\s+(?:new\s+)?)?(?:job|position|role)\s+(?:at|with)|started\s+at(?=\s+(?!\d|[$€£¥]|(?:noon|midnight|dawn|dusk)\b)(?-i:\p{Lu}))|took (?:a|the) (?:new )?job (?:at|with)|joined|left|quit|resigned|hired (?:by|at)|employed (?:by|at))\b/iu],
   ['location', /\b(cit(?:y|ies)|locations?|headquarters|hq|head offices?|headquartered|located in|lived|lives?|living|based in|relocat(?:ed|es|ing)|moved to|resides? in)\b/i],
   ['team', /\b(teams?|departments?|divisions?|squads?|orgs?|unit)\b/i],
   ['manager', /\b(managers?|boss(?:es)?|supervisors?|report(?:s|ed|ing)? to|managed by)\b/i],
@@ -106,8 +117,11 @@ const DIMENSION_FACT_CUES: ReadonlyMap<string, RegExp> = new Map([
   ['pricing', /\b(pric(?:e|es|ing)|fees?|rates?|charges?|costs?)\b|\$\s*\d/i],
   ['valuation', /\b(valuations?|valued at|market caps?|worth)\b/i],
   ['budget', /\b(budgets?|spending limits?|spend caps?|allocated|allocation)\b/i],
-  ['lead', /\b(leads?(?!\s+time\b)|leaders?|[\p{L}]+_leads?(?!\s+time\b)|led by|headed by|(?:headed|heading)(?:\s+up)?\s+(?:(?:the|its|their|our)\s+)?(?:operations|ops|engineering|eng|product|security|finance|accounting|marketing|infrastructure|infra|customer support|support|logistics|design|hr|people ops|human resources|comms|communications|sales|company|org|organization|team|division|department|group|unit|business|office|branch|site|project|program|platform)\b(?!\s+(?:(?!\b(?:at|for|of|in|on|over|since|before|after|during|from|until|with|by)\b)[\p{L}\p{N}-]+\s+){0,3}(?:tests?|benchmarks?|scripts?|jobs?|pipelines?|builds?|queries|migrations?|experiments?|evals?|checks?|audits?|scans?|reports?|simulations?|drills?|workshops?|interviews?|sprints?|campaigns?|ads?|models?|servers?|nodes?|containers?|clusters?|backups?|deployments?|deploys?|suites?|runners?|tasks?|processes?|services?|workloads?|metrics?|logs?|demos?|trials?|pilots?|reviews?|sessions?|meetings?|calls?|syncs?|events?|studies|analyses|analysis)\b)|head of|in charge of|runs?|ran|running\s+(?:(?:the|its|their|our)\s+)?(?:operations|ops|engineering|eng|product|security|finance|accounting|marketing|infrastructure|infra|customer support|support|logistics|design|hr|people ops|human resources|comms|communications|sales|company|org|organization|team|division|department|group|unit|business|office|branch|site|project|program|platform)\b(?!\s+(?:(?!\b(?:at|for|of|in|on|over|since|before|after|during|from|until|with|by)\b)[\p{L}\p{N}-]+\s+){0,3}(?:tests?|benchmarks?|scripts?|jobs?|pipelines?|builds?|queries|migrations?|experiments?|evals?|checks?|audits?|scans?|reports?|simulations?|drills?|workshops?|interviews?|sprints?|campaigns?|ads?|models?|servers?|nodes?|containers?|clusters?|backups?|deployments?|deploys?|suites?|runners?|tasks?|processes?|services?|workloads?|metrics?|logs?|demos?|trials?|pilots?|reviews?|sessions?|meetings?|calls?|syncs?|events?|studies|analyses|analysis)\b)|oversees?|oversaw|overseen|overseeing|dris?|took over|handed (?:off|over)|reassigned|appointed|named|succeeded)\b/iu],
-  ['vendor', /\b(vendors?|suppliers?|providers?|contractors?|outsourc(?:ed?|ing)|procure(?:d|ment)|contracted (?:with|to)|switched (?:to|from)|migrated (?:to|from)|transitioned|swapped|replaced|supplied by|(?<!(?:\b(?:the|what|which|their|its|our|his|her|some|any|more|extra|new|spare|raw|these|those|office|medical|cleaning|school|art|craft|pet|building|emergency|lab|kitchen|shipping|packing|safety)|['’]s)\s)supplies|(?<!\b(?:a|an|the|this|that|these|those|my|your|his|her|its|our|their|some|any|no|each|every|enough|extra|more|less|much|sufficient|insufficient|additional|in|on|of|for|with|from|without|short|excess|limited|scarce|tight|ample|large|small|big|huge|massive|tiny|low|high|good|bad|new|old|full|half|whole|entire|fresh|steady|constant|reliable|backup|reserve|emergency|local|domestic|global|world|total|daily|weekly|monthly|quarterly|annual|yearly|money|power|water|food|energy|fuel|gas|air|blood|labor|labour)\s)(?<!['’]s\s)(?<![a-z0-9]-(?:day|week|month|year|hour|minute|term|time)\s)(?<!\b(?:a|an)\s+[a-z0-9-]+\s)supply(?=\s+(?!(?:of|in|on|at|for|from|by|to|about|under|over|during|since|until|before|after|through|between|into|onto|out|off|up|down|against|near|around|across|beyond|without|and|or|but|that|which|is|are|was|were|be|been|has|have|had|will|would|can|could|may|might|must|should|do|does|did|dropped|fell|rose|grew|exceeded|tightened|improved|declined|increased|decreased|remained|stayed|lasted|ran|runs|hit|reached|peaked|chain|chains|line|lines|demand|side|shock|shocks|shortage|shortages|constraint|constraints|issue|issues|problem|problems|disruption|disruptions|bottleneck|bottlenecks|depot|room|closet|store|kit|kits|drop|drops|level|levels|stock|stocks|reserve|reserves|buffer|buffers|base|network|hub|hubs|risk|risks|cost|costs|price|prices|curve|gap|deficit|surplus|glut|mix|cap|limit|limits|plan|plans|model|models|strategy|system|systems)\b)[a-z0-9])|supplied|supplying|provided by|hosts?|hosted (?:on|by)|runs? on)\b/i],
+  ['lead', new RegExp(
+    String.raw`\b(leads?(?!\s+time\b)|leaders?|[\p{L}]+_leads?(?!\s+time\b)|led by|(?-i:[Ll]ed)(?!\s+(?:to|up\s+to|into|away|astray|off|out|on)\b)|(?:is|are|was|were|been|started|began|to)\s+leading(?!\s+(?:to|up\s+to|into|away|astray|off|out|on)\b)|leading\s+${LEAD_OBJECT_GUARD}|headed by|(?:headed|heading)(?:\s+up)?\s+${LEAD_OBJECT_GUARD}|head of|in charge of|(?:runs?|ran|running)\s+${LEAD_OBJECT_GUARD}|oversees?|oversaw|overseen|overseeing|dris?|took over|handed (?:off|over)|reassigned|appointed|named|succeeded)\b`,
+    'iu',
+  )],
+  ['vendor', /\b(vendors?|suppliers?|providers?|contractors?|outsourc(?:ed?|ing)|procure(?:d|ment)|contract(?:s|ed|ing)? (?:with|to)|(?:buys?|bought|buying) from|moved (?:its|their|our|the) contracts?|switched (?:to|from)|migrated (?:to|from)|transitioned|swapped|replaced|supplied by|(?<!(?:\b(?:the|what|which|their|its|our|his|her|some|any|more|extra|new|spare|raw|these|those|office|medical|cleaning|school|art|craft|pet|building|emergency|lab|kitchen|shipping|packing|safety)|['’]s)\s)supplies|(?<!\b(?:a|an|the|this|that|these|those|my|your|his|her|its|our|their|some|any|no|each|every|enough|extra|more|less|much|sufficient|insufficient|additional|in|on|of|for|with|from|without|short|excess|limited|scarce|tight|ample|large|small|big|huge|massive|tiny|low|high|good|bad|new|old|full|half|whole|entire|fresh|steady|constant|reliable|backup|reserve|emergency|local|domestic|global|world|total|daily|weekly|monthly|quarterly|annual|yearly|money|power|water|food|energy|fuel|gas|air|blood|labor|labour)\s)(?<!['’]s\s)(?<![a-z0-9]-(?:day|week|month|year|hour|minute|term|time)\s)(?<!\b(?:a|an)\s+[a-z0-9-]+\s)supply(?=\s+(?!(?:of|in|on|at|for|from|by|to|about|under|over|during|since|until|before|after|through|between|into|onto|out|off|up|down|against|near|around|across|beyond|without|and|or|but|that|which|is|are|was|were|be|been|has|have|had|will|would|can|could|may|might|must|should|do|does|did|dropped|fell|rose|grew|exceeded|tightened|improved|declined|increased|decreased|remained|stayed|lasted|ran|runs|hit|reached|peaked|chain|chains|line|lines|demand|side|shock|shocks|shortage|shortages|constraint|constraints|issue|issues|problem|problems|disruption|disruptions|bottleneck|bottlenecks|depot|room|closet|store|kit|kits|drop|drops|level|levels|stock|stocks|reserve|reserves|buffer|buffers|base|network|hub|hubs|risk|risks|cost|costs|price|prices|curve|gap|deficit|surplus|glut|mix|cap|limit|limits|plan|plans|model|models|strategy|system|systems)\b)[a-z0-9])|supplied|supplying|provided by|hosts?|hosted (?:on|by)|runs? on)\b/i],
   ['owner', /\b(owners?|owned by|dris?|points? of contact|led by|took over|handed off|reassigned)\b/i],
   ['policy', /\b(polic(?:y|ies)|rules?|refunds?|returns?|windows?|slas?|quotas?|thresholds?|terms?)\b/i],
   ['deadline', /\b(deadlines?|due dates?|target dates?|launch dates?|renewal dates?|due (?:on|by)|slipped|pushed|extended|delayed|ship date)\b/i],
@@ -166,7 +180,10 @@ const DATE_OR_NUMBER_RE = /^\d{4}(-\d{2}(-\d{2})?)?$|^\d+$/;
 const FACT_WORD_RE = /[\p{L}\p{N}][\p{L}\p{N}'-]+/gu;
 
 function hasExplicitHistoryCue(query: string, asOf?: string): boolean {
-  return LIST_CUE.test(query) || EVERY_STINT_CUE.test(query) || hasHistoryCue(query, asOf);
+  return ORDER_LIST_CUE.test(query)
+    || (HELD_LIST_CUE.test(query) && !PRESENT_VENUE_HELD_RE.test(query))
+    || EVERY_STINT_CUE.test(query)
+    || hasHistoryCue(query, asOf);
 }
 
 function matchedHistoryDimensions(query: string, asOf?: string): string[] {
@@ -377,6 +394,8 @@ const SCOPE_STOPWORDS = new Set([
   'per', 'beyond', 'behind', 'beside', 'besides', 'near', 'above', 'below', 'outside', 'inside', 'despite',
   'toward', 'towards', 'against', 'off', 'out', 'up', 'down',
   'globally', 'worldwide', 'internationally', 'regionally', 'locally',
+  'january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december',
+  'jan', 'feb', 'mar', 'apr', 'jun', 'jul', 'aug', 'sep', 'sept', 'oct', 'nov', 'dec',
 ]);
 
 const KNOWN_SCOPE_CANONICALS = new Set([
@@ -412,6 +431,7 @@ const EXPLICIT_SCOPE_RE: Readonly<Record<string, readonly RegExp[]>> = {
   lead: [
     new RegExp(String.raw`\b(${SCOPE_PHRASE_LIST})\s+(leads?|leaders?)\b`, 'giu'),
     new RegExp(String.raw`\bheads?\s+of\s+(${SCOPE_PHRASE_LIST})\b`, 'giu'),
+    new RegExp(String.raw`\bin\s+charge\s+of\s+(?:(?:the|its|their|our)\s+|['’]s\s+)?(?!(?:on|in|at|before|after|since|until|till|during|from|over|between|when|as|by|for|to|with|without|through|throughout|around|about)\b)(${SCOPE_PHRASE_LIST})\b`, 'giu'),
     new RegExp(String.raw`\b(?:leads?|leaders?|heads?|dris?)\b[^?!.;]{0,60}\bfor\s+(?:its\s+|their\s+|our\s+|the\s+)?(${SCOPE_PHRASE_LIST})\b`, 'giu'),
   ],
   vendor: [
@@ -664,18 +684,21 @@ function selectTemporalFacts(
   }
 
   const narrowedMatchers = new Map<string, ScopeEvidenceMatcher>();
-  const narrowedCueStems = new Set<string>();
+  const dimCueStems = new Set<string>();
+  for (const d of dims) {
+    for (const w of BASE_CUE_WORDS[d] ?? []) dimCueStems.add(stemToken(w));
+  }
   if (narrowedScopes?.size) {
     for (const [base, scopes] of narrowedScopes) {
       narrowedMatchers.set(base, buildScopeEvidenceMatcher(scopes));
-      for (const w of BASE_CUE_WORDS[base] ?? []) narrowedCueStems.add(stemToken(w));
+      for (const w of BASE_CUE_WORDS[base] ?? []) dimCueStems.add(stemToken(w));
     }
   }
   const allDimsNarrowed = dims.length > 0 && !!narrowedScopes?.size && dims.every(d => narrowedScopes.has(d));
   const unnarrowedExpanded = narrowedScopes?.size
     ? new Set(expandAllowedDimensions(dims.filter(d => !narrowedScopes.has(d))))
     : null;
-  const effectiveTopics = narrowedCueStems.size ? topics.filter(t => !narrowedCueStems.has(t)) : topics;
+  const effectiveTopics = dimCueStems.size ? topics.filter(t => !dimCueStems.has(t)) : topics;
 
   const eligibleRows = narrowedScopes?.size
     ? datedRows.filter(row => {
@@ -847,7 +870,7 @@ const ENTITY_KIND_WORDS: ReadonlyMap<string, readonly string[]> = new Map([
 ]);
 const ENTITY_KIND_DET_STOP = new Set(['which', 'what', 'every', 'each', 'any', 'all']);
 const VENDOR_NOUN_CUE = /\b(?:vendors?|suppliers?|providers?|contractors?)\b/i;
-const VENDOR_NON_SUPPLY_FACT_CUE = /\b(?:vendors?|suppliers?|providers?|contractors?|outsourc(?:ed?|ing)|procure(?:d|ment)|contracted (?:with|to)|switched (?:to|from)|migrated (?:to|from)|transitioned|swapped|replaced|provided by|hosts?|hosted (?:on|by)|runs? on)\b/i;
+const VENDOR_NON_SUPPLY_FACT_CUE = /\b(?:vendors?|suppliers?|providers?|contractors?|outsourc(?:ed?|ing)|procure(?:d|ment)|contract(?:s|ed|ing)? (?:with|to)|(?:buys?|bought|buying) from|moved (?:its|their|our|the) contracts?|switched (?:to|from)|migrated (?:to|from)|transitioned|swapped|replaced|provided by|hosts?|hosted (?:on|by)|runs? on)\b/i;
 const SUPPLY_ADV = String.raw`(?:(?:ever|also|still|[\p{L}]+ly)\s+){0,2}`;
 const PASSIVE_SUPPLY_AGENT_BEFORE_RE = new RegExp(String.raw`\bsupplied\s+${SUPPLY_ADV}by\s+(?:the\s+)?$`, 'iu');
 const PASSIVE_AUX_BEFORE_RE = new RegExp(String.raw`\b(?:is|are|was|were|been)\s+${SUPPLY_ADV}$`, 'iu');

@@ -15,7 +15,7 @@ import { SLOT_TAG_SYSTEM, TAGGED_SLOT_DIMENSIONS, tagSlots } from '../src/core/f
 import { textClaims } from '../src/core/paragraphs.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { applySlotEnds } from '../src/core/search/slot-ends.ts';
-import { isTemporalHistoryQuery, readSlotHistory, slotHistoryDimension, slotWindows } from '../src/core/search/slot-history.ts';
+import { isTemporalHistoryQuery, readSlotHistory, slotHistoryDimension, slotHistoryDimensions, slotWindows } from '../src/core/search/slot-history.ts';
 import { handleToolCall } from '../src/mcp/server.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
@@ -324,6 +324,117 @@ describe('GST-4795 widened slot vocabulary, aliases, scopes, and deriveSlotEnds'
     expect(isFactEntityPage('vendors/freightco', 'vendor')).toBe(true);
     expect(isFactEntityPage('hosts/hive', 'host')).toBe(true);
     expect(isFactEntityPage('hosts/hive', null)).toBe(true);
+  });
+
+  test('GST-4949 CHANGE_CUE closes verbatim self-corrections (Scratch <VAL>, that was my mistake;) with zero false positives', () => {
+    const positives = [
+      'Scratch $78,000, that was my mistake; Alice Example earns $92,000.',
+      'Scratch $1.5M, that was my mistake; Acme Example budget is $2.1M.',
+      'Scratch Denver, that was my mistake; Alice Example lives in Lisbon.',
+      'Scratch Northgate Cloud Services, that was my mistake; Acme Example uses ShipFast.',
+      'Scratch VP of Engineering, that was my mistake; Alice Example is CTO.',
+      'Scratch St. Louis, that was my mistake; Alice Example lives in Portland.',
+      'Scratch Acme Inc., that was my mistake; Alice Example works at Beta Example.',
+      'Scratch FreightCo — my mistake; Acme Example uses ShipFast.',
+      'Wait, scratch $78,000, I misspoke; Alice Example earns $92,000.',
+      'Scratch Portland, that was wrong; Alice Example lives in Seattle.',
+      'Actually, scratch $78,000; Alice Example earns $92,000.',
+      'Actually, scratch Northgate Cloud Services; Acme Example uses ShipFast.',
+      'Actually, scratch VP of Engineering; Alice Example is CTO.',
+    ];
+    for (const fact of positives) {
+      expect(CHANGE_CUE.test(fact)).toBe(true);
+    }
+
+    const negatives = [
+      'Alice Example built the scheduler from scratch, that was my mistake.',
+      'Alice Example built it from scratch in Denver, that was my mistake.',
+      'Scratch Studio failed. Wait, that was my mistake.',
+      'Scratch Studio is headquartered in Denver.',
+      'Actually, Scratch supports Linux; Acme Example is headquartered in Denver.',
+      'Actually, scratch pads cost $5; Alice Example lives in Denver.',
+      'Alice Example works at Scratch Labs, that was my mistake.',
+      'Alice Example works at Beta Example and earns $92,000.',
+      'Alice Example made a mistake in the draft report.',
+    ];
+    for (const fact of negatives) {
+      expect(CHANGE_CUE.test(fact)).toBe(false);
+    }
+
+    const row = (id: number, dim: string, val: string, from: string, slug: string, fact: string): SlotRow => ({
+      id, source_id: 's', entity_slug: 'people/alice-example', dimension: dim, value_hash: valueHash(val),
+      valid_from: from + 'T00:00:00Z', source_markdown_slug: slug, fact,
+    });
+    const ends = deriveSlotEnds([
+      row(1, 'compensation', '$78,000', '2026-01-10', 'c/1', 'Alice Example earns $78,000.'),
+      row(2, 'compensation', '$92,000', '2026-02-15', 'c/2', 'Scratch $78,000, that was my mistake; Alice Example earns $92,000.'),
+      row(3, 'employer', 'Northgate Cloud Services', '2026-01-10', 'c/1', 'Alice Example works at Northgate Cloud Services.'),
+      row(4, 'employer', 'Meridian Labs', '2026-03-01', 'c/3', 'Scratch Northgate Cloud Services, that was my mistake; Alice Example works at Meridian Labs.'),
+      row(5, 'location', 'Austin', '2026-01-10', 'c/1', 'Alice Example lives in Austin.'),
+      row(6, 'location', 'Denver', '2026-04-01', 'c/4', 'Scratch Studio failed. Wait, that was my mistake.'),
+    ]);
+    expect(ends.get(1)?.toISOString().slice(0, 10)).toBe('2026-02-15');
+    expect(ends.has(2)).toBe(false);
+    expect(ends.get(3)?.toISOString().slice(0, 10)).toBe('2026-03-01');
+    expect(ends.has(4)).toBe(false);
+    expect(ends.has(5)).toBe(false);
+  });
+
+  test('GST-4949 DIMENSION_CUES matches as-of/as-known employer work queries and epistemic who-led/running clauses without false positives', () => {
+    const AS_OF = '2026-12-01';
+    // Employer: "Where did <Person> work on <Date>?" and epistemic "where had I been told <Person> worked?"
+    expect(slotHistoryDimension('Where did Alice Example work on 2026-06-15?', AS_OF)).toBe('employer');
+    expect(slotHistoryDimension('Where did Alice Example work on June 15, 2026?', AS_OF)).toBe('employer');
+    expect(slotHistoryDimension('On 2026-06-15, where had I been told Alice Example worked?', AS_OF)).toBe('employer');
+    expect(slotHistoryDimension('On June 15, 2026, where had I been told Alice Example worked?', AS_OF)).toBe('employer');
+    expect(slotHistoryDimension('As of 2026-06-15, where did I think Alice Example was working?', AS_OF)).toBe('employer');
+    expect(slotHistoryDimension('Where was Alice Example employed on 2026-06-15?', AS_OF)).toBe('employer');
+
+    // Employer negative guards: present tense, possessive/noun "work", phrasal "work out"
+    expect(slotHistoryDimension('Where does Alice Example work?', AS_OF)).toBeNull();
+    expect(isTemporalHistoryQuery('Where does Alice Example work?', AS_OF)).toBe(false);
+    expect(slotHistoryDimension('Where does Alice Example work now?', AS_OF)).toBeNull();
+    expect(slotHistoryDimension("Where was Alice Example's work published in 2024?", AS_OF)).toBeNull();
+    expect(slotHistoryDimension('Where did the work take place in 2024?', AS_OF)).toBeNull();
+    expect(slotHistoryDimension('Where did Alice Example work out in 2024?', AS_OF)).toBeNull();
+    expect(slotHistoryDimensions('Where was the remote work policy stored in 2024?', AS_OF)).not.toContain('employer');
+
+    // Lead: epistemic clauses breaking "who ... led" / "who ... running"
+    expect(slotHistoryDimension('On 2026-06-15, who had I been told led Project Apollo?', AS_OF)).toBe('lead');
+    expect(slotHistoryDimension('On June 15, 2026, who had I been told led Project Apollo?', AS_OF)).toBe('lead');
+    expect(slotHistoryDimension('As of 2026-06-15, who did I think was running Project Apollo?', AS_OF)).toBe('lead');
+    expect(slotHistoryDimension('As of June 15, 2026, who did I think was running Project Apollo?', AS_OF)).toBe('lead');
+    expect(slotHistoryDimension('Who did I think was running Project Apollo on 2026-06-15?', AS_OF)).toBe('lead');
+    expect(slotHistoryDimension('On 2026-06-15, who was I told was leading Project Apollo?', AS_OF)).toBe('lead');
+    expect(slotHistoryDimension('As of 2026-06-15, who had I been told ran Project Apollo?', AS_OF)).toBe('lead');
+    expect(slotHistoryDimension('On 2026-06-15, who did my notes say led Project Apollo?', AS_OF)).toBe('lead');
+    expect(slotHistoryDimension('On 2026-06-15, who was believed to be running Project Apollo?', AS_OF)).toBe('lead');
+    expect(slotHistoryDimension('On 2026-06-15, who had I been told is running Project Apollo?', AS_OF)).toBe('lead');
+
+    // Lead epistemic negative guards
+    expect(slotHistoryDimension('Who do I think runs Project Apollo?', AS_OF)).toBeNull();
+    expect(isTemporalHistoryQuery('Who do I think runs Project Apollo?', AS_OF)).toBe(false);
+    expect(slotHistoryDimension('Who do I think is running Project Apollo now?', AS_OF)).toBeNull();
+    expect(slotHistoryDimension('On 2026-06-15, who did I think was running tests on Project Apollo?', AS_OF)).toBeNull();
+    expect(slotHistoryDimension('On 2026-06-15, who did I think was heading to Denver?', AS_OF)).toBeNull();
+    expect(slotHistoryDimensions('On 2026-06-15, who was led to believe Acme Example moved?', AS_OF)).not.toContain('lead');
+    expect(slotHistoryDimension('What did I think led to the 2024 outage?', AS_OF)).toBeNull();
+  });
+
+  test('GST-4949 LIST_CUE ignores passive event venue "being held" while preserving historical stint "held"', () => {
+    const AS_OF = '2026-12-01';
+    expect(isTemporalHistoryQuery('Where is the Acme Example team offsite being held?', AS_OF)).toBe(false);
+    expect(isTemporalHistoryQuery('Where will the Acme Example team offsite be held?', AS_OF)).toBe(false);
+    expect(isTemporalHistoryQuery('When is the Acme Example board meeting being held?', AS_OF)).toBe(false);
+    expect(isTemporalHistoryQuery('Where is the Acme Example team offsite held?', AS_OF)).toBe(false);
+    expect(isTemporalHistoryQuery('What held up the Acme Example release?', AS_OF)).toBe(false);
+
+    // Legitimate historical stint "held" and list cues still fire
+    expect(isTemporalHistoryQuery('What roles has Alice Example held?', AS_OF)).toBe(true);
+    expect(slotHistoryDimension('What roles has Alice Example held?', AS_OF)).toBe('role');
+    expect(isTemporalHistoryQuery('Which titles were held by Alice Example?', AS_OF)).toBe(true);
+    expect(slotHistoryDimension('List every position Alice Example held.', AS_OF)).toBe('role');
+    expect(isTemporalHistoryQuery('List the cities Alice Example lived in, oldest first.', AS_OF)).toBe(true);
   });
 });
 
@@ -1307,6 +1418,169 @@ for (const backend of testBackends()) {
       const protoHistory = await readSlotHistory(engine, "What has Proto Safe Example's status been over time?", scope, readScope, '2026-12-01');
       expect(protoHistory).not.toBeNull();
       expect(protoHistory!.rows).toHaveLength(1);
+    }, 60_000);
+
+    test('GST-4949 live readSlotHistory: 20-distractor non-eviction for S6/S7 employer & lead, in-charge-of scope isolation, fact cues, and being-held veto', async () => {
+      const scope = { sourceIds: [sourceId], worldOnly: false, excludePrivate: false };
+      const readScope = { sourceIds: [sourceId], excludePrivate: false };
+      const AS_OF = '2026-12-01';
+
+      // 1. S6/S7 employer: unslotted "is employed by" + "started a new job at" survive 20 dated distractors
+      await putPage(engine, sourceId, 'people/morgan-example', page('person', 'Morgan Example', 'Engineer.'));
+      await engine.executeRaw(
+        'INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from) VALUES ' +
+        "($1, 'people/morgan-example', 'Morgan Example is employed by Northgate Corp.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2026-01-10T00:00:00Z'::timestamptz), " +
+        "($1, 'people/morgan-example', 'Morgan Example started a new job at Meridian Labs.', 'event', 'cli:extract-conversation-facts:v1', 'world', 1, '2026-07-01T00:00:00Z'::timestamptz)",
+        [sourceId],
+      );
+      for (let d = 1; d <= 20; d++) {
+        const day = String(d).padStart(2, '0');
+        await engine.executeRaw(
+          "INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from) VALUES ($1, 'people/morgan-example', $2, 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, $3::timestamptz)",
+          [sourceId, `Morgan Example completed sprint review ${d}.`, `2026-06-${day}T12:00:00Z`],
+        );
+      }
+
+      for (const q of [
+        'Where did Morgan Example work on 2026-06-15?',
+        'Where did Morgan Example work on June 15, 2026?',
+        'On 2026-06-15, where had I been told Morgan Example worked?',
+        'On June 15, 2026, where had I been told Morgan Example worked?',
+      ]) {
+        const res = await readSlotHistory(engine, q, scope, readScope, AS_OF);
+        expect(res).not.toBeNull();
+        const text = res!.rows.map(r => r.fact).join('\n');
+        expect(text).toContain('Northgate Corp');
+        expect(text).toContain('Meridian Labs');
+        expect(text).not.toContain('sprint review');
+        expect(res!.fallbackRows ?? []).toHaveLength(0);
+      }
+
+      // 1b. Slotted employer ("joined") also stays pinned ahead of 20 dated distractors
+      await putPage(engine, sourceId, 'people/riley-example', page('person', 'Riley Example', 'Designer.'));
+      await engine.executeRaw(
+        'INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from, dimension, value, value_hash, dim_status) VALUES ' +
+        "($1, 'people/riley-example', 'Riley Example joined Northgate Corp.', 'event', 'cli:extract-conversation-facts:v1', 'world', 1, '2026-01-10T00:00:00Z'::timestamptz, 'employer', 'Northgate Corp', $2, 'active')",
+        [sourceId, valueHash('Northgate Corp')],
+      );
+      for (let d = 1; d <= 20; d++) {
+        const day = String(d).padStart(2, '0');
+        await engine.executeRaw(
+          "INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from) VALUES ($1, 'people/riley-example', $2, 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, $3::timestamptz)",
+          [sourceId, `Riley Example reviewed design mock ${d}.`, `2026-06-${day}T12:00:00Z`],
+        );
+      }
+      const rileyRes = await readSlotHistory(engine, 'Where did Riley Example work on 2026-06-15?', scope, readScope, AS_OF);
+      expect(rileyRes).not.toBeNull();
+      expect(rileyRes!.rows.map(r => r.fact)).toEqual(['Riley Example joined Northgate Corp.']);
+      expect(rileyRes!.fallbackRows ?? []).toHaveLength(0);
+
+      // 2. S6/S7 project.lead: epistemic clauses retrieve slotted lead AND unslotted active past "led <Project>" without eviction by 20 distractors
+      await putPage(engine, sourceId, 'projects/project-cobalt', page('project', 'Project Cobalt', 'Core initiative.'));
+      await engine.executeRaw(
+        'INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from, dimension, value, value_hash, dim_status) VALUES ' +
+        "($1, 'projects/project-cobalt', 'Nadia Example led Project Cobalt.', 'event', 'cli:extract-conversation-facts:v1', 'world', 1, '2026-01-15T00:00:00Z'::timestamptz, 'lead', 'Nadia Example', $2, 'active')",
+        [sourceId, valueHash('Nadia Example')],
+      );
+      for (let d = 1; d <= 20; d++) {
+        const day = String(d).padStart(2, '0');
+        await engine.executeRaw(
+          "INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from) VALUES ($1, 'projects/project-cobalt', $2, 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, $3::timestamptz)",
+          [sourceId, `Project Cobalt passed milestone check ${d}.`, `2026-06-${day}T12:00:00Z`],
+        );
+      }
+      for (const q of [
+        'On 2026-06-15, who had I been told led Project Cobalt?',
+        'As of 2026-06-15, who did I think was running Project Cobalt?',
+        'Who did I think was running Project Cobalt on 2026-06-15?',
+        'Who did I think was running Project Cobalt on June 15, 2026?',
+      ]) {
+        const res = await readSlotHistory(engine, q, scope, readScope, AS_OF);
+        expect(res).not.toBeNull();
+        expect(res!.rows.map(r => r.fact)).toEqual(['Nadia Example led Project Cobalt.']);
+        expect(res!.fallbackRows ?? []).toHaveLength(0);
+      }
+
+      // 2b. Unslotted active past "led <Project>" matches DIMENSION_FACT_CUES['lead'], while ungrouped ran/runs/LED/led-to distractors stay out
+      await putPage(engine, sourceId, 'projects/project-quartz', page('project', 'Project Quartz', 'Hardware initiative.'));
+      await engine.executeRaw(
+        'INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from) VALUES ' +
+        "($1, 'projects/project-quartz', 'Taro Example led Project Quartz.', 'event', 'cli:extract-conversation-facts:v1', 'world', 1, '2026-01-15T00:00:00Z'::timestamptz), " +
+        "($1, 'projects/project-quartz', 'Project Quartz ran benchmark tests overnight.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2026-06-05T00:00:00Z'::timestamptz), " +
+        "($1, 'projects/project-quartz', 'Project Quartz migration ran late.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2026-06-06T00:00:00Z'::timestamptz), " +
+        "($1, 'projects/project-quartz', 'The nightly script runs at midnight for Project Quartz.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2026-06-07T00:00:00Z'::timestamptz), " +
+        "($1, 'projects/project-quartz', 'A power fault led to a delay on Project Quartz.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2026-06-08T00:00:00Z'::timestamptz), " +
+        "($1, 'projects/project-quartz', 'Project Quartz installed LED status lights.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2026-06-09T00:00:00Z'::timestamptz)",
+        [sourceId],
+      );
+      for (let d = 10; d <= 29; d++) {
+        await engine.executeRaw(
+          "INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from) VALUES ($1, 'projects/project-quartz', $2, 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, $3::timestamptz)",
+          [sourceId, `Project Quartz logged bench sample ${d}.`, `2026-06-${String(d).padStart(2, '0')}T12:00:00Z`],
+        );
+      }
+      const quartzRes = await readSlotHistory(engine, 'On 2026-06-15, who had I been told led Project Quartz?', scope, readScope, AS_OF);
+      expect(quartzRes).not.toBeNull();
+      const quartzText = quartzRes!.rows.map(r => r.fact).join('\n');
+      expect(quartzText).toContain('Taro Example led Project Quartz.');
+      expect(quartzText).not.toContain('ran benchmark tests');
+      expect(quartzText).not.toContain('ran late');
+      expect(quartzText).not.toContain('runs at midnight');
+      expect(quartzText).not.toContain('led to a delay');
+      expect(quartzText).not.toContain('LED status lights');
+      expect(quartzText).not.toContain('bench sample');
+
+      // Also verify "in charge of Project Quartz on June 15, 2026" stays unscoped (does not falsely extract "june" as a scope)
+      const quartzInCharge = await readSlotHistory(engine, 'Who was in charge of Project Quartz on June 15, 2026?', scope, readScope, AS_OF);
+      expect(quartzInCharge).not.toBeNull();
+      expect(quartzInCharge!.rows.map(r => r.fact).join('\n')).toContain('Taro Example led Project Quartz.');
+
+      // 3. EXPLICIT_SCOPE_RE['lead'] "in charge of <scope>" isolates unslotted ops lead from security lead (0 scope leaks)
+      await putPage(engine, sourceId, 'companies/beacon-ridge-example', page('company', 'Beacon Ridge Example', 'Logistics firm.'));
+      await engine.executeRaw(
+        'INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from) VALUES ' +
+        "($1, 'companies/beacon-ridge-example', 'Dana Example was in charge of operations at Beacon Ridge Example.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2026-01-10T00:00:00Z'::timestamptz), " +
+        "($1, 'companies/beacon-ridge-example', 'Sam Example took over operations at Beacon Ridge Example.', 'event', 'cli:extract-conversation-facts:v1', 'world', 1, '2026-05-01T00:00:00Z'::timestamptz), " +
+        "($1, 'companies/beacon-ridge-example', 'Clara Example leads security at Beacon Ridge Example.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2026-01-15T00:00:00Z'::timestamptz), " +
+        "($1, 'companies/beacon-ridge-example', 'Beacon Ridge Example ran security drills in May.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2026-05-15T00:00:00Z'::timestamptz)",
+        [sourceId],
+      );
+      for (const q of [
+        'On 2026-06-15, who was in charge of operations at Beacon Ridge Example?',
+        "Who has been in charge of Beacon Ridge Example's operations over time?",
+      ]) {
+        const res = await readSlotHistory(engine, q, scope, readScope, AS_OF);
+        expect(res).not.toBeNull();
+        const text = res!.rows.map(r => r.fact).join('\n');
+        expect(text).toContain('Dana Example');
+        expect(text).toContain('Sam Example');
+        expect(text).not.toContain('Clara Example');
+        expect(text).not.toContain('security drills');
+      }
+
+      // 4. DIMENSION_FACT_CUES['vendor'] matches unslotted "buys from" and "moved its contract"
+      await putPage(engine, sourceId, 'companies/harbor-ridge-example', page('company', 'Harbor Ridge Example', 'Manufacturing firm.'));
+      await engine.executeRaw(
+        'INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from) VALUES ' +
+        "($1, 'companies/harbor-ridge-example', 'Harbor Ridge Example buys from FreightCo.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2026-01-10T00:00:00Z'::timestamptz), " +
+        "($1, 'companies/harbor-ridge-example', 'Harbor Ridge Example moved its contract to ShipFast.', 'event', 'cli:extract-conversation-facts:v1', 'world', 1, '2026-05-10T00:00:00Z'::timestamptz)",
+        [sourceId],
+      );
+      for (let d = 1; d <= 20; d++) {
+        await engine.executeRaw(
+          "INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from) VALUES ($1, 'companies/harbor-ridge-example', $2, 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, $3::timestamptz)",
+          [sourceId, `Harbor Ridge Example archived invoice ${d}.`, `2026-06-${String(d).padStart(2, '0')}T12:00:00Z`],
+        );
+      }
+      const vendorRes = await readSlotHistory(engine, 'Which vendors has Harbor Ridge Example used over time?', scope, readScope, AS_OF);
+      expect(vendorRes).not.toBeNull();
+      const vendorText = vendorRes!.rows.map(r => r.fact).join('\n');
+      expect(vendorText).toContain('buys from FreightCo');
+      expect(vendorText).toContain('moved its contract to ShipFast');
+      expect(vendorText).not.toContain('archived invoice');
+
+      // 5. LIST_CUE: "Where is the <Company> team offsite being held?" never enters readSlotHistory
+      expect(await readSlotHistory(engine, 'Where is the Acme Example team offsite being held?', scope, readScope, AS_OF)).toBeNull();
     }, 60_000);
   });
 }
