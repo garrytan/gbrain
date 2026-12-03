@@ -24,6 +24,7 @@ import { addGroup, bindCredential, legacyTokenByName } from '../../src/core/acce
 import { testBackends } from '../helpers/test-backends.ts';
 import { callTool, startServeHttp } from '../helpers/live-mcp-servers.ts';
 import { hashToken } from '../../src/core/utils.ts';
+import { placedReaders } from '../../src/core/household/placement.ts';
 import { HIDDEN, MISSING, OPEN, SECRET_TEXT, put, memberKey, rawCall, held, normalized } from './member-hidden-fixture.ts';
 
 const { parityTest } = parityArms(testBackends());
@@ -32,7 +33,43 @@ const METHODS = ['putPage', 'insertAccessToken', 'getPage', 'getTags', 'getLinks
 /** A multi-user session's refusal of a request that names an audience (src/mcp/session-dispatch.ts), by design: such a session runs each call as its own key's member. */
 const AUDIENCE_HEADER_STOP = { code: 'permission_denied', owner: 'multi-user sessions: audience headers',
   message: "A multi-user session on this brain runs each call as its own key's member only, so a request that names another person, audience, guest or room is refused.", due: '2026-12-31' };
+/** A household record stored as written (no placement), so twin records differ only in what they are about. */
+const putRecord = (engine: import('../../src/core/engine.ts').BrainEngine, slug: string, frontmatter: Record<string, unknown>) =>
+  engine.putPage(slug, { type: 'household' as never, title: slug.split('/').at(-1)!, compiled_truth: `# ${slug.split('/').at(-1)}`, timeline: '',
+    frontmatter: { household_schema: 1, status: 'active', ...frontmatter } });
 const noEffect = async (engine: import('../../src/core/engine.ts').BrainEngine) => { expect((await engine.getPage(HIDDEN))?.compiled_truth).toBe(SECRET_TEXT); };
+
+/** The owner, speaking for itself, files a team record about a child page derived from an owner-only source. `emptySourceList`
+ * makes the brain's owner-only source list read empty while the page keeps its lineage, as a Rust brain keeps a page's
+ * owner-only mark after its last owner-only source is removed. */
+async function ownerLineageCase(engine: import('../../src/core/engine.ts').BrainEngine, emptySourceList: boolean) {
+  const CHILD = 'people/child-example';
+  const TEAM = 'team-a-example';
+  const OWNER_KEY = 'tok-owner-lineage';
+  await put(engine, CHILD, { household_role: 'child' }, { title: 'Child Example' });
+  await memberKey(engine);
+  await addGroup(engine, TEAM, [FIXTURE_MEMBER]);
+  await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('vault', 'vault', '{"owner_only":true}'::jsonb)`);
+  const [origin] = await engine.executeRaw<{ id: number }>(`INSERT INTO pages (slug, type, title, source_id) VALUES ('notes/vault-origin', 'note', 'Vault origin', 'vault') RETURNING id`);
+  const [child] = await engine.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE slug = $1 AND source_id = 'default'`, [CHILD]);
+  await engine.executeRaw(`INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id) VALUES ('pages', $1, 'pages', $2, 'default')`,
+    [String(child!.id), String(origin!.id)]);
+  await engine.insertAccessToken({ name: `owner-${OWNER_KEY}`, token_hash: hashToken(OWNER_KEY), scopes: ['read', 'write'], permissions: {}, source_grant: 'default',
+    source_id: null, federated_read: null, allowed_operations: null, takes_holders: null } as never);
+  await bindKey(engine, { token: `owner-${OWNER_KEY}` }, 'owner');
+  await bindCredential(engine, await legacyTokenByName(engine, `owner-${OWNER_KEY}`), { mayActFor: [`member:${FIXTURE_OWNER}`] });
+  if (emptySourceList) (engine as { readOwnerOnlySourcesPresent: () => Promise<boolean> }).readOwnerOnlySourcesPresent = async () => false;
+  const live = await startServeHttp(engine, { surface: 'full' });
+  try {
+    const result = await callTool(live.base, OWNER_KEY, 'household_add', { kind: 'deadline', title: 'tickets-example', due: '2027-01-15', team: TEAM, about: [CHILD],
+      request_id: randomUUID(), _meta: { hot_memory: 'off' } }, { 'X-Gbrain-On-Behalf-Of': FIXTURE_OWNER });
+    const body = JSON.parse(result.content[0]?.text || '{}');
+    expect({ isError: result.isError ?? false, basis: body.placement_basis }).toEqual({ isError: false, basis: 'child_subject' });
+    const stored = await engine.getPage(body.slug as string);
+    expect({ reply: body.audience, stored: stored?.frontmatter?.household_audience }).toEqual({ reply: 'adults', stored: 'adults' });
+    return { audience: body.audience, basis: body.placement_basis, readers: stored?.frontmatter?.readable_by ?? null };
+  } finally { await live.close(); }
+}
 
 describe('a member\'s calls that find a private page by name or by subject', () => {
   parityTest('extract_entities naming a private person the member cannot read skips it and writes nothing', {
@@ -169,6 +206,51 @@ describe('a member\'s calls that find a private page by name or by subject', () 
     } finally { await live.close(); }
   });
 
+  // A record the owner filed stays as stored when a member who cannot read its subject marks it: the mark answers exactly as
+  // it does on the twin record about a missing page, whether the record is shared or a child's record kept to the adults.
+  parityTest('household_mark on a stored record about a page the member cannot read answers as for the record about a missing page', {
+    rustMultiuserStop: MEMBER_KEY_SERVED_STOP(), methods: ['putPage', 'insertAccessToken', 'getPage'], timeout: 120_000,
+  }, async (engine) => {
+    const ADULT = 'people/adult-example';
+    const CHILD = 'people/child-example';
+    const TEAM = 'team-a-example';
+    await put(engine, ADULT, { visibility: 'private', household_role: 'adult' }, { title: 'Adult Example' });
+    await put(engine, CHILD, { visibility: 'private', household_role: 'child' }, { title: 'Child Example' });
+    await memberKey(engine);
+    await addGroup(engine, 'household-adults', [FIXTURE_MEMBER]);
+    await addGroup(engine, TEAM, [FIXTURE_MEMBER]);
+    const shapes = [
+      { subject: ADULT, event: 'bought', slugs: ['household/supplies/soap-example', 'household/supplies/tape-example'],
+        fm: { kind: 'supply', cadence: '30d', household_audience: 'shared', readable_by: await placedReaders(engine, 'shared') } },
+      { subject: CHILD, event: 'done', slugs: ['household/kids/deadline/tickets-example', 'household/kids/deadline/jerseys-example'],
+        fm: { kind: 'deadline', due: '2027-01-15', audience: 'team', team: TEAM, household_audience: 'adults', readable_by: await placedReaders(engine, 'adults') } },
+    ];
+    for (const shape of shapes) {
+      await putRecord(engine, shape.slugs[0]!, { ...shape.fm, about: [shape.subject] });
+      await putRecord(engine, shape.slugs[1]!, { ...shape.fm, about: [MISSING] });
+    }
+    const live = await startServeHttp(engine, { surface: 'full' });
+    try {
+      const out = [];
+      for (const shape of shapes) {
+        const marks = [];
+        for (const [i, subject] of [shape.subject, MISSING].entries()) {
+          const slug = shape.slugs[i]!;
+          const before = await engine.getPage(slug);
+          const reply = await rawCall(live.base, 'household_mark', { slug, event: shape.event });
+          const after = await engine.getPage(slug);
+          marks.push({ ok: reply.ok, code: reply.code, text: normalized(reply.text, [subject, slug]).replace(/\d{4}-\d\d-\d\d/g, '<day>'),
+            kept: after?.frontmatter?.household_audience === before?.frontmatter?.household_audience
+              && JSON.stringify(after?.frontmatter?.readable_by) === JSON.stringify(before?.frontmatter?.readable_by),
+            audience: after?.frontmatter?.household_audience ?? null });
+        }
+        expect({ kind: shape.fm.kind, hidden: marks[0] }).toEqual({ kind: shape.fm.kind, hidden: marks[1]! });
+        out.push(marks[0]);
+      }
+      return out;
+    } finally { await live.close(); }
+  });
+
   // The owner speaking for itself through a one-member audience reads its private subject page when household_add places
   // the record, and the stored record carries the placement the reply named. A multi-user Rust session runs each call as its
   // own key's member and refuses an on-behalf-of header by design (session-dispatch.ts, reason=session_identity_header), so
@@ -207,31 +289,47 @@ describe('a member\'s calls that find a private page by name or by subject', () 
   // which the Rust arm refuses (requires raw_sql).
   parityTest('household_add by the owner on behalf of itself about a page derived from an owner-only source stores the placement its reply names', {
     requires: 'raw_sql', methods: ['putPage', 'insertAccessToken', 'getPage'], timeout: 120_000,
+  }, (engine) => ownerLineageCase(engine, false));
+
+  // The same, when the owner-only source list reads empty but the page is still marked owner-only: the stored record is
+  // still placed as the reply named.
+  parityTest('household_add by the owner on behalf of itself about a page still marked owner-only after its source list reads empty stores the placement its reply names', {
+    requires: 'raw_sql', methods: ['putPage', 'insertAccessToken', 'getPage'], timeout: 120_000,
+  }, (engine) => ownerLineageCase(engine, true));
+
+  // A remote caller that gives a readable subject its role re-places the records about it; a second subject it cannot read
+  // weighs on that exactly as a missing page does, in the reply's records_replaced and in what is written.
+  parityTest('household_add with about_role re-places records as if a second subject the caller cannot read were missing', {
+    methods: ['putPage', 'insertAccessToken', 'getPage'], timeout: 120_000,
   }, async (engine) => {
     const CHILD = 'people/child-example';
     const TEAM = 'team-a-example';
-    const OWNER_KEY = 'tok-owner-lineage';
-    await put(engine, CHILD, { household_role: 'child' }, { title: 'Child Example' });
-    await memberKey(engine);
-    await addGroup(engine, TEAM, [FIXTURE_MEMBER]);
-    await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('vault', 'vault', '{"owner_only":true}'::jsonb)`);
-    const [origin] = await engine.executeRaw<{ id: number }>(`INSERT INTO pages (slug, type, title, source_id) VALUES ('notes/vault-origin', 'note', 'Vault origin', 'vault') RETURNING id`);
-    const [child] = await engine.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE slug = $1 AND source_id = 'default'`, [CHILD]);
-    await engine.executeRaw(`INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id) VALUES ('pages', $1, 'pages', $2, 'default')`,
-      [String(child!.id), String(origin!.id)]);
-    await engine.insertAccessToken({ name: `owner-${OWNER_KEY}`, token_hash: hashToken(OWNER_KEY), scopes: ['read', 'write'], permissions: {}, source_grant: 'default',
+    const CALLER_KEY = 'tok-role-writer';
+    await put(engine, CHILD, { visibility: 'private', household_role: 'child' }, { title: 'Child Example' });
+    await addGroup(engine, TEAM, []);
+    const twins = [{ subject: 'people/sam-example', other: CHILD, record: 'household/deadlines/tickets-example' },
+      { subject: 'people/sue-example', other: MISSING, record: 'household/deadlines/jerseys-example' }];
+    for (const t of twins) {
+      await put(engine, t.subject, {}, { title: t.subject });
+      await putRecord(engine, t.record, { kind: 'deadline', due: '2027-01-15', audience: 'team', team: TEAM, household_audience: 'team', about: [t.subject, t.other] });
+    }
+    await engine.insertAccessToken({ name: `writer-${CALLER_KEY}`, token_hash: hashToken(CALLER_KEY), scopes: ['read', 'write'], permissions: {}, source_grant: 'default',
       source_id: null, federated_read: null, allowed_operations: null, takes_holders: null } as never);
-    await bindKey(engine, { token: `owner-${OWNER_KEY}` }, 'owner');
-    await bindCredential(engine, await legacyTokenByName(engine, `owner-${OWNER_KEY}`), { mayActFor: [`member:${FIXTURE_OWNER}`] });
     const live = await startServeHttp(engine, { surface: 'full' });
     try {
-      const result = await callTool(live.base, OWNER_KEY, 'household_add', { kind: 'deadline', title: 'tickets-example', due: '2027-01-15', team: TEAM, about: [CHILD],
-        request_id: randomUUID(), _meta: { hot_memory: 'off' } }, { 'X-Gbrain-On-Behalf-Of': FIXTURE_OWNER });
-      const body = JSON.parse(result.content[0]?.text || '{}');
-      expect({ isError: result.isError ?? false, basis: body.placement_basis }).toEqual({ isError: false, basis: 'child_subject' });
-      const stored = await engine.getPage(body.slug as string);
-      expect({ reply: body.audience, stored: stored?.frontmatter?.household_audience }).toEqual({ reply: 'adults', stored: 'adults' });
-      return { audience: body.audience, basis: body.placement_basis, readers: stored?.frontmatter?.readable_by ?? null };
+      const out = [];
+      for (const [i, t] of twins.entries()) {
+        const before = await engine.getPage(t.record);
+        const result = await callTool(live.base, CALLER_KEY, 'household_add', { kind: 'supply', title: `soap-${i}`, cadence: '30d', about: [t.subject], about_role: 'adult',
+          request_id: randomUUID(), _meta: { hot_memory: 'off' } });
+        const text = result.content[0]?.text ?? '';
+        const body = JSON.parse(text || '{}');
+        const after = await engine.getPage(t.record);
+        out.push({ isError: result.isError ?? false, code: body.code ?? null, replaced: (body.records_replaced ?? []).map((s: string) => s === t.record ? '<record>' : s),
+          audience: after?.frontmatter?.household_audience ?? null, rewritten: String(after?.updated_at) !== String(before?.updated_at) });
+      }
+      expect(out[0]).toEqual(out[1]!);
+      return out;
     } finally { await live.close(); }
   });
 
