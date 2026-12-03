@@ -27,8 +27,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
+  # A new pull request head cancels the old run; every push to master keeps its own run and result.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: never
@@ -146,7 +147,11 @@ jobs:
         if: steps.enginecache.outputs.cache-hit != 'true' && steps.owncache.outputs.cache-hit != 'true'
         timeout-minutes: 25
         shell: bash
-        run: bun run rust:build
+        # The restored build directory can hold an addon from an earlier tree; remove it so only this build's output
+        # can pass the next step.
+        run: |
+          rm -f rust/target/addon/gbrain_engine.linux-x64-glibc.node
+          bun run rust:build
       - name: Fail when the addon is missing
         shell: bash
         run: |
@@ -168,7 +173,8 @@ jobs:
           GBRAIN_TEST_REQUIRE_RUST_ADDON: '1'
           PG_URL: postgresql://postgres:postgres@localhost:5432/gbrain_test
         run: |
-          set -uo pipefail
+          # GitHub starts this shell with -e; turn it off so a lane with no Bun summary is still reported.
+          set +e -uo pipefail
           pool="$RUNNER_TEMP/test-pool"
           mkdir -p "$pool"
           : > "$pool/order.txt"
@@ -197,6 +203,13 @@ jobs:
           lane backup-rust-preflight "$t test/backup-rust-preflight.test.ts"
           lane rust-engine-addon-loader "$t test/rust-engine-addon-loader.test.ts"
           lane backup-rust-cli "$t test/backup-rust-cli.serial.test.ts"
+          # Parity files outside test/engine-parity whose Rust arm no other workflow runs (the unit suite runs them
+          # without it).
+          r="env GBRAIN_TEST_RUST_ARM=1 timeout 900 bun test --timeout=60000"
+          lane st-write-move-parity "$r test/st-write-move-parity.test.ts"
+          lane vector-embedding-parity "$r test/vector-embedding-parity.test.ts"
+          lane ns-read-move-parity "$r test/ns-read-move-parity.test.ts"
+          lane loop-members-request-abort "$r test/loop-members-request-abort.test.ts"
           # Every parity file with the Rust arm. The lifecycle file checks that initSchema on an existing brain keeps
           # its data, so it runs without the PGLite snapshot. A discovery that finds no parity file fails the step.
           parity=0

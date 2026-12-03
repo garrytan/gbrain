@@ -527,13 +527,16 @@ path filter, so a head that does not touch the Rust engine still proves the addo
 Linux x64 addon `rust-engine.yml` saved for the same `rust/` tree, else the one it saved itself, else it builds
 with `bun run rust:build`. Then it runs, one Bun process per file, the files that load the addon and that no other
 workflow runs (the list is in the workflow's test step; the PostgreSQL files run against its service container)
-and every `test/engine-parity/*.test.ts` file with the Rust arm (`GBRAIN_TEST_RUST_ARM=1`). A missing addon, a
+every `test/engine-parity/*.test.ts` file with the Rust arm (`GBRAIN_TEST_RUST_ARM=1`), and the Rust arm of four
+parity files outside that directory that the unit suite runs without it. A build first deletes any addon the
+restored build directory holds, so only that build's output passes. A missing addon, a
 failed test or a file in which no test passed fails the job. It is outside `cheap-tier` and `test-status`; the
-repository owner marks it required in branch protection.
+repository owner marks it required in branch protection. A new pull request head cancels the run for the old one;
+every push to master keeps its own run.
 
 Measured by hand on 2026-12-03 against master at `0dd1ac2958` on an 8-core machine: the test step's 79 files
 (16 lanes and 63 parity files) took 151 seconds with a 4-process pool, and a cold addon build took 3 minutes
-25 seconds. Expect about 6 to 8 minutes per head on an addon cache hit and about 12 to 15 minutes on a cold build.
+25 seconds. The four parity files added later took under 8 seconds each. Expect about 6 to 8 minutes per head on an addon cache hit and about 12 to 15 minutes on a cold build.
 
 ## Harness check
 
