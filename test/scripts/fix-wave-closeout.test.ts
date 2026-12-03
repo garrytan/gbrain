@@ -5,8 +5,8 @@
  * line is closed with one thank-you comment linking the wave, and nothing else
  * is touched. Regressions it catches: closing PRs a wave merely mentions, acting
  * on an unmerged or fork PR, commenting twice on a re-run, claiming credit the
- * wave body does not give, and the workflow growing a PR checkout or a
- * pull_request trigger that would run the PR's own copy.
+ * wave body does not give, and the workflow growing a PR checkout (instead of
+ * pinning `ref: master`) or regressing back to `pull_request_target`.
  */
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
@@ -140,29 +140,39 @@ describe('fix-wave closeout run', () => {
 });
 
 describe('fix-wave-closeout workflow', () => {
-  const wf = load(readFileSync(join(ROOT, '.github', 'workflows', 'fix-wave-closeout.yml'), 'utf8')) as {
+  const source = readFileSync(join(ROOT, '.github', 'workflows', 'fix-wave-closeout.yml'), 'utf8');
+  const wf = load(source) as {
     on: Record<string, { branches?: string[]; types?: string[] }>;
     permissions: Record<string, string>;
     jobs: Record<string, { if?: string; permissions: Record<string, string>; steps: Array<{ uses?: string; with?: Record<string, unknown>; run?: string }> }>;
   };
 
-  test('runs only from the default branch on a merged same-repo PR into master', () => {
-    expect(Object.keys(wf.on)).toEqual(['pull_request_target']);
-    expect(wf.on.pull_request_target!.branches).toEqual(['master']);
-    expect(wf.on.pull_request_target!.types).toEqual(['closed']);
+  test('runs on pull_request closed only for a merged same-repo PR into master', () => {
+    expect(Object.keys(wf.on)).toEqual(['pull_request']);
+    expect(wf.on).not.toHaveProperty('pull_request_target');
+    expect(source).not.toContain('pull_request_target');
+    expect(wf.on.pull_request!.branches).toEqual(['master']);
+    expect(wf.on.pull_request!.types).toEqual(['closed']);
     const job = wf.jobs['close-superseded']!;
     expect(job.if).toContain('github.event.pull_request.merged == true');
     expect(job.if).toContain("github.event.pull_request.head.repo.full_name == 'garrytan/gbrain'");
   });
 
-  test('checks out only the script, never PR code, with least privilege', () => {
+  test('checks out only the script from master, never PR code, with least privilege', () => {
     expect(wf.permissions).toEqual({});
     const job = wf.jobs['close-superseded']!;
     expect(job.permissions).toEqual({ contents: 'read', 'pull-requests': 'write' });
-    const checkout = job.steps.find(s => s.uses?.startsWith('actions/checkout@'))!;
-    expect(checkout.with).toMatchObject({ 'persist-credentials': false, 'sparse-checkout': 'scripts/fix-wave-closeout.ts' });
-    expect(checkout.with).not.toHaveProperty('ref');
-    expect(checkout.with).not.toHaveProperty('repository');
+    const checkouts = job.steps.filter(s => s.uses?.startsWith('actions/checkout@'));
+    expect(checkouts.length).toBeGreaterThanOrEqual(1);
+    for (const checkout of checkouts) {
+      expect(checkout.with).toMatchObject({
+        ref: 'master',
+        'persist-credentials': false,
+        'sparse-checkout': 'scripts/fix-wave-closeout.ts',
+        'sparse-checkout-cone-mode': false,
+      });
+      expect(checkout.with).not.toHaveProperty('repository');
+    }
     expect(job.steps.flatMap(s => s.run ? [s.run] : [])).toEqual(['bun scripts/fix-wave-closeout.ts']);
   });
 });

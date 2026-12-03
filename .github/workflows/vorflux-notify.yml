@@ -40,8 +40,11 @@ name: Vorflux notify
 # if, so other events start no runner. Nothing is checked out and no
 # pull-request code runs; the jobs read event fields through env and the REST
 # API, and post small JSON bodies built with jq from ids, logins, SHAs and
-# kinds (never comment text). pull_request_target, workflow_run and schedule
-# run this file from the default branch. The hook URL comes only from the
+# kinds (never comment text). pull_request (closed), pull_request_review and
+# pull_request_review_comment gate on head.repo.full_name == 'garrytan/gbrain'
+# (same-repo PRs only; fork PRs start no runner and never receive secrets),
+# while workflow_run and schedule run this file from the default branch. The
+# hook URL comes only from the
 # VORFLUX_HOOK_URL secret, handed to curl on stdin so it never appears on a
 # command line; when the secret is empty the job fails. Every delivery_id is
 # built from stable ids so a rerun sends the same id.
@@ -53,7 +56,7 @@ on:
     types: [submitted]
   pull_request_review_comment:
     types: [created]
-  pull_request_target:
+  pull_request:
     branches: [master]
     types: [closed]
   workflow_run:
@@ -84,7 +87,7 @@ jobs:
        (github.event.review.user.login == 'capy-ai[bot]' ||
         (github.event.review.user.login == 'garrytan' && github.event.review.body &&
          !contains(github.event.review.body, '<!-- vorflux-session -->')))) ||
-      (github.event_name == 'pull_request_target' && github.event.action == 'closed' &&
+      (github.event_name == 'pull_request' && github.event.action == 'closed' &&
        contains(github.event.pull_request.labels.*.name, 'rust-engine') &&
        github.event.pull_request.head.repo.full_name == 'garrytan/gbrain') ||
       (github.event_name == 'workflow_run' &&
@@ -143,7 +146,7 @@ jobs:
               event=comment; comment_id=$COMMENT_ID; delivery="review_comment:$COMMENT_ID" ;;
             pull_request_review)
               event=review; review_id=$REVIEW_ID; delivery="review:$REVIEW_ID" ;;
-            pull_request_target)
+            pull_request)
               if [ "$MERGED" = true ]; then
                 event=merged; merge_sha=$MERGE_SHA; delivery="merged:$PR_NUMBER:$MERGE_SHA"
               else

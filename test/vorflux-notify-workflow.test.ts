@@ -169,14 +169,18 @@ const run = (over: Record<string, unknown>) => ({
 describe('vorflux-notify.yml triggers and safety', () => {
   test('pushes and label changes no longer start a run; the digest runs at :05 and :35', () => {
     const on = WORKFLOW.on;
-    expect(on.pull_request_target.types).toEqual(['closed']);
+    expect(on.pull_request.branches).toEqual(['master']);
+    expect(on.pull_request.types).toEqual(['closed']);
+    expect(on).not.toHaveProperty('pull_request_target');
+    expect(SOURCE).not.toContain('pull_request_target');
     expect(on.workflow_run.workflows).toEqual(['Test', 'E2E Tests', 'macOS 26 validation']);
     expect(on.workflow_run['branches-ignore']).toEqual(['master', 'gh-readonly-queue/**']);
     expect(on.schedule).toEqual([{ cron: '5,35 * * * *' }]);
     expect(Object.keys(on).sort()).toEqual(
-      ['issue_comment', 'pull_request_review', 'pull_request_review_comment', 'pull_request_target', 'schedule', 'workflow_dispatch', 'workflow_run'].sort(),
+      ['issue_comment', 'pull_request', 'pull_request_review', 'pull_request_review_comment', 'schedule', 'workflow_dispatch', 'workflow_run'].sort(),
     );
     expect(WORKFLOW.permissions).toEqual({});
+    expect(NOTIFY.permissions).toEqual({ checks: 'read', 'pull-requests': 'read' });
   });
 
   test('nothing is checked out, no expression reaches a script, and the hook URL only travels on stdin', () => {
@@ -209,9 +213,11 @@ describe('job-level if: which events start a runner', () => {
     ['Capy review', 'pull_request_review', { pull_request: ember, review: { id: 9, user: { login: 'capy-ai[bot]' }, body: '' } }, true],
     ['maintainer review with a body', 'pull_request_review', { pull_request: ember, review: { id: 9, user: { login: 'garrytan' }, body: 'why?' } }, true],
     ['maintainer review with no body', 'pull_request_review', { pull_request: ember, review: { id: 9, user: { login: 'garrytan' }, body: null } }, false],
-    ['Rust engine pull request closed', 'pull_request_target', { action: 'closed', pull_request: ember }, true],
-    ['other pull request closed', 'pull_request_target', { action: 'closed', pull_request: other }, false],
-    ['push to a Rust engine pull request', 'pull_request_target', { action: 'synchronize', pull_request: ember, sender: { login: 'alice-example' } }, false],
+    ['Rust engine pull request closed', 'pull_request', { action: 'closed', pull_request: ember }, true],
+    ['Rust engine fork pull request closed', 'pull_request', { action: 'closed', pull_request: fork }, false],
+    ['other pull request closed', 'pull_request', { action: 'closed', pull_request: other }, false],
+    ['push to a Rust engine pull request', 'pull_request', { action: 'synchronize', pull_request: ember, sender: { login: 'alice-example' } }, false],
+    ['legacy pull_request_target closed event', 'pull_request_target', { action: 'closed', pull_request: ember }, false],
     ['failed full-ci Test run', 'workflow_run', { workflow_run: run({}) }, true],
     ['timed-out full-ci E2E run', 'workflow_run', { workflow_run: run({ name: 'E2E Tests', conclusion: 'timed_out' }) }, true],
     ['failed labelled macOS 26 validation run', 'workflow_run', { workflow_run: run({ name: 'macOS 26 validation', event: 'pull_request' }) }, true],
@@ -337,10 +343,17 @@ describe.skipIf(!canRunScripts)('notify script (fake gh and curl)', () => {
   });
 
   test('a merge posts the merge commit with a stable delivery id', () => {
-    const r = runScript(NOTIFY_RUN, { ...base, EVENT_NAME: 'pull_request_target', PR_NUMBER: '7', AUTHOR: 'garrytan', HEAD_SHA: sha, MERGED: 'true', MERGE_SHA: 'b'.repeat(40) }, {});
+    const r = runScript(NOTIFY_RUN, { ...base, EVENT_NAME: 'pull_request', PR_NUMBER: '7', AUTHOR: 'garrytan', HEAD_SHA: sha, MERGED: 'true', MERGE_SHA: 'b'.repeat(40) }, {});
     expect(r.status).toBe(0);
     expect(r.body.event).toBe('merged');
     expect(r.body.delivery_id).toBe('merged:7:' + 'b'.repeat(40));
+  });
+
+  test('an unmerged close posts a closed event with the head sha delivery id', () => {
+    const r = runScript(NOTIFY_RUN, { ...base, EVENT_NAME: 'pull_request', PR_NUMBER: '7', AUTHOR: 'garrytan', HEAD_SHA: sha, MERGED: 'false', MERGE_SHA: '' }, {});
+    expect(r.status).toBe(0);
+    expect(r.body.event).toBe('closed');
+    expect(r.body.delivery_id).toBe('closed:7:' + sha);
   });
 
   const failedRun = { ...base, EVENT_NAME: 'workflow_run', RUN_NAME: 'Test', RUN_BRANCH: 'vorflux/x', RUN_SUITE: '42', HEAD_SHA: sha, AUTHOR: 'garrytan' };
