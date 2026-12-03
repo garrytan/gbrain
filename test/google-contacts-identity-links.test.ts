@@ -12,7 +12,7 @@ import { connectTemplateBrain } from './helpers/brain-template.ts';
 import { listEntityIdentities } from '../src/core/entity-identity.ts';
 import { readSyncStatus } from '../src/core/persistence/sync-status.ts';
 import { runDedupe } from '../src/commands/dedupe.ts';
-import { GOOGLE_CONTACTS_LINK_ORIGIN, IDENTITY_LINKS_CONFIG_KEY, linkGoogleContacts, unlinkGoogleContactPage } from '../src/core/google/contact-identity.ts';
+import { GOOGLE_CONTACTS_LINK_ORIGIN, IDENTITY_LINKS_CONFIG_KEY, identityLinksOn, linkGoogleContacts, unlinkGoogleContactPage } from '../src/core/google/contact-identity.ts';
 
 let home: string;
 let engine: BrainEngine;
@@ -58,6 +58,7 @@ describe('gbrain dedupe link-contacts (Google Contacts)', () => {
     expect((await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM entity_identities'))[0]!.n).toBe(0);
     expect((await readSyncStatus(engine, 'gc')).identity_reviews ?? []).toEqual([]);
     expect(await engine.getConfig(IDENTITY_LINKS_CONFIG_KEY)).toBeNull();
+    expect(await identityLinksOn(engine)).toBe(true);
 
     const applied = JSON.parse(await dedupe(['link-contacts', '--source', 'gc', '--apply', '--json']));
     expect(applied).toMatchObject({ mode: 'apply', linked: 2, waiting: 1, no_match: 2, identity_links: 'on' });
@@ -88,6 +89,13 @@ describe('gbrain dedupe link-contacts (Google Contacts)', () => {
 
     const undone = JSON.parse(await dedupe(['link-contacts', '--source', 'gc', '--unlink', '--json']));
     expect(undone).toMatchObject({ unlinked: 1, identity_links: 'off' });
+    expect(await identityLinksOn(engine)).toBe(false);
+    await engine.setConfig(IDENTITY_LINKS_CONFIG_KEY, 'false');
+    expect(await identityLinksOn(engine)).toBe(false);
+    await engine.setConfig(IDENTITY_LINKS_CONFIG_KEY, '0');
+    expect(await identityLinksOn(engine)).toBe(false);
+    await engine.unsetConfig(IDENTITY_LINKS_CONFIG_KEY);
+    expect(await identityLinksOn(engine)).toBe(true);
     expect((await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM entity_identities'))[0]!.n).toBe(0);
     expect((await readSyncStatus(engine, 'gc')).identity_reviews ?? []).toEqual([]);
     expect(await snapshot()).toEqual(before);

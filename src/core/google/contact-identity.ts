@@ -10,10 +10,10 @@
  *
  * A contact page the sweep removes loses this source's link first.
  *
- * Off until the owner turns it on: `gbrain dedupe link-contacts --source <id>` counts what would happen and writes
- * nothing, `--apply` links every contact page of the source and sets google_contacts.identity_links on, so each sync
- * then settles the contacts it changed and the waiting reviews, and `--unlink` removes every link the source made and
- * sets it off.
+ * On by default for configured Google Contacts sources (google_contacts.identity_links, default on): each sync settles
+ * the contacts it changed and the waiting reviews. `gbrain dedupe link-contacts --source <id>` counts what would happen
+ * and writes nothing, `--apply` links every existing contact page of the source and ensures google_contacts.identity_links
+ * is on, and `--unlink` (or setting google_contacts.identity_links off) removes every link the source made and turns it off.
  */
 import type { BrainEngine } from '../engine.ts';
 import type { IdentityMemberRef } from '../engine-sql/identity-decisions.ts';
@@ -58,8 +58,11 @@ const list = (v: unknown): string[] => (Array.isArray(v) ? v : [v]).filter((s): 
 const refKey = (m: IdentityMemberRef) => `${m.source_id}\t${m.slug}`;
 const PAGE = 500;
 
+const IDENTITY_LINKS_OFF = new Set(['off', 'false', '0']);
+
 export async function identityLinksOn(engine: Pick<BrainEngine, 'getConfig'>): Promise<boolean> {
-  return String(await engine.getConfig(IDENTITY_LINKS_CONFIG_KEY) ?? '').trim().toLowerCase() === 'on';
+  const raw = String(await engine.getConfig(IDENTITY_LINKS_CONFIG_KEY) ?? '').trim().toLowerCase();
+  return !IDENTITY_LINKS_OFF.has(raw);
 }
 
 /** The source's live contact pages (type person, carrying google_contact_id): every one, or those among `slugs`. */

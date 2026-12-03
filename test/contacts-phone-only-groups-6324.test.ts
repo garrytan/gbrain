@@ -182,6 +182,8 @@ function harness(state: Partial<GoogleSourceState> = {}, opts: { idLookup?: bool
   };
   const engine = {
     async getConfig() { return null; },
+    async listIdentityDecisions() { return { decisions: [] }; },
+    async listEntityKeyRows() { return []; },
     async executeRaw(sql: string, params: unknown[]) {
       if (sql.includes("frontmatter->>'google_contact_id'")) {
         if (opts.idLookup === false) return [];
