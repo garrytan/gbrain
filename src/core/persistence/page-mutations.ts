@@ -361,9 +361,7 @@ async function unquotedPutContent(engine: BrainEngine, sourceId: string, slug: s
   const bodyUnquoted = unquoteTranscriptText(content, slug, true);
   const unquoted = unquotedFrontmatter(content, bodyUnquoted, slug);
   const summarized = /, arguments omitted\]/.test(unquoted);
-  const incomingType = String(parseMarkdownHead(unquoted).frontmatter.type ?? '');
-  const quotedType = isQuotedPageType(incomingType) && incomingType !== 'meeting';
-  if (!summarized && (unquoted === content || quotedType)) return unquoted;
+  if (!summarized && unquoted === content) return unquoted;
   const [stored] = await engine.executeRaw<{ id: number | string; type: string | null; trust_tier: string | null; title: string | null; frontmatter: unknown; body_storage: string | null }>(
     'SELECT id, type, trust_tier, title, frontmatter, body_storage FROM pages WHERE source_id = $1 AND slug = $2', [sourceId, slug]);
   let cachedBody: Awaited<ReturnType<typeof readStoredBody>> | undefined;
@@ -377,8 +375,11 @@ async function unquotedPutContent(engine: BrainEngine, sourceId: string, slug: s
     throw new OperationError('invalid_params', `put_page: this content has tool calls that a read of ${slug} summarized; writing it would replace the stored calls with their summaries.`,
       'Nothing was written. Change the page with edit_page, or read it with get_page include_content: true (its content keeps the stored text) and write that back.');
   }
-  if (unquoted === content || quotedType) return unquoted;
-  if (!stored) return content;
+  if (unquoted === content) return unquoted;
+  if (!stored) {
+    const incomingType = String(parseMarkdownHead(unquoted).frontmatter.type ?? '');
+    return isQuotedPageType(incomingType) ? unquoted : content;
+  }
   const body = await loadBody();
   const storedMeetingOwn = stored.type === 'meeting' && !quotesTier(stored.trust_tier)
     && await isOperatorAuthoredMeetingEdition(engine, { pageId: Number(stored.id) },

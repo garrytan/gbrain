@@ -15,7 +15,7 @@ import { invalidParam } from './op-fix.ts';
 import { legacySpellings } from './slug-params.ts';
 import { quoteTimelineRows } from './timeline-quote.ts';
 import { quoteFacts, quotePageText, quotesStored, unquoteAnyTranscriptText, unquoteFactText } from '../search/transcript-quote.ts';
-import { loadOperatorMeetingsByIds } from '../search/operator-meetings.ts';
+import { hasUnambiguousTranscriptLine, loadOperatorMeetingsByIds } from '../search/operator-meetings.ts';
 
 // ── Remote diary redaction (fail-closed) ─────────────────────────────────
 // The exact mechanism the ontology siblings use (`ctx.remote !== false` →
@@ -47,7 +47,7 @@ async function remoteTimeline(ctx: OperationContext, rows: ChronicleTimelineRow[
   const own = await loadOperatorMeetingsByIds(ctx.engine, [...pages.values()].filter(p => p.type === 'meeting').map(p => Number(p.id)));
   return quoted.map(r => {
     const page = pages.get(Number(r.event_page_id));
-    const operatorMeeting = own.ids.has(Number(r.event_page_id));
+    const operatorMeeting = own.ids.has(Number(r.event_page_id)) && !hasUnambiguousTranscriptLine(r.kind);
     return r.kind && quotesStored(page?.type, page?.trust_tier, operatorMeeting)
       ? { ...r, kind: quotePageText(r.kind, r.event_slug ?? r.page_slug, page?.type, operatorMeeting), quoted: 'transcript' as const } : r;
   });

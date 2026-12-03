@@ -20,7 +20,7 @@ import { prepareMarkdownChunks } from '../src/core/markdown-chunks.ts';
 import { recordDerivationInputs } from '../src/core/facts/derivation-inputs.ts';
 import { composeExtractiveFallback, runThink } from '../src/core/think/index.ts';
 import { fenceTranscriptText, loadOperatorMeetings, rowPreview } from '../src/core/search/transcript-quote.ts';
-import { hasUnambiguousTranscriptLine, isOperatorAuthoredMeetingContent, isOperatorAuthoredMeetingEdition } from '../src/core/search/operator-meetings.ts';
+import { hasUnambiguousTranscriptLine, isOperatorAuthoredMeetingContent, isOperatorAuthoredMeetingEdition, isOperatorMeetingRow } from '../src/core/search/operator-meetings.ts';
 import { fenceTrustMarker } from '../src/core/eligibility/fence-overlay.ts';
 import { renderFactsTable } from '../src/core/facts-fence.ts';
 import { importFromFile } from '../src/core/import-file.ts';
@@ -785,6 +785,91 @@ for (const backend of testBackends()) {
         expect(row!.chunk_text, slug).toContain(MARKER(slug));
       }
     }, 120_000);
+
+    test('Step 11 outside-voice#1, #3, #4, #5: pruned-version quarantine, stale chunk_id, unindexed facts fence, and meeting->transcript retype', async () => {
+      // outside-voice#4: unindexed gbrain:facts:begin row (no matching facts row -> row_tier === null) fails closed.
+      const UNINDEXED_FACTS = 'meetings/2026-09-10-unindexed-facts';
+      const unindexedBody = [
+        '# Meeting notes',
+        '',
+        '## Facts',
+        renderFactsTable([{ rowNum: 1, claim: `${KEY} unindexed world claim ${TOOL_CALL}`, kind: 'fact', confidence: 1, visibility: 'world', notability: 'medium', validFrom: '2026-09-10', validUntil: undefined, source: 'sync:import', context: '', active: true, forgotten: false }]),
+      ].join('\n');
+      await asOwner(engine, tx => tx.putPage(UNINDEXED_FACTS, {
+        type: 'meeting', title: 'Unindexed facts meeting', compiled_truth: unindexedBody, timeline: '', frontmatter: {},
+      }));
+      const unindexedGet = remoteJson<{ compiled_truth: string; quoted?: string }>(
+        await dispatchToolCall(engine, 'get_page', { slug: UNINDEXED_FACTS }, remote),
+      );
+      expect(unindexedGet.quoted).toBe('transcript');
+      expect(unindexedGet.compiled_truth).toContain(MARKER(UNINDEXED_FACTS));
+
+      // outside-voice#3: stale chunk_id (removed by concurrent sync) stays quoted while live chunk_id stays unquoted.
+      const RACED = 'meetings/2026-09-10-raced-chunk';
+      await asOwner(engine, async tx => {
+        await tx.putPage(RACED, { type: 'meeting', title: 'Raced chunk meeting', compiled_truth: `${KEY} clean current operator notes.`, timeline: '', frontmatter: {} });
+        await installFixtureChunks(tx, RACED, await prepareMarkdownChunks({ compiled_truth: `${KEY} clean current operator notes.`, timeline: '' }));
+      });
+      const racedPage = (await engine.getPage(RACED))!;
+      const liveChunks = await engine.getChunks(RACED);
+      expect(liveChunks.length).toBeGreaterThan(0);
+      const liveChunkId = Number(liveChunks[0]!.id);
+      const staleChunkId = 999_999_991;
+      const opSet = await loadOperatorMeetings(engine, [
+        { type: 'meeting', page_id: racedPage.id, source_id: 'default', slug: RACED, chunk_id: liveChunkId },
+        { type: 'meeting', page_id: racedPage.id, source_id: 'default', slug: RACED, chunk_id: staleChunkId },
+      ]);
+      expect(isOperatorMeetingRow(opSet, { type: 'meeting', page_id: racedPage.id, source_id: 'default', slug: RACED, chunk_id: liveChunkId, chunk_text: 'clean current operator notes.' })).toBe(true);
+      expect(isOperatorMeetingRow(opSet, { type: 'meeting', page_id: racedPage.id, source_id: 'default', slug: RACED, chunk_id: staleChunkId, chunk_text: 'old superseded transcript prose' })).toBe(false);
+
+      // outside-voice#5: retyping an operator meeting from type: meeting to type: transcript preserves its literal quote marker & code fences.
+      const RETYPE_MEETING = 'meetings/2026-09-10-retype-literal';
+      const literalBody = ['Before.', MARKER(RETYPE_MEETING), '```text', 'Keep this literal quote.', '```', 'After.'].join('\n');
+      await asOwner(engine, tx => tx.putPage(RETYPE_MEETING, {
+        type: 'meeting', title: 'Retype literal meeting', compiled_truth: literalBody, timeline: '', frontmatter: {},
+      }));
+      const readRetype = remoteJson<{ content: string; revision: string; quoted?: string }>(
+        await dispatchToolCall(engine, 'get_page', { slug: RETYPE_MEETING, include_content: true }, remote),
+      );
+      expect(readRetype.quoted).toBeUndefined();
+      const retypedContent = readRetype.content.replace(/^type:\s*meeting$/m, 'type: transcript');
+      expect(retypedContent).not.toBe(readRetype.content);
+      remoteJson(await dispatchToolCall(engine, 'put_page', { slug: RETYPE_MEETING, content: retypedContent, expected_revision: readRetype.revision }, remote));
+      const storedRetyped = (await engine.getPage(RETYPE_MEETING))!;
+      expect(storedRetyped.type).toBe('transcript');
+      expect(storedRetyped.compiled_truth).toBe(literalBody);
+
+      // outside-voice#1: concurrent version pruning between getVersions and the live quarantine lookup still withholds quarantined bodies.
+      const QUAR_SLUG = 'meetings/2026-09-10-quarantined-prune';
+      await asOwner(engine, async tx => {
+        await tx.putPage(QUAR_SLUG, {
+          type: 'meeting', title: 'Quarantined meeting', compiled_truth: 'Sensitive quarantined version body.', timeline: '',
+          frontmatter: { quarantine: { status: 'quarantined', reason: 'test' } },
+        });
+        await createPageVersion(tx, QUAR_SLUG, 'default');
+      });
+      const quarPage = (await engine.getPage(QUAR_SLUG))!;
+      const prunedEngine = new Proxy(engine, {
+        get(target, prop, receiver) {
+          if (prop === 'getVersions') {
+            return async () => [{
+              id: 999_999_992, page_id: quarPage.id, title: 'Quarantined meeting', type: 'meeting',
+              compiled_truth: 'Sensitive quarantined version body.', timeline: '', frontmatter: {}, tags: [],
+              snapshot_at: new Date().toISOString(), is_deleted: false,
+            }];
+          }
+          const v = Reflect.get(target, prop, receiver);
+          return typeof v === 'function' ? v.bind(target) : v;
+        },
+      });
+      const prunedVers = await operationsByName.get_versions!.handler(
+        { ...localCtx(), engine: prunedEngine, remote: true, transport: 'stdio' } as unknown as OperationContext,
+        { slug: QUAR_SLUG, include_body: true },
+      ) as Array<{ compiled_truth?: string; quarantined?: { body_omitted?: boolean } }>;
+      expect(prunedVers.length).toBe(1);
+      expect(prunedVers[0]?.quarantined?.body_omitted).toBe(true);
+      expect(prunedVers[0]?.compiled_truth).toBeUndefined();
+    }, 120_000);
   });
 }
 
@@ -846,6 +931,10 @@ describe('isOperatorAuthoredMeetingContent unit gates', () => {
     expect(isOperatorAuthoredMeetingContent({}, '- Speaker 1: opening line', 'inline')).toBe(false);
     expect(isOperatorAuthoredMeetingContent({}, 'WEBVTT\n\n00:00:01.000 --> 00:00:03.000\nHello', 'inline')).toBe(false);
     expect(isOperatorAuthoredMeetingContent({}, '00:01:02,000 --> 00:01:05,000\nSubtitle line', 'inline')).toBe(false);
+    // outside-voice#2: short MM:SS WebVTT cues and alternating bare-name dialogue fail closed.
+    expect(isOperatorAuthoredMeetingContent({}, '00:01.000 --> 00:04.500\nFirst caption\n\n00:05.000 --> 00:08.000\nSecond caption', 'inline')).toBe(false);
+    expect(isOperatorAuthoredMeetingContent({}, 'Alice: Let us move fast.\nBob: Wire the funds.\nAlice: Confirmed.\nBob: Done.', 'inline')).toBe(false);
+    expect(isOperatorAuthoredMeetingContent({}, '## Action items\n- Alice: update docs.\n- Bob: run tests.\n- Alice: check links.', 'inline')).toBe(true);
     expect(isOperatorAuthoredMeetingContent({}, `Notes\n${fenceTrustMarker('external_untrusted')}\nexternal text`, 'inline')).toBe(false);
     expect(hasUnambiguousTranscriptLine('Plain bullet: **Owner:** alice-example')).toBe(false);
     expect(hasUnambiguousTranscriptLine('> **alice-example** (2026-09-01 9:00 AM): hello')).toBe(true);

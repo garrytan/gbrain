@@ -32,13 +32,13 @@ import { frontmatterTrustCaps } from '../trust/channel.ts';
 import { admitsTrust, OWNER_TIER_FLOOR, storedTrustTier } from '../trust/tier.ts';
 import { holdFingerprint } from '../write-gate-store.ts';
 
-/** The verified operator-authored meeting pages of one read: by page id, and by `operatorMeetingKey`. */
-export interface OperatorMeetingSet { readonly ids: ReadonlySet<number>; readonly keys: ReadonlySet<string> }
+/** The verified operator-authored meeting pages of one read: by page id, by `operatorMeetingKey`, and any stale chunk ids. */
+export interface OperatorMeetingSet { readonly ids: ReadonlySet<number>; readonly keys: ReadonlySet<string>; readonly staleChunkIds?: ReadonlySet<number> }
 
-type RowGateEngine = Partial<Pick<BrainEngine, 'readFenceOverlayRows' | 'getTimeline' | 'readRowTrustRows'>>;
+type RowGateEngine = Partial<Pick<BrainEngine, 'readFenceOverlayRows' | 'getTimeline' | 'readRowTrustRows' | 'listLiveChunksByIds'>>;
 type MeetingEngine = Pick<BrainEngine, 'readPageTrustRows' | 'readPageSnapshotsBatch' | 'readSourceRow'> & RowGateEngine;
 /** A row or page that names a page: by `page_id`, else by its source and slug. */
-interface MeetingRef { type?: string | null; result_type?: string | null; page_id?: number | null; source_id?: string | null; slug?: string | null }
+interface MeetingRef { type?: string | null; result_type?: string | null; page_id?: number | null; source_id?: string | null; slug?: string | null; chunk_id?: number | null }
 /** A page body as a read holds it: a live page, a stored version or a recorded interval. */
 interface MeetingText { frontmatter?: unknown; compiled_truth?: unknown; timeline?: unknown; body_storage?: unknown; segmented?: boolean }
 
@@ -66,8 +66,20 @@ const TURN_PATTERNS: readonly RegExp[] = TURN_PATTERN_IDS.map(id => {
   if (!entry) throw new Error(`operator-meetings: the ${id} conversation pattern (conversation-parser builtins) is missing`);
   return new RegExp(entry.regex.source, entry.regex.flags.replace(/[gy]/g, ''));
 });
-/** A WebVTT header or a WebVTT/SRT cue timing line. */
-const SUBTITLE_RES = [/^WEBVTT\b/, /^\d{1,2}:\d{2}:\d{2}[.,]\d{3}\s*-->\s*\d{1,2}:\d{2}:\d{2}/];
+/** A WebVTT header or a WebVTT/SRT cue timing line (HH:MM:SS.mmm or MM:SS.mmm). */
+const SUBTITLE_RES = [/^WEBVTT\b/, /^\d{1,2}:\d{2}(?::\d{2})?[.,]\d{3}\s*-->\s*\d{1,2}:\d{2}(?::\d{2})?[.,]\d{3}/];
+/** Bare `Speaker: utterance` line (not bulleted, not bold metadata) for multi-turn dialogue detection. */
+const PLAIN_TURN_RE = /^([A-Z][A-Za-z0-9'.-]{1,24}(?: [A-Z][A-Za-z0-9'.-]{1,24}){0,2})\s*:\s+\S/;
+const PLAIN_LABEL_STOPWORDS = new Set([
+  'date', 'time', 'start', 'end', 'when', 'where', 'location', 'room', 'owner', 'lead', 'host', 'organizer',
+  'attendees', 'participants', 'present', 'guests', 'topic', 'agenda', 'subject', 'title', 'status', 'priority',
+  'summary', 'overview', 'context', 'background', 'notes', 'note', 'decision', 'decisions', 'action', 'actions',
+  'next', 'follow-up', 'followup', 'todo', 'risk', 'risks', 'blocker', 'blockers', 'open', 'question', 'questions',
+  'answer', 'answers', 'link', 'links', 'ref', 'refs', 'reference', 'source', 'from', 'to', 'cc', 'bcc', 'sent',
+  'goal', 'goals', 'metric', 'metrics', 'result', 'results', 'update', 'updates', 'issue', 'issues', 'project',
+  'team', 'company', 'product', 'phase', 'step', 'part', 'section', 'example', 'warning', 'caveat', 'reason',
+  'why', 'what', 'how',
+]);
 /** Every pattern anchors at the line start, so a longer line is read by this many characters. */
 const TURN_LINE_CHARS = 4096;
 
@@ -114,8 +126,32 @@ export function hasUnambiguousTranscriptLine(text: unknown): boolean {
  * A search row of a verified operator meeting whose own text still reads as the operator's: its stamped tier (when the
  * row carries one) is the owner's, its chunk carries no fence trust marker below the owner's tier and no transcript line.
  */
+/** Whether the text holds an alternating multi-speaker bare `Name: text` dialogue (>=3 turns, >=2 speakers, >=2 speaker switches, >=1 repeated speaker). */
+function hasPlainDialogueTurns(text: string): boolean {
+  const counts = new Map<string, number>();
+  let total = 0, switches = 0, hasRepeat = false, prev: string | null = null;
+  for (const raw of text.split('\n')) {
+    const line = (raw.endsWith('\r') ? raw.slice(0, -1) : raw).slice(0, TURN_LINE_CHARS);
+    if (!line.trim()) continue;
+    const unquoted = line.replace(/^[\s>]+/, '');
+    const m = PLAIN_TURN_RE.exec(unquoted);
+    if (!m) continue;
+    const speaker = m[1]!.toLowerCase();
+    if (PLAIN_LABEL_STOPWORDS.has(speaker)) continue;
+    total++;
+    const nextCount = (counts.get(speaker) ?? 0) + 1;
+    counts.set(speaker, nextCount);
+    if (nextCount >= 2) hasRepeat = true;
+    if (prev !== null && prev !== speaker) switches++;
+    prev = speaker;
+    if (total >= 3 && counts.size >= 2 && switches >= 2 && hasRepeat) return true;
+  }
+  return false;
+}
+
 export function isOperatorMeetingRow(set: OperatorMeetingSet | undefined, row: MeetingRef & { chunk_text?: unknown; trust_tier?: unknown }): boolean {
   if (row.type !== MEETING_TYPE || !isOperatorMeetingRef(set, row)) return false;
+  if (typeof row.chunk_id === 'number' && row.chunk_id > 0 && set?.staleChunkIds?.has(row.chunk_id)) return false;
   if (row.trust_tier !== undefined && belowOwner(row.trust_tier)) return false;
   const marked = lowestFenceTrustMarker(row.chunk_text);
   return !(marked !== null && belowOwner(marked)) && !hasUnambiguousTranscriptLine(row.chunk_text);
@@ -141,7 +177,7 @@ export function isOperatorAuthoredMeetingContent(frontmatter: unknown, body: unk
   if (isTranscriptClaiming({ frontmatter: fm } as Page, body)) return false;
   const detector = createPatternDetector();
   detector.push(body);
-  return detector.finish() === null && !hasUnambiguousTranscriptLine(body);
+  return detector.finish() === null && !hasUnambiguousTranscriptLine(body) && !hasPlainDialogueTurns(body);
 }
 
 /**
@@ -156,7 +192,7 @@ async function cleanFenceRows(engine: Partial<Pick<BrainEngine, 'readFenceOverla
   if (historical || !engine.readFenceOverlayRows) return false;
   const incoming = rows.map(row => ({ row_num: row.rowNum, claim: row.claim, visibility: row.visibility, fp: holdFingerprint('fact', fenceRowHoldTexts(row)) }));
   const found = await engine.readFenceOverlayRows(ref, incoming, { hideHeld: false });
-  return found.length === incoming.length && found.every(row => !row.held && !row.purged && row.row_flagged !== true && !(row.row_tier !== null && belowOwner(row.row_tier)));
+  return found.length === incoming.length && found.every(row => !row.held && !row.purged && row.row_flagged !== true && !belowOwner(row.row_tier));
 }
 
 /**
@@ -241,19 +277,40 @@ export async function loadOperatorMeetings(engine: MeetingEngine, rows: readonly
       const batch = await engine.readPageSnapshotsBatch(rest.map(r => ({ slug: r.slug, sourceId: r.source_id })), { absentIsNull: true });
       // A batch answers the leading refs whose bodies fit its byte cap; one that answers none leaves its first ref unread (quoted).
       const covered = Math.max(1, Math.min(batch.covered, rest.length));
-      for (const row of rest.slice(0, covered)) {
+      const verified = await Promise.all(rest.slice(0, covered).map(async row => {
         const page = batch.snapshots.get(pageSnapshotKey(row.source_id, row.slug))?.page;
-        if (!page || Number(page.id) !== Number(row.id) || page.type !== MEETING_TYPE) continue;
+        if (!page || Number(page.id) !== Number(row.id) || page.type !== MEETING_TYPE) return null;
         const read = meetingBody(page);
-        if (!read || !isOperatorAuthoredMeetingContent(page.frontmatter, read.body, page.body_storage)) continue;
-        if (!await cleanFenceRows(engine, { sourceId: row.source_id, slug: row.slug }, read.body)) continue;
-        if (!await cleanTimelineRows(engine, { sourceId: row.source_id, slug: row.slug }, read.hasTimeline)) continue;
+        if (!read || !isOperatorAuthoredMeetingContent(page.frontmatter, read.body, page.body_storage)) return null;
+        const ref = { sourceId: row.source_id, slug: row.slug };
+        const [cleanFence, cleanTimeline] = await Promise.all([
+          cleanFenceRows(engine, ref, read.body),
+          cleanTimelineRows(engine, ref, read.hasTimeline),
+        ]);
+        return cleanFence && cleanTimeline ? row : null;
+      }));
+      for (const row of verified) {
+        if (!row) continue;
         found.ids.add(Number(row.id));
         found.keys.add(operatorMeetingKey(row.source_id, row.slug));
       }
       rest = rest.slice(covered);
     }
-    return found;
+    const chunkRows = wanted.filter(r => typeof r.chunk_id === 'number' && Number.isSafeInteger(r.chunk_id) && r.chunk_id > 0 && isOperatorMeetingRef(found, r));
+    if (chunkRows.length === 0) return found;
+    const chunkIds = [...new Set(chunkRows.map(r => r.chunk_id!))];
+    const staleChunkIds = new Set<number>();
+    if (!engine.listLiveChunksByIds) {
+      for (const id of chunkIds) staleChunkIds.add(id);
+    } else {
+      const liveChunks = await engine.listLiveChunksByIds(chunkIds, {}, undefined);
+      const liveByChunk = new Map(liveChunks.map(c => [Number(c.id), Number(c.page_id)] as const));
+      for (const r of chunkRows) {
+        const livePageId = liveByChunk.get(r.chunk_id!);
+        if (livePageId === undefined || (typeof r.page_id === 'number' && livePageId !== r.page_id)) staleChunkIds.add(r.chunk_id!);
+      }
+    }
+    return staleChunkIds.size > 0 ? { ...found, staleChunkIds } : found;
   } catch { // silent-read-ok: the empty set is the closed answer; every meeting page of the read stays quoted
     return EMPTY_OPERATOR_MEETINGS;
   }
@@ -298,10 +355,10 @@ export async function isOperatorAuthoredMeetingEdition(engine: Pick<BrainEngine,
   text: (MeetingText & { type?: string | null }) | ReturnType<typeof edition>, tier: unknown, opts?: { historical?: boolean; writeOrigin?: unknown }): Promise<boolean> {
   if (text.type !== MEETING_TYPE || belowOwner(tier)) return false;
   const historical = opts?.historical === true;
-  if (historical && !cleanOrigin(opts?.writeOrigin)) return false;
-  const read = 'body' in text ? text : edition(text);
-  if (read.body === null || !isOperatorAuthoredMeetingContent(read.frontmatter, read.body, read.bodyStorage)) return false;
   try {
+    if (historical && !cleanOrigin(opts?.writeOrigin)) return false;
+    const read = 'body' in text ? text : edition(text);
+    if (read.body === null || !isOperatorAuthoredMeetingContent(read.frontmatter, read.body, read.bodyStorage)) return false;
     const byId = typeof ref.pageId === 'number' && Number.isFinite(ref.pageId);
     if (!byId && !(typeof ref.sourceId === 'string' && typeof ref.slug === 'string')) return false;
     const rows = await engine.readPageTrustRows(byId ? { ids: [ref.pageId!] } : { keys: [{ source_id: ref.sourceId!, slug: ref.slug! }], includeDeleted: true });
