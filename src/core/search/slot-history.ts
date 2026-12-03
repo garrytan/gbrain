@@ -49,7 +49,7 @@ const MAX_FALLBACK_EMPTY_ROWS = 16;
 const MAX_FALLBACK_SPARSE_ROWS = 12;
 
 const ORDER_LIST_CUE = /\b(?:oldest first|newest first)\b/i;
-const HELD_LIST_CUE = /(?<!\b(?:be|being|is|are|get|gets|getting|stay|stays|kept|keep|keeps|keeping|remain|remains|remained)\s+)\bheld(?!\s+(?:up|back|off|over|out|down|on|responsible|accountable|liable|captive|hostage|steady|firm|constant)\b)\b/i;
+const HELD_LIST_CUE = /(?<!\b(?:be|being|is|are|get|gets|getting|stay|stays|kept|keep|keeps|keeping|remain|remains|remained)\s+)\bheld(?!\s+(?:up|back|off|onto|on\s+to|responsible|accountable|liable|captive|hostage|steady|firm|constant)\b|\s+on(?=\s*[?!.;,]|$))\b/i;
 const PRESENT_VENUE_HELD_RE = /\b(?:where|when)\s+(?:is|are)\b[^?!.;]{0,80}\bheld\b/i;
 
 const EVERY_UNIT_BLOCK = '(?:day|days|week|weeks|month|months|year|years|hour|hours|minute|minutes|morning|mornings|afternoon|evening|night|weekday|weekdays|weekend|weekends|monday|tuesday|wednesday|thursday|friday|saturday|sunday|time|single|other)';
@@ -394,6 +394,7 @@ const SCOPE_STOPWORDS = new Set([
   'per', 'beyond', 'behind', 'beside', 'besides', 'near', 'above', 'below', 'outside', 'inside', 'despite',
   'toward', 'towards', 'against', 'off', 'out', 'up', 'down',
   'globally', 'worldwide', 'internationally', 'regionally', 'locally',
+  'early', 'earlier', 'late', 'later', 'mid', 'recently', 'originally', 'initially', 'previously', 'formerly',
   'january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december',
   'jan', 'feb', 'mar', 'apr', 'jun', 'jul', 'aug', 'sep', 'sept', 'oct', 'nov', 'dec',
 ]);
@@ -421,8 +422,8 @@ const SCOPE_PHRASE_ATOM = String.raw`(?!(?:and|or)\b)[\p{L}\p{N}-]+(?:\s+(?!(?:a
 const SCOPE_PHRASE_LIST = String.raw`${SCOPE_PHRASE_ATOM}(?:\s+(?:and|or|&)\s+${SCOPE_PHRASE_ATOM})*`;
 
 const KNOWN_VERB_SCOPE_RE: Readonly<Record<string, RegExp>> = {
-  lead: new RegExp(String.raw`\b(?:run|runs|ran|running|oversee|oversees|oversaw|overseen|overseeing|led|leading|headed|heading)\s+(?:(?:the|its|their|our)\s+|['’]s\s+)?(${SCOPE_PHRASE_LIST})\b`, 'giu'),
-  vendor: new RegExp(String.raw`\b(?:supply|supplies|supplied|supplying)\s+(?:(?:the|its|their|our)\s+|['’]s\s+)?(${SCOPE_PHRASE_LIST})\b`, 'giu'),
+  lead: new RegExp(String.raw`\b(?:run|runs|ran|running|oversee|oversees|oversaw|overseen|overseeing|led|leading|headed|heading)\s+(?:(?:the|its|their|our)\s+|['’]s?\s+)?(${SCOPE_PHRASE_LIST})\b`, 'giu'),
+  vendor: new RegExp(String.raw`\b(?:supply|supplies|supplied|supplying)\s+(?:(?:the|its|their|our)\s+|['’]s?\s+)?(${SCOPE_PHRASE_LIST})\b`, 'giu'),
 };
 
 const SERVICE_PROVIDER_CUE_RE = /\bservice\s+(providers?)\b/gi;
@@ -431,12 +432,12 @@ const EXPLICIT_SCOPE_RE: Readonly<Record<string, readonly RegExp[]>> = {
   lead: [
     new RegExp(String.raw`\b(${SCOPE_PHRASE_LIST})\s+(leads?|leaders?)\b`, 'giu'),
     new RegExp(String.raw`\bheads?\s+of\s+(${SCOPE_PHRASE_LIST})\b`, 'giu'),
-    new RegExp(String.raw`\bin\s+charge\s+of\s+(?:(?:the|its|their|our)\s+|['’]s\s+)?(?!(?:on|in|at|before|after|since|until|till|during|from|over|between|when|as|by|for|to|with|without|through|throughout|around|about)\b)(${SCOPE_PHRASE_LIST})\b`, 'giu'),
-    new RegExp(String.raw`\b(?:leads?|leaders?|heads?|dris?)\b[^?!.;]{0,60}\bfor\s+(?:its\s+|their\s+|our\s+|the\s+)?(${SCOPE_PHRASE_LIST})\b`, 'giu'),
+    new RegExp(String.raw`\bin\s+charge\s+of\s+(?:(?:the|its|their|our)\s+|['’]s?\s+)?(?!(?:on|in|at|before|after|since|until|till|during|from|over|between|when|as|by|for|to|with|without|through|throughout|around|about)\b)(${SCOPE_PHRASE_LIST})\b`, 'giu'),
+    new RegExp(String.raw`\b(?:leads?|leaders?|heads?|dris?)\b[^?!.;]{0,60}\bfor\s+(?:(?:its|their|our|the)\s+|['’]s?\s+)?(${SCOPE_PHRASE_LIST})\b`, 'giu'),
   ],
   vendor: [
     new RegExp(String.raw`\b(${SCOPE_PHRASE_LIST})\s+(vendors?|suppliers?|providers?|contractors?)\b`, 'giu'),
-    new RegExp(String.raw`\b(?:vendors?|suppliers?|providers?|contractors?)\b[^?!.;]{0,60}\b(?:for|of)\s+(?:its\s+|their\s+|our\s+|the\s+)?(${SCOPE_PHRASE_LIST})\b`, 'giu'),
+    new RegExp(String.raw`\b(?:vendors?|suppliers?|providers?|contractors?)\b[^?!.;]{0,60}\b(?:for|of)\s+(?:(?:its|their|our|the)\s+|['’]s?\s+)?(${SCOPE_PHRASE_LIST})\b`, 'giu'),
   ],
 };
 
@@ -666,6 +667,7 @@ function selectTemporalFacts(
   hasSlotted: boolean,
   windows: readonly DayRange[] = [],
   narrowedScopes?: ReadonlyMap<string, ReadonlySet<string>>,
+  entityType?: string | null,
 ): { tier1: RankedHistoryEntry[]; fallback: FactCandidate[] } {
   if (!datedRows.length) return { tier1: [], fallback: [] };
   const topics = extractTopicStems(attrQuery, keys, entityTitle);
@@ -734,8 +736,13 @@ function selectTemporalFacts(
     const claimMatch = !!metricRaw && effectiveTopics.some(t => metricNorm === t || metricRaw === t || metricRaw.includes(t));
     const dimCueMatch = dims.some(d => {
       const re = DIMENSION_FACT_CUES.get(d);
-      if (!re || !re.test(row.fact)) return false;
-      if (d === 'vendor' && !VENDOR_NON_SUPPLY_FACT_CUE.test(row.fact) && stripEntityName(row.fact, keys.canonical ?? keys.slugs[0] ?? '', entityTitle).entityIsSupplySubject) {
+      if (!re) return false;
+      let matched = re.test(row.fact);
+      if (!matched && d === 'lead') {
+        matched = stripEntityName(row.fact, keys.canonical ?? keys.slugs[0] ?? '', entityTitle, entityType).entityIsLeadObject;
+      }
+      if (!matched) return false;
+      if (d === 'vendor' && !VENDOR_NON_SUPPLY_FACT_CUE.test(row.fact) && stripEntityName(row.fact, keys.canonical ?? keys.slugs[0] ?? '', entityTitle, entityType).entityIsSupplySubject) {
         return false;
       }
       const matcher = narrowedMatchers.get(d);
@@ -876,6 +883,15 @@ const PASSIVE_SUPPLY_AGENT_BEFORE_RE = new RegExp(String.raw`\bsupplied\s+${SUPP
 const PASSIVE_AUX_BEFORE_RE = new RegExp(String.raw`\b(?:is|are|was|were|been)\s+${SUPPLY_ADV}$`, 'iu');
 const PASSIVE_SUPPLIED_AFTER_RE = new RegExp(String.raw`^\s+${SUPPLY_ADV}supplied\b`, 'iu');
 const ACTIVE_SUPPLY_AFTER_RE = new RegExp(String.raw`^\s+(?:(?:has|have|had)\s+${SUPPLY_ADV}(?:supplied|been\s+supplying)|(?:is|are|was|were)\s+${SUPPLY_ADV}supplying|(?:did|does|do)\s+${SUPPLY_ADV}supply|been\s+supplying|${SUPPLY_ADV}(?:supplied(?!\s+by\b)|supplies|supplying|supply))\b`, 'iu');
+const LEAD_VERB_BEFORE_RE = /\b(?:runs?|ran|running|(?:headed|heading)(?:\s+up)?)\s+(?:the\s+)?$/i;
+const LEAD_OBJECT_AFTER_RE = new RegExp(
+  String.raw`^\s*(?:[.,;!?()[\]:—–-]|$)`
+  + String.raw`|^\s+(?:for|from|since|until|till|before|after|during|in|at|as|between|throughout|over|through|with|without|while|when|where|and|but|or|then|out\s+of|prior\s+to|starting|ending|beginning|previously|formerly|initially|originally|historically|briefly|temporarily|jointly|together|independently|remotely|locally|successfully|effectively|exclusively)\b`
+  + String.raw`|^\s+(?:on|first|last|earlier|solo|alone|directly)\b${LEAD_ARTIFACT_VETO}`
+  + String.raw`|^(?:['’]s)?\s+${LEAD_OBJECT_GUARD}`,
+  'iu',
+);
+const PASSIVE_LEAD_RUN_AFTER_RE = /^\s+(?:(?:has|have|had)\s+been|was|were|is|are)\s+(?:(?:previously|formerly|originally|initially|also|still)\s+)?run\s+by\b/i;
 
 function entityKindWordsFor(slug: string, pageType?: string | null): Set<string> {
   const out = new Set<string>();
@@ -894,11 +910,11 @@ function stripEntityName(
   slug: string,
   pageTitle: string | null,
   pageType?: string | null,
-): { attrQuery: string; entityIsSupplySubject: boolean } {
+): { attrQuery: string; scopeQuery: string; entityIsSupplySubject: boolean; entityIsLeadObject: boolean } {
   const candidates = [pageTitle, slug.split('/').pop()?.replace(/-/g, ' ')]
     .map(s => (s ? (s.toLowerCase().match(WORD_SPAN_RE) ?? []) : []))
     .filter(words => words.length > 0);
-  if (!candidates.length) return { attrQuery: query, entityIsSupplySubject: false };
+  if (!candidates.length) return { attrQuery: query, scopeQuery: query, entityIsSupplySubject: false, entityIsLeadObject: false };
   const kindWords = entityKindWordsFor(slug, pageType);
   const spans = [...query.matchAll(WORD_SPAN_RE)].map(m => ({
     word: m[0]!.toLowerCase(),
@@ -935,12 +951,20 @@ function stripEntityName(
       mask.push([spans[startIdx]!.start, spans[endIdx]!.end]);
     }
   }
-  if (!mask.length) return { attrQuery: query, entityIsSupplySubject: false };
-  mask.sort((a, b) => a[0] - b[0]);
-  let entityIsSupplySubject = false;
-  let out = '';
-  let cursor = 0;
+  if (!mask.length) return { attrQuery: query, scopeQuery: query, entityIsSupplySubject: false, entityIsLeadObject: false };
+  mask.sort((a, b) => a[0] - b[0] || b[1] - a[1]);
+  const mergedMask: Array<[number, number]> = [];
   for (const [s, e] of mask) {
+    const prev = mergedMask[mergedMask.length - 1];
+    if (prev && s <= prev[1]) prev[1] = Math.max(prev[1], e);
+    else mergedMask.push([s, e]);
+  }
+  let entityIsSupplySubject = false;
+  let entityIsLeadObject = false;
+  let out = '';
+  let scopeOut = '';
+  let cursor = 0;
+  for (const [s, e] of mergedMask) {
     const before = query.slice(0, s);
     const after = query.slice(e);
     const supplyMatch = ACTIVE_SUPPLY_AFTER_RE.exec(after);
@@ -950,13 +974,26 @@ function stripEntityName(
     ) {
       entityIsSupplySubject = true;
     }
-    if (s > cursor) out += query.slice(cursor, s);
+    if (
+      (LEAD_VERB_BEFORE_RE.test(before) && LEAD_OBJECT_AFTER_RE.test(after))
+      || PASSIVE_LEAD_RUN_AFTER_RE.test(after)
+    ) {
+      entityIsLeadObject = true;
+    }
+    if (s > cursor) {
+      const gap = query.slice(cursor, s);
+      out += gap;
+      scopeOut += gap;
+    }
     if (e > cursor) {
+      const isPossessive = /^['’]s\b/i.test(after) || (/s$/i.test(query.slice(s, e)) && !/['’]$/.test(before) && /^['’]\s/.test(after));
       out += ' ';
+      scopeOut += isPossessive ? ' ' : ' , ';
       cursor = e;
     }
   }
-  return { attrQuery: out + query.slice(cursor), entityIsSupplySubject };
+  const tail = query.slice(cursor);
+  return { attrQuery: out + tail, scopeQuery: scopeOut + tail, entityIsSupplySubject, entityIsLeadObject };
 }
 
 export async function readSlotHistory(
@@ -974,7 +1011,7 @@ export async function readSlotHistory(
   const named = page ? { source_id: page.source_id, entity_slug: page.slug } : await matchUnbackedKey(engine, query, scope);
   if (!named) return null;
 
-  const { attrQuery, entityIsSupplySubject } = stripEntityName(query, named.entity_slug, page?.title ?? null, page?.type ?? null);
+  const { attrQuery, scopeQuery, entityIsSupplySubject } = stripEntityName(query, named.entity_slug, page?.title ?? null, page?.type ?? null);
   let allDims = matchedHistoryDimensions(attrQuery, asOf);
   if (entityIsSupplySubject && !VENDOR_NOUN_CUE.test(attrQuery)) {
     allDims = allDims.filter(d => d !== 'vendor');
@@ -994,11 +1031,11 @@ export async function readSlotHistory(
       readSlotRows(engine, scope, slotTargets, { includeScoped }),
       readEntityDatedFacts(engine, scope, keys.source_id, keys.slugs, { allowedDimensions: expandAllowedDimensions(allDims), targetWindows }),
     ]);
-    const { rows: slotRows, narrowedScopes } = filterScopedSlotRows(rawSlotRows, slotDims, attrQuery, keys, page?.title ?? null);
+    const { rows: slotRows, narrowedScopes } = filterScopedSlotRows(rawSlotRows, slotDims, scopeQuery, keys, page?.title ?? null);
     const slotted = orderSlotStints(slotRows, windows, keys.canonical);
     const evaluatedSlotIds = new Set(rawSlotRows.map(r => Number(r.id)));
     const unslottedPool = datedRows.filter(r => !evaluatedSlotIds.has(Number(r.id)));
-    const { tier1, fallback } = selectTemporalFacts(attrQuery, allDims, keys, page?.title ?? null, unslottedPool, slotted.length > 0, windows, narrowedScopes);
+    const { tier1, fallback } = selectTemporalFacts(attrQuery, allDims, keys, page?.title ?? null, unslottedPool, slotted.length > 0, windows, narrowedScopes, page?.type ?? null);
     if (!windows.length) {
       return { keys, rows: [...slotted.map(e => e.row), ...tier1.map(e => e.row)], fallbackRows: fallback };
     }
@@ -1014,7 +1051,7 @@ export async function readSlotHistory(
     allowedDimensions: allDims.length ? expandAllowedDimensions(allDims) : undefined,
     targetWindows,
   });
-  const { tier1, fallback } = selectTemporalFacts(attrQuery, allDims, keys, page?.title ?? null, datedRows, false, windows);
+  const { tier1, fallback } = selectTemporalFacts(attrQuery, allDims, keys, page?.title ?? null, datedRows, false, windows, undefined, page?.type ?? null);
   return { keys, rows: tier1.map(e => e.row), fallbackRows: fallback };
 }
 

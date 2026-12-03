@@ -435,6 +435,12 @@ describe('GST-4795 widened slot vocabulary, aliases, scopes, and deriveSlotEnds'
     expect(isTemporalHistoryQuery('Which titles were held by Alice Example?', AS_OF)).toBe(true);
     expect(slotHistoryDimension('List every position Alice Example held.', AS_OF)).toBe('role');
     expect(isTemporalHistoryQuery('List the cities Alice Example lived in, oldest first.', AS_OF)).toBe(true);
+    // Red-team regression guards: "held on the board" and "held over her career" remain historical stints, while "held onto" stays vetoed
+    expect(isTemporalHistoryQuery('Which position has Alice Example held on the board?', AS_OF)).toBe(true);
+    expect(slotHistoryDimensions('Which position has Alice Example held on the board?', AS_OF)).toContain('role');
+    expect(isTemporalHistoryQuery('Which role has Alice Example held over her career?', AS_OF)).toBe(true);
+    expect(slotHistoryDimension('Which role has Alice Example held over her career?', AS_OF)).toBe('role');
+    expect(isTemporalHistoryQuery('What has Alice Example held onto?', AS_OF)).toBe(false);
   });
 });
 
@@ -1548,6 +1554,7 @@ for (const backend of testBackends()) {
       for (const q of [
         'On 2026-06-15, who was in charge of operations at Beacon Ridge Example?',
         "Who has been in charge of Beacon Ridge Example's operations over time?",
+        "Who was in charge of Beacon Ridge Example's operations early in 2025?",
       ]) {
         const res = await readSlotHistory(engine, q, scope, readScope, AS_OF);
         expect(res).not.toBeNull();
@@ -1581,6 +1588,33 @@ for (const backend of testBackends()) {
 
       // 5. LIST_CUE: "Where is the <Company> team offsite being held?" never enters readSlotHistory
       expect(await readSlotHistory(engine, 'Where is the Acme Example team offsite being held?', scope, readScope, AS_OF)).toBeNull();
+
+      // 6. Red-team regression guards:
+      // 6a. Stripped entity boundary prevents "in charge of <Entity> early in 2021?" from treating "early" as a department scope
+      await putPage(engine, sourceId, 'companies/summit-crest-example', page('company', 'Summit Crest Example', 'Industrial firm.'));
+      await engine.executeRaw(
+        'INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from, dimension, value, value_hash, dim_status) VALUES ' +
+        "($1, 'companies/summit-crest-example', 'Nora Example led Summit Crest Example.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2021-01-10T00:00:00Z'::timestamptz, 'lead', 'Nora Example', $2, 'active'), " +
+        "($1, 'companies/summit-crest-example', 'Owen Example became lead of Summit Crest Example.', 'event', 'cli:extract-conversation-facts:v1', 'world', 1, '2024-03-01T00:00:00Z'::timestamptz, 'lead', 'Owen Example', $3, 'active')",
+        [sourceId, valueHash('Nora Example'), valueHash('Owen Example')],
+      );
+      await engine.executeRaw(
+        'INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from) VALUES ' +
+        "($1, 'companies/summit-crest-example', 'Mina Example ran Summit Crest Example.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2020-01-15T00:00:00Z'::timestamptz), " +
+        "($1, 'companies/summit-crest-example', 'Mina Example ran Summit Crest Example benchmark tests.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2023-05-01T00:00:00Z'::timestamptz)",
+        [sourceId],
+      );
+      const earlyInCharge = await readSlotHistory(engine, 'Who was in charge of Summit Crest Example early in 2021?', scope, readScope, AS_OF);
+      expect(earlyInCharge).not.toBeNull();
+      expect(earlyInCharge!.rows.map(r => r.fact).join('\n')).toContain('Nora Example');
+
+      // 6b. "Who ran <Company> before 2024?" retains unslotted "<Person> ran <Company>." alongside slotted leads while excluding benchmark tests
+      const ranEntity = await readSlotHistory(engine, 'Who ran Summit Crest Example before 2024?', scope, readScope, AS_OF);
+      expect(ranEntity).not.toBeNull();
+      const ranEntityText = ranEntity!.rows.map(r => r.fact).join('\n');
+      expect(ranEntityText).toContain('Mina Example ran Summit Crest Example.');
+      expect(ranEntityText).toContain('Nora Example');
+      expect(ranEntityText).not.toContain('benchmark tests');
     }, 60_000);
   });
 }
