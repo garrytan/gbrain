@@ -24,7 +24,7 @@ import { principalAttribution } from './attribution.ts';
 import { managedFilesystemDatastorePath, refreshManagedFilesystemRoots } from './filesystem-guard.ts';
 import { canonicalFilesystemPath, checkoutGitMetadata, nativeFilesystemPath } from './root-registry.ts';
 import { flushTopologyDirectory } from './topology-filesystem.ts';
-import { claimPhysicalRoot, foreignPhysicalRootRefusalFor, movedPhysicalRootRefusal } from './physical-root.ts';
+import { claimPhysicalRoot, foreignPhysicalRootRefusalFor, hasForeignPhysicalRoot, movedPhysicalRootRefusal } from './physical-root.ts';
 import { foreignPhysicalRootError, inspectRelocatedPhysicalRoot, physicalRootMovedError, relocatePhysicalRoot } from './physical-root-record.ts';
 import { sourceCheckoutMissingRefusal } from './verb-errors.ts';
 import { assertWriterAdminState, WRITER_INSPECTION_HINT } from './admin-intent.ts';
@@ -218,6 +218,9 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
     const currentBinding=bindings.find(binding=>binding.source_id===input.sourceId);
     const sameBinding=!!root&&!!currentBinding?.local_path&&containsPath(currentBinding.local_path,root.worktree)
       &&nativeFilesystemPath(join(currentBinding.local_path,currentBinding.relative_path))===nativeFilesystemPath(root.source);
+    if((input.operation==='add'||input.operation==='claim')&&root
+      &&!bindings.some(binding=>binding.local_path&&containsPath(binding.local_path,root.worktree))
+      &&await hasForeignPhysicalRoot(engine,root.worktree)) throw foreignPhysicalRootError();
     // A re-claim of a source its binding already covers (a hoisted pre-upgrade binding at the enclosing checkout) installs
     // nothing at root.worktree, so only the bound worktree is hashed, as the dry run assumes.
     for(const path of new Set([...bindings.map(binding=>binding.local_path!).filter(Boolean),...(root&&!(input.operation==='claim'&&sameBinding)?[root.worktree]:[])])) {

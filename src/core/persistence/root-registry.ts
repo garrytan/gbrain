@@ -57,8 +57,13 @@ export function checkoutGitMetadata(root: string): string | null {
   }
   return enclosing;
 }
+/** True when `root` itself holds a valid `.git` repository or linked worktree (#9430: not a stray empty `.git` dir or dangling `gitdir:` file). */
+export function isOwnGitCheckoutRoot(root: string): boolean {
+  const own = gitMetadataDirectory(root);
+  return own !== null && isGitDirectory(own);
+}
 export function belongsToGitCheckout(root: string): boolean {
-  return existsSync(join(root, '.git')) || checkoutGitMetadata(root) !== null;
+  return checkoutGitMetadata(root) !== null;
 }
 /** True when an enclosing Git repository holds `commit` (a source previously synced from that enclosing repo before upgrade). */
 export function enclosingRepoHasCommit(root: string, commit: string | null | undefined): boolean {

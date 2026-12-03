@@ -23,7 +23,9 @@
  */
 import { join } from 'node:path';
 import { isDurabilityHardenedAsync } from '../brain-repo-durability.ts';
-import { classifyGitCheckout, isGitCheckoutRoot } from '../git-checkout.ts';
+import { classifyGitCheckout } from '../git-checkout.ts';
+import { isOwnGitCheckoutRoot } from './root-registry.ts';
+export { isOwnGitCheckoutRoot };
 import type { SqlEngine } from './model.ts';
 import type { WorktreeBinding } from './ownership.ts';
 import { declarePersistenceProtocol, PERSISTENCE_PROTOCOL_PREDICATE } from './protocol.ts';
@@ -39,7 +41,7 @@ export type GitDurabilityPolicy = { durable: boolean; source: 'binding' | 'legac
  * durability: it never inherits the checkout's hook and never commits or pushes there.
  */
 export function enclosedPlainRoot(root: string): boolean {
-  return classifyGitCheckout(root) === 'git' && !isGitCheckoutRoot(root);
+  return classifyGitCheckout(root) === 'git' && !isOwnGitCheckoutRoot(root);
 }
 
 /** The policy for `root` under `binding`; `probe` is the legacy hook probe, used only when nothing is recorded. */
@@ -67,7 +69,7 @@ export async function foreignCheckout(engine: SqlEngine, sourceId: string,
   probe: (root: string) => Promise<boolean> = isDurabilityHardenedAsync): Promise<boolean> {
   if (sourceId === 'default' || !binding?.local_path) return false;
   const path = join(binding.local_path, binding.relative_path ?? '');
-  if (classifyGitCheckout(path) === 'not_git' || enclosedPlainRoot(binding.local_path) && !isGitCheckoutRoot(path)) return false;
+  if (classifyGitCheckout(path) === 'not_git' || enclosedPlainRoot(binding.local_path) && !isOwnGitCheckoutRoot(path)) return false;
   const [row] = await engine.executeRaw<{ canonical: boolean }>(`SELECT COALESCE(config->>'canonical','')='git' AS canonical FROM sources WHERE id=$1`, [sourceId]);
   if (row?.canonical === true) return false;
   return !(await gitDurabilityPolicy(binding, binding.local_path, probe).catch(() => ({ durable: false }))).durable;

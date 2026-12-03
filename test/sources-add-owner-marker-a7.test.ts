@@ -24,6 +24,7 @@ import { dirname, join, resolve } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { runImport, ImportAbortError } from '../src/commands/import.ts';
+import { reconcileSources } from '../src/commands/sources-git-reconcile.ts';
 import { performSync } from '../src/commands/sync.ts';
 import { plainDirectorySyncRoot } from '../src/commands/sync/plain-directory.ts';
 import { withSourceFilesystemLock } from '../src/core/minions/source-filesystem.ts';
@@ -32,8 +33,8 @@ import { registerLocalWriter } from '../src/core/persistence/identity.ts';
 import { claimWorktree, getWorktreeBinding } from '../src/core/persistence/ownership.ts';
 import { runPersistenceAdministration } from '../src/core/persistence/administration.ts';
 import { PHYSICAL_ROOT_MARKER, physicalRootReservationPath } from '../src/core/persistence/physical-root-record.ts';
-import { checkoutGitMetadata, enclosingRepoHasCommit, recordManagedRoots, verifiedForeignRootEvidence } from '../src/core/persistence/root-registry.ts';
-import { foreignCheckout, gitDurabilityPolicy } from '../src/core/persistence/git-durability-policy.ts';
+import { belongsToGitCheckout, checkoutGitMetadata, enclosingRepoHasCommit, isOwnGitCheckoutRoot, recordManagedRoots, verifiedForeignRootEvidence } from '../src/core/persistence/root-registry.ts';
+import { enclosedPlainRoot, foreignCheckout, gitDurabilityPolicy } from '../src/core/persistence/git-durability-policy.ts';
 import { inspectDurabilityCheckout } from '../src/core/persistence/git-durability-administration.ts';
 import { clearFailures, recordFailures, unacknowledgedSyncFailures } from '../src/core/sync-failure-ledger.ts';
 import { refreshWorktree } from '../src/core/persistence/worktree-refresh.ts';
@@ -860,6 +861,122 @@ for (const kind of testBackends()) describe(`GST-4933 A7 owner-marker fixes (${k
 
     await withEnv({ GBRAIN_HOME: homeA, GBRAIN_SOURCE: undefined }, async () => {
       await runManagedSourceLifecycle(engineA, { operation: 'remove', sourceId: srcForeign, confirmDestructive: true });
+    });
+  }, 180_000);
+
+  test('(h) a7-astra: reconcile skips enclosed plain roots, stray .git dirs stay plain, and real foreign claims refuse before hashing symlinks', async () => {
+    const base = join(scratch, `astra-a1-${randomUUID().slice(0, 8)}`);
+    const homeA = join(base, 'home-a');
+    const homeB = join(base, 'home-b');
+    const homeC = join(base, 'home-c');
+    for (const home of [homeA, homeB, homeC]) mkdirSync(home, { recursive: true });
+
+    // Enclosing dotfiles repo with a bare remote that is 1 commit ahead.
+    const upstream = join(base, 'upstream.git');
+    const outer = join(base, 'outer-home');
+    mkdirSync(upstream, { recursive: true });
+    git(upstream, 'init', '--bare', '-q');
+    git(base, 'clone', '-q', upstream, outer);
+    git(outer, 'config', 'user.email', 'example@example.invalid');
+    git(outer, 'config', 'user.name', 'Example');
+    git(outer, 'config', 'commit.gpgsign', 'false');
+    writeFileSync(join(outer, '.bashrc'), 'export PATH=$PATH\n');
+    git(outer, 'add', '.bashrc');
+    git(outer, 'commit', '-qm', 'init');
+    git(outer, 'push', '-qu', 'origin', 'HEAD');
+    const outerBranch = git(outer, 'symbolic-ref', '--short', 'HEAD');
+    const initialOuterHead = git(outer, 'rev-parse', 'HEAD');
+    const pusher = join(base, 'pusher');
+    git(base, 'clone', '-q', upstream, pusher);
+    git(pusher, 'config', 'user.email', 'example@example.invalid');
+    git(pusher, 'config', 'user.name', 'Example');
+    git(pusher, 'config', 'commit.gpgsign', 'false');
+    writeFileSync(join(pusher, '.bashrc'), 'export PATH=$PATH:/extra\n');
+    git(pusher, 'add', '.bashrc');
+    git(pusher, 'commit', '-qm', 'advance upstream');
+    git(pusher, 'push', '-q');
+
+    const untracked = join(outer, 'notes');
+    const strayGit = join(outer, 'stray-git-notes');
+    mkdirSync(untracked, { recursive: true });
+    mkdirSync(join(strayGit, '.git'), { recursive: true });
+    writeFileSync(join(untracked, 'alice-example.md'), noteMd('Alice Example', 'Untracked note.'));
+    writeFileSync(join(strayGit, 'gina-example.md'), noteMd('Gina Example', 'Stray empty .git dir.'));
+
+    const srcPlain = `ap-${randomUUID().slice(0, 6)}`;
+    const srcStray = `as-${randomUUID().slice(0, 6)}`;
+    const srcClassic = `ac-${randomUUID().slice(0, 6)}`;
+    const srcForeignB = `ab-${randomUUID().slice(0, 6)}`;
+
+    // 1 & 2: reconcileSources must skip enclosed plain & stray-.git bindings without locking or fetching outer.
+    await withEnv({ GBRAIN_HOME: homeA, GBRAIN_SOURCE: undefined }, async () => {
+      await registerLocalWriter(engineA, 'cli');
+      await runManagedSourceLifecycle(engineA, { operation: 'add', sourceId: srcPlain, path: untracked, requireGitContent: false });
+      await runManagedSourceLifecycle(engineA, { operation: 'add', sourceId: srcStray, path: strayGit, requireGitContent: false });
+
+      expect(await reconcileSources(engineA, { sourceIds: [srcPlain] })).toEqual([{ sources: [], root: '', managed: false, status: 'no_repo', ahead: 0, behind: 0 }]);
+      expect(await reconcileSources(engineA, { sourceIds: [srcStray] })).toEqual([{ sources: [], root: '', managed: false, status: 'no_repo', ahead: 0, behind: 0 }]);
+      expect(existsSync(join(outer, '.git', 'gbrain-reconcile.lock'))).toBe(false);
+      expect(git(outer, 'rev-parse', `refs/remotes/origin/${outerBranch}`)).toBe(initialOuterHead);
+
+      // Stray empty .git/ dir (and dangling gitdir: file) under an enclosing repo must stay plain for durability, inspection, and refresh.
+      const danglingGit = join(outer, 'dangling-git-notes');
+      mkdirSync(danglingGit, { recursive: true });
+      writeFileSync(join(danglingGit, '.git'), `gitdir: ${join(base, 'missing-gitdir')}\n`);
+      expect(isOwnGitCheckoutRoot(outer)).toBe(true);
+      expect(isOwnGitCheckoutRoot(untracked)).toBe(false);
+      expect(isOwnGitCheckoutRoot(strayGit)).toBe(false);
+      expect(isOwnGitCheckoutRoot(danglingGit)).toBe(false);
+      expect(belongsToGitCheckout(strayGit)).toBe(false);
+      expect(belongsToGitCheckout(danglingGit)).toBe(false);
+      expect(enclosedPlainRoot(strayGit)).toBe(true);
+      expect(await gitDurabilityPolicy({ git_durability: 'enabled' }, strayGit)).toEqual({ durable: false, source: 'no_hook' });
+      await expect(inspectDurabilityCheckout(strayGit)).rejects.toMatchObject({ code: 'git_checkout_required' });
+      const strayRefresh = await refusalOf(refreshWorktree(engineA, srcStray));
+      expect(strayRefresh).toMatchObject({ code: 'refresh_no_upstream' });
+      expect(git(outer, 'rev-parse', 'HEAD')).toBe(initialOuterHead);
+      expect(git(outer, 'rev-parse', `refs/remotes/origin/${outerBranch}`)).toBe(initialOuterHead);
+    });
+
+    // Classic unmanaged source on an untracked subdir under outer must also skip locking/fetching outer.
+    await withEnv({ GBRAIN_HOME: homeC, GBRAIN_SOURCE: undefined }, async () => {
+      await engineClassic.executeRaw(`INSERT INTO sources(id, name, local_path, config, archived) VALUES($1, $1, $2, '{}', false)`, [srcClassic, untracked]);
+      try {
+        expect(await reconcileSources(engineClassic, { sourceIds: [srcClassic] })).toEqual([{ sources: [], root: '', managed: false, status: 'no_repo', ahead: 0, behind: 0 }]);
+        expect(existsSync(join(outer, '.git', 'gbrain-reconcile.lock'))).toBe(false);
+        expect(git(outer, 'rev-parse', `refs/remotes/origin/${outerBranch}`)).toBe(initialOuterHead);
+      } finally {
+        await engineClassic.executeRaw('DELETE FROM sources WHERE id=$1', [srcClassic]);
+      }
+    });
+
+    // 3: Real add / claim / automaticClaim against a foreign directory containing a symlink must refuse
+    //    with foreign_ownership_marker BEFORE hashing the foreign directory (no writer_manifest_unsafe leak).
+    symlinkSync('/tmp/nonexistent-target-example', join(untracked, 'secret-link-name.md'));
+    await withEnv({ GBRAIN_HOME: homeB, GBRAIN_SOURCE: undefined }, async () => {
+      await registerLocalWriter(engineB, 'cli');
+      const localAddErr = await refusalOf(runManagedSourceLifecycle(engineB, { operation: 'add', sourceId: srcForeignB, path: untracked, requireGitContent: false }));
+      expect(localAddErr).toMatchObject({ code: 'recovery_required', detail: 'foreign_ownership_marker' });
+      expect(localAddErr!.message).toContain(brainIdA);
+      expect(`${localAddErr!.message} ${localAddErr!.suggestion}`).not.toContain('secret-link-name.md');
+
+      await runManagedSourceLifecycle(engineB, { operation: 'add', sourceId: srcForeignB });
+      try {
+        const autoClaimErr = await refusalOf(runManagedSourceLifecycle(engineB, { operation: 'claim', sourceId: srcForeignB, path: untracked, automaticClaim: true }));
+        expect(autoClaimErr).toMatchObject({ code: 'recovery_required', detail: 'foreign_ownership_marker' });
+        expect(`${autoClaimErr!.message} ${autoClaimErr!.suggestion}`).not.toContain('secret-link-name.md');
+        expect(`${autoClaimErr!.message} ${autoClaimErr!.suggestion}`).not.toContain(base);
+        expect(`${autoClaimErr!.message} ${autoClaimErr!.suggestion}`).not.toContain(brainIdA);
+      } finally {
+        await runManagedSourceLifecycle(engineB, { operation: 'remove', sourceId: srcForeignB, confirmDestructive: true });
+      }
+      await disposePersistenceConsumer(engineB);
+    });
+
+    await withEnv({ GBRAIN_HOME: homeA, GBRAIN_SOURCE: undefined }, async () => {
+      rmSync(join(untracked, 'secret-link-name.md'), { force: true });
+      await runManagedSourceLifecycle(engineA, { operation: 'remove', sourceId: srcPlain, confirmDestructive: true });
+      await runManagedSourceLifecycle(engineA, { operation: 'remove', sourceId: srcStray, confirmDestructive: true });
     });
   }, 180_000);
 });
