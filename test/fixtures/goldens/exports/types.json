@@ -14496,6 +14496,7 @@
           "inboundFrameBytes?: number | undefined",
           "isCallable?: ((opName: string, args?: Record<string, unknown>) => boolean) | undefined",
           "jobId?: number | undefined",
+          "legacyBridgeCatalog?: boolean | undefined",
           "localFederatedSourceIds?: string[] | undefined",
           "localSourceFromCheckout?: boolean | undefined",
           "localSourceImplicit?: boolean | undefined",

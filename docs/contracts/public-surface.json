@@ -2007,6 +2007,8 @@
     "remove_tag.tag",
     "replay_job.data_overrides",
     "replay_job.id",
+    "request_tools.area",
+    "request_tools.detail",
     "request_tools.surface",
     "request_tools.tools",
     "resolve_slugs.partial",
