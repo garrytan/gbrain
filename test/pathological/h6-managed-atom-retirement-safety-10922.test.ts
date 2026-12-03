@@ -874,104 +874,188 @@ for (const { backend, databaseUrl } of pathologicalArms()) {
       }, { databaseUrl });
     }, 240_000);
 
-    test('B2 (#10968): set-based atomRetirementsSql has zero correlated SubPlans and agrees across preview and doctor under scale', async () => {
+    test('B2 (#10968): set-based atomRetirementsSql avoids SubPlans and quadratic pre-ANALYZE joins with mixed verdicts at scale', async () => {
       await managedBrain(async ({ engine }) => {
-        // Seed 100 origins, 1,000 live atoms, 200 same-hash retired atoms, and 1,000 retired ledger rows.
+        // Seed 100 origins with mixed verdicts so scale tests catch both false-restorable and false-replaced:
+        //   1..60:   120 same-hash retired atoms replaced via live successor generation (600 live atoms)
+        //   61..75:   30 retired atoms replaced by differing live hash (150 live atoms)
+        //   76..90:   15 restorable retired atoms (no live atoms)
+        //   91..100:  10 older-generation + 10 latest restorable retired atoms (no live atoms)
         await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
         try {
-        await engine.executeRaw(`
-          INSERT INTO pages (source_id, slug, title, type, compiled_truth, frontmatter)
-          SELECT 'default', 'notes/scale-origin-' || i, 'Scale Origin ' || i, 'note', 'body', '{}'::jsonb
-          FROM generate_series(1, 100) i
-        `);
-        await engine.executeRaw(`
-          INSERT INTO pages (source_id, slug, title, type, compiled_truth, frontmatter)
-          SELECT 'default', 'atoms/scale-live-' || i, 'Live ' || i, 'atom', 'body',
-            jsonb_build_object(
-              'source_slug', 'notes/scale-origin-' || (((i - 1) % 100) + 1),
-              'source_hash', 'same-hash-' || (((i - 1) % 100) + 1)
-            )
-          FROM generate_series(1, 1000) i
-        `);
-        await engine.executeRaw(`
-          INSERT INTO pages (source_id, slug, title, type, compiled_truth, frontmatter, deleted_at)
-          SELECT 'default', 'atoms/scale-retired-' || i, 'Retired ' || i, 'atom', 'body',
-            jsonb_build_object(
-              'source_slug', 'notes/scale-origin-' || (((i - 1) % 100) + 1),
-              'source_hash', 'same-hash-' || (((i - 1) % 100) + 1),
-              'retired_by', 'managed-reextract',
-              'retired_at', '2026-12-01T00:00:00Z'
-            ),
-            now() - interval '1 day'
-          FROM generate_series(1, 200) i
-        `);
-        await engine.executeRaw(`
-          INSERT INTO derived_generations (source_id, kind, owner_key, generation, state, operation_id, item_set_hash)
-          SELECT 'default', 'atom', 'notes/scale-origin-' || i, 1, 'superseded', 'op-s1-' || i, 'hs1-' || i
-          FROM generate_series(1, 100) i
-        `);
-        await engine.executeRaw(`
-          INSERT INTO derived_generations (source_id, kind, owner_key, generation, state, operation_id, item_set_hash)
-          SELECT 'default', 'atom', 'notes/scale-origin-' || i, 2, 'live', 'op-s2-' || i, 'hs2-' || i
-          FROM generate_series(1, 100) i
-        `);
-        await engine.executeRaw(`
-          INSERT INTO derived_generation_items (generation_id, item_key, identity_hash, action, pending)
-          SELECT g.id, 'atoms/scale-retired-' || i, 'ih-r-' || i, 'retired', false
-          FROM generate_series(1, 200) i
-          JOIN derived_generations g ON g.source_id='default' AND g.kind='atom'
-            AND g.owner_key='notes/scale-origin-' || (((i - 1) % 100) + 1) AND g.generation=2
-        `);
-        await engine.executeRaw(`
-          INSERT INTO derived_generation_items (generation_id, item_key, identity_hash, action, pending)
-          SELECT g.id, 'atoms/scale-old-' || i, 'ih-o-' || i, 'retired', false
-          FROM generate_series(1, 800) i
-          JOIN derived_generations g ON g.source_id='default' AND g.kind='atom'
-            AND g.owner_key='notes/scale-origin-' || (((i - 1) % 100) + 1) AND g.generation=1
-        `);
-        await engine.executeRaw(`
-          INSERT INTO derived_generation_items (generation_id, item_key, identity_hash, action, pending)
-          SELECT g.id, 'atoms/scale-live-' || i, 'ih-l-' || i, 'published', false
-          FROM generate_series(1, 1000) i
-          JOIN derived_generations g ON g.source_id='default' AND g.kind='atom'
-            AND g.owner_key='notes/scale-origin-' || (((i - 1) % 100) + 1) AND g.generation=2
-        `);
+          await engine.executeRaw(`
+            INSERT INTO pages (source_id, slug, title, type, compiled_truth, frontmatter)
+            SELECT 'default', 'notes/scale-origin-' || i, 'Scale Origin ' || i, 'note', 'body', '{}'::jsonb
+            FROM generate_series(1, 100) i
+          `);
+          // 600 live atoms for origins 1..60 (same hash as retired -> requires ledger_replaced)
+          await engine.executeRaw(`
+            INSERT INTO pages (source_id, slug, title, type, compiled_truth, frontmatter)
+            SELECT 'default', 'atoms/scale-live-' || i, 'Live ' || i, 'atom', 'body',
+              jsonb_build_object(
+                'source_slug', 'notes/scale-origin-' || (((i - 1) % 60) + 1),
+                'source_hash', 'same-hash-' || (((i - 1) % 60) + 1)
+              )
+            FROM generate_series(1, 600) i
+          `);
+          // 150 live atoms for origins 61..75 (differing hash -> hash_replaced)
+          await engine.executeRaw(`
+            INSERT INTO pages (source_id, slug, title, type, compiled_truth, frontmatter)
+            SELECT 'default', 'atoms/scale-hash-live-' || i, 'HashLive ' || i, 'atom', 'body',
+              jsonb_build_object(
+                'source_slug', 'notes/scale-origin-' || (60 + ((i - 1) % 15) + 1),
+                'source_hash', 'new-hash-' || (60 + ((i - 1) % 15) + 1)
+              )
+            FROM generate_series(1, 150) i
+          `);
+          // 120 ledger-replaced retired atoms (origins 1..60, same hash)
+          await engine.executeRaw(`
+            INSERT INTO pages (source_id, slug, title, type, compiled_truth, frontmatter, deleted_at)
+            SELECT 'default', 'atoms/scale-retired-' || i, 'Retired ' || i, 'atom', 'body',
+              jsonb_build_object(
+                'source_slug', 'notes/scale-origin-' || (((i - 1) % 60) + 1),
+                'source_hash', 'same-hash-' || (((i - 1) % 60) + 1),
+                'retired_by', 'managed-reextract',
+                'retired_at', '2026-12-01T00:00:00Z'
+              ),
+              now() - interval '1 day'
+            FROM generate_series(1, 120) i
+          `);
+          // 30 hash-replaced retired atoms (origins 61..75, old hash)
+          await engine.executeRaw(`
+            INSERT INTO pages (source_id, slug, title, type, compiled_truth, frontmatter, deleted_at)
+            SELECT 'default', 'atoms/scale-hash-retired-' || i, 'HashRetired ' || i, 'atom', 'body',
+              jsonb_build_object(
+                'source_slug', 'notes/scale-origin-' || (60 + ((i - 1) % 15) + 1),
+                'source_hash', 'old-hash-' || (60 + ((i - 1) % 15) + 1),
+                'retired_by', 'managed-reextract',
+                'retired_at', '2026-12-01T00:00:00Z'
+              ),
+              now() - interval '1 day'
+            FROM generate_series(1, 30) i
+          `);
+          // 15 restorable retired atoms (origins 76..90, no live atoms)
+          await engine.executeRaw(`
+            INSERT INTO pages (source_id, slug, title, type, compiled_truth, frontmatter, deleted_at)
+            SELECT 'default', 'atoms/scale-restorable-' || i, 'Restorable ' || i, 'atom', 'body',
+              jsonb_build_object(
+                'source_slug', 'notes/scale-origin-' || (75 + i),
+                'source_hash', 'rest-hash-' || i,
+                'retired_by', 'managed-reextract',
+                'retired_at', '2026-12-01T00:00:00Z'
+              ),
+              now() - interval '1 day'
+            FROM generate_series(1, 15) i
+          `);
+          // 10 older-generation + 10 latest restorable retired atoms (origins 91..100)
+          await engine.executeRaw(`
+            INSERT INTO pages (source_id, slug, title, type, compiled_truth, frontmatter, deleted_at)
+            SELECT 'default', 'atoms/scale-older-' || i, 'Older ' || i, 'atom', 'body',
+              jsonb_build_object(
+                'source_slug', 'notes/scale-origin-' || (90 + i),
+                'source_hash', 'older-hash-' || i,
+                'retired_by', 'managed-reextract',
+                'retired_at', '2026-11-01T00:00:00Z'
+              ),
+              now() - interval '2 days'
+            FROM generate_series(1, 10) i
+          `);
+          await engine.executeRaw(`
+            INSERT INTO pages (source_id, slug, title, type, compiled_truth, frontmatter, deleted_at)
+            SELECT 'default', 'atoms/scale-latest-' || i, 'Latest ' || i, 'atom', 'body',
+              jsonb_build_object(
+                'source_slug', 'notes/scale-origin-' || (90 + i),
+                'source_hash', 'latest-hash-' || i,
+                'retired_by', 'managed-reextract',
+                'retired_at', '2026-12-01T00:00:00Z'
+              ),
+              now() - interval '1 day'
+            FROM generate_series(1, 10) i
+          `);
+          // Superseded gen 1 + live gen 2 for origins 1..60
+          await engine.executeRaw(`
+            INSERT INTO derived_generations (source_id, kind, owner_key, generation, state, operation_id, item_set_hash)
+            SELECT 'default', 'atom', 'notes/scale-origin-' || i, 1, 'superseded', 'op-s1-' || i, 'hs1-' || i
+            FROM generate_series(1, 60) i
+          `);
+          await engine.executeRaw(`
+            INSERT INTO derived_generations (source_id, kind, owner_key, generation, state, operation_id, item_set_hash)
+            SELECT 'default', 'atom', 'notes/scale-origin-' || i, 2, 'live', 'op-s2-' || i, 'hs2-' || i
+            FROM generate_series(1, 60) i
+          `);
+          await engine.executeRaw(`
+            INSERT INTO derived_generation_items (generation_id, item_key, identity_hash, action, pending)
+            SELECT g.id, 'atoms/scale-retired-' || i, 'ih-r-' || i, 'retired', false
+            FROM generate_series(1, 120) i
+            JOIN derived_generations g ON g.source_id='default' AND g.kind='atom'
+              AND g.owner_key='notes/scale-origin-' || (((i - 1) % 60) + 1) AND g.generation=2
+          `);
+          await engine.executeRaw(`
+            INSERT INTO derived_generation_items (generation_id, item_key, identity_hash, action, pending)
+            SELECT g.id, 'atoms/scale-old-' || i, 'ih-o-' || i, 'retired', false
+            FROM generate_series(1, 600) i
+            JOIN derived_generations g ON g.source_id='default' AND g.kind='atom'
+              AND g.owner_key='notes/scale-origin-' || (((i - 1) % 60) + 1) AND g.generation=1
+          `);
+          await engine.executeRaw(`
+            INSERT INTO derived_generation_items (generation_id, item_key, identity_hash, action, pending)
+            SELECT g.id, 'atoms/scale-live-' || i, 'ih-l-' || i, 'published', false
+            FROM generate_series(1, 600) i
+            JOIN derived_generations g ON g.source_id='default' AND g.kind='atom'
+              AND g.owner_key='notes/scale-origin-' || (((i - 1) % 60) + 1) AND g.generation=2
+          `);
         } finally {
           await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
         }
-        await engine.executeRaw('ANALYZE');
 
-        // Verify EXPLAIN (FORMAT JSON) has zero correlated SubPlans (InitPlans are one-shot and allowed).
-        const collectSubPlans = (node: unknown, out: string[] = []): string[] => {
-          if (!node || typeof node !== 'object') return out;
+        // Check EXPLAIN (ANALYZE, FORMAT JSON) BEFORE ANALYZE to catch stale-stats quadratic loops (#10968).
+        const walkPlan = (node: unknown, stats: { subPlans: string[]; maxLoops: number; maxJoinRemoved: number }) => {
+          if (!node || typeof node !== 'object') return;
           const rec = node as Record<string, unknown>;
           if (typeof rec['Subplan Name'] === 'string' && rec['Subplan Name'].startsWith('SubPlan')) {
-            out.push(rec['Subplan Name']);
+            stats.subPlans.push(rec['Subplan Name']);
+          }
+          if (typeof rec['Actual Loops'] === 'number') {
+            stats.maxLoops = Math.max(stats.maxLoops, rec['Actual Loops']);
+          }
+          if (typeof rec['Rows Removed by Join Filter'] === 'number') {
+            stats.maxJoinRemoved = Math.max(stats.maxJoinRemoved, rec['Rows Removed by Join Filter']);
           }
           if (Array.isArray(rec.Plans)) {
-            for (const child of rec.Plans) collectSubPlans(child, out);
+            for (const child of rec.Plans) walkPlan(child, stats);
           }
-          return out;
         };
-        const keptExplain = await engine.executeRaw<{ 'QUERY PLAN': unknown }>(`
-          EXPLAIN (FORMAT JSON)
+        const keptSql = `
           SELECT count(*) FILTER (WHERE NOT origin_live)::int AS origin_gone,
                  count(*) FILTER (WHERE origin_live AND replaced)::int AS replaced,
                  count(*) FILTER (WHERE origin_live AND NOT replaced AND NOT latest)::int AS older_generation
-            FROM (${atomRetirementsSql('p.source_id=ANY($1::text[])')}) kept`, [['default']]);
-        const planRoot = Array.isArray(keptExplain[0]?.['QUERY PLAN']) ? keptExplain[0]!['QUERY PLAN'][0] : keptExplain[0]?.['QUERY PLAN'];
-        expect(collectSubPlans((planRoot as { Plan?: unknown })?.Plan)).toEqual([]);
+            FROM (${atomRetirementsSql('p.source_id=ANY($1::text[])')}) kept`;
+
+        for (const phase of ['pre-analyze', 'post-analyze'] as const) {
+          if (phase === 'post-analyze') await engine.executeRaw('ANALYZE');
+          const explained = await engine.executeRaw<{ 'QUERY PLAN': unknown }>('EXPLAIN (ANALYZE, FORMAT JSON) ' + keptSql, [['default']]);
+          const planRoot = Array.isArray(explained[0]?.['QUERY PLAN']) ? explained[0]!['QUERY PLAN'][0] : explained[0]?.['QUERY PLAN'];
+          const stats = { subPlans: [] as string[], maxLoops: 0, maxJoinRemoved: 0 };
+          walkPlan((planRoot as { Plan?: unknown })?.Plan, stats);
+          expect(stats.subPlans).toEqual([]);
+          // Join-free CTE plan executes every node at most once with zero join-filter rejections.
+          expect(stats.maxLoops).toBe(1);
+          expect(stats.maxJoinRemoved).toBe(0);
+        }
 
         const preview = await atomsRestoreRepair.plan(engine, { brain_id: 'b', source_ids: ['default'] }, null, { apply: false });
-        expect(preview.items).toEqual([]);
-        expect(preview.residuals).toMatchObject({ restorable: 0, origins: 0, origin_gone: 0, replaced: 200, older_generation: 0 });
+        expect(preview.items.length).toBe(25);
+        expect(preview.residuals).toMatchObject({ restorable: 25, origins: 25, origin_gone: 0, replaced: 150, older_generation: 10 });
 
         const check = await atomRetirementsRestorableCheck(engine, ['default']);
-        expect(check.status).toBe('ok');
-        expect((check.details as { count: number }).count).toBe(0);
+        expect(check.status).toBe('warn');
+        expect((check.details as { count: number; origins: number }).count).toBe(25);
+        expect((check.details as { count: number; origins: number }).origins).toBe(25);
 
         const derived = await listRestorableAtomRetirements((sql, params) => engine.executeRaw(sql, params), ['default']);
-        expect(derived).toEqual([]);
+        expect(derived.length).toBe(1);
+        expect(derived[0]!.count).toBe(25);
+        expect(derived[0]!.origins).toBe(25);
       }, { databaseUrl });
     }, 120_000);
 
