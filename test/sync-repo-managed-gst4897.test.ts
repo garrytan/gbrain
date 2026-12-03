@@ -436,6 +436,38 @@ describe('GST-4897: gbrain sync --repo <path> on managed brains', () => {
     expect(runCli(home, ['sync', '--repo', plainDir]).status).toBe(0);
   }, 180_000);
 
+  test('dry-run on owned content dir, same-source Git subdir, and --exclude on parent redirect never emit scope-widening writes', () => {
+    const { root, home } = initFreshHome();
+    const gbrainContentParent = join(home, '.gbrain', 'content');
+
+    // Dry-run against parent enclosing owned default content directory emits read-only sources list, never import
+    const dryOwned = runCli(home, ['sync', '--repo', gbrainContentParent, '--dry-run', '--json']);
+    expect(dryOwned.status).toBe(1);
+    const dryOwnedEnv = parseJsonEnvelope(dryOwned.stdout);
+    expect(dryOwnedEnv.code).toBe('sync_not_applicable');
+    expect(dryOwnedEnv.reason).toBe('content_directory');
+    expect(dryOwnedEnv.fix?.argv).toEqual(['gbrain', 'sources', 'list', '--json', '--brain', 'host']);
+
+    // Same-source Git subdirectory preserves --dry-run and --no-embed on redirect Fix
+    const parentGit = join(root, 'sub-parent');
+    mkdirSync(parentGit, { recursive: true });
+    const childGit = makeGitRepo(parentGit, 'sub-repo', 'Alice Example', 'alice-example');
+    expect(runCli(home, ['sources', 'add', 'sub-repo', '--path', childGit]).status).toBe(0);
+    const subdirDry = runCli(home, ['sync', '--repo', join(childGit, 'people'), '--dry-run', '--no-embed', '--json']);
+    expect(subdirDry.status).toBe(1);
+    const subdirEnv = parseJsonEnvelope(subdirDry.stdout);
+    expect(subdirEnv.code).toBe('source_changed');
+    expect(subdirEnv.fix?.argv).toEqual(['gbrain', 'sync', '--no-pull', '--dry-run', '--no-embed', '--source', 'sub-repo', '--brain', 'host']);
+    expect(runFixArgv(home, subdirEnv.fix.argv).status).toBe(0);
+
+    // --exclude on parent enclosing registered source emits read-only sources list instead of dropping --exclude
+    const exclParent = runCli(home, ['sync', '--repo', parentGit, '--exclude', 'private/**', '--json']);
+    expect(exclParent.status).toBe(1);
+    const exclEnv = parseJsonEnvelope(exclParent.stdout);
+    expect(exclEnv.code).toBe('source_changed');
+    expect(exclEnv.fix?.argv).toEqual(['gbrain', 'sources', 'list', '--json', '--brain', 'host']);
+  }, 180_000);
+
   test('CLI help accurately documents sync --source and sync --repo', () => {
     const home = makeTempDir('gbrain-gst4897-help-');
     const topHelp = runCli(home, ['--help']);

@@ -331,7 +331,7 @@ export async function resolveManagedSyncContext(engine: BrainEngine, opts: SyncO
   assertConfiguredSyncRoot(root, source.local_path);
   if (opts.repoPath) await assertManagedRepoPathApplicable(engine, opts);
   const contentDir = await syncContentDirectory(engine, { sourceId, repoPath: root });
-  if (contentDir) throw syncNotApplicableError(contentDir);
+  if (contentDir) throw syncNotApplicableError(contentDir, opts);
   const gitRoot = managedGitTopLevel(root, sourceId);
   const requested = realpathSync(opts.srcSubpath ? resolve(opts.repoPath ?? gitRoot, opts.srcSubpath) : opts.repoPath ?? root);
   if (realpathSync.native(requested) !== realpathSync.native(root) || !isWriteTargetContained(realpathSync.native(root), realpathSync.native(gitRoot))) throw opError('source_changed', 'Sync path does not match this source binding.',

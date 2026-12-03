@@ -77,20 +77,24 @@ export async function syncContentDirectory(engine: BrainEngine, opts: { sourceId
 }
 
 /** The `sync_not_applicable` refusal: why, the import fix, and `git init` only after asking the user. */
-export function syncNotApplicableError(dir: SyncContentDirectory): OperationError {
+export function syncNotApplicableError(dir: SyncContentDirectory, opts?: { dryRun?: boolean; noEmbed?: boolean }): OperationError {
+  const keyless = dir.keyless || opts?.noEmbed === true;
+  const fix = opts?.dryRun
+    ? readOnlySourcesFix('Lists registered sources without changing anything (dry-run refuses write fixes).')
+    : {
+      argv: ['gbrain', 'import', '<dir>', ...(keyless ? ['--no-embed'] : []), '--source', dir.sourceId],
+      inputs: [{ name: 'dir', how: 'The directory of markdown files the user wants in this brain (not the gbrain-owned content directory itself).' }],
+      consent: [], actor: 'agent' as const, requires_exclusive: true,
+      why: `Import reads a directory of markdown files into source "${dir.sourceId}" without Git; pages and facts already in the brain are kept.`,
+      verify: { argv: ['gbrain', 'sources', 'status', dir.sourceId] },
+    };
   return opError('sync_not_applicable',
     `Sync does not apply to source "${dir.sourceId}": ${dir.root} is a gbrain-owned content directory, not a Git checkout.`,
     `To add markdown files to this brain, import the directory that holds them. To sync this content directory from Git instead, ask the user first; if they agree, initialize Git in ${dir.root} and commit, and sync applies from then on.`,
     {
       reason: 'content_directory',
       why: 'gbrain created this directory for content it manages itself (skills, owned pages); memory lives in the database, so there are no Git commits to sync. gbrain never initializes Git on its own.',
-      fix: {
-        argv: ['gbrain', 'import', '<dir>', ...(dir.keyless ? ['--no-embed'] : []), '--source', dir.sourceId],
-        inputs: [{ name: 'dir', how: 'The directory of markdown files the user wants in this brain (not the gbrain-owned content directory itself).' }],
-        consent: [], actor: 'agent', requires_exclusive: true,
-        why: `Import reads a directory of markdown files into source "${dir.sourceId}" without Git; pages and facts already in the brain are kept.`,
-        verify: { argv: ['gbrain', 'sources', 'status', dir.sourceId] },
-      },
+      fix,
     });
 }
 
@@ -145,10 +149,10 @@ export async function assertSyncAnchorAbsolute(engine: BrainEngine, opts: { sour
 }
 
 /** Refuse a sync whose root is a relative stored anchor or a gbrain-owned content directory (no-op when sync applies). */
-export async function assertSyncApplicable(engine: BrainEngine, opts: { sourceId?: string; repoPath?: string }): Promise<void> {
+export async function assertSyncApplicable(engine: BrainEngine, opts: { sourceId?: string; repoPath?: string; dryRun?: boolean }): Promise<void> {
   await assertSyncAnchorAbsolute(engine, opts);
   const dir = await syncContentDirectory(engine, opts);
-  if (dir) throw syncNotApplicableError(dir);
+  if (dir) throw syncNotApplicableError(dir, { dryRun: opts.dryRun });
 }
 
 async function isKeylessEmbedding(engine: BrainEngine, noEmbed?: boolean): Promise<boolean> {
@@ -183,6 +187,8 @@ interface ManagedRepoCheckOpts {
   srcSubpath?: string;
   noEmbed?: boolean;
   dryRun?: boolean;
+  exclude?: string[];
+  includeHidden?: string[];
   explicitSource?: boolean;
 }
 
@@ -202,6 +208,26 @@ function buildRedirectArgv(targetId: string, isGit: boolean, opts: ManagedRepoCh
     ...(opts.noEmbed ? ['--no-embed'] : []),
     '--source', targetId,
   ];
+}
+
+function throwSourceRedirectError(
+  targetId: string,
+  isGit: boolean,
+  opts: ManagedRepoCheckOpts,
+  message: string,
+  why: string,
+): never {
+  const fixArgv = buildRedirectArgv(targetId, isGit, opts);
+  const hasScopeFilters = Boolean(opts.exclude?.length || opts.includeHidden?.length);
+  if (hasScopeFilters) {
+    throw opError('source_changed', message,
+      `Re-run ${formatArgv(fixArgv)} with source-relative --exclude/--include-hidden filters for source "${targetId}".`,
+      { fix: readOnlySourcesFix('Lists registered sources without changing anything (--exclude/--include-hidden filters are relative to the requested root, so no write command is auto-run).') });
+  }
+  throw opError('source_changed', message,
+    `Run ${formatArgv(fixArgv)} to sync source "${targetId}".`,
+    { fix: { argv: fixArgv, consent: [], actor: 'agent', requires_exclusive: false, why,
+      verify: { argv: ['gbrain', 'sources', 'status', targetId] } } });
 }
 
 async function resolveValidatedRepoTarget(engine: BrainEngine, opts: ManagedRepoCheckOpts, sourceId: string): Promise<string> {
@@ -345,16 +371,20 @@ export async function assertManagedRepoPathApplicable(
   const matched = await resolveSourceForRepoPath(engine, checkPath);
   if (matched) {
     const matchedContent = await syncContentDirectory(engine, { sourceId: matched.source_id });
-    if (matchedContent) throw syncNotApplicableError(matchedContent);
+    if (matchedContent) throw syncNotApplicableError(matchedContent, opts);
+    const matchedRow = localSources.find(s => s.id === matched.source_id);
+    const matchedRoot = matchedRow?.local_path && isHostAbsolutePath(matchedRow.local_path) && existsSync(matchedRow.local_path)
+      ? realpathSync(matchedRow.local_path) : null;
+    const matchedGit = Boolean(matchedRoot && underGitCheckout(matchedRoot));
     if (matched.source_id !== sourceId) {
-      const matchedRow = localSources.find(s => s.id === matched.source_id);
-      const matchedGit = Boolean(matchedRow?.local_path && existsSync(matchedRow.local_path) && underGitCheckout(realpathSync(matchedRow.local_path)));
-      const fixArgv = buildRedirectArgv(matched.source_id, matchedGit, opts);
-      throw opError('source_changed', `Sync path ${checkPath} belongs to source "${matched.source_id}", not "${sourceId}".`,
-        `Run ${formatArgv(fixArgv)} to sync source "${matched.source_id}".`,
-        { fix: { argv: fixArgv, consent: [], actor: 'agent', requires_exclusive: false,
-          why: `Syncs registered source "${matched.source_id}" at its bound directory.`,
-          verify: { argv: ['gbrain', 'sources', 'status', matched.source_id] } } });
+      throwSourceRedirectError(matched.source_id, matchedGit, opts,
+        `Sync path ${checkPath} belongs to source "${matched.source_id}", not "${sourceId}".`,
+        `Syncs registered source "${matched.source_id}" at its bound directory.`);
+    }
+    if (matchedGit && matchedRoot && realpathSync.native(checkPath) !== realpathSync.native(matchedRoot)) {
+      throwSourceRedirectError(matched.source_id, true, opts,
+        `Sync path ${checkPath} is a subdirectory of registered source "${matched.source_id}" (${matchedRoot}), not its registered root.`,
+        `Syncs registered source "${matched.source_id}" at its registered root.`);
     }
     return;
   }
@@ -365,14 +395,11 @@ export async function assertManagedRepoPathApplicable(
   if (childSources.length === 1) {
     const child = childSources[0]!;
     const childContent = await syncContentDirectory(engine, { sourceId: child.id });
-    if (childContent) throw syncNotApplicableError(childContent);
+    if (childContent) throw syncNotApplicableError(childContent, opts);
     const childGit = underGitCheckout(realpathSync(child.local_path!));
-    const fixArgv = buildRedirectArgv(child.id, childGit, opts);
-    throw opError('source_changed', `Sync path ${checkPath} encloses registered source "${child.id}" (${child.local_path}).`,
-      `Run ${formatArgv(fixArgv)} to sync source "${child.id}".`,
-      { fix: { argv: fixArgv, consent: [], actor: 'agent', requires_exclusive: false,
-        why: `Syncs registered source "${child.id}" at its registered subdirectory.`,
-        verify: { argv: ['gbrain', 'sources', 'status', child.id] } } });
+    throwSourceRedirectError(child.id, childGit, opts,
+      `Sync path ${checkPath} encloses registered source "${child.id}" (${child.local_path}).`,
+      `Syncs registered source "${child.id}" at its registered subdirectory.`);
   }
   if (childSources.length > 1) {
     const ids = childSources.map(s => s.id).sort();

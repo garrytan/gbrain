@@ -160,7 +160,16 @@ async function runRoutedSync(engine: BrainEngine, args: string[], flags: ReturnT
   // never reached, and "Already up to date." leaves the log untouched. Both
   // doctor and printSyncResult instruct users to run --skip-failed in
   // exactly this case, so the flag has to handle stale entries up-front.
-  const cli = await resolveCliSyncSource(engine, args, { repoPath, srcSubpath: fanout.srcSubpath, syncAll, dryRun, jsonOut, noEmbed });
+  const cli = await resolveCliSyncSource(engine, args, {
+    repoPath,
+    srcSubpath: fanout.srcSubpath,
+    exclude: fanout.excludePatterns.length > 0 ? fanout.excludePatterns : undefined,
+    includeHidden: fanout.includeHiddenPatterns.length > 0 ? fanout.includeHiddenPatterns : undefined,
+    syncAll,
+    dryRun,
+    jsonOut,
+    noEmbed,
+  });
   const { sourceId, companyPolicy, embeddingCredentialError } = cli;
   noEmbed = cli.noEmbed;
   if (syncAll || !(await syncContentDirectory(engine, { sourceId, repoPath }))) {
@@ -287,9 +296,9 @@ async function runSyncBreakLock(
 async function resolveCliSyncSource(
   engine: BrainEngine,
   args: string[],
-  input: { repoPath: string | undefined; srcSubpath?: string; syncAll: boolean; dryRun: boolean; jsonOut: boolean; noEmbed: boolean },
+  input: { repoPath: string | undefined; srcSubpath?: string; exclude?: string[]; includeHidden?: string[]; syncAll: boolean; dryRun: boolean; jsonOut: boolean; noEmbed: boolean },
 ): Promise<{ sourceId: string; companyPolicy: Awaited<ReturnType<typeof getCompanyBrainProfile>> | null; noEmbed: boolean; embeddingCredentialError: Error | undefined }> {
-  const { repoPath, srcSubpath, syncAll, dryRun, jsonOut } = input;
+  const { repoPath, srcSubpath, exclude, includeHidden, syncAll, dryRun, jsonOut } = input;
   let { noEmbed } = input;
   // v0.18.0 Step 5: --source resolves to a sources(id) row. Falls back
   // to pre-v0.17 global config (sync.repo_path + sync.last_commit) when
@@ -356,6 +365,8 @@ async function resolveCliSyncSource(
       sourceId,
       repoPath,
       srcSubpath,
+      exclude,
+      includeHidden,
       noEmbed,
       dryRun,
       explicitSource: Boolean(explicitSource),
