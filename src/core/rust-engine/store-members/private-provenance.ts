@@ -590,6 +590,17 @@ function reseedRequired(member: string, found: string): Error {
 }
 
 /**
+ * True inside a non-owner member's session: the store built the current caller record for a remote request (it carries the
+ * fresh remote policy) and the caller is not the brain owner. A page read there always applies the caller's page policy,
+ * whatever `excludePrivate` the call carries. Outside a record (the local CLI, jobs) and for the owner it is false, so those
+ * reads keep the policy they ask for.
+ */
+export function inNonOwnerMemberSession(): boolean {
+  const access = currentCallerAccess();
+  return access.remotePolicy !== null && !access.owner;
+}
+
+/**
  * The store policy for a page read (`pageReadFilter`'s `excludePrivate`), or undefined when the read does not ask for
  * it. The read's page alias is `p`; a caller whose `privatePagesFilterForCaller('p')` is not the no-caller one refuses.
  */

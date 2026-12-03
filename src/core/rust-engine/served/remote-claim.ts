@@ -8,7 +8,7 @@
  * surface and write as itself). A claim that names a principal is checked against the store before anything runs:
  *  - the credential is live (an OAuth client not deleted, a legacy token not revoked), and an OAuth client's grant names
  *    its own client id;
- *  - each claimed scope is one the stored grant holds;
+ *  - each claimed scope is one the stored grant holds, and a legacy token's stored operation list names the operation;
  *  - a claimed member binding is the one the store binds the credential to;
  *  - the frame's access record is no wider than the record the server builds from the store for that principal (its
  *    claimed audience resolved and refused as the dispatch resolves it; an attested actor through storedActorIdentity).
@@ -30,11 +30,12 @@ import type { AudiencePrincipal } from '../../access/audience.ts';
 import { callerAccessRecord, type CallerAccess } from '../../search/private-visibility.ts';
 import type { Principal } from '../../persistence/model.ts';
 
-type ClaimReason = 'credential_revoked' | 'client_mismatch' | 'scope_widened' | 'member_mismatch' | 'access_mismatch';
+type ClaimReason = 'credential_revoked' | 'operation_not_granted' | 'client_mismatch' | 'scope_widened' | 'member_mismatch' | 'access_mismatch';
 
 const MESSAGES: Record<ClaimReason, string> = {
   credential_revoked: 'The credential this call claims is revoked or unknown, so nothing ran.',
   client_mismatch: 'The call claimed an OAuth client other than the one its credential is, so nothing ran.',
+  operation_not_granted: 'The call is an operation its credential\'s stored grant does not list, so nothing ran.',
   scope_widened: 'The call claimed a scope its credential\'s stored grant does not hold, so nothing ran.',
   member_mismatch: 'The call claimed a member other than the one its credential is bound to, so nothing ran.',
   access_mismatch: 'The call claimed a caller access record wider than the one its credential has, so nothing ran.',
@@ -56,16 +57,17 @@ function claimedPrincipal(auth: AuthInfo, name: string): Principal | null {
 }
 
 /** The scopes the principal's stored grant holds; throws when the credential is not live. */
-async function storedScopes(engine: BrainEngine, principal: Principal, auth: AuthInfo, name: string): Promise<string[]> {
+async function storedScopes(engine: BrainEngine, principal: Principal, auth: AuthInfo, name: string): Promise<{ scopes: string[]; operations: readonly string[] | null }> {
   if (principal.kind === 'oauth_client') {
     const row = await engine.readOAuthClientWriteGrant(principal.id);
     if (!row || row.deleted_at != null) throw refused('credential_revoked', name);
     if (auth.clientId !== principal.id) throw refused('client_mismatch', name);
-    return typeof row.scope === 'string' ? row.scope.split(/\s+/).filter(Boolean) : [];
+    return { scopes: typeof row.scope === 'string' ? row.scope.split(/\s+/).filter(Boolean) : [], operations: null };
   }
   const row = await engine.readAccessTokenWriteGrant(principal.id);
   if (!row || row.revoked_at != null) throw refused('credential_revoked', name);
-  return [...grantFromTokenRow(row).scopes];
+  const grant = grantFromTokenRow(row);
+  return { scopes: [...grant.scopes], operations: grant.allowedOperations };
 }
 
 const sorted = (xs: readonly string[] | undefined) => JSON.stringify([...(xs ?? [])].sort());
@@ -113,8 +115,10 @@ function narrows(c: CallerAccess, r: Partial<CallerAccess>): boolean {
 export async function verifyRemoteClaim(engine: BrainEngine, name: string, op: Operation, auth: AuthInfo, transport: unknown): Promise<void> {
   const principal = claimedPrincipal(auth, name);
   if (!principal) return;
-  const scopes = await storedScopes(engine, principal, auth, name);
-  if (!(auth.scopes ?? []).every(s => hasScope(scopes, s))) throw refused('scope_widened', name);
+  const stored = await storedScopes(engine, principal, auth, name);
+  if (!(auth.scopes ?? []).every(s => hasScope(stored.scopes, s))) throw refused('scope_widened', name);
+  // A claim that leaves out the stored operation list does not widen it: the store's list decides.
+  if (stored.operations !== null && !stored.operations.includes(name)) throw refused('operation_not_granted', name);
   const bound = await memberIdentityFor(engine, { principal });
   if (auth.member !== undefined && sorted(await memberIdentityFor(engine, { member: auth.member })) !== sorted(bound)) throw refused('member_mismatch', name);
   const claimed = callerAccessRecord();
