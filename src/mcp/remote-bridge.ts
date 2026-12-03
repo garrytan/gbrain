@@ -32,12 +32,14 @@ import { VERSION } from '../version.ts';
 import { hiddenToolHint } from './hidden-tool-hint.ts';
 import { installInstructionsResolver, MCP_SERVER_DESCRIPTION, resolveMcpInstructions } from './instructions.ts';
 import { BRIDGE_LOG_PREFIX, bridgeCallFailure, bridgeInternalFailure, bridgeListFailure, bridgeRefusal, endpointLabel, writeBridgeTrace, type BridgeErrorContext } from './remote-bridge-errors.ts';
+import { BRIDGE_STDIO_CLIENT_NAME, COMPACT_CATALOG_CAP } from './result-rows.ts';
 import { exitAfterStdoutDrains, installStdioShutdownTriggers, mcpStdioTransport, probeWatchdogAvailable, readLiveParentPid, resolveEofDrainMs, type StdioLifecycleDeps } from './stdio-lifecycle.ts';
 import { allowedOpNames, clampSurface, createStdioSurfaceState, isMcpSurface, resolveStdioSurface, sessionWidenAllowed, stdioToolListing, surfaceWiderThan, SURFACE_SOURCE_LABEL, type McpSurface } from './surface.ts';
 import { stripUrlSecrets } from '../core/url-redact.ts';
 
 /** The client name the host sees. Not the thin client's, so the host serves the lean rows and windowed pages any remote agent gets. */
-export const BRIDGE_CLIENT_NAME = 'gbrain-stdio-bridge';
+export const BRIDGE_CLIENT_NAME = BRIDGE_STDIO_CLIENT_NAME;
+const BRIDGE_CLIENT_CAPS = [COMPACT_CATALOG_CAP] as const;
 /** Per-call timeout (the CLI's think default); the SDK's own 60 s would cut think off. `gbrain --timeout=Ns serve` overrides it. */
 export const BRIDGE_DEFAULT_TIMEOUT_MS = 180_000;
 /** The first gbrain whose hosts enforce a request-level `_meta.on_behalf_of` and report it as `_meta.access.audience`. */
@@ -248,7 +250,7 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
   installInstructionsResolver(server, async () => {
     const relay = `This MCP server is a gbrain stdio bridge: it relays every call to the remote brain at ${endpointLabel(mcpUrl)}, which decides what each call may read or write.`;
     try {
-      const defs = await list(cfg, { clientName: BRIDGE_CLIENT_NAME, timeoutMs: Math.min(timeoutMs, 15_000) });
+      const defs = await list(cfg, { clientName: BRIDGE_CLIENT_NAME, clientCapabilities: BRIDGE_CLIENT_CAPS, timeoutMs: Math.min(timeoutMs, 15_000) });
       return `${defs.instructions ?? resolveMcpInstructions(cfg, process.env)}\n\n${relay}`;
     } catch {
       return `${resolveMcpInstructions(cfg, process.env)}\n\n${relay}`;
@@ -265,7 +267,7 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
 
   server.setRequestHandler(ListToolsRequestSchema, async () => track(async () => {
     try {
-      return { tools: await listedTools(await list(cfg, { clientName: BRIDGE_CLIENT_NAME, timeoutMs })) };
+      return { tools: await listedTools(await list(cfg, { clientName: BRIDGE_CLIENT_NAME, clientCapabilities: BRIDGE_CLIENT_CAPS, timeoutMs })) };
     } catch (e) {
       if (!(e instanceof RemoteMcpError)) throw e;
       const { error, line } = bridgeListFailure(e, errCtx);
@@ -314,7 +316,7 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
       const widened = session.widen(target);
       render.surface = session.surface;
       const added = new Set(widened.added);
-      const tools = callableTools(await list(cfg, { clientName: BRIDGE_CLIENT_NAME, timeoutMs })).filter(t => added.has(t.name));
+      const tools = callableTools(await list(cfg, { clientName: BRIDGE_CLIENT_NAME, clientCapabilities: BRIDGE_CLIENT_CAPS, timeoutMs })).filter(t => added.has(t.name));
       change = { persisted: false, scope: 'session', surface: target, previous: widened.from, tools,
         note: `This session now serves '${target}' (tools/list_changed was sent). Call the new tools by name now; their schemas are above. Only tools the brain host grants this client are added. ${persistent}` };
     }
@@ -372,7 +374,7 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
     let result: CallToolResult;
     try {
       result = await forward(cfg, name, sent, {
-        clientName: BRIDGE_CLIENT_NAME, timeoutMs, ...(signal ? { signal } : {}), ...(meta ? { meta } : {}),
+        clientName: BRIDGE_CLIENT_NAME, clientCapabilities: BRIDGE_CLIENT_CAPS, timeoutMs, ...(signal ? { signal } : {}), ...(meta ? { meta } : {}),
         ...(audience ? { admit: (host) => hostAtLeast(host, AUDIENCE_MIN_HOST_VERSION) ? null : audienceUnsupported(host?.version) } : {}),
       });
     } catch (e) {

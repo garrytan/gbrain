@@ -697,6 +697,8 @@ export interface OperationContext {
    * or refused, never a window. Shape only, never authority.
    */
   thinClient?: boolean;
+  /** GST-4958: pre-PR gbrain-stdio-bridge without +compact-catalog (X-Gbrain-Client). Shape only, never authority. */
+  legacyBridgeCatalog?: boolean;
   /**
    * Whether this caller can call `opName` on its surface right now: the MCP
    * dispatch predicate (the stdio session's surface after any `request_tools`

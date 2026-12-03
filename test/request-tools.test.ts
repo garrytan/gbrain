@@ -17,6 +17,7 @@ import {
 } from '../src/core/operations.ts';
 import { VERB_NAMES } from '../src/core/verbs.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
+import { COMPACT_CATALOG_CAP, isLegacyBridgeCatalogClient } from '../src/mcp/result-rows.ts';
 
 let engine: PGLiteEngine;
 
@@ -313,6 +314,37 @@ describe('request_tools catalog (no args)', () => {
     expect(typeof firstTool).toBe('object');
     expect(typeof firstTool?.name).toBe('string');
     expect(typeof firstTool?.one_line).toBe('string');
+  });
+
+  test('GST-4958: legacyBridgeCatalog serves {name, one_line}[] by default while upgraded bridges and direct MCP stay compact', async () => {
+    expect(isLegacyBridgeCatalogClient('gbrain-stdio-bridge/0.60.750.0')).toBe(true);
+    expect(isLegacyBridgeCatalogClient('gbrain-stdio-bridge')).toBe(true);
+    expect(isLegacyBridgeCatalogClient(`gbrain-stdio-bridge/0.60.750.0+${COMPACT_CATALOG_CAP}`)).toBe(false);
+    expect(isLegacyBridgeCatalogClient('gbrain-remote-cli/0.60.750.0')).toBe(false);
+    expect(isLegacyBridgeCatalogClient(undefined)).toBe(false);
+    expect(isLegacyBridgeCatalogClient(null)).toBe(false);
+    expect(isLegacyBridgeCatalogClient('')).toBe(false);
+
+    // Pre-PR gbrain-stdio-bridge without +compact-catalog receives {name, one_line}[] when detail is omitted.
+    const legacyRes = await dispatchToolCall(engine, 'request_tools', {}, { ...HTTP, legacyBridgeCatalog: true });
+    expect(legacyRes.isError ?? false).toBe(false);
+    const legacyBody = parsed(legacyRes);
+    expect(legacyBody.catalog.length).toBeGreaterThan(0);
+    for (const group of legacyBody.catalog as FullCatalogEntry[]) {
+      for (const t of group.tools) {
+        expect(typeof t).toBe('object');
+        expect(typeof t.name).toBe('string');
+        expect(typeof t.one_line).toBe('string');
+      }
+    }
+
+    // Explicit detail:"summary" still returns compact string[] even for legacy bridge header.
+    const explicitSummary = await dispatchToolCall(engine, 'request_tools', { detail: 'summary' }, { ...HTTP, legacyBridgeCatalog: true });
+    expect(typeof (parsed(explicitSummary).catalog as SummaryCatalogEntry[])[0]?.tools[0]).toBe('string');
+
+    // Direct MCP / upgraded bridge (legacyBridgeCatalog unset/false) gets the compact string[] catalog.
+    const compactRes = await dispatchToolCall(engine, 'request_tools', {}, { ...HTTP });
+    expect(typeof (parsed(compactRes).catalog as SummaryCatalogEntry[])[0]?.tools[0]).toBe('string');
   });
 
   test('GST-4958: area one_lines never leak names of hidden ops for restricted callers', async () => {

@@ -442,7 +442,9 @@ describe('GST-4958: narrow bridge against real dispatchToolCall', () => {
 
   test('normalizes null/empty optional idioms, preserves sibling/security keys, and honors GBRAIN_MCP_FORCE_SURFACE', async () => {
     const lockedCfg = { ...cfg, mcp: { allow_session_widen: false } } as unknown as GBrainConfig;
+    const seenCaps: Array<readonly string[] | undefined> = [];
     const hostForward: Forward = async (_c, name, args, opts) => {
+      seenCaps.push(opts.clientCapabilities);
       const res = await dispatchToolCall(engine, name, args, {
         remote: true,
         transport: 'http',
@@ -488,6 +490,10 @@ describe('GST-4958: narrow bridge against real dispatchToolCall', () => {
       const noHot = await b.client.callTool({ name: 'request_tools', arguments: { area: 'pages', _meta: { hot_memory: 'off' } } });
       expect(noHot.isError ?? false).toBe(false);
       expect((noHot._meta as Record<string, unknown> | undefined)?.brain_hot_memory).toBeUndefined();
+
+      // Upgraded bridge advertises compact-catalog capability so upgraded hosts serve compact string[] catalogs.
+      expect(seenCaps.length).toBeGreaterThan(0);
+      for (const caps of seenCaps) expect(caps).toEqual(['compact-catalog']);
     } finally { await b.close(); }
 
     // Widenable bridge accepts detail: null / '' with {surface: 'full'}.
