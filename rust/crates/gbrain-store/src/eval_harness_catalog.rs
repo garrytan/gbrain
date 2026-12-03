@@ -998,6 +998,9 @@ mod tests {
         }
         let (cols, _) = text_columns("raw/raw", &raw, br#"{"data":1.5}"#);
         assert_eq!(cols[0].1, "1.5");
+        // A top-level number keeps its stored trailing zero, as `data::text` prints it.
+        let (cols, _) = text_columns("raw/raw", &raw, br#"{"data":1.50}"#);
+        assert_eq!(cols[0].1, "1.50");
         // A nested number keeps every digit the record stores, as `data::text` prints it; a
         // field that is not a jsonb column keeps the compact text of the parsed value.
         let (cols, _) = text_columns(
