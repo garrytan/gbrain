@@ -25,6 +25,8 @@ import { testBackends } from '../helpers/test-backends.ts';
 import { callTool, startServeHttp } from '../helpers/live-mcp-servers.ts';
 import { hashToken } from '../../src/core/utils.ts';
 import { placedReaders } from '../../src/core/household/placement.ts';
+import { storedWriterCannotRead } from '../../src/core/persistence/page-visibility.ts';
+import type { WriteAuthority } from '../../src/core/persistence/model.ts';
 import { HIDDEN, MISSING, OPEN, SECRET_TEXT, put, memberKey, rawCall, held, normalized } from './member-hidden-fixture.ts';
 
 const { parityTest } = parityArms(testBackends());
@@ -342,6 +344,33 @@ describe('a member\'s calls that find a private page by name or by subject', () 
       expect(out[0]).toEqual(out[1]!);
       return out;
     } finally { await live.close(); }
+  });
+
+  // A stored write reads owner-only lineage as the owner only when its request did: a key bound to the owner after the
+  // write was admitted (or a request that could not read the owner policy) gains nothing at storage. Lineage rows are
+  // written by SQL, which the Rust arm refuses (requires raw_sql).
+  parityTest('a stored write reads a page still marked owner-only as the owner only when its request read as the owner', {
+    requires: 'raw_sql', methods: ['putPage', 'insertAccessToken', 'getPage'], timeout: 120_000,
+  }, async (engine) => {
+    const CHILD = 'people/child-example';
+    const OWNER_KEY = 'tok-owner-ceiling';
+    await put(engine, CHILD, { household_role: 'child' }, { title: 'Child Example' });
+    await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('vault', 'vault', '{"owner_only":true}'::jsonb)`);
+    const [origin] = await engine.executeRaw<{ id: number }>(`INSERT INTO pages (slug, type, title, source_id) VALUES ('notes/vault-origin', 'note', 'Vault origin', 'vault') RETURNING id`);
+    const [child] = await engine.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE slug = $1 AND source_id = 'default'`, [CHILD]);
+    await engine.executeRaw(`INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id) VALUES ('pages', $1, 'pages', $2, 'default')`,
+      [String(child!.id), String(origin!.id)]);
+    await engine.insertAccessToken({ name: `owner-${OWNER_KEY}`, token_hash: hashToken(OWNER_KEY), scopes: ['read', 'write'], permissions: {}, source_grant: 'default',
+      source_id: null, federated_read: null, allowed_operations: null, takes_holders: null } as never);
+    await bindKey(engine, { token: `owner-${OWNER_KEY}` }, 'owner');
+    (engine as { readOwnerOnlySourcesPresent: () => Promise<boolean> }).readOwnerOnlySourcesPresent = async () => false;
+    const ref = await legacyTokenByName(engine, `owner-${OWNER_KEY}`);
+    const authority: WriteAuthority = { version: 1, principal: { kind: 'legacy_token', id: String(ref.id) }, remote: true, sourceId: 'default', excludePrivate: true,
+      scopes: ['read', 'write'], operations: null, slugPrefixes: null, takesHolders: ['world'], autoLinkTrusted: false };
+    const hidden = { asMember: await storedWriterCannotRead(engine, authority, 'default', CHILD),
+      asOwner: await storedWriterCannotRead(engine, { ...authority, ownerReads: true }, 'default', CHILD) };
+    expect(hidden).toEqual({ asMember: true, asOwner: false });
+    return hidden;
   });
 
   // A role change re-places only the records the caller can read: a record it cannot read is left as it is, so the call
