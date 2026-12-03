@@ -18,16 +18,20 @@
  */
 import { describe, expect } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { MEMBER_KEY_SERVED_STOP, parityArms } from './harness.ts';
-import { FIXTURE_MEMBER } from './bound-key.ts';
-import { addGroup } from '../../src/core/access/members.ts';
+import { MEMBER_KEY_SERVED_STOP, MultiuserStopError, parityArms, rustArmMultiuser } from './harness.ts';
+import { FIXTURE_MEMBER, FIXTURE_OWNER, bindKey } from './bound-key.ts';
+import { addGroup, bindCredential, legacyTokenByName } from '../../src/core/access/members.ts';
 import { testBackends } from '../helpers/test-backends.ts';
-import { startServeHttp } from '../helpers/live-mcp-servers.ts';
+import { callTool, startServeHttp } from '../helpers/live-mcp-servers.ts';
+import { hashToken } from '../../src/core/utils.ts';
 import { HIDDEN, MISSING, OPEN, SECRET_TEXT, put, memberKey, rawCall, held, normalized } from './member-hidden-fixture.ts';
 
 const { parityTest } = parityArms(testBackends());
 
 const METHODS = ['putPage', 'insertAccessToken', 'getPage', 'getTags', 'getLinks', 'getBacklinks', 'getRawData', 'getOntology', 'listTakes', 'getAllSlugs', 'getTimeline', 'listFactsByEntity'] as const;
+/** A multi-user session's refusal of a request that names an audience (src/mcp/session-dispatch.ts), by design: such a session runs each call as its own key's member. */
+const AUDIENCE_HEADER_STOP = { code: 'permission_denied', owner: 'multi-user sessions: audience headers',
+  message: "A multi-user session on this brain runs each call as its own key's member only, so a request that names another person, audience, guest or room is refused.", due: '2026-12-31' };
 const noEffect = async (engine: import('../../src/core/engine.ts').BrainEngine) => { expect((await engine.getPage(HIDDEN))?.compiled_truth).toBe(SECRET_TEXT); };
 
 describe('a member\'s calls that find a private page by name or by subject', () => {
@@ -103,6 +107,67 @@ describe('a member\'s calls that find a private page by name or by subject', () 
       expect(replies[0]).toEqual(replies[1]!);
       expect(((await held(engine, ADULT)) as { page: unknown }).page).toEqual((before as { page: unknown }).page);
       return replies;
+    } finally { await live.close(); }
+  });
+
+  // A record the member filed about a hidden subject stays the member's to mark: the mark answers as it does for a record
+  // about a missing page, and moves no record because of the page the member cannot read.
+  parityTest('household_mark on a record the member filed about a subject page it cannot read answers as for a missing page', {
+    rustMultiuserStop: MEMBER_KEY_SERVED_STOP(), methods: ['putPage', 'insertAccessToken', 'getPage'], timeout: 120_000,
+  }, async (engine) => {
+    const ADULT = 'people/adult-example';
+    await put(engine, ADULT, { visibility: 'private', household_role: 'adult' }, { title: 'Adult Example' });
+    await memberKey(engine);
+    await addGroup(engine, 'household-adults', [FIXTURE_MEMBER]);
+    const live = await startServeHttp(engine, { surface: 'full' });
+    try {
+      const marks = [];
+      for (const [subject, tail] of [[ADULT, 'soap-example'], [MISSING, 'tape-example']] as const) {
+        const added = await rawCall(live.base, 'household_add', { kind: 'supply', title: tail, cadence: '30d', about: [subject], request_id: randomUUID() });
+        expect({ subject, ok: added.ok, code: added.code }).toEqual({ subject, ok: true, code: '' });
+        const slug = added.body!.slug as string;
+        const before = await engine.getPage(slug);
+        const reply = await rawCall(live.base, 'household_mark', { slug, event: 'bought' });
+        const after = await engine.getPage(slug);
+        expect({ subject, audience: after?.frontmatter?.household_audience, readers: after?.frontmatter?.readable_by })
+          .toEqual({ subject, audience: before?.frontmatter?.household_audience, readers: before?.frontmatter?.readable_by });
+        marks.push({ ok: reply.ok, code: reply.code, text: normalized(reply.text, [subject, slug, tail]).replace(/\d{4}-\d\d-\d\d/g, '<day>') });
+      }
+      expect(marks[0]).toEqual(marks[1]!);
+      expect(marks[0]!.ok).toBe(true);
+      return marks;
+    } finally { await live.close(); }
+  });
+
+  // The owner speaking for itself through a one-member audience reads its private subject page when household_add places
+  // the record, and the stored record carries the placement the reply named. A multi-user Rust session runs each call as its
+  // own key's member and refuses an on-behalf-of header by design (session-dispatch.ts, reason=session_identity_header), so
+  // on that run the case ends on that refusal with nothing written (AUDIENCE_HEADER_STOP).
+  parityTest('household_add by the owner on behalf of itself stores the placement its reply names', {
+    rustMultiuserStop: { ...AUDIENCE_HEADER_STOP, noEffect: async (engine) => { expect(await engine.getPage('household/supplies/soap-example')).toBeNull(); } },
+    methods: ['putPage', 'insertAccessToken', 'getPage'], timeout: 120_000,
+  }, async (engine) => {
+    const ADULT = 'people/adult-example';
+    const OWNER_KEY = 'tok-owner-self-audience';
+    await put(engine, ADULT, { visibility: 'private', household_role: 'adult' }, { title: 'Adult Example' });
+    await memberKey(engine); // a member besides the owner, so the brain serves several people
+    await engine.insertAccessToken({ name: `owner-${OWNER_KEY}`, token_hash: hashToken(OWNER_KEY), scopes: ['read', 'write'], permissions: {}, source_grant: 'default',
+      source_id: null, federated_read: null, allowed_operations: null, takes_holders: null } as never);
+    await bindKey(engine, { token: `owner-${OWNER_KEY}` }, 'owner');
+    await bindCredential(engine, await legacyTokenByName(engine, `owner-${OWNER_KEY}`), { mayActFor: [`member:${FIXTURE_OWNER}`] });
+    const live = await startServeHttp(engine, { surface: 'full' });
+    try {
+      const result = await callTool(live.base, OWNER_KEY, 'household_add', { kind: 'supply', title: 'soap-example', cadence: '30d', about: [ADULT], request_id: randomUUID(),
+        _meta: { hot_memory: 'off' } }, { 'X-Gbrain-On-Behalf-Of': FIXTURE_OWNER });
+      const text = result.content[0]?.text ?? '';
+      if (result.isError && rustArmMultiuser() !== 'off' && text.includes('reason=session_identity_header')) {
+        throw new MultiuserStopError(AUDIENCE_HEADER_STOP.code, AUDIENCE_HEADER_STOP.message);
+      }
+      const body = JSON.parse(text || '{}');
+      expect({ isError: result.isError ?? false, slug: body.slug }).toEqual({ isError: false, slug: 'household/supplies/soap-example' });
+      const stored = await engine.getPage(body.slug as string);
+      expect({ reply: body.audience, stored: stored?.frontmatter?.household_audience }).toEqual({ reply: 'shared', stored: 'shared' });
+      return { audience: body.audience, basis: body.placement_basis, readers: stored?.frontmatter?.readable_by ?? null };
     } finally { await live.close(); }
   });
 

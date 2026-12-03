@@ -199,6 +199,14 @@ interface ImportFenceOptions {
   fenceScreen?: FenceScreen | null;
 }
 
+/** Set by the stored-write paths, with `remote`, for the household write rules. */
+interface HouseholdStoredWriteOptions {
+  /** Whether a stored remote write is the owner's own; the household non-owner rule binds it. */
+  householdOwner?: () => Promise<boolean>;
+  /** Whether the stored write's writer cannot read a household subject page (it then classifies nothing). */
+  householdSubjectHidden?: (slug: string) => Promise<boolean>;
+}
+
 /**
  * Import content from a string. Core pipeline:
  * parse -> hash -> transaction(version + putPage + tags + chunks + beforeCommit).
@@ -299,10 +307,6 @@ export async function importFromContent(
     remote?: boolean;
     /** GST-2891: with `remote`, the writer read the page without its held fence rows (worldOnlyFacts), so the merge restores them as stored. */
     restoreHeldRows?: boolean;
-    /** With `remote`: whether a stored remote write is the owner's own; set by the stored-write paths, which the household non-owner rule binds. */
-    householdOwner?: () => Promise<boolean>;
-    /** With `remote`: whether the stored write's writer cannot read a household subject page (it then classifies nothing). */
-    householdSubjectHidden?: (slug: string) => Promise<boolean>;
     /**
      * #1699/#6259: gate-owned markers (`quarantine`, `content_flag`, `embed_skip`,
      * `atoms_scan_hash`, `quarantine_override`) are stripped from incoming content
@@ -330,7 +334,7 @@ export async function importFromContent(
     /** GST-2112: the revision (null: no page) a caller's check read; a different base refuses `revision_conflict`, and the write transaction re-proves the base. */
     expectedBaseRevision?: string | null;
     onPostCommitEmbedding?: (complete: () => Promise<ImportEmbeddingResult>) => void;
-  } & ImportFenceOptions = {},
+  } & ImportFenceOptions & HouseholdStoredWriteOptions = {},
 ): Promise<ImportResult> {
   // Normalize BEFORE any tx write: putPage lowercases via validateSlug but upsertChunks used to query by the
   // caller's raw slug, so a mixed-case slug created the page row then failed the chunk upsert with "Page not found",
