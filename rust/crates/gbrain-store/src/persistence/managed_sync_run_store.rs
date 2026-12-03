@@ -389,8 +389,11 @@ pub(super) fn write(
         }
         "cursor_swap" => {
             let (op, fingerprint) = (text(p, 0)?, text(p, 1)?);
-            // `completed_keys=$3::text::jsonb` is jsonb equality: `1.0` is `1`, key order does not count.
-            let (before, next) = (Exact::from(jsonb_param(p, 2)?), jsonb_param(p, 3)?);
+            // `completed_keys=$3::text::jsonb` is jsonb equality: `1.0` is `1`, key order does not
+            // count, and every digit of the expected text counts (`1.0000000000000001` is not `1`).
+            let before = Exact::<Value>::from_pg_text(&text(p, 2)?)
+                .ok_or_else(|| StoreError::invalid("a jsonb parameter is not valid JSON"))?;
+            let next = jsonb_param(p, 3)?;
             if op_row(&*tx, &op, &fingerprint)?.is_some_and(|row| before == row.completed_keys) {
                 put_row(tx, env, &op, &fingerprint, next)?;
                 rows(vec![json!({ "fingerprint": fingerprint })])
