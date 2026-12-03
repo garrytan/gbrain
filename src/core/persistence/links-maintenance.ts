@@ -1,5 +1,5 @@
 import type { BrainEngine } from '../engine.ts';
-import { effectiveLinkExtractorWatermark } from '../link-extraction-watermark.ts';
+import { effectiveLinkExtractorWatermark, laterInstant } from '../link-extraction-watermark.ts';
 import { isQuarantined } from '../quarantine.ts';
 import { prepareAutomaticLinks } from './links-preparation.ts';
 import { preparationConfigView } from './config-snapshot.ts';
@@ -151,7 +151,8 @@ export async function extractManagedStaleLinks(engine: BrainEngine,
       const timeline = (await unrecordedCanonicalTimeline(tx, current.page.id, canonical, slug)).map(entry => ({ slug, date: entry.date,
         source: entry.source, summary: entry.summary, detail: entry.detail || '', source_id: sourceId }));
       const added = timeline.length ? await tx.addTimelineEntriesBatch(timeline, { auditSite: 'extract.stale' }) : 0;
-      const at = stamp ?? new Date().toISOString();
+      const updatedMs = current.page.updated_at ? Date.parse(String(current.page.updated_at)) : 0;
+      const at = stamp ?? laterInstant(versionTs, new Date(Math.max(Date.now(), Number.isFinite(updatedMs) ? updatedMs + 1 : 0)).toISOString());
       await tx.markPagesExtractedBatch([{ slug, source_id: sourceId, extractedAt: at }], at);
       return { ...written, timeline: added };
     }, attribution));

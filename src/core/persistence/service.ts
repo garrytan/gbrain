@@ -189,6 +189,14 @@ export function waiterOnlyOwner(engine: BrainEngine): ElectedOwner | null {
   const consumer = services.get(engine)?.consumer;
   return consumer instanceof WaiterOnlyConsumer && consumer.mode === 'waiter_only' ? consumer.electedOwner() : null;
 }
+/** Pause background effects and upkeep on a non-resident consumer during post-import maintenance. */
+export async function withNonResidentEffectsPaused<T>(engine: BrainEngine, fn: () => Promise<T>): Promise<T> {
+  const service = services.get(engine);
+  const kind = claimOwnerKind();
+  if (!service || service.stopping || !(service.consumer instanceof PersistenceConsumer)
+    || kind === 'serve' || RESIDENT_CONSUMER_KINDS.includes(kind)) return fn();
+  return service.consumer.withBackgroundEffectsPaused(fn);
+}
 /** Reset fixtures and drained lifecycle owners may discard a stopped service. */
 export async function disposePersistenceConsumer(engine: BrainEngine): Promise<void> {
   const service = services.get(engine);
