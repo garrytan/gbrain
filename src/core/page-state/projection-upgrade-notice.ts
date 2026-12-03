@@ -26,7 +26,7 @@ export async function projectionUpgradeNotice(engine: BrainEngine, opts: { human
     '',
     directiveBlock({
       why: `${backlog.sealable + backlog.reimport} image page(s) are queued for a text projection and out of search until sealed. ${sealing}${reimport}`.trimEnd(),
-      consent: opts.human ? undefined : 'ask the user before draining (the preview is read-only)',
+      consent: opts.human ? 'preview before draining (the preview is read-only)' : 'ask the user before draining (the preview is read-only)',
       actor: 'agent',
       next: opts.human
         ? 'gbrain projections drain --dry-run (read-only preview), then gbrain projections drain'

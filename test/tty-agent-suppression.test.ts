@@ -125,6 +125,13 @@ describe('lossless human renderers', () => {
     const h = directiveBlock({ why: 'Test', next: 'ask_user' }, { human: true });
     expect(h).toBe('Test\n');
     expect(h).not.toMatch(AGENT_MARKER_RE);
+
+    const freeNotice = humanBlock({ why: 'Reindex', consent: 'none (free: no model calls, no egress)' });
+    expect(freeNotice).not.toContain('Requires approval:');
+
+    const unattendedPaid = humanBlock({ why: 'Running under cap', consent: 'paid', next: 'run' });
+    expect(unattendedPaid).toContain('Cost/effects: paid');
+    expect(unattendedPaid).not.toContain('Requires approval:');
   });
 
   test('renderConsentRefusal keeps exit 3 and all fields without markers when human=true', () => {

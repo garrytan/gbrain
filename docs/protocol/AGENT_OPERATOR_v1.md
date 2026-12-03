@@ -1231,12 +1231,15 @@ instruction.
 
 gbrain prompts only when stdin and stdout are terminals, `CI` is unset and no
 agent-process marker is present (`CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`,
-`CODEX_SANDBOX`, `CODEX_CI`, `OPENCODE`, `OPENCODE_PID`).
+`CODEX_SANDBOX`, `CODEX_CI`, `OPENCODE`, `OPENCODE_PID`). Interactive human
+terminals (target stream is a TTY, no agent marker, `GBRAIN_AGENT_OUTPUT`
+unset) receive plain text without `[AGENT]` / `[SHOW USER]` tags.
 
 | Variable | Effect |
 |---|---|
 | `GBRAIN_NON_INTERACTIVE=1` | never prompt; prompts decline |
 | `GBRAIN_INTERACTIVE=1` | a human at this terminal answers prompts even under an agent process or `CI` |
+| `GBRAIN_AGENT_OUTPUT=1` | keep `[AGENT]` / `[SHOW USER]` blocks on a human TTY without an agent marker |
 | `GBRAIN_STDIN_TIMEOUT_MS=<ms>` | wait longer for the first byte of a piped payload (default 30 s) |
 
 Neither variable implies consent. A prompt that hits EOF or times out is a
