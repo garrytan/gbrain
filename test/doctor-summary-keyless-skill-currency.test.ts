@@ -15,6 +15,9 @@ import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { buildChecks, doctorReportRemote } from '../src/commands/doctor.ts';
 import { skillCurrencyCheck } from '../src/commands/doctor/skill-checks.ts';
+import { computeRemediationPlan } from '../src/core/remediation/plan.ts';
+import { runRemediation } from '../src/core/remediation/run.ts';
+import { printHumanReport } from '../src/core/doctor-remote.ts';
 import { findGbrainRoot } from '../src/core/skillpack/bundle.ts';
 import { makeDoctorHome, runGbrain, type DoctorHome } from './helpers/doctor-json-golden.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
@@ -73,7 +76,9 @@ describe('Prompt 1 A8: doctor default summary, keyless brain_score, and skill_cu
     expect(summaryLines.length).toBeLessThan(35);
     expect(summary.stdout).toContain('GBrain Health Check');
     expect(summary.stdout).toContain('Overall health score: 100/100. All checks passed.');
-    expect(summary.stdout).toContain('--verbose');
+    expect(summary.stdout).toContain('passing, info, or skipped');
+    expect(summary.stdout).toContain('re-run with `--verbose` to list all checks.');
+    expect(summary.stdout).not.toContain('run `gbrain doctor --verbose`');
     expect(summary.stdout).not.toContain('  [OK] ');
     expect(summary.stdout).not.toContain('  [INFO] ');
 
@@ -170,6 +175,10 @@ describe('Prompt 1 A8: doctor default summary, keyless brain_score, and skill_cu
     expect(enabledScore!.message).toContain('Brain score 65/100');
     expect(enabledScore!.message).toContain('embed 0/35');
 
+    // Remediation plan on a non-keyless brain without embeddings still reports 65/100.
+    const enabledPlan = await computeRemediationPlan(engine, { targetScore: 90 });
+    expect(enabledPlan.brain_score_current).toBe(65);
+
     // Enable keyless-by-choice in DB config: same brain now scores 100/100 ok!
     await engine.setConfig('embedding_disabled', 'true');
     const keylessChecks = await buildChecks(engine, ['--only', 'brain_score'], null);
@@ -177,6 +186,20 @@ describe('Prompt 1 A8: doctor default summary, keyless brain_score, and skill_cu
     expect(keylessScore).toBeDefined();
     expect(keylessScore!.status).toBe('ok');
     expect(keylessScore!.message).toBe('Brain score 100/100 (embed off by choice)');
+
+    // Remediation plan and run agree with doctor's rescaled 100/100 score on keyless-by-choice brains.
+    const keylessPlan = await computeRemediationPlan(engine, { targetScore: 90 });
+    expect(keylessPlan.brain_score_current).toBe(100);
+    expect(keylessPlan.max_reachable_score).toBe(100);
+    expect(keylessPlan.target_unreachable).toBe(false);
+    const keylessDryRun = await runRemediation(engine, { targetScore: 90, dryRun: true });
+    expect(keylessDryRun.brain_score_initial).toBe(100);
+    expect(keylessDryRun.brain_score_final).toBe(100);
+    expect(keylessDryRun.target_unreachable).toBeUndefined();
+    const keylessRun = await runRemediation(engine, { targetScore: 90, inlineJobs: true });
+    expect(keylessRun.brain_score_initial).toBe(100);
+    expect(keylessRun.brain_score_final).toBe(100);
+    expect(keylessRun.target_reached).toBe(true);
 
     // Remote doctor also stops penalizing disabled embeddings.
     const remote = await doctorReportRemote(engine);
@@ -226,5 +249,36 @@ describe('Prompt 1 A8: doctor default summary, keyless brain_score, and skill_cu
     const outsideCwd = skillCurrencyCheck(bundledSkills, { cwd: '/tmp' });
     expect(outsideCwd.status).toBe('ok');
     expect(outsideCwd.message).not.toContain('running inside the gbrain repo');
+  });
+
+  test('thin-client doctor human output hides passing checks by default and shows them with --verbose', () => {
+    const report = {
+      schema_version: 2 as const,
+      status: 'warn' as const,
+      mode: 'thin-client' as const,
+      mcp_url: 'https://brain.example.com/mcp',
+      issuer_url: 'https://brain.example.com',
+      oauth_client_id: 'client-1',
+      checks: [
+        { name: 'oauth_token', status: 'ok' as const, message: 'Token valid' },
+        { name: 'mcp_ping', status: 'warn' as const, message: 'Slow response' },
+      ],
+    };
+    const capture = (verbose: boolean) => {
+      const lines: string[] = [];
+      const orig = console.log;
+      console.log = (...args: unknown[]) => lines.push(args.join(' '));
+      try { printHumanReport(report, verbose); } finally { console.log = orig; }
+      return lines.join('\n');
+    };
+    const summaryOut = capture(false);
+    expect(summaryOut).toContain('mcp_ping: Slow response');
+    expect(summaryOut).not.toContain('oauth_token: Token valid');
+    expect(summaryOut).toContain('1 passing check hidden (2 total) — re-run with `--verbose` to list all checks.');
+
+    const verboseOut = capture(true);
+    expect(verboseOut).toContain('oauth_token: Token valid');
+    expect(verboseOut).toContain('mcp_ping: Slow response');
+    expect(verboseOut).not.toContain('passing check hidden');
   });
 });

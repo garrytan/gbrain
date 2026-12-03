@@ -23,11 +23,7 @@ export function printDoctorCheckLines(
   if (!showAll) {
     const hidden = checks.length - visible.length;
     if (hidden > 0) {
-      const infoHidden = checks.filter((c) => c.status === 'ok' && c.severity === 'info').length;
-      const okHidden = hidden - infoHidden;
-      const parts = [`${okHidden} passed`];
-      if (infoHidden > 0) parts.push(`${infoHidden} info/not-applicable`);
-      console.log(`  ${parts.join(', ')} (${checks.length} total) — run \`gbrain doctor --verbose\` to list all checks.`);
+      console.log(`  ${hidden} passing, info, or skipped ${hidden === 1 ? 'check' : 'checks'} hidden (${checks.length} total) — re-run with \`--verbose\` to list all checks.`);
     }
   }
 }

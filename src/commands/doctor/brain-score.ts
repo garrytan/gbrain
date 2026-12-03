@@ -1,8 +1,9 @@
 import type { BrainHealth } from '../../core/types.ts';
+import { effectiveBrainScore, KEYLESS_BRAIN_SCORE_MAX_RAW } from '../../core/brain-score-recommendations.ts';
 import type { Check } from '../doctor.ts';
 import { brainScorePlanFix } from './check-fix.ts';
 
-export const KEYLESS_BRAIN_SCORE_MAX_RAW = 65;
+export { KEYLESS_BRAIN_SCORE_MAX_RAW };
 
 export interface DoctorBrainScore {
   score: number;
@@ -36,13 +37,7 @@ export function computeDoctorBrainScore(
     return { score: rawScore, keyless: false, rawScore };
   }
 
-  const nonEmbed =
-    health.link_density_score! +
-    health.timeline_coverage_score! +
-    health.no_orphans_score! +
-    health.no_dead_links_score!;
-  const score = Math.min(100, Math.max(0, Math.round((nonEmbed / KEYLESS_BRAIN_SCORE_MAX_RAW) * 100)));
-  return { score, keyless: true, rawScore };
+  return { score: effectiveBrainScore(health, true), keyless: true, rawScore };
 }
 
 export function formatDoctorBrainScoreCheck(
