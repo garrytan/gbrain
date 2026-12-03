@@ -4,8 +4,8 @@
 
 use super::super::{Entry, read_entry, write_entry};
 use super::*;
-use crate::get_json;
 use crate::guest_promotions::{PromotionRecord, page_promoted, promotion_key};
+use crate::{get_json, put_json};
 
 const SLUG: &str = "notes/a";
 
@@ -172,13 +172,20 @@ fn delete_row_at(s: &Store, generation: u64, id: u8) {
     .unwrap();
 }
 
-/// The shape a brain followed by an older build has: row 6 replayed at generation 6, then the older row 5 at
-/// generation 4 over the same tuple, so the record names row 5 and both entries hold only their ids.
+/// The shape a brain followed by an older build has: rows 5 and 6 of one tuple, the record naming row 5 (that build let
+/// the older row's replay overwrite the record) and both entries holding only their ids.
 fn replayed_by_an_older_build() -> Store {
     let s = linked_pages();
     replay(&s, 6, 6);
     replay(&s, 4, 5);
-    assert_eq!(record(&s), Some(5), "the older replay took the record");
+    s.write(|tx| {
+        let mut stored =
+            get_json::<PromotionRecord>(&*tx, &promotion_key(7, "default", SLUG))?.unwrap();
+        stored.id = 5;
+        put_json(tx, &promotion_key(7, "default", SLUG), &stored)
+    })
+    .unwrap();
+    assert_eq!(record(&s), Some(5));
     old_entry(&s, 5);
     old_entry(&s, 6);
     s
@@ -247,4 +254,70 @@ fn holds_at(s: &Store, slug: &str) -> bool {
     get_json::<PromotionRecord>(&*s.read().unwrap(), &promotion_key(7, "default", slug))
         .unwrap()
         .is_some()
+}
+
+/// Row `id` of the tuple, promoted by `by`.
+fn promotion_by(id: u8, by: &str) -> SeedRow {
+    let mut r = promotion(&id.to_string());
+    r.insert("promoted_by_id".to_owned(), Some(by.to_owned()));
+    r
+}
+
+fn replay_by(s: &Store, generation: u64, id: u8, by: &str) {
+    s.replace_relation_rows(
+        SEED,
+        "guest_promotions",
+        generation,
+        &[key(id, &[("id", &id.to_string())])],
+        &[promotion_by(id, by)],
+        &[dig(id)],
+    )
+    .unwrap();
+}
+
+fn promoted_by(s: &Store) -> Option<String> {
+    get_json::<PromotionRecord>(&*s.read().unwrap(), &promotion_key(7, "default", SLUG))
+        .unwrap()
+        .map(|r| r.promoted_by_id)
+}
+
+#[test]
+fn an_older_generation_row_does_not_overwrite_the_record_of_a_newer_row_with_the_same_tuple() {
+    let s = linked_pages();
+    replay_by(&s, 6, 6, "newer");
+    replay_by(&s, 4, 5, "older");
+    assert_eq!(record(&s), Some(6), "the newer row keeps the record");
+    assert_eq!(promoted_by(&s).as_deref(), Some("newer"));
+    // The older row is still a row of the tuple: it holds the promotion when the newer one is deleted.
+    delete_row_at(&s, 7, 6);
+    assert!(holds(&s));
+    assert_eq!(record(&s), Some(5));
+    delete_row_at(&s, 8, 5);
+    assert!(!holds(&s));
+}
+
+#[test]
+fn a_newer_generation_row_overwrites_the_record_of_an_older_row_with_the_same_tuple() {
+    let s = linked_pages();
+    replay_by(&s, 4, 5, "older");
+    replay_by(&s, 6, 6, "newer");
+    assert_eq!(record(&s), Some(6));
+    assert_eq!(promoted_by(&s).as_deref(), Some("newer"));
+    replay_by(&s, 9, 5, "newest");
+    assert_eq!(
+        record(&s),
+        Some(5),
+        "a row replayed at a newer generation takes the record"
+    );
+    assert_eq!(promoted_by(&s).as_deref(), Some("newest"));
+}
+
+#[test]
+fn a_row_changed_at_an_older_generation_than_the_holder_leaves_the_holders_record_alone() {
+    let s = linked_pages();
+    replay_by(&s, 4, 5, "older");
+    replay_by(&s, 6, 6, "newer");
+    replay_by(&s, 5, 5, "changed");
+    assert_eq!(record(&s), Some(6));
+    assert_eq!(promoted_by(&s).as_deref(), Some("newer"));
 }

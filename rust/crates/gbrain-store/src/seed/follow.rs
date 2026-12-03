@@ -829,6 +829,12 @@ impl<'a> Apply<'a> {
     }
 
     fn import(&mut self, tx: &mut dyn KvWrite, todo: &Todo) -> Result<Outcome> {
+        // An older call never replaces the record of a newer row of the same promotion tuple.
+        if self.relation == "guest_promotions"
+            && remove_core::promotion_shadowed(&*tx, &todo.row, self.generation)?
+        {
+            return Ok(Outcome::Skipped);
+        }
         match (self.follow.replace, self.follow.remove) {
             (Replace::Custom(custom), _) => (custom.store)(
                 tx,

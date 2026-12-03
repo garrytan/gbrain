@@ -124,6 +124,16 @@ pub(crate) fn seed_promotion(
     Ok(true)
 }
 
+/// The record stored at one tuple, if any.
+pub(crate) fn stored_promotion(
+    read: &dyn KvRead,
+    page_id: u64,
+    target_source: &str,
+    target_slug: &str,
+) -> Result<Option<PromotionRecord>> {
+    get_json::<PromotionRecord>(read, &promotion_key(page_id, target_source, target_slug))
+}
+
 /// A stored promotion record with the tuple its key holds: `(guest page id, target source, target slug)`.
 pub(crate) type StoredPromotion = ((u64, String, String), PromotionRecord);
 

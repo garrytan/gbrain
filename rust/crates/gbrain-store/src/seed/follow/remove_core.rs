@@ -2,7 +2,7 @@
 
 use super::{Custom, Follow, Identity, Mode, Replace, number, text};
 use crate::error::Result;
-use crate::kv::KvWrite;
+use crate::kv::{KvRead, KvWrite};
 use crate::pages::{read_page_by_id, write_page};
 use crate::{keys, seed::Importer, seed::Losses, seed::Outcome, seed::decode::Row};
 use std::collections::BTreeSet;
@@ -420,6 +420,36 @@ fn remove_guest_promotion(tx: &mut dyn KvWrite, id: &Identity, _: Mode) -> Resul
     crate::guest_promotions::remove_promotion_at(
         tx, promotion, tuple.0, &tuple.1, &tuple.2, survivor,
     )
+}
+
+/// Whether an older call would overwrite the record of a newer row: the record at the row's tuple names another row
+/// whose entry is at a generation above the call's. The store keeps one record per tuple, so the older row is not
+/// stored; its entry still is (it holds the tuple when the newer row goes). A record whose row has no entry, or one at
+/// or below the call's generation, is replaced as before.
+pub(super) fn promotion_shadowed(read: &dyn KvRead, row: &Row, generation: u64) -> Result<bool> {
+    let (Some(id), Some(page), Some(source), Some(slug)) = (
+        row.id("id")?,
+        row.id("guest_page_id")?,
+        row.value("target_source_id"),
+        row.value("target_slug"),
+    ) else {
+        return Ok(false);
+    };
+    let Some(held) = crate::guest_promotions::stored_promotion(read, page, source, slug)? else {
+        return Ok(false);
+    };
+    if held.id == id {
+        return Ok(false);
+    }
+    let mut newest = 0;
+    super::for_each_entry(read, "guest_promotions", &mut |_, entry| {
+        if number::<u64>(&entry.identity, "id") == Some(held.id) {
+            newest = entry.generation;
+            return false;
+        }
+        true
+    })?;
+    Ok(newest > generation)
 }
 
 fn remove_client(tx: &mut dyn KvWrite, id: &Identity, _: Mode) -> Result<bool> {

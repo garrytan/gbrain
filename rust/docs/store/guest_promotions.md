@@ -29,6 +29,9 @@ names the smallest remaining row. An entry written before the identity carried t
 counts another entry with no tuple as a holder when that row owns no record of its own (a same-tuple row overwrote it), so
 a duplicate promotion is no longer lost on a delete before a reconcile pass. Until one ends, the record can stay
 a little longer than the primary's rows hold it, never shorter.
+A follow replay is generation-aware: a row replayed at an older generation than the row whose record holds the tuple does not
+replace that record's promoter, time or request (its digest entry is still stored, so it holds the tuple when the newer row
+is deleted); a row replayed at a newer generation does.
 
 Not reachable: `hidden` true. On Postgres a role that row-level security keeps from reading `guest_sources` reads it
 true and guest admission refuses with `writer_coordinator_required`; the store has no roles (named loss 32m-5 of
