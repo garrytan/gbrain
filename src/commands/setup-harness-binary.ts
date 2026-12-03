@@ -8,6 +8,11 @@
  *      `process.env.PATH` changes take effect; see #4325).
  *   2. Standard user-scoped install locations under `HOME` (macOS/Linux/Windows)
  *      that may not yet be on a non-interactive shell's PATH.
+ *   3. Process-scoped in-harness env markers (`CLAUDECODE` /
+ *      `CLAUDE_CODE_ENTRYPOINT` for Claude Code; `CODEX_SANDBOX` / `CODEX_CI`
+ *      for Codex — never `CODEX_HOME`, matching `src/core/interaction.ts`),
+ *      so running `gbrain setup` from inside a GUI harness whose PATH was
+ *      stripped still recognizes the active harness.
  *
  * A `~/.claude` or `~/.codex` config directory alone is never treated as an
  * installed binary because `gbrain setup` itself creates those directories.
@@ -23,12 +28,13 @@ export interface HarnessBinaryCheck {
   binary: 'claude' | 'codex';
   found: boolean;
   path: string | null;
-  source: 'path' | 'known_location' | 'not_found';
+  source: 'path' | 'known_location' | 'running_harness' | 'not_found';
 }
 
 export interface HarnessBinaryDeps {
   pathEnv?: string;
   home?: string;
+  env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
   which?: (bin: string, pathEnv: string) => string | null;
 }
@@ -53,23 +59,32 @@ function knownBinaryPaths(harness: BinaryHarnessId, home: string, platform: Node
           join(home, '.claude', 'local', 'claude.cmd'),
           join(home, '.claude', 'local', 'node_modules', '.bin', 'claude.cmd'),
           join(home, '.bun', 'bin', 'claude.exe'),
+          join(home, '.npm-global', 'bin', 'claude.cmd'),
         ]
       : [
           join(home, '.local', 'bin', 'claude'),
           join(home, '.claude', 'local', 'claude'),
           join(home, '.claude', 'local', 'node_modules', '.bin', 'claude'),
           join(home, '.bun', 'bin', 'claude'),
+          join(home, '.npm-global', 'bin', 'claude'),
         ];
   }
   return platform === 'win32'
     ? [
         join(home, '.local', 'bin', 'codex.exe'),
         join(home, '.bun', 'bin', 'codex.exe'),
+        join(home, '.npm-global', 'bin', 'codex.cmd'),
       ]
     : [
         join(home, '.local', 'bin', 'codex'),
         join(home, '.bun', 'bin', 'codex'),
+        join(home, '.npm-global', 'bin', 'codex'),
       ];
+}
+
+function isRunningInsideHarness(harness: BinaryHarnessId, env: NodeJS.ProcessEnv): boolean {
+  if (harness === 'claude-code') return Boolean(env.CLAUDECODE || env.CLAUDE_CODE_ENTRYPOINT);
+  return Boolean(env.CODEX_SANDBOX || env.CODEX_CI);
 }
 
 function isExecutableFile(p: string, platform: NodeJS.Platform): boolean {
@@ -94,19 +109,23 @@ function defaultWhich(bin: string, pathEnv: string): string | null {
 
 export function detectHarnessBinary(harness: BinaryHarnessId, deps: HarnessBinaryDeps = {}): HarnessBinaryCheck {
   const binary = HARNESS_BINARY_NAME[harness];
+  const env = deps.env ?? process.env;
   const platform = deps.platform ?? process.platform;
-  const pathEnv = deps.pathEnv ?? process.env.PATH ?? '';
+  const pathEnv = deps.pathEnv ?? env.PATH ?? '';
   const which = deps.which ?? defaultWhich;
   const onPath = which(binary, pathEnv);
   if (onPath) return { binary, found: true, path: onPath, source: 'path' };
 
   const home = deps.home !== undefined
     ? deps.home
-    : (process.env.HOME?.trim() || (platform === 'win32' ? process.env.USERPROFILE?.trim() : undefined) || homedir());
+    : (env.HOME?.trim() || (platform === 'win32' ? env.USERPROFILE?.trim() : undefined) || homedir());
   for (const candidate of knownBinaryPaths(harness, home, platform)) {
     if (isExecutableFile(candidate, platform)) {
       return { binary, found: true, path: candidate, source: 'known_location' };
     }
+  }
+  if (isRunningInsideHarness(harness, env)) {
+    return { binary, found: true, path: null, source: 'running_harness' };
   }
   return { binary, found: false, path: null, source: 'not_found' };
 }

@@ -45,6 +45,17 @@ function cleanPathFor(b: Box): string {
   return `${dir}:/usr/bin:/bin`;
 }
 
+function cleanEnvFor(b: Box, extra: Record<string, string> = {}): Record<string, string> {
+  return {
+    PATH: cleanPathFor(b),
+    CLAUDECODE: '',
+    CLAUDE_CODE_ENTRYPOINT: '',
+    CODEX_SANDBOX: '',
+    CODEX_CI: '',
+    ...extra,
+  };
+}
+
 function installFakeBinary(dir: string, name: string): string {
   mkdirSync(dir, { recursive: true });
   const binPath = join(dir, name);
@@ -60,18 +71,49 @@ describe('detectHarnessBinary (unit)', () => {
     writeFileSync(join(home, '.claude.json'), '{}');
     writeFileSync(join(home, '.claude', 'settings.json'), '{}');
 
-    expect(detectHarnessBinary('claude-code', { pathEnv: '', home, platform: 'linux' })).toEqual({
+    expect(detectHarnessBinary('claude-code', { pathEnv: '', home, env: {}, platform: 'linux' })).toEqual({
       binary: 'claude',
       found: false,
       path: null,
       source: 'not_found',
     });
-    expect(detectHarnessBinary('codex', { pathEnv: '', home, platform: 'linux' })).toEqual({
+    expect(detectHarnessBinary('codex', { pathEnv: '', home, env: { CODEX_HOME: join(home, '.codex') }, platform: 'linux' })).toEqual({
       binary: 'codex',
       found: false,
       path: null,
       source: 'not_found',
     });
+  });
+
+  test('detects running harness via process markers even when binary is off PATH', () => {
+    const home = unitHome();
+    expect(detectHarnessBinary('claude-code', { pathEnv: '', home, env: { CLAUDECODE: '1' }, platform: 'linux' })).toEqual({
+      binary: 'claude',
+      found: true,
+      path: null,
+      source: 'running_harness',
+    });
+    expect(detectHarnessBinary('claude-code', { pathEnv: '', home, env: { CLAUDE_CODE_ENTRYPOINT: 'cli' }, platform: 'linux' })).toEqual({
+      binary: 'claude',
+      found: true,
+      path: null,
+      source: 'running_harness',
+    });
+    expect(detectHarnessBinary('codex', { pathEnv: '', home, env: { CODEX_SANDBOX: '1' }, platform: 'linux' })).toEqual({
+      binary: 'codex',
+      found: true,
+      path: null,
+      source: 'running_harness',
+    });
+    expect(detectHarnessBinary('codex', { pathEnv: '', home, env: { CODEX_CI: '1' }, platform: 'linux' })).toEqual({
+      binary: 'codex',
+      found: true,
+      path: null,
+      source: 'running_harness',
+    });
+    // Cross-harness marker never counts for the other harness
+    expect(detectHarnessBinary('codex', { pathEnv: '', home, env: { CLAUDECODE: '1' }, platform: 'linux' }).found).toBe(false);
+    expect(detectHarnessBinary('claude-code', { pathEnv: '', home, env: { CODEX_SANDBOX: '1' }, platform: 'linux' }).found).toBe(false);
   });
 
   test('detects claude and codex on PATH first', () => {
@@ -100,10 +142,11 @@ describe('detectHarnessBinary (unit)', () => {
       ['.claude', 'local', 'claude'],
       ['.claude', 'local', 'node_modules', '.bin', 'claude'],
       ['.bun', 'bin', 'claude'],
+      ['.npm-global', 'bin', 'claude'],
     ]) {
       const home = unitHome();
       const target = installFakeBinary(join(home, ...rel.slice(0, -1)), rel.at(-1)!);
-      expect(detectHarnessBinary('claude-code', { pathEnv: '', home, platform: 'linux' })).toEqual({
+      expect(detectHarnessBinary('claude-code', { pathEnv: '', home, env: {}, platform: 'linux' })).toEqual({
         binary: 'claude',
         found: true,
         path: target,
@@ -114,10 +157,11 @@ describe('detectHarnessBinary (unit)', () => {
     for (const rel of [
       ['.local', 'bin', 'codex'],
       ['.bun', 'bin', 'codex'],
+      ['.npm-global', 'bin', 'codex'],
     ]) {
       const home = unitHome();
       const target = installFakeBinary(join(home, ...rel.slice(0, -1)), rel.at(-1)!);
-      expect(detectHarnessBinary('codex', { pathEnv: '', home, platform: 'linux' })).toEqual({
+      expect(detectHarnessBinary('codex', { pathEnv: '', home, env: {}, platform: 'linux' })).toEqual({
         binary: 'codex',
         found: true,
         path: target,
@@ -139,7 +183,7 @@ describe('detectHarnessBinary (unit)', () => {
     mkdirSync(join(home, '.bun', 'bin'), { recursive: true });
     symlinkSync(join(home, 'does-not-exist'), join(home, '.bun', 'bin', 'claude'));
 
-    expect(detectHarnessBinary('claude-code', { pathEnv: '', home, platform: 'linux' })).toEqual({
+    expect(detectHarnessBinary('claude-code', { pathEnv: '', home, env: {}, platform: 'linux' })).toEqual({
       binary: 'claude',
       found: false,
       path: null,
@@ -230,7 +274,7 @@ describe('detectHarnessBinary (unit)', () => {
 describe('gbrain setup: harness binary detection (CLI)', () => {
   test('setup claude-code without claude binary writes config, never claims Claude Code is wired now, and reports next install step', async () => {
     const b = box();
-    const env = { PATH: cleanPathFor(b) };
+    const env = cleanEnvFor(b);
 
     const dry = await setup(b, ['claude-code', '--dry-run'], env);
     expect(dry.exitCode, dry.stderr).toBe(0);
@@ -261,7 +305,7 @@ describe('gbrain setup: harness binary detection (CLI)', () => {
 
   test('setup claude-code --json without claude binary reports harness_binary.found=false and truthful first_run_decisions', async () => {
     const b = box();
-    const env = { PATH: cleanPathFor(b) };
+    const env = cleanEnvFor(b);
 
     const r = await setup(b, ['claude-code', '--json'], env);
     expect(r.exitCode, r.stderr).toBe(0);
@@ -288,14 +332,15 @@ describe('gbrain setup: harness binary detection (CLI)', () => {
     });
     expect(init.exitCode, init.stderr).toBe(0);
 
-    const human = await setup(b, ['claude-code'], { PATH: path });
+    const env = cleanEnvFor(b, { PATH: path });
+    const human = await setup(b, ['claude-code'], env);
     expect(human.exitCode, human.stderr).toBe(0);
     expect(human.stdout).not.toContain('Claude Code is wired, so memory works now');
     expect(human.stdout).not.toContain('gbrain is set up, so memory works now');
     expect(human.stdout).toContain('Harness: Claude Code (`claude`) was not found');
     expect(human.stdout).toContain('Next: install Claude Code');
 
-    const jsonRes = await setup(b, ['claude-code', '--json'], { PATH: path });
+    const jsonRes = await setup(b, ['claude-code', '--json'], env);
     expect(jsonRes.exitCode, jsonRes.stderr).toBe(0);
     expect(jsonRes.doc.harness_binary).toEqual({ binary: 'claude', found: false, path: null, source: 'not_found' });
   });
@@ -330,7 +375,7 @@ describe('gbrain setup: harness binary detection (CLI)', () => {
   test('setup claude-code detects claude in standard install location (~/.local/bin/claude) even when absent from PATH', async () => {
     const b = box();
     const localClaude = installFakeBinary(join(b.home, '.local', 'bin'), 'claude');
-    const r = await setup(b, ['claude-code', '--json'], { PATH: cleanPathFor(b) });
+    const r = await setup(b, ['claude-code', '--json'], cleanEnvFor(b));
     expect(r.exitCode, r.stderr).toBe(0);
     expect(r.doc.harness_binary).toEqual({
       binary: 'claude',
@@ -342,9 +387,39 @@ describe('gbrain setup: harness binary detection (CLI)', () => {
     expect(bundle.user_message).toContain('Claude Code is wired, so memory works now');
   });
 
+  test('setup claude-code invoked inside Claude Code (CLAUDECODE=1) with clean PATH treats harness as present', async () => {
+    const b = box();
+    const r = await setup(b, ['claude-code', '--json'], cleanEnvFor(b, { CLAUDECODE: '1' }));
+    expect(r.exitCode, r.stderr).toBe(0);
+    expect(r.doc.harness_binary).toEqual({
+      binary: 'claude',
+      found: true,
+      path: null,
+      source: 'running_harness',
+    });
+    const bundle = r.doc.notices.find((n: any) => n.code === 'first_run_decisions');
+    expect(bundle.user_message).toContain('Claude Code is wired, so memory works now');
+  });
+
+  test('setup codex human output and re-run without codex binary report truthfully', async () => {
+    const b = box();
+    const env = cleanEnvFor(b);
+    const first = await setup(b, ['codex'], env);
+    expect(first.exitCode, first.stderr).toBe(0);
+    expect(first.stdout).toContain('Harness: Codex (`codex`) was not found');
+    expect(first.stdout).toContain('Next: install Codex');
+    expect(first.stdout).not.toContain('Codex is wired, so memory works now');
+
+    const rerun = await setup(b, ['codex'], env);
+    expect(rerun.exitCode, rerun.stderr).toBe(0);
+    expect(rerun.stdout).not.toContain('this install is already wired');
+    expect(rerun.stdout).toContain('Harness: Codex (`codex`) was not found');
+    expect(rerun.stdout).toContain('Next: install Codex');
+  });
+
   test('setup codex without codex binary vs with codex binary reports truthfully', async () => {
     const bMissing = box();
-    const missingRes = await setup(bMissing, ['codex', '--json'], { PATH: cleanPathFor(bMissing) });
+    const missingRes = await setup(bMissing, ['codex', '--json'], cleanEnvFor(bMissing));
     expect(missingRes.exitCode, missingRes.stderr).toBe(0);
     expect(existsSync(codexToml(bMissing))).toBe(true);
     expect(missingRes.doc.harness_binary).toEqual({
