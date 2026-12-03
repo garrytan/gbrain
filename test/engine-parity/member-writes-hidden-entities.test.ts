@@ -18,7 +18,7 @@
  */
 import { describe, expect } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { MEMBER_KEY_SERVED_STOP, MultiuserStopError, parityArms, rustArmMultiuser } from './harness.ts';
+import { MEMBER_KEY_SERVED_STOP, MultiuserStopError, SESSION_REFUSAL_CODE, SESSION_REFUSAL_MESSAGE, parityArms, rustArmMultiuser } from './harness.ts';
 import { FIXTURE_MEMBER, FIXTURE_OWNER, bindKey } from './bound-key.ts';
 import { addGroup, bindCredential, legacyTokenByName } from '../../src/core/access/members.ts';
 import { testBackends } from '../helpers/test-backends.ts';
@@ -305,7 +305,11 @@ describe('a member\'s calls that find a private page by name or by subject', () 
 
   // A remote caller that gives a readable subject its role re-places the records about it; a second subject it cannot read
   // weighs on that exactly as a missing page does, in the reply's records_replaced and in what is written.
+  // A multi-user brain names an owner and opens no session for a key bound to no member, so on those runs the case ends on
+  // that refusal with nothing rewritten.
   parityTest('household_add with about_role re-places records as if a second subject the caller cannot read were missing', {
+    rustMultiuserStop: { code: SESSION_REFUSAL_CODE, message: SESSION_REFUSAL_MESSAGE, owner: 'multi-user sessions: unbound keys', due: '2026-12-31',
+      noEffect: async (engine) => { expect(await engine.getPage('household/supplies/soap-0')).toBeNull(); } },
     methods: ['putPage', 'insertAccessToken', 'getPage'], timeout: 120_000,
   }, async (engine) => {
     const CHILD = 'people/child-example';
@@ -330,6 +334,7 @@ describe('a member\'s calls that find a private page by name or by subject', () 
           request_id: randomUUID(), _meta: { hot_memory: 'off' } });
         const text = result.content[0]?.text ?? '';
         const body = JSON.parse(text || '{}');
+        if (result.isError && rustArmMultiuser() !== 'off' && body.code === SESSION_REFUSAL_CODE && body.message === SESSION_REFUSAL_MESSAGE) throw new MultiuserStopError(body.code, body.message);
         const after = await engine.getPage(t.record);
         out.push({ isError: result.isError ?? false, code: body.code ?? null, replaced: (body.records_replaced ?? []).map((s: string) => s === t.record ? '<record>' : s),
           audience: after?.frontmatter?.household_audience ?? null, rewritten: String(after?.updated_at) !== String(before?.updated_at) });
