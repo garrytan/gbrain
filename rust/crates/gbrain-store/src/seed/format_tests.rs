@@ -277,18 +277,30 @@ fn a_store_at_a_number_this_build_does_not_know_is_refused_and_changes_no_byte()
                 .err()
                 .unwrap_or_else(|| panic!("format {unknown} must be refused"));
             assert_eq!(error.code, crate::error::FORMAT_UNKNOWN, "format {unknown}");
-            assert!(
-                error.message.contains(&format!("store format {unknown},")),
-                "{}",
-                error.message
-            );
-            assert!(
-                error
-                    .message
-                    .contains("[1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 19, 20]"),
-                "{}",
-                error.message
-            );
+            if unknown == crate::format::LOG_FORMAT_VERSION {
+                // On the multi-user trunk 18 is the commit log format: a writable open without the
+                // log is refused with its own sentence, and still changes no byte.
+                assert!(
+                    error
+                        .message
+                        .contains("this brain keeps a commit log (store format 18)"),
+                    "{}",
+                    error.message
+                );
+            } else {
+                assert!(
+                    error.message.contains(&format!("store format {unknown},")),
+                    "{}",
+                    error.message
+                );
+                assert!(
+                    error
+                        .message
+                        .contains("[1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 19, 20]"),
+                    "{}",
+                    error.message
+                );
+            }
             assert!(error.message.ends_with("nothing was changed"));
             let after: Vec<_> = ["records.redb", FORMAT_FILE]
                 .iter()
@@ -301,7 +313,13 @@ fn a_store_at_a_number_this_build_does_not_know_is_refused_and_changes_no_byte()
             // The read-only open refuses it as well.
             if !without_format_file {
                 let error = Store::open_dir_read_only(&dir).err().expect("read-only");
-                assert_eq!(error.code, crate::error::FORMAT_UNKNOWN, "format {unknown}");
+                // On the trunk 18 is known: a record that names it but holds no log is a corrupt record.
+                let code = if unknown == crate::format::LOG_FORMAT_VERSION {
+                    crate::error::STORE_CORRUPT
+                } else {
+                    crate::error::FORMAT_UNKNOWN
+                };
+                assert_eq!(error.code, code, "format {unknown}");
             }
         }
         clean(&dir);

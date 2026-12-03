@@ -563,9 +563,14 @@ impl Store {
         // is known off; when it cannot be known yet, the open below decides before any write.
         let log_on =
             options.multiuser_writes.commit_log && (options.multiuser || config_on || !readable);
-        // A commit log brain (or one whose switch to the log was under way) is never opened for
-        // writing without the log: nothing may commit that the log would miss.
-        if existing.as_ref().is_some_and(|f| f.log.is_some()) && !log_on {
+        // A commit log brain (or one whose switch to the log was under way, or whose record names the
+        // log format at all) is never opened for writing without the log: nothing may commit that the
+        // log would miss, and the refusal comes before the record file is opened, so no byte changes.
+        if existing
+            .as_ref()
+            .is_some_and(|f| f.log.is_some() || f.format_version == LOG_FORMAT_VERSION)
+            && !log_on
+        {
             return Err(log_required());
         }
         if existing.is_none() {
@@ -576,7 +581,8 @@ impl Store {
                 peeked.and_then(|b| serde_json::from_slice::<StoredFormat>(&b).ok())
             {
                 format::check_version_in(stored.format_version, known)?;
-                if stored.log.is_some() && !log_on {
+                if (stored.log.is_some() || stored.format_version == LOG_FORMAT_VERSION) && !log_on
+                {
                     return Err(log_required());
                 }
             }
