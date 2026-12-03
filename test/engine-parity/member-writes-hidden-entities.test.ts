@@ -201,6 +201,39 @@ describe('a member\'s calls that find a private page by name or by subject', () 
     } finally { await live.close(); }
   });
 
+  // The owner speaking for itself reads a page whose lineage is owner-only (derived from an owner-only source) when
+  // household_add places the record, so the stored record is placed as the reply named. Lineage rows are written by SQL,
+  // which the Rust arm refuses (requires raw_sql).
+  parityTest('household_add by the owner on behalf of itself about a page derived from an owner-only source stores the placement its reply names', {
+    requires: 'raw_sql', methods: ['putPage', 'insertAccessToken', 'getPage'], timeout: 120_000,
+  }, async (engine) => {
+    const CHILD = 'people/child-example';
+    const TEAM = 'team-a-example';
+    const OWNER_KEY = 'tok-owner-lineage';
+    await put(engine, CHILD, { household_role: 'child' }, { title: 'Child Example' });
+    await memberKey(engine);
+    await addGroup(engine, TEAM, [FIXTURE_MEMBER]);
+    await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('vault', 'vault', '{"owner_only":true}'::jsonb)`);
+    const [origin] = await engine.executeRaw<{ id: number }>(`INSERT INTO pages (slug, type, title, source_id) VALUES ('notes/vault-origin', 'note', 'Vault origin', 'vault') RETURNING id`);
+    const [child] = await engine.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE slug = $1 AND source_id = 'default'`, [CHILD]);
+    await engine.executeRaw(`INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id) VALUES ('pages', $1, 'pages', $2, 'default')`,
+      [String(child!.id), String(origin!.id)]);
+    await engine.insertAccessToken({ name: `owner-${OWNER_KEY}`, token_hash: hashToken(OWNER_KEY), scopes: ['read', 'write'], permissions: {}, source_grant: 'default',
+      source_id: null, federated_read: null, allowed_operations: null, takes_holders: null } as never);
+    await bindKey(engine, { token: `owner-${OWNER_KEY}` }, 'owner');
+    await bindCredential(engine, await legacyTokenByName(engine, `owner-${OWNER_KEY}`), { mayActFor: [`member:${FIXTURE_OWNER}`] });
+    const live = await startServeHttp(engine, { surface: 'full' });
+    try {
+      const result = await callTool(live.base, OWNER_KEY, 'household_add', { kind: 'deadline', title: 'tickets-example', due: '2027-01-15', team: TEAM, about: [CHILD],
+        request_id: randomUUID(), _meta: { hot_memory: 'off' } }, { 'X-Gbrain-On-Behalf-Of': FIXTURE_OWNER });
+      const body = JSON.parse(result.content[0]?.text || '{}');
+      expect({ isError: result.isError ?? false, basis: body.placement_basis }).toEqual({ isError: false, basis: 'child_subject' });
+      const stored = await engine.getPage(body.slug as string);
+      expect({ reply: body.audience, stored: stored?.frontmatter?.household_audience }).toEqual({ reply: 'adults', stored: 'adults' });
+      return { audience: body.audience, basis: body.placement_basis, readers: stored?.frontmatter?.readable_by ?? null };
+    } finally { await live.close(); }
+  });
+
   // A deleted subject classifies nothing: a record about it stays with the adults, the way a record about a missing page does.
   parityTest('household_add about deleted subject pages, with no about_role, places each record as a record about a missing page', {
     rustMultiuserStop: MEMBER_KEY_SERVED_STOP(), methods: [...METHODS, 'softDeletePage'], timeout: 120_000,
