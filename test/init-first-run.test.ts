@@ -186,14 +186,14 @@ describe('setupFirstRunNotices (gbrain setup <harness>)', () => {
     expect(claude.user_message).not.toContain('Claude Code is wired, so memory works now');
     expect(claude.why).toContain('no `claude` binary was found');
     expect(claude.user_message).toContain('gbrain is set up and Claude Code config files were written, but no `claude` binary was found');
-    expect(claude.user_message).toContain('Install Claude Code, then open a new Claude Code session');
+    expect(claude.user_message).toContain('Install Claude Code (or add `claude` to PATH if it is already installed elsewhere), then open a new Claude Code session');
     expect(claude.user_message).toContain(costMatrixSentence());
 
     const [codex] = setupFirstRunNotices(fromInit({ searchMode }), 'Codex', { harnessInstalled: false, harnessBinary: 'codex' });
     expect(codex.why).not.toContain('Codex is wired, so memory works now');
     expect(codex.user_message).not.toContain('Codex is wired, so memory works now');
     expect(codex.why).toContain('no `codex` binary was found');
-    expect(codex.user_message).toContain('Install Codex, then start a new Codex session');
+    expect(codex.user_message).toContain('Install Codex (or add `codex` to PATH if it is already installed elsewhere), then start a new Codex session');
   });
 
   test('nothing left to relay → no notice; foreign or missing notices are ignored', () => {

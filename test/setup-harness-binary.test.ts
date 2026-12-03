@@ -214,11 +214,19 @@ describe('detectHarnessBinary (unit)', () => {
     expect(harnessUnchangedLine('claude-code', missing)).toContain('no `claude` binary was found');
 
     expect(harnessFinishLines('claude-code', missing, { state: false, remove: false, dryRun: true })).toEqual([
-      'Harness: Claude Code (`claude`) was not found on PATH or in standard install locations; previewing config writes only.',
+      'Harness: Claude Code (`claude`) was not found on PATH or in standard user install locations; previewing config writes only.',
     ]);
     expect(harnessFinishLines('claude-code', missing, { state: false, remove: false, dryRun: false })).toEqual([
-      'Harness: Claude Code (`claude`) was not found on PATH or in standard install locations; Claude Code wiring did not complete.',
+      'Harness: Claude Code (`claude`) was not found on PATH or in standard user install locations; Claude Code wiring did not complete.',
     ]);
+    const missingWired = harnessFinishLines('claude-code', missing, { state: true, remove: false, dryRun: false, name: 'work' });
+    expect(missingWired.join('\n')).not.toContain('not installed yet');
+    expect(missingWired.join('\n')).toContain('add `claude` to PATH if it is already installed elsewhere');
+    expect(missingWired.join('\n')).toContain('/mcp lists work.');
+    const codexMissing = { binary: 'codex' as const, found: false, path: null, source: 'not_found' as const };
+    const codexWired = harnessFinishLines('codex', codexMissing, { state: true, remove: false, dryRun: false, name: 'work' });
+    expect(codexWired.join('\n')).toContain('add `codex` to PATH if it is already installed elsewhere');
+    expect(codexWired.join('\n')).toContain('/mcp lists work.');
     expect(harnessFinishLines('claude-code', missing, { state: true, remove: true, dryRun: false })).toEqual([]);
     expect(harnessFinishLines('claude-code', present, { state: true, remove: false, dryRun: false })).toEqual([
       'Next: open a new Claude Code session (config is read at session start) and check that /mcp lists gbrain.',

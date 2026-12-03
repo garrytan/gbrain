@@ -133,47 +133,48 @@ export function detectHarnessBinary(harness: BinaryHarnessId, deps: HarnessBinar
 /** Human-readable line when an idempotent setup re-run had nothing to write. */
 export function harnessUnchangedLine(harness: BinaryHarnessId, check: HarnessBinaryCheck): string {
   if (check.found) return 'Nothing changed: this install is already wired.';
-  return `Nothing changed: ${HARNESS_DISPLAY_NAME[harness]} config files are already written (no \`${check.binary}\` binary was found on PATH or in standard install locations).`;
+  return `Nothing changed: ${HARNESS_DISPLAY_NAME[harness]} config files are already written (no \`${check.binary}\` binary was found on PATH or in standard user install locations).`;
 }
 
 /** Human-readable Harness status + Next lines for `gbrain setup` finish(). */
 export function harnessFinishLines(
   harness: BinaryHarnessId,
   check: HarnessBinaryCheck | undefined,
-  opts: { state: boolean; remove: boolean; dryRun: boolean },
+  opts: { state: boolean; remove: boolean; dryRun: boolean; name?: string },
 ): string[] {
   if (opts.remove) return [];
   const missing = check !== undefined && !check.found;
+  const mcpName = opts.name?.trim() || 'gbrain';
   const lines: string[] = [];
   if (missing) {
     const label = HARNESS_DISPLAY_NAME[harness];
     lines.push(opts.dryRun
-      ? `Harness: ${label} (\`${check.binary}\`) was not found on PATH or in standard install locations; previewing config writes only.`
+      ? `Harness: ${label} (\`${check.binary}\`) was not found on PATH or in standard user install locations; previewing config writes only.`
       : opts.state
-        ? `Harness: ${label} (\`${check.binary}\`) was not found on PATH or in standard install locations. Brain and config files are ready, but ${label} is not installed yet.`
-        : `Harness: ${label} (\`${check.binary}\`) was not found on PATH or in standard install locations; ${label} wiring did not complete.`);
+        ? `Harness: ${label} (\`${check.binary}\`) was not found on PATH or in standard user install locations. Brain and config files are ready; install ${label} (or add \`${check.binary}\` to PATH if it is already installed elsewhere) before starting a session.`
+        : `Harness: ${label} (\`${check.binary}\`) was not found on PATH or in standard user install locations; ${label} wiring did not complete.`);
   }
   if (opts.state) {
     if (harness === 'codex') {
       lines.push(missing
-        ? 'Next: install Codex (`codex` was not found on PATH), then start a new Codex session (config and hooks are read at session start) and check that /mcp lists gbrain.'
-        : 'Next: start a new Codex session (config and hooks are read at session start) and check that /mcp lists gbrain.');
+        ? `Next: install Codex (or add \`codex\` to PATH if it is already installed elsewhere), then start a new Codex session (config and hooks are read at session start) and check that /mcp lists ${mcpName}.`
+        : `Next: start a new Codex session (config and hooks are read at session start) and check that /mcp lists ${mcpName}.`);
     } else {
       lines.push(missing
-        ? 'Next: install Claude Code (`claude` was not found on PATH), then open a new Claude Code session (config is read at session start) and check that /mcp lists gbrain.'
-        : 'Next: open a new Claude Code session (config is read at session start) and check that /mcp lists gbrain.');
+        ? `Next: install Claude Code (or add \`claude\` to PATH if it is already installed elsewhere), then open a new Claude Code session (config is read at session start) and check that /mcp lists ${mcpName}.`
+        : `Next: open a new Claude Code session (config is read at session start) and check that /mcp lists ${mcpName}.`);
     }
   }
   return lines;
 }
 
-/** Truthful first-run opening when the target harness CLI is not installed yet. */
+/** Truthful first-run opening when the target harness CLI was not found on PATH or user install dirs. */
 export function missingHarnessFirstRunLead(harnessLabel: string, binary: string): { why: string; userLead: string } {
   const openVerb = harnessLabel === 'Codex' ? 'start' : 'open';
   return {
-    why: `The brain is ready and ${harnessLabel} config files were written, but no \`${binary}\` binary was found on PATH or in standard install locations, so ${harnessLabel} is not installed yet. `
-      + `Do not tell the user ${harnessLabel} is wired or that memory works in ${harnessLabel} now; tell them the brain and config files are ready and they need to install ${harnessLabel} first.`,
-    userLead: `gbrain is set up and ${harnessLabel} config files were written, but no \`${binary}\` binary was found on PATH or in standard install locations. Install ${harnessLabel}, then ${openVerb} a new ${harnessLabel} session so it picks up gbrain.`,
+    why: `The brain is ready and ${harnessLabel} config files were written, but no \`${binary}\` binary was found on PATH or in standard user install locations. `
+      + `Do not tell the user ${harnessLabel} is wired or that memory works in ${harnessLabel} now; tell them the brain and config files are ready, and to install ${harnessLabel} (or add \`${binary}\` to PATH if it is already installed elsewhere) first.`,
+    userLead: `gbrain is set up and ${harnessLabel} config files were written, but no \`${binary}\` binary was found on PATH or in standard user install locations. Install ${harnessLabel} (or add \`${binary}\` to PATH if it is already installed elsewhere), then ${openVerb} a new ${harnessLabel} session so it picks up gbrain.`,
   };
 }
 
@@ -195,14 +196,14 @@ export function rewriteMissingHarnessNotices(
   const wired = opts.wired ?? true;
   const targetLead = dryRun
     ? {
-        why: `Dry run only: no files were written. No \`${check.binary}\` binary was found on PATH or in standard install locations, so ${label} is not installed yet.`,
-        userLead: `Dry run only: no files were written, and no \`${check.binary}\` binary was found on PATH or in standard install locations.`,
+        why: `Dry run only: no files were written. No \`${check.binary}\` binary was found on PATH or in standard user install locations.`,
+        userLead: `Dry run only: no files were written, and no \`${check.binary}\` binary was found on PATH or in standard user install locations.`,
       }
     : wired
       ? writtenLead
       : {
-          why: `The brain is ready, but no \`${check.binary}\` binary was found on PATH or in standard install locations and ${label} wiring did not complete. Tell the user to install ${label} and resolve the wiring error above.`,
-          userLead: `gbrain created the brain, but no \`${check.binary}\` binary was found on PATH or in standard install locations and ${label} wiring did not complete. Install ${label}, then fix the wiring error above.`,
+          why: `The brain is ready, but no \`${check.binary}\` binary was found on PATH or in standard user install locations and ${label} wiring did not complete. Tell the user to install ${label} (or add \`${check.binary}\` to PATH if it is already installed elsewhere) and resolve the wiring error above.`,
+          userLead: `gbrain created the brain, but no \`${check.binary}\` binary was found on PATH or in standard user install locations and ${label} wiring did not complete. Install ${label} (or add \`${check.binary}\` to PATH if it is already installed elsewhere), then fix the wiring error above.`,
         };
   const whyPrefixes = dryRun || !wired ? ['Setup is complete and memory works now.', writtenLead.why] : ['Setup is complete and memory works now.'];
   const msgPrefixes = dryRun || !wired ? ['gbrain is set up, so memory works now.', writtenLead.userLead] : ['gbrain is set up, so memory works now.'];
