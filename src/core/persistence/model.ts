@@ -45,11 +45,12 @@ export interface WriteAuthority {
    */
   ownerWrite?: string;
   /**
-   * Whether the request read as the brain owner (CallerAccess.owner) when it was admitted. A stored write reads
-   * owner-only lineage as the owner only when this is set and the live owner checks still hold, so a key bound to the
-   * owner after admission, or a request that could not read the owner policy, gains no owner reads at storage.
+   * Whether a remote request read as the brain owner (CallerAccess.owner) when it was admitted. A stored write reads
+   * owner-only lineage as the owner only while the live owner checks hold, and never when this is false, so a key bound
+   * to the owner after admission, or a request that could not read the owner policy, gains no owner reads at storage.
+   * Absent on writes admitted before it was recorded; those are judged by the live owner checks alone.
    */
-  ownerReads?: true;
+  ownerReads?: boolean;
   databaseOnlyReason?: 'subagent_sandbox' | 'disabled_by_config' | 'no_repo_configured' | 'relative_root' | 'connector_database' | 'unbound_source' | 'overwrite_restore' | 'detached' | 'private_derived' | 'entity_page_missing' | 'foreign_checkout';
   autoLinkTrusted?: boolean;
   restrictedNamespace?: boolean;
