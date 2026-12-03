@@ -48,10 +48,10 @@ number Postgres prints for it.
   hours is `created_at >= now() - 0`, so a receipt stamped at the read's own moment is counted; a negative window starts
   after that moment and holds nothing. The TypeScript SQL (`src/core/engine-sql/decide-store.ts`) has no earlier guard
   for either case, and nor does the Rust store.
-- Known limit: Postgres's `now()` is the start of the transaction, so on Postgres a zero window also counts a receipt
-  written earlier in the same transaction. The Rust store has no transaction-start clock: it compares against the
-  clock when the read runs, so it counts only a receipt stamped in that same microsecond, and a receipt written
-  earlier in the same transaction falls outside a zero window.
+- Inside a transaction, `now()` is the time the transaction began, on Postgres and on Rust alike: a store bound to a
+  transaction reads one clock for the whole transaction (`TransactionClock`, `transactions.rs`), and receipt writes and
+  window reads both use it. So a zero window also counts a receipt written earlier in the same transaction. Outside a
+  transaction each call reads the clock when it runs.
 - Days are 24 hours (no daylight-saving nuance).
 - The SQL does not pin text orderings to `COLLATE "C"` (the calibration list, the receipt stats and slot usage, and the
   replay read order by `slot`, `decision_id` and similar text columns as written). PGLite and the Rust store sort text
