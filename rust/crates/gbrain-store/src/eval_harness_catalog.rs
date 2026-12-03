@@ -311,6 +311,10 @@ const MAPPED: &[Mapped] = &[
 /// row is the one mapped to `page_aliases`, so its alias text is read with it.
 const ALIAS_ROW: u8 = 0x02;
 const ALIAS_BY_PAGE: u8 = 0x03;
+/// The `slug_aliases` row (`k 0x01 source \0 alias_slug`) and the `slug_rename_history` row
+/// (`k 0x06 source \0 old_slug \0 new_slug`), aliases.rs.
+const SLUG_ALIAS: u8 = 0x01;
+const RENAME_HISTORY: u8 = 0x06;
 /// The sub-tag after `q <source> \0` of a wanted link record (wanted_links.rs).
 const WANTED: u8 = b'W';
 
@@ -653,6 +657,16 @@ fn text_columns(
             out.push((column.to_string(), text(part), "text"));
         }
     }
+    // A `slug_aliases` row keeps its alias slug, and a `slug_rename_history` row both its slugs, only in its key
+    // (aliases.rs): an old slug a rename left behind is text the SQL scan finds.
+    let key_columns: &[&str] = match (key.first(), key.get(1)) {
+        (Some(&keys::ALIAS), Some(&SLUG_ALIAS)) => &["source_id", "alias_slug"],
+        (Some(&keys::ALIAS), Some(&RENAME_HISTORY)) => &["source_id", "old_slug", "new_slug"],
+        _ => &[],
+    };
+    for (column, part) in key_columns.iter().zip(key_parts(key, 2)) {
+        out.push((column.to_string(), text(part), "text"));
+    }
     (out, record)
 }
 
@@ -930,6 +944,59 @@ fn scan(read: &dyn KvRead, f: &mut dyn FnMut(&[u8], &[u8])) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A rename leaves the old slug in a `slug_aliases` key and a `slug_rename_history` key only: the text scan finds it
+    /// there, so a deletion check for that slug never reports a clean brain while the rows stay.
+    #[test]
+    fn the_text_scan_finds_an_old_slug_a_rename_kept_only_in_alias_keys() {
+        let store = crate::test_support::store();
+        store
+            .record_rename_alias("default", "notes/erasure-marker", "notes/current")
+            .unwrap();
+        let hits = store
+            .scan_text_columns(&TextScanQuery {
+                pattern: "erasure-marker".into(),
+                tables: None,
+                active_only: false,
+                limit: None,
+            })
+            .unwrap();
+        let mut found: Vec<(String, String)> = hits
+            .iter()
+            .map(|h| {
+                (
+                    h["column"].as_str().unwrap().to_string(),
+                    h["value"].as_str().unwrap().to_string(),
+                )
+            })
+            .collect();
+        found.sort();
+        assert_eq!(
+            found,
+            [
+                ("alias_slug".to_string(), "notes/erasure-marker".to_string()),
+                ("old_slug".to_string(), "notes/erasure-marker".to_string()),
+            ],
+            "{hits:?}"
+        );
+        // The new slug is in the history key and in the alias row's value.
+        let current = store
+            .scan_text_columns(&TextScanQuery {
+                pattern: "notes/current".into(),
+                tables: None,
+                active_only: false,
+                limit: None,
+            })
+            .unwrap();
+        let columns: BTreeSet<&str> = current
+            .iter()
+            .map(|h| h["column"].as_str().unwrap())
+            .collect();
+        assert!(
+            columns.contains("new_slug") && columns.contains("canonical_slug"),
+            "{current:?}"
+        );
+    }
 
     #[test]
     fn a_mapped_prefix_names_its_sql_table_and_any_other_key_its_keyspace() {
