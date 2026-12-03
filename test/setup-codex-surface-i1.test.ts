@@ -70,16 +70,16 @@ const setKnob = (b: Box, value: 'full' | 'starter' | null) => {
 const note = (r: { doc: any }, phrase: string): string | undefined => (r.doc.notes as string[]).find((n) => n.includes(phrase));
 const keepLine = (n: string) => n.slice(n.indexOf('gbrain setup codex'));
 
-describe('gbrain setup codex: the full surface by default (I1)', () => {
-  test('a new install registers serve --surface full, listed whole, and records surface_origin default', async () => {
+describe('gbrain setup codex: the core surface by default (<5K tokens)', () => {
+  test('a new install registers serve --surface core, listed whole, and records surface_origin default', async () => {
     const b = box();
     const r = await setup(b, []);
     expect(r.exitCode, r.stderr).toBe(0);
-    expect(r.doc.target).toMatchObject({ surface: 'full', surface_origin: 'default' });
+    expect(r.doc.target).toMatchObject({ surface: 'core', surface_origin: 'default' });
     expect(r.doc.target.advertise).toBeUndefined();
-    expect(args(b)).toEqual([b.bin, 'serve', '--surface', 'full']);
+    expect(args(b)).toEqual([b.bin, 'serve', '--surface', 'core']);
     expect(toml(b).mcp_servers.gbrain.env_vars).toEqual([...CODEX_FORWARDED_PROVIDER_ENV]);
-    expect(receipt(b)).toMatchObject({ surface: 'full', surface_origin: 'default' });
+    expect(receipt(b)).toMatchObject({ surface: 'core', surface_origin: 'default' });
     expect(receipt(b).advertise).toBeUndefined();
     expect(r.doc.verify.reason).toBe('smoke_passed');
   }, 180_000);
@@ -113,39 +113,44 @@ describe('gbrain setup codex: the full surface by default (I1)', () => {
     expect(receipt(b).surface_origin).toBe('explicit');
   }, 240_000);
 
-  test('a re-run moves a default-origin starter entry to full, says so, and the printed line restores it exactly (with its source)', async () => {
+  test('a re-run moves a default-origin starter or full entry to core, says so, and the printed line restores it exactly (with its source)', async () => {
     const b = box();
     expect((await setup(b, ['--source', 'default'])).exitCode).toBe(0);
-    setKnob(b, 'starter');
+    setKnob(b, 'full');
     expect((await setup(b, ['--source', 'default'])).exitCode).toBe(0);
-    expect(args(b)).toEqual([b.bin, 'serve', '--surface', 'starter', '--advertise', 'verbs']);
-    expect(receipt(b)).toMatchObject({ surface: 'starter', advertise: 'verbs', surface_origin: 'default', source_id: 'default' });
+    expect(args(b)).toEqual([b.bin, 'serve', '--surface', 'full']);
+    expect(receipt(b)).toMatchObject({ surface: 'full', surface_origin: 'default', source_id: 'default' });
 
     setKnob(b, null);
     const moved = await setup(b, []);
     expect(moved.exitCode, moved.stderr).toBe(0);
-    expect(args(b)).toEqual([b.bin, 'serve', '--surface', 'full']);
+    expect(args(b)).toEqual([b.bin, 'serve', '--surface', 'core']);
     expect(toml(b).mcp_servers.gbrain.env).toMatchObject({ GBRAIN_SOURCE: 'default' });
-    expect(receipt(b)).toMatchObject({ surface: 'full', surface_origin: 'default' });
-    const n = note(moved, 'moves from serve --surface starter --advertise verbs to serve --surface full');
+    expect(receipt(b)).toMatchObject({ surface: 'core', surface_origin: 'default' });
+    const n = note(moved, 'moves from serve --surface full to serve --surface core');
     expect(n).toBeDefined();
     const line = keepLine(n!);
     expect(line).toContain('--source default');
-    expect(line).toMatch(/--surface starter --advertise verbs$/);
+    expect(line).toMatch(/--surface full$/);
 
     const restored = await runLine(b, line);
     expect(restored.exitCode, restored.stderr).toBe(0);
-    expect(args(b)).toEqual([b.bin, 'serve', '--surface', 'starter', '--advertise', 'verbs']);
+    expect(args(b)).toEqual([b.bin, 'serve', '--surface', 'full']);
     expect(toml(b).mcp_servers.gbrain.env).toMatchObject({ GBRAIN_SOURCE: 'default' });
-    expect(receipt(b)).toMatchObject({ surface: 'starter', advertise: 'verbs', surface_origin: 'explicit', source_id: 'default' });
+    expect(receipt(b)).toMatchObject({ surface: 'full', surface_origin: 'explicit', source_id: 'default' });
     const once = readFileSync(tomlPath(b), 'utf8');
     expect((await runLine(b, line)).exitCode).toBe(0);
     expect(readFileSync(tomlPath(b), 'utf8')).toBe(once);
   }, 300_000);
 
-  test('the rollback knob moves default-origin entries back to starter on the next run, and unsetting it moves them to full', async () => {
+  test('the config knob moves default-origin entries between core, starter, and full on re-run, and unsetting returns to core', async () => {
     const b = box();
     expect((await setup(b, [])).exitCode).toBe(0);
+    setKnob(b, 'full');
+    const wide = await setup(b, []);
+    expect(wide.exitCode, wide.stderr).toBe(0);
+    expect(args(b)).toEqual([b.bin, 'serve', '--surface', 'full']);
+    expect(note(wide, 'moves from serve --surface core to serve --surface full')).toBeDefined();
     setKnob(b, 'starter');
     const back = await setup(b, []);
     expect(back.exitCode, back.stderr).toBe(0);
@@ -153,28 +158,17 @@ describe('gbrain setup codex: the full surface by default (I1)', () => {
     expect(note(back, 'moves from serve --surface full to serve --surface starter --advertise verbs')).toBeDefined();
     setKnob(b, null);
     expect((await setup(b, [])).exitCode).toBe(0);
-    expect(args(b)).toEqual([b.bin, 'serve', '--surface', 'full']);
+    expect(args(b)).toEqual([b.bin, 'serve', '--surface', 'core']);
   }, 300_000);
 
-  test('mcp.allow_session_widen set off in the brain database moves a default-origin entry to starter, and a held brain is never widened', async () => {
+  test('mcp.allow_session_widen off keeps default-origin Codex on core (strict subset of starter, no request_tools)', async () => {
     const b = box();
     expect((await setup(b, [])).exitCode).toBe(0);
     const set = await runCli(['config', 'set', 'mcp.allow_session_widen', 'false'], { env: env(b) });
     expect(set.exitCode, set.stderr).toBe(0);
-    const moved = await setup(b, []);
-    expect(moved.exitCode, moved.stderr).toBe(0);
-    expect(args(b)).toEqual([b.bin, 'serve', '--surface', 'starter', '--advertise', 'verbs']);
-    expect(note(moved, 'session widening is off on this brain')).toBeDefined();
-    expect(note(moved, 'Codex does not reload')).toBeUndefined();
-    const reset = await runCli(['config', 'set', 'mcp.allow_session_widen', 'true'], { env: env(b) });
-    expect(reset.exitCode, reset.stderr).toBe(0);
-    const { acquireLock, releaseLock } = await import('../src/core/pglite-lock.ts');
-    const lock = await acquireLock(join(b.home, '.gbrain', 'brain.pglite'));
-    try {
-      const held = await setup(b, []);
-      expect(held.stderr).toContain('note: setup could not read mcp.allow_session_widen from the brain database');
-      expect(args(b)).toEqual([b.bin, 'serve', '--surface', 'starter', '--advertise', 'verbs']);
-    } finally { await releaseLock(lock); }
+    const kept = await setup(b, []);
+    expect(kept.exitCode, kept.stderr).toBe(0);
+    expect(args(b)).toEqual([b.bin, 'serve', '--surface', 'core']);
   }, 120_000);
 
   test('a receipt from before surface_origin keeps its entry and prints the exact line that would move it', async () => {
@@ -195,11 +189,11 @@ describe('gbrain setup codex: the full surface by default (I1)', () => {
     const n = note(kept, 'written before setup recorded whether its surface was chosen');
     expect(n).toBeDefined();
     const line = keepLine(n!);
-    expect(line).toMatch(/--surface full$/);
+    expect(line).toMatch(/--surface core$/);
 
     const moved = await runLine(b, line);
     expect(moved.exitCode, moved.stderr).toBe(0);
-    expect(args(b)).toEqual([b.bin, 'serve', '--surface', 'full']);
+    expect(args(b)).toEqual([b.bin, 'serve', '--surface', 'core']);
     expect(receipt(b).surface_origin).toBe('explicit');
   }, 300_000);
 
@@ -238,7 +232,7 @@ describe('gbrain setup codex: the full surface by default (I1)', () => {
     expect(existsSync(join(b.home, '.codex'))).toBe(false);
   }, 120_000);
 
-  test('gbrain config set mcp.default_surface_codex takes full or starter on the file plane and refuses anything else', async () => {
+  test('gbrain config set mcp.default_surface_codex takes core, starter or full on the file plane and refuses anything else', async () => {
     const b = box();
     expect((await runCli(['init', '--pglite', '--no-embedding', '--json'], { env: env(b) })).exitCode).toBe(0);
     const set = await runCli(['config', 'set', 'mcp.default_surface_codex', 'starter'], { env: env(b) });
@@ -246,12 +240,15 @@ describe('gbrain setup codex: the full surface by default (I1)', () => {
     expect(JSON.parse(readFileSync(join(b.home, '.gbrain', 'config.json'), 'utf8')).mcp.default_surface_codex).toBe('starter');
     const dry = await setup(b, ['--dry-run']);
     expect(dry.doc.target).toMatchObject({ surface: 'starter', advertise: 'verbs', surface_origin: 'default' });
+    const setFull = await runCli(['config', 'set', 'mcp.default_surface_codex', 'full'], { env: env(b) });
+    expect(setFull.exitCode, setFull.stderr).toBe(0);
+    expect((await setup(b, ['--dry-run'])).doc.target).toMatchObject({ surface: 'full', surface_origin: 'default' });
     const bad = await runCli(['config', 'set', 'mcp.default_surface_codex', 'verbs'], { env: env(b) });
     expect(bad.exitCode).not.toBe(0);
-    expect(bad.stderr).toContain('must be full (serve --surface full) or starter');
+    expect(bad.stderr).toContain('must be core (serve --surface core), starter (serve --surface starter --advertise verbs) or full');
     const unset = await runCli(['config', 'unset', 'mcp.default_surface_codex'], { env: env(b) });
     expect(unset.exitCode, unset.stderr).toBe(0);
-    expect((await setup(b, ['--dry-run'])).doc.target).toMatchObject({ surface: 'full', surface_origin: 'default' });
+    expect((await setup(b, ['--dry-run'])).doc.target).toMatchObject({ surface: 'core', surface_origin: 'default' });
   }, 180_000);
 });
 

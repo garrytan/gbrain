@@ -242,7 +242,7 @@ describe('runHooks plugin-lane skip (serial: env fixtures)', () => {
     expect(r.result).toBe(0);
     const add = calls.find((c) => c[0] === 'codex' && c[1] === 'mcp' && c[2] === 'add');
     expect(add).toBeDefined();
-    expect(add!.join(' ')).toContain('serve --surface full');
+    expect(add!.join(' ')).toContain('serve --surface core');
     expect(add!.join(' ')).not.toContain('--advertise');
   }, 30_000);
 
@@ -294,7 +294,7 @@ describe('runHooks plugin-lane skip (serial: env fixtures)', () => {
 
   test('hooks --help names the real default surface (#7962)', async () => {
     const r = await capture(() => runBootstrap(['hooks', '--help']));
-    expect(r.out + r.err).toContain("unless given: Codex --surface full, Claude Code and opencode --surface starter --advertise verbs; config mcp.default_surface_<harness> turns a harness's default; a replaced entry keeps its surface, full when unreadable");
+    expect(r.out + r.err).toContain("unless given: Codex --surface core, Claude Code and opencode --surface starter --advertise verbs; config mcp.default_surface_<harness> turns a harness's default; a replaced entry keeps its surface, full when unreadable");
   });
 
   test('codex + plugin + --mcp-even-if-plugin → registration forced through', async () => {

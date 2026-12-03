@@ -26,7 +26,7 @@ import { OperationError, opError } from './contract.ts';
 import { hostFix, invalidParam } from './op-fix.ts';
 
 /** stdio and legacy bearer tokens have no per-client surface row: the server's own start flag decides. */
-const NO_CLIENT_SURFACE = 'no per-client surface on this transport; the server surface is set on the host with `gbrain serve --surface <verbs|starter|full>`';
+const NO_CLIENT_SURFACE = 'no per-client surface on this transport; the server surface is set on the host with `gbrain serve --surface <verbs|core|starter|full>`';
 import { opAllowedForBoundClient } from './context.ts';
 
 // --- WP4 (T9): request_tools — discovery + pull-based per-client unlock ---
@@ -74,7 +74,7 @@ function firstSentenceOf(description: string): string {
  */
 async function visibleOpsForCaller(
   ctx: OperationContext,
-  ceiling: 'verbs' | 'starter' | 'full',
+  ceiling: 'verbs' | 'core' | 'starter' | 'full',
 ): Promise<Operation[]> {
   // The assembled op list lives in ../operations.ts, which spreads THIS
   // module's array — so it must never be imported statically here. Loaded
@@ -149,7 +149,7 @@ function midTurnReloadNote(ctx: OperationContext): string | undefined {
 const STATELESS_CLIENT_NOTE = (surface: string) =>
   `A client that opens a new session for every call, or never re-reads tools/list, gets these tools only when gbrain is registered with them: --surface ${surface} --advertise ${surface} (a narrower --advertise or mcp.advertised_surface still hides them from tools/list).`;
 
-async function widenStdioSession(ctx: OperationContext, requested: 'verbs' | 'starter' | 'full'): Promise<Record<string, unknown>> {
+async function widenStdioSession(ctx: OperationContext, requested: 'verbs' | 'core' | 'starter' | 'full'): Promise<Record<string, unknown>> {
   const session = ctx.stdioSurface!;
   const { clampSurface, sessionWidenAllowed, surfaceWiderThan } = await import('../../mcp/surface.ts');
   session.widenAllowed = await sessionWidenAllowed(ctx.engine, ctx.config);
@@ -229,7 +229,7 @@ const request_tools: Operation = {
     // ── persist branch ({surface}) ──────────────────────────────────────
     if (p.surface !== undefined) {
       const requested = p.surface as string;
-      if (!isMcpSurface(requested)) {
+      if (requested !== 'verbs' && requested !== 'starter' && requested !== 'full') {
         // Backstop for direct handler calls — MCP dispatch already rejects
         // via the enum in validateParams (invalid_params naming the valid set).
         throw invalidParam(ctx, 'request_tools', 'surface', 'surface must be one of: verbs, starter, full (got an unrecognized value)', { choices: ['verbs', 'starter', 'full'] });

@@ -11,7 +11,7 @@ import { addMember } from '../src/core/access/members.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
 import { OPERATION_MANIFEST } from '../src/core/operation-manifest.generated.ts';
 import type { OperationMeta } from '../src/core/ops/contract.ts';
-import { registrationProfile, STARTER_PROFILE } from '../src/core/mcp-registration.ts';
+import { CORE_PROFILE, registrationProfile, STARTER_PROFILE } from '../src/core/mcp-registration.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { stdioVisibleTools } from '../src/mcp/server.ts';
 import { disabledOpsForPublishGates } from '../src/mcp/publish-gates.ts';
@@ -27,8 +27,9 @@ const DEFAULT_CANARY = 'canarysourcedefault';
 const DEFAULT_TAG = 'canarytagdefault';
 
 const names = (ops: OperationMeta[]) => ops.map(op => op.name).sort();
-const session = (surface: 'starter' | 'full', readOnly = false) => createStdioSurfaceState(OPS, { surface, source: 'flag', readOnly });
-const codexSession = (readOnly = false) => session(registrationProfile('codex').surface as 'full', readOnly);
+const session = (surface: 'core' | 'starter' | 'full', readOnly = false) => createStdioSurfaceState(OPS, { surface, source: 'flag', readOnly });
+const codexCoreSession = (readOnly = false) => session(registrationProfile('codex').surface as 'core', readOnly);
+const codexSession = (readOnly = false) => session('full', readOnly);
 const widenedStarter = (readOnly = false) => { const s = session(STARTER_PROFILE.surface as 'starter', readOnly); s.widen('full'); return s; };
 
 describe('I1: the Codex full registration grants what a widened starter session already reaches', () => {
@@ -57,8 +58,25 @@ describe('I1: the Codex full registration grants what a widened starter session 
 
   afterAll(async () => { await engine?.disconnect(); }, 60_000);
 
-  test('Codex registers full, which is the starter registration after request_tools {surface:"full"}, writable and read-only', async () => {
-    expect(registrationProfile('codex')).toEqual({ surface: 'full', advertise: null });
+  test('Codex defaults to core (strict subset of starter, no request_tools, read-only and member/source isolated)', async () => {
+    expect(registrationProfile('codex')).toEqual(CORE_PROFILE);
+    expect(CORE_PROFILE).toEqual({ surface: 'core', advertise: null });
+    const core = codexCoreSession(false);
+    const starterNames = new Set(names(filterOpsForSurface(OPS, 'starter')));
+    for (const op of core.surfacedOps) expect(starterNames.has(op.name)).toBe(true);
+    expect(core.allowedOps!.has('request_tools')).toBe(false);
+    expect(core.allowedOps!.has('get_chunks')).toBe(false);
+    expect(core.allowedOps!.has('list_skills')).toBe(false);
+    expect((await call(core, 'get_chunks', { slug: BOB_SLUG }, { stdioMember: 'bob-example' })).isError).toBe(true);
+    expect((await call(core, 'get_page', { slug: BOB_SLUG }, { stdioMember: 'bob-example' })).text).toContain(BOB_CANARY);
+    expect((await call(core, 'get_page', { slug: BOB_SLUG }, { stdioMember: 'alice-example' })).text).not.toContain(BOB_CANARY);
+    const coreRo = codexCoreSession(true);
+    expect(coreRo.surfacedOps.every(isReadOnlyOperation)).toBe(true);
+    expect((await call(coreRo, 'put_page', { slug: 'notes/ro-blocked', content: 'x' })).isError).toBe(true);
+  });
+
+  test('explicit Codex full registration matches a widened starter session, writable and read-only', async () => {
+    expect(registrationProfile('codex', { mcp: { default_surface_codex: 'full' } })).toEqual({ surface: 'full', advertise: null });
     expect(STARTER_PROFILE).toEqual({ surface: 'starter', advertise: 'verbs' });
     for (const readOnly of [false, true]) {
       const after = codexSession(readOnly);

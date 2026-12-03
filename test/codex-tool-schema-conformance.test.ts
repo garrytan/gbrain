@@ -53,8 +53,8 @@ describe('I1: every tool the full surface lists loads in Codex', () => {
   }
 });
 
-describe('I1: a fresh Codex registration lists the full surface and runs a read starter hid', () => {
-  test('serve with the exact args setup codex writes: tools/list passes the same checks and get_chunks answers', async () => {
+describe('a fresh Codex registration lists the core memory surface (<5K tokens) and passes schema conformance', () => {
+  test('serve with the exact args setup codex writes: tools/list passes the same checks, runs put_page/get_page, and omits non-core tools', async () => {
     const { mkdtempSync, rmSync } = await import('node:fs');
     const { tmpdir } = await import('node:os');
     const { join } = await import('node:path');
@@ -62,8 +62,9 @@ describe('I1: a fresh Codex registration lists the full surface and runs a read 
     const { StdioClientTransport } = await import('@modelcontextprotocol/sdk/client/stdio.js');
     const { keylessBrainEnv } = await import('./helpers/provider-env.ts');
     const { registrationProfile, stdioServeArgv } = await import('../src/core/mcp-registration.ts');
+    const { CORE_OPS } = await import('../src/mcp/surface.ts');
     const cli = join(import.meta.dir, '..', 'src', 'cli.ts');
-    const home = mkdtempSync(join(tmpdir(), 'gbrain-codex-full-'));
+    const home = mkdtempSync(join(tmpdir(), 'gbrain-codex-core-'));
     const env = keylessBrainEnv(process.env, home, {
       DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, GBRAIN_SOURCE: undefined, GBRAIN_SURFACE: undefined,
       GBRAIN_NON_INTERACTIVE: '1', GBRAIN_SKIP_STARTUP_HOOKS: '1', GBRAIN_NO_BANNER: '1', NO_COLOR: '1',
@@ -73,24 +74,24 @@ describe('I1: a fresh Codex registration lists the full surface and runs a read 
       expect(await init.exited).toBe(0);
       const profile = registrationProfile('codex');
       const [, ...serveArgs] = stdioServeArgv('gbrain', profile.surface, profile.advertise);
-      expect(serveArgs).toEqual(['serve', '--surface', 'full']);
+      expect(serveArgs).toEqual(['serve', '--surface', 'core']);
       const transport = new StdioClientTransport({ command: process.execPath, args: ['--no-env-file', cli, ...serveArgs], env, cwd: home, stderr: 'pipe' });
       const client = new Client({ name: 'codex-conformance', version: '1' }, { capabilities: {} });
       await client.connect(transport);
       try {
         const listed = (await client.listTools()).tools;
-        const starter = new Set(filterOpsForSurface(operations, 'starter').map(o => o.name));
-        expect(listed.length).toBeGreaterThan(starter.size * 3);
+        expect(listed.length).toBe(CORE_OPS.size);
+        expect(listed.map(t => t.name).sort()).toEqual([...CORE_OPS].sort());
         expect(listed.map(t => t.name).filter(n => !/^[a-zA-Z0-9_-]{1,64}$/.test(n))).toEqual([]);
         expect(listed.length).toBe(new Set(listed.map(t => t.name)).size);
         expect(listed.flatMap(t => [...(t.inputSchema.type === 'object' ? [] : [`${t.name}: root type`]), ...schemaProblems(t.inputSchema as Schema, t.name)])).toEqual([]);
-        expect(starter.has('get_chunks')).toBe(false);
-        expect(listed.map(t => t.name)).toContain('get_chunks');
         const put = await client.callTool({ name: 'put_page', arguments: { slug: 'notes/codex-check', content: '---\ntype: note\ntitle: Codex check\n---\n# Codex check\n\nconformancecanary' } });
         expect(put.isError ?? false).toBe(false);
+        const page = await client.callTool({ name: 'get_page', arguments: { slug: 'notes/codex-check' } });
+        expect(page.isError ?? false).toBe(false);
+        expect(JSON.stringify(page.content)).toContain('conformancecanary');
         const chunks = await client.callTool({ name: 'get_chunks', arguments: { slug: 'notes/codex-check' } });
-        expect(chunks.isError ?? false).toBe(false);
-        expect(JSON.stringify(chunks.content)).toContain('conformancecanary');
+        expect(chunks.isError).toBe(true);
       } finally { await client.close().catch(() => {}); }
     } finally { rmSync(home, { recursive: true, force: true }); }
   }, 180_000);

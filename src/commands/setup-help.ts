@@ -18,15 +18,15 @@ and the hook trust entries in $CODEX_HOME/config.toml, the hooks in hooks.json.
 Flags:
   --dry-run            Print the target and every step; write nothing.
   --json               One JSON document on stdout (target, decisions, steps, states).
-  --surface S          MCP tool surface: verbs, starter or full, listed in full; pins the
+  --surface S          MCP tool surface: verbs, core, starter or full, listed in full; pins the
                        entry (default: GBRAIN_SURFACE, then the surface already registered,
                        then the harness default. Claude Code and Hermes: starter with only the
                        memory verbs and request_tools listed (serve --surface starter
-                       --advertise verbs). Codex: full, because Codex does not reload its tool
-                       list; a Codex entry that follows the default moves with it on a re-run,
-                       a pinned one stays. config mcp.default_surface_<harness> full|starter
-                       turns a harness's default).
-  --advertise A        With --surface: list only A's tools (verbs, starter or full, no wider
+                       --advertise verbs). Codex: core (25 memory tools, <5K tokens), because
+                       Codex does not reload its tool list; a Codex entry that follows the
+                       default moves with it on a re-run, a pinned one stays. config
+                       mcp.default_surface_<harness> core|starter|full turns a harness's default).
+  --advertise A        With --surface: list only A's tools (verbs, core, starter or full, no wider
                        than the surface). --surface starter --advertise verbs pins the
                        starter registration exactly (claude-code, codex).
   --scope user|project Wiring scope: every Claude Code session (user, default) or only
