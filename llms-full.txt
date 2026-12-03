@@ -4253,7 +4253,12 @@ such a chunk (a segmented page of one of its sources) needs `SELECT` on it;
 without it those reads fail with `permission_denied` (42501). A role that sees
 no such chunk, as every role does while no page is segmented
 (`pages.segmented_storage` is off by default), reads as before without the
-grant (`test/e2e/segmented-switch-off-rls.test.ts`). Grant it together with
+grant (`test/e2e/segmented-switch-off-rls.test.ts`). Search and page reads also
+check `needs_rederive` so cross-source derived pages marked after a purge stay
+hidden; a restricted read role needs `SELECT` and `needs_rederive_scope_filter`
+on `needs_rederive` (without `SELECT`, those reads fail closed with
+`permission_denied` (42501); with `SELECT` and no permissive policy under RLS,
+they also fail closed and return no rows). Grant it together with
 these policies, never with an open one, or the role reads every source's segment
 text. A scoped role then sees exactly the segment rows of its sources:
 
@@ -4278,6 +4283,12 @@ CREATE POLICY page_body_staging_texts_scope_filter ON page_body_staging_texts
 CREATE POLICY sources_scope_filter ON sources
   USING (current_setting('app.scopes', true) = '*'
          OR id = ANY(string_to_array(current_setting('app.scopes', true), ',')));
+-- Search and page reads check needs_rederive to hide cross-source purged pages;
+-- a scoped role sees marks for its own sources (and source-less marks).
+CREATE POLICY needs_rederive_scope_filter ON needs_rederive
+  USING (current_setting('app.scopes', true) = '*'
+         OR source_id IS NULL
+         OR source_id = ANY(string_to_array(current_setting('app.scopes', true), ',')));
 -- No source_id of their own: visible exactly when their staging or page is
 -- (the pages policy filters the subquery). content_chunks holds every page's
 -- chunk text, segmented or not.
@@ -4308,7 +4319,7 @@ CREATE POLICY page_segment_derivation_purge_pages_scope_filter ON page_segment_d
 -- A read role that searches and reads pages. The other tables it reads
 -- (config, timeline_entries, facts, ...) need policies of their own.
 GRANT SELECT ON pages, content_chunks, page_body_manifest, page_segment_texts,
-  page_view_digests, sources TO <reader-role>;
+  page_view_digests, sources, needs_rederive TO <reader-role>;
 
 -- If the runtime role OWNS these tables, as for pages:
 ALTER TABLE page_segment_texts FORCE ROW LEVEL SECURITY;
@@ -4322,6 +4333,7 @@ ALTER TABLE page_derivation_spend FORCE ROW LEVEL SECURITY;
 ALTER TABLE page_segment_derivation_purges FORCE ROW LEVEL SECURITY;
 ALTER TABLE page_segment_derivation_purge_pages FORCE ROW LEVEL SECURITY;
 ALTER TABLE content_chunks FORCE ROW LEVEL SECURITY;
+ALTER TABLE needs_rederive FORCE ROW LEVEL SECURITY;
 ```
 <!-- gbrain:segmented-rls-recipe:end -->
 

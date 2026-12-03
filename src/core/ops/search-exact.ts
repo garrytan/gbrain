@@ -16,6 +16,7 @@ import {
 import type { ExactMatch } from '../search/exact-scan.ts';
 import type { BrainEngine } from '../engine.ts';
 import { heldFenceLines } from '../eligibility/stamp.ts';
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { chunkVisibleFilter, safeChunksFilter } from '../search/safe-chunks.ts';
 
 const TYPE_NAME = /^[A-Za-z0-9_.:/-]+$/;
@@ -33,7 +34,7 @@ async function withoutHeldSnippets<M extends ExactMatch>(engine: BrainEngine, ma
   const found = await engine.executeRaw<{ i: number; chunk_text: string }>(
     `SELECT k.i, cc.chunk_text FROM unnest($1::int[], $2::int[], $3::text[]) WITH ORDINALITY AS k(page_id, chunk_index, snippet, i)
       JOIN pages p ON p.id = k.page_id JOIN content_chunks cc ON cc.page_id = k.page_id AND cc.chunk_index = k.chunk_index
-      WHERE ${chunkVisibleFilter('p', 'cc')} AND strpos(cc.chunk_text, k.snippet) > 0`,
+      WHERE ${chunkVisibleFilter('p', 'cc')} AND ${rederiveHiddenSql('pages', 'p')} AND strpos(cc.chunk_text, k.snippet) > 0`,
     [keys.map(k => k.m.page_id), keys.map(k => k.s.chunk_index), keys.map(k => k.s.text)]);
   const chunks = found.map(f => ({ key: keys[Number(f.i) - 1]!, text: f.chunk_text }));
   const held = await heldFenceLines(engine, chunks.map(c => ({ source_id: c.key.m.source_id, slug: c.key.m.slug, chunk_text: c.text })));
@@ -51,7 +52,7 @@ async function withoutHeldSnippets<M extends ExactMatch>(engine: BrainEngine, ma
   if (!rescan.length) return matches;
   const rows = await engine.executeRaw<{ page_id: number; chunk_index: number; chunk_source: string; chunk_text: string }>(
     `SELECT cc.page_id, cc.chunk_index, cc.chunk_source, cc.chunk_text FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
-      WHERE cc.page_id = ANY($1::int[]) AND ${chunkVisibleFilter('p', 'cc')} AND ${safeChunksFilter('p')} ORDER BY cc.page_id, cc.chunk_index`,
+      WHERE cc.page_id = ANY($1::int[]) AND ${chunkVisibleFilter('p', 'cc')} AND ${safeChunksFilter('p')} AND ${rederiveHiddenSql('pages', 'p')} ORDER BY cc.page_id, cc.chunk_index`,
     [rescan.map(m => m.page_id)]);
   const owner = new Map(rescan.map(m => [m.page_id, m] as const));
   const lines = await heldFenceLines(engine, rows.map(r => ({ source_id: owner.get(Number(r.page_id))?.source_id, slug: owner.get(Number(r.page_id))?.slug ?? '', chunk_text: r.chunk_text })));

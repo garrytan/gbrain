@@ -691,6 +691,17 @@ export async function softDeleteDerivedPages(raw: EngineRawRead, ids: number[], 
  */
 export async function markNeedsRederive(raw: EngineRawRead, table: string, ids: string[], sourceId: string, requestId: string | null, reason: string, hiddenNow: string[]): Promise<void> {
   await raw(MARK_NEEDS_REDERIVE_SQL, [table, ids, sourceId, requestId, reason, hiddenNow]);
+  if (table === 'takes' && ids.length > 0) {
+    const numeric = ids.filter(id => /^(0|[1-9][0-9]{0,17})$/.test(id) || (/^[1-9][0-9]{18}$/.test(id) && id <= '9223372036854775807'));
+    if (numeric.length > 0) {
+      await raw(
+        `UPDATE pages SET emotional_weight = 0.0, emotional_weight_recomputed_at = NULL
+          WHERE id IN (SELECT DISTINCT page_id FROM takes WHERE id = ANY($1::bigint[]))
+            AND (emotional_weight <> 0.0 OR emotional_weight_recomputed_at IS NOT NULL)`,
+        [numeric],
+      );
+    }
+  }
 }
 
 export interface MemberPageWithdrawalQuery {

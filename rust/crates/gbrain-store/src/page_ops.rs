@@ -31,6 +31,7 @@
 use crate::env::{Env, iso, parse_iso};
 use crate::error::{Result, StoreError};
 use crate::facts::{OwnerOnlyCache, PrivacyPolicy};
+use crate::generations::needs_rederive::page_marked;
 use crate::kv::{KvRead, KvWrite};
 use crate::pages::{PageRecord, VersionRecord, all_pages, read_page, remove_page, write_page};
 use crate::sources::{SourceRecord, all_sources, read_source};
@@ -258,6 +259,9 @@ fn passes_read_scope(
     {
         return Ok(false);
     }
+    if page_marked(read, page.id)? {
+        return Ok(false);
+    }
     if scope.live {
         let unarchived = sources.get(&page.source_id).is_some_and(|s| !s.archived);
         if page.deleted_at_us.is_some()
@@ -298,6 +302,12 @@ fn visible(
         Some(id) => *id == page.source_id,
         None => true,
     }
+}
+
+fn unmarked_lookup_page(read: &dyn KvRead, page: PageRecord) -> Option<Result<PageRecord>> {
+    crate::generations::page_marked(read, page.id)
+        .map(|marked| (!marked).then_some(page))
+        .transpose()
 }
 
 /// The sampler scope: `source_ids` when given (even empty), else `source_id` when given (even
@@ -1317,7 +1327,8 @@ impl Store {
                     .iter()
                     .any(|h| crate::search::slug_matches_hard_exclude(&p.slug, h.as_str()))
             })
-            .collect();
+            .filter_map(|p| unmarked_lookup_page(&*read, p))
+            .collect::<Result<_>>()?;
         if let Some(scope) = &query.untrusted {
             let trust = TrustPolicy::parse(scope.min_trust.as_deref(), scope.suppress_flagged)?;
             let mut kept = Vec::with_capacity(found.len());
@@ -1372,7 +1383,8 @@ impl Store {
             .into_iter()
             .filter(|p| visible(p, &query.source_id, &query.source_ids, &sources))
             .filter(|p| since.is_none_or(|s| effective_us(p) >= s))
-            .collect();
+            .filter_map(|p| unmarked_lookup_page(&*read, p))
+            .collect::<Result<_>>()?;
         if let Some(scope) = &query.untrusted {
             let trust = TrustPolicy::parse(scope.min_trust.as_deref(), scope.suppress_flagged)?;
             let mut kept = Vec::with_capacity(pages.len());
@@ -1449,6 +1461,7 @@ impl Store {
                 || page.compiled_truth.is_null()
                 || exclude.contains(page.slug.as_str())
                 || !sample_scope(&page, &options.source_id, &options.source_ids)
+                || page_marked(&*read, page.id)?
             {
                 continue;
             }
@@ -1502,7 +1515,8 @@ impl Store {
             .filter(|p| p.deleted_at_us.is_none() && !p.compiled_truth.is_null())
             .filter(|p| !exclude.contains(p.slug.as_str()))
             .filter(|p| sample_scope(p, &options.source_id, &options.source_ids))
-            .collect();
+            .filter_map(|p| unmarked_lookup_page(&*read, p))
+            .collect::<Result<_>>()?;
         pages.sort_by_key(|p| p.id);
         let mut rng = Shuffle(shuffle_seed(options.seed, &*self.env));
         for i in (1..pages.len()).rev() {

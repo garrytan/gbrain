@@ -30,6 +30,8 @@ page-columns hook: `emotional_weight` as the shortest text of the f32, `salience
 Touch time: an unrestricted read takes `max(updated_at, salience_touched_at ?? updated_at)` for the window. A
 restricted read (`takesHoldersAllowList` set, `holders` here; an empty list allows no holder) takes `updated_at`,
 reports `emotional_weight` 0, drops the weight term and counts only the allowed holders' active takes.
+Both reads leave out a take marked in `needs_rederive` (`rederiveHiddenSql('takes', 't')`), so it adds nothing to
+`take_count`, `take_avg_weight` or the score.
 
 Recency (`buildRecencyComponentSql`): `days_old = (now - date) / 86400 s`, where `date` is `updated_at` (flat) or
 `COALESCE(effective_date, updated_at)` (`'on'`). The first branch whose prefix starts the slug (the member sends them

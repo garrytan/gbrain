@@ -85,7 +85,7 @@ Where this engine differs from PGLite:
   for any policy object, with its `floor` as `minTrust`, and the store applies the
   base clauses of `projectionEligibleSql('timeline_entries', 'te', ..)`: every row hangs on its
   depth page (`te.page_id`), so a soft-deleted page, or a page whose frontmatter has a
-  `quarantine` key (any value), reads no rows. The `needs_rederive` clause has no rows here. The
+  `quarantine` key (any value), reads no rows. Direct, depth-page, and event-page `needs_rederive` marks are enforced unconditionally via `generations/needs_rederive.rs` (`timeline_hidden_by_rederive`). The
   filter runs before `limit`. Without a policy a soft-deleted page still reads its rows, as the SQL
   has no `deleted_at` test. A policy `floor` drops a row whose stored tier ranks below it, and
   `suppressFlagged` drops a row at or below `agent_written` with a `flag` write-gate receipt

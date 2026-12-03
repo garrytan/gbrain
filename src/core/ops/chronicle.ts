@@ -10,7 +10,11 @@
 import type { Operation, OperationContext } from './contract.ts';
 import type { ChronicleTimelineRow, OntologyValue } from '../types.ts';
 import { readPolicyOpts, requireWritablePage, sourceScopeOpts } from './context.ts';
-import { withFolderRestricted, worldOnlyFacts } from '../search/private-visibility.ts';
+import { currentCallerAccess, privateFactFilterForReader, withFolderRestricted, worldOnlyFacts } from '../search/private-visibility.ts';
+import { factVisibilitySql } from '../access/member-facts.ts';
+import { NOT_CONVERSATION_SLOT_SQL } from '../chronicle/ontology.ts';
+import { projectionEligibleSql } from '../eligibility/sql.ts';
+import { scopedRawRead } from './scoped-raw-read.ts';
 import { invalidParam } from './op-fix.ts';
 import { legacySpellings } from './slug-params.ts';
 import { quoteTimelineRows } from './timeline-quote.ts';
@@ -293,7 +297,54 @@ const ontology_dimensions: Operation = {
     'entity + observation counts. CLI: `gbrain ontology-dimensions`.',
   scope: 'read',
   params: {},
-  handler: async (ctx) => ctx.engine.discoverOntologyDimensions(sourceScopeOpts(ctx)),
+  handler: async (ctx) => {
+    const policy = await readPolicyOpts(ctx);
+    const caller = currentCallerAccess();
+    const asRemote = ctx.remote !== false || caller.applyRemoteReadPolicy;
+    if (!asRemote && !policy.excludePrivate) {
+      return ctx.engine.discoverOntologyDimensions(sourceScopeOpts(ctx));
+    }
+    if (policy.sourceIds?.length === 0) return [];
+    const params: unknown[] = [];
+    const where: string[] = [
+      'dimension IS NOT NULL',
+      'expired_at IS NULL',
+      NOT_CONVERSATION_SLOT_SQL,
+      projectionEligibleSql('facts', 'facts', undefined),
+    ];
+    if (policy.sourceIds && policy.sourceIds.length > 0) {
+      params.push(policy.sourceIds);
+      where.push(`source_id = ANY($${params.length}::text[])`);
+    } else if (policy.sourceId) {
+      params.push(policy.sourceId);
+      where.push(`source_id = $${params.length}`);
+    }
+    if (policy.excludePrivate) where.push(privateFactFilterForReader('facts'));
+    if (ctx.remote !== false || (caller.applyRemoteReadPolicy && !caller.owner)) {
+      where.push(
+        `NOT starts_with(COALESCE(source_markdown_slug, ''), '${DIARY_PREFIX}')`,
+        `NOT starts_with(COALESCE(entity_slug, ''), '${DIARY_PREFIX}')`,
+      );
+    }
+    if (asRemote && !caller.owner) {
+      where.push(factVisibilitySql('facts', ['world']));
+    }
+    const rows = await scopedRawRead<{ dimension: string; entities: number; observations: number }>(
+      ctx.engine,
+      policy,
+      `SELECT dimension, count(DISTINCT entity_slug)::int AS entities, count(*)::int AS observations
+       FROM facts
+       WHERE ${where.join(' AND ')}
+       GROUP BY dimension
+       ORDER BY entities DESC, dimension`,
+      params,
+    );
+    return rows.map((row) => ({
+      dimension: row.dimension,
+      entities: Number(row.entities),
+      observations: Number(row.observations),
+    }));
+  },
   cliHints: { name: 'ontology-dimensions' },
 };
 

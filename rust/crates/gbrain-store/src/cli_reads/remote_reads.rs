@@ -18,6 +18,7 @@ use crate::chunks::{ChunkRecord, read_chunks, read_segment_view};
 use crate::error::Result;
 use crate::extraction::{guest_sources, owes_link_extraction, version_us};
 use crate::facts::{PrivacyPolicy, page_hidden};
+use crate::generations::page_marked;
 use crate::kv::KvRead;
 use crate::pages::{PageRecord, all_pages, read_page_by_id};
 use crate::wanted_links::stale_origin_page_ids;
@@ -92,6 +93,9 @@ fn readable_under(
     page: &PageRecord,
     policy: Option<&PrivacyPolicy>,
 ) -> Result<bool> {
+    if page_marked(read, page.id)? {
+        return Ok(false);
+    }
     match policy {
         Some(policy) => Ok(!page_hidden(read, page, policy)?),
         None => Ok(true),
