@@ -1156,6 +1156,11 @@ export async function initPGLite(opts: {
   if (opts.aiOpts?.chat_model) console.log(`  Chat: ${opts.aiOpts.chat_model}`);
 
 
+  // A resolved model is known before the engine opens. The Rust store records its vector width when connect creates
+  // it (seedEmbeddingIdentity reads the gateway), so the gateway must name that width first; the call after connect
+  // still applies the kept identity of an existing brain.
+  if (resolvedDim) configureGateway({ embedding_model: resolvedModel, embedding_dimensions: resolvedDim,
+    expansion_model: opts.aiOpts?.expansion_model, chat_model: opts.aiOpts?.chat_model, env: { ...process.env } });
   const engine = await createEngine(kind === 'rust' ? { engine: kind, database_path: dbPath } : { engine: kind });
   try {
     await engine.connect({ database_path: dbPath, engine: kind });
