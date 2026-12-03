@@ -65,7 +65,7 @@ fn parse_int_prefix(text: &str) -> Option<i64> {
 }
 
 /// JavaScript's `String.prototype.trim` for the values config holds.
-fn js_trim(s: &str) -> &str {
+pub(crate) fn js_trim(s: &str) -> &str {
     s.trim_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
 }
 
