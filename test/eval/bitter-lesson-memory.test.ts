@@ -3039,3 +3039,17 @@ describe('14. Ex 14 hardening regressions (all 16 items)', () => {
     expect(auditDevSealedOverlap([dev], [sealed]).ok).toBe(true);
   });
 });
+
+describe('F6 safety-declined pages are recorded, not fatal (gbrain v0.60.799.0 window halves)', () => {
+  test('failedPageReason classifies declined-every-window errors by their span reasons', async () => {
+    const { failedPageReason } = await import('../../eval/runner/systems/gbrain-agent.ts');
+    const refused = 'the extraction model declined every window: 2026-08-12T12:14:00Z..2026-08-12T12:22:00Z (refusal), 2026-08-12T12:31:00Z..2026-08-12T12:42:00Z (refusal); the page stays unfinished and retries next run';
+    expect(failedPageReason(refused)).toBe('refusal');
+    expect(failedPageReason('the extraction model declined every window: a..b (content_filter); retry')).toBe('content_filter');
+    expect(failedPageReason('the extraction model declined every window: a..b (refusal), c..d (other); retry')).toBe('other');
+    expect(failedPageReason('segment a..b extraction failed (refusal)')).toBe('refusal');
+    expect(failedPageReason('segment a..b extraction failed (provider_error): invalid x-api-key')).toBe('provider_error');
+    expect(failedPageReason('unknown failure')).toBe('other');
+  });
+});
+

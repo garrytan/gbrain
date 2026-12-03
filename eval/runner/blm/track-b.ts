@@ -25,7 +25,7 @@ import { gbrainPin, gbrainVersion } from '../gbrain-version.ts';
 import { hashEmbed } from '../memory-qa/run-systems.ts';
 import type { ProductIdentity } from '../receipt.ts';
 import { AttemptReceipts, answerWithArm, FILE_AGENT_EFFORT, proxiedFetch, type AgentAnswer, type AnswerOptions } from '../systems/file-agent.ts';
-import { assertUnderProxy, BLM_F6_POSTURE, containedProxiedFetch, GbrainAgentSystem } from '../systems/gbrain-agent.ts';
+import { assertUnderProxy, BLM_F6_POSTURE, containedProxiedFetch, failedPageReason, GbrainAgentSystem } from '../systems/gbrain-agent.ts';
 import { mcpToolArm } from '../systems/mcp-tools.ts';
 import type { PublicQuestion, SessionInput } from '../systems/types.ts';
 import { blmSessionSlug, canonicalStreamSha256, renderBlmGbrainPage, verifyGbrainRoundTrip, type RoundTripVerification } from './codec.ts';
@@ -386,6 +386,7 @@ export async function buildTrackBSystem(opts: BuildTrackBOptions): Promise<Track
     f6Posture: f6 ? BLM_F6_POSTURE : undefined,
     extractCapUsd,
     extractor: opts.extractor,
+    recordF6Problems: f6,
     tools: f6 ? BLM_GBRAIN_F6_TOOLS : BLM_GBRAIN_RAW_TOOLS,
     systemPrompt: blmGbrainSystemPrompt(f6, evidenceCap),
     maxTurns: opts.maxTurns ?? BLM_DEFAULT_MAX_TURNS,
@@ -598,6 +599,10 @@ export interface S7StaleCloneResult {
   early_session_count: number;
   late_session_count: number;
   early_facts_count: number;
+  /** Early pages gbrain left unfinished because the extraction model declined every window (recorded, not fatal). */
+  early_pages_declined: string[];
+  /** Early windows the extraction model declined (refusal or content filter), read or not. */
+  early_windows_declined: number;
   stale_facts_count: number;
   late_pages_searchable: boolean;
   late_facts_extracted: number;
@@ -685,6 +690,8 @@ export async function buildS7StaleCloneBrain(opts: {
   const hash = embed === 'hash';
 
   let earlyFactsCount = 0;
+  let earlyPagesDeclined: string[] = [];
+  let earlyWindowsDeclined = 0;
   let staleFactsCount = 0;
   let latePagesSearchable = false;
   let lateFactsExtracted = 0;
@@ -714,6 +721,8 @@ export async function buildS7StaleCloneBrain(opts: {
     }
     const saved = JSON.parse(readFileSync(metaPath, 'utf8')) as Partial<TrackBStoreProvenance> & {
       early_facts_count: number;
+      early_pages_declined?: string[];
+      early_windows_declined?: number;
       stale_facts_count: number;
       late_pages_searchable: boolean;
       late_facts_extracted: number;
@@ -724,6 +733,8 @@ export async function buildS7StaleCloneBrain(opts: {
       throw new Error(`buildS7StaleCloneBrain reuseExisting refused: saved early_facts_count=${String(saved.early_facts_count)} must be > 0`);
     }
     earlyFactsCount = saved.early_facts_count;
+    earlyPagesDeclined = saved.early_pages_declined ?? [];
+    earlyWindowsDeclined = saved.early_windows_declined ?? 0;
     staleFactsCount = saved.stale_facts_count;
     latePagesSearchable = saved.late_pages_searchable;
     lateFactsExtracted = saved.late_facts_extracted;
@@ -757,11 +768,16 @@ export async function buildS7StaleCloneBrain(opts: {
           `S7 early F6 extraction stopped on budget (status=${String(extractStatus)}, pages_failed=${Number(extractRes?.pages_failed ?? failedPages.length)})`,
         );
       }
+      const safetyFailed = failedPages.filter(p => p.slug && failedPageReason(String(p.error ?? '')) !== 'other');
+      earlyPagesDeclined = safetyFailed.map(p => String(p.slug));
+      earlyWindowsDeclined = Number(extractRes?.windows_declined ?? 0);
+      const otherFailed = failedPages.filter(p => !safetyFailed.includes(p));
+      const onlySafetyFailures = safetyFailed.length > 0 && otherFailed.length === 0 && Number(extractRes?.pages_failed ?? 0) === safetyFailed.length;
       const problemList: string[] = [];
-      if (extractStatus !== 'ok') problemList.push(`status=${String(extractStatus)}`);
+      if (extractStatus !== 'ok' && !(onlySafetyFailures && extractStatus === 'partial')) problemList.push(`status=${String(extractStatus)}`);
       for (const key of ['pages_failed', 'pages_pending', 'pages_blocked', 'pages_detection_ambiguous', 'pages_skipped_too_large', 'pages_skipped_unparsed', 'pages_lock_skipped'] as const) {
         const n = Number(extractRes?.[key] ?? 0);
-        if (n > 0) problemList.push(`${key}=${n}`);
+        if (n > 0 && !(key === 'pages_failed' && onlySafetyFailures)) problemList.push(`${key}=${n}`);
       }
       if (Array.isArray(extractRes?.no_pricing_models) && extractRes.no_pricing_models.length > 0) {
         problemList.push(`no_pricing_models=${JSON.stringify(extractRes.no_pricing_models)}`);
@@ -769,7 +785,7 @@ export async function buildS7StaleCloneBrain(opts: {
       if (extractRes?.budget_reason === 'no_pricing') {
         problemList.push(`unpriced extraction model ${String(extractRes.budget_model ?? 'unknown')}`);
       }
-      for (const p of failedPages) problemList.push(`failed ${String(p.slug ?? '?')}: ${String(p.error ?? 'unknown')}`);
+      for (const p of otherFailed) problemList.push(`failed ${String(p.slug ?? '?')}: ${String(p.error ?? 'unknown')}`);
       if (Array.isArray(extractRes?.unparsed_pages) && extractRes.unparsed_pages.length > 0) {
         for (const p of extractRes.unparsed_pages) problemList.push(`unparsed ${String(p.slug ?? '?')}: ${String(p.cause ?? 'unknown')}`);
       }
@@ -844,6 +860,8 @@ export async function buildS7StaleCloneBrain(opts: {
       writeFileSync(metaPath, JSON.stringify({
         ...expectedS7Provenance,
         early_facts_count: earlyFactsCount,
+        early_pages_declined: earlyPagesDeclined,
+        early_windows_declined: earlyWindowsDeclined,
         stale_facts_count: staleFactsCount,
         late_pages_searchable: latePagesSearchable,
         late_facts_extracted: lateFactsExtracted,
@@ -877,6 +895,8 @@ export async function buildS7StaleCloneBrain(opts: {
     early_session_count: earlySessions.length,
     late_session_count: lateSessions.length,
     early_facts_count: earlyFactsCount,
+    early_pages_declined: earlyPagesDeclined,
+    early_windows_declined: earlyWindowsDeclined,
     stale_facts_count: staleFactsCount,
     late_pages_searchable: latePagesSearchable,
     late_facts_extracted: lateFactsExtracted,
