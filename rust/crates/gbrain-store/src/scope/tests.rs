@@ -229,6 +229,25 @@ fn an_owner_setting_with_a_byte_order_mark_names_the_same_owner_as_the_rest_of_g
 }
 
 #[test]
+fn an_owner_setting_with_a_next_line_character_names_nobody_in_the_gate_as_in_the_read_policy() {
+    // JavaScript's trim keeps U+0085, so the read policy treats `\u0085alice-example` as no owner at all.
+    let s = store();
+    member(&s, "alice-example");
+    token(&s, "alice-key", "secret-alice", Some("alice-example"));
+    let p = s.authenticate_bearer("secret-alice").unwrap();
+    for owner in ["\u{85}alice-example", "\u{85}\u{feff}alice-example"] {
+        s.set_config(OWNER_MEMBER_KEY, owner).unwrap();
+        denied(Scope::from_principal(&s, &p));
+    }
+    // The same key is admitted once the setting is a clean id, and refused again when it turns into the odd one.
+    s.set_config(OWNER_MEMBER_KEY, "alice-example").unwrap();
+    let scope = Scope::from_principal(&s, &p).unwrap();
+    s.set_config(OWNER_MEMBER_KEY, "\u{85}alice-example")
+        .unwrap();
+    denied(scope.revalidate(&s));
+}
+
+#[test]
 fn the_embedded_caller_is_trusted_as_today() {
     let s = store();
     let scope = Scope::trusted_local(&serde_json::json!({ "identity": [] }));

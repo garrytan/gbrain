@@ -14,7 +14,7 @@
 //! Every refusal is `permission_denied` with the same message, whatever the cause.
 
 use std::collections::HashMap;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use gbrain_store::access_record::RecordInputs;
@@ -37,10 +37,14 @@ struct Entry {
     scope: Scope,
 }
 
+/// The last session handle any table minted. One counter for the whole process: a handle names one session of one
+/// table for as long as the process runs, so a handle of a table that is gone (a brain reopened as a new `Brain`)
+/// never names another key's session in a new table.
+static LAST_HANDLE: AtomicU64 = AtomicU64::new(0);
+
 /// The sessions of one `Brain` handle.
 #[derive(Default)]
 pub(crate) struct ScopeTable {
-    next: u64,
     entries: HashMap<u64, Entry>,
 }
 
@@ -67,8 +71,7 @@ impl ScopeTable {
         if self.entries.len() >= MAX_SCOPES {
             return Err(refused());
         }
-        self.next += 1;
-        let handle = self.next;
+        let handle = LAST_HANDLE.fetch_add(1, Ordering::SeqCst) + 1;
         self.entries.insert(
             handle,
             Entry {
@@ -268,6 +271,20 @@ mod tests {
         let h = t.insert(1, 0, scope.clone()).unwrap();
         assert!(t.get(h, 2, 0).is_none(), "another store kills it");
         assert!(t.get(999, 1, 0).is_none());
+    }
+
+    #[test]
+    fn two_tables_never_mint_the_same_handle() {
+        let scope = Scope::trusted_local(&json!({}));
+        let (mut a, mut b) = (ScopeTable::default(), ScopeTable::default());
+        let ha = a.insert(1, 0, scope.clone()).unwrap();
+        let hb = b.insert(1, 0, scope).unwrap();
+        assert_ne!(ha, hb);
+        assert!(
+            b.get(ha, 1, 0).is_none(),
+            "a handle of another table is dead here"
+        );
+        assert!(a.get(hb, 1, 0).is_none());
     }
 
     #[test]
