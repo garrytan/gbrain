@@ -6,9 +6,11 @@ name: Rust engine
 # Jobs:
 #   checks     formatting, clippy, unit tests, and cargo-deny (licenses, sources, advisories).
 #              The advisory check downloads the RustSec database, so it needs network access.
-#   addon      builds the addon (`bun run rust:build`) and runs the Bun smoke test
-#              (rust/smoke/run.ts, including a `bun build --compile` executable) on Linux x64 and
-#              macOS arm64, then runs the engine tests against the built addon (the store tests and
+#   linux-addon  builds the Linux x64 addon once per run (`bun run rust:build`) and hands it to every Linux job
+#              that loads it as a seven-day artifact, so no other Linux job installs Rust or builds the addon.
+#   addon      runs the Bun smoke test (rust/smoke/run.ts, including a `bun build --compile` executable) on
+#              Linux x64 (the addon linux-addon built) and macOS arm64 (built here), then runs the engine tests
+#              against the built addon (the store tests and
 #              the Rust arm of the engine parity suite), then the CLI parity test
 #              (test/rust-cli-parity.serial.test.ts: each read command on a Rust brain is equal to PGLite,
 #              refused with a typed refusal, or has no Rust engine; only a diverged command fails), checks
@@ -17,12 +19,14 @@ name: Rust engine
 #              Speed: the built .node file is cached under the git tree id of rust/, so a run whose rust/
 #              tree matches an earlier run's reuses that addon and skips the Rust toolchain, the Cargo
 #              cache and the build (any change under rust/ builds again; the Cargo target cache, keyed
-#              on Cargo.lock and the toolchain, keeps dependencies from rebuilding). The test files run
+#              on Cargo.lock and the toolchain, keeps dependencies from rebuilding). The macOS key also names
+#              the runner image and the macOS SDK. The test files run
 #              as a pool of Bun processes (one per file; the four store files share one), as many at once
 #              as the runner has CPUs, on a PGLite schema snapshot (the one `bun run test` uses).
-#   shadow-follow  builds the addon and runs the shadow seed, follow, reseed, store admission and owner-only marks
-#              test files that need it, on PGLite and against a PostgreSQL service container (Linux only; a
-#              missing addon, a skipped test or a run that executed no test fails the job).
+#   shadow-follow, shadow-follow-pg  run the shadow seed, follow, reseed, store admission and owner-only marks
+#              test files that need the addon (taken from linux-addon): one job on PGLite, one against PostgreSQL
+#              service containers, side by side (Linux only; a missing addon, a skipped test or a run that executed
+#              no test fails the job).
 #   without-rust  no Rust on PATH: bun install, bun run build, ./bin/gbrain --version.
 #   keyword-goldens  proves the generated and golden keyword-search files are what PostgreSQL 18.6
 #              says: parser/actions.rs and parser/charclass.rs are regenerated and compared, and the
@@ -30,6 +34,15 @@ name: Rust engine
 #              files are written). Needs network: npm for PGLite 0.5.16, raw.githubusercontent.com for
 #              PostgreSQL's wparser_def.c. Third-party notices: third-party/postgresql/NOTICE.md.
 #   scope      reads a pull request's changed files and picks the advisory check and addon cells.
+#
+# Compiler cache: a build of the addon (linux-addon, the macOS cell) runs rustc through sccache 0.19.0 (a pinned
+# prebuilt binary checked against its SHA-256), with its cache directory saved under Cargo.lock and the toolchain.
+# Cargo rebuilds every workspace crate after a fresh checkout (new file times); sccache answers the ones whose
+# sources did not change. It cannot cache the napi crate (a cdylib), proc-macro crates or the link, so a build
+# still compiles the napi crate and links. Linux saves the cache on every event that built; macOS saves it only on
+# pushes to master, to keep the hosted cache small. The checks job does not use it. The cache is optional: when
+# sccache cannot download, pass its checksum or start, or the repository variable GBRAIN_CI_SCCACHE is off, the
+# build step logs "Compiler cache off" and builds with plain cargo.
 #
 # Runs only when something the Rust engine depends on changes (the path list below). The two
 # rust-unit-arms entries start with `**/` because those files arrive in a later change and the
@@ -47,7 +60,7 @@ name: Rust engine
 #   - The keyword-goldens job runs on a pull request only when it changes rust/**, and not on the
 #     schedule. It compares committed files with PostgreSQL 18.6 output, which does not drift.
 #     Covered by every push to master.
-#   - The shadow-follow job runs on every event this workflow runs on except the schedule. The pull_request
+#   - The shadow-follow jobs run on every event this workflow runs on except the schedule. The pull_request
 #     path list also names the shadow seed and follow test files and their helpers, so a pull request that
 #     changes only those files runs it. The push list does not: the scope job turns the macOS addon cell on for
 #     every push, so a push path would start macOS runs for a Linux-only job. Master pushes that already match
@@ -128,6 +141,8 @@ concurrency:
 env:
   CARGO_TERM_COLOR: never
   CARGO_INCREMENTAL: '0'
+  # The compiler cache switch: set the repository variable GBRAIN_CI_SCCACHE to off to build with plain cargo.
+  GBRAIN_CI_SCCACHE: ${{ vars.GBRAIN_CI_SCCACHE || 'on' }}
 
 jobs:
   # Event parity (docs/TESTING.md#event-parity): see the named exceptions in the header. Off a
@@ -253,18 +268,17 @@ jobs:
         working-directory: rust
         run: cargo deny --locked check advisories
 
-  # Event parity (docs/TESTING.md#event-parity): the scope job picks the cells (named exception in
-  # the header); the schedule runs only `checks`. macOS minutes cost more than Linux.
-  addon:
-    name: Addon and Bun smoke / ${{ matrix.target }}
-    needs: scope
+  # The Linux x64 addon, built once per run. Every Linux job that loads it (the addon job's Linux cell and the two
+  # shadow seed and follow jobs) downloads this run's artifact instead of building it again. It needs no scope
+  # output, so it starts with the scope job.
+  linux-addon:
+    name: Build the Linux addon once
     if: github.event_name != 'schedule'
-    runs-on: ${{ matrix.runner }}
+    runs-on: ubicloud-standard-4-ubuntu-2404
     timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.scope.outputs.targets) }}
+    outputs:
+      key: ${{ steps.addonkey.outputs.value }}
+      reused: ${{ steps.addoncache.outputs.cache-hit }}
     steps:
       - id: checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -287,7 +301,8 @@ jobs:
       # rust-toolchain.toml, build.rs, the napi crate, rust/scripts/build.ts) is a new tree id and a new build. The key
       # also holds the two build inputs outside rust/: the `rust:build` scripts in package.json, and this workflow
       # file (the Bun version, the toolchain step, any build environment), so an edit to either builds again.
-      # Pull requests read caches saved on master and on their own earlier runs.
+      # Pull requests read caches saved on master and on their own earlier runs. The addon job's Linux cell saves
+      # this key, after its smoke test passes.
       - name: Name the built addon from the rust/ tree
         id: addonkey
         shell: bash
@@ -300,12 +315,17 @@ jobs:
           recipe="$(printf '%s' "$build" | git hash-object --stdin | cut -c1-12)"
           workflow="$(git rev-parse HEAD:.github/workflows/rust-engine.yml | cut -c1-12)"
           echo "rust/ tree: $tree; build scripts (pre, main, post): $build ($recipe); workflow file: $workflow"
-          echo "value=rust-addon-node-v1-${{ matrix.target }}-${{ runner.os }}-${{ runner.arch }}-$tree-$recipe-$workflow" >> "$GITHUB_OUTPUT"
+          echo "value=rust-addon-node-v1-linux-x64-glibc-${{ runner.os }}-${{ runner.arch }}-$tree-$recipe-$workflow" >> "$GITHUB_OUTPUT"
+      # Every cache transfer in this workflow is optional: each restore and save has its own deadline, and a failed
+      # or slow one is a warning (continue-on-error), so the build goes on from scratch after a failed restore and
+      # a save cannot hold the job past its deadline. Saves run after the addon upload.
       - name: Reuse the addon built from the same rust/ tree
         id: addoncache
+        timeout-minutes: 5
+        continue-on-error: true
         uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
         with:
-          path: rust/target/addon/gbrain_engine.${{ matrix.target }}.node
+          path: rust/target/addon/gbrain_engine.linux-x64-glibc.node
           key: ${{ steps.addonkey.outputs.value }}
       # rustup reads the pinned version from rust/rust-toolchain.toml. Every runner this workflow
       # uses ships rustup; a runner without it fails here rather than piping an installer into sh.
@@ -320,17 +340,23 @@ jobs:
           fi
           channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$GITHUB_WORKSPACE/rust/rust-toolchain.toml")"
           test -n "$channel"
-          rustup toolchain install "$channel" --profile minimal --component clippy --component rustfmt
+          rustup toolchain install "$channel" --profile minimal
           rustup default "$channel"
           rustc --version
           cargo --version
-      # The cache name is built in a step so the cache key line holds no long literal value.
-      - name: Name the cache from the lock file and toolchain
+      # The cache names are built in a step so the cache key lines hold no long literal value.
+      - name: Name the caches from the lock file and toolchain
         if: steps.addoncache.outputs.cache-hit != 'true'
         id: cachename
-        run: echo "value=rust-addon-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust/Cargo.lock', 'rust/rust-toolchain.toml') }}" >> "$GITHUB_OUTPUT"
-      - if: steps.addoncache.outputs.cache-hit != 'true'
-        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        run: |
+          echo "value=rust-addon-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust/Cargo.lock', 'rust/rust-toolchain.toml') }}" >> "$GITHUB_OUTPUT"
+          echo "sccache=sccache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust/Cargo.lock', 'rust/rust-toolchain.toml') }}" >> "$GITHUB_OUTPUT"
+      - name: Restore the Cargo registry and build directory
+        id: cargocache
+        if: steps.addoncache.outputs.cache-hit != 'true'
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
         with:
           path: |
             ~/.cargo/registry
@@ -339,31 +365,363 @@ jobs:
           key: ${{ steps.cachename.outputs.value }}
           restore-keys: |
             rust-addon-${{ runner.os }}-${{ runner.arch }}-
+      # sccache: see the "Compiler cache" note in the header.
+      - name: Install sccache 0.19.0
+        id: sccache
+        if: steps.addoncache.outputs.cache-hit != 'true' && env.GBRAIN_CI_SCCACHE != 'off'
+        timeout-minutes: 3
+        continue-on-error: true
+        working-directory: ${{ runner.temp }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$RUNNER_OS-$RUNNER_ARCH" in
+            Linux-X64) triple=x86_64-unknown-linux-musl; sum=aa73c7270c997894038c0d8f0d297865f57569e1687883322bc431713d4bb9dd ;;
+            macOS-ARM64) triple=aarch64-apple-darwin; sum=a35a0b7d622618774bc1bb8102d72562dfb21e619f88b153b370d7f89bc286af ;;
+            *) echo "::warning::No pinned sccache build for $RUNNER_OS-$RUNNER_ARCH."; exit 1 ;;
+          esac
+          archive="sccache-v0.19.0-$triple.tar.gz"
+          curl -fsSL --retry 3 --connect-timeout 20 --max-time 120 -o "$archive" "https://github.com/mozilla/sccache/releases/download/v0.19.0/$archive"
+          echo "$sum  $archive" | shasum -a 256 -c -
+          mkdir -p "$RUNNER_TEMP/sccache-bin" "$RUNNER_TEMP/sccache"
+          tar -xzf "$archive" --strip-components=1 -C "$RUNNER_TEMP/sccache-bin" "sccache-v0.19.0-$triple/sccache"
+          "$RUNNER_TEMP/sccache-bin/sccache" --version
+      - name: Restore the compiler cache
+        if: steps.sccache.outcome == 'success'
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: ${{ runner.temp }}/sccache
+          key: ${{ steps.cachename.outputs.sccache }}-${{ github.run_id }}
+          restore-keys: |
+            ${{ steps.cachename.outputs.sccache }}-
+            sccache-${{ runner.os }}-${{ runner.arch }}-
+      # The wrapper goes into the environment only after the server starts on the restored cache, so a failed
+      # download, checksum or start leaves plain cargo. SCCACHE_IGNORE_SERVER_IO_ERROR hands a compile back to
+      # rustc if the server stops during the build.
+      - name: Start sccache
+        id: sccachestart
+        if: steps.sccache.outcome == 'success'
+        timeout-minutes: 2
+        continue-on-error: true
+        shell: bash
+        env:
+          SCCACHE_DIR: ${{ runner.temp }}/sccache
+          SCCACHE_CACHE_SIZE: 2G
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/sccache-bin/sccache" --start-server
+          "$RUNNER_TEMP/sccache-bin/sccache" --show-stats >/dev/null
+          echo "$RUNNER_TEMP/sccache-bin" >> "$GITHUB_PATH"
+          {
+            echo "RUSTC_WRAPPER=$RUNNER_TEMP/sccache-bin/sccache"
+            echo "SCCACHE_DIR=$SCCACHE_DIR"
+            echo "SCCACHE_CACHE_SIZE=$SCCACHE_CACHE_SIZE"
+            echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1"
+          } >> "$GITHUB_ENV"
+      - name: Build the addon (skipped when reused)
+        if: steps.addoncache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ -n "${RUSTC_WRAPPER:-}" ]; then
+            echo "Compiler cache: on (sccache)."
+          else
+            echo "::warning title=Compiler cache off::sccache is off (GBRAIN_CI_SCCACHE=${GBRAIN_CI_SCCACHE:-unset}) or did not install or start; building with plain cargo."
+          fi
+          bun run rust:build
+          if [ -n "${RUSTC_WRAPPER:-}" ]; then sccache --show-stats || true; fi
+      - name: Hand the addon to this run's Linux jobs
+        timeout-minutes: 5
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: gbrain-engine-addon-build-linux-x64-glibc
+          path: rust/target/addon/gbrain_engine.linux-x64-glibc.node
+          if-no-files-found: error
+          # Seven days covers "Re-run failed jobs" in the week after a run; past that, the copy below serves it.
+          retention-days: 7
+          # A re-run of this job replaces the first attempt's copy instead of failing on the existing name.
+          overwrite: true
+      # The same addon under this run's id, for a job re-run after the artifact expired. The addon job's Linux cell
+      # saves the reuse entry only after its smoke test passes, so a run whose smoke test failed has only this copy.
+      - name: Keep this run's addon for its re-runs
+        if: steps.addoncache.outputs.cache-hit != 'true'
+        timeout-minutes: 3
+        continue-on-error: true
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: rust/target/addon/gbrain_engine.linux-x64-glibc.node
+          key: ${{ format('rust-addon-handoff-{0}-linux-x64-glibc', github.run_id) }}
+      - name: Keep the compiler cache
+        if: steps.sccachestart.outcome == 'success'
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: ${{ runner.temp }}/sccache
+          key: ${{ steps.cachename.outputs.sccache }}-${{ github.run_id }}
+      - name: Keep the Cargo registry and build directory
+        if: steps.addoncache.outputs.cache-hit != 'true' && steps.cargocache.outputs.cache-hit != 'true'
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: ${{ steps.cachename.outputs.value }}
+
+  # Event parity (docs/TESTING.md#event-parity): the scope job picks the cells (named exception in
+  # the header); the schedule runs only `checks`. macOS minutes cost more than Linux.
+  # The Linux cell takes the addon linux-addon built; the macOS cell builds its own. The job waits for linux-addon
+  # but still runs when it failed, so the macOS cell keeps its result; the Linux cell then fails at its download,
+  # unless the cache holds an addon that passed its smoke test from the same rust/ tree, build scripts and workflow file.
+  addon:
+    name: Addon and Bun smoke / ${{ matrix.target }}
+    needs: [scope, linux-addon]
+    if: ${{ !cancelled() && github.event_name != 'schedule' && needs.scope.result == 'success' }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.scope.outputs.targets) }}
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          persist-credentials: false
+      - name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
+      - name: Take the Linux addon built once for this run
+        if: matrix.target == 'linux-x64-glibc'
+        id: handoff
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: gbrain-engine-addon-build-linux-x64-glibc
+          path: rust/target/addon
+      # A job re-run after the seven-day handoff artifact expired takes the same addon from the cache instead: first
+      # the copy linux-addon saved under this run's id, then the entry the addon job's Linux cell saved under
+      # linux-addon's key once its smoke test passed. When both are gone, re-run every job of the workflow.
+      - name: Take the same addon from the cache when the handoff artifact is gone
+        if: matrix.target == 'linux-x64-glibc' && steps.handoff.outcome == 'failure'
+        timeout-minutes: 5
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: rust/target/addon/gbrain_engine.linux-x64-glibc.node
+          key: ${{ format('rust-addon-handoff-{0}-linux-x64-glibc', github.run_id) }}
+          restore-keys: |
+            ${{ needs.linux-addon.outputs.key }}
+          fail-on-cache-miss: true
+      # The macOS cell's key is linux-addon's key (see the comment there) plus the runner image and the macOS SDK,
+      # so an image or Xcode update builds again rather than reusing an addon linked against the old SDK.
+      - name: Name the built addon from the rust/ tree, the runner image and the SDK
+        if: matrix.target != 'linux-x64-glibc'
+        id: addonkey
+        shell: bash
+        run: |
+          set -euo pipefail
+          tree="$(git rev-parse HEAD:rust)"
+          # Bun runs prerust:build and postrust:build around rust:build, so all three are build inputs.
+          build="$(bun -e 'const s = require("./package.json").scripts; if (!s["rust:build"]) process.exit(1);
+            console.log(JSON.stringify(["prerust:build", "rust:build", "postrust:build"].map((k) => s[k] ?? null)))')"
+          recipe="$(printf '%s' "$build" | git hash-object --stdin | cut -c1-12)"
+          workflow="$(git rev-parse HEAD:.github/workflows/rust-engine.yml | cut -c1-12)"
+          # ImageOS and ImageVersion name the hosted runner image; an unset one is written as "none".
+          sdk="$(xcrun --sdk macosx --show-sdk-version)"
+          host="$(sw_vers -productVersion)"
+          image="$(printf '%s' "${ImageOS:-none}-${ImageVersion:-none}-macos$host-sdk$sdk" | tr -c 'A-Za-z0-9._-' '_')"
+          echo "rust/ tree: $tree; build scripts (pre, main, post): $build ($recipe); workflow file: $workflow; image: $image"
+          echo "value=rust-addon-node-v1-${{ matrix.target }}-${{ runner.os }}-${{ runner.arch }}-$image-$tree-$recipe-$workflow" >> "$GITHUB_OUTPUT"
+      - name: Reuse the addon built from the same rust/ tree
+        if: matrix.target != 'linux-x64-glibc'
+        id: addoncache
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: rust/target/addon/gbrain_engine.${{ matrix.target }}.node
+          key: ${{ steps.addonkey.outputs.value }}
+      # rustup reads the pinned version from rust/rust-toolchain.toml. Every runner this workflow
+      # uses ships rustup; a runner without it fails here rather than piping an installer into sh.
+      - name: Install the pinned Rust toolchain
+        if: matrix.target != 'linux-x64-glibc' && steps.addoncache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v rustup >/dev/null 2>&1; then
+            echo "::error::rustup is not installed on this runner. Use a runner image that ships rustup."
+            exit 1
+          fi
+          channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$GITHUB_WORKSPACE/rust/rust-toolchain.toml")"
+          test -n "$channel"
+          rustup toolchain install "$channel" --profile minimal
+          rustup default "$channel"
+          rustc --version
+          cargo --version
+      # The cache names are built in a step so the cache key lines hold no long literal value.
+      - name: Name the caches from the lock file and toolchain
+        if: matrix.target != 'linux-x64-glibc' && steps.addoncache.outputs.cache-hit != 'true'
+        id: cachename
+        run: |
+          echo "value=rust-addon-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust/Cargo.lock', 'rust/rust-toolchain.toml') }}" >> "$GITHUB_OUTPUT"
+          echo "sccache=sccache-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust/Cargo.lock', 'rust/rust-toolchain.toml') }}" >> "$GITHUB_OUTPUT"
+      - name: Restore the Cargo registry and build directory
+        id: cargocache
+        if: matrix.target != 'linux-x64-glibc' && steps.addoncache.outputs.cache-hit != 'true'
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: ${{ steps.cachename.outputs.value }}
+          restore-keys: |
+            rust-addon-${{ runner.os }}-${{ runner.arch }}-
+      # sccache: see the "Compiler cache" note in the header.
+      - name: Install sccache 0.19.0
+        id: sccache
+        if: matrix.target != 'linux-x64-glibc' && steps.addoncache.outputs.cache-hit != 'true' && env.GBRAIN_CI_SCCACHE != 'off'
+        timeout-minutes: 3
+        continue-on-error: true
+        working-directory: ${{ runner.temp }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "$RUNNER_OS-$RUNNER_ARCH" in
+            Linux-X64) triple=x86_64-unknown-linux-musl; sum=aa73c7270c997894038c0d8f0d297865f57569e1687883322bc431713d4bb9dd ;;
+            macOS-ARM64) triple=aarch64-apple-darwin; sum=a35a0b7d622618774bc1bb8102d72562dfb21e619f88b153b370d7f89bc286af ;;
+            *) echo "::warning::No pinned sccache build for $RUNNER_OS-$RUNNER_ARCH."; exit 1 ;;
+          esac
+          archive="sccache-v0.19.0-$triple.tar.gz"
+          curl -fsSL --retry 3 --connect-timeout 20 --max-time 120 -o "$archive" "https://github.com/mozilla/sccache/releases/download/v0.19.0/$archive"
+          echo "$sum  $archive" | shasum -a 256 -c -
+          mkdir -p "$RUNNER_TEMP/sccache-bin" "$RUNNER_TEMP/sccache"
+          tar -xzf "$archive" --strip-components=1 -C "$RUNNER_TEMP/sccache-bin" "sccache-v0.19.0-$triple/sccache"
+          "$RUNNER_TEMP/sccache-bin/sccache" --version
+      - name: Restore the compiler cache
+        if: steps.sccache.outcome == 'success'
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: ${{ runner.temp }}/sccache
+          key: ${{ steps.cachename.outputs.sccache }}-${{ github.run_id }}
+          restore-keys: |
+            ${{ steps.cachename.outputs.sccache }}-
+            sccache-${{ runner.os }}-${{ runner.arch }}-
+      # The wrapper goes into the environment only after the server starts on the restored cache, so a failed
+      # download, checksum or start leaves plain cargo. SCCACHE_IGNORE_SERVER_IO_ERROR hands a compile back to
+      # rustc if the server stops during the build.
+      - name: Start sccache
+        id: sccachestart
+        if: steps.sccache.outcome == 'success'
+        timeout-minutes: 2
+        continue-on-error: true
+        shell: bash
+        env:
+          SCCACHE_DIR: ${{ runner.temp }}/sccache
+          SCCACHE_CACHE_SIZE: 2G
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/sccache-bin/sccache" --start-server
+          "$RUNNER_TEMP/sccache-bin/sccache" --show-stats >/dev/null
+          echo "$RUNNER_TEMP/sccache-bin" >> "$GITHUB_PATH"
+          {
+            echo "RUSTC_WRAPPER=$RUNNER_TEMP/sccache-bin/sccache"
+            echo "SCCACHE_DIR=$SCCACHE_DIR"
+            echo "SCCACHE_CACHE_SIZE=$SCCACHE_CACHE_SIZE"
+            echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1"
+          } >> "$GITHUB_ENV"
       - name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
       # The PGLite schema snapshot (test/fixtures/pglite-snapshot.tar, the one `bun run test` builds) lets each test
-      # process open PGLite without replaying every migration. It builds next to cargo, which leaves CPUs idle while
-      # it compiles one large crate. A failed snapshot is a warning: the tests then run with a cold PGLite init.
-      - name: Build the addon (skipped when reused) and the PGLite schema snapshot
+      # process open PGLite without replaying every migration. On macOS it builds next to cargo, which leaves CPUs idle
+      # while it compiles one large crate. It has its own deadline (SNAPSHOT_SECONDS; macOS has no timeout(1), so the
+      # loop below stops it): a stalled snapshot cannot hold the job to its timeout. A failed or stopped snapshot is a
+      # warning: the tests then run with a cold PGLite init.
+      - name: Build the addon (macOS only, skipped when reused) and the PGLite schema snapshot
+        timeout-minutes: 25
         shell: bash
         env:
+          PREBUILT: ${{ matrix.target == 'linux-x64-glibc' }}
           REUSED: ${{ steps.addoncache.outputs.cache-hit }}
+          SNAPSHOT_SECONDS: '600'
         run: |
           set -euo pipefail
           status="$RUNNER_TEMP/pglite-snapshot.status"
-          ( if bun run build:pglite-snapshot > "$RUNNER_TEMP/pglite-snapshot.log" 2>&1; then echo ok; else echo failed; fi > "$status" ) &
+          log="$RUNNER_TEMP/pglite-snapshot.log"
+          (
+            bun scripts/build-pglite-snapshot.ts > "$log" 2>&1 &
+            pid=$!
+            deadline=$((SECONDS + SNAPSHOT_SECONDS))
+            while kill -0 "$pid" 2>/dev/null && [ "$SECONDS" -lt "$deadline" ]; do sleep 1; done
+            if kill -0 "$pid" 2>/dev/null; then
+              echo "The snapshot build passed its ${SNAPSHOT_SECONDS}s deadline and was stopped." >> "$log"
+              kill -TERM "$pid" 2>/dev/null || true
+              for _ in 1 2 3 4 5 6 7 8 9 10; do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+              kill -KILL "$pid" 2>/dev/null || true
+              wait "$pid" 2>/dev/null || true
+              echo failed
+            elif wait "$pid"; then
+              echo ok
+            else
+              echo failed
+            fi > "$status"
+          ) &
           snapshot_pid=$!
-          if [ "$REUSED" = true ]; then
+          if [ "$PREBUILT" = true ]; then
+            echo "Using the addon linux-addon built for this run; no Rust build."
+          elif [ "$REUSED" = true ]; then
             echo "Reusing the addon built from this rust/ tree; no Rust build."
           else
+            if [ -n "${RUSTC_WRAPPER:-}" ]; then
+              echo "Compiler cache: on (sccache)."
+            else
+              echo "::warning title=Compiler cache off::sccache is off (GBRAIN_CI_SCCACHE=${GBRAIN_CI_SCCACHE:-unset}) or did not install or start; building with plain cargo."
+            fi
             bun run rust:build
+            if [ -n "${RUSTC_WRAPPER:-}" ]; then sccache --show-stats || true; fi
           fi
           wait "$snapshot_pid"
           if [ "$(cat "$status")" != ok ]; then
             echo "::warning::The PGLite schema snapshot did not build; the tests run with a cold PGLite init."
-            cat "$RUNNER_TEMP/pglite-snapshot.log"
+            cat "$log"
           fi
+      - name: Keep the compiler cache
+        if: steps.sccachestart.outcome == 'success' && github.event_name == 'push'
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: ${{ runner.temp }}/sccache
+          key: ${{ steps.cachename.outputs.sccache }}-${{ github.run_id }}
+      - name: Keep the Cargo registry and build directory
+        if: matrix.target != 'linux-x64-glibc' && steps.addoncache.outputs.cache-hit != 'true' && steps.cargocache.outputs.cache-hit != 'true'
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: ${{ steps.cachename.outputs.value }}
       - name: Smoke test under Bun (in-process cases, process.exit, compiled executable)
         shell: bash
         run: |
@@ -371,13 +729,16 @@ jobs:
           export GBRAIN_RUST_ENGINE_ADDON="$PWD/rust/target/addon/gbrain_engine.${{ matrix.target }}.node"
           test -f "$GBRAIN_RUST_ENGINE_ADDON"
           bun rust/smoke/run.ts
-      # Saved only after the smoke test passes, so a later run never reuses an addon that does not load.
+      # Saved only after the smoke test passes, so a later run never reuses an addon that does not load. The Linux
+      # cell saves under the key linux-addon read, when linux-addon built the addon.
       - name: Keep the addon for runs with the same rust/ tree
-        if: steps.addoncache.outputs.cache-hit != 'true'
+        if: (matrix.target == 'linux-x64-glibc' && needs.linux-addon.outputs.reused != 'true') || (matrix.target != 'linux-x64-glibc' && steps.addoncache.outputs.cache-hit != 'true')
+        timeout-minutes: 3
+        continue-on-error: true
         uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
         with:
           path: rust/target/addon/gbrain_engine.${{ matrix.target }}.node
-          key: ${{ steps.addonkey.outputs.value }}
+          key: ${{ matrix.target == 'linux-x64-glibc' && needs.linux-addon.outputs.key || steps.addonkey.outputs.value }}
       # Every engine test file against the built addon, each in its own Bun process (the four store files share one
       # lane, as their step did), as many at once as the runner has CPUs, longest files first. Each lane keeps the
       # environment its own step had before the pool:
@@ -503,13 +864,76 @@ jobs:
           # The Nov 26 shadow build's addon is the evidence file's addon: keep it for the whole shadow window.
           retention-days: 90
 
+  # The shadow seed and follow tests that seed and follow a PGLite primary with the built addon. They run in their own
+  # job, next to the PostgreSQL job below, so the two halves no longer run one after the other. The env vars make a
+  # missing addon an error instead of a skip, and the last step fails the job when the lane ran no test. Linux only.
+  shadow-follow:
+    name: Shadow seed and follow with the Rust addon and PGLite
+    needs: linux-addon
+    if: github.event_name != 'schedule'
+    runs-on: ubicloud-standard-4-ubuntu-2404
+    timeout-minutes: 30
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          persist-credentials: false
+      - name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
+      - name: Take the Linux addon built once for this run
+        id: handoff
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: gbrain-engine-addon-build-linux-x64-glibc
+          path: rust/target/addon
+      # A job re-run after the seven-day handoff artifact expired takes the same addon from the cache instead: first
+      # the copy linux-addon saved under this run's id, then the entry the addon job's Linux cell saved under
+      # linux-addon's key once its smoke test passed. When both are gone, re-run every job of the workflow.
+      - name: Take the same addon from the cache when the handoff artifact is gone
+        if: steps.handoff.outcome == 'failure'
+        timeout-minutes: 5
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: rust/target/addon/gbrain_engine.linux-x64-glibc.node
+          key: ${{ format('rust-addon-handoff-{0}-linux-x64-glibc', github.run_id) }}
+          restore-keys: |
+            ${{ needs.linux-addon.outputs.key }}
+          fail-on-cache-miss: true
+      - name: Install dependencies (bounded, retried once)
+        timeout-minutes: 8
+        run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
+      - name: Shadow seed and follow tests (PGLite primary)
+        timeout-minutes: 20
+        shell: bash
+        env:
+          GBRAIN_TEST_REQUIRE_RUST_ADDON: '1'
+          GBRAIN_TEST_RUST_ADDON_REQUIRED: '1'
+          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
+        run: |
+          set -euo pipefail
+          bash scripts/run-with-receipt.sh shadow-follow pglite -- bun test --timeout=200000 test/shadow-seed.test.ts test/shadow-seed-managed-gate.test.ts test/shadow-follow.test.ts test/shadow-seed-cli.test.ts test/shadow-seed-command.test.ts test/shadow-seed-safety.test.ts test/shadow-seed-live.test.ts test/shadow-seed-pieces-owner-only.test.ts test/shadow-reseed-process.test.ts test/shadow-store-admission.test.ts test/rust-engine-shadow-reseed-refusal.test.ts test/shadow-follow-seal.test.ts test/shadow-store-admission-format7.test.ts test/shadow-closure-drop-reads.test.ts test/backup-rust-restore-format7-seed.test.ts
+      - name: Fail the PGLite shadow lane when no test ran
+        shell: bash
+        run: bun scripts/require-executed-tests.ts "$RUNNER_TEMP/receipts" shadow-follow
+
   # The shadow seed and follow tests that need the built addon and a PostgreSQL server together. The addon job
-  # has no database (and its macOS cell cannot start a service container), and no other job has the addon, so
-  # these files skip everywhere else. The env vars make a missing addon an error instead of a skip (these
+  # has no database (and its macOS cell cannot start a service container), and only this workflow's jobs have the
+  # addon, so these files skip everywhere else. The env vars make a missing addon an error instead of a skip (these
   # files read GBRAIN_TEST_RUST_ADDON_REQUIRED; the other name matches the addon job's lanes), and the last step
   # fails the job when a lane ran no test or any test in it did not pass. Linux only: it does not depend on the scope job and never adds a macOS cell.
-  shadow-follow:
+  shadow-follow-pg:
     name: Shadow seed and follow with the Rust addon and PostgreSQL
+    needs: linux-addon
     if: github.event_name != 'schedule'
     runs-on: ubicloud-standard-4-ubuntu-2404
     timeout-minutes: 40
@@ -574,45 +998,33 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
         with:
           bun-version: 1.4.4
-      # rustup reads the pinned version from rust/rust-toolchain.toml. Every runner this workflow
-      # uses ships rustup; a runner without it fails here rather than piping an installer into sh.
-      - name: Install the pinned Rust toolchain
-        shell: bash
-        run: |
-          set -euo pipefail
-          if ! command -v rustup >/dev/null 2>&1; then
-            echo "::error::rustup is not installed on this runner. Use a runner image that ships rustup."
-            exit 1
-          fi
-          channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$GITHUB_WORKSPACE/rust/rust-toolchain.toml")"
-          test -n "$channel"
-          rustup toolchain install "$channel" --profile minimal
-          rustup default "$channel"
-          rustc --version
-          cargo --version
-      # The cache name is built in a step so the cache key line holds no long literal value.
-      - name: Name the cache from the lock file and toolchain
-        id: cachename
-        run: echo "value=rust-addon-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust/Cargo.lock', 'rust/rust-toolchain.toml') }}" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+      - name: Take the Linux addon built once for this run
+        id: handoff
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            rust/target
-          key: ${{ steps.cachename.outputs.value }}
+          name: gbrain-engine-addon-build-linux-x64-glibc
+          path: rust/target/addon
+      # A job re-run after the seven-day handoff artifact expired takes the same addon from the cache instead: first
+      # the copy linux-addon saved under this run's id, then the entry the addon job's Linux cell saved under
+      # linux-addon's key once its smoke test passed. When both are gone, re-run every job of the workflow.
+      - name: Take the same addon from the cache when the handoff artifact is gone
+        if: steps.handoff.outcome == 'failure'
+        timeout-minutes: 5
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: rust/target/addon/gbrain_engine.linux-x64-glibc.node
+          key: ${{ format('rust-addon-handoff-{0}-linux-x64-glibc', github.run_id) }}
           restore-keys: |
-            rust-addon-${{ runner.os }}-${{ runner.arch }}-
-      - name: Build the addon
-        run: bun run rust:build
+            ${{ needs.linux-addon.outputs.key }}
+          fail-on-cache-miss: true
       - name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
-      # The PGLite files seed and follow a PGLite primary with the real addon; the PostgreSQL files do the same
-      # against the service container. Two receipt lanes, so the PostgreSQL half cannot pass on the PGLite half's receipt.
+      # The PostgreSQL files seed and follow a primary in the service container with the real addon.
       # The seed's PG17 file uses the postgres17 service. shadow-seed-pieces runs its pgbouncer arm through the pgbouncer service,
       # and its COMMIT-stall case sends SIGSTOP to a pg16 backend inside the service container (docker exec), so no case skips.
-      - name: Shadow seed and follow tests (PGLite primary, then PostgreSQL primary)
+      - name: Shadow seed and follow tests (PostgreSQL primary)
         timeout-minutes: 25
         shell: bash
         env:
@@ -626,14 +1038,10 @@ jobs:
           GBRAIN_TEST_SEED_PG_CONTAINER: ${{ job.services.postgres.id }}
         run: |
           set -euo pipefail
-          bash scripts/run-with-receipt.sh shadow-follow pglite -- bun test --timeout=200000 test/shadow-seed.test.ts test/shadow-seed-managed-gate.test.ts test/shadow-follow.test.ts test/shadow-seed-cli.test.ts test/shadow-seed-command.test.ts test/shadow-seed-safety.test.ts test/shadow-seed-live.test.ts test/shadow-seed-pieces-owner-only.test.ts test/shadow-reseed-process.test.ts test/shadow-store-admission.test.ts test/rust-engine-shadow-reseed-refusal.test.ts test/shadow-follow-seal.test.ts test/shadow-store-admission-format7.test.ts test/shadow-closure-drop-reads.test.ts test/backup-rust-restore-format7-seed.test.ts
           bash scripts/run-with-receipt.sh shadow-follow-pg postgres -- bun test --timeout=240000 test/e2e/shadow-seed.test.ts test/e2e/shadow-seed-managed-gate.test.ts test/e2e/shadow-follow.test.ts test/e2e/shadow-serve-short-sessions.test.ts test/e2e/shadow-seed-converge.test.ts test/e2e/shadow-seed-pieces.test.ts test/e2e/shadow-seed-pg17.test.ts test/e2e/shadow-reseed.test.ts test/e2e/shadow-owner-only-marks-lock.test.ts test/e2e/shadow-write-compare.test.ts test/e2e/shadow-follow-limited-reads.test.ts
-      - name: Fail the shadow lanes when no test ran
+      - name: Fail the PostgreSQL shadow lane when no test ran
         shell: bash
-        run: |
-          set -euo pipefail
-          bun scripts/require-executed-tests.ts "$RUNNER_TEMP/receipts" shadow-follow
-          bun scripts/require-executed-tests.ts "$RUNNER_TEMP/receipts" shadow-follow-pg
+        run: bun scripts/require-executed-tests.ts "$RUNNER_TEMP/receipts" shadow-follow-pg
 
   # Event parity (docs/TESTING.md#event-parity): the schedule runs only `checks`.
   # Check mode only: each command exits 1 if a committed file differs from what PostgreSQL 18.6 produces.
