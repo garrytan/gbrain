@@ -5,7 +5,8 @@
  * checks them, which is safe only while every principal the brain server admits has the owner's floor. S4 makes no
  * per-user security claim; per-user access must not lift while a1-arg-guards.tsv has rows.
  *
- * 1. Protects: while the file has any row, the code that admits a principal admits only the owner:
+ * 1. Protects: while the file has any row, the served wire admits only owner-floor principals, and an HTTP session runs
+ *    only under the store's own grant and record:
  *    - the protocol v3 network admission (served/auth.ts authenticateToken) refuses every principal that is not a listed
  *      owner token with read, write and admin and no narrowing, and the principal it returns has the owner floor (never
  *      a remote floor, never a store-built record);
@@ -227,9 +228,10 @@ describe('while the A1 pin file has rows or a hand read has no class, only the o
     const probeRow = rows.find(r => r.member === 'readPersistenceBrainId');
     expect(probeRow === undefined ? null : probeRow.hazard).toBe('host brain id, no page data; one remote read: the A1 swap probe token\'s only allowed call');
     const dir = 'src/core/rust-engine/served';
-    // The member key's one build is the only remote floor; every other served module builds none.
+    // The member key's one build, in auth.ts only, is the only remote floor; every other served module is scanned whole.
+    const stripped = (f: string, text: string) => f === 'auth.ts' ? text.split(memberBuild).join('') : text;
     const hits = readdirSync(join(ROOT, dir)).filter(f => f.endsWith('.ts'))
-      .filter(f => /floorRemote:\s*true|\brecord:\s*(?!CallerAccess)\w/.test(read(`${dir}/${f}`).replace(/^\s*(\*|\/\/).*$/gm, '').split(memberBuild).join('')));
+      .filter(f => /floorRemote:\s*true|\brecord:\s*(?!CallerAccess)\w/.test(stripped(f, read(`${dir}/${f}`).replace(/^\s*(\*|\/\/).*$/gm, ''))));
     expect(hits).toEqual([]);
   });
 
@@ -240,8 +242,15 @@ describe('while the A1 pin file has rows or a hand read has no class, only the o
     const session = read('src/core/rust-engine/principal-session.ts');
     expect(session).toContain("if (!storeMultiuser(store)) throw denied('reason=multiuser_off');");
     expect(session).toContain('handle = String((await brain.mintScope(bearer) as { handle: string }).handle);');
+    expect(session).toContain('row = await brain.scopeGrant(handle) as Record<string, unknown>;');
+    expect(session.split(/\brow\s*=(?!=)/).length).toBe(2); // the store's token row is the only value row takes
     expect(session).toContain('const grant = grantFromTokenRow(row as never);');
     expect(session).toContain('try { await brain.checkScope(handle); } catch (error) { released = true; asDenied(error, `reason=revalidate member=${member}`); }');
+    // run() admits the member before anything else, then builds the store's record.
+    const runFn = session.slice(session.indexOf('async run<T>(member: string, opts: SessionCallOptions, fn: () => Promise<T>): Promise<T> {'), session.indexOf('release() {'));
+    expect(runFn.indexOf('await admit(member);')).toBeGreaterThan(-1);
+    expect(runFn.indexOf('record = await brain.scopeCallerRecord(handle, {')).toBeGreaterThan(runFn.indexOf('await admit(member);'));
+    expect(runFn.indexOf('return withoutCallerAccess(')).toBeGreaterThan(runFn.indexOf('record = await brain.scopeCallerRecord(handle, {'));
     expect(session).toContain('record = await brain.scopeCallerRecord(handle, {');
     expect(session).toContain('return withoutCallerAccess(() => withCallerAccess(record as Partial<CallerAccess>,');
     const scope = read('rust/crates/gbrain-store/src/scope.rs');
