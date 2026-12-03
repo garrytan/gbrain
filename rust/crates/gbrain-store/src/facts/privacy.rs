@@ -441,6 +441,12 @@ fn hidden_by_provenance_page_with(
 /// caller's identity and the lineage origin test (`lineageAccessSql`); every other page by the empty identity and the plain
 /// origin rule.
 fn provenance_judge<'a>(policy: &'a PrivacyPolicy, slug: &str) -> (&'a [String], bool) {
+    // An audience has no own member page and no lineage (`privateProvenanceFilterUnderPolicy` takes no member for it and
+    // `CallerAccess.lineage` is never an audience's): its provenance page is judged by the empty identity, whatever grants
+    // the policy also carries, so one member's own page never opens a fact to the whole audience.
+    if !policy.audience.is_empty() {
+        return (&[], false);
+    }
     let own = policy.member_page.as_deref() == Some(slug);
     match policy.provenance_lineage {
         None => (if own { &policy.identity } else { &[] }, policy.owner_read),
@@ -2627,6 +2633,11 @@ mod tests {
         put_fm(&store, "notes/open", json!({}));
         put_fm(
             &store,
+            "memory/members/alice-example",
+            json!({ "readable_by": [ALICE] }),
+        );
+        put_fm(
+            &store,
             "notes/named",
             json!({ "readable_by": [ALICE, BOB] }),
         );
@@ -2664,6 +2675,25 @@ mod tests {
             &audience
         ));
         assert!(hidden(&fact("people/open-example", "notes/named"), &alice));
+        // An audience that also carries one member's grants (its identity, its own member page, lineage) still judges the
+        // provenance page by the empty identity: Alice's own restricted page opens a fact to Alice, never to Alice and Bob.
+        let own = fact("people/open-example", "memory/members/alice-example");
+        let alice_own = PrivacyPolicy {
+            member_page: Some("memory/members/alice-example".into()),
+            ..single_policy(&[ALICE])
+        };
+        assert!(!hidden(&own, &alice_own));
+        for lineage in [None, Some(false), Some(true)] {
+            let mixed = PrivacyPolicy {
+                identity: vec![ALICE.into()],
+                member_page: Some("memory/members/alice-example".into()),
+                provenance_lineage: lineage,
+                owner_read: true,
+                ..audience_policy(&[&[ALICE], &[BOB]])
+            };
+            assert!(hidden(&own, &mixed), "{lineage:?}");
+            assert!(!hidden(&fact("people/open-example", "notes/open"), &mixed));
+        }
         // A labelled-only audience has no member whose own page a fact may sit on: no fact passes.
         let labelled = PrivacyPolicy {
             labelled_only: Some(Box::new(LabelledOnly {
