@@ -9,13 +9,13 @@
 //! `checkScope(handle)`, which revalidates the scope against the store's current records, so a
 //! revoke or a narrowing committed between two calls takes effect on the next one. A handle is
 //! tied to the store that minted it: after `close` (or a reopen) every older handle refuses. A handle also names its
-//! table: `<table id in hex>.<number>`, the id random per table, so a handle of another table, another `Brain` or another
+//! table: `<table id in hex>.<number>`, the id unique per table by construction, so a handle of another table, another `Brain` or another
 //! loaded copy of the addon in the same process is not found and refuses. The table holds at most [`MAX_SCOPES`] sessions; a mint past that refuses.
 //!
 //! Every refusal is `permission_denied` with the same message, whatever the cause.
 
 use std::collections::HashMap;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use gbrain_store::access_record::RecordInputs;
@@ -38,10 +38,10 @@ struct Entry {
     scope: Scope,
 }
 
-/// The sessions of one `Brain` handle. `id` names the table in every handle it mints (random per table, so two tables
+/// The sessions of one `Brain` handle. `id` names the table in every handle it mints (unique per table, so two tables
 /// of one process, in this addon copy or another, never share it); `next` is the last number it minted.
 pub(crate) struct ScopeTable {
-    id: u64,
+    id: u128,
     next: u64,
     entries: HashMap<u64, Entry>,
 }
@@ -56,17 +56,25 @@ impl Default for ScopeTable {
     }
 }
 
-/// A table id nobody can predict or repeat: the operating system's random hasher keys, mixed with the time and the
-/// process. Each loaded copy of the addon seeds its own hasher, so copies do not share ids either.
-fn table_id() -> u64 {
-    use std::hash::{BuildHasher, Hasher};
-    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
-    h.write_u32(std::process::id());
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    h.write_u128(now);
-    h.finish()
+/// Tables made so far by this loaded copy of the addon.
+static TABLES_MADE: AtomicU64 = AtomicU64::new(0);
+
+/// One round of a bijective mixer on 64 bits (the splitmix64 finalizer), so a table id does not show an address or a
+/// plain count, and two different inputs never give the same output.
+fn mix(mut x: u64) -> u64 {
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+/// A table id no other table of the process has, not by chance but by construction: the high half is the address of
+/// a static of this loaded copy of the addon (every loaded copy has its own statics, at addresses that differ while
+/// both are loaded) and the low half counts the tables this copy made. Each half goes through a bijective mix, so
+/// two tables of one copy differ in the low half and a table of another copy differs in the high half.
+fn table_id() -> u128 {
+    let image = std::ptr::addr_of!(TABLES_MADE) as usize as u64;
+    let made = TABLES_MADE.fetch_add(1, Ordering::Relaxed);
+    (u128::from(mix(image)) << 64) | u128::from(mix(made))
 }
 
 fn refused() -> StoreError {
@@ -107,13 +115,16 @@ impl ScopeTable {
         Ok(format!("{:x}.{number}", self.id))
     }
 
-    /// The entry number `handle` names in this table, or None for a handle that is not well formed or names another table.
+    /// The entry number `handle` names in this table, or None for a handle that is not well formed, names another table,
+    /// or is not spelled the way the table prints it (no zero padding, no plus sign, lower-case hex): one session has
+    /// one handle, so no other spelling can use or release it.
     fn number(&self, handle: &str) -> Option<u64> {
         let (id, number) = handle.split_once('.')?;
-        if u64::from_str_radix(id, 16).ok()? != self.id {
+        if u128::from_str_radix(id, 16).ok()? != self.id {
             return None;
         }
-        number.parse::<u64>().ok()
+        let number = number.parse::<u64>().ok()?;
+        (handle == format!("{:x}.{number}", self.id)).then_some(number)
     }
 
     /// The scope of `handle` when it was minted by this table on `store` since the last close.
@@ -146,13 +157,18 @@ pub(crate) fn forget_scope(table: &Mutex<ScopeTable>, handle: &str) {
         .forget(handle);
 }
 
-/// The answer of a session's revalidation, with the handle dealt with: a refusal drops it.
+/// The answer of a session's revalidation, with the handle dealt with: only a refusal (the key revoked, the member or
+/// the owner changed) drops it. A store fault (`store_io`, `store_corrupt`) is the caller's error and leaves the
+/// session alone, so the next call, once the disk is back, still finds it while the credential is valid.
 fn settle_check(
     table: &Mutex<ScopeTable>,
     handle: &str,
     checked: Result<(), StoreError>,
 ) -> Result<(), StoreError> {
-    if checked.is_err() {
+    if checked
+        .as_ref()
+        .is_err_and(|e| e.code == "permission_denied")
+    {
         forget_scope(table, handle);
     }
     checked
@@ -323,7 +339,7 @@ mod tests {
         let (id, number) = h.split_once('.').unwrap();
         assert_eq!(number, "1");
         // The same number under another table id, and shapes that are no handle at all.
-        let other = format!("{:x}.{number}", u64::from_str_radix(id, 16).unwrap() ^ 1);
+        let other = format!("{:x}.{number}", u128::from_str_radix(id, 16).unwrap() ^ 1);
         for bad in [
             other.as_str(),
             number,
@@ -416,5 +432,19 @@ mod tests {
             "no other spelling resolved or released it"
         );
         assert!(t.get(&format!("{id}.{number}"), 1, 0).is_some());
+    }
+
+    #[test]
+    fn a_thousand_tables_of_one_image_have_a_thousand_different_ids() {
+        let ids: std::collections::HashSet<u128> = (0..1000).map(|_| table_id()).collect();
+        assert_eq!(ids.len(), 1000);
+        assert_eq!(
+            (0..1000)
+                .map(mix)
+                .collect::<std::collections::HashSet<_>>()
+                .len(),
+            1000,
+            "the mixer never merges two inputs"
+        );
     }
 }
