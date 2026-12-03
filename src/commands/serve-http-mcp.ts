@@ -4,7 +4,7 @@
  * verifier, the per-request effective surface, tools/list and tools/call
  * through the shared dispatcher, request logging and the admin SSE feed.
  */
-import { withHttpPrincipalSession } from '../core/rust-engine/served/http-session.ts';
+import { resourceRefusal, withHttpPrincipalSession, withHttpResourceSession } from '../core/rust-engine/served/http-session.ts';
 import { createHash } from 'node:crypto';
 import type { Express, NextFunction, Request, Response } from 'express';
 import { buildDefaultLimiters, type RateLimiter } from '../mcp/rate-limit.ts';
@@ -266,7 +266,8 @@ function createMcpRequestServer(
     return { remote: true, transport: 'http', sourceId, auth: authInfo, config,
       localFederatedSourceIds: await noGrantFederatedScope(engine, authInfo.hasSourceGrant, sourceId),
       allowedOps: surfaceAllowedOps, surface, surfaceCeiling };
-  }));
+  }), within => withHttpResourceSession(engine, authInfo.token, within, authInfo.member, authInfo.principal?.kind === 'legacy_token' ? authInfo.grantRevision : undefined, authInfo.principal)
+    .catch(error => { const refused = resourceRefusal(error); throw refused ? new McpError(ErrorCode.InvalidRequest, refused.message, refused.data) : error; }));
   // GST-359 C1: resources are never read as an attested person, so a request naming one reads none.
   if (state.actorHeader != null) server.setRequestHandler(ReadResourceRequestSchema, async () => { throw actorResourceRefusal(); });
   // GST-359 D: a request carrying x-qm-audience is refused before any work, on every method that reads or runs a tool.
@@ -498,7 +499,7 @@ async function callMcpTool(ctx: ServeHttpContext, state: McpRequestState, reques
         warn: (msg: string) => console.error(`[WARN] ${msg}`),
         error: (msg: string) => console.error(`[ERROR] ${msg}`),
       },
-    }), authInfo.member, authInfo.principal?.kind === 'legacy_token' ? authInfo.grantRevision : undefined);
+    }), authInfo.member, authInfo.principal?.kind === 'legacy_token' ? authInfo.grantRevision : undefined, authInfo.principal);
   } catch (e) {
     // dispatchToolCall absorbs OperationError + Error and returns
     // isError:true; only an unexpected throw lands here. Treat as the

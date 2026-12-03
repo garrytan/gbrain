@@ -6,13 +6,15 @@ import { operationScopesAllowed } from '../core/scope.ts';
 import { loadConfig } from '../core/config.ts';
 import { disabledOpsForPublishGates } from './publish-gates.ts';
 import type { DispatchOpts } from './dispatch.ts';
+import type { PrincipalSessionRunner } from './session-dispatch.ts';
 import type { SharedSkillList, SharedSkillDetail } from '../core/shared-skills/model.ts';
 
 export const SKILLS_RESOURCE_URI = 'gbrain://skills';
 
 export interface SkillResources {
+  /** `session`: the principal session a multi-user Rust brain's HTTP gate opened for the request; its reads run in it as a tool call's do. */
   list(): Promise<Array<{ uri: string; name: string; description: string; mimeType: string }>>;
-  read(uri: string): Promise<{ contents: Array<{ uri: string; mimeType: string; text?: string; blob?: string }> }>;
+  read(uri: string, session?: PrincipalSessionRunner): Promise<{ contents: Array<{ uri: string; mimeType: string; text?: string; blob?: string }> }>;
 }
 
 export function sharedSkillResourceUri(qualifiedId: string, revision: string, path = 'SKILL.md'): string {
@@ -28,10 +30,10 @@ export function createSkillResources(engine: BrainEngine, context: () => Promise
     if (opts.auth ? !operationScopesAllowed(opts.auth.scopes, op) : opts.transport !== 'stdio' || Boolean(op.requiredScopes?.length)) return false;
     return !(await disabledOpsForPublishGates(engine, opts.config ?? loadConfig())).has(name);
   }
-  async function call<T>(name: string, params: Record<string, unknown>, opts: DispatchOpts): Promise<T> {
+  async function call<T>(name: string, params: Record<string, unknown>, opts: DispatchOpts, session?: PrincipalSessionRunner): Promise<T> {
     if (!await permitted(name, opts)) throw new McpError(ErrorCode.InvalidParams, 'Unknown or unavailable skill resource');
     const { dispatchToolCall } = await import('./dispatch.ts');
-    const result = await dispatchToolCall(engine, name, params, opts);
+    const result = await dispatchToolCall(engine, name, params, session ? { ...opts, principalSession: session } : opts);
     const body = JSON.parse(result.content[0].text);
     if (result.isError) throw new McpError(ErrorCode.InternalError, 'Skill resource could not be read', { error: body.error });
     return body as T;
@@ -42,7 +44,7 @@ export function createSkillResources(engine: BrainEngine, context: () => Promise
       return await permitted('list_skills', opts) ? [{ uri: SKILLS_RESOURCE_URI, name: 'Shared brain skills',
         description: 'Authorized, versioned skills and revision-bound resource links. Published content does not grant execution permissions.', mimeType: 'application/json' }] : [];
     },
-    async read(uri) {
+    async read(uri, session) {
       if (typeof uri !== 'string' || uri.length > 8192) throw new McpError(ErrorCode.InvalidParams, 'Invalid skill resource');
       let url: URL;
       try { url = new URL(uri); } catch { throw new McpError(ErrorCode.InvalidParams, 'Invalid skill resource'); }
@@ -54,7 +56,7 @@ export function createSkillResources(engine: BrainEngine, context: () => Promise
         if ([...url.searchParams.keys()].some(key => key !== 'cursor') || url.searchParams.getAll('cursor').length > 1) {
           throw new McpError(ErrorCode.InvalidParams, 'Invalid skill catalog query');
         }
-        const catalog = await call<SharedSkillList>('list_skills', { schema_version: 2, ...(url.searchParams.has('cursor') ? { cursor: url.searchParams.get('cursor')! } : {}) }, opts);
+        const catalog = await call<SharedSkillList>('list_skills', { schema_version: 2, ...(url.searchParams.has('cursor') ? { cursor: url.searchParams.get('cursor')! } : {}) }, opts, session);
         if (catalog.schema_version !== 2 || !Array.isArray(catalog.skills)) throw new McpError(ErrorCode.InternalError, 'Shared skill protocol is unavailable');
         return { contents: [{ uri, mimeType: 'application/json', text: JSON.stringify({ ...catalog,
           skills: catalog.skills.map((skill: { qualified_id: string; revision: string }) => ({ ...skill,
@@ -70,12 +72,12 @@ export function createSkillResources(engine: BrainEngine, context: () => Promise
       if (parts.length !== 3 || parts.some(part => !part)) throw new McpError(ErrorCode.InvalidParams, 'Invalid skill resource path');
       const [qualified_id, revision, path] = parts;
       if (path === 'SKILL.md' || path === '_manifest') {
-        const skill = await call<SharedSkillDetail>('get_skill', { schema_version: 2, qualified_id, revision }, opts);
+        const skill = await call<SharedSkillDetail>('get_skill', { schema_version: 2, qualified_id, revision }, opts, session);
         return { contents: [{ uri, mimeType: path === 'SKILL.md' ? 'text/markdown' : 'application/json',
           text: path === 'SKILL.md' ? skill.body : JSON.stringify({ ...skill, body: undefined,
             files: skill.files.map(file => ({ ...file, uri: sharedSkillResourceUri(qualified_id, revision, file.path) })) }) }] };
       }
-      const asset = await call<{ media_type: string; content: string }>('get_skill_asset', { qualified_id, revision, path }, opts);
+      const asset = await call<{ media_type: string; content: string }>('get_skill_asset', { qualified_id, revision, path }, opts, session);
       return { contents: [{ uri, mimeType: asset.media_type, blob: asset.content }] };
     },
   };
