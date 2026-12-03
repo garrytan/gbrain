@@ -152,7 +152,8 @@ export interface FactRelevanceQuery {
   entity?: { sourceId: string; slug: string };
   /**
    * The `entity_dated` arm (GST-4534): one entity's dated facts across all its keys. `entity.slug` is unused; the keys are `slugs`.
-   * Slotted rows are restricted to `allowedDimensions` when it is non-empty (unslotted rows stay eligible); `targetWindows`
+   * Slotted rows are restricted to `allowedDimensions` when it is non-empty (a scoped `base:scope` dimension matches by its
+   * base too; unslotted rows stay eligible); `targetWindows`
    * (inclusive day ranges) rank the rows a window holds or spans first, round-robin by window.
    */
   dated?: { slugs: readonly string[]; allowedDimensions?: readonly string[]; targetWindows?: ReadonlyArray<{ start: string; end: string }> };
@@ -229,7 +230,9 @@ async function listEntityDatedRows(raw: EngineRawRead, q: FactRelevanceQuery): P
   const dims = d.allowedDimensions?.length ? [...d.allowedDimensions] : null;
   const windows = d.targetWindows?.length ? [...d.targetWindows] : null;
   const branch = (pool: SqlFragment, extra: SqlFragment): SqlFragment => {
-    const dimSql = dims ? sqlFragment` AND (f.dimension IS NULL OR f.dimension = ANY(${dims}::text[]))` : sqlFragment``;
+    const dimSql = dims
+      ? sqlFragment` AND (f.dimension IS NULL OR f.dimension = ANY(${dims}::text[]) OR split_part(f.dimension, ':', 1) = ANY(${dims}::text[]))`
+      : sqlFragment``;
     const baseWhere = sqlFragment`${pool}${extra} AND COALESCE(f.dim_status, 'active') = 'active'
          AND f.source_id = ${named.sourceId} AND f.entity_slug = ANY(${[...d.slugs]}::text[])
          AND f.valid_from IS NOT NULL${dimSql}`;

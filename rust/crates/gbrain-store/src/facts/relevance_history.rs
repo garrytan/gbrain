@@ -183,9 +183,14 @@ pub(super) fn entity_dated_rows(
         row.dim_status.as_deref().unwrap_or("active") == "active"
             && row.valid_from().is_some()
             && dims.as_ref().is_none_or(|d| {
-                row.dimension
-                    .as_deref()
-                    .is_none_or(|dimension| d.contains(dimension))
+                row.dimension.as_deref().is_none_or(|dimension| {
+                    // A scoped dimension (`base:scope`) counts as its base slot.
+                    d.contains(dimension)
+                        || dimension
+                            .split(':')
+                            .next()
+                            .is_some_and(|base| d.contains(base))
+                })
             })
     };
     let mut out = Vec::new();
