@@ -22,11 +22,25 @@
  *    The proxy keeps a connection open longer than the gateway's 60 s embedding wait.
  *    Regression: survivor-only means read as an improvement, wrong-model vectors, benchmark text sent to a paid API,
  *    or a slow cache-miss batch cut off by Bun's 10 s idle default.
+ * 8. Protects: page slugs and text carry neither the dataset's session ids nor the word "answer", so search cannot find
+ *    the gold pages by name; gold is mapped by a slug-to-session table that search never sees.
+ *    Regression: an `answer_` session id in a slug lets keyword search match gold pages by name and reads high.
+ * 9. Protects: a hybrid search that lost its vector arm is recorded as the keyword search it was and is never scored
+ *    as hybrid; a degraded search is left out of the means.
+ *    Regression: a fallback scored as hybrid hides a broken vector path behind keyword numbers.
+ * 10. Protects: a baseline recorded with another embedding model, width, top-k or page naming gives no delta.
+ *    Regression: numbers from another setup read as a gain or a loss.
+ * 11. Protects: a timed-out question is cancelled, the loop goes on, and a hung cleanup step ends within its bound,
+ *    so the report is always written.
+ *    Regression: a hung search or database drop leaves the nightly run with no report.
+ * 12. Protects: the admin password leaves the database URL (and so argv and config.json) and goes to PGPASSWORD; a
+ *    `database` URL parameter cannot point init at another database; the embedding endpoint must be this machine.
+ *    Regression: a password in `ps` output or report files, or benchmark text sent to a remote server.
  * Existing coverage: none; the script is new and runs only in the nightly workflow. No production seam is added.
  */
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { PAID_ENV, PROXY_IDLE_S, baselineFor, classifyCases, lmeComplete, compareToBaseline, endpointLabel, nextBaseline, settlesWithin, workParent, startEmbedProxy, type BaselineFile, type EmbedCacheLike } from '../../scripts/engine-pregate.ts';
+import { PAGE_NAMES, PAID_ENV, PROXY_IDLE_S, armOutcome, armScored, baselineFor, baselineMismatch, cleanup, databaseUrlFor, engineSettings, localEndpoint, pageName, runQuestions, sessionPages, classifyCases, lmeComplete, compareToBaseline, endpointLabel, nextBaseline, settlesWithin, workParent, startEmbedProxy, type BaselineFile, type EmbedCacheLike } from '../../scripts/engine-pregate.ts';
 import { CONFORMANCE_CASES } from '../../src/core/verbs/conformance-fixtures.ts';
 
 const fence = CONFORMANCE_CASES.find(c => /never leaks private facts to remote callers/.test(c.name))!;
@@ -120,6 +134,8 @@ describe('run completeness and paid-provider environment', () => {
     expect(lmeComplete({ questions: 2, errors: 1, arms })).toBe(false);
     expect(lmeComplete({ questions: 0, errors: 0, arms })).toBe(false);
     expect(lmeComplete({ questions: 2, errors: 0, arms: {} })).toBe(false);
+    expect(lmeComplete({ questions: 2, errors: 0, degraded: { hybrid: 1 }, arms })).toBe(false);
+    expect(lmeComplete({ questions: 2, errors: 0, degraded: {}, arms })).toBe(true);
   });
 
   test('matches provider keys and embedding overrides, not the local endpoint or database', () => {
@@ -130,7 +146,8 @@ describe('run completeness and paid-provider environment', () => {
   test('the search has no timeout of its own, so the question drain waits for the search itself', () => {
     const src = readFileSync(new URL('../../scripts/engine-pregate.ts', import.meta.url), 'utf8');
     expect(src).not.toContain("'search');");
-    expect(src).toContain('withTimeout(pending, QUESTION_TIMEOUT_MS');
+    expect(src).toContain('withTimeout(pending, opts.questionMs');
+    expect(src).toContain('questionMs: QUESTION_TIMEOUT_MS');
     expect(src).toContain('idleTimeout: PROXY_IDLE_S');
     expect(src).toContain('signal: AbortSignal.timeout((PROXY_IDLE_S - 10) * 1000)');
     expect(src).not.toMatch(/DROP DATABASE IF EXISTS[^\n]*\n\s*await admin\.unsafe\(`CREATE DATABASE/);
@@ -146,6 +163,7 @@ describe('scripts/engine-pregate-baseline.json', () => {
     expect(workflow).toContain(`LME_S_SHA256: ${base.sample.dataset_sha256}`);
     expect(workflow).toContain(`PER_TYPE: \${{ inputs.per_type || '${base.sample.per_type}' }}`);
     expect(base.sample.questions).toBe(base.sample.per_type * 6);
+    expect(base.sample).toMatchObject({ embedding: 'ollama:all-minilm', embedding_dimensions: 384, top_k: 5, page_names: PAGE_NAMES });
   });
 
   test('holds all four metrics for every arm of PGLite and Postgres', () => {
@@ -182,7 +200,7 @@ describe('timeouts and the Rust build check', () => {
 });
 
 describe('baseline sample and report endpoint', () => {
-  const sample = { dataset_sha256: 'abc', per_type: 8, seed: 42, questions: 48 };
+  const sample = { dataset_sha256: 'abc', per_type: 8, seed: 42, questions: 48, embedding: 'ollama:all-minilm', embedding_dimensions: 384, top_k: 5, page_names: PAGE_NAMES };
   const m = { p_at_5: 0.3, r_at_5: 0.9, mrr: 0.8, ndcg_at_5: 0.8 };
   const file: BaselineFile = { schema: 'engine-pregate-baseline/1', recorded: {}, sample, engines: { pglite: { keyword: m }, postgres: { keyword: m } } };
 
@@ -199,6 +217,24 @@ describe('baseline sample and report endpoint', () => {
     expect(Object.keys(nextBaseline(file, {}, { ...sample, seed: 7 }, fresh).engines)).toEqual(['pglite']);
   });
 
+  test('a baseline with another embedding model, width, top-k or page naming is refused with the reason', () => {
+    expect(baselineMismatch(sample, sample)).toBeNull();
+    expect(baselineMismatch(undefined, sample)).toBe('no stored baseline');
+    expect(baselineMismatch(sample, { ...sample, embedding: 'ollama:nomic-embed-text' })).toContain('embedding differs');
+    expect(baselineMismatch(sample, { ...sample, embedding_dimensions: 768 })).toContain('embedding_dimensions differs');
+    expect(baselineMismatch(sample, { ...sample, top_k: 10 })).toContain('top_k differs');
+    const { page_names: _, ...old } = sample;
+    expect(baselineMismatch(old, sample)).toContain('page_names differs: baseline null');
+    expect(baselineFor(file, { ...sample, top_k: 10 }, 'pglite')).toBeUndefined();
+  });
+
+  test("an engine's settings come from its config and the vector widths the proxy returned", () => {
+    expect(baselineMismatch(sample, engineSettings(sample, { embedding_model: 'ollama:all-minilm', embedding_dimensions: 384 }, [384]))).toBeNull();
+    expect(baselineMismatch(sample, engineSettings(sample, { embedding_model: 'ollama:all-minilm', embedding_dimensions: 384 }, [768]))).toContain('embedding_dimensions');
+    expect(baselineMismatch(sample, engineSettings(sample, { embedding_model: 'ollama:all-minilm', embedding_dimensions: 384 }, [384, 768]))).toContain('"384,768"');
+    expect(baselineMismatch(sample, engineSettings(sample, { embedding_model: 'openai:text-embedding-3-large', embedding_dimensions: 384 }, []))).toContain('embedding differs');
+  });
+
   test('the endpoint label drops user information, path and query', () => {
     expect(endpointLabel('http://user:secret@host.example:8443/v1?token=x')).toBe('http://host.example:8443');
     expect(endpointLabel('http://localhost:11434/v1')).toBe('http://localhost:11434');
@@ -211,5 +247,89 @@ describe('workParent', () => {
     const dir = workParent({});
     const git = Bun.spawnSync(['git', '-C', dir, 'rev-parse', '--show-toplevel']);
     expect(git.exitCode).not.toBe(0);
+  });
+});
+
+describe('neutral page names', () => {
+  const q = {
+    question_id: 'q_abs_1', question_type: 'temporal-reasoning', question: 'when?', answer: 'x',
+    answer_session_ids: ['answer_4be1b6b4_2'],
+    haystack_session_ids: ['sharegpt_abc_0', 'answer_4be1b6b4_2', 'answer_4be1b6b4_2'],
+    haystack_dates: ['2023/05/01', '2023/05/02', '2023/05/02'],
+    haystack_sessions: [[{ role: 'user', content: 'hello' }], [{ role: 'user', content: 'I moved' }], [{ role: 'user', content: 'I moved' }]],
+  } as any;
+
+  test('no slug or page text holds a session id or the word answer; one session gives one slug', () => {
+    const pages = sessionPages(q);
+    for (const p of pages) {
+      expect(p.slug).toMatch(/^chat\/s[0-9a-f]{16}$/);
+      expect(`${p.slug}\n${p.content}`).not.toMatch(/answer|sharegpt|4be1b6b4|session_id/i);
+    }
+    expect(pages[1]!.slug).toBe(pages[2]!.slug);
+    expect(pages[0]!.slug).not.toBe(pages[1]!.slug);
+    expect(pages[1]!.session).toBe('answer_4be1b6b4_2');
+    expect(pageName('q1', 'answer_x')).not.toBe(pageName('q2', 'answer_x'));
+  });
+});
+
+describe('the mode each arm ran', () => {
+  const healthy = { vector_enabled: true, degraded: [] };
+  test('a hybrid search without its vector arm ran as keyword and is not scored as hybrid', () => {
+    expect(armOutcome('hybrid', healthy as any)).toEqual({ mode_ran: 'hybrid', degraded: [] });
+    expect(armOutcome('hybrid', { vector_enabled: false, degraded: [] } as any)).toEqual({ mode_ran: 'keyword', degraded: ['vector_arm_not_run'] });
+    const failed = armOutcome('hybrid', { vector_enabled: true, degraded: [{ stage: 'vector_arm_failed', reason: 'error' }] } as any);
+    expect(failed.mode_ran).toBe('keyword');
+    const m = { p_at_5: 1, r_at_5: 1, mrr: 1, ndcg_at_5: 1 };
+    expect(armScored('hybrid', { retrieved: [], ...failed, ...m })).toBe(false);
+    expect(armScored('hybrid', { retrieved: [], ...armOutcome('hybrid', healthy as any), ...m })).toBe(true);
+  });
+
+  test('the keyword arm may skip embedding; a ranking-only stage is not degraded; no meta is degraded', () => {
+    expect(armOutcome('keyword', { vector_enabled: false, degraded: [{ stage: 'embed_unavailable', reason: 'opted_out' }] } as any)).toEqual({ mode_ran: 'keyword', degraded: [] });
+    expect(armOutcome('hybrid', { vector_enabled: true, degraded: [{ stage: 'reranker_skipped' }] } as any)).toEqual({ mode_ran: 'hybrid', degraded: [] });
+    expect(armOutcome('keyword', { vector_enabled: false, degraded: [{ stage: 'keyword_arm_failed', reason: 'error' }] } as any).degraded).toEqual(['keyword_arm_failed:error']);
+    expect(armOutcome('hybrid', null)).toEqual({ mode_ran: 'unknown', degraded: ['no_search_meta'] });
+  });
+});
+
+describe('cancelling questions and bounded cleanup', () => {
+  test('a question past its deadline is aborted and the next question still runs', async () => {
+    const seen: string[] = [];
+    const out = await runQuestions(['hang', 'ok'], (q, signal) => q === 'ok' ? Promise.resolve('ok') : new Promise<string>((_, rej) => signal.addEventListener('abort', () => { seen.push('aborted'); rej(new Error('aborted')); })),
+      (_q, err) => `failed: ${err}`, { questionMs: 20, drainMs: 200 });
+    expect(seen).toEqual(['aborted']);
+    expect(out.stopped).toBeUndefined();
+    expect(out.rows).toEqual(['failed: timeout 20 ms: question', 'ok']);
+  });
+
+  test('a question that ignores the abort stops the loop within the bound', async () => {
+    const t = Date.now();
+    const out = await runQuestions(['hang', 'never'], () => new Promise<string>(() => {}), (_q, err) => err, { questionMs: 20, drainMs: 30 });
+    expect(Date.now() - t).toBeLessThan(1000);
+    expect(out.rows).toHaveLength(1);
+    expect(out.stopped).toContain('after it was cancelled');
+  });
+
+  test('a cleanup step that never ends returns an error within its bound; one that throws never throws', async () => {
+    const t = Date.now();
+    expect(await cleanup('drop db', () => new Promise(() => {}), 30)).toBe('drop db: timeout 30 ms: drop db');
+    expect(Date.now() - t).toBeLessThan(1000);
+    expect(await cleanup('close', async () => { throw new Error('gone'); })).toBe('close: gone');
+    expect(await cleanup('close', async () => {})).toBeNull();
+  });
+});
+
+describe('database URL and embedding endpoint', () => {
+  test('the password leaves the URL and a database parameter cannot pick another database', () => {
+    expect(databaseUrlFor('postgres://u:p%40ss@h:5432/postgres?database=other&dbname=x&sslmode=disable', 'pregate_x'))
+      .toEqual({ url: 'postgres://u@h:5432/pregate_x?sslmode=disable', password: 'p@ss' });
+    expect(databaseUrlFor('postgresql://u@h/postgres?password=s3', 'pregate_y')).toEqual({ url: 'postgresql://u@h/pregate_y', password: 's3' });
+    expect(databaseUrlFor('postgres://u@h/postgres', 'd').password).toBe('');
+  });
+
+  test('the embedding endpoint must be this machine', () => {
+    for (const u of ['http://localhost:11434/v1', 'http://127.0.0.1:11434/v1', 'http://[::1]:11434/v1']) expect(localEndpoint(u)).toBe(u);
+    expect(() => localEndpoint('http://ollama.example.com:11434/v1')).toThrow(/not this machine/);
+    expect(() => localEndpoint('http://10.0.0.5:11434/v1')).toThrow(/not this machine/);
   });
 });

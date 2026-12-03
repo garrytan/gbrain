@@ -3,7 +3,7 @@ name: Engine pre-gate nightly
 # A small nightly check on master that each storage engine (PGLite, Postgres, Rust) still works from a fresh
 # `gbrain init` (`--pglite`, `--url` or `--rust`), so the counted engine-bench wave in gbrain-evals is never the first
 # signal that the Rust engine broke. scripts/engine-pregate.ts runs, per engine: the import smoke test, the 32 checks of
-# the memory-verb conformance suite (src/core/verbs/conformance.ts) over the CLI and over MCP, and about 50
+# the memory-verb conformance suite (src/core/verbs/conformance.ts) over the CLI and over MCP, and 48 (8 per type)
 # LongMemEval-S questions through keyword, vector and hybrid search (P@5, R@5, MRR, nDCG@5 against
 # scripts/engine-pregate-baseline.json).
 #

@@ -24,9 +24,12 @@
  * primitives) and eval/runner/longmemeval-cache.ts (the content-addressed embedding cache). The sampling, session
  * rendering and per-question loop follow eval/runner/longmemeval.ts and eval/runner/engine-bench/lme-recall.ts.
  *
+ * Session pages get neutral names (a hash of the question and session id, see pageName), and the gold session ids
+ * stay in this process, so search cannot find a gold page by its name.
+ *
  * Cost: $0. Embeddings come from a local Ollama all-minilm (384 dimensions). A loopback proxy in this process answers
- * from a SQLite cache shared by every engine and kept between nights, and sends only misses to Ollama. No paid
- * provider key is read or passed to any child.
+ * from a SQLite cache shared by every engine and kept between nights, and sends only misses to Ollama. The run
+ * refuses an OLLAMA_BASE_URL that is not on this machine. No paid provider key is read or passed to any child.
  *
  *   bun scripts/engine-pregate.ts --evals <gbrain-evals checkout> [--pg-url <admin url>] [--dataset <path>]
  *     [--out <dir>] [--cache <path>] [--per-type 8] [--engines pglite,postgres,rust] [--write-baseline]
@@ -48,6 +51,7 @@ import type { GBrainConfig } from '../src/core/config.ts';
 import { runConformance, type ConformanceClient } from '../src/core/verbs/conformance.ts';
 import { CONFORMANCE_CASES } from '../src/core/verbs/conformance-fixtures.ts';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
+import { affectsRecall, type HybridSearchMeta } from '../src/core/types.ts';
 
 const REPO = resolve(import.meta.dir, '..');
 const CLI = join(REPO, 'src/cli.ts');
@@ -64,8 +68,12 @@ const ARMS = ['keyword', 'vector', 'hybrid'] as const;
 const ENGINES = ['pglite', 'postgres', 'rust'] as const;
 const CALL_TIMEOUT_MS = 180_000;
 const QUESTION_TIMEOUT_MS = 600_000;
-/** How long a timed-out question may keep running before the engine's run stops. */
+/** How long a timed-out question may keep running, after it is cancelled, before the engine's run stops. */
 const DRAIN_TIMEOUT_MS = 120_000;
+/** How long one cleanup step (a snapshot dispose, a database drop, closing the admin connection) may take. */
+export const CLEANUP_TIMEOUT_MS = 30_000;
+/** How LongMemEval session pages are named. Part of the baseline key: a baseline taken with other names is not compared. */
+export const PAGE_NAMES = 'hashed-v1';
 /** SHA-256 of longmemeval_s_cleaned.json, the file every published LongMemEval-S run in gbrain-evals used. */
 const LME_S_SHA256 = 'd6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442';
 
@@ -135,16 +143,27 @@ export function parseArgs(argv: string[], env: Record<string, string | undefined
     perType: Number(flag(argv, '--per-type') ?? 8),
     seed: Number(flag(argv, '--seed') ?? 42),
     engines: engines as EngineKind[],
-    ollamaUrl: env.OLLAMA_BASE_URL?.trim() || 'http://localhost:11434/v1',
+    ollamaUrl: localEndpoint(env.OLLAMA_BASE_URL?.trim() || 'http://localhost:11434/v1'),
     addon: addon && existsSync(addon) ? addon : null,
     writeBaseline: argv.includes('--write-baseline'),
   };
 }
 
+/**
+ * The Ollama endpoint, only when it is on this machine. Every cache miss sends benchmark text there, and the report
+ * says the run cost $0: an endpoint on another host could be a paid or shared service, so the run refuses it.
+ */
+export function localEndpoint(url: string): string {
+  let host: string;
+  try { host = new URL(url).hostname.replace(/^\[|\]$/g, ''); } catch { throw new Error(`OLLAMA_BASE_URL is not a URL: ${endpointLabel(url)}`); }
+  if (host === 'localhost' || host === '::1' || /^127\.\d+\.\d+\.\d+$/.test(host)) return url;
+  throw new Error(`OLLAMA_BASE_URL points at ${endpointLabel(url)}, not this machine. The pre-gate sends benchmark text to it and reports $0, so it runs only against a local Ollama (localhost, 127.0.0.0/8 or ::1).`);
+}
+
 // ─── Child processes ───────────────────────────────────────────────
 
 /** A child environment built from nothing: no provider key, no DATABASE_URL, no inherited GBRAIN_* setting. */
-function childEnv(home: string, o: Options, rust: boolean): Record<string, string> {
+function childEnv(home: string, o: Options, rust: boolean, pgPassword?: string): Record<string, string> {
   return {
     PATH: process.env.PATH ?? '/usr/bin:/bin',
     HOME: home,
@@ -156,19 +175,24 @@ function childEnv(home: string, o: Options, rust: boolean): Record<string, strin
     GBRAIN_NO_ONBOARD_NUDGE: '1',
     GBRAIN_SWEEP: '0',
     ...(rust && o.addon ? { GBRAIN_RUST_ENGINE_ADDON: o.addon } : {}),
+    // postgres.js takes a password the URL leaves out from PGPASSWORD, so it never appears in a child's argv or config.
+    ...(pgPassword ? { PGPASSWORD: pgPassword } : {}),
   };
 }
 
-function runCli(env: Record<string, string>, cwd: string, args: string[]): Promise<Run> {
+function runCli(env: Record<string, string>, cwd: string, args: string[], signal?: AbortSignal): Promise<Run> {
   const t0 = performance.now();
+  signal?.throwIfAborted();
   return new Promise(res => {
     const p = spawn(process.execPath, [CLI, ...args], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     p.stdout.on('data', d => { stdout += d; });
     p.stderr.on('data', d => { stderr += d; });
-    const timer = setTimeout(() => p.kill('SIGKILL'), CALL_TIMEOUT_MS);
-    p.on('close', code => { clearTimeout(timer); res({ stdout, stderr, code: code ?? -1, ms: performance.now() - t0 }); });
+    const kill = () => p.kill('SIGKILL');
+    const timer = setTimeout(kill, CALL_TIMEOUT_MS);
+    signal?.addEventListener('abort', kill, { once: true });
+    p.on('close', code => { clearTimeout(timer); signal?.removeEventListener('abort', kill); res({ stdout, stderr, code: code ?? -1, ms: performance.now() - t0 }); });
   });
 }
 
@@ -207,25 +231,34 @@ export interface Brain {
   pgDatabase?: string;
 }
 
-function databaseUrlFor(serverUrl: string, database: string): string {
+/**
+ * The URL of one scratch database on the admin URL's server, without its password (returned apart, for PGPASSWORD).
+ * The URL's database query parameters go too: postgres.js reads `database` or `dbname` over the path, and either
+ * would point init at the admin database instead of the fresh one.
+ */
+export function databaseUrlFor(serverUrl: string, database: string): { url: string; password: string } {
   const u = new URL(serverUrl);
+  const password = decodeURIComponent(u.password) || u.searchParams.get('password') || '';
+  u.password = '';
+  for (const k of ['database', 'dbname', 'db', 'password']) u.searchParams.delete(k);
   u.pathname = '/' + database;
-  return u.toString();
+  return { url: u.toString(), password };
 }
 
 async function initBrain(kind: EngineKind, o: Options, work: string, admin: SQL | null, tag: string): Promise<Brain> {
   const home = join(work, kind, 'home');
   mkdirSync(home, { recursive: true });
-  const env = childEnv(home, o, kind === 'rust');
+  const pg = kind === 'postgres' && o.pgUrl ? databaseUrlFor(o.pgUrl, `pregate_${tag}_pg`) : null;
+  const env = childEnv(home, o, kind === 'rust', pg?.password);
   const common = ['--non-interactive', '--embedding-model', EMBED_MODEL, '--json'];
   const brain: Brain = { kind, home, env, config: {} as Brain['config'], init_path: 'gbrain init --pglite', init: { status: 'pass', detail: '' } };
   let r: Run;
   if (kind === 'postgres') {
-    if (!admin || !o.pgUrl) throw new Error('postgres needs --pg-url');
+    if (!admin || !pg) throw new Error('postgres needs --pg-url');
     brain.pgDatabase = `pregate_${tag}_pg`;
     await admin.unsafe(`CREATE DATABASE "${brain.pgDatabase}"`);
     brain.init_path = 'gbrain init --url <fresh database>';
-    r = await runCli(env, work, ['init', '--url', databaseUrlFor(o.pgUrl, brain.pgDatabase), ...common]);
+    r = await runCli(env, work, ['init', '--url', pg.url, ...common]);
   } else if (kind === 'rust') {
     brain.init_path = 'gbrain init --rust';
     r = await runCli(env, work, ['init', '--rust', ...common]);
@@ -443,18 +476,25 @@ export function stratifiedSample<Q extends { question_type: string }>(questions:
   return picked.sort((a, b) => a.idx - b.idx).map(p => p.q);
 }
 
-/** One page per haystack session, rendered as gbrain-evals renderSession does. */
+/**
+ * A neutral page name for one session: a hash of the question id and the session id. LongMemEval-S gold session ids
+ * start with `answer_`, so a name or frontmatter field built from the id would let search find gold pages by name.
+ * The same session listed twice in one haystack gets one name, as it did before.
+ */
+export function pageName(questionId: string, session: string): string {
+  return 's' + createHash('sha256').update(`${questionId}\0${session}`).digest('hex').slice(0, 16);
+}
+
+/** One page per haystack session, rendered as gbrain-evals renderSession does, with no session id in the page. */
 export function sessionPages(q: Question): Array<{ slug: string; session: string; content: string }> {
   return q.haystack_sessions.map((turns, i) => {
     const session = q.haystack_session_ids?.[i] ?? `lme_${q.question_id}_${i}`;
     const date = q.haystack_dates?.[i];
-    const fm = ['---', 'type: note', ...(date ? [`date: ${date}`] : []), `session_id: ${session}`, '---', ''];
+    const fm = ['---', 'type: note', ...(date ? [`date: ${date}`] : []), '---', ''];
     const body = turns.flatMap(t => [`**${t.role}:** ${t.content}`, '']);
-    return { slug: `chat/${slugPart(session)}`, session, content: fm.join('\n') + body.join('\n') };
+    return { slug: `chat/${pageName(q.question_id, session)}`, session, content: fm.join('\n') + body.join('\n') };
   });
 }
-
-const slugPart = (s: string) => s.toLowerCase().replace(/[^a-z0-9_-]+/g, '-');
 const isAbs = (id: string) => id.includes('_abs');
 
 /**
@@ -492,8 +532,28 @@ async function snapshotBrain(b: Brain, admin: SQL | null): Promise<Snapshot> {
   };
 }
 
-export interface QuestionRow { question_id: string; question_type: string; arms: Partial<Record<Arm, { retrieved: string[] } & Metrics>>; error?: string; ms: { restore: number; import: number; embed: number; search: number } }
-export interface LmeResult { questions: number; scored: number; errors: number; first_error?: string; stopped_early?: string; arms: Partial<Record<Arm, Metrics>>; rows: QuestionRow[]; ms: number }
+/** One arm's result for one question. `mode_ran` is the search that actually ran; `degraded` lists what fell back. */
+export type ArmRow = { retrieved: string[]; mode_ran: Arm | 'unknown'; degraded: string[] } & Metrics;
+export interface QuestionRow { question_id: string; question_type: string; arms: Partial<Record<Arm, ArmRow>>; error?: string; ms: { restore: number; import: number; embed: number; search: number } }
+export interface LmeResult { questions: number; scored: number; errors: number; first_error?: string; stopped_early?: string; cleanup_errors?: string[]; degraded: Partial<Record<Arm, number>>; arms: Partial<Record<Arm, Metrics>>; rows: QuestionRow[]; ms: number }
+
+/**
+ * Which search a keyword or hybrid call actually ran, from hybridSearch's meta. A hybrid call whose vector arm did not
+ * run (no query embedding, a failed or timed-out vector arm) ran as keyword search; any other stage that lost recall
+ * marks the arm degraded. The keyword arm opts out of embedding on purpose, so its `embed_unavailable` stamp is expected.
+ * No meta at all is degraded too: the run cannot show which search ran.
+ */
+export function armOutcome(arm: Arm, meta: Pick<HybridSearchMeta, 'vector_enabled' | 'degraded'> | null): { mode_ran: Arm | 'unknown'; degraded: string[] } {
+  if (arm === 'vector') return { mode_ran: 'vector', degraded: [] };
+  if (!meta) return { mode_ran: 'unknown', degraded: ['no_search_meta'] };
+  const lost = (meta.degraded ?? []).filter(affectsRecall).map(d => d.reason ? `${d.stage}:${d.reason}` : d.stage);
+  if (arm === 'keyword') return { mode_ran: 'keyword', degraded: lost.filter(d => !d.startsWith('embed_unavailable')) };
+  const vectorLost = !meta.vector_enabled || lost.some(d => /^(vector_arm_failed|embed_timeout|embed_unavailable)/.test(d));
+  return vectorLost ? { mode_ran: 'keyword', degraded: lost.length ? lost : ['vector_arm_not_run'] } : { mode_ran: 'hybrid', degraded: lost };
+}
+
+/** An arm result counts toward its arm's mean only when that search ran, whole. */
+export const armScored = (arm: Arm, a: ArmRow | undefined): a is ArmRow => !!a && a.mode_ran === arm && a.degraded.length === 0;
 
 /** True when the promise settles (either way) within ms. */
 export async function settlesWithin(p: Promise<unknown>, ms: number): Promise<boolean> {
@@ -508,6 +568,46 @@ function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
   return Promise.race([p, new Promise<T>((_, rej) => { timer = setTimeout(() => rej(new Error(`timeout ${ms} ms: ${what}`)), ms); })]).finally(() => clearTimeout(timer));
 }
 
+/** Runs one cleanup step within CLEANUP_TIMEOUT_MS. Returns its error text, or null; never throws and never hangs. */
+export async function cleanup(what: string, step: () => Promise<unknown>, ms = CLEANUP_TIMEOUT_MS): Promise<string | null> {
+  try { await withTimeout(Promise.resolve().then(step), ms, what); return null; } catch (e) { return `${what}: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300); }
+}
+
+/**
+ * Runs the questions one at a time. A question past its deadline is cancelled (its signal aborts: child processes are
+ * killed and its search connection closed) and then waited for, so the next restore never overwrites a store it still
+ * uses. A question that still has not finished after the drain wait stops the run; the caller's cleanup and the report
+ * still run, because nothing here waits without a bound.
+ */
+export async function runQuestions<Q, R>(
+  items: Q[],
+  run: (q: Q, signal: AbortSignal) => Promise<R>,
+  failed: (q: Q, error: string) => R,
+  opts: { questionMs: number; drainMs: number; onProgress?: (done: number) => void },
+): Promise<{ rows: R[]; stopped?: string }> {
+  const rows: R[] = [];
+  for (const [i, q] of items.entries()) {
+    const ac = new AbortController();
+    const pending = run(q, ac.signal);
+    try {
+      rows.push(await withTimeout(pending, opts.questionMs, 'question'));
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      rows.push(failed(q, msg.slice(0, 500)));
+      if (msg.startsWith('timeout ')) {
+        ac.abort(new Error('question timed out'));
+        if (!(await settlesWithin(pending, opts.drainMs))) {
+          return { rows, stopped: `stopped after question ${i + 1}: it was still running ${(opts.questionMs + opts.drainMs) / 1000} s after it started, after it was cancelled` };
+        }
+      }
+      // A capability refusal repeats on every question; one is enough to report it.
+      if (/engine_capability_missing|does not support/.test(msg)) return { rows, stopped: `stopped after question ${i + 1}: the engine refused the import` };
+    }
+    opts.onProgress?.(i + 1);
+  }
+  return { rows };
+}
+
 /** The engine config the brain's own config.json names, opened in this process for the search calls. */
 function engineConfigOf(b: Brain): EngineConfig {
   const c = JSON.parse(readFileSync(join(b.home, '.gbrain', 'config.json'), 'utf8')) as Record<string, string>;
@@ -518,10 +618,11 @@ function engineConfigOf(b: Brain): EngineConfig {
  * One question: restore the fresh brain, import the question's haystack sessions with `gbrain import` and
  * `gbrain embed --stale` (the path a user takes), then run the three arms in process with the calls lme-recall.ts makes.
  */
-async function lmeQuestion(b: Brain, snap: Snapshot, q: Question, work: string, m: EvalsModules['metrics']): Promise<QuestionRow> {
+async function lmeQuestion(b: Brain, snap: Snapshot, q: Question, work: string, m: EvalsModules['metrics'], signal: AbortSignal): Promise<QuestionRow> {
   const row: QuestionRow = { question_id: q.question_id, question_type: q.question_type, arms: {}, ms: { restore: 0, import: 0, embed: 0, search: 0 } };
   let t = performance.now();
   await snap.restore();
+  signal.throwIfAborted();
   row.ms.restore = performance.now() - t;
   const pages = sessionPages(q);
   const dir = join(work, 'lme-import');
@@ -531,7 +632,7 @@ async function lmeQuestion(b: Brain, snap: Snapshot, q: Question, work: string, 
     writeFileSync(join(dir, `${p.slug}.md`), p.content);
   }
   t = performance.now();
-  const imp = await runCli(b.env, work, ['import', dir, ...(b.keyless ? ['--no-embed'] : []), '--json']);
+  const imp = await runCli(b.env, work, ['import', dir, ...(b.keyless ? ['--no-embed'] : []), '--json'], signal);
   row.ms.import = performance.now() - t;
   if (isRefusal(imp)) throw new Error(`gbrain import: ${errorText(imp)}`);
   const impBody = parseJson(imp.stdout.trim()) as { imported?: number; errors?: number } | undefined;
@@ -541,7 +642,7 @@ async function lmeQuestion(b: Brain, snap: Snapshot, q: Question, work: string, 
   // A managed brain's import writes pages and chunks; the vectors come from the embed pass, as on a user's brain.
   if (!b.keyless) {
     t = performance.now();
-    const emb = await runCli(b.env, work, ['embed', '--stale', '--json']);
+    const emb = await runCli(b.env, work, ['embed', '--stale', '--json'], signal);
     row.ms.embed = performance.now() - t;
     if (isRefusal(emb)) throw new Error(`gbrain embed --stale: ${errorText(emb)}`);
   }
@@ -550,20 +651,30 @@ async function lmeQuestion(b: Brain, snap: Snapshot, q: Question, work: string, 
   const grades = new Map(q.answer_session_ids.map(id => [id, 1]));
   t = performance.now();
   const config = engineConfigOf(b);
+  signal.throwIfAborted();
   const engine = await createEngine(config);
   await engine.connect(config);
   // No timeout of its own: the caller's question timeout covers this search, and it waits for this whole function to
-  // settle before the next restore, so a search still running never shares a store with the next question.
+  // settle before the next restore, so a search still running never shares a store with the next question. A
+  // cancelled question closes the connection, which ends a search still waiting on the store.
+  const close = () => { engine.disconnect().catch(() => {}); };
+  signal.addEventListener('abort', close, { once: true });
   try {
     for (const arm of b.keyless ? (['keyword'] as const) : ARMS) {
+      signal.throwIfAborted();
+      let meta: HybridSearchMeta | null = null;
+      const onMeta = (mm: HybridSearchMeta) => { meta = mm; };
+      // The vector arm calls searchVector with the query embedding: a failed embedding fails the question, never
+      // falls back. The keyword and hybrid arms report the search that ran through onMeta (see armOutcome).
       const results = arm === 'keyword'
-        ? await hybridSearch(engine, q.question, { limit: TOP_K, expansion: false, anyWordFill: true, _embeddingOptedOut: true })
+        ? await hybridSearch(engine, q.question, { limit: TOP_K, expansion: false, anyWordFill: true, _embeddingOptedOut: true, onMeta })
         : arm === 'vector'
           ? await engine.searchVector(await embedQuery(q.question), { limit: TOP_K })
-          : await hybridSearch(engine, q.question, { limit: TOP_K, expansion: false });
+          : await hybridSearch(engine, q.question, { limit: TOP_K, expansion: false, onMeta });
       const retrieved = m.uniqueInOrder(results.map(r => bySlug.get(r.slug) ?? r.slug));
       row.arms[arm] = {
         retrieved: retrieved.slice(0, TOP_K),
+        ...armOutcome(arm, meta),
         p_at_5: m.precisionAtK(retrieved, relevant, TOP_K),
         r_at_5: m.recallAtK(retrieved, relevant, TOP_K),
         mrr: m.reciprocalRank(retrieved.slice(0, TOP_K), relevant),
@@ -571,6 +682,7 @@ async function lmeQuestion(b: Brain, snap: Snapshot, q: Question, work: string, 
       };
     }
   } finally {
+    signal.removeEventListener('abort', close);
     await engine.disconnect().catch(() => {});
   }
   row.ms.search = performance.now() - t;
@@ -578,7 +690,7 @@ async function lmeQuestion(b: Brain, snap: Snapshot, q: Question, work: string, 
 }
 
 export function meanMetrics(rows: QuestionRow[], arm: Arm): Metrics | undefined {
-  const scored = rows.filter(r => !r.error && !isAbs(r.question_id) && r.arms[arm]);
+  const scored = rows.filter(r => !r.error && !isAbs(r.question_id) && armScored(arm, r.arms[arm]));
   if (scored.length === 0) return undefined;
   const mean = (k: keyof Metrics) => scored.reduce((s, r) => s + (Number.isFinite(r.arms[arm]![k]) ? r.arms[arm]![k] : 0), 0) / scored.length;
   return { p_at_5: mean('p_at_5'), r_at_5: mean('r_at_5'), mrr: mean('mrr'), ndcg_at_5: mean('ndcg_at_5') };
@@ -589,43 +701,39 @@ async function lmeRetrieval(b: Brain, questions: Question[], admin: SQL | null, 
   // gbrain reads GBRAIN_HOME and OLLAMA_BASE_URL when it builds the gateway for the in-process query embedding.
   process.env.GBRAIN_HOME = b.home;
   process.env.OLLAMA_BASE_URL = b.env.OLLAMA_BASE_URL;
+  // The brain's database URL holds no password; the in-process search connection takes it from PGPASSWORD, as the children do.
+  if (b.env.PGPASSWORD) process.env.PGPASSWORD = b.env.PGPASSWORD;
   if (b.env.GBRAIN_RUST_ENGINE_ADDON) process.env.GBRAIN_RUST_ENGINE_ADDON = b.env.GBRAIN_RUST_ENGINE_ADDON;
   configureGateway(buildGatewayConfig(b.config));
   const snap = await snapshotBrain(b, admin);
-  const rows: QuestionRow[] = [];
-  let stopped: string | undefined;
+  let run: { rows: QuestionRow[]; stopped?: string } = { rows: [] };
+  const cleanupErrors: string[] = [];
   try {
-    for (const [i, q] of questions.entries()) {
-      const pending = lmeQuestion(b, snap, q, work, mods.metrics);
-      try {
-        rows.push(await withTimeout(pending, QUESTION_TIMEOUT_MS, 'question'));
-      } catch (e) {
-        const msg = e instanceof Error ? e.message : String(e);
-        rows.push({ question_id: q.question_id, question_type: q.question_type, arms: {}, error: msg.slice(0, 500), ms: { restore: 0, import: 0, embed: 0, search: 0 } });
-        // A timeout does not stop the question's work. The next restore must not overwrite a store it still uses,
-        // so wait for it to finish; when it does not finish in time, stop this engine's run.
-        if (msg.startsWith('timeout ') && !(await settlesWithin(pending, DRAIN_TIMEOUT_MS))) {
-          stopped = `stopped after question ${i + 1}: it was still running ${(QUESTION_TIMEOUT_MS + DRAIN_TIMEOUT_MS) / 1000} s after it started`;
-          break;
-        }
-        // A capability refusal repeats on every question; one is enough to report it.
-        if (/engine_capability_missing|does not support/.test(msg)) { stopped = `stopped after question ${i + 1}: the engine refused the import`; break; }
-      }
-      if ((i + 1) % 8 === 0) log(`  ${b.kind}: ${i + 1}/${questions.length} questions`);
-    }
+    run = await runQuestions(questions, (q, signal) => lmeQuestion(b, snap, q, work, mods.metrics, signal),
+      (q, error) => ({ question_id: q.question_id, question_type: q.question_type, arms: {}, error, ms: { restore: 0, import: 0, embed: 0, search: 0 } }),
+      { questionMs: QUESTION_TIMEOUT_MS, drainMs: DRAIN_TIMEOUT_MS, onProgress: n => { if (n % 8 === 0) log(`  ${b.kind}: ${n}/${questions.length} questions`); } });
   } finally {
-    await snap.dispose();
+    const err = await cleanup('snapshot dispose', () => snap.dispose());
+    if (err) cleanupErrors.push(err);
   }
+  const { rows, stopped } = run;
   const errors = rows.filter(r => r.error);
   const arms: LmeResult['arms'] = {};
-  for (const arm of ARMS) { const mm = meanMetrics(rows, arm); if (mm) arms[arm] = mm; }
+  const degraded: LmeResult['degraded'] = {};
+  for (const arm of ARMS) {
+    const mm = meanMetrics(rows, arm);
+    if (mm) arms[arm] = mm;
+    const n = rows.filter(r => !r.error && r.arms[arm] && !armScored(arm, r.arms[arm])).length;
+    if (n > 0) degraded[arm] = n;
+  }
   return {
     questions: questions.length,
     scored: rows.filter(r => !r.error && !isAbs(r.question_id)).length,
     errors: errors.length,
     ...(errors[0] ? { first_error: errors[0].error } : {}),
     ...(stopped ? { stopped_early: stopped } : {}),
-    arms, rows, ms: performance.now() - t0,
+    ...(cleanupErrors.length ? { cleanup_errors: cleanupErrors } : {}),
+    degraded, arms, rows, ms: performance.now() - t0,
   };
 }
 
@@ -636,9 +744,10 @@ async function lmeRetrieval(b: Brain, questions: Question[], admin: SQL | null, 
  * only misses to the local Ollama. Every gbrain child (init's embedding check, import, serve) and the in-process
  * query embedding go through it as OLLAMA_BASE_URL, so a text is embedded once across engines and nights.
  */
-export function startEmbedProxy(ollamaUrl: string, cache: EmbedCacheLike, model?: string): { url: string; stop(): void; misses(): number } {
+export function startEmbedProxy(ollamaUrl: string, cache: EmbedCacheLike, model?: string): { url: string; stop(): void; misses(): number; dims(): number[] } {
   const upstream = ollamaUrl.replace(/\/+$/, '');
   let misses = 0;
+  const widths = new Set<number>();
   const server = Bun.serve({
     port: 0,
     hostname: '127.0.0.1',
@@ -669,10 +778,11 @@ export function startEmbedProxy(ollamaUrl: string, cache: EmbedCacheLike, model?
           cache.put(inputs[i], d.embedding, 'document');
         }
       }
+      for (const v of vectors) if (v) widths.add(v.length);
       return Response.json({ object: 'list', model: body.model, data: vectors.map((embedding, index) => ({ object: 'embedding', index, embedding })), usage: { prompt_tokens: 0, total_tokens: 0 } });
     },
   });
-  return { url: `http://127.0.0.1:${server.port}/v1`, stop: () => server.stop(true), misses: () => misses };
+  return { url: `http://127.0.0.1:${server.port}/v1`, stop: () => server.stop(true), misses: () => misses, dims: () => [...widths].sort((a, b) => a - b) };
 }
 
 // ─── Baseline and report ───────────────────────────────────────────
@@ -689,8 +799,29 @@ export function workParent(env: Record<string, string | undefined> = process.env
 
 /** The fields that make two samples the same questions. */
 const SAMPLE_KEYS = ['dataset_sha256', 'per_type', 'seed', 'questions'] as const;
+/** The settings two runs must share for their numbers to compare: embedding model and width, top-k and page names. */
+const SETTING_KEYS = ['embedding', 'embedding_dimensions', 'top_k', 'page_names'] as const;
+
+/** Why a stored baseline cannot be compared with this run, or null when it can. A missing setting is a mismatch. */
+export function baselineMismatch(base: Record<string, unknown> | undefined, run: Record<string, unknown>): string | null {
+  if (!base) return 'no stored baseline';
+  for (const k of [...SAMPLE_KEYS, ...SETTING_KEYS]) {
+    if (base[k] !== run[k]) return `${k} differs: baseline ${JSON.stringify(base[k] ?? null)}, this run ${JSON.stringify(run[k] ?? null)}`;
+  }
+  return null;
+}
 export function sameSample(a: Record<string, unknown> | undefined, b: Record<string, unknown>): boolean {
-  return !!a && SAMPLE_KEYS.every(k => a[k] === b[k]);
+  return baselineMismatch(a, b) === null;
+}
+
+/**
+ * The settings one engine's retrieval actually ran with: the embedding model and width its init wrote to config.json,
+ * and the vector widths the proxy returned, which overrule the config when they differ.
+ */
+export function engineSettings(sample: Record<string, unknown>, config: { embedding_model?: unknown; embedding_dimensions?: unknown }, seenDims: number[]): Record<string, unknown> {
+  const configured = typeof config.embedding_dimensions === 'number' ? config.embedding_dimensions : null;
+  const seen = seenDims.length === 0 ? configured : seenDims.length === 1 ? seenDims[0] : seenDims.join(',');
+  return { ...sample, embedding: typeof config.embedding_model === 'string' ? config.embedding_model : null, embedding_dimensions: seen === configured ? configured : seen };
 }
 
 /** The baseline metrics for one engine, only when the baseline was recorded on the same sample as this run. */
@@ -704,8 +835,8 @@ export function nextBaseline(old: BaselineFile | undefined, recorded: Record<str
 }
 
 /** Every selected question ran without an error, so the means cover the whole sample. */
-export function lmeComplete(l: { questions: number; errors: number; arms: Partial<Record<Arm, Metrics>> }): boolean {
-  return l.questions > 0 && l.errors === 0 && Object.keys(l.arms).length > 0;
+export function lmeComplete(l: { questions: number; errors: number; degraded?: Partial<Record<Arm, number>>; arms: Partial<Record<Arm, Metrics>> }): boolean {
+  return l.questions > 0 && l.errors === 0 && Object.keys(l.degraded ?? {}).length === 0 && Object.keys(l.arms).length > 0;
 }
 
 /** The embedding endpoint as scheme, host and port: user information, path and query can hold a credential. */
@@ -739,7 +870,7 @@ export interface EngineReport {
   managed_storage?: ManagedStorage;
   import_smoke?: ImportSmoke;
   verbs?: { cli: SurfaceResult; mcp: SurfaceResult };
-  lme?: Omit<LmeResult, 'rows'> & { vs_baseline: ReturnType<typeof compareToBaseline> };
+  lme?: Omit<LmeResult, 'rows'> & { settings?: Record<string, unknown>; baseline_refused?: string; vs_baseline: ReturnType<typeof compareToBaseline> };
   ms: number;
 }
 
@@ -747,7 +878,7 @@ const fmt = (n: number | null | undefined) => (n === null || n === undefined || 
 const fmtDelta = (n: number | null) => (n === null ? 'no baseline' : (n >= 0 ? '+' : '') + n.toFixed(3));
 const cell = (s: string) => s.replace(/\|/g, '\\|').replace(/\n/g, ' ').slice(0, 300);
 
-export function renderMarkdown(r: { started_at: string; gbrain: Record<string, unknown>; addon: Record<string, unknown>; embedding: Record<string, unknown>; sample: Record<string, unknown>; baseline?: { same_sample: boolean }; engines: EngineReport[]; ms: number }): string {
+export function renderMarkdown(r: { started_at: string; gbrain: Record<string, unknown>; addon: Record<string, unknown>; embedding: Record<string, unknown>; sample: Record<string, unknown>; baseline?: { comparable: boolean; refused?: string }; engines: EngineReport[]; ms: number }): string {
   const L: string[] = [];
   L.push('# Engine pre-gate', '');
   L.push(`Run ${r.started_at}, gbrain ${r.gbrain.version} at ${String(r.gbrain.commit).slice(0, 12)}, ${(r.ms / 60000).toFixed(1)} min. Report only: no quality threshold.`, '');
@@ -761,7 +892,7 @@ export function renderMarkdown(r: { started_at: string; gbrain: Record<string, u
   }
   L.push('');
   L.push('## LongMemEval-S retrieval (top 5, session level, abstention questions excluded)', '');
-  L.push(`Sample: ${r.sample.questions} questions (${r.sample.per_type} per type, seed ${r.sample.seed}), dataset sha256 ${String(r.sample.dataset_sha256).slice(0, 16)}.${r.baseline && !r.baseline.same_sample ? ' The stored baseline was recorded on another sample, so no delta is shown.' : ''}`, '');
+  L.push(`Sample: ${r.sample.questions} questions (${r.sample.per_type} per type, seed ${r.sample.seed}), dataset sha256 ${String(r.sample.dataset_sha256).slice(0, 16)}.${r.baseline && !r.baseline.comparable ? ` The stored baseline does not match this run (${r.baseline.refused}), so no delta is shown.` : ''}`, '');
   L.push('| Engine | Arm | P@5 | R@5 | MRR | nDCG@5 | vs baseline (P@5 / R@5 / MRR / nDCG@5) |', '|---|---|---|---|---|---|---|');
   for (const e of r.engines) {
     if (!e.lme) continue;
@@ -775,6 +906,10 @@ export function renderMarkdown(r: { started_at: string; gbrain: Record<string, u
   }
   L.push('');
   for (const e of r.engines) {
+    for (const [arm, n] of Object.entries(e.lme?.degraded ?? {})) L.push(`**${e.engine} ${arm}: ${n} question(s) ran degraded or as another search** (see mode_ran in lme-rows-${e.engine}.json). They are left out of the ${arm} means, and the engine gets no delta.`, '');
+    if (e.lme?.baseline_refused && r.baseline?.comparable) L.push(`${e.engine}: no delta, the baseline does not match this engine's run (${cell(e.lme.baseline_refused)}).`, '');
+  }
+  for (const e of r.engines) {
     if (!e.ran) continue;
     L.push(`## ${e.engine}`, '', `Init path: ${e.init_path}.${e.init?.detail ? ` Init: ${e.init.status}: ${cell(e.init.detail)}` : ''}${e.init_note ? ` First init: ${cell(e.init_note.replace(/\.+$/, ''))}. Only the keyword arm runs.` : ''}`, '');
     if (e.error) L.push(`Error that stopped this engine's checks: ${cell(e.error)}`, '');
@@ -785,6 +920,7 @@ export function renderMarkdown(r: { started_at: string; gbrain: Record<string, u
       L.push('');
     }
     if (e.lme?.first_error) L.push(`LongMemEval: ${e.lme.errors} question(s) errored. First error: ${cell(e.lme.first_error)}${e.lme.stopped_early ? ` (${e.lme.stopped_early})` : ''}`, '');
+    if (e.lme?.cleanup_errors) L.push(`LongMemEval cleanup: ${cell(e.lme.cleanup_errors.join('; '))}`, '');
     if (e.verbs) {
       L.push('| Verb check | Verb | CLI | MCP | Error or difference |', '|---|---|---|---|---|');
       const cli = new Map(e.verbs.cli.cases.map(c => [c.case, c]));
@@ -838,11 +974,12 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
   const questions = stratifiedSample(JSON.parse(bytes.toString('utf8')) as Question[], o.perType, o.seed);
   log(`dataset sha256 ${sha256.slice(0, 16)}, ${questions.length} questions; rust addon ${o.addon ?? 'missing'}`);
 
-  const admin = o.pgUrl ? new SQL(o.pgUrl, { max: 1 }) : null;
+  // Two connections: a drop or close at cleanup still gets one when a cancelled question holds the other.
+  const admin = o.pgUrl ? new SQL(o.pgUrl, { max: 2 }) : null;
   const engines: EngineReport[] = [];
-  const sample = { per_type: o.perType, seed: o.seed, questions: questions.length, dataset_sha256: sha256, matches_published_sha256: sha256 === LME_S_SHA256 };
+  const sample = { per_type: o.perType, seed: o.seed, questions: questions.length, dataset_sha256: sha256, matches_published_sha256: sha256 === LME_S_SHA256, embedding: EMBED_MODEL, embedding_dimensions: EMBED_DIMS, top_k: TOP_K, page_names: PAGE_NAMES };
   const baselineFile = existsSync(BASELINE) ? (JSON.parse(readFileSync(BASELINE, 'utf8')) as BaselineFile) : undefined;
-  const baselineMatches = sameSample(baselineFile?.sample, sample);
+  const baselineRefused = baselineMismatch(baselineFile?.sample, sample);
   try {
     for (const kind of o.engines) {
       const te = performance.now();
@@ -867,15 +1004,18 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
           // A second fresh init for retrieval, so the smoke and verb writes never reach the LongMemEval stores.
           const lmeBrain = await initBrain(kind, o, join(work, 'lme'), admin, `${tag}_lme`);
           if (lmeBrain.init.status !== 'pass') {
-            rep.lme = { questions: questions.length, scored: 0, errors: questions.length, first_error: `init: ${lmeBrain.init.detail}`, arms: {}, ms: 0, vs_baseline: {} };
+            rep.lme = { questions: questions.length, scored: 0, errors: questions.length, first_error: `init: ${lmeBrain.init.detail}`, degraded: {}, arms: {}, ms: 0, vs_baseline: {} };
           } else {
             const lme = await lmeRetrieval(lmeBrain, questions, admin, o, work, mods, log);
             const { rows, ...rest } = lme;
             writeFileSync(join(o.out, `lme-rows-${kind}.json`), JSON.stringify(rows, null, 1));
-            // A run with a failed question averages fewer questions than the baseline did, so it gets no delta.
-            rep.lme = { ...rest, vs_baseline: compareToBaseline(lme.arms, lmeComplete(lme) ? baselineFor(baselineFile, sample, kind) : undefined) };
+            // A run with a failed or degraded question averages other questions than the baseline did, and a run with
+            // other settings than the baseline's measures something else: neither gets a delta.
+            const settings = engineSettings(sample, lmeBrain.config, proxy.dims());
+            const refused = baselineMismatch(baselineFile?.sample, settings) ?? (lmeComplete(lme) ? null : 'this run has an errored or degraded question');
+            rep.lme = { ...rest, settings, ...(refused ? { baseline_refused: refused } : {}), vs_baseline: compareToBaseline(lme.arms, refused ? undefined : baselineFor(baselineFile, settings, kind)) };
           }
-          if (lmeBrain.pgDatabase) await admin!.unsafe(`DROP DATABASE IF EXISTS "${lmeBrain.pgDatabase}" WITH (FORCE)`).catch(() => {});
+          if (lmeBrain.pgDatabase) await cleanup('drop the LongMemEval database', () => admin!.unsafe(`DROP DATABASE IF EXISTS "${lmeBrain.pgDatabase}" WITH (FORCE)`));
         }
       } catch (e) {
         rep.error = (e instanceof Error ? e.message : String(e)).slice(0, 500);
@@ -883,14 +1023,17 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
       } finally {
         // initBrain names the databases from the tag; drop both even when an error skipped the drops above.
         if (kind === 'postgres' && admin) {
-          for (const db of [`pregate_${tag}_pg`, `pregate_${tag}_lme_pg`]) await admin.unsafe(`DROP DATABASE IF EXISTS "${db}" WITH (FORCE)`).catch(() => {});
+          for (const db of [`pregate_${tag}_pg`, `pregate_${tag}_lme_pg`]) {
+            const err = await cleanup(`drop ${db}`, () => admin.unsafe(`DROP DATABASE IF EXISTS "${db}" WITH (FORCE)`));
+            if (err) log(`${kind}: cleanup: ${err}`);
+          }
         }
       }
       rep.ms = performance.now() - te;
       log(`${kind}: done in ${(rep.ms / 1000).toFixed(0)} s`);
     }
   } finally {
-    await admin?.close();
+    if (admin) { const err = await cleanup('close the admin connection', () => admin.close({ timeout: 5 })); if (err) log(err); }
     proxy.stop();
   }
 
@@ -900,20 +1043,21 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     gbrain: { version: readFileSync(join(REPO, 'VERSION'), 'utf8').trim(), commit: git(['rev-parse', 'HEAD']) },
     gbrain_evals: { commit: Bun.spawnSync(['git', 'rev-parse', 'HEAD'], { cwd: o.evals }).stdout.toString().trim() || 'unknown', files: ['eval/runner/metrics.ts', 'eval/runner/longmemeval-cache.ts'] },
     addon: { present: !!o.addon, path: o.addon, target: detectAddonTarget() },
-    embedding: { model: EMBED_MODEL, dimensions: EMBED_DIMS, endpoint: `local Ollama at ${endpointLabel(ollamaUpstream)}`, cost: '$0 (local model, cached)', cache: { path: o.cache, ...cache.stats, sent_to_ollama: proxy.misses() } },
+    embedding: { model: EMBED_MODEL, dimensions: EMBED_DIMS, endpoint: `local Ollama at ${endpointLabel(ollamaUpstream)}`, cost: '$0 (local model, cached)', cache: { path: o.cache, ...cache.stats, sent_to_ollama: proxy.misses() }, dimensions_seen: proxy.dims() },
     sample,
-    baseline: { path: 'scripts/engine-pregate-baseline.json', same_sample: baselineMatches },
+    baseline: { path: 'scripts/engine-pregate-baseline.json', comparable: baselineRefused === null, ...(baselineRefused ? { refused: baselineRefused } : {}) },
     engines,
     ms: performance.now() - t0,
   };
   writeFileSync(join(o.out, 'report.json'), JSON.stringify(report, null, 2) + '\n');
   writeFileSync(join(o.out, 'report.md'), renderMarkdown(report));
-  const complete = engines.filter(e => e.lme && lmeComplete(e.lme));
+  // Only an engine that ran every question whole, with this run's settings, can become the baseline.
+  const complete = engines.filter(e => e.lme && lmeComplete(e.lme) && e.lme.settings && baselineMismatch(sample, e.lme.settings) === null);
   if (o.writeBaseline && complete.length === 0) log('baseline not written: no engine ran every question without an error');
   if (o.writeBaseline && complete.length > 0) {
     const baseline = nextBaseline(baselineFile,
       { at: report.started_at, gbrain_version: report.gbrain.version, gbrain_commit: report.gbrain.commit },
-      { ...report.sample, embedding: EMBED_MODEL, top_k: TOP_K },
+      report.sample,
       Object.fromEntries(complete.map(e => [e.engine, e.lme!.arms])));
     writeFileSync(BASELINE, JSON.stringify(baseline, null, 2) + '\n');
   }
