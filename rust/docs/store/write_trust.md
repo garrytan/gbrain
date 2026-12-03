@@ -74,9 +74,12 @@ retrieval coverage reads apply a trust floor and the flagged-page filter to them
 
 PGLite's settings end with the transaction. Each store has its own context. A store bound to a transaction
 (`begin_transaction`, `transactions.rs`) starts with an empty context, and the shared store never sees it, so two
-transactions never share one. The engine's `applyTransactionSettings` and `readTransactionSettings` route these thirteen
-names to the transaction's handle. The transaction clears the context when it ends, at commit and at
-rollback, and a savepoint rollback sets the thirteen back to what they were when the savepoint opened.
+transactions never share one. The engine's `applyTransactionSettings` and `readTransactionSettings` route nine of these
+names to the transaction's handle (the six trust settings and the three attribution settings;
+`src/core/rust-engine/store-members/transactions.ts`). The scope and protocol settings stay on the transaction in
+TypeScript, and `gbrain.guest_note` and `gbrain.topology_change` refuse there, though the store itself accepts all
+thirteen. The transaction clears the context when it ends, at commit and at rollback, and a savepoint rollback sets
+the names it holds back to what they were when the savepoint opened.
 
 ## Rust guesses and gaps (1x parity)
 
