@@ -44,7 +44,7 @@ export function formatResultExplain(
   rank: number,  // 1-based for human display
 ): string {
   const lines: string[] = [];
-  lines.push(`${rank}. ${result.slug} (score=${fmt(result.score)})`);
+  lines.push(`${rank}. ${result.slug} (score=${fmt(result.score)})${result.source_id ? ` [${result.source_id}]` : ''}`);
 
   // base_score is the pre-boost RRF+cosine result. When undefined
   // (result wasn't routed through runPostFusionStages), fall back to

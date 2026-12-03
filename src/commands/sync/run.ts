@@ -32,6 +32,7 @@ import { partitionMissingPathSources } from './missing-path.ts';
 import { performSync } from './perform.ts';
 import {
   maybeExtractionNudge,
+  maybeDuplicateImportNotice,
   maybeBackupCoverageRefresh,
   printSyncResult,
   shouldNudgeAfterSync,
@@ -679,7 +680,12 @@ async function runSyncAll(
 
   // v0.42.7 (#1696): brain-wide extraction-lag nudge after the --all wave.
   // Best-effort, stderr-only; skipped on dry-run.
-  if (!dryRun && terminated === null) await maybeExtractionNudge(engine);
+  if (!dryRun && terminated === null) {
+    await maybeExtractionNudge(engine);
+    for (const r of perSourceResults) {
+      if (r.status === 'ok' && r.result) await maybeDuplicateImportNotice(engine, r.sourceId, r.result.status, r.result.firstSync === true);
+    }
+  }
   // Monthly backup-coverage stale-only refresh (trusted local engine holder).
   if (!dryRun && terminated === null) await maybeBackupCoverageRefresh(engine);
 
@@ -1038,7 +1044,10 @@ async function runSingleSourceSync(
     // sync. Fire on every non-error completion (synced | first_sync | up_to_date)
     // — NOT just 'synced'; a fresh/--full import (`first_sync`) is the biggest
     // un-extracted backlog. Scoped to this source; best-effort, stderr-only.
-    if (terminated === null && shouldNudgeAfterSync(result.status)) await maybeExtractionNudge(engine, sourceId);
+    if (terminated === null && shouldNudgeAfterSync(result.status)) {
+      await maybeExtractionNudge(engine, sourceId);
+      await maybeDuplicateImportNotice(engine, sourceId, result.status, result.firstSync === true);
+    }
     // Monthly backup-coverage: the sync CLI legitimately holds the engine
     // (trusted local), so the stale-only compute piggybacks here — covering
     // active CLI users without any serve involvement. Dry-run stays pure.
