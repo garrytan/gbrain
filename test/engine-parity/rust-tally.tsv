@@ -480,7 +480,7 @@ test/engine-parity/served-remote-jobs.test.ts	4	0
 test/engine-parity/served-remote-keyword-search.test.ts	1	0
 test/engine-parity/served-remote-links.test.ts	1	0
 test/engine-parity/served-remote-minion-queue.test.ts	3	0
-test/engine-parity/served-remote-oauth-principal.test.ts	3	0
+test/engine-parity/served-remote-oauth-principal.test.ts	5	0
 test/engine-parity/served-remote-ontology.test.ts	3	0
 test/engine-parity/served-remote-page-body.test.ts	1	0
 test/engine-parity/served-remote-page-versions.test.ts	1	0
@@ -500,7 +500,7 @@ test/engine-parity/served-remote-think.test.ts	4	0
 test/engine-parity/served-remote-timeline.test.ts	2	0
 test/engine-parity/served-remote-transactions.test.ts	1	0
 test/engine-parity/served-remote-watches.test.ts	2	0
-test/engine-parity/served-remote-write-requests.test.ts	6	0
+test/engine-parity/served-remote-write-requests.test.ts	8	0
 test/engine-parity/served-remote-writes.test.ts	6	0
 test/engine-parity/session-state-cap.test.ts	13	0
 test/engine-parity/session-state.test.ts	7	0

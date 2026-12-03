@@ -29,7 +29,8 @@
  * write. Reads cross whole too: run_doctor, the admin-scope job reads (get_job, get_job_progress, list_jobs and
  * get_job_stats), the shared-skill catalog reads, get_skill_policy, and the write-receipt reads get_write_request and
  * list_write_requests (their member lookups never reach a client). A retry of one with no request record runs it again
- * (replayableWholeRead), and only while its definition still says it writes nothing.
+ * (replayableWholeRead), and only while its definition still says it writes nothing. A whole read is never answered from a
+ * finished request record: a resend runs it again under the caller's current authorization (served/requests.ts `begin`).
  */
 import { opError, type Operation, type OperationContext } from '../../ops/contract.ts';
 import type { McpSurface } from '../../../mcp/surface.ts';

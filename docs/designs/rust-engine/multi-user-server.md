@@ -477,6 +477,23 @@ served route a deleted, revoked or narrowed credential is refused first by the s
 code and a narrower message. Each replays with no request record on its own parameters only. `list_write_conflicts` and
 `get_write_attribution` do not look up a member, pass on their typed members, and stay as they were.
 
+**Review round 1 of the S5 merge (2026-12-03).** Three rules and one named loss follow from the review.
+(1) A receipt read needs a credential on a served client. `get_write_request` and `list_write_requests` with no claim, or from a
+caller marked as the local stdio member, are refused `permission_denied` / `credential_required` on the client, and again on the brain
+server for a frame with no claim (remote-whole-ops.ts `credentialRefusal`, `remoteOperationContext`): a no-claim frame would otherwise
+resolve to the server's own stdio writer and answer that writer's receipts. A member key's connection is exempt on the server because
+its stored grant replaces the frame's claim. Named loss: a stdio caller with no credential on a served client can no longer read its
+write receipts; it must use a credential. In process, and on an unserved client, the read is unchanged.
+(2) `get_skill_policy` from a no-claim stdio caller is refused on a served client (`insufficient_scope`), because the verified local
+writer the in-process branch needs does not exist on the server for that caller. A verified local stdio writer still passes in process.
+(3) A whole read is re-authorized on every resend. A finished record of a whole read (any `REPLAYABLE_WHOLE_READS` entry: the receipt
+reads, `list_skills`, `get_skill`, `get_skill_asset`, `get_skill_policy`, the job reads and `run_doctor`) is dropped when the same
+request id arrives again, retry or not, and the read runs again under the credential's current state, so a revoked credential or a page
+that stopped being readable to the caller is never answered from a stored outcome (served/requests.ts `begin`, `reauthorize`).
+Named loss: a resent whole read costs a second run (most for `run_doctor`). A read still running answers its attached resends, and a
+write or journaled operation keeps its stored outcome and runs once. A member key's whole read runs under its stored grant and never
+the grant its frame claims (`served-remote-whole-read-retry`).
+
 **The one whole read.** `run_doctor` is an admin-scope read. Its checks read hundreds of engine members, most of them off
 `OWNER_IPC_REMOTE_READS`, so a client that ran it itself reported many checks as "could not run". It crosses whole: the
 brain server runs the doctor handler as the owner (`ctx.remote` true), under the caller's grant as a narrowing claim, and
