@@ -73,9 +73,9 @@ export async function copyMigrationNeedsRederive(source: BrainEngine, target: Br
             kind: (r.take_kind ?? 'take') as TakeBatchInput['kind'],
             holder: r.take_holder ?? 'self',
             weight: Number(r.take_weight ?? 0.5),
-            since_date: r.take_since_date ?? null,
-            until_date: r.take_until_date ?? null,
-            source: r.take_source ?? null,
+            since_date: r.take_since_date ?? undefined,
+            until_date: r.take_until_date ?? undefined,
+            source: r.take_source ?? undefined,
             active: r.take_active ?? true,
           });
         }
