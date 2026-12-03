@@ -39,7 +39,7 @@ assuming these items are still open.
 | | [Self-hosted](#self-hosted) | [Hosted (gbrain.io)](#hosted-gbrainio) |
 |---|---|---|
 | **Best for** | Local-first ownership, offline keyword + graph retrieval, or your own Postgres | Always-on memory across Claude, ChatGPT, Codex, and Cursor with nothing to host |
-| **Engine & keys** | Local PGLite (default, zero keys: keyword + typed graph) or Postgres + pgvector (add an embedding key for hybrid search; chat key only for CLI `think`) | Managed Postgres + pgvector (hybrid keyword + vector search and typed graph included; paid plans) |
+| **Engine & keys** | Local PGLite (default, zero keys: keyword + typed graph) or Postgres + pgvector; add an embedding key for hybrid search on either, or a chat key for CLI `think` | Managed Postgres + pgvector (hybrid keyword + vector search and typed graph included; paid plans) |
 | **Access** | Local stdio MCP + CLI, or remote HTTPS via [Tailscale](docs/guides/remote-mcp.md) | Native HTTPS OAuth (notes hosted on gbrain.io) |
 
 *Prefer your coding agent to handle setup? Point it at [INSTALL_FOR_AGENTS.md](INSTALL_FOR_AGENTS.md).*

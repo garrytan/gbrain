@@ -83,7 +83,8 @@ export function main(opts: { cwd?: string; env?: Record<string, string | undefin
   const fetch = (seconds: number, ...args: string[]): 'ok' | 'timeout' | 'failed' => {
     fetchError = '';
     const timeout = fetchTimeout(seconds);
-    const locked = withShallowFetchLock(root, timeout, () => runGitFetch(root, timeout, args));
+    const lockWait = Math.max(timeout, fetchTimeout(30) * 2 + 10);
+    const locked = withShallowFetchLock(root, lockWait, () => runGitFetch(root, timeout, args));
     if (!locked.acquired) {
       fetchError = 'timed out waiting for gbrain-deepen.lock';
       return 'timeout';
@@ -91,7 +92,7 @@ export function main(opts: { cwd?: string; env?: Record<string, string | undefin
     fetchError = locked.value.error;
     return locked.value.outcome;
   };
-  const logFetchError = (result: string | null) => { if (result === 'failed' && fetchError) log(`git: ${fetchError}`); };
+  const logFetchError = (result: string | null) => { if ((result === 'failed' || result === 'timeout') && fetchError) log(`git: ${fetchError}`); };
   const ref = env.GBRAIN_SURFACE_BASE_REF || 'origin/master';
   if (!git('rev-parse', '--verify', '-q', `${ref}^{commit}`).ok) {
     if (env.CI === 'true') {
@@ -106,7 +107,7 @@ export function main(opts: { cwd?: string; env?: Record<string, string | undefin
   if (!mb.ok) {
     if (env.CI === 'true') {
       log(`FAIL: check-public-surface: no merge base between HEAD and ${ref}, ${mb.deepened === 'timeout' ? `because the fetch that deepens the clone timed out after ${mb.timeoutSeconds} s` : 'even after deepening the clone'}.`);
-      if (mb.deepened === 'failed' && mb.fetchError) log(`git: ${mb.fetchError}`);
+      if (mb.fetchError) log(`git: ${mb.fetchError}`);
       log('Fix:  fetch more history in the workflow (actions/checkout fetch-depth: 0)');
       return 1;
     }

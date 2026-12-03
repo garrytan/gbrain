@@ -8,11 +8,9 @@
  * ($GBRAIN_README_BASE_REF, default origin/master; a shallow clone is deepened
  * only when README.md differs from the base ref). Refuses any net line increase
  * (headLines > baseLines) unless the PR carries an explicit opt-in:
- *   1. a branch-added or branch-modified changelog.d/<slug>.md fragment carrying
- *      `<!-- readme-edit: <reason> -->` (works locally, on pull_request, and on
- *      workflow_dispatch / full-ci runs); or
- *   2. the `readme-edit` PR label (from GITHUB_EVENT_PATH on pull_request runs
- *      or GBRAIN_PR_LABELS).
+ *   a branch-added or branch-modified changelog.d/<slug>.md fragment carrying
+ *   `<!-- readme-edit: <reason> -->` (works consistently locally, on pull_request,
+ *   and on workflow_dispatch / full-ci runs).
  *
  * In-place fixes and trims (net line change <= 0) pass with no override.
  * When the base ref or merge base is unavailable, fails under CI=true and skips
@@ -26,46 +24,12 @@ import { resolveMergeBase } from './lib/git-merge-base.ts';
 
 export const README_FILE = 'README.md';
 export const CHANGELOG_FRAGMENT_DIR = 'changelog.d';
-export const README_EDIT_LABEL = 'readme-edit';
-export const README_EDIT_MARKER = /<!--\s*readme-edit:\s*(?:(?!-->)[\s-])*[A-Za-z0-9](?:(?!-->).)*-->/;
+export const README_EDIT_MARKER = /<!--\s*readme-edit:(?:(?!-->).)*[\p{L}\p{N}](?:(?!-->).)*-->/u;
 
 export function lineCount(text: string): number {
   if (text.length === 0) return 0;
   const lines = text.split(/\r?\n/);
   return text.endsWith('\n') ? lines.length - 1 : lines.length;
-}
-
-export function parseLabels(raw: string | undefined): string[] {
-  if (!raw) return [];
-  const trimmed = raw.trim();
-  if (!trimmed) return [];
-  if (trimmed.startsWith('[')) {
-    try {
-      const parsed: unknown = JSON.parse(trimmed);
-      if (Array.isArray(parsed)) {
-        return parsed.filter((x): x is string => typeof x === 'string').map((s) => s.trim()).filter(Boolean);
-      }
-    } catch {
-      // Fall through to comma-separated parsing only if not valid JSON array.
-    }
-  }
-  return trimmed.split(',').map((s) => s.trim()).filter(Boolean);
-}
-
-export function eventLabels(eventPath: string | undefined): string[] {
-  if (!eventPath || !existsSync(eventPath)) return [];
-  try {
-    const payload = JSON.parse(readFileSync(eventPath, 'utf8')) as {
-      pull_request?: { labels?: Array<{ name?: unknown }> };
-    };
-    const list = payload?.pull_request?.labels;
-    if (!Array.isArray(list)) return [];
-    return list
-      .map((item) => (typeof item?.name === 'string' ? item.name.trim() : ''))
-      .filter(Boolean);
-  } catch {
-    return [];
-  }
 }
 
 export function main(
@@ -151,7 +115,7 @@ export function main(
     return 0;
   }
 
-  // Check opt-in 1: a branch-added or branch-modified changelog.d fragment with a non-empty readme-edit marker.
+  // Opt-in: a branch-added or branch-modified changelog.d fragment with a non-empty readme-edit marker.
   const fragmentDir = join(root, CHANGELOG_FRAGMENT_DIR);
   if (existsSync(fragmentDir)) {
     const fragments = readdirSync(fragmentDir)
@@ -160,23 +124,33 @@ export function main(
     for (const file of fragments) {
       const content = readFileSync(join(fragmentDir, file), 'utf8');
       if (!README_EDIT_MARKER.test(content)) continue;
-      const baseFrag = git('show', `${base}:${CHANGELOG_FRAGMENT_DIR}/${file}`);
-      if (baseFrag.ok && README_EDIT_MARKER.test(baseFrag.out)) continue;
-      log(`check-readme-append: ok (${README_FILE} +${delta} line(s), ${baseLines} -> ${headLines}, allowed by ${CHANGELOG_FRAGMENT_DIR}/${file})`);
+      const fragRelPath = `${CHANGELOG_FRAGMENT_DIR}/${file}`;
+      const baseTree = git('ls-tree', '--name-only', base, '--', fragRelPath);
+      if (!baseTree.ok) {
+        log(`FAIL: check-readme-append: cannot inspect ${base.slice(0, 12)}:${fragRelPath}.`);
+        if (baseTree.err) log(`git: ${baseTree.err}`);
+        return 1;
+      }
+      if (baseTree.out.trim().length > 0) {
+        const baseFrag = git('show', `${base}:${fragRelPath}`);
+        if (!baseFrag.ok) {
+          if (env.CI === 'true') {
+            log(`FAIL: check-readme-append: cannot read ${base.slice(0, 12)}:${fragRelPath}.`);
+            if (baseFrag.err) log(`git: ${baseFrag.err}`);
+            return 1;
+          }
+          continue;
+        }
+        if (README_EDIT_MARKER.test(baseFrag.out)) continue;
+      }
+      log(`check-readme-append: ok (${README_FILE} +${delta} line(s), ${baseLines} -> ${headLines}, allowed by ${fragRelPath})`);
       return 0;
     }
   }
 
-  // Check opt-in 2: explicit `readme-edit` PR label (GBRAIN_PR_LABELS or GITHUB_EVENT_PATH).
-  const labels = [...parseLabels(env.GBRAIN_PR_LABELS), ...eventLabels(env.GITHUB_EVENT_PATH)];
-  if (labels.some((label) => label.toLowerCase() === README_EDIT_LABEL)) {
-    log(`check-readme-append: ok (${README_FILE} +${delta} line(s), ${baseLines} -> ${headLines}, allowed by PR label '${README_EDIT_LABEL}')`);
-    return 0;
-  }
-
   log(`FAIL: ${README_FILE} grew by +${delta} line(s) (${baseLines} -> ${headLines} vs merge base with ${ref}).`);
   log('Why:  feature PRs must not append lines to README.md; keep feature documentation in docs/ and release notes in changelog.d/.');
-  log(`Fix:  remove the added lines from ${README_FILE} (or trim existing lines so net line growth is <= 0). For an intentional README edit, add \`<!-- readme-edit: <reason> -->\` to your ${CHANGELOG_FRAGMENT_DIR}/<slug>.md fragment (works on both pull_request and full-ci) or apply the \`${README_EDIT_LABEL}\` PR label on pull_request runs, then rerun bun run check:readme-append.`);
+  log(`Fix:  remove the added lines from ${README_FILE} (or trim existing lines so net line growth is <= 0). For an intentional README edit, add \`<!-- readme-edit: <reason> -->\` to your ${CHANGELOG_FRAGMENT_DIR}/<slug>.md fragment, then rerun bun run check:readme-append.`);
   log(`See:  ${CHANGELOG_FRAGMENT_DIR}/README.md`);
   return 1;
 }

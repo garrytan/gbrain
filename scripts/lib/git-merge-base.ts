@@ -5,12 +5,23 @@
  * (check:public-surface, check:readme-append) on depth-1 CI checkouts.
  * Git allows only one .git/shallow.lock writer at a time, so concurrent
  * `git fetch --deepen` / `--depth=1` calls collide with exit 128.
- * Serializing shallow fetches behind an atomic mkdir lock in <git-common-dir>
- * (with double-checked merge-base lookup and stale-lock recovery) prevents
- * races and avoids redundant fetches.
+ * Serializing shallow fetches behind an atomic directory-rename lock in
+ * <git-common-dir> (pre-populated with a unique owner file before rename so
+ * non-recursive rmdir and per-owner unlink can never disturb a live owner)
+ * prevents races and avoids redundant fetches.
  */
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmdirSync,
+  rmSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { join, resolve } from 'node:path';
 
 export type FetchOutcome = 'ok' | 'timeout' | 'failed';
@@ -77,64 +88,125 @@ export function runGitFetch(
 }
 
 /**
- * Run `fn` while holding an atomic mkdir lock inside <git-common-dir> so
- * concurrent verify checks never collide on .git/shallow.lock.
+ * Run `fn` while holding an atomic directory-rename lock inside <git-common-dir>
+ * so concurrent verify checks never collide on .git/shallow.lock.
+ *
+ * Each contender pre-populates a unique staging dir with `owner-<token>` before
+ * calling `renameSync(tmpDir, lockDir)`. On POSIX, renaming a directory over a
+ * non-empty directory fails atomically with ENOTEMPTY/EEXIST. Reclaiming a dead
+ * lock unlinks only that dead owner's unique file and calls non-recursive
+ * `rmdirSync`, so a waiter can never delete a newly acquired live lock.
  */
 export function withShallowFetchLock<T>(
   root: string,
-  timeoutSeconds: number,
+  waitTimeoutSeconds: number,
   fn: () => T,
 ): { acquired: true; value: T } | { acquired: false } {
   const common = gitSync(root, ['rev-parse', '--git-common-dir']);
   const gitDir = common.ok && common.out.trim() ? resolve(root, common.out.trim()) : join(root, '.git');
   const lockDir = join(gitDir, 'gbrain-deepen.lock');
-  const pidFile = join(lockDir, 'pid');
-  const timeoutMs = Math.max(1000, timeoutSeconds * 1000);
-  const maxStaleMs = Math.max(timeoutMs, 60_000);
-  const deadline = Date.now() + timeoutMs;
+  const token = `${process.pid}-${process.hrtime.bigint()}-${Math.random().toString(36).slice(2, 10)}`;
+  const ownerFile = `owner-${token}`;
+  const tmpDir = join(gitDir, `gbrain-deepen.tmp.${token}`);
+  const waitMs = Math.max(1000, waitTimeoutSeconds * 1000);
+  const corruptStaleMs = Math.max(waitMs + 30_000, 90_000);
+  const deadline = Date.now() + waitMs;
 
-  while (Date.now() <= deadline) {
-    try {
-      mkdirSync(lockDir);
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException | undefined)?.code !== 'EEXIST') throw err;
-      let stale = false;
+  mkdirSync(tmpDir, { recursive: true });
+  writeFileSync(join(tmpDir, ownerFile), `${process.pid}\n`, 'utf8');
+
+  let acquired = false;
+  try {
+    while (Date.now() <= deadline) {
       try {
-        const rawPid = readFileSync(pidFile, 'utf8').trim();
-        const pid = Number(rawPid);
-        if (Number.isInteger(pid) && pid > 0 && !isPidAlive(pid)) stale = true;
+        renameSync(tmpDir, lockDir);
+        acquired = true;
+        break;
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException | undefined)?.code;
+        if (code !== 'EEXIST' && code !== 'ENOTEMPTY' && code !== 'EACCES' && code !== 'EPERM') {
+          throw err;
+        }
+      }
+
+      let entries: string[];
+      try {
+        entries = readdirSync(lockDir);
       } catch {
-        try {
-          const age = Date.now() - statSync(lockDir).mtimeMs;
-          if (age > 5_000) stale = true;
-        } catch {
-          continue;
-        }
-      }
-      if (!stale) {
-        try {
-          if (Date.now() - statSync(lockDir).mtimeMs > maxStaleMs) stale = true;
-        } catch {
-          continue;
-        }
-      }
-      if (stale) {
-        rmSync(lockDir, { recursive: true, force: true });
         continue;
       }
+
+      if (entries.length === 0) {
+        try {
+          rmdirSync(lockDir);
+        } catch {
+          // Another contender replaced it or already removed it.
+        }
+        continue;
+      }
+
+      let clearedAny = false;
+      for (const entry of entries) {
+        const entryPath = join(lockDir, entry);
+        let stale = false;
+        try {
+          const raw = readFileSync(entryPath, 'utf8').trim();
+          const pid = Number(raw.split(/\r?\n/, 1)[0]);
+          if (Number.isInteger(pid) && pid > 0) {
+            if (!isPidAlive(pid)) stale = true;
+          } else if (Date.now() - statSync(entryPath).mtimeMs > corruptStaleMs) {
+            stale = true;
+          }
+        } catch {
+          try {
+            if (Date.now() - statSync(entryPath).mtimeMs > corruptStaleMs) stale = true;
+          } catch {
+            // Entry vanished while checking.
+          }
+        }
+        if (stale) {
+          try {
+            unlinkSync(entryPath);
+            clearedAny = true;
+          } catch {
+            // Already unlinked by owner or another waiter.
+          }
+        }
+      }
+
+      if (clearedAny) {
+        try {
+          rmdirSync(lockDir);
+        } catch {
+          // Non-empty (another live owner holds it) or already gone.
+        }
+        continue;
+      }
+
       sleepMs(50);
-      continue;
     }
+
+    if (!acquired) return { acquired: false };
 
     try {
-      writeFileSync(pidFile, `${process.pid}\n`, 'utf8');
       return { acquired: true, value: fn() };
     } finally {
-      rmSync(lockDir, { recursive: true, force: true });
+      try {
+        unlinkSync(join(lockDir, ownerFile));
+      } catch {
+        // Ignore if already removed.
+      }
+      try {
+        rmdirSync(lockDir);
+      } catch {
+        // Non-empty means another contender already took over the freed directory.
+      }
+    }
+  } finally {
+    if (!acquired) {
+      rmSync(tmpDir, { recursive: true, force: true });
     }
   }
-
-  return { acquired: false };
 }
 
 /**
@@ -157,8 +229,12 @@ export function resolveMergeBase(opts: {
   }
 
   const tip = gitSync(root, ['rev-parse', `${ref}^{commit}`]).out.trim();
-  const parents = gitSync(root, ['cat-file', '-p', 'HEAD']).out
-    .split('\n')
+  // Read parent SHAs strictly from the raw commit header (before the first blank line),
+  // using cat-file so .git/shallow grafts do not hide real merge parents while ignoring the commit body.
+  const rawCommit = gitSync(root, ['cat-file', '-p', 'HEAD']).out;
+  const headerBlock = rawCommit.split(/\r?\n\r?\n/, 1)[0] ?? '';
+  const parents = headerBlock
+    .split(/\r?\n/)
     .filter((l) => l.startsWith('parent '))
     .map((l) => l.slice('parent '.length));
   if (tip && parents.includes(tip)) {
@@ -166,7 +242,9 @@ export function resolveMergeBase(opts: {
   }
 
   const headSha = gitSync(root, ['rev-parse', 'HEAD']).out.trim();
-  const locked = withShallowFetchLock(root, timeoutSeconds, (): MergeBaseResult => {
+  // Budget waiter timeout for both sequential deepen attempts (--deepen=200 and --deepen=2000) plus margin.
+  const lockWaitSeconds = timeoutSeconds * 2 + 10;
+  const locked = withShallowFetchLock(root, lockWaitSeconds, (): MergeBaseResult => {
     // Re-check inside lock: another guard may have already deepened the clone.
     const afterWait = gitSync(root, ['merge-base', ref, 'HEAD']);
     if (afterWait.ok && afterWait.out.trim()) {
@@ -199,6 +277,6 @@ export function resolveMergeBase(opts: {
     ok: false,
     deepened: 'timeout',
     fetchError: 'timed out waiting for gbrain-deepen.lock',
-    timeoutSeconds,
+    timeoutSeconds: lockWaitSeconds,
   };
 }
