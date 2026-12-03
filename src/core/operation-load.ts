@@ -11,7 +11,7 @@
  */
 import { MULTIUSER_FORWARDED_OPERATIONS } from './rust-engine/owner-ipc/forwarded-names.ts';
 import { brainMultiuserOf } from './rust-engine/brain-multiuser.ts';
-import { claimedAuth, finishRemoteWholeOperation, remoteWholeOperation, remoteWholeOperationForm, servedMultiuserClient, servedRemoteFloor } from './rust-engine/served/remote-whole-ops.ts';
+import { claimedAuth, credentialRefusal, finishRemoteWholeOperation, remoteWholeOperation, remoteWholeOperationForm, servedMultiuserClient, servedRemoteFloor } from './rust-engine/served/remote-whole-ops.ts';
 import type { Operation } from './ops/contract.ts';
 import { withOutputRedaction } from './search/output-redaction.ts';
 import { withEngineScope } from './engine-scope.ts';
@@ -235,6 +235,9 @@ function remoteToServer(name: string, local: Operation['handler']): Operation['h
     const remote = ctx.remote !== false || isRemoteCaller() || servedRemoteFloor(ctx.engine);
     if ((ctx.engine?.kind as string) !== 'rust' || !remote || ctx.dryRun || !servedMultiuserClient(ctx.engine)
       || !remoteWholeOperationForm(name, params, claimedAuth(ctx))) return local(ctx, params);
+    // A receipt read with no credential is refused here, not answered under the brain server's own stdio writer (remote-whole-ops.ts).
+    const refused = credentialRefusal(name, ctx, servedRemoteFloor(ctx.engine));
+    if (refused) throw refused;
     const { forwardRemoteWholeOperation } = await import('./rust-engine/owner-ipc/whole-op.ts');
     return finishRemoteWholeOperation(name, ctx, (await forwardRemoteWholeOperation(ctx, name, params)).result);
   };

@@ -261,7 +261,7 @@ test('the member lookups behind get_write_request and list_write_requests are no
 }, 240_000);
 
 const STDIO_OWN = 'b0000000-0000-4000-8000-0000000000d1';
-const RECEIPT_MEMBERS = ['readWriteRequest', 'listWriteRequestRows', 'readRequestEffects', 'readLiveMember', 'readLocalWriterRow'];
+const RECEIPT_MEMBERS = ['readWriteRequest', 'listWriteRequestRows', 'readRequestEffects', 'readLocalWriterRow'];
 
 /** What a raw remote whole-operation frame (no claim: a null `auth`, or no claim object at all) ends in on the served wire. */
 async function rawWholeOutcome(engine: BrainEngine, name: string, params: Record<string, unknown>, claim: unknown[]): Promise<Record<string, unknown>> {

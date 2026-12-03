@@ -144,6 +144,32 @@ export async function replayableWholeCall(kind: unknown, member: unknown, args: 
 }
 
 /**
+ * The whole operations that answer only a caller with a credential, as the brain server sees it: the receipt reads resolve the
+ * caller's principal (its stdio writer, or its member) from the claim, and a frame with no claim would be resolved from the SERVER's
+ * own stdio registration and configured stdio member, another installation's identity. So the client refuses them for a caller with no
+ * grant (credentialRefusal), and the server refuses a frame with none (remoteOperationContext). A member key's connection has a
+ * claim at the server (the stored grant replaces the frame's), so it is not refused.
+ */
+export const REMOTE_WHOLE_CLAIM_REQUIRED: ReadonlySet<string> = new Set(['get_write_request', 'list_write_requests']);
+
+/** The refusal of a receipt read that has no credential to be answered for: nothing ran and nothing was sent. */
+function credentialRequired(name: string): Error {
+  return opError('permission_denied', `${name} on a served client needs a credential: a caller with no credential is not answered as the brain server's own stdio writer, so nothing ran.`,
+    'Call it with a credential (an access token or OAuth client) the brain server knows, or read the receipt on the machine that holds the brain.',
+    { reason: 'credential_required', retryable: false, detail: `member=${name} via=served ran=false written=nothing` });
+}
+
+/**
+ * The client's check, before it sends a whole operation of REMOTE_WHOLE_CLAIM_REQUIRED: a refusal when the caller has no grant to
+ * claim (and its connection is not a member key's, which the server answers under the stored grant) or names a stdio member (a
+ * member the server could not check), else null.
+ */
+export function credentialRefusal(name: string, ctx: OperationContext, memberKey: boolean): Error | null {
+  if (!REMOTE_WHOLE_CLAIM_REQUIRED.has(name)) return null;
+  return ctx.stdioMember !== undefined || (!memberKey && claimedAuth(ctx) === null) ? credentialRequired(name) : null;
+}
+
+/**
  * Operations that cross whole only in one form of their parameters (for the caller's claimed grant); any other form runs
  * on the client, as before. request_tools crosses only as the persist `{surface}` without `tools`, for a grant with an
  * OAuth client id: the listing and descriptor forms read the operation registry in the client process, and the stdio
@@ -271,7 +297,10 @@ export function remoteOperationContext(name: string, op: Operation, context: unk
   const auth = (claim as { auth?: unknown } | null)?.auth;
   // A remote caller with no grant (an MCP stdio client of the owner's own process) runs with none, as in process.
   const guest = guestChannelsOf(name, context);
-  if (auth === null || auth === undefined) return { ...contextKeys(context), ...guest };
+  if (auth === null || auth === undefined) {
+    if (REMOTE_WHOLE_CLAIM_REQUIRED.has(name)) throw credentialRequired(name);
+    return { ...contextKeys(context), ...guest };
+  }
   if (typeof auth !== 'object' || Array.isArray(auth) || !Array.isArray((auth as { scopes?: unknown }).scopes)
     || !(auth as { scopes: unknown[] }).scopes.every(s => typeof s === 'string')) {
     throw ownerIpcRefusal(name, 'its caller grant is not an object with a scope list');
