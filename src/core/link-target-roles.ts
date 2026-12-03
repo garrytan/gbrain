@@ -90,17 +90,24 @@ export function hasSentenceBreak(between: string): boolean {
 
 const PASSIVE_INVESTED_RE = /^(?:backed by|funded by|funding from|raised from)$/i;
 const PASSIVE_ADVISED_RE = /^advised\s+by$/i;
+const PASSIVE_BY_BETWEEN_RE = /^\s+by\s*$/i;
+const PASSIVE_BY_AFTER_RE = /^\s+by\b/i;
 
-export function isPassiveInvestmentBefore(verb: string, matched: string): boolean {
+export function isPassiveInvestmentBefore(verb: string, matched: string, between = ''): boolean {
   return (verb === 'invested_in' && PASSIVE_INVESTED_RE.test(matched))
-    || (verb === 'advises' && PASSIVE_ADVISED_RE.test(matched));
+    || (verb === 'advises' && (PASSIVE_ADVISED_RE.test(matched) || (/^advised$/i.test(matched) && PASSIVE_BY_BETWEEN_RE.test(between))))
+    || (verb === 'founded' && /^(?:co-?)?founded$/i.test(matched) && PASSIVE_BY_BETWEEN_RE.test(between));
 }
 
-const ACTIVE_OBJECT_AFTER_RE = /^(?:invest(?:ed|s|ing)?\s+in|investments?\s+in|led\b.+|participated\s+in\b.+|wrote\s+(?:a\s+|the\s+)?check|first\s+check|early\s+investor|portfolio\s+includes|portfolio\s+compan(?:y|ies)|term\s+sheet\s+for|board\s+seat\s+(?:at|in|on)|(?:co-?)?founded|founder\s+of|founders?\s+(?:include|are)|advis(?:es|ed|ing)|advis[eo]r\s+(?:to|at|for|of)|consults\s+for)$/i;
+const ACTIVE_OBJECT_AFTER_RE = /^(?:invest(?:ed|s|ing)?\s+in|investments?\s+in|led\b.+|participated\s+in\b.+|wrote\s+(?:a\s+|the\s+)?check|early\s+investor|portfolio\s+includes|term\s+sheet\s+for|board\s+seat\s+(?:at|in|on)|(?:co-?)?founded|founder\s+of|founders?\s+(?:include|are)|advis(?:es|ed|ing)|advis[eo]r\s+(?:to|at|for|of)|consults\s+for)$/i;
+const PORTFOLIO_COMPANY_RE = /^portfolio\s+compan(?:y|ies)$/i;
+const FIRST_CHECK_RE = /^first\s+check$/i;
 const WORKS_AT_OBJECT_AFTER_RE = /\b(?:works?\s+at|worked\s+at|working\s+at|employed\s+(?:by|at)|(?:ceo|cto|coo|cfo|cmo|cro|vp|director|engineer|partner|principal|associate|role|position|stint|tenure|currently|previously|time)\s+(?:at|of|for))$/i;
 const BACKREF_PRONOUN_RE = /^\s+(?:it|them|there|here|this|that)\b(?![\s-]+(?:is|was|are|were|has|have|had|invested|founded|works|advises))/i;
 const NO_FOLLOWING_OBJECT_RE = /^\s*(?:[,.;:!?)}\]]|$|\b(?:by|in\s+\d{4}|during|before|after|since|last|this\s+year|earlier|recently|on\s+\w+)\b)/i;
+const NO_AGENT_AFTER_BY_RE = /^\s*(?:[,.;:!?)}\]]|$|\b(?:\d{4}|then|now|today|yesterday|earlier|recently|default|design|accident|chance)\b)/i;
 const TRAILING_AUX_RE = /\b(?:has|have|had|also|recently|previously|early|now|still|later|first|is|was|are|were)\s+$/i;
+const TRAILING_SUBJECT_VERB_RE = /\b(?:is|was|are|were|became|remains|wrote|made)\s+(?:(?:a|an|the)\s+)?(?:(?:seed|early|early-stage|growth|lead|venture|angel|major|key|first|initial|longtime)\s+)?$/i;
 const SELF_AGENT_RE = /^\s+(?:us|me|our|my|this\s+(?:fund|firm|company)|the\s+(?:fund|firm))\b/i;
 
 function stripTrailingAux(text: string): string {
@@ -111,6 +118,10 @@ function stripTrailingAux(text: string): string {
     cur = next;
   }
   return cur;
+}
+
+function stripTrailingSubjectTail(text: string): string {
+  return stripTrailingAux(text.replace(TRAILING_SUBJECT_VERB_RE, ''));
 }
 
 function matchesSelfAgent(after: string, pageSlug?: string): boolean {
@@ -130,14 +141,28 @@ function matchesSelfAgent(after: string, pageSlug?: string): boolean {
 const SUBJECT_RELATIVE_BETWEEN_RE = /(?:,\s*|\(\s*)(?:(?:a|an|the)\s+[^,.;\n]{1,40}\s+)?(?:which|who|that|whose)\s+$|^\s*(?:which|who|that)\s+$/i;
 
 export function isPostLinkObjectVerb(verb: string, matched: string, between: string, after: string, pageSlug?: string): boolean {
-  if (verb === 'invested_in' && PASSIVE_INVESTED_RE.test(matched)) {
-    if (NO_FOLLOWING_OBJECT_RE.test(after)) return false;
-    if (matchesSelfAgent(after, pageSlug)) return false;
-    return !!pageSlug || SUBJECT_RELATIVE_BETWEEN_RE.test(stripTrailingAux(between));
+  if ((verb === 'invested_in' && PASSIVE_INVESTED_RE.test(matched)) || (verb === 'advises' && PASSIVE_ADVISED_RE.test(matched))) {
+    return !NO_AGENT_AFTER_BY_RE.test(after) && !matchesSelfAgent(after, pageSlug);
+  }
+  if ((verb === 'founded' || verb === 'advises') && PASSIVE_BY_AFTER_RE.test(after)) {
+    const agent = after.replace(PASSIVE_BY_AFTER_RE, '');
+    return !NO_AGENT_AFTER_BY_RE.test(agent) && !matchesSelfAgent(agent, pageSlug);
+  }
+  if (verb === 'invested_in' && PORTFOLIO_COMPANY_RE.test(matched)) {
+    if (/^['’]s\b/i.test(between)) return true;
+    if (/^\s+of\b/i.test(after)) {
+      const owner = after.replace(/^\s+of\b/i, '');
+      return !NO_AGENT_AFTER_BY_RE.test(owner) && !matchesSelfAgent(owner, pageSlug);
+    }
+    return false;
+  }
+  if (verb === 'invested_in' && FIRST_CHECK_RE.test(matched)) {
+    if (/^\s+(?:into|in)\b/i.test(after)) return !NO_FOLLOWING_OBJECT_RE.test(after.replace(/^\s+(?:into|in)\b/i, ''));
+    return SUBJECT_RELATIVE_BETWEEN_RE.test(stripTrailingSubjectTail(between)) && !/^\s+investment\b/i.test(after);
   }
   const takesObjectAfter = verb === 'works_at' ? WORKS_AT_OBJECT_AFTER_RE.test(matched) : ACTIVE_OBJECT_AFTER_RE.test(matched);
   if (!takesObjectAfter) return false;
-  if (SUBJECT_RELATIVE_BETWEEN_RE.test(stripTrailingAux(between))) return true;
+  if (SUBJECT_RELATIVE_BETWEEN_RE.test(stripTrailingSubjectTail(between))) return true;
   if (BACKREF_PRONOUN_RE.test(after)) return false;
   return !NO_FOLLOWING_OBJECT_RE.test(after);
 }
@@ -149,17 +174,16 @@ const PERSON_REL_CLAUSE_RE = new RegExp(
   + '|\\b(?:a|an|the)\\s+(?:[\\w-]+\\s){0,4}?' + ORG_NOUN_WORDS + '\\s+(?:(?:that|which)\\s+)?$',
   'i',
 );
-const APPOSITIVE_INVESTOR_BEFORE_RE = /(?:\]\]|\))\s*(?:,\s*|\(\s*)(?:a|an|the)\s+(?:(?:seed|early|early-stage|growth|lead|venture|angel|major|key|longtime)\s)?$/i;
+const APPOSITIVE_INVESTOR_BEFORE_RE = /(?:\]\]|\))(?:(?:'s|’s)\s+|\s*(?:,\s*|\(\s*|\s+(?:is|was|are|were|became|remains)\s+)(?:a|an|the)\s+(?:(?:seed|early|early-stage|growth|lead|venture|angel|major|key|longtime)\s)?)$/i;
 const APPOSITIVE_INVESTOR_NOUN_RE = /^(?:early\s+investor|investor\s+in|angel\s+investor|lead\s+investor|seed\s+investor|portfolio\s+compan(?:y|ies)|portfolio\s+includes)/i;
-const COMPANY_LINK_SUBJECT_RE = /^(?:\[\[(?:companies|funds)\/[^\]|#\n]+(?:#[^\]|\n]*)?(?:\|[^\]\n]*)?\]\]|\[[^\]\n]*\]\([^)\n]*(?:companies|funds)\/[^)\n]+\))\s+$/i;
+const COMPANY_LINK_SUBJECT_RE = /^(?:\[\[(?:companies|funds)\/[^\]|#\n]+(?:#[^\]|\n]*)?(?:\|[^\]\n]*)?\]\]|\[[^\]\n]*\]\([^)\n]*(?:companies|funds)\/[^)\n]+\))\s+(?:(?:is|was|are|were|became|remains|wrote|made)\s+(?:(?:a|an|the)\s+)?)?$/i;
 const LEADING_HEADING_RE = /^#{1,6}\s+(?:[\w-]+\s){1,4}/;
 const LEADING_BULLET_RE = /^[-*•]\s+/;
 const ORG_LINK_REL_RE = /(?:\[\[([^\]|#]+)(?:#[^\]|]*)?(?:\|[^\]]*)?\]\]|\[[^\]]*\]\(([^)#]+)(?:#[^)]*)?\))\s*(?:,\s*|\(\s*)(?:(?:a|an|the)\s+(?:[\w-]+\s){0,4})?(?:which|that|whose)\s+$/i;
-const CROSSES_DELEGATED_RE = new RegExp(
-  '(?:,\\s*|\\(\\s*)(?:(?:a|an|the)\\s+[^,.;\\n]{1,40}\\s+)?(?:which|whose)\\s+'
-  + '|\\b(?:a|an|the)\\s+(?:[\\w-]+\\s){0,4}?' + ORG_NOUN_WORDS + '\\s+(?:that|which)\\s+',
-  'i',
-);
+const PAREN_DELEGATED_RE = /\(\s*(?:(?:a|an|the)\s+[^,.;)\n]{1,40}\s+)?(?:which|whose)\s+/gi;
+const COMMA_DELEGATED_RE = /,\s*(?:(?:a|an|the)\s+[^,.;\n]{1,40}\s+)?(?:which|whose)\s+/gi;
+const ORG_REL_DELEGATED_RE = new RegExp('\\b(?:a|an|the)\\s+(?:[\\w-]+\\s){0,4}?' + ORG_NOUN_WORDS + '\\s+(?:that|which)\\s+', 'gi');
+const MAIN_CLAUSE_RESUME_RE = /\band\s+(?:is|was|are|were|became|now|later|currently|previously|subsequently)\b/i;
 
 function stripLeadingMarkers(text: string): string {
   let s = text.trimStart();
@@ -168,21 +192,40 @@ function stripLeadingMarkers(text: string): string {
   return s;
 }
 
+function hasOpenDelegatedClause(text: string, verb?: string): boolean {
+  for (const m of text.matchAll(PAREN_DELEGATED_RE)) {
+    if (!text.slice((m.index ?? 0) + m[0].length).includes(')')) return true;
+  }
+  for (const m of text.matchAll(COMMA_DELEGATED_RE)) {
+    const tail = text.slice((m.index ?? 0) + m[0].length);
+    if (!tail.includes(',') && !tail.includes(')')) return true;
+  }
+  if (verb !== 'works_at') {
+    for (const m of text.matchAll(ORG_REL_DELEGATED_RE)) {
+      const tail = text.slice((m.index ?? 0) + m[0].length);
+      if (!tail.includes(',') && !tail.includes(')') && !MAIN_CLAUSE_RESUME_RE.test(tail)) return true;
+    }
+  }
+  return false;
+}
+
 export function crossesDelegatedClause(between: string): boolean {
-  return CROSSES_DELEGATED_RE.test(between);
+  return hasOpenDelegatedClause(between);
 }
 
-export function isActiveSubjectBeforeVerb(verb: string, matched: string, between: string): boolean {
-  if (verb !== 'invested_in' || !ACTIVE_OBJECT_AFTER_RE.test(matched)) return false;
+export function isThirdPartyPostLinkSubject(verb: string, matched: string, between: string): boolean {
   if (hasSentenceBreak(between)) return false;
-  const trimmed = stripTrailingAux(between).trim();
-  return trimmed === '' || SUBJECT_RELATIVE_BETWEEN_RE.test(stripTrailingAux(between));
+  if (verb === 'invested_in' && (PASSIVE_INVESTED_RE.test(matched) || PORTFOLIO_COMPANY_RE.test(matched))) return true;
+  if (verb === 'advises' && PASSIVE_ADVISED_RE.test(matched)) return true;
+  if (verb !== 'invested_in' || (!ACTIVE_OBJECT_AFTER_RE.test(matched) && !FIRST_CHECK_RE.test(matched))) return false;
+  const tail = stripTrailingSubjectTail(between);
+  return tail.trim() === '' || SUBJECT_RELATIVE_BETWEEN_RE.test(tail);
 }
 
-export function isDelegatedRelativeClause(pageType: string | null | undefined, clauseBeforeVerb: string, pageSlug?: string, matched?: string): boolean {
+export function isDelegatedRelativeClause(pageType: string | null | undefined, clauseBeforeVerb: string, pageSlug?: string, matched?: string, verb?: string): boolean {
   const trimmed = stripTrailingAux(clauseBeforeVerb);
   if (pageType === 'person') {
-    if (PERSON_REL_CLAUSE_RE.test(trimmed) || CROSSES_DELEGATED_RE.test(trimmed)) return true;
+    if (PERSON_REL_CLAUSE_RE.test(trimmed) || hasOpenDelegatedClause(trimmed, verb)) return true;
     if (matched && APPOSITIVE_INVESTOR_NOUN_RE.test(matched) && APPOSITIVE_INVESTOR_BEFORE_RE.test(trimmed)) return true;
     return COMPANY_LINK_SUBJECT_RE.test(stripLeadingMarkers(trimmed));
   }
@@ -195,9 +238,17 @@ export function isDelegatedRelativeClause(pageType: string | null | undefined, c
   return false;
 }
 
+const LEADING_LINK_CLOSE_RE = /^(?:\]\([^)\n]*\)|(?:#[^\]|\n]*)?(?:\|[^\]\n]*)?\]\])/;
+const PREV_ORG_APPOSITIVE_RE = /^\s*,\s*(?:a|an|the)\s+[^,.;\n]{1,40},\s*/i;
+
+export function isPrevOrgDirectlyBeforeVerb(beforeVerb: string): boolean {
+  const cleaned = beforeVerb.replace(LEADING_LINK_CLOSE_RE, '').replace(PREV_ORG_APPOSITIVE_RE, '');
+  return stripTrailingSubjectTail(cleaned).trim() === '';
+}
+
 export function endsWithOtherOrgName(clauseBeforeVerb: string, otherOrgNames?: readonly string[]): boolean {
   if (!otherOrgNames || otherOrgNames.length === 0) return false;
-  const trimmed = stripTrailingAux(clauseBeforeVerb).trimEnd().toLowerCase();
+  const trimmed = stripTrailingSubjectTail(clauseBeforeVerb).trimEnd().toLowerCase();
   for (const name of otherOrgNames) {
     const lower = name.toLowerCase();
     if (!lower || !trimmed.endsWith(lower)) continue;
@@ -221,8 +272,9 @@ export function nerClauseBeforeMention(body: string, offset: number, prevMention
 }
 
 const PASSIVE_NER_INVESTED_RE = /^(?:backed|funded|seeded)\s+by\b/i;
+const PASSIVE_NER_ADVISED_RE = /^advised\s+by\b/i;
 
 export function isPassiveNerBefore(verb: string, fromMatch: string): boolean {
   return (verb === 'invested_in' && PASSIVE_NER_INVESTED_RE.test(fromMatch))
-    || (verb === 'advises' && PASSIVE_ADVISED_RE.test(fromMatch));
+    || (verb === 'advises' && PASSIVE_NER_ADVISED_RE.test(fromMatch));
 }

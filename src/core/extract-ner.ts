@@ -21,7 +21,7 @@ import { buildGazetteer, findMentionedEntities, type Gazetteer } from './by-ment
 import { isCrossSourceLinksEnabled } from './link-extraction.ts';
 import { inferLinkTypeFromPack } from './schema-pack/link-inference.ts';
 import { runRegexBounded } from './schema-pack/redos-guard.ts';
-import { crossesDelegatedClause, edgeTakesVerb, endsWithOtherOrgName, isDelegatedRelativeClause, isPassiveNerBefore, nerClauseBeforeMention } from './link-target-roles.ts';
+import { crossesDelegatedClause, edgeTakesVerb, endsWithOtherOrgName, isDelegatedRelativeClause, isPassiveNerBefore, isPrevOrgDirectlyBeforeVerb, nerClauseBeforeMention } from './link-target-roles.ts';
 import { loadActivePackForLocalEngine, packSupportsNerInference } from './schema-pack/best-effort.ts';
 import { isQuarantined } from './quarantine.ts';
 import { renderFragment, sqlFragment } from './engine-sql/fragment.ts';
@@ -93,6 +93,26 @@ export function inferNerLinkType(
   }
 }
 
+const NER_TRAILING_LINK_CLOSE_RE = /^(?:\]\([^)\n]*\)|(?:#[^\]|\n]*)?(?:\|[^\]\n]*)?\]\])/;
+
+function buildOrgAliasMap(gazetteer: Gazetteer, targetTypeMap: Map<string, string>): Map<string, string[]> {
+  const byKey = new Map<string, string[]>();
+  for (const bucket of gazetteer.values()) {
+    for (const e of bucket) {
+      if (e.atOnly) continue;
+      const key = `${e.source_id}::${e.slug}`;
+      const t = targetTypeMap.get(key);
+      if (t !== 'company' && t !== 'fund' && !e.slug.startsWith('companies/') && !e.slug.startsWith('funds/')) continue;
+      let list = byKey.get(key);
+      if (!list) { list = []; byKey.set(key, list); }
+      for (const candidate of [e.title, e.matchText, e.tokens.join(' ')]) {
+        if (candidate && !list.includes(candidate)) list.push(candidate);
+      }
+    }
+  }
+  return byKey;
+}
+
 function inferScopedNerVerb(
   pack: Parameters<typeof inferLinkTypeFromPack>[0],
   sourceType: string,
@@ -101,6 +121,7 @@ function inferScopedNerVerb(
   targetType: string | undefined,
   clause: string,
   otherOrgNames?: readonly string[],
+  prevOrgDirect = false,
 ): string | null {
   if (!targetType || !clause.trim()) return null;
   const rules = [
@@ -110,15 +131,14 @@ function inferScopedNerVerb(
   let best: { verb: string; end: number } | null = null;
   for (const lt of rules) {
     const rule = lt.inference;
-    if (!rule || (!rule.page_type && !rule.target_type && !rule.regex)) continue;
+    if (!rule?.regex) continue;
     if (rule.target_type) {
       if (rule.target_type !== targetType) continue;
       if (rule.page_type && rule.page_type !== sourceType) continue;
     } else if (rule.page_type) {
-      if (rule.regex ? rule.page_type !== targetType : rule.page_type !== sourceType) continue;
+      if (rule.ner_only ? rule.page_type !== targetType : rule.page_type !== sourceType) continue;
     }
     if (!edgeTakesVerb(sourceType, lt.name, targetSlug, targetType)) continue;
-    if (!rule.regex) return lt.name;
     let match: RegExpMatchArray | null = null;
     try { match = runRegexBounded(rule.regex, clause); } catch { continue; }
     if (!match || match.index === undefined) continue;
@@ -135,8 +155,9 @@ function inferScopedNerVerb(
     const end = start + lastMatch[0].length;
     if (isPassiveNerBefore(lt.name, clause.slice(start))) continue;
     const beforeVerb = clause.slice(0, start);
-    if (isDelegatedRelativeClause(sourceType, beforeVerb, sourceSlug, lastMatch[0])) continue;
+    if (isDelegatedRelativeClause(sourceType, beforeVerb, sourceSlug, lastMatch[0], lt.name)) continue;
     if (crossesDelegatedClause(clause.slice(end))) continue;
+    if (prevOrgDirect && isPrevOrgDirectlyBeforeVerb(beforeVerb)) continue;
     if (sourceType === 'person' && endsWithOtherOrgName(beforeVerb, otherOrgNames)) continue;
     if (!best || end > best.end) best = { verb: lt.name, end };
   }
@@ -186,6 +207,7 @@ export async function extractNerLinks(
   // listAllPageRefs + a single listPages projection.
   const targetTypeMap = await buildTargetTypeMap(engine);
   if (!targetTypeMap) return { pages: 0, created: 0, pack_unavailable: true };
+  const orgAliasesByKey = buildOrgAliasMap(gazetteer, targetTypeMap);
 
   const allRefs = opts.sourceIdFilter
     ? (await engine.listAllPageRefs()).filter((r) => r.source_id === opts.sourceIdFilter)
@@ -235,22 +257,31 @@ export async function extractNerLinks(
     const ordered = [...mentions].sort((a, b) => a.offset - b.offset);
     const seenOrgNames: string[] = [];
     let prevEnd = 0;
+    let prevGroupWasOrg = false;
     for (let idx = 0; idx < ordered.length; ) {
       const groupOffset = ordered[idx]!.offset;
       let groupEnd = idx + 1;
       while (groupEnd < ordered.length && ordered[groupEnd]!.offset === groupOffset) groupEnd++;
       const clause = nerClauseBeforeMention(body, groupOffset, prevEnd, CONTEXT_WINDOW_CHARS);
+      const prevOrgDirect = prevGroupWasOrg && prevEnd > 0 && groupOffset - clause.length === prevEnd;
       let nextPrevEnd = prevEnd;
+      let groupHasOrg = false;
       const groupOrgNames: string[] = [];
       for (let g = idx; g < groupEnd; g++) {
         const m = ordered[g]!;
-        const targetType = targetTypeMap.get(`${m.source_id}::${m.slug}`);
-        const spanLen = m.matchLength ?? m.name.length;
-        nextPrevEnd = Math.max(nextPrevEnd, m.offset + spanLen);
-        const verb = inferScopedNerVerb(pack.manifest, page.type, slug, m.slug, targetType, clause, seenOrgNames);
-        if (targetType === 'company' || targetType === 'fund' || (!targetType && m.slug.startsWith('companies/'))) {
+        const key = `${m.source_id}::${m.slug}`;
+        const targetType = targetTypeMap.get(key);
+        const rawEnd = m.offset + (m.matchLength ?? m.name.length);
+        const closeMatch = NER_TRAILING_LINK_CLOSE_RE.exec(body.slice(rawEnd));
+        nextPrevEnd = Math.max(nextPrevEnd, rawEnd + (closeMatch ? closeMatch[0].length : 0));
+        const verb = inferScopedNerVerb(pack.manifest, page.type, slug, m.slug, targetType, clause, seenOrgNames, prevOrgDirect);
+        if (targetType === 'company' || targetType === 'fund' || (!targetType && (m.slug.startsWith('companies/') || m.slug.startsWith('funds/')))) {
+          groupHasOrg = true;
           groupOrgNames.push(m.name);
           if (m.matchedText && m.matchedText !== m.name) groupOrgNames.push(m.matchedText);
+          for (const alias of orgAliasesByKey.get(key) ?? []) {
+            if (!groupOrgNames.includes(alias)) groupOrgNames.push(alias);
+          }
         }
         if (!verb) continue;
 
@@ -267,6 +298,7 @@ export async function extractNerLinks(
         if (batch.length >= BATCH_SIZE) await flush();
       }
       prevEnd = nextPrevEnd;
+      prevGroupWasOrg = groupHasOrg;
       seenOrgNames.push(...groupOrgNames);
       idx = groupEnd;
     }

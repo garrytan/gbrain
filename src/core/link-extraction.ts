@@ -16,7 +16,7 @@ import type { PageType, EffectiveDateSource } from './types.ts';
 import { ensureWellFormed } from './text-safe.ts';
 import { stripCodeBlocks } from './markdown-code.ts';
 import { maskLinksFence } from './links-fence.ts';
-import { crossesDelegatedClause, currentPageSlug, edgeTakesVerb, hasSentenceBreak, isActiveSubjectBeforeVerb, isDelegatedRelativeClause, isPassiveInvestmentBefore, isPostLinkObjectVerb, locateLinkSpan } from './link-target-roles.ts';
+import { crossesDelegatedClause, currentPageSlug, edgeTakesVerb, hasSentenceBreak, isDelegatedRelativeClause, isPassiveInvestmentBefore, isPostLinkObjectVerb, isThirdPartyPostLinkSubject, locateLinkSpan } from './link-target-roles.ts';
 import { inSuppressedRange, roleTriggerText, rolePriorSuppressedRanges } from './machine-sections.ts';
 import { statedRelationTypes } from './line-grammar.ts';
 import { isValidSourceId } from './source-id.ts';
@@ -1333,7 +1333,7 @@ const FOUNDED_RE = /\b(?:founded|co-?founded|started the company|incorporated|fo
 //     narratives where the direct "advises" verb isn't used.
 //   - Advisor-qualified: "strategic advisor to|at", "technical advisor to|at",
 //     "security advisor to|at", "product advisor to|at", "industry advisor".
-const ADVISES_RE = /\b(?:advises|advised|advisor (?:to|at|for|of)|advisory (?:board|role|position|capacity|engagement|partnership|contract|relationship|work)|board advisor|on .{0,20} advisory board|joined .{0,20} advisory board|in an? advisory (?:capacity|role|position)|as an? (?:advisor|security advisor|technical advisor|strategic advisor|industry advisor|product advisor|board advisor|senior advisor)|(?:strategic|technical|security|product|industry|senior|board) advisor (?:to|at|for|of)|consults for|consulting role (?:at|with))\b/i;
+const ADVISES_RE = /\b(?:advises|advised by|advised|advisor (?:to|at|for|of)|advisory (?:board|role|position|capacity|engagement|partnership|contract|relationship|work)|board advisor|on .{0,20} advisory board|joined .{0,20} advisory board|in an? advisory (?:capacity|role|position)|as an? (?:advisor|security advisor|technical advisor|strategic advisor|industry advisor|product advisor|board advisor|senior advisor)|(?:strategic|technical|security|product|industry|senior|board) advisor (?:to|at|for|of)|consults for|consulting role (?:at|with))\b/i;
 
 // Chinese link type patterns for CJK entity mentions.
 // NOTE: These patterns are Chinese-only (zh). Japanese and Korean link
@@ -1424,13 +1424,13 @@ function attachedVerb(context: string, targetSlug?: string, anchor?: number, exp
       const between = end <= linkStart ? context.slice(end, linkStart) : start >= linkEnd ? context.slice(linkEnd, start) : '';
       if ((end <= linkStart && LINK_MARK_RE.test(between) && !coordinated(between))
         || (start >= linkEnd && (LINK_MARK_RE.test(between) || /^\s*(?:(?:with|at|to|for|of|in|into|on)\s+)?\[/i.test(context.slice(end))))) {
-        if (start >= linkEnd && !LINK_MARK_RE.test(between) && isActiveSubjectBeforeVerb(r.verb, m[0], between)) otherSubject = true;
+        if (start >= linkEnd && !LINK_MARK_RE.test(between) && isThirdPartyPostLinkSubject(r.verb, m[0], between)) otherSubject = true;
         otherLink = true; if (explain) suppressed.push(`${r.id}:other-link`); continue;
       }
       if (between && hasSentenceBreak(between)) { if (explain) suppressed.push(`${r.id}:other-sentence`); continue; }
-      if (end <= linkStart && isPassiveInvestmentBefore(r.verb, m[0])) { if (explain) suppressed.push(`${r.id}:passive-direction`); continue; }
-      if (start >= linkEnd && isPostLinkObjectVerb(r.verb, m[0], between, context.slice(end), pageSlug)) { if (isActiveSubjectBeforeVerb(r.verb, m[0], between)) otherSubject = true; if (explain) suppressed.push(`${r.id}:post-link-object`); continue; }
-      if (end <= linkStart && (isDelegatedRelativeClause(pageType, clauseBefore(context, start), pageSlug, m[0]) || (between && crossesDelegatedClause(between)))) { otherSubject = true; if (explain) suppressed.push(`${r.id}:other-subject`); continue; }
+      if (end <= linkStart && isPassiveInvestmentBefore(r.verb, m[0], between)) { otherSubject = true; if (explain) suppressed.push(`${r.id}:passive-direction`); continue; }
+      if (start >= linkEnd && isPostLinkObjectVerb(r.verb, m[0], between, context.slice(end), pageSlug)) { if (isThirdPartyPostLinkSubject(r.verb, m[0], between)) otherSubject = true; if (explain) suppressed.push(`${r.id}:post-link-object`); continue; }
+      if (end <= linkStart && (isDelegatedRelativeClause(pageType, clauseBefore(context, start), pageSlug, m[0], r.verb) || (between && crossesDelegatedClause(between)))) { otherSubject = true; if (explain) suppressed.push(`${r.id}:other-subject`); continue; }
       const veto = unitVerbVeto({ rule: r, context, start, end, investorPrior, linkStart, linkEnd });
       if (veto) { suppressed.push(veto); continue; }
       if (!edgeTakesVerb(pageType, r.verb, targetSlug, targetType)) { if (explain) suppressed.push(`${r.id}:target-role`); continue; }

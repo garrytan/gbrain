@@ -115,12 +115,14 @@ const sameClauseAsLink = (v: VetoInput) => v.linkStart === undefined || v.linkEn
 
 /** U3: board, observer and investor wording ("board director at", "independent director of", "joined as an investor"). "On board" is not a board. */
 const U3_BOARD_WORDING = /(?<!\bon[\s-])\bboards?\b|\b(?:observer|investor|investing|angel|non-executive|trustee)\b|\bindependent\s+director\b/i;
+/** Board/governance wording only (excluding investor/investing/angel) for fund employment roles directly preceding the fund link. */
+const U3_BOARD_ONLY_WORDING = /(?<!\bon[\s-])\bboards?\b|\b(?:observer|non-executive|trustee)\b|\bindependent\s+director\b/i;
 /** Board positions (not investments): what may sit right before a link as the link's own role. */
 const U3_BOARD_POSITION = /(?<!\bon[\s-])\bboards?\b|\b(?:observer|non-executive|trustee)\b|\bindependent\s+director\b/gi;
 /** The words right around a verb match: board wording ending at most 20 word characters before the match end, or starting at most 20 after it (no punctuation in between). */
-const boardNearMatch = (context: string, start: number, end: number) =>
-  new RegExp(`(?:${U3_BOARD_WORDING.source})[\\w\\s-]{0,20}$`, 'i').test(`${clauseBefore(context, start)}${context.slice(start, end)}`)
-  || new RegExp(`^[\\w\\s-]{0,20}?(?:${U3_BOARD_WORDING.source})`, 'i').test(context.slice(end, end + 60));
+const boardNearMatch = (context: string, start: number, end: number, pattern: RegExp = U3_BOARD_WORDING) =>
+  new RegExp(`(?:${pattern.source})[\\w\\s-]{0,20}$`, 'i').test(`${clauseBefore(context, start)}${context.slice(start, end)}`)
+  || new RegExp(`^[\\w\\s-]{0,20}?(?:${pattern.source})`, 'i').test(context.slice(end, end + 60));
 /** The link's own role is a board position right before it ("is also a board director at [X]", "joined the board of [X]"). */
 function boardRoleBeforeLink(v: VetoInput): boolean {
   if (v.linkStart === undefined) return false;
@@ -145,9 +147,11 @@ export function unitVerbVeto(v: VetoInput): string | null {
     if (v.rule.id === 'verb.invested_in.board_seat' && !v.investorPrior?.()
       && !U3_INVESTMENT_STATED.test(`${clauseBefore(v.context, v.start)}${v.context.slice(v.start, v.end + 100).split(BREAK)[0]}`)) return 'unit.u3.board_seat_without_investment';
     const matchedText = v.context.slice(v.start, v.end);
-    const isFundRoleTitle = /^(?:(?:(?:general|managing|founding|venture|operating|investment|VC|senior) )?partner (?:at|of)|(?:principal|associate) at)$/i.test(matchedText);
-    if (v.rule.verb === 'works_at' && !isFundRoleTitle && (boardRoleBeforeLink(v)
-      || (sameClauseAsLink(v) && boardNearMatch(v.context, v.start, v.end)))) return 'unit.u3.board_wording';
+    const isDirectFundRole = v.linkStart !== undefined && v.end <= v.linkStart
+      && /^\s*(?:the\s+)?$/i.test(v.context.slice(v.end, v.linkStart))
+      && /^(?:(?:(?:general|managing|founding|venture|operating|investment|VC|senior) )?partner (?:at|of)|(?:principal|associate) at)$/i.test(matchedText);
+    if (v.rule.verb === 'works_at' && (boardRoleBeforeLink(v)
+      || (sameClauseAsLink(v) && boardNearMatch(v.context, v.start, v.end, isDirectFundRole ? U3_BOARD_ONLY_WORDING : U3_BOARD_WORDING)))) return 'unit.u3.board_wording';
   }
   return null;
 }

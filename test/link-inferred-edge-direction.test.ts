@@ -13,7 +13,8 @@
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { extractPageLinks, inferLinkType, type SlugResolver } from '../src/core/link-extraction.ts';
+import { extractPageLinks, inferLinkType, traceLinkType, type SlugResolver } from '../src/core/link-extraction.ts';
+import { withPageSlug } from '../src/core/link-target-roles.ts';
 import { extractNerLinks } from '../src/core/extract-ner.ts';
 import { extractLinksFromFile, runExtract } from '../src/commands/extract.ts';
 import { _resetCliOptionsForTest, setCliOptions } from '../src/core/cli-options.ts';
@@ -132,12 +133,12 @@ describe('inferred link edge direction and type — person works at fund that in
         .toEqual([`${ALICE} --mentions-> ${ACME}`]);
     });
 
-    test('fund-employment titles near investor or board wording keep works_at instead of falling through to invested_in', async () => {
+    test('fund-employment titles near investor wording keep works_at instead of falling through to invested_in', async () => {
       for (const line of [
         `Alice Example is an investing partner at [[${FUND}]].`,
         `Alice Example is an investor and partner at [[${FUND}]].`,
         `Alice Example is an angel investor and partner at [[${FUND}]].`,
-        `Alice Example is a board member and partner at [[${FUND}]].`,
+        `Alice Example is a venture investor and partner at [[${FUND}]].`,
         `Alice Example is an investing principal at [[${FUND}]].`,
       ]) {
         const edges = await extractEdges(ALICE, 'person', line);
@@ -502,29 +503,167 @@ describe('inferred link edge direction and type — person works at fund that in
       expect(edges).not.toContain(`people/dana-example --invested_in-> ${ACME}`);
     });
 
-    test('typed NER respects rule.target_type and rule.page_type on company-brain pack', async () => {
-      await engine.setConfig('schema_pack', 'company-brain');
+    test('passive advised by and founded by do not emit inverted advises or founded edges', () => {
+      expect(traceLinkType('person', 'Alice Example is advised by [[people/bob-example]].', undefined, 'people/bob-example', 'person').type).toBe('mentions');
+      expect(traceLinkType('person', 'Alice Example is advised by [[companies/beta-example]].', undefined, 'companies/beta-example', 'company').type).toBe('mentions');
+      expect(traceLinkType('company', 'Acme Example is advised by [[companies/beta-example]].', undefined, 'companies/beta-example', 'company').type).toBe('mentions');
+      expect(traceLinkType('person', '[[companies/acme-example]] is advised by Bob Example.', undefined, ACME, 'company').type).toBe('mentions');
+      expect(traceLinkType('person', '[[companies/acme-example]] was founded by Bob Example.', undefined, ACME, 'company').type).toBe('mentions');
+      expect(withPageSlug(ALICE, () => traceLinkType('person', '[[companies/acme-example]] is advised by Alice Example.', undefined, ACME, 'company').type)).toBe('advises');
+      expect(withPageSlug(ALICE, () => traceLinkType('person', '[[companies/acme-example]] was founded by Alice Example.', undefined, ACME, 'company').type)).toBe('founded');
+    });
+
+    test('U3 board invariant stays intact for partner bios with board roles on portfolio companies', () => {
+      const cases = [
+        'Alice Example is a partner at Fund A and board observer at [[companies/acme-example]].',
+        'Alice Example is a general partner at Fund A and independent director of [[companies/acme-example]].',
+        'Alice Example is a principal at Fund A and sits on the board of [[companies/acme-example]].',
+        'Alice Example is a board partner at [[companies/acme-example]].',
+      ];
+      for (const prose of cases) {
+        expect(withPageSlug(ALICE, () => traceLinkType('person', prose, undefined, ACME, 'company').type)).toBe('mentions');
+      }
+    });
+
+    test('valid portfolio company descriptions and first check investments stay invested_in', () => {
+      const fundSlug = 'companies/fund-a';
+      const cases = [
+        '[[companies/acme-example]] is a portfolio company building AI tools.',
+        '[[companies/acme-example]] is a portfolio company based in San Francisco.',
+        '[[companies/acme-example]] is a portfolio company of Fund A.',
+        '[[companies/acme-example]] is a portfolio company from Fund II.',
+        '[[companies/acme-example]] is a portfolio company with $10M ARR.',
+        '[[companies/acme-example]] was a first check investment for Fund A.',
+      ];
+      for (const prose of cases) {
+        expect(withPageSlug(fundSlug, () => traceLinkType('company', prose, undefined, ACME, 'company').type)).toBe('invested_in');
+      }
+    });
+
+    test('partner bio prior does not resurrect invested_in after third-party passive or copula investor clauses', () => {
+      const bio = 'Alice Example is a partner at Fund A.';
+      expect(withPageSlug(ALICE, () => traceLinkType('person', '[[companies/acme-example]] was backed by Other Fund.', bio, ACME, 'company').type)).toBe('mentions');
+      expect(withPageSlug(ALICE, () => traceLinkType('person', '[[companies/acme-example]] was backed by [[companies/fund-b]].', bio, ACME, 'company').type)).toBe('mentions');
+      expect(withPageSlug(ALICE, () => traceLinkType('person', '[[companies/fund-b]] was an early investor in [[companies/acme-example]].', bio, 'companies/fund-b', 'company').type)).toBe('mentions');
+      expect(withPageSlug(ALICE, () => traceLinkType('person', '[[companies/fund-b]] was an early investor in [[companies/acme-example]].', bio, ACME, 'company').type)).toBe('mentions');
+    });
+
+    test('closed relative and parenthetical clauses do not suppress subsequent main-clause verbs', () => {
+      expect(withPageSlug(ALICE, () => traceLinkType('person', 'Alice Example founded [[companies/fund-a]], which was acquired by Orbit Example, and later founded [[companies/acme-example]].', undefined, ACME, 'company').type)).toBe('founded');
+      expect(withPageSlug(ALICE, () => traceLinkType('person', 'Alice Example, whose company was acquired in 2020, works at [[companies/acme-example]].', undefined, ACME, 'company').type)).toBe('works_at');
+      expect(withPageSlug(ALICE, () => traceLinkType('person', 'Alice Example (whose background is in ML) advises [[companies/acme-example]].', undefined, ACME, 'company').type)).toBe('advises');
+      expect(withPageSlug(ALICE, () => traceLinkType('person', 'Alice Example built a team that ships fast and is now CEO of [[companies/acme-example]].', undefined, ACME, 'company').type)).toBe('works_at');
+    });
+
+    test('typed NER handles immediate org subjects, markdown org links, and later alias mentions without leaking invested_in', async () => {
+      await engine.putPage(FUND, {
+        type: 'company',
+        title: 'Fund A Ventures',
+        compiled_truth: 'A venture firm.',
+        timeline: '',
+        frontmatter: {},
+      });
+      await engine.setPageAliases(FUND, 'default', ['Fund A']);
+      await engine.putPage(ACME, { type: 'company', title: 'Acme Example', compiled_truth: 'A startup.', timeline: '', frontmatter: {} });
+      await engine.putPage('companies/beta-example', { type: 'company', title: 'Beta Example', compiled_truth: 'A startup.', timeline: '', frontmatter: {} });
+      await engine.putPage('companies/delta-example', { type: 'company', title: 'Delta Example', compiled_truth: 'A startup.', timeline: '', frontmatter: {} });
+      await engine.putPage(ALICE, {
+        type: 'person',
+        title: 'Alice Example',
+        compiled_truth: 'Fund A Ventures invested in Acme Example.',
+        timeline: '',
+        frontmatter: {},
+      });
+      await engine.putPage('people/bob-example', {
+        type: 'person',
+        title: 'Bob Example',
+        compiled_truth: 'Bob works at Fund A Ventures. Later, Fund A invested in Beta Example.',
+        timeline: '',
+        frontmatter: {},
+      });
+      await engine.putPage('people/carol-example', {
+        type: 'person',
+        title: 'Carol Example',
+        compiled_truth: '[Fund A Ventures](companies/fund-a.md) invested in Delta Example.',
+        timeline: '',
+        frontmatter: {},
+      });
+
+      await extractNerLinks(engine);
+
+      const edges = await allEdges();
+      expect(edges).not.toContain(`${ALICE} --invested_in-> ${ACME}`);
+      expect(edges).not.toContain('people/bob-example --invested_in-> companies/beta-example');
+      expect(edges).not.toContain('people/carol-example --invested_in-> companies/delta-example');
+      expect(edges).toContain(`people/bob-example --works_at-> ${FUND}`);
+    });
+
+    test('typed NER preserves clause across shared-offset sibling alias mentions', async () => {
+      await engine.putPage('companies/fund-one', { type: 'company', title: 'Fund One Capital', compiled_truth: 'A fund.', timeline: '', frontmatter: {} });
+      await engine.putPage('companies/fund-two', { type: 'company', title: 'Fund Two Ventures', compiled_truth: 'Another fund.', timeline: '', frontmatter: {} });
+      await engine.putPage(ALICE, { type: 'person', title: 'Alice Example', compiled_truth: 'Alice works at Shared Fund.', timeline: '', frontmatter: {} });
+
+      const sharedGazetteer = new Map([['shared', [
+        { slug: 'companies/fund-one', source_id: 'default', title: 'Fund One Capital', tokens: ['shared', 'fund'], matchText: 'Shared Fund', shared: true as const },
+        { slug: 'companies/fund-two', source_id: 'default', title: 'Fund Two Ventures', tokens: ['shared', 'fund'], matchText: 'Shared Fund', shared: true as const },
+      ]]]);
+      await extractNerLinks(engine, { gazetteer: sharedGazetteer });
+
+      const edges = await allEdges();
+      expect(edges).toContain(`${ALICE} --works_at-> companies/fund-one`);
+      expect(edges).toContain(`${ALICE} --works_at-> companies/fund-two`);
+    });
+
+    test('typed NER skips non-regex rules on gbrain-base and enforces page_type + target_type on company-brain', async () => {
+      await engine.setConfig('schema_pack', 'gbrain-base');
       _resetPackCacheForTests();
       try {
-        await engine.putPage('meetings/q1-review-example', {
+        await engine.putPage(ALICE, { type: 'person', title: 'Alice Example', compiled_truth: 'Engineer.', timeline: '', frontmatter: {} });
+        await engine.putPage(ACME, { type: 'company', title: 'Acme Example', compiled_truth: 'Startup.', timeline: '', frontmatter: {} });
+        await engine.putPage('meetings/q1-sync-example', {
           type: 'meeting',
-          title: 'Q1 Review Example',
-          compiled_truth: 'Quarterly review.',
+          title: 'Q1 Sync Example',
+          compiled_truth: 'Note: Alice Example could not attend; we discussed Acme Example.',
           timeline: '',
           frontmatter: {},
         });
-        await engine.putPage(ACME, {
-          type: 'company',
-          title: 'Acme Example',
-          compiled_truth: 'Acme Example discussed Q1 Review Example.',
+        await engine.putPage('images/board-example', {
+          type: 'image',
+          title: 'Board Example',
+          compiled_truth: 'Photo from Acme Example with Alice Example.',
           timeline: '',
           frontmatter: {},
         });
+        const baseRes = await extractNerLinks(engine);
+        expect(baseRes.pack_unavailable).toBe(false);
+        const baseEdges = await allEdges();
+        expect(baseEdges).not.toContain(`meetings/q1-sync-example --attended-> ${ACME}`);
+        expect(baseEdges).not.toContain(`meetings/q1-sync-example --attended-> ${ALICE}`);
+        expect(baseEdges).not.toContain(`images/board-example --image_of-> ${ACME}`);
+        expect(baseEdges).not.toContain(`images/board-example --image_of-> ${ALICE}`);
 
-        await extractNerLinks(engine);
-
-        const edges = await allEdges();
-        expect(edges).not.toContain(`${ACME} --attended-> meetings/q1-review-example`);
+        await engine.setConfig('schema_pack', 'company-brain');
+        _resetPackCacheForTests();
+        await engine.putPage('competitors/rival-example', {
+          type: 'competitor',
+          title: 'Rival Example',
+          compiled_truth: 'Rival Example competes with Acme Example.',
+          timeline: '',
+          frontmatter: {},
+        });
+        await engine.putPage(ALICE, {
+          type: 'person',
+          title: 'Alice Example',
+          compiled_truth: 'Alice competes with Acme Example.',
+          timeline: '',
+          frontmatter: {},
+        });
+        const cbRes = await extractNerLinks(engine);
+        expect(cbRes.pack_unavailable).toBe(false);
+        const cbEdges = await allEdges();
+        expect(cbEdges).toContain(`competitors/rival-example --competes_with-> ${ACME}`);
+        expect(cbEdges).not.toContain(`${ALICE} --competes_with-> ${ACME}`);
+        expect(cbEdges).not.toContain(`meetings/q1-sync-example --attended-> ${ALICE}`);
       } finally {
         await engine.setConfig('schema_pack', 'gbrain-base-v2');
         _resetPackCacheForTests();
