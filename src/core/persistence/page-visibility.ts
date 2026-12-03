@@ -109,13 +109,15 @@ export async function authorizePageVisibility(engine: VisibilityEngine, authorit
 
 /**
  * Whether a stored remote write's writer cannot read (source, slug): a live row its read policy fails, or a soft-deleted
- * row that policy fails (readPageHiddenFromWriter). The owner is held to member access only, as its own page writes are.
+ * row that policy fails (readPageHiddenFromWriter). The owner is held to member access only, as its own page writes are,
+ * and so is the owner speaking for an audience of itself alone, as its request-time reads were (audienceCallerAccess).
  * No row reads as not hidden.
  */
 export async function storedWriterCannotRead(engine: VisibilityEngine, authority: WriteAuthority, sourceId: string, slug: string): Promise<boolean> {
   if (!authority.remote) return false;
   const policy = await readRemotePolicyNow(engine);
-  const hide = ((authority.excludePrivate ?? true) || !policy.privacyRelaxed) && !await storedOwnerWrite(engine, authority);
+  const owner = await storedOwnerWrite(engine, authority) || (Array.isArray(authority.actingFor) && await storedWriterReadsHeld(engine, authority));
+  const hide = ((authority.excludePrivate ?? true) || !policy.privacyRelaxed) && !owner;
   const writer = await writerReadPolicy(engine, authority, policy.restricted);
   const [row] = await engine.readLinkTargetPages(sourceId, [slug], writer);
   if (row) return !(row.readable && (!hide || row.visible));
