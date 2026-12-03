@@ -23,6 +23,7 @@ import { replacedBecauseSql } from '../engine-sql/pages.ts';
 import { callerReadersAllowedSql, ownerFenceView, privacyForCaller, privateLinkOriginFilterFragment, privatePagesFilterForCaller, privatePagesFilterFragment, privateSnapshotFilterFragment, remoteReadFloorSql, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
 import { fenceTranscriptText, isQuotedPageType, neutralizeToolCalls, quotesStored } from '../search/transcript-quote.ts';
 import { quotedPageMeta } from './get-page-projection.ts';
+import { isOperatorAuthoredMeetingEdition } from '../search/operator-meetings.ts';
 import { sanitizeRemoteBody } from '../remote-body.ts';
 import { heldRowsForCaller } from '../eligibility/fence-overlay.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
@@ -353,7 +354,9 @@ export async function getPageAsOf(ctx: OperationContext, p: Record<string, unkno
   let { history, uncertain, why } = verdict;
   let view: Record<string, unknown> | 'gone' | null = null;
   const requested = typeof p.max_bytes === 'number' && Number.isSafeInteger(p.max_bytes) && p.max_bytes > 0 ? p.max_bytes : pin?.maxBytes ?? DEFAULT_WINDOW_BYTES;
-  const quotes = (tier: string | null) => ctx.remote !== false && quotesStored(loaded.edition.type, tier);
+  // GST-4961: an edition verified as the operator's own meeting notes is quoted by tier alone.
+  const own = ctx.remote !== false && loaded.edition.type === 'meeting' && await isOperatorAuthoredMeetingEdition(ctx.engine, { pageId: identity.id }, loaded.edition, row.tier);
+  const quotes = (tier: string | null) => ctx.remote !== false && quotesStored(loaded.edition.type, tier, own);
   if (!read.pinGone && quarantined?.body_omitted !== true) view = await editionView(ctx, identity, loaded.edition, asOf, pin ? pin.offset : null, ctx.remote === false ? requested : Math.min(requested, MAX_WINDOW_BYTES), quotes(row.tier));
   if (read.pinGone || view === 'gone') { history = 'incomplete'; uncertain = true; why = 'edition_pruned'; view = null; }
   const reason = (s: string | null, tier: string | null) => {

@@ -6,6 +6,7 @@ import { sanitizeRemoteBody } from '../remote-body.ts';
 import { heldRowsForCaller, worldFenceRows } from '../eligibility/fence-overlay.ts';
 import { ALL_SOURCES } from '../source-id.ts';
 import { fenceTranscriptText, quotesStored } from '../search/transcript-quote.ts';
+import { isOperatorAuthoredMeetingEdition } from '../search/operator-meetings.ts';
 import { historyQuarantine } from './get-page-projection.ts';
 /**
  * Admin operation cluster — pure move from operations.ts (v0.46.x tranche 2).
@@ -301,7 +302,9 @@ const get_versions: Operation = {
       if (ctx.remote === false) { out.push(v); continue; }
       // #8042: a third-party page's version reaches an untrusted reader quoted, as get_page's current body does;
       // GST-687: so does one whose snapshot tier is below the owner's (a version with no snapshot reads as unknown).
-      const quote = quotesStored(v.type, snapshotTiers.get(Number(v.id)));
+      // GST-4961: a version verified as the operator's own meeting notes (its stored text, the live page's trust) is quoted by tier alone.
+      const tier = snapshotTiers.get(Number(v.id));
+      const quote = quotesStored(v.type, tier, v.type === 'meeting' && await isOperatorAuthoredMeetingEdition(ctx.engine, { pageId: Number(v.page_id) }, v, tier));
       const live = lives.find(l => Number(l.id) === Number(v.page_id));
       const sourceId = live?.source_id ?? (ctx.sourceId === ALL_SOURCES ? undefined : ctx.sourceId);
       const omitRows = sourceId !== undefined
