@@ -280,66 +280,41 @@ entirely. Verify by running `gbrain sync` and checking that the page count in
 
 ### The Primitives
 
-Always chain sync + embed:
+Register your repo once with `gbrain sources add <id> --path ~/brain`, then chain sync + embed:
 
 ```bash
-gbrain sync --repo /path/to/brain && gbrain embed --stale
+gbrain sync --source <id> && gbrain embed --stale
 ```
 
-- `gbrain sync --repo <path>` -- one-shot incremental sync. Detects changes via
-  `git diff`, imports only what changed. **Commit-driven:** it imports
-  *committed* changes; uncommitted edits and untracked files are counted and
-  reported as drift, not silently ignored (see Tricky Spot 7). For small
-  changesets (<= 100 files), embeddings are generated inline during import —
-  unless the inline cost gate intervenes: when the estimated embedding spend
-  crosses the configured floor in a non-interactive session (cron, `--json`),
-  sync auto-defers embeds to a capped `embed-backfill` job instead of spending
-  silently. Either way the chunks get embedded; a deferred run just finishes
-  asynchronously. See [spend controls](../operations/spend-controls.md).
-- `gbrain embed --stale` -- backfill embeddings for any chunks that don't have
-  them. Safety net for large syncs (>100 files) or prior `--no-embed` runs.
-  On a keyless brain (installed with `--no-embedding`), a bare stale embed
-  refuses cleanly — exit 0 with a stderr note — so this chain is safe to
-  schedule on keyless installs; keyword search keeps working. Explicit embed
-  requests (a slug, `--slugs`, `--all`) still exit 1 on a keyless brain.
-- `gbrain sync --watch --repo <path>` -- foreground polling loop, every 60s
-  (configurable with `--interval N`). Embeds inline for small changesets. Exits
-  after 5 consecutive failures, so run under a process manager or pair with a
-  cron fallback.
+- `gbrain sync --source <id>` (or `--repo <path>` for a registered source) --
+  one-shot incremental sync via `git diff`. **Commit-driven:** it imports
+  *committed* changes and reports uncommitted edits as drift (see Tricky Spot 7).
+  Changesets <= 100 files embed inline unless the non-interactive cost gate
+  auto-defers them to a capped `embed-backfill` job; see [spend controls](../operations/spend-controls.md).
+- `gbrain embed --stale` -- backfills unembedded chunks after large or `--no-embed`
+  syncs. Keyless installs (`--no-embedding`) exit 0 with a stderr note so the
+  chain stays safe in cron; explicit embed targets still exit 1 keyless.
+- `gbrain sync --watch --source <id>` -- foreground polling loop (every 60s,
+  `--interval N`). Exits after 5 consecutive failures; run under a supervisor or
+  pair with cron.
 
 ### Approach 1: Cron Job (recommended)
 
-Run every 5-30 minutes. Works with any cron scheduler.
+Run every 5-30 minutes: `gbrain sync --source <id> && gbrain embed --stale`.
 
-```bash
-gbrain sync --repo /data/brain && gbrain embed --stale
-```
-
-**OpenClaw:**
-```
-Name: gbrain-auto-sync
-Schedule: */15 * * * *
-Prompt: "Run: gbrain sync --repo /data/brain && gbrain embed --stale
-  Log the result. If sync errors mention an unreachable host or timeout,
-  the direct connection isn't reachable over IPv4 (set
-  GBRAIN_DIRECT_DATABASE_URL to the Session pooler, or enable the IPv4 add-on)."
-```
+**OpenClaw:** schedule `*/15 * * * *` with `gbrain sync --source <id> && gbrain embed --stale`;
+if sync reports an unreachable host or timeout, set `GBRAIN_DIRECT_DATABASE_URL` to the
+Session pooler (or enable the IPv4 add-on).
 
 **Hermes:**
 ```
-/cron add "*/15 * * * *" "Run gbrain sync --repo /data/brain &&
-  gbrain embed --stale. Log the result." --name "gbrain-auto-sync"
+/cron add "*/15 * * * *" "Run gbrain sync --source <id> && gbrain embed --stale. Log the result." --name "gbrain-auto-sync"
 ```
 
 ### Approach 2: Long-Lived Watcher
 
-For near-instant sync (60s polling). Run under a process manager that
-auto-restarts on exit. Pair with a cron fallback since `--watch` exits
-on repeated failures.
-
-```bash
-gbrain sync --watch --repo /data/brain
-```
+Run `gbrain sync --watch --source <id>` under a restarting supervisor and pair
+with cron (exits after 5 consecutive failures).
 
 ### Autopilot and the jobs worker
 
@@ -348,12 +323,9 @@ The autopilot daemon is HEAD-driven and an idle `gbrain jobs work` wakes on a qu
 
 ### Approach 3: Git Hook / Webhook
 
-Triggers sync on push events for instant sync (<5s).
-
-- **GitHub webhook:** Set up the webhook to call
-  `gbrain sync --repo /data/brain && gbrain embed --stale`.
-  Verify `X-Hub-Signature-256` against a shared secret.
-- **Git post-receive hook:** If the brain repo is on the same machine.
+- **GitHub webhook:** call `gbrain sync --source <id> && gbrain embed --stale` after
+  verifying `X-Hub-Signature-256`.
+- **Git post-receive hook:** run the same command when the repo is local.
 
 ### What Gets Synced
 
