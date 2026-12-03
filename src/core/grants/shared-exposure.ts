@@ -26,7 +26,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { cliRenderContext, renderNotice, type Action, type Notice } from '../agent-output.ts';
 import { renderCliNotices } from '../agent-markers.ts';
-import { isInteractive } from '../interaction.ts';
+import { isHumanStderr } from '../interaction.ts';
 import { hasScope } from '../scope.ts';
 import { localFederatedSourceIds, resolveSourceWithTier } from '../source-resolver.ts';
 import { privatePagesFilterFragmentFast, resolveExcludePrivatePages } from '../search/private-visibility.ts';
@@ -279,7 +279,7 @@ export function renderedExposure(notice: Notice | null): ReturnType<typeof rende
 export function writeExposureNotice(notice: Notice | null): void {
   if (!notice) return;
   try {
-    const out = renderCliNotices([renderNotice(notice, cliRenderContext())], { json: false, tty: isInteractive(), stdoutIsData: true });
+    const out = renderCliNotices([renderNotice(notice, cliRenderContext())], { json: false, tty: isHumanStderr(), stdoutIsData: true });
     if (out.stderr) process.stderr.write(out.stderr);
   } catch { /* a warning never breaks the install */ }
 }

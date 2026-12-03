@@ -57,9 +57,9 @@ const isRoundTripTimeout = (fields: Record<string, unknown>) => fields.code === 
 export async function writeWarmTimeout(error: OperationError, command: string): Promise<true> {
   const { writeCliError } = await import('./cli-error.ts');
   const { setCliExitVerdict, jsonRequested } = await import('../core/cli-force-exit.ts');
-  const { agentBlock } = await import('../core/agent-markers.ts');
+  const [{ directiveBlock }, { isHumanStdout }] = await Promise.all([import('../core/agent-markers.ts'), import('../core/interaction.ts')]);
   const exit = writeCliError(error, command);
-  if (!jsonRequested(process.argv.slice(2))) process.stdout.write(agentBlock({ why: `[timeout] ${error.message}`, next: 'wait: retry the same command' }));
+  if (!jsonRequested(process.argv.slice(2))) process.stdout.write(directiveBlock({ why: `[timeout] ${error.message}`, next: 'wait: retry the same command' }, { human: isHumanStdout() }));
   setCliExitVerdict(exit);
   return true;
 }

@@ -938,6 +938,11 @@ export function jsonGuardActive(): 'document' | 'ndjson' | null {
   return jsonGuardMode;
 }
 
+/** True while the `--json` stdout guard routes `console.log` and `process.stdout.write` to stderr. */
+export function isConsoleLogOnStderr(): boolean {
+  return jsonGuardMode !== null;
+}
+
 /**
  * D2: one record of an NDJSON command. Under the guard it is one compact
  * line on fd 1 (writeNdjsonLine); unguarded it goes through the caller's
