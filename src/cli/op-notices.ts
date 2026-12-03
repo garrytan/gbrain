@@ -14,7 +14,7 @@
 import { createHash } from 'node:crypto';
 import { cliRenderContext, renderAction, renderNotice, type Action, type Notice, type RenderedNotice } from '../core/agent-output.ts';
 import { renderCliNotices } from '../core/agent-markers.ts';
-import { isInteractive } from '../core/interaction.ts';
+import { isHumanStderr } from '../core/interaction.ts';
 import { admitAcrossCliCalls, processNoticeLedger, mutedNoticeCodes } from '../core/notice-ledger.ts';
 import { takeChatFallbackHopNotices } from '../core/ai/fallback-hop-queue.ts';
 import { getCliOptions } from '../core/cli-options.ts';
@@ -82,7 +82,7 @@ export function withDelegatedMeta(op: string, result: unknown, meta: Record<stri
   if (rendered.length === 0) return stamped;
   const isObject = typeof stamped.result === 'object' && stamped.result !== null && !Array.isArray(stamped.result);
   if (json && isObject) return { ...stamped, result: { ...(stamped.result as Record<string, unknown>), notices: rendered } };
-  const stderr = (stamped.stderr ?? '') + (renderCliNotices(rendered, { json: false, tty: isInteractive(), stdoutIsData: true }).stderr ?? '');
+  const stderr = (stamped.stderr ?? '') + (renderCliNotices(rendered, { json: false, tty: isHumanStderr(), stdoutIsData: true }).stderr ?? '');
   return stderr ? { result: stamped.result, stderr } : { result: stamped.result };
 }
 
@@ -108,7 +108,7 @@ function applyAdmittedNotices(result: unknown, json: boolean, captured: Notice[]
   if (rendered.length === 0) return { result };
   const isObject = typeof result === 'object' && result !== null && !Array.isArray(result);
   if (json && isObject) return { result: { ...(result as Record<string, unknown>), notices: rendered } };
-  const out = renderCliNotices(rendered, { json: false, tty: isInteractive(), stdoutIsData: true });
+  const out = renderCliNotices(rendered, { json: false, tty: isHumanStderr(), stdoutIsData: true });
   return { result, stderr: out.stderr };
 }
 
