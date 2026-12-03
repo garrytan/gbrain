@@ -85,7 +85,7 @@ const learned_keep: Operation = {
     ids: { type: 'string', required: true, description: `Item ids from learned, comma separated (e.g. ${IDS_EXAMPLE}), or all.` },
   },
   scope: 'write',
-  annotations: { idempotentHint: true },
+  annotations: { destructiveHint: false, idempotentHint: true },
   cliHints: { name: 'learned-keep', positional: ['ids'] },
   handler: async (ctx, p) => {
     const which = parseItemIds(p.ids);

@@ -22,6 +22,7 @@ use crate::chunks::read_chunks;
 use crate::cli_reads::pg_text::is_pg_space;
 use crate::error::{Result, StoreError};
 use crate::facts::{PrivacyPolicy, page_hidden};
+use crate::generations::needs_rederive::page_marked;
 use crate::keys;
 use crate::kv::{KvRead, scan_prefix};
 use crate::links::{LinkRecord, in_links, out_links};
@@ -209,7 +210,7 @@ pub(super) fn kept_inbound_links(
     let mut pages = Pages::new(read);
     let mut kept = Vec::new();
     for link in in_links(read, target.id)? {
-        if !not_mentions(&link) {
+        if !not_mentions(&link) || link.touches_marked_page(read)? {
             continue;
         }
         let Some(from) = pages.get(link.from_page_id)? else {
@@ -458,7 +459,7 @@ impl Store {
                 "both" => true,
                 _ => link.from_page_id == root.id,
             };
-            if !wanted {
+            if !wanted || link.touches_marked_page(&*read)? {
                 continue;
             }
             let (Some(from), Some(to)) =
@@ -687,6 +688,7 @@ impl Store {
             for link in out_links(&*read, from.id)? {
                 if link.to_page_id != to.id
                     || link.link_type != ask.link_type
+                    || link.touches_marked_page(&*read)?
                     || !context_matches(&link.context, &ask.context)
                 {
                     continue;
@@ -715,7 +717,7 @@ impl Store {
             let Some(page) = read_page_by_id(&*read, id)? else {
                 continue;
             };
-            if page.compiled_truth.is_null() {
+            if page.compiled_truth.is_null() || page_marked(&*read, page.id)? {
                 continue;
             }
             out.push(json!({
