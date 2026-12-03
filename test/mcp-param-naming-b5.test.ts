@@ -373,7 +373,7 @@ describe('context_pack and delta: array and CSV entities handling', () => {
     expect(bad.body.protocol_version).toBe(1);
   });
 
-  test('CLI parseOpArgs accepts both CSV and JSON array for context-pack --entities', () => {
+  test('CLI parseOpArgs accepts both CSV and JSON array for context-pack --entities and rejects malformed arrays', () => {
     const op = operationsByName.context_pack!;
     expect(parseOpArgs(op, ['--entities', 'people/alice-example,companies/acme-example'])).toEqual({
       entities: 'people/alice-example,companies/acme-example',
@@ -381,6 +381,34 @@ describe('context_pack and delta: array and CSV entities handling', () => {
     expect(parseOpArgs(op, ['--entities', '["people/alice-example","companies/acme-example"]'])).toEqual({
       entities: ['people/alice-example', 'companies/acme-example'],
     });
+    expect(() => parseOpArgs(op, ['--entities', '["people/alice-example"'])).toThrow(
+      '--entities requires a comma-separated string or a JSON array of strings.',
+    );
+    expect(() => parseOpArgs(op, ['--entities', '[123]'])).toThrow(
+      '--entities requires a comma-separated string or a JSON array of strings.',
+    );
+    expect(() => parseOpArgs(op, ['--entities', '["people/alice-example", null]'])).toThrow(
+      '--entities requires a comma-separated string or a JSON array of strings.',
+    );
+  });
+
+  test('delta budget-floor retry fix.argv round-trips array entities with commas and leading brackets', async () => {
+    const notices: Array<{ code?: string; fix?: { argv?: string[] } }> = [];
+    const entities = ['Acme, Inc.', '[Draft] Q1'];
+    await operationsByName.delta!.handler(
+      {
+        engine,
+        config: {} as never,
+        remote: false,
+        sourceId: 'default',
+        emitNotice: (n: { code?: string; fix?: { argv?: string[] } }) => { notices.push(n); },
+      } as never,
+      { since: '2000-01-01T00:00:00Z', entities, budget_tokens: 1 },
+    );
+    const incomplete = notices.find(n => n.code === 'delta_incomplete');
+    expect(incomplete?.fix?.argv).toBeDefined();
+    const parsed = parseOpArgs(operationsByName.delta!, incomplete!.fix!.argv!.slice(2));
+    expect(parsed.entities).toEqual(entities);
   });
 });
 

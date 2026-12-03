@@ -1340,7 +1340,7 @@ function deltaArgv(args: Record<string, unknown>): string[] {
     if (v === undefined) continue;
     const flag = `--${k.replace(/_/g, '-')}`;
     if (v === true) argv.push(flag);
-    else argv.push(flag, String(v));
+    else argv.push(flag, Array.isArray(v) ? JSON.stringify(v) : String(v));
   }
   return argv;
 }
