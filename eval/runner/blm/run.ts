@@ -215,6 +215,81 @@ export function verifyBlmPreflightReceipts(
   return parsed as BlmPreflightReceipts;
 }
 
+/** The S8 free-text prose judge: one JSON pass/fail verdict from judgeModel, sent through judgeFetch (the metering proxy). */
+export function makeBlmProseJudge(judgeModel: string, judgeFetch: typeof fetch, judgeEnv: Record<string, string | undefined>): ProseJudgeFn {
+  return async ({ question, submission }) => {
+    const bareModel = judgeModel.includes(':') ? judgeModel.slice(judgeModel.indexOf(':') + 1) : judgeModel;
+    const family = modelFamilyOf(judgeModel);
+    const prompt = [
+      'Grade whether the submitted answer conveys the same core factual answer as the expected canonical answer for an unanticipated-detail question.',
+      'Respond ONLY with JSON: {"pass": true|false, "reason": "short explanation"}.',
+      `Question: ${question.prompt}`,
+      `Expected canonical answer: ${JSON.stringify(question.canonical_answer)}`,
+      ...(question.acceptable_aliases?.length ? [`Acceptable aliases: ${JSON.stringify(question.acceptable_aliases)}`] : []),
+      `Submitted canonical_value: ${JSON.stringify(submission.canonical_value)}`,
+      `Submitted answer_prose: ${JSON.stringify(submission.answer_prose)}`,
+    ].join('\n');
+    let text = '';
+    const checkJudgeStatus = async (res: Response): Promise<void> => {
+      if (res.ok) return;
+      const body = (await res.text()).slice(0, 300);
+      if (res.status === 402 || body.includes('mpw_budget_refused')) {
+        throw new BudgetExceededError(`budget: S8 judge refused (HTTP ${res.status}): ${body}`);
+      }
+      throw new Error(`S8 judge HTTP ${res.status}: ${body}`);
+    };
+    if (family === 'openai') {
+      const res = await judgeFetch('https://api.openai.com/v1/responses', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${judgeEnv.OPENAI_API_KEY ?? ''}` },
+        body: JSON.stringify({
+          model: bareModel,
+          input: prompt,
+          max_output_tokens: 2048,
+          reasoning: { effort: 'low' },
+          store: false,
+        }),
+      });
+      await checkJudgeStatus(res);
+      const data = (await res.json()) as { output_text?: string; output?: Array<{ content?: Array<{ text?: string }> }> };
+      text = data.output_text ?? data.output?.flatMap(o => o.content ?? []).map(c => c.text ?? '').join('') ?? '';
+    } else if (family === 'google') {
+      const res = await judgeFetch('https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${judgeEnv.GEMINI_API_KEY ?? ''}` },
+        body: JSON.stringify({ model: bareModel, messages: [{ role: 'user', content: prompt }], max_tokens: 16_000 }),
+      });
+      await checkJudgeStatus(res);
+      const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
+      text = data.choices?.[0]?.message?.content ?? '';
+    } else if (family === 'anthropic') {
+      const res = await judgeFetch('https://api.anthropic.com/v1/messages', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-api-key': judgeEnv.ANTHROPIC_API_KEY ?? '',
+          'anthropic-version': '2023-06-01',
+        },
+        body: JSON.stringify({ model: bareModel, max_tokens: 2048, messages: [{ role: 'user', content: prompt }] }),
+      });
+      await checkJudgeStatus(res);
+      const data = (await res.json()) as { content?: Array<{ type?: string; text?: string }> };
+      text = data.content?.filter(b => b.type === 'text').map(b => b.text ?? '').join('') ?? '';
+    } else {
+      throw new Error(`unsupported S8 judge model ${judgeModel}`);
+    }
+    const jsonMatch = /\{[\s\S]*\}/.exec(text);
+    if (!jsonMatch) throw new Error(`S8 judge returned non-JSON output: ${text.slice(0, 200)}`);
+    const parsed = JSON.parse(jsonMatch[0]) as { pass?: unknown; reason?: unknown };
+    if (typeof parsed.pass !== 'boolean') throw new Error(`S8 judge JSON missing boolean pass: ${jsonMatch[0].slice(0, 200)}`);
+    return {
+      pass: parsed.pass,
+      reason: typeof parsed.reason === 'string' && parsed.reason.trim() ? parsed.reason.trim() : 'prose judge verdict',
+      judge_model: judgeModel,
+    };
+  };
+}
+
 export interface PaidGuardInput {
   argv: readonly string[];
   readers: readonly string[];
@@ -1451,77 +1526,7 @@ export async function runBlmPaid(opts: RunBlmPaidOptions): Promise<RunBlmPaidRes
         if (opts.proseJudge) return opts.proseJudge;
         const judgeModel = guard.judgesByReader[readerId]?.primary_judge
           ?? selectJudgeForReader(readerId, opts.judgeOverride).primary_judge;
-        return async ({ question, submission }) => {
-          const bareModel = judgeModel.includes(':') ? judgeModel.slice(judgeModel.indexOf(':') + 1) : judgeModel;
-          const family = modelFamilyOf(judgeModel);
-          const prompt = [
-            'Grade whether the submitted answer conveys the same core factual answer as the expected canonical answer for an unanticipated-detail question.',
-            'Respond ONLY with JSON: {"pass": true|false, "reason": "short explanation"}.',
-            `Question: ${question.prompt}`,
-            `Expected canonical answer: ${JSON.stringify(question.canonical_answer)}`,
-            ...(question.acceptable_aliases?.length ? [`Acceptable aliases: ${JSON.stringify(question.acceptable_aliases)}`] : []),
-            `Submitted canonical_value: ${JSON.stringify(submission.canonical_value)}`,
-            `Submitted answer_prose: ${JSON.stringify(submission.answer_prose)}`,
-          ].join('\n');
-          let text = '';
-          const checkJudgeStatus = async (res: Response): Promise<void> => {
-            if (res.ok) return;
-            const body = (await res.text()).slice(0, 300);
-            if (res.status === 402 || body.includes('mpw_budget_refused')) {
-              throw new BudgetExceededError(`budget: S8 judge refused (HTTP ${res.status}): ${body}`);
-            }
-            throw new Error(`S8 judge HTTP ${res.status}: ${body}`);
-          };
-          if (family === 'openai') {
-            const res = await judgeFetch('https://api.openai.com/v1/responses', {
-              method: 'POST',
-              headers: { 'content-type': 'application/json', authorization: `Bearer ${judgeEnv.OPENAI_API_KEY ?? ''}` },
-              body: JSON.stringify({
-                model: bareModel,
-                input: prompt,
-                max_output_tokens: 2048,
-                reasoning: { effort: 'low' },
-                store: false,
-              }),
-            });
-            await checkJudgeStatus(res);
-            const data = (await res.json()) as { output_text?: string; output?: Array<{ content?: Array<{ text?: string }> }> };
-            text = data.output_text ?? data.output?.flatMap(o => o.content ?? []).map(c => c.text ?? '').join('') ?? '';
-          } else if (family === 'google') {
-            const res = await judgeFetch('https://generativelanguage.googleapis.com/v1beta/openai/chat/completions', {
-              method: 'POST',
-              headers: { 'content-type': 'application/json', authorization: `Bearer ${judgeEnv.GEMINI_API_KEY ?? ''}` },
-              body: JSON.stringify({ model: bareModel, messages: [{ role: 'user', content: prompt }], max_tokens: 16_000 }),
-            });
-            await checkJudgeStatus(res);
-            const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
-            text = data.choices?.[0]?.message?.content ?? '';
-          } else if (family === 'anthropic') {
-            const res = await judgeFetch('https://api.anthropic.com/v1/messages', {
-              method: 'POST',
-              headers: {
-                'content-type': 'application/json',
-                'x-api-key': judgeEnv.ANTHROPIC_API_KEY ?? '',
-                'anthropic-version': '2023-06-01',
-              },
-              body: JSON.stringify({ model: bareModel, max_tokens: 2048, messages: [{ role: 'user', content: prompt }] }),
-            });
-            await checkJudgeStatus(res);
-            const data = (await res.json()) as { content?: Array<{ type?: string; text?: string }> };
-            text = data.content?.filter(b => b.type === 'text').map(b => b.text ?? '').join('') ?? '';
-          } else {
-            throw new Error(`unsupported S8 judge model ${judgeModel}`);
-          }
-          const jsonMatch = /\{[\s\S]*\}/.exec(text);
-          if (!jsonMatch) throw new Error(`S8 judge returned non-JSON output: ${text.slice(0, 200)}`);
-          const parsed = JSON.parse(jsonMatch[0]) as { pass?: unknown; reason?: unknown };
-          if (typeof parsed.pass !== 'boolean') throw new Error(`S8 judge JSON missing boolean pass: ${jsonMatch[0].slice(0, 200)}`);
-          return {
-            pass: parsed.pass,
-            reason: typeof parsed.reason === 'string' && parsed.reason.trim() ? parsed.reason.trim() : 'prose judge verdict',
-            judge_model: judgeModel,
-          };
-        };
+        return makeBlmProseJudge(judgeModel, judgeFetch, judgeEnv);
       };
 
       outer: for (const { reader, cell } of pendingPairs) {
