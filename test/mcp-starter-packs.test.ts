@@ -36,10 +36,12 @@ import {
   allowedOpNames,
   createStdioSurfaceState,
   filterOpsForSurface,
+  grantedPacksForAuth,
   packForOp,
   stdioToolListing,
 } from '../src/mcp/surface.ts';
-import { dispatchToolCall } from '../src/mcp/dispatch.ts';
+import { dispatchRenderContext, dispatchToolCall } from '../src/mcp/dispatch.ts';
+import { isCallable } from '../src/core/ops/callable.ts';
 import { hiddenToolHint } from '../src/mcp/hidden-tool-hint.ts';
 import { startRemoteStdioBridge } from '../src/mcp/remote-bridge.ts';
 import type { GBrainConfig } from '../src/core/config.ts';
@@ -376,6 +378,125 @@ describe('request_tools opt-in packs on stdio and HTTP (B2)', () => {
     expect(cappedBody.enabled).toBe(false);
     expect(cappedBody.tools).toEqual([]);
     expect(capped.content[0]!.text).not.toContain('household_due');
+  });
+
+  test('explicit skills_member_self grant on starter keeps granted follow ops callable without widening default starter', async () => {
+    const followOps = ['list_skills', 'get_skill', 'list_brain_skillpack', 'get_skill_asset', 'join_brain', 'sync_brain_skills', 'leave_brain'];
+    const followAuth: AuthInfo = { token: 't', clientId: 'deleg-1', scopes: ['read', 'write', 'agent', 'skills_member_self'], allowedOperations: [...STARTER_OPS, ...followOps] };
+    const plainAuth: AuthInfo = { token: 't', clientId: 'plain-1', scopes: ['read', 'write'] };
+    expect(grantedPacksForAuth(followAuth, 'starter')).toEqual(['skills']);
+    expect(grantedPacksForAuth(plainAuth, 'starter')).toEqual([]);
+    expect(grantedPacksForAuth(followAuth, 'verbs')).toEqual([]);
+    expect(grantedPacksForAuth(followAuth, 'core')).toEqual([]);
+    const listSkillsOp = operations.find(o => o.name === 'list_skills')!;
+    const putSkillOp = operations.find(o => o.name === 'put_skill')!;
+    expect(isCallable(listSkillsOp, { transport: 'http', surface: 'starter', scopes: followAuth.scopes, publishGates: { 'mcp.publish_skills': true }, enabledPacks: grantedPacksForAuth(followAuth, 'starter') })).toBe(true);
+    expect(isCallable(putSkillOp, { transport: 'http', surface: 'starter', scopes: followAuth.scopes, publishGates: { 'mcp.publish_skills': true }, enabledPacks: grantedPacksForAuth(followAuth, 'starter') })).toBe(false);
+    const packRes = parsed(await dispatchToolCall(engine, 'request_tools', { pack: 'skills' }, {
+      remote: true, transport: 'http', sourceId: 'default', surface: 'starter', surfaceCeiling: 'full', auth: followAuth,
+    }));
+    expect(packRes.enabled).toBe(true);
+    expect(packRes.already_available).toBe(true);
+  });
+
+  test('dispatchRenderContext.isCallable honors enabledPacks while keeping starter param confinement', async () => {
+    const s = makeStdioSession();
+    const beforeRender = dispatchRenderContext({ transport: 'stdio', remote: true, surface: s.session.surface, allowedOps: s.session.allowedOps, stdioSurface: s.session });
+    expect(beforeRender.isCallable('household_due')).toBe(false);
+    const load = await s.call('request_tools', { pack: 'household' });
+    expect(load.isError ?? false).toBe(false);
+    const afterRender = dispatchRenderContext({ transport: 'stdio', remote: true, surface: s.session.surface, allowedOps: s.session.allowedOps, stdioSurface: s.session });
+    expect(afterRender.isCallable('household_due')).toBe(true);
+    expect(afterRender.isCallable('get_page', { slug: 'a', include_deleted: true })).toBe(false);
+  });
+
+  test('stdio full surface with allow_session_widen=false returns already_available and still reveals tools for --advertise verbs', async () => {
+    await engine.setConfig('mcp.allow_session_widen', 'false');
+    try {
+      const s = makeStdioSession({ surface: 'full' });
+      const revealed: string[] = [];
+      const res = await s.call('request_tools', { pack: 'household' }, { revealTools: (names: readonly string[]) => revealed.push(...names) });
+      expect(res.isError ?? false).toBe(false);
+      const body = parsed(res);
+      expect(body.enabled).toBe(true);
+      expect(body.already_available).toBe(true);
+      expect(revealed.sort()).toEqual(['at_risk', 'household_add', 'household_due', 'household_mark']);
+    } finally {
+      await engine.setConfig('mcp.allow_session_widen', 'true');
+    }
+  });
+
+  test('HTTP request_tools { pack } honors auth.minTrust read trust floor', async () => {
+    const flooredAuth: AuthInfo = { token: 't', clientId: 'floored-pack', scopes: ['read'], minTrust: 'user_confirmed' };
+    // household_due and at_risk are labeled read ops -> refused under a trust floor
+    const hh = parsed(await dispatchToolCall(engine, 'request_tools', { pack: 'household' }, {
+      remote: true, transport: 'http', sourceId: 'default', surface: 'full', surfaceCeiling: 'full', auth: flooredAuth,
+    }));
+    expect(hh.enabled).toBe(false);
+    expect(hh.tools).toEqual([]);
+    // policy_check/agent_policy/policy_snapshot are text_free -> stay available; labeled ledger/get_action/ledger_entries are excluded
+    const ap = parsed(await dispatchToolCall(engine, 'request_tools', { pack: 'action-policy' }, {
+      remote: true, transport: 'http', sourceId: 'default', surface: 'full', surfaceCeiling: 'full', auth: flooredAuth,
+    }));
+    expect(ap.enabled).toBe(true);
+    const apNames = ap.tools.map((t: { name: string }) => t.name).sort();
+    expect(apNames).toEqual(['agent_policy', 'policy_check', 'policy_snapshot']);
+  });
+
+  test('thin-client bridge honors dry_run, preserves _meta on combined pack+tools, and discovers packs from --advertise verbs hosts', async () => {
+    const bridgeHome = mkdtempSync(join(tmpdir(), 'gbrain-b2-bridge-meta-'));
+    try {
+      const cfg = { engine: 'postgres', remote_mcp: { issuer_url: 'https://host.example', mcp_url: 'https://host.example/mcp',
+        oauth_client_id: 'cl-b2-m', oauth_client_secret: 'sec-b2-m' } } as unknown as GBrainConfig;
+      // Simulate remote HTTP host configured with --advertise verbs (only verbs + request_tools in listTools)
+      const hostTools: RemoteToolDefs = {
+        server: { name: 'gbrain', version: '9.0.0.0' },
+        tools: ['recall', 'query', 'request_tools'].map(name => ({ name, inputSchema: { type: 'object' as const } })),
+      };
+      const seenForwardMeta: Array<{ name: string; args: Record<string, unknown>; meta: unknown }> = [];
+      const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
+      await withEnv({ GBRAIN_HOME: bridgeHome, GBRAIN_SURFACE: undefined, GBRAIN_MCP_FORCE_SURFACE: undefined }, () => startRemoteStdioBridge(cfg, {
+        installFatalHandlers: false, mcpStdio: false, eofDrainMs: 0, surface: 'starter',
+        transport: () => serverSide,
+        lifecycle: { stdin: Object.assign(new EventEmitter(), { isTTY: true }) as never, signals: new EventEmitter() as never, log: () => {}, exit: () => {}, getParentPid: () => 1, probeWatchdog: () => false },
+        list: async () => hostTools,
+        forward: async (_c, name, rawArgs, opts) => {
+          const args = rawArgs ?? {};
+          seenForwardMeta.push({ name, args, meta: opts?.meta });
+          if (name === 'request_tools' && Array.isArray(args.tools)) {
+            const tools = (args.tools as string[]).filter(t => ['household_due', 'at_risk', 'query'].includes(t))
+              .map(t => ({ name: t, inputSchema: { type: 'object' as const } }));
+            return { content: [{ type: 'text', text: JSON.stringify({ tools }) }], _meta: opts?.meta ? { access: { audience: (opts.meta as { on_behalf_of?: unknown }).on_behalf_of } } : undefined };
+          }
+          return { content: [{ type: 'text', text: JSON.stringify({ ok: name }) }] };
+        },
+      }));
+      const client = new Client({ name: 'b2-bridge-meta', version: '1' }, { capabilities: {} });
+      await client.connect(clientSide);
+      try {
+        // 1. dry_run does not mutate session or list household_due
+        const dry = await client.callTool({ name: 'request_tools', arguments: { pack: 'household', dry_run: true } });
+        expect(dry.isError).toBeFalsy();
+        expect(JSON.parse((dry.content as Array<{ text: string }>)[0]!.text).dry_run).toBe(true);
+        expect((await client.listTools()).tools.map(t => t.name)).not.toContain('household_due');
+
+        // 2. Combined {pack, tools} discovers pack from --advertise verbs host AND forwards _meta
+        const combined = await client.callTool({ name: 'request_tools', arguments: { pack: 'household', tools: ['query'] }, _meta: { on_behalf_of: ['alice-example'] } } as never);
+        expect(combined.isError).toBeFalsy();
+        const body = JSON.parse((combined.content as Array<{ text: string }>)[0]!.text);
+        expect(body.pack_change?.enabled).toBe(true);
+        expect(body.pack_change?.tools?.map((t: { name: string }) => t.name).sort()).toEqual(['at_risk', 'household_due']);
+        const relayCall = seenForwardMeta.find(c => c.name === 'request_tools' && JSON.stringify(c.args.tools) === '["query"]');
+        expect(relayCall?.meta).toEqual({ on_behalf_of: ['alice-example'] });
+        const listed = (await client.listTools()).tools.map(t => t.name);
+        expect(listed).toContain('household_due');
+        expect(listed).toContain('at_risk');
+      } finally {
+        await client.close().catch(() => {});
+      }
+    } finally {
+      rmSync(bridgeHome, { recursive: true, force: true });
+    }
   });
 });
 

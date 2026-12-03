@@ -104,47 +104,109 @@ interface BridgePackDeps {
   timeoutMs: number;
   byName: Map<string, OperationMeta>;
   list: typeof listRemoteToolDefs;
+  forward: typeof forwardRemoteToolCall;
+  revealedDefs: Map<string, Tool>;
   callableTools: (defs: RemoteToolDefs) => Tool[];
   relay: (name: string, args: Record<string, unknown>, meta: Record<string, unknown> | undefined, signal: AbortSignal | undefined) => Promise<CallToolResult>;
 }
 
+/** Discover host-callable pack tools even when the remote host advertises a narrower surface (e.g. --advertise verbs). */
+async function resolveBridgePackTools(
+  packSet: ReadonlySet<string>,
+  defs: RemoteToolDefs,
+  deps: Pick<BridgePackDeps, 'cfg' | 'timeoutMs' | 'byName' | 'forward' | 'revealedDefs'>,
+  meta: Record<string, unknown> | undefined,
+  signal: AbortSignal | undefined,
+  dryRun: boolean,
+): Promise<Tool[]> {
+  const { cfg, timeoutMs, byName, forward, revealedDefs } = deps;
+  const found = new Map<string, Tool>();
+  const remoteAllowed = (name: string) => packSet.has(name) && !byName.get(name)?.localOnly && !byName.get(name)?.cliOnly;
+  for (const t of defs.tools) if (remoteAllowed(t.name)) found.set(t.name, t);
+  for (const [name, t] of revealedDefs) if (remoteAllowed(name) && !found.has(name)) found.set(name, t);
+  const missing = [...packSet].filter(n => remoteAllowed(n) && !found.has(n));
+  if (missing.length > 0) {
+    try {
+      const res = await forward(cfg, 'request_tools', { tools: missing }, {
+        clientName: BRIDGE_CLIENT_NAME, timeoutMs, ...(signal ? { signal } : {}), ...(meta ? { meta } : {}),
+      });
+      if (!res.isError) {
+        const text = (res.content?.[0] as { type?: string; text?: string } | undefined)?.text;
+        const parsed = text ? JSON.parse(text) as { tools?: unknown } : null;
+        if (Array.isArray(parsed?.tools)) {
+          for (const t of parsed.tools as Tool[]) {
+            if (typeof t?.name === 'string' && remoteAllowed(t.name) && isPlainObject(t.inputSchema)) {
+              found.set(t.name, t);
+              if (!dryRun) revealedDefs.set(t.name, t);
+            }
+          }
+        }
+      }
+    } catch { /* fall back to defs.tools already listed by host */ }
+  }
+  return [...found.values()];
+}
+
 /** `request_tools {pack}` enables an opt-in pack for this bridge session only (never writes to the host). */
-async function runBridgeEnablePack(args: Record<string, unknown>, deps: BridgePackDeps): Promise<CallToolResult> {
-  const { cfg, session, listing, render, timeoutMs, byName, list, callableTools, relay } = deps;
+async function runBridgeEnablePack(
+  args: Record<string, unknown>,
+  meta: Record<string, unknown> | undefined,
+  signal: AbortSignal | undefined,
+  deps: BridgePackDeps,
+): Promise<CallToolResult> {
+  const { cfg, session, listing, render, timeoutMs, list, callableTools, relay } = deps;
   if (!isToolPackName(args.pack)) {
     return bridgeRefusal({ code: 'invalid_params', message: `request_tools pack must be one of: ${TOOL_PACK_NAMES.join(', ')}.`, why: 'The bridge loads opt-in packs into its own session and knows only these packs.',
       suggestion: `Call request_tools {"pack":"${TOOL_PACK_NAMES[0]}"}.` }, render) as CallToolResult;
   }
   const pack = args.pack;
+  const dryRun = args.dry_run === true;
   const persistent = 'For a lasting full surface, set GBRAIN_SURFACE=full in the env of this harness\'s MCP server entry for gbrain (or edit its --surface) and start a new session.';
-  session.widenAllowed = await sessionWidenAllowed(null, cfg);
-  if (!session.widenAllowed) {
-    return bridgeRefusal({ code: 'permission_denied', message: 'Session widening is off for this bridge (mcp.allow_session_widen is false), so request_tools cannot load opt-in packs into it.',
-      why: 'The owner of this machine turned stdio session widening off.', suggestion: persistent,
-      fix: { argv: ['gbrain', 'serve', '--surface', 'full'], consent: [], actor: 'user', requires_exclusive: false, why: `The bridge surface is a start flag of this harness entry. ${persistent}` } }, render) as CallToolResult;
-  }
-  const forced = readForceSurfaceEnv();
+  const packSet = packOps(pack);
   let change: Record<string, unknown>;
-  if (forced && forced !== 'full') {
-    change = { persisted: false, scope: 'session', pack, enabled: false, surface: session.surface, enabled_packs: [...session.enabledPacks], tools: [],
-      note: `GBRAIN_MCP_FORCE_SURFACE caps this bridge at '${forced}', so opt-in pack '${pack}' cannot be enabled in this session.` };
-  } else {
-    const packSet = packOps(pack);
-    const defs = await list(cfg, { clientName: BRIDGE_CLIENT_NAME, timeoutMs });
-    const hostPackTools = defs.tools.filter(t => packSet.has(t.name) && !byName.get(t.name)?.localOnly && !byName.get(t.name)?.cliOnly);
-    if (hostPackTools.length === 0) {
-      change = { persisted: false, scope: 'session', pack, enabled: false, surface: session.surface, enabled_packs: [...session.enabledPacks], tools: [],
-        note: `No tools from the '${pack}' pack are served by the remote brain host for this credential.` };
+  if (session.surface === 'full') {
+    if (dryRun) {
+      change = { persisted: false, scope: 'session', dry_run: true, pack, already_available: true, surface: session.surface, enabled_packs: [...session.enabledPacks] };
     } else {
-      session.enablePack(pack);
-      listing.reveal(hostPackTools.map(t => t.name));
+      const defs = await list(cfg, { clientName: BRIDGE_CLIENT_NAME, timeoutMs });
+      const hostPackTools = await resolveBridgePackTools(packSet, defs, deps, meta, signal, false);
+      if (hostPackTools.length > 0) listing.reveal(hostPackTools.map(t => t.name));
       const tools = callableTools(defs).filter(t => packSet.has(t.name));
-      change = { persisted: false, scope: 'session', pack, enabled: true, surface: session.surface, enabled_packs: [...session.enabledPacks], tools,
-        note: `Opt-in pack '${pack}' is now enabled for this session (tools/list_changed was sent). Call its tools by name now; their schemas are above. Only tools the brain host grants this client are added. ${persistent}` };
+      change = { persisted: false, scope: 'session', pack, enabled: hostPackTools.length > 0, already_available: true, surface: session.surface, enabled_packs: [...session.enabledPacks], tools,
+        note: hostPackTools.length > 0
+          ? `This bridge session already serves 'full', which includes every host-granted tool in the '${pack}' pack.`
+          : `No tools from the '${pack}' pack are served by the remote brain host for this credential.` };
+    }
+  } else {
+    session.widenAllowed = await sessionWidenAllowed(null, cfg);
+    if (!session.widenAllowed) {
+      return bridgeRefusal({ code: 'permission_denied', message: 'Session widening is off for this bridge (mcp.allow_session_widen is false), so request_tools cannot load opt-in packs into it.',
+        why: 'The owner of this machine turned stdio session widening off.', suggestion: persistent,
+        fix: { argv: ['gbrain', 'serve', '--surface', 'full'], consent: [], actor: 'user', requires_exclusive: false, why: `The bridge surface is a start flag of this harness entry. ${persistent}` } }, render) as CallToolResult;
+    }
+    const forced = readForceSurfaceEnv();
+    if (forced && forced !== 'full') {
+      change = { persisted: false, scope: 'session', pack, enabled: false, surface: session.surface, enabled_packs: [...session.enabledPacks], tools: [],
+        note: `GBRAIN_MCP_FORCE_SURFACE caps this bridge at '${forced}', so opt-in pack '${pack}' cannot be enabled in this session.` };
+    } else if (dryRun) {
+      change = { persisted: false, scope: 'session', dry_run: true, pack, surface: session.surface, enabled_packs: [...session.enabledPacks] };
+    } else {
+      const defs = await list(cfg, { clientName: BRIDGE_CLIENT_NAME, timeoutMs });
+      const hostPackTools = await resolveBridgePackTools(packSet, defs, deps, meta, signal, false);
+      if (hostPackTools.length === 0) {
+        change = { persisted: false, scope: 'session', pack, enabled: false, surface: session.surface, enabled_packs: [...session.enabledPacks], tools: [],
+          note: `No tools from the '${pack}' pack are served by the remote brain host for this credential.` };
+      } else {
+        session.enablePack(pack);
+        listing.reveal(hostPackTools.map(t => t.name));
+        const tools = callableTools(defs).filter(t => packSet.has(t.name));
+        change = { persisted: false, scope: 'session', pack, enabled: true, surface: session.surface, enabled_packs: [...session.enabledPacks], tools,
+          note: `Opt-in pack '${pack}' is now enabled for this session (tools/list_changed was sent). Call its tools by name now; their schemas are above. Only tools the brain host grants this client are added. ${persistent}` };
+      }
     }
   }
   if (args.tools === undefined) return { content: [{ type: 'text', text: JSON.stringify(change, null, 2) }] };
-  const described = await relay('request_tools', { tools: args.tools }, undefined, undefined);
+  const described = await relay('request_tools', { tools: args.tools }, meta, signal);
   return withBody(described, body => ({ ...body, pack_change: change }));
 }
 
@@ -299,7 +361,7 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
   }));
 
   /** `request_tools {surface}` is this session's own widen (never forwarded, so nothing is written on the host). */
-  const widenSession = async (args: Record<string, unknown>): Promise<CallToolResult> => {
+  const widenSession = async (args: Record<string, unknown>, meta: Record<string, unknown> | undefined, signal: AbortSignal | undefined): Promise<CallToolResult> => {
     const requested = args.surface;
     if (requested !== 'verbs' && requested !== 'starter' && requested !== 'full') {
       return bridgeRefusal({ code: 'invalid_params', message: 'request_tools surface must be one of: verbs, starter, full.', why: 'The bridge widens its own session surface and knows only these three.',
@@ -326,15 +388,16 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
         note: `This session now serves '${target}' (tools/list_changed was sent). Call the new tools by name now; their schemas are above. Only tools the brain host grants this client are added. ${persistent}` };
     }
     if (args.pack !== undefined) {
-      const packed = await enableBridgePack({ pack: args.pack, ...(args.tools !== undefined ? { tools: args.tools } : {}) });
+      const packed = await enableBridgePack({ pack: args.pack, ...(args.dry_run !== undefined ? { dry_run: args.dry_run } : {}), ...(args.tools !== undefined ? { tools: args.tools } : {}) }, meta, signal);
       return withBody(packed, body => ({ ...body, surface_change: change }));
     }
     if (args.tools === undefined) return { content: [{ type: 'text', text: JSON.stringify(change, null, 2) }] };
-    const described = await relay('request_tools', { tools: args.tools }, undefined, undefined);
+    const described = await relay('request_tools', { tools: args.tools }, meta, signal);
     return withBody(described, body => ({ ...body, surface_change: change }));
   };
 
-  const enableBridgePack = (args: Record<string, unknown>) => runBridgeEnablePack(args, { cfg, session, listing, render, timeoutMs, byName, list, callableTools, relay });
+  const enableBridgePack = (args: Record<string, unknown>, meta: Record<string, unknown> | undefined, signal: AbortSignal | undefined) =>
+    runBridgeEnablePack(args, meta, signal, { cfg, session, listing, render, timeoutMs, byName, list, forward, revealedDefs, callableTools, relay });
 
   /** Rewrite a relayed request_tools answer for this session: its catalog note, and which described tools this session can call now. */
   const sessionRequestTools = (result: CallToolResult): CallToolResult => withBody(result, body => {
@@ -435,8 +498,8 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
           why: 'An audience or session id rides in _meta beside arguments; a call is never relayed with its narrowing dropped.',
           suggestion: 'Send _meta as an object beside arguments, for example {"name": "query", "arguments": {...}, "_meta": {"on_behalf_of": ["alice-example"], "session_id": "s-1"}}; never put on_behalf_of inside arguments.' }, render) as CallToolResult;
       }
-      if (name === 'request_tools' && args.surface !== undefined) return await widenSession(args);
-      if (name === 'request_tools' && args.pack !== undefined) return await enableBridgePack(args);
+      if (name === 'request_tools' && args.surface !== undefined) return await widenSession(args, meta as Record<string, unknown> | undefined, extra.signal);
+      if (name === 'request_tools' && args.pack !== undefined) return await enableBridgePack(args, meta as Record<string, unknown> | undefined, extra.signal);
       return await relay(name, args, meta as Record<string, unknown> | undefined, extra.signal);
     } catch (error) {
       if (error instanceof RemoteMcpError) return bridgeCallFailure(error, name, op, errCtx) as CallToolResult;

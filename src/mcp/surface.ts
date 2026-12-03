@@ -255,13 +255,37 @@ export function resolveStdioSurface(
   return { ...resolveSurfaceWithSource(flag, config), invalidEnv: env };
 }
 
-export function filterOpsForSurface<T extends OperationMeta>(ops: T[], surface: McpSurface): T[] {
+/**
+ * Opt-in packs implied on `starter` by an explicit remote grant: an OAuth/token
+ * client granted `skills_member_self` (such as `delegating-agent` with
+ * `shared_skills: follow`) keeps its explicitly permitted skills-pack ops
+ * callable without widening the default starter surface.
+ */
+export function grantedPacksForAuth(
+  auth: { scopes?: readonly string[]; allowedOperations?: readonly string[] | null } | undefined,
+  surface: McpSurface,
+): readonly ToolPackName[] {
+  if (surface !== 'starter' || !auth?.scopes?.includes('skills_member_self')) return [];
+  if (auth.allowedOperations != null && !auth.allowedOperations.some(name => packOps('skills').has(name))) return [];
+  return ['skills'];
+}
+
+export function filterOpsForSurface<T extends OperationMeta>(ops: T[], surface: McpSurface, enabledPacks?: Iterable<ToolPackName>): T[] {
   if (surface === 'full') return ops;
   // FROZEN: 'verbs' is EXACTLY `op.verb === true` (MEMORY_VERBS v1) — core and
   // starter extend the ladder above it and must never alter these semantics.
-  if (surface === 'verbs') return ops.filter(op => op.verb === true);
-  if (surface === 'core') return ops.filter(op => CORE_OPS.has(op.name)).map(starterParams);
-  return ops.filter(op => STARTER_OPS.has(op.name)).map(starterParams);
+  const base = surface === 'verbs'
+    ? ops.filter(op => op.verb === true)
+    : surface === 'core'
+      ? ops.filter(op => CORE_OPS.has(op.name)).map(starterParams)
+      : ops.filter(op => STARTER_OPS.has(op.name)).map(starterParams);
+  if (!enabledPacks) return base;
+  const packNames = new Set<string>();
+  for (const p of enabledPacks) for (const name of packOps(p)) packNames.add(name);
+  if (packNames.size === 0) return base;
+  const baseNames = new Set(base.map(op => op.name));
+  const extras = ops.filter(op => packNames.has(op.name) && !baseNames.has(op.name));
+  return extras.length ? [...base, ...extras] : base;
 }
 
 /** Shared params a starter op leaves off its schema; the op keeps the shared definition, so every surface validates the same object. */
@@ -391,8 +415,8 @@ export function paramCeiling(op: OperationMeta, param: string, surface: McpSurfa
 }
 
 /** The fail-closed allow-set handed to dispatchToolCall. */
-export function allowedOpNames(ops: OperationMeta[], surface: McpSurface): ReadonlySet<string> {
-  return new Set(filterOpsForSurface(ops, surface).map(o => o.name));
+export function allowedOpNames(ops: OperationMeta[], surface: McpSurface, enabledPacks?: Iterable<ToolPackName>): ReadonlySet<string> {
+  return new Set(filterOpsForSurface(ops, surface, enabledPacks).map(o => o.name));
 }
 
 // ---------------------------------------------------------------------------
@@ -656,16 +680,7 @@ export function createStdioSurfaceState(
 ): StdioSurfaceState {
   const enabledPacks = new Set<ToolPackName>();
   const compute = (surface: McpSurface) => {
-    const base = filterOpsForSurface(ops, surface);
-    const merged = surface !== 'full' && enabledPacks.size > 0
-      ? (() => {
-          const baseNames = new Set(base.map(op => op.name));
-          const packNames = new Set<string>();
-          for (const p of enabledPacks) for (const name of packOps(p)) packNames.add(name);
-          const extras = ops.filter(op => packNames.has(op.name) && !baseNames.has(op.name));
-          return [...base, ...extras];
-        })()
-      : base;
+    const merged = filterOpsForSurface(ops, surface, enabledPacks);
     const surfacedOps = merged.filter(op => !init.readOnly || isReadOnlyOperation(op));
     const allowedOps = init.readOnly ? new Set(surfacedOps.map(op => op.name)) : surface === 'full' ? undefined : new Set(surfacedOps.map(op => op.name));
     return { surface, surfacedOps, allowedOps };

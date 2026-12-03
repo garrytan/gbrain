@@ -100,16 +100,39 @@ async function visibleOpsForCaller(
     }
   }
 
+  // Local stdio without ctx.auth reads the verified local writer grant (matching stdioVisibleTools).
+  let stdioScopes: readonly string[] | null = null;
+  let stdioAllowedOps: readonly string[] | null = null;
+  if (ctx.transport === 'stdio' && !ctx.auth && ctx.remote !== false) {
+    try {
+      const { isEngineDegraded } = await import('../degraded-marker.ts');
+      if (!isEngineDegraded(ctx.engine)) {
+        const { readLocalWriter, verifyLocalWriter } = await import('../persistence/identity.ts');
+        const verified = await verifyLocalWriter(ctx.engine, await readLocalWriter(ctx.engine, 'stdio'));
+        if (verified.remote) {
+          stdioScopes = verified.grant.scopes;
+          stdioAllowedOps = verified.grant.operations;
+        }
+      }
+    } catch { /* fail closed to no extra requiredScopes */ }
+  }
+  const { readTrustHandling } = await import('../eligibility/registry.ts');
+
   // Auth-less transports (stdio) and grandfathered legacy bearer tokens
   // (empty scopes array — that transport does no call-time scope checks
-  // either) skip scope filtering: for them the whole surface IS callable,
-  // so hiding by scope would make the catalog LESS honest, not more.
-  const scopes = ctx.auth?.scopes && ctx.auth.scopes.length > 0 ? ctx.auth.scopes : null;
+  // either) skip scope filtering for ordinary ops, while still honoring
+  // verified local writer scopes for capability-scoped ops.
+  const scopes = ctx.auth?.scopes && ctx.auth.scopes.length > 0 ? ctx.auth.scopes : stdioScopes;
+  const allowedOps = ctx.auth?.allowedOperations ?? stdioAllowedOps;
+  const minTrust = ctx.auth?.minTrust;
 
-  return filterOpsForSurface(operations, ceiling).filter(op =>
+  return filterOpsForSurface(operations, ceiling, ctx.stdioSurface?.enabledPacks.size ? ctx.stdioSurface.enabledPacks : undefined).filter(op =>
     (canSeeLocalOnly || !op.localOnly)
     && (ctx.remote === false || (scopes === null && !op.requiredScopes?.length)
+      || (ctx.transport === 'stdio' && !ctx.auth && !op.requiredScopes?.length)
       || operationScopesAllowed(scopes ?? [], op))
+    && (allowedOps == null || allowedOps.includes(op.name))
+    && !(minTrust && (op.scope ?? 'read') === 'read' && readTrustHandling(op) === 'labeled')
     && opAllowedForBoundClient(ctx.auth, op)
     && !gateDisabled.has(op.name),
   );
@@ -188,8 +211,29 @@ async function widenStdioSession(ctx: OperationContext, requested: 'verbs' | 'co
 async function enableStdioPack(ctx: OperationContext, pack: import('../../mcp/packs.ts').ToolPackName): Promise<Record<string, unknown>> {
   const session = ctx.stdioSurface!;
   const { isReadOnlyOperation, packOps, readForceSurfaceEnv, sessionWidenAllowed } = await import('../../mcp/surface.ts');
-  session.widenAllowed = await sessionWidenAllowed(ctx.engine, ctx.config);
   const persistent = 'For a lasting full tool surface, set GBRAIN_SURFACE=full in the env of this harness\'s MCP server entry for gbrain (or re-register with --surface full) and start a new session.';
+  const packSet = packOps(pack);
+  const visiblePackOps = (await visibleOpsForCaller(ctx, 'full')).filter(op =>
+    packSet.has(op.name) && (!session.readOnly || isReadOnlyOperation(op)),
+  );
+  if (session.surface === 'full') {
+    if (ctx.dryRun) {
+      return { persisted: false, scope: 'session', dry_run: true, pack, already_available: true, surface: session.surface, enabled_packs: [...session.enabledPacks] };
+    }
+    const { buildToolDefs } = await import('../../mcp/tool-defs.ts');
+    const { resolveStrictParamsMode } = await import('../../mcp/validate-params.ts');
+    const strictParams = (await resolveStrictParamsMode(ctx.engine, ctx.config)) === 'reject';
+    if (visiblePackOps.length > 0) ctx.revealTools?.(visiblePackOps.map(op => op.name));
+    return {
+      persisted: false, scope: 'session', pack, enabled: visiblePackOps.length > 0, already_available: true,
+      surface: session.surface, enabled_packs: [...session.enabledPacks],
+      tools: buildToolDefs(visiblePackOps, { strictParams }),
+      note: visiblePackOps.length > 0
+        ? `This session already serves 'full', which includes every callable tool in the '${pack}' pack.`
+        : `No tools from the '${pack}' pack are callable on this connection right now (check publish gates, read-only access, or granted scopes).`,
+    };
+  }
+  session.widenAllowed = await sessionWidenAllowed(ctx.engine, ctx.config);
   if (!session.widenAllowed) {
     throw opError('permission_denied',
       'Session widening is off on this brain (mcp.allow_session_widen is false), so request_tools cannot load opt-in packs into this stdio session.',
@@ -208,23 +252,9 @@ async function enableStdioPack(ctx: OperationContext, pack: import('../../mcp/pa
   if (ctx.dryRun) {
     return { persisted: false, scope: 'session', dry_run: true, pack, surface: session.surface, enabled_packs: [...session.enabledPacks] };
   }
-  const packSet = packOps(pack);
-  const visiblePackOps = (await visibleOpsForCaller(ctx, 'full')).filter(op =>
-    packSet.has(op.name) && (!session.readOnly || isReadOnlyOperation(op)),
-  );
   const { buildToolDefs } = await import('../../mcp/tool-defs.ts');
   const { resolveStrictParamsMode } = await import('../../mcp/validate-params.ts');
   const strictParams = (await resolveStrictParamsMode(ctx.engine, ctx.config)) === 'reject';
-  if (session.surface === 'full') {
-    return {
-      persisted: false, scope: 'session', pack, enabled: visiblePackOps.length > 0, already_available: true,
-      surface: session.surface, enabled_packs: [...session.enabledPacks],
-      tools: buildToolDefs(visiblePackOps, { strictParams }),
-      note: visiblePackOps.length > 0
-        ? `This session already serves 'full', which includes every callable tool in the '${pack}' pack.`
-        : `No tools from the '${pack}' pack are callable on this connection right now (check publish gates, read-only access, or granted scopes).`,
-    };
-  }
   if (visiblePackOps.length === 0) {
     return {
       persisted: false, scope: 'session', pack, enabled: false, surface: session.surface,
@@ -274,7 +304,7 @@ const request_tools: Operation = {
   // self-enforces ceiling + operator lock + scopes + rate limit.
   mutating: true,
   handler: async (ctx, p) => {
-    const { surfaceWiderThan, isMcpSurface, clampSurface, isToolPackName, packForOp, packOps, TOOL_PACK_NAMES, TOOL_PACKS } = await import('../../mcp/surface.ts');
+    const { grantedPacksForAuth, surfaceWiderThan, isMcpSurface, clampSurface, isToolPackName, packForOp, packOps, TOOL_PACK_NAMES, TOOL_PACKS } = await import('../../mcp/surface.ts');
     // Unset ceiling (local CLI / direct dispatch) = 'full' — trusted-local
     // callers were never surface-bounded.
     const ceiling = ctx.surfaceCeiling ?? 'full';
@@ -308,7 +338,7 @@ const request_tools: Operation = {
       const { resolveStrictParamsMode } = await import('../../mcp/validate-params.ts');
       const strictParams = (await resolveStrictParamsMode(ctx.engine, ctx.config)) === 'reject';
       const effectiveSurface = ctx.surface ?? (ctx.remote === false ? 'full' : ceiling);
-      const alreadyAvailable = effectiveSurface === 'full' || ctx.remote === false;
+      const alreadyAvailable = effectiveSurface === 'full' || ctx.remote === false || grantedPacksForAuth(ctx.auth, effectiveSurface).includes(pack);
       if (visiblePackOps.length === 0) {
         return {
           persisted: false, pack, enabled: false, surface: effectiveSurface, tools: [],
