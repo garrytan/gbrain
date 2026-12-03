@@ -16,7 +16,7 @@
  *  - Seam: pages and keys are written through typed members; every call goes through the real bearer check and the tool
  *    dispatch.
  */
-import { describe, expect } from 'bun:test';
+import { describe, expect, spyOn } from 'bun:test';
 import { randomUUID } from 'node:crypto';
 import { MEMBER_KEY_SERVED_STOP, MultiuserStopError, SESSION_REFUSAL_CODE, SESSION_REFUSAL_MESSAGE, parityArms, rustArmMultiuser } from './harness.ts';
 import { FIXTURE_MEMBER, FIXTURE_OWNER, bindKey } from './bound-key.ts';
@@ -27,6 +27,7 @@ import { hashToken } from '../../src/core/utils.ts';
 import { placedReaders } from '../../src/core/household/placement.ts';
 import { storedWriterCannotRead } from '../../src/core/persistence/page-visibility.ts';
 import type { WriteAuthority } from '../../src/core/persistence/model.ts';
+import * as authorityModule from '../../src/core/persistence/authority.ts';
 import { HIDDEN, MISSING, OPEN, SECRET_TEXT, put, memberKey, rawCall, held, normalized } from './member-hidden-fixture.ts';
 
 const { parityTest } = parityArms(testBackends());
@@ -351,8 +352,9 @@ describe('a member\'s calls that find a private page by name or by subject', () 
   });
 
   // A stored write reads owner-only lineage as the owner only when its request did: a key bound to the owner after the
-  // write was admitted (or a request that could not read the owner policy) gains nothing at storage. Lineage rows are
-  // written by SQL, which the Rust arm refuses (requires raw_sql).
+  // write was admitted (or a request that could not read the owner policy) gains nothing at storage, whether or not the
+  // owner-only source list still names the source. A write admitted before requests recorded this (no ownerReads) is
+  // judged by the live owner checks. Lineage rows are written by SQL, which the Rust arm refuses (requires raw_sql).
   parityTest('a stored write reads a page still marked owner-only as the owner only when its request read as the owner', {
     requires: 'raw_sql', methods: ['putPage', 'insertAccessToken'], timeout: 120_000,
   }, async (engine) => {
@@ -367,14 +369,32 @@ describe('a member\'s calls that find a private page by name or by subject', () 
     await engine.insertAccessToken({ name: `owner-${OWNER_KEY}`, token_hash: hashToken(OWNER_KEY), scopes: ['read', 'write'], permissions: {}, source_grant: 'default',
       source_id: null, federated_read: null, allowed_operations: null, takes_holders: null } as never);
     await bindKey(engine, { token: `owner-${OWNER_KEY}` }, 'owner');
-    (engine as { readOwnerOnlySourcesPresent: () => Promise<boolean> }).readOwnerOnlySourcesPresent = async () => false;
     const ref = await legacyTokenByName(engine, `owner-${OWNER_KEY}`);
     const authority: WriteAuthority = { version: 1, principal: { kind: 'legacy_token', id: String(ref.id) }, remote: true, sourceId: 'default', sourceIncarnation: '', excludePrivate: true,
       scopes: ['read', 'write'], operations: null, slugPrefixes: null, takesHolders: ['world'], autoLinkTrusted: false };
-    const hidden = { asMember: await storedWriterCannotRead(engine, authority, 'default', CHILD),
-      asOwner: await storedWriterCannotRead(engine, { ...authority, ownerReads: true }, 'default', CHILD) };
-    expect(hidden).toEqual({ asMember: true, asOwner: false });
+    const native = engine.readOwnerOnlySourcesPresent.bind(engine);
+    const hidden: Record<string, unknown> = {};
+    for (const list of ['listed', 'emptyList'] as const) {
+      (engine as { readOwnerOnlySourcesPresent: () => Promise<boolean> }).readOwnerOnlySourcesPresent = list === 'listed' ? native : async () => false;
+      hidden[list] = { notOwner: await storedWriterCannotRead(engine, { ...authority, ownerReads: false }, 'default', CHILD),
+        owner: await storedWriterCannotRead(engine, { ...authority, ownerReads: true }, 'default', CHILD),
+        previousFormat: await storedWriterCannotRead(engine, authority, 'default', CHILD) };
+    }
+    const expected = { notOwner: true, owner: false, previousFormat: false };
+    expect(hidden).toEqual({ listed: expected, emptyList: expected });
     return hidden;
+  });
+
+  // An owner write admitted before requests recorded whether they read as the owner stores the placement its reply named.
+  parityTest('household_add by the owner, admitted before requests recorded the owner read, stores the placement its reply names', {
+    requires: 'raw_sql', methods: ['putPage', 'insertAccessToken', 'getPage'], timeout: 120_000,
+  }, async (engine) => {
+    const read = authorityModule.submissionAuthority;
+    const previousFormat = spyOn(authorityModule, 'submissionAuthority').mockImplementation(async (...args) => {
+      const { ownerReads: _recorded, ...previous } = await read(...args);
+      return previous;
+    });
+    try { return await ownerLineageCase(engine, true); } finally { previousFormat.mockRestore(); }
   });
 
   // A role change re-places only the records the caller can read: a record it cannot read is left as it is, so the call
