@@ -15,9 +15,8 @@
  *    path, the real error envelope renderer.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
@@ -329,6 +328,18 @@ describe('capabilities (d7)', () => {
     const [grant, missing] = rows(out);
     expect(grant).toMatchObject({ op: 'policy_check', callable: false, reason: 'blocked_grant' });
     expect(missing).toMatchObject({ op: 'no_such_op_example', served: false, reason: 'unsupported_build' });
+  });
+});
+
+describe('removed brain_first.policy_line flag (GST-4915)', () => {
+  test('src/core/setup/policy-line.ts is removed and brain_first.policy_line is neither registered nor reserved', async () => {
+    expect(existsSync(resolve(import.meta.dir, '../src/core/setup/policy-line.ts'))).toBe(false);
+    const { KNOWN_CONFIG_KEYS } = await import('../src/core/config.ts');
+    const { RESERVED_CONFIG_PREFIXES } = await import('../src/core/config-snapshot.ts');
+    const { runReservedConfigKey } = await import('../src/commands/config/reserved-keys.ts');
+    expect(KNOWN_CONFIG_KEYS).not.toContain('brain_first.policy_line');
+    expect(RESERVED_CONFIG_PREFIXES as readonly string[]).not.toContain('brain_first.');
+    expect(await runReservedConfigKey(['set', 'brain_first.policy_line', 'on'])).toBe(false);
   });
 });
 
