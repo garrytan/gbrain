@@ -54,7 +54,7 @@ test/engine-parity/collate-command-listings.test.ts	8	1
 test/engine-parity/collate-core-page-lists.test.ts	16	1
 test/engine-parity/collate-doctor-access.test.ts	11	0
 test/engine-parity/collate-doctor-persistence.test.ts	15	2
-test/engine-parity/collate-doctor.test.ts	9	1
+test/engine-parity/collate-doctor.test.ts	10	1
 test/engine-parity/collate-engine-sql.test.ts	35	0
 test/engine-parity/collate-facts-home.test.ts	1	0
 test/engine-parity/collate-ontology-config.test.ts	4	1
@@ -68,7 +68,7 @@ test/engine-parity/collate-slug-sources.test.ts	8	0
 test/engine-parity/collate-store-listings.test.ts	22	2
 test/engine-parity/collate-ties.test.ts	2	0
 test/engine-parity/concept-rebuild.test.ts	4	0
-test/engine-parity/config-ingest.test.ts	9	0
+test/engine-parity/config-ingest.test.ts	10	0
 test/engine-parity/connect-gate.test.ts	7	0
 test/engine-parity/connector-attempts.test.ts	2	0
 test/engine-parity/connector-kind-refusals.test.ts	0	5
@@ -162,7 +162,7 @@ test/engine-parity/facts-purge.test.ts	30	0
 test/engine-parity/facts-quoted.test.ts	5	0
 test/engine-parity/facts-repair-sites.test.ts	20	0
 test/engine-parity/facts-repair.test.ts	21	0
-test/engine-parity/facts-rest-sites.test.ts	29	1
+test/engine-parity/facts-rest-sites.test.ts	30	1
 test/engine-parity/facts-superseded-claims.test.ts	1	0
 test/engine-parity/facts-trust-owner.test.ts	6	0
 test/engine-parity/facts-trust.test.ts	13	0
