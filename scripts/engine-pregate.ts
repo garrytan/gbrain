@@ -1,0 +1,828 @@
+#!/usr/bin/env bun
+/**
+ * Nightly engine pre-gate: a small, report-only check that each storage engine (PGLite, Postgres, Rust) still works
+ * from a fresh `gbrain init`, so the counted engine-bench wave in gbrain-evals is never the first place a Rust engine
+ * break shows up. It sets no pass/fail threshold on quality; the workflow fails only when the Rust addon is missing.
+ *
+ * Per engine, from a fresh GBRAIN_HOME:
+ *   1. `gbrain init` (`--pglite`, `--url <fresh database>` or `--rust`) with the init defaults and the local Ollama
+ *      embedder (`--embedding-model ollama:all-minilm`). No config file is edited. When init refuses (master has no
+ *      `--rust` yet), the engine's report holds the refusal and its other steps do not run. The steps below work
+ *      whether or not init set up managed storage.
+ *   2. Import smoke: `gbrain import` of test/fixtures/rust-cli-parity-brain, then `get`, `search` and `list`.
+ *   3. The 32 MEMORY_VERBS conformance checks of src/core/verbs/conformance.ts (8 tools/list checks and the 24 cases of
+ *      conformance-fixtures.ts), run unchanged through runConformance, once
+ *      over the CLI (`gbrain call <op> '<json>'`) and once over MCP (stdio `gbrain serve`). Each case is pass,
+ *      refuse (the call returned an error: its text is kept), differ (it answered, but not what the case expects)
+ *      or skip.
+ *   4. LongMemEval-S retrieval: a seeded stratified sample (default 8 per question type, 48 questions). Each question
+ *      starts from the engine's freshly initialized brain (restored in place from a snapshot), imports its haystack
+ *      sessions with `gbrain import`, and runs keyword, vector and hybrid search at top 5. P@5, R@5, MRR and nDCG@5 at session level, abstention
+ *      questions excluded, compared with scripts/engine-pregate-baseline.json. Report only.
+ *
+ * Reused from gbrain-evals (pass its checkout with --evals): eval/runner/metrics.ts (the cat13 and LongMemEval metric
+ * primitives) and eval/runner/longmemeval-cache.ts (the content-addressed embedding cache). The sampling, session
+ * rendering and per-question loop follow eval/runner/longmemeval.ts and eval/runner/engine-bench/lme-recall.ts.
+ *
+ * Cost: $0. Embeddings come from a local Ollama all-minilm (384 dimensions). A loopback proxy in this process answers
+ * from a SQLite cache shared by every engine and kept between nights, and sends only misses to Ollama. No paid
+ * provider key is read or passed to any child.
+ *
+ *   bun scripts/engine-pregate.ts --evals <gbrain-evals checkout> [--pg-url <admin url>] [--dataset <path>]
+ *     [--out <dir>] [--cache <path>] [--per-type 8] [--engines pglite,postgres,rust] [--write-baseline]
+ */
+import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join, resolve } from 'node:path';
+import { SQL } from 'bun';
+import type { BrainEngine } from '../src/core/engine.ts';
+import type { EngineConfig } from '../src/core/types.ts';
+import { createEngine } from '../src/core/engine-factory.ts';
+import { hybridSearch } from '../src/core/search/hybrid.ts';
+import { embedQuery } from '../src/core/embedding.ts';
+import { configureGateway } from '../src/core/ai/gateway.ts';
+import { buildGatewayConfig } from '../src/core/ai/build-gateway-config.ts';
+import type { GBrainConfig } from '../src/core/config.ts';
+import { runConformance, type ConformanceClient } from '../src/core/verbs/conformance.ts';
+import { CONFORMANCE_CASES } from '../src/core/verbs/conformance-fixtures.ts';
+import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
+
+const REPO = resolve(import.meta.dir, '..');
+const CLI = join(REPO, 'src/cli.ts');
+const FIXTURE = join(REPO, 'test/fixtures/rust-cli-parity-brain');
+const BASELINE = join(REPO, 'scripts/engine-pregate-baseline.json');
+const EMBED_MODEL = 'ollama:all-minilm';
+const EMBED_DIMS = 384;
+const TOP_K = 5;
+const ARMS = ['keyword', 'vector', 'hybrid'] as const;
+const ENGINES = ['pglite', 'postgres', 'rust'] as const;
+const CALL_TIMEOUT_MS = 180_000;
+const QUESTION_TIMEOUT_MS = 600_000;
+/** SHA-256 of longmemeval_s_cleaned.json, the file every published LongMemEval-S run in gbrain-evals used. */
+const LME_S_SHA256 = 'd6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442';
+
+type Arm = (typeof ARMS)[number];
+type EngineKind = (typeof ENGINES)[number];
+type Metrics = { p_at_5: number; r_at_5: number; mrr: number; ndcg_at_5: number };
+type Run = { stdout: string; stderr: string; code: number; ms: number };
+type Step = { status: 'pass' | 'refuse' | 'fail'; detail: string };
+type CaseRow = { case: string; verb: string; status: 'pass' | 'refuse' | 'differ' | 'skip'; detail: string };
+
+/** The gbrain-evals modules this script reuses (both have no imports outside Bun and Node). */
+interface EvalsModules {
+  metrics: {
+    uniqueInOrder(ids: readonly string[]): string[];
+    precisionAtK(ids: readonly string[], rel: ReadonlySet<string>, k: number): number;
+    recallAtK(ids: readonly string[], rel: ReadonlySet<string>, k: number): number;
+    reciprocalRank(ids: readonly string[], rel: ReadonlySet<string>): number;
+    ndcgAtK(ids: readonly string[], grades: ReadonlyMap<string, number>, k: number): number;
+  };
+  cache: { EmbeddingCache: new (path: string, model: string) => EmbedCacheLike };
+}
+
+/** The part of gbrain-evals' EmbeddingCache this script uses. */
+export interface EmbedCacheLike {
+  get(text: string, inputType: 'query' | 'document'): number[] | null;
+  put(text: string, vector: number[], inputType: 'query' | 'document'): void;
+  stats: { hits: number; misses: number; inserts: number };
+}
+
+// ─── Arguments ─────────────────────────────────────────────────────
+
+function flag(argv: string[], name: string): string | null {
+  const i = argv.indexOf(name);
+  return i >= 0 && i + 1 < argv.length ? argv[i + 1] : null;
+}
+
+export interface Options {
+  evals: string;
+  pgUrl: string | null;
+  dataset: string;
+  out: string;
+  cache: string;
+  perType: number;
+  seed: number;
+  engines: EngineKind[];
+  ollamaUrl: string;
+  addon: string | null;
+  writeBaseline: boolean;
+}
+
+export function parseArgs(argv: string[], env: Record<string, string | undefined> = process.env): Options {
+  const evals = flag(argv, '--evals');
+  if (!evals) throw new Error('--evals <gbrain-evals checkout> is required (metrics.ts and longmemeval-cache.ts come from it)');
+  const engines = (flag(argv, '--engines') ?? ENGINES.join(',')).split(',').map(s => s.trim()).filter(Boolean);
+  for (const e of engines) if (!(ENGINES as readonly string[]).includes(e)) throw new Error(`unknown engine ${e}; use ${ENGINES.join(',')}`);
+  const target = detectAddonTarget();
+  const built = target ? join(REPO, 'rust/target/addon', `gbrain_engine.${target}.node`) : null;
+  const addon = env.GBRAIN_RUST_ENGINE_ADDON?.trim() || built;
+  return {
+    evals: resolve(evals),
+    pgUrl: flag(argv, '--pg-url') ?? env.ENGINE_PREGATE_PG_URL ?? null,
+    dataset: resolve(flag(argv, '--dataset') ?? join(homedir(), 'datasets/longmemeval/longmemeval_s_cleaned.json')),
+    out: resolve(flag(argv, '--out') ?? join(REPO, '.context/engine-pregate')),
+    cache: resolve(flag(argv, '--cache') ?? join(homedir(), '.cache/gbrain-engine-pregate/embed-all-minilm-384.sqlite')),
+    perType: Number(flag(argv, '--per-type') ?? 8),
+    seed: Number(flag(argv, '--seed') ?? 42),
+    engines: engines as EngineKind[],
+    ollamaUrl: env.OLLAMA_BASE_URL?.trim() || 'http://localhost:11434/v1',
+    addon: addon && existsSync(addon) ? addon : null,
+    writeBaseline: argv.includes('--write-baseline'),
+  };
+}
+
+// ─── Child processes ───────────────────────────────────────────────
+
+/** A child environment built from nothing: no provider key, no DATABASE_URL, no inherited GBRAIN_* setting. */
+function childEnv(home: string, o: Options, rust: boolean): Record<string, string> {
+  return {
+    PATH: process.env.PATH ?? '/usr/bin:/bin',
+    HOME: home,
+    GBRAIN_HOME: home,
+    TZ: 'UTC',
+    NO_COLOR: '1',
+    OLLAMA_BASE_URL: o.ollamaUrl,
+    GBRAIN_SELF_UPGRADE_MODE: 'off',
+    GBRAIN_NO_ONBOARD_NUDGE: '1',
+    GBRAIN_SWEEP: '0',
+    ...(rust && o.addon ? { GBRAIN_RUST_ENGINE_ADDON: o.addon } : {}),
+  };
+}
+
+function runCli(env: Record<string, string>, cwd: string, args: string[]): Promise<Run> {
+  const t0 = performance.now();
+  return new Promise(res => {
+    const p = spawn(process.execPath, [CLI, ...args], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
+    let stdout = '';
+    let stderr = '';
+    p.stdout.on('data', d => { stdout += d; });
+    p.stderr.on('data', d => { stderr += d; });
+    const timer = setTimeout(() => p.kill('SIGKILL'), CALL_TIMEOUT_MS);
+    p.on('close', code => { clearTimeout(timer); res({ stdout, stderr, code: code ?? -1, ms: performance.now() - t0 }); });
+  });
+}
+
+function parseJson(text: string): unknown {
+  try { return JSON.parse(text); } catch { return undefined; }
+}
+
+/** The error a gbrain call printed: code and message from its JSON error body, else the last stderr lines. */
+export function errorText(r: { stdout: string; stderr: string; code?: number }): string {
+  const body = parseJson(r.stdout.trim()) as { code?: string; error?: string; message?: string } | undefined;
+  if (body && (body.code || body.error)) return `${body.code ?? body.error}: ${body.message ?? ''}`.trim();
+  const lines = r.stderr.split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('[gbrain') && !l.startsWith('['));
+  return (lines.slice(-3).join(' | ') || r.stdout.trim().slice(0, 300) || `exit ${r.code}`).slice(0, 500);
+}
+
+function isRefusal(r: Run): boolean {
+  const body = parseJson(r.stdout.trim()) as { error?: string } | undefined;
+  return r.code !== 0 || !!body?.error;
+}
+
+// ─── Fresh brains ──────────────────────────────────────────────────
+
+export interface Brain {
+  kind: EngineKind;
+  home: string;
+  env: Record<string, string>;
+  config: GBrainConfig & Record<string, unknown>;
+  /** The init command that made the brain. */
+  init_path: string;
+  init: Step;
+  /** Set when the first init refused and the arm fell back to the engine's default init (see initBrain). */
+  init_note?: string;
+  /** No embedding model: import runs with --no-embed (as gbrain asks) and only the keyword arm runs. */
+  keyless?: boolean;
+  pgDatabase?: string;
+}
+
+function databaseUrlFor(serverUrl: string, database: string): string {
+  const u = new URL(serverUrl);
+  u.pathname = '/' + database;
+  return u.toString();
+}
+
+async function initBrain(kind: EngineKind, o: Options, work: string, admin: SQL | null, tag: string): Promise<Brain> {
+  const home = join(work, kind, 'home');
+  mkdirSync(home, { recursive: true });
+  const env = childEnv(home, o, kind === 'rust');
+  const common = ['--non-interactive', '--embedding-model', EMBED_MODEL, '--json'];
+  const brain: Brain = { kind, home, env, config: {} as Brain['config'], init_path: 'gbrain init --pglite', init: { status: 'pass', detail: '' } };
+  let r: Run;
+  if (kind === 'postgres') {
+    if (!admin || !o.pgUrl) throw new Error('postgres needs --pg-url');
+    brain.pgDatabase = `pregate_${tag}_pg`;
+    await admin.unsafe(`DROP DATABASE IF EXISTS "${brain.pgDatabase}" WITH (FORCE)`);
+    await admin.unsafe(`CREATE DATABASE "${brain.pgDatabase}"`);
+    brain.init_path = 'gbrain init --url <fresh database>';
+    r = await runCli(env, work, ['init', '--url', databaseUrlFor(o.pgUrl, brain.pgDatabase), ...common]);
+  } else if (kind === 'rust') {
+    brain.init_path = 'gbrain init --rust';
+    r = await runCli(env, work, ['init', '--rust', ...common]);
+  } else {
+    r = await runCli(env, work, ['init', '--pglite', ...common]);
+  }
+  if (r.code !== 0 && kind === 'rust' && /embedding_width_mismatch/.test(errorText(r))) {
+    // The Rust store can fix its vector width before init applies the model. Keep that refusal in the report and
+    // fall back to the plain `gbrain init --rust` (no embedding model), so import, verbs and keyword search still run.
+    brain.init_note = `gbrain init --rust --embedding-model ${EMBED_MODEL} refused: ${errorText(r)}`;
+    rmSync(home, { recursive: true, force: true });
+    mkdirSync(home, { recursive: true });
+    brain.init_path = 'gbrain init --rust (no embedding model; the embedding init refused)';
+    r = await runCli(env, work, ['init', '--rust', '--non-interactive', '--json']);
+  }
+  if (r.code !== 0) {
+    brain.init = { status: isRefusal(r) ? 'refuse' : 'fail', detail: errorText(r) };
+    return brain;
+  }
+  const configPath = join(home, '.gbrain', 'config.json');
+  brain.config = JSON.parse(readFileSync(configPath, 'utf8'));
+  brain.keyless = brain.config.embedding_disabled === true;
+  return brain;
+}
+
+// ─── Import smoke ──────────────────────────────────────────────────
+
+export interface ImportSmoke { import: Step; get: Step; search: Step; list: Step; pages_listed: number | null; ms: number }
+
+async function importSmoke(b: Brain, work: string): Promise<ImportSmoke> {
+  const t0 = performance.now();
+  const dir = join(work, b.kind, 'fixture');
+  cpSync(FIXTURE, dir, { recursive: true });
+  const step = (r: Run, ok: (body: unknown) => string | null): Step => {
+    if (isRefusal(r)) return { status: 'refuse', detail: errorText(r) };
+    const problem = ok(parseJson(r.stdout.trim()) ?? r.stdout);
+    return problem ? { status: 'fail', detail: problem } : { status: 'pass', detail: '' };
+  };
+  const imp = await runCli(b.env, work, ['import', dir, ...(b.keyless ? ['--no-embed'] : []), '--json']);
+  const get = await runCli(b.env, work, ['get', 'people/alice-example']);
+  const search = await runCli(b.env, work, ['search', 'Acme', '--json']);
+  const list = await runCli(b.env, work, ['list', '--json', '--limit', '100']);
+  const listed = parseJson(list.stdout.trim());
+  const pages = Array.isArray(listed) ? listed.length : null;
+  return {
+    import: step(imp, () => null),
+    get: step(get, body => (typeof body === 'string' && body.includes('alice') ? null : 'get printed no page text')),
+    search: step(search, body => (Array.isArray(body) && body.length > 0 ? null : 'search for "Acme" returned no rows')),
+    list: step(list, () => (pages === 20 ? null : `expected 20 pages, listed ${pages}`)),
+    pages_listed: pages,
+    ms: performance.now() - t0,
+  };
+}
+
+// ─── MEMORY_VERBS conformance over CLI and MCP ─────────────────────
+
+type CallRecord = { name: string; isError: boolean; text: string };
+
+/** Each `gbrain call` is one CLI process; isError is a non-zero exit or a JSON error body. */
+function cliClient(b: Brain, work: string): ConformanceClient & { close(): Promise<void> } {
+  let tools: Array<{ name: string; description?: string }> | null = null;
+  return {
+    async listTools() {
+      if (!tools) {
+        const r = await runCli(b.env, work, ['--tools-json']);
+        const parsed = parseJson(r.stdout.trim());
+        tools = Array.isArray(parsed) ? (parsed as Array<{ name: string; description?: string }>) : [];
+      }
+      return tools.map(t => ({ name: t.name, description: t.description }));
+    },
+    async callTool(name, args) {
+      const r = await runCli(b.env, work, ['call', name, JSON.stringify(args)]);
+      return { isError: isRefusal(r), text: r.stdout.trim() || JSON.stringify({ error: 'no_output', message: errorText(r) }) };
+    },
+    async close() {},
+  };
+}
+
+/** One stdio `gbrain serve` per brain, as `gbrain protocol conformance` spawns it. */
+async function mcpClient(b: Brain, work: string): Promise<ConformanceClient & { close(): Promise<void> }> {
+  const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
+  const { StdioClientTransport } = await import('@modelcontextprotocol/sdk/client/stdio.js');
+  const client = new Client({ name: 'gbrain-engine-pregate', version: '1.0.0' }, { capabilities: {} });
+  const transport = new StdioClientTransport({ command: process.execPath, args: [CLI, 'serve'], env: b.env, cwd: work, stderr: 'ignore' });
+  await client.connect(transport);
+  return {
+    async listTools() {
+      const { tools } = await client.listTools();
+      return tools.map(t => ({ name: t.name, description: t.description }));
+    },
+    async callTool(name, args) {
+      const res = (await client.callTool({ name, arguments: args }, undefined, { timeout: CALL_TIMEOUT_MS })) as { isError?: boolean; content?: Array<{ text?: string }> };
+      const first = res.content?.[0];
+      return { isError: !!res.isError, text: typeof first?.text === 'string' ? first.text : '' };
+    },
+    async close() { await client.close().catch(() => {}); },
+  };
+}
+
+/**
+ * Run the 32 checks and classify each: runConformance gives pass/fail/skip; a failed case whose call returned an
+ * error is a refusal (its error text kept), and a failed case that answered is a difference (the check's detail kept).
+ */
+export function classifyCases(results: Array<{ name: string; verb: string; status: string; detail: string }>, calls: CallRecord[], surface: 'cli' | 'mcp'): CaseRow[] {
+  const caseNames = new Set(CONFORMANCE_CASES.map(c => c.name));
+  let next = 0;
+  // Every check the suite reports, in its order: the tools/list checks (no call of their own), then the fixture cases.
+  return results.map(r => {
+    const row = { case: r.name, verb: r.verb };
+    if (r.status === 'skip') return { ...row, status: 'skip', detail: r.detail } as CaseRow;
+    const call = caseNames.has(r.name) ? calls[next++] : undefined;
+    if (r.status === 'pass') return { ...row, status: 'pass', detail: '' } as CaseRow;
+    if (call?.isError) return { ...row, status: 'refuse', detail: errorText({ stdout: call.text, stderr: '' }) } as CaseRow;
+    // The CLI is a trusted local caller (OperationContext.remote=false), so a case written for remote callers can differ there by design.
+    const note = surface === 'cli' && /remote caller/i.test(r.name) ? ' (the CLI is a trusted local caller; this case is written for remote callers)' : '';
+    return { ...row, status: 'differ', detail: r.detail + note } as CaseRow;
+  });
+}
+
+export interface SurfaceResult { cases: CaseRow[]; seeded: boolean; error?: string; ms: number }
+
+async function conformance(b: Brain, work: string, surface: 'cli' | 'mcp'): Promise<SurfaceResult> {
+  const t0 = performance.now();
+  let inner: (ConformanceClient & { close(): Promise<void> }) | null = null;
+  try {
+    inner = surface === 'cli' ? cliClient(b, work) : await mcpClient(b, work);
+    const calls: CallRecord[] = [];
+    const recorded: ConformanceClient = {
+      listTools: () => inner!.listTools(),
+      async callTool(name, args) {
+        try {
+          const res = await inner!.callTool(name, args);
+          calls.push({ name, isError: !!res.isError, text: res.text });
+          return res;
+        } catch (e) {
+          calls.push({ name, isError: true, text: JSON.stringify({ error: 'transport', message: e instanceof Error ? e.message : String(e) }) });
+          throw e;
+        }
+      },
+    };
+    // synthesize: true runs the two synthesize cases; keyless, they pass only through the `unavailable` refusal.
+    const report = await runConformance(recorded, { marker: `pregate-${surface}`, synthesize: true });
+    const seed = calls[0]?.name === 'put_page' ? calls[0] : null;
+    return {
+      cases: classifyCases(report.results, seed ? calls.slice(1) : calls, surface),
+      seeded: !!seed && !seed.isError,
+      ms: performance.now() - t0,
+    };
+  } catch (e) {
+    return { cases: [], seeded: false, error: e instanceof Error ? e.message : String(e), ms: performance.now() - t0 };
+  } finally {
+    await inner?.close();
+  }
+}
+
+// ─── LongMemEval-S retrieval ───────────────────────────────────────
+
+interface Turn { role: string; content: string }
+interface Question {
+  question_id: string;
+  question_type: string;
+  question: string;
+  answer_session_ids: string[];
+  haystack_session_ids?: string[];
+  haystack_dates?: string[];
+  haystack_sessions: Turn[][];
+}
+
+/** mulberry32 and fnv1a as in gbrain-evals eval/runner/longmemeval.ts, so the same seed draws the same sample. */
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function fnv1a(s: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) {
+    h ^= s.charCodeAt(i);
+    h = Math.imul(h, 0x01000193) >>> 0;
+  }
+  return h >>> 0;
+}
+
+/** gbrain-evals stratifiedSample: N per question_type by a seeded Fisher-Yates shuffle per type, in dataset order. */
+export function stratifiedSample<Q extends { question_type: string }>(questions: Q[], perType: number, seed: number): Q[] {
+  const buckets: Record<string, Array<{ q: Q; idx: number }>> = {};
+  questions.forEach((q, idx) => { (buckets[q.question_type] ??= []).push({ q, idx }); });
+  const picked: Array<{ q: Q; idx: number }> = [];
+  for (const t of Object.keys(buckets).sort()) {
+    const rand = mulberry32((seed ^ fnv1a(t)) >>> 0);
+    const pool = [...buckets[t]];
+    for (let i = pool.length - 1; i > 0; i--) {
+      const j = Math.floor(rand() * (i + 1));
+      [pool[i], pool[j]] = [pool[j], pool[i]];
+    }
+    picked.push(...pool.slice(0, perType));
+  }
+  return picked.sort((a, b) => a.idx - b.idx).map(p => p.q);
+}
+
+/** One page per haystack session, rendered as gbrain-evals renderSession does. */
+export function sessionPages(q: Question): Array<{ slug: string; session: string; content: string }> {
+  return q.haystack_sessions.map((turns, i) => {
+    const session = q.haystack_session_ids?.[i] ?? `lme_${q.question_id}_${i}`;
+    const date = q.haystack_dates?.[i];
+    const fm = ['---', 'type: note', ...(date ? [`date: ${date}`] : []), `session_id: ${session}`, '---', ''];
+    const body = turns.flatMap(t => [`**${t.role}:** ${t.content}`, '']);
+    return { slug: `chat/${slugPart(session)}`, session, content: fm.join('\n') + body.join('\n') };
+  });
+}
+
+const slugPart = (s: string) => s.toLowerCase().replace(/[^a-z0-9_-]+/g, '-');
+const isAbs = (id: string) => id.includes('_abs');
+
+/**
+ * A fresh store per question without a fresh init per question: the engine's freshly initialized home (and, for
+ * Postgres, its database) is snapshotted once, and restored in place before each question, so the paths and the
+ * directory stamps `gbrain init` recorded stay valid. Questions run one at a time.
+ */
+interface Snapshot { restore(): Promise<void>; dispose(): Promise<void> }
+
+async function snapshotBrain(b: Brain, admin: SQL | null): Promise<Snapshot> {
+  const snap = `${b.home}.snapshot`;
+  const cp = (from: string, to: string) => {
+    const r = Bun.spawnSync(['cp', '-a', from, to]);
+    if (!r.success) throw new Error(`cp -a ${from} ${to}: ${r.stderr.toString().trim()}`);
+  };
+  rmSync(snap, { recursive: true, force: true });
+  cp(b.home, snap);
+  const db = b.pgDatabase;
+  if (db) await admin!.unsafe(`CREATE DATABASE "${db}_snap" TEMPLATE "${db}"`);
+  return {
+    async restore() {
+      // In place, never remove-and-copy: the content root's own directory (its inode and birth time) is stamped at
+      // init, and a recreated directory is refused as a relocated root. rsync keeps every directory that exists in both.
+      const r = Bun.spawnSync(['rsync', '-a', '--delete', `${snap}/`, `${b.home}/`]);
+      if (!r.success) throw new Error(`rsync ${snap} -> ${b.home}: ${r.stderr.toString().trim()}`);
+      if (db) {
+        await admin!.unsafe(`DROP DATABASE IF EXISTS "${db}" WITH (FORCE)`);
+        await admin!.unsafe(`CREATE DATABASE "${db}" TEMPLATE "${db}_snap"`);
+      }
+    },
+    async dispose() {
+      rmSync(snap, { recursive: true, force: true });
+      if (db) await admin!.unsafe(`DROP DATABASE IF EXISTS "${db}_snap" WITH (FORCE)`).catch(() => {});
+    },
+  };
+}
+
+export interface QuestionRow { question_id: string; question_type: string; arms: Partial<Record<Arm, { retrieved: string[] } & Metrics>>; error?: string; ms: { restore: number; import: number; embed: number; search: number } }
+export interface LmeResult { questions: number; scored: number; errors: number; first_error?: string; stopped_early?: string; arms: Partial<Record<Arm, Metrics>>; rows: QuestionRow[]; ms: number }
+
+function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return Promise.race([p, new Promise<T>((_, rej) => { timer = setTimeout(() => rej(new Error(`timeout ${ms} ms: ${what}`)), ms); })]).finally(() => clearTimeout(timer));
+}
+
+/** The engine config the brain's own config.json names, opened in this process for the search calls. */
+function engineConfigOf(b: Brain): EngineConfig {
+  const c = JSON.parse(readFileSync(join(b.home, '.gbrain', 'config.json'), 'utf8')) as Record<string, string>;
+  return b.kind === 'postgres' ? { engine: 'postgres', database_url: c.database_url, pool_max: 2 } : { engine: b.kind, database_path: c.database_path };
+}
+
+/**
+ * One question: restore the fresh brain, import the question's haystack sessions with `gbrain import` and
+ * `gbrain embed --stale` (the path a user takes), then run the three arms in process with the calls lme-recall.ts makes.
+ */
+async function lmeQuestion(b: Brain, snap: Snapshot, q: Question, work: string, m: EvalsModules['metrics']): Promise<QuestionRow> {
+  const row: QuestionRow = { question_id: q.question_id, question_type: q.question_type, arms: {}, ms: { restore: 0, import: 0, embed: 0, search: 0 } };
+  let t = performance.now();
+  await snap.restore();
+  row.ms.restore = performance.now() - t;
+  const pages = sessionPages(q);
+  const dir = join(work, 'lme-import');
+  rmSync(dir, { recursive: true, force: true });
+  for (const p of pages) {
+    mkdirSync(join(dir, 'chat'), { recursive: true });
+    writeFileSync(join(dir, `${p.slug}.md`), p.content);
+  }
+  t = performance.now();
+  const imp = await runCli(b.env, work, ['import', dir, ...(b.keyless ? ['--no-embed'] : []), '--json']);
+  row.ms.import = performance.now() - t;
+  if (isRefusal(imp)) throw new Error(`gbrain import: ${errorText(imp)}`);
+  const impBody = parseJson(imp.stdout.trim()) as { imported?: number; errors?: number } | undefined;
+  // One LongMemEval-S haystack lists a session id twice; both name one page, so count files, not sessions.
+  const files = new Set(pages.map(p => p.slug)).size;
+  if ((impBody?.errors ?? 0) > 0 || impBody?.imported !== files) throw new Error(`gbrain import: ${impBody?.imported ?? '?'} of ${files} session pages imported, ${impBody?.errors ?? '?'} errors: ${errorText(imp)}`);
+  // A managed brain's import writes pages and chunks; the vectors come from the embed pass, as on a user's brain.
+  if (!b.keyless) {
+    t = performance.now();
+    const emb = await runCli(b.env, work, ['embed', '--stale', '--json']);
+    row.ms.embed = performance.now() - t;
+    if (isRefusal(emb)) throw new Error(`gbrain embed --stale: ${errorText(emb)}`);
+  }
+  const bySlug = new Map(pages.map(p => [p.slug, p.session]));
+  const relevant = new Set(q.answer_session_ids);
+  const grades = new Map(q.answer_session_ids.map(id => [id, 1]));
+  t = performance.now();
+  const config = engineConfigOf(b);
+  const engine = await createEngine(config);
+  await engine.connect(config);
+  try {
+    await withTimeout((async () => {
+      for (const arm of b.keyless ? (['keyword'] as const) : ARMS) {
+        const results = arm === 'keyword'
+          ? await hybridSearch(engine, q.question, { limit: TOP_K, expansion: false, anyWordFill: true, _embeddingOptedOut: true })
+          : arm === 'vector'
+            ? await engine.searchVector(await embedQuery(q.question), { limit: TOP_K })
+            : await hybridSearch(engine, q.question, { limit: TOP_K, expansion: false });
+        const retrieved = m.uniqueInOrder(results.map(r => bySlug.get(r.slug) ?? r.slug));
+        row.arms[arm] = {
+          retrieved: retrieved.slice(0, TOP_K),
+          p_at_5: m.precisionAtK(retrieved, relevant, TOP_K),
+          r_at_5: m.recallAtK(retrieved, relevant, TOP_K),
+          mrr: m.reciprocalRank(retrieved.slice(0, TOP_K), relevant),
+          ndcg_at_5: m.ndcgAtK(retrieved, grades, TOP_K),
+        };
+      }
+    })(), QUESTION_TIMEOUT_MS, 'search');
+  } finally {
+    await engine.disconnect().catch(() => {});
+  }
+  row.ms.search = performance.now() - t;
+  return row;
+}
+
+export function meanMetrics(rows: QuestionRow[], arm: Arm): Metrics | undefined {
+  const scored = rows.filter(r => !r.error && !isAbs(r.question_id) && r.arms[arm]);
+  if (scored.length === 0) return undefined;
+  const mean = (k: keyof Metrics) => scored.reduce((s, r) => s + (Number.isFinite(r.arms[arm]![k]) ? r.arms[arm]![k] : 0), 0) / scored.length;
+  return { p_at_5: mean('p_at_5'), r_at_5: mean('r_at_5'), mrr: mean('mrr'), ndcg_at_5: mean('ndcg_at_5') };
+}
+
+async function lmeRetrieval(b: Brain, questions: Question[], admin: SQL | null, o: Options, work: string, mods: EvalsModules, log: (s: string) => void): Promise<LmeResult> {
+  const t0 = performance.now();
+  // gbrain reads GBRAIN_HOME and OLLAMA_BASE_URL when it builds the gateway for the in-process query embedding.
+  process.env.GBRAIN_HOME = b.home;
+  process.env.OLLAMA_BASE_URL = b.env.OLLAMA_BASE_URL;
+  if (b.env.GBRAIN_RUST_ENGINE_ADDON) process.env.GBRAIN_RUST_ENGINE_ADDON = b.env.GBRAIN_RUST_ENGINE_ADDON;
+  configureGateway(buildGatewayConfig(b.config));
+  const snap = await snapshotBrain(b, admin);
+  const rows: QuestionRow[] = [];
+  let stopped: string | undefined;
+  try {
+    for (const [i, q] of questions.entries()) {
+      try {
+        rows.push(await withTimeout(lmeQuestion(b, snap, q, work, mods.metrics), QUESTION_TIMEOUT_MS, 'question'));
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        rows.push({ question_id: q.question_id, question_type: q.question_type, arms: {}, error: msg.slice(0, 500), ms: { restore: 0, import: 0, embed: 0, search: 0 } });
+        // A capability refusal repeats on every question; one is enough to report it.
+        if (/engine_capability_missing|does not support/.test(msg)) { stopped = `stopped after question ${i + 1}: the engine refused the import`; break; }
+      }
+      if ((i + 1) % 8 === 0) log(`  ${b.kind}: ${i + 1}/${questions.length} questions`);
+    }
+  } finally {
+    await snap.dispose();
+  }
+  const errors = rows.filter(r => r.error);
+  const arms: LmeResult['arms'] = {};
+  for (const arm of ARMS) { const mm = meanMetrics(rows, arm); if (mm) arms[arm] = mm; }
+  return {
+    questions: questions.length,
+    scored: rows.filter(r => !r.error && !isAbs(r.question_id)).length,
+    errors: errors.length,
+    ...(errors[0] ? { first_error: errors[0].error } : {}),
+    ...(stopped ? { stopped_early: stopped } : {}),
+    arms, rows, ms: performance.now() - t0,
+  };
+}
+
+// ─── Local embedding cache in front of Ollama ──────────────────────
+
+/**
+ * An OpenAI-compatible /v1/embeddings endpoint on loopback that answers from the shared embedding cache and sends
+ * only misses to the local Ollama. Every gbrain child (init's embedding check, import, serve) and the in-process
+ * query embedding go through it as OLLAMA_BASE_URL, so a text is embedded once across engines and nights.
+ */
+export function startEmbedProxy(ollamaUrl: string, cache: EmbedCacheLike): { url: string; stop(): void; misses(): number } {
+  const upstream = ollamaUrl.replace(/\/+$/, '');
+  let misses = 0;
+  const server = Bun.serve({
+    port: 0,
+    hostname: '127.0.0.1',
+    async fetch(req) {
+      const path = new URL(req.url).pathname.replace(/^\/v1/, '');
+      if (req.method !== 'POST' || path !== '/embeddings') {
+        return fetch(upstream + path, { method: req.method, headers: req.headers, body: req.method === 'GET' ? undefined : await req.arrayBuffer() });
+      }
+      const body = (await req.json()) as { model: string; input: string | string[] } & Record<string, unknown>;
+      const inputs = Array.isArray(body.input) ? body.input : [body.input];
+      const vectors = inputs.map(text => cache.get(text, 'document'));
+      const missing = inputs.map((_, i) => i).filter(i => vectors[i] === null);
+      if (missing.length > 0) {
+        misses += missing.length;
+        const res = await fetch(upstream + '/embeddings', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...body, input: missing.map(i => inputs[i]) }) });
+        if (!res.ok) return new Response(await res.text(), { status: res.status, headers: { 'content-type': 'application/json' } });
+        const got = (await res.json()) as { data: Array<{ embedding: number[]; index: number }> };
+        for (const d of got.data) {
+          const i = missing[d.index];
+          vectors[i] = d.embedding;
+          cache.put(inputs[i], d.embedding, 'document');
+        }
+      }
+      return Response.json({ object: 'list', model: body.model, data: vectors.map((embedding, index) => ({ object: 'embedding', index, embedding })), usage: { prompt_tokens: 0, total_tokens: 0 } });
+    },
+  });
+  return { url: `http://127.0.0.1:${server.port}/v1`, stop: () => server.stop(true), misses: () => misses };
+}
+
+// ─── Baseline and report ───────────────────────────────────────────
+
+type BaselineFile = { schema: string; recorded: Record<string, unknown>; sample: Record<string, unknown>; engines: Partial<Record<EngineKind, Partial<Record<Arm, Metrics>>>> };
+
+export function compareToBaseline(now: Partial<Record<Arm, Metrics>>, base: Partial<Record<Arm, Metrics>> | undefined) {
+  const out: Partial<Record<Arm, Partial<Record<keyof Metrics, { now: number; baseline: number | null; delta: number | null }>>>> = {};
+  for (const arm of ARMS) {
+    const m = now[arm];
+    if (!m) continue;
+    out[arm] = {};
+    for (const k of Object.keys(m) as Array<keyof Metrics>) {
+      const b = base?.[arm]?.[k];
+      out[arm]![k] = { now: m[k], baseline: typeof b === 'number' ? b : null, delta: typeof b === 'number' ? m[k] - b : null };
+    }
+  }
+  return out;
+}
+
+export interface EngineReport {
+  engine: EngineKind;
+  ran: boolean;
+  not_run_reason?: string;
+  init_path?: string;
+  init?: Step;
+  init_note?: string;
+  import_smoke?: ImportSmoke;
+  verbs?: { cli: SurfaceResult; mcp: SurfaceResult };
+  lme?: Omit<LmeResult, 'rows'> & { vs_baseline: ReturnType<typeof compareToBaseline> };
+  ms: number;
+}
+
+const fmt = (n: number | null | undefined) => (n === null || n === undefined || !Number.isFinite(n) ? 'n/a' : n.toFixed(3));
+const fmtDelta = (n: number | null) => (n === null ? 'no baseline' : (n >= 0 ? '+' : '') + n.toFixed(3));
+const cell = (s: string) => s.replace(/\|/g, '\\|').replace(/\n/g, ' ').slice(0, 300);
+
+export function renderMarkdown(r: { started_at: string; gbrain: Record<string, unknown>; addon: Record<string, unknown>; embedding: Record<string, unknown>; sample: Record<string, unknown>; engines: EngineReport[]; ms: number }): string {
+  const L: string[] = [];
+  L.push('# Engine pre-gate', '');
+  L.push(`Run ${r.started_at}, gbrain ${r.gbrain.version} at ${String(r.gbrain.commit).slice(0, 12)}, ${(r.ms / 60000).toFixed(1)} min. Report only: no quality threshold.`, '');
+  L.push(`Rust addon: ${r.addon.present ? `present (${r.addon.path})` : '**missing**'}. Embedding: ${r.embedding.model}, ${r.embedding.cost}.`, '');
+  L.push('## Summary', '', '| Engine | Init | Import smoke | Verbs CLI (pass/refuse/differ/skip) | Verbs MCP | LME scored | LME errors |', '|---|---|---|---|---|---|---|');
+  for (const e of r.engines) {
+    if (!e.ran) { L.push(`| ${e.engine} | not run: ${cell(e.not_run_reason ?? '')} | | | | | |`); continue; }
+    const smoke = e.import_smoke ? (['import', 'get', 'search', 'list'] as const).map(k => `${k} ${e.import_smoke![k].status}`).join(', ') : 'not run';
+    const tally = (s?: SurfaceResult) => s ? (s.error ? `error: ${cell(s.error)}` : (['pass', 'refuse', 'differ', 'skip'] as const).map(st => s.cases.filter(c => c.status === st).length).join('/')) : 'not run';
+    L.push(`| ${e.engine} | ${e.init?.status}${e.init_note ? ' (fallback, see below)' : ''} | ${smoke} | ${tally(e.verbs?.cli)} | ${tally(e.verbs?.mcp)} | ${e.lme ? `${e.lme.scored}/${e.lme.questions}` : 'not run'} | ${e.lme?.errors ?? ''} |`);
+  }
+  L.push('');
+  L.push('## LongMemEval-S retrieval (top 5, session level, abstention questions excluded)', '');
+  L.push(`Sample: ${r.sample.questions} questions (${r.sample.per_type} per type, seed ${r.sample.seed}), dataset sha256 ${String(r.sample.dataset_sha256).slice(0, 16)}.`, '');
+  L.push('| Engine | Arm | P@5 | R@5 | MRR | nDCG@5 | vs baseline (P@5 / R@5 / MRR / nDCG@5) |', '|---|---|---|---|---|---|---|');
+  for (const e of r.engines) {
+    if (!e.lme) continue;
+    if (Object.keys(e.lme.arms).length === 0) L.push(`| ${e.engine} | all | n/a | n/a | n/a | n/a | ${cell(e.lme.first_error ?? 'no scored question')} |`);
+    for (const arm of ARMS) {
+      const m = e.lme.arms[arm];
+      if (!m) continue;
+      const v = e.lme.vs_baseline[arm]!;
+      L.push(`| ${e.engine} | ${arm} | ${fmt(m.p_at_5)} | ${fmt(m.r_at_5)} | ${fmt(m.mrr)} | ${fmt(m.ndcg_at_5)} | ${(['p_at_5', 'r_at_5', 'mrr', 'ndcg_at_5'] as const).map(k => fmtDelta(v[k]!.delta)).join(' / ')} |`);
+    }
+  }
+  L.push('');
+  for (const e of r.engines) {
+    if (!e.ran) continue;
+    L.push(`## ${e.engine}`, '', `Init path: ${e.init_path}.${e.init?.detail ? ` Init: ${e.init.status}: ${cell(e.init.detail)}` : ''}${e.init_note ? ` First init: ${cell(e.init_note.replace(/\.+$/, ''))}. Only the keyword arm runs.` : ''}`, '');
+    if (e.import_smoke) {
+      L.push('| Import smoke step | Result | Detail |', '|---|---|---|');
+      for (const k of ['import', 'get', 'search', 'list'] as const) L.push(`| ${k} | ${e.import_smoke[k].status} | ${cell(e.import_smoke[k].detail)} |`);
+      L.push('');
+    }
+    if (e.lme?.first_error) L.push(`LongMemEval: ${e.lme.errors} question(s) errored. First error: ${cell(e.lme.first_error)}${e.lme.stopped_early ? ` (${e.lme.stopped_early})` : ''}`, '');
+    if (e.verbs) {
+      L.push('| Verb check | Verb | CLI | MCP | Error or difference |', '|---|---|---|---|---|');
+      const cli = new Map(e.verbs.cli.cases.map(c => [c.case, c]));
+      const mcp = new Map(e.verbs.mcp.cases.map(c => [c.case, c]));
+      for (const name of new Set([...cli.keys(), ...mcp.keys()])) {
+        const a = cli.get(name);
+        const b = mcp.get(name);
+        const detail = a?.detail && a.detail === b?.detail ? `CLI and MCP: ${a.detail}`
+          : [a?.detail && `CLI: ${a.detail}`, b?.detail && `MCP: ${b.detail}`].filter(Boolean).join(' / ');
+        L.push(`| ${cell(name)} | ${(a ?? b)!.verb} | ${a?.status ?? 'n/a'} | ${b?.status ?? 'n/a'} | ${cell(detail)} |`);
+      }
+      for (const s of ['cli', 'mcp'] as const) if (e.verbs[s].error) L.push('', `${s.toUpperCase()} surface error: ${cell(e.verbs[s].error!)}`);
+      L.push('');
+    }
+  }
+  return L.join('\n') + '\n';
+}
+
+// ─── Main ──────────────────────────────────────────────────────────
+
+function git(args: string[]): string {
+  const r = Bun.spawnSync(['git', ...args], { cwd: REPO });
+  return r.success ? r.stdout.toString().trim() : 'unknown';
+}
+
+export async function main(argv = process.argv.slice(2)): Promise<number> {
+  const o = parseArgs(argv);
+  const started = new Date();
+  const t0 = performance.now();
+  const log = (s: string) => process.stderr.write(`[pregate] ${s}\n`);
+  mkdirSync(o.out, { recursive: true });
+  const work = mkdtempSync(join(o.out, 'work-'));
+  const tag = `${process.pid}_${Math.random().toString(36).slice(2, 6)}`;
+
+  const mods: EvalsModules = {
+    metrics: await import(join(o.evals, 'eval/runner/metrics.ts')),
+    cache: await import(join(o.evals, 'eval/runner/longmemeval-cache.ts')),
+  };
+  const cache = new mods.cache.EmbeddingCache(o.cache, `${EMBED_MODEL}:${EMBED_DIMS}`);
+  const ollamaUpstream = o.ollamaUrl;
+  const proxy = startEmbedProxy(ollamaUpstream, cache);
+  o.ollamaUrl = proxy.url;
+
+  const bytes = readFileSync(o.dataset);
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  const questions = stratifiedSample(JSON.parse(bytes.toString('utf8')) as Question[], o.perType, o.seed);
+  log(`dataset sha256 ${sha256.slice(0, 16)}, ${questions.length} questions; rust addon ${o.addon ?? 'missing'}`);
+
+  const admin = o.pgUrl ? new SQL(o.pgUrl, { max: 1 }) : null;
+  const engines: EngineReport[] = [];
+  try {
+    for (const kind of o.engines) {
+      const te = performance.now();
+      const rep: EngineReport = { engine: kind, ran: false, ms: 0 };
+      engines.push(rep);
+      if (kind === 'postgres' && !admin) { rep.not_run_reason = 'no Postgres server (--pg-url)'; continue; }
+      if (kind === 'rust' && !o.addon) { rep.not_run_reason = 'the Rust addon is missing (build it with bun run rust:build)'; continue; }
+      log(`${kind}: gbrain init`);
+      const b = await initBrain(kind, o, work, admin, tag);
+      rep.ran = true;
+      rep.init_path = b.init_path;
+      rep.init = b.init;
+      if (b.init_note) rep.init_note = b.init_note;
+      if (b.init.status === 'pass') {
+        log(`${kind}: import smoke`);
+        rep.import_smoke = await importSmoke(b, work);
+        log(`${kind}: verb cases over CLI and MCP`);
+        rep.verbs = { cli: await conformance(b, work, 'cli'), mcp: await conformance(b, work, 'mcp') };
+        log(`${kind}: LongMemEval-S retrieval`);
+        // A second fresh init for retrieval, so the smoke and verb writes never reach the LongMemEval stores.
+        const lmeBrain = await initBrain(kind, o, join(work, 'lme'), admin, `${tag}_lme`);
+        if (lmeBrain.init.status !== 'pass') {
+          rep.lme = { questions: questions.length, scored: 0, errors: questions.length, first_error: `init: ${lmeBrain.init.detail}`, arms: {}, ms: 0, vs_baseline: {} };
+        } else {
+          const lme = await lmeRetrieval(lmeBrain, questions, admin, o, work, mods, log);
+          const { rows, ...rest } = lme;
+          writeFileSync(join(o.out, `lme-rows-${kind}.json`), JSON.stringify(rows, null, 1));
+          const base = existsSync(BASELINE) ? (JSON.parse(readFileSync(BASELINE, 'utf8')) as BaselineFile).engines[kind] : undefined;
+          rep.lme = { ...rest, vs_baseline: compareToBaseline(lme.arms, base) };
+        }
+        if (lmeBrain.pgDatabase) await admin!.unsafe(`DROP DATABASE IF EXISTS "${lmeBrain.pgDatabase}" WITH (FORCE)`).catch(() => {});
+      }
+      if (b.pgDatabase) await admin!.unsafe(`DROP DATABASE IF EXISTS "${b.pgDatabase}" WITH (FORCE)`).catch(() => {});
+      rep.ms = performance.now() - te;
+      log(`${kind}: done in ${(rep.ms / 1000).toFixed(0)} s`);
+    }
+  } finally {
+    await admin?.close();
+    proxy.stop();
+  }
+
+  const report = {
+    schema: 'engine-pregate/1',
+    started_at: started.toISOString(),
+    gbrain: { version: readFileSync(join(REPO, 'VERSION'), 'utf8').trim(), commit: git(['rev-parse', 'HEAD']) },
+    gbrain_evals: { commit: Bun.spawnSync(['git', 'rev-parse', 'HEAD'], { cwd: o.evals }).stdout.toString().trim() || 'unknown', files: ['eval/runner/metrics.ts', 'eval/runner/longmemeval-cache.ts'] },
+    addon: { present: !!o.addon, path: o.addon, target: detectAddonTarget() },
+    embedding: { model: EMBED_MODEL, dimensions: EMBED_DIMS, endpoint: `local Ollama at ${ollamaUpstream}`, cost: '$0 (local model, cached)', cache: { path: o.cache, ...cache.stats, sent_to_ollama: proxy.misses() } },
+    sample: { per_type: o.perType, seed: o.seed, questions: questions.length, dataset_sha256: sha256, matches_published_sha256: sha256 === LME_S_SHA256 },
+    engines,
+    ms: performance.now() - t0,
+  };
+  writeFileSync(join(o.out, 'report.json'), JSON.stringify(report, null, 2) + '\n');
+  writeFileSync(join(o.out, 'report.md'), renderMarkdown(report));
+  if (o.writeBaseline) {
+    const baseline: BaselineFile = {
+      schema: 'engine-pregate-baseline/1',
+      recorded: { at: report.started_at, gbrain_version: report.gbrain.version, gbrain_commit: report.gbrain.commit },
+      sample: { ...report.sample, embedding: EMBED_MODEL, top_k: TOP_K },
+      engines: Object.fromEntries(engines.filter(e => e.lme && Object.keys(e.lme.arms).length > 0).map(e => [e.engine, e.lme!.arms])),
+    };
+    writeFileSync(BASELINE, JSON.stringify(baseline, null, 2) + '\n');
+  }
+  rmSync(work, { recursive: true, force: true });
+  log(`report: ${join(o.out, 'report.md')} (${(report.ms / 60000).toFixed(1)} min)`);
+  return 0;
+}
+
+if (import.meta.main) {
+  main().then(code => process.exit(code), e => { console.error(e); process.exit(1); });
+}
