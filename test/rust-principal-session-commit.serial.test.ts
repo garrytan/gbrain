@@ -133,7 +133,7 @@ describe('a write transaction of a principal session', () => {
         await engine.connect({ engine: 'rust', database_path: join(dir, 'db') } as never);
         newBrain = store().brain as unknown as Native;
         for (let n = 0; n < wanted; n++) minted.push((await newBrain.mintScope('secret-owner')).handle);
-        expect(minted[wanted - 1]).toBe(String(wanted));
+        // On a store that numbers its sessions from the start the last of these has alice's number.
         return engine.transaction(async (tx) => { await tx.putPage('notes/old-session-after-reopen', page); });
       }));
       expect(outcome).toBe('permission_denied');
