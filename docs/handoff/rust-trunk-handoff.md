@@ -10,7 +10,7 @@ continues from here.
 - PR https://github.com/garrytan/gbrain/pull/10934 (vorflux/trunk-r234) is NOT ready.
 - Final local head r234b 6ef68dc9fc (tree c326e0388a) is NOT pushed. The PR head on GitHub is still 345113728f.
 - Two blocking findings remain: `facts/privacy.rs:418` (CRITICAL, auth) and `eval_harness_catalog.rs:541` (CRITICAL/Medium, scan false-clean).
-- GATE 10 on a1fix3 952e838e5e still runs (ETA ~23:50Z, 3:50 PM PST). The rust-engine/main push waits for it.
+- GATE 10 on a1fix3 952e838e5e went RED at 22:09Z (unit lane, 1 fail: page-row deleter guard). The rust-engine/main push did NOT happen; rust-engine/main stays e1fc4ed130.
 
 ## Heads (git ls-remote origin, 2026-12-03 ~22:15Z)
 
@@ -38,7 +38,7 @@ PR 10934 base is `master`, head on GitHub 345113728f, isDraft false. 10934 does 
 | Gate | Head | State |
 |---|---|---|
 | GATE 9 (a1fix3) | b38f9dd3a3 | RED 20:55Z: unit lane, 3 golden drifts from adapter 58 (sql-text _classification 414->417, exports runtime.json, types.json). Loss ~3.1h. |
-| GATE 10 (a1fix3) | 952e838e5e | RUNNING since 20:44:00Z (pid 1884185, log /var/tmp/trunk/gate-a1fix3-10.log). Passed: setup, dupfn, cargo-test 3299/0 (614s), rust-build, addon-smoke. Now in bun lanes, holds /var/tmp/trunk/bun.lock. ETA ~23:50Z. |
+| GATE 10 (a1fix3) | 952e838e5e | RED 22:09Z: unit-lane 1347 pass / 1 fail. `test/page-row-deleters-guard-6712.test.ts` "no page-row deleter outside the reviewed callers": `src/core/engine-sql/pages.ts: 4 page-row deletion(s); expected 3`. Earlier steps passed: setup, dupfn, cargo-test 3299/0, rust-build, addon-smoke, addon-job 654/0. Log /var/tmp/trunk/gate-a1fix3-10.log; lane log /var/tmp/trunk/pushgate-logs/952e838e5e94c9b4ccb5d9fff11e5200b58309c1/unit-lane.log. Cause not diagnosed (no new work after BLOCKED). |
 | rust-cli-parity (a1fix3-stage) | 952e838e5e | success 47196825192 |
 | rust-cli-parity (merge4-stage) | 5fa1ee8c93 | success 47204107463 |
 | merge4 gate | 5fa1ee8c93 | NOT RUN; coverage+tally still to do; cannot finish before 04:00Z |
@@ -108,15 +108,15 @@ guest_promotions.rs (incl. OV3#2 at :313), seed/follow.rs, seed/follow/remove_co
 ## Background jobs at handoff
 
 - Disk guard: job 43f34a04, pid 1842. Leave running.
-- GATE 10: pid 1884185 (`bash /var/tmp/trunk/gate-start.sh 952e838e5e...`), log /var/tmp/trunk/gate-a1fix3-10.log.
+- GATE 10: ended RED at 22:09Z (pid 1884185 gone); the bun lock is free.
 - Outside voice pid 1976057 ended (timeout). No other job of this session runs.
 
 ## Next step for the fresh session
 
 1. Fix both must-fix items in /var/tmp/trunk/r234c-fix, red/green each, then cherry-pick to r234b (and merge4 if it carries the file). Correct repair-bookkeeping.md:222.
 2. Start a new /ship run on the fixed head (`gstack-ship-preflight --base master`, then a full review pass).
-3. After the bun lock is free, run Step 5: `gstack-ship-preflight --tests-only --base master --lanes serial --timeout 3600 --step-timeout 9000 --lane rust='bash $S/lane-rust.sh' --lane ts='bash $S/lane-ts.sh'` (lane scripts in /var/tmp/trunk/r234d-ship; env /var/tmp/trunk/r234d-env.sh; CARGO_TARGET_DIR=/var/tmp/trunk-target/r234b).
-4. If GATE 10 passes and the main push is not done: stale-pin-check `bash /var/tmp/trunk/stale-pin-check.sh 952e838e5e 2026-12-03` (CLEAN, ORPHANS 0) and `bash /var/tmp/trunk/adapter-counted-r1main.sh`, push a1fix3 to rust-engine/main (named deviation, base master 9efa7e00ed), one rust-engine.yml dispatch after hold checks, DONE/PUSHED naming the p3 fixes and the two must-fix items as open on main. Do NOT add the p3 fixes to a1fix3.
+3. The bun lock is free now. Run Step 5: `gstack-ship-preflight --tests-only --base master --lanes serial --timeout 3600 --step-timeout 9000 --lane rust='bash $S/lane-rust.sh' --lane ts='bash $S/lane-ts.sh'` (lane scripts in /var/tmp/trunk/r234d-ship; env /var/tmp/trunk/r234d-env.sh; CARGO_TARGET_DIR=/var/tmp/trunk-target/r234b).
+4. Fix the GATE 10 red on a1fix3 (decide whether the 4th `pages.ts` page-row deletion is reviewed and update REVIEWED in `test/page-row-deleters-guard-6712.test.ts`, or remove it), run GATE 11, then: stale-pin-check `bash /var/tmp/trunk/stale-pin-check.sh 952e838e5e 2026-12-03` (CLEAN, ORPHANS 0) and `bash /var/tmp/trunk/adapter-counted-r1main.sh`, push a1fix3 to rust-engine/main (named deviation, base master 9efa7e00ed), one rust-engine.yml dispatch after hold checks, DONE/PUSHED naming the p3 fixes and the two must-fix items as open on main. Do NOT add the p3 fixes to a1fix3.
 5. One rust-engine.yml run per head; 10934 needs its own green run with no known-red waiver.
 
 ## Rulings to keep
