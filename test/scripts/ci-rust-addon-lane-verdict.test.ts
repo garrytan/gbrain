@@ -70,6 +70,7 @@ describe('a parity lane must prove the Rust arm ran', () => {
   test('the harness line must be there, name this file and count a case', () => {
     expect(laneVerdict(lane({ log: 'no marker\n' })).reason).toBe(`expected one "[rust arm] ${FILE}:" line from the parity harness, found 0`);
     expect(laneVerdict(lane({ log: marker('test/engine-parity/other.test.ts', 2) })).ok).toBe(false);
+    expect(laneVerdict(lane({ log: marker(FILE.replace('.test.', 'xtestx'), 2) })).ok).toBe(false);
     expect(laneVerdict(lane({ log: marker(FILE, 0) })).reason).toBe('the parity harness ran no case on the Rust arm');
     expect(laneVerdict(lane({ log: marker(FILE, 0, 1) })).ok).toBe(true);
   });
@@ -93,7 +94,7 @@ describe('a parity lane must prove the Rust arm ran', () => {
     expect(laneVerdict(lane({ proof: 'all:4', log: '', junit: junit(FILE, 5, 0, 0) })).ok).toBe(true);
   });
 
-  test('a test proof needs every run of each named addon test, as often as the file registers it', () => {
+  test('a test proof needs every run of each named addon test, in each block it names', () => {
     const two = (skipFirst: boolean) => junit(FILE, 1, 0, 0, `    <testsuite name="pool 1" file="${FILE}" tests="1" failures="0" skipped="${skipFirst ? 1 : 0}">
       <testcase name="addon">${skipFirst ? '<skipped />' : ''}</testcase>
     </testsuite>
@@ -104,6 +105,10 @@ describe('a parity lane must prove the Rust arm ran', () => {
     expect(laneVerdict(lane({ proof: 'test:2:addon', log: '', junit: two(true) })).reason).toBe('1 run(s) of the addon test "addon" were skipped');
     expect(laneVerdict(lane({ proof: 'test:3:addon', log: '', junit: two(false) })).reason).toBe('the addon test "addon" ran 2 time(s), fewer than 3');
     expect(laneVerdict(lane({ proof: 'test:2:addon', log: '', junit: two(false) })).ok).toBe(true);
+    const perPool = 'test:1:pool 1 > addon && test:1:pool 4 > addon';
+    expect(laneVerdict(lane({ proof: perPool, log: '', junit: two(false) })).ok).toBe(true);
+    expect(laneVerdict(lane({ proof: perPool, log: '', junit: two(false).replace('pool 4', 'pool 1') })).reason)
+      .toBe('the addon test "pool 4 > addon" ran 0 time(s), fewer than 1');
     const both = 'test:1:case 1 && test:1:case 0';
     expect(laneVerdict(lane({ proof: both, log: '', junit: junit(FILE, 2, 0, 1) })).reason).toBe('1 run(s) of the addon test "case 0" were skipped');
     expect(laneVerdict(lane({ proof: both, log: '', junit: junit(FILE, 2, 0, 0) })).ok).toBe(true);

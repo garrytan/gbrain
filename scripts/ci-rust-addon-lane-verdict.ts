@@ -17,7 +17,9 @@
  *      all:<n>          no test in the file was skipped and at least <n> ran, so every addon test ran and a test list
  *                       that a loop builds cannot shrink unseen (most addon lanes; <n> is the file's test count);
  *      test:<n>:<name>  at least <n> tests named <name>, which need the addon, ran and none of them was skipped (an addon
- *                       lane whose file skips other tests by design; <n> counts each engine or pool that registers it);
+ *                       lane whose file skips other tests by design, or an addon test the file's count alone cannot
+ *                       vouch for). <name> may start with describe-block names, `<block> > ... > <test>`; the test
+ *                       then counts only inside those blocks, in that order (one engine or pool per clause);
  *      harness          the parity harness's own line for this file, `[rust arm] <file>: A equal to PGLite, B stopped on
  *                       a typed refusal, C expected divergences`, with A + B + C > 0. Only a Rust arm prints it;
  *      suite:<name>     a describe block <name>, which runs only on the Rust arm, ran at least one testcase.
@@ -41,7 +43,8 @@ export interface LaneVerdict { ok: boolean; ran: number; reason: string }
 /** Results counted from the <testcase> elements under one node. */
 interface Cases { cases: number; skipped: number; failed: number }
 interface Suite { attrs: Record<string, string>; depth: number; counted: Cases }
-interface Testcase { name: string; skipped: boolean; failed: boolean }
+/** A testcase with the names of the describe blocks around it, outermost first (the file's own suite left out). */
+interface Testcase { name: string; blocks: string[]; skipped: boolean; failed: boolean }
 
 const ENTITIES: Record<string, string> = { quot: '"', apos: "'", lt: '<', gt: '>', amp: '&' };
 
@@ -95,7 +98,8 @@ function parseJunit(xml: string): { root: Suite; suites: Suite[]; testcases: Tes
     }
     if (tag === 'testcase') {
       if (!open.some((o) => o.tag === 'testsuite')) return 'the JUnit report has a testcase outside a testsuite';
-      const testcase: Testcase = { name: attributes(attrText).name ?? '', skipped: false, failed: false };
+      const blocks = open.flatMap((o) => (o.suite && o.suite.depth > 1 ? [o.suite.attrs.name ?? ''] : []));
+      const testcase: Testcase = { name: attributes(attrText).name ?? '', blocks, skipped: false, failed: false };
       if (selfClosing) tally(testcase); else open.push({ tag, testcase });
       continue;
     }
@@ -119,16 +123,26 @@ function parseJunit(xml: string): { root: Suite; suites: Suite[]; testcases: Tes
   return { root, suites, testcases };
 }
 
+// A fixed pattern; the file name is compared as a string, never built into a regex.
+const RUST_ARM_LINE = /^\[rust arm\] (.+): (\d+) equal to PGLite, (\d+) stopped on a typed refusal, (\d+) expected divergences$/gm;
+
+/** Whether a testcase is the one a `test:` clause names: `<test>`, or `<block> > ... > <test>` with those blocks around it in order. */
+function inBlocks(t: Testcase, name: string): boolean {
+  const parts = name.split(' > ');
+  if (parts.pop() !== t.name) return false;
+  let at = 0;
+  for (const block of t.blocks) if (block === parts[at]) at++;
+  return at === parts.length;
+}
+
 const COUNT_CLAUSE = /^(all|test):(\d+)(?::([\s\S]+))?$/;
 
 function proofClause(clause: string, input: LaneInput, file: Suite, suites: Suite[], testcases: Testcase[]): string | null {
   if (clause === 'none') return null;
   if (clause === 'harness') {
-    const name = input.file.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const marker = new RegExp(`^\\[rust arm\\] ${name}: (\\d+) equal to PGLite, (\\d+) stopped on a typed refusal, (\\d+) expected divergences$`, 'gm');
-    const lines = [...input.log.matchAll(marker)];
+    const lines = [...input.log.matchAll(RUST_ARM_LINE)].filter((l) => l[1] === input.file);
     if (lines.length !== 1) return `expected one "[rust arm] ${input.file}:" line from the parity harness, found ${lines.length}`;
-    const cases = Number(lines[0][1]) + Number(lines[0][2]) + Number(lines[0][3]);
+    const cases = Number(lines[0][2]) + Number(lines[0][3]) + Number(lines[0][4]);
     return cases > 0 ? null : 'the parity harness ran no case on the Rust arm';
   }
   if (clause.startsWith('suite:')) {
@@ -144,7 +158,7 @@ function proofClause(clause: string, input: LaneInput, file: Suite, suites: Suit
   }
   if (m && m[1] === 'test' && m[3] !== undefined) {
     const [want, name] = [Number(m[2]), m[3]];
-    const named = testcases.filter((t) => t.name === name);
+    const named = testcases.filter((t) => inBlocks(t, name));
     const skipped = named.filter((t) => t.skipped).length;
     if (skipped) return `${skipped} run(s) of the addon test "${name}" were skipped`;
     return named.length >= want ? null : `the addon test "${name}" ran ${named.length} time(s), fewer than ${want}`;
