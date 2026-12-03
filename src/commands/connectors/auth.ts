@@ -78,7 +78,7 @@ export function headlessCredentialBlock(provider: string, prov: Pick<ChatHistory
     consent: 'credentials',
     actor: 'user',
     next: 'tell_user_to_run',
-    if_yes: `printf '%s' "<cookie>" | ${shellQuote(argv)}`,
+    if_yes: opts.human ? shellQuote(argv) : `printf '%s' "<cookie>" | ${shellQuote(argv)}`,
     if_no: 'Nothing was saved. The official export works without a cookie: gbrain transcripts ingest <export-file>.',
     verify: `gbrain connectors status ${provider}`,
   }, { showUser: prov.sessionInstructions(), human: opts.human });

@@ -16,6 +16,17 @@ describe('fresh PGLite schema snapshot scripts', () => {
     expect(res.stderr).toContain('Usage: build-pglite-fresh-schema.ts [--out path]');
   });
 
+  test('scripts/release-restamp.ts wires fresh PGLite schema rebuild and check into migrations:renumber', async () => {
+    const { DEFAULT_STEPS, DEFAULT_CHECKS, RENUMBER_CHECKS } = await import('../../scripts/release-restamp.ts');
+    const registryIdx = DEFAULT_STEPS.findIndex((s) => s.argv.includes('scripts/build-schema-migrations.ts'));
+    const snapshotIdx = DEFAULT_STEPS.findIndex((s) => s.argv.includes('build:pglite-fresh-schema'));
+    expect(registryIdx).toBeGreaterThanOrEqual(0);
+    expect(snapshotIdx).toBeGreaterThan(registryIdx);
+    expect(DEFAULT_STEPS[snapshotIdx]!.migrationsOnly).toBe(true);
+    expect(DEFAULT_CHECKS.some((c) => c.argv.includes('scripts/check-pglite-fresh-schema.sh'))).toBe(true);
+    expect(RENUMBER_CHECKS.some((c) => c.argv.includes('scripts/check-pglite-fresh-schema.sh'))).toBe(true);
+  });
+
   test('scripts/check-pglite-fresh-schema.sh confirms the committed snapshot matches cold replay', () => {
     const res = spawnSync('bash', [CHECK_SCRIPT], {
       cwd: REPO,

@@ -220,6 +220,10 @@ describe('lossless human renderers', () => {
     const credHuman = headlessCredentialBlock('chatgpt', { sessionInstructions: () => 'Copy cookie from DevTools.' }, { human: true });
     expect(credHuman).not.toMatch(AGENT_MARKER_RE);
     expect(credHuman).toContain('Copy cookie from DevTools.');
+    expect(credHuman).toContain('gbrain connectors auth chatgpt --cookie -');
+    expect(credHuman).not.toContain('printf');
+    const credAgent = headlessCredentialBlock('chatgpt', { sessionInstructions: () => 'Copy cookie from DevTools.' });
+    expect(credAgent).toContain("if_yes: printf '%s' \"<cookie>\" | gbrain connectors auth chatgpt --cookie -");
 
     const cloneHuman = formatUrlClonePullBlock({
       code: 'pull_blocked_local_changes',
@@ -249,6 +253,33 @@ describe('lossless human renderers', () => {
     const rendered = lines!.join('\n');
     expect(rendered).not.toMatch(AGENT_MARKER_RE);
     expect(rendered).toContain('Requires approval: preview before draining');
+  });
+
+  test('isHumanStdout checks stderr while --json stdout guard redirects console.log to stderr', () => {
+    const script = [
+      "import { installStdoutPipeDelivery, isConsoleLogOnStderr } from './src/core/cli-force-exit.ts';",
+      "import { isHumanStdout } from './src/core/interaction.ts';",
+      "Object.defineProperty(process.stdout, 'isTTY', { value: true, configurable: true });",
+      "Object.defineProperty(process.stderr, 'isTTY', { value: false, configurable: true });",
+      "const before = { onStderr: isConsoleLogOnStderr(), human: isHumanStdout() };",
+      "installStdoutPipeDelivery({ json: 'document' });",
+      "const afterPipedStderr = { onStderr: isConsoleLogOnStderr(), human: isHumanStdout() };",
+      "Object.defineProperty(process.stderr, 'isTTY', { value: true, configurable: true });",
+      "const afterTtyStderr = { onStderr: isConsoleLogOnStderr(), human: isHumanStdout() };",
+      "process.stderr.write(JSON.stringify({ before, afterPipedStderr, afterTtyStderr }));",
+    ].join('\n');
+    const env = hermeticChildEnv();
+    const res = Bun.spawnSync([process.execPath, '-e', script], {
+      cwd: REPO_ROOT,
+      env,
+      stdout: 'pipe',
+      stderr: 'pipe',
+    });
+    expect(res.exitCode, res.stderr.toString()).toBe(0);
+    const parsed = JSON.parse(res.stderr.toString().trim());
+    expect(parsed.before).toEqual({ onStderr: false, human: true });
+    expect(parsed.afterPipedStderr).toEqual({ onStderr: true, human: false });
+    expect(parsed.afterTtyStderr).toEqual({ onStderr: true, human: true });
   });
 
   test('piped child env is hermetic and strips ambient database and harness dirs', async () => {

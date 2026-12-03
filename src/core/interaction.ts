@@ -12,6 +12,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { fstatSync, readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
+import { isConsoleLogOnStderr } from './cli-force-exit.ts';
 import { PAGE_MAX_BYTES } from './page-size-policy.ts';
 
 export interface InteractiveProbe {
@@ -113,9 +114,12 @@ export function isHumanTerminal(probe: HumanTerminalProbe = {}): boolean {
   return ownerWriteAgentMarker(probe.env) === null;
 }
 
-/** True when stdout is an interactive human terminal (no agent marker or override). */
+/** True when stdout (or stderr while the `--json` guard routes `console.log` there) is a human TTY. */
 export function isHumanStdout(env?: NodeJS.ProcessEnv): boolean {
-  return isHumanTerminal({ streamIsTTY: process.stdout.isTTY === true, env });
+  return isHumanTerminal({
+    streamIsTTY: (isConsoleLogOnStderr() ? process.stderr.isTTY : process.stdout.isTTY) === true,
+    env,
+  });
 }
 
 /** True when stderr is an interactive human terminal (no agent marker or override). */
