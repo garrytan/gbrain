@@ -8,7 +8,7 @@ import { parseWriteRequestId } from '../persistence/preconditions.ts';
 import { countEvidenceTokens, deliverEvidence, effectivePlan, resolveEvidencePlan, type DeliveryMeta, type EvidencePlan } from '../search/evidence-delivery.ts';
 import { INCLUDE_META_PARAM, includeFullMeta, recallDeliveredField, shouldKeepDeliveryMeta } from '../lean-meta.ts';
 import { withFactDateHeaders } from '../search/evidence-date.ts';
-import { fenceTranscriptRows, fenceTranscriptText, neutralizeTranscriptRows, quoteFacts } from '../search/transcript-quote.ts';
+import { fenceTranscriptText, quoteFacts, quoteSearchRows } from '../search/transcript-quote.ts';
 import { randomUUID } from 'node:crypto';
 import { readHolders } from './context.ts';
 /**
@@ -233,7 +233,7 @@ async function quoteRecall<F extends { id: number; fact: string; source?: string
   if (ctx.remote === false) return { facts, withheld: false, results };
   const recount = delivery ? { count: (text: string) => countEvidenceTokens(text, delivery.tokenizer), delivery } : undefined;
   const quoted = await quoteFacts(ctx.engine, facts.map((f, i) => ({ ...f, ...redacted[i] })), true).catch(() => null);
-  return { facts: quoted ?? [], withheld: quoted === null && facts.length > 0, results: fenceTranscriptRows(neutralizeTranscriptRows(results, delivery?.date_header === true), recount, true) };
+  return { facts: quoted ?? [], withheld: quoted === null && facts.length > 0, results: await quoteSearchRows(ctx.engine, results, { header: delivery?.date_header === true, recount, untrusted: true }) };
 }
 
 /** A delivered fact's typed claim; a quoted fact's claim strings are fenced like its text (quoteFacts), the value is a number. */

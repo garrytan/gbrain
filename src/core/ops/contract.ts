@@ -697,6 +697,8 @@ export interface OperationContext {
    * or refused, never a window. Shape only, never authority.
    */
   thinClient?: boolean;
+  /** GST-4958: pre-PR gbrain-stdio-bridge without +compact-catalog (X-Gbrain-Client). Shape only, never authority. */
+  legacyBridgeCatalog?: boolean;
   /**
    * Opt-in full metadata and verbose card/delivery fields (`include_meta: true`
    * or request `_meta.include_meta: true`). Remote MCP callers default to lean

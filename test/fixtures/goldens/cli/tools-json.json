@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 348666,
-    "stdoutSha256": "04380ecfa751dbc26d35daaebd64b9cc0e862cf3881afa6e53ee5e22e0c63cf9",
+    "stdoutBytes": 348848,
+    "stdoutSha256": "7809dcaef691c2722b7b5e582a5554cba096e883b6f71f0401de6fb85447b091",
     "toolNames": [
       "remember",
       "entity",
@@ -7322,20 +7322,34 @@
         "scope": "read"
       },
       {
-        "description": "More tools and params: no arguments lists your catalog; {tools: [names]} returns schemas with every param you may pass; {surface} widens it (per client or stdio session).",
+        "description": "Tools: {} lists catalog; {tools} gets schemas; {surface} widens.",
         "idempotent": false,
         "local_only": false,
         "mutating": true,
         "name": "request_tools",
         "parameters": {
+          "area": "string?",
+          "detail": "string?",
           "surface": "string?",
           "tools": "array?"
         },
         "required_scopes": [],
         "schema": {
           "properties": {
+            "area": {
+              "description": "Area.",
+              "type": "string"
+            },
+            "detail": {
+              "description": "Level.",
+              "enum": [
+                "summary",
+                "full"
+              ],
+              "type": "string"
+            },
             "surface": {
-              "description": "stdio: this session only.",
+              "description": "New surface.",
               "enum": [
                 "verbs",
                 "starter",
@@ -7344,7 +7358,7 @@
               "type": "string"
             },
             "tools": {
-              "description": "Tool names to fetch.",
+              "description": "Tool names.",
               "items": {
                 "type": "string"
               },

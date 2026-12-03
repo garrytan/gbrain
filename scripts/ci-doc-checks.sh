@@ -28,6 +28,7 @@ check() {
 
 check "llms.txt + llms-full.txt are fresh" "bun run build:llms" bun test --timeout 60000 test/build-llms.test.ts
 check "KEY_FILES and TESTING.md byte caps / current-state voice" "follow the check's message, then rerun bun run check:doc-history" bun run check:doc-history
+check "README.md does not grow without explicit opt-in" "follow the check's message, then rerun bun run check:readme-append" bun run check:readme-append
 check "documented scripts/ and test/ paths exist" "fix or delete the reference the test names" bun run check:docs-repo-paths
 check "skill references resolve" "follow the check's message, then rerun bun run check:skill-refs" bun run check:skill-refs
 check "Rust engine status page is fresh" "bun run build:rust-engine-status" bun run check:rust-engine-status

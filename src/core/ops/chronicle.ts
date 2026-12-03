@@ -19,6 +19,7 @@ import { invalidParam } from './op-fix.ts';
 import { legacySpellings } from './slug-params.ts';
 import { quoteTimelineRows } from './timeline-quote.ts';
 import { quoteFacts, quotePageText, quotesStored, unquoteAnyTranscriptText, unquoteFactText } from '../search/transcript-quote.ts';
+import { hasUnambiguousTranscriptLine, loadOperatorMeetingsByIds } from '../search/operator-meetings.ts';
 
 // ── Remote diary redaction (fail-closed) ─────────────────────────────────
 // The exact mechanism the ontology siblings use (`ctx.remote !== false` →
@@ -46,10 +47,13 @@ async function remoteTimeline(ctx: OperationContext, rows: ChronicleTimelineRow[
   if (ctx.remote === false || events.length === 0) return quoted;
   const pages = new Map((await ctx.engine.executeRaw<{ id: number | string; type: string | null; trust_tier: string | null }>(
     'SELECT id, type, trust_tier FROM pages WHERE id = ANY($1::bigint[])', [[...new Set(events)]])).map(p => [Number(p.id), p]));
+  // GST-4961: an event page that is a verified operator-authored meeting is quoted by its tier alone.
+  const own = await loadOperatorMeetingsByIds(ctx.engine, [...pages.values()].filter(p => p.type === 'meeting').map(p => Number(p.id)));
   return quoted.map(r => {
     const page = pages.get(Number(r.event_page_id));
-    return r.kind && quotesStored(page?.type, page?.trust_tier)
-      ? { ...r, kind: quotePageText(r.kind, r.event_slug ?? r.page_slug, page?.type), quoted: 'transcript' as const } : r;
+    const operatorMeeting = own.ids.has(Number(r.event_page_id)) && !hasUnambiguousTranscriptLine(r.kind);
+    return r.kind && quotesStored(page?.type, page?.trust_tier, operatorMeeting)
+      ? { ...r, kind: quotePageText(r.kind, r.event_slug ?? r.page_slug, page?.type, operatorMeeting), quoted: 'transcript' as const } : r;
   });
 }
 /** #8384: ontology values a remote reader gets, each quoted by its fact's stored tier as recall quotes the fact (quoteFacts). */

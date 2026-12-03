@@ -5,7 +5,7 @@
  * widens the client, every line and envelope is free of URL secrets, and an
  * unexpected fault leaves the bridge serving.
  */
-import { afterAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, rmSync, statSync } from 'node:fs';
 import { EventEmitter } from 'node:events';
 import { tmpdir } from 'node:os';
@@ -15,6 +15,8 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { CallToolResultSchema, McpError, type CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { RemoteMcpError, type ForwardRemoteToolOptions, type RemoteToolDefs } from '../src/core/mcp-client.ts';
 import type { GBrainConfig } from '../src/core/config.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { startRemoteStdioBridge, type RemoteBridgeOptions } from '../src/mcp/remote-bridge.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -30,14 +32,14 @@ afterAll(() => { for (const h of homes) rmSync(h, { recursive: true, force: true
 
 type Forward = (c: GBrainConfig, name: string, args: Record<string, unknown>, o: ForwardRemoteToolOptions & { meta?: Record<string, unknown> }) => Promise<CallToolResult>;
 
-async function startBridge(over: { forward?: Forward; list?: () => Promise<RemoteToolDefs>; transport?: RemoteBridgeOptions['transport']; surface?: RemoteBridgeOptions['surface']; advertise?: RemoteBridgeOptions['advertise']; eofDrainMs?: number } = {}) {
+async function startBridge(over: { cfg?: GBrainConfig; forward?: Forward; list?: () => Promise<RemoteToolDefs>; transport?: RemoteBridgeOptions['transport']; surface?: RemoteBridgeOptions['surface']; advertise?: RemoteBridgeOptions['advertise']; eofDrainMs?: number } = {}) {
   const home = mkdtempSync(join(tmpdir(), 'gbrain-bridge-unit-'));
   homes.push(home);
   const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
   const logs: string[] = [];
   const exits: number[] = [];
   const stdin = Object.assign(new EventEmitter(), { isTTY: over.eofDrainMs === undefined });
-  await withEnv({ GBRAIN_HOME: home, GBRAIN_SURFACE: undefined }, () => startRemoteStdioBridge(cfg, {
+  await withEnv({ GBRAIN_HOME: home, GBRAIN_SURFACE: undefined }, () => startRemoteStdioBridge(over.cfg ?? cfg, {
     installFatalHandlers: false, mcpStdio: false, eofDrainMs: over.eofDrainMs ?? 0, ...(over.surface ? { surface: over.surface } : {}), ...(over.advertise ? { advertise: over.advertise } : {}),
     transport: over.transport ?? (() => serverSide),
     lifecycle: { stdin: stdin as never, signals: new EventEmitter() as never, log: (m: string) => { logs.push(m); }, exit: (c?: number) => { exits.push(c ?? 0); },
@@ -268,6 +270,254 @@ describe('request_tools schemas the host describes enter the bridge tool list', 
       } finally { await b.close(); }
     });
   }
+
+  test('GST-4958: non-widenable narrow bridge filters catalogs, resolves {area} locally without an existence oracle, strips hidden did_you_mean, and tolerates malformed groups', async () => {
+    const lockedCfg = { ...cfg, mcp: { allow_session_widen: false } } as unknown as GBrainConfig;
+    const newHostNote = 'Call request_tools {tools: ["name", ...]} for full schemas, {area: "name"} or {detail: "full"} for per-tool summaries, or {surface: "starter"|"full"} to persist a wider tool surface.';
+    const compactPayload = {
+      catalog: [
+        { area: 'pages', one_line: 'Pages.', tools: ['get_page', 'purge_deleted_pages'] },
+        { area: 'admin', one_line: 'Admin.', tools: ['get_health'] },
+        { area: 'schema', one_line: 'Schema.', tools: ['schema_lint'] },
+        { area: 'malformed', one_line: 'Bad.', tools: 'not-an-array' },
+      ],
+      total_tools: 4,
+      note: newHostNote,
+    };
+    const fullPayload = {
+      catalog: [
+        { area: 'pages', one_line: 'Pages.', tools: [{ name: 'get_page', one_line: 'Read.' }, { name: 'purge_deleted_pages', one_line: 'Purge.' }] },
+        { area: 'admin', one_line: 'Admin.', tools: [{ name: 'get_health', one_line: 'Health.' }] },
+        { area: 'schema', one_line: 'Schema.', tools: [{ name: 'schema_lint', one_line: 'Lint.' }] },
+        { area: 'malformed', one_line: 'Bad.', tools: null },
+      ],
+      total_tools: 4,
+      note: newHostNote,
+    };
+    const forwardedArgs: Array<Record<string, unknown>> = [];
+    const b = await startBridge({
+      cfg: lockedCfg,
+      surface: 'starter',
+      forward: async (_c, _n, args) => {
+        forwardedArgs.push(args);
+        if (Array.isArray(args.tools)) {
+          return {
+            content: [{
+              type: 'text',
+              text: JSON.stringify({
+                tools: [],
+                did_you_mean: ['get_health', 'get_page'],
+                catalog: compactPayload.catalog,
+                total_tools: 4,
+                note: `None of the requested names is a tool this connection can call. The closest callable names are in did_you_mean; the catalog lists every tool you can call. ${newHostNote}`,
+              }),
+            }],
+          };
+        }
+        return {
+          content: [{ type: 'text', text: JSON.stringify(args.detail === 'full' ? fullPayload : compactPayload) }],
+        };
+      },
+    });
+    try {
+      const compactRes = body(await b.client.callTool({ name: 'request_tools', arguments: {} }));
+      expect(compactRes.catalog).toEqual([{ area: 'pages', one_line: 'Pages.', tools: ['get_page'] }]);
+      expect(compactRes.total_tools).toBe(1);
+      expect(compactRes.note).not.toContain('{surface:');
+      expect(compactRes.note).toContain('{area:');
+
+      const fullRes = body(await b.client.callTool({ name: 'request_tools', arguments: { detail: 'full' } }));
+      expect(fullRes.catalog).toEqual([{ area: 'pages', one_line: 'Pages.', tools: [{ name: 'get_page', one_line: 'Read.' }] }]);
+      expect(fullRes.total_tools).toBe(1);
+
+      // Visible area drill-down keeps per-tool one_lines (default) or names-only (detail:'summary').
+      const pagesArea = body(await b.client.callTool({ name: 'request_tools', arguments: { area: 'pages' } }));
+      expect(pagesArea.catalog).toEqual([{ area: 'pages', one_line: 'Pages.', tools: [{ name: 'get_page', one_line: 'Read.' }] }]);
+      expect(pagesArea.total_tools).toBe(1);
+      expect(pagesArea.did_you_mean).toBeUndefined();
+      const pagesSummary = body(await b.client.callTool({ name: 'request_tools', arguments: { area: 'pages', detail: 'summary' } }));
+      expect(pagesSummary.catalog).toEqual([{ area: 'pages', one_line: 'Pages.', tools: ['get_page'] }]);
+      expect(pagesSummary.total_tools).toBe(1);
+
+      // Host-only area vs nonexistent area must be byte-identical (zero existence oracle).
+      const hiddenArea = body(await b.client.callTool({ name: 'request_tools', arguments: { area: 'schema' } }));
+      const nonexistentArea = body(await b.client.callTool({ name: 'request_tools', arguments: { area: 'zzqx_nonexistent' } }));
+      expect(hiddenArea).toEqual(nonexistentArea);
+      expect(hiddenArea.catalog).toEqual([{ area: 'pages', one_line: 'Pages.', tools: ['get_page'] }]);
+      expect(hiddenArea.total_tools).toBe(1);
+      expect(hiddenArea.did_you_mean).toBeUndefined();
+
+      // Typo near hidden host area must never suggest it; typo near visible area suggests only visible area.
+      const hiddenTypo = body(await b.client.callTool({ name: 'request_tools', arguments: { area: 'schemz' } }));
+      expect(hiddenTypo.did_you_mean).toBeUndefined();
+      const visibleTypo = body(await b.client.callTool({ name: 'request_tools', arguments: { area: 'pagez' } }));
+      expect(visibleTypo.did_you_mean).toEqual(['pages']);
+
+      // Host did_you_mean on {tools} misses is filtered against allowedOps (hidden get_health stripped).
+      const toolMiss = body(await b.client.callTool({ name: 'request_tools', arguments: { tools: ['get_healt'] } }));
+      expect(toolMiss.did_you_mean).toEqual(['get_page']);
+      expect(JSON.stringify(toolMiss)).not.toContain('get_health');
+
+      // Narrow bridge stripped area before relaying to host.
+      expect(forwardedArgs.every(a => a.area === undefined)).toBe(true);
+    } finally { await b.close(); }
+  });
+
+  test('GST-4958: bridge validates detail before widening, forwards detail with {surface, tools}, and avoids advertising {area}/{detail} on older hosts', async () => {
+    const seenArgs: Array<Record<string, unknown>> = [];
+    const oldHostNote = 'Call request_tools {tools: ["name", ...]} for full schemas, or {surface: "starter"|"full"} to persist a wider tool surface.';
+    const b = await startBridge({
+      surface: 'starter',
+      forward: async (_c, _n, args) => {
+        seenArgs.push(args);
+        return {
+          content: [{ type: 'text', text: JSON.stringify({ catalog: [{ area: 'pages', tools: [{ name: 'get_page', one_line: 'Read.' }] }], total_tools: 1, note: oldHostNote }) }],
+        };
+      },
+    });
+    try {
+      // Older host without {area:} in its note: bridge note does not advertise {area} or {detail}.
+      const oldRes = body(await b.client.callTool({ name: 'request_tools', arguments: {} }));
+      expect(oldRes.note).not.toContain('{area:');
+      expect(oldRes.note).not.toContain('{detail:');
+
+      // Invalid detail with {surface: 'full'} rejects before widening the session.
+      const bad = await b.client.callTool({ name: 'request_tools', arguments: { surface: 'full', detail: 'bogus' } });
+      expect(bad.isError).toBe(true);
+      expect(body(bad).code).toBe('invalid_params');
+      // Session stayed at starter (get_health still refused by bridge).
+      const stillNarrow = await b.client.callTool({ name: 'get_health', arguments: {} });
+      expect(stillNarrow.isError).toBe(true);
+      expect(body(stillNarrow).code).toBe('unknown_tool');
+
+      // Valid {surface: 'full', tools: [], detail: 'full'} widens and forwards detail to host.
+      const ok = await b.client.callTool({ name: 'request_tools', arguments: { surface: 'full', tools: [], detail: 'full' } });
+      expect(ok.isError ?? false).toBe(false);
+      expect(seenArgs[seenArgs.length - 1]).toEqual({ tools: [], detail: 'full' });
+    } finally { await b.close(); }
+  });
+
+  test('GST-4958: narrow bridge strips all-hidden did_you_mean and rewrites note cleanly', async () => {
+    const lockedCfg = { ...cfg, mcp: { allow_session_widen: false } } as unknown as GBrainConfig;
+    const newHostNote = 'Call request_tools {tools: ["name", ...]} for full schemas, {area: "name"} or {detail: "full"} for per-tool summaries, or {surface: "starter"|"full"} to persist a wider tool surface.';
+    const b = await startBridge({
+      cfg: lockedCfg,
+      surface: 'starter',
+      forward: async () => ({
+        content: [{
+          type: 'text',
+          text: JSON.stringify({
+            tools: [],
+            did_you_mean: ['get_health'],
+            catalog: [{ area: 'pages', one_line: 'Pages.', tools: ['get_page'] }],
+            total_tools: 1,
+            note: `None of the requested names is a tool this connection can call. The closest callable names are in did_you_mean; the catalog lists every tool you can call. ${newHostNote}`,
+          }),
+        }],
+      }),
+    });
+    try {
+      const res = body(await b.client.callTool({ name: 'request_tools', arguments: { tools: ['get_healt'] } }));
+      expect(res.did_you_mean).toBeUndefined();
+      expect(res.note).not.toContain('did_you_mean');
+      expect(res.note).toContain('None of the requested names');
+      expect(res.note).not.toContain('{surface:');
+    } finally { await b.close(); }
+  });
+
+});
+
+describe('GST-4958: narrow bridge against real dispatchToolCall', () => {
+  let engine: PGLiteEngine;
+
+  beforeAll(async () => {
+    engine = new PGLiteEngine();
+    await engine.connect({});
+    await engine.initSchema();
+  });
+
+  afterAll(async () => {
+    await engine.disconnect();
+  });
+
+  test('normalizes null/empty optional idioms, preserves sibling/security keys, and honors GBRAIN_MCP_FORCE_SURFACE', async () => {
+    const lockedCfg = { ...cfg, mcp: { allow_session_widen: false } } as unknown as GBrainConfig;
+    const seenCaps: Array<readonly string[] | undefined> = [];
+    const hostForward: Forward = async (_c, name, args, opts) => {
+      seenCaps.push(opts.clientCapabilities);
+      const res = await dispatchToolCall(engine, name, args, {
+        remote: true,
+        transport: 'http',
+        sourceId: 'default',
+        surfaceCeiling: 'full',
+        ...(opts.meta ? { meta: opts.meta } : {}),
+      });
+      return res as CallToolResult;
+    };
+    const b = await startBridge({ cfg: lockedCfg, surface: 'starter', forward: hostForward });
+    try {
+      // Optional null/empty idioms must engage localAreaFilter (no existence oracle, non-empty starter catalog).
+      const control = body(await b.client.callTool({ name: 'request_tools', arguments: { area: 'zzqx_none', detail: null } }));
+      expect(control.total_tools).toBeGreaterThan(20);
+      expect(control.did_you_mean).toBeUndefined();
+      for (const variant of [
+        { area: 'schema', detail: null },
+        { area: 'schema', detail: '' },
+        { area: 'schema', tools: null },
+        { area: 'schema', surface: '' },
+        { area: 'schema', surface: null },
+      ]) {
+        const got = body(await b.client.callTool({ name: 'request_tools', arguments: variant }));
+        expect(got).toEqual(control);
+      }
+
+      // surface: null / '' alone does not hit widenSession invalid_params.
+      const nullSurface = await b.client.callTool({ name: 'request_tools', arguments: { surface: null } });
+      expect(nullSurface.isError ?? false).toBe(false);
+      expect(body(nullSurface).total_tools).toBe(control.total_tools);
+
+      // Sibling unknown keys still reach host strict validation (mutating op rejects unknown params).
+      const unknownKey = await b.client.callTool({ name: 'request_tools', arguments: { area: 'pages', unknown_foo: 1 } });
+      expect(unknownKey.isError).toBe(true);
+      expect(body(unknownKey).code).toBe('invalid_params');
+
+      // Sibling on_behalf_of inside arguments still triggers host fail-closed refusal.
+      const oboInArgs = await b.client.callTool({ name: 'request_tools', arguments: { area: 'pages', on_behalf_of: ['alice-example'] } });
+      expect(oboInArgs.isError).toBe(true);
+      expect(body(oboInArgs).code).toBe('on_behalf_of_in_arguments');
+
+      // Sibling _meta.hot_memory:'off' is preserved through area rewrite.
+      const noHot = await b.client.callTool({ name: 'request_tools', arguments: { area: 'pages', _meta: { hot_memory: 'off' } } });
+      expect(noHot.isError ?? false).toBe(false);
+      expect((noHot._meta as Record<string, unknown> | undefined)?.brain_hot_memory).toBeUndefined();
+
+      // Upgraded bridge advertises compact-catalog capability so upgraded hosts serve compact string[] catalogs.
+      expect(seenCaps.length).toBeGreaterThan(0);
+      for (const caps of seenCaps) expect(caps).toEqual(['compact-catalog']);
+    } finally { await b.close(); }
+
+    // Widenable bridge accepts detail: null / '' with {surface: 'full'}.
+    const wide = await startBridge({ surface: 'starter', forward: hostForward });
+    try {
+      const rNull = await wide.client.callTool({ name: 'request_tools', arguments: { surface: 'full', detail: null } });
+      expect(rNull.isError ?? false).toBe(false);
+      expect(body(rNull).surface).toBe('full');
+      const rEmpty = await wide.client.callTool({ name: 'request_tools', arguments: { surface: 'full', detail: '' } });
+      expect(rEmpty.isError ?? false).toBe(false);
+    } finally { await wide.close(); }
+
+    // GBRAIN_MCP_FORCE_SURFACE=starter with default allow_session_widen=true filters catalog and {area} locally.
+    await withEnv({ GBRAIN_MCP_FORCE_SURFACE: 'starter' }, async () => {
+      const clamped = await startBridge({ surface: 'starter', forward: hostForward });
+      try {
+        const schemaRes = body(await clamped.client.callTool({ name: 'request_tools', arguments: { area: 'schema' } }));
+        const noneRes = body(await clamped.client.callTool({ name: 'request_tools', arguments: { area: 'zzqx_none' } }));
+        expect(schemaRes).toEqual(noneRes);
+        expect(schemaRes.total_tools).toBeGreaterThan(20);
+        expect(schemaRes.note).not.toContain('{surface:');
+      } finally { await clamped.close(); }
+    });
+  }, 60_000);
 });
 
 describe('core surface bridge enforces parameter narrowing and omits request_tools hints', () => {
