@@ -18,12 +18,12 @@
  * ids the client chose (served/remote-fact-guard.ts) check each id against the facts the caller may read the same way. The guest marks read
  * also admits a soft-deleted page the caller may read (coordinator ruling EMBER-L3-g1-cap:1313-PST, note 3a).
  *
- * Two members answer by their output or their lookup form, not by page ids: `nextLivePageAfter` (served/remote-scan-guard.ts) steps
- * past pages the caller may not read, and `readAccessMembers` answers one member by id and refuses the list and email forms, which
- * would hand a remote caller the member directory.
+ * One member answers by its output, not by page ids: `nextLivePageAfter` (served/remote-scan-guard.ts) steps past pages the caller
+ * may not read. `readAccessMembers` (which answers one member by id and refuses the list and email forms, as they would hand a
+ * remote caller the member directory) is a scope of served/remote-identity-scope.ts, in ARG_SCOPES.
  *
  * The members whose page privacy, fact visibility, sources or row locks come from arguments the client chose
- * (served/remote-arg-scope.ts ARG_SCOPES: getPage and the members of the A1 pin file that slices g0 to g3 guard) run with the
+ * (served/remote-arg-scope.ts ARG_SCOPES: getPage and the members of the A1 pin file that slices g0 to g4 guard) run with the
  * server's page policy and the claim's source grant instead; a page id or ref outside that grant is left out.
  *
  * A local caller's call, and every member off the table, runs unchanged.
@@ -76,7 +76,6 @@ export function remoteMemberPolicy(engine: object, member: string, method: Membe
   if (scoped) return scoped;
   // Output-aware guards (served/remote-scan-guard.ts): the answer, not the arguments, is checked.
   if (member === 'nextLivePageAfter') return (...args) => (isRemoteCaller() ? nextReadablePage(engine, plain)(...args) : plain(...args));
-  if (member === 'readAccessMembers') return async (...args) => (isRemoteCaller() && !byMemberId(args[0]) ? Promise.reject(directoryRefused()) : plain(...args));
   // The fact-id pre-check (served/remote-fact-guard.ts): memory_recall's date and own-page reads name fact ids the client chose.
   const factGuarded = remoteFactIdGuard(engine, member, plain, isRemoteCaller);
   if (factGuarded) return factGuarded;
@@ -125,16 +124,6 @@ async function readableVersions(engine: BrainEngine, ref: { source_id: string; s
   const ids = new Set(visible.map(v => Number(v.id)));
   const firstHidden = rows.findIndex(r => !ids.has(Number((r as { id?: unknown }).id)));
   return firstHidden === -1 ? rows : rows.slice(0, firstHidden);
-}
-
-/** The one lookup form a remote caller may make of the member table: one member by id (household placement reads the member each stored reader names). */
-const byMemberId = (by: unknown): boolean => typeof by === 'object' && by !== null && typeof (by as { id?: unknown }).id === 'string'
-  && !('email' in by) && !('includeRemoved' in by);
-
-function directoryRefused(): Error {
-  return opError('permission_denied', 'The member directory read was refused: a remote caller reads one member by id, never the list or an email lookup, so nothing was read.',
-    'A remote caller names a member id; this is a client bug if it repeats.',
-    { reason: 'member_directory_out_of_scope', retryable: false, detail: 'member=readAccessMembers via=served form=list_or_email read=nothing' });
 }
 
 function refused(member: string, guard: PageIdGuard, count: number, why: string): Error {

@@ -474,10 +474,10 @@ weights of the pages they may read and store their retrieval event for the claim
     snapshots before the first one the caller's own versions read (`getVersions` with `excludePrivate`) does not list, so
     a private draft of a page made public later does not cross.
   - `ARG_SCOPES` (served/remote-arg-scope.ts): the members whose page policy, sources or row locks come from arguments
-    the client chose run with the server's page policy and the claim's source grant (slices g0, g1, g2 and g3, below).
+    the client chose run with the server's page policy and the claim's source grant (slices g0, g1, g2, g3 and g4, below).
   - Output guards: `nextLivePageAfter` steps past pages the caller may not read (at most 1,000 steps and the read
-    deadline, then `scan_gap_hidden`, served/remote-scan-guard.ts); `readAccessMembers` answers by member id only and
-    refuses the list and email forms (`member_directory_out_of_scope`).
+    deadline, then `scan_gap_hidden`, served/remote-scan-guard.ts). `readAccessMembers` is an `ARG_SCOPES` member since
+    slice g4: it still refuses the list and email forms (`member_directory_out_of_scope`) and answers by member id only.
 - Served at in-process parity with its arguments trusted. The client chooses scope arguments the server does not check
   (for example `excludePrivate`, `sourceIds`, page or fact ids). Each such member is a row of
   `test/fixtures/served-member-lists/a1-arg-guards.tsv` with its hazard in one line.
@@ -746,6 +746,34 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
     slug check), the unlimited reads filtered after the read (`listLivePageTitles`, `listPageAliasNames`,
     `readPageAliasRows`, `readTextMentionPages`, `readEntityIdentityIdsForPages`) and the belief history slug check.
     The six natively filtered members are not under it.
+- Slice g4, part 1 (group F, three rows of a1-arg-guards.tsv; `test/rust-served-a1-g4-rules.serial.test.ts`, both routes
+  and both call paths) guards the three reads that name a member, a credential or a write request
+  (served/remote-identity-scope.ts, joined to `ARG_SCOPES`). The caller's identity is never taken from the call: the
+  claim's client id is the credential the server checked, and its bound member and groups are read from the member
+  tables as the caller's access record is built in process (`memberIdentityFor`). A `local` claim, a credential bound to
+  no member, a disabled one and a call with no claim read as nobody. The scopes are:
+  - `readFolderAccess(readers)`: the readers are the ones the client named that the caller's bound identity holds. Only
+    the rules and coverage rows of granted sources are sent, each rule showing only the readers the caller holds, so no
+    member id or group of another reader crosses. A call with no grant gets the unreadable-rulebook row alone, which the
+    caller's record reads as nothing satisfied and everything covered (the caller already reads any error as that).
+  - `readAccessMembers(by)`: one member by id, and the list and email forms refused for every caller, a call with no
+    claim included. The caller's own row is sent whole. Another member's row is sent, with no email, only when a live
+    page that the caller may read, in a granted source, names that member as a reader (household placement); else no
+    row.
+  - `readWriteAttributionNames(ids)`: each of the four id lists is a list of at most 1024 strings (`invalid_argument`,
+    `too_many_ids`). A request id must name a request of a page the caller may read, and a principal id must be the
+    caller's own credential or the principal of such a request; any other id refuses the whole call
+    `permission_denied`/`read_out_of_scope` before the member runs, so no name of an unprovable id is sent. A call with no
+    claim and any id is refused; a call with no id gets empty lists.
+  - Losses, each failing closed: an on-behalf-of or attested caller (an audience) gets fewer satisfied folder rules
+    through a served client, and a `local` claim (a stdio process on the owner socket) reads as nobody, because the
+    server knows neither the audience nor the `--stdio-member`; a member named by more than 201 pages, most of them hidden
+    or outside the grant, may not be answered even when one readable page names it, and a reader that is a group alone
+    is not answered; another member's groups, kind and disabled and labelled-only marks are still sent with its row; a
+    write receipt with no request on record (a maintenance write, or a request compacted away) makes the whole remote
+    `get_write_attribution` read refuse, and so does a request of a page the caller may not read or has deleted.
+    Versions are not mapped: no member names the page of a principal's version, so the attribution is provable through
+    requests only.
 
 The lock also holds while any member of `OWNER_IPC_REMOTE_HAND_READS` (the hand reads, which a remote caller sends with
 arguments it chose) has no class in `test/fixtures/served-member-lists/a1-hand-reads.tsv`. A class needs its evidence:

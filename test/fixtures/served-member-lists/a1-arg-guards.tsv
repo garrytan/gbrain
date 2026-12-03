@@ -111,12 +111,10 @@ loadContradictionsTrend	contradiction data; no remote need
 pageCollapseFacts	client picks page id; the server does not check that the caller may read those pages
 pagesLinkingTo	client picks page ids; exposes linking slugs
 projectionRebuildProgress	progress counters only; counted across every source and private page, with the scope the client chose
-readAccessMembers	by-id form answers for any id the client names (display_name, email, kind, groups): household placement looks up stored reader ids, so it cannot be limited to the caller; the list and email forms are refused
 readAccessTokenWriteGrant	answers the scopes, source grant and revocation of any client-named legacy token; the server guard (served/remote-arg-scope.ts) refuses any token but the caller's own, row kept by ruling EMBER-L3-g1-split:1727-PST
 readAdmissionSource	answers the local path, kind, role and guest settings of any source the client names; the server guard (served/remote-arg-scope.ts) answers null for a source outside the grant, row kept by ruling EMBER-L3-g1-split:1727-PST
 readCycleLocks	operator job state; no remote need
 readEmbeddingStateCounts	aggregate counts only; counted across every source and private page, with the scope the client chose
-readFolderAccess	readers is a client argument and coverage rows are not filtered to readable sources; pin readers to the caller's bound identity
 readGuestRefPages	guest ref pages by ids and keys the client chose, soft-deleted pages included; the server guard (served/remote-arg-scope.ts) narrows them to the grant and forces the caller's page policy, row kept by ruling EMBER-L3:0912-PST
 readHeldCoverageRows	sync hold rows; no remote need
 readHeldHitRows	page ids and source ids are client arguments; limit them to pages and sources the caller may read
@@ -140,7 +138,6 @@ readSegmentTexts	client picks content hashes; no page binding
 readSourceMembership	tells whether any client-named source exists, its incarnation and whether it is archived; the server guard (served/remote-arg-scope.ts) answers null for a source outside the grant, row kept by ruling EMBER-L3-g1-split:1727-PST
 readSourcesNotReadable	the readable set and `excludePrivate` come from the client; the server guard (served/remote-arg-scope.ts) reads the grant as the readable set and sets excludePrivate, row kept by ruling EMBER-L3-g1-split:1727-PST
 readTransactionSettings	operator settings; no remote need
-readWriteAttributionNames	the request, OAuth client, token and local writer ids are client arguments; the operation, client name, token name and writer lane come back for any id named
 readWriteRequestsByRequestIds	the principal comes from the client, so a caller could read the write requests of another principal; the server guard (served/remote-arg-scope.ts) refuses any principal but the caller's own, row kept by ruling EMBER-L3-g1-split:1727-PST
 readWriterSlugFence	the principal comes from the client, so a caller could read another OAuth client's or local writer's slug fence; the server guard (served/remote-arg-scope.ts) refuses any principal but the caller's own, row kept by ruling EMBER-L3-g1-split:1727-PST
 relationalChainHop	client picks page ids; the server does not check that the caller may read those pages

@@ -312,7 +312,7 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
       request: await both('readWriteAttributionNames', [ids({ requestIds: [REQ.open!] })], alice, names),
       requestAndItsPrincipal: await both('readWriteAttributionNames', [ids({ requestIds: [REQ.open!], legacyTokenIds: [tokenIds.alice!] })], alice, names),
       ownCredentialAlone: await both('readWriteAttributionNames', [ids({ legacyTokenIds: [tokenIds.alice!] })], alice, names),
-      teamRequestAndPrincipal: await both('readWriteAttributionNames', [ids({ requestIds: [REQ.team!, REQ.open!], legacyTokenIds: [tokenIds.bob!, tokenIds.alice!] })], alice, names),
+      teamRequestAndPrincipal: await both('readWriteAttributionNames', [ids({ requestIds: [REQ.team!, REQ.open!], legacyTokenIds: [tokenIds.bob!, tokenIds.alice!] })], bob, names),
       nothingAsked: await both('readWriteAttributionNames', [ids()], alice, same),
       nothingAskedNoClaim: await both('readWriteAttributionNames', [ids()], null, same),
     }).toEqual({
@@ -343,7 +343,7 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
       principalWithNoClaim: await both('readWriteAttributionNames', [ids({ legacyTokenIds: [tokenIds.alice!] })], null, names),
       unboundOwnRequest: await both('readWriteAttributionNames', [ids({ requestIds: [REQ.hush!] })], unbound, names),
     };
-    expect(refused).toEqual(Object.fromEntries(Object.keys(refused).map(k => [k, twice(OUT)])));
+    expect(refused as Record<string, unknown>).toEqual(Object.fromEntries(Object.keys(refused).map(k => [k, twice(OUT)])));
   });
 
   test('the write attribution names refuse a field that is no list of strings, a list of more than 1024 ids, and an id list that is no record, before any read, on both routes', async () => {
@@ -365,11 +365,17 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
     });
   });
 
-  test('an owner-bound caller with a grant of every source reads every request and principal of the pages it may read as in process, on both routes', async () => {
-    const asked = ids({ requestIds: [REQ.open!, REQ.hush!, REQ.team!, REQ.away!], legacyTokenIds: [tokenIds.alice!, tokenIds.dana!, tokenIds.bob!], oauthClientIds: ['g4-client-away'] });
+  test('an owner-bound caller with a grant of every source reads the requests and principals of the pages it may read as in process, and no other, on both routes', async () => {
+    // Dana is the brain owner here, and the owner reads no page that names other readers: dana reads the two pages that name her.
+    const asked = ids({ requestIds: [REQ.hush!, REQ.team!], legacyTokenIds: [tokenIds.dana!, tokenIds.bob!] });
     const inProcess = names(await owner.readWriteAttributionNames(asked as never));
-    expect((inProcess as { requests: string[] }).requests.length).toBe(4);
+    expect((inProcess as { requests: string[] }).requests.length).toBe(2);
     expect(await both('readWriteAttributionNames', [asked], dana, names)).toEqual(twice(inProcess));
+    expect({
+      requestOfAPageNamingOthers: await both('readWriteAttributionNames', [ids({ requestIds: [REQ.open!] })], dana, names),
+      requestOfAnotherSource: await both('readWriteAttributionNames', [ids({ requestIds: [REQ.away!] })], dana, names),
+      principalOfAHiddenRequest: await both('readWriteAttributionNames', [ids({ legacyTokenIds: [tokenIds.alice!] })], dana, names),
+    }).toEqual({ requestOfAPageNamingOthers: twice(OUT), requestOfAnotherSource: twice(OUT), principalOfAHiddenRequest: twice(OUT) });
   });
 
   test('a cancelled attribution read stops before it reads a request', async () => {

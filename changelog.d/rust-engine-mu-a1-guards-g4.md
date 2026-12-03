@@ -1,0 +1,11 @@
+**A remote caller on a served Rust brain can no longer read other members' folder rules, member rows or write attribution names that it has no page to prove.**
+
+### Fixed
+- A remote folder access read now takes its readers from the member the caller's credential is bound to, not from the list the client sent, so a client can no longer ask for the rules of another member or group. Only the rules and coverage of sources the caller is granted are sent, and each rule shows only the readers the caller holds. A call with no member claim reads as nobody, with every folder covered.
+- A remote member directory read answers one member by id and still refuses the list and email forms. It now sends a member's row only for the caller itself, or for a member that a page the caller may read names as a reader, and without that member's email. Every other id answers no row.
+- A remote write attribution read now refuses, with `read_out_of_scope`, any request id that is not a request of a page the caller may read, and any client, token or writer id that is neither the caller's own credential nor the principal of such a request. Before, any id returned its operation, client name, token name or writer lane. Each list takes at most 1024 strings (`invalid_argument`, `too_many_ids`), and a call with no member claim and any id is refused.
+
+### Known losses (they fail closed)
+- A caller that reads on behalf of someone else, or as an attested actor, gets fewer folder rules through a served client, since the server cannot know the audience. A stdio process on the owner socket reads as bound to nobody, because its `--stdio-member` is not known to the server.
+- A member named as a reader by more than 201 pages, most of them hidden or outside the caller's sources, may be answered with no row even when one readable page names it. A reader that is a group alone is not answered. The rows still carry that member's groups, kind and disabled mark.
+- A write receipt with no request on record (a maintenance write, or a request compacted away) makes the whole remote write attribution read refuse. So does a request of a page the caller may not read or has deleted. An attribution is proved through requests only, since no read maps a principal to its page versions.

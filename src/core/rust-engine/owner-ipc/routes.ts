@@ -160,7 +160,7 @@ export const OWNER_IPC_REMOTE_TYPED_READS: readonly string[] = [
   'readSegmentedPageHead', 'readSegmentedVersionBodyBytes', 'readSegmentRegions', 'scanExactBatch',
   // served-remote-context-reads: a remote get_write_attribution on a page names its first writer from the page's oldest
   // version (readOldestVersionAttribution answers only a page id the caller may read) and names each writer
-  // (readWriteAttributionNames, ids trusted: a row of a1-arg-guards.tsv).
+  // (readWriteAttributionNames, whose request and principal ids the server checks: served/remote-identity-scope.ts).
   'readOldestVersionAttribution', 'readWriteAttributionNames',
   // served-remote-g1-search-probes (lane L3 S4, group 1): a remote search or query probes the page types of its `types` filter
   // and the target of its explain_target before it ranks, under the caller's read scope.
@@ -198,7 +198,7 @@ export const OWNER_IPC_REMOTE_TYPED_READS: readonly string[] = [
   // Both operations also needed members no group served yet (readReferrerGroupRows, readReferrerTypes), so the proof calls the loaders.
   'listRelationshipNoteRows', 'listRecordMetadataRows',
   // served-remote-g1-household-members: a remote household_due reads the member each stored reader names (readAccessMembers by id only;
-  // served/remote-member-policy.ts refuses the list and email forms). The operation also needs listActiveAccessMembers (brainServes),
+  // served/remote-identity-scope.ts refuses the list and email forms and answers the caller's own row or a member a readable page names). The operation also needs listActiveAccessMembers (brainServes),
   // which no group serves yet.
   'readAccessMembers',
   // served-arg-reads-entity, served-arg-reads-facts, served-arg-reads-search, served-arg-reads-relaxed (served, both routes):

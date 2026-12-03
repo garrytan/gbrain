@@ -1,6 +1,6 @@
 /**
  * The brain server's scope for a remote caller's member call whose privacy, sources or row locks come from arguments the
- * client chose (lane L3, slices h0, g0, g1, g2 and g3; coordinator rulings EMBER-L3-a1-hand, EMBER-L3-a1-guards, EMBER-L3-noclaim and
+ * client chose (lane L3, slices h0, g0, g1, g2, g3 and g4; coordinator rulings EMBER-L3-a1-hand, EMBER-L3-a1-guards, EMBER-L3-noclaim and
  * EMBER-L3-served-findings). The server does not
  * trust those arguments. Before the member runs, it sets them from the call's frame:
  *  - every member's page privacy flag (`excludePrivate`) is the remote page privacy flag: true when the client sent
@@ -60,6 +60,11 @@
  * `readPageAliasRows`, `readTextMentionPages`, `readEntityIdentityIdsForPages`) have no limit, so they drop the rows
  * of unreadable pages after the read and no hidden row displaces a readable one. The identity read also sends no stored group id (`groupIdsOfTheAnswer`): the id of an
  * automatic group hashes every member, so each remote row carries an id of the answer's own.
+ * Slice g4 adds the three reads of group F that name a member, a credential or a write request (remote-identity-scope.ts,
+ * joined to this table): the folder access read takes its readers from the caller's bound identity and sends the rules and
+ * coverage of granted sources only, the member directory read answers one member by id (the caller's own row, or a member
+ * a page the caller may read names, without the email), and the write attribution names answer only a request of a page
+ * the caller may read and the principals of those requests and the caller's own credential; any other id refuses the call.
  * Every list of a remote call is bounded before a scope reads for it (`boundedClientLists`): at most 16384 distinct entries, no
  * string in a list over 4096 bytes and 16 MiB of strings in all; a prefix read takes at most 64 patterns and the seed read at most 64 types.
  * A belief history read is judged by the store in the read itself (by the rule the caller's own reader applies, belief/history.ts
@@ -88,10 +93,11 @@ import { opError } from '../../ops/contract.ts';
 import { throwIfRequestAborted } from '../../request-signal.ts';
 import { remoteVisibleBeliefRows, type RemoteBeliefRowFields } from '../../belief/history.ts';
 import type { BrainEngine } from '../../engine.ts';
+import { identityScopes } from './remote-identity-scope.ts';
 
 type Member = (...args: unknown[]) => Promise<unknown>;
 type Raw = Record<string, unknown>;
-type Grant = ReadonlySet<string>;
+export type Grant = ReadonlySet<string>;
 
 /**
  * A scope's verdict: the arguments the member runs with (and, when the scope changed the positions an answer row names,
@@ -110,7 +116,17 @@ export type CallRoute = 'served' | 'socket';
  */
 type Call = { route: CallRoute | undefined; floor: boolean };
 /** One member's scope for a remote caller with source grant `grant`, for the call `call`. */
-type ArgScope = (engine: BrainEngine, grant: Grant, args: unknown[], call: Call) => Promise<Verdict> | Verdict;
+export type ArgScope = (engine: BrainEngine, grant: Grant, args: unknown[], call: Call) => Promise<Verdict> | Verdict;
+/** The helpers the scopes of remote-identity-scope.ts share with this table (that module imports only this file's types). */
+export interface ScopeKit {
+  obj: (given: unknown) => Raw;
+  strings: (given: unknown) => string[];
+  stringList: (member: string, what: string, given: unknown, noun: string, most?: number) => string[];
+  refusedForm: (member: string, what: string, reason: string, why: string) => Error;
+  readableRefKeys: (engine: BrainEngine, grant: Grant, refs: readonly { source_id: string; slug: string }[]) => Promise<Set<string>>;
+  run: (...args: unknown[]) => Verdict;
+  empty: (answer: unknown) => Verdict;
+}
 
 /** The source grant of the current claim: its non-empty allowlist, else its scalar source; null with no claim. */
 export function grantedSources(): Grant | null {
@@ -688,6 +704,8 @@ const ownerOnlyMark = (answer: unknown): unknown =>
 
 /** The closed table: members whose privacy or sources come from arguments a remote client chose. */
 const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
+  // Slice g4: the folder access, member directory and write attribution reads (remote-identity-scope.ts).
+  ...identityScopes({ obj, strings, stringList, refusedForm, readableRefKeys, run, empty }),
   getPage: (_e, grant, [slug, opts, ...rest], { floor }) => {
     const narrowed = narrowSources(obj(opts), grant);
     if (!narrowed) return empty(null);
