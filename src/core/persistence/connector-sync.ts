@@ -1062,9 +1062,8 @@ export class ManagedConnectorSync {
   async publishHolds(empty: Record<string, unknown>, holds: unknown, extra: Record<string, unknown> = {}): Promise<boolean> {
     this.lastSaveCommitted = this.lastSaveFresh = false; if (this.resetRequested || this.stopped) return false;
     // #9681: holds build on the committed cursor, so the staged saves publish first; a cursor save in flight holds them for the next run.
-    try { await this.publishStaged(); } catch { return false; } finally { this.lastSaveCommitted = this.lastSaveFresh = false; }
-    this.staged = [];
-    if (this.inflight) { this.inflight.fresh = false; return false; }
+    try { await this.publishStaged(); } catch { return false; } finally { this.lastSaveCommitted = this.lastSaveFresh = false; this.staged = []; if (this.inflight) this.inflight.fresh = false; }
+    if (this.inflight) return false;
     const committed = (this.checkpoint[0] as { state?: Record<string, unknown> | null } | undefined)?.state ?? null;
     const state = { ...empty, ...(committed ?? {}), ...extra, item_holds: holds };
     if (digest({ ...(committed ?? {}), item_holds: committed?.item_holds ?? { version: 1, items: {} } }) === digest({ ...(committed ?? {}), ...extra, item_holds: holds })) return true;

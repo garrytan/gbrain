@@ -524,20 +524,21 @@ async function runLinkContacts(engine: BrainEngine, args: string[]): Promise<voi
   if (!sourceId || (apply && unlink)) { console.error(`gbrain dedupe link-contacts: pass --source <id>, with at most one of --apply and --unlink.\n\n${HELP}`); setCliExitVerdict(2); return; }
   await assertGoogleSource(engine, 'link-contacts', sourceId);
   if (unlink) {
-    const unlinked = await withRefreshingLock(engine, syncLockId(sourceId), async () => {
+    const unlinked = await withRefreshingLock(engine, syncLockId(sourceId), async (signal) => {
+      signal.throwIfAborted();
       await engine.setConfig(IDENTITY_LINKS_CONFIG_KEY, 'off');
-      return unlinkGoogleContacts(engine, sourceId);
+      return unlinkGoogleContacts(engine, sourceId, signal);
     });
     if (json) console.log(JSON.stringify({ source_id: sourceId, mode: 'unlink', unlinked, identity_links: 'off' }, null, 2));
     else console.log(`Removed the links of ${unlinked} contact page(s) of ${sourceId} and set ${IDENTITY_LINKS_CONFIG_KEY} off; syncs no longer link contacts.`);
     return;
   }
-  const runLink = async () => {
-    const c = await linkGoogleContacts(engine, sourceId, { apply, listReviews: json && !apply });
-    if (apply) await engine.setConfig(IDENTITY_LINKS_CONFIG_KEY, 'on');
+  const runLink = async (signal?: AbortSignal) => {
+    const c = await linkGoogleContacts(engine, sourceId, { apply, listReviews: json && !apply, ...(signal ? { signal } : {}) });
+    if (apply) { signal?.throwIfAborted(); await engine.setConfig(IDENTITY_LINKS_CONFIG_KEY, 'on'); }
     return c;
   };
-  const counts = apply ? await withRefreshingLock(engine, syncLockId(sourceId), runLink) : await runLink();
+  const counts = apply ? await withRefreshingLock(engine, syncLockId(sourceId), (signal) => runLink(signal)) : await runLink();
   if (json) { console.log(JSON.stringify({ source_id: sourceId, mode: apply ? 'apply' : 'dry_run', ...counts, ...(apply ? { identity_links: 'on' } : {}) }, null, 2)); return; }
   const would = apply ? '' : 'would be ';
   console.log([

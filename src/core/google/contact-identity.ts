@@ -157,9 +157,11 @@ export async function unlinkGoogleContactPage(engine: BrainEngine, sourceId: str
 }
 
 /** Remove every link this source made, and its waiting reviews. Returns how many contact pages were unlinked. */
-export async function unlinkGoogleContacts(engine: BrainEngine, sourceId: string): Promise<number> {
+export async function unlinkGoogleContacts(engine: BrainEngine, sourceId: string, signal?: AbortSignal): Promise<number> {
   const ours = (await listEntityIdentities(engine, { sourceId })).filter(m => m.established_by === GOOGLE_CONTACTS_LINK_ORIGIN && !m.canonical);
-  for (const m of ours) await unlinkContact(engine, m.entity_id, m.slug, sourceId, GOOGLE_CONTACTS_LINK_ORIGIN);
+  let n = 0;
+  for (const m of ours) { signal?.throwIfAborted(); await unlinkContact(engine, m.entity_id, m.slug, sourceId, GOOGLE_CONTACTS_LINK_ORIGIN); n++; }
+  signal?.throwIfAborted();
   await writeIdentityReviews(engine, sourceId, []);
-  return ours.length;
+  return n;
 }
