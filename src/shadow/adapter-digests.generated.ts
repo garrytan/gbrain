@@ -173,7 +173,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/embedding-install.ts", "bc01909944e9c5fc74207351687232dda2f4124724823a8c70767a3f3d53c53f"],
 
-  ["store-members/embeddings.ts", "be9c00f5ec777af37cd5de5e7e22b79acfc73f1162aa8d0286ed25bccd8ce923"],
+  ["store-members/embeddings.ts", "f14c0ec965d3e9a2884c2e808e1c9ba7bf21c695fe29edb3a8fa8370d9d1d74b"],
 
   ["store-members/engine-migration.ts", "71e230c057194daa3683fc609df1176e5ad6e53f1c7488a9d0f4163b675faae7"],
 
