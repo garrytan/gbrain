@@ -106,6 +106,7 @@ test/conversation-facts-outcome-marker-purge-7778.test.ts
 test/conversation-facts-oversized-sidecar.test.ts
 test/conversation-facts-purged-claim-7438.test.ts
 test/conversation-facts-soft-expire-10443.test.ts
+test/conversation-owner-guard-gst3216.test.ts
 test/cycle-synthesize-summary-derivation-10662.test.ts
 test/cycle-world-fence-rows.test.ts
 test/cycle/derived-write-through-commit.test.ts
@@ -249,6 +250,8 @@ test/facts-future-valid-from-gst3170.test.ts
 test/facts-home-review-gst2492.test.ts
 test/facts-insert-guards-7105.test.ts
 test/facts-publication-large-fence-6898.test.ts
+test/facts-relink-owner-gst3216.test.ts
+test/facts-subject-infer-10895.test.ts
 test/facts-subject-infer-7405.test.ts
 test/facts-unknown-event-date-10288.test.ts
 test/federation-exposure-private-9068.test.ts
@@ -332,6 +335,7 @@ test/hold-page-id-postgres.test.ts
 test/holding-page-saves-gst2497.test.ts
 test/holding-read-transient-gst2667.test.ts
 test/hosted-repo-g7b2.test.ts
+test/identity-backfill-gst3216.test.ts
 test/ignored-privacy-labels.test.ts
 test/imessage-owned-folder.test.ts
 test/import-file-result-callback-gbra130.test.ts
@@ -543,6 +547,7 @@ test/orphan-effect-diagnostics-7985.test.ts
 test/overwritten-edits-6712.test.ts
 test/owned-folder-guards.test.ts
 test/owner-facts-d1-gst2346.test.ts
+test/owner-facts-review-gst3216.test.ts
 test/owner-identity.test.ts
 test/owner-label-guard.test.ts
 test/owner-member-boundary.test.ts
@@ -650,6 +655,7 @@ test/pathological/h2-git-effect-moved-remote.test.ts
 test/pathological/h3-chronicle-partial-generation.test.ts
 test/pathological/h4-conversation-facts-zero-yield.test.ts
 test/pathological/h5-atoms-restore.test.ts
+test/pathological/h6-managed-atom-retirement-safety-10922.test.ts
 test/pathological/lp-a-segmented-mirror.test.ts
 test/pathological/lp-b-transient-retry-budget.test.ts
 test/pathological/lp-c-publication-ceiling-retry.test.ts

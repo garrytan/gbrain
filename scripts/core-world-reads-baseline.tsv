@@ -487,6 +487,7 @@ src/core/google-socket/server.ts	fs_import	1	W7: filesystem boundary moves to th
 src/core/google-socket/server.ts	process_global	3	W7: process-wide effects move to src/cli (server euid for peer checks, like cli-socket/server.ts)
 src/core/google/access.ts	process_env	1	W6: settings plane out of the core
 src/core/google/access.ts	spawn_import	1	W7: process-wide effects move to src/cli
+src/core/google/base-url.ts	process_env	1	W6: loopback-only DTU test override (GBRAIN_GOOGLE_API_BASE_URL); settings plane out of core (GST-4863)
 src/core/google/file-modes.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/google/gbrainio-gmail.ts	spawn_import	1	W7: process-wide effects move to src/cli (runs the gbrainio command line the source names, as access.ts runs --token-command)
 src/core/google/google-source.ts	fs_import	1	W7: filesystem boundary moves to the local app
@@ -512,6 +513,8 @@ src/core/harness/shared-skills.ts	fs_import	1	W7: filesystem boundary moves to t
 src/core/harness/status.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/health-memo.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/health-memo.ts	process_env	2	W6: settings plane out of the core
+src/core/identity/speaker-backfill.ts	fs_import	1	W7: filesystem boundary moves to the local app (GST-3216 PR 2b reads/writes connector-owned markdown files to splice speaker_owner and verify SHA-256 against the DB snapshot)
+src/core/identity/speaker-backfill.ts	process_env	4	W7: the commit-lock marker (COMMIT_LOCK_ENV) exported to commitAndPush while the lock is held, as in access/policy-git.ts and entities/identity-decisions.ts; it moves with the filesystem boundary
 src/core/image-asset-resolver.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/import-checkpoint.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/import-file.ts	fs_import	1	W7: filesystem boundary moves to the local app
@@ -1070,7 +1073,7 @@ src/core/setup/skills-block.ts	module_collection	1	W6: per-engine state, or mark
 src/core/setup/skills-block.ts	process_env	1	W6: settings plane out of the core
 src/core/setup/skills-block.ts	spawn_import	1	W7: process-wide effects move to src/cli
 src/core/setup/turn-hook-check.ts	fs_import	1	W7: filesystem boundary moves to the local app
-src/core/setup/turn-hook-check.ts	process_env	4	W6: settings plane out of the core
+src/core/setup/turn-hook-check.ts	process_env	3	W6: settings plane out of the core
 src/core/setup/turn-hook-check.ts	spawn_import	1	W7: process-wide effects move to src/cli
 src/core/setup/turn-hook.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/setup/turn-hook.ts	spawn_import	1	W7: process-wide effects move to src/cli

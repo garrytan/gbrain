@@ -158,7 +158,7 @@ and gives the harness's own load line; Codex lines also carry the SKILL.md path.
 The lane always exits 0 and prints nothing when it cannot deliver:
 
 - **Deadline:** 50 ms for the turn (100 ms when the turn's catalogs hold
-  more than 500 skills in all, by their build receipts), counted from the moment the ranking
+  more than 200 skills in all, by their build receipts), counted from the moment the ranking
   worker thread has loaded and the hook's input has been read, plus at most
   250 ms for both. A cold machine can take most of 50 ms just to load the
   worker (measured: up to about 50 ms on an idle 4-core machine with an empty
@@ -319,8 +319,9 @@ workspace under `tools.fs.workspaceOnly`, or anywhere in a sandbox), the
 block leads with `skills_read` instead. A turn whose run OpenClaw already ended (its
 `assertActive` check throws) commits nothing toward the session. Ranking runs
 in a worker thread with a 50 ms deadline, or 100 ms while the agent's catalog
-holds more than 500 skills (read from its build receipt, so the deadline
-follows skills added or removed without rerunning setup): a miss injects nothing, commits
+holds more than 200 skills (read from its build receipt, so the deadline
+follows skills added or removed without rerunning setup), plus `router_timeout_ms` and
+100 ms while the [model picker](#model-picker-opt-in) is opted on for OpenClaw: a miss injects nothing, commits
 nothing and is logged as `timeout`; three misses in a row restart the worker.
 A retried attempt of the same run (same `runId`, or the same message id when
 OpenClaw sends one) resolves nothing new and commits nothing again: it gets
@@ -407,7 +408,8 @@ way every lane does, so a bad value makes setup refuse with
 the next `gbrain setup openclaw`.
 
 Each turn appends one line (agent, outcome, duration, error code, arm,
-suggested ids, the session class and each suggestion's OpenClaw source; never
+suggested ids, the timing split (`worker_wait_ms`, `rank_ms`, and `cold` for the first resolve after worker spawn or index reload), the session class, each suggestion's OpenClaw source and, with
+the model picker on, `router`, which `gbrain doctor` counts; never
 turn text) to `skill-index/logs/openclaw-<date>.jsonl`, and a `read` line
 when the model opens a skill, by `skills_read` or by `read` of its
 `SKILL.md` path, directly or through `dispatch_action` (counted once),
@@ -662,7 +664,7 @@ Pi does not show the model on that run (not loaded, or
 
 Ranking runs in a worker thread. A run waits at most 150 ms while the worker
 starts (the first run of a `pi -p` process) and 50 ms after that (100 ms
-over a catalog of more than 500 skills); a miss sends
+over a catalog of more than 200 skills); a miss sends
 nothing and is logged as `timeout`. Measured with Pi 1.5.2 on a 4-core cloud
 machine, a cold `pi -p` run waited 70 to 100 ms, and the whole run took about
 150 ms longer than with `--no-extensions`. Each run appends one line (outcome,
@@ -857,16 +859,24 @@ line when a model key is configured.
 
 What it does on each turn:
 
-- **Where it runs.** Only `gbrain skills resolve` and the Claude Code and Codex
-  hook lanes can call it. The OpenClaw plugin, the Pi extension and Hermes never
-  do, whatever the config says; a library caller does only when it passes
-  `router: true`.
-- **What it reads.** Every skill while the catalogs hold up to 300, else the top
+- **Where it runs.** `gbrain skills resolve`, the Claude Code and Codex hook
+  lanes (via `skills.resolver.router`), and the OpenClaw plugin when opted in
+  separately via `skills.resolver.per_harness.openclaw.router` (strictly off by
+  default so turning on `skills.resolver.router` for Claude Code or Codex never
+  starts sending OpenClaw conversations to a model provider; OpenClaw reuses all
+  `router_model`, `router_timeout_ms`, and spend-cap settings, extends its turn
+  deadline by `router_timeout_ms` plus 100 ms only while on, and keeps setup
+  self-tests lexical). The Pi extension and Hermes never call it, whatever the
+  config says; a library caller does only when it passes `router: true`.
+- **What it reads.** Every skill while the catalogs hold up to 500, else the top
   40 highest-scoring matches merged across catalogs; when no skill shares a word with the message there,
   it makes no call and the word matcher answers, with no fallback code.
-  Descriptions come from `picker.json`, which each build writes beside the
-  index (cut at 400 characters). A project catalog's skills are sent by id
-  only, as their hints are never shown.
+  Anthropic prompt caching (`cache_control: { type: "ephemeral" }`) is attached
+  only to stable full catalogs (up to 500 skills) and omitted on dynamic
+  per-turn shortlists above 500 skills so volatile shortlists do not pay
+  cache-write surcharges. Descriptions come from `picker.json`, which each
+  build writes beside the index (cut at 400 characters). A project catalog's
+  skills are sent by id only, as their hints are never shown.
 - **What it shows.** Its picks, best first, with `match_strength: "picked"`,
   under the same rules as any suggestion: `exclude`, the `min_match_strength`
   floor, the session's no-repeat rule, pacing and the token budget. `top_gate`
@@ -878,7 +888,8 @@ What it does on each turn:
 
 | Setting | Default | |
 |---|---|---|
-| `skills.resolver.router` | `false` | turns the picker on |
+| `skills.resolver.router` | `false` | turns the picker on for the CLI, Claude Code and Codex |
+| `skills.resolver.per_harness.openclaw.router` | `false` | turns the picker on for the OpenClaw plugin (separate opt-in; reuses `router_*` settings) |
 | `skills.resolver.router_model` | Claude Haiku 5.5 with an Anthropic key, else `openai:gpt-6-luna`, else `google:gemini-3.5-flash-lite` | an `anthropic:`, `openai:` or `google:` model id, or `compat:` (below) |
 | `skills.resolver.router_timeout_ms` | 1500 in Claude Code, 2000 elsewhere | the longest a turn waits (200-2500); Claude Code waits at most 2000, inside its 3-second hook limit |
 | `skills.resolver.router_max_usd_per_day` | 0.50 | the daily spend cap in USD (0-100; 0 stops every call) |
@@ -1302,7 +1313,7 @@ holder is reclaimed when its lease expires.
 ### skill_resolve_timeout
 
 The turn ran past the caller's deadline. Nothing was committed. Check the
-catalog size with `gbrain skills index status`: catalogs over 500 skills get
+catalog size with `gbrain skills index status`: catalogs over 200 skills get
 100 ms instead of 50 ms in every harness. For OpenClaw, doctor names the
 deadline that was missed and the p50, p95 and p99 turn durations, and warns
 above 5% over at least 20 turns. From the hook lane, doctor

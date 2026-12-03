@@ -120,6 +120,8 @@ src/core/cycle/edge-contradictions.ts	removeTimelineLine	call:serializeMarkdown	
 src/core/cycle/edge-contradictions.ts	removeTimelineLine	field	SEGW	
 src/core/cycle/extract-atoms-page-state.ts	canonicalPageInputs	field	STREAM	the snapshot body of a page discovery found (GST-4020); a segmented page never reaches it (minCompiledTruthChars skips it); CAS is on content_hash + knowledge_revision
 src/core/cycle/extract-atoms-page-state.ts	transferLegacyAtomPageState	field	META	compares two snapshots; segmented page: getter throws page_body_segmented
+src/core/cycle/extract-atoms-page-state.ts	withdrawnQuoteAtoms	field	INLINE	reads inline page_versions copies (compiled_truth IS NOT NULL) in the withdrawn/purged quote fallback; segmented versions have NULL compiled_truth and are skipped (#10922)
+src/core/cycle/extract-atoms-page-state.ts	withdrawnQuoteAtoms	sql	INLINE	page_versions rows that hold a body copy (compiled_truth IS NOT NULL) in the withdrawn/purged quote fallback; segmented versions have none and are not read (#10922)
 src/core/cycle/extract-atoms.ts	minCompiledTruthChars	sql	STREAM	false for a segmented page (NULL body): skip
 src/core/cycle/extract-atoms.ts	runPhaseExtractAtoms	call:serializeMarkdown	SEGW	
 src/core/cycle/extract-facts.ts	canonicalCacheState	field	INLINE	inline arm; a segmented page compares its stored regions with the canonical file by length and SHA-256 (segmentedBodyMatchesFile)
@@ -326,6 +328,10 @@ src/core/generations/fence.ts	storedBlocks	field	NONE	reads the fence block stri
 src/core/generations/repair.ts	releaseManaged	field	INLINE	assertInlineBody refuses a segmented origin page before the managed release reads its body to bind the origin
 src/core/google/loops-extract.ts	runLoopsExtract	field	STREAM	tail slice(-12000) of a getPage body; per-job: segmented page: getter throws page_body_segmented
 src/core/google/sweep-shared.ts	withStoredFactsFence	field	INLINE	asserts inline (assertInlineBody); importRendered refuses a segmented page first
+src/core/identity/speaker-backfill.ts	markedHash	call:contentHash	INLINE	GST-3216 PR 2b: computes the marked content_hash only for inline connector pages proven by proveStoredSpeakerOwner (segmented pages skip with segmented_unsupported)
+src/core/identity/speaker-backfill.ts	markedHash	field	INLINE	GST-3216 PR 2b: reads compiled_truth/timeline only for inline connector pages proven by proveStoredSpeakerOwner (segmented pages skip with segmented_unsupported)
+src/core/identity/speaker-backfill-proof.ts	proveStoredSpeakerOwner	field	INLINE	GST-3216 PR 2b: checks body_storage === 'segmented' first and skips segmented pages (segmented_unsupported) before scanning inline connector turns
+src/core/identity/speaker-backfill.ts	storedSelect	sql	INLINE	GST-3216 PR 2b: selects body_storage alongside inline columns so proveStoredSpeakerOwner skips segmented pages before reading body text
 src/core/import-file.ts	applyImportTransaction	call:putPage	SEGW	lane 1d file (streaming ingest); code/image pages inline
 src/core/import-file.ts	importCodeFile	call:putPage	SEGW	lane 1d file (streaming ingest); code/image pages inline
 src/core/import-file.ts	importFromContent	call:contentHash	META	lane 1d file

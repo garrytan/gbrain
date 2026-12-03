@@ -319,7 +319,10 @@ as agent-launched when its harness process runs headless (`claude -p` or
 its ancestors. Its claims are saved as agent `agent-launched`'s. A headless
 session you start yourself from a terminal is still yours, and so is a session
 a `claude remote-control` server hosts for you (a worker that session launches
-is still agent-launched). Detection reads the
+is still agent-launched). Codex runs gbrain's session-end hook detached, so
+the hook's shell records its process ancestry before it lets go, and the npm
+`codex` wrapper above the native binary does not count as a launcher.
+Detection reads the
 process table and can miss a launcher that detaches its workers, and it never
 fires for a launcher that is not itself claude or codex (a cron job, a script
 or a daemon running `claude -p`). For those the variable is the only signal,
@@ -637,7 +640,7 @@ gbrain config set memory.auto_writeback salient
 gbrain config set memory.auto_writeback_transient_ttl 3d   # optional; default
 gbrain bootstrap harness --harness codex --yes
 grep -n "gbrain:ambient-writeback" "${CODEX_HOME:-$HOME/.codex}/AGENTS.md"
-gbrain doctor | grep -A6 memory_writeback
+gbrain doctor --only memory_writeback
 # In a NEW agent session, say: "I prefer dark mode in every editor." Then:
 gbrain recall --grep "dark mode"
 gbrain sweep --once   # drives the sweep backstop extraction immediately

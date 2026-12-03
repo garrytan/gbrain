@@ -576,7 +576,72 @@ fn atom_not_imported(page: &PageRecord) -> bool {
 /// is a live page of the same source, that no live non-imported atom of the same source and origin
 /// replaced with a different hash, and whose hash is the hash of the origin's latest retirement
 /// (`retired_at` text descending, NULL last, then id descending).
-pub(crate) fn restorable_atoms(pages: &[PageRecord]) -> HashSet<u64> {
+/// `(source_id, slug, origin_key)` tuples retired by a live or superseded `atom` generation whose
+/// owner currently has a `live` generation at `>= g.generation` holding at least one live
+/// non-imported atom page bound to `origin_key` (mirrors `ledgerReplaced` in `atomRetirementsSql`, #10922).
+pub(crate) fn ledger_replaced_atoms(
+    read: &dyn KvRead,
+    pages: &[PageRecord],
+    sources: &HashSet<&str>,
+) -> Result<HashSet<(String, String, String)>> {
+    let live_atoms: HashMap<(&str, &str), String> = pages
+        .iter()
+        .filter(|p| p.deleted_at_us.is_none() && atom_not_imported(p))
+        .filter_map(|p| {
+            atom_origin_key(p).map(|okey| ((p.source_id.as_str(), p.slug.as_str()), okey))
+        })
+        .collect();
+    let mut replaced = HashSet::new();
+    for source_id in sources {
+        let views = crate::generations::source_live_lineage_views(read, source_id, "atom")?;
+        let mut live_origins_by_owner: HashMap<&str, (i32, HashSet<String>)> = HashMap::new();
+        for gen_view in views.iter().filter(|g| g.state == "live") {
+            let origins: HashSet<String> = gen_view
+                .items
+                .iter()
+                .filter(|item| {
+                    !item.pending
+                        && matches!(
+                            item.action.as_str(),
+                            "published" | "kept" | "adopted" | "revived"
+                        )
+                })
+                .filter_map(|item| {
+                    live_atoms
+                        .get(&(*source_id, item.item_key.as_str()))
+                        .cloned()
+                })
+                .collect();
+            if !origins.is_empty() {
+                live_origins_by_owner
+                    .insert(gen_view.owner_key.as_str(), (gen_view.generation, origins));
+            }
+        }
+        for gen_view in &views {
+            let Some((live_gen, origins)) = live_origins_by_owner.get(gen_view.owner_key.as_str())
+            else {
+                continue;
+            };
+            if gen_view.generation > *live_gen {
+                continue;
+            }
+            for item in &gen_view.items {
+                if item.action == "retired" {
+                    for okey in origins {
+                        replaced.insert((
+                            (*source_id).to_string(),
+                            item.item_key.clone(),
+                            okey.clone(),
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Ok(replaced)
+}
+
+pub(crate) fn restorable_atoms(read: &dyn KvRead, pages: &[PageRecord]) -> Result<HashSet<u64>> {
     let live_slugs: HashSet<(&str, &str)> = pages
         .iter()
         .filter(|p| p.deleted_at_us.is_none())
@@ -624,21 +689,35 @@ pub(crate) fn restorable_atoms(pages: &[PageRecord]) -> HashSet<u64> {
             *entry = rank;
         }
     }
-    retired
+    let retired_sources: HashSet<&str> = retired
+        .iter()
+        .map(|(p, _, _)| p.source_id.as_str())
+        .collect();
+    let ledger_replaced = if retired_sources.is_empty() {
+        HashSet::new()
+    } else {
+        ledger_replaced_atoms(read, pages, &retired_sources)?
+    };
+    Ok(retired
         .iter()
         .filter(|(page, key, hash)| {
             let origin_live = fm_nonempty(page, "source_slug")
                 .is_none_or(|slug| live_slugs.contains(&(page.source_id.as_str(), slug.as_str())));
             let replaced = live_hashes
                 .get(&(page.source_id.as_str(), key.clone()))
-                .is_some_and(|hashes| hashes.iter().any(|h| h != hash));
+                .is_some_and(|hashes| hashes.iter().any(|h| h != hash))
+                || ledger_replaced.contains(&(
+                    page.source_id.clone(),
+                    page.slug.clone(),
+                    key.clone(),
+                ));
             let is_latest = latest
                 .get(&(page.source_id.as_str(), key.as_str()))
                 .is_some_and(|l| l.2 == hash.as_str());
             origin_live && !replaced && is_latest
         })
         .map(|(page, _, _)| page.id)
-        .collect()
+        .collect())
 }
 
 /// The purge holds that read only the page rows and `config`, at `now` (PGLite's statement clock): the
@@ -657,7 +736,7 @@ impl PurgeHolds {
         Ok(Self {
             now,
             restore_days: restore_days(read)?,
-            restorable_atoms: restorable_atoms(pages),
+            restorable_atoms: restorable_atoms(read, pages)?,
         })
     }
 

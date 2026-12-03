@@ -86,6 +86,11 @@ Flags:
                        existing block is removed and the opt-out is remembered.
                        GBRAIN_AGENT_INSTRUCTIONS=0 does the same.
   --instructions       Opt back in after an earlier --no-instructions.
+  --no-owner-card      Leave out the owner card: your name, aliases, emails and owner
+                       page, which setup writes beside the brain-first block in
+                       user-scope instruction files (never project files, never for
+                       a hosted brain, never phone numbers). An existing card is
+                       removed and the opt-out is remembered; --owner-card opts back in.
   --instructions-only  Manage only the brain-first block (on OpenClaw and Hermes, with
                        its per-turn hook): no brain, MCP or other hook changes.
                        Works for a hosted connection too, and for any harness below.

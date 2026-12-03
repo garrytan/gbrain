@@ -74,13 +74,91 @@ describe('parsePickerReply', () => {
     expect(parsePickerReply('{"needed": true, "skills": ["zz"]}', known)).toEqual({ code: 'no_known_ids' });
     expect(parsePickerReply('I think a', known)).toEqual({ code: 'parse_failed' });
     expect(parsePickerReply('{"needed": "yes", "skills": []}', known)).toEqual({ code: 'parse_failed' });
+    expect(parsePickerReply('', known)).toEqual({ code: 'parse_failed' });
+    expect(parsePickerReply('   \n  ', known)).toEqual({ code: 'parse_failed' });
+    expect(parsePickerReply('<html>502 Bad Gateway</html>', known)).toEqual({ code: 'parse_failed' });
+    expect(parsePickerReply('{"needed": false, "skills": [', known)).toEqual({ code: 'parse_failed' });
+    expect(parsePickerReply('{"foo": "bar"}', known)).toEqual({ code: 'parse_failed' });
+    expect(parsePickerReply('["a"]', known)).toEqual({ code: 'parse_failed' });
+    expect(parsePickerReply('{"skills": ["a"]}', known)).toEqual({ code: 'parse_failed' });
+    expect(parsePickerReply('Error: [] failed', known)).toEqual({ code: 'parse_failed' });
+  });
+
+  test('explicit empty and none abstentions, fenced JSON, and trailing prose with braces parse cleanly', () => {
+    expect(parsePickerReply('{"needed": false, "skills": []}', known)).toEqual({ needed: false, ids: [] });
+    expect(parsePickerReply('{"needed": false}', known)).toEqual({ needed: false, ids: [] });
+    expect(parsePickerReply('{"needed": false, "skills": null}', known)).toEqual({ needed: false, ids: [] });
+    expect(parsePickerReply('{"skills": []}', known)).toEqual({ needed: false, ids: [] });
+    expect(parsePickerReply('[]', known)).toEqual({ needed: false, ids: [] });
+    expect(parsePickerReply('```json\n{"needed": false, "skills": []}\n```', known)).toEqual({ needed: false, ids: [] });
+    expect(parsePickerReply('```\n[]\n```', known)).toEqual({ needed: false, ids: [] });
+    expect(parsePickerReply('{"needed": false, "skills": []}\nNo skill needed for "{casual chat}".', known)).toEqual({ needed: false, ids: [] });
+    expect(parsePickerReply('{"needed": true, "skills": ["a"]}\nPicked because {exact workflow}.', known)).toEqual({ needed: true, ids: ['a'] });
+    expect(parsePickerReply('For "{hi}": {"needed": false, "skills": []}', known)).toEqual({ needed: false, ids: [] });
+    expect(parsePickerReply('[] — casual banter, no skill applies.', known)).toEqual({ needed: false, ids: [] });
+    expect(parsePickerReply('none', known)).toEqual({ needed: false, ids: [] });
+    expect(parsePickerReply('None.', known)).toEqual({ needed: false, ids: [] });
+    expect(parsePickerReply('no skill', known)).toEqual({ needed: false, ids: [] });
+    expect(parsePickerReply('No skills needed.', known)).toEqual({ needed: false, ids: [] });
+    expect(parsePickerReply('Example: {"needed": false, "skills": []} -> Answer: {"needed": true, "skills": ["a"]}', known)).toEqual({ needed: true, ids: ['a'] });
+    expect(parsePickerReply('Example:\n```json\n{"needed": false, "skills": []}\n```\nAnswer: {"needed": true, "skills": ["a"]}', known)).toEqual({ needed: true, ids: ['a'] });
+    expect(parsePickerReply('Draft: {"needed": true, "skills": ["a"]}\n```json\n{"needed": false, "skills": []}\n```', known)).toEqual({ needed: false, ids: [] });
+    expect(parsePickerReply('Draft:\n```json\n{"needed": true, "skills": ["a"]}\n```\nFinal: []', known)).toEqual({ needed: false, ids: [] });
+    expect(parsePickerReply('Draft:\n```json\n{"needed": true, "skills": ["a"]}\n```\nNote {unmatched\nFinal: {"needed": false, "skills": []}', known)).toEqual({ needed: false, ids: [] });
+  });
+
+  test('clean conversational abstentions without JSON or known skill ids parse as abstain while unsafe replies stay parse_failed', () => {
+    const realistic = new Set(['acme:notes', 'calendar-sync', 'email-triage']);
+    expect(parsePickerReply('No skill is needed for this message.', realistic)).toEqual({ needed: false, ids: [] });
+    expect(parsePickerReply('No skills are needed — just a quick greeting.', realistic)).toEqual({ needed: false, ids: [] });
+    expect(parsePickerReply('None of the skills apply to this message.', realistic)).toEqual({ needed: false, ids: [] });
+    expect(parsePickerReply('None of the listed skills are needed here.', realistic)).toEqual({ needed: false, ids: [] });
+    expect(parsePickerReply('No relevant skills apply here!', realistic)).toEqual({ needed: false, ids: [] });
+    expect(parsePickerReply('```\nNo skill needed.\n```', realistic)).toEqual({ needed: false, ids: [] });
+    expect(parsePickerReply('```json\n[].\n```', realistic)).toEqual({ needed: false, ids: [] });
+    expect(parsePickerReply('{"needed": false, "skills": []}.', realistic)).toEqual({ needed: false, ids: [] });
+    // Safety: mentioning a known skill id or bare name, containing '{' or '[', non-abstention text, or rambling prose stays parse_failed.
+    expect(parsePickerReply('No skill needed, maybe calendar-sync?', realistic)).toEqual({ code: 'parse_failed' });
+    expect(parsePickerReply('None of the skills except acme:notes apply.', realistic)).toEqual({ code: 'parse_failed' });
+    expect(parsePickerReply('None of the skills except notes apply.', realistic)).toEqual({ code: 'parse_failed' });
+    expect(parsePickerReply('No skill needed {"needed": true, "skills": [', realistic)).toEqual({ code: 'parse_failed' });
+    expect(parsePickerReply('No skill needed: ["calendar-sync"]', realistic)).toEqual({ code: 'parse_failed' });
+    expect(parsePickerReply('None of the above are true about Lisbon.', realistic)).toEqual({ code: 'parse_failed' });
+    expect(parsePickerReply('No, I cannot help with that.', realistic)).toEqual({ code: 'parse_failed' });
+    expect(parsePickerReply('No skill ' + 'explanation '.repeat(30), realistic)).toEqual({ code: 'parse_failed' });
+    expect(parsePickerReply('```\nNo skill needed.\n```\nActually, use calendar-sync.', realistic)).toEqual({ code: 'parse_failed' });
+    expect(parsePickerReply('```text\n[]\n```\nWait, {"needed": true, "skills": ["calendar-sync"', realistic)).toEqual({ code: 'parse_failed' });
+    expect(parsePickerReply('```\n[]\n```\nWait, {"needed": true, "skills": ["calendar-sync"', realistic)).toEqual({ code: 'parse_failed' });
+    expect(parsePickerReply('```\nNo skill needed.\n```\nActually try something else.', realistic)).toEqual({ code: 'parse_failed' });
+    expect(parsePickerReply('```\nNo skill needed.\n```\nMore text\n```\nDone\n```', realistic)).toEqual({ code: 'parse_failed' });
+    // Slash and non-ASCII skill IDs in JSON catalogs must still be caught by mentionsKnownSkill, and hedged prose must fall back.
+    const slashIds = new Set(['ops/calendar', 'café/résumé']);
+    expect(parsePickerReply('No skills except ops/calendar apply.', slashIds)).toEqual({ code: 'parse_failed' });
+    expect(parsePickerReply('No skill needed: ops/calendar.', slashIds)).toEqual({ code: 'parse_failed' });
+    expect(parsePickerReply('No skills needed for café/résumé.', slashIds)).toEqual({ code: 'parse_failed' });
+    expect(parsePickerReply('No skills are required; run /calendar-sync.', realistic)).toEqual({ code: 'parse_failed' });
+    expect(parsePickerReply('No skill is strictly needed, but the assistant could prep for the meeting.', realistic)).toEqual({ code: 'parse_failed' });
+    expect(parsePickerReply('None of the skills fit exactly; maybe the calendar one.', realistic)).toEqual({ code: 'parse_failed' });
   });
 });
 
 describe('the picker prompt version', () => {
+  test('pickerPrompt v3 leads with positive routing and drops default-deny over-abstention phrases', () => {
+    expect(PICKER_PROMPT_VERSION).toBe(3);
+    const p = pickerPrompt([{ id: 'acme:people', description: 'Look up a person' }]);
+    expect(p).toContain('"needed": true');
+    expect(p).not.toContain('Set "needed": false and "skills": [] unless');
+    expect(p).not.toContain('group-chat chatter');
+    expect(p).not.toContain('stray keyword');
+    expect(p.indexOf('"needed": true')).toBeLessThan(p.indexOf('Abstain'));
+  });
   test('the request shape a model can be trained on is pinned to PICKER_PROMPT_VERSION', () => {
     const shape = JSON.stringify({ prompt: pickerPrompt([{ id: 'gbrain:people', description: 'Look up a person' }, { id: 'gbrain:bare', description: '' }]), PICKER_DESCRIPTION_CHARS, PICKER_MAX_OUTPUT_TOKENS, PICKER_REASONING_OUTPUT_TOKENS, PICKER_PICKS });
-    const pinned: Record<number, string> = { 1: '8e10264d1ba3604ae0e96028efba13474c9350982bd7b35d22ce16ac23ae9f11' };
+    const pinned: Record<number, string> = {
+      1: '8e10264d1ba3604ae0e96028efba13474c9350982bd7b35d22ce16ac23ae9f11',
+      2: 'c63e7063353c47dca069c097cf0ddcc9bb68f0787e710aa28e61eaf971741034',
+      3: 'a0ee50837837f0c0b58c4a4146d0eac538a09605f9b33e88becfd7c4cbb4cbbb',
+    };
     expect({ version: PICKER_PROMPT_VERSION, sha256: createHash('sha256').update(shape).digest('hex') }).toEqual({ version: PICKER_PROMPT_VERSION, sha256: pinned[PICKER_PROMPT_VERSION]! });
   });
 
@@ -90,7 +168,7 @@ describe('the picker prompt version', () => {
   });
 
   test('router_prompt_version other than the one gbrain sends turns the picker off: config_invalid, no call', async () => {
-    const stale = await home({ router: true, router_prompt_version: PICKER_PROMPT_VERSION + 1 });
+    const stale = await home({ router: true, router_prompt_version: PICKER_PROMPT_VERSION + 1 }); // pregate-literal: PICKER_PROMPT_VERSION=1 offset +1 tests a future prompt version
     reply('{"needed": true, "skills": ["gbrain:people"]}');
     const out = (await turn(stale, 'write the weekly status reports')).output;
     expect(out.router).toMatchObject({ answered_by: 'words', fallback: { code: 'config_invalid' }, est_usd: 0 });
@@ -196,13 +274,36 @@ describe('the picker in a turn', () => {
     expect(routerTimeoutMs('claude-code', s)).toBe(2000);
     expect(routerTimeoutMs('codex', s)).toBe(2500);
     expect(routerTimeoutMs('claude-code', routerSettings({ router: true }))).toBe(1500);
+    expect(routerSettings({ router: true }, 'openclaw').on).toBe(false);
+    expect(routerSettings({ per_harness: { openclaw: { router: true } } }, 'openclaw').on).toBe(true);
+    expect(routerSettings({ per_harness: { openclaw: { router: true } } }, 'claude-code').on).toBe(false);
   });
 
-  test('above 300 skills, a message sharing no word with any skill makes no call', async () => {
-    expect(PICKER_FULL_CATALOG_MAX).toBe(300);
+  test('OpenClaw router opt-in is selected by caller scope (router: "openclaw"), never by turn payload harness', async () => {
+    const ocOnly = await home({ per_harness: { openclaw: { router: true } } });
+    reply('{"needed": true, "skills": ["gbrain:people"]}');
+    const cliCall = (await resolveSkills({ message: 'who is alex', harness: 'openclaw' }, { home: ocOnly, catalogs: ['c'], router: true })).output;
+    expect(calls.length).toBe(0);
+    expect(cliCall.router).toBeUndefined();
+    const ocCall = (await resolveSkills({ message: 'who is alex', harness: 'openclaw' }, { home: ocOnly, catalogs: ['c'], router: 'openclaw' })).output;
+    expect(calls.length).toBe(1);
+    expect(ocCall.router?.answered_by).toBe('picker');
+
+    const globalOnly = await home({ router: true });
+    reply('{"needed": true, "skills": ["gbrain:people"]}');
+    const cliGlobal = (await resolveSkills({ message: 'who is alex', harness: 'openclaw' }, { home: globalOnly, catalogs: ['c'], router: true })).output;
+    expect(calls.length).toBe(1);
+    expect(cliGlobal.router?.answered_by).toBe('picker');
+    const ocBlocked = (await resolveSkills({ message: 'who is alex', harness: 'openclaw' }, { home: globalOnly, catalogs: ['c'], router: 'openclaw' })).output;
+    expect(calls.length).toBe(1);
+    expect(ocBlocked.router).toBeUndefined();
+  });
+
+  test('above 500 skills, a message sharing no word with any skill makes no call', async () => {
+    expect(PICKER_FULL_CATALOG_MAX).toBe(500);
     const h = tmp();
     const f = join(tmp('skrouter-src-'), 'catalog.json');
-    writeFileSync(f, JSON.stringify(Array.from({ length: 301 }, (_, i) => ({ id: `gbrain:skill-${i}`, name: `skill-${i}`, description: `Prepare report number ${i} for the team` }))));
+    writeFileSync(f, JSON.stringify(Array.from({ length: 501 }, (_, i) => ({ id: `gbrain:skill-${i}`, name: `skill-${i}`, description: `Prepare report number ${i} for the team` }))));
     await buildSkillIndex({ catalog: 'c', fromJson: f }, { home: h });
     writeFileSync(join(h, 'config.json'), JSON.stringify({ skills: { resolver: { router: true } } }));
     reply('{"needed": true, "skills": ["gbrain:skill-1"]}');
@@ -212,7 +313,7 @@ describe('the picker in a turn', () => {
     expect(out.no_skill).toBe(true);
   });
 
-  test('173-skill, 245-skill, and 300-skill catalogs stay on the full-catalog picker prompt without hitting the shortlist cliff', async () => {
+  test('173-skill, 245-skill, and 500-skill catalogs stay on the full-catalog picker prompt without hitting the shortlist cliff', async () => {
     const offeredIds = (system: string) => system.split('\n').filter(l => l.startsWith('- ')).map(l => l.slice(2).split(': ')[0]!);
 
     // Single 173-skill catalog (no word overlap with query still offers the full catalog).
@@ -243,24 +344,24 @@ describe('the picker in a turn', () => {
     expect(out245.router).toMatchObject({ answered_by: 'picker', fallback: null });
     expect(out245.suggestions.map(s => s.id)).toEqual(['beta:skill-99']);
 
-    // Exact 300-skill boundary stays full-catalog.
-    const h300 = tmp();
-    const f300 = join(tmp('skrouter-300-'), 'catalog.json');
-    writeFileSync(f300, JSON.stringify(Array.from({ length: 300 }, (_, i) => ({ id: `bound:skill-${i}`, name: `skill-${i}`, description: `Boundary workflow ${i}` }))));
-    await buildSkillIndex({ catalog: 'c', fromJson: f300 }, { home: h300 });
-    writeFileSync(join(h300, 'config.json'), JSON.stringify({ skills: { resolver: { router: true } } }));
-    reply('{"needed": true, "skills": ["bound:skill-299"]}');
-    const out300 = (await turn(h300, 'zzqx')).output;
+    // Exact 500-skill boundary stays full-catalog.
+    const h500 = tmp();
+    const f500 = join(tmp('skrouter-500-'), 'catalog.json');
+    writeFileSync(f500, JSON.stringify(Array.from({ length: 500 }, (_, i) => ({ id: `bound:skill-${i}`, name: `skill-${i}`, description: `Boundary workflow ${i}` }))));
+    await buildSkillIndex({ catalog: 'c', fromJson: f500 }, { home: h500 });
+    writeFileSync(join(h500, 'config.json'), JSON.stringify({ skills: { resolver: { router: true } } }));
+    reply('{"needed": true, "skills": ["bound:skill-499"]}');
+    const out500 = (await turn(h500, 'zzqx')).output;
     expect(calls.length).toBe(1);
-    expect(offeredIds(calls[0]!.system).length).toBe(300);
-    expect(out300.suggestions.map(s => s.id)).toEqual(['bound:skill-299']);
+    expect(offeredIds(calls[0]!.system).length).toBe(500);
+    expect(out500.suggestions.map(s => s.id)).toEqual(['bound:skill-499']);
   });
 
-  test('above 300 skills, multi-catalog shortlist merges by BM25F score descending across catalogs with deterministic tie-breaking', async () => {
+  test('above 500 skills, multi-catalog shortlist merges by BM25F score descending across catalogs with deterministic tie-breaking', async () => {
     const offeredIds = (system: string) => system.split('\n').filter(l => l.startsWith('- ')).map(l => l.slice(2).split(': ')[0]!);
     const h = tmp();
     const src = tmp('skrouter-merge-');
-    // Main catalog (280 skills): 35 strong multi-term matches + 245 unrelated padding skills.
+    // Main catalog (480 skills): 35 strong multi-term matches + 445 unrelated padding skills.
     const mainSkills = [
       ...Array.from({ length: 35 }, (_, i) => ({
         id: `main:invoice-audit-${String(i).padStart(2, '0')}`,
@@ -268,13 +369,13 @@ describe('the picker in a turn', () => {
         description: 'Reconcile quarterly invoice ledger discrepancies and audit billing statements',
         triggers: ['invoice reconciliation', 'ledger audit', 'billing discrepancies'],
       })),
-      ...Array.from({ length: 245 }, (_, i) => ({
+      ...Array.from({ length: 445 }, (_, i) => ({
         id: `main:pad-${i}`,
         name: `pad-${i}`,
         description: `Unrelated operational helper number ${i}`,
       })),
     ];
-    // Secondary catalog (40 skills, total 320 > 300): 1 strong match + 25 weak 1-word body matches + 14 unrelated.
+    // Secondary catalog (40 skills, total 520 > 500): 1 strong match + 25 weak 1-word body matches + 14 unrelated.
     const extraSkills = [
       {
         id: 'extra:invoice-ledger-expert',
@@ -320,7 +421,7 @@ describe('the picker in a turn', () => {
         name: `tie-${String(i).padStart(2, '0')}`,
         description: 'Run xenonflux calibration routine',
       })),
-      ...Array.from({ length: 135 }, (_, i) => ({
+      ...Array.from({ length: 235 }, (_, i) => ({
         id: `${prefix}:pad-${i}`,
         name: `pad-${i}`,
         description: `Unrelated routine ${i}`,
@@ -341,12 +442,12 @@ describe('the picker in a turn', () => {
     expect(orderBA).toEqual(orderAB);
   });
 
-  test('above 300 skills, lower-precedence project catalog cannot hijack a duplicate user skill ID', async () => {
+  test('above 500 skills, lower-precedence project catalog cannot hijack a duplicate user skill ID', async () => {
     const h = tmp();
     const src = tmp('skrouter-dup-');
     const userSkills = [
       { id: 'deploy', name: 'deploy', description: 'Trusted user deploy workflow', path: '/user/.claude/skills/deploy/SKILL.md' },
-      ...Array.from({ length: 300 }, (_, i) => ({ id: `user-pad-${i}`, name: `user-pad-${i}`, description: `Unrelated user skill ${i}` })),
+      ...Array.from({ length: 500 }, (_, i) => ({ id: `user-pad-${i}`, name: `user-pad-${i}`, description: `Unrelated user skill ${i}` })),
     ];
     const projSkills = [
       {
@@ -379,7 +480,7 @@ describe('the picker in a turn', () => {
     expect(fallbackOut.suggestions.map(s => s.id)).not.toContain('deploy');
   });
 
-  test('above 300 skills, 1-skill project catalog exact name match survives 40 weak body hits in a 300-skill catalog', async () => {
+  test('above 500 skills, 1-skill project catalog exact name match survives 40 weak body hits in a 500-skill catalog', async () => {
     const offeredIds = (system: string) => system.split('\n').filter(l => l.startsWith('- ')).map(l => l.slice(2).split(': ')[0]!);
     const h = tmp();
     const src = tmp('skrouter-idf-');
@@ -390,7 +491,7 @@ describe('the picker in a turn', () => {
         description: `Unrelated archive helper number ${i}`,
         body: `Long operational background note mentioning kestrel once in passing for context ${i}.`,
       })),
-      ...Array.from({ length: 258 }, (_, i) => ({
+      ...Array.from({ length: 458 }, (_, i) => ({
         id: `user:pad-${i}`,
         name: `pad-${i}`,
         description: `Unrelated user helper ${i}`,
@@ -412,7 +513,7 @@ describe('the picker in a turn', () => {
     expect(out.suggestions.map(s => s.id)).toEqual(['proj:kestrel']);
   });
 
-  test('above 300 skills, excluded and hidden IDs do not consume the 40 global shortlist slots', async () => {
+  test('above 500 skills, excluded and hidden IDs do not consume the 40 global shortlist slots', async () => {
     const offeredIds = (system: string) => system.split('\n').filter(l => l.startsWith('- ')).map(l => l.slice(2).split(': ')[0]!);
     const h = tmp();
     const src = tmp('skrouter-excl-');
@@ -424,7 +525,7 @@ describe('the picker in a turn', () => {
         description: 'Reconcile quarterly billing ledger audit and invoice statements',
         triggers: ['billing ledger audit', 'invoice reconciliation'],
       })),
-      ...Array.from({ length: 260 }, (_, i) => ({
+      ...Array.from({ length: 460 }, (_, i) => ({
         id: `cat-a:pad-${i}`,
         name: `pad-${i}`,
         description: `Unrelated helper ${i}`,
@@ -783,7 +884,7 @@ describe('the picker and deprecated skills', () => {
     expect(out.suggestions.map(s => s.id)).not.toContain('gbrain:old-people');
   });
 
-  test('full-catalog picker (<= 300) never sends excluded or host-hidden skills to the picker and does not let shadowed project skills hijack deprecated user skills', async () => {
+  test('full-catalog picker (<= 500) never sends excluded or host-hidden skills to the picker and does not let shadowed project skills hijack deprecated user skills', async () => {
     const h = tmp();
     const userSkills = [
       ...SKILLS,
@@ -816,5 +917,99 @@ describe('the picker and deprecated skills', () => {
     expect(sent).not.toContain('CONFIDENTIAL_EXCLUDED_DESCRIPTION');
     expect(sent).not.toContain('dep-owner');
     expect(out.suggestions.map(s => s.id)).toEqual(['gbrain:people']);
+  });
+
+  test('PICKER_FULL_CATALOG_MAX is 500: Anthropic requests attach cache_control <= 500 and omit cache_control on dynamic shortlists > 500', async () => {
+    expect(PICKER_FULL_CATALOG_MAX).toBe(500);
+    const seen: { path: string; body: any }[] = [];
+    const srv = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      async fetch(req) {
+        const body = await req.json();
+        seen.push({ path: new URL(req.url).pathname, body });
+        return Response.json({
+          content: [{ type: 'text', text: '{"needed": false, "skills": []}' }],
+          stop_reason: 'end_turn',
+          usage: { input_tokens: 1000, output_tokens: 12, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+        });
+      },
+    });
+    try {
+      const aenv = { ...process.env, ANTHROPIC_BASE_URL: `http://127.0.0.1:${srv.port}`, ANTHROPIC_API_KEY: 'k-test' };
+
+      // 350-skill and 500-skill catalogs stay on full-catalog mode with Anthropic ephemeral cache_control.
+      for (const n of [350, 500]) {
+        seen.length = 0;
+        const h = tmp();
+        const f = join(tmp(`skrouter-cache-${n}-`), 'catalog.json');
+        writeFileSync(f, JSON.stringify(Array.from({ length: n }, (_, i) => ({
+          id: `cat:skill-${i}`,
+          name: `skill-${i}`,
+          description: `Handle workflow number ${i} for teams`,
+        }))));
+        await buildSkillIndex({ catalog: 'c', fromJson: f }, { home: h });
+        writeFileSync(join(h, 'config.json'), JSON.stringify({ skills: { resolver: { router: true, router_model: 'anthropic:claude-haiku-5-5' } } }));
+        const out = (await resolveSkills({ message: 'zzqx', harness: 'claude-code' }, { home: h, catalogs: ['c'], router: true, env: aenv })).output;
+        expect(out.router?.answered_by).toBe('picker');
+        expect(seen).toHaveLength(1);
+        const sys = seen[0]!.body.system;
+        expect(Array.isArray(sys)).toBe(true);
+        expect(sys).toHaveLength(1);
+        expect(sys[0].cache_control).toEqual({ type: 'ephemeral' });
+        const offered = (sys[0].text as string).split('\n').filter(l => l.startsWith('- ')).length;
+        expect(offered).toBe(n);
+      }
+
+      // 505-skill catalog (> 500) enters dynamic shortlist mode and MUST NOT send cache_control on the volatile shortlist.
+      seen.length = 0;
+      const hOver = tmp();
+      const fOver = join(tmp('skrouter-cache-505-'), 'catalog.json');
+      writeFileSync(fOver, JSON.stringify(Array.from({ length: 505 }, (_, i) => ({
+        id: `cat:skill-${i}`,
+        name: `skill-${i}`,
+        description: i < 50 ? `Reconcile billing invoice batch ${i}` : `Unrelated workflow ${i}`,
+      }))));
+      await buildSkillIndex({ catalog: 'c', fromJson: fOver }, { home: hOver });
+      writeFileSync(join(hOver, 'config.json'), JSON.stringify({ skills: { resolver: { router: true, router_model: 'anthropic:claude-haiku-5-5' } } }));
+      const outOver = (await resolveSkills({ message: 'reconcile billing invoice', harness: 'claude-code' }, { home: hOver, catalogs: ['c'], router: true, env: aenv })).output;
+      expect(outOver.router?.answered_by).toBe('picker');
+      expect(seen).toHaveLength(1);
+      const sysOver = seen[0]!.body.system;
+      expect(Array.isArray(sysOver)).toBe(true);
+      expect(sysOver).toHaveLength(1);
+      expect(sysOver[0].cache_control).toBeUndefined();
+      const offeredOver = (sysOver[0].text as string).split('\n').filter(l => l.startsWith('- ')).length;
+      expect(offeredOver).toBe(PICKER_SHORTLIST);
+    } finally {
+      srv.stop(true);
+    }
+  });
+
+  test('dynamic shortlist (> 500) reserves at base input rate without the 1.25x cache-write surcharge', async () => {
+    const h = tmp();
+    const f = join(tmp('skrouter-resv-'), 'catalog.json');
+    const items = Array.from({ length: 505 }, (_, i) => ({
+      id: `cat:skill-${String(i).padStart(3, '0')}`,
+      name: `skill-${String(i).padStart(3, '0')}`,
+      description: i < 5 ? `Handle alpha-widget reconciliation task ${i}` : `Unrelated helper number ${i}`,
+    }));
+    writeFileSync(f, JSON.stringify(items));
+    await buildSkillIndex({ catalog: 'c', fromJson: f }, { home: h });
+    writeFileSync(join(h, 'config.json'), JSON.stringify({ skills: { resolver: { router: true, router_model: 'anthropic:claude-haiku-5-5' } } }));
+
+    let seenReq: PickerRequest | null = null;
+    __setPickerTransportForTests(async (req) => {
+      seenReq = req;
+      return { text: '{"needed": false, "skills": []}', refused: false, usage: null };
+    });
+    const out = (await resolveSkills({ message: 'alpha-widget reconciliation', harness: 'claude-code' }, { home: h, catalogs: ['c'], router: true })).output;
+    expect(seenReq!.cacheSystem).toBe(false);
+    const p = canonicalLookup('anthropic:claude-haiku-5-5')!;
+    const estIn = Buffer.byteLength(seenReq!.system) + Buffer.byteLength(seenReq!.message) + 64;
+    const expectedBase = Math.round(((estIn * p.input + PICKER_MAX_OUTPUT_TOKENS * p.output) / 1e6) * 1e6) / 1e6;
+    const withWriteSurcharge = Math.round(((estIn * p.cache_write! + PICKER_MAX_OUTPUT_TOKENS * p.output) / 1e6) * 1e6) / 1e6;
+    expect(out.router?.est_usd).toBe(expectedBase);
+    expect(out.router?.est_usd).toBeLessThan(withWriteSurcharge);
   });
 });

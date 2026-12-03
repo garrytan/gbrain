@@ -15,6 +15,8 @@
 import { embedBatch } from './embedding.ts';
 import { isSingleInputOverLengthError } from './embed-overlength-classify.ts';
 import { isEmbeddingZeroNormError, type EmbeddingZeroNormError } from './ai/embedding-guard.ts';
+import { BudgetExhausted } from './budget/budget-tracker.ts';
+import { readPartialEmbedProgress, type PartialEmbedProgress } from './ai/embed-batch-plan.ts';
 import { serr } from './console-prefix.ts';
 import { isAIInvocationPolicyError } from './ai/invocation-guard.ts';
 import { noteEmbedApiResponse } from './embed-stall.ts';
@@ -75,8 +77,57 @@ export async function restampIfDemotedToTitleTier(
  */
 export const MAX_RATE_LIMIT_RETRIES = 5;
 export const RATE_LIMIT_FALLBACK_MS = 60_000;
+export const RATE_LIMIT_MAX_BACKOFF_MS = 300_000;
 export const RATE_LIMIT_PAD_MS = 500;
 export const RATE_LIMIT_JITTER = 0.3;
+
+export interface ParseRetryDelayOpts {
+  /** Optional raw RFC 7231 Retry-After header value (delta-seconds or HTTP-date). */
+  retryAfterHeader?: string | null;
+  /** Optional error object/cause chain used to extract a Retry-After header when retryAfterHeader is omitted. */
+  error?: unknown;
+  /** Clock timestamp in ms for HTTP-date Retry-After computation (defaults to Date.now()). */
+  nowMs?: number;
+  /** Upper bound in ms for parsed Retry-After header delays (defaults to RATE_LIMIT_MAX_BACKOFF_MS). */
+  maxBackoffMs?: number;
+}
+
+const RFC7231_IMF_DATE_RE =
+  /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), (\d{1,2}) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (\d{4}) (\d{2}):(\d{2}):(\d{2}) (?:GMT|UTC)$/;
+const RFC7231_RFC850_DATE_RE =
+  /^(?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday), (\d{1,2})-(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-(\d{2}) (\d{2}):(\d{2}):(\d{2}) (?:GMT|UTC)$/;
+const RFC7231_ASCTIME_DATE_RE =
+  /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) (?: (\d)|(\d{2})) (\d{2}):(\d{2}):(\d{2}) (\d{4})$/;
+const RFC7231_MONTHS: Readonly<Record<string, number>> = {
+  Jan: 0, Feb: 1, Mar: 2, Apr: 3, May: 4, Jun: 5,
+  Jul: 6, Aug: 7, Sep: 8, Oct: 9, Nov: 10, Dec: 11,
+};
+
+function parseValidatedUtcDate(
+  year: number,
+  monthName: string,
+  day: number,
+  hour: number,
+  minute: number,
+  second: number,
+): number | null {
+  const month = RFC7231_MONTHS[monthName];
+  if (month === undefined || day < 1 || day > 31 || hour > 23 || minute > 59 || second > 59) return null;
+  const dateMs = Date.UTC(year, month, day, hour, minute, second);
+  if (!Number.isFinite(dateMs)) return null;
+  const check = new Date(dateMs);
+  if (
+    check.getUTCFullYear() !== year ||
+    check.getUTCMonth() !== month ||
+    check.getUTCDate() !== day ||
+    check.getUTCHours() !== hour ||
+    check.getUTCMinutes() !== minute ||
+    check.getUTCSeconds() !== second
+  ) {
+    return null;
+  }
+  return dateMs;
+}
 
 export interface EmbedBatchWithBackoffOpts {
   abortSignal?: AbortSignal;
@@ -120,23 +171,192 @@ export function detectGatewayErrorFromCause(e: unknown): boolean {
   return false;
 }
 
+function readRetryAfterFromHeaders(headers: unknown): string | null {
+  if (!headers || typeof headers !== 'object') return null;
+  if (typeof (headers as { get?: unknown }).get === 'function') {
+    const val = (headers as { get(name: string): unknown }).get('retry-after');
+    return typeof val === 'string' && val.trim() !== '' ? val.trim() : null;
+  }
+  for (const [k, v] of Object.entries(headers as Record<string, unknown>)) {
+    if (k.toLowerCase() !== 'retry-after') continue;
+    const raw = Array.isArray(v) ? v.find((item): item is string => typeof item === 'string') : v;
+    if (typeof raw === 'string' && raw.trim() !== '') return raw.trim();
+  }
+  return null;
+}
+
 /**
- * Parse a Retry-After hint out of an OpenAI-style 429 message. Falls back
- * to `RATE_LIMIT_FALLBACK_MS` when the message can't be parsed. Adds
+ * Walk an error's cause chain (bounded at 5 levels) looking for an HTTP
+ * Retry-After response header (AI SDK APICallError.responseHeaders, Fetch
+ * Headers, or plain response header maps).
+ *
+ * @internal exported for unit tests.
+ */
+export function extractRetryAfterHeader(e: unknown): string | null {
+  const MAX_TRAVERSAL_WORK = 16;
+  const MAX_TRAVERSAL_DEPTH = 5;
+  const queue: Array<{ node: unknown; depth: number }> = [{ node: e, depth: 0 }];
+  const seen = new Set<object>();
+  let work = 1;
+  const enqueue = (node: unknown, depth: number) => {
+    if (work >= MAX_TRAVERSAL_WORK) return;
+    work++;
+    if (depth >= MAX_TRAVERSAL_DEPTH || node === undefined || node === null || typeof node !== 'object') return;
+    queue.push({ node, depth });
+  };
+  while (queue.length > 0 && seen.size < MAX_TRAVERSAL_WORK) {
+    const { node, depth } = queue.shift()!;
+    if (depth >= MAX_TRAVERSAL_DEPTH || node === undefined || node === null || typeof node !== 'object') continue;
+    if (seen.has(node)) continue;
+    seen.add(node);
+    const obj = node as {
+      responseHeaders?: unknown;
+      headers?: unknown;
+      response?: { headers?: unknown } | null;
+      cause?: unknown;
+      lastError?: unknown;
+      errors?: unknown;
+    };
+    const found =
+      readRetryAfterFromHeaders(obj.responseHeaders) ??
+      readRetryAfterFromHeaders(obj.headers) ??
+      readRetryAfterFromHeaders(obj.response?.headers);
+    if (found !== null) return found;
+    if (depth + 1 >= MAX_TRAVERSAL_DEPTH) continue;
+    if (obj.cause !== undefined && obj.cause !== null) enqueue(obj.cause, depth + 1);
+    if (obj.lastError !== undefined && obj.lastError !== null) enqueue(obj.lastError, depth + 1);
+    if (Array.isArray(obj.errors)) {
+      for (let i = obj.errors.length - 1; i >= 0 && work < MAX_TRAVERSAL_WORK; i--) {
+        enqueue(obj.errors[i], depth + 1);
+      }
+    }
+  }
+  return null;
+}
+
+/**
+ * Parse a standard RFC 7231 Retry-After header value (non-negative delta-seconds
+ * or HTTP-date), clamped to [0, maxBackoffMs]. Returns null for absent, negative,
+ * malformed, or non-date values so callers can cleanly fall through.
+ *
+ * @internal exported for unit tests.
+ */
+export function parseRetryAfterHeaderMs(
+  raw: string | null | undefined,
+  nowMs: number = Date.now(),
+  maxBackoffMs: number = RATE_LIMIT_MAX_BACKOFF_MS,
+): number | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const cap = Number.isFinite(maxBackoffMs) && maxBackoffMs >= 0 ? maxBackoffMs : RATE_LIMIT_MAX_BACKOFF_MS;
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    const secs = Number(trimmed);
+    if (!Number.isFinite(secs)) return null;
+    return Math.min(cap, Math.max(0, Math.ceil(secs * 1000)));
+  }
+  let dateMs: number | null = null;
+  const imf = RFC7231_IMF_DATE_RE.exec(trimmed);
+  if (imf) {
+    dateMs = parseValidatedUtcDate(
+      Number(imf[3]),
+      imf[2]!,
+      Number(imf[1]),
+      Number(imf[4]),
+      Number(imf[5]),
+      Number(imf[6]),
+    );
+  } else {
+    const rfc850 = RFC7231_RFC850_DATE_RE.exec(trimmed);
+    if (rfc850) {
+      const yy = Number(rfc850[3]);
+      const day = Number(rfc850[1]);
+      const monthName = rfc850[2]!;
+      const hour = Number(rfc850[4]);
+      const minute = Number(rfc850[5]);
+      const second = Number(rfc850[6]);
+      const nowDate = new Date(nowMs);
+      const nowYear = nowDate.getUTCFullYear();
+      const century = Math.floor(nowYear / 100) * 100;
+      const fiftyYearsAheadMs = Date.UTC(
+        nowYear + 50,
+        nowDate.getUTCMonth(),
+        nowDate.getUTCDate(),
+        nowDate.getUTCHours(),
+        nowDate.getUTCMinutes(),
+        nowDate.getUTCSeconds(),
+      );
+      let year = century + yy;
+      if (year - nowYear > 50) {
+        year -= 100;
+      } else if (nowYear - year >= 50) {
+        year += 100;
+      }
+      let candidate = parseValidatedUtcDate(year, monthName, day, hour, minute, second);
+      if (candidate !== null && candidate > fiftyYearsAheadMs) {
+        candidate = parseValidatedUtcDate(year - 100, monthName, day, hour, minute, second);
+      }
+      dateMs = candidate;
+    } else {
+      const asctime = RFC7231_ASCTIME_DATE_RE.exec(trimmed);
+      if (asctime) {
+        dateMs = parseValidatedUtcDate(
+          Number(asctime[7]),
+          asctime[1]!,
+          Number(asctime[2] ?? asctime[3]),
+          Number(asctime[4]),
+          Number(asctime[5]),
+          Number(asctime[6]),
+        );
+      }
+    }
+  }
+  if (dateMs === null) return null;
+  return Math.min(cap, Math.max(0, Math.ceil(dateMs - nowMs)));
+}
+
+/**
+ * Parse a Retry-After hint from a structured RFC 7231 Retry-After header
+ * (when supplied via opts.retryAfterHeader or extracted from opts.error) or
+ * from an OpenAI-style 429 message ("try again in Xms/Xs"). A valid header
+ * takes precedence over prose; an invalid header falls through to prose; when
+ * neither parses, falls back to `RATE_LIMIT_FALLBACK_MS`. Adds
  * `RATE_LIMIT_PAD_MS` padding and `RATE_LIMIT_JITTER` randomization so
  * concurrent workers don't resynchronize.
  *
  * @internal exported for unit tests.
  */
-export function parseRetryDelayMs(msg: string, rng: () => number = Math.random): number {
+export function parseRetryDelayMs(
+  msg: string,
+  rng: () => number = Math.random,
+  opts?: ParseRetryDelayOpts,
+): number {
+  const rawHeader =
+    opts?.retryAfterHeader !== undefined
+      ? opts.retryAfterHeader
+      : opts?.error !== undefined
+        ? extractRetryAfterHeader(opts.error)
+        : null;
+  const maxBackoffMs = opts?.maxBackoffMs ?? RATE_LIMIT_MAX_BACKOFF_MS;
+  const headerMs = parseRetryAfterHeaderMs(rawHeader, opts?.nowMs, maxBackoffMs);
   let delayMs = RATE_LIMIT_FALLBACK_MS;
-  const msMatch = msg.match(/try again in (\d+)ms/i);
-  const secMatch = msg.match(/try again in ([\d.]+)s/i);
-  if (msMatch) delayMs = parseInt(msMatch[1], 10) + RATE_LIMIT_PAD_MS;
-  else if (secMatch) delayMs = Math.ceil(parseFloat(secMatch[1]) * 1000) + RATE_LIMIT_PAD_MS;
+  if (headerMs !== null) {
+    delayMs = Math.min(maxBackoffMs, headerMs + RATE_LIMIT_PAD_MS);
+  } else {
+    const msMatch = msg.match(/try again in (\d+)ms/i);
+    const secMatch = msg.match(/try again in ([\d.]+)s/i);
+    if (msMatch) delayMs = parseInt(msMatch[1], 10) + RATE_LIMIT_PAD_MS;
+    else if (secMatch) delayMs = Math.ceil(parseFloat(secMatch[1]) * 1000) + RATE_LIMIT_PAD_MS;
+  }
   // D2: ±30% jitter to decorrelate the herd of 20 workers.
+  // When a structured Retry-After header is present, never jitter below the
+  // provider's stated minimum delay and never exceed maxBackoffMs.
   const jitterFactor = 1 + (rng() * 2 - 1) * RATE_LIMIT_JITTER;
-  return Math.max(1, Math.floor(delayMs * jitterFactor));
+  const jittered = Math.max(1, Math.floor(delayMs * jitterFactor));
+  if (headerMs !== null) {
+    return Math.min(maxBackoffMs, Math.max(headerMs, jittered));
+  }
+  return jittered;
 }
 
 /**
@@ -174,8 +394,9 @@ export function rateLimitDelayMs(
   msg: string,
   attempt: number,
   rng: () => number = Math.random,
+  opts?: ParseRetryDelayOpts,
 ): number {
-  const hinted = parseRetryDelayMs(msg, rng);
+  const hinted = parseRetryDelayMs(msg, rng, opts);
   const floorIdx = Math.min(Math.max(attempt, 0), _rateLimitFloorsMs.length - 1);
   const jitterFactor = 1 + (rng() * 2 - 1) * RATE_LIMIT_JITTER;
   const floored = Math.max(1, Math.floor(_rateLimitFloorsMs[floorIdx] * jitterFactor));
@@ -246,7 +467,9 @@ export async function embedBatchWithBackoff(
 
       // #3796: 429s take the attempt-floored wait (rolling-TPM-aware);
       // network blips keep their own bounded exponential ladder.
-      const delayMs = rateLimitish ? rateLimitDelayMs(msg, attempt) : transientBackoffMs(attempt);
+      const delayMs = rateLimitish
+        ? rateLimitDelayMs(msg, attempt, Math.random, { error: e })
+        : transientBackoffMs(attempt);
       // One label for every retriable class — 429, gateway and network blips share the loop.
       serr(`  [embed-retry] attempt ${attempt + 1}/${MAX_RATE_LIMIT_RETRIES}, waiting ${delayMs}ms...`);
       await abortableSleep(delayMs, signal);
@@ -262,10 +485,15 @@ export async function embedBatchWithBackoff(
  * item) together with the refusal; a batch with nothing usable still throws.
  */
 export async function embedBatchKeepingUsable(texts: string[], opts: EmbedBatchWithBackoffOpts = {}):
-  Promise<{ vectors: (Float32Array | null)[]; refused?: EmbeddingZeroNormError }> {
+  Promise<{ vectors: (Float32Array | null)[]; refused?: EmbeddingZeroNormError; partial?: PartialEmbedProgress & { error: BudgetExhausted } }> {
   try {
     return { vectors: await embedBatchWithBackoff(texts, opts) };
   } catch (e) {
+    if (e instanceof BudgetExhausted) {
+      const partial = readPartialEmbedProgress(e);
+      if (partial && partial.completed > 0 && partial.vectors.length === texts.length) return { vectors: partial.vectors, ...(partial.refused ? { refused: partial.refused } : {}), partial: { ...partial, error: e } };
+      throw e;
+    }
     if (!isEmbeddingZeroNormError(e) || e.failures.length === texts.length) throw e;
     return { vectors: e.vectors, refused: e };
   }

@@ -41,9 +41,9 @@ src/commands/doctor/checks/access-lineage.ts	execute_raw	2
 src/commands/doctor/checks/access-pages-read-by-nobody.ts	execute_raw	5	GBRA-582 item 9 (handover PR 2): set-based read-by-nobody scan over pages.page_readers and access_group_members; no typed engine method exists yet
 src/commands/doctor/checks/access-reach.ts	execute_raw	6	reads sources, access_member_sources, pages, access_members, access_tokens and oauth_clients for the read-only doctor reach checks (access_shared_source_unread, access_disabled_member_credentials; GST-2994, #9586, open before this ratchet landed); no typed engine method exists yet
 src/commands/doctor/checks/agent-session-facts.ts	execute_raw	1
-src/commands/doctor/checks/atom-body-recheck.ts	execute_raw	3
+src/commands/doctor/checks/atom-body-recheck.ts	execute_raw	4	#10886: counts managed atoms whose source page has a current reused managed-atoms completion (atomsContentHash) before the bounded page_versions re-check
 src/commands/doctor/checks/atom-fence-rows.ts	execute_raw	1
-src/commands/doctor/checks/atom-retirements.ts	execute_raw	3
+src/commands/doctor/checks/atom-retirements.ts	execute_raw	2
 src/commands/doctor/checks/attest-read-access.ts	execute_raw	1
 src/commands/doctor/checks/calibration.ts	execute_raw	10
 src/commands/doctor/checks/captured-facts.ts	execute_raw	1
@@ -404,7 +404,7 @@ src/core/cycle/edge-contradictions.ts	execute_raw	13
 src/core/cycle/edge-contradictions.ts	sql_template	1
 src/core/cycle/extract-atoms-generation.ts	execute_raw	5	GST-4061: a managed page's renamed-from slug lists its managed atoms for the approved retirement, beside the module's other generation reads
 src/core/cycle/extract-atoms-input.ts	execute_raw	6
-src/core/cycle/extract-atoms-page-state.ts	execute_raw	12	GST-4020: latest-scan read, atom inventory, reused-atom hash move, the locked origin re-read, the discovery read clock and renamed-origin read sit with the module's scan-state SQL until extract_atoms state moves behind engine methods; GST-4061 adds the withdrawn-quote atom read and the withdrawal-since-read check
+src/core/cycle/extract-atoms-page-state.ts	execute_raw	15	GST-4020: latest-scan read, atom inventory, reused-atom hash move, the locked origin re-read, the discovery read clock and renamed-origin read sit with the module's scan-state SQL until extract_atoms state moves behind engine methods; GST-4061 adds the withdrawn-quote atom read and the withdrawal-since-read check; #10922 adds withdrawn/purged fallback reads against fact_withdrawals/fact_purges, facts and prior page_versions when a withdrawn row was removed before empty rescan
 src/core/cycle/extract-atoms-stamp.ts	execute_raw	1
 src/core/cycle/extract-atoms.ts	execute_raw	6
 src/core/cycle/extract-facts.ts	execute_raw	13
@@ -500,6 +500,7 @@ src/core/facts/gone-page-facts.ts	execute_raw	4
 src/core/facts/held-fact-move.ts	execute_raw	12
 src/core/facts/meta-hook.ts	execute_raw	1
 src/core/facts/ontology-rekey.ts	execute_raw	4
+src/core/facts/owner-relink.ts	execute_raw	9	GST-3216 PR 2b: owner fact relink and approved owner-entity moves read/lock/update derived conversation fact rows and supersession graphs across facts/sources; converts behind typed facts engine methods with conversation-relink.ts
 src/core/facts/proposal-review.ts	execute_raw	3
 src/core/facts/proposal-supersede.ts	execute_raw	4
 src/core/facts/purge-overlay.ts	execute_raw	1
@@ -582,7 +583,9 @@ src/core/harness/client-setup.ts	execute_raw	1
 src/core/harness/client-setup.ts	sql_template	1
 src/core/heal-audit.ts	execute_raw	3
 src/core/held-embedding.ts	execute_raw	2
+src/core/identity/owner-entity-record.ts	execute_raw	4	GST-3216 PR 2b: reads, locks before prune, and atomically records the per-source owner entity choice in op_checkpoints joined against active sources and derived facts; moves behind typed checkpoint/identity reads with identity/owner.ts
 src/core/identity/owner.ts	execute_raw	4	GST-3216 PR 1: the owner identity resolver reads members, member links, member source bindings and Google source accounts across the access tables in one derived pass with no cache; it moves behind a typed access read when the access tables get engine methods
+src/core/identity/speaker-backfill.ts	execute_raw	8	GST-3216 PR 2b: preview-first speaker_owner backfill reads connector pages, updates locked pages.frontmatter + facts.source_session audit keys and carries extract_atoms_page_state/chronicle_page_state without moving extraction watermarks; moves behind typed identity/page methods with speaker-owner.ts
 src/core/identity/speaker-owner.ts	execute_raw	2	GST-3216 PR 2: the speaker-owner trust read joins a page's live revision to its write request, source kind and member bindings in one statement, and the connector stamp reads a source's bound members; both move behind typed reads when the access and journal tables get engine methods
 src/core/imessage/imessage-source.ts	execute_raw	3	#9634, pre-ratchet: reads the source row (incarnation, local_path, config), checks a page slug exists, and stamps sources.last_sync_at/newest_content_at; no typed engine method exists yet
 src/core/import-chunk-reuse.ts	execute_raw	1
@@ -763,7 +766,7 @@ src/core/persistence/activation.ts	execute_raw	9
 src/core/persistence/admin-lock.ts	execute_raw	7
 src/core/persistence/administration.ts	execute_raw	8
 src/core/persistence/applied-watermark.ts	execute_raw	4
-src/core/persistence/atom-maintenance.ts	execute_raw	23	GST-4061: the managed atom origin reads the newest world withdrawal of the page's claims for its run key, beside the origin's generation read; GST-4135: reuseManagedAtomCompletion copies a prior managed completion checkpoint under the new drain key, beside the other managed-atom checkpoint reads of this file
+src/core/persistence/atom-maintenance.ts	execute_raw	32	GST-4061: the managed atom origin reads the newest world withdrawal of the page's claims for its run key, beside the origin's generation read; GST-4135 / #10886: reuseManagedAtomCompletion pins the page and verifies its newest managed completion, live atoms, generation items and optional pre-upgrade receipt before recording the reused completion under the new drain key and contentHash; #10922: managed_atom_delete locks sibling/rename replacement slugs and verifies live settled replacement atoms under locks (generationReplacementReady, liveGenerationReplacementReady)
 src/core/persistence/authority.ts	execute_raw	4
 src/core/persistence/blocking-effects.ts	execute_raw	2
 src/core/persistence/bounded-reads.ts	execute_raw	10

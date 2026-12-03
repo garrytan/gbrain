@@ -2242,8 +2242,11 @@ The preview lists a retired atom only when all of these hold:
   (a `stale-atoms` retirement is never listed);
 - its origin is still there: a live page of the same source (`source_slug`), or
   a transcript (`source_path`);
-- no live atom of the same origin carries a different source hash, so no later
-  extraction replaced it;
+- no live atom of the same origin carries a different source hash, and no atom
+  generation that retired this atom has a live successor of the same owner (at
+  the same or a later generation) that owns a live atom of this origin (so
+  neither a newer-hash nor a same-hash live replacement is revived as a
+  duplicate);
 - it belongs to the origin's most recently retired generation (its source hash
   is the hash of the origin's latest `managed-reextract` retirement), so an older
   generation that a later non-empty extraction replaced is never revived.
@@ -2270,10 +2273,15 @@ The batch purge (the maintenance cycle, `gbrain pages purge-deleted` and the
 unmanaged bulk delete) holds every atom the preview would list for 30 days
 after its deletion instead of the usual 72 hours, so an operator who upgrades
 late can still restore it. An explicit `gbrain delete <slug> --purge` is not
-held. Doctor `atom_retirements_restorable` warns while such atoms exist, with
-their count, origins, oldest and newest retirement and the date the first hold
-ends; its fix is the read-only preview. Show the user the preview before
-running the apply.
+held. Intentional withdrawal and rename retirements stamp `retired_by: extract-atoms`
+rather than `managed-reextract`, so `atoms-restore` never offers to revive
+withdrawn or private-renamed claims. Doctor `atom_retirements_restorable`
+warns on the exact same restorable set (both legacy and generation-ledger-recorded
+retirements), with their count, origins, oldest and newest retirement and the
+date the first hold ends; its fix is the read-only preview. When a doctor run
+cannot finish within its budget and replays a cached result, it marks the check
+`exact: false` and notes that counts may be stale. Show the user the preview
+before running the apply.
 
 ### Atom fence rows
 
@@ -5750,6 +5758,57 @@ own pages, and its `fix` is the next step this connection can actually take:
 
 A fix never names a call the connection cannot make: read-only access,
 operator pins, the grant's snapshot and `GBRAIN_MCP_FORCE_SURFACE` all hold.
+
+<a id="identity-backfill"></a>
+## Identity backfill
+
+Pages imported from Google Mail or iMessage before `speaker_owner` existed
+do not carry an owner speaker marker, so conversation extraction leaves owner
+claims unlinked as `speaker unknown`. `gbrain identity backfill` is a
+preview-first local command that stamps `speaker_owner` onto stored pages
+where the page itself proves which speaker is the owner:
+
+```bash
+gbrain identity backfill --source <id> --json
+gbrain identity backfill --source <id> --apply --expect <preview_hash> --json
+```
+
+What it checks and guarantees:
+
+- **Preview first, $0 spend:** running without `--apply` reads the source
+  (optionally narrowed with `--slugs <a,b>` and `--limit <n>`, default 200, max
+  1000) and prints eligible counts, skip reasons, sample slugs,
+  `estimated_spend_usd: 0`, and a `preview_hash`. Applying requires `--apply
+  --expect <preview_hash>` and refuses `--dry-run` alongside `--apply`.
+- **No paid re-extraction:** backfilling updates only `speaker_owner` in
+  frontmatter, keeps verified connector authorship intact, preserves existing
+  embeddings and Chronicle ledger entries, and never moves an extraction
+  watermark.
+- **Canonical writes:** unmanaged Google files resolve under `config.g_dir`
+  (falling back to `source.local_path`); files tracked in Git commit through
+  `gbrain git commit-push` under the repository commit lock, while non-Git
+  directories and untracked files are written atomically in place (`0600`)
+  without staging (other Git inspection errors refuse with `git_unavailable`).
+  Unmanaged iMessage uses the owned-folder writer, and managed sources publish
+  through the coordinator and honor `writer_coordinator_required`.
+- **Recovery contract:** `commit_lock_busy` retries once before failing with
+  `fix.argv` pointing to the same approved apply; `write_pending` exits 10
+  with `fix.argv` naming `gbrain write-request -- <id>`; `shared_source_unowned`
+  (including an iMessage incarnation that previously recorded owner facts for
+  another member) and `preview_changed` carry read-only `fix.argv` recovery
+  commands. Passing `--brain <name>` pins that brain in `apply_argv` and
+  `fix.argv`.
+- **Stored-page evidence limits:** backfill works only from what the stored
+  connector page holds (connector authorship, matching Google account, `SENT`
+  label, a single sent-arrow heading on legacy Gmail threads, explicit
+  `group: false` on iMessage 1:1 chats, message counts, and label-collision
+  checks). Group iMessage chats (`group_unproven`), multi-arrow legacy Gmail
+  threads, and any page that fails a structural or collision check are skipped
+  rather than guessed.
+
+After applying backfill, link any previously `speaker unknown` owner facts
+with `gbrain facts relink --owner --source <id>` (see
+[Owner facts](facts-relink.md#owner)).
 
 ## Related
 

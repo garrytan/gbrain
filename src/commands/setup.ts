@@ -136,6 +136,7 @@ import {
   type BrainFirstHarness,
   type BrainFirstOutcome,
 } from '../core/setup/brain-first.ts';
+import { ownerCardLine, ownerCardStep, removeOwnerCard } from './setup-owner-card.ts';
 import { HARNESS_ADAPTERS } from '../core/harness/registry.ts';
 import { HISTORY_VALUE_FLAGS, historyFor, parseHistoryFlags, recordHistoryReceipt, withHistoryDecision, type HistoryFlags, type HistoryOutcome } from './setup-history.ts';
 import { parseSuggestionFlag, suggestionFor, type SuggestionMarker } from './setup-suggestion.ts';
@@ -164,6 +165,8 @@ interface SetupFlags {
   source?: string;
   gbrainBin?: string;
   instructions?: boolean;
+  /** GST-3216 A1: --owner-card / --no-owner-card, the owner card beside the brain-first block. */
+  ownerCard?: boolean;
   instructionsOnly: boolean;
   skillsIndexOnly: boolean;
   /** GST-4377: gbrain setup openclaw --status [--json], read-only (setup-openclaw-status.ts). */
@@ -240,6 +243,7 @@ function parseFlags(args: string[]): SetupFlags | string {
   if (args.includes('--capture') && args.includes('--no-capture')) return 'pass --capture or --no-capture, not both';
   if (args.includes('--providers') && args.includes('--no-providers')) return 'pass --providers or --no-providers, not both';
   if (args.includes('--instructions') && args.includes('--no-instructions')) return 'pass --instructions or --no-instructions, not both';
+  if (args.includes('--owner-card') && args.includes('--no-owner-card')) return 'pass --owner-card or --no-owner-card, not both';
   const template = value('--template');
   if (template !== undefined && template !== 'team') return `unknown --template '${template}'; pass team (a brand-new brain for a team)`;
   const team = template === 'team';
@@ -363,6 +367,7 @@ function parseFlags(args: string[]): SetupFlags | string {
     source,
     gbrainBin: value('--gbrain-bin'),
     instructions: args.includes('--instructions') ? true : args.includes('--no-instructions') ? false : undefined,
+    ...(args.includes('--owner-card') ? { ownerCard: true } : args.includes('--no-owner-card') ? { ownerCard: false } : {}),
     instructionsOnly: args.includes('--instructions-only'),
     skillsIndexOnly: args.includes('--skills-index-only'),
     ...(openclaw && args.includes('--status') ? { openclawStatus: true } : {}),
@@ -821,6 +826,7 @@ const setupChoices = (f: SetupFlags): string[] => [
   ...(f.capture === undefined ? [] : [f.capture ? '--capture' : '--no-capture']),
   ...(f.providers === undefined ? [] : [f.providers ? '--providers' : '--no-providers']),
   ...(f.instructions === undefined ? [] : [f.instructions ? '--instructions' : '--no-instructions']),
+  ...(f.ownerCard === undefined ? [] : [f.ownerCard ? '--owner-card' : '--no-owner-card']),
   ...(f.surface ? ['--surface', f.surface, ...(f.advertise ? ['--advertise', f.advertise] : [])] : []),
   ...(f.skillResolver === 'on' ? ['--skill-loading', 'resolve'] : f.skillLoading ? ['--skill-loading', f.skillLoading] : []),
   ...(f.workspace ? ['--workspace', f.workspace] : []),
@@ -1093,14 +1099,16 @@ function brainFirstFor(harness: BrainFirstHarness, flags: SetupFlags, access: Br
   const target = brainFirstTarget(harness, { ...where, workspace: flags.workspace });
   if ('error' in target) return null;
   const decision = resolveBrainFirstDecision(flags.instructions, priorBrainFirst(harness, target.path));
-  return syncBrainFirst({ target, access, decision, writer: `gbrain setup ${harness}`, dryRun: flags.dryRun });
+  return ownerCardStep(syncBrainFirst({ target, access, decision, writer: `gbrain setup ${harness}`, dryRun: flags.dryRun }), target, access, flags);
 }
 
 /** The uninstall half: the block setup wrote for this harness and scope, at the path the ledger recorded. */
 function removeBrainFirstFor(harness: BrainFirstHarness, where: { scope?: WiringScope; projectDir?: string }, flags: SetupFlags): BrainFirstOutcome | null {
   const target = brainFirstTarget(harness, { ...where, workspace: flags.workspace });
   const path = 'error' in target ? readBrainFirstLedger().find((e) => e.harness === harness)?.path : target.path;
-  return path ? removeBrainFirst({ harness, path, dryRun: flags.dryRun }) : null;
+  if (!path) return null;
+  const owner_card = removeOwnerCard({ path, dryRun: flags.dryRun });
+  return { ...removeBrainFirst({ harness, path, dryRun: flags.dryRun }), owner_card };
 }
 
 /**
@@ -1177,7 +1185,7 @@ const resolverChanged = (r: ResolverSetupResult | null): boolean => !!r && (!!r.
 
 function describeInstructions(o: BrainFirstOutcome, dryRun: boolean): string {
   const how = o.decision.value === 'accepted' ? 'opt out with --no-instructions' : 'opt back in with --instructions';
-  return `${describeBrainFirstOutcome(o, dryRun)} [${o.decision.source}; ${how}]`;
+  return [`${describeBrainFirstOutcome(o, dryRun)} [${o.decision.source}; ${how}]`, ...ownerCardLine(o, dryRun)].join('\n');
 }
 
 /** Whom the brain behind this launcher serves, for the shared-token warning; null when it cannot be read (the warning stays on). */
@@ -1287,7 +1295,7 @@ async function runInstructionsOnly(flags: SetupFlags, out: Out): Promise<number>
   } else {
     say(out, `Target (${adapter.label}): ${target.path} (${target.role})`);
     const decision = resolveBrainFirstDecision(flags.instructions, priorBrainFirst(harness, target.path));
-    instructions = syncBrainFirst({ target, access, decision, writer: `gbrain setup ${harness}`, dryRun: flags.dryRun });
+    instructions = ownerCardStep(syncBrainFirst({ target, access, decision, writer: `gbrain setup ${harness}`, dryRun: flags.dryRun }), target, access, flags);
     skills = skillsFor(harness, flags, flags.gbrainBin ?? indexLauncher() ?? 'gbrain', where, instructions);
   }
   const off = flags.remove || instructions?.decision.value === 'declined';
@@ -1312,7 +1320,7 @@ async function runInstructionsOnly(flags: SetupFlags, out: Out): Promise<number>
     return skillPlugin?.error ? exitCodeForCode(skillPlugin.error.code) : code;
   }
   writeExposureNotice(exposure);
-  if (instructions) say(out, flags.remove ? describeBrainFirstOutcome(instructions, flags.dryRun) : describeInstructions(instructions, flags.dryRun));
+  if (instructions) say(out, flags.remove ? [describeBrainFirstOutcome(instructions, flags.dryRun), ...ownerCardLine(instructions, flags.dryRun)].join('\n') : describeInstructions(instructions, flags.dryRun));
   if (turnHook) say(out, `  ${(flags.dryRun && (turnHook.action === 'write' || turnHook.action === 'remove') ? `would ${turnHook.action}` : turnHook.action).padEnd(8)} ${'turn hook'.padEnd(7)} ${turnHook.detail}${'snippet' in turnHook && turnHook.snippet ? `:\n${turnHook.snippet.replace(/^/gm, '    ')}` : ''}${'commands' in turnHook && turnHook.commands ? `:\n${turnHook.commands.map((c) => `    ${c}`).join('\n')}` : ''}${'next' in turnHook && turnHook.next ? `; wire it with: ${turnHook.next}` : ''}`);
   else if (!off && placed) say(out, `  note     ${'turn hook'.padEnd(7)} ${adapter.label} has no per-turn hook gbrain can install; the rule reaches it through ${target.path} only.`);
   if (skills && skillsOutcomeShown(skills)) say(out, describeSkillsBlockOutcome(skills, flags.dryRun));
@@ -1524,7 +1532,7 @@ async function finish(out: Out, doc: {
     return code;
   }
   if (doc.serves) for (const line of servesLines(doc.serves, doc.dryRun)) say(out, line);
-  if (doc.instructions) say(out, doc.remove ? describeBrainFirstOutcome(doc.instructions, doc.dryRun) : describeInstructions(doc.instructions, doc.dryRun));
+  if (doc.instructions) say(out, doc.remove ? [describeBrainFirstOutcome(doc.instructions, doc.dryRun), ...ownerCardLine(doc.instructions, doc.dryRun)].join('\n') : describeInstructions(doc.instructions, doc.dryRun));
   if (doc.skills && skillsOutcomeShown(doc.skills)) say(out, describeSkillsBlockOutcome(doc.skills, doc.dryRun));
   if (doc.resolver) for (const line of describeResolverSetup(doc.resolver, doc.dryRun)) say(out, line);
   if (doc.layout) for (const line of describeLayout(doc.layout, doc.dryRun)) say(out, line);

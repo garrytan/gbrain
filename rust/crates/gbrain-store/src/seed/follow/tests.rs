@@ -176,6 +176,15 @@ fn relation_digest_refuses_a_foreign_seed_an_unseeded_store_and_an_unknown_relat
 }
 
 #[test]
+fn the_stored_seed_id_is_the_seed_that_owns_the_store_and_none_for_an_unseeded_one() {
+    assert_eq!(store().stored_seed_id().unwrap(), None);
+    assert_eq!(
+        seeded_config().stored_seed_id().unwrap().as_deref(),
+        Some(SEED)
+    );
+}
+
+#[test]
 fn fact_fingerprints_give_the_normalized_and_the_raw_text_hash() {
     let both = super::fact_fingerprints(&[
         "Hello,  World.".to_owned(),

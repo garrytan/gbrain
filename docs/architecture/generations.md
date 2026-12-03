@@ -179,8 +179,12 @@ checks those members at the identity they now hold, records their before-states 
 items itself, so nothing is left pending. Its restore runs as one coordinated `managed_generation_restore` request.
 
 The activation id is digest(operation id, run scope) and each member's digest(activation id, slug, action), so a rerun
-replays them. Between steps 1 and 3 old and new items are both live, never neither. The next extraction run of the
-source resumes pending members (`resumeManagedGenerationMembers`): a request still queued is waited on, one that ended
+replays them. Between steps 1 and 3 old and new items are both live, never neither: a `managed_atom_delete` member
+verifies under locks that every active overwrite of its live generation has settled and at least one replacement atom
+remains live in `pages` for the origin before retiring an earlier atom (unless the generation carries an explicit
+approval or empty-source proof without a bound rename replacement). The next extraction run of the source resumes
+pending members (`resumeManagedGenerationMembers`) with overwrites ahead of retirements: a request still queued is
+waited on, a retirement whose replacement is still blocked is skipped without aborting the source drain, one that ended
 without committing is submitted again, and a page edited since keeps its content. Pages a `create` member wrote for an
 activation that never happened are orphan candidates: doctor `generation_pending` and `--mode cleanup` list them with
 their activation id, and nothing retires them automatically.
@@ -191,7 +195,10 @@ content equals the input of a live generation whose file is gone was moved: it k
 
 `gbrain repair stale-atoms` retires each listed atom as an approved generation of its origin key (no floor or valve),
 bound to the atom's identity; `atoms-restore` keeps its command and JSON and still restores managed retirements, and
-doctor `atom_retirements_restorable` leaves out an atom whose retirement the ledger records, so it warns once.
+doctor `atom_retirements_restorable` counts every restorable `managed-reextract` retirement (both legacy and
+generation-ledger-recorded) so its count and origin total always match `gbrain repair atoms-restore` (distinct from
+the informational `status: ok` `generation_retirements` ledger audit, whose `generations --mode restore` refuses
+managed atoms).
 
 ## Repair
 

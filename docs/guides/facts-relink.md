@@ -209,6 +209,55 @@ fact saved with `attributed_to` assistant or other) to an entity page. Such a
 fact is counted as `not_user_attributed` and left where it was saved: recall
 still finds it, and doctor `unlinked_facts` does not count it.
 
+<a id="owner"></a>
+## Owner facts
+
+Conversation facts whose subject was the brain's owner are stored without an
+entity and marked `speaker unknown` whenever the conversation page did not
+prove which speaker was the owner (for example, pages imported before
+`speaker_owner` existed). Plain `gbrain facts relink` and `--conversation`
+never claim those rows.
+
+After backfilling `speaker_owner` on Google or iMessage pages (see
+[Identity backfill](repair.md#identity-backfill)), link the newly proven rows
+with a free, preview-first pass:
+
+```bash
+gbrain facts relink --owner --source <id> --json           # preview: counts and $0 spend, writes nothing
+gbrain facts relink --owner --source <id> --apply --json   # apply only proven rows
+```
+
+Pass `--slugs <a,b>` or `--limit <n>` (default 200, max 1000) to scope or batch
+the pass. Only rows whose page carries a trusted `speaker_owner` marker, a fresh
+revision-bound extraction audit, and an exact matching owner window link to the
+owner entity (no model call, $0), preserving each row's original trust tier and
+write origin. Rows whose owner subject came only from mention inference stay
+unlinked and list the paid `gbrain extract-conversation-facts --force --dry-run`
+preview command.
+
+When the owner entity changes later (for example, adding a person page with
+your email moves the owner entity from `memory/owner` to `people/alice-example`),
+`gbrain doctor --only owner_identity` reports the flip read-only (including
+across multiple flips or pre-upgrade split homes) and gives the preview command
+to move active derived conversation facts onto the new owner entity:
+
+```bash
+gbrain facts relink --owner --move-entity --source <id> --json
+gbrain facts relink --owner --move-entity --source <id> --apply --expect <preview_hash> --json
+```
+
+Moving requires `--apply --expect <preview_hash>` from the preview; pass
+`--from <slug>` to narrow to one prior or alternate owner entity or `--limit <n>`
+(default 200, max 1000; `--slugs` is not supported with `--move-entity`). Skipped
+pages and rows never starve eligible batches under `--limit`, crossing
+supersession chains and withdrawn claims are skipped, and the recorded owner
+entity history advances only after all moved rows land cleanly. On a managed
+brain, both commands publish through the coordinator; if a write stays pending
+(exit 10, `write_pending`) or hits `writer_coordinator_required`,
+`preview_changed`, or `owner_degraded`, follow `fix.argv` in the JSON error
+envelope (preserving `--brain <name>` when passed) before resuming the same
+command.
+
 ## Why a fact was not linked
 
 | Reason | Remembered | What to do |
@@ -230,6 +279,7 @@ still finds it, and doctor `unlinked_facts` does not count it.
 | `fence_owned` | no | The fact lives in another page fence or is a conversation page's extracted fact. Relink does not move fence-owned facts; conversation facts are linked by relink with --conversation (free, preview with --dry-run). |
 | `budget_exhausted` | no | The model tier reached --max-usd. Raise --max-usd (or pass off) and rerun with the printed continuation command. |
 | `revision_conflict` | no | The fact or the entity page changed while relink ran. Rerun. |
+| `owner_unproven` | yes | The fact is about you, the brain's owner, but nothing on its conversation page proves you said it, so relink never puts it on your page. If it is yours, remember it again with --entity. |
 
 ## Doctor
 
@@ -237,3 +287,7 @@ still finds it, and doctor `unlinked_facts` does not count it.
 entity, the share among facts created in the last 7 days, the facts the model
 already judged subjectless, and how many links write-time inference and relink
 made. It warns when more than a quarter of the last week's facts are unlinked.
+`gbrain doctor --only owner_identity` also checks read-only whether a source's
+current owner entity differs from a recorded prior or alternate owner entity
+holding active derived conversation facts and prints the
+`gbrain facts relink --owner --move-entity` preview command.

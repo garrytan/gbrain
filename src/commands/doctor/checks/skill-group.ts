@@ -180,7 +180,7 @@ async function runSkillConformance(ctx: DoctorContext): Promise<Check[]> {
   // `requires:`. Currency is filesystem-only; preconditions need the engine
   // and skip cleanly without one.
   if (scope === 'all' && skillsDir) {
-    checks.push(foreignSkillsCheck(ctx, 'skill_currency') ?? skillCurrencyCheck(skillsDir));
+    checks.push(foreignSkillsCheck(ctx, 'skill_currency') ?? skillCurrencyCheck(skillsDir, { source: ctx.skillsDirResolution.source }));
     checks.push(await skillPreconditionsCheck(skillsDir, engine));
   }
   return checks;

@@ -14,6 +14,8 @@ import {
 } from './ai/gateway.ts';
 import { lookupEmbeddingPrice } from './embedding-pricing.ts';
 import { isEmbeddingZeroNormError, mergeZeroNormErrors, type EmbeddingZeroNormError } from './ai/embedding-guard.ts';
+import { BudgetExhausted } from './budget/budget-tracker.ts';
+import { attachPartialEmbedProgress, readPartialEmbedProgress } from './ai/embed-batch-plan.ts';
 
 // v0.27.1: re-export multimodal embedding so callers can pull both text and
 // image embedding APIs from `src/core/embedding`. import-image-file consumes
@@ -100,6 +102,24 @@ export async function embedBatch(
     try {
       slices.push({ offset: i, vectors: await gatewayEmbed(slice, gwOpts) });
     } catch (error) {
+      if (error instanceof BudgetExhausted) {
+        const partial = readPartialEmbedProgress(error);
+        if (slices.length > 0 || (partial && (partial.completed > 0 || partial.refused))) {
+          const vectors: (Float32Array | null)[] = new Array(texts.length).fill(null);
+          let completed = 0;
+          for (const done of slices) {
+            const src = done.error?.vectors ?? done.vectors ?? [];
+            src.forEach((v, j) => { if (v) { vectors[done.offset + j] = v; completed++; } });
+          }
+          if (partial) {
+            partial.vectors.forEach((v, j) => { if (v) { vectors[i + j] = v; completed++; } });
+          }
+          const refusalSlices = [...slices, ...(partial?.refused ? [{ offset: i, vectors: null, error: partial.refused }] : [])];
+          const refused = mergeZeroNormErrors(texts.length, refusalSlices, refusalSlices.find(s => s.error)?.error?.model ?? '') ?? undefined;
+          if (completed > 0 || refused) attachPartialEmbedProgress(error, { vectors, completed, ...(refused ? { refused } : {}) });
+        }
+        throw error;
+      }
       if (!isEmbeddingZeroNormError(error)) throw error;
       slices.push({ offset: i, vectors: null, error });
     }

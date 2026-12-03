@@ -24,7 +24,11 @@
  *  - SessionEnd handlers are hard-killed at 3s — the command captures stdin
  *    to a temp file and detaches a grandchild (`nohup … &`) that runs the
  *    real `gbrain hook session-end --harness codex`, so ingest time never
- *    races the kill.
+ *    races the kill. The detached gbrain has no Codex process above it, so
+ *    the command first records its own ancestry (pid and arguments, nearest
+ *    first, from /proc or ps) to a 0600 temp file it names in
+ *    GBRAIN_HOOK_ANCESTRY; session-speaker.ts reads that to tell a worker
+ *    another Codex launched from the owner's session (GST-3216).
  *  - Deliberately NO GBRAIN_SOURCE in the command [OV2]: hooks.json is
  *    user-global; a baked source would stamp every codex session on the
  *    machine with the last-bootstrapped repo. session-end resolves everything
@@ -118,11 +122,15 @@ function shellQuote(arg: string): string {
  * launcher's directory instead of the session's.
  */
 export function buildCodexSessionEndCommand(gbrainBin: string, launcher?: string): string {
+  const record = 't="$(mktemp)"; cat >"$t"; a="$(mktemp)"; (set -f; unset x; p=$PPID; n=0; while [ "$p" -gt 1 ] && [ "$n" -lt 12 ]; do '
+    + 'if [ -r "/proc/$p/stat" ]; then s=$(cat "/proc/$p/stat") || break; s=${s##*) }; set -- $s; q=$2; k=p; c=$(od -An -v -tx1 "/proc/$p/cmdline" | tr -d " \\n"); '
+    + 'else [ -n "$x" ] || x=$(ps -A -ww -o pid=,ppid=,args=) || break; l=$(printf "%s\\n" "$x" | awk -v p="$p" \'$1 == p { $1 = ""; print; exit }\'); [ -n "$l" ] || break; set -- $l; q=$1; k=s; c=$(printf "%s" "$l" | od -An -v -tx1 | tr -d " \\n"); fi; '
+    + 'printf "%s %s %s\\n" "$p" "$k" "$c"; p=${q:-0}; n=$((n+1)); done) >"$a" 2>/dev/null; ';
   const script = launcher
-    ? 't="$(mktemp)"; cat >"$t"; GBRAIN_PAYLOAD="$t" GBRAIN_HOOK_LAUNCHER="$0" GBRAIN_BIN="$1" nohup sh -c ' +
-      `'"$GBRAIN_HOOK_LAUNCHER" "$GBRAIN_BIN" ${CODEX_HOOK_OWNERSHIP_TOKEN} <"$GBRAIN_PAYLOAD"; rm -f "$GBRAIN_PAYLOAD"' >/dev/null 2>&1 &`
-    : 't="$(mktemp)"; cat >"$t"; GBRAIN_PAYLOAD="$t" GBRAIN_BIN="$0" nohup sh -c ' +
-      `'"$GBRAIN_BIN" ${CODEX_HOOK_OWNERSHIP_TOKEN} <"$GBRAIN_PAYLOAD"; rm -f "$GBRAIN_PAYLOAD"' >/dev/null 2>&1 &`;
+    ? record + 'GBRAIN_PAYLOAD="$t" GBRAIN_HOOK_ANCESTRY="$a" GBRAIN_HOOK_LAUNCHER="$0" GBRAIN_BIN="$1" nohup sh -c ' +
+      `'"$GBRAIN_HOOK_LAUNCHER" "$GBRAIN_BIN" ${CODEX_HOOK_OWNERSHIP_TOKEN} <"$GBRAIN_PAYLOAD"; rm -f "$GBRAIN_PAYLOAD" "$GBRAIN_HOOK_ANCESTRY"' >/dev/null 2>&1 &`
+    : record + 'GBRAIN_PAYLOAD="$t" GBRAIN_HOOK_ANCESTRY="$a" GBRAIN_BIN="$0" nohup sh -c ' +
+      `'"$GBRAIN_BIN" ${CODEX_HOOK_OWNERSHIP_TOKEN} <"$GBRAIN_PAYLOAD"; rm -f "$GBRAIN_PAYLOAD" "$GBRAIN_HOOK_ANCESTRY"' >/dev/null 2>&1 &`;
   // Embed the script into an outer single-quoted argument: ' → '\'' works
   // identically in POSIX shells AND fish (escaped-quote outside quotes).
   return `sh -c '${script.replace(/'/g, "'\\''")}' ${[...(launcher ? [launcher] : []), gbrainBin].map(shellQuote).join(' ')}`;

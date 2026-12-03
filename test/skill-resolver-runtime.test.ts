@@ -14,7 +14,7 @@
  *    fsyncs) a stamp every turn.
  * 3. Every test runs on a scratch GBRAIN_HOME with no brain and no database.
  */
-import { afterAll, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -23,9 +23,11 @@ import {
   type ResolveResult, type TurnInput,
 } from '../src/core/skills/resolver/index.ts';
 import { catalogFile } from '../src/core/skills/resolver/paths.ts';
+import { __setPickerTransportForTests } from '../src/core/skills/resolver/router-http.ts';
 import { GC_INTERVAL_MS, SESSION_TTL_MS, sessionGcSettled } from '../src/core/skills/resolver/session.ts';
 
 const scratch: string[] = [];
+afterEach(() => { __setPickerTransportForTests(null); });
 afterAll(() => { for (const d of scratch) rmSync(d, { recursive: true, force: true }); });
 function tmp(prefix = 'skres-rt-'): string { const d = mkdtempSync(join(tmpdir(), prefix)); scratch.push(d); return d; }
 
@@ -132,6 +134,76 @@ describe('warm handle', () => {
     try { await handle.resolve({ message: 'deploy' }); throw new Error('expected a refusal'); } catch (e) { expect((e as ResolverError).code).toBe('skill_index_missing'); }
     handle.close();
     expect(RESOLVER_FEATURES).toContain('open_catalog');
+  });
+
+  test('close() and concurrent rebuild during an in-flight async picker resolve keep the active fd valid and accept per-turn env', async () => {
+    const home = tmp();
+    const catFile = join(home, 'cat.json');
+    const WITH_DO: J[] = [...BASIC, { id: 'gbrain:do', name: 'do', description: 'Run a quick task immediately' }];
+    writeFileSync(catFile, JSON.stringify(WITH_DO));
+    await buildSkillIndex({ catalog: 'c', fromJson: catFile }, { home });
+    writeFileSync(join(home, 'config.json'), JSON.stringify({
+      skills: {
+        resolver: {
+          router: true,
+          router_model: 'anthropic:claude-haiku-5-5',
+          per_harness: { openclaw: { router: true } },
+        },
+      },
+    }));
+
+    let startedResolve!: () => void;
+    let releasePicker!: () => void;
+    const pickerStarted = new Promise<void>(r => { startedResolve = r; });
+    const pickerGate = new Promise<void>(r => { releasePicker = r; });
+    __setPickerTransportForTests(async () => {
+      startedResolve();
+      await pickerGate;
+      return { text: '{"needed": true, "skills": ["gbrain:do"]}', refused: false, usage: { input: 200, cacheRead: 0, cacheWrite: 0, output: 15 } };
+    });
+
+    const handle = openCatalog(['c'], { home, failOpen: true });
+    const env = { ANTHROPIC_API_KEY: 'sk-ant-test-key' };
+
+    // Case 1: handle.close() while turn 1 is mid-picker (simulates worker resetHandle on rebuild);
+    // selector candidate $do triggers post-picker l.ix.postings() reads on the opened fd.
+    const p1 = handle.resolve({ message: 'use $do now', harness: 'openclaw' }, { router: 'openclaw', env });
+    await pickerStarted;
+    handle.close();
+    releasePicker();
+    const r1 = await p1;
+    expect(r1.output.error).toBeUndefined();
+    expect(r1.output.suggestions.map(s => s.id)).toEqual(['gbrain:do']);
+
+    // Case 2: external rebuild + concurrent turn while turn 2 is mid-picker (exercises open() retire path)
+    let started2!: () => void;
+    let release2!: () => void;
+    const picker2Started = new Promise<void>(r => { started2 = r; });
+    const picker2Gate = new Promise<void>(r => { release2 = r; });
+    let phase2Calls = 0;
+    __setPickerTransportForTests(async () => {
+      phase2Calls++;
+      if (phase2Calls === 1) {
+        started2();
+        await picker2Gate;
+        return { text: '{"needed": true, "skills": ["gbrain:do"]}', refused: false, usage: { input: 200, cacheRead: 0, cacheWrite: 0, output: 15 } };
+      }
+      return { text: '{"needed": true, "skills": ["gbrain:invoices"]}', refused: false, usage: { input: 200, cacheRead: 0, cacheWrite: 0, output: 15 } };
+    });
+
+    const p2 = handle.resolve({ message: 'use $do now', harness: 'openclaw' }, { router: 'openclaw', env });
+    await picker2Started;
+    writeFileSync(catFile, JSON.stringify([...MORE, { id: 'gbrain:do', name: 'do', description: 'Run a quick task immediately' }].reverse()));
+    await buildSkillIndex({ catalog: 'c', fromJson: catFile }, { home });
+    const p3 = handle.resolve({ message: 'send an invoice to acme-example', harness: 'openclaw' }, { router: 'openclaw', env });
+    release2();
+
+    const [r2, r3] = await Promise.all([p2, p3]);
+    expect(r2.output.error).toBeUndefined();
+    expect(r2.output.suggestions.map(s => s.id)).toEqual(['gbrain:do']);
+    expect(r3.output.error).toBeUndefined();
+    expect(r3.output.suggestions.map(s => s.id)).toEqual(['gbrain:invoices']);
+    handle.close();
   });
 });
 

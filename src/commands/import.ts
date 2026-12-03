@@ -46,6 +46,7 @@ import { slog } from '../core/console-prefix.ts';
 import { refreshProjectionStatistics } from '../core/search/projection-statistics.ts';
 import { importAnalyzeEveryPages, maybeRefreshPlannerStats, PLANNER_STATS_REPAIR_COMMAND } from '../core/planner-stats.ts';
 import { importManagedFile, managedImportWriteThroughRefusal, nextImportBatch, settleManagedImportBatch } from '../core/persistence/import-mutations.ts';
+import { createSymlinkAncestorGuard, excludeManagedReservedSkillPaths, gitIgnoresDir, regularFileReservedSkillRefusal, reportMalformedExcluded, resolveBoundSourceRoot, singleFileReservedSkillRefusal } from './import-reserved-paths.ts';
 import { acceptedPendingReceipt } from '../core/persistence/accepted-pending.ts';
 import { estimateCostFromChars, lookupEmbeddingPrice } from '../core/embedding-pricing.ts';
 import { getEmbeddingModel } from '../core/ai/gateway.ts';
@@ -226,6 +227,8 @@ export interface RunImportResult {
   failures: Array<{ path: string; error: string }>;
   /** Files dropped by the malformed-filename gate (walker + per-file defense). */
   malformedSkipped?: number;
+  /** Managed directory import: files left out because their path is a reserved skill path (never an error). */
+  reservedSkillSkipped?: number;
   /** Aggregated alias/undeclared explicit-type warnings (schema.type_warnings). */
   type_warnings?: Array<{ kind: 'alias_of' | 'undeclared'; type: string; canonical?: string; directory?: string; count: number }>;
   /** #5050: unchanged pages re-sealed at the safe-chunk fence, and the embedding work that left. */
@@ -523,15 +526,19 @@ export async function runImport(
   const ownedRefusal = (await import('./import-source-refusal.ts')).ownedFolderImportRefusal(dir); if (ownedRefusal) throw new ImportAbortError(ownedRefusal.message, 1, undefined, ownedRefusal);
   if (args.includes('--calls')) return (await import('./import-calls.ts')).runCallImport(engine, dir, args, { sourceId, json: jsonOutput });
 
-  const managedImport = await readManagedModeTyped(engine);
-  if (managedImport && dir !== resolve(dirArg)) throw symlinkedRootAbort(dirArg, dir);
-  const preAdmission = managedImport && !opts.managedBookmark && !currentCompanyBrainSync(sourceId) ? await managedImportWriteThroughRefusal(engine, sourceId ?? 'default') : null;
-  if (preAdmission) {
-    console.error(`Error [${preAdmission.code}]: ${preAdmission.message}\nFix: ${preAdmission.suggestion}`);
-    throw new ImportAbortError(preAdmission.message, 1, undefined, preAdmission);
+  const managedImport = await readManagedModeTyped(engine), resolvedArg = resolve(dirArg);
+  if (managedImport && dir !== resolvedArg) {
+    const aliasRefusal = regularFileReservedSkillRefusal(resolvedArg);
+    if (aliasRefusal) { console.error(`Error [${aliasRefusal.code}]: ${aliasRefusal.message}\nFix: ${aliasRefusal.suggestion}`); throw new ImportAbortError(aliasRefusal.message, 1, undefined, aliasRefusal); }
+    throw symlinkedRootAbort(dirArg, dir);
   }
+  const preAdmission = managedImport && !opts.managedBookmark && !currentCompanyBrainSync(sourceId) ? await managedImportWriteThroughRefusal(engine, sourceId ?? 'default') : null;
+  if (preAdmission) { console.error(`Error [${preAdmission.code}]: ${preAdmission.message}\nFix: ${preAdmission.suggestion}`); throw new ImportAbortError(preAdmission.message, 1, undefined, preAdmission); }
   const singleFile = managedImport && lstatSync(dir).isFile();
   const importRoot = singleFile ? dirname(dir) : dir;
+  const boundRoot = managedImport && !currentCompanyBrainSync(sourceId) ? await resolveBoundSourceRoot(engine, sourceId ?? 'default') : null;
+  const singleRefusal = singleFile ? singleFileReservedSkillRefusal(dir, boundRoot) : null;
+  if (singleRefusal) { console.error(`Error [${singleRefusal.code}]: ${singleRefusal.message}\nFix: ${singleRefusal.suggestion}`); throw new ImportAbortError(singleRefusal.message, 1, undefined, singleRefusal); }
 
   if (!managedImport && !hasSourceFilesystemLock(dir)) {
     let entered = false;
@@ -596,14 +603,7 @@ export async function runImport(
   console.error(
     `[gbrain phase] import.collect_files done ${Date.now() - _walkT0}ms files=${allFiles.length}`,
   );
-  if (malformedExcluded.length > 0) {
-    console.error(
-      `[gbrain import] ${malformedExcluded.length} file(s) skipped: malformed filename ` +
-      `(brackets/control chars; rename to import): ` +
-      malformedExcluded.slice(0, 20).map(sanitizePathForDisplay).join(', ') +
-      (malformedExcluded.length > 20 ? `, … (+${malformedExcluded.length - 20} more)` : ''),
-    );
-  }
+  reportMalformedExcluded(malformedExcluded);
   const fileTypeLabel = strategy === 'code' ? 'code'
     : strategy === 'auto' ? 'syncable' : 'markdown';
   // #753/#774: apply --exclude glob patterns (threaded by performFullSync).
@@ -624,6 +624,8 @@ export async function runImport(
   } else {
     info(`Found ${allFiles.length} ${fileTypeLabel} files`);
   }
+  const reservedSkillFilter = managedImport && !singleFile && !company ? excludeManagedReservedSkillPaths(allFiles, { dir, slugRoot: opts.slugRoot, boundRoot, heldPaths: opts.heldPaths }) : { files: allFiles, excluded: [] };
+  allFiles = reservedSkillFilter.files; const reservedSkillExcluded = reservedSkillFilter.excluded;
 
   // Sort newest-first so date-prefixed brain paths get embedded before older ones.
   // See src/core/sort-newest-first.ts for the policy.
@@ -1216,6 +1218,7 @@ export async function runImport(
       total_files: allFiles.length,
       unchanged: skipped - failures.length - malformedFileSkips,
       malformed_skipped: malformedFileSkips,
+      ...(reservedSkillExcluded.length > 0 ? { reserved_skill_skipped: reservedSkillExcluded.length } : {}),
       failures,
       // Effective destination — same expression as the import-file write (import-file.ts) and the ingest_log row below.
       source_id: sourceId ?? 'default',
@@ -1238,6 +1241,7 @@ export async function runImport(
     imported, skipped, errors, chunksCreated, failures,
     ...(resealSummary ? { resealed: resealSummary } : {}), ...fenceTally.fields(),
     ...(totalMalformed > 0 ? { malformedSkipped: totalMalformed } : {}),
+    ...(reservedSkillExcluded.length > 0 ? { reservedSkillSkipped: reservedSkillExcluded.length } : {}),
     ...(typeWarningCounts.size > 0 && typeWarningsEnabled
       ? { type_warnings: [...typeWarningCounts.values()] }
       : {}),
@@ -1340,16 +1344,6 @@ function isCollectibleForWalker(
   }
 }
 
-/** Whether the git work tree around `dir` ignores `dir` itself (`git check-ignore` exits 0). */
-function gitIgnoresDir(dir: string): boolean {
-  try {
-    execFileSync('git', ['-C', dir, 'check-ignore', '-q', '.'], { stdio: 'ignore' });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 /**
  * Git-aware fast path for `collectSyncableFiles`. Returns the strategy-filtered
  * list of syncable files when `dir` is inside a git work tree (paths absolute,
@@ -1361,7 +1355,9 @@ function gitIgnoresDir(dir: string): boolean {
  * / build / generated trees never reach the importer. `-z` (NUL-delimited)
  * survives paths with spaces/newlines. Each path is lstat-checked to preserve
  * the walker's no-symlink policy and to drop submodule gitlinks (which surface
- * as a single non-regular entry).
+ * as a single non-regular entry); so is every folder between `dir` and the
+ * file (once per folder), because the index can still list a file below a
+ * folder that has since been replaced by a symlink.
  */
 function gitListSyncableFiles(
   dir: string,
@@ -1377,6 +1373,7 @@ function gitListSyncableFiles(
   // nothing here, so an explicit import of it would succeed with zero files. Walk it directly instead.
   if (stdout === '' && gitIgnoresDir(dir)) return null;
   const files: string[] = [];
+  const throughSymlink = createSymlinkAncestorGuard(dir);
   for (const rel of stdout.split('\0')) {
     if (!rel) continue;
     // Malformed check FIRST (separately from the collectible gate) so the
@@ -1384,6 +1381,7 @@ function gitListSyncableFiles(
     // are silent by design; this one hides renameable content.
     if (hasMalformedPathSegment(rel)) { onExcluded?.(rel); continue; }
     if (!isCollectibleForWalker(rel, strategy, multimodalOn, includeHidden, metafilePage)) continue;
+    if (throughSymlink(dirname(rel))) continue;
     const full = join(dir, rel);
     let st;
     try {
@@ -1466,7 +1464,7 @@ export function collectSyncableFiles(dir: string, opts: CollectOpts = {}): strin
       const full = join(d, entry);
       let stat;
       try {
-        stat = lstatSync(full);
+        stat = lstatSync(full, { bigint: true });
       } catch {
         console.warn(`[gbrain import] Skipping unreadable path: ${full}`);
         continue;

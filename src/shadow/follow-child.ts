@@ -175,6 +175,8 @@ interface ApplyEvent {
   digests: Parameters<RustStore['replaceRelationRows']>[5]; fp?: (FingerprintPair | null)[];
   /** The primary's owner-only held flag was set when the serving process read these rows. */
   held?: boolean;
+  /** `false`: maintenance the follower sent on its own (`follower.ts` `closeMarks`), not a followed write, so it adds no lag sample. */
+  sample?: false;
 }
 export type FollowEvent = ApplyEvent
   | { t: 'watermark'; valid: false; reason: string; relation?: string; committed_at?: number }
@@ -725,7 +727,7 @@ export class FollowChild {
       file.last_seq = e.seq;
       if (result.displaced > 0) this.relationDisplaced(e.relation);
       const at = this.now();
-      this.sampleLag(at, at - e.committed_at);
+      if (e.sample !== false) this.sampleLag(at, at - e.committed_at);
       done(); // off the queue before the watermark moves: what is still queued bounds it
       this.advanceThrough(e.committed_at);
     } catch (error) {

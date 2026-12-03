@@ -268,6 +268,50 @@ describe('turn rules', () => {
     expect(cjk.output.suggestions[0]!.id).toBe('x:minutes');
   });
 
+  test('isAcknowledgement short-circuits conversational banter and short ack combos while never skipping short commands or skill selectors', () => {
+    for (const ack of [
+      'thanks', 'ok', 'got it', 'ok got it', 'got it, thanks!', 'lol', 'lmao', 'haha', 'hahaha', 'hehe',
+      'nice', 'nice!', 'yep', 'sounds good', 'sounds good thanks', 'haha nice!', 'oh ok', 'ah got it',
+      'fair enough', 'makes sense', 'all good', 'no worries', 'copy that', 'roger that', 'noted', 'bet',
+      'sweet', 'cool, thanks!', 'awesome thanks', "that's awesome", "you're welcome", "i'm good",
+      'hi', 'hey', 'hello', 'bye', '👍', '😂🔥', 'ok 👍', 'okkk', 'yessss',
+    ]) {
+      expect(isAcknowledgement(ack), `expected ack: ${ack}`).toBe(true);
+    }
+    for (const real of [
+      'ship it', 'catch up', 'review', 'brainstorm', 'recall', 'deploy', 'facts', 'status',
+      'good morning', 'gm', 'do it', 'go ahead', 'proceed',
+      '/review', '/ok', '/done', '$deploy', '$ok', '@deploy', '@nice',
+      'ok, $ack', 'ok,$ack', 'thanks @done', 'yes ($nice)',
+      'copy-that', 'got-it', 'ok, copy-that', 'acme:ok', 'my_bad', 'my__bad', 'noted_',
+      'done?', 'ok?', 'good?', 'thanks, now deploy it', 'ok, ship it', 'yes please review this', 'hi, check my email',
+    ]) {
+      expect(isAcknowledgement(real), `expected non-ack: ${real}`).toBe(false);
+    }
+  });
+
+  test('inline $ or @ and bare hyphenated skill selectors beside or matching ack words still resolve', async () => {
+    const h = tmp();
+    await jsonCatalog(h, 'c', [
+      { id: 'ack', name: 'ack', description: 'Acknowledge an alert in the incident tracker' },
+      { id: 'acme:copy-that', name: 'copy-that', description: 'Copy selected clipboard snippets' },
+      { id: 'my__bad', name: 'my__bad', description: 'Revert a bad local change' },
+      { id: 'noted_', name: 'noted_', description: 'Append a quick note entry' },
+    ]);
+    const out = (await resolveSkills({ message: 'ok, $ack', harness: 'claude-code' }, { home: h, catalogs: ['c'] })).output;
+    expect(out.no_skill).toBe(false);
+    expect(out.suggestions.map(s => s.id)).toEqual(['ack']);
+    const hyphenOut = (await resolveSkills({ message: 'copy-that', harness: 'claude-code' }, { home: h, catalogs: ['c'] })).output;
+    expect(hyphenOut.no_skill).toBe(false);
+    expect(hyphenOut.suggestions.map(s => s.id)).toEqual(['acme:copy-that']);
+    const dblUnderOut = (await resolveSkills({ message: 'my__bad', harness: 'claude-code' }, { home: h, catalogs: ['c'] })).output;
+    expect(dblUnderOut.no_skill).toBe(false);
+    expect(dblUnderOut.suggestions.map(s => s.id)).toEqual(['my__bad']);
+    const trailUnderOut = (await resolveSkills({ message: 'noted_', harness: 'claude-code' }, { home: h, catalogs: ['c'] })).output;
+    expect(trailUnderOut.no_skill).toBe(false);
+    expect(trailUnderOut.suggestions.map(s => s.id)).toEqual(['noted_']);
+  });
+
   test('with the gate off (top_gate 0), a weak match is still suggested: the ranker itself has no score threshold', async () => {
     const home = tmp();
     await jsonCatalog(home, 'c', BASIC);
@@ -1636,7 +1680,7 @@ describe('OpenClaw compact block, hub references and short-turn recall (ranker v
       { id: 'do', name: 'do', description: 'Run do workflow' },
       { id: 'the-in', name: 'the-in', description: 'Run compound stopword workflow' },
       { id: 'ns:alpha', name: 'beta', description: 'Namespaced skill with distinct id and name' },
-      ...Array.from({ length: 500 }, (_, i) => ({ id: `filler-skill-${i}`, name: `filler-skill-${i}`, description: `Routine filler skill number ${i} for catalog sizing` })),
+      ...Array.from({ length: 500 }, (_, i) => ({ id: `filler-skill-${i}`, name: `filler-skill-${i}`, description: `Routine filler skill number ${i} for catalog sizing` })), // pregate-literal: LARGE_CATALOG_SKILLS=500 500-skill catalog sizing fixture for O(log N) selector lookup
     ]);
     for (const [msg, want] of [['skills do', 'do'], ['use "$do" now', 'do'], ['run the-in please', 'the-in'], ['invoke $ns:alpha', 'ns:alpha'], ['/ns:alpha', 'ns:alpha']] as const) {
       const rSel = await resolveSkills({ message: msg, harness: 'openclaw', top_k: 3, min_match_strength: 'description' }, { home, catalogs: ['sel11'] });

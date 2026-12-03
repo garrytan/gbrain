@@ -170,12 +170,13 @@ fn a_brain_at_each_earlier_format_from_8_opens_at_this_format_with_the_same_answ
     }
 }
 
-/// The formats this build opens from 8 on below its own: each one an older build stopped at.
+/// The native formats this build opens from 8 on below its own: each one an older build stopped at. The seeded-store
+/// number (`SEEDED_FORMAT_VERSION`) is not one of them: it is off the native line, and no build of that line stopped there.
 fn earlier_formats() -> Vec<u32> {
     crate::FORMAT_VERSIONS
         .iter()
         .copied()
-        .filter(|v| *v >= 8 && *v < FORMAT_VERSION)
+        .filter(|v| *v >= 8 && *v < FORMAT_VERSION && !crate::format::is_seeded(*v))
         .collect()
 }
 

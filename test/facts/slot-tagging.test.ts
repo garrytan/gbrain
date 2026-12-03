@@ -35,6 +35,7 @@ beforeAll(async () => {
   await page(ALICE, 'person', 'Alice Example');
   await page('people/bob-example', 'person', 'Bob Example', { superseded_by: ALICE });
   await page('companies/acme-example', 'company', 'Acme Example');
+  await page('notes/office-note', 'note', 'Office Note');
 }, 60_000);
 afterAll(async () => { await engine.disconnect(); });
 afterEach(() => { __setChatTransportForTests(null); resetGateway(); });
@@ -46,18 +47,28 @@ function stub(answer: (opts: ChatOpts) => ChatResult | Promise<ChatResult>): Cha
 }
 
 describe('tagSlots', () => {
-  test('makes no call when no fact is an exactly named live person of a slot kind', async () => {
+  test('makes no call when no fact is an exactly named live entity page of a slot kind', async () => {
     const seen = stub(() => reply('{"slots":[]}'));
     const rows = [
       fact('Alice Example moved to Lisbon.', 'fact', ALICE),
       fact('Alice Example wants to live in Lisbon.', 'preference', ALICE),
-      fact('Acme Example opened an office in Porto.', 'fact', 'companies/acme-example'),
+      fact('Office Note mentioned Porto.', 'fact', 'notes/office-note'),
       fact('Bob Example moved to Porto.', 'fact', 'people/bob-example'),
       fact('Someone moved to Porto.', 'fact', null),
     ];
     const out = await tagSlots(engine, 'default', rows, [false, true, true, true, true]);
     expect(out).toEqual({ rows, called: false, failed: false });
     expect(seen).toHaveLength(0);
+  });
+
+  test('includes non-person entity pages with their entity type in the prompt line', async () => {
+    const seen = stub(() => reply(JSON.stringify({ slots: [{ i: 1, dimension: 'hq', value: 'Porto' }] })));
+    const rows = [fact('Acme Example moved its headquarters to Porto.', 'event', 'companies/acme-example')];
+    const out = await tagSlots(engine, 'default', rows, [true]);
+    expect(out.called).toBe(true);
+    expect(out.failed).toBe(false);
+    expect(seen[0]!.messages).toEqual([{ role: 'user', content: '1. [Acme Example (company)] Acme Example moved its headquarters to Porto.' }]);
+    expect(out.rows as unknown[]).toEqual([{ ...rows[0]!, dimension: 'location', value: 'Porto' }]);
   });
 
   test('sends only the candidates and keeps each valid slot once, normalized', async () => {
@@ -79,7 +90,7 @@ describe('tagSlots', () => {
     expect(seen).toHaveLength(1);
     expect(seen[0]!.system).toBe(SLOT_TAG_SYSTEM);
     expect(seen[0]!.messages).toEqual([{ role: 'user', content:
-      '1. [Alice Example] Alice Example moved to Lisbon.\n2. [Alice Example] Alice Example joined Acme Example as head of design.' }]);
+      '1. [Alice Example (person)] Alice Example moved to Lisbon.\n2. [Alice Example (person)] Alice Example joined Acme Example as head of design.' }]);
     expect(out.rows as unknown[]).toEqual([
       { ...rows[0]!, dimension: 'location', value: 'Lisbon' },
       rows[1]!,
@@ -146,7 +157,7 @@ describe('through extract-conversation-facts', () => {
     }
     expect(tags).toHaveLength(1);
     expect(tags[0]!.messages).toEqual([{ role: 'user', content:
-      '1. [Alice Example] Alice Example joined Acme Example as head of design.\n2. [Alice Example] Alice Example works from a studio in Lisbon.' }]);
+      '1. [Alice Example (person)] Alice Example joined Acme Example as head of design.\n2. [Alice Example (person)] Alice Example works from a studio in Lisbon.' }]);
     expect(rows.filter(r => r.fact.endsWith('Lisbon.')).map(r => [r.fact, r.entity_slug, r.dimension])).toEqual([
       ['Alice moved to Lisbon.', ALICE, null], ['Alice Example works from a studio in Lisbon.', ALICE, null]]);
     expect(rows.filter(r => r.dimension)).toEqual([{ fact: 'Alice Example joined Acme Example as head of design.', entity_slug: ALICE, dimension: 'role', value: 'head of design' }]);
@@ -158,6 +169,96 @@ describe('through extract-conversation-facts', () => {
     expect(rows.map(r => r.fact)).toContain('Alice Example was promoted to design director.');
     expect(rows.every(r => r.dimension === null)).toBe(true);
     expect(result.slot_tagging_failed).toBe(1);
+  });
+
+  test('GST-4871 remaps unbacked indices after purge/withdrawal filtering so surviving unbacked rows stay eligible and fuzzy rows never inherit shifted unbacked keys', async () => {
+    const purgedClaim = 'Owner moved to Seattle.';
+    const [{ h: purgedHash }] = await engine.executeRaw<{ h: string }>('SELECT gbrain_fact_fingerprint($1) AS h', [purgedClaim]);
+    await engine.insertFactPurge({
+      sourceId: 'default',
+      visibility: 'world',
+      subject: 'memory/owner',
+      factHash: purgedHash!,
+      requestId: null,
+      actor: 'test',
+      reason: 'withdrawn owner claim',
+    });
+
+    const slug = 'conversations/2026-03-10/unbacked-remap';
+    await engine.putPage(slug, {
+      type: 'conversation' as never,
+      title: 'Conversation 2026-03-10 remap',
+      compiled_truth: body('Beta Labs upgraded to the Enterprise plan.'),
+      timeline: '',
+      frontmatter: { date: '2026-03-10' },
+    });
+    const extractedPayload = JSON.stringify({
+      facts: [
+        // Row 0: owner subject without trusted speaker_owner -> moved to null -> purged -> DROPPED from kept
+        { fact: purgedClaim, kind: 'event', entity: 'memory/owner', confidence: 1, notability: 'high' },
+        // Row 1: unbacked full name -> survives at k=0 and MUST remap from index 1 to 0
+        { fact: 'Beta Labs upgraded to the Enterprise plan.', kind: 'event', entity: 'Beta Labs', confidence: 1, notability: 'high' },
+        // Row 2: prefix/fuzzy match (non-exact, NOT unbacked) -> survives at k=1 and MUST NOT inherit pre-filter unbacked key 1
+        { fact: 'Alice works from Lisbon.', kind: 'fact', entity: 'alice', confidence: 1, notability: 'high' },
+      ],
+    });
+    const seen = stub(opts => opts.system === SLOT_TAG_SYSTEM
+      ? reply('{"slots":[{"i":1,"dimension":"plan","value":"Enterprise"}]}')
+      : reply(extractedPayload));
+    const spy = spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      await runExtractConversationFactsCore(engine, { sourceId: 'default', slugs: [slug], sleepMs: 0, overrideDisabled: true });
+    } finally {
+      spy.mockRestore();
+    }
+
+    const tagCalls = seen.filter(o => o.system === SLOT_TAG_SYSTEM);
+    expect(tagCalls).toHaveLength(1);
+    expect(tagCalls[0]!.messages).toEqual([{
+      role: 'user',
+      content: '1. [Beta Labs] Beta Labs upgraded to the Enterprise plan.',
+    }]);
+
+    const stored = await engine.executeRaw<{ fact: string; entity_slug: string | null; dimension: string | null; value: string | null }>(
+      "SELECT fact, entity_slug, dimension, value FROM facts WHERE source_markdown_slug = $1 AND fact NOT LIKE 'EXTRACTION_%' ORDER BY id",
+      [slug],
+    );
+    expect(stored.map(r => [r.fact, r.entity_slug, r.dimension, r.value])).toEqual([
+      ['Beta Labs upgraded to the Enterprise plan.', 'beta-labs', 'plan', 'Enterprise'],
+      ['Alice works from Lisbon.', ALICE, null, null],
+    ]);
+
+    // Also verify out-of-bounds shift when fuzzy row sits before surviving unbacked row (row 0 dropped, row 1 fuzzy -> k=0, row 2 unbacked -> k=1)
+    const slug2 = 'conversations/2026-03-10/unbacked-remap-oob';
+    await engine.putPage(slug2, {
+      type: 'conversation' as never,
+      title: 'Conversation 2026-03-10 remap oob',
+      compiled_truth: body('Gamma Labs switched to the Pro plan.'),
+      timeline: '',
+      frontmatter: { date: '2026-03-10' },
+    });
+    const extractedOob = JSON.stringify({
+      facts: [
+        { fact: purgedClaim, kind: 'event', entity: 'memory/owner', confidence: 1, notability: 'high' },
+        { fact: 'Alice works from Porto.', kind: 'fact', entity: 'alice', confidence: 1, notability: 'high' },
+        { fact: 'Gamma Labs switched to the Pro plan.', kind: 'event', entity: 'Gamma Labs', confidence: 1, notability: 'high' },
+      ],
+    });
+    const seen2 = stub(opts => opts.system === SLOT_TAG_SYSTEM
+      ? reply('{"slots":[{"i":1,"dimension":"plan","value":"Pro"}]}')
+      : reply(extractedOob));
+    const spy2 = spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      await runExtractConversationFactsCore(engine, { sourceId: 'default', slugs: [slug2], sleepMs: 0, overrideDisabled: true });
+    } finally {
+      spy2.mockRestore();
+    }
+    const tagCalls2 = seen2.filter(o => o.system === SLOT_TAG_SYSTEM);
+    expect(tagCalls2).toHaveLength(1);
+    expect(tagCalls2[0]!.messages).toEqual([{
+      role: 'user',
+      content: '1. [Gamma Labs] Gamma Labs switched to the Pro plan.',
+    }]);
   });
 });
 

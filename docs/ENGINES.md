@@ -2340,7 +2340,15 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   committed write is in the store. It goes invalid on a shed, a gap in the write sequence, a failed read, a relation
   the follower cannot describe row by row (which then needs a pass for that relation), or rows the store had to
   displace (with every relation that points at the displaced row: its dependents, and copied rows the primary sets to NULL when it goes,
-  such as a page's `files`). **Every session that owns the store starts invalid**, even after a clean stop, and becomes valid again
+  such as a page's `files`). A write that invalidates the whole owner-only marks table without naming a mark (a page, fact, take or
+  timeline delete, a source update: their triggers mark rows the arguments do not name) closes the table in the store while the
+  primary's guard is on (its held flag, or an owner-only source the follower login reads; a login that cannot read the
+  sources counts as guarded): the follower stores one closure mark, so a non-owner read in the function form shows no page,
+  fact, take or timeline entry, including one stored after the closure. It stays closed until a walk of the marks that started
+  after the closure was stored reads every interval and then removes the closure; every interval before the end keeps it, so a
+  walk that stops part way, or one that resumes another walk, leaves it closed, and a closure stored again during a walk
+  outlasts that walk. A pass whose login reads only some marks deletes nothing and leaves it closed. The closure adds no lag
+  sample and is not counted as a repaired row. **Every session that owns the store starts invalid**, even after a clean stop, and becomes valid again
   only when a full reconcile pass that started after the session start has proven the store, or when it carries on a
   seal. A serving process that closes with everything handed over and applied (`gbrain serve` included; a successful
   `engine shadow reconcile` too) has its child write a seal into `follower.json` (`src/shadow/seal.ts`). The next
@@ -2619,12 +2627,28 @@ steps (`stop --delete`, `seed`, `start --plan`, `start --yes --expect`), and it 
   first open). The open waits up to about 2 s for the lock; the first open that stays busy makes the child go quiet, so the parent's
   watchdog restarts it with its backoff. A takeover refused as busy, `store_absent` or `seed_changed` fails that call, creates nothing,
   and the next call asks again. A child refused for any of these reasons names no evidence epoch, so it never publishes or replaces
-  the manifest of the seed's owner. A child with no engine (the addon did not load, or the open was refused, failed or timed out) is
+  the manifest of the seed's owner. An open that outlasts the child's open deadline is unknown, not new: nothing was verified about the store,
+  so the child is refused the same way (no evidence epoch from `seed.json`; only a confirmed seed mismatch or `stop --delete` starts a new
+  one) and goes quiet so its watchdog restarts it. A child with no engine (the addon did not load, or the open was refused, failed or timed out) is
   never the owner of the store: it does not rewrite `follower.json`, take a seal or truncate the invalidation lines. A child started
   while the first seed is still running (no `seed.json` or no `store/`, and no reseed in progress) keeps heartbeating and asks the
   admission again on its heartbeat, at most once per beat; when the finished seed is there it opens the store, opens the evidence
   epoch of that seed and starts its follower. A store still locked on that try (the seed writes `seed.json` before it closes its own
-  handle on the store) is asked again on a later beat the same way. The restore drill does not take this lock (the shadow keeps following while a drill runs).
+  handle on the store) is asked again on a later beat the same way. `seed.json` is not the whole identity: the store holds its own seed
+  record, and every open (the first and a takeover) asks the open store for it (`storedSeedId`, through the engine's `verifyStore` hook,
+  under the same lock). A store with no seed record (an empty `store/` beside a `seed.json`, as a partial restore leaves) is refused with
+  `store_unseeded`, and the store of another seed with `store_seed_mismatch`; either way the store is closed, the child names no evidence
+  epoch, and it stays up with no engine and answers `unavailable` (`open_failed:store_unseeded` or `open_failed:store_seed_mismatch`
+  in the ledger), so nothing is compared against a store that is not the seed's. A store the child cannot read (`rust_store_unreadable`) is refused the same way. A child refused for one of these three goes quiet once `seed.json` names another seed than the one it started under, so its watchdog restarts it and the new child opens the store the reseed made. The seed check comes before the format move: a writable
+  open moves a seeded store from its native format to 19, so the engine first asks which seed the store holds through a read of the seed record that
+  writes nothing and does not upgrade the store (`storedSeedIdAt`). A refused store stays byte for byte as it was, at its native format, where the build that seeded it still reads it; an
+  accepted one is then opened the usual way, which makes the move, and is asked once more under the same lock. Only when the read-only
+  open cannot run (an addon built before it, a record file a crash left open) does the engine ask through a writable open that keeps the
+  number (`keepSeedFormat`): the refused store then keeps its format when it is at the native one, though its record file may be rewritten; one at an older native format is upgraded and moved to 19 in one transaction. It does not ask again: run
+  `gbrain engine shadow reseed` to replace the store. A child that finds another process already owning the store (it would be that owner's client) has no store of
+  its own to ask, so it never compares through that owner: the open is refused with `owner_unverified` before any read goes out. That
+  refusal is transient. The child names no evidence epoch, answers `unavailable` (`open_failed:owner_unverified`), and asks again on each
+  heartbeat; once the owner has gone, its own open takes the store and checks it as above. A store that cannot be asked (an addon built before `storedSeedId`, or a call that fails) is refused with `store_unverified` the same way (`open_failed:store_unverified`, no evidence epoch), since nothing shows the store is the right one; so no failure of the identity check leaves a child comparing or naming an epoch. The restore drill does not take this lock (the shadow keeps following while a drill runs).
   A `store/` that appears beside the retired `store` while `seed.json` still names the old seed, and was created after the progress
   file, is moved into the retirement directory as `stray-store-<n>` (kept, never deleted) and the run goes on; any other store on both
   sides still stops the run (`retire_blocked`). A `seed-progress.json` or `seed-incomplete.json` the finished seed left beside it (a crash

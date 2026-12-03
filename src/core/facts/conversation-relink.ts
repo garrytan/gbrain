@@ -55,6 +55,7 @@ import { conversationEntityHints } from './conversation-entity-hints.ts';
 import { unbackedEntitySql } from './withdrawal-schema.ts';
 import { resolveStrictEntityReference } from '../entities/resolve.ts';
 import { dropRekeyDuplicates } from './ontology-rekey.ts';
+import { isOwnerSubject, sourceOwner, SPEAKER_UNKNOWN_NOTE } from './conversation-owner-guard.ts';
 
 export const CONVERSATION_RELINK_INTENT = 'managed_maintenance_conversation_relink';
 /** The request slug: a dot-led segment no page can hold; the page's own key is locked with it. */
@@ -64,7 +65,7 @@ export const CONVERSATION_RELINK_PAGES = 50;
 /** The SQL predicate (on alias `f`, audit sources as `$audit`) of a conversation extractor's derived fact row. */
 export const derivedConversationRow = (audit: string) => `f.source LIKE 'cli:extract-conversation-facts%' AND f.source <> ALL(${audit}::text[])`;
 const LIVE = 'f.expired_at IS NULL AND (f.valid_until IS NULL OR f.valid_until > now())';
-const ACTIVE = `f.entity_slug IS NULL AND ${LIVE}`;
+const ACTIVE = `f.entity_slug IS NULL AND ${LIVE} AND COALESCE(f.context, '') NOT LIKE '%${SPEAKER_UNKNOWN_NOTE}%'`;
 /** GBRA-574: a derived row on an unbacked name key (`--unbacked`). */
 const UNBACKED = `${unbackedEntitySql('f')} AND ${LIVE}`;
 
@@ -111,6 +112,7 @@ async function planUnbackedPages(engine: BrainEngine, sourceId: string, slugs: s
       ORDER BY f.source_markdown_slug, f.id`, [sourceId, slugs, [...AUDIT_ROW_SOURCES]]);
   const targets = new Map<string, string | null>();
   const pages = new Map<string, PagePlan>();
+  const owner = await sourceOwner(engine, sourceId);
   for (const row of rows) {
     const page = pages.get(row.slug) ?? { slug: row.slug, link: [], misses: [], notUserAttributed: 0 };
     pages.set(row.slug, page);
@@ -120,6 +122,7 @@ async function planUnbackedPages(engine: BrainEngine, sourceId: string, slugs: s
       { sameName: true, excludePrivate: row.visibility === 'world' })).slug);
     const target = targets.get(cacheKey);
     if (!target) page.misses.push({ id: Number(row.id), reason: 'no_page' });
+    else if (isOwnerSubject(owner, target)) page.misses.push({ id: Number(row.id), reason: 'owner_unproven' });
     else page.link.push({ id: Number(row.id), fact: row.fact, entity_slug: target, from: row.entity_slug, context: appendContextNote(row.context, 'entity relinked from unbacked') });
   }
   return slugs.flatMap(slug => pages.get(slug) ?? []);
@@ -132,6 +135,8 @@ async function planPages(engine: BrainEngine, sourceId: string, slugs: string[])
       ORDER BY f.source_markdown_slug, f.id`, [sourceId, slugs, [...AUDIT_ROW_SOURCES]]);
   const pages = new Map<string, PagePlan>();
   const hints = new Map<string, Array<{ slug: string; title: string; type: string | null }>>();
+  // GST-3216: a name in the text, or a page's links, never make the brain's owner a row's subject.
+  const owner = await sourceOwner(engine, sourceId);
   for (const row of rows) {
     const page = pages.get(row.slug) ?? { slug: row.slug, link: [], misses: [], notUserAttributed: 0 };
     pages.set(row.slug, page);
@@ -148,9 +153,10 @@ async function planPages(engine: BrainEngine, sourceId: string, slugs: string[])
         hints.set(key, pages);
       }
       const hinted = await inferSubjectFromHints(engine, sourceId, row.visibility, row.fact, hints.get(key)!);
-      if (hinted) { page.link.push({ id: Number(row.id), fact: row.fact, entity_slug: hinted, context: appendContextNote(row.context, 'entity relinked from page links') }); continue; }
+      if (hinted && !isOwnerSubject(owner, hinted)) { page.link.push({ id: Number(row.id), fact: row.fact, entity_slug: hinted, context: appendContextNote(row.context, 'entity relinked from page links') }); continue; }
     }
-    if (inferred.slug === null) page.misses.push({ id: Number(row.id), reason: inferred.reason });
+    if (inferred.slug !== null && isOwnerSubject(owner, inferred.slug)) page.misses.push({ id: Number(row.id), reason: 'owner_unproven' });
+    else if (inferred.slug === null) page.misses.push({ id: Number(row.id), reason: inferred.reason });
     else page.link.push({ id: Number(row.id), fact: row.fact, entity_slug: inferred.slug, context: appendContextNote(row.context, `entity relinked from ${inferred.via}`) });
   }
   return slugs.flatMap(slug => pages.get(slug) ?? []);

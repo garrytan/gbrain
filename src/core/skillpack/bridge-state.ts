@@ -20,6 +20,7 @@
  * blocks an install.
  */
 
+import { acquireFileLockSync } from './file-lock.ts';
 import { assertLegacySkillFilesystemWrite } from './writer-guard.ts';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'fs';
 import { dirname } from 'path';
@@ -143,6 +144,49 @@ export function saveBridgeState(state: BridgeState, opts: { statePath?: string }
       'bridge_state_atomic_write_failed',
     );
   }
+}
+
+/**
+ * Hold the sibling `.lock` file across an entire bridge read-write-save
+ * critical section so concurrent scaffold/remove/reference runs cannot race
+ * on destination files or clobber each other's ledger entries. Callers inside
+ * `fn` read/write state directly via `loadBridgeState`/`saveBridgeState`
+ * rather than re-entering `updateBridgeState`.
+ */
+export function withBridgeStateLock<T>(
+  opts: { statePath?: string; timeoutMs?: number },
+  fn: () => T,
+): T {
+  const path = opts.statePath ?? defaultBridgeStatePath();
+  const lockPath = `${path}.lock`;
+  assertLegacySkillFilesystemWrite(path);
+  assertLegacySkillFilesystemWrite(lockPath);
+  const lock = acquireFileLockSync(lockPath, { code: 'skillpack_state_locked', timeoutMs: opts.timeoutMs });
+  try {
+    return fn();
+  } finally {
+    lock.release();
+  }
+}
+
+/**
+ * Serialized read-modify-write for skillpack-bridge-state.json. Holds the
+ * sibling `.lock` file across load → mutate → atomic save so concurrent
+ * scaffold/remove/reference runs cannot clobber each other's ledger entries.
+ * Returning `null` from `mutate` skips the save and leaves disk untouched.
+ */
+export function updateBridgeState(
+  mutate: (current: BridgeState) => BridgeState | null,
+  opts: { statePath?: string; timeoutMs?: number } = {},
+): BridgeState {
+  const path = opts.statePath ?? defaultBridgeStatePath();
+  return withBridgeStateLock({ statePath: path, timeoutMs: opts.timeoutMs }, () => {
+    const current = loadBridgeState({ statePath: path });
+    const next = mutate(current);
+    if (next === null) return current;
+    saveBridgeState(next, { statePath: path });
+    return next;
+  });
 }
 
 export function findBridgeEntry(

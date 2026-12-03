@@ -22,10 +22,11 @@ import { doctorVerify } from '../check-fix.ts';
 import { configDir } from '../../../core/config.ts';
 import { catalogStatus, listCatalogs } from '../../../core/skills/resolver/build.ts';
 import { logsDir } from '../../../core/skills/resolver/paths.ts';
-import { LANE_LOG, readRecentDailyLog } from '../../../core/skills/resolver/daily-log.ts';
+import { LANE_LOG, OPENCLAW_LOG, readRecentDailyLog } from '../../../core/skills/resolver/daily-log.ts';
 import { CLAUDE_PLUGINS_CATALOG, projectCatalogPrefix, userCatalogName } from '../../../core/skills/resolver/hook-lane.ts';
 import { readResolverConfig, resolverHarnesses } from '../../../core/setup/skill-resolver-config.ts';
 import { ROUTER_MAX_USD_PER_DAY_MAX, routerSettings } from '../../../core/skills/resolver/config.ts';
+import { LARGE_CATALOG_SKILLS, WARM_DEADLINE_MS } from '../../../core/skills/resolver/limits.ts';
 import { readRouterSpend } from '../../../core/skills/resolver/router.ts';
 import { inspectSkillResolverHook, type ResolverHarness, type ResolverHookState } from '../../../core/setup/skill-resolver-hook.ts';
 import { describeOpenclawSkill, openclawSkillView, type OpenclawSkillView } from './skill-resolver-openclaw.ts';
@@ -70,18 +71,26 @@ const ROUTER_SETUP_CODES = ['missing_key', 'no_pricing', 'config_invalid'];
 const ROUTER_CAP_NEAR = 0.8;
 
 function recentRouter(home: string, now = Date.now()): Omit<SkillResolverRouterView, 'spent_usd' | 'cap_usd' | 'day' | 'today'> {
-  const text = readRecentDailyLog(logsDir(home), LANE_LOG, LOG_TAIL_BYTES * 16, now) ?? '';
+  const rows: { ts: number; at: string; by: unknown; code: string | null }[] = [];
+  for (const log of [LANE_LOG, OPENCLAW_LOG]) {
+    const text = readRecentDailyLog(logsDir(home), log, LOG_TAIL_BYTES * 16, now) ?? '';
+    for (const line of text.split('\n')) {
+      let j: { at?: unknown; router?: { by?: unknown; code?: unknown } };
+      try { j = JSON.parse(line); } catch { continue; }
+      const ts = typeof j.at === 'string' ? Date.parse(j.at) : NaN;
+      if (!j.router || !Number.isFinite(ts) || now - ts > 86_400_000) continue;
+      if (j.router.by !== 'picker' && typeof j.router.code !== 'string') continue;
+      rows.push({ ts, at: j.at as string, by: j.router.by, code: typeof j.router.code === 'string' ? j.router.code : null });
+    }
+  }
+  rows.sort((a, b) => a.ts - b.ts);
   const out = { turns: 0, picker: 0, fallbacks: {} as Record<string, number>, last: null as string | null, last_at: null as string | null };
-  for (const line of text.split('\n')) {
-    let j: { at?: unknown; router?: { by?: unknown; code?: unknown } };
-    try { j = JSON.parse(line); } catch { continue; }
-    if (!j.router || typeof j.at !== 'string' || now - Date.parse(j.at) > 86_400_000) continue;
-    if (j.router.by !== 'picker' && typeof j.router.code !== 'string') continue;
+  for (const r of rows) {
     out.turns++;
-    if (j.router.by === 'picker') out.picker++;
-    if (typeof j.router.code === 'string') out.fallbacks[j.router.code] = (out.fallbacks[j.router.code] ?? 0) + 1;
-    out.last = typeof j.router.code === 'string' ? j.router.code : null;
-    out.last_at = j.at;
+    if (r.by === 'picker') out.picker++;
+    if (r.code) out.fallbacks[r.code] = (out.fallbacks[r.code] ?? 0) + 1;
+    out.last = r.code;
+    out.last_at = r.at;
   }
   try {
     if (out.last_at && statSync(join(home, 'config.json')).mtimeMs > Date.parse(out.last_at)) { out.last = null; out.last_at = null; }
@@ -136,11 +145,14 @@ export async function skillResolverView(home = configDir()): Promise<SkillResolv
   const openclaw = await openclawSkillView(home);
   const pi = await piSkillView(home);
   const cursor = await cursorSkillView(home);
-  if (harnesses.length === 0 && !recent && !(cfg.state === 'ok' && on.length) && !openclaw && !pi && !cursor) return null;
   const section = cfg.state === 'ok' ? ((cfg.doc.skills as { resolver?: Record<string, unknown> } | undefined)?.resolver ?? {}) : {};
   const rs = routerSettings(section);
+  const ocRs = routerSettings(section, 'openclaw');
+  const routerOn = rs.on || ocRs.on;
+  if (harnesses.length === 0 && !recent && !(cfg.state === 'ok' && on.length) && !openclaw && !pi && !cursor && !routerOn) return null;
   const now = Date.now();
-  const router = rs.on ? { ...recentRouter(home, now), ...(await readRouterSpend(home, now).then(x => ({ spent_usd: x.charged_usd, day: x.day }))), cap_usd: rs.maxUsdPerDay, today: new Date(now).toISOString().slice(0, 10) } : null;
+  const capUsd = rs.on ? rs.maxUsdPerDay : ocRs.maxUsdPerDay;
+  const router = routerOn ? { ...recentRouter(home, now), ...(await readRouterSpend(home, now).then(x => ({ spent_usd: x.charged_usd, day: x.day }))), cap_usd: capUsd, today: new Date(now).toISOString().slice(0, 10) } : null;
   return { config: cfg.state, harnesses, recent: recent ?? { turns: 0, outcomes: {}, errors: {} }, ...(router ? { router } : {}), ...(openclaw ? { openclaw } : {}), ...(pi ? { pi } : {}), ...(cursor ? { cursor } : {}) };
 }
 
@@ -194,7 +206,7 @@ export function skillResolverCheck(v: SkillResolverView | null): Check | null {
     return { name, status: 'warn', message: `${describeSkillResolver(v)} OpenClaw: ${oc.what}.`, details: { ...details, code: oc.code },
       fix: { consent: ['persistent_install'], actor: 'user', requires_exclusive: false, verify: doctorVerify(name), docs: `docs/guides/skill-resolver.md#${oc.code}`,
         why: 'Setup rewrites and reinstalls the plugin only when it runs with the flags the install used (--workspace, --name, --agent), which only the user knows; a gateway restart then loads the new code. Modes, pins and settings stay as they are.',
-        user_message: 'The OpenClaw skill-resolver plugin running in your gateway is older than this gbrain, so it ignores the operator rule, --brief pins and --require-owner-sender, keeps the 50 ms deadline on catalogs over 500 skills, and its turn lines do not say whether the sender was a verified owner sender. Rerun the gbrain setup openclaw command you installed with (keep its --workspace, --name and --agent flags), then restart the OpenClaw gateway once.' } };
+        user_message: `The OpenClaw skill-resolver plugin running in your gateway is older than this gbrain, so it ignores the operator rule, --brief pins and --require-owner-sender, keeps the ${WARM_DEADLINE_MS} ms deadline on catalogs over ${LARGE_CATALOG_SKILLS} skills, and its turn lines do not say whether the sender was a verified owner sender. Rerun the gbrain setup openclaw command you installed with (keep its --workspace, --name and --agent flags), then restart the OpenClaw gateway once.` } };
   }
   if (oc?.code === 'skill_resolver_send_guard_outdated') {
     return { name, status: 'warn', message: `${describeSkillResolver(v)} OpenClaw: ${oc.what}.`, details: { ...details, code: oc.code },

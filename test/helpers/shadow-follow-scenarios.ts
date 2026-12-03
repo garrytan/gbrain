@@ -707,6 +707,9 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
         await r.settle();
         await r.wrapped.updateSourceConfig('vault', { owner_only: false });
         await r.settle();
+        // The sync also named the whole marks table while the source was still owner-only, so the copy closed the marks
+        // (follower.ts closeMarks); the pass over the marks that batch left dirty removes the closure.
+        expect((await r.reconciler.run('dirty', ['owner_only_marks'])).error).toBeUndefined();
         expect(await held()).toEqual({ primary: false, store: false });
       } finally { await r.close(); }
     }, 90_000);
