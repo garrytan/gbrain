@@ -501,3 +501,4 @@ test/shadow-replay.serial.test.ts	global-state	global-state: sets GBRAIN_HOME an
 test/google-socket.serial.test.ts	global-state	global-state: binds a real Unix socket under a temp GBRAIN_HOME and spawns real gbrain CLI children (google exec, config set) with GBRAIN_HOME and PATH set
 test/backup-rust-cli.serial.test.ts	R1	R1: mutates GBRAIN_HOME and GBRAIN_RUST_ENGINE_ADDON to run the backup CLI, create and restore against a real Rust brain in a temp home; restored in afterEach and afterAll
 test/known-names-thin-client.serial.test.ts	R2	R2: mock.module(../src/core/mcp-client.ts) replaces the module for every file in the process
+test/real-repo-onboarding-fixes.serial.test.ts	global-state	global-state: R3 constructs PGLiteEngine inside tests; mutates process-wide AI gateway via configureGateway and __setEmbedTransportForTests; withEnv scopes GBRAIN_HOME and GBRAIN_GIT_ALLOW_FILE_TRANSPORT

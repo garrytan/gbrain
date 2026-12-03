@@ -225,9 +225,13 @@ export class BudgetExhausted extends Error {
   capSource?: CapSource;
   /** Agent contract v1: the next step (no_pricing: register the rate). */
   fix?: Action;
+  /** A refused reservation: the worst-case USD of the call that did not fit. */
+  projected?: number;
+  /** A refused reservation: the USD other in-flight calls held when it was refused. */
+  outstanding?: number;
   constructor(
     message: string,
-    opts: { reason: BudgetReason; spent: number; cap: number; modelId?: string; pricing?: NoPricingGuidance; capSource?: CapSource; fix?: Action },
+    opts: { reason: BudgetReason; spent: number; cap: number; modelId?: string; pricing?: NoPricingGuidance; capSource?: CapSource; fix?: Action; projected?: number; outstanding?: number },
   ) {
     super(message);
     this.name = 'BudgetExhausted';
@@ -238,8 +242,13 @@ export class BudgetExhausted extends Error {
     if (opts.pricing) this.pricing = opts.pricing;
     if (opts.capSource) this.capSource = opts.capSource;
     if (opts.fix) this.fix = opts.fix;
+    if (opts.projected !== undefined) this.projected = opts.projected;
+    if (opts.outstanding !== undefined) this.outstanding = opts.outstanding;
   }
 }
+
+/** What `admitReservation` decided: the call may run under `reservation`, or the caller should send smaller requests. */
+export type BudgetAdmission = { kind: 'admitted'; reservation: BudgetReservation | undefined } | { kind: 'split' };
 
 /** One-process memo: warn-once on missing pricing per (modelId, kind). */
 const _unpricedWarnings = new Set<string>();
@@ -278,6 +287,10 @@ export class BudgetTracker {
   private outstandingUsd = 0;
   /** Unsettled projections by reservation id (eng I6: settle by identity, not FIFO-by-model). */
   private readonly outstanding = new Map<BudgetReservation, number>();
+  /** `holdUsd` holds, which nothing in this run settles: `admitReservation` never waits on them. */
+  private readonly holds = new Set<BudgetReservation>();
+  private holdsUsd = 0;
+  private settlementWaiters: Array<() => void> = [];
   private nextReservation = 0;
   private callsRecorded = 0;
   private readonly ledger = new ModelLedger();
@@ -431,9 +444,9 @@ export class BudgetTracker {
           max_cost_usd: this.opts.maxCostUsd,
         });
         throw this.costExhausted(
-          `${this.opts.label}: projected cost $${after.toFixed(4)} exceeds --max-cost $${this.opts.maxCostUsd.toFixed(2)} ` +
+          `${this.opts.label}: projected cost $${after.toFixed(4)} exceeds ${this.capName} $${this.opts.maxCostUsd.toFixed(2)} ` +
             `(cumulative $${this.cumulativeUsd.toFixed(4)} + outstanding $${this.outstandingUsd.toFixed(4)} + this call $${projected.toFixed(4)})`,
-          this.opts.maxCostUsd, estimate.modelId,
+          this.opts.maxCostUsd, estimate.modelId, { projected, outstanding: this.outstandingUsd },
         );
       }
     }
@@ -463,6 +476,42 @@ export class BudgetTracker {
       max_cost_usd: this.opts.maxCostUsd ?? null,
     });
     return reservation;
+  }
+
+  /**
+   * `reserve()` for concurrent callers that can wait or send less. A call that does not fit beside the calls in flight
+   * waits for one of them to settle instead of ending the run: holds are worst cases, so twenty workers' holds can pass
+   * a cap their real spend never reaches. A call too large for the cap even alone answers `split` when the caller can
+   * halve it (nothing is logged or fired: the run goes on with smaller requests). Otherwise it waits until nothing
+   * is in flight, so calls already sent settle and bank their results, and only then is refused as `reserve()`
+   * refuses (`reserve_denied`, `onExhausted`, BudgetExhausted). A waiter holds no reservation, so waiters cannot
+   * block each other. The check and the hold run in one synchronous step.
+   */
+  async admitReservation(estimate: BudgetEstimate, opts: { allowSplit?: boolean; signal?: AbortSignal } = {}): Promise<BudgetAdmission> {
+    for (;;) {
+      this.assertRuntime(estimate.modelId);
+      const projected = reservationCostUsd(estimate.modelId, estimate.kind, estimate.estimatedInputTokens, estimate.maxOutputTokens, this.opts.pricingOverrides);
+      const cap = this.opts.maxCostUsd;
+      // The same sum, in the same order, as reserve(): the two can never disagree on whether a call fits.
+      if (projected === null || cap === undefined || this.cumulativeUsd + this.outstandingUsd + projected <= cap) return { kind: 'admitted', reservation: this.reserve(estimate) };
+      if (opts.allowSplit && this.cumulativeUsd + this.holdsUsd + projected > cap) return { kind: 'split' };
+      if (this.outstanding.size <= this.holds.size) return { kind: 'admitted', reservation: this.reserve(estimate) };
+      await this.nextSettlement(opts.signal);
+    }
+  }
+
+  /** Resolves when a reservation next settles; rejects with the signal's reason when it aborts first. */
+  private nextSettlement(signal?: AbortSignal): Promise<void> {
+    return new Promise((resolve, reject) => {
+      if (signal?.aborted) { reject(signal.reason ?? new Error('Aborted')); return; }
+      const wake = () => { signal?.removeEventListener('abort', abort); resolve(); };
+      const abort = () => {
+        this.settlementWaiters = this.settlementWaiters.filter(waiter => waiter !== wake);
+        reject(signal!.reason ?? new Error('Aborted'));
+      };
+      this.settlementWaiters.push(wake);
+      signal?.addEventListener('abort', abort, { once: true });
+    });
   }
 
   /**
@@ -569,7 +618,7 @@ export class BudgetTracker {
     if (this.opts.maxCostUsd !== undefined && this.cumulativeUsd > this.opts.maxCostUsd) {
       // TX1: hard-throw — a single under-estimated call exceeded the cap.
       throw this.costExhausted(
-        `${this.opts.label}: cumulative cost $${this.cumulativeUsd.toFixed(4)} exceeded --max-cost $${this.opts.maxCostUsd.toFixed(2)} after recording ${kind} call to ${actual.modelId}`,
+        `${this.opts.label}: cumulative cost $${this.cumulativeUsd.toFixed(4)} exceeded ${this.capName} $${this.opts.maxCostUsd.toFixed(2)} after recording ${kind} call to ${actual.modelId}`,
         this.opts.maxCostUsd, actual.modelId,
       );
     }
@@ -599,7 +648,9 @@ export class BudgetTracker {
     const amount = this.outstanding.get(reservation);
     if (amount === undefined) return false;
     this.outstanding.delete(reservation);
+    if (this.holds.delete(reservation)) this.holdsUsd = Math.max(0, this.holdsUsd - amount);
     this.outstandingUsd = Math.max(0, this.outstandingUsd - amount);
+    for (const wake of this.settlementWaiters.splice(0)) wake();
     return true;
   }
 
@@ -638,12 +689,14 @@ export class BudgetTracker {
     const after = this.cumulativeUsd + this.outstandingUsd + usd;
     if (after > this.opts.maxCostUsd) {
       throw this.costExhausted(
-        `${this.opts.label}: projected cost $${after.toFixed(4)} exceeds --max-cost $${this.opts.maxCostUsd.toFixed(2)} ` +
+        `${this.opts.label}: projected cost $${after.toFixed(4)} exceeds ${this.capName} $${this.opts.maxCostUsd.toFixed(2)} ` +
           `(cumulative $${this.cumulativeUsd.toFixed(4)} + outstanding $${this.outstandingUsd.toFixed(4)} + this hold $${usd.toFixed(4)})`,
-        this.opts.maxCostUsd, modelId,
+        this.opts.maxCostUsd, modelId, { projected: usd, outstanding: this.outstandingUsd },
       );
     }
     const reservation = `r${++this.nextReservation}` as BudgetReservation;
+    this.holds.add(reservation);
+    this.holdsUsd += usd;
     this.outstanding.set(reservation, usd);
     this.outstandingUsd += usd;
     appendAuditLine(this.auditPath, {
@@ -654,12 +707,17 @@ export class BudgetTracker {
   }
 
   /** The cost-cap BudgetExhausted; a derived cap's exhaustion is logged to E11 (A4). */
-  private costExhausted(message: string, cap: number, modelId: string): BudgetExhausted {
+  private costExhausted(message: string, cap: number, modelId: string, refused?: { projected: number; outstanding: number }): BudgetExhausted {
     this.fireExhausted();
     if (this.capSource === 'derived') {
       recordAgentContractEvent({ command: this.opts.label, transport: this.opts.transport ?? 'cli', code: 'derived_cap_exhausted', effects: ['paid'], outcome: 'stopped' });
     }
-    return new BudgetExhausted(message, { reason: 'cost', spent: this.cumulativeUsd, cap, modelId, capSource: this.capSource });
+    return new BudgetExhausted(message, { reason: 'cost', spent: this.cumulativeUsd, cap, modelId, capSource: this.capSource, ...refused });
+  }
+
+  /** How a message names the cap: a derived cap is not a flag the user passed. */
+  private get capName(): string {
+    return this.capSource === 'derived' ? 'the derived cost cap' : '--max-cost';
   }
 
   private fireExhausted(): void {
