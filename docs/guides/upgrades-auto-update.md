@@ -276,7 +276,7 @@ Recovery when autopilot is holding an upgrade:
 gbrain doctor                 # self_upgrade_health: Auto-upgrade to <target> held: ...
 bun upgrade                   # raise the host's Bun to the floor or above
 gbrain upgrade                # apply now instead of waiting for quiet hours
-gbrain doctor                 # self_upgrade_health ok
+gbrain doctor --only self_upgrade_health   # ok
 ```
 
 Restart `gbrain serve` and autopilot afterwards if a service manager does not
