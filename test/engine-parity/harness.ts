@@ -246,13 +246,26 @@ export function OAUTH_TOKEN_HOST_STOP(): NonNullable<ParityCaseOpts['rustMultius
 }
 
 /**
+ * The `detail` fields a refusal reply's text carries, each read as a JSON string field named `detail` (an envelope, a JSON-RPC
+ * `data`, or an object `error`, so a reply with trailing text still reads). The gate is named by this field only, never by the
+ * reply's whole text: another field that quotes another gate's detail is an escaped string inside that field and does not match.
+ */
+function refusalDetails(text: string): string[] {
+  const out: string[] = [];
+  for (const m of text.matchAll(/"detail"\s*:\s*("(?:[^"\\]|\\.)*")/g)) {
+    try { const d = JSON.parse(m[1]!); if (typeof d === 'string') out.push(d); } catch { /* not a JSON string: no detail */ }
+  }
+  return out;
+}
+
+/**
  * The shared body of the two matchers below: while the store runs multi-user and `reply` carries the session refusal (code, message
  * and `detail`, all present), throw `MultiuserStopError`; `mustNotContain` as in `stopOnMemberKeyRefusal`.
  */
 function stopOnSessionRefusal(reply: unknown, detail: string, mustNotContain: readonly string[], mode: ReturnType<typeof rustArmMultiuser>): void {
   if (mode === 'off') return;
   const text = typeof reply === 'string' ? reply : JSON.stringify(reply ?? '');
-  if (!text.includes(SESSION_REFUSAL_CODE) || !text.includes(SESSION_REFUSAL_MESSAGE) || !text.includes(detail)) return;
+  if (!text.includes(SESSION_REFUSAL_CODE) || !text.includes(SESSION_REFUSAL_MESSAGE) || !refusalDetails(text).includes(detail)) return;
   const leaked = mustNotContain.filter((needle) => text.includes(needle));
   if (leaked.length > 0) throw new Error(`the session gate refused the key, yet its reply carries what the call would have returned (${leaked.join(', ')}): ${text.slice(0, 300)}`);
   throw new MultiuserStopError(SESSION_REFUSAL_CODE, `${SESSION_REFUSAL_CODE}: ${SESSION_REFUSAL_MESSAGE}`);
