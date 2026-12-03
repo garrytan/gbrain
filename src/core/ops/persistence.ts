@@ -327,7 +327,7 @@ export const persistenceOperations: Operation[] = [
     idempotent: true,
     outputRedaction: 'no_stored_text',
     description: 'Cancel your accepted write before it publishes; returns the receipt.',
-    params: { request_id: requestParam },
+    params: { request_id: { ...requestParam, description: 'Sent or receipt id.' } },
     scope: 'write', mutating: true, area: 'pages',
     cliHints: { name: 'cancel-write-request', positional: ['request_id'] },
     handler: async (ctx, params) => {

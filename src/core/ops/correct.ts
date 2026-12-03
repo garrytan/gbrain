@@ -12,7 +12,7 @@ const correct: Operation = {
   idempotent: true,
   writeInference: 'none',
   outputRedaction: 'no_stored_text',
-  description: 'Only when the user states a standing rule (rule, required): saves it and replaces fact_id with corrected_fact (or withdraws it); over MCP it often waits for owner approval first. Fact fix with no rule: remember with replaces. Branch on state and next.',
+  description: 'Only when user states a standing rule (rule, required): saves it and replaces/withdraws fact_id; MCP may await owner approval. Fact fix without rule: remember with replaces. Branch on state/next.',
   params: {
     rule: { type: 'string', description: 'Required; the user\'s words.' },
     fact_id: { type: 'string', description: 'The wrong fact.' },
@@ -31,7 +31,7 @@ const correct: Operation = {
   callShape: '{"rule":"Never call alice-example the CTO.","fact_id":"42","corrected_fact":"Alice-example is VP Engineering.","entity":"people/alice-example"}',
   scope: 'write',
   cliHints: { hidden: true },
-  annotations: { title: 'correct', idempotentHint: true },
+  annotations: { title: 'correct', destructiveHint: true, idempotentHint: true },
   handler: async (ctx, p) => (await import('../rules/correct.ts')).runCorrect(ctx, p),
 };
 

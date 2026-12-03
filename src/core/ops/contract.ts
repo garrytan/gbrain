@@ -891,6 +891,16 @@ export interface Operation {
    */
   idempotent?: boolean;
   /**
+   * GST-4935: whether this mutating op can delete, purge, expire, remove,
+   * cancel, revoke, clear, or overwrite/replace existing data or state in
+   * place. Drives MCP `annotations.destructiveHint` on mutating tools
+   * (`readOnlyHint: false`). Non-mutating ops are always `false` (and omit
+   * `destructiveHint` on the wire per MCP ToolAnnotations, matching
+   * `idempotentHint`). Stamped centrally by finalizeOperation from
+   * OP_DESTRUCTIVE (ops/destructive.ts) unless declared inline.
+   */
+  destructive?: boolean;
+  /**
    * Capability scope required to invoke this op over an authenticated
    * transport. v0.28 added `sources_admin` (manage federated sources) and
    * `users_admin` (reserved). The hierarchy lives in src/core/scope.ts —
