@@ -506,7 +506,12 @@ fn a_zero_window_holds_a_receipt_of_the_reads_own_tick_and_a_negative_one_holds_
             json!({ "receipts": 3, "skipped": 1 })
         );
         assert_eq!(
-            store.list_decide_receipt_stats(None, hours).unwrap().as_array().unwrap().len(),
+            store
+                .list_decide_receipt_stats(None, hours)
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
             3
         );
         assert_eq!(
@@ -518,9 +523,14 @@ fn a_zero_window_holds_a_receipt_of_the_reads_own_tick_and_a_negative_one_holds_
                 .len(),
             3
         );
-        assert_eq!(slots(&store.decide_slot_usage(hours).unwrap()), ["conflict"]);
         assert_eq!(
-            store.list_decide_replay_receipts("conflict", hours).unwrap()[0]["decision_id"],
+            slots(&store.decide_slot_usage(hours).unwrap()),
+            ["conflict"]
+        );
+        assert_eq!(
+            store
+                .list_decide_replay_receipts("conflict", hours)
+                .unwrap()[0]["decision_id"],
             "z1"
         );
         assert_eq!(
