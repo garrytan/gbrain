@@ -546,17 +546,16 @@ const forget: Operation = {
         'Pass the opaque string id returned by remember or recall (facts[].fact_id) — page slugs are not fact ids.',
       );
     }
-    const canonicalId = String(numericId);
     const reason = typeof p.reason === 'string' && p.reason.trim() ? p.reason.trim() : null;
 
     if (ctx.dryRun) {
-      return { dry_run: true, action: 'forget', id: canonicalId, protocol_version: MEMORY_VERBS_VERSION };
+      return { dry_run: true, action: 'forget', id: rawId, protocol_version: MEMORY_VERBS_VERSION };
     }
 
     const { fact_id: _factId, ...rest } = p;
     const { submitForgetMutation } = await import('./persistence/memory-mutations.ts');
     const { runMemoryWrite } = await import('./persistence/verb-errors.ts');
-    const out = await runMemoryWrite(() => submitForgetMutation(ctx, 'forget', { ...rest, id: canonicalId, ...(reason ? { reason } : {}) }));
+    const out = await runMemoryWrite(() => submitForgetMutation(ctx, 'forget', { ...rest, id: rawId, ...(reason ? { reason } : {}) }));
     recordFunnelEvent('withdrawal');
     return out;
   },

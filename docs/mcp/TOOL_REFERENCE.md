@@ -94,7 +94,7 @@ MEMORY VERB (v1): "what changed since T" for heartbeats — pages updated after 
 | --- | --- | --- |
 | `since` | string | ISO 8601 cursor. Returns pages/facts/thread-events newer than this timestamp. Optional when session_id carries an established cursor. |
 | `since_slug` | string | Stateless keyset resume: pass back `next_cursor.slug` from the previous response (paired with `since`=next_cursor.since) to page through pages sharing one timestamp. Ignored when session_id is set (the session cursor carries it). |
-| `entities` | string | Optional comma-separated entity scope for thread-event deltas. Capped at 8. |
+| `entities` | string[] \| string | Optional entity scope (string array or comma-separated string) for thread-event deltas. Capped at 8. |
 | `budget_tokens` | number | Server-side token budget (char/4). Pages pack first, then facts; each item costs its rendered line and the envelope + section headers + every thread line are reserved, so `text` fits the budget. Threads are never dropped (budget_used can exceed the budget only when the header + threads alone do). Response adds budget_tokens, budget_used (tokens of `text`), dropped_count. |
 | `session_id` | string | Opaque session id. Drives the per-session cursor: the first call establishes it, each call advances it to the newest DELIVERED change (at-least-once — with has_more:true the undelivered tail returns on the next wake). Without it, pass an explicit `since` for a stateless delta. |
 | `include_private` | boolean | Local trusted callers only: widen ALL arms to include private facts. Ignored (world-only) for remote callers. Default false. |
@@ -131,7 +131,7 @@ Returns statistical anomalies in recent page activity, grouped by cohort (tag or
 
 ## `forget`
 
-MEMORY VERB (v1): expire a remembered fact by id — the protocol delete verb. `id` is the opaque string id returned by remember and recall (facts[].fact_id) — never a page slug. Idempotent: forgetting an already-expired fact returns expired:false (success), unknown id returns a not_found error. The fact is expired (audit trail kept), not deleted.
+MEMORY VERB (v1): expire a remembered fact by id — the protocol delete verb. `fact_id` (legacy alias `id`) is the opaque string id returned by remember and recall (facts[].fact_id) — never a page slug. Idempotent: forgetting an already-expired fact returns expired:false (success), unknown id returns a not_found error. The fact is expired (audit trail kept), not deleted.
 
 | Parameter | Type | Guidance |
 | --- | --- | --- |

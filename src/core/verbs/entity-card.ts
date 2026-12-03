@@ -784,7 +784,9 @@ async function assembleCard(
   } catch {
     /* pre-v144 brains have no open_loops table — facts path below covers it */
   }
-  const pageTrust = (await loadPageTrust(engine, [{ source_id: sourceId, slug: pageSlug }]).catch(err => { rethrowCapabilityRefusal(err); return null; }))?.byKey.get(`${sourceId}\u0000${pageSlug}`);
+  const pageTrust = typeof engine.readPageTrustRows === 'function'
+    ? (await loadPageTrust(engine, [{ source_id: sourceId, slug: pageSlug }])).byKey.get(`${sourceId}\u0000${pageSlug}`)
+    : undefined;
   for (const f of facts) {
     if (openThreads.length >= OPEN_THREADS_CAP) break;
     if (f.kind !== 'commitment') continue;
@@ -793,8 +795,10 @@ async function assembleCard(
       kind: 'commitment',
       text: f.fact,
       date: (f.valid_from ?? f.created_at).toISOString(),
+      slug: pageSlug,
+      source_id: sourceId,
       ...(pageTrust?.guest
-        ? { slug: pageSlug, source_id: sourceId, trust_tier: pageTrust.trust_tier, origin: pageTrust.origin, guest: pageTrust.guest }
+        ? { trust_tier: pageTrust.trust_tier, origin: pageTrust.origin, guest: pageTrust.guest }
         : trustFields(f.trust_tier, f.write_origin)),
     });
   }

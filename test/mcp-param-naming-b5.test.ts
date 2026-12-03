@@ -36,6 +36,9 @@ import { filterOpsForSurface } from '../src/mcp/surface.ts';
 import { buildToolDefs } from '../src/mcp/tool-defs.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { parseOpArgs } from '../src/cli/main.ts';
+import { buildEntityCard } from '../src/core/verbs/entity-card.ts';
+import { submitForgetMutation } from '../src/core/persistence/memory-mutations.ts';
+import { beliefBrain, beliefPage } from './helpers/belief-ledger.ts';
 import { keylessBrainEnv } from './helpers/provider-env.ts';
 
 let engine: PGLiteEngine;
@@ -427,28 +430,112 @@ describe('context_pack and delta: array and CSV entities handling', () => {
     expect((huge.body.fix as { mcp?: unknown } | undefined)?.mcp).toBeUndefined();
   });
 
-  test('delta budget-floor retry fix.argv round-trips array and bracket-prefixed CSV entities and caps at 8', async () => {
-    for (const [input, expected] of [
-      [['Acme, Inc.', '[Draft] Q1'], ['Acme, Inc.', '[Draft] Q1']],
-      ['[Draft] Q1,Acme', ['[Draft] Q1', 'Acme']],
-      [Array.from({ length: 10 }, (_, i) => `e-${i}`), Array.from({ length: 8 }, (_, i) => `e-${i}`)],
-    ] as const) {
-      const notices: Array<{ code?: string; fix?: { argv?: string[] } }> = [];
+  test('delta budget-floor retry fix.argv preserves CSV for CSV callers and JSON array for array callers', async () => {
+    const runRetry = async (input: unknown) => {
+      const notices: Array<{ code?: string; fix?: { argv?: string[]; mcp?: { arguments?: Record<string, unknown> } } }> = [];
       await operationsByName.delta!.handler(
         {
           engine,
           config: {} as never,
           remote: false,
           sourceId: 'default',
-          emitNotice: (n: { code?: string; fix?: { argv?: string[] } }) => { notices.push(n); },
+          emitNotice: (n: { code?: string; fix?: { argv?: string[]; mcp?: { arguments?: Record<string, unknown> } } }) => { notices.push(n); },
         } as never,
         { since: '2000-01-01T00:00:00Z', entities: input, budget_tokens: 1 },
       );
-      const incomplete = notices.find(n => n.code === 'delta_incomplete');
-      expect(incomplete?.fix?.argv).toBeDefined();
-      const parsed = parseOpArgs(operationsByName.delta!, incomplete!.fix!.argv!.slice(2));
-      expect(parsed.entities).toEqual([...expected]);
-    }
+      return notices.find(n => n.code === 'delta_incomplete')!;
+    };
+
+    // CSV caller keeps CSV in both fix.argv (compatible with pre-upgrade thin CLIs) and fix.mcp.arguments.
+    const csvRetry = await runRetry('people/alice-example,companies/acme-example');
+    const csvArgIdx = csvRetry.fix!.argv!.indexOf('--entities');
+    expect(csvArgIdx).toBeGreaterThan(-1);
+    expect(csvRetry.fix!.argv![csvArgIdx + 1]).toBe('people/alice-example,companies/acme-example');
+    expect(csvRetry.fix!.mcp?.arguments?.entities).toBe('people/alice-example,companies/acme-example');
+
+    // Bracket-prefixed CSV stays CSV and round-trips through parseOpArgs as the original string.
+    const bracketCsvRetry = await runRetry('[Draft] Q1,Acme');
+    const bracketArgIdx = bracketCsvRetry.fix!.argv!.indexOf('--entities');
+    expect(bracketCsvRetry.fix!.argv![bracketArgIdx + 1]).toBe('[Draft] Q1,Acme');
+    expect(parseOpArgs(operationsByName.delta!, bracketCsvRetry.fix!.argv!.slice(2)).entities).toBe('[Draft] Q1,Acme');
+
+    // Array caller emits a JSON string array and round-trips commas + bracketed names cleanly.
+    const arrRetry = await runRetry(['Acme, Inc.', '[Draft] Q1']);
+    expect(parseOpArgs(operationsByName.delta!, arrRetry.fix!.argv!.slice(2)).entities).toEqual(['Acme, Inc.', '[Draft] Q1']);
+  });
+
+  test('delta { beliefs: true } passes all requested entities (including 9th+) to deltaBeliefs without silently dropping past 8', async () => {
+    await beliefBrain(async b => {
+      const ninth = 'companies/ninth-entity-example';
+      await b.put(ninth, beliefPage({ facts: ['Ninth Entity sells widgets'] }));
+      await new Promise(r => setTimeout(r, 25));
+      const [{ t }] = await b.engine.executeRaw<{ t: string }>('SELECT clock_timestamp() AS t');
+      const t0 = new Date(t).toISOString();
+      await new Promise(r => setTimeout(r, 25));
+      await b.put(ninth, beliefPage({ facts: ['Ninth Entity sells rockets'] }));
+      await new Promise(r => setTimeout(r, 2_500));
+
+      const entities = [
+        ...Array.from({ length: 8 }, (_, i) => `companies/pad-${i}`),
+        ninth,
+      ];
+      const out = await operationsByName.delta!.handler(
+        b.ctx as never,
+        { since: t0, beliefs: true, entities },
+      ) as { beliefs?: { changes: Array<{ slug: string }>; truncated: boolean } };
+      expect(out.beliefs).toBeDefined();
+      expect(out.beliefs!.changes.some(c => c.slug === ninth)).toBe(true);
+    }, { managed: true });
+  }, 60_000);
+
+  test('forget preserves trimmed leading-zero legacy id for dry_run and request_id replay compatibility', async () => {
+    const rem = await callRemote('remember', {
+      fact: 'Legacy padded-id replay fact',
+      entity: 'people/alice-example',
+      provenance: 'test-b5-padded-id',
+      visibility: 'world',
+    });
+    const rawNumeric = String(rem.body.id);
+    const padded = `00${rawNumeric}`;
+
+    const dry = await callRemote('forget', { id: padded, dry_run: true });
+    expect(dry.isError).toBe(false);
+    expect(dry.body.id).toBe(padded);
+
+    // Pre-upgrade replay: a request admitted with padded id must replay cleanly via forget without idempotency_conflict.
+    const reqId = randomUUID();
+    await submitForgetMutation(
+      { engine, config: {} as never, remote: true, sourceId: 'default' } as never,
+      'forget',
+      { id: padded, request_id: reqId },
+    );
+    const replay = await callRemote('forget', { id: padded, request_id: reqId });
+    expect(replay.isError).toBe(false);
+    expect(replay.body.error).toBeUndefined();
+  });
+
+  test('entity card stamps slug/source_id unconditionally on commitment threads and fails closed on transient readPageTrustRows errors', async () => {
+    const commitRem = await callRemote('remember', {
+      fact: 'Alice Example commits to send the follow-up deck tomorrow',
+      kind: 'commitment',
+      entity: 'people/alice-example',
+      provenance: 'test-b5-commit',
+      visibility: 'world',
+    });
+    expect(commitRem.isError).toBe(false);
+    const card = await buildEntityCard(engine, 'default', 'people/alice-example', { remote: true });
+    expect(card.found).toBe(true);
+    const commitThread = card.card!.open_threads.find(t => t.kind === 'commitment') as Record<string, unknown> | undefined;
+    expect(commitThread).toBeDefined();
+    expect(commitThread?.slug).toBe('people/alice-example');
+    expect(commitThread?.source_id).toBe('default');
+
+    // Transient readPageTrustRows failure must fail closed rather than silently returning an unmarked card/commitment.
+    const flakyEngine = Object.create(engine) as typeof engine;
+    flakyEngine.readPageTrustRows = async () => { throw new Error('transient connection reset'); };
+    await expect(
+      buildEntityCard(flakyEngine, 'default', 'people/alice-example', { remote: true }),
+    ).rejects.toThrow('transient connection reset');
   });
 });
 
