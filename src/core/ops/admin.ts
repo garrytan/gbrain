@@ -304,7 +304,7 @@ const get_versions: Operation = {
       // GST-687: so does one whose snapshot tier is below the owner's (a version with no snapshot reads as unknown).
       // GST-4961: a version verified as the operator's own meeting notes (its stored text, the live page's trust) is quoted by tier alone.
       const tier = snapshotTiers.get(Number(v.id));
-      const quote = quotesStored(v.type, tier, v.type === 'meeting' && await isOperatorAuthoredMeetingEdition(ctx.engine, { pageId: Number(v.page_id) }, v, tier));
+      const quote = quotesStored(v.type, tier, v.type === 'meeting' && await isOperatorAuthoredMeetingEdition(ctx.engine, { pageId: Number(v.page_id) }, v, tier, { historical: true }));
       const live = lives.find(l => Number(l.id) === Number(v.page_id));
       const sourceId = live?.source_id ?? (ctx.sourceId === ALL_SOURCES ? undefined : ctx.sourceId);
       const omitRows = sourceId !== undefined

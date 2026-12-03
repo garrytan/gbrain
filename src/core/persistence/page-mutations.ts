@@ -52,6 +52,7 @@ import { ADMISSION_SOURCE_SQL, cachedPreadmitBrain, dropPreadmitCache, preadmitR
 import { pipelined } from '../page-state/transactions.ts';
 import { EXISTING_PAGE_OPERATIONS, refuseLegacySpelling, storedWriteSlug } from './legacy-slug-put.ts';
 import { holdsSummarizedToolCalls, isQuotedPageType, quotesTier, unquoteTranscriptText } from '../search/transcript-quote.ts';
+import { isOperatorAuthoredMeetingEdition } from '../search/operator-meetings.ts';
 import { readStoredBody } from '../facts/file-body-guard.ts';
 import { isMirrorOnlyPage, sourceMirrorReadOnly } from './mirror-read-only.ts';
 import { perCallWriteSource } from '../access/attest-sources.ts';
@@ -360,13 +361,16 @@ async function unquotedPutContent(engine: BrainEngine, sourceId: string, slug: s
   const bodyUnquoted = unquoteTranscriptText(content, slug, true);
   const unquoted = unquotedFrontmatter(content, bodyUnquoted, slug);
   const summarized = /, arguments omitted\]/.test(unquoted);
-  const quotedType = isQuotedPageType(String(parseMarkdownHead(unquoted).frontmatter.type ?? ''));
+  const incomingType = String(parseMarkdownHead(unquoted).frontmatter.type ?? '');
+  const quotedType = isQuotedPageType(incomingType) && incomingType !== 'meeting';
   if (!summarized && (unquoted === content || quotedType)) return unquoted;
-  const [stored] = await engine.executeRaw<{ type: string | null; trust_tier: string | null; title: string | null; frontmatter: unknown }>(
-    'SELECT type, trust_tier, title, frontmatter FROM pages WHERE source_id = $1 AND slug = $2', [sourceId, slug]);
+  const [stored] = await engine.executeRaw<{ id: number | string; type: string | null; trust_tier: string | null; title: string | null; frontmatter: unknown; body_storage: string | null }>(
+    'SELECT id, type, trust_tier, title, frontmatter, body_storage FROM pages WHERE source_id = $1 AND slug = $2', [sourceId, slug]);
+  let cachedBody: Awaited<ReturnType<typeof readStoredBody>> | undefined;
+  const loadBody = async () => (cachedBody === undefined ? (cachedBody = await readStoredBody(engine, sourceId, slug)) : cachedBody);
   // Compared with the stored body's tool calls; a segmented page reads NULL inline columns, so its summarized round trip is refused.
   const losesCalls = async () => {
-    const body = await readStoredBody(engine, sourceId, slug);
+    const body = await loadBody();
     return body?.compiled_truth == null || holdsSummarizedToolCalls(`${body.compiled_truth}\n${body.timeline ?? ''}`, unquoted);
   };
   if (summarized && stored && isQuotedPageType(stored.type) && await losesCalls()) {
@@ -375,11 +379,14 @@ async function unquotedPutContent(engine: BrainEngine, sourceId: string, slug: s
   }
   if (unquoted === content || quotedType) return unquoted;
   if (!stored) return content;
-  if (isQuotedPageType(stored.type) || quotesTier(stored.trust_tier)) return unquoted;
-  // An owner-tier page keeps a fence naming it only when its stored body already holds one: a fence read while the page sat
-  // below the owner's tier (before a claim or backfill raised it, or from a quoted version) is a read's, not the page's.
+  const body = await loadBody();
+  const storedMeetingOwn = stored.type === 'meeting' && !quotesTier(stored.trust_tier)
+    && await isOperatorAuthoredMeetingEdition(engine, { pageId: Number(stored.id) },
+      { type: stored.type, frontmatter: stored.frontmatter, compiled_truth: body?.compiled_truth, timeline: body?.timeline, body_storage: stored.body_storage }, stored.trust_tier);
+  if ((isQuotedPageType(stored.type) && !storedMeetingOwn) || quotesTier(stored.trust_tier)) return unquoted;
+  // An owner-tier page (or verified operator-authored meeting note) keeps a fence naming it only when its stored body already holds one:
+  // a fence read while the page sat below the owner's tier (or from a pre-upgrade quoted read) is a read's, not the page's.
   // Its title and frontmatter are judged the same way, by the stored title and frontmatter.
-  const body = await readStoredBody(engine, sourceId, slug);
   const storedText = `${body?.compiled_truth ?? ''}\n${body?.timeline ?? ''}`;
   const kept = body?.compiled_truth != null && unquoteTranscriptText(storedText, slug) === storedText ? bodyUnquoted : content;
   const storedMeta = [stored.title, typeof stored.frontmatter === 'string' ? JSON.parse(stored.frontmatter) : stored.frontmatter];

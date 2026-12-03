@@ -150,23 +150,24 @@ const BACKSTOP_SESSION_PREFIXES: ReadonlyArray<readonly [source: string, prefix:
 export async function factsFromQuotedPages(engine: Pick<BrainEngine, 'executeRaw'> & Partial<MeetingReads>, ids: readonly number[]): Promise<ReadonlySet<number>> {
   if (!ids.length) return new Set();
   const [[syncSource, syncPrefix], [putSource, putPrefix]] = BACKSTOP_SESSION_PREFIXES;
-  const rows = await engine.executeRaw<{ id: number | string; page_id: number | string | null; source_id: string | null; slug: string | null; type: string | null }>(
-    `SELECT f.id, m.page_id, m.source_id, m.slug, m.type FROM facts f CROSS JOIN LATERAL (
-       SELECT p.id AS page_id, p.source_id, p.slug, p.type FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.source_markdown_slug AND p.type = ANY($2::text[])
+  const changedSql = `(COALESCE(p.updated_at > f.created_at, true) OR EXISTS (SELECT 1 FROM page_versions pv WHERE pv.page_id = p.id AND COALESCE(pv.snapshot_at > f.created_at, true)))`;
+  const rows = await engine.executeRaw<{ id: number | string; page_id: number | string | null; source_id: string | null; slug: string | null; type: string | null; changed: boolean }>(
+    `SELECT f.id, m.page_id, m.source_id, m.slug, m.type, m.changed FROM facts f CROSS JOIN LATERAL (
+       SELECT p.id AS page_id, p.source_id, p.slug, p.type, ${changedSql} AS changed FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.source_markdown_slug AND p.type = ANY($2::text[])
        UNION ALL
-       SELECT p.id, p.source_id, p.slug, p.type FROM derivation_inputs d JOIN pages p ON p.id = (CASE WHEN d.input_id ~ '^[0-9]{1,18}$' THEN d.input_id::bigint END)
+       SELECT p.id, p.source_id, p.slug, p.type, ${changedSql} AS changed FROM derivation_inputs d JOIN pages p ON p.id = (CASE WHEN d.input_id ~ '^[0-9]{1,18}$' THEN d.input_id::bigint END)
          WHERE d.derived_table = 'facts' AND d.derived_id = f.id::text AND d.input_table = 'pages' AND p.type = ANY($2::text[])
        UNION ALL
-       SELECT p.id, p.source_id, p.slug, p.type FROM pages p WHERE p.source_id = f.source_id AND p.type = ANY($2::text[]) AND p.slug = (CASE
+       SELECT p.id, p.source_id, p.slug, p.type, ${changedSql} AS changed FROM pages p WHERE p.source_id = f.source_id AND p.type = ANY($2::text[]) AND p.slug = (CASE
          WHEN f.source = $3::text AND left(f.source_session, length($4::text)) = $4::text THEN substr(f.source_session, length($4::text) + 1)
          WHEN f.source = $5::text AND left(f.source_session, length($6::text)) = $6::text THEN substr(f.source_session, length($6::text) + 1) END)
      ) m WHERE f.id = ANY($1::bigint[])`,
     [[...new Set(ids.map(Number))], [...QUOTED_PAGE_TYPES], syncSource, syncPrefix, putSource, putPrefix]);
   const quoted = new Set(rows.map(r => Number(r.id)));
-  const meetings = rows.filter(r => r.type === 'meeting' && r.page_id !== null && r.page_id !== undefined);
+  const meetings = rows.filter(r => r.type === 'meeting' && r.changed === false && r.page_id !== null && r.page_id !== undefined);
   if (!meetings.length || !engine.readPageTrustRows || !engine.readPageSnapshotsBatch || !engine.readSourceRow) return quoted;
   const verified = await loadOperatorMeetings(engine as MeetingReads, meetings.map(r => ({ type: r.type, page_id: Number(r.page_id), source_id: r.source_id, slug: r.slug })));
-  return new Set(rows.filter(r => r.type !== 'meeting' || r.page_id === null || r.page_id === undefined || !verified.ids.has(Number(r.page_id))).map(r => Number(r.id)));
+  return new Set(rows.filter(r => r.type !== 'meeting' || r.changed !== false || r.page_id === null || r.page_id === undefined || !verified.ids.has(Number(r.page_id))).map(r => Number(r.id)));
 }
 
 /**

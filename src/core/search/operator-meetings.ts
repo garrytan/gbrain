@@ -23,26 +23,30 @@ import type { Page } from '../types.ts';
 import { BUILTIN_PATTERNS } from '../conversation-parser/builtins.ts';
 import { createPatternDetector } from '../conversation-parser/parse.ts';
 import { isTranscriptClaiming } from '../conversation-parser/transcript-signals.ts';
-import { lowestFenceTrustMarker } from '../eligibility/fence-overlay.ts';
+import { fenceRowHoldTexts, lowestFenceTrustMarker } from '../eligibility/fence-overlay.ts';
+import { withdrawalFenceBlocks } from '../facts/withdrawal-overlay.ts';
 import { bodyUnread } from '../page-body/page-shape.ts';
 import { pageSnapshotKey } from '../page-snapshot-batch.ts';
 import { isConnectorSourceKind } from '../persistence/connector-kinds.ts';
 import { frontmatterTrustCaps } from '../trust/channel.ts';
 import { admitsTrust, OWNER_TIER_FLOOR, storedTrustTier } from '../trust/tier.ts';
+import { holdFingerprint } from '../write-gate-store.ts';
 
 /** The verified operator-authored meeting pages of one read: by page id, and by `operatorMeetingKey`. */
 export interface OperatorMeetingSet { readonly ids: ReadonlySet<number>; readonly keys: ReadonlySet<string> }
 
-type MeetingEngine = Pick<BrainEngine, 'readPageTrustRows' | 'readPageSnapshotsBatch' | 'readSourceRow'>;
+type MeetingEngine = Pick<BrainEngine, 'readPageTrustRows' | 'readPageSnapshotsBatch' | 'readSourceRow'> & Partial<Pick<BrainEngine, 'readFenceOverlayRows'>>;
 /** A row or page that names a page: by `page_id`, else by its source and slug. */
 interface MeetingRef { type?: string | null; result_type?: string | null; page_id?: number | null; source_id?: string | null; slug?: string | null }
 /** A page body as a read holds it: a live page, a stored version or a recorded interval. */
 interface MeetingText { frontmatter?: unknown; compiled_truth?: unknown; timeline?: unknown; body_storage?: unknown; segmented?: boolean }
 
 const MEETING_TYPE = 'meeting';
-/** Write channels that carry text the operator did not type into their own file. */
-const UNTYPED_CHANNEL_PREFIXES = ['connector:', 'mcp:', 'webhook:', 'remote:'];
-const UNTYPED_CHANNELS = ['cli:put_page', 'cli:capture', 'put_page', 'capture'];
+/** Affirmative write channels that publish the operator's own Markdown files (never confirm, release, agent, connector or derived writes). */
+const OPERATOR_FILE_CHANNELS = new Set([
+  'import', 'sync', 'managed_file_import', 'managed_file_repair',
+  'managed_grandfather', 'canonical_reconcile', 'trust_claim', 'trust_backfill',
+]);
 /** Frontmatter stamps an importer writes. */
 const IMPORT_KEYS = ['call_import', 'transcript_import', 'raw_transcript'];
 const STAMP_KEYS = ['connector', 'meeting_id', 'recording_id', 'call_id', 'source_kind', 'ingested_via', 'captured_via'];
@@ -125,12 +129,32 @@ export function isOperatorAuthoredMeetingContent(frontmatter: unknown, body: unk
   if (filled(fm.event_id) && CALENDAR_KEYS.some(k => filled(fm[k]))) return false;
   if (fm.conversation_parseable === true || fm.conversation_parseable === 'true') return false;
   if (filled(fm.provider) && PROVIDER_KEYS.some(k => filled(fm[k]))) return false;
+  if (body.includes('gbrain:takes')) return false;
+  if (body.includes('gbrain:facts')) {
+    const blocks = withdrawalFenceBlocks(body);
+    if (blocks.length === 0 || blocks.some(b => b.parsed.warnings.length > 0)) return false;
+  }
   const marked = lowestFenceTrustMarker(body);
   if (marked !== null && belowOwner(marked)) return false;
   if (isTranscriptClaiming({ frontmatter: fm } as Page, body)) return false;
   const detector = createPatternDetector();
   detector.push(body);
   return detector.finish() === null && !hasUnambiguousTranscriptLine(body);
+}
+
+/**
+ * Gate 4, fence rows: a body with a `gbrain:facts:begin` table can hold lower-tier or held/flagged rows appended
+ * under `withTrustKeep` while the page itself stays owner-tier. Zero queries when the body holds no facts fence.
+ * Historical editions fail closed on any non-empty facts fence because live fact rows do not preserve historical row tiers.
+ */
+async function cleanFenceRows(engine: Partial<Pick<BrainEngine, 'readFenceOverlayRows'>>, ref: { sourceId: string; slug: string }, body: string, historical = false): Promise<boolean> {
+  if (!body.includes('gbrain:facts:begin')) return true;
+  const rows = withdrawalFenceBlocks(body).flatMap(block => block.parsed.facts.filter(row => !row.forgotten));
+  if (rows.length === 0) return true;
+  if (historical || !engine.readFenceOverlayRows) return false;
+  const incoming = rows.map(row => ({ row_num: row.rowNum, claim: row.claim, visibility: row.visibility, fp: holdFingerprint('fact', fenceRowHoldTexts(row)) }));
+  const found = await engine.readFenceOverlayRows(ref, incoming, { hideHeld: false });
+  return found.length === incoming.length && found.every(row => !row.held && !row.purged && row.row_flagged !== true && !(row.row_tier !== null && belowOwner(row.row_tier)));
 }
 
 /** The inline body a content gate reads, or null for a segmented, unread or absent one. */
@@ -142,13 +166,13 @@ function meetingBody(page: MeetingText): string | null {
   return typeof timeline === 'string' && timeline ? `${truth}\n\n${timeline}` : truth;
 }
 
-/** Gate 2, origin: no tainted inputs and no channel that carries text the operator did not type. */
+/** Gate 2, origin: no tainted inputs and an affirmative operator file-write channel. */
 function cleanOrigin(writeOrigin: unknown): boolean {
   const origin = jsonObject(writeOrigin);
   if (!origin) return false;
   if (Array.isArray(origin.taint_inputs) ? origin.taint_inputs.length > 0 : filled(origin.taint_inputs)) return false;
   const channel = origin.channel;
-  return typeof channel !== 'string' || !(UNTYPED_CHANNEL_PREFIXES.some(p => channel.startsWith(p)) || UNTYPED_CHANNELS.includes(channel));
+  return typeof channel === 'string' && (OPERATOR_FILE_CHANNELS.has(channel) || channel.startsWith('managed_sync_'));
 }
 
 /** Gate 2, page: the stored tier is the owner's, on a page that is no guest's, not flagged, and cleanly written. */
@@ -201,7 +225,9 @@ export async function loadOperatorMeetings(engine: MeetingEngine, rows: readonly
       for (const row of rest.slice(0, covered)) {
         const page = batch.snapshots.get(pageSnapshotKey(row.source_id, row.slug))?.page;
         if (!page || Number(page.id) !== Number(row.id) || page.type !== MEETING_TYPE) continue;
-        if (!isOperatorAuthoredMeetingContent(page.frontmatter, meetingBody(page), page.body_storage)) continue;
+        const body = meetingBody(page);
+        if (!isOperatorAuthoredMeetingContent(page.frontmatter, body, page.body_storage)) continue;
+        if (!await cleanFenceRows(engine, { sourceId: row.source_id, slug: row.slug }, body!)) continue;
         found.ids.add(Number(row.id));
         found.keys.add(operatorMeetingKey(row.source_id, row.slug));
       }
@@ -229,7 +255,7 @@ export async function loadOperatorMeetingsByIds(engine: MeetingEngine & Pick<Bra
  * get_page and fetch: whether the page the caller already read is an operator-authored meeting. `trust` is the read's
  * own label (pageTrustForRead: a guest's page reads external there); the stored trust row and the source are read again here.
  */
-export async function isOperatorAuthoredMeetingPage(engine: Pick<BrainEngine, 'readPageTrustRows' | 'readSourceRow'>,
+export async function isOperatorAuthoredMeetingPage(engine: Pick<BrainEngine, 'readPageTrustRows' | 'readSourceRow'> & Partial<Pick<BrainEngine, 'readFenceOverlayRows'>>,
   page: MeetingText & { id: number; type?: string | null; source_id?: string | null; slug?: string | null }, trust: { trust_tier?: unknown; guest?: unknown; unconfirmed?: unknown } | undefined): Promise<boolean> {
   if (page.type !== MEETING_TYPE || !trust || belowOwner(trust.trust_tier) || trust.guest || trust.unconfirmed === true) return false;
   return isOperatorAuthoredMeetingEdition(engine, { pageId: page.id }, edition(page), trust.trust_tier);
@@ -243,9 +269,9 @@ const edition = (page: MeetingText & { type?: string | null }) => ({ type: page.
  * live trust row (found by id, or by source and slug, deleted or not) must exist and be the owner's, no guest's, unflagged
  * and cleanly written, whichever edition is read, so a page an agent or a connector has since rewritten quotes its history too.
  */
-export async function isOperatorAuthoredMeetingEdition(engine: Pick<BrainEngine, 'readPageTrustRows' | 'readSourceRow'>,
+export async function isOperatorAuthoredMeetingEdition(engine: Pick<BrainEngine, 'readPageTrustRows' | 'readSourceRow'> & Partial<Pick<BrainEngine, 'readFenceOverlayRows'>>,
   ref: { pageId?: number | null; sourceId?: string | null; slug?: string | null },
-  text: (MeetingText & { type?: string | null }) | ReturnType<typeof edition>, tier: unknown): Promise<boolean> {
+  text: (MeetingText & { type?: string | null }) | ReturnType<typeof edition>, tier: unknown, opts?: { historical?: boolean }): Promise<boolean> {
   if (text.type !== MEETING_TYPE || belowOwner(tier)) return false;
   const read = 'body' in text ? text : edition(text);
   if (!isOperatorAuthoredMeetingContent(read.frontmatter, read.body, read.bodyStorage)) return false;
@@ -255,7 +281,8 @@ export async function isOperatorAuthoredMeetingEdition(engine: Pick<BrainEngine,
     const rows = await engine.readPageTrustRows(byId ? { ids: [ref.pageId!] } : { keys: [{ source_id: ref.sourceId!, slug: ref.slug! }], includeDeleted: true });
     if (rows.length === 0 || !rows.every(trustedRow)) return false;
     const fromSource = sourceGate(engine);
-    return (await Promise.all(rows.map(row => fromSource(row.source_id)))).every(Boolean);
+    if (!(await Promise.all(rows.map(row => fromSource(row.source_id)))).every(Boolean)) return false;
+    return (await Promise.all(rows.map(row => cleanFenceRows(engine, { sourceId: row.source_id, slug: row.slug }, read.body!, opts?.historical === true)))).every(Boolean);
   } catch { // silent-read-ok: false is the closed answer; the edition stays quoted
     return false;
   }
