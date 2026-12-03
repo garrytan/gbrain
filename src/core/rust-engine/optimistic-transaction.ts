@@ -30,6 +30,7 @@ import { callDeadline } from './owner-ipc/client.ts';
 import { setDeadlineTimer } from './owner-ipc/timer.ts';
 import { nativeCallDeadline, nativeDeadlineAt, noteNativeDeadlineInstalled } from './native-call-deadline.ts';
 import { accessScopeHandle } from './access-self-check.ts';
+import { denied } from './principal-session.ts';
 import { mapStoreError, storeErrorCode } from './store-errors.ts';
 import { carryFoldersUnseeded, type StoreBrain } from './store.ts';
 
@@ -155,6 +156,19 @@ function conflictKey(error: unknown): string | null {
   return flight ?? null;
 }
 
+/**
+ * Before a principal session's transaction gives up on contention: a key revoked (or an owner changed) during the last
+ * run is a refusal, not contention, so the caller gets `permission_denied` and not a retryable `revision_conflict`.
+ */
+async function refuseIfSessionLost(engine: RustEngine, handle: string | undefined, opts: TransactionOptions | undefined): Promise<void> {
+  if (handle === undefined || opts?.readOnly === true) return;
+  const root = (await engine.storeFor('transaction')).brain as unknown as { checkScope(handle: string): Promise<unknown> };
+  try { await root.checkScope(handle); } catch (error) {
+    if (storeErrorCode(mapStoreError(error, { member: 'transaction' })) === 'permission_denied') throw denied('reason=transaction');
+    throw error;
+  }
+}
+
 function contentionExhausted(attempts: number, last: unknown): Error {
   const key = conflictKey(last);
   return opError('revision_conflict',
@@ -225,7 +239,10 @@ export async function runOptimisticTransaction<T>(
     if (outcome.kind === 'done') return outcome.value;
     const lost = conflictHex(outcome.error);
     if (lost) retryKeys.add(lost);
-    if (attempt > OPTIMISTIC_TRANSACTION_RETRIES) throw contentionExhausted(attempt, outcome.error);
+    if (attempt > OPTIMISTIC_TRANSACTION_RETRIES) {
+      await refuseIfSessionLost(engine, accessScopeHandle(), opts);
+      throw contentionExhausted(attempt, outcome.error);
+    }
     if (signal?.aborted) throw transactionAborted(signal);
   }
 }
@@ -261,7 +278,13 @@ async function runAttempt<T>(
       });
       rerun.age.value ??= await brain.transactionAge() as number;
     } catch (error) {
-      throw mapStoreError(error, { member: 'transaction' });
+      // A begin that meets another run's key lock (the session recheck reads the token and owner rows) is a lost race like
+      // any other: the loop runs it again, queued for that key.
+      if (isConflict(error)) return { kind: 'conflict', error };
+      const mapped = mapStoreError(error, { member: 'transaction' });
+      // A session's refused begin is the session's own refusal, as every other one it gives (principal-session.ts).
+      if (scopeHandle !== undefined && storeErrorCode(mapped) === 'permission_denied') throw denied('reason=transaction');
+      throw mapped;
     }
     // An abort that landed while this attempt waited (a run again queues for the keys it lost on) ends it before the
     // callback runs: a cancelled call never runs its callback again, and never commits.
