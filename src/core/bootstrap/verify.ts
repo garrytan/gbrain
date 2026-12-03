@@ -44,7 +44,7 @@ import { operations, type Operation, type OperationContext } from '../operations
 import { loadConfigFileOnly, type GBrainConfig } from '../config.ts';
 import { detectExecutionEnvironment } from '../execution-env.ts';
 import { resolveGbrainHome } from '../gbrain-home.ts';
-import { realpathOrResolve } from '../path-confine.ts';
+import { isHostAbsolutePath, isWriteTargetContained, realpathOrResolve } from '../path-confine.ts';
 import { runMaintenanceSweep } from '../sweep.ts';
 import { resolvePageWriteTarget } from '../write-through.ts';
 import { detectCapabilities, renderCapabilityReport, type CapabilityReport } from '../capability.ts';
@@ -201,6 +201,21 @@ deterministic edge to extract.
 <!--- gbrain:facts:end -->
 `;
 
+const VERIFY_PROBE_TITLES = new Set(['Bootstrap Verify Probe', 'Bootstrap Verify Probe Entity']);
+
+function isVerifyProbePage(page: { title?: string | null }): boolean {
+  return Boolean(page.title && VERIFY_PROBE_TITLES.has(page.title));
+}
+
+/** Check whether a live non-probe user page already occupies either fixed verify slug. */
+async function findNonProbeConflict(engine: BrainEngine, sourceId: string): Promise<string | null> {
+  for (const slug of [VERIFY_PROBE_SLUG, VERIFY_PROBE_ENTITY_SLUG]) {
+    const snap = await engine.readPageSnapshot(slug, { sourceId });
+    if (snap && !snap.page.deleted_at && !isVerifyProbePage(snap.page)) return slug;
+  }
+  return null;
+}
+
 /** Remove any prior probe state [G13]: page rows (hard — verify is a trusted
  * local caller and the probe is not user content), reconciled probe facts,
  * and write-through files under brain/. Best-effort, never throws. */
@@ -209,38 +224,48 @@ async function sweepProbeLeftovers(engine: BrainEngine, ws: string, sourceId: st
 }
 
 /**
- * Hard-delete both probe pages, their files and their fence facts; returns one
- * warning per page that could not be removed. An unmanaged brain uses the
- * engine primitives. A managed brain (#5280) purges each probe through the
- * coordinator (`delete_page --purge`, bound to its revision, which also removes
- * its canonical file) and removes the probe facts in a coordinated transaction.
- * #6634: the probe bodies are constant, so a purge tombstone would refuse the
- * next run's put_page as `purged_content`; each probe's tombstones (page, and
- * the fact/take purges of the same request) are cleared through the host-only
- * unpurge path after its purge, and on every sweep, which also clears leftovers
- * of earlier runs. Probe pages are not user content.
+ * Hard-delete probe-owned pages, their confined files, and their fence facts;
+ * returns one warning per page that could not be removed. Never deletes a live
+ * user page whose content does not match a verify probe, and never unlinks a
+ * relative or refused filesystem target.
  */
 async function removeProbes(
   engine: BrainEngine,
   ws: string,
   sourceId: string,
   brainDir?: string | null,
+  ownedSlugs?: ReadonlySet<string>,
 ): Promise<string[]> {
   const warnings: string[] = [];
   const managed = await managedPersistenceEnabled(engine);
   const probeDir = brainDir === undefined ? join(ws, 'brain') : brainDir;
+  const cleanedSlugs: string[] = [];
   for (const slug of [VERIFY_PROBE_SLUG, VERIFY_PROBE_ENTITY_SLUG]) {
-    let resolvedFile: string | null = null;
+    let snapshot: Awaited<ReturnType<BrainEngine['readPageSnapshot']>> = null;
+    try {
+      snapshot = await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
+    } catch { // silent-read-ok: pre-migration brain without pages snapshot falls through to best-effort delete
+    }
+    if (!ownedSlugs?.has(slug) && snapshot && !snapshot.page.deleted_at && !isVerifyProbePage(snapshot.page)) {
+      warnings.push(`${slug}: preserved existing non-probe page`);
+      continue;
+    }
+    cleanedSlugs.push(slug);
+    let fileToUnlink: string | null = null;
     if (!managed) {
       try {
         const target = await resolvePageWriteTarget(engine, slug, sourceId, { includeDeleted: true });
-        if (target.ok) resolvedFile = target.filePath;
-      } catch { // silent-read-ok: best-effort write-target lookup during probe cleanup; probeDir fallback still runs
+        if (target.ok) {
+          fileToUnlink = target.filePath;
+        } else if (target.skipped === 'no_repo_configured' && probeDir !== null && isHostAbsolutePath(probeDir)) {
+          const candidate = join(probeDir, `${slug}.md`);
+          if (isWriteTargetContained(candidate, probeDir)) fileToUnlink = candidate;
+        }
+      } catch { // silent-read-ok: write-target resolution failed during cleanup; skip unchecked filesystem unlink
       }
     }
     try {
       if (managed) {
-        const snapshot = await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
         if (snapshot) await submitPageMutation(localCtx(engine, sourceId), { operation: 'delete_page', params: {
           slug, source_id: sourceId, purge: true, expected_revision: snapshot.revision, request_id: randomUUID() } });
       } else {
@@ -254,29 +279,27 @@ async function removeProbes(
     } catch {
       /* page_purges may not exist on a pre-migration brain — doctor_green names that */
     }
-    if (managed) continue;
-    for (const filePath of new Set([resolvedFile, probeDir === null ? null : join(probeDir, `${slug}.md`)].filter((p): p is string => Boolean(p)))) {
-      try {
-        rmSync(filePath, { force: true });
-      } catch {
-        /* best effort */
-      }
+    if (managed || !fileToUnlink) continue;
+    try {
+      rmSync(fileToUnlink, { force: true });
+    } catch {
+      /* best effort */
     }
   }
-  try {
-    // Scope the delete to the EXACT probe page(s) this run wrote (via the
-    // v51 fence column source_markdown_slug), NEVER a `fact LIKE %token%`
-    // substring match — a user fact that merely mentions the token string
-    // must survive verify's cleanup [G13].
-    const sql = `DELETE FROM facts WHERE source_id = $1 AND source_markdown_slug IN ($2, $3)`;
-    const params = [sourceId, VERIFY_PROBE_SLUG, VERIFY_PROBE_ENTITY_SLUG];
-    if (managed) {
-      const attribution = await maintenanceAttribution(engine);
-      await engine.transaction(tx => withCoordinatedWrite(tx, [sourceId], () => tx.executeRaw(sql, params), attribution));
+  if (cleanedSlugs.length > 0) {
+    try {
+      const placeholders = cleanedSlugs.map((_, i) => `$${i + 2}`).join(', ');
+      const sql = `DELETE FROM facts WHERE source_id = $1 AND source_markdown_slug IN (${placeholders})`;
+      const params = [sourceId, ...cleanedSlugs];
+      if (managed) {
+        const attribution = await maintenanceAttribution(engine);
+        await engine.transaction(tx => withCoordinatedWrite(tx, [sourceId], () => tx.executeRaw(sql, params), attribution));
+      } else {
+        await engine.executeRaw(sql, params);
+      }
+    } catch {
+      /* facts table may not exist on a pre-migration brain — doctor_green names that */
     }
-    else await engine.executeRaw(sql, params);
-  } catch {
-    /* facts table may not exist on a pre-migration brain — doctor_green names that */
   }
   return warnings;
 }
@@ -830,25 +853,37 @@ export async function runRoundtrip(
   const getPage = findOp('get_page');
   const queryOp = findOp('query');
 
+  const conflictSlug = await findNonProbeConflict(engine, sourceId);
+  if (conflictSlug) {
+    checks.push({
+      id: 'roundtrip',
+      ok: false,
+      detail: `existing user page occupies verify probe slug '${conflictSlug}' in source '${sourceId}' — rename or move it before running verify`,
+    });
+    return { checks };
+  }
+
   await sweepProbeLeftovers(engine, ws, sourceId, opts.brainDir);
 
-  // #6001: the probe section runs under one try/finally so the fixed-slug
-  // probes are removed on every exit, including the early returns below.
-  // `checks` is the same array the early returns hand back, so a cleanup
-  // warning pushed in `finally` still reaches the caller.
+  const ownedSlugs = new Set<string>();
   try {
     // 1. Write both probe pages through the REAL op handler [G1].
     let writeThroughDetail = '';
     try {
       await putPage.handler(ctx, { slug: VERIFY_PROBE_ENTITY_SLUG, content: PROBE_ENTITY_CONTENT });
+      ownedSlugs.add(VERIFY_PROBE_ENTITY_SLUG);
       const res = (await putPage.handler(ctx, { slug: VERIFY_PROBE_SLUG, content: PROBE_CONTENT })) as {
         write_through?: { written: boolean; path?: string; skipped?: string; error?: string };
       };
+      ownedSlugs.add(VERIFY_PROBE_SLUG);
       const wt = res.write_through;
       let expectedFile = opts.brainDir === null ? null : join(opts.brainDir ?? join(ws, 'brain'), `${VERIFY_PROBE_SLUG}.md`);
       if (wt?.written && !wt.path && !expectedFile) {
-        const target = await resolvePageWriteTarget(engine, VERIFY_PROBE_SLUG, sourceId);
-        if (target.ok) expectedFile = target.filePath;
+        try {
+          const target = await resolvePageWriteTarget(engine, VERIFY_PROBE_SLUG, sourceId);
+          if (target.ok) expectedFile = target.filePath;
+        } catch { // silent-read-ok: target lookup after put_page is advisory; falls through to standard checks
+        }
       }
       if (wt?.written && wt.path && existsSync(wt.path)) {
         writeThroughDetail = `file materialized at ${wt.path}`;
@@ -856,10 +891,6 @@ export async function runRoundtrip(
       } else if (expectedFile && existsSync(expectedFile)) {
         checks.push({ id: 'roundtrip', ok: true, detail: `put_page landed in DB and file materialized at ${expectedFile}` });
       } else if (wt?.skipped === 'disabled_by_config') {
-        // DB-only by operator choice (`sync.write_through=false`), not a broken
-        // install: the DB write landed, so WARN and keep the remaining
-        // roundtrip-family checks — sweep/graph/search/magic-moment all run off
-        // the DB row and still prove the memory loop.
         checks.push({
           id: 'roundtrip',
           ok: true,
@@ -868,19 +899,18 @@ export async function runRoundtrip(
             `put_page landed in DB; no file under brain/ because sync.write_through is disabled by config — ` +
             `agent writes stay DB-only (run \`gbrain config set sync.write_through true\` to materialize repo files)`,
         });
-      } else if (opts.repoLess) {
+      } else if (opts.repoLess && wt?.skipped === 'no_repo_configured') {
         checks.push({ id: 'roundtrip', ok: true, detail: `put_page landed in DB (repo-less source '${sourceId}')` });
       } else {
-        // [G1] A green verify with an empty repo is impossible: name the
-        // write-through problem explicitly.
         const why = wt?.skipped ?? wt?.error ?? 'write-through reported nothing';
+        const hintDir = opts.brainDir ?? join(ws, 'brain');
         checks.push({
           id: 'roundtrip',
           ok: false,
           detail:
-            `put_page wrote the DB but NO file appeared under brain/ (write-through: ${why}). ` +
-            `The workspace source must be registered with its brain/ dir as local_path ` +
-            `(gbrain sources add ${sourceId} --path ${join(ws, 'brain')}) or agent writes never reach the repo.`,
+            `put_page wrote the DB but NO file materialized (write-through: ${why}). ` +
+            `Ensure the source local_path or sync.repo_path points at an existing directory ` +
+            `(gbrain sources add ${sourceId} --path ${hintDir}) or agent writes never reach disk.`,
         });
         return { checks };
       }
@@ -966,7 +996,7 @@ export async function runRoundtrip(
     // pages until the 72h purge) — using it here left two probe tombstones in
     // the user's brain after every verify run, visible to include_deleted
     // readers and pinned as residue by the Postgres e2e cleanup assertion.
-    const deleteWarnings = await removeProbes(engine, ws, sourceId, opts.brainDir);
+    const deleteWarnings = await removeProbes(engine, ws, sourceId, opts.brainDir, ownedSlugs);
     if (deleteWarnings.length > 0) {
       checks.push({ id: 'probe_cleanup', ok: false, warn: true, detail: `probe deletion incomplete: ${deleteWarnings.join('; ')}` });
     }
