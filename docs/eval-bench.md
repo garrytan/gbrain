@@ -1325,7 +1325,7 @@ a key-aware default can differ from the daemon's.
 |---|---|---|
 | Reader | `models.eval.longmemeval` → `models.tier.reasoning` → `models.default` → `GBRAIN_MODEL` → key-aware reasoning default | `gbrain eval longmemeval --model` |
 | Trajectory extractor | `models.tier.utility` → `models.default` → `GBRAIN_MODEL` → key-aware utility default | the claim extractor; the rows' `methodology_note` names it |
-| Judge slot A / B / C | `models.eval.cross_modal.slot_a` / `slot_b` / `slot_c` (aliases expand), else the panel default `openai:gpt-5.2` / `anthropic:claude-opus-4-7` / `deepseek:deepseek-v4-pro` | `gbrain eval cross-modal --slot-<x>-model` |
+| Judge slot A / B / C | `models.eval.cross_modal.slot_a` / `slot_b` / `slot_c` (aliases expand), else the panel default `openai:gpt-6.2-sol` / `anthropic:claude-opus-5-5` / `deepseek:deepseek-v4-pro` | `gbrain eval cross-modal --slot-<x>-model` |
 
 A slot key always wins, even when its provider has no key here (that slot
 then errors at call time). An unset slot whose default provider has no key on
