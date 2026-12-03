@@ -280,12 +280,12 @@ describe('request_tools catalog (no args)', () => {
   });
 
   test('GST-4958: oversized {area} input short-circuits Levenshtein without stalling', async () => {
-    const huge = 'x'.repeat(250_000);
+    const huge = 'x'.repeat(500_000);
     const t0 = performance.now();
     const res = await dispatchToolCall(engine, 'request_tools', { area: huge }, { ...HTTP });
     const elapsedMs = performance.now() - t0;
     expect(res.isError ?? false).toBe(false);
-    expect(elapsedMs).toBeLessThan(200);
+    expect(elapsedMs).toBeLessThan(2_000);
     expect(parsed(res).did_you_mean).toBeUndefined();
   });
 

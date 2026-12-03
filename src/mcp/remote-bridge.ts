@@ -33,7 +33,7 @@ import { hiddenToolHint } from './hidden-tool-hint.ts';
 import { installInstructionsResolver, MCP_SERVER_DESCRIPTION, resolveMcpInstructions } from './instructions.ts';
 import { BRIDGE_LOG_PREFIX, bridgeCallFailure, bridgeInternalFailure, bridgeListFailure, bridgeRefusal, endpointLabel, writeBridgeTrace, type BridgeErrorContext } from './remote-bridge-errors.ts';
 import { exitAfterStdoutDrains, installStdioShutdownTriggers, mcpStdioTransport, probeWatchdogAvailable, readLiveParentPid, resolveEofDrainMs, type StdioLifecycleDeps } from './stdio-lifecycle.ts';
-import { clampSurface, createStdioSurfaceState, isMcpSurface, resolveStdioSurface, sessionWidenAllowed, stdioToolListing, surfaceWiderThan, SURFACE_SOURCE_LABEL, type McpSurface } from './surface.ts';
+import { allowedOpNames, clampSurface, createStdioSurfaceState, isMcpSurface, resolveStdioSurface, sessionWidenAllowed, stdioToolListing, surfaceWiderThan, SURFACE_SOURCE_LABEL, type McpSurface } from './surface.ts';
 import { stripUrlSecrets } from '../core/url-redact.ts';
 
 /** The client name the host sees. Not the thin client's, so the host serves the lean rows and windowed pages any remote agent gets. */
@@ -99,20 +99,36 @@ export async function startRemoteStdioBridge(cfg: GBrainConfig, opts: RemoteBrid
 
 type LocalAreaFilter = { area: string; detail?: 'summary' | 'full' };
 
+/** Match host `normalizeOptionalParams` absent idioms for `request_tools` so bridge branching stays aligned with dispatch. */
+function normalizeBridgeRequestToolsArgs(args: Record<string, unknown>): {
+  surface: unknown;
+  tools: unknown;
+  area: unknown;
+  detail: unknown;
+} {
+  const optStr = (v: unknown) => (v === null || v === '' ? undefined : v);
+  return {
+    surface: optStr(args.surface),
+    tools: args.tools === null ? undefined : args.tools,
+    area: optStr(args.area),
+    detail: optStr(args.detail),
+  };
+}
+
 function rewriteBridgeCatalogBody(
   body: Record<string, unknown>,
   out: Record<string, unknown>,
   allowedOps: ReadonlySet<string> | null | undefined,
-  widenAllowed: boolean,
+  widenHint: boolean,
   localAreaFilter?: LocalAreaFilter,
 ): void {
   if (!Array.isArray(body.catalog)) return;
   const hostHasAreaDetail = typeof body.note === 'string' && body.note.includes('{area:');
   const summaryHint = hostHasAreaDetail ? ', {area: "name"} or {detail: "full"} for per-tool summaries' : '';
-  const catalogNote = widenAllowed
+  const catalogNote = widenHint
     ? `Call request_tools {tools: ["name", ...]} for full schemas${summaryHint}, or {surface: "starter"|"full"} to add those tools to this session (nothing is written).`
     : `Call request_tools {tools: ["name", ...]} for full schemas${summaryHint}.`;
-  if (!allowedOps || widenAllowed) {
+  if (!allowedOps) {
     const hostNote = typeof body.note === 'string' ? body.note : '';
     const callIdx = hostNote.indexOf('Call request_tools ');
     out.note = callIdx > 0 ? `${hostNote.slice(0, callIdx)}${catalogNote}` : catalogNote;
@@ -258,14 +274,27 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
     }
   }));
 
+  /** Effective catalog ceiling for this bridge session, matching local stdio's clampSurface('full') bound. */
+  const catalogBounds = (): { allowedOps: ReadonlySet<string> | null; widenHint: boolean } => {
+    const maxSurface = session.widenAllowed ? clampSurface('full') : session.surface;
+    const canWiden = session.widenAllowed && surfaceWiderThan(maxSurface, session.surface);
+    const widenHint = canWiden || (session.widenAllowed && !session.allowedOps);
+    if (maxSurface === 'full') return { allowedOps: null, widenHint };
+    const allowedOps = maxSurface === session.surface && session.allowedOps
+      ? session.allowedOps
+      : allowedOpNames(OPERATION_MANIFEST, maxSurface);
+    return { allowedOps, widenHint };
+  };
+
   /** `request_tools {surface}` is this session's own widen (never forwarded, so nothing is written on the host). */
-  const widenSession = async (args: Record<string, unknown>): Promise<CallToolResult> => {
-    const requested = args.surface;
+  const widenSession = async (args: Record<string, unknown>, meta: Record<string, unknown> | undefined, signal: AbortSignal | undefined): Promise<CallToolResult> => {
+    const norm = normalizeBridgeRequestToolsArgs(args);
+    const requested = norm.surface;
     if (!isMcpSurface(requested)) {
       return bridgeRefusal({ code: 'invalid_params', message: 'request_tools surface must be one of: verbs, starter, full.', why: 'The bridge widens its own session surface and knows only these three.',
         suggestion: 'Call request_tools {"surface":"starter"} or {"surface":"full"}.' }, render) as CallToolResult;
     }
-    if (args.detail !== undefined && args.detail !== 'summary' && args.detail !== 'full') {
+    if (norm.detail !== undefined && norm.detail !== 'summary' && norm.detail !== 'full') {
       return bridgeRefusal({ code: 'invalid_params', message: 'request_tools detail must be one of: summary, full.', why: 'detail selects between the compact area summary and per-tool one-line summaries.',
         suggestion: 'Pass detail "summary" or "full", or omit it.' }, render) as CallToolResult;
     }
@@ -289,17 +318,19 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
       change = { persisted: false, scope: 'session', surface: target, previous: widened.from, tools,
         note: `This session now serves '${target}' (tools/list_changed was sent). Call the new tools by name now; their schemas are above. Only tools the brain host grants this client are added. ${persistent}` };
     }
-    if (args.tools === undefined) return { content: [{ type: 'text', text: JSON.stringify(change, null, 2) }] };
-    const describedArgs: Record<string, unknown> = { tools: args.tools };
-    if (args.detail !== undefined) describedArgs.detail = args.detail;
-    const described = await relay('request_tools', describedArgs, undefined, undefined);
+    if (norm.tools === undefined) return { content: [{ type: 'text', text: JSON.stringify(change, null, 2) }] };
+    const { surface: _surface, detail: _detail, tools: _tools, ...rest } = args;
+    const describedArgs: Record<string, unknown> = { ...rest, tools: norm.tools };
+    if (norm.detail !== undefined) describedArgs.detail = norm.detail;
+    const described = await relay('request_tools', describedArgs, meta, signal);
     return withBody(described, body => ({ ...body, surface_change: change }));
   };
 
   /** Rewrite a relayed request_tools answer for this session: its catalog note, and which described tools this session can call now. */
   const sessionRequestTools = (result: CallToolResult, localAreaFilter?: LocalAreaFilter): CallToolResult => withBody(result, body => {
     const out = { ...body };
-    rewriteBridgeCatalogBody(body, out, session.allowedOps, session.widenAllowed, localAreaFilter);
+    const bounds = catalogBounds();
+    rewriteBridgeCatalogBody(body, out, bounds.allowedOps, bounds.widenHint, localAreaFilter);
     if (Array.isArray(body.tools)) {
       const fresh = (body.tools as Tool[]).filter(t => typeof t?.name === 'string' && isPlainObject(t.inputSchema) && !hostNames.has(t.name) && !revealedDefs.has(t.name));
       for (const t of fresh) revealedDefs.set(t.name, t);
@@ -324,16 +355,17 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
     const audience = meta?.on_behalf_of !== undefined;
     let localAreaFilter: LocalAreaFilter | undefined;
     let sent = isPersistenceIpcMutation(name) && args.request_id === undefined && args.dry_run !== true ? { ...args, request_id: randomUUID() } : args;
-    if (
-      name === 'request_tools'
-      && session.allowedOps
-      && !session.widenAllowed
-      && args.tools === undefined
-      && typeof args.area === 'string'
-      && (args.detail === undefined || args.detail === 'summary' || args.detail === 'full')
-    ) {
-      localAreaFilter = { area: args.area.trim().toLowerCase(), detail: args.detail };
-      sent = { detail: args.detail === 'summary' ? 'summary' : 'full' };
+    if (name === 'request_tools' && catalogBounds().allowedOps) {
+      const norm = normalizeBridgeRequestToolsArgs(args);
+      if (
+        norm.tools === undefined
+        && typeof norm.area === 'string'
+        && (norm.detail === undefined || norm.detail === 'summary' || norm.detail === 'full')
+      ) {
+        localAreaFilter = { area: norm.area.trim().toLowerCase(), detail: norm.detail };
+        const { area: _area, tools: _tools, surface: _surface, ...rest } = args;
+        sent = { ...rest, detail: norm.detail === 'summary' ? 'summary' : 'full' };
+      }
     }
     const id = nextCall++;
     if (!op || op.mutating) writes.set(id, { tool: name, ...(typeof sent.request_id === 'string' ? { requestId: sent.request_id } : {}) });
@@ -390,7 +422,7 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
           why: 'An audience or session id rides in _meta beside arguments; a call is never relayed with its narrowing dropped.',
           suggestion: 'Send _meta as an object beside arguments, for example {"name": "query", "arguments": {...}, "_meta": {"on_behalf_of": ["alice-example"], "session_id": "s-1"}}; never put on_behalf_of inside arguments.' }, render) as CallToolResult;
       }
-      if (name === 'request_tools' && args.surface !== undefined) return await widenSession(args);
+      if (name === 'request_tools' && normalizeBridgeRequestToolsArgs(args).surface !== undefined) return await widenSession(args, meta as Record<string, unknown> | undefined, extra.signal);
       return await relay(name, args, meta as Record<string, unknown> | undefined, extra.signal);
     } catch (error) {
       if (error instanceof RemoteMcpError) return bridgeCallFailure(error, name, op, errCtx) as CallToolResult;
