@@ -1174,8 +1174,8 @@ export async function runImport(
       }
       let isGitTracked = false;
       if (row?.local_path) {
-        const { belongsToGitCheckout, enclosingRepoHasCommit } = await import('../core/persistence/root-registry.ts');
-        isGitTracked = belongsToGitCheckout(row.local_path) || enclosingRepoHasCommit(row.local_path, (await engine.getSource(sourceId))?.last_commit);
+        const { belongsToGitCheckout, enclosingRepoHasCommit, hasOwnGitFile } = await import('../core/persistence/root-registry.ts');
+        isGitTracked = belongsToGitCheckout(row.local_path) || hasOwnGitFile(row.local_path) || enclosingRepoHasCommit(row.local_path, (await engine.getSource(sourceId))?.last_commit);
       }
       if (row?.local_path && coversRegisteredRoot && !sourceConfigHasRemoteUrl(row.config) && !isGitTracked && !isConnectorManaged) {
         throwIfInterrupted();

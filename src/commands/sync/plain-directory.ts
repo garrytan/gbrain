@@ -20,7 +20,7 @@ import { assertSourceFilesystemActive } from '../../core/minions/source-filesyst
 import { currentJobSignal } from '../../core/minions/submission-authority.ts';
 import { buildPartialResult } from '../../core/sync-lock.ts';
 import type { SyncOpts, SyncResult } from '../sync.ts';
-import { belongsToGitCheckout, enclosingRepoHasCommit } from '../../core/persistence/root-registry.ts';
+import { belongsToGitCheckout, enclosingRepoHasCommit, hasOwnGitFile } from '../../core/persistence/root-registry.ts';
 
 
 /**
@@ -43,7 +43,7 @@ export async function plainDirectorySyncRoot(engine: BrainEngine, opts: SyncOpts
     if (!statSync(root).isDirectory()) return null;
     if (opts.repoPath && realpathSync(opts.repoPath) !== root) return null;
   } catch { return null; }
-  if (belongsToGitCheckout(root)) return null;
+  if (belongsToGitCheckout(root) || hasOwnGitFile(root)) return null;
   if (!managed && await isAnchorOwnedSyncPath(engine, opts, root)) return null;
   if (source.last_commit) {
     if (enclosingRepoHasCommit(root, source.last_commit)) return null;

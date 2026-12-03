@@ -19,7 +19,7 @@ import { chmodSync, existsSync, readFileSync, statSync, writeFileSync } from 'no
 import { join, relative } from 'node:path';
 import { execFileBounded } from '../bounded-child-exec.ts';
 import { classifyGitCheckout } from '../git-checkout.ts';
-import { isOwnGitCheckoutRoot } from './root-registry.ts';
+import { belongsToGitCheckout } from './root-registry.ts';
 import { durableSsrfFlags, GIT_ENV, GIT_ENV_AUTH, GIT_SSRF_SUBCOMMAND_FLAGS } from '../git-remote.ts';
 import { gitChildEnv } from '../git-env.ts';
 import { NON_FAST_FORWARD } from './effect-git.ts';
@@ -83,7 +83,7 @@ async function git(root: string, args: string[], auth = false): Promise<{ code: 
  */
 export async function inspectDurabilityCheckout(root: string, worktreeRoot = root): Promise<{ branch: string; remote: string | null; merge: string | null }> {
   const checkout = classifyGitCheckout(root);
-  if (checkout !== 'git' || !isOwnGitCheckoutRoot(worktreeRoot)) {
+  if (checkout !== 'git' || !belongsToGitCheckout(worktreeRoot)) {
     throw opError('git_checkout_required', `${root} is not ${checkout === 'git' ? 'the root of' : 'inside'} a Git checkout, so its Git effects have nothing to commit to.`,
       'Initialize the canonical root as a Git repository (git init, a first commit, and a remote) on the brain host, then rerun; a database-only source needs no Git durability.');
   }

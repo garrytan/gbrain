@@ -24,7 +24,7 @@
 import { dirname, join, resolve } from 'node:path';
 import { isDurabilityHardenedAsync } from '../brain-repo-durability.ts';
 import { classifyGitCheckout } from '../git-checkout.ts';
-import { hasOwnGitFile, isOwnGitCheckoutRoot } from './root-registry.ts';
+import { belongsToGitCheckout, hasOwnGitFile, isOwnGitCheckoutRoot } from './root-registry.ts';
 export { isOwnGitCheckoutRoot };
 import type { SqlEngine } from './model.ts';
 import type { WorktreeBinding } from './ownership.ts';
@@ -42,7 +42,7 @@ export type GitDurabilityPolicy = { durable: boolean; source: 'binding' | 'legac
  */
 export function enclosedPlainRoot(root: string): boolean {
   const resolved = resolve(root), parent = dirname(resolved);
-  return classifyGitCheckout(resolved) === 'git' && parent !== resolved && classifyGitCheckout(parent) === 'git' && !isOwnGitCheckoutRoot(resolved) && !hasOwnGitFile(resolved);
+  return classifyGitCheckout(resolved) === 'git' && parent !== resolved && classifyGitCheckout(parent) === 'git' && !belongsToGitCheckout(resolved) && !hasOwnGitFile(resolved);
 }
 
 /** The policy for `root` under `binding`; `probe` is the legacy hook probe, used only when nothing is recorded. */
