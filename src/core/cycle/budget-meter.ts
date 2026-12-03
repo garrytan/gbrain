@@ -286,6 +286,22 @@ export class BudgetMeter {
     return { allowed: true, estimatedCostUsd: cost, cumulativeCostUsd: this.cumulativeUsd, budgetUsd };
   }
 
+  /** Configured USD cap for this cycle (0 = spend nothing, Infinity = unlimited). */
+  get budgetCapUsd(): number { return Math.max(0, this.opts.budgetUsd); }
+
+  /** Read-only check: whether `estimate` fits within the remaining budget without charging or logging. */
+  canAfford(estimate: SubmitEstimate): boolean {
+    const budgetUsd = this.budgetCapUsd;
+    const priced = this.estimateCost(estimate);
+    if (priced === null) {
+      if (this.opts.allowUnpriced) return true;
+      const fallback = (estimate.estimatedInputTokens / 1_000_000) * FALLBACK_PRICING.input +
+        (estimate.maxOutputTokens / 1_000_000) * FALLBACK_PRICING.output;
+      return this.cumulativeUsd + fallback <= budgetUsd;
+    }
+    return this.cumulativeUsd + priced <= budgetUsd;
+  }
+
   /** Cumulative cost spent so far this cycle. */
   get totalSpent(): number { return this.cumulativeUsd; }
 
