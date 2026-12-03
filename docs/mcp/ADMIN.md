@@ -927,8 +927,8 @@ it does not shrink a PGLite file that already grew.
 
 `gbrain doctor --only mcp_request_log_retention` reports the log's size and,
 with retention on, when the last prune ran and what it removed. It warns when
-the log passes about 1M rows or 1 GiB with retention off, and when no prune
-has run for 48 hours. Its fix that turns retention on asks the user first and
+the log passes about 1M rows or 1 GiB with retention off, and when overdue rows
+wait without a prune for 48 hours. Its fix that turns retention on asks the user first and
 is never part of `gbrain doctor --remediate`.
 
 ## Recover a failed step

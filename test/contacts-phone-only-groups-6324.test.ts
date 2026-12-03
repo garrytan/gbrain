@@ -327,4 +327,89 @@ describe('sweepContacts cursor contract (#6324)', () => {
     expect(partial.log.some((l) => l.startsWith('[google] contact groups directory exceeds the bounded read'))).toBe(true);
     expect(partial.state.contact_groups).toEqual({ 'contactGroups/old': 'Old Group', 'contactGroups/abc123': 'Investors' });
   });
+
+  test('default-on identity linking drains managed pending writes before linking, holds cursor if still pending, and preserves cursor on abort or throw', async () => {
+    const events: string[] = [];
+    const pages = new Map<string, StoredPage>();
+    const fullState = (token: string | null): GoogleSourceState => ({
+      gmail_history_id: null, gmail_backfill_floor_ms: null, gmail_backfill_done: false, gmail_newest_ms: null,
+      calendar_sync_token: null, contacts_sync_token: token, contacts_person_fields: CONTACT_PERSON_FIELDS, last_full_at: null,
+    });
+    const emptySummary = (): GoogleSyncSummary => ({
+      status: 'synced', added: 0, modified: 0, deleted: 0, chunksCreated: 0, embedded: 0, pagesAffected: [], threadsSeen: 0,
+      attachmentInspection: {}, extractEligibility: {}, loopsWithheld: {}, failedFiles: 0,
+    });
+
+    // 1. Managed drainPending runs BEFORE linkGoogleContacts reads listEntityKeyRows, and pendingSlugs holds contacts_sync_token.
+    let stillPending = new Set<string>(['people/bob-example']);
+    const managed1 = {
+      async page(slug: string) { const p = pages.get(slug); return p ? { frontmatter: p.contact_id ? { google_contact_id: p.contact_id } : {} } : null; },
+      async importMarkdown(source_path: string, markdown: string) {
+        const slug = source_path.replace(/\.md$/, '');
+        pages.set(slug, { slug, source_path, contact_id: markdown.match(/^google_contact_id: "([^"]+)"/m)?.[1] ?? null, markdown });
+        return { slug, chunks: 0, status: 'imported' as const, created: true };
+      },
+      async delete(slug: string) { return pages.delete(slug); },
+      async drainPending() { events.push('drainPending'); },
+      pendingSlugs() { events.push('pendingSlugs'); return new Set(stillPending); },
+    };
+    const seenMembers: string[][] = [];
+    const engine1 = {
+      async getConfig() { return null; },
+      async listIdentityDecisions() { return { decisions: [] }; },
+      async listEntityKeyRows(opts: { members?: Array<{ slug: string }> }) {
+        events.push('listEntityKeyRows');
+        seenMembers.push((opts.members ?? []).map(m => m.slug));
+        return [];
+      },
+      async executeRaw() { return []; },
+    };
+    const statePending = fullState('prev-token');
+    await sweepContacts(
+      { managed: managed1, engine: engine1, sourceId: 'g', cfg: { dir: '/nonexistent/google', contactsDir: 'people', account: 'owner@example.invalid' },
+        opts: {}, entry: { meta: {} }, log: () => {}, tick: (m: string) => events.push(`tick:${m}`), exclusion: {}, extractCandidates: [], processedThreads: new Set() } as unknown as GoogleSyncDeps,
+      peopleFake([], { delta: [BOB], token: 'next-token' }).people,
+      statePending,
+      undefined,
+      emptySummary(),
+      new Set(),
+    );
+    expect(events).toEqual(['tick:contact people/c1', 'drainPending', 'pendingSlugs']);
+    expect(seenMembers).toEqual([]);
+    expect(statePending.contacts_sync_token).toBe('prev-token');
+
+    // Once drained cleanly, drainPending precedes listEntityKeyRows and contacts_sync_token advances.
+    events.length = 0;
+    stillPending = new Set();
+    const stateDrained = fullState('prev-token');
+    await sweepContacts(
+      { managed: managed1, engine: engine1, sourceId: 'g', cfg: { dir: '/nonexistent/google', contactsDir: 'people', account: 'owner@example.invalid' },
+        opts: {}, entry: { meta: {} }, log: () => {}, tick: (m: string) => events.push(`tick:${m}`), exclusion: {}, extractCandidates: [], processedThreads: new Set() } as unknown as GoogleSyncDeps,
+      peopleFake([], { delta: [BOB], token: 'next-token' }).people,
+      stateDrained,
+      undefined,
+      emptySummary(),
+      new Set(),
+    );
+    expect(events.indexOf('drainPending')).toBeGreaterThan(-1);
+    expect(events.indexOf('listEntityKeyRows')).toBeGreaterThan(events.indexOf('drainPending'));
+    expect(stateDrained.contacts_sync_token).toBe('next-token');
+
+    // 2. When linkGoogleContacts throws, contacts_sync_token stays at prev-token.
+    const stateThrown = fullState('prev-token');
+    const throwingEngine = {
+      ...engine1,
+      async listEntityKeyRows() { throw new Error('simulated link failure'); },
+    };
+    await expect(sweepContacts(
+      { managed: managed1, engine: throwingEngine, sourceId: 'g', cfg: { dir: '/nonexistent/google', contactsDir: 'people', account: 'owner@example.invalid' },
+        opts: {}, entry: { meta: {} }, log: () => {}, tick: () => {}, exclusion: {}, extractCandidates: [], processedThreads: new Set() } as unknown as GoogleSyncDeps,
+      peopleFake([], { delta: [BOB], token: 'next-token' }).people,
+      stateThrown,
+      undefined,
+      emptySummary(),
+      new Set(),
+    )).rejects.toThrow('simulated link failure');
+    expect(stateThrown.contacts_sync_token).toBe('prev-token');
+  });
 });

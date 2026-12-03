@@ -53,10 +53,35 @@ export async function sweepContacts(
   checkpoint: () => Promise<void> = async () => {},
 ): Promise<void> {
   const touched = new Set<string>();
-  await sweepContactList(deps, people, state, activePack, summary, countedSlugs, holds, checkpoint, touched);
-  if (deps.opts.signal?.aborted || !await identityLinksOn(deps.engine)) return;
-  const links = await linkGoogleContacts(deps.engine, deps.sourceId, { apply: true, slugs: touched });
+  const commitCursor = await sweepContactList(deps, people, state, activePack, summary, countedSlugs, holds, checkpoint, touched);
+  if (deps.opts.signal?.aborted) return;
+  if (!await identityLinksOn(deps.engine)) {
+    commitCursor?.();
+    return;
+  }
+  let holdCursor = false;
+  let pendingSlugs: ReadonlySet<string> | undefined;
+  if (deps.managed) {
+    await deps.managed.drainPending?.();
+    if (deps.opts.signal?.aborted) return;
+    const pending = deps.managed.pendingSlugs?.();
+    if (pending && pending.size > 0) {
+      pendingSlugs = pending;
+      for (const slug of touched) {
+        if (pending.has(slug)) { holdCursor = true; break; }
+      }
+    }
+  }
+  const links = await linkGoogleContacts(deps.engine, deps.sourceId, {
+    apply: true,
+    slugs: touched,
+    skipSlugs: pendingSlugs,
+    signal: deps.opts.signal,
+    onProgress: (slug) => deps.tick(`contact-link ${slug}`),
+  });
+  if (links.aborted || deps.opts.signal?.aborted) return;
   if (links.contacts) deps.log(`[google] contacts identity links: ${links.linked} linked, ${links.unlinked} unlinked, ${links.waiting} waiting for the owner (gbrain sync status --source ${deps.sourceId})`);
+  if (!holdCursor) commitCursor?.();
 }
 
 async function sweepContactList(
@@ -69,7 +94,7 @@ async function sweepContactList(
   holds: ConnectorHoldSession | undefined,
   checkpoint: () => Promise<void>,
   touched: Set<string>,
-): Promise<void> {
+): Promise<(() => void) | null> {
   const signal = deps.opts.signal ? { signal: deps.opts.signal } : {};
   // #6324: a syncToken is only valid with the request parameters that minted
   // it. A token minted under another `personFields` (legacy state has none
@@ -115,7 +140,7 @@ async function sweepContactList(
   let nextSyncToken: string | null = null;
   let listed = false;
   if (delta) {
-    if (!await apply(delta.contacts)) return;
+    if (!await apply(delta.contacts)) return null;
     nextSyncToken = delta.nextSyncToken;
     listed = true;
   } else {
@@ -136,7 +161,7 @@ async function sweepContactList(
         blocked = false;
         page = await people.listConnectionsPage(pageToken = null, signal);
       }
-      if (!await apply(page.contacts)) return;
+      if (!await apply(page.contacts)) return null;
       if (!page.nextPageToken) {
         nextSyncToken = page.nextSyncToken;
         listed = true;
@@ -152,7 +177,7 @@ async function sweepContactList(
   }
   const prefix = contactHoldKey('');
   for (const key of holds?.dueHeldKeys().filter(k => k.startsWith(prefix)) ?? []) {
-    if (deps.opts.signal?.aborted) return;
+    if (deps.opts.signal?.aborted) return null;
     await throughHolds(deps, summary, holds, { key, version: null, title: null }, async () => {
       const resourceName = key.slice(prefix.length);
       const c = await people.getContact(resourceName, signal)
@@ -165,15 +190,18 @@ async function sweepContactList(
     state.contacts_relist = null;
     if (!delta) state.contacts_sync_token = null;
   }
-  if (blocked || !listed) return;
+  if (blocked || !listed) return null;
   // Cursor and the mask it was minted under commit together, only after the
-  // whole sweep succeeded. A full list that returned no replacement token
-  // leaves no cursor behind (the next sweep lists fully again); a same-mask
-  // list without one keeps the token it already had.
-  if (nextSyncToken) state.contacts_sync_token = nextSyncToken;
-  else if (maskChanged) state.contacts_sync_token = null;
-  state.contacts_person_fields = CONTACT_PERSON_FIELDS;
-  state.contacts_relist = null;
+  // whole sweep (including identity linking when enabled) succeeded. A full
+  // list that returned no replacement token leaves no cursor behind (the next
+  // sweep lists fully again); a same-mask list without one keeps the token it
+  // already had.
+  return () => {
+    if (nextSyncToken) state.contacts_sync_token = nextSyncToken;
+    else if (maskChanged) state.contacts_sync_token = null;
+    state.contacts_person_fields = CONTACT_PERSON_FIELDS;
+    state.contacts_relist = null;
+  };
 }
 
 /**

@@ -57,7 +57,7 @@ export function assertConfigKeyWritable(key: string): void {
       : key.startsWith(POLICY_ENFORCEMENT_KEY) ? 'Change the mode with gbrain policy enforce advisory|enforced|host, run by the owner in their own terminal.'
       : key.startsWith(ACTION_APPROVAL_PREFIX) ? 'Approve one action with gbrain policy approve <approval_id>, run by the owner in their own terminal.'
       : key.startsWith(POLICY_TOOL_MAP_KEY) ? 'Only the owner changes the tool map, from their own terminal; until then the hooks use the shipped default map.'
-      : 'Change it with gbrain config set run by the owner in their own terminal, outside any agent session; it asks for confirmation.',
+      : 'Only an owner-confirmed policy or rule command writes this reserved key; plain config writers cannot change it.',
     { fix: { argv: key.startsWith(POLICY_APPROVAL_PREFIX) ? ['gbrain', 'policy', 'show'] : ['gbrain', 'config', 'get', key], consent: [], actor: 'agent', requires_exclusive: false,
       why: 'Shows the current state; the change itself needs the owner.' } });
 }

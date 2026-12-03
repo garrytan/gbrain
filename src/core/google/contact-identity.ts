@@ -58,7 +58,14 @@ const list = (v: unknown): string[] => (Array.isArray(v) ? v : [v]).filter((s): 
 const refKey = (m: IdentityMemberRef) => `${m.source_id}\t${m.slug}`;
 const PAGE = 500;
 
+const IDENTITY_LINKS_ON = new Set(['on', 'true', '1']);
 const IDENTITY_LINKS_OFF = new Set(['off', 'false', '0']);
+
+export function googleContactsIdentityLinksValueRefusal(value: string): string | null {
+  const v = value.trim().toLowerCase();
+  return IDENTITY_LINKS_ON.has(v) || IDENTITY_LINKS_OFF.has(v) ? null
+    : `${IDENTITY_LINKS_CONFIG_KEY} must be on or off (also accepts true/false/1/0; default on: Google Contacts sync links exact-email/phone matches automatically; got "${value}"). Nothing was written.`;
+}
 
 export async function identityLinksOn(engine: Pick<BrainEngine, 'getConfig'>): Promise<boolean> {
   const raw = String(await engine.getConfig(IDENTITY_LINKS_CONFIG_KEY) ?? '').trim().toLowerCase();
@@ -66,11 +73,12 @@ export async function identityLinksOn(engine: Pick<BrainEngine, 'getConfig'>): P
 }
 
 /** The source's live contact pages (type person, carrying google_contact_id): every one, or those among `slugs`. */
-export async function contactPages(engine: BrainEngine, sourceId: string, slugs: string[] | null) {
+export async function contactPages(engine: BrainEngine, sourceId: string, slugs: string[] | null, signal?: AbortSignal) {
   const out: Array<{ id: string; slug: string; title: string | null; emails: string[]; phones: string[] }> = [];
   const keys = ['google_contact_id', 'emails', 'phones'];
   const members = slugs?.map(slug => ({ source_id: sourceId, slug }));
   for (let after: { source_id: string; slug: string } | undefined; ;) {
+    if (signal?.aborted) return out;
     const rows = await engine.listEntityKeyRows({ types: ['person'], keys, limit: PAGE, ...(after ? { after } : {}), ...(members ? { members } : {}) });
     for (const row of rows) {
       if (row.source_id !== sourceId || typeof row.keys.google_contact_id !== 'string') continue;
@@ -85,17 +93,25 @@ export async function contactPages(engine: BrainEngine, sourceId: string, slugs:
  * Settle the identity links of a Google Contacts source's contact pages: every one, or the pages named (a sync's changed
  * contacts) plus those with a waiting review.
  */
-export async function linkGoogleContacts(engine: BrainEngine, sourceId: string, opts: { apply: boolean; slugs?: Iterable<string>; listReviews?: boolean }): Promise<ContactLinkCounts & { reviews?: ContactReviewLine[] }> {
+export async function linkGoogleContacts(
+  engine: BrainEngine,
+  sourceId: string,
+  opts: { apply: boolean; slugs?: Iterable<string>; skipSlugs?: ReadonlySet<string>; listReviews?: boolean; signal?: AbortSignal; onProgress?: (slug: string) => void },
+): Promise<ContactLinkCounts & { reviews?: ContactReviewLine[]; aborted?: boolean }> {
+  const counts: ContactLinkCounts = { contacts: 0, linked: 0, already_linked: 0, waiting: 0, name_disagrees: 0, no_match: 0, rejected: 0, ignored: 0, other_writer: 0, unlinked: 0 };
+  if (opts.signal?.aborted) return { ...counts, aborted: true };
   const countryCode = parsePhoneCountryCode(await engine.getConfig(PHONE_COUNTRY_CODE_CONFIG_KEY));
   const apart = decidedSets(await engine.listIdentityDecisions()).apart;
   const reviews = new Map((await readIdentityReviews(engine, sourceId)).map(r => [r.contact_id, r]));
-  const subset = opts.slugs ? [...new Set([...opts.slugs, ...[...reviews.values()].map(r => r.slug)])] : null;
-  const counts: ContactLinkCounts = { contacts: 0, linked: 0, already_linked: 0, waiting: 0, name_disagrees: 0, no_match: 0, rejected: 0, ignored: 0, other_writer: 0, unlinked: 0 };
+  const subset = opts.slugs ? [...new Set([...opts.slugs, ...[...reviews.values()].map(r => r.slug)])].filter(s => !opts.skipSlugs?.has(s)) : null;
   const listed: ContactReviewLine[] = [];
   if (subset && !subset.length) return counts;
-  const pages = await contactPages(engine, sourceId, subset);
+  const pages = await contactPages(engine, sourceId, subset, opts.signal);
+  if (opts.signal?.aborted) return { ...counts, aborted: true };
   const live = new Set(pages.map(p => p.id));
   for (const row of pages) {
+    if (opts.signal?.aborted) return { ...counts, aborted: true };
+    opts.onProgress?.(row.slug);
     counts.contacts++;
     const link = await linkContactPage(engine, sourceId, row.slug, row.emails, row.phones, countryCode,
       { origin: GOOGLE_CONTACTS_LINK_ORIGIN, apart, dryRun: !opts.apply, collapseMirrors: true, ...(row.title ? { contactName: row.title } : {}) });
@@ -122,6 +138,7 @@ export async function linkGoogleContacts(engine: BrainEngine, sourceId: string, 
       reviews.set(row.id, review);
     } else reviews.delete(row.id);
   }
+  if (opts.signal?.aborted) return { ...counts, aborted: true };
   for (const [id, review] of [...reviews]) if ((!subset || subset.includes(review.slug)) && !live.has(id)) reviews.delete(id);
   if (opts.apply) await writeIdentityReviews(engine, sourceId, [...reviews.values()]);
   return opts.listReviews ? { ...counts, reviews: listed.sort((a, b) => a.contact_slug.localeCompare(b.contact_slug)) } : counts;

@@ -12,7 +12,7 @@ import { connectTemplateBrain } from './helpers/brain-template.ts';
 import { listEntityIdentities } from '../src/core/entity-identity.ts';
 import { readSyncStatus } from '../src/core/persistence/sync-status.ts';
 import { runDedupe } from '../src/commands/dedupe.ts';
-import { GOOGLE_CONTACTS_LINK_ORIGIN, IDENTITY_LINKS_CONFIG_KEY, identityLinksOn, linkGoogleContacts, unlinkGoogleContactPage } from '../src/core/google/contact-identity.ts';
+import { GOOGLE_CONTACTS_LINK_ORIGIN, googleContactsIdentityLinksValueRefusal, IDENTITY_LINKS_CONFIG_KEY, identityLinksOn, linkGoogleContacts, unlinkGoogleContactPage } from '../src/core/google/contact-identity.ts';
 
 let home: string;
 let engine: BrainEngine;
@@ -184,5 +184,37 @@ describe('gbrain dedupe link-contacts (Google Contacts)', () => {
   test('a source that is not a Google source is refused and nothing is written', async () => {
     await expect(dedupe(['link-contacts', '--source', 'people-b'])).rejects.toMatchObject({ code: 'invalid_source' });
     await expect(dedupe(['link-contacts', '--source', 'missing'])).rejects.toMatchObject({ code: 'unknown_source' });
+  });
+
+  test('value validator accepts on/off/true/false/1/0 and refuses unrecognized opt-out typos', () => {
+    for (const ok of ['on', 'off', 'true', 'false', '1', '0', ' OFF ', 'ON']) {
+      expect(googleContactsIdentityLinksValueRefusal(ok)).toBeNull();
+    }
+    for (const bad of ['', '   ', 'no', 'disabled', 'none', 'of', 'yes']) {
+      expect(googleContactsIdentityLinksValueRefusal(bad)).toContain('google_contacts.identity_links must be on or off');
+    }
+  });
+
+  test('linkGoogleContacts emits onProgress per contact and halts without writes when signal aborts', async () => {
+    await page('people/nora-example', 'Nora Example', { email: 'nora@example.invalid' });
+    await contact('c-nora', 'Nora Example', ['nora@example.invalid']);
+
+    const alreadyAborted = new AbortController();
+    alreadyAborted.abort();
+    const skipped = await linkGoogleContacts(engine, 'gc', { apply: true, slugs: ['people/c-nora'], signal: alreadyAborted.signal });
+    expect(skipped.aborted).toBe(true);
+    expect(skipped.linked).toBe(0);
+    expect(await linkOf('people/c-nora', 'gc')).toBeNull();
+
+    const progressed: string[] = [];
+    const live = await linkGoogleContacts(engine, 'gc', {
+      apply: true,
+      slugs: ['people/c-nora'],
+      onProgress: (slug) => progressed.push(slug),
+    });
+    expect(live.aborted).toBeUndefined();
+    expect(live.linked).toBe(1);
+    expect(progressed).toContain('people/c-nora');
+    expect((await linkOf('people/c-nora', 'gc'))?.entity_id).toBe((await linkOf('people/nora-example', 'default'))?.entity_id);
   });
 });

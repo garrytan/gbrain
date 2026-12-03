@@ -908,6 +908,7 @@ export class ManagedConnectorSync {
       await this.refreshPending();
     }
   }
+  pendingSlugs(): Set<string> { return new Set([...this.pendingRows.values()].map(p => p.entry.itemRef)); }
   /**
    * One page never has two writes in flight from one sweep: a later write
    * would be prepared against the revision the earlier one replaces. Waits

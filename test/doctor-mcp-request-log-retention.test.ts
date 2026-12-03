@@ -108,13 +108,27 @@ describe('mcp_request_log_retention', () => {
     expect(Date.parse((check.details as { pruned_before: string }).pruned_before)).toBeLessThan(Date.now() - 59 * 86_400_000);
   });
 
-  test('retention on but no prune for 48 hours: warn', async () => {
+  test('retention on with overdue rows and no prune for 48 hours: warn', async () => {
     await engine.setConfig(MCP_LOG_RETENTION_KEY, '30');
+    await seed(2, 40);
     await engine.setConfig(MCP_LOG_LAST_PRUNE_KEY, JSON.stringify({ at: new Date(Date.now() - 49 * 3_600_000).toISOString(), deleted: 0, capped: false }));
     const check = await mcpRequestLogRetentionResult(engine, SMALL);
     expect(check.status).toBe('warn');
     expect(check.message).toContain('48 hours');
     expect(check.fix).toBeDefined();
+    expect((check.fix as { why?: string }).why).toContain('configured request-log retention');
+  });
+
+  test('retention on with no prune for 48 hours and no rows past the window: ok (no false-positive warn)', async () => {
+    await engine.setConfig(MCP_LOG_LAST_PRUNE_KEY, JSON.stringify({ at: new Date(Date.now() - 49 * 3_600_000).toISOString(), deleted: 0, capped: false }));
+    const empty = await mcpRequestLogRetentionResult(engine, SMALL);
+    expect(empty.status).toBe('ok');
+    expect(empty.details).toMatchObject({ retention_days: 90, rows: 0, rows_past_window: false });
+
+    await seed(2, 1);
+    const recentOnly = await mcpRequestLogRetentionResult(engine, SMALL);
+    expect(recentOnly.status).toBe('ok');
+    expect(recentOnly.details).toMatchObject({ retention_days: 90, rows: 2, rows_past_window: false });
   });
 
   test('retention on and never pruned: warn only once rows past the window are waiting', async () => {

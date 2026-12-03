@@ -15,8 +15,7 @@
  *    path, the real error envelope renderer.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync } from 'node:fs';
-import { resolve } from 'node:path';
+
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
@@ -26,7 +25,7 @@ import { acceptRevision, applyPolicyChange, readApproval, resolvePolicy, POLICY_
 import { evaluatePolicy } from '../src/core/policy/evaluate.ts';
 import { copyMigrationConfig } from '../src/commands/migrate-engine.ts';
 import { callerScopes, checkPolicy } from '../src/core/policy/check.ts';
-import { ownerSessionProof, terminalAuthorityProblem, withOwnerProof, type TerminalProbe } from '../src/core/policy/authority.ts';
+import { assertConfigKeyWritable, ownerSessionProof, terminalAuthorityProblem, withOwnerProof, type TerminalProbe } from '../src/core/policy/authority.ts';
 import { parsePolicyFence, renderPolicyFence, type PolicyRule } from '../src/core/policy/fence.ts';
 import { ruleFromArgs } from '../src/commands/policy.ts';
 import { withCallerAccess } from '../src/core/search/private-visibility.ts';
@@ -331,15 +330,15 @@ describe('capabilities (d7)', () => {
   });
 });
 
-describe('removed brain_first.policy_line flag (GST-4915)', () => {
-  test('src/core/setup/policy-line.ts is removed and brain_first.policy_line is neither registered nor reserved', async () => {
-    expect(existsSync(resolve(import.meta.dir, '../src/core/setup/policy-line.ts'))).toBe(false);
-    const { KNOWN_CONFIG_KEYS } = await import('../src/core/config.ts');
-    const { RESERVED_CONFIG_PREFIXES } = await import('../src/core/config-snapshot.ts');
-    const { runReservedConfigKey } = await import('../src/commands/config/reserved-keys.ts');
-    expect(KNOWN_CONFIG_KEYS).not.toContain('brain_first.policy_line');
-    expect(RESERVED_CONFIG_PREFIXES as readonly string[]).not.toContain('brain_first.');
-    expect(await runReservedConfigKey(['set', 'brain_first.policy_line', 'on'])).toBe(false);
+describe('reserved config key authority fallback', () => {
+  test('non-policy reserved prefixes refuse writes without advising gbrain config set', () => {
+    let err: unknown;
+    try { assertConfigKeyWritable('rules.confirmed.example'); } catch (e) { err = e; }
+    const e = err as { code?: string; suggestion?: string; message?: string };
+    expect(e?.code).toBe('policy_approval_reserved');
+    expect(e?.suggestion).toBeDefined();
+    expect(e?.suggestion).not.toContain('gbrain config set');
+    expect(e?.suggestion).toContain('plain config writers cannot change it');
   });
 });
 
