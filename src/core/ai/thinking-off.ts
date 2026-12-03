@@ -29,7 +29,7 @@
  *   - OpenRouter-hosted DeepSeek (`openrouter` with a `deepseek/` model): same
  *   - Gemini 2.5 Flash and Flash-Lite: `thinkingConfig: { thinkingBudget: 0 }`
  *   - OpenAI models that accept `reasoningEffort: 'none'` (gpt-5.1, 5.2, 5.4,
- *     5.5 and the 5.6 family)
+ *     5.5, 5.6, and gpt-6-luna / gpt-6-sol / gpt-6.1-terra)
  *   - Particle (`particle`; thinking is on by default): `reasoningEffort:
  *     'none'`, sent as `reasoning_effort` on Chat Completions
  * Routes that cannot turn reasoning off send their floor and get the
@@ -39,14 +39,14 @@
  *   - Gemini 3.x and 4: the lowest `thinkingLevel` the model accepts (`minimal` is
  *     a 400 on 3.7/3.8 Flash, 3.x Pro, and Gemini 4 hydrogen/carbon/argon/neon,
  *     so those get `low`; never a budget)
- *   - OpenAI gpt-5/-mini/-nano (`minimal`) and the o-series (`low`)
- *   - other Gemini 3+ and OpenAI gpt-5/o-series reasoning ids: no option
+ *   - OpenAI gpt-5/-mini/-nano (`minimal`), o-series (`low`), and gpt-6.x-sol
+ *     / gpt-6*-astra (`low`; verified live 2026-11-22 and supported by
+ *     @ai-sdk/openai >= 3.0.145)
+ *   - other Gemini 3+ and OpenAI gpt-5+/o-series reasoning ids: no option
  *     (an unsupported level or effort is a 400), headroom only.
- * gpt-6 ids have no row: the pinned @ai-sdk/openai (3.0.58) does not know
- * gpt-6 is a reasoning model and drops `reasoningEffort` with a warning, so
- * no option would arrive, and no live check measured how much a gpt-6 call
- * reasons under a small cap. They keep the requested cap, which fence
- * repair's measured default (`openai:gpt-6.1-sol`) is costed against.
+ * `openai:gpt-6.1-sol` sends `reasoningEffort: 'low'` but keeps the caller's
+ * requested cap (like Claude Opus 5.5 above): pricing it at the 32k headroom
+ * puts fence repair's measured default over its $0.30 per-page cap.
  * The option REPLACES any configured value under the same key: a configured
  * Anthropic `{type:'enabled', budgetTokens}` would otherwise be forwarded
  * verbatim, and a configured Google `thinkingConfig.thinkingLevel` merged
@@ -87,6 +87,8 @@ export interface ThinkingOffControl {
   set?: { namespace: string; options: Record<string, unknown> };
   /** True when `set` turns reasoning fully off; false when the model keeps reasoning, so the cap gets headroom. */
   disables: boolean;
+  /** True when a non-disabling route keeps the caller's requested cap instead of raising to headroom. */
+  keepRequestedCap?: boolean;
 }
 
 const THINKING_DISABLED: Record<string, unknown> = { thinking: { type: 'disabled' } };
@@ -138,16 +140,18 @@ function googleControl(model: string): ThinkingOffControl | undefined {
 }
 
 const OPENAI_DATE_SUFFIX = '(?:-\\d{4}-\\d{2}-\\d{2})?$';
-const OPENAI_EFFORT_NONE_RE = new RegExp(`^gpt-(?:5\\.[1245](?:-mini|-nano)?|5\\.6-(?:luna|sol|terra))${OPENAI_DATE_SUFFIX}`);
+const OPENAI_EFFORT_NONE_RE = new RegExp(`^gpt-(?:5\\.[1245](?:-mini|-nano)?|5\\.6-(?:luna|sol|terra)|6-(?:luna|sol)|6\\.1-terra)${OPENAI_DATE_SUFFIX}`);
 const OPENAI_EFFORT_MINIMAL_RE = new RegExp(`^gpt-5(?:-mini|-nano)?${OPENAI_DATE_SUFFIX}`);
-const OPENAI_EFFORT_LOW_RE = new RegExp(`^(?:o1|o3|o3-mini|o4-mini)${OPENAI_DATE_SUFFIX}`);
-const OPENAI_REASONING_RE = /^(?:gpt-5|o\d)/;
+const OPENAI_EFFORT_LOW_KEEP_CAP_RE = new RegExp(`^gpt-6\\.1-sol${OPENAI_DATE_SUFFIX}`);
+const OPENAI_EFFORT_LOW_RE = new RegExp(`^(?:o1|o3|o3-mini|o4-mini|gpt-6(?:\\.\\d+)?-astra|gpt-6\\.\\d+-sol)${OPENAI_DATE_SUFFIX}`);
+const OPENAI_REASONING_RE = /^(?:gpt-[5-9]|o\d)/;
 const OPENAI_NON_REASONING_RE = /-chat(?:-|$)/;
 
 function openaiControl(model: string): ThinkingOffControl | undefined {
   const effort = (reasoningEffort: string) => ({ namespace: 'openai', options: { reasoningEffort } });
   if (OPENAI_EFFORT_NONE_RE.test(model)) return { set: effort('none'), disables: true };
   if (OPENAI_EFFORT_MINIMAL_RE.test(model)) return { set: effort('minimal'), disables: false };
+  if (OPENAI_EFFORT_LOW_KEEP_CAP_RE.test(model)) return { set: effort('low'), disables: false, keepRequestedCap: true };
   if (OPENAI_EFFORT_LOW_RE.test(model)) return { set: effort('low'), disables: false };
   if (OPENAI_REASONING_RE.test(model) && !OPENAI_NON_REASONING_RE.test(model)) return { disables: false };
   return undefined;
@@ -192,6 +196,6 @@ export function thinkingOffMaxOutputTokens(
   headroom: number,
 ): number {
   const control = thinkingOffControl(modelStr);
-  const keepsReasoning = control ? !control.disables : thinkingByDefault;
+  const keepsReasoning = control ? (!control.disables && !control.keepRequestedCap) : thinkingByDefault;
   return keepsReasoning ? Math.max(requested, headroom) : requested;
 }
