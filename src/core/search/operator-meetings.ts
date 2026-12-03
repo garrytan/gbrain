@@ -149,7 +149,7 @@ export function isOperatorAuthoredMeetingContent(frontmatter: unknown, body: unk
  */
 async function cleanFenceRows(engine: Partial<Pick<BrainEngine, 'readFenceOverlayRows'>>, ref: { sourceId: string; slug: string }, body: string, historical = false): Promise<boolean> {
   if (!body.includes('gbrain:facts:begin')) return true;
-  const rows = withdrawalFenceBlocks(body).flatMap(block => block.parsed.facts.filter(row => !row.forgotten));
+  const rows = withdrawalFenceBlocks(body).flatMap(block => block.parsed.facts);
   if (rows.length === 0) return true;
   if (historical || !engine.readFenceOverlayRows) return false;
   const incoming = rows.map(row => ({ row_num: row.rowNum, claim: row.claim, visibility: row.visibility, fp: holdFingerprint('fact', fenceRowHoldTexts(row)) }));

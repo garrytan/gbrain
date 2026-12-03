@@ -354,22 +354,25 @@ export async function getPageAsOf(ctx: OperationContext, p: Record<string, unkno
   let { history, uncertain, why } = verdict;
   let view: Record<string, unknown> | 'gone' | null = null;
   const requested = typeof p.max_bytes === 'number' && Number.isSafeInteger(p.max_bytes) && p.max_bytes > 0 ? p.max_bytes : pin?.maxBytes ?? DEFAULT_WINDOW_BYTES;
-  // GST-4961: an edition verified as the operator's own meeting notes is quoted by tier alone; replaced_because belongs to the unverified successor, so it never inherits own.
+  // GST-4961: an edition verified as the operator's own meeting notes is quoted by tier alone; replaced_because belongs to the unverified successor (its own type and tier, matching get_versions).
   const own = ctx.remote !== false && loaded.edition.type === 'meeting' && await isOperatorAuthoredMeetingEdition(ctx.engine, { pageId: identity.id }, loaded.edition, row.tier, { historical: row.version_id !== null });
-  const quotes = (tier: string | null, exempt = own) => ctx.remote !== false && quotesStored(loaded.edition.type, tier, exempt);
+  const quotes = (tier: string | null, type: string | null = loaded.edition.type, exempt = own) => ctx.remote !== false && quotesStored(type, tier, exempt);
   if (!read.pinGone && quarantined?.body_omitted !== true) view = await editionView(ctx, identity, loaded.edition, asOf, pin ? pin.offset : null, ctx.remote === false ? requested : Math.min(requested, MAX_WINDOW_BYTES), quotes(row.tier));
   if (read.pinGone || view === 'gone') { history = 'incomplete'; uncertain = true; why = 'edition_pruned'; view = null; }
-  const reason = (s: string | null, tier: string | null, exempt: boolean) => {
+  const reason = (s: string | null, tier: string | null, type: string | null, exempt: boolean) => {
     if (s === null || ctx.remote === false) return s;
     const clean = sanitizeRemoteBody(s);
-    return quotes(tier, exempt) && clean ? fenceTranscriptText(clean, identity.slug) : clean;
+    return quotes(tier, type, exempt) && clean ? fenceTranscriptText(clean, identity.slug) : clean;
   };
   const chosen = row.chosen;
+  const successor = chosen && ctx.remote !== false && row.reason !== null && row.version_id !== null
+    ? (await ctx.engine.listVersionReasonWriters([row.version_id]))[0] : undefined;
   const validTime = {
     as_of: asOf, status: verdict.status,
     chosen_version_id: chosen ? row.version_id : null, chosen_is_current: chosen && row.version_id === null,
     valid_from: chosen ? row.valid_from : null, valid_until: chosen ? row.valid_until : null,
-    introduced_because: chosen ? reason(row.introduced_because, row.tier, own) : null, replaced_because: chosen ? reason(row.reason, row.successor_tier, false) : null,
+    introduced_because: chosen ? reason(row.introduced_because, row.tier, loaded.edition.type, own) : null,
+    replaced_because: chosen ? reason(row.reason, successor?.tier ?? row.successor_tier, successor?.type ?? loaded.edition.type, false) : null,
     history, uncertain, why, undated_versions: picked.undated, amendments_not_applied: amendments,
     recorded_since: chosen ? row.recorded_since ?? (picked.gapAt === null ? picked.createdAt : null) : null,
     ...(why === 'ambiguous_edition_dates' ? { competing_version_ids: picked.competing.map(o => o === CURRENT_ORD ? null : o) } : {}),
