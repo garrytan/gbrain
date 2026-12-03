@@ -109,4 +109,31 @@ describe('a write transaction of a principal session', () => {
     } finally { session.release(); }
     expect(await engine.getPage('notes/revoked-mid-call')).toBeNull();
   });
+
+  test('a session opened before the store was reopened cannot borrow the session another key got on the reopened store', async () => {
+    type Native = { mintScope(bearer: string): Promise<{ handle: string }>; releaseScope(handle: string): void };
+    await token('alice-key-reopen', 'secret-alice-reopen', 'alice-example');
+    const session = await openPrincipalSession(store(), 'secret-alice-reopen');
+    const minted: string[] = [];
+    // The store numbers its sessions one after the other: the next raw mint is one past the session's own number.
+    const oldBrain = store().brain as unknown as Native;
+    const probe = (await oldBrain.mintScope('secret-owner')).handle;
+    oldBrain.releaseScope(probe);
+    const wanted = Number(probe) - 1;
+    let newBrain: Native | undefined;
+    try {
+      const outcome = await code(session.run('put_page', { readOnly: false }, async () => {
+        // The brain is reopened (a reconnect): the new store numbers its sessions from the start, so the owner can
+        // hold a session there with the very number alice's session had on the old store.
+        await engine.disconnect();
+        await engine.connect({ engine: 'rust', database_path: join(dir, 'db') } as never);
+        newBrain = store().brain as unknown as Native;
+        for (let n = 0; n < wanted; n++) minted.push((await newBrain.mintScope('secret-owner')).handle);
+        expect(minted[wanted - 1]).toBe(String(wanted));
+        return engine.transaction(async (tx) => { await tx.putPage('notes/old-session-after-reopen', page); });
+      }));
+      expect(outcome).toBe('permission_denied');
+    } finally { session.release(); for (const h of minted) newBrain?.releaseScope(h); }
+    expect(await engine.getPage('notes/old-session-after-reopen')).toBeNull();
+  });
 });
