@@ -40,11 +40,11 @@ export const MCP_LOG_PRUNE_RESIDENT_BUDGET_MS = 3_000;
 
 const OFF_VALUES = new Set(['0', 'off']);
 
-/** Days in effect (default 90 when unset), or null when explicitly off (0/off) or unreadable. */
+/** Days in effect (default 90 when unset), or null when explicitly off (0/off, or a legacy blank row) or unreadable. */
 export function parseMcpLogRetentionDays(raw: string | null | undefined): number | null {
-  const text = raw?.trim().toLowerCase() ?? '';
-  if (text === '') return DEFAULT_MCP_LOG_RETENTION_DAYS;
-  if (OFF_VALUES.has(text)) return null;
+  if (raw === null || raw === undefined) return DEFAULT_MCP_LOG_RETENTION_DAYS;
+  const text = raw.trim().toLowerCase();
+  if (text === '' || OFF_VALUES.has(text)) return null;
   const days = Number(text);
   return Number.isInteger(days) && days >= MIN_MCP_LOG_RETENTION_DAYS && days <= MAX_MCP_LOG_RETENTION_DAYS ? days : null;
 }

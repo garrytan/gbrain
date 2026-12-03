@@ -68,8 +68,9 @@ export function googleContactsIdentityLinksValueRefusal(value: string): string |
 }
 
 export async function identityLinksOn(engine: Pick<BrainEngine, 'getConfig'>): Promise<boolean> {
-  const raw = String(await engine.getConfig(IDENTITY_LINKS_CONFIG_KEY) ?? '').trim().toLowerCase();
-  return !IDENTITY_LINKS_OFF.has(raw);
+  const raw = await engine.getConfig(IDENTITY_LINKS_CONFIG_KEY);
+  if (raw === null || raw === undefined) return true;
+  return IDENTITY_LINKS_ON.has(String(raw).trim().toLowerCase());
 }
 
 /** The source's live contact pages (type person, carrying google_contact_id): every one, or those among `slugs`. */
@@ -111,7 +112,10 @@ export async function linkGoogleContacts(
   if (opts.signal?.aborted) return { ...counts, aborted: true };
   const live = new Set(pages.map(p => p.id));
   for (const row of pages) {
-    if (opts.signal?.aborted) return { ...counts, aborted: true };
+    if (opts.signal?.aborted) {
+      if (opts.apply && counts.contacts > 0) await writeIdentityReviews(engine, sourceId, [...reviews.values()]).catch(() => {});
+      return { ...counts, aborted: true };
+    }
     opts.onProgress?.(row.slug);
     counts.contacts++;
     const link = await linkContactPage(engine, sourceId, row.slug, row.emails, row.phones, countryCode,

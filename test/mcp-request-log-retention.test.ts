@@ -105,9 +105,9 @@ for (const kind of testBackends()) {
       expect((await lifetimeUsage(engine, ['alice-client'])).get('alice-client')?.requests).toBe(6);
     }, 60_000);
 
-    test('explicit off and 0 disable retention: the cycle purge deletes nothing and reports nothing', async () => {
+    test('explicit off, 0, and legacy blank DB rows disable retention: the cycle purge deletes nothing and reports nothing', async () => {
       await seed(engine, 'alice-client', 'query', 5, 400);
-      for (const offValue of ['off', '0']) {
+      for (const offValue of ['off', '0', '', '   ']) {
         await engine.setConfig(MCP_LOG_RETENTION_KEY, offValue);
         expect(await readMcpLogRetentionDays(engine)).toBeNull();
         const details = await purgeDetails(engine);

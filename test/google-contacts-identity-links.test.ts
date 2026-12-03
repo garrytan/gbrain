@@ -195,6 +195,20 @@ describe('gbrain dedupe link-contacts (Google Contacts)', () => {
     }
   });
 
+  test('identityLinksOn defaults to on only when unset and keeps legacy non-on DB values conservatively off', async () => {
+    await engine.unsetConfig(IDENTITY_LINKS_CONFIG_KEY);
+    expect(await identityLinksOn(engine)).toBe(true);
+    for (const truthy of ['on', 'ON', 'true', '1']) {
+      await engine.setConfig(IDENTITY_LINKS_CONFIG_KEY, truthy);
+      expect(await identityLinksOn(engine)).toBe(true);
+    }
+    for (const nonOn of ['off', 'false', '0', '', '   ', 'no', 'disabled', 'none']) {
+      await engine.setConfig(IDENTITY_LINKS_CONFIG_KEY, nonOn);
+      expect(await identityLinksOn(engine)).toBe(false);
+    }
+    await engine.unsetConfig(IDENTITY_LINKS_CONFIG_KEY);
+  });
+
   test('linkGoogleContacts emits onProgress per contact and halts without writes when signal aborts', async () => {
     await page('people/nora-example', 'Nora Example', { email: 'nora@example.invalid' });
     await contact('c-nora', 'Nora Example', ['nora@example.invalid']);

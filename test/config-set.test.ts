@@ -578,7 +578,28 @@ describe('GST-4915 default-on config validation, unset warnings, and legacy brai
     expect(links.logs).toContain('gbrain config set google_contacts.identity_links off');
   });
 
-  test('config unset brain_first.policy_line removes a legacy file-plane entry from config.json', async () => {
+  test('config unset --pattern warns when unsetting default-on retention or contacts keys', async () => {
+    const engine = {
+      getConfig: async () => null,
+      listConfigKeys: async (prefix: string) => prefix === 'cycle.purge.'
+        ? ['cycle.purge.mcp_request_log_retention_days']
+        : ['google_contacts.identity_links'],
+      unsetConfig: async () => 1,
+      executeRaw: async () => [],
+    } as unknown as BrainEngine;
+    const capturePattern = async (prefix: string) => {
+      const logs: string[] = [];
+      const logSpy = spyOn(console, 'log').mockImplementation((...a: unknown[]) => { logs.push(a.join(' ')); });
+      try { await runConfig(engine, ['unset', '--pattern', prefix]); } finally { logSpy.mockRestore(); }
+      return logs.join('\n');
+    };
+    const retOut = await capturePattern('cycle.purge.');
+    expect(retOut).toContain('default, which is 90 days');
+    const linksOut = await capturePattern('google_contacts.');
+    expect(linksOut).toContain('default, which is ON');
+  });
+
+  test('config unset brain_first.policy_line removes a legacy file-plane entry and tolerates primitive brain_first values', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-legacy-policy-line-'));
     try {
       mkdirSync(join(dir, '.gbrain'), { recursive: true });
@@ -591,6 +612,13 @@ describe('GST-4915 default-on config validation, unset warnings, and legacy brai
       });
       const after = JSON.parse(readFileSync(cfgPath, 'utf8')) as Record<string, unknown>;
       expect(after.brain_first).toBeUndefined();
+
+      writeFileSync(cfgPath, JSON.stringify({ engine: 'pglite', brain_first: 'legacy-primitive' }));
+      await withEnv({ HOME: dir, GBRAIN_HOME: dir }, async () => {
+        const res = await runCapture(['unset', 'brain_first.policy_line'], { unsetCount: 0 });
+        expect(res.exit).toBe(1);
+        expect(res.errs).toContain('Config key not found: brain_first.policy_line');
+      });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

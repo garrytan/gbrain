@@ -315,7 +315,8 @@ export async function awaitWrite(engine: BrainEngine, row: WriteRequest, config:
     // request when nothing holds it back) and the request this consumer is still executing. A write that cannot move
     // (another owner's lock, a consumer that defers to another process) is left queued under its request id.
     if (opts.signal?.aborted && !service.stopping && !handed) {
-      const left = () => deadline - performance.now();
+      const settleUntil = Math.min(deadline, performance.now() + 1_000);
+      const left = () => settleUntil - performance.now();
       await Promise.race([consumer.tick().catch(() => undefined), new Promise<void>(resolve => setTimeout(resolve, Math.max(0, left())))]);
       while (!handed && consumer.holds(id) && left() > 0) {
         await new Promise<void>(resolve => {

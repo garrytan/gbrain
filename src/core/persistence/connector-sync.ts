@@ -868,7 +868,7 @@ export class ManagedConnectorSync {
   private remainingWait(): number {
     return Math.max(0, connectorWaitBudget.ms - WAIT_RESERVE_MS - this.waitCharged);
   }
-  private async budgetedWait(row: WriteRequest, cap = ITEM_WAIT_MS, signal?: AbortSignal): Promise<WriteRequest> {
+  private async budgetedWait(row: WriteRequest, cap = ITEM_WAIT_MS, signal?: AbortSignal, chargeDeferred = true): Promise<WriteRequest> {
     if (isTerminal(row) || signal?.aborted) return row;
     const remaining = this.remainingWait();
     const waitMs = remaining > 0 ? Math.min(cap, remaining + COMMIT_GRACE_MS) : 0;
@@ -876,7 +876,7 @@ export class ManagedConnectorSync {
     const done = await waitForWrite(this.engine, row, loadConfig() ?? { engine: this.engine.kind }, waitMs, signal);
     const elapsed = performance.now() - started;
     // A write that commits inside the grace is free; a wait that ends without progress spends its whole allowance.
-    this.waitCharged += isTerminal(done) || signal?.aborted ? Math.max(0, elapsed - COMMIT_GRACE_MS) : Math.max(elapsed, waitMs);
+    this.waitCharged += isTerminal(done) || signal?.aborted || (!chargeDeferred && done.state === 'deferred') ? Math.max(0, elapsed - COMMIT_GRACE_MS) : Math.max(elapsed, waitMs);
     return done;
   }
   /** Re-read outstanding receipts: committed ones drop out, failed ones join the pending set for the next run. */
@@ -901,14 +901,14 @@ export class ManagedConnectorSync {
   }
   /** Waits, within the run's budget, for outstanding receipts (all, or those matching `opts.slugs`). */
   async drainPending(opts?: { slugs?: ReadonlySet<string>; signal?: AbortSignal }): Promise<void> {
-    const next = () => [...this.pendingRows.values()].find(p => !opts?.slugs || opts.slugs.has(p.entry.itemRef));
-    if (!next() || opts?.signal?.aborted) return;
+    const seen = new Set<string>(), match = (p: { entry: ConnectorPendingEntry }) => !opts?.slugs || opts.slugs.has(p.entry.itemRef);
+    if (![...this.pendingRows.values()].some(match) || opts?.signal?.aborted) return;
     await this.refreshPending();
-    for (let p = next(); p && !opts?.signal?.aborted && this.remainingWait() > 0; p = next()) {
-      await this.budgetedWait(p.row, this.remainingWait() + COMMIT_GRACE_MS, opts?.signal); await this.refreshPending();
+    for (let p: { row: WriteRequest } | undefined; (p = [...this.pendingRows.values()].find(x => match(x) && !seen.has(x.row.id) && x.row.state !== 'deferred')) && !opts?.signal?.aborted && this.remainingWait() > 0;) {
+      seen.add(p.row.id); await this.budgetedWait(p.row, opts?.slugs ? ITEM_WAIT_MS : this.remainingWait() + COMMIT_GRACE_MS, opts?.signal, false); await this.refreshPending();
     }
   }
-  pendingSlugs(): Set<string> { return new Set([...this.pendingRows.values()].map(p => p.entry.itemRef)); }
+  pendingSlugs(): Set<string> { return new Set([...[...this.pendingRows.values()].map(p => p.entry.itemRef), ...this.failedPending.map(f => f.itemRef)]); }
   /**
    * One page never has two writes in flight from one sweep: a later write
    * would be prepared against the revision the earlier one replaces. Waits

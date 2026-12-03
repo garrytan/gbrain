@@ -368,7 +368,7 @@ describe('sweepContacts cursor contract (#6324)', () => {
         seenMembers.push((opts.members ?? []).map(m => m.slug));
         return [];
       },
-      async executeRaw() { return []; },
+      async executeRaw(_sql?: string): Promise<unknown[]> { return []; },
     });
     const mkDeps = (engine: ReturnType<typeof makeEngine>, signal?: AbortSignal) => ({
       managed, engine, sourceId: 'g', cfg: { dir: '/nonexistent/google', contactsDir: 'people', account: 'owner@example.invalid' },
@@ -387,10 +387,13 @@ describe('sweepContacts cursor contract (#6324)', () => {
     drainClears = false;
     const ac1 = new AbortController();
     const statePending = fullState('prev-token');
-    await sweepContacts(mkDeps(makeEngine(), ac1.signal), peopleFake([], { delta: [BOB], token: 'next-token' }).people, statePending, undefined, emptySummary(), new Set());
+    const summaryPending = emptySummary();
+    await sweepContacts(mkDeps(makeEngine(), ac1.signal), peopleFake([], { delta: [BOB], token: 'next-token' }).people, statePending, undefined, summaryPending, new Set());
     expect(drainArgs).toEqual([{ slugs: ['people/bob-example'], hasSignal: true }]);
     expect(seenMembers).toEqual([]);
     expect(statePending.contacts_sync_token).toBe('prev-token');
+    expect(summaryPending.status).toBe('partial');
+    expect(summaryPending.partialCauses?.some(c => c.includes('contacts identity linking deferred'))).toBe(true);
 
     events.length = 0; drainArgs.length = 0; seenMembers.length = 0;
     drainClears = true;
@@ -412,10 +415,12 @@ describe('sweepContacts cursor contract (#6324)', () => {
     events.length = 0; pendingSet = new Set(['people/bob-example']); drainClears = false;
     let checkpoints = 0;
     const stateRelistHeld = fullState(null);
-    await sweepContacts(mkDeps(makeEngine()), twoPagePeople(), stateRelistHeld, undefined, emptySummary(), new Set(), undefined, async () => { checkpoints++; events.push('checkpoint'); });
+    const summaryRelistHeld = emptySummary();
+    await sweepContacts(mkDeps(makeEngine()), twoPagePeople(), stateRelistHeld, undefined, summaryRelistHeld, new Set(), undefined, async () => { checkpoints++; events.push('checkpoint'); });
     expect(checkpoints).toBe(0);
     expect(stateRelistHeld.contacts_relist).toBeUndefined();
     expect(stateRelistHeld.contacts_sync_token).toBeNull();
+    expect(summaryRelistHeld.status).toBe('partial');
 
     events.length = 0; pendingSet = new Set(); checkpoints = 0;
     const stateRelistOk = fullState(null);
@@ -447,5 +452,63 @@ describe('sweepContacts cursor contract (#6324)', () => {
     expect(drainArgs).toEqual([]);
     expect(seenMembers).toEqual([]);
     expect(stateOff.contacts_sync_token).toBe('next-token');
+
+    // 5. Concurrent --unlink while contacts are fetching re-checks google_contacts.identity_links before linking.
+    drainArgs.length = 0; seenMembers.length = 0; pendingSet = new Set();
+    let cfgDynamic: string | null = null;
+    const racingEngine = {
+      ...makeEngine(),
+      async getConfig(k: string) { return k === 'google_contacts.identity_links' ? cfgDynamic : null; },
+    };
+    const racingPeople = fakePeople(() => {
+      cfgDynamic = 'off';
+      return json({ connections: [BOB], nextSyncToken: 'after-unlink-tok' });
+    }).people;
+    const stateUnlinkRace = fullState('prev-token');
+    await sweepContacts(mkDeps(racingEngine), racingPeople, stateUnlinkRace, undefined, emptySummary(), new Set());
+    expect(seenMembers).toEqual([]);
+    expect(stateUnlinkRace.contacts_sync_token).toBe('after-unlink-tok');
+
+    // 6. Historical waiting-review backlog with an unrelated pending slug never stalls contacts_sync_token.
+    drainArgs.length = 0; seenMembers.length = 0;
+    pendingSet = new Set(['people/old-review']);
+    drainClears = false;
+    const reviewEngine = {
+      ...makeEngine(),
+      async executeRaw(sql: string) {
+        if (sql.includes('sync_status')) {
+          return [{ sync_status: { identity_reviews: [{ contact_id: 'people/old', slug: 'people/old-review', candidates: [] }] } }];
+        }
+        return [];
+      },
+    };
+    const stateReviews = fullState('prev-token');
+    const summaryReviews = emptySummary();
+    await sweepContacts(mkDeps(reviewEngine), peopleFake([], { delta: [BOB], token: 'advanced-past-backlog' }).people, stateReviews, undefined, summaryReviews, new Set());
+    expect(stateReviews.contacts_sync_token).toBe('advanced-past-backlog');
+    expect(summaryReviews.status).toBe('synced');
+  });
+
+  test('ManagedConnectorSync pendingSlugs includes failedPending and drainPending skips deferred rows without burning wait budget', async () => {
+    const { ManagedConnectorSync } = await import('../src/core/persistence/connector-sync.ts');
+    const deferredRow = { id: 'req-deferred', state: 'deferred' };
+    let waitCalls = 0;
+    const fakeSession = Object.assign(Object.create(ManagedConnectorSync.prototype), {
+      pendingRows: new Map([
+        ['req-deferred', { entry: { itemRef: 'people/deferred-example' }, row: deferredRow, bytes: 10 }],
+      ]),
+      failedPending: [{ itemRef: 'people/failed-example', requestId: 'req-failed', baseRequestId: 'base-1', admittedAt: new Date().toISOString() }],
+      waitCharged: 0,
+      async refreshPending() {},
+      async budgetedWait() { waitCalls++; return deferredRow; },
+    }) as unknown as { pendingSlugs(): Set<string>; drainPending(opts?: { slugs?: ReadonlySet<string>; signal?: AbortSignal }): Promise<void>; waitCharged: number };
+
+    const unsettled = fakeSession.pendingSlugs();
+    expect(unsettled.has('people/deferred-example')).toBe(true);
+    expect(unsettled.has('people/failed-example')).toBe(true);
+
+    await fakeSession.drainPending({ slugs: new Set(['people/deferred-example']) });
+    expect(waitCalls).toBe(0);
+    expect(fakeSession.waitCharged).toBe(0);
   });
 });

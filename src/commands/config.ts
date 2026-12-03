@@ -128,7 +128,7 @@ async function unsetFilePlaneKey(key: string): Promise<boolean> {
   const leaf = key.slice(dot + 1);
   const root = cfg as unknown as Record<string, Record<string, unknown> | undefined> | null;
   const branch = root?.[top];
-  if (!cfg || !branch || !(leaf in branch)) return false;
+  if (!cfg || !branch || typeof branch !== 'object' || Array.isArray(branch) || !(leaf in branch)) return false;
   delete branch[leaf];
   if (top === 'brain_first' && !Object.keys(branch).length) delete root![top];
   saveConfig(cfg);
@@ -823,7 +823,7 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
       }
       const deleted = await (await import('./config-line-grammar.ts')).unsetConfigKeys(engine, keys);
       console.log(`Unset ${deleted} key(s) matching "${prefix}":`);
-      for (const k of keys) console.log(`  - ${k}`);
+      for (const k of keys) { console.log(`  - ${k}`); const note = (await import('./config/unset-default.ts')).defaultOnUnsetNote(k); if (note) console.log(note); }
       for (const k of fileSwept) {
         if (!keys.includes(k)) console.log(`  - ${k} (file mirror)`);
       }
