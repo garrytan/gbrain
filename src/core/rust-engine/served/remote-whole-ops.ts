@@ -148,8 +148,9 @@ export async function replayableWholeCall(kind: unknown, member: unknown, args: 
  * The whole operations that answer only a caller with a credential, as the brain server sees it: the receipt reads resolve the
  * caller's principal (its stdio writer, or its member) from the claim, and a frame with no claim would be resolved from the SERVER's
  * own stdio registration and configured stdio member, another installation's identity. So the client refuses them for a caller with no
- * grant (credentialRefusal), and the server refuses a frame with none (remoteOperationContext). A member key's connection has a
- * claim at the server (the stored grant replaces the frame's), so it is not refused.
+ * grant (credentialRefusal), and the server refuses a frame with none (remoteOperationContext). "None" includes a grant whose principal is
+ * not a well-formed legacy_token or oauth_client (credentialPrincipal). A member key's connection has a claim at the server (the stored
+ * grant, with its principal, replaces the frame's), so it is not refused.
  */
 export const REMOTE_WHOLE_CLAIM_REQUIRED: ReadonlySet<string> = new Set(['get_write_request', 'list_write_requests']);
 
@@ -167,7 +168,19 @@ function credentialRequired(name: string): Error {
  */
 export function credentialRefusal(name: string, ctx: OperationContext, memberKey: boolean): Error | null {
   if (!REMOTE_WHOLE_CLAIM_REQUIRED.has(name)) return null;
-  return ctx.stdioMember !== undefined || (!memberKey && claimedAuth(ctx) === null) ? credentialRequired(name) : null;
+  return ctx.stdioMember !== undefined || (!memberKey && !credentialPrincipal(claimedAuth(ctx))) ? credentialRequired(name) : null;
+}
+
+/**
+ * True when `auth` names a credential principal the store can check: a legacy token or an OAuth client with an id. A grant with scopes
+ * and no such principal (omitted, null or malformed) names no credential, so the receipt lookup would fall back to the brain's own stdio
+ * writer (persistence/page-mutations.ts requestPrincipalForContext) and verifyRemoteClaim returns early for it (remote-claim.ts).
+ */
+function credentialPrincipal(auth: unknown): boolean {
+  const principal = auth && typeof auth === 'object' ? (auth as { principal?: unknown }).principal : undefined;
+  if (!principal || typeof principal !== 'object') return false;
+  const { kind, id } = principal as { kind?: unknown; id?: unknown };
+  return (kind === 'legacy_token' || kind === 'oauth_client') && typeof id === 'string' && id !== '';
 }
 
 /**
@@ -306,6 +319,8 @@ export function remoteOperationContext(name: string, op: Operation, context: unk
     || !(auth as { scopes: unknown[] }).scopes.every(s => typeof s === 'string')) {
     throw ownerIpcRefusal(name, 'its caller grant is not an object with a scope list');
   }
+  // A receipt read answers a credential's own receipts: a grant that names none is refused like no grant (credentialRequired).
+  if (REMOTE_WHOLE_CLAIM_REQUIRED.has(name) && !credentialPrincipal(auth)) throw credentialRequired(name);
   const scopes = (auth as { scopes: string[] }).scopes;
   if (!operationScopesAllowed(scopes, op)) {
     throw opError('permission_denied', `${name} needs the ${op.scope ?? 'read'} scope, which the caller's grant does not hold, so nothing ran.`,
