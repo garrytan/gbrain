@@ -123,7 +123,7 @@ describe('a write transaction of a principal session', () => {
     const oldBrain = store().brain as unknown as Native;
     const probe = (await oldBrain.mintScope('secret-owner')).handle;
     oldBrain.releaseScope(probe);
-    const wanted = Number(probe) - 1;
+    const wanted = Number(probe.split('.').pop()) - 1;
     let newBrain: Native | undefined;
     try {
       const outcome = await code(session.run('put_page', { readOnly: false }, async () => {

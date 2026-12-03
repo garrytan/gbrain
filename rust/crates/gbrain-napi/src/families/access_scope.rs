@@ -8,13 +8,14 @@
 //! builds a scope from fields. Before each member call of that session the server calls
 //! `checkScope(handle)`, which revalidates the scope against the store's current records, so a
 //! revoke or a narrowing committed between two calls takes effect on the next one. A handle is
-//! tied to the store that minted it: after `close` (or a reopen) every older handle refuses. The
-//! table holds at most [`MAX_SCOPES`] sessions; a mint past that refuses.
+//! tied to the store that minted it: after `close` (or a reopen) every older handle refuses. A handle also names its
+//! table: `<table id in hex>.<number>`, the id random per table, so a handle of another table, another `Brain` or another
+//! loaded copy of the addon in the same process is not found and refuses. The table holds at most [`MAX_SCOPES`] sessions; a mint past that refuses.
 //!
 //! Every refusal is `permission_denied` with the same message, whatever the cause.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 
 use gbrain_store::access_record::RecordInputs;
@@ -37,15 +38,35 @@ struct Entry {
     scope: Scope,
 }
 
-/// The last session handle any table minted. One counter for the whole process: a handle names one session of one
-/// table for as long as the process runs, so a handle of a table that is gone (a brain reopened as a new `Brain`)
-/// never names another key's session in a new table.
-static LAST_HANDLE: AtomicU64 = AtomicU64::new(0);
-
-/// The sessions of one `Brain` handle.
-#[derive(Default)]
+/// The sessions of one `Brain` handle. `id` names the table in every handle it mints (random per table, so two tables
+/// of one process, in this addon copy or another, never share it); `next` is the last number it minted.
 pub(crate) struct ScopeTable {
+    id: u64,
+    next: u64,
     entries: HashMap<u64, Entry>,
+}
+
+impl Default for ScopeTable {
+    fn default() -> Self {
+        Self {
+            id: table_id(),
+            next: 0,
+            entries: HashMap::new(),
+        }
+    }
+}
+
+/// A table id nobody can predict or repeat: the operating system's random hasher keys, mixed with the time and the
+/// process. Each loaded copy of the addon seeds its own hasher, so copies do not share ids either.
+fn table_id() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u32(std::process::id());
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    h.write_u128(now);
+    h.finish()
 }
 
 fn refused() -> StoreError {
@@ -66,51 +87,63 @@ impl ScopeTable {
             .retain(|_, e| e.store == store && e.closes == closes);
     }
 
-    fn insert(&mut self, store: usize, closes: u64, scope: Scope) -> Result<u64, StoreError> {
+    /// Mints a session handle (`<table id>.<number>`). Refuses when the table is full, or when its numbers ran out
+    /// (a number is never reused, so the counter does not wrap).
+    fn insert(&mut self, store: usize, closes: u64, scope: Scope) -> Result<String, StoreError> {
         self.prune(store, closes);
         if self.entries.len() >= MAX_SCOPES {
             return Err(refused());
         }
-        let handle = LAST_HANDLE.fetch_add(1, Ordering::SeqCst) + 1;
+        let number = self.next.checked_add(1).ok_or_else(refused)?;
+        self.next = number;
         self.entries.insert(
-            handle,
+            number,
             Entry {
                 store,
                 closes,
                 scope,
             },
         );
-        Ok(handle)
+        Ok(format!("{:x}.{number}", self.id))
     }
 
-    /// The scope of `handle` when it was minted on `store` since the last close.
-    fn get(&mut self, handle: u64, store: usize, closes: u64) -> Option<Scope> {
-        let live = self
-            .entries
-            .get(&handle)
-            .is_some_and(|e| e.store == store && e.closes == closes);
-        if !live {
-            self.entries.remove(&handle);
+    /// The entry number `handle` names in this table, or None for a handle that is not well formed or names another table.
+    fn number(&self, handle: &str) -> Option<u64> {
+        let (id, number) = handle.split_once('.')?;
+        if u64::from_str_radix(id, 16).ok()? != self.id {
             return None;
         }
-        self.entries.get(&handle).map(|e| e.scope.clone())
+        number.parse::<u64>().ok()
     }
-}
 
-/// Parses a handle the way TypeScript sends it (a decimal string, so no precision is lost).
-fn parse_handle(handle: &str) -> Result<u64, StoreError> {
-    handle.parse::<u64>().map_err(|_| refused())
+    /// The scope of `handle` when it was minted by this table on `store` since the last close.
+    fn get(&mut self, handle: &str, store: usize, closes: u64) -> Option<Scope> {
+        let number = self.number(handle)?;
+        let live = self
+            .entries
+            .get(&number)
+            .is_some_and(|e| e.store == store && e.closes == closes);
+        if !live {
+            self.entries.remove(&number);
+            return None;
+        }
+        self.entries.get(&number).map(|e| e.scope.clone())
+    }
+
+    /// Forgets the session `handle` names here (nothing if it names none).
+    fn forget(&mut self, handle: &str) {
+        if let Some(number) = self.number(handle) {
+            self.entries.remove(&number);
+        }
+    }
 }
 
 /// Drops the session `handle` from `table` (after the store refused it).
 pub(crate) fn forget_scope(table: &Mutex<ScopeTable>, handle: &str) {
-    if let Ok(h) = handle.parse::<u64>() {
-        table
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .entries
-            .remove(&h);
-    }
+    table
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .forget(handle);
 }
 
 impl Brain {
@@ -119,11 +152,10 @@ impl Brain {
     pub(crate) fn session_scope(&self, handle: &str) -> Result<Scope, StoreError> {
         let closes = self.closes.load(Ordering::SeqCst);
         let id = self.current().as_ref().map(store_id).ok_or_else(refused)?;
-        let h = parse_handle(handle)?;
         self.scopes
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .get(h, id, closes)
+            .get(handle, id, closes)
             .ok_or_else(refused)
     }
 }
@@ -158,18 +190,13 @@ impl Brain {
         let current = self.current();
         self.run(env, move |s| {
             let id = current.as_ref().map(store_id).ok_or_else(refused)?;
-            let h = parse_handle(&handle)?;
             let scope = table
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .get(h, id, closes)
+                .get(&handle, id, closes)
                 .ok_or_else(refused)?;
             if let Err(e) = scope.revalidate(s) {
-                table
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .entries
-                    .remove(&h);
+                forget_scope(&table, &handle);
                 return Err(e);
             }
             Ok(json!({}))
@@ -185,11 +212,10 @@ impl Brain {
         let current = self.current();
         self.run(env, move |_s| {
             let id = current.as_ref().map(store_id).ok_or_else(refused)?;
-            let h = parse_handle(&handle)?;
             let scope = table
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .get(h, id, closes)
+                .get(&handle, id, closes)
                 .ok_or_else(refused)?;
             Ok(scope
                 .principal()
@@ -213,11 +239,10 @@ impl Brain {
         let current = self.current();
         self.run(env, move |s| {
             let id = current.as_ref().map(store_id).ok_or_else(refused)?;
-            let h = parse_handle(&handle)?;
             let scope = table
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .get(h, id, closes)
+                .get(&handle, id, closes)
                 .ok_or_else(refused)?;
             let principal = scope.principal().ok_or_else(refused)?;
             let inputs: RecordInputs =
@@ -247,13 +272,7 @@ impl Brain {
     /// `releaseScope(handle)`: forgets the session (connection closed). Never refuses.
     #[napi]
     pub fn release_scope(&self, handle: String) {
-        if let Ok(h) = handle.parse::<u64>() {
-            self.scopes
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .entries
-                .remove(&h);
-        }
+        forget_scope(&self.scopes, &handle);
     }
 }
 
@@ -266,11 +285,11 @@ mod tests {
         let mut t = ScopeTable::default();
         let scope = Scope::trusted_local(&json!({}));
         let h = t.insert(1, 0, scope.clone()).unwrap();
-        assert!(t.get(h, 1, 0).is_some());
-        assert!(t.get(h, 1, 1).is_none(), "a close kills it");
+        assert!(t.get(&h, 1, 0).is_some());
+        assert!(t.get(&h, 1, 1).is_none(), "a close kills it");
         let h = t.insert(1, 0, scope.clone()).unwrap();
-        assert!(t.get(h, 2, 0).is_none(), "another store kills it");
-        assert!(t.get(999, 1, 0).is_none());
+        assert!(t.get(&h, 2, 0).is_none(), "another store kills it");
+        assert!(t.get("999", 1, 0).is_none());
     }
 
     #[test]
@@ -281,10 +300,52 @@ mod tests {
         let hb = b.insert(1, 0, scope).unwrap();
         assert_ne!(ha, hb);
         assert!(
-            b.get(ha, 1, 0).is_none(),
+            b.get(&ha, 1, 0).is_none(),
             "a handle of another table is dead here"
         );
-        assert!(a.get(hb, 1, 0).is_none());
+        assert!(a.get(&hb, 1, 0).is_none());
+    }
+
+    #[test]
+    fn a_handle_names_its_table_and_a_malformed_one_is_dead() {
+        let mut t = ScopeTable::default();
+        let scope = Scope::trusted_local(&json!({}));
+        let h = t.insert(1, 0, scope).unwrap();
+        let (id, number) = h.split_once('.').unwrap();
+        assert_eq!(number, "1");
+        // The same number under another table id, and shapes that are no handle at all.
+        let other = format!("{:x}.{number}", u64::from_str_radix(id, 16).unwrap() ^ 1);
+        for bad in [
+            other.as_str(),
+            number,
+            "x",
+            "-1",
+            "",
+            ".",
+            "1.",
+            ".1",
+            "zz.1",
+        ] {
+            assert!(t.get(bad, 1, 0).is_none(), "{bad:?} is dead");
+        }
+        assert!(
+            t.get(&h, 1, 0).is_some(),
+            "refusing a wrong handle keeps the right one"
+        );
+    }
+
+    #[test]
+    fn a_table_that_ran_out_of_numbers_refuses_and_never_reuses_one() {
+        let mut t = ScopeTable::default();
+        let scope = Scope::trusted_local(&json!({}));
+        t.next = u64::MAX - 1;
+        let last = t.insert(1, 0, scope.clone()).unwrap();
+        assert!(last.ends_with(&format!(".{}", u64::MAX)));
+        assert_eq!(t.insert(1, 0, scope).unwrap_err().code, "permission_denied");
+        assert!(
+            t.get(&last, 1, 0).is_some(),
+            "the last handle still names its session"
+        );
     }
 
     #[test]
@@ -300,12 +361,5 @@ mod tests {
         );
         // A close frees every slot.
         assert!(t.insert(1, 1, scope).is_ok());
-    }
-
-    #[test]
-    fn a_bad_handle_is_refused() {
-        assert!(parse_handle("x").is_err());
-        assert!(parse_handle("-1").is_err());
-        assert_eq!(parse_handle("7").unwrap(), 7);
     }
 }
