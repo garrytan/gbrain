@@ -280,6 +280,11 @@ describe('gbrain dedupe link-contacts (Google Contacts)', () => {
     expect(await linkOf('people/priya-contact', 'gc-b')).toBeNull();
     expect(await linkOf('people/c-omar', 'gc-b')).not.toBeNull();
     expect((await readSyncStatus(engine, 'gc-b')).identity_reviews?.length).toBe(1);
+    // Atomic SQL guard: conditional review upsert refuses to resurrect cleared reviews once config is off.
+    const { writeIdentityReviews } = await import('../src/core/apple-contacts/identity-match.ts');
+    await writeIdentityReviews(engine, 'gc', []);
+    await writeIdentityReviews(engine, 'gc', [{ contact_id: 'people/c-stale', slug: 'people/c-stale', candidates: [] }], IDENTITY_LINKS_CONFIG_KEY);
+    expect((await readSyncStatus(engine, 'gc')).identity_reviews ?? []).toEqual([]);
     await engine.unsetConfig(IDENTITY_LINKS_CONFIG_KEY);
   });
 });

@@ -113,7 +113,7 @@ export async function linkGoogleContacts(
   const live = new Set(pages.map(p => p.id));
   for (const row of pages) {
     if (opts.signal?.aborted) {
-      if (opts.apply && counts.contacts > 0 && (!opts.stopIfOff || await identityLinksOn(engine))) await writeIdentityReviews(engine, sourceId, [...reviews.values()]).catch(() => {});
+      if (opts.apply && counts.contacts > 0) await writeIdentityReviews(engine, sourceId, [...reviews.values()], opts.stopIfOff ? IDENTITY_LINKS_CONFIG_KEY : undefined).catch(() => {});
       return { ...counts, aborted: true };
     }
     opts.onProgress?.(row.slug);
@@ -122,7 +122,7 @@ export async function linkGoogleContacts(
       { origin: GOOGLE_CONTACTS_LINK_ORIGIN, apart, dryRun: !opts.apply, collapseMirrors: true, ...(row.title ? { contactName: row.title } : {}) });
     if (link.unlinked) counts.unlinked++;
     if (link.otherWriter) counts.other_writer++;
-    else if (link.outcome === 'one') { counts[link.linked ? 'linked' : 'already_linked']++; if (opts.apply && link.linked) opts.onLinked?.(row.slug); }
+    else if (link.outcome === 'one') { counts[link.linked ? 'linked' : 'already_linked']++; if (opts.apply && link.linked && !link.unlinked) opts.onLinked?.(row.slug); }
     else if (link.outcome === 'different') counts.rejected++;
     else if (link.outcome === 'ignored') counts.ignored++;
     else if (link.outcome === 'none') counts.no_match++;
@@ -145,7 +145,7 @@ export async function linkGoogleContacts(
   }
   if (opts.signal?.aborted) return { ...counts, aborted: true };
   for (const [id, review] of [...reviews]) if ((!subset || subset.includes(review.slug)) && !live.has(id)) reviews.delete(id);
-  if (opts.apply && (!opts.stopIfOff || await identityLinksOn(engine))) await writeIdentityReviews(engine, sourceId, [...reviews.values()]);
+  if (opts.apply) await writeIdentityReviews(engine, sourceId, [...reviews.values()], opts.stopIfOff ? IDENTITY_LINKS_CONFIG_KEY : undefined);
   return opts.listReviews ? { ...counts, reviews: listed.sort((a, b) => a.contact_slug.localeCompare(b.contact_slug)) } : counts;
 }
 
