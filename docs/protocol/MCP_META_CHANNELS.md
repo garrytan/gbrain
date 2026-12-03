@@ -122,7 +122,7 @@ Adding a key: register it in the table above, one producer, additive-forever.
 **Opting in or forcing off.** Pass request-level `_meta.include_meta: true` or
 `_meta.hot_memory: "on"` (sibling of `arguments`, harness-controlled) to
 receive `brain_hot_memory`. Tool-argument `include_meta: true` restores
-card/delivery/retrieval diagnostics only. For shared channels using a member
+card/delivery/retrieval/access diagnostics only. For shared channels using a member
 token whose first source is private, pass `_meta.hot_memory: "off"` (request
 level or tool arguments) to force it off even when `_meta.include_meta` is true. The opt-out affects only this `_meta` key
 (`context_pack` and `delta` still return recent facts in their body).
@@ -175,4 +175,4 @@ The codes in `_meta.degraded.reasons` ([AGENT_OPERATOR_v1.md, Degraded stamp](AG
 | `source_stale`, `held_items` | open_loops | `stale` or `completeness: "partial"` |
 | `link_coverage_behind`, `link_coverage_unread` | rank_entities | `coverage.state` |
 
-On a brain whose embeddings were turned off on purpose (`embedding_disabled`), search, query, find_experts and recall stamp neither `embed_unavailable` (reason `embedding_disabled`) nor `keyword_zero`: keyword-only is how that brain searches, and `_meta.retrieval` still records the run. A brain with no embedding provider configured (reason `no_provider`) is stamped as before.
+On a brain whose embeddings were turned off on purpose (`embedding_disabled`), search, query, find_experts and recall stamp neither `embed_unavailable` (reason `embedding_disabled`) nor `keyword_zero`: keyword-only is how that brain searches, and `_meta.retrieval` records the run when `include_meta: true` is set (or for local CLI / thin clients). A brain with no embedding provider configured (reason `no_provider`) is stamped as before.

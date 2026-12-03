@@ -634,7 +634,7 @@ record view, below):
   `requires_surface: "starter"`.
 - `coverage` — `{ state, pending_pages, last_pass_at, degraded? }` with
   `state` one of `complete`, `pending`, `disabled`, `type_not_linkable`,
-  `failed`. A miss carries `coverage` at the top level. Any state but
+  `failed`. A miss carries `coverage` at the top level (degraded/incomplete by default on lean remote MCP; pass `include_meta: true` for complete). Any state but
   `complete` sets `degraded: true` and adds a `[gbrain notice mention_index]`
   block. Coverage means recognized names within the caller's source.
 - `open_threads` (best-effort in v1): active commitment-kind facts + timeline
@@ -675,7 +675,7 @@ the full surface does, and every surface accepts them.
 Every card carries `card.entity.source_id`, every `names` row `source_id`,
 and each suggestion its `source_id`: `(source_id, slug)` is the entity's
 identity, and two pages sharing a slug in two sources are two entities. A
-row's `next` names `source_id` when the page is outside the home source.
+row's `next` names `source_id` when `source_id` was pinned or the page is outside the home source.
 
 #### entity open_threads loop backing (additive)
 
