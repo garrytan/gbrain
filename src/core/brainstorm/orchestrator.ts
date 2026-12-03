@@ -78,8 +78,8 @@ import { ensureWellFormed } from '../text-safe.ts';
 
 import { BudgetExhausted, BudgetTracker, loadPricingOverrides } from '../budget/budget-tracker.ts';
 import { withBudgetTracker } from '../ai/gateway.ts';
-import { isInteractive } from '../interaction.ts';
-import { agentBlock } from '../agent-markers.ts';
+import { isHumanStderr, isInteractive } from '../interaction.ts';
+import { directiveBlock } from '../agent-markers.ts';
 import {
   computeRunId,
   loadCheckpoint,
@@ -352,12 +352,13 @@ export async function previewCostAndWait(opts: {
   if (opts.skip) return { aborted: false, estimate };
   if (!interactive) {
     // A4 "no silent flip": unattended runs keep proceeding, under the hard cap, and say so.
-    opts.stderrWrite(agentBlock({
+    const human = opts.interactive === undefined && isHumanStderr();
+    opts.stderrWrite(directiveBlock({
       why: `${opts.profile.label} runs unattended: about ${fmtUsd(estimate)} of model spend${opts.capUsd !== undefined ? `, hard-capped at ${fmtUsd(opts.capUsd)} (--max-usd)` : ''}.`,
       consent: 'paid',
       next: 'run',
-      if_no: 'Tell the user the spend is happening; lower it with --max-usd <usd>.',
-    }));
+      if_no: human ? 'Lower the spend cap with --max-usd <usd>.' : 'Tell the user the spend is happening; lower it with --max-usd <usd>.',
+    }, { human }));
     return { aborted: false, estimate };
   }
   opts.stderrWrite(`[${opts.profile.label}] Press Ctrl-C within 10s to abort, or wait to proceed...\n`);
