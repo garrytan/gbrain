@@ -95,7 +95,7 @@ export function hasSentenceBreak(between: string): boolean {
 const PASSIVE_INVESTED_RE = /^(?:backed by|funded by|funding from|raised from)$/i;
 const PASSIVE_ADVISED_RE = /^advised\s+by$/i;
 /** "founded in 2020 by", "advised at Acme by": a date or place between a passive verb and its agent. */
-const PASSIVE_MODIFIER = String.raw`(?:(?:in|on|at|during|around|circa)\s+[^,.;\n\[\]]{1,40}?\s+)?`;
+const PASSIVE_MODIFIER = String.raw`(?:(?:in|on|at|during|around|circa)\s+[^,.;\n\[\]]{1,30}(?:,\s*\d{4})?\s+)?`;
 const PASSIVE_BY_BETWEEN_RE = new RegExp(String.raw`^\s+${PASSIVE_MODIFIER}by\s*$`, 'i');
 const PASSIVE_BY_AFTER_RE = /^\s+by\b/i;
 
@@ -233,17 +233,19 @@ function stripLeadingMarkers(text: string): string {
   return s;
 }
 
+const INLINE_LINK_WRAP_RE = /\[\[([^\]|#\n]*)(?:#[^\]|\n]*)?(?:\|([^\]\n]*))?\]\]|\[([^\]\n]*)\]\(([^)#\n]*)(?:#[^)\n]*)?\)/g;
+
 function hasOpenDelegatedClause(text: string, verb?: string): boolean {
   for (const m of text.matchAll(PAREN_DELEGATED_RE)) {
-    if (!text.slice((m.index ?? 0) + m[0].length).includes(')')) return true;
+    if (!text.slice((m.index ?? 0) + m[0].length).replace(INLINE_LINK_WRAP_RE, ' ').includes(')')) return true;
   }
   for (const m of text.matchAll(COMMA_DELEGATED_RE)) {
-    const tail = text.slice((m.index ?? 0) + m[0].length);
+    const tail = text.slice((m.index ?? 0) + m[0].length).replace(INLINE_LINK_WRAP_RE, ' ');
     if (!tail.includes(',') && !tail.includes(')')) return true;
   }
   if (verb !== 'works_at') {
     for (const m of [...text.matchAll(ORG_REL_DELEGATED_RE), ...text.matchAll(ORG_APPOSITIVE_DELEGATED_RE)]) {
-      const tail = text.slice((m.index ?? 0) + m[0].length);
+      const tail = text.slice((m.index ?? 0) + m[0].length).replace(INLINE_LINK_WRAP_RE, ' ');
       if (!tail.includes(',') && !tail.includes(')') && !MAIN_CLAUSE_RESUME_RE.test(tail) && !IDENTITY_TAIL_RE.test(tail)) return true;
     }
   }
@@ -294,28 +296,32 @@ export function isPrevOrgDirectlyBeforeVerb(beforeVerb: string): boolean {
   return stripTrailingSubjectTail(cleaned).trim() === '';
 }
 
-const INLINE_LINK_WRAP_RE = /\[\[([^\]|#\n]*)(?:#[^\]|\n]*)?(?:\|([^\]\n]*))?\]\]|\[([^\]\n]*)\]\([^)\n]*\)/g;
 const TRAILING_APPOSITIVE_RE = /\s*,\s*(?:a|an|the)\s+[^,.;\n]{1,40},\s*$/i;
 const TRAILING_POSSESSIVE_ORG_RE = new RegExp("(?:'s|’s)\\s+(?:[\\w-]+\\s+){0,2}?" + ORG_NOUN_WORDS + 's?\\s*$', 'i');
+const slugToName = (raw: string) => raw.replace(/\.md$/i, '').split('/').pop()!.replace(/-/g, ' ');
 
 /**
  * The clause before a verb ends with an org the page already named (typed NER reports each org once, so a later
- * "Fund A invested in" is plain text). Sees through link markup, a trailing appositive ("Fund A, an early-stage fund,")
- * and a possessive org noun ("Fund A's fund"). Person and org pages only.
+ * "Fund A invested in" is plain text). Sees through link markup (display text or target slug), a trailing appositive
+ * ("Fund A, an early-stage fund,") and a possessive org noun ("Fund A's fund"). Person and org pages only.
  */
 export function endsWithOtherOrgName(sourceType: string | null | undefined, clauseBeforeVerb: string, otherOrgNames?: readonly string[]): boolean {
   if (!otherOrgNames || otherOrgNames.length === 0) return false;
   if (sourceType !== 'person' && !(sourceType && ORG_SOURCE_TYPES.has(sourceType))) return false;
-  const unwrapped = clauseBeforeVerb.replace(INLINE_LINK_WRAP_RE, (_m, slug?: string, alias?: string, label?: string) =>
-    label ?? alias ?? (slug ?? '').split('/').pop()!.replace(/-/g, ' '));
-  const trimmed = stripTrailingSubjectTail(unwrapped).replace(TRAILING_APPOSITIVE_RE, '').replace(TRAILING_POSSESSIVE_ORG_RE, '').trimEnd().toLowerCase();
-  for (const name of otherOrgNames) {
-    const lower = name.toLowerCase();
-    if (!lower || !trimmed.endsWith(lower)) continue;
-    const beforeIdx = trimmed.length - lower.length - 1;
-    if (beforeIdx < 0 || !/[\w]/.test(trimmed[beforeIdx]!)) {
-      const prefix = trimmed.slice(0, trimmed.length - lower.length).trimEnd();
-      if (!/\band$/i.test(prefix)) return true;
+  const forms = new Set([
+    clauseBeforeVerb.replace(INLINE_LINK_WRAP_RE, (_m, slug?: string, alias?: string, label?: string) => label ?? alias ?? slugToName(slug ?? '')),
+    clauseBeforeVerb.replace(INLINE_LINK_WRAP_RE, (_m, slug?: string, _a?: string, _l?: string, href?: string) => slugToName(href ?? slug ?? '')),
+  ]);
+  for (const unwrapped of forms) {
+    const trimmed = stripTrailingSubjectTail(unwrapped).replace(TRAILING_APPOSITIVE_RE, '').replace(TRAILING_POSSESSIVE_ORG_RE, '').trimEnd().toLowerCase();
+    for (const name of otherOrgNames) {
+      const lower = name.toLowerCase();
+      if (!lower || !trimmed.endsWith(lower)) continue;
+      const beforeIdx = trimmed.length - lower.length - 1;
+      if (beforeIdx < 0 || !/[\w]/.test(trimmed[beforeIdx]!)) {
+        const prefix = trimmed.slice(0, trimmed.length - lower.length).trimEnd();
+        if (!/\band$/i.test(prefix)) return true;
+      }
     }
   }
   return false;
@@ -349,7 +355,7 @@ export function isPassiveNerBefore(verb: string, fromMatch: string): boolean {
 }
 
 const NER_CONNECTOR_RE = /^\s*(?:,\s*(?:(?:and|or)\s+)?|(?:and|or|&|as well as)\s+)(?:(?:in|at|of|to|for|with|on)\s+)?$/i;
-const NER_LIST_CONTINUES_RE = /^\s*(?:and|or|&|as well as)\b/i;
+const NER_LIST_CONTINUES_RE = /^\s*(?:and|or|&|as well as|together|too|jointly|respectively|directly|personally|early)\b/i;
 
 /** "invested in A, B and C": only a list connector separates this mention from the previous one, and no verb of its own follows it. */
 export function isCoordinatedNerMention(clauseBefore: string, sentenceAfter: string): boolean {

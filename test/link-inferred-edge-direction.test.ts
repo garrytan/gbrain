@@ -926,5 +926,49 @@ describe('inferred link edge direction and type — person works at fund that in
       expect(typedFrom(edges, DANA)).toEqual([`${DANA} --works_at-> ${FUND}`]);
       expect(typedFrom(edges, ALICE)).toEqual([]);
     });
+
+    test('typed NER preserves coordinated object followed by a trailing adverb', async () => {
+      await putCompany(ACME, 'Acme Example');
+      await putCompany(BETA, 'Beta Example');
+      await putPerson(ALICE, 'Alice Example', 'Alice invested in Acme Example and Beta Example together.');
+
+      await extractNerLinks(engine);
+
+      const edges = await allEdges();
+      expect(typedFrom(edges, ALICE)).toEqual([`${ALICE} --invested_in-> ${ACME}`, `${ALICE} --invested_in-> ${BETA}`]);
+    });
+
+    test('typed NER suppresses comma-dated passive started-by on org page', async () => {
+      await putCompany(BETA, 'Beta Example');
+      await putCompany(ORBIT, 'Orbit Example', 'Orbit Example was started on March 12, 2020 by Beta Example.');
+
+      await extractNerLinks(engine);
+
+      const edges = await allEdges();
+      expect(typedFrom(edges, ORBIT)).toEqual([]);
+    });
+
+    test('typed NER keeps delegated clause open across an inline markdown link', async () => {
+      await putCompany(FUND, 'Fund A', 'A venture firm.');
+      await putCompany(ACME, 'Acme Example');
+      await putCompany(BETA, 'Beta Example');
+      await putPerson(DANA, 'Dana Example', 'Dana works at Fund A, which backed [Beta Example](companies/beta-example.md) and invested in Acme Example.');
+
+      await extractNerLinks(engine);
+
+      const edges = await allEdges();
+      expect(typedFrom(edges, DANA)).toEqual([`${DANA} --works_at-> ${FUND}`]);
+    });
+
+    test('typed NER sees a repeated org subject through a descriptive markdown link label', async () => {
+      await putCompany(FUND, 'Fund A', 'A venture firm.');
+      await putCompany(ACME, 'Acme Example');
+      await putPerson(BOB, 'Bob Example', 'Bob works at Fund A. Later, [the firm](companies/fund-a.md) invested in Acme Example.');
+
+      await extractNerLinks(engine);
+
+      const edges = await allEdges();
+      expect(typedFrom(edges, BOB)).toEqual([`${BOB} --works_at-> ${FUND}`]);
+    });
   });
 });
