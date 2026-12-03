@@ -8332,6 +8332,7 @@
           "cliHints?: { name?: string; aliases?: string[]; positional?: string[]; stdin?: string; hidden?: boolean; } | undefined",
           "cliOnly?: { argv: readonly string[]; } | undefined",
           "description: string",
+          "destructive?: boolean | undefined",
           "effect?: \"read\" | \"brain\" | \"outside\" | undefined",
           "handler: (ctx: OperationContext, params: Record<string, unknown>) => Promise<unknown>",
           "idempotent?: boolean | undefined",
