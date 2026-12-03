@@ -817,6 +817,8 @@ class GradeTakesPhase extends BaseCyclePhase {
     let nonBackedOff = 0;
     let parkedSkipped = 0;
     let offset = 0;
+    let prevOffset = -1;
+    let prevPageKey = '';
     let stopLoop = false;
     while (!stopLoop && nonBackedOff < takeLimit) {
       const pageElapsedMs = Date.now() - phaseStartMs;
@@ -827,6 +829,7 @@ class GradeTakesPhase extends BaseCyclePhase {
       }
       const takes = await listGradeWindow(engine, { minAgeMonths, promptVersion, judgeModelId, limit: pageSize, offset, now });
       if (takes.length === 0) break;
+      const pageKey = takes.map((t) => t.id).join(',');
       if (seenIds.size === 0 && opts.reporter) opts.reporter.start('grade_takes.takes' as never, takes.length);
       let leftWindowPlace = 0;
       let sawNew = false;
@@ -1090,7 +1093,10 @@ class GradeTakesPhase extends BaseCyclePhase {
       // Tally is silent — the caller surfaces it via the GradeTakesResult.
       void recordedVerdict;
       }
-      if (takes.length < pageSize || (!sawNew && leftWindowPlace === 0)) break;
+      if (takes.length < pageSize) break;
+      if (!sawNew && leftWindowPlace === 0 && offset > prevOffset && pageKey === prevPageKey) break;
+      prevOffset = offset;
+      prevPageKey = pageKey;
       offset += takes.length - leftWindowPlace;
     }
     if (parkedSkipped > 0) {

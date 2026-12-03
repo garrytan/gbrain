@@ -218,6 +218,44 @@ for (const kind of testBackends()) {
       expect(res.details.verdicts_written).toBe(2);
     }, 60_000);
 
+    test('#10938: 501 takes with older cached verdicts all regrade when evidence changes (offset advances past repeated full page)', async () => {
+      const page = await engine.putPage(`notes/regrade-501-${++n}`, { type: 'note', title: 'Regrade 501', compiled_truth: 'Body.', timeline: '' });
+      const rows = Array.from({ length: 501 }, (_, i) => ({
+        page_id: page.id,
+        row_num: i + 1,
+        claim: `regrade-${i + 1}`,
+        kind: 'bet' as const,
+        holder: 'world',
+        weight: 0.6,
+        since_date: `2020-01-${String((i % 28) + 1).padStart(2, '0')}`,
+      }));
+      await engine.addTakesBatch(rows);
+      const inserted = await engine.executeRaw<{ id: number }>('SELECT id FROM takes WHERE page_id = $1', [page.id]);
+      expect(inserted).toHaveLength(501);
+      // Seed an older cached verdict under old-evidence for every take so ungradedFirst keeps all 501 in the graded suffix.
+      for (const t of inserted) {
+        await engine.executeRaw(
+          `INSERT INTO take_grade_cache (take_id, prompt_version, judge_model_id, evidence_signature, verdict, confidence, applied)
+           VALUES ($1, $2, $3, $4, 'unresolvable', 0.5, false)`,
+          [t.id, GRADE_TAKES_PROMPT_VERSION, 'claude-sonnet-5-5', 'old-evidence-sig'],
+        );
+      }
+
+      const judged: string[] = [];
+      const res = await runPhaseGradeTakes(ctx(), {
+        takeLimit: 501,
+        budgetUsd: Infinity,
+        model: 'anthropic:claude-sonnet-5-5',
+        evidenceRetriever: async (t) => `new-evidence-${t.id}`,
+        judge: async ({ take }) => {
+          judged.push(take.claim);
+          return { verdict: 'correct', confidence: 0.9, reasoning: 'regraded' };
+        },
+      });
+      expect(judged).toHaveLength(501);
+      expect((res.details as Record<string, unknown>).verdicts_written).toBe(501);
+    }, 120_000);
+
     test('#10938: repeated unparseable judge replies record backoff, skip next cycle with 0 LLM calls, log stop_reason+output_tokens, and re-enable on evidence/model/prompt change', async () => {
       await seed([{ claim: 'Unparseable forecast claim', since: '2020-01-01' }]);
       let chatCalls = 0;
