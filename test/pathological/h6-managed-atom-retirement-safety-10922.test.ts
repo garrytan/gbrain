@@ -1009,11 +1009,14 @@ for (const { backend, databaseUrl } of pathologicalArms()) {
         }
 
         // Check EXPLAIN (ANALYZE, FORMAT JSON) BEFORE ANALYZE to catch stale-stats quadratic loops (#10968).
-        const walkPlan = (node: unknown, stats: { subPlans: string[]; maxLoops: number; maxJoinRemoved: number }) => {
+        const walkPlan = (node: unknown, stats: { subPlans: string[]; anyArrayFilters: string[]; maxLoops: number; maxJoinRemoved: number }) => {
           if (!node || typeof node !== 'object') return;
           const rec = node as Record<string, unknown>;
           if (typeof rec['Subplan Name'] === 'string' && rec['Subplan Name'].startsWith('SubPlan')) {
             stats.subPlans.push(rec['Subplan Name']);
+          }
+          if (typeof rec.Filter === 'string' && /ANY\s*\(\s*\$(?:[2-9]|[1-9]\d+)/.test(rec.Filter)) {
+            stats.anyArrayFilters.push(rec.Filter);
           }
           if (typeof rec['Actual Loops'] === 'number') {
             stats.maxLoops = Math.max(stats.maxLoops, rec['Actual Loops']);
@@ -1035,9 +1038,10 @@ for (const { backend, databaseUrl } of pathologicalArms()) {
           if (phase === 'post-analyze') await engine.executeRaw('ANALYZE');
           const explained = await engine.executeRaw<{ 'QUERY PLAN': unknown }>('EXPLAIN (ANALYZE, FORMAT JSON) ' + keptSql, [['default']]);
           const planRoot = Array.isArray(explained[0]?.['QUERY PLAN']) ? explained[0]!['QUERY PLAN'][0] : explained[0]?.['QUERY PLAN'];
-          const stats = { subPlans: [] as string[], maxLoops: 0, maxJoinRemoved: 0 };
+          const stats = { subPlans: [] as string[], anyArrayFilters: [] as string[], maxLoops: 0, maxJoinRemoved: 0 };
           walkPlan((planRoot as { Plan?: unknown })?.Plan, stats);
           expect(stats.subPlans).toEqual([]);
+          expect(stats.anyArrayFilters).toEqual([]);
           // Join-free CTE plan executes every node at most once with zero join-filter rejections.
           expect(stats.maxLoops).toBe(1);
           expect(stats.maxJoinRemoved).toBe(0);
@@ -1059,8 +1063,13 @@ for (const { backend, databaseUrl } of pathologicalArms()) {
       }, { databaseUrl });
     }, 120_000);
 
-    test('B3 (#10968): set-based CTE edge cases (null origin, mixed live hashes, empty hash, multi-source isolation)', async () => {
+    test('B3 (#10968): set-based CTE edge cases (empty retired, null-only origin, mixed live hashes, empty hash, multi-source isolation)', async () => {
       await managedBrain(async ({ engine }) => {
+        // 0. Empty retired set: all jsonb_object_agg maps coalesce cleanly without error.
+        expect(await engine.executeRaw(`SELECT * FROM (${atomRetirementsSql('p.source_id=ANY($1::text[])')}) c`, [['default']])).toEqual([]);
+        expect((await atomRetirementsRestorableCheck(engine, ['default'])).status).toBe('ok');
+        expect(await listRestorableAtomRetirements((sql, params) => engine.executeRaw(sql, params), ['default'])).toEqual([]);
+
         await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
         try {
         await engine.executeRaw(`INSERT INTO sources (id, name, local_path) VALUES ('source-b', 'source-b', '/tmp/source-b') ON CONFLICT DO NOTHING`);
@@ -1072,7 +1081,8 @@ for (const { backend, databaseUrl } of pathologicalArms()) {
             ('default', 'notes/iso-origin', 'Iso', 'note', 'body', '{}'::jsonb),
             ('source-b', 'notes/iso-origin', 'Iso B', 'note', 'body', '{}'::jsonb)
         `);
-        // 1. Null origin retired atom (with a live ledger generation retiring it)
+        // 1. Null-origin-only retired atom (with a live ledger generation retiring it) — tested alone first so
+        //    every origin/live map sees an empty set while retired_slug_set and gen_map are non-empty.
         await engine.executeRaw(`
           INSERT INTO pages (source_id, slug, title, type, compiled_truth, frontmatter, deleted_at)
           VALUES ('default', 'atoms/null-origin', 'Null Origin', 'atom', 'body',
@@ -1086,6 +1096,12 @@ for (const { backend, databaseUrl } of pathologicalArms()) {
           INSERT INTO derived_generation_items (generation_id, item_key, identity_hash, action, pending)
           SELECT id, 'atoms/null-origin', 'ih-null', 'retired', false FROM derived_generations WHERE owner_key='notes/null-owner'
         `);
+        const nullOnlyRows = await engine.executeRaw<{
+          slug: string; origin_live: boolean; replaced: boolean; latest: boolean; restorable: boolean; ledger_generation: number | null;
+        }>(`SELECT slug, origin_live, replaced, latest, restorable, ledger_generation FROM (${atomRetirementsSql('p.source_id=ANY($1::text[])')}) c`, [['default']]);
+        expect(nullOnlyRows.length).toBe(1);
+        expect(nullOnlyRows[0]).toMatchObject({ slug: 'atoms/null-origin', origin_live: false, replaced: false, latest: false, restorable: false });
+        expect(nullOnlyRows[0]!.ledger_generation).not.toBeNull();
 
         // 2. Mixed live hashes: one matches r.hash ('h-same'), one differs ('h-other') -> replaced=true
         await engine.executeRaw(`

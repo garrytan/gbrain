@@ -172,17 +172,18 @@ const RECORDED_TOMBSTONES_SQL = `SELECT p.id, p.source_id, p.slug,
          AND (true)
     ), retired_origin_set AS MATERIALIZED (
       SELECT COALESCE(jsonb_object_agg(k, true), '{}'::jsonb) AS s
-        FROM (SELECT DISTINCT jsonb_build_array(source_id, okey)::text AS k FROM retired WHERE okey IS NOT NULL) x
+        FROM (SELECT DISTINCT jsonb_build_array(source_id, okey)::text AS k FROM retired WHERE source_id IS NOT NULL AND okey IS NOT NULL) x
+       WHERE k IS NOT NULL
     ), origin_page_map AS MATERIALIZED (
       SELECT COALESCE(jsonb_object_agg(k, page_id), '{}'::jsonb) AS m
         FROM (
           SELECT jsonb_build_array(o.source_id, o.slug)::text AS k, o.id AS page_id
             FROM pages o
            WHERE EXISTS (SELECT 1 FROM retired WHERE origin_slug IS NOT NULL)
-             AND o.source_id = ANY(ARRAY(SELECT DISTINCT source_id FROM retired WHERE origin_slug IS NOT NULL))
-             AND o.slug = ANY(ARRAY(SELECT DISTINCT origin_slug FROM retired WHERE origin_slug IS NOT NULL))
-             AND (o.deleted_at IS NOT NULL) IS FALSE
+             AND o.deleted_at IS NULL
+             AND (SELECT s FROM retired_origin_set) ? jsonb_build_array(o.source_id, 'slug:' || o.slug)::text
         ) x
+       WHERE k IS NOT NULL
     ), live_atoms AS MATERIALIZED (
       SELECT p.source_id, p.slug, CASE WHEN NULLIF(p.frontmatter->>'source_slug','') IS NOT NULL THEN 'slug:'||(p.frontmatter->>'source_slug')
       WHEN NULLIF(p.frontmatter->>'source_path','') IS NOT NULL THEN 'path:'||(p.frontmatter->>'source_path') END AS okey, regexp_replace(COALESCE(p.frontmatter->>'source_hash',''),'^pending:','') AS hash
@@ -196,28 +197,47 @@ const RECORDED_TOMBSTONES_SQL = `SELECT p.id, p.source_id, p.slug,
         FROM (
           SELECT jsonb_build_array(source_id, okey)::text AS k, jsonb_build_array(min(hash), max(hash)) AS bounds
             FROM live_atoms
+           WHERE source_id IS NOT NULL AND okey IS NOT NULL
            GROUP BY 1
         ) x
-    ), live_atom_slug_map AS MATERIALIZED (
-      SELECT COALESCE(jsonb_object_agg(k, okey), '{}'::jsonb) AS m
-        FROM (SELECT jsonb_build_array(source_id, slug)::text AS k, okey FROM live_atoms) x
-    ), live_atom_items AS MATERIALIZED (
-      SELECT DISTINCT a.item_key, a.generation_id
-        FROM derived_generation_items a
-       WHERE EXISTS (SELECT 1 FROM live_atoms)
-         AND a.action IN ('published','kept','adopted','revived') AND NOT a.pending
-         AND a.item_key = ANY(ARRAY(SELECT DISTINCT slug FROM live_atoms))
+       WHERE k IS NOT NULL
+    ), retired_slug_set AS MATERIALIZED (
+      SELECT COALESCE(jsonb_object_agg(slug, true), '{}'::jsonb) AS s
+        FROM (SELECT DISTINCT slug FROM retired WHERE slug IS NOT NULL) x
     ), retired_items AS MATERIALIZED (
       SELECT DISTINCT i.item_key, i.generation_id
         FROM derived_generation_items i
        WHERE EXISTS (SELECT 1 FROM retired)
          AND i.action='retired'
-         AND i.item_key = ANY(ARRAY(SELECT DISTINCT slug FROM retired))
+         AND (SELECT s FROM retired_slug_set) ? i.item_key
+    ), live_slug_set AS MATERIALIZED (
+      SELECT COALESCE(jsonb_object_agg(slug, true), '{}'::jsonb) AS s
+        FROM (SELECT DISTINCT slug FROM live_atoms WHERE slug IS NOT NULL) x
+    ), live_atom_slug_map AS MATERIALIZED (
+      SELECT COALESCE(jsonb_object_agg(k, okey), '{}'::jsonb) AS m
+        FROM (SELECT jsonb_build_array(source_id, slug)::text AS k, okey FROM live_atoms WHERE source_id IS NOT NULL AND slug IS NOT NULL) x
+       WHERE k IS NOT NULL
+    ), live_atom_items AS MATERIALIZED (
+      SELECT DISTINCT a.item_key, a.generation_id
+        FROM derived_generation_items a
+       WHERE EXISTS (SELECT 1 FROM retired_items)
+         AND EXISTS (SELECT 1 FROM live_atoms)
+         AND a.action IN ('published','kept','adopted','revived') AND NOT a.pending
+         AND (SELECT s FROM live_slug_set) ? a.item_key
+    ), needed_gen_set AS MATERIALIZED (
+      SELECT COALESCE(jsonb_object_agg(gid, true), '{}'::jsonb) AS s
+        FROM (
+          SELECT generation_id::text AS gid FROM live_atom_items WHERE generation_id IS NOT NULL
+          UNION
+          SELECT generation_id::text AS gid FROM retired_items WHERE generation_id IS NOT NULL
+        ) x
+       WHERE gid IS NOT NULL
     ), gen_map AS MATERIALIZED (
       SELECT COALESCE(jsonb_object_agg(g.id::text, jsonb_build_object('s', g.source_id, 'o', g.owner_key, 'g', g.generation, 'l', g.state='live')), '{}'::jsonb) AS m
         FROM derived_generations g
-       WHERE g.id = ANY(ARRAY(SELECT generation_id FROM live_atom_items UNION SELECT generation_id FROM retired_items))
+       WHERE EXISTS (SELECT 1 FROM retired_items)
          AND g.kind='atom' AND COALESCE(g.state,'') IN ('live','superseded')
+         AND (SELECT s FROM needed_gen_set) ? g.id::text
     ), live_gen_map AS MATERIALIZED (
       SELECT COALESCE(jsonb_object_agg(k, gen), '{}'::jsonb) AS m
         FROM (
@@ -232,9 +252,11 @@ const RECORDED_TOMBSTONES_SQL = `SELECT p.id, p.source_id, p.slug,
              AND (SELECT m FROM live_atom_slug_map) ? jsonb_build_array(((SELECT m FROM gen_map) -> lai.generation_id::text) ->> 's', lai.item_key)::text
            GROUP BY 1
         ) x
+       WHERE k IS NOT NULL
     ), retired_slug_okey_map AS MATERIALIZED (
       SELECT COALESCE(jsonb_object_agg(k, okey), '{}'::jsonb) AS m
-        FROM (SELECT jsonb_build_array(source_id, slug)::text AS k, okey FROM retired) x
+        FROM (SELECT jsonb_build_array(source_id, slug)::text AS k, okey FROM retired WHERE source_id IS NOT NULL AND slug IS NOT NULL) x
+       WHERE k IS NOT NULL
     ), retired_ledger_map AS MATERIALIZED (
       SELECT COALESCE(jsonb_object_agg(k, jsonb_build_object('r', ledger_replaced, 'g', ledger_generation)), '{}'::jsonb) AS m
         FROM (
@@ -252,6 +274,7 @@ const RECORDED_TOMBSTONES_SQL = `SELECT p.id, p.source_id, p.slug,
              AND (SELECT m FROM retired_slug_okey_map) ? jsonb_build_array(((SELECT m FROM gen_map) -> ri.generation_id::text) ->> 's', ri.item_key)::text
            GROUP BY 1
         ) x
+       WHERE k IS NOT NULL
     )
     SELECT r.id, r.source_id, r.slug, CASE WHEN r.origin_slug IS NOT NULL THEN 'page' ELSE 'transcript' END AS origin_kind, r.origin,
            (((SELECT m FROM origin_page_map) ->> jsonb_build_array(r.source_id, r.origin_slug)::text)::int) AS origin_page_id,
@@ -529,17 +552,18 @@ const ATOM_RETIREMENTS_CTE_SQL = `WITH retired AS MATERIALIZED (
          AND (p.source_id=ANY($1::text[]))
     ), retired_origin_set AS MATERIALIZED (
       SELECT COALESCE(jsonb_object_agg(k, true), '{}'::jsonb) AS s
-        FROM (SELECT DISTINCT jsonb_build_array(source_id, okey)::text AS k FROM retired WHERE okey IS NOT NULL) x
+        FROM (SELECT DISTINCT jsonb_build_array(source_id, okey)::text AS k FROM retired WHERE source_id IS NOT NULL AND okey IS NOT NULL) x
+       WHERE k IS NOT NULL
     ), origin_page_map AS MATERIALIZED (
       SELECT COALESCE(jsonb_object_agg(k, page_id), '{}'::jsonb) AS m
         FROM (
           SELECT jsonb_build_array(o.source_id, o.slug)::text AS k, o.id AS page_id
             FROM pages o
            WHERE EXISTS (SELECT 1 FROM retired WHERE origin_slug IS NOT NULL)
-             AND o.source_id = ANY(ARRAY(SELECT DISTINCT source_id FROM retired WHERE origin_slug IS NOT NULL))
-             AND o.slug = ANY(ARRAY(SELECT DISTINCT origin_slug FROM retired WHERE origin_slug IS NOT NULL))
-             AND (o.deleted_at IS NOT NULL) IS FALSE
+             AND o.deleted_at IS NULL
+             AND (SELECT s FROM retired_origin_set) ? jsonb_build_array(o.source_id, 'slug:' || o.slug)::text
         ) x
+       WHERE k IS NOT NULL
     ), live_atoms AS MATERIALIZED (
       SELECT p.source_id, p.slug, CASE WHEN NULLIF(p.frontmatter->>'source_slug','') IS NOT NULL THEN 'slug:'||(p.frontmatter->>'source_slug')
       WHEN NULLIF(p.frontmatter->>'source_path','') IS NOT NULL THEN 'path:'||(p.frontmatter->>'source_path') END AS okey, regexp_replace(COALESCE(p.frontmatter->>'source_hash',''),'^pending:','') AS hash
@@ -553,28 +577,47 @@ const ATOM_RETIREMENTS_CTE_SQL = `WITH retired AS MATERIALIZED (
         FROM (
           SELECT jsonb_build_array(source_id, okey)::text AS k, jsonb_build_array(min(hash), max(hash)) AS bounds
             FROM live_atoms
+           WHERE source_id IS NOT NULL AND okey IS NOT NULL
            GROUP BY 1
         ) x
-    ), live_atom_slug_map AS MATERIALIZED (
-      SELECT COALESCE(jsonb_object_agg(k, okey), '{}'::jsonb) AS m
-        FROM (SELECT jsonb_build_array(source_id, slug)::text AS k, okey FROM live_atoms) x
-    ), live_atom_items AS MATERIALIZED (
-      SELECT DISTINCT a.item_key, a.generation_id
-        FROM derived_generation_items a
-       WHERE EXISTS (SELECT 1 FROM live_atoms)
-         AND a.action IN ('published','kept','adopted','revived') AND NOT a.pending
-         AND a.item_key = ANY(ARRAY(SELECT DISTINCT slug FROM live_atoms))
+       WHERE k IS NOT NULL
+    ), retired_slug_set AS MATERIALIZED (
+      SELECT COALESCE(jsonb_object_agg(slug, true), '{}'::jsonb) AS s
+        FROM (SELECT DISTINCT slug FROM retired WHERE slug IS NOT NULL) x
     ), retired_items AS MATERIALIZED (
       SELECT DISTINCT i.item_key, i.generation_id
         FROM derived_generation_items i
        WHERE EXISTS (SELECT 1 FROM retired)
          AND i.action='retired'
-         AND i.item_key = ANY(ARRAY(SELECT DISTINCT slug FROM retired))
+         AND (SELECT s FROM retired_slug_set) ? i.item_key
+    ), live_slug_set AS MATERIALIZED (
+      SELECT COALESCE(jsonb_object_agg(slug, true), '{}'::jsonb) AS s
+        FROM (SELECT DISTINCT slug FROM live_atoms WHERE slug IS NOT NULL) x
+    ), live_atom_slug_map AS MATERIALIZED (
+      SELECT COALESCE(jsonb_object_agg(k, okey), '{}'::jsonb) AS m
+        FROM (SELECT jsonb_build_array(source_id, slug)::text AS k, okey FROM live_atoms WHERE source_id IS NOT NULL AND slug IS NOT NULL) x
+       WHERE k IS NOT NULL
+    ), live_atom_items AS MATERIALIZED (
+      SELECT DISTINCT a.item_key, a.generation_id
+        FROM derived_generation_items a
+       WHERE EXISTS (SELECT 1 FROM retired_items)
+         AND EXISTS (SELECT 1 FROM live_atoms)
+         AND a.action IN ('published','kept','adopted','revived') AND NOT a.pending
+         AND (SELECT s FROM live_slug_set) ? a.item_key
+    ), needed_gen_set AS MATERIALIZED (
+      SELECT COALESCE(jsonb_object_agg(gid, true), '{}'::jsonb) AS s
+        FROM (
+          SELECT generation_id::text AS gid FROM live_atom_items WHERE generation_id IS NOT NULL
+          UNION
+          SELECT generation_id::text AS gid FROM retired_items WHERE generation_id IS NOT NULL
+        ) x
+       WHERE gid IS NOT NULL
     ), gen_map AS MATERIALIZED (
       SELECT COALESCE(jsonb_object_agg(g.id::text, jsonb_build_object('s', g.source_id, 'o', g.owner_key, 'g', g.generation, 'l', g.state='live')), '{}'::jsonb) AS m
         FROM derived_generations g
-       WHERE g.id = ANY(ARRAY(SELECT generation_id FROM live_atom_items UNION SELECT generation_id FROM retired_items))
+       WHERE EXISTS (SELECT 1 FROM retired_items)
          AND g.kind='atom' AND COALESCE(g.state,'') IN ('live','superseded')
+         AND (SELECT s FROM needed_gen_set) ? g.id::text
     ), live_gen_map AS MATERIALIZED (
       SELECT COALESCE(jsonb_object_agg(k, gen), '{}'::jsonb) AS m
         FROM (
@@ -589,9 +632,11 @@ const ATOM_RETIREMENTS_CTE_SQL = `WITH retired AS MATERIALIZED (
              AND (SELECT m FROM live_atom_slug_map) ? jsonb_build_array(((SELECT m FROM gen_map) -> lai.generation_id::text) ->> 's', lai.item_key)::text
            GROUP BY 1
         ) x
+       WHERE k IS NOT NULL
     ), retired_slug_okey_map AS MATERIALIZED (
       SELECT COALESCE(jsonb_object_agg(k, okey), '{}'::jsonb) AS m
-        FROM (SELECT jsonb_build_array(source_id, slug)::text AS k, okey FROM retired) x
+        FROM (SELECT jsonb_build_array(source_id, slug)::text AS k, okey FROM retired WHERE source_id IS NOT NULL AND slug IS NOT NULL) x
+       WHERE k IS NOT NULL
     ), retired_ledger_map AS MATERIALIZED (
       SELECT COALESCE(jsonb_object_agg(k, jsonb_build_object('r', ledger_replaced, 'g', ledger_generation)), '{}'::jsonb) AS m
         FROM (
@@ -609,6 +654,7 @@ const ATOM_RETIREMENTS_CTE_SQL = `WITH retired AS MATERIALIZED (
              AND (SELECT m FROM retired_slug_okey_map) ? jsonb_build_array(((SELECT m FROM gen_map) -> ri.generation_id::text) ->> 's', ri.item_key)::text
            GROUP BY 1
         ) x
+       WHERE k IS NOT NULL
     )
     SELECT r.id, r.source_id, r.slug, CASE WHEN r.origin_slug IS NOT NULL THEN 'page' ELSE 'transcript' END AS origin_kind, r.origin,
            (((SELECT m FROM origin_page_map) ->> jsonb_build_array(r.source_id, r.origin_slug)::text)::int) AS origin_page_id,
