@@ -144,11 +144,6 @@ passes the same refusals as a new run before it continues: the plan is read agai
 route override or a missing addon that appeared since the refusal stops the resume and the record does not move. A run
 that already succeeded has nothing to resume: `--resume` refuses it with `invalid_params` and points to `--plan`.
 
-A run stopped at `verified` keeps that verification only when the record names the seed plan it digested and the Rust
-store still has that plan. A record without it (an older build wrote it), or one against another plan (another build
-copies other tables), is verified again behind the write fence before the switch, so a table the current plan copies is
-never switched undigested. A verification that fails then refuses with the fence up, as a first verification would.
-
 A run killed after the config named the Rust store resumes the same way: `--resume` finds the run by its store,
 reopens the old engine from the run record (and the saved private route of a Postgres brain), and finishes. It reads
 the store fence first: no fence (a run recorded before the fence existed) means fence, then probe; a fence still in

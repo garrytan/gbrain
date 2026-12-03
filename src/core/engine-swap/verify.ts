@@ -161,7 +161,6 @@ export async function verifyEngines(d: VerifyDeps): Promise<NonNullable<SwapReco
     digests,
     allocators: allocators.map(a => ({ relation: a.relation, counter: a.counter, floor: floors[a.relation] ?? null, ok: a.ok })),
     probe,
-    seed_plan_digest: seedPlanDigest(plan),
     gaps: { total: gaps.total, observed_at: gaps.observed_at },
     at: new Date().toISOString(),
   };

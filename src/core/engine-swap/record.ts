@@ -48,9 +48,6 @@ export interface SwapRecord {
     digests: Array<{ relation: string; rows: number; primary: string; rust: string }>;
     allocators: Array<{ relation: string; counter: string; floor: string | null; ok: boolean }>;
     probe: string;
-    /** The digest of the store's seed plan this verification digested (seed-gap-recheck.ts seedPlanDigest). A resume at
-     * `verified` verifies again behind the fence when the store's plan differs or this is absent (an older build). */
-    seed_plan_digest?: string;
     /** The count behind the fence of rows the Rust store has no home for (seed-gap-recheck.ts); always 0 on a verified run. */
     gaps?: { total: number; observed_at: string };
     at: string;
