@@ -315,7 +315,12 @@ describe('a member\'s calls that find a private page by name or by subject', () 
   // that refusal with nothing rewritten.
   parityTest('household_add with about_role re-places records as if a second subject the caller cannot read were missing', {
     rustMultiuserStop: { code: SESSION_REFUSAL_CODE, message: SESSION_REFUSAL_MESSAGE, owner: 'multi-user sessions: unbound keys', due: '2026-12-31',
-      noEffect: async (engine) => { expect(await engine.getPage('household/supplies/soap-0')).toBeNull(); } },
+      noEffect: async (engine) => {
+        // Nothing the call writes exists: no new supply, no subject role, no re-placed record.
+        expect(await engine.getPage('household/supplies/soap-0')).toBeNull();
+        expect([(await engine.getPage('people/sam-example'))?.frontmatter?.household_role ?? null, (await engine.getPage('household/deadlines/tickets-example'))?.frontmatter?.household_audience])
+          .toEqual([null, 'team']);
+      } },
     methods: ['putPage', 'insertAccessToken', 'getPage'], timeout: 120_000,
   }, async (engine) => {
     const CHILD = 'people/child-example';
@@ -401,7 +406,12 @@ describe('a member\'s calls that find a private page by name or by subject', () 
   // answers as it would with no such record.
   parityTest('household_add with about_role leaves a record the caller cannot read as it is and answers as if it were not there', {
     rustMultiuserStop: { code: SESSION_REFUSAL_CODE, message: SESSION_REFUSAL_MESSAGE, owner: 'multi-user sessions: unbound keys', due: '2026-12-31',
-      noEffect: async (engine) => { expect(await engine.getPage('household/supplies/rope-0')).toBeNull(); } },
+      noEffect: async (engine) => {
+        // Nothing the call writes exists: no new supply, no subject role, no re-placed record.
+        expect(await engine.getPage('household/supplies/rope-0')).toBeNull();
+        expect([(await engine.getPage('people/rae-example'))?.frontmatter?.household_role, (await engine.getPage('household/supplies/twine-example'))?.frontmatter?.household_audience])
+          .toEqual(['helper', 'shared']);
+      } },
     methods: ['putPage', 'insertAccessToken', 'getPage'], timeout: 120_000,
   }, async (engine) => {
     const HIDDEN = 'people/hal-example';
