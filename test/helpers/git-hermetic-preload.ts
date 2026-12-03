@@ -26,9 +26,11 @@
  * operator or a future signing-behavior test can override deliberately.
  *
  * #7451: it first drops every variable production's `gitChildEnv` drops (GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE,
- * GIT_CONFIG_* and the rest of `git rev-parse --local-env-vars`). A run started from a git hook inherits the hook's
- * repository through them, and a helper's `git -C <temp repo> config ...` then wrote into the caller's repository
- * (`core.bare=true`, `user.name t`). Transport and credential variables pass through, as in production.
+ * GIT_CONFIG_* and the rest of `git rev-parse --local-env-vars`), plus inherited Git author/committer identity
+ * variables (GIT_AUTHOR_*, GIT_COMMITTER_*, EMAIL). A run started from a git hook or an agent shell with identity env
+ * vars otherwise rewrites test commit authors or writes into the caller's repository. In-test spawns that set
+ * GIT_AUTHOR_* / GIT_COMMITTER_* explicitly still work because this scrub runs once before any test loads. Transport
+ * and credential variables pass through, as in production.
  *
  * Bun.spawn and Bun.spawnSync called without an `env` option give the child the environment the process started with,
  * not process.env as edited here, so both are wrapped to default `env` to process.env (child_process already does).
@@ -38,6 +40,7 @@
  * `preload = [..., "./test/helpers/git-hermetic-preload.ts"]`.
  */
 import { gitChildEnv } from '../../src/core/git-env.ts';
+import { GIT_IDENTITY_ENV_VARS } from './git-identity-env.ts';
 
 for (const name of ['spawn', 'spawnSync'] as const) {
   const original = Bun[name] as (...args: unknown[]) => unknown;
@@ -49,6 +52,7 @@ for (const name of ['spawn', 'spawnSync'] as const) {
 const kept = gitChildEnv({}, process.env);
 for (const key of Object.keys(process.env)) if (!(key in kept)) delete process.env[key];
 Object.assign(process.env, kept);
+for (const key of GIT_IDENTITY_ENV_VARS) delete process.env[key];
 
 const base = Number(process.env.GIT_CONFIG_COUNT ?? '0') || 0;
 const existingKeys: string[] = [];
