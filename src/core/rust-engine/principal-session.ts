@@ -24,8 +24,10 @@ import { operationsByName } from '../operations.ts';
 import { ownerMemberOnlyReads } from './owner-ipc/routes.ts';
 import { readView, type RustStore } from './store.ts';
 import { storeMultiuser, withAccessStore } from './access-self-check.ts';
+import { denied } from './session-refusal.ts';
 import { remotePrivacyHatch, withCallerAccess, withoutCallerAccess, type CallerAccess } from '../search/private-visibility.ts';
 
+export { denied };
 
 /** One authenticated connection's session. */
 export interface PrincipalSession {
@@ -52,16 +54,6 @@ export interface SessionCallOptions {
   readOnly: boolean;
   privateReadableSources?: readonly string[];
   privateFactSources?: readonly string[];
-}
-
-const DENIED = 'This credential cannot open a multi-user session on this brain.';
-
-/**
- * The one `permission_denied` every session refusal gives (also the served client's gate, served/http-session.ts): the
- * same words for an unknown, revoked or unbound key, a disabled or missing member and a brain with no owner member.
- */
-export function denied(detail: string) {
-  return opError('permission_denied', DENIED, 'Connect with a live key bound to an enabled member of this brain, or run the call on the brain host.', { detail });
 }
 
 /**
