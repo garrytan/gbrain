@@ -32,7 +32,7 @@
  *     [--out <dir>] [--cache <path>] [--per-type 8] [--engines pglite,postgres,rust] [--write-baseline]
  */
 import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -55,6 +55,10 @@ const FIXTURE = join(REPO, 'test/fixtures/rust-cli-parity-brain');
 const BASELINE = join(REPO, 'scripts/engine-pregate-baseline.json');
 const EMBED_MODEL = 'ollama:all-minilm';
 const EMBED_DIMS = 384;
+/** Seconds the embedding proxy keeps a connection open while it waits for Ollama. */
+export const PROXY_IDLE_S = 120;
+/** Environment names that could point the in-process embedding at another model or a paid provider. */
+export const PAID_ENV = /^GBRAIN_(EMBEDDING|CHAT|EXPANSION)_|_API_KEY$|_API_TOKEN$|_ACCESS_KEY|^AWS_|^AZURE_|^GOOGLE_APPLICATION_CREDENTIALS$/;
 const TOP_K = 5;
 const ARMS = ['keyword', 'vector', 'hybrid'] as const;
 const ENGINES = ['pglite', 'postgres', 'rust'] as const;
@@ -219,7 +223,6 @@ async function initBrain(kind: EngineKind, o: Options, work: string, admin: SQL 
   if (kind === 'postgres') {
     if (!admin || !o.pgUrl) throw new Error('postgres needs --pg-url');
     brain.pgDatabase = `pregate_${tag}_pg`;
-    await admin.unsafe(`DROP DATABASE IF EXISTS "${brain.pgDatabase}" WITH (FORCE)`);
     await admin.unsafe(`CREATE DATABASE "${brain.pgDatabase}"`);
     brain.init_path = 'gbrain init --url <fresh database>';
     r = await runCli(env, work, ['init', '--url', databaseUrlFor(o.pgUrl, brain.pgDatabase), ...common]);
@@ -549,24 +552,24 @@ async function lmeQuestion(b: Brain, snap: Snapshot, q: Question, work: string, 
   const config = engineConfigOf(b);
   const engine = await createEngine(config);
   await engine.connect(config);
+  // No timeout of its own: the caller's question timeout covers this search, and it waits for this whole function to
+  // settle before the next restore, so a search still running never shares a store with the next question.
   try {
-    await withTimeout((async () => {
-      for (const arm of b.keyless ? (['keyword'] as const) : ARMS) {
-        const results = arm === 'keyword'
-          ? await hybridSearch(engine, q.question, { limit: TOP_K, expansion: false, anyWordFill: true, _embeddingOptedOut: true })
-          : arm === 'vector'
-            ? await engine.searchVector(await embedQuery(q.question), { limit: TOP_K })
-            : await hybridSearch(engine, q.question, { limit: TOP_K, expansion: false });
-        const retrieved = m.uniqueInOrder(results.map(r => bySlug.get(r.slug) ?? r.slug));
-        row.arms[arm] = {
-          retrieved: retrieved.slice(0, TOP_K),
-          p_at_5: m.precisionAtK(retrieved, relevant, TOP_K),
-          r_at_5: m.recallAtK(retrieved, relevant, TOP_K),
-          mrr: m.reciprocalRank(retrieved.slice(0, TOP_K), relevant),
-          ndcg_at_5: m.ndcgAtK(retrieved, grades, TOP_K),
-        };
-      }
-    })(), QUESTION_TIMEOUT_MS, 'search');
+    for (const arm of b.keyless ? (['keyword'] as const) : ARMS) {
+      const results = arm === 'keyword'
+        ? await hybridSearch(engine, q.question, { limit: TOP_K, expansion: false, anyWordFill: true, _embeddingOptedOut: true })
+        : arm === 'vector'
+          ? await engine.searchVector(await embedQuery(q.question), { limit: TOP_K })
+          : await hybridSearch(engine, q.question, { limit: TOP_K, expansion: false });
+      const retrieved = m.uniqueInOrder(results.map(r => bySlug.get(r.slug) ?? r.slug));
+      row.arms[arm] = {
+        retrieved: retrieved.slice(0, TOP_K),
+        p_at_5: m.precisionAtK(retrieved, relevant, TOP_K),
+        r_at_5: m.recallAtK(retrieved, relevant, TOP_K),
+        mrr: m.reciprocalRank(retrieved.slice(0, TOP_K), relevant),
+        ndcg_at_5: m.ndcgAtK(retrieved, grades, TOP_K),
+      };
+    }
   } finally {
     await engine.disconnect().catch(() => {});
   }
@@ -633,24 +636,31 @@ async function lmeRetrieval(b: Brain, questions: Question[], admin: SQL | null, 
  * only misses to the local Ollama. Every gbrain child (init's embedding check, import, serve) and the in-process
  * query embedding go through it as OLLAMA_BASE_URL, so a text is embedded once across engines and nights.
  */
-export function startEmbedProxy(ollamaUrl: string, cache: EmbedCacheLike): { url: string; stop(): void; misses(): number } {
+export function startEmbedProxy(ollamaUrl: string, cache: EmbedCacheLike, model?: string): { url: string; stop(): void; misses(): number } {
   const upstream = ollamaUrl.replace(/\/+$/, '');
   let misses = 0;
   const server = Bun.serve({
     port: 0,
     hostname: '127.0.0.1',
+    // Bun closes a connection idle for 10 s by default; a cache-miss batch on a CPU runner can take longer. The gateway
+    // waits 60 s for an embedding, so the proxy waits longer than that and bounds its own upstream call below it.
+    idleTimeout: PROXY_IDLE_S,
     async fetch(req) {
       const path = new URL(req.url).pathname.replace(/^\/v1/, '');
       if (req.method !== 'POST' || path !== '/embeddings') {
         return fetch(upstream + path, { method: req.method, headers: req.headers, body: req.method === 'GET' ? undefined : await req.arrayBuffer() });
       }
       const body = (await req.json()) as { model: string; input: string | string[] } & Record<string, unknown>;
+      // The cache holds one model's vectors; a request for another model must not get them.
+      if (model && body.model !== model && body.model !== `${model}:latest`) {
+        return Response.json({ error: { message: `this proxy serves only ${model}, not ${body.model}` } }, { status: 400 });
+      }
       const inputs = Array.isArray(body.input) ? body.input : [body.input];
       const vectors = inputs.map(text => cache.get(text, 'document'));
       const missing = inputs.map((_, i) => i).filter(i => vectors[i] === null);
       if (missing.length > 0) {
         misses += missing.length;
-        const res = await fetch(upstream + '/embeddings', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...body, input: missing.map(i => inputs[i]) }) });
+        const res = await fetch(upstream + '/embeddings', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...body, input: missing.map(i => inputs[i]) }), signal: AbortSignal.timeout((PROXY_IDLE_S - 10) * 1000) });
         if (!res.ok) return new Response(await res.text(), { status: res.status, headers: { 'content-type': 'application/json' } });
         const got = (await res.json()) as { data: Array<{ embedding: number[]; index: number }> };
         for (const d of got.data) {
@@ -691,6 +701,11 @@ export function baselineFor(file: BaselineFile | undefined, sample: Record<strin
 /** A new baseline keeps the engines this run did not measure, when the old one has the same sample. */
 export function nextBaseline(old: BaselineFile | undefined, recorded: Record<string, unknown>, sample: Record<string, unknown>, measured: BaselineFile['engines']): BaselineFile {
   return { schema: 'engine-pregate-baseline/1', recorded, sample, engines: { ...(old && sameSample(old.sample, sample) ? old.engines : {}), ...measured } };
+}
+
+/** Every selected question ran without an error, so the means cover the whole sample. */
+export function lmeComplete(l: { questions: number; errors: number; arms: Partial<Record<Arm, Metrics>> }): boolean {
+  return l.questions > 0 && l.errors === 0 && Object.keys(l.arms).length > 0;
 }
 
 /** The embedding endpoint as scheme, host and port: user information, path and query can hold a credential. */
@@ -797,12 +812,17 @@ function git(args: string[]): string {
 
 export async function main(argv = process.argv.slice(2)): Promise<number> {
   const o = parseArgs(argv);
+  if (!Number.isInteger(o.perType) || o.perType < 1) throw new Error(`--per-type must be a whole number of at least 1, not ${o.perType}`);
+  // The in-process query embedding reads this process's environment. Keep it on the local model at $0: drop any
+  // embedding-model override and every provider key, so no benchmark text can reach a paid provider.
+  for (const k of Object.keys(process.env)) if (PAID_ENV.test(k)) delete process.env[k];
   const started = new Date();
   const t0 = performance.now();
   const log = (s: string) => process.stderr.write(`[pregate] ${s}\n`);
   mkdirSync(o.out, { recursive: true });
   const work = mkdtempSync(join(workParent(), 'engine-pregate-'));
-  const tag = `${process.pid}_${Math.random().toString(36).slice(2, 6)}`;
+  // Random enough that two runs on one Postgres server never share a database name.
+  const tag = randomUUID().replace(/-/g, '').slice(0, 16);
 
   const mods: EvalsModules = {
     metrics: await import(join(o.evals, 'eval/runner/metrics.ts')),
@@ -810,7 +830,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
   };
   const cache = new mods.cache.EmbeddingCache(o.cache, `${EMBED_MODEL}:${EMBED_DIMS}`);
   const ollamaUpstream = o.ollamaUrl;
-  const proxy = startEmbedProxy(ollamaUpstream, cache);
+  const proxy = startEmbedProxy(ollamaUpstream, cache, EMBED_MODEL.replace(/^ollama:/, ''));
   o.ollamaUrl = proxy.url;
 
   const bytes = readFileSync(o.dataset);
@@ -852,7 +872,8 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
             const lme = await lmeRetrieval(lmeBrain, questions, admin, o, work, mods, log);
             const { rows, ...rest } = lme;
             writeFileSync(join(o.out, `lme-rows-${kind}.json`), JSON.stringify(rows, null, 1));
-            rep.lme = { ...rest, vs_baseline: compareToBaseline(lme.arms, baselineFor(baselineFile, sample, kind)) };
+            // A run with a failed question averages fewer questions than the baseline did, so it gets no delta.
+            rep.lme = { ...rest, vs_baseline: compareToBaseline(lme.arms, lmeComplete(lme) ? baselineFor(baselineFile, sample, kind) : undefined) };
           }
           if (lmeBrain.pgDatabase) await admin!.unsafe(`DROP DATABASE IF EXISTS "${lmeBrain.pgDatabase}" WITH (FORCE)`).catch(() => {});
         }
@@ -887,11 +908,13 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
   };
   writeFileSync(join(o.out, 'report.json'), JSON.stringify(report, null, 2) + '\n');
   writeFileSync(join(o.out, 'report.md'), renderMarkdown(report));
-  if (o.writeBaseline) {
+  const complete = engines.filter(e => e.lme && lmeComplete(e.lme));
+  if (o.writeBaseline && complete.length === 0) log('baseline not written: no engine ran every question without an error');
+  if (o.writeBaseline && complete.length > 0) {
     const baseline = nextBaseline(baselineFile,
       { at: report.started_at, gbrain_version: report.gbrain.version, gbrain_commit: report.gbrain.commit },
       { ...report.sample, embedding: EMBED_MODEL, top_k: TOP_K },
-      Object.fromEntries(engines.filter(e => e.lme && Object.keys(e.lme.arms).length > 0).map(e => [e.engine, e.lme!.arms])));
+      Object.fromEntries(complete.map(e => [e.engine, e.lme!.arms])));
     writeFileSync(BASELINE, JSON.stringify(baseline, null, 2) + '\n');
   }
   rmSync(work, { recursive: true, force: true });

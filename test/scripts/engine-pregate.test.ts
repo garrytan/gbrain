@@ -17,11 +17,16 @@
  *    Regression: deltas against other questions, a baseline that loses Postgres, or a credential in report.json.
  * 6. Protects: the scratch brains are created outside the gbrain checkout, where gbrain init accepts them.
  *    Regression: a work directory under the report directory makes every init refuse with local_conflict.
+ * 7. Protects: a run with a failed question gets no delta and never replaces the baseline, the proxy refuses a model
+ *    whose vectors it does not hold, and no provider key or embedding override reaches the in-process search.
+ *    The proxy keeps a connection open longer than the gateway's 60 s embedding wait.
+ *    Regression: survivor-only means read as an improvement, wrong-model vectors, benchmark text sent to a paid API,
+ *    or a slow cache-miss batch cut off by Bun's 10 s idle default.
  * Existing coverage: none; the script is new and runs only in the nightly workflow. No production seam is added.
  */
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { baselineFor, classifyCases, compareToBaseline, endpointLabel, nextBaseline, settlesWithin, workParent, startEmbedProxy, type BaselineFile, type EmbedCacheLike } from '../../scripts/engine-pregate.ts';
+import { PAID_ENV, PROXY_IDLE_S, baselineFor, classifyCases, lmeComplete, compareToBaseline, endpointLabel, nextBaseline, settlesWithin, workParent, startEmbedProxy, type BaselineFile, type EmbedCacheLike } from '../../scripts/engine-pregate.ts';
 import { CONFORMANCE_CASES } from '../../src/core/verbs/conformance-fixtures.ts';
 
 const fence = CONFORMANCE_CASES.find(c => /never leaks private facts to remote callers/.test(c.name))!;
@@ -83,6 +88,52 @@ describe('startEmbedProxy', () => {
       proxy.stop();
       upstream.stop(true);
     }
+  });
+
+  test('refuses a model it does not serve and never asks upstream for it', async () => {
+    let calls = 0;
+    const upstream = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch() { calls++; return Response.json({ data: [] }); } });
+    const cache: EmbedCacheLike = { get: () => [1], put: () => {}, stats: { hits: 0, misses: 0, inserts: 0 } };
+    const proxy = startEmbedProxy(`http://127.0.0.1:${upstream.port}/v1`, cache, 'all-minilm');
+    try {
+      const post = (model: string) => fetch(`${proxy.url}/embeddings`, { method: 'POST', body: JSON.stringify({ model, input: ['x'] }) });
+      expect((await post('nomic-embed-text')).status).toBe(400);
+      expect((await post('all-minilm')).status).toBe(200);
+      expect((await post('all-minilm:latest')).status).toBe(200);
+      expect(calls).toBe(0);
+    } finally {
+      proxy.stop();
+      upstream.stop(true);
+    }
+  });
+});
+
+describe('run completeness and paid-provider environment', () => {
+  const arms = { keyword: { p_at_5: 0.2, r_at_5: 1, mrr: 1, ndcg_at_5: 1 } };
+  test('the proxy waits longer than the gateway does for an embedding', () => {
+    expect(PROXY_IDLE_S).toBeGreaterThan(60);
+    expect(PROXY_IDLE_S).toBeLessThanOrEqual(255);
+  });
+
+  test('a run with a failed question is not complete', () => {
+    expect(lmeComplete({ questions: 2, errors: 0, arms })).toBe(true);
+    expect(lmeComplete({ questions: 2, errors: 1, arms })).toBe(false);
+    expect(lmeComplete({ questions: 0, errors: 0, arms })).toBe(false);
+    expect(lmeComplete({ questions: 2, errors: 0, arms: {} })).toBe(false);
+  });
+
+  test('matches provider keys and embedding overrides, not the local endpoint or database', () => {
+    for (const k of ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'VOYAGE_API_KEY', 'GBRAIN_EMBEDDING_MODEL', 'GBRAIN_EMBEDDING_DIMENSIONS', 'AWS_SECRET_ACCESS_KEY', 'HF_API_TOKEN']) expect(PAID_ENV.test(k)).toBe(true);
+    for (const k of ['OLLAMA_BASE_URL', 'DATABASE_URL', 'PATH', 'GBRAIN_HOME', 'RUNNER_TEMP']) expect(PAID_ENV.test(k)).toBe(false);
+  });
+
+  test('the search has no timeout of its own, so the question drain waits for the search itself', () => {
+    const src = readFileSync(new URL('../../scripts/engine-pregate.ts', import.meta.url), 'utf8');
+    expect(src).not.toContain("'search');");
+    expect(src).toContain('withTimeout(pending, QUESTION_TIMEOUT_MS');
+    expect(src).toContain('idleTimeout: PROXY_IDLE_S');
+    expect(src).toContain('signal: AbortSignal.timeout((PROXY_IDLE_S - 10) * 1000)');
+    expect(src).not.toMatch(/DROP DATABASE IF EXISTS[^\n]*\n\s*await admin\.unsafe\(`CREATE DATABASE/);
   });
 });
 
