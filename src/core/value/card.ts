@@ -149,13 +149,14 @@ async function nightlyRow(r: Reader): Promise<Measure> {
 }
 
 async function brainScoreRow(r: Reader): Promise<Measure> {
-  const { classifyChecks, maxReachableScore } = await import('../brain-score-recommendations.ts');
+  const { classifyChecks, effectiveBrainScore, maxReachableScore } = await import('../brain-score-recommendations.ts');
   const { loadRecommendationContext } = await import('../remediation/context.ts');
   const { SYNTHETIC_CHECK_NAMES } = await import('../remediation/plan.ts');
   const health = await r.ctx.engine.getHealth();
   const rec = await loadRecommendationContext(r.ctx.engine);
-  const reachable = maxReachableScore(health, classifyChecks(SYNTHETIC_CHECK_NAMES.map(name => ({ name, status: 'ok' as const })), rec));
-  return measured({ score: health.brain_score, reachable, max: 100, keyless: rec.embeddingsDisabled === true || rec.embeddingProviderConfigured !== true });
+  const keylessDisabled = rec.embeddingsDisabled === true;
+  const reachable = maxReachableScore(health, classifyChecks(SYNTHETIC_CHECK_NAMES.map(name => ({ name, status: 'ok' as const })), rec), keylessDisabled);
+  return measured({ score: effectiveBrainScore(health, keylessDisabled), reachable, max: 100, keyless: keylessDisabled || rec.embeddingProviderConfigured !== true });
 }
 
 const ROWS: ReadonlyArray<[ValueRowId, (r: Reader) => Promise<Measure>]> = [

@@ -163,7 +163,7 @@ export async function runOnboard(engine: BrainEngine, args: string[], dispatch: 
   // a manual-only step; it returns them as `manual_only_skipped`.
   const result = await runRemediation(
     engine,
-    { targetScore, maxUsd, extraRemediations },
+    { targetScore, maxUsd, extraRemediations, inlineJobs: true },
     {
       onTargetUnreachable: (target, ceiling) => {
         process.stderr.write(

@@ -50,13 +50,12 @@ export interface RemoteDoctorReport {
  */
 export async function runRemoteDoctor(config: GBrainConfig, args: string[]): Promise<void> {
   const jsonOutput = args.includes('--json');
-  const verbose = args.includes('--verbose');
   const report = await collectRemoteDoctorReport(config);
 
   if (jsonOutput) {
     await writeJsonDocument(JSON.stringify(report));
   } else {
-    printHumanReport(report, verbose);
+    printHumanReport(report);
   }
 
   if (report.status === 'fail') process.exit(1);
@@ -573,7 +572,7 @@ function finalize(
   };
 }
 
-export function printHumanReport(report: RemoteDoctorReport, verbose = false): void {
+function printHumanReport(report: RemoteDoctorReport): void {
   console.log('\nGBrain Health Check (thin-client)');
   console.log('=================================');
   console.log(`Mode:        ${report.mode}`);
@@ -583,16 +582,9 @@ export function printHumanReport(report: RemoteDoctorReport, verbose = false): v
   if (report.oauth_scope) console.log(`OAuth scope: ${report.oauth_scope}`);
   console.log('');
 
-  const visible = verbose ? report.checks : report.checks.filter((c) => c.status !== 'ok');
-  for (const c of visible) {
+  for (const c of report.checks) {
     const icon = c.status === 'ok' ? '✓' : c.status === 'warn' ? '!' : '✗';
     console.log(`  [${icon}] ${c.name}: ${c.message}`);
-  }
-  if (!verbose) {
-    const hidden = report.checks.length - visible.length;
-    if (hidden > 0) {
-      console.log(`  ${hidden} passing ${hidden === 1 ? 'check' : 'checks'} hidden (${report.checks.length} total) — re-run with \`--verbose\` to list all checks.`);
-    }
   }
   console.log('');
 

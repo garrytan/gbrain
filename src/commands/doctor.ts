@@ -549,7 +549,7 @@ export async function runDoctor(
   const extras = { engine: engine?.kind, db_url_source: dbSource ?? null, run, alertRan: alertRanChecks(checks, parseDoctorTier(args), parseOnlyChecks(args), parseDoctorPriority(args)), priority: parseDoctorPriority(args) };
   if (args.includes('--alert')) return setCliExitVerdict(printAlertReport(computeDoctorReport(checks, extras), jsonOutput));
   const showAll = args.includes('--verbose') || Boolean(parseOnlyChecks(args));
-  const hasFail = outputResults(checks, jsonOutput, extras, !parseOnlyChecks(args) && !args.includes('--fast') && parseDoctorScope(args) === 'all' && parseDoctorTier(args) !== 'ops' && extras.priority === 'all', showAll);
+  const hasFail = outputResults(checks, jsonOutput, extras, !parseOnlyChecks(args) && !args.includes('--fast') && parseDoctorScope(args) === 'all' && parseDoctorTier(args) !== 'ops' && extras.priority === 'all', showAll, args.includes('--probe') ? new Set(['embedding_provider']) : undefined);
 
   // Features teaser (non-JSON, non-failing only; never under the ops deadline)
   if (!jsonOutput && !hasFail && engine && run?.tier !== 'ops') {
@@ -584,6 +584,7 @@ function outputResults(
   extras?: Parameters<typeof computeDoctorReport>[1],
   fullRun = false,
   showAll = false,
+  alwaysShow?: ReadonlySet<string>,
 ): boolean {
   // v0.41.19.0 — render goes through computeDoctorReport so the human
   // output, JSON output, and remote MCP envelope all share one shape.
@@ -620,7 +621,7 @@ function outputResults(
   }
   for (const line of p0AlertLines(report)) console.log(line);
 
-  printDoctorCheckLines(report.checks, showAll, fixLine);
+  printDoctorCheckLines(report.checks, showAll, fixLine, alwaysShow);
 
   // v0.41.19.0 — brain-first headline. The user asked "is my brain ok?".
   // Lead with the brain-category score; show the legacy aggregate

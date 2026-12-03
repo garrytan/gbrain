@@ -15,9 +15,10 @@ import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { buildChecks, doctorReportRemote } from '../src/commands/doctor.ts';
 import { skillCurrencyCheck } from '../src/commands/doctor/skill-checks.ts';
+import { printDoctorCheckLines } from '../src/commands/doctor/render-human.ts';
 import { computeRemediationPlan } from '../src/core/remediation/plan.ts';
 import { runRemediation } from '../src/core/remediation/run.ts';
-import { printHumanReport } from '../src/core/doctor-remote.ts';
+import { buildValueCard } from '../src/core/value/card.ts';
 import { findGbrainRoot } from '../src/core/skillpack/bundle.ts';
 import { makeDoctorHome, runGbrain, type DoctorHome } from './helpers/doctor-json-golden.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
@@ -201,6 +202,12 @@ describe('Prompt 1 A8: doctor default summary, keyless brain_score, and skill_cu
     expect(keylessRun.brain_score_final).toBe(100);
     expect(keylessRun.target_reached).toBe(true);
 
+    // Value card agrees with doctor's rescaled 100/100 score and ceiling on keyless-by-choice brains.
+    const card = await buildValueCard({ engine, remote: false, dryRun: false, sourceId: 'default', logger: { info() {}, warn() {}, error() {} }, config: { engine: 'pglite', embedding_disabled: true } });
+    const scoreRow = card.rows.find((row) => row.id === 'brain_score');
+    expect(scoreRow?.status).toBe('measured');
+    expect(scoreRow?.value).toMatchObject({ score: 100, reachable: 100, max: 100, keyless: true });
+
     // Remote doctor also stops penalizing disabled embeddings.
     const remote = await doctorReportRemote(engine);
     const remoteScore = remote.checks.find((c) => c.name === 'brain_score');
@@ -251,34 +258,30 @@ describe('Prompt 1 A8: doctor default summary, keyless brain_score, and skill_cu
     expect(outsideCwd.message).not.toContain('running inside the gbrain repo');
   });
 
-  test('thin-client doctor human output hides passing checks by default and shows them with --verbose', () => {
-    const report = {
-      schema_version: 2 as const,
-      status: 'warn' as const,
-      mode: 'thin-client' as const,
-      mcp_url: 'https://brain.example.com/mcp',
-      issuer_url: 'https://brain.example.com',
-      oauth_client_id: 'client-1',
-      checks: [
-        { name: 'oauth_token', status: 'ok' as const, message: 'Token valid' },
-        { name: 'mcp_ping', status: 'warn' as const, message: 'Slow response' },
-      ],
-    };
-    const capture = (verbose: boolean) => {
-      const lines: string[] = [];
-      const orig = console.log;
-      console.log = (...args: unknown[]) => lines.push(args.join(' '));
-      try { printHumanReport(report, verbose); } finally { console.log = orig; }
-      return lines.join('\n');
-    };
-    const summaryOut = capture(false);
-    expect(summaryOut).toContain('mcp_ping: Slow response');
-    expect(summaryOut).not.toContain('oauth_token: Token valid');
-    expect(summaryOut).toContain('1 passing check hidden (2 total) — re-run with `--verbose` to list all checks.');
-
-    const verboseOut = capture(true);
-    expect(verboseOut).toContain('oauth_token: Token valid');
-    expect(verboseOut).toContain('mcp_ping: Slow response');
-    expect(verboseOut).not.toContain('passing check hidden');
+  test('summary keeps requested --probe results and ok checks carrying issues visible', () => {
+    const checks = [
+      { name: 'connection', status: 'ok' as const, message: 'Connected, 2 pages' },
+      { name: 'embedding_provider', status: 'ok' as const, message: 'Probed openai:text-embedding-3-small (1536 dims, 42ms)' },
+      {
+        name: 'skill_audit',
+        status: 'ok' as const,
+        message: '1 suggestion',
+        issues: [{ type: 'stale' as const, skill: 'example-skill', action: 'review skill' }],
+      },
+    ];
+    const lines: string[] = [];
+    const orig = console.log;
+    console.log = (...args: unknown[]) => lines.push(args.join(' '));
+    try {
+      printDoctorCheckLines(checks, false, () => null, new Set(['embedding_provider']));
+    } finally {
+      console.log = orig;
+    }
+    const out = lines.join('\n');
+    expect(out).not.toContain('[OK] connection:');
+    expect(out).toContain('[OK] embedding_provider: Probed openai:text-embedding-3-small');
+    expect(out).toContain('[OK] skill_audit: 1 suggestion');
+    expect(out).toContain('ACTION: review skill');
+    expect(out).toContain('1 passing, info, or skipped check hidden (3 total)');
   });
 });

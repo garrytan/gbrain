@@ -4,8 +4,11 @@ export function printDoctorCheckLines(
   checks: readonly Check[],
   showAll: boolean,
   formatFix: (fix: Check['fix']) => string | null,
+  alwaysShow?: ReadonlySet<string>,
 ): void {
-  const visible = showAll ? checks : checks.filter((c) => c.status !== 'ok');
+  const visible = showAll
+    ? checks
+    : checks.filter((c) => c.status !== 'ok' || (c.issues?.length ?? 0) > 0 || Boolean(alwaysShow?.has(c.name)));
 
   for (const c of visible) {
     const icon = c.status === 'ok' ? (c.severity === 'info' ? 'INFO' : 'OK') : c.status === 'warn' ? 'WARN' : 'FAIL';
