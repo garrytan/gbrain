@@ -113,7 +113,9 @@ describe('engine parity: vector score floats', () => {
         for (const [what, value, reference] of got) {
           compared++;
           if (Object.is(value, reference)) equal++;
-          if (exact) expect(`${name}: ${what} ${value}`).toBe(`${name}: ${what} ${reference}`);
+          expect(`${name}: ${what} ${typeof value}`).toBe(`${name}: ${what} number`);
+          // The text names the query and row in a failure; Object.is also tells -0 from 0.
+          if (exact) expect([`${name}: ${what} ${value}`, Object.is(value, reference)]).toEqual([`${name}: ${what} ${reference}`, true]);
           else expect(Math.abs(value - reference)).toBeLessThanOrEqual(1e-6);
         }
         seen[name] = sorted(got.map(([what]) => what));
@@ -148,12 +150,12 @@ describe('engine parity: vector score floats', () => {
       const got: Record<string, string> = {};
       for (const [name, query] of [['zero', zero], ['tiny', tiny], ['normal', normal]] as const) {
         const cosines = await engine.cosinesByChunkIds([...chunkSlug.keys()], 'embedding', query);
-        for (const [id, cos] of cosines) got[`${name} query, ${chunkSlug.get(id)}`] = String(cos);
+        for (const [id, cos] of cosines) got[`${name} query, ${chunkSlug.get(id)}`] = `${typeof cos} ${Object.is(cos, -0) ? '-0' : cos}`;
       }
       expect(got).toEqual({
-        'zero query, notes/zero': '0', 'zero query, notes/tiny': '0', 'zero query, notes/normal': '0',
-        'tiny query, notes/zero': '0', 'tiny query, notes/tiny': 'NaN', 'tiny query, notes/normal': '1',
-        'normal query, notes/zero': '0', 'normal query, notes/tiny': '1', 'normal query, notes/normal': '1',
+        'zero query, notes/zero': 'number 0', 'zero query, notes/tiny': 'number 0', 'zero query, notes/normal': 'number 0',
+        'tiny query, notes/zero': 'number 0', 'tiny query, notes/tiny': 'number NaN', 'tiny query, notes/normal': 'number 1',
+        'normal query, notes/zero': 'number 0', 'normal query, notes/tiny': 'number 1', 'normal query, notes/normal': 'number 1',
       });
       return got;
     },
