@@ -403,6 +403,29 @@ describe('engine parity: page purge reads and tombstone commands', () => {
     return out;
   });
 
+  parityTest('deletePage with ifUnchanged removes a page only while it holds the revision read (verify\'s probe cleanup)', {
+    methods: ['putPage', 'readPageSnapshot', 'deletePage'],
+  }, async (engine, backend) => {
+    await createSource(engine, backend, 'other');
+    await engine.putPage('notes/probe', note('Probe', 'The probe page.'));
+    const snapshot = (await engine.readPageSnapshot('notes/probe', { sourceId: SRC, includeDeleted: true }))!;
+    const present = async () => (await engine.readPageSnapshot('notes/probe', { sourceId: SRC, includeDeleted: true })) !== null;
+    const contentHash = snapshot.page.content_hash ?? null;
+    await engine.deletePage('notes/probe', { sourceId: SRC, ifUnchanged: { revision: 'not-the-revision', contentHash } });
+    const afterStale = await present();
+    // A null revision matches only a row with no revision (none has one once it is backfilled).
+    await engine.deletePage('notes/probe', { sourceId: SRC, ifUnchanged: { revision: null, contentHash } });
+    const afterNull = await present();
+    await engine.deletePage('notes/probe', { sourceId: 'other', ifUnchanged: { revision: snapshot.revision, contentHash } });
+    const afterOtherSource = await present();
+    await engine.deletePage('notes/probe', { sourceId: SRC, ifUnchanged: { revision: snapshot.revision, contentHash } });
+    const afterMatch = await present();
+    await engine.deletePage('notes/probe', { sourceId: SRC, ifUnchanged: { revision: snapshot.revision, contentHash } });
+    const out = { afterStale, afterNull, afterOtherSource, afterMatch };
+    expect(out).toEqual({ afterStale: true, afterNull: true, afterOtherSource: true, afterMatch: false });
+    return out;
+  });
+
   parityTest('listPageLinkStreams, listPagePurgeTombstones and listPagePurgeRows answer directly: one source or all, newest first, up to a limit, an unknown page or source empty', {
     methods: ['putPage', 'addLink', 'upsertPagePurges', 'listPageLinkStreams', 'listPagePurgeTombstones', 'listPagePurgeRows'],
   }, async (engine, backend) => {

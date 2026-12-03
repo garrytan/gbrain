@@ -566,8 +566,9 @@ syntax message.
 
 `brain.probeIdleWork(spec)` answers the consumer's idle probe (`persistence-idle-probe.ts`):
 `{ work, projection_work, projection_last, high_water }`. `spec` holds `hostId`, `excludedRoots`,
-`publishing`, `retryingTopologies`, `laneRoots`, the projection `cursor`, `abandonedBefore` and
-`foregroundPriority`. `work` is true when one of these holds:
+`publishing`, `retryingTopologies`, `laneRoots`, the projection `cursor`, `abandonedBefore`,
+`foregroundPriority` and `effectsPaused` (a maintenance pass holds the effect worker off: no effect row
+counts as due, recovering or abandoned work while it is set; writes are unaffected). `work` is true when one of these holds:
 
 - a write the claim may take (`queued`, or `deferred` with its refresh released) is claimable (the
   claim rules above, with `excludedRoots` and `laneRoots`) and is not blocked for writer pool capacity,

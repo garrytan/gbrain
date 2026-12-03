@@ -128,8 +128,8 @@ pub(crate) use fence::jsonb_time;
 pub use fence::{FactRestore, FactSourcePrefix, FenceContext, FenceTarget};
 pub use fence_overlay::{FenceOverlayIncomingRow, FenceOverlayInput, FenceRowKey};
 pub use held_cells::{HeldFenceCellKey, HeldFenceCellsInput, HeldFenceMember};
-pub use page_purges::{PagePurgeScope, PagePurgeUpsert};
 pub(crate) use page_purges::has_page_purges;
+pub use page_purges::{PagePurgeScope, PagePurgeUpsert};
 pub use privacy::{LabelledOnly, PrivacyPolicy};
 pub(crate) use privacy::{
     OwnerOnlyCache, access_id, access_readers, caller_version_hidden, chronicle_depth,

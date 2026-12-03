@@ -332,7 +332,10 @@ mod tests {
             "protocolVersion": 1, "admitterVersion": "v", "counterKeys": [], "state": "committed",
         }))
         .unwrap();
-        let id = s.insert_write_request(&input).unwrap()["id"].as_str().unwrap().to_owned();
+        let id = s.insert_write_request(&input).unwrap()["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
         let effects: crate::persistence::PublicationEffectsSpec = serde_json::from_value(json!({
             "requestId": id, "revision": null, "sourceId": "default", "sourceIncarnation": inc, "worktreeId": null,
             "effects": [{ "kind": "withdrawal-mirror", "data": { "slugs": ["notes/a"] } }],
@@ -346,7 +349,11 @@ mod tests {
             }))
             .unwrap()
         };
-        let work = |paused: bool| s.probe_idle_work(&spec(paused)).unwrap()["work"].as_bool().unwrap();
+        let work = |paused: bool| {
+            s.probe_idle_work(&spec(paused)).unwrap()["work"]
+                .as_bool()
+                .unwrap()
+        };
         assert!(work(false), "a queued effect is work");
         assert!(!work(true), "paused effects leave no effect work");
     }

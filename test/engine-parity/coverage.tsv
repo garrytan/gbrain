@@ -1152,7 +1152,7 @@ countPageCascadeRows	page_purge	yes	1	no	yes	yes	serves
 listPageVersionSourcePaths	page_purge	yes	1	no	yes	yes	serves
 listPagePurgeTombstones	page_purge	yes	2	no	yes	yes	serves
 listPagePurgeRows	page_purge	yes	2	no	yes	yes	serves
-deletePagePurgeTombstones	page_purge	yes	2	no	yes	yes	serves
+deletePagePurgeTombstones	page_purge	yes	3	no	yes	yes	serves
 deleteFactPurgesByRequests	page_purge	yes	2	no	yes	yes	serves
 deleteTakePurgesByRequests	page_purge	yes	2	no	yes	yes	serves
 deletePurgedPageTrustProposals	page_purge	yes	1	no	yes	yes	serves
@@ -1603,9 +1603,9 @@ listUnfencedFactRows	facts_purge	yes	2	no	yes	yes	serves
 listHeldFenceFactRows	facts_purge	yes	1	no	yes	yes	serves
 listWithdrawalSlugs	facts_purge	yes	5	no	yes	yes	serves
 expireFactsByWithdrawal	facts_purge	yes	9	no	yes	yes	serves
-insertFactPurge	facts_purge	yes	30	no	yes	yes	serves
-insertTakePurge	facts_purge	yes	16	no	yes	yes	serves
-upsertPagePurges	facts_purge	yes	8	no	yes	yes	serves
+insertFactPurge	facts_purge	yes	31	no	yes	yes	serves
+insertTakePurge	facts_purge	yes	17	no	yes	yes	serves
+upsertPagePurges	facts_purge	yes	9	no	yes	yes	serves
 expireFactsOfGonePages	facts_purge	yes	1	no	yes	yes	serves
 readPurgeSourceLocalPath	facts_purge	yes	2	no	yes	yes	serves
 listGitEffectsCarryingReason	facts_purge	yes	1	no	yes	yes	serves
@@ -1635,7 +1635,7 @@ countLegacyDerivedPages	facts_purge	yes	6	no	yes	yes	serves
 vacuumPurgedTables	facts_purge	yes	1	no	yes	yes	serves
 listPageProseHits	facts_purge	yes	2	no	yes	yes	serves
 readPurgeReceiptSourcePath	facts_purge	yes	1	no	yes	yes	serves
-countPagePurgeTombstones	facts_purge	yes	6	no	yes	yes	serves
+countPagePurgeTombstones	facts_purge	yes	7	no	yes	yes	serves
 readDeletePageRequest	facts_purge	yes	1	no	yes	yes	serves
 listPurgeEffects	facts_purge	yes	3	no	yes	yes	serves
 countPurgeFingerprintResidue	facts_purge	yes	2	no	yes	yes	serves

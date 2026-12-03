@@ -5008,7 +5008,7 @@
         {
           "category": "brain",
           "elapsed_ms": "<volatile>",
-          "message": "3 retrieval-affecting file(s) changed since HEAD: src/core/embedding.ts, src/core/search/mode-advice.ts, src/core/search/slot-history.ts. Re-run `gbrain eval run-all` after committing these changes.",
+          "message": "No retrieval-affecting files changed in working tree.",
           "name": "eval_drift",
           "priority": "hygiene",
           "status": "ok"

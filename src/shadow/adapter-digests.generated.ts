@@ -165,7 +165,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/effect-scans.ts", "fe9b407603083421ac8925dd7e77485e70b23b8706be6e2005922a281b0d4284"],
 
-  ["store-members/effect-worker.ts", "a3b9abd623ebaf8fe3902648232e82641152afb528f0804ed62d0782886d47a7"],
+  ["store-members/effect-worker.ts", "221ff9906ea40ef59e9780b6fc14ac7db1b5c1ec840e9999f0e3d33d216e81a3"],
 
   ["store-members/embed-stale-work.ts", "9ef740719a3fdd67aa0cd8a92b03a83fe53fe3d3c515265a6a5b1298402ebc64"],
 
@@ -397,7 +397,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/page-purge-sweep.ts", "20320444feb2c6d47cb5043ab9fe6182521c4d843e4a63b4f11b8f1a73e45c6f"],
 
-  ["store-members/page-purge.ts", "bd6e4037fd1b8c5f6c8df27066a0c5d63d3e3e11303462d380be7be6f8efa761"],
+  ["store-members/page-purge.ts", "99e8596686f7936054a0f605f3e1022b789ed6d4dc00a877ffa9d0c7767efb1c"],
 
   ["store-members/page-spend.ts", "d62c721aeee6856328ba6534ec540d77529cebc1a5a7ab2de8b84322cc4f9410"],
 
@@ -405,7 +405,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/page-visibility.ts", "c5ac404a9e787eb77499692286216ccdf0ab891947b239ab32ecd0084a9ffdfe"],
 
-  ["store-members/pages.ts", "fa4f86805c44cc02ea328f83e8f0ac30ddd324aee67fff62ce0b5d2ae224cf3a"],
+  ["store-members/pages.ts", "33bb92b7f9271d1c69d6417d3097708775ad09358a8390d75372e962d4086121"],
 
   ["store-members/persistence-admission.ts", "13ddb7af1960723c4ab593499d2b83f78c28cbd5b67a54fba432082b1cffbae2"],
 

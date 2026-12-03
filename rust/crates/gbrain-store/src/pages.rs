@@ -3512,7 +3512,9 @@ mod tests {
         store
             .delete_page_if_unchanged("a", None, Some("stale"), None)
             .unwrap();
-        store.delete_page_if_unchanged("a", None, None, None).unwrap();
+        store
+            .delete_page_if_unchanged("a", None, None, None)
+            .unwrap();
         store
             .delete_page_if_unchanged("a", Some("other"), Some(&revision), None)
             .unwrap();
