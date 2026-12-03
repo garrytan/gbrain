@@ -25,11 +25,13 @@ The seed copies `guest_promotions` rows after the pages (seed/privacy.rs) and ra
 the shadow follower removes a row by its `id` and its link tuple. The store keeps one record per tuple, so when the
 primary holds several rows of one tuple (a brain that skipped the unique index, which v314 does when it finds
 duplicates), a deleted row takes the record away only if no other stored row holds the tuple; else the record stays and
-names the smallest remaining row. An entry written before the identity carried the tuple finds the tuple from the record that names its row, and
-counts every other entry with no tuple as a possible holder, whatever record names its row (a build before 767d41f457
-handed a deleted row's record to a row with no tuple of another promotion), so a duplicate promotion is not lost on a
-delete before a reconcile pass. Until one gives every entry its tuple, the record can stay longer than the primary's
-rows hold it, never shorter.
+names the smallest remaining row. An entry written before the identity carried the tuple finds its tuple from every
+record that names its row, and counts every other entry with no tuple as a possible holder, whatever record names its
+row (a build before 767d41f457 handed a deleted row's record to a row with no tuple of another promotion, so two records
+can name one row), so a duplicate promotion is not lost on a delete before a reconcile pass. A record kept only because
+some entry had no tuple is marked; after each follow call on the relation every marked record is judged again against
+the entries the call left, so a batch or a reconcile that gives the last such entries their tuple takes it away. Until
+then, the record can stay longer than the primary's rows hold it, never shorter.
 A follow replay is generation-aware: a row replayed at an older generation than the row whose record holds the tuple does not
 replace that record's promoter, time or request (its digest entry is still stored, so it holds the tuple when the newer row
 is deleted); a row replayed at a newer generation does.

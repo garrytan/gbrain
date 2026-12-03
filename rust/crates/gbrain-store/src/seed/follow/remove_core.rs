@@ -396,28 +396,46 @@ fn remove_guest_promotion(tx: &mut dyn KvWrite, id: &Identity, _: Mode) -> Resul
         let holder = holder_of(&entries, &tuple);
         return remove_promotion_at(tx, promotion, tuple.0, &tuple.1, &tuple.2, holder);
     }
-    // An entry with no tuple: the record that names its row gives the tuple it held. That name is no proof (an older
-    // build handed records to rows of another promotion), so the row may also hold any marked record, each checked
-    // without it. A row being replaced is stored again at once, so a record its new version holds comes back naming it.
-    let own = records
-        .iter()
-        .find(|(_, r)| r.id == promotion)
-        .map(|(t, _)| t.clone());
+    // An entry with no tuple: a record that names its row gives a tuple it held. That name is no proof (an older build
+    // handed records to rows of another promotion, so more than one record may name the row), so every record that
+    // names it is checked without it, and so is every marked record, which the row may also hold. A row being replaced
+    // is stored again at once, so a record its new version holds comes back naming it.
     let mut removed = false;
-    if let Some(tuple) = &own {
-        let holder = holder_of(&entries, tuple);
-        removed |= remove_promotion_at(tx, promotion, tuple.0, &tuple.1, &tuple.2, holder)?;
-    }
     for (tuple, record) in records
         .iter()
-        .filter(|(t, r)| r.holder_unproven && Some(t) != own.as_ref())
+        .filter(|(_, r)| r.id == promotion || r.holder_unproven)
     {
         let holder = holder_of(&entries, tuple);
-        if holder != Holder::Unproven {
+        if record.id == promotion || holder != Holder::Unproven {
             removed |= remove_promotion_at(tx, record.id, tuple.0, &tuple.1, &tuple.2, holder)?;
         }
     }
     Ok(removed)
+}
+
+/// After a follow call on `guest_promotions`, each marked record is judged against the entries the call left: a call
+/// that removes or replaces several rows judges each against entries the others have not rewritten yet, and a reconcile
+/// gives entries their tuple without removing anything, so a mark no remaining row can hold would otherwise stay.
+pub(super) fn sweep_marked_promotions(tx: &mut dyn KvWrite) -> Result<()> {
+    use crate::guest_promotions::remove_promotion_at;
+    let records = crate::guest_promotions::stored_promotions(&*tx)?;
+    if !records.iter().any(|(_, r)| r.holder_unproven) {
+        return Ok(());
+    }
+    let mut entries = Vec::new();
+    super::for_each_entry(&*tx, "guest_promotions", &mut |_, entry| {
+        if let Some(n) = number::<u64>(&entry.identity, "id") {
+            entries.push((n, entry_tuple(&entry.identity)));
+        }
+        true
+    })?;
+    for (tuple, record) in records.iter().filter(|(_, r)| r.holder_unproven) {
+        let holder = holder_of(&entries, tuple);
+        if holder != Holder::Unproven {
+            remove_promotion_at(tx, record.id, tuple.0, &tuple.1, &tuple.2, holder)?;
+        }
+    }
+    Ok(())
 }
 
 type Tuple = (u64, String, String);
