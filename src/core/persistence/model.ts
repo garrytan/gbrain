@@ -48,7 +48,8 @@ export interface WriteAuthority {
    * Whether a remote request read as the brain owner (CallerAccess.owner) when it was admitted. A stored write reads
    * owner-only lineage as the owner only while the live owner checks hold, and never when this is false, so a key bound
    * to the owner after admission, or a request that could not read the owner policy, gains no owner reads at storage.
-   * Absent on writes admitted before it was recorded; those are judged by the live owner checks alone.
+   * Absent on writes admitted before it was recorded; an owner page write (ownerWrite) is judged as the owner, and any
+   * other is judged both ways and refused for resubmission (write_resubmit_required) when a page reads differently.
    */
   ownerReads?: boolean;
   databaseOnlyReason?: 'subagent_sandbox' | 'disabled_by_config' | 'no_repo_configured' | 'relative_root' | 'connector_database' | 'unbound_source' | 'overwrite_restore' | 'detached' | 'private_derived' | 'entity_page_missing' | 'foreign_checkout';

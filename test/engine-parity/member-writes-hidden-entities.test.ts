@@ -380,9 +380,8 @@ describe('a member\'s calls that find a private page by name or by subject', () 
   }, async (engine) => {
     const CHILD = 'people/child-example';
     const OWNER_KEY = 'tok-owner-ceiling';
-    const PLAIN = 'people/plain-example';
+    const ABSENT = 'people/absent-example';
     await put(engine, CHILD, { household_role: 'child' }, { title: 'Child Example' });
-    await put(engine, PLAIN, { household_role: 'adult' }, { title: 'Plain Example' });
     await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('vault', 'vault', '{"owner_only":true}'::jsonb)`);
     const [origin] = await engine.executeRaw<{ id: number }>(`INSERT INTO pages (slug, type, title, source_id) VALUES ('notes/vault-origin', 'note', 'Vault origin', 'vault') RETURNING id`);
     const [child] = await engine.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE slug = $1 AND source_id = 'default'`, [CHILD]);
@@ -401,10 +400,12 @@ describe('a member\'s calls that find a private page by name or by subject', () 
       hidden[list] = { notOwner: await storedWriterCannotRead(engine, { ...authority, ownerReads: false }, 'default', CHILD),
         owner: await storedWriterCannotRead(engine, { ...authority, ownerReads: true }, 'default', CHILD),
         previousFormat: await storedWriterCannotRead(engine, authority, 'default', CHILD).catch((e: { code?: string }) => e.code ?? 'threw'),
-        previousFormatPlain: await storedWriterCannotRead(engine, authority, 'default', PLAIN).catch((e: { code?: string }) => e.code ?? 'threw') };
+        previousFormatAbsent: await storedWriterCannotRead(engine, authority, 'default', ABSENT).catch((e: { code?: string }) => e.code ?? 'threw'),
+        previousFormatOwnerWrite: await storedWriterCannotRead(engine, { ...authority, ownerWrite: `member:${FIXTURE_OWNER}` }, 'default', CHILD).catch((e: { code?: string }) => e.code ?? 'threw') };
     }
-    // A write with no record of its request's owner read is held when the answer depends on it, and judged as usual when not.
-    const expected = { notOwner: true, owner: false, previousFormat: 'write_resubmit_required', previousFormatPlain: false };
+    // A write with no record of its request's owner read is held when the answer depends on it, judged as usual when it
+    // does not (a page that does not exist), and judged as the owner when it is an owner page write recorded at admission.
+    const expected = { notOwner: true, owner: false, previousFormat: 'write_resubmit_required', previousFormatAbsent: false, previousFormatOwnerWrite: false };
     expect(hidden).toEqual({ listed: expected, emptyList: expected });
     return hidden;
   });

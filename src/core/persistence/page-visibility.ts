@@ -113,7 +113,10 @@ export async function authorizePageVisibility(engine: VisibilityEngine, authorit
  * and so is the owner speaking for an audience of itself alone while its live may_act_for still covers that audience.
  * Both read owner-only lineage, as their request-time reads did (the caller access owner flag), whether or not an
  * owner-only source is still registered, and never when the request did not read as the owner (WriteAuthority.ownerReads).
- * No row reads as not hidden.
+ * A write admitted before requests recorded that (no ownerReads) is judged as the owner when it is an owner page write
+ * (ownerWrite, recorded at admission), and otherwise both ways; when the answers differ its
+ * admission cannot tell which one its reply named, so it is refused with write_resubmit_required and a resubmission,
+ * admitted afresh, decides. No row reads as not hidden.
  */
 export async function storedWriterCannotRead(engine: VisibilityEngine, authority: WriteAuthority, sourceId: string, slug: string): Promise<boolean> {
   if (!authority.remote) return false;
@@ -121,18 +124,27 @@ export async function storedWriterCannotRead(engine: VisibilityEngine, authority
   const held = await writerReadPolicy(engine, authority, policy.restricted);
   // One resolution of the audience decides both the override and the identities the policy reads.
   const identities = policy.restricted ? held.identities : await writerIdentities(engine, authority);
-  // The request's owner read is the ceiling: a write whose request did not read as the owner never does here. A write
-  // admitted before requests recorded it (no ownerReads) is judged by the live owner checks alone.
-  const ceiling = authority.ownerReads !== false;
-  const selfAudience = ceiling && Array.isArray(authority.actingFor) && await storedWriterReadsHeld(engine, authority)
-    && identities.every(identity => identity.length > 0);
-  const ownerWrite = ceiling && !selfAudience && await storedOwnerWrite(engine, authority);
-  const hide = ((authority.excludePrivate ?? true) || !policy.privacyRelaxed) && !(selfAudience || ownerWrite);
-  const ownerReads = ceiling && (selfAudience || ownerWrite || await storedOwnerSpeaksForItself(engine, authority));
-  const writer = held.owner !== ownerReads ? { ...held, owner: ownerReads } : held;
-  const [row] = await engine.readLinkTargetPages(sourceId, [slug], writer);
-  if (row) return !(row.readable && (!hide || row.visible));
-  return engine.readPageHiddenFromWriter(sourceId, slug, writer, hide);
+  // The request's owner read is the ceiling: a write whose request did not read as the owner never does here.
+  const judge = async (ceiling: boolean): Promise<boolean> => {
+    const selfAudience = ceiling && Array.isArray(authority.actingFor) && await storedWriterReadsHeld(engine, authority)
+      && identities.every(identity => identity.length > 0);
+    const ownerWrite = ceiling && !selfAudience && await storedOwnerWrite(engine, authority);
+    const hide = ((authority.excludePrivate ?? true) || !policy.privacyRelaxed) && !(selfAudience || ownerWrite);
+    const ownerReads = ceiling && (selfAudience || ownerWrite || await storedOwnerSpeaksForItself(engine, authority));
+    const writer = held.owner !== ownerReads ? { ...held, owner: ownerReads } : held;
+    const [row] = await engine.readLinkTargetPages(sourceId, [slug], writer);
+    if (row) return !(row.readable && (!hide || row.visible));
+    return engine.readPageHiddenFromWriter(sourceId, slug, writer, hide);
+  };
+  if (authority.ownerReads !== undefined) return judge(authority.ownerReads);
+  // A previous-format owner page write (ownerWrite) carries its own admission evidence: the request read the owner policy
+  // and spoke for the owner itself.
+  if (authority.ownerWrite) return judge(true);
+  const [asOwner, asOther] = [await judge(true), await judge(false)];
+  if (asOwner === asOther) return asOwner;
+  throw opError('write_resubmit_required',
+    'This write was queued before the brain recorded whether its request read as the owner, and a page it names reads differently either way, so nothing was written.',
+    'Send the same write again; it is admitted afresh and placed from what the new request reads.');
 }
 
 /** The read policy a stored remote write's writer is held to, re-resolved live, as gathered inputs (renderWriterReadPolicy renders them): the writer's identities, folder access, owner record and labelled-only grant.

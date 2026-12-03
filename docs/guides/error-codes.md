@@ -9123,6 +9123,16 @@ Reasons: `lifetime_ids`, `terminal_bytes`.
 
 More: [docs/guides/write-refusals.md#write_quota_insufficient](../../docs/guides/write-refusals.md#write_quota_insufficient)
 
+### write_resubmit_required
+
+<a id="write_resubmit_required"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| A household write queued before the brain recorded whether its request read as the owner named a page that reads differently either way, so its placement could not be decided and nothing was written. | A household record is placed from the subject pages its writer can read; a write admitted before that fact was recorded cannot show which reading its reply used, so it is held rather than placed wider or narrower than the reply named. | Send the same write again; it is admitted afresh and placed from what the new request reads. | agent | `repeat the read that failed` | 1 | yes |
+
+More: [docs/guides/household.md#write_resubmit_required](../../docs/guides/household.md#write_resubmit_required)
+
 ### write_scope_refused
 
 <a id="write_scope_refused"></a>
