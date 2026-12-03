@@ -146,6 +146,18 @@ pub(crate) fn forget_scope(table: &Mutex<ScopeTable>, handle: &str) {
         .forget(handle);
 }
 
+/// The answer of a session's revalidation, with the handle dealt with: a refusal drops it.
+fn settle_check(
+    table: &Mutex<ScopeTable>,
+    handle: &str,
+    checked: Result<(), StoreError>,
+) -> Result<(), StoreError> {
+    if checked.is_err() {
+        forget_scope(table, handle);
+    }
+    checked
+}
+
 impl Brain {
     /// The scope of a live session `handle` minted on this handle's current store since the last close, for a
     /// transaction that re-checks it inside itself (`beginTransaction`'s `scopeHandle`). A dead handle refuses.
@@ -195,10 +207,7 @@ impl Brain {
                 .unwrap_or_else(|e| e.into_inner())
                 .get(&handle, id, closes)
                 .ok_or_else(refused)?;
-            if let Err(e) = scope.revalidate(s) {
-                forget_scope(&table, &handle);
-                return Err(e);
-            }
+            settle_check(&table, &handle, scope.revalidate(s))?;
             Ok(json!({}))
         })
     }
