@@ -1338,6 +1338,7 @@ test/retrieval-coverage-notices.test.ts
 test/rust-cli-put.test.ts
 test/rust-derived-generations.test.ts
 test/rust-fence-generations.test.ts
+test/rust-fresh-init-e2e.serial.test.ts
 test/rust-generation-fence-evidence.test.ts
 test/rust-generation-fence-restore.test.ts
 test/rust-generation-managed.test.ts
