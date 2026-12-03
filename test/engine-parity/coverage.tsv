@@ -179,7 +179,7 @@ getPage	pages	yes	392	yes	yes	yes	serves
 readPageSnapshot	pages	yes	161	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	11	no	yes	yes	serves
 lockPageKeys	pages	yes	20	no	yes	yes	serves
-putPage	pages	yes	1698	yes	yes	yes	serves
+putPage	pages	yes	1699	yes	yes	yes	serves
 findDuplicatePage	pages	yes	2	no	yes	yes	serves
 findDuplicatePages	pages	yes	2	no	yes	yes	serves
 deletePage	pages	yes	54	yes	yes	yes	serves
@@ -835,7 +835,7 @@ refreshPageBody	sync_aliases	yes	2	no	yes	yes	serves
 updatePageContextualRetrievalState	sync_aliases	yes	4	no	yes	yes	serves
 migrateFactsToCanonical	sync_aliases	yes	2	no	yes	yes	serves
 getConfig	config	yes	69	no	yes	yes	serves
-setConfig	config	yes	174	no	yes	yes	serves
+setConfig	config	yes	176	no	yes	yes	serves
 unsetConfig	config	yes	4	no	yes	yes	serves
 listConfigKeys	config	yes	7	no	yes	yes	serves
 getAllConfig	config	yes	2	no	yes	yes	serves
@@ -1445,7 +1445,7 @@ readAgentClientSpend	minion_queue	yes	2	no	yes	yes	serves
 readOauthClient	minion_queue	yes	33	no	yes	yes	serves
 listOauthClients	minion_queue	yes	8	no	yes	yes	serves
 patchOauthClient	minion_queue	yes	4	no	yes	yes	serves
-insertAccessToken	minion_queue	yes	59	no	yes	yes	serves
+insertAccessToken	minion_queue	yes	61	no	yes	yes	serves
 findActiveAccessTokens	minion_queue	yes	3	no	yes	yes	serves
 setAccessTokenMinTrust	minion_queue	yes	2	no	yes	yes	serves
 readLiveAccessTokenScope	minion_queue	yes	2	no	yes	yes	serves
@@ -2208,7 +2208,7 @@ manualLinkStore	write_misc	no	0	no	-	-	-
 runSyncStatement	write_misc	yes	33	no	yes	yes	serves
 listAppliedPolicyRevisions	write_misc	yes	6	no	yes	yes	serves
 readLiveMember	write_misc	yes	13	no	yes	yes	serves
-readFolderAccess	write_misc	yes	17	no	yes	yes	serves
+readFolderAccess	write_misc	yes	18	no	yes	yes	serves
 readMayActFor	write_misc	yes	4	no	yes	yes	serves
 readJobPrincipal	write_misc	yes	6	no	yes	yes	serves
 readAudiencePrincipals	write_misc	yes	5	no	yes	yes	serves
@@ -2245,7 +2245,7 @@ switchAccessMigration	write_misc	yes	4	no	yes	yes	serves
 listAccessPolicySources	write_misc	yes	1	no	yes	yes	serves
 countPeopleFolderPages	write_misc	yes	1	no	yes	yes	serves
 countOpenPages	write_misc	yes	4	no	yes	yes	serves
-readAccessMembers	write_misc	yes	22	no	yes	yes	serves
+readAccessMembers	write_misc	yes	23	no	yes	yes	serves
 readAccessCredentials	write_misc	yes	6	no	yes	yes	serves
 listOwnerCredentialRows	write_misc	yes	3	no	yes	yes	serves
 insertPinnedQuestion	write_misc	yes	4	no	yes	yes	serves
