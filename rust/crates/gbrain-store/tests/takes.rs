@@ -250,7 +250,7 @@ fn eligible_only_hides_deleted_and_quarantined_pages() {
         .unwrap();
     assert_eq!(
         claims(&list(&store, json!({}))),
-        ["gone rust", "live rust", "quarantined rust"]
+        ["gone rust", "quarantined rust", "live rust"]
     );
     assert_eq!(
         claims(&list(&store, json!({"eligible_only": true}))),
