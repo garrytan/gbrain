@@ -419,6 +419,39 @@ describeAddon('the brain host\'s own serve --http on a multi-user Rust brain: me
     } finally { session.release(); }
   });
 
+  // The engine's getPage in a member's session applies the member's private-page policy whatever the call asks: a caller
+  // that leaves excludePrivate out or sends false (in-process code, not the served wire, which already forces it) gets the same
+  // answer as one that sends true. The owner outside any member session still reads every page.
+  test('inside a member\'s session the engine\'s own getPage hides pages the member may not read, whatever excludePrivate says', async () => {
+    const addon = await loadRustArmAddon();
+    const seen: Record<string, boolean> = {};
+    for (const [secret, member, slug] of [['secret-bob', 'bob-example', 'notes/secret'], ['secret-alice', 'alice-example', 'notes/secret'], ['secret-alice', 'alice-example', 'notes/bob']] as const) {
+      const session = await openPrincipalSession(engine.openStore('host-member-reads'), secret, addon);
+      try {
+        for (const [label, opts] of [['absent', undefined], ['empty', {}], ['false', { excludePrivate: false }], ['true', { excludePrivate: true }]] as const) {
+          const got = await session.run('get_page', { readOnly: true }, () => engine.getPage(slug, opts as never));
+          seen[`${member} ${slug} ${label}`] = got !== null && got !== undefined;
+        }
+        const open = await session.run('get_page', { readOnly: true }, () => engine.getPage('notes/open', {}));
+        seen[`${member} notes/open empty`] = open !== null && open !== undefined;
+      } finally { session.release(); }
+    }
+    const expected: Record<string, boolean> = {};
+    for (const [member, slug] of [['bob-example', 'notes/secret'], ['alice-example', 'notes/secret'], ['alice-example', 'notes/bob']]) {
+      for (const label of ['absent', 'empty', 'false', 'true']) expected[`${member} ${slug} ${label}`] = false;
+      expected[`${member} notes/open empty`] = true;
+    }
+    expect(seen).toEqual(expected);
+    // Controls: the owner outside a member session reads both pages, and bob-example reads his own page in his session.
+    expect((await engine.getPage('notes/secret', {}))?.title).toBe('Secret');
+    expect((await engine.getPage('notes/bob', { excludePrivate: false } as never))?.title).toBe('Bob');
+    const bob = await openPrincipalSession(engine.openStore('host-member-reads'), 'secret-bob', addon);
+    try {
+      const own = await bob.run('get_page', { readOnly: true }, () => engine.getPage('notes/bob', {}));
+      expect(own?.title).toBe('Bob');
+    } finally { bob.release(); }
+  }, 120_000);
+
   // A member's read in the session is logged as the ordinary path logs it, so `gbrain access who-read` names the member.
   test('alice-example\'s read in her session appears in gbrain access who-read for that page', async () => {
     const r = await callMcp('secret-alice', 'get_page', { slug: 'notes/open' });
