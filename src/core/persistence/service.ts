@@ -375,8 +375,8 @@ async function readProgress(engine: BrainEngine, id: string, remaining: number):
   })]).finally(() => { if (timer) clearTimeout(timer); });
 }
 /** Compatibility form of `awaitWrite`: the latest row, terminal or still pending. */
-export async function waitForWrite(engine: BrainEngine, row: WriteRequest, config: GBrainConfig, waitMs = 5000): Promise<WriteRequest> {
-  return (await awaitWrite(engine, row, config, { waitMs })).row;
+export async function waitForWrite(engine: BrainEngine, row: WriteRequest, config: GBrainConfig, waitMs = 5000, signal?: AbortSignal): Promise<WriteRequest> {
+  return (await awaitWrite(engine, row, config, { waitMs, ...(signal ? { signal } : {}) })).row;
 }
 /**
  * #6007: wait for several admitted writes against one deadline. Every row waits at once, so each one's consumer handoff is registered

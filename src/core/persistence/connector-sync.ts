@@ -868,15 +868,15 @@ export class ManagedConnectorSync {
   private remainingWait(): number {
     return Math.max(0, connectorWaitBudget.ms - WAIT_RESERVE_MS - this.waitCharged);
   }
-  private async budgetedWait(row: WriteRequest, cap = ITEM_WAIT_MS): Promise<WriteRequest> {
-    if (isTerminal(row)) return row;
+  private async budgetedWait(row: WriteRequest, cap = ITEM_WAIT_MS, signal?: AbortSignal): Promise<WriteRequest> {
+    if (isTerminal(row) || signal?.aborted) return row;
     const remaining = this.remainingWait();
     const waitMs = remaining > 0 ? Math.min(cap, remaining + COMMIT_GRACE_MS) : 0;
     const started = performance.now();
-    const done = await waitForWrite(this.engine, row, loadConfig() ?? { engine: this.engine.kind }, waitMs);
+    const done = await waitForWrite(this.engine, row, loadConfig() ?? { engine: this.engine.kind }, waitMs, signal);
     const elapsed = performance.now() - started;
     // A write that commits inside the grace is free; a wait that ends without progress spends its whole allowance.
-    this.waitCharged += isTerminal(done) ? Math.max(0, elapsed - COMMIT_GRACE_MS) : Math.max(elapsed, waitMs);
+    this.waitCharged += isTerminal(done) || signal?.aborted ? Math.max(0, elapsed - COMMIT_GRACE_MS) : Math.max(elapsed, waitMs);
     return done;
   }
   /** Re-read outstanding receipts: committed ones drop out, failed ones join the pending set for the next run. */
@@ -899,13 +899,13 @@ export class ManagedConnectorSync {
       pending.row = row;
     }
   }
-  /** Waits, within the run's budget, for every outstanding receipt. */
-  async drainPending(): Promise<void> {
+  /** Waits, within the run's budget, for outstanding receipts (all, or those matching `opts.slugs`). */
+  async drainPending(opts?: { slugs?: ReadonlySet<string>; signal?: AbortSignal }): Promise<void> {
+    const next = () => [...this.pendingRows.values()].find(p => !opts?.slugs || opts.slugs.has(p.entry.itemRef));
+    if (!next() || opts?.signal?.aborted) return;
     await this.refreshPending();
-    while (this.pendingRows.size && this.remainingWait() > 0) {
-      const [oldest] = this.pendingRows.values();
-      await this.budgetedWait(oldest.row, this.remainingWait() + COMMIT_GRACE_MS);
-      await this.refreshPending();
+    for (let p = next(); p && !opts?.signal?.aborted && this.remainingWait() > 0; p = next()) {
+      await this.budgetedWait(p.row, this.remainingWait() + COMMIT_GRACE_MS, opts?.signal); await this.refreshPending();
     }
   }
   pendingSlugs(): Set<string> { return new Set([...this.pendingRows.values()].map(p => p.entry.itemRef)); }

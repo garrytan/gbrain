@@ -31,7 +31,8 @@ import { CalendarClient, calendarUnreadableStatus, CONTACT_PERSON_FIELDS, Google
 import { calendarRelPath, contactIdSlug, personSlugFromContact, renderCalendarEventPage, renderPersonPage } from './google-render.ts';
 import { contactHoldKey, DEFAULT_CALENDAR_ID, eventHoldKey, type CalendarEventData, type ContactData, type GoogleSourceState } from './types.ts';
 import { deletePageByRelPath, importRendered, markPartial, type ActivePack, type GoogleSyncDeps, type GoogleSyncSummary } from './sweep-shared.ts';
-import { identityLinksOn, linkGoogleContacts, unlinkGoogleContactPage } from './contact-identity.ts';
+import { readIdentityReviews } from '../apple-contacts/identity-match.ts';
+import { identityLinksOn, linkGoogleContacts, unlinkGoogleContactPage, type ContactLinkCounts } from './contact-identity.ts';
 
 // ── Contacts sweep ───────────────────────────────────────────────────────────
 
@@ -42,6 +43,49 @@ export const CONTACT_RELIST_PAGES_PER_RUN = 10;
  * The contacts sweep, then, when google_contacts.identity_links is on (google/contact-identity.ts), the identity links
  * of the contact pages it wrote and of those waiting for the owner.
  */
+async function linkContactBatch(
+  deps: GoogleSyncDeps,
+  slugs: Iterable<string>,
+  opts: { includeReviews: boolean },
+): Promise<{ aborted: boolean; held: boolean; counts: ContactLinkCounts }> {
+  const zero: ContactLinkCounts = { contacts: 0, linked: 0, already_linked: 0, waiting: 0, name_disagrees: 0, no_match: 0, rejected: 0, ignored: 0, other_writer: 0, unlinked: 0 };
+  const batch = new Set(slugs);
+  if (deps.opts.signal?.aborted) return { aborted: true, held: false, counts: zero };
+  if (!batch.size && !opts.includeReviews) return { aborted: false, held: false, counts: zero };
+  let held = false;
+  let pendingSlugs: ReadonlySet<string> | undefined;
+  if (deps.managed) {
+    const initialPending = deps.managed.pendingSlugs?.();
+    if (!initialPending || initialPending.size > 0) {
+      const targets = new Set(batch);
+      if (opts.includeReviews) {
+        for (const r of await readIdentityReviews(deps.engine, deps.sourceId)) targets.add(r.slug);
+      }
+      const toDrain = initialPending ? new Set([...targets].filter(s => initialPending.has(s))) : targets;
+      if (toDrain.size > 0) {
+        await deps.managed.drainPending?.({ slugs: toDrain, signal: deps.opts.signal });
+        if (deps.opts.signal?.aborted) return { aborted: true, held: false, counts: zero };
+        const after = deps.managed.pendingSlugs?.();
+        if (after && after.size > 0) {
+          pendingSlugs = after;
+          for (const slug of targets) {
+            if (after.has(slug)) { held = true; break; }
+          }
+        }
+      }
+    }
+  }
+  const counts = await linkGoogleContacts(deps.engine, deps.sourceId, {
+    apply: true,
+    slugs: batch,
+    includeReviews: opts.includeReviews,
+    skipSlugs: pendingSlugs,
+    signal: deps.opts.signal,
+    onProgress: (slug) => deps.tick(`contact-link ${slug}`),
+  });
+  return { aborted: Boolean(counts.aborted || deps.opts.signal?.aborted), held, counts };
+}
+
 export async function sweepContacts(
   deps: GoogleSyncDeps,
   people: PeopleClient,
@@ -52,35 +96,35 @@ export async function sweepContacts(
   holds?: ConnectorHoldSession,
   checkpoint: () => Promise<void> = async () => {},
 ): Promise<void> {
+  const linkOn = !deps.opts.signal?.aborted && await identityLinksOn(deps.engine);
   const touched = new Set<string>();
-  const commitCursor = await sweepContactList(deps, people, state, activePack, summary, countedSlugs, holds, checkpoint, touched);
+  const totals = { contacts: 0, linked: 0, unlinked: 0, waiting: 0 };
+  const addCounts = (c: ContactLinkCounts) => {
+    totals.contacts += c.contacts; totals.linked += c.linked; totals.unlinked += c.unlinked; totals.waiting += c.waiting;
+  };
+  let stoppedEarly = false;
+  const onPageComplete = linkOn
+    ? async (pageTouched: Set<string>): Promise<boolean> => {
+        const res = await linkContactBatch(deps, pageTouched, { includeReviews: false });
+        addCounts(res.counts);
+        if (res.aborted || res.held) { stoppedEarly = true; return false; }
+        return true;
+      }
+    : undefined;
+  const commitCursor = await sweepContactList(deps, people, state, activePack, summary, countedSlugs, holds, checkpoint, touched, onPageComplete);
   if (deps.opts.signal?.aborted) return;
-  if (!await identityLinksOn(deps.engine)) {
+  if (!linkOn) {
     commitCursor?.();
     return;
   }
-  let holdCursor = false;
-  let pendingSlugs: ReadonlySet<string> | undefined;
-  if (deps.managed) {
-    await deps.managed.drainPending?.();
-    if (deps.opts.signal?.aborted) return;
-    const pending = deps.managed.pendingSlugs?.();
-    if (pending && pending.size > 0) {
-      pendingSlugs = pending;
-      for (const slug of touched) {
-        if (pending.has(slug)) { holdCursor = true; break; }
-      }
-    }
+  let holdCursor = stoppedEarly;
+  if (!stoppedEarly) {
+    const tail = await linkContactBatch(deps, touched, { includeReviews: true });
+    addCounts(tail.counts);
+    if (tail.aborted) return;
+    if (tail.held) holdCursor = true;
   }
-  const links = await linkGoogleContacts(deps.engine, deps.sourceId, {
-    apply: true,
-    slugs: touched,
-    skipSlugs: pendingSlugs,
-    signal: deps.opts.signal,
-    onProgress: (slug) => deps.tick(`contact-link ${slug}`),
-  });
-  if (links.aborted || deps.opts.signal?.aborted) return;
-  if (links.contacts) deps.log(`[google] contacts identity links: ${links.linked} linked, ${links.unlinked} unlinked, ${links.waiting} waiting for the owner (gbrain sync status --source ${deps.sourceId})`);
+  if (totals.contacts) deps.log(`[google] contacts identity links: ${totals.linked} linked, ${totals.unlinked} unlinked, ${totals.waiting} waiting for the owner (gbrain sync status --source ${deps.sourceId})`);
   if (!holdCursor) commitCursor?.();
 }
 
@@ -94,6 +138,7 @@ async function sweepContactList(
   holds: ConnectorHoldSession | undefined,
   checkpoint: () => Promise<void>,
   touched: Set<string>,
+  onPageComplete?: (pageTouched: Set<string>) => Promise<boolean>,
 ): Promise<(() => void) | null> {
   const signal = deps.opts.signal ? { signal: deps.opts.signal } : {};
   // #6324: a syncToken is only valid with the request parameters that minted
@@ -110,13 +155,13 @@ async function sweepContactList(
   const syncToken = deps.opts.full || maskChanged || resumeToken ? null : state.contacts_sync_token;
   if (maskChanged && state.contacts_sync_token && !deps.opts.full && !resumeToken) deps.log('[google] contacts field mask changed; full re-list');
   let groupNames: Record<string, string> | null = null;
-  const sweep = () => ({ activePack, summary, countedSlugs, touched, groupNames: groupNames ?? state.contact_groups ?? {} });
+  const sweep = (target: Set<string> = touched) => ({ activePack, summary, countedSlugs, touched: target, groupNames: groupNames ?? state.contact_groups ?? {} });
   // A re-list that passed a failing contact not yet held stays blocked until it ends, so its sync token is never saved.
   let blocked = relist?.blocked === true;
   // One listed batch through the holds; false when the run was aborted part-way.
-  const apply = async (contacts: ContactData[]): Promise<boolean> => {
+  const apply = async (contacts: ContactData[], target: Set<string> = touched): Promise<boolean> => {
     groupNames ??= contacts.some((c) => !c.deleted && c.groups.length > 0) ? await resolveContactGroups(deps, people, state) : null;
-    const ctx = sweep();
+    const ctx = sweep(target);
     for (const c of contacts) {
       if (deps.opts.signal?.aborted) return false;
       const item = { key: contactHoldKey(c.resourceName), version: c.etag ?? null, title: c.displayName };
@@ -161,12 +206,15 @@ async function sweepContactList(
         blocked = false;
         page = await people.listConnectionsPage(pageToken = null, signal);
       }
-      if (!await apply(page.contacts)) return null;
+      const pageTouched = new Set<string>();
+      if (!await apply(page.contacts, pageTouched)) return null;
       if (!page.nextPageToken) {
+        for (const slug of pageTouched) touched.add(slug);
         nextSyncToken = page.nextSyncToken;
         listed = true;
         continue;
       }
+      if (onPageComplete && !await onPageComplete(pageTouched)) return null;
       pageToken = page.nextPageToken;
       // A managed lease cannot write once aborted.
       if (deps.opts.signal?.aborted) continue;

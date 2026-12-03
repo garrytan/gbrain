@@ -96,14 +96,15 @@ export async function contactPages(engine: BrainEngine, sourceId: string, slugs:
 export async function linkGoogleContacts(
   engine: BrainEngine,
   sourceId: string,
-  opts: { apply: boolean; slugs?: Iterable<string>; skipSlugs?: ReadonlySet<string>; listReviews?: boolean; signal?: AbortSignal; onProgress?: (slug: string) => void },
+  opts: { apply: boolean; slugs?: Iterable<string>; includeReviews?: boolean; skipSlugs?: ReadonlySet<string>; listReviews?: boolean; signal?: AbortSignal; onProgress?: (slug: string) => void },
 ): Promise<ContactLinkCounts & { reviews?: ContactReviewLine[]; aborted?: boolean }> {
   const counts: ContactLinkCounts = { contacts: 0, linked: 0, already_linked: 0, waiting: 0, name_disagrees: 0, no_match: 0, rejected: 0, ignored: 0, other_writer: 0, unlinked: 0 };
   if (opts.signal?.aborted) return { ...counts, aborted: true };
   const countryCode = parsePhoneCountryCode(await engine.getConfig(PHONE_COUNTRY_CODE_CONFIG_KEY));
   const apart = decidedSets(await engine.listIdentityDecisions()).apart;
   const reviews = new Map((await readIdentityReviews(engine, sourceId)).map(r => [r.contact_id, r]));
-  const subset = opts.slugs ? [...new Set([...opts.slugs, ...[...reviews.values()].map(r => r.slug)])].filter(s => !opts.skipSlugs?.has(s)) : null;
+  const reviewSlugs = opts.includeReviews === false ? [] : [...reviews.values()].map(r => r.slug);
+  const subset = opts.slugs ? [...new Set([...opts.slugs, ...reviewSlugs])].filter(s => !opts.skipSlugs?.has(s)) : null;
   const listed: ContactReviewLine[] = [];
   if (subset && !subset.length) return counts;
   const pages = await contactPages(engine, sourceId, subset, opts.signal);
