@@ -290,3 +290,21 @@ describe('a guest note\'s attribution on a remote whole operation', () => {
     }).toEqual({ notAnObject: 'engine_capability_missing', otherKey: 'engine_capability_missing', otherMetaKey: 'engine_capability_missing', metaNotAnObject: 'engine_capability_missing', headerNotText: 'engine_capability_missing' });
   });
 });
+
+describe('the receipt reads need a credential on the brain server', () => {
+  const claim = { auth: { scopes: ['read', 'write'], principal: { kind: 'legacy_token', id: 'token-dana-member' } } };
+  const outcome = (name: string, claimed: unknown) => {
+    try { remoteOperationContext(name, operationsByName[name]!, { sourceId: 'default', transport: 'stdio' }, claimed); return 'runs'; }
+    catch (e) { const err = e as { code?: string; reason?: string }; return `${err.code}/${err.reason}`; }
+  };
+
+  // Value: protects=a raw whole frame with no claim never runs get_write_request or list_write_requests under the server's own stdio writer or configured member; fails_when=remoteOperationContext lets a claim-less frame of those two through; why_new=a no-claim stdio client of a served brain was answered as the brain's own stdio caller
+  test('get_write_request and list_write_requests with no claim are refused permission_denied / credential_required; with a claim, and every other operation with none, they run', () => {
+    const none = [null, undefined, {}, { auth: null }, { auth: undefined }];
+    expect(Object.fromEntries(['get_write_request', 'list_write_requests'].map(name => [name, none.map(c => outcome(name, c))])))
+      .toEqual({ get_write_request: none.map(() => 'permission_denied/credential_required'), list_write_requests: none.map(() => 'permission_denied/credential_required') });
+    expect(['get_write_request', 'list_write_requests'].map(name => outcome(name, claim))).toEqual(['runs', 'runs']);
+    // The closed claim-required set is these two: the others keep running with no claim, as in process (a stdio caller's own grant).
+    expect(['get_skill_policy', 'list_skills', 'get_job', 'run_doctor', 'put_page'].map(name => outcome(name, null))).toEqual(['runs', 'runs', 'runs', 'runs', 'runs']);
+  });
+});

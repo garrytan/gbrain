@@ -26,7 +26,7 @@ import { expect, test } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { parityArms, type ParityBackend } from './harness.ts';
+import { createSource, parityArms, type ParityBackend } from './harness.ts';
 import { rustServedRequested, servedOwnerOf } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { withEnv } from '../helpers/with-env.ts';
@@ -35,6 +35,7 @@ import type { OperationContext } from '../../src/core/ops/contract.ts';
 import { RUST_ENGINE_MEMBERS } from '../../src/core/rust-engine/members.ts';
 import { servedConnectionOf } from '../../src/core/rust-engine/served/store-returning.ts';
 import { withRemoteCaller } from '../../src/core/remote-caller.ts';
+import { OWNER_RUN_OPERATION } from '../../src/core/rust-engine/owner-ipc/forwarded-names.ts';
 import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
 import { mintLegacyToken, revokeLegacyTokenById } from '../../src/core/token-mint.ts';
 import { GBrainOAuthProvider } from '../../src/core/oauth-provider.ts';
@@ -306,6 +307,53 @@ parityTest('a remote get_skill_policy gives a no-claim caller, a non-owner membe
   expect(view).toEqual(POLICY_NO_MORE_THAN_IN_PROCESS);
   return view;
 }));
+
+/** The owner-only source: both tokens' source grants cover it, so only the owner-only filter (shared-skills/policy.ts) keeps another member from it. */
+const VAULT = 'acme-example';
+
+parityTest('a remote get_skill_policy of an owner-only source answers the brain owner and not another member whose source grant covers it too', {
+  methods: ['readAccessTokenMemberGrant', 'readSharedSkillPolicyRow'],
+}, (engine, backend) => inFreshHome(async () => {
+  await storePolicy(engine, backend);
+  await createSource(engine, backend, VAULT, { owner_only: true });
+  await setSharedSkillPolicy(local(engine), VAULT, POLICY, null);
+  await ensureMembers(engine);
+  const ctxOf = (auth: Record<string, unknown>) => ({ ...STDIO, transport: 'http', auth });
+  // Each token's source grant is the vault itself (a policy read is for the caller's own source, persistence/authority.ts), so the grants cover it alike.
+  const owner = ctxOf(await tokenAs(engine, 'token-owner-alice-example', 'alice-example', [VAULT]));
+  const member = ctxOf(await tokenAs(engine, 'token-member-dana-member', 'dana-member', [VAULT]));
+  const view: Record<string, unknown> = {};
+  for (const [who, ctx] of [['owner', owner], ['non-owner', member]] as const) {
+    const reply = await remoteCall(engine, 'get_skill_policy', { source_id: VAULT }, { ...ctx, sourceId: VAULT });
+    view[who] = reply.error ? { ok: false, code: String(reply.body.code ?? reply.body.error) } : { ok: true, source: reply.body.source_id };
+  }
+  expect(view).toEqual({ owner: { ok: true, source: VAULT }, 'non-owner': { ok: false, code: 'permission_denied' } });
+  return view;
+}));
+
+// Value: protects=a served no-claim caller is never answered as the brain's own stdio caller, whatever stdio registration or mcp.stdio_member the brain holds; fails_when=the server resolves a claim-less whole get_skill_policy under its own local writer or configured member and answers it; why_new=the harness client and owner share one home, so no case set a server-side registration and a configured stdio member the caller does not share
+test('a no-claim get_skill_policy is refused, whole or as a raw frame, though the brain holds a stdio writer registration and a configured stdio member', async () => {
+  for (const arm of arms()) await inFreshHome(async () => {
+    const engine = arm.engine;
+    // The plain cases here share their arms' state: a policy a case before this one stored is the policy to protect.
+    await storePolicy(engine, arm.backend).catch((e: { code?: string }) => { if (e.code !== 'revision_conflict') throw e; });
+    await ensureMembers(engine);
+    await engine.setConfig('mcp.stdio_member', 'alice-example');
+    const refusals: Record<string, unknown> = {};
+    for (const [label, ctx] of [['bare', STDIO], ['named', { ...STDIO, stdioMember: 'alice-example' }]] as const) {
+      const reply = await remoteCall(engine, 'get_skill_policy', { source_id: 'default' }, ctx);
+      refusals[label] = { error: reply.error, answered: JSON.stringify(reply.body).includes('"policy"') };
+    }
+    expect(refusals).toEqual({ bare: { error: true, answered: false }, named: { error: true, answered: false } });
+    if (arm.backend !== 'rust' || !rustServedRequested()) return;
+    const conn = servedConnectionOf(engine) as unknown as Conn;
+    for (const claim of [[{ auth: null }], []]) {
+      const outcome = await withRemoteCaller(true, () => conn.request('fn', OWNER_RUN_OPERATION, ['get_skill_policy', { source_id: 'default' },
+        { sourceId: 'default', transport: 'stdio', admissionOrigin: 'interactive' }, ...claim])).then(() => 'answered', (e: { code?: string }) => e.code ?? 'error');
+      expect({ claim: claim.length, outcome: outcome === 'answered' ? outcome : 'refused' }).toEqual({ claim: claim.length, outcome: 'refused' });
+    }
+  });
+}, 240_000);
 
 test('the member lookups behind get_skill_policy are not served reads: raw remote readCredentialMemberId and listSourceRoutingRows frames still refuse, in and out of a held transaction', async () => {
   for (const arm of arms()) {

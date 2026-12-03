@@ -24,8 +24,8 @@ export interface TypedRequest {
   outcome?: unknown;
   digest?: string;
   principalId?: string;
-  /** Default `local_cli`; a receipt read by a stdio caller is admitted as `local_stdio`. */
-  principalKind?: 'local_cli' | 'local_stdio';
+  /** Default `local_cli`; a receipt read by a stdio caller is admitted as `local_stdio`, one a token caller reads as `legacy_token` (its principal id is the token's). */
+  principalKind?: 'local_cli' | 'local_stdio' | 'legacy_token';
   /** Default `{}`; a receipt a remote caller reads back needs the authority its own admission would have stored. */
   authority?: unknown;
   requestId?: string;
