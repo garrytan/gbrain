@@ -19,18 +19,15 @@ and has no keys of its own.
 `limit`. Pages with the same `updated_at` are ordered by page id, newest first; the SQL leaves that tie in no set order.
 Each read scans every page record and filters in memory: the store has no `(source_id, updated_at)` index.
 
-## Extract bookkeeping (`cli_reads/extract_receipt.rs`)
+## Extract bookkeeping
 
 The extract receipt write (`src/core/extract/receipt-writer.ts`) and the rollup write
-(`src/core/extract/rollup-writer.ts`) ran these statements through `executeRaw`. PGLite and Postgres run the same SQL
-as before, now in `src/core/engine-sql/extract-bookkeeping.ts`.
+(`src/core/extract/rollup-writer.ts`) still run their statements through `executeRaw`; no TypeScript calls a typed
+member for them yet. The store has the receipt's two page reads, `readExtractReceiptSlot(sourceId, slug)` and
+`readExtractReceiptSeal(sourceId, slug, safeVersion)` (the latter resolves true, false or null), documented with their
+results in [extract-bookkeeping.md](extract-bookkeeping.md).
 
-| JS | Resolves | Mirrors |
-| --- | --- | --- |
-| `brain.readExtractReceiptPrior({ sourceId, slug })` | `{ type, source_path, source_uri, withheld_source_path }` of the page at (source, slug), deleted or not; null when there is none. The store keeps no withheld source path, so `withheld_source_path` is always null | `readExtractReceiptPrior` |
-| `brain.readExtractReceiptSealed({ sourceId, slug, safeVersion })` | `{ sealed }` of the page at (source, slug): `chunker_version >= safeVersion AND text_projection_revision = knowledge_revision`, with SQL's NULL rules; null when there is none | `readExtractReceiptSealed` |
-
-The rollup write reaches the store as `upsertExtractRollupDay` (`extract_bookkeeping.rs`, rows under `A 0x0A`; see
+The store's rollup write is `upsertExtractRollupDay` (`extract_bookkeeping.rs`, rows under `A 0x0A`; see
 [facts.md](facts.md#extract-rollup-extract_bookkeepingrs-family-extract_bookkeeping) and
 [extract-bookkeeping.md](extract-bookkeeping.md)). The store has no native `upsertExtractRollup`; that name is the TypeScript
 writer in `src/core/extract/rollup-writer.ts`. The rollup is a best-effort cache on every engine.
