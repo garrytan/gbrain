@@ -744,11 +744,11 @@ export interface TakeTrustRef {
 
 /** A take by id with its page's source, quarantine key and rederive mark, as `gbrain trust explain` reads it. */
 export async function readTakeTrustRef(tx: Raw, id: number): Promise<TakeTrustRef | null> {
-  const [row] = await tx.executeRaw<Omit<TakeTrustRef, 'id' | 'write_origin'> & { id: number | string; write_origin: unknown }>(
-    `SELECT t.id, p.source_id, t.claim, t.trust_tier, t.write_origin, t.active,
-            (COALESCE(p.frontmatter, '{}'::jsonb) ? $2::text) AS quarantined,
-            NOT (${rederiveHiddenSql('takes', 't')}) AS needs_rederive
-       FROM takes t JOIN pages p ON p.id = t.page_id WHERE t.id = $1`, [id, QUARANTINE_KEY]);
+  const { text, params } = renderFragment(sqlFragment`SELECT t.id, p.source_id, t.claim, t.trust_tier, t.write_origin, t.active,
+            (COALESCE(p.frontmatter, '{}'::jsonb) ? ${QUARANTINE_KEY}::text) AS quarantined,
+            NOT (${trustedSql(rederiveHiddenSql('takes', 't'))}) AS needs_rederive
+       FROM takes t JOIN pages p ON p.id = t.page_id WHERE t.id = ${id}`);
+  const [row] = await tx.executeRaw<Omit<TakeTrustRef, 'id' | 'write_origin'> & { id: number | string; write_origin: unknown }>(text, params);
   if (!row) return null;
   const origin = typeof row.write_origin === 'string' ? JSON.parse(row.write_origin) as Record<string, unknown> : (row.write_origin as Record<string, unknown> | null);
   return { id: Number(row.id), source_id: row.source_id, claim: row.claim, trust_tier: row.trust_tier, write_origin: origin ?? null,

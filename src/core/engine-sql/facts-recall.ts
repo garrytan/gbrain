@@ -77,10 +77,10 @@ export interface FactSourcePageRow { id: number; page_id: number; slug: string; 
  */
 export async function listFactSourcePages(raw: EngineRawRead, ids: readonly number[]): Promise<FactSourcePageRow[]> {
   if (!ids.length) return [];
-  const rows = await raw<{ id: number | string; page_id: number | string; slug: string; title: string | null; type: string | null }>(
-    `SELECT f.id, p.id AS page_id, p.slug, p.title, p.type FROM facts f
-       JOIN pages p ON p.source_id = f.source_id AND p.slug = f.source_markdown_slug AND p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')}
-       WHERE f.id = ANY($1::bigint[]) AND f.source_markdown_slug IS DISTINCT FROM f.entity_slug`, [[...ids]]);
+  const { text, params } = renderFragment(sqlFragment`SELECT f.id, p.id AS page_id, p.slug, p.title, p.type FROM facts f
+       JOIN pages p ON p.source_id = f.source_id AND p.slug = f.source_markdown_slug AND p.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'p'))}
+       WHERE f.id = ANY(${[...ids]}::bigint[]) AND f.source_markdown_slug IS DISTINCT FROM f.entity_slug`);
+  const rows = await raw<{ id: number | string; page_id: number | string; slug: string; title: string | null; type: string | null }>(text, params);
   return rows.map(r => ({ id: Number(r.id), page_id: Number(r.page_id), slug: r.slug, title: r.title, type: r.type }));
 }
 

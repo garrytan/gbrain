@@ -2869,14 +2869,14 @@ const PINS: Pin[] = [
     texts: () => [pinnedNewestFacts(true, false)],
   },
   {
-    from: 'src/core/search/entity-anchor.ts:38 and :42 entityAnchoredPages (the entity page, then the anchored pages; at efeb078093)',
+    from: 'src/core/search/entity-anchor.ts:38 and :42 entityAnchoredPages (the entity page, then the anchored pages; at efeb078093; the entity id is bound twice, as $4 and $5, because the dynamic-SQL guard bans a hand-written placeholder in a composed statement)',
     case: { method: 'readEntityAnchoredPages', variant: 'default', run: e => e.readEntityAnchoredPages('default', 'people/alice-example') },
     // The second statement is written out in engine-sql (the dynamic-SQL guard allows `$4` twice only in a static
     // statement); the caller's interpolations are rebuilt here from their constants, so a drift in either fails.
     texts: () => [`SELECT id, title FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'pages')}`,
       `SELECT p.id, p.slug FROM pages p WHERE p.source_id = $1 AND p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')} AND p.slug <> $2
        AND p.type NOT IN ('question', 'synthesis') AND NOT (p.frontmatter ? '${PINNED_QUESTION_MARKER}')
-       AND (p.compiled_truth ~* $3 OR ($4::integer IS NOT NULL AND EXISTS (SELECT 1 FROM links l WHERE l.from_page_id = p.id AND l.to_page_id = $4::integer AND ${rankingLinkSql('l')})))
+       AND (p.compiled_truth ~* $3 OR ($4::integer IS NOT NULL AND EXISTS (SELECT 1 FROM links l WHERE l.from_page_id = p.id AND l.to_page_id = $5::integer AND ${rankingLinkSql('l')})))
      ORDER BY COALESCE(p.effective_date, p.updated_at) DESC, p.id DESC LIMIT ${MAX_ANCHORED}`],
   },
   {

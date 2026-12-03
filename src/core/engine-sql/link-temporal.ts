@@ -27,7 +27,7 @@ import {
 } from '../link-relationships.ts';
 import { pipelined } from '../page-state/transactions.ts';
 import {
-  REFERRER_RECORD_PAGES_SQL, referrerFilters, referrerTargetSourcesSql, referrerCountSql, referrerGroupsSql, referrerPageDetailsSql, referrerRecordCandidatesSql,
+  REFERRER_RECORD_PAGES_SQL, referrerTargetSourcesSql, referrerCountSql, referrerGroupsSql, referrerPageDetailsSql, referrerRecordCandidatesSql,
   referrerRowsSql, referrerTargetCountsSql, referrerTypesSql,
 } from '../mentions/referrers-sql.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
@@ -399,11 +399,11 @@ export interface RecordMetadataRows {
 export async function listRecordMetadataRows(exec: Exec, pageIds: readonly number[],
   scope: { referrerSources: readonly string[]; excludePrivate: boolean; includeQuarantined?: boolean }): Promise<RecordMetadataRows> {
   if (!pageIds.length) return { status: [], links: [] };
-  const linkPriv = trustedSql(referrerFilters({ excludePrivate: scope.excludePrivate }).linkPriv);
+  const linkPriv = sqlFragment` AND (l.origin_page_id IS NULL OR EXISTS (SELECT 1 FROM pages o WHERE o.id = l.origin_page_id AND ${trustedSql(rederiveHiddenSql('pages', 'o'))}))${scope.excludePrivate ? sqlFragment` AND ${trustedSql(privateLinkOriginFilterForCaller('l'))}` : sqlFragment``}`;
   const targetPriv = scope.excludePrivate ? sqlFragment` AND ${trustedSql(privatePagesFilterForCaller('t'))}` : sqlFragment``;
   const targetQuarantine = scope.includeQuarantined ? sqlFragment`` : sqlFragment` AND ${trustedSql(quarantineFilterFragment('t'))}`;
   const [status, links] = await Promise.all([
-    exec.executeRaw<{ id: number; status: unknown }>(`SELECT id, frontmatter->'status' AS status FROM pages WHERE id = ANY($1::int[]) AND ${rederiveHiddenSql('pages', 'pages')}`, [[...pageIds]]),
+    rows<{ id: number; status: unknown }>(exec, sqlFragment`SELECT id, frontmatter->'status' AS status FROM pages WHERE id = ANY(${[...pageIds]}::int[]) AND ${trustedSql(rederiveHiddenSql('pages', 'pages'))}`),
     rows<{ from_id: number; slug: string; link_type: string; since: string | null }>(exec,
       sqlFragment`SELECT DISTINCT l.from_page_id AS from_id, t.slug COLLATE "C" AS slug, l.link_type,
               CASE WHEN l.link_type = 'amends' THEN to_char(r.first_start, 'YYYY-MM-DD') END AS since

@@ -64,8 +64,8 @@ export async function scanExactBatch(raw: EngineRawRead, opts: ExactScanOpts, af
 
 /** The first live page after `afterPageId` in id order, in any source (the scan's step past a page that timed out alone). */
 export async function nextLivePageAfter(raw: EngineRawRead, afterPageId: number): Promise<{ id: number; slug: string; source_id: string } | null> {
-  const [next] = await raw<{ id: number; slug: string; source_id: string }>(
-    `SELECT id, slug, source_id FROM pages WHERE id > $1::int AND deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'pages')} ORDER BY id LIMIT 1`, [afterPageId]);
+  const { text, params } = renderFragment(sqlFragment`SELECT id, slug, source_id FROM pages WHERE id > ${afterPageId}::int AND deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'pages'))} ORDER BY id LIMIT 1`);
+  const [next] = await raw<{ id: number; slug: string; source_id: string }>(text, params);
   return next ?? null;
 }
 
