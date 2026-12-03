@@ -61,7 +61,7 @@ gbrain config set models.tier.reasoning opus
 gbrain config set models.tier.deep opus
 
 # Custom alias, then use it everywhere
-gbrain config set models.aliases.frontier anthropic:claude-opus-4-7
+gbrain config set models.aliases.frontier anthropic:claude-opus-5-5
 gbrain config set models.default frontier
 ```
 
@@ -77,7 +77,7 @@ requirements.** Since v0.38 the loop is provider-agnostic and gated by
 capability, not provider: a model without tool calling (or an unrecognized
 provider) is refused and falls back to `TIER_DEFAULTS.subagent` with a warn; a
 tool-capable provider without prompt caching (e.g. OpenAI) runs the loop hot
-with a once-per-model cost warn. Setting `models.default = openai:gpt-5.5` no
+with a once-per-model cost warn. Setting `models.default = openai:gpt-6.2-sol` no
 longer silently breaks the loop — it runs, at higher per-turn cost. Three
 enforcement layers: submit-time guard in `MinionQueue.add`,
 `enforceSubagentCapable` in `resolveModel`, doctor `subagent_capability`
