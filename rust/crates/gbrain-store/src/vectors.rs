@@ -1379,10 +1379,12 @@ fn search_takes(
         let Some(page) = page.as_ref() else {
             continue;
         };
-        let eligible = page.deleted_at_us.is_none() && !page.frontmatter.contains_key("quarantine");
-        if !take_in_scope(&options.source_ids, &page.source_id)
-            || (options.eligible_only && !eligible)
-        {
+        let eligible = !options.eligible_only
+            || (page.deleted_at_us.is_none()
+                && !page.frontmatter.contains_key("quarantine")
+                && !crate::generations::needs_rederive::is_marked(read, "takes", take.id)?
+                && !crate::generations::needs_rederive::is_marked(read, "pages", page.id)?);
+        if !take_in_scope(&options.source_ids, &page.source_id) || !eligible {
             continue;
         }
         if crate::takes::private_take(read, take, page, &options.exclude_private)? {
@@ -2429,6 +2431,23 @@ mod tests {
             claims(json!({"eligible_only": true})),
             ["axis zero take", "axis one take"]
         );
+        // Marking a take or its owning page in needs_rederive hides it when eligible_only is true.
+        let mark_take: crate::generations::needs_rederive::MarkRederiveArgs =
+            serde_json::from_value(json!({
+                "table": "takes", "ids": [id("axis one take").to_string()], "sourceId": "default",
+                "reason": "purged", "hiddenNow": [],
+            }))
+            .unwrap();
+        s.mark_needs_rederive(&mark_take).unwrap();
+        assert_eq!(claims(json!({"eligible_only": true})), ["axis zero take"]);
+        let mark_page: crate::generations::needs_rederive::MarkRederiveArgs =
+            serde_json::from_value(json!({
+                "table": "pages", "ids": [main.to_string()], "sourceId": "default",
+                "reason": "purged", "hiddenNow": [],
+            }))
+            .unwrap();
+        s.mark_needs_rederive(&mark_page).unwrap();
+        assert!(claims(json!({"eligible_only": true})).is_empty());
     }
 
     #[test]

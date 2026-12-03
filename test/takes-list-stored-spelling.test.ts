@@ -77,11 +77,12 @@ describe('takes list by a stored spelling', () => {
     expect(json.map((t: { claim: string }) => t.claim)).toEqual(['Normal claim']);
   });
 
-  test('a list with no page lists every active take, as the engine does', async () => {
-    const expected = JSON.parse(JSON.stringify(await engine.listTakes({ active: true })));
+  test('a list with no page lists every eligible active take and excludes deleted pages', async () => {
+    const expected = JSON.parse(JSON.stringify(await engine.listTakes({ active: true, eligibility: {} })));
     const json = JSON.parse(await capture(() => runTakes(engine, ['list', '--json'])));
     expect(expected.length).toBeGreaterThan(0);
     expect(json).toEqual(expected);
+    expect(json.map((t: { claim: string }) => t.claim)).not.toContain('Deleted claim');
   });
 
   test('a normal-form name held by two sources lists both, as today', async () => {

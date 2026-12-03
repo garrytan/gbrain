@@ -171,6 +171,13 @@ export abstract class BaseCyclePhase {
     return this.meter.check(estimate);
   }
 
+  /** Read-only pre-check before paid pre-judge work (e.g., query embeddings/reranking). */
+  protected canAffordBudget(estimate: SubmitEstimate): boolean {
+    if (!this.meter || typeof this.meter.canAfford !== 'function') return true;
+    if (this.meter.budgetCapUsd <= 0) return false;
+    return this.meter.canAfford(estimate);
+  }
+
   /**
    * BudgetMeter instance for this run. Set by run() (or injected via opts.meter
    * for tests). Subclass accesses it via checkBudget() rather than directly.
