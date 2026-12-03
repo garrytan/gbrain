@@ -25,7 +25,8 @@ import { sqlQueryForEngine } from '../../src/core/sql-query.ts';
 import { hashToken } from '../../src/core/utils.ts';
 import { buildServeHttpApp } from '../../src/commands/serve-http.ts';
 import { parseRegisterClientArgs, preflightOauthClientColumns, registerScopedClient } from '../../src/commands/auth.ts';
-import { UNBOUND_KEY_STOP, parityArms, stopOnUnboundKeyRefusal } from './harness.ts';
+import { OAUTH_TOKEN_HOST_STOP, parityArms, stopOnOauthTokenRefusal } from './harness.ts';
+import { bindKey } from './bound-key.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
 const { parityTest } = parityArms(testBackends());
@@ -87,8 +88,9 @@ describe('engine parity: OAuth client registration', () => {
 
   parityTest('serve --http --enable-dcr: a remote client registers, takes a client_credentials token and calls a tool',
     { methods: ['putPage', 'insertOauthClient', 'readOauthClient'], timeout: 120_000,
-      // While the Rust store is multi-user the session gate refuses the client-credentials token, bound to no member (UNBOUND_KEY_STOP); nothing is read.
-      rustMultiuserStop: UNBOUND_KEY_STOP() }, async (engine) => {
+      // The client is bound to the brain owner, yet the host's session gate verifies bearers against access_tokens only, so on a multi-user
+      // store it refuses this OAuth token (OAUTH_TOKEN_HOST_STOP, host arms only: the served front reads the bound member and runs the case).
+      rustMultiuserStop: OAUTH_TOKEN_HOST_STOP() }, async (engine) => {
       await engine.putPage('notes/dcr-example', { type: 'note', title: 'DCR example', compiled_truth: 'A page read after a dynamic registration.', timeline: '' });
       const app = express();
       const server: Server = await new Promise(resolve => { const s = app.listen(0, '127.0.0.1', () => resolve(s)); });
@@ -103,6 +105,8 @@ describe('engine parity: OAuth client registration', () => {
         });
         const registered = await reg.json() as Record<string, string>;
         if (reg.status !== 201 && reg.status !== 200) return { register: { status: reg.status, body: registered } };
+        // Bound to the brain owner on every arm: a multi-user brain admits only a member's key, and a served client only the owner's.
+        await bindKey(engine, { client: registered.client_id! });
         const tok = await fetch(`${base}/token`, {
           method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
           body: new URLSearchParams({ grant_type: 'client_credentials', client_id: registered.client_id!, client_secret: registered.client_secret!, scope: 'read' }),
@@ -122,7 +126,7 @@ describe('engine parity: OAuth client registration', () => {
           token: { status: tok.status, type: token.token_type ?? null, scope: token.scope ?? null },
           call: { status: res.status, isError: result?.isError ?? null, slug: page?.slug ?? null, title: page?.title ?? null, error: result?.isError ? result.content[0]?.text : null },
         };
-        stopOnUnboundKeyRefusal(out.call.error, ['A page read after a dynamic registration.']);
+        stopOnOauthTokenRefusal(out.call.error, ['A page read after a dynamic registration.']);
         // Not vacuous: the registration, the token and the tool call all succeed, on every arm.
         expect(out.call.slug).toBe('notes/dcr-example');
         return out;
