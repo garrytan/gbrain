@@ -526,7 +526,7 @@ and every push to master, on a 4-vCPU Ubicloud runner with a 40-minute limit. Un
 path filter, so a head that does not touch the Rust engine still proves the addon builds and loads. It takes the
 Linux x64 addon `rust-engine.yml` saved for the same `rust/` tree, else the one it saved itself, else it builds
 with `bun run rust:build`. Then it runs, one Bun process per file, the files that load the addon and that no other
-workflow runs (the list is in the workflow's test step; the PostgreSQL files run against its service container)
+workflow runs (the list is in the workflow's test step; the PostgreSQL files run against its service container),
 every `test/engine-parity/*.test.ts` file with the Rust arm (`GBRAIN_TEST_RUST_ARM=1`), and the Rust arm of four
 parity files outside that directory that the unit suite runs without it. A build first deletes any addon the
 restored build directory holds, so only that build's output passes. A missing addon fails the job. Each file's
