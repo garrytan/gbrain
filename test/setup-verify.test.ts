@@ -177,7 +177,7 @@ describe('gbrain setup verify (Prompt 1 A5)', () => {
     expect(statsDoc.page_count).toBe(0);
   }, 180_000);
 
-  test('passes from $HOME on a standard keyless setup codex install and reports codex: full truthfully', async () => {
+  test('passes from $HOME on a standard keyless setup codex install and reports codex: core truthfully', async () => {
     const b = box();
     const installed = await setup(b, ['codex', '--yes', '--json']);
     expect(installed.exitCode).toBe(0);
@@ -189,7 +189,7 @@ describe('gbrain setup verify (Prompt 1 A5)', () => {
     expect(findCheck(doc, 'roundtrip').every((c) => c.ok)).toBe(true);
     expect(findCheck(doc, 'graph_floor')[0]?.ok).toBe(true);
     expect(findCheck(doc, 'magic_moment')[0]?.ok).toBe(true);
-    expect(findCheck(doc, 'mcp_surface')[0]?.detail).toContain('codex: full');
+    expect(findCheck(doc, 'mcp_surface')[0]?.detail).toContain('codex: core');
     expect(findCheck(doc, 'harness_wiring')[0]?.ok).toBe(true);
     expect(findCheck(doc, 'turn_hook')[0]?.ok).toBe(true);
   }, 180_000);

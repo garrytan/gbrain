@@ -23,6 +23,7 @@ import { resolveExcludePrivatePages, worldOnlyFacts } from './private-visibility
 import { admitted, collectFactCandidates, FACTS_ARM_COSINE_MIN, factRecency, laterRetractions, queryTerms, scoreFactCandidates, type FactCandidate as PoolCandidate, type FactPoolScope } from './fact-relevance.ts';
 import { readSlotHistory, slotWindows } from './slot-history.ts';
 import { pageReadFilter } from './read-policy-sql.ts';
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { enforceTokenBudget, resultTokens } from './token-budget.ts';
 import { configFlagOn, factDateHeader, factObservationDates } from './evidence-date.ts';
 import { collapseFactReads } from '../facts/capture-dedup.ts';
@@ -500,7 +501,7 @@ export async function applyFactSourcePages(engine: BrainEngine, query: string, r
     if (!ranked.length) return results;
     const sources = await engine.executeRaw<{ id: number; page_id: number; slug: string; title: string | null; type: string | null }>(
       `SELECT f.id, p.id AS page_id, p.slug, p.title, p.type FROM facts f
-       JOIN pages p ON p.source_id = f.source_id AND p.slug = f.source_markdown_slug AND p.deleted_at IS NULL
+       JOIN pages p ON p.source_id = f.source_id AND p.slug = f.source_markdown_slug AND p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')}
        WHERE f.id = ANY($1::bigint[]) AND f.source_markdown_slug IS DISTINCT FROM f.entity_slug`, [ranked]);
     const rank = new Map(ranked.map((id, i) => [id, i]));
     const present = new Set(results.map(r => r.page_id));

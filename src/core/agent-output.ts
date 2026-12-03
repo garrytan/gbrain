@@ -34,7 +34,7 @@ export type Next = 'run' | 'ask_user' | 'tell_user_to_run' | 'wait' | 'report';
 /** A fix expected to run longer than this is the user's or host admin's (`tell_user_to_run`), never the agent's. */
 export const AGENT_TOOL_LIMIT_MS = 120_000;
 export type Transport = 'cli' | 'stdio' | 'http';
-export type Surface = 'verbs' | 'starter' | 'full';
+export type Surface = 'verbs' | 'core' | 'starter' | 'full';
 export type ErrorClass = 'caller' | 'consent' | 'retryable' | 'unavailable' | 'server' | 'host_only';
 
 export interface McpCall { tool: string; arguments: Record<string, unknown> }

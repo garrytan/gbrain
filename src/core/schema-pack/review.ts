@@ -15,6 +15,7 @@ import { runDetect } from './detect.ts';
 import { loadActivePack } from './load-active.ts';
 import { loadActivePackForLocalEngine } from './best-effort.ts';
 import { storedTypeMissesPack, type TypeUsagePack } from './type-usage.ts';
+import { privatePagesFilterForCaller } from '../search/private-visibility.ts';
 import { loadConfig, gbrainPath, configPath } from '../config.ts';
 import { existsSync, writeFileSync, mkdirSync, appendFileSync } from 'node:fs';
 import { dirname } from 'node:path';
@@ -131,9 +132,12 @@ export interface TypeOrphansResult {
 export async function findTypeOrphans(
   engine: BrainEngine,
   manifest: (TypeUsagePack & { name: string }) | null,
-  scope: { sourceId?: string; sourceIds?: string[] },
+  scope: { sourceId?: string; sourceIds?: string[]; excludePrivate?: boolean },
   limit: number,
 ): Promise<TypeOrphansResult> {
+  if (scope.sourceIds?.length === 0) {
+    return { orphan_count: 0, orphans: [], undeclared_types: [], pack: manifest?.name ?? null, truncated: false };
+  }
   const params: unknown[] = [];
   let where = 'deleted_at IS NULL';
   if (scope.sourceIds && scope.sourceIds.length > 0) {
@@ -142,6 +146,9 @@ export async function findTypeOrphans(
   } else if (scope.sourceId) {
     params.push(scope.sourceId);
     where += ` AND source_id = $${params.length}`;
+  }
+  if (scope.excludePrivate) {
+    where += ` AND ${privatePagesFilterForCaller('pages')}`;
   }
   const typeRows = await engine.executeRaw<{ type: string | null; n: string }>(
     `SELECT type, count(*)::text AS n FROM pages WHERE ${where} GROUP BY type`,

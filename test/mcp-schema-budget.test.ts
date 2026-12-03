@@ -57,7 +57,7 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { operations, type Operation } from '../src/core/operations.ts';
-import { filterOpsForSurface, STARTER_OPS } from '../src/mcp/surface.ts';
+import { CORE_OPS, filterOpsForSurface, STARTER_OPS } from '../src/mcp/surface.ts';
 import { buildToolDefs } from '../src/mcp/tool-defs.ts';
 import { stdioVisibleTools } from '../src/mcp/server.ts';
 import { buildMcpInstructions, GBRAIN_MCP_INSTRUCTIONS } from '../src/mcp/instructions.ts';
@@ -178,6 +178,31 @@ async function served(publishSkills: boolean): Promise<Operation[]> {
   await engine.setConfig('mcp.publish_skills', String(publishSkills));
   return stdioVisibleTools(engine, filterOpsForSurface(operations, 'starter'));
 }
+
+const SERVED_CORE_MAX_MODEL_CHARS = 16_500;
+const SERVED_CORE_MAX_JSON_CHARS = 18_000;
+const SERVED_CORE_MAX_TOKENS = 5_000;
+
+describe('served core tool list (<5K token profile for non-reloading hosts)', () => {
+  test('pure memory ops only, strict subset of starter, and strictly under 5K cl100k tokens', async () => {
+    await engine.setConfig('mcp.publish_skills', 'true');
+    const ops = await stdioVisibleTools(engine, filterOpsForSurface(operations, 'core'));
+    expect(ops.length).toBe(CORE_OPS.size);
+    expect(ops.length).toBeGreaterThanOrEqual(18);
+    expect(ops.length).toBeLessThanOrEqual(26);
+    for (const op of ops) {
+      expect(STARTER_OPS.has(op.name)).toBe(true);
+      expect(op.publishGateKey).toBeUndefined();
+    }
+    expect(ops.map(o => o.name)).not.toContain('request_tools');
+    expect(size(ops)).toBeLessThanOrEqual(SERVED_CORE_MAX_MODEL_CHARS);
+    expect(json(ops)).toBeLessThanOrEqual(SERVED_CORE_MAX_JSON_CHARS);
+    if (cl100kAvailable()) {
+      expect(estimateTokens(JSON.stringify(modelVisible(ops)))).toBeLessThan(SERVED_CORE_MAX_TOKENS);
+      expect(estimateTokens(JSON.stringify(buildToolDefs(ops)))).toBeLessThan(SERVED_CORE_MAX_TOKENS);
+    }
+  });
+});
 
 describe('served starter tool list (Cat 40 configuration)', () => {
   test('publish_skills on (the fresh-init default): 39 tools within the character ceiling', async () => {

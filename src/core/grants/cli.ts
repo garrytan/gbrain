@@ -54,8 +54,8 @@ function parseRescopeGrantFlags(args: string[]): RescopeGrantArgs {
       case '--budget-usd-per-day': result.patch.budgetUsdPerDay = value === 'unlimited' ? null : value; break;
       case '--token-ttl': result.patch.tokenTtlSeconds = Number(value); break;
       case '--surface':
-        if (!['verbs', 'starter', 'full', 'clear'].includes(value)) throw new GrantError('invalid_grant', '--surface must be verbs, starter, full, or clear');
-        result.patch.surface = value === 'clear' ? null : value as 'verbs' | 'starter' | 'full';
+        if (!['verbs', 'core', 'starter', 'full', 'clear'].includes(value)) throw new GrantError('invalid_grant', '--surface must be verbs, core, starter, full, or clear');
+        result.patch.surface = value === 'clear' ? null : value as 'verbs' | 'core' | 'starter' | 'full';
         result.patch.surfaceSetBy = value === 'clear' ? null : 'operator';
         break;
       case '--profile':

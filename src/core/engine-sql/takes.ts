@@ -27,7 +27,7 @@ import { ownerOnlyTakeAllowedSql, privatePagesFilterForCaller } from '../search/
 import { jsonbParam, type SqlExecutor } from './executor.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
 import { sqlFragment, trustedSql } from './fragment.ts';
-import { projectionEligibleSql } from '../eligibility/sql.ts';
+import { projectionEligibleSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
 
 /** The engine's batch retry wrapper (audit JSONL + backoff + reconnect live on the engine). */
@@ -119,7 +119,7 @@ export async function listActiveTakesForPages(
       FROM takes t
       JOIN pages p ON p.id = t.page_id
       WHERE t.page_id = ANY(${pageIds}::int[])
-        AND t.active = true
+        AND t.active = true${takeEligibility(undefined)}
         AND (
           ${opts.takesHoldersAllowList ?? null}::text[] IS NULL
           OR t.holder = ANY(${opts.takesHoldersAllowList ?? null}::text[])
@@ -286,9 +286,8 @@ export async function sweepContradictionCache(exec: SqlExecutor): Promise<number
     return result.affectedRows;
   }
 
-/** #5575: the read-eligibility predicate over the takes alias `t` when a read op passes a policy. */
 function takeEligibility(policy: ReadEligibility | undefined) {
-  return policy ? sqlFragment` AND ${trustedSql(projectionEligibleSql('takes', 't', policy))}` : sqlFragment``;
+  return sqlFragment` AND ${trustedSql(policy ? projectionEligibleSql('takes', 't', policy) : rederiveHiddenSql('takes', 't'))}`;
 }
 
 export async function listTakes(exec: LegacyUnscopedRead, opts: TakesListOpts = {}): Promise<Take[]> {
