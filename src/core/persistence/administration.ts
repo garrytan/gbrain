@@ -301,8 +301,9 @@ export async function runPersistenceAdministration(engine: BrainEngine, operatio
   if (operation === 'writer_failures') {
     keys(params, ['source_id', 'state', 'group_by', 'since', 'limit', 'before', 'code', 'origin', 'category', 'operation']);
     const sourceId = source(params.source_id);
-    const [known] = await engine.executeRaw<{ id: string }>('SELECT id FROM sources WHERE id=$1 AND archived IS NOT TRUE', [sourceId]);
-    if (!known) throw invalid(`No active source ${sourceId}.`, 'Name an active source; archived sources are not inspected.', sourcesListFix('Lists the active source ids, read-only.'));
+    // The typed source read (engine-sql/sources.ts readSourceRow), so a Rust brain answers it too; archived NULL counts as active.
+    const known = await engine.readSourceRow(sourceId);
+    if (!known || known.archived === true) throw invalid(`No active source ${sourceId}.`, 'Name an active source; archived sources are not inspected.', sourcesListFix('Lists the active source ids, read-only.'));
     const { readTerminalFailures } = await import('./terminal-failures.ts');
     return { ...await readTerminalFailures(engine, writerFailuresQuery(sourceId, params)) };
   }

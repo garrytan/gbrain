@@ -1345,6 +1345,7 @@ test/rust-init-db-only.serial.test.ts
 test/rust-init-embedding-width.serial.test.ts
 test/rust-init-first-run-migrations.serial.test.ts
 test/rust-remember-embedding-config.serial.test.ts
+test/rust-writer-failures-source-check.serial.test.ts
 test/salience-enrich-parity.test.ts
 test/schema-missing-tables.test.ts
 test/schema-replay-deadlock-6143.test.ts

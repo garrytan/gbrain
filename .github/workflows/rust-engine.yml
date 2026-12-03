@@ -120,12 +120,14 @@ on:
       - 'src/commands/migrations/v0_28_0.ts'
       - 'test/rust-init-first-run-migrations.serial.test.ts'
       - 'test/rust-remember-embedding-config.serial.test.ts'
+      - 'test/rust-writer-failures-source-check.serial.test.ts'
       - 'test/rust-embedding-install-column.test.ts'
       - 'test/rust-receipt-compaction-refusal.test.ts'
       - 'test/rust-seed-gap-gate-rederive-guest.test.ts'
       # The write-path files a Rust gbrain put calls through typed store members (lane E). Listed one by one, not
       # src/core/persistence/**, so most write-path pull requests do not start this workflow. Pull requests only, as
       # with the shadow files above: a push path would start macOS runs.
+      - 'src/core/persistence/administration.ts'
       - 'src/core/persistence/bounded-reads.ts'
       - 'src/core/persistence/canonical-projections.ts'
       - 'src/core/persistence/compaction-pass.ts'
@@ -157,6 +159,7 @@ on:
       - 'src/core/persistence/segmented-mirror-gate.ts'
       - 'src/core/persistence/semantic-pages.ts'
       - 'src/core/persistence/service.ts'
+      - 'src/core/persistence/terminal-failures.ts'
       - 'src/core/persistence/topology-recovery.ts'
       - 'src/core/persistence/unbound-source.ts'
       - 'src/core/persistence/valid-time-advisory.ts'
@@ -214,6 +217,7 @@ on:
       - 'test/fixtures/rust-cli-parity-brain/**'
       - 'test/rust-cli-put.test.ts'
       - 'test/rust-remember-embedding-config.serial.test.ts'
+      - 'test/rust-writer-failures-source-check.serial.test.ts'
       - 'test/rust-embedding-install-column.test.ts'
       - 'test/rust-receipt-compaction-refusal.test.ts'
       - 'test/rust-seed-gap-gate-rederive-guest.test.ts'
@@ -1269,7 +1273,20 @@ jobs:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/gbrain_test
           GBRAIN_TEST_ALLOW_DATABASE_URL: '1'
         run: bash scripts/run-with-receipt.sh rust-cli-remember-embedding remember-embedding -- bun test --timeout=300000 test/rust-remember-embedding-config.serial.test.ts
-      - name: Fail the PostgreSQL shadow, put, init, init first-run and remember lanes when no test ran
+      # sources writer failures on an active, an archived and an unknown source, on PGLite, PostgreSQL and Rust brains.
+      # Here for the same reason as the put lane: the PostgreSQL arm needs the service container.
+      - name: gbrain sources writer failures on PGLite, PostgreSQL and Rust brains
+        timeout-minutes: 15
+        shell: bash
+        env:
+          GBRAIN_TEST_REQUIRE_RUST_ADDON: '1'
+          GBRAIN_TEST_RUST_ADDON_REQUIRED: '1'
+          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/gbrain_test
+          GBRAIN_TEST_ALLOW_DATABASE_URL: '1'
+          GBRAIN_TEST_REQUIRE_ALL_ENGINES: '1'
+        run: bash scripts/run-with-receipt.sh rust-cli-writer-failures writer-failures -- bun test --timeout=300000 test/rust-writer-failures-source-check.serial.test.ts
+      - name: Fail the PostgreSQL shadow, put, init, init first-run, remember and writer-failures lanes when no test ran
         shell: bash
         run: |
           set -euo pipefail
@@ -1278,6 +1295,7 @@ jobs:
           bun scripts/require-executed-tests.ts "$RUNNER_TEMP/receipts" rust-cli-init
           bun scripts/require-executed-tests.ts "$RUNNER_TEMP/receipts" rust-cli-init-first-run
           bun scripts/require-executed-tests.ts "$RUNNER_TEMP/receipts" rust-cli-remember-embedding
+          bun scripts/require-executed-tests.ts "$RUNNER_TEMP/receipts" rust-cli-writer-failures
 
   # Event parity (docs/TESTING.md#event-parity): the schedule runs only `checks`.
   # Check mode only: each command exits 1 if a committed file differs from what PostgreSQL 18.6 produces.
