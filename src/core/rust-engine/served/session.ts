@@ -316,6 +316,15 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
     return null;
   };
 
+  /** The refusal for a member key's call whose key was revoked, unbound or rescoped (its grant revision moved) since `prepared` was built, or null. */
+  const grantMovedSince = async (prepared: AuthenticatedPrincipal, member: string): Promise<Error | null> => {
+    try {
+      const now = await recheckToken(side.engine, token!, prepared, opts.verify);
+      const revision = (p: AuthenticatedPrincipal) => (p.grant as { grantRevision?: unknown } | undefined)?.grantRevision;
+      return revision(now) === revision(prepared) ? null : servedAuthRefused('grant_moved', member);
+    } catch { return servedAuthRefused('grant_moved', member); }
+  };
+
   // ---- the caller's engine scope ----
   // A call made in its engine's scope on the client runs in a scope here that answers what that one did: the schema
   // version the client's engine recorded. One scope object per version and session, keyed to itself (ENGINE_ROOT), so
@@ -328,6 +337,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
   const replica = sessionReplica({ gate: state.gate, positions: state.positions, writeFrame, encodeErr }); // replica acks
 
   const prepareCall = async (sent: Record<string, unknown>, tail: Buffer | null, bytes: number): Promise<void> => {
+    const prepared = principal!; // the principal this frame is baked under (a recheck may replace `principal` while it waits)
     const frame = principal!.claim ? { ...sent, claim: principal!.claim } : sent; // a member key: the stored claim (B3)
     const id = Number(frame.id);
     const kind = frame.t === 'fn' ? 'fn' : 'call';
@@ -424,7 +434,13 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
         },
         wrapRun: fn => {
           const inScope = frame.scope && typeof frame.scope === 'object' ? () => withEngineScope(scopeFor((frame.scope as { sv?: unknown }).sv), fn) : fn;
-          return remote ? withRemoteCaller(true, inScope) : inScope();
+          const run = () => (remote ? withRemoteCaller(true, inScope) : inScope());
+          if (prepared.kind !== 'member_token') return run();
+          // A member key's frame was baked under its grant when it was prepared; the call may have waited since (dequeue).
+          return grantMovedSince(prepared, member).then(moved => {
+            if (moved) { if (tracked) state.requests.abandon(tracked); throw moved; } // never ran: a retry runs fresh
+            return run();
+          }) as ReturnType<typeof fn>;
         },
         staleCredential, rebuildFunction: (wire, call) => rebuildFunction(wire, call),
       };

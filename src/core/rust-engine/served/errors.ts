@@ -6,7 +6,7 @@
 import { opError, type OperationError } from '../../ops/contract.ts';
 import { confirmingReadAdvice, ownerMemberOnlyReads } from '../owner-ipc/routes.ts';
 
-export type ServedAuthReason = 'token_missing' | 'token_invalid' | 'token_not_owner' | 'token_expired' | 'remote_mismatch' | 'probe_only' | 'member_wire_closed';
+export type ServedAuthReason = 'token_missing' | 'token_invalid' | 'token_not_owner' | 'token_expired' | 'remote_mismatch' | 'probe_only' | 'member_wire_closed' | 'grant_moved';
 
 const AUTH_MESSAGES: Record<ServedAuthReason, string> = {
   token_missing: 'The brain server needs a token in the connection hello, and none was sent, so nothing ran.',
@@ -15,6 +15,7 @@ const AUTH_MESSAGES: Record<ServedAuthReason, string> = {
   token_expired: 'The token this connection authenticated with has expired or lost its grant, so the server ran nothing more on it.',
   member_wire_closed: 'This key belongs to a member of the brain, and the brain server does not take member keys yet, so nothing ran. A member connects through the HTTP MCP server the brain host runs with `gbrain serve --http`.',
   remote_mismatch: 'The call said it came from a trusted local caller, but the connection\'s credential allows only remote callers, so nothing ran.',
+  grant_moved: 'The key\'s grant changed, or the key was revoked or unbound, while this call waited for the brain, so it did not run.',
   probe_only: 'This connection authenticated with an engine swap probe token, which may only read the brain id, so nothing ran.',
 };
 
@@ -25,6 +26,8 @@ export function servedAuthRefused(reason: ServedAuthReason, member: string | nul
       ? 'Send the call without claiming local trust; this is a client bug if it repeats.'
       : reason === 'probe_only'
       ? 'Connect with the brain owner\'s server token for any other call; the probe token is for the engine swap\'s server check only.'
+      : reason === 'grant_moved'
+      ? 'Send the call again: it then runs under the key\'s current grant, or is refused if the key no longer has one.'
       : reason === 'member_wire_closed'
         ? 'Point the member\'s agent at the brain host\'s `gbrain serve --http` endpoint with this key.'
         : 'On the brain server host, create an owner server token with `gbrain auth create <name> --rust-server-owner`, put it in the variable your rust_server.token_env names, and connect again.',
