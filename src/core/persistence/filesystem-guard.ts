@@ -5,7 +5,7 @@ import { OperationError } from '../ops/contract.ts';
 import type { SqlEngine } from './model.ts';
 import { readManagedMode, readPersistenceBrain } from './managed-mode.ts';
 import { viewedEngine } from './switches.ts';
-import { canonicalFilesystemPath, checkoutGitMetadata, managedRootMarkerFor, recordManagedRoots, registeredManagedRootRecords, type ManagedRootRecord } from './root-registry.ts';
+import { canonicalFilesystemPath, checkoutGitMetadata, isRootBrainId, managedRootMarkerFor, recordManagedRoots, registeredManagedRootRecords, supportsVerifiedForeignMarkerRead, verifiedForeignRootEvidence, type ManagedRootRecord } from './root-registry.ts';
 import type { BrainEngine } from '../engine.ts';
 
 interface FileCapability { roots: string[]; active: boolean; }
@@ -86,9 +86,29 @@ export async function withFilesystemPublication<T>(roots: string[], fn: () => Pr
   const context = { roots: roots.map(root => resolve(root)), active: true };
   return active.run(context, async () => { try { return await fn(); } finally { context.active = false; } });
 }
-export async function assertLegacyFilesystemWriter(engine: RootsEngine, path: string): Promise<void> {
+export async function assertLegacyFilesystemWriter(engine: RootsEngine & Partial<Pick<BrainEngine, 'listSourceLocalPaths'>>, path: string,
+  opts: { allowForeignManagedRead?: boolean } = {}): Promise<boolean> {
   await refreshManagedFilesystemRoots(engine);
+  if (opts.allowForeignManagedRead && !hasFilesystemPublication(path)) {
+    if (!managedFilesystemRootFor(path)) return false;
+    if (supportsVerifiedForeignMarkerRead()) {
+      const overlaps = (root: string) => encloses(root, path) || encloses(path, root);
+      const owners: unknown[] = [];
+      const overlappedRoots = new Set<string>();
+      for (const row of registeredManagedRootRecords(true)) {
+        if (overlaps(row.root)) { owners.push(row.brain_id); overlappedRoots.add(row.root); }
+      }
+      for (const [brainId, roots] of managedRoots) {
+        for (const root of roots.keys()) if (overlaps(root)) { owners.push(brainId); overlappedRoots.add(root); }
+      }
+      const brain = await readPersistenceBrain(engine);
+      if (brain.enabled === false && isRootBrainId(brain.brain_id) && typeof engine.listSourceLocalPaths === 'function'
+        && !(await engine.listSourceLocalPaths()).some(overlaps)
+        && verifiedForeignRootEvidence(path, brain.brain_id, owners, [...overlappedRoots])) return true;
+    }
+  }
   assertManagedFilesystemWrite(path);
+  return false;
 }
 /**
  * #5362/#6785: the legacy fence writer's refusal for a source's checkout,

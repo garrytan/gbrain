@@ -866,6 +866,7 @@ test/source-purge-stranded-pages-7072.test.ts
 test/source-resolver-null-path.test.ts
 test/source-retire-missing-checkout.test.ts
 test/source-row-diagnostics.test.ts
+test/sources-add-owner-marker-a7.test.ts
 test/sources-git-reconcile.test.ts
 test/sources-resolve-path.test.ts
 test/speaker-owner-connectors.test.ts
