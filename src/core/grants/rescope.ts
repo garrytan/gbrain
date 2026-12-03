@@ -4,7 +4,8 @@ import { isUndefinedColumnError } from '../utils.ts';
 import { assertValidSlugPrefixes, pgArray } from './encoding.ts';
 import { rescopeClientGrantInTransaction } from './service.ts';
 import type { GrantPatch, GrantProfileId } from './model.ts';
-import { isMcpSurface, type INSTALL_SURFACE_SET_BY } from '../../mcp/surface.ts';
+import { isMcpSurface } from '../../mcp/surface-names.ts';
+import type { INSTALL_SURFACE_SET_BY } from '../../mcp/surface.ts';
 
 export interface RescopeClientOptions {
   sourceId?: string;

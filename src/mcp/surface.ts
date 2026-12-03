@@ -37,20 +37,16 @@ import type { Notice } from '../core/agent-output.ts';
 import type { GBrainConfig } from '../core/config.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { VERB_NAMES } from '../core/verbs.ts';
+import { isMcpSurface, type McpSurface } from './surface-names.ts';
+export { isMcpSurface, type McpSurface };
 import { opError } from '../core/ops/contract.ts';
 import { BRAIN_TOOL_ALLOWLIST } from '../core/minions/tools/brain-tool-allowlist.ts';
 import { flagValues } from '../core/direct-pool-profile.ts';
 import { SUBMIT_AGENT_DEFAULT_MAX_TURNS } from '../core/ops/jobs.ts';
 import { sessionWidenOff } from '../core/mcp-registration.ts';
 
-export type McpSurface = 'verbs' | 'core' | 'starter' | 'full';
-
 /** Widening order for the D2 ceiling math: verbs < core < starter < full. */
 const SURFACE_RANK: Record<McpSurface, number> = { verbs: 0, core: 1, starter: 2, full: 3 };
-
-export function isMcpSurface(v: unknown): v is McpSurface {
-  return v === 'verbs' || v === 'core' || v === 'starter' || v === 'full';
-}
 
 /** The narrower of two surfaces (verbs < core < starter < full). */
 export function minSurface(a: McpSurface, b: McpSurface): McpSurface {
@@ -707,7 +703,7 @@ export function surfaceEnvInvalidNotice(raw: string, served: McpSurface, source:
 /**
  * Stderr warning printed when `gbrain serve` runs without `--surface`,
  * `GBRAIN_SURFACE` (stdio), or `config mcp_surface` and therefore falls back
- * to the ~200-tool `full` surface (~45K-50K tokens per tools/list).
+ * to the ~200-tool `full` surface (~40K+ tokens per tools/list).
  */
 export function defaultFullSurfaceWarning(opts: { isHttp?: boolean; advertise?: McpSurface | null } = {}): string {
   if (opts.isHttp) {
@@ -716,5 +712,5 @@ export function defaultFullSurfaceWarning(opts: { isHttp?: boolean; advertise?: 
   if (opts.advertise) {
     return `[gbrain serve] WARNING: no --surface, GBRAIN_SURFACE, or config mcp_surface given; defaulting callable surface to full (all operations, advertising ${opts.advertise}). Pass --surface core|starter|full (or set \`gbrain config set mcp_surface core\`) to silence this warning.`;
   }
-  return `[gbrain serve] WARNING: no --surface, GBRAIN_SURFACE, or config mcp_surface given; defaulting to full (~200 tools, ~45K-50K tokens per tools/list). Pass --surface core (${CORE_OPS.size} memory tools, <5K tokens), --surface starter, or --surface full (or set \`gbrain config set mcp_surface core\`) to silence this warning.`;
+  return `[gbrain serve] WARNING: no --surface, GBRAIN_SURFACE, or config mcp_surface given; defaulting to full (~200 tools, ~40K+ tokens per tools/list). Pass --surface core (${CORE_OPS.size} memory tools, <5K tokens), --surface starter, or --surface full (or set \`gbrain config set mcp_surface core\`) to silence this warning.`;
 }

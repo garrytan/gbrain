@@ -234,9 +234,9 @@ function parseFlags(args: string[]): SetupFlags | string {
     if (surface === undefined) return '--advertise narrows the listing of the surface --surface pins; pass both (for example --surface starter --advertise verbs)';
     if (!['claude-code', 'codex'].includes(positionals[0] ?? '')) return '--advertise applies to the MCP entry setup writes for claude-code or codex';
     if (['verbs', 'core', 'starter', 'full'].indexOf(advertise) > ['verbs', 'core', 'starter', 'full'].indexOf(surface)) return `--advertise ${advertise} lists more than --surface ${surface} serves; pass a listing no wider than the surface`;
+    if ((surface === 'verbs' || surface === 'core') && advertise !== surface) return `--surface ${surface} omits request_tools and cannot narrow with --advertise ${advertise}`;
   }
-  const scope = value('--scope');
-  if (scope !== undefined && scope !== 'user' && scope !== 'project') return `unknown --scope '${scope}'; pass user or project`;
+  const scope = value('--scope'); if (scope !== undefined && scope !== 'user' && scope !== 'project') return `unknown --scope '${scope}'; pass user or project`;
   const name = value('--name') ?? 'gbrain';
   if (!isValidName(name)) return `invalid --name '${name}'; use lowercase letters, digits, '-' or '_'`;
   const source = value('--source');
@@ -664,7 +664,7 @@ export async function runSetup(argv: string[], deps: { openclaw?: { bin?: string
         ...Object.entries(found.edited).map(([event]) => ({ step: 'hooks' as const, action: 'preserve' as const, detail: `${event} was edited after setup wrote it; kept` })),
       ];
       const serves = servesApply(servesFlags, launcher, 'claude-code', servesPlan, !!cfg, binding);
-      const instructions = brainFirstFor('claude-code', flags, mcpAccess(flags.name, pluginOwner ? PLUGIN_SURFACE : (plan.advertise ?? surface), serves, launcher), { scope, projectDir });
+      const instructions = brainFirstFor('claude-code', flags, mcpAccess(flags.name, pluginOwner ? PLUGIN_SURFACE : (plan.advertise ?? surface), serves), { scope, projectDir });
       const skills = skillsFor('claude-code', flags, launcher, { scope, projectDir }, instructions);
       const resolver = await resolverFor('claude-code', flags, launcher);
       const layout = await layoutFor('claude-code', flags, launcher, instructions, brainCreate, sourceId);
@@ -679,7 +679,7 @@ export async function runSetup(argv: string[], deps: { openclaw?: { bin?: string
     });
     for (const s of result.steps) say(out, `  ${s.action.padEnd(8)} ${s.step.padEnd(7)} ${s.detail}`);
     const serves = servesApply(servesFlags, launcher, 'claude-code', servesPlan, true, binding);
-    const instructions = brainFirstFor('claude-code', flags, mcpAccess(flags.name, pluginOwner ? PLUGIN_SURFACE : (plan.advertise ?? surface), serves, launcher), { scope, projectDir });
+    const instructions = brainFirstFor('claude-code', flags, mcpAccess(flags.name, pluginOwner ? PLUGIN_SURFACE : (plan.advertise ?? surface), serves), { scope, projectDir });
     const skills = skillsFor('claude-code', flags, launcher, { scope, projectDir }, instructions);
     const resolver = await resolverFor('claude-code', flags, launcher);
     if (!result.changed && !instructionsChanged(instructions) && !instructionsChanged(skills) && !resolverChanged(resolver)) say(out, harnessUnchangedLine('claude-code', harnessBinary));
@@ -944,7 +944,7 @@ async function runCodexSetup(flags: SetupFlags, launcher: string, cfg: GBrainCon
         ...Object.keys(found.edited).map((event) => ({ step: 'hooks' as const, action: 'preserve' as const, detail: `${event} was edited after setup wrote it; kept` })),
       ];
       const serves = servesApply(servesFlags, launcher, 'codex', servesPlan, !!cfg, binding);
-      const instructions = brainFirstFor('codex', flags, mcpAccess(flags.name, pluginOwner ? PLUGIN_SURFACE : (plan.advertise ?? plan.surface), serves, launcher), {});
+      const instructions = brainFirstFor('codex', flags, mcpAccess(flags.name, pluginOwner ? PLUGIN_SURFACE : (plan.advertise ?? plan.surface), serves), {});
       const skills = skillsFor('codex', flags, launcher, {}, instructions);
       const resolver = await resolverFor('codex', flags, launcher);
       const layout = await layoutFor('codex', flags, launcher, instructions, brainCreate, sourceId);
@@ -960,7 +960,7 @@ async function runCodexSetup(flags: SetupFlags, launcher: string, cfg: GBrainCon
     for (const s of result.steps) say(out, `  ${s.action.padEnd(8)} ${s.step.padEnd(7)} ${s.detail}`);
     for (const n of result.notes) say(out, `note: ${n}`);
     const serves = servesApply(servesFlags, launcher, 'codex', servesPlan, true, binding);
-    const instructions = brainFirstFor('codex', flags, mcpAccess(flags.name, pluginOwner ? PLUGIN_SURFACE : (plan.advertise ?? plan.surface), serves, launcher), {});
+    const instructions = brainFirstFor('codex', flags, mcpAccess(flags.name, pluginOwner ? PLUGIN_SURFACE : (plan.advertise ?? plan.surface), serves), {});
     const skills = skillsFor('codex', flags, launcher, {}, instructions);
     const resolver = await resolverFor('codex', flags, launcher);
     if (!result.changed && !instructionsChanged(instructions) && !instructionsChanged(skills) && !resolverChanged(resolver)) say(out, harnessUnchangedLine('codex', harnessBinary));
@@ -1093,8 +1093,8 @@ function householdTieRefusal(flags: SetupFlags, plan: ServesPlan, entry: EntryBi
 const tieNote = (owner: string): string => `this connection reads as the brain owner ${owner} (serve --stdio-member ${owner}), so it reads every call; --no-stdio-member leaves it unbound`;
 
 /** The access the brain-first block names; a brain that serves several people says the connection is already scoped. */
-function mcpAccess(server: string, surface: McpSurface, serves: ServesOutcome | null, cliLauncher?: string): BrainFirstAccess {
-  return { kind: 'mcp', server, surface, ...(serves?.brain_serves === 'several' ? { serves: 'several' as const } : {}), ...(cliLauncher ? { cliLauncher } : {}) };
+function mcpAccess(server: string, surface: McpSurface, serves: ServesOutcome | null): BrainFirstAccess {
+  return { kind: 'mcp', server, surface, ...(serves?.brain_serves === 'several' ? { serves: 'several' as const } : {}) };
 }
 
 function brainFirstFor(harness: BrainFirstHarness, flags: SetupFlags, access: BrainFirstAccess, where: { scope?: WiringScope; projectDir?: string }): BrainFirstOutcome | null {

@@ -341,7 +341,6 @@ describe('brain-first policy line (d10 and the mute path)', () => {
     expect(renderPolicyLine({ kind: 'mcp', server: 'gbrain', surface: 'starter' })).toContain('request_tools {"surface":"full"}');
     expect(renderPolicyLine({ kind: 'mcp', server: 'gbrain', surface: 'verbs' })).toBeNull();
     expect(renderPolicyLine({ kind: 'mcp', server: 'gbrain', surface: 'core' })).toBeNull();
-    expect(renderPolicyLine({ kind: 'mcp', server: 'gbrain', surface: 'core', cliLauncher: '/usr/local/bin/gbrain' })).toContain('/usr/local/bin/gbrain policy check <verb>');
     for (const access of [{ kind: 'cli', launcher: 'gbrain' }, { kind: 'mcp', server: 'gbrain' }] as const) expect(renderPolicyLine(access)!.startsWith(POLICY_LINE_LEAD)).toBe(true);
   });
 

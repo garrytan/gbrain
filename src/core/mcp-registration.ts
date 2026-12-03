@@ -51,7 +51,7 @@ export const FULL_PROFILE: Readonly<RegistrationProfile> = Object.freeze({ surfa
 /**
  * The default each harness ships with. Codex registers core: Codex does not
  * reload its tool list after `request_tools`, while full (~200 tools) costs
- * ~45K-50K tokens per turn; core lists the 25 memory tools directly under 5K
+ * ~40K+ tokens per turn; core lists the 25 memory tools directly under 5K
  * tokens. Every other harness keeps starter listing the verbs.
  */
 const SHIPPED_DEFAULT: Readonly<Partial<Record<RegistrationHarness, 'core' | 'starter' | 'full'>>> = { codex: 'core' };

@@ -32,7 +32,7 @@ import { hiddenToolHint, paramNotOnSurface } from './hidden-tool-hint.ts';
 import { installInstructionsResolver, MCP_SERVER_DESCRIPTION, resolveMcpInstructions } from './instructions.ts';
 import { BRIDGE_LOG_PREFIX, bridgeCallFailure, bridgeInternalFailure, bridgeListFailure, bridgeRefusal, endpointLabel, writeBridgeTrace, type BridgeErrorContext } from './remote-bridge-errors.ts';
 import { exitAfterStdoutDrains, installStdioShutdownTriggers, mcpStdioTransport, probeWatchdogAvailable, readLiveParentPid, resolveEofDrainMs, type StdioLifecycleDeps } from './stdio-lifecycle.ts';
-import { clampSurface, createStdioSurfaceState, filterOpsForSurface, resolveStdioSurface, sessionWidenAllowed, stdioToolListing, surfaceWiderThan, SURFACE_SOURCE_LABEL, type McpSurface } from './surface.ts';
+import { clampSurface, CORE_OPS, createStdioSurfaceState, filterOpsForSurface, resolveStdioSurface, sessionWidenAllowed, stdioToolListing, surfaceWiderThan, SURFACE_SOURCE_LABEL, type McpSurface } from './surface.ts';
 import { stripUrlSecrets } from '../core/url-redact.ts';
 
 /** The client name the host sees. Not the thin client's, so the host serves the lean rows and windowed pages any remote agent gets. */
@@ -133,9 +133,9 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
     log(`${BRIDGE_LOG_PREFIX} --source-guard: write routing follows this client's source grant on the brain host; the bridge enforces nothing locally`);
   }
 
-  /** Intersect a host tool schema's properties/required with this session's narrowed surface params. */
+  /** Intersect a host tool schema's properties/required with the core surface params. */
   const narrowToolSchema = (tool: Tool, op: OperationMeta | undefined): Tool => {
-    if (session.surface === 'full' || !op) return tool;
+    if (session.surface !== 'core' || !op) return tool;
     const listed = filterOpsForSurface([op], session.surface)[0];
     const schema = tool.inputSchema as { properties?: Record<string, unknown>; required?: unknown[] } | undefined;
     if (!listed || !schema || typeof schema !== 'object' || !schema.properties || typeof schema.properties !== 'object') return tool;
@@ -161,7 +161,24 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
       .filter(t => byName.has(t.name) && (!session.allowedOps || session.allowedOps.has(t.name)))
       .map(t => narrowToolSchema(t, byName.get(t.name)));
   };
+  let coreDiscoveryAttempted = false;
   const listedTools = async (defs: RemoteToolDefs): Promise<Tool[]> => {
+    if (session.surface === 'core' && !coreDiscoveryAttempted && defs.tools.some(t => t.name === 'request_tools')) {
+      const missing = [...CORE_OPS].filter(n => !defs.tools.some(t => t.name === n) && !revealedDefs.has(n));
+      if (missing.length > 0) {
+        coreDiscoveryAttempted = true;
+        try {
+          const res = await forward(cfg, 'request_tools', { tools: missing }, { clientName: BRIDGE_CLIENT_NAME, timeoutMs: Math.min(timeoutMs, 15_000) });
+          const text = !res.isError ? (res.content?.[0] as { type?: string; text?: string } | undefined)?.text : undefined;
+          const parsed = text ? JSON.parse(text) as { tools?: unknown } : null;
+          if (Array.isArray(parsed?.tools)) {
+            for (const t of parsed.tools as Tool[]) {
+              if (typeof t?.name === 'string' && CORE_OPS.has(t.name) && isPlainObject(t.inputSchema)) revealedDefs.set(t.name, t);
+            }
+          }
+        } catch { /* best-effort: keep whatever the host already listed */ }
+      }
+    }
     const callable = callableTools(defs);
     if (!listingNarrowed()) return callable;
     const names = new Set((await listing.listed(callable.map(t => byName.get(t.name)!))).map(op => op.name));
@@ -316,7 +333,7 @@ async function runBridge(cfg: GBrainConfig, opts: RemoteBridgeOptions, deps: Std
           why: hint ? 'The bridge was started with a narrower --surface (or GBRAIN_SURFACE) than the brain host grants.' : `${name} is not a tool this connection can call.`,
           suggestion: hint?.suggestion ?? 'Call request_tools for the tools this connection can call.', ...(hint ? { fix: hint.fix } : {}) }, render) as CallToolResult;
       }
-      if (op && session.surface !== 'full') {
+      if (op && session.surface === 'core') {
         const paramRefusal = paramNotOnSurface(op as Operation, args, { transport: 'stdio', surface: session.surface, ceiling: 'full', canWiden, isCallable: render.isCallable });
         if (paramRefusal) {
           return bridgeRefusal({ code: paramRefusal.code, message: paramRefusal.message, why: paramRefusal.why ?? paramRefusal.message, suggestion: paramRefusal.suggestion ?? '', ...(paramRefusal.fix ? { fix: paramRefusal.fix } : {}) }, render) as CallToolResult;

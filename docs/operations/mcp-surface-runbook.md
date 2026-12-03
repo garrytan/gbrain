@@ -25,7 +25,7 @@ widen it:
 | 4 | `full` (emits a stderr warning naming `--surface core`) | `default` |
 
 `serve` logs `surface=<x> (source: …)` on stderr (bare `serve` also warns that
-`full` loads ~200 tools and recommends `--surface core`, 25 tools under 5K tokens);
+`full` loads ~200 tools (~40K+ tokens) and recommends `--surface core`, 25 tools under 5K tokens; upgrade HTTP `serve` before pinning OAuth clients to `core`);
 `whoami`, `gbrain://capabilities`, and `gbrain_status` report `surface` and
 `surface_source`. Invalid `GBRAIN_SURFACE` logs to stderr and emits one
 `surface_env_invalid` notice. `serve --http` ignores `GBRAIN_SURFACE`.

@@ -292,33 +292,70 @@ describe('core surface bridge enforces parameter narrowing and omits request_too
   };
 
   test('strips full-only params from listed schemas and refuses them locally without forwarding', async () => {
-    let forwarded = 0;
+    const forwardedNames: string[] = [];
     const b = await startBridge({
       surface: 'core',
       list: async () => fullHostTools,
-      forward: async () => { forwarded++; return { content: [{ type: 'text', text: '{}' }] }; },
+      forward: async (_c, name) => { forwardedNames.push(name); return { content: [{ type: 'text', text: '{}' }] }; },
     });
     try {
       const listed = (await b.client.listTools()).tools;
       expect(listed.map(t => t.name)).toEqual(['get_page']);
       const props = (listed[0]!.inputSchema as { properties?: Record<string, unknown> }).properties ?? {};
       expect(Object.keys(props)).toEqual(['slug']);
+      forwardedNames.length = 0;
 
       const badParam = await b.client.callTool({ name: 'get_page', arguments: { slug: 'a', include_deleted: true } });
       expect(badParam.isError).toBe(true);
       expect(body(badParam).code).toBe('param_not_on_surface');
       expect(JSON.stringify(badParam)).not.toContain('request_tools');
-      expect(forwarded).toBe(0);
+      expect(forwardedNames).toEqual([]);
 
       const hiddenTool = await b.client.callTool({ name: 'get_health', arguments: {} });
       expect(hiddenTool.isError).toBe(true);
       expect(body(hiddenTool).code).toBe('unknown_tool');
       expect(JSON.stringify(hiddenTool)).not.toContain('request_tools');
-      expect(forwarded).toBe(0);
+      expect(forwardedNames).toEqual([]);
 
       const ok = await b.client.callTool({ name: 'get_page', arguments: { slug: 'a' } });
       expect(ok.isError ?? false).toBe(false);
-      expect(forwarded).toBe(1);
+      expect(forwardedNames).toEqual(['get_page']);
+    } finally { await b.close(); }
+  });
+
+  test('resolves missing core descriptors from a verbs-advertising host via request_tools without listing request_tools', async () => {
+    const verbsHost: RemoteToolDefs = {
+      server: HOST,
+      tools: [
+        { name: 'recall', description: 'Recall', inputSchema: { type: 'object' as const, properties: { query: { type: 'string' } } } },
+        { name: 'request_tools', description: 'Discover', inputSchema: { type: 'object' as const } },
+      ],
+    };
+    const b = await startBridge({
+      surface: 'core',
+      list: async () => verbsHost,
+      forward: async (_c, name, args) => {
+        if (name === 'request_tools' && Array.isArray(args.tools)) {
+          return {
+            content: [{
+              type: 'text',
+              text: JSON.stringify({
+                tools: [
+                  { name: 'search', description: 'Search', inputSchema: { type: 'object', properties: { query: { type: 'string' }, include_deleted: { type: 'boolean' } } } },
+                  { name: 'get_page', description: 'Get page', inputSchema: { type: 'object', properties: { slug: { type: 'string' }, include_deleted: { type: 'boolean' } } } },
+                ],
+              }),
+            }],
+          };
+        }
+        return { content: [{ type: 'text', text: '{}' }] };
+      },
+    });
+    try {
+      const listed = (await b.client.listTools()).tools;
+      expect(listed.map(t => t.name).sort()).toEqual(['get_page', 'recall', 'search']);
+      const getPageProps = Object.keys((listed.find(t => t.name === 'get_page')!.inputSchema as { properties?: Record<string, unknown> }).properties ?? {});
+      expect(getPageProps).toEqual(['slug']);
     } finally { await b.close(); }
   });
 });
