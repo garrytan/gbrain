@@ -95,4 +95,9 @@ fn the_protocol_holds_within_the_cap_settles_once_releases_and_reclaims() {
         Value::Null
     );
     assert!(b.read_budget_ledger_day(SCOPE, RES, "2026-13-01").is_err());
+    // A day the month does not have is refused as `::date` refuses it; a leap day is a day.
+    for bad in ["2026-02-29", "2026-02-31", "2026-04-31", "2026-01-00"] {
+        assert!(b.read_budget_ledger_day(SCOPE, RES, bad).is_err(), "{bad}");
+    }
+    assert!(b.read_budget_ledger_day(SCOPE, RES, "2028-02-29").is_ok());
 }
