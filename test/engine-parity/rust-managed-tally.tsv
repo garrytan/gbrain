@@ -104,7 +104,7 @@ test/engine-parity/doctor-reads.test.ts	5	0
 test/engine-parity/doctor-search.test.ts	10	0
 test/engine-parity/doctor-sources.test.ts	2	0
 test/engine-parity/doctor-sync.test.ts	1	0
-test/engine-parity/doctor-terminal.test.ts	2	0
+test/engine-parity/doctor-terminal.test.ts	3	0
 test/engine-parity/dream-config-members.test.ts	5	0
 test/engine-parity/dream-cycle-sites.test.ts	10	0
 test/engine-parity/edge-proposals-cli.test.ts	3	0

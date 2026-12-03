@@ -196,7 +196,9 @@ describe('doctor terminal write failure reads', () => {
       expect(withCheckpoint).toEqual([row(101, 'queued', false), row(102, 'running', false), row(103, 'queued', false), row(104, 'committed', true)]);
       expect(quiet).toEqual([]);
       expect(refused).toBe('invalid input syntax for type uuid: "nope"');
-      return { passes, scoped, elsewhere, otherOp, blockers, withCheckpoint, quiet, refused };
+      // Each arm draws its own worktree ids, so the value compared across arms names the worktree by its role.
+      const named = (rows: ReadonlyArray<{ worktree_id: string }>) => rows.map(r => ({ ...r, worktree_id: Object.entries(wt).find(([, id]) => id === r.worktree_id)?.[0] ?? r.worktree_id }));
+      return { passes: named(passes), scoped: named(scoped), elsewhere: named(elsewhere), otherOp: named(otherOp), blockers, withCheckpoint, quiet, refused };
     },
   );
 });
