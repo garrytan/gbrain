@@ -46,6 +46,7 @@ function lastRegisteredCode(): string | undefined {
 }
 
 function recordSetupRun(command: string, argv: readonly string[], exitCode: number): void {
+  if (command === 'setup' && argv[1] === 'verify') return;
   if (['--dry-run', '--help', '-h', '--remove'].some(f => argv.includes(f))) return;
   const named = argv.filter(a => !a.startsWith('-')).slice(1).map(harnessOf);
   recordEvent({

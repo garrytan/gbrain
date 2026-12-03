@@ -80,7 +80,7 @@ describe('cross-modal slot substitution for unavailable default providers (#4636
       env: { OPENAI_API_KEY: 'sk-test-openai-only' },
     });
     const out = substituteUnavailableDefaultSlots([...DEFAULT_SLOTS], NO_EXPLICIT);
-    expect(out.map(s => s.model)).toEqual(['openai:gpt-5.2', 'openai:gpt-5.2', 'openai:gpt-5.2']);
+    expect(out.map(s => s.model)).toEqual([DEFAULT_SLOTS[0]!.model, 'openai:gpt-5.2', 'openai:gpt-5.2']);
     expect(out.map(s => s.id)).toEqual(['A', 'B', 'C']);
   });
 
@@ -140,9 +140,9 @@ describe('cross-modal slot substitution for unavailable default providers (#4636
     const lines: string[] = [];
     substituteUnavailableDefaultSlots([...DEFAULT_SLOTS], NO_EXPLICIT, line => lines.push(line));
     expect(lines).toEqual([
-      '[eval cross-modal] slot B default anthropic:claude-opus-4-7 has no usable provider here; ' +
+      `[eval cross-modal] slot B default ${DEFAULT_SLOTS[1]!.model} has no usable provider here; ` +
         'using the configured chat model openai:gpt-5.2 instead (#4636).\n',
-      '[eval cross-modal] slot C default deepseek:deepseek-v4-pro has no usable provider here; ' +
+      `[eval cross-modal] slot C default ${DEFAULT_SLOTS[2]!.model} has no usable provider here; ` +
         'using the configured chat model openai:gpt-5.2 instead (#4636).\n',
     ]);
   });
@@ -184,7 +184,7 @@ describe('cross-modal batch on a caller-configured gateway (#5872)', () => {
         };
       },
     });
-    const panel = [BRAIN_CHAT_MODEL, 'anthropic:claude-opus-4-7', BRAIN_CHAT_MODEL];
+    const panel = [BRAIN_CHAT_MODEL, DEFAULT_SLOTS[1]!.model, BRAIN_CHAT_MODEL];
     expect(exit).toBe(0);
     expect(judged.map(slots => slots.map(s => s.model))).toEqual([panel]);
     const summary = JSON.parse(readFileSync(summaryPath, 'utf8'));
