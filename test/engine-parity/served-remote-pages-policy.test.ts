@@ -177,18 +177,26 @@ parityTest('a remote caller reads exact-identity and name-variant candidates and
   if (rustServedRequested()) {
     // A named difference (docs/research/served-remote-proof-overrides.tsv, privacy floor): the server keeps its privacy floor
     // when the client turns the flag off (remote-arg-scope.ts listExactIdentityCandidates, listNameVariantCardCandidates), so
-    // the served lists hold no page the caller may not read, where the in-process ones (not caller-scoped) do. Both sides
-    // are then cut to the rows the caller may read and compared as is: served drops nothing the caller may read.
+    // the served lists hold no page the caller may not read, where the in-process ones (not caller-scoped) do. The title
+    // seed is a second named difference (readSeedTitleSlugs). Both sides are then cut to the rows the caller may read and
+    // compared as is: served drops nothing the caller may read.
     const served = backend === 'rust';
     for (const who of ['world', 'alice'] as const) {
       const at = answer[who];
       const hidden = (rows: ReadonlyArray<{ slug?: unknown }>) => rows.filter(r => UNREADABLE[who].test(String(r.slug))).length;
       const counts = { exactKeepPrivate: hidden(at.exactKeepPrivate), cardsKeepPrivate: hidden(at.cardsKeepPrivate) };
-      if (served) expect({ who, ...counts }).toEqual({ who, exactKeepPrivate: 0, cardsKeepPrivate: 0 });
-      else expect({ who, exact: counts.exactKeepPrivate > 0, cards: counts.cardsKeepPrivate > 0 }).toEqual({ who, exact: true, cards: true });
+      // The relational title seed (readSeedTitleSlugs, its own named difference): the server reads it under the caller's
+      // page policy (remote-arg-scope.ts readSeedTitleSlugs, privacy `caller`), so a private meeting is no seed for it.
+      const seedHidden = at.seed.hidden.filter(s => UNREADABLE[who].test(s)).length;
+      if (served) expect({ who, ...counts, seedHidden }).toEqual({ who, exactKeepPrivate: 0, cardsKeepPrivate: 0, seedHidden: 0 });
+      else {
+        expect({ who, exact: counts.exactKeepPrivate > 0, cards: counts.cardsKeepPrivate > 0, seed: seedHidden > 0 })
+          .toEqual({ who, exact: true, cards: true, seed: true });
+      }
       for (const k of ['exact', 'exactKeepPrivate', 'variants', 'cards', 'cardsKeepPrivate'] as const) {
         (at as Record<string, unknown>)[k] = (at[k] as Array<Record<string, unknown>>).filter(r => !UNREADABLE[who].test(String(r.slug)));
       }
+      at.seed = { open: at.seed.open.filter(s => !UNREADABLE[who].test(s)), hidden: at.seed.hidden.filter(s => !UNREADABLE[who].test(s)) };
     }
   }
   if (backend === 'rust' && rustServedRequested()) {
