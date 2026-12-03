@@ -14,7 +14,6 @@ countStaleChunks	stale-chunk stats; no remote caller, unscoped
 countStaleFrontmatterKeyPages	maintenance count; no remote caller
 countStalePagesForExtraction	extraction maintenance count; no remote caller
 countStaleTakes	takes maintenance count; no remote caller
-countUncomparableFacts	privacy applies only when the client pool scope carries excludePrivate; the server does not check the scope
 countUnconsolidatedFacts	fact count for a chosen source without privacy filter
 discoverOntologyDimensions	ontology dimensions per chosen source, no grant check
 findAnomalies	page slugs and anomalies unless excludePrivate forced
@@ -75,7 +74,6 @@ isFolderRestricted	oracle for folder restriction on client-chosen slug; no remot
 listActiveTakesForPages	takes for client-chosen pages; no privacy filter
 listAllPageRefs	full enumeration of private slugs with no filter
 listAllSources	returns host local_path to remote
-listCallOffCueFacts	the fact pool comes from the client scope and (source, entity) pairs; excludePrivate and the source grant are not checked
 listChunklessPagesWithContent	lists private page content without excludePrivate
 listConfigKeys	enumerates owner-token config keys
 listCorpusSample	random sample exposes private page slugs
@@ -83,8 +81,6 @@ listEmbeddingStateRows	slug-level rows with no privacy filter
 listEnrichCandidates	candidate lists show private thin pages
 listEntityKeyRows	identity keys; no remote need
 listEvalCaptureFailures	capture failure records; no remote need
-listFactHoldingRefs	any fact id the client names returns its holding page slug and entity, with no pool or privacy check
-listFactSourcePages	any fact id the client names returns its source page, with no pool or privacy check
 listFactsByEntity	facts for any entity and source; no privacy filter
 listFactsBySession	facts for any session and source; no privacy filter
 listFactsKeyset	keyset pages through facts across sources
@@ -93,10 +89,7 @@ listFilesForPage	client picks page id; storage paths exposed
 listIdentityDecisions	decisions and evidence for all members
 listKnownNames	client picks the sources and passes the read policy as an argument (none reads every person page)
 listLinkSources	per-source link counts with no privacy filter
-listNearestFacts	the fact pool comes from the client scope and filters; excludePrivate and the source grant are not checked
 listPages	page list; privacy flag-gated
-listPoolEntityPairs	the entity pairs come from the client pool scope; the source grant is not checked and privacy applies only when the client scope carries excludePrivate
-listPoolUnbackedKeys	the keys and fact pool scope come from the client; privacy applies only when the pool scope carries excludePrivate and the source grant is not checked
 listPrefixSampledPages	prefix sample exposes private slugs
 listRestrictedIdentityMembers	restricted identity data; no remote need
 listSharedSkillPackRoots	lists every shared skill pack with its source root and worktree path for a client-named host, across all sources; the server guard (served/remote-arg-scope.ts) keeps only the packs of granted sources, row kept by ruling EMBER-L3-g1-split:1727-PST
@@ -105,7 +98,6 @@ listStaleChunks	stale chunk rows; no remote caller
 listStaleFrontmatterKeyPages	maintenance page rows; no remote caller
 listSupersessions	fact supersessions; factPolicy flag-gated
 listTakes	take rows; privacy flag-gated
-listTypedClaimFactsAtPages	the slugs come from the client across sources and the member applies no fact privacy filter, so it returns private claim rows; the recall caller drops them afterward
 livePageIdsAt	client picks slug and source refs
 loadContradictionsTrend	contradiction data; no remote need
 pageCollapseFacts	client picks page id; the server does not check that the caller may read those pages
