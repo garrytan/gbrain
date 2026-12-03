@@ -323,7 +323,8 @@ export async function awaitWrite(engine: BrainEngine, row: WriteRequest, config:
     // request when nothing holds it back) and the request this consumer is still executing. A write that cannot move
     // (another owner's lock, a consumer that defers to another process) is left queued under its request id.
     if (opts.signal?.aborted && !service.stopping && !handed) {
-      const left = () => deadline - performance.now();
+      const settleUntil = Math.min(deadline, performance.now() + 1_000);
+      const left = () => settleUntil - performance.now();
       await Promise.race([consumer.tick().catch(() => undefined), new Promise<void>(resolve => setTimeout(resolve, Math.max(0, left())))]);
       while (!handed && consumer.holds(id) && left() > 0) {
         await new Promise<void>(resolve => {
@@ -383,8 +384,8 @@ async function readProgress(engine: BrainEngine, id: string, remaining: number):
   })]).finally(() => { if (timer) clearTimeout(timer); });
 }
 /** Compatibility form of `awaitWrite`: the latest row, terminal or still pending. */
-export async function waitForWrite(engine: BrainEngine, row: WriteRequest, config: GBrainConfig, waitMs = 5000): Promise<WriteRequest> {
-  return (await awaitWrite(engine, row, config, { waitMs })).row;
+export async function waitForWrite(engine: BrainEngine, row: WriteRequest, config: GBrainConfig, waitMs = 5000, signal?: AbortSignal): Promise<WriteRequest> {
+  return (await awaitWrite(engine, row, config, { waitMs, ...(signal ? { signal } : {}) })).row;
 }
 /**
  * #6007: wait for several admitted writes against one deadline. Every row waits at once, so each one's consumer handoff is registered

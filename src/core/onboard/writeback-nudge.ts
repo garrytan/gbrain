@@ -24,7 +24,8 @@
  */
 
 import type { BrainEngine } from '../engine.ts';
-import { agentBlock } from '../agent-markers.ts';
+import { directiveBlock } from '../agent-markers.ts';
+import { isHumanStdout } from '../interaction.ts';
 import { loadConfig, isThinClient } from '../config.ts';
 import { resolveBrainId } from '../brain-resolver.ts';
 import { HOST_BRAIN_ID } from '../brain-registry.ts';
@@ -98,7 +99,7 @@ export async function runWritebackNudge(
     // sentinel is stamped on their ANSWER (any memory.auto_writeback value,
     // `off` included), never on print — a non-TTY print nobody relayed must
     // not burn the only ask.
-    line(agentBlock({
+    line(directiveBlock({
       ask: 'Enable ambient memory writeback for this personal brain? Recommended mode: salient.',
       why: 'Agents would save durable facts the user states directly, with provenance; nothing is enabled until the user agrees.',
       consent: 'persistent_install',
@@ -106,7 +107,7 @@ export async function runWritebackNudge(
       if_yes: 'gbrain config set memory.auto_writeback salient, then gbrain bootstrap harness --yes',
       if_no: 'gbrain config set memory.auto_writeback off (records the answer; this ask then stops)',
       verify: 'gbrain config get memory.auto_writeback',
-    }, { showUser: 'Should I save important facts from our conversations automatically (ambient writeback, "salient" mode)? You can turn it off any time.' }));
+    }, { showUser: 'Should I save important facts from our conversations automatically (ambient writeback, "salient" mode)? You can turn it off any time.', human: isHumanStdout() }));
   } catch {
     /* Nudge is cosmetic — init/upgrade MUST succeed even if it crashes. */
   }

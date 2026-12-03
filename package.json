@@ -65,6 +65,7 @@
     "build:operation-manifest": "bun run scripts/build-operation-manifest.ts",
     "weights:mine": "bun run scripts/mine-shard-weights.ts",
     "build:pglite-snapshot": "bun run scripts/build-pglite-snapshot.ts",
+    "build:pglite-fresh-schema": "bun run scripts/build-pglite-fresh-schema.ts",
     "bench:efficiency": "bash scripts/bench/efficiency/run-all.sh",
     "bench:parity": "bash scripts/bench/contract-parity.sh",
     "bench:ttfv": "bun scripts/bench/install-to-first-value.ts",
@@ -193,6 +194,7 @@
     "check:sync-run-state": "bun scripts/check-sync-run-state.ts",
     "check:schema-migrations": "bash scripts/check-schema-migrations-fresh.sh",
     "check:schema-fresh": "bash scripts/check-schema-fresh.sh",
+    "check:pglite-fresh-schema": "bash scripts/check-pglite-fresh-schema.sh",
     "check:retired-phrases": "bash scripts/check-retired-phrases.sh",
     "check:shared-tree-git": "bash scripts/check-shared-tree-git.sh",
     "check:bash32": "bash scripts/check-bash32.sh",
@@ -271,7 +273,7 @@
     "bun": ">=1.4.4"
   },
   "license": "MIT",
-  "version": "0.60.798.0",
+  "version": "0.60.799.0",
   "overrides": {
     "cross-spawn": "^7.1.0",
     "@aws-sdk/util-format-url": "3.972.9",

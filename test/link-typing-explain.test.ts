@@ -53,7 +53,7 @@ describe('explainLinkType', () => {
       ['end', '2023-04-05', 'cue.employment.end'],
     ]);
     expect(e.occurrences.map(o => [o.linkType, o.rule, o.attachment])).toEqual([
-      ['works_at', 'verb.works_at', 'attached'], ['mentions', null, 'other-links'], ['mentions', null, 'none'],
+      ['works_at', 'verb.works_at', 'attached'], ['works_at', 'verb.works_at', 'attached'], ['mentions', null, 'other-links'],
     ]);
   });
 

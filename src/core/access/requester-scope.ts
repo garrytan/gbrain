@@ -20,7 +20,8 @@
 import type { BrainEngine } from '../engine.ts';
 import { opError, type AuthInfo, type Operation, type OperationError } from '../ops/contract.ts';
 import type { Action } from '../agent-output.ts';
-import { agentBlock } from '../agent-markers.ts';
+import { directiveBlock } from '../agent-markers.ts';
+import { isHumanStdout } from '../interaction.ts';
 import { readServesPolicy, type CallerAccess, type ServesPolicy } from '../search/private-visibility.ts';
 import type { BindingPatch } from './members.ts';
 import { hostFix, hostOnlyError } from '../ops/op-fix.ts';
@@ -298,12 +299,15 @@ export async function printUnscopedReadsUpgradeNotice(engine: Pick<BrainEngine, 
     const pending = found?.connections.filter(c => c.state !== 'reads_unscoped') ?? [];
     if (!found || !pending.length) return;
     console.log('');
-    console.log(agentBlock({
+    const human = isHumanStdout();
+    console.log(directiveBlock({
       why: `This brain serves several people (${why(found.serves)}), and ${pending.length} connection(s) are bound to nobody. Their reads are refused (requester_scope_required) ${found.serves.enforce ? 'after the grace shown' : 'once access.requester_scope_enforce is on'}.`,
       actor: 'user',
-      next: 'Relay the list below to the user. Each command runs on the brain host; MEMBER is the person the connection serves (gbrain access member list names them). A team that shares everything may mark one connection with --reads-unscoped --yes on gbrain auth rescope instead.',
+      next: human
+        ? 'Run each command below on the brain host; MEMBER is the person the connection serves (gbrain access member list names them). A team that shares everything may mark one connection with --reads-unscoped --yes on gbrain auth rescope instead.'
+        : 'Relay the list below to the user. Each command runs on the brain host; MEMBER is the person the connection serves (gbrain access member list names them). A team that shares everything may mark one connection with --reads-unscoped --yes on gbrain auth rescope instead.',
       verify: 'gbrain doctor --only unscoped_shared_reads --json',
-    }).trimEnd());
+    }, { human }).trimEnd());
     for (const c of pending) console.log(`  ${c.connection}: ${c.state}${c.refuses_at ? ` until ${c.refuses_at}` : ''}. Fix: ${c.argv.join(' ')}`);
   } catch { /* cosmetic; never blocks the upgrade */ }
 }

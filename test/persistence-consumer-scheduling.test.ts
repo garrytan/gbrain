@@ -1028,3 +1028,28 @@ test('a recovery-blocked pending head is classified as blocked with its request 
     await cancelWriteRequest(engine, { kind: 'local_cli', id: config.principalIds[0] }, row.request_id);
   }
 }), 10_000);
+
+test('awaitWrite post-abort settle is bounded even when waitMs is long and consumer holds the row', async () => withEnv(env, async () => {
+  const sources = await fixtures(engine, config);
+  const row = await admitWrite(engine, admission(config, sources[0], 'wait-abort-bounded', 'body'));
+  const consumer = startPersistenceConsumer(engine, { engine: 'pglite' }) as unknown as {
+    doTick(): Promise<void>;
+    holds(id: string): boolean;
+  };
+  consumer.doTick = async () => {};
+  const origHolds = consumer.holds.bind(consumer);
+  consumer.holds = (id: string) => id === row.id || origHolds(id);
+  const ac = new AbortController();
+  const started = performance.now();
+  setTimeout(() => ac.abort(), 40);
+  try {
+    const waited = await awaitWrite(engine, row, { engine: 'pglite' }, { waitMs: 5_000, signal: ac.signal });
+    const elapsed = performance.now() - started;
+    expect(waited.kind).toBe('pending');
+    expect(elapsed).toBeLessThan(2_000);
+  } finally {
+    consumer.holds = origHolds;
+    await disposePersistenceConsumer(engine);
+    await cancelWriteRequest(engine, { kind: 'local_cli', id: config.principalIds[0] }, row.request_id);
+  }
+}), 10_000);

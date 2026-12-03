@@ -12,7 +12,7 @@ import { connectTemplateBrain } from './helpers/brain-template.ts';
 import { listEntityIdentities } from '../src/core/entity-identity.ts';
 import { readSyncStatus } from '../src/core/persistence/sync-status.ts';
 import { runDedupe } from '../src/commands/dedupe.ts';
-import { GOOGLE_CONTACTS_LINK_ORIGIN, IDENTITY_LINKS_CONFIG_KEY, linkGoogleContacts, unlinkGoogleContactPage } from '../src/core/google/contact-identity.ts';
+import { GOOGLE_CONTACTS_LINK_ORIGIN, googleContactsIdentityLinksValueRefusal, IDENTITY_LINKS_CONFIG_KEY, identityLinksOn, linkGoogleContacts, unlinkGoogleContactPage } from '../src/core/google/contact-identity.ts';
 
 let home: string;
 let engine: BrainEngine;
@@ -58,6 +58,7 @@ describe('gbrain dedupe link-contacts (Google Contacts)', () => {
     expect((await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM entity_identities'))[0]!.n).toBe(0);
     expect((await readSyncStatus(engine, 'gc')).identity_reviews ?? []).toEqual([]);
     expect(await engine.getConfig(IDENTITY_LINKS_CONFIG_KEY)).toBeNull();
+    expect(await identityLinksOn(engine)).toBe(true);
 
     const applied = JSON.parse(await dedupe(['link-contacts', '--source', 'gc', '--apply', '--json']));
     expect(applied).toMatchObject({ mode: 'apply', linked: 2, waiting: 1, no_match: 2, identity_links: 'on' });
@@ -88,6 +89,13 @@ describe('gbrain dedupe link-contacts (Google Contacts)', () => {
 
     const undone = JSON.parse(await dedupe(['link-contacts', '--source', 'gc', '--unlink', '--json']));
     expect(undone).toMatchObject({ unlinked: 1, identity_links: 'off' });
+    expect(await identityLinksOn(engine)).toBe(false);
+    await engine.setConfig(IDENTITY_LINKS_CONFIG_KEY, 'false');
+    expect(await identityLinksOn(engine)).toBe(false);
+    await engine.setConfig(IDENTITY_LINKS_CONFIG_KEY, '0');
+    expect(await identityLinksOn(engine)).toBe(false);
+    await engine.unsetConfig(IDENTITY_LINKS_CONFIG_KEY);
+    expect(await identityLinksOn(engine)).toBe(true);
     expect((await engine.executeRaw<{ n: number }>('SELECT count(*)::int AS n FROM entity_identities'))[0]!.n).toBe(0);
     expect((await readSyncStatus(engine, 'gc')).identity_reviews ?? []).toEqual([]);
     expect(await snapshot()).toEqual(before);
@@ -176,5 +184,161 @@ describe('gbrain dedupe link-contacts (Google Contacts)', () => {
   test('a source that is not a Google source is refused and nothing is written', async () => {
     await expect(dedupe(['link-contacts', '--source', 'people-b'])).rejects.toMatchObject({ code: 'invalid_source' });
     await expect(dedupe(['link-contacts', '--source', 'missing'])).rejects.toMatchObject({ code: 'unknown_source' });
+  });
+
+  test('value validator accepts on/off/true/false/1/0 and refuses unrecognized opt-out typos', () => {
+    for (const ok of ['on', 'off', 'true', 'false', '1', '0', ' OFF ', 'ON']) {
+      expect(googleContactsIdentityLinksValueRefusal(ok)).toBeNull();
+    }
+    for (const bad of ['', '   ', 'no', 'disabled', 'none', 'of', 'yes']) {
+      expect(googleContactsIdentityLinksValueRefusal(bad)).toContain('google_contacts.identity_links must be on or off');
+    }
+  });
+
+  test('identityLinksOn defaults to on only when unset and keeps legacy non-on DB values conservatively off', async () => {
+    await engine.unsetConfig(IDENTITY_LINKS_CONFIG_KEY);
+    expect(await identityLinksOn(engine)).toBe(true);
+    for (const truthy of ['on', 'ON', 'true', '1']) {
+      await engine.setConfig(IDENTITY_LINKS_CONFIG_KEY, truthy);
+      expect(await identityLinksOn(engine)).toBe(true);
+    }
+    for (const nonOn of ['off', 'false', '0', '', '   ', 'no', 'disabled', 'none']) {
+      await engine.setConfig(IDENTITY_LINKS_CONFIG_KEY, nonOn);
+      expect(await identityLinksOn(engine)).toBe(false);
+    }
+    await engine.unsetConfig(IDENTITY_LINKS_CONFIG_KEY);
+  });
+
+  test('linkGoogleContacts emits onProgress per contact and halts without writes when signal aborts', async () => {
+    await page('people/nora-example', 'Nora Example', { email: 'nora@example.invalid' });
+    await contact('c-nora', 'Nora Example', ['nora@example.invalid']);
+
+    const alreadyAborted = new AbortController();
+    alreadyAborted.abort();
+    const skipped = await linkGoogleContacts(engine, 'gc', { apply: true, slugs: ['people/c-nora'], signal: alreadyAborted.signal });
+    expect(skipped.aborted).toBe(true);
+    expect(skipped.linked).toBe(0);
+    expect(await linkOf('people/c-nora', 'gc')).toBeNull();
+
+    const progressed: string[] = [];
+    const live = await linkGoogleContacts(engine, 'gc', {
+      apply: true,
+      slugs: ['people/c-nora'],
+      onProgress: (slug) => progressed.push(slug),
+    });
+    expect(live.aborted).toBeUndefined();
+    expect(live.linked).toBe(1);
+    expect(progressed).toContain('people/c-nora');
+    expect((await linkOf('people/c-nora', 'gc'))?.entity_id).toBe((await linkOf('people/nora-example', 'default'))?.entity_id);
+  });
+
+  test('concurrent brain-wide --unlink on source A rolls back only newly linked contacts on source B without wiping B pre-existing links or reviews', async () => {
+    const { sweepContacts } = await import('../src/core/google/people-calendar-sweep.ts');
+    const { CONTACT_PERSON_FIELDS, PeopleClient } = await import('../src/core/google/google-clients.ts');
+    await engine.executeRaw(`INSERT INTO sources(id,name,config) VALUES('gc-b','gc-b','{"kind":"google"}'::jsonb) ON CONFLICT DO NOTHING`);
+    await page('people/omar-example', 'Omar Example', { email: 'omar@example.invalid' });
+    await page('people/priya-example', 'Priya Example', { email: 'priya@example.invalid' });
+    await page('people/quinn-a-example', 'Quinn Example', { email: 'quinn@example.invalid' });
+    await page('people/quinn-b-example', 'Quinn Example', { email: 'quinn@example.invalid' }, 'people-b');
+    await page('people/c-omar', 'Omar Example', { google_contact_id: 'people/c-omar', emails: ['omar@example.invalid'] }, 'gc-b');
+    await page('people/c-quinn', 'Quinn Example', { google_contact_id: 'people/c-quinn', emails: ['quinn@example.invalid'] }, 'gc-b');
+    await engine.unsetConfig(IDENTITY_LINKS_CONFIG_KEY);
+    // Seed pre-existing link (Omar) and pre-existing waiting review (Quinn) on source gc-b.
+    const seeded = await linkGoogleContacts(engine, 'gc-b', { apply: true });
+    expect(seeded).toMatchObject({ linked: 1, waiting: 1 });
+    expect(await linkOf('people/c-omar', 'gc-b')).not.toBeNull();
+    expect((await readSyncStatus(engine, 'gc-b')).identity_reviews?.length).toBe(1);
+
+    // Now gc-b sweeps Priya; midway through linking Priya, source A runs --unlink (sets global config off).
+    await page('people/priya-contact', 'Priya Example', { google_contact_id: 'people/c-priya', emails: ['priya@example.invalid'] }, 'gc-b');
+    const people = new PeopleClient({ getAccessToken: async () => 'tok' } as never, async () => new Response(JSON.stringify({
+      connections: [{ resourceName: 'people/c-priya', names: [{ displayName: 'Priya Example' }], emailAddresses: [{ value: 'priya@example.invalid' }] }],
+      nextSyncToken: 'b-next',
+    }), { status: 200, headers: { 'content-type': 'application/json' } }));
+    const state = {
+      gmail_history_id: null, gmail_backfill_floor_ms: null, gmail_backfill_done: false, gmail_newest_ms: null,
+      calendar_sync_token: null, contacts_sync_token: 'b-prev', contacts_person_fields: CONTACT_PERSON_FIELDS, last_full_at: null,
+    };
+    const summary = {
+      status: 'synced' as const, added: 0, modified: 0, deleted: 0, chunksCreated: 0, embedded: 0, pagesAffected: [],
+      threadsSeen: 0, attachmentInspection: {}, extractEligibility: {}, loopsWithheld: {}, failedFiles: 0,
+    };
+    const deps = {
+      managed: {
+        async page() { return null; },
+        async importMarkdown() { return { slug: 'people/priya-contact', chunks: 0, status: 'imported' as const, created: false }; },
+        async delete() { return false; },
+        pendingSlugs() { return new Set<string>(); },
+      },
+      engine, sourceId: 'gc-b', cfg: { dir: '/nonexistent/google', contactsDir: 'people', account: 'owner@example.invalid' },
+      opts: {}, entry: { meta: {} }, log: () => {},
+      tick: (m: string) => { if (m.startsWith('contact-link')) void engine.setConfig(IDENTITY_LINKS_CONFIG_KEY, 'off'); },
+      exclusion: {}, extractCandidates: [], processedThreads: new Set(),
+    };
+    await sweepContacts(deps as never, people, state, undefined as never, summary, new Set());
+    // Priya (newly linked during the overlap) is rolled back, while Omar's pre-existing link and Quinn's review survive untouched.
+    expect(await linkOf('people/priya-contact', 'gc-b')).toBeNull();
+    expect(await linkOf('people/c-omar', 'gc-b')).not.toBeNull();
+    expect((await readSyncStatus(engine, 'gc-b')).identity_reviews?.length).toBe(1);
+    // Atomic SQL guard: conditional review upsert refuses to resurrect cleared reviews once config is off.
+    const { writeIdentityReviews } = await import('../src/core/apple-contacts/identity-match.ts');
+    await writeIdentityReviews(engine, 'gc', []);
+    await writeIdentityReviews(engine, 'gc', [{ contact_id: 'people/c-stale', slug: 'people/c-stale', candidates: [] }], IDENTITY_LINKS_CONFIG_KEY);
+    expect((await readSyncStatus(engine, 'gc')).identity_reviews ?? []).toEqual([]);
+    // Tab-padded "on" matches JS trim() in both identityLinksOn and SQL btrim predicate.
+    await engine.setConfig(IDENTITY_LINKS_CONFIG_KEY, '\ton\t');
+    expect(await identityLinksOn(engine)).toBe(true);
+    await writeIdentityReviews(engine, 'gc', [{ contact_id: 'people/c-tab', slug: 'people/c-tab', candidates: [] }], IDENTITY_LINKS_CONFIG_KEY);
+    expect((await readSyncStatus(engine, 'gc')).identity_reviews?.length).toBe(1);
+    await writeIdentityReviews(engine, 'gc', []);
+    await engine.unsetConfig(IDENTITY_LINKS_CONFIG_KEY);
+  });
+
+  test('unchanged contacts skipped by import do not re-run identity linking, while still-pending writes still drain and link', async () => {
+    const { sweepContacts } = await import('../src/core/google/people-calendar-sweep.ts');
+    const { CONTACT_PERSON_FIELDS, PeopleClient } = await import('../src/core/google/google-clients.ts');
+    await engine.executeRaw(`INSERT INTO sources(id,name,config) VALUES('gc-skip','gc-skip','{"kind":"google"}'::jsonb) ON CONFLICT DO NOTHING`);
+    await page('people/tessa-example', 'Tessa Example', { email: 'tessa@example.invalid' });
+    await page('people/tessa-example', 'Tessa Example', { google_contact_id: 'people/c-tessa', emails: ['tessa@example.invalid'] }, 'gc-skip');
+    const mkPeople = () => new PeopleClient({ getAccessToken: async () => 'tok' } as never, async () => new Response(JSON.stringify({
+      connections: [{ resourceName: 'people/c-tessa', names: [{ displayName: 'Tessa Example' }], emailAddresses: [{ value: 'tessa@example.invalid' }] }],
+      nextSyncToken: 'skip-next',
+    }), { status: 200, headers: { 'content-type': 'application/json' } }));
+    const mkState = () => ({
+      gmail_history_id: null, gmail_backfill_floor_ms: null, gmail_backfill_done: false, gmail_newest_ms: null,
+      calendar_sync_token: null, contacts_sync_token: 'skip-prev', contacts_person_fields: CONTACT_PERSON_FIELDS, last_full_at: null,
+    });
+    const mkSummary = () => ({
+      status: 'synced' as const, added: 0, modified: 0, deleted: 0, chunksCreated: 0, embedded: 0, pagesAffected: [] as string[],
+      threadsSeen: 0, attachmentInspection: {}, extractEligibility: {}, loopsWithheld: {}, failedFiles: 0,
+    });
+    const ticks: string[] = [];
+    let pending = new Set<string>();
+    const drained: string[][] = [];
+    const deps = {
+      managed: {
+        async page(slug: string) { return slug === 'people/tessa-example' ? { frontmatter: { google_contact_id: 'people/c-tessa' } } : null; },
+        async importMarkdown() { return { slug: 'people/tessa-example', chunks: 0, status: 'skipped' as const, created: false }; },
+        async delete() { return false; },
+        async drainPending(opts?: { slugs?: ReadonlySet<string> }) {
+          drained.push([...(opts?.slugs ?? [])]);
+          pending.clear();
+        },
+        pendingSlugs() { return new Set(pending); },
+      },
+      engine, sourceId: 'gc-skip', cfg: { dir: '/nonexistent/google', contactsDir: 'people', account: 'owner@example.invalid' },
+      opts: {}, entry: { meta: {} }, log: () => {},
+      tick: (m: string) => ticks.push(m),
+      exclusion: {}, extractCandidates: [], processedThreads: new Set(),
+    };
+    await sweepContacts(deps as never, mkPeople(), mkState(), undefined as never, mkSummary(), new Set());
+    expect(ticks.filter(t => t.startsWith('contact-link'))).toEqual([]);
+    expect(drained).toEqual([]);
+
+    pending = new Set(['people/tessa-example']);
+    await sweepContacts(deps as never, mkPeople(), mkState(), undefined as never, mkSummary(), new Set());
+    expect(drained).toEqual([['people/tessa-example']]);
+    expect(ticks).toContain('contact-link people/tessa-example');
+    expect((await linkOf('people/tessa-example', 'gc-skip'))?.entity_id).toBe((await linkOf('people/tessa-example', 'default'))?.entity_id);
   });
 });
