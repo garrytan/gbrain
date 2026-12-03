@@ -20,8 +20,8 @@ import type { LinkBatchInput } from './engine.ts';
 import { buildGazetteer, findMentionedEntities, type Gazetteer } from './by-mention.ts';
 import { isCrossSourceLinksEnabled } from './link-extraction.ts';
 import { inferLinkTypeFromPack } from './schema-pack/link-inference.ts';
-import { runRegexBounded } from './schema-pack/redos-guard.ts';
-import { crossesDelegatedClause, edgeTakesVerb, endsWithOtherOrgName, isDelegatedRelativeClause, isPassiveNerBefore, isPrevOrgDirectlyBeforeVerb, nerClauseBeforeMention } from './link-target-roles.ts';
+import { PageRegexBudget } from './schema-pack/redos-guard.ts';
+import { crossesDelegatedClause, edgeTakesVerb, endsWithOtherOrgName, isCoordinatedNerMention, isDelegatedRelativeClause, isPassiveNerBefore, isPrevOrgDirectlyBeforeVerb, linkCloseLengthAfterMention, nerClauseAfterMention, nerClauseBeforeMention, nerPostMentionTakesVerb } from './link-target-roles.ts';
 import { loadActivePackForLocalEngine, packSupportsNerInference } from './schema-pack/best-effort.ts';
 import { isQuarantined } from './quarantine.ts';
 import { renderFragment, sqlFragment } from './engine-sql/fragment.ts';
@@ -56,6 +56,8 @@ export interface ExtractNerResult {
 
 /** Context window scanned around each mention for verb-pattern matching. */
 const CONTEXT_WINDOW_CHARS = 80;
+/** How far back a mention's sentence is read for a relative clause that is still open ("Fund A, which backed X and invested in Y"). */
+const SENTENCE_WINDOW_CHARS = 400;
 
 /**
  * Pure helper: get the context window around a mention's character offset.
@@ -93,8 +95,6 @@ export function inferNerLinkType(
   }
 }
 
-const NER_TRAILING_LINK_CLOSE_RE = /^(?:\]\([^)\n]*\)|(?:#[^\]|\n]*)?(?:\|[^\]\n]*)?\]\])/;
-
 function buildOrgAliasMap(gazetteer: Gazetteer, targetTypeMap: Map<string, string>): Map<string, string[]> {
   const byKey = new Map<string, string[]>();
   for (const bucket of gazetteer.values()) {
@@ -113,53 +113,83 @@ function buildOrgAliasMap(gazetteer: Gazetteer, targetTypeMap: Map<string, strin
   return byKey;
 }
 
+type NerPack = Parameters<typeof inferLinkTypeFromPack>[0];
+type NerRule = NerPack['link_types'][number];
+
+/** The pack's regex rules that may type an edge from this page to this target, page-type-bound rules first. */
+function admittedNerRules(pack: NerPack, sourceType: string, targetSlug: string, targetType: string | undefined): NerRule[] {
+  if (!targetType) return [];
+  return [
+    ...pack.link_types.filter(lt => lt.inference?.page_type),
+    ...pack.link_types.filter(lt => !lt.inference?.page_type),
+  ].filter(lt => {
+    const rule = lt.inference;
+    if (!rule?.regex) return false;
+    if (rule.target_type) {
+      if (rule.target_type !== targetType || (rule.page_type && rule.page_type !== sourceType)) return false;
+    } else if (rule.page_type) {
+      if (rule.ner_only ? rule.page_type !== targetType : rule.page_type !== sourceType) return false;
+    }
+    return edgeTakesVerb(sourceType, lt.name, targetSlug, targetType);
+  });
+}
+
+/**
+ * The verb written before a mention: the rule whose last match in `clause` (the text since the previous mention) ends
+ * latest, unless that match is passive or belongs to another subject. `sentence` is the mention's whole sentence prefix,
+ * which `clause` ends: a relative clause opened before the previous mention can still own the verb.
+ */
 function inferScopedNerVerb(
-  pack: Parameters<typeof inferLinkTypeFromPack>[0],
+  rules: readonly NerRule[],
+  budget: PageRegexBudget,
   sourceType: string,
   sourceSlug: string,
-  targetSlug: string,
-  targetType: string | undefined,
   clause: string,
+  sentence: string,
   otherOrgNames?: readonly string[],
   prevOrgDirect = false,
 ): string | null {
-  if (!targetType || !clause.trim()) return null;
-  const rules = [
-    ...pack.link_types.filter(lt => lt.inference?.page_type),
-    ...pack.link_types.filter(lt => !lt.inference?.page_type),
-  ];
+  if (!clause.trim()) return null;
+  const sentenceLead = sentence.slice(0, Math.max(0, sentence.length - clause.length));
   let best: { verb: string; end: number } | null = null;
   for (const lt of rules) {
-    const rule = lt.inference;
-    if (!rule?.regex) continue;
-    if (rule.target_type) {
-      if (rule.target_type !== targetType) continue;
-      if (rule.page_type && rule.page_type !== sourceType) continue;
-    } else if (rule.page_type) {
-      if (rule.ner_only ? rule.page_type !== targetType : rule.page_type !== sourceType) continue;
-    }
-    if (!edgeTakesVerb(sourceType, lt.name, targetSlug, targetType)) continue;
-    let match: RegExpMatchArray | null = null;
-    try { match = runRegexBounded(rule.regex, clause); } catch { continue; }
+    const pattern = lt.inference!.regex!;
+    // One bounded run over the whole clause finds the last match, so `^` and `\b` keep their real positions.
+    const match = budget.runBounded(lt.name, `(?:${pattern})(?![\\s\\S]*(?:${pattern}))`, clause);
     if (!match || match.index === undefined) continue;
-    let lastMatch = match;
-    let cursor = match.index + Math.max(1, match[0].length);
-    while (cursor < clause.length) {
-      let next: RegExpMatchArray | null = null;
-      try { next = runRegexBounded(rule.regex, clause.slice(cursor)); } catch { break; }
-      if (!next || next.index === undefined) break;
-      lastMatch = Object.assign([...next], { index: cursor + next.index }) as RegExpMatchArray;
-      cursor = (lastMatch.index ?? cursor) + Math.max(1, next[0].length);
-    }
-    const start = lastMatch.index ?? 0;
-    const end = start + lastMatch[0].length;
+    const start = match.index;
+    const end = start + match[0].length;
     if (isPassiveNerBefore(lt.name, clause.slice(start))) continue;
     const beforeVerb = clause.slice(0, start);
-    if (isDelegatedRelativeClause(sourceType, beforeVerb, sourceSlug, lastMatch[0], lt.name)) continue;
+    if (isDelegatedRelativeClause(sourceType, sentenceLead + beforeVerb, sourceSlug, match[0], lt.name)) continue;
     if (crossesDelegatedClause(clause.slice(end))) continue;
     if (prevOrgDirect && isPrevOrgDirectlyBeforeVerb(beforeVerb)) continue;
-    if (sourceType === 'person' && endsWithOtherOrgName(beforeVerb, otherOrgNames)) continue;
+    if (endsWithOtherOrgName(sourceType, sentenceLead + beforeVerb, otherOrgNames)) continue;
     if (!best || end > best.end) best = { verb: lt.name, end };
+  }
+  return best?.verb ?? null;
+}
+
+/**
+ * The verb written after a mention, read only when none is written before it: the earliest rule match in `window`
+ * (the rest of the sentence, up to the next mention) that link-target-roles admits. `sentenceTail` is the rest of
+ * the sentence past the next mention, so a verb's own object is seen.
+ */
+function inferPostMentionNerVerb(
+  rules: readonly NerRule[],
+  budget: PageRegexBudget,
+  sourceType: string,
+  sourceSlug: string,
+  window: string,
+  sentenceTail: string,
+): string | null {
+  if (!window.trim()) return null;
+  let best: { verb: string; start: number } | null = null;
+  for (const lt of rules) {
+    const match = budget.runBounded(lt.name, lt.inference!.regex!, window);
+    if (!match || match.index === undefined) continue;
+    if (!nerPostMentionTakesVerb(lt.name, window.slice(0, match.index), sentenceTail.slice(match.index), match[0].length, sourceSlug, sourceType)) continue;
+    if (!best || match.index < best.start) best = { verb: lt.name, start: match.index };
   }
   return best?.verb ?? null;
 }
@@ -255,26 +285,38 @@ export async function extractNerLinks(
     if (mentions.length === 0) continue;
 
     const ordered = [...mentions].sort((a, b) => a.offset - b.offset);
+    const budget = new PageRegexBudget();
     const seenOrgNames: string[] = [];
     let prevEnd = 0;
     let prevGroupWasOrg = false;
+    // The verb written before the previous mention group: "invested in A, B and C" carries it to B and C.
+    let prevGroupVerb: string | null = null;
     for (let idx = 0; idx < ordered.length; ) {
       const groupOffset = ordered[idx]!.offset;
       let groupEnd = idx + 1;
       while (groupEnd < ordered.length && ordered[groupEnd]!.offset === groupOffset) groupEnd++;
       const clause = nerClauseBeforeMention(body, groupOffset, prevEnd, CONTEXT_WINDOW_CHARS);
-      const prevOrgDirect = prevGroupWasOrg && prevEnd > 0 && groupOffset - clause.length === prevEnd;
+      const sentence = nerClauseBeforeMention(body, groupOffset, 0, SENTENCE_WINDOW_CHARS);
+      const abutsPrev = prevEnd > 0 && groupOffset - clause.length === prevEnd;
+      const prevOrgDirect = prevGroupWasOrg && abutsPrev;
+      const nextOffset = groupEnd < ordered.length ? ordered[groupEnd]!.offset : body.length;
       let nextPrevEnd = prevEnd;
       let groupHasOrg = false;
+      let groupVerb: string | null = null;
       const groupOrgNames: string[] = [];
       for (let g = idx; g < groupEnd; g++) {
         const m = ordered[g]!;
         const key = `${m.source_id}::${m.slug}`;
         const targetType = targetTypeMap.get(key);
         const rawEnd = m.offset + (m.matchLength ?? m.name.length);
-        const closeMatch = NER_TRAILING_LINK_CLOSE_RE.exec(body.slice(rawEnd));
-        nextPrevEnd = Math.max(nextPrevEnd, rawEnd + (closeMatch ? closeMatch[0].length : 0));
-        const verb = inferScopedNerVerb(pack.manifest, page.type, slug, m.slug, targetType, clause, seenOrgNames, prevOrgDirect);
+        const spanEnd = rawEnd + linkCloseLengthAfterMention(body, m.offset, rawEnd);
+        nextPrevEnd = Math.max(nextPrevEnd, spanEnd);
+        const rules = admittedNerRules(pack.manifest, page.type, m.slug, targetType);
+        const sentenceTail = nerClauseAfterMention(body, spanEnd, CONTEXT_WINDOW_CHARS);
+        let verb = inferScopedNerVerb(rules, budget, page.type, slug, clause, sentence, seenOrgNames, prevOrgDirect);
+        if (!verb && prevGroupVerb && abutsPrev && rules.some(lt => lt.name === prevGroupVerb) && isCoordinatedNerMention(clause, sentenceTail)) verb = prevGroupVerb;
+        if (verb) groupVerb ??= verb;
+        else verb = inferPostMentionNerVerb(rules, budget, page.type, slug, sentenceTail.slice(0, Math.max(0, nextOffset - spanEnd)), sentenceTail);
         if (targetType === 'company' || targetType === 'fund' || (!targetType && (m.slug.startsWith('companies/') || m.slug.startsWith('funds/')))) {
           groupHasOrg = true;
           groupOrgNames.push(m.name);
@@ -299,6 +341,7 @@ export async function extractNerLinks(
       }
       prevEnd = nextPrevEnd;
       prevGroupWasOrg = groupHasOrg;
+      prevGroupVerb = groupVerb;
       seenOrgNames.push(...groupOrgNames);
       idx = groupEnd;
     }

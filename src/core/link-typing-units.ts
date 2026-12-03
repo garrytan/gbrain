@@ -149,7 +149,7 @@ export function unitVerbVeto(v: VetoInput): string | null {
     const matchedText = v.context.slice(v.start, v.end);
     const isDirectFundRole = v.linkStart !== undefined && v.end <= v.linkStart
       && /^\s*(?:the\s+)?$/i.test(v.context.slice(v.end, v.linkStart))
-      && /^(?:(?:(?:general|managing|founding|venture|operating|investment|VC|senior) )?partner (?:at|of)|(?:principal|associate) at)$/i.test(matchedText);
+      && /^(?:(?:(?:general|managing|founding|venture|operating|investment|VC|senior) )?partner (?:at|of)|(?:principal|associate) at|(?:currently|previously|works|worked|working|previously worked) at|employed (?:by|at))$/i.test(matchedText);
     if (v.rule.verb === 'works_at' && (boardRoleBeforeLink(v)
       || (sameClauseAsLink(v) && boardNearMatch(v.context, v.start, v.end, isDirectFundRole ? U3_BOARD_ONLY_WORDING : U3_BOARD_WORDING)))) return 'unit.u3.board_wording';
   }

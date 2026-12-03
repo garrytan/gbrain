@@ -316,6 +316,119 @@ describe('inferred link edge direction and type — person works at fund that in
     });
   });
 
+  describe('GST-4896 review blockers (extractPageLinks / traceLinkType)', () => {
+    const BETA = 'companies/beta-example';
+    const BOB = 'people/bob-example';
+    const trace = (pageSlug: string, pageType: 'person' | 'company', prose: string, target: string, anchor?: number) =>
+      withPageSlug(pageSlug, () => traceLinkType(pageType, prose, undefined, target, targetType(target) ?? null, anchor));
+
+    test('blocker 1: a verb match that spans the link still runs the direction guards', async () => {
+      const subject = await extractEdges(ALICE, 'person', `[Fund A](${FUND}.md) led [Acme](companies/acme.md)'s Series A.`);
+      expect(subject).toContain(`${ALICE} --mentions-> ${FUND}`);
+      expect(subject).toContain(`${ALICE} --mentions-> companies/acme`);
+      expect(subject.filter(e => e.includes('--invested_in->'))).toEqual([]);
+
+      for (const body of [
+        `Alice is a partner at [Fund A](${FUND}.md), which led [Acme](companies/acme.md)'s Series A.`,
+        `Alice is a partner at [[${FUND}]], which led [[companies/acme]]'s seed.`,
+      ]) {
+        const edges = await extractEdges(ALICE, 'person', body);
+        expect(edges).toContain(`${ALICE} --works_at-> ${FUND}`);
+        expect(edges).toContain(`${ALICE} --mentions-> companies/acme`);
+        expect(edges.filter(e => e.includes('--invested_in->'))).toEqual([]);
+      }
+
+      expect(await extractEdges(ALICE, 'person', `[[${FUND}]] led Acme's Series A.`)).toEqual([`${ALICE} --mentions-> ${FUND}`]);
+    });
+
+    test('blocker 1: a spanning match still types the page subject\'s own round', async () => {
+      expect(await extractEdges(ALICE, 'person', "Alice led [Acme](companies/acme.md)'s Series A."))
+        .toEqual([`${ALICE} --invested_in-> companies/acme`]);
+      expect(await extractEdges(FUND, 'company', `Fund A led [[${ACME}]]'s seed.`))
+        .toEqual([`${FUND} --invested_in-> ${ACME}`]);
+    });
+
+    test('blocker 1: a link cut off by the excerpt is still located, so preceding-clause guards run', () => {
+      const cut = `Alice Example works at [[${FUND}]], which invested in [[companies/acme-exa`;
+      const traced = trace(ALICE, 'person', cut, ACME, cut.lastIndexOf('[['));
+      expect(traced.attachment).not.toBe('window');
+      expect(traced.type).toBe('mentions');
+      const cutMarkdown = `Alice Example works at [[${FUND}]], which invested in [Acme Example](../companies/acme-exa`;
+      expect(trace(ALICE, 'person', cutMarkdown, ACME, cutMarkdown.lastIndexOf('[Acme')).type).toBe('mentions');
+    });
+
+    test.each([
+      ['led the Series A', `- [[${ACME}]] — led the Series A.`, ACME],
+      ['led the seed round', `- [[${BETA}]] — led the seed round.`, BETA],
+      ['participated in the Series A', '- [[companies/gamma-example]] — participated in the Series A.', 'companies/gamma-example'],
+      ['participated in the seed round', '- [[companies/delta-example]] — participated in the seed round.', 'companies/delta-example'],
+    ])('blocker 2: fund portfolio list entry "%s" keeps invested_in', async (_label, body, target) => {
+      expect(await extractEdges('funds/fund-a', 'company', body)).toEqual([`funds/fund-a --invested_in-> ${target}`]);
+      expect(await extractEdges(FUND, 'company', body)).toEqual([`${FUND} --invested_in-> ${target}`]);
+    });
+
+    test.each([
+      ['bare year after invested in', `[[${ACME}]]: invested in 2021, board seat.`, 'invested_in'],
+      ['founded with a co-founder', `[[${ACME}]] is a company Alice founded with Bob.`, 'founded'],
+      ['backed by her', `[[${ACME}]] was backed by her in 2022.`, 'invested_in'],
+      ['founded by her', `[[${ACME}]] was founded by her in 2020.`, 'founded'],
+      ['advised by him', `[[${ACME}]] is advised by him.`, 'advises'],
+    ])('blocker 2: person page "%s" keeps the subject\'s own edge', async (_label, body, type) => {
+      expect(await extractEdges(ALICE, 'person', body)).toEqual([`${ALICE} --${type}-> ${ACME}`]);
+    });
+
+    test('blocker 2: the passive agent is the page only when its name matches', () => {
+      expect(trace('funds/alpha-capital', 'company', `[[${ACME}]] was backed by Alpha in 2021.`, ACME).type).toBe('invested_in');
+      expect(trace('funds/alpha-capital', 'company', `[[${ACME}]] was backed by Alpha Capital in 2021.`, ACME).type).toBe('invested_in');
+      expect(trace('funds/alpha-capital', 'company', `[[${ACME}]] was backed by Other Fund in 2021.`, ACME).type).toBe('mentions');
+      expect(trace(BOB, 'person', `[[${ACME}]] is backed by Bob and Carol.`, ACME).type).toBe('invested_in');
+      expect(trace(BOB, 'person', `[[${ACME}]] is backed by Bob Example and Carol.`, ACME).type).toBe('invested_in');
+      expect(trace(BOB, 'person', `[[${ACME}]] is backed by Bob Jones and Carol.`, ACME).type).toBe('mentions');
+      expect(trace('funds/a', 'company', `[[${ACME}]] is backed by a consortium.`, ACME).type).toBe('mentions');
+      expect(trace(FUND, 'company', `[[${ACME}]] was backed by her in 2022.`, ACME).type).toBe('mentions');
+    });
+
+    test.each([
+      ['angel investor advising', `Alice is an angel investor advising [[${ACME}]].`, ACME, 'advises'],
+      ['early-stage investor currently at', `Alice is an early-stage investor currently at [[${FUND}]].`, FUND, 'works_at'],
+      ['seed investor previously at', `Alice is a seed investor previously at [[${BETA}]].`, BETA, 'works_at'],
+      ['angel investor working at', `Alice is an angel investor working at [[${ACME}]].`, ACME, 'works_at'],
+      ['founded a company that became', `Alice founded a company that became [[${ACME}]].`, ACME, 'founded'],
+    ])('blocker 3: ordinary person bio "%s" keeps its own verb', async (_label, body, target, type) => {
+      expect(await extractEdges(ALICE, 'person', body)).toEqual([`${ALICE} --${type}-> ${target}`]);
+    });
+
+    test('blocker 3: delegated org clauses on a person page still type the portfolio company as mentions', async () => {
+      for (const body of [
+        `Alice works at a venture capital fund that invested in [[${ACME}]].`,
+        `Alice works at a fund, an early investor in [[${ACME}]].`,
+        `Alice joined an investor that backs [[${ACME}]] and invested in [[${BETA}]].`,
+        `Alice founded a company that invested in [[${ACME}]].`,
+      ]) {
+        expect((await extractEdges(ALICE, 'person', body)).filter(e => !e.includes('--mentions->'))).toEqual([]);
+      }
+    });
+
+    test('blocker 5: passive by-agents with a date or place between verb and agent stay mentions', () => {
+      expect(trace(ALICE, 'person', `Acme Example was founded in 2020 by [[${BOB}]].`, BOB).type).toBe('mentions');
+      expect(trace(ALICE, 'person', `Acme Example was advised in 2020 by [[${BETA}]].`, BETA).type).toBe('mentions');
+      expect(trace(ALICE, 'person', `Alice Example founded [[${ACME}]] in 2020.`, ACME).type).toBe('founded');
+    });
+
+    test('blocker 5: qualified advisor titles and a parenthesised portfolio list belong to the other entity', async () => {
+      expect(trace(ALICE, 'person', `[[${FUND}]] is a strategic advisor to Beta Example.`, FUND).type).toBe('mentions');
+      expect(trace(ALICE, 'person', `Alice Example is a strategic advisor to [[${ACME}]].`, ACME).type).toBe('advises');
+      const edges = await extractEdges(ALICE, 'person', `Alice Example is a partner at [[${FUND}]] (portfolio company: [[${ACME}]]).`);
+      expect(edges).toContain(`${ALICE} --works_at-> ${FUND}`);
+      expect(edges).not.toContain(`${ALICE} --invested_in-> ${FUND}`);
+    });
+
+    test('blocker 5: a ./-relative self link on an org page is the page itself, not another org', async () => {
+      expect(await extractEdges(FUND, 'company', `[Fund A](./fund-a.md), which invested in [[${ACME}]].`))
+        .toContain(`${FUND} --invested_in-> ${ACME}`);
+    });
+  });
+
   describe('end-to-end PGLite brain (DB link extraction + typed NER)', () => {
     let engine: PGLiteEngine;
 
@@ -668,6 +781,150 @@ describe('inferred link edge direction and type — person works at fund that in
         await engine.setConfig('schema_pack', 'gbrain-base-v2');
         _resetPackCacheForTests();
       }
+    });
+
+    const BETA = 'companies/beta-example';
+    const GAMMA = 'companies/gamma-example';
+    const DELTA = 'companies/delta-example';
+    const ORBIT = 'companies/orbit-example';
+    const BOB = 'people/bob-example';
+    const CAROL = 'people/carol-example';
+    const DANA = 'people/dana-example';
+    const putCompany = (slug: string, title: string, body = 'A company.') =>
+      engine.putPage(slug, { type: 'company', title, compiled_truth: body, timeline: '', frontmatter: {} });
+    const putPerson = (slug: string, title: string, body: string) =>
+      engine.putPage(slug, { type: 'person', title, compiled_truth: body, timeline: '', frontmatter: {} });
+    const typedFrom = (edges: string[], slug: string) => edges.filter(e => e.startsWith(`${slug} --`));
+
+    test('blocker 3: typed NER keeps an investor\'s own advising, employment and founding verbs', async () => {
+      await putCompany(FUND, 'Fund A');
+      await putCompany(ACME, 'Acme Example');
+      await putPerson(BOB, 'Bob Example', 'Bob is an angel investor advising Acme Example.');
+      await putPerson(DANA, 'Dana Example', 'Dana is a seed investor employed by Fund A.');
+      await putPerson(CAROL, 'Carol Example', 'Carol founded a company that became Acme Example.');
+
+      await extractNerLinks(engine);
+
+      const edges = await allEdges();
+      expect(edges).toContain(`${BOB} --advises-> ${ACME}`);
+      expect(edges).toContain(`${DANA} --works_at-> ${FUND}`);
+      expect(edges).toContain(`${CAROL} --founded-> ${ACME}`);
+    });
+
+    test('blocker 4: typed NER carries a verb across a coordinated object list', async () => {
+      await putCompany(FUND, 'Fund A', 'Fund A invested in Acme Example and Beta Example.');
+      await putCompany(ACME, 'Acme Example');
+      await putCompany(BETA, 'Beta Example');
+      await putCompany(GAMMA, 'Gamma Example');
+      await putPerson(ALICE, 'Alice Example', 'Alice Example invested in Acme Example, Beta Example and Gamma Example.');
+      await putPerson(BOB, 'Bob Example', 'Fund A invested in Acme Example and Beta Example.');
+      await putPerson(CAROL, 'Carol Example', 'Carol works at Fund A, which invested in Acme Example and Beta Example.');
+      await putPerson(DANA, 'Dana Example', 'Dana invested in Acme Example and Fund A invested in Beta Example.');
+
+      await extractNerLinks(engine);
+
+      const edges = await allEdges();
+      expect(typedFrom(edges, ALICE)).toEqual([ACME, BETA, GAMMA].map(t => `${ALICE} --invested_in-> ${t}`));
+      expect(typedFrom(edges, FUND)).toEqual([ACME, BETA].map(t => `${FUND} --invested_in-> ${t}`));
+      expect(typedFrom(edges, BOB)).toEqual([]);
+      expect(typedFrom(edges, CAROL)).toEqual([`${CAROL} --works_at-> ${FUND}`]);
+      expect(typedFrom(edges, DANA)).toEqual([`${DANA} --invested_in-> ${ACME}`]);
+    });
+
+    test('blocker 4: typed NER reads company-brain pack rules written after the mention', async () => {
+      await engine.setConfig('schema_pack', 'company-brain');
+      _resetPackCacheForTests();
+      try {
+        await putPerson(ALICE, 'Alice Example', 'Engineer.');
+        await putCompany(ACME, 'Acme Example', 'Startup.');
+        await engine.putPage('customers/orbit-example', {
+          type: 'customer', title: 'Orbit Example', compiled_truth: 'Alice Example is our champion and main contact.', timeline: '', frontmatter: {},
+        });
+        await engine.putPage('competitors/rival-example', {
+          type: 'competitor', title: 'Rival Example', compiled_truth: 'Acme Example is a direct competitor to our product.', timeline: '', frontmatter: {},
+        });
+
+        const res = await extractNerLinks(engine);
+        expect(res.pack_unavailable).toBe(false);
+
+        const edges = await allEdges();
+        expect(edges).toContain(`customers/orbit-example --champion-> ${ALICE}`);
+        expect(edges).toContain(`competitors/rival-example --competes_with-> ${ACME}`);
+      } finally {
+        await engine.setConfig('schema_pack', 'gbrain-base-v2');
+        _resetPackCacheForTests();
+      }
+    });
+
+    test('blocker 4: a post-mention role verb types the edge only when the mention is not its subject', async () => {
+      await putCompany(FUND, 'Fund A');
+      await putCompany(ACME, 'Acme Example');
+      await putPerson(ALICE, 'Alice Example', 'Acme Example: invested in 2021, board seat.');
+      await putPerson(BOB, 'Bob Example', 'Fund A backed Acme Example.');
+      await putPerson(CAROL, 'Carol Example', 'Fund A, which funded Acme Example, is hiring.');
+      await putPerson(DANA, 'Dana Example', 'Fund A was founded in 2019. Acme Example was backed by Other Fund.');
+
+      await extractNerLinks(engine);
+
+      const edges = await allEdges();
+      expect(typedFrom(edges, ALICE)).toEqual([`${ALICE} --invested_in-> ${ACME}`]);
+      expect(typedFrom(edges, BOB)).toEqual([]);
+      expect(typedFrom(edges, CAROL)).toEqual([]);
+      expect(typedFrom(edges, DANA)).toEqual([]);
+    });
+
+    test('blocker 5: typed NER never inverts a passive founded-by', async () => {
+      await putCompany(ORBIT, 'Orbit Example', 'Orbit Example was founded by Beta Example.');
+      await putCompany(BETA, 'Beta Example');
+      await putCompany(ACME, 'Acme Example', 'Acme Example was founded in 2020 by Gamma Example.');
+      await putCompany(GAMMA, 'Gamma Example');
+      await putPerson(BOB, 'Bob Example', 'Engineer.');
+      await putPerson(ALICE, 'Alice Example', 'Alice likes the lab founded by Bob Example.');
+
+      await extractNerLinks(engine);
+
+      const edges = await allEdges();
+      expect(edges.filter(e => e.includes('--founded->'))).toEqual([]);
+    });
+
+    test('blocker 5: typed NER keeps a delegated clause open across several verbs', async () => {
+      await putCompany(FUND, 'Fund A');
+      await putCompany(ACME, 'Acme Example');
+      await putCompany(BETA, 'Beta Example');
+      await putCompany(ORBIT, 'Orbit Example');
+      await putPerson(ALICE, 'Alice Example', 'Alice works at Fund A, which backed Beta Example and invested in Acme Example.');
+      await putPerson(BOB, 'Bob Example', 'Bob works at Fund A, a venture firm that invested in Beta Example and funded Acme Example.');
+      await putPerson(CAROL, 'Carol Example', 'Carol works at Fund A and invested in Acme Example.');
+      await putPerson(DANA, 'Dana Example', 'Dana founded Beta Example, which was acquired by Orbit Example, and later founded Acme Example.');
+
+      await extractNerLinks(engine);
+
+      const edges = await allEdges();
+      expect(typedFrom(edges, ALICE)).toEqual([`${ALICE} --works_at-> ${FUND}`]);
+      expect(typedFrom(edges, BOB)).toEqual([`${BOB} --works_at-> ${FUND}`]);
+      expect(typedFrom(edges, CAROL)).toEqual([`${CAROL} --invested_in-> ${ACME}`, `${CAROL} --works_at-> ${FUND}`]);
+      expect(typedFrom(edges, DANA)).toEqual([`${DANA} --founded-> ${ACME}`, `${DANA} --founded-> ${BETA}`]);
+    });
+
+    test('blocker 5: typed NER sees a repeated org subject on org pages and through link, appositive and possessive wrappers', async () => {
+      await putCompany(FUND, 'Fund A', 'A venture firm.');
+      await putCompany(ACME, 'Acme Example');
+      await putCompany(GAMMA, 'Gamma Example');
+      await putCompany(DELTA, 'Delta Example');
+      await putCompany(BETA, 'Beta Example', 'Beta Example partnered with Fund A. Fund A invested in Acme Example.');
+      await putPerson(BOB, 'Bob Example', "Bob works at Fund A. Fund A's fund backed Acme Example.");
+      await putPerson(CAROL, 'Carol Example', 'Carol works at Fund A. Later, [Fund A](companies/fund-a.md) invested in Delta Example.');
+      await putPerson(DANA, 'Dana Example', 'Dana works at Fund A. Fund A, an early-stage fund, invested in Gamma Example.');
+      await putPerson(ALICE, 'Alice Example', '[the firm](companies/fund-a.md) invested in Acme Example.');
+
+      await extractNerLinks(engine);
+
+      const edges = await allEdges();
+      expect(typedFrom(edges, BETA)).toEqual([]);
+      expect(typedFrom(edges, BOB)).toEqual([`${BOB} --works_at-> ${FUND}`]);
+      expect(typedFrom(edges, CAROL)).toEqual([`${CAROL} --works_at-> ${FUND}`]);
+      expect(typedFrom(edges, DANA)).toEqual([`${DANA} --works_at-> ${FUND}`]);
+      expect(typedFrom(edges, ALICE)).toEqual([]);
     });
   });
 });
