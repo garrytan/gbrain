@@ -328,4 +328,54 @@ mod tests {
         assert_eq!(parse_int_prefix("abc"), None);
         assert_eq!(parse_int_prefix(""), None);
     }
+
+    #[test]
+    fn js_trim_strips_exactly_what_javascript_trim_strips() {
+        // WhiteSpace and LineTerminator of ECMAScript: the characters `String.prototype.trim` removes.
+        let stripped = [
+            '\u{9}', '\u{a}', '\u{b}', '\u{c}', '\u{d}', '\u{20}', '\u{a0}', '\u{1680}',
+            '\u{2000}', '\u{2001}', '\u{2002}', '\u{2003}', '\u{2004}', '\u{2005}', '\u{2006}',
+            '\u{2007}', '\u{2008}', '\u{2009}', '\u{200a}', '\u{2028}', '\u{2029}', '\u{202f}',
+            '\u{205f}', '\u{3000}', '\u{feff}',
+        ];
+        for c in stripped {
+            assert_eq!(
+                js_trim(&format!("{c}x{c}")),
+                "x",
+                "U+{:04X} is trimmed",
+                c as u32
+            );
+        }
+        // Rust counts these as white space or ignores them; JavaScript keeps them.
+        for c in ['\u{85}', '\u{180e}', '\u{200b}', '\u{2060}'] {
+            let s = format!("{c}x{c}");
+            assert_eq!(js_trim(&s), s, "U+{:04X} is kept", c as u32);
+        }
+    }
+
+    #[test]
+    fn a_next_line_character_in_the_owner_setting_does_not_name_the_owner_in_the_read_policy() {
+        // JavaScript keeps U+0085, so `\u0085alice-example` is not an access id there and names no owner.
+        let s = crate::test_support::store();
+        for owner in [
+            "\u{85}alice-example",
+            "\u{85}\u{feff}alice-example",
+            "alice-example\u{85}",
+        ] {
+            s.set_config(OWNER_MEMBER_KEY, owner).unwrap();
+            let p = remote_policy(&s, false).unwrap();
+            assert!(p["ownerMember"].is_null(), "{owner:?} names no owner: {p}");
+        }
+        s.set_config(OWNER_MEMBER_KEY, " \u{feff}alice-example\u{a0}")
+            .unwrap();
+        assert_eq!(
+            remote_policy(&s, false).unwrap()["ownerMember"],
+            json!("alice-example")
+        );
+        s.set_config(OWNER_READS_RESTRICTED_KEY, "\u{85}1").unwrap();
+        s.set_config(MEMBERS_READ_LINEAGE_KEY, "1\u{85}").unwrap();
+        let p = remote_policy(&s, false).unwrap();
+        assert_eq!(p["ownerReadsRestricted"], json!(false));
+        assert_eq!(p["membersReadLineage"], json!(false));
+    }
 }
