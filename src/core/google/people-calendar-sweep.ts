@@ -297,9 +297,11 @@ async function applyContact(deps: GoogleSyncDeps, c: ContactData,
       contactsDir,
     ),
     write: async (relPath, markdown) => {
+      const affectedBefore = sweep.summary.pagesAffected.length;
       let landed = await importRendered(deps, relPath, markdown, sweep.activePack, sweep.summary, sweep.countedSlugs);
-      if (landed !== null && existing !== null && landed !== slugifyPath(existing)) landed = await storedSlug(deps, landed);
-      if (landed !== null) sweep.touched.add(landed);
+      const renamed = landed !== null && existing !== null && landed !== slugifyPath(existing);
+      if (renamed) landed = await storedSlug(deps, landed);
+      if (landed !== null && (sweep.summary.pagesAffected.length > affectedBefore || renamed || deps.managed?.pendingSlugs?.().has(landed))) sweep.touched.add(landed);
       return landed;
     },
     remove: async (relPath) => {

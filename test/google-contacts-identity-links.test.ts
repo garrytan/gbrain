@@ -293,4 +293,52 @@ describe('gbrain dedupe link-contacts (Google Contacts)', () => {
     await writeIdentityReviews(engine, 'gc', []);
     await engine.unsetConfig(IDENTITY_LINKS_CONFIG_KEY);
   });
+
+  test('unchanged contacts skipped by import do not re-run identity linking, while still-pending writes still drain and link', async () => {
+    const { sweepContacts } = await import('../src/core/google/people-calendar-sweep.ts');
+    const { CONTACT_PERSON_FIELDS, PeopleClient } = await import('../src/core/google/google-clients.ts');
+    await engine.executeRaw(`INSERT INTO sources(id,name,config) VALUES('gc-skip','gc-skip','{"kind":"google"}'::jsonb) ON CONFLICT DO NOTHING`);
+    await page('people/tessa-example', 'Tessa Example', { email: 'tessa@example.invalid' });
+    await page('people/tessa-example', 'Tessa Example', { google_contact_id: 'people/c-tessa', emails: ['tessa@example.invalid'] }, 'gc-skip');
+    const mkPeople = () => new PeopleClient({ getAccessToken: async () => 'tok' } as never, async () => new Response(JSON.stringify({
+      connections: [{ resourceName: 'people/c-tessa', names: [{ displayName: 'Tessa Example' }], emailAddresses: [{ value: 'tessa@example.invalid' }] }],
+      nextSyncToken: 'skip-next',
+    }), { status: 200, headers: { 'content-type': 'application/json' } }));
+    const mkState = () => ({
+      gmail_history_id: null, gmail_backfill_floor_ms: null, gmail_backfill_done: false, gmail_newest_ms: null,
+      calendar_sync_token: null, contacts_sync_token: 'skip-prev', contacts_person_fields: CONTACT_PERSON_FIELDS, last_full_at: null,
+    });
+    const mkSummary = () => ({
+      status: 'synced' as const, added: 0, modified: 0, deleted: 0, chunksCreated: 0, embedded: 0, pagesAffected: [] as string[],
+      threadsSeen: 0, attachmentInspection: {}, extractEligibility: {}, loopsWithheld: {}, failedFiles: 0,
+    });
+    const ticks: string[] = [];
+    let pending = new Set<string>();
+    const drained: string[][] = [];
+    const deps = {
+      managed: {
+        async page(slug: string) { return slug === 'people/tessa-example' ? { frontmatter: { google_contact_id: 'people/c-tessa' } } : null; },
+        async importMarkdown() { return { slug: 'people/tessa-example', chunks: 0, status: 'skipped' as const, created: false }; },
+        async delete() { return false; },
+        async drainPending(opts?: { slugs?: ReadonlySet<string> }) {
+          drained.push([...(opts?.slugs ?? [])]);
+          pending.clear();
+        },
+        pendingSlugs() { return new Set(pending); },
+      },
+      engine, sourceId: 'gc-skip', cfg: { dir: '/nonexistent/google', contactsDir: 'people', account: 'owner@example.invalid' },
+      opts: {}, entry: { meta: {} }, log: () => {},
+      tick: (m: string) => ticks.push(m),
+      exclusion: {}, extractCandidates: [], processedThreads: new Set(),
+    };
+    await sweepContacts(deps as never, mkPeople(), mkState(), undefined as never, mkSummary(), new Set());
+    expect(ticks.filter(t => t.startsWith('contact-link'))).toEqual([]);
+    expect(drained).toEqual([]);
+
+    pending = new Set(['people/tessa-example']);
+    await sweepContacts(deps as never, mkPeople(), mkState(), undefined as never, mkSummary(), new Set());
+    expect(drained).toEqual([['people/tessa-example']]);
+    expect(ticks).toContain('contact-link people/tessa-example');
+    expect((await linkOf('people/tessa-example', 'gc-skip'))?.entity_id).toBe((await linkOf('people/tessa-example', 'default'))?.entity_id);
+  });
 });
