@@ -729,7 +729,7 @@ describe('rustMultiuserStop: a case pinned to a refusal the multi-user store giv
       expect(() => stopOnOauthTokenRefusal(misplaced(OAUTH_TOKEN_DETAIL, OAUTH_TOKEN_SERVED_DETAIL), [], 'env', true)).not.toThrow();
       expect(() => stopOnMemberKeyRefusal(misplaced(OAUTH_TOKEN_SERVED_DETAIL, MEMBER_KEY_SERVED_DETAIL), [], 'env')).not.toThrow();
       const t = tally();
-      await checkRustArm(kase({ run: async () => { stopOnOauthTokenRefusal(host, [], 'env'); }, pin: { ...pin, due: '2999-01-01' } }), t); // dated far out: this checks the matching, never the pin's own due date
+      await checkRustArm(kase({ run: async () => { stopOnOauthTokenRefusal(host, [], 'env', false); }, pin: { ...pin, due: '2999-01-01' } }), t); // dated far out: this checks the matching, never the pin's own due date
       expect(t.multiuserStops).toEqual(['a case']);
     });
 
