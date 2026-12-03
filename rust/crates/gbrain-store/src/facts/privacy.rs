@@ -691,6 +691,25 @@ fn private_source_open(page: &PageRecord, policy: &PrivacyPolicy) -> bool {
         && !page.frontmatter.contains_key("pinned_question")
 }
 
+/// The readers part of a version snapshot (`callerReadersAllowedSql(pv, 'snapshot')`): a snapshot that names no readers
+/// passes; one that does passes only when its readers meet the policy's identity, or, for an audience
+/// ([`PrivacyPolicy::audience`]), every audience entry (`callerIdentities`), with a non-empty `identity` beside it ANDed in
+/// as [`caller_access_allows`] does for the live page. So an audience never reads a snapshot that one of its members may not.
+fn snapshot_readers_allow(fm: &Map<String, Value>, policy: &PrivacyPolicy) -> bool {
+    if !fm.contains_key("readable_by") {
+        return true;
+    }
+    let Some(readers) = access_readers(fm) else {
+        return false;
+    };
+    let meets = |identity: &[String]| readers.iter().any(|r| identity.contains(r));
+    if policy.audience.is_empty() {
+        return meets(&policy.identity);
+    }
+    (policy.identity.is_empty() || meets(&policy.identity))
+        && policy.audience.iter().all(|identity| meets(identity))
+}
+
 /// Whether the policy hides a version of `page` (`callerReadersAllowedSql(pv, 'snapshot') AND
 /// privacyForCaller(p, privateSnapshotFilterFragment(pv))`): the version names readers none of
 /// which is in the policy's identity, or, with `entity_privacy`, its own fields are private and
@@ -702,8 +721,7 @@ pub(crate) fn version_hidden(
     fm: &Map<String, Value>,
     policy: &PrivacyPolicy,
 ) -> bool {
-    let readers_allow = !fm.contains_key("readable_by")
-        || access_readers(fm).is_some_and(|r| r.iter().any(|id| policy.identity.contains(id)));
+    let readers_allow = snapshot_readers_allow(fm, policy);
     let privacy_allows = !policy.entity_privacy
         || private_source_open(page, policy)
         || snapshot_fields_allow(page_type, fm, policy.honor_aliases);
@@ -734,10 +752,7 @@ pub(crate) fn caller_version_hidden(
     policy: &PrivacyPolicy,
     live_labelled: Option<bool>,
 ) -> bool {
-    let readers_allowed = !fm.contains_key("readable_by")
-        || access_readers(fm)
-            .is_some_and(|readers| readers.iter().any(|r| policy.identity.contains(r)));
-    !readers_allowed
+    !snapshot_readers_allow(fm, policy)
         || version_unlabelled(fm, policy, live_labelled)
         || (policy.entity_privacy
             && (fm.contains_key("pinned_question")
@@ -773,10 +788,7 @@ pub(crate) fn successor_withholds_reason(
     policy: &PrivacyPolicy,
     live_labelled: Option<bool>,
 ) -> bool {
-    let readers_allowed = !fm.contains_key("readable_by")
-        || access_readers(fm)
-            .is_some_and(|readers| readers.iter().any(|r| policy.identity.contains(r)));
-    !readers_allowed
+    !snapshot_readers_allow(fm, policy)
         || version_unlabelled(fm, policy, live_labelled)
         || !snapshot_fields_allow(page_type, fm, policy.honor_aliases)
 }
