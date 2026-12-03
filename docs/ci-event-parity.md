@@ -49,6 +49,7 @@ checks ([below](#full-ci-on-pull-requests)), never per-cell matrix names.
 | `heavy-tests.yml` | `opencode-door-canary` | Named exception: schedule-only, non-gating canary | Itself |
 | `macos-validation.yml` | Label-gated on pull requests; on a dispatch, both macOS jobs run only when the `macos` input is set or `scripts/ci-macos-scope.sh` selects the open pull request's diff (a skipped `macOS 26 validation` prints `GSTACK_SKIP` for the `macos-validation.yml/macos-26` pregate profile) | Named exception | Nightly macOS validation schedule |
 | `apple-helper.yml` | Pull requests and master pushes that touch `apple/**` or the workflow; not a required check | Named exception: the Swift helper is inert files to every other workflow | Every push to master that touches those paths |
+| `rust-addon-required.yml` | Every pull request to master and every push to master, with no path filter; not run by the merge queue or a schedule ([below](#rust-addon-required)) | Parity: pull requests and pushes to master run the same files | — |
 | `scale-tier.yml` | Path- or label-gated 10k on pull requests | Named exception | Nightly Scale tier schedule (10k-50k) |
 | `upgrade-matrix.yml` | Pull requests run N-1 and N-50, keyless repo-less cells only, against the head; the full matrix (N-1, N-10, N-50, 30 days, stable × both engines × keys × brain shapes) is schedule and dispatch only, and those refuse any ref but master ([docs](ci-upgrade-matrix.md)) | Named exception | Nightly Upgrade matrix schedule |
 | `semgrep.yml` | PR diff scan vs full-tree scan | Named exception | Weekly Semgrep schedule |
@@ -517,6 +518,22 @@ stays the unit `test` shards (median 13.9 minutes). A `merge_group` run uses
 the same profile and costs the same per run; the merge queue is inert, so it
 adds nothing today. If the added median PR wall time exceeds 15 minutes over
 a week, the agent on release duty records it on the CI health issue.
+
+## Rust addon required
+
+`.github/workflows/rust-addon-required.yml` runs one job, `rust-addon-required`, on every pull request to master
+and every push to master, on a 4-vCPU Ubicloud runner with a 40-minute limit. Unlike `rust-engine.yml` it has no
+path filter, so a head that does not touch the Rust engine still proves the addon builds and loads. It takes the
+Linux x64 addon `rust-engine.yml` saved for the same `rust/` tree, else the one it saved itself, else it builds
+with `bun run rust:build`. Then it runs, one Bun process per file, the files that load the addon and that no other
+workflow runs (the list is in the workflow's test step; the PostgreSQL files run against its service container)
+and every `test/engine-parity/*.test.ts` file with the Rust arm (`GBRAIN_TEST_RUST_ARM=1`). A missing addon, a
+failed test or a file in which no test passed fails the job. It is outside `cheap-tier` and `test-status`; the
+repository owner marks it required in branch protection.
+
+Measured by hand on 2026-12-03 against master at `0dd1ac2958` on an 8-core machine: the test step's 79 files
+(16 lanes and 63 parity files) took 151 seconds with a 4-process pool, and a cold addon build took 3 minutes
+25 seconds. Expect about 6 to 8 minutes per head on an addon cache hit and about 12 to 15 minutes on a cold build.
 
 ## Harness check
 
