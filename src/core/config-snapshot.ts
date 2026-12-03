@@ -252,12 +252,12 @@ export function requestSnapshotRead<T>(engine: object, key: string, load: () => 
 }
 
 /**
- * L1 agent policy: config keys only an owner-confirmed path writes (the policy approvals, the
- * brain-first settings and C2's standing-rule confirmations). Both engines' setConfig and unsetConfig refuse them outside
+ * L1 agent policy: config keys only an owner-confirmed path writes (the policy approvals and
+ * C2's standing-rule confirmations). Both engines' setConfig and unsetConfig refuse them outside
  * withReservedConfigWrite, which src/core/policy/authority.ts enters carrying the owner's proof, and
  * copyMigrationConfig enters to copy the rows a brain already holds, unchanged, to its new engine.
  */
-export const RESERVED_CONFIG_PREFIXES = ['policy.approved.', 'policy.enforcement', 'policy.approval.', 'policy.tool_map', 'ledger.dispatched.', 'brain_first.', 'rules.confirmed.'] as const;
+export const RESERVED_CONFIG_PREFIXES = ['policy.approved.', 'policy.enforcement', 'policy.approval.', 'policy.tool_map', 'ledger.dispatched.', 'rules.confirmed.'] as const;
 const reservedWriteScope = new AsyncLocalStorage<true | readonly string[]>();
 
 /** Run fn with reserved writes allowed: every reserved key, or with `only`, just the keys under those prefixes. */
