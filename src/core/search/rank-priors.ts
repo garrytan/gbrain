@@ -21,6 +21,11 @@
  *     or a row of the archive source) ranks below a non-archive row that scores
  *     close below it, and one list keeps at most ARCHIVE_HITS_PER_DAY archive
  *     rows per day; a query that asks for a conversation or a date is unchanged.
+ *   - superseded pages: in a reranked list, a row the supersession stage
+ *     (hybrid.ts) stamped `superseded` keeps its `supersede_penalty` below a
+ *     current row. That stage multiplies the fused `score`, which the reranker
+ *     never reads, so the superseded page could still lead the reranked head.
+ *     An unreranked list already carries the penalty in `score`.
  * `search.rank_priors false` turns them off.
  */
 import type { SearchResult } from '../types.ts';
@@ -99,12 +104,14 @@ export function rankPriors(rows: SearchResult[], query: string): number[] {
   const reranked = rows.some(r => Number.isFinite(r.rerank_score));
   const value = (r: SearchResult) => (reranked ? r.rerank_score ?? -Infinity : r.score);
   const written = archiveGated(query) ? rows.filter(r => archiveDay(r) === undefined).map(value) : [];
+  const supersededDemoted = reranked && rows.some(r => !r.superseded && Number.isFinite(r.rerank_score));
   return rows.map(r => {
     let prior = 1;
     if (personDemoted && PERSON_TYPES.has(r.type)) prior *= PERSON_PRIOR;
     if (isImageRow(r) && coverage(content, r.chunk_text ?? '') <= 0.5) prior *= OCR_PRIOR;
     if (temporal && !isDated(r)) prior *= UNDATED_PRIOR;
     if (r.redirect_to) prior *= REDIRECT_STUB_PRIOR;
+    if (supersededDemoted && r.superseded && Number.isFinite(r.rerank_score) && Number.isFinite(r.supersede_penalty)) prior *= r.supersede_penalty!;
     if (written.length && archiveDay(r) !== undefined && written.some(v => v < value(r) && v >= value(r) * ARCHIVE_PRIOR)) prior *= ARCHIVE_PRIOR;
     return prior;
   });

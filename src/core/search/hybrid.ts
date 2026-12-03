@@ -778,7 +778,9 @@ async function hasAnySupersedeEdges(
  * superseding page's slug), and multiplies score by SUPERSEDE_PENALTY so
  * current canon out-scores stale material without hiding it — the flag lets
  * callers still surface it, and it is authoritative even in reranked modes
- * where the cross-encoder owns the final head order.
+ * where the cross-encoder owns the final head order. The reranker orders its
+ * head by rerank_score, which never saw this penalty, so applyRankPriors
+ * (rank-priors.ts) re-applies the stamped `supersede_penalty` to that head.
  *
  * Single index-hit query bounded by top-K (links.to_page_id is indexed;
  * `supersedes` edges are sparse). Lookup is by page_id array, but supersession

@@ -104,6 +104,32 @@ describe('scoresFollowRank (#7156)', () => {
   });
 });
 
+describe('superseded pages after the reranker', () => {
+  // The supersession stage (hybrid.ts) halves the fused `score` before the reranker, which orders by rerank_score.
+  const stale = r('decisions/old-mail-route', 'decision', { score: 0.18, rerank_score: 0.845, superseded: true, superseded_by: 'system/architecture', supersede_penalty: 0.5 });
+  const current = r('system/architecture', 'note', { score: 0.36, rerank_score: 0.8 });
+  const query = 'how does the agent read mail and calendar';
+  test('a superseded page the reranker put first drops below the page that supersedes it', () => {
+    const out = applyRankPriors([stale, current], query);
+    expect(out.map(x => x.slug)).toEqual(['system/architecture', 'decisions/old-mail-route']);
+    expect(out[1]).toMatchObject({ superseded: true, rank_prior: 0.5, rank_score: 0.845 * 0.5 });
+  });
+  test('the stamped penalty is the one applied', () => {
+    expect(applyRankPriors([{ ...stale, supersede_penalty: 0.99 }, current], query)[0].slug).toBe('decisions/old-mail-route');
+    expect(applyRankPriors([{ ...stale, supersede_penalty: 0.9 }, current], query)[0].slug).toBe('system/architecture');
+  });
+  test('an unreranked list is unchanged: its score already carries the penalty', () => {
+    const rows = [{ ...stale, rerank_score: undefined, score: 0.5 }, { ...current, rerank_score: undefined }];
+    expect(applyRankPriors(rows, query)).toBe(rows);
+  });
+  test('with nothing current to prefer, or no rerank score on the superseded row, the order stays', () => {
+    const older = r('decisions/older-mail-route', 'decision', { rerank_score: 0.7, superseded: true, supersede_penalty: 0.5 });
+    expect(applyRankPriors([stale, older], query).map(x => x.slug)).toEqual(['decisions/old-mail-route', 'decisions/older-mail-route']);
+    const unscored = { ...stale, rerank_score: undefined };
+    expect(applyRankPriors([unscored, current], query).map(x => x.slug)).toEqual(['decisions/old-mail-route', 'system/architecture']);
+  });
+});
+
 describe('pins and feedback order survive the priors (review)', () => {
   const r = (slug: string, type: string, extra: Partial<SearchResult> = {}) => ({ slug, type, title: slug, chunk_text: slug, score: 0.5, page_id: 1, chunk_id: 1, chunk_index: 0, chunk_source: 'compiled_truth', stale: false, source_id: 'default', ...extra }) as SearchResult;
   test('a relational pin keeps rank 1 when an image row below it is demoted', () => {
