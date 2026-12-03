@@ -344,6 +344,42 @@ describe('a member\'s calls that find a private page by name or by subject', () 
     } finally { await live.close(); }
   });
 
+  // A role change re-places only the records the caller can read: a record it cannot read is left as it is, so the call
+  // answers as it would with no such record.
+  parityTest('household_add with about_role leaves a record the caller cannot read as it is and answers as if it were not there', {
+    rustMultiuserStop: { code: SESSION_REFUSAL_CODE, message: SESSION_REFUSAL_MESSAGE, owner: 'multi-user sessions: unbound keys', due: '2026-12-31',
+      noEffect: async (engine) => { expect(await engine.getPage('household/supplies/rope-0')).toBeNull(); } },
+    methods: ['putPage', 'insertAccessToken', 'getPage'], timeout: 120_000,
+  }, async (engine) => {
+    const HIDDEN = 'people/hal-example';
+    const RECORD = 'household/supplies/twine-example';
+    const CALLER_KEY = 'tok-role-writer-2';
+    await put(engine, HIDDEN, { visibility: 'private', household_role: 'adult' }, { title: 'Hal Example' });
+    const twins = ['people/rae-example', 'people/ron-example'];
+    for (const subject of twins) await put(engine, subject, { household_role: 'helper' }, { title: subject });
+    await putRecord(engine, RECORD, { kind: 'supply', cadence: '30d', visibility: 'private', household_audience: 'shared',
+      readable_by: await placedReaders(engine, 'shared'), about: [twins[0], HIDDEN] });
+    await engine.insertAccessToken({ name: `writer-${CALLER_KEY}`, token_hash: hashToken(CALLER_KEY), scopes: ['read', 'write'], permissions: {}, source_grant: 'default',
+      source_id: null, federated_read: null, allowed_operations: null, takes_holders: null } as never);
+    const live = await startServeHttp(engine, { surface: 'full' });
+    try {
+      const before = await engine.getPage(RECORD);
+      const out = [];
+      for (const [i, subject] of twins.entries()) {
+        const result = await callTool(live.base, CALLER_KEY, 'household_add', { kind: 'supply', title: `rope-${i}`, cadence: '30d', about: [subject], about_role: 'adult',
+          request_id: randomUUID(), _meta: { hot_memory: 'off' } });
+        const body = JSON.parse(result.content[0]?.text || '{}');
+        if (result.isError && rustArmMultiuser() !== 'off' && body.code === SESSION_REFUSAL_CODE && body.message === SESSION_REFUSAL_MESSAGE) throw new MultiuserStopError(body.code, body.message);
+        out.push({ isError: result.isError ?? false, code: body.code ?? null, replaced: body.records_replaced ?? null, role: (await engine.getPage(subject))?.frontmatter?.household_role ?? null });
+      }
+      expect(out[0]).toEqual({ isError: false, code: null, replaced: [], role: 'adult' });
+      expect(out[0]).toEqual(out[1]!);
+      const after = await engine.getPage(RECORD);
+      expect({ fm: after?.frontmatter, updated: String(after?.updated_at) }).toEqual({ fm: before?.frontmatter, updated: String(before?.updated_at) });
+      return out;
+    } finally { await live.close(); }
+  });
+
   // A deleted subject classifies nothing: a record about it stays with the adults, the way a record about a missing page does.
   parityTest('household_add about deleted subject pages, with no about_role, places each record as a record about a missing page', {
     rustMultiuserStop: MEMBER_KEY_SERVED_STOP(), methods: [...METHODS, 'softDeletePage'], timeout: 120_000,
