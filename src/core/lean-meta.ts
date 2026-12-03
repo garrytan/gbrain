@@ -187,6 +187,20 @@ export function leanRetrievalMeta(raw: unknown): Record<string, unknown> | undef
     out.projection_readiness = r.projection_readiness;
   }
 
+  if (Array.isArray(r.freshness)) {
+    const stale = r.freshness.filter(entry => {
+      if (!entry || typeof entry !== 'object') return false;
+      const f = entry as { state?: unknown; held_count?: unknown };
+      return f.state !== 'current' || (typeof f.held_count === 'number' && f.held_count > 0);
+    });
+    if (stale.length > 0) out.freshness = stale;
+  }
+
+  if (r.crag && typeof r.crag === 'object') {
+    const crag = r.crag as { escalate_to_think?: unknown; think?: unknown };
+    if (crag.escalate_to_think === true || crag.think !== undefined) out.crag = r.crag;
+  }
+
   if (Array.isArray(r.saved_facts) && r.saved_facts.length > 0) out.saved_facts = r.saved_facts;
   if (shouldKeepDeliveryMeta(r.delivery)) out.delivery = r.delivery;
   if (Array.isArray(r.other_names) && r.other_names.length > 0) out.other_names = r.other_names;
@@ -222,10 +236,34 @@ export function leanResponseMeta(meta: Record<string, unknown>): Record<string, 
   return projected ? { ...rest, retrieval: projected } : rest;
 }
 
-/** Resolve one row's `delivered` field for `recall` (full or lean projection). */
+/**
+ * Resolve one row's `delivered` field for `recall`. Unlike `search`/`query`
+ * rows (which carry a top-level `chunk_id`), `recall` page rows rely on
+ * `delivered` for chunk-level citation locators and unmapped-hit signals, so
+ * lean mode keeps `chunk_ids`, `match_spans`, `revision`, `unmapped_chunk_ids`,
+ * `fallback_reason`, truncation, and long-page unit markers while dropping
+ * routine token accounting and non-long-page `unit`/`reason`.
+ */
 export function recallDeliveredField(delivered: unknown, fullMeta: boolean): Record<string, unknown> | undefined {
-  if (!delivered) return undefined;
-  return fullMeta ? (delivered as Record<string, unknown>) : leanDeliveredField(delivered);
+  if (!delivered || typeof delivered !== 'object') return undefined;
+  if (fullMeta) return delivered as Record<string, unknown>;
+  const d = delivered as {
+    unit?: unknown;
+    chunk_ids?: unknown;
+    match_spans?: unknown;
+    truncated?: unknown;
+    revision?: unknown;
+    unmapped_chunk_ids?: unknown;
+    fallback_reason?: unknown;
+    reason?: unknown;
+  };
+  const out: Record<string, unknown> = { ...(leanDeliveredField(d) ?? {}) };
+  if (Array.isArray(d.chunk_ids) && d.chunk_ids.length > 0) out.chunk_ids = d.chunk_ids;
+  if (Array.isArray(d.match_spans) && d.match_spans.length > 0) out.match_spans = d.match_spans;
+  if (typeof d.revision === 'string' && d.revision.length > 0) out.revision = d.revision;
+  if (Array.isArray(d.unmapped_chunk_ids) && d.unmapped_chunk_ids.length > 0) out.unmapped_chunk_ids = d.unmapped_chunk_ids;
+  if (typeof d.fallback_reason === 'string' && d.fallback_reason.length > 0) out.fallback_reason = d.fallback_reason;
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 /** Resolve `fullMeta` and whether `metaHook` (`_meta.brain_hot_memory`) should run for an MCP dispatch call. */

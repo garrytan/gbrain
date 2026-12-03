@@ -1584,7 +1584,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "query": {
         "type": "string",
         "required": false,
-        "description": "Question or topic."
+        "description": "Question or topic (or image)."
       },
       "image": {
         "type": "string",

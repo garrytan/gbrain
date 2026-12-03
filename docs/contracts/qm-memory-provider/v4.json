@@ -935,7 +935,7 @@
           "properties": {
             "query": {
               "type": "string",
-              "description": "Question or topic."
+              "description": "Question or topic (or image)."
             },
             "image": {
               "type": "string",

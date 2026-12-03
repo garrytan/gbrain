@@ -44,7 +44,7 @@ beforeAll(async () => {
 afterAll(async () => { await engine?.disconnect(); });
 
 async function call(name: string, params: Record<string, unknown>, opts: DispatchOpts = REMOTE) {
-  const res = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () => dispatchToolCall(engine, name, params, opts));
+  const res = await withEnv({ GBRAIN_BACKUP_CHECK: '0', OPENAI_API_KEY: undefined, VOYAGE_API_KEY: undefined, GEMINI_API_KEY: undefined, COHERE_API_KEY: undefined }, () => dispatchToolCall(engine, name, params, opts));
   expect(res.isError, res.content[0]?.text).not.toBe(true);
   return { rows: JSON.parse(res.content[0].text) as Array<Record<string, unknown>>, meta: res._meta?.retrieval as Record<string, unknown> | undefined };
 }

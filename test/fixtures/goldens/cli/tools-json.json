@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 349074,
-    "stdoutSha256": "01642b3b66878c3cd4e37d8e2d437c5cbbf2046bfc8a6518d31094e6fbb5b00a",
+    "stdoutBytes": 349085,
+    "stdoutSha256": "41e685b709563800ebf3ee1b2f365d6e8dc4958122959c5d0391814b67a378c9",
     "toolNames": [
       "remember",
       "entity",
@@ -2061,7 +2061,7 @@
               "type": "number"
             },
             "query": {
-              "description": "Question or topic.",
+              "description": "Question or topic (or image).",
               "type": "string"
             },
             "recency": {

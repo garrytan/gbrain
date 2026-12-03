@@ -31,6 +31,7 @@ import {
   leanEntityCard,
   leanResponseMeta,
   leanRetrievalMeta,
+  recallDeliveredField,
   shouldKeepDeliveryMeta,
 } from '../src/core/lean-meta.ts';
 import { asOwner } from './helpers/owner-tier.ts';
@@ -75,6 +76,7 @@ describe('lean-meta pure helpers', () => {
       delivery: { dropped: 0, fallbacks: [] },
       timings: { total_ms: 50, stages_ms: { setup: 10 } },
       crag: { confidence: 'high', escalated: false },
+      freshness: [{ source_id: 'default', state: 'current', observed_head: 'abc', observed_at: null, mode: 'hook', held_count: 0 }],
     })).toBeUndefined();
 
     const active = leanRetrievalMeta({
@@ -84,6 +86,12 @@ describe('lean-meta pure helpers', () => {
       coverage: { held_files: 1, could_affect: { held_files: 1 } },
       token_budget: { budget: 1000, used: 900, dropped: 3, kept: 2 },
       projection_readiness: { status: 'projection_pending', ready: false },
+      freshness: [
+        { source_id: 'clean', state: 'current', observed_head: 'aaa', observed_at: null, mode: 'hook', held_count: 0 },
+        { source_id: 'lagging', state: 'behind', observed_head: 'bbb', observed_at: null, mode: 'hook', held_count: 0 },
+        { source_id: 'held', state: 'current', observed_head: 'ccc', observed_at: null, mode: 'hook', held_count: 2 },
+      ],
+      crag: { confidence: 'weak', reason: 'low_top_score', escalated: true, escalate_to_think: true },
       delivery: { dropped: 1, fallbacks: ['long_page_over_budget'] },
       match: 'keyword',
       total: 12,
@@ -97,6 +105,11 @@ describe('lean-meta pure helpers', () => {
       coverage: { held_files: 1, could_affect: { held_files: 1 } },
       token_budget: { budget: 1000, used: 900, dropped: 3, kept: 2 },
       projection_readiness: { status: 'projection_pending', ready: false },
+      freshness: [
+        { source_id: 'lagging', state: 'behind', observed_head: 'bbb', observed_at: null, mode: 'hook', held_count: 0 },
+        { source_id: 'held', state: 'current', observed_head: 'ccc', observed_at: null, mode: 'hook', held_count: 2 },
+      ],
+      crag: { confidence: 'weak', reason: 'low_top_score', escalated: true, escalate_to_think: true },
       delivery: { dropped: 1, fallbacks: ['long_page_over_budget'] },
       match: 'keyword',
       total: 12,
@@ -106,10 +119,26 @@ describe('lean-meta pure helpers', () => {
     expect(leanResponseMeta({ warnings: [{ code: 'w' }], retrieval: { returned_count: 1 } })).toEqual({ warnings: [{ code: 'w' }] });
   });
 
-  test('leanDeliveredField and shouldKeepDeliveryMeta keep only truncation, drops, and fallbacks', () => {
+  test('leanDeliveredField, recallDeliveredField, and shouldKeepDeliveryMeta preserve citations and active signals', () => {
     expect(leanDeliveredField({ unit: 'chunk', tokens: 30, truncated: false, reason: 'not_conversation' })).toBeUndefined();
     expect(leanDeliveredField({ unit: 'chunk', tokens: 30, truncated: true, reason: 'budget' })).toEqual({ truncated: true });
     expect(leanDeliveredField({ unit: 'section', tokens: 300, truncated: false, reason: 'long_page' })).toEqual({ unit: 'section', reason: 'long_page' });
+    expect(recallDeliveredField({
+      unit: 'chunk',
+      chunk_ids: [11, 12],
+      match_spans: [{ chunk_id: 11, start: 0, end: 40 }],
+      tokens: 80,
+      truncated: false,
+      revision: 'rev1',
+      unmapped_chunk_ids: [12],
+      reason: 'not_conversation',
+    }, false)).toEqual({
+      chunk_ids: [11, 12],
+      match_spans: [{ chunk_id: 11, start: 0, end: 40 }],
+      revision: 'rev1',
+      unmapped_chunk_ids: [12],
+    });
+    expect(recallDeliveredField({ unit: 'chunk', chunk_ids: [], match_spans: [], tokens: 10, truncated: false }, false)).toBeUndefined();
     expect(shouldKeepDeliveryMeta({ dropped: 0, fallbacks: [] })).toBe(false);
     expect(shouldKeepDeliveryMeta({ dropped: 1, fallbacks: [] })).toBe(true);
     expect(shouldKeepDeliveryMeta({ dropped: 0, fallbacks: ['long_page_over_budget'] })).toBe(true);
@@ -217,6 +246,13 @@ describe('lean MCP default and include_meta opt-in (PGLite end-to-end)', () => {
 
   afterAll(async () => { await engine?.disconnect(); });
 
+  const KEYLESS_ENV = {
+    GBRAIN_BACKUP_CHECK: '0',
+    OPENAI_API_KEY: undefined,
+    VOYAGE_API_KEY: undefined,
+    GEMINI_API_KEY: undefined,
+    COHERE_API_KEY: undefined,
+  };
   const starterOpts = () => ({
     remote: true,
     transport: 'stdio' as const,
@@ -229,10 +265,10 @@ describe('lean MCP default and include_meta opt-in (PGLite end-to-end)', () => {
   test('pre-extract entity keeps active mention_index degraded notice/stamp while shrinking card body', async () => {
     __resetHotMemoryCacheForTests();
     __resetProcessNoticeLedgerForTests();
-    const lean = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+    const lean = await withEnv(KEYLESS_ENV, () =>
       dispatchToolCall(engine, 'entity', { name: 'people/alice-example' }, starterOpts()));
     __resetProcessNoticeLedgerForTests();
-    const full = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+    const full = await withEnv(KEYLESS_ENV, () =>
       dispatchToolCall(engine, 'entity', { name: 'people/alice-example', include_meta: true }, starterOpts()));
 
     expect(lean.isError).toBeFalsy();
@@ -262,9 +298,9 @@ describe('lean MCP default and include_meta opt-in (PGLite end-to-end)', () => {
     __resetHotMemoryCacheForTests();
     __resetProcessNoticeLedgerForTests();
 
-    const entityLean = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+    const entityLean = await withEnv(KEYLESS_ENV, () =>
       dispatchToolCall(engine, 'entity', { name: 'people/alice-example' }, starterOpts()));
-    const entityFull = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+    const entityFull = await withEnv(KEYLESS_ENV, () =>
       dispatchToolCall(engine, 'entity', { name: 'people/alice-example', include_meta: true }, starterOpts()));
     expect(entityLean._meta).toBeUndefined();
     expect(JSON.stringify(entityLean).length).toBeLessThan(JSON.stringify(entityFull).length * 0.4);
@@ -275,10 +311,19 @@ describe('lean MCP default and include_meta opt-in (PGLite end-to-end)', () => {
     expect(leanCard.recent_facts?.length).toBeGreaterThan(0);
     expect(leanCard.trust_tier).toBe('operator_curated');
 
+    // Batch entity names next hint includes include_meta: true on remote so following it yields referenced_by.
+    const batchRes = await withEnv(KEYLESS_ENV, () =>
+      dispatchToolCall(engine, 'entity', { names: ['people/alice-example'] }, starterOpts()));
+    const batchNext = JSON.parse(batchRes.content[0]!.text).results[0].next;
+    expect(batchNext).toEqual({ tool: 'entity', arguments: { name: 'people/alice-example', include_meta: true } });
+    const followed = await withEnv(KEYLESS_ENV, () =>
+      dispatchToolCall(engine, batchNext.tool, batchNext.arguments, starterOpts()));
+    expect(JSON.parse(followed.content[0]!.text).card.referenced_by?.length).toBeGreaterThan(0);
+
     for (const op of ['search', 'query'] as const) {
-      const lean = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+      const lean = await withEnv(KEYLESS_ENV, () =>
         dispatchToolCall(engine, op, { query: 'pricing' }, starterOpts()));
-      const full = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+      const full = await withEnv(KEYLESS_ENV, () =>
         dispatchToolCall(engine, op, { query: 'pricing', include_meta: true }, starterOpts()));
       expect(lean._meta).toBeUndefined();
       expect((full._meta?.retrieval as Record<string, unknown>)?.timings).toBeDefined();
@@ -303,9 +348,9 @@ describe('lean MCP default and include_meta opt-in (PGLite end-to-end)', () => {
       allowedOps: allowedOpNames(operations, 'verbs'),
       metaHook: getBrainHotMemoryMeta,
     };
-    const recallLean = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+    const recallLean = await withEnv(KEYLESS_ENV, () =>
       dispatchToolCall(engine, 'recall', { query: 'pricing' }, verbsOpts));
-    const recallFull = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+    const recallFull = await withEnv(KEYLESS_ENV, () =>
       dispatchToolCall(engine, 'recall', { query: 'pricing', include_meta: true }, verbsOpts));
     expect(recallLean.isError).toBeFalsy();
     expect(recallFull.isError).toBeFalsy();
@@ -315,26 +360,27 @@ describe('lean MCP default and include_meta opt-in (PGLite end-to-end)', () => {
     const rFullBody = JSON.parse(recallFull.content[0]!.text);
     expect(rLeanBody.delivery).toBeUndefined();
     expect(rFullBody.delivery).toBeDefined();
-    expect(rLeanBody.results.every((r: Record<string, unknown>) => r.delivered === undefined)).toBe(true);
-    expect(rFullBody.results.some((r: Record<string, unknown>) => r.delivered !== undefined)).toBe(true);
+    expect(rLeanBody.results.every((r: { delivered?: Record<string, unknown> }) => Array.isArray(r.delivered?.chunk_ids) && r.delivered?.tokens === undefined)).toBe(true);
+    expect(rFullBody.results.every((r: { delivered?: Record<string, unknown> }) => typeof r.delivered?.tokens === 'number')).toBe(true);
+    expect(JSON.stringify(recallLean).length).toBeLessThan(JSON.stringify(recallFull).length);
 
     // Privacy invariant: hot_memory "off" overrides include_meta: true.
-    const channelOff = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+    const channelOff = await withEnv(KEYLESS_ENV, () =>
       dispatchToolCall(engine, 'search', { query: 'pricing', include_meta: true, _meta: { hot_memory: 'off' } }, starterOpts()));
     expect(channelOff._meta?.brain_hot_memory).toBeUndefined();
     expect((channelOff._meta?.retrieval as Record<string, unknown>)?.timings).toBeDefined();
   });
 
   test('local CLI and thin client stay full by default and honor include_meta: false', async () => {
-    const localFull = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+    const localFull = await withEnv(KEYLESS_ENV, () =>
       dispatchToolCall(engine, 'entity', { name: 'people/alice-example' }, { remote: false, sourceId: 'default' }));
     expect(JSON.parse(localFull.content[0]!.text).card.referenced_by).toBeDefined();
 
-    const localLean = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+    const localLean = await withEnv(KEYLESS_ENV, () =>
       dispatchToolCall(engine, 'entity', { name: 'people/alice-example', include_meta: false }, { remote: false, sourceId: 'default' }));
     expect(JSON.parse(localLean.content[0]!.text).card.referenced_by).toBeUndefined();
 
-    const thinFull = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () =>
+    const thinFull = await withEnv(KEYLESS_ENV, () =>
       dispatchToolCall(engine, 'search', { query: 'pricing' }, { ...starterOpts(), thinClient: true }));
     expect((thinFull._meta?.retrieval as Record<string, unknown>)?.timings).toBeDefined();
   });

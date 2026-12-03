@@ -556,7 +556,8 @@ threads: call `entity` with `name` for the full card.
 
 Every found row and each of its `siblings` carries `referenced_by_count` (the
 full card's count, every link source) and a row-level `next`, `{ tool: "entity",
-arguments: { name: <slug> } }`, the call that returns that page's full card,
+arguments: { name: <slug>, include_meta: true } }` on remote MCP (without
+`include_meta` locally), the call that returns that page's full card,
 under `entity.names_references` (default on; `false` drops both). When
 `entity.record_types` names page types (empty by default, so records are off),
 each found row and sibling also carries `records[]` (below). The found page and
@@ -621,7 +622,7 @@ record view, below):
 
 - `referenced_by_count` — distinct pages with any inbound link to the entity,
   every link source included (`backlink_count` keeps excluding mentions).
-- `referenced_by[]` — those pages grouped by pack-canonical type:
+- `referenced_by[]` (omitted by default on lean remote MCP; pass `include_meta: true`, and likewise for complete non-degraded `coverage`, `aka_sources`, `alias_guidance`, `identity_excerpt`, and edge `context`) — those pages grouped by pack-canonical type:
   `{ canonical_type, total, rows[], next? }`, groups ordered by their newest
   row. Each row: `{ slug, title, type, canonical_type, date, date_source,
   preview }`; `date` is `COALESCE(effective_date, updated_at)`, rows newest
