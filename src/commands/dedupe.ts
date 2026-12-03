@@ -31,6 +31,7 @@ import { opError, OperationError } from '../core/ops/contract.ts';
 import { parseSourceConfig } from '../core/sources-load.ts';
 import { APPLE_CONTACTS_LINK_ORIGIN, unlinkContact } from '../core/apple-contacts/identity-match.ts';
 import { GOOGLE_CONTACTS_LINK_ORIGIN, IDENTITY_LINKS_CONFIG_KEY, identityLinksOn, linkGoogleContacts, unlinkGoogleContacts } from '../core/google/contact-identity.ts';
+import { syncLockId, withRefreshingLock } from '../core/db-lock.ts';
 import { decideContacts } from './dedupe-decide.ts';
 import { classifyPairs, samplePairs, seededPick, type ClassesReport, type ClassifyOptions } from '../core/entities/evidence/classes.ts';
 import { AUTO_CLASSES, AUTO_DECIDED_BY, CORRECTS_PREFIX, applyAutoLinks, autoLinksSince, autoSwitchKey, collapsesSince, correctionsSince, parseAutoClass, planAutoLinks, switchAutoClassOff } from '../core/entities/evidence/auto.ts';
@@ -523,14 +524,20 @@ async function runLinkContacts(engine: BrainEngine, args: string[]): Promise<voi
   if (!sourceId || (apply && unlink)) { console.error(`gbrain dedupe link-contacts: pass --source <id>, with at most one of --apply and --unlink.\n\n${HELP}`); setCliExitVerdict(2); return; }
   await assertGoogleSource(engine, 'link-contacts', sourceId);
   if (unlink) {
-    await engine.setConfig(IDENTITY_LINKS_CONFIG_KEY, 'off');
-    const unlinked = await unlinkGoogleContacts(engine, sourceId);
+    const unlinked = await withRefreshingLock(engine, syncLockId(sourceId), async () => {
+      await engine.setConfig(IDENTITY_LINKS_CONFIG_KEY, 'off');
+      return unlinkGoogleContacts(engine, sourceId);
+    });
     if (json) console.log(JSON.stringify({ source_id: sourceId, mode: 'unlink', unlinked, identity_links: 'off' }, null, 2));
     else console.log(`Removed the links of ${unlinked} contact page(s) of ${sourceId} and set ${IDENTITY_LINKS_CONFIG_KEY} off; syncs no longer link contacts.`);
     return;
   }
-  const counts = await linkGoogleContacts(engine, sourceId, { apply, listReviews: json && !apply });
-  if (apply) await engine.setConfig(IDENTITY_LINKS_CONFIG_KEY, 'on');
+  const runLink = async () => {
+    const c = await linkGoogleContacts(engine, sourceId, { apply, listReviews: json && !apply });
+    if (apply) await engine.setConfig(IDENTITY_LINKS_CONFIG_KEY, 'on');
+    return c;
+  };
+  const counts = apply ? await withRefreshingLock(engine, syncLockId(sourceId), runLink) : await runLink();
   if (json) { console.log(JSON.stringify({ source_id: sourceId, mode: apply ? 'apply' : 'dry_run', ...counts, ...(apply ? { identity_links: 'on' } : {}) }, null, 2)); return; }
   const would = apply ? '' : 'would be ';
   console.log([

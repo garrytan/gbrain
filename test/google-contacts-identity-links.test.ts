@@ -285,6 +285,12 @@ describe('gbrain dedupe link-contacts (Google Contacts)', () => {
     await writeIdentityReviews(engine, 'gc', []);
     await writeIdentityReviews(engine, 'gc', [{ contact_id: 'people/c-stale', slug: 'people/c-stale', candidates: [] }], IDENTITY_LINKS_CONFIG_KEY);
     expect((await readSyncStatus(engine, 'gc')).identity_reviews ?? []).toEqual([]);
+    // Tab-padded "on" matches JS trim() in both identityLinksOn and SQL btrim predicate.
+    await engine.setConfig(IDENTITY_LINKS_CONFIG_KEY, '\ton\t');
+    expect(await identityLinksOn(engine)).toBe(true);
+    await writeIdentityReviews(engine, 'gc', [{ contact_id: 'people/c-tab', slug: 'people/c-tab', candidates: [] }], IDENTITY_LINKS_CONFIG_KEY);
+    expect((await readSyncStatus(engine, 'gc')).identity_reviews?.length).toBe(1);
+    await writeIdentityReviews(engine, 'gc', []);
     await engine.unsetConfig(IDENTITY_LINKS_CONFIG_KEY);
   });
 });

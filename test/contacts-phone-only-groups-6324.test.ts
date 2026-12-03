@@ -566,14 +566,16 @@ describe('sweepContacts cursor contract (#6324)', () => {
     expect(partialFull.connectorState.last_run?.dropped_upstream).toBe(0);
     expect(partialFull.connectorState.pending.map(e => e.itemRef)).toContain('people/page-3-example');
 
-    // In-flight fresh checkpoint (e.g. Gmail mid-run bank) must also have fresh cleared by publishHolds.
+    // In-flight fresh checkpoint + queued fresh stage must BOTH be cleared by publishHolds.
     const inflightRef = { row: { id: 'cp-1' }, next: [{}], entry: { itemRef: '__managed_connector_checkpoint__' }, fresh: true };
     const inflightPartial = Object.assign(Object.create(ManagedConnectorSync.prototype), {
       resetRequested: false, stopped: false, inflight: inflightRef,
+      staged: [{ state: {}, fresh: true, receipts: [] }],
       lastSaveCommitted: true, lastSaveFresh: true,
       async publishStaged() {},
-    }) as unknown as { publishHolds(empty: Record<string, unknown>, holds: unknown): Promise<boolean> };
+    }) as unknown as { publishHolds(empty: Record<string, unknown>, holds: unknown): Promise<boolean>; staged: unknown[] };
     expect(await inflightPartial.publishHolds({}, { version: 1, items: {} })).toBe(false);
     expect(inflightRef.fresh).toBe(false);
+    expect(inflightPartial.staged).toEqual([]);
   });
 });
