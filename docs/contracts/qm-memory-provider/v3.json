@@ -292,7 +292,7 @@
       },
       {
         "name": "entity",
-        "description": "Person/company/account card, zero LLM. Previews are not evidence: fetch the page before stating status or dates. Miss: found:false with near matches (create_safety). Facts: recall.",
+        "description": "Entity card, zero LLM. Fetch page before stating status/dates. Miss: found:false with near matches (create_safety). Facts: recall.",
         "scope": "read",
         "mutating": false,
         "input_schema": {
@@ -304,10 +304,14 @@
             },
             "names": {
               "type": "array",
-              "description": "Or up to 50 names/codes at once: compact rows.",
+              "description": "Up to 50 names/codes: compact rows.",
               "items": {
                 "type": "string"
               }
+            },
+            "include_meta": {
+              "type": "boolean",
+              "description": "Full card & _meta."
             },
             "source_id": {
               "type": "string",
@@ -368,7 +372,7 @@
             },
             "source_ids": {
               "type": "array",
-              "description": "Narrow to these sources (omit or [] for all you can read).",
+              "description": "Narrow to these sources (omit for all).",
               "items": {
                 "type": "string"
               }
@@ -744,7 +748,7 @@
             },
             "source_ids": {
               "type": "array",
-              "description": "Narrow to these sources (omit or [] for all you can read).",
+              "description": "Narrow to these sources (omit for all).",
               "items": {
                 "type": "string"
               }
@@ -839,7 +843,7 @@
           "properties": {
             "query": {
               "type": "string",
-              "description": "Question or topic (required unless image)."
+              "description": "Question or topic."
             },
             "image": {
               "type": "string",
@@ -859,7 +863,7 @@
             },
             "types": {
               "type": "array",
-              "description": "Page types, e.g. ['person'].",
+              "description": "Page types.",
               "items": {
                 "type": "string"
               }
@@ -874,7 +878,7 @@
             },
             "return_unit": {
               "type": "string",
-              "description": "Default auto: whole conversations.",
+              "description": "auto = whole chats.",
               "enum": [
                 "chunk",
                 "window",
@@ -959,7 +963,7 @@
             },
             "source_ids": {
               "type": "array",
-              "description": "Narrow to these sources (omit or [] for all you can read).",
+              "description": "Narrow to these sources (omit for all).",
               "items": {
                 "type": "string"
               }
@@ -989,6 +993,10 @@
             "relational": {
               "type": "boolean",
               "description": "Relationship-graph arm (default on)."
+            },
+            "include_meta": {
+              "type": "boolean",
+              "description": "Full _meta."
             },
             "min_trust": {
               "type": "string",
@@ -1087,7 +1095,7 @@
             },
             "source_ids": {
               "type": "array",
-              "description": "Narrow to these sources (omit or [] for all you can read).",
+              "description": "Narrow to these sources (omit for all).",
               "items": {
                 "type": "string"
               }

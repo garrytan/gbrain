@@ -152,7 +152,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "mutating": false,
     "idempotent": true,
     "outputRedaction": "retrieval",
-    "description": "Person/company/account card, zero LLM. Previews are not evidence: fetch the page before stating status or dates. Miss: found:false with near matches (create_safety). Facts: recall.",
+    "description": "Entity card, zero LLM. Fetch page before stating status/dates. Miss: found:false with near matches (create_safety). Facts: recall.",
     "params": {
       "name": {
         "type": "string",
@@ -163,7 +163,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "items": {
           "type": "string"
         },
-        "description": "Or up to 50 names/codes at once: compact rows."
+        "description": "Up to 50 names/codes: compact rows."
+      },
+      "include_meta": {
+        "type": "boolean",
+        "description": "Full card & _meta."
       },
       "source_id": {
         "type": "string",
@@ -669,7 +673,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "items": {
           "type": "string"
         },
-        "description": "Narrow to these sources (omit or [] for all you can read).",
+        "description": "Narrow to these sources (omit for all).",
         "fullSurfaceOnly": true
       }
     },
@@ -1435,7 +1439,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "query": {
         "type": "string",
         "required": true,
-        "description": "Exact tokens or names, e.g. 'acme-example series A'."
+        "description": "Exact tokens or names."
       },
       "limit": {
         "type": "number",
@@ -1471,14 +1475,14 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "items": {
           "type": "string"
         },
-        "description": "Narrow to these sources (omit or [] for all you can read)."
+        "description": "Narrow to these sources (omit for all)."
       },
       "types": {
         "type": "array",
         "items": {
           "type": "string"
         },
-        "description": "Page types, e.g. ['person']."
+        "description": "Page types."
       },
       "where": {
         "type": "object",
@@ -1500,7 +1504,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
           "page",
           "auto"
         ],
-        "description": "Default auto: whole conversations."
+        "description": "auto = whole chats."
       },
       "return_window": {
         "type": "number",
@@ -1542,6 +1546,10 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "description": "lean (remote default) or full.",
         "fullSurfaceOnly": true
       },
+      "include_meta": {
+        "type": "boolean",
+        "description": "Full _meta."
+      },
       "min_trust": {
         "type": "string",
         "enum": [
@@ -1576,7 +1584,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "query": {
         "type": "string",
         "required": false,
-        "description": "Question or topic (required unless image)."
+        "description": "Question or topic."
       },
       "image": {
         "type": "string",
@@ -1601,7 +1609,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "items": {
           "type": "string"
         },
-        "description": "Page types, e.g. ['person']."
+        "description": "Page types."
       },
       "where": {
         "type": "object",
@@ -1623,7 +1631,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
           "page",
           "auto"
         ],
-        "description": "Default auto: whole conversations."
+        "description": "auto = whole chats."
       },
       "return_window": {
         "type": "number",
@@ -1716,7 +1724,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "items": {
           "type": "string"
         },
-        "description": "Narrow to these sources (omit or [] for all you can read)."
+        "description": "Narrow to these sources (omit for all)."
       },
       "cross_modal": {
         "type": "string",
@@ -1747,6 +1755,10 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "type": "boolean",
         "description": "Relationship-graph arm (default on).",
         "fullSurfaceOnly": true
+      },
+      "include_meta": {
+        "type": "boolean",
+        "description": "Full _meta."
       },
       "min_trust": {
         "type": "string",
@@ -2625,7 +2637,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "items": {
           "type": "string"
         },
-        "description": "Narrow to these sources (omit or [] for all you can read)."
+        "description": "Narrow to these sources (omit for all)."
       }
     },
     "scope": "read",
@@ -7057,7 +7069,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "items": {
           "type": "string"
         },
-        "description": "Narrow to these sources (omit or [] for all you can read)."
+        "description": "Narrow to these sources (omit for all)."
       }
     },
     "cliHints": {
@@ -7349,15 +7361,15 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         ]
       }
     },
-    "description": "Read facts by entity, since or session_id; `query` also searches pages. Remote callers: world facts only. One card: entity; reasoning: synthesize.",
+    "description": "Facts by entity, since or session_id; `query` also searches pages. Remote: world facts only. Card: entity; reasoning: synthesize.",
     "params": {
       "entity": {
         "type": "string",
-        "description": "Entity slug; its facts."
+        "description": "Entity slug."
       },
       "question": {
         "type": "string",
-        "description": "Rank facts by relevance to it."
+        "description": "Rank facts by relevance."
       },
       "query": {
         "type": "string",
@@ -7365,7 +7377,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "budget_tokens": {
         "type": "number",
-        "description": "Token budget; facts pack first."
+        "description": "Token budget (facts first)."
       },
       "budget_policy": {
         "type": "string",
@@ -7378,14 +7390,14 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "source_id": {
         "type": "string",
-        "description": "One readable source."
+        "description": "One source."
       },
       "source_ids": {
         "type": "array",
         "items": {
           "type": "string"
         },
-        "description": "Narrow to these sources (omit or [] for all you can read).",
+        "description": "Narrow to these sources (omit for all).",
         "fullSurfaceOnly": true
       },
       "since": {
@@ -7442,6 +7454,10 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "type": "number",
         "description": "Window 1-3.",
         "fullSurfaceOnly": true
+      },
+      "include_meta": {
+        "type": "boolean",
+        "description": "Full _meta."
       },
       "min_trust": {
         "type": "string",
@@ -8173,7 +8189,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "items": {
           "type": "string"
         },
-        "description": "Narrow to these sources (omit or [] for all you can read)."
+        "description": "Narrow to these sources (omit for all)."
       }
     },
     "cliHints": {

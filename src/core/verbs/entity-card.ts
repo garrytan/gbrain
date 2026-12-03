@@ -68,7 +68,7 @@ export interface EntityCardEdge {
   type: string;
   direction: 'out' | 'in';
   slug: string;
-  context: string | null;
+  context?: string | null;
   /** Relationship status today: live, ended, ended_unknown_date, event, reference, … */
   status?: string;
   /** Latest stint bounds (YYYY-MM-DD) when the relationship has dated evidence. */

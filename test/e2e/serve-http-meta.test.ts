@@ -37,11 +37,20 @@ d('serve-http dispatch parity (eE1)', () => {
     if (!RUN) return;
     __resetHotMemoryCacheForTests();
     // Mirror the exact opts shape serve-http.ts:801 passes:
+    const lean = await dispatchToolCall(getEngine(), 'get_stats', {}, {
+      remote: true,
+      sourceId: 'default',
+      takesHoldersAllowList: ['world'],
+      metaHook: getBrainHotMemoryMeta,
+    });
+    expect(lean.isError).toBeFalsy();
+    expect(lean._meta?.brain_hot_memory).toBeUndefined();
     const r = await dispatchToolCall(getEngine(), 'get_stats', {}, {
       remote: true,
       sourceId: 'default',
       takesHoldersAllowList: ['world'],
       metaHook: getBrainHotMemoryMeta,
+      includeMeta: true,
     });
     expect(r.isError).toBeFalsy();
     expect(r._meta?.brain_hot_memory).toBeDefined();

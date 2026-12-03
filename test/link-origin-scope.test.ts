@@ -141,7 +141,7 @@ for (const kind of testBackends()) {
     }, 60_000);
 
     test('entity card and context_pack drop edges whose origin is outside the grant or deleted (remote)', async () => {
-      const result = JSON.parse(await remoteDispatch('entity', { name: ACME })) as { found: boolean; card: { edges: Array<{ direction: string; context: string | null }>; backlink_count: number } };
+      const result = JSON.parse(await remoteDispatch('entity', { name: ACME, include_meta: true })) as { found: boolean; card: { edges: Array<{ direction: string; context: string | null }>; backlink_count: number } };
       expect(result.found).toBe(true);
       expect(result.card.edges.filter(e => e.direction === 'in').map(e => e.context).sort()).toEqual(['CTX-LIVE-ORIGIN', 'CTX-NO-ORIGIN']);
       expect(result.card.backlink_count).toBe(2);
@@ -200,7 +200,7 @@ for (const kind of testBackends()) {
         expect(result.isError, result.content[0].text.slice(0, 300)).toBeFalsy();
         return result.content[0].text;
       };
-      const reads: Array<[string, Record<string, unknown>]> = [['get_links', { slug: FROM }], ['get_backlinks', { slug: TO }], ['traverse_graph', { slug: FROM, depth: 1, direction: 'out' }], ['entity', { name: TO }]];
+      const reads: Array<[string, Record<string, unknown>]> = [['get_links', { slug: FROM }], ['get_backlinks', { slug: TO }], ['traverse_graph', { slug: FROM, depth: 1, direction: 'out' }], ['entity', { name: TO, include_meta: true }]];
       for (const [op, params] of reads) {
         const shown = await read('other', op, params);
         expect(shown, `other ${op}`).toContain(FROM);

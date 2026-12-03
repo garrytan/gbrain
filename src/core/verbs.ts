@@ -30,6 +30,7 @@ import type { Operation } from './operations.ts';
 import { WRITE_RECEIPT_SCHEMA, WRITE_REQUEST_PARAM, AGENT_CONTENT_PARAMS, CONTENT_ORIGIN_PARAM } from './persistence/params.ts';
 import { WRITE_ERROR_CODES } from './persistence/types.ts';
 import { isStrictIsoDateTime } from './utils.ts';
+import { ENTITY_INCLUDE_META_PARAM, includeFullMeta, leanEntityCard } from './lean-meta.ts';
 
 /** Frozen protocol version for the MEMORY_VERBS v1 verb set. Single source of truth. */
 export const MEMORY_VERBS_VERSION = 1;
@@ -266,10 +267,11 @@ const entity: Operation = {
   mutating: false,
   idempotent: true,
   outputRedaction: 'retrieval',
-  description: 'Person/company/account card, zero LLM. Previews are not evidence: fetch the page before stating status or dates. Miss: found:false with near matches (create_safety). Facts: recall.',
+  description: 'Entity card, zero LLM. Fetch page before stating status/dates. Miss: found:false with near matches (create_safety). Facts: recall.',
   params: {
     name: { type: 'string', description: 'Name, alias or slug.' },
-    names: { type: 'array', items: { type: 'string' }, description: 'Or up to 50 names/codes at once: compact rows.' },
+    names: { type: 'array', items: { type: 'string' }, description: 'Up to 50 names/codes: compact rows.' },
+    include_meta: ENTITY_INCLUDE_META_PARAM,
     source_id: { type: 'string', description: 'Read only this source. Default: your source first, then every source you can read.', fullSurfaceOnly: true },
     prefer_source_id: { type: 'string', description: 'Source to try first (thin clients send .gbrain-source here); never narrows.', fullSurfaceOnly: true },
     variants: { type: 'boolean', description: 'false: exact names only. Default true: with no exact match, one unambiguous name variant (card.match says which).', fullSurfaceOnly: true },
@@ -333,13 +335,17 @@ const entity: Operation = {
       const { siblingsCappedNotice } = await import('./verbs/entity-card-identity.ts');
       ctx.emitNotice?.(siblingsCappedNotice(result.card.entity.slug));
     }
+    const fullMeta = includeFullMeta(ctx, p);
+    const card = result.card ? (fullMeta ? result.card : leanEntityCard(result.card)) : undefined;
+    const missCoverage = !result.card && result.coverage && (fullMeta || result.coverage.state !== 'complete' || result.coverage.degraded === true)
+      ? result.coverage : undefined;
     return {
       protocol_version: MEMORY_VERBS_VERSION,
       found: result.found,
       latency_ms: Date.now() - t0,
-      ...(result.card ? { card: result.card } : {}),
+      ...(card ? { card } : {}),
       ...(result.suggestions !== undefined ? { suggestions: result.suggestions } : {}),
-      ...(!result.card && result.coverage ? { coverage: result.coverage } : {}),
+      ...(missCoverage ? { coverage: missCoverage } : {}),
       ...(result.text_mentions ? { text_mentions: result.text_mentions } : {}),
       ...(result.ambiguous ? { ambiguous: true } : {}),
     };

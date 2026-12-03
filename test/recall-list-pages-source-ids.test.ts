@@ -151,9 +151,9 @@ for (const kind of testBackends()) {
 
       test('a call that names sources gets no ambient-source hot memory', async () => {
         __resetHotMemoryCacheForTests();
-        const control = await call('list_pages', {});
+        const control = await call('list_pages', { _meta: { include_meta: true } });
         expect(JSON.stringify(control._meta?.brain_hot_memory ?? null)).toContain('alpha team');
-        for (const [name, args] of [['list_pages', { source_ids: ['source-b'] }], ['search', { query: 'zephyrblatt', source_ids: ['source-b'] }], ['list_pages', { source_id: 'source-b' }]] as const) {
+        for (const [name, args] of [['list_pages', { source_ids: ['source-b'], _meta: { include_meta: true } }], ['search', { query: 'zephyrblatt', source_ids: ['source-b'], include_meta: true }], ['list_pages', { source_id: 'source-b', _meta: { include_meta: true } }]] as const) {
           const out = await call(name, args);
           expect(out.isError ?? false).toBe(false);
           expect(out._meta?.brain_hot_memory).toBeUndefined();

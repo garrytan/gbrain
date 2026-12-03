@@ -48,7 +48,7 @@ export function formatEntityResult(r: any): string {
     for (const e of c.edges) lines.push(`    ${e.direction === 'out' ? '→' : '←'} ${e.type} ${e.slug}`);
   }
   lines.push(`  backlinks: ${c.backlink_count} | active facts: ${c.active_fact_count}`);
-  if (c.referenced_by_count) lines.push(`  referenced by ${c.referenced_by_count} page(s):`, ...c.referenced_by.map((g: any) => `    ${g.canonical_type} (${g.total}): ${g.rows.map((x: any) => x.slug).join(', ')}${g.next ? ', ...' : ''}`));
+  if (c.referenced_by_count) lines.push(`  referenced by ${c.referenced_by_count} page(s)${Array.isArray(c.referenced_by) ? ':' : ''}`, ...(Array.isArray(c.referenced_by) ? c.referenced_by.map((g: any) => `    ${g.canonical_type} (${g.total}): ${g.rows.map((x: any) => x.slug).join(', ')}${g.next ? ', ...' : ''}`) : []));
   if (c.coverage && c.coverage.state !== 'complete') lines.push(`  mention coverage: ${c.coverage.state}${c.coverage.pending_pages === undefined ? '' : `, ${c.coverage.pending_pages} page(s) pending`}`);
   if (c.text_mentions?.total) {
     lines.push(`  the name appears in the text of ${c.text_mentions.total}${c.text_mentions.capped ? '+' : ''} other page(s) (unlinked text matches, newest first):`);

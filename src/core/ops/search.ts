@@ -37,6 +37,7 @@ import { fenceTranscriptRows, neutralizeTranscriptRows, quoteFacts, quoteLabel }
 import { scoresFollowRank } from '../search/score-contract.ts';
 import { redactRetrievalOutput } from '../search/output-redaction.ts';
 import { leanRowsKeepId, projectRows, resultRowsFor } from '../search/lean-rows.ts';
+import { INCLUDE_META_PARAM } from '../lean-meta.ts';
 import { buildScoreDetails } from '../search/explain-formatter.ts';
 import { SearchTimings } from '../search/stage-timings.ts';
 import { searchCostSnapshot, withSearchCost } from '../search/search-cost.ts';
@@ -166,7 +167,7 @@ const FIELDS_PARAM = {
 const RETURN_UNIT_PARAM = {
   type: 'string' as const,
   enum: ['chunk', 'window', 'section', 'page', 'auto'],
-  description: 'Default auto: whole conversations.',
+  description: 'auto = whole chats.',
 };
 const RETURN_WINDOW_PARAM = {
   type: 'number' as const,
@@ -557,7 +558,7 @@ function normalizeTypesParam(ctx: OperationContext, tool: 'search' | 'query', ra
   return types;
 }
 
-const TYPES_PARAM_DESCRIPTION = "Page types, e.g. ['person'].";
+const TYPES_PARAM_DESCRIPTION = 'Page types.';
 
 const SOURCE_ID_PARAM_DESCRIPTION = "One source, or '__all__'.";
 const SALIENCE_PARAM = { type: 'string' as const, enum: ['off', 'on', 'strong'], description: 'Boost emotional pages.', fullSurfaceOnly: true };
@@ -682,7 +683,7 @@ const search: Operation = {
   outputRedaction: 'retrieval',
   description: SEARCH_DESCRIPTION,
   params: {
-    query: { type: 'string', required: true, description: "Exact tokens or names, e.g. 'acme-example series A'." },
+    query: { type: 'string', required: true, description: 'Exact tokens or names.' },
     limit: { type: 'number', description: 'Default 20.' },
     offset: { type: 'number', description: 'Rows to skip.' },
     match: { type: 'string', enum: ['hybrid', 'keyword'], description: SEARCH_MATCH_DESCRIPTION },
@@ -708,6 +709,7 @@ const search: Operation = {
     salience: SALIENCE_PARAM,
     recency: RECENCY_PARAM,
     fields: FIELDS_PARAM,
+    include_meta: INCLUDE_META_PARAM,
     min_trust: MIN_TRUST_PARAM,
   },
   handler: async (ctx, p) => {
@@ -872,7 +874,7 @@ const query: Operation = {
     // validator at src/cli.ts honors `cliHints.altRequired` and admits the
     // image-only invocation. MCP / programmatic callers must still pass
     // `query` OR `image` (handler refuses if both are absent).
-    query: { type: 'string', required: false, description: "Question or topic (required unless image)." },
+    query: { type: 'string', required: false, description: 'Question or topic.' },
     /** v0.27.1: image-similarity search. Path resolved on the CLI side
      *  before the op fires (the op receives raw bytes neither side; the
      *  CLI loads the file, base64-encodes, and passes through `image`). */
@@ -926,6 +928,7 @@ const query: Operation = {
     adaptive_return: { type: 'boolean', description: 'true for one answer (fewer rows, never empty); omit for breadth.', fullSurfaceOnly: true },
     autocut: { type: 'boolean', description: 'Off by default in every mode. true (or config search.autocut true) trims at the steepest score drop; can drop relevant hits on multi-part questions.', fullSurfaceOnly: true },
     relational: { type: 'boolean', description: 'Relationship-graph arm (default on).', fullSurfaceOnly: true },
+    include_meta: INCLUDE_META_PARAM,
     min_trust: MIN_TRUST_PARAM,
     ...EXPLAIN_PARAMS,
   },

@@ -277,7 +277,11 @@ export async function contextPackRecords(engine: BrainEngine): Promise<void> {
 export async function fullCardRecords(engine: BrainEngine): Promise<void> {
   await seedRecordsWorld(engine);
   await engine.setConfig('entity.record_types', 'contract,nonexistent-type');
-  const { body, notices } = await call(engine, 'entity', { name: 'crm/acme-example' });
+  const lean = (await call(engine, 'entity', { name: 'crm/acme-example' })).body;
+  expect(lean.card.referenced_by_count).toBe(8);
+  expect(lean.card.referenced_by).toBeUndefined();
+  expect(lean.card.records[0]).toMatchObject({ canonical_type: 'contract', total: 6 });
+  const { body, notices } = await call(engine, 'entity', { name: 'crm/acme-example', include_meta: true });
   expect(body.card.referenced_by_count).toBe(8);
   expect(body.card.referenced_by.map((g: { canonical_type: string }) => g.canonical_type).sort()).toEqual(['contract', 'deal', 'note']);
   expect(body.card.records[0]).toMatchObject({ canonical_type: 'contract', total: 6 });

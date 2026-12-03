@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 348870,
-    "stdoutSha256": "b9543447a3e114f000d24e96390ac93231e20a982ca776e6a05fe14ac8f5b685",
+    "stdoutBytes": 349074,
+    "stdoutSha256": "01642b3b66878c3cd4e37d8e2d437c5cbbf2046bfc8a6518d31094e6fbb5b00a",
     "toolNames": [
       "remember",
       "entity",
@@ -380,12 +380,13 @@
         "scope": "write"
       },
       {
-        "description": "Person/company/account card, zero LLM. Previews are not evidence: fetch the page before stating status or dates. Miss: found:false with near matches (create_safety). Facts: recall.",
+        "description": "Entity card, zero LLM. Fetch page before stating status/dates. Miss: found:false with near matches (create_safety). Facts: recall.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,
         "name": "entity",
         "parameters": {
+          "include_meta": "boolean?",
           "name": "string?",
           "names": "array?",
           "prefer_source_id": "string?",
@@ -395,12 +396,16 @@
         "required_scopes": [],
         "schema": {
           "properties": {
+            "include_meta": {
+              "description": "Full card & _meta.",
+              "type": "boolean"
+            },
             "name": {
               "description": "Name, alias or slug.",
               "type": "string"
             },
             "names": {
-              "description": "Or up to 50 names/codes at once: compact rows.",
+              "description": "Up to 50 names/codes: compact rows.",
               "items": {
                 "type": "string"
               },
@@ -889,7 +894,7 @@
               "type": "string"
             },
             "source_ids": {
-              "description": "Narrow to these sources (omit or [] for all you can read).",
+              "description": "Narrow to these sources (omit for all).",
               "items": {
                 "type": "string"
               },
@@ -1776,6 +1781,7 @@
         "parameters": {
           "cursor": "string?",
           "fields": "string?",
+          "include_meta": "boolean?",
           "limit": "number?",
           "match": "string?",
           "min_trust": "string?",
@@ -1807,6 +1813,10 @@
                 "full"
               ],
               "type": "string"
+            },
+            "include_meta": {
+              "description": "Full _meta.",
+              "type": "boolean"
             },
             "limit": {
               "description": "Default 20.",
@@ -1841,7 +1851,7 @@
               "type": "number"
             },
             "query": {
-              "description": "Exact tokens or names, e.g. 'acme-example series A'.",
+              "description": "Exact tokens or names.",
               "type": "string"
             },
             "recency": {
@@ -1854,7 +1864,7 @@
               "type": "string"
             },
             "return_unit": {
-              "description": "Default auto: whole conversations.",
+              "description": "auto = whole chats.",
               "enum": [
                 "chunk",
                 "window",
@@ -1886,7 +1896,7 @@
               "type": "string"
             },
             "source_ids": {
-              "description": "Narrow to these sources (omit or [] for all you can read).",
+              "description": "Narrow to these sources (omit for all).",
               "items": {
                 "type": "string"
               },
@@ -1897,7 +1907,7 @@
               "type": "number"
             },
             "types": {
-              "description": "Page types, e.g. ['person'].",
+              "description": "Page types.",
               "items": {
                 "type": "string"
               },
@@ -1933,6 +1943,7 @@
           "fields": "string?",
           "image": "string?",
           "image_mime": "string?",
+          "include_meta": "boolean?",
           "lang": "string?",
           "limit": "number?",
           "min_trust": "string?",
@@ -2013,6 +2024,10 @@
               "description": "MIME type of image.",
               "type": "string"
             },
+            "include_meta": {
+              "description": "Full _meta.",
+              "type": "boolean"
+            },
             "lang": {
               "description": "Code language.",
               "type": "string"
@@ -2046,7 +2061,7 @@
               "type": "number"
             },
             "query": {
-              "description": "Question or topic (required unless image).",
+              "description": "Question or topic.",
               "type": "string"
             },
             "recency": {
@@ -2063,7 +2078,7 @@
               "type": "boolean"
             },
             "return_unit": {
-              "description": "Default auto: whole conversations.",
+              "description": "auto = whole chats.",
               "enum": [
                 "chunk",
                 "window",
@@ -2099,7 +2114,7 @@
               "type": "string"
             },
             "source_ids": {
-              "description": "Narrow to these sources (omit or [] for all you can read).",
+              "description": "Narrow to these sources (omit for all).",
               "items": {
                 "type": "string"
               },
@@ -2114,7 +2129,7 @@
               "type": "number"
             },
             "types": {
-              "description": "Page types, e.g. ['person'].",
+              "description": "Page types.",
               "items": {
                 "type": "string"
               },
@@ -3057,7 +3072,7 @@
               "type": "string"
             },
             "source_ids": {
-              "description": "Narrow to these sources (omit or [] for all you can read).",
+              "description": "Narrow to these sources (omit for all).",
               "items": {
                 "type": "string"
               },
@@ -7915,7 +7930,7 @@
               "type": "string"
             },
             "source_ids": {
-              "description": "Narrow to these sources (omit or [] for all you can read).",
+              "description": "Narrow to these sources (omit for all).",
               "items": {
                 "type": "string"
               },
@@ -8232,7 +8247,7 @@
         "scope": "write"
       },
       {
-        "description": "Read facts by entity, since or session_id; `query` also searches pages. Remote callers: world facts only. One card: entity; reasoning: synthesize.",
+        "description": "Facts by entity, since or session_id; `query` also searches pages. Remote: world facts only. Card: entity; reasoning: synthesize.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,
@@ -8243,6 +8258,7 @@
           "entity": "string?",
           "grep": "string?",
           "include_expired": "boolean?",
+          "include_meta": "boolean?",
           "include_pending": "boolean?",
           "include_undated": "boolean?",
           "limit": "number?",
@@ -8270,11 +8286,11 @@
               "type": "string"
             },
             "budget_tokens": {
-              "description": "Token budget; facts pack first.",
+              "description": "Token budget (facts first).",
               "type": "number"
             },
             "entity": {
-              "description": "Entity slug; its facts.",
+              "description": "Entity slug.",
               "type": "string"
             },
             "grep": {
@@ -8283,6 +8299,10 @@
             },
             "include_expired": {
               "description": "Also expired; question ranks them.",
+              "type": "boolean"
+            },
+            "include_meta": {
+              "description": "Full _meta.",
               "type": "boolean"
             },
             "include_pending": {
@@ -8318,7 +8338,7 @@
               "type": "string"
             },
             "question": {
-              "description": "Rank facts by relevance to it.",
+              "description": "Rank facts by relevance.",
               "type": "string"
             },
             "return_unit": {
@@ -8345,11 +8365,11 @@
               "type": "string"
             },
             "source_id": {
-              "description": "One readable source.",
+              "description": "One source.",
               "type": "string"
             },
             "source_ids": {
-              "description": "Narrow to these sources (omit or [] for all you can read).",
+              "description": "Narrow to these sources (omit for all).",
               "items": {
                 "type": "string"
               },
@@ -9102,7 +9122,7 @@
               "type": "number"
             },
             "source_ids": {
-              "description": "Narrow to these sources (omit or [] for all you can read).",
+              "description": "Narrow to these sources (omit for all).",
               "items": {
                 "type": "string"
               },

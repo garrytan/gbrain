@@ -59,38 +59,41 @@ async function callWithRequestMeta(meta: Record<string, unknown>): Promise<ToolR
   return r.body.result as ToolResultWire;
 }
 
-describe('_meta.brain_hot_memory per-request opt-out (serve-http, member token)', () => {
-  test('by default the block carries the member source\'s recent facts', async () => {
+describe('_meta.brain_hot_memory lean default, opt-in and opt-out (serve-http, member token)', () => {
+  test('by default lean MCP omits the block; include_meta: true and _meta.hot_memory "on" restore it', async () => {
     __resetHotMemoryCacheForTests();
-    expect(hotFacts(await callTool(app.base, token, 'search', { query: 'standups' }))).toContain(FACT);
-    expect(hotFacts(await callTool(app.base, token, 'list_pages', {}))).toContain(FACT);
+    expect(hotFacts(await callTool(app.base, token, 'search', { query: 'standups' }))).toBeNull();
+    expect(hotFacts(await callTool(app.base, token, 'list_pages', {}))).toBeNull();
+    expect(hotFacts(await callTool(app.base, token, 'search', { query: 'standups', include_meta: true }))).toContain(FACT);
+    expect(hotFacts(await callTool(app.base, token, 'list_pages', { _meta: { include_meta: true } }))).toContain(FACT);
   });
 
-  test('request-level _meta.hot_memory "off" drops the block', async () => {
-    const r = await callWithRequestMeta({ hot_memory: 'off', session_id: 'channel-session' });
+  test('request-level _meta.hot_memory "off" drops the block even when include_meta is true', async () => {
+    const r = await callWithRequestMeta({ hot_memory: 'off', include_meta: true, session_id: 'channel-session' });
     expect(r.isError).toBeFalsy();
     expect(hotFacts(r)).toBeNull();
   });
 
-  test('_meta.hot_memory "off" inside the tool arguments drops the block', async () => {
-    const r = await callTool(app.base, token, 'search', { query: 'standups', _meta: { hot_memory: 'off' } });
+  test('_meta.hot_memory "off" inside the tool arguments drops the block even when include_meta is true', async () => {
+    const r = await callTool(app.base, token, 'search', { query: 'standups', include_meta: true, _meta: { hot_memory: 'off' } });
     expect(r.isError).toBeFalsy();
     expect(hotFacts(r)).toBeNull();
   });
 
-  test('any other value keeps the default', async () => {
+  test('_meta.hot_memory "on" opts in; unrecognized values keep the lean default', async () => {
     expect(hotFacts(await callWithRequestMeta({ hot_memory: 'on' }))).toContain(FACT);
-    expect(hotFacts(await callWithRequestMeta({ hot_memory: false }))).toContain(FACT);
+    expect(hotFacts(await callWithRequestMeta({ hot_memory: false }))).toBeNull();
   });
 });
 
 describe('dispatch honours hotMemoryOff from the transport (stdio options)', () => {
   const opts = { remote: true, transport: 'stdio' as const, sourceId: MEMBER_SOURCE, takesHoldersAllowList: ['world'], metaHook: getBrainHotMemoryMeta };
 
-  test('without the opt-out the block is present; with it, absent', async () => {
+  test('lean default omits the block; with includeMeta it is present, and hotMemoryOff still drops it', async () => {
     __resetHotMemoryCacheForTests();
-    expect(((await dispatchToolCall(engine, 'get_stats', {}, opts))._meta as any)?.brain_hot_memory).toBeDefined();
-    const off = await dispatchToolCall(engine, 'get_stats', {}, { ...opts, hotMemoryOff: true });
+    expect(((await dispatchToolCall(engine, 'get_stats', {}, opts))._meta as any)?.brain_hot_memory).toBeUndefined();
+    expect(((await dispatchToolCall(engine, 'get_stats', {}, { ...opts, includeMeta: true }))._meta as any)?.brain_hot_memory).toBeDefined();
+    const off = await dispatchToolCall(engine, 'get_stats', {}, { ...opts, includeMeta: true, hotMemoryOff: true });
     expect(off.isError).toBeFalsy();
     expect((off._meta as any)?.brain_hot_memory).toBeUndefined();
   });
