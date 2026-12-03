@@ -13,8 +13,8 @@
  *   3. The 32 MEMORY_VERBS conformance checks of src/core/verbs/conformance.ts (8 tools/list checks and the 24 cases of
  *      conformance-fixtures.ts), run unchanged through runConformance, once
  *      over the CLI (`gbrain call <op> '<json>'`) and once over MCP (stdio `gbrain serve`). Each case is pass,
- *      refuse (the call returned an error: its text is kept), differ (it answered, but not what the case expects)
- *      or skip.
+ *      refuse (the call returned an error: its text is kept), differ (it answered, but not what the case expects),
+ *      expected-difference (the one fence case written for remote callers, run over the trusted CLI) or skip.
  *   4. LongMemEval-S retrieval: a seeded stratified sample (default 8 per question type, 48 questions). Each question
  *      starts from the engine's freshly initialized brain (restored in place from a snapshot), imports its haystack
  *      sessions with `gbrain import`, and runs keyword, vector and hybrid search at top 5. P@5, R@5, MRR and nDCG@5 at session level, abstention
@@ -68,7 +68,9 @@ type EngineKind = (typeof ENGINES)[number];
 type Metrics = { p_at_5: number; r_at_5: number; mrr: number; ndcg_at_5: number };
 type Run = { stdout: string; stderr: string; code: number; ms: number };
 type Step = { status: 'pass' | 'refuse' | 'fail'; detail: string };
-type CaseRow = { case: string; verb: string; status: 'pass' | 'refuse' | 'differ' | 'skip'; detail: string };
+type CaseRow = { case: string; verb: string; status: 'pass' | 'refuse' | 'differ' | 'expected-difference' | 'skip'; detail: string };
+/** Whether init set up managed storage (a content root). Information only: engines differ here, pending a product decision. */
+export type ManagedStorage = { present: boolean; detail: string };
 
 /** The gbrain-evals modules this script reuses (both have no imports outside Bun and Node). */
 interface EvalsModules {
@@ -193,6 +195,7 @@ export interface Brain {
   init: Step;
   /** Set when the first init refused and the arm fell back to the engine's default init (see initBrain). */
   init_note?: string;
+  managed_storage?: ManagedStorage;
   /** No embedding model: import runs with --no-embed (as gbrain asks) and only the keyword arm runs. */
   keyless?: boolean;
   pgDatabase?: string;
@@ -237,6 +240,11 @@ async function initBrain(kind: EngineKind, o: Options, work: string, admin: SQL 
     brain.init = { status: isRefusal(r) ? 'refuse' : 'fail', detail: errorText(r) };
     return brain;
   }
+  const content = (parseJson(r.stdout.trim()) as { content?: { root?: string | null; repository_kind?: string } } | undefined)?.content;
+  const root = typeof content?.root === 'string' ? content.root : null;
+  brain.managed_storage = root && existsSync(root)
+    ? { present: true, detail: `${content?.repository_kind ?? 'content root'} at <home>${root.slice(home.length)}` }
+    : { present: false, detail: content?.repository_kind ?? 'init reported no content root' };
   const configPath = join(home, '.gbrain', 'config.json');
   brain.config = JSON.parse(readFileSync(configPath, 'utf8'));
   brain.keyless = brain.config.embedding_disabled === true;
@@ -321,6 +329,9 @@ async function mcpClient(b: Brain, work: string): Promise<ConformanceClient & { 
  * Run the 32 checks and classify each: runConformance gives pass/fail/skip; a failed case whose call returned an
  * error is a refusal (its error text kept), and a failed case that answered is a difference (the check's detail kept).
  */
+/** The conformance case that checks remote callers never see private facts. */
+const FENCE_CASE = /never leaks private facts to remote callers/i;
+
 export function classifyCases(results: Array<{ name: string; verb: string; status: string; detail: string }>, calls: CallRecord[], surface: 'cli' | 'mcp'): CaseRow[] {
   const caseNames = new Set(CONFORMANCE_CASES.map(c => c.name));
   let next = 0;
@@ -331,9 +342,10 @@ export function classifyCases(results: Array<{ name: string; verb: string; statu
     const call = caseNames.has(r.name) ? calls[next++] : undefined;
     if (r.status === 'pass') return { ...row, status: 'pass', detail: '' } as CaseRow;
     if (call?.isError) return { ...row, status: 'refuse', detail: errorText({ stdout: call.text, stderr: '' }) } as CaseRow;
-    // The CLI is a trusted local caller (OperationContext.remote=false), so a case written for remote callers can differ there by design.
-    const note = surface === 'cli' && /remote caller/i.test(r.name) ? ' (the CLI is a trusted local caller; this case is written for remote callers)' : '';
-    return { ...row, status: 'differ', detail: r.detail + note } as CaseRow;
+    // The CLI is a trusted local caller (OperationContext.remote=false): the fence case is written for remote callers, so
+    // the CLI seeing the private fact is the expected answer there. Over MCP the same case is a real check.
+    if (surface === 'cli' && FENCE_CASE.test(r.name)) return { ...row, status: 'expected-difference', detail: `CLI transport is trusted: ${r.detail}` } as CaseRow;
+    return { ...row, status: 'differ', detail: r.detail } as CaseRow;
   });
 }
 
@@ -659,6 +671,7 @@ export interface EngineReport {
   init_path?: string;
   init?: Step;
   init_note?: string;
+  managed_storage?: ManagedStorage;
   import_smoke?: ImportSmoke;
   verbs?: { cli: SurfaceResult; mcp: SurfaceResult };
   lme?: Omit<LmeResult, 'rows'> & { vs_baseline: ReturnType<typeof compareToBaseline> };
@@ -674,12 +687,12 @@ export function renderMarkdown(r: { started_at: string; gbrain: Record<string, u
   L.push('# Engine pre-gate', '');
   L.push(`Run ${r.started_at}, gbrain ${r.gbrain.version} at ${String(r.gbrain.commit).slice(0, 12)}, ${(r.ms / 60000).toFixed(1)} min. Report only: no quality threshold.`, '');
   L.push(`Rust addon: ${r.addon.present ? `present (${r.addon.path})` : '**missing**'}. Embedding: ${r.embedding.model}, ${r.embedding.cost}.`, '');
-  L.push('## Summary', '', '| Engine | Init | Import smoke | Verbs CLI (pass/refuse/differ/skip) | Verbs MCP | LME scored | LME errors |', '|---|---|---|---|---|---|---|');
+  L.push('## Summary', '', '| Engine | Init | Managed storage (information) | Import smoke | Verbs CLI (pass/refuse/differ/expected-difference/skip) | Verbs MCP | LME scored | LME errors |', '|---|---|---|---|---|---|---|---|');
   for (const e of r.engines) {
-    if (!e.ran) { L.push(`| ${e.engine} | not run: ${cell(e.not_run_reason ?? '')} | | | | | |`); continue; }
+    if (!e.ran) { L.push(`| ${e.engine} | not run: ${cell(e.not_run_reason ?? '')} | | | | | | |`); continue; }
     const smoke = e.import_smoke ? (['import', 'get', 'search', 'list'] as const).map(k => `${k} ${e.import_smoke![k].status}`).join(', ') : 'not run';
-    const tally = (s?: SurfaceResult) => s ? (s.error ? `error: ${cell(s.error)}` : (['pass', 'refuse', 'differ', 'skip'] as const).map(st => s.cases.filter(c => c.status === st).length).join('/')) : 'not run';
-    L.push(`| ${e.engine} | ${e.init?.status}${e.init_note ? ' (fallback, see below)' : ''} | ${smoke} | ${tally(e.verbs?.cli)} | ${tally(e.verbs?.mcp)} | ${e.lme ? `${e.lme.scored}/${e.lme.questions}` : 'not run'} | ${e.lme?.errors ?? ''} |`);
+    const tally = (s?: SurfaceResult) => s ? (s.error ? `error: ${cell(s.error)}` : (['pass', 'refuse', 'differ', 'expected-difference', 'skip'] as const).map(st => s.cases.filter(c => c.status === st).length).join('/')) : 'not run';
+    L.push(`| ${e.engine} | ${e.init?.status}${e.init_note ? ' (fallback, see below)' : ''} | ${e.managed_storage ? (e.managed_storage.present ? 'yes' : 'none') : 'n/a'} | ${smoke} | ${tally(e.verbs?.cli)} | ${tally(e.verbs?.mcp)} | ${e.lme ? `${e.lme.scored}/${e.lme.questions}` : 'not run'} | ${e.lme?.errors ?? ''} |`);
   }
   L.push('');
   L.push('## LongMemEval-S retrieval (top 5, session level, abstention questions excluded)', '');
@@ -699,6 +712,7 @@ export function renderMarkdown(r: { started_at: string; gbrain: Record<string, u
   for (const e of r.engines) {
     if (!e.ran) continue;
     L.push(`## ${e.engine}`, '', `Init path: ${e.init_path}.${e.init?.detail ? ` Init: ${e.init.status}: ${cell(e.init.detail)}` : ''}${e.init_note ? ` First init: ${cell(e.init_note.replace(/\.+$/, ''))}. Only the keyword arm runs.` : ''}`, '');
+    if (e.managed_storage) L.push(`Managed storage (information, not a check): ${e.managed_storage.present ? 'yes' : 'none'}, ${cell(e.managed_storage.detail)}.`, '');
     if (e.import_smoke) {
       L.push('| Import smoke step | Result | Detail |', '|---|---|---|');
       for (const k of ['import', 'get', 'search', 'list'] as const) L.push(`| ${k} | ${e.import_smoke[k].status} | ${cell(e.import_smoke[k].detail)} |`);
@@ -768,6 +782,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
       rep.init_path = b.init_path;
       rep.init = b.init;
       if (b.init_note) rep.init_note = b.init_note;
+      if (b.managed_storage) rep.managed_storage = b.managed_storage;
       if (b.init.status === 'pass') {
         log(`${kind}: import smoke`);
         rep.import_smoke = await importSmoke(b, work);

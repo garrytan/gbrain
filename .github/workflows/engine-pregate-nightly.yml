@@ -17,6 +17,13 @@ name: Engine pre-gate nightly
 on:
   schedule:
     - cron: '41 8 * * *'
+  # A pull request that changes the pre-gate itself runs it, so a change is checked on a GitHub runner before it
+  # merges (workflow_dispatch only works once this file is on master). No other pull request runs it.
+  pull_request:
+    paths:
+      - .github/workflows/engine-pregate-nightly.yml
+      - scripts/engine-pregate.ts
+      - scripts/engine-pregate-baseline.json
   workflow_dispatch:
     inputs:
       per_type:
@@ -29,7 +36,7 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   # gbrain-evals at a pinned commit: eval/runner/metrics.ts and eval/runner/longmemeval-cache.ts come from it.
