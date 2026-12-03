@@ -66,7 +66,7 @@ const EVERY_STINT_CUE = new RegExp(
  * concurrent peers and instead ride the general dated-fact history arm with their fact cues and aliases below.
  * Only strictly single-valued-per-entity dimensions carry a non-null plural regex.
  */
-const LEAD_ORG_OBJECTS = '(?:operations|ops|engineering|eng|product|security|finance|accounting|marketing|infrastructure|infra|customer support|support|logistics|design|hr|people ops|human resources|comms|communications|sales|company|org|organization|team|division|department|group|unit|business|office|branch|site|project|program|platform)';
+const LEAD_ORG_OBJECTS = '(?:operations|ops|engineering|eng|product|security|finance|accounting|marketing|infrastructure|infra|customer support|support|logistics|design|hr|people ops|human resources|comms|communications|sales|company|startup|firm|venture|practice|agency|studio|fund|shop|subsidiary|labs?|org|organization|team|division|department|group|unit|business|office|branch|site|project|program|platform)';
 const LEAD_ARTIFACT_VETO = String.raw`(?!\s+(?:(?!\b(?:at|for|of|in|on|over|since|before|after|during|from|until|with|by)\b)[\p{L}\p{N}-]+\s+){0,3}(?:tests?|benchmarks?|scripts?|jobs?|pipelines?|builds?|queries|migrations?|experiments?|evals?|checks?|audits?|scans?|reports?|simulations?|drills?|workshops?|interviews?|sprints?|campaigns?|ads?|models?|servers?|nodes?|containers?|clusters?|backups?|deployments?|deploys?|suites?|runners?|tasks?|processes?|services?|workloads?|metrics?|logs?|demos?|trials?|pilots?|reviews?|sessions?|meetings?|calls?|syncs?|events?|studies|analyses|analysis)\b)`;
 const LEAD_OBJECT_GUARD = String.raw`(?:(?:the|its|their|our)\s+)?${LEAD_ORG_OBJECTS}\b${LEAD_ARTIFACT_VETO}`;
 const WHO_EPISTEMIC_CLAUSE = String.raw`(?:(?:did|do|does)\s+(?:i|we|you|they|he|she|people|everyone|(?:my|our|your|the)\s+(?:notes?|records?|docs?|logs?|memory))\s+(?:think|believe|know|assume|hear|understand|expect|recall|remember|suppose|say|report|mention|show|record)|(?:had|have|has)\s+(?:i|we|you|they|he|she)\s+(?:been\s+(?:told|informed|led\s+to\s+believe)|heard|thought|believed|known|assumed|understood)|(?:was|were)\s+(?:i|we|you|they|he|she)\s+(?:told|informed|led\s+to\s+believe)|(?:was|were)\s+(?:thought|believed|known|said|reported|assumed|understood|supposed)\s+to\s+(?:be|have(?:\s+been)?))`;
@@ -74,8 +74,8 @@ const RUN_DATE_FOLLOW = String.raw`(?:over|since|before|after|during|from|betwee
 
 const DIMENSION_CUES: ReadonlyArray<readonly [string, RegExp, RegExp | null]> = [
   ['role', /\b(roles?|titles?|jobs?|positions?|work(?:s|ed|ing)? as)\b/i, /\b(roles|titles|jobs|positions)\b/i],
-  ['employer', /\b(employers?|compan(?:y|ies)|work(?:s|ed|ing)? (?:at|for)|where\b[^?!.;]{0,80}\b(?:(?<!\b(?:the|a|an|this|that|these|those|my|your|his|her|its|our|their|some|any|no|all|more|such)\s+)(?<!['’]s\s+)work(?:s|ed|ing)?(?!\s+(?:out|off|up|through|around|well|properly|correctly|hard|late|overtime|polic(?:y|ies)|permits?|visas?|orders?|items?|logs?|schedules?|hours|done|completed|published|presented|performed)\b)|employed))\b/i, /\b(employers|companies)\b/i],
-  ['location', /\b(cit(?:y|ies)|locations?|headquarters|hq|head offices?|headquartered|located|lived|lives?|living|based in|where\b[^?!.;]{0,80}\bbased(?!\s+on\b)|relocat(?:e|ed|es|ing)|moved)\b/i, /\b(cities|locations)\b/i],
+  ['employer', /\b(employers?|compan(?:y|ies)|work(?:s|ed|ing)? (?:at|for)|where\b[^?!.;]{0,80}\b(?:(?<!\b(?:the|a|an|this|that|these|those|my|your|his|her|its|our|their|some|any|no|all|more|such)\s+)(?<!['’]s\s+)work(?:s|ed|ing)?(?!\s+(?:from|remotely|out|off|up|through|around|well|properly|correctly|hard|late|overtime|polic(?:y|ies)|permits?|visas?|orders?|items?|logs?|schedules?|hours|done|completed|published|presented|performed)\b)|employed))\b/i, /\b(employers|companies)\b/i],
+  ['location', /\b(cit(?:y|ies)|locations?|headquarters|hq|head offices?|headquartered|located|lived|lives?|living|based in|where\b[^?!.;]{0,80}\b(?:based(?!\s+on\b)|work(?:s|ed|ing)?\s+from\b)|relocat(?:e|ed|es|ing)|moved)\b/i, /\b(cities|locations)\b/i],
   ['team', /\b(teams|departments?|divisions?|squads?|(?:which|what|every|each|the|his|her|their|'s)\s+team(?!\s+leads?\b))\b/i, null],
   ['manager', /\b(managers?|boss(?:es)?|supervisors?|report(?:s|ed|ing)? to)\b/i, null],
   ['compensation', /\b(compensations?|salar(?:y|ies)|wages?|stipends?|paychecks?|pay bands?)\b/i, /\b(compensations|salaries|wages|stipends|paychecks|pay bands)\b/i],
@@ -118,7 +118,7 @@ const DIMENSION_FACT_CUES: ReadonlyMap<string, RegExp> = new Map([
   ['valuation', /\b(valuations?|valued at|market caps?|worth)\b/i],
   ['budget', /\b(budgets?|spending limits?|spend caps?|allocated|allocation)\b/i],
   ['lead', new RegExp(
-    String.raw`\b(leads?(?!\s+time\b)|leaders?|[\p{L}]+_leads?(?!\s+time\b)|led by|(?<![-/–])(?-i:[Ll]ed)(?!\s+(?:to|up\s+to|into|away|astray|off|out|on)\b)|(?:is|are|was|were|been|started|began|to)\s+leading(?!\s+(?:to|up\s+to|into|away|astray|off|out|on)\b)|leading\s+${LEAD_OBJECT_GUARD}|headed by|(?:headed|heading)(?:\s+up)?\s+${LEAD_OBJECT_GUARD}|head of|in charge of|(?:runs?|ran|running)\s+${LEAD_OBJECT_GUARD}|oversees?|oversaw|overseen|overseeing|dris?|took over|handed (?:off|over)|reassigned|appointed|named|succeeded)\b`,
+    String.raw`\b(leads?(?!\s+time\b)|leaders?|[\p{L}]+_leads?(?!\s+time\b)|led by|(?<![-/–])(?-i:[Ll]ed)\s+${LEAD_OBJECT_GUARD}|(?:is|are|was|were|been|started|began|to)\s+leading(?!\s+(?:to|up\s+to|into|away|astray|off|out|on)\b)|leading\s+${LEAD_OBJECT_GUARD}|headed by|(?:headed|heading)(?:\s+up)?\s+${LEAD_OBJECT_GUARD}|head of|in charge of|(?:runs?|ran|running)\s+${LEAD_OBJECT_GUARD}|oversees?|oversaw|overseen|overseeing|dris?|took over|handed (?:off|over)|reassigned|appointed|named|succeeded)\b`,
     'iu',
   )],
   ['vendor', /\b(vendors?|suppliers?|providers?|contractors?|outsourc(?:ed?|ing)|procure(?:d|ment)|contract(?:s|ed|ing)? (?:with|to)|(?:buys?|bought|buying) from|moved (?:its|their|our|the) contracts?|switched (?:to|from)|migrated (?:to|from)|transitioned|swapped|replaced|supplied by|(?<!(?:\b(?:the|what|which|their|its|our|his|her|some|any|more|extra|new|spare|raw|these|those|office|medical|cleaning|school|art|craft|pet|building|emergency|lab|kitchen|shipping|packing|safety)|['’]s)\s)supplies|(?<!\b(?:a|an|the|this|that|these|those|my|your|his|her|its|our|their|some|any|no|each|every|enough|extra|more|less|much|sufficient|insufficient|additional|in|on|of|for|with|from|without|short|excess|limited|scarce|tight|ample|large|small|big|huge|massive|tiny|low|high|good|bad|new|old|full|half|whole|entire|fresh|steady|constant|reliable|backup|reserve|emergency|local|domestic|global|world|total|daily|weekly|monthly|quarterly|annual|yearly|money|power|water|food|energy|fuel|gas|air|blood|labor|labour)\s)(?<!['’]s\s)(?<![a-z0-9]-(?:day|week|month|year|hour|minute|term|time)\s)(?<!\b(?:a|an)\s+[a-z0-9-]+\s)supply(?=\s+(?!(?:of|in|on|at|for|from|by|to|about|under|over|during|since|until|before|after|through|between|into|onto|out|off|up|down|against|near|around|across|beyond|without|and|or|but|that|which|is|are|was|were|be|been|has|have|had|will|would|can|could|may|might|must|should|do|does|did|dropped|fell|rose|grew|exceeded|tightened|improved|declined|increased|decreased|remained|stayed|lasted|ran|runs|hit|reached|peaked|chain|chains|line|lines|demand|side|shock|shocks|shortage|shortages|constraint|constraints|issue|issues|problem|problems|disruption|disruptions|bottleneck|bottlenecks|depot|room|closet|store|kit|kits|drop|drops|level|levels|stock|stocks|reserve|reserves|buffer|buffers|base|network|hub|hubs|risk|risks|cost|costs|price|prices|curve|gap|deficit|surplus|glut|mix|cap|limit|limits|plan|plans|model|models|strategy|system|systems)\b)[a-z0-9])|supplied|supplying|provided by|hosts?|hosted (?:on|by)|runs? on)\b/i],
@@ -422,7 +422,7 @@ const SCOPE_PHRASE_ATOM = String.raw`(?!(?:and|or)\b|${TEMPORAL_SCOPE_QUALIFIER}
 const SCOPE_PHRASE_LIST = String.raw`${SCOPE_PHRASE_ATOM}(?:\s+(?:and|or|&)\s+${SCOPE_PHRASE_ATOM})*`;
 
 const KNOWN_VERB_SCOPE_RE: Readonly<Record<string, RegExp>> = {
-  lead: new RegExp(String.raw`\b(?:run|runs|ran|running|oversee|oversees|oversaw|overseen|overseeing|led|leading|headed|heading)\s+(?:(?:the|its|their|our)\s+|['’]s?\s+)?(${SCOPE_PHRASE_LIST})\b`, 'giu'),
+  lead: new RegExp(String.raw`\b(?:run|runs|ran|running|oversee|oversees|oversaw|overseen|overseeing|led|leading|headed|heading|in\s+charge\s+of)\s+(?:(?:the|its|their|our)\s+|['’]s?\s+)?(${SCOPE_PHRASE_LIST})\b`, 'giu'),
   vendor: new RegExp(String.raw`\b(?:supply|supplies|supplied|supplying)\s+(?:(?:the|its|their|our)\s+|['’]s?\s+)?(${SCOPE_PHRASE_LIST})\b`, 'giu'),
 };
 
@@ -432,7 +432,6 @@ const EXPLICIT_SCOPE_RE: Readonly<Record<string, readonly RegExp[]>> = {
   lead: [
     new RegExp(String.raw`\b(${SCOPE_PHRASE_LIST})\s+(leads?|leaders?)\b`, 'giu'),
     new RegExp(String.raw`\bheads?\s+of\s+(${SCOPE_PHRASE_LIST})\b`, 'giu'),
-    new RegExp(String.raw`\bin\s+charge\s+of\s+(?:(?:the|its|their|our)\s+|['’]s?\s+)?(?!(?:on|in|at|before|after|since|until|till|during|from|over|between|when|while|as|by|for|to|with|without|through|throughout|around|about|\d+)\b)(${SCOPE_PHRASE_LIST})\b`, 'giu'),
     new RegExp(String.raw`\b(?:leads?|leaders?|heads?|dris?)\b[^?!.;]{0,60}\bfor\s+(?:(?:its|their|our|the)\s+|['’]s?\s+)?(${SCOPE_PHRASE_LIST})\b`, 'giu'),
   ],
   vendor: [
@@ -883,7 +882,7 @@ const PASSIVE_SUPPLY_AGENT_BEFORE_RE = new RegExp(String.raw`\bsupplied\s+${SUPP
 const PASSIVE_AUX_BEFORE_RE = new RegExp(String.raw`\b(?:is|are|was|were|been)\s+${SUPPLY_ADV}$`, 'iu');
 const PASSIVE_SUPPLIED_AFTER_RE = new RegExp(String.raw`^\s+${SUPPLY_ADV}supplied\b`, 'iu');
 const ACTIVE_SUPPLY_AFTER_RE = new RegExp(String.raw`^\s+(?:(?:has|have|had)\s+${SUPPLY_ADV}(?:supplied|been\s+supplying)|(?:is|are|was|were)\s+${SUPPLY_ADV}supplying|(?:did|does|do)\s+${SUPPLY_ADV}supply|been\s+supplying|${SUPPLY_ADV}(?:supplied(?!\s+by\b)|supplies|supplying|supply))\b`, 'iu');
-const LEAD_VERB_BEFORE_RE = /\b(?:runs?|ran|running|(?:headed|heading)(?:\s+up)?)\s+(?:the\s+)?$/i;
+const LEAD_VERB_BEFORE_RE = new RegExp(String.raw`\b(?:runs?|ran|running|(?<![-/–])(?-i:[Ll]ed)|(?:headed|heading)(?:\s+up)?)\s+(?:the\s+)?$`, 'iu');
 const LEAD_OBJECT_AFTER_RE = new RegExp(
   String.raw`^\s*(?:[.,;!?()[\]:—]|$)|^\s+[–-](?=\s|$)`
   + String.raw`|^\s+(?:for|from|since|until|till|before|after|during|in|at|as|between|throughout|over|through|with|without|while|when|where|and|but|or|then|out\s+of|prior\s+to|starting|ending|beginning|previously|formerly|initially|originally|historically|briefly|temporarily|jointly|together|independently|remotely|locally|successfully|effectively|exclusively)\b`

@@ -397,6 +397,7 @@ describe('GST-4795 widened slot vocabulary, aliases, scopes, and deriveSlotEnds'
     expect(slotHistoryDimension("Where was Alice Example's work published in 2024?", AS_OF)).toBeNull();
     expect(slotHistoryDimension('Where did the work take place in 2024?', AS_OF)).toBeNull();
     expect(slotHistoryDimension('Where did Alice Example work out in 2024?', AS_OF)).toBeNull();
+    expect(slotHistoryDimension('Where did Alice Example work from in 2021?', AS_OF)).toBe('location');
     expect(slotHistoryDimensions('Where was the remote work policy stored in 2024?', AS_OF)).not.toContain('employer');
 
     // Lead: epistemic clauses breaking "who ... led" / "who ... running"
@@ -1678,6 +1679,41 @@ for (const backend of testBackends()) {
       const hardwareSuppliers = await readSlotHistory(engine, 'Who were the suppliers of Harbor Care Example hardware before 2024?', scope, readScope, AS_OF);
       expect(hardwareSuppliers).not.toBeNull();
       expect(hardwareSuppliers!.rows).toHaveLength(0);
+
+      // 6d. Option B structural guards:
+      // - "Where did <Person> work from in 2021?" keeps work-location facts instead of narrowing to employer
+      await putPage(engine, sourceId, 'people/devon-example', page('person', 'Devon Example', 'Engineer.'));
+      await engine.executeRaw(
+        'INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from, dimension, value, value_hash, dim_status) VALUES ' +
+        "($1, 'people/devon-example', 'Devon Example joined Beacon Example.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2020-01-01T00:00:00Z'::timestamptz, 'employer', 'Beacon Example', $2, 'active'), " +
+        "($1, 'people/devon-example', 'Devon Example worked from the Denver office.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2020-02-01T00:00:00Z'::timestamptz, 'location', 'Denver', $3, 'active')",
+        [sourceId, valueHash('Beacon Example'), valueHash('Denver')],
+      );
+      const workFrom = await readSlotHistory(engine, 'Where did Devon Example work from in 2021?', scope, readScope, AS_OF);
+      expect(workFrom).not.toBeNull();
+      expect(workFrom!.rows.map(r => r.fact).join('\n')).toContain('Denver office');
+
+      // - Pre-date adverbs ("exactly two years ago", "shortly before 2024") do not become explicit scopes;
+      //   "ran the startup" matches LEAD_ORG_OBJECTS; unrelated "led its industry" / "led visitors" are excluded
+      await engine.executeRaw(
+        'INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from) VALUES ' +
+        "($1, 'companies/summit-crest-example', 'Tara Example ran the startup until 2022.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2019-01-01T00:00:00Z'::timestamptz), " +
+        "($1, 'companies/summit-crest-example', 'Summit Crest Example led its industry in revenue.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2025-05-01T00:00:00Z'::timestamptz), " +
+        "($1, 'companies/summit-crest-example', 'The guide led visitors through the factory.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2025-05-02T00:00:00Z'::timestamptz)",
+        [sourceId],
+      );
+      for (const q of [
+        'Who was in charge of Summit Crest Example exactly two years ago?',
+        'Who was in charge of Summit Crest Example shortly before 2024?',
+      ]) {
+        const res = await readSlotHistory(engine, q, scope, readScope, AS_OF);
+        expect(res).not.toBeNull();
+        const text = res!.rows.map(r => r.fact).join('\n');
+        expect(text).toContain('Nora Example');
+        expect(text).toContain('Tara Example ran the startup until 2022.');
+        expect(text).not.toContain('led its industry');
+        expect(text).not.toContain('led visitors');
+      }
     }, 60_000);
   });
 }
