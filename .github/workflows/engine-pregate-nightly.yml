@@ -143,7 +143,7 @@ jobs:
         uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
         with:
           path: ~/datasets/longmemeval/longmemeval_s_cleaned.json
-          key: longmemeval-s-cleaned-d6f21ea9d60a0d56
+          key: ${{ format('longmemeval-s-cleaned-{0}', env.LME_S_SHA256) }}
       - name: Download the LongMemEval-S dataset (when not cached) and check its sha256
         run: |
           set -euo pipefail

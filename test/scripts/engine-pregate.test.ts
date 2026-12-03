@@ -6,10 +6,14 @@
  *    Regression: a misaligned call record or a broad name match would hide a real refusal or difference.
  * 2. Protects: the embedding proxy sends only cache misses to the local model, which is what keeps a run at $0.
  *    Regression: a proxy that forwards every request would re-embed the corpus each night.
+ * 3. Protects: the stored baseline matches the sample the nightly workflow draws (same dataset hash, same questions
+ *    per type) and holds every metric for every arm of the engines it compares.
+ *    Regression: a workflow edit that changes the sample would compare the night's numbers with another sample's.
  * Existing coverage: none; the script is new and runs only in the nightly workflow. No production seam is added.
  */
 import { describe, expect, test } from 'bun:test';
-import { classifyCases, startEmbedProxy, type EmbedCacheLike } from '../../scripts/engine-pregate.ts';
+import { readFileSync } from 'node:fs';
+import { classifyCases, compareToBaseline, startEmbedProxy, type EmbedCacheLike } from '../../scripts/engine-pregate.ts';
 import { CONFORMANCE_CASES } from '../../src/core/verbs/conformance-fixtures.ts';
 
 const fence = CONFORMANCE_CASES.find(c => /never leaks private facts to remote callers/.test(c.name))!;
@@ -65,6 +69,31 @@ describe('startEmbedProxy', () => {
     } finally {
       proxy.stop();
       upstream.stop(true);
+    }
+  });
+});
+
+describe('scripts/engine-pregate-baseline.json', () => {
+  const base = JSON.parse(readFileSync(new URL('../../scripts/engine-pregate-baseline.json', import.meta.url), 'utf8'));
+  const workflow = readFileSync(new URL('../../.github/workflows/engine-pregate-nightly.yml', import.meta.url), 'utf8');
+
+  test('records the same sample the nightly workflow draws', () => {
+    expect(base.schema).toBe('engine-pregate-baseline/1');
+    expect(workflow).toContain(`LME_S_SHA256: ${base.sample.dataset_sha256}`);
+    expect(workflow).toContain(`PER_TYPE: \${{ inputs.per_type || '${base.sample.per_type}' }}`);
+    expect(base.sample.questions).toBe(base.sample.per_type * 6);
+  });
+
+  test('holds all four metrics for every arm of PGLite and Postgres', () => {
+    for (const engine of ['pglite', 'postgres']) {
+      const cmp = compareToBaseline(base.engines[engine], base.engines[engine]);
+      for (const arm of ['keyword', 'vector', 'hybrid']) {
+        for (const k of ['p_at_5', 'r_at_5', 'mrr', 'ndcg_at_5']) {
+          expect(base.engines[engine][arm][k]).toBeGreaterThanOrEqual(0);
+          expect(base.engines[engine][arm][k]).toBeLessThanOrEqual(1);
+          expect((cmp as any)[arm][k].delta).toBe(0);
+        }
+      }
     }
   });
 });
