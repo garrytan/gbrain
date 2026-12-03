@@ -26,10 +26,16 @@ describe('postgres-unit-arms list', () => {
     expect(list.files.length).toBeGreaterThan(50);
   });
 
-  test('every weight in both committed weight files names a listed arm file', () => {
-    const listed = new Set(readArmsList(REPO).files);
-    for (const file of ['scripts/postgres-arm-weights.json', 'scripts/postgres-arm-weights-postgres-only.json']) {
-      expect(Object.keys(JSON.parse(readFileSync(join(REPO, file), 'utf8'))).filter(name => !listed.has(name))).toEqual([]);
+  test('armWeights falls back cleanly on cold cache and honors GBRAIN_SHARD_WEIGHTS_DIR', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-arm-weights-'));
+    try {
+      expect(armWeights(dir, false).size).toBe(0);
+      mkdirSync(join(dir, '.context', 'shard-weights'), { recursive: true });
+      writeFileSync(join(dir, '.context', 'shard-weights', 'postgres-arm-weights.json'), JSON.stringify({ 'test/a.test.ts': 5000 }));
+      expect(armWeights(dir, false).get('test/a.test.ts')).toBe(5000);
+      expect(armWeights(dir, true).get('test/a.test.ts')).toBe(5000);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 
@@ -148,7 +154,8 @@ describe('postgres-unit-arms run', () => {
     const root = mkdtempSync(join(tmpdir(), 'gbrain-arms-run-'));
     mkdirSync(join(root, 'scripts'), { recursive: true });
     for (const name of ['postgres-unit-arms.ts', 'sharding.ts']) copyFileSync(join(REPO, 'scripts', name), join(root, 'scripts', name));
-    writeFileSync(join(root, 'scripts', 'postgres-arm-weights.json'), JSON.stringify(Object.fromEntries(Object.keys(files).map((f, i) => [f, 1000 * (i + 1)]))));
+    mkdirSync(join(root, '.context', 'shard-weights'), { recursive: true });
+    writeFileSync(join(root, '.context', 'shard-weights', 'postgres-arm-weights.json'), JSON.stringify(Object.fromEntries(Object.keys(files).map((f, i) => [f, 1000 * (i + 1)]))));
     mkdirSync(join(root, 'test'), { recursive: true });
     writeFileSync(join(root, 'test', 'postgres-unit-arms.txt'), `${Object.keys(files).sort().join('\n')}\n`);
     for (const [file, body] of Object.entries(files)) writeFileSync(join(root, file), body);

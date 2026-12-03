@@ -78,14 +78,11 @@
     "scripts/ubicloud/*.sh": [
       "test/scripts/awk-portability.test.ts"
     ],
-    "scripts/postgres-arm-weights-postgres-only.json": [
-      "test/scripts/postgres-unit-arms.test.ts"
+    "scripts/ci-shard-weights.ts": [
+      "test/scripts/ci-shard-weights.test.ts"
     ],
-    "scripts/*-weights.json": [
-      "test/scripts/mine-shard-weights.test.ts"
-    ],
-    "scripts/*-weights.metadata.json": [
-      "test/scripts/mine-shard-weights.test.ts"
+    "scripts/check-no-committed-shard-weights.ts": [
+      "test/scripts/check-no-committed-shard-weights.test.ts"
     ],
     "docs/eval/system-one/runners/ubicloud-setup.sh": [
       "test/scripts/vm-setup-usage.test.ts"

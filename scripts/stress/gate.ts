@@ -26,6 +26,7 @@ import { inert, restClient, type GitHubClient } from '../lib/gh-issue.ts';
 import { postgresArm } from '../check-postgres-lane-coverage.ts';
 import { armMode } from './plan.ts';
 import { readArmsList } from '../postgres-unit-arms.ts';
+import { defaultWeightsPath } from '../sharding.ts';
 import {
   DEFAULT_ITERATIONS, RACE_HUNT_DOCS, STRESS_DOCS, allTestFiles, changedFiles, expandHelper, iterationEstimateMs,
   loadWeights, mineStressIterations, notStressedReason, STRESS_ITERATION_WEIGHTS, parseFileList, planShards, profileFor, redact, reproduceLine, validRef,
@@ -495,10 +496,11 @@ async function main(argv: string[]): Promise<number> {
     const logs = argv.slice(1);
     const mined = mineStressIterations(logs.map(path => readFileSync(path, 'utf8')));
     if (!mined.size) { console.error('mine-iterations: no stress iterations in the given logs'); return 1; }
-    const path = join(ROOT, STRESS_ITERATION_WEIGHTS);
+    const path = defaultWeightsPath('stress', ROOT);
+    mkdirSync(dirname(path), { recursive: true });
     const merged = new Map([...(existsSync(path) ? Object.entries(JSON.parse(readFileSync(path, 'utf8')) as Record<string, number>) : []), ...mined]);
     writeFileSync(path, `${JSON.stringify(Object.fromEntries([...merged].sort(([a], [b]) => (a < b ? -1 : 1))), null, 2)}\n`);
-    console.log(`stress iteration weights: ${mined.size} file(s) mined from ${logs.length} log(s) into ${STRESS_ITERATION_WEIGHTS} (${merged.size} total)`);
+    console.log(`stress iteration weights: ${mined.size} file(s) mined from ${logs.length} log(s) into ${path} (${merged.size} total)`);
     return 0;
   }
   console.error('usage: bun scripts/stress/gate.ts plan|report --mode gate|race-hunt [--plan <plan.json>] [--manifests <dir>] [--json <out>] | mine-iterations <stress-shard.log>…');

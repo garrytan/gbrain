@@ -177,7 +177,7 @@ weights must also fit each shard twice over with a minute to spare
 their mined weights. With the unit and slow lanes, the summary checks
 test.yml's unit shards exactly as `test/scripts/unit-shard-budget.test.ts`
 does: `test-shard.sh`'s `UNIT_SHARDS` partition, each shard's weight from
-`scripts/test-weights.json`, failing a shard over `UNIT_SHARD_BUDGET_MS`
+`.context/shard-weights/test-weights.json` (uniform fallback on a cold cache), failing a shard over `UNIT_SHARD_BUDGET_MS`
 (`unitShardCheck`, `docs/TESTING.md#keeping-ci-partitions-balanced`). It
 prints each shard's measured time beside its mined weight but never fails on
 it: every item is its own Bun process on a shared VM, so the same partition
@@ -188,9 +188,8 @@ a non-root user on Ubuntu 24.04, the same OS as the CI runners, instead of as
 root in the `oven/bun` container.
 
 Weights come from, in order: `.context/ci-ubicloud/weights.json` (merged after
-every run), the committed `scripts/ubicloud/weights.json` (refresh it with
-`--record-weights` on a green full run), then the lane weight files mined from
-GitHub CI. Unknown files get their lane's p75. Per-item logs, failure logs and
+every run; `--record-weights` prunes inactive keys), then cached lane weight
+files under `.context/shard-weights/`. Unknown files get their lane's p75. Per-item logs, failure logs and
 `summary.json` land in `.context/ci-ubicloud/<run>/`. The exit status is non-zero
 when any item fails, an item never produces a result, or no VM becomes ready.
 An item whose SSH batch dies without a result is retried once on any slot, and a

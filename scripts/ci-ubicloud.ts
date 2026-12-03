@@ -29,7 +29,7 @@
  *                      lane's inventory, keyed-only E2E files left out), one per
  *                      line, and exit; exit 1 when it is empty. Needs no key or
  *                      VM (scripts/pregate-remote-gate.sh --list)
- *   --record-weights   write measured durations to scripts/ubicloud/weights.json
+ *   --record-weights   write measured durations to .context/ci-ubicloud/weights.json
  *   --keep             leave the VMs running (destroy with ubi-runner.sh down NAME)
  *   --ttl-hours N      VM TTL written into each name as -t<N> (default 2,
  *                      at most 999). The operator reaper destroys VMs past their
@@ -96,8 +96,8 @@ import {
 import { runScript, type RunScriptOpts } from "./ubicloud/run-script.ts";
 import { expiringVmName } from "./ubicloud/reap-expired.ts";
 import { buildTypecheckState, portableBuildInfo, typecheckBuildInfo } from "./ubicloud/typecheck-state.ts";
-import { ARM_SHARDS, ARM_STEP_TIMEOUT_MS, ARM_WEIGHTS, ARM_WORKERS, armMakespan, armShards, readArmsList } from "./postgres-unit-arms.ts";
-import { UNIT_SHARD_BUDGET_MS, UNIT_SHARDS, unitShardPlan } from "./sharding.ts";
+import { ARM_SHARDS, ARM_STEP_TIMEOUT_MS, ARM_WORKERS, armMakespan, armShards, readArmsList } from "./postgres-unit-arms.ts";
+import { UNIT_SHARD_BUDGET_MS, UNIT_SHARDS, defaultWeightsPath, unitShardPlan } from "./sharding.ts";
 
 const ROOT = resolve(import.meta.dir, "..");
 const RUNNER = join(ROOT, "scripts/ubicloud/ubi-runner.sh");
@@ -105,7 +105,6 @@ const REMOTE_DIR = "work/gbrain";
 // Written once the checkout is unpacked; setup-ci-vm.sh waits for it before the steps that need the checkout.
 const UNPACKED_MARKER = "work/gbrain.unpacked";
 const SETUP_SCRIPT = join(ROOT, "scripts/ubicloud/setup-ci-vm.sh");
-const COMMITTED_WEIGHTS = join(ROOT, "scripts/ubicloud/weights.json");
 const LOCAL_WEIGHTS = join(ROOT, ".context/ci-ubicloud/weights.json");
 const ALL_LANES = ["gitleaks", "verify", "serial", "slow", "unit", "pg-arms", "e2e"] as const;
 const BATCH_TIMEOUT_MS = 20 * 60 * 1000;
@@ -318,12 +317,11 @@ async function main() {
 
   const tables: WeightTable[] = [
     readWeightTable(LOCAL_WEIGHTS),
-    readWeightTable(COMMITTED_WEIGHTS),
-    readWeightTable(join(ROOT, "scripts/e2e-weights.json"), 1, "e2e:"),
-    readWeightTable(join(ROOT, ARM_WEIGHTS), 1, "pg-arms:"),
-    readWeightTable(join(ROOT, "scripts/serial-weights.json"), 1000, "serial:"),
-    readWeightTable(join(ROOT, "scripts/test-weights.json"), 1, "unit:"),
-    readWeightTable(join(ROOT, "scripts/test-weights.json"), 1, "slow:"),
+    readWeightTable(defaultWeightsPath("e2e", ROOT), 1, "e2e:"),
+    readWeightTable(defaultWeightsPath("pg-arms", ROOT), 1, "pg-arms:"),
+    readWeightTable(defaultWeightsPath("serial", ROOT), 1000, "serial:"),
+    readWeightTable(defaultWeightsPath("unit", ROOT), 1, "unit:"),
+    readWeightTable(defaultWeightsPath("unit", ROOT), 1, "slow:"),
   ];
   const queue: Item[] = [];
   for (const lane of ["unit", "serial", "slow", "pg-arms", "e2e"] as Lane[]) {
@@ -666,11 +664,10 @@ async function main() {
   mkdirSync(dirname(LOCAL_WEIGHTS), { recursive: true });
   writeFileSync(LOCAL_WEIGHTS, JSON.stringify(sortedObject(merged), null, 2) + "\n");
   if (opts.recordWeights) {
-    const committed = { ...Object.fromEntries(readWeightTable(COMMITTED_WEIGHTS)), ...timings };
     const current = new Set(Object.entries(inventory).flatMap(([lane, files]) => files.map((f) => weightKey(lane as Lane, f))));
-    const pruned = Object.fromEntries(Object.entries(committed).filter(([key]) => current.has(key)));
-    writeFileSync(COMMITTED_WEIGHTS, JSON.stringify(sortedObject(pruned), null, 2) + "\n");
-    log(`recorded ${Object.keys(timings).length} durations into scripts/ubicloud/weights.json`);
+    const pruned = Object.fromEntries(Object.entries(merged).filter(([key]) => current.has(key)));
+    writeFileSync(LOCAL_WEIGHTS, JSON.stringify(sortedObject(pruned), null, 2) + "\n");
+    log(`recorded ${Object.keys(timings).length} durations into .context/ci-ubicloud/weights.json (pruned to ${Object.keys(pruned).length} active items)`);
   }
   writeFileSync(join(runDir, "summary.json"), JSON.stringify({
     sha, runId, wallMs, computeMs, opts: { ...opts, lanes: [...opts.lanes] },
@@ -692,11 +689,11 @@ async function main() {
     exitCode = 1;
   }
   if (overBudget.length) {
-    console.log(`\npg-arms: ${overBudget.map((s) => `shard ${s.shard}/${ARM_SHARDS} measured ${Math.round(s.ms / 1000)}s`).join(", ")}, over the ${ARM_STEP_TIMEOUT_MS / 1000}s step timeout of persistence-validation's unit-postgres-arms job, which would cut that shard off mid-list. Fix: raise ARM_SHARDS (and the workflow matrix) or speed up the heaviest files, then re-mine scripts/postgres-arm-weights.json. Docs: docs/TESTING.md#postgres-arm-lanes`);
+    console.log(`\npg-arms: ${overBudget.map((s) => `shard ${s.shard}/${ARM_SHARDS} measured ${Math.round(s.ms / 1000)}s`).join(", ")}, over the ${ARM_STEP_TIMEOUT_MS / 1000}s step timeout of persistence-validation's unit-postgres-arms job, which would cut that shard off mid-list. Fix: raise ARM_SHARDS (and the workflow matrix) or speed up the heaviest files; master runs refresh the cached pg-arms weights automatically. Docs: docs/TESTING.md#postgres-arm-lanes`);
     exitCode = 1;
   }
   if (unitOverBudget.length) {
-    console.log(`\nunit: ${unitOverBudget.map((s) => `shard ${s.shard}/${UNIT_SHARDS} mined ${Math.round(s.mined / 1000)}s`).join(", ")}, over UNIT_SHARD_BUDGET_MS (${UNIT_SHARD_BUDGET_MS / 1000}s), which test/scripts/unit-shard-budget.test.ts also enforces. Fix: re-mine scripts/test-weights.json, then raise UNIT_SHARDS (and both workflow matrices) or speed up the heaviest files. Docs: docs/TESTING.md#keeping-ci-partitions-balanced`);
+    console.log(`\nunit: ${unitOverBudget.map((s) => `shard ${s.shard}/${UNIT_SHARDS} mined ${Math.round(s.mined / 1000)}s`).join(", ")}, over UNIT_SHARD_BUDGET_MS (${UNIT_SHARD_BUDGET_MS / 1000}s), which test/scripts/unit-shard-budget.test.ts also enforces. Fix: raise UNIT_SHARDS (and both workflow matrices) or speed up the heaviest files; master runs refresh the cached unit weights automatically. Docs: docs/TESTING.md#keeping-ci-partitions-balanced`);
     exitCode = 1;
   }
   const expected = totalItems;

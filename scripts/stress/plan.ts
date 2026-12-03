@@ -12,6 +12,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, join, normalize, relative } from 'node:path';
 import { postgresArm, postgresLanes } from '../check-postgres-lane-coverage.ts';
+import { defaultWeightsPath } from '../sharding.ts';
 
 export const STRESS_DOCS = 'docs/TESTING.md#stress-gate';
 export const RACE_HUNT_DOCS = 'docs/TESTING.md#race-hunt';
@@ -278,18 +279,18 @@ export function planShards(files: Array<{ file: string; perIterationMs: number; 
 
 export interface Weights { unit: Map<string, number>; serialSeconds: Map<string, number>; e2e: Map<string, number>; arms: Map<string, number>; stress?: Map<string, number> }
 
-/** Measured stress iterations (milliseconds), mined from stress shard logs by `gate.ts mine-iterations`; read before the lane maps. */
-export const STRESS_ITERATION_WEIGHTS = 'scripts/stress/iteration-weights.json';
+/** Measured stress iterations (milliseconds), stored in CI cache / .context/shard-weights and mined by `gate.ts mine-iterations`; read before the lane maps. */
+export const STRESS_ITERATION_WEIGHTS = '.context/shard-weights/stress-iteration-weights.json';
 
 const loadMap = (path: string): Map<string, number> => (existsSync(path) ? new Map(Object.entries(JSON.parse(readFileSync(path, 'utf8')) as Record<string, number>)) : new Map());
 
 export function loadWeights(root: string): Weights {
   return {
-    unit: loadMap(join(root, 'scripts/test-weights.json')),
-    serialSeconds: loadMap(join(root, 'scripts/serial-weights.json')),
-    e2e: loadMap(join(root, 'scripts/e2e-weights.json')),
-    arms: loadMap(join(root, 'scripts/postgres-arm-weights.json')),
-    stress: loadMap(join(root, STRESS_ITERATION_WEIGHTS)),
+    unit: loadMap(defaultWeightsPath('unit', root)),
+    serialSeconds: loadMap(defaultWeightsPath('serial', root)),
+    e2e: loadMap(defaultWeightsPath('e2e', root)),
+    arms: loadMap(defaultWeightsPath('pg-arms', root)),
+    stress: loadMap(defaultWeightsPath('stress', root)),
   };
 }
 

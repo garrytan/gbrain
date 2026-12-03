@@ -11,7 +11,7 @@ import { runInNewContext } from 'node:vm';
 import { load } from 'js-yaml';
 import {
   HELPER_FAN_IN_LIMIT, SPECIAL_FILES, allTestFiles, changedFiles, defaultSeed, directImporters, expandHelper, iterationEstimateMs,
-  mineStressIterations, notStressedReason, parseFileList, planShards, profileFor, redact, reproduceLine, seededSample, validRef,
+  loadWeights, mineStressIterations, notStressedReason, parseFileList, planShards, profileFor, redact, reproduceLine, seededSample, validRef,
 } from '../../scripts/stress/plan.ts';
 
 const REPO = join(import.meta.dir, '..', '..');
@@ -194,14 +194,14 @@ describe('shards', () => {
     expect(iterationEstimateMs('test/other.test.ts', 'postgres-arm', measured)).toBe(150_000);
   });
 
-  test('scripts/stress/iteration-weights.json keeps the shape mine-iterations writes: sorted test paths, positive whole milliseconds', () => {
-    const weights = JSON.parse(readFileSync(join(REPO, 'scripts/stress/iteration-weights.json'), 'utf8')) as Record<string, unknown>;
-    const files = Object.keys(weights);
-    expect(files.length).toBeGreaterThan(0);
-    expect(files).toEqual([...files].sort((a, b) => (a < b ? -1 : 1)));
-    for (const [file, ms] of Object.entries(weights)) {
-      expect(file).toMatch(/^test\/.+\.test\.ts$/);
-      expect(Number.isInteger(ms) && (ms as number) > 0).toBe(true);
-    }
+  test('loadWeights falls back cleanly on a cold cache and reads stress iteration weights from .context/shard-weights', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-stress-weights-'));
+    dirs.push(dir);
+    const cold = loadWeights(dir);
+    expect(cold.stress?.size ?? 0).toBe(0);
+    mkdirSync(join(dir, '.context', 'shard-weights'), { recursive: true });
+    writeFileSync(join(dir, '.context', 'shard-weights', 'stress-iteration-weights.json'), JSON.stringify({ 'test/a.test.ts': 12345 }) + '\n');
+    const warm = loadWeights(dir);
+    expect(warm.stress?.get('test/a.test.ts')).toBe(12345);
   });
 });
