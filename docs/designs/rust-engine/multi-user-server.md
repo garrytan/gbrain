@@ -494,6 +494,24 @@ Named loss: a resent whole read costs a second run (most for `run_doctor`). A re
 write or journaled operation keeps its stored outcome and runs once. A member key's whole read runs under its stored grant and never
 the grant its frame claims (`served-remote-whole-read-retry`).
 
+**Review round 2 of the S5 merge (2026-12-03).** Two rules, one named loss and one open item follow from the second review.
+(1) A receipt read needs a well-formed credential principal, not only a grant. `get_write_request` and `list_write_requests` are
+refused `permission_denied` / `credential_required` unless the grant's `principal` is an object of kind `legacy_token` or
+`oauth_client` with a non-empty string id. It is checked on the client (`credentialRefusal`) and on the brain server after a member
+key's stored grant has replaced the claim (`remoteOperationContext`, `credentialPrincipal`). Without it a grant with write scope and no
+principal passed the claim check (remote-claim.ts returns early for an absent or null principal) and the lookup fell back to the
+server's own stdio writer. Named loss: a grant with no, null or malformed principal can no longer read receipts. The audit of the same
+shape found no other crossed read that falls back to a host-local identity: the skill reads need the verified-local-writer scope that
+only the server's own credential verifier enters, and the job reads and `run_doctor` use no identity. A raw-frame test pins
+`get_skill_policy` and `list_skills` with publisher scopes and no or null principal as refused.
+(2) A whole read resent while its original is still running no longer attaches to it. It waits for the original to settle and then
+runs again through normal admission and authorization (served/requests.ts `wait`, re-queued in served/session.ts), so a credential
+revoked while the original ran is not answered from the original's outcome. This covers the whole reads of `REPLAYABLE_WHOLE_READS`
+only; a running write or journaled operation still attaches and runs once.
+Open item for the lead: a whole write with no claim or a principal-less grant still resolves to the server's `local_stdio` writer
+(`requestPrincipalForContext`). That is the owner relay's own identity and by earlier ruling, so it was left alone; it is outside the
+receipt reads.
+
 **The one whole read.** `run_doctor` is an admin-scope read. Its checks read hundreds of engine members, most of them off
 `OWNER_IPC_REMOTE_READS`, so a client that ran it itself reported many checks as "could not run". It crosses whole: the
 brain server runs the doctor handler as the owner (`ctx.remote` true), under the caller's grant as a narrowing claim, and
