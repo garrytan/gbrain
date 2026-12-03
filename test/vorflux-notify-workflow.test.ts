@@ -560,4 +560,50 @@ describe.skipIf(!canRunScripts)('digest script (fake gh and curl)', () => {
     expect(r.status).toBe(1);
     expect(r.out).toContain('The VORFLUX_HOOK_URL secret is empty');
   });
+
+  test('a closed PR whose pull_request notify did not run (such as a conflicting unmerged close) is reconciled in the digest', () => {
+    const r = runScript(DIGEST_RUN, env, {
+      ...runFixtures('2026-11-21T18:07:31Z', '2026-11-21T17:35:12Z'),
+      [R + 'issues?labels=rust-engine&state=open&per_page=100']: [],
+      [R + 'issues?labels=rust-engine&state=closed&' + SINCE]: [
+        { number: 20, updated_at: IN, pull_request: {} },
+        { number: 21, updated_at: IN, pull_request: {} },
+        { number: 22, updated_at: IN, pull_request: {} },
+        { number: 23, updated_at: IN, pull_request: {} },
+        { number: 24, updated_at: IN, pull_request: {} },
+      ],
+      [R + 'pulls/20']: { number: 20, state: 'closed', closed_at: IN, merged_at: null, merge_commit_sha: null, head: { sha: A, ref: 'vorflux/conflict', repo: { full_name: 'garrytan/gbrain' } } },
+      [R + 'pulls/21']: { number: 21, state: 'closed', closed_at: IN, merged_at: null, merge_commit_sha: null, head: { sha: B, ref: 'vorflux/already-rang', repo: { full_name: 'garrytan/gbrain' } } },
+      [R + 'pulls/22']: { number: 22, state: 'closed', closed_at: IN, merged_at: IN, merge_commit_sha: 'c'.repeat(40), head: { sha: 'd'.repeat(40), ref: 'vorflux/transition-merge', repo: { full_name: 'garrytan/gbrain' } } },
+      [R + 'pulls/23']: { number: 23, state: 'closed', closed_at: IN, merged_at: null, merge_commit_sha: null, head: { sha: 'e'.repeat(40), ref: 'vorflux/reopened-then-closed', repo: { full_name: 'garrytan/gbrain' } } },
+      [R + 'pulls/24']: { number: 24, state: 'closed', closed_at: EARLY, merged_at: null, merge_commit_sha: null, head: { sha: 'f'.repeat(40), ref: 'vorflux/closed-earlier', repo: { full_name: 'garrytan/gbrain' } } },
+      [R + 'actions/workflows/77/runs?event=pull_request&head_sha=' + A + '&status=success&per_page=100']: { workflow_runs: [] },
+      [R + 'actions/workflows/77/runs?event=pull_request&head_sha=' + B + '&status=success&per_page=100']: { workflow_runs: [{ updated_at: '2026-11-21T17:45:20Z' }] },
+      [R + 'actions/workflows/77/runs?event=pull_request&head_sha=' + 'd'.repeat(40) + '&status=success&per_page=100']: { workflow_runs: [] },
+      [R + 'actions/workflows/77/runs?event=pull_request&head_sha=' + 'e'.repeat(40) + '&status=success&per_page=100']: { workflow_runs: [{ updated_at: EARLY }] },
+      [R + 'activity?ref=refs%2Fheads%2Fvorflux%2Fconflict&time_period=day&per_page=100']: [],
+      [R + 'activity?ref=refs%2Fheads%2Fvorflux%2Falready-rang&time_period=day&per_page=100']: [],
+      [R + 'activity?ref=refs%2Fheads%2Fvorflux%2Ftransition-merge&time_period=day&per_page=100']: [],
+      [R + 'activity?ref=refs%2Fheads%2Fvorflux%2Freopened-then-closed&time_period=day&per_page=100']: [],
+      [R + 'activity?ref=refs%2Fheads%2Fvorflux%2Fclosed-earlier&time_period=day&per_page=100']: [],
+      [R + 'issues/20/events?per_page=100']: [],
+      [R + 'issues/21/events?per_page=100']: [],
+      [R + 'issues/22/events?per_page=100']: [],
+      [R + 'issues/23/events?per_page=100']: [],
+      [R + 'issues/24/events?per_page=100']: [],
+      [R + 'pulls/20/reviews?per_page=100']: [],
+      [R + 'pulls/21/reviews?per_page=100']: [],
+      [R + 'pulls/22/reviews?per_page=100']: [],
+      [R + 'pulls/23/reviews?per_page=100']: [],
+      [R + 'pulls/24/reviews?per_page=100']: [],
+      [R + 'issues/comments?' + SINCE]: [],
+      [R + 'pulls/comments?' + SINCE]: [],
+    });
+    expect(r.status).toBe(0);
+    expect(r.body.items).toEqual([
+      { pr: 20, kind: 'closed', head_sha: A, delivery_id: 'closed:20:' + A },
+      { pr: 22, kind: 'merged', head_sha: 'd'.repeat(40), merge_commit_sha: 'c'.repeat(40), delivery_id: 'merged:22:' + 'c'.repeat(40) },
+      { pr: 23, kind: 'closed', head_sha: 'e'.repeat(40), delivery_id: 'closed:23:' + 'e'.repeat(40) },
+    ]);
+  });
 });
