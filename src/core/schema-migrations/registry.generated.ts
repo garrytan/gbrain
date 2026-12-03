@@ -348,6 +348,7 @@ import { v344 } from './v344-persistence-request-window-indexes.ts';
 import { v345 } from './v345-managed-read-indexes.ts';
 import { v346 } from './v346-model-batches.ts';
 import { v347 } from './v347-people-candidates.ts';
+import { v348 } from './v348-backfill-needs-rederive-source-id.ts';
 
 // Array order is historical (see HISTORICAL_ARRAY_ORDER in the generator); the
 // runner sorts by version before applying.
@@ -694,4 +695,5 @@ export const MIGRATIONS: Migration[] = [
   v345,
   v346,
   v347,
+  v348,
 ];

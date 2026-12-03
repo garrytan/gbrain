@@ -1,7 +1,7 @@
 import type { PageReadScope, PageReadPolicy } from '../types.ts';
 import { privatePagesFilterForCaller } from './private-visibility.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
-import { pageEligibleSql } from '../eligibility/sql.ts';
+import { pageEligibleSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 
 /** Preserve unrestricted local reads while retaining source-only restrictions. */
 export function hasReadPolicy(scope?: PageReadPolicy): boolean {
@@ -28,6 +28,7 @@ export function pageReadFilter(
   if (scope?.minTrust || scope?.suppressFlagged) clauses.push(pageEligibleSql(alias, { floor: scope.minTrust, suppressFlagged: scope.suppressFlagged }));
   if (live) clauses.push(
     `${alias}.deleted_at IS NULL`,
+    rederiveHiddenSql('pages', alias),
     quarantineFilterFragment(alias),
     `EXISTS (SELECT 1 FROM sources read_source WHERE read_source.id = ${alias}.source_id AND NOT read_source.archived)`,
   );

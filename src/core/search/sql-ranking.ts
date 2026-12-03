@@ -21,7 +21,7 @@ import { quarantineFilterFragment } from '../quarantine.ts';
 import { unverifiedExtractionFragment } from '../extraction-review.ts';
 import { privatePagesFilterForCaller } from './private-visibility.ts';
 import { chunkVisibleFilter, requiresSafeChunks, safeChunksFilter, servedTextProjectionFilter } from './safe-chunks.ts';
-import { pageEligibleSql } from '../eligibility/sql.ts';
+import { pageEligibleSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 import { RETIRED_ATOMS_EXCLUDE_PREFIX } from './source-boost.ts';
 import type { TrustTier } from '../trust/tier.ts';
 
@@ -217,7 +217,7 @@ export function buildVisibilityClause(
   const trustClause = opts?.minTrust || opts?.suppressFlagged
     ? ` AND ${pageEligibleSql(pageAlias, { floor: opts.minTrust, suppressFlagged: opts.suppressFlagged })}` : '';
   const projection = opts?.chunkAlias ? chunkVisibleFilter(pageAlias, opts.chunkAlias) : servedTextProjectionFilter(pageAlias);
-  return `AND ${pageAlias}.deleted_at IS NULL AND ${projection} AND NOT ${sourceAlias}.archived AND ${quarantine}${pinnedQuestion}${privateClause}${chunksClause}${trustClause}`;
+  return `AND ${pageAlias}.deleted_at IS NULL AND ${rederiveHiddenSql('pages', pageAlias)} AND ${projection} AND NOT ${sourceAlias}.archived AND ${quarantine}${pinnedQuestion}${privateClause}${chunksClause}${trustClause}`;
 }
 
 // ============================================================

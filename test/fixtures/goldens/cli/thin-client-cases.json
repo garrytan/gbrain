@@ -12,7 +12,7 @@
         "gbrain mcp verify --client ID --harness ID --url URL --credentials-file FILE [--delegate]",
         "gbrain mcp admin --help",
         "gbrain mcp adapters | profiles",
-        "gbrain mcp expose [--port N] [--funnel] [--surface verbs|starter|full] [--enable-dcr] [--no-tailscale] [--no-service] [--no-install] [--force] [--dry-run] [--yes] [--json]",
+        "gbrain mcp expose [--port N] [--funnel] [--surface verbs|core|starter|full] [--enable-dcr] [--no-tailscale] [--no-service] [--no-install] [--force] [--dry-run] [--yes] [--json]",
         "gbrain mcp expose --status [--json]",
         "gbrain mcp expose --remove [--yes] [--json]",
         "",

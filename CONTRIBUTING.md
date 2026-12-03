@@ -294,8 +294,8 @@ uncommitted edits included; see "Ubicloud fan-out" in
 
 E2E selection runs every E2E file for any change that is not doc-only; diff
 narrowing is retired because a typical E2E file imports most of `src/`. A
-doc-only diff still runs llms freshness, the KEY_FILES byte caps, documented
-paths, skill references and the privacy guards (`scripts/ci-doc-checks.sh`).
+doc-only diff still runs llms freshness, the KEY_FILES byte caps, the README
+growth guard, documented paths, skill references and the privacy guards (`scripts/ci-doc-checks.sh`).
 See [E2E selection](docs/TESTING.md#e2e-selection).
 
 ### Memory-trust smoke (trust tiers, write gate, purge)
@@ -383,16 +383,14 @@ and it automatically appears in the CLI, MCP server, and tools-json:
    domain needs no façade change; a brand-new domain module gets one spread line
    in `operations.ts`. Shared contract types live in `src/core/ops/contract.ts`,
    the security/scope fences in `src/core/ops/context.ts`.
-2. If the operation writes (`mutating: true`), set `writeInference` on it: `'none'`
-   (no model call before commit), `'embedding'` (may embed before commit, never a
-   generative model), `'async_derived'` (generative work only after commit, e.g. a
-   queued extraction job), `'opt_in_media'` (generative preprocessing before commit
-   only behind a user opt-in), `'explicit_llm'` (the op is itself a model call) or
-   `'non_content'` (administrative state). Unset resolves to `'none'`, the strictest
-   promise. For a `'none'`, `'embedding'` or `'async_derived'` op, add a runtime case to
-   `test/write-path-zero-llm.serial.test.ts` (and its `COVERED` set): the test fails if
-   that write calls a generative model before commit, and only lists ops without a case.
-   Types and the existing classification: `src/core/ops/write-inference.ts`.
+2. If the operation writes (`mutating: true`), classify it in `OP_DESTRUCTIVE`
+   (`src/core/ops/destructive.ts`; `true` if destructive in any input mode, `false` if
+   strictly additive; enforced by `test/ops-mutation-tags.test.ts`) and set
+   `writeInference`: `'none'` (no model call pre-commit; default), `'embedding'`,
+   `'async_derived'` (generative work post-commit only), `'opt_in_media'`,
+   `'explicit_llm'`, or `'non_content'` (`src/core/ops/write-inference.ts`). Add a
+   runtime case in `test/write-path-zero-llm.serial.test.ts` (`COVERED`) for `'none'`,
+   `'embedding'`, or `'async_derived'` writes.
 3. Add tests
 4. That's it. The CLI, MCP server, and tools-json are generated from operations.
 

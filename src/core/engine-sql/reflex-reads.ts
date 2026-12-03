@@ -9,6 +9,7 @@
 import type { EngineRawRead } from './cli-reads-ops.ts';
 import { renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 import { privatePagesFilterForCaller, remoteReadFloorSql } from '../search/private-visibility.ts';
+import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { boundedBodyPrefixSql } from '../page-window/bounded-lead.ts';
 
 /** Which pages a reflex read hides: none (a trusted local caller), the caller's page policy, or the remote read floor. */
@@ -41,21 +42,21 @@ export interface ReflexPageRow {
   compiled_truth: string | null;
 }
 
-/** The privacy conjunct with its leading `AND`, or nothing for `none`. */
-function reflexPrivacySql(privacy: ReflexPrivacy): SqlFragment {
+function liveReflexPage(privacy: ReflexPrivacy): SqlFragment {
+  const live = sqlFragment`p.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'p'))}`;
   switch (privacy) {
-    case 'none': return sqlFragment``;
-    case 'caller': return sqlFragment`AND ${trustedSql(privatePagesFilterForCaller('p'))}`;
-    case 'floor': return sqlFragment`AND ${trustedSql(remoteReadFloorSql('p'))}`;
+    case 'none': return live;
+    case 'caller': return sqlFragment`${live} AND ${trustedSql(privatePagesFilterForCaller('p'))}`;
+    case 'floor': return sqlFragment`${live} AND ${trustedSql(remoteReadFloorSql('p'))}`;
   }
 }
 
 /** The live pages in the scope at `slugs`, as (slug, source_id) pairs, in no set order (the alias arm's live recheck). */
 export async function readReflexLiveKeys(raw: EngineRawRead, scope: ReflexScope, slugs: readonly string[]): Promise<Array<{ slug: string; source_id: string }>> {
-  const priv = reflexPrivacySql(scope.privacy);
+  const live = liveReflexPage(scope.privacy);
   const sources = [...scope.sourceIds];
   const { text, params } = renderFragment(sqlFragment`SELECT p.slug, p.source_id FROM pages p
-            WHERE p.deleted_at IS NULL AND p.source_id = ANY(${sources}::text[]) AND p.slug = ANY(${[...slugs]}::text[]) ${priv}`);
+            WHERE ${live} AND p.source_id = ANY(${sources}::text[]) AND p.slug = ANY(${[...slugs]}::text[])`);
   return raw<{ slug: string; source_id: string }>(text, params);
 }
 
@@ -66,7 +67,7 @@ export async function readReflexPages(raw: EngineRawRead, scope: ReflexScope, ma
 }
 
 function reflexPagesStatement(scope: ReflexScope, match: ReflexPageMatch): SqlFragment {
-  const priv = reflexPrivacySql(scope.privacy);
+  const live = liveReflexPage(scope.privacy);
   const prefix = trustedSql(boundedBodyPrefixSql('p'));
   const sources = [...scope.sourceIds];
   switch (match.kind) {
@@ -75,7 +76,7 @@ function reflexPagesStatement(scope: ReflexScope, match: ReflexPageMatch): SqlFr
       return surname.length > 0
         ? sqlFragment`SELECT p.slug, p.source_id, p.title, p.type, p.frontmatter, ${prefix} AS compiled_truth
              FROM pages p
-            WHERE p.deleted_at IS NULL ${priv}
+            WHERE ${live}
               AND p.source_id = ANY(${sources}::text[])
               AND ( lower(p.title) = ANY(${[...match.titlesLc]}::text[])
                  OR p.slug = ANY(${[...match.exactSlugs]}::text[])
@@ -83,7 +84,7 @@ function reflexPagesStatement(scope: ReflexScope, match: ReflexPageMatch): SqlFr
                  OR (lower(p.title) LIKE ANY(${[...surname]}::text[]) AND p.type = 'person') ) ORDER BY p.id`
         : sqlFragment`SELECT p.slug, p.source_id, p.title, p.type, p.frontmatter, ${prefix} AS compiled_truth
              FROM pages p
-            WHERE p.deleted_at IS NULL ${priv}
+            WHERE ${live}
               AND p.source_id = ANY(${sources}::text[])
               AND ( lower(p.title) = ANY(${[...match.titlesLc]}::text[])
              OR p.slug = ANY(${[...match.exactSlugs]}::text[])
@@ -92,17 +93,17 @@ function reflexPagesStatement(scope: ReflexScope, match: ReflexPageMatch): SqlFr
     case 'slugs':
       return sqlFragment`SELECT p.slug, p.source_id, p.title, p.type, p.frontmatter, ${prefix} AS compiled_truth
            FROM pages p
-          WHERE p.deleted_at IS NULL ${priv} AND p.source_id = ANY(${sources}::text[]) AND p.slug = ANY(${[...match.slugs]}::text[])`;
+          WHERE ${live} AND p.source_id = ANY(${sources}::text[]) AND p.slug = ANY(${[...match.slugs]}::text[])`;
     case 'cjkExact':
       return sqlFragment`SELECT p.slug, p.source_id, p.title, p.type, p.frontmatter, ${prefix} AS compiled_truth
              FROM pages p
-            WHERE p.deleted_at IS NULL ${priv}
+            WHERE ${live}
               AND p.source_id = ANY(${sources}::text[])
               AND ( lower(p.title) = ANY(${[...match.norms]}::text[]) OR p.slug = ANY(${[...match.norms]}::text[]) )`;
     case 'titles':
       return sqlFragment`SELECT p.slug, p.source_id, p.title, p.type, p.frontmatter, ${prefix} AS compiled_truth
          FROM pages p
-        WHERE p.deleted_at IS NULL ${priv}
+        WHERE ${live}
           AND p.source_id = ANY(${sources}::text[])
           AND lower(p.title) = ANY(${[...match.titlesLc]}::text[])`;
   }

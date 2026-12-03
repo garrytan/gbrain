@@ -120,6 +120,9 @@ describe('forwardRemoteToolCall', () => {
     await forwardRemoteToolCall(cfg(), 'get_page', { slug: 'x' }, { clientName: 'gbrain-stdio-bridge' });
     expect(new Set(headers)).toEqual(new Set([`gbrain-stdio-bridge/${VERSION}`]));
     headers = [];
+    await forwardRemoteToolCall(cfg(), 'get_page', { slug: 'x' }, { clientName: 'gbrain-stdio-bridge', clientCapabilities: ['compact-catalog'] });
+    expect(new Set(headers)).toEqual(new Set([`gbrain-stdio-bridge/${VERSION}+compact-catalog`]));
+    headers = [];
     await forwardRemoteToolCall(cfg(), 'get_page', { slug: 'x' });
     expect(new Set(headers)).toEqual(new Set([`gbrain-remote-cli/${VERSION}`]));
   });

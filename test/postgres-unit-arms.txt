@@ -179,6 +179,7 @@ test/engine-parity/large-page.test.ts
 test/engine-parity/ledger-reads.test.ts
 test/engine-parity/lifecycle.test.ts
 test/engine-parity/links.test.ts
+test/engine-parity/needs-rederive-pages.test.ts
 test/engine-parity/open-loops.test.ts
 test/engine-parity/owner-only-marks.test.ts
 test/engine-parity/page-vector-flip.test.ts
@@ -727,6 +728,7 @@ test/provenance-stamps-7873.test.ts
 test/publish-redact-unpushed-gst2988.test.ts
 test/purge-age-coordinated.test.ts
 test/purge-context-facts-8859.test.ts
+test/purge-cross-source-rederive-10924.test.ts
 test/purge-expires-page-facts.test.ts
 test/purge-fact.test.ts
 test/purge-global-marker.test.ts

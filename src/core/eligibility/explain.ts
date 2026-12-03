@@ -12,7 +12,7 @@ import type { BrainEngine } from '../engine.ts';
 import { QUARANTINE_KEY } from '../quarantine.ts';
 import { getWriteGateHold, parseHoldRef } from '../write-gate-store.ts';
 import { admitsTrust, compareTrust, storedTrustTier, trustLabel, type TrustTier } from '../trust/tier.ts';
-import { ACTIVATION_REASON_FAMILIES, ACTIVATION_TIER_CEILING, type EligibilityTable } from './sql.ts';
+import { ACTIVATION_REASON_FAMILIES, ACTIVATION_TIER_CEILING, rederiveHiddenSql, type EligibilityTable } from './sql.ts';
 import { FILTER_POLICY_FLOOR, loadTrustReadConfig, type TrustReadConfig } from './policy.ts';
 import { PROACTIVE_SURFACES, type ProactiveSurface } from './registry.ts';
 import { trustFields, trustLabelWords } from './labels.ts';
@@ -78,11 +78,14 @@ async function receiptsFor(engine: Exec, table: string, id: number): Promise<Tru
 const ROW_SQL: Readonly<Record<Exclude<EligibilityTable, 'pages'>, string>> = {
   facts: `SELECT r.id, r.trust_tier, r.write_origin, (r.expired_at IS NULL) AS live,
       EXISTS (SELECT 1 FROM pages q WHERE q.source_id = r.source_id AND q.slug = r.source_markdown_slug AND q.deleted_at IS NULL
-        AND COALESCE(q.frontmatter, '{}'::jsonb) ? '${QUARANTINE_KEY}') AS quarantined
+        AND COALESCE(q.frontmatter, '{}'::jsonb) ? '${QUARANTINE_KEY}') AS quarantined,
+      NOT (${rederiveHiddenSql('facts', 'r')}) AS needs_rederive
     FROM facts r WHERE r.id = $1`,
-  takes: `SELECT r.id, r.trust_tier, r.write_origin, r.active AS live, (COALESCE(q.frontmatter, '{}'::jsonb) ? '${QUARANTINE_KEY}') AS quarantined
+  takes: `SELECT r.id, r.trust_tier, r.write_origin, r.active AS live, (COALESCE(q.frontmatter, '{}'::jsonb) ? '${QUARANTINE_KEY}') AS quarantined,
+      NOT (${rederiveHiddenSql('takes', 'r')}) AS needs_rederive
     FROM takes r JOIN pages q ON q.id = r.page_id WHERE r.id = $1`,
-  timeline_entries: `SELECT r.id, r.trust_tier, r.write_origin, (q.deleted_at IS NULL) AS live, (COALESCE(q.frontmatter, '{}'::jsonb) ? '${QUARANTINE_KEY}') AS quarantined
+  timeline_entries: `SELECT r.id, r.trust_tier, r.write_origin, (q.deleted_at IS NULL) AS live, (COALESCE(q.frontmatter, '{}'::jsonb) ? '${QUARANTINE_KEY}') AS quarantined,
+      NOT (${rederiveHiddenSql('timeline_entries', 'r')}) AS needs_rederive
     FROM timeline_entries r JOIN pages q ON q.id = r.page_id WHERE r.id = $1`,
 };
 
@@ -106,11 +109,12 @@ export async function explainTrust(engine: Exec, ref: string): Promise<TrustExpl
   }
 
   let table: EligibilityTable;
-  let row: { id: number | string; trust_tier: string; write_origin: unknown; live: boolean; quarantined: boolean } | undefined;
+  let row: { id: number | string; trust_tier: string; write_origin: unknown; live: boolean; quarantined: boolean; needs_rederive: boolean } | undefined;
   if (parsed.kind === 'page') {
     table = 'pages';
     [row] = await engine.executeRaw(
-      `SELECT id, trust_tier, write_origin, (deleted_at IS NULL) AS live, (COALESCE(frontmatter, '{}'::jsonb) ? '${QUARANTINE_KEY}') AS quarantined
+      `SELECT id, trust_tier, write_origin, (deleted_at IS NULL) AS live, (COALESCE(frontmatter, '{}'::jsonb) ? '${QUARANTINE_KEY}') AS quarantined,
+          NOT (${rederiveHiddenSql('pages', 'pages')}) AS needs_rederive
          FROM pages WHERE source_id = $1 AND slug = $2`, [parsed.sourceId, parsed.slug]);
   } else {
     table = parsed.table;
@@ -120,9 +124,7 @@ export async function explainTrust(engine: Exec, ref: string): Promise<TrustExpl
   const id = Number(row.id);
   const tier = storedTrustTier(row.trust_tier);
   const receipts = await receiptsFor(engine, table, id);
-  const [rederive] = await engine.executeRaw<{ n: number }>(
-    'SELECT count(*)::int AS n FROM needs_rederive WHERE derived_table = $1 AND derived_id = $2', [table, String(id)]);
-  const needsRederive = Number(rederive?.n ?? 0) > 0;
+  const needsRederive = row.needs_rederive;
   const flagged = receipts.some(r => r.verdict === 'flag' && r.reason_families.some(f => (ACTIVATION_REASON_FAMILIES as readonly string[]).includes(f)));
   const unconfirmed = flagged && compareTrust(tier, ACTIVATION_TIER_CEILING) <= 0;
   const policyFloor = config.mode === 'filter' ? FILTER_POLICY_FLOOR : undefined;
