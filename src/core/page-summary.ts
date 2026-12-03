@@ -31,7 +31,7 @@
  */
 
 import { readProviderFailureSignals } from './ai/errors.ts';
-import { chat, type ChatOpts, type ChatResult } from './ai/gateway.ts';
+import { chat, thinkingOffOutputCap, type ChatOpts, type ChatResult } from './ai/gateway.ts';
 import { logSynopsisFailure, type SynopsisFailureKind } from './audit-synopsis.ts';
 import { sanitizeSynopsis } from './embedding-context.ts';
 import { resolveTierDefault } from './model-config.ts';
@@ -327,8 +327,9 @@ const UNPRICED_SYNOPSIS_RATE = { input: 15, output: 75 };
 /** What one synopsis call over `documentText` and `chunkText` may cost at most: the uncached prompt plus the full output ceiling. */
 export function estimateSynopsisCallUsd(model: string, documentText: string, chunkText: string, maxTokens: number = SYNOPSIS_MAX_TOKENS): number {
   const input = Math.ceil((Math.min(documentText.length, SYNOPSIS_DOC_MAX_CHARS) + chunkText.length + SYNOPSIS_PROMPT_OVERHEAD_CHARS) / 4);
-  return reservationCostUsd(model, 'chat', input, maxTokens)
-    ?? (input * UNPRICED_SYNOPSIS_RATE.input + maxTokens * UNPRICED_SYNOPSIS_RATE.output) / 1_000_000;
+  const effectiveMaxTokens = thinkingOffOutputCap(model, maxTokens);
+  return reservationCostUsd(model, 'chat', input, effectiveMaxTokens)
+    ?? (input * UNPRICED_SYNOPSIS_RATE.input + effectiveMaxTokens * UNPRICED_SYNOPSIS_RATE.output) / 1_000_000;
 }
 
 export function buildChunkPrompt(chunkText: string): string {
