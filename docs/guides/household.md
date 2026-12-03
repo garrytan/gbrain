@@ -250,6 +250,14 @@ is final, a paused record is resumed before it can be done, and a done record ca
 happened with `gbrain household mark <slug> <event>` (it keeps the event in the record's timeline), or add a new record
 when the old one is archived. This applies to every write, `put_page` and `edit_page` included.
 
+## write_resubmit_required
+
+A household write that was queued before an upgrade, and names a page that only
+the brain's owner reads, was not written. The queued write does not show whether
+its request read as the owner, so the brain cannot tell which placement its reply
+named. Nothing was written. Send the same write again: the new request is admitted
+afresh and placed from what it reads.
+
 ## account_number_key
 
 A field, the body or the timeline of a household record looked like a full account, card or routing number (on any

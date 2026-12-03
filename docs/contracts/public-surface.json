@@ -3782,6 +3782,7 @@
     "write_pending": 10,
     "write_quota_exhausted": 12,
     "write_quota_insufficient": 12,
+    "write_resubmit_required": 1,
     "write_scope_refused": 1,
     "writer_admin_intent_required": 1,
     "writer_admin_locked": 1,

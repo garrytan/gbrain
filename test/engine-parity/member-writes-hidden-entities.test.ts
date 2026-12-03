@@ -46,7 +46,7 @@ const noEffect = async (engine: import('../../src/core/engine.ts').BrainEngine) 
  * audience header (`header`) or with its own key alone. `emptySourceList` makes the brain's owner-only source list read
  * empty while the page keeps its lineage, as a Rust brain keeps a page's owner-only mark after its last owner-only source
  * is removed. */
-async function ownerLineageCase(engine: import('../../src/core/engine.ts').BrainEngine, emptySourceList: boolean, header = true) {
+async function ownerLineageCase(engine: import('../../src/core/engine.ts').BrainEngine, emptySourceList: boolean, header = true, previousFormat = false) {
   const CHILD = 'people/child-example';
   const TEAM = 'team-a-example';
   const OWNER_KEY = 'tok-owner-lineage';
@@ -65,8 +65,23 @@ async function ownerLineageCase(engine: import('../../src/core/engine.ts').Brain
   if (emptySourceList) (engine as { readOwnerOnlySourcesPresent: () => Promise<boolean> }).readOwnerOnlySourcesPresent = async () => false;
   const live = await startServeHttp(engine, { surface: 'full' });
   try {
-    const result = await callTool(live.base, OWNER_KEY, 'household_add', { kind: 'deadline', title: 'tickets-example', due: '2027-01-15', team: TEAM, about: [CHILD],
+    const add = () => callTool(live.base, OWNER_KEY, 'household_add', { kind: 'deadline', title: 'tickets-example', due: '2027-01-15', team: TEAM, about: [CHILD],
       request_id: randomUUID(), _meta: { hot_memory: 'off' } }, header ? { 'X-Gbrain-On-Behalf-Of': FIXTURE_OWNER } : {});
+    if (previousFormat) {
+      // A write admitted before requests recorded whether they read as the owner, about a page only the owner reads, is
+      // held for resubmission rather than placed: its admission no longer tells which placement its reply would name.
+      const read = authorityModule.submissionAuthority;
+      const spy = spyOn(authorityModule, 'submissionAuthority').mockImplementation(async (...args) => {
+        const { ownerReads: _recorded, ...previous } = await read(...args);
+        return previous;
+      });
+      let first;
+      try { first = await add(); } finally { spy.mockRestore(); }
+      const firstBody = JSON.parse(first.content[0]?.text || '{}');
+      expect({ isError: first.isError ?? false, code: firstBody.code ?? null, stored: firstBody.slug ? (await engine.getPage(firstBody.slug as string))?.frontmatter?.household_audience ?? 'missing' : null })
+        .toEqual({ isError: true, code: 'write_resubmit_required', stored: null });
+    }
+    const result = await add();
     const body = JSON.parse(result.content[0]?.text || '{}');
     expect({ isError: result.isError ?? false, basis: body.placement_basis }).toEqual({ isError: false, basis: 'child_subject' });
     const stored = await engine.getPage(body.slug as string);
@@ -315,7 +330,12 @@ describe('a member\'s calls that find a private page by name or by subject', () 
   // that refusal with nothing rewritten.
   parityTest('household_add with about_role re-places records as if a second subject the caller cannot read were missing', {
     rustMultiuserStop: { code: SESSION_REFUSAL_CODE, message: SESSION_REFUSAL_MESSAGE, owner: 'multi-user sessions: unbound keys', due: '2026-12-31',
-      noEffect: async (engine) => { expect(await engine.getPage('household/supplies/soap-0')).toBeNull(); } },
+      noEffect: async (engine) => {
+        // Nothing the call writes exists: no new supply, no subject role, no re-placed record.
+        expect(await engine.getPage('household/supplies/soap-0')).toBeNull();
+        expect([(await engine.getPage('people/sam-example'))?.frontmatter?.household_role ?? null, (await engine.getPage('household/deadlines/tickets-example'))?.frontmatter?.household_audience])
+          .toEqual([null, 'team']);
+      } },
     methods: ['putPage', 'insertAccessToken', 'getPage'], timeout: 120_000,
   }, async (engine) => {
     const CHILD = 'people/child-example';
@@ -354,12 +374,13 @@ describe('a member\'s calls that find a private page by name or by subject', () 
   // A stored write reads owner-only lineage as the owner only when its request did: a key bound to the owner after the
   // write was admitted (or a request that could not read the owner policy) gains nothing at storage, whether or not the
   // owner-only source list still names the source. A write admitted before requests recorded this (no ownerReads) is
-  // judged by the live owner checks. Lineage rows are written by SQL, which the Rust arm refuses (requires raw_sql).
+  // held for resubmission when the answer depends on its owner read, and judged as usual when it does not. Lineage rows are written by SQL, which the Rust arm refuses (requires raw_sql).
   parityTest('a stored write reads a page still marked owner-only as the owner only when its request read as the owner', {
     requires: 'raw_sql', methods: ['putPage', 'insertAccessToken'], timeout: 120_000,
   }, async (engine) => {
     const CHILD = 'people/child-example';
     const OWNER_KEY = 'tok-owner-ceiling';
+    const ABSENT = 'people/absent-example';
     await put(engine, CHILD, { household_role: 'child' }, { title: 'Child Example' });
     await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('vault', 'vault', '{"owner_only":true}'::jsonb)`);
     const [origin] = await engine.executeRaw<{ id: number }>(`INSERT INTO pages (slug, type, title, source_id) VALUES ('notes/vault-origin', 'note', 'Vault origin', 'vault') RETURNING id`);
@@ -378,30 +399,33 @@ describe('a member\'s calls that find a private page by name or by subject', () 
       (engine as { readOwnerOnlySourcesPresent: () => Promise<boolean> }).readOwnerOnlySourcesPresent = list === 'listed' ? native : async () => false;
       hidden[list] = { notOwner: await storedWriterCannotRead(engine, { ...authority, ownerReads: false }, 'default', CHILD),
         owner: await storedWriterCannotRead(engine, { ...authority, ownerReads: true }, 'default', CHILD),
-        previousFormat: await storedWriterCannotRead(engine, authority, 'default', CHILD) };
+        previousFormat: await storedWriterCannotRead(engine, authority, 'default', CHILD).catch((e: { code?: string }) => e.code ?? 'threw'),
+        previousFormatAbsent: await storedWriterCannotRead(engine, authority, 'default', ABSENT).catch((e: { code?: string }) => e.code ?? 'threw'),
+        previousFormatOwnerWrite: await storedWriterCannotRead(engine, { ...authority, ownerWrite: `member:${FIXTURE_OWNER}` }, 'default', CHILD).catch((e: { code?: string }) => e.code ?? 'threw') };
     }
-    const expected = { notOwner: true, owner: false, previousFormat: false };
+    // A write with no record of its request's owner read is held when the answer depends on it, judged as usual when it
+    // does not (a page that does not exist), and judged as the owner when it is an owner page write recorded at admission.
+    const expected = { notOwner: true, owner: false, previousFormat: 'write_resubmit_required', previousFormatAbsent: false, previousFormatOwnerWrite: false };
     expect(hidden).toEqual({ listed: expected, emptyList: expected });
     return hidden;
   });
 
-  // An owner write admitted before requests recorded whether they read as the owner stores the placement its reply named.
-  parityTest('household_add by the owner, admitted before requests recorded the owner read, stores the placement its reply names', {
+  // An owner write admitted before requests recorded whether they read as the owner, about a page only the owner reads, is
+  // held for resubmission; sent again, it stores the placement its reply names.
+  parityTest('household_add by the owner, admitted before requests recorded the owner read, is held for resubmission and stores the placement its reply names when sent again', {
     requires: 'raw_sql', methods: ['putPage', 'insertAccessToken', 'getPage'], timeout: 120_000,
-  }, async (engine) => {
-    const read = authorityModule.submissionAuthority;
-    const previousFormat = spyOn(authorityModule, 'submissionAuthority').mockImplementation(async (...args) => {
-      const { ownerReads: _recorded, ...previous } = await read(...args);
-      return previous;
-    });
-    try { return await ownerLineageCase(engine, true); } finally { previousFormat.mockRestore(); }
-  });
+  }, (engine) => ownerLineageCase(engine, true, true, true));
 
   // A role change re-places only the records the caller can read: a record it cannot read is left as it is, so the call
   // answers as it would with no such record.
   parityTest('household_add with about_role leaves a record the caller cannot read as it is and answers as if it were not there', {
     rustMultiuserStop: { code: SESSION_REFUSAL_CODE, message: SESSION_REFUSAL_MESSAGE, owner: 'multi-user sessions: unbound keys', due: '2026-12-31',
-      noEffect: async (engine) => { expect(await engine.getPage('household/supplies/rope-0')).toBeNull(); } },
+      noEffect: async (engine) => {
+        // Nothing the call writes exists: no new supply, no subject role, no re-placed record.
+        expect(await engine.getPage('household/supplies/rope-0')).toBeNull();
+        expect([(await engine.getPage('people/rae-example'))?.frontmatter?.household_role, (await engine.getPage('household/supplies/twine-example'))?.frontmatter?.household_audience])
+          .toEqual(['helper', 'shared']);
+      } },
     methods: ['putPage', 'insertAccessToken', 'getPage'], timeout: 120_000,
   }, async (engine) => {
     const HIDDEN = 'people/hal-example';
