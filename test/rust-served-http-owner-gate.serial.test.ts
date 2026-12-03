@@ -62,6 +62,17 @@ async function call(port: number, bearer: string, name: string, args: Record<str
   return { status: response.status, isError: body.result?.isError === true, code, text: resultText };
 }
 
+/** A JSON-RPC request to /mcp: the result, or the error's code, message and data. */
+async function rpc(port: number, bearer: string, method: string, params: Record<string, unknown> = {}) {
+  const response = await fetch(`http://127.0.0.1:${port}/mcp`, { method: 'POST',
+    headers: { authorization: `Bearer ${bearer}`, 'content-type': 'application/json', accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
+  const text = await response.text();
+  let body: { result?: Record<string, unknown>; error?: { code?: number; message?: string; data?: { code?: string } } } = {};
+  try { body = JSON.parse(text.startsWith('event:') ? text.split('\ndata: ')[1]!.split('\n')[0]! : text); } catch { /* not JSON */ }
+  return { status: response.status, result: body.result, errorCode: body.error?.data?.code, message: body.error?.message ?? '', text };
+}
+
 describeAddon('the owner-only gate on a served client of a multi-user brain server', () => {
   beforeAll(async () => {
     process.env.GBRAIN_RUST_MULTIUSER = '1';
@@ -126,6 +137,21 @@ describeAddon('the owner-only gate on a served client of a multi-user brain serv
         expect({ bearer, isError: r.isError, code: r.code }).toEqual({ bearer, isError: true, code: 'permission_denied' });
         expect(r.text).toContain('cannot open a multi-user session on this brain');
         expect(r.text).not.toContain(BODY);
+      }
+    });
+
+    // MCP resources are reads too: they take the same owner-only gate as a tool call (resources/list and resources/read).
+    test(`${surface}: resources/list and resources/read: the owner gets in; another member and an unbound key are refused`, async () => {
+      const list = await rpc(port(), 'secret-owner', 'resources/list');
+      expect(JSON.stringify(list.result)).toContain('gbrain://capabilities');
+      const read = await rpc(port(), 'secret-owner', 'resources/read', { uri: 'gbrain://capabilities' });
+      expect(JSON.stringify(read.result)).toContain('gbrain://capabilities');
+      for (const bearer of ['secret-alice', 'secret-unbound']) {
+        for (const [method, params] of [['resources/list', {}], ['resources/read', { uri: 'gbrain://capabilities' }], ['resources/read', { uri: 'gbrain://skills' }]] as const) {
+          const r = await rpc(port(), bearer, method, params);
+          expect({ bearer, method, uri: (params as { uri?: string }).uri, result: r.result, errorCode: r.errorCode }).toEqual({ bearer, method, uri: (params as { uri?: string }).uri, result: undefined, errorCode: 'permission_denied' });
+          expect(r.message).toContain('cannot open a multi-user session on this brain');
+        }
       }
     });
 
