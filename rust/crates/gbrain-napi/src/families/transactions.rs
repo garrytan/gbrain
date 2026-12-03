@@ -108,10 +108,10 @@ impl Brain {
                 Some(options) => store.begin_bound(options),
             };
             // A session the store no longer admits is dropped, as `checkScope` drops it.
-            if let (Err(e), Some(h)) = (&begun, &handle) {
-                if e.code == "permission_denied" {
-                    forget_scope(&table, h);
-                }
+            if let (Err(e), Some(h)) = (&begun, &handle)
+                && e.code == "permission_denied"
+            {
+                forget_scope(&table, h);
             }
             begun
         })
