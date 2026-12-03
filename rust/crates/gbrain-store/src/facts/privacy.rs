@@ -414,8 +414,9 @@ fn hidden_by_provenance_page_with(
     let access = if restricted {
         // The owner lineage read judges every page that is not a member page as the owner, under the owner read rule;
         // any other page is judged by the provenance judge (the member lineage form), with the owner read rule off under
-        // the owner lineage read.
+        // the owner lineage read. An audience never takes the lineage read (`lineageReads` needs a single identity).
         let lineage_page = policy.owner_lineage
+            && policy.audience.is_empty()
             && policy.member_page.as_deref() != Some(slug.as_str())
             && !slug.starts_with(super::MEMBER_PAGE_PREFIX);
         let (identity, owner_read) = if lineage_page {
@@ -2514,6 +2515,33 @@ mod tests {
             identity: identity.iter().map(|id| id.to_string()).collect(),
             ..Default::default()
         }
+    }
+
+    /// GBRA-231 with GST-2490: an audience never takes the owner lineage read, as `lineageReads` gives lineage
+    /// only to a single identity. A provenance page that only one member may read stays hidden from the
+    /// audience, even when the policy also carries that member's identity and the owner lineage flag.
+    #[test]
+    fn audience_never_inherits_owner_lineage() {
+        let store = store();
+        put_fm(
+            &store,
+            "notes/alice-only",
+            json!({ "readable_by": [ALICE] }),
+        );
+        let fact = FactRecord {
+            source_id: "default".into(),
+            entity_slug: Some("people/subject-example".into()),
+            source_markdown_slug: Some("notes/alice-only".into()),
+            visibility: "world".into(),
+            ..Default::default()
+        };
+        let policy = PrivacyPolicy {
+            identity: vec![ALICE.into()],
+            owner_lineage: true,
+            ..audience_policy(&[&[ALICE], &[BOB]])
+        };
+        let read = store.read().unwrap();
+        assert!(hidden_by_provenance_page(&*read, &fact, &policy, true).unwrap());
     }
 
     /// GBRA-231: an audience reads a page only when the page's readers meet every member of it
