@@ -968,7 +968,17 @@ export async function runExtract(engine: BrainEngine, args: string[], authority?
     await assertStaleSourceModeUnambiguous(engine, args);
     const sidIdx = args.indexOf('--source-id');
     const staleSourceId = (sidIdx >= 0 && sidIdx + 1 < args.length) ? args[sidIdx + 1] : undefined;
+    const limIdx = args.findIndex(a => a === '--limit' || a.startsWith('--limit='));
+    let staleMaxPages: number | undefined;
+    if (limIdx >= 0) {
+      const raw = args[limIdx]!.startsWith('--limit=') ? args[limIdx]!.slice('--limit='.length) : args[limIdx + 1];
+      if (!raw || !/^[1-9][0-9]*$/.test(raw) || !Number.isSafeInteger(Number(raw))) {
+        throw new Error(`--limit takes a positive whole number of pages (got ${raw ?? 'nothing'}). Example: gbrain extract --stale --limit 10`);
+      }
+      staleMaxPages = Number(raw);
+    }
     await extractStaleFromDB(engine, {
+      maxPages: staleMaxPages,
       dryRun: args.includes('--dry-run'),
       jsonMode: args.includes('--json'),
       // Flag present → true; absent → the configured knob, so the stale sweep
