@@ -857,6 +857,12 @@ for (const backend of testBackends()) {
         const q = "In plain words, how has Acme Example's primary database changed over time?";
         const failing = new Proxy(engine, {
           get(target, prop) {
+            // The dated entity read: the typed reader on an engine that has it, the raw SQL text otherwise.
+            if (prop === 'listFactsForRelevance') {
+              return (q: { arm?: string }) => q?.arm === 'entity_dated'
+                ? Promise.reject(new Error('general history read failed'))
+                : target.listFactsForRelevance(q as Parameters<BrainEngine['listFactsForRelevance']>[0]);
+            }
             if (prop === 'executeRaw') {
               return (sql: string, params?: unknown[]) => sql.includes("COALESCE(f.dim_status, 'active') = 'active'")
                 ? Promise.reject(new Error('general history read failed'))
