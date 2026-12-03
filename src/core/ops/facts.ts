@@ -1489,13 +1489,7 @@ async function keylessKeywordRows(
   ctx: OperationContext, queryText: string, limit: number, excludePrivate: boolean,
   searchScope: { sourceId?: string; sourceIds?: string[]; minTrust?: TrustTier }, stages: DegradedStageEntry[],
 ): Promise<SearchResult[]> {
-  const rows = dedupResults(await ctx.engine.searchKeyword(queryText, { limit, excludePrivate, requireSafeChunks: ctx.remote !== false, ...searchScope,
-    onKeywordIncomplete: reason => { stages.push({ stage: 'keyword_candidates_incomplete', reason }); } }));
-  // #3783 — direct FTS path: every row is a keyword hit by construction.
-  markKeywordHits(rows);
-  stampEvidenceSafe(rows);
-  await stampContentFlags(ctx.engine, rows, { ...searchScope, excludePrivate });
-  return rows;
+  return (await import('./recall-collapse.ts')).recallKeylessKeywordRows(ctx, queryText, limit, excludePrivate, searchScope, stages);
 }
 
 /** Keyless recall routes a planned multi-relation question through the relational chain when the planner is on. */

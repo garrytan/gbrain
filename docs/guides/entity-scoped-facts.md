@@ -40,10 +40,10 @@ in the client page's `## Facts` table, so it lives in that page's file
 
 ```text
 $ gbrain recall companies/client-b-example
-📌 id=2 [companies/client-b-example] Quoted annual price is $10,000 (fact, conf 1.00)
+📌 id=2 [default] [companies/client-b-example] Quoted annual price is $10,000 (fact, conf 1.00)
 
 $ gbrain recall "Client A Example"
-📌 id=1 [companies/client-a-example] Quoted annual price is $5,000 (fact, conf 1.00)
+📌 id=1 [default] [companies/client-a-example] Quoted annual price is $5,000 (fact, conf 1.00)
 ```
 
 `recall {entity}` reads that entity's facts only; the name resolves to the
@@ -59,9 +59,9 @@ the result is one flat list, and each row carries its `entity_slug`:
 ```text
 $ gbrain recall --question "annual price"
 Facts (ranked by relevance to the question):
-  #3 [fact] Standard annual price is $10,000 unless a client has its own quote — pricing policy 2026-10-01 (relevance 0.67)
-  #2 [fact] (companies/client-b-example) Quoted annual price is $10,000 — pricing call 2026-10-21 (relevance 0.67)
-  #1 [fact] (companies/client-a-example) Quoted annual price is $5,000 — pricing call 2026-10-20 (relevance 0.67)
+  #3 [fact] [default] Standard annual price is $10,000 unless a client has its own quote — pricing policy 2026-10-01 (relevance 0.67)
+  #2 [fact] [default] (companies/client-b-example) Quoted annual price is $10,000 — pricing call 2026-10-21 (relevance 0.67)
+  #1 [fact] [default] (companies/client-a-example) Quoted annual price is $5,000 — pricing call 2026-10-20 (relevance 0.67)
 note: fact ranking degraded (keyword_only_embedding_disabled)
 ```
 

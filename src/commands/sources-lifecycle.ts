@@ -63,6 +63,11 @@ async function addOutcome(result: Record<string, unknown>, parsed?: ParsedSource
   const notices = await (await import('./sources-add-next.ts')).reportAddOutcome({ id: options.id, chosen: connector ? true : options.federated,
     federated: federated === true,
     path: options.localPath && typeof result.local_path === 'string' ? result.local_path : null, json: false, say: line => console.error(line.trim()) });
+  const dup = result.duplicate_import;
+  if (Array.isArray(dup) && dup.length > 0) {
+    const { formatDuplicateImportWarning } = await import('../core/duplicate-import-check.ts');
+    console.error(formatDuplicateImportWarning(options.id, dup as import('../core/duplicate-import-check.ts').PriorDirectoryImport[]));
+  }
   return notices ? { ...result, notices } : result;
 }
 

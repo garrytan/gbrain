@@ -13,8 +13,9 @@ ${formatRow(r)}` : formatRow(r);
 
 function formatRow(r: Row): string {
   const score = `[${r.score?.toFixed(4) || '?'}]`;
+  const source = r.source_id ? ` [${r.source_id}]` : '';
   const preview = rowPreview(r, 100);
-  if (r.result_type !== 'fact') return `${score} ${r.slug} -- ${preview}${r.stale ? ' (stale)' : ''}`;
+  if (r.result_type !== 'fact') return `${score}${source} ${r.slug} -- ${preview}${r.stale ? ' (stale)' : ''}`;
   const entity = r.page_slug ?? r.follow_up?.args?.entity;
-  return `${score} fact:${r.fact_id}${entity ? ` ${entity}` : ''} -- ${preview.replace(/\s*\n\s*/g, ' ')}`;
+  return `${score}${source} fact:${r.fact_id}${entity ? ` ${entity}` : ''} -- ${preview.replace(/\s*\n\s*/g, ' ')}`;
 }
