@@ -45,6 +45,7 @@ import { readPageBodyPolicy } from '../src/core/page-body/limits.ts';
 import { importStreamedMarkdownFile } from '../src/core/page-body/streamed-import.ts';
 import { GIT_HOLD_OP } from '../src/core/engine-sql/persistence-journal.ts';
 import { conversationBody } from './helpers/conversation-page.ts';
+import { basisEmbedding } from './engine-parity/harness.ts';
 import { createRustMember, createRustSource, loadRustArmAddon, rustAccessBrain, rustArmAddonPath, RUST_MULTIUSER_CONFIG_KEY } from './engine-parity/rust-arm.ts';
 
 const HAVE_ADDON = existsSync(rustArmAddonPath());
@@ -69,8 +70,10 @@ const settle = (p: Promise<unknown>): Promise<Outcome> =>
 
 /** The identity a credential reads as, by its client id (filled once the tokens exist): the caller's access record. */
 const IDENTITY: Record<string, string[]> = {};
+/** The credentials bound to the brain owner: the access record of such a caller is the owner's (it reads with its page privacy relaxed). */
+const OWNER_CLIENTS = new Set<string>();
 const asCaller = <T,>(fn: () => Promise<T>, claim: MemberClaim | null) =>
-  withRemoteCaller(true, () => withCallerAccess({ identity: IDENTITY[claim?.clientId ?? ''] ?? [], audience: null, audienceIdentities: [] } as never, () => withMemberClaim(claim, fn)));
+  withRemoteCaller(true, () => withCallerAccess({ identity: IDENTITY[claim?.clientId ?? ''] ?? [], audience: null, audienceIdentities: [], ...(OWNER_CLIENTS.has(claim?.clientId ?? '') ? { owner: true, hidePrivate: false } : {}) } as never, () => withMemberClaim(claim, fn)));
 
 /** The member sent under `claim` on an ordinary frame and inside a transaction the caller holds. */
 async function sendMember(member: string, args: unknown[], claim: MemberClaim | null): Promise<{ frame: Outcome; txn: Outcome }> {
@@ -158,6 +161,7 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
     IDENTITY[tokenIds.alice!] = [`group:team-a`, `member:${ALICE}`];
     IDENTITY[tokenIds.bob!] = [`member:${BOB}`];
     IDENTITY[tokenIds.dana!] = [`member:${DANA}`];
+    OWNER_CLIENTS.add(tokenIds.dana!);
     alice = claimOf(tokenIds.alice!, GRANTED);
     bob = claimOf(tokenIds.bob!, GRANTED);
     dana = claimOf(tokenIds.dana!, ALL);
@@ -555,4 +559,193 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
     expect((inProcess as string[]).length).toBe(hushed.length);
     expect(await both('readSegmentRegions', [hushed], dana, regions)).toEqual(twice(inProcess));
   });
+
+  // ---- Group E: reads of the fact pool, and reads keyed by fact ids the client chose ----
+
+  type Fn = (...args: unknown[]) => Promise<unknown>;
+  const member = (name: string): Fn => (owner as unknown as Record<string, Fn>)[name]!.bind(owner);
+  /** One fact each: its source, the page holding it, its visibility and whether it carries an embedding. Every fact is a typed claim of its own entity. */
+  const FACTS: Array<{ name: string; source: string; holding: string; visibility: 'world' | 'private'; embedded: boolean }> = [
+    { name: 'open', source: 'default', holding: 'notes/pool-open', visibility: 'world', embedded: true },
+    { name: 'bare-open', source: 'default', holding: 'notes/pool-open', visibility: 'world', embedded: false },
+    { name: 'mine-private', source: 'default', holding: 'notes/pool-open', visibility: 'private', embedded: true },
+    { name: 'house', source: 'default', holding: 'notes/household-open', visibility: 'world', embedded: true },
+    { name: 'hush', source: 'default', holding: 'notes/household-hush', visibility: 'world', embedded: true },
+    { name: 'team', source: 'team', holding: 'notes/pool-team', visibility: 'world', embedded: true },
+    { name: 'team-readers', source: 'team', holding: 'notes/team-open', visibility: 'world', embedded: true },
+    { name: 'spare', source: 'spare', holding: 'notes/pool-spare', visibility: 'world', embedded: true },
+    { name: 'bare-spare', source: 'spare', holding: 'notes/pool-spare', visibility: 'world', embedded: false },
+  ];
+  const FACT_ID: Record<string, number> = {};
+  const entityOf = (name: string) => `people/g4-${name}`;
+  let vector: { literal: string; type: 'halfvec' | 'vector'; model: string; dims: number };
+  let declared = false;
+
+  beforeAll(async () => {
+    const column = (await owner.readFactsEmbeddingColumn())!;
+    declared = column.dims > 0;
+    // Pages that name no reader hold the facts a pool shows (a pool hides the facts of a page that names readers, for every caller).
+    for (const [slug, sourceId] of [['notes/pool-open', 'default'], ['notes/pool-team', 'team'], ['notes/pool-spare', 'spare']] as const) await owner.putPage(slug, PAGE('note', slug, 'Names no reader.'), { sourceId });
+    __resetPrivateVisibilityCacheForTests();
+    vector = { literal: `[${Array.from(basisEmbedding(0)).join(',')}]`, type: column.type === 'halfvec' ? 'halfvec' : 'vector', model: 'm1', dims: 1536 };
+    for (const source of ALL) {
+      const rows = FACTS.filter(f => f.source === source);
+      const out = await owner.insertFacts(rows.map((f, i) => ({
+        fact: `${f.name} trip was called off`, kind: 'fact', entity_slug: entityOf(f.name), visibility: f.visibility, source: 'cli:extract-conversation-facts:chat',
+        source_session: 'session-g4-pool', source_markdown_slug: f.holding, row_num: i + 1, dimension: 'location', value: `city-${f.name}`,
+        valid_from: new Date(Date.UTC(2026, 4, 1 + i)), claim_metric: 'revenue', claim_value: 10 + i, claim_unit: 'usd', claim_period: '2026',
+        embedding: f.embedded ? basisEmbedding(0) : null, embedding_model: f.embedded ? 'm1' : null,
+      })) as never, { source_id: source });
+      rows.forEach((f, i) => { FACT_ID[f.name] = Number(out.ids[i]); });
+    }
+  }, 120_000);
+
+  const ENTITIES = FACTS.map(f => ({ source_id: f.source, entity_slug: entityOf(f.name) }));
+  const KEYS = FACTS.map(f => entityOf(f.name));
+  /** The pool reads with the arguments each takes for one scope. */
+  const POOL: Record<string, (scope: Row) => unknown[]> = {
+    listNearestFacts: scope => [{ scope, filters: {}, vector, declared, limit: 50, hnswIterativeScan: false }],
+    countUncomparableFacts: scope => [{ scope, filters: {}, dims: 1536, model: 'm1', declared }],
+    listCallOffCueFacts: scope => [scope, ENTITIES],
+    listPoolEntityPairs: scope => [scope, {}],
+    listPoolUnbackedKeys: scope => [scope, KEYS, 50],
+  };
+  const HOSTILE = (): Row => ({ sourceIds: ALL, worldOnly: false, excludePrivate: false });
+  /** The scope the server must set for `claim`: its grant, world facts only unless it is the brain owner's, page privacy on. */
+  const SAFE = (claim: MemberClaim): Row => ({ sourceIds: [...claim.allowedSources!], worldOnly: claim !== dana, excludePrivate: true });
+  /** The entities an answer names, each once; a count answer names its sources and counts. */
+  const named: Pick = v => [...new Set((v as Row[]).map(r => (typeof r.n === 'number' || typeof r.n === 'string') ? `${r.source_id}:${r.n}` : String(r.entity_slug)))].sort();
+  const sortedNames = (...names: string[]) => names.map(entityOf).sort();
+
+  test('a fact pool read answers the pool of the caller\'s own grant and visibility, whatever scope the client sends, on both routes', async () => {
+    const seen: Record<string, unknown> = {};
+    for (const [name, argsOf] of Object.entries(POOL)) {
+      for (const claim of [alice, bob]) {
+        const safe = named(await asCaller(() => member(name)(...argsOf(SAFE(claim))), claim));
+        // The same read with the client's own scope, run in process: it names facts the caller may not read.
+        const unguarded = named(await asCaller(() => member(name)(...argsOf(HOSTILE())), claim));
+        expect({ name, claim: claim.clientId, unguardedDiffers: JSON.stringify(unguarded) !== JSON.stringify(safe) }).toEqual({ name, claim: claim.clientId, unguardedDiffers: true });
+        expect({ name, claim: claim.clientId, answer: await both(name, argsOf(HOSTILE()), claim, named) }).toEqual({ name, claim: claim.clientId, answer: twice(safe) });
+        seen[`${name}:${claim === alice ? 'alice' : 'bob'}`] = safe;
+      }
+    }
+    // The pool of a plain member is the world facts of its granted sources on pages that name no reader: the facts on a page that
+    // names readers (`house`, `hush`, `team-readers`) are in no pool, the private fact is not world, and nothing of `spare` reaches
+    // alice or bob. The nearest read names the facts that carry an embedding, the pairs read every fact.
+    for (const who of ['alice', 'bob']) {
+      expect(seen[`listNearestFacts:${who}`]).toEqual(sortedNames('open', 'team'));
+      expect(seen[`listPoolEntityPairs:${who}`]).toEqual(sortedNames('bare-open', 'open', 'team'));
+    }
+  });
+
+  test('a fact pool read with a scope that names no source the caller holds reads nothing, and a scope that names none reads the default source, on both routes', async () => {
+    for (const [name, argsOf] of Object.entries(POOL)) {
+      const out = (scope: Row) => both(name, argsOf(scope), alice, named);
+      expect({ name, outside: await out({ sourceIds: ['spare'], worldOnly: true, excludePrivate: true }) }).toEqual({ name, outside: twice([]) });
+      expect({ name, outsideId: await out({ sourceId: 'spare', worldOnly: false, excludePrivate: false }) }).toEqual({ name, outsideId: twice([]) });
+      expect({ name, noClaim: await both(name, argsOf(HOSTILE()), null, named) }).toEqual({ name, noClaim: twice([]) });
+      const byDefault = named(await asCaller(() => member(name)(...argsOf({ sourceIds: ['default'], worldOnly: true, excludePrivate: true })), alice));
+      expect({ name, none: await out({}) }).toEqual({ name, none: twice(byDefault) });
+      expect({ name, oneSource: await out({ sourceId: 'default', sourceIds: [], worldOnly: false }) }).toEqual({ name, oneSource: twice(byDefault) });
+    }
+  });
+
+  test('a fact pool read from an owner-bound caller with a grant of every source reads private facts as in process, and the trust floor of a client stays, on both routes', async () => {
+    for (const [name, argsOf] of Object.entries(POOL)) {
+      const inProcess = named(await asCaller(() => member(name)(...argsOf(SAFE(dana))), dana));
+      expect({ name, answer: await both(name, argsOf(HOSTILE()), dana, named) }).toEqual({ name, answer: twice(inProcess) });
+    }
+    // The owner's pool holds the private fact; a plain member's does not.
+    expect(named(await asCaller(() => member('listPoolEntityPairs')(...POOL.listPoolEntityPairs!(SAFE(dana))), dana))).toContain(entityOf('mine-private'));
+    // A client trust floor stays: the strictest tier empties the pool of these agent-written facts, as it does in process.
+    const strict = { ...HOSTILE(), minTrust: 'user_confirmed' };
+    const inProcess = named(await asCaller(() => member('listPoolEntityPairs')({ ...SAFE(dana), minTrust: 'user_confirmed' }, {}), dana));
+    expect(inProcess).toEqual([]);
+    expect(await both('listPoolEntityPairs', [strict, {}], dana, named)).toEqual(twice(inProcess));
+  });
+
+  test('the call-off cue read and the unbacked key read drop the pairs and keys that are not the caller\'s, on both routes', async () => {
+    const outside = ENTITIES.filter(e => e.source_id === 'spare');
+    expect({
+      pairsOutsideTheGrant: await both('listCallOffCueFacts', [{ sourceIds: ALL, worldOnly: false, excludePrivate: false }, outside], alice, named),
+      pairsNotRecords: await both('listCallOffCueFacts', [HOSTILE(), [null, 'x', { source_id: 'default' }, { source_id: 'default', entity_slug: 7 }]], alice, named),
+      pairsNotAList: await both('listCallOffCueFacts', [HOSTILE(), 'x'], alice, named),
+      noKeys: await both('listPoolUnbackedKeys', [HOSTILE(), [], 50], alice, named),
+      limitNotANumber: await both('listPoolUnbackedKeys', [HOSTILE(), KEYS, '50'], alice, named),
+      keysNotAList: await both('listPoolUnbackedKeys', [HOSTILE(), 'x', 50], alice, named),
+    }).toEqual({
+      pairsOutsideTheGrant: twice([]), pairsNotRecords: twice([]), pairsNotAList: twice([]), noKeys: twice([]), limitNotANumber: twice([]), keysNotAList: twice([]),
+    });
+  });
+
+  const claimNames: Pick = v => (v as Row[]).map(r => String(r.entity_slug)).sort();
+  const PAGES = [...new Set(FACTS.map(f => f.holding))];
+  test('the typed claim read answers the claims on pages the caller may read that it may read, and refuses a list of more than 1024 slugs, on both routes', async () => {
+    const inProcessAll = claimNames(await owner.listTypedClaimFactsAtPages(PAGES, KEYS));
+    expect(inProcessAll).toEqual(KEYS.slice().sort());
+    expect({
+      alice: await both('listTypedClaimFactsAtPages', [PAGES, KEYS], alice, claimNames),
+      bob: await both('listTypedClaimFactsAtPages', [PAGES, KEYS], bob, claimNames),
+      aliceOutsideSlugs: await both('listTypedClaimFactsAtPages', [['notes/spare-carol'], KEYS], alice, claimNames),
+      noPages: await both('listTypedClaimFactsAtPages', [[], KEYS], alice, claimNames),
+      noEntities: await both('listTypedClaimFactsAtPages', [PAGES, []], alice, claimNames),
+      noClaim: await both('listTypedClaimFactsAtPages', [PAGES, KEYS], null, claimNames),
+      tooManyPages: await both('listTypedClaimFactsAtPages', [Array.from({ length: 1025 }, (_, i) => `p${i}`), KEYS], alice, claimNames),
+      tooManyEntities: await both('listTypedClaimFactsAtPages', [PAGES, Array.from({ length: 1025 }, (_, i) => `e${i}`)], alice, claimNames),
+      notAList: await both('listTypedClaimFactsAtPages', [PAGES, 'x'], alice, claimNames),
+    }).toEqual({
+      // Alice and bob: the world claims in their grant on pages that name no reader. Not the private claim, the claims of `spare`, or the claims on a page that names readers, which no fact read shows (the brain's page privacy floor hides them, whoever the reader).
+      alice: twice(sortedNames('bare-open', 'open', 'team')),
+      bob: twice(sortedNames('bare-open', 'open', 'team')),
+      aliceOutsideSlugs: twice([]), noPages: twice([]), noEntities: twice([]), noClaim: twice([]),
+      tooManyPages: twice('permission_denied:too_many_slugs'), tooManyEntities: twice('permission_denied:too_many_slugs'), notAList: twice('permission_denied:invalid_argument'),
+    });
+  });
+
+  test('the typed claim read answers an owner-bound caller with a grant of every source the claims it may read, the private claim included, on both routes', async () => {
+    const answered = await both('listTypedClaimFactsAtPages', [PAGES, KEYS], dana, claimNames);
+    // The owner's credential reads the private claim and the claims of every granted source; the claims on a page that names readers stay hidden by the page privacy floor.
+    expect(answered).toEqual(twice(sortedNames('bare-open', 'bare-spare', 'mine-private', 'open', 'spare', 'team')));
+  });
+
+  /** A fact-id read as comparable lines. */
+  const factIdLines = (v: unknown): string[] => (v as Row[]).map(r => `${r.id}:${r.slug ?? r.page_id}`).sort();
+  for (const name of ['listFactHoldingRefs', 'listFactSourcePages']) {
+    test(`${name} answers facts the caller may read and refuses a list that names one it may not, on both routes`, async () => {
+      const inProcess = async (ids: number[], claim: MemberClaim) => factIdLines(await asCaller(() => member(name)(ids), claim));
+      const one = (id: string) => both(name, [[FACT_ID[id]!]], alice, factIdLines);
+      const outcome = {
+        readable: await one('open'),
+        readableTwo: await both(name, [[FACT_ID.open!, FACT_ID['bare-open']!]], alice, factIdLines),
+        teamInGrant: await one('team'),
+        // On a page that names readers (alice is one of them): the page privacy floor hides the fact from every fact read.
+        factOnAReadersPage: await one('house'),
+        hushed: await one('hush'),
+        teamReaders: await one('team-readers'),
+        privateFact: await one('mine-private'),
+        outsideTheGrant: await one('spare'),
+        mixed: await both(name, [[FACT_ID.open!, FACT_ID.spare!]], alice, factIdLines),
+        noSuchFact: await both(name, [[987654321]], alice, factIdLines),
+        empty: await both(name, [[]], alice, factIdLines),
+        noClaim: await both(name, [[FACT_ID.open!]], null, factIdLines),
+      };
+      expect({ name, outcome }).toEqual({ name, outcome: {
+        readable: twice(await inProcess([FACT_ID.open!], alice)), readableTwo: twice(await inProcess([FACT_ID.open!, FACT_ID['bare-open']!], alice)),
+        teamInGrant: twice(await inProcess([FACT_ID.team!], alice)),
+        factOnAReadersPage: twice(REFUSED), hushed: twice(REFUSED), teamReaders: twice(REFUSED), privateFact: twice(REFUSED), outsideTheGrant: twice(REFUSED), mixed: twice(REFUSED), noSuchFact: twice(REFUSED),
+        empty: twice([]), noClaim: twice(REFUSED),
+      } });
+      // The refusals are the guard's: each of these facts is in the answer of the same read in process.
+      expect((await inProcess([FACT_ID.hush!, FACT_ID.spare!, FACT_ID['mine-private']!], alice)).length).toBe(3);
+    });
+
+    test(`${name} answers an owner-bound caller with a grant of every source the private facts of its pool as in process, on both routes`, async () => {
+      // The owner's pool holds the private fact and the facts of every granted source; a fact on a page that names readers is in no pool.
+      const ids = [FACT_ID['mine-private']!, FACT_ID.open!, FACT_ID.spare!];
+      const inProcess = factIdLines(await asCaller(() => member(name)(ids), dana));
+      expect(inProcess.length).toBe(3);
+      expect(await both(name, [ids], dana, factIdLines)).toEqual(twice(inProcess));
+      expect(await both(name, [[FACT_ID.hush!]], dana, factIdLines)).toEqual(twice(REFUSED));
+    });
+  }
 });
