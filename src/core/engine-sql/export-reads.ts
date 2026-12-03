@@ -74,12 +74,20 @@ export async function readExportPageRows(tx: Raw, ids: readonly string[]): Promi
   const { text, params } = renderFragment(sqlFragment`WITH export_page AS MATERIALIZED (
     SELECT * FROM pages WHERE id = ANY(${ids}::bigint[])
   ) SELECT p.*,
-    (${trustedSql(pageHasMarkedTakeSql('p'))}) AS export_has_marked_take,
     COALESCE((SELECT jsonb_agg(t.tag ORDER BY t.tag) FROM tags t WHERE t.page_id=p.id), '[]'::jsonb) AS export_tags
     FROM export_page p WHERE p.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'p'))}`);
   const rows = await tx.executeRaw<Record<string, unknown>>(text, params);
+  const weighedIds = rows
+    .filter(r => Number(r.emotional_weight ?? 0) !== 0 || r.salience_touched_at != null)
+    .map(r => Number(r.id));
+  let maskedIds: Set<number> | null = null;
+  if (weighedIds.length > 0) {
+    const maskQ = renderFragment(sqlFragment`SELECT p.id AS page_id FROM pages p WHERE p.id = ANY(${weighedIds}::int[]) AND ${trustedSql(pageHasMarkedTakeSql('p'))}`);
+    const marked = await tx.executeRaw<{ page_id: number }>(maskQ.text, maskQ.params);
+    if (marked.length > 0) maskedIds = new Set(marked.map(r => Number(r.page_id)));
+  }
   return rows.map(row => ({
-    page: rowToPage(row.export_has_marked_take ? { ...row, emotional_weight: 0, salience_touched_at: null } : row),
+    page: rowToPage(maskedIds?.has(Number(row.id)) ? { ...row, emotional_weight: 0, salience_touched_at: null } : row),
     tags: row.export_tags as string[],
   }));
 }

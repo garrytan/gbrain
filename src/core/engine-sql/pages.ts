@@ -26,7 +26,7 @@ import { SAFE_FENCE_CHUNKER_VERSION, bodyWriteChunkVersion } from '../search/saf
 import { privatePagesFilterFragment, privateSnapshotFilterFragment, privatePagesFilterForCaller, privacyForCaller, callerReadersAllowedSql, currentCallerAccess } from '../search/private-visibility.ts';
 import { validDateSql } from '../valid-time.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
-import { rederiveHiddenSql } from '../eligibility/sql.ts';
+import { pageHasMarkedTakeSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 import { validateSlug, contentHash, isBlankBody, rowToPage, rowToStalePage, isMissingSchemaObject, warnOncePerProcess } from '../utils.ts';
 import { DELETE_BATCH_SIZE } from '../engine-constants.ts';
 import { derivedOriginPurgeHold, OWED_PURGE_OP } from '../persistence/derived-origin-hold.ts';
@@ -594,9 +594,9 @@ export async function listPages(exec: ScopedRead, filters?: PageFilters): Promis
           .map(r => Number(r.id));
         if (weighedIds.length > 0) {
           const marked = await exec.run<{ page_id: number }>(sqlFragment`
-            SELECT DISTINCT t.page_id FROM takes t
-            JOIN needs_rederive nr ON nr.derived_table = 'takes' AND nr.derived_id = t.id::text
-            WHERE t.page_id = ANY(${weighedIds}::int[])
+            SELECT p.id AS page_id FROM pages p
+            WHERE p.id = ANY(${weighedIds}::int[])
+              AND ${trustedSql(pageHasMarkedTakeSql('p'))}
           `);
           if (marked.rows.length > 0) {
             const maskedIds = new Set(marked.rows.map(r => Number(r.page_id)));

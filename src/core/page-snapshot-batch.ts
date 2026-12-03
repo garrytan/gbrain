@@ -82,7 +82,6 @@ export async function readPageSnapshotsBatch(
     SELECT source_id, visibility, fact_hash, min(withdrawn_at) AS withdrawn_at FROM fact_withdrawals
     WHERE subject='*' AND source_id IN (SELECT source_id FROM chosen WHERE id IS NOT NULL) GROUP BY source_id, visibility, fact_hash
   ) SELECT p.*,
-    (${pageHasMarkedTakeSql('p')}) AS snapshot_has_marked_take,
     (SELECT s.incarnation FROM sources s WHERE s.id=p.source_id) AS source_incarnation,
     COALESCE((SELECT jsonb_agg(t.tag ORDER BY t.tag) FROM tags t WHERE t.page_id=p.id), '[]'::jsonb) AS snapshot_tags,
     wd.snapshot_withdrawals, wd.snapshot_global_purges,
@@ -107,6 +106,17 @@ export async function readPageSnapshotsBatch(
         WHERE g.source_id=p.source_id AND g.subject='*') AS snapshot_global_purges) wd
     ORDER BY p.batch_n`,
   [refs.map(r => r.slug), refs.map(r => r.sourceId), opts.maxBytes ?? PAGE_SNAPSHOT_BATCH_MAX_BYTES, opts.includeDeleted === true]);
+  const weighedIds = rows
+    .filter(r => r.id != null && (Number(r.emotional_weight ?? 0) !== 0 || r.salience_touched_at != null))
+    .map(r => Number(r.id));
+  let maskedIds: Set<number> | null = null;
+  if (weighedIds.length > 0) {
+    const marked = await query<{ page_id: number }>(
+      `SELECT p.id AS page_id FROM pages p WHERE p.id = ANY($1::int[]) AND ${pageHasMarkedTakeSql('p')}`,
+      [weighedIds],
+    );
+    if (marked.length > 0) maskedIds = new Set(marked.map(r => Number(r.page_id)));
+  }
   const sourceWide = new Map<string, PageWithdrawal[]>();
   for (const row of rows) {
     const key = pageSnapshotKey(String(row.batch_source_id), String(row.batch_slug));
@@ -117,7 +127,7 @@ export async function readPageSnapshotsBatch(
       if (snapshot) snapshots.set(key, snapshot);
       continue;
     }
-    const page = rowToPage(row.snapshot_has_marked_take ? { ...row, emotional_weight: 0, salience_touched_at: null } : row);
+    const page = rowToPage(maskedIds?.has(Number(row.id)) ? { ...row, emotional_weight: 0, salience_touched_at: null } : row);
     const raw = (typeof row.snapshot_global_purges === 'string' ? JSON.parse(row.snapshot_global_purges) : row.snapshot_global_purges) as { count?: unknown; latest?: unknown } | null;
     const globalPurges: GlobalPurgeMarker = { count: Number(raw?.count ?? 0), latest: raw?.latest == null ? null : String(raw.latest), world_only: false };
     const withdrawals = [...withSourceWide(row.snapshot_withdrawals as PageWithdrawal[], sourceWide.get(page.source_id) ?? []), ...await resolveGlobalPurges(query, page.source_id, globalPurges,
