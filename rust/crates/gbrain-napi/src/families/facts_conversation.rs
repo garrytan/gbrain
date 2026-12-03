@@ -269,6 +269,19 @@ impl Brain {
         })
     }
 
+    /// `listActiveDerivedOwnerEntities`: resolves the entity slugs, each once in byte order.
+    #[napi]
+    pub fn list_active_derived_owner_entities<'env>(
+        &self,
+        env: &'env Env,
+        args: Value,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            let a: SourceSlugsArgs = required(args, "listActiveDerivedOwnerEntities args")?;
+            s.list_active_derived_owner_entities(&a)
+        })
+    }
+
     /// `readRelinkSource`: resolves `{ incarnation, archived, local_path, kind }` or null.
     #[napi]
     pub fn read_relink_source<'env>(

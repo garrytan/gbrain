@@ -238,7 +238,7 @@ fn a_delete_of_a_row_with_a_tuple_keeps_the_promotion_a_row_with_no_tuple_holds(
 }
 
 #[test]
-fn entries_with_no_tuple_on_different_tuples_each_take_their_promotion_away() {
+fn entries_with_no_tuple_on_different_tuples_keep_each_promotion_until_the_last_of_them_goes() {
     let s = linked_pages();
     let other = row(&[
         ("id", "8"),
@@ -260,9 +260,16 @@ fn entries_with_no_tuple_on_different_tuples_each_take_their_promotion_away() {
     old_entry(&s, 5);
     old_entry(&s, 8);
     delete_row_at(&s, 1, 5);
-    assert!(!holds_at(&s, SLUG), "row 5 was the only row of its tuple");
+    assert!(
+        holds_at(&s, SLUG),
+        "row 8 has no tuple, so it may hold this one whatever record names it"
+    );
     assert!(holds_at(&s, "notes/b"), "row 8 holds the other tuple");
     delete_row_at(&s, 1, 8);
+    assert!(
+        !holds_at(&s, SLUG),
+        "no row is left that may hold the tuple"
+    );
     assert!(!holds(&s));
 }
 
@@ -442,11 +449,15 @@ fn a_promotion_kept_for_rows_with_no_tuple_goes_once_none_of_them_is_left() {
     );
     delete_row_at(&s, 10, 4);
     assert!(
-        !holds_at(&s, SLUG),
-        "no row is left that may hold the tuple"
+        holds_at(&s, SLUG),
+        "row 9 has no tuple, so it may hold this one whatever record names it"
     );
     assert!(holds_at(&s, "notes/b"), "row 9 holds notes/b");
     delete_row_at(&s, 11, 9);
+    assert!(
+        !holds_at(&s, SLUG),
+        "no row is left that may hold the tuple"
+    );
     assert!(!holds_at(&s, "notes/b"));
 }
 
@@ -592,4 +603,132 @@ fn a_row_the_primary_still_has_is_stored_over_a_marked_record_and_clears_the_mar
     assert_eq!((over_a_mark.imported, over_a_mark.skipped), (1, 0));
     assert!(!unproven(&s));
     assert_eq!(record(&s), Some(5));
+}
+
+/// A brain the build before 767d41f457 followed: deleting row 5 of `notes/a` handed the record to row 4, the smallest
+/// row with no tuple that owned no record, though row 4 is a row of `notes/b`.
+fn record_handed_to_a_row_of_another_promotion() -> Store {
+    let s = replayed_by_an_older_build();
+    other_tuple_left_by_an_older_build(&s, 9);
+    delete_row_at(&s, 7, 5);
+    s.write(|tx| {
+        let key = promotion_key(7, "default", SLUG);
+        let mut stored = get_json::<PromotionRecord>(&*tx, &key)?.unwrap();
+        stored.id = 4;
+        stored.holder_unproven = false;
+        put_json(tx, &key, &stored)
+    })
+    .unwrap();
+    assert_eq!(record(&s), Some(4));
+    s
+}
+
+#[test]
+fn a_record_an_older_build_handed_to_a_row_of_another_promotion_does_not_take_that_promotion_away()
+{
+    let s = record_handed_to_a_row_of_another_promotion();
+    delete_row_at(&s, 8, 6);
+    delete_row_at(&s, 10, 9);
+    assert!(
+        holds_at(&s, "notes/b"),
+        "row 4 is a row of notes/b and still lives, whatever record names it"
+    );
+    delete_row_at(&s, 11, 4);
+    assert!(
+        !holds_at(&s, "notes/b"),
+        "no row is left that may hold notes/b"
+    );
+    assert!(!holds_at(&s, SLUG), "no row is left that may hold notes/a");
+}
+
+/// Row `id` of guest page 7 at `default/<slug>`.
+fn promotion_at(id: u8, slug: &str) -> SeedRow {
+    let mut r = promotion(&id.to_string());
+    r.insert("target_slug".to_owned(), Some(slug.to_owned()));
+    r
+}
+
+#[test]
+fn a_reconcile_that_gives_the_last_rows_with_no_tuple_their_tuples_takes_away_a_promotion_none_of_them_holds()
+ {
+    let s = linked_pages();
+    s.import_relation_with_digests(
+        SEED,
+        "guest_promotions",
+        vec![
+            promotion_at(5, SLUG),
+            promotion_at(8, "notes/b"),
+            promotion_at(9, "notes/c"),
+        ],
+        &[dig(5), dig(8), dig(9)],
+    )
+    .unwrap();
+    for id in [5, 8, 9] {
+        old_entry(&s, id);
+    }
+    delete_row_at(&s, 2, 5);
+    assert!(
+        holds_at(&s, SLUG) && unproven(&s),
+        "rows 8 and 9 have no tuple, so either may hold it"
+    );
+    s.replace_interval(
+        SEED,
+        "guest_promotions",
+        3,
+        None,
+        None,
+        &[promotion_at(8, "notes/b"), promotion_at(9, "notes/c")],
+        &[dig(8), dig(9)],
+    )
+    .unwrap();
+    assert!(!holds_at(&s, SLUG), "rows 8 and 9 now name other tuples");
+    assert!(holds_at(&s, "notes/b") && holds_at(&s, "notes/c"));
+    delete_row_at(&s, 4, 8);
+    delete_row_at(&s, 5, 9);
+    assert!(!holds(&s), "no promotion is left");
+}
+
+#[test]
+fn a_row_two_records_name_does_not_keep_either_promotion_once_no_row_may_hold_it() {
+    let s = record_handed_to_a_row_of_another_promotion();
+    s.write(|tx| {
+        let key = promotion_key(7, "default", "notes/b");
+        let mut stored = get_json::<PromotionRecord>(&*tx, &key)?.unwrap();
+        stored.id = 4;
+        put_json(tx, &key, &stored)
+    })
+    .unwrap();
+    delete_row_at(&s, 11, 4);
+    assert!(
+        holds_at(&s, SLUG) && holds_at(&s, "notes/b"),
+        "rows 6 and 9 have no tuple, so either may hold either promotion"
+    );
+    delete_row_at(&s, 12, 6);
+    delete_row_at(&s, 13, 9);
+    assert!(!holds(&s), "no row is left that may hold a promotion");
+}
+
+#[test]
+fn a_reconcile_takes_away_a_record_an_older_build_handed_to_a_row_of_another_promotion_once_no_row_may_hold_it()
+ {
+    let s = record_handed_to_a_row_of_another_promotion();
+    delete_row_at(&s, 8, 6);
+    s.replace_interval(
+        SEED,
+        "guest_promotions",
+        12,
+        None,
+        None,
+        &[promotion_at(4, "notes/b"), promotion_at(9, "notes/b")],
+        &[dig(4), dig(9)],
+    )
+    .unwrap();
+    assert!(
+        !holds_at(&s, SLUG),
+        "rows 4 and 9 both hold notes/b, so no row may hold notes/a"
+    );
+    assert!(holds_at(&s, "notes/b"));
+    delete_row_at(&s, 13, 4);
+    delete_row_at(&s, 14, 9);
+    assert!(!holds(&s), "no promotion is left");
 }

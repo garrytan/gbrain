@@ -21,6 +21,10 @@
 //!   non-extractable (v2) outcome row.
 //! - `listMergedEntityAliases(sourceId, slugs)`: for each distinct slug that is an alias with no
 //!   live page of its own and a live canonical page, `{ alias_slug, canonical_slug }`.
+//! - `listActiveDerivedOwnerEntities(sourceId, slugs)`: the distinct slugs among `slugs` that are the
+//!   entity of a live (unexpired, not past `valid_until`) derived conversation row of the source
+//!   (source `cli:extract-conversation-facts%`, no audit-row source), as a JSON array of strings in
+//!   byte order. It reads fact rows only: no page, visibility or soft-delete filter applies.
 //! - `listEntityHintPages(sourceId, slugs)`: the live pages among `slugs`, in page id order, each
 //!   `{ slug, type, frontmatter, retired, folder_restricted }`. `folder_restricted` is
 //!   `folderRestrictedSql`: the page carries a stamped folder rule or sits under a pending prefix.
@@ -56,7 +60,8 @@ use super::conversation::{ConversationPageArgs, derived_row, relinked, speaker_u
 use super::purge::unbacked;
 use super::purge_ledger::purge_hash_under;
 use super::{
-    AUDIT_ROW_SOURCES, FactRecord, fact_by_number, fact_fingerprint, page_rows, read_fact,
+    AUDIT_ROW_SOURCES, FactRecord, entity_rows, fact_by_number, fact_fingerprint, page_rows,
+    read_fact,
 };
 use crate::Store;
 use crate::aliases::read_slug_alias;
@@ -417,6 +422,29 @@ impl Store {
         Ok(out)
     }
 
+    /// `listActiveDerivedOwnerEntities(sourceId, slugs)`: the entity slugs among `slugs` with a live derived
+    /// conversation row of the source, each once, in byte order.
+    pub fn list_active_derived_owner_entities(&self, a: &SourceSlugsArgs) -> Result<Vec<String>> {
+        if a.source_id.contains('\0') {
+            return Ok(Vec::new());
+        }
+        let read = self.read()?;
+        let now = self.env.now_micros();
+        let mut out = BTreeSet::new();
+        for slug in a.slugs.iter().filter(|s| !s.contains('\0')) {
+            if out.contains(slug.as_str()) {
+                continue;
+            }
+            if entity_rows(&*read, &a.source_id, slug)?
+                .iter()
+                .any(|row| row.active(now) && derived_row(row))
+            {
+                out.insert(slug.clone());
+            }
+        }
+        Ok(out.into_iter().collect())
+    }
+
     /// `listEntityHintPages(sourceId, slugs)`.
     pub fn list_entity_hint_pages(&self, a: &SourceSlugsArgs) -> Result<Vec<Value>> {
         if a.source_id.contains('\0') {
@@ -717,4 +745,149 @@ fn relink_row(row: &FactRecord) -> Map<String, Value> {
     m.insert("slug".into(), json!(row.source_markdown_slug));
     m.insert("attributed_to".into(), json!(row.attributed_to));
     m
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{InsertFactsArgs, NewFactInput};
+    use super::*;
+    use crate::sources::SourceInput;
+    use crate::test_support::store;
+
+    const EXTRACTOR: &str = "cli:extract-conversation-facts:v1";
+
+    /// One fact row `(source_id, entity_slug, source, valid_until, expired_at)` on the page `meetings/one`.
+    type Row<'a> = (&'a str, &'a str, &'a str, Option<&'a str>, Option<&'a str>);
+
+    fn insert(store: &Store, rows: &[Row]) {
+        for (source_id, entity, source, valid_until, expired_at) in rows {
+            store
+                .upsert_source(&SourceInput {
+                    id: (*source_id).into(),
+                    ..SourceInput::default()
+                })
+                .unwrap();
+            store
+                .insert_facts(&InsertFactsArgs {
+                    rows: vec![NewFactInput {
+                        fact: Some(format!("{entity} {source} {valid_until:?} {expired_at:?}")),
+                        source: Some((*source).into()),
+                        entity_slug: Some((*entity).into()),
+                        valid_from: Some("2026-01-01T00:00:00.000Z".into()),
+                        valid_until: valid_until.map(Into::into),
+                        expired_at: expired_at.map(Into::into),
+                        source_markdown_slug: Some("meetings/one".into()),
+                        ..NewFactInput::default()
+                    }],
+                    source_id: (*source_id).into(),
+                    delete_for_page_first: None,
+                })
+                .unwrap();
+        }
+    }
+
+    fn active(store: &Store, source_id: &str, slugs: &[&str]) -> Vec<String> {
+        store
+            .list_active_derived_owner_entities(&SourceSlugsArgs {
+                source_id: source_id.into(),
+                slugs: slugs.iter().map(|s| (*s).into()).collect(),
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn active_derived_owner_entities_keep_only_live_conversation_rows_of_the_source() {
+        let store = store();
+        insert(
+            &store,
+            &[
+                ("default", "people/live", EXTRACTOR, None, None),
+                (
+                    "default",
+                    "people/future",
+                    EXTRACTOR,
+                    Some("2999-01-01T00:00:00.000Z"),
+                    None,
+                ),
+                (
+                    "default",
+                    "people/lapsed",
+                    EXTRACTOR,
+                    Some("2020-01-01T00:00:00.000Z"),
+                    None,
+                ),
+                (
+                    "default",
+                    "people/expired",
+                    EXTRACTOR,
+                    None,
+                    Some("2026-02-01T00:00:00.000Z"),
+                ),
+                (
+                    "default",
+                    "people/audit",
+                    "cli:extract-conversation-facts:terminal:v2",
+                    None,
+                    None,
+                ),
+                (
+                    "default",
+                    "people/legacy-audit",
+                    "cli:extract-conversation-facts:terminal",
+                    None,
+                    None,
+                ),
+                ("default", "people/typed", "mcp:put_fact", None, None),
+                ("other", "people/elsewhere", EXTRACTOR, None, None),
+            ],
+        );
+        let all = [
+            "people/live",
+            "people/future",
+            "people/lapsed",
+            "people/expired",
+            "people/audit",
+            "people/legacy-audit",
+            "people/typed",
+            "people/elsewhere",
+            "people/nobody",
+        ];
+        assert_eq!(
+            active(&store, "default", &all),
+            ["people/future", "people/live"]
+        );
+        assert_eq!(active(&store, "other", &all), ["people/elsewhere"]);
+        assert!(active(&store, "missing", &all).is_empty());
+    }
+
+    #[test]
+    fn active_derived_owner_entities_name_each_slug_once_in_byte_order_and_only_those_asked() {
+        let store = store();
+        insert(
+            &store,
+            &[
+                ("default", "people/b", EXTRACTOR, None, None),
+                (
+                    "default",
+                    "people/b",
+                    "cli:extract-conversation-facts:v2",
+                    None,
+                    None,
+                ),
+                ("default", "people/a", EXTRACTOR, None, None),
+                ("default", "people/c", EXTRACTOR, None, None),
+            ],
+        );
+        assert_eq!(
+            active(
+                &store,
+                "default",
+                &["people/b", "people/a", "people/b", "people/zz"]
+            ),
+            ["people/a", "people/b"]
+        );
+        assert!(active(&store, "default", &[]).is_empty());
+        assert!(active(&store, "default", &["people/a\0"]).is_empty());
+        assert!(active(&store, "de\0fault", &["people/a"]).is_empty());
+    }
 }

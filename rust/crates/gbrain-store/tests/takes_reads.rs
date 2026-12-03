@@ -11,6 +11,7 @@ use gbrain_store::chunks::{ChunkInput, UpsertChunksOptions};
 use gbrain_store::code_edges::CodeEdgeInput;
 use gbrain_store::facts::InsertFactArgs;
 use gbrain_store::facts::purge::PurgeTargetArgs;
+use gbrain_store::generations::needs_rederive::MarkRederiveArgs;
 use gbrain_store::pages::{PageInput, PutPageOptions};
 use gbrain_store::salience::EmotionalWeightRow;
 use gbrain_store::sources::SourceInput;
@@ -681,6 +682,7 @@ fn a_take_trust_ref_reads_its_page_source_origin_in_jsonb_order_activity_and_qua
     assert_eq!(agent["trust_tier"], "agent_written");
     assert_eq!(agent["active"], true);
     assert_eq!(agent["quarantined"], false);
+    assert_eq!(agent["needs_rederive"], false);
     let keys: Vec<&String> = agent["write_origin"].as_object().unwrap().keys().collect();
     assert_eq!(keys, ["a", "mm", "zz"]);
     let inner: Vec<&String> = agent["write_origin"]["a"]
@@ -703,6 +705,17 @@ fn a_take_trust_ref_reads_its_page_source_origin_in_jsonb_order_activity_and_qua
     assert_eq!(quarantined["write_origin"], Value::Null);
     assert_eq!(b.read_take_trust_ref(987_654_321).unwrap(), None);
     assert_eq!(b.read_take_trust_ref(-1).unwrap(), None);
+    // A mark on the take, or on its page, hides it (`rederiveHiddenSql('takes', ..)`).
+    for (table, mark_id) in [("takes", id), ("pages", p)] {
+        let mark: MarkRederiveArgs = serde_json::from_value(json!({
+            "table": table, "ids": [mark_id.to_string()], "sourceId": "other",
+            "reason": "purged", "hiddenNow": [],
+        }))
+        .unwrap();
+        b.mark_needs_rederive(&mark).unwrap();
+        let hidden = b.read_take_trust_ref(id as i64).unwrap().unwrap();
+        assert_eq!(hidden["needs_rederive"], true, "{table}");
+    }
 }
 
 #[test]
