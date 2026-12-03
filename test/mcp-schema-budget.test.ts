@@ -63,14 +63,14 @@ import { stdioVisibleTools } from '../src/mcp/server.ts';
 import { buildMcpInstructions, GBRAIN_MCP_INSTRUCTIONS } from '../src/mcp/instructions.ts';
 import { cl100kAvailable, estimateTokens } from '../src/core/chunkers/token-estimate.ts';
 
-const SERVED_STARTER_MAX_CHARS = 19_200; // GST-4984 (B2): moved 14 household, action-policy/action-ledger, and skill-management ops into opt-in packs (18,705 served, 495 headroom under 19,200; prev 24,995)
+const SERVED_STARTER_MAX_CHARS = 19_200; // GST-4984 (B2): moved 14 household, action-policy/action-ledger, and skill-management ops into opt-in packs (18,745 served, 455 headroom under 19,200; prev 24,995)
 /** Headroom the served starter list must keep under the ceiling (wave 16: 24,998 of 25,000 left 2 characters; 200 is what the wave reaches without touching text other threads own, raised to 300 once the entity card and query/search trims land). */
 const SERVED_STARTER_MIN_HEADROOM = 200;
-const SERVED_STARTER_MAX_TOKENS = 4_400; // GST-4984 (B2): 4,279 measured after moving household, action-policy, and skill-management ops to opt-in packs (prev 5,660)
+const SERVED_STARTER_MAX_TOKENS = 4_400; // GST-4984 (B2): 4,280 measured after moving household, action-policy, and skill-management ops to opt-in packs (prev 5,660)
 /** The whole tools/list JSON, annotations included. */
-const SERVED_STARTER_MAX_JSON_CHARS = 21_300; // GST-4984 (B2): 20,794 measured after moving household, action-policy, and skill-management ops to opt-in packs (prev 26,992)
+const SERVED_STARTER_MAX_JSON_CHARS = 21_300; // GST-4984 (B2): 20,834 measured after moving household, action-policy, and skill-management ops to opt-in packs (prev 26,992)
 /** GBRA-156: the UTF-8 bytes of the served starter tools/list result (`{"tools":[...]}`, annotations included) that harnesses re-fetch every turn. */
-const SERVED_STARTER_MAX_RESULT_BYTES = 21_400; // GST-4984 (B2): 20,852 measured after moving household, action-policy, and skill-management ops to opt-in packs (prev 27,061)
+const SERVED_STARTER_MAX_RESULT_BYTES = 21_400; // GST-4984 (B2): 20,856 measured after moving household, action-policy, and skill-management ops to opt-in packs (prev 27,061)
 /** 4,042 at the cost wave + 586 for the operator contract's error protocol, notice prefix and memory loop (F1); no schema guidance moved here. */
 const INSTRUCTIONS_MAX_CHARS = 5_327; // GST-4628: +108 for the one-line find_conflicts and entity_timeline clause after the governing rule (5,327 maximal); prev 5_219 — // GBRA-219 (#7795, GBRA-108 decision A): memory_conversation_mode joins starter (the per-conversation save switch, approved in the GBRA-219 plan), its description and the instructions clause trimmed first: +111 for the switch clause at the maximal rendering; #6007: +240 for the issue-required write guidance (put_pages, wait_ms); Cat 40 Hard round 4: +107 for batching lists of names (entity names, keyword OR) and sending independent calls together; d5b: +70 for the brief naming the fields compact `entity names` rows carry (the maximal rendering, record types enrolled; +39 at the default) instead of a `referenced_by` walk batch mode cannot do; F4: +63 for instruction 7's governing rule (the record whose terms are in effect on the date asked about governs; page dates are named as page dates), 74 characters longer than the "prefer the newest governing source" sentence it replaces, 11 paid by cutting "the best-ranked excerpts" to "top excerpts" in the same clause
 const DESCRIPTION_HARD_CAP = 1_200;

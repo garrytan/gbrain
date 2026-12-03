@@ -20,9 +20,9 @@ import type { Action, McpCall } from '../core/agent-output.ts';
 import type { Operation, OperationMeta } from '../core/ops/contract.ts';
 import { cliEquivalent } from '../core/ops/cli-equivalent.ts';
 import { opError, type OperationError } from '../core/ops/contract.ts';
-import { clampSurface, filterOpsForSurface, isReadOnlyOperation, itemParamKeys, packForOp, paramCallable, paramCeiling, paramValueOffSurface, surfaceWiderThan, type McpSurface } from './surface.ts';
+import { clampSurface, filterOpsForSurface, grantedCompatOpsForAuth, isReadOnlyOperation, itemParamKeys, packForOp, paramCallable, paramCeiling, paramValueOffSurface, surfaceWiderThan, type McpSurface } from './surface.ts';
 
-export { itemParamKeys, paramCallable };
+export { grantedCompatOpsForAuth, itemParamKeys, paramCallable };
 
 const PERSISTENT_ROUTE = 'To keep the full surface for new sessions, set GBRAIN_SURFACE=full in the env of this harness\'s MCP server entry for gbrain '
   + '(`claude mcp add gbrain -e GBRAIN_SURFACE=full -- …`, the env table of the Codex server entry, or the plugin\'s GBRAIN_SURFACE setting on launcher installs), '

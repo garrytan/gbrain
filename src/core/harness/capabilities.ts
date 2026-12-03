@@ -356,13 +356,15 @@ export async function resolveGrantDiagnosis(auth: AuthInfo, engine: BrainEngine,
 /** Same filters as dispatch/tool advertisement, evaluated once per discovery
  * request. Imports stay lazy because whoami lives in the operation registry. */
 export async function resolveAuthCapabilities(auth: AuthInfo, engine: BrainEngine, config: GBrainConfig, opts: { surfaceCeiling?: GrantSurface } = {}) {
-  const [{ operations, opAllowedForBoundClient }, { filterOpsForSurface, grantedCompatOpsForAuth, isMcpSurface }, { disabledOpsForPublishGates }, { grantCatalog }] = await Promise.all([
+  const [{ operations, opAllowedForBoundClient }, { filterOpsForSurface, grantedCompatOpsForAuth, isMcpSurface, surfaceWiderThan }, { disabledOpsForPublishGates }, { grantCatalog }] = await Promise.all([
     import('../operations.ts'), import('../../mcp/surface.ts'), import('../../mcp/publish-gates.ts'), import('../grants/profiles.ts'),
   ]);
+  const ceiling = isMcpSurface(opts.surfaceCeiling) ? opts.surfaceCeiling : undefined;
   const selected = auth.effectiveSurface ?? auth.surface;
-  const surface = isMcpSurface(selected) ? selected : 'full';
+  const rawSurface = isMcpSurface(selected) ? selected : (ceiling ?? 'full');
+  const surface = ceiling && surfaceWiderThan(rawSurface, ceiling) ? ceiling : rawSurface;
   const disabled = await disabledOpsForPublishGates(engine, config);
-  const visibleOperations = filterOpsForSurface(operations.filter(op => !op.localOnly), surface, undefined, grantedCompatOpsForAuth(auth, surface, opts.surfaceCeiling)).filter(op =>
+  const visibleOperations = filterOpsForSurface(operations.filter(op => !op.localOnly), surface, undefined, grantedCompatOpsForAuth(auth, surface, ceiling)).filter(op =>
     operationScopesAllowed(auth.scopes, op)
     && opAllowedForBoundClient(auth, op) && !disabled.has(op.name)).map(op => op.name);
   // F2: config-plane readiness in the HTTP view (probed entries are host posture, never sent over HTTP).

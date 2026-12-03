@@ -223,7 +223,8 @@ describe('request_tools opt-in packs on stdio and HTTP (B2)', () => {
       const cat = parsed(await s.call('request_tools', {}));
       const skillsPack = (cat.packs as Array<{ pack: string }>).find(p => p.pack === 'skills');
       expect(skillsPack).toBeUndefined();
-      const catToolNames = (cat.catalog as Array<{ tools: Array<{ name: string }> }>).flatMap(g => g.tools.map(t => t.name));
+      const catToolNames = (cat.catalog as Array<{ tools: Array<string | { name: string }> }>).flatMap(g => g.tools.map(t => (typeof t === 'string' ? t : t.name)));
+      expect(catToolNames.length).toBeGreaterThan(0);
       expect(catToolNames).not.toContain('list_skills');
       expect(catToolNames).not.toContain('get_skill');
       expect(catToolNames).not.toContain('list_brain_skillpack');
@@ -731,6 +732,90 @@ describe('request_tools opt-in packs on stdio and HTTP (B2)', () => {
     } finally {
       rmSync(regHome, { recursive: true, force: true });
     }
+  });
+
+  test('compat fails closed on unknown ceiling, legacy HTTP capabilities respect starter ceiling, and forced-cap bridge dry_run never reveals tools', async () => {
+    const pinnedAgentAuth: AuthInfo = {
+      token: 't',
+      clientId: 'gbrain_cl_agent_ceil_example',
+      principal: { kind: 'oauth_client', id: 'gbrain_cl_agent_ceil_example' },
+      scopes: ['read', 'write', 'agent'],
+      surface: 'starter',
+      effectiveSurface: 'starter',
+      surfaceSetBy: 'operator',
+      grantProfile: 'delegating-agent',
+      allowedOperations: ['get_page', 'household_due', 'policy_check'],
+    };
+    expect(grantedCompatOpsForAuth(pinnedAgentAuth, 'starter', undefined).size).toBe(0);
+    expect(grantedCompatOpsForAuth(pinnedAgentAuth, 'starter', 'starter').size).toBe(0);
+    expect([...grantedCompatOpsForAuth(pinnedAgentAuth, 'starter', 'full')].sort()).toEqual(['household_due', 'policy_check']);
+
+    const legacyHttpAuth: AuthInfo = {
+      token: 't',
+      clientId: 'legacy-token-example',
+      principal: { kind: 'legacy_token', id: 'legacy-token-example' },
+      scopes: ['read', 'write'],
+    };
+    const legacyCaps = await resolveAuthCapabilities(legacyHttpAuth, engine, { engine: 'pglite' } as GBrainConfig, { surfaceCeiling: 'starter' });
+    expect(legacyCaps.surface).toBe('starter');
+    expect(legacyCaps.available_operations).not.toContain('household_due');
+    expect(legacyCaps.available_operations).not.toContain('household_add');
+    expect(legacyCaps.available_operations).not.toContain('get_versions');
+
+    await withEnv({ GBRAIN_MCP_FORCE_SURFACE: 'starter' }, async () => {
+      const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+      const hostTools: RemoteToolDefs = {
+        server: { name: 'gbrain', version: '9.0.0.0' },
+        tools: [
+          { name: 'recall', description: 'Recall', inputSchema: { type: 'object' as const, properties: { query: { type: 'string' } } } },
+          { name: 'get_page', description: 'Read page', inputSchema: { type: 'object' as const, properties: { slug: { type: 'string' } } } },
+          { name: 'request_tools', description: 'Discover', inputSchema: { type: 'object' as const, properties: { pack: { type: 'string' }, tools: { type: 'array', items: { type: 'string' } } } } },
+        ],
+      };
+      let forwardCount = 0;
+      const bridgeCfg = {
+        engine: 'postgres',
+        remote_mcp: { issuer_url: 'https://host.example', mcp_url: 'https://host.example/mcp', oauth_client_id: 'gbrain_cl_example', oauth_client_secret: 'secret-example' },
+      } as unknown as GBrainConfig;
+      const client = new Client({ name: 'bridge-dryrun-test', version: '1.0.0' });
+      try {
+        await startRemoteStdioBridge(bridgeCfg, {
+          surface: 'starter',
+          advertise: 'verbs',
+          transport: () => serverTransport,
+          installFatalHandlers: false,
+          lifecycle: { log: () => {}, exit: () => {}, probeWatchdog: () => false },
+          list: async () => hostTools,
+          forward: async (_cfg, toolName, args) => {
+            forwardCount++;
+            if (toolName === 'request_tools' && Array.isArray(args?.tools)) {
+              return { content: [{ type: 'text', text: JSON.stringify({ tools: [{ name: 'get_page', description: 'Read page', inputSchema: { type: 'object', properties: { slug: { type: 'string' } } } }] }) }] };
+            }
+            return { content: [{ type: 'text', text: JSON.stringify({ ok: true }) }] };
+          },
+        });
+        await client.connect(clientTransport);
+        const before = (await client.listTools()).tools.map(t => t.name);
+        expect(before).not.toContain('get_page');
+
+        const preview = await client.callTool({ name: 'request_tools', arguments: { pack: 'household', tools: ['get_page'], dry_run: true } });
+        expect(preview.isError).toBeFalsy();
+        const body = JSON.parse((preview.content as Array<{ text: string }>)[0]!.text);
+        expect(body.dry_run).toBe(true);
+        expect(body.enabled).toBe(false);
+        expect(forwardCount).toBe(0);
+
+        const afterPackDryRun = (await client.listTools()).tools.map(t => t.name);
+        expect(afterPackDryRun).not.toContain('get_page');
+
+        const toolsDryRun = await client.callTool({ name: 'request_tools', arguments: { tools: ['get_page'], dry_run: true } });
+        expect(toolsDryRun.isError).toBeFalsy();
+        const afterToolsDryRun = (await client.listTools()).tools.map(t => t.name);
+        expect(afterToolsDryRun).not.toContain('get_page');
+      } finally {
+        await client.close().catch(() => {});
+      }
+    });
   });
 });
 

@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 348564,
-    "stdoutSha256": "6dd457410ca53da8d76cf05f04fcc8643d7298e93d8184c34bd69aec98f6e723",
+    "stdoutBytes": 348878,
+    "stdoutSha256": "2c9ce5061a8822b379faeb885c862106a20c83a18e2f61da5214e66b4dbbd435",
     "toolNames": [
       "remember",
       "entity",
@@ -7313,6 +7313,8 @@
         "mutating": true,
         "name": "request_tools",
         "parameters": {
+          "area": "string?",
+          "detail": "string?",
           "pack": "string?",
           "surface": "string?",
           "tools": "array?"
@@ -7320,6 +7322,18 @@
         "required_scopes": [],
         "schema": {
           "properties": {
+            "area": {
+              "description": "Area.",
+              "type": "string"
+            },
+            "detail": {
+              "description": "Level.",
+              "enum": [
+                "summary",
+                "full"
+              ],
+              "type": "string"
+            },
             "pack": {
               "description": "Opt-in pack.",
               "enum": [
@@ -7330,7 +7344,7 @@
               "type": "string"
             },
             "surface": {
-              "description": "Surface.",
+              "description": "New surface.",
               "enum": [
                 "verbs",
                 "starter",

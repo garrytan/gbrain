@@ -6669,7 +6669,21 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
           "starter",
           "full"
         ],
-        "description": "Surface."
+        "description": "New surface."
+      },
+      "area": {
+        "type": "string",
+        "description": "Area.",
+        "fullSurfaceOnly": true
+      },
+      "detail": {
+        "type": "string",
+        "enum": [
+          "summary",
+          "full"
+        ],
+        "description": "Level.",
+        "fullSurfaceOnly": true
       }
     },
     "scope": "read",

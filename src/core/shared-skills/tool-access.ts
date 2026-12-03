@@ -11,9 +11,10 @@ export async function sharedSkillToolAccess(ctx: OperationContext): Promise<stri
   const scopes = ctx.auth?.scopes ?? currentVerifiedLocalWriter()?.grant.scopes ?? [];
   const grant = ctx.auth?.allowedOperations ?? currentVerifiedLocalWriter()?.grant.operations;
   const effectiveSurface = ctx.auth?.effectiveSurface ?? ctx.stdioSurface?.surface ?? 'full';
+  const ceiling = ctx.surfaceCeiling ?? (ctx.transport ? undefined : 'full');
   const extraOps = ctx.stdioSurface
     ? ctx.stdioSurface.enabledPackOps
-    : grantedCompatOpsForAuth(ctx.auth, effectiveSurface, ctx.surfaceCeiling);
+    : grantedCompatOpsForAuth(ctx.auth, effectiveSurface, ceiling);
   const surface = allowedOpNames(operations, effectiveSurface, undefined, extraOps);
   const sessionAllowed = ctx.stdioSurface?.allowedOps;
   const disabled = await disabledOpsForPublishGates(ctx.engine, ctx.config, { transport: ctx.transport });

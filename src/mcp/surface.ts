@@ -280,8 +280,7 @@ export function grantedCompatOpsForAuth(
   surface: McpSurface,
   ceiling?: McpSurface,
 ): ReadonlySet<string> {
-  if (surface !== 'starter') return EMPTY_OP_SET;
-  if (ceiling !== undefined && ceiling !== 'full') return EMPTY_OP_SET;
+  if (surface !== 'starter' || ceiling !== 'full') return EMPTY_OP_SET;
   const forced = readForceSurfaceEnv();
   if (forced && forced !== 'full') return EMPTY_OP_SET;
   if (!auth || !Array.isArray(auth.allowedOperations) || auth.allowedOperations.length === 0) return EMPTY_OP_SET;
@@ -394,6 +393,10 @@ export const STARTER_CALLABLE_PARAMS: Readonly<Record<string, Readonly<Record<st
   context_pack: {
     source_id: THIN_SOURCE, prefer_source_id: THIN_SOURCE,
     profile: 'The brain-ops skill names it and gbrain profile on a thin client sends it; it adds only the caller\'s own profile, read at the caller\'s scope.',
+  },
+  request_tools: {
+    area: 'The request_tools {} catalog note names {area: "name"} to drill into one area; it only narrows the caller-visible catalog.',
+    detail: 'The request_tools {} catalog note names {detail: "full"} for per-tool summaries; it only expands summaries of the same caller-visible catalog.',
   },
 };
 
