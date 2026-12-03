@@ -321,3 +321,75 @@ fn a_row_changed_at_an_older_generation_than_the_holder_leaves_the_holders_recor
     assert_eq!(record(&s), Some(6));
     assert_eq!(promoted_by(&s).as_deref(), Some("newer"));
 }
+
+/// Row `id` of guest page 7 at `default/notes/b`, replayed at `generation`.
+fn replay_other(s: &Store, generation: u64, id: u8) {
+    let other = row(&[
+        ("id", &id.to_string()),
+        ("guest_page_id", "7"),
+        ("target_source_id", "default"),
+        ("target_slug", "notes/b"),
+        ("promoted_by_kind", "cli"),
+        ("promoted_by_id", "local"),
+        ("promoted_at", "2026-01-03 03:04:05+00"),
+        ("request_id", "00000000-0000-4000-8000-000000000002"),
+    ]);
+    s.replace_relation_rows(
+        SEED,
+        "guest_promotions",
+        generation,
+        &[key(id, &[("id", &id.to_string())])],
+        &[other],
+        &[dig(id)],
+    )
+    .unwrap();
+}
+
+/// Rows 4 and 9 of `default/notes/b` as an older build left them: the record names row 9, both entries hold only their
+/// ids, and row 4 (replayed at generation `four_at`) owns no record anywhere.
+fn other_tuple_left_by_an_older_build(s: &Store, four_at: u64) {
+    replay_other(s, 2, 9);
+    replay_other(s, four_at, 4);
+    s.write(|tx| {
+        let key = promotion_key(7, "default", "notes/b");
+        let mut stored = get_json::<PromotionRecord>(&*tx, &key)?.unwrap();
+        stored.id = 9;
+        put_json(tx, &key, &stored)
+    })
+    .unwrap();
+    old_entry(s, 4);
+    old_entry(s, 9);
+}
+
+#[test]
+fn a_row_of_the_same_tuple_takes_the_record_over_a_row_with_no_tuple_from_another_promotion() {
+    let s = linked_pages();
+    other_tuple_left_by_an_older_build(&s, 3);
+    replay_by(&s, 4, 6, "six");
+    replay_by(&s, 6, 5, "five");
+    assert_eq!(record(&s), Some(5));
+    delete_row_at(&s, 10, 5);
+    assert_eq!(
+        record(&s),
+        Some(6),
+        "row 6 is the row of this tuple that lives, not row 4 of notes/b"
+    );
+    assert_eq!(promoted_by(&s).as_deref(), Some("five"));
+    assert!(holds_at(&s, "notes/b"), "rows 4 and 9 still hold notes/b");
+}
+
+#[test]
+fn a_change_to_the_surviving_row_of_a_tuple_lands_after_a_row_of_another_promotion_was_newer() {
+    let s = linked_pages();
+    other_tuple_left_by_an_older_build(&s, 9);
+    replay_by(&s, 4, 6, "six");
+    replay_by(&s, 6, 5, "five");
+    delete_row_at(&s, 7, 5);
+    replay_by(&s, 8, 6, "six changed");
+    assert_eq!(record(&s), Some(6));
+    assert_eq!(
+        promoted_by(&s).as_deref(),
+        Some("six changed"),
+        "the change to row 6 is not skipped because of row 4 of notes/b"
+    );
+}
