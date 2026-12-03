@@ -732,7 +732,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "area": "pages",
     "effect": "brain",
-    "destructive": false
+    "destructive": true
   },
   {
     "name": "purge_deleted_pages",
@@ -3057,7 +3057,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "write",
     "area": "memory",
     "effect": "brain",
-    "destructive": false
+    "destructive": true
   },
   {
     "name": "promote_guest_note",
@@ -3753,7 +3753,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "area": "skills",
     "effect": "brain",
-    "destructive": false
+    "destructive": true
   },
   {
     "name": "leave_brain",
@@ -5304,11 +5304,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "outputRedaction": {
       "exempt": "admin-scoped job introspection: job params and results are operator data, not retrieved brain text"
     },
-    "description": "Cancel a waiting, active, or delayed job. Needs admin scope.",
+    "description": "Cancel a waiting, active or delayed job you may manage (admin).",
     "params": {
       "id": {
         "type": "number",
-        "description": "Job id.",
+        "description": "ID.",
         "required": true
       }
     },
@@ -6011,7 +6011,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "area": "takes",
     "effect": "brain",
-    "destructive": false
+    "destructive": true
   },
   {
     "name": "takes_scorecard",
@@ -6481,7 +6481,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "area": "sources",
     "effect": "brain",
-    "destructive": false
+    "destructive": true
   },
   {
     "name": "sources_list",
@@ -7167,7 +7167,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "area": "chronicle",
     "effect": "brain",
-    "destructive": false
+    "destructive": true
   },
   {
     "name": "volunteer_context",
@@ -9614,12 +9614,12 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "annotations": {
       "title": "questions_pin",
-      "destructiveHint": false,
+      "destructiveHint": true,
       "idempotentHint": true
     },
     "area": "questions",
     "effect": "brain",
-    "destructive": false
+    "destructive": true
   },
   {
     "name": "questions_list",
@@ -9876,7 +9876,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "params": {},
     "scope": "write",
     "annotations": {
-      "destructiveHint": false,
+      "destructiveHint": true,
       "idempotentHint": true
     },
     "cliHints": {
@@ -9885,7 +9885,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "area": "onboarding",
     "effect": "brain",
-    "destructive": false
+    "destructive": true
   },
   {
     "name": "propose_jobs",

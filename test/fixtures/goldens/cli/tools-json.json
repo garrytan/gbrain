@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 348452,
-    "stdoutSha256": "4c96a6b113caa41e90eecfa806482d04e3e6556d126e40f70900aeb66eb65370",
+    "stdoutBytes": 348451,
+    "stdoutSha256": "0ef8c24f27c4e1558bd626419595928e8dbaeb964b61edc86b5490a5fa7c903a",
     "toolNames": [
       "remember",
       "entity",
@@ -5818,7 +5818,7 @@
         "scope": "admin"
       },
       {
-        "description": "Cancel a waiting, active, or delayed job. Needs admin scope.",
+        "description": "Cancel a waiting, active or delayed job you may manage (admin).",
         "idempotent": false,
         "local_only": false,
         "mutating": true,
@@ -5830,7 +5830,7 @@
         "schema": {
           "properties": {
             "id": {
-              "description": "Job id.",
+              "description": "ID.",
               "type": "number"
             }
           },
