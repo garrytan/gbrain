@@ -2707,4 +2707,264 @@ describe('14. Ex 14 hardening regressions (all 16 items)', () => {
     expect(preregMd).toContain('L2-hybrid');
     expect(preregMd).toContain('cross-tier slope interaction');
   });
+
+  test('Opus review B1/B2/B3: resume retries reader_error, preserves persisted receipts/invariants when skipping stores, and safety_stops excludes context_overflow/reader_error', async () => {
+    // B3: context_overflow and transient reader_error with failure_class='provider_refusal' must NOT inflate safety_stops.
+    const mkRow = (
+      id: string,
+      outcome: string,
+      stop_reason: string,
+      failure_class: BlmPaidItemRecord['failure_class'],
+      error?: string,
+    ): BlmPaidItemRecord => ({
+      question_id: id,
+      stratum: 'S1',
+      arm: 'baseline-full-context',
+      reader: 'anthropic:claude-opus-5-5',
+      outcome,
+      stop_reason,
+      ...(error ? { error } : {}),
+      turns: 1,
+      physical_tool_calls: 0,
+      evidence_tokens_delivered: 0,
+      hit_evidence_cap: false,
+      deterministic_score: 0,
+      final_score: 0,
+      failure_class,
+      reason: outcome,
+      citation_precision: 0,
+      citation_recall: 0,
+      gold_mentioned: false,
+      sufficient_evidence_delivered: false,
+      latency_ms: 10,
+      canonical_value: null,
+      abstained: null,
+      expected_answer: 'x',
+    });
+    const b3Stats = summarizeBlmArmReaderStats([
+      mkRow('q-ctx', 'context_overflow', 'context_overflow', 'provider_refusal', 'prompt too long'),
+      mkRow('q-err', 'reader_error', 'provider_error', 'provider_refusal', 'HTTP 500 internal server error'),
+      mkRow('q-safe', 'safety_stop', 'refusal', 'provider_refusal', 'refused by safety policy'),
+      mkRow('q-cf', 'reader_error', 'provider_error', 'provider_refusal', 'blocked by content_filter'),
+    ]);
+    const b3Row = b3Stats['baseline-full-context | anthropic:claude-opus-5-5']!;
+    expect(b3Row.safety_stops).toBe(2);
+    expect(b3Row.excluded_by_outcome.reader_error).toBe(2);
+
+    // B1 + B2: Run with transient HTTP 500 reader_error -> resume MUST re-call reader and succeed.
+    // Then verify store-skipping resume preserves persisted L1/S7 receipts and fails closed on corrupt/violated S7 meta.
+    const prevTestFetch = globalThis.fetch;
+    globalThis.fetch = Object.assign(
+      async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = input instanceof Request ? input.url : String(input);
+        if (/^(file|data|blob):/.test(url) || /^http:\/\/127\.0\.0\.1:\d+\//.test(url)) {
+          return realFetch(input, init);
+        }
+        blockedOutboundUrls.push(url);
+        throw new Error('keyless stub test refused non-loopback fetch: ' + url);
+      },
+      { preconnect: () => {} },
+    ) as typeof fetch;
+
+    const stub = await startStubUpstream();
+    let failReader = true;
+    stub.respond('anthropic.messages', req => {
+      const tools = (req.body.tools ?? []) as Array<{ name: string }>;
+      if (tools.some(t => t.name === 'record_l1_window')) {
+        return {
+          status: 200,
+          body: {
+            id: 'msg_b12_l1', type: 'message', role: 'assistant', model: req.model,
+            content: [{ type: 'tool_use', id: 'tu_b12_l1', name: 'record_l1_window', input: { entities: [], claims: [], session_cards: [] } }],
+            stop_reason: 'tool_use', stop_sequence: null,
+            usage: { input_tokens: 40, output_tokens: 15 },
+          },
+        };
+      }
+      if (failReader) {
+        return {
+          status: 422,
+          body: { type: 'error', error: { type: 'invalid_request_error', message: 'simulated provider failure' } },
+        };
+      }
+      const msgs = (req.body.messages ?? []) as Array<{ role: string; content: unknown }>;
+      const hasToolResult = msgs.some(m => Array.isArray(m.content) && m.content.some((b: any) => b?.type === 'tool_result'));
+      if (!hasToolResult) {
+        return {
+          status: 200,
+          body: {
+            id: 'msg_b12_1', type: 'message', role: 'assistant', model: req.model,
+            content: [{ type: 'tool_use', id: 'tu_b12_1', name: 'l1_list_sessions', input: { limit: 1 } }],
+            stop_reason: 'tool_use', stop_sequence: null,
+            usage: { input_tokens: 60, output_tokens: 15 },
+          },
+        };
+      }
+      return {
+        status: 200,
+        body: {
+          id: 'msg_b12_2', type: 'message', role: 'assistant', model: req.model,
+          content: [{ type: 'tool_use', id: 'tu_b12_2', name: 'submit_answer', input: {
+            canonical_value: 'recovered value',
+            abstained: false,
+            answer_prose: 'Recovered after retry.',
+            cited_sessions: ['blm-b12-s001'],
+          } }],
+          stop_reason: 'tool_use', stop_sequence: null,
+          usage: { input_tokens: 70, output_tokens: 20 },
+        },
+      };
+    });
+
+    const bDir = join(tmpRoot, 'opus-b12');
+    const ledgerPath = join(bDir, 'ledger.sqlite');
+    const outDir = join(bDir, 'out');
+    const storeDir = join(bDir, 'stores');
+    const w = generateBlmWorld({ worldId: 'blm-b12', split: 'dev', sessionCount: 10, targetTokensPerSession: 140 });
+    initLedger({ ledgerPath, programCapUsd: 20, reason: 'opus review B1/B2 test' });
+    const stubEnv = { ANTHROPIC_API_KEY: 'stub-a', OPENAI_API_KEY: 'stub-o', BRAINBENCH_BUDGET_LEDGER: ledgerPath };
+
+    try {
+      // Run 1: transient reader_error -> NOT persisted to submissions.ndjson; ok=false.
+      const r1 = BudgetRun.open({ runner: 'blm-b12-r1', budgetUsd: 2, ledgerPath });
+      const res1 = await runBlmPaid({
+        argv: ['--paid', '--budget-run-id', r1.runId, '--paid-window', 'w-b12', '--window-cap-usd', '20'],
+        outputDir: outDir,
+        storeDir,
+        world: w,
+        readers: ['anthropic:claude-opus-5-5'],
+        arms: ['L1-no-L2'],
+        strata: ['S1'],
+        maxQuestions: 1,
+        env: stubEnv,
+        upstreams: stub.upstreams,
+        allowCompactStubWorld: true,
+      });
+      r1.close();
+      expect(res1.ok).toBe(false);
+      expect(res1.items[0]!.outcome).toBe('reader_error');
+      expect(existsSync(res1.submissions_path)).toBe(false);
+      expect(res1.l1_receipt).not.toBeNull();
+
+      // Run 2 (B1): --resume MUST call reader again and succeed!
+      failReader = false;
+      const reqsBeforeRetry = stub.requests.length;
+      const r2 = BudgetRun.open({ runner: 'blm-b12-r2', budgetUsd: 2, ledgerPath });
+      const res2 = await runBlmPaid({
+        argv: ['--paid', '--budget-run-id', r2.runId, '--paid-window', 'w-b12', '--window-cap-usd', '20'],
+        outputDir: outDir,
+        storeDir,
+        world: w,
+        readers: ['anthropic:claude-opus-5-5'],
+        arms: ['L1-no-L2'],
+        strata: ['S1'],
+        maxQuestions: 1,
+        resume: true,
+        reuseStores: true,
+        env: stubEnv,
+        upstreams: stub.upstreams,
+        allowCompactStubWorld: true,
+      });
+      r2.close();
+      expect(stub.requests.length).toBeGreaterThan(reqsBeforeRetry);
+      expect(res2.ok).toBe(true);
+      expect(res2.items).toHaveLength(1);
+      expect(res2.items[0]!.outcome).toBe('scored');
+      expect(res2.l1_receipt).not.toBeNull();
+
+      // Run 3 (B2): store-skipping --resume (0 remaining cells) MUST preserve l1_receipt on summary.json!
+      const reqsBeforeSkip = stub.requests.length;
+      const r3 = BudgetRun.open({ runner: 'blm-b12-r3', budgetUsd: 2, ledgerPath });
+      const res3 = await runBlmPaid({
+        argv: ['--paid', '--budget-run-id', r3.runId, '--paid-window', 'w-b12', '--window-cap-usd', '20'],
+        outputDir: outDir,
+        storeDir,
+        world: w,
+        readers: ['anthropic:claude-opus-5-5'],
+        arms: ['L1-no-L2'],
+        strata: ['S1'],
+        maxQuestions: 1,
+        resume: true,
+        reuseStores: true,
+        env: stubEnv,
+        upstreams: stub.upstreams,
+        allowCompactStubWorld: true,
+      });
+      r3.close();
+      expect(stub.requests.length).toBe(reqsBeforeSkip);
+      expect(res3.ok).toBe(true);
+      expect(res3.l1_receipt?.l1_sha256).toBe(res2.l1_receipt?.l1_sha256);
+
+      // Run 4 (B2 fail-closed): if persisted L1 receipt is missing on store-skipping resume, ok MUST be false!
+      rmSync(join(storeDir, 'track-a', 'l1-build-receipt.json'), { force: true });
+      const r4 = BudgetRun.open({ runner: 'blm-b12-r4', budgetUsd: 2, ledgerPath });
+      const res4 = await runBlmPaid({
+        argv: ['--paid', '--budget-run-id', r4.runId, '--paid-window', 'w-b12', '--window-cap-usd', '20'],
+        outputDir: outDir,
+        storeDir,
+        world: w,
+        readers: ['anthropic:claude-opus-5-5'],
+        arms: ['L1-no-L2'],
+        strata: ['S1'],
+        maxQuestions: 1,
+        resume: true,
+        reuseStores: true,
+        env: stubEnv,
+        upstreams: stub.upstreams,
+        allowCompactStubWorld: true,
+      });
+      r4.close();
+      expect(res4.l1_receipt).toBeNull();
+      expect(res4.ok).toBe(false);
+
+      // Run 5 (B2 S7 fail-closed): store-skipping resume with violated s7-clone-meta.json (late_facts_extracted=1) keeps ok=false!
+      const s7Out = join(bDir, 'out-s7');
+      const s7Store = join(bDir, 'stores-s7');
+      mkdirSync(join(s7Store, 's7-stale-clone'), { recursive: true });
+      mkdirSync(s7Out, { recursive: true });
+      const s7q = w.questions.find(q => q.stratum === 'S7')!;
+      writeFileSync(join(s7Out, 'run-meta.json'), readFileSync(join(outDir, 'run-meta.json'), 'utf8'));
+      const settledS7Item: BlmPaidItemRecord = {
+        ...res2.items[0]!,
+        question_id: s7q.question_id,
+        stratum: 'S7',
+        arm: 'gbrain-f6-s7-stale',
+        outcome: 'scored',
+        final_score: 1,
+      };
+      writeFileSync(join(s7Out, 'items.ndjson'), JSON.stringify(settledS7Item) + '\n');
+      writeFileSync(join(s7Store, 's7-stale-clone', 's7-clone-meta.json'), JSON.stringify({
+        world_id: w.world_id,
+        stream_sha256: res2.stream_sha256,
+        early_facts_count: 10,
+        stale_facts_count: 10,
+        late_pages_searchable: true,
+        late_facts_extracted: 1,
+        temporal_coverage: null,
+      }) + '\n');
+      const r5 = BudgetRun.open({ runner: 'blm-b12-r5', budgetUsd: 2, ledgerPath });
+      const res5 = await runBlmPaid({
+        argv: ['--paid', '--budget-run-id', r5.runId, '--paid-window', 'w-b12', '--window-cap-usd', '20'],
+        outputDir: s7Out,
+        storeDir: s7Store,
+        world: w,
+        readers: ['anthropic:claude-opus-5-5'],
+        arms: [],
+        includeS7Stale: true,
+        strata: ['S7'],
+        maxQuestions: 1,
+        resume: true,
+        reuseStores: true,
+        env: stubEnv,
+        upstreams: stub.upstreams,
+        allowCompactStubWorld: true,
+      });
+      r5.close();
+      expect(res5.s7_clone?.late_facts_extracted).toBe(1);
+      expect(res5.ok).toBe(false);
+    } finally {
+      await stub.close();
+      globalThis.fetch = prevTestFetch;
+    }
+  }, { timeout: 60_000 });
 });

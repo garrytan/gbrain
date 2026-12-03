@@ -862,7 +862,10 @@ export function summarizeBlmArmReaderStats(items: readonly BlmPaidItemRecord[]):
     const excludedBudgetNotRun = grp.filter(g => g.outcome === 'budget_not_run').length;
     const excluded = excludedReaderError + excludedJudgeError + excludedBudgetNotRun;
     const safetyStops = grp.filter(
-      g => g.outcome === 'safety_stop' || g.stop_reason === 'refusal' || g.stop_reason === 'content_filter' || g.failure_class === 'provider_refusal',
+      g => g.outcome === 'safety_stop'
+        || g.stop_reason === 'refusal'
+        || g.stop_reason === 'content_filter'
+        || /\b(content_filter|safety_stop|safety filter|policy_refusal|cyber_policy)\b/i.test(g.error ?? ''),
     ).length;
     const turnCaps = grp.filter(g => g.outcome === 'turn_cap' || g.stop_reason === 'turn_cap').length;
     const correct = eligible.reduce((s, g) => s + g.final_score, 0);
@@ -1122,6 +1125,11 @@ export async function runBlmPaid(opts: RunBlmPaidOptions): Promise<RunBlmPaidRes
       window_unit: guard.window.unit,
     }) + '\n');
   } catch (err) {
+    if (lockFd !== null) {
+      try { closeSync(lockFd); } catch {}
+      try { rmSync(lockPath, { force: true }); } catch {}
+      lockFd = null;
+    }
     const code = (err as NodeJS.ErrnoException)?.code;
     if (code === 'EEXIST') {
       let holder = '';
@@ -1199,7 +1207,12 @@ export async function runBlmPaid(opts: RunBlmPaidOptions): Promise<RunBlmPaidRes
       for (const line of rawExistingSubs.split('\n')) {
         if (!line.trim()) continue;
         const parsed = JSON.parse(line) as BlmPersistedSubmission;
-        if (parsed.cell_key && parsed.answer) {
+        if (
+          parsed.cell_key
+          && parsed.answer
+          && parsed.answer.outcome !== 'reader_error'
+          && parsed.answer.outcome !== 'budget_not_run'
+        ) {
           savedSubmissions.set(parsed.cell_key, parsed.answer);
         }
       }
@@ -1279,6 +1292,14 @@ export async function runBlmPaid(opts: RunBlmPaidOptions): Promise<RunBlmPaidRes
 
     const receipts = new AttemptReceipts(attemptsPath, `blm-${guard.window.unit}`);
     const trackASet = new Set<string>(BLM_TRACK_A_ARMS);
+    const priorSummary = opts.resume && existsSync(summaryPath)
+      ? (() => { try { return JSON.parse(readFileSync(summaryPath, 'utf8')) as Partial<RunBlmPaidResult>; } catch { return null; } })()
+      : null;
+    const scheduledArms = new Set<string>(orderedPairs.map(p => p.cell.arm));
+    const scheduleHasL1 = scheduledArms.has('L1-no-L2') || scheduledArms.has('L1+L2-pointers') || scheduledArms.has('L1+L2-full');
+    const scheduleHasGbRaw = scheduledArms.has('gbrain-raw');
+    const scheduleHasGbF6 = scheduledArms.has('gbrain-f6');
+    const scheduleHasS7Stale = scheduledArms.has('gbrain-f6-s7-stale');
     const remainingReaderArms = new Set<string>(pairsNeedingReader.map(p => p.cell.arm));
     const needsTrackA = [...remainingReaderArms].some(a => trackASet.has(a));
     const needEmbeddings = remainingReaderArms.has('L2-hybrid') || remainingReaderArms.has('L1+L2-full');
@@ -1538,7 +1559,8 @@ export async function runBlmPaid(opts: RunBlmPaidOptions): Promise<RunBlmPaidRes
               });
             });
             // Persist completed paid reader submission BEFORE invoking S8 prose judge so --resume never re-bills the reader.
-            if (ans.outcome !== 'budget_not_run') {
+            // Never persist reader_error or budget_not_run so --resume genuinely retries transient provider errors.
+            if (ans.outcome !== 'budget_not_run' && ans.outcome !== 'reader_error') {
               const subRec: BlmPersistedSubmission = {
                 schema_version: 'blm-submission/v1',
                 cell_key: cellKey,
@@ -1668,13 +1690,86 @@ export async function runBlmPaid(opts: RunBlmPaidOptions): Promise<RunBlmPaidRes
     const hardFailureItems = effectiveItems.filter(
       i => i.outcome === 'budget_not_run' || i.outcome === 'reader_error' || i.outcome === 'judge_error',
     ).length;
-    const trackBInvariantsOk = (!gbRaw || gbRaw.populationReceipt.segment_verification.ok)
-      && (!gbF6 || gbF6.populationReceipt.segment_verification.ok)
-      && (!s7Clone || (
-        s7Clone.early_facts_count > 0
-        && s7Clone.late_pages_searchable
-        && s7Clone.late_facts_extracted === 0
-        && s7Clone.stale_facts_count === s7Clone.early_facts_count
+    const readSavedJson = <T>(p: string): T | null => {
+      if (!existsSync(p)) return null;
+      try { return JSON.parse(readFileSync(p, 'utf8')) as T; } catch { return null; }
+    };
+
+    let resolvedL1Receipt: L1BuildReceipt | null = stores?.l1_receipt ?? null;
+    if (!resolvedL1Receipt && scheduleHasL1) {
+      const savedL1 = readSavedJson<L1BuildReceipt>(join(baseStoreDir, 'track-a', 'l1-build-receipt.json'));
+      const savedMeta = readSavedJson<{ stream_sha256?: string }>(join(baseStoreDir, 'track-a', 'build-meta.json'));
+      if (
+        savedL1
+        && savedMeta?.stream_sha256 === streamSha
+        && savedL1.budget_pct === l1BudgetPct
+        && savedL1.writer_model === l1Writer
+      ) {
+        resolvedL1Receipt = savedL1;
+      }
+    }
+
+    let resolvedGbRawReceipt: PopulationReceipt | null = gbRaw?.populationReceipt ?? null;
+    if (!resolvedGbRawReceipt && scheduleHasGbRaw) {
+      const savedRaw = readSavedJson<PopulationReceipt>(join(baseStoreDir, 'gbrain-raw', 'population-receipt.json'));
+      if (savedRaw && savedRaw.world_id === world.world_id && savedRaw.stream_sha256 === streamSha) {
+        resolvedGbRawReceipt = savedRaw;
+      }
+    }
+
+    let resolvedGbF6Receipt: PopulationReceipt | null = gbF6?.populationReceipt ?? null;
+    if (!resolvedGbF6Receipt && scheduleHasGbF6) {
+      const savedF6 = readSavedJson<PopulationReceipt>(join(baseStoreDir, 'gbrain-f6', 'population-receipt.json'));
+      if (savedF6 && savedF6.world_id === world.world_id && savedF6.stream_sha256 === streamSha) {
+        resolvedGbF6Receipt = savedF6;
+      }
+    }
+
+    let resolvedS7Clone: RunBlmPaidResult['s7_clone'] = s7Clone
+      ? {
+        early_session_count: s7Clone.early_session_count,
+        late_session_count: s7Clone.late_session_count,
+        early_facts_count: s7Clone.early_facts_count,
+        stale_facts_count: s7Clone.stale_facts_count,
+        late_pages_searchable: s7Clone.late_pages_searchable,
+        late_facts_extracted: s7Clone.late_facts_extracted,
+        temporal_coverage: s7Clone.temporal_coverage,
+        entity_view_miss_count: s7Clone.entityViewMisses.length,
+      }
+      : null;
+    if (!resolvedS7Clone && scheduleHasS7Stale) {
+      const savedS7 = readSavedJson<{
+        world_id?: string;
+        stream_sha256?: string;
+        early_facts_count?: number;
+        stale_facts_count?: number;
+        late_pages_searchable?: boolean;
+        late_facts_extracted?: number;
+        temporal_coverage?: PopulationReceipt['temporal_coverage'];
+      }>(join(baseStoreDir, 's7-stale-clone', 's7-clone-meta.json'));
+      if (savedS7 && savedS7.world_id === world.world_id && savedS7.stream_sha256 === streamSha) {
+        resolvedS7Clone = {
+          early_session_count: world.sessions.filter(s => s.phase === 'early').length,
+          late_session_count: world.sessions.filter(s => s.phase === 'late').length,
+          early_facts_count: Number(savedS7.early_facts_count ?? 0),
+          stale_facts_count: Number(savedS7.stale_facts_count ?? 0),
+          late_pages_searchable: Boolean(savedS7.late_pages_searchable),
+          late_facts_extracted: Number(savedS7.late_facts_extracted ?? -1),
+          temporal_coverage: savedS7.temporal_coverage ?? null,
+          entity_view_miss_count: Number(priorSummary?.s7_clone?.entity_view_miss_count ?? 0),
+        };
+      }
+    }
+
+    const trackBInvariantsOk = (!scheduleHasL1 || resolvedL1Receipt !== null)
+      && (!scheduleHasGbRaw || Boolean(resolvedGbRawReceipt?.segment_verification?.ok))
+      && (!scheduleHasGbF6 || Boolean(resolvedGbF6Receipt?.segment_verification?.ok))
+      && (!scheduleHasS7Stale || Boolean(
+        resolvedS7Clone
+        && resolvedS7Clone.early_facts_count > 0
+        && resolvedS7Clone.late_pages_searchable
+        && resolvedS7Clone.late_facts_extracted === 0
+        && resolvedS7Clone.stale_facts_count === resolvedS7Clone.early_facts_count,
       ));
 
     const ok = !budgetExhausted
@@ -1718,21 +1813,10 @@ export async function runBlmPaid(opts: RunBlmPaidOptions): Promise<RunBlmPaidRes
       session_provider_requests: proxyStats.total.requests,
       budget_exhausted: budgetExhausted,
       budget_refusal: budgetRefusal,
-      l1_receipt: stores?.l1_receipt ?? null,
-      gbrain_raw_receipt: gbRaw?.populationReceipt ?? null,
-      gbrain_f6_receipt: gbF6?.populationReceipt ?? null,
-      s7_clone: s7Clone
-        ? {
-          early_session_count: s7Clone.early_session_count,
-          late_session_count: s7Clone.late_session_count,
-          early_facts_count: s7Clone.early_facts_count,
-          stale_facts_count: s7Clone.stale_facts_count,
-          late_pages_searchable: s7Clone.late_pages_searchable,
-          late_facts_extracted: s7Clone.late_facts_extracted,
-          temporal_coverage: s7Clone.temporal_coverage,
-          entity_view_miss_count: s7Clone.entityViewMisses.length,
-        }
-        : null,
+      l1_receipt: resolvedL1Receipt,
+      gbrain_raw_receipt: resolvedGbRawReceipt,
+      gbrain_f6_receipt: resolvedGbF6Receipt,
+      s7_clone: resolvedS7Clone,
       by_arm_reader: byArmReader,
       proxy_stats: proxyStats,
       ledger_committed_usd: st.run?.committed_usd ?? null,
