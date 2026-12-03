@@ -97,11 +97,11 @@ export interface HumanTerminalProbe {
 
 /**
  * True when output written to `streamIsTTY` reaches an interactive human
- * terminal rather than a pipe, capture, or agent harness. Unlike
+ * terminal rather than a pipe, capture, CI runner, or agent harness. Unlike
  * `isInteractive()` (which gates stdin prompts), a human viewing a TTY with
- * redirected stdin or `CI=1` still gets plain output without `[AGENT]` blocks,
- * while any agent marker (Claude Code, Codex, OpenClaw, gbrain's own agent
- * children, delegated serve calls) or explicit `GBRAIN_AGENT_OUTPUT=1` /
+ * redirected stdin still gets plain output without `[AGENT]` blocks, while
+ * `CI`, any agent marker (Claude Code, Codex, OpenClaw, gbrain's own agent
+ * children, delegated serve calls), or explicit `GBRAIN_AGENT_OUTPUT=1` /
  * `GBRAIN_NON_INTERACTIVE=1` preserves agent directives.
  */
 export function isHumanTerminal(probe: HumanTerminalProbe = {}): boolean {
@@ -111,6 +111,7 @@ export function isHumanTerminal(probe: HumanTerminalProbe = {}): boolean {
   if (truthy(env.GBRAIN_AGENT_OUTPUT)) return false;
   if (truthy(env.GBRAIN_NON_INTERACTIVE)) return false;
   if (truthy(env.GBRAIN_INTERACTIVE)) return true;
+  if (truthy(env.CI)) return false;
   return ownerWriteAgentMarker(probe.env) === null;
 }
 

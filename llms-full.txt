@@ -3295,7 +3295,7 @@ A line starting `[gbrain degraded: ` is the [degraded stamp](#degraded-stamp) (s
 
 ## Interactivity and stdin
 
-gbrain prompts only when stdin and stdout are TTYs, `CI` is unset, and no agent marker is set (`CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `CODEX_SANDBOX`, `CODEX_CI`, `OPENCODE`, `OPENCODE_PID`). Human TTYs (target stream is a TTY, no agent marker, `GBRAIN_AGENT_OUTPUT`/`GBRAIN_NON_INTERACTIVE` unset) omit `[AGENT]`/`[SHOW USER]` tags.
+gbrain prompts only when stdin and stdout are TTYs, `CI` is unset, and no agent marker is set (`CLAUDECODE`, `CLAUDE_CODE_ENTRYPOINT`, `CODEX_SANDBOX`, `CODEX_CI`, `OPENCODE`, `OPENCODE_PID`). Human TTYs (target stream is a TTY, `CI` unset, no agent marker, `GBRAIN_AGENT_OUTPUT`/`GBRAIN_NON_INTERACTIVE` unset) omit `[AGENT]`/`[SHOW USER]` tags.
 
 | Variable | Effect |
 |---|---|

@@ -46,14 +46,14 @@ describe('isHumanTerminal classification', () => {
     expect(isHumanTerminal({ streamIsTTY: false, env: { GBRAIN_INTERACTIVE: '1' } })).toBe(false);
   });
 
-  test('true on a clean human TTY, including under CI=1 and human shell vars', () => {
+  test('true on a clean human TTY, including with human shell vars', () => {
     expect(isHumanTerminal({ streamIsTTY: true, env: {} })).toBe(true);
-    expect(isHumanTerminal({ streamIsTTY: true, env: { CI: '1' } })).toBe(true);
     expect(isHumanTerminal({ streamIsTTY: true, env: { CODEX_HOME: '/home/alice/.codex', OPENCLAW_HOME: '/home/alice/.openclaw' } })).toBe(true);
   });
 
-  test('false on a TTY when any agent marker or override is set', () => {
+  test('false on a TTY when CI, any agent marker, or override is set', () => {
     for (const [k, v] of [
+      ['CI', '1'],
       ['CLAUDECODE', '1'],
       ['CLAUDE_CODE_ENTRYPOINT', 'cli'],
       ['CODEX_SANDBOX', '1'],
@@ -73,9 +73,10 @@ describe('isHumanTerminal classification', () => {
     }
   });
 
-  test('GBRAIN_AGENT_OUTPUT=1 wins over GBRAIN_INTERACTIVE=1; GBRAIN_INTERACTIVE=1 overrides agent marker', () => {
+  test('GBRAIN_AGENT_OUTPUT=1 wins over GBRAIN_INTERACTIVE=1; GBRAIN_INTERACTIVE=1 overrides CI and agent marker', () => {
     expect(isHumanTerminal({ streamIsTTY: true, env: { GBRAIN_INTERACTIVE: '1', GBRAIN_AGENT_OUTPUT: '1' } })).toBe(false);
     expect(isHumanTerminal({ streamIsTTY: true, env: { CLAUDECODE: '1', GBRAIN_INTERACTIVE: '1' } })).toBe(true);
+    expect(isHumanTerminal({ streamIsTTY: true, env: { CI: '1', GBRAIN_INTERACTIVE: '1' } })).toBe(true);
   });
 
   test('delegated serve agent marker forces non-human terminal when env is ambient', async () => {
@@ -269,6 +270,7 @@ describe('lossless human renderers', () => {
       "process.stderr.write(JSON.stringify({ before, afterPipedStderr, afterTtyStderr }));",
     ].join('\n');
     const env = hermeticChildEnv();
+    delete env.CI;
     const res = Bun.spawnSync([process.execPath, '-e', script], {
       cwd: REPO_ROOT,
       env,
@@ -348,7 +350,7 @@ describePty('real PTY vs non-TTY [AGENT] suppression', () => {
           GBRAIN_SKIP_STARTUP_HOOKS: '1',
           GBRAIN_NO_AUTOPILOT_INSTALL: '1',
         },
-        dropEnv: ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CODEX_SANDBOX', 'CODEX_CI', 'OPENCODE', 'OPENCODE_PID', 'GBRAIN_AGENT_OUTPUT', 'GBRAIN_NON_INTERACTIVE'],
+        dropEnv: ['CI', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CODEX_SANDBOX', 'CODEX_CI', 'OPENCODE', 'OPENCODE_PID', 'GBRAIN_AGENT_OUTPUT', 'GBRAIN_NON_INTERACTIVE'],
         timeoutMs: 120_000,
       });
       try {
@@ -369,7 +371,7 @@ describePty('real PTY vs non-TTY [AGENT] suppression', () => {
           GBRAIN_SKIP_STARTUP_HOOKS: '1',
           GBRAIN_NO_AUTOPILOT_INSTALL: '1',
         },
-        dropEnv: ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CODEX_SANDBOX', 'CODEX_CI', 'OPENCODE', 'OPENCODE_PID', 'GBRAIN_AGENT_OUTPUT', 'GBRAIN_NON_INTERACTIVE'],
+        dropEnv: ['CI', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CODEX_SANDBOX', 'CODEX_CI', 'OPENCODE', 'OPENCODE_PID', 'GBRAIN_AGENT_OUTPUT', 'GBRAIN_NON_INTERACTIVE'],
         timeoutMs: 120_000,
       });
       try {
