@@ -475,3 +475,121 @@ fn a_marked_promotion_is_held_again_when_its_last_row_with_no_tuple_is_stored_ag
     assert!(!unproven(&s));
     assert_eq!(promoted_by(&s).as_deref(), Some("six again"));
 }
+
+// ---- the optional mark (`PromotionRecord::holder_unproven`) is harmless ---------------------------------------------
+// The stored-bytes, read-out and older-build proofs of the record itself are in `guest_promotions/holder_unproven_tests.rs`.
+
+/// What 345113728f's seed import stored for the row `promotion_row("5", Some(request))` (the commit before the field,
+/// from a temporary test run in a detached worktree of it).
+const OLD_SEED_WITH_REQUEST: &str = r#"{"id":5,"promoted_by_kind":"cli","promoted_by_id":"local","promoted_at_us":1767409445000000,"request_id":"00000000-0000-4000-8000-000000000002"}"#;
+/// The same for the row `promotion_row("6", None)`.
+const OLD_SEED_NO_REQUEST: &str = r#"{"id":6,"promoted_by_kind":"cli","promoted_by_id":"local","promoted_at_us":1767409445000000}"#;
+
+fn promotion_row(id: &str, request: Option<&str>) -> SeedRow {
+    let mut pairs = vec![
+        ("id", id),
+        ("guest_page_id", "7"),
+        ("target_source_id", "default"),
+        ("target_slug", SLUG),
+        ("promoted_by_kind", "cli"),
+        ("promoted_by_id", "local"),
+        ("promoted_at", "2026-01-03 03:04:05+00"),
+    ];
+    if let Some(request) = request {
+        pairs.push(("request_id", request));
+    }
+    row(&pairs)
+}
+
+fn stored_bytes(s: &Store) -> String {
+    let bytes = s
+        .read()
+        .unwrap()
+        .get(&promotion_key(7, "default", SLUG))
+        .unwrap()
+        .unwrap();
+    String::from_utf8(bytes).unwrap()
+}
+
+/// Sets or clears the mark of the record at the tuple, as a stored row would.
+fn set_mark(s: &Store, marked: bool) {
+    s.write(|tx| {
+        let key = promotion_key(7, "default", SLUG);
+        let mut stored = get_json::<PromotionRecord>(&*tx, &key)?.unwrap();
+        stored.holder_unproven = marked;
+        put_json(tx, &key, &stored)
+    })
+    .unwrap();
+}
+
+#[test]
+fn the_seed_import_stores_the_bytes_the_build_before_the_mark_wrote() {
+    for (id, request, expected) in [
+        (
+            "5",
+            Some("00000000-0000-4000-8000-000000000002"),
+            OLD_SEED_WITH_REQUEST,
+        ),
+        ("6", None, OLD_SEED_NO_REQUEST),
+    ] {
+        let s = linked_pages();
+        s.import_relation_with_digests(
+            SEED,
+            "guest_promotions",
+            vec![promotion_row(id, request)],
+            &[dig(5)],
+        )
+        .unwrap();
+        assert_eq!(stored_bytes(&s), expected);
+        assert!(!unproven(&s));
+    }
+}
+
+#[test]
+fn the_mark_is_in_neither_the_relation_digest_nor_the_relation_entries_nor_the_answers_about_the_tuple()
+ {
+    let s = replayed_by_an_older_build();
+    delete_row_at(&s, 5, 5);
+    assert!(unproven(&s), "the follower marked the record");
+    let read = |s: &Store| {
+        let digest = s
+            .relation_digest(SEED, "guest_promotions", None, None)
+            .unwrap();
+        let entries = s
+            .relation_entries(SEED, "guest_promotions", None, None, 100)
+            .unwrap();
+        (
+            serde_json::to_value((digest, entries)).unwrap(),
+            holds(s),
+            record(s),
+        )
+    };
+    let marked = read(&s);
+    set_mark(&s, false);
+    assert!(!unproven(&s));
+    let plain = read(&s);
+    assert_eq!(marked, plain);
+    assert!(!marked.0.to_string().contains("holder_unproven"));
+}
+
+#[test]
+fn a_row_the_primary_still_has_is_stored_over_a_marked_record_and_clears_the_mark() {
+    // An unmarked record that equals the row is not stored again; a marked one is not equal to it, so the row replaces it.
+    let s = promoted(&[5]);
+    let again = |s: &Store| {
+        s.import_relation_with_digests(
+            SEED,
+            "guest_promotions",
+            vec![promotion(&5.to_string())],
+            &[dig(5)],
+        )
+        .unwrap()
+    };
+    let plain = again(&s);
+    assert_eq!((plain.imported, plain.skipped), (0, 1));
+    set_mark(&s, true);
+    let over_a_mark = again(&s);
+    assert_eq!((over_a_mark.imported, over_a_mark.skipped), (1, 0));
+    assert!(!unproven(&s));
+    assert_eq!(record(&s), Some(5));
+}
