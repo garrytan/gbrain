@@ -442,7 +442,9 @@ fn an_origin_claimants_integer_id_keeps_every_digit_a_seed_stored() {
         ("knowledge_revision", rev),
         ("text_projection_revision", rev),
     ]);
-    let imported = store.import_relation("seed-1", "pages", vec![page]).unwrap();
+    let imported = store
+        .import_relation("seed-1", "pages", vec![page])
+        .unwrap();
     assert_eq!(imported.imported, 1);
     let input = serde_json::from_value(json!({
         "sourceId": "default", "ids": [7],
