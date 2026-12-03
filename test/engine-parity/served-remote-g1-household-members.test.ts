@@ -33,8 +33,8 @@ const refusal = (fn: () => Promise<unknown>) => fn().then(() => 'answered', (e: 
 parityTest('a remote caller reads one member by id: an enabled member answers with its groups, a disabled or unknown id is refused', {
   methods: ['readAccessMembers'], timeout: 240_000,
 }, async (engine: BrainEngine, backend) => {
-  await createMember(engine, backend, { id: 'bob-example', email: 'bob-secret@example.com', groups: ['household-adults'] });
-  await createMember(engine, backend, { id: 'casey-example', email: 'casey-secret@example.com', groups: ['household-helpers'] });
+  await createMember(engine, backend, { id: 'bob-example', email: 'bob-example@example.com', groups: ['household-adults'] });
+  await createMember(engine, backend, { id: 'casey-example', email: 'casey-example@example.com', groups: ['household-helpers'] });
   await createMember(engine, backend, { id: 'dave-example', state: 'disabled', groups: ['household-helpers'] });
   // A named difference (docs/research/served-remote-proof-overrides.tsv, D3): the server answers a member by id only when the
   // caller's own credential is that member or a page the caller may read names it as a reader, so a world caller with no
@@ -68,10 +68,10 @@ const TOKEN = (name: string, member: string) => ({ name, token_hash: `hash-${nam
 parityTest('a remote caller bound to a member reads a reader a page it may read names, with no email; the brain owner reads any member whole', {
   methods: ['readAccessMembers', 'insertAccessToken', 'putPage', 'setConfig'], timeout: 240_000,
 }, async (engine: BrainEngine, backend) => {
-  await createMember(engine, backend, { id: 'alice-example', email: 'alice-secret@example.com', groups: ['household-adults'] });
-  await createMember(engine, backend, { id: 'bob-example', email: 'bob-secret@example.com', groups: ['household-adults'] });
-  await createMember(engine, backend, { id: 'carol-example', email: 'carol-secret@example.com', groups: ['household-helpers'] });
-  await createMember(engine, backend, { id: 'dana-member', email: 'dana-secret@example.com' });
+  await createMember(engine, backend, { id: 'alice-example', email: 'alice-example@example.com', groups: ['household-adults'] });
+  await createMember(engine, backend, { id: 'bob-example', email: 'bob-example@example.com', groups: ['household-adults'] });
+  await createMember(engine, backend, { id: 'carol-example', email: 'carol-example@example.com', groups: ['household-helpers'] });
+  await createMember(engine, backend, { id: 'dana-member', email: 'dana-example@example.com' });
   await engine.setConfig('access.owner_member', 'dana-member');
   // The household placement shape: a page its readers alice and bob read; nothing names carol.
   await engine.putPage('household/placement', { type: 'note', title: 'Placement', compiled_truth: 'Alice and bob read this.', timeline: '', frontmatter: { readable_by: ['alice-example', 'bob-example'] } });
@@ -89,10 +89,10 @@ parityTest('a remote caller bound to a member reads a reader a page it may read 
   const unnamed = await read(asAlice, 'carol-example');
   const owner = { bob: await read(asDana, 'bob-example'), carol: await read(asDana, 'carol-example') };
   // Her own row and the owner's reads are whole in process and served; the row of a reader a page names has no email served.
-  expect(own[0]!.email).toBe('alice-secret@example.com');
-  expect(owner.carol[0]!.email).toBe('carol-secret@example.com');
+  expect(own[0]!.email).toBe('alice-example@example.com');
+  expect(owner.carol[0]!.email).toBe('carol-example@example.com');
   expect(named.map(r => r.id)).toEqual(['bob-example']);
-  expect(named[0]!.email).toBe(served ? null : 'bob-secret@example.com');
+  expect(named[0]!.email).toBe(served ? null : 'bob-example@example.com');
   // Carol is named by no page the caller reads: in-process the read is not caller-scoped; served answers nothing.
   expect(unnamed.map(r => r.id)).toEqual(served ? [] : ['carol-example']);
   return { named: named.map(r => ({ ...r, email: null })), own, unnamed: served ? await read(asDana, 'carol-example') : unnamed, owner };
