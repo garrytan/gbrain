@@ -6,9 +6,11 @@ Part of the Minion jobs family ([jobs.md](jobs.md), next to [oauth-clients.md](o
 The store keeps only the `access_tokens` columns the legacy-token mint, the read-floor command, the write grant read, the requester-scope read and the write-attribution name read
 touch. The SQL for the PGLite and PostgreSQL engines is in `src/core/engine-sql/access-tokens.ts` (mint, floor) and
 `src/core/engine-sql/access-credentials.ts` (list, grant read, liveness, revokes, the bearer check); the store serves the
-same members. Only `readLiveAccessToken` (the member-key setup compares it to the key file) and doctor's
-`listActiveAccessTokenRows` (the whole `SELECT *` row, cli-reads-doctor-acc.md) return a token hash; the
-store never logs one. The member binding columns (`member_id`, `may_act_for`, the four attest columns and
+same members. Only three members return a token hash: `readLiveAccessToken` (the member-key setup compares it to the key file), doctor's
+`listActiveAccessTokenRows` (the whole `SELECT *` row, cli-reads-doctor-acc.md) and doctor's `listAttestCredentialRows`,
+whose `row` for an attested, unrevoked token is `to_jsonb_row()`, which carries `token_hash` through `row_with_hash()`
+(`jobs/doctor_credentials.rs:42-51`, `jobs/access_tokens.rs:426-435`). A caller treats the nested row of that last one as
+sensitive data too; a client's row there leaves out `client_secret_hash`. The store never logs a hash. The member binding columns (`member_id`, `may_act_for`, the four attest columns and
 `reads_unscoped`) are read and written by the credential binding members below. The grant edits of `gbrain auth rescope
 --token` (`--sources`, `--operations`, `--takes-holders`, `--private-*`), `--attest-sources` and `--migrate-legacy` use the grant write and binding members
 below, so `gbrain auth rescope --token` marks the source on a Rust brain as on PGLite and Postgres, for the bare-name form too (`resolveRescopeTarget` reads through `readAccessCredentials` and `readLiveOauthClients`).
