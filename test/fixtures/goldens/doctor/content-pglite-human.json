@@ -306,7 +306,7 @@
       "  [OK] local_edit_adoptions: No local edit was adopted in the last 24 h.",
       "  [OK] outside_content_fences: No fact, take or link is indexed from a fence on an imported email, calendar, GitHub or transcript page.",
       "  [OK] embedding_plane_disagreement: The config file disables embeddings and the database holds no vectors.",
-      "  [INFO] mcp_request_log_retention: The MCP request log holds 0 row(s) (0.0 MB); request-log retention is off, so it keeps every request.",
+      "  [OK] mcp_request_log_retention: Request-log retention is 90 days; the log holds 0 row(s) (0.0 MB). No prune has run yet.",
       "  [INFO] storage_manifest: No storage shelf and no interim storage records on this brain.",
       "  [OK] facts_undated_lines: Every fact line on 0 facts page(s) carries a date.",
       "  [OK] secret_store: The secret store holds no entries.",

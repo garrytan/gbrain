@@ -71,6 +71,8 @@ describe('admin dashboard across a request-log prune', () => {
     expect(pick(before, 'alice-client').total_requests).toBe(6);
     expect(pick(before, 'acme-key').total_requests).toBe(3);
     const lastUsedBefore = pick(before, 'alice-client').last_used_at;
+    expect((await getJson('/admin/api/requests')).retention_days).toBe(90);
+    await engine.setConfig(MCP_LOG_RETENTION_KEY, 'off');
     expect((await getJson('/admin/api/requests')).retention_days).toBeNull();
 
     await engine.setConfig(MCP_LOG_RETENTION_KEY, '30');

@@ -1,6 +1,6 @@
 /**
- * mcp_request_log_retention (#6770 rewrite): request-log growth and the opt-in
- * retention prune (src/core/mcp-request-log-retention.ts).
+ * mcp_request_log_retention (#6770 rewrite): request-log growth and the
+ * retention prune (default 90 days; src/core/mcp-request-log-retention.ts).
  *
  * Retention off: information while the log is small; past about 1M rows or
  * 1 GiB, a warn whose fix turns 90-day retention on. That fix deletes request
@@ -23,13 +23,13 @@ import { doctorVerify } from '../check-fix.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { AUDIT_LOG_OPERATIONS, readMcpUsageCoverage } from '../../../core/mcp-usage.ts';
 import {
-  MCP_LOG_PRUNE_BATCH, MCP_LOG_PRUNE_MAX_BATCHES, MCP_LOG_RETENTION_KEY, readLastMcpLogPrune, readMcpLogRetentionDays,
+  DEFAULT_MCP_LOG_RETENTION_DAYS, MCP_LOG_PRUNE_BATCH, MCP_LOG_PRUNE_MAX_BATCHES, MCP_LOG_RETENTION_KEY, readLastMcpLogPrune, readMcpLogRetentionDays,
 } from '../../../core/mcp-request-log-retention.ts';
 
 export const MCP_LOG_WARN_ROWS = 1_000_000;
 export const MCP_LOG_WARN_BYTES = 1024 ** 3;
 const STALE_PRUNE_MS = 48 * 3_600_000;
-const SUGGESTED_DAYS = 90;
+const SUGGESTED_DAYS = DEFAULT_MCP_LOG_RETENTION_DAYS;
 const DOCS = 'docs/mcp/ADMIN.md#request-log-retention';
 
 const mb = (bytes: number) => (bytes / 1024 ** 2).toFixed(1);
