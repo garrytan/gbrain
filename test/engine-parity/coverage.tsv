@@ -682,7 +682,7 @@ readFactTrustTier	facts	yes	2	no	yes	yes	serves
 listFenceFactRowNums	facts	yes	2	no	yes	yes	serves
 readLiveFactRowTier	facts	yes	1	no	yes	yes	serves
 insertFact	facts	yes	204	yes	yes	yes	serves
-insertFacts	facts	yes	350	no	yes	yes	serves
+insertFacts	facts	yes	351	no	yes	yes	serves
 deleteFactsForPage	facts	yes	8	no	yes	yes	serves
 expireFact	facts	yes	102	no	yes	yes	serves
 listFactsByEntity	facts	yes	73	yes	yes	yes	serves
@@ -993,7 +993,7 @@ insertWithdrawalEffects	persistence_journal	yes	12	no	yes	yes	serves
 insertRemirrorEffects	persistence_journal	yes	2	no	yes	yes	serves
 readRemirrorEffects	persistence_journal	yes	1	no	yes	yes	serves
 listSourceCheckpointRecords	persistence_journal	yes	3	no	yes	yes	serves
-insertOpCheckpointIfAbsent	persistence_journal	yes	6	no	yes	yes	serves
+insertOpCheckpointIfAbsent	persistence_journal	yes	7	no	yes	yes	serves
 replaceOpCheckpointAtVersion	persistence_journal	yes	1	no	yes	yes	serves
 upsertFenceTrendRunRecord	persistence_journal	yes	1	no	yes	yes	serves
 addSoakCounterEvent	persistence_journal	yes	2	no	yes	yes	serves
@@ -2735,6 +2735,6 @@ listPagesReadByNobody	doctor_join	yes	1	no	yes	yes	serves
 listRulePagesReadByNobody	doctor_join	yes	1	no	yes	yes	serves
 listGoogleSourceMembers	doctor_join	yes	1	no	yes	yes	serves
 listOwnerMemberLinks	doctor_join	yes	1	no	yes	yes	serves
-listSourceOwnerRecordRows	doctor_join	yes	2	no	yes	yes	serves
-listSourceBoundMemberIds	doctor_join	yes	2	no	yes	yes	serves
-listActiveDerivedOwnerEntities	doctor_join	yes	2	no	yes	yes	serves
+listSourceOwnerRecordRows	doctor_join	yes	3	no	yes	yes	serves
+listSourceBoundMemberIds	doctor_join	yes	3	no	yes	yes	serves
+listActiveDerivedOwnerEntities	doctor_join	yes	3	no	yes	yes	serves
