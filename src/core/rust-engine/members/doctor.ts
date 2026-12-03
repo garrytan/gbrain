@@ -87,6 +87,11 @@ export const DOCTOR_MEMBERS = {
   listRulePagesReadByNobody: 'access_control',
   listGoogleSourceMembers: 'access_control',
   listOwnerMemberLinks: 'access_control',
+  // The owner-flip reads (engine-sql/doctor-join.ts): the sources with their owner records, the source's bound members,
+  // and the derived entities with a live fact (store-members/doctor-join.ts).
+  listSourceOwnerRecordRows: 'sources',
+  listSourceBoundMemberIds: 'access_control',
+  listActiveDerivedOwnerEntities: 'facts',
   listAttestCredentialRows: 'access_control',
   listActiveAccessTokenRows: 'access_control',
   listActiveOauthClientRows: 'access_control',

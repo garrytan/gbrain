@@ -444,6 +444,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'listAccessMemberRows': OOS.doctorAcc,
   'listAccessMemberStatuses': OOS.callerRawSql, 'listAccessGroupMemberships': OOS.callerRawSql, 'listPagesReadByNobody': OOS.callerRawSql,
   'listRulePagesReadByNobody': OOS.callerRawSql, 'listGoogleSourceMembers': OOS.callerRawSql, 'listOwnerMemberLinks': OOS.callerRawSql,
+  'listSourceOwnerRecordRows': OOS.callerRawSql, 'listSourceBoundMemberIds': OOS.callerRawSql, 'listActiveDerivedOwnerEntities': OOS.callerRawSql,
   'listAttestCredentialRows': OOS.doctorAcc,
   'listActiveAccessTokenRows': OOS.doctorAcc,
   'listActiveOauthClientRows': OOS.doctorAcc,
@@ -3225,6 +3226,12 @@ export const EXTRA_READ_CASES: SqlCase[] = [
   ...variants('listRulePagesReadByNobody', [['default', (e) => e.listRulePagesReadByNobody(SRC, 'people/', 1, ['member:alice-example'], { timeoutMs: 5000 })]]),
   ...variants('listGoogleSourceMembers', [['default', (e) => e.listGoogleSourceMembers()]]),
   ...variants('listOwnerMemberLinks', [['default', (e) => e.listOwnerMemberLinks('alice-example')]]),
+  ...variants('listSourceOwnerRecordRows', [
+    ['all_sources', (e) => e.listSourceOwnerRecordRows('owner-identity-entity', null)],
+    ['one_source', (e) => e.listSourceOwnerRecordRows('owner-identity-entity', SRC)],
+  ]),
+  ...variants('listSourceBoundMemberIds', [['default', (e) => e.listSourceBoundMemberIds(SRC)]]),
+  ...variants('listActiveDerivedOwnerEntities', [['default', (e) => e.listActiveDerivedOwnerEntities(SRC, ['people/alice-example', 'people/alice-example'])]]),
   // The mention pass, the gazetteer, the extract walk's snapshot and explain (engine-sql/mention-pass.ts, mention-reads.ts).
   ...variants('readSegmentedPageSealed', [['default', (e) => e.readSegmentedPageSealed(SRC, SLUG)]]),
   ...variants('storeSegmentDerivationsIfLive', [['default', (e) => e.storeSegmentDerivationsIfLive(1, 2, [{ pipeline: 'mentions', occurrence_id: 3, pipeline_version: 1, segment_sha256: '00', context_hash: '00', output: {} }])]]),

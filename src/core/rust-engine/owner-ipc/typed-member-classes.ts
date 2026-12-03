@@ -354,6 +354,7 @@ export const OWNER_IPC_TYPED_READS: readonly string[] = [
   'listOntologyStreamSlugs', 'listOpenIdentityDowngrades', 'listOpenPassCheckpointBlockers', 'listOrphanBindingRows', 'readRequestIndexStates',
   'listOrphanGenerationCandidates', 'listOrphanWorkspaceSources', 'listOrphanedAliasCounts',
   'listOutstandingHolders', 'listOversizedPages', 'listOwnerBindings', 'listOwnerMemberLinks',
+  'listActiveDerivedOwnerEntities', 'listSourceBoundMemberIds', 'listSourceOwnerRecordRows',
   'listPageRefsForSlugs', 'readClaimWithdrawal', 'listEdgeProposalCliRows',
   'listAppliedEdgeProposalIds', 'readEdgeProposalSourceId', 'listPageTypePairs', 'listPagesNamingReader', 'listPagesReadByNobody', 'listParkedEffects',
   'listParkedGroupRows', 'listPassAdmittedReceipts', 'listPendingRoster', 'listPersistentWriterContention',

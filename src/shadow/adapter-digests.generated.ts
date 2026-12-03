@@ -13,7 +13,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members/cycle.ts", "e23027dbbd925c429136d7ee5cb90053951321af81cdb15b85c91f912f620d51"],
 
-  ["members/doctor.ts", "c21998d17eaab2901f572b2b8f41554a6dc248785bab6af4b1b66437b53ed3c7"],
+  ["members/doctor.ts", "ec5940352710ef03f1c20ed85067657009139d73a4a0eabec69cd0614e05ffe9"],
 
   ["members/facts.ts", "6148e9bc4a27a88be9e0020de706f16866f706a671d637e03a13f1fd413c9aa2"],
 
@@ -137,7 +137,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/doctor-facts-trust.ts", "4bc7dc53a0ba6208ce754275af7e90d5400ada93a0a37af983ae7bf7d6491069"],
 
-  ["store-members/doctor-join.ts", "cc2009bcc0b5f382893e4815f7e6a681a4e4c13839d8174b0672739e36450e56"],
+  ["store-members/doctor-join.ts", "c43b622bc9c6adf5f59a6e9a1c4fd07023fa82c556cb085520a79c7106c02ab9"],
 
   ["store-members/doctor-pages.ts", "4d940f1fad1a4c125fcb7fbc82afb7a9c1b06212d4b118d8a0d0b83adb67d405"],
 

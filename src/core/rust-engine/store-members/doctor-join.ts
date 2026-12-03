@@ -1,11 +1,11 @@
 /**
  * Doctor reads of the checks from the rust-engine/main join (src/core/engine-sql/doctor-join.ts): access_pages_read_by_nobody
- * and owner_identity. The two page scans are served by gbrain-store (rust/crates/gbrain-store/src/cli_reads/doctor_join.rs);
+ * and owner_identity (with its owner-flip reads). The two page scans are served by gbrain-store (rust/crates/gbrain-store/src/cli_reads/doctor_join.rs);
  * the rest answer here from the store's access members, groups, member links and sources. What each answers and why:
  * rust/docs/store/cli-reads-doctor-join.md.
  */
 import type { BrainEngine, SourceRow } from '../../engine.ts';
-import type { AccessMemberStatus, PageReadersRow } from '../../engine-sql/doctor-join.ts';
+import type { AccessMemberStatus, PageReadersRow, SourceOwnerRecordRow } from '../../engine-sql/doctor-join.ts';
 import { sourceConfigText } from '../../source-rows.ts';
 import { storeCall, type StoreMember } from './common.ts';
 
@@ -54,3 +54,30 @@ export const listOwnerMemberLinks: Member<'listOwnerMemberLinks'> = async (brain
   const rows = await storeCall({ member: 'listOwnerMemberLinks' }, () => brain.listAccessMemberLinks(memberId)) as Array<{ system: string; external_id: string }>;
   return rows.map(r => ({ system: r.system, external_id: r.external_id }));
 };
+
+/**
+ * The live sources (`archived IS NOT TRUE`), or the one `sourceId`, by id in byte order, each with its incarnation and the
+ * `op` checkpoint record kept for it: `listAllSources`, `readSourceIncarnation` and `readOpCheckpointRecord`, which the
+ * store answers as SQL's LEFT JOIN does (null `completed_keys` for a source with no record). A falsy `sourceId` asks for
+ * every source, as the SQL statement does.
+ */
+export const listSourceOwnerRecordRows: Member<'listSourceOwnerRecordRows'> = async (brain, op, sourceId) => {
+  const member = 'listSourceOwnerRecordRows';
+  const sources = await storeCall({ member }, () => brain.listAllSources({ includeArchived: false, localPathOnly: false })) as SourceRow[];
+  const rows: SourceOwnerRecordRow[] = [];
+  for (const source of sources.filter(s => !sourceId || s.id === sourceId).sort(byBytes(s => s.id))) {
+    const row = await storeCall({ member, sourceId: source.id }, () => brain.readSourceIncarnation(source.id)) as { incarnation: string } | null;
+    if (row === null) continue;
+    const record = await storeCall({ member, sourceId: source.id }, () => brain.readOpCheckpointRecord(op, source.id, null)) as { completed_keys: unknown } | null;
+    rows.push({ source_id: source.id, source_incarnation: String(row.incarnation), completed_keys: record?.completed_keys ?? null });
+  }
+  return rows;
+};
+
+/** The store keeps no member-source bindings (`access_member_sources`; binding one is a raw SQL write a Rust brain refuses), so no source has a bound member and the read needs no store call. */
+export const listSourceBoundMemberIds: Member<'listSourceBoundMemberIds'> = async () => [];
+
+/** The entity slugs among `slugs` (each once) with a live conversation-extracted fact of the source, audit rows aside, by slug (facts/conversation_reads.rs). */
+export const listActiveDerivedOwnerEntities: Member<'listActiveDerivedOwnerEntities'> = async (brain, sourceId, slugs) =>
+  await storeCall({ member: 'listActiveDerivedOwnerEntities', sourceId }, () =>
+    brain.listActiveDerivedOwnerEntities({ sourceId, slugs: [...new Set(slugs)] })) as string[];

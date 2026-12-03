@@ -4288,6 +4288,34 @@ const PINS: Pin[] = [
     texts: ['SELECT system, external_id FROM access_member_links WHERE member_id = $1 ORDER BY system, external_id'],
   },
   {
+    from: 'src/core/identity/owner-entity-record.ts:31 the live sources with their recorded owner entity (at a3169b9686, master cba30eca84), every source',
+    case: { method: 'listSourceOwnerRecordRows', variant: 'all_sources', run: e => e.listSourceOwnerRecordRows('owner-identity-entity', null) },
+    texts: [`SELECT s.id AS source_id, s.incarnation::text AS source_incarnation, c.completed_keys
+     FROM sources s LEFT JOIN op_checkpoints c ON c.op=$1 AND c.fingerprint=s.id
+     WHERE s.archived IS NOT TRUE ORDER BY s.id`],
+  },
+  {
+    from: 'src/core/identity/owner-entity-record.ts:31 the live sources with their recorded owner entity (at a3169b9686, master cba30eca84), one source',
+    case: { method: 'listSourceOwnerRecordRows', variant: 'one_source', run: e => e.listSourceOwnerRecordRows('owner-identity-entity', 'src-a') },
+    texts: [`SELECT s.id AS source_id, s.incarnation::text AS source_incarnation, c.completed_keys
+     FROM sources s LEFT JOIN op_checkpoints c ON c.op=$1 AND c.fingerprint=s.id
+     WHERE s.archived IS NOT TRUE AND s.id=$2 ORDER BY s.id`],
+  },
+  {
+    from: 'src/core/identity/speaker-owner.ts:103 the members bound to a source (at a3169b9686, master cba30eca84)',
+    case: { method: 'listSourceBoundMemberIds', variant: 'default', run: e => e.listSourceBoundMemberIds('src-a') },
+    texts: ['SELECT member_id FROM access_member_sources WHERE source_id = $1 ORDER BY member_id'],
+  },
+  {
+    from: 'src/core/identity/owner-entity-record.ts:57 the entities with a live conversation-derived fact (at a3169b9686, master cba30eca84)',
+    case: { method: 'listActiveDerivedOwnerEntities', variant: 'default', run: e => e.listActiveDerivedOwnerEntities('src-a', ['people/alice-example']) },
+    texts: [`SELECT DISTINCT f.entity_slug FROM facts f
+     WHERE f.source_id=$1 AND f.entity_slug=ANY($2::text[])
+       AND f.expired_at IS NULL AND (f.valid_until IS NULL OR f.valid_until > now())
+       AND f.source LIKE 'cli:extract-conversation-facts%' AND f.source <> ALL($3::text[])
+     ORDER BY f.entity_slug`],
+  },
+  {
     from: 'src/core/identity/owner.ts:131 the owner email pages (at 3c72fae727; the caller built the same statement with exactIdentityStatement and ran it through executeRaw)',
     case: { method: 'listExactIdentityCandidates', variant: 'owner_emails', run: e => e.listExactIdentityCandidates({
       probes: { titleKeys: [], titleRaw: '', basenames: [], aliasKeys: [], emails: ['alice@example.com'] }, sourceIds: ['a-z', 'ab', 'default'], types: { types: ['person'], per_source: [] }, emailsOnly: true, limit: 50 }) },
