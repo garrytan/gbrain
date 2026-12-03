@@ -163,7 +163,7 @@ export async function getRecentSalience(exec: LegacyUnscopedRead, opts: Salience
                + ${trustedSql(recencySql)}
                AS score
         FROM pages p
-        LEFT JOIN takes t ON t.page_id = p.id AND t.active = TRUE ${holderCondition}
+        LEFT JOIN takes t ON t.page_id = p.id AND t.active = TRUE AND ${trustedSql(rederiveHiddenSql('takes', 't'))} ${holderCondition}
        WHERE ${trustedSql(touchedSql)} >= ${boundaryIso}::timestamptz
          ${prefixCondition}
          ${excludeBriefings}

@@ -2638,7 +2638,7 @@ export class PostgresEngine implements BrainEngine {
   ): Promise<RawData[]> {
     const sql = this.sql;
     const privacy = opts?.excludePrivate ? sql.unsafe(`AND ${privatePagesFilterForCaller('p')}`) : sql``;
-    const alive = opts?.includeDeleted ? sql`` : sql`AND p.deleted_at IS NULL`; // raw_data follows the page soft-delete
+    const alive = opts?.includeDeleted ? sql`` : sql.unsafe(`AND p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')}`); // raw_data follows the page soft-delete and its needs_rederive mark
     const sourceIds = opts?.sourceIds && opts.sourceIds.length > 0 ? opts.sourceIds : undefined;
     const sourceId = sourceIds ? undefined : opts?.sourceId;
     let rows;

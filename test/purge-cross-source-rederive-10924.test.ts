@@ -15,7 +15,17 @@
  *    (both evidence retrieval and candidate take selection) all exclude the
  *    marked page and its unmarked children; deleting `fixture-a` does not
  *    cascade-remove `default`'s suppression mark; and `explainTrust` still
- *    reports `needs_rederive: true` without exposing the body.
+ *    reports `needs_rederive: true` without exposing the body. Round 2:
+ *    `get_raw_data` returns [] for the marked page while a copy read
+ *    (`includeDeleted`) still carries its rows; a directly marked take adds
+ *    nothing to `getSalienceScores` or `getRecentSalience`; an exact-slug
+ *    lookup finds an older live sibling in another source past newer prefix
+ *    neighbours; a failed column probe stops the facts copy; an engine
+ *    migration keeps a link's origin page and an event timeline row's event
+ *    page (so marks on them hide the copies) and leaves out rows whose origin
+ *    or event page is soft-deleted; and a mark filed under another source by
+ *    an older release is re-homed to the row's own source by migration v348,
+ *    by `deleteSourceRow`, and by the engine migration.
  *  - Regression: `buildVisibilityClause`, `pageReadFilter`, `exact-scan`,
  *    `page-lookup`, `listPages`, `chunks`, `links`, `grade_takes`, and
  *    projection readers omitted `rederiveHiddenSql('pages', ...)`, and
@@ -47,7 +57,13 @@ import { defaultEvidenceRetriever, runPhaseGradeTakes } from '../src/core/cycle/
 import { explainTrust } from '../src/core/eligibility/explain.ts';
 import { propagateTierLowering } from '../src/core/trust/propagation.ts';
 import { exactPersonMatches } from '../src/core/apple-contacts/identity-match.ts';
-import { copyMigrationNeedsRederive, copyPageLinksToTarget, copyPageToTarget } from '../src/commands/migrate-engine.ts';
+import {
+  COPIED_TIMELINE_COUNT_SQL, copyMigrationEventTimeline, copyMigrationFacts, copyMigrationNeedsRederive, copyMigrationSimpleTable,
+  copyMigrationSources, copyPageLinksToTarget, copyPageToTarget,
+} from '../src/commands/migrate-engine.ts';
+import { deleteSourceRow } from '../src/core/source-delete.ts';
+import { v348 } from '../src/core/schema-migrations/v348-backfill-needs-rederive-source-id.ts';
+import { structuralExactLookup } from '../src/core/search/exact-lookup.ts';
 import { mintLegacyToken } from '../src/core/token-mint.ts';
 import { callTool, startServeHttp } from './helpers/live-mcp-servers.ts';
 import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
@@ -66,6 +82,8 @@ const engines: BrainEngine[] = [];
 const cleanups: Array<() => Promise<void>> = [];
 let migSrc!: PGLiteEngine;
 let migDst!: PGLiteEngine;
+let originSrc!: PGLiteEngine;
+let originDst!: PGLiteEngine;
 let writePathEngine!: PGLiteEngine;
 
 function opCtx(engine: BrainEngine, remote = false, sourceId = 'default'): OperationContext {
@@ -105,8 +123,10 @@ beforeAll(async () => withEnv({ GBRAIN_HOME: home }, async () => {
   cleanups.push(() => pglite.disconnect());
   migSrc = new PGLiteEngine();
   migDst = new PGLiteEngine();
+  originSrc = new PGLiteEngine();
+  originDst = new PGLiteEngine();
   writePathEngine = new PGLiteEngine();
-  for (const e of [migSrc, migDst, writePathEngine]) {
+  for (const e of [migSrc, migDst, originSrc, originDst, writePathEngine]) {
     await e.connect({});
     await e.initSchema();
     cleanups.push(() => e.disconnect());
@@ -237,6 +257,8 @@ describe('#10924: cross-source purge needs_rederive hiding across all read surfa
         source: 'fixture',
       });
 
+      await engine.putRawData(DERIVED_SLUG, 'provider-example', { payload: SECRET_TOKEN }, { sourceId: 'default' });
+
       // 3. Purge the input page in fixture-a.
       const purgeRes = await callOp(engine, 'delete_page', {
         slug: INPUT_SLUG,
@@ -265,6 +287,12 @@ describe('#10924: cross-source purge needs_rederive hiding across all read surfa
       await expect(callOp(engine, 'get_page', { slug: DERIVED_SLUG })).rejects.toThrow();
       await expect(callOp(engine, 'get_page', { slug: DERIVED_SLUG, include_deleted: true })).rejects.toThrow();
       await expect(callOp(engine, 'get_page', { slug: DERIVED_SLUG }, true)).rejects.toThrow();
+      expect(await callOp(engine, 'get_raw_data', { slug: DERIVED_SLUG })).toEqual([]);
+      expect(await engine.getRawData(DERIVED_SLUG, undefined, { sourceId: 'default' })).toEqual([]);
+      expect(await engine.getRawData(DERIVED_SLUG, 'provider-example')).toEqual([]);
+      const rawForCopy = await engine.getRawData(DERIVED_SLUG, undefined, { sourceId: 'default', includeDeleted: true });
+      expect(rawForCopy.map(r => r.source)).toEqual(['provider-example']);
+      expect(JSON.stringify(rawForCopy)).toContain(SECRET_TOKEN);
 
       // 5. Verify keyword, vector, hybrid, title, exact-scan, and query searches ALL exclude the marked page.
       const kwHits = await engine.searchKeyword(SECRET_TOKEN, { limit: 20 });
@@ -380,6 +408,8 @@ describe('#10924: cross-source purge needs_rederive hiding across all read surfa
         expect(carriesSecret(httpFind)).toBe(false);
         const httpChunks = await callTool(serve.base, token, 'get_chunks', { slug: DERIVED_SLUG });
         expect(carriesSecret(httpChunks)).toBe(false);
+        const httpRaw = await callTool(serve.base, token, 'get_raw_data', { slug: DERIVED_SLUG });
+        expect(carriesSecret(httpRaw)).toBe(false);
       } finally {
         await serve.close();
       }
@@ -637,6 +667,188 @@ describe('#10924: cross-source purge needs_rederive hiding across all read surfa
 
       // Attribution on a marked page rejects with page_not_found.
       await expect(callOp(engine, 'get_write_attribution', { slug: 'people/alice-marked-example' })).rejects.toThrow();
+    }
+  }), 120_000);
+
+  test('a directly marked take on an unmarked page adds nothing to salience', async () => withEnv({ GBRAIN_HOME: home }, async () => {
+    for (const engine of engines) {
+      const slug = 'notes/cedar-salience-example';
+      await importFromContent(engine, slug, `---\ntitle: Cedar Salience\ntype: note\n---\n\nCedar salience note.\n`, { noEmbed: true, sourceId: 'default' });
+      await callOp(engine, 'takes_add', { slug, claim: 'Cedar salience claim', kind: 'take', holder: 'world', weight: 0.8, source: 'fixture' });
+      const recent = async () => (await engine.getRecentSalience({ days: 30, limit: 10, slugPrefix: slug })).find(r => r.slug === slug)!;
+      const score = async () => (await engine.getSalienceScores([{ slug, source_id: 'default' }])).get(`default::${slug}`)!;
+      const before = await recent();
+      expect(before.take_count).toBe(1);
+      expect(before.take_avg_weight).toBeCloseTo(0.8, 5);
+      const scoreBefore = await score();
+
+      const [take] = await engine.listTakes({ page_slug: slug, active: true });
+      await engine.markNeedsRederive('takes', [String(take!.id)], 'default', null, 'input_purged', []);
+
+      const after = await recent();
+      expect(after.take_count).toBe(0);
+      expect(after.take_avg_weight).toBe(0);
+      expect(before.score - after.score).toBeCloseTo(Math.log(2), 6);
+      expect(scoreBefore - await score()).toBeCloseTo(Math.log(2), 6);
+    }
+  }), 120_000);
+
+  test('exact-slug lookup finds an older live sibling in another source past newer prefix neighbours', async () => withEnv({ GBRAIN_HOME: home }, async () => {
+    const engine = writePathEngine;
+    const slug = 'notes/cedar-sibling';
+    await callOp(engine, 'sources_add', { id: 'fixture-cedar-b', federated: true });
+    await importFromContent(engine, slug, `---\ntitle: Cedar Sibling Marked\ntype: note\n---\n\nMarked sibling ${SECRET_TOKEN}.\n`, { noEmbed: true, sourceId: 'default' });
+    await importFromContent(engine, slug, `---\ntitle: Cedar Sibling Public\ntype: note\n---\n\nPublic sibling note.\n`, { noEmbed: true, sourceId: 'fixture-cedar-b' });
+    await engine.executeRaw("UPDATE pages SET updated_at = now() - interval '1 day' WHERE source_id = 'fixture-cedar-b' AND slug = $1", [slug]);
+    for (let i = 1; i <= 6; i++) {
+      await importFromContent(engine, `${slug}-${i}`, `---\ntitle: Cedar Neighbour ${i}\ntype: note\n---\n\nNeighbour note ${i}.\n`, { noEmbed: true, sourceId: 'fixture-cedar-b' });
+    }
+    const [marked] = await engine.executeRaw<{ id: number }>("SELECT id FROM pages WHERE source_id = 'default' AND slug = $1", [slug]);
+    await engine.executeRaw("INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason) VALUES ('pages', $1, 'default', 'input_purged')", [String(marked!.id)]);
+
+    const hits = await structuralExactLookup(engine, slug, {});
+    expect(hits.map(h => [h.slug, h.source_id])).toEqual([[slug, 'fixture-cedar-b']]);
+    expect(JSON.stringify(hits)).not.toContain(SECRET_TOKEN);
+  }), 120_000);
+
+  test('a failed column probe stops the facts and open-loop copies instead of reading as a missing table', async () => {
+    const failing = { executeRaw: async () => { throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' }); } } as unknown as BrainEngine;
+    const noTable = { executeRaw: async () => [] } as unknown as BrainEngine;
+    const withTable = { executeRaw: async (sql: string) => (sql.includes('information_schema') ? [{ column_name: 'id' }] : []) } as unknown as BrainEngine;
+    await expect(copyMigrationFacts(failing, noTable)).rejects.toThrow('statement timeout');
+    await expect(copyMigrationFacts(withTable, failing)).rejects.toThrow('statement timeout');
+    await expect(copyMigrationSimpleTable(failing, noTable, 'open_loops')).rejects.toThrow('statement timeout');
+    await expect(copyMigrationSimpleTable(withTable, failing, 'open_loops')).rejects.toThrow('statement timeout');
+    expect(await copyMigrationFacts(noTable, noTable)).toMatchObject({ copied: 0, table_missing: true });
+    expect(await copyMigrationSimpleTable(noTable, noTable, 'open_loops')).toMatchObject({ copied: 0, table_missing: true });
+  });
+
+  test('engine migration keeps link origins and event pages, drops soft-deleted ones, and repairs a stale mark owner', async () => withEnv({ GBRAIN_HOME: home }, async () => {
+    const src = originSrc;
+    const dst = originDst;
+    const DEPTH = 'wiki/mig-depth-example';
+    const PEER = 'wiki/mig-peer-example';
+    const MARKED = 'events/mig-marked-event-example';
+    const GONE = 'events/mig-gone-event-example';
+    const LIVE = 'events/mig-live-event-example';
+    for (const [slug, body] of [[DEPTH, 'Depth note.'], [PEER, 'Peer note.'], [MARKED, `Marked event ${SECRET_TOKEN}.`], [GONE, 'Gone event.'], [LIVE, 'Live event.']] as const) {
+      await importFromContent(src, slug, `---\ntitle: ${slug}\ntype: note\n---\n\n${body}\n`, { noEmbed: true, sourceId: 'default' });
+    }
+    const same = { fromSourceId: 'default', toSourceId: 'default', originSourceId: 'default' };
+    await src.addLink(DEPTH, PEER, `from marked origin ${SECRET_TOKEN}`, 'references', 'frontmatter', MARKED, 'attendees', same);
+    await src.addLink(DEPTH, PEER, 'from gone origin', 'cites', 'frontmatter', GONE, 'attendees', same);
+    await src.addLink(DEPTH, PEER, 'plain edge', 'related', 'manual', undefined, undefined, same);
+    await src.upsertEventProjection({ depthSlug: DEPTH, eventSlug: MARKED, date: '2026-05-01', summary: `Marked event row ${SECRET_TOKEN}` });
+    await src.upsertEventProjection({ depthSlug: DEPTH, eventSlug: GONE, date: '2026-05-02', summary: 'Gone event row' });
+    await src.upsertEventProjection({ depthSlug: DEPTH, eventSlug: LIVE, date: '2026-05-03', summary: 'Directly marked event row', detail: 'event detail' });
+    await src.addTimelineEntry(DEPTH, { date: '2026-05-04', source: 'audit', summary: 'Plain visible row', detail: '' }, { sourceId: 'default' });
+    await src.executeRaw("UPDATE pages SET deleted_at = now() WHERE slug = $1", [GONE]);
+
+    // The page mark is filed under another source, as releases before #10924 filed a cross-source mark.
+    await src.executeRaw("INSERT INTO sources (id, name) VALUES ('fixture-stale', 'fixture-stale')");
+    const [markedPage] = await src.executeRaw<{ id: number }>("SELECT id FROM pages WHERE slug = $1", [MARKED]);
+    const [liveRow] = await src.executeRaw<{ id: number }>("SELECT id FROM timeline_entries WHERE summary = 'Directly marked event row'");
+    await src.executeRaw(
+      `INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason) VALUES
+         ('pages', $1, 'fixture-stale', 'input_purged'), ('timeline_entries', $2, 'default', 'input_purged'),
+         ('pages', 'not-a-row-id', 'default', 'input_purged'), ('facts', '99999999999999999999999999', NULL, 'input_purged')`,
+      [String(markedPage!.id), String(liveRow!.id)],
+    );
+
+    await copyMigrationSources(src, dst);
+    const pages = await src.executeRaw<Record<string, unknown>>('SELECT * FROM pages WHERE deleted_at IS NULL ORDER BY id');
+    expect(pages.length).toBe(4);
+    for (const p of pages) await copyPageToTarget(src, dst, p as unknown as Parameters<typeof copyPageToTarget>[2]);
+    for (const p of pages) await copyPageLinksToTarget(src, dst, { slug: String(p.slug), source_id: String(p.source_id) });
+    expect(await copyMigrationEventTimeline(src, dst)).toBe(2);
+    expect(await copyMigrationNeedsRederive(src, dst)).toBe(3);
+
+    const links = await dst.executeRaw<{ link_type: string; link_source: string; origin_field: string | null; origin_slug: string | null }>(
+      `SELECT l.link_type, l.link_source, l.origin_field, o.slug AS origin_slug
+         FROM links l LEFT JOIN pages o ON o.id = l.origin_page_id ORDER BY l.link_type`);
+    expect(links).toEqual([
+      { link_type: 'references', link_source: 'frontmatter', origin_field: 'attendees', origin_slug: MARKED },
+      { link_type: 'related', link_source: 'manual', origin_field: null, origin_slug: null },
+    ]);
+    const visibleLinks = await dst.getLinks(DEPTH, { sourceId: 'default' });
+    expect(visibleLinks.map(l => l.link_type)).toEqual(['related']);
+    expect(JSON.stringify(visibleLinks)).not.toContain(SECRET_TOKEN);
+
+    const rows = await dst.executeRaw<{ summary: string; source: string; detail: string; event_slug: string | null }>(
+      `SELECT te.summary, te.source, te.detail, ep.slug AS event_slug
+         FROM timeline_entries te JOIN pages p ON p.id = te.page_id LEFT JOIN pages ep ON ep.id = te.event_page_id
+        WHERE p.slug = $1 ORDER BY te.date`, [DEPTH]);
+    expect(rows).toEqual([
+      { summary: `Marked event row ${SECRET_TOKEN}`, source: `life-chronicle:event:${MARKED}`, detail: '', event_slug: MARKED },
+      { summary: 'Directly marked event row', source: `life-chronicle:event:${LIVE}`, detail: 'event detail', event_slug: LIVE },
+      { summary: 'Plain visible row', source: 'audit', detail: '', event_slug: null },
+    ]);
+    const visibleTimeline = await dst.getTimeline(DEPTH, { sourceId: 'default' });
+    expect(visibleTimeline.map(t => t.summary)).toEqual(['Plain visible row']);
+    const count = async (engine: BrainEngine) => Number((await engine.executeRaw<{ count: string }>(COPIED_TIMELINE_COUNT_SQL))[0]!.count);
+    expect(await count(dst)).toBe(await count(src));
+
+    const marks = await dst.executeRaw<{ derived_table: string; source_id: string | null; slug: string | null }>(
+      `SELECT n.derived_table, n.source_id, p.slug FROM needs_rederive n
+         LEFT JOIN pages p ON n.derived_table = 'pages' AND p.id::text = n.derived_id ORDER BY n.derived_table`);
+    expect(marks).toEqual([
+      { derived_table: 'facts', source_id: null, slug: null },
+      { derived_table: 'pages', source_id: 'default', slug: MARKED },
+      { derived_table: 'timeline_entries', source_id: 'default', slug: null },
+    ]);
+    await expect(callOp(dst, 'get_page', { slug: MARKED })).rejects.toThrow();
+
+    // A second run converges on the same rows.
+    for (const p of pages) await copyPageToTarget(src, dst, p as unknown as Parameters<typeof copyPageToTarget>[2]);
+    expect(await copyMigrationEventTimeline(src, dst)).toBe(2);
+    expect(await count(dst)).toBe(await count(src));
+    // A page that did not land takes its event rows with it.
+    expect(await copyMigrationEventTimeline(src, dst, new Set([LIVE]))).toBe(1);
+  }), 120_000);
+
+  test('a mark an older release filed under another source is re-homed by v348 and by deleteSourceRow', async () => withEnv({ GBRAIN_HOME: home }, async () => {
+    for (const engine of engines) {
+      const slug = 'synthesis/cedar-stale-mark-example';
+      await callOp(engine, 'sources_add', { id: 'fixture-stale-a', federated: true });
+      await importFromContent(engine, slug, `---\ntitle: Cedar Stale Mark\ntype: concept\n---\n\nStale mark body ${SECRET_TOKEN}.\n`, { noEmbed: true, sourceId: 'default' });
+      await callOp(engine, 'takes_add', { slug, claim: 'Cedar stale mark claim', kind: 'take', holder: 'world', weight: 0.5, source: 'fixture' });
+      await engine.addTimelineEntry(slug, { date: '2026-03-01', source: 'audit', summary: 'Cedar stale mark row', detail: '' }, { sourceId: 'default' });
+      const [page] = await engine.executeRaw<{ id: number }>("SELECT id FROM pages WHERE source_id = 'default' AND slug = $1", [slug]);
+      const [take] = await engine.executeRaw<{ id: number }>('SELECT id FROM takes WHERE page_id = $1', [page!.id]);
+      const [entry] = await engine.executeRaw<{ id: number }>('SELECT id FROM timeline_entries WHERE page_id = $1', [page!.id]);
+      const [fact] = await engine.executeRaw<{ id: number }>(
+        "INSERT INTO facts(source_id, fact, entity_slug, visibility, source) VALUES ('default', 'Cedar stale mark fact', $1, 'world', 'extract') RETURNING id", [slug]);
+      const stale = async () => engine.executeRaw(
+        `INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason) VALUES
+           ('pages', $1, 'fixture-stale-a', 'input_purged'), ('takes', $2, 'fixture-stale-a', 'input_purged'),
+           ('timeline_entries', $3, 'fixture-stale-a', 'input_purged'), ('facts', $4, 'fixture-stale-a', 'input_purged'),
+           ('pages', 'not-a-row-id', 'fixture-stale-a', 'input_purged'), ('facts', '99999999999999999999999999', 'fixture-stale-a', 'input_purged')
+         ON CONFLICT (derived_table, derived_id) DO UPDATE SET source_id = EXCLUDED.source_id`,
+        [String(page!.id), String(take!.id), String(entry!.id), String(fact!.id)]);
+      const owners = async () => (await engine.executeRaw<{ derived_table: string; derived_id: string; source_id: string | null }>(
+        `SELECT derived_table, derived_id, source_id FROM needs_rederive
+          WHERE (derived_table, derived_id) IN (SELECT * FROM unnest($1::text[], $2::text[]))`,
+        [['pages', 'takes', 'timeline_entries', 'facts', 'pages', 'facts'],
+          [String(page!.id), String(take!.id), String(entry!.id), String(fact!.id), 'not-a-row-id', '99999999999999999999999999']]))
+        .map(r => `${r.derived_table}:${/^\d{1,18}$/.test(r.derived_id) ? 'row' : r.derived_id}=${r.source_id}`);
+      const rehomed = [
+        'facts:99999999999999999999999999=fixture-stale-a', 'facts:row=default', 'pages:not-a-row-id=fixture-stale-a', 'pages:row=default',
+        'takes:row=default', 'timeline_entries:row=default',
+      ];
+
+      await stale();
+      await engine.executeRaw(v348.sql);
+      expect((await owners()).sort()).toEqual(rehomed);
+      await engine.executeRaw(v348.sql);
+      expect((await owners()).sort()).toEqual(rehomed);
+
+      await stale();
+      await engine.transaction(async tx => {
+        await tx.executeRaw("SELECT set_config('gbrain.topology_change','on',true)");
+        expect(await deleteSourceRow(tx, 'fixture-stale-a')).toBe(true);
+      });
+      expect((await owners()).sort()).toEqual(['facts:row=default', 'pages:row=default', 'takes:row=default', 'timeline_entries:row=default']);
+      await expect(callOp(engine, 'get_page', { slug })).rejects.toThrow();
     }
   }), 120_000);
 });

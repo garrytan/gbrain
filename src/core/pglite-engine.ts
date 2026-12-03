@@ -2778,7 +2778,7 @@ export class PGLiteEngine implements BrainEngine {
     // no source filter (preserves pre-v0.31.8 cross-source read).
     const where: string[] = ['p.slug = $1'];
     if (opts?.excludePrivate) where.push(privatePagesFilterForCaller('p'));
-    if (!opts?.includeDeleted) where.push('p.deleted_at IS NULL'); // raw_data follows the page soft-delete
+    if (!opts?.includeDeleted) where.push('p.deleted_at IS NULL', rederiveHiddenSql('pages', 'p')); // raw_data follows the page soft-delete and its needs_rederive mark
     const params: unknown[] = [slug];
     if (source) {
       params.push(source);

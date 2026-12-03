@@ -33,6 +33,8 @@ import { drainProjections, queuePageProjection } from '../core/page-state/projec
 import { carryChunkMetadata } from '../core/embed-stale.ts';
 import { normalizeAliasList } from '../core/search/alias-normalize.ts';
 import { withReservedConfigWrite } from '../core/config-snapshot.ts';
+import { copyMigrationNeedsRederive } from './migrate-needs-rederive.ts';
+export { copyMigrationNeedsRederive };
 
 interface MigrateOpts {
   targetEngine: 'postgres' | 'pglite';
@@ -200,19 +202,15 @@ async function targetHasFactRows(target: BrainEngine): Promise<boolean> {
   }
 }
 
+/** A table's columns; none when the table is absent. A failed probe throws: read as "absent" it would skip every row of the table. */
 async function tableColumns(engine: BrainEngine, table: string): Promise<string[]> {
-  try {
-    const rows = await engine.executeRaw<{ column_name: string }>(
-      `SELECT column_name FROM information_schema.columns
-        WHERE table_schema = current_schema() AND table_name = $1
-        ORDER BY ordinal_position`,
-      [table],
-    );
-    return rows.map(r => r.column_name);
-  } catch (err) { // silent-read-ok: information_schema probe returns empty when source or target lacks the optional table
-    rethrowCapabilityRefusal(err);
-    return [];
-  }
+  const rows = await engine.executeRaw<{ column_name: string }>(
+    `SELECT column_name FROM information_schema.columns
+      WHERE table_schema = current_schema() AND table_name = $1
+      ORDER BY ordinal_position`,
+    [table],
+  );
+  return rows.map(r => r.column_name);
 }
 
 /**
@@ -420,85 +418,22 @@ export async function copyMigrationConfig(
   return { copied, skipped };
 }
 
-export async function copyMigrationNeedsRederive(source: BrainEngine, target: BrainEngine): Promise<number> {
-  let rows: Array<{
-    derived_table: string; derived_id: string; source_id: string | null;
-    request_id: string | null; reason: string; marked_at: string;
-    page_slug: string | null; page_source_id: string | null;
-    tl_page_slug: string | null; tl_page_source_id: string | null;
-    tl_date: string | null; tl_summary: string | null; tl_source: string | null; tl_detail: string | null;
-  }>;
-  try {
-    rows = await source.executeRaw(
-      `SELECT n.derived_table, n.derived_id, n.source_id, n.request_id::text AS request_id, n.reason, n.marked_at::text AS marked_at,
-              p.slug AS page_slug, p.source_id AS page_source_id,
-              tep.slug AS tl_page_slug, tep.source_id AS tl_page_source_id,
-              te.date::text AS tl_date, te.summary AS tl_summary, te.source AS tl_source, te.detail AS tl_detail
-         FROM needs_rederive n
-         LEFT JOIN pages p ON n.derived_table = 'pages' AND n.derived_id ~ '^[0-9]+$' AND p.id = n.derived_id::bigint
-         LEFT JOIN timeline_entries te ON n.derived_table = 'timeline_entries' AND n.derived_id ~ '^[0-9]+$' AND te.id = n.derived_id::bigint
-         LEFT JOIN pages tep ON tep.id = te.page_id`,
-    );
-  } catch (err) { // silent-read-ok: older pre-needs_rederive schema has no table to copy; real read errors still throw
-    rethrowCapabilityRefusal(err);
-    const code = (err as { code?: string })?.code;
-    const msg = err instanceof Error ? err.message : String(err);
-    if (code === '42P01' || /relation .*needs_rederive.* does not exist/i.test(msg)) return 0;
-    throw err;
-  }
-  if (rows.length === 0) return 0;
-  const inserted = await target.executeRaw<{ derived_id: string }>(
-    `WITH resolved AS (
-       SELECT r.derived_table,
-              CASE
-                WHEN r.derived_table = 'pages' AND r.page_slug IS NOT NULL THEN (
-                  SELECT tp.id::text FROM pages tp WHERE tp.slug = r.page_slug AND tp.source_id = r.page_source_id
-                )
-                WHEN r.derived_table = 'timeline_entries' AND r.tl_page_slug IS NOT NULL THEN (
-                  SELECT tte.id::text FROM timeline_entries tte JOIN pages ttp ON ttp.id = tte.page_id
-                   WHERE ttp.slug = r.tl_page_slug AND ttp.source_id = r.tl_page_source_id
-                     AND tte.date = r.tl_date::date AND tte.summary = r.tl_summary
-                     AND tte.source IS NOT DISTINCT FROM r.tl_source
-                     AND tte.detail IS NOT DISTINCT FROM r.tl_detail
-                   ORDER BY tte.id DESC LIMIT 1
-                )
-                WHEN r.derived_table IN ('pages', 'timeline_entries', 'takes') THEN NULL
-                ELSE r.derived_id
-              END AS target_id,
-              r.source_id, r.request_id::uuid AS request_id, r.reason, r.marked_at::timestamptz AS marked_at
-         FROM jsonb_to_recordset($1::text::jsonb) AS r(
-           derived_table text, derived_id text, source_id text, request_id text, reason text, marked_at text,
-           page_slug text, page_source_id text, tl_page_slug text, tl_page_source_id text,
-           tl_date text, tl_summary text, tl_source text, tl_detail text
-         )
-     )
-     INSERT INTO needs_rederive (derived_table, derived_id, source_id, request_id, reason, marked_at)
-     SELECT DISTINCT ON (derived_table, target_id) derived_table, target_id, source_id, request_id, reason, marked_at
-       FROM resolved
-      WHERE target_id IS NOT NULL
-        AND (source_id IS NULL OR EXISTS (SELECT 1 FROM sources s WHERE s.id = resolved.source_id))
-      ORDER BY derived_table, target_id, marked_at DESC
-     ON CONFLICT (derived_table, derived_id) DO UPDATE
-       SET source_id = EXCLUDED.source_id, request_id = EXCLUDED.request_id, reason = EXCLUDED.reason, marked_at = EXCLUDED.marked_at
-     RETURNING derived_id`,
-    [JSON.stringify(rows)],
-  );
-  return inserted.length;
-}
-
 export async function copyPageLinksToTarget(
   source: BrainEngine,
   target: BrainEngine,
   page: MigratePageRef,
   failedKeys: ReadonlySet<string> = new Set(),
 ): Promise<number> {
-  let rawLinks: Array<{ from_slug: string; to_slug: string; to_source_id?: string; context?: string | null; link_type: string }> | null = null;
+  let rawLinks: Array<{ from_slug: string; to_slug: string; to_source_id?: string; context?: string | null; link_type: string;
+    link_source?: string | null; origin_slug?: string | null; origin_source_id?: string | null; origin_field?: string | null }> | null = null;
   if (typeof source.executeRaw === 'function') {
     try {
       const [rawPage] = await source.executeRaw<{ links: unknown }>(
-        `SELECT COALESCE((SELECT json_agg(json_build_object('from_slug', f.slug, 'to_slug', t.slug, 'to_source_id', t.source_id, 'context', pl.context, 'link_type', pl.link_type) ORDER BY pl.id)
+        `SELECT COALESCE((SELECT json_agg(json_build_object('from_slug', f.slug, 'to_slug', t.slug, 'to_source_id', t.source_id, 'context', pl.context, 'link_type', pl.link_type,
+                                    'link_source', pl.link_source, 'origin_slug', o.slug, 'origin_source_id', o.source_id, 'origin_field', pl.origin_field) ORDER BY pl.id)
                             FROM links pl JOIN pages f ON f.id = pl.from_page_id JOIN pages t ON t.id = pl.to_page_id
-                           WHERE pl.from_page_id = p.id AND t.deleted_at IS NULL), '[]'::json) AS links
+                            LEFT JOIN pages o ON o.id = pl.origin_page_id
+                           WHERE pl.from_page_id = p.id AND t.deleted_at IS NULL AND (pl.origin_page_id IS NULL OR o.deleted_at IS NULL)), '[]'::json) AS links
            FROM pages p WHERE p.slug = $1 AND p.source_id = $2 AND p.deleted_at IS NULL`,
         [page.slug, page.source_id],
       );
@@ -514,11 +449,13 @@ export async function copyPageLinksToTarget(
   for (const link of links) {
     const toSourceId = link.to_source_id ?? page.source_id;
     if (failedKeys.has(makeManifestKey(toSourceId, link.to_slug))) continue;
+    const originSourceId = link.origin_source_id ?? page.source_id;
+    if (link.origin_slug && failedKeys.has(makeManifestKey(originSourceId, link.origin_slug))) continue;
     await target.addLink(
       link.from_slug, link.to_slug,
       link.context ?? undefined, link.link_type,
-      undefined, undefined, undefined,
-      { fromSourceId: page.source_id, toSourceId },
+      link.link_source ?? undefined, link.origin_slug ?? undefined, link.origin_field ?? undefined,
+      { fromSourceId: page.source_id, toSourceId, originSourceId },
     );
     copied++;
   }
@@ -539,6 +476,32 @@ export async function copyPageLinksToTarget(
     }
   }
   return copied;
+}
+
+/**
+ * Copies the event timeline rows (`event_page_id` set) once every page exists on the target, each with its event page,
+ * so a mark or delete of the event page still hides the row there. `copyPageToTarget` copies a page's own rows only: an
+ * event row written through `addTimelineEntry` would lose its event page and read as a plain row. A row whose depth or
+ * event page is soft-deleted or did not land is left out. Returns the rows written.
+ */
+export async function copyMigrationEventTimeline(source: BrainEngine, target: BrainEngine, failedKeys: ReadonlySet<string> = new Set()): Promise<number> {
+  const rows = (await source.executeRaw<{ page_slug: string; page_source_id: string; event_slug: string; event_source_id: string }>(
+    `SELECT p.slug AS page_slug, p.source_id AS page_source_id, ep.slug AS event_slug, ep.source_id AS event_source_id,
+            te.date::text AS date, te.source, te.summary, te.detail
+       FROM timeline_entries te JOIN pages p ON p.id = te.page_id JOIN pages ep ON ep.id = te.event_page_id
+      WHERE p.deleted_at IS NULL AND ep.deleted_at IS NULL ORDER BY te.id`))
+    .filter(r => !failedKeys.has(makeManifestKey(r.page_source_id, r.page_slug)) && !failedKeys.has(makeManifestKey(r.event_source_id, r.event_slug)));
+  if (rows.length === 0) return 0;
+  return (await target.executeRaw(
+    `INSERT INTO timeline_entries (page_id, date, source, summary, detail, event_page_id)
+     SELECT p.id, r.date::date, r.source, r.summary, r.detail, ep.id
+       FROM jsonb_to_recordset($1::text::jsonb) AS r(page_slug text, page_source_id text, event_slug text, event_source_id text,
+                                                    date text, source text, summary text, detail text)
+       JOIN pages p ON p.slug = r.page_slug AND p.source_id = r.page_source_id
+       JOIN pages ep ON ep.slug = r.event_slug AND ep.source_id = r.event_source_id
+     ON CONFLICT (event_page_id, date) WHERE event_page_id IS NOT NULL
+     DO UPDATE SET summary = EXCLUDED.summary, detail = EXCLUDED.detail, page_id = EXCLUDED.page_id, source = EXCLUDED.source
+     RETURNING id`, [JSON.stringify(rows)])).length;
 }
 
 /**
@@ -601,7 +564,7 @@ export async function copyPageToTarget(
             CASE WHEN content_author_hash = content_hash AND content_hash = $3 THEN content_author END AS content_author,
             text_projection_revision IS NOT DISTINCT FROM knowledge_revision AS sealed,
             COALESCE((SELECT json_agg(json_build_object('date', te.date::text, 'source', te.source, 'summary', te.summary, 'detail', te.detail) ORDER BY te.date DESC, te.id DESC)
-                        FROM timeline_entries te WHERE te.page_id = pages.id), '[]'::json) AS raw_timeline
+                        FROM timeline_entries te WHERE te.page_id = pages.id AND te.event_page_id IS NULL), '[]'::json) AS raw_timeline
        FROM pages WHERE slug=$1 AND source_id=$2`, [page.slug, page.source_id ?? 'default', page.content_hash ?? null]);
   const asDate = (value: Date | string | null | undefined) => value == null ? null : value instanceof Date ? value : new Date(value);
   await target.putPage(page.slug, nullifyUndefinedColumns({
@@ -1241,6 +1204,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
       linksCopied += await copyPageLinksToTarget(sourceEngine, targetEngine, page, failedKeys);
       progress.tick(1);
     }
+    rowCounts.timeline_entries += await copyMigrationEventTimeline(sourceEngine, targetEngine, failedKeys);
     progress.finish();
 
     // Copy facts (#4350): hot memory has no markdown mirror for
@@ -1414,7 +1378,9 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
  * migration copies listPages() output, which excludes soft-deleted pages, so
  * whole-table counts false-WARNed whenever a soft-deleted page still owned
  * timeline rows on the source. Shared by the source read and verifyTarget so
- * the two sides can never drift; throws on pre-deleted_at schemas, which the
+ * the two sides can never drift; an event row whose event page is soft-deleted
+ * is not copied (copyMigrationEventTimeline), so it is not counted either;
+ * throws on pre-deleted_at schemas, which the
  * callers' try/catch already fail-opens to "skip the parity check".
  * Exported for the test surface only.
  */
@@ -1422,7 +1388,8 @@ export const COPIED_TIMELINE_COUNT_SQL =
   `SELECT count(*)::text AS count
      FROM timeline_entries te
      JOIN pages p ON p.id = te.page_id
-    WHERE p.deleted_at IS NULL`;
+     LEFT JOIN pages ep ON ep.id = te.event_page_id
+    WHERE p.deleted_at IS NULL AND (te.event_page_id IS NULL OR ep.deleted_at IS NULL)`;
 
 async function countCopiedTimeline(engine: BrainEngine): Promise<number | undefined> {
   const rows = await engine.executeRaw<{ count: string }>(COPIED_TIMELINE_COUNT_SQL);

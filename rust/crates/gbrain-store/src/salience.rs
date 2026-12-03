@@ -20,7 +20,7 @@
 use crate::env::iso;
 use crate::error::{CONSTRAINT_VIOLATION, Result, StoreError};
 use crate::facts::{OwnerOnlyCache, PrivacyPolicy};
-use crate::generations::needs_rederive::page_marked;
+use crate::generations::needs_rederive::{is_marked, page_marked};
 use crate::kv::{KvRead, KvWrite, scan_prefix};
 use crate::links::no_nul;
 use crate::page_columns::PageColumns;
@@ -248,16 +248,20 @@ impl Live<'_> {
     }
 }
 
-/// The page's active takes the read counts.
+/// The page's active takes the read counts. A take marked in `needs_rederive` is not one
+/// (`rederiveHiddenSql('takes', 't')` on the SQL join; the read has already left out a marked page).
 fn counted_takes(
     read: &dyn KvRead,
     page_id: u64,
     holders: &Option<Vec<Option<String>>>,
 ) -> Result<Vec<TakeRecord>> {
-    Ok(page_takes(read, page_id)?
-        .into_iter()
-        .filter(|t| t.active && listed(holders, &t.holder))
-        .collect())
+    let mut counted = Vec::new();
+    for take in page_takes(read, page_id)? {
+        if take.active && listed(holders, &take.holder) && !is_marked(read, "takes", take.id)? {
+            counted.push(take);
+        }
+    }
+    Ok(counted)
 }
 
 impl Store {

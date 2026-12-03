@@ -12,6 +12,9 @@
 //!   NUL byte (Postgres `text` refuses one too).
 //!
 //! A source delete removes the rows whose `source_id` is the source (`ON DELETE CASCADE`); a row with no source stays.
+//! A row filed under the deleted source for a row another source owns moves to that source instead, as
+//! `deleteSourceRow` moves it before its delete (`rehomeNeedsRederiveSql`, `src/core/facts/purge-schema.ts`): releases
+//! before #10924 filed a cross-source mark under the purged input's source.
 
 use crate::env::is_uuid;
 use crate::error::{CONSTRAINT_VIOLATION, Result, StoreError};
@@ -112,18 +115,58 @@ pub(crate) fn marked_at(read: &dyn KvRead, table: &str, id: u64) -> Result<Optio
     Ok(get_json::<RederiveRecord>(read, &row_key(table, &id.to_string()))?.map(|r| r.marked_at_us))
 }
 
-/// Removes the rows of a deleted source (`needs_rederive.source_id -> sources ON DELETE CASCADE`).
+/// `rederiveOwnerSql` (`src/core/facts/purge-schema.ts`): the source of the row a mark names. A page's and a fact's
+/// is its own; a take's and a timeline row's is its page's. `None` when the row is gone, the table is another, or the
+/// id is not a row id of at most 18 digits.
+fn owner_source(read: &dyn KvRead, table: &str, id: &str) -> Result<Option<String>> {
+    let Some(row_id) = id
+        .parse::<u64>()
+        .ok()
+        .filter(|n| id.len() <= 18 && n.to_string() == id)
+    else {
+        return Ok(None);
+    };
+    let page_id = match table {
+        "pages" => Some(row_id),
+        "facts" => return Ok(crate::facts::read_fact(read, row_id)?.map(|f| f.source_id)),
+        "takes" => crate::takes::read_take(read, row_id)?.map(|t| t.page_id),
+        "timeline_entries" => crate::cli_reads::doctor_facts_trust::timeline_entries(read)?
+            .into_iter()
+            .find(|e| e.id == row_id)
+            .map(|e| e.page_id),
+        _ => None,
+    };
+    match page_id {
+        Some(page_id) => Ok(read_page_by_id(read, page_id)?.map(|p| p.source_id)),
+        None => Ok(None),
+    }
+}
+
+/// Removes the rows of a deleted source (`needs_rederive.source_id -> sources ON DELETE CASCADE`). A row whose
+/// derived row belongs to another source moves to that source first (`rehomeNeedsRederiveSql`), so it stays.
 pub(crate) fn remove_source_rows(tx: &mut dyn KvWrite, source_id: &str) -> Result<()> {
-    let rows = collect_prefix(
-        &*tx,
-        &[keys::DERIVED_GENERATION, REDERIVE],
-        false,
-        usize::MAX,
-    )?;
-    for (key, value) in rows {
-        let row: RederiveRecord = serde_json::from_slice(&value)?;
-        if row.source_id.as_deref() == Some(source_id) {
-            tx.delete(&key)?;
+    let prefix = [keys::DERIVED_GENERATION, REDERIVE];
+    for (key, value) in collect_prefix(&*tx, &prefix, false, usize::MAX)? {
+        let mut row: RederiveRecord = serde_json::from_slice(&value)?;
+        if row.source_id.as_deref() != Some(source_id) {
+            continue;
+        }
+        let mut parts = key[prefix.len()..].splitn(2, |b| *b == 0);
+        let owner = match (
+            parts.next().map(std::str::from_utf8),
+            parts.next().map(std::str::from_utf8),
+        ) {
+            (Some(Ok(table)), Some(Ok(id))) => owner_source(&*tx, table, id)?,
+            _ => None,
+        };
+        match owner {
+            Some(owner)
+                if owner != source_id && crate::sources::read_source(&*tx, &owner)?.is_some() =>
+            {
+                row.source_id = Some(owner);
+                put_json(tx, &key, &row)?;
+            }
+            _ => tx.delete(&key)?,
         }
     }
     Ok(())
@@ -463,6 +506,161 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn raw_data_of_a_marked_page_reads_only_with_include_deleted() {
+        let store = crate::test_support::store();
+        let slug = "notes/marked";
+        let id = page(&store, slug, "default");
+        store
+            .put_raw_data(
+                slug,
+                Some("provider-example"),
+                Some(r#"{"payload":"cedar"}"#),
+                None,
+            )
+            .unwrap();
+        let live = crate::raw_files::RawDataScope::default();
+        assert_eq!(store.get_raw_data(slug, None, &live).unwrap().len(), 1);
+        mark_row(&store, "pages", id);
+        assert!(store.get_raw_data(slug, None, &live).unwrap().is_empty());
+        let copied = store
+            .get_raw_data(slug, None, &input(json!({"includeDeleted": true})))
+            .unwrap();
+        assert_eq!(copied.len(), 1);
+        assert_eq!(copied[0]["source"], "provider-example");
+    }
+
+    #[test]
+    fn a_directly_marked_take_adds_nothing_to_salience() {
+        let store = crate::test_support::store();
+        let slug = "notes/visible";
+        let id = page(&store, slug, "default");
+        for (row_num, weight) in [(1, 0.5), (2, 0.25)] {
+            store
+                .add_takes_batch(&[input(json!({
+                    "page_id": id, "row_num": row_num, "claim": format!("cedar claim {row_num}"),
+                    "kind": "take", "holder": "world", "weight": weight, "active": true,
+                }))])
+                .unwrap();
+        }
+        let recent = || {
+            store
+                .get_recent_salience(&input(json!({
+                    "boundary_ms": 0.0, "limit": 5,
+                    "recency": {"fallback_halflife_days": 1, "fallback_coefficient": 1},
+                })))
+                .unwrap()
+                .remove(0)
+        };
+        let score = || {
+            store
+                .get_salience_scores(&input(
+                    json!({"refs": [{"slug": slug, "source_id": "default"}]}),
+                ))
+                .unwrap()[0]["score"]
+                .as_f64()
+                .unwrap()
+        };
+        assert_eq!(recent()["take_count"], 2);
+        assert!((score() - 3f64.ln()).abs() < 1e-9);
+        mark_row(
+            &store,
+            "takes",
+            store.find_take_id(id as i64, 2).unwrap().unwrap(),
+        );
+        assert_eq!(recent()["take_count"], 1);
+        assert_eq!(recent()["take_avg_weight"], 0.5);
+        assert!((score() - 2f64.ln()).abs() < 1e-9);
+        mark_row(
+            &store,
+            "takes",
+            store.find_take_id(id as i64, 1).unwrap().unwrap(),
+        );
+        assert_eq!(recent()["take_count"], 0);
+        assert_eq!(recent()["take_avg_weight"], 0.0);
+        assert_eq!(score(), 0.0);
+    }
+
+    #[test]
+    fn a_source_delete_rehomes_a_mark_filed_under_it_for_another_sources_row() {
+        let store = crate::test_support::store();
+        store
+            .upsert_source(&input(json!({"id": "fixture-a", "config": {}})))
+            .unwrap();
+        let slug = "synthesis/derived";
+        let derived = page(&store, slug, "default");
+        let own = page(&store, "notes/input", "fixture-a");
+        store
+            .add_takes_batch(&[input(json!({
+                "page_id": derived, "row_num": 1, "claim": "cedar take",
+                "kind": "take", "holder": "world", "weight": 0.5, "active": true,
+            }))])
+            .unwrap();
+        let take = store.find_take_id(derived as i64, 1).unwrap().unwrap();
+        store
+            .add_timeline_entry(
+                slug,
+                &input(json!({"date": "2026-01-01", "summary": "cedar row"})),
+                &Default::default(),
+            )
+            .unwrap();
+        let entry = store
+            .read_newest_timeline_entry_id("default", slug, "2026-01-01", "cedar row")
+            .unwrap()
+            .unwrap();
+        let fact = store
+            .insert_facts(&input(json!({"sourceId": "default", "rows": [
+                {"fact": "cedar fact", "source": "fixture"}
+            ]})))
+            .unwrap()["ids"][0]
+            .as_u64()
+            .unwrap();
+        let kept = [
+            ("pages", derived.to_string()),
+            ("takes", take.to_string()),
+            ("timeline_entries", entry.to_string()),
+            ("facts", fact.to_string()),
+        ];
+        let removed = [
+            ("pages", own.to_string()),
+            ("pages", "not-a-row-id".to_string()),
+            ("facts", "99999999999999999999999999".to_string()),
+        ];
+        // Every mark is filed under fixture-a, as releases before #10924 filed a cross-source mark.
+        for (table, id) in kept.iter().chain(&removed) {
+            store
+                .mark_needs_rederive(&MarkRederiveArgs {
+                    table: (*table).into(),
+                    ids: vec![id.clone()],
+                    source_id: Some("fixture-a".into()),
+                    request_id: None,
+                    reason: "purged".into(),
+                    hidden_now: vec![],
+                })
+                .unwrap();
+        }
+        store
+            .write(|tx| crate::cascade::remove_source_rows(tx, "fixture-a"))
+            .unwrap();
+        let read = store.read().unwrap();
+        let source_of = |table: &str, id: &str| {
+            get_json::<RederiveRecord>(&*read, &row_key(table, id))
+                .unwrap()
+                .map(|row| row.source_id)
+        };
+        for (table, id) in &kept {
+            assert_eq!(
+                source_of(table, id),
+                Some(Some("default".to_string())),
+                "{table}"
+            );
+        }
+        for (table, id) in &removed {
+            assert_eq!(source_of(table, id), None, "{table} {id}");
+        }
+        assert!(store.page_awaits_rederive(derived as i64).unwrap());
     }
 
     fn mark(store: &Store, source: Option<&str>, ids: &[&str], hidden: &[&str]) -> Result<()> {

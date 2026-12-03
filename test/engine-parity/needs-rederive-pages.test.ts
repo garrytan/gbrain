@@ -10,7 +10,10 @@
  *    `findPages`, `countPagesBy`, `resolveSlugs`, `getChunkPage`,
  *    `getChunkWindows`, `getLinks`, `getBacklinks`, `traverseGraph`,
  *    `getVersions`, `getTags({ liveOnly: true })`, `listTakes`, `getTimeline`,
- *    and `listFactsByEntity`, while unmarked sibling pages remain visible.
+ *    `listFactsByEntity`, and `getRawData` (which still reads the page for a
+ *    copy under `includeDeleted`), while unmarked sibling pages remain visible;
+ *    a directly marked take on an unmarked page adds nothing to
+ *    `getSalienceScores` or `getRecentSalience`.
  *  - Regression: page/chunk/graph/projection reads omitted `rederiveHiddenSql`,
  *    returning cross-source purge-marked pages whose `deleted_at` stayed NULL.
  *  - Why existing coverage misses it: existing parity tests never marked a
@@ -59,6 +62,10 @@ parityTest(
       'listTakes',
       'getTimeline',
       'listFactsByEntity',
+      'putRawData',
+      'getRawData',
+      'getSalienceScores',
+      'getRecentSalience',
     ],
   },
   async (engine) => {
@@ -129,7 +136,22 @@ parityTest(
       { source_id: 'default' },
     );
 
+    await engine.putRawData(markedSlug, 'provider-example', { ledger: 'amber cedar vault payload' }, { sourceId: 'default' });
+    const visiblePage = (await engine.getPage(visibleSlug, { sourceId: 'default' }))!;
+    await engine.addTakesBatch([{
+      page_id: visiblePage.id,
+      row_num: 1,
+      claim: 'amber schedule take',
+      kind: 'take',
+      holder: 'world',
+      weight: 0.4,
+      since_date: '2023-01',
+      source: 'fixture',
+    }]);
+    const [directTake] = await engine.listTakes({ page_slug: visibleSlug, active: true });
+
     await engine.markNeedsRederive('pages', [String(markedPage.id)], 'default', null, 'input_purged', []);
+    await engine.markNeedsRederive('takes', [String(directTake!.id)], 'default', null, 'input_purged', []);
 
     const awaits = await engine.pageAwaitsRederive(markedPage.id);
     expect(awaits).toBe(true);
@@ -160,6 +182,11 @@ parityTest(
     const takes = await engine.listTakes({ page_slug: markedSlug, active: true });
     const timeline = await engine.getTimeline(markedSlug, { sourceId: 'default' });
     const facts = await engine.listFactsByEntity('default', markedSlug, { activeOnly: false });
+    const rawHidden = await engine.getRawData(markedSlug, undefined, { sourceId: 'default' });
+    const rawForCopy = await engine.getRawData(markedSlug, undefined, { sourceId: 'default', includeDeleted: true });
+    const salienceScore = (await engine.getSalienceScores([{ slug: visibleSlug, source_id: 'default' }])).get(`default::${visibleSlug}`);
+    const recentSalience = (await engine.getRecentSalience({ days: 30, limit: 10, slugPrefix: visibleSlug }))
+      .map(r => ({ slug: r.slug, take_count: r.take_count, take_avg_weight: r.take_avg_weight }));
 
     expect(kw).toEqual([visibleSlug]);
     expect(kwChunks).toEqual([visibleSlug]);
@@ -181,6 +208,10 @@ parityTest(
     expect(takes).toEqual([]);
     expect(timeline).toEqual([]);
     expect(facts).toEqual([]);
+    expect(rawHidden).toEqual([]);
+    expect(rawForCopy.map(r => r.source)).toEqual(['provider-example']);
+    expect(salienceScore).toBe(0);
+    expect(recentSalience).toEqual([{ slug: visibleSlug, take_count: 0, take_avg_weight: 0 }]);
 
     return {
       awaits,
@@ -204,6 +235,10 @@ parityTest(
       takes: takes.length,
       timeline: timeline.length,
       facts: facts.length,
+      rawHidden: rawHidden.length,
+      rawForCopy: rawForCopy.map(r => r.source),
+      salienceScore,
+      recentSalience,
     };
   },
 );

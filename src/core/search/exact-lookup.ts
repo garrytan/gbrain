@@ -147,14 +147,17 @@ export async function structuralExactLookup(
           ? await engine.getPage(q, { sourceId: scope, excludePrivate: opts.excludePrivate })
           : await engine.getPage(q, { excludePrivate: opts.excludePrivate }); // gbrain-allow-unscoped-getpage — read-only first-match; no paired write
         if (page && await isPageHiddenByRederive(engine, page)) {
-          if (scope == null && typeof engine.listPages === 'function') {
-            const liveSiblings = await engine.listPages({ slugPrefix: q, excludePrivate: opts.excludePrivate, limit: MAX_SLUG_PROBE_SOURCES });
-            const alt = liveSiblings.find(r => r.slug === q && (r.source_id ?? 'default') !== (page!.source_id ?? 'default'));
-            page = alt ? await engine.getPage(q, { sourceId: alt.source_id, excludePrivate: opts.excludePrivate }) : null;
-            if (page && await isPageHiddenByRederive(engine, page)) page = null;
-          } else {
-            page = null;
+          // A marked first match must not shadow the same slug in another source: read that exact slug in the
+          // remaining sources, leaving out each source whose page is marked too.
+          let others = scope == null && typeof engine.listAllSources === 'function' ? (await engine.listAllSources()).map(s => s.id) : [];
+          let live: Awaited<ReturnType<BrainEngine['getPage']>> = null;
+          for (let probe = 0; !live && page && probe < MAX_SLUG_PROBE_SOURCES; probe++) {
+            const markedIn = page.source_id ?? 'default';
+            others = others.filter(id => id !== markedIn);
+            page = others.length ? await engine.getPage(q, { sourceIds: others, excludePrivate: opts.excludePrivate }) : null;
+            if (page && !(await isPageHiddenByRederive(engine, page))) live = page;
           }
+          page = live;
         }
         if (!page) continue;
         push({
