@@ -407,56 +407,21 @@ function classifyOne(check: Check, ctx: RecommendationContext): CheckClassificat
  * with a clear "this brain can only reach X without manual intervention"
  * error.
  */
-export const KEYLESS_BRAIN_SCORE_MAX_RAW = 65;
-
-export function effectiveBrainScore(
-  health: Partial<Pick<
-    BrainHealth,
-    | 'brain_score'
-    | 'link_density_score'
-    | 'timeline_coverage_score'
-    | 'no_orphans_score'
-    | 'no_dead_links_score'
-  >>,
-  embeddingsDisabled = false,
-): number {
-  const raw = health.brain_score ?? 0;
-  if (
-    !embeddingsDisabled ||
-    typeof health.link_density_score !== 'number' ||
-    typeof health.timeline_coverage_score !== 'number' ||
-    typeof health.no_orphans_score !== 'number' ||
-    typeof health.no_dead_links_score !== 'number'
-  ) {
-    return raw;
-  }
-  const nonEmbed =
-    health.link_density_score +
-    health.timeline_coverage_score +
-    health.no_orphans_score +
-    health.no_dead_links_score;
-  return Math.min(100, Math.max(0, Math.round((nonEmbed / KEYLESS_BRAIN_SCORE_MAX_RAW) * 100)));
-}
-
 export function maxReachableScore(
   health: BrainHealth,
   classifications: CheckClassification[],
-  embeddingsDisabled = false,
 ): number {
   const classMap = new Map(classifications.map((c) => [c.check, c.status]));
 
   // Component → max contribution + remediability
   // Conservative: if the mapped check is NOT remediable, the component
   // stays at its current value (can't be lifted by autonomous action).
-  const nonEmbedCeiling =
-    pickMax(health.link_density_score, 25, classMap.get('dead_links')) +
-    pickMax(health.timeline_coverage_score, 15, undefined) +
-    pickMax(health.no_orphans_score, 15, classMap.get('orphan_pages')) +
-    pickMax(health.no_dead_links_score, 10, classMap.get('dead_links'));
-  if (embeddingsDisabled) {
-    return Math.min(100, Math.max(0, Math.round((nonEmbedCeiling / KEYLESS_BRAIN_SCORE_MAX_RAW) * 100)));
-  }
-  const ceiling = pickMax(health.embed_coverage_score, 35, classMap.get('missing_embeddings')) + nonEmbedCeiling;
+  let ceiling = 0;
+  ceiling += pickMax(health.embed_coverage_score, 35, classMap.get('missing_embeddings'));
+  ceiling += pickMax(health.link_density_score, 25, classMap.get('dead_links'));
+  ceiling += pickMax(health.timeline_coverage_score, 15, undefined);  // no current autofix
+  ceiling += pickMax(health.no_orphans_score, 15, classMap.get('orphan_pages'));
+  ceiling += pickMax(health.no_dead_links_score, 10, classMap.get('dead_links'));
   return Math.min(100, Math.round(ceiling));
 }
 

@@ -15,7 +15,7 @@ export { checkProjectionReadiness } from './doctor/checks/projection-readiness.t
 // original name so existing importers (tests, scripts/live-brain-first-check.ts,
 // the run_doctor op's dynamic import of doctorReportRemote) keep working
 // unchanged.
-import { printDoctorCheckLines } from './doctor/render-human.ts';
+import { explicitlyRequestedChecks, printDoctorCheckLines } from './doctor/render-human.ts';
 import { multiSourceDriftAdvice, multiSourceDriftGitRootSkipNote } from './doctor/schema-pack-checks.ts';
 import { bootstrapDoctorChecks } from './doctor/bootstrap-checks.ts';
 export { buildMemorableRelayCheck } from './doctor/checks/integrations-memorable.ts';
@@ -549,7 +549,7 @@ export async function runDoctor(
   const extras = { engine: engine?.kind, db_url_source: dbSource ?? null, run, alertRan: alertRanChecks(checks, parseDoctorTier(args), parseOnlyChecks(args), parseDoctorPriority(args)), priority: parseDoctorPriority(args) };
   if (args.includes('--alert')) return setCliExitVerdict(printAlertReport(computeDoctorReport(checks, extras), jsonOutput));
   const showAll = args.includes('--verbose') || Boolean(parseOnlyChecks(args));
-  const hasFail = outputResults(checks, jsonOutput, extras, !parseOnlyChecks(args) && !args.includes('--fast') && parseDoctorScope(args) === 'all' && parseDoctorTier(args) !== 'ops' && extras.priority === 'all', showAll, args.includes('--probe') ? new Set(['embedding_provider']) : undefined);
+  const hasFail = outputResults(checks, jsonOutput, extras, !parseOnlyChecks(args) && !args.includes('--fast') && parseDoctorScope(args) === 'all' && parseDoctorTier(args) !== 'ops' && extras.priority === 'all', showAll, explicitlyRequestedChecks(args));
 
   // Features teaser (non-JSON, non-failing only; never under the ops deadline)
   if (!jsonOutput && !hasFail && engine && run?.tier !== 'ops') {

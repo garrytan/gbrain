@@ -15,10 +15,7 @@ import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { buildChecks, doctorReportRemote } from '../src/commands/doctor.ts';
 import { skillCurrencyCheck } from '../src/commands/doctor/skill-checks.ts';
-import { printDoctorCheckLines } from '../src/commands/doctor/render-human.ts';
-import { computeRemediationPlan } from '../src/core/remediation/plan.ts';
-import { runRemediation } from '../src/core/remediation/run.ts';
-import { buildValueCard } from '../src/core/value/card.ts';
+import { explicitlyRequestedChecks, printDoctorCheckLines } from '../src/commands/doctor/render-human.ts';
 import { findGbrainRoot } from '../src/core/skillpack/bundle.ts';
 import { makeDoctorHome, runGbrain, type DoctorHome } from './helpers/doctor-json-golden.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
@@ -176,10 +173,6 @@ describe('Prompt 1 A8: doctor default summary, keyless brain_score, and skill_cu
     expect(enabledScore!.message).toContain('Brain score 65/100');
     expect(enabledScore!.message).toContain('embed 0/35');
 
-    // Remediation plan on a non-keyless brain without embeddings still reports 65/100.
-    const enabledPlan = await computeRemediationPlan(engine, { targetScore: 90 });
-    expect(enabledPlan.brain_score_current).toBe(65);
-
     // Enable keyless-by-choice in DB config: same brain now scores 100/100 ok!
     await engine.setConfig('embedding_disabled', 'true');
     const keylessChecks = await buildChecks(engine, ['--only', 'brain_score'], null);
@@ -187,26 +180,6 @@ describe('Prompt 1 A8: doctor default summary, keyless brain_score, and skill_cu
     expect(keylessScore).toBeDefined();
     expect(keylessScore!.status).toBe('ok');
     expect(keylessScore!.message).toBe('Brain score 100/100 (embed off by choice)');
-
-    // Remediation plan and run agree with doctor's rescaled 100/100 score on keyless-by-choice brains.
-    const keylessPlan = await computeRemediationPlan(engine, { targetScore: 90 });
-    expect(keylessPlan.brain_score_current).toBe(100);
-    expect(keylessPlan.max_reachable_score).toBe(100);
-    expect(keylessPlan.target_unreachable).toBe(false);
-    const keylessDryRun = await runRemediation(engine, { targetScore: 90, dryRun: true });
-    expect(keylessDryRun.brain_score_initial).toBe(100);
-    expect(keylessDryRun.brain_score_final).toBe(100);
-    expect(keylessDryRun.target_unreachable).toBeUndefined();
-    const keylessRun = await runRemediation(engine, { targetScore: 90, inlineJobs: true });
-    expect(keylessRun.brain_score_initial).toBe(100);
-    expect(keylessRun.brain_score_final).toBe(100);
-    expect(keylessRun.target_reached).toBe(true);
-
-    // Value card agrees with doctor's rescaled 100/100 score and ceiling on keyless-by-choice brains.
-    const card = await buildValueCard({ engine, remote: false, dryRun: false, sourceId: 'default', logger: { info() {}, warn() {}, error() {} }, config: { engine: 'pglite', embedding_disabled: true } });
-    const scoreRow = card.rows.find((row) => row.id === 'brain_score');
-    expect(scoreRow?.status).toBe('measured');
-    expect(scoreRow?.value).toMatchObject({ score: 100, reachable: 100, max: 100, keyless: true });
 
     // Remote doctor also stops penalizing disabled embeddings.
     const remote = await doctorReportRemote(engine);
@@ -258,10 +231,23 @@ describe('Prompt 1 A8: doctor default summary, keyless brain_score, and skill_cu
     expect(outsideCwd.message).not.toContain('running inside the gbrain repo');
   });
 
-  test('summary keeps requested --probe results and ok checks carrying issues visible', () => {
+  test('summary keeps requested --probe, --probe-pglite, --fix, --index-audit, --content-audit results and ok checks carrying issues visible', async () => {
+    expect(explicitlyRequestedChecks([])).toBeUndefined();
+    expect(explicitlyRequestedChecks(['--probe'])?.has('embedding_provider')).toBe(true);
+    expect(explicitlyRequestedChecks(['--probe-pglite'])?.has('pglite_scratch_probe')).toBe(true);
+    const fixSet = explicitlyRequestedChecks(['--fix']);
+    expect(fixSet?.has('stale_locks')).toBe(true);
+    expect(fixSet?.has('belief_ledger_coverage')).toBe(true);
+    expect(fixSet?.has('resolver_health')).toBe(true);
+    expect(fixSet?.has('skill_brain_first')).toBe(true);
+    expect(explicitlyRequestedChecks(['--index-audit'])?.has('index_audit')).toBe(true);
+    expect(explicitlyRequestedChecks(['--content-audit'])?.has('oversized_pages')).toBe(true);
+
     const checks = [
       { name: 'connection', status: 'ok' as const, message: 'Connected, 2 pages' },
       { name: 'embedding_provider', status: 'ok' as const, message: 'Probed openai:text-embedding-3-small (1536 dims, 42ms)' },
+      { name: 'pglite_scratch_probe', status: 'ok' as const, message: 'PGLite runtime healthy (scratch open + query succeeded in 180ms)' },
+      { name: 'stale_locks', status: 'ok' as const, message: 'Reaped 1 dead-holder lock(s)' },
       {
         name: 'skill_audit',
         status: 'ok' as const,
@@ -273,15 +259,32 @@ describe('Prompt 1 A8: doctor default summary, keyless brain_score, and skill_cu
     const orig = console.log;
     console.log = (...args: unknown[]) => lines.push(args.join(' '));
     try {
-      printDoctorCheckLines(checks, false, () => null, new Set(['embedding_provider']));
+      printDoctorCheckLines(checks, false, () => null, explicitlyRequestedChecks(['--probe', '--probe-pglite', '--fix']));
     } finally {
       console.log = orig;
     }
     const out = lines.join('\n');
     expect(out).not.toContain('[OK] connection:');
     expect(out).toContain('[OK] embedding_provider: Probed openai:text-embedding-3-small');
+    expect(out).toContain('[OK] pglite_scratch_probe: PGLite runtime healthy');
+    expect(out).toContain('[OK] stale_locks: Reaped 1 dead-holder lock(s)');
     expect(out).toContain('[OK] skill_audit: 1 suggestion');
     expect(out).toContain('ACTION: review skill');
-    expect(out).toContain('1 passing, info, or skipped check hidden (3 total)');
-  });
+    expect(out).toContain('1 passing, info, or skipped check hidden (5 total)');
+
+    // End-to-end CLI check: --probe-pglite and --fix --scope=brain print their requested receipts in summary mode.
+    const h = makeDoctorHome('doctor-a8-explicit-flags');
+    homes.push(h);
+    const init = await runGbrain(h, ['init', '--pglite', '--no-embedding']);
+    expect(init.exitCode).toBe(0);
+    const probeRun = await runGbrain(h, ['doctor', '--probe-pglite', '--index-audit']);
+    expect(probeRun.exitCode).toBe(0);
+    expect(probeRun.stdout).toContain('[OK] pglite_scratch_probe:');
+    expect(probeRun.stdout).toContain('[OK] index_audit:');
+    expect(probeRun.stdout).not.toContain('  [OK] connection:');
+    const fixRun = await runGbrain(h, ['doctor', '--fix', '--scope=brain']);
+    expect(fixRun.exitCode).toBe(0);
+    expect(fixRun.stdout).toContain('[OK] stale_locks:');
+    expect(fixRun.stdout).not.toContain('  [OK] connection:');
+  }, 180_000);
 });

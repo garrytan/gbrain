@@ -7,7 +7,6 @@ import type { BrainEngine } from '../engine.ts';
 import {
   computeRecommendations,
   classifyChecks,
-  effectiveBrainScore,
   maxReachableScore,
 } from '../brain-score-recommendations.ts';
 import { loadRecommendationContext } from './context.ts';
@@ -56,8 +55,7 @@ export async function computeRemediationPlan(
     status: 'ok' as const,
   }));
   const classifications = classifyChecks(syntheticChecks, ctx);
-  const keyless = ctx.embeddingsDisabled === true;
-  const ceiling = maxReachableScore(health, classifications, keyless);
+  const ceiling = maxReachableScore(health, classifications);
 
   const filteredRecs = recs.filter((r) => r.status === 'remediable');
   const estTotalSeconds = filteredRecs.reduce((sum, r) => sum + r.est_seconds, 0);
@@ -73,7 +71,7 @@ export async function computeRemediationPlan(
 
   return {
     schema_version: 2,
-    brain_score_current: effectiveBrainScore(health, keyless),
+    brain_score_current: health.brain_score,
     brain_score_target: targetScore,
     max_reachable_score: ceiling,
     target_unreachable: targetScore > ceiling,

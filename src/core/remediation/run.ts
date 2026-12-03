@@ -15,7 +15,6 @@ import type { BrainEngine } from '../engine.ts';
 import { queueWorkerAlive } from '../minions/no-worker.ts';
 import {
   computeRecommendations,
-  effectiveBrainScore,
 } from '../brain-score-recommendations.ts';
 import type { RemediationStep } from '../remediation-step.ts';
 import { loadRecommendationContext } from './context.ts';
@@ -191,7 +190,7 @@ export async function runRemediation(
     if (cp?.manifest && brainId && cp.brain_id !== brainId) {
       hooks.onResumeBrainMismatch?.(cp.plan_hash, cp.brain_id ?? 'unknown', brainId);
       const health = await engine.getHealth();
-      return synthetic(effectiveBrainScore(health, ctx.embeddingsDisabled), { resume_refused: { reason: 'brain_mismatch', checkpoint_brain_id: cp.brain_id ?? 'unknown', brain_id: brainId, plan_hash: cp.plan_hash } });
+      return synthetic(health.brain_score, { resume_refused: { reason: 'brain_mismatch', checkpoint_brain_id: cp.brain_id ?? 'unknown', brain_id: brainId, plan_hash: cp.plan_hash } });
     }
   }
   const manifest = cp?.manifest;
@@ -225,10 +224,10 @@ export async function runRemediation(
   const skippedRepairs = includeRepairs ? [] : repairSteps;
   if (!includeRepairs) repairSteps = [];
   if (recs.length === 0 && repairSteps.length === 0 && pendingEmbedSources.length === 0) {
-    hooks.onNothingToDo?.(effectiveBrainScore(initialHealth, ctx.embeddingsDisabled), targetScore);
+    hooks.onNothingToDo?.(initialHealth.brain_score, targetScore);
     return {
-      ...synthetic(effectiveBrainScore(initialHealth, ctx.embeddingsDisabled)),
-      target_reached: effectiveBrainScore(initialHealth, ctx.embeddingsDisabled) >= targetScore,
+      ...synthetic(initialHealth.brain_score),
+      target_reached: initialHealth.brain_score >= targetScore,
       ...(jobStepsSkipped ? { job_steps_skipped: jobStepsSkipped } : {}),
       ...(repairs ? { repairs: [], repairs_skipped: skippedRepairs } : {}),
     };
@@ -251,7 +250,7 @@ export async function runRemediation(
     if (!cp || (!cp.manifest && cp.plan_hash !== planHash)) {
       hooks.onResumeMissed?.(planHash, resumePlanHash);
       // Surface as a synthetic result so the CLI shell can exit 2.
-      return synthetic(effectiveBrainScore(initialHealth, ctx.embeddingsDisabled), { target_unreachable: { target: targetScore, ceiling: initialPlan.max_reachable_score } });
+      return synthetic(initialHealth.brain_score, { target_unreachable: { target: targetScore, ceiling: initialPlan.max_reachable_score } });
     }
     completedFromCheckpoint = new Set(cp.completed.map((c) => c.id));
     repairSteps = repairSteps.filter((step) => !completedFromCheckpoint.has(step.id));
@@ -267,7 +266,7 @@ export async function runRemediation(
   let jobsBudgetRefused = false;
   if (remainingCap !== undefined && estJobUsd > remainingCap) {
     hooks.onBudgetRefused?.(estJobUsd, remainingCap);
-    if (repairSteps.length === 0) return synthetic(effectiveBrainScore(initialHealth, ctx.embeddingsDisabled), repairs ? { repairs: [], repairs_skipped: skippedRepairs } : {});
+    if (repairSteps.length === 0) return synthetic(initialHealth.brain_score, repairs ? { repairs: [], repairs_skipped: skippedRepairs } : {});
     jobsBudgetRefused = true;
     recs = [];
   }
@@ -277,7 +276,7 @@ export async function runRemediation(
     // Each rec lands in submitted[] with synthetic 'dry_run' status so the
     // shape stays consistent.
     return {
-      ...synthetic(effectiveBrainScore(initialHealth, ctx.embeddingsDisabled)),
+      ...synthetic(initialHealth.brain_score),
       submitted: [...repairSteps.map((r) => r.id), ...recs.map((r) => r.id)].map((id, i) => ({ step: i + 1, id, job_id: null, status: 'dry_run' })),
       ...(repairs ? { repairs: [], repairs_skipped: skippedRepairs } : {}),
     };
@@ -548,10 +547,10 @@ export async function runRemediation(
   const finalHealth = await engine.getHealth();
   return {
     doctor_run_id: doctorRunId,
-    brain_score_initial: effectiveBrainScore(initialHealth, ctx.embeddingsDisabled),
-    brain_score_final: effectiveBrainScore(finalHealth, ctx.embeddingsDisabled),
+    brain_score_initial: initialHealth.brain_score,
+    brain_score_final: finalHealth.brain_score,
     brain_score_target: targetScore,
-    target_reached: effectiveBrainScore(finalHealth, ctx.embeddingsDisabled) >= targetScore,
+    target_reached: finalHealth.brain_score >= targetScore,
     submitted,
     aborted_count: abortedIds.size,
     budget_exhausted: budgetAbort,
