@@ -14,7 +14,6 @@ import { join } from 'node:path';
 import { gbrainPath, loadConfig, loadConfigFileOnly, toEngineConfig, type GBrainConfig } from '../core/config.ts';
 import { createEngine } from '../core/engine-factory.ts';
 import { resolveGbrainHome } from '../core/gbrain-home.ts';
-import { realpathOrResolve } from '../core/path-confine.ts';
 import { peekLock } from '../core/pglite-lock.ts';
 import { resolveSourceId } from '../core/source-resolver.ts';
 import { detectCapabilities, renderCapabilityReport, type CapabilityReport } from '../core/capability.ts';
@@ -92,10 +91,8 @@ function readReceiptExtras(path: string): ReceiptExtras | null {
 export function isSetupOnlyInstall(ws: string, gbrainHomeDir: string = resolveGbrainHome()): boolean {
   if (localSetupRecords(gbrainHomeDir).length === 0) return false;
   if (readManifest(ws).state !== 'absent') return false;
-  const resolvedWs = realpathOrResolve(ws);
   try {
-    const boot = readReceipt(gbrainHomeDir);
-    if (boot && realpathOrResolve(boot.workspace_dir) === resolvedWs) return false;
+    if (readReceipt(gbrainHomeDir)) return false;
   } catch { // silent-read-ok: unreadable bootstrap receipt is treated as absent for setup-only detection
   }
   return !BOOTSTRAP_WORKSPACE_MARKERS.some((rel) => existsSync(join(ws, rel)));

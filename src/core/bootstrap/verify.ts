@@ -46,6 +46,7 @@ import { detectExecutionEnvironment } from '../execution-env.ts';
 import { resolveGbrainHome } from '../gbrain-home.ts';
 import { realpathOrResolve } from '../path-confine.ts';
 import { runMaintenanceSweep } from '../sweep.ts';
+import { resolvePageWriteTarget } from '../write-through.ts';
 import { detectCapabilities, renderCapabilityReport, type CapabilityReport } from '../capability.ts';
 import { loadWorkspaceAllowlist, matchesGlob, SCAN_ALLOW_FILENAME, scanFiles, type SecretFinding } from '../secret-scan.ts';
 import { scanAllowProblems } from '../git/range-secret-scan.ts';
@@ -219,11 +220,24 @@ async function sweepProbeLeftovers(engine: BrainEngine, ws: string, sourceId: st
  * unpurge path after its purge, and on every sweep, which also clears leftovers
  * of earlier runs. Probe pages are not user content.
  */
-async function removeProbes(engine: BrainEngine, ws: string, sourceId: string, brainDir?: string | null): Promise<string[]> {
+async function removeProbes(
+  engine: BrainEngine,
+  ws: string,
+  sourceId: string,
+  brainDir?: string | null,
+): Promise<string[]> {
   const warnings: string[] = [];
   const managed = await managedPersistenceEnabled(engine);
   const probeDir = brainDir === undefined ? join(ws, 'brain') : brainDir;
   for (const slug of [VERIFY_PROBE_SLUG, VERIFY_PROBE_ENTITY_SLUG]) {
+    let resolvedFile: string | null = null;
+    if (!managed) {
+      try {
+        const target = await resolvePageWriteTarget(engine, slug, sourceId, { includeDeleted: true });
+        if (target.ok) resolvedFile = target.filePath;
+      } catch { // silent-read-ok: best-effort write-target lookup during probe cleanup; probeDir fallback still runs
+      }
+    }
     try {
       if (managed) {
         const snapshot = await engine.readPageSnapshot(slug, { sourceId, includeDeleted: true });
@@ -240,11 +254,13 @@ async function removeProbes(engine: BrainEngine, ws: string, sourceId: string, b
     } catch {
       /* page_purges may not exist on a pre-migration brain — doctor_green names that */
     }
-    if (managed || probeDir === null) continue;
-    try {
-      rmSync(join(probeDir, `${slug}.md`), { force: true });
-    } catch {
-      /* best effort */
+    if (managed) continue;
+    for (const filePath of new Set([resolvedFile, probeDir === null ? null : join(probeDir, `${slug}.md`)].filter((p): p is string => Boolean(p)))) {
+      try {
+        rmSync(filePath, { force: true });
+      } catch {
+        /* best effort */
+      }
     }
   }
   try {
@@ -829,7 +845,11 @@ export async function runRoundtrip(
         write_through?: { written: boolean; path?: string; skipped?: string; error?: string };
       };
       const wt = res.write_through;
-      const expectedFile = opts.brainDir === null ? null : join(opts.brainDir ?? join(ws, 'brain'), `${VERIFY_PROBE_SLUG}.md`);
+      let expectedFile = opts.brainDir === null ? null : join(opts.brainDir ?? join(ws, 'brain'), `${VERIFY_PROBE_SLUG}.md`);
+      if (wt?.written && !wt.path && !expectedFile) {
+        const target = await resolvePageWriteTarget(engine, VERIFY_PROBE_SLUG, sourceId);
+        if (target.ok) expectedFile = target.filePath;
+      }
       if (wt?.written && wt.path && existsSync(wt.path)) {
         writeThroughDetail = `file materialized at ${wt.path}`;
         checks.push({ id: 'roundtrip', ok: true, detail: `put_page landed in DB and ${writeThroughDetail}` });

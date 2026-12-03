@@ -16,13 +16,35 @@
  *     or passing when no brain is configured or the MCP registration is broken.
  *  3. Real CLI subprocesses against fresh hermetic `HOME`s via `createSetupFixture`.
  */
-import { afterAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { runCli, type CliResult } from './helpers/cli-spawn.ts';
 import { CLEAN, type Box, claudeJson, createSetupFixture, readJson, setup } from './helpers/setup-fixture.ts';
 
 const { box, cleanup } = createSetupFixture();
+let unmanagedBox: Box;
+let unmanagedRepoDir: string;
+
+beforeAll(async () => {
+  unmanagedBox = box();
+  const gbrainDir = join(unmanagedBox.gbrainHome, '.gbrain');
+  unmanagedRepoDir = join(unmanagedBox.home, 'unmanaged-repo');
+  mkdirSync(gbrainDir, { recursive: true });
+  mkdirSync(unmanagedRepoDir, { recursive: true });
+  const dbPath = join(gbrainDir, 'brain.pglite');
+  const eng = new PGLiteEngine();
+  await eng.connect({ engine: 'pglite', database_path: dbPath });
+  await eng.initSchema();
+  await eng.setConfig('sync.repo_path', unmanagedRepoDir);
+  await eng.disconnect();
+  writeFileSync(
+    join(gbrainDir, 'config.json'),
+    JSON.stringify({ engine: 'pglite', database_path: dbPath }, null, 2),
+  );
+}, 120_000);
+
 afterAll(cleanup);
 
 function runIn(b: Box, args: string[], cwd: string, env: Record<string, string | undefined> = {}): Promise<CliResult> {
@@ -86,7 +108,8 @@ describe('gbrain setup verify (Prompt 1 A5)', () => {
     const stats = await runIn(b, ['stats', '--json'], b.home);
     expect(stats.exitCode).toBe(0);
     const statsDoc = JSON.parse(stats.stdout);
-    expect(statsDoc.pages ?? statsDoc.total_pages ?? 0).toBe(0);
+    expect(typeof statsDoc.page_count).toBe('number');
+    expect(statsDoc.page_count).toBe(0);
   }, 180_000);
 
   test('gbrain bootstrap verify delegates cleanly on a setup-only install from $HOME and from a subdir, while explicit --workspace $HOME still refuses', async () => {
@@ -117,6 +140,41 @@ describe('gbrain setup verify (Prompt 1 A5)', () => {
     const explicitHome = await runIn(b, ['bootstrap', 'verify', '--workspace', b.home], subdir);
     expect(explicitHome.exitCode).toBe(1);
     expect(explicitHome.stderr).toContain('refusing to bootstrap directly into your home directory');
+
+    // 4. Once a bootstrap receipt exists anywhere under GBRAIN_HOME, bootstrap verify
+    // must NOT delegate — it keeps the HOME_WORKSPACE refusal so workspace safety checks
+    // are never bypassed for dual-install users.
+    const bootDir = join(b.gbrainHome, '.gbrain', 'bootstrap');
+    mkdirSync(bootDir, { recursive: true });
+    writeFileSync(
+      join(bootDir, 'receipt.json'),
+      JSON.stringify({
+        receipt_version: 1,
+        workspace_dir: join(b.home, 'other-agent-ws'),
+        source_id: 'default',
+        agent_name: 'agent-example',
+      }),
+    );
+    const withReceipt = await runIn(b, ['bootstrap', 'verify'], b.home);
+    expect(withReceipt.exitCode).toBe(1);
+    expect(withReceipt.stderr).toContain('refusing to bootstrap directly into your home directory');
+  }, 180_000);
+
+  test('removes materialized probe files on an unmanaged brain whose default source has local_path=null and sync.repo_path set', async () => {
+    const res = await runIn(unmanagedBox, ['setup', 'verify', '--json'], unmanagedBox.home);
+    expect(res.exitCode, `stderr: ${res.stderr}\nstdout: ${res.stdout}`).toBe(0);
+    const doc = JSON.parse(res.stdout);
+    expect(doc.ok).toBe(true);
+    expect(findCheck(doc, 'roundtrip')[0]?.detail).toContain('file materialized at');
+
+    const remainingMd = readdirSync(unmanagedRepoDir, { recursive: true }).filter((f) => String(f).endsWith('.md'));
+    expect(remainingMd).toEqual([]);
+
+    const stats = await runIn(unmanagedBox, ['stats', '--json'], unmanagedBox.home);
+    expect(stats.exitCode).toBe(0);
+    const statsDoc = JSON.parse(stats.stdout);
+    expect(typeof statsDoc.page_count).toBe('number');
+    expect(statsDoc.page_count).toBe(0);
   }, 180_000);
 
   test('passes from $HOME on a standard keyless setup codex install and reports codex: full truthfully', async () => {
