@@ -2,6 +2,7 @@
 
 use super::{Custom, Follow, Identity, Mode, Replace, number, text};
 use crate::error::Result;
+use crate::guest_promotions::Holder;
 use crate::kv::{KvRead, KvWrite};
 use crate::pages::{read_page_by_id, write_page};
 use crate::{keys, seed::Importer, seed::Losses, seed::Outcome, seed::decode::Row};
@@ -371,67 +372,93 @@ fn remove_guest_mark(tx: &mut dyn KvWrite, id: &Identity, _: Mode) -> Result<boo
 }
 
 /// The store keeps one promotion per `(guest page, target)`, so a row the primary deleted takes it away only when no
-/// other row can still hold the same tuple; else the promotion stays and names the smallest such row. Another row can
-/// hold the tuple when its entry names it, or when its entry has no tuple (written before the identity carried it)
-/// and the row owns no record anywhere, which is what a row looks like whose record a same-tuple row overwrote. A row
-/// whose entry names the tuple wins over one with no tuple, which may belong to another promotion; a row being
-/// replaced keeps the record rather than hand it to a row with no tuple. An entry with no
-/// tuple finds the tuple of the row to remove from the record that names the row. A reconcile pass
-/// gives every entry the tuple; until then a promotion may stay a little longer than the primary's rows hold it,
-/// never shorter.
+/// other row can still hold the same tuple; else the promotion stays. Another row can hold the tuple when its entry
+/// names it, or when its entry has no tuple (written before the identity carried it) and the row owns no record
+/// anywhere, which is what a row looks like whose record a same-tuple row overwrote. The record then names the smallest
+/// row whose entry names the tuple. When only rows with no tuple are left, any of them may be a row of another
+/// promotion, so the record keeps its id and is marked unproven (`PromotionRecord::holder_unproven`) instead of naming
+/// one of them. An entry with no tuple finds the tuple of the row to remove from the record that names the row; one
+/// whose row names no record is a row that may hold a marked record, so its delete takes away each marked record no
+/// row may hold any more. A promotion may therefore stay longer than the primary's rows hold it (until a row of its
+/// tuple is stored again or the last row with no tuple goes), never shorter.
 fn remove_guest_promotion(tx: &mut dyn KvWrite, id: &Identity, mode: Mode) -> Result<bool> {
+    use crate::guest_promotions::remove_promotion_at;
     let promotion = need!(id, "id", u64);
     let records = crate::guest_promotions::stored_promotions(&*tx)?;
-    let (page, source, slug) = match (
-        number::<u64>(id, "guest_page_id"),
-        text(id, "target_source_id"),
-        text(id, "target_slug"),
-    ) {
-        (Some(page), Some(source), Some(slug)) => (page, source.to_owned(), slug.to_owned()),
-        _ => match records.iter().find(|(_, r)| r.id == promotion) {
-            Some((tuple, _)) => tuple.clone(),
-            None => return Ok(false),
-        },
-    };
-    let tuple = (page, source, slug);
-    // Rows that own the record of another tuple do not hold this one.
-    let owners: BTreeSet<u64> = records
-        .iter()
-        .filter(|(t, _)| *t != tuple)
-        .map(|(_, r)| r.id)
-        .collect();
-    // The smallest row whose entry names the tuple, and the smallest row with no tuple that may hold it.
-    let (mut exact, mut maybe): (Option<u64>, Option<u64>) = (None, None);
+    let mut entries = Vec::new();
     super::for_each_entry(&*tx, "guest_promotions", &mut |_, entry| {
         let other = &entry.identity;
-        let Some(n) = number::<u64>(other, "id").filter(|n| *n != promotion) else {
-            return true;
-        };
-        let slot = match (
-            number::<u64>(other, "guest_page_id"),
-            text(other, "target_source_id"),
-            text(other, "target_slug"),
-        ) {
-            (Some(p), Some(src), Some(slg)) if p == tuple.0 && src == tuple.1 && slg == tuple.2 => {
-                &mut exact
-            }
-            (Some(_), Some(_), Some(_)) => return true,
-            _ if owners.contains(&n) => return true,
-            _ => &mut maybe,
-        };
-        *slot = Some(slot.map_or(n, |s| s.min(n)));
+        if let Some(n) = number::<u64>(other, "id").filter(|n| *n != promotion) {
+            entries.push((n, entry_tuple(other)));
+        }
         true
     })?;
-    // A row with no tuple may be a row of another promotion, so it names the record only when no row of the tuple
-    // lives; a later delete of that row still finds the record by its id. A row being replaced still lives, so then
-    // the record keeps naming it: the row's new version is checked against its own generation, not another's.
-    let survivor = exact.or(match mode {
-        Mode::Replace => maybe.map(|_| promotion),
-        Mode::Delete => maybe,
-    });
-    crate::guest_promotions::remove_promotion_at(
-        tx, promotion, tuple.0, &tuple.1, &tuple.2, survivor,
-    )
+    let tuple = match entry_tuple(id) {
+        Some(tuple) => tuple,
+        None => match records.iter().find(|(_, r)| r.id == promotion) {
+            Some((tuple, _)) => tuple.clone(),
+            // A row being replaced is stored again at once: only a delete may take a marked record away.
+            None if mode == Mode::Replace => return Ok(false),
+            None => {
+                let mut removed = false;
+                for (tuple, record) in records.iter().filter(|(_, r)| r.holder_unproven) {
+                    let holder = holder_of(&entries, &records, tuple);
+                    if holder != Holder::Unproven {
+                        removed |= remove_promotion_at(
+                            tx, record.id, tuple.0, &tuple.1, &tuple.2, holder,
+                        )?;
+                    }
+                }
+                return Ok(removed);
+            }
+        },
+    };
+    let holder = holder_of(&entries, &records, &tuple);
+    remove_promotion_at(tx, promotion, tuple.0, &tuple.1, &tuple.2, holder)
+}
+
+type Tuple = (u64, String, String);
+
+/// The `(guest page, target source, target slug)` an identity names, if it carries all three.
+fn entry_tuple(identity: &Identity) -> Option<Tuple> {
+    match (
+        number::<u64>(identity, "guest_page_id"),
+        text(identity, "target_source_id"),
+        text(identity, "target_slug"),
+    ) {
+        (Some(page), Some(source), Some(slug)) => Some((page, source.to_owned(), slug.to_owned())),
+        _ => None,
+    }
+}
+
+/// Which of the other rows `entries` (id and tuple of each) holds `tuple`: the smallest whose entry names it, else
+/// unproven when a row with no tuple owns no record of another tuple, else none.
+fn holder_of(
+    entries: &[(u64, Option<Tuple>)],
+    records: &[crate::guest_promotions::StoredPromotion],
+    tuple: &Tuple,
+) -> Holder {
+    // Rows that own the record of another tuple do not hold this one (a marked record owns no row).
+    let owners: BTreeSet<u64> = records
+        .iter()
+        .filter(|(t, r)| t != tuple && !r.holder_unproven)
+        .map(|(_, r)| r.id)
+        .collect();
+    let exact = entries
+        .iter()
+        .filter(|(_, t)| t.as_ref() == Some(tuple))
+        .map(|(n, _)| *n)
+        .min();
+    match exact {
+        Some(n) => Holder::Row(n),
+        None if entries
+            .iter()
+            .any(|(n, t)| t.is_none() && !owners.contains(n)) =>
+        {
+            Holder::Unproven
+        }
+        None => Holder::None,
+    }
 }
 
 /// Whether an older call would overwrite the record of a newer row: the record at the row's tuple names another row
@@ -450,7 +477,8 @@ pub(super) fn promotion_shadowed(read: &dyn KvRead, row: &Row, generation: u64) 
     let Some(held) = crate::guest_promotions::stored_promotion(read, page, source, slug)? else {
         return Ok(false);
     };
-    if held.id == id {
+    // A record whose holder is unproven names no live row of the tuple, so it shadows nothing.
+    if held.id == id || held.holder_unproven {
         return Ok(false);
     }
     let mut newest = 0;
