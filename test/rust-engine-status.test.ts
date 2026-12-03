@@ -9,13 +9,17 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { readFileSync } from 'node:fs';
-import { currentFacts, renderStatus, validateInputs, type EngineFacts, type StatusInputs } from '../scripts/build-rust-engine-status.ts';
+import {
+  currentFacts, OPTIONAL_ENGINE_MEMBERS, renderStatus, undefinedImplementedMembers, validateInputs, type EngineFacts, type StatusInputs,
+} from '../scripts/build-rust-engine-status.ts';
 import { RustEngine } from '../src/core/rust-engine.ts';
+import { RUST_ENGINE_MEMBERS } from '../src/core/rust-engine/members.ts';
 
 const facts: EngineFacts = {
   members: { connect: 'implemented', holdLock: 'implemented', getPage: 'pages', putPage: 'pages', executeRaw: 'raw_sql' },
   storeMembers: new Set(['getPage']),
   undefinedOnEngine: new Set(['holdLock']),
+  ownerSocketRefuses: new Set(['holdLock']),
   reported: new Set<string>(),
   allCapabilities: ['raw_sql', 'pages', 'telemetry'],
 };
@@ -40,7 +44,8 @@ describe('renderStatus', () => {
     const page = renderStatus(facts, inputs);
     expect(page).toContain('**2 of 5 members (40.0%)**');
     expect(page).toContain('1 lifecycle members the engine class handles itself and 1 served by the store. 2 refuse');
-    expect(page).toContain('1 optional member is left undefined on purpose, so callers take their own fallback: `holdLock`.');
+    expect(page).toContain('1 optional member is left undefined on purpose, so callers in the owner process take their own fallback: `holdLock`.');
+    expect(page).toContain('over the owner socket refuses `holdLock` instead, so the fallback does not run there.');
     expect(page).toContain('| pages | 1 | 2 | no |');
     expect(page).toContain('| raw_sql | 0 | 1 | no |');
     expect(page).toContain('never reported: `telemetry`.');
@@ -71,6 +76,10 @@ describe('validateInputs', () => {
     expect(() => validateInputs({ ...inputs, latest_gate: gate })).toThrow('non-empty verdicts');
   });
 
+  test('refuses a gate verdict that is only spaces', () => {
+    expect(() => validateInputs({ ...inputs, latest_gate: { ...inputs.latest_gate, verdicts: '   ' } })).toThrow('non-empty verdicts');
+  });
+
   test('accepts the committed docs/designs/rust-engine/status-inputs.json', () => {
     const raw = JSON.parse(readFileSync('docs/designs/rust-engine/status-inputs.json', 'utf8'));
     const parsed = validateInputs(raw);
@@ -95,5 +104,16 @@ describe('currentFacts', () => {
         expect((value as { name?: string }).name).toBe(facts.storeMembers.has(member) ? 'served' : 'refuse');
       }
     }
+  });
+
+  test('throws when a required member is missing from the prototype', () => {
+    const bare = Object.fromEntries(Object.keys(RUST_ENGINE_MEMBERS).filter((m) => m !== 'reconnect' && !OPTIONAL_ENGINE_MEMBERS.has(m)).map((m) => [m, true]));
+    expect(() => undefinedImplementedMembers(bare)).toThrow('lacks required BrainEngine member(s): reconnect');
+    expect(undefinedImplementedMembers({ ...bare, reconnect: true })).toEqual(new Set(OPTIONAL_ENGINE_MEMBERS));
+  });
+
+  test('lists only members BrainEngine declares optional', () => {
+    const engineSource = readFileSync('src/core/engine.ts', 'utf8');
+    for (const m of OPTIONAL_ENGINE_MEMBERS) expect(engineSource).toMatch(new RegExp(`\\b${m}\\?[<(:]`));
   });
 });

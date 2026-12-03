@@ -25,7 +25,7 @@
     },
     {
       "member": "transaction",
-      "blocks": "multi-statement writes; a second process that reaches the brain over the owner socket always refuses transaction callbacks, so a page write, a memory write or an import cannot run from it"
+      "blocks": "multi-statement writes; a second process that reaches the brain over the owner socket always refuses transaction callbacks, so the put_page, remember and import command paths stop there where they open a transaction (single forwarded calls such as putPage still run)"
     },
     {
       "member": "getLinks",

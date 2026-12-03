@@ -10,7 +10,7 @@ Hand-kept rows (parts, gate, must-fix, findings) are as of 2026-12-03. The membe
 
 ## BrainEngine members served
 
-**286 of 583 members (49.1%)** run on the Rust engine: 6 lifecycle members the engine class handles itself and 280 served by the store. 296 refuse with `engine_capability_missing`. 1 optional member is left undefined on purpose, so callers take their own fallback: `holdSchemaMigrationLock`.
+**286 of 583 members (49.1%)** run on the Rust engine: 6 lifecycle members the engine class handles itself and 280 served by the store. 296 refuse with `engine_capability_missing`. 1 optional member is left undefined on purpose, so callers in the owner process take their own fallback: `holdSchemaMigrationLock`. A second process that reaches the brain over the owner socket refuses `holdSchemaMigrationLock` instead, so the fallback does not run there.
 
 Served is not the same as usable: one refusing member, or one refused option of a served member, stops the whole command. The watched rows below sit on user command paths; a "no" there stops that command.
 
@@ -63,7 +63,7 @@ Capabilities with no member in the table, so never reported: `entity_identities`
 | `hasUnsealedPages` | chunks | no | search and query gap check; the refusal is caught and read as false, so results can be silently incomplete |
 | `readManagedModeRows` | persistence_journal | yes | reading a brain's storage mode; every LongMemEval call in the counted v0.60.777.0 wave refused here |
 | capability `managed_persistence` | - | no | every write on a managed brain; gbrain init turns managed storage on, and the swap refuses a managed brain |
-| `transaction` | transactions | yes | multi-statement writes; a second process that reaches the brain over the owner socket always refuses transaction callbacks, so a page write, a memory write or an import cannot run from it |
+| `transaction` | transactions | yes | multi-statement writes; a second process that reaches the brain over the owner socket always refuses transaction callbacks, so the put_page, remember and import command paths stop there where they open a transaction (single forwarded calls such as putPage still run) |
 | `getLinks` | links | yes | graph reads: the get_links operation passes the keyset page option, and the page option and temporal reads still refuse with engine_capability_missing, so gbrain get_links stops even though the member is served |
 | `listPages` | pages | yes | gbrain list (the listColumnsOnly option still refuses) |
 | `readPageSnapshot` | pages | yes | gbrain get (the resolveAlias option still refuses) |

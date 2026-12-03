@@ -15,6 +15,7 @@ import { join } from 'node:path';
 import { ENGINE_CAPABILITIES } from '../src/core/engine-capabilities.ts';
 import { RustEngine } from '../src/core/rust-engine.ts';
 import { RUST_ENGINE_MEMBERS } from '../src/core/rust-engine/members.ts';
+import { OWNER_IPC_ROUTES } from '../src/core/rust-engine/owner-ipc/routes.ts';
 import { STORE_MEMBERS } from '../src/core/rust-engine/store-members/index.ts';
 import { servedCapabilities } from '../src/core/rust-engine/store-capabilities.ts';
 
@@ -34,6 +35,8 @@ export interface EngineFacts {
   storeMembers: ReadonlySet<string>;
   /** `implemented` members the engine leaves undefined (optional BrainEngine members), so callers take their fallback */
   undefinedOnEngine: ReadonlySet<string>;
+  /** members a second process on the owner socket refuses (owner-ipc route `refuse`), even where the owner leaves them undefined */
+  ownerSocketRefuses: ReadonlySet<string>;
   reported: ReadonlySet<string>;
   allCapabilities: readonly string[];
 }
@@ -55,7 +58,7 @@ export function validateInputs(raw: unknown): StatusInputs {
   }
   for (const w of v!.watched!) {
     if (!w.member === !w.capability) fail('each watched entry names exactly one of member or capability');
-    if (typeof w.blocks !== 'string' || !w.blocks) fail('each watched entry needs blocks');
+    if (typeof w.blocks !== 'string' || !w.blocks.trim()) fail('each watched entry needs blocks');
   }
   for (const p of v!.parts!) if (!Number.isInteger(p.pr)) fail(`part ${p.part} needs a PR number`);
   for (const m of v!.must_fix!) if (!m.source) fail(`must_fix "${m.item}" needs a source`);
@@ -63,7 +66,7 @@ export function validateInputs(raw: unknown): StatusInputs {
   const g = v!.latest_gate as Record<string, unknown> | undefined;
   if (!g || typeof g !== 'object') fail('latest_gate must be an object');
   for (const key of ['repo', 'path', 'status', 'build', 'generated_at', 'verdicts', 'headline'] as const) {
-    if (typeof g![key] !== 'string' || !g![key]) fail(`latest_gate needs a non-empty ${key}`);
+    if (typeof g![key] !== 'string' || !(g![key] as string).trim()) fail(`latest_gate needs a non-empty ${key}`);
   }
   return v as StatusInputs;
 }
@@ -101,8 +104,10 @@ export function renderStatus(facts: EngineFacts, inputs: StatusInputs): string {
   out.push('');
   out.push('## BrainEngine members served');
   out.push('');
+  const socketRefused = undefinedMembers.filter((m) => facts.ownerSocketRefuses.has(m));
   const undefinedLine = undefinedMembers.length
-    ? ` ${undefinedMembers.length} optional ${undefinedMembers.length === 1 ? 'member is' : 'members are'} left undefined on purpose, so callers take their own fallback: ${undefinedMembers.map((m) => `\`${m}\``).join(', ')}.`
+    ? ` ${undefinedMembers.length} optional ${undefinedMembers.length === 1 ? 'member is' : 'members are'} left undefined on purpose, so callers in the owner process take their own fallback: ${undefinedMembers.map((m) => `\`${m}\``).join(', ')}.`
+      + (socketRefused.length ? ` A second process that reaches the brain over the owner socket refuses ${socketRefused.map((m) => `\`${m}\``).join(', ')} instead, so the fallback does not run there.` : '')
     : '';
   out.push(`**${served} of ${total} members (${pct(served, total)})** run on the Rust engine: ${implemented} lifecycle members the engine class handles itself and ${stored} served by the store. ${refused} refuse with \`engine_capability_missing\`.${undefinedLine}`);
   out.push('');
@@ -174,12 +179,20 @@ export function renderStatus(facts: EngineFacts, inputs: StatusInputs): string {
 /** `implemented` members the RustEngine class body sets as instance fields, not prototype methods. */
 const INSTANCE_FIELDS: ReadonlySet<string> = new Set(['kind', 'capabilities']);
 
-/** `implemented` members with nothing on RustEngine.prototype and no instance field: optional members it leaves undefined. */
-export function undefinedImplementedMembers(): Set<string> {
-  const proto = RustEngine.prototype as unknown as Record<string, unknown>;
-  return new Set(Object.entries(RUST_ENGINE_MEMBERS as Record<string, string>)
+/** BrainEngine members declared optional (`name?`) in src/core/engine.ts that RustEngine may leave undefined. */
+export const OPTIONAL_ENGINE_MEMBERS: ReadonlySet<string> = new Set(['holdSchemaMigrationLock']);
+
+/**
+ * `implemented` members with nothing on RustEngine.prototype and no instance field: optional members it leaves
+ * undefined. Throws when one is not in OPTIONAL_ENGINE_MEMBERS, so a missing required method fails the build.
+ */
+export function undefinedImplementedMembers(proto: object = RustEngine.prototype): Set<string> {
+  const missing = Object.entries(RUST_ENGINE_MEMBERS as Record<string, string>)
     .filter(([m, c]) => c === 'implemented' && !INSTANCE_FIELDS.has(m) && !(m in proto))
-    .map(([m]) => m));
+    .map(([m]) => m);
+  const required = missing.filter((m) => !OPTIONAL_ENGINE_MEMBERS.has(m));
+  if (required.length) throw new Error(`RustEngine lacks required BrainEngine member(s): ${required.join(', ')}`);
+  return new Set(missing);
 }
 
 export function currentFacts(): EngineFacts {
@@ -187,6 +200,7 @@ export function currentFacts(): EngineFacts {
     members: RUST_ENGINE_MEMBERS as Readonly<Record<string, string>>,
     storeMembers: new Set(Object.keys(STORE_MEMBERS)),
     undefinedOnEngine: undefinedImplementedMembers(),
+    ownerSocketRefuses: new Set(Object.entries(OWNER_IPC_ROUTES).filter(([, r]) => r === 'refuse').map(([m]) => m)),
     reported: servedCapabilities() as ReadonlySet<string>,
     allCapabilities: ENGINE_CAPABILITIES,
   };
