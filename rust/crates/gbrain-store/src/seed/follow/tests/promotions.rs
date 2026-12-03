@@ -39,6 +39,13 @@ fn record(s: &Store) -> Option<u64> {
         .map(|r| r.id)
 }
 
+/// Whether the record of the tuple is marked as held by no proven row.
+fn unproven(s: &Store) -> bool {
+    get_json::<PromotionRecord>(&*s.read().unwrap(), &promotion_key(7, "default", SLUG))
+        .unwrap()
+        .is_some_and(|r| r.holder_unproven)
+}
+
 fn holds(s: &Store) -> bool {
     page_promoted(&*s.read().unwrap(), 7).unwrap()
 }
@@ -197,7 +204,9 @@ fn a_delete_of_the_older_row_keeps_the_promotion_the_newer_row_holds_when_the_en
     let s = replayed_by_an_older_build();
     delete_row_at(&s, 5, 5);
     assert!(holds(&s), "row 6 still holds the tuple");
-    assert_eq!(record(&s), Some(6), "the record names the row that lives");
+    // Row 6 has no tuple, so it may be a row of another promotion: the record names no row of it and is marked.
+    assert_eq!(record(&s), Some(5));
+    assert!(unproven(&s), "which row holds the tuple is not known");
     delete_row_at(&s, 7, 6);
     assert!(!holds(&s), "row 6 was the last of the tuple");
 }
@@ -218,7 +227,14 @@ fn a_delete_of_a_row_with_a_tuple_keeps_the_promotion_a_row_with_no_tuple_holds(
     .unwrap();
     delete_row_at(&s, 5, 5);
     assert!(holds(&s));
-    assert_eq!(record(&s), Some(6));
+    assert_eq!(
+        record(&s),
+        Some(5),
+        "row 6 has no tuple, so the record does not name it"
+    );
+    assert!(unproven(&s));
+    delete_row_at(&s, 7, 6);
+    assert!(!holds(&s), "row 6 was the last row that may hold the tuple");
 }
 
 #[test]
@@ -392,4 +408,44 @@ fn a_change_to_the_surviving_row_of_a_tuple_lands_after_a_row_of_another_promoti
         Some("six changed"),
         "the change to row 6 is not skipped because of row 4 of notes/b"
     );
+}
+
+#[test]
+fn a_delete_leaves_no_row_of_another_promotion_holding_the_record_when_every_survivor_has_no_tuple()
+{
+    // Rows 5 and 6 of the tuple and row 4 of notes/b all hold only their ids; row 4 is newer than anything below.
+    let s = replayed_by_an_older_build();
+    other_tuple_left_by_an_older_build(&s, 9);
+    delete_row_at(&s, 7, 5);
+    assert!(holds_at(&s, SLUG), "row 6 may still hold the tuple");
+    assert_ne!(record(&s), Some(4), "row 4 is a row of notes/b");
+    assert!(unproven(&s));
+    replay_by(&s, 8, 6, "six changed");
+    assert_eq!(record(&s), Some(6));
+    assert!(!unproven(&s), "row 6's own row now holds the record");
+    assert_eq!(
+        promoted_by(&s).as_deref(),
+        Some("six changed"),
+        "the change to row 6 is not skipped because of row 4 of notes/b"
+    );
+}
+
+#[test]
+fn a_promotion_kept_for_rows_with_no_tuple_goes_once_none_of_them_is_left() {
+    let s = replayed_by_an_older_build();
+    other_tuple_left_by_an_older_build(&s, 9);
+    delete_row_at(&s, 7, 5);
+    delete_row_at(&s, 8, 6);
+    assert!(
+        holds_at(&s, SLUG),
+        "row 4 has no tuple, so it may hold this one"
+    );
+    delete_row_at(&s, 10, 4);
+    assert!(
+        !holds_at(&s, SLUG),
+        "no row is left that may hold the tuple"
+    );
+    assert!(holds_at(&s, "notes/b"), "row 9 holds notes/b");
+    delete_row_at(&s, 11, 9);
+    assert!(!holds_at(&s, "notes/b"));
 }
