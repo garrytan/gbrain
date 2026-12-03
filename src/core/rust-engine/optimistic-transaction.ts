@@ -30,7 +30,7 @@ import { callDeadline } from './owner-ipc/client.ts';
 import { setDeadlineTimer } from './owner-ipc/timer.ts';
 import { nativeCallDeadline, nativeDeadlineAt, noteNativeDeadlineInstalled } from './native-call-deadline.ts';
 import { accessScopeHandle } from './access-self-check.ts';
-import { denied } from './principal-session.ts';
+import { denied } from './session-refusal.ts';
 import { mapStoreError, storeErrorCode } from './store-errors.ts';
 import { carryFoldersUnseeded, type StoreBrain } from './store.ts';
 
