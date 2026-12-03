@@ -139,6 +139,36 @@ describe('a member\'s calls that find a private page by name or by subject', () 
     } finally { await live.close(); }
   });
 
+  // A team record the member filed about a child page it cannot read went to the team, as for a missing page; a mark on it
+  // answers as for the missing-page twin and keeps the team's readers.
+  parityTest('household_mark on a team record the member filed about a child page it cannot read answers as for a missing page', {
+    rustMultiuserStop: MEMBER_KEY_SERVED_STOP(), methods: ['putPage', 'insertAccessToken', 'getPage'], timeout: 120_000,
+  }, async (engine) => {
+    const CHILD = 'people/child-example';
+    const TEAM = 'team-a-example';
+    await put(engine, CHILD, { visibility: 'private', household_role: 'child' }, { title: 'Child Example' });
+    await memberKey(engine);
+    await addGroup(engine, TEAM, [FIXTURE_MEMBER]);
+    const live = await startServeHttp(engine, { surface: 'full' });
+    try {
+      const marks = [];
+      for (const [subject, tail] of [[CHILD, 'tickets-example'], [MISSING, 'jerseys-example']] as const) {
+        const added = await rawCall(live.base, 'household_add', { kind: 'deadline', title: tail, due: '2027-01-15', team: TEAM, about: [subject], request_id: randomUUID() });
+        expect({ subject, ok: added.ok, code: added.code, audience: added.body?.audience }).toEqual({ subject, ok: true, code: '', audience: 'team' });
+        const slug = added.body!.slug as string;
+        const before = await engine.getPage(slug);
+        const reply = await rawCall(live.base, 'household_mark', { slug, event: 'done' });
+        const after = await engine.getPage(slug);
+        expect({ subject, audience: after?.frontmatter?.household_audience, readers: after?.frontmatter?.readable_by })
+          .toEqual({ subject, audience: before?.frontmatter?.household_audience, readers: before?.frontmatter?.readable_by });
+        marks.push({ ok: reply.ok, code: reply.code, text: normalized(reply.text, [subject, slug, tail]).replace(/\d{4}-\d\d-\d\d/g, '<day>') });
+      }
+      expect(marks[0]).toEqual(marks[1]!);
+      expect(marks[0]!.ok).toBe(true);
+      return marks;
+    } finally { await live.close(); }
+  });
+
   // The owner speaking for itself through a one-member audience reads its private subject page when household_add places
   // the record, and the stored record carries the placement the reply named. A multi-user Rust session runs each call as its
   // own key's member and refuses an on-behalf-of header by design (session-dispatch.ts, reason=session_identity_header), so
@@ -160,13 +190,47 @@ describe('a member\'s calls that find a private page by name or by subject', () 
       const result = await callTool(live.base, OWNER_KEY, 'household_add', { kind: 'supply', title: 'soap-example', cadence: '30d', about: [ADULT], request_id: randomUUID(),
         _meta: { hot_memory: 'off' } }, { 'X-Gbrain-On-Behalf-Of': FIXTURE_OWNER });
       const text = result.content[0]?.text ?? '';
-      if (result.isError && rustArmMultiuser() !== 'off' && text.includes('reason=session_identity_header')) {
-        throw new MultiuserStopError(AUDIENCE_HEADER_STOP.code, AUDIENCE_HEADER_STOP.message);
+      if (result.isError && rustArmMultiuser() !== 'off') {
+        const refusal = JSON.parse(text) as { code?: string; message?: string; detail?: string };
+        if (refusal.code === AUDIENCE_HEADER_STOP.code && refusal.detail === 'reason=session_identity_header') throw new MultiuserStopError(refusal.code, refusal.message ?? '');
       }
       const body = JSON.parse(text || '{}');
       expect({ isError: result.isError ?? false, slug: body.slug }).toEqual({ isError: false, slug: 'household/supplies/soap-example' });
       const stored = await engine.getPage(body.slug as string);
       expect({ reply: body.audience, stored: stored?.frontmatter?.household_audience }).toEqual({ reply: 'shared', stored: 'shared' });
+      return { audience: body.audience, basis: body.placement_basis, readers: stored?.frontmatter?.readable_by ?? null };
+    } finally { await live.close(); }
+  });
+
+  // The owner speaking for itself reads a page whose lineage is owner-only (derived from an owner-only source) when
+  // household_add places the record, so the stored record is placed as the reply named. Lineage rows are written by SQL,
+  // which the Rust arm refuses (requires raw_sql).
+  parityTest('household_add by the owner on behalf of itself about a page derived from an owner-only source stores the placement its reply names', {
+    requires: 'raw_sql', methods: ['putPage', 'insertAccessToken', 'getPage'], timeout: 120_000,
+  }, async (engine) => {
+    const CHILD = 'people/child-example';
+    const TEAM = 'team-a-example';
+    const OWNER_KEY = 'tok-owner-lineage';
+    await put(engine, CHILD, { household_role: 'child' }, { title: 'Child Example' });
+    await memberKey(engine);
+    await addGroup(engine, TEAM, [FIXTURE_MEMBER]);
+    await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('vault', 'vault', '{"owner_only":true}'::jsonb)`);
+    const [origin] = await engine.executeRaw<{ id: number }>(`INSERT INTO pages (slug, type, title, source_id) VALUES ('notes/vault-origin', 'note', 'Vault origin', 'vault') RETURNING id`);
+    const [child] = await engine.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE slug = $1 AND source_id = 'default'`, [CHILD]);
+    await engine.executeRaw(`INSERT INTO derivation_inputs (derived_table, derived_id, input_table, input_id, source_id) VALUES ('pages', $1, 'pages', $2, 'default')`,
+      [String(child!.id), String(origin!.id)]);
+    await engine.insertAccessToken({ name: `owner-${OWNER_KEY}`, token_hash: hashToken(OWNER_KEY), scopes: ['read', 'write'], permissions: {}, source_grant: 'default',
+      source_id: null, federated_read: null, allowed_operations: null, takes_holders: null } as never);
+    await bindKey(engine, { token: `owner-${OWNER_KEY}` }, 'owner');
+    await bindCredential(engine, await legacyTokenByName(engine, `owner-${OWNER_KEY}`), { mayActFor: [`member:${FIXTURE_OWNER}`] });
+    const live = await startServeHttp(engine, { surface: 'full' });
+    try {
+      const result = await callTool(live.base, OWNER_KEY, 'household_add', { kind: 'deadline', title: 'tickets-example', due: '2027-01-15', team: TEAM, about: [CHILD],
+        request_id: randomUUID(), _meta: { hot_memory: 'off' } }, { 'X-Gbrain-On-Behalf-Of': FIXTURE_OWNER });
+      const body = JSON.parse(result.content[0]?.text || '{}');
+      expect({ isError: result.isError ?? false, basis: body.placement_basis }).toEqual({ isError: false, basis: 'child_subject' });
+      const stored = await engine.getPage(body.slug as string);
+      expect({ reply: body.audience, stored: stored?.frontmatter?.household_audience }).toEqual({ reply: 'adults', stored: 'adults' });
       return { audience: body.audience, basis: body.placement_basis, readers: stored?.frontmatter?.readable_by ?? null };
     } finally { await live.close(); }
   });
