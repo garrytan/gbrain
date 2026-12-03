@@ -32,7 +32,7 @@ import { nativeCallDeadline, nativeDeadlineAt, noteNativeDeadlineInstalled } fro
 import { accessScopeHandle } from './access-self-check.ts';
 import { denied } from './session-refusal.ts';
 import { mapStoreError, storeErrorCode } from './store-errors.ts';
-import { carryFoldersUnseeded, type StoreBrain } from './store.ts';
+import { carryFoldersUnseeded, readView, type StoreBrain } from './store.ts';
 
 /** What an optimistic engine keeps about its open attempts (`disconnect` ends them). */
 export interface OptimisticTransactions {
@@ -157,16 +157,22 @@ function conflictKey(error: unknown): string | null {
 }
 
 /**
- * Before a principal session's transaction gives up on contention: a key revoked (or an owner changed) during the last
- * run is a refusal, not contention, so the caller gets `permission_denied` and not a retryable `revision_conflict`.
+ * Before a principal session's transaction gives up on contention, read-only or not: a key revoked (or an owner changed)
+ * during the last run is a refusal, not contention, so the caller gets `permission_denied` and not a retryable
+ * `revision_conflict`. The check only reads. Only a call with no session handle skips it.
  */
-async function refuseIfSessionLost(engine: RustEngine, handle: string | undefined, opts: TransactionOptions | undefined): Promise<void> {
-  if (handle === undefined || opts?.readOnly === true) return;
-  const root = (await engine.storeFor('transaction')).brain as unknown as { checkScope(handle: string): Promise<unknown> };
-  try { await root.checkScope(handle); } catch (error) {
-    if (storeErrorCode(mapStoreError(error, { member: 'transaction' })) === 'permission_denied') throw denied('reason=transaction');
-    throw error;
-  }
+export async function refuseIfSessionLost(engine: RustEngine, handle: string | undefined, deadlineAt?: number): Promise<void> {
+  if (handle === undefined) return;
+  // The read view, so the check never queues behind writes; bounded by what is left of the transaction's time, and past it
+  // the transaction's own deadline error. The store's answer is taken out of the race so only a real deadline is the timer's.
+  const store = await engine.storeFor('transaction');
+  const brain = readView(store) as unknown as { checkScope(handle: string): Promise<unknown> };
+  const answer = brain.checkScope(handle).then(() => null, (error: unknown) => ({ error }));
+  const failed = await raceDeadline(answer, deadlineAt, () => undefined);
+  if (failed === null) return;
+  const mapped = mapStoreError(failed.error, { member: 'transaction' });
+  if (storeErrorCode(mapped) === 'permission_denied') throw denied('reason=transaction');
+  throw mapped;
 }
 
 function contentionExhausted(attempts: number, last: unknown): Error {
@@ -240,7 +246,7 @@ export async function runOptimisticTransaction<T>(
     const lost = conflictHex(outcome.error);
     if (lost) retryKeys.add(lost);
     if (attempt > OPTIMISTIC_TRANSACTION_RETRIES) {
-      await refuseIfSessionLost(engine, accessScopeHandle(), opts);
+      await refuseIfSessionLost(engine, accessScopeHandle(), deadlineAt);
       throw contentionExhausted(attempt, outcome.error);
     }
     if (signal?.aborted) throw transactionAborted(signal);
