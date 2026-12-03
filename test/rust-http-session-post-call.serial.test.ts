@@ -118,6 +118,7 @@ describe('a call whose owner changed while it ran, on a front with no store of i
     const row = { value: { id: 'key-example', member_id: OWNER, revoked_at: null, grant_revision: 3 } as Record<string, unknown> | null };
     for (const kind of ['served', 'owner_client'] as const) {
       owner.value = OWNER;
+      row.value = { id: 'key-example', member_id: OWNER, revoked_at: null, grant_revision: 3 };
       const engine = { ...front(kind), readActiveAccessTokenByHash: async () => row.value };
       const run = (change: () => void) => withHttpPrincipalSession(engine as never, 'bearer', async () => { change(); return done; }, { id: OWNER }, 3) as Promise<{ isError?: boolean }>;
       const steady = await run(() => {});
