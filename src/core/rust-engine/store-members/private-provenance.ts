@@ -263,8 +263,10 @@ function storePrivacyPolicyRendered(
       const baseline = renderForStoreCaller(base, () => form.sql('facts'));
       if (text === normalizeConceptInputs(baseline)) return { ...factPolicyFlags(baseline), ...recordRenderingFlag(base) };
     }
-    if (opts.audience) {
-      const audience = audienceFactPolicy(text, readers, open);
+    // The store's derivation (access_derive.rs) does not model an audience yet: with it on, the audience refuses here as the
+    // store refuses it, so the self-check and a principal session agree; with it off this is main's audience read.
+    if (opts.audience && !accessDerivationOn()) {
+      const audience = audienceFactPolicyRendered(text, readers, open);
       if (audience) return audience;
     }
     if (!opts.callerReaders) return undefined;
@@ -697,8 +699,10 @@ function storePageTextPolicyRendered(
         };
       }
     }
-    if (opts.audience) {
-      const audience = audiencePagePolicy(text, callerReaders, open);
+    // The store's derivation (access_derive.rs) does not model an audience yet: with it on, the audience refuses here as the
+    // store refuses it, so the self-check and a principal session agree; with it off this is main's audience read.
+    if (opts.audience && !accessDerivationOn()) {
+      const audience = audiencePagePolicyRendered(text, callerReaders, open);
       if (audience) return audience;
     }
     if (!opts.callerReaders && !opts.noReaders) return undefined;
@@ -808,7 +812,7 @@ function audienceFolders(): Pick<StorePrivacyPolicy, 'satisfiedRuleIds' | 'folde
  * of that audience, its folder rules and prefixes (audienceReference): the store judges every page by each entry
  * (`caller_access_allows` in privacy.rs). Undefined when the caller is no such audience or the text differs.
  */
-function audiencePagePolicy(text: string, readers: StoreCallerReaders, open: boolean): StorePrivacyPolicy | undefined {
+function audiencePagePolicyRendered(text: string, readers: StoreCallerReaders, open: boolean): StorePrivacyPolicy | undefined {
   const reference = audienceReference();
   if (!reference) return undefined;
   const folders = callerFolders();
@@ -823,7 +827,7 @@ function audiencePagePolicy(text: string, readers: StoreCallerReaders, open: boo
  * audience (audienceReference): the entity and holding pages are judged by the audience, the provenance page by the empty identity
  * (as the text does), and a labelled-only audience reads no fact. Undefined when the caller is no such audience or no form matches.
  */
-function audienceFactPolicy(text: string, readers: StoreCallerReaders, open: boolean): StorePrivacyPolicy | undefined {
+function audienceFactPolicyRendered(text: string, readers: StoreCallerReaders, open: boolean): StorePrivacyPolicy | undefined {
   const reference = audienceReference();
   if (!reference) return undefined;
   const record: Partial<CallerAccess> = { ...reference.record, privateReadableSources: readers.privateReadableSources, ...callerFolders(), hidePrivate: true, restricted: !open };
