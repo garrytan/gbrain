@@ -18,7 +18,7 @@ import { isTimeoutError, pushDegraded, stampBudgetStage } from './degraded.ts';
 import { markKeywordHits, stampEvidence } from '../evidence.ts';
 import { applyEvidenceGate, gateFillRows } from '../decide-stage.ts';
 import { isKeywordSkippedAfterTimeout } from '../../postgres-engine/keyword-timeout-cache.ts';
-import { collapsePool, prioritize } from './rank.ts';
+import { collapsePool, dropRederivePages, prioritize } from './rank.ts';
 import { readGeneratedPages } from '../provenance-demotion.ts';
 import { warnOncePerProcess } from '../../utils.ts';
 import { hasCJK } from '../../cjk.ts';
@@ -211,7 +211,9 @@ export async function searchWithoutEmbeddings(
   const { engine, query, opts, resolvedMode, resolvedCol, limit, offset, suggestions, detailResolved, degraded } = req;
   const { earlyModality, keywordResults } = lexical;
   const trace = opts?.explainTarget;
-  const noEmbedHopped = await keylessRowStages(req, lexical, relationalList, postFusionOpts, []);
+  const rawNoEmbedHopped = await keylessRowStages(req, lexical, relationalList, postFusionOpts, []);
+  const noEmbedHopped = opts?.excludeRederivePages ? await dropRederivePages(engine, rawNoEmbedHopped) : rawNoEmbedHopped;
+  const safeRelational = opts?.excludeRederivePages ? await dropRederivePages(engine, relationalList) : relationalList;
   // System One S3 evidence gate (no-op when the slot is off), at the fused path's position.
   const noEmbedGated = await applyEvidenceGate(req.decide, query, noEmbedHopped);
   // #3995 — guaranteed page-1 relational evidence: a fired arm's answer is
@@ -220,14 +222,15 @@ export async function searchWithoutEmbeddings(
   // slicing (first page only; pure no-op when the arm didn't fire).
   let noEmbedPool = noEmbedGated;
   let noEmbedRelSlot: RelationalEvidenceSlotDecision | undefined;
-  if (relationalList.length > 0) {
-    const r = ensureRelationalEvidenceSlot(noEmbedGated, relationalList, limit, offset, {
+  if (safeRelational.length > 0) {
+    const r = ensureRelationalEvidenceSlot(noEmbedGated, safeRelational, limit, offset, {
       cosineFloor: resolvedMode.evidence_cosine_floor,
     }, resolvedMode.relational_chain_slots);
     noEmbedPool = r.pool;
     noEmbedRelSlot = r.decision;
   }
-  const noEmbedFill = await anyWordFill(req, lexical, postFusionOpts, noEmbedPool);
+  const rawNoEmbedFill = await anyWordFill(req, lexical, postFusionOpts, noEmbedPool);
+  const noEmbedFill = opts?.excludeRederivePages ? await dropRederivePages(engine, rawNoEmbedFill) : rawNoEmbedFill;
   if (noEmbedFill.length > 0) noEmbedPool = [...noEmbedPool, ...noEmbedFill];
   trace?.observe('return_pool', noEmbedPool);
   const noEmbedSliced = noEmbedPool.slice(offset, offset + limit);
@@ -334,7 +337,9 @@ export async function searchVectorFallback(
   trace?.observe('deduped', kwDeduped);
   const kwPreExact = await applyAliasHop(engine, kwDeduped, query, aliasHopOpts);
   // #1663 — structural exact-lookup tier (slug / exact-title identity).
-  const kwHopped = await collapsePool(req, await applyExactLookupTier(engine, kwPreExact, query, exactLookupOpts));
+  const rawKwHopped = await collapsePool(req, await applyExactLookupTier(engine, kwPreExact, query, exactLookupOpts));
+  const kwHopped = opts?.excludeRederivePages ? await dropRederivePages(engine, rawKwHopped) : rawKwHopped;
+  const safeRelational = opts?.excludeRederivePages ? await dropRederivePages(engine, relationalList) : relationalList;
   stampEvidence(kwHopped, { cosineFloor: resolvedMode.evidence_cosine_floor });
   // System One S3 evidence gate (no-op when the slot is off), at the fused path's position.
   const kwGated = await applyEvidenceGate(req.decide, query, kwHopped);
@@ -342,8 +347,8 @@ export async function searchVectorFallback(
   // return paths: a vector failure must not drop a fired arm's answer.
   let kwPool = kwGated;
   let kwRelSlot: RelationalEvidenceSlotDecision | undefined;
-  if (relationalList.length > 0) {
-    const r = ensureRelationalEvidenceSlot(kwGated, relationalList, limit, offset, { cosineFloor: resolvedMode.evidence_cosine_floor }, resolvedMode.relational_chain_slots);
+  if (safeRelational.length > 0) {
+    const r = ensureRelationalEvidenceSlot(kwGated, safeRelational, limit, offset, { cosineFloor: resolvedMode.evidence_cosine_floor }, resolvedMode.relational_chain_slots);
     kwPool = r.pool;
     kwRelSlot = r.decision;
   }

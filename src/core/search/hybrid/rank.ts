@@ -34,6 +34,8 @@ import { isRelationalQuery } from '../relational-plan.ts';
 import { pushDegraded, stampBudgetStage } from './degraded.ts';
 import { requiresSafeChunks } from '../safe-chunks.ts';
 import { stampEvidence } from '../evidence.ts';
+import type { BrainEngine } from '../../engine.ts';
+import { rethrowCapabilityRefusal } from '../../engine-capability-refusal.ts';
 
 /** RRF over every role-tagged arm, cosine rescore, then the post-fusion boosts. */
 export async function fuseArms(
@@ -277,6 +279,23 @@ export async function collapsePool(req: HybridRequest, rows: SearchResult[]): Pr
   });
 }
 
+/** Drop hits whose owning page awaits re-derivation (#10923) before reranking, evidence gates, or limit slicing. Fails closed per page while rethrowing capability refusals. */
+export async function dropRederivePages(engine: BrainEngine, rows: SearchResult[]): Promise<SearchResult[]> {
+  if (rows.length === 0 || typeof engine.pageAwaitsRederive !== 'function') return rows;
+  const uniqueIds = [...new Set(rows.map((r) => r.page_id).filter((id): id is number => typeof id === 'number'))];
+  if (uniqueIds.length === 0) return rows;
+  const hidden = new Set<number>();
+  await Promise.all(uniqueIds.map(async (id) => {
+    try {
+      if (await engine.pageAwaitsRederive(id)) hidden.add(id);
+    } catch (err) {
+      rethrowCapabilityRefusal(err);
+      hidden.add(id);
+    }
+  }));
+  return hidden.size === 0 ? rows : rows.filter((r) => typeof r.page_id !== 'number' || !hidden.has(r.page_id));
+}
+
 /** Rank priors (search.rank_priors, rank-priors.ts) on the reranked (or fused) order. */
 export function prioritize(req: HybridRequest, rows: SearchResult[]): SearchResult[] {
   return req.resolvedMode.rank_priors ? applyRankPriors(rows, req.query) : rows;
@@ -392,7 +411,8 @@ export async function sizeReturnPool(
   // the already-fetched title arm (no extra queries); pure no-op for
   // non-lookup-shaped queries. Runs after the alias hop so all three
   // identity surfaces (alias, slug, title) share the same injection shape.
-  const aliasHopped = await collapsePool(req, applyExactLookupHits(preExact, identityLookups.exactHits));
+  const rawAliasHopped = await collapsePool(req, applyExactLookupHits(preExact, identityLookups.exactHits));
+  const aliasHopped = opts?.excludeRederivePages ? await dropRederivePages(engine, rawAliasHopped) : rawAliasHopped;
 
   // T4 — stamp evidence + create_safety so the agent's don't-duplicate
   // decision keys off WHY a page matched, not a raw blended score. Stamp on

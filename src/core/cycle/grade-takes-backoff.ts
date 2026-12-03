@@ -11,10 +11,13 @@
  * (zero schema migration, works across PGLite/Postgres/Rust, clearable via
  * `gbrain config unset grade_takes.parse_backoff`). Each entry is keyed by
  * take_id and bound to (evidence_sig, judge_model_id, prompt_version).
- * Backoff is 24h * 2^(attempt-1), capped at 7 days, and immediately bypasses
- * whenever the evidence, model, or prompt version changes.
+ * Backoff progresses 24h -> 48h -> 96h, and after GRADE_TAKES_MAX_PARSE_ATTEMPTS
+ * (4) consecutive parse failures on the same tuple the take is parked (no more
+ * paid evidence searches or judge calls) until the model, prompt, or take
+ * changes, or an operator clears the config key.
  */
-import type { BrainEngine } from '../engine.ts';
+import { createHash } from 'node:crypto';
+import type { BrainEngine, Take } from '../engine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 
 export const GRADE_TAKES_PARSE_BACKOFF_KEY = 'grade_takes.parse_backoff';
@@ -22,25 +25,36 @@ export const GRADE_TAKES_PARSE_BACKOFF_KEY = 'grade_takes.parse_backoff';
 const HOUR_MS = 3_600_000;
 export const GRADE_TAKES_BACKOFF_BASE_MS = 24 * HOUR_MS;
 export const GRADE_TAKES_BACKOFF_MAX_MS = 7 * 24 * HOUR_MS;
+export const GRADE_TAKES_MAX_PARSE_ATTEMPTS = 4;
 const RETENTION_AFTER_EXPIRY_MS = 30 * 24 * HOUR_MS;
-const MAX_BACKOFF_ENTRIES = 500;
+const MAX_BACKOFF_ENTRIES = 2000;
 
 export interface GradeBackoffKey {
   takeId: number;
   evidenceSig: string;
   judgeModelId: string;
   promptVersion: string;
+  claimSig?: string;
 }
 
 export interface GradeBackoffEntry {
   evidence_sig: string;
   judge_model_id: string;
   prompt_version: string;
+  claim_sig?: string;
   attempts: number;
   last_failed_at: string;
-  backoff_until: string;
+  backoff_until: string | null;
+  parked?: boolean;
   stop_reason?: string;
   output_tokens?: number;
+}
+
+export function takeClaimSig(take: Pick<Take, 'claim' | 'holder' | 'since_date'>): string {
+  return createHash('sha256')
+    .update(take.claim + '\u0000' + take.holder + '\u0000' + (take.since_date ?? ''))
+    .digest('hex')
+    .slice(0, 16);
 }
 
 export function gradeBackoffMs(attempt: number): number {
@@ -92,76 +106,135 @@ function matchesTuple(entry: GradeBackoffEntry, key: GradeBackoffKey): boolean {
   return (
     entry.evidence_sig === key.evidenceSig &&
     entry.judge_model_id === key.judgeModelId &&
-    entry.prompt_version === key.promptVersion
+    entry.prompt_version === key.promptVersion &&
+    (!entry.claim_sig || !key.claimSig || entry.claim_sig === key.claimSig)
   );
 }
 
+function parseStoredEntries(raw: string | null): Record<string, GradeBackoffEntry> {
+  if (!raw) return {};
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return {};
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+  const entries: Record<string, GradeBackoffEntry> = {};
+  for (const [k, v] of Object.entries(parsed as Record<string, Partial<GradeBackoffEntry>>)) {
+    const validUntil = v?.backoff_until === null || typeof v?.backoff_until === 'string';
+    if (
+      v &&
+      typeof v.evidence_sig === 'string' &&
+      typeof v.judge_model_id === 'string' &&
+      typeof v.prompt_version === 'string' &&
+      typeof v.attempts === 'number' &&
+      Number.isSafeInteger(v.attempts) &&
+      v.attempts >= 1 &&
+      typeof v.last_failed_at === 'string' &&
+      validUntil
+    ) {
+      const parked = v.parked === true || v.attempts >= GRADE_TAKES_MAX_PARSE_ATTEMPTS;
+      entries[k] = {
+        evidence_sig: v.evidence_sig,
+        judge_model_id: v.judge_model_id,
+        prompt_version: v.prompt_version,
+        ...(typeof v.claim_sig === 'string' ? { claim_sig: v.claim_sig } : {}),
+        attempts: v.attempts,
+        last_failed_at: v.last_failed_at,
+        backoff_until: parked ? null : v.backoff_until!,
+        ...(parked ? { parked: true } : {}),
+        ...(typeof v.stop_reason === 'string' ? { stop_reason: v.stop_reason } : {}),
+        ...(typeof v.output_tokens === 'number' && Number.isFinite(v.output_tokens) ? { output_tokens: v.output_tokens } : {}),
+      };
+    }
+  }
+  return entries;
+}
+
+function mergeTwoEntries(existing: GradeBackoffEntry | undefined, incoming: GradeBackoffEntry): GradeBackoffEntry {
+  if (!existing) return incoming;
+  const sameTuple =
+    existing.evidence_sig === incoming.evidence_sig &&
+    existing.judge_model_id === incoming.judge_model_id &&
+    existing.prompt_version === incoming.prompt_version;
+  if (!sameTuple) {
+    return Date.parse(incoming.last_failed_at) >= Date.parse(existing.last_failed_at) ? incoming : existing;
+  }
+  const attempts = Math.max(existing.attempts, incoming.attempts);
+  const parked = existing.parked === true || incoming.parked === true || attempts >= GRADE_TAKES_MAX_PARSE_ATTEMPTS;
+  const newer = Date.parse(incoming.last_failed_at) >= Date.parse(existing.last_failed_at) ? incoming : existing;
+  let backoffUntil: string | null = null;
+  if (!parked) {
+    const aMs = existing.backoff_until ? Date.parse(existing.backoff_until) : 0;
+    const bMs = incoming.backoff_until ? Date.parse(incoming.backoff_until) : 0;
+    backoffUntil = bMs >= aMs ? incoming.backoff_until : existing.backoff_until;
+  }
+  return { ...newer, attempts, ...(parked ? { parked: true } : {}), backoff_until: backoffUntil };
+}
+
 export class GradeParseBackoff {
-  private dirty = false;
+  private readonly upserts = new Map<string, GradeBackoffEntry>();
+  private readonly clears = new Set<string>();
 
   private constructor(private readonly entries: Record<string, GradeBackoffEntry>) {}
 
   static async load(engine: Pick<BrainEngine, 'getConfig'>): Promise<GradeParseBackoff> {
     if (typeof engine.getConfig !== 'function') return new GradeParseBackoff({});
-    let raw: string | null = null;
     try {
-      raw = await engine.getConfig(GRADE_TAKES_PARSE_BACKOFF_KEY);
+      const raw = await engine.getConfig(GRADE_TAKES_PARSE_BACKOFF_KEY);
+      return new GradeParseBackoff(parseStoredEntries(raw));
     } catch (err) {
       rethrowCapabilityRefusal(err);
       console.error(`[grade_takes] could not read parse backoff state: ${err instanceof Error ? err.message : String(err)}`);
       return new GradeParseBackoff({});
     }
-    if (!raw) return new GradeParseBackoff({});
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(raw);
-    } catch {
-      return new GradeParseBackoff({});
-    }
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return new GradeParseBackoff({});
-    const entries: Record<string, GradeBackoffEntry> = {};
-    for (const [k, v] of Object.entries(parsed as Record<string, Partial<GradeBackoffEntry>>)) {
-      if (
-        v &&
-        typeof v.evidence_sig === 'string' &&
-        typeof v.judge_model_id === 'string' &&
-        typeof v.prompt_version === 'string' &&
-        typeof v.attempts === 'number' &&
-        Number.isSafeInteger(v.attempts) &&
-        v.attempts >= 1 &&
-        typeof v.last_failed_at === 'string' &&
-        typeof v.backoff_until === 'string'
-      ) {
-        entries[k] = {
-          evidence_sig: v.evidence_sig,
-          judge_model_id: v.judge_model_id,
-          prompt_version: v.prompt_version,
-          attempts: v.attempts,
-          last_failed_at: v.last_failed_at,
-          backoff_until: v.backoff_until,
-          ...(typeof v.stop_reason === 'string' ? { stop_reason: v.stop_reason } : {}),
-          ...(typeof v.output_tokens === 'number' && Number.isFinite(v.output_tokens) ? { output_tokens: v.output_tokens } : {}),
-        };
-      }
-    }
-    return new GradeParseBackoff(entries);
   }
 
-  /** ISO instant when backoff expires for this exact tuple, or null when grading is allowed now. */
+  /**
+   * Pre-retrieval gate: skip BEFORE paid evidence search (embeddings/rerank)
+   * when this take is parked or inside its cooldown for the same model, prompt,
+   * and claim. Changing the model, prompt, or take immediately bypasses it.
+   */
+  shouldSkipBeforeRetrieval(
+    take: Pick<Take, 'id' | 'claim' | 'holder' | 'since_date'>,
+    judgeModelId: string,
+    promptVersion: string,
+    nowMs = Date.now(),
+  ): boolean {
+    const entry = this.entries[String(take.id)];
+    if (!entry) return false;
+    if (entry.judge_model_id !== judgeModelId || entry.prompt_version !== promptVersion) return false;
+    if (entry.claim_sig && entry.claim_sig !== takeClaimSig(take)) return false;
+    if (entry.parked === true || entry.attempts >= GRADE_TAKES_MAX_PARSE_ATTEMPTS) return true;
+    if (!entry.backoff_until) return false;
+    const untilMs = Date.parse(entry.backoff_until);
+    return Number.isFinite(untilMs) && untilMs > nowMs;
+  }
+
+  /** ISO instant when backoff expires for this exact tuple, 'parked' when capped, or null when allowed now. */
   backoffUntil(key: GradeBackoffKey, nowMs = Date.now()): string | null {
     const entry = this.entries[String(key.takeId)];
     if (!entry || !matchesTuple(entry, key)) return null;
+    if (entry.parked === true || entry.attempts >= GRADE_TAKES_MAX_PARSE_ATTEMPTS) return 'parked';
+    if (!entry.backoff_until) return null;
     const untilMs = Date.parse(entry.backoff_until);
     return Number.isFinite(untilMs) && untilMs > nowMs ? entry.backoff_until : null;
   }
 
-  /** Count of takes currently backed off for (promptVersion, judgeModelId) so the window does not starve fresh takes. */
+  /** Count of takes currently backed off or parked for (promptVersion, judgeModelId). */
   activeCount(promptVersion: string, judgeModelId: string, nowMs = Date.now()): number {
     let count = 0;
     for (const entry of Object.values(this.entries)) {
       if (entry.prompt_version !== promptVersion || entry.judge_model_id !== judgeModelId) continue;
-      const untilMs = Date.parse(entry.backoff_until);
-      if (Number.isFinite(untilMs) && untilMs > nowMs) count += 1;
+      if (entry.parked === true || entry.attempts >= GRADE_TAKES_MAX_PARSE_ATTEMPTS) {
+        count += 1;
+        continue;
+      }
+      if (entry.backoff_until) {
+        const untilMs = Date.parse(entry.backoff_until);
+        if (Number.isFinite(untilMs) && untilMs > nowMs) count += 1;
+      }
     }
     return count;
   }
@@ -174,31 +247,64 @@ export class GradeParseBackoff {
     const idKey = String(key.takeId);
     const prior = this.entries[idKey];
     const attempts = prior && matchesTuple(prior, key) ? prior.attempts + 1 : 1;
+    const parked = attempts >= GRADE_TAKES_MAX_PARSE_ATTEMPTS;
     const entry: GradeBackoffEntry = {
       evidence_sig: key.evidenceSig,
       judge_model_id: key.judgeModelId,
       prompt_version: key.promptVersion,
+      ...(key.claimSig ? { claim_sig: key.claimSig } : {}),
       attempts,
       last_failed_at: new Date(nowMs).toISOString(),
-      backoff_until: new Date(nowMs + gradeBackoffMs(attempts)).toISOString(),
+      backoff_until: parked ? null : new Date(nowMs + gradeBackoffMs(attempts)).toISOString(),
+      ...(parked ? { parked: true } : {}),
       ...(err instanceof JudgeParseError ? { stop_reason: err.stopReason, output_tokens: err.outputTokens } : {}),
     };
     this.entries[idKey] = entry;
-    this.dirty = true;
+    this.clears.delete(idKey);
+    this.upserts.set(idKey, entry);
     return entry;
   }
 
   clear(takeId: number): void {
     const idKey = String(takeId);
-    if (!(idKey in this.entries)) return;
+    if (!(idKey in this.entries) && !this.upserts.has(idKey)) return;
     delete this.entries[idKey];
-    this.dirty = true;
+    this.upserts.delete(idKey);
+    this.clears.add(idKey);
   }
 
-  async save(engine: Pick<BrainEngine, 'setConfig'>, nowMs = Date.now()): Promise<void> {
-    if (!this.dirty || typeof engine.setConfig !== 'function') return;
+  /**
+   * Re-reads the latest stored blob before writing and merges only this run's
+   * deltas so concurrent cycles do not clobber each other and a transient DB
+   * read failure never overwrites existing backoffs with an empty map.
+   */
+  async save(engine: Pick<BrainEngine, 'getConfig' | 'setConfig'>, nowMs = Date.now()): Promise<void> {
+    if (this.upserts.size === 0 && this.clears.size === 0) return;
+    if (typeof engine.setConfig !== 'function') return;
+
+    let merged: Record<string, GradeBackoffEntry> = {};
+    if (typeof engine.getConfig === 'function') {
+      try {
+        const latestRaw = await engine.getConfig(GRADE_TAKES_PARSE_BACKOFF_KEY);
+        merged = parseStoredEntries(latestRaw);
+      } catch (err) {
+        rethrowCapabilityRefusal(err);
+        console.error(`[grade_takes] skipping backoff save because latest state could not be read: ${err instanceof Error ? err.message : String(err)}`);
+        return;
+      }
+    } else {
+      merged = { ...this.entries };
+    }
+
+    for (const id of this.clears) delete merged[id];
+    for (const [id, entry] of this.upserts) {
+      merged[id] = mergeTwoEntries(merged[id], entry);
+    }
+
     const cutoffMs = nowMs - RETENTION_AFTER_EXPIRY_MS;
-    const kept = Object.entries(this.entries).filter(([, entry]) => {
+    const kept = Object.entries(merged).filter(([, entry]) => {
+      if (entry.parked === true || entry.attempts >= GRADE_TAKES_MAX_PARSE_ATTEMPTS) return true;
+      if (!entry.backoff_until) return false;
       const untilMs = Date.parse(entry.backoff_until);
       return Number.isFinite(untilMs) && untilMs > cutoffMs;
     });
@@ -209,10 +315,10 @@ export class GradeParseBackoff {
     const payload = Object.fromEntries(kept);
     try {
       await engine.setConfig(GRADE_TAKES_PARSE_BACKOFF_KEY, JSON.stringify(payload));
-      for (const k of Object.keys(this.entries)) {
-        if (!(k in payload)) delete this.entries[k];
-      }
-      this.dirty = false;
+      for (const k of Object.keys(this.entries)) delete this.entries[k];
+      Object.assign(this.entries, payload);
+      this.upserts.clear();
+      this.clears.clear();
     } catch (err) {
       rethrowCapabilityRefusal(err);
       console.error(`[grade_takes] could not persist parse backoff state: ${err instanceof Error ? err.message : String(err)}`);

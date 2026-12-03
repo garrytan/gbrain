@@ -635,7 +635,7 @@ describe('grade_takes judge config, diagnostics, and budget alignment (#10938)',
     expect(checked[0]).toEqual({ modelId: model, maxOutputTokens: expectedCap });
   });
 
-  test('exponential parse-failure backoff progresses 24h -> 48h -> 96h -> 7d cap, clears on success, and ignores transient errors', async () => {
+  test('exponential parse-failure backoff progresses 24h -> 48h -> 96h -> parked at attempt 4, skips retrieval during cooldown/parking, and resets on model change', async () => {
     const { JudgeParseError } = await import('../src/core/cycle/grade-takes-backoff.ts');
     const { engine } = buildMockEngine({ takes: [buildTake({ id: 903, sinceDate: '2025-01-01' })] });
     const store = new Map<string, string>();
@@ -645,17 +645,20 @@ describe('grade_takes judge config, diagnostics, and budget alignment (#10938)',
     const HOUR = 3_600_000;
     const baseMs = Date.parse('2026-06-01T00:00:00.000Z');
     let judgeCalls = 0;
+    let retrievalCalls = 0;
+    const spyEv: EvidenceRetrieverFn = async () => { retrievalCalls += 1; return 'stable-ev'; };
 
     // Transient non-parse error: must NOT record parse backoff.
     await runPhaseGradeTakes(buildCtx(engine), {
       nowMs: baseMs,
-      evidenceRetriever: async () => 'stable-ev',
+      evidenceRetriever: spyEv,
       judge: async () => {
         judgeCalls += 1;
         throw new Error('upstream 503 service unavailable');
       },
     });
     expect(judgeCalls).toBe(1);
+    expect(retrievalCalls).toBe(1);
     expect(store.get('grade_takes.parse_backoff')).toBeUndefined();
 
     // Parse failure #1 -> 24h backoff.
@@ -663,41 +666,53 @@ describe('grade_takes judge config, diagnostics, and budget alignment (#10938)',
       judgeCalls += 1;
       throw new JudgeParseError({ stopReason: 'length', outputTokens: 800, responseChars: 120 });
     };
-    await runPhaseGradeTakes(buildCtx(engine), { nowMs: baseMs, evidenceRetriever: async () => 'stable-ev', judge: failJudge });
+    await runPhaseGradeTakes(buildCtx(engine), { nowMs: baseMs, evidenceRetriever: spyEv, judge: failJudge });
     expect(judgeCalls).toBe(2);
+    expect(retrievalCalls).toBe(2);
 
-    // At +23h: still backed off (0 judge calls).
-    const rSkip1 = await runPhaseGradeTakes(buildCtx(engine), { nowMs: baseMs + 23 * HOUR, evidenceRetriever: async () => 'stable-ev', judge: failJudge });
+    // At +23h: backed off BEFORE retrieval -> 0 retrieval calls, 0 judge calls.
+    const rSkip1 = await runPhaseGradeTakes(buildCtx(engine), { nowMs: baseMs + 23 * HOUR, evidenceRetriever: spyEv, judge: failJudge });
     expect(judgeCalls).toBe(2);
+    expect(retrievalCalls).toBe(2);
     expect(rSkip1.details.backoff_skipped).toBe(1);
 
     // At +25h: retry fires -> parse failure #2 -> 48h backoff from +25h (until +73h).
-    await runPhaseGradeTakes(buildCtx(engine), { nowMs: baseMs + 25 * HOUR, evidenceRetriever: async () => 'stable-ev', judge: failJudge });
+    await runPhaseGradeTakes(buildCtx(engine), { nowMs: baseMs + 25 * HOUR, evidenceRetriever: spyEv, judge: failJudge });
     expect(judgeCalls).toBe(3);
+    expect(retrievalCalls).toBe(3);
 
-    // At +72h: still backed off.
-    await runPhaseGradeTakes(buildCtx(engine), { nowMs: baseMs + 72 * HOUR, evidenceRetriever: async () => 'stable-ev', judge: failJudge });
+    // At +72h: still backed off (0 retrieval, 0 judge).
+    await runPhaseGradeTakes(buildCtx(engine), { nowMs: baseMs + 72 * HOUR, evidenceRetriever: spyEv, judge: failJudge });
     expect(judgeCalls).toBe(3);
+    expect(retrievalCalls).toBe(3);
 
     // At +74h: retry fires -> parse failure #3 -> 96h backoff (until +170h).
-    await runPhaseGradeTakes(buildCtx(engine), { nowMs: baseMs + 74 * HOUR, evidenceRetriever: async () => 'stable-ev', judge: failJudge });
+    await runPhaseGradeTakes(buildCtx(engine), { nowMs: baseMs + 74 * HOUR, evidenceRetriever: spyEv, judge: failJudge });
     expect(judgeCalls).toBe(4);
 
     // At +169h: still backed off.
-    await runPhaseGradeTakes(buildCtx(engine), { nowMs: baseMs + 169 * HOUR, evidenceRetriever: async () => 'stable-ev', judge: failJudge });
+    await runPhaseGradeTakes(buildCtx(engine), { nowMs: baseMs + 169 * HOUR, evidenceRetriever: spyEv, judge: failJudge });
     expect(judgeCalls).toBe(4);
 
-    // At +171h: retry fires -> parse failure #4 -> capped at 7d (168h, until +339h).
-    await runPhaseGradeTakes(buildCtx(engine), { nowMs: baseMs + 171 * HOUR, evidenceRetriever: async () => 'stable-ev', judge: failJudge });
+    // At +171h: retry fires -> parse failure #4 -> parked permanently for unchanged tuple.
+    await runPhaseGradeTakes(buildCtx(engine), { nowMs: baseMs + 171 * HOUR, evidenceRetriever: spyEv, judge: failJudge });
     expect(judgeCalls).toBe(5);
-    const saved = JSON.parse(store.get('grade_takes.parse_backoff') ?? '{}') as Record<string, { attempts: number; backoff_until: string }>;
+    const saved = JSON.parse(store.get('grade_takes.parse_backoff') ?? '{}') as Record<string, { attempts: number; backoff_until: string | null; parked?: boolean }>;
     expect(saved['903']?.attempts).toBe(4);
-    expect(Date.parse(saved['903']!.backoff_until)).toBe(baseMs + (171 + 168) * HOUR);
+    expect(saved['903']?.parked).toBe(true);
+    expect(saved['903']?.backoff_until).toBeNull();
 
-    // At +340h: judge succeeds -> backoff entry is cleared.
+    // Even +30 days later: still parked -> 0 retrieval calls, 0 judge calls.
+    const rParked = await runPhaseGradeTakes(buildCtx(engine), { nowMs: baseMs + 900 * HOUR, evidenceRetriever: spyEv, judge: failJudge });
+    expect(judgeCalls).toBe(5);
+    expect(retrievalCalls).toBe(5);
+    expect(rParked.details.backoff_skipped).toBe(1);
+
+    // Changing judge model unparks immediately and clears the entry on success.
     await runPhaseGradeTakes(buildCtx(engine), {
-      nowMs: baseMs + 340 * HOUR,
-      evidenceRetriever: async () => 'stable-ev',
+      nowMs: baseMs + 900 * HOUR,
+      model: 'openai:gpt-6.1-sol',
+      evidenceRetriever: spyEv,
       judge: async () => {
         judgeCalls += 1;
         return { verdict: 'correct', confidence: 0.9, reasoning: 'valid json now' };
@@ -705,6 +720,177 @@ describe('grade_takes judge config, diagnostics, and budget alignment (#10938)',
     });
     expect(judgeCalls).toBe(6);
     expect(JSON.parse(store.get('grade_takes.parse_backoff') ?? '{}')['903']).toBeUndefined();
+  });
+
+  test('native anthropic:claude-opus-5-5 omits thinking:off and budgets 4096 output tokens while sonnet keeps thinking:off', async () => {
+    const { resolveGradeJudgeCallOptions, GRADE_TAKES_JUDGE_MAX_TOKENS } = await import('../src/core/cycle/grade-takes.ts');
+    expect(resolveGradeJudgeCallOptions('anthropic:claude-opus-5-5')).toEqual({
+      maxTokens: 4096,
+      budgetedOutputTokens: 4096,
+    });
+    expect(resolveGradeJudgeCallOptions('anthropic:claude-sonnet-5-5')).toEqual({
+      thinking: 'off',
+      maxTokens: GRADE_TAKES_JUDGE_MAX_TOKENS,
+      budgetedOutputTokens: GRADE_TAKES_JUDGE_MAX_TOKENS,
+    });
+
+    const captured: Array<{ thinking?: string; maxTokens?: number }> = [];
+    const opusChat: NonNullable<Parameters<typeof defaultJudge>[1]> = async (req) => {
+      captured.push({ thinking: req.thinking, maxTokens: req.maxTokens });
+      return {
+        text: JSON.stringify({ verdict: 'correct', confidence: 0.9, reasoning: 'ok' }),
+        blocks: [],
+        stopReason: 'end',
+        usage: { input_tokens: 100, output_tokens: 40, cache_read_tokens: 0, cache_creation_tokens: 0 },
+        model: 'anthropic:claude-opus-5-5',
+        providerId: 'anthropic',
+      };
+    };
+    await defaultJudge({ take: buildTake({ id: 904, sinceDate: '2024-01-01' }), evidence: 'ev', modelHint: 'anthropic:claude-opus-5-5' }, opusChat);
+    expect(captured).toEqual([{ thinking: undefined, maxTokens: 4096 }]);
+  });
+
+  test('paginates past >500 backed-off takes to grade fresh take #501', async () => {
+    const allTakes: Take[] = Array.from({ length: 505 }, (_, i) =>
+      buildTake({ id: 2000 + i, page_id: 2000 + i, page_slug: `p-${i}`, row_num: 1, sinceDate: '2024-01-01', claim: `Claim ${i}` }),
+    );
+    const { engine } = buildMockEngine({ takes: allTakes });
+    const { takeClaimSig } = await import('../src/core/cycle/grade-takes-backoff.ts');
+    const futureIso = '2026-07-01T00:00:00.000Z';
+    const backoffMap: Record<string, unknown> = {};
+    for (let i = 0; i < 502; i++) {
+      backoffMap[String(2000 + i)] = {
+        evidence_sig: 'old-sig',
+        judge_model_id: 'claude-sonnet-5-5',
+        prompt_version: GRADE_TAKES_PROMPT_VERSION,
+        claim_sig: takeClaimSig(allTakes[i]!),
+        attempts: 1,
+        last_failed_at: '2026-06-01T00:00:00.000Z',
+        backoff_until: futureIso,
+        stop_reason: 'length',
+        output_tokens: 800,
+      };
+    }
+    const store = new Map<string, string>([['grade_takes.parse_backoff', JSON.stringify(backoffMap)]]);
+    (engine as unknown as Record<string, unknown>).getConfig = async (k: string) => store.get(k) ?? null;
+    (engine as unknown as Record<string, unknown>).setConfig = async (k: string, v: string) => { store.set(k, v); };
+    engine.listTakes = async (o?: { limit?: number; offset?: number; page_id?: number }) => {
+      if (o?.page_id !== undefined) return allTakes.filter((t) => t.page_id === o.page_id);
+      const start = o?.offset ?? 0;
+      return allTakes.slice(start, start + (o?.limit ?? 50));
+    };
+
+    const judged: number[] = [];
+    let retrievalCalls = 0;
+    const res = await runPhaseGradeTakes(buildCtx(engine), {
+      takeLimit: 2,
+      nowMs: Date.parse('2026-06-02T00:00:00.000Z'),
+      evidenceRetriever: async (t) => { retrievalCalls += 1; return `ev-${t.id}`; },
+      judge: async ({ take }) => {
+        judged.push(take.id);
+        return { verdict: 'correct', confidence: 0.9, reasoning: 'ok' };
+      },
+    });
+    expect(judged).toEqual([2502, 2503]);
+    expect(retrievalCalls).toBe(2);
+    expect(res.details.backoff_skipped).toBe(502);
+    expect(res.details.verdicts_written).toBe(2);
+  });
+
+  test('zero-dollar phase budget makes zero evidence retrieval and zero judge calls', async () => {
+    const t1 = buildTake({ id: 920, sinceDate: '2024-01-01', claim: 'Fresh claim under zero budget' });
+    const { engine } = buildMockEngine({ takes: [t1] });
+    const meter = new BudgetMeter({
+      phase: 'grade_takes',
+      budgetUsd: 0,
+    });
+    let retrievalCalls = 0;
+    let judgeCalls = 0;
+    const res = await runPhaseGradeTakes(buildCtx(engine), {
+      meter,
+      model: 'anthropic:claude-sonnet-5-5',
+      evidenceRetriever: async () => { retrievalCalls += 1; return 'should-never-run'; },
+      judge: async () => { judgeCalls += 1; return { verdict: 'correct', confidence: 0.9, reasoning: 'nope' }; },
+    });
+    expect(retrievalCalls).toBe(0);
+    expect(judgeCalls).toBe(0);
+    expect(res.details.budget_exhausted).toBe(true);
+    expect(res.status).toBe('warn');
+  });
+
+  test('mid-run take deletion/quarantine revalidates before retrieval and skips take #2 with zero retrieval or judge calls', async () => {
+    const t1 = buildTake({ id: 930, page_id: 30, page_slug: 'page-30', row_num: 1, sinceDate: '2024-01-01', claim: 'First live take' });
+    const t2 = buildTake({ id: 931, page_id: 31, page_slug: 'page-31', row_num: 1, sinceDate: '2024-01-02', claim: 'Deleted mid-run take' });
+    let livePages = new Set([30, 31]);
+    const { engine } = buildMockEngine({ takes: [t1, t2] });
+    engine.listTakes = async (o?: { page_id?: number }) => {
+      if (o?.page_id !== undefined) return [t1, t2].filter((t) => t.page_id === o.page_id && livePages.has(t.page_id));
+      return [t1, t2];
+    };
+
+    const retrieved: number[] = [];
+    const judged: number[] = [];
+    const res = await runPhaseGradeTakes(buildCtx(engine), {
+      evidenceRetriever: async (t) => { retrieved.push(t.id); return `ev-${t.id}`; },
+      judge: async ({ take }) => {
+        judged.push(take.id);
+        // Simulate page 31 being soft-deleted or quarantined while take 930 was being judged.
+        if (take.id === 930) livePages.delete(31);
+        return { verdict: 'correct', confidence: 0.9, reasoning: 'ok' };
+      },
+    });
+    expect(retrieved).toEqual([930]);
+    expect(judged).toEqual([930]);
+    expect(res.details.verdicts_written).toBe(1);
+  });
+
+  test('backoff store preserves concurrent entries and refuses to clobber on transient config read failures', async () => {
+    const { GradeParseBackoff, JudgeParseError } = await import('../src/core/cycle/grade-takes-backoff.ts');
+    const shared = new Map<string, string>();
+    let failReads = false;
+    const fakeEngine = {
+      async getConfig(k: string) {
+        if (failReads) throw new Error('transient DB timeout');
+        return shared.get(k) ?? null;
+      },
+      async setConfig(k: string, v: string) {
+        shared.set(k, v);
+      },
+    } as unknown as BrainEngine;
+
+    const nowMs = Date.parse('2026-06-01T00:00:00.000Z');
+    const err = new JudgeParseError({ stopReason: 'length', outputTokens: 800, responseChars: 100 });
+    const storeA = await GradeParseBackoff.load(fakeEngine);
+    const storeB = await GradeParseBackoff.load(fakeEngine);
+
+    // Concurrent runs A and B each record a different take's failure and save.
+    storeA.recordFailure({ takeId: 101, evidenceSig: 's1', judgeModelId: 'm1', promptVersion: 'v1', claimSig: 'c1' }, err, nowMs);
+    await storeA.save(fakeEngine, nowMs);
+
+    storeB.recordFailure({ takeId: 202, evidenceSig: 's2', judgeModelId: 'm1', promptVersion: 'v1', claimSig: 'c2' }, err, nowMs);
+    await storeB.save(fakeEngine, nowMs);
+
+    const merged = JSON.parse(shared.get('grade_takes.parse_backoff') ?? '{}') as Record<string, unknown>;
+    expect(Object.keys(merged).sort()).toEqual(['101', '202']);
+
+    // Simulate a transient DB read failure at load(): delta-merging save preserves 101 + 202 AND adds 303.
+    failReads = true;
+    const degraded = await GradeParseBackoff.load(fakeEngine);
+    degraded.recordFailure({ takeId: 303, evidenceSig: 's3', judgeModelId: 'm1', promptVersion: 'v1', claimSig: 'c3' }, err, nowMs);
+    failReads = false;
+    await degraded.save(fakeEngine, nowMs);
+
+    const afterRecover = JSON.parse(shared.get('grade_takes.parse_backoff') ?? '{}') as Record<string, unknown>;
+    expect(Object.keys(afterRecover).sort()).toEqual(['101', '202', '303']);
+
+    // If read fails DURING save(), setConfig must not overwrite the key.
+    const storeC = await GradeParseBackoff.load(fakeEngine);
+    storeC.recordFailure({ takeId: 404, evidenceSig: 's4', judgeModelId: 'm1', promptVersion: 'v1', claimSig: 'c4' }, err, nowMs);
+    failReads = true;
+    await storeC.save(fakeEngine, nowMs);
+    failReads = false;
+    const intact = JSON.parse(shared.get('grade_takes.parse_backoff') ?? '{}') as Record<string, unknown>;
+    expect(Object.keys(intact).sort()).toEqual(['101', '202', '303']);
   });
 
   test('backed-off takes do not starve fresh takes in a small takeLimit window and corrupt backoff JSON degrades safely', async () => {
@@ -716,8 +902,12 @@ describe('grade_takes judge config, diagnostics, and budget alignment (#10938)',
     store.set('grade_takes.parse_backoff', '{not-valid-json');
     (engine as unknown as Record<string, unknown>).getConfig = async (k: string) => store.get(k) ?? null;
     (engine as unknown as Record<string, unknown>).setConfig = async (k: string, v: string) => { store.set(k, v); };
-    // Respect listTakes limit like the real SQL engine does.
-    engine.listTakes = async (o?: { limit?: number }) => [t1, t2].slice(0, o?.limit ?? 50);
+    // Respect listTakes limit/offset like the real SQL engine does.
+    engine.listTakes = async (o?: { limit?: number; offset?: number; page_id?: number }) => {
+      if (o?.page_id !== undefined) return [t1, t2].filter((t) => t.page_id === o.page_id);
+      const start = o?.offset ?? 0;
+      return [t1, t2].slice(start, start + (o?.limit ?? 50));
+    };
 
     const baseMs = Date.parse('2026-06-01T00:00:00.000Z');
     const judged: number[] = [];
@@ -735,7 +925,7 @@ describe('grade_takes judge config, diagnostics, and budget alignment (#10938)',
     });
     expect(judged).toEqual([910]);
 
-    // Run 2 with takeLimit=1 an hour later: fetch window expands past the 1 backed-off take so t2 is graded!
+    // Run 2 with takeLimit=1 an hour later: pagination skips the backed-off take so t2 is graded!
     const r2 = await runPhaseGradeTakes(buildCtx(engine), {
       takeLimit: 1,
       nowMs: baseMs + 3_600_000,

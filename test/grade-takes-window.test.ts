@@ -204,21 +204,30 @@ for (const kind of testBackends()) {
       expect(okCalls).toBe(1);
       expect((rPrompt.details as Record<string, unknown>).verdicts_written).toBe(1);
 
-      // Re-seed failure on default prompt, then verify changed evidence re-enables immediately
+      // Re-seed failure on default prompt: inside cooldown, evidenceRetriever is skipped entirely (zero retrieval/embedding cost),
+      // and once cooldown expires the retry runs against fresh evidence (evB) and clears the backoff.
+      const baseMs = Date.parse('2026-06-01T00:00:00.000Z');
       await engine.executeRaw('DELETE FROM take_grade_cache');
       await engine.executeRaw("DELETE FROM config WHERE key = 'grade_takes.parse_backoff'");
-      await runPhaseGradeTakes(ctx(), { judge: failingJudge, evidenceRetriever: evA, model: 'anthropic:claude-sonnet-5-5' });
+      await runPhaseGradeTakes(ctx(), { nowMs: baseMs, judge: failingJudge, evidenceRetriever: evA, model: 'anthropic:claude-sonnet-5-5' });
       expect(chatCalls).toBe(2);
-      const rEv = await runPhaseGradeTakes(ctx(), { judge: okJudge, evidenceRetriever: evB, model: 'anthropic:claude-sonnet-5-5' });
+      let evBCalls = 0;
+      const trackedEvB: EvidenceRetrieverFn = async () => { evBCalls += 1; return 'evidence snapshot B'; };
+      const rCooldown = await runPhaseGradeTakes(ctx(), { nowMs: baseMs + 60_000, judge: okJudge, evidenceRetriever: trackedEvB, model: 'anthropic:claude-sonnet-5-5' });
+      expect(evBCalls).toBe(0);
+      expect(okCalls).toBe(1);
+      expect((rCooldown.details as Record<string, unknown>).backoff_skipped).toBe(1);
+      const rAfterCooldown = await runPhaseGradeTakes(ctx(), { nowMs: baseMs + 25 * 3_600_000, judge: okJudge, evidenceRetriever: trackedEvB, model: 'anthropic:claude-sonnet-5-5' });
+      expect(evBCalls).toBe(1);
       expect(okCalls).toBe(2);
-      expect((rEv.details as Record<string, unknown>).verdicts_written).toBe(1);
+      expect((rAfterCooldown.details as Record<string, unknown>).verdicts_written).toBe(1);
 
-      // Re-seed failure on default prompt, then verify changed model re-enables immediately
+      // Re-seed failure on default prompt, then verify changed model re-enables immediately even inside cooldown
       await engine.executeRaw('DELETE FROM take_grade_cache');
       await engine.executeRaw("DELETE FROM config WHERE key = 'grade_takes.parse_backoff'");
-      await runPhaseGradeTakes(ctx(), { judge: failingJudge, evidenceRetriever: evA, model: 'anthropic:claude-sonnet-5-5' });
+      await runPhaseGradeTakes(ctx(), { nowMs: baseMs, judge: failingJudge, evidenceRetriever: evA, model: 'anthropic:claude-sonnet-5-5' });
       expect(chatCalls).toBe(3);
-      const rModel = await runPhaseGradeTakes(ctx(), { judge: okJudge, evidenceRetriever: evA, model: 'openai:gpt-6.1-sol' });
+      const rModel = await runPhaseGradeTakes(ctx(), { nowMs: baseMs + 60_000, judge: okJudge, evidenceRetriever: evA, model: 'openai:gpt-6.1-sol' });
       expect(okCalls).toBe(3);
       expect((rModel.details as Record<string, unknown>).verdicts_written).toBe(1);
     });
