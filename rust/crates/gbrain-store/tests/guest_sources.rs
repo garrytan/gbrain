@@ -2,8 +2,9 @@
 
 mod memory_env;
 
-use gbrain_store::pages::{PageInput, PutPageOptions};
+use gbrain_store::pages::{PageInput, PutPageOptions, ReadScope};
 use gbrain_store::sources::SourceInput;
+use gbrain_store::trust::tier_reads::PageKeyRef;
 use memory_env::{Brain, brain};
 
 fn source(b: &Brain, id: &str, local_path: Option<&str>) {
@@ -179,5 +180,161 @@ fn a_page_in_a_guest_source_is_refused_without_a_listed_writer() {
     assert_eq!(
         refused.message,
         "source_writer_restricted: only the listed writers of a guest source may create its pages"
+    );
+}
+
+const REQUEST: &str = "0b9c4f0e-1a2b-4c3d-8e4f-5a6b7c8d9e01";
+
+/// Runs `f` with the write context of one request: the principal that writes it, the tier it
+/// declares and the guest note it publishes (`gbrain.guest_note`, set to a request id).
+fn as_writer(b: &Brain, principal: &str, guest_note: Option<&str>, f: impl FnOnce(&Brain)) {
+    let mut names = vec![
+        "gbrain.write_request",
+        "gbrain.write_principal_kind",
+        "gbrain.write_principal_id",
+        "gbrain.write_trust_tier",
+    ];
+    let (kind, id) = principal.split_once(':').unwrap();
+    let mut values = vec![REQUEST, kind, id, "operator_curated"];
+    if let Some(note) = guest_note {
+        names.push("gbrain.guest_note");
+        values.push(note);
+    }
+    let owned = |v: Vec<&str>| v.into_iter().map(String::from).collect::<Vec<_>>();
+    b.apply_write_trust(&owned(names), &owned(values)).unwrap();
+    f(b);
+    b.clear_write_trust();
+}
+
+fn write_page(
+    b: &Brain,
+    source_id: &str,
+    slug: &str,
+    text: &str,
+) -> gbrain_store::error::Result<()> {
+    let input = PageInput {
+        page_type: "note".into(),
+        title: slug.into(),
+        compiled_truth: text.into(),
+        ..PageInput::default()
+    };
+    b.put_page(
+        slug,
+        &input,
+        &PutPageOptions {
+            source_id: Some(source_id.into()),
+            ..PutPageOptions::default()
+        },
+    )
+    .map(|_| ())
+}
+
+fn stored(b: &Brain, source_id: &str, slug: &str) -> Option<(String, String)> {
+    let scope = ReadScope {
+        source_id: Some(source_id.into()),
+        ..ReadScope::default()
+    };
+    let snapshot = b.read_page_snapshot(slug, &scope).unwrap()?;
+    let tiers = b
+        .list_page_trust_tiers_by_key(&[PageKeyRef {
+            source_id: source_id.into(),
+            slug: slug.into(),
+        }])
+        .unwrap();
+    Some((
+        snapshot["page"]["compiled_truth"]
+            .as_str()
+            .unwrap()
+            .to_string(),
+        tiers[0]["trust_tier"].as_str().unwrap().to_string(),
+    ))
+}
+
+#[test]
+fn a_listed_writer_writes_a_guest_page_only_as_its_own_guest_note_and_the_tier_is_capped() {
+    let b = brain("guest-sources-attribution");
+    source(&b, "guests", None);
+    source(&b, "plain", None);
+    b.upsert_guest_source(
+        "guests",
+        &names(&["oauth_client:broker-a"]),
+        "external_untrusted",
+    )
+    .unwrap();
+    let broker = "oauth_client:broker-a";
+    let code = |r: gbrain_store::error::Result<()>| {
+        let e = r.unwrap_err();
+        (
+            e.code.to_string(),
+            e.message.split(':').next().unwrap().to_string(),
+        )
+    };
+    let guard = |rule: &str| ("guest_source_guard:pages".to_string(), rule.to_string());
+
+    // A listed writer with no guest note, or a note naming another request, is refused.
+    as_writer(&b, broker, None, |b| {
+        assert_eq!(
+            code(write_page(b, "guests", "notes/a", "first")),
+            guard("guest_attribution_missing")
+        );
+    });
+    as_writer(
+        &b,
+        broker,
+        Some("0b9c4f0e-1a2b-4c3d-8e4f-5a6b7c8d9e02"),
+        |b| {
+            assert_eq!(
+                code(write_page(b, "guests", "notes/a", "first")),
+                guard("guest_attribution_missing")
+            );
+        },
+    );
+    // A writer that is not listed is refused even with a matching guest note.
+    as_writer(&b, "oauth_client:stranger", Some(REQUEST), |b| {
+        assert_eq!(
+            code(write_page(b, "guests", "notes/a", "first")),
+            guard("source_writer_restricted")
+        );
+    });
+    assert_eq!(stored(&b, "guests", "notes/a"), None);
+
+    // The listed writer's own guest note is stored, and its declared tier is capped.
+    as_writer(&b, broker, Some(REQUEST), |b| {
+        write_page(b, "guests", "notes/a", "first").unwrap();
+        // The same write outside a guest source keeps the declared tier: the cap is the guest rule's.
+        write_page(b, "plain", "notes/a", "first").unwrap();
+    });
+    assert_eq!(
+        stored(&b, "guests", "notes/a"),
+        Some(("first".into(), "external_untrusted".into()))
+    );
+    assert_eq!(
+        stored(&b, "plain", "notes/a"),
+        Some(("first".into(), "operator_curated".into()))
+    );
+
+    // A content change follows the same rule, and a refused one leaves the page as it was.
+    as_writer(&b, broker, None, |b| {
+        assert_eq!(
+            code(write_page(b, "guests", "notes/a", "second")),
+            guard("guest_attribution_missing")
+        );
+    });
+    as_writer(&b, "oauth_client:stranger", Some(REQUEST), |b| {
+        assert_eq!(
+            code(write_page(b, "guests", "notes/a", "second")),
+            guard("source_writer_restricted")
+        );
+    });
+    assert_eq!(
+        stored(&b, "guests", "notes/a"),
+        Some(("first".into(), "external_untrusted".into()))
+    );
+    as_writer(&b, broker, Some(REQUEST), |b| {
+        write_page(b, "guests", "notes/a", "second").unwrap();
+    });
+    assert_eq!(
+        stored(&b, "guests", "notes/a"),
+        Some(("second".into(), "external_untrusted".into()))
     );
 }
