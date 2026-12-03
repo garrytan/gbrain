@@ -21,6 +21,9 @@ export type AgentField = (typeof AGENT_FIELDS)[number];
 const MAX_FIELD = 1_000;
 const MAX_SHOW_USER = 4_000;
 
+const BARE_PROTOCOL_NEXT = /^(?:ask_user|tell_user_to_run|run|wait|report)$/;
+const PROTOCOL_NEXT_PREFIX = /^(?:ask_user|tell_user_to_run|run|wait|report):\s*/;
+
 /** `[AGENT]` block, fields in vocabulary order, empty ones skipped; the relay text is fenced inside it. */
 export function agentBlock(fields: Partial<Record<AgentField, string>>, opts: { showUser?: string; decisions?: readonly Decision[] } = {}): string {
   const lines = ['[AGENT]'];
@@ -36,6 +39,53 @@ export function agentBlock(fields: Partial<Record<AgentField, string>>, opts: { 
   if (opts.showUser) lines.push('[SHOW USER]', inertText(opts.showUser, MAX_SHOW_USER), '[/SHOW USER]');
   lines.push('[/AGENT]');
   return `${lines.join('\n')}\n`;
+}
+
+/** Lossless plain-text rendering of a directive for an interactive human terminal (no `[AGENT]` or `[SHOW USER]` tags). */
+export function humanBlock(fields: Partial<Record<AgentField, string>>, opts: { showUser?: string; decisions?: readonly Decision[] } = {}): string {
+  const lines: string[] = [];
+  const showUser = opts.showUser ? inertText(opts.showUser, MAX_SHOW_USER) : '';
+  const ask = fields.ask ? inertText(fields.ask, MAX_FIELD) : '';
+  if (showUser) lines.push(showUser);
+  if (ask && ask !== showUser) lines.push(ask);
+  if (fields.why) {
+    const why = inertText(fields.why, MAX_FIELD);
+    lines.push(lines.length > 0 ? `  Why: ${why}` : why);
+  }
+  if (fields.risk) lines.push(`  Risk: ${inertText(fields.risk, MAX_FIELD)}`);
+  if (fields.consent) {
+    const trimmedConsent = fields.consent.trim();
+    const noneDetail = /^none\s*\((.+)\)$/i.exec(trimmedConsent);
+    if (noneDetail) {
+      lines.push(`  Cost/effects: ${inertText(noneDetail[1], MAX_FIELD)}`);
+    } else if (!/^none$/i.test(trimmedConsent)) {
+      const consentLabel = /^run(?::|$)/.test(fields.next?.trim() ?? '') ? 'Cost/effects' : 'Requires approval';
+      lines.push(`  ${consentLabel}: ${inertText(fields.consent, MAX_FIELD)}`);
+    }
+  }
+  if (fields.next) {
+    const rawNext = inertText(fields.next, MAX_FIELD).trim();
+    if (rawNext && !BARE_PROTOCOL_NEXT.test(rawNext)) {
+      lines.push(`  Next: ${rawNext.replace(PROTOCOL_NEXT_PREFIX, '')}`);
+    }
+  }
+  if (fields.if_yes) lines.push(`  To proceed: ${inertText(fields.if_yes, MAX_FIELD)}`);
+  if (fields.if_no) lines.push(`  If declined: ${inertText(fields.if_no, MAX_FIELD)}`);
+  if (fields.verify) lines.push(`  Verify: ${inertText(fields.verify, MAX_FIELD)}`);
+  (opts.decisions ?? []).forEach((d, i) => {
+    lines.push(`${i + 1}. ${inertText(d.question, MAX_FIELD)}`);
+    for (const o of d.options) lines.push(`   - ${optionText(o)}`);
+    lines.push(`   default: ${inertText(d.default, 80)} — ${inertText(d.default_reason, MAX_FIELD)}`);
+  });
+  return lines.length > 0 ? `${lines.join('\n')}\n` : '';
+}
+
+/** Render `humanBlock` for an interactive human terminal, or `agentBlock` for non-TTY / agent callers. */
+export function directiveBlock(
+  fields: Partial<Record<AgentField, string>>,
+  opts: { showUser?: string; decisions?: readonly Decision[]; human?: boolean } = {},
+): string {
+  return opts.human ? humanBlock(fields, opts) : agentBlock(fields, opts);
 }
 
 /**

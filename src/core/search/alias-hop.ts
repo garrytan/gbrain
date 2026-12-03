@@ -10,6 +10,7 @@ import { pageLeadSource, projectedLead } from '../page-window/bounded-lead.ts';
 import { isIdentityEntity } from '../entities/resolve.ts';
 import { normalizeAlias } from './alias-normalize.ts';
 import { isPrivatePageForCaller } from './private-visibility.ts';
+import { isPageHiddenByRederive } from '../eligibility/sql.ts';
 import { contentTokenCount } from './title-match.ts';
 
 // T3 — free-text alias hop tuning.
@@ -311,6 +312,7 @@ async function fetchAliasCanonical(
   // clause (getPage, not search); re-apply the private predicate here so
   // an untrusted caller can't hop into a `visibility: private` page.
   if (opts.excludePrivate && isPrivatePageForCaller(page)) return null;
+  if (await isPageHiddenByRederive(engine, page)) return null;
   return page;
 }
 

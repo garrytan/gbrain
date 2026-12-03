@@ -493,7 +493,10 @@ async function maybeAnnounceBrainPack(engine: BrainEngine, created: OpsSourceRow
     const { loadNagState, saveNagState, findNag, decideNagAction, recordNagDisplay, upsertNag } = await import(
       '../core/skillpack/nag-state.ts'
     );
-    const { buildBrainPackAdvisory } = await import('../core/skillpack/brain-pack-advisory.ts');
+    const [{ buildBrainPackAdvisory }, { isHumanStderr }] = await Promise.all([
+      import('../core/skillpack/brain-pack-advisory.ts'),
+      import('../core/interaction.ts'),
+    ]);
 
     // Installed = pack present in skillpack-state at this exact version (#12: state-based).
     const stateEntry = findEntry(loadState(), manifest.name);
@@ -521,6 +524,7 @@ async function maybeAnnounceBrainPack(engine: BrainEngine, created: OpsSourceRow
         scaffoldSource: localPath,
         installed: true,
         activeSchemaPack,
+        human: isHumanStderr(),
       });
       if (text) process.stderr.write(text);
       return;
@@ -536,6 +540,7 @@ async function maybeAnnounceBrainPack(engine: BrainEngine, created: OpsSourceRow
       installed: false,
       activeSchemaPack,
       level: decision.level,
+      human: isHumanStderr(),
     });
     if (!text) return;
     process.stderr.write(text);

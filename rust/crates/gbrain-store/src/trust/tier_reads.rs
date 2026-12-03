@@ -213,7 +213,10 @@ impl Store {
             .map(|ids| ids.iter().map(String::as_str).collect());
         let mut pages: Vec<PageRecord> = Vec::new();
         for page in all_pages(&*read)? {
-            if page.deleted_at_us.is_some() || !always_load(&page.frontmatter) {
+            if page.deleted_at_us.is_some()
+                || !always_load(&page.frontmatter)
+                || crate::generations::page_marked(&*read, page.id)?
+            {
                 continue;
             }
             if sources

@@ -34,7 +34,7 @@ import type { BrainEngine } from '../engine.ts';
 import type { TrustTier } from '../trust/tier.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
 import { privatePagesFilterForCaller } from './private-visibility.ts';
-import { pageEligibleSql } from '../eligibility/sql.ts';
+import { pageEligibleSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 import { buildHardExcludeClause } from './sql-ranking.ts';
 import { escapeLikePattern } from './sql-ranking.ts';
 import { isStatementTimeoutError } from '../retry-matcher.ts';
@@ -128,6 +128,7 @@ export function buildExactBatchStatement(opts: ExactScanOpts, after: number, bat
   const pageFilters: string[] = [
     'p.id > ' + afterP + '::int',
     'p.deleted_at IS NULL',
+    rederiveHiddenSql('pages', 'p'),
     'NOT s.archived',
     quarantineFilterFragment('p'),
     "NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'pinned_question')",
@@ -193,7 +194,7 @@ export async function runExactScan(engine: Pick<BrainEngine, 'executeRaw'>, opts
       if (Date.now() >= opts.deadlineMs) { reason = 'deadline'; break; }
       if (batch > 1) { batch = Math.max(1, Math.floor(batch / 2)); continue; }
       const [next] = await engine.executeRaw<{ id: number; slug: string; source_id: string }>(
-        'SELECT id, slug, source_id FROM pages WHERE id > $1::int AND deleted_at IS NULL ORDER BY id LIMIT 1', [after]);
+        `SELECT id, slug, source_id FROM pages WHERE id > $1::int AND deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'pages')} ORDER BY id LIMIT 1`, [after]);
       if (!next) { done = true; break; }
       gaps.push({ page_id: Number(next.id), slug: next.slug, source_id: next.source_id, reason: 'scan_timeout' });
       after = Number(next.id);

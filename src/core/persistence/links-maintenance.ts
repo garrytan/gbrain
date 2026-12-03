@@ -1,5 +1,5 @@
 import type { BrainEngine } from '../engine.ts';
-import { effectiveLinkExtractorWatermark } from '../link-extraction-watermark.ts';
+import { effectiveLinkExtractorWatermark, laterInstant } from '../link-extraction-watermark.ts';
 import { isQuarantined } from '../quarantine.ts';
 import { prepareAutomaticLinks } from './links-preparation.ts';
 import { preparationConfigView } from './config-snapshot.ts';
@@ -38,11 +38,11 @@ export const LINK_FAILURE_REPORT_LIMIT = 50;
  * `STALE_TIME_BUDGET_MS` budget and the next resumes, `catchUp` runs until nothing is stale (#6803 D2).
  */
 export async function runManagedStaleExtraction(engine: BrainEngine,
-  opts: { sourceId?: string; dryRun?: boolean; catchUp?: boolean; timeBudgetMs?: number; counts?: boolean; retryHeld?: boolean; signal?: AbortSignal }): Promise<ManagedLinkExtraction> {
+  opts: { sourceId?: string; dryRun?: boolean; catchUp?: boolean; timeBudgetMs?: number; maxPages?: number; counts?: boolean; retryHeld?: boolean; signal?: AbortSignal; mentions?: boolean; slugs?: readonly string[]; backlog?: boolean }): Promise<ManagedLinkExtraction> {
   const counts = async () => opts.counts === false ? {} : { counts: await staleExtractionCounts(engine, opts.sourceId) };
   if (!opts.dryRun) {
     if (opts.retryHeld) await clearLinkExtractionHolds(engine, opts.sourceId);
-    const result = await extractManagedStaleLinks(engine, { sourceId: opts.sourceId, signal: opts.signal, ...(opts.catchUp ? {} : { timeBudgetMs: opts.timeBudgetMs ?? STALE_TIME_BUDGET_MS }) });
+    const result = await extractManagedStaleLinks(engine, { sourceId: opts.sourceId, signal: opts.signal, ...(opts.maxPages !== undefined ? { maxPages: opts.maxPages } : {}), ...(opts.mentions !== undefined ? { mentions: opts.mentions } : {}), ...(opts.slugs ? { slugs: opts.slugs } : {}), ...(opts.backlog !== undefined ? { backlog: opts.backlog } : {}), ...(opts.catchUp ? {} : { timeBudgetMs: opts.timeBudgetMs ?? STALE_TIME_BUDGET_MS }) });
     return { ...result, ...await counts() };
   }
   const remaining = await engine.countStalePagesForExtraction({ sourceId: opts.sourceId, versionTs: await effectiveLinkExtractorWatermark(engine), held: 'exclude' });
@@ -151,7 +151,11 @@ export async function extractManagedStaleLinks(engine: BrainEngine,
       const timeline = (await unrecordedCanonicalTimeline(tx, current.page.id, canonical, slug)).map(entry => ({ slug, date: entry.date,
         source: entry.source, summary: entry.summary, detail: entry.detail || '', source_id: sourceId }));
       const added = timeline.length ? await tx.addTimelineEntriesBatch(timeline, { auditSite: 'extract.stale' }) : 0;
-      const at = stamp ?? new Date().toISOString();
+      const updatedIso = prepared.originUpdatedAtIso && prepared.originKnowledgeRevision === current.revision
+        ? prepared.originUpdatedAtIso
+        : current.page.updated_at instanceof Date ? current.page.updated_at.toISOString()
+        : typeof current.page.updated_at === 'string' ? current.page.updated_at : versionTs;
+      const at = stamp ?? laterInstant(versionTs, updatedIso);
       await tx.markPagesExtractedBatch([{ slug, source_id: sourceId, extractedAt: at }], at);
       return { ...written, timeline: added };
     }, attribution));
