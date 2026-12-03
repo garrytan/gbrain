@@ -188,15 +188,16 @@ as the SQL filters its rows (`repair_fence_scans.rs`).
 A segmented page has no compiled truth on any engine, so an atom whose source page is segmented
 counts as `origin_unread` everywhere.
 
-On Rust, the origin-twins plan reads the source's owner binding, then groups live pages by origin. The store
-refuses a second live page per exact origin (`pages_live_origin_key` is always present), so a group on Rust is a
-pair of spellings of one file (case, or a legacy scope prefix). The kind previews and applies in both modes. Merge
-mode runs the twin merge (`mergeTwinInto`) on the engine's transaction: every statement is a typed member, the four
-fact rekey members (`listRekeyLosers`, `repointSupersededToKept`, `clearOntologySlots`, `deleteRekeyLosers`, which
-`dropRekeyDuplicates` calls between the page-children move and the fact move, `store-members/ontology-repair.ts`)
-among them. The verdict reads each claimant through `listOriginClaimants` (below) and the pair's revisions through
-`listRepairScanPages`; `droppedFrontmatter` reads both pages' frontmatter with `getPage`
-(`test/engine-parity/repair-twin-merge.test.ts`, equal on all 3 engines). The merge's moves are all served:
+The origin-twins repair does not run on a Rust brain yet. `gbrain repair origin-twins` (`src/core/repair/origin-twins.ts`)
+plans and applies through `executeRaw`, and the twin merge it calls (`mergeTwinInto`,
+`src/core/persistence/twin-merge.ts`, shared with the legacy-twins and moved-pages repairs) also runs raw SQL; this
+engine refuses `executeRaw`. No TypeScript calls the typed members below, and no engine-parity test covers the Rust twin
+merge. On the store side, `pages_live_origin_key` is always present, so a live origin has at most one page and a twin
+group is a pair of spellings of one file (case, or a legacy scope prefix).
+
+The store has a typed member for each statement of the merge: the four fact rekey members (`listRekeyLosers`,
+`repointSupersededToKept`, `clearOntologySlots`, `deleteRekeyLosers`), the claimant and revision reads (`listOriginClaimants`,
+`listRepairScanPages`, both described in this file), and these moves:
 
 | JS member | Store fn (`repair_twin_merge.rs`) | Mirrors |
 | --- | --- | --- |
