@@ -190,8 +190,9 @@ describe('a member\'s calls that find a private page by name or by subject', () 
       const result = await callTool(live.base, OWNER_KEY, 'household_add', { kind: 'supply', title: 'soap-example', cadence: '30d', about: [ADULT], request_id: randomUUID(),
         _meta: { hot_memory: 'off' } }, { 'X-Gbrain-On-Behalf-Of': FIXTURE_OWNER });
       const text = result.content[0]?.text ?? '';
-      if (result.isError && rustArmMultiuser() !== 'off' && text.includes('reason=session_identity_header')) {
-        throw new MultiuserStopError(AUDIENCE_HEADER_STOP.code, AUDIENCE_HEADER_STOP.message);
+      if (result.isError && rustArmMultiuser() !== 'off') {
+        const refusal = JSON.parse(text) as { code?: string; message?: string; detail?: string };
+        if (refusal.code === AUDIENCE_HEADER_STOP.code && refusal.detail === 'reason=session_identity_header') throw new MultiuserStopError(refusal.code, refusal.message ?? '');
       }
       const body = JSON.parse(text || '{}');
       expect({ isError: result.isError ?? false, slug: body.slug }).toEqual({ isError: false, slug: 'household/supplies/soap-example' });

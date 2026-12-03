@@ -237,16 +237,22 @@ export async function placeHouseholdFrontmatter(engine: Pick<BrainEngine, 'execu
   const sameTeam = !!previous?.frontmatter && !previous.deleted_at && teamOf(previous.frontmatter) === teamOf(frontmatter);
   const team = frontmatter.audience !== 'team' ? null : sameTeam ? teamOf(frontmatter) : await assertTeamPlacement(engine, frontmatter.team);
   if (team) frontmatter.team = team;
-  // A subject the write adds to the record and its writer cannot read classifies nothing; one already in the stored
-  // record keeps its class, so an edit (household_mark) never moves a record because of a page its writer cannot read,
-  // except that it never widens a record kept to adults: the writer cannot see the page, so its edit answers as for a
-  // record about a missing page.
+  // A subject the write adds to the record and its writer cannot read classifies nothing, as a missing page does. One
+  // already in the stored record takes the class the stored record shows the writer (a child's record in the kids
+  // folder, a shared record, else unclassified), never its live page's role: an edit (household_mark) then answers as
+  // for a record about a missing page, and never moves the record because of a page its writer cannot read.
   const storedLive = previous?.type === HOUSEHOLD_TYPE && !previous.deleted_at;
   const storedAbout = storedLive ? aboutOf(previous.frontmatter?.about) : [];
-  const classes = await classifySubjects(engine, sourceId, about, { hidden: subjectHidden && (async slug => !storedAbout.includes(slug) && await subjectHidden(slug)) });
-  if (subjectHidden && storedLive && previous.frontmatter?.household_audience === 'adults') {
-    for (const slug of storedAbout) if (classes.get(slug) === 'not_child' && await subjectHidden(slug)) classes.set(slug, 'unclassified');
-  }
+  const retainedHidden = new Set<string>();
+  const hidden = subjectHidden && (async (slug: string) => {
+    if (!await subjectHidden(slug)) return false;
+    if (storedAbout.includes(slug)) retainedHidden.add(slug);
+    return true;
+  });
+  const classes = await classifySubjects(engine, sourceId, about, { hidden });
+  const storedClass: SubjectClass = String(previous?.slug ?? '').startsWith('household/kids/') ? 'child'
+    : previous?.frontmatter?.household_audience === 'shared' ? 'not_child' : 'unclassified';
+  for (const slug of retainedHidden) classes.set(slug, storedClass);
   const decision = placeRecord({ kind: frontmatter.kind, school: tags.map(t => t.toLowerCase()).includes('school'), subjects: [...classes.values()], requested: frontmatter.audience, team });
   frontmatter.household_audience = decision.audience;
   const owner = await ownerMemberId(engine);
