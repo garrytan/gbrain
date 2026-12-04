@@ -1,16 +1,20 @@
 /**
- * Large-pages hardening (f): a withdrawal from a facts fence a forced segment cut splits, over the rows discovery
- * checks one such fence within, is refused with a message that names the fence and the row limit.
+ * Large-pages hardening (f) & #11003: a withdrawal or purge from a facts fence a forced
+ * segment cut splits with >16,384 rows succeeds via bounded batched discovery instead of
+ * refusing `split_fence_rows` and instructing a destructive same-page fence split.
  *
- * 1. Protects: withdrawal discovery (facts/withdrawal-discovery.ts splitFactsFences) reads a facts fence a forced
- *    cut split whole and checks every row of it in one statement, bounded by WITHDRAWAL_LIMITS.matchRows (16,384
- *    rows) and matchBytes (8 MiB). Over that bound it refuses `withdrawal_capacity` (bound unchanged) with reason
- *    `split_fence_rows`: the message names the page, its row count and the limit, says source size and the ledger
- *    are not the limit, and the fix asks the user to split the fence into fences of at most 16,384 rows.
- * 2. Fails when: the refusal is the generic one ("could not prove a bounded complete target set ... inspect the source
- *    with the host operator"), which reads as a capacity or budget problem and tells the user not to split the source.
- * 3. A purge plan (planFactPurge, what `purge_fact`'s dry run and commit run) of a claim in a 17,000-row split fence on a
- *    segmented page. Runs on PGLite, and on Postgres when DATABASE_URL is set.
+ * 1. Protects: withdrawal discovery (`facts/withdrawal-discovery.ts`) chunks `claim_matches`
+ *    in bounded batches of at most `WITHDRAWAL_LIMITS.matchRows` (16,384 rows) and
+ *    `WITHDRAWAL_LIMITS.matchBytes` (8 MiB), so a single facts fence over 16,384 rows
+ *    (up to `FENCE_MAX_BYTES`, 24 MiB) is planned and purged cleanly whether the target
+ *    claim sits in batch 1 or batch 2 (including private rows absent from chunks).
+ *    Fences exceeding `FENCE_MAX_BYTES` (`fenceTooLargeError`) advise moving older rows
+ *    onto a separate page rather than splitting into multiple fences on the same page.
+ * 2. Fails when: `planFactPurge` throws `withdrawal_capacity` (`split_fence_rows`), fails
+ *    to discover a claim past row 16,384, or advises splitting a fence on the same page.
+ * 3. Runs a purge plan (`planFactPurge`) of both a mid-fence world claim and a late-batch
+ *    private claim in a 17,001-row split fence on a segmented page. Runs on PGLite, and on
+ *    Postgres when DATABASE_URL is set.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -20,9 +24,9 @@ import type { BrainEngine } from '../../src/core/engine.ts';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { importFromFile } from '../../src/core/import-file.ts';
 import { readPageBodyPolicy } from '../../src/core/page-body/limits.ts';
+import { fenceTooLargeError } from '../../src/core/page-body/read-range.ts';
 import { planFactPurge, type PurgeTarget } from '../../src/core/facts/purge.ts';
 import { WITHDRAWAL_LIMITS } from '../../src/core/facts/withdrawal-discovery.ts';
-import { OperationError } from '../../src/core/ops/contract.ts';
 import { registerLocalWriter } from '../../src/core/persistence/identity.ts';
 import { disposePersistenceConsumer } from '../../src/core/persistence/service.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
@@ -31,19 +35,23 @@ import { pathologicalArms } from './harness.ts';
 
 const ROWS = 17_000;
 const CLAIM = 'Fence Example vault code is 6201';
+const LATE_PRIVATE_CLAIM = 'Fence Example secondary vault code is 9942';
 const HEADER = '| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n'
   + '|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|\n';
-const row = (n: number, claim: string) => `| ${n} | ${claim} | fact | 1.0 | world | medium | 2026-01-01 |  | chat |  |`;
+const row = (n: number, claim: string, visibility: 'world' | 'private' = 'world') =>
+  `| ${n} | ${claim} | fact | 1.0 | ${visibility} | medium | 2026-01-01 |  | chat |  |`;
 function page(): string {
-  const rows = Array.from({ length: ROWS }, (_, i) => row(i + 1, `Routine note number ${i + 1} about the weekly planning meeting`));
-  rows.splice(ROWS / 2, 0, row(ROWS + 1, CLAIM));
+  const rows = Array.from({ length: ROWS - 1 }, (_, i) => row(i + 1, `Routine note number ${i + 1} about the weekly planning meeting`));
+  rows.splice(Math.floor(ROWS / 2), 0, row(ROWS, CLAIM, 'world'));
+  // Place a private row past WITHDRAWAL_LIMITS.matchRows (16,384) to exercise batch #2 discovery without chunk fallback.
+  rows.push(row(ROWS + 1, LATE_PRIVATE_CLAIM, 'private'));
   return `---\ntitle: Fence Example\ntype: person\n---\n\n# Fence Example\n\n<!--- gbrain:facts:begin -->\n${HEADER}${rows.join('\n')}\n<!--- gbrain:facts:end -->\n\nAfter the fence.\n`;
 }
 
 const homes: string[] = [];
 afterAll(() => { for (const home of homes) rmSync(home, { recursive: true, force: true }); });
 
-for (const { backend, databaseUrl } of pathologicalArms()) describe(`a purge from a split fence over the row limit names the fence (${backend})`, () => {
+for (const { backend, databaseUrl } of pathologicalArms()) describe(`a purge from a >16,384-row split fence succeeds via chunked discovery (${backend})`, () => {
   const home = mkdtempSync(join(tmpdir(), 'gbrain-lp-f-'));
   homes.push(home);
   const env = () => ({ GBRAIN_HOME: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, OPENAI_API_KEY: undefined, VOYAGE_API_KEY: undefined, ANTHROPIC_API_KEY: undefined });
@@ -55,7 +63,7 @@ for (const { backend, databaseUrl } of pathologicalArms()) describe(`a purge fro
   }), 120_000);
   afterAll(async () => withEnv(env(), async () => { await disposePersistenceConsumer(engine); await close?.(); }), 120_000);
 
-  test('withdrawal_capacity with reason split_fence_rows, the page, its rows, the limit and a split-the-fence fix', async () => {
+  test('planFactPurge discovers both mid-fence world and late-batch private claims across >16,384 rows without split_fence_rows', async () => {
     await withEnv(env(), async () => {
       await registerLocalWriter(engine, 'cli');
       await engine.setConfig('pages.segmented_storage', 'on');
@@ -69,27 +77,32 @@ for (const { backend, databaseUrl } of pathologicalArms()) describe(`a purge fro
         FROM pages p WHERE p.source_id='default' AND p.slug=$1`, [slug]);
       expect(split).toEqual({ storage: 'segmented', split: expect.any(Number) });
       expect(split!.split).toBeGreaterThan(1);
+      expect(ROWS + 1).toBeGreaterThan(WITHDRAWAL_LIMITS.matchRows);
 
-      const [{ hash }] = await engine.executeRaw<{ hash: string }>('SELECT gbrain_fact_fingerprint($1) AS hash', [CLAIM]);
-      const target: PurgeTarget = { id: 1, source_id: 'default', visibility: 'world', fact: CLAIM, entity_slug: slug, source_markdown_slug: slug,
-        fact_hash: hash, embedding: null, embedding_model: null };
-      let refused: unknown;
-      try { await planFactPurge(engine, target, false); } catch (error) { refused = error; }
-      expect(refused).toBeInstanceOf(OperationError);
-      const error = refused as OperationError;
-      console.log(`[lp-f] ${backend}: ${error.code}: ${error.message} | ${error.suggestion}`);
-      expect(error.code).toBe('withdrawal_capacity');
-      expect(error.reason).toBe('split_fence_rows');
-      expect(error.message).toContain(`Page ${slug} (source default) has a facts fence split across stored segments with ${ROWS + 1} rows`);
-      expect(error.message).toContain(`over the ${WITHDRAWAL_LIMITS.matchRows}-row / ${WITHDRAWAL_LIMITS.matchBytes / 1024 ** 2} MiB limit`);
-      expect(error.message).toContain('Source size and the withdrawal ledger are not the limit');
-      expect(error.message).not.toContain('could not prove a bounded complete target set');
-      expect(error.suggestion).toContain(`Split that facts fence into smaller fences of at most ${WITHDRAWAL_LIMITS.matchRows} rows each`);
-      expect(error.suggestion).not.toContain('split/delete the source');
-      const wire = JSON.parse(JSON.stringify(error)) as { fix?: { next?: string; user_message?: string; verify?: { argv?: string[] } } };
-      expect(wire.fix?.next).toBe('ask_user');
-      expect(wire.fix?.user_message).toContain(`Page ${slug} has a facts fence of ${ROWS + 1} rows`);
-      expect(wire.fix?.verify?.argv).toEqual(['gbrain', 'get', '--source', 'default', '--', slug]);
+      for (const [id, visibility, claim] of [
+        [1, 'world', CLAIM],
+        [2, 'private', LATE_PRIVATE_CLAIM],
+      ] as const) {
+        const [{ hash }] = await engine.executeRaw<{ hash: string }>('SELECT gbrain_fact_fingerprint($1) AS hash', [claim]);
+        const target: PurgeTarget = {
+          id,
+          source_id: 'default',
+          visibility,
+          fact: claim,
+          entity_slug: slug,
+          source_markdown_slug: slug,
+          fact_hash: hash,
+          embedding: null,
+          embedding_model: null,
+        };
+        const plan = await planFactPurge(engine, target, false);
+        expect(plan.pages.map(p => p.slug)).toContain(slug);
+      }
+
+      const overBound = fenceTooLargeError(slug, 'default', 25 * 1024 * 1024);
+      expect(overBound.code).toBe('page_body_segmented');
+      expect(overBound.suggestion).toMatch(/separate page/i);
+      expect(overBound.suggestion).not.toMatch(/split.*fence into fences/i);
     });
   }, 600_000);
 });

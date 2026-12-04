@@ -15,7 +15,7 @@
  */
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFenceFor, type ParsedFact } from '../facts-fence.ts';
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END, parseTakesFence, type ParsedTake } from '../takes-fence.ts';
-import { codeEndAt, indexOfOutsideCode, scanMarkdownCode, type MarkdownCodeMap } from '../fence-scan.ts';
+import { codeEndAt, repeatsOutsideCode, scanMarkdownCode, type MarkdownCodeMap } from '../fence-scan.ts';
 import { FenceRewriteRefusal } from '../fence-shared.ts';
 import { opError, type OperationError } from '../ops/contract.ts';
 import { readFix } from '../ops/op-fix.ts';
@@ -44,11 +44,6 @@ export interface FenceRefusal { code: 'invalid_fence'; reason: FenceReason; mess
 
 /** A location read back from a stored receipt: an older gbrain's message never named the fence or section. */
 export type ReceiptFenceLocation = Omit<FenceMessageLocation, 'fence' | 'section'> & { fence?: FenceKind; section?: FenceSection };
-
-function repeatsOutsideCode(body: string, marker: string, code: MarkdownCodeMap): boolean {
-  const first = indexOfOutsideCode(body, marker, 0, code);
-  return first !== -1 && indexOfOutsideCode(body, marker, first + marker.length, code) !== -1;
-}
 
 function quotesMarker(body: string, code: MarkdownCodeMap): boolean {
   for (const [, marker] of MARKERS) {
