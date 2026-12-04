@@ -30,6 +30,7 @@
  */
 import { opError } from '../../ops/contract.ts';
 import { isRemoteCaller } from '../../remote-caller.ts';
+import { throwIfRequestAborted } from '../../request-signal.ts';
 import type { BrainEngine } from '../../engine.ts';
 import { retrievalEventPolicy } from './retrieval-event-policy.ts';
 import { nextReadablePage } from './remote-scan-guard.ts';
@@ -45,6 +46,14 @@ type PageIds = (args: readonly unknown[]) => unknown;
  * refused with `permission_denied` and nothing runs. An empty id list runs the member (its own empty answer).
  */
 interface PageIdGuard { ids: PageIds; reason: string; what: string; deleted?: true; strict?: true }
+
+/**
+ * At most this many ids in one page-id guarded call, and this many in one lookup (a GUESS: the same bound as the pair
+ * lists of remote-arg-scope.ts, MAX_LISTED_PAIRS and PAIR_BATCH; the callers send the pages of one search or one record
+ * list, a few hundred at most). A longer list is refused before any lookup; the lookup runs a batch at a time.
+ */
+const MAX_PAGE_IDS = 16384;
+const ID_BATCH = 1024;
 
 const one: PageIds = args => [args[0]];
 const list: PageIds = args => args[0];
@@ -92,22 +101,35 @@ export function remoteMemberPolicy(engine: object, member: string, method: Membe
     const ids = Array.isArray(raw) ? (raw as unknown[]) : [raw];
     if (!ids.every(id => typeof id === 'number' && Number.isSafeInteger(id))) throw refused(member, guard, ids.length, 'an id is not a page id');
     if (ids.length === 0) return plain(...args);
+    if (ids.length > MAX_PAGE_IDS) throw refused(member, guard, ids.length, `it names more than ${MAX_PAGE_IDS} ids`, 'too_many_ids');
     const typed = engine as BrainEngine;
     // A page outside the claim's grant is refused even when the page policy lets the caller read it (pageIdRefsInGrant:
     // only the default core block counts too, for a caller with no allowlist; a call with no claim reads no page). A strict
     // guard has no core exception: the page's source must be one the claim grants.
-    const listed = await typed.listPageRefsByIds([...new Set(ids as number[])]);
+    const listed = await listRefs(typed, [...new Set(ids as number[])]);
     const granted = grantedSources();
     const refs = guard.strict ? listed.filter(r => granted?.has(r.source_id)) : await pageIdRefsInGrant(typed, listed);
     const { remotePageAccess } = await import('../../persistence/page-visibility.ts');
+    throwIfRequestAborted();
     const { readable } = await remotePageAccess(typed, refs.map(r => ({ source_id: r.source_id, slug: r.slug })));
     const allowed = new Set(refs.filter(r => readable.has(`${r.source_id}\u0000${r.slug}`)).map(r => Number(r.id)));
     if (guard.deleted) for (const id of await readableDeleted(typed, (ids as number[]).filter(id => !allowed.has(id)))) allowed.add(id);
     const outside = (ids as number[]).filter(id => !allowed.has(id)).length;
     if (outside > 0) throw refused(member, guard, ids.length, `${outside} of the ids name no page the caller may read`);
+    throwIfRequestAborted();
     if (member === 'readBriefPageVersions') return readableVersions(typed, refs[0]!, await plain(...args));
     return plain(...args);
   };
+}
+
+/** The refs of the pages `ids` name, looked up ID_BATCH ids at a time; a cancelled call stops before its next batch. */
+async function listRefs(engine: BrainEngine, ids: readonly number[]): ReturnType<BrainEngine['listPageRefsByIds']> {
+  const out: Awaited<ReturnType<BrainEngine['listPageRefsByIds']>> = [];
+  for (let at = 0; at < ids.length; at += ID_BATCH) {
+    throwIfRequestAborted();
+    out.push(...await engine.listPageRefsByIds(ids.slice(at, at + ID_BATCH)));
+  }
+  return out;
 }
 
 /**
@@ -134,10 +156,10 @@ async function readableVersions(engine: BrainEngine, ref: { source_id: string; s
   return firstHidden === -1 ? rows : rows.slice(0, firstHidden);
 }
 
-function refused(member: string, guard: PageIdGuard, count: number, why: string): Error {
+function refused(member: string, guard: PageIdGuard, count: number, why: string, reason = guard.reason): Error {
   const stamp = guard.reason === 'stamp_out_of_scope';
   return opError('permission_denied', `${guard.what} was refused: ${why}, so nothing ${stamp ? 'was stamped' : 'was read'}.`,
     stamp ? 'A remote caller stamps only pages it read; this is a client bug if it repeats.'
       : 'A remote caller reads only pages it may read; this is a client bug if it repeats.',
-    { reason: guard.reason, retryable: false, detail: `member=${member} via=served ids=${count} ${stamp ? 'written' : 'read'}=nothing` });
+    { reason, retryable: false, detail: `member=${member} via=served ids=${count} ${stamp ? 'written' : 'read'}=nothing` });
 }
