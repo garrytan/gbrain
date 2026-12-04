@@ -296,7 +296,6 @@ describeAddon('a retried remote whole read and a member key\'s whole read over t
   // Value: protects=a resend whose frame id is the id of a call still running is refused as a duplicate id before the request table sees it, and the running call replies once; fails_when=the resend takes the id of the dispatched call; why_new=review G10
   test('a resend that reuses the id of an ordinary call still running is refused as a duplicate id, and the running call still replies once', async () => {
     const pauseA = pauseRead(RECEIPT(6));
-    const pauseC = pauseRead(RECEIPT(7));
     try {
       const first = await rawPeer(OWNER_TOKEN);
       const second = await rawPeer(OWNER_TOKEN);
@@ -304,14 +303,14 @@ describeAddon('a retried remote whole read and a member key\'s whole read over t
       const originalA = whole(first, reqA, 'get_write_request', { request_id: RECEIPT(6) }, people.danaCancel.claim);
       await pauseA.reached;
       const runningId = sendWhole(second, Bun.randomUUIDv7(), 'get_write_request', { request_id: RECEIPT(7) }, people.danaDup.claim);
-      await pauseC.reached;
+      // Observed: with A paused this read does not run or answer, yet it is admitted, so it owns its id in the connection's call table; frames of a connection prepare in order, so it is admitted before the resend below.
       sendWhole(second, reqA, 'get_write_request', { request_id: RECEIPT(6) }, people.danaCancel.claim, true, { id: runningId });
       const duplicate = await second.next();
-      pauseA.release(); pauseC.release();
+      pauseA.release();
       const running = await second.next();
       expect({ duplicateId: duplicate.id, duplicate: refusal(outcomeOf(duplicate)), runningId: running.id, running: stateOf(outcomeOf(running)), original: stateOf(await originalA), unread: second.unread() })
         .toEqual({ duplicateId: runningId, duplicate: 'owner_ipc_protocol/duplicate_id', runningId, running: 'committed', original: 'committed', unread: 0 });
-    } finally { pauseC.restore(); pauseA.restore(); }
+    } finally { pauseA.restore(); }
   });
 
   // Value: protects=a whole read with an extra parameter key its handler ignores is still re-authorized on every resend; fails_when=the re-run rule is decided by the parameter keys, so an accepted extra key falls back to the stored record; why_new=review G7
