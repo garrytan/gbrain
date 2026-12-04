@@ -30,6 +30,7 @@ function mergeHiddenFactRowsIntoBody(
   repeated: boolean,
   held?: ReadonlySet<number>,
   kept?: { count: number; renumbered: number },
+  rowCounter?: { max: number },
 ): string {
   if (!existingBody) return incomingBody;
   const incomingFacts = parseFactsFenceFor(incomingBody, { slug });
@@ -43,7 +44,7 @@ function mergeHiddenFactRowsIntoBody(
     const seen = new Set<string>();
     const used = new Set<number>();
     const incoming = new Map(incomingFacts.facts.map(f => [f.rowNum, f]));
-    let max = 0;
+    let max = rowCounter?.max ?? 0;
     for (const rows of [existingFacts.facts, incomingFacts.facts]) for (const row of rows) max = Math.max(max, row.rowNum);
     existingFacts.facts = existingFacts.facts.flatMap(fact => {
       if (fact.visibility === 'world' && !held?.has(fact.rowNum)) return [fact];
@@ -62,8 +63,12 @@ function mergeHiddenFactRowsIntoBody(
       }
       return [{ ...fact, rowNum }];
     });
+    if (rowCounter) rowCounter.max = max;
   }
-  const merge = restoreHiddenFactRows(incomingFacts, existingFacts, held);
+  const merge = restoreHiddenFactRows(incomingFacts, existingFacts, held, rowCounter?.max ?? 0);
+  if (merge && rowCounter) {
+    for (const r of merge.merged) if (r.rowNum > rowCounter.max) rowCounter.max = r.rowNum;
+  }
   if (merge) {
     if (kept) {
       const active = merge.restored.filter(f => f.visibility !== 'world' && f.active);
@@ -98,12 +103,19 @@ export async function mergeHiddenFactRows(engine: BrainEngine, slug: string, par
   const stored = fenceBody(existing);
   const held = restoreHeld ? (await loadFenceChunkOverlay(engine, { sourceId: existing.source_id, slug, ...stored }, { hideHeld: true }))?.held : undefined;
   const columns = ['compiled_truth', 'timeline'] as const;
-  let legacy = false;
-  for (const column of columns) {
-    const repeated = hasRepeatedFactsFenceMarker(stored[column]);
-    legacy ||= repeated;
+  const repeatedCols = columns.map(column => hasRepeatedFactsFenceMarker(stored[column]));
+  const legacy = repeatedCols.some(Boolean);
+  const rowCounter = legacy ? { max: 0 } : undefined;
+  if (rowCounter) {
+    for (const column of columns) {
+      for (const f of parseAllFactsFencesFor(stored[column], { slug }).facts) rowCounter.max = Math.max(rowCounter.max, f.rowNum);
+      for (const f of parseFactsFenceFor(parsed[column], { slug }).facts) rowCounter.max = Math.max(rowCounter.max, f.rowNum);
+    }
+  }
+  for (let i = 0; i < columns.length; i++) {
+    const column = columns[i]!;
     parsed[column] = mergeHiddenFactRowsIntoBody(slug, existing.source_id, column === 'timeline' ? 'timeline' : 'body',
-      parsed[column], stored[column], repeated, held, kept);
+      parsed[column], stored[column], repeatedCols[i]!, held, kept, rowCounter);
   }
   if (legacy) {
     const seenRowNums = new Set<number>();

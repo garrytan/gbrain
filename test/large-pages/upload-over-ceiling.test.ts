@@ -199,20 +199,29 @@ for (const kind of testBackends()) {
           await importFromContent(engine, 'notes/segmented-with-facts', `---\ntitle: Segmented facts\ntype: note\n---\n\n${conversation(2 * MiB, 'segmented-facts')}\n\n## Facts\n\n${FACTS_FENCE_BEGIN}\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|\n| 1 | Private launch budget is forty thousand. | fact | 1.0 | private | high | 2026-01-01 |  | s |  |\n${FACTS_FENCE_END}\n`, { sourceId: 'default', noEmbed: true });
           expect((await stored('notes/segmented-with-facts')).body_storage).toBe('segmented');
         }],
+        ['facts', 'notes/repeated-world-facts', async () => {
+          await setConfig('fences.normalize', 'false');
+          try {
+            const fenceBlock = (n: number, claim: string) => `${FACTS_FENCE_BEGIN}\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|\n| ${n} | ${claim} | fact | 1.0 | world | high | 2026-01-01 |  | s |  |\n${FACTS_FENCE_END}`;
+            await importFromContent(engine, 'notes/repeated-world-facts', `---\ntitle: Repeated facts\ntype: note\n---\n\n# Repeated facts\n\n${fenceBlock(1, 'First fence row.')}\n\n${fenceBlock(2, 'Second fence row.')}\n`, { sourceId: 'default', noEmbed: true });
+          } finally {
+            await setConfig('fences.normalize', 'true');
+          }
+        }],
         ['timeline', 'notes/huge-with-timeline', () => call('add_timeline_entry', { slug: 'notes/huge-with-timeline', date: '2026-01-02', summary: 'Kickoff held', request_id: randomUUID() })],
       ];
       await setConfig('write_gate.agent_mode', 'off');
       for (const [reason, slug, protect] of cases) {
-        if (slug !== 'notes/segmented-with-facts') await call('put_page', { slug, content: `---\ntitle: Protected ${reason}\ntype: note\n---\n\n# Protected ${reason}\n\nShort page.\n`, request_id: randomUUID(), wait_ms: 30_000 });
+        if (slug !== 'notes/segmented-with-facts' && slug !== 'notes/repeated-world-facts') await call('put_page', { slug, content: `---\ntitle: Protected ${reason}\ntype: note\n---\n\n# Protected ${reason}\n\nShort page.\n`, request_id: randomUUID(), wait_ms: 30_000 });
         await protect();
-        if (reason === 'facts') expect(await privateFactRows(slug)).toEqual(['Private launch budget is forty thousand.']);
+        if (reason === 'facts' && slug !== 'notes/repeated-world-facts') expect(await privateFactRows(slug)).toEqual(['Private launch budget is forty thousand.']);
         const prior = await counters();
         const before = await engine.readPageSnapshot(slug, { sourceId: 'default' });
         const id = await staged(conversation(25 * MiB, `protected-${reason}`), slug, { mode: 'replace', expected_revision: before!.revision });
         const refused = await commitRefusal({ upload_id: id });
         expect({ reason, code: refused.code, names: refused.message.includes(({ takes: 'takes fence', facts: 'facts rows', timeline: 'timeline rows' })[reason]) }).toEqual({ reason, code: 'upload_protected_content', names: true });
         expect((await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.revision).toBe(before!.revision);
-        if (reason === 'facts') expect(await privateFactRows(slug)).toEqual(['Private launch budget is forty thousand.']);
+        if (reason === 'facts' && slug !== 'notes/repeated-world-facts') expect(await privateFactRows(slug)).toEqual(['Private launch budget is forty thousand.']);
         const after = await counters();
         for (const [key, value] of Object.entries(after)) expect([reason, key, value]).toEqual([reason, key, prior[key] ?? [0, 0]]);
       }

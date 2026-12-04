@@ -32,7 +32,7 @@
  * 3. Runs on PGLite, and on Postgres when DATABASE_URL is set.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -51,9 +51,15 @@ import {
 } from '../src/core/facts-fence.ts';
 import { FenceRewriteRefusal } from '../src/core/fence-shared.ts';
 import { segmentedFactsFenceView } from '../src/core/page-body/segment-facts.ts';
-import { fenceTooLargeError } from '../src/core/page-body/read-range.ts';
+import { blockTooLargeError, fenceTooLargeError } from '../src/core/page-body/read-range.ts';
 import { materializedPage } from '../src/core/persistence/segmented-apply.ts';
-import { readFenceBlocks } from '../src/core/generations/fence.ts';
+import { FACT_FENCE_KIND, publishFenceGeneration, readFenceBlocks } from '../src/core/generations/fence.ts';
+import { writeFactsToFence } from '../src/core/facts/fence-write.ts';
+import { planFence } from '../src/core/facts/unfenced-facts.ts';
+import { prepareReconcileResult } from '../src/core/persistence/reconcile-prepare.ts';
+import { reconcileCanonical } from '../src/core/persistence/reconcile-merge.ts';
+import type { ReconcileState } from '../src/core/persistence/reconcile-state.ts';
+import { timelineHasGenuineFactsFenceMarker } from '../src/core/facts-fence.ts';
 import {
   chunkJsonRows,
   discoverWithdrawalTargets,
@@ -103,11 +109,16 @@ const opCtx = (engine: BrainEngine, overrides: Partial<OperationContext> = {}): 
   ...overrides,
 } as OperationContext);
 
-test('fenceTooLargeError advises moving rows onto a separate page, never splitting on the same page', () => {
+test('fenceTooLargeError and blockTooLargeError advise moving rows onto a separate page, never splitting on the same page', () => {
   const err = fenceTooLargeError('people/alice-example', 'default', 25 * 1024 * 1024);
   expect(err.code).toBe('page_body_segmented');
   expect(err.suggestion).not.toMatch(/split the facts fence into fences/i);
   expect(err.suggestion).toMatch(/separate page/i);
+  const blockErr = blockTooLargeError('people/alice-example', 'default', 9 * 1024 * 1024);
+  expect(blockErr.code).toBe('page_body_segmented');
+  expect(blockErr.suggestion).toMatch(/separate page/i);
+  expect(timelineHasGenuineFactsFenceMarker(`Facts: ${FACTS_FENCE_BEGIN}\n| # | claim |\n`)).toBe(true);
+  expect(timelineHasGenuineFactsFenceMarker(`> Docs mention ${FACTS_FENCE_BEGIN}, not a fence.\n`)).toBe(false);
 });
 
 test('readFenceBlocks returns unread when a section repeats a facts or takes marker outside code', () => {
@@ -394,5 +405,136 @@ for (const backend of testBackends()) {
       expect(badErr).toBeInstanceOf(OperationError);
       expect((badErr as OperationError).code).toBe('withdrawal_provenance');
     }), 300_000);
+
+    test('publishFenceGeneration holds fence_absent on unread read with empty retire unless originGone', async () => withEnv(env, async () => {
+      const slug = 'people/gen-unread-hold-example';
+      const item = { key: 'row:1', identityHash: 'h1' };
+      const held = await engine.transaction(tx => publishFenceGeneration(tx, {
+        kind: FACT_FENCE_KIND, sourceId: 'default', slug, read: { state: 'unread' }, items: [item], retire: [], writer: 'extract_facts',
+      }));
+      expect(held).toMatchObject({ state: 'held', reason: 'fence_absent' });
+
+      // originGone: true on a deleted/absent page bypasses the unread hold guard.
+      const absentSlug = 'people/gen-origin-gone-example';
+      const gone = await engine.transaction(tx => publishFenceGeneration(tx, {
+        kind: FACT_FENCE_KIND, sourceId: 'default', slug: absentSlug, read: { state: 'unread' }, originGone: true, items: [], retire: [{ key: 'row:1', identityHash: 'h1' }], writer: 'extract_facts',
+      }));
+      expect(gone).toMatchObject({ state: 'held', reason: 'no_proof' });
+    }), 60_000);
+
+    test('unmanaged writeFactsToFence and planFence refuse legacy multi-fence pages cleanly without uncaught FenceRewriteRefusal', async () => withEnv(env, async () => {
+      const slug = 'people/unmanaged-multi-fence-example';
+      const repoDir = mkdtempSync(join(home, 'repo-'));
+      mkdirSync(join(repoDir, 'people'), { recursive: true });
+      const filePath = join(repoDir, `${slug}.md`);
+      const splitDoc = `---\ntitle: Unmanaged Multi\ntype: person\n---\n\n# Unmanaged Multi\n\n${fence([row(1, 'First fence fact')])}\n\n${fence([row(2, 'Second fence fact')])}\n`;
+      writeFileSync(filePath, splitDoc);
+      await engine.setConfig('fences.normalize', 'false');
+      await engine.executeRaw(`UPDATE sources SET local_path=$1 WHERE id='default'`, [repoDir]);
+      try {
+        await importFromContent(engine, slug, splitDoc, { noEmbed: true, sourceId: 'default', sourcePath: `${slug}.md` });
+        const writeRes = await writeFactsToFence(engine, { slug, sourceId: 'default', localPath: repoDir, resolutionSource: 'exact_page' }, [
+          { fact: 'New appended fact', kind: 'fact', visibility: 'world', notability: 'medium', embedding: null, sessionId: null, source: 'chat' },
+        ]);
+        expect(writeRes.fenceWriteFailed).toBe(true);
+        expect(writeRes.fenceRefusal).toBeInstanceOf(OperationError);
+        expect(writeRes.inserted).toBe(0);
+
+        const planned = await planFence(engine, 'default', slug, splitDoc, []);
+        expect('warnings' in planned && planned.warnings.some(w => w.includes('FACTS_FENCE_REPEATED_MARKER'))).toBe(true);
+      } finally {
+        await engine.executeRaw(`UPDATE sources SET local_path=NULL WHERE id='default'`);
+        await engine.setConfig('fences.normalize', 'true');
+      }
+    }), 120_000);
+
+    test('remote put_page refuses malformed repeated stored Fence #2, blocks same-claim downgrade, and avoids cross-section row collisions', async () => withEnv(env, async () => {
+      // 1) Malformed Fence #2 refuses fail-closed rather than dropping hidden rows.
+      const malSlug = 'people/legacy-malformed-fence2-example';
+      const malStored = `---\ntitle: Legacy Malformed\ntype: person\n---\n\n# Legacy Malformed\n\n${fence([row(1, 'Public one')])}\n\n${FACTS_FENCE_BEGIN}\n| broken header\n`;
+      await engine.setConfig('fences.normalize', 'false');
+      try {
+        await importFromContent(engine, malSlug, malStored, { noEmbed: true, sourceId: 'default' });
+        const malSnap = await engine.readPageSnapshot(malSlug, { sourceId: 'default' });
+        let malErr: unknown;
+        try {
+          await putPage.handler(opCtx(engine, { remote: true }), {
+            slug: malSlug,
+            content: `---\ntitle: Legacy Malformed\ntype: person\n---\n\n# Legacy Malformed\n\n${fence([row(1, 'Public one')])}\n`,
+            expected_revision: malSnap!.revision,
+          });
+        } catch (err) { malErr = err; }
+        expect(malErr).toBeInstanceOf(OperationError);
+        expect((malErr as OperationError).reason).toBe('target_fence_malformed');
+
+        // 2) Same-rowNum + same-claim world downgrade + existing timeline rowNum M+1: preserves private row without self-collision.
+        const crossSlug = 'people/legacy-cross-col-renumber-example';
+        const crossStored = `---\ntitle: Cross Col\ntype: person\n---\n\n# Cross Col\n\n${fence([row(1, 'Public one')])}\n\n${reorderedFence([reorderedRow(2, 'Top secret claim', 'private')])}\n\n<!-- timeline -->\n\n${fence([row(3, 'Timeline public fact')])}\n`;
+        await importFromContent(engine, crossSlug, crossStored, { noEmbed: true, sourceId: 'default' });
+        const crossSnap = await engine.readPageSnapshot(crossSlug, { sourceId: 'default' });
+        // Remote caller attempts to write world visibility at row 2 with the exact same claim, while keeping timeline row 3.
+        await putPage.handler(opCtx(engine, { remote: true }), {
+          slug: crossSlug,
+          content: `---\ntitle: Cross Col\ntype: person\n---\n\n# Cross Col\n\n${fence([row(1, 'Public one'), row(2, 'Top secret claim', 'world')])}\n\n<!-- timeline -->\n\n${fence([row(3, 'Timeline public fact')])}\n`,
+          expected_revision: crossSnap!.revision,
+        });
+        const afterCross = await engine.getPage(crossSlug, { sourceId: 'default' });
+        expect(afterCross!.compiled_truth).toContain('| private |');
+        expect(afterCross!.compiled_truth).toContain('Top secret claim');
+        // Renumbered private row must not collide with timeline row 3 (assigned row 4).
+        expect(afterCross!.compiled_truth).toContain('| 4 | Top secret claim | fact | 1.0 | private |');
+      } finally {
+        await engine.setConfig('fences.normalize', 'true');
+      }
+    }), 120_000);
+
+    test('prepareReconcileResult preserves Fence #2 private rows and refuses visibility downgrade on legacy 2-fence pages', async () => withEnv(env, async () => {
+      const slug = 'people/reconcile-fence2-private-example';
+      const storedDoc = `---\ntitle: Reconcile Fence2\ntype: person\n---\n\n# Reconcile Fence2\n\n${fence([row(1, 'Public fact')])}\n\n${reorderedFence([reorderedRow(2, 'Private reconcile secret', 'private')])}\n`;
+      await engine.setConfig('fences.normalize', 'false');
+      try {
+        await importFromContent(engine, slug, storedDoc, { noEmbed: true, sourceId: 'default', sourcePath: `${slug}.md` });
+        const snapshot = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+
+        // 1) Reconciling a clean 1-fence world-only file must restore the private row from Fence #2.
+        const worldFile = reconcileCanonical({ ...snapshot.page, compiled_truth: `# Reconcile Fence2\n\n${fence([row(1, 'Public fact')])}` }, snapshot.tags);
+        const stateKeep = { path: `${slug}.md`, snapshot, file: worldFile, originSourcePath: null, pins: { source_id: 'default', slug, assessment_at: new Date().toISOString() } } as unknown as ReconcileState;
+        const kept = await prepareReconcileResult(engine, stateKeep, [{ path: '/compiled_truth', action: 'take_file' }]);
+        expect(kept.ready).toBeDefined();
+        expect(kept.ready!.parsedPage.compiled_truth).toContain('Private reconcile secret');
+        expect(kept.ready!.parsedPage.compiled_truth).toContain('| private |');
+
+        // 2) Reconciling a file that downgrades Fence #2's private row to world must refuse permission_denied.
+        const downgradeFile = reconcileCanonical({ ...snapshot.page, compiled_truth: `# Reconcile Fence2\n\n${fence([row(1, 'Public fact'), row(2, 'Private reconcile secret', 'world')])}` }, snapshot.tags);
+        const stateDown = { path: `${slug}.md`, snapshot, file: downgradeFile, originSourcePath: null, pins: { source_id: 'default', slug, assessment_at: new Date().toISOString() } } as unknown as ReconcileState;
+        let downErr: unknown;
+        try { await prepareReconcileResult(engine, stateDown, [{ path: '/compiled_truth', action: 'take_file' }]); } catch (err) { downErr = err; }
+        expect(downErr).toBeInstanceOf(OperationError);
+        expect((downErr as OperationError).code).toBe('permission_denied');
+      } finally {
+        await engine.setConfig('fences.normalize', 'true');
+      }
+    }), 120_000);
+
+    test('unbalanced inline timeline begin marker followed by table rows still holds under FACTS_FENCE_BELOW_SENTINEL', async () => withEnv(env, async () => {
+      const slug = 'people/unbalanced-inline-timeline-example';
+      await importFromContent(engine, slug,
+        `---\ntitle: Unbalanced Timeline\ntype: person\n---\n\n# Unbalanced Timeline\n\n${fence([row(1, 'Body fact'), row(2, 'Previously indexed timeline fact')])}\n`,
+        { noEmbed: true, sourceId: 'default' });
+      expect((await runExtractFacts(engine, { sourceId: 'default', slugs: [slug] })).factsInserted).toBe(2);
+
+      // Now move row 2 into an unbalanced inline-begin timeline fence (closing end marker lost).
+      await engine.setConfig('fences.normalize', 'false');
+      try {
+        await importFromContent(engine, slug,
+          `---\ntitle: Unbalanced Timeline\ntype: person\n---\n\n# Unbalanced Timeline\n\n${fence([row(1, 'Body fact')])}\n\n<!-- timeline -->\n\nFacts: ${FACTS_FENCE_BEGIN}\n${HEADER}${row(2, 'Previously indexed timeline fact')}\n`,
+          { noEmbed: true, sourceId: 'default' });
+        const ef = await runExtractFacts(engine, { sourceId: 'default', slugs: [slug] });
+        expect(ef.factsDeleted).toBe(0);
+        expect(ef.warnings.some(w => w.includes('FACTS_FENCE_BELOW_SENTINEL'))).toBe(true);
+      } finally {
+        await engine.setConfig('fences.normalize', 'true');
+      }
+    }), 120_000);
   });
 }

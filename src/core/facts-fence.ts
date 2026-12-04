@@ -94,12 +94,15 @@ export function hasRepeatedFactsFenceMarker(body: string): boolean {
   return repeatsOutsideCode(body, FACTS_FENCE_BEGIN, code) || repeatsOutsideCode(body, FACTS_FENCE_END, code);
 }
 
+export function hasRepeatedSectionFactsFence(body: string): boolean {
+  if (!hasRepeatedFactsFenceMarker(body)) return false;
+  const split = timelineSentinelOffset(body);
+  if (split === -1) return true;
+  return hasRepeatedFactsFenceMarker(body.slice(0, split)) || hasRepeatedFactsFenceMarker(body.slice(split));
+}
+
 function assertSingleFactsFence(body: string, wholePage = false): void {
-  if (!hasRepeatedFactsFenceMarker(body)) return;
-  if (wholePage) {
-    const split = timelineSentinelOffset(body);
-    if (split !== -1 && !hasRepeatedFactsFenceMarker(body.slice(0, split)) && !hasRepeatedFactsFenceMarker(body.slice(split))) return;
-  }
+  if (wholePage ? !hasRepeatedSectionFactsFence(body) : !hasRepeatedFactsFenceMarker(body)) return;
   throw new FenceRewriteRefusal('facts', ['FACTS_FENCE_REPEATED_MARKER: multiple facts fence markers in one section']);
 }
 
@@ -651,6 +654,7 @@ export function restoreHiddenFactRows(
   incoming: { facts: ParsedFact[]; warnings: string[] },
   existing: { facts: ParsedFact[]; warnings: string[] },
   held: ReadonlySet<number> = new Set(),
+  minNextRowNum = 0,
 ): { merged: ParsedFact[]; restored: ParsedFact[]; renumbered: Array<{ from: number; to: number }> } | null {
   if (incoming.warnings.length > 0 || existing.warnings.length > 0) return null;
   const hidden = existing.facts.filter((f) => f.visibility !== 'world' || held.has(f.rowNum));
@@ -676,6 +680,7 @@ export function restoreHiddenFactRows(
 
   let next = Math.max(
     0,
+    minNextRowNum,
     ...incoming.facts.map((f) => f.rowNum),
     ...existing.facts.map((f) => f.rowNum),
   ) + 1;
@@ -889,6 +894,11 @@ export function timelineHasGenuineFactsFenceMarker(timeline: string): boolean {
       }
     }
     if (line.trim() === FACTS_FENCE_BEGIN) return true;
+    if (line.includes(FACTS_FENCE_BEGIN) && indexOfOutsideCode(line, FACTS_FENCE_BEGIN) !== -1) {
+      let next = i + 1;
+      while (next < lines.length && lines[next]!.trim() === '') next++;
+      if (next < lines.length && lines[next]!.trimStart().startsWith('|')) return true;
+    }
     i++;
   }
   return false;

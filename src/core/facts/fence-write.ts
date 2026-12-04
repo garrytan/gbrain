@@ -48,7 +48,7 @@ import { assertSourceFilesystemActive, hasSourceFilesystemLock, withSourceFilesy
 import { gbrainPath } from '../config.ts';
 import { isWriteThroughDisabled, resolvePageWriteTarget } from '../write-through.ts';
 import { isDurabilityHardened, commitWriteThroughFile } from '../brain-repo-durability.ts';
-import { upsertFactRow, parseFactsFence, formatFenceDate } from '../facts-fence.ts';
+import { upsertFactRow, parseFactsFence, formatFenceDate, hasRepeatedSectionFactsFence } from '../facts-fence.ts';
 import { withHeldFactsFence } from './unfenced-facts.ts';
 import { unparsedFenceRefusal } from '../fence-repair/refusal.ts';
 import type { OperationError } from '../ops/contract.ts';
@@ -198,7 +198,7 @@ function recordWriteFailure(slug: string, sourceId: string, warnings: string[], 
  * Returns the typed refusal (recorded to the failure log), or null.
  */
 function refuseUnparsedFence(body: string, target: FenceTarget, filePath: string): OperationError | null {
-  if (parseFactsFence(body).warnings.length === 0) return null;
+  if (!hasRepeatedSectionFactsFence(body) && parseFactsFence(body).warnings.length === 0) return null;
   const refusal = unparsedFenceRefusal(parseMarkdown(body, `${target.slug}.md`), 'facts', target.slug, target.sourceId);
   recordWriteFailure(target.slug, target.sourceId, [`fence_input_unparsed: ${refusal.message}`], filePath);
   return refusal;

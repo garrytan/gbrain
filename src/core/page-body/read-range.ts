@@ -423,7 +423,7 @@ export const BLOCK_MAX_BYTES = 8 * SEGMENT_MAX_BYTES;
 export function blockTooLargeError(slug: string, sourceId: string, bytes: number) {
   return opError('page_body_segmented',
     `Page ${slug} (source ${sourceId}) has a ${bytes}-byte run a derived pass must read whole (a line or fence longer than a segment), over its ${BLOCK_MAX_BYTES}-byte bound. Nothing was derived from it.`,
-    'Break the long line or fence into shorter lines and write the page again.');
+    'Break the long line into shorter lines, or copy older facts to a separate page so this page keeps a single facts fence under the bound, and write the page again.');
 }
 
 /** `page_body_segmented`: a facts fence a withdrawal must read whole is longer than FENCE_MAX_BYTES (limits.ts). */

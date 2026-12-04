@@ -36,7 +36,7 @@ import type { BrainEngine } from '../engine.ts';
 import { OperationError } from '../ops/contract.ts';
 import { AUDIT_ROW_SOURCES } from '../facts/audit-sources.ts';
 import { RELINK_OPERATION } from '../facts/relink-publish.ts';
-import { parseFactsFence, strikeFactRowInPage } from '../facts-fence.ts';
+import { hasRepeatedFactsFenceMarker, parseFactsFence, strikeFactRowInPage } from '../facts-fence.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
 import { maintenanceTransaction } from '../persistence/attribution.ts';
 import { coordinatedDatabaseWrite } from '../persistence/database-write.ts';
@@ -242,6 +242,7 @@ async function strikeFencedCopies(ctx: RepairContext, entry: RepairItem, group: 
   if (!snapshot) return [];
   if (isSegmentedPage(snapshot.page)) return 'segmented';
   let page = { ...snapshot.page, compiled_truth: snapshot.page.compiled_truth ?? '', timeline: snapshot.page.timeline ?? '' };
+  if (hasRepeatedFactsFenceMarker(page.compiled_truth) || hasRepeatedFactsFenceMarker(page.timeline)) return [];
   const fence = [...parseFactsFence(page.compiled_truth).facts, ...parseFactsFence(page.timeline).facts];
   if (!fence.some(f => f.rowNum === group.kept.row_num && f.active)) return [];
   const struck = rows.filter(r => fence.some(f => f.rowNum === r.row_num && f.active));
