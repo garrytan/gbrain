@@ -784,4 +784,30 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
       expect(await both(name, [[FACT_ID.hush!]], dana, factIdLines)).toEqual(twice(REFUSED));
     });
   }
+
+  // ---- Follow-up after review: the page-id guards of the three page-keyed reads admit a granted source only ----
+
+  const FOLLOW: Record<string, number> = {};
+  beforeAll(async () => {
+    // A core page of `default` (always loaded, names no reader), and a plain page of `team`.
+    await owner.putPage('notes/core-default', PAGE('note', 'Core default', 'Always loaded.', { always_load: true }), { sourceId: 'default' });
+    await owner.putPage('notes/team-plain', PAGE('note', 'Team plain', 'Names no reader.'), { sourceId: 'team' });
+    for (const [name, slug, sourceId] of [['core', 'notes/core-default', 'default'], ['team', 'notes/team-plain', 'team']] as const) FOLLOW[name] = Number((await owner.getPage(slug, { sourceId }))!.id);
+    __resetPrivateVisibilityCacheForTests();
+  });
+
+  test('the three page-keyed reads admit a page of a granted source only: a default core page is not read by a claim granted another source, on both routes', async () => {
+    // A claim whose one source is `team`, with no allowlist: the grant is `team` alone.
+    const teamOnly = claimOf(tokenIds.alice!, null, 'team');
+    const reads: Array<[string, (id: number) => unknown[]]> = [['readPageRevisionAttribution', id => [id]], ['readPageTitlesById', id => [[id]]], ['readReferrerRecordPages', id => [[id]]]];
+    for (const [name, args] of reads) {
+      const inProcess = await asCaller(() => member(name)(...args(FOLLOW.core!)), teamOnly);
+      expect({ name, core: await both(name, args(FOLLOW.core!), teamOnly, same), granted: await both(name, args(FOLLOW.team!), teamOnly, same) })
+        .toEqual({ name, core: twice(REFUSED), granted: twice(await asCaller(() => member(name)(...args(FOLLOW.team!)), teamOnly)) });
+      // The refusal is the guard's: the page is readable to this caller in process.
+      if (name === 'readPageTitlesById') expect(inProcess).toEqual([{ id: FOLLOW.core!, title: 'Core default' }]);
+      // A claim granted `default` reads the page as before.
+      expect({ name, granted: await both(name, args(FOLLOW.core!), alice, same) }).toEqual({ name, granted: twice(await asCaller(() => member(name)(...args(FOLLOW.core!)), alice)) });
+    }
+  });
 });
