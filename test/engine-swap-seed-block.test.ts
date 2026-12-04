@@ -27,6 +27,9 @@ afterAll(async () => { await engine.disconnect(); });
  * The inputs the before-fixture was made with (test/fixtures/engine-swap/plan-before-seed-block.json, remade from the
  * plan the sync 23 merge tree makes with these inputs, the seed key dropped; criterion 5 carries the write bar text of
  * PR 10749 and master's compared-write list, and the policy is ruling B1 under master's managed-storage guard).
+ * write_pause.rows is the planner's row estimate (pg_class.reltuples summed) of a fresh PGLite brain. Since master #10955 (0dd1ac2958) a fresh
+ * brain is built from the schema snapshot instead of the 346-migration chain, and the snapshot's seed rows leave 14 estimated rows where the
+ * chain left 2; the estimate is printed only and is never bound into the plan hash.
  */
 const inputs = (read?: GapEvidenceReader): SwapPlanInputs => ({
   readShadowStatus: async () => readinessReadyFor(), now: new Date('2026-12-01T00:00:00Z'),
