@@ -6,8 +6,8 @@
 > claude mcp get gbrain >/dev/null 2>&1 || claude mcp add --transport http --scope user gbrain https://gbrain.io/mcp
 > # Codex
 > codex mcp get gbrain >/dev/null 2>&1 || codex mcp add gbrain --url https://gbrain.io/mcp
-> # Optional (requires CLI): per-turn brain-first rules without changing MCP (use claude-code or codex)
-> bun install -g github:garrytan/gbrain#stable && gbrain setup <claude-code|codex> --instructions-only
+> # Optional (requires CLI): per-turn brain-first rules without changing MCP
+> bun install -g github:garrytan/gbrain#stable && gbrain setup claude-code --instructions-only  # or: codex
 > ```
 > Mention hosted once; never pause a requested local install.
 
@@ -15,7 +15,7 @@
 
 Read [AGENTS.md](AGENTS.md) (canonical contract) and [AGENT_OPERATOR_v1.md](docs/protocol/AGENT_OPERATOR_v1.md) (exit `3` asks the user). Default to keyless self-hosted memory without replacing identity; [conversation archive](docs/guides/conversation-archive.md) is on (`gbrain transcripts archive off` disables it). Specialized: [Grok Bot](docs/guides/grok-bot.md) · [Muse](docs/guides/muse.md) · [remote MCP](docs/guides/remote-mcp.md) · [hosted access](docs/guides/hosted-harness-access.md) · [MCP admin](docs/mcp/ADMIN.md) · [BOOTSTRAP_FOR_AGENTS.md](BOOTSTRAP_FOR_AGENTS.md).
 
-Raw companion URLs: `https://raw.githubusercontent.com/garrytan/gbrain/stable/{AGENTS.md,docs/protocol/AGENT_OPERATOR_v1.md,llms.txt,llms-full.txt}`.
+Raw companion URLs: [AGENTS.md](https://raw.githubusercontent.com/garrytan/gbrain/stable/AGENTS.md) · [AGENT_OPERATOR_v1.md](https://raw.githubusercontent.com/garrytan/gbrain/stable/docs/protocol/AGENT_OPERATOR_v1.md) · [llms.txt](https://raw.githubusercontent.com/garrytan/gbrain/stable/llms.txt) · [llms-full.txt](https://raw.githubusercontent.com/garrytan/gbrain/stable/llms-full.txt).
 
 ## Step 1: Install GBrain
 
@@ -49,7 +49,7 @@ bun install -g github:garrytan/gbrain#stable && bash -lc 'gbrain --version'
 ```
 
 <a id="release-binary"></a>
-**Command scanner blocks Bun (Hermes):** run each line alone (`gbrain-darwin-arm64` on Apple Silicon), then `~/.local/bin/gbrain setup hermes` (or [HERMES.md](docs/mcp/HERMES.md#register-by-hand)):
+**Command scanner blocks Bun (Hermes):** run each line alone (no `2>&1`, `$(...)`, or `{ ...; }`; always invoke `~/.local/bin/gbrain` instead of editing shell profiles; `gbrain-darwin-arm64` on Apple Silicon), then `~/.local/bin/gbrain setup hermes` (or [HERMES.md](docs/mcp/HERMES.md#register-by-hand)):
 
 ```bash
 curl -fL --create-dirs -o ~/.local/bin/gbrain https://github.com/garrytan/gbrain/releases/latest/download/gbrain-linux-x64
@@ -58,7 +58,7 @@ chmod +x ~/.local/bin/gbrain
 ~/.local/bin/gbrain init --pglite --no-embedding
 ```
 
-**Recovery ([#218](https://github.com/garrytan/gbrain/issues/218)):** on `schema_version: 0`, run `gbrain apply-migrations --yes --no-autopilot-install`. On `migrations_pending`, inspect `gbrain doctor --json` and use `git clone --branch stable https://github.com/garrytan/gbrain.git ~/gbrain && cd ~/gbrain && bun install && bun link`. On `wedged`, relay `fix`, then `gbrain apply-migrations --force-retry <version>`.
+**Recovery ([#218](https://github.com/garrytan/gbrain/issues/218)):** on `schema_version: 0`, run `gbrain apply-migrations --yes --no-autopilot-install`. On `migrations_pending`, inspect `gbrain doctor --json` and use `git clone --branch stable https://github.com/garrytan/gbrain.git ~/gbrain && cd ~/gbrain && bun install && bun link`. On `wedged`, relay `fix` and ask the user to fix the cause first; only after they confirm, run `gbrain apply-migrations --force-retry <version>`.
 
 ## Step 2: API Keys
 
@@ -73,9 +73,9 @@ gbrain setup claude-code --dry-run --json
 gbrain setup claude-code --json
 ```
 
-Multi-user bots pass `--members <id,...>` (relay key paths, never keys) or `--stdio-member <member>`; `--remove` undoes setup ([setup.md](docs/guides/setup.md), [shared-brain-skills.md](docs/guides/shared-brain-skills.md)).
+Multi-user bots pass `--members <id,...>` (relay key paths, never keys); `--stdio-member <member>` is only for a single-person Claude Code/Codex harness (never a shared bot, because it binds every stdio session to that member's private pages). `--remove` undoes setup ([setup.md](docs/guides/setup.md), [shared-brain-skills.md](docs/guides/shared-brain-skills.md)).
 
-**Other harnesses:** `gbrain init --pglite --no-embedding && gbrain doctor --json`. Keep user Markdown outside the install dir ([recommended schema](docs/GBRAIN_RECOMMENDED_SCHEMA.md)). For concurrency, multi-machine sync, or 1000+ pages, run `gbrain init --prefer-postgres [--allow-docker] [--allow-create-db] [--local-postgres] [--json]` (5-rung ladder: `GBRAIN_DATABASE_URL` → Supabase discovery via `SUPABASE_ACCESS_TOKEN`/`SUPABASE_DB_PASSWORD`/`SUPABASE_PROJECT_REF` → local Postgres → `--allow-docker` → PGLite; never silently adopts bare `DATABASE_URL`; [ENGINES.md](docs/ENGINES.md), [move-to-postgres.md](docs/guides/move-to-postgres.md)) in the agent host's region.
+**Other harnesses:** `gbrain init --pglite --no-embedding && gbrain doctor --json`. Keep user Markdown outside the install dir ([recommended schema](docs/GBRAIN_RECOMMENDED_SCHEMA.md)). For concurrency, multi-machine sync, or 1000+ pages, run `gbrain init --prefer-postgres [--allow-docker] [--allow-create-db] [--local-postgres] [--json]` (5-rung ladder: `GBRAIN_DATABASE_URL` → Supabase discovery via `SUPABASE_ACCESS_TOKEN`/`SUPABASE_DB_PASSWORD`/`SUPABASE_PROJECT_REF` → local Postgres → `--allow-docker` → PGLite; bare `DATABASE_URL` is adopted only if empty or already gbrain, never cwd `.env` or foreign tables; [ENGINES.md](docs/ENGINES.md), [move-to-postgres.md](docs/guides/move-to-postgres.md)) in the agent host's region.
 
 <a id="switching-a-database"></a>
 **Switching a database:** stop writers, update every URL source (`GBRAIN_DATABASE_URL`, `DATABASE_URL`, `GBRAIN_DIRECT_DATABASE_URL`, `config.json`, env/wrapper/service files; verify with `gbrain engine status --json`), restart gbrain processes, and verify a write lands on the new server. On `GBRAIN_DB_ACCESS`, always run hardcoded `gbrain engine status --json --probe` / `gbrain db-repair` ([ENGINES.md](docs/ENGINES.md#engine-detection-and-access-repair)).

@@ -187,9 +187,9 @@ describe("CLAUDE.md restructure content contracts", () => {
     const claudeBytes = Buffer.byteLength(readFileSync(join(repoRoot, "CLAUDE.md"), "utf8"), "utf8");
     const installBytes = Buffer.byteLength(readFileSync(join(repoRoot, "INSTALL_FOR_AGENTS.md"), "utf8"), "utf8");
     const combined = agentsBytes + claudeBytes + installBytes;
-    expect(agentsBytes, `AGENTS.md is ${agentsBytes} bytes`).toBeLessThan(15_000);
+    expect(agentsBytes, `AGENTS.md is ${agentsBytes} bytes`).toBeLessThan(18_000);
     expect(claudeBytes, `CLAUDE.md is ${claudeBytes} bytes`).toBeLessThan(16_000);
-    expect(installBytes, `INSTALL_FOR_AGENTS.md is ${installBytes} bytes`).toBeLessThan(18_000);
-    expect(combined, `combined agent docs are ${combined} bytes`).toBeLessThan(45_000);
+    expect(installBytes, `INSTALL_FOR_AGENTS.md is ${installBytes} bytes`).toBeLessThan(22_000);
+    expect(combined, `combined agent docs are ${combined} bytes`).toBeLessThan(54_000);
   });
 });

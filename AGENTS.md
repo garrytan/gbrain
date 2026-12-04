@@ -57,7 +57,8 @@ and read a degraded notice before concluding the brain has nothing.
 - Recall saved context before answering; verify writes with live GBrain reads (distinguish a local CLI check from a new harness session).
 - Resolve people only by exact match (`gbrain whois <email or name>`), never a search's top hit ([identity rule](skills/conventions/brain-first.md#identity-exact-match)).
 - Save explicit remember requests with provenance; confirm corrections against stored records. Automatic capture is opt-in; conversation archive is on by default (`gbrain transcripts archive off` disables it).
-- Withdrawal (`forget`) removes a fact from active memory while history, source files, and backups may remain — **never promise physical erasure**.
+- Withdrawal (`forget`) removes a fact from active memory while history, source files, and backups may remain — **never promise physical erasure**. `gbrain delete <slug> --purge` skips the 72-hour soft delete, cascades immediately to chunks, versions, links, and facts with no prompt, and `gbrain restore` cannot undo it: purge only on explicit per-purge user consent ("scrub the repo" is not one), one page at a time ([data-loss-gate](skills/data-loss-gate/SKILL.md)).
+- **Consent & restricted reads:** on held files, never retry a refused `put_page` and ask before any `repair ... --apply` or `--include-ambiguous`; enable `gbrain decide enable` only after showing the user what leaves the machine; on a remote `not_found`, check `whoami` before telling the user there are no notes.
 - Usage telemetry stays off until the person answers; run `gbrain telemetry anonymous|community|off` only with their answer, never on your own including `--yes` ([telemetry](docs/guides/telemetry.md)).
 - Store durable preferences and facts in shared memory; keep transient state, credentials, local config, and harness activation out. Remote `put_page` adds plain mention links post-commit (`mcp.remote_auto_links`); typed edges rely on stdio sweeps, maintenance, or `add_link`. Configured providers can receive text; Markdown export is not a full DB backup ([memory boundaries](docs/guides/memory-boundaries.md)).
 
@@ -137,4 +138,4 @@ GBrain distinguishes trusted local CLI callers (`OperationContext.remote = false
 | Contributing, CI, shipping | [CONTRIBUTING.md](CONTRIBUTING.md#where-does-my-change-go), [TESTING.md](docs/TESTING.md), [ci-event-parity.md](docs/ci-event-parity.md#ship-lanes), [RELEASING.md](docs/RELEASING.md#releases-per-batch), [CLAUDE.md](CLAUDE.md) |
 
 **Privacy:** never commit real people, companies, funds, or private agent names; use generic placeholders (`alice-example`, `acme-example`, `fund-a`; see [CLAUDE.md](CLAUDE.md)).
-**Forks:** `LLMS_REPO_BASE=https://raw.githubusercontent.com/<org>/<fork>/stable bun run build:llms`.
+**Forks:** `LLMS_REPO_BASE=https://raw.githubusercontent.com/<org>/<fork>/main bun run build:llms`.
