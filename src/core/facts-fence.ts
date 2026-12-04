@@ -770,9 +770,18 @@ export function settleRepeatedHiddenRows(
     moved++;
   }
   if (carried.size > 0) {
-    const present = new Set<number>([...incoming.map(f => f.rowNum), ...facts.map(f => f.rowNum)]);
+    const origClaims = new Map<number, Set<string>>();
+    for (const s of distinct) {
+      let set = origClaims.get(s.rowNum);
+      if (!set) { set = new Set(); origClaims.set(s.rowNum, set); }
+      set.add(s.claim);
+    }
+    const survivedAt = new Set<number>();
+    for (const row of [...incoming, ...facts]) {
+      if (origClaims.get(row.rowNum)?.has(row.claim)) survivedAt.add(row.rowNum);
+    }
     for (const f of carried) {
-      if (referenced.has(f.rowNum) && !present.has(f.rowNum)) return { refused: 'referenced', rowNum: f.rowNum };
+      if (referenced.has(f.rowNum) && !survivedAt.has(f.rowNum)) return { refused: 'referenced', rowNum: f.rowNum };
     }
   }
   return { facts, max, moved };

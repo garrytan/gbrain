@@ -934,6 +934,12 @@ for (const backend of testBackends()) {
         `${movedBoth}\n\n<!-- timeline -->\n\n${fence([cellRow(3, '~~Old timeline claim~~', 'world', 'superseded by #2')])}`))).reason).toBe('target_fence_malformed');
       const recMovedBoth = await refusal(reconcile(slug, { compiled_truth: `# Cross Section Superseded\n\n${movedBoth}` }));
       expect({ code: recMovedBoth.code, names: recMovedBoth.message.includes('superseded') }).toEqual({ code: 'invalid_params', names: true });
+      // Putting an unrelated claim at #2 while moving both original #2 claims to #4/#5 must also refuse.
+      const hijackedTarget = fence([row(1, 'Public fact'), row(2, 'Unrelated replacement claim'), row(4, 'Body claim A', 'private'), row(5, 'Body claim B', 'private')]);
+      expect((await refusal(remotePut(slug, 'Cross Section Superseded',
+        `${hijackedTarget}\n\n<!-- timeline -->\n\n${fence([cellRow(3, '~~Old timeline claim~~', 'world', 'superseded by #2')])}`))).reason).toBe('target_fence_malformed');
+      const recHijacked = await refusal(reconcile(slug, { compiled_truth: `# Cross Section Superseded\n\n${hijackedTarget}` }));
+      expect({ code: recHijacked.code, names: recHijacked.message.includes('superseded') }).toEqual({ code: 'invalid_params', names: true });
     }), 120_000);
 
     test('remote put_page refuses a legacy 2-fence page whose non-repeating sibling section has parse warnings alongside private rows', () => legacy(async () => {
