@@ -37,7 +37,6 @@ export type Admission =
   | { kind: 'fresh'; entry: Entry }
   | { kind: 'replay'; entry: Entry }
   | { kind: 'attach'; outcome: Promise<StoredOutcome | null> }
-  | { kind: 'wait'; settled: Promise<void>; detach: () => void }
   | { kind: 'stored'; outcome: StoredOutcome }
   | { kind: 'conflict' }
   | { kind: 'busy' }
@@ -72,9 +71,9 @@ export class RequestTable {
    * id the caller binds to `req`. `reauthorize` is true for a whole read: a finished record of it is dropped, so the
    * resend runs again under the caller's current authorization and is never answered from the stored outcome (a
    * revoked credential or a page that stopped being readable must not be read through a record). A whole read that is
-   * still running is not attached to either: the resend gets `wait` (`settled` resolves when the running call ends; `detach` takes the resend off the call when it is cancelled, past its deadline or closed), and the
-   * caller admits it again then, so it runs under the authorization of that moment. A running write or journaled call
-   * still answers its attached resends.
+   * still running is not attached to either: the resend is refused `busy` (`owner_busy`, which a client retries with
+   * backoff), and its retry finds the finished record and runs again. A running write or journaled call still answers its
+   * attached resends.
    */
   begin(principal: string, req: string, ph: string, member: string, retry: boolean, rerunnable: boolean, reauthorize = false): Admission {
     this.expire();
@@ -86,12 +85,7 @@ export class RequestTable {
       if (found.done && !reauthorize) return { kind: 'stored', outcome: found.outcome! };
       if (!found.done) {
         if (found.waiters.length >= MAX_REQUEST_WAITERS) return { kind: 'busy' };
-        if (reauthorize) {
-          let wake!: () => void;
-          const settled = new Promise<void>(resolve => { wake = () => resolve(); });
-          found.waiters.push(wake);
-          return { kind: 'wait', settled, detach: () => { const at = found.waiters.indexOf(wake); if (at >= 0) found.waiters.splice(at, 1); } };
-        }
+        if (reauthorize) return { kind: 'busy' }; // a whole read still running: the resend is told to retry, never handed its outcome
         return { kind: 'attach', outcome: new Promise(resolve => found.waiters.push(resolve)) };
       }
       this.entries.delete(key);

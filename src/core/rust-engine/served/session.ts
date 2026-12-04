@@ -40,7 +40,6 @@ import { OWNER_IPC_REMOTE_READS, OWNER_IPC_REMOTE_SIDE_WRITES, OWNER_IPC_REMOTE_
 import { OWNER_RUN_OPERATION } from '../owner-ipc/whole-op.ts';
 import { frameAccessWire } from '../owner-ipc/frame-access.ts';
 import { remoteWholeOperationCall, replayableWholeCall, rerunWholeRead } from './remote-whole-ops.ts';
-import { waitForRunningRead } from './session-wait.ts';
 import { LOCAL_OWNER, RECHECK_MS, authenticateToken, probeCallRefusal, effectiveRemote, recheckToken, type AuthenticatedPrincipal, type VerifyDeps } from './auth.ts';
 import {
   servedAdminPath, servedAuthRefused, servedPositionNotReached, servedPositionRefused, servedProtocol, servedReqConflict,
@@ -376,7 +375,6 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
       if (entry.kind === 'busy') { replyDirect(id, member, ownerBusy('queue_full', member, MAX_REQUEST_WAITERS)); return; }
       if (entry.kind === 'unknown') { replyDirect(id, member, servedOutcomeUnknown(member, req)); return; }
       if (entry.kind === 'stored') { void replica.answerStored(id, member, req, entry.outcome); return; }
-      if (entry.kind === 'wait') { waitForRunningRead({ sent, id, member, entry, preparing, closed: () => closed, readmit: () => onFrame(sent, tail, bytes), replyDirect }); return; } // admitted again when the running read ends, never handed its outcome
       if (entry.kind === 'attach') {
         // Answered when the running call ends; later frames of this connection do not wait for it.
         void entry.outcome.then(outcome => outcome ? replica.answerStored(id, member, req, outcome)
@@ -442,7 +440,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
 
   // Returning callbacks and transactions over the wire (session-calls.ts).
   const { rebuildFunction, onCallbackResult, runInTransaction, cancelInTransaction, refusedReusedId, onTxnFrame, closeCalls } = sessionCalls({
-    side, opts, caps: () => caps, closed: () => closed, writeFrame, encodeErr, replyDirect, staleCredential, callOpen: id => calls.has(id) || preparing.has(id), callQueued: id => queued.has(id), waiting: id => preparing.has(id),
+    side, opts, caps: () => caps, closed: () => closed, writeFrame, encodeErr, replyDirect, staleCredential, callOpen: id => calls.has(id) || preparing.has(id), callQueued: id => queued.has(id),
     afterCommit: position => replica.afterCommit(position),
   });
 
