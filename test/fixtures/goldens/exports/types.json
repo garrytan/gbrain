@@ -6534,6 +6534,7 @@
           "parsedPage?: ParsedPage | undefined",
           "privateRowsKept?: { count: number; renumbered: number; } | undefined",
           "projection?: \"pending\" | undefined",
+          "projection_hold?: \"same_raw_bytes\" | \"same_source_revision\" | \"same_canonical_content\" | \"missing_source_content_proof\" | \"unknown_legacy_origin\" | \"origin_mismatch\" | \"baseline_file_without_page\" | \"missing_source_baseline\" | \"incomplete_source_census\" | undefined",
           "quarantined?: boolean | undefined",
           "refusal?: ContentRefusal | undefined",
           "request_id?: string | undefined",
@@ -6615,7 +6616,7 @@
         "kind": "function",
         "name": "importCodeFile",
         "signature": [
-          "(engine: BrainEngine, relativePath: string, content: string, opts?: { noEmbed?: boolean; force?: boolean; sourceId?: string; history?: VersionHistory; prepare?: (prepared: PreparedContentImport) => Promise<ImportResult>; }) => Promise<ImportResult>"
+          "(engine: BrainEngine, relativePath: string, content: string, opts?: { noEmbed?: boolean; force?: boolean; sourceId?: string; history?: VersionHistory; rawSourceSha256?: string | null; nativeRawProof?: NativeRawProof; rawSourceContentProof?: SourceRawContentProof | null; prepare?: (prepared: PreparedContentImport) => Promise<ImportResult>; }) => Promise<ImportResult>"
         ]
       },
       {
@@ -6629,7 +6630,7 @@
         "kind": "function",
         "name": "importFromContent",
         "signature": [
-          "(engine: BrainEngine, slug: string, content: string, opts?: { prepare?: (prepared: PreparedContentImport) => Promise<ImportResult>; history?: VersionHistory; coordinated?: boolean; boundedChunkWrites?: true; existingSnapshot?: PageSnapshot | null; prepareFrontmatter?: (page: ParsedPage) => void; noEmbed?: boolean; sourceId?: string; filename?: string; sourcePath?: string; sourceRoot?: string; fileTimes?: { birthtime?: Date; mtime?: Date; firstCommit?: Date; }; forceRechunk?: boolean; activePack?: ParseOpts[\"activePack\"]; source_kind?: string | null; source_uri?: string | null; ingested_via?: string | null; keepIngestColumns?: boolean; content_author?: string | null; segmentedOwner?: SegmentedStagingOwner; reuseSegments?: SegmentedImport; remote?: boolean; restoreHeldRows?: boolean; householdOwner?: () => Promise<boolean>; preserveGateMarkers?: boolean; allowEmptyOverwrite?: boolean; overrideTier?: unknown; writeGate?: WriteGateInput; holdNoncanonicalPrivate?: boolean; beforeCommit?: (tx: BrainEngine, slug: string) => Promise<void>; expectedBaseRevision?: string | null; onPostCommitEmbedding?: (complete: () => Promise<ImportEmbeddingResult>) => void; } & ImportFenceOptions) => Promise<ImportResult>"
+          "(engine: BrainEngine, slug: string, content: string, opts?: { prepare?: (prepared: PreparedContentImport) => Promise<ImportResult>; history?: VersionHistory; coordinated?: boolean; boundedChunkWrites?: true; existingSnapshot?: PageSnapshot | null; prepareFrontmatter?: (page: ParsedPage) => void; noEmbed?: boolean; sourceId?: string; filename?: string; sourcePath?: string | null; rawSourceSha256?: string | null; rawSourceContentProof?: SourceRawContentProof | null; nativeRawProof?: NativeRawProof; sourceRoot?: string; fileTimes?: { birthtime?: Date; mtime?: Date; firstCommit?: Date; }; forceRechunk?: boolean; activePack?: ParseOpts[\"activePack\"]; source_kind?: string | null; source_uri?: string | null; ingested_via?: string | null; keepIngestColumns?: boolean; content_author?: string | null; segmentedOwner?: SegmentedStagingOwner; reuseSegments?: SegmentedImport; remote?: boolean; restoreHeldRows?: boolean; householdOwner?: () => Promise<boolean>; preserveGateMarkers?: boolean; allowEmptyOverwrite?: boolean; overrideTier?: unknown; writeGate?: WriteGateInput; holdNoncanonicalPrivate?: boolean; beforeCommit?: (tx: BrainEngine, slug: string) => Promise<void>; expectedBaseRevision?: string | null; onPostCommitEmbedding?: (complete: () => Promise<ImportEmbeddingResult>) => void; } & ImportFenceOptions) => Promise<ImportResult>"
         ]
       },
       {

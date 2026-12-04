@@ -363,6 +363,9 @@ export async function rawImportInput(engine: BrainEngine, sourceId: string, page
 
 /** Recheck proof and identity under the publication guard; a checkpoint is not new evidence. */
 export async function validateSourceRawImport(tx: BrainEngine, input: RawImportInput, decision: RawImportDecision): Promise<void> {
+  // Enrollment is installed only from a stopped source census. An unenrolled
+  // source continues through upstream's own publication and rename guards.
+  if (decision.reason === 'unenrolled') return;
   if (input.page) {
     await tx.lockPageKeys([{ sourceId: input.sourceId, slug: input.page.slug }]);
     const current = await tx.readPageSnapshot(input.page.slug, { sourceId: input.sourceId, includeDeleted: true });

@@ -35,6 +35,9 @@ function mockEngine(): BrainEngine {
         if (prop === 'readManagedModeRows') return Promise.resolve([{ enabled: false }]);
         // The typed import-path reads answer like an empty brain, as executeRaw did before they were typed.
         if (prop === 'readTransactionSettings') return Promise.resolve((args[0] as readonly string[]).map(() => null));
+        if (prop === 'executeRaw' && /FROM sources(?: s)? WHERE (?:s\.)?id=\$1/.test(String(args[0]))) {
+          return Promise.resolve([{ incarnation: '00000000-0000-0000-0000-000000000001', local_path: null, enrolled: false }]);
+        }
         // Like a real engine, executeRaw (and the typed config read) always resolves to a row array.
         return Promise.resolve(prop === 'executeRaw' || prop === 'getConfigValues' ? [] : null);
       };

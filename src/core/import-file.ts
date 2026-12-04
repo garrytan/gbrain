@@ -11,6 +11,7 @@ import { classifySourceRawImport, classifySourceRawContent, rawImportInput, admi
 import { sha256 } from './persistence/digest.ts';
 import type { NativeRawProof } from './persistence/native-raw-baseline.ts';
 import { sourceRawContentProof, type SourceRawContentProof } from './persistence/source-raw-content.ts';
+import { sameRawBody } from './page-body/body-digests.ts';
 import type { PreparedContentImport } from './persistence/prepared-import.ts';
 import { assertImportBase, sameCanonicalImport, sameContentAnyKeyOrder } from './page-state/import-guard.ts';
 import { stabilizeSafetyAssessments } from './persistence/reconcile-safety.ts';
@@ -71,7 +72,7 @@ import { decorateEmbeddingDimError } from './embedding-dim-check.ts';
 import { embeddingSendBlocked } from './embedding-disabled.ts';
 import { resolveImportContextualMode } from './import-contextual-mode.ts';
 import { runGuardrails } from './guardrails.ts';
-import { assertInlineBody, pageBodySegmentedError } from './page-body/page-shape.ts';
+import { pageBodySegmentedError } from './page-body/page-shape.ts';
 import { mergeHiddenFactRows } from './import-hidden-rows.ts';
 import { abortSegmentedStaging, bodyStorageOf, demoteSegmentedPage, materializedPage, materializedSnapshot, sealSegmentedPage, stageSegmentedImport,
   stringWriteStorage, type SegmentedImport } from './persistence/segmented-apply.ts';
@@ -1354,9 +1355,7 @@ export async function importCodeFile(
   }
   const sourceContent = await classifySourceRawContent(engine, rawInput, rawDecision);
   const rawDelta = rawDecision.reason === 'raw_delta' || rawDecision.reason === 'upstream_delta';
-  // A code page is inline by construction; the raw-only observation compares its stored body with these bytes.
-  if (rawDelta && existing) assertInlineBody(existing, 'raw provenance code body comparison');
-  if (rawDelta && existing && (sourceContent === 'unchanged' || (existing.compiled_truth === storageContent && existing.timeline === ''))) {
+  if (rawDelta && existing && (sourceContent === 'unchanged' || await sameRawBody(engine, existing, storageContent, ''))) {
     const result: ImportResult = { slug, status: 'skipped', chunks: 0, projection_hold: 'same_canonical_content' };
     if (opts.prepare) return opts.prepare({ slug, parsedPage, observedRevision: existing.knowledge_revision ?? null, noop: false, result,
       validate: tx => validateSourceRawImport(tx, rawInput, rawDecision), apply: tx => recordSourceRawObservation(tx, rawInput, rawDecision) });

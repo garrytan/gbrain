@@ -32,10 +32,11 @@ afterAll(async () => {
 });
 
 const page = (visibility: string) => `---\ntype: note\ntitle: Example Event\n${visibility}\n---\n# Example Event\nA synthetic event for alice-example.\n`;
-const run = (relPath: string, markdown: string) => {
+const run = async (relPath: string, markdown: string) => {
   const deps = { engine, sourceId: 'default', cfg: { account: 'alice@example.com', dir }, opts: {}, log() {}, tick() {} } as never;
   const summary = { pagesAffected: [], chunksCreated: 0, added: 0, modified: 0 } as never;
-  return importRendered(deps, relPath, markdown, undefined as never, summary, new Set());
+  const result = await importRendered(deps, relPath, markdown, undefined as never, summary, new Set());
+  return result && !result.held ? result.slug : null;
 };
 
 describe('google connector database-only import holds a non-canonical private request (#7880)', () => {

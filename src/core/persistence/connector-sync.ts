@@ -62,7 +62,8 @@ import type { GoogleSourceConfig } from '../google/types.ts';
 import { isTrustTier, minTrust } from '../trust/tier.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from './content-author-schema.ts';
 import { nativeAnchorForResource, observeNativeRawImport, type NativeRawProof } from './native-raw-baseline.ts';
-import { classifySourceRawImport, recordSourceRawObservation } from './source-raw-provenance.ts';
+import { classifySourceRawImport, recordSourceRawObservation, validateSourceRawImport } from './source-raw-provenance.ts';
+import { sameRawBody } from '../page-body/body-digests.ts';
 
 interface ConnectorLease { handle: DbLockHandle; signal: AbortSignal; }
 type ConnectorIntentKind = 'connector_v2_import' | 'connector_v2_delete' | 'connector_v2_checkpoint' | 'connector_v2_google_receipts';
@@ -788,9 +789,9 @@ export class ManagedConnectorSync {
       if (decision.status === 'held') return { slug, chunks: 0, status: 'skipped', created: false, projectionHold: decision.reason };
       if (snapshot && (decision.reason === 'raw_delta' || decision.reason === 'upstream_delta')) {
         const original = parseMarkdown(content, slug);
-        if (original.compiled_truth === snapshot.page.compiled_truth && original.timeline === snapshot.page.timeline) {
+        if (await sameRawBody(this.engine, snapshot.page, original.compiled_truth, original.timeline, snapshot)) {
           await this.engine.transaction(async tx => {
-            await tx.lockPageKeys([{ sourceId: this.sourceId, slug }]);
+            await validateSourceRawImport(tx, input, decision);
             await recordSourceRawObservation(tx, input, decision);
           });
           return { slug, chunks: 0, status: 'skipped', created: false, projectionHold: 'same_canonical_content' };

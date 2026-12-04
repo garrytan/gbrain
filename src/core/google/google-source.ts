@@ -208,7 +208,7 @@ async function processThread(
   activePack: ActivePack,
   summary: GoogleSyncSummary,
   countedSlugs: Set<string>,
-  seen: { thread?: GmailThreadData; tier?: IngestTier; slug?: string | null } = {},
+  seen: { thread?: GmailThreadData; tier?: IngestTier; slug?: string | null; held?: boolean } = {},
   cutoffMs?: number,
 ): Promise<GmailThreadData | null> {
   const fetched = await gmail.getThread(threadId, deps.cfg.account, {
@@ -243,9 +243,9 @@ async function processThread(
   }
   const imported = await importRendered(deps, rendered.relPath, markdown, activePack, summary, countedSlugs,
     { thread_id: thread.threadId, message_ids: thread.messages.map((m) => m.id) }, thread.nativeRawProof);
+  if (imported?.held) { seen.held = true; deps.processedThreads.add(thread.threadId); return thread; }
   const slug = imported?.slug ?? null;
   seen.slug = slug;
-  if (imported?.held) { deps.processedThreads.add(thread.threadId); return thread; }
   // #8644/#8938: a purged thread is neither detected nor extracted, and its grace hold is dropped, so its text does not
   // come back through open loops.
   if (slug === null) {

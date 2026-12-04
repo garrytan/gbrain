@@ -403,6 +403,7 @@ src/core/oversized-backfill.ts	PAGE_BYTES_SQL	sql	SEGW
 src/core/oversized-backfill.ts	rewritePage	call:serializeMarkdown	SEGW	
 src/core/oversized-backfill.ts	rewritePage	field	SEGW	
 src/core/page-body/body-digests.ts	fileBodyDigests	field	NONE	scan.timeline is the scanned file's timeline byte ranges and digests.timeline a SHA-256, not a page body; each region is hashed piece by piece
+src/core/page-body/body-digests.ts	sameRawBody	field	STREAM	inline pages only; segmented pages are compared by pinned region digests without materializing their bodies
 src/core/page-body/body-scan.ts	scanMarkdownString	field	NONE	not a stored body: scans an incoming markdown string for the segmenter
 src/core/page-body/content-hash-stream.ts	ContentHashStream.fromState	field	NONE	not a stored body: resumes the streaming content hash over incoming text
 src/core/page-body/content-hash-stream.ts	streamingContentHash	field	NONE	not a stored body: hashes an incoming page streamed region by region
@@ -461,6 +462,7 @@ src/core/persistence/canonical-projections.ts	priorView	field	INLINE	inline arm;
 src/core/persistence/canonical-projections.ts	safeBody	field	STREAM	per-page projection: segmented page: getter throws page_body_segmented
 src/core/persistence/connector-google-receipts.ts	prepareGoogleReceiptPatch	call:contentHash	META	
 src/core/persistence/connector-google-receipts.ts	prepareGoogleReceiptPatch	call:serializePageToMarkdown	SEGW	
+src/core/persistence/connector-sync.ts	ManagedConnectorSync.importMarkdown	field	NONE	reads parsed incoming connector content; the stored page is compared by sameRawBody's pinned segmented digest
 src/core/persistence/connector-sync.ts	ManagedConnectorSync.page	call:serializePageToMarkdown	SEGW	
 src/core/persistence/connector-sync.ts	prepareConnectorMutation	call:serializePageToMarkdown	SEGW	
 src/core/persistence/connector-sync.ts	prepareConnectorMutation	field	SEGW	
@@ -477,6 +479,7 @@ src/core/persistence/facts-prepare.ts	prepareManagedFactsMutation	field	SEGW	ass
 src/core/persistence/file-repair.ts	canonicalRepairFields	field	META	
 src/core/persistence/file-wins-content.ts	appendedParts	field	INLINE	compares the parsed canonical file with the reconcile result (ParsedPage strings readReconcileState builds through wholeBodySnapshot: a segmented page up to 24 MiB is read whole, a larger one refuses first); no page row is read
 src/core/persistence/file-wins-content.ts	fileWinsContent	field	INLINE	compares the parsed canonical file with the reconcile result (ParsedPage strings readReconcileState builds through wholeBodySnapshot: a segmented page up to 24 MiB is read whole, a larger one refuses first); no page row is read
+src/core/persistence/filesystem-lineage-binding.ts	indexCapture	field	NONE	reads stopped capture records, not stored page bodies
 src/core/persistence/forget-prepare.ts	prepareForgetMutation	call:serializePageToMarkdown	INLINE	a segmented page's struck file streams through unreadPageFile (its segments under the ledger plus the withdrawal) and returns before this render
 src/core/persistence/forget-prepare.ts	prepareForgetMutation	field	INLINE	the inline body materializedPage returns; a segmented page streams through unreadPageFile and returns before this read
 src/core/persistence/git-gap.ts	readDirectionEvidence	field	INLINE	direction evidence (d4) compares inline page_versions bodies only: segmented versions are skipped, and a segmented page is compared by its streamed export blob id (no_evidence otherwise)
@@ -544,6 +547,9 @@ src/core/persistence/segmented-apply.ts	materializedSnapshot	field	INLINE	the bo
 src/core/persistence/segmented-apply.ts	stageSegmentedImport	field	INLINE	input.page is the parsed incoming write (strings within PAGE_MAX_BYTES), never a stored segmented row
 src/core/persistence/semantic-pages.ts	prepareSemanticPageMutation	call:serializePageToMarkdown	SEGW	assertInlineBody first
 src/core/persistence/semantic-pages.ts	prepareSemanticPageMutation	field	SEGW	assertInlineBody after the identity check (tag and timeline writes refuse)
+src/core/persistence/source-raw-provenance.ts	installSourceRawBaseline	sql	STREAM	compares provided stopped inline bytes in the database; segmented NULL columns cannot match the provided strings and no body is returned
+src/core/persistence/source-raw-provenance.ts	installSourceRawBaselineStream	sql	STREAM	compares provided stopped inline bytes in the database; segmented NULL columns cannot match the provided strings and no body is returned
+src/core/persistence/source-raw-provenance.ts	recordSourceRawLineageAdoption	field	SEGW	refuses segmented pages with assertInlineBody before comparing stopped canonical bytes
 src/core/persistence/sync-prepare.ts	prepareManagedSyncCode	field	INLINE	code pages are never segmented
 src/core/persistence/sync-prepare.ts	prepareSyncMutation	call:serializePageToMarkdown	SEGW	lane 1d file
 src/core/persistence/sync-prepare.ts	prepareSyncMutation	field	SEGW	lane 1d file: preserveProtectedTakes over fenceBody (an unread body is fence-free)

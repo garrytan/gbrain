@@ -88,9 +88,14 @@ function mockEngine(overrides: Partial<Record<string, any>> = {}): BrainEngine {
       }
       // transaction: just call the fn with the same engine (no real DB transaction in tests)
       if (prop === 'transaction') return async (fn: (tx: BrainEngine) => Promise<any>) => fn(engine);
-      // Like a real engine, executeRaw always resolves to a row array.
-      // #6482: the strict mode reader needs one well-formed unmanaged row.
-      if (prop === 'executeRaw' && !overrides.executeRaw) return (...args: any[]) => { calls.push({ method: prop, args }); return Promise.resolve(String(args[0]).includes('FROM persistence_brain') ? [{ enabled: false }] : []); };
+      // The fixture's default source exists but has no stopped raw baseline.
+      if (prop === 'executeRaw') return (...args: unknown[]) => {
+        calls.push({ method: prop, args });
+        const sql = String(args[0]);
+        if (/FROM sources(?: s)? WHERE (?:s\.)?id=\$1/.test(sql)) return Promise.resolve([{ incarnation: '00000000-0000-0000-0000-000000000001', local_path: null, enrolled: false }]);
+        if (overrides.executeRaw) return overrides.executeRaw(...args);
+        return Promise.resolve(sql.includes('FROM persistence_brain') ? [{ enabled: false }] : []);
+      };
       // The import guards read through typed methods; a page-less mock engine answers them like a fresh unmanaged brain.
       if (!overrides[prop] && prop in GUARD_READS) return (...args: any[]) => { calls.push({ method: prop, args }); return Promise.resolve(GUARD_READS[prop]!(...args)); };
       return track(prop);
@@ -98,6 +103,14 @@ function mockEngine(overrides: Partial<Record<string, any>> = {}): BrainEngine {
   });
   return engine;
 }
+/** A rejected path may consult stopped lineage, but must not write any page state. */
+function expectOnlyLineageReads(engine: BrainEngine): void {
+  const calls = (engine as BrainEngine & { _calls: { method: string; args: unknown[] }[] })._calls;
+  const reads = ['SELECT incarnation,local_path FROM sources WHERE id=$1',
+    'SELECT completed_keys->0 AS record FROM op_checkpoints WHERE op=$1 AND fingerprint=$2'];
+  expect(calls.every(call => call.method === 'executeRaw' && reads.includes(String(call.args[0])))).toBe(true);
+}
+
 
 beforeAll(() => {
   mkdirSync(TMP, { recursive: true });
@@ -212,7 +225,7 @@ Poisoned content that would overwrite people/elon.
     expect(result.error).toContain('people/elon');
     expect(result.error).toContain('notes/random');
     // No writes to the DB — the hijack never reaches putPage/createVersion.
-    expect((engine as any)._calls.length).toBe(0);
+    expectOnlyLineageReads(engine);
   });
 
   test('accepts frontmatter slug that matches the file path', async () => {
@@ -625,7 +638,7 @@ just content.
     expect(result.status).toBe('skipped');
     expect(result.error).toContain('no usable slug');
     expect(result.error).toContain('at least one letter or number (any script)');
-    expect((engine as any)._calls.length).toBe(0);
+    expectOnlyLineageReads(engine);
   });
 
   test('REGRESSION: anti-spoof still rejects when path DOES derive a slug', async () => {
@@ -645,7 +658,7 @@ Hijack.
     const result = await importFile(engine, filePath, 'notes/antispoof-cjk-wave.md', { noEmbed: true });
     expect(result.status).toBe('skipped');
     expect(result.error).toContain('does not match');
-    expect((engine as any)._calls.length).toBe(0);
+    expectOnlyLineageReads(engine);
   });
 
   test('completed index receives chunker_version and preserves source_path', async () => {

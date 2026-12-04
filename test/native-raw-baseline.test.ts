@@ -20,6 +20,8 @@ import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
 import type { MinionJobContext } from '../src/core/minions/types.ts';
 import { connectTemplateBrain } from './helpers/brain-template.ts';
 import { activatePersistence } from '../src/core/persistence/activation.ts';
+import { sameRawBody } from '../src/core/page-body/body-digests.ts';
+import { publishSegmentedPage, segmentText } from './helpers/page-body-fixtures.ts';
 
 let engine: PGLiteEngine;
 let schemaVersion: string;
@@ -92,6 +94,18 @@ async function projectionState() {
     jobs: await engine.executeRaw('SELECT slug,revision,reason FROM page_projection_jobs ORDER BY slug') };
 }
 const capture = (fetchImpl: typeof fetch, maxPages = 100) => withEnv({ NATIVE_FIXTURE_TOKEN: 'synthetic-only-token' }, () => captureNativeSourceBaseline(engine, id, { fetchImpl, maxPages }));
+
+test('raw observation compares segmented bodies and refuses a stale snapshot', async () => {
+  const pageSlug = 'notes/segmented-raw-observation';
+  const truth = 'A segmented first paragraph.\nA second paragraph.';
+  await publishSegmentedPage(engine, pageSlug, [segmentText(truth)], { sourceId: id });
+  const snapshot = (await engine.readPageSnapshot(pageSlug, { sourceId: id }))!;
+  expect(snapshot.page.body_storage).toBe('segmented');
+  expect(await sameRawBody(engine, snapshot.page, truth, '', snapshot)).toBe(true);
+  expect(await sameRawBody(engine, snapshot.page, `${truth} changed`, '', snapshot)).toBe(false);
+  await engine.executeRaw('UPDATE pages SET title=$1 WHERE id=$2', ['Changed after the snapshot', snapshot.page.id]);
+  await expect(sameRawBody(engine, snapshot.page, truth, '', snapshot)).rejects.toThrow();
+});
 
 test('current provider R0 anchors stored H0 without claiming its renderer produced H0 or touching projections/jobs', async () => {
   const page = await oldPage(); await stopped([page]); const before = await projectionState();

@@ -11,8 +11,11 @@
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
 import type { ParseOpts } from '../markdown.ts';
+import type { Page } from '../types.ts';
+import type { PageSnapshot } from '../page-state/types.ts';
 import { BodyScanner, type BodyPiece, type BodyScan } from './body-scan.ts';
-import { openSegmentedBody, readBodyRange, type BodyLedger } from './read-range.ts';
+import { confirmBodyPin, openSegmentedBody, readBodyRange, type BodyLedger, type BodyPin } from './read-range.ts';
+import { assertInlineBody, isSegmentedPage } from './page-shape.ts';
 import { readGarbageCollector } from './segment-blocks.ts';
 import { partialFenceRuns } from '../facts/withdrawal-overlay.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../facts-fence.ts';
@@ -176,8 +179,8 @@ export async function overlaidFileBodyDigests(bytes: ByteSource, reading: FileRe
  * The digest of each region of a segmented page's trusted stored body under `ledger` (the snapshot's withdrawals), one
  * segment (or one joined fence) at a time; `between` runs after each piece (an effect's claim renewal).
  */
-export async function storedBodyDigests(engine: BrainEngine, pageId: number, ledger: BodyLedger, between?: () => Promise<void>): Promise<RegionDigests> {
-  const body = await openSegmentedBody(engine, { pageId, ledger });
+export async function storedBodyDigests(engine: BrainEngine, pageId: number, ledger: BodyLedger, between?: () => Promise<void>, pin?: BodyPin): Promise<RegionDigests> {
+  const body = await openSegmentedBody(engine, { pageId, ledger, ...(pin ? { pin } : {}) });
   const collect = readGarbageCollector();
   const digests = {} as RegionDigests;
   for (const region of REGIONS) {
@@ -189,5 +192,20 @@ export async function storedBodyDigests(engine: BrainEngine, pageId: number, led
     }
     digests[region] = hash.digest('hex');
   }
+  if (pin) await confirmBodyPin(engine, body);
   return digests;
+}
+
+/** Compare against the trusted snapshot without materializing a segmented page. */
+export async function sameRawBody(engine: BrainEngine, page: Page, truth: string, timeline: string, snapshot?: PageSnapshot): Promise<boolean> {
+  if (!isSegmentedPage(page)) {
+    assertInlineBody(page, 'raw provenance body comparison');
+    return page.compiled_truth === truth && (page.timeline ?? '') === timeline;
+  }
+  if (!snapshot) return false;
+  const ledger: BodyLedger = { withdrawals: snapshot.withdrawals, ...(snapshot.globalPurges ? { globalPurges: snapshot.globalPurges } : {}) };
+  const stored = await storedBodyDigests(engine, Number(page.id), ledger, undefined,
+    { revision: snapshot.revision, ...(snapshot.bodyGeneration === undefined ? {} : { generation: snapshot.bodyGeneration }) });
+  return stored.truth === createHash('sha256').update(truth).digest('hex') &&
+    stored.timeline === createHash('sha256').update(timeline).digest('hex');
 }
