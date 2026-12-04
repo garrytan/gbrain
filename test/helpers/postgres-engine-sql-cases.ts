@@ -434,6 +434,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'invalidateWithdrawnPages': OOS.withdrawalPages,
   'listSegmentedPages': OOS.withdrawalPages,
   'searchRead': OOS.helper,
+  'twinRead': OOS.helper,
   'engineRead': OOS.helper,
   'timelineRead': OOS.helper, 'timelineBoundedRead': OOS.helper, 'decideRead': OOS.helper,
   'writeMiscReads': OOS.helper, 'writeMiscRead': OOS.helper,

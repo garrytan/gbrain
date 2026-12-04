@@ -4672,6 +4672,7 @@
         "traverseGraph": "none",
         "traversePaths": "none",
         "traversePathsDetailed": "none",
+        "twinRead": "none",
         "unsetConfig": "none",
         "updatePageContextualRetrievalState": "none",
         "updateSlug": "none",
