@@ -25,7 +25,7 @@ import { JUDGE_MODEL as LME_ANSWERS_JUDGE } from '../../eval/runner/longmemeval-
 import { READER_MODEL as A4_READER } from '../../eval/runner/a4-abstention.ts';
 import { DEFAULT_AGENT_MODEL as CHRONICLE_AGENT } from '../../eval/runner/chronicle-lift.ts';
 import { DEFAULT_DEV_MODEL as TEMPORAL_CONTRADICTIONS_DEV } from '../../eval/runner/temporal-contradictions.ts';
-import { PINNED_QUESTIONS_JUDGES, PINNED_QUESTIONS_MODELS_UNDER_TEST } from '../../eval/runner/pinned-questions-paid.ts';
+import { B1_PINNED_QUESTIONS_MODELS_UNDER_TEST, PINNED_QUESTIONS_JUDGES, PINNED_QUESTIONS_MODELS_UNDER_TEST } from '../../eval/runner/pinned-questions-paid.ts';
 import { DEFAULT_THINK_MODEL as PRECISIONMEMBENCH_THINK } from '../../eval/precisionmembench/gbrainThinkAdapter.ts';
 import { DEFAULT_JUDGE as QA_JUDGE, DEFAULT_READER as QA_READER } from '../../eval/runner/memory-qa/qa.ts';
 import { CALIBRATED_JUDGE_FOR_GOOGLE, CALIBRATED_JUDGE_PRIMARY } from '../../eval/runner/memory-qa/instruments.ts';
@@ -63,6 +63,7 @@ import { DEFAULT_PLAIN_MODEL } from '../../eval/runner/plain-baseline.ts';
 import { TIERS as NIGHTLY_TIERS } from '../../eval/runner/nightly/run.ts';
 import { cat40JudgeFor, judgeFor as nightlyQaJudgeFor } from '../../eval/runner/nightly/adapters.ts';
 import { BEAM_CO_JUDGE_FOR as OSQL_CO_JUDGES, BEAM_PROTOCOL_JUDGE as OSQL_PROTOCOL_JUDGE, MODELS_UNDER_TEST as OSQL_MODELS, ONTOLOGY_BUILDER_MODEL as OSQL_BUILDER } from '../../eval/runner/ontology-sql/models.ts';
+import { BLM_PRIMARY_JUDGES, BLM_PRIMARY_READERS } from '../../eval/runner/blm/manifest.ts';
 
 /** `test` holds the models under test: agents, readers, answer, think and extraction models, optimizers and optimization targets. */
 interface Registered { test?: readonly string[]; judge?: readonly string[] }
@@ -75,6 +76,10 @@ const DEFAULTS: Record<string, Registered> = {
   'Cat 5 judge': { judge: [CAT5_JUDGE] },
   'ontology-sql models, ontology builder and BEAM co-judges': { test: [...OSQL_MODELS, OSQL_BUILDER], judge: Object.values(OSQL_CO_JUDGES) },
   'ontology-sql BEAM protocol judge': { judge: [OSQL_PROTOCOL_JUDGE] },
+  'bitter-lesson-memory primary readers and cross-family judges': {
+    test: [...BLM_PRIMARY_READERS],
+    judge: [...BLM_PRIMARY_JUDGES],
+  },
   'Cat 8/9 agent': { test: [DEFAULT_AGENT_MODEL] },
   'Cat 9 judge': { judge: [CAT9_JUDGE] },
   'Cat 14 think and judge': { test: [CAT14_THINK], judge: [CAT14_JUDGE] },
@@ -90,6 +95,7 @@ const DEFAULTS: Record<string, Registered> = {
   'chronicle-lift agent': { test: [CHRONICLE_AGENT] },
   'temporal-contradictions dev model': { test: [TEMPORAL_CONTRADICTIONS_DEV] },
   'pinned-questions paid arm models and judges': { test: [...PINNED_QUESTIONS_MODELS_UNDER_TEST], judge: [...PINNED_QUESTIONS_JUDGES] },
+  'B1 pinned-questions models under test': { test: [...B1_PINNED_QUESTIONS_MODELS_UNDER_TEST], judge: [...PINNED_QUESTIONS_JUDGES] },
   'PrecisionMemBench think model': { test: [PRECISIONMEMBENCH_THINK] },
   ...Object.fromEntries(Object.keys(QA_READER).map(b => [`memory-qa ${b} reader and judge`, { test: [QA_READER[b]!], judge: [QA_JUDGE[b]!] }])),
   'memory-qa live judges (qa-v2 and instruments)': {

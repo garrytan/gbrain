@@ -13,12 +13,12 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BudgetRun, installPaidRequestGuard } from '../../eval/runner/budget-ledger.ts';
 import { resolveGbrainUnderTest } from '../../eval/runner/gbrain-under-test.ts';
-import { LiveRecallAbort, installGuards, verifyReadOnly, type GuardCounters } from '../../eval/runner/live-recall/brain.ts';
+import { LiveRecallAbort, checkSchema, installGuards, verifyReadOnly, type GuardCounters } from '../../eval/runner/live-recall/brain.ts';
 import {
   ConfinedPathError,
   GREP_PROMPT,
@@ -59,11 +59,15 @@ import {
   PHASE2_PAGES,
   acquireRunDirLock,
   estimateCost,
+  freezeSummary,
   loadRecords,
   main as tasksMain,
   parseTasks,
+  paths as taskPaths,
   reconcileTrackedExportDirs,
+  runJudgeCheck,
   runTaskSet,
+  spread,
   type Paid,
 } from '../../eval/runner/live-recall/tasks.ts';
 
@@ -799,6 +803,15 @@ describe('end-to-end grep baseline tool loop and redacted scorecard (keyless)', 
       expect(renderTaskMarkdown(card)).toBe(md);
       expect(pubMd).toContain(PUBLIC_NOTE);
       expect(pubCard.cost).toBeUndefined();
+      expect(pubCard.custody.export_file_count).toBeUndefined();
+      expect(pubCard.custody.export_bytes).toBeUndefined();
+      expect(pubCard.custody.export_sha256).toBeUndefined();
+      expect(pubCard.custody.export_deleted).toBe(true);
+      expect(pubMd).toContain('grep export deleted true.');
+      expect(pubMd).toContain('Second judge (claude-opus-5-5 on particle-1 rows of B and grep, paraphrase):');
+      expect(pubMd).toContain('Owner audit: not run.');
+      expect(pubMd).not.toContain('30 files');
+      expect(pubMd.toLowerCase()).not.toContain('wintermute');
       expect(pubCard.cells.paraphrase.grep['claude-opus-5-5'].cost_usd).toBeUndefined();
       expect(typeof pubCard.cells.paraphrase.grep['claude-opus-5-5'].answer_cost_per_correct_usd).toBe('number');
 
@@ -1716,5 +1729,286 @@ describe('round-2 security, fairness and custody regressions (keyless)', () => {
       rmSync(failRunDir, { recursive: true, force: true });
     }
   });
+
+  test('runJudgeCheck reuses the opened brain and active grep export across label-floor extension steps without re-reading databaseUrlEnv (GST-4650)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'lr-jc-reopen-'));
+    const exportRoot = join(dir, 'export-root');
+    mkdirSync(exportRoot, { recursive: true, mode: 0o700 });
+    process.env.GBRAIN_AUDIT_DIR = dir;
+    const dbEnv = 'LIVE_RECALL_GST4650_TEST_URL';
+    const savedDbEnv = process.env[dbEnv];
+    const parsedAll = parseTasks(fixtureText);
+    const freezePath = join(dir, 'freeze.json');
+    writeFileSync(freezePath, JSON.stringify(freezeSummary(fixtureText, parsedAll, parsedAll, gut), null, 2));
+
+    let openCount = 0;
+    let closeCount = 0;
+    const openPostgres = async (gutArg: typeof gut, envName: string, counters: GuardCounters) => {
+      openCount++;
+      const source = process.env[envName];
+      if (!source) throw new LiveRecallAbort('LR_NO_DATABASE_URL', 'env ' + envName + ' is empty');
+      delete process.env[envName];
+      const fb = await buildFixtureBrain(gutArg, PHASE2_PAGES);
+      installGuards(fb.engine, counters);
+      await verifyReadOnly(fb.engine);
+      const schema = await checkSchema(fb.engine, gutArg);
+      return {
+        engine: fb.engine,
+        barrier: 'no_write_privilege' as const,
+        connection: 'session_pooler',
+        ...schema,
+        close: async () => {
+          closeCount++;
+          await fb.close();
+        },
+      };
+    };
+
+    const providers = scriptedGrepProviders(fixtureTasks);
+    const paid = scriptedPaid(dir, providers.fetchImpl, 25);
+    const out = join(dir, 'jc-run');
+    const lines: string[] = [];
+    const fetchBefore = globalThis.fetch;
+    try {
+      process.env[dbEnv] = 'postgresql://readonly@127.0.0.1:5432/synthetic_test';
+      const { result, check } = await runJudgeCheck({
+        out,
+        gut,
+        fixture: false,
+        tasksPath: FIXTURE_TASKS,
+        freezePath,
+        databaseUrlEnv: dbEnv,
+        forms: ['paraphrase'],
+        arms: ['grep'],
+        models: ['claude-opus-5-5'],
+        limit: 2,
+        concurrency: 2,
+        resume: false,
+        windowNote: null,
+        paid,
+        exportRoot,
+        diskUsagePct: () => 25,
+        openPostgres,
+      }, l => lines.push(l), true);
+
+      expect(result).toBe('complete');
+      const n = check.n_tasks_checked;
+      expect(n).toBeGreaterThan(12);
+      expect(check.steps.map(s => s.n_tasks)).toEqual([2, 12, n]);
+      expect(lines.filter(l => l.includes('adding frozen tasks up to'))).toHaveLength(2);
+      // Brain opened once (env var deleted on step 1 and never re-read) and closed once after final step.
+      expect(openCount).toBe(1);
+      expect(closeCount).toBe(1);
+      expect(process.env[dbEnv]).toBeUndefined();
+      // Only one grep export created and reused across all extension steps, then deleted and verified gone.
+      expect(lines.filter(l => l.startsWith('grep export ready:'))).toHaveLength(1);
+      expect(readdirSync(exportRoot)).toEqual([]);
+      expect(existsSync(taskPaths(out).runLock)).toBe(false);
+      expect(globalThis.fetch).toBe(fetchBefore);
+      const run = JSON.parse(readFileSync(taskPaths(out).run, 'utf8'));
+      expect(run.export_dirs).toHaveLength(1);
+      expect(run.export_deleted).toBe(true);
+      expect(run.custody.export_deleted).toBe(true);
+      expect(run.custody.readonly_verified_end).toBe(true);
+      expect(run.kept_ids.slice(0, 12)).toEqual(spread(fixtureTasks, 12).map(t => t.id));
+    } finally {
+      if (savedDbEnv === undefined) delete process.env[dbEnv];
+      else process.env[dbEnv] = savedDbEnv;
+      paid.guard.uninstall();
+      paid.run.close({ finish: false });
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  test('runJudgeCheck tears down shared brain, grep export, lock and fetch watcher when an extension step aborts (GST-4650)', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'lr-jc-reopen-err-'));
+    const exportRootErr = join(dir, 'export-root-err');
+    mkdirSync(exportRootErr, { recursive: true, mode: 0o700 });
+    process.env.GBRAIN_AUDIT_DIR = dir;
+    const dbEnv = 'LIVE_RECALL_GST4650_ERR_TEST_URL';
+    const savedDbEnv = process.env[dbEnv];
+    const parsedAll = parseTasks(fixtureText);
+    const freezePath = join(dir, 'freeze.json');
+    writeFileSync(freezePath, JSON.stringify(freezeSummary(fixtureText, parsedAll, parsedAll, gut), null, 2));
+
+    const providers = scriptedGrepProviders(fixtureTasks);
+    let errOpens = 0;
+    let errCloses = 0;
+    let seenAnswers = 0;
+    const failStep2Fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? '{}'));
+      const isAnthropicAnswer = String(input).includes('anthropic') && Array.isArray(body.tools) && body.tools.some((t: any) => t.name === 'grep');
+      if (isAnthropicAnswer && ++seenAnswers > 4) {
+        return new Response(JSON.stringify({ error: { type: 'authentication_error', message: 'simulated step-2 fatal auth error' } }), { status: 401, headers: { 'content-type': 'application/json' } });
+      }
+      return providers.fetchImpl(input, init);
+    }) as typeof fetch;
+    const paidErr = scriptedPaid(dir, failStep2Fetch, 25);
+    const outErr = join(dir, 'jc-run-err');
+    const fetchBefore = globalThis.fetch;
+    try {
+      process.env[dbEnv] = 'postgresql://readonly@127.0.0.1:5432/synthetic_test_err';
+      const code = await abortCode(() => runJudgeCheck({
+        out: outErr,
+        gut,
+        fixture: false,
+        tasksPath: FIXTURE_TASKS,
+        freezePath,
+        databaseUrlEnv: dbEnv,
+        forms: ['paraphrase'],
+        arms: ['grep'],
+        models: ['claude-opus-5-5'],
+        limit: 2,
+        concurrency: 1,
+        resume: false,
+        windowNote: null,
+        paid: paidErr,
+        exportRoot: exportRootErr,
+        diskUsagePct: () => 25,
+        openPostgres: async (gutArg, envName, counters) => {
+          errOpens++;
+          const src = process.env[envName];
+          if (!src) throw new LiveRecallAbort('LR_NO_DATABASE_URL', 'env ' + envName + ' is empty');
+          delete process.env[envName];
+          const fb = await buildFixtureBrain(gutArg, PHASE2_PAGES);
+          installGuards(fb.engine, counters);
+          await verifyReadOnly(fb.engine);
+          const schema = await checkSchema(fb.engine, gutArg);
+          return { engine: fb.engine, barrier: 'no_write_privilege' as const, connection: 'session_pooler', ...schema, close: async () => { errCloses++; await fb.close(); } };
+        },
+      }, () => {}, true));
+      expect(code).toBe('LR_PROVIDER_REJECTED');
+      expect(errOpens).toBe(1);
+      expect(errCloses).toBe(1);
+      expect(readdirSync(exportRootErr)).toEqual([]);
+      expect(existsSync(taskPaths(outErr).runLock)).toBe(false);
+      expect(globalThis.fetch).toBe(fetchBefore);
+      const runErrJson = JSON.parse(readFileSync(taskPaths(outErr).run, 'utf8'));
+      expect(runErrJson.export_dirs).toHaveLength(1);
+      expect(runErrJson.export_deleted).toBe(true);
+      expect(runErrJson.custody.export_deleted).toBe(true);
+    } finally {
+      if (savedDbEnv === undefined) delete process.env[dbEnv];
+      else process.env[dbEnv] = savedDbEnv;
+      paidErr.guard.uninstall();
+      paidErr.run.close({ finish: false });
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 120_000);
+
+  test('runJudgeCheck acquires the run lock before touching judge-check.json so a concurrent run cannot delete an active receipt', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'lr-jc-lock-order-'));
+    const out = join(dir, 'jc-locked');
+    mkdirSync(out, { recursive: true, mode: 0o700 });
+    const sentinel = JSON.stringify({ sentinel: true, passed: true }) + '\n';
+    writeFileSync(taskPaths(out).judgeCheck, sentinel);
+    writeFileSync(taskPaths(out).runLock, JSON.stringify({ pid: process.pid, started_at: new Date().toISOString() }) + '\n');
+    const paid = scriptedPaid(dir, scriptedGrepProviders(fixtureTasks).fetchImpl, 25);
+    try {
+      const code = await abortCode(() => runJudgeCheck({
+        out,
+        gut,
+        fixture: true,
+        tasksPath: FIXTURE_TASKS,
+        freezePath: null,
+        databaseUrlEnv: 'LIVE_RECALL_UNUSED',
+        forms: ['paraphrase'],
+        arms: ['grep'],
+        models: ['claude-opus-5-5'],
+        limit: 1,
+        concurrency: 1,
+        resume: false,
+        windowNote: null,
+        paid,
+        diskUsagePct: () => 25,
+      }, () => {}, false));
+      expect(code).toBe('LR_RUN_LOCKED');
+      expect(readFileSync(taskPaths(out).judgeCheck, 'utf8')).toBe(sentinel);
+    } finally {
+      paid.guard.uninstall();
+      paid.run.close({ finish: false });
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('runJudgeCheck does not publish judge-check.json when export cleanup fails at teardown', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'lr-jc-cleanup-gate-'));
+    const exportRoot = join(dir, 'export-root');
+    mkdirSync(exportRoot, { recursive: true, mode: 0o700 });
+    process.env.GBRAIN_AUDIT_DIR = dir;
+    const dbEnv = 'LIVE_RECALL_CLEANUP_GATE_URL';
+    const savedDbEnv = process.env[dbEnv];
+    const parsedAll = parseTasks(fixtureText);
+    const freezePath = join(dir, 'freeze.json');
+    writeFileSync(freezePath, JSON.stringify(freezeSummary(fixtureText, parsedAll, parsedAll, gut), null, 2));
+
+    const providers = scriptedGrepProviders(fixtureTasks);
+    let lockedExportRoot = false;
+    const lockingFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (!lockedExportRoot && process.getuid?.() !== 0 && readdirSync(exportRoot).length > 0) {
+        chmodSync(exportRoot, 0o500);
+        lockedExportRoot = true;
+      }
+      return providers.fetchImpl(input, init);
+    }) as typeof fetch;
+    const paid = scriptedPaid(dir, lockingFetch, 25);
+    const out = join(dir, 'jc-cleanup-fail');
+    try {
+      process.env[dbEnv] = 'postgresql://readonly@127.0.0.1:5432/synthetic_cleanup_test';
+      const code = await abortCode(() => runJudgeCheck({
+        out,
+        gut,
+        fixture: false,
+        tasksPath: FIXTURE_TASKS,
+        freezePath,
+        databaseUrlEnv: dbEnv,
+        forms: ['paraphrase'],
+        arms: ['grep'],
+        models: ['claude-opus-5-5'],
+        limit: 1,
+        concurrency: 1,
+        resume: false,
+        windowNote: null,
+        paid,
+        exportRoot,
+        diskUsagePct: () => 25,
+        openPostgres: async (gutArg, envName, counters) => {
+          const src = process.env[envName];
+          if (!src) throw new LiveRecallAbort('LR_NO_DATABASE_URL', 'env ' + envName + ' is empty');
+          delete process.env[envName];
+          const fb = await buildFixtureBrain(gutArg, PHASE2_PAGES);
+          installGuards(fb.engine, counters);
+          await verifyReadOnly(fb.engine);
+          const schema = await checkSchema(fb.engine, gutArg);
+          return {
+            engine: fb.engine,
+            barrier: 'no_write_privilege' as const,
+            connection: 'session_pooler',
+            ...schema,
+            close: async () => {
+              await fb.close();
+              if (process.getuid?.() === 0) throw new LiveRecallAbort('LR_EXPORT_CLEANUP', 'simulated cleanup failure as root');
+            },
+          };
+        },
+      }, () => {}, false));
+      expect(code).not.toBe('none');
+      expect(existsSync(taskPaths(out).judgeCheck)).toBe(false);
+      expect(existsSync(taskPaths(out).runLock)).toBe(false);
+      if (process.getuid?.() !== 0) {
+        expect(code).toMatch(/EACCES|LR_EXPORT_CLEANUP/);
+        const runAfter = JSON.parse(readFileSync(taskPaths(out).run, 'utf8'));
+        expect(runAfter.export_deleted).toBe(false);
+        expect(runAfter.custody.export_deleted).toBe(false);
+      }
+    } finally {
+      try { chmodSync(exportRoot, 0o700); } catch {}
+      if (savedDbEnv === undefined) delete process.env[dbEnv];
+      else process.env[dbEnv] = savedDbEnv;
+      paid.guard.uninstall();
+      paid.run.close({ finish: false });
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 120_000);
 });
 

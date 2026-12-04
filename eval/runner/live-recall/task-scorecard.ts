@@ -11,7 +11,7 @@ import { clusteredPairedDelta, exactMcNemar, holmAdjusted, normalQuantile, power
 import { clusterBootstrapProportion, wilson } from '../q2/stats.ts';
 import { ABORT_CODES, LiveRecallAbort } from './brain.ts';
 import { scanForLeaks } from './scorecard.ts';
-import { ALL_ARMS, ARMS, COUNTED, FORMS, MAX_ATTEMPTS, STATUSES, type AnswerRecord, type JudgeRecord, type Task, type TaskArm, type TaskForm } from './task-arms.ts';
+import { ALL_ARMS, ARMS, COUNTED, FORMS, MAX_ATTEMPTS, SECOND_JUDGE_ARMS, STATUSES, type AnswerRecord, type JudgeRecord, type Task, type TaskArm, type TaskForm } from './task-arms.ts';
 import { LABELLERS, MODELS, SUPPORTED_MODELS, judgeFor } from './task-judge.ts';
 
 export const TASK_SCHEMA = 'live-recall-task-scorecard/v1';
@@ -513,9 +513,27 @@ const usd = (x: unknown) => (typeof x === 'number' ? '$' + x.toFixed(4) : 'n/a')
 const readingText = (c: { reading: unknown; a: string; b: string }) => (c.reading === 'no_measurable_difference' ? 'no measurable difference' : c.reading === 'not_significant_after_correction' ? 'not significant after correcting for multiple comparisons' : c.reading === 'b_higher' ? c.b + ' above ' + c.a : c.reading === 'b_lower' ? c.b + ' below ' + c.a : 'n/a');
 const rateText = (r: any) => (r ? pct(r.point) + (Array.isArray(r.ci95) ? ' (' + pct(r.ci95[0]) + '–' + pct(r.ci95[1]) + ')' : '') + ', n=' + r.n : 'n/a');
 
+/** Human-readable list of the second-judge arms evaluated in a run (paraphrase particle-1 rows of SECOND_JUDGE_ARMS). */
+export function secondJudgeArmsLabel(run: Record<string, unknown>, cells?: Record<string, unknown>): string {
+  if (run.second_judge_model === null) return 'none';
+  const forms: readonly unknown[] = Array.isArray(run.forms) ? run.forms : Object.keys(cells ?? {});
+  if (!forms.includes('paraphrase')) return 'none';
+  const para = (cells?.paraphrase as Record<string, Record<string, unknown>> | undefined) ?? {};
+  const models: readonly unknown[] = Array.isArray(run.models)
+    ? run.models
+    : [...new Set(Object.values(para).flatMap(byModel => Object.keys(byModel ?? {})))];
+  if (!models.includes('particle-1')) return 'none';
+  const source: readonly unknown[] = Array.isArray(run.arms) ? run.arms : Object.keys(para);
+  const arms = SECOND_JUDGE_ARMS.filter(a => source.includes(a));
+  if (arms.length === 0) return 'none';
+  if (arms.length === 1) return arms[0]!;
+  return arms.slice(0, -1).join(', ') + ' and ' + arms.at(-1);
+}
+
 /** Markdown view of a validated task scorecard. Reads only the JSON. */
 export function renderTaskMarkdown(s: ReturnType<typeof buildTaskScorecard>): string {
   const L: string[] = [];
+  const hasCost = s.cost != null;
   const run = s.run as Record<string, unknown>;
   L.push('# Live recall phase 2 task scorecard', '');
   L.push('Status: ' + s.status + (s.stop ? ' (' + s.stop + ')' : '') + '. gbrain ' + String(run.gbrain_loaded_version) + ' at ' + String(run.gbrain_loaded_commit) + ', barrier ' + String(run.barrier) + ', runner ' + String(run.runner_commit) + (run.control ? '. Fixture control: these numbers say nothing about Garry\'s brain.' : '.'), '');
@@ -536,25 +554,34 @@ export function renderTaskMarkdown(s: ReturnType<typeof buildTaskScorecard>): st
   for (const o of ORIGINS) L.push((o === 'original' ? 'Original tasks (kept from the first task file)' : 'Replacement tasks (written after the first freeze)') + ': ' + origins[o]!.n_tasks + ' tasks (' + TYPES.map(t => t + ' ' + origins[o]!.by_type[t]).join(', ') + ').');
   L.push('', 'The four primaries on each group alone, unadjusted and without Holm: descriptive only, never a verdict.', '', '| Comparison | Tasks | Pairs | A | B | B − A (95% CI) | Reading |', '|---|---|---|---|---|---|---|');
   for (const o of ORIGINS) for (const c of origins[o]!.comparisons) L.push('| ' + c.id + ' (' + o + ')' + (c.untested ? ' (untested)' : '') + ' | ' + origins[o]!.n_tasks + ' | ' + c.n_pairs + ' | ' + pct(c.mean_a) + ' | ' + pct(c.mean_b) + ' | ' + pct(c.delta) + (Array.isArray(c.ci95) ? ' (' + pct(c.ci95[0]) + ' to ' + pct(c.ci95[1]) + ')' : '') + ' | ' + readingText(c) + ' |');
-  L.push('', '## Every cell', '', '| Form | Arm | Model | Counted | Excluded | Correct % | Grounded % | Abstained % | Confidently wrong % | Gold seen / opened / cited | Answer cost |', '|---|---|---|---|---|---|---|---|---|---|---|');
+  L.push('', '## Every cell', '', '| Form | Arm | Model | Counted | Excluded | Correct % | Grounded % | Abstained % | Confidently wrong % | Gold seen / opened / cited |' + (hasCost ? ' Answer cost |' : ''), '|---|---|---|---|---|---|---|---|---|---|' + (hasCost ? '---|' : ''));
   for (const [form, byArm] of Object.entries(s.cells)) for (const [arm, byModel] of Object.entries(byArm as any)) for (const [model, c] of Object.entries(byModel as any) as Array<[string, any]>) {
     const ex = Object.entries(c.excluded).filter(([, n]) => (n as number) > 0).map(([k, n]) => k + ' ' + n).join(', ') || '0';
     const e = c.exposure;
-    L.push('| ' + form + ' | ' + arm + ' | ' + model + ' | ' + c.counted + (c.model_errors ? ' (' + c.model_errors + ' model errors)' : '') + (c.invalid ? ' (invalid: ' + c.invalid_reason + ')' : '') + ' | ' + ex + ' | ' + pct(c.rates.correct?.point) + ' | ' + pct(c.rates.correct_grounded?.point) + ' | ' + pct(c.rates.abstained?.point) + ' | ' + pct(c.rates.confidently_wrong?.point) + ' | ' + pct(e.gold_seen) + ' / ' + pct(e.gold_opened) + ' / ' + pct(e.gold_cited) + ' | ' + (c.cost_usd ? usd(c.cost_usd.answer + c.cost_usd.summariser) : 'n/a') + ' |');
+    L.push('| ' + form + ' | ' + arm + ' | ' + model + ' | ' + c.counted + (c.model_errors ? ' (' + c.model_errors + ' model errors)' : '') + (c.invalid ? ' (invalid: ' + c.invalid_reason + ')' : '') + ' | ' + ex + ' | ' + pct(c.rates.correct?.point) + ' | ' + pct(c.rates.correct_grounded?.point) + ' | ' + pct(c.rates.abstained?.point) + ' | ' + pct(c.rates.confidently_wrong?.point) + ' | ' + pct(e.gold_seen) + ' / ' + pct(e.gold_opened) + ' / ' + pct(e.gold_cited) + ' |' + (hasCost ? ' ' + (c.cost_usd ? usd(c.cost_usd.answer + c.cost_usd.summariser) : 'n/a') + ' |' : ''));
   }
   L.push('', '## Descriptive comparisons', '', '| Comparison | Pairs | B − A (95% CI) | Reading | Tasks worse | p |', '|---|---|---|---|---|---|');
   const isPrimary = (c: (typeof s.comparisons)[number]) => s.comparisons.some(p => p.primary && p.a === c.a && p.b === c.b && p.metric === c.metric && p.form === c.form && p.model === c.model);
   for (const c of s.comparisons.filter(c => !c.primary)) L.push('| ' + c.id + (c.untested ? ' (untested)' : '') + (isPrimary(c) ? ' (a primary: read it above, with Holm)' : '') + ' | ' + c.n_pairs + ' | ' + pct(c.delta) + (Array.isArray(c.ci95) ? ' (' + pct(c.ci95[0]) + ' to ' + pct(c.ci95[1]) + ')' : '') + ' | ' + readingText(c) + ' | ' + (c.worse_tasks ?? 'n/a') + ' | ' + (c.p_two_sided ?? 'n/a') + ' |');
   const ja = s.judge_agreement;
-  L.push('', '## Judges and cost', '');
-  L.push('Second judge (claude-opus-5-5 on particle-1 rows of B, C and D, paraphrase): ' + ja.second_judge_correct.agree + ' of ' + ja.second_judge_correct.n + ' agree on correct, kappa ' + (ja.second_judge_correct.kappa ?? 'n/a') + '. Wintermute audit: ' + (ja.audit ? ja.audit.agree + ' of ' + ja.audit.n : 'not run') + '.');
+  L.push('', hasCost ? '## Judges and cost' : '## Judges', '');
+  const secondArms = secondJudgeArmsLabel(run, s.cells as Record<string, unknown>);
+  const secondModel = typeof run.second_judge_model === 'string' && run.second_judge_model ? run.second_judge_model : 'claude-opus-5-5';
+  const secondJudgeText = secondArms === 'none' && ja.second_judge_correct.n === 0
+    ? 'Second judge: not run.'
+    : 'Second judge (' + secondModel + ' on particle-1 rows of ' + secondArms + ', paraphrase): ' + ja.second_judge_correct.agree + ' of ' + ja.second_judge_correct.n + ' agree on correct, kappa ' + (ja.second_judge_correct.kappa ?? 'n/a') + '.';
+  L.push(secondJudgeText + ' Owner audit: ' + (ja.audit ? ja.audit.agree + ' of ' + ja.audit.n : 'not run') + '.');
   L.push('', 'Judge versions: ' + (Object.entries(s.judges).map(([m, j]) => m + ' ' + j.rows + ' rows, ' + j.truncated + ' truncated (' + (j.versions.join(', ') || 'no version reported') + ')').join('; ') || 'none') + '.');
   const waivers = (s.run as { truncation_waivers?: Array<{ note: string; at: string }> }).truncation_waivers ?? [];
   if (waivers.length) L.push('', 'Truncation stop lifted by GBEV-3: ' + waivers.map(w => w.note + ' at ' + w.at).join('; ') + '. The truncated calls stay judge errors.');
   const jc = s.judge_check as any;
   if (jc) L.push('', 'Judge check before the run: ' + (jc.passed ? 'passed' : 'not passed' + (jc.waiver ? ', run under GBEV-3 waiver ' + jc.waiver : '')) + '. ' + Object.entries(jc.judges ?? {}).map(([m, j]: [string, any]) => m + ': ' + (['correct', 'correct_grounded'] as const).map(k => k + ' kappa ' + (j[k].kappa ?? 'n/a') + ' on ' + j[k].n_labelled + ' labels (caught ' + j[k].caught + ' of ' + j[k].n_bad + ' bad, failed ' + j[k].false_fails + ' of ' + j[k].n_good + ' good; labellers agree kappa ' + (j[k].labeller_kappa ?? 'n/a') + ')').join(', ')).join('; ') + '.');
-  L.push('', 'Model calls ' + usd(s.cost.model_calls_usd) + ' (answers ' + usd(s.cost.by_role_usd.answer) + ', summariser ' + usd(s.cost.by_role_usd.summariser) + ', judge ' + usd(s.cost.by_role_usd.judge) + ', second judge ' + usd(s.cost.by_role_usd.second_judge) + (s.cost.by_role_usd.label ? ', judge-check labels ' + usd(s.cost.by_role_usd.label) : '') + '), priced from each response\'s usage at list prices. Ledger total ' + usd(s.cost.ledger_usd) + '; the difference ' + usd(s.cost.other_usd) + ' is gbrain\'s embedding and rerank calls and any retried requests.');
-  const expCustody = s.custody.export_sha256 ? '; grep export ' + s.custody.export_file_count + ' files (' + s.custody.export_bytes + ' bytes, sha256 ' + String(s.custody.export_sha256).slice(0, 12) + ', deleted ' + s.custody.export_deleted + ')' : '';
+  if (hasCost) L.push('', 'Model calls ' + usd(s.cost.model_calls_usd) + ' (answers ' + usd(s.cost.by_role_usd.answer) + ', summariser ' + usd(s.cost.by_role_usd.summariser) + ', judge ' + usd(s.cost.by_role_usd.judge) + ', second judge ' + usd(s.cost.by_role_usd.second_judge) + (s.cost.by_role_usd.label ? ', judge-check labels ' + usd(s.cost.by_role_usd.label) : '') + '), priced from each response\'s usage at list prices. Ledger total ' + usd(s.cost.ledger_usd) + '; the difference ' + usd(s.cost.other_usd) + ' is gbrain\'s embedding and rerank calls and any retried requests.');
+  const expCustody = s.custody.export_sha256
+    ? '; grep export ' + s.custody.export_file_count + ' files (' + s.custody.export_bytes + ' bytes, sha256 ' + String(s.custody.export_sha256).slice(0, 12) + ', deleted ' + s.custody.export_deleted + ')'
+    : s.custody.export_deleted !== undefined && s.custody.export_deleted !== null
+      ? '; grep export deleted ' + s.custody.export_deleted
+      : '';
   L.push('', 'Custody: read-only verified at start ' + s.custody.readonly_verified_start + ', at end ' + s.custody.readonly_verified_end + '; guard refusals ' + JSON.stringify(s.custody.guard_refusals) + '; AI refusals ' + JSON.stringify(s.custody.ai_refusals) + expCustody + '.', '');
   return L.join('\n');
 }

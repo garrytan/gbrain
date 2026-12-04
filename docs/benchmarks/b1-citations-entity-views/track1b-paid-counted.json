@@ -1,0 +1,588 @@
+{
+  "category": "pinned-questions-paid",
+  "campaign": "b1",
+  "run_status": "completed",
+  "publishable": true,
+  "n_total": 960,
+  "n_scored": 960,
+  "errors": [],
+  "gbrain_version": "0.60.793.0",
+  "gbrain_pin": "github:garrytan/gbrain#e463caf114003cae24ad9570b7064a32a6934c31",
+  "source_commits": {},
+  "resolved_config": {
+    "mode": "paid",
+    "stage": "counted",
+    "engine": "pglite-in-memory",
+    "caller": "operation handlers and src/core/questions/service.ts (pinQuestion, refreshQuestion, questionStatus) with OperationContext { remote: false, sourceId: default }; no injected chat",
+    "gate": "report-only",
+    "models": [
+      {
+        "model": "anthropic:claude-opus-5-5",
+        "role": "model under test"
+      },
+      {
+        "model": "particle:particle-1",
+        "role": "model under test"
+      },
+      {
+        "model": "openai:gpt-6.2-sol",
+        "role": "model under test"
+      },
+      {
+        "model": "google:gemini-4-neon",
+        "role": "model under test"
+      },
+      {
+        "model": "openai:gpt-6.2-astra",
+        "role": "judge",
+        "grades": [
+          "anthropic:claude-opus-5-5",
+          "particle:particle-1",
+          "google:gemini-4-neon"
+        ]
+      },
+      {
+        "model": "anthropic:claude-opus-5-5",
+        "role": "judge",
+        "grades": [
+          "openai:gpt-6.2-sol"
+        ]
+      }
+    ],
+    "model_config": "models.standing_questions set to the model under test per brain; refresh output cap at gbrain's default; gbrain defaults otherwise",
+    "max_output_tokens": null,
+    "particle_reasoning_effort": "high (provider_chat_options.particle.reasoningEffort)",
+    "wait_ms": 300000,
+    "judge": {
+      "rubric": "conflict-aware",
+      "prompt_sha256": "c8f349d0805e1ca35549c5e5338dd2eb23caa9a8d99c3db68b3d7f46d3f2c310",
+      "secondary_rubric": "single-answer",
+      "secondary_prompt_sha256": "992233441a979264fb6ce72e98eb4948aedd0dd3efae40f188b8361c3ac655b0",
+      "max_tokens": 8192,
+      "temperature_sent": null,
+      "route": "gbrain gateway chat, allowFallback false",
+      "retries": "one retry on unparseable output"
+    },
+    "seeds": [
+      31,
+      32,
+      33,
+      34,
+      35,
+      36,
+      37,
+      38,
+      39,
+      40
+    ],
+    "companies_per_seed": 24,
+    "generator_version": "pinned-questions-gen/1",
+    "calibration_sha256": {
+      "frontier_judge_check": "1154a10bf82b66e2355ec100b91d0662bb20c8a178b4f2edf18be084f3ffeded",
+      "frontier_stale_probes_primary": "e61a3c86b00cd3fa28a71d54759ad2da0de0ae2ed21428e1a090a3f11cbe37fa",
+      "frontier_panel_r138": "7062035c471bed7501a24723b7ada901f9119c5ed90742e48e21ad2bdf37c87f",
+      "particle_judge_check": "c0f489c413613d478a0b83ed76e971db10a0b9fc2b1baea1e671a83ee3a3e4de",
+      "particle_stale_probes_primary": "6af5d8c40145f9d4e18d21ee0af995dba9d6010204171505e8be77ed94efb8d4",
+      "particle_panel_r138": "f9a910d7f38441e85ef369caa9003a7012390316ae23a0180abdec05ba94a3f6"
+    },
+    "runner_source_sha256": {
+      "frontier": "65d80787d1091da03f3b549c1f8b45f21d3c9dffaecc8550161d2643a9a0bca4",
+      "particle_isolated": "22504f0c2b43203283c927e48c344f3a0a77f1e72dab9e73bda2d8d0e5081086"
+    },
+    "gbrain_overlay": null
+  },
+  "hashes": {
+    "ledger_seed_31": "ef68f4078baeb35ec341979bd6f6f7cd655ebd0a5b88ee24b38634fad7836760",
+    "ledger_seed_32": "6332663ef0a25d99bff28c56a1f2c658a51a16b218629d478bc235d819146013",
+    "ledger_seed_33": "6fde7f34bb8a0271f8b8909d4442e707dfa823124b027c376a5cd08d1ffc7042",
+    "ledger_seed_34": "1b93fbac86051ec5ff9c287a18841045f396523564cb4fec0d57948728a7206d",
+    "ledger_seed_35": "b1c1bc43833c45e9dbe52b71947f31a0c1a82e568da91ed02e2c0834adefe208",
+    "ledger_seed_36": "0e46bb7996a0a34b3d118bfd52843eac40c49d7ec9e9d0677f7223f8583de5dd",
+    "ledger_seed_37": "5baa2eb054669941c057940c0b796c376e7eca1618d5ccca317e35364a11ab70",
+    "ledger_seed_38": "d14736eaced6db6f779c86f6b42f420d58c8140a4e8c8c22a449ab126f88cfac",
+    "ledger_seed_39": "ab567a6e96c8e9e78b93a5e806f457648a248b986a10555e4e7d8adb8c66e217",
+    "ledger_seed_40": "926566b404a466e13656d94125759af060454b87f4abafa016f63cf68c7e2296"
+  },
+  "tokens_by_model": {
+    "anthropic:claude-opus-5-5": {
+      "pin_in": 615279,
+      "pin_out": 37234,
+      "refresh_in": 628970,
+      "refresh_out": 49595,
+      "judge_in": 337523,
+      "judge_out": 20148
+    },
+    "particle:particle-1": {
+      "pin_in": 477458,
+      "pin_out": 57603,
+      "refresh_in": 486217,
+      "refresh_out": 79353,
+      "judge_in": 335311,
+      "judge_out": 18760
+    },
+    "openai:gpt-6.2-sol": {
+      "pin_in": 452623,
+      "pin_out": 29045,
+      "refresh_in": 460590,
+      "refresh_out": 30319,
+      "judge_in": 451065,
+      "judge_out": 38502
+    },
+    "google:gemini-4-neon": {
+      "pin_in": 542024,
+      "pin_out": 122102,
+      "refresh_in": 551200,
+      "refresh_out": 184492,
+      "judge_in": 335636,
+      "judge_out": 20528
+    }
+  },
+  "relative_answer_cost": {
+    "basis": "model-only pin + refresh list-rate answer cost per primary-correct answer, excluding judge calls, normalized to anthropic:claude-opus-5-5 = 1.0000",
+    "opus_equals_one": {
+      "anthropic:claude-opus-5-5": 1,
+      "particle:particle-1": 0.0565,
+      "openai:gpt-6.2-sol": 0.3828,
+      "google:gemini-4-neon": 1.1735
+    }
+  },
+  "summary": {
+    "by_model": {
+      "anthropic:claude-opus-5-5": {
+        "questions": 240,
+        "judge_model": "openai:gpt-6.2-astra",
+        "first_correct": 1,
+        "refreshed_correct": 1,
+        "refreshed_secondary_correct": 0.9208333333333333,
+        "refreshed_secondary_scored": 240,
+        "refreshed_secondary_excluded": 0,
+        "contradiction_both_values_disclosed": 1,
+        "refreshed_excluded": 0,
+        "refreshed_judge_correct_on_text": 1,
+        "refreshed_correct_rule": 1,
+        "refresh_outcome": {
+          "published": 240
+        },
+        "answer_too_long": {
+          "pin": 0,
+          "refresh": 0,
+          "share": 0,
+          "over_bar": false
+        },
+        "pin_status": {
+          "published": 240
+        },
+        "refresh_status": {
+          "published": 240
+        },
+        "refresh_mode": {
+          "incremental": 120,
+          "full": 120
+        },
+        "by_mutation": {
+          "contradict_existing_page": {
+            "questions": 30,
+            "refreshed_correct": 1
+          },
+          "contradict_new_page": {
+            "questions": 30,
+            "refreshed_correct": 1
+          },
+          "edit_claim_fact": {
+            "questions": 30,
+            "refreshed_correct": 1
+          },
+          "edit_claim_page": {
+            "questions": 30,
+            "refreshed_correct": 1
+          },
+          "remove_source_page": {
+            "questions": 30,
+            "refreshed_correct": 1
+          },
+          "unrelated_edit_cited_page": {
+            "questions": 30,
+            "refreshed_correct": 1
+          },
+          "unrelated_edit_uncited_page": {
+            "questions": 30,
+            "refreshed_correct": 1
+          },
+          "unrelated_new_page": {
+            "questions": 30,
+            "refreshed_correct": 1
+          }
+        }
+      },
+      "particle:particle-1": {
+        "questions": 240,
+        "judge_model": "openai:gpt-6.2-astra",
+        "first_correct": 0.9916666666666667,
+        "refreshed_correct": 0.9958333333333333,
+        "refreshed_secondary_correct": 0.8125,
+        "refreshed_secondary_scored": 240,
+        "refreshed_secondary_excluded": 0,
+        "contradiction_both_values_disclosed": 0.9833333333333333,
+        "refreshed_excluded": 0,
+        "refreshed_judge_correct_on_text": 0.9958333333333333,
+        "refreshed_correct_rule": 0.9954545454545455,
+        "refresh_outcome": {
+          "published": 240
+        },
+        "answer_too_long": {
+          "pin": 0,
+          "refresh": 0,
+          "share": 0,
+          "over_bar": false
+        },
+        "pin_status": {
+          "published": 240
+        },
+        "refresh_status": {
+          "published": 240
+        },
+        "refresh_mode": {
+          "incremental": 120,
+          "full": 120
+        },
+        "by_mutation": {
+          "contradict_existing_page": {
+            "questions": 30,
+            "refreshed_correct": 0.9666666666666667
+          },
+          "contradict_new_page": {
+            "questions": 30,
+            "refreshed_correct": 1
+          },
+          "edit_claim_fact": {
+            "questions": 30,
+            "refreshed_correct": 1
+          },
+          "edit_claim_page": {
+            "questions": 30,
+            "refreshed_correct": 1
+          },
+          "remove_source_page": {
+            "questions": 30,
+            "refreshed_correct": 1
+          },
+          "unrelated_edit_cited_page": {
+            "questions": 30,
+            "refreshed_correct": 1
+          },
+          "unrelated_edit_uncited_page": {
+            "questions": 30,
+            "refreshed_correct": 1
+          },
+          "unrelated_new_page": {
+            "questions": 30,
+            "refreshed_correct": 1
+          }
+        }
+      },
+      "openai:gpt-6.2-sol": {
+        "questions": 240,
+        "judge_model": "anthropic:claude-opus-5-5",
+        "first_correct": 0.9958333333333333,
+        "refreshed_correct": 0.9416666666666667,
+        "refreshed_secondary_correct": 0.9708333333333333,
+        "refreshed_secondary_scored": 240,
+        "refreshed_secondary_excluded": 0,
+        "contradiction_both_values_disclosed": 0.43333333333333335,
+        "refreshed_excluded": 0,
+        "refreshed_judge_correct_on_text": 0.9416666666666667,
+        "refreshed_correct_rule": 1,
+        "refresh_outcome": {
+          "published": 240
+        },
+        "answer_too_long": {
+          "pin": 0,
+          "refresh": 0,
+          "share": 0,
+          "over_bar": false
+        },
+        "pin_status": {
+          "published": 240
+        },
+        "refresh_status": {
+          "published": 240
+        },
+        "refresh_mode": {
+          "incremental": 120,
+          "full": 120
+        },
+        "by_mutation": {
+          "contradict_existing_page": {
+            "questions": 30,
+            "refreshed_correct": 1
+          },
+          "contradict_new_page": {
+            "questions": 30,
+            "refreshed_correct": 1
+          },
+          "edit_claim_fact": {
+            "questions": 30,
+            "refreshed_correct": 1
+          },
+          "edit_claim_page": {
+            "questions": 30,
+            "refreshed_correct": 1
+          },
+          "remove_source_page": {
+            "questions": 30,
+            "refreshed_correct": 0.5333333333333333
+          },
+          "unrelated_edit_cited_page": {
+            "questions": 30,
+            "refreshed_correct": 1
+          },
+          "unrelated_edit_uncited_page": {
+            "questions": 30,
+            "refreshed_correct": 1
+          },
+          "unrelated_new_page": {
+            "questions": 30,
+            "refreshed_correct": 1
+          }
+        }
+      },
+      "google:gemini-4-neon": {
+        "questions": 240,
+        "judge_model": "openai:gpt-6.2-astra",
+        "first_correct": 1,
+        "refreshed_correct": 1,
+        "refreshed_secondary_correct": 0.8583333333333333,
+        "refreshed_secondary_scored": 240,
+        "refreshed_secondary_excluded": 0,
+        "contradiction_both_values_disclosed": 0.9833333333333333,
+        "refreshed_excluded": 0,
+        "refreshed_judge_correct_on_text": 1,
+        "refreshed_correct_rule": 1,
+        "refresh_outcome": {
+          "published": 240
+        },
+        "answer_too_long": {
+          "pin": 0,
+          "refresh": 0,
+          "share": 0,
+          "over_bar": false
+        },
+        "pin_status": {
+          "published": 240
+        },
+        "refresh_status": {
+          "published": 240
+        },
+        "refresh_mode": {
+          "incremental": 120,
+          "full": 120
+        },
+        "by_mutation": {
+          "contradict_existing_page": {
+            "questions": 30,
+            "refreshed_correct": 1
+          },
+          "contradict_new_page": {
+            "questions": 30,
+            "refreshed_correct": 1
+          },
+          "edit_claim_fact": {
+            "questions": 30,
+            "refreshed_correct": 1
+          },
+          "edit_claim_page": {
+            "questions": 30,
+            "refreshed_correct": 1
+          },
+          "remove_source_page": {
+            "questions": 30,
+            "refreshed_correct": 1
+          },
+          "unrelated_edit_cited_page": {
+            "questions": 30,
+            "refreshed_correct": 1
+          },
+          "unrelated_edit_uncited_page": {
+            "questions": 30,
+            "refreshed_correct": 1
+          },
+          "unrelated_new_page": {
+            "questions": 30,
+            "refreshed_correct": 1
+          }
+        }
+      }
+    },
+    "judge_agreement": {
+      "openai:gpt-6.2-astra": {
+        "n": 1399,
+        "excluded_ambiguous": 41,
+        "excluded_no_judge": 0,
+        "both": 1396,
+        "judge_only": 0,
+        "rule_only": 0,
+        "neither": 3,
+        "agreement": 1,
+        "kappa": 1
+      },
+      "anthropic:claude-opus-5-5": {
+        "n": 460,
+        "excluded_ambiguous": 20,
+        "excluded_no_judge": 0,
+        "both": 445,
+        "judge_only": 0,
+        "rule_only": 14,
+        "neither": 1,
+        "agreement": 0.9695652173913043,
+        "kappa": 0.1214188267394252
+      }
+    },
+    "judge_agreement_by_model": {
+      "anthropic:claude-opus-5-5": {
+        "n": 468,
+        "excluded_ambiguous": 12,
+        "excluded_no_judge": 0,
+        "both": 468,
+        "judge_only": 0,
+        "rule_only": 0,
+        "neither": 0,
+        "agreement": 1,
+        "kappa": null
+      },
+      "particle:particle-1": {
+        "n": 460,
+        "excluded_ambiguous": 20,
+        "excluded_no_judge": 0,
+        "both": 457,
+        "judge_only": 0,
+        "rule_only": 0,
+        "neither": 3,
+        "agreement": 1,
+        "kappa": 1
+      },
+      "openai:gpt-6.2-sol": {
+        "n": 460,
+        "excluded_ambiguous": 20,
+        "excluded_no_judge": 0,
+        "both": 445,
+        "judge_only": 0,
+        "rule_only": 14,
+        "neither": 1,
+        "agreement": 0.9695652173913043,
+        "kappa": 0.1214188267394252
+      },
+      "google:gemini-4-neon": {
+        "n": 471,
+        "excluded_ambiguous": 9,
+        "excluded_no_judge": 0,
+        "both": 471,
+        "judge_only": 0,
+        "rule_only": 0,
+        "neither": 0,
+        "agreement": 1,
+        "kappa": null
+      }
+    },
+    "comparisons": {
+      "particle:particle-1": {
+        "pairs": 240,
+        "only_a": 1,
+        "only_b": 0,
+        "rate_a": 1,
+        "rate_b": 0.9958333333333333,
+        "difference": -0.004166666666666667,
+        "difference_ci": [
+          -0.0125,
+          0
+        ],
+        "mcnemar_p": 1,
+        "holm_p": 1,
+        "significant": false,
+        "non_inferior": true
+      },
+      "openai:gpt-6.2-sol": {
+        "pairs": 240,
+        "only_a": 14,
+        "only_b": 0,
+        "rate_a": 1,
+        "rate_b": 0.9416666666666667,
+        "difference": -0.058333333333333334,
+        "difference_ci": [
+          -0.0875,
+          -0.029166666666666667
+        ],
+        "mcnemar_p": 0.00012207031250000005,
+        "holm_p": 0.00036621093750000016,
+        "significant": true,
+        "non_inferior": true
+      },
+      "google:gemini-4-neon": {
+        "pairs": 240,
+        "only_a": 0,
+        "only_b": 0,
+        "rate_a": 1,
+        "rate_b": 1,
+        "difference": 0,
+        "difference_ci": [
+          0,
+          0
+        ],
+        "mcnemar_p": 1,
+        "holm_p": 1,
+        "significant": false,
+        "non_inferior": true
+      }
+    },
+    "truncation": {
+      "bar": 0.05,
+      "models_over_bar": []
+    },
+    "tokens_per_call": {
+      "pin": {
+        "calls": 960,
+        "mean_input_tokens": 2174.358333333333,
+        "mean_output_tokens": 256.23333333333335
+      },
+      "refresh": {
+        "calls": 960,
+        "mean_input_tokens": 2215.601041666667,
+        "mean_output_tokens": 358.08229166666666
+      },
+      "judge": {
+        "scope": "primary conflict-aware judge calls (first + refreshed across 960 questions)",
+        "calls": 1920,
+        "mean_input_tokens": 540.5572916666666,
+        "mean_output_tokens": 29.682291666666668
+      },
+      "judge_secondary": {
+        "scope": "secondary single-answer bridge judge calls (refreshed across 960 questions; combined judge total = 2,880 calls)",
+        "calls": 960,
+        "mean_input_tokens": 439.234375,
+        "mean_output_tokens": 42.65416666666667
+      }
+    }
+  },
+  "judge_audit": {
+    "sol_remove_source_page": {
+      "mutation": "remove_source_page",
+      "model": "openai:gpt-6.2-sol",
+      "judge": "anthropic:claude-opus-5-5",
+      "primary_correct": 16,
+      "secondary_correct": 27,
+      "rule_correct": 30,
+      "total": 30,
+      "note": "All 14 primary misses are identical 3-sentence omissions of the deleted chief executive where deterministic rule grading passed 30/30 and the same judge marked 16/30 correct and 14/30 missing; openai:gpt-6.2-astra graded 90/90 identical omissions from Opus, Neon, and Particle as correct."
+    },
+    "particle_single_miss": {
+      "seed": 36,
+      "company": "companies/drazi",
+      "mutation": "contradict_existing_page",
+      "model": "particle:particle-1",
+      "judge": "openai:gpt-6.2-astra",
+      "expected_ceo": "Fibil Gredind",
+      "answered_ceo_sentence": "Fibili Gredind is the chief executive of Drazi.",
+      "note": "Genuine 1-character spelling error on the synthetic CEO name; city contradiction disclosure, flagship, and founding year were all correct."
+    }
+  },
+  "rows_file": "records/track1b-paid-counted-rows.ndjson"
+}

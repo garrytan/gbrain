@@ -16,7 +16,7 @@ import { isCapStop, openBudgetItem } from '../../eval/runner/refresh-barrier/led
 import { buildFixtureBrain, useFixtureTransports } from '../../eval/runner/live-recall/run.ts';
 import { ANSWER_TOOL, PROMPTS, SUMMARY_TOOL, citedSlugs, judgeEpisode, openReader, runEpisode, type AnswerRecord, type EpisodeContext, type Task } from '../../eval/runner/live-recall/task-arms.ts';
 import { JUDGE_SYSTEM, LABELLERS, VERDICT_TOOL, assertJudge, derive, judgeFor, parseVerdict, secondJudgeFor } from '../../eval/runner/live-recall/task-judge.ts';
-import { PUBLIC_NOTE, redactTaskMarkdown, redactTaskScorecard } from '../../eval/runner/live-recall/redact-scorecard.ts';
+import { PUBLIC_NOTE, redactScorecardFiles, redactTaskMarkdown, redactTaskScorecard } from '../../eval/runner/live-recall/redact-scorecard.ts';
 import { JUDGE_CHECK_SCHEMA, SEED, TRUNCATION_CAP, buildTaskScorecard, renderTaskMarkdown, checkOutbound, exactClusterSignFlip, goldClusterSummary, goldClusters, judgeCheck, mdd, primaryMdd, taskNeedles, validateTaskScorecard } from '../../eval/runner/live-recall/task-scorecard.ts';
 import { clusteredPairedDelta, exactMcNemar } from '../../eval/runner/stats/paired.ts';
 import {
@@ -334,9 +334,12 @@ describe('phase 2 privacy posture on the fixture (keyless)', () => {
     } finally { await open.close(); }
   }, 120_000);
 
-  test('B\'s tools are gbrain\'s query, search and get_page, with expansion, images and source ids removed', () => {
+  test('B\'s tools are gbrain\'s query, search and get_page, with expansion, images, source ids and meta overrides removed', async () => {
     expect(reader.tools.map(t => t.name).sort()).toEqual(['get_page', 'query', 'search']);
-    for (const t of reader.tools) for (const k of ['expand', 'image', 'image_mime', 'source_id', 'source_ids']) expect(Object.keys((t.input_schema as any).properties)).not.toContain(k);
+    for (const t of reader.tools) for (const k of ['expand', 'image', 'image_mime', 'source_id', 'source_ids', 'include_meta', '_meta']) expect(Object.keys((t.input_schema as any).properties)).not.toContain(k);
+    const r = await reader.call('query', { query: 'roadmap', include_meta: false, _meta: { include_meta: false } });
+    expect(r.isError).toBe(false);
+    expect(r.metaMissing).toBe(false);
   });
 
   test('freeze reports the gold pages reachable from the reader\'s source, and a gold page only in another source aborts it with nothing written', async () => {
@@ -1294,6 +1297,111 @@ describe('phase 2 judge check (R78)', () => {
     expect([md[2], md.includes('## Judges'), md.includes('## Judges and cost'), md.some(l => l.startsWith('Model calls '))]).toEqual([PUBLIC_NOTE, true, false, false]);
     expect(md.find(l => l.startsWith('| Form | Arm | Model |'))).toBe('| Form | Arm | Model | Counted | Excluded | Correct % | Grounded % | Abstained % | Confidently wrong % | Gold seen / opened / cited |');
     expect(() => redactTaskMarkdown(full + '\nTotal $3.0000')).toThrow('a dollar figure is left outside the cost-per-correct table');
+  });
+
+  test('redact-scorecard strips private grep export metadata, spend/caps, and legacy Wintermute labels; task-scorecard names actual evaluated arms and Owner audit', () => {
+    const tasks = Array.from({ length: 6 }, (_, i) => ({ id: 't' + i, type: 'topic', gold_found_by: 'unknown' })) as any;
+    const mkCard = (arms: ('A' | 'B' | 'C' | 'D' | 'grep')[]) => buildTaskScorecard({
+      tasks, forms: ['paraphrase'], arms, models: ['claude-opus-5-5', 'particle-1'],
+      identity: { budget_usd: 150, final_cap_usd: 150, cap_extensions: 0, effort: 'medium', arms, models: ['claude-opus-5-5', 'particle-1'] },
+      stop: null, ledger_usd: 12.34, audit: null,
+      records: tasks.flatMap((t: any) => arms.flatMap(arm => ['claude-opus-5-5', 'particle-1'].flatMap(m => [
+        answer(t.id, arm, m),
+        verdict('judge', ['paraphrase', t.id, arm, m].join('|'), 'gpt-6-astra', true),
+      ]))),
+      task_summary: { submitted: 6, kept_at_freeze: 6, dropped_unreachable: 0, gold_missing_at_run: 0, sha_prefix: '0'.repeat(12), n_frozen: 6 },
+      custody: { readonly_verified_start: true, readonly_verified_end: true, guard_refusals: { insert: 3 }, export_file_count: 42, export_bytes: 98765, export_sha256: 'a'.repeat(64), export_deleted: true },
+    });
+
+    const grepCard = mkCard(['grep']);
+    const grepWithTopCopy = { ...grepCard, export_file_count: 42, export_bytes: 98765, export_sha256: 'a'.repeat(64) };
+    const pub = redactTaskScorecard(grepWithTopCopy);
+    const pubJson = JSON.stringify(pub);
+    expect(() => validateTaskScorecard(pub)).not.toThrow();
+    for (const k of ['export_file_count', 'export_bytes', 'export_sha256', 'budget_usd', 'final_cap_usd', 'cap_extensions', 'ledger_usd', 'model_calls_usd', 'cost_usd']) {
+      expect(pubJson).not.toContain('"' + k + '"');
+    }
+    expect(pub.custody.export_deleted).toBe(true);
+    expect(pubJson.toLowerCase()).not.toContain('wintermute');
+    expect(() => redactTaskScorecard({ ...grepCard, judge_check: { export_file_count: 1 } })).toThrow('private export metadata left in the public scorecard');
+    expect(() => redactTaskScorecard({ ...grepCard, judge_check: { note: 'Wintermute' } })).toThrow('box name left in the public scorecard');
+
+    const fullMd = renderTaskMarkdown(grepCard);
+    expect(fullMd).toContain('Second judge (claude-opus-5-5 on particle-1 rows of grep, paraphrase):');
+    expect(fullMd).toContain('Owner audit: not run.');
+    expect(fullMd.toLowerCase()).not.toContain('wintermute');
+    expect(fullMd).toContain('grep export 42 files (98765 bytes, sha256 aaaaaaaaaaaa, deleted true)');
+
+    const pubMd = redactTaskMarkdown(fullMd, pub);
+    expect(pubMd).toContain('Second judge (claude-opus-5-5 on particle-1 rows of grep, paraphrase):');
+    expect(pubMd).toContain('Owner audit: not run.');
+    expect(pubMd).toContain('Custody: read-only verified at start true, at end true; guard refusals {"insert":3}; AI refusals {}; grep export deleted true.');
+    for (const forbidden of ['42 files', '98765 bytes', 'aaaaaaaaaaaa', 'export_file_count', 'export_bytes', 'export_sha256', 'Wintermute', 'wintermute', '$12.3400']) {
+      expect(pubMd).not.toContain(forbidden);
+    }
+    // Redacting an already-public markdown is idempotent and matches rendering from the redacted JSON.
+    expect(redactTaskMarkdown(pubMd, pub)).toBe(pubMd);
+    expect(redactTaskMarkdown(renderTaskMarkdown(pub), pub)).toBe(pubMd);
+
+    // Legacy box markdown carrying "B, C and D" and "Wintermute audit:" is scrubbed cleanly.
+    const legacyMd = fullMd
+      .replace('on particle-1 rows of grep, paraphrase', 'on particle-1 rows of B, C and D, paraphrase')
+      .replace('Owner audit: not run.', 'Wintermute audit: not run.');
+    expect(redactTaskMarkdown(legacyMd, pub)).toBe(pubMd);
+
+    // Second-judge arm formatting matches every combination of evaluated arms, and prints "not run" when no eligible rows exist.
+    expect(renderTaskMarkdown(mkCard(['A', 'B', 'C', 'D']))).toContain('on particle-1 rows of B, C and D, paraphrase');
+    expect(renderTaskMarkdown(mkCard(['B', 'grep']))).toContain('on particle-1 rows of B and grep, paraphrase');
+    expect(renderTaskMarkdown(mkCard(['A']))).toContain('Second judge: not run. Owner audit: not run.');
+    const exactOnly = buildTaskScorecard({
+      tasks, forms: ['exact'], arms: ['grep'], models: ['claude-opus-5-5', 'particle-1'],
+      identity: { forms: ['exact'], arms: ['grep'], models: ['claude-opus-5-5', 'particle-1'], second_judge_model: 'claude-opus-5-5' },
+      stop: null, ledger_usd: 1, audit: null,
+      records: [answer(tasks[0]!.id, 'grep', 'particle-1')],
+      task_summary: { submitted: 1, kept_at_freeze: 1, dropped_unreachable: 0, gold_missing_at_run: 0, sha_prefix: '0'.repeat(12), n_frozen: 1 },
+      custody: { readonly_verified_start: true, readonly_verified_end: true, guard_refusals: {} },
+    });
+    expect(renderTaskMarkdown(exactOnly)).toContain('Second judge: not run. Owner audit: not run.');
+    const opusOnly = buildTaskScorecard({
+      tasks, forms: ['paraphrase'], arms: ['grep'], models: ['claude-opus-5-5'],
+      identity: { forms: ['paraphrase'], arms: ['grep'], models: ['claude-opus-5-5'], second_judge_model: 'claude-opus-5-5' },
+      stop: null, ledger_usd: 1, audit: null,
+      records: [answer(tasks[0]!.id, 'grep', 'claude-opus-5-5')],
+      task_summary: { submitted: 1, kept_at_freeze: 1, dropped_unreachable: 0, gold_missing_at_run: 0, sha_prefix: '0'.repeat(12), n_frozen: 1 },
+      custody: { readonly_verified_start: true, readonly_verified_end: true, guard_refusals: {} },
+    });
+    expect(renderTaskMarkdown(opusOnly)).toContain('Second judge: not run. Owner audit: not run.');
+
+    // File-level CLI entrypoint accepts full legacy-rendered scorecards (cost present + Wintermute/B,C,D labels),
+    // accepts already-redacted public pairs idempotently, and rejects tampered Markdown on both cost-present and cost-absent inputs.
+    const tmp = mkdtempSync(join(tmpdir(), 'lr-redact-cli-'));
+    try {
+      const fullJsonPath = join(tmp, 'full.json');
+      const legacyMdPath = join(tmp, 'legacy.md');
+      const out1 = join(tmp, 'out1');
+      writeFileSync(fullJsonPath, JSON.stringify(grepCard, null, 2) + '\n');
+      writeFileSync(legacyMdPath, legacyMd);
+      const shas1 = redactScorecardFiles(fullJsonPath, legacyMdPath, out1);
+      expect(readFileSync(join(out1, 'scorecard.md'), 'utf8')).toBe(pubMd);
+      expect(JSON.parse(readFileSync(join(out1, 'scorecard.json'), 'utf8'))).toEqual(pub);
+
+      // Re-running on the already-redacted public pair is byte-identical.
+      const out2 = join(tmp, 'out2');
+      const shas2 = redactScorecardFiles(join(out1, 'scorecard.json'), join(out1, 'scorecard.md'), out2);
+      expect(shas2.publicJsonSha).toBe(shas1.publicJsonSha);
+      expect(shas2.publicMdSha).toBe(shas1.publicMdSha);
+
+      // Tampering a metric fails closed on BOTH cost-present and cost-absent inputs.
+      const tamperedFullMd = join(tmp, 'tampered-full.md');
+      writeFileSync(tamperedFullMd, legacyMd.replace('100.0', '99.9'));
+      expect(() => redactScorecardFiles(fullJsonPath, tamperedFullMd, join(tmp, 'out-bad1'))).toThrow('not what this repository renders');
+
+      const tamperedPubMd = join(tmp, 'tampered-pub.md');
+      writeFileSync(tamperedPubMd, pubMd.replace('100.0', '99.9'));
+      expect(() => redactScorecardFiles(join(out1, 'scorecard.json'), tamperedPubMd, join(tmp, 'out-bad2'))).toThrow('not what this repository renders');
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 
   test('tasks that share a gold page are one resampling unit in every interval and p-value', () => {

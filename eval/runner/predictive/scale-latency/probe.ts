@@ -194,7 +194,7 @@ export async function probeLatency(o: ProbeOptions): Promise<Scorecard> {
     const t0 = performance.now();
     let failed: boolean;
     try {
-      const r = await invocation.withAIInvocationGuard(guard, () => dispatch.dispatchToolCall(o.engine, TOOL[op], params, { remote, transport: 'stdio', sourceId, metaHook }));
+      const r = await invocation.withAIInvocationGuard(guard, () => dispatch.dispatchToolCall(o.engine, TOOL[op], params, { remote, transport: 'stdio', sourceId, metaHook, includeMeta: true }));
       failed = r?.isError === true;
     } catch {
       failed = true;

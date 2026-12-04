@@ -117,6 +117,31 @@ describe('build and probe on in-process PGLite (keyless)', () => {
       }
     });
   }, 300_000);
+
+  test('remote retrieval instrumentation records keyword timeout fall-opens through metaHook', async () => {
+    await withHermeticEnv('scale-latency-fallopen-test', async () => {
+      const transports = await useScaleTransports(gut);
+      const engine = await openScaleEngine(gut, { kind: 'pglite' });
+      try {
+        const checkpointPath = join(tmp(), 'checkpoint.json');
+        await buildScaleBrain({ gut, engine, pages: 8, batchSize: 8, embeddingDim: transports.embedding_dim, checkpointPath });
+        const origSearchKeyword = engine.searchKeyword.bind(engine);
+        engine.searchKeyword = async () => {
+          throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
+        };
+        try {
+          const card = await probeLatency({ gut, engine, engineKind: 'pglite', transports, pagesLoaded: 8, n: 2, syncN: 1, warmup: 0 });
+          expect(card.statement_timeout_fall_opens).toBeGreaterThan(0);
+          expect(card.degraded_stages.keyword_arm_failed).toBeGreaterThan(0);
+        } finally {
+          engine.searchKeyword = origSearchKeyword;
+        }
+      } finally {
+        transports.reset();
+        await engine.disconnect();
+      }
+    });
+  }, 120_000);
 });
 
 describe('Ubicloud lifecycle (J1) with a fake client', () => {

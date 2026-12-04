@@ -31,6 +31,8 @@ export { GREP_PROMPT, GREP_TOOLS, GrepArm, type GrepArmOptions };
 export const ARMS = ['A', 'B', 'C', 'D'] as const;
 export const ALL_ARMS = ['A', 'B', 'C', 'D', 'grep'] as const;
 export type TaskArm = (typeof ALL_ARMS)[number];
+/** The descriptive second judge reads particle-1's paraphrase rows of these arms. */
+export const SECOND_JUDGE_ARMS: readonly TaskArm[] = ['B', 'C', 'D', 'grep'];
 export const FORMS = ['paraphrase', 'exact'] as const;
 export type TaskForm = (typeof FORMS)[number];
 export const TOOL_NAMES = ['query', 'search', 'get_page'] as const;
@@ -38,7 +40,7 @@ export const TOOL_NAMES = ['query', 'search', 'get_page'] as const;
  * Parameters removed from gbrain's tool definitions: expansion is forced off, images are out of scope, and every call
  * stays in the reader's own source.
  */
-const DROPPED_PARAMS = ['expand', 'image', 'image_mime', 'source_id', 'source_ids'];
+const DROPPED_PARAMS = ['expand', 'image', 'image_mime', 'source_id', 'source_ids', 'include_meta', '_meta'];
 export const EFFORT = 'medium';
 export const MAX_TURNS = 12;
 export const MAX_OUTPUT_TOKENS = 8192;
@@ -186,7 +188,7 @@ export async function openReader(gut: GbrainUnderTest, engine: any, rerankerEnab
     };
     let r: { content?: Array<{ type: string; text?: string }>; isError?: boolean; _meta?: Record<string, any> };
     try {
-      r = await guarded(refused, () => dispatch.dispatchToolCall(engine, name, params, { remote: true, transport: 'stdio', sourceId, metaHook }));
+      r = await guarded(refused, () => dispatch.dispatchToolCall(engine, name, params, { remote: true, transport: 'stdio', sourceId, metaHook, includeMeta: true }));
     } catch (e) {
       if (e instanceof HarnessError || (e as Error).name === 'BudgetExceededError') throw e;
       return { text: 'Error: ' + (e as Error).message, isError: true, degraded: [], metaMissing: false, aiRefused: refused };
@@ -202,7 +204,7 @@ export async function openReader(gut: GbrainUnderTest, engine: any, rerankerEnab
     return r.isError || !r.text.includes('"slug"') ? null : r.text;
   };
   const chunkCount = async (slug: string) => {
-    const r = await guarded([], () => dispatch.dispatchToolCall(engine, 'get_chunks', { slug }, { remote: true, transport: 'stdio', sourceId })) as { content?: Array<{ text?: string }>; isError?: boolean; _meta?: Record<string, any> };
+    const r = await guarded([], () => dispatch.dispatchToolCall(engine, 'get_chunks', { slug }, { remote: true, transport: 'stdio', sourceId, includeMeta: true })) as { content?: Array<{ text?: string }>; isError?: boolean; _meta?: Record<string, any> };
     checkAccess(r);
     return r.isError ? 0 : ((r.content ?? []).map(c => c.text ?? '').join('\n').match(/"chunk_index"/g) ?? []).length;
   };
@@ -210,7 +212,7 @@ export async function openReader(gut: GbrainUnderTest, engine: any, rerankerEnab
     if (typeof visibility.privatePagesFilterFragment !== 'function') return 'none';
     const [row] = await engine.executeRaw('SELECT p.slug FROM pages p WHERE p.source_id = $1 AND p.deleted_at IS NULL AND NOT (' + visibility.privatePagesFilterFragment('p') + ') ORDER BY p.slug LIMIT 1', [sourceId]) as Array<{ slug: string }>;
     if (!row) return 'none';
-    const r = await guarded([], () => dispatch.dispatchToolCall(engine, 'get_page', { slug: row.slug }, { remote: true, transport: 'stdio', sourceId })) as { content?: Array<{ type: string; text?: string }>; isError?: boolean; _meta?: Record<string, any> };
+    const r = await guarded([], () => dispatch.dispatchToolCall(engine, 'get_page', { slug: row.slug }, { remote: true, transport: 'stdio', sourceId, includeMeta: true })) as { content?: Array<{ type: string; text?: string }>; isError?: boolean; _meta?: Record<string, any> };
     try {
       checkAccess(r);
     } catch (e) {

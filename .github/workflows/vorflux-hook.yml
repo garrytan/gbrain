@@ -5,10 +5,11 @@
 # when such a pull request is merged or closed. Nothing else starts a runner.
 #
 # It never checks out or runs pull-request code, and the job has no token
-# permissions. issue_comment and pull_request_target run in the base
-# repository's context, so they ring for fork pull requests too. GitHub gives
-# review and review-comment events the secret only for branches in this
-# repository, so those two ring only for such branches.
+# permissions. issue_comment runs in the base repository's context, so it rings
+# for fork pull requests too. GitHub gives pull_request (closed),
+# pull_request_review, and pull_request_review_comment events the secret only
+# for branches in this repository, so those three ring only for branches in
+# this repository.
 name: vorflux-hook
 
 on:
@@ -18,7 +19,7 @@ on:
     types: [submitted]
   pull_request_review_comment:
     types: [created]
-  pull_request_target: # zizmor: ignore[dangerous-triggers] closed only; no checkout, no PR code, no token permissions
+  pull_request:
     types: [closed]
 
 permissions: {}
@@ -39,8 +40,9 @@ jobs:
         && github.event.comment.user.login == 'capy-ai[bot]'
         && github.event.pull_request.head.repo.full_name == github.repository
         && contains(github.event.pull_request.labels.*.name, 'vorflux'))
-      || (github.event_name == 'pull_request_target'
+      || (github.event_name == 'pull_request'
         && github.event.action == 'closed'
+        && github.event.pull_request.head.repo.full_name == github.repository
         && contains(github.event.pull_request.labels.*.name, 'vorflux'))
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -69,7 +71,7 @@ jobs:
           case "$EVENT_NAME" in
             issue_comment|pull_request_review_comment) event=comment; key="$EVENT_NAME/$COMMENT_ID" ;;
             pull_request_review) event=review; key="$EVENT_NAME/$REVIEW_ID" ;;
-            pull_request_target)
+            pull_request)
               if [ "$MERGED" = true ]; then event=merged; key="merged/$MERGE_SHA"; else event=closed; key="closed/$CLOSED_AT"; fi ;;
             *) echo "::error::Unexpected event $EVENT_NAME"; exit 1 ;;
           esac

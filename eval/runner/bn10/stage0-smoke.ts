@@ -25,7 +25,7 @@ import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { BudgetRun, closeRun, initLedger, ledgerStatus } from '../budget-ledger.ts';
 import { decideError } from '../decisions/errors.ts';
-import { resolveGbrainUnderTest } from '../gbrain-under-test.ts';
+import { gbrainSpecFrom, productIdentityFor, resolveGbrainUnderTest } from '../gbrain-under-test.ts';
 import { fetchDataset, type Corpus, type MemoryQuestion } from '../memory-qa/corpus.ts';
 import type { AnswerRecord, JudgmentRecord } from '../memory-qa/records.ts';
 import { DEFAULT_ROUTE_CAPS, keylessKeys, keylessUpstream, MeteringProxy } from '../metering-proxy.ts';
@@ -49,6 +49,22 @@ export const STAGE0_DEFAULT_CAP_USD = 22;
 
 const FRONT = ['bun', 'eval/runner/bn10/stage0-smoke.ts'];
 const REPO_ROOT = resolve(import.meta.dir, '../../..');
+const PIN_PAGE_RE = /^This repository installs gbrain v(\d+(?:\.\d+)+) \(\[`[0-9a-f]{9}`\]\(https:\/\/github\.com\/garrytan\/gbrain\/tree\/([0-9a-f]{40})\)\)/m;
+
+/** Fail closed if node_modules/gbrain is stale relative to docs/gbrain-under-test.md + package.json before keyless pin alignment. */
+export function verifiedInstalledGbrainIdentity(
+  id: ReturnType<typeof productIdentityFor>,
+  pinPageText = readFileSync(join(REPO_ROOT, 'docs/gbrain-under-test.md'), 'utf8'),
+): ReturnType<typeof productIdentityFor> {
+  if (id.loaded_git_head) return id;
+  const m = PIN_PAGE_RE.exec(pinPageText);
+  if (!m) throw new Error('keyless Stage-0 could not parse docs/gbrain-under-test.md pin line to verify installed node_modules/gbrain');
+  const [, pinnedVersion, pinnedSha] = m;
+  if (!id.declared_sha || id.declared_sha !== pinnedSha || !id.version || id.version !== pinnedVersion) {
+    throw new Error(`stale node_modules/gbrain: installed v${id.version ?? 'unknown'} (declared ${id.declared_sha?.slice(0, 9) ?? 'missing'}) does not match pinned v${pinnedVersion} (${pinnedSha!.slice(0, 9)}); run bun install`);
+  }
+  return id;
+}
 const GBRAIN_TOOL_SET = new Set<string>(GBRAIN_AGENT_F6_TOOLS);
 
 /** Window-bound SQLite ledger path for paid Stage-0 runs: retries or fresh --out directories for the same granted window share one cumulative cap. */
@@ -818,9 +834,37 @@ export async function runStage0(opts: RunStage0Options): Promise<Stage0Report> {
     };
     writeFileSync(join(outDir, STAGE0_META_FILE), JSON.stringify(meta, null, 2) + '\n');
 
+    // Keep GBRAIN_UNDER_TEST env overlays resolved inside systemFor (after metering() scrubs real provider keys on paid runs).
     const gbrainOverride = opts.gbrain ? resolveGbrainUnderTest(opts.gbrain) : undefined;
+    const hasExplicitGbrain = Boolean(opts.gbrain ?? gbrainSpecFrom(process.argv));
+    const keylessInstalledIdentity = opts.keyless && !hasExplicitGbrain
+      ? verifiedInstalledGbrainIdentity(productIdentityFor(resolveGbrainUnderTest(null)))
+      : null;
     const runOne = async (def: CellDefinition, sub: string) => {
-      const cellDef = opts.keyless ? { ...def, selection: { kind: 'all' as const }, only_conversations: undefined } : def;
+      let cellDef = def;
+      if (opts.keyless) {
+        const installedSha = keylessInstalledIdentity ? (keylessInstalledIdentity.loaded_git_head ?? keylessInstalledIdentity.declared_sha) : null;
+        const keylessPinPatch = keylessInstalledIdentity && def.system === 'gbrain-defaults'
+          ? {
+              ...(keylessInstalledIdentity.version && installedSha
+                ? { gbrain_build: { release: `v${keylessInstalledIdentity.version}`, commit: installedSha } }
+                : {}),
+              ...(def.launch
+                ? {
+                    launch: {
+                      ...def.launch,
+                      env: {
+                        ...def.launch.env,
+                        ...(installedSha ? { GBRAIN_SHA: installedSha } : {}),
+                        ...(keylessInstalledIdentity.package_sha256 ? { GBRAIN_PACKAGE_SHA256: keylessInstalledIdentity.package_sha256 } : {}),
+                      },
+                    },
+                  }
+                : {}),
+            }
+          : {};
+        cellDef = { ...def, ...keylessPinPatch, selection: { kind: 'all' as const }, only_conversations: undefined };
+      }
       await runCell(cellDef, {
         out: join(outDir, sub),
         limit: resolvedLimit,

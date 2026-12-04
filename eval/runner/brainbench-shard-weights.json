@@ -1,5 +1,5 @@
 {
-  "source": "Seconds per offline category, measured in the ci checks job of run 40000004320 (attempt 2, ubuntu-latest, BRAINBENCH_CONCURRENCY=2, 2026-10-23). N15 was measured before its first CI run on a 4-CPU Capy cloud machine (2026-11-01, four solo runs of 5.0 to 5.5 s, rounded up to 6). pinned-questions was measured the same way before its first CI run (2026-11-24, one solo run of 41.0 s, rounded up to 42). person-isolation-ci was measured before its first CI run on a 4-CPU Capy cloud machine (2026-11-25, one solo run: 164 s in process and 196 s over HTTP, 360 s in all, rounded up to 365). ontology-sql-ci was measured in its first CI run (brainbench shard 1/3 of run 46308754190, 2026-11-29: 9 s). people-merge-round-trip and swap-plan-adversary were measured before their first CI run on a 4-CPU Capy cloud machine (2026-11-29, one solo run each through all.ts --only: 16.6 s and 3.9 s, rounded up to 20 and 5). Refresh after a category's runtime changes; a category missing here fails test/eval/brainbench-shards.test.ts.",
+  "source": "Seconds per offline category, measured in the ci checks job of run 40000004320 (attempt 2, ubuntu-latest, BRAINBENCH_CONCURRENCY=2, 2026-10-23). N15 was measured before its first CI run on a 4-CPU Capy cloud machine (2026-11-01, four solo runs of 5.0 to 5.5 s, rounded up to 6). pinned-questions was measured the same way before its first CI run (2026-11-24, one solo run of 41.0 s, rounded up to 42). person-isolation-ci was measured before its first CI run on a 4-CPU Capy cloud machine (2026-11-25, one solo run: 164 s in process and 196 s over HTTP, 360 s in all, rounded up to 365). ontology-sql-ci was measured in its first CI run (brainbench shard 1/3 of run 46308754190, 2026-11-29: 9 s). bitter-lesson-memory-ci was measured before its first CI run on a 4-CPU Capy cloud machine (2026-12-02, solo run through all.ts --only: 14.8 s, rounded up to 16). people-merge-round-trip and swap-plan-adversary were measured before their first CI run on a 4-CPU Capy cloud machine (2026-11-29, one solo run each through all.ts --only: 16.6 s and 3.9 s, rounded up to 20 and 5). Refresh after a category's runtime changes; a category missing here fails test/eval/brainbench-shards.test.ts.",
   "seconds": {
     "1": 9,
     "2": 1,
@@ -16,6 +16,7 @@
     "24": 6,
     "27": 15,
     "ontology-sql-ci": 9,
+    "bitter-lesson-memory-ci": 16,
     "28": 44,
     "34": 1,
     "36": 10,

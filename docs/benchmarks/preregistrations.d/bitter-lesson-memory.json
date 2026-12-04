@@ -1,0 +1,212 @@
+{
+  "schema_version": 1,
+  "experiments": [
+    {
+      "id": "bitter-lesson-memory",
+      "preregistration": "docs/benchmarks/2026-12-02-bitter-lesson-memory-preregistration.md",
+      "results": [
+        "docs/benchmarks/bitter-lesson-memory/**",
+        "docs/benchmarks/2026-12-02-bitter-lesson-memory.md"
+      ],
+      "results_page": "docs/benchmarks/2026-12-02-bitter-lesson-memory.md",
+      "registered": "2026-12-02",
+      "paid_tier": "over-500",
+      "decision": [
+        {
+          "if": "gbrain-f6 beats gbrain-raw on C5a (equal-weighted S1,S2,S3,S4,S6,S8; Holm-Bonferroni FWER <= 0.05) or L1+L2-full beats L2-hybrid on C2a (S3+S4 aliases and supersession) without losing C2b (S8 unanticipated details)",
+          "then": "Keep write-time compilation and structured fact timelines as the recommended gbrain architecture and publish the stratum-level breakdown of where compiled memory adds value and where raw-log fallback covers S8"
+        },
+        {
+          "if": "L2-hybrid or gbrain-raw beats or matches compiled arms within Delta_NI on C2a (12.34 pp) and C5a (8.81 pp), or L2-hybrid wins C1 (S2) while compiled memory degrades C2b (S8)",
+          "then": "Prioritize faster raw-log hybrid search, chunk delivery, and thinner optional indexes in gbrain over heavier LLM write-time extraction and publish the finding plainly"
+        },
+        {
+          "if": "gbrain-f6 trails L1+L2-full on descriptive bridge C5b (S3/S4) or degrades on S7 stale-compiled-index vs fresh-raw-log probes",
+          "then": "File reproducible temporal-extraction or staleness-retrieval fixtures to gbrain and run one bounded Why-null diagnostic cycle before tuning"
+        },
+        {
+          "if": "Stage-0b dev headroom exceeds the 75% baseline ceiling or counted contrasts remain inconclusive with intervals wider than Delta_NI",
+          "then": "Harden dev world difficulty once prior to counted launch, or publish the final counted estimate as inconclusive without claiming equivalence"
+        }
+      ],
+      "arms": [
+        "baseline-none",
+        "baseline-full-context",
+        "L2-sql",
+        "L2-hybrid",
+        "L1-no-L2",
+        "L1+L2-pointers",
+        "L1+L2-full",
+        "gbrain-raw",
+        "gbrain-f6"
+      ],
+      "models": [
+        {
+          "model": "claude-opus-5-5",
+          "role": "under-test"
+        },
+        {
+          "model": "gpt-6.2-sol",
+          "role": "under-test"
+        },
+        {
+          "model": "gemini-4-neon",
+          "role": "under-test"
+        },
+        {
+          "model": "particle:particle-1",
+          "role": "under-test"
+        },
+        {
+          "model": "claude-haiku-5-5",
+          "role": "under-test"
+        },
+        {
+          "model": "gpt-6-luna",
+          "role": "under-test"
+        },
+        {
+          "model": "gpt-6.1-terra",
+          "role": "under-test"
+        },
+        {
+          "model": "claude-opus-5-5",
+          "role": "extractor"
+        },
+        {
+          "model": "claude-haiku-5-5",
+          "role": "extractor"
+        },
+        {
+          "model": "voyage-4",
+          "role": "embedder"
+        },
+        {
+          "model": "rerank-3-lite",
+          "role": "embedder"
+        },
+        {
+          "model": "grok-4.7",
+          "role": "simulator"
+        },
+        {
+          "model": "gpt-6.2-astra",
+          "role": "judge"
+        },
+        {
+          "model": "gemini-4-neon",
+          "role": "judge"
+        },
+        {
+          "model": "claude-opus-5-5",
+          "role": "judge"
+        },
+        {
+          "model": "gemini-4-carbon",
+          "role": "judge"
+        },
+        {
+          "model": "grok-4.7",
+          "role": "judge"
+        }
+      ],
+      "pilots": [
+        {
+          "arm": "baseline-none",
+          "max_budget_fraction": 0.0833,
+          "part_under_test_ran": "Dev worlds blm-dev01..02 (2/24 = 8.3% of counted worlds): verifies zero memory tools attached and establishes parametric baseline floor below 75% ceiling",
+          "judge_passes": "Deterministic typed scorer on S1-S6 plus shared per-arm R138 3-family model-panel check (>= 100 blind outputs per judge, kappa >= 0.6, cant_tell <= 15%) on S8 free-text paraphrases",
+          "units_supplied_at_rate": "All 72 dev questions (2 worlds x 36) supply cleanly for all four primary models"
+        },
+        {
+          "arm": "baseline-full-context",
+          "max_budget_fraction": 0.0833,
+          "part_under_test_ran": "Dev worlds blm-dev01..02 (2/24 = 8.3%): verifies rendered corpus prompt stays under 268K tokens, shared-prefix prompt caching activates, and full-context answers complete without truncation",
+          "judge_passes": "Deterministic typed scorer on S1-S6 plus shared per-arm R138 3-family model-panel check (>= 100 blind outputs per judge, kappa >= 0.6, cant_tell <= 15%) on S8 free-text paraphrases",
+          "units_supplied_at_rate": "All 72 dev questions supply cleanly across all four primary models with zero context-overflow rejections"
+        },
+        {
+          "arm": "L2-sql",
+          "max_budget_fraction": 0.0833,
+          "part_under_test_ran": "Dev worlds blm-dev01..02 (2/24 = 8.3%): verifies >= 50% unforced FTS5/chunk tool activation, 60K normalized evidence meter enforcement, and Stage-0b headroom < 75%",
+          "judge_passes": "Deterministic typed scorer on S1-S6 plus shared per-arm R138 3-family model-panel check (>= 100 blind outputs per judge, kappa >= 0.6, cant_tell <= 15%) on S8 free-text paraphrases",
+          "units_supplied_at_rate": "All 72 dev questions run cleanly through SQLite FTS5 store on all four primary models and C4 scaling tiers"
+        },
+        {
+          "arm": "L2-hybrid",
+          "max_budget_fraction": 0.0833,
+          "part_under_test_ran": "Dev worlds blm-dev01..02 (2/24 = 8.3%): verifies voyage-4 embeddings, rerank-3-lite reranking, >= 50% unforced hybrid search activation, and 60K normalized evidence meter parity",
+          "judge_passes": "Deterministic typed scorer on S1-S6 plus shared per-arm R138 3-family model-panel check (>= 100 blind outputs per judge, kappa >= 0.6, cant_tell <= 15%) on S8 free-text paraphrases",
+          "units_supplied_at_rate": "All 72 dev questions supply cleanly with reused persisted raw_chunks.json and embeddings across windows"
+        },
+        {
+          "arm": "L1-no-L2",
+          "max_budget_fraction": 0.0833,
+          "part_under_test_ran": "Dev worlds blm-dev01..02 (2/24 = 8.3%): verifies Opus 5.5 2-pass L1 stays <= 5% compression cap, records post-hoc gold survival, and blocks all raw-chunk tools",
+          "judge_passes": "Deterministic typed scorer on S1-S6 plus shared per-arm R138 3-family model-panel check (>= 100 blind outputs per judge, kappa >= 0.6, cant_tell <= 15%) on S8 free-text paraphrases",
+          "units_supplied_at_rate": "All 72 dev questions supply cleanly from the frozen read-only L1 SQLite store across windows"
+        },
+        {
+          "arm": "L1+L2-pointers",
+          "max_budget_fraction": 0.0833,
+          "part_under_test_ran": "Dev worlds blm-dev01..02 (2/24 = 8.3%): verifies >= 50% unforced activation across L1 lookup and L2-sql raw-pointer tools under the shared 60K evidence budget",
+          "judge_passes": "Deterministic typed scorer on S1-S6 plus shared per-arm R138 3-family model-panel check (>= 100 blind outputs per judge, kappa >= 0.6, cant_tell <= 15%) on S8 free-text paraphrases",
+          "units_supplied_at_rate": "All 72 dev questions supply cleanly reusing immutable L1 and FTS5 stores across frontier and isolated particle-1 windows"
+        },
+        {
+          "arm": "L1+L2-full",
+          "max_budget_fraction": 0.0833,
+          "part_under_test_ran": "Dev worlds blm-dev01..02 (2/24 = 8.3%): verifies >= 50% unforced activation across L1 lookup and L2-hybrid search under the shared 60K evidence budget",
+          "judge_passes": "Deterministic typed scorer on S1-S6 plus shared per-arm R138 3-family model-panel check (>= 100 blind outputs per judge, kappa >= 0.6, cant_tell <= 15%) on S8 free-text paraphrases",
+          "units_supplied_at_rate": "All 72 dev questions supply cleanly reusing immutable L1 and hybrid vector stores across windows"
+        },
+        {
+          "arm": "gbrain-raw",
+          "max_budget_fraction": 0.0833,
+          "part_under_test_ran": "Dev worlds blm-dev01..02 (2/24 = 8.3%): verifies pinned gbrain v0.60.797.0 PGLite ingestion with f6: false, >= 50% unforced search/get_page activation, and normalized delivery accounting",
+          "judge_passes": "Deterministic typed scorer on S1-S6 plus shared per-arm R138 3-family model-panel check (>= 100 blind outputs per judge, kappa >= 0.6, cant_tell <= 15%) on S8 free-text paraphrases",
+          "units_supplied_at_rate": "All 72 dev questions run cleanly against the frozen gbrain-raw PGLite store"
+        },
+        {
+          "arm": "gbrain-f6",
+          "max_budget_fraction": 0.0833,
+          "part_under_test_ran": "Dev worlds blm-dev01..02 (2/24 = 8.3%): verifies gbrain v0.60.797.0 Haiku 5.5 F6 extraction (0% dropped sampled turns, population-receipt.json temporal_coverage logged), >= 50% unforced tool activation, and two-stage S7 stale-vs-fresh PGLite clone isolation",
+          "judge_passes": "Deterministic typed scorer on S1-S7 (including stale-value hard fail on S4) plus shared per-arm R138 3-family model-panel check (>= 100 blind outputs per judge, kappa >= 0.6, cant_tell <= 15%) on S8 free-text paraphrases",
+          "units_supplied_at_rate": "All 72 dev questions plus S7 stale-vs-fresh probes supply cleanly reusing frozen gbrain-f6 and clone PGLite stores"
+        }
+      ],
+      "judge_check": {
+        "judges": [
+          {
+            "model": "gpt-6.2-astra",
+            "grades": [
+              "claude-opus-5-5",
+              "claude-haiku-5-5",
+              "gemini-4-neon",
+              "particle-1"
+            ],
+            "labelled_outputs": 100,
+            "kappa_min": 0.6
+          },
+          {
+            "model": "gemini-4-neon",
+            "grades": [
+              "gpt-6.2-sol",
+              "gpt-6.1-terra",
+              "gpt-6-luna"
+            ],
+            "labelled_outputs": 100,
+            "kappa_min": 0.6
+          }
+        ],
+        "read_per_arm": true
+      },
+      "interim_look": {
+        "at_units_fraction": 0.5,
+        "bounds": "obrien-fleming",
+        "alpha": 0.05,
+        "futility_stop": "At half-N (12 worlds, blm-w01..12), stop early for efficacy only if primary contrast C5a crosses two-sided O'Brien-Fleming |Z| >= 2.797 (alpha_1 = 0.0052) with consistent direction across primary models; stop early for futility if conditional power to reach Delta_NI = 8.81 pp on C5a falls below 0.10"
+      }
+    }
+  ]
+}

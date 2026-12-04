@@ -1,0 +1,283 @@
+{
+  "schema_version": 2,
+  "benchmark_version": "0.5.0",
+  "category": "b1-write-overhead-keyless",
+  "cost": {
+    "usd": 0,
+    "input_tokens": 0,
+    "output_tokens": 0,
+    "basis": "keyless: in-memory PGLite with embedding_disabled=true, withHermeticEnv, and withKeylessFetchGuard; zero outbound calls"
+  },
+  "delivered_tokens": null,
+  "latency_ms": {
+    "p50": 124436,
+    "p95": 137177,
+    "n": 5,
+    "basis": "treatment per-world full PGLite ingest wall time (ms)"
+  },
+  "run_status": "completed",
+  "verdict": "pass",
+  "n_total": 10,
+  "n_scored": 10,
+  "completion_rate": 1,
+  "errors": [],
+  "publishable": true,
+  "accounting": {
+    "planned": 10,
+    "attempted": 10,
+    "scored": 10,
+    "errors": 0,
+    "misses": null,
+    "source": "runner"
+  },
+  "gbrain_version": "0.60.793.0",
+  "gbrain_pin": "github:garrytan/gbrain#e463caf114003cae24ad9570b7064a32a6934c31",
+  "execution": {
+    "source_tree": {
+      "sha256": "9b39d23d1b0e633f8c505c74c3fa755204bfce93f1b90b4694d5177067d8855f",
+      "scheme": "git-index-blob-v1",
+      "files": 18261,
+      "git_head": "72627b5f29a08689197290caff20bc990946a7a0",
+      "dirty": false
+    },
+    "product": {
+      "package": "gbrain",
+      "declared_pin": "github:garrytan/gbrain#e463caf114003cae24ad9570b7064a32a6934c31",
+      "declared_sha": "e463caf114003cae24ad9570b7064a32a6934c31",
+      "version": "0.60.793.0",
+      "package_sha256": "221a4a41a3b76ecb0bf508a1702293331c3d4516a2f955c198b0c80883464ff9",
+      "loaded_git_head": null
+    },
+    "baseline_product": {
+      "package": "gbrain",
+      "declared_pin": "github:garrytan/gbrain#e463caf114003cae24ad9570b7064a32a6934c31",
+      "declared_sha": "e463caf114003cae24ad9570b7064a32a6934c31",
+      "version": "0.60.792.0",
+      "package_sha256": "9896d3098561fe6146fdbcd417854cc7b88025309011a7be9aef9d0294dc8b62",
+      "loaded_git_head": "0bb8750487f81e286605e33eaf71293aea10910f"
+    }
+  },
+  "resolved_config": {
+    "mode": "keyless",
+    "engine": "pglite-in-memory",
+    "embedding_disabled": true,
+    "repeats": 5,
+    "schedule": "ABBA-interleaved",
+    "audit_seeds": [
+      101,
+      102,
+      103,
+      201,
+      202,
+      203,
+      204
+    ],
+    "pq_seeds": [
+      31,
+      32,
+      33
+    ],
+    "weekly_logs_per_entity": 45,
+    "pq_companies": 24,
+    "baseline_overlay": {
+      "requested": "gbrain@v0.60.792.0",
+      "ref": "v0.60.792.0",
+      "commit": "0bb8750487f81e286605e33eaf71293aea10910f",
+      "tree": "0b36abc1f35ad214c6d7c50ff4c8ae8d16d83385",
+      "version": "0.60.792.0",
+      "checkout_dirty": false,
+      "verified": {
+        "copy_tree": "0b36abc1f35ad214c6d7c50ff4c8ae8d16d83385",
+        "tree_matches": true,
+        "symlinks_under_src": 0,
+        "dir_is_realpath": true,
+        "cli_version": "0.60.792.0",
+        "cli_version_matches": true
+      },
+      "copied_not_symlinked": true
+    },
+    "treatment_overlay": null
+  },
+  "started_at": "2026-12-01T23:42:08.219Z",
+  "finished_at": "2026-12-02T00:08:25.469Z",
+  "data": {
+    "summary": {
+      "repeats": 5,
+      "audit_seeds": [
+        101,
+        102,
+        103,
+        201,
+        202,
+        203,
+        204
+      ],
+      "pq_seeds": [
+        31,
+        32,
+        33
+      ],
+      "baseline_version": "0.60.792.0",
+      "treatment_version": "0.60.793.0",
+      "baseline_median_ms": 128828,
+      "treatment_median_ms": 124436,
+      "median_overhead_pct": -3.41,
+      "baseline_p95_ms": 132733,
+      "treatment_p95_ms": 137177,
+      "p95_overhead_pct": 3.35,
+      "audit_median_overhead_pct": -5.33,
+      "pq_median_overhead_pct": -4.12,
+      "baseline_db_bytes_median": 109707264,
+      "treatment_db_bytes_median": 109690880,
+      "db_bytes_delta_pct": -0.01,
+      "blocked_outbound_fetches": 0,
+      "overhead_bar_pct": 5,
+      "passes_overhead_bar": true,
+      "passes_zero_network": true,
+      "verdict": "pass"
+    },
+    "timings": [
+      {
+        "repeat": 1,
+        "build": "baseline",
+        "gbrain_version": "0.60.792.0",
+        "audit_ms": 116851,
+        "pq_ms": 11977,
+        "total_ms": 128828,
+        "audit_db_bytes": 83779584,
+        "pq_db_bytes": 25927680,
+        "total_db_bytes": 109707264,
+        "pages_written": 2239,
+        "facts_written": 156,
+        "blocked_outbound_fetches": 0
+      },
+      {
+        "repeat": 1,
+        "build": "treatment",
+        "gbrain_version": "0.60.793.0",
+        "audit_ms": 110623,
+        "pq_ms": 13491,
+        "total_ms": 124114,
+        "audit_db_bytes": 83738624,
+        "pq_db_bytes": 25927680,
+        "total_db_bytes": 109666304,
+        "pages_written": 2239,
+        "facts_written": 156,
+        "blocked_outbound_fetches": 0
+      },
+      {
+        "repeat": 2,
+        "build": "treatment",
+        "gbrain_version": "0.60.793.0",
+        "audit_ms": 103797,
+        "pq_ms": 14150,
+        "total_ms": 117947,
+        "audit_db_bytes": 83779584,
+        "pq_db_bytes": 25927680,
+        "total_db_bytes": 109707264,
+        "pages_written": 2239,
+        "facts_written": 156,
+        "blocked_outbound_fetches": 0
+      },
+      {
+        "repeat": 2,
+        "build": "baseline",
+        "gbrain_version": "0.60.792.0",
+        "audit_ms": 110767,
+        "pq_ms": 14468,
+        "total_ms": 125235,
+        "audit_db_bytes": 83779584,
+        "pq_db_bytes": 25927680,
+        "total_db_bytes": 109707264,
+        "pages_written": 2239,
+        "facts_written": 156,
+        "blocked_outbound_fetches": 0
+      },
+      {
+        "repeat": 3,
+        "build": "baseline",
+        "gbrain_version": "0.60.792.0",
+        "audit_ms": 112597,
+        "pq_ms": 14614,
+        "total_ms": 127211,
+        "audit_db_bytes": 83771392,
+        "pq_db_bytes": 25927680,
+        "total_db_bytes": 109699072,
+        "pages_written": 2239,
+        "facts_written": 156,
+        "blocked_outbound_fetches": 0
+      },
+      {
+        "repeat": 3,
+        "build": "treatment",
+        "gbrain_version": "0.60.793.0",
+        "audit_ms": 112397,
+        "pq_ms": 13662,
+        "total_ms": 126059,
+        "audit_db_bytes": 83746816,
+        "pq_db_bytes": 25927680,
+        "total_db_bytes": 109674496,
+        "pages_written": 2239,
+        "facts_written": 156,
+        "blocked_outbound_fetches": 0
+      },
+      {
+        "repeat": 4,
+        "build": "treatment",
+        "gbrain_version": "0.60.793.0",
+        "audit_ms": 110564,
+        "pq_ms": 13872,
+        "total_ms": 124436,
+        "audit_db_bytes": 83787776,
+        "pq_db_bytes": 25927680,
+        "total_db_bytes": 109715456,
+        "pages_written": 2239,
+        "facts_written": 156,
+        "blocked_outbound_fetches": 0
+      },
+      {
+        "repeat": 4,
+        "build": "baseline",
+        "gbrain_version": "0.60.792.0",
+        "audit_ms": 117377,
+        "pq_ms": 14864,
+        "total_ms": 132241,
+        "audit_db_bytes": 83795968,
+        "pq_db_bytes": 25927680,
+        "total_db_bytes": 109723648,
+        "pages_written": 2239,
+        "facts_written": 156,
+        "blocked_outbound_fetches": 0
+      },
+      {
+        "repeat": 5,
+        "build": "baseline",
+        "gbrain_version": "0.60.792.0",
+        "audit_ms": 118817,
+        "pq_ms": 14039,
+        "total_ms": 132856,
+        "audit_db_bytes": 83755008,
+        "pq_db_bytes": 25927680,
+        "total_db_bytes": 109682688,
+        "pages_written": 2239,
+        "facts_written": 156,
+        "blocked_outbound_fetches": 0
+      },
+      {
+        "repeat": 5,
+        "build": "treatment",
+        "gbrain_version": "0.60.793.0",
+        "audit_ms": 122949,
+        "pq_ms": 17008,
+        "total_ms": 139957,
+        "audit_db_bytes": 83763200,
+        "pq_db_bytes": 25927680,
+        "total_db_bytes": 109690880,
+        "pages_written": 2239,
+        "facts_written": 156,
+        "blocked_outbound_fetches": 0
+      }
+    ],
+    "corpus_sha256": "c53a0b20a945c7004dbfce7d6c2533376289b5ff9089f44d897263d727669a04"
+  }
+}

@@ -435,7 +435,7 @@ async function openDispatch(gut: GbrainUnderTest, brain: Brain, engine: EngineKi
     }
     const params = { ...args, ...(caller.extra ?? {}), ...(caller.acting_user ? { acting_user: caller.acting_user } : {}) };
     return withTimeout(dispatchToolCall(eng, op, params, {
-      remote: true, transport: 'http', auth, sourceId: auth.sourceId, takesHoldersAllowList: auth.takesHoldersAllowList, sessionId: session, writeWaitMs: 30_000,
+      remote: true, transport: 'http', auth, sourceId: auth.sourceId, takesHoldersAllowList: auth.takesHoldersAllowList, sessionId: session, writeWaitMs: 30_000, includeMeta: true,
       ...(caller.actor !== undefined ? { actor: { header: caller.actor } } : {}),
       metaHook: (name: string, ctx: unknown) => getBrainHotMemoryMeta(name, ctx),
     }).then(toolResultText), TIMEOUT_MS['mcp-dispatch']);
@@ -510,7 +510,7 @@ async function openHttp(gut: GbrainUnderTest, brain: Brain): Promise<TransportHa
     const headers: Record<string, string> = caller.actor !== undefined ? { 'x-qm-actor': caller.actor } : {};
     const sid = await session(bearer, headers, sess.startsWith('cold:') ? null : caller.client + '|' + sess);
     const params = { ...args, ...(caller.extra ?? {}), ...(caller.acting_user ? { acting_user: caller.acting_user } : {}) };
-    const r = await post(bearer, headers, { jsonrpc: '2.0', id: rpcId++, method: 'tools/call', params: { name: op, arguments: params } }, sid || undefined);
+    const r = await post(bearer, headers, { jsonrpc: '2.0', id: rpcId++, method: 'tools/call', params: { name: op, arguments: params, _meta: { include_meta: true } } }, sid || undefined);
     const all = r.hdrs + '\n' + r.text;
     const decoded = 'HTTP ' + r.status + '\n' + r.text;
     if (r.status === 429 || r.status >= 500) return { exposed: true, ok: false, error_code: 'harness_http_' + r.status, text: all, decoded, harness: true };
