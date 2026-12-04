@@ -69,7 +69,7 @@ jobs:
           # Check whether a workflow already has an active or newest-passed full-profile workflow_dispatch run on HEAD_SHA.
           # Stops at the newest completed non-diagnostic failure/timed_out run so recovery always dispatches fresh.
           workflow_covered() {
-            local wf="$1" full_job="$2" runs_json run_id run_status run_conclusion jobs_json full_ok is_diag
+            local wf="$1" full_job="$2" runs_json run_id run_status run_conclusion jobs_json full_ok is_diag has_full_signal
             runs_json=$(gh api "repos/$REPO/actions/workflows/$wf/runs?head_sha=$HEAD_SHA&event=workflow_dispatch&per_page=20" 2>/dev/null) || return 1
             while IFS='|' read -r run_id run_status run_conclusion; do
               [ -n "$run_id" ] && [ "$run_id" != "-" ] || continue
@@ -77,6 +77,10 @@ jobs:
                 jobs_json=$(gh api --paginate "repos/$REPO/actions/runs/$run_id/jobs?per_page=100" 2>/dev/null) || continue
                 is_diag=$(printf '%s' "$jobs_json" | jq -s --arg job "$full_job" 'any(.[].jobs[]?; ((.name == "full-suite-not-run" or .name == "Native-only result (full CI not run)" or .name == "unit-suite-not-run" or .name == "race-hunt") and .conclusion != "skipped") or (.name == $job and .conclusion == "skipped") or ($job == "full-suite" and (.name == "typecheck" or .name == "verify" or .name == "gitleaks") and .conclusion == "skipped"))')
                 if [ "$is_diag" = "true" ]; then
+                  continue
+                fi
+                has_full_signal=$(printf '%s' "$jobs_json" | jq -s --arg job "$full_job" 'any(.[].jobs[]?; .conclusion != "skipped" and (($job == "full-suite" and (.name == "full-suite" or .name == "typecheck" or .name == "verify" or .name == "gitleaks" or .name == "dependency-audit")) or ($job == "e2e-full-suite" and (.name == "e2e-full-suite" or .name == "prepare-e2e" or .name == "JSONB parity (#2339 regression guard)" or .name == "Tier 1 (Mechanical)"))))')
+                if [ "$has_full_signal" != "true" ]; then
                   continue
                 fi
                 echo "active:$run_id:$run_status"

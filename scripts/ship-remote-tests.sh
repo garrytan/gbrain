@@ -62,10 +62,30 @@ if [ "$DO_PUSH" = "1" ]; then
 fi
 
 # Dispatch against the branch (or an explicit ref). Requires workflow_dispatch
-# on the workflow. The HEAD sha lets us disambiguate OUR run from any
-# concurrent pull_request run on the same branch.
-HEAD_SHA="$(git rev-parse "${REF:-HEAD}")"
+# on the workflow. Resolve the exact target commit SHA for --ref or --branch
+# (never falling back to local HEAD when --branch names another branch).
 REPO="$(gh repo view --json nameWithOwner -q .nameWithOwner 2>/dev/null || true)"
+if [ -n "$REF" ]; then
+  HEAD_SHA="$(git rev-parse "$REF")"
+elif [ "$DO_PUSH" = "1" ]; then
+  HEAD_SHA="$(git rev-parse --verify "refs/heads/$BRANCH" 2>/dev/null || git rev-parse HEAD)"
+else
+  HEAD_SHA=""
+  if [ -n "$REPO" ]; then
+    remote_sha="$(gh api "repos/$REPO/commits/heads/$BRANCH" --jq .sha 2>/dev/null || true)"
+    if [[ "$remote_sha" =~ ^[0-9a-f]{40}$ ]]; then
+      HEAD_SHA="$remote_sha"
+    fi
+  fi
+  if [ -z "$HEAD_SHA" ]; then
+    HEAD_SHA="$(git rev-parse --verify "refs/remotes/origin/$BRANCH" 2>/dev/null || git rev-parse --verify "refs/heads/$BRANCH" 2>/dev/null || true)"
+  fi
+  if [ -z "$HEAD_SHA" ]; then
+    echo "ship-remote-tests: could not resolve commit for branch '$BRANCH' — fetch origin or pass --ref" >&2
+    exit 2
+  fi
+fi
+
 RUN_ID=""
 FULL_JOB=""
 case "$WORKFLOW" in
@@ -77,17 +97,19 @@ PRE_RUN_IDS="[]"
 if [ -n "$REPO" ]; then
   if existing_json="$(gh api "repos/$REPO/actions/workflows/$WORKFLOW/runs?head_sha=$HEAD_SHA&event=workflow_dispatch&per_page=20" 2>/dev/null)"; then
     PRE_RUN_IDS="$(printf '%s' "$existing_json" | jq -c --arg sha "$HEAD_SHA" '[.workflow_runs[] | select(.head_sha == $sha) | .id]')"
-    if [ "$FORCE" = "0" ]; then
+    # Only reuse/attach for workflows whose full-profile jobs we can verify (test.yml, e2e.yml).
+    # Other workflows (e.g. upgrade-matrix.yml) may take custom inputs and always dispatch fresh.
+    if [ "$FORCE" = "0" ] && [ -n "$FULL_JOB" ]; then
       # Reuse an already-passed full run or attach to an already-active full run on HEAD_SHA.
       # Stops at the newest completed non-diagnostic failure/timed_out run (matching ci-reuse.ts).
       while IFS='|' read -r cand_id cand_status cand_conclusion cand_url; do
         [ -n "$cand_id" ] && [ "$cand_id" != "-" ] || continue
         if [ "$cand_status" != "completed" ]; then
-          if [ -n "$FULL_JOB" ]; then
-            jobs_json="$(gh api --paginate "repos/$REPO/actions/runs/$cand_id/jobs?per_page=100" 2>/dev/null)" || continue
-            is_diag="$(printf '%s' "$jobs_json" | jq -s --arg job "$FULL_JOB" 'any(.[].jobs[]?; ((.name == "full-suite-not-run" or .name == "Native-only result (full CI not run)" or .name == "unit-suite-not-run" or .name == "race-hunt") and .conclusion != "skipped") or (.name == $job and .conclusion == "skipped") or ($job == "full-suite" and (.name == "typecheck" or .name == "verify" or .name == "gitleaks") and .conclusion == "skipped"))')"
-            [ "$is_diag" = "true" ] && continue
-          fi
+          jobs_json="$(gh api --paginate "repos/$REPO/actions/runs/$cand_id/jobs?per_page=100" 2>/dev/null)" || continue
+          is_diag="$(printf '%s' "$jobs_json" | jq -s --arg job "$FULL_JOB" 'any(.[].jobs[]?; ((.name == "full-suite-not-run" or .name == "Native-only result (full CI not run)" or .name == "unit-suite-not-run" or .name == "race-hunt") and .conclusion != "skipped") or (.name == $job and .conclusion == "skipped") or ($job == "full-suite" and (.name == "typecheck" or .name == "verify" or .name == "gitleaks") and .conclusion == "skipped"))')"
+          [ "$is_diag" = "true" ] && continue
+          has_full_signal="$(printf '%s' "$jobs_json" | jq -s --arg job "$FULL_JOB" 'any(.[].jobs[]?; .conclusion != "skipped" and (($job == "full-suite" and (.name == "full-suite" or .name == "typecheck" or .name == "verify" or .name == "gitleaks" or .name == "dependency-audit")) or ($job == "e2e-full-suite" and (.name == "e2e-full-suite" or .name == "prepare-e2e" or .name == "JSONB parity (#2339 regression guard)" or .name == "Tier 1 (Mechanical)"))))')"
+          [ "$has_full_signal" = "true" ] || continue
           RUN_ID="$cand_id"
           echo "ship-remote-tests: attaching to already-active $WORKFLOW run $RUN_ID ($cand_status) on ${HEAD_SHA:0:8}  $cand_url" >&2
           break
@@ -95,13 +117,6 @@ if [ -n "$REPO" ]; then
         case "$cand_conclusion" in
           cancelled|skipped|neutral) continue ;;
         esac
-        if [ -z "$FULL_JOB" ]; then
-          if [ "$cand_conclusion" = "success" ]; then
-            echo "ship-remote-tests: REUSE PASS $WORKFLOW run $cand_id on ${HEAD_SHA:0:8}  $cand_url" >&2
-            exit 0
-          fi
-          break
-        fi
         jobs_json="$(gh api --paginate "repos/$REPO/actions/runs/$cand_id/jobs?per_page=100" 2>/dev/null)" || break
         is_diag="$(printf '%s' "$jobs_json" | jq -s --arg job "$FULL_JOB" 'any(.[].jobs[]?; ((.name == "full-suite-not-run" or .name == "Native-only result (full CI not run)" or .name == "unit-suite-not-run" or .name == "race-hunt") and .conclusion != "skipped") or (.name == $job and .conclusion == "skipped") or ($job == "full-suite" and (.name == "typecheck" or .name == "verify" or .name == "gitleaks") and .conclusion == "skipped"))')"
         [ "$is_diag" = "true" ] && continue

@@ -264,8 +264,7 @@ export async function daily(deps: DailyDeps): Promise<DailyResult> {
   const activeMatrix = matrixRuns.find(r => r.status !== 'completed');
   const dispatchMatrix = (version: string) => deps.ghPost(`repos/${deps.repo}/actions/workflows/${matrixFile}/dispatches`, { ref: 'master', inputs: { candidate: `v${version}` } });
 
-  const allSoakRuns = ((await deps.ghApi(`repos/${deps.repo}/actions/workflows/${soakPath.split('/').at(-1)}/runs?per_page=100`)) as { workflow_runs?: SoakRunRow[] }).workflow_runs ?? [];
-  const runs = allSoakRuns.filter(r => r.event !== 'schedule');
+  const runs = ((await deps.ghApi(`repos/${deps.repo}/actions/workflows/${soakPath.split('/').at(-1)}/runs?per_page=100`)) as { workflow_runs?: SoakRunRow[] }).workflow_runs ?? [];
   const runsByTree = new Map<string, SoakRunRow[]>();
   for (const run of runs) {
     const tree = await treeOf(deps, run.head_sha);

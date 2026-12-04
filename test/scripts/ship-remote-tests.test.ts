@@ -204,14 +204,103 @@ describe('scripts/ship-remote-tests.sh dispatch discipline (GST-5050 / R148)', (
     expect(forced.calls.some(c => c.startsWith('run watch 903'))).toBe(true);
     expect(forced.calls.some(c => c.startsWith('run watch 606'))).toBe(false);
 
-    // Queued diagnostic run attached before jobs materialized must fail post-watch verification when full-suite never passed.
-    const badPostWatch = runShip({
+    // Queued run with empty jobs list (e.g. queued native-only dispatch) must NOT be attached blindly; it dispatches fresh.
+    const queuedEmpty = runShip({
       dispatchRuns: [{ id: 508, status: 'queued', conclusion: null, html_url: 'https://example.invalid/runs/508' }],
       jobs: { 508: [] },
-      postWatchJobs: { 508: [{ name: 'Native-only result (full CI not run)', conclusion: 'success' }] },
+      runListSequence: [[{ databaseId: 508 }, { databaseId: 904 }]],
+      postWatchJobs: { 904: [{ name: 'full-suite', conclusion: 'success' }] },
+    });
+    expect(queuedEmpty.status).toBe(0);
+    expect(queuedEmpty.calls.some(c => c.startsWith('workflow run test.yml'))).toBe(true);
+    expect(queuedEmpty.calls.some(c => c.startsWith('run watch 904'))).toBe(true);
+
+    // An attached active run that finishes green without passing full-suite still fails post-watch verification.
+    const badPostWatch = runShip({
+      dispatchRuns: [{ id: 509, status: 'in_progress', conclusion: null, html_url: 'https://example.invalid/runs/509' }],
+      jobs: { 509: [{ name: 'typecheck', conclusion: null }] },
+      postWatchJobs: { 509: [{ name: 'Native-only result (full CI not run)', conclusion: 'success' }] },
     });
     expect(badPostWatch.status).not.toBe(0);
     expect(badPostWatch.stderr).toContain('full-suite');
+  });
+
+  test('--branch <other> --no-push resolves the selected branch SHA instead of local HEAD', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-ship-branch-'));
+    try {
+      const repo = join(dir, 'repo');
+      const bin = join(dir, 'bin');
+      const log = join(dir, 'gh.log');
+      execFileSync('mkdir', ['-p', repo, bin]);
+      const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+      git('init', '-q', '-b', 'master');
+      git('config', 'user.email', 'ci@localhost');
+      git('config', 'user.name', 't');
+      git('config', 'commit.gpgsign', 'false');
+      writeFileSync(join(repo, 'file.txt'), 'base\n');
+      git('add', 'file.txt');
+      git('commit', '-q', '-m', 'master base');
+      const masterSha = git('rev-parse', 'HEAD');
+      git('checkout', '-q', '-b', 'feat-branch');
+      writeFileSync(join(repo, 'file.txt'), 'feat\n');
+      git('add', 'file.txt');
+      git('commit', '-q', '-m', 'feat commit');
+      const featSha = git('rev-parse', 'HEAD');
+
+      writeFileSync(log, '');
+      // Passing run exists ONLY for featSha, NOT masterSha. --branch master --no-push must NOT reuse featSha!
+      writeFileSync(join(bin, 'gh'), `#!/usr/bin/env bash
+set -euo pipefail
+echo "$*" >> "${log}"
+case "$1" in
+  auth) exit 0 ;;
+  repo) echo "acme-example/gbrain"; exit 0 ;;
+  api)
+    path="$2"; [ "$path" = "--paginate" ] && path="$3"
+    case "$path" in
+      repos/acme-example/gbrain/commits/heads/master) echo "${masterSha}"; exit 0 ;;
+      *workflows/test.yml/runs*head_sha=${featSha}*) echo '{"workflow_runs":[{"id":777,"status":"completed","conclusion":"success","head_sha":"${featSha}","html_url":"https://example.invalid/runs/777"}]}'; exit 0 ;;
+      *workflows/test.yml/runs*head_sha=${masterSha}*) echo '{"workflow_runs":[]}'; exit 0 ;;
+      *runs/777/jobs*) echo '{"jobs":[{"name":"full-suite","conclusion":"success"}]}'; exit 0 ;;
+      *runs/888/jobs*) echo '{"jobs":[{"name":"full-suite","conclusion":"success"}]}'; exit 0 ;;
+      *) echo '{"workflow_runs":[]}'; exit 0 ;;
+    esac ;;
+  workflow) exit 0 ;;
+  run)
+    case "$2" in
+      list) echo '[{"databaseId":888,"headSha":"${masterSha}","status":"queued"}]'; exit 0 ;;
+      view) echo "https://example.invalid/runs/888"; exit 0 ;;
+      watch) exit 0 ;;
+    esac ;;
+esac
+exit 0
+`, { mode: 0o755 });
+
+      const res = spawnSync('bash', [SCRIPT, '--branch', 'master', '--no-push'], {
+        cwd: repo,
+        encoding: 'utf8',
+        env: { PATH: `${bin}:${process.env.PATH}` },
+      });
+      const calls = readFileSync(log, 'utf8').trim().split('\n');
+      expect(res.status, res.stderr).toBe(0);
+      expect(res.stderr).not.toContain('REUSE PASS');
+      expect(calls.some(c => c === 'workflow run test.yml --ref master')).toBe(true);
+      expect(calls.some(c => c.startsWith('run watch 888'))).toBe(true);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('non-full-suite workflows (e.g. upgrade-matrix.yml) always dispatch fresh instead of reusing prior runs with unknown inputs', () => {
+    const r = runShip({
+      dispatchRuns: [{ id: 612, status: 'completed', conclusion: 'success', html_url: 'https://example.invalid/runs/612' }],
+      runListSequence: [[{ databaseId: 612 }, { databaseId: 915 }]],
+      args: ['--workflow', 'upgrade-matrix.yml'],
+    });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stderr).not.toContain('REUSE PASS');
+    expect(r.calls.some(c => c.startsWith('workflow run upgrade-matrix.yml'))).toBe(true);
+    expect(r.calls.some(c => c.startsWith('run watch 915'))).toBe(true);
   });
 
   test('reuses an already-passed full-suite workflow_dispatch run on HEAD with zero dispatch, but dispatches if only a diagnostic run passed', () => {

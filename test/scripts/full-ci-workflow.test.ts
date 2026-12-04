@@ -401,12 +401,25 @@ describe('full CI on pull requests', () => {
       expect(reuseTest.status).toBe(0);
       expect(reuseTest.actions).toEqual(['workflow run e2e.yml -R acme-example/gbrain --ref feature', removal]);
 
-      // E2E already in_progress; Test has no run -> only Test dispatches, label removed.
+      // E2E already in_progress with positive full-profile job signal; Test has no run -> only Test dispatches, label removed.
       const activeE2e = dispatch({
         e2eRuns: [{ id: 301, status: 'in_progress', conclusion: null, head_sha: sha }],
+        jobs: { 301: [{ name: 'prepare-e2e', conclusion: null }] },
       });
       expect(activeE2e.status).toBe(0);
       expect(activeE2e.actions).toEqual(['workflow run test.yml -R acme-example/gbrain --ref feature', removal]);
+
+      // Queued Test dispatch with empty jobs list (e.g. queued native-only diagnostic before jobs appear) MUST NOT be treated as covered.
+      const queuedEmptyJobs = dispatch({
+        testRuns: [{ id: 205, status: 'queued', conclusion: null, head_sha: sha }],
+        jobs: { 205: [] },
+      });
+      expect(queuedEmptyJobs.status).toBe(0);
+      expect(queuedEmptyJobs.actions).toEqual([
+        'workflow run test.yml -R acme-example/gbrain --ref feature',
+        'workflow run e2e.yml -R acme-example/gbrain --ref feature',
+        removal,
+      ]);
 
       // Diagnostic Test dispatch (completed or active without full-suite) must NOT prevent a real full Test dispatch.
       const diag = dispatch({

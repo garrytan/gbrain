@@ -275,7 +275,6 @@ export function checkSoakRun(run: SoakRun, soakWorkflow: string, url: string): v
   const expected = requireSoakWorkflow(soakWorkflow);
   const actual = normaliseWorkflowPath(run.path ?? '');
   if (actual !== expected) throw new Refusal(`Soak run ${url} ran ${actual}, not the soak workflow ${expected}; pass a run of ${expected} (or fix the STABLE_SOAK_WORKFLOW repository variable).`);
-  if (run.event === 'schedule') throw new Refusal(`Soak run ${url} is a scheduled run, not a real soak workflow_dispatch run on a release tag; pass a workflow_dispatch soak run.`);
   if (run.status !== 'completed') throw new Refusal(`Soak run ${url} is ${run.status ?? 'in an unknown state'}, not completed; wait for it to finish, then re-run this workflow.`);
   if (run.conclusion !== 'success') throw new Refusal(`Soak run ${url} concluded ${run.conclusion ?? 'without a conclusion'}, not success; promote only a release whose soak passed.`);
 }

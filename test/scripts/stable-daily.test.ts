@@ -817,13 +817,12 @@ describe('daily: the install canary gates stable', () => {
     expect(w.pushes).toEqual([]);
   });
 
-  test('scheduled plan-only production-soak runs (event=schedule) are ignored rather than counted as failed or active soaks', async () => {
-    const completedPlan = { ...soak(55, 4, { status: 'completed', conclusion: 'success' }), event: 'schedule', boards: [] };
-    const activePlan = { ...soak(56, 4, { status: 'in_progress', conclusion: null }), event: 'schedule', boards: [] };
-    const w = world(base({ stable: old, runs: [activePlan, completedPlan] }));
+  test('historical scheduled production-soak runs with qualifying scoreboards remain promotable (scheduler lives in separate workflow)', async () => {
+    const historicalCron = { ...soak(55, 4, { status: 'completed', conclusion: 'success' }), event: 'schedule' };
+    const w = world(base({ stable: old, runs: [historicalCron] }));
     const r = await daily(w.deps);
-    expect(r).toMatchObject({ action: 'soak_dispatched', version: '1.0.4' });
-    expect(w.posts.some(p => p.path.includes('production-soak.yml/dispatches'))).toBe(true);
+    expect(r).toMatchObject({ action: 'promoted' });
+    expect(w.tags.stable!.commit).toBe(4);
   });
 });
 

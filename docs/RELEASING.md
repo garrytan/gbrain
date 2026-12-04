@@ -845,7 +845,8 @@ gh workflow run promote-stable.yml -f version=<VERSION> \
   refused. The one exception is the scheduled daily check below.
 - **Soak run.** The run must belong to this repository, be completed with
   conclusion `success`, and run the workflow file named by the
-  `STABLE_SOAK_WORKFLOW` repository variable (Settings → Secrets and
+  `STABLE_SOAK_WORKFLOW` repository variable (`production-soak.yml`, not the
+  `production-soak-schedule.yml` scheduler; Settings → Secrets and
   variables → Actions → Variables; a bare file name like `soak.yml` or the
   full `.github/workflows/soak.yml` path). With the variable unset, every
   promotion is refused.
