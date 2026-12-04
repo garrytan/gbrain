@@ -17,12 +17,13 @@
  * frame and a call in a transaction the caller holds). A local caller's call runs unchanged.
  */
 import { currentMemberClaim } from '../../member-claim.ts';
+import { opError } from '../../ops/contract.ts';
 import { strictestFloor } from '../../eligibility/policy.ts';
 import { isTrustTier, type TrustTier } from '../../trust/tier.ts';
 
 type Member = (...args: unknown[]) => Promise<unknown>;
 /** The call's arguments with the trust floor `floor` raised in place of the one they name. */
-type Floor = (args: unknown[], floor: TrustTier) => unknown[];
+type Floor = (args: unknown[], floor: TrustTier, member: string) => unknown[];
 
 /** The current call's credential trust floor: the member claim's, else none. */
 export function credentialFloor(): TrustTier | undefined {
@@ -30,25 +31,32 @@ export function credentialFloor(): TrustTier | undefined {
   return isTrustTier(floor) ? floor : undefined;
 }
 
+/** A floored call whose floor argument has no shape the floor can be raised in: refused, never run unfloored. */
+function unfloorable(member: string, why: string): Error {
+  return opError('permission_denied', `${member} was refused: ${why}, so the credential's trust floor cannot apply and nothing was read.`,
+    'A remote caller reads only facts at or above its credential\'s trust floor; this is a client bug if it repeats.',
+    { reason: 'read_out_of_scope', retryable: false, detail: `member=${member} via=served floor=credential read=nothing` });
+}
+
 /**
  * `value` (an object with a `minTrust` field) with that field raised to at least `floor`. An absent or empty floor
- * becomes `floor`; a value that names no trust tier is left as sent, so the member refuses it as it does today. A value
- * that is not an object is left as sent too (the member refuses it).
+ * becomes `floor`. A value that is not an object, or that names no trust tier, is refused (fail closed): the member's
+ * own reading of a malformed scope is never trusted to keep the floor.
  */
-function raised(value: unknown, floor: TrustTier): unknown {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
+function raised(value: unknown, floor: TrustTier, member: string): unknown {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw unfloorable(member, 'its trust scope is not an object');
   const sent = (value as { minTrust?: unknown }).minTrust;
-  if (sent !== undefined && sent !== null && sent !== '' && !isTrustTier(sent)) return value;
+  if (sent !== undefined && sent !== null && sent !== '' && !isTrustTier(sent)) throw unfloorable(member, 'its trust floor names no trust tier');
   return { ...value, minTrust: strictestFloor(isTrustTier(sent) ? sent : undefined, floor) };
 }
 
 /** The floor is in the first argument (a pool scope, or the newest entity facts query). */
-const first: Floor = ([head, ...rest], floor) => [raised(head, floor), ...rest];
+const first: Floor = ([head, ...rest], floor, member) => [raised(head, floor, member), ...rest];
 /** The floor is in the `scope` of the query object the first argument is. */
-const inScope: Floor = ([q, ...rest], floor) => {
-  if (!q || typeof q !== 'object' || Array.isArray(q)) return [q, ...rest];
+const inScope: Floor = ([q, ...rest], floor, member) => {
+  if (!q || typeof q !== 'object' || Array.isArray(q)) throw unfloorable(member, 'its query is not an object');
   const query = q as { scope?: unknown };
-  return [{ ...query, scope: raised(query.scope, floor) }, ...rest];
+  return [{ ...query, scope: raised(query.scope, floor, member) }, ...rest];
 };
 
 /** The closed table: fact reads a remote caller reaches whose trust floor is an argument the client chose. */
@@ -76,6 +84,6 @@ export function remoteTrustFloor(member: string, target: Member, isRemote: () =>
   if (!floorArgs) return target;
   return (...args) => {
     const floor = isRemote() ? credentialFloor() : undefined;
-    return floor ? target(...floorArgs(args, floor)) : target(...args);
+    return floor ? target(...floorArgs(args, floor, member)) : target(...args);
   };
 }
