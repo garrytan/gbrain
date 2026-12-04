@@ -352,6 +352,23 @@ describeAddon('a retried remote whole read and a member key\'s whole read over t
     } finally { pauseA.restore(); }
   });
 
+  // Value: protects=a frame that reuses the id of a frame still waiting in the preparation queue is refused when it arrives, and the waiting frame still runs once; fails_when=a queued frame does not own its id; why_new=review G12
+  test('a frame with the id of a frame still queued behind a held preparation queue is refused at once, and the queued frame still answers once', async () => {
+    const pauseC = pauseRead(RECEIPT(7));
+    pauseC.release(); // only counts the runs
+    try {
+      const p = await rawPeer(OWNER_TOKEN);
+      const holder = await holdFifo(p);
+      const queuedId = sendWhole(p, Bun.randomUUIDv7(), 'get_write_request', { request_id: RECEIPT(7) }, people.danaDup.claim);
+      sendWhole(p, Bun.randomUUIDv7(), 'get_write_request', { request_id: RECEIPT(9) }, people.danaExtra.claim, false, { id: queuedId });
+      const duplicate = await p.next(); // refused at arrival: it does not wait behind the held queue
+      p.send({ t: 'cancel', id: holder });
+      const queued = await p.next();
+      expect({ duplicate: `${String(duplicate.id)}:${refusal(outcomeOf(duplicate))}`, queued: `${String(queued.id)}:${stateOf(outcomeOf(queued))}`, runs: pauseC.runs(), unread: p.unread() })
+        .toEqual({ duplicate: `${queuedId}:owner_ipc_protocol/duplicate_id`, queued: `${queuedId}:committed`, runs: 1, unread: 0 });
+    } finally { pauseC.restore(); }
+  });
+
   // Value: protects=a call frame that is queued behind another call and is cancelled there never runs and never replies; fails_when=a queued frame has no cancel state, so a cancel that arrives while it waits is lost; why_new=review G13
   test('a frame cancelled while it waits behind a held preparation queue never runs and never replies', async () => {
     const pauseC = pauseRead(RECEIPT(7));
