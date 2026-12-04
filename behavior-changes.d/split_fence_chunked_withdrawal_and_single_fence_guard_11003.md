@@ -1,0 +1,4 @@
+---
+kind: fix
+---
+Withdrawal and purge discovery now verify facts fences larger than 16,384 rows (or 8 MiB of serialized rows) in bounded batches instead of refusing withdrawal_capacity with reason split_fence_rows and asking you to split a page into multiple facts fences. Each page section keeps a single canonical facts fence, and if a stored page already holds repeated facts fence markers in one section, extract_facts, fence generation publication, unmanaged fence writes, unfenced adoption, and reconciliation now hold or preserve hidden rows across stored blocks instead of silently expiring or dropping rows from the second fence. Segmented derived passes keep an 8 MiB single-block bound and withdrawal reads keep a 24 MiB single-fence bound; when a facts fence approaches those limits, copy older facts onto a separate page and verify them there before removing them from the original page.

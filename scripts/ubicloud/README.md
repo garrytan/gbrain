@@ -81,18 +81,22 @@ retried on the next poll; another 4xx fails at once. `down` gives up after
 prints the command to rerun. `reap` waits at most `UBI_REAP_DOWN_TIMEOUT`
 seconds (default 180) for each VM.
 
-Nothing sweeps stale VMs unless you ask. With `UBI_GC_HOURS` set to a positive
-number, each `up` first destroys the caller's own VMs older than that many
-hours. An operator runs the same sweep with `ubi-runner.sh gc HOURS`. Neither
-ever destroys another owner's VM, an untagged legacy `ubirun-<epoch>-*` VM, or a
-VM the runner did not name. Use `down NAME` for those after checking who owns
-them.
+By default `ubi-runner.sh` creates `standard-4` VMs (pass `-s standard-16/30/60`
+only when justified; `ci:ubicloud` passes `-s standard-16` explicitly) and sets
+`UBI_GC_HOURS=4` (R148): each `up` first runs `gc --owner-only`, destroying
+the caller's own stale VMs older than 4 hours while sparing any VM with an
+unexpired `-t<H>` or `-x<expiry>-` TTL (set `UBI_GC_HOURS=0` to disable). An
+operator runs the sweep on demand with `ubi-runner.sh gc [--owner-only] [HOURS]`
+(without `--owner-only`, it covers `list --mine`, including VMs this machine
+created under another tag). Neither ever destroys another owner's unrelated VM,
+an untagged legacy `ubirun-<epoch>-*` VM, or a VM the runner did not name. Use
+`down NAME` for those after checking who owns them.
 
 A machine that goes to sleep kills the run outright, with no signal, so
 teardown can't run: on Capy, run `ci:ubicloud` as a watched background
 operation so the machine stays awake. After any interrupted run, check
-`list --mine` and reap leftovers with `down NAME` (or `gc HOURS`, which only
-destroys your own VMs older than HOURS). A gate VM nobody reaps still dies
+`list --mine` and reap leftovers with `down NAME` (or `gc [HOURS]`, default 4 h,
+sparing unexpired TTL VMs). A gate VM nobody reaps still dies
 once its expiry passes and the operator reaper next runs with `--apply`.
 
 `ubi-runner.sh list --mine` lists your VMs: those tagged with your owner tag
