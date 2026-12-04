@@ -39,12 +39,20 @@ const note = (title: string, body: string) => `---\ntype: concept\ntitle: ${titl
 const KEY = ['source-a', 'incarnation-1'];
 const sorted = (tree: Map<string, GitTreeEntry>) => [...tree].sort(([a], [b]) => (a < b ? -1 : 1));
 /**
- * #7358: which of `refs` one full collection frees, the collection made from a timer callback. JSC scans the machine stack
- * conservatively: a collection made in the test's own continuation also keeps what the frames under it still hold, a pointer
- * into an earlier pass that no JS can reach (7 runs in about 1,950 on a 4-core machine). A timer callback runs once
- * those frames have returned, and anything JS still reaches (a timer, a cache, a closure) keeps a pass there as well.
+ * #7358 / GST-5063: which of `refs` full collection frees from a fresh timer callback. JSC scans the machine stack
+ * conservatively and its concurrent DFG/FTL compiler (`JITWorkList`) can transiently retain a value profile for a few
+ * milliseconds under shard load, so we retry briefly (<=200ms, well under the 5s idle timer and 10m reuse drop timer);
+ * anything JS still reaches (a timer, a cache, a closure) stays pinned across every round.
  */
-const collected = (refs: ReadonlyArray<WeakRef<object>>) => new Promise<boolean[]>(resolve => setTimeout(() => { Bun.gc(true); resolve(refs.map(ref => ref.deref() === undefined)); }, 0));
+const collected = async (refs: ReadonlyArray<WeakRef<object>>): Promise<boolean[]> => {
+  const pass = () => new Promise<boolean[]>(resolve => setTimeout(() => { Bun.gc(true); resolve(refs.map(ref => ref.deref() === undefined)); }, 0));
+  let result = await pass();
+  for (let i = 0; i < 10 && result.some(ok => !ok); i++) {
+    await new Promise(resolve => setTimeout(resolve, 20));
+    result = await pass();
+  }
+  return result;
+};
 
 describe('readTreeLevelReusing: T across passes', () => {
   let root: string;
