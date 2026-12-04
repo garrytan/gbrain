@@ -1,22 +1,20 @@
 # Install
 
 > [!TIP]
-> **Fastest: hosted GBrain at [gbrain.io](https://gbrain.io/cli?ref=install-md), for any harness.** One command launches a GBrain hosted on gbrain.io; Claude Code, Codex, ChatGPT, Cursor and every other AI you use connect to it, with nothing to keep online.
+> **Fastest: hosted GBrain at [gbrain.io](https://gbrain.io), for any harness.** Create a workspace at [gbrain.io](https://gbrain.io), then connect your client over HTTPS MCP and approve the browser OAuth prompt ([one-click Claude/Cursor links](mcp/README.md#one-click-client-links); [ChatGPT](mcp/CHATGPT.md) · [OpenClaw](mcp/OPENCLAW.md#remote-brain-openclaws-mcp-client-over-https) · [Hermes](mcp/HERMES.md)).
 >
 > ```bash
-> curl -sSL https://gbrainio.terminalwire.sh | bash
-> gbrainio terminal connect      # in a new terminal
-> gbrainio workspace new         # pick a plan in the browser
-> curl -fsSL https://bun.sh/install | bash   # skip if Bun 1.4.4+ is installed
-> export PATH="$HOME/.bun/bin:$PATH"
-> bun install -g github:garrytan/gbrain#stable   # the gbrain CLI only; no local brain
-> # Claude Code (an existing gbrain entry is kept):
-> (claude mcp get gbrain >/dev/null 2>&1 || claude mcp add --transport http --scope user gbrain https://gbrain.io/mcp) && gbrain setup claude-code --instructions-only
-> # Codex (an existing gbrain entry is kept):
-> (codex mcp get gbrain >/dev/null 2>&1 || codex mcp add gbrain --url https://gbrain.io/mcp) && gbrain setup codex --instructions-only
+> # Claude Code (skips if a gbrain MCP entry already exists)
+> claude mcp get gbrain >/dev/null 2>&1 || claude mcp add --transport http --scope user gbrain https://gbrain.io/mcp
+>
+> # Codex (skips if a gbrain MCP entry already exists)
+> codex mcp get gbrain >/dev/null 2>&1 || codex mcp add gbrain --url https://gbrain.io/mcp
+>
+> # Optional (requires gbrain CLI): add per-turn brain-first instructions without changing MCP
+> gbrain setup claude-code --instructions-only
 > ```
 >
-> Bun's installer needs `unzip` (`command -v unzip`; install via `apt-get`, `dnf`, or `apk`, or use the [no-unzip route](../INSTALL_FOR_AGENTS.md#no-unzip)). `gbrain setup <harness> --instructions-only` writes the [brain-first block](guides/setup.md#brain-first-instructions) and per-turn hook while leaving the MCP entry alone (`--no-instructions` removes them). The installer is a shell script for macOS and Linux; read it before running it.
+> Cursor and other HTTP MCP clients connect to `https://gbrain.io/mcp` ([client config snippets](mcp/README.md)). `gbrain setup <harness> --instructions-only` writes the [brain-first block](guides/setup.md#brain-first-instructions) and per-turn hook while leaving the MCP entry alone (`--no-instructions` removes them).
 
 ## Here's how to self-host it
 
