@@ -54,6 +54,9 @@
  * stays permanent), and a cancel or deadline during the election ends it at once. A registry operation sent through
  * `forwardOwnerOperation` waits the same way, and when this process became the owner its caller runs the handler in
  * process, since nothing of it was sent.
+ * An owner that goes away after the operation checked its connection but before the request was sent (the registration
+ * and settings reads in between yield) is the same case: nothing was sent, so the operation goes back to the election
+ * under the same request id, at most NOT_SENT_RERUNS times.
  *
  * The owner side table is owner-ops.ts; it is kept apart so the import modules can call this one without a cycle.
  */
@@ -260,12 +263,17 @@ export function forwardWholeOperation<T>(engine: object, name: WholeOperationNam
   });
 }
 
+/** How many times one forwarded operation goes back to the election after its owner left before it was sent. */
+const NOT_SENT_RERUNS = 3;
+
 /**
  * Sends a registry operation (OWNER_FORWARDED_OPERATIONS) to the owner and returns its result, or returns undefined
  * when `ctx.engine` is not an owner client, or this process became the owner after the old one went away (the caller
  * then runs the handler in process). Notices and log lines the handler gave in the owner are given to `ctx` here.
+ * `rerun` is this function's own: the request id and the reruns left when it goes back to the election.
  */
-export async function forwardOwnerOperation(ctx: OperationContext, name: string, params: Record<string, unknown>): Promise<{ result: unknown } | undefined> {
+export async function forwardOwnerOperation(ctx: OperationContext, name: string, params: Record<string, unknown>,
+  rerun?: { requestId: string; left: number }): Promise<{ result: unknown } | undefined> {
   const connection = ownerConnectionFor(ctx.engine);
   if (!connection || !OWNER_FORWARDED_OPERATIONS.has(name)) return undefined;
   if (connection.closed) {
@@ -280,7 +288,7 @@ export async function forwardOwnerOperation(ctx: OperationContext, name: string,
     });
     stillWanted();
     if (ownerConnectionFor(ctx.engine) === connection) throw ownerGone(name, connection.hello.pid, false);
-    return forwardOwnerOperation(ctx, name, params);
+    return forwardOwnerOperation(ctx, name, params, rerun);
   }
   if (carriesUnforwardedAuthority(ctx)) throw ownerIpcRefusal(name, 'only the trusted local CLI\'s operations are sent to the brain owner');
   refuseUntrustedCaller(name);
@@ -291,13 +299,23 @@ export async function forwardOwnerOperation(ctx: OperationContext, name: string,
   for (const key of FORWARDED_CONTEXT_KEYS) if (ctx[key] !== undefined) (context as Record<string, unknown>)[key] = ctx[key];
   context.settings = await forwardedSettings(ctx.engine, { name, params, sourceId: ctx.sourceId });
   // A retry of this call must reuse its request id, so the owner replays the receipt instead of writing again.
-  // A request id the caller gave goes as given (the owner's handler checks it, as in process).
-  const sent: Record<string, unknown> = params.request_id === undefined ? { ...params, request_id: randomUUID() } : { ...params };
+  // A request id the caller gave goes as given (the owner's handler checks it, as in process). A rerun keeps the id the
+  // first try made, and `params` stays the caller's, so `params.request_id` still says whether the caller gave one.
+  const sent: Record<string, unknown> = params.request_id === undefined ? { ...params, request_id: rerun?.requestId ?? randomUUID() } : { ...params };
   const requestId = String(sent.request_id);
   let answer: ForwardedOperationResult;
   try {
     answer = await connection.request('fn', OWNER_RUN_OPERATION, [name, sent, context, registration]) as ForwardedOperationResult;
-  } catch (error) { throw namingRequestId(error, name, sent, requestId, params.request_id !== undefined); }
+  } catch (error) {
+    // The owner went away after the `connection.closed` check above but before the request left (the awaits for the
+    // registration and the settings yield): nothing was sent, so the call goes back to that check, which runs the
+    // election again; the new owner takes it, or this process runs it when it became the owner. At most
+    // NOT_SENT_RERUNS times, so an owner that keeps going away ends the call with the refusal.
+    const left = rerun?.left ?? NOT_SENT_RERUNS;
+    if (left > 0 && connection.closed && error instanceof OperationError && error.code === 'owner_unavailable'
+      && (error as { reason?: unknown }).reason === 'not_sent') return forwardOwnerOperation(ctx, name, params, { requestId, left: left - 1 });
+    throw namingRequestId(error, name, sent, requestId, params.request_id !== undefined);
+  }
   for (const notice of answer.notices) ctx.emitNotice?.(notice);
   for (const [level, message] of answer.logs) ctx.logger?.[level]?.(message);
   return { result: answer.result };
