@@ -22,7 +22,10 @@ import { describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import * as ts from 'typescript';
+import { OWNER_RUN_OPERATION } from '../src/core/rust-engine/owner-ipc/forwarded-names.ts';
 import * as routes from '../src/core/rust-engine/owner-ipc/routes.ts';
+import { remoteWholeOperationCall } from '../src/core/rust-engine/served/remote-whole-ops.ts';
+import { SERVED_BRAIN_CALL, SERVED_STORE_CALL, SERVED_STORE_KEYS } from '../src/core/rust-engine/served/store-returning.ts';
 
 const ROOT = join(import.meta.dir, '..');
 const ENGINE = join(ROOT, 'src/core/rust-engine');
@@ -436,7 +439,7 @@ describe('(d) the admission predicates: owner side, local versus remote, and eve
       'served/session.ts | remoteCallRefusal | ownerFloor': 'a closed-list whole operation from the owner\'s floor or a member key',
       'served/session.ts | remoteCallRefusal | remoteWholeOperationCall': 'the closed list of whole operations',
     });
-  });
+  }, 30_000); // parses every file of src: slow on a cold cache
 });
 
 describe('(e) callbacks', () => {
@@ -479,7 +482,7 @@ describe('(e) callbacks', () => {
 describe('every place server-side code reaches the store or an engine member', () => {
   test('these are all the calls that open a store, open a transaction, hand a frame to the dispatcher, or index the engine by a member name', () => {
     const found = calls(serverFiles(), /^(admit|runInTransaction|transaction|storeFor|openStoreIfOpen|openStore|primaryFollowerSession|remoteMemberPolicy|openPrincipalSession|withRemoteCaller)$/, true);
-    expectRuled(found, {
+    const reasons: Record<string, string> = {
       'owner-ipc/owner-ops.ts | handedOverIfClosing | (...).openStoreIfOpen': 'owner side: reads whether the store is multi-user, for a whole operation of the closed list',
       'owner-ipc/owner-ops.ts | ownerWholeOperations | [member] on engine x2': 'owner side: a whole operation names a member of a closed list of operations, run by name (served/remote-whole-ops.ts)',
       'owner-ipc/owner-ops.ts | ownerWholeOperations | rust.storeFor': 'owner side: a whole operation opens its store; reached only through a `fn` frame the remote refusal let through',
@@ -519,7 +522,15 @@ describe('every place server-side code reaches the store or an engine member', (
       'served/store-returning.ts | servedConnectionOf | [SERVED_CONNECTION] on engine': 'a symbol-keyed registry of connections; not a member name',
       'served/store-returning.ts | unregisterServedBrain | [SERVED_BRAIN] on engine': 'a symbol-keyed registry of the stores a served owner call returned; not a member name',
       'served/store-returning.ts | unregisterServedConnection | [SERVED_CONNECTION] on engine': 'a symbol-keyed registry of connections; not a member name',
-    });
+    };
+    expectRuled(found, reasons);
+    // The owner's dynamic engine lookups are those of the served-owner whole operations SERVED_STORE_KEYS and SERVED_STORE_CALL (a member
+    // named by the call, checked against STORE_RETURNING_MEMBERS), not those of the remote whole-operation allowlist; that list admits only
+    // the run-operation member and its approved forms, so a remote caller reaches none of the three served-owner operations.
+    expect(reasons['owner-ipc/owner-ops.ts | ownerWholeOperations | [member] on engine x2']).toMatch(/SERVED_STORE_KEYS.*SERVED_STORE_CALL.*STORE_RETURNING_MEMBERS.*outside the remote whole-operation allowlist/);
+    expect(reasons['owner-ipc/owner-ops.ts | ownerWholeOperations | rust.storeFor']).toMatch(/SERVED_BRAIN_CALL.*outside the remote whole-operation allowlist/);
+    for (const name of [SERVED_STORE_KEYS, SERVED_STORE_CALL, SERVED_BRAIN_CALL]) expect({ name, remote: remoteWholeOperationCall('fn', name, [name]) }).toEqual({ name, remote: false });
+    expect(remoteWholeOperationCall('fn', OWNER_RUN_OPERATION, ['no_such_operation', {}, {}, {}])).toBe(false);
   });
 });
 
