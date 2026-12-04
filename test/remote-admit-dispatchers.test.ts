@@ -1,0 +1,541 @@
+/**
+ * Every path that reaches an engine member or the store for a served or remote caller (multi-user lane L3, slice g4;
+ * review G11). test/remote-admit-paths.test.ts pins the admit sets and the functions that look a member up in them. That
+ * is the whole remote surface only if no frame kind, dispatcher branch or admission predicate lets a member through
+ * without a lookup. This file pins those, each with a one-line reason, so a new one fails here until it is ruled on.
+ *
+ * 1. Protects: (a) the frame kinds the server side reads (the served session's switch, the owner socket's switch, the
+ *    follower frames) and the order in the served call path: a remote refusal runs before the dispatcher or a held
+ *    transaction is reached; (b) the held-transaction dispatcher (which branches pick a method, which members it can
+ *    reach) and the transaction begin; (c) the follower capability and the store members it uses; (d) the owner-side
+ *    admission predicate, the principal kinds and the local-versus-remote predicates, and every refusal-returning
+ *    function; (e) callbacks, which settle a pending call and never name a member; plus the one other door, the
+ *    principal session of the HTTP front.
+ * 2. Fails on: a new frame kind, switch case or `.t` comparison in server-side code; a changed statement in the served
+ *    call path, the held-transaction dispatcher, the transaction begin, the follower guard, the owner-side predicate
+ *    or the callback handler; a new place that reaches the store or an engine member (a call to a sink in the lists
+ *    below); a new function that returns `Error | null`; a changed principal kind; an admitted member that names a
+ *    store method (`brain.x`, `x.y`).
+ * 3. Seam: none; the real source files, read with the TypeScript AST (comments and spacing do not count), and the real exports.
+ */
+import { describe, expect, test } from 'bun:test';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join, relative } from 'node:path';
+import * as ts from 'typescript';
+import * as routes from '../src/core/rust-engine/owner-ipc/routes.ts';
+
+const ROOT = join(import.meta.dir, '..');
+const ENGINE = join(ROOT, 'src/core/rust-engine');
+
+function sourceFiles(dir: string, out: string[] = []): string[] {
+  for (const entry of readdirSync(dir)) {
+    const path = join(dir, entry);
+    if (statSync(path).isDirectory()) sourceFiles(path, out);
+    else if (path.endsWith('.ts')) out.push(path);
+  }
+  return out;
+}
+
+/** The server side: the served and owner-socket modules (not the clients) and the HTTP front's principal session. */
+const serverFiles = (): string[] => [...sourceFiles(join(ENGINE, 'served')), ...sourceFiles(join(ENGINE, 'owner-ipc')), join(ENGINE, 'principal-session.ts')]
+  .filter(path => !/(^|\/)client[^/]*\.ts$/.test(path)).sort();
+const rel = (path: string): string => relative(ENGINE, path);
+const parsed = new Map<string, ts.SourceFile>();
+function parse(path: string): ts.SourceFile {
+  if (!parsed.has(path)) parsed.set(path, ts.createSourceFile(path, readFileSync(path, 'utf8'), ts.ScriptTarget.Latest, true));
+  return parsed.get(path)!;
+}
+const served = (name: string): ts.SourceFile => parse(join(ENGINE, name));
+
+/** The source of a node with comments dropped and every run of space as one space: a comment or a re-wrap changes nothing. */
+function code(node: ts.Node): string {
+  const sf = node.getSourceFile();
+  let out = '';
+  const walk = (n: ts.Node): void => {
+    if (ts.isJSDoc(n)) return;
+    const kids = n.getChildren(sf);
+    if (kids.length === 0) out += `${/\s|\//.test(sf.text.slice(n.getFullStart(), n.getStart(sf))) ? ' ' : ''}${n.getText(sf)}`;
+    else kids.forEach(walk);
+  };
+  walk(node);
+  return out.replace(/\s+/g, ' ').trim();
+}
+
+/** The innermost named function around a node (an anonymous callback takes the name of the one around it). */
+function enclosing(node: ts.Node): string {
+  for (let up: ts.Node | undefined = node.parent; up; up = up.parent) {
+    if ((ts.isFunctionDeclaration(up) || ts.isMethodDeclaration(up)) && up.name) return up.name.getText();
+    if (ts.isVariableDeclaration(up) && up.initializer && (ts.isArrowFunction(up.initializer) || ts.isFunctionExpression(up.initializer))) return up.name.getText();
+  }
+  return '(top level)';
+}
+
+/** The one function of this name in the file (a declaration, a method, or a variable holding an arrow or function). */
+function functionNamed(sf: ts.SourceFile, name: string): ts.FunctionLikeDeclaration {
+  const found: ts.FunctionLikeDeclaration[] = [];
+  const visit = (n: ts.Node): void => {
+    if ((ts.isFunctionDeclaration(n) || ts.isMethodDeclaration(n)) && n.name?.getText() === name && n.body) found.push(n);
+    else if (ts.isVariableDeclaration(n) && n.name.getText() === name && n.initializer && (ts.isArrowFunction(n.initializer) || ts.isFunctionExpression(n.initializer))) found.push(n.initializer);
+    ts.forEachChild(n, visit);
+  };
+  visit(sf);
+  expect(found.map(f => code(f).slice(0, 40))).toHaveLength(1);
+  return found[0]!;
+}
+
+const statements = (fn: ts.FunctionLikeDeclaration): string[] => ts.isBlock(fn.body!) ? fn.body.statements.map(code) : [code(fn.body!)];
+
+/** Every node of a kind inside `root`, in source order. */
+function collect<T extends ts.Node>(root: ts.Node, is: (n: ts.Node) => n is T): T[] {
+  const found: T[] = [];
+  const visit = (n: ts.Node): void => { if (is(n)) found.push(n); ts.forEachChild(n, visit); };
+  visit(root);
+  return found;
+}
+
+/** Each key of `reasons` is an exact entry found in the code, and each carries a reason. */
+function expectRuled(found: string[], reasons: Record<string, string>): void {
+  expect([...found].sort()).toEqual(Object.keys(reasons).sort());
+  for (const [entry, reason] of Object.entries(reasons)) expect({ entry, reason: reason.length >= 12 }).toEqual({ entry, reason: true });
+}
+
+/** Every call in `files` whose callee name is in `names`, as `file | function | callee` (a repeat adds `xN`). */
+function calls(files: string[], names: RegExp, element = false): string[] {
+  const count = new Map<string, number>();
+  for (const path of files) {
+    const visit = (n: ts.Node): void => {
+      let callee: string | undefined;
+      if (ts.isCallExpression(n)) {
+        const c = n.expression;
+        const name = ts.isIdentifier(c) ? c.text : ts.isPropertyAccessExpression(c) ? c.name.text : '';
+        if (names.test(name)) callee = ts.isIdentifier(c) ? name : c.getText().replace(/^\(.*\)\./s, '(...).').slice(0, 48);
+      } else if (element && ts.isElementAccessExpression(n) && /engine/i.test(n.expression.getText())) callee = `[${n.argumentExpression.getText()}] on engine`;
+      if (callee) { const key = `${rel(path)} | ${enclosing(n)} | ${callee}`; count.set(key, (count.get(key) ?? 0) + 1); }
+      ts.forEachChild(n, visit);
+    };
+    visit(parse(path));
+  }
+  return [...count].map(([key, n]) => n > 1 ? `${key} x${n}` : key);
+}
+
+describe('(a) the frame kinds and the served call path', () => {
+  /** Frame kinds read by server-side code, grouped per function as `file | function | kinds`. */
+  const kindsRead = (): string[] => {
+    const per = new Map<string, string[]>();
+    for (const path of serverFiles().filter(p => !/follower-apply\.ts$/.test(p))) {
+      const add = (n: ts.Node, kind: string): void => { const key = `${rel(path)} | ${enclosing(n)}`; per.set(key, [...per.get(key) ?? [], kind]); };
+      const visit = (n: ts.Node): void => {
+        if (ts.isBinaryExpression(n) && [ts.SyntaxKind.EqualsEqualsEqualsToken, ts.SyntaxKind.ExclamationEqualsEqualsToken].includes(n.operatorToken.kind)) {
+          for (const [side, other] of [[n.left, n.right], [n.right, n.left]] as const) if (ts.isStringLiteralLike(other) && /(^|\.)t$/.test(side.getText())) add(n, other.text);
+        }
+        if (ts.isCaseClause(n) && ts.isSwitchStatement(n.parent.parent) && /(^|\.)t$/.test(n.parent.parent.expression.getText())) add(n, `case ${(n.expression as ts.StringLiteral).text}`);
+        ts.forEachChild(n, visit);
+      };
+      visit(parse(path));
+    }
+    return [...per].map(([key, kinds]) => `${key} | ${[...new Set(kinds)].sort().map(k => { const n = kinds.filter(x => x === k).length; return n > 1 ? `${k} x${n}` : k; }).join(', ')}`);
+  };
+
+  test('server-side code reads exactly these frame kinds (`t` values), each ruled', () => {
+    expectRuled(kindsRead(), {
+      'owner-ipc/remote-check.ts | ownerRemoteRefusal | fn': 'a whole operation: refused on the socket, run on the served wire only from the closed list (served/remote-whole-ops.ts)',
+      'owner-ipc/server.ts | admit | fn x4': 'the owner dispatcher tells a whole operation from a member (the writer lane, the gate member, the operation table); the remote refusal ran before',
+      'owner-ipc/server.ts | lineSender | result': 'a check on the owner\'s own outgoing answer, not on an incoming frame',
+      'owner-ipc/server.ts | onConnection | case call, case cancel, case fn, case hello': 'the v2 socket switch: call and fn go to admit (owner-side check inside), cancel names an id, hello is the handshake; any other kind destroys the socket',
+      'served/follower-frames.ts | decodeReplDetach | repl_detach': 'follower frame validator: carries a replica id, no member',
+      'served/follower-frames.ts | decodeReplFollow | repl_follow': 'follower frame validator: carries a cursor, no member',
+      'served/follower-frames.ts | decodeReplMark | repl_mark': 'follower frame validator: a mark the primary sends, no member',
+      'served/follower-frames.ts | decodeReplRecords | repl_records': 'follower frame validator: records the primary sends, no member',
+      'served/follower-frames.ts | decodeSnapshotBegin | repl_snap_begin': 'follower frame validator: a snapshot header the primary sends, no member',
+      'served/follower-frames.ts | decodeSnapshotChunk | repl_snap_chunk': 'follower frame validator: snapshot bytes the primary sends, no member',
+      'served/follower-frames.ts | end | repl_snap_end': 'follower frame validator: the snapshot end the primary sends, no member',
+      'served/follower-serve.ts | connectOnce | hello, refused x2, repl_ack, repl_detached, repl_mark': 'the replica side of a follower connection: reads the primary\'s answers to its own frames; a primary reads no caller frame here',
+      'served/follower-serve.ts | detachReplicaAt | hello, refused x2, repl_detached': 'the replica side: detaches from a primary and reads that primary\'s answers',
+      'served/follower-serve.ts | primaryFollowerSession | repl_ack, repl_detach, repl_follow, repl_snap_window': 'the primary side of a follower: only an owner token gets here (section c); the frames name no member',
+      'served/follower-serve.ts | sendSnapshot | repl_snap_begin': 'the primary checks its own outgoing snapshot header',
+      'served/session.ts | onFrame | case call, case cancel, case cbresult, case fn, case hello, case repl_ack, case repl_detach, case repl_follow, case repl_snap_window, case txn, fn, hello': 'the served frame switch, ruled kind by kind in the next test',
+      'served/session.ts | prepareCall | fn': 'names a whole operation by `name`, not `member`; its refusal is remoteCallRefusal',
+      'served/session.ts | writeFrame | result': 'a check on the session\'s own outgoing answer, not on an incoming frame',
+    });
+  });
+
+  // Each kind the served switch handles, with the code it runs (comments and spacing aside) and why none lets a remote
+  // caller reach a member except through prepareCall's refusal.
+  const SERVED_SWITCH: Record<string, { body: string; reason: string }> = {
+    'call, fn': { reason: 'the only kinds that name a member: both go through prepareCall, whose remote refusal runs first (next test)',
+      body: "{ const id = Number(frame.id); queued.set(id, (queued.get(id) ?? 0) + 1); chain = chain.then(() => prepareCall(frame, tail, bytes)).catch(error => { replyDirect(id, String(frame.t === 'fn' ? frame.name : frame.member), error); }).finally(() => { const left = queued.get(id)! - 1; if (left > 0) queued.set(id, left); else queued.delete(id); }); return; }" },
+    cancel: { reason: 'names an id already admitted: aborts that call, takes no member', body: '{ const id = Number(frame.id); preparing.get(id)?.abort(); side.cancel(calls, id); cancelInTransaction(id); return; }' },
+    cbresult: { reason: 'a callback answer: settles a pending call of this connection, takes no member (section e)', body: 'onCallbackResult(frame, tail); return;' },
+    txn: { reason: 'a transaction frame (begin, commit, rollback): takes no member, only a probe-token check; calls inside the transaction arrive as `call` frames',
+      body: "{ const refused = probeCallRefusal(principal, 'txn', 'transaction', frame); if (refused) replyDirect(Number(frame.id), 'transaction', refused); else onTxnFrame(frame); return; }" },
+    'repl_follow, repl_ack, repl_snap_window, repl_detach': { reason: 'follower frames: the follower session exists only for an owner token (section c); no member', body: 'follower?.onFrame(frame, tail); return;' },
+    hello: { reason: 'a second hello is refused: the connection is closed', body: "refuseConnection(servedProtocol('frame_malformed', 'reason=second_hello')); return;" },
+    default: { reason: 'an unknown kind is ignored (I-7): nothing runs', body: 'return;' },
+  };
+
+  function switchBodies(): Record<string, string> {
+    const sw = collect(functionNamed(served('served/session.ts'), 'onFrame'), ts.isSwitchStatement).find(s => s.expression.getText() === 'frame.t')!;
+    const out: Record<string, string> = {};
+    let labels: string[] = [];
+    for (const clause of sw.caseBlock.clauses) {
+      labels.push(ts.isCaseClause(clause) ? (clause.expression as ts.StringLiteral).text : 'default');
+      if (clause.statements.length === 0) continue;
+      out[labels.join(', ')] = clause.statements.map(code).join(' ');
+      labels = [];
+    }
+    return out;
+  }
+
+  test('the served frame switch handles exactly these kinds, each with this code', () => {
+    expect(switchBodies()).toEqual(Object.fromEntries(Object.entries(SERVED_SWITCH).map(([k, v]) => [k, v.body])));
+  });
+});
+
+describe('(a, b) the served call path: the remote refusal runs before the dispatcher or a held transaction', () => {
+  const prepare = (): string[] => statements(functionNamed(served('served/session.ts'), 'prepareCall'));
+  const refusalAt = (stmts: string[]): number => stmts.findIndex(s => s.startsWith('if (remoteRefused)'));
+
+  test('prepareCall decides local or remote and refuses, in this order, before anything else runs', () => {
+    const stmts = prepare();
+    expect(stmts.slice(0, refusalAt(stmts) + 1)).toEqual([
+      'const frame = principal!.claim ? { ...sent, claim: principal!.claim } : sent;', // a member key: the stored claim, never the frame's
+      'const id = Number(frame.id);',
+      "const kind = frame.t === 'fn' ? 'fn' : 'call';",
+      "const member = String(kind === 'fn' ? frame.name : frame.member);",
+      'if (refusedReusedId(id, member)) return;',
+      'const stale = staleCredential() ?? probeCallRefusal(principal!, kind, member, frame);', // a probe token: one member only
+      'if (stale) { replyDirect(id, member, stale); return; }',
+      'let remote: boolean;',
+      // Local versus remote (served/auth.ts effectiveRemote): the frame's mark, or the credential's floor.
+      'try { remote = effectiveRemote(principal!, frame.remote, member); } catch (error) { replyDirect(id, member, error); return; }',
+      // The refusal: a remote frame crosses only if remoteCallRefusal says so. A frame that is not remote (the unmarked owner) is not asked.
+      'const remoteRefused = remote ? remoteCallRefusal(kind, member, frame.args, principal!, frame.txn !== undefined) : null;',
+      'if (remoteRefused) { replyDirect(id, member, remoteRefused); return; }',
+    ]);
+  });
+
+  test('the dispatcher and the held-transaction runner are reached only after that refusal, and never from another statement', () => {
+    const stmts = prepare();
+    const at = refusalAt(stmts);
+    expect(at).toBeGreaterThan(0);
+    const sinkIn = (s: string): string[] => ['runInTransaction(', 'side.admit(', 'remoteCallRefusal('].filter(sink => s.includes(sink));
+    expect(stmts.slice(0, at - 1).flatMap(sinkIn)).toEqual([]); // before the refusal: no sink
+    expect(stmts[at - 1]).toContain('remoteCallRefusal(');
+    expect(stmts.slice(at + 1).map(sinkIn).filter(hits => hits.includes('remoteCallRefusal('))).toEqual([]); // no second, weaker refusal
+    expect(stmts.slice(at + 1).flatMap(sinkIn).sort()).toEqual(['runInTransaction(', 'side.admit(']);
+  });
+
+  test('a call in a held transaction is picked up by this branch of prepareCall', () => {
+    const held = prepare().find(s => s.startsWith('if (frame.txn !== undefined)'))!;
+    // Reason: a held call is dispatched on the transaction's handle by runInTransaction (section b), after the refusal above.
+    expect(held).toBe("if (frame.txn !== undefined) { let claim: MemberClaim | null; try { claim = frameMemberClaim(member, frame.claim); } catch (error) { replyDirect(id, member, error); return; } const scoped = frame.scope && typeof frame.scope === 'object' ? (frame.scope as { sv?: unknown }).sv : undefined; void runInTransaction(id, member, String(frame.txn), args, remote, scoped === undefined ? undefined : <T>(fn: () => T) => withEngineScope(scopeFor(scoped), fn), { access, deadlineAt: typeof frame.deadline_at === 'number' ? frame.deadline_at : undefined, claim }); return; }");
+  });
+});
+
+describe('(b) held transactions: the dispatcher inside a transaction and the transaction begin', () => {
+  const callsFile = (): ts.SourceFile => served('served/session-calls.ts');
+  const admitted = (): string[] => [...new Set([...routes.OWNER_IPC_REMOTE_READS, ...routes.OWNER_IPC_REMOTE_SIDE_WRITES, ...routes.OWNER_IPC_REMOTE_TXN_SETTINGS])];
+
+  test('the held dispatcher picks its method by these branches only, and a plain member must be one the owner forwards', () => {
+    const run = functionNamed(callsFile(), 'runRegistered');
+    // Reasons: `brain.x` runs a store method of the transaction's own store (SERVED_BRAIN_METHODS); `x.y` a method of a store a member
+    // returns (STORE_RETURNING_MEMBERS); the third picks a plain member the owner forwards, on the handle, under remoteMemberPolicy.
+    // Everything else is the call's own checks (shape, abort, deadline, lost commit). A remote caller reaches none of the first two (next test).
+    expect(collect(run, ts.isIfStatement).map(i => code(i.expression))).toEqual([
+      "member.startsWith('brain.')",
+      '!servedBrainMethod(name)',
+      'dot > 0 && STORE_MEMBERS_RETURNING.has(member.slice(0, dot))',
+      "Object.hasOwn(OWNER_IPC_ROUTES, member) && (OWNER_IPC_ROUTES as Record<string, string>)[member] === 'forward'",
+      "typeof method !== 'function'",
+      '!Array.isArray(decoded)',
+      'controller.signal.aborted',
+      'frameOpts.deadlineAt !== undefined && Date.now() >= frameOpts.deadlineAt',
+      'open.rerun && noteLostConflict(open.rerun.state, error)',
+    ]);
+  });
+
+  test('no member a remote caller may send is a store-returning member or a `brain.x` store method, so those held calls are for served owners only', () => {
+    // Reason: held `brain.*` and `member.method` calls (session-calls.ts runRegistered) are reached only from a `call` frame that
+    // passed remoteCallRefusal; that function admits a member only by an exact lookup in the three sets, and no set holds a dotted name.
+    expect(admitted().filter(m => m.includes('.') || m.startsWith('brain.'))).toEqual([]);
+    expect(admitted().length).toBeGreaterThan(0);
+  });
+
+  test('the transaction begin takes no member: it opens a transaction on the connection\'s engine or a held parent, after these checks', () => {
+    const frame = functionNamed(callsFile(), 'onTxnFrame');
+    const begin = (frame.body as ts.Block).statements.find((s): s is ts.IfStatement => ts.isIfStatement(s) && code(s.expression) === "op === 'begin'")!;
+    const inner = (begin.thenStatement as ts.Block).statements.map(code);
+    expect(inner.slice(0, 4)).toEqual([
+      "if (!caps.has('txn')) { replyDirect(id, 'transaction', ownerIpcRefusal('transaction', 'transactions do not cross the connection to this brain server yet')); return; }",
+      'const parentRef = frame.txn === undefined ? undefined : String(frame.txn);',
+      'const parent = parentRef === undefined ? side.engine : txns.get(parentRef)?.engine;', // the engine this connection already reaches, or its own open transaction
+      "if (!parent) { replyDirect(id, 'transaction', ownerIpcRefusal('transaction', 'its parent transaction is not open on this connection')); return; }",
+    ]);
+    expect(collect(begin, (n): n is ts.CallExpression => ts.isCallExpression(n) && /\.transaction$/.test(n.expression.getText())).map(c => `${c.expression.getText()}(callback, ${c.arguments.slice(1).map(code).join(', ')})`)).toEqual(['parent.transaction(callback, options)']);
+    // The stale-credential check before it, and the handle the callback keeps for the held calls.
+    expect(statements(frame).slice(0, 6)).toEqual([
+      'const id = Number(frame.id);',
+      "if (refusedReusedId(id, 'transaction')) return;",
+      "if (ctx.callOpen?.(id) || ctx.callQueued?.(id)) { replyDirect(id, 'transaction', reusedId(id, 'transaction')); return; }",
+      'const op = frame.op;',
+      "const stale = op === 'rollback' ? null : ctx.staleCredential();",
+      "if (stale && op === 'begin') { replyDirect(id, 'transaction', stale); return; }",
+    ]);
+  });
+});
+
+describe('(c) the follower capability', () => {
+  const follower = (): ts.FunctionLikeDeclaration => functionNamed(served('served/follower-serve.ts'), 'primaryFollowerSession');
+
+  test('a connection follows only if the server offers it, the wire is the network and the credential is an owner token', () => {
+    // Reason: a follower is a replica of the whole brain: it needs the owner token. A member key or a probe token never gets one.
+    expect(statements(follower()).slice(0, 2)).toEqual([
+      "if (!ctx.opts || !ctx.offered || !ctx.network || ctx.principal.kind !== 'owner_token') return null;",
+      // The one `openStoreIfOpen('follower')`: the store the primary already holds open, never a new one; no store, no follower.
+      "const store = (ctx.engine as { openStoreIfOpen?: (member: string) => RustStore | null }).openStoreIfOpen?.('follower') ?? null;",
+    ]);
+  });
+
+  test('the follower session is built in one place, for the principal that authenticated, and its frames go to it from the `repl_*` cases only', () => {
+    expect(calls([join(ENGINE, 'served/session.ts')], /^primaryFollowerSession$/)).toEqual(['served/session.ts | done | primaryFollowerSession']);
+    const text = readFileSync(join(ENGINE, 'served/session.ts'), 'utf8');
+    expect(text.match(/primaryFollowerSession\(\{[^}]*\}\)/)![0]).toContain('principal: who');
+    expect([...text.matchAll(/follower\?\.onFrame\(/g)]).toHaveLength(1); // the `repl_*` case of the served switch
+  });
+
+  test('the replication store is reached through these members of the store only', () => {
+    const used = new Set<string>();
+    for (const access of collect(follower(), ts.isPropertyAccessExpression)) {
+      const text = access.getText();
+      const m = /^store\??\.(?:brain\??\.)?(\w+)$/.exec(text);
+      if (m && text !== 'store.brain') used.add(text.replace(/\?/g, ''));
+    }
+    // Reason: attach, detach and ack keep the replica table; commitLog and multiuser are flags. None reads or writes a page, fact or link.
+    expect([...used].sort()).toEqual(['store.brain.attachReplica', 'store.brain.detachReplica', 'store.brain.reportReplicaAck', 'store.commitLog', 'store.multiuser']);
+  });
+});
+
+describe('(d) the admission predicates: owner side, local versus remote, and every function that returns a refusal', () => {
+  const ownerCheck = (): ts.FunctionLikeDeclaration => functionNamed(parse(join(ENGINE, 'owner-ipc/remote-check.ts')), 'ownerRemoteRefusal');
+
+  test('the owner-side predicate admits a frame only in these steps (checking off, a local caller, a whole operation, a side write, a read)', () => {
+    expect(statements(ownerCheck())).toEqual([
+      // Off (a brain not in multi-user mode, a v2 owner with remote checking off): every frame runs, as before multi-user mode.
+      'if (!ownerRemoteCheckOn(engine)) return null;',
+      'const marked = frame.remote === true;',
+      // A connection that is remote must mark each frame; the mark is never trusted to say local.
+      "if (principalRemote === true && !marked) { return ownerIpcRefusal(member, 'the frame says the caller is local, but its connection is a remote caller\\'s'); }",
+      // On the served wire the served session passes no principal (undefined): the frame's mark decides; an unmarked frame is local, the brain owner's.
+      'const remote = principalRemote ?? marked;',
+      'if (!remote) return null;',
+      // Whole operations: the closed list, served wire only.
+      "if (frame.t === 'fn') return servedWire && remoteWholeOperationCall('fn', member, frame.args) ? null : ownerIpcRefusal(member, 'a remote caller\\'s whole operation is not run by the brain owner');",
+      // The scope-checked usage stamp, served wire only.
+      'if (servedWire && OWNER_IPC_REMOTE_SIDE_WRITES.has(member)) return null;',
+      "if (!OWNER_IPC_REMOTE_READS.has(member)) return ownerIpcRefusal(member, 'a remote caller\\'s write is not run by the brain owner');",
+      'return null;',
+    ]);
+  });
+
+  test('the owner-side predicate runs in one place, ahead of the owner\'s method lookup, for the v2 socket and for the served wire', () => {
+    const admit = statements(functionNamed(served('owner-ipc/server.ts'), 'admit'));
+    const at = admit.findIndex(s => s.includes('ownerRemoteRefusal('));
+    expect(admit.slice(at, at + 2)).toEqual([
+      'const remoteRefusal = ownerRemoteRefusal(engine, frame, member, undefined, served !== undefined && served !== null);',
+      'if (remoteRefusal) { refuse(remoteRefusal); return; }',
+    ]);
+    expect(admit.slice(0, at).filter(s => /remoteMemberPolicy\(|OWNER_IPC_ROUTES|wholeOperations\[/.test(s))).toEqual([]);
+    expect(calls(serverFiles(), /^ownerRemoteRefusal$/)).toEqual(['owner-ipc/server.ts | admit | ownerRemoteRefusal']);
+  });
+
+  test('the owner check is on when the store, or with no store the environment, says multi-user; off, a v2 frame is not checked', () => {
+    const remoteCheck = parse(join(ENGINE, 'owner-ipc/remote-check.ts'));
+    expect(statements(functionNamed(remoteCheck, 'ownerRemoteCheckOn'))).toEqual([
+      'const store = servedStore(engine);',
+      'return store ? storeMultiuser(store) : rustMultiuserFromEnv();',
+    ]);
+    expect(statements(functionNamed(remoteCheck, 'servedStore'))).toEqual([
+      'const open = (engine as { openStoreIfOpen?: (member: string) => object | null }).openStoreIfOpen;',
+      "return typeof open === 'function' ? open.call(engine, 'ownerRemoteCheck') : null;", // the store the owner already holds open, never a new one
+    ]);
+  });
+
+  test('a call is local or remote by these predicates: the frame mark, the credential\'s floor, and the owner floor', () => {
+    // Local: a frame not marked remote on a credential whose floor is not remote (the unmarked served owner path). A credential whose
+    // floor is remote (a member key) cannot send an unmarked frame; it is refused remote_mismatch.
+    expect(statements(functionNamed(served('served/auth.ts'), 'effectiveRemote'))).toEqual([
+      'const remote = claimed === true;',
+      "if (!remote && principal.floorRemote) throw servedAuthRefused('remote_mismatch', member);",
+      'return remote || principal.floorRemote;',
+    ]);
+    expect(statements(functionNamed(served('served/session.ts'), 'ownerFloor'))).toEqual([
+      "return (principal.kind === 'local_owner' || principal.kind === 'owner_token') && !principal.floorRemote && (principal as { record?: unknown }).record === undefined;",
+    ]);
+    // A probe token: one member (`readPersistenceBrainId`, a read with no argument), no transaction, no caller record.
+    expect(statements(functionNamed(served('served/auth.ts'), 'probeCallRefusal'))).toEqual([
+      "if (principal.kind !== 'probe_token') return null;",
+      "const allowed = kind === 'call' && member === PROBE_TOKEN_MEMBER && frame.txn === undefined && frame.access === undefined;",
+      "return allowed ? null : servedAuthRefused('probe_only', member);",
+    ]);
+    // The v2 socket (no served hooks): a frame marked remote runs as a remote caller; an unmarked one runs as the owner's own.
+    expect(statements(functionNamed(served('owner-ipc/server.ts'), 'runInCallerScope'))).toEqual([
+      'if (served) return served.wrapRun(scoped);',
+      'return remote === true ? withRemoteCaller(true, scoped) : scoped();',
+    ]);
+  });
+
+  test('the served remote refusal admits a frame only in these steps, so an unmarked owner is the one caller it is never asked about', () => {
+    expect(statements(functionNamed(served('served/session.ts'), 'remoteCallRefusal'))).toEqual([
+      // A whole operation of the closed list: the owner's floor or a member key; any other principal is refused.
+      "if (remoteWholeOperationCall(kind, member, args)) { return ownerFloor(principal) || principal.kind === 'member_token' ? null : ownerIpcRefusal(member, 'a remote whole operation of a principal other than the brain owner or a member key is refused'); }",
+      // The two member sets a remote caller may call (a scope-guarded read; a scope-checked usage stamp).
+      "if (kind === 'call' && (OWNER_IPC_REMOTE_SIDE_WRITES.has(member) || OWNER_IPC_REMOTE_READS.has(member))) return null;",
+      // A setting of the caller's own transaction, only inside a held transaction.
+      "if (kind === 'call' && inTxn && OWNER_IPC_REMOTE_TXN_SETTINGS.has(member)) return null;",
+      "return ownerIpcRefusal(member, kind === 'fn' ? 'a remote caller\\'s whole operation is not sent to the brain owner' : 'a remote caller\\'s write is not sent to the brain owner');",
+    ]);
+  });
+
+  test('the principal kinds and which of them are remote by their credential', () => {
+    const kinds: string[] = [];
+    for (const literal of collect(served('served/auth.ts'), ts.isObjectLiteralExpression)) {
+      const props = new Map(literal.properties.filter(ts.isPropertyAssignment).map(p => [p.name.getText(), code(p.initializer)]));
+      if (props.has('kind') && props.has('floorRemote')) kinds.push(`${props.get('kind')} floorRemote=${props.get('floorRemote')}`);
+    }
+    // Local: the owner (on this host or by token) and the probe's one read. Remote by credential: a member key.
+    expect(kinds.sort()).toEqual(["'local_owner' floorRemote=false", "'member_token' floorRemote=true", "'owner_token' floorRemote=false", "'probe_token' floorRemote=false"]);
+  });
+
+  test('the functions that decide a caller\'s admission are these, wherever they are called from', () => {
+    const named = new Set<string>();
+    for (const path of serverFiles()) {
+      for (const fn of collect(parse(path), (n): n is ts.FunctionLikeDeclaration => ts.isFunctionLike(n))) {
+        const name = ts.isFunctionDeclaration(fn) || ts.isMethodDeclaration(fn) ? fn.name?.getText()
+          : ts.isVariableDeclaration(fn.parent) ? fn.parent.name.getText() : ts.isPropertyAssignment(fn.parent) ? fn.parent.name.getText() : undefined;
+        if (name && fn.body && /Error \| null/.test(fn.type?.getText() ?? '')) named.add(`${rel(path)} | ${name}`);
+      }
+    }
+    expectRuled([...named], {
+      'owner-ipc/remote-check.ts | ownerRemoteRefusal': 'the owner side: refuses a remote frame whose member is not a read, side write or closed-list whole operation',
+      'served/auth.ts | probeCallRefusal': 'a probe token may make one call, `readPersistenceBrainId`; everything else is `probe_only`',
+      'served/session.ts | remoteCallRefusal': 'the served side: the same rule for a remote frame, before the dispatcher or a held transaction',
+      'served/session.ts | staleCredential': 'refuses once a credential expired or its recheck failed; it admits nothing, only stops work',
+    });
+    // Every caller of those predicates in src, one reason each: the client asks it only to decide what to mark or refuse itself.
+    expectRuled(calls(sourceFiles(join(ROOT, 'src')), /^(ownerRemoteRefusal|remoteCallRefusal|probeCallRefusal|effectiveRemote|ownerRemoteCheckOn|ownerFloor|remoteWholeOperationCall|runInCallerScope)$/), {
+      'owner-ipc/remote-check.ts | ownerHelloCapabilities | ownerRemoteCheckOn': 'the owner\'s hello lists the remote check when it is on, so a client marks its frames',
+      'owner-ipc/remote-check.ts | ownerRemoteRefusal | ownerRemoteCheckOn': 'the off switch: with the check off the owner admits every frame (the v2 path with remote checking off)',
+      'owner-ipc/remote-check.ts | ownerRemoteRefusal | remoteWholeOperationCall': 'the closed list of whole operations, on the served wire only',
+      'owner-ipc/server.ts | admit | ownerRemoteRefusal': 'the one owner-side check, ahead of the method lookup, for the socket and the served wire',
+      'owner-ipc/server.ts | admit | runInCallerScope': 'the call runs in the caller\'s scope: the served session\'s, or the v2 frame\'s remote mark',
+      'served/client.ts | request | remoteWholeOperationCall': 'the served client refuses an unlisted whole operation itself before it sends',
+      'served/session.ts | onFrame | probeCallRefusal': 'a probe token may not open a transaction',
+      'served/session.ts | prepareCall | effectiveRemote': 'local or remote: the frame\'s mark or the credential\'s floor',
+      'served/session.ts | prepareCall | probeCallRefusal': 'a probe token\'s one call',
+      'served/session.ts | prepareCall | remoteCallRefusal': 'the served remote refusal, before the dispatcher or a held transaction',
+      'served/session.ts | remoteCallRefusal | ownerFloor': 'a closed-list whole operation from the owner\'s floor or a member key',
+      'served/session.ts | remoteCallRefusal | remoteWholeOperationCall': 'the closed list of whole operations',
+    });
+  });
+});
+
+describe('(e) callbacks', () => {
+  test('a callback answer settles a pending call of this connection and names no member: it runs only these steps', () => {
+    // Reason: `callbacks` holds only promises this server made when it sent a `cbcall` for a call it already admitted; the answer
+    // resolves or rejects that promise (after a credential check). No member, no store, no engine call.
+    expect(statements(functionNamed(served('served/session-calls.ts'), 'onCallbackResult'))).toEqual([
+      "const cb = typeof frame.cb === 'number' ? callbacks.get(frame.cb) : undefined;",
+      'if (!cb) return;',
+      'callbacks.delete(frame.cb as number);',
+      'clearTimeout(cb.timer);',
+      'const stale = ctx.staleCredential();',
+      'if (stale) { cb.reject(stale); return; }',
+      'try { const raw = (frame.ok === true ? frame.value : frame.error) as Wire; const restored = tail ? restoreTail(raw, tail) : raw; if (frame.ok === true) cb.resolve(decodeValue(restored)); else cb.reject(decodeError(restored)); } catch (error) { cb.reject(error); }',
+    ]);
+  });
+
+  test('a function or a transaction handle reaches a call only by these decoders, and a decoded function only writes a frame or waits for an answer', () => {
+    expectRuled(calls(serverFiles(), /^decodeValue$/), {
+      'owner-ipc/codec.ts | decodeError | decodeValue x3': 'the codec decoding its own error and value shapes',
+      'owner-ipc/codec.ts | decodePlain | decodeValue': 'the codec decoding its own value shapes',
+      'owner-ipc/codec.ts | decodeTagged | decodeValue x3': 'the codec decoding its own tagged shapes',
+      'owner-ipc/codec.ts | decodeValue | decodeValue': 'the codec itself',
+      'owner-ipc/frame-access.ts | frameAccessWire | decodeValue': 'reads the caller record of a frame to check it against the principal\'s',
+      'owner-ipc/server.ts | admit | decodeValue x2': 'the owner dispatcher decodes a call\'s arguments (functions become callbacks) and its access record, after the remote refusal',
+      'served/session-calls.ts | onCallbackResult | decodeValue': 'a callback answer resolves a pending promise',
+      'served/session-calls.ts | runInTransaction | decodeValue': 'a held call\'s access record (checked as an object with an identity list)',
+      'served/session-calls.ts | runRegistered | decodeValue': 'a held call\'s arguments: functions become callbacks, a `txref` becomes a handle this connection holds',
+      'served/session.ts | memberWholeOperation | decodeValue': 'a member key\'s whole operation: the grant replaces the context',
+    });
+    // The callbacks a decoded function becomes: they write a `cb` or `cbcall` frame, or wait for the answer, and call nothing else.
+    const names = new Set(collect(functionNamed(served('served/session-calls.ts'), 'rebuildFunction'), ts.isCallExpression).map(c => c.expression.getText()));
+    // None names an engine member or a store: timers, the pending-callback table, argument encoding, the frame writer, and `heldRowHook`
+    // (the policy's own decide hook, kept by the client).
+    expect([...names].sort()).toEqual(['Array.isArray', 'callbacks.delete', 'callbacks.set', 'caps.has', 'clearTimeout', 'ctx.closed', 'encodeCallbackArgs',
+      'encodeValue', 'finish', 'heldRowHook', 'input.map', 'reject', 'resolve', 'servedCallbackTimeout', 'setTimeout', 'timer.unref', 'txns.delete', 'types.indexOf', 'writeFrame']);
+  });
+});
+
+describe('every place server-side code reaches the store or an engine member', () => {
+  test('these are all the calls that open a store, open a transaction, hand a frame to the dispatcher, or index the engine by a member name', () => {
+    const found = calls(serverFiles(), /^(admit|runInTransaction|transaction|storeFor|openStoreIfOpen|openStore|primaryFollowerSession|remoteMemberPolicy|openPrincipalSession|withRemoteCaller)$/, true);
+    expectRuled(found, {
+      'owner-ipc/owner-ops.ts | handedOverIfClosing | (...).openStoreIfOpen': 'owner side: reads whether the store is multi-user, for a whole operation of the closed list',
+      'owner-ipc/owner-ops.ts | ownerWholeOperations | [member] on engine x2': 'owner side: a whole operation names a member of a closed list of operations, run by name (served/remote-whole-ops.ts)',
+      'owner-ipc/owner-ops.ts | ownerWholeOperations | rust.storeFor': 'owner side: a whole operation opens its store; reached only through a `fn` frame the remote refusal let through',
+      'owner-ipc/owner-ops.ts | runOperation | (...).openStoreIfOpen': 'owner side: reads whether the store is multi-user before the operation runs',
+      'owner-ipc/routes.ts | memberCapability | [member] on engine': 'a lookup of a member\'s capability name in a table; it runs nothing',
+      'owner-ipc/server.ts | admit | [member] on engine': 'the owner dispatcher: looks up the method of a member the ROUTES table forwards, after the remote refusal',
+      'owner-ipc/server.ts | admit | remoteMemberPolicy': 'the owner dispatcher wraps the method in the per-member scope guards (served/remote-member-policy.ts)',
+      'owner-ipc/server.ts | onConnection | admit': 'the v2 socket frame switch: call and fn frames, owner-side check inside admit',
+      'owner-ipc/server.ts | runInCallerScope | withRemoteCaller': 'a v2 frame marked remote runs as a remote caller, so the member guards apply',
+      'owner-ipc/server.ts | servedSideOf | admit': 'the served session\'s way into the owner dispatcher: the same admit',
+      'owner-ipc/whole-op.ts | forwardRemoteWholeOperation | withRemoteCaller': 'the client side of a whole operation: marks its own request remote',
+      'principal-session.ts | run | admit': 'the HTTP front\'s principal session: admits the MCP tool name by the grant, then runs it under the store\'s caller record (last test)',
+      'served/auth.ts | memberPrincipal | (...).openStoreIfOpen': 'builds a member key\'s principal from the store: reads the multi-user flag, runs no member',
+      'served/follower-serve.ts | primaryFollowerSession | (...).openStoreIfOpen': 'the follower capability: the owner token only (section c)',
+      'served/http-session.ts | rustHttpServing | engine.openStoreIfOpen': 'the HTTP front asks whether the store is multi-user',
+      'served/http-session.ts | withHttpPrincipalSession | openPrincipalSession': 'the HTTP front opens a principal session (last test)',
+      'served/http-session.ts | withHttpPrincipalSession | rust.openStoreIfOpen x2': 'the HTTP front finds the store it opens a session on',
+      'served/http-session.ts | withHttpPrincipalSession | rust.storeFor': 'the HTTP front waits for the store when this process is taking the brain over',
+      'served/owner-token.ts | mintOwnerServerToken | engine.transaction': 'the command that mints an owner token, run by the operator on the host, not a wire caller',
+      'served/positions.ts | storePositionReader | (engine as { openStoreIfOpen?: (member: string) ': 'reads the published commit position for read-your-writes; takes no member',
+      'served/serve-listen.ts | startRustListen | (...).openStoreIfOpen': 'the listener reads the store\'s multi-user flag at start',
+      'served/session-calls.ts | onTxnFrame | parent.transaction': 'the transaction begin (section b): takes no member',
+      'served/session-calls.ts | runRegistered | (...).storeFor': 'held `brain.x`: a store method on the transaction\'s store, for a served owner only (section b)',
+      'served/session-calls.ts | runRegistered | [member.slice(0, dot)] on engine': 'held `x.y`: a method of a store a member returns, for a served owner only (section b)',
+      'served/session-calls.ts | runRegistered | [member] on engine': 'held plain member, after the served remote refusal and under remoteMemberPolicy (section b)',
+      'served/session-calls.ts | runRegistered | remoteMemberPolicy': 'the same per-member scope guards as the ordinary call, on the transaction handle',
+      'served/session-calls.ts | runRegistered | withRemoteCaller': 'a held call of a remote caller runs marked remote, so the member guards apply',
+      'served/session-replica.ts | afterCommit | o.gate.admit': 'the replica gate: holds an answer until a replica holds the write; admits no member',
+      'served/session-replica.ts | answerCommitted | o.gate.admit': 'the replica gate: holds an answer until a replica holds the write; admits no member',
+      'served/session-replica.ts | answerStored | o.gate.admit': 'the replica gate: holds an answer until a replica holds the write; admits no member',
+      'served/session.ts | done | primaryFollowerSession': 'the follower capability is built once the connection authenticated (section c)',
+      'served/session.ts | prepareCall | runInTransaction': 'the held-transaction runner, after the remote refusal (section a, b)',
+      'served/session.ts | prepareCall | side.admit': 'the owner dispatcher, after the remote refusal (section a)',
+      'served/session.ts | prepareCall | withRemoteCaller': 'a remote frame runs marked remote (the served wrapRun), so the member guards apply',
+      'served/session.ts | stateOf | (...).openStoreIfOpen': 'the session\'s server state reads the store\'s position reader and gate; takes no member',
+      'served/store-returning.ts | servedBrainFor | [SERVED_BRAIN] on engine': 'a symbol-keyed registry of the stores a served owner call returned; not a member name',
+      'served/store-returning.ts | servedConnectionOf | [SERVED_CONNECTION] on engine': 'a symbol-keyed registry of connections; not a member name',
+      'served/store-returning.ts | unregisterServedBrain | [SERVED_BRAIN] on engine': 'a symbol-keyed registry of the stores a served owner call returned; not a member name',
+      'served/store-returning.ts | unregisterServedConnection | [SERVED_CONNECTION] on engine': 'a symbol-keyed registry of connections; not a member name',
+    });
+  });
+});
+
+describe('the other door: the HTTP front\'s principal session', () => {
+  test('a principal session admits an MCP operation by its own declared scope, and a store member only if it reads or the grant writes', () => {
+    const session = parse(join(ENGINE, 'principal-session.ts'));
+    const admit = statements(functionNamed(session, 'admit'));
+    // Reason: `member` here is the MCP tool name the HTTP dispatcher passes (mcp/session-dispatch.ts runInSession), never an engine member a
+    // client named, so this door has no member list of its own: a tool is admitted by its declared scope. It runs on the process that
+    // owns the store, under the caller record the store derives for the principal (principal-session.ts `run`), not over the owner wire.
+    expect(admit).toEqual([
+      "if (released) throw denied('reason=released');",
+      'try { await brain.checkScope(handle); } catch (error) { released = true; asDenied(error, `reason=revalidate member=${member}`); }',
+      'const op = Object.hasOwn(operationsByName, member) ? operationsByName[member] : undefined;',
+      "if (op ? !operationScopesAllowed(grant.scopes, op) : !ownerMemberOnlyReads(member) && !writes) { throw denied(`reason=${op ? 'operation_scope' : 'read_only_grant'} member=${member}`); }",
+    ]);
+    expect(calls(serverFiles(), /^openPrincipalSession$/)).toEqual(['served/http-session.ts | withHttpPrincipalSession | openPrincipalSession']);
+  });
+});
