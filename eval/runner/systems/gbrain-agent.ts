@@ -1016,7 +1016,7 @@ function hashSnapshotTree(rootDir: string): { files: GbrainAgentSnapshotFile[]; 
 
 function makeTreeWritable(rootDir: string): void {
   chmodSync(rootDir, 0o700);
-  for (const name of readdirSync(rootDir)) {
+  for (const name of readdirSync(rootDir).sort()) {
     const abs = join(rootDir, name);
     const st = lstatSync(abs);
     if (st.isDirectory()) makeTreeWritable(abs);
