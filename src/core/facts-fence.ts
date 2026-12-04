@@ -698,6 +698,67 @@ export function restoreHiddenFactRows(
 }
 
 /**
+ * #11003: the stored rows of a section that repeats its facts fence (a legacy page), settled so restoreHiddenFactRows
+ * can merge them like one fence. Blocks of such a section can hold different rows under one row number, so each
+ * distinct stored hidden row (non-world, or a world row in `held`) gets one fate:
+ *   - kept at its number when the incoming fence carries it there (same number and cells; with `edits`, the remote
+ *     write-back, also same number and claim, which restoreHiddenFactRows resolves to the incoming version, so an edit
+ *     or strike of the row never leaves the old copy beside it) or when no other stored row shares its number;
+ *   - dropped when its number is shared and the incoming fence carries its exact cells under another number (the
+ *     writer already consolidated the blocks);
+ *   - otherwise moved to a fresh number above every row of both fences and `minNextRowNum`.
+ * Incoming rows are matched one to one: two stored rows with the same cells need two incoming rows to both count as
+ * carried. Refused instead: an incoming world row at the number and claim of a stored non-world row (`downgrade`: a
+ * second private copy would not unpublish it); a row to move whose number a stored `superseded by #N` cell points at
+ * (`referenced`: the cell would name another claim) or is in `held` (`held`: a held row is known by its number).
+ * `moved` counts the rows given a fresh number, the highest being `max`.
+ */
+export function settleRepeatedHiddenRows(
+  incoming: readonly ParsedFact[],
+  stored: readonly ParsedFact[],
+  opts: { held?: ReadonlySet<number>; minNextRowNum?: number; edits?: boolean } = {},
+): { facts: ParsedFact[]; max: number; moved: number } | { refused: 'downgrade' | 'referenced' | 'held'; rowNum: number } {
+  const cells = ({ rowNum: _rowNum, ...rest }: ParsedFact) => JSON.stringify(rest);
+  const distinct = [...new Map(stored.map(f => [JSON.stringify(f), f])).values()];
+  const sharing = new Map<number, number>();
+  for (const f of distinct) sharing.set(f.rowNum, (sharing.get(f.rowNum) ?? 0) + 1);
+  const referenced = new Set(stored.flatMap(f => (f.supersededBy != null ? [f.supersededBy] : [])));
+  const pool = new Map<number, ParsedFact[]>();
+  for (const f of incoming) pool.set(f.rowNum, [...(pool.get(f.rowNum) ?? []), f]);
+  const takeAt = (rowNum: number, match: (f: ParsedFact) => boolean): boolean => {
+    const at = pool.get(rowNum) ?? [];
+    const i = at.findIndex(match);
+    if (i !== -1) at.splice(i, 1);
+    return i !== -1;
+  };
+  const hidden = distinct.filter(f => f.visibility !== 'world' || opts.held?.has(f.rowNum) === true);
+  for (const f of hidden) {
+    if (f.visibility !== 'world' && pool.get(f.rowNum)?.some(c => c.claim === f.claim && c.visibility === 'world')) return { refused: 'downgrade', rowNum: f.rowNum };
+  }
+  const inPlace = new Set<ParsedFact>();
+  for (const f of hidden) if (takeAt(f.rowNum, c => cells(c) === cells(f))) inPlace.add(f);
+  if (opts.edits) for (const f of hidden) if (!inPlace.has(f) && takeAt(f.rowNum, c => c.claim === f.claim)) inPlace.add(f);
+  const spare = new Map<string, number>();
+  for (const at of pool.values()) for (const c of at) if (c.visibility !== 'world') spare.set(cells(c), (spare.get(cells(c)) ?? 0) + 1);
+  let max = opts.minNextRowNum ?? 0;
+  for (const f of incoming) max = Math.max(max, f.rowNum);
+  for (const f of stored) max = Math.max(max, f.rowNum);
+  let moved = 0;
+  const hiddenRows = new Set(hidden);
+  const facts = distinct.filter(f => !hiddenRows.has(f));
+  for (const f of hidden) {
+    if (inPlace.has(f) || (sharing.get(f.rowNum) ?? 0) < 2) { facts.push(f); continue; }
+    const carried = f.visibility !== 'world' ? spare.get(cells(f)) ?? 0 : 0;
+    if (carried > 0) { spare.set(cells(f), carried - 1); continue; }
+    if (referenced.has(f.rowNum)) return { refused: 'referenced', rowNum: f.rowNum };
+    if (opts.held?.has(f.rowNum)) return { refused: 'held', rowNum: f.rowNum };
+    facts.push({ ...f, rowNum: ++max });
+    moved++;
+  }
+  return { facts, max, moved };
+}
+
+/**
  * Surfacing-only diagnostic for the residual data-loss case the #4548
  * row-level merge (restoreHiddenFactRows above) deliberately does not
  * cover: when either fence parses with warnings, the merge refuses to

@@ -546,7 +546,7 @@ export async function writeFactsToFence(
           source:      f.source,
           context:     f.context ?? undefined,
           ...(f.attributedTo ? { attributedTo: f.attributedTo } : {}),
-        });
+        }, { slug: target.slug });
         body = updated;
         assignedRowNums.push(rowNum);
       }

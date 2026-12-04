@@ -6,7 +6,7 @@ import type { GBrainConfig } from '../config.ts';
 import { importFromContent, type ParsedPage } from '../import-file.ts';
 import { parseMarkdown, serializePageToMarkdown } from '../markdown.ts';
 import { alignWithStored } from './align-stored.ts';
-import { hasRepeatedFactsFenceMarker, parseAllFactsFencesFor, parseFactsFenceFor, renderFactsTable, replaceOrInsertFactsFence, restoreHiddenFactRows, type ParsedFact } from '../facts-fence.ts';
+import { hasRepeatedFactsFenceMarker, parseAllFactsFencesFor, parseFactsFenceFor, renderFactsTable, replaceOrInsertFactsFence, restoreHiddenFactRows, settleRepeatedHiddenRows, type ParsedFact } from '../facts-fence.ts';
 import { isInt4RowRef } from '../facts/supersede-resolve.ts';
 import { opError } from '../ops/contract.ts';
 import { privateRequestRefusal } from './visibility-request.ts';
@@ -53,14 +53,14 @@ export const PRIVATE_CONTEXT_COPY_MIN_CHARS = 24;
  *     private row's context verbatim when it is at least
  *     PRIVATE_CONTEXT_COPY_MIN_CHARS long (nor may a stored world row's
  *     context be changed to one). Sources are never compared: rows share
- *     provenance such as "Slack import".
+ *     provenance such as "Slack import". The copy rule also reads the stored
+ *     private rows of the page's other section (`elsewhere`), so a timeline
+ *     row cannot copy a body row, or the reverse; identities stay per section.
  * A row at a stored world identity is a world row, whatever private row shares
  * its claim. This guards against verbatim copying; reworded text is not
  * detected, so it is not a confidentiality proof.
  */
-const factContentDigest = ({ rowNum: _rowNum, ...rest }: ParsedFact) => digest(rest);
-
-export function privateFactViolation(next: readonly ParsedFact[], prior: readonly ParsedFact[]): number | null {
+export function privateFactViolation(next: readonly ParsedFact[], prior: readonly ParsedFact[], elsewhere: readonly ParsedFact[] = []): number | null {
   const identity = (f: ParsedFact) => `${f.rowNum}\u0000${f.claim}`;
   const stored = new Map<string, ParsedFact[]>();
   for (const f of prior) {
@@ -69,7 +69,7 @@ export function privateFactViolation(next: readonly ParsedFact[], prior: readonl
     if (bucket) bucket.push(f);
     else stored.set(key, [f]);
   }
-  const hidden = prior.filter(f => f.visibility !== 'world');
+  const hidden = [...prior, ...elsewhere].filter(f => f.visibility !== 'world');
   const copiedContext = (f: ParsedFact) => {
     const context = f.context?.trim() ?? '';
     return context.length >= PRIVATE_CONTEXT_COPY_MIN_CHARS && hidden.some(h => h.context?.trim() === context);
@@ -91,7 +91,7 @@ export function privateFactViolation(next: readonly ParsedFact[], prior: readonl
   return null;
 }
 
-function preservePrivateFacts(incoming: string, stored: string, section: string, sourceId: string, slug: string, rowCounter?: { max: number }): string {
+function preservePrivateFacts(incoming: string, stored: string, section: string, sourceId: string, slug: string, elsewhere: readonly ParsedFact[], rowCounter?: { max: number }): string {
   if (hasRepeatedFactsFenceMarker(incoming)) {
     throw opError('invalid_params', 'Fact fences must not repeat in one section before reconciliation.',
       'The ## Facts table of the file repeats a facts fence marker in one section; each section holds at most one facts fence, so nothing was written. Merge the extra fence into one valid ## Facts table, then generate a fresh preview and apply it.');
@@ -101,7 +101,7 @@ function preservePrivateFacts(incoming: string, stored: string, section: string,
   const prior = repeatedStored ? parseAllFactsFencesFor(stored, { slug }) : parseFactsFenceFor(stored, { slug });
   if (next.warnings.length || prior.warnings.length) throw opError('invalid_params', 'Fact fences must parse losslessly before reconciliation.',
     'The ## Facts table of the file or of the stored page has rows that do not parse cleanly, so reconciliation cannot prove its private facts are kept; nothing was written. Repair the malformed rows in the file, then generate a fresh preview and apply it.');
-  const row = privateFactViolation(next.facts, prior.facts);
+  const row = privateFactViolation(next.facts, prior.facts, elsewhere);
   if (row !== null) {
     throw opError('permission_denied', 'Reconciliation cannot modify protected private facts; use the scoped fact workflow.',
       `Row ${row} of the ## Facts table in the reconciled ${section} would edit, renumber or change the visibility of a private fact, or copy a private fact's claim or context into another row, which reconcile never does; nothing was written. `
@@ -110,26 +110,19 @@ function preservePrivateFacts(incoming: string, stored: string, section: string,
         fix: pageFix(sourceId, slug), docs: 'docs/guides/write-refusals.md#reconcile-private-facts' });
   }
   if (repeatedStored) {
-    const seen = new Set<string>();
-    const incomingPrivateContent = new Set(next.facts.filter(f => f.visibility !== 'world').map(factContentDigest));
-    const used = new Set<number>(next.facts.filter(f => f.visibility !== 'world').map(f => f.rowNum));
-    let max = Math.max(rowCounter?.max ?? 0, ...next.facts.map(f => f.rowNum), ...prior.facts.map(f => f.rowNum));
-    prior.facts = prior.facts.flatMap(fact => {
-      if (fact.visibility === 'world') return [fact];
-      if (incomingPrivateContent.has(factContentDigest(fact))) return [];
-      const key = JSON.stringify(fact);
-      if (seen.has(key)) return [];
-      seen.add(key);
-      if (!used.has(fact.rowNum)) { used.add(fact.rowNum); return [fact]; }
-      const rowNum = ++max;
-      if (!isInt4RowRef(rowNum)) {
-        throw opError('invalid_params', 'Reconciled fact row numbers exceed the supported 32-bit integer range.',
-          `Renumbering colliding private fact rows on ${slug} (${section}) overflowed the supported row-number range; nothing was written. Reduce high row numbers in the ## Facts table and generate a fresh preview.`);
-      }
-      used.add(rowNum);
-      return [{ ...fact, rowNum }];
-    });
-    if (rowCounter) rowCounter.max = max;
+    const settled = settleRepeatedHiddenRows(next.facts, prior.facts, { minNextRowNum: rowCounter?.max });
+    if ('refused' in settled) {
+      throw opError('invalid_params', 'Reconciliation cannot renumber a private fact row that a superseded row points at.',
+        `The stored ## Facts blocks of ${slug} (${section}) hold different rows under row ${settled.rowNum}, and a "superseded by #${settled.rowNum}" cell points at that number, so moving one of them to a new number could point that cell at the wrong claim; nothing was written. `
+        + `Read the stored page with the command in fix, write each of those rows into the file's ## Facts table under its own row number, unchanged otherwise (the row the cell means keeps ${settled.rowNum}), then ${freshPreview(sourceId, slug).replace(/^Generate/, 'generate')}`,
+        { fix: pageFix(sourceId, slug) });
+    }
+    if (settled.moved > 0 && !isInt4RowRef(settled.max)) {
+      throw opError('invalid_params', 'Reconciled fact row numbers exceed the supported 32-bit integer range.',
+        `Renumbering colliding private fact rows on ${slug} (${section}) overflowed the supported row-number range; nothing was written. Reduce high row numbers in the ## Facts table and generate a fresh preview.`);
+    }
+    prior.facts = settled.facts;
+    if (rowCounter) rowCounter.max = settled.max;
   }
   const merged = restoreHiddenFactRows(next, prior, new Set(), rowCounter?.max ?? 0);
   if (merged && merged.renumbered.some(r => !isInt4RowRef(r.to))) {
@@ -145,15 +138,16 @@ export async function prepareReconcileResult(engine: BrainEngine, state: Reconci
   const result = merged.result;
   const cols = ['compiled_truth', 'timeline'] as const;
   const rowCounter = cols.some(k => hasRepeatedFactsFenceMarker(state.snapshot.page[k] ?? '')) ? { max: 0 } : undefined;
+  const storedFacts = cols.map(k => parseAllFactsFencesFor(state.snapshot.page[k] ?? '', { slug: state.pins.slug }).facts);
   if (rowCounter) {
-    for (const k of cols) {
-      for (const f of parseAllFactsFencesFor(state.snapshot.page[k] ?? '', { slug: state.pins.slug }).facts) rowCounter.max = Math.max(rowCounter.max, f.rowNum);
+    for (const [i, k] of cols.entries()) {
+      for (const f of storedFacts[i]!) rowCounter.max = Math.max(rowCounter.max, f.rowNum);
       for (const f of parseFactsFenceFor(result[k], { slug: state.pins.slug }).facts) rowCounter.max = Math.max(rowCounter.max, f.rowNum);
     }
   }
-  for (const key of cols) {
+  for (const [i, key] of cols.entries()) {
     result[key] = preservePrivateFacts(preserveProtectedTakes(result[key], state.snapshot.page[key] ?? ''), state.snapshot.page[key] ?? '',
-      key === 'timeline' ? 'timeline' : 'page body', state.pins.source_id, state.pins.slug, rowCounter);
+      key === 'timeline' ? 'timeline' : 'page body', state.pins.source_id, state.pins.slug, storedFacts[1 - i]!, rowCounter);
   }
   // #5567: reconcile renders from the merged database state; an operator-approved
   // body decision edits the file side, every other merge preserves history.

@@ -1,6 +1,6 @@
 import type { BrainEngine } from './engine.ts';
 import type { Page } from './types.ts';
-import { parseAllFactsFencesFor, parseFactsFenceFor, hasRepeatedFactsFenceMarker, renderFactsTable, restoreHiddenFactRows, factsGapWarning, replaceOrInsertFactsFence } from './facts-fence.ts';
+import { parseAllFactsFencesFor, parseFactsFenceFor, hasRepeatedFactsFenceMarker, renderFactsTable, restoreHiddenFactRows, settleRepeatedHiddenRows, factsGapWarning, replaceOrInsertFactsFence } from './facts-fence.ts';
 import { loadFenceChunkOverlay } from './eligibility/fence-overlay.ts';
 import { fenceBody } from './page-body/page-shape.ts';
 import { fenceOperationError, targetFenceRefusal } from './fence-repair/refusal.ts';
@@ -41,29 +41,12 @@ function mergeHiddenFactRowsIntoBody(
     if (incomingFacts.warnings.length || hasRepeatedFactsFenceMarker(incomingBody)) {
       throw fenceOperationError({ ...location, reason: incomingFacts.warnings.length ? 'unparseable' : 'repeated_marker' }, slug, sourceId);
     }
-    const seen = new Set<string>();
-    const used = new Set<number>();
-    const incoming = new Map(incomingFacts.facts.map(f => [f.rowNum, f]));
-    let max = rowCounter?.max ?? 0;
-    for (const rows of [existingFacts.facts, incomingFacts.facts]) for (const row of rows) max = Math.max(max, row.rowNum);
-    existingFacts.facts = existingFacts.facts.flatMap(fact => {
-      if (fact.visibility === 'world' && !held?.has(fact.rowNum)) return [fact];
-      const key = JSON.stringify(fact);
-      if (seen.has(key)) return [];
-      seen.add(key);
-      const caller = incoming.get(fact.rowNum);
-      const wouldReplace = fact.visibility !== 'world' && caller?.claim === fact.claim && JSON.stringify(caller) !== key;
-      if (!used.has(fact.rowNum) && !wouldReplace) {
-        used.add(fact.rowNum);
-        return [fact];
-      }
-      const rowNum = ++max;
-      if (held?.has(fact.rowNum) || !isInt4RowRef(rowNum)) {
-        throw targetFenceRefusal({ ...location, reason: 'row_collision' }, slug, sourceId);
-      }
-      return [{ ...fact, rowNum }];
-    });
-    if (rowCounter) rowCounter.max = max;
+    const settled = settleRepeatedHiddenRows(incomingFacts.facts, existingFacts.facts, { held, minNextRowNum: rowCounter?.max, edits: true });
+    if ('refused' in settled || (settled.moved > 0 && !isInt4RowRef(settled.max))) {
+      throw targetFenceRefusal({ ...location, reason: 'row_collision' }, slug, sourceId);
+    }
+    existingFacts.facts = settled.facts;
+    if (rowCounter) rowCounter.max = settled.max;
   }
   const merge = restoreHiddenFactRows(incomingFacts, existingFacts, held, rowCounter?.max ?? 0);
   if (merge && merge.renumbered.some(r => !isInt4RowRef(r.to))) {

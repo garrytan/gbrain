@@ -25,6 +25,14 @@
  *      facts fence succeeds (including a private claim on row 17,001), while still
  *      refusing late-batch ambiguous fences (`withdrawal_provenance`) and over-ceiling
  *      fences (`fenceTooLargeError`) with safe separate-page remediation advice.
+ *    - Pass 3 review: an unmanaged fence write appends to a `memory/unattributed` fence that
+ *      carries an `entity` column; a quoted mention of both markers in the timeline does not
+ *      hold the body fence; a remote write over a legacy 2-fence page refuses a same-claim
+ *      world restatement of a private row, honors a strike without restoring the old copy,
+ *      keeps a consolidation at one row per claim and refuses to renumber a row a
+ *      `superseded by #N` cell points at; reconcile refuses a private claim or context
+ *      copied across sections, keeps identical private rows stored under two numbers and
+ *      refuses the same referenced renumbering.
  * 2. Fails when: canonical readers or segmented scanners ignore Fence #2 without
  *    flagging repetition, `extract_facts` expires Fence #2 rows, remote round-trip
  *    drops private Fence #2 rows, or `discoverWithdrawalTargets` refuses a 17,001-row
@@ -32,7 +40,7 @@
  * 3. Runs on PGLite, and on Postgres when DATABASE_URL is set.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -46,6 +54,8 @@ import {
   FACTS_FENCE_END,
   factsFenceEditor,
   factsFenceView,
+  parseFactsFenceFor,
+  renderFactsTable,
   strikeFactRowInPage,
   upsertFactRow,
 } from '../src/core/facts-fence.ts';
@@ -87,6 +97,11 @@ const row = (n: number, claim: string, visibility: 'world' | 'private' = 'world'
   `| ${n} | ${claim} | fact | 1.0 | ${visibility} | medium | 2026-01-01 |  | chat |  |`;
 const reorderedRow = (n: number, claim: string, visibility: 'world' | 'private' = 'world') =>
   `| ${n} | fact | ${claim} | 1.0 | ${visibility} | medium | 2026-01-01 |  | chat |  |`;
+/** A row with a literal claim cell (a struck `~~claim~~`) and context cell (`forgotten: …`, `superseded by #N`). */
+const cellRow = (n: number, claimCell: string, visibility: 'world' | 'private', context = '') =>
+  `| ${n} | ${claimCell} | fact | 1.0 | ${visibility} | medium | 2026-01-01 |  | chat | ${context} |`;
+const reorderedCellRow = (n: number, claimCell: string, visibility: 'world' | 'private', context = '') =>
+  `| ${n} | fact | ${claimCell} | 1.0 | ${visibility} | medium | 2026-01-01 |  | chat | ${context} |`;
 const fence = (rows: string[]) => `${FACTS_FENCE_BEGIN}\n${HEADER}${rows.join('\n')}\n${FACTS_FENCE_END}`;
 const reorderedFence = (rows: string[]) => `${FACTS_FENCE_BEGIN}\n${REORDERED_HEADER}${rows.join('\n')}\n${FACTS_FENCE_END}`;
 
@@ -470,22 +485,28 @@ for (const backend of testBackends()) {
         expect(malErr).toBeInstanceOf(OperationError);
         expect((malErr as OperationError).reason).toBe('target_fence_malformed');
 
-        // 2) Same-rowNum + same-claim world downgrade + existing timeline rowNum M+1: preserves private row without self-collision.
+        // 2) Same-rowNum + same-claim world downgrade refuses: a second private copy beside a world copy protects nothing.
         const crossSlug = 'people/legacy-cross-col-renumber-example';
         const crossStored = `---\ntitle: Cross Col\ntype: person\n---\n\n# Cross Col\n\n${fence([row(1, 'Public one')])}\n\n${reorderedFence([reorderedRow(2, 'Top secret claim', 'private')])}\n\n<!-- timeline -->\n\n${fence([row(3, 'Timeline public fact')])}\n`;
         await importFromContent(engine, crossSlug, crossStored, { noEmbed: true, sourceId: 'default' });
         const crossSnap = await engine.readPageSnapshot(crossSlug, { sourceId: 'default' });
         // Remote caller attempts to write world visibility at row 2 with the exact same claim, while keeping timeline row 3.
-        await putPage.handler(opCtx(engine, { remote: true }), {
-          slug: crossSlug,
-          content: `---\ntitle: Cross Col\ntype: person\n---\n\n# Cross Col\n\n${fence([row(1, 'Public one'), row(2, 'Top secret claim', 'world')])}\n\n<!-- timeline -->\n\n${fence([row(3, 'Timeline public fact')])}\n`,
-          expected_revision: crossSnap!.revision,
-        });
+        let crossErr: unknown;
+        try {
+          await putPage.handler(opCtx(engine, { remote: true }), {
+            slug: crossSlug,
+            content: `---\ntitle: Cross Col\ntype: person\n---\n\n# Cross Col\n\n${fence([row(1, 'Public one'), row(2, 'Top secret claim', 'world')])}\n\n<!-- timeline -->\n\n${fence([row(3, 'Timeline public fact')])}\n`,
+            expected_revision: crossSnap!.revision,
+          });
+        } catch (err) { crossErr = err; }
+        expect(crossErr).toBeInstanceOf(OperationError);
+        expect((crossErr as OperationError).reason).toBe('target_fence_malformed');
         const afterCross = await engine.getPage(crossSlug, { sourceId: 'default' });
-        expect(afterCross!.compiled_truth).toContain('| private |');
-        expect(afterCross!.compiled_truth).toContain('Top secret claim');
-        // Renumbered private row must not collide with timeline row 3 (assigned row 4).
-        expect(afterCross!.compiled_truth).toContain('| 4 | Top secret claim | fact | 1.0 | private |');
+        expect((await engine.readPageSnapshot(crossSlug, { sourceId: 'default' }))!.revision).toBe(crossSnap!.revision);
+        const secretRows = afterCross!.compiled_truth.split('\n').filter(line => line.includes('Top secret claim'));
+        expect(secretRows).toHaveLength(1);
+        expect(secretRows[0]).toContain('| private |');
+        expect(secretRows[0]).not.toContain('| world |');
       } finally {
         await engine.setConfig('fences.normalize', 'true');
       }
@@ -595,6 +616,7 @@ for (const backend of testBackends()) {
         const consFacts = parseFactsFence(consolidated.ready!.parsedPage.compiled_truth).facts;
         expect(consFacts.filter(f => f.claim === 'Private beta claim')).toHaveLength(1);
         expect(consFacts.filter(f => f.claim === 'Private alpha claim')).toHaveLength(1);
+        expect(consFacts.map(f => f.rowNum)).toEqual([1, 3]);
 
         const worldOnlyFile = reconcileCanonical({ ...snap2.page, compiled_truth: `# Colliding Pair\n\n${fence([row(1, 'New public fact', 'world')])}` }, snap2.tags);
         const stWorld = { path: `${slugPair}.md`, snapshot: snap2, file: worldOnlyFile, originSourcePath: null, pins: { source_id: 'default', slug: slugPair, assessment_at: new Date().toISOString() } } as unknown as ReconcileState;
@@ -730,6 +752,147 @@ for (const backend of testBackends()) {
         page_exists: true,
       }]);
       expect('warnings' in badPlanned).toBe(true);
+    }), 120_000);
+
+    test('unmanaged writeFactsToFence appends to a memory/unattributed fence that carries an entity column', async () => withEnv(env, async () => {
+      const slug = 'memory/unattributed';
+      const repoDir = mkdtempSync(join(home, 'repo-holding-'));
+      mkdirSync(join(repoDir, 'memory'), { recursive: true });
+      const filePath = join(repoDir, `${slug}.md`);
+      const heldFence = renderFactsTable([{ rowNum: 1, claim: 'Acme Example signs the lease in May', kind: 'fact', confidence: 1, visibility: 'world',
+        notability: 'medium', validFrom: '2026-01-01', source: 'chat', active: true, entity: 'companies/acme-example' }]);
+      const doc = `---\ntitle: Unattributed memory\ntype: note\n---\n\n# Unattributed memory\n\n## Facts\n\n${heldFence}\n`;
+      expect(parseFactsFenceFor(doc, { slug })).toMatchObject({ warnings: [], facts: [{ entity: 'companies/acme-example' }] });
+      writeFileSync(filePath, doc);
+      await engine.executeRaw(`UPDATE sources SET local_path=$1 WHERE id='default'`, [repoDir]);
+      try {
+        await importFromContent(engine, slug, doc, { noEmbed: true, sourceId: 'default', sourcePath: `${slug}.md` });
+        const res = await writeFactsToFence(engine, { slug, sourceId: 'default', localPath: repoDir, resolutionSource: 'exact_page' }, [
+          { fact: 'Held follow-up fact', kind: 'fact', visibility: 'world', notability: 'medium', embedding: null, sessionId: null, source: 'chat' },
+        ]);
+        expect(res.fenceWriteFailed).toBeUndefined();
+        expect(res.fenceRefusal).toBeUndefined();
+        expect(res.inserted).toBe(1);
+        const written = parseFactsFenceFor(readFileSync(filePath, 'utf-8'), { slug });
+        expect(written.warnings).toEqual([]);
+        expect(written.facts.map(f => [f.rowNum, f.claim, f.entity])).toEqual([
+          [1, 'Acme Example signs the lease in May', 'companies/acme-example'],
+          [2, 'Held follow-up fact', undefined],
+        ]);
+      } finally {
+        await engine.executeRaw(`UPDATE sources SET local_path=NULL WHERE id='default'`);
+      }
+    }), 120_000);
+
+    test('a quoted mention of both facts markers in the timeline does not hold body fence edits under FACTS_FENCE_BELOW_SENTINEL', async () => withEnv(env, async () => {
+      const slug = 'people/timeline-quoted-markers-example';
+      const timeline = `> Example: ${FACTS_FENCE_BEGIN} then ${FACTS_FENCE_END}`;
+      const doc = (rows: string[]) => `---\ntitle: Quoted Markers\ntype: person\n---\n\n# Quoted Markers\n\n## Facts\n\n${fence(rows)}\n\n<!-- timeline -->\n\n${timeline}\n`;
+      expect(factsFenceView({ compiled_truth: fence([row(1, 'Quoted body fact one')]), timeline })).toMatchObject({
+        timeline: { facts: [], warnings: [] }, sections: { body: true, timeline: true }, timelineMarker: false });
+      await engine.setConfig('fences.normalize', 'false');
+      try {
+        await importFromContent(engine, slug, doc([row(1, 'Quoted body fact one')]), { noEmbed: true, sourceId: 'default' });
+        expect((await engine.getPage(slug, { sourceId: 'default' }))!.timeline).toContain(timeline);
+        const first = await runExtractFacts(engine, { sourceId: 'default', slugs: [slug] });
+        expect(first.warnings.filter(w => w.includes('FACTS_FENCE'))).toEqual([]);
+        expect(first.factsInserted).toBe(1);
+
+        await importFromContent(engine, slug, doc([row(1, 'Quoted body fact one'), row(2, 'Quoted body fact two')]), { noEmbed: true, sourceId: 'default' });
+        const second = await runExtractFacts(engine, { sourceId: 'default', slugs: [slug] });
+        expect(second.warnings.filter(w => w.includes('FACTS_FENCE'))).toEqual([]);
+        expect(second.factsInserted).toBe(1);
+        expect(await activeFacts(slug)).toEqual([
+          { row_num: 1, fact: 'Quoted body fact one', expired: false },
+          { row_num: 2, fact: 'Quoted body fact two', expired: false },
+        ]);
+      } finally {
+        await engine.setConfig('fences.normalize', 'true');
+      }
+    }), 120_000);
+
+    /** A legacy page keeps its repeated fences only while fence normalization is off. */
+    const legacy = (run: () => Promise<void>) => withEnv(env, async () => {
+      await engine.setConfig('fences.normalize', 'false');
+      try { await run(); } finally { await engine.setConfig('fences.normalize', 'true'); }
+    });
+    const personPage = (title: string, body: string) => `---\ntitle: ${title}\ntype: person\n---\n\n# ${title}\n\n${body}\n`;
+    const storeLegacy = (slug: string, title: string, body: string) =>
+      importFromContent(engine, slug, personPage(title, body), { noEmbed: true, sourceId: 'default', sourcePath: `${slug}.md` });
+    const bodyFacts = async (slug: string) => parseFactsFence((await engine.getPage(slug, { sourceId: 'default' }))!.compiled_truth).facts;
+    const remotePut = async (slug: string, title: string, body: string) => putPage.handler(opCtx(engine, { remote: true }),
+      { slug, content: personPage(title, body), expected_revision: (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.revision });
+    const reconcile = async (slug: string, change: { compiled_truth?: string; timeline?: string }) => {
+      const snapshot = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+      const state = { path: `${slug}.md`, snapshot, file: reconcileCanonical({ ...snapshot.page, ...change }, snapshot.tags), originSourcePath: null,
+        pins: { source_id: 'default', slug, assessment_at: new Date().toISOString() } } as unknown as ReconcileState;
+      return prepareReconcileResult(engine, state, Object.keys(change).map(key => ({ path: `/${key}`, action: 'take_file' as const })));
+    };
+    const refusal = async (run: Promise<unknown>) => {
+      try { await run; } catch (err) { if (err instanceof OperationError) return err; throw err; }
+      throw new Error('the write did not refuse');
+    };
+    /** Two private rows under #2 in two blocks, and a struck row superseded by #2: moving either row repoints the struck row. */
+    const supersededCollision = `${fence([row(1, 'Public fact'), row(2, 'Chain claim A', 'private')])}\n\n${reorderedFence([
+      reorderedRow(2, 'Chain claim B', 'private'), reorderedCellRow(3, '~~Chain old claim~~', 'private', 'superseded by #2')])}`;
+
+    test('remote put_page over a legacy 2-fence page honors a strike of a private row without restoring the old active copy', () => legacy(async () => {
+      const slug = 'people/legacy-remote-strike-example';
+      await storeLegacy(slug, 'Remote Strike', `${fence([row(1, 'Public one')])}\n\n${reorderedFence([reorderedRow(2, 'Legacy strike secret', 'private')])}`);
+      await remotePut(slug, 'Remote Strike', fence([row(1, 'Public one'), cellRow(2, '~~Legacy strike secret~~', 'private', 'forgotten: owner asked')]));
+      expect((await bodyFacts(slug)).filter(f => f.claim === 'Legacy strike secret').map(f => [f.rowNum, f.active, f.visibility]))
+        .toEqual([[2, false, 'private']]);
+    }), 120_000);
+
+    test('remote put_page that consolidates two private rows stored under one number keeps one row per claim', () => legacy(async () => {
+      const slug = 'people/legacy-remote-consolidation-example';
+      await storeLegacy(slug, 'Remote Consolidation',
+        `${fence([row(1, 'Consolidated private A', 'private')])}\n\n${reorderedFence([reorderedRow(1, 'Consolidated private B', 'private')])}`);
+      await remotePut(slug, 'Remote Consolidation', fence([row(1, 'Consolidated private A', 'private'), row(2, 'Consolidated private B', 'private')]));
+      expect((await bodyFacts(slug)).map(f => [f.rowNum, f.claim])).toEqual([[1, 'Consolidated private A'], [2, 'Consolidated private B']]);
+    }), 120_000);
+
+    test('remote put_page refuses to renumber a colliding private row that a superseded cell points at', () => legacy(async () => {
+      const slug = 'people/legacy-remote-superseded-example';
+      await storeLegacy(slug, 'Remote Superseded', supersededCollision);
+      const before = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+      expect((await refusal(remotePut(slug, 'Remote Superseded', fence([row(1, 'Public fact')])))).reason).toBe('target_fence_malformed');
+      const after = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+      expect({ revision: after.revision, body: after.page.compiled_truth }).toEqual({ revision: before.revision, body: before.page.compiled_truth });
+    }), 120_000);
+
+    test('prepareReconcileResult refuses a world row that copies a private claim or context from the other section', () => legacy(async () => {
+      const slug = 'people/reconcile-cross-section-example';
+      const privateContext = 'Told in the confidential board memo';
+      const storedTimelineRow = cellRow(2, 'Timeline public claim', 'world', 'Shared at the public launch event');
+      await storeLegacy(slug, 'Cross Section',
+        `${fence([cellRow(1, 'Cross section body secret', 'private', privateContext)])}\n\n<!-- timeline -->\n\n${fence([storedTimelineRow])}`);
+      for (const copied of [cellRow(3, 'New timeline note', 'world', privateContext), row(3, 'Cross section body secret', 'world')]) {
+        expect((await refusal(reconcile(slug, { timeline: fence([storedTimelineRow, copied]) }))).code).toBe('permission_denied');
+      }
+      // The stored world row with its own context, and a new world row whose context no private row holds, pass.
+      const allowed = await reconcile(slug, { timeline: fence([storedTimelineRow, cellRow(3, 'New timeline note', 'world', 'Announced in the public changelog')]) });
+      expect(allowed.ready).toBeDefined();
+    }), 120_000);
+
+    test('prepareReconcileResult keeps both copies of a private claim stored under #2 and #7 when the file carries only #2', () => legacy(async () => {
+      const slug = 'people/reconcile-twin-private-example';
+      await storeLegacy(slug, 'Twin Private',
+        `${fence([row(1, 'Public fact'), row(2, 'Twin private claim', 'private')])}\n\n${reorderedFence([reorderedRow(7, 'Twin private claim', 'private')])}`);
+      const kept = await reconcile(slug, { compiled_truth: `# Twin Private\n\n${fence([row(1, 'Public fact'), row(2, 'Twin private claim', 'private')])}` });
+      expect(parseFactsFence(kept.ready!.parsedPage.compiled_truth).facts.filter(f => f.claim === 'Twin private claim').map(f => [f.rowNum, f.visibility]))
+        .toEqual([[2, 'private'], [7, 'private']]);
+    }), 120_000);
+
+    test('prepareReconcileResult refuses to renumber a colliding private row that a superseded cell points at, and takes a file that numbers the rows itself', () => legacy(async () => {
+      const slug = 'people/reconcile-superseded-collision-example';
+      await storeLegacy(slug, 'Superseded Collision', supersededCollision);
+      const refused = await refusal(reconcile(slug, { compiled_truth: `# Superseded Collision\n\n${fence([row(1, 'Public fact')])}` }));
+      expect({ code: refused.code, names: refused.message.includes('superseded') }).toEqual({ code: 'invalid_params', names: true });
+      const resolved = await reconcile(slug, { compiled_truth: `# Superseded Collision\n\n${fence([row(1, 'Public fact'), row(2, 'Chain claim A', 'private'),
+        cellRow(3, '~~Chain old claim~~', 'private', 'superseded by #2'), row(4, 'Chain claim B', 'private')])}` });
+      expect(parseFactsFence(resolved.ready!.parsedPage.compiled_truth).facts.map(f => [f.rowNum, f.claim]))
+        .toEqual([[1, 'Public fact'], [2, 'Chain claim A'], [3, 'Chain old claim'], [4, 'Chain claim B']]);
     }), 120_000);
   });
 }

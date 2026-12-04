@@ -510,7 +510,10 @@ fences need canonical repair.
 A facts fence that crosses a forced segment cut is verified in bounded batches
 of at most 16,384 rows (and 8 MiB of serialized rows) per lookup up to the
 24 MiB withdrawal fence read bound, so single fences over 16,384 rows no longer
-refuse `split_fence_rows` or require splitting. Each page section holds at most
+refuse `split_fence_rows` or require splitting. The batched lookups stay
+subject to the 10-second scan budget alongside that 24 MiB read bound, so a
+fence within both still refuses `withdrawal_capacity` when its lookups outlast
+the budget. Each page section holds at most
 one facts fence, and segmented derived passes (such as `extract_facts`) still
 enforce an 8 MiB single-block bound; keep a page's single facts fence under
 8 MiB by copying older or archival facts onto a separate page and verifying
