@@ -1,8 +1,10 @@
 import type { BrainEngine } from './engine.ts';
 import type { Page } from './types.ts';
-import { parseFactsFenceFor, renderFactsTable, restoreHiddenFactRows, factsGapWarning, replaceOrInsertFactsFence } from './facts-fence.ts';
+import { parseAllFactsFencesFor, parseFactsFenceFor, hasRepeatedFactsFenceMarker, renderFactsTable, restoreHiddenFactRows, factsGapWarning, replaceOrInsertFactsFence } from './facts-fence.ts';
 import { loadFenceChunkOverlay } from './eligibility/fence-overlay.ts';
 import { fenceBody } from './page-body/page-shape.ts';
+import { fenceOperationError, targetFenceRefusal } from './fence-repair/refusal.ts';
+import { isInt4RowRef } from './facts/supersede-resolve.ts';
 
 /**
  * #2044 / #4548: row-level, visibility-aware fence merge for one page
@@ -21,14 +23,46 @@ import { fenceBody } from './page-body/page-shape.ts';
  */
 function mergeHiddenFactRowsIntoBody(
   slug: string,
+  sourceId: string,
+  section: 'body' | 'timeline',
   incomingBody: string,
   existingBody: string | null | undefined,
+  repeated: boolean,
   held?: ReadonlySet<number>,
   kept?: { count: number; renumbered: number },
 ): string {
   if (!existingBody) return incomingBody;
   const incomingFacts = parseFactsFenceFor(incomingBody, { slug });
-  const existingFacts = parseFactsFenceFor(existingBody, { slug });
+  const existingFacts = parseAllFactsFencesFor(existingBody, { slug });
+  if (repeated) {
+    const location = { fence: 'facts' as const, section, rows: [], columns: [], line: null };
+    if (existingFacts.warnings.length) throw targetFenceRefusal({ ...location, reason: 'repeated_marker' }, slug, sourceId);
+    if (incomingFacts.warnings.length || hasRepeatedFactsFenceMarker(incomingBody)) {
+      throw fenceOperationError({ ...location, reason: incomingFacts.warnings.length ? 'unparseable' : 'repeated_marker' }, slug, sourceId);
+    }
+    const seen = new Set<string>();
+    const used = new Set<number>();
+    const incoming = new Map(incomingFacts.facts.map(f => [f.rowNum, f]));
+    let max = 0;
+    for (const rows of [existingFacts.facts, incomingFacts.facts]) for (const row of rows) max = Math.max(max, row.rowNum);
+    existingFacts.facts = existingFacts.facts.flatMap(fact => {
+      if (fact.visibility === 'world' && !held?.has(fact.rowNum)) return [fact];
+      const key = JSON.stringify(fact);
+      if (seen.has(key)) return [];
+      seen.add(key);
+      const caller = incoming.get(fact.rowNum);
+      const wouldReplace = fact.visibility !== 'world' && caller?.claim === fact.claim && JSON.stringify(caller) !== key;
+      if (!used.has(fact.rowNum) && !wouldReplace) {
+        used.add(fact.rowNum);
+        return [fact];
+      }
+      const rowNum = ++max;
+      if (held?.has(fact.rowNum) || !isInt4RowRef(rowNum)) {
+        throw targetFenceRefusal({ ...location, reason: 'row_collision' }, slug, sourceId);
+      }
+      return [{ ...fact, rowNum }];
+    });
+  }
   const merge = restoreHiddenFactRows(incomingFacts, existingFacts, held);
   if (merge) {
     if (kept) {
@@ -63,6 +97,24 @@ export async function mergeHiddenFactRows(engine: BrainEngine, slug: string, par
   const kept = { count: 0, renumbered: 0 };
   const stored = fenceBody(existing);
   const held = restoreHeld ? (await loadFenceChunkOverlay(engine, { sourceId: existing.source_id, slug, ...stored }, { hideHeld: true }))?.held : undefined;
-  for (const column of ['compiled_truth', 'timeline'] as const) parsed[column] = mergeHiddenFactRowsIntoBody(slug, parsed[column], stored[column], held, kept);
+  const columns = ['compiled_truth', 'timeline'] as const;
+  let legacy = false;
+  for (const column of columns) {
+    const repeated = hasRepeatedFactsFenceMarker(stored[column]);
+    legacy ||= repeated;
+    parsed[column] = mergeHiddenFactRowsIntoBody(slug, existing.source_id, column === 'timeline' ? 'timeline' : 'body',
+      parsed[column], stored[column], repeated, held, kept);
+  }
+  if (legacy) {
+    const seenRowNums = new Set<number>();
+    for (const column of columns) {
+      for (const fact of parseFactsFenceFor(parsed[column], { slug }).facts) {
+        if (seenRowNums.has(fact.rowNum)) {
+          throw targetFenceRefusal({ fence: 'facts', section: column === 'timeline' ? 'timeline' : 'body', reason: 'row_collision', rows: [], columns: [], line: null }, slug, existing.source_id);
+        }
+        seenRowNums.add(fact.rowNum);
+      }
+    }
+  }
   return kept;
 }

@@ -4,7 +4,7 @@
  * without holding the body as one string.
  *
  * The view needs, per section, the first begin marker outside code, the first
- * end marker outside code after it and the text between them, and whether a
+ * end marker outside code after it and the text between them, whether either marker repeats, and whether a
  * timeline line outside fenced code is the begin marker. Only runs holding a
  * fence marker can change any of those, so only they are read: the live
  * manifest rows that carry facts slots or whose segment text holds a marker
@@ -33,7 +33,7 @@
 import { createHash } from 'node:crypto';
 import { open } from 'node:fs/promises';
 import type { BrainEngine } from '../engine.ts';
-import { indexOfOutsideCode } from '../fence-scan.ts';
+import { countOutsideCode, indexOfOutsideCode, scanMarkdownCode } from '../fence-scan.ts';
 import {
   FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFenceFor, timelineHasGenuineFactsFenceMarker, type FactsFenceParseResult, type FactsFenceView,
 } from '../facts-fence.ts';
@@ -67,6 +67,8 @@ export class FactsFenceScan {
   private fenceChars = 0;
   private endOnly = false;
   private marker = false;
+  private begins = 0;
+  private ends = 0;
   private parsedText: string | null = null;
 
   constructor(private readonly page: FencePage, private readonly region: BodyRegion) {}
@@ -76,29 +78,29 @@ export class FactsFenceScan {
     return this.fence !== null && this.parsedText === null;
   }
 
-  /** The parse is decided: later blocks only feed the timeline marker scan. */
-  get parsed(): boolean {
-    return this.parsedText !== null;
-  }
-
   push(text: string, first: boolean): void {
-    if (this.region === 'timeline') this.marker ||= timelineHasGenuineFactsFenceMarker(text);
+    const code = text.includes(FACTS_FENCE_BEGIN) || text.includes(FACTS_FENCE_END) ? scanMarkdownCode(text) : undefined;
+    if (code) {
+      this.begins += countOutsideCode(text, FACTS_FENCE_BEGIN, code);
+      this.ends += countOutsideCode(text, FACTS_FENCE_END, code);
+      if (this.region === 'timeline') this.marker ||= timelineHasGenuineFactsFenceMarker(text);
+    } else if (!this.open) return;
     if (this.parsedText !== null) return;
     let from = 0;
     let search = 0;
     if (!this.fence) {
-      const begin = indexOfOutsideCode(text, FACTS_FENCE_BEGIN);
+      const begin = indexOfOutsideCode(text, FACTS_FENCE_BEGIN, 0, code);
       if (begin === -1) {
         // locateOutsideCode's end search with no begin starts at FACTS_FENCE_BEGIN.length - 1; a block after the
         // region's first sits past that (a segment holds at least SEGMENT_MIN_BYTES).
-        this.endOnly ||= indexOfOutsideCode(text, FACTS_FENCE_END, first ? FACTS_FENCE_BEGIN.length - 1 : 0) !== -1;
+        this.endOnly ||= indexOfOutsideCode(text, FACTS_FENCE_END, first ? FACTS_FENCE_BEGIN.length - 1 : 0, code) !== -1;
         return;
       }
       this.fence = [];
       from = begin;
       search = begin + FACTS_FENCE_BEGIN.length;
     }
-    const end = indexOfOutsideCode(text, FACTS_FENCE_END, search);
+    const end = indexOfOutsideCode(text, FACTS_FENCE_END, search, code);
     const piece = text.slice(from, end === -1 ? text.length : end + FACTS_FENCE_END.length);
     this.fenceChars += piece.length;
     segmentedPassWork.carry += piece.length;
@@ -108,28 +110,29 @@ export class FactsFenceScan {
   }
 
   result(): RegionFence {
-    return regionFenceOf(this.parsedText, this.fence !== null, this.endOnly, this.marker, this.page.slug);
+    return regionFenceOf(this.parsedText, this.fence !== null, this.endOnly, this.marker, this.begins, this.ends, this.page.slug);
   }
 
   /** What the blocks pushed so far hold, for a run's fences row. */
   summary(): FactsRunSummary {
     const text = this.fence?.join('');
-    return { marker: this.marker, endOnly: this.endOnly, fence: text === undefined ? null : { sha: keyDigest(text), closed: this.parsedText !== null, text } };
+    return { marker: this.marker, endOnly: this.endOnly, begins: this.begins, ends: this.ends,
+      fence: text === undefined ? null : { sha: keyDigest(text), closed: this.parsedText !== null, text } };
   }
 }
 
-interface RegionFence { parsed: FactsFenceParseResult; holds: boolean; marker: boolean; text: string | null }
+interface RegionFence { parsed: FactsFenceParseResult; holds: boolean; marker: boolean; repeated: boolean; text: string | null }
 
-function regionFenceOf(parsedText: string | null, holds: boolean, endOnly: boolean, marker: boolean, slug: string | undefined): RegionFence {
+function regionFenceOf(parsedText: string | null, holds: boolean, endOnly: boolean, marker: boolean, begins: number, ends: number, slug: string | undefined): RegionFence {
   const reduced = parsedText ?? (holds ? FACTS_FENCE_BEGIN : endOnly ? `${'\n'.repeat(FACTS_FENCE_BEGIN.length)}${FACTS_FENCE_END}` : '');
   // GST-2492: a segmented memory/unattributed reads its `entity` column as the inline page does.
-  return { parsed: parseFactsFenceFor(reduced, { slug }), holds, marker, text: parsedText };
+  return { parsed: parseFactsFenceFor(reduced, { slug }), holds, marker, repeated: begins > 1 || ends > 1, text: parsedText };
 }
 
 /** One region of the facts fence view, streamed, reading only the runs that can hold a fence marker. */
 async function regionFence(engine: BrainEngine, page: FencePage, region: BodyRegion, marked: ReadonlySet<number>): Promise<RegionFence> {
   const scan = new FactsFenceScan(page, region);
-  const want = ({ seqs }: { seqs: readonly number[] }) => scan.open || ((!scan.parsed || region === 'timeline') && seqs.some(seq => marked.has(seq)));
+  const want = ({ seqs }: { seqs: readonly number[] }) => scan.open || seqs.some(seq => marked.has(seq));
   for await (const { text, at } of bodyBlocks(engine, page, { regions: [region], want })) scan.push(text, at === 0);
   return scan.result();
 }
@@ -145,16 +148,21 @@ export async function segmentedFactsFence(engine: BrainEngine, page: { id?: numb
   const marked = await markerSeqs(engine, p.id);
   const truth = await regionFence(engine, p, 'truth', marked);
   const timeline = await regionFence(engine, p, 'timeline', marked);
-  return { view: { body: truth.parsed, timeline: timeline.parsed, sections: { body: truth.holds, timeline: timeline.holds }, timelineMarker: timeline.marker },
+  return fenceViewAndBlocks(truth, timeline);
+}
+
+function fenceViewAndBlocks(truth: RegionFence, timeline: RegionFence) {
+  return { view: { body: truth.parsed, timeline: timeline.parsed, sections: { body: truth.holds, timeline: timeline.holds },
+    repeated: { body: truth.repeated, timeline: timeline.repeated }, timelineMarker: timeline.marker },
     blocks: { body: truth.text, timeline: timeline.text } };
 }
 
 /**
  * One run's FactsFenceScan state (a scan started fresh at the run): the timeline marker, the end-only scan before any
- * begin, and its first fence: its digest and whether it closed. Its `text` is held in memory only (a run just scanned,
- * or read again for it) and never stored on the fences row.
+ * begin, counts of all begin and end markers outside code, and its first fence: its digest and whether it closed.
+ * Its `text` is held in memory only (a run just scanned, or read again for it) and never stored on the fences row.
  */
-export interface FactsRunSummary { marker: boolean; endOnly: boolean; fence: { sha: string; closed: boolean; text?: string } | null }
+export interface FactsRunSummary { marker: boolean; endOnly: boolean; begins: number; ends: number; fence: { sha: string; closed: boolean; text?: string } | null }
 
 /** What a run's fences row holds (spec 8.2 facts / takes fences): the facts and takes scans of its blocks, fence texts left out. */
 export interface FenceRunOutput { facts: FactsRunSummary; takes: TakesRunSummary }
@@ -235,10 +243,14 @@ export async function openFenceRuns(engine: BrainEngine, page: FencePage, scope:
   };
 }
 
-/** A region's facts fence from its runs' summaries, in order; null when a fence does not close in the run it begins in. */
+/** A region's facts fence from its runs' summaries, in order; null when a fence spans runs or a cached summary lacks counts. */
 export function factsFromRuns(summaries: readonly FactsRunSummary[], slug?: string): RegionFence | null {
   let endOnly = false, marker = false, parsedText: string | null = null;
+  let begins = 0, ends = 0;
   for (const summary of summaries) {
+    if (typeof summary.begins !== 'number' || typeof summary.ends !== 'number') return null;
+    begins += summary.begins;
+    ends += summary.ends;
     marker ||= summary.marker;
     if (parsedText !== null) continue;
     if (summary.fence) {
@@ -246,7 +258,7 @@ export function factsFromRuns(summaries: readonly FactsRunSummary[], slug?: stri
       parsedText = summary.fence.text;
     } else endOnly ||= summary.endOnly;
   }
-  return regionFenceOf(parsedText, parsedText !== null, endOnly, marker, slug);
+  return regionFenceOf(parsedText, parsedText !== null, endOnly, marker, begins, ends, slug);
 }
 
 /**
@@ -269,8 +281,7 @@ export async function incrementalFactsFence(engine: BrainEngine, page: { id?: nu
   const truth = region('truth');
   const timeline = region('timeline');
   if (!truth || !timeline) return segmentedFactsFence(engine, page);
-  return { view: { body: truth.parsed, timeline: timeline.parsed, sections: { body: truth.holds, timeline: timeline.holds }, timelineMarker: timeline.marker },
-    blocks: { body: truth.text, timeline: timeline.text } };
+  return fenceViewAndBlocks(truth, timeline);
 }
 
 const FILE_READ_BYTES = 1024 * 1024;

@@ -48,8 +48,9 @@ import {
   parsePlainNumberCell,
   escapeFenceCell,
   assertFenceRewritable,
+  FenceRewriteRefusal,
 } from './fence-shared.ts';
-import { findLineOutsideFencedCode, locateOutsideCode, protectedRegions, unclosedCodeFenceStart } from './fence-scan.ts';
+import { findLineOutsideFencedCode, indexOfOutsideCode, locateOutsideCode, protectedRegions, repeatsOutsideCode, scanMarkdownCode, unclosedCodeFenceStart } from './fence-scan.ts';
 import { isOpPageSlug } from './page-slug-grammar.ts';
 
 /**
@@ -86,6 +87,21 @@ const readsEntity = (opts?: FactsFenceParseOpts): boolean => opts?.reader === tr
 // fence markers so anyone who's seen one immediately recognizes the other.
 export const FACTS_FENCE_BEGIN = '<!--- gbrain:facts:begin -->';
 export const FACTS_FENCE_END   = '<!--- gbrain:facts:end -->';
+
+export function hasRepeatedFactsFenceMarker(body: string): boolean {
+  if (!body.includes(FACTS_FENCE_BEGIN) && !body.includes(FACTS_FENCE_END)) return false;
+  const code = scanMarkdownCode(body);
+  return repeatsOutsideCode(body, FACTS_FENCE_BEGIN, code) || repeatsOutsideCode(body, FACTS_FENCE_END, code);
+}
+
+function assertSingleFactsFence(body: string, wholePage = false): void {
+  if (!hasRepeatedFactsFenceMarker(body)) return;
+  if (wholePage) {
+    const split = timelineSentinelOffset(body);
+    if (split !== -1 && !hasRepeatedFactsFenceMarker(body.slice(0, split)) && !hasRepeatedFactsFenceMarker(body.slice(split))) return;
+  }
+  throw new FenceRewriteRefusal('facts', ['FACTS_FENCE_REPEATED_MARKER: multiple facts fence markers in one section']);
+}
 
 // Mirror src/core/engine.ts FactKind. Re-declared (not imported) because
 // the fence parser has zero engine dependencies — it must run in pure-
@@ -305,6 +321,34 @@ export function parseFactsFenceFor(body: string, opts?: FactsFenceParseOpts): Fa
     cachedChars -= old.length;
   }
   return { facts: parsed.facts.map(fact => ({ ...fact })), warnings: [...parsed.warnings] };
+}
+
+/** All stored blocks, for restoring hidden rows only. A repeated section is never a canonical projection. */
+export function parseAllFactsFencesFor(body: string, opts?: FactsFenceParseOpts): FactsFenceParseResult {
+  if (!hasRepeatedFactsFenceMarker(body)) return parseFactsFenceFor(body, opts);
+  const code = scanMarkdownCode(body);
+  const result: FactsFenceParseResult = { facts: [], warnings: [] };
+  let begin = indexOfOutsideCode(body, FACTS_FENCE_BEGIN, 0, code);
+  let end = indexOfOutsideCode(body, FACTS_FENCE_END, 0, code);
+  while (begin !== -1 || end !== -1) {
+    if (end !== -1 && (begin === -1 || end < begin)) {
+      result.warnings.push('FACTS_FENCE_UNBALANCED: missing begin or end marker');
+      end = indexOfOutsideCode(body, FACTS_FENCE_END, end + FACTS_FENCE_END.length, code);
+      continue;
+    }
+    const start = begin + FACTS_FENCE_BEGIN.length;
+    const next = indexOfOutsideCode(body, FACTS_FENCE_BEGIN, start, code);
+    if (end === -1 || (next !== -1 && next < end)) {
+      result.warnings.push('FACTS_FENCE_UNBALANCED: missing begin or end marker');
+    } else {
+      const parsed = parseFactsTable(body.slice(start, end), opts);
+      for (const fact of parsed.facts) result.facts.push(fact);
+      for (const warning of parsed.warnings) result.warnings.push(warning);
+      end = indexOfOutsideCode(body, FACTS_FENCE_END, end + FACTS_FENCE_END.length, code);
+    }
+    begin = next;
+  }
+  return result;
 }
 
 function parseFactsTable(inner: string, opts?: FactsFenceParseOpts): FactsFenceParseResult {
@@ -700,6 +744,7 @@ export type NewFactRow = Omit<ParsedFact, 'rowNum' | 'active' | 'supersededBy' |
  * not parse cleanly: re-rendering it would drop the rows the parser skipped.
  */
 export function upsertFactRow(body: string, newRow: NewFactRow, opts?: FactsFenceParseOpts): { body: string; rowNum: number } {
+  assertSingleFactsFence(body, true);
   const parsed = parseFactsFenceFor(body, opts);
   assertFenceRewritable('facts', parsed);
   const { facts } = parsed;
@@ -746,10 +791,14 @@ export function factsFenceEditor<T extends { compiled_truth: string; timeline: s
   const opts = { slug: page.slug };
   let current = page;
   let rows: ParsedFact[] | null = null;
+  const readSection = (key: 'compiled_truth' | 'timeline') => {
+    assertSingleFactsFence(current[key]);
+    return parseFactsFenceFor(current[key], opts);
+  };
   return {
     append(newRow: NewFactRow & { rowNum: number }): void {
       if (!rows) {
-        const parsed = parseFactsFenceFor(current[section], opts);
+        const parsed = readSection(section);
         assertFenceRewritable('facts', parsed);
         rows = parsed.facts;
       }
@@ -764,7 +813,7 @@ export function factsFenceEditor<T extends { compiled_truth: string; timeline: s
           rows = rows.map(struck);
           return;
         }
-        const found = parseFactsFenceFor(current[key], opts).facts;
+        const found = readSection(key).facts;
         if (!found.some(f => f.rowNum === rowNum)) continue;
         current = { ...current, [key]: replaceOrInsertFactsFence(current[key], renderFactsTable(found.map(struck))) };
         return;
@@ -855,12 +904,14 @@ export interface FactsFenceView {
   body: FactsFenceParseResult;
   timeline: FactsFenceParseResult;
   sections: { body: boolean; timeline: boolean };
+  repeated: { body: boolean; timeline: boolean };
   timelineMarker: boolean;
 }
 
 export function factsFenceView(page: { compiled_truth: string | null; timeline?: string | null; slug?: string }): FactsFenceView {
   const opts = { slug: page.slug };
   return { body: parseFactsFenceFor(page.compiled_truth ?? '', opts), timeline: parseFactsFenceFor(page.timeline ?? '', opts), sections: factsFenceSections(page),
+    repeated: { body: hasRepeatedFactsFenceMarker(page.compiled_truth ?? ''), timeline: hasRepeatedFactsFenceMarker(page.timeline ?? '') },
     timelineMarker: timelineHasGenuineFactsFenceMarker(page.timeline ?? '') };
 }
 
@@ -902,6 +953,7 @@ export function factsFenceSection(page: { compiled_truth: string | null; timelin
  */
 export function strikeFactRowInPage<T extends { compiled_truth: string; timeline: string; slug?: string }>(page: T, rowNum: number, by: number, validUntil?: string): T {
   for (const key of ['compiled_truth', 'timeline'] as const) {
+    assertSingleFactsFence(page[key]);
     const rows = parseFactsFenceFor(page[key], { slug: page.slug }).facts;
     if (!rows.some(f => f.rowNum === rowNum)) continue;
     return { ...page, [key]: replaceOrInsertFactsFence(page[key], renderFactsTable(rows.map(f => f.rowNum === rowNum

@@ -430,7 +430,7 @@ export function blockTooLargeError(slug: string, sourceId: string, bytes: number
 export function fenceTooLargeError(slug: string, sourceId: string, bytes: number) {
   return opError('page_body_segmented',
     `Page ${slug} (source ${sourceId}) has a facts fence of at least ${bytes} bytes, over the ${FENCE_MAX_BYTES}-byte bound a withdrawal reads a fence whole within. Nothing was read from it.`,
-    'Split the facts fence into fences under the bound and write the page again.');
+    'Copy older facts to a separate page and verify them there before removing them from this page. Keep one facts fence per page under the byte limit, then retry.');
 }
 
 const MARKER_CARRY_MAX = Math.max(FACTS_FENCE_BEGIN.length, FACTS_FENCE_END.length) - 1;

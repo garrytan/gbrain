@@ -1,11 +1,10 @@
 import type { BrainEngine } from '../engine.ts';
-import { OperationError, opError } from '../ops/contract.ts';
+import { OperationError } from '../ops/contract.ts';
 import { getCode } from '../retry-matcher.ts';
 import { parseRowCells, isSeparatorRow, stripStrikethrough } from '../fence-shared.ts';
 import { withdrawalFenceBlocks, ambiguousWithdrawalFenceSegments } from './withdrawal-overlay.ts';
 import { fenceTooLargeError, readStoredFence } from '../page-body/read-range.ts';
 import { FENCE_MAX_BYTES } from '../page-body/limits.ts';
-import { FACTS_FENCE_BEGIN, FACTS_FENCE_END } from '../facts-fence.ts';
 import type { BodyRegion } from '../page-body/types.ts';
 import { onOwnedMemoryPageSql } from '../access/member-facts.ts';
 import type { WithdrawalDiscoveryCandidate, WithdrawalDiscoveryKey } from '../engine-sql/withdrawal-discovery.ts';
@@ -41,19 +40,31 @@ export function ambiguousFenceClaims(body: string): Array<{ claim: string; visib
   return claims;
 }
 
-/**
- * One facts fence a forced cut split is matched whole, in one check bounded by WITHDRAWAL_LIMITS.matchRows/matchBytes:
- * a fence over that bound refuses, naming the fence and how to bring it under the bound.
- */
-function splitFenceTooLarge(sourceId: string, slug: string, rows: number, bytes: number): never {
-  throw opError('withdrawal_capacity',
-    `Page ${slug} (source ${sourceId}) has a facts fence split across stored segments with ${rows} rows (${bytes} bytes to check), over the ${WITHDRAWAL_LIMITS.matchRows}-row / ${WITHDRAWAL_LIMITS.matchBytes / 1024 ** 2} MiB limit withdrawal discovery checks one split fence within. Source size and the withdrawal ledger are not the limit; this fence is. Nothing was committed; earlier durable intent remains retained.`,
-    `Split that facts fence into smaller fences of at most ${WITHDRAWAL_LIMITS.matchRows} rows each (close it with ${FACTS_FENCE_END}, open the next with ${FACTS_FENCE_BEGIN} and the header row), write the page again, then retry. ${RECOVERY}`,
-    { reason: 'split_fence_rows', why: `Discovery reads a fence a forced segment cut splits whole and checks every row of it at once, up to ${WITHDRAWAL_LIMITS.matchRows} rows.`,
-      fix: { ask_user: true, actor: 'user', consent: [], requires_exclusive: false,
-        why: 'Only an edit of the page brings the fence under the bound; it changes the page layout, not its facts.',
-        user_message: `Page ${slug} has a facts fence of ${rows} rows, more than the ${WITHDRAWAL_LIMITS.matchRows} rows a withdrawal checks in one fence. Split it into fences of at most ${WITHDRAWAL_LIMITS.matchRows} rows each and write the page again? Then retry the withdrawal.`,
-        verify: { argv: ['gbrain', 'get', '--source', sourceId, '--', slug], mcp: { tool: 'get_page', arguments: { slug, source_id: sourceId, body: 'none' } } } } });
+export function chunkJsonRows<T>(items: readonly T[], maxRows: number, maxBytes: number): T[][] | null {
+  const batches: T[][] = [];
+  let batch: T[] = [], bytes = 2;
+  for (const item of items) {
+    const rowBytes = Buffer.byteLength(JSON.stringify(item) ?? 'null', 'utf8');
+    if (rowBytes + 2 > maxBytes || maxRows < 1) return null;
+    if (batch.length >= maxRows || bytes + (batch.length ? 1 : 0) + rowBytes > maxBytes) {
+      batches.push(batch);
+      batch = [];
+      bytes = 2;
+    }
+    bytes += (batch.length ? 1 : 0) + rowBytes;
+    batch.push(item);
+  }
+  if (batch.length) batches.push(batch);
+  return batches;
+}
+
+export function withdrawalMatchBatches<T>(items: readonly T[]): T[][] {
+  const batches = chunkJsonRows(items, WITHDRAWAL_LIMITS.matchRows, WITHDRAWAL_LIMITS.matchBytes);
+  if (batches === null) {
+    throw new OperationError('withdrawal_capacity', `A single claim row exceeds the ${WITHDRAWAL_LIMITS.matchBytes}-byte withdrawal lookup limit.`,
+      `Do not retry unchanged. Inspect the oversized row with the host operator. ${RECOVERY}`);
+  }
+  return batches;
 }
 
 /** A fence's claims as discovery matches them: every row of a clean block, and every ambiguous row. */
@@ -124,17 +135,14 @@ export async function discoverWithdrawalTargets(engine: BrainEngine, sourceId: s
     JOIN pages p ON p.source_id=f.source_id AND p.slug=COALESCE(f.source_markdown_slug,f.entity_slug)`, [sourceId, keys]);
   for (const row of provenance) affected.add(row.id);
   if (affected.size > WITHDRAWAL_LIMITS.targets) await refuseAffected(engine, sourceId, affected);
-  const match = async (incoming: WithdrawalDiscoveryCandidate[], splitFence?: string) => {
-    if (!incoming.length) return;
-    const bytes = Buffer.byteLength(JSON.stringify(incoming));
-    if (incoming.length > WITHDRAWAL_LIMITS.matchRows || bytes > WITHDRAWAL_LIMITS.matchBytes) {
-      if (splitFence !== undefined) splitFenceTooLarge(sourceId, splitFence, incoming.length, bytes);
-      refuse();
+  const match = async (candidates: WithdrawalDiscoveryCandidate[]) => {
+    for (const incoming of withdrawalMatchBatches(candidates)) {
+      if (performance.now() > deadline) refuse();
+      const matches = await engine.readWithdrawalDiscovery({ kind: 'claim_matches', incoming, keys: keyList });
+      if (matches.some(row => row.ambiguous)) refuse('withdrawal_provenance');
+      for (const row of matches) affected.add(row.id);
+      if (affected.size > WITHDRAWAL_LIMITS.targets) await refuseAffected(engine, sourceId, affected);
     }
-    const matches = await engine.readWithdrawalDiscovery({ kind: 'claim_matches', incoming, keys: keyList });
-    if (matches.some(row => row.ambiguous)) refuse('withdrawal_provenance');
-    for (const row of matches) affected.add(row.id);
-    if (affected.size > WITHDRAWAL_LIMITS.targets) await refuseAffected(engine, sourceId, affected);
   };
   const shortlist = (text: string) => `lower(${text}) LIKE ALL(k.patterns)`;
   for (let after = 0; ;) {
@@ -166,7 +174,7 @@ export async function discoverWithdrawalTargets(engine: BrainEngine, sourceId: s
     if (rows.length < WITHDRAWAL_LIMITS.batch) break;
     after = [Number(rows[rows.length - 1].id), Number(rows[rows.length - 1].occurrence_id)];
   }
-  for await (const split of splitFactsFences(engine, sourceId, keyed, subjects, deadline)) await match(fenceClaims(split.id, split.slug, split.fence), split.slug);
+  for await (const split of splitFactsFences(engine, sourceId, keyed, subjects, deadline)) await match(fenceClaims(split.id, split.slug, split.fence));
   for (let after = 0; ;) {
     if (performance.now() > deadline) refuse();
     const chunks = await engine.executeRaw<{ id: number; page_id: number; slug: string; chunk_text: string }>(`SELECT c.id,c.page_id,p.slug,c.chunk_text
