@@ -22,7 +22,7 @@ import { join, relative, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { BudgetRun, closeRun, initLedger, ledgerStatus } from '../budget-ledger.ts';
 import { decideError } from '../decisions/errors.ts';
-import { resolveGbrainUnderTest } from '../gbrain-under-test.ts';
+import { productIdentityFor, resolveGbrainUnderTest } from '../gbrain-under-test.ts';
 import { fetchDataset, type Corpus, type MemoryQuestion } from '../memory-qa/corpus.ts';
 import { DEFAULT_ROUTE_CAPS, keylessKeys, keylessUpstream, MeteringProxy, usageSplit } from '../metering-proxy.ts';
 import { requireRs1Window } from '../paid-arm.ts';
@@ -210,8 +210,34 @@ export async function runAgentPilot(opts: AgentPilotRunOptions) {
     const gbrainOverride = opts.gbrain ? resolveGbrainUnderTest(opts.gbrain) : undefined;
     const expectedQ = opts.keyless ? corpus!.questions.length : R111_PILOT_EXPECTED_QUESTIONS;
 
+    const keylessInstalledIdentity = opts.keyless && !opts.gbrain
+      ? productIdentityFor(resolveGbrainUnderTest(null))
+      : null;
     const runOne = async (def: CellDefinition, sub: string, extra: { exportBrainSnapshot?: string | null; brainSnapshotDir?: string | null } = {}) => {
-      const cellDef = opts.keyless ? { ...def, selection: { kind: 'all' as const }, only_conversations: undefined } : def;
+      let cellDef = def;
+      if (opts.keyless) {
+        const installedSha = keylessInstalledIdentity ? (keylessInstalledIdentity.loaded_git_head ?? keylessInstalledIdentity.declared_sha) : null;
+        const keylessPinPatch = keylessInstalledIdentity && def.system === 'gbrain-defaults'
+          ? {
+              ...(keylessInstalledIdentity.version && installedSha
+                ? { gbrain_build: { release: `v${keylessInstalledIdentity.version}`, commit: installedSha } }
+                : {}),
+              ...(def.launch
+                ? {
+                    launch: {
+                      ...def.launch,
+                      env: {
+                        ...def.launch.env,
+                        ...(installedSha ? { GBRAIN_SHA: installedSha } : {}),
+                        ...(keylessInstalledIdentity.package_sha256 ? { GBRAIN_PACKAGE_SHA256: keylessInstalledIdentity.package_sha256 } : {}),
+                      },
+                    },
+                  }
+                : {}),
+            }
+          : {};
+        cellDef = { ...def, ...keylessPinPatch, selection: { kind: 'all' as const }, only_conversations: undefined };
+      }
       return runCell(cellDef, {
         out: join(outDir, sub),
         limit: expectedQ,

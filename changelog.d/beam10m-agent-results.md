@@ -1,0 +1,5 @@
+### Added
+- Publish counted BEAM-10M 40-turn `GbrainAgentSystem` results on gbrain `v0.60.793.0` (`e463caf11`) across `claude-opus-5-5`, `particle-1`, `gpt-6.2-sol`, and `gemini-4-neon` ([report](docs/benchmarks/2026-12-01-beam10m-agent.md)): `claude-opus-5-5` proves non-inferior to `baseline-file-agent` (`68.14%` vs `66.78%`, `+1.35` pp, exact `df = 9` Student-`t` 95% CI `-3.27` to `+5.98` pp, clearing the `-5.0` pp margin) at `2.81x` lower query cost per correct answer (`$0.4260` vs `$1.1958`) with `0` context overflows vs `6`, moving BEAM-10M out of `README.md`'s "where gbrain loses" caveat while keeping `v0.60.748.0` single-shot `query {}` labelled separately and reporting `event_ordering` (`-12.86` pp) and `summarization` (`-14.60` pp) deficits plainly.
+
+### Fixed
+- Skip empty and whitespace-only candidate lines in `extractEventOrderingPairsFromCache` (`eval/runner/bn10/agent-judge-check.ts`) while preserving cache-replay alignment, with a keyless regression test in `test/eval/bn10-agent-phase3a.test.ts`.

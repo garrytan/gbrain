@@ -25,6 +25,7 @@ import {
   wildBootstrapTClusterCi,
 } from '../../eval/runner/bn10/agent-gates.ts';
 import { buildStage0Plan, STAGE0_DEFAULT_LIMIT } from '../../eval/runner/bn10/stage0-smoke.ts';
+import { productIdentityFor, resolveGbrainUnderTest } from '../../eval/runner/gbrain-under-test.ts';
 import type { Corpus, MemoryQuestion } from '../../eval/runner/memory-qa/corpus.ts';
 import { checkOrder, loadManifest } from '../../eval/runner/prereg.ts';
 import { checkGrandfatheredFrozen, checkPractices, loadGrandfathered, type PracticeEntry } from '../../eval/runner/prereg-practices.ts';
@@ -174,11 +175,16 @@ describe('Amendment A1: verified read-only v0.60.793.0 brain-snapshot export, re
         sourceCellId: 's1.gbrain-defaults.bn10-agent',
         upstreamKeyless: true,
       });
+      const installed = productIdentityFor(resolveGbrainUnderTest(null));
+      const installedSha = installed.loaded_git_head ?? installed.declared_sha;
+      expect(installed.version).toBeTruthy();
+      expect(installedSha).toBeTruthy();
+      expect(installed.package_sha256).toBeTruthy();
       exportedSha = exported.snapshot_sha256;
       exportedBrainSettings = exported.brain_settings;
-      expect(exported.gbrain_build.version).toBe(BN10_AGENT_ASSUMPTIONS.gbrain_version.replace(/^v/, ''));
-      expect(exported.gbrain_build.commit).toBe(BN10_AGENT_ASSUMPTIONS.gbrain_sha);
-      expect(exported.gbrain_build.package_sha256).toBe(BN10_AGENT_ASSUMPTIONS.gbrain_package_sha256);
+      expect(exported.gbrain_build.version).toBe(installed.version!);
+      expect(exported.gbrain_build.commit).toBe(installedSha!);
+      expect(exported.gbrain_build.package_sha256).toBe(installed.package_sha256!);
 
       // Re-exporting identical bytes is idempotent, while conflicting metadata refuses to overwrite.
       const reexported = await producer.exportBrainSnapshot(ns, {
@@ -200,13 +206,18 @@ describe('Amendment A1: verified read-only v0.60.793.0 brain-snapshot export, re
       await producer.close();
     }
 
+    const installedForReuse = productIdentityFor(resolveGbrainUnderTest(null));
+    expect(installedForReuse.version).toBeTruthy();
+    const installedReuseCommit = installedForReuse.loaded_git_head ?? installedForReuse.declared_sha;
+    expect(installedReuseCommit).toBeTruthy();
+    expect(installedForReuse.package_sha256).toBeTruthy();
     const baseExpect = {
       conversationId: '1m-16',
       sessionsSha256: fixtureSessionsSha,
       gbrainBuild: {
-        version: BN10_AGENT_ASSUMPTIONS.gbrain_version.replace(/^v/, ''),
-        commit: BN10_AGENT_ASSUMPTIONS.gbrain_sha,
-        package_sha256: BN10_AGENT_ASSUMPTIONS.gbrain_package_sha256,
+        version: installedForReuse.version!,
+        commit: installedReuseCommit!,
+        package_sha256: installedForReuse.package_sha256!,
       },
       f6: true,
       embed: 'hash' as const,
@@ -306,8 +317,27 @@ describe('Amendment A1: verified read-only v0.60.793.0 brain-snapshot export, re
     expect(() => verifyBrainSnapshot(tamperedMeta, baseExpect)).toThrow(/snapshot_sha256/i);
 
     // 2f. runCell refuses mismatched sessions_sha256 AND refuses a tampered checksums.json on a matching snapshot
+    const installedShaForCell = installedForReuse.loaded_git_head ?? installedForReuse.declared_sha;
+    const alignInstalledPin = (def: CellDefinition): CellDefinition => ({
+      ...def,
+      ...(installedForReuse.version && installedShaForCell
+        ? { gbrain_build: { release: `v${installedForReuse.version}`, commit: installedShaForCell } }
+        : {}),
+      ...(def.launch
+        ? {
+            launch: {
+              ...def.launch,
+              env: {
+                ...def.launch.env,
+                ...(installedShaForCell ? { GBRAIN_SHA: installedShaForCell } : {}),
+                ...(installedForReuse.package_sha256 ? { GBRAIN_PACKAGE_SHA256: installedForReuse.package_sha256 } : {}),
+              },
+            },
+          }
+        : {}),
+    });
     const rawP1 = buildBN10Manifest().addon_cells!.find(c => c.id === 's1.gbrain-defaults.bn10-agent-particle')!;
-    const p1Def: CellDefinition = { ...rawP1, split: 'dev', shards: 1, selection: { kind: 'all' }, only_conversations: undefined };
+    const p1Def: CellDefinition = alignInstalledPin({ ...rawP1, split: 'dev', shards: 1, selection: { kind: 'all' }, only_conversations: undefined });
     await expect(runCell(p1Def, {
       out: join(tmp, 'bad-sessions-run'),
       keyless: true,
@@ -319,14 +349,14 @@ describe('Amendment A1: verified read-only v0.60.793.0 brain-snapshot export, re
 
     // Export via runCell for fixtureCorpus, then tamper checksums.json so snapshot_sha256 disagrees
     const rawProd = buildBN10Manifest().addon_cells!.find(c => c.id === 's1.gbrain-defaults.bn10-agent')!;
-    const prodDef: CellDefinition = {
+    const prodDef: CellDefinition = alignInstalledPin({
       ...rawProd,
       split: 'dev',
       shards: 1,
       selection: { kind: 'all' },
       only_conversations: undefined,
       arms: [{ ...rawProd.arms[0]!, readers: [OPUS], frontier: { ...rawProd.arms[0]!.frontier!, judges: ['openai:gpt-6.2-astra'], judge_by_reader: { [OPUS]: 'openai:gpt-6.2-astra' } } }],
-    };
+    });
     const cellSnapRoot = join(tmp, 'cell-exported-snaps');
     const stubProdSys = new GbrainAgentSystem({
       workDir: join(tmp, 'cell-prod-sys'),

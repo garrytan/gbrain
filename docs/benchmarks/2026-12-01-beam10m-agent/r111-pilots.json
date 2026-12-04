@@ -1,0 +1,209 @@
+{
+  "schema": "gbrain-evals/bn10-agent-r111-pilots-summary/v1",
+  "preregistration": "docs/benchmarks/2026-12-01-beam10m-agent-preregistration.md",
+  "preregistration_commit": "e4c6964c9e76c26854e10d13ef669092edaa86b5",
+  "public_dev_conversation": "1m-16",
+  "gbrain_build": {
+    "version": "v0.60.793.0",
+    "commit": "e463caf114003cae24ad9570b7064a32a6934c31"
+  },
+  "frontier_pilot": {
+    "attestation": {
+      "preregistration": "docs/benchmarks/2026-12-01-beam10m-agent-preregistration.md",
+      "preregistration_commit": "e4c6964c9e76c26854e10d13ef669092edaa86b5",
+      "runner_commit": "74f8d6bcb1761a13e982920c046dff285d5fbc1e",
+      "worktree_clean_for_preregistration": true,
+      "on_origin": true,
+      "attested_at": "2026-12-01T21:43:38.304Z"
+    },
+    "particle_calls": 0,
+    "snapshot": {
+      "checksums": {
+        "1m-16": "1c281e570db59fbfce7698f0969e88a161074b61d4fc0a2efdcdd06f2e590e2d"
+      },
+      "tree_sha256": "0a313add400adee7cb9216d5e8376509225e5f1a4987341f78355c0e28725a2c",
+      "file_count": 2250
+    },
+    "arms": {
+      "whole-agent": {
+        "passes": true,
+        "verdict": "PASS",
+        "expected_questions": 10,
+        "expected_readers": [
+          "anthropic:claude-opus-5-5",
+          "openai:gpt-6.2-sol",
+          "gemini:gemini-4-neon"
+        ],
+        "gates": {
+          "all_receipts_complete": true,
+          "descriptive_view_off": true,
+          "per_reader_complete": true,
+          "f6_build_ok": true,
+          "tool_activation_ge_min": true,
+          "snapshot_reuse_verified": null
+        },
+        "per_reader": {
+          "anthropic:claude-opus-5-5": {
+            "answers": 10,
+            "scored": 10,
+            "gating_judged": 10,
+            "with_gbrain_tool_call": 10,
+            "unforced_tool_activation_rate": 1
+          },
+          "openai:gpt-6.2-sol": {
+            "answers": 10,
+            "scored": 10,
+            "gating_judged": 10,
+            "with_gbrain_tool_call": 10,
+            "unforced_tool_activation_rate": 1
+          },
+          "gemini:gemini-4-neon": {
+            "answers": 10,
+            "scored": 10,
+            "gating_judged": 10,
+            "with_gbrain_tool_call": 10,
+            "unforced_tool_activation_rate": 1
+          }
+        },
+        "f6_build": {
+          "ok": true,
+          "problems": [],
+          "pages_sha256": "6421f98a5e796340935f50defb916b11dea4930bf52320eaa8d0675dd9c32a65",
+          "pages": 928,
+          "passes": 1,
+          "totals": {
+            "pages_processed": 928,
+            "segments_processed": 1047,
+            "facts_extracted": 4761,
+            "facts_inserted": 4672,
+            "pages_failed": 0
+          },
+          "posture": {
+            "facts.default_visibility": "world"
+          },
+          "safe_chunks": {
+            "previewed": 0,
+            "applied": 0,
+            "failed": 0,
+            "complete": true,
+            "ms": 73
+          },
+          "reused_snapshot": false,
+          "snapshot_sha256": null
+        }
+      },
+      "baseline-file-agent": {
+        "passes": true,
+        "verdict": "PASS",
+        "expected_questions": 10,
+        "expected_readers": [
+          "anthropic:claude-opus-5-5",
+          "openai:gpt-6.2-sol",
+          "gemini:gemini-4-neon"
+        ],
+        "gates": {
+          "all_receipts_complete": true,
+          "descriptive_view_off": true,
+          "per_reader_complete": true,
+          "f6_build_ok": null,
+          "tool_activation_ge_min": null,
+          "snapshot_reuse_verified": null
+        },
+        "per_reader": {
+          "anthropic:claude-opus-5-5": {
+            "answers": 10,
+            "scored": 10,
+            "gating_judged": 10,
+            "with_gbrain_tool_call": 0,
+            "unforced_tool_activation_rate": 0
+          },
+          "openai:gpt-6.2-sol": {
+            "answers": 10,
+            "scored": 10,
+            "gating_judged": 10,
+            "with_gbrain_tool_call": 0,
+            "unforced_tool_activation_rate": 0
+          },
+          "gemini:gemini-4-neon": {
+            "answers": 10,
+            "scored": 10,
+            "gating_judged": 10,
+            "with_gbrain_tool_call": 0,
+            "unforced_tool_activation_rate": 0
+          }
+        },
+        "f6_build": null
+      }
+    }
+  },
+  "particle_pilot": {
+    "attestation": {
+      "preregistration": "docs/benchmarks/2026-12-01-beam10m-agent-preregistration.md",
+      "preregistration_commit": "e4c6964c9e76c26854e10d13ef669092edaa86b5",
+      "runner_commit": "aeb817f50e7b50cfbd0e38795543e2f4a5d5bec0",
+      "worktree_clean_for_preregistration": true,
+      "on_origin": true,
+      "attested_at": "2026-12-02T02:19:42.728Z"
+    },
+    "f6_ingest_calls": 0,
+    "snapshot": {
+      "expected_snapshot_sha256": "1c281e570db59fbfce7698f0969e88a161074b61d4fc0a2efdcdd06f2e590e2d",
+      "before_tree_sha256": "0a313add400adee7cb9216d5e8376509225e5f1a4987341f78355c0e28725a2c",
+      "after_tree_sha256": "0a313add400adee7cb9216d5e8376509225e5f1a4987341f78355c0e28725a2c",
+      "source_unmodified": true
+    },
+    "arms": {
+      "whole-agent-particle": {
+        "passes": true,
+        "verdict": "PASS",
+        "expected_questions": 10,
+        "expected_readers": [
+          "particle:particle-1"
+        ],
+        "gates": {
+          "all_receipts_complete": true,
+          "descriptive_view_off": true,
+          "per_reader_complete": true,
+          "f6_build_ok": true,
+          "tool_activation_ge_min": true,
+          "snapshot_reuse_verified": true
+        },
+        "per_reader": {
+          "particle:particle-1": {
+            "answers": 10,
+            "scored": 10,
+            "gating_judged": 10,
+            "with_gbrain_tool_call": 10,
+            "unforced_tool_activation_rate": 1
+          }
+        },
+        "f6_build": {
+          "ok": true,
+          "problems": [],
+          "pages_sha256": "6421f98a5e796340935f50defb916b11dea4930bf52320eaa8d0675dd9c32a65",
+          "pages": 928,
+          "passes": 1,
+          "totals": {
+            "pages_processed": 928,
+            "segments_processed": 1047,
+            "facts_extracted": 4761,
+            "facts_inserted": 4672,
+            "pages_failed": 0
+          },
+          "posture": {
+            "facts.default_visibility": "world"
+          },
+          "safe_chunks": {
+            "previewed": 0,
+            "applied": 0,
+            "failed": 0,
+            "complete": true,
+            "ms": 73
+          },
+          "reused_snapshot": true,
+          "snapshot_sha256": "1c281e570db59fbfce7698f0969e88a161074b61d4fc0a2efdcdd06f2e590e2d"
+        }
+      }
+    }
+  }
+}
