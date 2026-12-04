@@ -3,6 +3,7 @@ import type { BrainEngine } from '../src/core/engine.ts';
 import { readExtractionLag } from '../src/core/extraction-lag.ts';
 import { checkLinksExtractionLag } from '../src/commands/doctor/checks/extraction-sync.ts';
 import { linksExtractionLagEntry } from '../src/commands/doctor/checks/sync-search.ts';
+import { runDoctorRegistry } from '../src/commands/doctor/registry.ts';
 import { SCAN_REPORT_RESERVE_MS } from '../src/commands/doctor/budget.ts';
 import { StatementDeadlineError, deadlineBoundEngine, withStatementDeadline } from '../src/core/statement-deadline.ts';
 
@@ -43,7 +44,7 @@ describe('links_extraction_lag statement budget (#10994)', () => {
     await withStatementDeadline(scope, async () => {
       const checks = await linksExtractionLagEntry.run({
         engine: bound,
-        progress: { heartbeat: () => {} },
+        progress: { heartbeat: () => {}, finish: () => {} },
         entryDeadlineAt: deadlineAt,
       } as never);
       expect(Array.isArray(checks) && checks[0].name).toBe('links_extraction_lag');
@@ -93,13 +94,34 @@ describe('links_extraction_lag statement budget (#10994)', () => {
     expect(seen).toEqual([]);
   });
 
-  test('census cancellation (57014) is reported honestly as non-ok, never healthy zero backlog', async () => {
+  test('standalone census cancellation (57014) is reported honestly as non-ok, never healthy zero backlog', async () => {
     const seen: RecordedCall[] = [];
     const raw = recordingEngine('postgres', seen, () => {
       throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
     });
-    const check = await checkLinksExtractionLag(raw, { deadlineAt: Date.now() + 30_000 });
+    const check = await checkLinksExtractionLag(raw);
     expect(check.status).not.toBe('ok');
     expect(check.message).toContain('statement timeout');
+  });
+
+  test('registry classifies 57014 at the reserved census deadline as budget-unknown (not a completed warn)', async () => {
+    const seen: RecordedCall[] = [];
+    const raw = recordingEngine('postgres', seen, () => {
+      throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
+    });
+    const now = Date.now();
+    const checks = await runDoctorRegistry({
+      engine: raw,
+      fastMode: false,
+      connectionFailed: false,
+      tier: 'standard',
+      only: new Set(['links_extraction_lag']),
+      deadline: { startedAt: now, budgetMs: 120_000, deadlineAt: now + 120_000, explicit: true },
+      progress: { heartbeat: () => {}, finish: () => {} },
+    } as never, [linksExtractionLagEntry]);
+    expect(checks).toHaveLength(1);
+    expect(checks[0].name).toBe('links_extraction_lag');
+    expect(checks[0].status).toBe('warn');
+    expect(checks[0].details).toMatchObject({ health: 'unknown', reason: 'budget' });
   });
 });

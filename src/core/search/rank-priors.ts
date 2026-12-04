@@ -156,11 +156,12 @@ export function applyRankPriors(input: SearchResult[], query: string): SearchRes
   const slots = stamped.map((r, i) => i).filter(i => !stamped[i].relational_pinned && (!reranked || Number.isFinite(stamped[i].rerank_score)));
   // Unchanged rows keep their relative order (feedback and any later adjustment included); a demoted row moves
   // down to before the first unchanged-or-placed row whose order value is below its own.
-  const seq = slots.filter(i => priors[i] === 1).map(i => stamped[i]);
+  const seq = slots.filter(i => priors[i] === 1).map(i => ({ row: stamped[i], orig: i }));
   for (const i of slots.filter(i => priors[i] !== 1)) {
-    const at = seq.findIndex(r => value(r) < value(stamped[i]));
-    seq.splice(at < 0 ? seq.length : at, 0, stamped[i]);
+    const v = value(stamped[i]);
+    const at = seq.findIndex(e => e.orig > i && value(e.row) < v);
+    seq.splice(at < 0 ? seq.length : at, 0, { row: stamped[i], orig: i });
   }
-  slots.forEach((slot, n) => { stamped[slot] = seq[n]; });
+  slots.forEach((slot, n) => { stamped[slot] = seq[n].row; });
   return stamped;
 }

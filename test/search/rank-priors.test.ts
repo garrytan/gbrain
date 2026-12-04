@@ -144,6 +144,13 @@ describe('superseded pages after the reranker (#10952)', () => {
     expect(applyRankPriors(unreranked, query)).toBe(unreranked);
   });
 
+  test('a superseded row already ranked below a current row (e.g. by feedback) is never promoted above it', () => {
+    const feedbackFirstCurrent = r('system/architecture', 'note', { score: 0.6, rerank_score: 0.4 });
+    const feedbackSecondStale = r('decisions/old-mail-route', 'decision', { score: 0.45, rerank_score: 0.9, superseded: true, superseded_by: 'system/architecture', supersede_penalty: 0.5 });
+    const out = applyRankPriors([feedbackFirstCurrent, feedbackSecondStale], query);
+    expect(out.map(x => x.slug)).toEqual(['system/architecture', 'decisions/old-mail-route']);
+  });
+
   test('with nothing current to prefer, unscored superseded row, or relational pin, order stays intact', () => {
     const older = r('decisions/older-mail-route', 'decision', { rerank_score: 0.7, superseded: true, supersede_penalty: 0.5 });
     expect(applyRankPriors([stale, older], query).map(x => x.slug)).toEqual(['decisions/old-mail-route', 'decisions/older-mail-route']);

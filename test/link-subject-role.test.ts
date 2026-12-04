@@ -10,8 +10,8 @@ const infer = (pageType: string, ctx: string, slug: string, targetType?: string 
 describe('role verbs require an entity subject and a non-slack target (#10921)', () => {
   const PROSE = 'Alice Example founded Acme Example in 2024.';
 
-  test('document, temporal, slack, concept and event subjects do not emit role edges (window and attached)', () => {
-    for (const pt of ['source', 'conversation', 'note', 'email', 'inbox', 'meeting', 'calendar', 'calendar-event', 'media', 'image', 'transcript', 'slack', 'concept', 'event']) {
+  test('document, media, temporal, slack, concept and event subjects (incl. writing and untyped slugs) do not emit role edges', () => {
+    for (const pt of ['source', 'conversation', 'note', 'email', 'inbox', 'meeting', 'calendar', 'calendar-event', 'media', 'image', 'transcript', 'slack', 'slack-thread', 'imessage', 'writing', 'article', 'essay', 'memo', 'concept', 'event', 'decision']) {
       expect(subjectTakesVerb('founded', pt)).toBe(false);
       expect(subjectTakesVerb('works_at', pt)).toBe(false);
       expect(subjectTakesVerb('invested_in', pt)).toBe(false);
@@ -48,6 +48,10 @@ describe('role verbs require an entity subject and a non-slack target (#10921)',
     expect(edgeTakesVerb('fund', 'invested_in', 'people/alice-example', 'person')).toBe(false);
     expect(edgeTakesVerb('fund', 'invested_in', 'companies/acme-example', 'company')).toBe(true);
     expect(edgeTakesVerb('custom-org', 'founded', 'companies/acme-example', 'company')).toBe(true);
+    expect(subjectTakesVerb('founded', null, 'notes/daily-log')).toBe(false);
+    expect(subjectTakesVerb('works_at', undefined, 'slack/c0example/2026-01-05')).toBe(false);
+    expect(subjectTakesVerb('founded', '', 'writing/essay-example')).toBe(false);
+    expect(edgeTakesVerb(null, 'founded', 'companies/acme-example', 'company', 'meetings/2026-01-05-sync')).toBe(false);
   });
 
   describe('NER path skips document-subject role edges while preserving entity subjects', () => {

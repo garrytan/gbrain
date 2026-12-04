@@ -24,6 +24,7 @@ import { PageRegexBudget } from './schema-pack/redos-guard.ts';
 import { crossesDelegatedClause, edgeTakesVerb, endsWithOtherOrgName, isCoordinatedNerMention, isDelegatedRelativeClause, isPassiveNerBefore, isPrevOrgDirectlyBeforeVerb, linkCloseLengthAfterMention, nerClauseAfterMention, nerClauseBeforeMention, nerPostMentionTakesVerb } from './link-target-roles.ts';
 import { loadActivePackForLocalEngine, packSupportsNerInference } from './schema-pack/best-effort.ts';
 import { OperationError } from './ops/contract.ts';
+import { isSegmentedPage } from './page-body/page-shape.ts';
 import { isQuarantined } from './quarantine.ts';
 import { renderFragment, sqlFragment } from './engine-sql/fragment.ts';
 import { entityTypePredicateSql, resolveEntityTypes } from './schema-pack/entity-types.ts';
@@ -284,10 +285,22 @@ export async function extractNerLinks(
       const updatedMs = new Date(page.updated_at).getTime();
       if (Number.isFinite(updatedMs) && updatedMs <= sinceMs) continue;
     }
+    if (isSegmentedPage(page)) {
+      skippedSegmented++;
+      continue;
+    }
+    let body: string;
+    try {
+      body = page.compiled_truth + '\n\n' + (page.timeline ?? '');
+    } catch (error) {
+      if (error instanceof OperationError && error.canonicalCode === 'page_body_segmented') {
+        skippedSegmented++;
+        continue;
+      }
+      throw error;
+    }
     processed++;
     opts.onProgress?.(processed, allRefs.length, created);
-
-    const body = page.compiled_truth + '\n\n' + (page.timeline ?? '');
     if (!body.trim()) continue;
 
     const mentions = findMentionedEntities(body, gazetteer, {

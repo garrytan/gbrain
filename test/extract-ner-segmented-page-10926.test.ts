@@ -1,20 +1,26 @@
 /**
- * #10926: extract-ner skips pages whose body is stored in segments
- * (page_body_segmented) and reports skipped_segmented, while continuing to
- * extract later pages and still propagating every other error.
+ * #10926: extract-ner skips real segmented pages (body_storage='segmented', whose
+ * compiled_truth/timeline getters throw page_body_segmented) and surfaces
+ * skipped_segmented in both extractNerLinks and CLI --json output, while continuing
+ * to link later pages and still propagating every non-segmented error.
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { importFromContent } from '../src/core/import-file.ts';
 import { OperationError } from '../src/core/ops/contract.ts';
 import { extractNerLinks } from '../src/core/extract-ner.ts';
+import { runExtract } from '../src/commands/extract.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 
+const MB = 1024 * 1024;
 let engine: PGLiteEngine;
 
 beforeAll(async () => {
   engine = new PGLiteEngine();
   await engine.connect({});
   await engine.initSchema();
+  await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+  await engine.setConfig('pages.segmented_storage', 'on');
 }, 120_000);
 
 afterAll(async () => {
@@ -33,20 +39,22 @@ async function put(slug: string, type: string, title: string, body: string): Pro
 }
 
 describe('extractNerLinks segmented-page handling (#10926)', () => {
-  test('skips a page_body_segmented page, reports skipped_segmented, and links later pages', async () => {
+  test('skips a real segmented page (body_storage=segmented), reports skipped_segmented in API and CLI --json, and links later pages', async () => {
     await put('companies/acme-example', 'company', 'Acme Example', 'Acme Example builds widgets.');
-    await put('notes/aaa-segmented', 'note', 'Segmented', 'Acme Example is mentioned here.');
+    const bigBody = Array.from({ length: Math.ceil((1.4 * MB) / 36) }, (_, i) => `Session line ${String(i).padStart(7, '0')}: Acme Example.`).join('\n');
+    const imported = await importFromContent(
+      engine,
+      'notes/aaa-segmented',
+      `---\ntitle: Big Segmented Note\ntype: note\n---\n${bigBody}\n`,
+      { sourceId: 'default', noEmbed: true },
+    );
+    expect(imported.status).toBe('imported');
+    const segRows = await engine.executeRaw<{ slug: string }>(`SELECT slug FROM pages WHERE body_storage='segmented'`);
+    expect(segRows.map(r => r.slug)).toEqual(['notes/aaa-segmented']);
+
     await put('people/dana-example', 'person', 'Dana Example', 'Dana Example works at Acme Example.');
 
-    const wrapped = Object.create(engine) as BrainEngine;
-    wrapped.getPage = async (slug, opts) => {
-      if (slug === 'notes/aaa-segmented') {
-        throw new OperationError('page_body_segmented', 'page stores its body in segments', 'read it by block');
-      }
-      return engine.getPage(slug, opts);
-    };
-
-    const dry = await extractNerLinks(wrapped, { dryRun: true });
+    const dry = await extractNerLinks(engine, { dryRun: true });
     expect(dry.skipped_segmented).toBe(1);
     expect(dry.created).toBeGreaterThan(0);
 
@@ -55,15 +63,22 @@ describe('extractNerLinks segmented-page handling (#10926)', () => {
     );
     expect(beforeRows).toEqual([]);
 
-    const res = await extractNerLinks(wrapped);
-    expect(res.skipped_segmented).toBe(1);
-    expect(res.created).toBeGreaterThan(0);
+    const lines: string[] = [];
+    const spy = spyOn(console, 'log').mockImplementation((...a: unknown[]) => { lines.push(a.map(String).join(' ')); });
+    try {
+      await runExtract(engine, ['links', '--source', 'db', '--ner', '--json']);
+    } finally {
+      spy.mockRestore();
+    }
+    const cliJson = JSON.parse(lines.join('\n')) as { links_created: number; skipped_segmented?: number };
+    expect(cliJson.skipped_segmented).toBe(1);
+    expect(cliJson.links_created).toBeGreaterThan(0);
 
     const rows = await engine.executeRaw<{ to_slug: string }>(
       `SELECT t.slug AS to_slug FROM links l JOIN pages f ON f.id = l.from_page_id JOIN pages t ON t.id = l.to_page_id WHERE f.slug = 'people/dana-example'`,
     );
     expect(rows.map(r => r.to_slug)).toEqual(['companies/acme-example']);
-  });
+  }, 120_000);
 
   test('all-segmented walk completes cleanly with accurate skipped_segmented count', async () => {
     const wrapped = Object.create(engine) as BrainEngine;
@@ -79,7 +94,7 @@ describe('extractNerLinks segmented-page handling (#10926)', () => {
   test('non-segmented content errors and infrastructure errors still propagate', async () => {
     const contentWrapped = Object.create(engine) as BrainEngine;
     contentWrapped.getPage = async (slug, opts) => {
-      if (slug === 'notes/aaa-segmented') {
+      if (slug === 'people/dana-example') {
         throw new OperationError('content_rejected', 'corrupt page payload', 'inspect page');
       }
       return engine.getPage(slug, opts);
@@ -88,7 +103,7 @@ describe('extractNerLinks segmented-page handling (#10926)', () => {
 
     const dbWrapped = Object.create(engine) as BrainEngine;
     dbWrapped.getPage = async (slug, opts) => {
-      if (slug === 'notes/aaa-segmented') {
+      if (slug === 'people/dana-example') {
         throw Object.assign(new Error('permission denied for table pages'), { code: '42501' });
       }
       return engine.getPage(slug, opts);
