@@ -63,6 +63,56 @@ describe('the sweep rule', () => {
   });
 });
 
+describe('a guard table counts only when dispatch consumes it', () => {
+  const READ = ['  const scope = Object.hasOwn(SCOPES, member) ? SCOPES[member]! : undefined;'];
+  const names = ['readTable', 'readSpread', 'readOrphan'];
+
+  test('a table that nothing looks a member up in is no guard, even with the member as a key', () => {
+    const source = ["const SCOPES: Readonly<Record<string, ArgScope>> = { readTable: scope };", 'export const unused = 1;'].join('\n');
+    expect([...guardedNames(source, names)]).toEqual([]);
+  });
+
+  test('a table named only in a comment, a string or a type is not consumed', () => {
+    const source = [
+      "const SCOPES: Readonly<Record<string, ArgScope>> = { readTable: scope };",
+      '// SCOPES[member] is read in dispatch',
+      "const text = 'Object.hasOwn(SCOPES, member)';",
+      'type Keys = keyof typeof SCOPES;',
+    ].join('\n');
+    expect([...guardedNames(source, names)]).toEqual([]);
+  });
+
+  test('a table that dispatch looks a member up in, by element access or hasOwn, is a guard', () => {
+    const access = ["const SCOPES: Readonly<Record<string, ArgScope>> = { readTable: scope };", 'function pick(member: string) { return SCOPES[member]; }'].join('\n');
+    const hasOwn = ["const SCOPES: Readonly<Record<string, ArgScope>> = { readTable: scope };", ...READ.map(l => `function pick(member: string) {\n${l}\n}`)].join('\n');
+    expect([...guardedNames(access, names)]).toEqual(['readTable']);
+    expect([...guardedNames(hasOwn, names)]).toEqual(['readTable']);
+  });
+
+  test('a function that returns a table counts only when a consumed table spreads its call', () => {
+    const declared = "export function more(kit: Kit): Record<'readSpread', ArgScope> { return { readSpread: scope } as never; }";
+    const orphan = [declared, "const SCOPES: Readonly<Record<string, ArgScope>> = { readTable: scope };", 'function pick(member: string) { return SCOPES[member]; }'].join('\n');
+    const spread = [declared, "const SCOPES: Readonly<Record<string, ArgScope>> = { ...more(kit), readTable: scope };", 'function pick(member: string) { return SCOPES[member]; }'].join('\n');
+    const spreadUnread = [declared, "const SCOPES: Readonly<Record<string, ArgScope>> = { ...more(kit), readTable: scope };"].join('\n');
+    expect([...guardedNames(orphan, names)]).toEqual(['readTable']);
+    expect([...guardedNames(spread, names)].sort()).toEqual(['readSpread', 'readTable']);
+    expect([...guardedNames(spreadUnread, names)]).toEqual([]);
+  });
+
+  test('the function and the table it joins may be in different files', () => {
+    const fileA = "export function more(kit: Kit): Record<'readSpread', ArgScope> { return { readSpread: scope } as never; }";
+    const fileB = ["const SCOPES: Readonly<Record<string, ArgScope>> = { ...more(kit) };", 'function pick(member: string) { return SCOPES[member]; }'].join('\n');
+    expect([...guardedNames([fileA, fileB], names)]).toEqual(['readSpread']);
+    expect([...guardedNames([fileA], names)]).toEqual([]);
+  });
+
+  test('an unconsumed table leaves its member on the sweep list', () => {
+    const source = "const SCOPES: Readonly<Record<string, ArgScope>> = { readOrphan: scope };";
+    const open = sweepRemoteReads(inputs({ remote: ['readOrphan'], params: new Map([['readOrphan', ['id:number']]]), guarded: guardedNames(source, ['readOrphan']) }));
+    expect(open.map(r => r.member)).toEqual(['readOrphan']);
+  });
+});
+
 describe('an unrelated mention of a member', () => {
   const source = [
     '/** readThing is guarded below.',
