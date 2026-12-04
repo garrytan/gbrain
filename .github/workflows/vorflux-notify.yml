@@ -100,7 +100,7 @@ jobs:
          (github.event.workflow_run.name == 'Test' || github.event.workflow_run.name == 'E2E Tests')) ||
         (github.event.workflow_run.name == 'macOS 26 validation' &&
          (github.event.workflow_run.event == 'workflow_dispatch' || github.event.workflow_run.event == 'pull_request'))))
-    runs-on: ubicloud-standard-2-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       checks: read
@@ -196,7 +196,7 @@ jobs:
 
   digest:
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: ubicloud-standard-2-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       actions: read

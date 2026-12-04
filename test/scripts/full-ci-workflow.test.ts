@@ -255,7 +255,7 @@ describe('full CI on pull requests', () => {
 
   test('E2E never runs on pull_request events; the full-ci label dispatches Test and E2E on a same-repository head', () => {
     expect(e2e.on.pull_request).toBeUndefined();
-    expect(dispatcher.on.pull_request).toEqual({ branches: ['master'], types: ['labeled', 'synchronize', 'reopened'] });
+    expect(dispatcher.on.pull_request).toEqual({ branches: ['master'], types: ['labeled', 'synchronize', 'reopened', 'ready_for_review'] });
     expect(dispatcher.permissions).toEqual({});
     const job = dispatcher.jobs.dispatch!;
     expect(job.permissions).toEqual({ actions: 'write', contents: 'read', 'pull-requests': 'write' });
@@ -264,9 +264,12 @@ describe('full CI on pull requests', () => {
     const labels = (...names: string[]) => names.map(name => ({ name }));
     const cases: Array<[Context, boolean]> = [
       [{ event: 'pull_request', action: 'labeled', label: 'full-ci', pr: { ...own, labels: labels('full-ci') } }, true],
+      [{ event: 'pull_request', action: 'labeled', label: 'full-ci', pr: { ...own, draft: true, labels: labels('full-ci') } }, false],
       [{ event: 'pull_request', action: 'labeled', label: 'docs', pr: { ...own, labels: labels('docs', 'full-ci') } }, false],
       [{ event: 'pull_request', action: 'synchronize', pr: { ...own, labels: labels('full-ci') } }, true],
+      [{ event: 'pull_request', action: 'synchronize', pr: { ...own, draft: true, labels: labels('full-ci') } }, false],
       [{ event: 'pull_request', action: 'reopened', pr: { ...own, labels: labels('full-ci') } }, true],
+      [{ event: 'pull_request', action: 'ready_for_review', pr: { ...own, labels: labels('full-ci') } }, true],
       [{ event: 'pull_request', action: 'synchronize', pr: { ...own, labels: labels('docs') } }, false],
       [{ event: 'pull_request', action: 'labeled', label: 'full-ci', pr: { ...fork, labels: labels('full-ci') } }, false],
       [{ event: 'pull_request', action: 'synchronize', pr: { ...fork, labels: labels('full-ci') } }, false],
@@ -283,14 +286,34 @@ describe('full CI on pull requests', () => {
   describe('full-ci label lifetime', () => {
     const job = dispatcher.jobs.dispatch!;
     const own = { head: { repo: { full_name: 'acme-example/gbrain' } } };
-    const dispatch = (opts: { refuse?: string; moved?: boolean; removal?: number; macos?: boolean; macosError?: string } = {}) => {
+    type RunStub = { id: number; status: string; conclusion: string | null; head_sha?: string; html_url?: string };
+    const dispatch = (opts: {
+      refuse?: string; moved?: boolean; removal?: number; macos?: boolean; macosError?: string;
+      cheapRuns?: RunStub[]; testRuns?: RunStub[]; e2eRuns?: RunStub[]; jobs?: Record<number, Array<{ name: string; conclusion: string | null }>>;
+    } = {}) => {
       const dir = mkdtempSync(join(tmpdir(), 'gbrain-full-ci-'));
       try {
         const log = join(dir, 'gh.log');
+        const fixtures = join(dir, 'fixtures.json');
+        writeFileSync(fixtures, JSON.stringify({
+          cheap: { workflow_runs: opts.cheapRuns ?? [] },
+          test: { workflow_runs: opts.testRuns ?? [] },
+          e2e: { workflow_runs: opts.e2eRuns ?? [] },
+          jobs: opts.jobs ?? {},
+        }));
         writeFileSync(join(dir, 'gh'), [
           '#!/usr/bin/env bash',
           `echo "$*" >> ${log}`,
           `if [ "$1 $2" = "api repos/acme-example/gbrain/commits/heads/feature" ]; then echo ${opts.moved ? 'b'.repeat(40) : 'a'.repeat(40)}; exit 0; fi`,
+          `if [ "$1" = "api" ]; then`,
+          `  path="$2"; [ "$path" = "--paginate" ] && path="$3"`,
+          `  case "$path" in`,
+          `    *workflows/test.yml/runs*event=pull_request*) jq '.cheap' ${fixtures}; exit 0 ;;`,
+          `    *workflows/test.yml/runs*event=workflow_dispatch*) jq '.test' ${fixtures}; exit 0 ;;`,
+          `    *workflows/e2e.yml/runs*event=workflow_dispatch*) jq '.e2e' ${fixtures}; exit 0 ;;`,
+          `    *actions/runs/*/jobs*) id=$(printf '%s' "$path" | sed -E 's|.*runs/([0-9]+)/jobs.*|\\1|'); jq --arg id "$id" '{jobs: (.jobs[$id] // [])}' ${fixtures}; exit 0 ;;`,
+          `  esac`,
+          `fi`,
           `if [ "$1 $2 $3" = "workflow run ${opts.refuse ?? 'none'}" ]; then echo "HTTP 422: refused" >&2; exit 1; fi`,
           ...(opts.macosError ? [`if [ "$*" = "workflow run test.yml -R acme-example/gbrain --ref feature -f macos=true" ]; then echo '${opts.macosError}' >&2; exit 1; fi`] : []),
           ...(opts.removal ? [`if [ "$1 $2 $3" = "api -X DELETE" ]; then echo "gh: refused (HTTP ${opts.removal})" >&2; exit 1; fi`] : []),
@@ -299,7 +322,9 @@ describe('full CI on pull requests', () => {
         const result = spawnSync('bash', ['--noprofile', '--norc', '-e', '-o', 'pipefail', '-c', job.steps![0]!.run!], { encoding: 'utf8', env: {
           PATH: `${dir}:${process.env.PATH}`, GH_TOKEN: 'x', REPO: 'acme-example/gbrain', BRANCH: 'feature', HEAD_SHA: 'a'.repeat(40), PR: '42', MACOS: opts.macos ? 'true' : 'false',
           GITHUB_STEP_SUMMARY: join(dir, 'summary.md') } });
-        return { status: result.status, calls: readFileSync(log, 'utf8').trim().split('\n') };
+        const calls = readFileSync(log, 'utf8').trim().split('\n');
+        const actions = calls.filter(c => c.startsWith('workflow run ') || c.startsWith('api -X DELETE '));
+        return { status: result.status, calls, actions, stdout: result.stdout, stderr: result.stderr };
       } finally {
         rmSync(dir, { recursive: true, force: true });
       }
@@ -309,32 +334,32 @@ describe('full CI on pull requests', () => {
     test('the label comes off only after both Test and E2E dispatches were accepted', () => {
       const ok = dispatch();
       expect(ok.status).toBe(0);
-      expect(ok.calls.slice(1)).toEqual(['workflow run test.yml -R acme-example/gbrain --ref feature', 'workflow run e2e.yml -R acme-example/gbrain --ref feature', removal]);
+      expect(ok.actions).toEqual(['workflow run test.yml -R acme-example/gbrain --ref feature', 'workflow run e2e.yml -R acme-example/gbrain --ref feature', removal]);
     });
 
     test.each(['test.yml', 'e2e.yml'])('a refused %s dispatch fails the job and leaves the label on', workflow => {
       const refused = dispatch({ refuse: workflow });
       expect(refused.status).not.toBe(0);
-      expect(refused.calls).not.toContain(removal);
+      expect(refused.actions).not.toContain(removal);
     });
 
     test('a label already removed (404) leaves the job green; any other removal error fails it', () => {
       const gone = dispatch({ removal: 404 });
       expect(gone.status).toBe(0);
-      expect(gone.calls).toContain(removal);
+      expect(gone.actions).toContain(removal);
       expect(dispatch({ removal: 403 }).status).not.toBe(0);
     });
 
     test('the macos-validation label dispatches Test with macos=true; an older head without the input falls back, any other error fails', () => {
       const test = 'workflow run test.yml -R acme-example/gbrain --ref feature';
       const e2e = 'workflow run e2e.yml -R acme-example/gbrain --ref feature';
-      expect(dispatch({ macos: true }).calls.slice(1)).toEqual([`${test} -f macos=true`, e2e, removal]);
+      expect(dispatch({ macos: true }).actions).toEqual([`${test} -f macos=true`, e2e, removal]);
       const old = dispatch({ macos: true, macosError: 'could not create workflow dispatch event: HTTP 422: Unexpected inputs provided: ["macos"]' });
       expect(old.status).toBe(0);
-      expect(old.calls.slice(1)).toEqual([`${test} -f macos=true`, test, e2e, removal]);
+      expect(old.actions).toEqual([`${test} -f macos=true`, test, e2e, removal]);
       const flaky = dispatch({ macos: true, macosError: 'HTTP 502: Bad Gateway' });
       expect(flaky.status).not.toBe(0);
-      expect(flaky.calls.slice(1)).toEqual([`${test} -f macos=true`]);
+      expect(flaky.actions).toEqual([`${test} -f macos=true`]);
     });
 
     test('a head that moved after the event dispatches nothing and keeps the label for the push that moved it', () => {
@@ -347,7 +372,113 @@ describe('full CI on pull requests', () => {
       const labels = (...names: string[]) => names.map(name => ({ name }));
       expect(Boolean(evaluate(job.if!, { event: 'pull_request', action: 'synchronize', pr: { ...own, labels: labels() } }))).toBe(false);
       expect(Boolean(evaluate(job.if!, { event: 'pull_request', action: 'labeled', label: 'full-ci', pr: { ...own, labels: labels('full-ci') } }))).toBe(true);
-      expect(dispatch().calls).toContain(removal);
+      expect(dispatch().actions).toContain(removal);
+    });
+
+    test('a failed cheap-tier pull_request Test run refuses full-ci dispatch and leaves neither workflow dispatched', () => {
+      const sha = 'a'.repeat(40);
+      const red = dispatch({ cheapRuns: [{ id: 101, status: 'completed', conclusion: 'failure', head_sha: sha, html_url: 'https://example.invalid/runs/101' }] });
+      expect(red.status).not.toBe(0);
+      expect(red.actions).toEqual([]);
+      // A newer green cheap-tier run on the same head clears the refusal.
+      const recovered = dispatch({
+        cheapRuns: [
+          { id: 102, status: 'completed', conclusion: 'success', head_sha: sha },
+          { id: 101, status: 'completed', conclusion: 'failure', head_sha: sha },
+        ],
+      });
+      expect(recovered.status).toBe(0);
+      expect(recovered.actions).toContain('workflow run test.yml -R acme-example/gbrain --ref feature');
+    });
+
+    test('already-active or already-passed full runs skip duplicate dispatch per workflow, while diagnostic passes still dispatch', () => {
+      const sha = 'a'.repeat(40);
+      // Test already passed full-suite; E2E has no run -> only E2E dispatches, label removed.
+      const reuseTest = dispatch({
+        testRuns: [{ id: 201, status: 'completed', conclusion: 'success', head_sha: sha }],
+        jobs: { 201: [{ name: 'full-suite', conclusion: 'success' }] },
+      });
+      expect(reuseTest.status).toBe(0);
+      expect(reuseTest.actions).toEqual(['workflow run e2e.yml -R acme-example/gbrain --ref feature', removal]);
+
+      // E2E already in_progress with positive full-profile job signal; Test has no run -> only Test dispatches, label removed.
+      const activeE2e = dispatch({
+        e2eRuns: [{ id: 301, status: 'in_progress', conclusion: null, head_sha: sha }],
+        jobs: { 301: [{ name: 'prepare-e2e', conclusion: null }] },
+      });
+      expect(activeE2e.status).toBe(0);
+      expect(activeE2e.actions).toEqual(['workflow run test.yml -R acme-example/gbrain --ref feature', removal]);
+
+      // Queued Test dispatch with empty jobs list (e.g. queued native-only diagnostic before jobs appear) MUST NOT be treated as covered.
+      const queuedEmptyJobs = dispatch({
+        testRuns: [{ id: 205, status: 'queued', conclusion: null, head_sha: sha }],
+        jobs: { 205: [] },
+      });
+      expect(queuedEmptyJobs.status).toBe(0);
+      expect(queuedEmptyJobs.actions).toEqual([
+        'workflow run test.yml -R acme-example/gbrain --ref feature',
+        'workflow run e2e.yml -R acme-example/gbrain --ref feature',
+        removal,
+      ]);
+
+      // Diagnostic Test dispatch (completed or active without full-suite) must NOT prevent a real full Test dispatch.
+      const diag = dispatch({
+        testRuns: [{ id: 202, status: 'completed', conclusion: 'success', head_sha: sha }],
+        jobs: { 202: [{ name: 'full-suite', conclusion: 'skipped' }] },
+      });
+      expect(diag.status).toBe(0);
+      expect(diag.actions).toEqual([
+        'workflow run test.yml -R acme-example/gbrain --ref feature',
+        'workflow run e2e.yml -R acme-example/gbrain --ref feature',
+        removal,
+      ]);
+
+      // Active diagnostic run (typecheck skipped / full-suite-not-run) must NOT prevent a real full Test dispatch.
+      const activeDiag = dispatch({
+        testRuns: [{ id: 203, status: 'in_progress', conclusion: null, head_sha: sha }],
+        jobs: { 203: [{ name: 'typecheck', conclusion: 'skipped' }, { name: 'native-locks', conclusion: null }] },
+      });
+      expect(activeDiag.status).toBe(0);
+      expect(activeDiag.actions).toEqual([
+        'workflow run test.yml -R acme-example/gbrain --ref feature',
+        'workflow run e2e.yml -R acme-example/gbrain --ref feature',
+        removal,
+      ]);
+
+      // Active full run still in early stages OR carrying a skipped Native-only job MUST count as covered so duplicate dispatch never cancels it.
+      const activeEarlyFull = dispatch({
+        testRuns: [{ id: 204, status: 'in_progress', conclusion: null, head_sha: sha }],
+        jobs: {
+          204: [
+            { name: 'changes', conclusion: 'success' },
+            { name: 'typecheck', conclusion: null },
+            { name: 'Native-only result (full CI not run)', conclusion: 'skipped' },
+          ],
+        },
+      });
+      expect(activeEarlyFull.status).toBe(0);
+      expect(activeEarlyFull.actions).toEqual([
+        'workflow run e2e.yml -R acme-example/gbrain --ref feature',
+        removal,
+      ]);
+
+      // A newer completed failed full run MUST supersede an older passing full run so recovery can dispatch a fresh run.
+      const newerFailed = dispatch({
+        testRuns: [
+          { id: 210, status: 'completed', conclusion: 'failure', head_sha: sha },
+          { id: 201, status: 'completed', conclusion: 'success', head_sha: sha },
+        ],
+        jobs: {
+          210: [{ name: 'typecheck', conclusion: 'success' }, { name: 'full-suite', conclusion: 'failure' }],
+          201: [{ name: 'full-suite', conclusion: 'success' }],
+        },
+      });
+      expect(newerFailed.status).toBe(0);
+      expect(newerFailed.actions).toEqual([
+        'workflow run test.yml -R acme-example/gbrain --ref feature',
+        'workflow run e2e.yml -R acme-example/gbrain --ref feature',
+        removal,
+      ]);
     });
   });
 

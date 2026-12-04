@@ -79,7 +79,7 @@ export const SOAK_SHAPE = { rtts: [65, 2], hours: 2, pages: 600_000 } as const;
 const DAY_MS = 86_400_000;
 const VERSION_RE = /^\d+\.\d+\.\d+(\.\d+)?$/;
 
-export interface SoakRunRow { id: number; status: string | null; conclusion: string | null; head_sha: string; html_url: string }
+export interface SoakRunRow { id: number; status: string | null; conclusion: string | null; head_sha: string; html_url: string; event?: string }
 export interface Scoreboard {
   label?: string; rtt_ms?: number | null; hours?: number | null; elapsed_s?: number | null; privacy?: { probes?: number; probe_errors?: number };
   brain?: { fixture?: { pages?: number; options?: { pages?: number } } } | null;
