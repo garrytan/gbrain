@@ -122,8 +122,8 @@ jobs:
         if: always()
         run: |
           mkdir -p heavy-artifacts
-          cp -r "$HOME/.gbrain/audit"/heavy-* heavy-artifacts/ 2>/dev/null || true
-          cp -r "$RUNNER_TEMP/gbrain-heavy-logs"/. heavy-artifacts/ 2>/dev/null || true
+          cp -R "$HOME/.gbrain/audit"/heavy-* heavy-artifacts/ 2>/dev/null || true
+          cp -R "$RUNNER_TEMP/gbrain-heavy-logs"/. heavy-artifacts/ 2>/dev/null || true
           cp tests/heavy/rss-baseline.json heavy-artifacts/ 2>/dev/null || true
       - name: Upload heavy-test artifacts
         if: always()
@@ -232,9 +232,9 @@ jobs:
         run: |
           npm install -g "@openai/codex@$CODEX_NPM_VERSION" "@anthropic-ai/claude-code@$CLAUDE_NPM_VERSION"
           codex_v=$(codex --version)
-          printf '%s' "$codex_v" | grep -qF "$CODEX_NPM_VERSION" || { echo "::error::codex version drift — expected $CODEX_NPM_VERSION in: $codex_v (re-pin deliberately)" >&2; exit 1; }
+          grep -qF "$CODEX_NPM_VERSION" <<< "$codex_v" || { echo "::error::codex version drift — expected $CODEX_NPM_VERSION in: $codex_v (re-pin deliberately)" >&2; exit 1; }
           claude_v=$(claude --version)
-          printf '%s' "$claude_v" | grep -qF "$CLAUDE_NPM_VERSION" || { echo "::error::claude version drift — expected $CLAUDE_NPM_VERSION in: $claude_v (re-pin deliberately)" >&2; exit 1; }
+          grep -qF "$CLAUDE_NPM_VERSION" <<< "$claude_v" || { echo "::error::claude version drift — expected $CLAUDE_NPM_VERSION in: $claude_v (re-pin deliberately)" >&2; exit 1; }
 
       # Missing binary/auth → the door files self-skip. Keyed runs then refuse
       # green unless each live door actually executed.
@@ -412,7 +412,7 @@ jobs:
           echo "$version_output"
           # Observed shape: `Hermes Agent v0.20.0 (2026.8.3)`. Checked BEFORE
           # the secret gate so version drift is caught even on secretless PRs.
-          if ! printf '%s' "$version_output" | grep -qF "v$HERMES_VERSION"; then
+          if ! grep -qF "v$HERMES_VERSION" <<< "$version_output"; then
             echo "::error::hermes version drift — expected v$HERMES_VERSION in: $version_output" >&2
             exit 1
           fi
@@ -655,7 +655,7 @@ jobs:
           version_output=$(grok --version)
           echo "$version_output"
           # Observed shape: `grok 1.0.4 (buildhash)` (GROK-CLI-PIN.md).
-          if ! printf '%s' "$version_output" | grep -qF "grok $GROK_VERSION"; then
+          if ! grep -qF "grok $GROK_VERSION" <<< "$version_output"; then
             echo "::error::grok version drift — expected 'grok $GROK_VERSION' in: $version_output (see docs/mcp/GROK-CLI-PIN.md triage table)" >&2
             exit 1
           fi
@@ -748,7 +748,7 @@ jobs:
         run: |
           if command -v grok >/dev/null 2>&1; then
             version_output=$(grok --version || true)
-            if ! printf '%s' "$version_output" | grep -qF "grok $GROK_VERSION"; then
+            if ! grep -qF "grok $GROK_VERSION" <<< "$version_output"; then
               echo "::error::grok version moved mid-job — auto-update kill-switch failed (expected 'grok $GROK_VERSION', got: $version_output)" >&2
               exit 1
             fi
@@ -849,10 +849,10 @@ jobs:
           npm install -g "@openai/codex@$CODEX_NPM_VERSION" "@anthropic-ai/claude-code@$CLAUDE_NPM_VERSION"
           codex_v=$(codex --version)
           echo "$codex_v"
-          printf '%s' "$codex_v" | grep -qF "$CODEX_NPM_VERSION" || { echo "::error::codex version drift — expected $CODEX_NPM_VERSION in: $codex_v (re-pin deliberately)" >&2; exit 1; }
+          grep -qF "$CODEX_NPM_VERSION" <<< "$codex_v" || { echo "::error::codex version drift — expected $CODEX_NPM_VERSION in: $codex_v (re-pin deliberately)" >&2; exit 1; }
           claude_v=$(claude --version)
           echo "$claude_v"
-          printf '%s' "$claude_v" | grep -qF "$CLAUDE_NPM_VERSION" || { echo "::error::claude version drift — expected $CLAUDE_NPM_VERSION in: $claude_v (re-pin deliberately)" >&2; exit 1; }
+          grep -qF "$CLAUDE_NPM_VERSION" <<< "$claude_v" || { echo "::error::claude version drift — expected $CLAUDE_NPM_VERSION in: $claude_v (re-pin deliberately)" >&2; exit 1; }
           codex plugin --help >/dev/null || { echo "::error::pinned codex build lost the plugin subcommand" >&2; exit 1; }
           claude plugin --help >/dev/null || { echo "::error::pinned claude build lost the plugin subcommand" >&2; exit 1; }
 
