@@ -252,6 +252,7 @@ test/engine-parity/link-temporal.test.ts	22	0
 test/engine-parity/links.test.ts	41	0
 test/engine-parity/list-reads.test.ts	2	0
 test/engine-parity/local-writer-admin.test.ts	2	0
+test/engine-parity/local-writer-rotate.test.ts	2	0
 test/engine-parity/loop-mutes.test.ts	5	0
 test/engine-parity/managed-claims-on-rust.test.ts	6	0
 test/engine-parity/managed-import-sources-extract.test.ts	0	0

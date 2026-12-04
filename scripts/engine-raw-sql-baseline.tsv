@@ -413,7 +413,6 @@ src/core/persistence/graduation-target.ts	execute_raw	5
 src/core/persistence/graduation-verify.ts	execute_raw	15
 src/core/persistence/group-publish.ts	execute_raw	4
 src/core/persistence/hosted-repo.ts	execute_raw	4
-src/core/persistence/identity.ts	execute_raw	3
 src/core/persistence/import-reads.ts	execute_raw	7
 src/core/persistence/journal.ts	execute_raw	3
 src/core/persistence/legacy-sync-failures.ts	execute_raw	1

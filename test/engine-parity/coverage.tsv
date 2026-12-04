@@ -817,9 +817,9 @@ readStoredConfigValue	config	yes	6	no	yes	yes	serves
 readManagedModeRows	import_guards	yes	2	no	yes	yes	serves
 getSourceStrictness	import_guards	yes	3	no	yes	yes	serves
 readPersistenceBrainId	import_guards	yes	34	no	yes	yes	serves
-readLocalWriterRow	import_guards	yes	13	no	yes	yes	serves
-listLocalWriters	import_guards	yes	1	no	yes	yes	serves
-insertLocalWriterRow	import_guards	yes	14	no	yes	yes	serves
+readLocalWriterRow	import_guards	yes	15	no	yes	yes	serves
+listLocalWriters	import_guards	yes	3	no	yes	yes	serves
+insertLocalWriterRow	import_guards	yes	16	no	yes	yes	serves
 readTransactionSettings	import_guards	yes	17	no	yes	yes	serves
 applyTransactionSettings	import_guards	yes	125	no	yes	yes	serves
 beginSnapshotRead	import_guards	yes	4	no	yes	yes	serves
