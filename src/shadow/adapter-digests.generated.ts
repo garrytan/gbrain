@@ -25,7 +25,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members/pages.ts", "ae47409c3ff17cd9747e3bad85532cb53a7742c9dca42a465bbb3c0d0afd97de"],
 
-  ["members/persistence.ts", "24efcb5e8adec7e8b69e22e16869215fa28779fea3effb47056897cba5397bf1"],
+  ["members/persistence.ts", "1c566a04ef7e1732cdf14eb9ce1a5e18a0ecf2ba8d2eed08db67a310d023a659"],
 
   ["members/records.ts", "df27d66aad39193aacbb3a463d00d4135c5d48a8979d8dacc4235adca86a3663"],
 
@@ -413,7 +413,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/persistence-upkeep.ts", "4fec53d53a1e84a77a94e254b90dc2d52d617dec537fb64a847bf4a7d4c76c8e"],
 
-  ["store-members/persistence.ts", "dd16ccb8e004d0deb3aece70aba5fade58cceff83b29ca6b3a9c09bbe012fcff"],
+  ["store-members/persistence.ts", "e776f7766d8fbf0ec776cda3df1988de5808e67d7fc053b9a5f54924b4f98eae"],
 
   ["store-members/pinned-questions.ts", "caed1d3a094fa975bb123ac5c40e77f2aeafc9db261dd8ddc0472636478f1cc1"],
 

@@ -8,6 +8,7 @@ export const PERSISTENCE_MEMBERS = {
   readPersistenceBrainId: 'persistence_journal',
   setWriteContext: 'persistence_journal',
   readLocalWriterRow: 'persistence_journal',
+  listLocalWriters: 'persistence_journal',
   readWriterSlugFence: 'persistence_journal',
   // The remote links effect and its batch re-arm (engine-sql/remote-links.ts).
   setEffectTransactionLimits: 'persistence_journal',

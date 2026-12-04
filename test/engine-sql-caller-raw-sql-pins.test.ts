@@ -1872,6 +1872,12 @@ const PINS: Pin[] = [
     texts: ['SELECT * FROM access_tokens WHERE revoked_at IS NULL AND source_grant IS NULL ORDER BY created_at, id FOR UPDATE'],
   },
   {
+    from: 'src/core/persistence/administration.ts:409 local_writer_list (at e1fc4ed130)',
+    case: { method: 'listLocalWriters', variant: 'before', run: e => e.listLocalWriters({ before: '00000000-0000-4000-8000-0000000000c1', limit: 3 }) },
+    texts: [`SELECT id,lane,grant_ceiling,revoked_at,created_at FROM persistence_local_writers
+      WHERE ($1::uuid IS NULL OR id<$1::uuid) ORDER BY id DESC LIMIT $2`],
+  },
+  {
     from: 'src/core/persistence/identity.ts:404 revokeLocalWriter (at 6631e1bb57)',
     case: { method: 'revokeLocalWriterRow', variant: 'default', run: e => e.revokeLocalWriterRow('00000000-0000-4000-8000-0000000000c1') },
     texts: ['UPDATE persistence_local_writers SET revoked_at=COALESCE(revoked_at,now()) WHERE id=$1::uuid RETURNING id'],
