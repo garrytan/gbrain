@@ -48,9 +48,10 @@ import {
   TRUNCATION_MARKER,
   truncateToEvidenceBudget,
 } from '../../eval/runner/blm/evidence-meter.ts';
-import { buildL1Database, computeL1Budgets, createAnthropicL1Extractor } from '../../eval/runner/blm/l1-builder.ts';
+import { buildL1Database, computeL1Budgets, createAnthropicL1Extractor, createL1Extractor, createOpenAIL1Extractor } from '../../eval/runner/blm/l1-builder.ts';
 import {
   BLM_C4_READERS_DEFAULT,
+  BLM_C4_L1_SELF_WORLDS,
   BLM_C4_READERS_WITH_SONNET,
   BLM_PRIMARY_JUDGES,
   BLM_PRIMARY_READERS,
@@ -1923,6 +1924,56 @@ describe('13. Step-11 voice audit regressions (17 findings)', () => {
     expect(new Set(c4Cells.map(c => c.world_id)).size).toBe(12);
     expect(c4Cells.every(c => /^blm-w(0[1-9]|1[0-2])$/.test(c.world_id))).toBe(true);
     expect(validateBlmManifest(m).ok).toBe(true);
+  });
+
+  test('C4 L1-self cells: each C4 tier reader writes its own L1 on blm-w07..12, Opus L1 on blm-w01..06, primary cells untouched', () => {
+    const m = buildBlmManifest({ sealedWorlds: 24, devWorlds: 3 });
+    expect([...BLM_C4_L1_SELF_WORLDS]).toEqual(['blm-w07', 'blm-w08', 'blm-w09', 'blm-w10', 'blm-w11', 'blm-w12']);
+    const c4OnlyReaders = ['openai:gpt-6-luna', 'openai:gpt-6.1-terra', 'anthropic:claude-haiku-5-5'];
+    for (const reader of c4OnlyReaders) {
+      const full = m.cells.filter(c => c.reader === reader && c.arm === 'L1+L2-full');
+      expect(full.length).toBe(12);
+      for (const c of full) {
+        expect(c.writer).toBe((BLM_C4_L1_SELF_WORLDS as readonly string[]).includes(c.world_id) ? reader : 'anthropic:claude-opus-5-5');
+        expect(c.l1_budget_pct).toBe(5);
+      }
+      expect(m.cells.filter(c => c.reader === reader && c.arm === 'L2-sql').every(c => c.writer === null)).toBe(true);
+      expect(m.models.some(e => e.model === reader && e.role === 'writer-l1')).toBe(true);
+    }
+    const primaryL1Writers = new Set(m.cells.filter(c => (BLM_PRIMARY_READERS as readonly string[]).includes(c.reader) && c.arm.startsWith('L1')).map(c => c.writer));
+    expect([...primaryL1Writers]).toEqual(['anthropic:claude-opus-5-5']);
+    expect(m.cells.filter(c => (BLM_PRIMARY_READERS as readonly string[]).includes(c.reader)).length).toBe(792);
+    expect(validateBlmManifest(m).ok).toBe(true);
+  });
+
+  test('OpenAI L1 extractor sends the record_l1_window schema to Responses, parses the function call, and fails closed', async () => {
+    const session = {
+      session_id: 's1', date: '2026-10-01', channel: 'ops', title: 'Bank change',
+      turns: [{ seq: 1, speaker: 'ana', ts: '2026-10-01T09:00:00Z', text: 'Harbor Freightway now banks with Kestrel Trust.' }],
+    } as any;
+    const seen: Array<{ url: string; body: any }> = [];
+    const respond = (output: unknown[]) => (async (u: any, init: any) => {
+      seen.push({ url: String(u), body: JSON.parse(String(init.body)) });
+      return new Response(JSON.stringify({ output, usage: { input_tokens: 100, output_tokens: 20 } }), { status: 200 });
+    }) as typeof fetch;
+    const args = { session_cards: [{ session_id: 's1', summary: 'Harbor Freightway moves its bank', salience: 4 }], entities: [{ canonical_name: 'Harbor Freightway', aliases: ['HF'] }], claims: [{ entity_ref: 'Harbor Freightway', predicate: 'bank', value: 'Kestrel Trust', session_id: 's1', seq: 1 }] };
+    const ext = createOpenAIL1Extractor({ model: 'openai:gpt-6-luna', env: { OPENAI_API_KEY: 'dummy' }, fetchImpl: respond([{ type: 'function_call', name: 'record_l1_window', arguments: JSON.stringify(args) }]) });
+    const out = await ext({ window_index: 0, sessions: [session], running_entities: [] });
+    expect(seen[0]!.url).toBe('https://api.openai.com/v1/responses');
+    expect(seen[0]!.body.model).toBe('gpt-6-luna');
+    expect(seen[0]!.body.tool_choice).toEqual({ type: 'function', name: 'record_l1_window' });
+    expect(seen[0]!.body.tools[0].parameters.required).toEqual(['session_cards', 'entities', 'claims']);
+    expect(out.session_cards).toEqual([{ session_id: 's1', date: '2026-10-01', channel: 'ops', summary: 'Harbor Freightway moves its bank', salience: 4 }]);
+    expect(out.entities.map(e => e.canonical_name)).toEqual(['Harbor Freightway']);
+    expect(out.claims).toEqual([{ entity_ref: 'Harbor Freightway', predicate: 'bank', value: 'Kestrel Trust', valid_from: '2026-10-01T09:00:00Z', session_id: 's1', seq: 1, salience: 3 }]);
+
+    const refusing = createOpenAIL1Extractor({ env: { OPENAI_API_KEY: 'dummy' }, fetchImpl: respond([{ type: 'message', content: [{ type: 'refusal', refusal: 'no' }] }]) });
+    await expect(refusing({ window_index: 3, sessions: [session], running_entities: [] })).rejects.toThrow(/refus/i);
+    const noCall = createOpenAIL1Extractor({ env: { OPENAI_API_KEY: 'dummy' }, maxRetries: 0, fetchImpl: respond([{ type: 'message', content: [{ type: 'output_text' }] }]) });
+    await expect(noCall({ window_index: 4, sessions: [session], running_entities: [] })).rejects.toThrow(/no parseable record_l1_window/);
+    expect(() => createOpenAIL1Extractor({ env: { OPENAI_API_KEY: 'dummy' } })).toThrow(/requires providerProxy/i);
+    expect(() => createL1Extractor({ model: 'openai:gpt-6.1-terra', env: { OPENAI_API_KEY: 'dummy' } })).toThrow(/createOpenAIL1Extractor requires providerProxy/);
+    expect(() => createL1Extractor({ model: 'anthropic:claude-haiku-5-5', env: { ANTHROPIC_API_KEY: 'dummy' } })).toThrow(/createAnthropicL1Extractor requires providerProxy/);
   });
 
   test('paid guard binds env ledgerPath, validates readers before spend, enforces BLM prereg path + resume identity + timed_out + judge_error', async () => {

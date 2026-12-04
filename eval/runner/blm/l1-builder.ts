@@ -386,6 +386,110 @@ const L1_EXTRACT_TOOL = {
   },
 };
 
+function buildL1WindowPrompt(window_index: number, sessions: readonly BlmCanonicalSession[],
+  running_entities: readonly L1RunningEntity[], maxRunning: number): string {
+  const compactEntities = running_entities.slice(-maxRunning).map(e => ({
+    id: e.entity_id,
+    name: e.canonical_name,
+    aliases: e.aliases.slice(0, 8),
+  }));
+  const transcriptBlock = sessions.map(s => [
+    `### Session ${s.session_id} | date=${s.date} | channel=${s.channel} | title=${s.title}`,
+    ...s.turns.map(t => `[${t.seq}] ${t.speaker} (${t.ts}): ${t.text}`),
+  ].join('\n')).join('\n\n');
+  return [
+    `Window ${window_index} (${sessions.length} sessions).`,
+    compactEntities.length
+      ? `Running entities table (read-only; reuse matching id):\n${JSON.stringify(compactEntities)}`
+      : 'Running entities table: []',
+    '',
+    'Transcripts:',
+    transcriptBlock,
+  ].join('\n');
+}
+
+function normalizeL1WindowOutput(parsed: Record<string, unknown>, sessions: readonly BlmCanonicalSession[]): L1WindowOutput {
+  const sessionMap = new Map(sessions.map(s => [s.session_id, s]));
+  const rawCards = Array.isArray(parsed.session_cards) ? parsed.session_cards : [];
+  const rawEntities = Array.isArray(parsed.entities) ? parsed.entities : [];
+  const rawClaims = Array.isArray(parsed.claims) ? parsed.claims : [];
+
+  const cardsBySession = new Map<string, L1SessionCardDraft>();
+  for (const c of rawCards as Array<Record<string, unknown>>) {
+    const sid = String(c.session_id ?? '').trim();
+    const sess = sessionMap.get(sid);
+    if (!sess) continue;
+    const summary = capWords(String(c.summary ?? '').trim() || sess.title, 25);
+    const sal = Number(c.salience ?? 1);
+    cardsBySession.set(sid, {
+      session_id: sid,
+      date: sess.date,
+      channel: sess.channel,
+      summary,
+      salience: Number.isFinite(sal) ? Math.max(0.1, Math.min(10, sal)) : 1.0,
+    });
+  }
+  for (const s of sessions) {
+    if (!cardsBySession.has(s.session_id)) {
+      cardsBySession.set(s.session_id, {
+        session_id: s.session_id,
+        date: s.date,
+        channel: s.channel,
+        summary: capWords(`${s.date} ${s.channel}: ${s.title}`, 22),
+        salience: 1.0,
+      });
+    }
+  }
+
+  const defaultLastSeen = sessions[sessions.length - 1]?.turns.at(-1)?.ts ?? `${sessions[sessions.length - 1]?.date ?? '2026-01-01'}T00:00:00Z`;
+  const entities: L1EntityDraft[] = [];
+  for (const e of rawEntities as Array<Record<string, unknown>>) {
+    const name = String(e.canonical_name ?? '').trim();
+    if (!name) continue;
+    const aliases = Array.isArray(e.aliases) ? e.aliases.map(a => String(a).trim()).filter(Boolean) : [];
+    const sal = Number(e.salience ?? 2.5);
+    entities.push({
+      ...(typeof e.entity_id === 'string' && e.entity_id.trim() ? { entity_id: e.entity_id.trim() } : {}),
+      canonical_name: name,
+      aliases,
+      kind: typeof e.kind === 'string' && e.kind.trim() ? e.kind.trim() : 'org',
+      salience: Number.isFinite(sal) ? Math.max(0.1, Math.min(10, sal)) : 2.5,
+      last_seen: typeof e.last_seen === 'string' && e.last_seen.trim() ? e.last_seen.trim() : defaultLastSeen,
+    });
+  }
+
+  const claims: L1ClaimDraft[] = [];
+  for (const cl of rawClaims as Array<Record<string, unknown>>) {
+    const entityRef = String(cl.entity_ref ?? '').trim();
+    const predicate = String(cl.predicate ?? '').trim();
+    const value = String(cl.value ?? '').trim();
+    const sid = String(cl.session_id ?? '').trim();
+    const sess = sessionMap.get(sid);
+    if (!entityRef || !predicate || !value || !sess) continue;
+    const seqNum = Math.max(1, Math.floor(Number(cl.seq ?? 1)));
+    const turn = sess.turns.find(t => t.seq === seqNum) ?? sess.turns[0];
+    const validFrom = typeof cl.valid_from === 'string' && /^\d{4}-\d{2}-\d{2}/.test(cl.valid_from.trim())
+      ? cl.valid_from.trim()
+      : (turn?.ts ?? `${sess.date}T00:00:00Z`);
+    const sal = Number(cl.salience ?? 3.0);
+    claims.push({
+      entity_ref: entityRef,
+      predicate,
+      value,
+      valid_from: validFrom,
+      session_id: sid,
+      seq: turn?.seq ?? seqNum,
+      salience: Number.isFinite(sal) ? Math.max(0.1, Math.min(10, sal)) : 3.0,
+    });
+  }
+
+  return {
+    session_cards: sessions.map(s => cardsBySession.get(s.session_id)!),
+    entities,
+    claims,
+  };
+}
+
 export interface AnthropicL1ExtractorOptions {
   model?: string;
   env?: Record<string, string | undefined>;
@@ -419,25 +523,7 @@ export function createAnthropicL1Extractor(opts: AnthropicL1ExtractorOptions = {
       throw new Error('createAnthropicL1Extractor requires ANTHROPIC_API_KEY (or proxy token) in env');
     }
 
-    const sessionMap = new Map(sessions.map(s => [s.session_id, s]));
-    const compactEntities = running_entities.slice(-maxRunning).map(e => ({
-      id: e.entity_id,
-      name: e.canonical_name,
-      aliases: e.aliases.slice(0, 8),
-    }));
-    const transcriptBlock = sessions.map(s => [
-      `### Session ${s.session_id} | date=${s.date} | channel=${s.channel} | title=${s.title}`,
-      ...s.turns.map(t => `[${t.seq}] ${t.speaker} (${t.ts}): ${t.text}`),
-    ].join('\n')).join('\n\n');
-    const userPrompt = [
-      `Window ${window_index} (${sessions.length} sessions).`,
-      compactEntities.length
-        ? `Running entities table (read-only; reuse matching id):\n${JSON.stringify(compactEntities)}`
-        : 'Running entities table: []',
-      '',
-      'Transcripts:',
-      transcriptBlock,
-    ].join('\n');
+    const userPrompt = buildL1WindowPrompt(window_index, sessions, running_entities, maxRunning);
 
     const fitted = fitAnthropicRequest({
       model,
@@ -503,88 +589,93 @@ export function createAnthropicL1Extractor(opts: AnthropicL1ExtractorOptions = {
         if (attempt < maxRetries) continue;
         throw lastErr;
       }
-      const parsed = toolBlock.input;
-      const rawCards = Array.isArray(parsed.session_cards) ? parsed.session_cards : [];
-      const rawEntities = Array.isArray(parsed.entities) ? parsed.entities : [];
-      const rawClaims = Array.isArray(parsed.claims) ? parsed.claims : [];
-
-      const cardsBySession = new Map<string, L1SessionCardDraft>();
-      for (const c of rawCards as Array<Record<string, unknown>>) {
-        const sid = String(c.session_id ?? '').trim();
-        const sess = sessionMap.get(sid);
-        if (!sess) continue;
-        const summary = capWords(String(c.summary ?? '').trim() || sess.title, 25);
-        const sal = Number(c.salience ?? 1);
-        cardsBySession.set(sid, {
-          session_id: sid,
-          date: sess.date,
-          channel: sess.channel,
-          summary,
-          salience: Number.isFinite(sal) ? Math.max(0.1, Math.min(10, sal)) : 1.0,
-        });
-      }
-      for (const s of sessions) {
-        if (!cardsBySession.has(s.session_id)) {
-          cardsBySession.set(s.session_id, {
-            session_id: s.session_id,
-            date: s.date,
-            channel: s.channel,
-            summary: capWords(`${s.date} ${s.channel}: ${s.title}`, 22),
-            salience: 1.0,
-          });
-        }
-      }
-
-      const defaultLastSeen = sessions[sessions.length - 1]?.turns.at(-1)?.ts ?? `${sessions[sessions.length - 1]?.date ?? '2026-01-01'}T00:00:00Z`;
-      const entities: L1EntityDraft[] = [];
-      for (const e of rawEntities as Array<Record<string, unknown>>) {
-        const name = String(e.canonical_name ?? '').trim();
-        if (!name) continue;
-        const aliases = Array.isArray(e.aliases) ? e.aliases.map(a => String(a).trim()).filter(Boolean) : [];
-        const sal = Number(e.salience ?? 2.5);
-        entities.push({
-          ...(typeof e.entity_id === 'string' && e.entity_id.trim() ? { entity_id: e.entity_id.trim() } : {}),
-          canonical_name: name,
-          aliases,
-          kind: typeof e.kind === 'string' && e.kind.trim() ? e.kind.trim() : 'org',
-          salience: Number.isFinite(sal) ? Math.max(0.1, Math.min(10, sal)) : 2.5,
-          last_seen: typeof e.last_seen === 'string' && e.last_seen.trim() ? e.last_seen.trim() : defaultLastSeen,
-        });
-      }
-
-      const claims: L1ClaimDraft[] = [];
-      for (const cl of rawClaims as Array<Record<string, unknown>>) {
-        const entityRef = String(cl.entity_ref ?? '').trim();
-        const predicate = String(cl.predicate ?? '').trim();
-        const value = String(cl.value ?? '').trim();
-        const sid = String(cl.session_id ?? '').trim();
-        const sess = sessionMap.get(sid);
-        if (!entityRef || !predicate || !value || !sess) continue;
-        const seqNum = Math.max(1, Math.floor(Number(cl.seq ?? 1)));
-        const turn = sess.turns.find(t => t.seq === seqNum) ?? sess.turns[0];
-        const validFrom = typeof cl.valid_from === 'string' && /^\d{4}-\d{2}-\d{2}/.test(cl.valid_from.trim())
-          ? cl.valid_from.trim()
-          : (turn?.ts ?? `${sess.date}T00:00:00Z`);
-        const sal = Number(cl.salience ?? 3.0);
-        claims.push({
-          entity_ref: entityRef,
-          predicate,
-          value,
-          valid_from: validFrom,
-          session_id: sid,
-          seq: turn?.seq ?? seqNum,
-          salience: Number.isFinite(sal) ? Math.max(0.1, Math.min(10, sal)) : 3.0,
-        });
-      }
-
-      return {
-        session_cards: sessions.map(s => cardsBySession.get(s.session_id)!),
-        entities,
-        claims,
-      };
+      return normalizeL1WindowOutput(toolBlock.input, sessions);
     }
     throw lastErr ?? new Error(`L1 extractor window ${window_index} exhausted retries`);
   };
+}
+
+/**
+ * Live OpenAI Responses API extractor for L1-self builds by OpenAI C4 readers. It sends the same system prompt, window
+ * prompt and record_l1_window schema as the Anthropic extractor, at low reasoning effort, through the MeteringProxy.
+ */
+export function createOpenAIL1Extractor(opts: AnthropicL1ExtractorOptions = {}): L1WindowExtractor {
+  const model = (opts.model ?? 'gpt-6-luna').replace(/^openai:/, '');
+  const srcEnv = opts.env ?? process.env;
+  const maxRetries = opts.maxRetries ?? 3;
+  const maxRunning = opts.maxRunningEntities ?? 150;
+  if (!opts.providerProxy && !opts.fetchImpl) {
+    throw new Error('createOpenAIL1Extractor requires providerProxy (MeteringProxy) for live extraction; pass fetchImpl only for keyless unit tests');
+  }
+  const fetcher = opts.providerProxy
+    ? containedProxiedFetch(opts.providerProxy, srcEnv, opts.fetchImpl)
+    : opts.fetchImpl!;
+
+  return async ({ window_index, sessions, running_entities }) => {
+    const apiKey = srcEnv.OPENAI_API_KEY ?? srcEnv.SHOOTOUT_CELL_TOKEN ?? '';
+    if (!apiKey) throw new Error('createOpenAIL1Extractor requires OPENAI_API_KEY (or proxy token) in env');
+    const body = {
+      model,
+      instructions: L1_EXTRACT_SYSTEM_PROMPT,
+      input: buildL1WindowPrompt(window_index, sessions, running_entities, maxRunning),
+      tools: [{ type: 'function', name: L1_EXTRACT_TOOL.name, description: L1_EXTRACT_TOOL.description, parameters: L1_EXTRACT_TOOL.input_schema, strict: false }],
+      tool_choice: { type: 'function', name: L1_EXTRACT_TOOL.name },
+      reasoning: { effort: 'low' },
+      max_output_tokens: 16_384,
+      store: false,
+    };
+
+    let lastErr: Error | null = null;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      const res = await fetcher('https://api.openai.com/v1/responses', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` },
+        body: JSON.stringify(body),
+      });
+      const rawText = await res.text();
+      if (res.status === 402 || rawText.includes('mpw_budget_refused')) {
+        throw new BudgetExceededError(`budget: L1 extractor window ${window_index} refused (HTTP ${res.status}): ${rawText.slice(0, 400)}`);
+      }
+      if (res.status === 429 || res.status >= 500) {
+        lastErr = new Error(`L1 extractor window ${window_index} transient HTTP ${res.status}: ${rawText.slice(0, 300)}`);
+        if (attempt < maxRetries) {
+          await Bun.sleep(Math.min(10_000, 500 * 2 ** attempt));
+          continue;
+        }
+        throw lastErr;
+      }
+      if (!res.ok) throw new Error(`L1 extractor window ${window_index} failed (HTTP ${res.status}): ${rawText.slice(0, 400)}`);
+
+      const data = JSON.parse(rawText) as {
+        output?: Array<{ type?: string; name?: string; arguments?: string; content?: Array<{ type?: string }> }>;
+        usage?: { input_tokens?: number; output_tokens?: number; input_tokens_details?: { cached_tokens?: number } };
+      };
+      opts.onWindowComplete?.({
+        window_index,
+        input_tokens: Number(data.usage?.input_tokens ?? 0),
+        output_tokens: Number(data.usage?.output_tokens ?? 0),
+        cache_read_tokens: Number(data.usage?.input_tokens_details?.cached_tokens ?? 0),
+        cache_write_tokens: 0,
+      });
+      const output = data.output ?? [];
+      if (output.some(o => o.type === 'message' && (o.content ?? []).some(c => c.type === 'refusal'))) throw new L1WindowRefusal(window_index);
+      const call = output.find(o => o.type === 'function_call' && o.name === L1_EXTRACT_TOOL.name);
+      let parsed: unknown = null;
+      try { parsed = call?.arguments ? JSON.parse(call.arguments) : null; } catch { parsed = null; }
+      if (!parsed || typeof parsed !== 'object') {
+        lastErr = new Error(`L1 extractor window ${window_index} returned no parseable record_l1_window function call`);
+        if (attempt < maxRetries) continue;
+        throw lastErr;
+      }
+      return normalizeL1WindowOutput(parsed as Record<string, unknown>, sessions);
+    }
+    throw lastErr ?? new Error(`L1 extractor window ${window_index} exhausted retries`);
+  };
+}
+
+/** Picks the L1 extractor for a writer model by provider: openai:* writes through Responses, everything else through Anthropic. */
+export function createL1Extractor(opts: AnthropicL1ExtractorOptions & { model: string }): L1WindowExtractor {
+  return opts.model.startsWith('openai:') ? createOpenAIL1Extractor(opts) : createAnthropicL1Extractor(opts);
 }
 
 /**

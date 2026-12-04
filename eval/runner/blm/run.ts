@@ -41,7 +41,7 @@ import { attestPreregistration, type Attestation } from '../prereg.ts';
 import { BLM_F6_POSTURE, containedProxiedFetch } from '../systems/gbrain-agent.ts';
 import { AttemptReceipts, parseReader, type AgentAnswer } from '../systems/file-agent.ts';
 import { auditWorldCorpus, computeBlmWorldSha256, generateBlmWorld, verifyRendererReceipt } from '../../generators/bitter-lesson-memory-gen.ts';
-import { createAnthropicL1Extractor, type L1BudgetPct, type L1BuildReceipt } from './l1-builder.ts';
+import { createL1Extractor, type L1BudgetPct, type L1BuildReceipt } from './l1-builder.ts';
 import { buildBlmManifest, isSmokeOnlyModel, isSuspendedModel, modelFamilyOf, validateBlmManifest, type BlmManifest } from './manifest.ts';
 import { buildBlmProxyEnv, withScopedProcessEnv } from './proxy-env.ts';
 import { BLM_SCORER_VERSION, scoreBlmAnswer, selectJudgeForReader, summarizeArmTelemetry, type BlmScoreResult, type ProseJudgeFn } from './scorer.ts';
@@ -1436,7 +1436,7 @@ export async function runBlmPaid(opts: RunBlmPaidOptions): Promise<RunBlmPaidRes
           })
           : undefined;
         const l1Extractor = needL1
-          ? createAnthropicL1Extractor({
+          ? createL1Extractor({
             model: l1Writer,
             env: l1Env,
             providerProxy: proxy.url,
