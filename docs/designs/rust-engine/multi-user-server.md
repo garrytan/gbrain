@@ -564,6 +564,21 @@ the cancel's abort of a queued frame fails 1 (11 pass 1 fail). Not caught: the a
 They back each other up and the existing abort check before dispatch (which runs after request-table admission), so what they add is
 that a cancelled frame does not take or drop a request record; no test pins that.
 
+**Review round 6 of the S5 merge (2026-12-03).** The sixth review found one fault the round 5 diff introduced (G14, fixed) and three
+that were already in the base (G15 to G17, left open on purpose).
+G14 (High): the arrival check converted the raw `member` or `name` with `String(...)` in the socket data callback, so an authenticated
+peer could send a JSON object whose conversions are not functions (for example `{"toString":1,"valueOf":1}`) and throw a `TypeError` out
+of the reader. A call or fn frame is now checked by type first (`callFields` in served/session.ts: the name must be a string and the id a
+number or numeric string that is an integer); a frame that fails is answered `frame_malformed` (reason `call_fields`, member label
+`frame`, id 0 when the id itself is not usable) and the connection stays up. Test: one test sends an unconvertible `member`, `name` and
+`id` and then a valid call (red before the fix with `TypeError: No default value` from the reader; 14 pass after). Mutations (rust-env):
+converting the member again fails 1 test (13 pass 1 fail); converting the id again fails 1 (13 pass 1 fail).
+Open items, pre-existing and not fixed here (sent to the owner of the follow-up work): G15 (a deferred reply, an attached request or a
+stored write replay waiting for a replica, no longer owns its frame id or cancel state once preparation returns); G16 (a transaction
+begin or commit that still owes its reply does not reserve its frame id); G17 (a call being prepared can send a refusal after its cancel
+if the cancel arrives during the position read or the replica-busy check). Also unchanged and of the same family as G14: the `cancel` and
+`txn` frames still convert `frame.id` with `Number(...)` before any type check.
+
 **The one whole read.** `run_doctor` is an admin-scope read. Its checks read hundreds of engine members, most of them off
 `OWNER_IPC_REMOTE_READS`, so a client that ran it itself reported many checks as "could not run". It crosses whole: the
 brain server runs the doctor handler as the owner (`ctx.remote` true), under the caller's grant as a narrowing claim, and
