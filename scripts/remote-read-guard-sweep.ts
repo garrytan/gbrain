@@ -6,9 +6,10 @@
  * client may call with arguments it chose. This lists each such member that takes a declared parameter and has none of:
  *   - a row of test/fixtures/served-member-lists/a1-arg-guards.tsv (a known open hazard),
  *   - a row of test/fixtures/served-member-lists/a1-hand-reads.tsv (a hand read with a class),
- *   - a guard in a server guard file (served/remote-*.ts, served/retrieval-event-policy.ts): a key of a table of scopes or guards that dispatch consumes
- *     (a `Record` to a scope or a guard) or a member the code branches on (`member === 'name'`); a mention in a comment, a string or a
- *     type is no guard.
+ *   - a guard in a server guard file (served/remote-*.ts, served/retrieval-event-policy.ts): a key of a table of scopes or guards (a `Record` to a scope or a
+ *     guard) that dispatch looks the member up in (`TABLE[member]`, `Object.hasOwn(TABLE, member)`; the table and any helper it spreads are
+ *     resolved to their declarations), or a member the code branches on (`member === 'name'`); a mention in a comment, a string or a
+ *     type is no guard, nor is a lookup of a number or a literal key.
  * A member with no declared parameter takes nothing from the client, and the text-only functions below take only text, so neither is listed.
  * A member whose declaration is not found is listed (no argument is not proven). The rule reads parameters, not what the store does
  * with them: a listed member is one nobody has classified, not one that leaks.
@@ -16,7 +17,7 @@
  * Usage: `bun scripts/remote-read-guard-sweep.ts` prints each listed member with its parameters and the count, and exits 1 when the count is not 0.
  */
 import { readdirSync, readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, posix } from 'node:path';
 import * as ts from 'typescript';
 import { OWNER_IPC_REMOTE_READS } from '../src/core/rust-engine/owner-ipc/routes.ts';
 
@@ -64,21 +65,33 @@ const isGuardTable = (type: ts.TypeNode | undefined): boolean => {
 
 const asString = (node: ts.Node): string | undefined => (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) ? node.text : undefined);
 
+/** The guard files by name (as dispatch imports them, such as `remote-arg-scope.ts`) and their source; a lone source is one file. */
+export type GuardSources = string | Readonly<Record<string, string>>;
+
+interface TableFacts { keys: Set<string>; spreads: string[] }
+interface FileFacts {
+  tables: Map<string, TableFacts>;
+  functions: Map<string, Set<string>>;
+  imports: Map<string, { from: string; name: string }>;
+  looked: Set<string>;
+}
+
 /**
  * The members among `members` that the guard files `sources` guard, from their code and no text: a key of a guard table that dispatch
  * consumes, or a member the code branches on explicitly (`member === 'name'`, `case 'name'` of a switch on `member`). A guard table is a
- * `Record` to a scope or a guard: a declaration's value, or the return of a function typed so. A declared table is consumed when code
- * looks a member up in it (`TABLE[member]` or `Object.hasOwn(TABLE, member)`, in its file); a function's table is consumed when a
- * consumed table spreads a call of the function (`...fn(kit)`, in any of the files). A name in a comment, a string, a call argument,
- * a string-literal union (the key type of a table), a type reference (`BrainEngine['name']`), a key of a nested object, or a key of a
- * table that nothing looks a member up in is no guard.
+ * `Record` to a scope or a guard: a declaration's value, or the return of a function typed so. A declared table is consumed when its own
+ * file, or a file that imports it, looks `member` up in it (`TABLE[member]` or `Object.hasOwn(TABLE, member)`: the member is the
+ * operand, so `TABLE[0]`, `TABLE['name']` and `Object.hasOwn(TABLE, 'name')` look up nothing); a function's table is consumed when a
+ * consumed table spreads a call of the function (`...fn(kit)`), the function being one that the table's file declares or imports. A
+ * reference is resolved to its declaration, in the file or through its import, never by a bare name across files. A name in a comment, a
+ * string, a call argument, a string-literal union (the key type of a table), a type reference (`BrainEngine['name']`), a key of a nested
+ * object, or a key of a table that nothing looks a member up in is no guard.
  */
-export function guardedNames(sources: string | readonly string[], members: readonly string[]): Set<string> {
+export function guardedNames(sources: GuardSources, members: readonly string[]): Set<string> {
   const named = new Set<string>();
-  const functionTables = new Map<string, Set<string>>();
-  const consumedFunctions = new Set<string>();
-  const keysOf = (table: ts.Expression | undefined): { keys: Set<string>; spreads: string[] } => {
-    const found = { keys: new Set<string>(), spreads: [] as string[] };
+  const files = new Map<string, FileFacts>();
+  const keysOf = (table: ts.Expression | undefined): TableFacts => {
+    const found: TableFacts = { keys: new Set<string>(), spreads: [] };
     while (table && (ts.isParenthesizedExpression(table) || ts.isAsExpression(table) || ts.isSatisfiesExpression(table))) table = table.expression;
     if (!table || !ts.isObjectLiteralExpression(table)) return found;
     for (const prop of table.properties) {
@@ -93,37 +106,67 @@ export function guardedNames(sources: string | readonly string[], members: reado
     return found;
   };
   const isMember = (node: ts.Node): boolean => ts.isIdentifier(node) && node.text === 'member';
-  for (const source of typeof sources === 'string' ? [sources] : sources) {
-    const tree = ts.createSourceFile('guard.ts', source, ts.ScriptTarget.Latest, true);
-    const tables = new Map<string, { keys: Set<string>; spreads: string[] }>();
-    const looked = new Set<string>();
+  const sourceMap = typeof sources === 'string' ? { 'guard.ts': sources } : sources;
+  for (const [name, source] of Object.entries(sourceMap)) {
+    const tree = ts.createSourceFile(name, source, ts.ScriptTarget.Latest, true);
+    const facts: FileFacts = { tables: new Map(), functions: new Map(), imports: new Map(), looked: new Set() };
+    files.set(posix.normalize(name), facts);
     const visit = (node: ts.Node): void => {
-      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && isGuardTable(node.type)) tables.set(node.name.text, keysOf(node.initializer));
+      if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier) && node.importClause?.namedBindings && ts.isNamedImports(node.importClause.namedBindings)) {
+        for (const spec of node.importClause.namedBindings.elements) {
+          facts.imports.set(spec.name.text, { from: posix.normalize(posix.join(posix.dirname(name), node.moduleSpecifier.text)), name: (spec.propertyName ?? spec.name).text });
+        }
+      }
+      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && isGuardTable(node.type)) facts.tables.set(node.name.text, keysOf(node.initializer));
       if (ts.isFunctionDeclaration(node) && node.name && isGuardTable(node.type) && node.body) {
-        const keys = functionTables.get(node.name.text) ?? new Set<string>();
+        const keys = facts.functions.get(node.name.text) ?? new Set<string>();
         const returns = (n: ts.Node): void => { if (ts.isReturnStatement(n)) for (const k of keysOf(n.expression).keys) keys.add(k); else if (!ts.isFunctionLike(n) || n === node) ts.forEachChild(n, returns); };
         returns(node);
-        functionTables.set(node.name.text, keys);
+        facts.functions.set(node.name.text, keys);
       }
-      if (ts.isElementAccessExpression(node) && ts.isIdentifier(node.expression)) looked.add(node.expression.text);
-      if (ts.isCallExpression(node) && node.expression.getText() === 'Object.hasOwn' && node.arguments[0] && ts.isIdentifier(node.arguments[0])) looked.add(node.arguments[0].text);
+      if (ts.isElementAccessExpression(node) && ts.isIdentifier(node.expression) && isMember(node.argumentExpression)) facts.looked.add(node.expression.text);
+      if (ts.isCallExpression(node) && node.expression.getText() === 'Object.hasOwn' && node.arguments[0] && ts.isIdentifier(node.arguments[0]) && node.arguments[1] && isMember(node.arguments[1])) facts.looked.add(node.arguments[0].text);
       if (ts.isBinaryExpression(node) && (node.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken || node.operatorToken.kind === ts.SyntaxKind.EqualsEqualsToken)) {
-        const name = isMember(node.left) ? asString(node.right) : isMember(node.right) ? asString(node.left) : undefined;
-        if (name !== undefined) named.add(name);
+        const text = isMember(node.left) ? asString(node.right) : isMember(node.right) ? asString(node.left) : undefined;
+        if (text !== undefined) named.add(text);
       }
       if (ts.isSwitchStatement(node) && isMember(node.expression)) {
-        for (const clause of node.caseBlock.clauses) if (ts.isCaseClause(clause)) { const name = asString(clause.expression); if (name !== undefined) named.add(name); }
+        for (const clause of node.caseBlock.clauses) if (ts.isCaseClause(clause)) { const text = asString(clause.expression); if (text !== undefined) named.add(text); }
       }
       ts.forEachChild(node, visit);
     };
     visit(tree);
-    for (const [name, table] of tables) {
-      if (!looked.has(name)) continue;
-      for (const key of table.keys) named.add(key);
-      for (const fn of table.spreads) consumedFunctions.add(fn);
+  }
+  /** The file and name that `local`, as `file` refers to it, is declared under (a declaration of the file, or through its import). */
+  const declaredAs = (file: string, local: string, kind: 'tables' | 'functions'): { file: string; name: string } | undefined => {
+    const here = files.get(file);
+    if (!here) return undefined;
+    if (here[kind].has(local)) return { file, name: local };
+    const imported = here.imports.get(local);
+    if (!imported) return undefined;
+    const target = [imported.from, `${imported.from}.ts`, imported.from.replace(/\.js$/, '.ts')].find(path => files.get(path)?.[kind].has(imported.name));
+    return target ? { file: target, name: imported.name } : undefined;
+  };
+  const consumedFunctions = new Set<string>();
+  const consumedTables = new Set<string>();
+  for (const [file, facts] of files) {
+    for (const local of facts.looked) {
+      const table = declaredAs(file, local, 'tables');
+      const id = table && `${table.file}#${table.name}`;
+      if (!table || consumedTables.has(id!)) continue;
+      consumedTables.add(id!);
+      const found = files.get(table.file)!.tables.get(table.name)!;
+      for (const key of found.keys) named.add(key);
+      for (const spread of found.spreads) {
+        const fn = declaredAs(table.file, spread, 'functions');
+        if (fn) consumedFunctions.add(`${fn.file}#${fn.name}`);
+      }
     }
   }
-  for (const fn of consumedFunctions) for (const key of functionTables.get(fn) ?? []) named.add(key);
+  for (const id of consumedFunctions) {
+    const [file, name] = id.split('#') as [string, string];
+    for (const key of files.get(file)!.functions.get(name) ?? []) named.add(key);
+  }
   return new Set(members.filter(m => named.has(m)));
 }
 
@@ -148,7 +191,7 @@ function declaredParams(root: string): Map<string, string[]> {
 export function loadSweepInputs(root: string): SweepInputs {
   const remote = [...OWNER_IPC_REMOTE_READS];
   const files = readdirSync(join(root, GUARD_DIR)).filter(f => /^remote-.*\.ts$/.test(f) || f === 'retrieval-event-policy.ts');
-  const guarded = guardedNames(files.map(f => readFileSync(join(root, GUARD_DIR, f), 'utf8')), remote);
+  const guarded = guardedNames(Object.fromEntries(files.map(f => [f, readFileSync(join(root, GUARD_DIR, f), 'utf8')])), remote);
   return {
     remote,
     pins: tsvMembers(readFileSync(join(root, PIN_FILE), 'utf8')),
