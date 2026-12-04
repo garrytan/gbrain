@@ -457,11 +457,11 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
     }
     switch (frame.t) {
       case 'call': case 'fn': {
-        const id = Number(frame.id), member = String(frame.t === 'fn' ? frame.name : frame.member);
+        const { id, member } = callFields(frame);
+        if (member === null || !Number.isInteger(id)) { replyDirect(Number.isInteger(id) ? id : 0, 'frame', servedProtocol('frame_malformed', 'reason=call_fields')); return; }
         if (refusedReusedId(id, member, true)) return; // at arrival too: the owner may reply and free the id while the chain is held (review G12)
         const abort = new AbortController(); queued.set(id, abort);
-        chain = chain.then(() => prepareCall(frame, tail, bytes, abort)).catch(error => replyDirect(id, member, error))
-          .finally(() => { if (queued.get(id) === abort) queued.delete(id); });
+        chain = chain.then(() => prepareCall(frame, tail, bytes, abort)).catch(error => replyDirect(id, member, error)).finally(() => { if (queued.get(id) === abort) queued.delete(id); });
         return;
       }
       case 'cancel': {
@@ -492,6 +492,16 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
       follower?.close();
     },
   };
+}
+
+/**
+ * The id and the member (or function name) of a call or fn frame: a NaN id when it is not a number or numeric string, and a null
+ * member when the name is not a string. Nothing is converted before its type is known: a JSON object whose conversions are not
+ * functions would throw a TypeError out of the socket reader (review G14).
+ */
+function callFields(frame: Record<string, unknown>): { id: number; member: string | null } {
+  const named = frame.t === 'fn' ? frame.name : frame.member;
+  return { id: typeof frame.id === 'number' || typeof frame.id === 'string' ? Number(frame.id) : NaN, member: typeof named === 'string' ? named : null };
 }
 
 /**
