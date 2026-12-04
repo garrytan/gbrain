@@ -35,8 +35,8 @@ function mergeHiddenFactRowsIntoBody(
   if (!existingBody) return incomingBody;
   const incomingFacts = parseFactsFenceFor(incomingBody, { slug });
   const existingFacts = parseAllFactsFencesFor(existingBody, { slug });
+  const location = { fence: 'facts' as const, section, rows: [], columns: [], line: null };
   if (repeated) {
-    const location = { fence: 'facts' as const, section, rows: [], columns: [], line: null };
     if (existingFacts.warnings.length) throw targetFenceRefusal({ ...location, reason: 'repeated_marker' }, slug, sourceId);
     if (incomingFacts.warnings.length || hasRepeatedFactsFenceMarker(incomingBody)) {
       throw fenceOperationError({ ...location, reason: incomingFacts.warnings.length ? 'unparseable' : 'repeated_marker' }, slug, sourceId);
@@ -66,6 +66,9 @@ function mergeHiddenFactRowsIntoBody(
     if (rowCounter) rowCounter.max = max;
   }
   const merge = restoreHiddenFactRows(incomingFacts, existingFacts, held, rowCounter?.max ?? 0);
+  if (merge && merge.renumbered.some(r => !isInt4RowRef(r.to))) {
+    throw targetFenceRefusal({ ...location, reason: 'row_collision' }, slug, sourceId);
+  }
   if (merge && rowCounter) {
     for (const r of merge.merged) if (r.rowNum > rowCounter.max) rowCounter.max = r.rowNum;
   }

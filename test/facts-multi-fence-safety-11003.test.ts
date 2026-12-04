@@ -54,6 +54,9 @@ import { segmentedFactsFenceView } from '../src/core/page-body/segment-facts.ts'
 import { blockTooLargeError, fenceTooLargeError } from '../src/core/page-body/read-range.ts';
 import { materializedPage } from '../src/core/persistence/segmented-apply.ts';
 import { FACT_FENCE_KIND, publishFenceGeneration, readFenceBlocks } from '../src/core/generations/fence.ts';
+import { fenceRowKeys, pageFenceRowKeys } from '../src/core/generations/fence-evidence.ts';
+import { parseFactsFence } from '../src/core/facts-fence.ts';
+import { runRepairCommand } from '../src/commands/repair.ts';
 import { writeFactsToFence } from '../src/core/facts/fence-write.ts';
 import { planFence } from '../src/core/facts/unfenced-facts.ts';
 import { prepareReconcileResult } from '../src/core/persistence/reconcile-prepare.ts';
@@ -117,7 +120,7 @@ test('fenceTooLargeError and blockTooLargeError advise moving rows onto a separa
   const blockErr = blockTooLargeError('people/alice-example', 'default', 9 * 1024 * 1024);
   expect(blockErr.code).toBe('page_body_segmented');
   expect(blockErr.suggestion).toMatch(/separate page/i);
-  expect(timelineHasGenuineFactsFenceMarker(`Facts: ${FACTS_FENCE_BEGIN}\n| # | claim |\n`)).toBe(true);
+  expect(timelineHasGenuineFactsFenceMarker(`Facts: ${FACTS_FENCE_BEGIN}\n| # | claim | kind |\n`)).toBe(true);
   expect(timelineHasGenuineFactsFenceMarker(`> Docs mention ${FACTS_FENCE_BEGIN}, not a fence.\n`)).toBe(false);
 });
 
@@ -535,6 +538,198 @@ for (const backend of testBackends()) {
       } finally {
         await engine.setConfig('fences.normalize', 'true');
       }
+    }), 120_000);
+
+    test('fenceRowKeys reads fence rows from a materialized segmented page', async () => withEnv(env, async () => {
+      const slug = 'people/mat-seg-fence-evidence-example';
+      await engine.setConfig('pages.segmented_storage', 'on');
+      try {
+        const doc = `---\ntitle: Materialized Evidence\ntype: person\n---\n\n# Materialized Evidence\n\n${filler('PartA', 800_000)}\n${fence([row(1, 'Segmented evidence claim A'), row(2, 'Segmented evidence claim B')])}\n\n${filler('PartB', 800_000)}`;
+        expect(await importFromContent(engine, slug, doc, { sourceId: 'default', noEmbed: true })).toMatchObject({ status: 'imported' });
+        const unread = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.page;
+        expect(unread.body_storage).toBe('segmented');
+        expect(fenceRowKeys(unread, slug, 'default').size).toBe(0);
+        const mat = await materializedPage(engine, unread);
+        expect(mat.body_storage).toBe('segmented');
+        const keys = [...fenceRowKeys(mat, slug, 'default')];
+        expect(keys.length).toBe(2);
+        expect(keys.some(k => k.includes('Segmented evidence claim A'))).toBe(true);
+        expect(keys.some(k => k.includes('Segmented evidence claim B'))).toBe(true);
+        expect([...await pageFenceRowKeys(engine, mat, slug, 'default')]).toEqual(keys);
+      } finally {
+        await engine.setConfig('pages.segmented_storage', 'off');
+      }
+    }), 120_000);
+
+    test('prepareReconcileResult blocks private downgrade/tamper, repeated incoming fence, INT4 overflow, and consolidates cleanly', async () => withEnv(env, async () => {
+      await engine.setConfig('fences.normalize', 'false');
+      try {
+        const slugDowngrade = 'people/reconcile-world-clobber-example';
+        const storedCollision = `---\ntitle: World Clobber\ntype: person\n---\n\n# World Clobber\n\n${fence([row(1, 'Shared secret claim', 'private')])}\n\n${reorderedFence([reorderedRow(1, 'Shared secret claim', 'world')])}\n`;
+        await importFromContent(engine, slugDowngrade, storedCollision, { noEmbed: true, sourceId: 'default', sourcePath: `${slugDowngrade}.md` });
+        const snap1 = (await engine.readPageSnapshot(slugDowngrade, { sourceId: 'default' }))!;
+        const incomingWorld = reconcileCanonical({ ...snap1.page, compiled_truth: `# World Clobber\n\n${fence([row(1, 'Shared secret claim', 'world')])}` }, snap1.tags);
+        const st1 = { path: `${slugDowngrade}.md`, snapshot: snap1, file: incomingWorld, originSourcePath: null, pins: { source_id: 'default', slug: slugDowngrade, assessment_at: new Date().toISOString() } } as unknown as ReconcileState;
+        let err1: unknown;
+        try { await prepareReconcileResult(engine, st1, [{ path: '/compiled_truth', action: 'take_file' }]); } catch (err) { err1 = err; }
+        expect(err1).toBeInstanceOf(OperationError);
+        expect((err1 as OperationError).code).toBe('permission_denied');
+
+        const slugPair = 'people/reconcile-colliding-private-pair-example';
+        const storedPair = `---\ntitle: Colliding Pair\ntype: person\n---\n\n# Colliding Pair\n\n${fence([row(1, 'Private alpha claim', 'private')])}\n\n${reorderedFence([reorderedRow(1, 'Private beta claim', 'private')])}\n\n<!-- timeline -->\n\n${fence([row(2, 'Timeline world claim', 'world')])}\n`;
+        await importFromContent(engine, slugPair, storedPair, { noEmbed: true, sourceId: 'default', sourcePath: `${slugPair}.md` });
+        const snap2 = (await engine.readPageSnapshot(slugPair, { sourceId: 'default' }))!;
+
+        const struckBeta = '| 1 | ~~Private beta claim~~ | fact | 1.0 | private | medium | 2026-01-01 |  | chat | forgotten: tampered |';
+        const tamperFile = reconcileCanonical({ ...snap2.page, compiled_truth: `# Colliding Pair\n\n${fence([struckBeta])}` }, snap2.tags);
+        const stTamper = { path: `${slugPair}.md`, snapshot: snap2, file: tamperFile, originSourcePath: null, pins: { source_id: 'default', slug: slugPair, assessment_at: new Date().toISOString() } } as unknown as ReconcileState;
+        let errTamper: unknown;
+        try { await prepareReconcileResult(engine, stTamper, [{ path: '/compiled_truth', action: 'take_file' }]); } catch (err) { errTamper = err; }
+        expect(errTamper).toBeInstanceOf(OperationError);
+        expect((errTamper as OperationError).code).toBe('permission_denied');
+
+        const consolidatedFile = reconcileCanonical({ ...snap2.page, compiled_truth: `# Colliding Pair\n\n${fence([row(1, 'Private alpha claim', 'private'), row(3, 'Private beta claim', 'private')])}` }, snap2.tags);
+        const stConsolidate = { path: `${slugPair}.md`, snapshot: snap2, file: consolidatedFile, originSourcePath: null, pins: { source_id: 'default', slug: slugPair, assessment_at: new Date().toISOString() } } as unknown as ReconcileState;
+        const consolidated = await prepareReconcileResult(engine, stConsolidate, [{ path: '/compiled_truth', action: 'take_file' }]);
+        expect(consolidated.ready).toBeDefined();
+        const consFacts = parseFactsFence(consolidated.ready!.parsedPage.compiled_truth).facts;
+        expect(consFacts.filter(f => f.claim === 'Private beta claim')).toHaveLength(1);
+        expect(consFacts.filter(f => f.claim === 'Private alpha claim')).toHaveLength(1);
+
+        const worldOnlyFile = reconcileCanonical({ ...snap2.page, compiled_truth: `# Colliding Pair\n\n${fence([row(1, 'New public fact', 'world')])}` }, snap2.tags);
+        const stWorld = { path: `${slugPair}.md`, snapshot: snap2, file: worldOnlyFile, originSourcePath: null, pins: { source_id: 'default', slug: slugPair, assessment_at: new Date().toISOString() } } as unknown as ReconcileState;
+        const restored = await prepareReconcileResult(engine, stWorld, [{ path: '/compiled_truth', action: 'take_file' }]);
+        expect(restored.ready).toBeDefined();
+        const bodyRows = parseFactsFence(restored.ready!.parsedPage.compiled_truth).facts;
+        expect(bodyRows.map(f => f.rowNum).includes(2)).toBe(false);
+        expect(bodyRows.some(f => f.claim === 'Private alpha claim' && f.visibility === 'private')).toBe(true);
+        expect(bodyRows.some(f => f.claim === 'Private beta claim' && f.visibility === 'private')).toBe(true);
+
+        const dupIncoming = reconcileCanonical({ ...snap2.page, compiled_truth: `# Colliding Pair\n\n${fence([row(1, 'A')])}\n\n${fence([row(3, 'B')])}` }, snap2.tags);
+        const stDupIn = { path: `${slugPair}.md`, snapshot: snap2, file: dupIncoming, originSourcePath: null, pins: { source_id: 'default', slug: slugPair, assessment_at: new Date().toISOString() } } as unknown as ReconcileState;
+        let errDupIn: unknown;
+        try { await prepareReconcileResult(engine, stDupIn, [{ path: '/compiled_truth', action: 'take_file' }]); } catch (err) { errDupIn = err; }
+        expect(errDupIn).toBeInstanceOf(OperationError);
+        expect((errDupIn as OperationError).code).toBe('invalid_params');
+
+        const slugInt4 = 'people/int4-overflow-hidden-row-example';
+        await importFromContent(engine, slugInt4, `---\ntitle: Int4 Overflow\ntype: person\n---\n\n# Int4 Overflow\n\n${fence([row(2147483647, 'Hidden max-int4 row', 'private')])}\n`, { noEmbed: true, sourceId: 'default' });
+        const int4Snap = await engine.readPageSnapshot(slugInt4, { sourceId: 'default' });
+        let int4Err: unknown;
+        try {
+          await putPage.handler(opCtx(engine, { remote: true }), {
+            slug: slugInt4,
+            source_id: 'default',
+            expected_revision: int4Snap!.revision,
+            content: `---\ntitle: Int4 Overflow\ntype: person\n---\n\n# Int4 Overflow\n\n${fence([row(2147483647, 'Colliding world row at INT4 max', 'world')])}\n`,
+          });
+        } catch (err) {
+          int4Err = err;
+        }
+        expect(int4Err).toBeInstanceOf(OperationError);
+        expect((int4Err as OperationError).code).toBe('invalid_params');
+        expect((int4Err as OperationError).message).toContain('target_fence_malformed');
+      } finally {
+        await engine.setConfig('fences.normalize', 'true');
+      }
+    }), 120_000);
+
+    test('duplicate-facts repair classifies repeated-fence pages as repeated_fence instead of throwing or misreporting changed_since_preview', async () => withEnv(env, async () => {
+      const slug = 'people/dup-facts-repeated-fence-example';
+      const dupClaim = 'Alice Example attends weekly standups.';
+      const singleFenceDoc = `---\ntitle: Dup Repeated Fence\ntype: person\n---\n\n# Dup Repeated Fence\n\n${fence([row(1, dupClaim), row(2, dupClaim)])}\n`;
+      await putPage.handler(opCtx(engine, { remote: false }), { slug, source_id: 'default', content: singleFenceDoc });
+
+      const runDupRepair = async (args: string[]) => {
+        const lines: string[] = [];
+        const orig = console.log;
+        console.log = (...parts: unknown[]) => { lines.push(parts.map(String).join(' ')); };
+        try { await runRepairCommand(engine, ['duplicate-facts', ...args, '--json']); } finally { console.log = orig; }
+        return JSON.parse(lines.join('\n')).results[0] as Record<string, any>;
+      };
+
+      const pre = await runDupRepair([]);
+      expect(pre.residuals.copies_to_retire).toBeGreaterThanOrEqual(1);
+      await engine.setConfig('fences.normalize', 'false');
+      try {
+        await engine.executeRaw(
+          `UPDATE pages SET compiled_truth = compiled_truth || E'\\n\\n' || $2 WHERE source_id = 'default' AND slug = $1`,
+          [slug, reorderedFence([reorderedRow(3, 'Extra fence row')])],
+        );
+        const applied = await runDupRepair(['--apply', '--expect', pre.preview_hash, '--yes']);
+        expect(applied.outcomes).toEqual({ repeated_fence: 1 });
+        expect(applied.outcome_items[0]).toMatchObject({ outcome: 'repeated_fence', detail: { repeated_fence: 1 } });
+
+        const postPreview = await runDupRepair([]);
+        expect(postPreview.residuals.repeated_fence).toBeGreaterThanOrEqual(1);
+        expect(postPreview.listing.some((l: { class: string }) => l.class === 'repeated_fence')).toBe(true);
+      } finally {
+        await engine.setConfig('fences.normalize', 'true');
+      }
+    }), 120_000);
+
+    test('timelineHasGenuineFactsFenceMarker rejects unrelated tables/blockquotes and detects unclosed inline fences past comments/headings', () => {
+      const unrelatedTable = `Note about ${FACTS_FENCE_BEGIN} syntax:\n\n| Name | Role |\n|---|---|\n| Alice | Engineer |\n`;
+      expect(timelineHasGenuineFactsFenceMarker(unrelatedTable)).toBe(false);
+
+      const blockquoted = `> ${FACTS_FENCE_BEGIN}\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n`;
+      expect(timelineHasGenuineFactsFenceMarker(blockquoted)).toBe(false);
+
+      const unclosedWithComment = `Facts: ${FACTS_FENCE_BEGIN}\n<!-- auto-generated -->\n### Table\n${HEADER}${row(1, 'Unclosed timeline fact')}\n`;
+      expect(timelineHasGenuineFactsFenceMarker(unclosedWithComment)).toBe(true);
+    });
+
+    test('planFence refuses malformed timeline fences and avoids rowNum collision with timeline fence rows on split pages', async () => withEnv(env, async () => {
+      const slug = 'people/split-page-plan-fence-example';
+      const splitGood = `---\ntitle: Split Plan Fence\ntype: person\n---\n\n# Split Plan Fence\n\n${fence([row(1, 'Body fact')])}\n\n<!-- timeline -->\n\n${fence([row(5, 'Timeline fact')])}\n`;
+      await importFromContent(engine, slug, splitGood, { noEmbed: true, sourceId: 'default' });
+      const planned = await planFence(engine, 'default', slug, splitGood, [{
+        id: '999',
+        source_id: 'default',
+        entity_slug: slug,
+        fact: 'Newly adopted fact',
+        kind: 'fact',
+        confidence: 1.0,
+        visibility: 'world',
+        notability: 'medium',
+        valid_from: new Date('2026-01-01T00:00:00Z'),
+        valid_until: null,
+        source: 'chat',
+        context: null,
+        claim_metric: null,
+        claim_value: null,
+        claim_unit: null,
+        claim_period: null,
+        attributed_to: null,
+        page_exists: true,
+      }]);
+      expect('assignments' in planned).toBe(true);
+      if ('assignments' in planned) {
+        expect(planned.assignments[0]!.row_num).toBeGreaterThan(5);
+      }
+
+      const splitMalformed = `---\ntitle: Split Malformed\ntype: person\n---\n\n# Split Malformed\n\n${fence([row(1, 'Body fact')])}\n\n<!-- timeline -->\n\n${FACTS_FENCE_BEGIN}\n${HEADER}| bad | malformed |\n${FACTS_FENCE_END}\n`;
+      const badPlanned = await planFence(engine, 'default', slug, splitMalformed, [{
+        id: '1000',
+        source_id: 'default',
+        entity_slug: slug,
+        fact: 'Should refuse',
+        kind: 'fact',
+        confidence: 1.0,
+        visibility: 'world',
+        notability: 'medium',
+        valid_from: new Date('2026-01-01T00:00:00Z'),
+        valid_until: null,
+        source: 'chat',
+        context: null,
+        claim_metric: null,
+        claim_value: null,
+        claim_unit: null,
+        claim_period: null,
+        attributed_to: null,
+        page_exists: true,
+      }]);
+      expect('warnings' in badPlanned).toBe(true);
     }), 120_000);
   });
 }

@@ -894,10 +894,27 @@ export function timelineHasGenuineFactsFenceMarker(timeline: string): boolean {
       }
     }
     if (line.trim() === FACTS_FENCE_BEGIN) return true;
-    if (line.includes(FACTS_FENCE_BEGIN) && indexOfOutsideCode(line, FACTS_FENCE_BEGIN) !== -1) {
-      let next = i + 1;
-      while (next < lines.length && lines[next]!.trim() === '') next++;
-      if (next < lines.length && lines[next]!.trimStart().startsWith('|')) return true;
+    const inlineIdx = !/^\s*>/.test(line) && line.includes(FACTS_FENCE_BEGIN) ? indexOfOutsideCode(line, FACTS_FENCE_BEGIN) : -1;
+    if (inlineIdx !== -1) {
+      const isFactsHeader = (candidate: string) => {
+        if (!candidate.startsWith('|')) return false;
+        const cells = candidate.split('|').map(c => c.trim().toLowerCase());
+        return cells.includes('claim') && cells.includes('kind');
+      };
+      const after = line.slice(inlineIdx + FACTS_FENCE_BEGIN.length).trim();
+      if (isFactsHeader(after)) return true;
+      let checked = 0;
+      for (let next = i + 1; next < lines.length && checked < 16; next++) {
+        const candidate = lines[next]!.trim();
+        if (!candidate) continue;
+        if (candidate === FACTS_FENCE_END) break;
+        checked++;
+        if (candidate.startsWith('|')) {
+          if (isFactsHeader(candidate)) return true;
+          break;
+        }
+        if (!candidate.startsWith('<!--') && !candidate.startsWith('#')) break;
+      }
     }
     i++;
   }
