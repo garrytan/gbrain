@@ -169,6 +169,38 @@ export async function findDuplicateGoogleSource(
   return null;
 }
 
+/**
+ * v0.42.44 — auto-harden a managed clone for git durability the moment a brain
+ * repo is added with a PAT. Best-effort: NEVER fail `add` if hardening fails.
+ * Only managed clones (gbrain owns the working tree); --path repos are unowned.
+ */
+async function hardenManagedClone(id: string, repoPath: string, patFile: string | undefined): Promise<void> {
+  try {
+    const { hardenBrainRepo, acceptPat } = await import('../core/brain-repo-durability.ts');
+    const pat = acceptPat({ patFile });
+    for (const w of pat?.warnings ?? []) console.error(`[gbrain] ${w}`);
+    if (!pat) {
+      console.error('[gbrain] No PAT provided (--pat-file or GBRAIN_GITHUB_PAT) — skipping durability hardening.');
+      console.error(`         Run \`gbrain sources harden ${id} --pat-file <p>\` later to enable auto-push.`);
+    } else {
+      console.error('[gbrain] Hardening brain repo for durability…');
+      const report = await hardenBrainRepo({
+        repoPath, sourceId: id, pat: pat.token,
+        logger: (l) => console.error(`  ${l}`),
+      });
+      if (report.needs_attention.length) {
+        console.error('[gbrain] Durability hardened with warnings:');
+        for (const n of report.needs_attention) console.error(`  - ${n}`);
+      } else {
+        console.error('[gbrain] Durability hardened ✓');
+      }
+    }
+  } catch (e) {
+    console.error(`[gbrain] Durability hardening skipped (non-fatal): ${(e as Error).message}`);
+    console.error(`         Run \`gbrain sources harden ${id}\` to retry.`);
+  }
+}
+
 async function runAdd(engine: BrainEngine, args: string[]): Promise<void> {
   const apiKind = args.includes('--kind') ? args[args.indexOf('--kind') + 1] : undefined;
   if (args[0] && (apiKind === 'meetings' || apiKind === 'slack' || apiKind === 'imessage' || apiKind === 'apple-contacts')) return (await import('./sources-add-api.ts')).runApiSourceAdd(engine, args);
@@ -452,35 +484,7 @@ async function runAdd(engine: BrainEngine, args: string[]): Promise<void> {
     say(`  sync: run \`gbrain sync --source ${id}\` once; after its first sync, autopilot keeps it synced on the autopilot interval.`);
   }
 
-  // v0.42.44 — auto-harden managed clones for git durability the moment a brain
-  // repo is added with a PAT. Best-effort: NEVER fail `add` if hardening fails.
-  // Only managed clones (gbrain owns the working tree); --path repos are unowned.
-  if (finalRemoteUrl && created.local_path && !noHarden) {
-    try {
-      const { hardenBrainRepo, acceptPat } = await import('../core/brain-repo-durability.ts');
-      const pat = acceptPat({ patFile });
-      for (const w of pat?.warnings ?? []) console.error(`[gbrain] ${w}`);
-      if (!pat) {
-        console.error('[gbrain] No PAT provided (--pat-file or GBRAIN_GITHUB_PAT) — skipping durability hardening.');
-        console.error(`         Run \`gbrain sources harden ${id} --pat-file <p>\` later to enable auto-push.`);
-      } else {
-        console.error('[gbrain] Hardening brain repo for durability…');
-        const report = await hardenBrainRepo({
-          repoPath: created.local_path, sourceId: id, pat: pat.token,
-          logger: (l) => console.error(`  ${l}`),
-        });
-        if (report.needs_attention.length) {
-          console.error('[gbrain] Durability hardened with warnings:');
-          for (const n of report.needs_attention) console.error(`  - ${n}`);
-        } else {
-          console.error('[gbrain] Durability hardened ✓');
-        }
-      }
-    } catch (e) {
-      console.error(`[gbrain] Durability hardening skipped (non-fatal): ${(e as Error).message}`);
-      console.error(`         Run \`gbrain sources harden ${id}\` to retry.`);
-    }
-  }
+  if (finalRemoteUrl && created.local_path && !noHarden) await hardenManagedClone(id, created.local_path, patFile);
   if (json) console.log(JSON.stringify({ id, name: created.name, local_path: created.local_path, remote_url: finalRemoteUrl ?? null, federated: fed, ...(next ? { next } : {}), ...(notices ? { notices } : {}), ...(duplicateImport.length ? { duplicate_import: duplicateImport } : {}) }));
 }
 
