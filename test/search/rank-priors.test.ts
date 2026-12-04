@@ -151,6 +151,29 @@ describe('superseded pages after the reranker (#10952)', () => {
     expect(out.map(x => x.slug)).toEqual(['system/architecture', 'decisions/old-mail-route']);
   });
 
+  test('multiple penalized rows reorder by post-penalty score (dated superseded vs undated current on temporal query)', () => {
+    const datedStale = r('decisions/old-mail-route', 'decision', {
+      rerank_score: 0.9, effective_date: '2026-03-01', effective_date_source: 'date',
+      superseded: true, superseded_by: 'system/architecture', supersede_penalty: 0.5,
+    });
+    const undatedCurrent = r('system/architecture', 'note', { rerank_score: 0.8 });
+    const out = applyRankPriors([datedStale, undatedCurrent], 'when did mail route change');
+    expect(out[0].rank_prior).toBeLessThan(1);
+    expect(out[1].rank_prior).toBeLessThan(1);
+    expect(out.map(x => x.slug)).toEqual(['system/architecture', 'decisions/old-mail-route']);
+    expect(out[0].rank_score).toBeCloseTo(0.68, 5);
+    expect(out[1].rank_score).toBeCloseTo(0.45, 5);
+
+    const unrerankedA = r('images/a.png', 'image', { score: 0.9, chunk_text: 'badge', effective_date: '2026-03-01', effective_date_source: 'date' });
+    const unrerankedB = r('notes/undated', 'note', { score: 0.8 });
+    const unrerankedOut = applyRankPriors([unrerankedA, unrerankedB], 'when did harbor open');
+    expect(unrerankedOut[0].rank_prior).toBeLessThan(1);
+    expect(unrerankedOut[1].rank_prior).toBeLessThan(1);
+    expect(unrerankedOut.map(x => x.slug)).toEqual(['notes/undated', 'images/a.png']);
+    expect(unrerankedOut[0].score).toBeCloseTo(0.68, 5);
+    expect(unrerankedOut[1].score).toBeCloseTo(0.54, 5);
+  });
+
   test('with nothing current to prefer, unscored superseded row, or relational pin, order stays intact', () => {
     const older = r('decisions/older-mail-route', 'decision', { rerank_score: 0.7, superseded: true, supersede_penalty: 0.5 });
     expect(applyRankPriors([stale, older], query).map(x => x.slug)).toEqual(['decisions/old-mail-route', 'decisions/older-mail-route']);

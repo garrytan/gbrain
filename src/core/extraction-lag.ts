@@ -53,6 +53,7 @@ export interface ExtractionLag {
  */
 const DEFAULT_LAG_TIMEOUT_MS = 10_000;
 const DEADLINE_REPORT_RESERVE_MS = 250;
+const USER_CANCEL_RE = /due to user request/i;
 
 function resolveLagTimeoutMs(opts: { timeoutMs?: number; deadlineAt?: number }): number {
   if (opts.timeoutMs !== undefined) return opts.timeoutMs;
@@ -80,13 +81,19 @@ async function readLagRow(engine: BrainEngine, opts: { sourceId?: string; timeou
   const wantedProducers = managed || await resolveIncludeFrontmatter(engine) ? undefined : ['body'];
   const read = async (attendance: boolean, held: boolean, guests: boolean) => {
     const { text, params } = extractionLagStatement({ sourceId: opts.sourceId, versionTs, attendance, held, guests, wantedProducers });
+    const callStartedAt = Date.now();
     const timeoutMs = resolveLagTimeoutMs(opts);
+    const effectiveDeadlineAt = opts.deadlineAt !== undefined ? Math.min(opts.deadlineAt, callStartedAt + timeoutMs) : undefined;
+    const slackMs = Math.min(100, Math.floor(timeoutMs / 2));
     try {
       return (await engine.executeRaw<{ total: number; stale: number; attendance_blocked: number; held: number }>(text, params, { timeoutMs }))[0];
     } catch (error) {
       rethrowCapabilityRefusal(error);
-      if (opts.deadlineAt !== undefined && opts.timeoutMs === undefined && deadlineFailure(error)) {
-        throw error instanceof StatementDeadlineError ? error : new StatementDeadlineError(Math.max(0, Date.now() - startedAt));
+      if (error instanceof StatementDeadlineError) throw error;
+      const msg = String((error as { message?: unknown } | null)?.message ?? '');
+      if (effectiveDeadlineAt !== undefined && opts.timeoutMs === undefined && deadlineFailure(error)
+        && !USER_CANCEL_RE.test(msg) && Date.now() >= effectiveDeadlineAt - slackMs) {
+        throw new StatementDeadlineError(Math.max(0, Date.now() - startedAt));
       }
       throw error;
     }

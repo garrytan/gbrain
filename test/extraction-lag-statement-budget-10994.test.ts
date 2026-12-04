@@ -16,7 +16,7 @@ interface RecordedCall {
 function recordingEngine(
   kind: 'postgres' | 'pglite',
   seen: RecordedCall[],
-  onCensus?: () => never,
+  onCensus?: (opts?: { timeoutMs?: number; deadlineAt?: number; signal?: AbortSignal }) => Promise<never> | never,
 ): BrainEngine {
   return {
     kind,
@@ -24,7 +24,7 @@ function recordingEngine(
     executeRaw: async (sql: string, _params?: unknown[], opts?: { timeoutMs?: number; deadlineAt?: number; signal?: AbortSignal }) => {
       if (/links_extracted/.test(sql)) {
         seen.push({ timeoutMs: opts?.timeoutMs, deadlineAt: opts?.deadlineAt, hasSignal: opts?.signal !== undefined });
-        if (onCensus) onCensus();
+        if (onCensus) await onCensus(opts);
         return [{ total: 10, stale: 0, attendance_blocked: 0, held: 0 }];
       }
       if (/persistence_brain/.test(sql)) return [{ enabled: false }];
@@ -104,9 +104,10 @@ describe('links_extraction_lag statement budget (#10994)', () => {
     expect(check.message).toContain('statement timeout');
   });
 
-  test('registry classifies 57014 at the reserved census deadline as budget-unknown (not a completed warn)', async () => {
+  test('registry classifies 57014 when the reserved census deadline is reached as budget-unknown', async () => {
     const seen: RecordedCall[] = [];
-    const raw = recordingEngine('postgres', seen, () => {
+    const raw = recordingEngine('postgres', seen, async (opts) => {
+      await Bun.sleep(Math.max(5, opts?.timeoutMs ?? 5));
       throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
     });
     const now = Date.now();
@@ -116,12 +117,39 @@ describe('links_extraction_lag statement budget (#10994)', () => {
       connectionFailed: false,
       tier: 'standard',
       only: new Set(['links_extraction_lag']),
-      deadline: { startedAt: now, budgetMs: 120_000, deadlineAt: now + 120_000, explicit: true },
+      deadline: { startedAt: now, budgetMs: 80, deadlineAt: now + 80, explicit: true },
       progress: { heartbeat: () => {}, finish: () => {} },
     } as never, [linksExtractionLagEntry]);
     expect(checks).toHaveLength(1);
     expect(checks[0].name).toBe('links_extraction_lag');
     expect(checks[0].status).toBe('warn');
     expect(checks[0].details).toMatchObject({ health: 'unknown', reason: 'budget' });
+  });
+
+  test('early or operator-requested 57014 cancellation preserves the cancellation cause instead of reporting budget expiry', async () => {
+    const seenEarly: RecordedCall[] = [];
+    const earlyRaw = recordingEngine('postgres', seenEarly, () => {
+      throw Object.assign(new Error('canceling statement due to user request'), { code: '57014' });
+    });
+    const now = Date.now();
+    const earlyChecks = await runDoctorRegistry({
+      engine: earlyRaw,
+      fastMode: false,
+      connectionFailed: false,
+      tier: 'standard',
+      only: new Set(['links_extraction_lag']),
+      deadline: { startedAt: now, budgetMs: 120_000, deadlineAt: now + 120_000, explicit: true },
+      progress: { heartbeat: () => {}, finish: () => {} },
+    } as never, [linksExtractionLagEntry]);
+    expect(earlyChecks).toHaveLength(1);
+    expect(earlyChecks[0].message).toContain('user request');
+    expect((earlyChecks[0].details as { reason?: string } | undefined)?.reason).not.toBe('budget');
+
+    const seenMidBudget: RecordedCall[] = [];
+    const midBudgetRaw = recordingEngine('postgres', seenMidBudget, () => {
+      throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
+    });
+    await expect(readExtractionLag(midBudgetRaw, { deadlineAt: Date.now() + 120_000 }))
+      .rejects.not.toBeInstanceOf(StatementDeadlineError);
   });
 });

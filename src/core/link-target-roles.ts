@@ -14,25 +14,27 @@
  */
 const TEMPORAL_OR_MEDIA_TYPES = new Set([
   'meeting', 'calendar', 'calendar-event', 'media', 'image', 'transcript',
-  'slack', 'slack-message', 'slack-thread', 'imessage', 'daily', 'weekly',
-  'podcast', 'podcast-episode', 'video', 'youtube-video',
-  'tweet', 'tweet-bundle', 'tweet-single', 'tweet-stub', 'tweet-thread', 'twitter-post',
-  'social-digest', 'social-digest-daily', 'social-digest-monthly', 'diary', 'trip',
+  'slack', 'slack-message', 'slack-thread',
 ]);
-const TEMPORAL_PREFIXES = ['meetings/', 'calendar/', 'cal/', 'slack/', 'imessage/'];
+const TEMPORAL_PREFIXES = ['meetings/', 'calendar/', 'cal/', 'slack/'];
 const DOCUMENT_TYPES = [
-  'conversation', 'email', 'email-thread', 'source', 'source/article', 'sources/article',
-  'note', 'inbox', 'writing', 'article', 'blog-post', 'book', 'code', 'draft', 'essay',
-  'guide', 'memo', 'post-draft', 'ref', 'research', 'analysis', 'architecture', 'runbook',
+  'conversation', 'email', 'email-thread', 'source', 'source/article', 'sources/article', 'note', 'inbox',
 ];
-const DOCUMENT_PREFIXES = ['conversations/', 'emails/', 'sources/', 'notes/', 'inbox/', 'writing/'];
+const DOCUMENT_PREFIXES = ['conversations/', 'emails/', 'sources/', 'notes/', 'inbox/'];
 const ROLE_VERBS = new Set(['works_at', 'founded', 'invested_in', 'advises']);
 const ORG_SOURCE_TYPES = new Set(['company', 'fund', 'deal']);
-const NON_ENTITY_SUBJECT_TYPES = new Set([
-  ...TEMPORAL_OR_MEDIA_TYPES, ...DOCUMENT_TYPES,
+const NON_ENTITY_SUBJECT_ONLY_TYPES = [
+  'imessage', 'daily', 'weekly', 'podcast', 'podcast-episode', 'video', 'youtube-video',
+  'tweet', 'tweet-bundle', 'tweet-single', 'tweet-stub', 'tweet-thread', 'twitter-post',
+  'social-digest', 'social-digest-daily', 'social-digest-monthly', 'diary', 'trip',
+  'writing', 'article', 'blog-post', 'book', 'code', 'draft', 'essay',
+  'guide', 'memo', 'post-draft', 'ref', 'research', 'analysis', 'architecture', 'runbook',
   'concept', 'concept-stub', 'event', 'decision', 'reflection', 'synthesis', 'atom', 'question', 'rule',
+];
+const NON_ENTITY_SUBJECT_TYPES = new Set([
+  ...TEMPORAL_OR_MEDIA_TYPES, ...DOCUMENT_TYPES, ...NON_ENTITY_SUBJECT_ONLY_TYPES,
 ]);
-const NON_ENTITY_SUBJECT_PREFIXES = [...TEMPORAL_PREFIXES, ...DOCUMENT_PREFIXES];
+const NON_ENTITY_SUBJECT_PREFIXES = [...TEMPORAL_PREFIXES, ...DOCUMENT_PREFIXES, 'imessage/', 'writing/'];
 
 /** #6953: never employers. Shared with edge_contradictions' stored-edge admission; custom employer types stay allowed. */
 export const NON_EMPLOYER_TYPES: readonly string[] = [...TEMPORAL_OR_MEDIA_TYPES, 'person', ...DOCUMENT_TYPES];

@@ -4,7 +4,7 @@
  * skipped_segmented in both extractNerLinks and CLI --json output, while continuing
  * to link later pages and still propagating every non-segmented error.
  */
-import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { OperationError } from '../src/core/ops/contract.ts';
@@ -14,18 +14,6 @@ import type { BrainEngine } from '../src/core/engine.ts';
 
 const MB = 1024 * 1024;
 let engine: PGLiteEngine;
-
-beforeAll(async () => {
-  engine = new PGLiteEngine();
-  await engine.connect({});
-  await engine.initSchema();
-  await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
-  await engine.setConfig('pages.segmented_storage', 'on');
-}, 120_000);
-
-afterAll(async () => {
-  await engine.disconnect();
-});
 
 async function put(slug: string, type: string, title: string, body: string): Promise<void> {
   await engine.putPage(slug, {
@@ -38,21 +26,36 @@ async function put(slug: string, type: string, title: string, body: string): Pro
   });
 }
 
+beforeAll(async () => {
+  engine = new PGLiteEngine();
+  await engine.connect({});
+  await engine.initSchema();
+  await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+  await engine.setConfig('pages.segmented_storage', 'on');
+  await put('companies/acme-example', 'company', 'Acme Example', 'Acme Example builds widgets.');
+  const bigBody = Array.from({ length: Math.ceil((1.4 * MB) / 36) }, (_, i) => `Session line ${String(i).padStart(7, '0')}: Acme Example.`).join('\n');
+  const imported = await importFromContent(
+    engine,
+    'notes/aaa-segmented',
+    `---\ntitle: Big Segmented Note\ntype: note\n---\n${bigBody}\n`,
+    { sourceId: 'default', noEmbed: true },
+  );
+  if (imported.status !== 'imported') throw new Error(`seed import failed: ${imported.status}`);
+  await put('people/dana-example', 'person', 'Dana Example', 'Dana Example works at Acme Example.');
+}, 120_000);
+
+beforeEach(async () => {
+  await engine.executeRaw('DELETE FROM links');
+});
+
+afterAll(async () => {
+  await engine.disconnect();
+});
+
 describe('extractNerLinks segmented-page handling (#10926)', () => {
   test('skips a real segmented page (body_storage=segmented), reports skipped_segmented in API and CLI --json, and links later pages', async () => {
-    await put('companies/acme-example', 'company', 'Acme Example', 'Acme Example builds widgets.');
-    const bigBody = Array.from({ length: Math.ceil((1.4 * MB) / 36) }, (_, i) => `Session line ${String(i).padStart(7, '0')}: Acme Example.`).join('\n');
-    const imported = await importFromContent(
-      engine,
-      'notes/aaa-segmented',
-      `---\ntitle: Big Segmented Note\ntype: note\n---\n${bigBody}\n`,
-      { sourceId: 'default', noEmbed: true },
-    );
-    expect(imported.status).toBe('imported');
     const segRows = await engine.executeRaw<{ slug: string }>(`SELECT slug FROM pages WHERE body_storage='segmented'`);
     expect(segRows.map(r => r.slug)).toEqual(['notes/aaa-segmented']);
-
-    await put('people/dana-example', 'person', 'Dana Example', 'Dana Example works at Acme Example.');
 
     const dry = await extractNerLinks(engine, { dryRun: true });
     expect(dry.skipped_segmented).toBe(1);

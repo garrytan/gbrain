@@ -154,13 +154,20 @@ export function applyRankPriors(input: SearchResult[], query: string): SearchRes
   const value = (r: SearchResult) => (reranked ? r.rank_score ?? r.rerank_score! : r.score);
   // Pinned rows and (in a reranked list) rows without a rerank score keep their slots.
   const slots = stamped.map((r, i) => i).filter(i => !stamped[i].relational_pinned && (!reranked || Number.isFinite(stamped[i].rerank_score)));
-  // Unchanged rows keep their relative order (feedback and any later adjustment included); a demoted row moves
-  // down to before the first unchanged-or-placed row whose order value is below its own.
-  const seq = slots.filter(i => priors[i] === 1).map(i => ({ row: stamped[i], orig: i }));
+  // Unchanged rows keep their relative order (feedback and any later adjustment included); a demoted row never
+  // climbs above an unchanged row that ranked ahead of it, while multiple demoted rows still order by score.
+  const seq = slots.filter(i => priors[i] === 1).map(i => ({ row: stamped[i], orig: i, penalized: false }));
   for (const i of slots.filter(i => priors[i] !== 1)) {
     const v = value(stamped[i]);
-    const at = seq.findIndex(e => e.orig > i && value(e.row) < v);
-    seq.splice(at < 0 ? seq.length : at, 0, { row: stamped[i], orig: i });
+    let minPos = 0;
+    for (let j = seq.length - 1; j >= 0; j--) {
+      if (!seq[j].penalized && seq[j].orig < i) { minPos = j + 1; break; }
+    }
+    let at = seq.length;
+    for (let j = minPos; j < seq.length; j++) {
+      if (value(seq[j].row) < v) { at = j; break; }
+    }
+    seq.splice(at, 0, { row: stamped[i], orig: i, penalized: true });
   }
   slots.forEach((slot, n) => { stamped[slot] = seq[n].row; });
   return stamped;
