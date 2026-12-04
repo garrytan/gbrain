@@ -47,6 +47,13 @@ describe('the sweep rule', () => {
   });
 });
 
+describe('the name of a member in a type position', () => {
+  test('is no guard: BrainEngine[\'name\'] only borrows the member\'s type', () => {
+    const source = ["async function f(): ReturnType<BrainEngine['readThing']> {", "  return {} as Awaited<ReturnType<BrainEngine[\"listThing\"]>>;", '}', "const guarded = ['readQuoted'];"].join('\n');
+    expect([...guardedNames(source, ['readThing', 'listThing', 'readQuoted'])]).toEqual(['readQuoted']);
+  });
+});
+
 describe('the readers of the real tree', () => {
   const real = loadSweepInputs(ROOT);
 
