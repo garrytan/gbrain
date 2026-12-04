@@ -310,7 +310,10 @@ describeAddon('served hand reads with hostile scope arguments', () => {
       const args = encodeValue([['default', 'team']]);
       const DANA_CLAIM = { clientId: 'dana-client', sourceId: 'default', allowedSources: null };
       peer.send({ t: 'txn', id: 1, op: 'begin' });
-      const ref = (await peer.next()).value as string;
+      const begin = await peer.next();
+      // A failed begin would leave `txn` undefined, so the "held" frames would silently take the plain path.
+      const ref = begin.ok !== false && typeof begin.value === 'string' && begin.value.length > 0 ? begin.value : null;
+      expect(ref).not.toBeNull();
       const call = (extra: object) => ({ t: 'call', member: 'filterUnarchivedSourceIds', args, remote: true, ...extra });
       const got = {
         memberFrame: await answer(call({ claim: DANA_CLAIM })),
@@ -321,11 +324,15 @@ describeAddon('served hand reads with hostile scope arguments', () => {
         // The same member as a local owner call (not remote) does run: the counter sees a call.
         local: await answer({ ...call({}), remote: false }),
         localRuns: spy.mock.calls.length,
+        // The same member as a local call inside the held transaction runs too: the counter sees the held dispatch path.
+        localHeld: await answer({ ...call({ txn: ref }), remote: false }),
+        localHeldRuns: spy.mock.calls.length,
       };
       peer.send({ t: 'txn', id: 2, op: 'rollback', txn: ref });
-      await peer.next();
+      const rollback = await peer.next();
       const refused = 'engine_capability_missing';
-      expect(got).toEqual({ memberFrame: refused, memberHeld: refused, ownerFrame: refused, ownerHeld: refused, remoteRuns: 0, local: 'ok ["default","team"]', localRuns: 1 });
+      expect({ ...got, rollbackOk: rollback.ok !== false }).toEqual({ memberFrame: refused, memberHeld: refused, ownerFrame: refused, ownerHeld: refused, remoteRuns: 0,
+        local: 'ok ["default","team"]', localRuns: 1, localHeld: 'ok ["default","team"]', localHeldRuns: 2, rollbackOk: true });
     } finally { spy.mockRestore(); }
   });
 
