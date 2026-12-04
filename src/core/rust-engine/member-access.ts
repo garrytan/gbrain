@@ -175,7 +175,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'listLabelFactCandidates', 'listLabelledOnlyMemberIds', 'listLabelledPages', 'listLaterPersistenceRequests',
   'listLatestTakeGrades', 'listLegacyOriginPairs', 'listLexicalContestCandidates', 'listLifetimeClaimEvents',
   'listLifetimeCounters', 'listLinkCandidatePages', 'listLinkContexts', 'listLinkEndpointPages', 'listLinkIdsOnPage',
-  'listLinkPageMetadata', 'listLinkPageMetadataForSlugs', 'listLinkSources', 'listLiveChunksByIds',
+  'listLinkPageMetadata', 'listLinkPageMetadataForSlugs', 'listLinkSources', 'listLiveChunksByIds', 'listLocalWriters',
   'listLiveConceptMemberRevisions', 'listLiveDreamCycleLocks', 'listLiveDuplicateRows', 'listLiveEmbedSegments',
   'listLiveFencePageIds', 'listLiveGenerationItems', 'listLiveGenerationRetirements', 'listLiveLabelRows',
   'listLiveManagedSyncPassRows', 'listLiveOriginPages', 'listLivePageSourceIds', 'listLivePageSummaries',

@@ -3940,6 +3940,28 @@
         ],
         "flagOnScopes": []
       },
+      "listLocalWriters#before": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
+      "listLocalWriters#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
       "listMentionCandidatePages#all": {
         "flagOffLanes": [
           "pool"
@@ -10742,6 +10764,7 @@
         "listLiveTakesByIds": "none",
         "listLocalEditAdoptions": "none",
         "listLocalPathSources": "none",
+        "listLocalWriters": "none",
         "listLoopSuppressions": "none",
         "listMalformedReaderPages": "none",
         "listManagedPurgeCandidates": "none",

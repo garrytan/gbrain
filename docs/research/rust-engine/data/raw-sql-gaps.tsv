@@ -2429,14 +2429,14 @@ src/core/persistence/admin-lock.ts	48	executeRaw	writeWriterAdminLock	-	0	-	-	12
 src/core/persistence/admin-lock.ts	52	executeRaw	writeWriterAdminLock	-	0	-	-	126	200	-	
 src/core/persistence/admin-lock.ts	58	executeRaw	writeWriterAdminLock	-	0	-	-	126	200	-	
 src/core/persistence/admin-lock.ts	60	executeRaw	writeWriterAdminLock	-	0	-	-	126	200	-	
-src/core/persistence/administration.ts	75	executeRaw	registrationGrant	-	0	-	-	126	200	-	
+src/core/persistence/administration.ts	75	executeRaw	registrationGrant	-	0	-	-	126	200	local-writer	closed: the --source-ids check reads the active sources with the existing typed member listActiveSourceConfigs and filters them in TypeScript (branch rust-engine/local-writer-typed); served on Rust under the sources capability
 src/core/persistence/administration.ts	289	executeRaw	runPersistenceAdministration	-	0	-	-	126	200	-	
 src/core/persistence/administration.ts	297	executeRaw	runPersistenceAdministration	-	0	-	-	126	200	-	
-src/core/persistence/administration.ts	307	executeRaw	runPersistenceAdministration	-	0	-	-	126	200	-	
-src/core/persistence/administration.ts	326	executeRaw	runPersistenceAdministration	-	0	-	-	126	200	-	
-src/core/persistence/administration.ts	348	executeRaw	runPersistenceAdministration	-	0	-	-	126	200	-	
-src/core/persistence/administration.ts	408	executeRaw	runPersistenceAdministration	-	0	-	-	126	200	-	
-src/core/persistence/administration.ts	424	executeRaw	runPersistenceAdministration	-	0	-	-	126	200	-	
+src/core/persistence/administration.ts	307	executeRaw	runPersistenceAdministration	-	0	-	-	126	200	-	served: writer status reads its bindings and topology requests with the typed member readWriterStatusRows (line 313 at e1fc4ed130); no raw SQL at this site
+src/core/persistence/administration.ts	326	executeRaw	runPersistenceAdministration	-	0	-	-	126	200	-	served: writer status reads the shared-skills state with readSharedSkillsState (managed-mode.ts; line 328 at e1fc4ed130), which reads rustPersistenceBrainRows on Rust; no raw SQL at this site
+src/core/persistence/administration.ts	348	executeRaw	runPersistenceAdministration	-	0	-	-	126	200	-	served: the writer status row read is the typed member readWriterStatusRows (line 313 at e1fc4ed130); no raw SQL at this site
+src/core/persistence/administration.ts	408	executeRaw	runPersistenceAdministration	-	0	-	-	126	200	local-writer	closed: gbrain auth local-writer list reads the registrations with the new typed read member listLocalWriters (keyset id DESC, revoked rows included, never the credential hash; branch rust-engine/local-writer-typed); served on Rust under the persistence_journal capability
+src/core/persistence/administration.ts	424	executeRaw	runPersistenceAdministration	-	0	-	-	126	200	local-writer	closed: register without --replace reads the existing grant with the existing typed member readLocalWriterRow (branch rust-engine/local-writer-typed); served on Rust under the persistence_journal capability
 src/core/persistence/applied-watermark.ts	88	executeRaw	readWriteWatermark	-	0	-	-	126	200	-	
 src/core/persistence/applied-watermark.ts	92	executeRaw	readWriteWatermark	-	0	-	-	126	200	-	
 src/core/persistence/applied-watermark.ts	104	executeRaw	readCheckoutRoot	-	0	-	-	126	200	-	
@@ -2924,10 +2924,10 @@ src/core/persistence/hosted-repo.ts	112	executeRaw	planHostRepo	-	0	-	-	126	200	
 src/core/persistence/hosted-repo.ts	114	executeRaw	planHostRepo	-	0	-	-	126	200	-	
 src/core/persistence/hosted-repo.ts	143	executeRaw	planHostRepo	-	0	-	-	126	200	-	
 src/core/persistence/hosted-repo.ts	157	executeRaw	planHostRepo	-	0	-	-	126	200	-	
-src/core/persistence/identity.ts	351	executeRaw	rotateLocalWriter	try	0	-	-	126	200	-	
-src/core/persistence/identity.ts	356	executeRaw	rotateLocalWriter	try	0	-	-	126	200	-	
-src/core/persistence/identity.ts	358	executeRaw	rotateLocalWriter	try	0	-	-	126	200	-	
-src/core/persistence/identity.ts	404	executeRaw	revokeLocalWriter	-	0	-	-	126	200	-	
+src/core/persistence/identity.ts	351	executeRaw	rotateLocalWriter	try	0	-	-	126	200	C1	open: C1, sizing after local-writer lane (register --replace with a credential file; the lock, insert and revoke run in one engine.transaction)
+src/core/persistence/identity.ts	356	executeRaw	rotateLocalWriter	try	0	-	-	126	200	C1	open: C1, sizing after local-writer lane (register --replace with a credential file; the lock, insert and revoke run in one engine.transaction)
+src/core/persistence/identity.ts	358	executeRaw	rotateLocalWriter	try	0	-	-	126	200	C1	open: C1, sizing after local-writer lane (register --replace with a credential file; the lock, insert and revoke run in one engine.transaction)
+src/core/persistence/identity.ts	404	executeRaw	revokeLocalWriter	-	0	-	-	126	200	-	served: revokeLocalWriter calls the typed member revokeLocalWriterRow (line 405 at e1fc4ed130); gbrain auth local-writer revoke exits 0 on a Rust brain at e1fc4ed130; no raw SQL at this site
 src/core/persistence/import-deferral.ts	48	executeRaw	holdForImport	-	0	-	-	126	200	-	
 src/core/persistence/import-mutations.ts	174	executeRaw	readPending	-	0	-	-	126	200	9	
 src/core/persistence/import-mutations.ts	215	executeRaw	importPlanned	try	0	-	-	126	200	9	

@@ -20,7 +20,7 @@ import type * as OpenTwinsSql from '../engine-sql/open-twins.ts';
 import type * as OpenFactsScansSql from '../engine-sql/open-facts-scans.ts';
 import type * as PrivateLabelScansSql from '../engine-sql/private-label-scans.ts';
 import type * as FactsTrustSql from '../engine-sql/facts-trust.ts';
-import type { LocalWriterInsert, LocalWriterRow } from '../engine-sql/persistence-state.ts';
+import type { LocalWriterInsert, LocalWriterListRow, LocalWriterRow } from '../engine-sql/persistence-state.ts';
 import type { PageReadScope } from '../types.ts';
 import type * as ProjectionRebuildSql from '../engine-sql/projection-rebuild.ts';
 import type * as FactTextRepairSql from '../engine-sql/fact-text-repair.ts';
@@ -910,6 +910,8 @@ export interface FactsStatementMembers {
 
   /** One local writer registration row (lane, credential hash, grant ceiling, revoked_at), or undefined; `lock` reads it `FOR SHARE`. */
   readLocalWriterRow(id: string, opts?: { lock?: boolean }): Promise<LocalWriterRow | undefined>;
+  /** Local writer registrations by id descending, revoked ones included, before the `before` id; never the credential hash. */
+  listLocalWriters(opts: { before: string | null; limit: number }): Promise<LocalWriterListRow[]>;
 
   /** Registers a local writer unless its id or credential hash is already registered; true when this call inserted the row. */
   insertLocalWriterRow(row: LocalWriterInsert): Promise<boolean>;

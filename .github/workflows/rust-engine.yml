@@ -741,6 +741,24 @@ jobs:
       - name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
+      # gbrain auth local-writer list and register through writer administration and the CLI command, on all three
+      # engines: list pages by UUID order with revoked rows and no credential hash, register keeps one grant per lane and
+      # refuses an archived or unknown source. The parity job has no database, so the PostgreSQL arm runs here. Its own
+      # receipt lane, checked in the same step.
+      - name: Local writer list and register on PGLite, PostgreSQL and Rust
+        timeout-minutes: 10
+        shell: bash
+        env:
+          GBRAIN_TEST_RUST_ARM: '1'
+          GBRAIN_TEST_RUST_ADDON_REQUIRED: '1'
+          GBRAIN_TEST_REQUIRE_ALL_ENGINES: '1'
+          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/gbrain_test
+          GBRAIN_TEST_ALLOW_DATABASE_URL: '1'
+        run: |
+          set -euo pipefail
+          bash scripts/run-with-receipt.sh rust-local-writer-admin local-writer-admin -- bun test --timeout=200000 test/engine-parity/local-writer-admin.test.ts
+          bun scripts/require-executed-tests.ts "$RUNNER_TEMP/receipts" rust-local-writer-admin
       # The PGLite files seed and follow a PGLite primary with the real addon; the PostgreSQL files do the same
       # against the service container. Two receipt lanes, so the PostgreSQL half cannot pass on the PGLite half's receipt.
       # The seed's PG17 file uses the postgres17 service. shadow-seed-pieces runs its pgbouncer arm through the pgbouncer service,

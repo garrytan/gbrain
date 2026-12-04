@@ -26,6 +26,11 @@ export const managedModeRowsJson = trustedSql(MANAGED_MODE_ROWS_JSON_SQL);
 export interface LocalGrant { sourceIds: string[]; operations: string[] | null; scopes: string[]; slugPrefixes: string[] | null; }
 /** One `persistence_local_writers` row as the registration and verification checks read it. */
 export interface LocalWriterRow { lane: string; credential_hash: string; grant_ceiling: LocalGrant; revoked_at: unknown }
+/**
+ * One `persistence_local_writers` row as `gbrain auth local-writer list` prints it. It never carries `credential_hash`:
+ * the listing is administration output, and the hash stays with the registration and verification reads.
+ */
+export interface LocalWriterListRow { id: string; lane: string; grant_ceiling: LocalGrant; revoked_at: Date | null; created_at: Date }
 /** A local writer registration to insert; `credentialHash` is the sha256 of the credential and `grant` its ceiling. */
 export interface LocalWriterInsert { id: string; lane: string; credentialHash: string; grant: LocalGrant }
 
@@ -51,6 +56,15 @@ export async function readLocalWriterRow(exec: LegacyUnscopedRead, id: string, o
   const { rows: [row] } = await exec.run<LocalWriterRow>(
     sqlFragment`SELECT lane,credential_hash,grant_ceiling,revoked_at FROM persistence_local_writers WHERE id=${id}::uuid${opts.lock ? trustedSql(' FOR SHARE') : sqlFragment``}`);
   return row;
+}
+
+/**
+ * Local writer registrations by id descending, revoked ones included: the rows before the `before` id (every row when
+ * null), at most `limit`. The administration caller asks for one row past its page to learn whether a next page exists.
+ */
+export async function listLocalWriters(exec: LegacyUnscopedRead, opts: { before: string | null; limit: number }): Promise<LocalWriterListRow[]> {
+  return exec.executeRaw<LocalWriterListRow>(`SELECT id,lane,grant_ceiling,revoked_at,created_at FROM persistence_local_writers
+      WHERE ($1::uuid IS NULL OR id<$1::uuid) ORDER BY id DESC LIMIT $2`, [opts.before, opts.limit]);
 }
 
 /** Inserts a local writer registration unless one conflicts on its id or credential hash; true when this call inserted it. */
