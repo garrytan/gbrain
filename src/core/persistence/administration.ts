@@ -293,7 +293,7 @@ export async function runPersistenceAdministration(engine: BrainEngine, operatio
       remoteUrl:params.remote_url as string|undefined,createDirectory:params.create_directory as boolean|undefined,expiredOnly:params.expired_only as boolean|undefined});
     // #8982: a restore that re-federates names the remote-written pages without readers it makes no-grant readable.
     if (params.action !== 'restore' || params.dry_run === true || result.noop === true || params.source_id === 'default') return result;
-    const [restored] = await engine.executeRaw<{ config: unknown }>('SELECT config FROM sources WHERE id=$1', [source(params.source_id)]);
+    const restored = await engine.readSourceRow(source(params.source_id));
     const exposed = await (await import('../access/federation-exposure.ts')).remotePagesFederationExposesOrWarn(engine, source(params.source_id),
       (await import('../sources-load.ts')).isSourceFederated(restored?.config));
     return exposed ? { ...result, pages_exposed: exposed } : result;

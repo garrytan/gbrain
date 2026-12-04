@@ -2430,8 +2430,8 @@ src/core/persistence/admin-lock.ts	52	executeRaw	writeWriterAdminLock	-	0	-	-	12
 src/core/persistence/admin-lock.ts	58	executeRaw	writeWriterAdminLock	-	0	-	-	126	200	-	
 src/core/persistence/admin-lock.ts	60	executeRaw	writeWriterAdminLock	-	0	-	-	126	200	-	
 src/core/persistence/administration.ts	75	executeRaw	registrationGrant	-	0	-	-	126	200	-	
-src/core/persistence/administration.ts	289	executeRaw	runPersistenceAdministration	-	0	-	-	126	200	-	
-src/core/persistence/administration.ts	297	executeRaw	runPersistenceAdministration	-	0	-	-	126	200	C1	open: restore path raw SQL SELECT config FROM sources (line 294 at e1fc4ed130); owner C1, after embed-facts
+src/core/persistence/administration.ts	289	executeRaw	runPersistenceAdministration	-	0	-	-	126	200	admin-restore	closed: the restore tail reads the restored config with the existing typed member readSourceRow (branch rust-engine/admin-restore-typed); served on Rust under the sources capability
+src/core/persistence/administration.ts	297	executeRaw	runPersistenceAdministration	-	0	-	-	126	200	writer-failures	closed: the writer failures source check reads the source with the existing typed member readSourceRow (lane (c) rust-engine/writer-failures-typed-source b14b1d92a9, in rust-engine/main); served on Rust under the sources capability
 src/core/persistence/administration.ts	307	executeRaw	runPersistenceAdministration	-	0	-	-	126	200	-	
 src/core/persistence/administration.ts	326	executeRaw	runPersistenceAdministration	-	0	-	-	126	200	-	
 src/core/persistence/administration.ts	348	executeRaw	runPersistenceAdministration	-	0	-	-	126	200	-	
