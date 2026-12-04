@@ -91,6 +91,15 @@ pub struct VersionIdsQuery {
     pub ids: Vec<i64>,
 }
 
+/// `listVersionTrustTiers({ ids, writeOrigin })`: `write_origin` also returns each version's own stored write origin.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct VersionTiersQuery {
+    pub ids: Vec<i64>,
+    #[serde(default)]
+    pub write_origin: bool,
+}
+
 /// `listPageRefsByIds(ids)`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -213,7 +222,10 @@ impl Store {
             .map(|ids| ids.iter().map(String::as_str).collect());
         let mut pages: Vec<PageRecord> = Vec::new();
         for page in all_pages(&*read)? {
-            if page.deleted_at_us.is_some() || !always_load(&page.frontmatter) {
+            if page.deleted_at_us.is_some()
+                || !always_load(&page.frontmatter)
+                || crate::generations::page_marked(&*read, page.id)?
+            {
                 continue;
             }
             if sources
@@ -413,12 +425,19 @@ impl Store {
     }
 
     /// `listVersionTrustTiers`: the stored snapshot tier of each listed version, by id. An id no
-    /// version has answers nothing.
-    pub fn list_version_trust_tiers(&self, q: &VersionIdsQuery) -> Result<Vec<Value>> {
+    /// version has answers nothing. With `writeOrigin`, each row also carries the version's own
+    /// stored write origin (null when none was stamped).
+    pub fn list_version_trust_tiers(&self, q: &VersionTiersQuery) -> Result<Vec<Value>> {
         let read = self.read()?;
         Ok(listed_versions(&*read, &q.ids)?
             .into_iter()
-            .map(|v| json!({ "id": v.id, "trust_tier": TrustTier::stored(v.trust_tier.as_deref()).as_str() }))
+            .map(|v| {
+                let mut row = json!({ "id": v.id, "trust_tier": TrustTier::stored(v.trust_tier.as_deref()).as_str() });
+                if q.write_origin {
+                    row["write_origin"] = v.write_origin.unwrap_or(Value::Null);
+                }
+                row
+            })
             .collect())
     }
 

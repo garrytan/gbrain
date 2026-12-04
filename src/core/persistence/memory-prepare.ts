@@ -110,10 +110,8 @@ export async function prepareMemoryMutation(engine: BrainEngine, row: WriteReque
   const excludePrivate = await resolveExcludePrivatePages(engine, row.authority.remote === true);
   await assertFactNotWithdrawn(engine, row.source_id, input, { excludePrivate, remote: row.authority.remote === true });
   signal?.throwIfAborted();
-  // The first read is a typed keyed read (its rows ordered by key, as this statement orders them); the re-check under
-  // lock keeps the statement, for its FOR SHARE.
+  // Both reads are the typed keyed read; the re-check under lock asks it for FOR SHARE (a row lock on PGLite and Postgres).
   // The row order never reaches output: the two keys sort the same by byte and by locale, and the rows fold into one signature text.
-  const embeddingConfigSql = "SELECT key,value FROM config WHERE key IN ('embedding_model','embedding_dimensions') ORDER BY key";
   const observedEmbeddingConfig = embeddingConfigText(await readConfigRows(engine, EMBEDDING_CONFIG_KEYS));
   const { embedding, embedding_model, degraded } = await prepareFactEmbedding(input.fact, signal, await factEmbeddingDisabled(engine, config), clock?.deadlineAt);
   signal?.throwIfAborted();
@@ -159,7 +157,7 @@ export async function prepareMemoryMutation(engine: BrainEngine, row: WriteReque
   const widening = restatedOld ? { from: restatedOld.visibility, to: 'world' } : heldFor ? { from: 'private', to: 'world' } : null;
   const validate = async (tx: BrainEngine) => {
     await assertFactNotWithdrawn(tx, row.source_id, input, { excludePrivate, remote: row.authority.remote === true });
-    if (embedding && embeddingConfigText(await tx.executeRaw<{ key: string; value: string }>(`${embeddingConfigSql} FOR SHARE`)) !== observedEmbeddingConfig) conflict(row);
+    if (embedding && embeddingConfigText(await tx.getConfigValues(EMBEDDING_CONFIG_KEYS, { forShare: true })) !== observedEmbeddingConfig) conflict(row);
     const current = await decide(tx, true);
     if (candidateState(current) !== candidateState(decision)) conflict(row);
     if ((await lexical(tx))?.id !== lexicalOld?.id) conflict(row);

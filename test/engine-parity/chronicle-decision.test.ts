@@ -308,14 +308,18 @@ describe('the write-time chronicle decision', () => {
     const missingPageRow = await read('default', Number(page.id) + 1_000_000);
     const missingSource = await attempt('no-such-source', Number(page.id));
     const missingSourceRow = await read('no-such-source', Number(page.id));
-    // Both missing: PGLite and Postgres both report the source's key.
-    const bothMissing = await attempt('no-such-source', Number(page.id) + 1_000_000);
+    // Both missing: the refusal names one of the two keys. Which one is the order the brain's schema added them in (a
+    // migrated brain checks the source's key first; a fresh PGLite brain loads the dumped schema, which adds them by
+    // name, so the page's), and no engine promises it, so the case pins the code and that it names one of them.
+    const both = await attempt('no-such-source', Number(page.id) + 1_000_000);
+    const named = [violation('source_id'), violation('page_id')].some(v => JSON.stringify(v) === JSON.stringify(both));
+    const bothMissing = { code: 'code' in both ? both.code : null, namesOneOfTheKeys: named };
     await engine.softDeletePage('meetings/fk-example');
     const softDeleted = await attempt('default', Number(page.id));
     const out = { missingPage, missingPageRow, missingSource, missingSourceRow, bothMissing, softDeleted,
       stored: (await read('default', Number(page.id)))?.state ?? null };
     expect(out).toEqual({ missingPage: violation('page_id'), missingPageRow: null, missingSource: violation('source_id'), missingSourceRow: null,
-      bothMissing: violation('source_id'), softDeleted: { written: true }, stored: 'pending' });
+      bothMissing: { code: '23503', namesOneOfTheKeys: true }, softDeleted: { written: true }, stored: 'pending' });
     return out;
   });
 });

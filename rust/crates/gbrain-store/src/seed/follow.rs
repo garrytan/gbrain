@@ -620,6 +620,9 @@ impl<'a> Apply<'a> {
         if !self.deleted.is_empty() {
             drop_dependent_entries(tx, self.relation, &self.deleted)?;
         }
+        if self.relation == "guest_promotions" {
+            remove_core::sweep_marked_promotions(tx)?;
+        }
         self.result.unmapped_columns = self.unmapped.into_iter().collect();
         self.result.losses = self.losses.0;
         Ok(self.result)

@@ -92,10 +92,10 @@ export const countUnscannedTrustRows: Member<'countUnscannedTrustRows'> = (brain
   return storeCall({ member }, () => brain.countUnscannedTrustRows({ table: spec.table, afterId: spec.afterId, until: spec.until, tiers: [...spec.tiers] }));
 };
 
-export const listVersionTrustTiers: Member<'listVersionTrustTiers'> = (brain, ids) => {
+export const listVersionTrustTiers: Member<'listVersionTrustTiers'> = (brain, ids, opts) => {
   const member = 'listVersionTrustTiers';
   for (const id of ids) requireInteger(member, 'version id', id);
-  return storeCall({ member }, () => brain.listVersionTrustTiers({ ids: [...ids] }));
+  return storeCall({ member }, () => brain.listVersionTrustTiers({ ids: [...ids], writeOrigin: opts?.writeOrigin === true }));
 };
 
 export const listVersionReasonWriters: Member<'listVersionReasonWriters'> = (brain, ids) => {

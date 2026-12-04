@@ -22,6 +22,7 @@ use super::trgm::{TRGM_SIMILARITY_THRESHOLD, trgm_similarity, trigram_bytes};
 use crate::Store;
 use crate::cli_reads::pg_text::pg_lower;
 use crate::error::{Result, StoreError};
+use crate::generations::needs_rederive::page_marked;
 use crate::kv::KvRead;
 use crate::pages::{PageRecord, all_pages, read_page_by_id};
 use serde_json::{Value, json};
@@ -205,7 +206,7 @@ impl Store {
             let below = sim
                 .partial_cmp(&min_real)
                 .is_none_or(std::cmp::Ordering::is_lt);
-            if below || !sql_like(&page.slug, &pattern) {
+            if below || !sql_like(&page.slug, &pattern) || page_marked(&*read, page.id)? {
                 continue;
             }
             let better = match &best {

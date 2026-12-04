@@ -10,7 +10,7 @@ caller ran). The store answers from the page and version records the other famil
 
 | Member | Returns |
 | --- | --- |
-| `brain.readStoredPageHead(sourceId, slug)` | `{ type, trust_tier, title, frontmatter }` of the page at the slug in the source, a soft-deleted page too (the statement has no `deleted_at` filter), or null. A record the store never stamped reads `trust_tier` as `unknown`, the column default. A remote `put_page` unquotes a page's own quoted read against it |
+| `brain.readStoredPageHead(sourceId, slug)` | `{ id, type, trust_tier, title, frontmatter, body_storage }` of the page at the slug in the source, a soft-deleted page too (the statement has no `deleted_at` filter), or null. `body_storage` reads `inline` for a page that is not segmented. A record the store never stamped reads `trust_tier` as `unknown`, the column default. A remote `put_page` unquotes a page's own quoted read against it |
 | `brain.readVersionSourcePath(versionId, pageId)` | The version's `source_path` when the version belongs to the page, else null. A `revert_version` on an unclaimed rooted source whose current revision has no file is judged file-backed by it |
 
 The enforced member CLI (`GBRAIN_ENFORCED_MEMBER`, `src/cli/enforced-member.ts`) reads four more things around a write; the SQL is in the same

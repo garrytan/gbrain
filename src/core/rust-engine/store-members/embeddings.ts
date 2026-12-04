@@ -51,9 +51,10 @@ export const cosinesByChunkIds: StoreMember<[ids: number[], column: string, quer
   async (brain, ids, column, query) => {
     if (!COLUMN_NAME_REGEX.test(column)) throw new EmbeddingColumnNotRegisteredError(column, []);
     if (column !== 'embedding') refuseMember('cosinesByChunkIds', `column ${column}`);
-    const rows: { id: number; cosine: number }[] =
+    const rows: { id: number; cosine: number | null }[] =
       await storeCall({ member: 'cosinesByChunkIds' }, () => brain.cosinesByChunkIds(ids, Array.from(query)));
-    return new Map(rows.map((row) => [row.id, row.cosine]));
+    // JSON has no NaN, so the store sends a NaN cosine (0/0 when float32 squares add to 0) as null.
+    return new Map(rows.map((row) => [row.id, row.cosine ?? Number.NaN]));
   };
 
 export const countStaleChunks: StoreMember<[opts?: StaleChunkOpts], number> = async (brain, opts) => {

@@ -334,22 +334,35 @@ impl Store {
     /// `sumEmbedBackfillChars(sourceId, all)`: the characters (`length`) of live pages' chunks, only those with no
     /// vector unless `all`, and, unless `all`, of live pages with no chunk record at all: `length(compiled_truth) +
     /// length(timeline)`, which is NULL (not summed) when either column is NULL. `source_id` narrows both to one source.
-    /// With `all` the chunkless sum is not read and answers 0.
+    /// With `all` the chunkless sum is not read and answers 0. `wrapper_pages` lists, for each live page with a
+    /// contextual-retrieval mode and at least one counted chunk that is not `fenced_code`, `{ title, mode, wrappable }`
+    /// (the number of such chunks), so the caller can add the context wrapper those chunks are embedded with.
     pub fn sum_embed_backfill_chars(&self, source_id: Option<&str>, all: bool) -> Result<Value> {
         let read = self.read()?;
         let (mut chunk_chars, mut chunkless_chars) = (0u64, 0u64);
+        let mut wrapper_pages: Vec<Value> = Vec::new();
         for ctx in page_contexts(&*read)? {
             if ctx.page.deleted_at_us.is_some()
                 || source_id.is_some_and(|id| id != ctx.page.source_id)
             {
                 continue;
             }
-            chunk_chars += ctx
-                .chunks
-                .iter()
-                .filter(|c| all || !c.embed.has_vector())
+            let counted = || ctx.chunks.iter().filter(|c| all || !c.embed.has_vector());
+            chunk_chars += counted()
                 .map(|c| c.chunk_text.chars().count() as u64)
                 .sum::<u64>();
+            let wrappable = counted()
+                .filter(|c| c.chunk_source != "fenced_code")
+                .count();
+            if wrappable > 0
+                && let Some(mode) = crate::aliases::contextual_retrieval_mode(&*read, ctx.page.id)?
+            {
+                wrapper_pages.push(json!({
+                    "title": ctx.page.title,
+                    "mode": mode,
+                    "wrappable": wrappable,
+                }));
+            }
             if !all
                 && ctx.chunks.is_empty()
                 && let (Some(truth), Some(timeline)) = (
@@ -360,7 +373,11 @@ impl Store {
                 chunkless_chars += (truth.chars().count() + timeline.chars().count()) as u64;
             }
         }
-        Ok(json!({ "chunk_chars": chunk_chars, "chunkless_chars": chunkless_chars }))
+        Ok(json!({
+            "chunk_chars": chunk_chars,
+            "chunkless_chars": chunkless_chars,
+            "wrapper_pages": wrapper_pages,
+        }))
     }
 
     /// `readPageIsSegmented(pageId)`: whether the page (live or soft-deleted) keeps its body in segments.
@@ -460,5 +477,87 @@ impl Store {
             }
             Ok(json!({ "last_id": last_id, "checked": checked, "drifted": drifted }))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::chunks::{ChunkInput, UpsertChunksOptions};
+    use crate::pages::{PageInput, PutPageOptions};
+    use crate::test_support::store;
+    use serde_json::{Value, json};
+
+    fn page(store: &crate::Store, slug: &str, title: &str, chunks: Value, mode: Option<&str>) {
+        let input: PageInput = serde_json::from_value(
+            json!({ "type": "note", "title": title, "compiled_truth": "body text" }),
+        )
+        .unwrap();
+        let row = store
+            .put_page(
+                slug,
+                &input,
+                &serde_json::from_value::<PutPageOptions>(json!({ "index": false })).unwrap(),
+            )
+            .unwrap();
+        let (id, revision) = (
+            row["id"].as_u64().unwrap(),
+            row["knowledge_revision"].as_str().unwrap().to_string(),
+        );
+        store
+            .upsert_chunks(
+                slug,
+                &serde_json::from_value::<Vec<ChunkInput>>(chunks).unwrap(),
+                &UpsertChunksOptions {
+                    expected_revision: Some(revision),
+                    seal: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        if let Some(mode) = mode {
+            store
+                .write(|tx| crate::aliases::seed_cr_state(tx, id, mode.to_string(), None))
+                .unwrap();
+        }
+    }
+
+    #[test]
+    fn the_backfill_estimate_lists_a_page_with_a_mode_and_its_wrappable_chunks() {
+        let store = store();
+        let two = json!([
+            { "chunk_index": 0, "chunk_text": "abc", "model": "openai:m" },
+            { "chunk_index": 1, "chunk_text": "def", "model": "openai:m", "chunk_source": "fenced_code" },
+            { "chunk_index": 2, "chunk_text": "gh", "model": "openai:m" },
+        ]);
+        page(
+            &store,
+            "a/with-mode",
+            "With mode",
+            two.clone(),
+            Some("title"),
+        );
+        page(&store, "a/no-mode", "No mode", two, None);
+        page(
+            &store,
+            "a/fence-only",
+            "Fence only",
+            json!([{ "chunk_index": 0, "chunk_text": "xyz", "model": "openai:m", "chunk_source": "fenced_code" }]),
+            Some("title"),
+        );
+        let sums = store.sum_embed_backfill_chars(None, false).unwrap();
+        assert_eq!(sums["chunk_chars"], 8 + 8 + 3);
+        assert_eq!(
+            sums["wrapper_pages"],
+            json!([{ "title": "With mode", "mode": "title", "wrappable": 2 }])
+        );
+        // The same list under `all`, and none under a source with no pages.
+        assert_eq!(
+            store.sum_embed_backfill_chars(None, true).unwrap()["wrapper_pages"],
+            sums["wrapper_pages"]
+        );
+        assert_eq!(
+            store.sum_embed_backfill_chars(Some("nope"), false).unwrap()["wrapper_pages"],
+            json!([])
+        );
     }
 }

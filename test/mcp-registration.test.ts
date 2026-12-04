@@ -13,7 +13,7 @@ import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { defaultSurfaceKey, FULL_PROFILE, PLUGIN_SURFACE, profileFlags, registeredAdvertise, registeredSurface, registrationAdvertise, registrationProfile, sameProfile, STARTER_PROFILE, stdioServeArgv } from '../src/core/mcp-registration.ts';
+import { CORE_PROFILE, defaultSurfaceKey, FULL_PROFILE, PLUGIN_SURFACE, profileFlags, registeredAdvertise, registeredSurface, registrationAdvertise, registrationProfile, sameProfile, STARTER_PROFILE, stdioServeArgv } from '../src/core/mcp-registration.ts';
 import { harnessWiringEntry } from '../src/core/readiness.ts';
 import { hookLauncherPath } from '../src/core/setup/hook-launcher.ts';
 import { registerClaudeMcp, registerCodexMcp } from '../src/core/bootstrap/hooks.ts';
@@ -21,16 +21,18 @@ import { resolveSurfaceWithSource } from '../src/mcp/surface.ts';
 
 const BIN = '/opt/example/bin/gbrain';
 const ROOT = resolve(import.meta.dir, '..');
-const wiring = (h: 'claude-code' | 'codex' | 'opencode', surface?: 'verbs' | 'starter' | 'full', config?: any) =>
+const wiring = (h: 'claude-code' | 'codex' | 'opencode', surface?: 'verbs' | 'core' | 'starter' | 'full', config?: any) =>
   harnessWiringEntry({ transport: 'cli', harnesses: [h], lockOwner: null, gbrainBin: BIN, ...(surface ? { surface } : {}), ...(config ? { config } : {}) }).fix;
 
 describe('registrationProfile and stdioServeArgv', () => {
-  test('I1: Codex registers full; Claude Code, Hermes, opencode, OpenClaw and other hosts keep starter listing the verbs; plugins stay full', () => {
-    expect(registrationProfile('codex')).toEqual({ surface: 'full', advertise: null });
+  test('Codex registers core; Claude Code, Hermes, opencode, OpenClaw and other hosts keep starter listing the verbs; plugins stay full', () => {
+    expect(registrationProfile('codex')).toEqual({ surface: 'core', advertise: null });
     for (const h of ['claude-code', 'hermes', 'opencode', 'openclaw', 'other'] as const) expect(registrationProfile(h)).toEqual({ surface: 'starter', advertise: 'verbs' });
+    expect(CORE_PROFILE).toEqual({ surface: 'core', advertise: null });
     expect(STARTER_PROFILE).toEqual({ surface: 'starter', advertise: 'verbs' });
     expect(FULL_PROFILE).toEqual({ surface: 'full', advertise: null });
     expect(PLUGIN_SURFACE).toBe('full');
+    expect(stdioServeArgv(BIN, 'core')).toEqual([BIN, 'serve', '--surface', 'core']);
     expect(stdioServeArgv(BIN, 'starter')).toEqual([BIN, 'serve', '--surface', 'starter']);
     expect(stdioServeArgv(BIN, 'full')).toEqual([BIN, 'serve', '--surface', 'full']);
     expect(stdioServeArgv(BIN, null)).toEqual([BIN, 'serve']);
@@ -43,12 +45,12 @@ describe('registrationProfile and stdioServeArgv', () => {
     expect(registrationProfile('claude-code', { mcp: { default_surface_codex: 'starter' } })).toEqual(STARTER_PROFILE);
     expect(registrationProfile('claude-code', { mcp: { default_surface_claude_code: 'full' } })).toEqual(FULL_PROFILE);
     expect(registrationProfile('hermes', { mcp: { default_surface_hermes: 'full' } })).toEqual(FULL_PROFILE);
-    for (const widen of [false, 'false']) expect(registrationProfile('codex', { mcp: { allow_session_widen: widen } })).toEqual(STARTER_PROFILE);
+    for (const widen of [false, 'false']) expect(registrationProfile('codex', { mcp: { allow_session_widen: widen } })).toEqual(CORE_PROFILE);
     expect(registrationProfile('codex', { mcp: { allow_session_widen: false, default_surface_codex: 'full' } })).toEqual(FULL_PROFILE);
-    expect(registrationProfile('codex', { mcp: { allow_session_widen: true } })).toEqual(FULL_PROFILE);
-    expect(registrationProfile('codex', { mcp: { default_surface_codex: 'verbs' } })).toEqual(FULL_PROFILE);
+    expect(registrationProfile('codex', { mcp: { allow_session_widen: true } })).toEqual(CORE_PROFILE);
+    expect(registrationProfile('codex', { mcp: { default_surface_codex: 'verbs' } })).toEqual(CORE_PROFILE);
     expect(registrationProfile('opencode', { mcp: { default_surface_opencode: 'full' } })).toEqual(STARTER_PROFILE);
-    expect(registrationProfile('codex', null)).toEqual(FULL_PROFILE);
+    expect(registrationProfile('codex', null)).toEqual(CORE_PROFILE);
   });
 
   test('sameProfile and profileFlags compare and render what a registration writes', () => {
@@ -88,14 +90,15 @@ describe('registrationProfile and stdioServeArgv', () => {
 });
 
 describe('every stdio registration path builds from registrationProfile', () => {
-  test('readiness harness_wiring: Claude Code pins starter listing the verbs, Codex pins full; opencode runs bootstrap hooks', () => {
+  test('readiness harness_wiring: Claude Code pins starter listing the verbs, Codex pins core; opencode runs bootstrap hooks', () => {
     // #8426: Claude Code and Codex register through gbrain setup, which puts serve behind the hook launcher.
     expect(wiring('claude-code')?.argv).toEqual(['gbrain', 'setup', 'claude-code', '--no-hooks', '--gbrain-bin', BIN]);
     expect(wiring('codex')?.argv).toEqual(['gbrain', 'setup', 'codex', '--no-hooks', '--gbrain-bin', BIN]);
     expect(wiring('opencode')?.argv).toEqual(['gbrain', 'bootstrap', 'hooks', '--harness', 'opencode', '--no-hooks']);
     expect(wiring('claude-code')?.why).toContain(`${hookLauncherPath()} ${stdioServeArgv(BIN, 'starter', 'verbs').join(' ')}`);
-    expect(wiring('codex')?.why).toContain(`${hookLauncherPath()} ${stdioServeArgv(BIN, 'full').join(' ')}, every operation`);
+    expect(wiring('codex')?.why).toContain(`${hookLauncherPath()} ${stdioServeArgv(BIN, 'core').join(' ')}, the core memory tools`);
     expect(wiring('codex', undefined, { engine: 'pglite', mcp: { default_surface_codex: 'starter' } })?.why).toContain(`${stdioServeArgv(BIN, 'starter', 'verbs').join(' ')}`);
+    expect(wiring('codex', undefined, { engine: 'pglite', mcp: { default_surface_codex: 'full' } })?.why).toContain(`${stdioServeArgv(BIN, 'full').join(' ')}, every operation`);
   });
 
   test('init --surface reaches the readiness fix (the quickstart line and the first-run harness decision read it)', () => {
@@ -167,13 +170,14 @@ describe('S0: README, docs/mcp, INSTALL, BOOTSTRAP, push-context and the manifes
     ...readdirSync(join(ROOT, 'docs/mcp')).filter(f => f.endsWith('.md') && !f.endsWith('-CLI-PIN.md')).map(f => `docs/mcp/${f}`),
   ];
 
-  test('every `serve --surface <x>` in the install docs is its harness\'s registration surface (Codex and OpenClaw full, the rest starter)', () => {
+  test('every `serve --surface <x>` in the install docs is its harness\'s registration surface (Codex core, OpenClaw full, the rest starter)', () => {
     const offenders: string[] = [];
     for (const file of DOCS) {
       readFileSync(join(ROOT, file), 'utf8').split('\n').forEach((line, i) => {
-        const fullLine = /\bcodex\b|\bopenclaw\b/i.test(line);
-        for (const m of line.matchAll(/\bserve\b[^`\n|]*?--surface[\s=]+["']?(verbs|starter|full)\b/g)) {
-          if (m[1] !== STARTER_PROFILE.surface && !(fullLine && m[1] === registrationProfile('codex').surface)) offenders.push(`${file}:${i + 1}: ${line.trim()}`);
+        const codexLine = /\bcodex\b/i.test(line);
+        const openclawLine = /\bopenclaw\b/i.test(line);
+        for (const m of line.matchAll(/\bserve\b[^`\n|]*?--surface[\s=]+["']?(verbs|core|starter|full)\b/g)) {
+          if (m[1] !== STARTER_PROFILE.surface && !(codexLine && m[1] === registrationProfile('codex').surface) && !(openclawLine && m[1] === 'full')) offenders.push(`${file}:${i + 1}: ${line.trim()}`);
         }
       });
     }

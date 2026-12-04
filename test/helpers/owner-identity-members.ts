@@ -4,7 +4,10 @@
  * executeRaw reaches that identity step, and master's resolveOwnerHolders reads these members there. A member the
  * mock already defines stays.
  */
-const EMPTY_MEMBERS = ['readAccessMembers', 'listGoogleSourceMembers', 'listOwnerMemberLinks'] as const;
+const EMPTY_MEMBERS = [
+  'readAccessMembers', 'listGoogleSourceMembers', 'listOwnerMemberLinks',
+  'listSourceOwnerRecordRows', 'listSourceBoundMemberIds', 'listActiveDerivedOwnerEntities',
+] as const;
 
 export function withEmptyOwnerIdentityMembers<E extends object>(engine: E): E {
   const target = engine as Record<string, unknown>;

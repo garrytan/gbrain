@@ -11,6 +11,8 @@
 import type { BrainEngine } from '../engine.ts';
 import type { EffectiveDateSource, PageKind } from '../types.ts';
 import { isMissingSchemaObject } from '../utils.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { rederiveOwnerSql, rederiveRowIdSql } from '../facts/purge-schema.ts';
 
 type Raw = Pick<BrainEngine, 'executeRaw'>;
 
@@ -118,6 +120,8 @@ export interface MigrationPageColumns {
   sealed: boolean;
   /** Who wrote the page's live text (GST-4056), kept only while the stored author hash still names the text `contentHash` (the copier's source text); else null; absent from a store that keeps no author (the Rust store, rust/docs/store/seed.md). */
   content_author?: string | null;
+  /** The page's own timeline rows (those with no event page: event rows travel with `copyMigrationEventTimeline`), newest date first, as JSON; the Rust store composes it from `listStoredTimelineRows`. */
+  raw_timeline?: unknown;
 }
 
 /** The page's migration columns in any deletion state, or null for no such page. */
@@ -125,7 +129,9 @@ export async function readMigrationPageColumns(exec: Raw, slug: string, sourceId
   const [row] = await exec.executeRaw<MigrationPageColumns>(
     `SELECT page_kind,source_path,effective_date,effective_date_source,import_filename,source_kind,source_uri,ingested_via,ingested_at,
             CASE WHEN content_author_hash = content_hash AND content_hash = $3 THEN content_author END AS content_author,
-            text_projection_revision IS NOT DISTINCT FROM knowledge_revision AS sealed
+            text_projection_revision IS NOT DISTINCT FROM knowledge_revision AS sealed,
+            COALESCE((SELECT json_agg(json_build_object('date', te.date::text, 'source', te.source, 'summary', te.summary, 'detail', te.detail) ORDER BY te.date DESC, te.id DESC)
+                        FROM timeline_entries te WHERE te.page_id = pages.id AND te.event_page_id IS NULL), '[]'::json) AS raw_timeline
        FROM pages WHERE slug=$1 AND source_id=$2`, [slug, sourceId, contentHash]);
   return row ?? null;
 }
@@ -152,16 +158,81 @@ export async function listManualLinkTransitions(exec: Raw, slug: string, sourceI
 
 /**
  * Timeline rows of live pages: the set the copier carries (it copies live pages only, so a whole-table count warned
- * whenever a soft-deleted page still owned rows), so the verify step compares the same predicate on both sides. A
+ * whenever a soft-deleted page still owned rows), so the verify step compares the same predicate on both sides. An event
+ * row whose event page is soft-deleted is not copied (`copyMigrationEventTimeline`), so it is not counted either. A
  * schema without `deleted_at` throws; the verify callers treat that as "skip the parity check".
  */
 export const COPIED_TIMELINE_COUNT_SQL =
   `SELECT count(*)::text AS count
      FROM timeline_entries te
      JOIN pages p ON p.id = te.page_id
-    WHERE p.deleted_at IS NULL`;
+     LEFT JOIN pages ep ON ep.id = te.event_page_id
+    WHERE p.deleted_at IS NULL AND (te.event_page_id IS NULL OR ep.deleted_at IS NULL)`;
 
 export async function countLiveTimelineEntries(exec: Raw): Promise<number> {
   const [row] = await exec.executeRaw<{ count: string | number }>(COPIED_TIMELINE_COUNT_SQL);
   return Number(row?.count ?? 0);
+}
+
+/** A `needs_rederive` mark with the identity of the row it names: ids are reassigned by a copy, so a mark travels by that identity. */
+export interface MigrationRederiveMark {
+  derived_table: string; derived_id: string; source_id: string | null;
+  request_id: string | null; reason: string; marked_at: string;
+  page_slug: string | null; page_source_id: string | null;
+  tl_page_slug: string | null; tl_page_source_id: string | null;
+  tl_date: string | null; tl_summary: string | null; tl_source: string | null; tl_detail: string | null;
+  take_page_slug: string | null; take_page_source_id: string | null; take_row_num: number | null;
+  take_claim: string | null; take_kind: string | null; take_holder: string | null;
+  take_weight: number | string | null; take_since_date: string | null; take_until_date: string | null;
+  take_source: string | null; take_active: boolean | null;
+}
+
+/** A timeline row of a live page that has an event page, or a `life-chronicle:event:` source. */
+export interface MigrationEventTimelineRow {
+  page_slug: string; page_source_id: string; event_slug: string | null; event_source_id: string | null;
+  date: string; source: string; summary: string; detail: string | null; is_event: boolean; event_deleted: boolean;
+}
+
+/** What `readMigrationRederiveState` answers. */
+export interface MigrationRederiveState { marks: MigrationRederiveMark[]; events: MigrationEventTimelineRow[] }
+
+/**
+ * Every `needs_rederive` mark with the identity of its row (`copyMigrationNeedsRederive`) and the event and
+ * life-chronicle timeline rows of live pages (`copyMigrationEventTimeline`). Each mark lands under its row's own source
+ * (#10924: an older release filed a cross-source mark under the purged input's source); a `derived_id` that is not a row
+ * id never reaches a bigint cast. A schema before `needs_rederive` has no marks.
+ */
+export async function readMigrationRederiveState(exec: Raw): Promise<MigrationRederiveState> {
+  let marks: MigrationRederiveMark[] = [];
+  try {
+    marks = await exec.executeRaw<MigrationRederiveMark>(
+      `SELECT n.derived_table, n.derived_id, COALESCE(n.owner_source_id, n.source_id) AS source_id, n.request_id::text AS request_id, n.reason, n.marked_at::text AS marked_at,
+              p.slug AS page_slug, p.source_id AS page_source_id,
+              tep.slug AS tl_page_slug, tep.source_id AS tl_page_source_id,
+              te.date::text AS tl_date, te.summary AS tl_summary, te.source AS tl_source, te.detail AS tl_detail,
+              tp.slug AS take_page_slug, tp.source_id AS take_page_source_id, t.row_num AS take_row_num,
+              t.claim AS take_claim, t.kind AS take_kind, t.holder AS take_holder,
+              t.weight AS take_weight, t.since_date AS take_since_date, t.until_date AS take_until_date,
+              t.source AS take_source, t.active AS take_active
+         FROM (SELECT nr.*, ${rederiveRowIdSql('nr')} AS row_id, ${rederiveOwnerSql('nr')} AS owner_source_id FROM needs_rederive nr) n
+         LEFT JOIN pages p ON n.derived_table = 'pages' AND p.id = n.row_id
+         LEFT JOIN timeline_entries te ON n.derived_table = 'timeline_entries' AND te.id = n.row_id
+         LEFT JOIN pages tep ON tep.id = te.page_id
+         LEFT JOIN takes t ON n.derived_table = 'takes' AND t.id = n.row_id
+         LEFT JOIN pages tp ON tp.id = t.page_id AND tp.deleted_at IS NULL
+        ORDER BY n.derived_table COLLATE "C", n.derived_id COLLATE "C"`,
+    );
+  } catch (err) { // silent-read-ok: a schema before needs_rederive has no table to copy; any other read error throws
+    rethrowCapabilityRefusal(err);
+    const msg = err instanceof Error ? err.message : String(err);
+    if (!/relation ["']?(?:[^"'\s.]+\.)?needs_rederive["']? does not exist/i.test(msg)) throw err;
+  }
+  const events = await exec.executeRaw<MigrationEventTimelineRow>(
+    `SELECT p.slug AS page_slug, p.source_id AS page_source_id, ep.slug AS event_slug, ep.source_id AS event_source_id,
+            te.date::text AS date, te.source, te.summary, te.detail,
+            (te.event_page_id IS NOT NULL) AS is_event, (ep.deleted_at IS NOT NULL) AS event_deleted
+       FROM timeline_entries te JOIN pages p ON p.id = te.page_id LEFT JOIN pages ep ON ep.id = te.event_page_id
+      WHERE p.deleted_at IS NULL AND (te.event_page_id IS NOT NULL OR te.source LIKE 'life-chronicle:event:%')
+      ORDER BY te.id`);
+  return { marks, events };
 }

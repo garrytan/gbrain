@@ -11,6 +11,7 @@ import type { SourceWindow } from '../page-body/derivations.ts';
 import type { FactAttribution } from '../engine.ts';
 import type { FactVisibility } from '../facts/visibility.ts';
 import { AUDIT_ROW_SOURCES, NON_EXTRACTABLE_AUDIT_SOURCE, TERMINAL_AUDIT_SOURCE } from '../facts/audit-sources.ts';
+import { OWNER_MOVE_NOTE, OWNER_RELINK_NOTE } from '../facts/conversation-owner-guard.ts';
 import { retiredPageSql } from '../entities/resolve.ts';
 import { folderRestrictedSql } from '../search/private-visibility.ts';
 import { ACTIVE_UNLINKED_FACT_SQL, UNBACKED_FACT_SQL, derivedConversationFragment } from './fact-relink-writes.ts';
@@ -23,9 +24,11 @@ export type { SourceWindow } from '../page-body/derivations.ts';
 
 /** Context note the people promote writes on the facts it moves (people/moves.ts); a promoted fact carries its derived row like a relinked one. */
 export const PROMOTE_NOTE = 'entity promoted from candidate';
-/** The SQL predicate (on alias `f`) of a derived row the free conversation relink linked. */
+/** The SQL predicate (on alias `f`) of a derived row the free conversation relink or a people promote linked (never an owner relink or move). */
 export const RELINKED_DERIVED_ROW = `f.entity_slug IS NOT NULL AND (COALESCE(f.context, '') LIKE '%entity relinked from %'
-  OR COALESCE(f.context, '') LIKE '%${PROMOTE_NOTE} %')`;
+  OR COALESCE(f.context, '') LIKE '%${PROMOTE_NOTE} %')
+  AND COALESCE(f.context, '') NOT LIKE '%${OWNER_RELINK_NOTE}%'
+  AND COALESCE(f.context, '') NOT LIKE '%${OWNER_MOVE_NOTE}%'`;
 /** Context marker `gbrain repair conversation-labels` appends to the rows it retires. */
 export const LABEL_RETIRED_MARKER = 'retired: conversation-labels';
 

@@ -1471,14 +1471,14 @@ describe('engine parity: write journal', () => {
     return answers;
   });
 
-  parityTest('the idle probe sees a queued write and an effect, and an excluded root hides the write', {
+  parityTest('the idle probe sees a queued write and an effect, an excluded root hides the write and paused effects hide the effect', {
     methods: ['probeIdleWork', 'readSourceMembership', 'lockPersistenceCounters', 'insertWriteRequest', 'insertPublicationEffects', 'transactionDirect', 'declarePersistence'],
   }, async (engine) => {
     const incarnation = (await engine.readSourceMembership('default'))!.incarnation;
-    const spec = (excludedRoots: string[] = []) => ({ hostId: HOST, excludedRoots, publishing: false, retryingTopologies: [], laneRoots: [],
-      cursor: { after: { source_incarnation: incarnation, slug: '' }, highWater: null }, abandonedBefore: null, foregroundPriority: null });
-    const probe = async (excludedRoots?: string[]) => {
-      const row = await engine.probeIdleWork(spec(excludedRoots));
+    const spec = (excludedRoots: string[] = [], effectsPaused = false) => ({ hostId: HOST, excludedRoots, publishing: false, retryingTopologies: [], laneRoots: [],
+      cursor: { after: { source_incarnation: incarnation, slug: '' }, highWater: null }, abandonedBefore: null, foregroundPriority: null, effectsPaused });
+    const probe = async (excludedRoots?: string[], effectsPaused?: boolean) => {
+      const row = await engine.probeIdleWork(spec(excludedRoots, effectsPaused));
       return row && { work: row.work, projection_work: row.projection_work, projection_last: row.projection_last };
     };
     const empty = await probe();
@@ -1491,9 +1491,11 @@ describe('engine parity: write journal', () => {
         effects: [{ kind: 'withdrawal-mirror', data: { slugs: ['notes/parity'] } }] });
     });
     const effect = await probe([`db:${incarnation}`]);
-    const answers = { empty, queued, excluded, effect };
+    // Paused effects (a maintenance pass holds the effect worker off): the same queued effect is no work.
+    const effectPaused = await probe([`db:${incarnation}`], true);
+    const answers = { empty, queued, excluded, effect, effectPaused };
     const idle = { work: false, projection_work: false, projection_last: null };
-    expect(answers).toEqual({ empty: idle, queued: { ...idle, work: true }, excluded: idle, effect: { ...idle, work: true } });
+    expect(answers).toEqual({ empty: idle, queued: { ...idle, work: true }, excluded: idle, effect: { ...idle, work: true }, effectPaused: idle });
     return answers;
   });
 

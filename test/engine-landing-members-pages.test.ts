@@ -681,7 +681,7 @@ describe('valid-time and as-of reads', () => {
     const [first, second] = [await version(owner.id, { body: 'Version one.', title: 'Title one', revision: stale }), await version(owner.id, { body: 'Version two.', title: 'Title two', revision: stale })];
     expect(await engine.readPageVersionEdition({ pageId: owner.id, versionId: first })).toEqual({
       id: first, title: 'Title one', type: 'note', tags: ['a', 'b'], frontmatter: {}, compiled_truth: 'Version one.', timeline: null,
-      revision: stale, body_storage: 'inline', body_generation: null,
+      revision: stale, body_storage: 'inline', body_generation: null, write_origin: null,
     });
     expect(await engine.readPageVersionEdition({ pageId: owner.id, versionId: second })).toMatchObject({ id: second, compiled_truth: 'Version two.' });
     expect(await engine.readPageVersionEdition({ pageId: owner.id + 1, versionId: first })).toBeNull();

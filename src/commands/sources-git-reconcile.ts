@@ -24,6 +24,7 @@ import { OperationError } from '../core/ops/contract.ts';
 import { classifyItemFailure, type ClassifiedItemFailure } from '../core/item-failure.ts';
 import { existingHostIdFor } from '../core/persistence/identity.ts';
 import { getWorktreeBinding, managedPersistenceEnabled } from '../core/persistence/ownership.ts';
+import { belongsToGitCheckout, isOwnGitCheckoutRoot } from '../core/persistence/root-registry.ts';
 import { REFRESH_PUBLISH_DIVERGED_KEY, publishOptedOut, refreshWorktree } from '../core/persistence/worktree-refresh.ts';
 import { listSources } from '../core/sources-ops.ts';
 
@@ -98,7 +99,9 @@ export async function reconcileSources(engine: BrainEngine, opts: ReconcileOptio
     const binding = managed ? await getWorktreeBinding(engine, source.id, existingHostIdFor(engine)) : null;
     if (managed && !binding) continue;
     const root = binding?.local_path ?? source.local_path!;
-    if (!existsSync(root) || classifyGitCheckout(root) === 'not_git') continue;
+    if (!existsSync(root)) continue;
+    const checkout = classifyGitCheckout(root);
+    if (checkout === 'not_git' || checkout !== 'unknown' && (binding ? !isOwnGitCheckoutRoot(root) : !belongsToGitCheckout(root))) continue;
     const top = gitTopLevel(root) ?? realpathSync(root);
     sharers.set(top, [...(sharers.get(top) ?? []), source.id]);
     if (!listed.includes(source) || (!explicit && isSyncDisabledConfig(configs.get(source.id)))) continue;

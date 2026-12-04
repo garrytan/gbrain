@@ -73,6 +73,8 @@ pub struct RestoreArgs {
 struct Params<'a> {
     second: Option<&'a str>,
     third: Option<&'a str>,
+    /// The ids of `f.id = ANY($2::bigint[])` (the `ids` shape): `$2` is a JSON array of integers.
+    ids: BTreeSet<u64>,
 }
 
 /// The `where` shapes, in the order of `REKEY_WHERE_SHAPES`: whether row `f` moves.
@@ -106,6 +108,7 @@ fn moves(
         "page_live" => {
             equal(f.source_markdown_slug.as_deref(), p.third) && f.expired_at_us.is_none()
         }
+        "ids" => p.ids.contains(&f.id),
         other => {
             return Err(StoreError::invalid(format!(
                 "{op}: rekey move is not one of the supported shapes: where {other}"
@@ -114,13 +117,14 @@ fn moves(
     })
 }
 
-const WHERE_SHAPES: [&str; 6] = [
+const WHERE_SHAPES: [&str; 7] = [
     "entity_unfenced",
     "unbacked_id",
     "entity_off_page",
     "entity",
     "page",
     "page_live",
+    "ids",
 ];
 const TARGET_SHAPES: [&str; 3] = ["own", "param3", "param2"];
 
@@ -212,9 +216,21 @@ impl Store {
     pub fn list_rekey_losers(&self, a: &RekeyArgs) -> Result<Vec<Value>> {
         const OP: &str = "listRekeyLosers";
         no_nul(OP, &[("sourceId", a.source_id.as_str())])?;
+        let ids = match (a.where_shape.as_str(), a.params.0.as_deref()) {
+            ("ids", Some(text)) => id_set(
+                OP,
+                &serde_json::from_str::<Vec<f64>>(text).map_err(|_| {
+                    StoreError::invalid(format!(
+                        "{OP}: malformed array literal: the ids of an ids move are a JSON array of integers"
+                    ))
+                })?,
+            )?,
+            _ => BTreeSet::new(),
+        };
         let params = Params {
             second: a.params.0.as_deref(),
             third: a.params.1.as_deref(),
+            ids,
         };
         for text in [params.second, params.third].into_iter().flatten() {
             no_nul(OP, &[("params", text)])?;

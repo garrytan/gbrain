@@ -163,16 +163,21 @@ fn least_scale(kept: Jsonb) -> String {
     walk(kept).text()
 }
 
+/// Whether jsonb number text `text` is serde_json's own spelling of the number it reads as
+/// (`1.0`, `100`, `4815162342.0`): a record written without kept text may hold it, so it is not
+/// Postgres's text of the number. `1.00` and `0.00` are not: serde_json never writes them.
+pub(crate) fn serde_spelling(text: &str) -> bool {
+    serde_json::from_str::<Number>(text).ok().is_some_and(|n| {
+        rereads_as_itself(&n) && pg_jsonb::parse(&n.to_string()).is_some_and(|n| n.text() == text)
+    })
+}
+
 /// `kept` with each number serde_json could have written as JSON null, so no value takes its
 /// digits: its text is serde's spelling of the number it reads as (`1.0`, `100`, `4815162342.0`).
 fn without_serde_numbers(kept: Jsonb) -> Jsonb {
     match kept {
         Jsonb::Number(text) => {
-            let serde_spelling = serde_json::from_str::<Number>(&text).ok().is_some_and(|n| {
-                rereads_as_itself(&n)
-                    && pg_jsonb::parse(&n.to_string()).is_some_and(|n| n.text() == text)
-            });
-            if serde_spelling {
+            if serde_spelling(&text) {
                 Jsonb::Null
             } else {
                 Jsonb::Number(text)

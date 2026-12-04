@@ -108,6 +108,7 @@ test/concept-rebuild-holds-unmanaged-9653.test.ts
 test/concept-rebuild-purge-9653.test.ts
 test/concept-rebuild-races-9653.test.ts
 test/concept-rename-history-gst2687.test.ts
+test/config-values-for-share.test.ts
 test/connector-replacement-retire.test.ts
 test/consolidate-fenced-close-reimport.test.ts
 test/consolidate-same-instant-6023.test.ts
@@ -255,6 +256,7 @@ test/engine-parity/database-only-page-checks.test.ts
 test/engine-parity/decide-proposals.test.ts
 test/engine-parity/decide-store.test.ts
 test/engine-parity/delegated-grant.test.ts
+test/engine-parity/delete-page-if-unchanged.test.ts
 test/engine-parity/delete-page.test.ts
 test/engine-parity/derivation-inputs.test.ts
 test/engine-parity/derivation-purge-record.test.ts
@@ -282,6 +284,7 @@ test/engine-parity/effect-scans.test.ts
 test/engine-parity/embed-stale-work.test.ts
 test/engine-parity/embedding-catalog.test.ts
 test/engine-parity/embedding-install.test.ts
+test/engine-parity/enclosed-plain-root.test.ts
 test/engine-parity/enforced-member-reads.test.ts
 test/engine-parity/entity-anchor-reads.test.ts
 test/engine-parity/entity-basename.test.ts
@@ -442,6 +445,7 @@ test/engine-parity/migrate-embeddings-usage.test.ts
 test/engine-parity/migrate-engine-source.test.ts
 test/engine-parity/mirror-read-only-flag.test.ts
 test/engine-parity/mixed-set-forwarding.test.ts
+test/engine-parity/needs-rederive-pages.test.ts
 test/engine-parity/notifier-freshness.test.ts
 test/engine-parity/notifier-resident.test.ts
 test/engine-parity/notifier.test.ts
@@ -684,6 +688,7 @@ test/engine-parity/unrestricted-member-page-reads.test.ts
 test/engine-parity/valid-time-member-reads.test.ts
 test/engine-parity/vector-candidate-window.test.ts
 test/engine-parity/vector-options.test.ts
+test/engine-parity/vector-score-order.test.ts
 test/engine-parity/version-preimage.test.ts
 test/engine-parity/versions-raw.test.ts
 test/engine-parity/volunteer-events.test.ts
@@ -752,6 +757,7 @@ test/facts-future-valid-from-gst3170.test.ts
 test/facts-home-review-gst2492.test.ts
 test/facts-insert-guards-7105.test.ts
 test/facts-publication-large-fence-6898.test.ts
+test/facts-relink-owner-gst3216.test.ts
 test/facts-subject-infer-10895.test.ts
 test/facts-subject-infer-7405.test.ts
 test/facts-unknown-event-date-10288.test.ts
@@ -837,6 +843,7 @@ test/hold-page-id-postgres.test.ts
 test/holding-page-saves-gst2497.test.ts
 test/holding-read-transient-gst2667.test.ts
 test/hosted-repo-g7b2.test.ts
+test/identity-backfill-gst3216.test.ts
 test/ignored-privacy-labels.test.ts
 test/imessage-owned-folder.test.ts
 test/import-file-result-callback-gbra130.test.ts
@@ -1035,6 +1042,7 @@ test/mirror-keep-deleted.test.ts
 test/mirror-readonly-write-through-7098.test.ts
 test/moved-pages-gst2584.test.ts
 test/n3-sql-move-parity.test.ts
+test/needs-rederive-migration-order.test.ts
 test/notifier-passed-freshness-marker-7941.test.ts
 test/notifier-retry-unwatched-gst2515.test.ts
 test/notifier-sync-disabled-gst2515.test.ts
@@ -1239,6 +1247,7 @@ test/provenance-stamps-7873.test.ts
 test/publish-redact-unpushed-gst2988.test.ts
 test/purge-age-coordinated.test.ts
 test/purge-context-facts-8859.test.ts
+test/purge-cross-source-rederive-10924.test.ts
 test/purge-expires-page-facts.test.ts
 test/purge-fact.test.ts
 test/purge-global-marker.test.ts
@@ -1337,6 +1346,10 @@ test/rust-generation-publish.test.ts
 test/rust-generation-repair.test.ts
 test/rust-generation-scrub.test.ts
 test/rust-init-db-only.serial.test.ts
+test/rust-init-embedding-width.serial.test.ts
+test/rust-init-first-run-migrations.serial.test.ts
+test/rust-remember-embedding-config.serial.test.ts
+test/rust-writer-failures-source-check.serial.test.ts
 test/salience-enrich-parity.test.ts
 test/schema-missing-tables.test.ts
 test/schema-replay-deadlock-6143.test.ts
@@ -1344,6 +1357,7 @@ test/scripts/test-stress-postgres.test.ts
 test/search-during-upgrade-rebuild-9192.test.ts
 test/search-entity-facts-eligibility.test.ts
 test/search-keyword-evidence-label-gbra449.test.ts
+test/search-operator-meeting-quote.test.ts
 test/search-read-keyword-bound.test.ts
 test/search-remote-page-cap.test.ts
 test/search-transcript-quote-8384.test.ts
@@ -1390,6 +1404,7 @@ test/source-purge-stranded-pages-7072.test.ts
 test/source-resolver-null-path.test.ts
 test/source-retire-missing-checkout.test.ts
 test/source-row-diagnostics.test.ts
+test/sources-add-owner-marker-a7.test.ts
 test/sources-git-reconcile.test.ts
 test/sources-resolve-path.test.ts
 test/speaker-owner-connectors.test.ts

@@ -24,6 +24,7 @@ use crate::Store;
 use crate::cli_reads::pg_text::pg_lower;
 use crate::error::Result;
 use crate::facts::{PrivacyPolicy, page_hidden};
+use crate::generations::needs_rederive::page_marked;
 use crate::keyword::parser::is_alnum_char;
 use crate::kv::KvRead;
 use crate::pages::{PageRecord, all_pages, read_page_by_id};
@@ -194,7 +195,8 @@ pub(super) fn in_scope(
         return Ok(false);
     }
     if live
-        && (page.deleted_at_us.is_some()
+        && (page_marked(read, page.id)?
+            || page.deleted_at_us.is_some()
             || page.frontmatter.contains_key(QUARANTINE_KEY)
             || sources.archived(&page.source_id)? != Some(false))
     {
@@ -436,7 +438,7 @@ fn top_counted(read: &dyn KvRead, id: u64) -> Result<bool> {
     let Some(page) = read_page_by_id(read, id)? else {
         return Ok(false);
     };
-    if page.deleted_at_us.is_some() || served(&page) {
+    if page.deleted_at_us.is_some() || served(&page) || page_marked(read, page.id)? {
         return Ok(false);
     }
     let Some(archived) = read_source(read, &page.source_id)?.map(|s| s.archived) else {

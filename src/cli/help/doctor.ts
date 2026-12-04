@@ -4,7 +4,7 @@ import type { CliHelpSpec } from '../command-table.ts';
 export const help: CliHelpSpec = {
   summary: 'Check brain health; preview and run remediation.',
   usage: [
-    'gbrain doctor [--fast] [--json] [--fix [--dry-run]] [--scope=brain] [--source <id>] [--no-migrate] [--locks]',
+    'gbrain doctor [--verbose] [--fast] [--json] [--fix [--dry-run]] [--scope=brain] [--source <id>] [--no-migrate] [--locks]',
     'gbrain doctor --tier ops|quick|standard|deep [--budget-ms <n>] [--json]',
     'gbrain doctor --only <check>[,<check>…] [--tier ops] [--json]',
     'gbrain doctor --priority p0|hygiene|all [--tier <t>] [--json]',
@@ -14,6 +14,7 @@ export const help: CliHelpSpec = {
     '              [--max-jobs <n>] [--no-embed] [--dry-run] [--resume [<plan_hash>]] [--json]',
   ].join('\n'),
   flags: [
+    { name: '--verbose', type: 'boolean', desc: 'List every passing, info, and skipped check on local brains instead of the default summary of failures and warnings.' },
     { name: '--json', type: 'boolean', desc: 'Print one JSON document (checks, score, findings) on stdout.' },
     { name: '--only', type: 'string', desc: 'Read-only: run just the named checks (comma-separated or repeated; no migrations). The usual fix.verify. An unknown name exits 2 with the valid list.' },
     { name: '--alert', type: 'boolean', desc: 'What an agent cron pages on: runs only the page-class checks (database, writes, migrations, builds, sync and maintenance stalls, corrupt rows, schema exposure, paid-loop breaker), fresh, under a 30 s budget, and exits 0 (alert none), 17 (act: alert.items carry each fix) or 18 (unknown: a page-class check did not run fresh; alert.consecutive_unknown counts the runs in a row). Read-only. With --tier, grades that tier\'s full run instead.' },

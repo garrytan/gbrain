@@ -14,7 +14,7 @@ import {
   privateFactFilterForCaller, privatePagesFilterForCaller, privateTimelineEventFilterForCaller,
   privateTimelineEventFilterFragment, remoteReadFloorSql,
 } from '../search/private-visibility.ts';
-import { pageEligibleSql, projectionEligibleSql } from '../eligibility/sql.ts';
+import { pageEligibleSql, projectionEligibleSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
 
 /** The read eligibility a brief read applies (absent admits every row). */
@@ -49,7 +49,7 @@ export async function readBriefMeetingPages(raw: EngineRawRead, sourceIds: reado
   eligibility?: ReadEligibility): Promise<BriefMeetingPageRow[]> {
   const { text, params } = renderFragment(sqlFragment`SELECT p.slug, p.source_id, p.frontmatter->>'start' AS start, p.frontmatter->'attendees' AS attendees, p.frontmatter->>'account' AS account
        FROM pages p
-      WHERE p.deleted_at IS NULL AND p.type = 'meeting' AND p.source_id = ANY(${[...sourceIds]}::text[])
+      WHERE p.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'p'))} AND p.type = 'meeting' AND p.source_id = ANY(${[...sourceIds]}::text[])
         AND p.frontmatter->>'start' >= ${startFrom} AND p.frontmatter->>'start' <= ${startTo}
         AND ${trustedSql(remoteReadFloorSql('p'))} AND ${trustedSql(pageEligibleSql('p', eligibility))}`);
   return raw<BriefMeetingPageRow>(text, params);
@@ -59,7 +59,7 @@ export async function readBriefMeetingPages(raw: EngineRawRead, sourceIds: reado
 export async function readBriefEmailAliasPages(raw: EngineRawRead, sourceId: string, emails: readonly string[],
   eligibility?: ReadEligibility): Promise<BriefEmailAliasPageRow[]> {
   const { text, params } = renderFragment(sqlFragment`SELECT a.alias_norm, p.slug, p.title, p.type FROM page_aliases a
-       JOIN pages p ON p.source_id = a.source_id AND p.slug = a.slug AND p.deleted_at IS NULL
+       JOIN pages p ON p.source_id = a.source_id AND p.slug = a.slug AND p.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'p'))}
       WHERE a.source_id = ${sourceId} AND a.alias_norm = ANY(${[...emails]}::text[])
         AND ${trustedSql(remoteReadFloorSql('p'))} AND ${trustedSql(pageEligibleSql('p', eligibility))}`);
   return raw<BriefEmailAliasPageRow>(text, params);
@@ -82,7 +82,7 @@ export async function readBriefEditPage(raw: EngineRawRead, sourceId: string, sl
   const { text, params } = renderFragment(sqlFragment`SELECT p.id, CASE WHEN octet_length(p.compiled_truth) + octet_length(COALESCE(p.timeline, '')) <= ${maxBytes} THEN p.compiled_truth END AS compiled_truth,
             p.timeline, p.trust_tier, p.write_origin
        FROM pages p
-      WHERE p.source_id = ${sourceId} AND p.slug = ${slug} AND p.deleted_at IS NULL
+      WHERE p.source_id = ${sourceId} AND p.slug = ${slug} AND p.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'p'))}
         AND ${trustedSql(privacy)}
         AND ${trustedSql(pageEligibleSql('p', opts.eligibility))}`);
   const [row] = await raw<BriefEditPageRow & { id: number | string }>(text, params);
@@ -111,7 +111,8 @@ export async function readBriefPageVersions(raw: EngineRawRead, pageId: number, 
   if (!Number.isFinite(limit) || !Number.isInteger(limit) || limit < 1) throw new RangeError(`readBriefPageVersions: limit must be a positive integer, got ${limit}`);
   const { text, params } = renderFragment(sqlFragment`SELECT v.id, CASE WHEN octet_length(v.compiled_truth) + octet_length(COALESCE(v.timeline, '')) <= ${maxBytes} THEN v.compiled_truth END AS compiled_truth,
               v.timeline, v.snapshot_at, v.is_deleted
-         FROM page_versions v WHERE v.page_id = ${pageId} AND v.snapshot_at >= ${since}::timestamptz
+         FROM page_versions v JOIN pages p ON p.id = v.page_id AND ${trustedSql(rederiveHiddenSql('pages', 'p'))}
+        WHERE v.page_id = ${pageId} AND v.snapshot_at >= ${since}::timestamptz
         ORDER BY v.id DESC LIMIT ${trustedSql(`${limit}`)}`);
   const rows = await raw<Omit<BriefPageVersionRow, 'id' | 'snapshot_at'> & { id: number | string; snapshot_at: string | Date }>(text, params);
   return rows.map(r => ({ ...r, id: Number(r.id), snapshot_at: new Date(r.snapshot_at) }));

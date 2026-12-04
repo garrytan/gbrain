@@ -7,7 +7,8 @@
 import type { Recipe } from './types.ts';
 import { resolveRecipe } from './model-resolver.ts';
 import { truncateUtf8 } from '../text-safe.ts';
-import { sendableEmbeddingInputs } from './embedding-guard.ts';
+import { degenerateEmbeddingReason, EmbeddingZeroNormError, sendableEmbeddingInputs } from './embedding-guard.ts';
+import { BudgetExhausted, type BudgetAdmission, type BudgetEstimate, type BudgetReservation, type BudgetTracker } from '../budget/budget-tracker.ts';
 
 /** Per-input character cap applied before any embedding request. */
 export const EMBED_MAX_CHARS = 8000;
@@ -130,6 +131,128 @@ export function embedRequestCeilings(texts: ReadonlyArray<string>, modelStr: str
   if (!sent.length) return [];
   return planEmbedRequests(sent.map(i => truncated[i]!), recipe, safety, envMaxBatchTokens)
     .map(batch => embedRequestMaxInputTokens(batch, recipe, parsed.modelId));
+}
+
+/** Completed prefix vectors (and any degenerate-vector refusal seen before the cap) carried across a mid-batch BudgetExhausted stop. */
+export interface PartialEmbedProgress {
+  vectors: (Float32Array | null)[];
+  completed: number;
+  refused?: EmbeddingZeroNormError;
+}
+
+const PARTIAL_SLICE_SYM = Symbol.for('gbrain.partialEmbedSlice');
+const PARTIAL_PROGRESS_SYM = Symbol.for('gbrain.partialEmbedProgress');
+
+function readPartialSlice<T>(error: unknown): T[] | undefined {
+  return error && typeof error === 'object' ? ((error as Record<symbol, unknown>)[PARTIAL_SLICE_SYM] as T[] | undefined) : undefined;
+}
+
+function attachPartialSlice<T>(error: unknown, vectors: T[]): void {
+  if (error && typeof error === 'object' && vectors.length > 0) {
+    Object.defineProperty(error, PARTIAL_SLICE_SYM, { value: vectors, configurable: true, writable: true });
+  }
+}
+
+export function attachPartialEmbedProgress(error: unknown, progress: PartialEmbedProgress): void {
+  if (error && typeof error === 'object' && (progress.completed > 0 || progress.refused)) {
+    Object.defineProperty(error, PARTIAL_PROGRESS_SYM, { value: progress, configurable: true, writable: true });
+  }
+}
+
+export function readPartialEmbedProgress(error: unknown): PartialEmbedProgress | undefined {
+  return error && typeof error === 'object' ? ((error as Record<symbol, unknown>)[PARTIAL_PROGRESS_SYM] as PartialEmbedProgress | undefined) : undefined;
+}
+
+/** Split a sub-batch across input boundaries, preserving already-paid prefix vectors if the second half hits BudgetExhausted. */
+export async function splitEmbedHalf<T>(texts: string[], runHalf: (slice: string[]) => Promise<T[]>): Promise<T[]> {
+  const mid = Math.ceil(texts.length / 2);
+  const first = await runHalf(texts.slice(0, mid));
+  try {
+    return [...first, ...await runHalf(texts.slice(mid))];
+  } catch (error) {
+    if (error instanceof BudgetExhausted) {
+      const nested = readPartialSlice<T>(error);
+      attachPartialSlice(error, nested ? [...first, ...nested] : first);
+    }
+    throw error;
+  }
+}
+
+/** Run planned embedding batches in order, attaching screened partial vectors (and any earlier degenerate refusals) if a cap stops mid-call. */
+export async function runAdmittedEmbedBatches(
+  batches: string[][],
+  totalInputs: number,
+  sent: number[],
+  model: string,
+  runSubBatch: (batch: string[]) => Promise<Float32Array[]>,
+): Promise<Float32Array[]> {
+  const allEmbeddings: Float32Array[] = [];
+  for (const batch of batches) {
+    try {
+      allEmbeddings.push(...await runSubBatch(batch));
+    } catch (error) {
+      if (error instanceof BudgetExhausted) {
+        const partial = readPartialSlice<Float32Array>(error);
+        if (partial?.length) allEmbeddings.push(...partial);
+        if (allEmbeddings.length > 0) {
+          const vectors: (Float32Array | null)[] = new Array(totalInputs).fill(null);
+          const failures: EmbeddingZeroNormError['failures'] = [];
+          const sentSet = new Set(sent);
+          let completed = 0;
+          const lastAttempted = sent[Math.min(allEmbeddings.length, sent.length) - 1] ?? -1;
+          for (let idx = 0; idx <= lastAttempted; idx++) {
+            if (!sentSet.has(idx)) failures.push({ index: idx, reason: 'empty_input' });
+          }
+          for (let j = 0; j < allEmbeddings.length && j < sent.length; j++) {
+            const vec = allEmbeddings[j];
+            const reason = vec ? degenerateEmbeddingReason(vec) : 'zero_norm';
+            if (reason === null) { vectors[sent[j]!] = vec!; completed++; }
+            else failures.push({ index: sent[j]!, reason });
+          }
+          if (completed > 0 || failures.length > 0) {
+            const refused = failures.length > 0 ? new EmbeddingZeroNormError(failures, vectors, model) : undefined;
+            attachPartialEmbedProgress(error, { vectors, completed, ...(refused ? { refused } : {}) });
+          }
+        }
+      }
+      throw error;
+    }
+  }
+  return allEmbeddings;
+}
+
+/** Admit a single (non-splittable) embedding reservation on `tracker`, waiting for in-flight settlements under a cap. */
+export async function admitSingleEmbedReservation(
+  tracker: BudgetTracker | null,
+  hold: BudgetEstimate,
+  signal?: AbortSignal,
+): Promise<BudgetReservation | undefined> {
+  const admission = await admitEmbedReservation(tracker, hold, { signal });
+  return admission.kind === 'admitted' ? admission.reservation : undefined;
+}
+
+/** Admit an embedding reservation on `tracker`, waiting for settlements or requesting a split under a cap. */
+export async function admitEmbedReservation(
+  tracker: BudgetTracker | null,
+  hold: BudgetEstimate,
+  opts?: { allowSplit?: boolean; signal?: AbortSignal },
+): Promise<BudgetAdmission> {
+  if (!tracker) return { kind: 'admitted', reservation: undefined };
+  return tracker.cap !== undefined ? tracker.admitReservation(hold, opts) : { kind: 'admitted', reservation: tracker.reserve(hold) };
+}
+
+/** Admit an embedding sub-batch under `tracker`, splitting recursively across input boundaries when a cap needs smaller requests. */
+export async function withAdmittedEmbedBatch<T>(
+  tracker: BudgetTracker | null,
+  texts: string[],
+  hold: BudgetEstimate,
+  signal: AbortSignal | undefined,
+  runHalf: (slice: string[]) => Promise<T[]>,
+  runAdmitted: (reservation: BudgetReservation | undefined) => Promise<T[]>,
+): Promise<T[]> {
+  const admission = await admitEmbedReservation(tracker, hold, { allowSplit: texts.length > 1, signal });
+  if (admission.kind !== 'split') return runAdmitted(admission.reservation);
+  return splitEmbedHalf(texts, runHalf);
 }
 
 /** The most input tokens one rerank request can bill: the query is sent beside every document. */

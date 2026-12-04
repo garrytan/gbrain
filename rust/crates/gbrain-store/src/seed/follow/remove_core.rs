@@ -2,10 +2,10 @@
 
 use super::{Custom, Follow, Identity, Mode, Replace, number, text};
 use crate::error::Result;
+use crate::guest_promotions::Holder;
 use crate::kv::{KvRead, KvWrite};
 use crate::pages::{read_page_by_id, write_page};
 use crate::{keys, seed::Importer, seed::Losses, seed::Outcome, seed::decode::Row};
-use std::collections::BTreeSet;
 
 /// A column the remover finds the row by; a missing one is a row it cannot locate.
 macro_rules! need {
@@ -371,55 +371,104 @@ fn remove_guest_mark(tx: &mut dyn KvWrite, id: &Identity, _: Mode) -> Result<boo
 }
 
 /// The store keeps one promotion per `(guest page, target)`, so a row the primary deleted takes it away only when no
-/// other row can still hold the same tuple; else the promotion stays and names the smallest such row. Another row can
-/// hold the tuple when its entry names it, or when its entry has no tuple (written before the identity carried it)
-/// and the row owns no record anywhere, which is what a row looks like whose record a same-tuple row overwrote. An
-/// entry with no tuple finds the tuple of the row to remove from the record that names the row. A reconcile pass
-/// gives every entry the tuple; until then a promotion may stay a little longer than the primary's rows hold it,
-/// never shorter.
+/// other row can still hold the same tuple; else the promotion stays. Another row can hold the tuple when its entry
+/// names it, or when its entry has no tuple (written before the identity carried it): such a row may hold any tuple,
+/// whatever record names it, because an older build handed a deleted row's record to a row with no tuple of another
+/// promotion. The record then names the smallest row whose entry names the tuple. When only rows with no tuple are left,
+/// the record keeps its id and is marked unproven (`PromotionRecord::holder_unproven`) instead of naming one of them.
+/// An entry with no tuple finds the tuple of the row to remove from the record that names the row, and its delete or
+/// replacement also takes away each marked record no other row may hold. A promotion may therefore stay longer than the
+/// primary's rows hold it (until a reconcile gives every entry its tuple, a row of its tuple is stored again, or the last
+/// row with no tuple goes), never shorter.
 fn remove_guest_promotion(tx: &mut dyn KvWrite, id: &Identity, _: Mode) -> Result<bool> {
+    use crate::guest_promotions::remove_promotion_at;
     let promotion = need!(id, "id", u64);
     let records = crate::guest_promotions::stored_promotions(&*tx)?;
-    let (page, source, slug) = match (
-        number::<u64>(id, "guest_page_id"),
-        text(id, "target_source_id"),
-        text(id, "target_slug"),
-    ) {
-        (Some(page), Some(source), Some(slug)) => (page, source.to_owned(), slug.to_owned()),
-        _ => match records.iter().find(|(_, r)| r.id == promotion) {
-            Some((tuple, _)) => tuple.clone(),
-            None => return Ok(false),
-        },
-    };
-    let tuple = (page, source, slug);
-    // Rows that own the record of another tuple do not hold this one.
-    let owners: BTreeSet<u64> = records
-        .iter()
-        .filter(|(t, _)| *t != tuple)
-        .map(|(_, r)| r.id)
-        .collect();
-    let mut survivor: Option<u64> = None;
+    let mut entries = Vec::new();
     super::for_each_entry(&*tx, "guest_promotions", &mut |_, entry| {
         let other = &entry.identity;
-        let Some(n) = number::<u64>(other, "id").filter(|n| *n != promotion) else {
-            return true;
-        };
-        let holds = match (
-            number::<u64>(other, "guest_page_id"),
-            text(other, "target_source_id"),
-            text(other, "target_slug"),
-        ) {
-            (Some(p), Some(src), Some(slg)) => p == tuple.0 && src == tuple.1 && slg == tuple.2,
-            _ => !owners.contains(&n),
-        };
-        if holds {
-            survivor = Some(survivor.map_or(n, |s| s.min(n)));
+        if let Some(n) = number::<u64>(other, "id").filter(|n| *n != promotion) {
+            entries.push((n, entry_tuple(other)));
         }
         true
     })?;
-    crate::guest_promotions::remove_promotion_at(
-        tx, promotion, tuple.0, &tuple.1, &tuple.2, survivor,
-    )
+    if let Some(tuple) = entry_tuple(id) {
+        let holder = holder_of(&entries, &tuple);
+        return remove_promotion_at(tx, promotion, tuple.0, &tuple.1, &tuple.2, holder);
+    }
+    // An entry with no tuple: a record that names its row gives a tuple it held. That name is no proof (an older build
+    // handed records to rows of another promotion, so more than one record may name the row), so every record that
+    // names it is checked without it, and so is every marked record, which the row may also hold. A row being replaced
+    // is stored again at once, so a record its new version holds comes back naming it.
+    let mut removed = false;
+    for (tuple, record) in records
+        .iter()
+        .filter(|(_, r)| r.id == promotion || r.holder_unproven)
+    {
+        let holder = holder_of(&entries, tuple);
+        if record.id == promotion || holder != Holder::Unproven {
+            removed |= remove_promotion_at(tx, record.id, tuple.0, &tuple.1, &tuple.2, holder)?;
+        }
+    }
+    Ok(removed)
+}
+
+/// After a follow call on `guest_promotions`, each marked record is judged against the entries the call left: a call
+/// that removes or replaces several rows judges each against entries the others have not rewritten yet, and a reconcile
+/// gives entries their tuple without removing anything, so a mark no remaining row can hold would otherwise stay.
+pub(super) fn sweep_marked_promotions(tx: &mut dyn KvWrite) -> Result<()> {
+    use crate::guest_promotions::remove_promotion_at;
+    let records = crate::guest_promotions::stored_promotions(&*tx)?;
+    if !records.iter().any(|(_, r)| r.holder_unproven) {
+        return Ok(());
+    }
+    let mut entries = Vec::new();
+    super::for_each_entry(&*tx, "guest_promotions", &mut |_, entry| {
+        if let Some(n) = number::<u64>(&entry.identity, "id") {
+            entries.push((n, entry_tuple(&entry.identity)));
+        }
+        true
+    })?;
+    for (tuple, record) in records.iter().filter(|(_, r)| r.holder_unproven) {
+        let holder = holder_of(&entries, tuple);
+        if holder != Holder::Unproven {
+            remove_promotion_at(tx, record.id, tuple.0, &tuple.1, &tuple.2, holder)?;
+        }
+    }
+    Ok(())
+}
+
+type Tuple = (u64, String, String);
+
+/// The `(guest page, target source, target slug)` an identity names, if it carries all three.
+fn entry_tuple(identity: &Identity) -> Option<Tuple> {
+    match (
+        number::<u64>(identity, "guest_page_id"),
+        text(identity, "target_source_id"),
+        text(identity, "target_slug"),
+    ) {
+        (Some(page), Some(source), Some(slug)) => Some((page, source.to_owned(), slug.to_owned())),
+        _ => None,
+    }
+}
+
+/// Which of the other rows `entries` (id and tuple of each) holds `tuple`: the smallest whose entry names it, else
+/// unproven while any row has no tuple, else none.
+///
+/// A row with no tuple is unproven even when a record of another tuple names it: the build before 767d41f457 handed a
+/// deleted row's record to a row with no tuple of another promotion, so a record's name does not prove which tuple
+/// the row holds. The promotion stays until a reconcile gives every entry its tuple or the last such row goes.
+fn holder_of(entries: &[(u64, Option<Tuple>)], tuple: &Tuple) -> Holder {
+    let exact = entries
+        .iter()
+        .filter(|(_, t)| t.as_ref() == Some(tuple))
+        .map(|(n, _)| *n)
+        .min();
+    match exact {
+        Some(n) => Holder::Row(n),
+        None if entries.iter().any(|(_, t)| t.is_none()) => Holder::Unproven,
+        None => Holder::None,
+    }
 }
 
 /// Whether an older call would overwrite the record of a newer row: the record at the row's tuple names another row
@@ -438,7 +487,8 @@ pub(super) fn promotion_shadowed(read: &dyn KvRead, row: &Row, generation: u64) 
     let Some(held) = crate::guest_promotions::stored_promotion(read, page, source, slug)? else {
         return Ok(false);
     };
-    if held.id == id {
+    // A record whose holder is unproven names no live row of the tuple, so it shadows nothing.
+    if held.id == id || held.holder_unproven {
         return Ok(false);
     }
     let mut newest = 0;

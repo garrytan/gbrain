@@ -1,7 +1,7 @@
 /**
  * The last family-tail reads (rust/crates/gbrain-store/src/tail_reads.rs): the scoped contradiction reader's live
  * re-reads (listLiveChunksByIds, listLiveTakesByIds, src/core/engine-sql/contradictions-cycle.ts) and the version
- * history's page read (readPagesForVersionHistory, src/core/engine-sql/admin-reads.ts). rust/docs/store/tail_reads.md
+ * history's page reads (readPagesForVersionHistory, readVersionHistoryPageRows, src/core/engine-sql/admin-reads.ts). rust/docs/store/tail_reads.md
  * maps each statement.
  *
  * The page policy crosses as the chunk family's wire scope: the source filter, under `excludePrivate` the store page
@@ -86,4 +86,17 @@ export const readPagesForVersionHistory: StoreMember<[pageIds: number[]], AdminR
     const rows: AdminReadsSql.VersionPageRow[] = await storeCall({ member: 'readPagesForVersionHistory' },
       () => brain.readPagesForVersionHistory(ids));
     return rows.map(numbered);
+  };
+
+export const readVersionHistoryPageRows: StoreMember<[spec: AdminReadsSql.VersionHistoryPageSpec], AdminReadsSql.VersionHistoryPageRow[]> =
+  async (brain, spec) => {
+    const input = {
+      ids: boundIds('readVersionHistoryPageRows', spec.ids, false),
+      slug: spec.slug,
+      sourceId: spec.sourceId ?? null,
+      sourceIds: spec.sourceIds ? [...spec.sourceIds] : null,
+    };
+    const rows: AdminReadsSql.VersionHistoryPageRow[] = await storeCall({ member: 'readVersionHistoryPageRows' },
+      () => brain.readVersionHistoryPageRows(input));
+    return rows.map(r => ({ ...r, id: Number(r.id) }));
   };

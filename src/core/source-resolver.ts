@@ -57,7 +57,7 @@ function ambientSourceEnv(opts: { env?: string }): string | undefined {
   return Object.hasOwn(opts, 'env') ? opts.env : process.env.GBRAIN_SOURCE;
 }
 
-function readDotfileWalk(startDir: string): string | null {
+export function readDotfileWalk(startDir: string): string | null {
   let dir = resolve(startDir);
   // Guard against infinite loops on malformed paths.
   for (let i = 0; i < 50; i++) {

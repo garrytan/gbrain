@@ -2,7 +2,7 @@
 import { isAbsolute, join } from 'node:path';
 import { claimedWorktreeRoot, inspectClaimedPhysicalRoot } from './topology-locks.ts';
 import { readTopologyRecoveryStops } from './topology-stop.ts';
-import { movedPhysicalRootRefusal } from './physical-root.ts';
+import { foreignPhysicalRootRefusalFor, movedPhysicalRootRefusal } from './physical-root.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
 import { UNSUPPORTED_MANAGED_BULK_WRITERS } from './maintenance.ts';
@@ -141,12 +141,14 @@ async function writerClaim(engine: BrainEngine, params: Record<string, unknown>)
   // #8625: a moved checkout at the root the claim reserves is named with its exit.
   const worktree = claimedWorktreeRoot(root);
   if (params.dry_run) {
-    if (worktree) await inspectClaimedPhysicalRoot(engine, sourceId, worktree, 'claim', existingHostIdFor(engine));
+    if (worktree) await inspectClaimedPhysicalRoot(engine, sourceId, worktree, 'claim', existingHostIdFor(engine), root);
     return { dry_run: true, action: 'writer_claim', source_id: sourceId, path: root, current: await getWorktreeBinding(engine, sourceId, existingHostIdFor(engine)), ...notice };
   }
   const expectedState = await requireWriterAdminIntent(engine, 'writer_claim', params);
   try { return { claimed: true, binding: await claimWorktree(engine, sourceId, root, undefined, expectedState), ...notice }; }
   catch (error) {
+    if (worktree && error instanceof OperationError && error.detail === 'foreign_ownership_marker' && !error.fix)
+      throw await foreignPhysicalRootRefusalFor(engine, worktree, { sourceId, operation: 'claim', requestedPath: root }) ?? error;
     if (!(error instanceof OperationError) || error.detail !== 'physical_root_moved' || !worktree) throw error;
     throw await movedPhysicalRootRefusal(engine, worktree, { sourceId, operation: 'claim' }, existingHostIdFor(engine)) ?? error;
   }
@@ -299,8 +301,9 @@ export async function runPersistenceAdministration(engine: BrainEngine, operatio
   if (operation === 'writer_failures') {
     keys(params, ['source_id', 'state', 'group_by', 'since', 'limit', 'before', 'code', 'origin', 'category', 'operation']);
     const sourceId = source(params.source_id);
-    const [known] = await engine.executeRaw<{ id: string }>('SELECT id FROM sources WHERE id=$1 AND archived IS NOT TRUE', [sourceId]);
-    if (!known) throw invalid(`No active source ${sourceId}.`, 'Name an active source; archived sources are not inspected.', sourcesListFix('Lists the active source ids, read-only.'));
+    // The typed source read (engine-sql/sources.ts readSourceRow), so a Rust brain answers it too; archived NULL counts as active.
+    const known = await engine.readSourceRow(sourceId);
+    if (!known || known.archived === true) throw invalid(`No active source ${sourceId}.`, 'Name an active source; archived sources are not inspected.', sourcesListFix('Lists the active source ids, read-only.'));
     const { readTerminalFailures } = await import('./terminal-failures.ts');
     return { ...await readTerminalFailures(engine, writerFailuresQuery(sourceId, params)) };
   }

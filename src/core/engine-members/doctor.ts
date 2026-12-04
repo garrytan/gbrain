@@ -276,6 +276,12 @@ export interface DoctorMembers {
   listGoogleSourceMembers(): Promise<DoctorJoinSql.GoogleSourceMembersRow[]>;
   /** One member's external ids (access_member_links), by system and external id. */
   listOwnerMemberLinks(memberId: string): Promise<DoctorJoinSql.OwnerMemberLinkRow[]>;
+  /** The live sources (or the one `sourceId`) with their incarnation and the `op` checkpoint record kept for each, by source id. */
+  listSourceOwnerRecordRows(op: string, sourceId: string | null): Promise<DoctorJoinSql.SourceOwnerRecordRow[]>;
+  /** The ids of the members bound to one source, by member id (none on a Rust brain: the store keeps no member-source bindings). */
+  listSourceBoundMemberIds(sourceId: string): Promise<string[]>;
+  /** The entity slugs among `slugs` that hold a live conversation-extracted fact of `sourceId` (audit rows aside), by slug. */
+  listActiveDerivedOwnerEntities(sourceId: string, slugs: readonly string[]): Promise<string[]>;
   // Doctor reads, second set (engine-sql/doctor-acc.ts): the access, token, OAuth, request-log, decide, chronicle, feedback, belief and volunteer statements doctor checks ran through executeRaw.
   /** Whether the database role cannot read the folder access tables (row-level security hides them). */
   isAccessStateUnreadable(): Promise<boolean>;

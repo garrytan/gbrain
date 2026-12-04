@@ -74,6 +74,7 @@ export const RECORDS_MEMBERS = {
   // health: the admin operations' statements (engine-sql/admin-reads.ts)
   listVisiblePageSlugs: 'pages',
   readPagesForVersionHistory: 'pages',
+  readVersionHistoryPageRows: 'pages',
   listEnrichCandidates: 'health',
   findAnomalies: 'health',
   // raw_data

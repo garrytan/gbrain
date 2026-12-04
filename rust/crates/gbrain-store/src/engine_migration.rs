@@ -7,7 +7,9 @@
 //! - `readMigrationRows('facts' | 'open_loops' | 'loop_suppressions')`: every fact row as
 //!   `SELECT *` reads it (the single-fact decision's row, `embedding` as vector text), every loop
 //!   row and every loop mute, by id. `sources` is composed in TypeScript.
-//! - `countLiveTimelineEntries`: the timeline rows of live pages.
+//! - `countLiveTimelineEntries`: the timeline rows of live pages (an event row whose event page is soft-deleted is not
+//!   counted).
+//! - `readMigrationRederiveState`: the `needs_rederive` marks with their rows' identity and the event timeline rows.
 //!
 //! `listManualLinkTransitions` lives with the transitions (`link_queries/link_temporal.rs`).
 //! See rust/docs/store/engine-migration.md.
@@ -19,7 +21,7 @@ use crate::facts::loops::mutes::{SUPPRESSION_COLUMNS, migration_rows as suppress
 use crate::facts::loops::{all_rows, row_json};
 use crate::facts::purge::select_star;
 use crate::kv::{KvRead, scan_prefix};
-use crate::pages::all_pages;
+use crate::pages::{all_pages, read_page_by_id};
 use crate::trust::withdrawals::WITHDRAWAL;
 use crate::{Store, keys};
 use serde_json::{Value, json};
@@ -117,7 +119,55 @@ impl Store {
                 n += count_under(&*read, &keys::timeline_prefix(page.id))?;
             }
         }
+        // An event row whose event page is soft-deleted is not copied (`copyMigrationEventTimeline`), so it is not
+        // counted: `LEFT JOIN pages ep ... AND (te.event_page_id IS NULL OR ep.deleted_at IS NULL)`.
+        for entry in crate::cli_reads::doctor_facts_trust::timeline_entries(&*read)? {
+            let Some(event_id) = entry.event_page_id else {
+                continue;
+            };
+            let live_owner =
+                read_page_by_id(&*read, entry.page_id)?.is_some_and(|p| p.deleted_at_us.is_none());
+            let event_deleted =
+                read_page_by_id(&*read, event_id)?.is_some_and(|p| p.deleted_at_us.is_some());
+            if live_owner && event_deleted {
+                n -= 1;
+            }
+        }
         Ok(n)
+    }
+
+    /// `readMigrationRederiveState()`: the `needs_rederive` marks with their rows' identity, and the event and
+    /// life-chronicle timeline rows of live pages (`copyMigrationNeedsRederive`, `copyMigrationEventTimeline`).
+    pub fn read_migration_rederive_state(&self) -> Result<Value> {
+        let read = self.read()?;
+        let marks = crate::generations::needs_rederive::migration_marks(&*read)?;
+        let mut events = Vec::new();
+        let mut entries = crate::cli_reads::doctor_facts_trust::timeline_entries(&*read)?;
+        entries.sort_by_key(|e| e.id);
+        for entry in entries {
+            let Some(page) = crate::pages::read_page_by_id(&*read, entry.page_id)? else {
+                continue;
+            };
+            if page.deleted_at_us.is_some() {
+                continue;
+            }
+            if entry.event_page_id.is_none() && !entry.source.starts_with("life-chronicle:event:") {
+                continue;
+            }
+            let event = match entry.event_page_id {
+                Some(id) => crate::pages::read_page_by_id(&*read, id)?,
+                None => None,
+            };
+            events.push(json!({
+                "page_slug": page.slug, "page_source_id": page.source_id,
+                "event_slug": event.as_ref().map(|p| p.slug.clone()),
+                "event_source_id": event.as_ref().map(|p| p.source_id.clone()),
+                "date": entry.date, "source": entry.source, "summary": entry.summary, "detail": entry.detail,
+                "is_event": entry.event_page_id.is_some(),
+                "event_deleted": event.as_ref().is_some_and(|p| p.deleted_at_us.is_some()),
+            }));
+        }
+        Ok(json!({ "marks": marks, "events": events }))
     }
 }
 

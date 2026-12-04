@@ -92,5 +92,5 @@ export const probeIdleWork: StoreMember<[spec: IdleProbeSpec, opts?: { signal?: 
   (brain, spec) => storeCall({ member: 'probeIdleWork' }, () => brain.probeIdleWork({
     hostId: spec.hostId, excludedRoots: [...spec.excludedRoots], publishing: spec.publishing, retryingTopologies: [...spec.retryingTopologies],
     laneRoots: [...spec.laneRoots], cursor: { after: { ...spec.cursor.after }, highWater: spec.cursor.highWater },
-    abandonedBefore: spec.abandonedBefore, foregroundPriority: spec.foregroundPriority,
+    abandonedBefore: spec.abandonedBefore, foregroundPriority: spec.foregroundPriority, effectsPaused: spec.effectsPaused,
   }));

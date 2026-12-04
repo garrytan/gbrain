@@ -39,12 +39,9 @@ import {
 import { htmlToText, trimQuotedReply } from './google-render.ts';
 import { truncateUtf8 } from '../text-safe.ts';
 import { GMAIL_MIME_LIMITS, gmailPartHeader, inspectGmailAttachments, walkGmailMime, type GmailMimePart } from './attachment-receipts.ts';
+import { calendarBaseUrl, gmailBaseUrl, peopleBaseUrl } from './base-url.ts';
 
 export type FetchImpl = (url: string, init?: RequestInit) => Promise<Response>;
-
-const GMAIL_BASE = 'https://gmail.googleapis.com/gmail/v1';
-const CALENDAR_BASE = 'https://www.googleapis.com/calendar/v3';
-const PEOPLE_BASE = 'https://people.googleapis.com/v1';
 
 const PAGINATION_CAP = 500;
 
@@ -116,6 +113,7 @@ export class GoogleApiClient {
     for (let attempt = 0; attempt <= maxAttempt; attempt++) {
       const token = await this.tokens.getAccessToken();
       const res = await this.fetchImpl(url, {
+        redirect: 'manual',
         headers: { authorization: `Bearer ${token}` },
         ...(opts.signal ? { signal: opts.signal } : {}),
       });
@@ -124,6 +122,9 @@ export class GoogleApiClient {
           .then(bytes => JSON.parse(bytes.toString('utf8')))
         : res.json();
       if (res.ok) return (await readJSON()) as T;
+      if (res.status >= 300 && res.status < 400) {
+        throw new CredentialError('upstream', `: HTTP ${res.status} redirect rejected on ${apiHint}`);
+      }
 
       if (res.status === 401 && attempt < retries) {
         this.log('[google] HTTP 401; refreshing access token');
@@ -425,12 +426,12 @@ export class GmailClient extends GoogleApiClient {
   readonly supportsHistory: boolean = true;
 
   async getProfile(opts: { signal?: AbortSignal } = {}): Promise<{ emailAddress: string; historyId: string }> {
-    return this.fetchJSON(`${GMAIL_BASE}/users/me/profile`, 'gmail', opts);
+    return this.fetchJSON(`${gmailBaseUrl()}/users/me/profile`, 'gmail', opts);
   }
 
   /** The account's labels (system and user), for resolving `g_loops_exclude_labels` names to ids once per sweep (#5445). */
   async getLabels(opts: { signal?: AbortSignal } = {}): Promise<Array<{ id: string; name: string; type: string }>> {
-    const body = await this.fetchJSON<{ labels?: Array<{ id?: string; name?: string; type?: string }> }>(`${GMAIL_BASE}/users/me/labels`, 'gmail', opts);
+    const body = await this.fetchJSON<{ labels?: Array<{ id?: string; name?: string; type?: string }> }>(`${gmailBaseUrl()}/users/me/labels`, 'gmail', opts);
     return (body.labels ?? []).flatMap((l) => typeof l.id === 'string' && typeof l.name === 'string' ? [{ id: l.id, name: l.name, type: l.type ?? 'user' }] : []);
   }
 
@@ -438,7 +439,7 @@ export class GmailClient extends GoogleApiClient {
   async listMessageIds(q: string, opts: GmailListOptions = {}): Promise<Array<{ id: string; threadId: string }>> {
     return this.drainPages(
       (t) =>
-        `${GMAIL_BASE}/users/me/messages?maxResults=100&q=${encodeURIComponent(q)}${t ? `&pageToken=${encodeURIComponent(t)}` : ''}`,
+        `${gmailBaseUrl()}/users/me/messages?maxResults=100&q=${encodeURIComponent(q)}${t ? `&pageToken=${encodeURIComponent(t)}` : ''}`,
       (body) => ({
         items: (body.messages as Array<{ id: string; threadId: string }> | undefined) ?? [],
         nextPageToken: (body.nextPageToken as string | undefined) ?? null,
@@ -472,7 +473,7 @@ export class GmailClient extends GoogleApiClient {
     let truncated = false;
     await this.drainPages(
       (t) =>
-        `${GMAIL_BASE}/users/me/history?startHistoryId=${encodeURIComponent(startHistoryId)}&maxResults=100${t ? `&pageToken=${encodeURIComponent(t)}` : ''}`,
+        `${gmailBaseUrl()}/users/me/history?startHistoryId=${encodeURIComponent(startHistoryId)}&maxResults=100${t ? `&pageToken=${encodeURIComponent(t)}` : ''}`,
       (body) => {
         const records = (body.history as Array<Record<string, unknown>> | undefined) ?? [];
         for (const rec of records) {
@@ -519,7 +520,7 @@ export class GmailClient extends GoogleApiClient {
       fields = `&fields=${encodeURIComponent(`id,messages(id,internalDate,labelIds,payload(${payload}))`)}`;
     }
     const raw = await this.fetchJSON<RawGmailThread>(
-      `${GMAIL_BASE}/users/me/threads/${encodeURIComponent(threadId)}?format=full${fields}`,
+      `${gmailBaseUrl()}/users/me/threads/${encodeURIComponent(threadId)}?format=full${fields}`,
       'gmail',
       opts.metadataOnly ? { ...opts, maxResponseBytes: 2 * 1024 * 1024 } : opts,
     );
@@ -635,7 +636,7 @@ export class CalendarClient extends GoogleApiClient {
   ): Promise<{ events: CalendarEventData[]; nextSyncToken: string | null }> {
     let nextSyncToken: string | null = null;
     const calId = encodeURIComponent(opts.calendarId?.trim() || DEFAULT_CALENDAR_ID);
-    const base = `${CALENDAR_BASE}/calendars/${calId}/events?maxResults=250&singleEvents=true`;
+    const base = `${calendarBaseUrl()}/calendars/${calId}/events?maxResults=250&singleEvents=true`;
     const raw = await this.drainPages<RawCalendarEvent>(
       (t) => {
         const params = new URLSearchParams();
@@ -668,7 +669,7 @@ export class CalendarClient extends GoogleApiClient {
   async getEvent(account: string, calendarId: string, eventId: string, opts: { signal?: AbortSignal } = {}): Promise<CalendarEventData | null> {
     const calId = encodeURIComponent(calendarId.trim() || DEFAULT_CALENDAR_ID);
     try {
-      return calendarEvent(await this.fetchJSON<RawCalendarEvent>(`${CALENDAR_BASE}/calendars/${calId}/events/${encodeURIComponent(eventId)}`, 'calendar-json', opts), account);
+      return calendarEvent(await this.fetchJSON<RawCalendarEvent>(`${calendarBaseUrl()}/calendars/${calId}/events/${encodeURIComponent(eventId)}`, 'calendar-json', opts), account);
     } catch (e) {
       if (e instanceof GoogleCursorExpiredError) return null;
       throw e;
@@ -687,7 +688,7 @@ export class CalendarClient extends GoogleApiClient {
    */
   async probeCalendar(calendarId: string, opts: { signal?: AbortSignal } = {}): Promise<{ readable: true } | { readable: false; httpStatus: 403 | 404 }> {
     try {
-      await this.fetchJSON(`${CALENDAR_BASE}/calendars/${encodeURIComponent(calendarId.trim() || DEFAULT_CALENDAR_ID)}/events?maxResults=1&fields=kind`,
+      await this.fetchJSON(`${calendarBaseUrl()}/calendars/${encodeURIComponent(calendarId.trim() || DEFAULT_CALENDAR_ID)}/events?maxResults=1&fields=kind`,
         'calendar-json', { ...opts, retries: 1, rateLimitRetries: 1 });
       return { readable: true };
     } catch (e) {
@@ -700,7 +701,7 @@ export class CalendarClient extends GoogleApiClient {
   async listCalendars(opts: { signal?: AbortSignal } = {}): Promise<
     Array<{ id: string; summary: string; primary: boolean; accessRole: string }>
   > {
-    const base = `${CALENDAR_BASE}/users/me/calendarList?maxResults=250`;
+    const base = `${calendarBaseUrl()}/users/me/calendarList?maxResults=250`;
     const raw = await this.drainPages<{
       id?: string;
       summary?: string;
@@ -813,7 +814,7 @@ function connectionsUrl(syncToken: string | null | undefined, pageToken: string 
   const params = new URLSearchParams({ personFields: CONTACT_PERSON_FIELDS, pageSize: '200', requestSyncToken: 'true' });
   if (syncToken) params.set('syncToken', syncToken);
   if (pageToken) params.set('pageToken', pageToken);
-  return `${PEOPLE_BASE}/people/me/connections?${params.toString()}`;
+  return `${peopleBaseUrl()}/people/me/connections?${params.toString()}`;
 }
 
 export class PeopleClient extends GoogleApiClient {
@@ -860,7 +861,7 @@ export class PeopleClient extends GoogleApiClient {
   async getContact(resourceName: string, opts: { signal?: AbortSignal } = {}): Promise<ContactData | null> {
     const path = resourceName.split('/').map(encodeURIComponent).join('/');
     try {
-      return contactData(await this.fetchJSON<RawPerson>(`${PEOPLE_BASE}/${path}?personFields=${CONTACT_PERSON_FIELDS}`, 'people', opts));
+      return contactData(await this.fetchJSON<RawPerson>(`${peopleBaseUrl()}/${path}?personFields=${CONTACT_PERSON_FIELDS}`, 'people', opts));
     } catch (e) {
       if (e instanceof GoogleCursorExpiredError) return null;
       throw e;
@@ -879,7 +880,7 @@ export class PeopleClient extends GoogleApiClient {
       (t) => {
         const params = new URLSearchParams({ pageSize: '1000', groupFields: 'name,groupType' });
         if (t) params.set('pageToken', t);
-        return `${PEOPLE_BASE}/contactGroups?${params.toString()}`;
+        return `${peopleBaseUrl()}/contactGroups?${params.toString()}`;
       },
       (body) => {
         const nextPageToken = (body.nextPageToken as string | undefined) ?? null;

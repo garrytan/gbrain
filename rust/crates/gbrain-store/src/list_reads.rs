@@ -254,9 +254,22 @@ pub struct PageBodyRow {
 pub struct SourceScope {
     pub source_id: Option<String>,
     pub source_ids: Option<Vec<String>>,
+    /// The page policy the caller's reads hide pages by (the type-orphan reads).
+    pub exclude_private: Option<crate::facts::PrivacyPolicy>,
 }
 
 impl SourceScope {
+    /// The page is in the source scope and no page policy hides it.
+    fn admits_page(&self, read: &dyn crate::kv::KvRead, page: &PageRecord) -> Result<bool> {
+        if !self.admits(&page.source_id) {
+            return Ok(false);
+        }
+        match &self.exclude_private {
+            Some(policy) => Ok(!crate::facts::page_hidden(read, page, policy)?),
+            None => Ok(true),
+        }
+    }
+
     fn admits(&self, source_id: &str) -> bool {
         if let Some(ids) = self.source_ids.as_ref().filter(|ids| !ids.is_empty()) {
             ids.iter().any(|id| id == source_id)
@@ -851,7 +864,7 @@ impl Store {
         let read = self.read()?;
         let mut counts: std::collections::BTreeMap<String, u64> = Default::default();
         for p in all_pages(&*read)? {
-            if p.deleted_at_us.is_none() && scope.admits(&p.source_id) {
+            if p.deleted_at_us.is_none() && scope.admits_page(&*read, &p)? {
                 *counts.entry(p.page_type).or_default() += 1;
             }
         }
@@ -873,14 +886,15 @@ impl Store {
         limit: u32,
     ) -> Result<Vec<TypeOrphanRow>> {
         let read = self.read()?;
-        let mut pages: Vec<PageRecord> = all_pages(&*read)?
-            .into_iter()
-            .filter(|p| {
-                p.deleted_at_us.is_none()
-                    && scope.admits(&p.source_id)
-                    && (p.page_type.is_empty() || undeclared.contains(&p.page_type))
-            })
-            .collect();
+        let mut pages: Vec<PageRecord> = Vec::new();
+        for p in all_pages(&*read)? {
+            if p.deleted_at_us.is_none()
+                && (p.page_type.is_empty() || undeclared.contains(&p.page_type))
+                && scope.admits_page(&*read, &p)?
+            {
+                pages.push(p);
+            }
+        }
         pages.sort_by(|a, b| (&a.source_id, &a.slug).cmp(&(&b.source_id, &b.slug)));
         Ok(pages
             .into_iter()
@@ -1490,6 +1504,7 @@ mod tests {
         let work = SourceScope {
             source_id: Some("work".to_string()),
             source_ids: None,
+            ..Default::default()
         };
         let counts = store.count_live_pages_by_type(&work).unwrap();
         assert_eq!(counts.len(), 1);
@@ -1498,12 +1513,59 @@ mod tests {
         let listed = SourceScope {
             source_id: Some("work".to_string()),
             source_ids: Some(vec!["default".to_string()]),
+            ..Default::default()
         };
         let counts = store.count_live_pages_by_type(&listed).unwrap();
         assert_eq!(
             counts.iter().map(|c| c.n.as_str()).collect::<Vec<_>>(),
             vec!["2", "1"]
         );
+    }
+
+    #[test]
+    fn type_orphan_reads_hide_the_pages_a_page_policy_hides() {
+        // The orphan reads (schema-pack review) take the caller's page policy (`excludePrivate`): a page
+        // the policy hides is neither counted by type nor listed as an orphan, as the engine-sql reads do.
+        let store = seeded();
+        let input: PageInput = serde_json::from_value(json!({
+            "type": "odd", "title": "secret", "compiled_truth": "body", "timeline": "",
+            "frontmatter": { "visibility": "private" },
+        }))
+        .unwrap();
+        store
+            .put_page("notes/secret", &input, &PutPageOptions::default())
+            .unwrap();
+        let undeclared = vec!["odd".to_string()];
+        let open = SourceScope::default();
+        let orphans = store.list_type_orphan_rows(&open, &undeclared, 10).unwrap();
+        assert_eq!(
+            orphans.iter().map(|o| o.slug.as_str()).collect::<Vec<_>>(),
+            vec!["notes/secret"]
+        );
+        let policy: crate::facts::PrivacyPolicy =
+            serde_json::from_value(json!({ "honorAliases": false, "entityPrivacy": true }))
+                .unwrap();
+        let hiding = SourceScope {
+            exclude_private: Some(policy),
+            ..Default::default()
+        };
+        assert!(
+            store
+                .list_type_orphan_rows(&hiding, &undeclared, 10)
+                .unwrap()
+                .is_empty()
+        );
+        let seen = |scope: &SourceScope| -> Vec<String> {
+            store
+                .count_live_pages_by_type(scope)
+                .unwrap()
+                .into_iter()
+                .map(|c| c.page_type)
+                .collect()
+        };
+        assert!(seen(&open).contains(&"odd".to_string()));
+        assert!(!seen(&hiding).contains(&"odd".to_string()));
+        assert!(seen(&hiding).contains(&"note".to_string()));
     }
 
     #[test]

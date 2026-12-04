@@ -225,9 +225,9 @@ the Apple Contacts source uses:
 - Only identity links are written. No page is edited, so what every caller
   can read stays the same.
 
-`--apply` also sets `google_contacts.identity_links` on, so each sync links
-the contacts it changed and settles the waiting ones. `--unlink` removes
-every link the source made and sets it off.
+`google_contacts.identity_links` defaults to `on`, so each sync links changed
+contacts and settles waiting ones. `--apply` backfills existing contacts; `--unlink`
+or `gbrain config set google_contacts.identity_links off` turns it off.
 
 #### Decide the contacts that wait
 
@@ -896,7 +896,7 @@ chmod -R go-rwx "$DIR"/emails "$DIR"/calendar "$DIR"/people
 
 ```bash
 find /path/to/google/dir \( -perm -040 -o -perm -004 \) -print | head   # prints nothing
-gbrain doctor   # [OK] google_file_modes
+gbrain doctor --only google_file_modes   # [OK] google_file_modes
 ```
 
 ### Related messages

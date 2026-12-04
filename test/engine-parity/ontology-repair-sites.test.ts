@@ -136,6 +136,9 @@ describe('engine parity: ontology re-key and repair statements', () => {
       page: await losers({ where: 'f.source_markdown_slug = $2', entity: '$3::text', sms: '$2::text', params: [page, newE] }),
       pageLive: await losers({ where: 'f.source_markdown_slug = $3 AND f.expired_at IS NULL', entity: '$2::text', sms: 'f.source_markdown_slug', params: [newE, page] }),
       noParam: await losers({ where: 'f.entity_slug = $2', entity: '$3::text', sms: 'f.source_markdown_slug', params: [null, newE] }),
+      // The owner move names its rows by id (owner-relink.ts): only those rows move.
+      ids: await losers({ where: 'f.id = ANY($2::bigint[])', entity: '$3::text', sms: 'f.source_markdown_slug', params: [[Number(a.factId), Number(c.factId)], newE] }),
+      noIds: await losers({ where: 'f.id = ANY($2::bigint[])', entity: '$3::text', sms: 'f.source_markdown_slug', params: [[], newE] }),
     };
     const refused = async (move: { where: string; entity: string; sms: string; params: [unknown, unknown] }) => {
       try { await engine.listRekeyLosers('default', move); return 'accepted'; } catch (e) { return (e as Error).message; }
@@ -144,7 +147,7 @@ describe('engine parity: ontology re-key and repair statements', () => {
     out.badEntity = await refused({ where: 'f.entity_slug = $2', entity: "'x'", sms: 'f.source_markdown_slug', params: [oldE, newE] });
     out.badSms = await refused({ where: 'f.entity_slug = $2', entity: '$3::text', sms: "'x'", params: [oldE, newE] });
     expect(out).toMatchObject({
-      unfenced: ['a>b', 'c>d'], offPage: ['a>b', 'c>d'], entity: ['a>b', 'c>d'], page: ['b>a', 'd>c'], pageLive: ['b>a', 'd>c'], noParam: [],
+      unfenced: ['a>b', 'c>d'], offPage: ['a>b', 'c>d'], entity: ['a>b', 'c>d'], page: ['b>a', 'd>c'], pageLive: ['b>a', 'd>c'], noParam: [], ids: ['a>b', 'c>d'], noIds: [],
     });
     expect(String(out.badWhere)).toContain('rekey move is not one of the supported shapes');
     return out;

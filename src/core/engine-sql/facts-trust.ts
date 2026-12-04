@@ -14,7 +14,7 @@ import { factsFtsDocument, getFtsLanguage, headStemsSql } from '../fts-language.
 import { ownerReadPolicyFragment, privatePagesFilterFragment, withoutCallerAccess, privateFactFilterForCaller, privateFactFilterForReader, privateProvenanceFilterUnderPolicy, readPolicyFragment, remoteProvenanceFloorSql, remoteReadFloorSql } from '../search/private-visibility.ts';
 import { factVisibilitySql, grantedPrivateFactSql, onOwnedMemoryPageSql, withdrawalCoversFactSql, withdrawalReachedFactSql } from '../access/member-facts.ts';
 import { retiredPageSql } from '../entities/resolve.ts';
-import { MARK_NEEDS_REDERIVE_SQL } from '../facts/derivation-inputs.ts';
+import { MARK_NEEDS_REDERIVE_SQL, rederiveRowIds } from '../facts/derivation-inputs.ts';
 import { eligibleFactEmbedding, OVERSIZED_SCAN_CAP, staleFactEmbedding } from '../facts/embedding-identity.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
 import type { FactCandidate as ReplacementFact } from '../facts/single-prepare.ts';
@@ -415,6 +415,36 @@ export async function listFactsFromQuotedPages(raw: EngineRawRead,
   return rows.map(r => Number(r.id));
 }
 
+/** One page a fact was taken from (`listFactQuotedPageMatches`): the page, and whether it changed after the fact was saved. */
+export interface FactQuotedPageMatch { id: number; page_id: number; source_id: string; slug: string; type: string; changed: boolean }
+
+/**
+ * Every page of a type in `pageTypes` that a fact of `ids` was taken from, by the same three routes as
+ * `listFactsFromQuotedPages` (the page that holds the fact, a recorded derivation input, the page a backstop fact's
+ * `source_session` names; any page row counts, a soft-deleted one too). One row per fact and page, by fact id then page
+ * id. `changed`: the page was updated after the fact was saved, or one of its saved versions was taken after it (a missing
+ * timestamp counts as changed). GST-4961: search/transcript-quote.ts does not quote a fact whose every such page is an
+ * unchanged, verified operator-authored meeting.
+ */
+export async function listFactQuotedPageMatches(raw: EngineRawRead,
+  opts: { ids: readonly number[]; pageTypes: readonly string[]; backstop: readonly [readonly [string, string], readonly [string, string]] }): Promise<FactQuotedPageMatch[]> {
+  if (!opts.ids.length) return [];
+  const [[syncSource, syncPrefix], [putSource, putPrefix]] = opts.backstop;
+  const rows = await raw<{ id: number | string; page_id: number | string; source_id: string; slug: string; type: string; changed: boolean }>(
+    `SELECT DISTINCT f.id, m.page_id, m.source_id, m.slug, m.type, m.changed FROM facts f CROSS JOIN LATERAL (
+       SELECT p.id AS page_id, p.source_id, p.slug, p.type, (COALESCE(p.updated_at > f.created_at, true) OR EXISTS (SELECT 1 FROM page_versions pv WHERE pv.page_id = p.id AND COALESCE(pv.snapshot_at > f.created_at, true))) AS changed FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.source_markdown_slug AND p.type = ANY($2::text[])
+       UNION ALL
+       SELECT p.id, p.source_id, p.slug, p.type, (COALESCE(p.updated_at > f.created_at, true) OR EXISTS (SELECT 1 FROM page_versions pv WHERE pv.page_id = p.id AND COALESCE(pv.snapshot_at > f.created_at, true))) AS changed FROM derivation_inputs d JOIN pages p ON p.id = (CASE WHEN d.input_id ~ '^[0-9]{1,18}$' THEN d.input_id::bigint END)
+         WHERE d.derived_table = 'facts' AND d.derived_id = f.id::text AND d.input_table = 'pages' AND p.type = ANY($2::text[])
+       UNION ALL
+       SELECT p.id, p.source_id, p.slug, p.type, (COALESCE(p.updated_at > f.created_at, true) OR EXISTS (SELECT 1 FROM page_versions pv WHERE pv.page_id = p.id AND COALESCE(pv.snapshot_at > f.created_at, true))) AS changed FROM pages p WHERE p.source_id = f.source_id AND p.type = ANY($2::text[]) AND p.slug = (CASE
+         WHEN f.source = $3::text AND left(f.source_session, length($4::text)) = $4::text THEN substr(f.source_session, length($4::text) + 1)
+         WHEN f.source = $5::text AND left(f.source_session, length($6::text)) = $6::text THEN substr(f.source_session, length($6::text) + 1) END)
+     ) m WHERE f.id = ANY($1::bigint[]) ORDER BY f.id, m.page_id`,
+    [[...new Set(opts.ids.map(Number))], [...opts.pageTypes], syncSource, syncPrefix, putSource, putPrefix]);
+  return rows.map(r => ({ id: Number(r.id), page_id: Number(r.page_id), source_id: r.source_id, slug: r.slug, type: r.type, changed: r.changed === true }));
+}
+
 /**
  * Refuses an owner-tier floor that names no trust tier. Without this, Postgres refuses the missing rank in its driver
  * (UNDEFINED_VALUE) while PGLite binds NULL and returns no fact, so one call answers differently per engine.
@@ -615,10 +645,9 @@ export interface LiveEntityPageRow { slug: string; title: string | null; type: s
  * among them and withholds a restricted page from a world-visibility fact.
  */
 export async function listLiveEntityPages(raw: EngineRawRead, sourceId: string, slugs: string[]): Promise<LiveEntityPageRow[]> {
-  const head = `SELECT p.slug, p.title, p.type, (${withoutCallerAccess(() => privatePagesFilterFragment('p'))}) AS world_readable FROM pages p
-    WHERE p.source_id = $1 AND p.deleted_at IS NULL AND p.slug = ANY($2::text[]) AND NOT `;
-  const { text } = renderFragment(sqlFragment`${trustedSql(head)}${trustedSql(retiredPageSql('p'))}`);
-  return raw<LiveEntityPageRow>(text, [sourceId, slugs]);
+  const { text, params } = renderFragment(sqlFragment`SELECT p.slug, p.title, p.type, (${trustedSql(withoutCallerAccess(() => privatePagesFilterFragment('p')))}) AS world_readable FROM pages p
+    WHERE p.source_id = ${sourceId} AND p.deleted_at IS NULL AND p.slug = ANY(${slugs}::text[]) AND NOT ${trustedSql(retiredPageSql('p'))}`);
+  return raw<LiveEntityPageRow>(text, params);
 }
 
 const LIVE_ENTITY_PAGE = 'SELECT p.slug, p.type FROM pages p WHERE p.source_id = $1 AND p.slug = $2 AND p.deleted_at IS NULL ';
@@ -715,7 +744,18 @@ export async function softDeleteDerivedPages(raw: EngineRawRead, ids: number[], 
  * #9653). Runs in the caller's transaction.
  */
 export async function markNeedsRederive(raw: EngineRawRead, table: string, ids: string[], sourceId: string, requestId: string | null, reason: string, hiddenNow: string[]): Promise<void> {
-  await raw(MARK_NEEDS_REDERIVE_SQL, [table, ids, sourceId, requestId, reason, hiddenNow]);
+  await raw(MARK_NEEDS_REDERIVE_SQL, [table, ids, sourceId, requestId, reason, hiddenNow, rederiveRowIds(ids)]);
+  if (table === 'takes' && ids.length > 0) {
+    const numeric = ids.filter(id => /^(0|[1-9][0-9]{0,17})$/.test(id) || (/^[1-9][0-9]{18}$/.test(id) && id <= '9223372036854775807'));
+    if (numeric.length > 0) {
+      await raw(
+        `UPDATE pages SET emotional_weight = 0.0, emotional_weight_recomputed_at = NULL
+          WHERE id IN (SELECT DISTINCT page_id FROM takes WHERE id = ANY($1::bigint[]))
+            AND (emotional_weight <> 0.0 OR emotional_weight_recomputed_at IS NOT NULL)`,
+        [numeric],
+      );
+    }
+  }
 }
 
 export interface MemberPageWithdrawalQuery {

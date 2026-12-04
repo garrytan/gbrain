@@ -11,7 +11,7 @@
  */
 import { privatePagesFilterFastForCaller, privatePagesFilterForCaller, privateLinkOriginFilterForCaller } from '../search/private-visibility.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
-import { activationSuppressedSql, pageEligibleSql } from '../eligibility/sql.ts';
+import { activationSuppressedSql, pageEligibleSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 import { boundedBodyPrefixSql } from '../page-window/bounded-lead.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
 
@@ -26,7 +26,8 @@ export interface ReferrerSqlScope {
 export function referrerFilters(scope: ReferrerSqlScope) {
   return {
     targetPriv: scope.excludePrivate ? ` AND ${privatePagesFilterForCaller('t')}` : '',
-    linkPriv: scope.excludePrivate ? ` AND ${privateLinkOriginFilterForCaller('l')}` : '',
+    linkPriv: ` AND (l.origin_page_id IS NULL OR EXISTS (SELECT 1 FROM pages o WHERE o.id = l.origin_page_id AND ${rederiveHiddenSql('pages', 'o')}))`
+      + (scope.excludePrivate ? ` AND ${privateLinkOriginFilterForCaller('l')}` : ''),
     pagePriv: scope.excludePrivate ? ` AND ${privatePagesFilterFastForCaller('f')}` : '',
     pageTrust: ` AND ${pageEligibleSql('f', scope.eligibility)}${scope.includeQuarantined ? '' : ` AND ${quarantineFilterFragment('f')}`}`,
   };
@@ -44,7 +45,7 @@ export function referrersCte(scope: ReferrerSqlScope): string {
   const { targetPriv, linkPriv, pagePriv, pageTrust } = referrerFilters(scope);
   return `WITH tgt AS MATERIALIZED (
       SELECT t.id FROM pages t JOIN unnest($1::text[], $2::text[]) AS k(s, g) ON t.source_id = k.s AND t.slug = k.g
-       WHERE t.deleted_at IS NULL${targetPriv}
+       WHERE t.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 't')}${targetPriv}
     ),
     refs AS MATERIALIZED (
       SELECT DISTINCT l.from_page_id AS id FROM links l WHERE l.to_page_id IN (SELECT id FROM tgt)${linkPriv}
@@ -55,7 +56,7 @@ export function referrersCte(scope: ReferrerSqlScope): string {
              COALESCE(($5::text[])[array_position($4::text[], f.type)], NULLIF(f.type, ''), 'untyped') AS canonical_type
         FROM pages f
        WHERE f.id IN (SELECT id FROM refs)
-         AND f.deleted_at IS NULL AND f.source_id = ANY($3::text[])
+         AND f.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'f')} AND f.source_id = ANY($3::text[])
          AND f.id NOT IN (SELECT id FROM tgt)${pagePriv}${pageTrust}
     )`;
 }
@@ -70,7 +71,7 @@ export function referrersCteBatched(scope: ReferrerSqlScope): string {
   const { targetPriv, linkPriv, pagePriv, pageTrust } = referrerFilters(scope);
   return `WITH tgt AS MATERIALIZED (
       SELECT k.i, t.id FROM pages t JOIN unnest($1::text[], $2::text[], $3::int[]) AS k(s, g, i) ON t.source_id = k.s AND t.slug = k.g
-       WHERE t.deleted_at IS NULL${targetPriv}
+       WHERE t.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 't')}${targetPriv}
     ),
     refs AS MATERIALIZED (
       SELECT DISTINCT tg.i, l.from_page_id AS id FROM links l JOIN tgt tg ON l.to_page_id = tg.id WHERE true${linkPriv}
@@ -80,7 +81,7 @@ export function referrersCteBatched(scope: ReferrerSqlScope): string {
              COALESCE(f.effective_date, f.updated_at) AS d,
              COALESCE(($6::text[])[array_position($5::text[], f.type)], NULLIF(f.type, ''), 'untyped') AS canonical_type
         FROM refs r JOIN pages f ON f.id = r.id
-       WHERE f.deleted_at IS NULL AND f.source_id = ANY($4::text[])
+       WHERE f.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'f')} AND f.source_id = ANY($4::text[])
          AND NOT EXISTS (SELECT 1 FROM tgt x WHERE x.i = r.i AND x.id = f.id)${pagePriv}${pageTrust}
     )`;
 }
@@ -154,7 +155,7 @@ export function referrerRecordCandidatesSql(scope: ReferrerSqlScope): string {
 
 /** The titles and date sources of the record pages kept (`$1` the page ids, as int[]). */
 export const REFERRER_RECORD_PAGES_SQL = `SELECT id, title, CASE WHEN effective_date IS NULL THEN 'updated_at' ELSE COALESCE(effective_date_source, 'effective_date') END AS date_source
-         FROM pages WHERE id = ANY($1::int[])`;
+         FROM pages WHERE id = ANY($1::int[]) AND ${rederiveHiddenSql('pages', 'pages')}`;
 
 /**
  * The card's groups: per-type totals by hash aggregate, then a bounded top-N per canonical type (no full sort of the
@@ -175,5 +176,5 @@ export function referrerPageDetailsSql(): string {
   return `SELECT id, title, left(${boundedBodyPrefixSql('pages')}, 4000) AS body,
             CASE WHEN effective_date IS NULL THEN 'updated_at' ELSE COALESCE(effective_date_source, 'effective_date') END AS date_source,
             trust_tier, write_origin, ${activationSuppressedSql('pages', 'pages')} AS flagged, frontmatter
-       FROM pages WHERE id = ANY($1::int[])`;
+       FROM pages WHERE id = ANY($1::int[]) AND ${rederiveHiddenSql('pages', 'pages')}`;
 }

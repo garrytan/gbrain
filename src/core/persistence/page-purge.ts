@@ -547,15 +547,18 @@ export async function listPagePurges(ctx: OperationContext, p: Record<string, un
     purged_at: new Date(r.purged_at).toISOString() })), next: rows.length ? 'Clear one with gbrain pages unpurge <slug> [--source <id>].' : 'No page purge tombstones.' };
 }
 
-export async function unpurgePage(ctx: OperationContext, p: Record<string, unknown>): Promise<Record<string, unknown>> {
+export interface UnpurgeScope { requestId?: string; contentHashes?: readonly string[] }
+
+export async function unpurgePage(ctx: OperationContext, p: Record<string, unknown>, scope?: UnpurgeScope): Promise<Record<string, unknown>> {
   if (ctx.remote !== false) throw hostOnly('gbrain pages unpurge <slug>');
   const slug = typeof p.slug === 'string' ? p.slug : '';
   if (!slug) throw opError('invalid_params', 'unpurge needs a slug.', 'Pass the slug gbrain pages purges list shows.');
   const sourceId = typeof p.source_id === 'string' ? p.source_id : ctx.sourceId ?? 'default';
   return ctx.engine.transaction(async tx => {
     await tx.lockSourceRow(sourceId);
-    const cleared = await tx.deletePagePurgeTombstones(sourceId, slug);
-    const requests = cleared.filter((id): id is string => !!id);
+    const cleared = await tx.deletePagePurgeTombstones(sourceId, slug, scope);
+    // A scoped clear reports an id only for a tombstone its request matched; one cleared by content hash alone reports null.
+    const requests = [...new Set(cleared.filter((id): id is string => !!id))];
     const facts = requests.length ? await tx.deleteFactPurgesByRequests(sourceId, requests) : 0;
     const takes = requests.length ? await tx.deleteTakePurgesByRequests(sourceId, requests) : 0;
     return { slug, source_id: sourceId, cleared: cleared.length, fact_tombstones_cleared: facts, take_tombstones_cleared: takes,

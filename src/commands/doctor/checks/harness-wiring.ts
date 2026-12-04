@@ -319,14 +319,27 @@ export async function probeHttpRegistration(r: HarnessRegistration, opts: { remo
     message: `endpoint reachable (${probe.pathname}${version ? `, gbrain ${version}` : ''}); MCP access unverified: the health route proves a listener, not that this registration's credentials reach memory tools.` };
 }
 
+export interface SmokeStdioOpts {
+  /** Base environment instead of inheriting full process.env (e.g. provider-free hookEnv()). */
+  envBase?: Record<string, string>;
+  /** Custom arguments for the recall tool smoke call (default: { query, limit: 1 }). */
+  recallArgs?: Record<string, unknown>;
+  /** Working directory for the spawned server (default: inherit the caller's). */
+  cwd?: string;
+}
+
 /** Spawn the registered stdio argv and run initialize + tools/list + recall. Never throws. */
-export async function smokeStdioRegistration(r: HarnessRegistration, timeoutMs = HARNESS_SMOKE_TIMEOUT_MS): Promise<SmokeOutcome> {
+export async function smokeStdioRegistration(
+  r: HarnessRegistration,
+  timeoutMs = HARNESS_SMOKE_TIMEOUT_MS,
+  opts?: SmokeStdioOpts,
+): Promise<SmokeOutcome> {
   const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
   const { StdioClientTransport } = await import('@modelcontextprotocol/sdk/client/stdio.js');
   const env: Record<string, string> = {};
-  for (const [k, v] of Object.entries(process.env)) if (typeof v === 'string') env[k] = v;
+  for (const [k, v] of Object.entries(opts?.envBase ?? process.env)) if (typeof v === 'string') env[k] = v;
   Object.assign(env, r.env ?? {});
-  const transport = new StdioClientTransport({ command: r.command!, args: r.args ?? [], env, stderr: 'pipe' });
+  const transport = new StdioClientTransport({ command: r.command!, args: r.args ?? [], env, stderr: 'pipe', ...(opts?.cwd ? { cwd: opts.cwd } : {}) });
   const client = new Client({ name: 'gbrain-doctor-harness-smoke', version: '1' }, { capabilities: {} });
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<SmokeOutcome>((resolve) => {
@@ -343,7 +356,7 @@ export async function smokeStdioRegistration(r: HarnessRegistration, timeoutMs =
       return { ok: false, reason: status.reason ?? 'status_only', message: `The server started in status-only mode: ${status.why ?? text}`, ...(status.fix ? { fix: status.fix } : {}) };
     }
     if (!tools.includes(RECALL_TOOL)) return { ok: false, reason: 'recall_missing', message: `The server answered but does not list recall (tools: ${tools.slice(0, 8).join(', ')}).` };
-    const res = await client.callTool({ name: RECALL_TOOL, arguments: { query: SMOKE_QUERY, limit: 1 } });
+    const res = await client.callTool({ name: RECALL_TOOL, arguments: opts?.recallArgs ?? { query: SMOKE_QUERY, limit: 1 } });
     if (res.isError) {
       const text = (res.content as Array<{ type: string; text?: string }>)?.[0]?.text ?? '';
       return { ok: false, reason: 'recall_failed', message: `recall returned an error: ${text.slice(0, 300)}` };
@@ -625,14 +638,13 @@ export async function harnessWiringCheck(opts: { smoke: boolean; skillResolver?:
 
 /**
  * Information only: a stdio registration pinned to `--surface full` keeps
- * working and is never rewritten; new installs register starter (the smaller
- * daily-driver tool list), except Codex, whose default is full, so Codex
- * entries get no note. Status and fix are unchanged.
+ * working and is never rewritten; new installs register core on Codex and
+ * starter listing the memory verbs elsewhere. Status and fix are unchanged.
  */
 export function withSurfaceNote(check: Check, regs: HarnessRegistration[]): Check {
-  const full = regs.filter((r) => r.kind === 'stdio' && r.harness !== 'codex' && !r.env?.GBRAIN_SURFACE && r.args?.[r.args.indexOf('--surface') + 1] === 'full' && r.args.includes('--surface'));
+  const full = regs.filter((r) => r.kind === 'stdio' && !r.env?.GBRAIN_SURFACE && r.args?.[r.args.indexOf('--surface') + 1] === 'full' && r.args.includes('--surface'));
   if (full.length === 0) return check;
-  return { ...check, details: { ...(check.details ?? {}), surface_note: `${full.map((r) => HARNESS_LABEL[r.harness]).join(', ')} registered with --surface full, which stays supported. New installs register starter listing the memory verbs (request_tools reaches the rest).` } };
+  return { ...check, details: { ...(check.details ?? {}), surface_note: `${full.map((r) => HARNESS_LABEL[r.harness]).join(', ')} registered with --surface full, which stays supported. New installs register core on Codex (memory tools directly, under 5K tokens) and starter listing the memory verbs elsewhere (request_tools reaches the rest).` } };
 }
 
 async function registrationCheck(opts: { smoke: boolean }, regs: HarnessRegistration[]): Promise<Check> {

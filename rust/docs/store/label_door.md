@@ -35,9 +35,11 @@ cleared rows, and so without the links to them) is the `Without` read, which hid
 ## The purge's origin parks and owed-purge records
 
 The derived-origin purge (`repair/origin-carry.ts` `parkUncarriedInPurge`, `persistence/derived-origin-hold.ts`) parks an
-origin it cannot carry and records an owner's purge that is owed. Four more BrainEngine members carry those statements
-(`src/core/engine-sql/origin-holds.ts`); the store serves them from `persistence/origin_holds.rs` over the page records and
-the `op_checkpoints` parents of `persistence/op_checkpoint.rs`.
+origin it cannot carry and records an owner's purge that is owed. Those statements run through `executeRaw` in
+`derived-origin-hold.ts` today. The store has native counterparts for four of them (`persistence/origin_holds.rs`, over the
+page records and the `op_checkpoints` parents of `persistence/op_checkpoint.rs`). No TypeScript BrainEngine member calls
+them on this checkout (there is no `src/core/engine-sql/origin-holds.ts`), so they are bookkeeping primitives, not a path
+the purge takes.
 
 - `listPurgeOrigins(ids, recheckParked)`: the pages among `ids` that are origins (`is_origin`, the same rule as
   `readPrivacyOrigin`), by id. Unless `recheckParked`, a page whose park row (op `derived-origin-park`, fingerprint the page
@@ -58,9 +60,12 @@ alias-honoring setting and write nothing outside `op_checkpoints`. The reads and
 
 The retention purge (`persistence/purge-deleted.ts` `purgeDeletedPagesCoordinated`) releases stale holds, lists and prunes
 the owed-purge records and parks, keeps the managed purge's failure records (op `purge-deleted-park`, keyed by
-`[source, slug, deleted_us]`), selects its candidates and reads the origins the carry judges. Twelve BrainEngine members
-carry those statements (`src/core/engine-sql/retention-purge.ts`); the store serves them from `persistence/retention_purge.rs`
-over the page records and the `op_checkpoints` parents. `deleted_us` is the tombstone's `deleted_at` in microseconds as
+`[source, slug, deleted_us]`), selects its candidates and reads the origins the carry judges. Twelve store members
+are the native counterparts of those statements (`persistence/retention_purge.rs`, over the page records and the
+`op_checkpoints` parents; the addon has a family for them). The TypeScript side does not call them on this checkout: there is no
+`src/core/engine-sql/retention-purge.ts`, and `purgeDeletedPagesCoordinated` still runs `releaseStaleHolds`
+(`persistence/purge-deleted.ts:533`, `engine.executeRaw` at `derived-origin-hold.ts:73`), `recordOwedPurge`,
+`pruneOwedPurges` and its candidate reads through `executeRaw`. `deleted_us` is the tombstone's `deleted_at` in microseconds as
 text, and a page-keyed record joins its page only when its fingerprint is the page id's text exactly.
 
 - `releaseStaleOriginParkHolds(op)`: a park whose page exists and whose document has `held_deleted_us` loses
@@ -99,11 +104,15 @@ text, and a page-keyed record joins its page only when its fingerprint is the pa
   single writer transaction gives the same guarantee.
 
 An hour count is text, as the statements bind it; text that is not a finite number refuses, as the interval cast does.
-With these members the retention purge has no raw-SQL stop on a Rust brain (`persistence/purge-path-members.ts`), and the
-store's `purgeDeletedPages` applies all four page holds (page_ops.md, "The purgeDeletedPages holds").
+These members are native bookkeeping primitives; they do not make the retention purge available on a Rust brain.
+`purgeDeletedPagesCoordinated` still reaches raw SQL (see "What still refuses"). The store's own `purgeDeletedPages`
+applies all four page holds (page_ops.md, "The purgeDeletedPages holds").
 
 ## What still refuses
 
+- The retention purge (`purgeDeletedPagesCoordinated`) runs `releaseStaleHolds` and the other owed-purge
+  and park statements through `executeRaw` before it purges (`persistence/purge-deleted.ts:533`). On the Rust engine
+  the engine has no `raw_sql` capability, so the purge is unavailable until the TypeScript purge calls the members above instead.
 - `delete_page --purge` parks and purges through raw SQL (repair/origin-carry.ts, persistence/page-purge.ts). On the
   Rust engine it refuses `engine_capability_missing` (`raw_sql`) before any write, and the page stays live.
 - The label guard's readers (`labelGuardTier`, the deletion and graduation inventories) read through `executeRaw`.

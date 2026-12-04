@@ -74,8 +74,8 @@ go through the fact writer, so the trust stamp, the purge guard and the unique i
 
 A re-key move is one of the closed shapes `engine-sql/ontology-repair.ts` lists (`REKEY_WHERE_SHAPES`,
 `REKEY_ENTITY_SHAPES`, `REKEY_SMS_SHAPES`). The TypeScript member sends each by name (`where`: `entity_unfenced`,
-`unbacked_id`, `entity_off_page`, `entity`, `page`, `page_live`; `entity`: `param3`, `own`, `param2`; `sms`: `own`,
-`param3`, `param2`) and `params` as text or null, and refuses any other text with the SQL module's message. A bigint
+`unbacked_id`, `entity_off_page`, `entity`, `page`, `page_live`, `ids`; `entity`: `param3`, `own`, `param2`; `sms`: `own`,
+`param3`, `param2`) and `params` as text or null (the `ids` shape's `$2` is a JSON array of integers), and refuses any other text with the SQL module's message. A bigint
 parameter that is not an integer refuses with `invalid_argument`.
 
 The conversation-slot and not-conversation-slot predicates are Postgres text only; the store reads them as the fact's

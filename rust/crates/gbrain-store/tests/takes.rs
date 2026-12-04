@@ -225,6 +225,37 @@ fn eligible_only_hides_deleted_and_quarantined_pages() {
         claims(&list(&store, json!({"eligible_only": true}))),
         ["live rust"]
     );
+    let nr_page = page(&store, "default", "needs-rederive-page", json!({}));
+    let nr_take_page = page(&store, "default", "needs-rederive-take", json!({}));
+    store
+        .add_takes_batch(&[
+            take(nr_page, 1, "page rederive rust", json!({})),
+            take(nr_take_page, 1, "take rederive rust", json!({})),
+        ])
+        .unwrap();
+    let nr_take_id = list(&store, json!({"page_id": nr_take_page}))[0]["id"]
+        .as_u64()
+        .unwrap();
+    store
+        .mark_needs_rederive(&de(json!({
+            "table": "pages", "ids": [nr_page.to_string()], "sourceId": "default",
+            "reason": "purged", "hiddenNow": [],
+        })))
+        .unwrap();
+    store
+        .mark_needs_rederive(&de(json!({
+            "table": "takes", "ids": [nr_take_id.to_string()], "sourceId": "default",
+            "reason": "purged", "hiddenNow": [],
+        })))
+        .unwrap();
+    assert_eq!(
+        claims(&list(&store, json!({}))),
+        ["gone rust", "quarantined rust", "live rust"]
+    );
+    assert_eq!(
+        claims(&list(&store, json!({"eligible_only": true}))),
+        ["live rust"]
+    );
     let hits = store
         .search_takes(&de::<SearchTakesOptions>(
             json!({"query": "rust", "eligible_only": true}),

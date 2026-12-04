@@ -13,9 +13,12 @@ import { authorityDigest, currentRemoteJobAuthority, currentJobSignal } from './
 import { assertLegacyFilesystemWriter, assertManagedFilesystemWrite } from '../persistence/filesystem-guard.ts';
 
 /** `resolved` keeps the lock root each path resolved to when the lock was taken, so a nested check spawns no git. */
-const heldRoots = new AsyncLocalStorage<ReadonlyArray<{ root: string; active: boolean; resolved?: ReadonlyMap<string, string> }>>();
+const heldRoots = new AsyncLocalStorage<ReadonlyArray<{ root: string; active: boolean; resolved?: ReadonlyMap<string, string>; foreignManagedRead?: boolean }>>();
 const filesystemSignal = new AsyncLocalStorage<AbortSignal>();
 const filesystemLeases = new AsyncLocalStorage<Array<{ key: string; lost: boolean }>>();
+export function isForeignManagedRead(): boolean {
+  return heldRoots.getStore()?.some(held => held.active && held.foreignManagedRead === true) === true;
+}
 export function currentSourceFilesystemSignal(): AbortSignal | undefined {
   const local = filesystemSignal.getStore(), job = currentJobSignal();
   return local && job && local !== job ? AbortSignal.any([local, job]) : local ?? job;
@@ -70,13 +73,17 @@ async function registeredLockRoot(engine: BrainEngine, pathRoot: string): Promis
   }
   return root;
 }
-export async function withSourceFilesystemLock<T>(engine: BrainEngine, path: string, fn: () => Promise<T>, opts: { signal?: AbortSignal; waitMs?: number } = {}): Promise<T> {
-  await assertLegacyFilesystemWriter(engine, path);
+export async function withSourceFilesystemLock<T>(engine: BrainEngine, path: string, fn: () => Promise<T>, opts: { signal?: AbortSignal; waitMs?: number; allowForeignManagedRead?: boolean } = {}): Promise<T> {
+  const foreignRead = await assertLegacyFilesystemWriter(engine, path, opts) || isForeignManagedRead();
   assertSourceFilesystemActive();
   const pathRoot = await lockRootAsync(path);
-  if (holdsLockOn(pathRoot)) return fn();
+  if (holdsLockOn(pathRoot)) {
+    return foreignRead && !isForeignManagedRead()
+      ? heldRoots.run([...(heldRoots.getStore() ?? []), { root: pathRoot, active: true, foreignManagedRead: true }], fn)
+      : fn();
+  }
   const root = await registeredLockRoot(engine, pathRoot);
-  const rootContext = { root, active: true, resolved: new Map([[path, pathRoot]]) };
+  const rootContext = { root, active: true, resolved: new Map([[path, pathRoot]]), foreignManagedRead: foreignRead };
   const held = [...heldRoots.getStore() ?? [], rootContext];
   const key = `gbrain-fs:${authorityDigest(root)}`;
   const inheritedSignal = currentSourceFilesystemSignal();

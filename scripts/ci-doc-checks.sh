@@ -4,7 +4,7 @@
 # `ci:local:diff` and `ci:ubicloud:diff` skip every test lane when the diff is
 # doc-only (scripts/select-e2e.ts classifies it DOC_ONLY); these checks still
 # run, because a doc edit can leave generated or guarded artifacts stale:
-# llms.txt freshness, KEY_FILES / TESTING.md byte caps and current-state
+# llms.txt freshness, the Rust engine status page, KEY_FILES / TESTING.md byte caps and current-state
 # voice, documented repository paths, skill references and the privacy guards.
 # Every check runs; the exit code is 1 if any failed, and each failure prints
 # its repair command.
@@ -28,8 +28,10 @@ check() {
 
 check "llms.txt + llms-full.txt are fresh" "bun run build:llms" bun test --timeout 60000 test/build-llms.test.ts
 check "KEY_FILES and TESTING.md byte caps / current-state voice" "follow the check's message, then rerun bun run check:doc-history" bun run check:doc-history
+check "README.md does not grow without explicit opt-in" "follow the check's message, then rerun bun run check:readme-append" bun run check:readme-append
 check "documented scripts/ and test/ paths exist" "fix or delete the reference the test names" bun run check:docs-repo-paths
 check "skill references resolve" "follow the check's message, then rerun bun run check:skill-refs" bun run check:skill-refs
+check "Rust engine status page is fresh" "bun run build:rust-engine-status" bun run check:rust-engine-status
 check "privacy guard" "replace real names with placeholders (alice-example, acme-example), then rerun bun run check:privacy" bun run check:privacy
 check "fixture privacy guard" "replace real names with placeholders, then rerun bun run check:fixture-privacy" bun run check:fixture-privacy
 
