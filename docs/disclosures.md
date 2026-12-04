@@ -78,8 +78,15 @@ first.
   Particle lines up front. The [corrections page](corrections.md#openai-cache-writes)'s cache-write entries carry the
   OpenAI line, and its F6 add-on entry the Particle line too. Each report they correct carries the OpenAI line beside
   its first corrected figure; the F6 add-on finding already carries it in its closing Disclosures section.
+- The [December 4 BEAM-10M 40-turn gbrain agent results](benchmarks/2026-12-01-beam10m-agent.md) carries the gbrain,
+  Particle and OpenAI lines in its closing Disclosures section, and its [docs index](README.md) row carries all three,
+  because it reports gbrain, `particle-1` and `gpt-6.2-sol` results.
 
 ## Changelog
+
+### 2026-12-04: BEAM-10M 40-turn gbrain agent results
+
+"In this repository" lists the [December 4 BEAM-10M 40-turn gbrain agent results](benchmarks/2026-12-01-beam10m-agent.md) and its docs index row, which carry the gbrain, Particle and OpenAI lines because they report gbrain, `particle-1` and `gpt-6.2-sol` results.
 
 ### 2026-11-09: README's lines move to one closing section
 

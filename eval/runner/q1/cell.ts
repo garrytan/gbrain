@@ -72,8 +72,8 @@
  * writes the only file that may land inside the repository (allowlisted
  * counts, means and timings).
  */
-import { createHash } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { budgetOptionsFrom, startPaidRun } from '../budget-ledger.ts';
@@ -102,7 +102,7 @@ import { AgentRuntimeSystem } from '../systems/agent-runtime.ts';
 import { answerFullContext, FullContextSystem, NoMemorySystem, PlainHybridSystem, type FitTokenizer } from '../systems/baselines.ts';
 import { FILE_AGENT_SYSTEM, FileAgentSystem, type AnsweringSystem } from '../systems/file-agent.ts';
 import { gbrainSpecFrom, productIdentityFor, resolveGbrainUnderTest } from '../gbrain-under-test.ts';
-import { GBRAIN_AGENT_F6_SYSTEM, GBRAIN_AGENT_SYSTEM, GbrainAgentSystem } from '../systems/gbrain-agent.ts';
+import { GBRAIN_AGENT_F6_SYSTEM, GBRAIN_AGENT_SYSTEM, GbrainAgentSystem, sessionsDigest } from '../systems/gbrain-agent.ts';
 import { HttpMemorySystem } from '../systems/http.ts';
 import { encodingCount, NATIVE_READER_TEMPLATE, packContext, readerCounter, readerTokenizer, RENDERER_VERSION, strictSources, validateSources, type PackCounter, type PackedContext } from '../systems/render-v2.ts';
 import { Sanitizer, SanitizerLeakError, type IngestStep } from '../systems/sanitize.ts';
@@ -434,6 +434,12 @@ export interface CellOptions {
   paidWindow?: string | null;
   /** Optional resolved gbrain-under-test override for in-process gbrain-defaults cells (defaults to --gbrain / GBRAIN_UNDER_TEST / installed node_modules/gbrain). */
   gbrain?: ReturnType<typeof resolveGbrainUnderTest>;
+  /** Export verified immutable brain snapshots after clean ingest/F6 build (before Phase-2 answers) into this directory. */
+  exportBrainSnapshot?: string | null;
+  /** Reuse verified read-only brain snapshots from this directory instead of re-ingesting (required when def.brain_snapshot_reuse is set). */
+  brainSnapshotDir?: string | null;
+  /** Optional pinned snapshot_sha256 for single-conversation shard snapshot verification. */
+  brainSnapshotSha256?: string | null;
   finishTimeoutS?: number;
   probeTimeoutMs?: number;
   probeIntervalMs?: number;
@@ -490,9 +496,21 @@ export interface CellResult { cell: string; out: string; status: 'complete' | 'p
 
 // ─── Staging ─────────────────────────────────────────────────────────
 
+export interface BrainSnapshotProvenance {
+  mode: 'exported' | 'read-only-reuse';
+  source_cell_id: string;
+  snapshot_sha256: string;
+  files_sha256: string;
+  sessions_sha256: string;
+  gbrain_package_sha256: string;
+  pages_sha256: string;
+}
+
 interface RealizationEvent {
   realization_id: string; conversation: string; attempt: number; event: 'started' | 'ingested' | 'invalidated'; at: string;
   reason?: string; restored_from?: string; ingest?: IngestSummary; probes?: ProbeRecord[];
+  /** Verified read-only brain-snapshot export or reuse provenance (in-process gbrain-defaults). */
+  brain_snapshot?: BrainSnapshotProvenance;
   /** Held-back probe cells (cost and speed): the bulk-import and held-back write-to-queryable probes and the label calibration window. */
   write_probes?: WriteProbe[]; calibration?: ProbeCalibration;
   /** Held-back probe cells: the realization's opaque namespace, which names its ingest, calibration and probe meter keys. */
@@ -539,13 +557,13 @@ class Staging {
   events(): RealizationEvent[] { return readLines<RealizationEvent>(this.eventsPath); }
   event(e: RealizationEvent) { appendFileSync(this.eventsPath, JSON.stringify(e) + '\n'); }
   /** The latest realization of a conversation and its state. */
-  latest(conversation: string): { id: string; attempt: number; state: 'started' | 'ingested' | 'invalidated'; ingest?: IngestSummary; probes?: ProbeRecord[]; restored_from?: string; carried_from?: string } | null {
+  latest(conversation: string): { id: string; attempt: number; state: 'started' | 'ingested' | 'invalidated'; ingest?: IngestSummary; probes?: ProbeRecord[]; restored_from?: string; carried_from?: string; brain_snapshot?: BrainSnapshotProvenance } | null {
     const evs = this.events().filter(e => e.conversation === conversation);
     if (!evs.length) return null;
     const last = evs[evs.length - 1];
     const ingested = evs.find(e => e.realization_id === last.realization_id && e.event === 'ingested');
     const carried = evs.find(e => e.realization_id === last.realization_id && e.carried_from);
-    return { id: last.realization_id, attempt: last.attempt, state: last.event, ingest: ingested?.ingest, probes: ingested?.probes, restored_from: ingested?.restored_from, carried_from: carried?.carried_from };
+    return { id: last.realization_id, attempt: last.attempt, state: last.event, ingest: ingested?.ingest, probes: ingested?.probes, restored_from: ingested?.restored_from, carried_from: carried?.carried_from, brain_snapshot: ingested?.brain_snapshot };
   }
   dir(rid: string) { const d = join(this.root, 'r', rid); mkdirSync(d, { recursive: true }); return d; }
   meters(): MeterLine[] { return readLines<MeterLine>(join(this.root, 'meters.ndjson')); }
@@ -897,12 +915,37 @@ export async function runCell(def: CellDefinition, opts: CellOptions, deps: Cell
   }
   const keyless = opts.keyless ?? (proxyKeyless !== null ? proxyKeyless : (deps.corpus || (deps.reader && deps.judge) ? true : verifiedProxyMode(null)));
   const upstream: CellUpstream = { keyless, paid_window: keyless ? null : opts.paidWindow ?? null };
-  if (!upstream.keyless && cellUsesParticle(def, opts.arms) && (!deps.corpus || def.block === 'BN10-agent-particle') && !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(upstream.paid_window ?? '')) {
+  if (!upstream.keyless && cellUsesParticle(def, opts.arms) && (!deps.corpus || def.block === 'BN10-agent-particle' || def.block === 'BN10-agent-particle-dry') && !/^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(upstream.paid_window ?? '')) {
     throw refuse({
       code: 'PAID_FLAGS_MISSING',
       message: `paid particle-1 cell ${def.id} requires a crew-granted --paid-window`,
       why: 'paid particle-1 runs share one crew window at a time and must carry a valid paid window id before ingest or any provider call',
       fix: { next: 'run', argv: [...FRONT, 'run', '--cell', def.id, '--paid-window', '<granted unit>', '--window-cap-usd', '<granted cap>'] },
+    });
+  }
+  const brainSnapshotDir = opts.brainSnapshotDir?.trim() ? resolve(opts.brainSnapshotDir.trim()) : null;
+  const exportBrainSnapshot = opts.exportBrainSnapshot?.trim() ? resolve(opts.exportBrainSnapshot.trim()) : null;
+  if (custody && exportBrainSnapshot) custodyGate(def, exportBrainSnapshot, env, `q1 cell ${def.id} export-brain-snapshot`);
+  const brainSnapshotSha256 = opts.brainSnapshotSha256?.trim() || null;
+  const isInProcessGbrain = def.runner === 'in-process' && def.system === 'gbrain-defaults';
+  if (brainSnapshotDir && !isInProcessGbrain) {
+    throw refuse({ code: 'USAGE', message: `--brain-snapshot-dir is only supported on in-process gbrain-defaults cells (not ${def.id})`, why: 'verified brain-snapshot reuse loads an in-process PGLite brain snapshot', fix: { next: 'report' } });
+  }
+  if (brainSnapshotDir && def.brain_snapshot_reuse?.read_only !== true) {
+    throw refuse({ code: 'USAGE', message: `--brain-snapshot-dir is only permitted on cells declaring brain_snapshot_reuse (not ${def.id})`, why: 'a producer cell must build or resume its own brain rather than silently reusing another cell\'s snapshot', fix: { next: 'report' } });
+  }
+  if (exportBrainSnapshot && (!isInProcessGbrain || def.brain_snapshot_reuse)) {
+    throw refuse({ code: 'USAGE', message: `--export-brain-snapshot is only supported on non-reusing in-process gbrain-defaults cells (not ${def.id})`, why: 'brain-snapshot export captures an in-process PGLite brain after ingest', fix: { next: 'report' } });
+  }
+  if (brainSnapshotDir && exportBrainSnapshot) {
+    throw refuse({ code: 'USAGE', message: 'pass at most one of --brain-snapshot-dir or --export-brain-snapshot', why: 'a run either exports a fresh brain snapshot or reuses an existing verified read-only snapshot', fix: { next: 'report' } });
+  }
+  if (def.brain_snapshot_reuse?.read_only === true && !brainSnapshotDir) {
+    throw refuse({
+      code: 'PREFLIGHT_FAILED',
+      message: `cell ${def.id} requires a verified read-only brain snapshot from ${def.brain_snapshot_reuse.source_cell} (--brain-snapshot-dir)`,
+      why: 'this cell is configured for read-only brain-snapshot reuse so it never repeats redundant F6 extraction, ingest, and embedding work',
+      fix: { next: 'run', argv: [...FRONT, 'run', '--cell', def.id, '--brain-snapshot-dir', '<verified snapshot dir>'] },
     });
   }
   for (const a of arms) {
@@ -1068,7 +1111,8 @@ export async function runCell(def: CellDefinition, opts: CellOptions, deps: Cell
         realizations.set(convId, rid); live.add(rid);
         continue;
       }
-      const ingest = await ingestConversation(rid, convId, attempt);
+      const priorSnapshotSha = !fresh ? (prior?.brain_snapshot?.snapshot_sha256 ?? [...staging.events()].reverse().find(e => e.conversation === convId && e.event === 'ingested' && e.brain_snapshot?.snapshot_sha256)?.brain_snapshot?.snapshot_sha256 ?? null) : null;
+      const ingest = await ingestConversation(rid, convId, attempt, fresh, priorSnapshotSha);
       if (ingest === 'stopped') break;
       carryForward(convId, rid, attempt, redo);
       realizations.set(convId, rid); live.add(rid);
@@ -1133,11 +1177,213 @@ export async function runCell(def: CellDefinition, opts: CellOptions, deps: Cell
   return { cell: def.id, out, status: invalidReasons.length ? 'invalid' : armResults.every(a => a.status === 'complete') && !stopped ? 'complete' : 'partial', arms: armResults, stopped, invalid_reasons: invalidReasons, ...(share ? { share } : {}) };
 
   // ─── Ingest ───
-  async function ingestConversation(rid: string, convId: string, attempt: number): Promise<'ok' | 'stopped'> {
+  async function ingestConversation(rid: string, convId: string, attempt: number, fresh = false, priorSnapshotSha: string | null = null): Promise<'ok' | 'stopped'> {
     const conv = byConv.get(convId)!;
     const ns = sanitizer.ns(convId);
     staging.event({ realization_id: rid, conversation: convId, attempt, event: 'started', at: new Date().toISOString() });
     const plan = ingestPlan(conv);
+    const sessionsSha = (brainSnapshotDir || exportBrainSnapshot)
+      ? sessionsDigest(plan.map(p => ({ source_id: p.input.source_id, event_time: p.event_time, turns: p.input.turns })))
+      : '';
+
+    const readPinnedChecksum = (rootDir: string, cliSha: string | null, allowMissingEntry = false): string | null => {
+      let expectedSha = cliSha;
+      const perConvPinPath = join(rootDir, 'checksums.d', `${convId}.sha256`);
+      let fromPerConv: string | null = null;
+      if (existsSync(perConvPinPath)) {
+        const raw = readFileSync(perConvPinPath, 'utf8').trim();
+        if (!/^[0-9a-f]{64}$/i.test(raw)) {
+          throw refuse({ code: 'PREFLIGHT_FAILED', message: `invalid sha256 in ${perConvPinPath}`, why: 'per-conversation snapshot checksum files must hold a valid 64-hex sha256', fix: { next: 'report' } });
+        }
+        fromPerConv = raw;
+        if (expectedSha && fromPerConv !== expectedSha) {
+          throw refuse({ code: 'PREFLIGHT_FAILED', message: `snapshot_sha256 checksum mismatch for ${convId}: pinned sha (${expectedSha.slice(0, 12)}) != checksums.d (${fromPerConv.slice(0, 12)})`, why: 'pinned snapshot hashes must agree', fix: { next: 'report' } });
+        }
+        expectedSha = expectedSha ?? fromPerConv;
+      }
+      const checksumsPath = join(rootDir, 'checksums.json');
+      if (!existsSync(checksumsPath)) return expectedSha;
+      let parsed: unknown;
+      try { parsed = JSON.parse(readFileSync(checksumsPath, 'utf8')); }
+      catch (e) { throw refuse({ code: 'PREFLIGHT_FAILED', message: `unreadable checksums.json in ${rootDir}: ${(e as Error).message}`, why: 'snapshot checksums must parse cleanly before reuse', fix: { next: 'report' } }); }
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        throw refuse({ code: 'PREFLIGHT_FAILED', message: `invalid checksums.json in ${rootDir}: expected a JSON object mapping conversation ids to sha256 hashes`, why: 'snapshot checksums must be a valid map before reuse', fix: { next: 'report' } });
+      }
+      const fromFile = (parsed as Record<string, unknown>)[convId];
+      if (fromFile === undefined && allowMissingEntry) return expectedSha;
+      if (typeof fromFile !== 'string' || !/^[0-9a-f]{64}$/i.test(fromFile)) {
+        throw refuse({ code: 'PREFLIGHT_FAILED', message: `checksums.json in ${rootDir} is missing a valid 64-hex sha256 entry for ${convId}`, why: 'when checksums.json is present, every reused conversation must match a pinned sha256', fix: { next: 'report' } });
+      }
+      if (expectedSha && fromFile !== expectedSha) {
+        throw refuse({ code: 'PREFLIGHT_FAILED', message: `snapshot_sha256 checksum mismatch for ${convId}: pinned sha (${expectedSha.slice(0, 12)}) != checksums.json (${fromFile.slice(0, 12)})`, why: 'pinned snapshot hashes must agree', fix: { next: 'report' } });
+      }
+      return expectedSha ?? fromFile;
+    };
+
+    const recordPinnedChecksum = (rootDir: string, snapshotSha256: string) => {
+      mkdirSync(join(rootDir, 'checksums.d'), { recursive: true });
+      const perConvPinPath = join(rootDir, 'checksums.d', `${convId}.sha256`);
+      if (existsSync(perConvPinPath)) {
+        const prev = readFileSync(perConvPinPath, 'utf8').trim();
+        if (prev && prev !== snapshotSha256) {
+          throw refuse({ code: 'PREFLIGHT_FAILED', message: `checksums.d/${convId}.sha256 already pins ${prev.slice(0, 12)}, refusing to overwrite with ${snapshotSha256.slice(0, 12)}`, why: 'exported brain snapshots are immutable once recorded', fix: { next: 'report' } });
+        }
+      } else {
+        const tmpPin = `${perConvPinPath}.${process.pid}.${randomUUID()}.tmp`;
+        writeFileSync(tmpPin, `${snapshotSha256}\n`);
+        renameSync(tmpPin, perConvPinPath);
+      }
+      const checksumsPath = join(rootDir, 'checksums.json');
+      const lockPath = join(rootDir, 'checksums.json.lock');
+      let fd: number | null = null;
+      const deadline = Date.now() + 10_000;
+      while (fd === null) {
+        try {
+          fd = openSync(lockPath, 'wx');
+        } catch (e) {
+          const code = (e as NodeJS.ErrnoException).code;
+          if (code !== 'EEXIST') throw e;
+          try {
+            if (Date.now() - statSync(lockPath).mtimeMs > 30_000) unlinkSync(lockPath);
+          } catch {}
+          if (Date.now() > deadline) {
+            throw refuse({ code: 'PREFLIGHT_FAILED', message: `timed out waiting for ${lockPath}`, why: 'concurrent checksums.json updates must serialize cleanly', fix: { next: 'report' } });
+          }
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+        }
+      }
+      try {
+        let existing: Record<string, string> = {};
+        if (existsSync(checksumsPath)) {
+          let parsed: unknown;
+          try { parsed = JSON.parse(readFileSync(checksumsPath, 'utf8')); }
+          catch (e) { throw refuse({ code: 'PREFLIGHT_FAILED', message: `unreadable checksums.json in ${rootDir}: ${(e as Error).message}`, why: 'corrupt checksums.json cannot be overwritten silently', fix: { next: 'report' } }); }
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            throw refuse({ code: 'PREFLIGHT_FAILED', message: `invalid checksums.json in ${rootDir}: expected a JSON object`, why: 'corrupt checksums.json cannot be overwritten silently', fix: { next: 'report' } });
+          }
+          existing = { ...(parsed as Record<string, string>) };
+        }
+        if (existing[convId] && existing[convId] !== snapshotSha256) {
+          throw refuse({ code: 'PREFLIGHT_FAILED', message: `checksums.json already pins ${convId} to ${existing[convId].slice(0, 12)}, refusing to overwrite with ${snapshotSha256.slice(0, 12)}`, why: 'exported brain snapshots are immutable once recorded', fix: { next: 'report' } });
+        }
+        if (existing[convId] !== snapshotSha256) {
+          existing[convId] = snapshotSha256;
+          const sorted = Object.fromEntries(Object.entries(existing).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+          const tmp = `${checksumsPath}.${process.pid}.${randomUUID()}.tmp`;
+          writeFileSync(tmp, JSON.stringify(sorted, null, 2) + '\n');
+          renameSync(tmp, checksumsPath);
+        }
+      } finally {
+        try { closeSync(fd); } catch {}
+        try { unlinkSync(lockPath); } catch {}
+      }
+    };
+
+    const loadSnapshotRealization = async (
+      targetSnapDir: string,
+      expectedSourceCellId: string,
+      expectedSha: string | null,
+      provenanceMode: BrainSnapshotProvenance['mode'],
+    ) => {
+      if (!(system instanceof GbrainAgentSystem)) {
+        throw refuse({ code: 'PREFLIGHT_FAILED', message: `cell ${def.id} cannot load a brain snapshot: system is not GbrainAgentSystem`, why: 'verified brain-snapshot reuse requires GbrainAgentSystem', fix: { next: 'report' } });
+      }
+      const t0 = performance.now();
+      let manifest;
+      try {
+        manifest = await system.loadVerifiedBrainSnapshot(ns, {
+          snapshotDir: targetSnapDir,
+          conversationId: convId,
+          sessionsSha256: sessionsSha,
+          upstreamKeyless: upstream.keyless,
+          expectedSourceCellId,
+          expectedSnapshotSha256: expectedSha,
+          expectedSourceIds: plan.map(p => p.input.source_id),
+        });
+      } catch (e) {
+        throw refuse({
+          code: 'PREFLIGHT_FAILED',
+          message: `failed to load verified read-only brain snapshot for ${convId}: ${(e as Error).message}`,
+          why: 'snapshot-backed runs fail closed on any missing, tampered, wrong-build, wrong-conversation, or mismatched-mode snapshot',
+          fix: { next: 'report', user_message: `verify ${targetSnapDir} matches ${def.id} and rerun` },
+        });
+      }
+      const reusedF6 = manifest.f6_build
+        ? { ...(manifest.f6_build as F6BuildSummary), reused_snapshot: true, snapshot_sha256: manifest.snapshot_sha256, source_cell_id: manifest.source_cell_id }
+        : undefined;
+      const snapProvenance: BrainSnapshotProvenance = {
+        mode: provenanceMode,
+        source_cell_id: manifest.source_cell_id,
+        snapshot_sha256: manifest.snapshot_sha256,
+        files_sha256: manifest.files_sha256,
+        sessions_sha256: manifest.sessions_sha256,
+        gbrain_package_sha256: manifest.gbrain_build.package_sha256,
+        pages_sha256: manifest.pages_sha256,
+      };
+      const ingest: IngestSummary = {
+        sessions: plan.length,
+        failed_sessions: 0,
+        synthetic_times: plan.filter(p => p.synthetic_time).length,
+        messages: plan.reduce((s, p) => s + p.input.turns.length, 0),
+        ingested_tokens: 0,
+        wall_ms: Math.round(performance.now() - t0),
+        write_ms: { p50: null, p95: null, total: 0 },
+        finish: { ready: true, waited_ms: 0, completeness: 'known', ...(reusedF6 ? { f6_build: reusedF6 } : {}) },
+        readiness_probe: 'brain-snapshot-verified',
+        degraded: false,
+        errors: [],
+      };
+      staging.event({
+        realization_id: rid,
+        conversation: convId,
+        attempt,
+        event: 'ingested',
+        at: new Date().toISOString(),
+        restored_from: `brain-snapshot:${manifest.snapshot_sha256}`,
+        brain_snapshot: snapProvenance,
+        ingest,
+        probes: [],
+      });
+      return manifest;
+    };
+
+    if (brainSnapshotDir) {
+      if (!convId || convId === '.' || convId === '..' || /[\\/\0]/.test(convId)) {
+        throw refuse({ code: 'PREFLIGHT_FAILED', message: `unsafe conversation id for brain snapshot lookup: ${JSON.stringify(convId)}`, why: 'conversation ids must be safe single path segments', fix: { next: 'report' } });
+      }
+      const perConvDir = join(brainSnapshotDir, convId);
+      const targetSnapDir = existsSync(join(perConvDir, 'snapshot.json')) ? perConvDir
+        : existsSync(join(brainSnapshotDir, 'snapshot.json')) ? brainSnapshotDir : perConvDir;
+      if (priorSnapshotSha && brainSnapshotSha256 && priorSnapshotSha !== brainSnapshotSha256) {
+        throw refuse({ code: 'PREFLIGHT_FAILED', message: `resume snapshot mismatch for ${convId}: prior realization used ${priorSnapshotSha.slice(0, 12)}, CLI requested ${brainSnapshotSha256.slice(0, 12)}`, why: 'resuming a shard cannot carry forward answers from a different brain snapshot', fix: { next: 'report' } });
+      }
+      const expectedSha = readPinnedChecksum(brainSnapshotDir, priorSnapshotSha ?? brainSnapshotSha256, false);
+      await loadSnapshotRealization(targetSnapDir, def.brain_snapshot_reuse!.source_cell, expectedSha, 'read-only-reuse');
+      return 'ok';
+    }
+    if (exportBrainSnapshot) {
+      if (!convId || convId === '.' || convId === '..' || /[\\/\0]/.test(convId)) {
+        throw refuse({ code: 'PREFLIGHT_FAILED', message: `unsafe conversation id for brain snapshot export: ${JSON.stringify(convId)}`, why: 'conversation ids must be safe single path segments', fix: { next: 'report' } });
+      }
+      const perConvDir = join(exportBrainSnapshot, convId);
+      if (existsSync(join(perConvDir, 'snapshot.json'))) {
+        if (fresh) {
+          throw refuse({
+            code: 'PREFLIGHT_FAILED',
+            message: `--fresh-before cannot overwrite existing immutable brain snapshot at ${perConvDir}`,
+            why: 'exported brain snapshots are immutable once written; point --export-brain-snapshot at a fresh directory for a fresh re-ingest',
+            fix: { next: 'report', user_message: 'pass a fresh --export-brain-snapshot directory for a --fresh-before rerun' },
+          });
+        }
+        // Producer resume: reload this cell's own verified snapshot instead of re-paying F6 ingest and failing on overwrite.
+        const expectedSha = readPinnedChecksum(exportBrainSnapshot, priorSnapshotSha, true);
+        const manifest = await loadSnapshotRealization(perConvDir, def.id, expectedSha, 'exported');
+        recordPinnedChecksum(exportBrainSnapshot, manifest.snapshot_sha256);
+        return 'ok';
+      } else if (priorSnapshotSha && !fresh) {
+        throw refuse({ code: 'PREFLIGHT_FAILED', message: `missing prior brain snapshot ${priorSnapshotSha.slice(0, 12)} at ${perConvDir}`, why: 'resuming a producer shard without its prior snapshot would mix answers across two brains; pass --fresh-before to re-ingest from scratch', fix: { next: 'report' } });
+      }
+    }
     const heldBack = def.probes.held_back ?? 0;
     const bulk = heldBack ? plan.slice(0, Math.max(0, plan.length - heldBack)) : plan;
     const sample = probedConversation(convId, [...byConv.keys()], def.probes) ? probeSample(bulk, def.probes.sample, `${def.probes.seed}|${convId}`) : new Map<number, 'last' | 'sample'>();
@@ -1343,10 +1589,33 @@ export async function runCell(def: CellDefinition, opts: CellOptions, deps: Cell
       write_ms: { p50: pct(writes, 50), p95: pct(writes, 95), total: Math.round(writes.reduce((s, x) => s + x, 0)) }, finish, readiness_probe: barrier,
       degraded: !!importError || failed / Math.max(1, plan.length) > 0.01 || !finish.ready || barrier === 'missed', errors: errors.slice(0, 200),
     };
+    let exportedProvenance: BrainSnapshotProvenance | undefined;
+    if (exportBrainSnapshot && !ingest.degraded && finish.ready && system instanceof GbrainAgentSystem) {
+      if (!convId || convId === '.' || convId === '..' || /[\\/\0]/.test(convId)) {
+        throw refuse({ code: 'PREFLIGHT_FAILED', message: `unsafe conversation id for brain snapshot export: ${JSON.stringify(convId)}`, why: 'conversation ids must be safe single path segments', fix: { next: 'report' } });
+      }
+      const exported = await system.exportBrainSnapshot(ns, {
+        outDir: join(exportBrainSnapshot, convId),
+        conversationId: convId,
+        sessionsSha256: sessionsSha,
+        sourceCellId: def.id,
+        upstreamKeyless: upstream.keyless,
+      });
+      recordPinnedChecksum(exportBrainSnapshot, exported.snapshot_sha256);
+      exportedProvenance = {
+        mode: 'exported',
+        source_cell_id: def.id,
+        snapshot_sha256: exported.snapshot_sha256,
+        files_sha256: exported.files_sha256,
+        sessions_sha256: exported.sessions_sha256,
+        gbrain_package_sha256: exported.gbrain_build.package_sha256,
+        pages_sha256: exported.pages_sha256,
+      };
+    }
     writeAtomic(join(staging.dir(rid), 'readiness.ndjson'), probeRecords.map(p => JSON.stringify(p) + '\n').join(''));
     if (heldBack) writeAtomic(join(staging.dir(rid), 'write-probes.ndjson'), writeProbes.map(p => JSON.stringify(p) + '\n').join(''));
     if (heldBack) writeAtomic(join(staging.dir(rid), 'writes.ndjson'), bulkWrites.map(w => JSON.stringify(w) + '\n').join(''));
-    staging.event({ realization_id: rid, conversation: convId, attempt, event: 'ingested', at: new Date().toISOString(), ingest, probes: probeRecords, ...(heldBack ? { ns, write_probes: writeProbes, ...(calibration ? { calibration } : {}) } : {}) });
+    staging.event({ realization_id: rid, conversation: convId, attempt, event: 'ingested', at: new Date().toISOString(), ingest, probes: probeRecords, ...(exportedProvenance ? { brain_snapshot: exportedProvenance } : {}), ...(heldBack ? { ns, write_probes: writeProbes, ...(calibration ? { calibration } : {}) } : {}) });
     return 'ok';
   }
 
@@ -1730,14 +1999,14 @@ interface PublishCtx {
 
 /** The valid realization of each conversation across staging roots (shards), and its records. */
 export function gatherStaging(cellId: string, roots: string[]) {
-  const convs = new Map<string, { root: string; rid: string; ingest?: IngestSummary; probes: ProbeRecord[]; restored_from?: string; carried_from?: string; attempts: number }>();
+  const convs = new Map<string, { root: string; rid: string; ingest?: IngestSummary; probes: ProbeRecord[]; restored_from?: string; carried_from?: string; brain_snapshot?: BrainSnapshotProvenance; attempts: number }>();
   for (const root of roots) {
     const st = new Staging(root, cellId);
     const evs = st.events();
     for (const conv of [...new Set(evs.map(e => e.conversation))]) {
       const l = st.latest(conv);
       if (!l || l.state !== 'ingested') continue;
-      convs.set(conv, { root: st.root, rid: l.id, ingest: l.ingest, probes: l.probes ?? [], restored_from: l.restored_from, carried_from: l.carried_from, attempts: l.attempt + 1 });
+      convs.set(conv, { root: st.root, rid: l.id, ingest: l.ingest, probes: l.probes ?? [], restored_from: l.restored_from, carried_from: l.carried_from, brain_snapshot: l.brain_snapshot, attempts: l.attempt + 1 });
     }
   }
   return convs;
@@ -1805,7 +2074,7 @@ export function publishCell(def: CellDefinition, arms: ArmDefinition[], roots: s
         ...(answers.some(a => a.truncated !== undefined) ? { truncated: answers.filter(a => a.truncated).length } : {}) },
       per_reader_mean: Object.fromEntries(readers.map(r => [r, scores(r)])),
       ...(arm.frontier?.per_reader ? { per_reader_frontier_mean: Object.fromEntries(readers.map(r => [r, frontierScores(r)])) } : {}),
-      realizations: staged.map(s => ({ conversation: s.conv, realization_id: s.rid, attempts: s.attempts, restored_from: s.restored_from ?? null, ...(s.carried_from ? { carried_from: s.carried_from } : {}), degraded: s.ingest?.degraded ?? null,
+      realizations: staged.map(s => ({ conversation: s.conv, realization_id: s.rid, attempts: s.attempts, restored_from: s.restored_from ?? null, ...(s.carried_from ? { carried_from: s.carried_from } : {}), ...(s.brain_snapshot ? { brain_snapshot: s.brain_snapshot } : {}), degraded: s.ingest?.degraded ?? null,
         background_liabilities: s.ingest?.finish.background_liabilities ?? null })).sort((a, b) => (a.conversation < b.conversation ? -1 : 1)),
       ingest: {
         conversations: ingests.length, messages: ingests.reduce((s, x) => s + x.messages, 0), ingested_tokens: ingests.reduce((s, x) => s + x.ingested_tokens, 0),
@@ -1924,7 +2193,7 @@ const VM_VCPU = 4;
 /** The provider keys a cell's VM receives (ubi-runner --pass): only its metering proxy reads them; the cell sees dummy keys. */
 const PROVIDER_KEYS = { openai: 'OPENAI_API_KEY', anthropic: 'ANTHROPIC_API_KEY', voyage: 'VOYAGE_API_KEY', particle: COMPAT_PROVIDERS.particle.key_env, gemini: COMPAT_PROVIDERS.gemini.key_env } as const;
 /** Waves: T1 first (S1 shim shards packed under the overnight cap), then each T2 set after T1 settles, in the preregistered scope-reduction order reversed. */
-const T2_WAVES: Record<string, number> = { 'T2-S2b': 1, 'T2-S3': 2, 'T2-S2a': 3, 'T2-S4-S5': 4, 'F6-T2': 1, 'F6-D8': 2, 'F6-S4': 3, 'F6-dry': 1, 'F6-P1': 1, 'RS1-S1': 1, RS1: 1, 'BG1-S1': 1, BG1: 1, 'BG1C-smoke': 1, BG1C: 1, 'BN10-agent': 1, 'BN10-agent-dry': 1, 'BN10-agent-particle': 1, BGW: 1, 'BGW-pilot': 1, 'BGW-judge': 1, CS1: 1, 'CS1-pilot': 1, 'CS1-capacity': 1 };
+const T2_WAVES: Record<string, number> = { 'T2-S2b': 1, 'T2-S3': 2, 'T2-S2a': 3, 'T2-S4-S5': 4, 'F6-T2': 1, 'F6-D8': 2, 'F6-S4': 3, 'F6-dry': 1, 'F6-P1': 1, 'RS1-S1': 1, RS1: 1, 'BG1-S1': 1, BG1: 1, 'BG1C-smoke': 1, BG1C: 1, 'BN10-agent': 1, 'BN10-agent-dry': 1, 'BN10-agent-particle': 1, 'BN10-agent-particle-dry': 1, BGW: 1, 'BGW-pilot': 1, 'BGW-judge': 1, CS1: 1, 'CS1-pilot': 1, 'CS1-capacity': 1 };
 
 /** In-process systems whose adapter drives the bundle's own container: the unit builds it at setup and brings it up around the run like a shim stack (A19). */
 const IN_PROCESS_STACKS = new Set(['ext-agent-runtime']);
@@ -1933,7 +2202,14 @@ const IN_PROCESS_STACKS = new Set(['ext-agent-runtime']);
 export type CellManifestId = 'q1' | 'f6' | 'rs1' | 'bg1' | 'bg1c' | 'bn10' | 'weekly' | 'weekly-pilot' | 'cs1';
 const CELL_MANIFESTS: readonly CellManifestId[] = ['q1', 'f6', 'rs1', 'bg1', 'bg1c', 'bn10', 'weekly', 'weekly-pilot', 'cs1'];
 
-export function campaignCells(m: Manifest, opts: { smoke?: boolean; vcpuCapNight?: number; cellManifest?: CellManifestId; addons?: boolean; paidWindow?: { unit: string; cap_usd: number } } = {}): CellSpec[] {
+const SAFE_SNAPSHOT_FLAG_PATH = /^[A-Za-z0-9._/@:+-]+$/;
+
+export function campaignCells(m: Manifest, opts: { smoke?: boolean; vcpuCapNight?: number; cellManifest?: CellManifestId; addons?: boolean; paidWindow?: { unit: string; cap_usd: number }; exportBrainSnapshot?: string; brainSnapshotDir?: string } = {}): CellSpec[] {
+  for (const [flag, val] of [['export_brain_snapshot', opts.exportBrainSnapshot], ['brain_snapshot_dir', opts.brainSnapshotDir]] as const) {
+    if (val !== undefined && !SAFE_SNAPSHOT_FLAG_PATH.test(val)) {
+      throw new Error(`invalid ${flag} path ${JSON.stringify(val)}: only [A-Za-z0-9._/@:+-] are permitted in campaign commands`);
+    }
+  }
   const perWave = Math.floor((opts.vcpuCapNight ?? 200) / VM_VCPU);
   const headline = (c: CellDefinition) => c.block === 'T1' || c.block === 'F6-S1';
   const t1Units = m.cells.filter(headline).flatMap(c => Array.from({ length: c.shards }, (_, i) => ({ c, i }))).sort((a, b) => b.c.estimate.usd / b.c.shards - a.c.estimate.usd / a.c.shards || (a.c.id < b.c.id ? -1 : 1) || a.i - b.i);
@@ -1941,7 +2217,14 @@ export function campaignCells(m: Manifest, opts: { smoke?: boolean; vcpuCapNight
   const waveOf = new Map(t1Units.map((u, k) => [`${u.c.id}|${u.i}`, Math.floor(k / perWave) + 1]));
   const spec = (c: CellDefinition, i: number, smoke: boolean): CellSpec => {
     const id = `${c.id}${c.shards > 1 ? `.c${i}` : ''}`;
-    const run = [...FRONT, 'run', '--cell', c.id, ...(opts.cellManifest ? ['--manifest', opts.cellManifest] : []), ...(c.shards > 1 ? ['--shard', `${i}/${c.shards}`] : []), ...(c.runner === 'shim' ? ['--system-url', 'http://127.0.0.1:8700'] : []), ...(c.reanswer_invalid_before ? ['--reanswer-invalid-before', c.reanswer_invalid_before.at, ...(c.reanswer_invalid_before.outcomes ? ['--reanswer-outcomes', c.reanswer_invalid_before.outcomes.join(',')] : [])] : []), ...(c.fresh_before?.shards.includes(i) ? ['--fresh-before', c.fresh_before.at] : []), ...(opts.paidWindow ? ['--paid-window', opts.paidWindow.unit, '--window-cap-usd', String(opts.paidWindow.cap_usd)] : []), '--out', '"$SHOOTOUT_OUT"'].join(' ');
+    const canExportSnapshot = c.runner === 'in-process' && c.system === 'gbrain-defaults' && !c.brain_snapshot_reuse;
+    const exportFlag = opts.exportBrainSnapshot
+      ? (canExportSnapshot ? ['--export-brain-snapshot', opts.exportBrainSnapshot] : [])
+      : ((c.id === 's1.gbrain-defaults.bn10-agent' || c.id === 's2b-ingest.gbrain-defaults.bn10-agent') ? ['--export-brain-snapshot', '"$SHOOTOUT_OUT/brain-snapshots"'] : []);
+    const reuseFlag = c.brain_snapshot_reuse
+      ? ['--brain-snapshot-dir', opts.brainSnapshotDir ?? '"$SHOOTOUT_BRAIN_SNAPSHOT_DIR"']
+      : [];
+    const run = [...FRONT, 'run', '--cell', c.id, ...(opts.cellManifest ? ['--manifest', opts.cellManifest] : []), ...(c.shards > 1 ? ['--shard', `${i}/${c.shards}`] : []), ...(c.runner === 'shim' ? ['--system-url', 'http://127.0.0.1:8700'] : []), ...(c.reanswer_invalid_before ? ['--reanswer-invalid-before', c.reanswer_invalid_before.at, ...(c.reanswer_invalid_before.outcomes ? ['--reanswer-outcomes', c.reanswer_invalid_before.outcomes.join(',')] : [])] : []), ...(c.fresh_before?.shards.includes(i) ? ['--fresh-before', c.fresh_before.at] : []), ...exportFlag, ...reuseFlag, ...(opts.paidWindow ? ['--paid-window', opts.paidWindow.unit, '--window-cap-usd', String(opts.paidWindow.cap_usd)] : []), '--out', '"$SHOOTOUT_OUT"'].join(' ');
     const launch = c.launch ?? shimLaunch(c.system, c.configuration);
     const providers: Array<keyof typeof PROVIDER_KEYS> = [...(c.system === 'gbrain-defaults' ? ['openai', 'anthropic', 'voyage'] as const : ['openai', 'anthropic'] as const), ...(c.arms.some(a => a.readers.some(r => r.startsWith('particle:'))) ? ['particle'] as const : []), ...(c.arms.some(a => a.readers.some(r => r.startsWith('gemini:'))) ? ['gemini'] as const : [])];
     const stack = c.runner === 'shim' || IN_PROCESS_STACKS.has(c.system);
@@ -1976,7 +2259,7 @@ export function campaignCells(m: Manifest, opts: { smoke?: boolean; vcpuCapNight
  * paid_window: the granted paid window an RS1 campaign runs in; every RS1 unit's command passes it and cap_usd as
  * --paid-window and --window-cap-usd, and an RS1 campaign needs it.
  */
-export interface UnitSelection { campaign_id: string; cap_usd: number; units: string[]; cell_manifest?: CellManifestId; paid_window?: string }
+export interface UnitSelection { campaign_id: string; cap_usd: number; units: string[]; cell_manifest?: CellManifestId; paid_window?: string; export_brain_snapshot?: string; brain_snapshot_dir?: string }
 
 /** The Q1 scoreboard campaign manifest (shootout-cell.ts `q1-scoreboard-campaign`) for the cell manifest. */
 export function campaignManifest(m: Manifest, opts: { smoke?: boolean; sealed?: { cap_usd: number }; smokeOnly?: boolean; units?: UnitSelection } = {}): Q1Campaign {
@@ -1999,7 +2282,7 @@ export function campaignManifest(m: Manifest, opts: { smoke?: boolean; sealed?: 
     }
     paidWindow = { unit: u.paid_window, cap_usd: u.cap_usd };
   }
-  const all = campaignCells(m, { ...opts, smoke: opts.smoke || opts.smokeOnly, cellManifest, addons: !!opts.units, paidWindow }).filter(c => (!opts.sealed || c.sealed) && (!opts.smokeOnly || c.smoke));
+  const all = campaignCells(m, { ...opts, smoke: opts.smoke || opts.smokeOnly, cellManifest, addons: !!opts.units, paidWindow, exportBrainSnapshot: u?.export_brain_snapshot, brainSnapshotDir: u?.brain_snapshot_dir }).filter(c => (!opts.sealed || c.sealed) && (!opts.smokeOnly || c.smoke));
   if (u) {
     const unknown = u.units.filter(id => !all.some(c => c.id === id));
     if (!Q1_CAMPAIGN_ID.test(u.campaign_id) || !(u.cap_usd > 0) || (u.cell_manifest !== undefined && !CELL_MANIFESTS.includes(u.cell_manifest)) || !u.units.length || new Set(u.units).size !== u.units.length || unknown.length) {
@@ -2443,7 +2726,8 @@ export async function main(argv: string[]): Promise<number> {
     const result = await runCell(def, { out, limit, shard: { index: si, count: sn }, arms: one('--arms')?.split(',') ?? null, systemUrl: one('--system-url') ?? null, providerProxy: proxy, ...upstream,
       maxAttempts: one('--max-attempts') ? Number(one('--max-attempts')) : undefined, frontier: !argv.includes('--no-frontier'),
       finishTimeoutS: one('--finish-timeout-s') ? Number(one('--finish-timeout-s')) : undefined, probeTimeoutMs: one('--probe-timeout-s') ? Number(one('--probe-timeout-s')) * 1000 : undefined,
-      reanswerInvalidBefore: one('--reanswer-invalid-before') ?? null, reanswerOutcomes: reanswerOutcomes(one('--reanswer-outcomes')), freshBefore: one('--fresh-before') ?? null });
+      reanswerInvalidBefore: one('--reanswer-invalid-before') ?? null, reanswerOutcomes: reanswerOutcomes(one('--reanswer-outcomes')), freshBefore: one('--fresh-before') ?? null,
+      exportBrainSnapshot: one('--export-brain-snapshot') ?? null, brainSnapshotDir: one('--brain-snapshot-dir') ?? null, brainSnapshotSha256: one('--brain-snapshot-sha256') ?? null });
     const agg = one('--aggregates');
     if (agg) writeAtomic(resolve(agg), JSON.stringify(cellAggregates(result.arms), null, 2) + '\n');
     // A22: a shard is judged on its own share; the whole cell's status needs every shard (merge).
