@@ -127,6 +127,29 @@ test('#11044 a managed run re-attaches completed children with one exact-key loo
   });
 }, 240_000);
 
+test('#11044 a transcript discovered through two overlapping roots re-attaches its completed child once per discovery', async () => {
+  await managedSynthesisFixture(engines, async ({ engine, sourceId, root, calls }) => {
+    const [{ incarnation }] = await engine.executeRaw<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources WHERE id=$1', [sourceId]);
+    const corpus = join(root, '..', 'corpus');
+    mkdirSync(corpus);
+    const name = '2026-09-21-overlap.txt';
+    const content = `User: overlap fixture.\n${'Assistant: Discuss the long term roadmap.\n'.repeat(15)}`;
+    writeFileSync(join(corpus, name), content);
+    const key = v2Key(`${sourceId}/${incarnation}`, name, createHash('sha256').update(content).digest('hex').slice(0, 16));
+    const [{ id }] = await engine.executeRaw<{ id: number }>(`INSERT INTO minion_jobs (submission_authority, name, queue, status, data, idempotency_key, finished_at)
+      VALUES ('{"version":1,"kind":"application"}'::jsonb, 'subagent', 'done', 'completed', jsonb_build_object('source_id', $1::text), $2, now()) RETURNING id`, [sourceId, key]);
+    freezeCorpusSessions(corpus, sourceId);
+    await engine.setConfig('dream.synthesize.session_corpus_dir', corpus);
+    await engine.setConfig('dream.synthesize.meeting_transcripts_dir', corpus);
+
+    const result = await runPhaseSynthesize(engine, { brainDir: root, sourceId, dryRun: false });
+
+    expect(result.status).toBe('ok');
+    expect((result.details.child_outcomes as Array<{ jobId: number | string }>).map(o => Number(o.jobId))).toEqual([Number(id), Number(id)]);
+    expect(result.details.children_submitted).toBe(2);
+    expect(calls()).toBe(0);
+  });
+}, 240_000);
 
 for (const missing of ['re-attached', 'submitted'] as const) {
   test(`#11044 a ${missing} child deleted during the fan-out ${missing === 're-attached' ? 'is dropped' : 'still fails the phase'}`, async () => {

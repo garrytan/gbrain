@@ -196,7 +196,8 @@ export async function loadCompletedSynthChildren(engine: Pick<BrainEngine, 'exec
     const hash16 = t.contentHash.slice(0, 16);
     if (!findSynthV2Completion(successfulKeys, t.filePath, hash16, identity)) continue;
     const prefix = synthV2Prefix(identity, t.filePath, hash16);
-    pathsByPrefix.set(prefix, [...pathsByPrefix.get(prefix) ?? [], t.filePath]);
+    const paths = pathsByPrefix.get(prefix) ?? [];
+    if (!paths.includes(t.filePath)) pathsByPrefix.set(prefix, [...paths, t.filePath]);
   }
   const pathsByKey = new Map<string, string[]>();
   for (const key of successfulKeys) {
