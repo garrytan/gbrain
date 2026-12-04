@@ -54,8 +54,8 @@ type Out = { ok: true; value: Record<string, any> } | { ok: false; code: string 
 
 /** One tools/call of ontology_propose, as the caller sees it: the parsed result, or the refusal code. */
 async function propose(base: string, token: string, args: Record<string, unknown>, hotMemory = false): Promise<Out & { hot?: unknown }> {
-  // Hot memory off unless asked: the reply's ambient payload is the response hook's, pinned in hot-memory-meta.test.ts.
-  const result = await callTool(base, token, 'ontology_propose', hotMemory ? args : { ...args, _meta: { hot_memory: 'off' } });
+  // Hot memory off unless asked (a remote reply carries it only when the request's own `_meta.hot_memory` is "on"): the reply's ambient payload is the response hook's, pinned in hot-memory-meta.test.ts.
+  const result = await callTool(base, token, 'ontology_propose', hotMemory ? args : { ...args, _meta: { hot_memory: 'off' } }, {}, hotMemory ? { hot_memory: 'on' } : undefined);
   const text = result.content[0]?.text ?? '';
   let body: any = text;
   try { body = JSON.parse(text); } catch { /* plain text */ }

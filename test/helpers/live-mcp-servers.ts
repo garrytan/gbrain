@@ -126,8 +126,9 @@ export async function rpc(base: string, token: string, method: string, params?: 
 }
 
 /** tools/call over raw JSON-RPC; returns the MCP tool result. */
-export async function callTool(base: string, token: string, name: string, args: Record<string, unknown> = {}, headers: Record<string, string> = {}): Promise<ToolResultWire> {
-  const r = await rpc(base, token, 'tools/call', { name, arguments: args }, headers);
+/** `requestMeta` rides on the request itself (`params._meta`), where the harness asks for hot memory with `hot_memory: "on"`; a tool's own `_meta` argument cannot turn it on. */
+export async function callTool(base: string, token: string, name: string, args: Record<string, unknown> = {}, headers: Record<string, string> = {}, requestMeta?: Record<string, unknown>): Promise<ToolResultWire> {
+  const r = await rpc(base, token, 'tools/call', { name, arguments: args, ...(requestMeta ? { _meta: requestMeta } : {}) }, headers);
   if (r.status !== 200 || !r.body?.result) throw new Error(`tools/call ${name} → HTTP ${r.status}: ${JSON.stringify(r.body).slice(0, 500)}`);
   return r.body.result as ToolResultWire;
 }

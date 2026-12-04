@@ -75,7 +75,7 @@ function payload(meta: Record<string, unknown> | undefined): unknown {
 }
 
 async function propose(base: string, token: string, args: Record<string, unknown>) {
-  const result = await callTool(base, token, 'ontology_propose', args);
+  const result = await callTool(base, token, 'ontology_propose', args, {}, { hot_memory: 'on' });
   let body: any = result.content[0]?.text ?? '';
   try { body = JSON.parse(body); } catch { /* plain text */ }
   return { isError: result.isError === true, inserted: result.isError ? null : body?.action ?? null, meta: payload(result._meta) };
