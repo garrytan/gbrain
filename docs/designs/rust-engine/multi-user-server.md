@@ -576,8 +576,14 @@ converting the member again fails 1 test (13 pass 1 fail); converting the id aga
 Open items, pre-existing and not fixed here (sent to the owner of the follow-up work): G15 (a deferred reply, an attached request or a
 stored write replay waiting for a replica, no longer owns its frame id or cancel state once preparation returns); G16 (a transaction
 begin or commit that still owes its reply does not reserve its frame id); G17 (a call being prepared can send a refusal after its cancel
-if the cancel arrives during the position read or the replica-busy check). Also unchanged and of the same family as G14: the `cancel` and
-`txn` frames still convert `frame.id` with `Number(...)` before any type check.
+if the cancel arrives during the position read or the replica-busy check).
+The same family is closed too (follow-up to G14): the `cancel` and `txn` frames and a `txn` field on a call frame no longer convert
+before a type check (`wireId` and `wireTxnRef` in served/session-calls.ts). A cancel with an unusable id is answered
+`frame_malformed` (reason `cancel_id`, label `frame`, id 0), where it used to be a no-op; a txn frame with an unusable id or
+transaction reference is answered `frame_malformed` (reason `txn_fields`, label `transaction`), and a call frame with an unusable
+`txn` is refused as `call_fields`. Test: one test sends the cancel, the three txn control frames, and begin, commit and call frames
+with an unconvertible `txn` (red before the fix with `TypeError: No default value`; 15 pass after). Each of the four checks removed
+alone fails the test.
 
 **The one whole read.** `run_doctor` is an admin-scope read. Its checks read hundreds of engine members, most of them off
 `OWNER_IPC_REMOTE_READS`, so a client that ran it itself reported many checks as "could not run". It crosses whole: the
