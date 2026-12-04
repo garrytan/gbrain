@@ -8,7 +8,7 @@
  * to notify-only (`no_asset`) for everyone — this test is the guard.
  */
 import { describe, expect, test } from 'bun:test';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -662,7 +662,7 @@ describe('production soak cadence and sizing (GST-5050 / R148)', () => {
         writeFileSync(prShaFile, prSha);
         const summary = join(dir, 'summary');
         writeFileSync(summary, '');
-        execFileSync('bash', ['-euo', 'pipefail', '-c', script], {
+        const out = spawnSync('bash', ['-euo', 'pipefail', '-c', script], {
           cwd: repo,
           encoding: 'utf8',
           env: {
@@ -675,22 +675,28 @@ describe('production soak cadence and sizing (GST-5050 / R148)', () => {
             GITHUB_STEP_SUMMARY: summary,
           },
         });
+        expect(out.status, out.stderr).toBe(0);
+        expect(out.stderr).not.toContain('fatal:');
         return readFileSync(logFile, 'utf8').trim();
       };
 
-      // Important fragment folded via a 2-parent merge commit must also trigger immediate soak dispatch.
+      // Important fragment folded via a 2-parent merge commit must also trigger immediate soak dispatch,
+      // and a fragment deleted only on parent 1 (still in parent 2) must not emit git fatal stderr.
       git('checkout', '-q', routineRelSha);
       git('checkout', '-q', '-b', 'merge-base-rel');
       mkdirSync(join(repo, 'changelog.d'), { recursive: true });
       writeFileSync(join(repo, 'changelog.d/merge-sec.md'), '---\nimportant: data-loss\n---\n**Merge security fix.**\n');
-      git('add', 'changelog.d/merge-sec.md');
-      git('commit', '-q', '-m', 'Add important fragment before merge release');
+      writeFileSync(join(repo, 'changelog.d/old-p2.md'), '**Old fragment.**\n');
+      git('add', 'changelog.d/merge-sec.md', 'changelog.d/old-p2.md');
+      git('commit', '-q', '-m', 'Add fragments before merge release');
       git('checkout', '-q', '-b', 'rel-branch');
       git('rm', '-q', 'changelog.d/merge-sec.md');
       writeFileSync(join(repo, 'VERSION'), '0.60.803.0\n');
       git('add', 'VERSION');
       git('commit', '-q', '-m', 'Fold important fragment on release branch');
       git('checkout', '-q', 'merge-base-rel');
+      git('rm', '-q', 'changelog.d/old-p2.md');
+      git('commit', '-q', '-m', 'Drop old-p2.md on first-parent line before merge');
       git('merge', '--no-ff', '-q', '-m', 'Merge release v0.60.803.0', 'rel-branch');
       const mergeImportantRelSha = git('rev-parse', 'HEAD');
 

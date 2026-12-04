@@ -651,7 +651,7 @@ jobs:
                 reason="important fragment ${path}"
                 break
               fi
-            done < <(git diff-tree -m --first-parent --no-commit-id --name-only -r --diff-filter=D HEAD -- changelog.d)
+            done < <(git diff --name-only --diff-filter=D HEAD^ HEAD -- changelog.d)
           fi
 
           if [ -z "$reason" ]; then

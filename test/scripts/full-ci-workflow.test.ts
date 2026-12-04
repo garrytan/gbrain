@@ -419,13 +419,25 @@ describe('full CI on pull requests', () => {
         removal,
       ]);
 
+      // Active diagnostic run (typecheck skipped / full-suite-not-run) must NOT prevent a real full Test dispatch.
       const activeDiag = dispatch({
         testRuns: [{ id: 203, status: 'in_progress', conclusion: null, head_sha: sha }],
-        jobs: { 203: [{ name: 'native-locks', conclusion: null }] },
+        jobs: { 203: [{ name: 'typecheck', conclusion: 'skipped' }, { name: 'native-locks', conclusion: null }] },
       });
       expect(activeDiag.status).toBe(0);
       expect(activeDiag.actions).toEqual([
         'workflow run test.yml -R acme-example/gbrain --ref feature',
+        'workflow run e2e.yml -R acme-example/gbrain --ref feature',
+        removal,
+      ]);
+
+      // Active full run still in early stages (full-suite aggregator not materialized yet) MUST count as covered so duplicate dispatch never cancels it.
+      const activeEarlyFull = dispatch({
+        testRuns: [{ id: 204, status: 'in_progress', conclusion: null, head_sha: sha }],
+        jobs: { 204: [{ name: 'changes', conclusion: 'success' }, { name: 'typecheck', conclusion: null }] },
+      });
+      expect(activeEarlyFull.status).toBe(0);
+      expect(activeEarlyFull.actions).toEqual([
         'workflow run e2e.yml -R acme-example/gbrain --ref feature',
         removal,
       ]);

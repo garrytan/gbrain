@@ -112,18 +112,18 @@ describe('scripts/ship-remote-tests.sh dispatch discipline (GST-5050 / R148)', (
     expect(r.calls.some(c => c.startsWith('workflow run '))).toBe(false);
   });
 
-  test('attaches to an already-active full workflow_dispatch run on HEAD, but dispatches if the active run is diagnostic-only', () => {
-    const activeFull = runShip({
+  test('attaches to an already-active full workflow_dispatch run on HEAD (even before full-suite starts), but dispatches if the active run is diagnostic-only', () => {
+    const activeEarlyFull = runShip({
       dispatchRuns: [{ id: 505, status: 'in_progress', conclusion: null, html_url: 'https://example.invalid/runs/505' }],
-      jobs: { 505: [{ name: 'full-suite', conclusion: null }] },
+      jobs: { 505: [{ name: 'changes', conclusion: 'success' }, { name: 'typecheck', conclusion: null }] },
     });
-    expect(activeFull.status).toBe(0);
-    expect(activeFull.calls.some(c => c.startsWith('workflow run '))).toBe(false);
-    expect(activeFull.calls.some(c => c.startsWith('run watch 505'))).toBe(true);
+    expect(activeEarlyFull.status).toBe(0);
+    expect(activeEarlyFull.calls.some(c => c.startsWith('workflow run '))).toBe(false);
+    expect(activeEarlyFull.calls.some(c => c.startsWith('run watch 505'))).toBe(true);
 
     const activeDiag = runShip({
       dispatchRuns: [{ id: 506, status: 'in_progress', conclusion: null, html_url: 'https://example.invalid/runs/506' }],
-      jobs: { 506: [{ name: 'stress-gate', conclusion: null }] },
+      jobs: { 506: [{ name: 'typecheck', conclusion: 'skipped' }, { name: 'stress-changed-tests', conclusion: null }] },
     });
     expect(activeDiag.status).toBe(0);
     expect(activeDiag.calls.some(c => c.startsWith('workflow run test.yml'))).toBe(true);

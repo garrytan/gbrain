@@ -81,10 +81,8 @@ if [ "$FORCE" = "0" ] && [ -n "$REPO" ]; then
       if [ "$cand_status" != "completed" ]; then
         if [ -n "$full_job" ]; then
           if jobs_json="$(gh api --paginate "repos/$REPO/actions/runs/$cand_id/jobs?per_page=100" 2>/dev/null)"; then
-            active_ok="$(printf '%s' "$jobs_json" | jq -s --arg job "$full_job" '([.[].jobs[]?] | length == 0) or any(.[].jobs[]?; .name == $job and .conclusion != "skipped")')"
-            [ "$active_ok" = "true" ] || continue
-          else
-            continue
+            is_diag="$(printf '%s' "$jobs_json" | jq -s --arg job "$full_job" 'any(.[].jobs[]?; .name == "full-suite-not-run" or .name == "Native-only result (full CI not run)" or .name == "unit-suite-not-run" or .name == "race-hunt" or (.name == $job and .conclusion == "skipped") or ($job == "full-suite" and (.name == "typecheck" or .name == "verify" or .name == "gitleaks") and .conclusion == "skipped"))')"
+            [ "$is_diag" = "true" ] && continue
           fi
         fi
         RUN_ID="$cand_id"

@@ -68,18 +68,19 @@ jobs:
 
           # Check whether a workflow already has an active or passed full-profile workflow_dispatch run on HEAD_SHA.
           workflow_covered() {
-            local wf="$1" full_job="$2" runs_json run_id run_status run_conclusion jobs_json full_ok active_ok
+            local wf="$1" full_job="$2" runs_json run_id run_status run_conclusion jobs_json full_ok is_diag
             runs_json=$(gh api "repos/$REPO/actions/workflows/$wf/runs?head_sha=$HEAD_SHA&event=workflow_dispatch&per_page=20" 2>/dev/null) || return 1
             while IFS=$'\t' read -r run_id run_status run_conclusion; do
               [ -n "$run_id" ] || continue
               if [ "$run_status" != "completed" ]; then
-                jobs_json=$(gh api --paginate "repos/$REPO/actions/runs/$run_id/jobs?per_page=100" 2>/dev/null) || continue
-                active_ok=$(printf '%s' "$jobs_json" | jq -s --arg job "$full_job" '([.[].jobs[]?] | length == 0) or any(.[].jobs[]?; .name == $job and .conclusion != "skipped")')
-                if [ "$active_ok" = "true" ]; then
-                  echo "active:$run_id:$run_status"
-                  return 0
+                if jobs_json=$(gh api --paginate "repos/$REPO/actions/runs/$run_id/jobs?per_page=100" 2>/dev/null); then
+                  is_diag=$(printf '%s' "$jobs_json" | jq -s --arg job "$full_job" 'any(.[].jobs[]?; .name == "full-suite-not-run" or .name == "Native-only result (full CI not run)" or .name == "unit-suite-not-run" or .name == "race-hunt" or (.name == $job and .conclusion == "skipped") or ($job == "full-suite" and (.name == "typecheck" or .name == "verify" or .name == "gitleaks") and .conclusion == "skipped"))')
+                  if [ "$is_diag" = "true" ]; then
+                    continue
+                  fi
                 fi
-                continue
+                echo "active:$run_id:$run_status"
+                return 0
               fi
               if [ "$run_conclusion" = "success" ]; then
                 jobs_json=$(gh api --paginate "repos/$REPO/actions/runs/$run_id/jobs?per_page=100" 2>/dev/null) || continue
