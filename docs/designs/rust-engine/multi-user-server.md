@@ -841,9 +841,22 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
     or a text-only exemption (four pure text members) is listed. A guard is read from the code's syntax tree: a key of a table
     typed as a `Record` to a scope or a guard (`ARG_SCOPES`, `PAGE_ID_GUARDS`, `FACT_ID_GUARDS`, the scope tables returned by the
     g4 files) or a member the code branches on (`member === 'name'`, a `case` of a switch on `member`). A mention in a comment, a
-    string, a call argument, a type, a key type or a nested object is no guard (review round 2, G10). The count on this tree is 43, so the sweep is NOT in the gate
-    (it exits 1 for any member listed). The rule reads parameters, not what the store does: a listed member is unclassified, not
-    leaking. The list is a request for a ruling, and no member of it was guessed or guarded here.
+    string, a call argument, a type, a key type or a nested object is no guard (review round 2, G10). The sweep listed 43 members. All 43 are now rows of
+    `a1-arg-guards.tsv` (143 rows to 186) as open hazards, each with its severity, and `docs/research/a1-remote-read-sweep-classes.md`
+    gives each one's class and evidence (OPEN 43; none guarded, none judged harmless). The sweep now lists 0 and is a step of the A1
+    slice gate (`scripts/a1-slice-gates.tsv`, `remote-read-guard-sweep`, exit 1 for any member listed), and
+    `test/remote-read-guard-sweep.test.ts` fails on any listed member. The rule reads parameters, not what the store does: a row is
+    a known hazard, not a fix, and the A1 lock still holds while the file has rows.
+  - Admit paths (`test/remote-admit-paths.test.ts`): the sweep covers `OWNER_IPC_REMOTE_READS`, so the test pins every other way a
+    member can pass for a remote caller. `routes.ts` exports six remote sets (`HAND_READS`, `TYPED_READS`, `READS`, `DENY`,
+    `SIDE_WRITES`, `TXN_SETTINGS`); five functions look a member up in them (`ownerRemoteRefusal`, the served session's
+    `remoteCallRefusal`, the `request` of both clients, `installOwnerClient`), plus `ownerMemberOnlyReads`, which only classifies a
+    retry; none of them names a member in code. The two side writes are guarded (`PAGE_ID_GUARDS`, a `member ===` branch), the
+    transaction setting takes no scope argument and crosses only inside a held transaction, the probe token's one member
+    (`readPersistenceBrainId`) is a read with no parameter, and whole operations are `fn` frames of the run-operation member with a
+    name of the closed list (`test/rust-served-remote-whole-ops.test.ts`), never engine members. `run_doctor` is one of them: an
+    admin-scope read the owner runs, admitted by the S1 ruling, and not an engine member, so the sweep does not list it. Adding a
+    set, a lookup, an alias, a namespace import or a member name to any of these fails that test.
   - G2 (a guarded remote read checks access and then reads a newer snapshot) is NOT fixed; it is master blocker M11.
     - Cause: on an ordinary frame the guard and the member each read a fresh snapshot of the store. A held transaction reads one
       bound view, so the loss does not apply there.
@@ -896,7 +909,8 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
       before that bound is checked, so a caller with a small readable answer is still refused (`scan_too_large`) when the granted
       sources hold more than 16384 claims at the pages and entities it names. Only the 4096 answer cap stopped counting hidden claims.
     - A trust policy that cannot be read refuses the remote fact read, where in process it answers in label mode.
-    - 43 remote reads are unclassified by the sweep (see above).
+    - 43 remote reads are open hazards (rows of `a1-arg-guards.tsv`, not guarded): the high ones read a page's full text by id
+      (`readLinkContextOriginPages`), entity cards (`readEntityCardRows`) and a source's local path and config (`readSourceRow`).
   - Guesses, not rulings: the 16384 scan bound (four times the answer cap), the 1024 step of the fact check, the 16384 id bound
     and the 1024 lookup batch of the page-id guard (the sizes of the argument lists in `remote-arg-scope.ts`), and the reason names
     `scan_too_large` and `trust_policy_unreadable`.
