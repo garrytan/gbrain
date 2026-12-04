@@ -72,6 +72,8 @@ export const PAGES_MEMBERS = {
   readSlugFolderRules: 'pages',
   readHiddenPageSlugs: 'pages',
   readPageSnapshotsBatch: 'pages',
+  readPageTwinCandidates: 'pages',
+  readPageTwinMeta: 'pages',
   putPage: 'pages',
   findDuplicatePage: 'pages',
   findDuplicatePages: 'pages',

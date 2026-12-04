@@ -45,7 +45,7 @@ import type { EmbeddingState, EmbeddingStateCounts, EmbeddingStateRow } from './
 import type { DerivedLinkBatchItem, DerivedLinkOrigin, DerivedLinkReplacementOptions } from './derived-links.ts';
 import type { FindPagesQuery, FoundPages } from './page-find.ts';
 import type { PageCountQuery, PageCounts, TypeGrouper } from './page-counts.ts';
-import type { GeneratedPageRow, PageCollapseFactRow } from './engine-sql/search-reads.ts';
+import type { GeneratedPageRow, PageCollapseFactRow, PageTwinRow } from './engine-sql/search-reads.ts';
 import type { BrainMaturityRow, OnboardSignal } from './engine-sql/health.ts';
 import type { EntityTypeFilter } from './schema-pack/entity-types.ts';
 import type { ChunkMove } from './page-state/chunk-moves.ts';
@@ -2209,6 +2209,10 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   aliasCanonicalRefs(refs: Array<{ slug: string; source_id: string }>, policy?: PageReadPolicy): Promise<Array<{ source_id: string; canonical_slug: string }>>;
   /** Collapse facts per existing page id: redirect target, bounded body length and, for `bodyIds`, body md5 and lead. */
   pageCollapseFacts(ids: number[], bodyIds: number[]): Promise<PageCollapseFactRow[]>;
+  /** The live pages at `slug` in non-archived sources (one per source) with their source's freshness, for the twin pick (GST-4957); `excludePrivate` applies the caller's page policy. */
+  readPageTwinCandidates(slug: string, opts?: { sourceIds?: readonly string[]; excludePrivate?: boolean }): Promise<PageTwinRow[]>;
+  /** Source freshness per existing page id (soft-deleted pages included), for collapse's twin pick (GST-4957). */
+  readPageTwinMeta(ids: readonly number[]): Promise<PageTwinRow[]>;
   /** Up to two live slugs in a source that are `word` or end in `/word`. */
   slugsEndingIn(sourceId: string, word: string): Promise<string[]>;
   /** The pages among `ids` gbrain generated (`dream_generated: true` or type `extract_receipt`). */

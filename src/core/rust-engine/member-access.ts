@@ -393,7 +393,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readPageRevisionAttribution', 'readPageRevisionForShare', 'readPageRevisionWriter', 'readPageRevisions',
   'readPageSizeRows', 'readPageSlugInSource', 'readPageSnapshot', 'readPageSnapshotsBatch', 'readPageStampTimes',
   'readPageSynopses', 'readPageTierRef', 'readPageTierRows', 'readPageTitle', 'readPageTitlesById',
-  'readPageTrustRows', 'readPageTruthLead', 'readPageVersionEdition', 'readPageVersionRow', 'readPageViewDigest',
+  'readPageTrustRows', 'readPageTruthLead', 'readPageTwinCandidates', 'readPageTwinMeta', 'readPageVersionEdition', 'readPageVersionRow', 'readPageViewDigest',
   'readPageWorldVisible', 'readPagesForVersionHistory', 'readPagesRowEstimate', 'readPairFactRow',
   'readPendingProposalSummary', 'readPendingWriteHealth', 'readPendingWriteReceipt', 'readPersistenceBrainId',
   'readPersistenceBrainIdText', 'readPinnedQuestion', 'readPlainSyncSource', 'readPredictionLedgerEvents',

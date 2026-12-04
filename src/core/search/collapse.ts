@@ -31,6 +31,7 @@
  * results is named. `search.collapse false` turns it off.
  */
 import type { BrainEngine } from '../engine.ts';
+import type { PageTwinRow } from '../engine-sql/search-reads.ts';
 import type { SearchResult } from '../types.ts';
 import { pageLeadSource, projectedLead } from '../page-window/bounded-lead.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
@@ -219,16 +220,7 @@ async function readTarget(engine: BrainEngine, sourceId: string, slug: string, s
  * order, and a redirect target takes its stub's slot when the stub ranked
  * higher. Returns a new array; rows that gain `collapsed` or `redirect_to` are copies.
  */
-interface TwinMeta {
-  id: number;
-  source_id: string;
-  updated_at: Date | string | null;
-  source_path: string | null;
-  source_uri: string | null;
-  local_path: string | null;
-  last_sync_at: Date | string | null;
-  last_commit: string | null;
-}
+type TwinMeta = PageTwinRow;
 
 const twinTs = (v: Date | string | null | undefined): number => {
   if (!v) return 0;
@@ -241,15 +233,9 @@ const isTwinSynced = (m: TwinMeta | undefined): boolean => m != null && (m.last_
 
 async function readTwinMeta(engine: BrainEngine, ids: number[]): Promise<Map<number, TwinMeta>> {
   const out = new Map<number, TwinMeta>();
-  if (ids.length === 0 || typeof engine.executeRaw !== 'function') return out;
+  if (ids.length === 0 || typeof engine.readPageTwinMeta !== 'function') return out;
   try {
-    const rows = await engine.executeRaw<TwinMeta>(
-      `SELECT p.id, p.source_id, p.updated_at, p.source_path, p.source_uri, s.local_path, s.last_sync_at, s.last_commit
-         FROM pages p
-         LEFT JOIN sources s ON s.id = p.source_id
-        WHERE p.id = ANY($1::int[])`,
-      [ids],
-    );
+    const rows = await engine.readPageTwinMeta(ids);
     for (const r of rows) out.set(Number(r.id), { ...r, id: Number(r.id) });
   } catch (err) { // silent-read-ok: stub engines without sources table keep existing rank order
     rethrowCapabilityRefusal(err);
