@@ -38,7 +38,7 @@
 # file to find VMs an earlier turn left behind (docs/TESTING_INTERNALS.md,
 # "Resuming after a wake").
 #
-# Creates a VM (standard-16 by default), streams the checkout to it (tracked +
+# Creates a VM (standard-4 by default, R148; pass -s standard-16/30/60 when justified), streams the checkout to it (tracked +
 # untracked-unignored files + .git, so uncommitted edits are included), runs an
 # optional setup script and the command, copies requested artifacts back, and
 # destroys the VM on every exit path. Exits with the command's status.
@@ -59,8 +59,9 @@
 # that `down`; further signals are ignored until it finishes. A create refused
 # for vCPU quota prints the project's usage per owner.
 #
-# The owner-age sweep is off by default (the TTL reap below always runs). With UBI_GC_HOURS set to a positive
-# number, every `up` first destroys this owner's VMs older than that; `gc HOURS`
+# The owner-age sweep defaults to 4 hours (UBI_GC_HOURS=4, R148; set UBI_GC_HOURS=0
+# to disable). Every `up` first destroys this owner's stale VMs older than that
+# while sparing any VM with an unexpired -t<H> or -x<expiry>- TTL; `gc HOURS`
 # runs the same sweep on demand. Neither ever touches another owner's VMs.
 #
 # TTL and reaper: a name this script generates ends in -t<hours> (UBI_TTL_HOURS,
@@ -105,9 +106,9 @@ BASH_COMPAT=50
 
 API="${UBICLOUD_API_URL:-https://api.ubicloud.com}"
 STATE_ROOT="${UBI_RUNNER_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/ubi-runner}"
-DEFAULT_SIZE="${UBI_SIZE:-standard-16}"
+DEFAULT_SIZE="${UBI_SIZE:-standard-4}"
 DEFAULT_LOCATION="${UBI_LOCATION:-eu-central-h1}"
-GC_HOURS="${UBI_GC_HOURS:-0}"
+GC_HOURS="${UBI_GC_HOURS:-4}"
 API_TIMEOUT="${UBI_API_TIMEOUT:-120}"
 CREATE_GRACE="${UBI_CREATE_GRACE:-180}"
 DOWN_TIMEOUT="${UBI_DOWN_TIMEOUT:-900}"
@@ -155,7 +156,7 @@ for bin in curl python3 ssh ssh-keygen tar; do
   command -v "$bin" >/dev/null || die "$bin is required"
 done
 UBICLOUD_API_KEY="${UBICLOUD_API_KEY:-${UBICLOUD_API_TOKEN:-}}"
-[[ "$GC_HOURS" =~ ^[0-9]+$ ]] || die "UBI_GC_HOURS must be a whole number of hours (unset or 0 disables the sweep)"
+[[ "$GC_HOURS" =~ ^[0-9]+$ ]] || die "UBI_GC_HOURS must be a whole number of hours (0 disables the sweep; default 4)"
 for v in IDLE_TIMEOUT RUN_TIMEOUT HEARTBEAT QUOTA_WAIT; do
   [[ "${!v}" =~ ^[0-9]+$ ]] || die "UBI_$v must be a whole number of seconds (0 disables it)"
 done
@@ -242,10 +243,83 @@ load() {
   KEY="$dir/key"
 }
 
-ssh_opts() {
-  echo -i "$KEY" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-    -o LogLevel=ERROR -o ServerAliveInterval=30 -o ServerAliveCountMax=6 -o ConnectTimeout=10 \
-    -o ControlMaster=auto -o "ControlPath=$(dirname "$KEY")/ctl" -o ControlPersist=300
+# gbrain: pin hybrid PQ KEX and 256-bit AEAD ciphers supported by the local
+# OpenSSH client (OpenSSH <9.9 rejects unknown mlkem768x25519-sha256). Fails
+# closed if `ssh -Q` exits nonzero instead of downgrading to default options.
+ssh_filter_algos() {
+  local query=$1 avail alg out=""
+  shift
+  avail=$(ssh -Q "$query" </dev/null 2>/dev/null) || return 1
+  [ -n "$avail" ] || return 0
+  for alg in "$@"; do
+    case $'\n'"$avail"$'\n' in
+      *$'\n'"$alg"$'\n'*) out="${out:+$out,}$alg" ;;
+    esac
+  done
+  printf '%s' "$out"
+}
+
+# Populates SSH_OPTS with policy-scoped ControlPath (<= 85 bytes so OpenSSH's
+# 17-byte temp suffix fits macOS 103 / Linux 107 sun_path) so pinned sessions
+# never attach to an unpinned pre-upgrade ControlMaster socket. Fails closed if
+# the client supports no allowed KEX or 256-bit AEAD cipher; set
+# UBI_SSH_ALLOW_CLASSICAL_KEX=1 to allow curve25519-sha256 for legacy setups.
+SSH_OPTS=()
+build_ssh_opts() {
+  local dir kex ciphers crc policy_hash tag ctl_path sock_dir vm_crc vm_hash
+  local -a kex_candidates=(mlkem768x25519-sha256 sntrup761x25519-sha512 sntrup761x25519-sha512@openssh.com)
+  if [ "${UBI_SSH_ALLOW_CLASSICAL_KEX:-0}" = 1 ]; then
+    kex_candidates+=(curve25519-sha256 curve25519-sha256@libssh.org)
+  fi
+  kex=$(ssh_filter_algos kex "${kex_candidates[@]}") ||
+    die "failed to query local OpenSSH KEX capabilities (ssh -Q kex)"
+  if [ -z "$kex" ]; then
+    if [ "${UBI_SSH_ALLOW_CLASSICAL_KEX:-0}" = 1 ]; then
+      die "local OpenSSH supports no allowed KEX algorithm (mlkem768x25519-sha256, sntrup761x25519-sha512, curve25519-sha256)"
+    fi
+    die "local OpenSSH supports no hybrid PQ KEX (mlkem768x25519-sha256, sntrup761x25519-sha512); upgrade OpenSSH to 8.5+ or set UBI_SSH_ALLOW_CLASSICAL_KEX=1"
+  fi
+  ciphers=$(ssh_filter_algos cipher aes256-gcm@openssh.com chacha20-poly1305@openssh.com) ||
+    die "failed to query local OpenSSH cipher capabilities (ssh -Q cipher)"
+  [ -n "$ciphers" ] ||
+    die "local OpenSSH supports no required 256-bit AEAD cipher (aes256-gcm@openssh.com, chacha20-poly1305@openssh.com)"
+
+  dir=$(dirname "$KEY")
+  crc=$(printf '%s|%s' "$kex" "$ciphers" | cksum)
+  crc=${crc%% *}
+  printf -v policy_hash '%08x' "$crc"
+  tag=${policy_hash:0:4}
+  ctl_path="$dir/c-${tag}"
+  if [ "$(LC_ALL=C; printf '%s' "${#ctl_path}")" -gt 85 ]; then
+    sock_dir="/tmp/ubirun-$(id -u)"
+    if [ ! -e "$sock_dir" ] && [ ! -L "$sock_dir" ]; then
+      (umask 077 && mkdir "$sock_dir" 2>/dev/null) || true
+    fi
+    if [ -d "$sock_dir" ] && [ ! -L "$sock_dir" ] && [ -O "$sock_dir" ] && chmod 700 "$sock_dir" 2>/dev/null; then
+      vm_crc=$(printf '%s' "$dir" | cksum)
+      vm_crc=${vm_crc%% *}
+      printf -v vm_hash '%08x' "$vm_crc"
+      ctl_path="$sock_dir/${vm_hash}-${tag}"
+      if [ "$(LC_ALL=C; printf '%s' "${#ctl_path}")" -le 85 ]; then
+        grep -qxF "$ctl_path" "$dir/ctl.path" 2>/dev/null || printf '%s\n' "$ctl_path" >>"$dir/ctl.path"
+      else
+        ctl_path=""
+      fi
+    else
+      ctl_path=""
+    fi
+  fi
+
+  SSH_OPTS=(
+    -i "$KEY" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
+    -o LogLevel=ERROR -o ServerAliveInterval=30 -o ServerAliveCountMax=6 -o ConnectTimeout=10
+  )
+  if [ -n "$ctl_path" ]; then
+    SSH_OPTS+=(-o ControlMaster=auto -o "ControlPath=$ctl_path" -o ControlPersist=300)
+  else
+    SSH_OPTS+=(-o ControlMaster=no -o ControlPath=none)
+  fi
+  SSH_OPTS+=(-o "KexAlgorithms=$kex" -o "Ciphers=$ciphers")
 }
 
 # Ubuntu's default umask (002) leaves new directories group-writable, which
@@ -253,8 +327,8 @@ ssh_opts() {
 remote() {
   local name=$1; shift
   load "$name"
-  # shellcheck disable=SC2046
-  ssh $(ssh_opts) "ubi@$IP" "umask 022; $*"
+  build_ssh_opts
+  ssh "${SSH_OPTS[@]}" "ubi@$IP" "umask 022; $*"
 }
 
 mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1"; }
@@ -297,13 +371,15 @@ watched() {
   # behind keeps the ssh channel open after the wrapper exits, and remote_cancel
   # still needs the session id to end it. remote_cancel removes the file.
   cmd="if command -v setsid >/dev/null 2>&1; then setsid -w bash -c $inner; else bash -c $inner; fi"
+  # Build SSH options before forking the watchdog subshell so capability-probe
+  # failures abort cleanly before transport SSH starts.
+  build_ssh_opts
   # The caller's stdin is handed to the background ssh explicitly (a background
   # job in a non-interactive shell would otherwise read /dev/null), so piped
   # input reaches the remote command as it did before the watchdog.
   exec 3<&0
-  # shellcheck disable=SC2046
   ( exec python3 -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' \
-      ssh $(ssh_opts) "ubi@$IP" "umask 022; $cmd" ) <&3 > >(tee -a "$out") 2> >(tee -a "$out" >&2) &
+      ssh "${SSH_OPTS[@]}" "ubi@$IP" "umask 022; $cmd" ) <&3 > >(tee -a "$out") 2> >(tee -a "$out" >&2) &
   pid=$!
   exec 3<&-
   # A signal to this process takes the ssh session down with it, so Ctrl-C on
@@ -424,12 +500,23 @@ cmd_reap() {
 }
 
 cmd_gc() {
-  local hours=${1:-$GC_HOURS} now loc name owner
+  local owner_only=0 hours="" now loc name owner expires _created
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --owner-only) owner_only=1; shift ;;
+      *) [ -z "$hours" ] || die "gc: unexpected argument '$1'"; hours=$1; shift ;;
+    esac
+  done
+  hours=${hours:-$GC_HOURS}
   [[ "$hours" =~ ^[0-9]+$ ]] || die "gc: HOURS must be a whole number (or set UBI_GC_HOURS)"
   if [ "$hours" -eq 0 ]; then log "gc: no sweep (give HOURS > 0 or set UBI_GC_HOURS); nothing listed, nothing destroyed"; return 0; fi
   now=$(date +%s)
-  mine_rows | while read -r loc name owner _; do
+  mine_rows | while read -r loc name owner expires _created; do
+    [ -n "$name" ] || continue
+    [ "$owner_only" -eq 0 ] || [ "$owner" = "$OWNER" ] || continue
     [[ "$name" =~ -([0-9]{10})- ]] || continue
+    # Spare VMs carrying an unexpired -t<H> or -x<expiry>- TTL (e.g. long soak VMs).
+    [ "$expires" = - ] || [ "$now" -ge $(( expires + REAP_GRACE )) ] || continue
     if [ $(( (now - BASH_REMATCH[1]) / 3600 )) -ge "$hours" ]; then
       log "destroying stale $loc/$name (owner $owner, older than ${hours}h)"
       cmd_down "$name" -l "$loc" || log "failed to destroy $loc/$name"
@@ -631,7 +718,7 @@ cmd_up() {
     log "reap skipped: gbrain defaults UBI_REAP=0 until its TTL-less VMs older than ${LEGACY_HOURS}h are gone (UBI_REAP=1 reaps; reap-expired.ts still destroys expired TTL VMs)"
   fi
   if [ "$GC_HOURS" -gt 0 ]; then
-    cmd_gc "$GC_HOURS" || log "stale-VM cleanup failed; continuing"
+    cmd_gc --owner-only "$GC_HOURS" || log "stale-VM cleanup failed; continuing"
   fi
   quota_preflight "$location" "$name" "$size"
 
@@ -683,10 +770,25 @@ cmd_up() {
   write_state "$name" "$location" "$size" "$ip" yes "$create_at"
 
   load "$name"
+  build_ssh_opts
   deadline=$(( $(date +%s) + 300 ))
-  # shellcheck disable=SC2046
-  until ssh $(ssh_opts) "ubi@$IP" true 2>/dev/null; do
-    [ "$(date +%s)" -lt "$deadline" ] || die "SSH did not come up on $IP"
+  local ssh_err=""
+  while :; do
+    if ssh_err=$(ssh "${SSH_OPTS[@]}" "ubi@$IP" true 2>&1); then
+      break
+    fi
+    case "$ssh_err" in
+      *"no matching key exchange method"*)
+        die "SSH key exchange failed on $IP ($ssh_err). Use a VM image with OpenSSH 8.5+ (hybrid PQ KEX), or set UBI_SSH_ALLOW_CLASSICAL_KEX=1 for legacy images."
+        ;;
+      *"no matching cipher"*)
+        die "SSH cipher negotiation failed on $IP ($ssh_err). VM sshd must support aes256-gcm@openssh.com or chacha20-poly1305@openssh.com."
+        ;;
+      *"too long for Unix domain socket"*|*"ControlPath too long"*)
+        die "SSH ControlPath socket path too long on $IP ($ssh_err)."
+        ;;
+    esac
+    [ "$(date +%s)" -lt "$deadline" ] || die "SSH did not come up on $IP${ssh_err:+ (last error: $ssh_err)}"
     sleep "$POLL"
   done
   remote "$name" 'cloud-init status --wait >/dev/null 2>&1 || true'
@@ -715,9 +817,24 @@ cmd_down() {
   if [ -f "$dir/env" ]; then
     load "$name"
     loc=$LOCATION
-    if [ -S "$dir/ctl" ] && [ -n "$IP" ]; then
-      # shellcheck disable=SC2046
-      ssh $(ssh_opts) -O exit "ubi@$IP" >/dev/null 2>&1 || true
+    if [ -n "$IP" ]; then
+      local sock
+      for sock in "$dir"/ctl "$dir"/c-* "$dir"/ctl-*; do
+        [ -S "$sock" ] || continue
+        ssh -i "$KEY" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+          -o LogLevel=ERROR -o "ControlPath=$sock" -O exit "ubi@$IP" >/dev/null 2>&1 || true
+        rm -f "$sock" 2>/dev/null || true
+      done
+      if [ -f "$dir/ctl.path" ]; then
+        while IFS= read -r sock; do
+          [ -n "$sock" ] || continue
+          if [ -S "$sock" ]; then
+            ssh -i "$KEY" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+              -o LogLevel=ERROR -o "ControlPath=$sock" -O exit "ubi@$IP" >/dev/null 2>&1 || true
+          fi
+          rm -f "$sock" 2>/dev/null || true
+        done <"$dir/ctl.path"
+      fi
     fi
   fi
 
@@ -1140,7 +1257,7 @@ env: UBI_TTL_HOURS (${TTL_HOURS}h in the name, 1-999), UBI_REAP (default 0 in gb
      UBI_RUN_TIMEOUT (${RUN_TIMEOUT}s wall clock; 0 unlimited), UBI_HEARTBEAT (${HEARTBEAT}s between heartbeat lines),
      UBI_QUOTA_VCPUS (project vCPU ceiling for the preflight; else the last refusal's maximum),
      UBI_QUOTA_WAIT (${QUOTA_WAIT}s to wait for quota room instead of refusing),
-     UBI_GC_HOURS (unset/0: no sweep on up), UBI_CREATE_GRACE (${CREATE_GRACE}s),
+     UBI_GC_HOURS (${GC_HOURS}h owner-age sweep on up, sparing unexpired TTL VMs; 0 disables), UBI_CREATE_GRACE (${CREATE_GRACE}s),
      UBI_DOWN_TIMEOUT (${DOWN_TIMEOUT}s), UBI_REAP_DOWN_TIMEOUT (${REAP_DOWN_TIMEOUT}s per VM in reap), UBI_API_TIMEOUT (${API_TIMEOUT}s), UBI_VM_RECORD (scratch VM-id file),
      UBI_ALLOWED_STORAGE (the -S sizes Ubicloud accepts; default "320 640")
 EOF
@@ -1159,8 +1276,7 @@ case $cmd in
       trap 'exit 130' INT TERM HUP QUIT
       cmd_up "$@" ;;
   ssh) name=$1; shift; load "$name"
-       # shellcheck disable=SC2046
-       if [ $# -eq 0 ]; then exec ssh -t $(ssh_opts) "ubi@$IP"; else watched "$name" ssh "bash -lc $(printf %q "$*")"; fi ;;
+       if [ $# -eq 0 ]; then build_ssh_opts; exec ssh -t "${SSH_OPTS[@]}" "ubi@$IP"; else watched "$name" ssh "bash -lc $(printf %q "$*")"; fi ;;
   sync) cmd_sync "$@" ;;
   pack) cmd_pack "$@" ;;
   unpack) cmd_unpack "$@" ;;

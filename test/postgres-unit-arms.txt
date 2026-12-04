@@ -10,7 +10,7 @@
 # Unit-lane suites whose PostgreSQL arm is gated on DATABASE_URL and that no
 # file is a one-line edit: insert its path in sorted order. Shards balance
 # other Postgres lane runs. The unit, serial and slow lanes unset
-# themselves from scripts/postgres-arm-weights.json.
+# themselves from cached postgres-arm-weights.json (cold fallback: uniform).
 test/access-as.test.ts
 test/access-audience-members.test.ts
 test/access-binding.test.ts
@@ -251,6 +251,7 @@ test/facts-entity-moved-7602.test.ts
 test/facts-future-valid-from-gst3170.test.ts
 test/facts-home-review-gst2492.test.ts
 test/facts-insert-guards-7105.test.ts
+test/facts-multi-fence-safety-11003.test.ts
 test/facts-publication-large-fence-6898.test.ts
 test/facts-relink-owner-gst3216.test.ts
 test/facts-subject-infer-10895.test.ts
@@ -816,6 +817,7 @@ test/requester-scope.test.ts
 test/restated-private-cross-entity-2891.test.ts
 test/retired-fact-history-10055.test.ts
 test/retrieval-coverage-notices.test.ts
+test/run-child-engine-scope.test.ts
 test/salience-enrich-parity.test.ts
 test/schema-missing-tables.test.ts
 test/schema-replay-deadlock-6143.test.ts

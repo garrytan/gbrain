@@ -1,0 +1,43 @@
+name: README quick start
+
+# Runs the literal self-hosted quick-start commands from README.md in an
+# isolated, keyless clean HOME (zero model or embedding API keys) against this
+# checkout's CLI and asserts both a cited search hit and at least one typed
+# graph edge (scripts/ci-readme-quickstart.ts).
+
+on:
+  pull_request:
+    branches: [master]
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.sha) || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  readme-quickstart:
+    name: README quick start (clean HOME)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        with:
+          persist-credentials: false
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        timeout-minutes: 2
+        with:
+          bun-version: 1.4.4
+      - name: Install dependencies (bounded, retried once)
+        timeout-minutes: 8
+        run: bun scripts/ci-bun-install.ts --frozen-lockfile
+      - name: Run README quick start in clean keyless HOME
+        timeout-minutes: 8
+        run: bun scripts/ci-readme-quickstart.ts

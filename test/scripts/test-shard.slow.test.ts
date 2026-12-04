@@ -145,21 +145,17 @@ describe('test-shard.sh — exclusion contract', () => {
 });
 
 describe('test-shard.sh — LPT balance contract', () => {
-  // LPT balances WALLCLOCK (sum of weights), not file count. When real
-  // weights are loaded from scripts/test-weights.json, shards with
-  // heavier files have FEWER files — that's the optimization working.
-  // We assert wallclock balance via the imbalance ratio (≤1.5).
-
-  // Read weights from the committed JSON. If it doesn't exist yet (early
-  // in the wave) or is empty, we degrade to cold-start round-robin and
-  // assert file-count balance instead.
+  // LPT balances WALLCLOCK (sum of weights), not file count. Shard weights live
+  // in CI cache / .context/shard-weights (never committed to git). On a cold
+  // cache we degrade deterministically to uniform weights; with cached weights
+  // (via GBRAIN_SHARD_WEIGHTS_DIR) wallclock imbalance stays ≤ 1.5.
   let weightsMap = new Map<string, number>();
   let weightsLoaded = false;
   beforeAll(() => {
     try {
       const fs = require('fs');
       const path = require('path');
-      const p = path.resolve(REPO_ROOT, 'scripts/test-weights.json');
+      const p = path.resolve(REPO_ROOT, '.context/shard-weights/test-weights.json');
       if (fs.existsSync(p)) {
         const raw = JSON.parse(fs.readFileSync(p, 'utf8'));
         for (const [k, v] of Object.entries(raw)) {
@@ -172,20 +168,16 @@ describe('test-shard.sh — LPT balance contract', () => {
     }
   });
 
-  function totalsFor(shards: string[][]): number[] {
-    // p75 fallback mirroring sharding.ts's computeQuantile choice (the
-    // weight distribution is right-skewed and missing files skew heavy).
-    const sorted = Array.from(weightsMap.values()).sort((a, b) => a - b);
-    const fallback = weightsLoaded
+  function totalsFor(shards: string[][], w: Map<string, number> = weightsMap, loaded = weightsLoaded): number[] {
+    const sorted = Array.from(w.values()).sort((a, b) => a - b);
+    const fallback = loaded
       ? sorted[Math.min(sorted.length - 1, Math.ceil(0.75 * sorted.length) - 1)] ?? 30
       : 1;
     return shards.map((s) =>
-      s.reduce((acc, f) => acc + (weightsMap.get(f) ?? fallback), 0),
+      s.reduce((acc, f) => acc + (w.get(f) ?? fallback), 0),
     );
   }
 
-  // CI runs THIS many shards (test.yml matrix). The old version of this
-  // test asserted 4- and 6-shard splits — configurations nothing runs.
   const CI_SHARDS = UNIT_SHARDS;
 
   it('CI_SHARDS matches the test.yml matrix (parsed, not regexed)', () => {
@@ -194,13 +186,12 @@ describe('test-shard.sh — LPT balance contract', () => {
     const wf = yaml.load(
       fs.readFileSync(resolve(REPO_ROOT, '.github/workflows/test.yml'), 'utf8'),
     ) as { jobs: { test: { strategy: { matrix: { shards: number[][] } } } } };
-    // Each job runs a pack of shards (scripts/test-shard-pack.sh); together they are 1..CI_SHARDS.
     const packs = wf.jobs.test.strategy.matrix.shards;
     expect(Array.isArray(packs)).toBe(true);
     expect(packs.flat()).toEqual(Array.from({ length: CI_SHARDS }, (_, i) => i + 1));
   });
 
-  it(`${CI_SHARDS}-shard wallclock imbalance ratio ≤ 1.5 (the configuration CI actually runs)`, () => {
+  it(`${CI_SHARDS}-shard imbalance ratio ≤ 1.5 on cold fallback`, () => {
     const shards = Array.from({ length: CI_SHARDS }, (_, i) => dryRunList(i + 1, CI_SHARDS));
     for (const s of shards) expect(s.length).toBeGreaterThan(0);
     const totals = totalsFor(shards);
@@ -208,26 +199,44 @@ describe('test-shard.sh — LPT balance contract', () => {
     expect(ratio).toBeLessThanOrEqual(1.5);
   }, 60_000);
 
-  // The two guards below are what make the ratio assertion above MEAN
-  // something: recomputing totals with the same weights the partitioner
-  // used is near-tautological — unless the weights actually cover the
-  // corpus and refer to real files. Weight rot (files added without a
-  // re-mine, or renamed away from their entries) used to be invisible:
-  // 45% of the corpus once rode a 30ms median fallback while really
-  // averaging ~4s, and the "balanced" partition was balanced on fiction.
-  it('weights cover ≥70% of matrix-eligible files (anti-rot gate)', () => {
+  it('weighted LPT via GBRAIN_SHARD_WEIGHTS_DIR balances skewed runtimes within 1.5x', () => {
+    const fs = require('fs');
+    const os = require('os');
+    const path = require('path');
     const all = Array.from(
-      new Set(Array.from({ length: CI_SHARDS }, (_, i) => dryRunList(i + 1, CI_SHARDS)).flat()),
+      new Set(Array.from({ length: 4 }, (_, i) => dryRunList(i + 1, 4)).flat()),
     );
-    expect(all.length).toBeGreaterThan(0);
-    const covered = all.filter((f) => weightsMap.has(f)).length;
-    const coverage = covered / all.length;
-    // Regenerate from the latest green Test run:
-    //   bun run scripts/mine-shard-weights.ts --run <run id>
-    expect(coverage).toBeGreaterThanOrEqual(0.7);
+    expect(all.length).toBeGreaterThan(20);
+    const w = new Map<string, number>();
+    const raw: Record<string, number> = {};
+    all.forEach((f, idx) => {
+      const ms = ((idx * 37) % 100 + 1) * 100;
+      w.set(f, ms);
+      raw[f] = ms;
+    });
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'gbrain-test-shard-weights-'));
+    try {
+      fs.writeFileSync(path.join(dir, 'test-weights.json'), JSON.stringify(raw));
+      const shards = Array.from({ length: 4 }, (_, i) =>
+        execFileSync('bash', [SHARD_SH, '--dry-run-list', String(i + 1), '4'], {
+          cwd: REPO_ROOT,
+          encoding: 'utf-8',
+          env: { ...process.env, GBRAIN_SHARD_WEIGHTS_DIR: dir },
+        })
+          .split('\n')
+          .map((s) => s.trim())
+          .filter(Boolean),
+      );
+      expect(shards.flat().sort()).toEqual([...all].sort());
+      const totals = totalsFor(shards, w, true);
+      expect(Math.max(...totals) / Math.min(...totals)).toBeLessThanOrEqual(1.5);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   }, 60_000);
 
-  it('no stale weight keys — every entry names a tracked file', () => {
+  it('if local cached weights exist, every entry names a tracked file', () => {
+    if (!weightsLoaded) return;
     const tracked = new Set(
       execFileSync('git', ['ls-files', 'test', 'evals'], { cwd: REPO_ROOT, encoding: 'utf-8' })
         .split('\n')

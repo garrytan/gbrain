@@ -20,7 +20,7 @@
 # sets" for the rationale.
 #
 # Partition: weight-aware LPT bin-packing via scripts/sharding.ts. Reads
-# per-file runtime weights from scripts/test-weights.json (mined from real
+# per-file runtime weights from .context/shard-weights/test-weights.json (or
 # CI logs by scripts/mine-shard-weights.ts). Files absent from the map
 # fall back to the corpus median, so adding a new test file works
 # immediately without regenerating weights — worst case it lands in the
@@ -32,6 +32,8 @@
 
 set -euo pipefail
 unset SHARD # Routing belongs to this wrapper, never to nested test runners.
+SHARD_WEIGHTS_DIR="${GBRAIN_SHARD_WEIGHTS_DIR:-}"
+unset GBRAIN_SHARD_WEIGHTS_DIR # Weight cache dir belongs to partitioning only, never to child tests.
 
 DRY_RUN_LIST=0
 if [ "${1:-}" = "--dry-run-list" ]; then
@@ -104,7 +106,7 @@ fi
 # Delegate the LPT partition to scripts/sharding.ts. Stream the file list
 # via stdin to keep argv small (676+ files would overflow argv in some
 # shells / OSes).
-SHARD_FILES=$(printf '%s\n' "$ALL_FILES" | bun run scripts/sharding.ts "$SHARD_INDEX" "$TOTAL_SHARDS" --spread-memory-heavy)
+SHARD_FILES=$(printf '%s\n' "$ALL_FILES" | GBRAIN_SHARD_WEIGHTS_DIR="$SHARD_WEIGHTS_DIR" bun run scripts/sharding.ts "$SHARD_INDEX" "$TOTAL_SHARDS" --lane unit --spread-memory-heavy)
 
 if [ "$DRY_RUN_LIST" = "1" ]; then
   printf '%s' "$SHARD_FILES"
@@ -123,11 +125,11 @@ SHARD_COUNT=$(printf '%s\n' "$SHARD_FILES" | grep -c '^' || true)
 # grep -c on empty input returns 0 even with trailing newline edge cases
 [ -z "$SHARD_FILES" ] && SHARD_COUNT=0
 
-# Predicted weight of this shard (read-only over scripts/test-weights.json,
+# Predicted weight of this shard (read-only over the cached unit weights,
 # same p75 fallback the partition used). A measured shard far above it is a
 # runner or process-wide slowdown (GBRA-79: a leaked GBRAIN_PGLITE_SNAPSHOT
 # delete cold-booted every later engine), not a partition problem.
-SHARD_WEIGHT=$(printf '%s\n' "$SHARD_FILES" | bun run scripts/sharding.ts --sum 2>/dev/null || echo "predicted weight unavailable")
+SHARD_WEIGHT=$(printf '%s\n' "$SHARD_FILES" | GBRAIN_SHARD_WEIGHTS_DIR="$SHARD_WEIGHTS_DIR" bun run scripts/sharding.ts --sum --lane unit 2>/dev/null || echo "predicted weight unavailable")
 echo "shard $SHARD_INDEX/$TOTAL_SHARDS: ${SHARD_COUNT}/${ALL_COUNT} files (LPT-balanced); $SHARD_WEIGHT"
 
 if [ "$SHARD_COUNT" -eq 0 ]; then

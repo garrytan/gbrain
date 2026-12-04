@@ -27,11 +27,11 @@ import type { BodyRegion, ManifestRow } from './types.ts';
 import type { SegmentDerivationStoreRow } from '../engine-sql/segment-derive-store.ts';
 
 /**
- * Bump a kind's version to re-derive every page's rows of that kind once. fences 2: rows keep fence digests, not fence text.
+ * Bump a kind's version to re-derive every page's rows of that kind once. fences 3: rows count all facts markers outside code.
  * timeline 2: rows derived before later timeline parser and sanitizer changes name entries today's read does not yield.
  * links 2: rows derived before the GST-4896 direction and type fixes keep edges today's typing does not yield.
  */
-export const SEGMENT_PIPELINE_VERSIONS = { links: 2, mentions: 1, timeline: 2, fences: 2 } as const satisfies Partial<Record<SegmentDerivationKind, number>>;
+export const SEGMENT_PIPELINE_VERSIONS = { links: 2, mentions: 1, timeline: 2, fences: 3 } as const satisfies Partial<Record<SegmentDerivationKind, number>>;
 export type UnpaidDerivationKind = keyof typeof SEGMENT_PIPELINE_VERSIONS;
 
 /**

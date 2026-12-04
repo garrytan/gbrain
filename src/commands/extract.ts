@@ -285,6 +285,8 @@ interface ExtractResult {
   unknown_source_pages?: UnknownSourceSkip[];
   /** #5904: timeline writes the writer refused or left pending (DB path); the command exits non-zero. */
   timeline_refused?: number;
+  /** #10926: pages skipped by extract-ner because their body is stored in segments (present when non-zero). */
+  skipped_segmented?: number;
 }
 
 // --- Shared walker ---
@@ -1277,6 +1279,10 @@ export async function runExtract(engine: BrainEngine, args: string[], authority?
           });
           if (r.pack_unavailable && !jsonMode) {
             console.log('Note: no active schema pack with link_types[].inference.regex — NER pass produced 0 links.');
+          }
+          if (r.skipped_segmented) {
+            result.skipped_segmented = (result.skipped_segmented ?? 0) + r.skipped_segmented;
+            if (!jsonMode) console.log(`Note: skipped ${r.skipped_segmented} segmented page(s) (page_body_segmented).`);
           }
           result.links_created += r.created;
           // pages already counted by by-mention if both ran; else count here.

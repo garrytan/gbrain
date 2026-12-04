@@ -14,7 +14,7 @@
 import type { Action } from '../agent-output.ts';
 import type { BrainEngine } from '../engine.ts';
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, renderFactsTable } from '../facts-fence.ts';
-import { locateOutsideCode } from '../fence-scan.ts';
+import { locateOutsideCode, repeatsOutsideCode, scanMarkdownCode } from '../fence-scan.ts';
 import type { BodyStorage } from '../page-body/types.ts';
 import { digest } from '../persistence/digest.ts';
 import { renderTakesFence, TAKES_FENCE_BEGIN, TAKES_FENCE_END } from '../takes-fence.ts';
@@ -44,11 +44,15 @@ export type FenceRead = { state: 'parsed'; blocks: FenceBlocks } | { state: 'abs
 export function readFenceBlocks(page: { compiled_truth: string | null; timeline?: string | null; body_storage?: BodyStorage | null }, fence: 'facts' | 'takes'): FenceRead {
   if (page.body_storage === 'segmented') return { state: 'segmented' };
   const [begin, end] = fence === 'facts' ? [FACTS_FENCE_BEGIN, FACTS_FENCE_END] : [TAKES_FENCE_BEGIN, TAKES_FENCE_END];
-  const block = (text: string | null | undefined) => {
-    const { beginIdx, endIdx } = locateOutsideCode(text ?? '', begin, end);
-    return beginIdx !== -1 && endIdx > beginIdx ? text!.slice(beginIdx, endIdx + end.length) : null;
-  };
-  return fenceReadOf({ body: block(page.compiled_truth), timeline: block(page.timeline) });
+  const blocks: FenceBlocks = { body: null, timeline: null };
+  for (const [section, text] of [['body', page.compiled_truth], ['timeline', page.timeline]] as const) {
+    if (!text || (!text.includes(begin) && !text.includes(end))) continue;
+    const code = scanMarkdownCode(text);
+    if (repeatsOutsideCode(text, begin, code) || repeatsOutsideCode(text, end, code)) return { state: 'unread' };
+    const { beginIdx, endIdx } = locateOutsideCode(text, begin, end, code);
+    if (beginIdx !== -1 && endIdx > beginIdx) blocks[section] = text.slice(beginIdx, endIdx + end.length);
+  }
+  return fenceReadOf(blocks);
 }
 
 /** The read of a fence whose blocks were read whole (each from its begin to its end marker): `absent` when neither section holds one. */
@@ -136,6 +140,7 @@ export async function publishFenceGeneration(tx: BrainEngine, request: FenceGene
     return outcome.state === 'held' ? { state: 'held', reason: outcome.reason, holdId: outcome.holdId } : { state: 'unchanged' };
   };
   let proof: string | null = null;
+  if (request.read.state === 'unread' && !request.originGone) return hold('fence_absent');
   if (request.retire.length) {
     if (request.originGone) {
       if (!await originGoneNow(tx, request.sourceId, request.slug) || (!live && request.read.state !== 'parsed')) return hold('no_proof');

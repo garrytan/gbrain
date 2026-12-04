@@ -48,7 +48,7 @@ import { assertSourceFilesystemActive, hasSourceFilesystemLock, withSourceFilesy
 import { gbrainPath } from '../config.ts';
 import { isWriteThroughDisabled, resolvePageWriteTarget } from '../write-through.ts';
 import { isDurabilityHardened, commitWriteThroughFile } from '../brain-repo-durability.ts';
-import { upsertFactRow, parseFactsFence, formatFenceDate } from '../facts-fence.ts';
+import { upsertFactRow, parseAllFactsFencesFor, formatFenceDate, hasRepeatedSectionFactsFence } from '../facts-fence.ts';
 import { withHeldFactsFence } from './unfenced-facts.ts';
 import { unparsedFenceRefusal } from '../fence-repair/refusal.ts';
 import type { OperationError } from '../ops/contract.ts';
@@ -198,7 +198,7 @@ function recordWriteFailure(slug: string, sourceId: string, warnings: string[], 
  * Returns the typed refusal (recorded to the failure log), or null.
  */
 function refuseUnparsedFence(body: string, target: FenceTarget, filePath: string): OperationError | null {
-  if (parseFactsFence(body).warnings.length === 0) return null;
+  if (!hasRepeatedSectionFactsFence(body) && parseAllFactsFencesFor(body, { slug: target.slug }).warnings.length === 0) return null;
   const refusal = unparsedFenceRefusal(parseMarkdown(body, `${target.slug}.md`), 'facts', target.slug, target.sourceId);
   recordWriteFailure(target.slug, target.sourceId, [`fence_input_unparsed: ${refusal.message}`], filePath);
   return refusal;
@@ -523,7 +523,7 @@ export async function writeFactsToFence(
       body = (await withHeldFactsFence(engine, target.sourceId, target.slug, { compiled_truth: body })).compiled_truth;
       const fenceRefusal = refuseUnparsedFence(body, target, filePath);
       if (fenceRefusal) return { inserted: 0, ids: [], fenceWriteFailed: true, fenceRefusal, ...withdrawnSkipped };
-      const { facts: existingFenceFacts } = parseFactsFence(body);
+      const { facts: existingFenceFacts } = parseAllFactsFencesFor(body, { slug: target.slug });
       const fileMaxRowNum = existingFenceFacts.length > 0
         ? Math.max(...existingFenceFacts.map(f => f.rowNum))
         : 0;
@@ -546,7 +546,7 @@ export async function writeFactsToFence(
           source:      f.source,
           context:     f.context ?? undefined,
           ...(f.attributedTo ? { attributedTo: f.attributedTo } : {}),
-        });
+        }, { slug: target.slug });
         body = updated;
         assignedRowNums.push(rowNum);
       }
@@ -567,7 +567,7 @@ export async function writeFactsToFence(
       //    fence is well-formed. Anything malformed → leave .tmp in
       //    place as quarantine, write JSONL, do NOT insert to DB.
       const tmpBody = readFileSync(tmpPath, 'utf-8');
-      const parsed = parseFactsFence(tmpBody);
+      const parsed = parseAllFactsFencesFor(tmpBody, { slug: target.slug });
       if (parsed.warnings.length > 0) {
         recordWriteFailure(target.slug, target.sourceId, parsed.warnings, filePath);
         return { inserted: 0, ids: [], fenceWriteFailed: true };

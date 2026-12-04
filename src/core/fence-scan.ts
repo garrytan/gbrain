@@ -365,6 +365,13 @@ export function countOutsideCode(body: string, needle: string, code?: MarkdownCo
   return n;
 }
 
+export function repeatsOutsideCode(body: string, marker: string, code?: MarkdownCodeMap): boolean {
+  if (!body.includes(marker)) return false;
+  code ??= scanMarkdownCode(body);
+  const first = indexOfOutsideCode(body, marker, 0, code);
+  return first !== -1 && indexOfOutsideCode(body, marker, first + marker.length, code) !== -1;
+}
+
 /**
  * Offset where an unclosed fenced code block opens (it runs to EOF), or -1.
  * Fence writers insert a new fence above it so the fence is not rendered as
@@ -442,9 +449,10 @@ export function locateOutsideCode(
   body: string,
   begin: string,
   end: string,
+  code?: MarkdownCodeMap,
 ): { beginIdx: number; endIdx: number } {
   if (!body.includes(begin) && !body.includes(end)) return { beginIdx: -1, endIdx: -1 };
-  const code = scanMarkdownCode(body);
+  code ??= scanMarkdownCode(body);
   const beginIdx = indexOfOutsideCode(body, begin, 0, code);
   return { beginIdx, endIdx: indexOfOutsideCode(body, end, beginIdx + begin.length, code) };
 }

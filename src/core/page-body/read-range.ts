@@ -423,14 +423,14 @@ export const BLOCK_MAX_BYTES = 8 * SEGMENT_MAX_BYTES;
 export function blockTooLargeError(slug: string, sourceId: string, bytes: number) {
   return opError('page_body_segmented',
     `Page ${slug} (source ${sourceId}) has a ${bytes}-byte run a derived pass must read whole (a line or fence longer than a segment), over its ${BLOCK_MAX_BYTES}-byte bound. Nothing was derived from it.`,
-    'Break the long line or fence into shorter lines and write the page again.');
+    'Break the long line into shorter lines, or copy older facts to a separate page so this page keeps a single facts fence under the bound, and write the page again.');
 }
 
 /** `page_body_segmented`: a facts fence a withdrawal must read whole is longer than FENCE_MAX_BYTES (limits.ts). */
 export function fenceTooLargeError(slug: string, sourceId: string, bytes: number) {
   return opError('page_body_segmented',
     `Page ${slug} (source ${sourceId}) has a facts fence of at least ${bytes} bytes, over the ${FENCE_MAX_BYTES}-byte bound a withdrawal reads a fence whole within. Nothing was read from it.`,
-    'Split the facts fence into fences under the bound and write the page again.');
+    'Copy older facts to a separate page and verify them there before removing them from this page. Keep one facts fence per page under the byte limit, then retry.');
 }
 
 const MARKER_CARRY_MAX = Math.max(FACTS_FENCE_BEGIN.length, FACTS_FENCE_END.length) - 1;
