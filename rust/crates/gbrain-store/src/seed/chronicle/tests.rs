@@ -240,6 +240,25 @@ fn a_quoted_null_text_or_an_empty_array_is_kept() {
 }
 
 #[test]
+fn an_unquoted_text_element_that_only_ends_in_null_is_kept() {
+    // Postgres quotes a text element with ASCII padding but prints one that starts with a no-break
+    // space (U+00A0) unquoted: that element is text, not a NULL element.
+    let s = store();
+    seed_page(&s);
+    let mut kept = full_row("default", "7");
+    kept.insert(
+        "event_slugs".into(),
+        Some("{\u{a0}NULL,events/a-example}".into()),
+    );
+    import(&s, "chronicle_page_state", vec![kept]).unwrap();
+    let stored = s.read_chronicle_row(&key("default", 7)).unwrap().unwrap();
+    assert_eq!(
+        stored.event_slugs,
+        vec!["\u{a0}NULL".to_owned(), "events/a-example".to_owned()]
+    );
+}
+
+#[test]
 fn the_runtime_upsert_refuses_with_the_same_codes() {
     let s = store();
     seed_page(&s);
