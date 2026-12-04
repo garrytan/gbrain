@@ -193,18 +193,26 @@ function synthV2Prefix(identity: string, filePath: string, hash16: string): stri
  */
 export async function loadCompletedSynthChildren(engine: BrainEngine, successfulKeys: string[],
   transcripts: DiscoveredTranscript[], identity: string): Promise<Map<string, Array<{ id: number; idempotency_key: string }>>> {
-  const keysByPath = new Map<string, Set<string>>();
+  // A prefix is six `:` segments (its identity and basename are URI-encoded); its chunk keys add a `c…` segment.
+  const pathsByPrefix = new Map<string, string[]>();
   for (const t of transcripts) {
     const hash16 = t.contentHash.slice(0, 16);
     if (!findSynthV2Completion(successfulKeys, t.filePath, hash16, identity)) continue;
     const prefix = synthV2Prefix(identity, t.filePath, hash16);
-    keysByPath.set(t.filePath, new Set(successfulKeys.filter(key => key === prefix || key.startsWith(prefix + ':c'))));
+    pathsByPrefix.set(prefix, [...pathsByPrefix.get(prefix) ?? [], t.filePath]);
   }
-  const keys = [...new Set([...keysByPath.values()].flatMap(set => [...set]))];
-  if (keys.length === 0) return new Map();
+  const pathsByKey = new Map<string, string[]>();
+  for (const key of successfulKeys) {
+    const parts = key.split(':');
+    const paths = pathsByPrefix.get(parts.slice(0, 6).join(':'));
+    if (paths && (parts.length === 6 || parts[6]!.startsWith('c'))) pathsByKey.set(key, paths);
+  }
+  if (pathsByKey.size === 0) return new Map();
   const rows = await engine.executeRaw<{ id: number; idempotency_key: string }>(
-    "SELECT id, idempotency_key FROM minion_jobs WHERE status='completed' AND idempotency_key = ANY($1::text[]) ORDER BY id", [keys]);
-  return new Map([...keysByPath].map(([path, own]) => [path, rows.filter(row => own.has(row.idempotency_key))]));
+    "SELECT id, idempotency_key FROM minion_jobs WHERE status='completed' AND idempotency_key = ANY($1::text[]) ORDER BY id", [[...pathsByKey.keys()]]);
+  const byPath = new Map([...pathsByPrefix.values()].flat().map(path => [path, [] as Array<{ id: number; idempotency_key: string }>]));
+  for (const row of rows) for (const path of pathsByKey.get(row.idempotency_key) ?? []) byPath.get(path)!.push(row);
+  return byPath;
 }
 
 /**

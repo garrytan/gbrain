@@ -682,6 +682,7 @@ async function runPhaseSynthesizeInner(
     // verified whole; older pages are verified on their newly written units.
     const verifySince = await readVerifyEpoch(engine);
     const childIds: number[] = [];
+    const reattachedChildIds = new Set<number>();
     const summaryRevision = maintenance ? null : (await engine.readPageSnapshot(buildDreamSummarySlug(config.outputRoot, summaryDate), { sourceId: cycleSourceId, includeDeleted: true }))?.revision ?? null;
     /** Map child job_id → chunk metadata for D6 orchestrator-side slug rewrite. */
     const chunkInfo = new Map<number, { idx: number; hash6: string }>();
@@ -773,6 +774,7 @@ async function runPhaseSynthesizeInner(
         if (maintenance) {
           for (const job of completedChildren?.get(t.filePath) ?? []) {
             childIds.push(job.id);
+            reattachedChildIds.add(job.id);
             jobRawSource.set(job.id, t.filePath);
             const chunk = job.idempotency_key.match(/:c(\d+)of\d+$/);
             if (chunk) chunkInfo.set(job.id, { idx: Number(chunk[1]), hash6 });
@@ -1090,15 +1092,22 @@ async function runPhaseSynthesizeInner(
     // Wait for every child to reach a terminal state. Tick yieldDuringPhase
     // every 5 min so the cycle lock TTL refreshes.
     const childOutcomes: Array<{ jobId: number; status: string; turns?: number; synth_mode_used?: string; fallback_reason?: string }> = [];
-    for (const jobId of childIds) {
+    for (const jobId of [...childIds]) {
+      // Re-attached jobs were already terminal; only a missing row means prune won the race.
+      const completedJob = reattachedChildIds.has(jobId) ? await queue.getJob(jobId) : undefined;
+      if (completedJob === null) {
+        throwIfAborted(opts.signal, '[dream] synthesize completion wait');
+        childIds.splice(childIds.indexOf(jobId), 1);
+        jobRawSource.delete(jobId);
+        chunkInfo.delete(jobId);
+        continue;
+      }
       try {
-        // #4168 red-team: bound each wait by the REMAINING parent budget
-        // (never negative-or-zero — floor at 1s so the fast path still
-        // observes an already-terminal child), not just the per-child config.
+        // #4168: cap new-child waits by the remaining parent budget; preserve the terminal fast path.
         const remainingParentMs = opts.deadlineAtMs != null
           ? Math.max(1000, opts.deadlineAtMs - CYCLE_DEADLINE_RESERVE_MS - Date.now())
           : config.subagentWaitTimeoutMs;
-        const job = await waitForCompletionRenewing(queue, jobId, {
+        const job = completedJob ?? await waitForCompletionRenewing(queue, jobId, {
           timeoutMs: Math.min(config.subagentWaitTimeoutMs, remainingParentMs),
           pollMs: 5 * 1000,
           renew: renewPrivateQueueLease,
@@ -1121,11 +1130,8 @@ async function runPhaseSynthesizeInner(
           ...(typeof jr?.fallback_reason === 'string' ? { fallback_reason: jr.fallback_reason } : {}),
         });
       } catch (e) {
-        if (e instanceof TimeoutError) {
-          childOutcomes.push({ jobId, status: 'timeout' });
-        } else {
-          throw e;
-        }
+        if (e instanceof TimeoutError) childOutcomes.push({ jobId, status: 'timeout' });
+        else throw e;
       }
       // After each child terminal, give the cycle lock + worker job lock a chance.
       if (opts.yieldDuringPhase) {
