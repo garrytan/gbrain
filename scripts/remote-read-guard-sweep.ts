@@ -6,7 +6,9 @@
  * client may call with arguments it chose. This lists each such member that takes a declared parameter and has none of:
  *   - a row of test/fixtures/served-member-lists/a1-arg-guards.tsv (a known open hazard),
  *   - a row of test/fixtures/served-member-lists/a1-hand-reads.tsv (a hand read with a class),
- *   - a name in the code of a server guard file (served/remote-*.ts, served/retrieval-event-policy.ts), as a table key or a quoted name.
+ *   - a guard in a server guard file (served/remote-*.ts, served/retrieval-event-policy.ts): a key of a table of scopes or guards
+ *     (a `Record` to a scope or a guard) or a member the code branches on (`member === 'name'`); a mention in a comment, a string or a
+ *     type is no guard.
  * A member with no declared parameter takes nothing from the client, and the text-only functions below take only text, so neither is listed.
  * A member whose declaration is not found is listed (no argument is not proven). The rule reads parameters, not what the store does
  * with them: a listed member is one nobody has classified, not one that leaks.
@@ -52,12 +54,52 @@ export function sweepRemoteReads(i: SweepInputs): OpenRead[] {
   });
 }
 
-const stripComments = (source: string): string => source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
+/** A table of guards is a `Record` (or a `Readonly` one) from member names to a scope or a guard: ARG_SCOPES, PAGE_ID_GUARDS, FACT_ID_GUARDS and the scope tables of the g4 files. */
+const isGuardTable = (type: ts.TypeNode | undefined): boolean => {
+  if (!type) return false;
+  if (ts.isTypeReferenceNode(type) && type.typeName.getText() === 'Readonly' && type.typeArguments?.length === 1) return isGuardTable(type.typeArguments[0]);
+  if (!ts.isTypeReferenceNode(type) || type.typeName.getText() !== 'Record' || type.typeArguments?.length !== 2) return false;
+  return /(Scope|Guard)$/.test(type.typeArguments[1]!.getText());
+};
 
-/** The members among `members` that `source` names in code: as `  name:` (a table key) or `'name'` (a quoted name, but not `Type['name']`, which only borrows the member's type). */
+const asString = (node: ts.Node): string | undefined => (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node) ? node.text : undefined);
+
+/**
+ * The members among `members` that `source` guards, from its code and no text: a key of a guard table (a `Record` to a scope or a
+ * guard, whether it is a declaration's value or the return of a function typed so), or a member the code branches on explicitly
+ * (`member === 'name'`, `case 'name'` of a switch on `member`). A name in a comment, a string, a call argument, a string-literal
+ * union (the key type of a table), a type reference (`BrainEngine['name']`) or a key of a nested object is no guard.
+ */
 export function guardedNames(source: string, members: readonly string[]): Set<string> {
-  const code = stripComments(source);
-  return new Set(members.filter(m => new RegExp(`(^\\s+${m}:)|((?<![\\w\\])]\\[)'${m}')`, 'm').test(code)));
+  const tree = ts.createSourceFile('guard.ts', source, ts.ScriptTarget.Latest, true);
+  const named = new Set<string>();
+  const keysOf = (table: ts.Expression | undefined): void => {
+    while (table && (ts.isParenthesizedExpression(table) || ts.isAsExpression(table) || ts.isSatisfiesExpression(table))) table = table.expression;
+    if (!table || !ts.isObjectLiteralExpression(table)) return;
+    for (const prop of table.properties) {
+      if (ts.isSpreadAssignment(prop) || !prop.name) continue;
+      if (ts.isIdentifier(prop.name)) named.add(prop.name.text);
+      else { const text = asString(prop.name); if (text !== undefined) named.add(text); }
+    }
+  };
+  const isMember = (node: ts.Node): boolean => ts.isIdentifier(node) && node.text === 'member';
+  const visit = (node: ts.Node): void => {
+    if (ts.isVariableDeclaration(node) && isGuardTable(node.type)) keysOf(node.initializer);
+    if (ts.isFunctionDeclaration(node) && isGuardTable(node.type) && node.body) {
+      const returns = (n: ts.Node): void => { if (ts.isReturnStatement(n)) keysOf(n.expression); else if (!ts.isFunctionLike(n) || n === node) ts.forEachChild(n, returns); };
+      returns(node);
+    }
+    if (ts.isBinaryExpression(node) && (node.operatorToken.kind === ts.SyntaxKind.EqualsEqualsEqualsToken || node.operatorToken.kind === ts.SyntaxKind.EqualsEqualsToken)) {
+      const name = isMember(node.left) ? asString(node.right) : isMember(node.right) ? asString(node.left) : undefined;
+      if (name !== undefined) named.add(name);
+    }
+    if (ts.isSwitchStatement(node) && isMember(node.expression)) {
+      for (const clause of node.caseBlock.clauses) if (ts.isCaseClause(clause)) { const name = asString(clause.expression); if (name !== undefined) named.add(name); }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(tree);
+  return new Set(members.filter(m => named.has(m)));
 }
 
 const tsvMembers = (text: string): Set<string> => new Set(text.split('\n').filter(line => line !== '' && !line.startsWith('#')).slice(1).map(line => line.split('\t')[0]!));
@@ -80,13 +122,15 @@ function declaredParams(root: string): Map<string, string[]> {
 /** The inputs of the sweep as the tree at `root` has them. */
 export function loadSweepInputs(root: string): SweepInputs {
   const remote = [...OWNER_IPC_REMOTE_READS];
-  const guardSource = readdirSync(join(root, GUARD_DIR)).filter(f => /^remote-.*\.ts$/.test(f) || f === 'retrieval-event-policy.ts')
-    .map(f => readFileSync(join(root, GUARD_DIR, f), 'utf8')).join('\n');
+  const guarded = new Set<string>();
+  for (const file of readdirSync(join(root, GUARD_DIR)).filter(f => /^remote-.*\.ts$/.test(f) || f === 'retrieval-event-policy.ts')) {
+    for (const member of guardedNames(readFileSync(join(root, GUARD_DIR, file), 'utf8'), remote)) guarded.add(member);
+  }
   return {
     remote,
     pins: tsvMembers(readFileSync(join(root, PIN_FILE), 'utf8')),
     classed: tsvMembers(readFileSync(join(root, HAND_FILE), 'utf8')),
-    guarded: guardedNames(guardSource, remote),
+    guarded,
     params: declaredParams(root),
     textOnly: TEXT_ONLY_READS,
   };
