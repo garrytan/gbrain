@@ -149,6 +149,8 @@ export interface GetPageProjectionOpts {
    */
   neutralize?: boolean;
   readingContent?: boolean;
+  /** Strip host local file: source_uri from remote get_page projections so local paths never leak over MCP. */
+  remote?: boolean;
 }
 
 /**
@@ -201,8 +203,10 @@ export function projectGetPage(stored: Page, o: GetPageProjectionOpts) {
     };
   }
   const text = o.includeContent && !omitted ? content() : undefined;
+  const redactFileUri = o.remote === true && typeof visibleBody.source_uri === 'string' && /^file:/i.test(visibleBody.source_uri.trim());
   return {
     ...visibleBody,
+    ...(redactFileUri ? { source_uri: null } : {}),
     revision,
     tags: shownTags,
     ...(text === undefined ? {} : { content: text }),

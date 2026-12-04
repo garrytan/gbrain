@@ -149,7 +149,7 @@ describe('dispatch: per-call meta and session count', () => {
     expect(noticeBlock(first)).toContain('reranker-degraded calls this session: 1');
     expect(noticeBlock(first)).toContain('next: wait');
     expect(noticeBlock(healthy)).toBeUndefined();
-    expect((healthy._meta as Record<string, any>).retrieval.rerank_degraded).toBeUndefined();
+    expect((healthy._meta as Record<string, any> | undefined)?.retrieval?.rerank_degraded).toBeUndefined();
     expect(noticeBlock(second)).toContain('reranker-degraded calls this session: 2');
     expect((second._meta as Record<string, any>).retrieval.rerank_degraded).toEqual({ reason: 'timeout', fallback: 'fused_order', calls_this_session: 2 });
     const other = await dispatchToolCall(engineStub, 'search', { query: 'which account' }, { ...opts, sessionId: 's2' } as any);

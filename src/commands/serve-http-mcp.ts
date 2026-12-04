@@ -26,7 +26,7 @@ import { resolveAgentWriteback } from '../core/facts/writeback-settings.ts';
 import { OWNER_MEMBER_KEY } from '../core/search/private-visibility.ts';
 import { credentialHolders } from '../core/access/owner.ts';
 import { hasScope, operationScopesAllowed } from '../core/scope.ts';
-import { summarizeMcpParams, dispatchToolCall, requestLogStatusForResult, requestMetaSessionId, hotMemoryOffIn, acceptedPendingReceipt, unknownToolEnvelope, errorResult, dispatchRenderContext, grantBlockedNotices, admitNotices, audienceRefusal, type ToolResult } from '../mcp/dispatch.ts';
+import { summarizeMcpParams, dispatchToolCall, requestLogStatusForResult, requestMetaSessionId, hotMemoryOffIn, hotMemoryOnIn, includeMetaIn, acceptedPendingReceipt, unknownToolEnvelope, errorResult, dispatchRenderContext, grantBlockedNotices, admitNotices, audienceRefusal, type ToolResult } from '../mcp/dispatch.ts';
 import { toAgentError } from '../core/agent-output.ts';
 import { STATUS_TOOL_NAME, statusModeOf, statusToolResult } from '../mcp/status-mode.ts';
 import { isCallable, publishGatesFromDisabled } from '../core/ops/callable.ts';
@@ -474,6 +474,8 @@ async function callMcpTool(ctx: ServeHttpContext, state: McpRequestState, reques
       inboundFrameBytes: mcpBodyCap(),
       ...(sessionId ? { sessionId } : {}),
       ...(hotMemoryOffIn(request.params) ? { hotMemoryOff: true } : {}),
+      ...(hotMemoryOnIn(request.params) ? { hotMemoryOn: true } : {}),
+      ...(includeMetaIn(request.params) !== undefined ? { includeMeta: includeMetaIn(request.params) } : {}),
       onBehalfOf: { header: state.onBehalfOfHeader, requestMeta: (request.params as { _meta?: unknown })._meta },
       room: { header: state.roomHeader, requestMeta: (request.params as { _meta?: unknown })._meta },
       guest: { header: state.guestHeader, requestMeta: (request.params as { _meta?: unknown })._meta },

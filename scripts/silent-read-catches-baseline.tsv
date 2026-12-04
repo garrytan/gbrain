@@ -1359,8 +1359,6 @@ src/core/ops/loops.ts#withheldNoise	catch_empty	1
 src/core/ops/pages.ts#get_page.handler	catch_empty	1
 src/core/ops/pages.ts#get_page.handler	promise_catch_empty	1	audit pages-13: readHeldPages fails open (file_held silently omitted); the other get_page catches are not named
 src/core/ops/persistence.ts#handler	promise_catch_empty	1
-src/core/ops/put-page-revision-source.ts#rethrowNamingRevisionSource	capability_refusal_swallowed	1
-src/core/ops/put-page-revision-source.ts#rethrowNamingRevisionSource	catch_empty	1
 src/core/ops/request-tools.ts#request_tools.handler	capability_refusal_swallowed	1
 src/core/ops/search-type-filter.ts#reconcileTypeFilter	capability_refusal_swallowed	1
 src/core/ops/search.ts#emitFanoutNotices	promise_catch_empty	1
@@ -2073,7 +2071,7 @@ src/core/verbs/conformance.ts#runConformance	catch_empty	1
 src/core/verbs/entity-card-identity.ts#readSiblingIdentity	promise_catch_empty	1
 src/core/verbs/entity-card.ts#assembleCard	capability_refusal_swallowed	4
 src/core/verbs/entity-card.ts#assembleCard	catch_empty	1
-src/core/verbs/entity-card.ts#assembleCard	promise_catch_empty	8	audit contract-02, memory-13: card edges, facts, timeline and backlink count read as empty when the read fails; contract-10: trust lookup
+src/core/verbs/entity-card.ts#assembleCard	promise_catch_empty	7	audit contract-02, memory-13: card edges, facts, timeline and backlink count read as empty when the read fails; contract-10: trust lookup
 src/core/verbs/entity-card.ts#buildEntityCard	promise_catch_empty	1
 src/core/verbs/entity-card.ts#entityLookupScope	promise_catch_empty	1
 src/core/verbs/entity-card.ts#nearMissSuggestions	catch_empty	1

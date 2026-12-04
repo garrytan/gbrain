@@ -119,7 +119,7 @@ function contractClauses(c: CallablePredicate, writeback?: AmbientWritebackOpts 
   // carries no `referenced_by`, so the clause names only the fields those rows carry on this brain.
   const refs = content?.references ?? DEFAULT_REFERENCES;
   const namesRow = refs.records ? `; a \`names\` row lists \`records\` by type${refs.namesRow ? ', and its `next` opens the card' : ''}` : refs.namesRow ? '; a `names` row\'s `next` opens the card' : '';
-  const brief = c('entity') ? `For a brief on an account, person or company, walk the \`entity\` card's \`referenced_by\`${c('get_backlinks') ? ' or `get_backlinks`' : ''} by type${namesRow}.` : null;
+  const brief = c('entity') ? `For a brief on an account/person/company, walk \`entity\` (include_meta) \`referenced_by\`${c('get_backlinks') ? ' or `get_backlinks`' : ''} by type${namesRow}.` : null;
   if (brief && !any('search', 'query')) out.push(brief);
   if (any('search', 'query')) {
     // Cat 40 (#5932): measured answer-completeness guidance. Cat 40 Hard round 4: separate parts stay separate,

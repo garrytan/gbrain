@@ -89,7 +89,7 @@ ongoing capture.
 **Memory verbs (MEMORY_VERBS v1).** `remember(fact, provenance)` saves one formed
 fact (CLI: `gbrain remember "<fact>" --entity <slug> --provenance "<who, date>"`);
 `recall`, `entity`, `synthesize`, `context_pack` and `delta` read.
-`forget(id)` (`gbrain forget <fact-id>`) withdraws a fact from active memory;
+`forget(fact_id)` (alias `id`; `gbrain forget <fact-id>`) withdraws a fact from active memory;
 history, source material and backups may remain, so never promise erasure.
 `put_page` / `add_link` / `add_timeline_entry` stay the page and graph path.
 The user's own sizes, diet, allergies and constraints: `remember` with `facet` and no entity; read them with `context_pack {profile: true}` (`docs/guides/profile.md`).

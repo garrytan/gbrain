@@ -278,6 +278,8 @@ export interface ParamDef {
   items?: ParamDef;
   /** Object members (O-DX-3); a member with `required: true` lands in the schema's `required`. */
   properties?: Record<string, ParamDef>;
+  /** Alternative JSON Schema shapes accepted beside `type` (emitted as `anyOf` on the wire). */
+  anyOf?: ParamDef[];
   /** Advertised on the full MCP surface only (keeps the starter tool list inside its size budget). */
   fullSurfaceOnly?: boolean;
   /** An object param the CLI takes as repeated `--flag key=value` (`key=a,b` is a list); MCP passes the object. */
@@ -699,6 +701,14 @@ export interface OperationContext {
   thinClient?: boolean;
   /** GST-4958: pre-PR gbrain-stdio-bridge without +compact-catalog (X-Gbrain-Client). Shape only, never authority. */
   legacyBridgeCatalog?: boolean;
+  /**
+   * Opt-in full metadata and verbose card/delivery fields (`include_meta: true`
+   * or request `_meta.include_meta: true`). Remote MCP callers default to lean
+   * (false); trusted local CLI callers and thin clients default to full (true).
+   * Shape only, never authority: safety, trust, and active degraded signals
+   * always remain intact.
+   */
+  includeMeta?: boolean;
   /**
    * Whether this caller can call `opName` on its surface right now: the MCP
    * dispatch predicate (the stdio session's surface after any `request_tools`

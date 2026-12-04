@@ -70,7 +70,7 @@ brain host sets it, and the host needs gbrain v0.60.188.0 or later, because
 
 Keyless retrieval takes the keyword-only path before expansion; configured
 embedding and expansion providers are prerequisites. Image-only retrieval also
-skips expansion. Check response metadata `expansion_applied` for actual
+skips expansion. Check response metadata `expansion_applied` (pass `include_meta: true` over remote MCP) for actual
 variant use, not just the requested setting. A configured cloud expander
 receives the query; its model's input/output charges are separate from
 downstream reading costs.

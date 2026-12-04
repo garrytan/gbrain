@@ -35,9 +35,17 @@ type ParamDefLike = {
   items?: ParamDefLike;
   required?: boolean;
   properties?: Record<string, ParamDefLike>;
+  anyOf?: ParamDefLike[];
 };
 // #5616 (O-DX-3): object members map to closed `properties` + `required`.
 function referenceParamDefToSchema(p: ParamDefLike): Record<string, unknown> {
+  if (p.anyOf?.length) {
+    return {
+      anyOf: p.anyOf.map(branch => referenceParamDefToSchema(branch)),
+      ...(p.description ? { description: p.description } : {}),
+      ...(p.default !== undefined ? { default: p.default } : {}),
+    };
+  }
   return {
     type: p.type === 'array' ? 'array' : p.type,
     ...(p.description ? { description: p.description } : {}),
@@ -426,6 +434,7 @@ interface SchemaNode {
   type?: unknown;
   properties?: Record<string, SchemaNode>;
   items?: SchemaNode;
+  anyOf?: SchemaNode[];
   [k: string]: unknown;
 }
 
@@ -448,6 +457,11 @@ function findArrayWithoutItems(node: SchemaNode, path: string[]): string[] {
     }
     if (node.items && typeof node.items === 'object' && node.type !== 'array') {
       violations.push(...findArrayWithoutItems(node.items, [...path, 'items']));
+    }
+    if (Array.isArray(node.anyOf)) {
+      node.anyOf.forEach((branch, i) => {
+        violations.push(...findArrayWithoutItems(branch, [...path, `anyOf[${i}]`]));
+      });
     }
   }
   return violations;

@@ -354,15 +354,13 @@ describe('the swap report names each write type criterion 5 does not compare', (
     expect(WRITE_COVERAGE_NAMED).not.toContain('covers page and link writes only');
   });
 
-  test('the short coverage sentence says the pilot writes, in the report, the status line, the guide and ENGINES.md', () => {
+  test('the short coverage sentence says the pilot writes, in the report, the status line, the guide and engines-internals.md', () => {
     expect(WRITE_COVERAGE_LIMIT).toBe('a criterion 5 pass covers the pilot page and link writes only');
-    const docs = ['docs/guides/engine-swap.md', 'docs/ENGINES.md', 'llms-full.txt'].map(f => readFileSync(join(import.meta.dir, '..', f), 'utf8'));
+    const docs = ['docs/guides/engine-swap.md', 'docs/reference/engines-internals.md', 'llms-full.txt'].map(f => readFileSync(join(import.meta.dir, '..', f), 'utf8'));
     expect(docs[0]).toContain(`**A criterion 5 pass covers the pilot page and link writes only.**`);
     expect(docs[0]).toContain('so a criterion 5 pass still covers the pilot page and link writes only');
-    for (const doc of docs.slice(1)) {
-      expect(doc).toContain('`write_comparisons` (the pilot page and link writes only;');
-      expect(doc).toContain('write comparisons cover the pilot page and link writes only');
-    }
+    expect(docs[1]).toContain('`write_comparisons` (the pilot page and link writes only;');
+    expect(docs[1]).toContain('write comparisons cover the pilot page and link writes only');
     for (const doc of docs) expect(doc).not.toMatch(/(?:covers?|\() ?page and link writes only/);
   });
 
