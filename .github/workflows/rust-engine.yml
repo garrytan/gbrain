@@ -122,6 +122,7 @@ on:
       - 'test/rust-remember-embedding-config.serial.test.ts'
       - 'test/rust-writer-failures-source-check.serial.test.ts'
       - 'test/rust-fresh-init-e2e.serial.test.ts'
+      - 'test/rust-raw-read-refusal.serial.test.ts'
       - 'test/rust-embedding-install-column.test.ts'
       - 'test/rust-receipt-compaction-refusal.test.ts'
       - 'test/rust-seed-gap-gate-rederive-guest.test.ts'
@@ -220,6 +221,7 @@ on:
       - 'test/rust-remember-embedding-config.serial.test.ts'
       - 'test/rust-writer-failures-source-check.serial.test.ts'
       - 'test/rust-fresh-init-e2e.serial.test.ts'
+      - 'test/rust-raw-read-refusal.serial.test.ts'
       - 'test/rust-embedding-install-column.test.ts'
       - 'test/rust-receipt-compaction-refusal.test.ts'
       - 'test/rust-seed-gap-gate-rederive-guest.test.ts'
@@ -994,6 +996,7 @@ jobs:
           lane addon-install "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 $t test/rust-engine-addon-install.test.ts"
           lane token-member-parity "env $nosnap GBRAIN_TEST_RUST_ADDON_REQUIRED=1 $t test/token-member-cli-parity.serial.test.ts"
           lane mcp-receipts "env $nosnap GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=150000 test/rust-mcp-receipts.serial.test.ts"
+          lane raw-read-refusal "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=150000 test/rust-raw-read-refusal.serial.test.ts"
           # One lane: run its command, keep its log, record "<exit> <seconds>". Always exits 0 so xargs runs every lane.
           cat > "$pool/run-lane.sh" <<'LANE'
           id="$1"; pool="$2"; started=$(date +%s)
