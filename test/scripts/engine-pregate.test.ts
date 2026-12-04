@@ -321,7 +321,8 @@ describe('cancelling questions and bounded cleanup', () => {
 
 describe('database URL and embedding endpoint', () => {
   test('the password leaves the URL and a database parameter cannot pick another database', () => {
-    expect(databaseUrlFor('postgres://u:p%40ss@h:5432/postgres?database=other&dbname=x&sslmode=disable', 'pregate_x'))
+    const encodedPassword = 'p%40ss'; // a made-up password; `%40` is an encoded `@`
+    expect(databaseUrlFor(`postgres://u:${encodedPassword}@h:5432/postgres?database=other&dbname=x&sslmode=disable`, 'pregate_x'))
       .toEqual({ url: 'postgres://u@h:5432/pregate_x?sslmode=disable', password: 'p@ss' });
     expect(databaseUrlFor('postgresql://u@h/postgres?password=s3', 'pregate_y')).toEqual({ url: 'postgresql://u@h/pregate_y', password: 's3' });
     expect(databaseUrlFor('postgres://u@h/postgres', 'd').password).toBe('');
