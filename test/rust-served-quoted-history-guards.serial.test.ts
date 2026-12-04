@@ -49,6 +49,7 @@ const FACTS: ReadonlyArray<[string, string, string, string | null]> = [
   ['onOpen', 'chats/open', 'test', null],
   ['viaOpen', 'notes/open', 'mcp:put_page', 'put_page:chats/open'],
   ['viaSecret', 'notes/open', 'mcp:put_page', 'put_page:chats/secret'],
+  ['viaMissing', 'notes/open', 'mcp:put_page', 'put_page:chats/missing'],
 ];
 
 type Outcome = { code: string; value: unknown };
@@ -133,6 +134,8 @@ describeAddon('the quoted page matches and the version history page rows on the 
       otherTypes: each(await sendMember('listFactQuotedPageMatches', [{ ids, ...spec, pageTypes: ['chat'] }]), matches),
       // The fact whose quoted page the member may not read answers as a fact whose quoted page does not exist (none).
       gone: each(await sendMember('listFactQuotedPageMatches', [{ ids: [fact.viaSecret!], ...spec }]), matches),
+      // The control: a fact whose session names a page that does not exist.
+      missing: each(await sendMember('listFactQuotedPageMatches', [{ ids: [fact.viaMissing!], ...spec }]), matches),
     };
     expect(got).toEqual({
       local: [
@@ -145,6 +148,7 @@ describeAddon('the quoted page matches and the version history page rows on the 
         'viaOpen>chats/open|default|chats/open|chat|false',
       ]),
       gone: both([]),
+      missing: both([]),
       unknownFact: both(REFUSED),
       otherTypes: both(REFUSED),
     });
@@ -156,11 +160,13 @@ describeAddon('the quoted page matches and the version history page rows on the 
       local: pageRows(await owner.readVersionHistoryPageRows(spec) as PageRow[]),
       member: each(await sendMember('readVersionHistoryPageRows', [spec]), history),
       bySlug: each(await sendMember('readVersionHistoryPageRows', [{ ids: [], slug: 'chats/secret' }]), history),
+      missingSlug: each(await sendMember('readVersionHistoryPageRows', [{ ids: [], slug: 'chats/missing' }]), history),
     };
     expect(got).toEqual({
       local: ['notes/open|default|false', 'chats/open|default|false', 'chats/secret|default|false'],
       member: both(['notes/open|default|false', 'chats/open|default|false']),
       bySlug: both([]),
+      missingSlug: both([]),
     });
   });
 });
