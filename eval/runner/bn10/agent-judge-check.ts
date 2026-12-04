@@ -118,9 +118,15 @@ export interface JudgeCallHealth {
 
 export const MAX_JUDGE_CALL_FAILURE_RATE = 0.01;
 
+export const DEFAULT_REQUIRED_ARMS_BY_JUDGE: Record<AgentJudge, readonly string[]> = {
+  [ASTRA]: ['whole-agent', 'baseline-file-agent'],
+  [OPUS]: ['whole-agent', 'baseline-file-agent', 'whole-agent-particle'],
+};
+
 export interface ItemsManifest {
   schema: 'gbrain-evals/bn10-agent-r138-items/v1';
   preregistration: string;
+  allow_keyless?: boolean;
   seed: number;
   per_judge: number;
   eo_per_judge: number;
@@ -312,9 +318,9 @@ export async function buildCensus(
   const eo: EoUnit[] = [];
   const seenRubric = new Set<string>();
   const seenEo = new Set<string>();
-  const healthCounts: Record<AgentJudge, { attempted: number; scored: number; failed: number; truncated: number }> = {
-    [ASTRA]: { attempted: 0, scored: 0, failed: 0, truncated: 0 },
-    [OPUS]: { attempted: 0, scored: 0, failed: 0, truncated: 0 },
+  const healthCounts: Record<AgentJudge, { attempted: number; scored: number; failed: number; truncated: number; bad: number }> = {
+    [ASTRA]: { attempted: 0, scored: 0, failed: 0, truncated: 0, bad: 0 },
+    [OPUS]: { attempted: 0, scored: 0, failed: 0, truncated: 0, bad: 0 },
   };
 
   for (const src of arms) {
@@ -341,6 +347,7 @@ export async function buildCensus(
       if (isTrunc) hc.truncated += 1;
       if (isOk) hc.scored += 1;
       else hc.failed += 1;
+      if (!isOk || isTrunc) hc.bad += 1;
       if (!isOk) continue;
 
       const scores = Array.isArray(j.detail?.rubric_scores) ? (j.detail!.rubric_scores as number[]) : [];
@@ -381,8 +388,7 @@ export async function buildCensus(
   }
   const judge_call_health = Object.fromEntries(JUDGES.map(j => {
     const hc = healthCounts[j];
-    const bad = Math.min(hc.attempted, hc.failed + hc.truncated);
-    return [j, { ...hc, failed_or_truncated_rate: hc.attempted > 0 ? Math.round((bad / hc.attempted) * 1e6) / 1e6 : 0 }];
+    return [j, { attempted: hc.attempted, scored: hc.scored, failed: hc.failed, truncated: hc.truncated, failed_or_truncated_rate: hc.attempted > 0 ? Math.round((hc.bad / hc.attempted) * 1e6) / 1e6 : 0 }];
   })) as Record<AgentJudge, JudgeCallHealth>;
   return { rubric, eo, judge_call_health };
 }
@@ -624,6 +630,7 @@ export async function main(argv: string[]) {
     const manifest: ItemsManifest = {
       schema: 'gbrain-evals/bn10-agent-r138-items/v1',
       preregistration: AGENT_PREREGISTRATION,
+      allow_keyless: allowKeyless,
       seed: SEED,
       per_judge: perJudge,
       eo_per_judge: eoPerJudge,
@@ -794,7 +801,7 @@ export async function main(argv: string[]) {
   }
 
   const requiredArmsArg = flag(argv, '--require-arms');
-  const requiredArms = requiredArmsArg ? requiredArmsArg.split(',').map(s => s.trim()).filter(Boolean) : [];
+  const explicitRequiredArms = requiredArmsArg ? requiredArmsArg.split(',').map(s => s.trim()).filter(Boolean) : null;
   const judgeReports = JUDGES.map(judge => {
     const seated = votersFor(judge).all;
     const rubricUnits = manifest.rubric_drawn[judge];
@@ -816,7 +823,7 @@ export async function main(argv: string[]) {
     const labelsById = new Map(rubricLabels.map(l => [l.id, l]));
     const perArm = buildPerArmStats(rubricUnits, labelsById);
     const callHealth = manifest.judge_call_health?.[judge];
-    const extraFailures = checkJudgeHealthAndRequiredArms(perArm, callHealth, requiredArms);
+    const extraFailures = checkJudgeHealthAndRequiredArms(perArm, callHealth, explicitRequiredArms ?? DEFAULT_REQUIRED_ARMS_BY_JUDGE[judge]);
 
     const eoUnits = manifest.eo_drawn[judge];
     const eoLabels: PanelLabel[] = eoUnits.map(u => {
@@ -843,7 +850,7 @@ export async function main(argv: string[]) {
     };
   });
 
-  const passes = !ledger.keyless && judgeReports.every(r => r.passes);
+  const passes = !ledger.keyless && manifest.allow_keyless !== true && judgeReports.every(r => r.passes);
   const report = {
     schema: 'gbrain-evals/bn10-agent-r138-judge-check/v1',
     preregistration: AGENT_PREREGISTRATION,

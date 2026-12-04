@@ -21,6 +21,10 @@
   "primary_confirmatory_decision": {
     "comparison": "whole-agent (v0.60.793.0) minus frozen baseline-file-agent on claude-opus-5-5, judged by openai:gpt-6.2-astra",
     "verdict": "non_inferior",
+    "protocol_deviations": [
+      "prelaunch-eo-gate-failed: see r138-judge-check.json (top-level passes=false on event_ordering blank-line drops; rubric_3class_passes=true on both primary arms; 179-question rubric-only sensitivity also clears -5.0 pp at +2.94 pp, -2.61 to +8.49)",
+      "particle-arm-absent-from-opus-calibration: see r138-judge-check.json (claude-opus-5-5 calibrated on whole-agent and baseline-file-agent only; 0 whole-agent-particle items drawn)"
+    ],
     "n_pairs": 199,
     "n_clusters": 10,
     "df": 9,

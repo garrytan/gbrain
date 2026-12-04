@@ -369,6 +369,8 @@ if (import.meta.main) {
 
     const out = resolve(outArg);
     mkdirSync(out, { recursive: true });
+    const qLookup = questionsFor(['S1'], out, process.env, { id: 'bn10-agent-rejudge', purpose: `BEAM-10M agent Phase 3a 1e (${sub}): re-judge frozen S1 comparator answers under BN10_AGENT_JUDGES` });
+    const question = (t: Task) => qLookup(t.set, t.question_id);
     const roots = { q1: resolve(q1Arg), bn10Results: one('--bn10-results') ? resolve(one('--bn10-results')!) : undefined, bn10Reread: one('--bn10-reread') ? resolve(one('--bn10-reread')!) : undefined };
     const built = buildAgentRejudgeTasks(specs, roots);
     const logPath = join(out, 'judgments.ndjson');
@@ -382,13 +384,13 @@ if (import.meta.main) {
     };
 
     if (sub === 'summary') {
+      const idPath = join(out, 'identity-rejudge.json');
+      if (!existsSync(idPath)) throw refuse({ code: 'PREFLIGHT_FAILED', message: `missing ${idPath}`, why: 'summary requires frozen text-bearing task identity from run before aggregating', fix: { next: 'report' } });
+      checkIdentity(idPath, built.tasks, false);
       const a = writeAgg();
       console.log(JSON.stringify(a, null, 2));
       process.exit(a.complete ? 0 : 4);
     }
-
-    const qLookup = questionsFor(['S1'], out, process.env, { id: 'bn10-agent-rejudge', purpose: 'BEAM-10M agent Phase 3a 1e: re-judge frozen S1 comparator answers under BN10_AGENT_JUDGES' });
-    const question = (t: Task) => qLookup(t.set, t.question_id);
 
     if (sub === 'plan') {
       const plan = Object.fromEntries(specs.map(s => {
@@ -404,7 +406,7 @@ if (import.meta.main) {
     const { run, stop } = await runRejudgeWindow({ tasks: built.tasks, question, out, logPath, keyless, window, lease: lease!, extra: { sets: built.counts } });
     const a = writeAgg();
     console.log(JSON.stringify({ subcommand: sub, stop, judged: run.judged, remaining: run.remaining, request_errors: run.request_errors, held_may_have_billed: run.held, complete: a.complete, aggregates: a }, null, 2));
-    process.exit(exitFor(stop, run.remaining));
+    process.exit(exitFor(stop, run.remaining) || (a.complete ? 0 : 4));
   } catch (e) {
     if (e instanceof ScoreboardError) { process.stderr.write(renderMessage(e.op) + '\n'); process.exit(exitCodeOf(e.op)); }
     console.error(e instanceof Error ? e.message : String(e));

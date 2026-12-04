@@ -925,6 +925,7 @@ export async function runCell(def: CellDefinition, opts: CellOptions, deps: Cell
   }
   const brainSnapshotDir = opts.brainSnapshotDir?.trim() ? resolve(opts.brainSnapshotDir.trim()) : null;
   const exportBrainSnapshot = opts.exportBrainSnapshot?.trim() ? resolve(opts.exportBrainSnapshot.trim()) : null;
+  if (custody && exportBrainSnapshot) custodyGate(def, exportBrainSnapshot, env, `q1 cell ${def.id} export-brain-snapshot`);
   const brainSnapshotSha256 = opts.brainSnapshotSha256?.trim() || null;
   const isInProcessGbrain = def.runner === 'in-process' && def.system === 'gbrain-defaults';
   if (brainSnapshotDir && !isInProcessGbrain) {
@@ -1110,7 +1111,7 @@ export async function runCell(def: CellDefinition, opts: CellOptions, deps: Cell
         realizations.set(convId, rid); live.add(rid);
         continue;
       }
-      const priorSnapshotSha = (!fresh && prior?.state === 'ingested') ? (prior.brain_snapshot?.snapshot_sha256 ?? null) : null;
+      const priorSnapshotSha = !fresh ? (prior?.brain_snapshot?.snapshot_sha256 ?? [...staging.events()].reverse().find(e => e.conversation === convId && e.event === 'ingested' && e.brain_snapshot?.snapshot_sha256)?.brain_snapshot?.snapshot_sha256 ?? null) : null;
       const ingest = await ingestConversation(rid, convId, attempt, fresh, priorSnapshotSha);
       if (ingest === 'stopped') break;
       carryForward(convId, rid, attempt, redo);
@@ -1379,6 +1380,8 @@ export async function runCell(def: CellDefinition, opts: CellOptions, deps: Cell
         const manifest = await loadSnapshotRealization(perConvDir, def.id, expectedSha, 'exported');
         recordPinnedChecksum(exportBrainSnapshot, manifest.snapshot_sha256);
         return 'ok';
+      } else if (priorSnapshotSha && !fresh) {
+        throw refuse({ code: 'PREFLIGHT_FAILED', message: `missing prior brain snapshot ${priorSnapshotSha.slice(0, 12)} at ${perConvDir}`, why: 'resuming a producer shard without its prior snapshot would mix answers across two brains; pass --fresh-before to re-ingest from scratch', fix: { next: 'report' } });
       }
     }
     const heldBack = def.probes.held_back ?? 0;

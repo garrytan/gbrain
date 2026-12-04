@@ -127,6 +127,9 @@ export async function runAgentPilot(opts: AgentPilotRunOptions) {
   }
   const attestation = opts.keyless ? null : attestPreregistration(AGENT_PREREGISTRATION, REPO_ROOT);
 
+  if (!opts.keyless && !opts.ledgerPath) {
+    throw decideError({ code: 'SPEC_INVALID', message: 'paid pilot requires --budget-ledger <file> bound to the granted window', why: 'omitting --budget-ledger in paid mode would create an isolated $0 ledger under --out', fix: { next: 'report' } });
+  }
   const ledgerPath = resolve(opts.ledgerPath ?? join(outDir, 'pilot-ledger.sqlite'));
   mkdirSync(outDir, { recursive: true });
   mkdirSync(resolve(ledgerPath, '..'), { recursive: true });

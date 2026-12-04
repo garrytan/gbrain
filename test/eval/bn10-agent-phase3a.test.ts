@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { hashDirectoryTree, runAgentPilot, summarizeUsageByModel } from '../../eval/runner/bn10/agent-pilot.ts';
-import { ASTRA, checkJudgeHealthAndRequiredArms, drawStratified, extractEventOrderingPairsFromCache, JUDGES, RUBRIC_LABELS, votersFor } from '../../eval/runner/bn10/agent-judge-check.ts';
+import { ASTRA, checkJudgeHealthAndRequiredArms, DEFAULT_REQUIRED_ARMS_BY_JUDGE, drawStratified, extractEventOrderingPairsFromCache, JUDGES, RUBRIC_LABELS, votersFor } from '../../eval/runner/bn10/agent-judge-check.ts';
 import { BEAM_EQUIVALENCE_SYSTEM, BEAM_EQUIVALENCE_USER, instrumentFor } from '../../eval/runner/memory-qa/instruments.ts';
 import { chatCacheKey, judgeTemperature, UNCACHED_JUDGE_FINISHES } from '../../eval/runner/memory-qa/qa-v2.ts';
 import { PER_READER_JUDGE_SETTINGS } from '../../eval/runner/q1/cells/definitions.ts';
@@ -198,7 +198,7 @@ describe('bn10-agent Phase 3a runners (keyless)', () => {
     }
   });
 
-  test('Phase 3a review hardenings: loopback keyless URL guard, forwarded ingest-only counting, and judge health/arm gates', () => {
+  test('Phase 3a review hardenings: loopback keyless URL guard, forwarded ingest-only counting, and judge health/arm gates', async () => {
     // 1. Non-loopback or non-http --keyless-upstream refuses before opening S1.
     expect(assertLoopbackKeylessUrl('http://127.0.0.1:9123')).toBe('http://127.0.0.1:9123');
     expect(assertLoopbackKeylessUrl('http://localhost:9123')).toBe('http://localhost:9123');
@@ -239,5 +239,20 @@ describe('bn10-agent Phase 3a runners (keyless)', () => {
     expect(badFails.length).toBe(2);
     expect(badFails[0]).toMatch(/exceeds 1%/i);
     expect(badFails[1]).toMatch(/whole-agent-particle/i);
+
+    // 4. Default per-judge required arms enforce whole-agent-particle on Opus without requiring it on Astra.
+    expect(DEFAULT_REQUIRED_ARMS_BY_JUDGE[ASTRA]).toEqual(['whole-agent', 'baseline-file-agent']);
+    expect(DEFAULT_REQUIRED_ARMS_BY_JUDGE[OPUS]).toEqual(['whole-agent', 'baseline-file-agent', 'whole-agent-particle']);
+
+    // 5. Paid agent-pilot refuses when --budget-ledger is omitted.
+    await expect(runAgentPilot({
+      mode: 'frontier',
+      out: join(tmpdir(), 'bn10-pilot-paid-no-ledger'),
+      keyless: false,
+      paidWindow: 'test-win',
+      windowCapUsd: 25,
+      capUsd: 25,
+      exportBrainSnapshot: join(tmpdir(), 'bn10-pilot-paid-no-ledger-snap'),
+    })).rejects.toThrow(/requires --budget-ledger/i);
   });
 });

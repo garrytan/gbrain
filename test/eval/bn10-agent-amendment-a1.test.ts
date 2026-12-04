@@ -520,6 +520,8 @@ describe('Amendment A1: verified read-only v0.60.793.0 brain-snapshot export, re
       await runCell(devProdDef, { out: outMixed, keyless: true, embed: 'hash', exportBrainSnapshot: snapA, stopAfterQuestions: 0, probeIntervalMs: 5, probeTimeoutMs: 2000 }, { corpus: fixtureCorpus, system: sysA, judge: stubJudge });
       await runCell(devProdDef, { out: join(tmp, 'resume-mixed-out-b'), keyless: true, embed: 'hash', exportBrainSnapshot: snapB, stopAfterQuestions: 0, probeIntervalMs: 5, probeTimeoutMs: 2000 }, { corpus: fixtureCorpus, system: sysB, judge: stubJudge });
       await expect(runCell(devProdDef, { out: outMixed, keyless: true, embed: 'hash', exportBrainSnapshot: snapB, probeIntervalMs: 5, probeTimeoutMs: 2000 }, { corpus: fixtureCorpus, system: sysB, judge: stubJudge })).rejects.toThrow(/snapshot_sha256.*mismatch/i);
+      // Resuming a producer shard against an empty/missing snapshot dir without --fresh-before must fail closed rather than silently re-ingesting.
+      await expect(runCell(devProdDef, { out: outMixed, keyless: true, embed: 'hash', exportBrainSnapshot: join(tmp, 'resume-missing-snap-dir'), probeIntervalMs: 5, probeTimeoutMs: 2000 }, { corpus: fixtureCorpus, system: sysB, judge: stubJudge })).rejects.toThrow(/missing prior brain snapshot/i);
     } finally {
       await sysA.close();
       await sysB.close();
