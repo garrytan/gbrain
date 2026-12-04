@@ -194,15 +194,39 @@ A call passes when its enclosing named function either
   raw call only on an engine without it.
 
 A call also passes when `scripts/rust-raw-reads-baseline.tsv` holds a row for it:
-`path`, `function`, `callee`, `count`, `kind`, `reason`. The kind says what the
-reason claims: `refusal-handled` and `sql-only` cite `src/file.ts:LINE` and the
-guard checks that line holds a capability test, a catch or an engine-kind test;
-`refuse-ok` says why a Rust brain may refuse; `known-gap` names a path a Rust
-brain should serve and cannot yet, and leaves with the typed member that serves
-it. A row with a placeholder or empty reason fails, and so does a row whose call
-is gone or fewer. The fix for a new call is a typed `BrainEngine` member (SQL in
+`path`, `function`, `callee`, `count`, `kind`, `c1`, `user_visible`, `reason`
+(eight tab columns). The kind says what the reason claims: `refusal-handled` and
+`sql-only` cite `src/file.ts:LINE` and the guard checks that line holds a
+capability test, a catch or an engine-kind test; `refuse-ok` says why a Rust
+brain may refuse; `known-gap` names a path a Rust brain should serve and cannot
+yet, and leaves with the typed member that serves it. A row with a placeholder or
+empty reason fails, and so does a row whose call is gone or fewer.
+
+A `known-gap` reason names the refusal the user sees: the typed
+`engine_capability_missing` with reason `raw_sql`, exit 1. Where a caller turns
+it into something else (a rethrow with another message, a catch that returns
+nothing or a partial answer, an HTTP 500), the reason says so, so the row never
+claims a clean refusal it does not give.
+
+Two flags say how much a row matters. `c1` (`yes` or `no`) is `yes` when the C1
+fresh-init path reaches the call: `gbrain init --rust`, then import, search,
+query, get, remember and recall, over the CLI and over MCP stdio serve, with no
+hand-edited config and the default single source. Decide it by tracing the real
+call path, not by the name of the command. A `c1=yes` reason cites the chain as
+`src/file.ts:LINE` (the guard requires one). A call reached only under another
+config is `c1=no`, and the reason names that config. `user_visible` (`yes` or
+`no`) is `yes` when a non-managed brain reaches the call through a normal user
+command or agent operation, and `no` for operator-only, maintenance, webhook,
+metrics, schema-migration, doctor-only, repair-only and unreachable-on-Rust
+paths. The guard fails on a flag other than `yes` or `no` and on a row without
+eight columns.
+
+The fix for a new call is a typed `BrainEngine` member (SQL in
 `src/core/engine-sql/<domain>.ts`, Rust arm in
-`src/core/rust-engine/store-members/`), not a row. `--print` lists the sites.
+`src/core/rust-engine/store-members/`), not a row.
+`test/rust-raw-read-refusal.serial.test.ts` runs `gbrain sources set-trust` on a
+fresh Rust brain and asserts the exit code and the JSON error of the refusal a
+`known-gap` row promises. `--print` lists the sites.
 
 ### Silent read-catches
 

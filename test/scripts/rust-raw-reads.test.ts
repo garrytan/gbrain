@@ -57,6 +57,31 @@ describe('check-rust-raw-reads.ts', () => {
     expect(r.out).toContain('reason does not hold: src/core/ops/new-read.ts:1');
   });
 
+  test('a row in the old six-column shape fails as malformed, naming the eight columns', () => {
+    const r = run(join(FIXTURES, 'bad-columns'));
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('scripts/rust-raw-reads-baseline.tsv:2 malformed row: want path, function, callee, count, kind, c1, user_visible, reason (8 tab columns)');
+  });
+
+  test('c1 and user_visible must each be yes or no; an invalid or empty flag fails', () => {
+    const r = run(join(FIXTURES, 'bad-flags'));
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('scripts/rust-raw-reads-baseline.tsv:2 c1 must be yes or no, got "maybe"');
+    expect(r.out).toContain('scripts/rust-raw-reads-baseline.tsv:2 user_visible must be yes or no, got ""');
+  });
+
+  test('a c1=yes row must cite the call chain as src/path.ts:LINE', () => {
+    const r = run(join(FIXTURES, 'bad-c1-cite'));
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('scripts/rust-raw-reads-baseline.tsv:2 c1=yes row must cite how C1 reaches the call as src/path.ts:LINE');
+  });
+
+  test('a known-gap reason must name the refusal the user sees (engine_capability_missing)', () => {
+    const r = run(join(FIXTURES, 'bad-refusal-shape'));
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('scripts/rust-raw-reads-baseline.tsv:2 known-gap reason must name the refusal the user sees (engine_capability_missing)');
+  });
+
   test('--print lists the unexplained-or-not sites as file:line, function, callee', () => {
     const r = run(join(FIXTURES, 'bad'), ['--print']);
     expect(r.code).toBe(0);

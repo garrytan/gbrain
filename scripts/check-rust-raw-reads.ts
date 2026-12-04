@@ -12,10 +12,16 @@
  *   (a) the enclosing function keeps a Rust brain off the call: it names a capability test (servesRawSql, requireRawSql,
  *       lacksRawSql, hasCapability, an engine `kind` test; a rethrow of the refusal is not one) or tests that a typed
  *       Rust member is present (`typeof engine.<member> === 'function'`, member not classed raw_sql), or
- *   (b) scripts/rust-raw-reads-baseline.tsv has an exemption row, `path<TAB>function<TAB>callee<TAB>count<TAB>kind<TAB>reason`.
+ *   (b) scripts/rust-raw-reads-baseline.tsv has an exemption row, `path<TAB>function<TAB>callee<TAB>count<TAB>kind<TAB>c1<TAB>user_visible<TAB>reason`.
  * Row kinds: refusal-handled (reason cites `file:line` of the capability handling, checked), sql-only (reason cites
  * `file:line` of the engine-kind test that keeps Rust out, checked), refuse-ok (free reason why Rust may refuse),
  * known-gap (Rust refuses a path it should serve; the reason names the effect; the row leaves with a typed member).
+ * Every row also says, as yes or no, whether `c1` reaches the call (C1 = `gbrain init --rust`, then import, search, query,
+ * get, remember and recall over the CLI and an MCP stdio serve, default config and single source) and whether the call is
+ * `user_visible` (a normal user command on a non-managed brain reaches it; no for operator, maintenance, webhook and
+ * metrics paths). A c1=yes row cites the call chain as src/path.ts:LINE. A known-gap reason names the refusal the user sees
+ * (`engine_capability_missing`, reason `raw_sql`) and says so where a caller rewrites it (another message, an empty or
+ * wrong answer, a crash).
  * Stale rows (call gone or fewer calls), unknown kinds and empty or placeholder reasons fail. Imports are not followed:
  * nearly every module is reachable from every command, so reachability separates nothing; SURFACE is the boundary.
  * `--print` lists the sites. Seam: GBRAIN_GUARD_ROOT (fixture tree root).
@@ -153,14 +159,19 @@ export function run(root: string, argv: string[]): number {
   (existsSync(baselinePath) ? readFileSync(baselinePath, 'utf8') : '').split('\n').forEach((raw, i) => {
     if (raw.trim() === '' || raw.startsWith('#')) return;
     const cols = raw.split('\t');
-    const [path, fn, callee, count, kind, reason = ''] = cols;
+    const [path, fn, callee, count, kind, c1, userVisible, reason = ''] = cols;
     const where = `${BASELINE}:${i + 1}`;
     const key = [path, fn, callee].join('\t');
     const found = actual.get(key)?.length ?? 0;
-    if (cols.length !== 6 || !/^[1-9]\d*$/.test(count)) return void fails.push(`FAIL: ${where} malformed row: want path, function, callee, count, kind, reason (6 tab columns)`);
+    if (cols.length !== 8 || !/^[1-9]\d*$/.test(count)) return void fails.push(`FAIL: ${where} malformed row: want path, function, callee, count, kind, c1, user_visible, reason (8 tab columns)`);
     if (!KINDS.has(kind)) return void fails.push(`FAIL: ${where} unknown kind ${JSON.stringify(kind)} (one of ${[...KINDS].join(', ')})`);
+    const flagFails = ([['c1', c1], ['user_visible', userVisible]] as const)
+      .filter(([, v]) => v !== 'yes' && v !== 'no').map(([name, v]) => `FAIL: ${where} ${name} must be yes or no, got ${JSON.stringify(v)}`);
+    if (flagFails.length) return void fails.push(...flagFails);
     if (reason.trim().length < 30 || PLACEHOLDER.test(reason.trim())) return void fails.push(`FAIL: ${where} unexplained row: the reason must say why a Rust brain may refuse ${path} ${fn}()`);
     if (allowed.has(key)) return void fails.push(`FAIL: ${where} duplicate row for ${path} ${fn} ${callee}`);
+    if (c1 === 'yes' && !/src\/[\w./-]+\.ts:\d+/.test(reason)) return void fails.push(`FAIL: ${where} c1=yes row must cite how C1 reaches the call as src/path.ts:LINE (and say what the user sees)`);
+    if (kind === 'known-gap' && !/engine_capability_missing/.test(reason)) return void fails.push(`FAIL: ${where} known-gap reason must name the refusal the user sees (engine_capability_missing), and say where a caller rewrites it`);
     allowed.set(key, Number(count));
     if (kind === 'known-gap') gaps += Number(count);
     const bad = kind === 'refusal-handled' ? citeHolds(root, reason, HANDLED)
