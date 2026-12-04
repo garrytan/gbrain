@@ -178,13 +178,43 @@ fn an_array_with_a_null_element_refuses_and_writes_nothing() {
         assert_eq!(
             e.message,
             format!(
-                "chronicle_page_state row 0: seed refused: NULL element in array column: chronicle_page_state.{column} of source_id \"default\", page_id 7"
+                "chronicle_page_state row 0: seed refused: NULL element in array column: chronicle_page_state.{column} of source_id \"default\", page_id 7, content_hash \"hash-7\", extractor_version 2"
             ),
             "{column}"
         );
         assert!(
             s.read_chronicle_row(&key("default", 7)).unwrap().is_none(),
             "{column}"
+        );
+    }
+}
+
+#[test]
+fn a_multidimensional_or_bounded_array_with_a_null_element_refuses_by_name_for_a_hand_edit() {
+    // `array_remove` rejects a multidimensional array and keeps an explicit lower bound, so these
+    // shapes keep the named refusal but are marked for a hand edit (the seed's fix gives no SQL).
+    let s = store();
+    seed_page(&s);
+    for (column, value) in [
+        ("cost_attempts", "{{1,NULL},{2,3}}"),
+        ("cost_attempts", "[0:1]={1,NULL}"),
+        ("event_slugs", "[2:3]={events/a-example,NULL}"),
+        ("event_hashes", "{{NULL}}"),
+    ] {
+        let mut bad = full_row("default", "7");
+        bad.insert(column.into(), Some(value.into()));
+        let e = import(&s, "chronicle_page_state", vec![bad]).unwrap_err();
+        assert_eq!(e.code, INVALID_ARGUMENT, "{value}");
+        assert_eq!(
+            e.message,
+            format!(
+                "chronicle_page_state row 0: seed refused: NULL element in array column: chronicle_page_state.{column} of source_id \"default\", page_id 7, content_hash \"hash-7\", extractor_version 2 (a multidimensional or explicitly bounded array: edit the row by hand)"
+            ),
+            "{value}"
+        );
+        assert!(
+            s.read_chronicle_row(&key("default", 7)).unwrap().is_none(),
+            "{value}"
         );
     }
 }

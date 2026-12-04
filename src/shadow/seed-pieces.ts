@@ -252,8 +252,21 @@ export const SEED_RESUME_STEP = 'run gbrain engine shadow seed again: it resumes
 // ---------------------------------------------------------------------------------------------------------------------
 // Error classification
 
-/** The store's named refusal of a row whose array column holds a NULL element (rust seed/chronicle.rs). */
-const NULL_ELEMENT = /seed refused: NULL element in array column: ([a-z_]{1,64})\.([a-z_]{1,64}) of source_id "([a-z0-9_-]{1,64})", page_id (-?\d{1,20})/;
+/** The store's named refusal of a row whose array column holds a NULL element (rust seed/chronicle.rs): the table, the
+ *  column, the row's whole key, and a mark when the array is multidimensional or explicitly bounded (no SQL repair). */
+const NULL_ELEMENT = /seed refused: NULL element in array column: ([a-z_]{1,64})\.([a-z_]{1,64}) of source_id "([a-z0-9_-]{1,64})", page_id (-?\d{1,20}), content_hash "([^"\\']{1,256})", extractor_version (-?\d{1,10})( \(a multidimensional or explicitly bounded array: edit the row by hand\))?/;
+
+/** The repair of one refused ledger revision, keyed by its whole primary key (source_id, page_id, content_hash,
+ *  extractor_version). A multidimensional or explicitly bounded array gets a hand edit: array_remove cannot fix it. */
+function nullElementFix(detail: Record<string, unknown>): string {
+  const [table, column] = [String(detail.table), String(detail.column)];
+  const hash = String(detail.content_hash).replace(/'/g, "''");
+  const lead = `No gbrain writer puts a NULL element in ${table}.${column}, and the Rust store cannot keep one.`;
+  if (detail.shaped === true) {
+    return `${lead} The array is multidimensional or explicitly bounded, so no one-line SQL repair fits it: ask the owner to edit that one row by hand on the brain database (source_id '${String(detail.source_id)}', page_id ${String(detail.page_id)}, content_hash '${hash}', extractor_version ${String(detail.extractor_version)}) so ${column} holds no NULL element, then ${SEED_RESUME_STEP}.`;
+  }
+  return `${lead} Ask the owner to remove it from that one revision on the brain database: UPDATE ${table} SET ${column} = array_remove(${column}, NULL) WHERE source_id = '${String(detail.source_id)}' AND page_id = ${String(detail.page_id)} AND content_hash = '${hash}' AND extractor_version = ${String(detail.extractor_version)}; then ${SEED_RESUME_STEP}.`;
+}
 
 function errCode(e: unknown): string {
   const c = (e as { code?: unknown } | null)?.code;
@@ -389,7 +402,7 @@ class PieceRunner {
           : code === 'seed_count_unknown'
             ? `Ask the database owner to check the query plan of the count on ${rel} (an index range scan on its primary key), then ${SEED_RESUME_STEP}: the counts already taken are kept. A larger transaction limit is not an option.`
             : code === 'seed_import_failed' && reason === 'null_array_element'
-              ? `No gbrain writer puts a NULL element in ${String(detail.table)}.${String(detail.column)}, and the Rust store cannot keep one. Ask the owner to remove it on the brain database: UPDATE ${String(detail.table)} SET ${String(detail.column)} = array_remove(${String(detail.column)}, NULL) WHERE source_id = '${String(detail.source_id)}' AND page_id = ${String(detail.page_id)}; then ${SEED_RESUME_STEP}.`
+              ? nullElementFix(detail)
             : code === 'seed_import_failed' && reason === 'row_too_large'
         ? `The seed cannot copy a row this large. Ask the owner to shrink or remove the oversized ${rel} row (the seed reads it without sending it), then ${SEED_RESUME_STEP}.`
         : code === 'seed_import_failed' && reason === 'missing_parent_source'
@@ -1157,9 +1170,9 @@ class PieceRunner {
     const safe = /^[a-z0-9_]{1,64}$/.test(code) ? code : null;
     const nul = code === 'invalid_argument' ? NULL_ELEMENT.exec(String((e as Error)?.message)) : null;
     if (nul) {
-      const [, table, column, source, page] = nul;
-      return this.stop('seed_import_failed', `seed refused: NULL element in array column: ${table}.${column} of source_id ${source}, page_id ${page} on the brain database; the cursor did not move`,
-        { relation, code: safe, phase, table: table!, column: column!, source_id: source!, page_id: Number(page) }, 'null_array_element');
+      const [, table, column, source, page, hash, version, shaped] = nul;
+      return this.stop('seed_import_failed', `seed refused: NULL element in array column: ${table}.${column} of source_id ${source}, page_id ${page}, content_hash ${hash}, extractor_version ${version}${shaped ? ' (a multidimensional or explicitly bounded array)' : ''} on the brain database; the cursor did not move`,
+        { relation, code: safe, phase, table: table!, column: column!, source_id: source!, page_id: Number(page), content_hash: hash!, extractor_version: Number(version), shaped: !!shaped }, 'null_array_element');
     }
     if (code === 'source_not_found' || reason === 'missing_parent_source') {
       return this.stop('seed_import_failed', `a ${relation} row names a source created after the seed copied sources, so it cannot be stored; the cursor did not move`,

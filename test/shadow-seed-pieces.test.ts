@@ -496,25 +496,57 @@ describe('readPiece', () => {
     expect((await seedOnce(dir, { seedId: 'seed-wide' })).record.relations.pages!.rows_read).toBe(5);
   });
 
-  withAddon('a ledger array with a NULL element stops the seed by name, says how to fix the row, and resumes once fixed', async () => {
+  withAddon('a ledger array with a NULL element stops the seed by name, and its repair changes only that one revision', async () => {
     await fillMany(2);
     const [page] = await primary.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE slug = 'notes/note-001'`);
     const id = Number(page!.id);
+    // Two revisions of one page (the ledger key is source_id, page_id, content_hash, extractor_version); only hash-1 holds a NULL element.
     await primary.executeRaw(
       `INSERT INTO chronicle_page_state (source_id, page_id, content_hash, extractor_version, slug, state, trigger, cost_attempts)
-       VALUES ('default', ${id}, 'hash-1', 1, 'notes/note-001', 'failed', 'backfill', '{1,NULL}')`);
+       VALUES ('default', ${id}, 'hash-1', 1, 'notes/note-001', 'failed', 'backfill', '{1,NULL}'),
+              ('default', ${id}, 'hash-0', 1, 'notes/note-001', 'failed', 'backfill', '{1,2}')`);
     const dir = tempDir();
     const err = await seedOnce(dir, { seedId: 'seed-null' }).catch(e => e);
     expect(err).toBeInstanceOf(SeedStop);
     const stop = err as SeedStop;
     expect(stop.code).toBe('seed_import_failed');
     expect(stop.reason).toBe('null_array_element');
-    expect(stop.message).toBe(`seed refused: NULL element in array column: chronicle_page_state.cost_attempts of source_id default, page_id ${id} on the brain database; the cursor did not move`);
-    expect(stop.fix).toContain(`UPDATE chronicle_page_state SET cost_attempts = array_remove(cost_attempts, NULL) WHERE source_id = 'default' AND page_id = ${id};`);
     expect(readSeedProgress(dir, null, { keep: true }).kind).toBe('ok');
-    await primary.executeRaw(`UPDATE chronicle_page_state SET cost_attempts = array_remove(cost_attempts, NULL) WHERE source_id = 'default' AND page_id = ${id}`);
-    expect((await seedOnce(dir, { seedId: 'seed-null' })).record.relations.chronicle_page_state!.imported).toBe(1);
+    // The suggested repair, run as given, touches the refused revision and no other.
+    const repair = /UPDATE [^;]+;/.exec(stop.fix ?? '')?.[0];
+    const touched = await primary.executeRaw<{ content_hash: string }>(`${repair!.slice(0, -1)} RETURNING content_hash`);
+    expect(touched.map(r => r.content_hash)).toEqual(['hash-1']);
+    expect(repair).toBe(`UPDATE chronicle_page_state SET cost_attempts = array_remove(cost_attempts, NULL) WHERE source_id = 'default' AND page_id = ${id} AND content_hash = 'hash-1' AND extractor_version = 1;`);
+    expect(stop.message).toBe(`seed refused: NULL element in array column: chronicle_page_state.cost_attempts of source_id default, page_id ${id}, content_hash hash-1, extractor_version 1 on the brain database; the cursor did not move`);
+    const rows = await primary.executeRaw<{ content_hash: string; cost_attempts: unknown }>(
+      `SELECT content_hash, cost_attempts::text AS cost_attempts FROM chronicle_page_state WHERE page_id = ${id} ORDER BY content_hash`);
+    expect(rows).toEqual([{ content_hash: 'hash-0', cost_attempts: '{1,2}' }, { content_hash: 'hash-1', cost_attempts: '{1}' }]);
+    expect((await seedOnce(dir, { seedId: 'seed-null' })).record.relations.chronicle_page_state!.imported).toBe(2);
   });
+
+  for (const [shape, value] of [['multidimensional', '{{1,NULL},{2,3}}'], ['explicitly bounded', '[0:1]={1,NULL}']] as const) {
+    withAddon(`a ${shape} ledger array with a NULL element stops the seed by name and asks for a hand edit, with no SQL`, async () => {
+      await fillMany(2);
+      const [page] = await primary.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE slug = 'notes/note-001'`);
+      const id = Number(page!.id);
+      await primary.executeRaw(
+        `INSERT INTO chronicle_page_state (source_id, page_id, content_hash, extractor_version, slug, state, trigger, cost_attempts)
+         VALUES ('default', ${id}, 'hash-1', 1, 'notes/note-001', 'failed', 'backfill', '${value}')`);
+      const dir = tempDir();
+      const err = await seedOnce(dir, { seedId: 'seed-null-shaped' }).catch(e => e);
+      expect(err).toBeInstanceOf(SeedStop);
+      const stop = err as SeedStop;
+      expect(stop.code).toBe('seed_import_failed');
+      expect(stop.reason).toBe('null_array_element');
+      expect(stop.message).toBe(`seed refused: NULL element in array column: chronicle_page_state.cost_attempts of source_id default, page_id ${id}, content_hash hash-1, extractor_version 1 (a multidimensional or explicitly bounded array) on the brain database; the cursor did not move`);
+      expect(stop.fix).toContain(`edit that one row by hand on the brain database (source_id 'default', page_id ${id}, content_hash 'hash-1', extractor_version 1)`);
+      expect(stop.fix).not.toContain('array_remove');
+      expect(stop.fix).not.toContain('UPDATE');
+      expect(readSeedProgress(dir, null, { keep: true }).kind).toBe('ok');
+      await primary.executeRaw(`UPDATE chronicle_page_state SET cost_attempts = '{1}' WHERE source_id = 'default' AND page_id = ${id} AND content_hash = 'hash-1' AND extractor_version = 1`);
+      expect((await seedOnce(dir, { seedId: 'seed-null-shaped' })).record.relations.chronicle_page_state!.imported).toBe(1);
+    });
+  }
 });
 
 describe('the cancel confirmation is bounded', () => {
