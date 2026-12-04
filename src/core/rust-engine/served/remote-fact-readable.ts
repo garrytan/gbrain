@@ -14,7 +14,7 @@
  */
 import type { BrainEngine } from '../../engine.ts';
 import { AUDIT_ROW_SOURCES } from '../../facts/audit-sources.ts';
-import { loadTrustReadConfig, resolveReadEligibility, type ReadEligibility } from '../../eligibility/policy.ts';
+import { loadTrustReadConfig, READ_POLICY_KEY, resolveReadEligibility, type ReadEligibility } from '../../eligibility/policy.ts';
 import { opError } from '../../ops/contract.ts';
 import { throwIfRequestAborted } from '../../request-signal.ts';
 
@@ -22,18 +22,20 @@ import { throwIfRequestAborted } from '../../request-signal.ts';
  * The read eligibility the server sets for a remote caller: the brain's own trust policy (resolveReadEligibility), read
  * from its config. In process an unreadable config keeps the defaults (label mode, nothing filtered); a remote caller's
  * read fails closed instead, so the brain's `filter` floor is never dropped by a failed read: the call is refused
- * (`permission_denied`/`trust_policy_unreadable`, retryable) and nothing is read. A cancelled call stays cancelled.
+ * (`permission_denied`/`trust_policy_unreadable`, retryable) and nothing is read. Only `trust.read_policy` must be readable for
+ * that; the agent activation setting changes eligibility for a proactive call alone, so an explicit read (the default here)
+ * keeps its default when that setting cannot be read, and a `proactive` call is refused as well. A cancelled call stays cancelled.
  */
-export async function serverReadEligibility(engine: BrainEngine): Promise<ReadEligibility> {
+export async function serverReadEligibility(engine: BrainEngine, opts: { proactive?: boolean } = {}): Promise<ReadEligibility> {
   let failed = false;
-  const watched = { getConfig: async (key: string) => { try { return await engine.getConfig(key); } catch (e) { failed = true; throw e; } } };
+  const watched = { getConfig: async (key: string) => { try { return await engine.getConfig(key); } catch (e) { if (key === READ_POLICY_KEY || opts.proactive) failed = true; throw e; } } };
   const config = await loadTrustReadConfig(watched);
   if (failed) {
     throwIfRequestAborted();
     throw opError('permission_denied', 'The read was refused: the brain\'s trust policy could not be read, so nothing was read.',
       'Retry the call; this is a server fault, not a client bug.', { reason: 'trust_policy_unreadable', retryable: true, detail: 'via=served read=nothing' });
   }
-  return resolveReadEligibility({ engine }, { config });
+  return resolveReadEligibility({ engine }, { config, ...(opts.proactive ? { proactive: true } : {}) });
 }
 
 /**
