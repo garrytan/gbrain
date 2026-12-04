@@ -6,11 +6,11 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 2585/2622
+# covered: 2587/2624
 # lifecycle: 21/22
 # pages: 156/158
 # search: 8/8
-# search_reads: 9/9
+# search_reads: 11/11
 # link_reads: 15/15
 # link_temporal: 22/22
 # search_vector: 4/4
@@ -148,16 +148,16 @@ pauseManagedPersistence	lifecycle	yes	2	no	yes	yes	serves
 restoreManagedPersistence	lifecycle	no	0	no	-	-	-
 withManagedPersistencePaused	lifecycle	yes	10	no	yes	yes	serves
 getPage	pages	yes	333	yes	yes	yes	serves
-readPageSnapshot	pages	yes	153	no	yes	yes	serves
+readPageSnapshot	pages	yes	155	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	12	no	yes	yes	serves
 lockPageKeys	pages	yes	17	no	yes	yes	serves
-putPage	pages	yes	1568	yes	yes	yes	serves
+putPage	pages	yes	1574	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	60	yes	yes	yes	serves
 deletePages	pages	yes	11	yes	yes	yes	serves
 resolveSlugsByPaths	pages	yes	2	yes	yes	yes	serves
-softDeletePage	pages	yes	384	yes	yes	yes	serves
+softDeletePage	pages	yes	385	yes	yes	yes	serves
 softDeletePages	pages	yes	11	yes	yes	yes	serves
 restorePage	pages	yes	22	yes	yes	yes	serves
 purgeDeletedPages	pages	yes	15	no	yes	yes	serves
@@ -206,7 +206,7 @@ advanceSourceCommit	pages	yes	8	no	yes	yes	serves
 writeSourceSyncHeartbeat	pages	yes	1	no	yes	yes	serves
 writeSourceUpstreamObservation	pages	yes	1	no	yes	yes	serves
 readPageIdentity	pages	yes	2	no	yes	yes	serves
-markSourceSynced	pages	yes	10	no	yes	yes	serves
+markSourceSynced	pages	yes	16	no	yes	yes	serves
 advanceSyncCheckpoint	pages	yes	2	no	yes	yes	serves
 countSourcePages	pages	yes	6	no	yes	yes	serves
 readSourcesNotReadable	pages	yes	3	no	yes	yes	serves
@@ -305,7 +305,7 @@ listQuestionEvidenceJoin	pages	yes	1	no	yes	yes	refuses:pages
 hasNewQuestionPages	pages	yes	1	no	yes	yes	refuses:pages
 hasNewQuestionFacts	pages	yes	1	no	yes	yes	serves
 lockQuestionEvidenceRows	pages	yes	1	no	yes	yes	refuses:pages
-searchKeyword	search	yes	56	yes	yes	yes	serves
+searchKeyword	search	yes	59	yes	yes	yes	serves
 countKeywordPages	search	yes	13	no	yes	yes	serves
 searchKeywordPages	search	yes	18	no	yes	yes	serves
 searchTitles	search	yes	23	yes	yes	yes	serves
@@ -317,7 +317,9 @@ cosinesByChunkIds	search_reads	yes	3	no	yes	yes	serves
 hasSupersedeEdges	search_reads	yes	3	no	yes	yes	serves
 supersedingPageSlugs	search_reads	yes	14	no	yes	yes	serves
 aliasCanonicalRefs	search_reads	yes	11	no	yes	yes	serves
-pageCollapseFacts	search_reads	yes	3	no	yes	yes	serves
+pageCollapseFacts	search_reads	yes	8	no	yes	yes	serves
+readPageTwinCandidates	search_reads	yes	3	no	yes	yes	serves
+readPageTwinMeta	search_reads	yes	4	no	yes	yes	serves
 slugsEndingIn	search_reads	yes	2	no	yes	yes	serves
 generatedPagesIn	search_reads	yes	2	no	yes	yes	serves
 livePageIdsAt	search_reads	yes	2	no	yes	yes	serves
@@ -387,7 +389,7 @@ deleteChunksForPages	chunks	yes	3	no	yes	yes	serves
 listContextualModeCandidates	chunks	yes	1	no	yes	yes	serves
 resolveFrozenHits	chunks	yes	6	no	yes	yes	serves
 upsertChunks	chunks	yes	77	yes	yes	yes	serves
-sealChunks	chunks	yes	112	no	yes	yes	serves
+sealChunks	chunks	yes	115	no	yes	yes	serves
 getChunks	chunks	yes	86	yes	yes	yes	serves
 getChunkPage	chunks	yes	15	no	yes	yes	serves
 getChunkWindows	chunks	yes	15	no	yes	yes	serves

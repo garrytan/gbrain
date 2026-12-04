@@ -11854,6 +11854,8 @@
         "readPageTombstoneSourcePath": "none",
         "readPageTrustRows": "none",
         "readPageTruthLead": "none",
+        "readPageTwinCandidates": "none",
+        "readPageTwinMeta": "none",
         "readPageVersionEdition": "none",
         "readPageVersionRow": "none",
         "readPageViewDigest": "none",

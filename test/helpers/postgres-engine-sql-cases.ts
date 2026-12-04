@@ -1091,6 +1091,8 @@ export const DOMAIN_OF: Record<string, string> = {
   'pagesLinkingTo': OOS.searchReads,
   'aliasCanonicalRefs': OOS.searchReads,
   'pageCollapseFacts': OOS.searchReads,
+  'readPageTwinCandidates': OOS.searchReads,
+  'readPageTwinMeta': OOS.searchReads,
   'slugsEndingIn': OOS.searchReads,
   'generatedPagesIn': OOS.searchReads,
   'livePageIdsAt': OOS.searchReads,
