@@ -83,6 +83,7 @@ listEntityKeyRows	identity keys; no remote need
 listEvalCaptureFailures	capture failure records; no remote need
 listFactsByEntity	facts for any entity and source; no privacy filter
 listFactsBySession	facts for any session and source; no privacy filter
+listFactsForRelevance	client picks the pool scope (sources, privacy, trust floor) and the entity; no ownership check
 listFactsKeyset	keyset pages through facts across sources
 listFactsSince	facts since time for any source; no privacy filter
 listFilesForPage	client picks page id; storage paths exposed
@@ -90,9 +91,11 @@ listIdentityDecisions	decisions and evidence for all members
 listKnownNames	client picks the sources and passes the read policy as an argument (none reads every person page)
 listLinkSources	per-source link counts with no privacy filter
 listPages	page list; privacy flag-gated
+listPooledFactRows	client picks the pool scope (sources, privacy, trust floor) and the fact ids; no ownership check
 listPrefixSampledPages	prefix sample exposes private slugs
 listRestrictedIdentityMembers	restricted identity data; no remote need
 listSharedSkillPackRoots	lists every shared skill pack with its source root and worktree path for a client-named host, across all sources; the server guard (served/remote-arg-scope.ts) keeps only the packs of granted sources, row kept by ruling EMBER-L3-g1-split:1727-PST
+listSlotRows	client picks the pool scope (sources, privacy, trust floor) and the slot sources; no ownership check
 listSourceLocalPaths	returns host local paths
 listStaleChunks	stale chunk rows; no remote caller
 listStaleFrontmatterKeyPages	maintenance page rows; no remote caller
@@ -100,6 +103,7 @@ listSupersessions	fact supersessions; factPolicy flag-gated
 listTakes	take rows; privacy flag-gated
 livePageIdsAt	client picks slug and source refs
 loadContradictionsTrend	contradiction data; no remote need
+matchSavedFacts	client picks the sources, the privacy flag and the trust floor of the saved fact match; no ownership check
 pageCollapseFacts	client picks page id; the server does not check that the caller may read those pages
 pagesLinkingTo	client picks page ids; exposes linking slugs
 projectionRebuildProgress	progress counters only; counted across every source and private page, with the scope the client chose

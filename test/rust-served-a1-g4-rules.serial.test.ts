@@ -45,6 +45,7 @@ import { readPageBodyPolicy } from '../src/core/page-body/limits.ts';
 import { importStreamedMarkdownFile } from '../src/core/page-body/streamed-import.ts';
 import { GIT_HOLD_OP } from '../src/core/engine-sql/persistence-journal.ts';
 import { conversationBody } from './helpers/conversation-page.ts';
+import { CORRECTION_CUE } from '../src/core/search/saved-facts-match.ts';
 import { basisEmbedding } from './engine-parity/harness.ts';
 import { createRustMember, createRustSource, loadRustArmAddon, rustAccessBrain, rustArmAddonPath, RUST_MULTIUSER_CONFIG_KEY } from './engine-parity/rust-arm.ts';
 
@@ -609,6 +610,11 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
     listCallOffCueFacts: scope => [scope, ENTITIES],
     listPoolEntityPairs: scope => [scope, {}],
     listPoolUnbackedKeys: scope => [scope, KEYS, 50],
+    // The four readers found unguarded in review: the pool's second read of ranked ids, the slot history, the relevance arms and the saved fact match.
+    listPooledFactRows: scope => [scope, {}, Object.values(FACT_ID)],
+    listSlotRows: scope => [scope, ENTITIES.map(e => ({ ...e, dimension: 'location' })), {}],
+    listFactsForRelevance: scope => [{ arm: 'keyword', scope, filters: {}, vector: null, terms: 'trip', limit: 50 }],
+    matchSavedFacts: scope => [{ sources: scope.sourceIds?.length ? scope.sourceIds : [scope.sourceId ?? 'default'], terms: ['trip'], pats: [null], cue: CORRECTION_CUE, supersede: false, excludePrivate: scope.excludePrivate === true, worldOnly: scope.worldOnly === true }],
   };
   const HOSTILE = (): Row => ({ sourceIds: ALL, worldOnly: false, excludePrivate: false });
   /** The scope the server must set for `claim`: its grant, world facts only unless it is the brain owner's, page privacy on. */
@@ -635,6 +641,7 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
     for (const who of ['alice', 'bob']) {
       expect(seen[`listNearestFacts:${who}`]).toEqual(sortedNames('open', 'team'));
       expect(seen[`listPoolEntityPairs:${who}`]).toEqual(sortedNames('bare-open', 'open', 'team'));
+      for (const reader of ['listPooledFactRows', 'listSlotRows', 'listFactsForRelevance', 'matchSavedFacts']) expect({ reader, answer: seen[`${reader}:${who}`] }).toEqual({ reader, answer: sortedNames('bare-open', 'open', 'team') });
     }
   });
 
@@ -676,6 +683,35 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
     }).toEqual({
       pairsOutsideTheGrant: twice([]), pairsNotRecords: twice([]), pairsNotAList: twice([]), noKeys: twice([]), limitNotANumber: twice([]), keysNotAList: twice([]),
     });
+  });
+
+  test('the relevance read, the slot read and the saved fact match drop what names a source or entity outside the grant, on both routes', async () => {
+    const hostile = HOSTILE();
+    const entityArm = (name: string, arm: 'entity' | 'entity_ended') => [{ arm, scope: hostile, filters: {}, vector: null, entity: { sourceId: FACTS.find(f => f.name === name)!.source, slug: entityOf(name) }, limit: 50 }];
+    const slot = (name: string) => [hostile, [{ source_id: FACTS.find(f => f.name === name)!.source, entity_slug: entityOf(name), dimension: 'location' }], {}];
+    const match = (over: Row) => [{ sources: ALL, terms: ['trip'], pats: [null], cue: CORRECTION_CUE, supersede: false, excludePrivate: false, worldOnly: false, ...over }];
+    expect({
+      entityOfTheGrant: await both('listFactsForRelevance', entityArm('open', 'entity'), alice, named),
+      entityOutsideTheGrant: await both('listFactsForRelevance', entityArm('spare', 'entity'), alice, named),
+      endedEntityOutsideTheGrant: await both('listFactsForRelevance', entityArm('spare', 'entity_ended'), alice, named),
+      privateEntity: await both('listFactsForRelevance', entityArm('mine-private', 'entity'), alice, named),
+      slotOfTheGrant: await both('listSlotRows', slot('open'), alice, named),
+      slotOutsideTheGrant: await both('listSlotRows', slot('spare'), alice, named),
+      noSlots: await both('listSlotRows', [hostile, [], {}], alice, named),
+      noSources: await both('matchSavedFacts', match({ sources: [] }), alice, named),
+      sourcesOutsideTheGrant: await both('matchSavedFacts', match({ sources: ['spare'] }), alice, named),
+      sourcesNotAList: await both('matchSavedFacts', match({ sources: 'spare' }), alice, named),
+      noClaim: await both('matchSavedFacts', match({}), null, named),
+    }).toEqual({
+      entityOfTheGrant: twice([entityOf('open')]),
+      entityOutsideTheGrant: twice([]), endedEntityOutsideTheGrant: twice([]), privateEntity: twice([]),
+      slotOfTheGrant: twice([entityOf('open')]), slotOutsideTheGrant: twice([]), noSlots: twice([]),
+      noSources: twice([]), sourcesOutsideTheGrant: twice([]), sourcesNotAList: twice([]), noClaim: twice([]),
+    });
+    // The refusals are the guard's: the same reads in process, with the same arguments, name the entity of `spare`.
+    expect(named(await asCaller(() => member('listFactsForRelevance')(...entityArm('spare', 'entity')), alice))).toEqual([entityOf('spare')]);
+    expect(named(await asCaller(() => member('listSlotRows')(...slot('spare')), alice))).toEqual([entityOf('spare')]);
+    expect(named(await asCaller(() => member('matchSavedFacts')(...match({ sources: ['spare'] })), alice))).toEqual([entityOf('spare')]);
   });
 
   const claimNames: Pick = v => (v as Row[]).map(r => String(r.entity_slug)).sort();
