@@ -522,6 +522,11 @@ export async function purgeStaleCheckpoints(
            AND op NOT IN ('managed-atoms','managed-atoms-generation','managed-connector','managed-connector-retry','managed-connector-state','managed-connector-migration')
            AND op<>'connector-hold-retry'
            AND op<>'connector-db-cursor'
+           AND op NOT IN ('incremental-embedding-baseline','incremental-embedding-baseline-page','incremental-embedding-baseline-file','incremental-embedding-baseline-origin',
+             'source-raw-lineage-adoption','source-raw-lineage-origin','source-raw-content-observation','held-source-raw-postimage','incremental-source-revision',
+             'native-raw-baseline','native-raw-baseline-known','native-raw-baseline-resource','native-raw-baseline-page','native-raw-baseline-held',
+             'filesystem-lineage-binding','filesystem-lineage-binding-file','filesystem-lineage-binding-page','filesystem-lineage-binding-raw-hash',
+             'filesystem-lineage-binding-body-hash','filesystem-lineage-binding-result')
            AND op<>'stuck-recovery-resolution'
            AND op<>'sync-admission'
            AND op<>'${TRUST_SCAN_CHECKPOINT.op}'

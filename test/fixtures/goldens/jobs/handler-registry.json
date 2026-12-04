@@ -1,6 +1,8 @@
 {
   "golden": [
     "sync",
+    "native-raw-baseline",
+    "filesystem-lineage-bind",
     "embed",
     "lint",
     "extract-conversation-facts",

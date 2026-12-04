@@ -9,6 +9,8 @@ import type { RegistryCode } from '../error-registry.ts';
 import { currentSourceFilesystemSignal } from '../minions/source-filesystem.ts';
 import { throwIfAborted } from '../abort-check.ts';
 import { digest, sha256 } from './digest.ts';
+import { sourceRawContentProof, type SourceRawContentProof } from './source-raw-content.ts';
+import { resolveSourceRawOriginTarget } from './source-raw-provenance.ts';
 import { getWriteRequest, admitWriteInTransaction, foregroundPriority, intentDigest, receiptFor } from './journal.ts';
 import { preflightSyncCapacity } from './sync-capacity-preflight.ts';
 import { preparationConfigView } from './config-snapshot.ts';
@@ -18,7 +20,7 @@ import { loopYield } from './sync-yield.ts';
 import { assertSyncEntryOrigin, discoverManagedSync, readManagedSyncRows, resolveManagedSyncContext, readSyncFile, syncGit, type ManagedSyncContext, type SyncDiscovery } from './sync-discovery.ts';
 import { checkpointRevival } from './sync-slug-mode.ts';
 import { managedCursorKey, resolveManagedCursor } from './sync-cursor-key.ts';
-import { isImageFilePath, isMultimodalEnabled } from '../sync.ts';
+import { isCodeFilePath, isImageFilePath, isMultimodalEnabled } from '../sync.ts';
 import { assertSyncPageOrigin, sameSyncOrigin, sharedOriginExit, syncOriginScope } from './sync-origin.ts';
 import { activeManagedBrainId, assertManagedSyncActive, assertSyncDispatchActive, managedSyncAuthority, validateSyncAuthority, validateManagedSyncOptions, syncProcessingOptions, SYNC_PROCESSING_KEYS, type SyncAuthority, type SyncProcessingOptions } from './sync-authority.ts';
 import { prepareManagedSyncMutation, type SyncCursorOptions, type SyncIntent } from './sync-prepare.ts';
@@ -343,7 +345,8 @@ async function freezeEntryOnce(engine: BrainEngine, cursor: Cursor, key: string,
   const entry = cursor.entries[cursor.index];
   const retry = { sourceId: cursor.sourceId, processingOptions: cursor.processingOptions, syncOptions: cursor.syncOptions ?? run.syncOptions, repoPath: run.repoPath };
   let slug = '__managed_sync_checkpoint__', pageId: number | null = null, revision: string | null = null;
-  let content: string | null = null, rawHash: string | null = null;
+  let content: string | null = null, rawHash: string | null = null, contentRawHash: string | null = null;
+  let contentRawProof: SourceRawContentProof | null = null;
   let lineEndingOnly = false, occupantRebound = false;
   let frozenSnapshot: PageSnapshot | null | undefined;
   // #5988: company-profile sources never hold; their approved manifest keeps refusing.
@@ -369,10 +372,22 @@ async function freezeEntryOnce(engine: BrainEngine, cursor: Cursor, key: string,
     // GBRA-133: once a stretch (from the entry's start, so its page reads count) has run its budget, the freeze takes a timer turn before and between its synchronous Git reads. A committed
     // entry reads the pinned commit, or HEAD checked by hash against its first read (`headCommittedBytes`); a working-tree entry reads its file twice with no turn between. So work that runs at a turn changes nothing frozen, and the run is re-checked there.
     const step = loopYield(), turn = async () => { if (!step.over()) return; await step.pause(); assertActive(); };
-    const [occupant, snapshot] = await Promise.all([alreadyImportedAtOrigin(engine, cursor, entry, originScope).catch(error => {
+    // An authenticated stopped file lineage (source-raw-provenance.ts) names the page's real old slug and id, never a path-derived one.
+    const boundOrigin = entry.action === 'import' ? await resolveSourceRawOriginTarget(engine, cursor.sourceId, entry.sourcePath) : null;
+    assertActive();
+    if (boundOrigin && boundOrigin.incarnation !== cursor.incarnation) {
+      throw syncRunRefusal('page_identity_changed', 'The authenticated source origin belongs to a different source incarnation.', retry,
+        'The stopped filesystem lineage no longer belongs to this sync cursor; nothing was admitted.');
+    }
+    if (boundOrigin && entry.slug === boundOrigin.slug && entry.pageId != null &&
+        (entry.pageId !== boundOrigin.pageId || entry.revision !== boundOrigin.revision)) {
+      throw syncRunRefusal('revision_conflict', 'The authenticated page changed after this sync cursor was enumerated.', retry,
+        'The source lineage identifies the original page, but does not waive its accepted revision fence.');
+    }
+    const [occupant, snapshot] = await Promise.all([boundOrigin ? null : alreadyImportedAtOrigin(engine, cursor, entry, originScope).catch(error => {
       if (!holdsOn || !(error instanceof OperationError) || error.code !== 'page_identity_changed') throw error;
       return { originFault: error };
-    }), engine.readPageSnapshot(entry.slug!, { sourceId: cursor.sourceId, includeDeleted: true })]);
+    }), engine.readPageSnapshot(boundOrigin?.slug ?? entry.slug!, { sourceId: cursor.sourceId, includeDeleted: true })]);
     assertActive();
     if (occupant && 'originFault' in occupant) {
       if (entry.action === 'delete' && snapshot?.page.deleted_at != null && !existsSync(join(cursor.root, entry.path))) {
@@ -435,12 +450,22 @@ async function freezeEntryOnce(engine: BrainEngine, cursor: Cursor, key: string,
     }
     lineEndingOnly = !image && bytes !== null && content !== null && bytes.equals(Buffer.from(bytes.toString('utf8'))) &&
       bytes.toString('utf8').replace(/\r\n/g, '\n') === content.replace(/\r\n/g, '\n');
-    slug = entry.slug!; pageId = occupant?.page.id ?? entry.pageId ?? null; revision = occupant ? occupant.revision : entry.revision ?? null;
+    // Reuse the frozen original-byte digest only when decoding was lossless and
+    // the imported Git/working-tree text is those exact bytes (not an LF overlay).
+    contentRawHash = lineEndingOnly && bytes !== null && bytes.toString('utf8') === content ? rawHash : null;
+    contentRawProof = contentRawHash !== null && bytes !== null
+      ? sourceRawContentProof(bytes, isCodeFilePath(entry.path) ? 'opaque-file-body-v1' : 'markdown-frontmatter-body-v48', contentRawHash) : null;
+    slug = boundOrigin?.slug ?? entry.slug!; pageId = boundOrigin?.pageId ?? occupant?.page.id ?? entry.pageId ?? null;
+    revision = boundOrigin?.revision ?? (occupant ? occupant.revision : entry.revision ?? null);
     frozenSnapshot = snapshot;
     // #6340: a page that moved under the manifest holds the page, not the run (sync-page-fault.ts); `sync.holds=fail`
     // and company-brain cursors keep the refusal. The hold's intent shape is what the entry would have imported.
     const frozenIntent = { content, blobOid: blob?.oid, expected_revision: revision, rawHash };
     const moved = entry.renameFrom;
+    if (boundOrigin && moved && (moved.slug !== boundOrigin.slug || moved.pageId !== boundOrigin.pageId)) {
+      throw syncRunRefusal('page_identity_changed', 'The rename source conflicts with the authenticated file target.', retry,
+        'This source origin cannot authorize moving or deleting a different page.');
+    }
     // A page another cursor of the source moved may also have been checkpointed by it at this exact target (#5522), so a
     // page-fault hold marks the cursor overtaken; the checkpoint still refuses any other move of `last_commit`.
     const pageHold = async (why: string, observedPageId: number | null, observedRevision: string | null): Promise<Held> => {
@@ -455,12 +480,13 @@ async function freezeEntryOnce(engine: BrainEngine, cursor: Cursor, key: string,
     }
     occupantRebound = occupant !== null;
     const recorded = moved?.slug === slug ? moved.sourcePath : entry.sourcePath;
-    const foreignOrigin = snapshot?.page.source_path != null && !sameSyncOrigin(snapshot.page.source_path, recorded, originScope, snapshot.page.slug);
-    if ((snapshot?.page.id ?? null) !== pageId || (snapshot?.revision ?? null) !== revision || (entry.unownedDeletion ? !foreignOrigin : foreignOrigin)) {
+    const foreignOrigin = !boundOrigin && snapshot?.page.source_path != null && !sameSyncOrigin(snapshot.page.source_path, recorded, originScope, snapshot.page.slug);
+    const boundPointerChanged = !!boundOrigin && (!snapshot || snapshot.sourceIncarnation !== boundOrigin.incarnation || snapshot.page.source_path !== boundOrigin.pointer);
+    if ((snapshot?.page.id ?? null) !== pageId || (snapshot?.revision ?? null) !== revision || boundPointerChanged || (entry.unownedDeletion ? !foreignOrigin : foreignOrigin)) {
       if (!holdsOn) throw syncRunRefusal('revision_conflict', 'A page changed after this sync cursor was enumerated.', retry,
         `Page ${slug} in source ${cursor.sourceId} was edited, deleted or re-bound after this sync enumerated ${entry.path}, so the run stopped before admitting it.`);
       // The page moved but still holds exactly what this import carries: re-bind the entry to it (the waiver screen passes it).
-      const rebind = entry.action === 'import' && !moved && !foreignOrigin && snapshot !== null && snapshot.page.deleted_at == null
+      const rebind = entry.action === 'import' && !moved && !foreignOrigin && !boundPointerChanged && snapshot !== null && snapshot.page.deleted_at == null
         && (snapshot.page.id === pageId || pageId === null) && content !== null
         && (image ? sameImageBytes(imageBytes, snapshot.page) : await sameContentAtOrigin(engine, cursor, entry, key, snapshot, content, rawHash, lineEndingOnly, run.signal));
       assertActive();
@@ -503,7 +529,7 @@ async function freezeEntryOnce(engine: BrainEngine, cursor: Cursor, key: string,
   if (entry?.action === 'import') await faultPoint('sync:after_freeze', { sourceId: cursor.sourceId, slug, path: entry.path });
   const passLevel = cursor.passId ? (entry as PassEntry | undefined)?.level ?? (entry ? null : cursor.target) : undefined;
   return remember(frozenSnapshot, { requestId: cursor.passId ? passRequestId(cursor.passId, entry?.path ?? slug, passLevel!) : randomUUID(), slug, pageId, ...(occupantRebound ? { rebound: true as const } : {}), intent: { kind: !entry ? 'managed_sync_checkpoint' : entry.action === 'import' ? 'managed_sync_import' : 'managed_sync_delete',
-    expected_revision: revision, sourcePath: entry?.sourcePath ?? null, path: entry?.path ?? null, rawHash, content, lineEndingOnly, ...(bodyRef ? { body_ref: bodyRef } : {}),
+    expected_revision: revision, sourcePath: entry?.sourcePath ?? null, path: entry?.path ?? null, rawHash, contentRawHash, contentRawProof, content, lineEndingOnly, ...(bodyRef ? { body_ref: bodyRef } : {}),
     ...(entry?.unownedDeletion ? { unownedDeletion: true } : {}), ...(entry?.heldDeletion ? { heldDeletion: entry.heldDeletion } : {}),
     ...(entry?.committedOnly ? { committedOnly: true } : {}),
     ...(entry?.renameFrom ? { renameFrom: entry.renameFrom } : {}),
@@ -857,7 +883,12 @@ async function alreadyImportedAtOrigin(engine: BrainEngine, cursor: Cursor, entr
 async function sameContentAtOrigin(engine: BrainEngine, cursor: Cursor, entry: Cursor['entries'][number], key: string,
   snapshot: Awaited<ReturnType<BrainEngine['readPageSnapshot']>>, content: string | null, rawHash: string | null, lineEndingOnly: boolean, signal?: AbortSignal, pageOnly = false): Promise<boolean> {
   if (!snapshot || snapshot.page.deleted_at != null || content === null) return false;
+  // The screen classifies raw provenance exactly as the publication of the frozen entry will (freezeEntryOnce): a held
+  // screen and an admitted publication must never disagree about the same bytes, or a held verdict would read as "same".
+  const contentRawHash = !pageOnly && lineEndingOnly && rawHash !== null && sha256(content) === rawHash ? rawHash : null;
   const intent: SyncIntent = { kind: 'managed_sync_import', expected_revision: snapshot.revision, sourcePath: entry.sourcePath, path: entry.path, rawHash: pageOnly ? sha256(content) : rawHash, content, lineEndingOnly,
+    contentRawHash, contentRawProof: contentRawHash === null ? null
+      : sourceRawContentProof(Buffer.from(content, 'utf8'), isCodeFilePath(entry.path) ? 'opaque-file-body-v1' : 'markdown-frontmatter-body-v48', contentRawHash),
     processingOptions: cursor.processingOptions, ownerEpoch: String(cursor.binding.owner_epoch), syncAuthority: cursor.authority,
     ...cursorIntent(cursor, key), slugMode: cursor.slugMode, from: cursor.from, target: cursor.target, working: entry.working ?? false };
   try {

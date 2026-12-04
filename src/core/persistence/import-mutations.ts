@@ -16,6 +16,9 @@ import { assertPersistenceAccepting, waitForWrites } from './service.ts';
 import type { WriteAdmission } from './journal.ts';
 import type { WriteRequest } from './model.ts';
 import { digest, sha256 } from './digest.ts';
+import { sourceRawContentProof, type SourceRawContentProof } from './source-raw-content.ts';
+import { resolveSourceRawOriginTarget } from './source-raw-provenance.ts';
+import { isCodeFilePath } from '../sync.ts';
 import { assertImportPaths, managedImportContent, managedStreamedIdentity, prepareManagedImportMutation, readImportBytes, reservedSkillPathRefusal, type ImportPack, type ManagedImportBodyRef,
   type ManagedImportIntent } from './import-prepare.ts';
 import { readPageBodyPolicy } from '../page-body/limits.ts';
@@ -122,7 +125,8 @@ export async function importManagedFiles(engine: BrainEngine, files: readonly Ma
   const ctx = { engine, remote: false, sourceId, config: loadConfig() ?? { engine: engine.kind } } as OperationContext;
   const reads = batchSharedReads(engine);
   const bodyPolicy = await readPageBodyPolicy(engine);
-  const planned: Array<{ i: number; slug: string; content?: string; bodyRef?: ManagedImportBodyRef; sourcePath: string; path: string; inputPath: string; inputHash: string; target: string }> = [];
+  const planned: Array<{ i: number; slug: string; content?: string; bodyRef?: ManagedImportBodyRef; sourcePath: string; path: string; inputPath: string; inputHash: string; target: string;
+    contentRawProof: SourceRawContentProof | null }> = [];
   const slugs = new Set<string>();
   let rest = files.length;
   await withScreeningPaths(async () => { for (let i = 0; i < files.length; i++) {
@@ -146,11 +150,14 @@ export async function importManagedFiles(engine: BrainEngine, files: readonly Ma
       await assertImportPaths(reads, sourceId, root, inputPath, target);
       const streamed = await managedStreamedIdentity(sourcePath, inputPath, target, bodyPolicy, sourceId);
       const bytes = streamed ? null : readImportBytes(inputPath);
-      const { slug, content } = streamed ? { slug: streamed.slug, content: undefined } : managedImportContent(sourcePath, bytes!, opts.activePack);
+      // An authenticated stopped file lineage names the page's real old slug, never a path-derived replacement.
+      const boundOrigin = streamed ? null : await resolveSourceRawOriginTarget(engine, sourceId, sourcePath);
+      const { slug, content } = streamed ? { slug: streamed.slug, content: undefined } : managedImportContent(sourcePath, bytes!, opts.activePack, boundOrigin?.slug);
       if (slugs.has(slug)) { rest = i; break; }
       slugs.add(slug);
-      planned.push({ i, slug, content, ...(streamed ? { bodyRef: streamed.bodyRef } : {}), sourcePath, path, inputPath,
-        inputHash: streamed ? streamed.bodyRef.sha256 : sha256(bytes!), target });
+      const inputHash = streamed ? streamed.bodyRef.sha256 : sha256(bytes!);
+      planned.push({ i, slug, content, ...(streamed ? { bodyRef: streamed.bodyRef } : {}), sourcePath, path, inputPath, inputHash, target,
+        contentRawProof: bytes ? sourceRawContentProof(bytes, isCodeFilePath(sourcePath) ? 'opaque-file-body-v1' : 'markdown-frontmatter-body-v48', inputHash) : null });
     } catch (error) { fail(i, error); }
   } });
   if (planned.length) await importPlanned(ctx, binding!, planned, opts, fail, (i, value) => { settled[i] = { status: 'fulfilled', value }; });
@@ -159,7 +166,7 @@ export async function importManagedFiles(engine: BrainEngine, files: readonly Ma
 }
 
 async function importPlanned(ctx: OperationContext, binding: WorktreeBinding,
-  planned: Array<{ i: number; slug: string; content?: string; bodyRef?: ManagedImportBodyRef; sourcePath: string; path: string; inputPath: string; inputHash: string; target: string }>,
+  planned: Array<{ i: number; slug: string; content?: string; bodyRef?: ManagedImportBodyRef; sourcePath: string; path: string; inputPath: string; inputHash: string; target: string; contentRawProof: SourceRawContentProof | null }>,
   opts: { noEmbed?: boolean; activePack?: ImportPack; plainDirectorySync?: boolean },
   fail: (i: number, reason: unknown) => void, done: (i: number, value: ImportResult) => void): Promise<void> {
   const { engine } = ctx;
@@ -203,11 +210,12 @@ async function importPlanned(ctx: OperationContext, binding: WorktreeBinding,
         const targetHash = member.target === member.inputPath ? member.inputHash : existsSync(member.target) ? sha256(readImportBytes(member.target)) : null;
         const intent: ManagedImportIntent = { kind: 'managed_file_import', slug: member.slug, ...(member.bodyRef ? { body_ref: member.bodyRef } : { content: member.content }),
           sourcePath: member.sourcePath, path: member.path,
-          inputPath: member.inputPath, inputHash: member.inputHash, targetHash, ...(opts.plainDirectorySync ? { plainDirectorySync: true as const } : {}),
+          inputPath: member.inputPath, inputHash: member.inputHash, targetHash, contentRawProof: member.contentRawProof, ...(opts.plainDirectorySync ? { plainDirectorySync: true as const } : {}),
           ownerEpoch: String(binding.owner_epoch), ...(snapshot ? { expected_revision: snapshot.revision } : {}),
           noEmbed: !!opts.noEmbed, ...(opts.activePack ? { activePack: opts.activePack } : {}) };
         // #5470: an import whose publication would change nothing takes no admission.
-        if (await unchangedManagedImport(screening, binding, intent, snapshot)) { settle(member, { slug: member.slug, status: 'skipped', chunks: 0 }); continue; }
+        const unchanged = await unchangedManagedImport(screening, binding, intent, snapshot);
+        if (unchanged) { settle(member, unchanged); continue; }
         member.params = { ...intent, ...(members.length > 1 ? { import_batch: batch } : {}), request_id: randomUUID(), source_id: sourceId };
         fresh.push(member);
       } catch (error) { refuse(member, error); }
@@ -231,6 +239,7 @@ async function importPlanned(ctx: OperationContext, binding: WorktreeBinding,
       const value = outcome.value;
       done(member.i, { slug: String(value.slug), status: value.status as ImportResult['status'], chunks: Number(value.chunks ?? 0),
         ...(typeof value.error === 'string' ? { error: value.error } : {}),
+        ...(typeof value.projection_hold === 'string' ? { projection_hold: value.projection_hold as ImportResult['projection_hold'] } : {}),
         ...(value.searchable !== undefined ? { searchable: value.searchable as ImportResult['searchable'] } : {}),
         ...(value.searchable === 'pending' ? { projection: 'pending' as const, request_id: String(value.request_id),
           searchable_retry_after_ms: Number(value.searchable_retry_after_ms), searchable_fix: value.searchable_fix as ImportResult['searchable_fix'] } : {}),
@@ -304,23 +313,26 @@ async function submitManagedImports(ctx: OperationContext, batch: string, params
  * A file admitted by reference (`body_ref`) is not screened: its screen would stream and stage the whole body, so its
  * publication decides the no-op.
  */
-async function unchangedManagedImport(ctx: OperationContext, binding: WorktreeBinding, intent: ManagedImportIntent, snapshot: PageSnapshot | null): Promise<boolean> {
-  if (!snapshot || intent.body_ref) return false;
-  // #6529: an image's preparation is provider work (OCR, the multimodal vector) unless its index is already complete, so the
-  // screen would pay for every incomplete image and the owner would pay again. The owner decides the hash no-op (one importer call).
-  if (isImageFilePath(intent.sourcePath)) return false;
+async function unchangedManagedImport(ctx: OperationContext, binding: WorktreeBinding, intent: ManagedImportIntent, snapshot: PageSnapshot | null): Promise<ImportResult | null> {
+  if (!snapshot || intent.body_ref) return null;
+  // Images require their own publication-time decision.
+  if (isImageFilePath(intent.sourcePath)) return null;
   try {
     const authority = await submissionAuthority(ctx, 'put_page', binding.source_id, binding.source_incarnation, intent.slug);
     const row = screeningRequest({ source_id: binding.source_id, source_incarnation: binding.source_incarnation, slug: intent.slug,
       page_id: snapshot.page.id, worktree_id: binding.worktree_id, authority, intent, operation: 'put_page' });
     const prepared = await prepareManagedImportMutation(ctx.engine, row, ctx.config, { snapshot });
-    if ((await inspectUnchanged(ctx.engine, { prepared, snapshot, sourcePath: intent.sourcePath, databaseOnly: false })).admitReason) return false;
+    if ((await inspectUnchanged(ctx.engine, { prepared, snapshot, sourcePath: intent.sourcePath, databaseOnly: false })).admitReason) return null;
     await prepared.validate?.(ctx.engine);
+    if (!prepared.file && prepared.deferEmbedding && prepared.noop) {
+      const result = await prepared.apply(ctx.engine);
+      if (typeof result.projection_hold === 'string') return { slug: intent.slug, status: 'skipped', chunks: 0, projection_hold: result.projection_hold as ImportResult['projection_hold'] };
+    }
     if (intent.plainDirectorySync) await recordPlainDirectoryAgreement(ctx.engine, binding.source_id, binding.source_incarnation, snapshot);
-    return true;
+    return { slug: intent.slug, status: 'skipped', chunks: 0 };
   } catch (error) {
     // #8079: a plain-directory file that would replace a database-only edit is refused here, before any admission.
     if (intent.plainDirectorySync && error instanceof OperationError && error.code === 'file_drift') throw error;
-    return false;
+    return null;
   }
 }

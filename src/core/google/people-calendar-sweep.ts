@@ -194,7 +194,7 @@ async function sweepContactList(
   let delta = null;
   if (syncToken) {
     try {
-      delta = await people.listConnections({ syncToken, ...signal });
+      delta = await people.listConnections({ account: deps.cfg.account, syncToken, ...signal });
     } catch (e) {
       // One bounded recovery: an expired or rejected token drops to a single
       // full re-list; a failure of that list propagates and commits nothing.
@@ -220,13 +220,13 @@ async function sweepContactList(
     for (let pages = 0; pages < pageBudget && !listed; pages++) {
       let page;
       try {
-        page = await people.listConnectionsPage(pageToken, signal);
+        page = await people.listConnectionsPage(pageToken, { account: deps.cfg.account, ...signal });
       } catch (e) {
         if (pages > 0 || !resumeToken || !(e instanceof GoogleCursorExpiredError)) throw e;
         deps.log('[google] contacts re-list page token expired; restarting the full re-list from page 1');
         state.contacts_relist = null;
         blocked = false;
-        page = await people.listConnectionsPage(pageToken = null, signal);
+        page = await people.listConnectionsPage(pageToken = null, { account: deps.cfg.account, ...signal });
       }
       const pageTouched = new Set<string>();
       if (!await apply(page.contacts, pageTouched)) return null;
@@ -250,7 +250,7 @@ async function sweepContactList(
     if (deps.opts.signal?.aborted) return null;
     await throughHolds(deps, summary, holds, { key, version: null, title: null }, async () => {
       const resourceName = key.slice(prefix.length);
-      const c = await people.getContact(resourceName, signal)
+      const c = await people.getContact(resourceName, { account: deps.cfg.account, ...signal })
         ?? { resourceName, displayName: null, emails: [], phones: [], organization: null, title: null, groups: [], deleted: true };
       await applyContact(deps, c, sweep());
     });
@@ -298,7 +298,8 @@ async function applyContact(deps: GoogleSyncDeps, c: ContactData,
     ),
     write: async (relPath, markdown) => {
       const affectedBefore = sweep.summary.pagesAffected.length;
-      let landed = await importRendered(deps, relPath, markdown, sweep.activePack, sweep.summary, sweep.countedSlugs);
+      const imported = await importRendered(deps, relPath, markdown, sweep.activePack, sweep.summary, sweep.countedSlugs, {}, c.nativeRawProof);
+      let landed = imported && !imported.held ? imported.slug : null;
       const renamed = landed !== null && existing !== null && landed !== slugifyPath(existing);
       if (renamed) landed = await storedSlug(deps, landed);
       if (landed !== null && (sweep.summary.pagesAffected.length > affectedBefore || renamed || deps.managed?.pendingSlugs?.().has(landed))) sweep.touched.add(landed);
@@ -576,7 +577,8 @@ async function applyEvent(deps: GoogleSyncDeps, ev: CalendarEventData, range: Ca
   const change = planCalendarPage(side, page?.relPath ?? null, await calendarPageRelPathByEventId(deps, ev.id), calendarRelPath(ev));
   if (change.kind === 'remove') await deletePageByRelPath(deps, change.relPath, ctx.summary);
   if (change.kind !== 'write' || !page) return;
-  const landed = await importRendered(deps, page.relPath, page.markdown, ctx.activePack, ctx.summary, ctx.countedSlugs);
+  const imported = await importRendered(deps, page.relPath, page.markdown, ctx.activePack, ctx.summary, ctx.countedSlugs, {}, ev.nativeRawProof);
+  const landed = imported && !imported.held ? imported.slug : null;
   if (change.retireAfter && landed !== null && landed !== slugifyPath(change.retireAfter) && await storedSlug(deps, landed) !== null) {
     await deletePageByRelPath(deps, change.retireAfter, ctx.summary);
   }

@@ -61,6 +61,8 @@ import { CONNECTOR_FACTS_PAGE_LIMIT } from '../connectors/api-source.ts';
 import type { GoogleSourceConfig } from '../google/types.ts';
 import { isTrustTier, minTrust } from '../trust/tier.ts';
 import { CONNECTOR_AUTHOR_PREFIX } from './content-author-schema.ts';
+import { nativeAnchorForResource, observeNativeRawImport, type NativeRawProof } from './native-raw-baseline.ts';
+import { classifySourceRawImport, recordSourceRawObservation } from './source-raw-provenance.ts';
 
 interface ConnectorLease { handle: DbLockHandle; signal: AbortSignal; }
 type ConnectorIntentKind = 'connector_v2_import' | 'connector_v2_delete' | 'connector_v2_checkpoint' | 'connector_v2_google_receipts';
@@ -196,6 +198,7 @@ interface ConnectorIntent extends Record<string, unknown> {
   sourcePath: string | null;
   content?: string;
   googleReceipts?: GoogleReceipts;
+  nativeRawProof?: NativeRawProof;
   googlePageId?: number;
   noEmbed: boolean;
   noSchemaPack: boolean;
@@ -770,12 +773,35 @@ export class ManagedConnectorSync {
     return snapshot?.page ?? null;
   }
   /** `purged` marks a skip because the content matches a page purge tombstone (#8938), so the caller derives nothing from it. */
-  async importMarkdown(sourcePath: string, content: string): Promise<{ slug: string; chunks: number; status: 'imported' | 'skipped'; created: boolean; purged?: true }> {
-    const slug = slugifyPath(sourcePath);
-    const done = await this.submit('connector_v2_import', slug, sourcePath, { content });
+  async importMarkdown(sourcePath: string, content: string, nativeRawProof?: NativeRawProof): Promise<{ slug: string; chunks: number; status: 'imported' | 'skipped'; created: boolean; purged?: true; projectionHold?: string }> {
+    const anchor = nativeRawProof && await nativeAnchorForResource(this.engine, this.sourceId, this.source.incarnation, nativeRawProof.resource);
+    const slug = anchor?.slug ?? slugifyPath(sourcePath);
+    if (nativeRawProof) {
+      await this.recover(slug);
+      const snapshot = await this.engine.readPageSnapshot(slug, { sourceId: this.sourceId });
+      const input = { sourceId: this.sourceId, incarnation: this.source.incarnation, page: snapshot?.page ?? null,
+        origin: anchor ? anchor.origin : snapshot ? snapshot.page.source_path ?? null : sourcePath, rawSha256: null, nativeRawProof };
+      if (snapshot && await observeNativeRawImport(this.engine, input)) {
+        return { slug, chunks: 0, status: 'skipped', created: false, projectionHold: 'same_raw_bytes' };
+      }
+      const decision = await classifySourceRawImport(this.engine, input);
+      if (decision.status === 'held') return { slug, chunks: 0, status: 'skipped', created: false, projectionHold: decision.reason };
+      if (snapshot && (decision.reason === 'raw_delta' || decision.reason === 'upstream_delta')) {
+        const original = parseMarkdown(content, slug);
+        if (original.compiled_truth === snapshot.page.compiled_truth && original.timeline === snapshot.page.timeline) {
+          await this.engine.transaction(async tx => {
+            await tx.lockPageKeys([{ sourceId: this.sourceId, slug }]);
+            await recordSourceRawObservation(tx, input, decision);
+          });
+          return { slug, chunks: 0, status: 'skipped', created: false, projectionHold: 'same_canonical_content' };
+        }
+      }
+    }
+    const done = await this.submit('connector_v2_import', slug, anchor ? anchor.origin : sourcePath, { content, ...(nativeRawProof ? { nativeRawProof } : {}) });
     if (!done.row) return { slug, chunks: 0, status: 'skipped', created: false, ...(done.purged ? { purged: true as const } : {}) };
     if (done.pending) return { slug, chunks: 0, status: 'imported', created: done.created };
-    return { slug, chunks: Number(done.row.outcome?.chunks ?? 0), status: done.row.outcome?.noop ? 'skipped' : 'imported', created: done.row.outcome?.status === 'created' };
+    return { slug, chunks: Number(done.row.outcome?.chunks ?? 0), status: done.row.outcome?.noop ? 'skipped' : 'imported', created: done.row.outcome?.status === 'created',
+      ...(typeof done.row.outcome?.projection_hold === 'string' ? { projectionHold: done.row.outcome.projection_hold } : {}) };
   }
   async delete(slug: string, sourcePath: string | null): Promise<boolean> {
     slug = slugifyPath(`${slug}.md`);
@@ -1393,8 +1419,11 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
     const prepared = await prepareGoogleReceiptPatch(engine, row, snapshot, account, p.googleReceipts);
     return { ...prepared, validate };
   }
-  if (!p.sourcePath || typeof p.content !== 'string' || slugifyPath(p.sourcePath) !== row.slug ||
-      p.sourcePath.split('/').some(part => !part || part === '.' || part === '..') || p.sourcePath.includes('\\')) {
+  // A native baseline anchor whose historical page had no source path keeps
+  // that null origin; the slug then comes from the anchor, not the path.
+  const anchor = p.nativeRawProof && await nativeAnchorForResource(engine, row.source_id, row.source_incarnation, p.nativeRawProof.resource);
+  if (typeof p.content !== 'string' || (anchor ? anchor.slug !== row.slug || anchor.origin !== p.sourcePath :
+      p.sourcePath === null || slugifyPath(p.sourcePath) !== row.slug || p.sourcePath.split('/').some(part => !part || part === '.' || part === '..') || p.sourcePath.includes('\\'))) {
     throw connectorPublicationRefusal('invalid_params', 'The connector import path is invalid.', row,
       `The recorded source path is empty, escapes the source, or does not map to ${row.slug}.`);
   }
@@ -1420,10 +1449,10 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
     : p.content;
   let prepared: PreparedContentImport | undefined;
   const tier = 'external_untrusted';
-  const result = await importFromContent(engine, row.slug, content, { sourceId: row.source_id, sourcePath: p.sourcePath,
-    filename: basename(p.sourcePath).replace(/\.mdx?$/i, ''), noEmbed: true, allowEmptyOverwrite: true, activePack, content_author: `${CONNECTOR_AUTHOR_PREFIX}${p.connector}`,
-    // #5575 A3: connector free text (mail bodies, invite descriptions, issue text) is external and gated.
-    writeGate: { tier, origin: { channel: `connector:${p.connector}`, connector: String(p.connector), source_uri: p.sourcePath }, requestId: row.id },
+  const result = await importFromContent(engine, row.slug, content, { sourceId: row.source_id, sourcePath: p.sourcePath ?? undefined,
+    filename: basename(p.sourcePath ?? row.slug).replace(/\.mdx?$/i, ''), noEmbed: true, rawSourceSha256: null, nativeRawProof: p.nativeRawProof, allowEmptyOverwrite: true, activePack, content_author: `${CONNECTOR_AUTHOR_PREFIX}${p.connector}`,
+    // #5575 A3: connector free text is external and gated.
+    writeGate: { tier, origin: { channel: `connector:${p.connector}`, connector: String(p.connector), source_uri: p.sourcePath ?? row.slug }, requestId: row.id },
     prepareFrontmatter: page => {
       if (snapshot?.page.frontmatter.visibility === 'private') page.frontmatter.visibility = 'private';
       // #9676: every import renders the marker (#8052 carried an existing one only), as the least trusted of the stored marker
@@ -1437,6 +1466,12 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
   const ready = prepared;
   if (ready.observedRevision !== (snapshot?.revision ?? null)) throw connectorPublicationRefusal('revision_conflict', 'The connector page changed during preparation.', row,
     `Page ${row.slug} in ${row.source_id} changed while this connector write was being prepared.`);
+  if (result.projection_hold) return { observedRevision: ready.observedRevision, sourceExclusive: true, noop: ready.noop, contentUnchanged: ready.noop, deferEmbedding: true,
+    validate: async tx => { await validate(tx); await ready.validate(tx); }, apply: async tx => {
+      await ready.apply(tx);
+      return { status: 'skipped', slug: row.slug, source_id: row.source_id, chunks: 0, noop: ready.noop, imported_file: true,
+        connector_database: !row.worktree_id, projection_hold: result.projection_hold };
+    } };
   const project = await prepareCanonicalProjections(engine, ready.parsedPage, row.slug, row.source_id, snapshot, 'preserving');
   // #9552: the publication outbox queues the page's fact extraction, as it does for a page write.
   const facts = ready.noop || p.noExtract || !factsConnector(p.connector) ? undefined
@@ -1446,7 +1481,7 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
   // #10629: a no-op never rewrites the file, so its target keeps the stored marker (or its absence, on a page imported
   // before #9676), not the one this import stamped; otherwise the no-op check admits it as canonical_file_differs every sweep.
   if (ready.noop && snapshot) page.frontmatter = suppliedTrustMarkerView(page.frontmatter, snapshot.page.frontmatter.trust_tier);
-  const strictPrivate = await strictPrivateFile(engine, row, p.content, p.sourcePath, snapshot);
+  const strictPrivate = await strictPrivateFile(engine, row, p.content, p.sourcePath ?? row.slug, snapshot);
   const target = strictPrivate ? strictPrivate.file
     : await connectorFileTarget(engine, row, snapshot, serializePageToMarkdown(page, tags), p.sourcePath, p.canonicalRoot);
   // Google pages hold private mail: derived here from the stored connector, never submitted, so request ids are unchanged.

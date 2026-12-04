@@ -37,6 +37,8 @@ import { writeFileSync, unlinkSync, existsSync } from 'fs';
 import { join } from 'path';
 import { createHash } from 'crypto';
 import type { BrainEngine } from '../core/engine.ts';
+import { runNativeRawBaseline } from './native-raw-baseline.ts';
+import { runSourcesLineageBind } from './sources-lineage-bind.ts';
 import {
   assessDestructiveImpact,
   checkDestructiveConfirmation,
@@ -1853,6 +1855,8 @@ async function runAudit(engine: BrainEngine, args: string[]): Promise<void> {
 export async function runSources(engine: BrainEngine, args: string[]): Promise<void> {
   const sub = args[0];
   const rest = args.slice(1);
+  if (sub === 'native-baseline') return runNativeRawBaseline(engine, rest);
+  if (sub === 'bind-lineage') return runSourcesLineageBind(engine, rest);
   if (sub === 'reconcile') {
     const { runReconcileCli } = await import('./source-reconcile.ts');
     return runReconcileCli(rest, engine);
@@ -1996,6 +2000,8 @@ Subcommands:
                                     with committed files; --force registers a plain directory (sync imports it without Git).
   list [--json]                     List registered sources with page counts.
   writer status|movement|claim|activate|transfer  Inspect ownership, prove data moves, activate or transfer (see writer --help).
+  native-baseline start|resume|status  Manage native source provenance baselines.
+  bind-lineage <id> [options]       Bind filesystem lineage from a stopped capture.
   reconcile <id> <slug> --brain <id> Preview or apply a guarded file/database repair (see reconcile --help).
   remove <id> [--confirm-destructive] [--dry-run]
                                     Permanently delete a source and all its data.

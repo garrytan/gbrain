@@ -47,6 +47,8 @@ import { dirname, join, relative } from 'node:path';
 
 import type { BrainEngine } from './engine.ts';
 import type { SyncOpts } from '../commands/sync.ts';
+import { nativeAnchorForResource, type NativeRawProof } from './persistence/native-raw-baseline.ts';
+import { captureNativeRawResponses, observeNativeRawResponse, githubNativeResource, optionalNativeRawProof } from './persistence/native-raw-proof.ts';
 import { isWriteTargetContained } from './path-confine.ts';
 import { createProgress, startHeartbeat } from './progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from './cli-options.ts';
@@ -242,7 +244,9 @@ export class GitHubClient {
       if (!res.ok) {
         throw new Error(`GitHub API HTTP ${res.status} on ${pathOrUrl}`);
       }
-      return { data: (await res.json()) as T, link: res.headers.get('link') };
+      const data = (await res.json()) as T;
+      observeNativeRawResponse(url, data);
+      return { data, link: res.headers.get('link') };
     }
     throw new Error(`GitHub API unreachable on ${pathOrUrl}`);
   }
@@ -558,9 +562,26 @@ export interface GitHubItemData {
   checks: { pass: number; fail: number; pending: number; failing: string[] } | null;
   /** Item numbers referenced via Closes/Fixes/Resolves in the description. */
   linked: number[];
+  nativeRawProof?: NativeRawProof;
 }
 
 export async function fetchItemData(
+  repo: string, number: number, kind: 'issue' | 'pr', client: GitHubClient, opts: { signal?: AbortSignal } = {},
+): Promise<GitHubItemData> {
+  const { value, proof } = await captureNativeRawResponses(githubNativeResource(repo, kind, number),
+    () => fetchItemDataInner(repo, number, kind, client, opts));
+  const detail = value.detail;
+  const origin = typeof detail.html_url === 'string' && URL.canParse(detail.html_url) ? new URL(detail.html_url) : null;
+  const expectedPath = `/${repo}/${kind === 'pr' ? 'pull' : 'issues'}/${number}`.toLowerCase();
+  // A response naming another provider resource (a renamed or transferred
+  // repo) or an open PR whose optional checks endpoint failed is incomplete
+  // evidence: the item still imports, but unproven.
+  const proven = proof && detail.number === number && origin?.hostname === 'github.com' && origin.pathname.toLowerCase() === expectedPath &&
+    !(kind === 'pr' && detail.state === 'open' && value.checks === null);
+  return proven ? { ...value, nativeRawProof: { ...proof, upstreamRevision: detail.updated_at } } : value;
+}
+
+async function fetchItemDataInner(
   repo: string,
   number: number,
   kind: 'issue' | 'pr',
@@ -641,8 +662,9 @@ async function fetchChecks(
       }
     }
     return { pass, fail, pending, failing: [...new Set(failing)].slice(0, 20) };
-  } catch {
-    return null; // checks are best-effort
+  } catch (error) {
+    if (error instanceof Error && error.name === 'NativeBaselineReadStop') throw error;
+    return null; // checks are best-effort outside the strictly complete baseline path
   }
 }
 
@@ -942,15 +964,25 @@ interface GitHubSyncDeps {
 }
 
 async function materializePage(deps: GitHubSyncDeps, filePath: string, content: string,
-  activePack: Parameters<typeof importPage>[2]) {
+  activePack: Parameters<typeof importPage>[2], proof?: NativeRawProof) {
   const rel = relative(deps.cfg.dir, filePath).replace(/\\/g, '/');
   content = connectorRender(content, { path: rel });
-  if (deps.managed) return deps.managed.importMarkdown(rel, content);
-  const slug = slugifyPath(rel);
+  if (deps.managed) return deps.managed.importMarkdown(rel, content, proof);
+  const [source] = await deps.engine.executeRaw<{ incarnation: string; enrolled: boolean }>(
+    `SELECT s.incarnation, EXISTS (
+      SELECT 1 FROM op_checkpoints c WHERE c.op='incremental-embedding-baseline' AND c.fingerprint=s.id || ':' || s.incarnation::text
+    ) AS enrolled FROM sources s WHERE s.id=$1`, [deps.sourceId]);
+  if (!source?.enrolled) proof = undefined;
+  const anchor = source && proof ? await nativeAnchorForResource(deps.engine, deps.sourceId, source.incarnation, proof.resource) : null;
+  const slug = anchor?.slug ?? slugifyPath(rel);
+  if (anchor?.origin !== null && anchor?.origin !== undefined) {
+    filePath = join(deps.cfg.dir, anchor.origin);
+    if (!isWriteTargetContained(filePath, deps.cfg.dir)) throw new Error(`Path escapes managed dir: "${filePath}"`);
+  }
   const existing = await deps.engine.getPage(slug, { sourceId: deps.sourceId });
   if (existing) assertInlineBody(existing, 'GitHub connector materialization');
-  const databaseOnly = await isWriteThroughDisabled(deps.engine) || isSourceDbOnlySlug(deps.cfg.dir, slug, 'refuse');
-  if (databaseOnly) return { ...await importPage(deps, filePath, activePack, rel, content), created: !existing };
+  const databaseOnly = !!anchor && anchor.origin === null || await isWriteThroughDisabled(deps.engine) || isSourceDbOnlySlug(deps.cfg.dir, slug, 'refuse');
+  if (databaseOnly) return { ...await importPage(deps, filePath, activePack, rel, content, proof, anchor), created: !existing };
   const guard = await replaceableFile(deps.engine, deps.sourceId, slug, filePath);
   const drift = () => new OperationError('file_database_drift',
     `${slug}: the checkout file has an edit not retained in the database, or changed during import. The file was not replaced. If the file is newer, run gbrain sync --source ${deps.sourceId}; if the database is newer, re-save its page with write-through on; if both changed, ask the user which version to keep before retrying.`,
@@ -961,7 +993,8 @@ async function materializePage(deps: GitHubSyncDeps, filePath: string, content: 
   const tmpPath = `${filePath}.tmp`;
   writeFileSync(tmpPath, content, 'utf-8');
   try {
-    const result = await importPage(deps, tmpPath, activePack, rel);
+    const result = await importPage(deps, tmpPath, activePack, rel, source?.enrolled ? content : undefined, proof, anchor);
+    if (result.projectionHold) return { ...result, created: false };
     const current = existsSync(filePath) ? readFileSync(filePath, 'utf8') : null;
     if (current !== guard.expectedFileBytes) throw drift();
     renameSync(tmpPath, filePath);
@@ -985,7 +1018,9 @@ async function importPage(
   activePack: { page_types: ReadonlyArray<{ name: string; path_prefixes: ReadonlyArray<string> }> } | undefined,
   relPathOverride?: string,
   content?: string,
-): Promise<{ slug: string; chunks: number; status: 'imported' | 'skipped' }> {
+  proof?: NativeRawProof,
+  anchor?: { slug: string; origin: string | null } | null,
+): Promise<{ slug: string; chunks: number; status: 'imported' | 'skipped'; projectionHold?: string }> {
   const { importFile, importFromContent } = await import('./import-file.ts');
   const rel = relPathOverride ?? relative(deps.cfg.dir, filePath).replace(/\\/g, '/');
   const opts = {
@@ -994,11 +1029,13 @@ async function importPage(
     activePack,
   };
   const result = content === undefined ? await importFile(deps.engine, filePath, rel, opts)
-    : await importFromContent(deps.engine, slugifyPath(rel), content, { ...opts, sourcePath: rel, preserveGateMarkers: true, holdNoncanonicalPrivate: true });
+    : await importFromContent(deps.engine, anchor?.slug ?? slugifyPath(rel), content,
+      { ...opts, sourcePath: anchor ? anchor.origin : rel, nativeRawProof: proof, preserveGateMarkers: true, holdNoncanonicalPrivate: true });
   if (result.status === 'error' || result.error) {
     throw new Error(result.error ?? `Import failed for ${rel}`);
   }
-  return { slug: result.slug, chunks: result.chunks, status: result.status === 'imported' ? 'imported' : 'skipped' };
+  return { slug: result.slug, chunks: result.chunks, status: result.status === 'imported' ? 'imported' : 'skipped',
+    ...(result.projection_hold ? { projectionHold: result.projection_hold } : {}) };
 }
 
 async function deleteStalePages(
@@ -1300,7 +1337,7 @@ async function runGitHubSyncInner(engine: BrainEngine, sourceId: string, cfg: Gi
             summary.itemDetailFetches++;
             try {
               const data = await fetchItemData(repo, item.number, item.kind, client, { signal: opts.signal });
-              const imported = await materializePage(deps, filePath, renderItemPage(data, true, managed ? null : undefined), activePack);
+              const imported = await materializePage(deps, filePath, renderItemPage(data, true, managed ? null : undefined), activePack, data.nativeRawProof);
               if (imported.status === 'imported') {
                 summary.pagesAffected.push(imported.slug);
                 summary.chunksCreated += imported.chunks;
@@ -1373,7 +1410,8 @@ async function refreshRepoCard(deps: GitHubSyncDeps, repo: string, summary: GitH
   if (opts.signal?.aborted || !opts.full && (await storedPage(deps, cardPath, '')).exists) return;
   try {
     const meta = await client.fetchJSON<RawRepo>(`/repos/${repo}`, { signal: opts.signal });
-    const imported = await materializePage(deps, cardPath, renderRepoCard(repo, meta, managed ? null : undefined), activePack);
+    const imported = await materializePage(deps, cardPath, renderRepoCard(repo, meta, managed ? null : undefined), activePack,
+      optionalNativeRawProof(githubNativeResource(repo, 'repo'), meta));
     if (!summary.pagesAffected.includes(imported.slug)) summary.pagesAffected.push(imported.slug);
     if (imported.status === 'imported') { if (imported.created) summary.added++; else summary.modified++; }
   } catch (error) {
@@ -1429,7 +1467,7 @@ async function refreshSingleItem(
     return;
   }
   const data = await fetchItemData(repo, item.number, item.kind, deps.client, { signal: deps.opts.signal });
-  const imported = await materializePage(deps, filePath, renderItemPage(data, true, deps.managed ? null : undefined), activePack);
+  const imported = await materializePage(deps, filePath, renderItemPage(data, true, deps.managed ? null : undefined), activePack, data.nativeRawProof);
   if (imported.status === 'imported') {
     summary.pagesAffected.push(imported.slug);
     summary.chunksCreated += imported.chunks;

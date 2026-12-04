@@ -6,6 +6,7 @@ import { chunksEmbeddedAsIs } from './noop-kernel.ts';
 import { basename, dirname, join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
+import { withRequestConfigSnapshot } from '../config-snapshot.ts';
 import type { Page } from '../types.ts';
 import { OperationError, opError, type OpErrorOpts } from '../ops/contract.ts';
 import type { Action } from '../agent-output.ts';
@@ -13,7 +14,7 @@ import { readFix } from '../ops/op-fix.ts';
 import type { RegistryCode } from '../error-registry.ts';
 import { ownerGateInput, ownerImportTrust, ownerPageTrust } from '../trust/channel.ts';
 import { matchTrustAllowRule, type TrustAllowRule } from '../trust/allow-rules.ts';
-import { importFromContent, importCodeFile, verifyPageReadable } from '../import-file.ts';
+import { importFromContent, importCodeFile, verifyPageReadable, type ImportResult } from '../import-file.ts';
 import { managedFileHistory } from './sync-reasons.ts';
 import type { VersionHistory } from '../page-state/versions.ts';
 import { screenImportContent, screenNormalized, type ContentRefusal, type ImportScreenResult, type ImportSanityConfig } from '../import-screen.ts';
@@ -35,6 +36,8 @@ import { sliceMemo } from './slice-memo.ts';
 import { foreignCheckout } from './git-durability-policy.ts';
 import { withoutSafetyAssessments } from './reconcile-safety.ts';
 import { digest, sha256 } from './digest.ts';
+import type { SourceRawContentProof } from './source-raw-content.ts';
+import { resolveSourceRawOriginTarget, type SourceRawOriginTarget } from './source-raw-provenance.ts';
 import { preserveProtectedTakes } from './protected-takes.ts';
 import { getWorktreeBinding } from './ownership.ts';
 import { storedWriterReadsHeld } from './page-visibility.ts';
@@ -90,6 +93,9 @@ export interface SyncIntent extends Record<string, unknown> {
   kind: 'managed_sync_import' | 'managed_sync_delete' | 'managed_sync_checkpoint';
   expected_revision: string | null; sourcePath: string | null; path: string | null;
   rawHash: string | null; content: string | null; ownerEpoch: string;
+  /** Frozen original bytes of the imported content; absent legacy/lossy/pinned-overlay inputs are not delta proof. */
+  contentRawHash?: string | null;
+  contentRawProof?: SourceRawContentProof | null;
   /** Wave B: a Markdown file over the single-string ceiling, frozen by reference (`content` is null); the owner streams it. */
   body_ref?: SyncBodyRef;
   lineEndingOnly?: boolean;
@@ -313,6 +319,8 @@ export interface SyncImportScreenInput {
    * of failing its receipt and blocking the run.
    */
   writeGateSource?: { sourceId: string; config: Record<string, unknown> | null; allowRules: readonly TrustAllowRule[] };
+  /** Runtime-only: the caller freshly authenticated this source/origin against the exact page identity. Never read from a stored intent. */
+  boundOrigin?: boolean;
 }
 
 /**
@@ -326,8 +334,13 @@ export function screenSyncImport(input: SyncImportScreenInput): { screen: Import
   const { content, slug, sourcePath, snapshot, base, activePack } = input;
   if (isCodeFilePath(sourcePath)) return { screen: screenImportContent({ content, path: sourcePath }), parsedInput: parseMarkdown('', `${slug}.md`), newerWorkingTree: false };
   // row.slug is already resolved; parseMarkdown expects a filename, as in importFromContent.
-  const parsedInput = parseMarkdown(content, `${slug}.md`, { activePack });
+  const parsedInput = parseMarkdown(content, `${slug}.md`, { activePack, ...(input.boundOrigin ? { validate: true, expectedSlug: slug } : {}) });
   resolveParsedSubtype(parsedInput, base?.page);
+  // An authenticated stopped file lineage names the page's real old slug; only an explicit conflicting frontmatter slug refuses.
+  if (input.boundOrigin && parsedInput.errors?.some(error => error.code === 'SLUG_MISMATCH')) {
+    return { screen: { status: 'refused', refusal: { code: 'frontmatter_slug_conflict', key: 'slug',
+      message: frontmatterSlugConflictMessage(sourcePath, parsedInput.slug, slug) } }, parsedInput, newerWorkingTree: false };
+  }
   // The pinned commit can simply trail the coordinator: a committed page write reaches the
   // working tree before its Git effect lands. When the newer working-tree bytes are the
   // current page itself, there is nothing to import and nothing to protect; the commit that
@@ -337,9 +350,9 @@ export function screenSyncImport(input: SyncImportScreenInput): { screen: Import
   const newerWorkingTree = !input.companyApproval && !!base && !input.lineEndingOnly && input.rawHash !== sha256(content) && !sameCanonicalImport(base, parsedInput);
   const gateSource = input.writeGateSource;
   const gateTrust = gateSource ? ownerPageTrust({ frontmatter: parsedInput.frontmatter, sourceConfig: gateSource.config, channel: 'managed_sync_import', sourceUri: sourcePath }) : null;
-  const screen = screenImportContent({ content, path: `${slug}.md`, activePack, expectedSlug: resolveSlugForPath(sourcePath), createsPage: !snapshot, fences: 'coordinated', holdNoncanonicalPrivate: true,
+  const screen = screenImportContent({ content, path: `${slug}.md`, activePack, expectedSlug: input.boundOrigin ? undefined : resolveSlugForPath(sourcePath), createsPage: !snapshot, fences: 'coordinated', holdNoncanonicalPrivate: true,
     ...(input.normalize === false ? { normalize: false } : {}),
-    slugExempt: declared => snapshot?.page.source_path != null && syncOriginPath(snapshot.page.source_path) === syncOriginPath(sourcePath) && declared === snapshot.page.slug,
+    slugExempt: declared => input.boundOrigin ? declared === slug : snapshot?.page.source_path != null && syncOriginPath(snapshot.page.source_path) === syncOriginPath(sourcePath) && declared === snapshot.page.slug,
     slugConflictMessage: (found, expected) => frontmatterSlugConflictMessage(sourcePath, found, expected),
     ...(input.sanity ? { sanity: input.sanity } : {}),
     ...(input.purgedPages ? { purgedPages: input.purgedPages } : {}),
@@ -392,7 +405,8 @@ export function syncGitTopLevel(root: string, runId: string): string {
  * The entry's recorded origin, checked against the checkout (`git rev-parse`, the entry's path under the root) and the
  * accepted page (its origin, and the rename source's); a checkpoint has none. `clock` names the steps (#6278).
  */
-async function resolveSyncOrigin(engine: BrainEngine, row: WriteRequest, p: SyncIntent, root: string, originPageId: number | null, clock: ClaimPhaseClock | undefined):
+async function resolveSyncOrigin(engine: BrainEngine, row: WriteRequest, p: SyncIntent, root: string, originPageId: number | null, clock: ClaimPhaseClock | undefined,
+  boundOrigin: SourceRawOriginTarget | null):
   Promise<{ origin?: Parameters<typeof assertSyncEntryOrigin>[1]; originContext?: Parameters<typeof assertSyncEntryOrigin>[0]; originScope?: SyncOriginScope }> {
   if (p.kind === 'managed_sync_checkpoint') return {};
   if (typeof p.path !== 'string' || typeof p.sourcePath !== 'string') throw syncPublicationRefusal('storage_error', 'The accepted sync origin is missing.', row, p,
@@ -416,7 +430,8 @@ async function resolveSyncOrigin(engine: BrainEngine, row: WriteRequest, p: Sync
   assertSyncEntryOrigin(originContext, origin);
   const originScope = syncOriginScope({ ...originContext, sourceId: row.source_id });
   enterClaimStep(clock, 'origin_check', undefined, 'db');
-  await assertSyncPageOrigin(engine, row.source_id, p.sourcePath, originPageId, p.kind === 'managed_sync_delete', originScope);
+  // An authenticated stopped file lineage (source-raw-provenance.ts) is the page origin proof; its old pointer may be opaque.
+  if (!boundOrigin) await assertSyncPageOrigin(engine, row.source_id, p.sourcePath, originPageId, p.kind === 'managed_sync_delete', originScope);
   if (p.renameFrom) await assertSyncPageOrigin(engine, row.source_id, p.renameFrom.sourcePath, p.renameFrom.pageId, true, originScope);
   return { origin, originContext, originScope };
 }
@@ -445,7 +460,8 @@ async function recordSliceCursor(tx: BrainEngine, row: WriteRequest, p: { syncOp
 }
 
 /** The code-file branch of `prepareManagedSyncMutation`: `importCodeFile` with `prepare`, text embedding deferred to `embed --stale` (the image branch is `sync-image.ts`). */
-async function prepareManagedSyncCode(engine: BrainEngine, row: WriteRequest, p: { content: string; sourcePath: string; rawHash: string | null; lineEndingOnly?: boolean; companyApproval: boolean },
+async function prepareManagedSyncCode(engine: BrainEngine, row: WriteRequest, p: { content: string; sourcePath: string; rawHash: string | null; lineEndingOnly?: boolean; companyApproval: boolean;
+  contentRawHash: string | null; contentRawProof: SourceRawContentProof | null },
   ctx: { snapshot: Snapshot | null; validate: (tx: BrainEngine) => Promise<void>; releaseHold: (tx: BrainEngine) => Promise<void>; recordProvenance: (tx: BrainEngine) => Promise<void>; clock?: ClaimPhaseClock;
     history?: VersionHistory; refuse: (code: RegistryCode, message: string, cause: string) => OperationError; contentRefusal: (refusal: ContentRefusal) => OperationError }): Promise<PreparedMutation> {
   const { snapshot, validate, releaseHold, clock, refuse } = ctx;
@@ -460,12 +476,20 @@ async function prepareManagedSyncCode(engine: BrainEngine, row: WriteRequest, p:
   let prepared: PreparedContentImport | undefined;
   enterClaimStep(clock, 'code_import', undefined, 'db');
   const result = await importCodeFile(engine, p.sourcePath, p.content, { sourceId: row.source_id, noEmbed: true, history: ctx.history,
+    rawSourceSha256: p.contentRawHash, rawSourceContentProof: p.contentRawProof,
     prepare: async value => { prepared = value; return value.result; } });
   if (!prepared || prepared.slug !== row.slug) throw refuse('invalid_params', result.error ?? 'The code file identity could not be prepared.',
     `The code file could not be prepared as page ${row.slug}.`);
   const ready = prepared;
   if (ready.observedRevision !== (snapshot?.revision ?? null)) throw refuse('revision_conflict', 'The code page changed during preparation.',
     `Page ${row.slug} changed while this sync was being prepared.`);
+  // Raw provenance held the file (unchanged historical bytes, or no proof of new content): no projection, no embedding.
+  if (result.projection_hold) return { observedRevision: ready.observedRevision, noop: ready.noop, contentUnchanged: ready.noop, deferEmbedding: true,
+    validate: async tx => { await validate(tx); await ready.validate(tx); }, apply: async tx => {
+      await ready.apply(tx);
+      if (SETTLED_PROJECTION_HOLDS[result.projection_hold!]) { await releaseHold(tx); await ctx.recordProvenance(tx); }
+      return { status: 'skipped', slug: row.slug, source_id: row.source_id, chunks: 0, noop: ready.noop, imported_file: true, projection_hold: result.projection_hold };
+    } };
   return { observedRevision: ready.observedRevision, trust: await ownerImportTrust(engine, row, null, p.sourcePath),
     validate: async tx => { await validate(tx); await ready.validate(tx); },
     noop: ready.noop, deferEmbedding: true, apply: async tx => {
@@ -476,6 +500,14 @@ async function prepareManagedSyncCode(engine: BrainEngine, row: WriteRequest, p:
       chunks: result.chunks, noop: ready.noop, imported_file: true };
   } };
 }
+
+/**
+ * A raw-provenance hold (source-raw-provenance.ts) whose page already holds exactly this file: the stopped baseline (or a
+ * later admitted import) proves these bytes are the page's own, or its canonical body is byte-identical. The file is settled,
+ * so the sync records its import provenance and clears its hold as an unchanged import does, and a pass converges. Any other
+ * hold (no proof of new content) records nothing: its page does not hold the file, so it never reads as converged.
+ */
+const SETTLED_PROJECTION_HOLDS: Partial<Record<NonNullable<ImportResult['projection_hold']>, true>> = { same_raw_bytes: true, same_source_revision: true, same_canonical_content: true };
 
 /**
  * #6712 PR 1: the import provenance a code or image publication records in its transaction, as a Markdown import records
@@ -809,11 +841,22 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
     const [configuredSource] = await engine.executeRaw<{ local_path: string | null }>('SELECT local_path FROM sources WHERE id=$1', [row.source_id]);
     assertConfiguredSyncRoot(root, configuredSource?.local_path ?? null);
   });
+  const readBoundOrigin = async (tx: BrainEngine): Promise<SourceRawOriginTarget | null> => {
+    if (p.kind !== 'managed_sync_import' || typeof p.sourcePath !== 'string') return null;
+    const target = await resolveSourceRawOriginTarget(tx, row.source_id, p.sourcePath);
+    if (target && (target.incarnation !== row.source_incarnation || target.slug !== row.slug || target.pageId !== row.page_id || target.revision !== p.expected_revision ||
+        (p.renameFrom && (p.renameFrom.slug !== target.slug || p.renameFrom.pageId !== target.pageId)))) {
+      throw syncPublicationRefusal('page_identity_changed', 'The authenticated file origin no longer identifies the accepted page revision.', row, p,
+        'The immutable source lineage or the live target changed after admission; this request cannot publish into another identity.');
+    }
+    return target;
+  };
+  const boundOrigin = await readBoundOrigin(engine);
   if (p.kind !== 'managed_sync_checkpoint') {
     enterClaimStep(clock, 'knowledge_publication', undefined, 'db');
     await assertKnowledgePublicationAllowed(engine, row, p.path === null ? undefined : { root, path: join(root, p.path) });
   }
-  const { origin, originContext, originScope } = await resolveSyncOrigin(engine, row, p, root, originPageId, clock);
+  const { origin, originContext, originScope } = await resolveSyncOrigin(engine, row, p, root, originPageId, clock, boundOrigin);
   const moved = p.kind === 'managed_sync_import' ? p.renameFrom : undefined;
   const assertRenameSource = async (tx: BrainEngine) => {
     if (!moved || moved.slug === row.slug) return;
@@ -854,7 +897,11 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
       async () => {
         if (!origin || !originContext) return;
         assertSyncEntryOrigin(originContext, origin);
-        await assertSyncPageOrigin(tx, row.source_id, origin.sourcePath, originPageId, p.kind === 'managed_sync_delete', originScope);
+        // A lineage authenticated at preparation must still name this page; without one the ordinary origin proof applies.
+        // (A lineage that appeared since then changes the import's raw decision, which its own validation re-checks.)
+        if (boundOrigin && !await readBoundOrigin(tx)) throw syncPublicationRefusal('page_identity_changed', 'The authenticated file origin disappeared before publication.', row, p,
+          'The accepted page no longer has its independently verified source lineage.');
+        if (!boundOrigin) await assertSyncPageOrigin(tx, row.source_id, origin.sourcePath, originPageId, p.kind === 'managed_sync_delete', originScope);
       },
       async () => { if (origin && originContext && moved) await assertSyncPageOrigin(tx, row.source_id, moved.sourcePath, moved.pageId, true, originScope); },
       async () => { if (origin && originContext) await assertRenameSource(tx); },
@@ -879,15 +926,17 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
   const snapshot = p.body_ref ? read : await materializedSnapshot(engine, read);
   assertPageRevision(snapshot, { expectedRevision: p.expected_revision }); // null asserts the admitted-absent page is still absent (#5385)
   const recordedOrigin = moved?.slug === row.slug ? moved.sourcePath : p.sourcePath!;
-  const foreignOrigin = snapshot?.page.source_path != null && !sameSyncOrigin(snapshot.page.source_path, recordedOrigin, originScope, snapshot.page.slug);
-  if ((snapshot?.page.id ?? null) !== row.page_id || (p.unownedDeletion ? !foreignOrigin : foreignOrigin)) {
+  const foreignOrigin = !boundOrigin && snapshot?.page.source_path != null && !sameSyncOrigin(snapshot.page.source_path, recordedOrigin, originScope, snapshot.page.slug);
+  if ((snapshot?.page.id ?? null) !== row.page_id ||
+      (boundOrigin && (!snapshot || snapshot.sourceIncarnation !== boundOrigin.incarnation || snapshot.page.source_path !== boundOrigin.pointer)) ||
+      (p.unownedDeletion ? !foreignOrigin : foreignOrigin)) {
     throw syncPublicationRefusal('page_identity_changed', 'The imported path no longer names the accepted page.', row, p,
       `Page ${row.slug} was recreated, or its recorded origin moved, after this sync was admitted.`);
   }
   if (p.unownedDeletion) return { observedRevision: snapshot!.revision, noop: true, validate,
     apply: async tx => { await releaseHold(tx); return { status: 'skipped', slug: row.slug, source_id: row.source_id, noop: true, reason: 'unowned_deleted_path' }; } };
   enterClaimStep(clock, 'unbound_source_check', undefined, 'db');
-  if (snapshot && snapshot.page.source_path == null && await isUnboundSourcePage(engine, row.source_id, row.slug)) {
+  if (!boundOrigin && snapshot && snapshot.page.source_path == null && await isUnboundSourcePage(engine, row.source_id, row.slug)) {
     throw syncPublicationRefusal('source_changed', UNBOUND_COLLISION_MESSAGE, row, p,
       `A canonical file now occupies the path of page ${row.slug}, written while ${row.source_id} was unbound; neither copy was overwritten. Rename or remove the file and commit, or copy what you need into the page first.`);
   }
@@ -926,7 +975,8 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
         recordProvenance: syncFileProvenance(row, p, root, Buffer.from(p.content, 'base64')),
         refuse: (code, message, cause) => syncPublicationRefusal(code, message, row, p, cause) });
   }
-  if (isCodeFilePath(p.sourcePath)) return prepareManagedSyncCode(engine, row, { content: p.content, sourcePath: p.sourcePath, rawHash: p.rawHash, lineEndingOnly: p.lineEndingOnly, companyApproval: !!p.companyApproval },
+  if (isCodeFilePath(p.sourcePath)) return prepareManagedSyncCode(engine, row, { content: p.content, sourcePath: p.sourcePath, rawHash: p.rawHash, lineEndingOnly: p.lineEndingOnly, companyApproval: !!p.companyApproval,
+    contentRawHash: p.contentRawHash ?? null, contentRawProof: p.contentRawProof ?? null },
     { snapshot, validate, history, releaseHold, recordProvenance: syncFileProvenance(row, p, root, Buffer.from(p.content)), clock, refuse: (code, message, cause) => syncPublicationRefusal(code, message, row, p, cause), contentRefusal: refusal => syncContentRefusal(refusal, row, p) });
   const schema = p.companyApproval?.schema;
   if (schema && p.processingOptions?.noSchemaPack) throw syncPublicationRefusal('profile_incompatible', 'Company source approval requires its pinned schema pack.', row,
@@ -947,7 +997,7 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
   enterClaimStep(clock, 'import_screen', undefined, 'fs');
   const { screen, parsedInput, newerWorkingTree } = await settledSyncScreen(engine, { content: p.content, rawHash: p.rawHash, lineEndingOnly: p.lineEndingOnly === true,
     slug: row.slug, sourcePath: p.sourcePath, path: p.path, root, snapshot, base, renamed: !!renamed, activePack, companyApproval: !!p.companyApproval,
-    purgedPages: await readPagePurgeTombstones(engine, row.source_id) });
+    purgedPages: await readPagePurgeTombstones(engine, row.source_id), boundOrigin: boundOrigin !== null });
   if (screen.status === 'published') return publishedSyncNoop(row, p, root, snapshot, pack?.identity ?? null, validate, releaseHold);
   if (screen.status === 'refused') throw syncContentRefusal(screen.refusal, row, p);
   const recovery = screen.parsed?.errors?.find(error => error.code === 'YAML_PARSE' && error.recoverable)?.recovery;
@@ -969,7 +1019,7 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
   let prepared: PreparedContentImport | undefined;
   enterClaimStep(clock, 'import_content', undefined, 'db');
   // #6188: the import reuses this screen's fence verdict for the same bytes (one fence scan per file at prepare).
-  const importOptions = { ...source, noEmbed: true, remote: row.authority.remote, householdOwner: await householdOwnerOf(engine, row.authority, [parsedInput.frontmatter, base?.page.frontmatter]), preserveGateMarkers: true, activePack, coordinated: true, fences: 'coordinated' as const, boundedChunkWrites: true as const, writeGate: await ownerGateInput(engine, row, parsedInput.frontmatter, p.sourcePath),
+  const importOptions = { ...source, noEmbed: true, rawSourceSha256: p.contentRawHash ?? null, rawSourceContentProof: p.contentRawProof ?? null, remote: row.authority.remote, householdOwner: await householdOwnerOf(engine, row.authority, [parsedInput.frontmatter, base?.page.frontmatter]), preserveGateMarkers: true, activePack, coordinated: true, fences: 'coordinated' as const, boundedChunkWrites: true as const, writeGate: await ownerGateInput(engine, row, parsedInput.frontmatter, p.sourcePath),
     ...(importContent === p.content && screen.status === 'importable' ? { fenceScreen: screen.fences ?? null } : {}),
     filename: basename(p.sourcePath).replace(/\.mdx?$/i, ''), sourcePath: p.sourcePath, allowEmptyOverwrite: true, history,
     segmentedOwner: { kind: 'sync' as const, principalKind: row.principal_kind, principalId: row.principal_id, baseRevision: base?.revision ?? null } };
@@ -988,6 +1038,19 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
     throw syncPublicationRefusal('revision_conflict', 'A different page already owns this file identity; resolve the duplicate before syncing.', row, p,
       `Page ${ready.slug} already holds the content identity of ${renamed?.slug ?? row.slug}; resolve the duplicate pages first.`);
   }
+  if (result.projection_hold) return { observedRevision: ready.observedRevision, noop: ready.noop, contentUnchanged: ready.noop, deferEmbedding: true,
+    validate: async tx => { await validate(tx); await ready.validate(tx); }, apply: async tx => {
+      await ready.apply(tx);
+      if (SETTLED_PROJECTION_HOLDS[result.projection_hold!] && !renamed) {
+        const final = await tx.readPageSnapshot(row.slug, { ...source, includeDeleted: true });
+        await releaseHold(tx);
+        if (final && final.page.deleted_at == null) await recordSyncImportProvenance(tx, { source_id: row.source_id, incarnation: row.source_incarnation, origin: p.sourcePath!,
+          raw_sha256: sha256(p.content!), ...(p.blobOid ? { blob_oid: p.blobOid } : {}), working: p.working === true, gbrain_version: VERSION,
+          ...(recovery?.length ? { recovery } : {}), parser: syncImportParser(pack?.identity ?? null), ...(p.fullEpisode ? { full_episode: p.fullEpisode } : {}),
+          page_id: Number(final.page.id), revision: final.revision, ...syncDiskProvenance(syncDiskBytes(root, p.path!, Buffer.from(p.content!), p.rawHash), p.target) });
+      }
+      return { status: 'skipped', slug: row.slug, source_id: row.source_id, chunks: 0, noop: ready.noop, imported_file: true, projection_hold: result.projection_hold };
+    } };
   const parsed = parseMarkdown(keepDbOnlyLabels(root, row.slug, base, p.content, parsedInput.frontmatter), `${row.slug}.md`, { activePack });
   keepStoredStamps(parsed, base?.page);
   const tags = [...new Set([...(base?.tags ?? []), ...ready.parsedPage.tags])].sort();

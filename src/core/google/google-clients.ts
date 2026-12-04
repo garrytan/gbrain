@@ -25,6 +25,7 @@ import type { GoogleAccessProvider } from './access.ts';
 import { apiEnableLink, projectNumberFromClientId } from '../creds/providers/google.ts';
 import { parseRetryAfterMs } from '../github-source.ts';
 import { readBoundedHttpBody } from '../guarded-http.ts';
+import { optionalNativeRawProof, googleNativeResource } from '../persistence/native-raw-proof.ts';
 import {
   bareAddress,
   DEFAULT_CALENDAR_ID,
@@ -568,7 +569,8 @@ export class GmailClient extends GoogleApiClient {
       };
     });
     messages.sort((a, b) => a.internalDateMs - b.internalDateMs);
-    return { threadId: normalizedThreadId, account, messages };
+    const proof = opts.metadataOnly ? undefined : optionalNativeRawProof(googleNativeResource(account, 'gmail', normalizedThreadId), raw, raw.historyId);
+    return { threadId: normalizedThreadId, account, messages, ...(proof ? { nativeRawProof: proof } : {}) };
   }
 }
 
@@ -590,7 +592,8 @@ interface RawCalendarEvent {
   visibility?: string;
 }
 
-function calendarEvent(e: RawCalendarEvent, account: string): CalendarEventData {
+function calendarEvent(e: RawCalendarEvent, account: string, calendarId: string): CalendarEventData {
+  const proof = optionalNativeRawProof(googleNativeResource(account, 'calendar', e.id, calendarId), e, e.etag);
   return {
     id: e.id,
     ...(e.etag ? { etag: e.etag } : {}),
@@ -612,6 +615,7 @@ function calendarEvent(e: RawCalendarEvent, account: string): CalendarEventData 
     status: e.status ?? 'confirmed',
     account,
     private: e.visibility === 'private' || e.visibility === 'confidential',
+    ...(proof ? { nativeRawProof: proof } : {}),
   };
 }
 
@@ -659,7 +663,7 @@ export class CalendarClient extends GoogleApiClient {
       'calendar-json',
       opts,
     );
-    return { events: raw.map((e) => calendarEvent(e, account)), nextSyncToken };
+    return { events: raw.map((e) => calendarEvent(e, account, opts.calendarId?.trim() || DEFAULT_CALENDAR_ID)), nextSyncToken };
   }
 
   /**
@@ -669,7 +673,7 @@ export class CalendarClient extends GoogleApiClient {
   async getEvent(account: string, calendarId: string, eventId: string, opts: { signal?: AbortSignal } = {}): Promise<CalendarEventData | null> {
     const calId = encodeURIComponent(calendarId.trim() || DEFAULT_CALENDAR_ID);
     try {
-      return calendarEvent(await this.fetchJSON<RawCalendarEvent>(`${calendarBaseUrl()}/calendars/${calId}/events/${encodeURIComponent(eventId)}`, 'calendar-json', opts), account);
+      return calendarEvent(await this.fetchJSON<RawCalendarEvent>(`${calendarBaseUrl()}/calendars/${calId}/events/${encodeURIComponent(eventId)}`, 'calendar-json', opts), account, calendarId.trim() || DEFAULT_CALENDAR_ID);
     } catch (e) {
       if (e instanceof GoogleCursorExpiredError) return null;
       throw e;
@@ -792,9 +796,10 @@ function cardValues(p: RawPerson): { emails: string[]; phones: string[] } {
   return { emails: kept, phones: phones.card.length > 0 || kept.length > 0 ? phones.card : phones.fallback };
 }
 
-function contactData(p: RawPerson): ContactData {
+function contactData(p: RawPerson, account?: string): ContactData {
   const primaryName = p.names?.find((n) => n.metadata?.primary) ?? p.names?.[0];
   const primaryOrg = p.organizations?.find((o) => o.metadata?.primary) ?? p.organizations?.[0];
+  const proof = account ? optionalNativeRawProof(googleNativeResource(account, 'contacts', p.resourceName), p, p.etag) : undefined;
   return {
     resourceName: p.resourceName,
     ...(p.etag ? { etag: p.etag } : {}),
@@ -807,6 +812,7 @@ function contactData(p: RawPerson): ContactData {
       .filter((g) => g.startsWith('contactGroups/') && !SYSTEM_CONTACT_GROUPS.has(g)))]
       .map((id) => ({ id, name: null })),
     deleted: p.metadata?.deleted ?? false,
+    ...(proof ? { nativeRawProof: proof } : {}),
   };
 }
 
@@ -822,6 +828,7 @@ export class PeopleClient extends GoogleApiClient {
   async listConnections(opts: {
     syncToken?: string | null;
     signal?: AbortSignal;
+    account?: string;
   }): Promise<{ contacts: ContactData[]; nextSyncToken: string | null }> {
     let nextSyncToken: string | null = null;
     const raw = await this.drainPages<RawPerson>(
@@ -836,7 +843,7 @@ export class PeopleClient extends GoogleApiClient {
       'people',
       opts,
     );
-    return { contacts: raw.map(contactData), nextSyncToken };
+    return { contacts: raw.map((p) => contactData(p, opts.account)), nextSyncToken };
   }
 
   /**
@@ -844,11 +851,11 @@ export class PeopleClient extends GoogleApiClient {
    * `nextSyncToken` arrives only on the last page; a stale `pageToken` (400 or
    * 410) is a GoogleCursorExpiredError.
    */
-  async listConnectionsPage(pageToken: string | null, opts: { signal?: AbortSignal } = {}):
+  async listConnectionsPage(pageToken: string | null, opts: { signal?: AbortSignal; account?: string } = {}):
     Promise<{ contacts: ContactData[]; nextPageToken: string | null; nextSyncToken: string | null }> {
     const body = await this.fetchJSON<Record<string, unknown>>(connectionsUrl(null, pageToken), 'people', opts);
     return {
-      contacts: ((body.connections as RawPerson[] | undefined) ?? []).map(contactData),
+      contacts: ((body.connections as RawPerson[] | undefined) ?? []).map((p) => contactData(p, opts.account)),
       nextPageToken: (body.nextPageToken as string | undefined) ?? null,
       nextSyncToken: typeof body.nextSyncToken === 'string' ? body.nextSyncToken : null,
     };
@@ -858,10 +865,10 @@ export class PeopleClient extends GoogleApiClient {
    * GBRA-130 A-3: one contact by resource name, for re-attempting a held
    * contact that no listing of this run returns. Null when it is gone (404/410).
    */
-  async getContact(resourceName: string, opts: { signal?: AbortSignal } = {}): Promise<ContactData | null> {
+  async getContact(resourceName: string, opts: { signal?: AbortSignal; account?: string } = {}): Promise<ContactData | null> {
     const path = resourceName.split('/').map(encodeURIComponent).join('/');
     try {
-      return contactData(await this.fetchJSON<RawPerson>(`${peopleBaseUrl()}/${path}?personFields=${CONTACT_PERSON_FIELDS}`, 'people', opts));
+      return contactData(await this.fetchJSON<RawPerson>(`${peopleBaseUrl()}/${path}?personFields=${CONTACT_PERSON_FIELDS}`, 'people', opts), opts.account);
     } catch (e) {
       if (e instanceof GoogleCursorExpiredError) return null;
       throw e;

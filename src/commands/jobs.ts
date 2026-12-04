@@ -24,6 +24,8 @@ import { makeExtractTimelineFromMeetingsHandler } from '../core/minions/handlers
 import { makeExtractHandler } from '../core/minions/handlers/extract.ts';
 import { makeFactsAbsorbHandler } from '../core/minions/handlers/facts-absorb.ts';
 import { makeImportHandler } from '../core/minions/handlers/import.ts';
+import { makeNativeRawBaselineHandler } from '../core/minions/handlers/native-raw-baseline.ts';
+import { makeFilesystemLineageBindHandler } from '../core/minions/handlers/filesystem-lineage-bind.ts';
 import { integrityAutoHandler } from '../core/minions/handlers/integrity-auto.ts';
 import { integrityHandler } from '../core/minions/handlers/integrity.ts';
 import { makeLintFixHandler } from '../core/minions/handlers/lint-fix.ts';
@@ -541,6 +543,8 @@ export async function registerBuiltinHandlers(
   // omits opts and prints as before.
   const quiet = opts?.quiet === true;
   worker.register('sync', makeSyncHandler(engine));
+  worker.register('native-raw-baseline', makeNativeRawBaselineHandler(engine));
+  worker.register('filesystem-lineage-bind', makeFilesystemLineageBindHandler(engine));
   registerBuiltinJob(worker, engine, 'embed', makeEmbedHandler(engine));
   worker.register('lint', makeLintHandler(engine));
   registerBuiltinJob(worker, engine, 'extract-conversation-facts', makeExtractConversationFactsHandler(engine));

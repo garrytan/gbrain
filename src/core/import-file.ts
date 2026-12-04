@@ -6,6 +6,12 @@ import { noncanonicalReadersHold } from './persistence/readers-request.ts';
 import { maintenanceBeliefTransaction } from './belief/writers.ts';
 import { withUnmanagedBeliefs } from './belief/projection-point.ts';
 import { maintenanceTransaction, ownerSourceGateInput, suppliedTrustMarkerView, trustMarkerChanged, writeTrustOfGate } from './persistence/attribution.ts';
+import { classifySourceRawImport, classifySourceRawContent, rawImportInput, admitSourceRawProjection, validateSourceRawImport, recordSourceRawObservation,
+  resolveSourceRawOriginTarget, type SourceRawOriginTarget, type RawImportDecision } from './persistence/source-raw-provenance.ts';
+import { sha256 } from './persistence/digest.ts';
+import type { NativeRawProof } from './persistence/native-raw-baseline.ts';
+import { sourceRawContentProof, type SourceRawContentProof } from './persistence/source-raw-content.ts';
+import type { PreparedContentImport } from './persistence/prepared-import.ts';
 import { assertImportBase, sameCanonicalImport, sameContentAnyKeyOrder } from './page-state/import-guard.ts';
 import { stabilizeSafetyAssessments } from './persistence/reconcile-safety.ts';
 import { decideImportIdentity, collidingSlugOwner, fileOriginUri } from './import-identity.ts';
@@ -65,7 +71,7 @@ import { decorateEmbeddingDimError } from './embedding-dim-check.ts';
 import { embeddingSendBlocked } from './embedding-disabled.ts';
 import { resolveImportContextualMode } from './import-contextual-mode.ts';
 import { runGuardrails } from './guardrails.ts';
-import { pageBodySegmentedError } from './page-body/page-shape.ts';
+import { assertInlineBody, pageBodySegmentedError } from './page-body/page-shape.ts';
 import { mergeHiddenFactRows } from './import-hidden-rows.ts';
 import { abortSegmentedStaging, bodyStorageOf, demoteSegmentedPage, materializedPage, materializedSnapshot, sealSegmentedPage, stageSegmentedImport,
   stringWriteStorage, type SegmentedImport } from './persistence/segmented-apply.ts';
@@ -99,6 +105,8 @@ export interface ImportResult {
   status: 'imported' | 'skipped' | 'error';
   chunks: number;
   error?: string;
+  /** Original source input is not proven to be new content; no current projection was installed. */
+  projection_hold?: Extract<RawImportDecision, { status: 'held' }>['reason'];
   /**
    * Parsed page content. Present for status='imported' AND status='skipped'
    * (skip happens when content is identical to existing page; auto-link still
@@ -242,7 +250,12 @@ export async function importFromContent(
      * page slug by path when the slug isn't derivable (frontmatter
      * fallback). MCP `put_page` callers leave undefined (no file).
      */
-    sourcePath?: string;
+    sourcePath?: string | null;
+    /** Internal source adapter: SHA-256 before decoding/inference/canonical normalization. */
+    rawSourceSha256?: string | null;
+    rawSourceContentProof?: SourceRawContentProof | null;
+    /** Internal provider adapter: unrendered entity-bound original provider evidence. */
+    nativeRawProof?: NativeRawProof;
     /**
      * Absolute directory `sourcePath` is relative to. importFromFile sets it
      * so the identity dedup can tell a moved file (its recorded path is gone)
@@ -338,6 +351,7 @@ export async function importFromContent(
   const legacyHold = await legacyImportHold(engine, opts.sourceId, rawSlug, slug); // held, never written to a composed twin (legacy-slug-put.ts)
   if (legacyHold !== null) return { slug, status: 'error', chunks: 0, error: legacyHold };
 
+  const rawContentSha256 = opts.rawSourceSha256 ?? null;
   // v0.18.0+ multi-source: when caller is syncing under a non-default source,
   // every per-page tx call must carry `sourceId` so writes target the right
   // (source_id, slug) row. Pre-fix, putPage relied on the schema DEFAULT and
@@ -352,6 +366,8 @@ export async function importFromContent(
     return { slug, status: screen.refusal.code === 'file_too_large' ? 'skipped' : 'error', chunks: 0, error: screen.refusal.message, refusal: screen.refusal, skip_reason: screen.refusal.code };
   }
   const parsed = (screen as { parsed: ParsedMarkdown }).parsed;
+  const originalParsedBody = parsed.compiled_truth;
+  const originalParsedTimeline = parsed.timeline || '';
   if (!opts.prepare) await assertUnmanagedCanonicalWriter(engine, 'direct content import', { sourceId: sourceId ?? 'default' });
   const importScreened = async (): Promise<ImportResult> => {
     // Canonicalize only free-prose fields before protected-fence parsing, hidden
@@ -420,9 +436,31 @@ export async function importFromContent(
     const existingSnapshot = !opts.prepare ? null : await materializedSnapshot(engine, opts.coordinated && opts.existingSnapshot !== undefined ? opts.existingSnapshot : await engine.readPageSnapshot(slug, { sourceId: sourceId ?? 'default', includeDeleted: true }));
     const existing = opts.prepare ? existingSnapshot?.page ?? null : await materializedPage(engine, await engine.getPage(slug, { sourceId: sourceId ?? 'default', includeDeleted: true }));
     if (opts.expectedBaseRevision !== undefined) assertPageRevision(existing ? { revision: existing.knowledge_revision! } : null, { expectedRevision: opts.expectedBaseRevision });
+    const boundOrigin = !opts.nativeRawProof && opts.sourcePath ? await resolveSourceRawOriginTarget(engine, sourceId ?? 'default', opts.sourcePath) : null;
+    if (boundOrigin && (!existing || boundOrigin.slug !== slug || boundOrigin.pageId !== existing.id || boundOrigin.revision !== existing.knowledge_revision)) {
+      const result: ImportResult = { slug, status: 'skipped', chunks: 0, parsedPage: parsed, projection_hold: 'origin_mismatch' };
+      const validate = async (tx: BrainEngine) => {
+        const current = await resolveSourceRawOriginTarget(tx, sourceId ?? 'default', opts.sourcePath!);
+        if (!current || current.slug !== boundOrigin.slug || current.pageId !== boundOrigin.pageId || current.revision !== boundOrigin.revision) throw new Error('source_raw_origin_conflict');
+      };
+      if (opts.prepare) return opts.prepare({ slug, parsedPage: parsed, observedRevision: existing?.knowledge_revision ?? null, noop: true, result, validate, apply: async () => {} });
+      await validate(engine); return result;
+    }
+    const rawInput = opts.nativeRawProof || opts.sourcePath
+      ? await rawImportInput(engine, sourceId ?? 'default', existing, opts.sourcePath ?? null, rawContentSha256, opts.nativeRawProof, opts.rawSourceContentProof) : null;
+    const rawDecision = rawInput ? await classifySourceRawImport(engine, rawInput) : null;
+    if (rawInput && rawDecision?.status === 'held') {
+      const heldPage: ParsedPage = existing ? { type: existing.type, title: existing.title, compiled_truth: existing.compiled_truth,
+        timeline: existing.timeline ?? '', frontmatter: existing.frontmatter, tags: existingSnapshot?.tags ?? await engine.getTags(slug, { sourceId: sourceId ?? 'default' }) } : parsed;
+      const result: ImportResult = { slug, status: 'skipped', chunks: 0, parsedPage: heldPage, projection_hold: rawDecision.reason };
+      if (opts.prepare) return opts.prepare({ slug, parsedPage: heldPage, observedRevision: existing?.knowledge_revision ?? null,
+        noop: true, result, validate: tx => validateSourceRawImport(tx, rawInput, rawDecision), apply: async () => {} });
+      await engine.transaction(tx => validateSourceRawImport(tx, rawInput, rawDecision));
+      return result;
+    }
     if (existing) stabilizeSafetyAssessments(parsed.frontmatter, existing.frontmatter);
 
-    const collisionOwner = collidingSlugOwner(existing, slug, opts.sourceRoot, opts.sourcePath);
+    const collisionOwner = boundOrigin ? null : collidingSlugOwner(existing, slug, opts.sourceRoot, opts.sourcePath ?? undefined);
     if (collisionOwner) {
       process.stderr.write(
         `[import] slug collision: ${opts.sourcePath} and ${collisionOwner} both map to ${slug} ` +
@@ -510,7 +548,29 @@ export async function importFromContent(
       tags: parsed.tags,
     };
 
-    const originUri = fileOriginUri(existing?.source_uri, opts.sourceRoot, opts.sourcePath);
+    const sourceContent = rawInput && rawDecision?.status === 'allowed' ? await classifySourceRawContent(engine, rawInput, rawDecision) : null;
+    // Actual source metadata/version churn is not a canonical body change. Compare
+    // original parsed bytes before sanitizers, fence rewrites or renderer metadata.
+    if (rawInput && rawDecision?.status === 'allowed' && (rawDecision.reason === 'raw_delta' || rawDecision.reason === 'upstream_delta') && existing &&
+        (sourceContent === 'unchanged' || (originalParsedBody === existing.compiled_truth && originalParsedTimeline === existing.timeline) ||
+          existing.content_hash === hash || await sameContentAnyKeyOrder(engine, existing, existingSnapshot?.tags ?? null, parsedPage, sourceId ?? 'default'))) {
+      const heldPage: ParsedPage = { type: existing.type, title: existing.title, compiled_truth: existing.compiled_truth, timeline: existing.timeline,
+        frontmatter: existing.frontmatter, tags: existingSnapshot?.tags ?? await engine.getTags(slug, { sourceId: sourceId ?? 'default' }) };
+      const result: ImportResult = { slug, status: 'skipped', chunks: 0, parsedPage: heldPage, projection_hold: 'same_canonical_content' };
+      if (opts.prepare) return opts.prepare({ slug, parsedPage: heldPage, observedRevision: existing.knowledge_revision ?? null, noop: false, result,
+        validate: tx => validateSourceRawImport(tx, rawInput, rawDecision), apply: tx => recordSourceRawObservation(tx, rawInput, rawDecision) });
+      await engine.transaction(async tx => { await validateSourceRawImport(tx, rawInput, rawDecision); await recordSourceRawObservation(tx, rawInput, rawDecision); });
+      return result;
+    }
+    if (rawInput && rawDecision?.status === 'allowed' && (rawDecision.reason === 'raw_delta' || rawDecision.reason === 'upstream_delta') && sourceContent !== 'changed') {
+      const result: ImportResult = { slug, status: 'skipped', chunks: 0, projection_hold: 'missing_source_content_proof' };
+      if (opts.prepare) return opts.prepare({ slug, parsedPage, observedRevision: existing?.knowledge_revision ?? null, noop: true, result,
+        validate: tx => validateSourceRawImport(tx, rawInput, rawDecision), apply: async () => {} });
+      await engine.transaction(tx => validateSourceRawImport(tx, rawInput, rawDecision));
+      return result;
+    }
+
+    const originUri = fileOriginUri(existing?.source_uri, opts.sourceRoot, opts.sourcePath ?? undefined);
     const persistUnchanged = async (refreshBody = false) => {
       return maintenanceTransaction(engine, async tx => {
         await assertImportBase(tx, slug, sourceId ?? 'default', existing);
@@ -519,7 +579,7 @@ export async function importFromContent(
           if (!stored || !fileBodyMatchesStored(content, slug, stored)) return false;
           await tx.refreshPageBody(slug, sourceId ?? 'default', parsed.compiled_truth, parsed.timeline || '', hash);
         }
-        await refreshSourcePath(tx, slug, sourceId, opts.sourcePath, existing, originUri);
+        await refreshSourcePath(tx, slug, sourceId, opts.sourcePath ?? undefined, existing, originUri);
         if (opts.beforeCommit) await verifyPageReadable(tx, slug, refreshBody ? hash : existing?.content_hash ?? hash, sourceId, 'importFromContent');
         await opts.beforeCommit?.(tx, slug);
         return true;
@@ -573,8 +633,8 @@ export async function importFromContent(
     // See decideImportIdentity for the posture.
     const fmId = (parsed.frontmatter as Record<string, unknown> | undefined)?.id;
     const fmIdStr = typeof fmId === 'string' && fmId.length > 0 ? fmId : null;
-    const identity = opts.forceRechunk ? { kind: 'none' as const } : await decideImportIdentity(engine, {
-      sourceId: sourceId ?? 'default', slug, hash, frontmatterId: fmIdStr, sourcePath: opts.sourcePath, sourceRoot: opts.sourceRoot,
+    const identity = opts.forceRechunk || boundOrigin ? { kind: 'none' as const } : await decideImportIdentity(engine, {
+      sourceId: sourceId ?? 'default', slug, hash, frontmatterId: fmIdStr, sourcePath: opts.sourcePath ?? undefined, sourceRoot: opts.sourceRoot,
       body: { title: parsed.title, compiled_truth: parsed.compiled_truth, timeline: parsed.timeline || '' },
     });
     if (identity.kind === 'move' && !existing && !opts.prepare
@@ -702,6 +762,8 @@ export async function importFromContent(
     let chunkReplacementDeferred = false;
     const applyPrepared = async (tx: BrainEngine, preimage?: PageSnapshot | null) => {
       if (!opts.coordinated) await assertImportBase(tx, slug, txOpts.sourceId, existing, reused.size > 0);
+      const rawGate = rawInput && rawDecision ? { input: rawInput, decision: rawDecision } : null;
+      if (rawGate) await validateSourceRawImport(tx, rawGate.input, rawGate.decision);
       // #5984: the canonical writes go out in two pipelined waves of mutually independent statements; the
       // second depends on the first (the page row and its id, the old chunks gone). A failure rolls back the caller's transaction.
       // v0.29.1 — compute effective_date from frontmatter precedence chain.
@@ -783,6 +845,7 @@ export async function importFromContent(
         // no longer turn a successful import into a postcommit verification error.
         () => writePageAliases(tx, slug, sourceId ?? 'default', parsed, opts.activePack, mentionPolicy),
       ]);
+      if (rawGate) await admitSourceRawProjection(tx, rawGate.input, rawGate.decision, slug);
       const pageId = segmented?.applied ? segmented.applied.pageId : written && written.deleted_at == null ? written.id : undefined;
       const deferSeal = opts.coordinated === true && pageId !== undefined && !segmented;
       await pipelined(tx, [
@@ -1024,7 +1087,9 @@ export async function importFromFile(
       refusal: { code: 'file_too_large', message: `File too large (${stat.size} bytes, max ${maxBytes}).` }, skip_reason: 'file_too_large' };
   }
 
-  let content = readSourceFileSync(filePath, 'utf-8').replace(/^\uFEFF/, ''); // #4798: a BOM is encoding noise, not content
+  const rawBytes = readSourceFileSync(filePath);
+  const rawSourceSha256 = sha256(rawBytes);
+  let content = rawBytes.toString('utf-8').replace(/^\uFEFF/, ''); // #4798: a BOM is encoding noise, not content
 
   // Defense-in-depth for callers that bypass the sync/import classifiers
   // (direct importFromFile, reindex, capture paths): a malformed filename is
@@ -1052,6 +1117,8 @@ export async function importFromFile(
     return importCodeFile(engine, relativePath, content, {
       noEmbed: opts.noEmbed,
       sourceId: opts.sourceId, history: opts.history,
+      rawSourceSha256,
+      rawSourceContentProof: { scheme: 'opaque-file-body-v1', sha256: rawSourceSha256 },
     });
   }
 
@@ -1063,6 +1130,15 @@ export async function importFromFile(
   }
   const privateHold = noncanonicalPrivateHold(content, preInferenceParsed.frontmatter) ?? noncanonicalReadersHold(content, preInferenceParsed.frontmatter);
   if (privateHold) return { slug: slugifyPath(relativePath), status: 'skipped', chunks: 0, error: privateHold.message, refusal: privateHold, skip_reason: privateHold.code };
+  let boundOrigin: SourceRawOriginTarget | null;
+  try { boundOrigin = await resolveSourceRawOriginTarget(engine, opts.sourceId ?? 'default', relativePath); }
+  catch (error) {
+    if (!(error instanceof Error) || error.message !== 'source_raw_origin_conflict') throw error;
+    return { slug: slugifyPath(relativePath), status: 'skipped', chunks: 0, projection_hold: 'origin_mismatch' };
+  }
+  if (boundOrigin && parseMarkdown(content, relativePath, { validate: true, expectedSlug: boundOrigin.slug }).errors?.some(error => error.code === 'SLUG_MISMATCH')) {
+    return { slug: boundOrigin.slug, status: 'skipped', chunks: 0, projection_hold: 'origin_mismatch' };
+  }
   const recovery = { quoted: !!preInferenceParsed.errors?.some(e => e.code === 'YAML_PARSE' && e.recoverable),
     comment_value: !!preInferenceParsed.warnings?.some(w => w.code === 'FRONTMATTER_COMMENT_VALUE') };
 
@@ -1097,7 +1173,7 @@ export async function importFromFile(
   // slugifyPath must never see a junk filename: it would STRIP the brackets
   // and mint a plausible-looking slug, the exact mechanism that polluted
   // search in the poisoned-path incident.)
-  const expectedSlug = slugifyPath(relativePath);
+  const expectedSlug = boundOrigin?.slug ?? slugifyPath(relativePath);
   let resolvedSlug = expectedSlug;
   let usedFrontmatterFallback = false;
   let fallbackReason: 'path slugified empty' | 'normalization-equivalent identity restore' =
@@ -1125,6 +1201,8 @@ export async function importFromFile(
           `at least one letter or number (any script).`,
       };
     }
+  } else if (boundOrigin) {
+    resolvedSlug = boundOrigin.slug;
   } else if (parsed.slug !== expectedSlug) {
     if (slugifyPath(parsed.slug) === expectedSlug) {
       // #3772: normalization-equivalent — the frontmatter slug is a stored
@@ -1168,6 +1246,8 @@ export async function importFromFile(
   // filename `2024-03-15`.
   const fileBasename = basename(relativePath, '.md');
   const imported = await importFromContent(engine, resolvedSlug, content, {
+    rawSourceSha256,
+    rawSourceContentProof: sourceRawContentProof(rawBytes, 'markdown-frontmatter-body-v48', rawSourceSha256),
     ...opts, preserveGateMarkers: true, writeGate: await ownerSourceGateInput(engine, opts.sourceId ?? 'default', parsed.frontmatter),
     filename: fileBasename,
     sourcePath: relativePath,
@@ -1208,13 +1288,15 @@ export async function importCodeFile(
   relativePath: string,
   content: string,
   opts: { noEmbed?: boolean; force?: boolean; sourceId?: string; history?: import('./page-state/versions.ts').VersionHistory;
-    prepare?: (prepared: import('./persistence/prepared-import.ts').PreparedContentImport) => Promise<ImportResult> } = {},
+    rawSourceSha256?: string | null; nativeRawProof?: NativeRawProof; rawSourceContentProof?: SourceRawContentProof | null;
+    prepare?: (prepared: PreparedContentImport) => Promise<ImportResult> } = {},
 ): Promise<ImportResult> {
   if (needsEngineScope(engine)) return withEngineScope(engine, () => importCodeFile(engine, relativePath, content, opts));
   if (!opts.prepare) await assertUnmanagedCanonicalWriter(engine, 'direct file import', { sourceId: opts.sourceId ?? 'default' });
   if (!opts.noEmbed && await embeddingSendBlocked(engine)) opts = { ...opts, noEmbed: true };
   if (opts.prepare && !opts.noEmbed) throw new Error('Coordinated code import requires provider-free preparation.');
-  const slug = slugifyCodePath(relativePath);
+  const boundOrigin = !opts.nativeRawProof ? await resolveSourceRawOriginTarget(engine, opts.sourceId ?? 'default', relativePath) : null;
+  const slug = boundOrigin?.slug ?? slugifyCodePath(relativePath);
   const lang = detectCodeLanguage(relativePath) || 'unknown';
   const title = `${relativePath} (${lang})`;
   const sourceId = opts.sourceId;
@@ -1261,6 +1343,33 @@ export async function importCodeFile(
   const existing = await engine.getPage(slug, { sourceId: sourceId ?? 'default', includeDeleted: true });
   const parsedPage: ParsedPage = { type: 'code', title, compiled_truth: storageContent, timeline: '',
     frontmatter: { ...existing?.frontmatter, language: lang, file: relativePath }, tags: ['code', lang] };
+  const rawInput = await rawImportInput(engine, sourceId ?? 'default', existing, relativePath, opts.rawSourceSha256 ?? null, opts.nativeRawProof, opts.rawSourceContentProof);
+  const rawDecision = await classifySourceRawImport(engine, rawInput);
+  if (rawDecision.status === 'held') {
+    const result: ImportResult = { slug, status: 'skipped', chunks: 0, projection_hold: rawDecision.reason };
+    if (opts.prepare) return opts.prepare({ slug, parsedPage, observedRevision: existing?.knowledge_revision ?? null, noop: true, result,
+      validate: tx => validateSourceRawImport(tx, rawInput, rawDecision), apply: async () => {} });
+    await engine.transaction(tx => validateSourceRawImport(tx, rawInput, rawDecision));
+    return result;
+  }
+  const sourceContent = await classifySourceRawContent(engine, rawInput, rawDecision);
+  const rawDelta = rawDecision.reason === 'raw_delta' || rawDecision.reason === 'upstream_delta';
+  // A code page is inline by construction; the raw-only observation compares its stored body with these bytes.
+  if (rawDelta && existing) assertInlineBody(existing, 'raw provenance code body comparison');
+  if (rawDelta && existing && (sourceContent === 'unchanged' || (existing.compiled_truth === storageContent && existing.timeline === ''))) {
+    const result: ImportResult = { slug, status: 'skipped', chunks: 0, projection_hold: 'same_canonical_content' };
+    if (opts.prepare) return opts.prepare({ slug, parsedPage, observedRevision: existing.knowledge_revision ?? null, noop: false, result,
+      validate: tx => validateSourceRawImport(tx, rawInput, rawDecision), apply: tx => recordSourceRawObservation(tx, rawInput, rawDecision) });
+    await engine.transaction(async tx => { await validateSourceRawImport(tx, rawInput, rawDecision); await recordSourceRawObservation(tx, rawInput, rawDecision); });
+    return result;
+  }
+  if ((rawDecision.reason === 'raw_delta' || rawDecision.reason === 'upstream_delta') && sourceContent !== 'changed') {
+    const result: ImportResult = { slug, status: 'skipped', chunks: 0, projection_hold: 'missing_source_content_proof' };
+    if (opts.prepare) return opts.prepare({ slug, parsedPage, observedRevision: existing?.knowledge_revision ?? null, noop: true, result,
+      validate: tx => validateSourceRawImport(tx, rawInput, rawDecision), apply: async () => {} });
+    await engine.transaction(tx => validateSourceRawImport(tx, rawInput, rawDecision));
+    return result;
+  }
   if (!opts.force && existing?.content_hash === hash && !existing.deleted_at && existing.text_projection_revision === existing.knowledge_revision) {
     // #5247: an unchanged code page chunked before the safe-chunk fence is
     // re-sealed projection-only, as markdown is.
@@ -1343,6 +1452,7 @@ export async function importCodeFile(
   // under the schema DEFAULT.
   const apply = async (tx: BrainEngine) => {
     await assertImportBase(tx, slug, sourceId ?? 'default', existing);
+    await validateSourceRawImport(tx, rawInput, rawDecision);
     if (existing) await tx.createVersion(slug, { ...txOpts, ...opts.history });
 
     await tx.putPage(slug, {
@@ -1364,6 +1474,7 @@ export async function importCodeFile(
       // `content` is authoritative source text (disk file, or the row's own
       // body via reindex-code): an emptied file is a deliberate clear.
     }, { ...txOpts, allowEmptyOverwrite: true });
+    await admitSourceRawProjection(tx, rawInput, rawDecision, slug);
 
     await tx.addTag(slug, 'code', txOpts);
     await tx.addTag(slug, lang, txOpts);

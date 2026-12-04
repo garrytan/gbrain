@@ -25,6 +25,7 @@ import { isWriteThroughDisabled } from '../write-through.ts';
 import { isSourceDbOnlySlug } from '../persistence/source-storage.ts';
 import { intentCarriesPurgedContent } from '../persistence/purged-intent.ts';
 import type { GoogleSourceConfig, GoogleSourceState } from './types.ts';
+import { nativeAnchorForResource, type NativeRawProof } from '../persistence/native-raw-baseline.ts';
 import type { LoopsExclusionPolicy } from './loops-exclusion.ts';
 
 /** The "my addresses" identity set: account + Gmail sendAs aliases. */
@@ -181,14 +182,18 @@ export async function importRendered(
   summary: GoogleSyncSummary,
   countedSlugs: Set<string>,
   identity: Record<string, string | readonly string[]> = {},
-): Promise<string | null> {
+  nativeRawProof?: NativeRawProof,
+): Promise<{ slug: string; held: boolean } | null> {
   markdown = connectorRender(markdown, { path: relPath, account: deps.cfg.account, ...identity });
-  const slug = slugifyPath(relPath);
+  const [source] = nativeRawProof ? await deps.engine.executeRaw<{ incarnation: string }>(
+    'SELECT incarnation FROM sources WHERE id=$1', [deps.sourceId]) : [];
+  const anchor = source && nativeRawProof ? await nativeAnchorForResource(deps.engine, deps.sourceId, source.incarnation, nativeRawProof.resource) : null;
+  const slug = anchor?.slug ?? slugifyPath(relPath);
   const [labels] = await deps.engine.executeRaw<{ type: string; frontmatter: unknown }>(
     'SELECT type, frontmatter FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL', [deps.sourceId, slug]);
   if (labels && isPrivatePage(labels)) markdown = withPrivateVisibility(markdown);
   if (deps.managed) {
-    const result = await deps.managed.importMarkdown(relPath, markdown);
+    const result = await deps.managed.importMarkdown(relPath, markdown, nativeRawProof);
     if (result.purged) return null;
     if (result.status === 'imported') {
       summary.pagesAffected.push(result.slug);
@@ -198,9 +203,9 @@ export async function importRendered(
         countedSlugs.add(result.slug);
       }
     }
-    return result.slug;
+    return { slug: result.slug, held: !!result.projectionHold };
   }
-  const filePath = join(deps.cfg.dir, relPath);
+  const filePath = join(deps.cfg.dir, anchor?.origin ?? relPath);
   assertContained(deps.cfg.dir, filePath);
   const existing = await deps.engine.getPage(slug, { sourceId: deps.sourceId });
   if (existing) assertInlineBody(existing, 'Google connector materialization');
@@ -210,7 +215,7 @@ export async function importRendered(
     deps.log(`[google] skipped ${slug}: its content matches a page purge tombstone; the rest of the sync continues. To let it back in: gbrain pages unpurge ${slug}`);
     return null;
   }
-  const databaseOnly = await isWriteThroughDisabled(deps.engine) || isSourceDbOnlySlug(deps.cfg.dir, slug, 'refuse');
+  const databaseOnly = !!anchor && anchor.origin === null || await isWriteThroughDisabled(deps.engine) || isSourceDbOnlySlug(deps.cfg.dir, slug, 'refuse');
   const guard = databaseOnly ? null : await replaceableFile(deps.engine, deps.sourceId, slug, filePath, existing ? withStoredFactsFence : undefined);
   const drift = () => new OperationError('file_database_drift',
     `${slug}: the checkout file has an edit not retained in the database, or changed during import. The file was not replaced. If the file is newer, run gbrain sync --source ${deps.sourceId}; if the database is newer, re-save its page with write-through on; if both changed, ask the user which version to keep before retrying.`,
@@ -232,12 +237,15 @@ export async function importRendered(
       ...(activePack ? { activePack } : {}),
       content_author: `${CONNECTOR_AUTHOR_PREFIX}google`,
     };
-    const result = databaseOnly
-      ? await importFromContent(deps.engine, slug, markdown, { ...opts, sourcePath: relPath, preserveGateMarkers: true, holdNoncanonicalPrivate: true })
-      : await importFile(deps.engine, tmpPath, relPath, opts);
+    const result = nativeRawProof
+      ? await importFromContent(deps.engine, slug, markdown, { ...opts, sourcePath: anchor ? anchor.origin : relPath, nativeRawProof, preserveGateMarkers: true, holdNoncanonicalPrivate: true })
+      : databaseOnly
+        ? await importFromContent(deps.engine, slug, markdown, { ...opts, sourcePath: relPath, preserveGateMarkers: true, holdNoncanonicalPrivate: true })
+        : await importFile(deps.engine, tmpPath, relPath, opts);
     if (result.status === 'error' || result.error) {
       throw new Error(result.error ?? `Import failed for ${relPath}`);
     }
+    if (result.projection_hold) return { slug: result.slug, held: true };
     if (guard?.ok) {
       const current = existsSync(filePath) ? readFileSync(filePath, 'utf8') : null;
       if (current !== guard.expectedFileBytes) throw drift();
@@ -252,7 +260,7 @@ export async function importRendered(
         countedSlugs.add(result.slug);
       }
     }
-    return result.slug;
+    return { slug: result.slug, held: !!result.projection_hold };
   } finally {
     if (!databaseOnly) rmSync(tmpPath, { force: true });
   }

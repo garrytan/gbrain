@@ -241,9 +241,11 @@ async function processThread(
     if (tier === 'none') return thread;
     markdown = applyTierFrontmatter(markdown, tier);
   }
-  const slug = await importRendered(deps, rendered.relPath, markdown, activePack, summary, countedSlugs,
-    { thread_id: thread.threadId, message_ids: thread.messages.map((m) => m.id) });
+  const imported = await importRendered(deps, rendered.relPath, markdown, activePack, summary, countedSlugs,
+    { thread_id: thread.threadId, message_ids: thread.messages.map((m) => m.id) }, thread.nativeRawProof);
+  const slug = imported?.slug ?? null;
   seen.slug = slug;
+  if (imported?.held) { deps.processedThreads.add(thread.threadId); return thread; }
   // #8644/#8938: a purged thread is neither detected nor extracted, and its grace hold is dropped, so its text does not
   // come back through open loops.
   if (slug === null) {
@@ -778,8 +780,9 @@ async function settleGraceHolds(g: GmailSweep, cutoffMs: number): Promise<'abort
   const settled = await settleDueGraceHolds({ engine: deps.engine, sourceId: deps.sourceId, state, log: deps.log, signal: deps.opts.signal,
     exclusion: deps.exclusion, processed: deps.processedThreads, refetch: async (tid) => {
       try {
-        await processThread(deps, g.gmail, tid, g.activePack, g.summary, g.countedSlugs);
-        return 'ok';
+        const seen: { thread?: GmailThreadData; held?: boolean } = {};
+        await processThread(deps, g.gmail, tid, g.activePack, g.summary, g.countedSlugs, seen);
+        return seen.held ? 'held' : 'ok';
       } catch (e) {
         if (e instanceof GoogleCursorExpiredError && e.status === 404) return 'gone';
         if (deps.managed) rethrowConnectorWriteError(e);

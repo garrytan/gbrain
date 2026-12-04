@@ -76,6 +76,10 @@ export const PROTECTED_JOB_NAMES: ReadonlySet<string> = new Set([
   // from the CLI — which sets allowProtectedSubmit for protected names itself;
   // no submit flag exists or is needed) can insert it.
   'extract-atoms-drain',
+  // Raw provenance is operator-owned authority even though capturing and
+  // binding it uses no models or embeddings. Remote jobs cannot mint it.
+  'native-raw-baseline',
+  'filesystem-lineage-bind',
 ]);
 
 /** Check a job name against the protected set. Normalizes whitespace first. */

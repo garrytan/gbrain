@@ -27,6 +27,8 @@ import { assertKnowledgePublicationAllowed } from '../shared-skills/knowledge-gu
 import { getWorktreeBinding } from './ownership.ts';
 import { hostIdFor } from './identity.ts';
 import { sha256 } from './digest.ts';
+import type { SourceRawContentProof } from './source-raw-content.ts';
+import { resolveSourceRawOriginTarget, type SourceRawOriginTarget } from './source-raw-provenance.ts';
 import { screeningPath } from './screening-paths.ts';
 import { isReservedSkillBundlePath } from '../skill-reserved-paths.ts';
 import { prepareCanonicalProjections } from './canonical-projections.ts';
@@ -49,6 +51,7 @@ export interface ManagedImportBodyRef { kind: 'input_file'; input_path: string; 
 export interface ManagedImportIntent extends Record<string, unknown> {
   kind: 'managed_file_import'; slug: string; content?: string; body_ref?: ManagedImportBodyRef; sourcePath: string; path?: string;
   inputPath: string; inputHash: string; targetHash: string | null;
+  contentRawProof?: SourceRawContentProof | null;
   ownerEpoch: string; expected_revision?: string; noEmbed: boolean; activePack?: ImportPack;
   /** #8079: a plain-directory sync's import, which never replaces a page a database-only write made (plain-directory-drift.ts). */
   plainDirectorySync?: true;
@@ -119,20 +122,24 @@ export function reservedSkillPathRefusal(path: string): OperationError | null {
     `${path} is a reserved skill path, so import skipped it. Publish skills with put_skill (CLI: gbrain put-skill) and the catalog expected_revision; skill text imported as knowledge is never published as instructions.`);
 }
 
-export function managedImportContent(sourcePath: string, bytes: Buffer, activePack?: ImportPack): { slug: string; content: string } {
+export function managedImportContent(sourcePath: string, bytes: Buffer, activePack?: ImportPack, boundSlug?: string): { slug: string; content: string } {
   managedImportPathChecks(sourcePath);
   if (isImageFilePath(sourcePath)) return { slug: sourcePath.replaceAll('\\', '/').toLowerCase(), content: bytes.toString('base64') };
   let content = bytes.toString('utf8').replace(/^\uFEFF/, '');
-  if (isCodeFilePath(sourcePath)) return { slug: slugifyCodePath(sourcePath), content };
+  if (isCodeFilePath(sourcePath)) return { slug: boundSlug ?? slugifyCodePath(sourcePath), content };
   if (!/\.mdx?$/i.test(sourcePath)) throw opError('invalid_params', 'Managed import supports Markdown, code and supported image files.',
     `${sourcePath} is not a Markdown (.md, .mdx), code or supported image file, so it was not imported. Convert it to Markdown or leave it out.`);
-  const screen = screenImportContent({ content, path: sourcePath, byteLength: bytes.length, expectedSlug: slugifyPath(sourcePath), fences: 'coordinated', holdNoncanonicalPrivate: true,
+  if (boundSlug) {
+    const conflict = parseMarkdown(content, sourcePath, { validate: true, expectedSlug: boundSlug }).errors?.find(error => error.code === 'SLUG_MISMATCH');
+    if (conflict) throw managedImportRefusal({ code: 'frontmatter_slug_conflict', key: 'slug', message: conflict.message }, sourcePath);
+  }
+  const screen = screenImportContent({ content, path: sourcePath, byteLength: bytes.length, ...(boundSlug ? {} : { expectedSlug: slugifyPath(sourcePath) }), fences: 'coordinated', holdNoncanonicalPrivate: true,
     slugConflictMessage: (found, expected) => `Frontmatter slug "${found}" does not match path-derived slug "${expected}".` });
   if (screen.status === 'refused') throw managedImportRefusal(screen.refusal, sourcePath);
   content = applyInference(sourcePath, content).content;
   const parsed = parseMarkdown(content, sourcePath, { ...(activePack ? { activePack } : {}) });
-  const expected = slugifyPath(sourcePath);
-  const slug = parsed.slug || expected;
+  const expected = boundSlug ?? slugifyPath(sourcePath);
+  const slug = boundSlug ?? (parsed.slug || expected);
   if (!slug) throw opError('invalid_params', 'The filename produces no usable slug; add a slug in frontmatter.',
     `Rename ${sourcePath} to a name with letters or digits, or add a slug: line to its frontmatter, then import again.`);
   return { slug, content };
@@ -250,13 +257,17 @@ export async function prepareManagedImportMutation(engine: BrainEngine, row: Wri
       { fix: reimportFix(p.inputPath, row.source_id) });
   };
   if (!screen) await checkPaths(engine);
-  const normalized = screen ? { slug: row.slug, content } : managedImportContent(p.sourcePath, readImportBytes(p.inputPath), p.activePack);
+  const boundOrigin = await resolveSourceRawOriginTarget(engine, row.source_id, p.sourcePath);
+  if (boundOrigin && (boundOrigin.slug !== row.slug || boundOrigin.pageId !== row.page_id)) throw opError('page_identity_changed', 'The authenticated file lineage no longer names this request.',
+    `The stopped file lineage of ${p.sourcePath} now names a different page than import request ${row.request_id} accepted for ${row.slug}, so it published nothing. Read the receipt, then import the file again.`,
+    { fix: receiptFix(row) });
+  const normalized = screen ? { slug: row.slug, content } : managedImportContent(p.sourcePath, readImportBytes(p.inputPath), p.activePack, boundOrigin?.slug);
   if (normalized.slug !== row.slug || normalized.content !== content) throw opError('source_changed', 'The frozen file identity no longer matches the import.',
     `${p.sourcePath} now normalizes to different content or slug than import request ${row.request_id} accepted for ${row.slug}, so it published nothing. Import it again to publish the current file.`,
     { fix: reimportFix(p.inputPath, row.source_id) });
   const source = { sourceId: row.source_id };
   const snapshot = await materializedSnapshot(engine, screen ? screen.snapshot : await engine.readPageSnapshot(row.slug, { ...source, includeDeleted: true }));
-  assertImportBaseSnapshot(row, p, snapshot);
+  assertImportBaseSnapshot(row, p, snapshot, boundOrigin);
   let prepared: (Omit<PreparedContentImport, 'parsedPage'> & { parsedPage?: PreparedContentImport['parsedPage'] }) | undefined;
   const prepare = async (value: NonNullable<typeof prepared>) => { prepared = value; return value.result; };
   const code = isCodeFilePath(p.sourcePath);
@@ -265,9 +276,10 @@ export async function prepareManagedImportMutation(engine: BrainEngine, row: Wri
   const result = image
     ? await importImageFile(engine, p.inputPath, p.sourcePath, { ...source, noEmbed: p.noEmbed, bytes: imageBytes, prepare })
     : code
-    ? await importCodeFile(engine, p.sourcePath, content, { ...source, noEmbed: true, prepare })
+    ? await importCodeFile(engine, p.sourcePath, content, { ...source, noEmbed: true, rawSourceSha256: p.inputHash, rawSourceContentProof: p.contentRawProof ?? null, prepare })
     : await importFromContent(engine, row.slug, content, { ...source, noEmbed: true, remote: false, preserveGateMarkers: true, prepare, fences: 'coordinated', boundedChunkWrites: true, writeGate: await ownerGateInput(engine, row, parseMarkdown(content, row.slug).frontmatter, p.sourcePath),
-      coordinated: true, existingSnapshot: snapshot, activePack: p.activePack, sourcePath: p.sourcePath, filename: basename(p.sourcePath, '.md'), allowEmptyOverwrite: true,
+      coordinated: true, existingSnapshot: snapshot, activePack: p.activePack, sourcePath: p.sourcePath, rawSourceSha256: p.inputHash, rawSourceContentProof: p.contentRawProof ?? null,
+      filename: basename(p.sourcePath, '.md'), allowEmptyOverwrite: true,
       segmentedOwner: { kind: 'import', principalKind: row.principal_kind, principalId: row.principal_id, baseRevision: snapshot?.revision ?? null } });
   if (!prepared && result.refusal?.code === 'invalid_fence') throw managedImportRefusal(result.refusal, p.sourcePath);
   if (!prepared) throw opError('invalid_params', result.error ?? 'The file could not be prepared.',
@@ -281,6 +293,13 @@ export async function prepareManagedImportMutation(engine: BrainEngine, row: Wri
   if (!image && !ready.parsedPage) throw opError('invalid_params', 'The text import lost its prepared page.',
     `Preparing ${p.sourcePath} for import request ${row.request_id} in source ${row.source_id} produced no page, so nothing was published. Read the receipt and report it to the user if importing the file again fails the same way.`,
     { fix: receiptFix(row) });
+  // Raw provenance held this file (unchanged historical bytes, or no proof of new content): nothing is rendered or
+  // projected; the preparer's own apply only records an authenticated observation, and no embedding runs.
+  if (result.projection_hold) return { observedRevision: ready.observedRevision, noop: ready.noop, contentUnchanged: ready.noop, deferEmbedding: true,
+    validate: async tx => { await checkPaths(tx); await ready.validate(tx); }, apply: async tx => {
+      await ready.apply(tx);
+      return { ...result, parsedPage: undefined, imported_file: true, source_id: row.source_id, noop: ready.noop };
+    } };
   const tags = [...new Set([...(snapshot?.tags ?? []), ...(ready.parsedPage?.tags ?? [])])].sort();
   const rendered = imageBytes ?? (code ? content : serializePageToMarkdown({
     ...(snapshot ? withoutBody(snapshot.page) : { id: 0, slug: row.slug, source_id: row.source_id, created_at: new Date(), updated_at: new Date() }), ...ready.parsedPage,
@@ -324,9 +343,9 @@ export function sameSourcePath(a: string, b: string, separator: string = sep): b
 }
 
 /** The admitted page is still the import's base: its revision, its id and the file it maps to. */
-function assertImportBaseSnapshot(row: WriteRequest, p: ManagedImportIntent, snapshot: PageSnapshot | null): void {
-  assertPageRevision(snapshot, { expectedRevision: p.expected_revision ?? null }); // null: admitted against an absent page; still a revision_conflict if one appeared (#5385)
-  if ((snapshot?.page.id ?? null) !== row.page_id || snapshot?.page.source_path && !sameSourcePath(snapshot.page.source_path, p.sourcePath)) {
+function assertImportBaseSnapshot(row: WriteRequest, p: ManagedImportIntent, snapshot: PageSnapshot | null, boundOrigin: SourceRawOriginTarget | null = null): void {
+  assertPageRevision(snapshot, { expectedRevision: p.expected_revision ?? null });
+  if ((snapshot?.page.id ?? null) !== row.page_id || (boundOrigin ? snapshot?.revision !== boundOrigin.revision : snapshot?.page.source_path && !sameSourcePath(snapshot.page.source_path, p.sourcePath))) {
     throw opError('page_identity_changed', 'The imported path no longer names the accepted page.',
       `Page ${row.slug} in source ${row.source_id} was replaced, removed, or now maps to a different file than ${p.sourcePath}, so import request ${row.request_id} published nothing. Read the page before importing the file again.`,
       { fix: readFix(`Shows which page holds ${row.slug} in source ${row.source_id} now, with its source path and revision.`,
@@ -358,10 +377,11 @@ async function prepareStreamedManagedImport(engine: BrainEngine, row: WriteReque
     `${p.sourcePath} was edited after import request ${row.request_id} was accepted, so the request published nothing. Import it again to publish the current bytes.`,
     { fix: reimportFix(p.inputPath, row.source_id) });
   const snapshot = screen ? screen.snapshot : await engine.readPageSnapshot(row.slug, { sourceId: row.source_id, includeDeleted: true });
-  assertImportBaseSnapshot(row, p, snapshot);
+  const boundOrigin = await resolveSourceRawOriginTarget(engine, row.source_id, p.sourcePath);
+  assertImportBaseSnapshot(row, p, snapshot, boundOrigin);
   let ready: StreamedPreparedImport | undefined;
   const result = await importStreamedMarkdownFile(engine, path, p.sourcePath, { sourceId: row.source_id, noEmbed: true, ...(p.activePack ? { activePack: p.activePack } : {}),
-    coordinated: { snapshot, sha256: ref.sha256, prepare: async value => { ready = value; return value.result; },
+    coordinated: { snapshot, sha256: ref.sha256, slug: row.slug, prepare: async value => { ready = value; return value.result; },
       owner: { kind: 'import', principalKind: row.principal_kind, principalId: row.principal_id, baseRevision: snapshot?.revision ?? null } } }, stat, policy);
   if (!ready) throw opError('invalid_params', result.error ?? 'The file could not be prepared.',
     `${p.sourcePath} was rejected while preparing import request ${row.request_id} for source ${row.source_id}; nothing was published. Fix the file content or frontmatter named in the message, then import it again.`,
@@ -370,6 +390,11 @@ async function prepareStreamedManagedImport(engine: BrainEngine, row: WriteReque
   if (prepared.slug !== row.slug || prepared.observedRevision !== (snapshot?.revision ?? null)) throw opError('revision_conflict', 'The import identity changed during preparation.',
     `Page ${row.slug} in source ${row.source_id} changed while import request ${row.request_id} was prepared, so it published nothing. Import ${p.sourcePath} again against the current page.`,
     { fix: reimportFix(p.inputPath, row.source_id) });
+  if (result.projection_hold) return { observedRevision: prepared.observedRevision, noop: prepared.noop, contentUnchanged: prepared.noop, deferEmbedding: true,
+    validate: async tx => { await checkPlacement(tx); await prepared.validate(tx); }, apply: async tx => {
+      await prepared.apply(tx);
+      return { ...result, imported_file: true, source_id: row.source_id, noop: prepared.noop };
+    } };
   if (p.plainDirectorySync && snapshot && !prepared.noop) await assertPlainDirectoryFileInStep(engine, row.source_id, row.source_incarnation, snapshot, p.inputPath);
   const mutation: PreparedMutation = { observedRevision: prepared.observedRevision, noop: prepared.noop,
     trust: await ownerImportTrust(engine, row, prepared.frontmatter, p.sourcePath), deferEmbedding: p.noEmbed,

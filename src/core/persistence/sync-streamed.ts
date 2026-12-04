@@ -112,14 +112,25 @@ export async function prepareManagedSyncStreamed(engine: BrainEngine, row: Write
   if (!ready) throw result.refusal ? ctx.contentRefusal(result.refusal) : refuse('invalid_params', result.error ?? 'The sync file could not be prepared.',
     `The file could not be prepared as page ${row.slug}.`);
   const prepared: StreamedPreparedImport = ready;
+  if (prepared.observedRevision !== (base?.revision ?? null)) throw refuse('revision_conflict', 'The page changed during sync preparation.',
+    `Page ${renamed?.slug ?? row.slug} changed while this sync was being prepared.`);
+  if (result.projection_hold) return { observedRevision: snapshot?.revision ?? null, noop: prepared.noop, contentUnchanged: prepared.noop, deferEmbedding: true,
+    validate: async tx => { await ctx.validate(tx); await prepared.validate(tx); }, apply: async tx => {
+      await prepared.apply(tx);
+      if (!renamed && ['same_raw_bytes', 'same_source_revision', 'same_canonical_content'].includes(result.projection_hold!)) {
+        const final = await tx.readPageSnapshot(row.slug, { sourceId: row.source_id, includeDeleted: true });
+        await ctx.releaseHold(tx);
+        if (final && !final.page.deleted_at) await recordSyncImportProvenance(tx, { ...ctx.importProvenance, page_id: Number(final.page.id), revision: final.revision,
+          disk_sha256: ref.sha256, disk_blob_oid: ref.blob_oid });
+      }
+      return { status: 'skipped', slug: row.slug, source_id: row.source_id, chunks: 0, noop: prepared.noop, imported_file: true, projection_hold: result.projection_hold };
+    } };
   // GST-2519: a streamed import cannot carry the db_only label keep (sync-prepare.ts withStoredLabels), so a file that
   // would drop a privacy label its page holds is held until the file states it.
   const kept = base && !base.page.deleted_at && isSourceDbOnlySlug(ctx.root, row.slug, 'not_db_only')
     ? storedLabelsToKeep(base.page.frontmatter as Record<string, unknown>, prepared.frontmatter as Record<string, unknown>) : [];
   if (kept.length) throw ctx.contentRefusal({ code: 'visibility_noncanonical',
     message: `Page ${row.slug} sits under a declared storage.db_only directory and holds privacy labels (${kept.join(', ')}) that ${p.sourcePath} does not state; a file this large imports without keeping them, so it is held instead of widening the page. State those labels in the file's frontmatter and commit.` });
-  if (prepared.observedRevision !== (base?.revision ?? null)) throw refuse('revision_conflict', 'The page changed during sync preparation.',
-    `Page ${renamed?.slug ?? row.slug} changed while this sync was being prepared.`);
   const source = { sourceId: row.source_id };
   const mutation: SyncPreparedMutation = { observedRevision: snapshot?.revision ?? null, importProvenance: ctx.importProvenance,
     trust: await ownerImportTrust(engine, row, prepared.frontmatter, p.sourcePath),

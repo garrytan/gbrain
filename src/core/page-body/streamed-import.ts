@@ -27,6 +27,9 @@
  *   segment); the no-op skip; identity dedup by hash (an external `id` holds);
  *   code-reference edges (per line, skipped when the body has protected
  *   regions); the read-back check and the gate receipt.
+ * - under the current-only projection policy, pass 1 also hashes ORIGINAL source body bytes (before inference or
+ *   scanner rewrites). Unchanged/metadata-only/unknown source evidence leaves historical text and its job held;
+ *   only a proven original body delta or complete-census new file admits its generation and seal atomically.
  * - holds: a registered guardrail (it reads the whole payload); a write gate
  *   that applies to the source's tier; facts or takes
  *   fences (fence normalization, withdrawal and purge preservation parse the
@@ -79,6 +82,9 @@ import { buildSegmentedProjection } from './projection.ts';
 import { prepareSegmentedBody, segmentWriteScope, utf8Prefix, type SegmentedStagingOwner } from './ingest.ts';
 import { readGarbageCollector } from './segment-blocks.ts';
 import type { JsonObject } from './types.ts';
+import { SourceRawContentHasher, type SourceRawContentProof } from '../persistence/source-raw-content.ts';
+import { admitSourceRawProjection, classifySourceRawContent, classifySourceRawImport, rawImportInput, recordSourceRawObservation,
+  resolveSourceRawOriginTarget, validateSourceRawImport, type SourceRawOriginTarget } from '../persistence/source-raw-provenance.ts';
 
 const READ_BYTES = 1024 * 1024;
 const FENCE_MARKER = /gbrain:(facts|takes):begin/;
@@ -281,13 +287,14 @@ class CodeRefLines {
  * ~230 at both with the collection).
  */
 async function scanFile(file: FileHandle, bom: number, prefix: Uint8Array, size: number, relativePath: string, opts: StreamedImportOptions, hash: Hash | null,
-  blocks: BlockDigests) {
+  blocks: BlockDigests, rawContent?: SourceRawContentHasher) {
   const scanner = new BodyScanner(relativePath, { validate: true, ...(opts.activePack ? { activePack: opts.activePack } : {}) });
   if (prefix.length) scanner.push(prefix);
   const collect = readGarbageCollector();
   let uncollected = 0;
   for await (const part of readVirtual(file, bom, new Uint8Array(0), 0, size - bom)) {
     hash?.update(part);
+    rawContent?.update(part);
     blocks.push(part);
     scanner.push(part);
     uncollected += part.length;
@@ -324,7 +331,14 @@ export async function importStreamedMarkdownFile(engine: BrainEngine, filePath: 
       error: `Path "${relativePath}" contains bracket or control characters and cannot be imported. Rename the file to import it.` };
   }
   if (!opts.coordinated) await assertUnmanagedCanonicalWriter(engine, 'direct content import', { sourceId: opts.sourceId ?? 'default' });
-  const expectedSlug = slugifyPath(relativePath);
+  const hasRawInput = !opts.content;
+  const boundOrigin = hasRawInput ? await resolveSourceRawOriginTarget(engine, opts.sourceId ?? 'default', relativePath) : null;
+  const expectedSlug = boundOrigin?.slug ?? slugifyPath(relativePath);
+  if (boundOrigin && opts.coordinated && ((opts.coordinated.slug ?? expectedSlug) !== boundOrigin.slug ||
+      opts.coordinated.snapshot?.page.id !== boundOrigin.pageId || opts.coordinated.snapshot.revision !== boundOrigin.revision)) {
+    throw opError('page_identity_changed', 'The authenticated file lineage no longer names the admitted streamed page.',
+      `${relativePath} identifies a different page or revision than this request accepted, so nothing was published. Import it again.`);
+  }
   const file = await open(assertSourceFilePath(filePath), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
   try {
     const opened = await file.stat();
@@ -335,26 +349,32 @@ export async function importStreamedMarkdownFile(engine: BrainEngine, filePath: 
     const bom = (bomBytes[0] === 0xef && bomBytes[1] === 0xbb && bomBytes[2] === 0xbf ? 3 : 0) + (opts.content?.head?.skip ?? 0);
     const prefix = opts.content?.head ? opts.content.head.bytes : opts.inferFrontmatter !== false ? await inferredPrefix(file, bom, size, relativePath) : new Uint8Array(0);
     if (!prefix) return hold(expectedSlug, size, 'frontmatter inference reads the first 20 lines, and they are not within the file head');
-    const hash = opts.coordinated ? createHash('sha256').update(bomBytes.subarray(0, bom)) : null;
+    const hash = opts.coordinated || hasRawInput ? createHash('sha256').update(bomBytes.subarray(0, bom)) : null;
+    const rawContent = hasRawInput ? new SourceRawContentHasher('markdown-frontmatter-body-v48') : undefined;
+    rawContent?.update(bomBytes.subarray(0, bom));
     const blocks = new BlockDigests();
-    const scan = await scanFile(file, bom, prefix, size, relativePath, opts, hash, blocks);
-    if (hash && hash.digest('hex') !== opts.coordinated!.sha256) throw opError('source_changed', 'The input file changed after import admission.',
+    const scan = await scanFile(file, bom, prefix, size, relativePath, opts, hash, blocks, rawContent);
+    const rawSha256 = hash?.digest('hex') ?? null;
+    if (opts.coordinated && rawSha256 !== opts.coordinated.sha256) throw opError('source_changed', 'The input file changed after import admission.',
       `${relativePath} no longer has the bytes its import request admitted, so the request published nothing. Import it again to publish the current bytes.`);
     if (scan.kind === 'frontmatter_head_unbounded') {
       return { slug: expectedSlug, status: 'skipped', chunks: 0, error: scan.message, refusal: { code: 'invalid_frontmatter', message: scan.message }, skip_reason: 'invalid_frontmatter' };
     }
     if (scan.kind === 'invalid_utf8') return hold(expectedSlug, size, `the file is not valid UTF-8 at byte ${scan.offset} (the text path decodes it lossily)`);
-    return await importScanned(engine, { file, bom, prefix, size, digests: blocks.end(), scan, relativePath, filePath, expectedSlug, stat, policy, opts });
+    return await importScanned(engine, { file, bom, prefix, size, digests: blocks.end(), scan, relativePath, filePath, expectedSlug, stat, policy, opts,
+      ...(rawContent && rawSha256 ? { raw: { sha256: rawSha256, contentProof: rawContent.digest(rawSha256), boundOrigin } } : {}) });
   } finally {
     await file.close();
   }
 }
 
 async function importScanned(engine: BrainEngine, input: { file: FileHandle; bom: number; prefix: Uint8Array; size: number; digests: readonly string[]; scan: BodyScan;
-  relativePath: string; filePath: string; expectedSlug: string; stat: { mtimeMs: number; birthtime: Date; mtime: Date }; policy: PageBodyPolicy; opts: StreamedImportOptions }): Promise<ImportResult> {
+  relativePath: string; filePath: string; expectedSlug: string; stat: { mtimeMs: number; birthtime: Date; mtime: Date }; policy: PageBodyPolicy; opts: StreamedImportOptions;
+  raw?: { sha256: string; contentProof: SourceRawContentProof | null; boundOrigin: SourceRawOriginTarget | null } }): Promise<ImportResult> {
   const { file, bom, prefix, size, digests, scan, relativePath, expectedSlug, opts } = input;
   const sourceId = opts.sourceId ?? 'default';
   const parsed = { ...scan.parsed, compiled_truth: '', timeline: '' } as ParsedMarkdown;
+  if (input.raw?.boundOrigin && typeof parsed.frontmatter.slug !== 'string') parsed.slug = expectedSlug;
   const frontmatterHold = classifyImportHold(parsed);
   if (frontmatterHold) return { slug: expectedSlug, status: 'skipped', chunks: 0, error: frontmatterHold.message, refusal: frontmatterHold, skip_reason: frontmatterHold.code };
   // #7848: a private request page privacy would not read, or a readers key page access would not read, is held; only an upload session (`content` plus `coordinated`) refuses it at its own guard.
@@ -376,6 +396,28 @@ async function importScanned(engine: BrainEngine, input: { file: FileHandle; bom
     logSlugFallback(slug, relativePath, expectedSlug ? 'normalization-equivalent identity restore' : 'path slugified empty');
   }
   slug = opts.coordinated?.slug ?? slug;
+  const existing = opts.coordinated ? opts.coordinated.snapshot?.page ?? null : await engine.getPage(slug, { sourceId, includeDeleted: true });
+  const rawInput = input.raw ? await rawImportInput(engine, sourceId, existing, relativePath, input.raw.sha256, undefined, input.raw.contentProof) : null;
+  const rawDecision = rawInput ? await classifySourceRawImport(engine, rawInput) : null;
+  const sourceContent = rawInput && rawDecision?.status === 'allowed' ? await classifySourceRawContent(engine, rawInput, rawDecision) : null;
+  const validate = async (tx: BrainEngine) => {
+    const now = await lstat(input.filePath);
+    if (now.size !== size || now.mtimeMs !== input.stat.mtimeMs) throw opError('source_changed', 'The input file changed after import preparation.',
+      `${relativePath} changed after its import request was prepared, so the request published nothing. Import it again to publish the current bytes.`);
+    if (rawInput && rawDecision) await validateSourceRawImport(tx, rawInput, rawDecision);
+  };
+  const held = async (reason: NonNullable<ImportResult['projection_hold']>, observe = false): Promise<ImportResult> => {
+    const result: ImportResult = { slug, status: 'skipped', chunks: 0, projection_hold: reason };
+    const apply = async (tx: BrainEngine) => { if (observe && rawInput && rawDecision) await recordSourceRawObservation(tx, rawInput, rawDecision); };
+    if (opts.coordinated) return opts.coordinated.prepare({ slug, observedRevision: opts.coordinated.snapshot?.revision ?? null,
+      noop: !observe, result, frontmatter: existing?.frontmatter ?? parsed.frontmatter, validate, apply });
+    await engine.transaction(async tx => { await validate(tx); await apply(tx); });
+    return result;
+  };
+  if (rawDecision?.status === 'held') return held(rawDecision.reason);
+  const rawDelta = rawDecision?.status === 'allowed' && (rawDecision.reason === 'raw_delta' || rawDecision.reason === 'upstream_delta');
+  if (rawDelta && sourceContent === 'unchanged') return held('same_canonical_content', true);
+  if (rawDelta && sourceContent !== 'changed') return held('missing_source_content_proof');
   if (hasGuardrails()) return hold(slug, size, 'a registered guardrail reads the whole payload');
   if (scan.bodyFlags.has_nul) return hold(slug, size, 'NUL bytes change the stored size the content gate measures');
   const drift = { changed: false };
@@ -394,11 +436,10 @@ async function importScanned(engine: BrainEngine, input: { file: FileHandle; bom
   const windows = await Promise.all(sample.map(from => bodyWindow(body, read, from, JUNK_SAMPLE_CHARS)));
   const disposition = await settleContentDisposition(engine, { ...parsed, compiled_truth: windows.join(''), timeline: '' },
     { slug, sourceId, stripped: false, writeGate, bodyBytes, defaultBytesBlock: input.policy.maxBytes });
-  const existing = opts.coordinated ? opts.coordinated.snapshot?.page ?? null : await engine.getPage(slug, { sourceId, includeDeleted: true });
   if (existing?.deleted_at) return hold(slug, size, 'restoring a deleted page rewrites its body through the inline writer');
   if (existing) stabilizeSafetyAssessments(parsed.frontmatter, existing.frontmatter);
   const sourceRoot = resolve(input.filePath, ...relativePath.split(/[\\/]/).map(() => '..'));
-  const collisionOwner = opts.content ? null : collidingSlugOwner(existing, slug, sourceRoot, relativePath);
+  const collisionOwner = opts.content || input.raw?.boundOrigin ? null : collidingSlugOwner(existing, slug, sourceRoot, relativePath);
   if (collisionOwner) {
     process.stderr.write(`[import] slug collision: ${relativePath} and ${collisionOwner} both map to ${slug} in source ${sourceId}; keeping ${collisionOwner}. Rename one file to import both.\n`);
     return { slug, status: 'skipped', chunks: 0, skip_reason: 'slug_collision' };
@@ -450,6 +491,7 @@ async function importScanned(engine: BrainEngine, input: { file: FileHandle; bom
   if (drift.changed || after.size !== size || after.mtimeMs !== input.stat.mtimeMs) { await abort(); return hold(slug, size, 'the file changed while it was imported (import it again)'); }
   if (fenced) { await abort(); return hold(slug, size, 'facts and takes fences are normalized and checked against withdrawals over the whole body'); }
   const hash = prepared.body.content_hash;
+  if (rawDelta && existing?.content_hash === hash) { await abort(); return held('same_canonical_content', true); }
   if (existing && !existing.deleted_at && !opts.forceRechunk && existing.content_hash === hash && existing.text_projection_revision === existing.knowledge_revision
     && isEmbedSkipped(existing.frontmatter) === isEmbedSkipped(parsed.frontmatter) && !trustMarkerChanged(existing.frontmatter, parsed.frontmatter)) {
     await abort();
@@ -473,8 +515,10 @@ async function importScanned(engine: BrainEngine, input: { file: FileHandle; bom
     content_author: opts.content_author !== undefined ? opts.content_author : opts.content?.provenance?.ingested_via ?? null };
   const refs = prepared.body.body_flags.has_protected ? [] : [...codeRefs.refs.values()];
   const apply = async (tx: BrainEngine, preimage?: PageSnapshot | null) => {
+    if (rawInput && rawDecision) await validateSourceRawImport(tx, rawInput, rawDecision);
     if (existing) await tx.createVersion(slug, preimage ? { sourceId, ...opts.history, preimage } : { sourceId, ...opts.history });
     const result = await applySegmentedBody(tx, { slug, sourceId, pageId: live?.id ?? null, prepared, meta, promotion: live?.storage === 'inline', retireMaxRows: input.policy.flipRetireMaxRows });
+    if (rawInput && rawDecision) await admitSourceRawProjection(tx, rawInput, rawDecision, slug);
     await tx.updatePageContextualRetrievalState(slug, sourceId, mode, corpusGeneration);
     await tx.pruneFrontmatterTags(slug, parsed.tags, { sourceId });
     await addPageTags(tx, result.pageId, parsed.tags, 'frontmatter');
@@ -499,11 +543,7 @@ async function importScanned(engine: BrainEngine, input: { file: FileHandle; bom
   if (opts.coordinated) {
     let applied: { pageId: number; complete: boolean } | null = null;
     return opts.coordinated.prepare({ slug, observedRevision: opts.coordinated.snapshot?.revision ?? null, noop: false, contentHash: hash, result: imported, frontmatter: parsed.frontmatter,
-      validate: async () => {
-        const now = await lstat(input.filePath);
-        if (now.size !== size || now.mtimeMs !== input.stat.mtimeMs) throw opError('source_changed', 'The input file changed after import preparation.',
-          `${relativePath} changed after its import request was prepared, so the request published nothing. Import it again to publish the current bytes.`);
-      },
+      validate,
       apply: async (tx, preimage) => {
         applied = await apply(tx, preimage);
         return { pageId: applied.pageId, sealed: applied.complete, segmented: { complete: applied.complete } };
@@ -512,6 +552,7 @@ async function importScanned(engine: BrainEngine, input: { file: FileHandle; bom
   }
   const applied = await maintenanceTransaction(engine, async tx => {
     await assertImportBase(tx, slug, sourceId, existing);
+    await validate(tx);
     return apply(tx);
   }, writeTrustOfGate(writeGate)).catch(async error => { await abort(); throw error; });
   await afterCommit(engine, applied);

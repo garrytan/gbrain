@@ -156,7 +156,7 @@ export function recordWithheldVerdict(state: GoogleSourceState, verdict: ThreadL
   for (const k of keys.sort((a, b) => record[a].last_ms - record[b].last_ms).slice(0, keys.length - WITHHELD_SENDERS_CAP)) delete record[k];
 }
 
-export type GraceRefetch = (threadId: string) => Promise<'ok' | 'gone' | 'failed'>;
+export type GraceRefetch = (threadId: string) => Promise<'ok' | 'gone' | 'failed' | 'held'>;
 
 /**
  * Settles due grace holds. Threads the sweep already processed this run were

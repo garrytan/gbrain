@@ -6,6 +6,8 @@
  * detector (loop-detect.ts) consume them. Pure data, no I/O.
  */
 
+import type { NativeRawProof } from '../persistence/native-raw-baseline.ts';
+
 export type GoogleService = 'gmail' | 'calendar' | 'contacts';
 
 export const ALL_GOOGLE_SERVICES: readonly GoogleService[] = ['gmail', 'calendar', 'contacts'];
@@ -368,6 +370,8 @@ export interface GmailThreadData {
   account: string;
   /** Chronological (oldest first). */
   messages: GmailMessageMeta[];
+  /** Original-provider proof of a full-thread read (never for metadata-only reads). */
+  nativeRawProof?: NativeRawProof;
 }
 
 export interface CalendarEventData {
@@ -389,6 +393,7 @@ export interface CalendarEventData {
   account: string;
   /** Google marks the event `private` or `confidential`: its page is `visibility: private`. */
   private?: boolean;
+  nativeRawProof?: NativeRawProof;
 }
 
 export interface ContactData {
@@ -409,6 +414,7 @@ export interface ContactData {
    */
   groups: Array<{ id: string; name: string | null }>;
   deleted: boolean;
+  nativeRawProof?: NativeRawProof;
 }
 
 /**

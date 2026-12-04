@@ -38,6 +38,7 @@ import { listTrustAllowRules } from '../trust/allow-rules.ts';
 import { readSyncContent, readSyncFile, syncGitPath, UNREADABLE_SYNC_FILE, type SyncDiscovery, type SyncEntry } from './sync-discovery.ts';
 import { pinnedWindowBlock, readBlobBytes, readBlobContents, readFilterDrivers, readPinnedBlob, readPinnedBytes, readPinnedContent, readTreeBlobs, SYNC_READ_BOUND, type MissingAttributes, type TreeBlob } from './sync-blobs.ts';
 import { screenSyncImport, type SyncImportScreenInput } from './sync-prepare.ts';
+import { resolveSourceRawOriginTarget } from './source-raw-provenance.ts';
 import { committedContentOrMissing, filterOwnedRefusal, missingAttributesRefusal, nullBytesRefusal } from './sync-entry-fault.ts';
 import type { SyncProcessingOptions } from './sync-authority.ts';
 import { gitHoldItem, readSyncHoldPolicy, readSyncImportProvenance, type GitHoldCode, type GitHoldItem, type GitHoldRecord, type PreparationStallMeta, type SyncHoldPolicy } from './sync-holds.ts';
@@ -403,6 +404,10 @@ export async function screenFrozenImport(engine: BrainEngine, input: FrozenImpor
   if (entry.renameHeld) {
     return heldEntry(entry, slug, pageId, { code: 'rename_held', reason: 'rename_source_changed', message: `${entry.path} is a rename of page ${entry.renameHeld.slug}, which changed after the rename was recorded, so the page was not moved.` }, content, blob);
   }
+  // An authenticated stopped file lineage (source-raw-provenance.ts) must name exactly the page and revision this entry froze.
+  const boundOrigin = await resolveSourceRawOriginTarget(engine, input.cursor.sourceId, entry.sourcePath);
+  if (boundOrigin && (boundOrigin.incarnation !== input.cursor.incarnation || boundOrigin.slug !== slug || boundOrigin.pageId !== pageId ||
+      !snapshot || snapshot.page.id !== boundOrigin.pageId || snapshot.revision !== boundOrigin.revision)) throw new Error('source_raw_origin_conflict');
   if (entry.legacySlugs?.length && entry.legacyIdVeto) {
     const held = heldEntry(entry, slug, pageId, { code: 'legacy_slug_conflict', reason: 'explicit_id_conflict', message: `${entry.path} imports as page ${slug}, but page ${entry.legacySlugs[0]}, which an older gbrain imported from a file of that name `
       + `and records no file, has a frontmatter id that differs from the file's, so it is a different document and sync held the file instead of taking that page over.` }, content, blob);
@@ -425,7 +430,7 @@ export async function screenFrozenImport(engine: BrainEngine, input: FrozenImpor
   // still names the hold (#6749): its message carries the path alone, and the slug-conflicts lane reports NULL_BYTES as still_invalid.
   const nul = nullBytesRefusal(entry.path, content);
   // #6188: a fence Tier 1 rewrites is admitted (publication writes the normalized file back); with fences.normalize=false it is held.
-  const screen = await screenFrozenContent(await frozenImportScreenInput(engine, { ...input, content }, run), run);
+  const screen = await screenFrozenContent({ ...await frozenImportScreenInput(engine, { ...input, content }, run), boundOrigin: !!boundOrigin }, run);
   if (nul && !(screen.status === 'refused' && screen.refusal.code === 'frontmatter_slug_conflict')) return heldEntry(entry, slug, pageId, nul, content, blob);
   if (screen.status === 'importable' && screen.fences?.fixes.length) input.onNormalized?.(screen.fences.fixes);
   if (screen.status !== 'refused') return null;
@@ -500,9 +505,11 @@ export async function dryRunScreen(engine: BrainEngine, discovery: SyncDiscovery
         && (oversize.size ?? statSync(join(discovery.root, entry.path)).size) <= policy.maxBytes) { skipped.push({ path: entry.path, code: 'page_body_segmented' }); continue; }
       const content = oversize ? null : entry.working ? bytes?.toString('utf8') ?? null : blob ? contents.get(blob.oid) ?? null : null;
       if (!oversize && content === null) { skipped.push({ path: entry.path, code: 'source_changed' }); continue; }
-      const snapshot = await engine.readPageSnapshot(entry.slug!, { sourceId: discovery.sourceId, includeDeleted: true });
+      const target = await resolveSourceRawOriginTarget(engine, discovery.sourceId, entry.sourcePath);
+      const slug = target?.slug ?? entry.slug!;
+      const snapshot = await engine.readPageSnapshot(slug, { sourceId: discovery.sourceId, includeDeleted: true });
       const lineEndingOnly = bytes !== null && content !== null && bytes.equals(Buffer.from(bytes.toString('utf8'))) && bytes.toString('utf8').replace(/\r\n/g, '\n') === content.replace(/\r\n/g, '\n');
-      const hold = await screenFrozenImport(engine, { cursor: discovery, entry, slug: entry.slug!, pageId: entry.pageId ?? null, snapshot, content,
+      const hold = await screenFrozenImport(engine, { cursor: discovery, entry, slug, pageId: target?.pageId ?? entry.pageId ?? null, snapshot, content,
         rawHash: bytes === null ? null : sha256(bytes), lineEndingOnly, blob, oversize, retryCommand,
         onNormalized: fixes => normalized.push({ path: entry.path, classes: [...new Set(fixes.map(fix => fix.class))] }) }, run);
       if (hold) held.push(gitHoldItem({ version: 1, source_id: discovery.sourceId, incarnation: discovery.incarnation, ...hold,
