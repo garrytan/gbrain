@@ -250,6 +250,11 @@ describe('soak run validation', () => {
     refused(() => checkSoakRun({ ...good, path: '.github/workflows/test.yml' }, 'soak.yml', RUN_URL), /ran \.github\/workflows\/test\.yml, not the soak workflow \.github\/workflows\/soak\.yml/);
   });
 
+  test('refuses a run of production-soak-schedule.yml while preserving historical schedule runs of production-soak.yml for backfill', () => {
+    refused(() => checkSoakRun({ ...good, path: '.github/workflows/production-soak-schedule.yml', event: 'schedule' }, 'production-soak.yml', RUN_URL), /ran \.github\/workflows\/production-soak-schedule\.yml, not the soak workflow \.github\/workflows\/production-soak\.yml/);
+    expect(() => checkSoakRun({ ...good, path: '.github/workflows/production-soak.yml', event: 'schedule' }, 'production-soak.yml', RUN_URL)).not.toThrow();
+  });
+
   test('refuses when the STABLE_SOAK_WORKFLOW variable is unset, naming where to set it', () => {
     refused(() => checkSoakRun(good, '', RUN_URL), /set the repository variable STABLE_SOAK_WORKFLOW to the soak workflow's file \(Settings → Secrets and variables → Actions → Variables\)/);
   });

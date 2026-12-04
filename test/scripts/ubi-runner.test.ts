@@ -1,5 +1,5 @@
 // ubi-runner.test.ts — scripts/ubicloud/ubi-runner.sh against a mock Ubicloud
-// API: owner-tagged VM names, the stale sweep (off unless UBI_GC_HOURS is set,
+// API: owner-tagged VM names, default standard-4 + 4h TTL-sparing stale sweep (UBI_GC_HOURS=4,
 // and never another owner's VMs), list --mine / usage, and teardown that waits
 // out in-flight creates when `up` gets SIGTERM or SIGKILL mid-provision.
 
@@ -145,7 +145,7 @@ describe("teardown waits for in-flight creates", () => {
     const t0 = Date.now();
     const up = await run(["up"], { UBI_OWNER: "t1", UBI_CREATE_GRACE: "60" });
     expect(up.code).toBe(1);
-    expect(up.stderr).toMatch(/quota refused eu-central-h1\/ubirun-t1-\S+ \(standard-16\): it needs 16 vCPUs and the project already uses 252 of 256/);
+    expect(up.stderr).toMatch(/quota refused eu-central-h1\/ubirun-t1-\S+ \(standard-4\): it needs 16 vCPUs and the project already uses 252 of 256/);
     expect(up.stderr).toMatch(/^lane2\s+2\s+32$/m);
     expect(up.stderr).toContain("create failed: vCPU quota exhausted");
     expect(Date.now() - t0).toBeLessThan(15_000);
@@ -166,35 +166,62 @@ describe("stale sweep and ownership", () => {
     { name: "prod-db", size: "standard-2" },
   ];
 
-  it("up never sweeps when UBI_GC_HOURS is unset", async () => {
-    const api = serve({ seed });
+  it("up defaults to standard-4 and UBI_GC_HOURS=4 (sweeping stale TTL-less/expired VMs while sparing unexpired TTL VMs), and UBI_GC_HOURS=0 disables sweep", async () => {
+    const liveSoak = `ubirun-t1-${OLD}-soak0001-t15`;
+    const expiredTtl = `ubirun-t1-${OLD}-exp00001-t2`;
+    const api = serve({
+      seed: [...seed, { name: liveSoak, size: "standard-8" }, { name: expiredTtl, size: "standard-4" }],
+    });
     const proc = spawnRunner(["up"], { UBI_OWNER: "t1" });
     const name = (await waitForEvent(api, /^created /)).split(" ")[1]!;
+    expect(api.vms.get(name)?.size).toBe("standard-4");
     proc.kill("SIGTERM");
     await proc.exited;
-    expect(api.events.filter((e) => e.startsWith("destroy "))).toEqual([`destroy ${name}`]);
-    expect(api.vms.size).toBe(seed.length);
+    expect(api.events.filter((e) => e.startsWith("destroy ")).sort()).toEqual([
+      `destroy ubirun-t1-${OLD}-aaaaaaaa`,
+      `destroy ${expiredTtl}`,
+      `destroy ${name}`,
+    ].sort());
+    // Unexpired -t15 VM must be spared even though it is 5h old (> 4h default).
+    expect(api.vms.has(liveSoak)).toBe(true);
+    expect(api.vms.has(`ubirun-other-${OLD}-cccccccc`)).toBe(true);
+
+    // UBI_GC_HOURS=0 disables the pre-up sweep cleanly.
+    mock?.stop();
+    const api0 = serve({ seed });
+    const proc0 = spawnRunner(["up"], { UBI_OWNER: "t1", UBI_GC_HOURS: "0" });
+    const name0 = (await waitForEvent(api0, /^created /)).split(" ")[1]!;
+    proc0.kill("SIGTERM");
+    await proc0.exited;
+    expect(api0.events.filter((e) => e.startsWith("destroy "))).toEqual([`destroy ${name0}`]);
+    expect(api0.vms.size).toBe(seed.length);
   });
 
-  it("with UBI_GC_HOURS set, up sweeps only the caller's own stale VMs", async () => {
+  it("with UBI_GC_HOURS set, up sweeps only the caller's own stale VMs and never another owner's VM even if a local state dir exists", async () => {
     const api = serve({ seed });
+    const other = `ubirun-other-${OLD}-cccccccc`;
+    execFileSync("mkdir", ["-p", join(dir, "state", other)]);
+    writeFileSync(join(dir, "state", other, "env"), `NAME=${other}\nLOCATION=eu-central-h1\n`);
     const proc = spawnRunner(["up"], { UBI_OWNER: "t1", UBI_GC_HOURS: "1" });
     const name = (await waitForEvent(api, /^created /)).split(" ")[1]!;
     proc.kill("SIGTERM");
     await proc.exited;
     expect(api.events.filter((e) => e.startsWith("destroy "))).toEqual([`destroy ubirun-t1-${OLD}-aaaaaaaa`, `destroy ${name}`]);
+    expect(api.vms.has(other)).toBe(true);
     expect([...api.vms.keys()].sort()).toEqual(seed.slice(1).map((s) => s.name).sort());
   });
 
-  it("gc HOURS destroys only the caller's VMs older than HOURS; without HOURS it destroys nothing", async () => {
-    const api = serve({ seed });
-    const none = await run(["gc"], { UBI_OWNER: "t1" });
+  it("gc defaults to 4h, destroys only the caller's stale VMs (sparing unexpired TTL VMs), and gc 0 destroys nothing", async () => {
+    const liveSoak = `ubirun-t1-${OLD}-soak0002-t15`;
+    const api = serve({ seed: [...seed, { name: liveSoak, size: "standard-8" }] });
+    const none = await run(["gc", "0"], { UBI_OWNER: "t1" });
     expect(none.code).toBe(0);
     expect(none.stderr).toContain("gc: no sweep");
     expect(api.events).toEqual([]);
-    const gc = await run(["gc", "1"], { UBI_OWNER: "t1" });
+    const gc = await run(["gc"], { UBI_OWNER: "t1" });
     expect(gc.code).toBe(0);
     expect(api.events).toEqual([`destroy ubirun-t1-${OLD}-aaaaaaaa`, `removed ubirun-t1-${OLD}-aaaaaaaa`]);
+    expect(api.vms.has(liveSoak)).toBe(true);
   });
 
   it("list --mine and gc also cover VMs this machine created under another owner tag", async () => {
