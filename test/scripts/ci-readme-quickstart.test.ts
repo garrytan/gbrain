@@ -1,8 +1,9 @@
 /**
  * scripts/ci-readme-quickstart.ts + .github/workflows/readme-quickstart.yml:
- * verifies README quick-start block extraction, clean keyless environment
- * construction, fail-closed assertions for cited search hits and typed graph
- * edges, and end-to-end runner behavior against a lightweight CLI stub.
+ * verifies README quick-start block extraction, strict shell-metacharacter
+ * rejection, clean keyless environment construction, fail-closed assertions for
+ * cited search hits and typed graph edges, and end-to-end runner behavior
+ * against a lightweight CLI stub.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -10,6 +11,7 @@ import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import { load as loadYaml } from 'js-yaml';
 import {
+  DEFAULT_COMMAND_TIMEOUT_MS,
   assertCitedSearchHit,
   assertKeylessEnv,
   assertTypedGraphEdge,
@@ -18,6 +20,8 @@ import {
   renderQuickstartCommand,
   runReadmeQuickstart,
   splitShellComment,
+  tokenizeGbrainCommand,
+  writeQuickstartNotes,
 } from '../../scripts/ci-readme-quickstart.ts';
 
 const ROOT = resolve(import.meta.dir, '../..');
@@ -130,21 +134,77 @@ describe('extractReadmeQuickstart', () => {
     ).toThrow(/does not link to target slug/);
   });
 
-  test('extracts search query even when boolean flags precede the query term', () => {
+  test('rejects shell metacharacters, command substitutions, and redirections in README commands', () => {
+    const maliciousVariants = [
+      'gbrain --version; echo pwned',
+      'gbrain --version | cat',
+      'gbrain setup claude-code || true',
+      'gbrain setup claude-code && echo ok',
+      'gbrain --version &',
+      'gbrain search "$(id)"',
+      'gbrain search "`id`"',
+      'gbrain search $(id)',
+      'gbrain search `id`',
+      'gbrain search "$HOME"',
+      'gbrain search $HOME',
+      'gbrain --version > /tmp/out',
+      'gbrain --version 2>&1',
+      'gbrain import < /etc/passwd',
+      'gbrain import <<EOF',
+      'gbrain (subshell)',
+      'gbrain --version\necho pwned',
+    ];
+
+    for (const cmd of maliciousVariants) {
+      expect(() => tokenizeGbrainCommand(cmd), `expected reject for: ${cmd}`).toThrow();
+      if (!cmd.includes('\n')) {
+        expect(
+          () => extractReadmeQuickstart(VALID_README.replace('gbrain --version', cmd)),
+          `expected extractReadmeQuickstart reject for: ${cmd}`,
+        ).toThrow();
+      }
+    }
+  });
+
+  test('extracts search query and target slug cleanly across boolean and valued flags without flag-value fallback', () => {
     const withBoolFlag = VALID_README.replace('gbrain search "pricing"', 'gbrain search --json "pricing"');
-    const spec = extractReadmeQuickstart(withBoolFlag);
-    expect(spec.searchQuery).toBe('pricing');
+    expect(extractReadmeQuickstart(withBoolFlag).searchQuery).toBe('pricing');
+
+    const withValuedFlag = VALID_README.replace(
+      'gbrain search "pricing"',
+      'gbrain search --source default --limit 5 "pricing"',
+    );
+    expect(extractReadmeQuickstart(withValuedFlag).searchQuery).toBe('pricing');
+
+    const missingPositional = VALID_README.replace('gbrain search "pricing"', 'gbrain search --source default');
+    expect(() => extractReadmeQuickstart(missingPositional)).toThrow(/Could not extract search query term/);
+
+    const searchModesOnly = VALID_README.replace('gbrain search "pricing"', 'gbrain search modes');
+    expect(() => extractReadmeQuickstart(searchModesOnly)).toThrow(/missing a "gbrain search"/);
+
+    const valuedBacklinksFlag = VALID_README.replace(
+      'gbrain backlinks <slug>    # typed incoming links (e.g. companies/acme)',
+      'gbrain backlinks --source default <slug>    # typed incoming links (e.g. companies/acme)',
+    );
+    expect(extractReadmeQuickstart(valuedBacklinksFlag).targetSlug).toBe('companies/acme');
   });
 });
 
 describe('renderQuickstartCommand and clean env', () => {
-  test('quotes paths with spaces and fails on unresolved placeholders', () => {
+  test('substitutes placeholders at argv token level, supports quoted placeholders, and fails on unresolved placeholders', () => {
     const rendered = renderQuickstartCommand('gbrain import <path-to-markdown-folder> --no-embed   # keep <ignored>', {
       notesDir: '/tmp/my notes/dir',
       targetSlug: 'companies/acme',
     });
+    expect(rendered.args).toEqual(['import', '/tmp/my notes/dir', '--no-embed']);
     expect(rendered.codeWithoutComment).toBe("gbrain import '/tmp/my notes/dir' --no-embed");
     expect(rendered.executableLine).toBe("gbrain import '/tmp/my notes/dir' --no-embed # keep <ignored>");
+
+    const quotedPlaceholder = renderQuickstartCommand('gbrain import "<path-to-markdown-folder>" --no-embed', {
+      notesDir: '/tmp/my notes/dir',
+      targetSlug: 'companies/acme',
+    });
+    expect(quotedPlaceholder.args).toEqual(['import', '/tmp/my notes/dir', '--no-embed']);
 
     expect(() =>
       renderQuickstartCommand('gbrain get <unknown-arg>', {
@@ -161,7 +221,7 @@ describe('renderQuickstartCommand and clean env', () => {
     });
   });
 
-  test('buildCleanEnv produces a strictly keyless environment and assertKeylessEnv fails on leaked keys', () => {
+  test('buildCleanEnv produces a strictly keyless environment and assertKeylessEnv fails on leaked provider/DB vars', () => {
     const env = buildCleanEnv({
       cleanHome: '/tmp/clean-home',
       binDir: '/tmp/bin',
@@ -177,7 +237,20 @@ describe('renderQuickstartCommand and clean env', () => {
 
     expect(() => assertKeylessEnv({ ...env, OPENAI_API_KEY: 'sk-test' })).toThrow(/OPENAI_API_KEY/);
     expect(() => assertKeylessEnv({ ...env, DATABASE_URL: 'postgres://localhost/db' })).toThrow(/DATABASE_URL/);
+    expect(() => assertKeylessEnv({ ...env, OLLAMA_BASE_URL: 'http://127.0.0.1:11434' })).toThrow(/OLLAMA_BASE_URL/);
+    expect(() => assertKeylessEnv({ ...env, GBRAIN_EMBEDDING_MODEL: 'openai:text-embedding-3-small' })).toThrow(
+      /GBRAIN_EMBEDDING_MODEL/,
+    );
+    expect(() => assertKeylessEnv({ ...env, PGHOST: 'localhost' })).toThrow(/PGHOST/);
     expect(() => assertKeylessEnv({ ...env, GBRAIN_HOME: '/tmp/other' })).toThrow(/HOME === GBRAIN_HOME/);
+  });
+
+  test('writeQuickstartNotes refuses target slugs that collide with generated person or meeting notes', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-qs-notes-'));
+    tempDirs.push(dir);
+    const spec = extractReadmeQuickstart(VALID_README);
+    expect(() => writeQuickstartNotes(dir, { ...spec, targetSlug: 'people/alice' })).toThrow(/collides/);
+    expect(() => writeQuickstartNotes(dir, { ...spec, targetSlug: 'meetings/2026-04-22-pricing' })).toThrow(/collides/);
   });
 });
 
@@ -194,19 +267,27 @@ describe('assertCitedSearchHit (fail-closed)', () => {
   };
   const goodLiteral = '[1.0300] [default] meetings/2026-04-22-pricing -- Met with [[people/alice]] on enterprise pricing';
 
-  test('accepts a valid cited hit from imported notes', () => {
+  test('accepts a valid cited hit from imported notes and returns the hit confirmed in literal stdout', () => {
+    const secondHit = {
+      ...goodHit,
+      slug: 'companies/acme',
+      chunk_text: 'Acme evaluating enterprise pricing.',
+      score: 0.9,
+      chunk_id: 5,
+      delivered: { chunk_ids: [5] },
+    };
     const hit = assertCitedSearchHit({
-      literalStdout: goodLiteral,
-      jsonStdout: JSON.stringify([goodHit]),
+      literalStdout: '[0.9000] [default] companies/acme -- Acme evaluating enterprise pricing.',
+      jsonStdout: JSON.stringify([goodHit, secondHit]),
       importedSlugs,
       searchQuery: 'pricing',
     });
-    expect(hit.slug).toBe('meetings/2026-04-22-pricing');
+    expect(hit.slug).toBe('companies/acme');
     expect(hit.source_id).toBe('default');
-    expect(hit.chunk_ids).toEqual([2]);
+    expect(hit.chunk_ids).toEqual([5]);
   });
 
-  test('rejects empty hits, unimported slugs, missing excerpts, stale hits, missing citations, or uncited literal output', () => {
+  test('rejects empty hits, unimported slugs, missing excerpts, boolean or held-file object stale hits, missing citations, or uncited literal output', () => {
     expect(() =>
       assertCitedSearchHit({ literalStdout: goodLiteral, jsonStdout: '[]', importedSlugs, searchQuery: 'pricing' }),
     ).toThrow(/returned 0 hits/);
@@ -242,6 +323,17 @@ describe('assertCitedSearchHit (fail-closed)', () => {
       assertCitedSearchHit({
         literalStdout: goodLiteral,
         jsonStdout: JSON.stringify([{ ...goodHit, stale: true }]),
+        importedSlugs,
+        searchQuery: 'pricing',
+      }),
+    ).toThrow(/No cited search hit/);
+
+    expect(() =>
+      assertCitedSearchHit({
+        literalStdout: goodLiteral,
+        jsonStdout: JSON.stringify([
+          { ...goodHit, stale: { held_since: '2026-04-22T00:00:00Z', last_indexed_revision: null } },
+        ]),
         importedSlugs,
         searchQuery: 'pricing',
       }),
@@ -288,20 +380,6 @@ describe('assertTypedGraphEdge (fail-closed)', () => {
     expect(edge.link_type).toBe('works_at');
   });
 
-  test('supports outgoing direction for gbrain links commands', () => {
-    const json = JSON.stringify([typedEdge]);
-    const edge = assertTypedGraphEdge({
-      literalStdout: json,
-      jsonStdout: json,
-      importedSlugs,
-      targetSlug: 'people/alice',
-      direction: 'out',
-    });
-    expect(edge.from_slug).toBe('people/alice');
-    expect(edge.to_slug).toBe('companies/acme');
-    expect(edge.link_type).toBe('works_at');
-  });
-
   test('rejects empty backlinks, untyped mentions-only edges, wrong targets, and missing literal output', () => {
     expect(() =>
       assertTypedGraphEdge({ literalStdout: '[]', jsonStdout: '[]', importedSlugs, targetSlug: 'companies/acme' }),
@@ -339,7 +417,9 @@ describe('assertTypedGraphEdge (fail-closed)', () => {
 });
 
 describe('runReadmeQuickstart end-to-end smoke (stubbed CLI)', () => {
-  function makeStubCli(mode: 'pass' | 'no-search-hit' | 'untyped-edge-only' | 'setup-fail'): string {
+  function makeStubCli(
+    mode: 'pass' | 'no-search-hit' | 'untyped-edge-only' | 'setup-fail' | 'setup-missing-mcp',
+  ): string {
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-qs-stub-'));
     tempDirs.push(dir);
     const stubPath = join(dir, 'stub-gbrain');
@@ -377,6 +457,18 @@ describe('runReadmeQuickstart end-to-end smoke (stubbed CLI)', () => {
             },
           ]);
 
+    const setupBlock =
+      mode === 'setup-fail'
+        ? '    echo "setup failed" >&2; exit 1'
+        : mode === 'setup-missing-mcp'
+          ? '    mkdir -p "$HOME/.gbrain" && echo "Brain ready without MCP config"'
+          : [
+              '    mkdir -p "$HOME/.gbrain" "$HOME/.claude"',
+              `    printf '{"mcpServers":{"gbrain":{"command":"/bin/gbrain"}}}\n' > "$HOME/.claude.json"`,
+              `    printf '{"hooks":{"SessionStart":[]}}\n' > "$HOME/.claude/settings.json"`,
+              '    echo "Brain ready"',
+            ].join('\n');
+
     writeFileSync(
       stubPath,
       [
@@ -389,7 +481,7 @@ describe('runReadmeQuickstart end-to-end smoke (stubbed CLI)', () => {
         '    echo "gbrain 0.60.999.0"',
         '    ;;',
         '  setup)',
-        mode === 'setup-fail' ? '    echo "setup failed" >&2; exit 1' : '    mkdir -p "$HOME/.gbrain" && echo "Brain ready"',
+        setupBlock,
         '    ;;',
         '  sources)',
         '    echo "Fictional company demo: 15 pages verified."',
@@ -421,7 +513,7 @@ describe('runReadmeQuickstart end-to-end smoke (stubbed CLI)', () => {
     return stubPath;
   }
 
-  test('passes against real README.md when cited hit and typed edge exist and cleans up temp HOME', async () => {
+  test('passes against real README.md when cited hit, typed edge, and MCP config exist and cleans up temp HOME', async () => {
     const logs: string[] = [];
     const result = await runReadmeQuickstart({
       repoRoot: ROOT,
@@ -462,6 +554,16 @@ describe('runReadmeQuickstart end-to-end smoke (stubbed CLI)', () => {
     ).rejects.toThrow(/Expected at least one typed graph edge/);
   });
 
+  test('fails closed when setup claude-code omits MCP/hook config files', async () => {
+    await expect(
+      runReadmeQuickstart({
+        repoRoot: ROOT,
+        cliExecutable: makeStubCli('setup-missing-mcp'),
+        log: () => {},
+      }),
+    ).rejects.toThrow(/Expected Claude Code MCP config/);
+  });
+
   test('resolves a relative cliExecutable path before executing in isolated workDir', async () => {
     const absStub = makeStubCli('pass');
     const relStub = relative(process.cwd(), absStub);
@@ -485,28 +587,34 @@ describe('runReadmeQuickstart end-to-end smoke (stubbed CLI)', () => {
 });
 
 describe('.github/workflows/readme-quickstart.yml contract', () => {
-  test('uses free ubuntu-latest runner, cancel-in-progress concurrency, bounded bun install, and quickstart script', () => {
+  test('uses free ubuntu-latest runner, safe master concurrency, bounded timeouts, and quickstart script', () => {
     const wfPath = join(ROOT, '.github/workflows/readme-quickstart.yml');
     const doc = loadYaml(readFileSync(wfPath, 'utf8')) as {
       name: string;
       on: Record<string, unknown>;
       permissions: Record<string, string>;
       concurrency: { group: string; 'cancel-in-progress': boolean };
-      jobs: Record<string, { 'runs-on': string; 'timeout-minutes': number; steps: Array<{ run?: string; 'timeout-minutes'?: number }> }>;
+      jobs: Record<
+        string,
+        { 'runs-on': string; 'timeout-minutes': number; steps: Array<{ run?: string; 'timeout-minutes'?: number }> }
+      >;
     };
 
     expect(doc.permissions).toEqual({ contents: 'read' });
     expect(doc.concurrency['cancel-in-progress']).toBe(true);
+    expect(doc.concurrency.group).toContain("github.event_name == 'push' && github.sha");
     expect(Object.keys(doc.on).sort()).toEqual(['pull_request', 'push', 'workflow_dispatch']);
 
     const job = doc.jobs['readme-quickstart']!;
     expect(job['runs-on']).toBe('ubuntu-latest');
-    expect(job['timeout-minutes']).toBeGreaterThan(0);
+    const stepTimeoutSum = job.steps.reduce((sum, step) => sum + (step['timeout-minutes'] ?? 0), 0);
+    expect(job['timeout-minutes']).toBeGreaterThan(stepTimeoutSum);
 
     const installStep = job.steps.find((s) => s.run?.includes('scripts/ci-bun-install.ts'));
     expect(installStep?.['timeout-minutes']).toBe(8);
 
     const runStep = job.steps.find((s) => s.run?.trim() === 'bun scripts/ci-readme-quickstart.ts');
     expect(runStep).toBeDefined();
+    expect(runStep!['timeout-minutes']! * 60_000).toBeGreaterThanOrEqual(DEFAULT_COMMAND_TIMEOUT_MS * 8);
   });
 });

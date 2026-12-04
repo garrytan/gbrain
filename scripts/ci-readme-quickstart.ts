@@ -4,13 +4,15 @@
  * README.md in a clean, keyless temporary HOME + GBRAIN_HOME against this
  * checkout's CLI and asserts:
  *   1. Every documented self-hosted quick-start command exits 0 with zero API keys.
- *   2. Search returns at least one cited search hit from the imported notes.
- *   3. Backlinks returns at least one typed graph edge (not an untyped mention).
+ *   2. Setup writes both ~/.gbrain and Claude Code MCP/hook config files.
+ *   3. Search returns at least one fresh cited search hit from the imported notes.
+ *   4. Backlinks returns at least one typed graph edge (not an untyped mention).
  *
  * Commands are parsed directly from README.md so README drift fails CI instead
- * of silently testing stale hardcoded steps. Only the global GitHub install line
- * (`bun install -g <INSTALL_PIN>`) is substituted with a local CLI shim pointing
- * at this checkout's `src/cli.ts`.
+ * of silently testing stale hardcoded steps. Every command is strictly tokenized
+ * with shell metacharacters rejected and executed directly via spawnSync with
+ * shell: false (never bash -c); only the global GitHub install line is
+ * substituted with a local CLI shim pointing at this checkout's src/cli.ts.
  */
 import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -19,11 +21,30 @@ import { dirname, join, resolve } from 'node:path';
 import { INSTALL_PIN } from '../src/core/install-ref.ts';
 
 export const DEFAULT_TARGET_SLUG = 'companies/acme';
+export const DEFAULT_COMMAND_TIMEOUT_MS = 50_000;
 export const UNTYPED_LINK_TYPES = new Set(['', 'mentions', 'mention', 'reference', 'link', 'unknown']);
 export const EXPECTED_INSTALL_COMMAND = `bun install -g ${INSTALL_PIN}`;
 const SAFE_SLUG_RE = /^[a-z0-9][a-z0-9/_-]*$/i;
+const PLACEHOLDER_TOKEN_RE = /^<[a-z][a-z0-9_-]*>(?=$|\s)/i;
 const UNRESOLVED_PLACEHOLDER_RE = /<[a-z][a-z0-9_-]*>/i;
-const FORBIDDEN_ENV_KEY_RE = /(API_KEY|ACCESS_KEY|SECRET|TOKEN|DATABASE_URL|GBRAIN_BRAIN_ID|GBRAIN_SOURCE)/i;
+const FORBIDDEN_UNQUOTED_SHELL_RE = /[;|&>`$()\n\r]/;
+const FORBIDDEN_ENV_KEY_RE =
+  /(API_KEY|ACCESS_KEY|SECRET|TOKEN|DATABASE_URL|GBRAIN_BRAIN_ID|GBRAIN_SOURCE|GBRAIN_EMBEDDING_|GBRAIN_CHAT_|OLLAMA_|LITELLM_|LMSTUDIO_|LLAMA_SERVER_|OPENROUTER_|^PG(?:HOST|PORT|USER|PASSWORD|DATABASE|PASSFILE|SERVICE)$)/i;
+
+const BOOLEAN_SEARCH_FLAGS = new Set([
+  '--json',
+  '--all-sources',
+  '--all-brains',
+  '--explain',
+  '--quiet',
+  '-q',
+  '--verbose',
+  '-v',
+  '--no-expand',
+  '--no-rerank',
+]);
+
+const BOOLEAN_BACKLINKS_FLAGS = new Set(['--json', '--quiet', '-q', '--verbose', '-v']);
 
 export interface ReadmeQuickstartSpec {
   examplePersonMarkdown: string;
@@ -34,6 +55,7 @@ export interface ReadmeQuickstartSpec {
 }
 
 export interface RenderedCommand {
+  args: string[];
   executableLine: string;
   codeWithoutComment: string;
 }
@@ -246,89 +268,162 @@ export function splitShellComment(line: string): { code: string; comment: string
   return { code: line.trimEnd(), comment: '' };
 }
 
-function tokenizeShellArgs(command: string): string[] {
+export function tokenizeGbrainCommand(
+  rawCommand: string,
+  opts: { allowPlaceholders?: boolean } = {},
+): string[] {
+  const allowPlaceholders = opts.allowPlaceholders ?? true;
+  if (rawCommand.includes('\n') || rawCommand.includes('\r')) {
+    throw new Error(`Multiline shell input is not allowed in README command: ${rawCommand}`);
+  }
+
+  const { code } = splitShellComment(rawCommand);
+  const trimmed = code.trim();
   const tokens: string[] = [];
   let current = '';
+  let hasToken = false;
   let inSingle = false;
   let inDouble = false;
   let escaped = false;
 
-  for (let i = 0; i < command.length; i++) {
-    const ch = command[i]!;
+  for (let i = 0; i < trimmed.length; i++) {
+    const ch = trimmed[i]!;
+
     if (escaped) {
+      if (inDouble && ch !== '"' && ch !== '\\' && ch !== '$' && ch !== '`') {
+        current += '\\';
+      }
       current += ch;
+      hasToken = true;
       escaped = false;
       continue;
     }
-    if (ch === '\\' && !inSingle) {
+
+    if (inSingle) {
+      if (ch === "'") {
+        inSingle = false;
+      } else {
+        current += ch;
+      }
+      hasToken = true;
+      continue;
+    }
+
+    if (inDouble) {
+      if (ch === '\\') {
+        escaped = true;
+        continue;
+      }
+      if (ch === '"') {
+        inDouble = false;
+        hasToken = true;
+        continue;
+      }
+      if (ch === '`' || ch === '$') {
+        throw new Error(`Shell expansion "${ch}" inside double quotes is not allowed in README command: ${rawCommand}`);
+      }
+      current += ch;
+      hasToken = true;
+      continue;
+    }
+
+    if (ch === '\\') {
       escaped = true;
+      hasToken = true;
       continue;
     }
-    if (ch === "'" && !inDouble) {
-      inSingle = !inSingle;
+    if (ch === "'") {
+      inSingle = true;
+      hasToken = true;
       continue;
     }
-    if (ch === '"' && !inSingle) {
-      inDouble = !inDouble;
+    if (ch === '"') {
+      inDouble = true;
+      hasToken = true;
       continue;
     }
-    if (/\s/.test(ch) && !inSingle && !inDouble) {
-      if (current.length > 0) {
+    if (/\s/.test(ch)) {
+      if (hasToken) {
         tokens.push(current);
         current = '';
+        hasToken = false;
       }
       continue;
     }
+
+    if (ch === '<') {
+      const atTokenStart = !hasToken;
+      const placeholder = allowPlaceholders && atTokenStart ? PLACEHOLDER_TOKEN_RE.exec(trimmed.slice(i)) : null;
+      if (placeholder) {
+        tokens.push(placeholder[0]!);
+        i += placeholder[0]!.length - 1;
+        continue;
+      }
+      throw new Error(`Shell redirection or metacharacter "<" is not allowed in README command: ${rawCommand}`);
+    }
+
+    if (FORBIDDEN_UNQUOTED_SHELL_RE.test(ch)) {
+      throw new Error(`Shell operator or metacharacter "${ch}" is not allowed in README command: ${rawCommand}`);
+    }
+
     current += ch;
+    hasToken = true;
   }
 
-  if (inSingle || inDouble) {
-    throw new Error(`Unterminated quote in README command: ${command}`);
+  if (escaped) {
+    throw new Error(`Trailing escape character in README command: ${rawCommand}`);
   }
-  if (current.length > 0) tokens.push(current);
+  if (inSingle || inDouble) {
+    throw new Error(`Unterminated quote in README command: ${rawCommand}`);
+  }
+  if (hasToken) tokens.push(current);
+
+  if (tokens.length === 0 || tokens[0] !== 'gbrain') {
+    throw new Error(`Unexpected non-gbrain command in README quickstart: ${rawCommand}`);
+  }
   return tokens;
 }
 
-const BOOLEAN_SEARCH_FLAGS = new Set([
-  '--json',
-  '--all-sources',
-  '--all-brains',
-  '--explain',
-  '--quiet',
-  '-q',
-  '--verbose',
-  '-v',
-  '--no-expand',
-  '--no-rerank',
-]);
+function isSearchCommandTokens(tokens: readonly string[]): boolean {
+  if (tokens[0] !== 'gbrain') return false;
+  if (tokens[1] === 'query') return true;
+  return tokens[1] === 'search' && tokens[2] !== 'modes';
+}
 
-function extractSearchQuery(searchCode: string): string {
-  const tokens = tokenizeShellArgs(searchCode);
-  let lastNonFlag = '';
+function isBacklinksCommandTokens(tokens: readonly string[]): boolean {
+  return tokens[0] === 'gbrain' && tokens[1] === 'backlinks';
+}
+
+function extractPositionalArg(
+  tokens: readonly string[],
+  booleanFlags: ReadonlySet<string>,
+): string | null {
+  let afterDoubleDash = false;
   for (let i = 2; i < tokens.length; i++) {
     const tok = tokens[i]!;
-    if (tok.startsWith('-')) {
-      if (
-        !BOOLEAN_SEARCH_FLAGS.has(tok) &&
-        !tok.includes('=') &&
-        i + 1 < tokens.length &&
-        !tokens[i + 1]!.startsWith('-')
-      ) {
-        lastNonFlag = tokens[i + 1]!.trim();
+    if (!afterDoubleDash && tok === '--') {
+      afterDoubleDash = true;
+      continue;
+    }
+    if (!afterDoubleDash && tok.startsWith('-')) {
+      if (!booleanFlags.has(tok) && !tok.includes('=') && i + 1 < tokens.length) {
         i++;
       }
       continue;
     }
     if (tok.trim().length > 0) return tok.trim();
   }
-  if (lastNonFlag) return lastNonFlag;
-  throw new Error(`Could not extract search query term from README command: ${searchCode}`);
+  return null;
 }
 
-function extractTargetSlug(backlinksLine: string): string {
-  const { code, comment } = splitShellComment(backlinksLine);
-  const tokens = tokenizeShellArgs(code);
-  const positional = tokens.slice(2).find((tok) => !tok.startsWith('-'));
+function extractSearchQuery(tokens: readonly string[], rawCommand: string): string {
+  const query = extractPositionalArg(tokens, BOOLEAN_SEARCH_FLAGS);
+  if (query) return query;
+  throw new Error(`Could not extract search query term from README command: ${rawCommand}`);
+}
+
+function extractTargetSlug(tokens: readonly string[], comment: string, rawLine: string): string {
+  const positional = extractPositionalArg(tokens, BOOLEAN_BACKLINKS_FLAGS);
 
   let slug = DEFAULT_TARGET_SLUG;
   if (positional && !UNRESOLVED_PLACEHOLDER_RE.test(positional)) {
@@ -339,7 +434,7 @@ function extractTargetSlug(backlinksLine: string): string {
   }
 
   if (!SAFE_SLUG_RE.test(slug) || slug.includes('..') || slug.startsWith('/') || slug.endsWith('/')) {
-    throw new Error(`Unsafe or invalid target slug "${slug}" parsed from README command: ${backlinksLine}`);
+    throw new Error(`Unsafe or invalid target slug "${slug}" parsed from README command: ${rawLine}`);
   }
   return slug;
 }
@@ -390,18 +485,17 @@ export function extractReadmeQuickstart(readmeText: string): ReadmeQuickstartSpe
 
   let hasSetupOrInit = false;
   let hasImport = false;
-  let searchCode: string | null = null;
-  let backlinksLine: string | null = null;
+  let searchEntry: { tokens: string[]; raw: string } | null = null;
+  let backlinksEntry: { tokens: string[]; comment: string; raw: string } | null = null;
 
   for (const raw of commands) {
-    const code = splitShellComment(raw).code.trim();
-    if (!code.startsWith('gbrain ') && code !== 'gbrain') {
-      throw new Error(`Unexpected non-gbrain command in README quickstart: ${raw}`);
-    }
-    if (/^gbrain\s+(?:setup|init)\b/.test(code)) hasSetupOrInit = true;
-    if (/^gbrain\s+import\b/.test(code)) hasImport = true;
-    if (/^gbrain\s+(?:search|query)\b/.test(code)) searchCode = code;
-    if (/^gbrain\s+(?:backlinks|links)\b/.test(code)) backlinksLine = raw;
+    const tokens = tokenizeGbrainCommand(raw, { allowPlaceholders: true });
+    const { comment } = splitShellComment(raw);
+
+    if (tokens[1] === 'setup' || tokens[1] === 'init') hasSetupOrInit = true;
+    if (tokens[1] === 'import') hasImport = true;
+    if (isSearchCommandTokens(tokens)) searchEntry = { tokens, raw };
+    if (isBacklinksCommandTokens(tokens)) backlinksEntry = { tokens, comment, raw };
   }
 
   if (!hasSetupOrInit) {
@@ -410,15 +504,15 @@ export function extractReadmeQuickstart(readmeText: string): ReadmeQuickstartSpe
   if (!hasImport) {
     throw new Error('README quickstart is missing a "gbrain import" command.');
   }
-  if (!searchCode) {
+  if (!searchEntry) {
     throw new Error('README quickstart is missing a "gbrain search" or "gbrain query" command.');
   }
-  if (!backlinksLine) {
-    throw new Error('README quickstart is missing a "gbrain backlinks" or "gbrain links" command.');
+  if (!backlinksEntry) {
+    throw new Error('README quickstart is missing a "gbrain backlinks" command.');
   }
 
-  const searchQuery = extractSearchQuery(searchCode);
-  const targetSlug = extractTargetSlug(backlinksLine);
+  const searchQuery = extractSearchQuery(searchEntry.tokens, searchEntry.raw);
+  const targetSlug = extractTargetSlug(backlinksEntry.tokens, backlinksEntry.comment, backlinksEntry.raw);
 
   if (!examplePersonMarkdown.includes(`[[${targetSlug}]]`)) {
     throw new Error(
@@ -439,23 +533,33 @@ export function shellQuote(value: string): string {
   return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
+function formatDisplayToken(token: string): string {
+  if (/^[a-zA-Z0-9._/@:=-]+$/.test(token)) return token;
+  return shellQuote(token);
+}
+
 export function renderQuickstartCommand(
   rawCommand: string,
   substitutions: { notesDir: string; targetSlug: string },
 ): RenderedCommand {
-  const { code, comment } = splitShellComment(rawCommand);
-  const renderedCode = code
-    .replaceAll('<path-to-markdown-folder>', shellQuote(substitutions.notesDir))
-    .replaceAll('<slug>', shellQuote(substitutions.targetSlug))
-    .trim();
+  const { comment } = splitShellComment(rawCommand);
+  const rawTokens = tokenizeGbrainCommand(rawCommand, { allowPlaceholders: true });
 
-  const unresolved = UNRESOLVED_PLACEHOLDER_RE.exec(renderedCode);
-  if (unresolved) {
-    throw new Error(`Unresolved placeholder "${unresolved[0]}" in README command: ${rawCommand}`);
-  }
+  const renderedTokens = rawTokens.map((tok) => {
+    const substituted = tok
+      .replaceAll('<path-to-markdown-folder>', substitutions.notesDir)
+      .replaceAll('<slug>', substitutions.targetSlug);
+    const unresolved = UNRESOLVED_PLACEHOLDER_RE.exec(substituted);
+    if (unresolved) {
+      throw new Error(`Unresolved placeholder "${unresolved[0]}" in README command: ${rawCommand}`);
+    }
+    return substituted;
+  });
 
-  const executableLine = comment ? `${renderedCode} ${comment}` : renderedCode;
-  return { executableLine, codeWithoutComment: renderedCode };
+  const args = renderedTokens.slice(1);
+  const codeWithoutComment = renderedTokens.map(formatDisplayToken).join(' ');
+  const executableLine = comment ? `${codeWithoutComment} ${comment}` : codeWithoutComment;
+  return { args, executableLine, codeWithoutComment };
 }
 
 export function buildCleanEnv(opts: {
@@ -491,6 +595,9 @@ export function assertKeylessEnv(env: Record<string, string>): void {
 export function writeQuickstartNotes(notesDir: string, spec: ReadmeQuickstartSpec): Set<string> {
   const personSlug = 'people/alice';
   const meetingSlug = 'meetings/2026-04-22-pricing';
+  if (spec.targetSlug === personSlug || spec.targetSlug === meetingSlug) {
+    throw new Error(`Target slug "${spec.targetSlug}" collides with generated quickstart note slug.`);
+  }
   const companyPath = join(notesDir, `${spec.targetSlug}.md`);
 
   mkdirSync(join(notesDir, 'people'), { recursive: true });
@@ -598,25 +705,28 @@ export function assertCitedSearchHit(opts: {
     if (!chunkText || !chunkText.toLowerCase().includes(needle)) continue;
     if (!Number.isFinite(score) || score <= 0) continue;
     if (chunkIds.length === 0) continue;
-    if (hit.stale === true) continue;
+    if (hit.stale) continue;
     cited.push({ slug, source_id: sourceId, chunk_text: chunkText, score, chunk_ids: chunkIds });
   }
 
   if (cited.length === 0) {
     const summary = hits
-      .map((h) => `slug=${String(h?.slug)} source=${String(h?.source_id)} score=${String(h?.score)} stale=${String(h?.stale)}`)
+      .map(
+        (h) =>
+          `slug=${String(h?.slug)} source=${String(h?.source_id)} score=${String(h?.score)} stale=${JSON.stringify(h?.stale)}`,
+      )
       .join('; ');
     throw new Error(`No cited search hit matched imported notes for "${searchQuery}". Observed hits: [${summary}]`);
   }
 
-  const literalCitesImported = cited.some((hit) => literalStdout.includes(hit.slug));
-  if (!literalCitesImported) {
+  const surfacedInLiteral = cited.find((hit) => literalStdout.includes(hit.slug));
+  if (!surfacedInLiteral) {
     throw new Error(
       `Literal README search output did not cite any matching imported slug (${cited.map((h) => h.slug).join(', ')}).`,
     );
   }
 
-  return cited[0]!;
+  return surfacedInLiteral;
 }
 
 function extractEdgeRecords(parsed: unknown): GraphEdgeRecord[] {
@@ -635,9 +745,8 @@ export function assertTypedGraphEdge(opts: {
   jsonStdout: string;
   importedSlugs: ReadonlySet<string>;
   targetSlug: string;
-  direction?: 'in' | 'out';
 }): TypedGraphEdge {
-  const { literalStdout, jsonStdout, importedSlugs, targetSlug, direction = 'in' } = opts;
+  const { literalStdout, jsonStdout, importedSlugs, targetSlug } = opts;
   if (!literalStdout.trim()) {
     throw new Error(`Literal README backlinks command for "${targetSlug}" produced empty stdout.`);
   }
@@ -662,11 +771,7 @@ export function assertTypedGraphEdge(opts: {
     const linkType = typeof edge.link_type === 'string' ? edge.link_type.trim() : '';
     const linkSource = typeof edge.link_source === 'string' ? edge.link_source.trim() : 'unknown';
     const context = typeof edge.context === 'string' ? edge.context.trim() : '';
-    const matchesEndpoints =
-      direction === 'out'
-        ? fromSlug === targetSlug && importedSlugs.has(toSlug)
-        : importedSlugs.has(fromSlug) && toSlug === targetSlug;
-    if (!matchesEndpoints) continue;
+    if (!importedSlugs.has(fromSlug) || toSlug !== targetSlug) continue;
     if (UNTYPED_LINK_TYPES.has(linkType.toLowerCase())) continue;
     if (!context) continue;
     typedEdges.push({
@@ -683,32 +788,76 @@ export function assertTypedGraphEdge(opts: {
       .map((e) => `${String(e?.from_slug)} --[${String(e?.link_type)}]--> ${String(e?.to_slug)} (${String(e?.link_source)})`)
       .join('; ');
     throw new Error(
-      `Expected at least one typed graph edge ${direction === 'out' ? 'from' : 'targeting'} "${targetSlug}" (not untyped mentions). Observed edges: [${summary}]`,
+      `Expected at least one typed graph edge targeting "${targetSlug}" (not untyped mentions). Observed edges: [${summary}]`,
     );
   }
 
-  const surfacedInLiteral = typedEdges.find((edge) => {
-    const peerSlug = direction === 'out' ? edge.to_slug : edge.from_slug;
-    return literalStdout.includes(peerSlug) && literalStdout.includes(edge.link_type);
-  });
+  const surfacedInLiteral = typedEdges.find(
+    (edge) => literalStdout.includes(edge.from_slug) && literalStdout.includes(edge.link_type),
+  );
   if (!surfacedInLiteral) {
     throw new Error(
-      `Literal README graph output did not include a typed edge's peer slug and link_type (${typedEdges.map((e) => `${e.from_slug}->${e.to_slug}:${e.link_type}`).join(', ')}).`,
+      `Literal README graph output did not include a typed edge's source slug and link_type (${typedEdges.map((e) => `${e.from_slug}->${e.to_slug}:${e.link_type}`).join(', ')}).`,
     );
   }
 
   return surfacedInLiteral;
 }
 
-function runShellCommand(
-  command: string,
-  opts: { cwd: string; env: Record<string, string>; timeoutMs: number },
+function assertClaudeCodeWiring(cleanHome: string, commandLabel: string): void {
+  const claudeJsonPath = join(cleanHome, '.claude.json');
+  if (!existsSync(claudeJsonPath)) {
+    throw new Error(`Expected Claude Code MCP config at ${claudeJsonPath} after "${commandLabel}".`);
+  }
+  let claudeJson: { mcpServers?: { gbrain?: { command?: unknown } } };
+  try {
+    claudeJson = JSON.parse(readFileSync(claudeJsonPath, 'utf8'));
+  } catch (err) {
+    throw new Error(`Claude Code MCP config at ${claudeJsonPath} is not valid JSON: ${String(err)}`);
+  }
+  const gbrainCmd = claudeJson?.mcpServers?.gbrain?.command;
+  if (typeof gbrainCmd !== 'string' || gbrainCmd.trim().length === 0) {
+    throw new Error(`Expected mcpServers.gbrain.command in ${claudeJsonPath} after "${commandLabel}".`);
+  }
+
+  const settingsPath = join(cleanHome, '.claude', 'settings.json');
+  if (!existsSync(settingsPath)) {
+    throw new Error(`Expected Claude Code hooks config at ${settingsPath} after "${commandLabel}".`);
+  }
+  let settingsJson: { hooks?: Record<string, unknown> };
+  try {
+    settingsJson = JSON.parse(readFileSync(settingsPath, 'utf8'));
+  } catch (err) {
+    throw new Error(`Claude Code hooks config at ${settingsPath} is not valid JSON: ${String(err)}`);
+  }
+  if (!settingsJson?.hooks || typeof settingsJson.hooks !== 'object' || Object.keys(settingsJson.hooks).length === 0) {
+    throw new Error(`Expected non-empty hooks object in ${settingsPath} after "${commandLabel}".`);
+  }
+}
+
+function hasJsonOption(args: readonly string[]): boolean {
+  const ddIdx = args.indexOf('--');
+  const optSlice = ddIdx === -1 ? args : args.slice(0, ddIdx);
+  return optSlice.includes('--json');
+}
+
+function withJsonOption(args: readonly string[]): string[] {
+  const ddIdx = args.indexOf('--');
+  if (ddIdx === -1) return [...args, '--json'];
+  return [...args.slice(0, ddIdx), '--json', ...args.slice(ddIdx)];
+}
+
+function runGbrainCommand(
+  shimPath: string,
+  args: readonly string[],
+  opts: { cwd: string; env: Record<string, string>; timeoutMs: number; label: string },
 ): { stdout: string; stderr: string; durationMs: number } {
   const started = Date.now();
-  const proc = spawnSync('bash', ['-euo', 'pipefail', '-c', command], {
+  const proc = spawnSync(shimPath, [...args], {
     cwd: opts.cwd,
     env: opts.env,
     encoding: 'utf8',
+    shell: false,
     timeout: opts.timeoutMs,
     maxBuffer: 10 * 1024 * 1024,
   });
@@ -717,17 +866,17 @@ function runShellCommand(
   if (proc.error) {
     const code = (proc.error as NodeJS.ErrnoException).code;
     throw new Error(
-      `Command failed (${code ?? proc.error.message}) after ${durationMs}ms: ${command}\nstdout:\n${proc.stdout ?? ''}\nstderr:\n${proc.stderr ?? ''}`,
+      `Command failed (${code ?? proc.error.message}) after ${durationMs}ms: ${opts.label}\nstdout:\n${proc.stdout ?? ''}\nstderr:\n${proc.stderr ?? ''}`,
     );
   }
   if (proc.signal) {
     throw new Error(
-      `Command terminated by signal ${proc.signal} after ${durationMs}ms: ${command}\nstdout:\n${proc.stdout ?? ''}\nstderr:\n${proc.stderr ?? ''}`,
+      `Command terminated by signal ${proc.signal} after ${durationMs}ms: ${opts.label}\nstdout:\n${proc.stdout ?? ''}\nstderr:\n${proc.stderr ?? ''}`,
     );
   }
   if (proc.status !== 0) {
     throw new Error(
-      `Command exited ${proc.status} after ${durationMs}ms: ${command}\nstdout:\n${proc.stdout ?? ''}\nstderr:\n${proc.stderr ?? ''}`,
+      `Command exited ${proc.status} after ${durationMs}ms: ${opts.label}\nstdout:\n${proc.stdout ?? ''}\nstderr:\n${proc.stderr ?? ''}`,
     );
   }
 
@@ -742,7 +891,7 @@ export async function runReadmeQuickstart(opts: QuickstartRunOptions = {}): Prom
   const started = Date.now();
   const repoRoot = resolve(opts.repoRoot ?? join(import.meta.dir, '..'));
   const readmePath = opts.readmePath ?? join(repoRoot, 'README.md');
-  const timeoutMs = opts.commandTimeoutMs ?? 120_000;
+  const timeoutMs = opts.commandTimeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS;
   const log = opts.log ?? ((line: string) => console.log(line));
 
   const readmeText = readFileSync(readmePath, 'utf8');
@@ -784,50 +933,67 @@ export async function runReadmeQuickstart(opts: QuickstartRunOptions = {}): Prom
     let typedEdge: TypedGraphEdge | null = null;
 
     for (const rawCommand of spec.commands) {
-      const { executableLine, codeWithoutComment } = renderQuickstartCommand(rawCommand, {
+      const { args, codeWithoutComment } = renderQuickstartCommand(rawCommand, {
         notesDir,
         targetSlug: spec.targetSlug,
       });
+      const fullTokens = ['gbrain', ...args];
       log(`[readme-quickstart] $ ${codeWithoutComment}`);
-      const res = runShellCommand(executableLine, { cwd: workDir, env: cleanEnv, timeoutMs });
+      const res = runGbrainCommand(shimPath, args, {
+        cwd: workDir,
+        env: cleanEnv,
+        timeoutMs,
+        label: codeWithoutComment,
+      });
       commandsRun.push(codeWithoutComment);
 
-      if (/^gbrain\s+--version\b/.test(codeWithoutComment)) {
+      if (args[0] === '--version') {
         if (!/^gbrain\s+\d+\.\d+\.\d+/m.test(res.stdout)) {
           throw new Error(`gbrain --version did not print a version string: ${res.stdout.trim()}`);
         }
-      } else if (/^gbrain\s+(?:setup|init)\b/.test(codeWithoutComment)) {
+      } else if (args[0] === 'setup' || args[0] === 'init') {
         const brainDir = join(cleanHome, '.gbrain');
         if (!existsSync(brainDir)) {
           throw new Error(`Expected clean HOME brain directory at ${brainDir} after "${codeWithoutComment}".`);
         }
-      } else if (/^gbrain\s+sources\s+demo\b/.test(codeWithoutComment)) {
+        if (args[0] === 'setup' && args[1] === 'claude-code' && !args.includes('--instructions-only')) {
+          assertClaudeCodeWiring(cleanHome, codeWithoutComment);
+        }
+      } else if (args[0] === 'sources' && args[1] === 'demo') {
         if (!res.stdout.includes('Sources:')) {
           throw new Error(`Expected cited Sources output from "${codeWithoutComment}", got:\n${res.stdout}`);
         }
-      } else if (/^gbrain\s+(?:search|query)\b/.test(codeWithoutComment)) {
-        const hasJsonFlag = /(?:^|\s)--json(?:\s|$)/.test(codeWithoutComment);
-        const jsonStdout = hasJsonFlag
+      } else if (isSearchCommandTokens(fullTokens)) {
+        const jsonStdout = hasJsonOption(args)
           ? res.stdout
-          : runShellCommand(`${codeWithoutComment} --json`, { cwd: workDir, env: cleanEnv, timeoutMs }).stdout;
+          : runGbrainCommand(shimPath, withJsonOption(args), {
+              cwd: workDir,
+              env: cleanEnv,
+              timeoutMs,
+              label: `${codeWithoutComment} --json`,
+            }).stdout;
+        const cmdQuery = extractSearchQuery(fullTokens, codeWithoutComment);
         citedHit = assertCitedSearchHit({
           literalStdout: res.stdout,
           jsonStdout,
           importedSlugs,
-          searchQuery: spec.searchQuery,
+          searchQuery: cmdQuery,
         });
-      } else if (/^gbrain\s+(?:backlinks|links)\b/.test(codeWithoutComment)) {
-        const hasJsonFlag = /(?:^|\s)--json(?:\s|$)/.test(codeWithoutComment);
-        const jsonStdout = hasJsonFlag
+      } else if (isBacklinksCommandTokens(fullTokens)) {
+        const jsonStdout = hasJsonOption(args)
           ? res.stdout
-          : runShellCommand(`${codeWithoutComment} --json`, { cwd: workDir, env: cleanEnv, timeoutMs }).stdout;
-        const direction = /^gbrain\s+links\b/.test(codeWithoutComment) ? 'out' : 'in';
+          : runGbrainCommand(shimPath, withJsonOption(args), {
+              cwd: workDir,
+              env: cleanEnv,
+              timeoutMs,
+              label: `${codeWithoutComment} --json`,
+            }).stdout;
+        const cmdTargetSlug = extractTargetSlug(fullTokens, '', codeWithoutComment);
         typedEdge = assertTypedGraphEdge({
           literalStdout: res.stdout,
           jsonStdout,
           importedSlugs,
-          targetSlug: spec.targetSlug,
-          direction,
+          targetSlug: cmdTargetSlug,
         });
       }
     }
