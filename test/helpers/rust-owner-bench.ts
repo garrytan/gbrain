@@ -1,5 +1,5 @@
 /**
- * Many processes on one Rust brain (docs/designs/RUST_ENGINE.md, "PR sequence" step 18). This process opens the brain
+ * Many processes on one Rust brain (internal/docs/designs/RUST_ENGINE.md, "PR sequence" step 18). This process opens the brain
  * and owns it; `clients` child processes (rust-owner-child.ts `mixed`) connect as clients of that owner and, once all
  * of them are ready, each runs `ops` operations at the same time, alternating putPage and getPage through the owner
  * socket. Used by test/rust-owner-clients.test.ts and scripts/bench-rust-owner.ts.

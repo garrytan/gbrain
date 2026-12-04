@@ -106,7 +106,7 @@ parityTest('the doctor report answers the former raw-SQL checks on every arm and
 parityTest('the timeline dedup index check reads the shape of a Postgres index', {
   methods: ['executeRaw'], requires: 'raw_sql',
 }, async (engine: BrainEngine) => {
-  // Named permanent loss (docs/designs/RUST_ENGINE.md#named-permanent-losses): idx_timeline_dedup is a Postgres unique
+  // Named permanent loss (internal/docs/designs/RUST_ENGINE.md#named-permanent-losses): idx_timeline_dedup is a Postgres unique
   // index; the Rust store keeps no SQL index (its timeline dedup is a store key), so there is no shape to read or rebuild.
   const status = await checkTimelineDedupIndex(engine);
   expect(status).toEqual({ tablePresent: true, indexPresent: true, columns: ['page_id', 'date', 'md5(summary)', 'source'], needsRepair: false });

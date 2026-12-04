@@ -16,7 +16,7 @@
  *    calls off, and whether the keyword index swap leaves search an index. The Rust engine has no SQL, so each read and write
  *    has to exist as a typed member it can implement or refuse.
  *  - Why existing coverage misses it: these statements ran through `executeRaw`, which the parity cases cannot call (D18), so
- *    no case compared them across engines (docs/research/rust-cli-executeraw-map.md).
+ *    no case compared them across engines (internal/docs/research/rust-cli-executeraw-map.md).
  *  - Seam: none for the facts, pages, takes, proposals and withdrawals, which are seeded through typed members. A write-gate
  *    receipt has no typed writer, so readPendingWriteReceipt is compared on a request with none (its text is pinned in
  *    test/facts-rest-sites-sql-pin.test.ts). Fact ids differ between arms: rows are named by fact text. Generated timestamps

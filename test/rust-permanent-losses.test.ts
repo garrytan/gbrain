@@ -1,5 +1,5 @@
 /**
- * The named permanent losses of the Rust engine (docs/designs/RUST_ENGINE.md, "Named permanent losses") name real
+ * The named permanent losses of the Rust engine (internal/docs/designs/RUST_ENGINE.md, "Named permanent losses") name real
  * parity cases, and each listed case points back to its row.
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
@@ -23,7 +23,7 @@ const PENDING = new Set(['fact-purge-sites.test.ts']);
 
 function rows(): Array<{ file: string; name: string }> {
   // test-reads-source-ok[structural]: the loss table is the documented contract, so the test reads it as written.
-  const doc = readFileSync(join(ROOT, 'docs/designs/RUST_ENGINE.md'), 'utf8');
+  const doc = readFileSync(join(ROOT, 'internal/docs/designs/RUST_ENGINE.md'), 'utf8');
   const section = doc.slice(doc.indexOf('### Named permanent losses'), doc.indexOf('### Error contract for the Rust engine'));
   return section.split('\n').filter(line => /^\| `[a-z0-9-]+\.test\.ts` \|/.test(line))
     .map(line => { const cells = line.split(' | '); return { file: cells[0]!.replace(/^\| `|`$/g, ''), name: cells[1]!.trim() }; });

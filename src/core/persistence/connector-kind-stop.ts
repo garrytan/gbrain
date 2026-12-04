@@ -1,5 +1,5 @@
 /**
- * The managed connector kinds a Rust brain does not sync yet (docs/designs/RUST_ENGINE.md row 74a). A managed GitHub
+ * The managed connector kinds a Rust brain does not sync yet (internal/docs/designs/RUST_ENGINE.md row 74a). A managed GitHub
  * connector sync runs on a Rust brain: its statements are named (engine-sql/managed-connector-statements.ts) and the Rust
  * store answers them. The other kinds (Google, meetings, Slack, iMessage, Apple Contacts) still send raw SQL at sites
  * reached only after they ask their provider for data, so without this stop a managed sync of one of them could fetch

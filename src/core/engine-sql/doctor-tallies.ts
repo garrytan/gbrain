@@ -1,6 +1,6 @@
 /**
  * Doctor tallies: counts `gbrain doctor` checks ran through `executeRaw` inside a catch that turned a Rust capability
- * refusal into a quiet zero (docs/research/rust-refusal-swallow-triage.tsv, lane 14 swap blockers), moved here with the
+ * refusal into a quiet zero (internal/docs/research/rust-refusal-swallow-triage.tsv, lane 14 swap blockers), moved here with the
  * same text. PGLite and Postgres run these exact statements; the Rust engine answers the same members from its store
  * records (rust/crates/gbrain-store/src/cli_reads/doctor_tallies.rs, rust/docs/store/cli-reads-doctor-tallies.md).
  */

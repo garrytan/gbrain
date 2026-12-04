@@ -1,5 +1,5 @@
 /**
- * The persisted run record of `gbrain engine swap --to rust --yes` (docs/designs/RUST_ENGINE.md "Swap and the way
+ * The persisted run record of `gbrain engine swap --to rust --yes` (internal/docs/designs/RUST_ENGINE.md "Swap and the way
  * back"): one JSON file per brain, 0600, replaced atomically at every state change, under
  * `<gbrain home>/.gbrain/engine-swap/<brain key>/`. `--status` reads it without opening any engine, and `--resume`
  * continues from its state. It holds no secret: paths, hashes, counts and the run's own ids.

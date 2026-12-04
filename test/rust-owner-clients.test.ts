@@ -1,5 +1,5 @@
 /**
- * Sixteen processes on one Rust brain (docs/designs/RUST_ENGINE.md, "PR sequence" step 18). This process owns the
+ * Sixteen processes on one Rust brain (internal/docs/designs/RUST_ENGINE.md, "PR sequence" step 18). This process owns the
  * brain; sixteen child processes reach it as clients and write and read at the same time through the owner socket.
  * None of them may get `rust_store_locked` or any other busy error, and every page they wrote must be in the store.
  * The test prints the throughput and the p50/p99 latency (scripts/bench-rust-owner.ts runs the same harness larger).

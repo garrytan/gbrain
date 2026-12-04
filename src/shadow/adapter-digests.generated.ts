@@ -19,7 +19,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members/foundation.ts", "b40096dc48242456b5dfcb6c0eb695ffcaa5c943ae09e31314e8a4a8589bbd9e"],
 
-  ["members/jobs.ts", "e0edda269f3dc072d6632ee22b6a3388bc6cd06bd85e6f07f305a6ff85746061"],
+  ["members/jobs.ts", "e1e4e161afb1d9b9a332d784c13f59d02032b849dfb743c2563e017caea34f05"],
 
   ["members/ledgers.ts", "2019850ef3c89f9ac7c4231f00e1dea7304eb66a7fd65002c0aa8eb762faf1ee"],
 
@@ -67,7 +67,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/calibration-profiles.ts", "83d9f19d28c258253b6a9b321a70840886e306dc9124d15ea5a7025774e7b054"],
 
-  ["store-members/catalog.ts", "5a8427f0367989111dc7dedddd347431e5ac43e2ad799911ebf6976bd863dacb"],
+  ["store-members/catalog.ts", "33857760560499846a332b3aa831ce4cb2a5e65a212da010c42063b9cccc69b0"],
 
   ["store-members/checkpoint-validation.ts", "bf71676a0caec5ce75694e2a0656e46b932d4eaefbb44cd966d8d8551a42943e"],
 

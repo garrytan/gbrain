@@ -1145,10 +1145,10 @@ addon, and refusing a missing or mismatched one, belong to the loader (below), n
   takes writes, skill writes, `extract_facts`) from a second process refuse while a jobs worker owns a Rust brain
   (reason `transactions`, nothing written); run them in the owner or with serve. Link writes from a second process
   refuse while a jobs worker owns a Rust brain (reason `owner_link_writes`, nothing sent); run them in the owner or
-  with serve. Known gaps: `docs/designs/RUST_ENGINE.md`. A dry run is not sent to the owner socket: under a ready
+  with serve. Known gaps: `internal/docs/designs/RUST_ENGINE.md`. A dry run is not sent to the owner socket: under a ready
   `gbrain serve` it goes over the serve's persistence socket as any CLI operation does, and otherwise it runs in the
   client. Limits and
-  errors: `docs/designs/RUST_ENGINE.md` ("Process model").
+  errors: `internal/docs/designs/RUST_ENGINE.md` ("Process model").
 - **SQL-only paths.** Code that only works through SQL (migrations, engine migration and graduation,
   embed backfill, page-body staging) takes the kind as `EngineKind`, narrows it with `sqlEngineKind` or
   `isRustEngineKind` (`src/core/sql-engine-kind.ts`), and refuses a Rust brain with `engine_capability_missing` reason `raw_sql` instead of treating it as Postgres. Cycle locks

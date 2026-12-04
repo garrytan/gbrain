@@ -1,6 +1,6 @@
 /**
  * Read-command statements that ran through `engine.executeRaw` from the ops
- * layer (docs/research/rust-cli-executeraw-map.md, "Read-command queries"):
+ * layer (internal/docs/research/rust-cli-executeraw-map.md, "Read-command queries"):
  * search-exact (with its held-snippet chunk reads), wanted, whois,
  * rank-entities (with its remote coverage), extraction-pending and the held
  * fence cells of a world-only fact read (eligibility/stamp.ts heldFenceLines).

@@ -11,7 +11,7 @@ texts are pinned by `test/engine-sql-caller-raw-sql-pins.test.ts`). The TypeScri
 The store writes every slug in its normal form (`validate_slug`), so on a Rust brain the doctor check finds no page stored
 under an older spelling and the preview lists nothing to move. The reads still answer the rows the SQL would. The apply's
 three writes (purge tombstones, attachments) stay raw SQL and are the typed `raw_sql` refusal: no page on a Rust brain
-reaches them (docs/designs/RUST_ENGINE.md, the slug-spelling apply row).
+reaches them (internal/docs/designs/RUST_ENGINE.md, the slug-spelling apply row).
 
 ## Served by the store
 

@@ -6,7 +6,7 @@ opt-in (`GBRAIN_RUST_CONCURRENT_WRITES=1`, default off). The fjall store is a ba
 off-by-default cargo feature `fjall`. Measured 2026-11-18 on one 8-core Linux machine with a
 network disk (one `fdatasync` takes about 3 ms).
 
-This builds on `docs/research/rust-engine/multi-user-prior-art.md`. That note recommends
+This builds on `internal/docs/research/rust-engine/multi-user-prior-art.md`. That note recommends
 FoundationDB-style optimistic transactions (OCC) with one ordered commit pipeline and group commit,
 and asks the bake-off to measure "lock wait, conflict retries, p99 at 1, 4, 16 and 64 writers".
 This note does that measurement and builds the recommended design inside `gbrain-store`.

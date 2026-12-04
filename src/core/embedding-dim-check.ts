@@ -198,7 +198,7 @@ export function embeddingMismatchMessage(opts: EmbeddingMismatchOpts): string {
     : `Refusing to silently re-template existing brain.`;
 
   if (engineKind === 'rust') {
-    // Loss "no vector-width change on Rust" (docs/designs/RUST_ENGINE.md): no command changes or keeps the width, so
+    // Loss "no vector-width change on Rust" (internal/docs/designs/RUST_ENGINE.md): no command changes or keeps the width, so
     // the recipe names none.
     return [
       header,

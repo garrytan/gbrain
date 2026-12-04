@@ -1,5 +1,5 @@
 //! The key tag registry: every one-byte tag in `src/keys.rs` is unique, every sub-tag is unique
-//! within its family, and the tag tables of docs/designs/RUST_ENGINE_INTERFACES.md ("Key layout",
+//! within its family, and the tag tables of internal/docs/designs/RUST_ENGINE_INTERFACES.md ("Key layout",
 //! "Reserved tags" and the telemetry sub-tags) name the same bytes as `keys.rs`. Two families once
 //! took the same byte in separate branches and only the merge showed it; this fails at the commit.
 //! The "Tag registry" table lists the tags claimed on branches and the reserved ones: no row may take

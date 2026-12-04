@@ -1,5 +1,5 @@
 /**
- * Owner failover on a Rust brain (docs/designs/RUST_ENGINE.md, "PR sequence" step 18). A process that owns the brain
+ * Owner failover on a Rust brain (internal/docs/designs/RUST_ENGINE.md, "PR sequence" step 18). A process that owns the brain
  * is killed with SIGKILL while it and two clients write. The clients must take the brain over within a bound: one of
  * them becomes the owner and opens the store, the other becomes its client, and every write that any process saw
  * acknowledged is still there. A write in flight when the owner died ends with `owner_unavailable`

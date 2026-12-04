@@ -1,6 +1,6 @@
 /**
  * BrainEngine parity — the sync reads that read an engine refusal as an empty answer (refusal-swallow triage,
- * docs/research/rust-refusal-swallow-triage.tsv on rust-engine/refusal-swallow-triage, owner lane 11).
+ * internal/docs/research/rust-refusal-swallow-triage.tsv on rust-engine/refusal-swallow-triage, owner lane 11).
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: each read answers the same on every engine arm: the job timing a sync job drains by

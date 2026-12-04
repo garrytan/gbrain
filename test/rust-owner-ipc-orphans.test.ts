@@ -319,7 +319,7 @@ async function gatedRollupOwner() {
 
 describe('an extract rollup add whose reply was lost (Ember ruling B, option 2)', () => {
   // Value: protects=upsertExtractRollupDay is classed on the owner socket with a read of the day's row and the note that this
-  // read cannot confirm one delta, in the advice and in docs/designs/RUST_ENGINE.md, and the socket never resends the call by
+  // read cannot confirm one delta, in the advice and in internal/docs/designs/RUST_ENGINE.md, and the socket never resends the call by
   // itself after a deadline or a cancel (one owner call, error retryable false, nothing sent again while the caller waits);
   // fails_when=the entry or its note is dropped, the advice says the call is safe to rerun, or the client replays a lost-reply
   // write (the owner then holds two calls and the day is counted twice); why_new=the member was the one the port left

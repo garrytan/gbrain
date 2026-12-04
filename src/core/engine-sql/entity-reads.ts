@@ -1,5 +1,5 @@
 /**
- * Entity and mention reads the CLI made through `engine.executeRaw` (docs/research/rust-cli-executeraw-map.md): one SQL
+ * Entity and mention reads the CLI made through `engine.executeRaw` (internal/docs/research/rust-cli-executeraw-map.md): one SQL
  * implementation for both engines, so the call sites can name a typed engine member and a Rust brain can answer them.
  * Each statement is the one its call site ran, with the same parameters; the call site keeps its own fallbacks.
  */

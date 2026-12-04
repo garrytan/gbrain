@@ -5,8 +5,8 @@
  *
  *   bun run rust:build
  *   bun scripts/rust-census/census.ts [--only cli|mcp] [--filter <substring>] [--concurrency N] [--work-dir DIR]
- *        [--out docs/research/rust-census.md] [--json docs/research/rust-census.json] [--no-member] [--composition <text>]
- *   bun scripts/rust-census/census.ts --from-json docs/research/rust-census.json   (re-render the report and packages only)
+ *        [--out internal/docs/research/rust-census.md] [--json internal/docs/research/rust-census.json] [--no-member] [--composition <text>]
+ *   bun scripts/rust-census/census.ts --from-json internal/docs/research/rust-census.json   (re-render the report and packages only)
  *  The report also counts hidden refusals: equal rows that log a refusal a fail-soft path caught (see hiddenRefusals).
  *   GBRAIN_CENSUS_PG_URL=postgres://postgres:postgres@127.0.0.1:5439/postgres  (optional Postgres arm)
  *

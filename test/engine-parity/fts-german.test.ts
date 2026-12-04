@@ -12,7 +12,7 @@
  *  - Fixture words: PGLite (Snowball 3.0) and Postgres 16 (an older Snowball) stem German differently for the
  *    feminine endings (`Lehrerin`: `lehr` on PGLite, `lehrerin` on Postgres 16) and for `-et` after some
  *    consonants (`Widget`: `widg` vs `widget`). The words here stem alike on both, so all three arms agree; the
- *    difference itself is a named known difference (docs/designs/RUST_ENGINE.md), and the Rust engine follows
+ *    difference itself is a named known difference (internal/docs/designs/RUST_ENGINE.md), and the Rust engine follows
  *    PGLite.
  *  - The page keyword members (searchKeyword and its siblings) read the keyword index, whose postings the Rust
  *    store builds with the English stemmer: under `german` they stay a named Rust stop, not covered here.

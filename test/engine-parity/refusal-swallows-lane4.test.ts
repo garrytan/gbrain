@@ -1,6 +1,6 @@
 /**
  * BrainEngine parity — two reads that a Rust brain refused and a catch turned into a quiet default (lane 8's
- * refusal-swallow triage, docs/research/rust-refusal-swallow-triage.tsv on rust-engine/refusal-swallow-triage
+ * refusal-swallow triage, internal/docs/research/rust-refusal-swallow-triage.tsv on rust-engine/refusal-swallow-triage
  * 90ca2ca775, the lane 4 swap blockers): the brain-audience heuristic's credential binding read and the facts arm's
  * fact source page read.
  *

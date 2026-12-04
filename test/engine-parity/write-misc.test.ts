@@ -17,7 +17,7 @@
  *    link policy accept a write; the rest decide the shared-skillpack screen, chronicle retirement, `access serves`,
  *    the folder rules a caller satisfies (a reader the rule does not name must stay refused) and proposal upkeep.
  *  - Why existing coverage misses it: the call sites ran these statements through `executeRaw`, which the parity cases
- *    cannot call (D18), so no case compared them across engines (docs/research/rust-put-write-path.md).
+ *    cannot call (D18), so no case compared them across engines (internal/docs/research/rust-put-write-path.md).
  *  - Seam: none. Generated values (incarnation uuids) are compared by shape, never by value. listPagesNamingReader
  *    reads the Rust store's pages, so its cases compare a real answer on every arm. Folder rules, pending prefixes and
  *    policy revisions come from the restrictFolder and seedAccessPolicy fixtures (the policy writes themselves are compared

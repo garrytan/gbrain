@@ -950,7 +950,7 @@ async function migrateConsent(engine: BrainEngine, args: string[], flags: Return
 
 /**
  * The plan and the apply read and rewrite vector columns with raw SQL. The Rust store fixes its vector width when the
- * brain is created (docs/designs/RUST_ENGINE.md loss row 48), so they refuse there before they read anything (after the
+ * brain is created (internal/docs/designs/RUST_ENGINE.md loss row 48), so they refuse there before they read anything (after the
  * flag checks, which touch no engine). The `--status` census reads only typed engine members, so it answers on Rust too.
  */
 const RUST_MIGRATION_STOP = 'migrate embeddings (the Rust store fixes its vector width at creation; plan and apply rewrite vector columns with raw SQL)';

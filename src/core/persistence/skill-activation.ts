@@ -23,7 +23,7 @@ const registrationRequired = () => opError('writer_registration_required', 'Shar
  *
  * A reviewed `expectedState` is checked again and the flag written inside one explicit transaction, so no other write
  * in this process (serve's MCP and admin requests included) lands between them. That holds because an explicit Rust
- * transaction holds the store's whole writer (docs/designs/rust-engine/multi-user-server.md, "lock skips that rely on
+ * transaction holds the store's whole writer (internal/docs/designs/rust-engine/multi-user-server.md, "lock skips that rely on
  * one writer"). Only the owning process reaches the store, so a client is refused before anything runs.
  */
 async function activateOnRust(engine: BrainEngine, options: { dryRun?: boolean; expectedState?: string }, quiescence: () => OperationError) {

@@ -1,6 +1,6 @@
 /**
  * `gbrain engine swap --to rust --yes --expect <hash>` (PR S5b): the persisted states of a swap run
- * (docs/designs/RUST_ENGINE.md "Swap and the way back"), each resumable with `--resume` and visible with `--status`:
+ * (internal/docs/designs/RUST_ENGINE.md "Swap and the way back"), each resumable with `--resume` and visible with `--status`:
  *
  *   planned -> checkpointed  write and verify an immutable recovery checkpoint of the primary;
  *   checkpointed -> fenced   drain, then the database-enforced write fence on the primary (graduation custody);
