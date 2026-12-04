@@ -4,8 +4,11 @@ name: Full CI dispatch
 # pull-request run of Test is the cheap tier, and E2E does not run on pull
 # requests. The full-ci label starts the full profile: this workflow dispatches
 # Test and E2E on the pull request's head branch, the same shape as a push to
-# master, then removes the label once both dispatches were accepted, so a later
-# push does not start a full run nobody asked for. A refused dispatch leaves the
+# master, then removes the label once both workflows are dispatched or already
+# covered on that exact head, so a later push does not start a full run nobody
+# asked for. Draft PRs are skipped, a failed cheap-tier Test run on the head
+# refuses dispatch, and an active or already-passed full-suite run on the head
+# skips duplicate dispatch for that workflow. A refused dispatch leaves the
 # label on, visibly. Add the label again at each head you want gated.
 # Applying a label needs triage access or higher, so contributors cannot start
 # it, and a fork's head branch is never dispatched. A thread can do the same by
@@ -15,7 +18,7 @@ name: Full CI dispatch
 on:
   pull_request:
     branches: [master]
-    types: [labeled, synchronize, reopened]
+    types: [labeled, synchronize, reopened, ready_for_review]
 
 permissions: {}
 
@@ -26,8 +29,8 @@ concurrency:
 jobs:
   dispatch:
     name: full-ci dispatch
-    if: ${{ github.event.pull_request.head.repo.full_name == github.repository && ((github.event.action == 'labeled' && github.event.label.name == 'full-ci') || (github.event.action != 'labeled' && contains(github.event.pull_request.labels.*.name, 'full-ci'))) }}
-    runs-on: ubicloud-standard-2-ubuntu-2404
+    if: ${{ github.event.pull_request.head.repo.full_name == github.repository && !github.event.pull_request.draft && ((github.event.action == 'labeled' && github.event.label.name == 'full-ci') || (github.event.action != 'labeled' && contains(github.event.pull_request.labels.*.name, 'full-ci'))) }}
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       actions: write
@@ -44,28 +47,98 @@ jobs:
           # A pull request labelled macos-validation runs Test's macOS cells whatever its diff (docs/ci-event-parity.md#macos-runners).
           MACOS: ${{ contains(github.event.pull_request.labels.*.name, 'macos-validation') && 'true' || 'false' }}
         run: |
+          set -euo pipefail
           current=$(gh api "repos/$REPO/commits/heads/$BRANCH" --jq .sha)
           if [ "$current" != "$HEAD_SHA" ]; then
             echo "::notice::$BRANCH moved to $current after this event; the push that moved it dispatches its own full run."
             exit 0
           fi
-          # A head branch without the macos input (older than this workflow's change) refuses it as an unexpected
-          # input; its test.yml runs every macOS cell on a dispatch, so it is dispatched without one. Any other
-          # failure fails the step rather than dropping the cells the label asked for.
-          if [ "$MACOS" = true ]; then
-            if ! dispatched=$(gh workflow run test.yml -R "$REPO" --ref "$BRANCH" -f macos=true 2>&1); then
-              case "$dispatched" in
-                *"Unexpected inputs"*)
-                  echo "::warning::$BRANCH's test.yml has no macos input; dispatched it without one (it runs every macOS cell)."
-                  gh workflow run test.yml -R "$REPO" --ref "$BRANCH" ;;
-                *) echo "$dispatched" >&2; exit 1 ;;
-              esac
+
+          # Refuse full-ci dispatch when the newest completed cheap-tier pull_request Test run on HEAD_SHA failed.
+          if cheap_json=$(gh api "repos/$REPO/actions/workflows/test.yml/runs?head_sha=$HEAD_SHA&event=pull_request&per_page=10" 2>/dev/null); then
+            cheap_line=$(printf '%s' "$cheap_json" | jq -r --arg sha "$HEAD_SHA" '[.workflow_runs[] | select(.head_sha == $sha and .status == "completed")] | sort_by(.id) | reverse | .[0] | if . then [(.id | tostring), (.conclusion // "-"), (.html_url // "-")] | map(if . == "" then "-" else . end) | join("|") else "" end')
+            if [ -n "$cheap_line" ]; then
+              IFS='|' read -r cheap_id cheap_conclusion cheap_url <<< "$cheap_line"
+              if [ "$cheap_conclusion" = "failure" ] || [ "$cheap_conclusion" = "timed_out" ]; then
+                echo "::error::Refusing full-ci dispatch on $HEAD_SHA: cheap-tier Test run $cheap_id concluded $cheap_conclusion ($cheap_url). Fix the cheap tier first."
+                exit 1
+              fi
             fi
-          else
-            gh workflow run test.yml -R "$REPO" --ref "$BRANCH"
           fi
-          gh workflow run e2e.yml -R "$REPO" --ref "$BRANCH"
-          echo "Dispatched Test (macos=$MACOS) and E2E (full profile) on $BRANCH at $HEAD_SHA." >> "$GITHUB_STEP_SUMMARY"
+
+          # Check whether a workflow already has an active or newest-passed full-profile workflow_dispatch run on HEAD_SHA.
+          # Stops at the newest completed non-diagnostic failure/timed_out run so recovery always dispatches fresh.
+          workflow_covered() {
+            local wf="$1" full_job="$2" runs_json run_id run_status run_conclusion jobs_json full_ok is_diag has_full_signal
+            runs_json=$(gh api "repos/$REPO/actions/workflows/$wf/runs?head_sha=$HEAD_SHA&event=workflow_dispatch&per_page=20" 2>/dev/null) || return 1
+            while IFS='|' read -r run_id run_status run_conclusion; do
+              [ -n "$run_id" ] && [ "$run_id" != "-" ] || continue
+              if [ "$run_status" != "completed" ]; then
+                jobs_json=$(gh api --paginate "repos/$REPO/actions/runs/$run_id/jobs?per_page=100" 2>/dev/null) || continue
+                is_diag=$(printf '%s' "$jobs_json" | jq -s --arg job "$full_job" 'any(.[].jobs[]?; ((.name == "full-suite-not-run" or .name == "Native-only result (full CI not run)" or .name == "unit-suite-not-run" or .name == "race-hunt") and .conclusion != "skipped") or (.name == $job and .conclusion == "skipped") or ($job == "full-suite" and (.name == "typecheck" or .name == "verify" or .name == "gitleaks") and .conclusion == "skipped"))')
+                if [ "$is_diag" = "true" ]; then
+                  continue
+                fi
+                has_full_signal=$(printf '%s' "$jobs_json" | jq -s --arg job "$full_job" 'any(.[].jobs[]?; .conclusion != "skipped" and (($job == "full-suite" and (.name == "full-suite" or .name == "typecheck" or .name == "verify" or .name == "gitleaks" or .name == "dependency-audit")) or ($job == "e2e-full-suite" and (.name == "e2e-full-suite" or .name == "prepare-e2e" or .name == "JSONB parity (#2339 regression guard)" or .name == "Tier 1 (Mechanical)"))))')
+                if [ "$has_full_signal" != "true" ]; then
+                  continue
+                fi
+                echo "active:$run_id:$run_status"
+                return 0
+              fi
+              case "$run_conclusion" in
+                cancelled|skipped|neutral) continue ;;
+              esac
+              jobs_json=$(gh api --paginate "repos/$REPO/actions/runs/$run_id/jobs?per_page=100" 2>/dev/null) || return 1
+              is_diag=$(printf '%s' "$jobs_json" | jq -s --arg job "$full_job" 'any(.[].jobs[]?; ((.name == "full-suite-not-run" or .name == "Native-only result (full CI not run)" or .name == "unit-suite-not-run" or .name == "race-hunt") and .conclusion != "skipped") or (.name == $job and .conclusion == "skipped") or ($job == "full-suite" and (.name == "typecheck" or .name == "verify" or .name == "gitleaks") and .conclusion == "skipped"))')
+              if [ "$is_diag" = "true" ]; then
+                continue
+              fi
+              if [ "$run_conclusion" = "success" ]; then
+                full_ok=$(printf '%s' "$jobs_json" | jq -s --arg job "$full_job" '[.[].jobs[]? | select(.name == $job and .conclusion == "success")] | length')
+                if [ "$full_ok" = "1" ]; then
+                  echo "passed:$run_id"
+                  return 0
+                fi
+                continue
+              fi
+              # Newest completed full-profile run failed or timed_out: supersede older passes and dispatch fresh.
+              return 1
+            done < <(printf '%s' "$runs_json" | jq -r --arg sha "$HEAD_SHA" '[.workflow_runs[] | select(.head_sha == $sha)] | sort_by(.id) | reverse | .[] | [(.id | tostring), (.status // "-"), (.conclusion // "-")] | map(if . == "" then "-" else . end) | join("|")')
+            return 1
+          }
+
+          test_action="dispatched"
+          if [ "$MACOS" != true ] && covered=$(workflow_covered "test.yml" "full-suite"); then
+            test_action="skipped ($covered)"
+            echo "::notice::Test already covered on $HEAD_SHA ($covered); skipping duplicate dispatch."
+          else
+            # A head branch without the macos input (older than this workflow's change) refuses it as an unexpected
+            # input; its test.yml runs every macOS cell on a dispatch, so it is dispatched without one. Any other
+            # failure fails the step rather than dropping the cells the label asked for.
+            if [ "$MACOS" = true ]; then
+              if ! dispatched=$(gh workflow run test.yml -R "$REPO" --ref "$BRANCH" -f macos=true 2>&1); then
+                case "$dispatched" in
+                  *"Unexpected inputs"*)
+                    echo "::warning::$BRANCH's test.yml has no macos input; dispatched it without one (it runs every macOS cell)."
+                    gh workflow run test.yml -R "$REPO" --ref "$BRANCH" ;;
+                  *) echo "$dispatched" >&2; exit 1 ;;
+                esac
+              fi
+            else
+              gh workflow run test.yml -R "$REPO" --ref "$BRANCH"
+            fi
+          fi
+
+          e2e_action="dispatched"
+          if covered=$(workflow_covered "e2e.yml" "e2e-full-suite"); then
+            e2e_action="skipped ($covered)"
+            echo "::notice::E2E already covered on $HEAD_SHA ($covered); skipping duplicate dispatch."
+          else
+            gh workflow run e2e.yml -R "$REPO" --ref "$BRANCH"
+          fi
+
+          echo "Full CI on $BRANCH at $HEAD_SHA: Test (macos=$MACOS) $test_action, E2E $e2e_action." >> "$GITHUB_STEP_SUMMARY"
           if ! removed=$(gh api -X DELETE "repos/$REPO/issues/$PR/labels/full-ci" --silent 2>&1); then
             case "$removed" in
               *"(HTTP 404)"*) echo "::notice::The full-ci label was already off this pull request." ;;
