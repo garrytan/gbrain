@@ -76,7 +76,7 @@ async function brain(withFactsAndNames: boolean): Promise<PGLiteEngine> {
 async function capture(engine: PGLiteEngine): Promise<Record<string, unknown>> {
   const out: Record<string, unknown> = {};
   for (const [name, args] of CALLS) {
-    const res = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () => dispatchToolCall(engine, name, args, REMOTE));
+    const res = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () => dispatchToolCall(engine, name, { ...args, include_meta: true }, REMOTE));
     // Per-call stage timings vary run to run (pinned in test/search/stage-timings-ops.test.ts); the rest is compared.
     const { timings, ...retrieval } = (res._meta?.retrieval ?? {}) as Record<string, unknown>;
     expect(timings).toBeDefined();

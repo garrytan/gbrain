@@ -83,6 +83,8 @@ CHECKS=(
   "check:orphan-modules"
   # agent contract v1 (A2): generated docs/guides/error-codes.md matches the registry
   "check:error-codes"
+  # internal/docs/designs/rust-engine/status.md matches the Rust member table and status-inputs.json
+  "check:rust-engine-status"
   # #5575 ENG-16: write-gate detector patterns are bounded and window-safe
   "check:write-gate-regex"
   # agent contract v1 scanner (B9): shrink-only per-rule baselines
@@ -141,6 +143,8 @@ CHECKS=(
   "check:system-of-record"
   "check:eval-glossary"
   "check:tool-catalog"
+  "check:cli-reference"
+  "check:tool-reference"
   "check:skills-manifest"
   # GBRA-225: skills.lock.history.json covers the lock and only grows.
   "check:skills-lock-history"
@@ -259,6 +263,8 @@ CHECKS=(
   "check:public-surface"
   # CHANGELOG.md keeps every release heading origin/master has (a cut file is refused).
   "check:changelog-headings"
+  # README.md does not grow in line count on feature PRs without an explicit readme-edit opt-in.
+  "check:readme-append"
   "check:structural-manifest"
   # Every generated artifact's freshness in one place (GBRA-47 B8); its Fix
   # line is `bun run regen:all`, the same code path that regenerates them.

@@ -208,8 +208,8 @@ const SUBCOMMAND_HELP: Record<string, string> = {
     '  whole history for secrets first; --scan-timeout gives a long history more time (default 300).',
   hooks:
     'gbrain bootstrap hooks [--harness claude-code|codex|opencode] [--repair] [--no-hooks] [--gbrain-bin <path>]\n' +
-    '                       [--seat <label> | --no-seat] [--surface verbs|starter|full] [--adopt [--name <server>]]\n' +
-    `  Register MCP (unless given: Codex --surface full, Claude Code and opencode --surface starter --advertise verbs; config mcp.default_surface_<harness> turns a harness's default; a replaced entry keeps its surface, full when unreadable) (+ per-turn hooks on Claude Code, ON by default; --no-hooks opts out).\n` +
+    '                       [--seat <label> | --no-seat] [--surface verbs|core|starter|full] [--adopt [--name <server>]]\n' +
+    `  Register MCP (unless given: Codex --surface core, Claude Code and opencode --surface starter --advertise verbs; config mcp.default_surface_<harness> turns a harness's default; a replaced entry keeps its surface, full when unreadable) (+ per-turn hooks on Claude Code, ON by default; --no-hooks opts out).\n` +
     '  --seat credits captured sessions to this agent seat (kept on re-install; --no-seat clears it; --seat off records none).\n' +
     '  --adopt (Codex): record the project .codex/config.toml server you manage yourself as the wire evidence after a passing verify; writes no config.',
   verify:
@@ -1110,7 +1110,7 @@ async function runHooks(
   // registration through anyway.
   const mcpEvenIfPlugin = rest.includes('--mcp-even-if-plugin');
   const surfaceArg = rest.includes('--surface') ? flagValue(rest, '--surface') ?? '' : undefined;
-  if (surfaceArg !== undefined && !isRegistrationSurface(surfaceArg)) { console.error(`unknown --surface '${surfaceArg}' — pass --surface verbs, starter, or full`); return 2; }
+  if (surfaceArg !== undefined && !isRegistrationSurface(surfaceArg)) { console.error(`unknown --surface '${surfaceArg}' — pass --surface verbs, core, starter, or full`); return 2; }
   const surfaceFlag = surfaceArg ?? null, { profile } = await harnessDefaultProfile(harness, loadConfigFileOnly(), { note: (n) => console.error(`note: ${n}`), probe: surfaceArg === undefined });
 
   const state = readManifest(ws);
@@ -2066,11 +2066,11 @@ export async function runBootstrap(args: string[], opts: RunBootstrapOpts = {}):
   }
 
   const home = resolveGbrainHome();
+  if (sub === 'verify' && !rest.includes('--workspace')) {
+    const sv = await import('./setup-verify.ts');
+    if (sv.isSetupOnlyInstall(process.cwd(), home)) return sv.runSetupVerify(rest, { delegatedFromBootstrap: true });
+  }
   const t0 = Date.now();
-  // The install log records the PHASE name, and the hooks subcommand is the
-  // 'wire' phase (status.ts phase list) — one mapping, used at every log site.
-  // 'harness' is its own log phase (NOT a status.ts phase — that list is
-  // CI-pinned; install.jsonl phase names are free-form telemetry).
   const logPhaseName = sub === 'hooks' ? 'wire' : sub;
 
   let ws: string;

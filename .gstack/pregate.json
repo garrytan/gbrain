@@ -9,6 +9,35 @@
     "docs/research/rust-engine/scripts/**": [
       "test/docs-repo-paths.test.ts"
     ],
+    "docs/designs/rust-engine/status-inputs.json": [
+      "test/rust-engine-status.test.ts"
+    ],
+    "docs/eval/**": [
+      "test/eval-canary.test.ts"
+    ],
+    "internal/docs/eval/**": [
+      "test/eval-canary.test.ts"
+    ],
+    "internal/docs/eval/system-one/runners/ubicloud-setup.sh": [
+      "test/scripts/vm-setup-usage.test.ts"
+    ],
+    "docs/research/**": [
+      "test/docs-repo-paths.test.ts"
+    ],
+    "internal/docs/research/**": [
+      "test/docs-repo-paths.test.ts"
+    ],
+    "scripts/build-skillpack-anatomy.ts": [
+      "test/scripts/regen-all.test.ts"
+    ],
+    "scripts/check-eval-glossary-fresh.sh": [
+      "test/scripts/regen-all.test.ts",
+      "test/eval-canary.test.ts"
+    ],
+    "scripts/generate-metric-glossary.ts": [
+      "test/scripts/regen-all.test.ts",
+      "test/eval-canary.test.ts"
+    ],
     "test/**/*.serial.test.ts": [
       "test/scripts/serial-files.test.ts"
     ],

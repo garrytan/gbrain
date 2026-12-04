@@ -23,6 +23,7 @@ import { replacedBecauseSql } from '../engine-sql/pages.ts';
 import { callerReadersAllowedSql, ownerFenceView, privacyForCaller, privateLinkOriginFilterFragment, privatePagesFilterForCaller, privatePagesFilterFragment, privateSnapshotFilterFragment, remoteReadFloorSql, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
 import { fenceTranscriptText, isQuotedPageType, neutralizeToolCalls, quotesStored } from '../search/transcript-quote.ts';
 import { quotedPageMeta } from './get-page-projection.ts';
+import { isOperatorAuthoredMeetingEdition } from '../search/operator-meetings.ts';
 import { sanitizeRemoteBody } from '../remote-body.ts';
 import { heldRowsForCaller } from '../eligibility/fence-overlay.ts';
 import { serializePageToMarkdown } from '../markdown.ts';
@@ -229,7 +230,7 @@ function recoveryFix(ctx: OperationContext, identity: Identity, asOf: string, wh
     user_message: `gbrain does not hold every edition of ${identity.slug} around ${asOf}. Do you have a retained copy or a backup of the page from then?` };
 }
 
-interface Edition { versionId: number | null; title: string; type: string; tags: string[]; frontmatter: Record<string, unknown>; compiled_truth: string; timeline: string; revision: string; segmented: boolean; generation?: number }
+interface Edition { versionId: number | null; title: string; type: string; tags: string[]; frontmatter: Record<string, unknown>; compiled_truth: string; timeline: string; revision: string; segmented: boolean; generation?: number; writeOrigin?: unknown }
 
 async function loadEdition(tx: BrainEngine, identity: Identity, row: PickRow): Promise<{ edition: Edition; current: { page: Page; tags: string[]; revision: string } } | null> {
   const snap = await tx.readPageSnapshot(identity.slug, { sourceId: identity.source_id });
@@ -241,13 +242,13 @@ async function loadEdition(tx: BrainEngine, identity: Identity, row: PickRow): P
       compiled_truth: segmented ? '' : p.compiled_truth ?? '', timeline: segmented ? '' : p.timeline ?? '', revision: snap.revision, segmented, generation: snap.bodyGeneration } };
   }
   const [v] = await tx.executeRaw<Record<string, unknown>>(`SELECT id, title, type, tags, frontmatter, compiled_truth, timeline, knowledge_revision::text AS revision,
-      body_storage, body_generation FROM page_versions WHERE id = $1 AND page_id = $2`, [row.version_id, identity.id]);
+      body_storage, body_generation, write_origin FROM page_versions WHERE id = $1 AND page_id = $2`, [row.version_id, identity.id]);
   if (!v) return null;
   const tags = Array.isArray(v.tags) ? v.tags.map(String) : typeof v.tags === 'string' ? JSON.parse(v.tags) as string[] : [];
   const fm = (typeof v.frontmatter === 'string' ? JSON.parse(v.frontmatter) : v.frontmatter ?? {}) as Record<string, unknown>;
   return { current, edition: { versionId: Number(v.id), title: String(v.title ?? identity.slug), type: String(v.type ?? ''), tags, frontmatter: fm,
     compiled_truth: String(v.compiled_truth ?? ''), timeline: String(v.timeline ?? ''), revision: String(v.revision ?? ''),
-    segmented: v.body_storage === 'segmented', ...(v.body_generation != null ? { generation: Number(v.body_generation) } : {}) } };
+    segmented: v.body_storage === 'segmented', ...(v.body_generation != null ? { generation: Number(v.body_generation) } : {}), writeOrigin: v.write_origin ?? null } };
 }
 
 /**
@@ -353,20 +354,25 @@ export async function getPageAsOf(ctx: OperationContext, p: Record<string, unkno
   let { history, uncertain, why } = verdict;
   let view: Record<string, unknown> | 'gone' | null = null;
   const requested = typeof p.max_bytes === 'number' && Number.isSafeInteger(p.max_bytes) && p.max_bytes > 0 ? p.max_bytes : pin?.maxBytes ?? DEFAULT_WINDOW_BYTES;
-  const quotes = (tier: string | null) => ctx.remote !== false && quotesStored(loaded.edition.type, tier);
+  // GST-4961: an edition verified as the operator's own meeting notes is quoted by tier alone; replaced_because belongs to the unverified successor (its own type and tier, matching get_versions).
+  const own = ctx.remote !== false && loaded.edition.type === 'meeting' && await isOperatorAuthoredMeetingEdition(ctx.engine, { pageId: identity.id }, loaded.edition, row.tier, { historical: row.version_id !== null, ...(row.version_id !== null ? { writeOrigin: loaded.edition.writeOrigin } : {}) });
+  const quotes = (tier: string | null, type: string | null = loaded.edition.type, exempt = own) => ctx.remote !== false && quotesStored(type, tier, exempt);
   if (!read.pinGone && quarantined?.body_omitted !== true) view = await editionView(ctx, identity, loaded.edition, asOf, pin ? pin.offset : null, ctx.remote === false ? requested : Math.min(requested, MAX_WINDOW_BYTES), quotes(row.tier));
   if (read.pinGone || view === 'gone') { history = 'incomplete'; uncertain = true; why = 'edition_pruned'; view = null; }
-  const reason = (s: string | null, tier: string | null) => {
+  const reason = (s: string | null, tier: string | null, type: string | null, exempt: boolean) => {
     if (s === null || ctx.remote === false) return s;
     const clean = sanitizeRemoteBody(s);
-    return quotes(tier) && clean ? fenceTranscriptText(clean, identity.slug) : clean;
+    return quotes(tier, type, exempt) && clean ? fenceTranscriptText(clean, identity.slug) : clean;
   };
   const chosen = row.chosen;
+  const successor = chosen && ctx.remote !== false && row.reason !== null && row.version_id !== null
+    ? (await ctx.engine.listVersionReasonWriters([row.version_id]))[0] : undefined;
   const validTime = {
     as_of: asOf, status: verdict.status,
     chosen_version_id: chosen ? row.version_id : null, chosen_is_current: chosen && row.version_id === null,
     valid_from: chosen ? row.valid_from : null, valid_until: chosen ? row.valid_until : null,
-    introduced_because: chosen ? reason(row.introduced_because, row.tier) : null, replaced_because: chosen ? reason(row.reason, row.successor_tier) : null,
+    introduced_because: chosen ? reason(row.introduced_because, row.tier, loaded.edition.type, own) : null,
+    replaced_because: chosen ? reason(row.reason, successor?.tier ?? row.successor_tier, successor?.type ?? loaded.edition.type, false) : null,
     history, uncertain, why, undated_versions: picked.undated, amendments_not_applied: amendments,
     recorded_since: chosen ? row.recorded_since ?? (picked.gapAt === null ? picked.createdAt : null) : null,
     ...(why === 'ambiguous_edition_dates' ? { competing_version_ids: picked.competing.map(o => o === CURRENT_ORD ? null : o) } : {}),

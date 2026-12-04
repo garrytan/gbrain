@@ -146,7 +146,7 @@ jobs:
                 # The PR files API returns at most 3000 files; an unknown diff runs the tier.
                 run=true
               elif files=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[].filename'); then
-                if printf '%s\n' "$files" | grep -Eq "$paths"; then run=true; fi
+                if grep -Eq "$paths" <<< "$files"; then run=true; fi
               else
                 run=true
               fi

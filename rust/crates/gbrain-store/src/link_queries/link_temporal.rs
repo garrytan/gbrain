@@ -32,6 +32,7 @@ use super::{InboundCountInput, Pages, QUARANTINE_KEY, origin_links};
 use crate::env::{iso, parse_iso};
 use crate::error::{CONSTRAINT_VIOLATION, INVALID_ARGUMENT, Result, StoreError};
 use crate::facts::{OwnerOnlyCache, PrivacyPolicy, page_hidden};
+use crate::generations::needs_rederive::page_marked;
 use crate::kv::{KvRead, KvWrite, scan_prefix};
 use crate::links::{LinkRecord, in_links, out_links, put_link};
 use crate::pages::{PageRecord, all_pages, next_id, read_page, read_page_by_id};
@@ -754,6 +755,9 @@ impl ReferrerScope<'_> {
         let Some(target) = live_page(read, source_id, slug)? else {
             return Ok(None);
         };
+        if page_marked(read, target.id)? {
+            return Ok(None);
+        }
         if let Some(policy) = self.exclude_private
             && page_hidden(read, &target, policy)?
         {
@@ -774,6 +778,9 @@ impl ReferrerScope<'_> {
         let mut refs = BTreeSet::new();
         for target in targets {
             for link in in_links(read, *target)? {
+                if link.touches_marked_page(read)? {
+                    continue;
+                }
                 if let Some(policy) = self.exclude_private
                     && !link_origin_shown(pages, &link, policy)?
                 {
@@ -2035,6 +2042,9 @@ impl Store {
                 continue;
             };
             for link in out_links(read, from.id)? {
+                if link.touches_marked_page(read)? {
+                    continue;
+                }
                 let Some(to) = pages.get(link.to_page_id)?.filter(|p| live(p)) else {
                     continue;
                 };
@@ -2061,7 +2071,11 @@ impl Store {
                         let counts = match t.origin_page_id {
                             None => true,
                             Some(id) => match pages.get(id)? {
-                                Some(o) if live(&o) && o.source_id == from.source_id => {
+                                Some(o)
+                                    if live(&o)
+                                        && o.source_id == from.source_id
+                                        && !page_marked(read, id)? =>
+                                {
                                     match &input.exclude_private {
                                         Some(policy) => !page_hidden(read, &o, policy)?,
                                         None => true,
@@ -2222,6 +2236,9 @@ impl Store {
             let Some(page) = live_page(read, &r.source_id, &r.slug)? else {
                 continue;
             };
+            if page_marked(read, page.id)? {
+                continue;
+            }
             let Some(status) = page.frontmatter.get("status") else {
                 continue;
             };
@@ -2258,12 +2275,17 @@ impl Store {
             let Some(page) = pages.get(*id)? else {
                 continue;
             };
+            if page_marked(read, page.id)? {
+                continue;
+            }
             status.push(IdStatusRow {
                 id: *id,
                 status: status_value(&page),
             });
             for link in out_links(read, *id)? {
-                if link.link_type != "amends" && link.link_type != "supersedes" {
+                if (link.link_type != "amends" && link.link_type != "supersedes")
+                    || link.touches_marked_page(read)?
+                {
                     continue;
                 }
                 let Some(target) = pages.get(link.to_page_id)?.filter(|p| live(p)) else {
@@ -2310,9 +2332,15 @@ impl Store {
             &[("sourceId", source_id), ("slug", slug)],
         )?;
         let read = self.read()?;
-        Ok(read_page(&*read, source_id, slug)?
-            .filter(|page| page.deleted_at_us.is_none())
-            .map(|page| iso(page.effective_date_us.unwrap_or(page.updated_at_us))))
+        let Some(page) = live_page(&*read, source_id, slug)? else {
+            return Ok(None);
+        };
+        if page_marked(&*read, page.id)? {
+            return Ok(None);
+        }
+        Ok(Some(iso(page
+            .effective_date_us
+            .unwrap_or(page.updated_at_us))))
     }
 
     /// `readReferrerPageDetails`: the title, bounded body, date source, trust fields, flag and
@@ -2330,6 +2358,9 @@ impl Store {
             let Some(page) = read_page_by_id(read, id)? else {
                 continue;
             };
+            if page_marked(read, page.id)? {
+                continue;
+            }
             let body = match page.compiled_truth.as_deref() {
                 Some(text) => Some(text.to_string()),
                 None => crate::page_body::truth_lead(read, page.id)?,
@@ -2492,7 +2523,9 @@ impl Store {
             {
                 continue;
             }
-            out.push(source_id.clone());
+            if !page_marked(read, page.id)? {
+                out.push(source_id.clone());
+            }
         }
         Ok(out)
     }
@@ -2654,7 +2687,9 @@ impl Store {
         let ids: BTreeSet<u64> = input.ids.iter().copied().collect();
         let mut out = Vec::with_capacity(ids.len());
         for id in ids {
-            if let Some(page) = read_page_by_id(read, id)? {
+            if let Some(page) = read_page_by_id(read, id)?
+                && !page_marked(read, page.id)?
+            {
                 out.push(ReferrerRecordPageRow {
                     id: page.id,
                     date_source: date_source(&page),
@@ -2682,7 +2717,7 @@ impl Store {
         let mut pages = Pages::new(read);
         let mut found: BTreeMap<(String, String), Option<String>> = BTreeMap::new();
         for link in in_links(read, page_id)? {
-            if link.link_type != "amends" {
+            if link.link_type != "amends" || link.touches_marked_page(read)? {
                 continue;
             }
             let Some(from) = pages.get(link.from_page_id)?.filter(|p| live(p)) else {

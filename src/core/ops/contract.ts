@@ -278,6 +278,8 @@ export interface ParamDef {
   items?: ParamDef;
   /** Object members (O-DX-3); a member with `required: true` lands in the schema's `required`. */
   properties?: Record<string, ParamDef>;
+  /** Alternative JSON Schema shapes accepted beside `type` (emitted as `anyOf` on the wire). */
+  anyOf?: ParamDef[];
   /** Advertised on the full MCP surface only (keeps the starter tool list inside its size budget). */
   fullSurfaceOnly?: boolean;
   /** An object param the CLI takes as repeated `--flag key=value` (`key=a,b` is a list); MCP passes the object. */
@@ -474,7 +476,7 @@ export interface AuthInfo {
    */
   privateFacts?: { mode: 'granted_sources'; sources: string[] };
   /** Current transport ceiling applied to this authenticated request. */
-  effectiveSurface?: 'verbs' | 'starter' | 'full';
+  effectiveSurface?: 'verbs' | 'core' | 'starter' | 'full';
   /**
    * WP4 (amendment 19) — who set `surface`: 'operator' (rescope CLI/admin
    * endpoint; request_tools persist may NOT override it), 'self'
@@ -577,9 +579,9 @@ export interface OperationContext {
    * (`detail: "ceiling=<surface>"`). Unset (local CLI / direct dispatch) is
    * treated as 'full'.
    */
-  surfaceCeiling?: 'verbs' | 'starter' | 'full';
+  surfaceCeiling?: 'verbs' | 'core' | 'starter' | 'full';
   /** #9669: the tool surface MCP dispatch served this call on; a remote agent job records it. Unset for the local CLI. */
-  surface?: 'verbs' | 'starter' | 'full';
+  surface?: 'verbs' | 'core' | 'starter' | 'full';
   /**
    * GBRA-218 local `--as <member>`: the member identity a trusted local read previews. Set only by the
    * CLI with `applyRemoteReadPolicy`; `remote` stays false, so upload confinement and write trust are unchanged.
@@ -697,6 +699,16 @@ export interface OperationContext {
    * or refused, never a window. Shape only, never authority.
    */
   thinClient?: boolean;
+  /** GST-4958: pre-PR gbrain-stdio-bridge without +compact-catalog (X-Gbrain-Client). Shape only, never authority. */
+  legacyBridgeCatalog?: boolean;
+  /**
+   * Opt-in full metadata and verbose card/delivery fields (`include_meta: true`
+   * or request `_meta.include_meta: true`). Remote MCP callers default to lean
+   * (false); trusted local CLI callers and thin clients default to full (true).
+   * Shape only, never authority: safety, trust, and active degraded signals
+   * always remain intact.
+   */
+  includeMeta?: boolean;
   /**
    * Whether this caller can call `opName` on its surface right now: the MCP
    * dispatch predicate (the stdio session's surface after any `request_tools`
@@ -890,6 +902,16 @@ export interface Operation {
    * failure may say `retryable: true`.
    */
   idempotent?: boolean;
+  /**
+   * GST-4935: whether this mutating op can delete, purge, expire, remove,
+   * cancel, revoke, clear, or overwrite/replace existing data or state in
+   * place. Drives MCP `annotations.destructiveHint` on mutating tools
+   * (`readOnlyHint: false`). Non-mutating ops are always `false` (and omit
+   * `destructiveHint` on the wire per MCP ToolAnnotations, matching
+   * `idempotentHint`). Stamped centrally by finalizeOperation from
+   * OP_DESTRUCTIVE (ops/destructive.ts) unless declared inline.
+   */
+  destructive?: boolean;
   /**
    * Capability scope required to invoke this op over an authenticated
    * transport. v0.28 added `sources_admin` (manage federated sources) and

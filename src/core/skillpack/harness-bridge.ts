@@ -305,11 +305,11 @@ export function renderSkillStub(sourceContent: string, slug: string): string {
     `To use this skill: call the gbrain MCP tool \`get_skill\` with\n` +
     `\`{"name": "${slug}"}\`, read the returned instructions, and follow them\n` +
     `exactly.\n\n` +
-    `If \`get_skill\` is not in your tool list, the gbrain MCP server's surface is\n` +
-    `too narrow for skill serving — ask the operator to run \`gbrain serve\` with\n` +
-    `surface \`full\` (HTTP clients may try the \`request_tools\` tool; stdio\n` +
-    `servers cannot persist a wider surface, and no client can exceed the\n` +
-    `operator's ceiling). Local CLI fallback that always works:\n` +
+    `If \`get_skill\` is not in your tool list, call \`request_tools\` with\n` +
+    `\`{"pack": "skills"}\` to load the opt-in skills pack for this stdio session,\n` +
+    `or ask the operator to run \`gbrain serve\` with surface \`full\` (HTTP\n` +
+    `clients may persist \`surface: "full"\` via \`request_tools\`; no client can\n` +
+    `exceed the operator's ceiling). Local CLI fallback that always works:\n` +
     `\`gbrain skill ${slug}\`.\n`;
   return `${fmMatch[0]}\n\n${body}`;
 }

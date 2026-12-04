@@ -17,6 +17,7 @@ import {
 } from '../src/core/operations.ts';
 import { VERB_NAMES } from '../src/core/verbs.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
+import { COMPACT_CATALOG_CAP, isLegacyBridgeCatalogClient } from '../src/mcp/result-rows.ts';
 
 let engine: PGLiteEngine;
 
@@ -43,10 +44,12 @@ function parsed(result: { content: Array<{ text: string }> }) {
   return JSON.parse(result.content[0].text);
 }
 
-interface CatalogEntry { area: string; tools: Array<{ name: string; one_line: string }> }
+interface SummaryCatalogEntry { area: string; one_line: string; tools: string[] }
+interface FullCatalogEntry { area: string; one_line: string; tools: Array<{ name: string; one_line: string }> }
+type CatalogEntry = SummaryCatalogEntry | FullCatalogEntry;
 
 function flatNames(catalog: CatalogEntry[]): string[] {
-  return catalog.flatMap(g => g.tools.map(t => t.name));
+  return catalog.flatMap(g => g.tools.map(t => (typeof t === 'string' ? t : t.name)));
 }
 
 async function seedClient(clientId: string, extra: { surface?: string; setBy?: string } = {}): Promise<void> {
@@ -72,11 +75,14 @@ describe('request_tools catalog (no args)', () => {
     expect(Array.isArray(body.catalog)).toBe(true);
     expect(body.total_tools).toBeGreaterThan(20);
     const names = flatNames(body.catalog);
-    // Areas group the names; every group has a non-empty area label + one_lines.
-    for (const group of body.catalog as CatalogEntry[]) {
+    // Default catalog groups visible tool names by area with a concise area one_line.
+    for (const group of body.catalog as SummaryCatalogEntry[]) {
       expect(typeof group.area).toBe('string');
       expect(group.area.length).toBeGreaterThan(0);
-      for (const t of group.tools) expect(t.one_line.length).toBeGreaterThan(0);
+      expect(typeof group.one_line).toBe('string');
+      expect(group.one_line.length).toBeGreaterThan(0);
+      expect(group.one_line.length).toBeLessThanOrEqual(120);
+      for (const t of group.tools) expect(typeof t).toBe('string');
     }
     expect(names).toContain('get_page');
     expect(names).toContain('put_page');
@@ -181,6 +187,183 @@ describe('request_tools catalog (no args)', () => {
     });
     const names = flatNames(parsed(res).catalog).sort();
     expect(names).toEqual([...VERB_NAMES].sort());
+  });
+
+  test('GST-4958: default catalog stays compact (under 10K chars on full stdio) while detail:"full" returns per-tool one-lines', async () => {
+    await engine.setConfig('mcp.publish_skills', 'true');
+    try {
+      const stdioOpts = { remote: true, transport: 'stdio' as const, sourceId: 'default' };
+      const compactRes = await dispatchToolCall(engine, 'request_tools', {}, stdioOpts);
+      expect(compactRes.isError ?? false).toBe(false);
+      const compactText = compactRes.content[0].text;
+      // Pre-fix baseline was ~30.6K chars compact (~40.9K pretty) on 217 stdio tools.
+      expect(compactText.length).toBeLessThan(10_000);
+      const compactBody = parsed(compactRes);
+      expect(compactBody.total_tools).toBeGreaterThan(150);
+      for (const group of compactBody.catalog as SummaryCatalogEntry[]) {
+        expect(typeof group.one_line).toBe('string');
+        expect(group.one_line.length).toBeGreaterThan(0);
+        for (const t of group.tools) expect(typeof t).toBe('string');
+      }
+
+      // Explicit detail:"summary" matches default {} byte-for-byte.
+      const explicitSummary = await dispatchToolCall(engine, 'request_tools', { detail: 'summary' }, stdioOpts);
+      expect(explicitSummary.content[0].text).toBe(compactText);
+
+      // Opt-in detail:"full" returns per-tool {name, one_line} entries for the exact same visible tool set.
+      const fullRes = await dispatchToolCall(engine, 'request_tools', { detail: 'full' }, stdioOpts);
+      expect(fullRes.isError ?? false).toBe(false);
+      const fullBody = parsed(fullRes);
+      expect(fullBody.total_tools).toBe(compactBody.total_tools);
+      expect(flatNames(fullBody.catalog)).toEqual(flatNames(compactBody.catalog));
+      for (const group of fullBody.catalog as FullCatalogEntry[]) {
+        expect(typeof group.one_line).toBe('string');
+        for (const t of group.tools) {
+          expect(typeof t.name).toBe('string');
+          expect(typeof t.one_line).toBe('string');
+          expect(t.one_line.length).toBeGreaterThan(0);
+        }
+      }
+      expect(fullRes.content[0].text.length).toBeGreaterThan(compactText.length * 3);
+    } finally {
+      await engine.setConfig('mcp.publish_skills', 'false');
+    }
+  });
+
+  test('GST-4958: {area} drills into one area with per-tool one-lines; detail:"summary" keeps names only', async () => {
+    const res = await dispatchToolCall(engine, 'request_tools', { area: 'pages' }, { ...HTTP });
+    expect(res.isError ?? false).toBe(false);
+    const body = parsed(res);
+    expect(body.catalog.length).toBe(1);
+    expect(body.catalog[0].area).toBe('pages');
+    expect(typeof body.catalog[0].one_line).toBe('string');
+    expect(body.total_tools).toBe(body.catalog[0].tools.length);
+    for (const t of body.catalog[0].tools as Array<{ name: string; one_line: string }>) {
+      expect(typeof t.name).toBe('string');
+      expect(typeof t.one_line).toBe('string');
+      expect(t.one_line.length).toBeGreaterThan(0);
+    }
+    expect(flatNames(body.catalog)).toContain('get_page');
+
+    // Case-insensitive + explicit detail:"summary" on one area returns string names only.
+    const summaryRes = await dispatchToolCall(engine, 'request_tools', { area: ' Pages ', detail: 'summary' }, { ...HTTP });
+    expect(summaryRes.isError ?? false).toBe(false);
+    const summaryBody = parsed(summaryRes);
+    expect(summaryBody.catalog.length).toBe(1);
+    expect(summaryBody.catalog[0].area).toBe('pages');
+    expect(summaryBody.catalog[0].tools).toEqual(flatNames(body.catalog));
+  });
+
+  test('GST-4958: unknown or hidden {area} returns compact catalog + visible did_you_mean with no existence oracle', async () => {
+    const RO = { ...HTTP, auth: authFor('ro-area-client', ['read']) };
+    // Typo near a visible area suggests it without echoing the input.
+    const typo = await dispatchToolCall(engine, 'request_tools', { area: 'pagez' }, RO);
+    expect(typo.isError ?? false).toBe(false);
+    const typoBody = parsed(typo);
+    expect(typoBody.did_you_mean).toEqual(['pages']);
+    expect(typo.content[0].text).not.toContain('pagez');
+    expect(typoBody.catalog.length).toBeGreaterThan(1);
+
+    // Hidden area (skills gate is off, admin has no read ops, files is localOnly) must be byte-identical to a nonexistent area.
+    const hiddenGated = await dispatchToolCall(engine, 'request_tools', { area: 'skills' }, RO);
+    const hiddenLocal = await dispatchToolCall(engine, 'request_tools', { area: 'sync' }, RO);
+    const nonexistent = await dispatchToolCall(engine, 'request_tools', { area: 'zzqx_no_area' }, RO);
+    expect(parsed(hiddenGated).did_you_mean).toBeUndefined();
+    expect(JSON.stringify(hiddenGated)).toBe(JSON.stringify(nonexistent));
+    expect(JSON.stringify(hiddenLocal)).toBe(JSON.stringify(nonexistent));
+    expect(hiddenGated.content[0].text).not.toContain('skills');
+  });
+
+  test('GST-4958: invalid detail value is rejected with invalid_params', async () => {
+    const res = await dispatchToolCall(engine, 'request_tools', { detail: 'verbose' }, { ...HTTP });
+    expect(res.isError).toBe(true);
+    expect(parsed(res).code).toBe('invalid_params');
+  });
+
+  test('GST-4958: oversized {area} input short-circuits Levenshtein without stalling', async () => {
+    const huge = 'x'.repeat(500_000);
+    const t0 = performance.now();
+    const res = await dispatchToolCall(engine, 'request_tools', { area: huge }, { ...HTTP });
+    const elapsedMs = performance.now() - t0;
+    expect(res.isError ?? false).toBe(false);
+    expect(elapsedMs).toBeLessThan(2_000);
+    expect(parsed(res).did_you_mean).toBeUndefined();
+  });
+
+  test('GST-4958: prototype-property {area} names do not match Object.prototype keys', async () => {
+    for (const key of ['constructor', 'toString', '__proto__']) {
+      const res = await dispatchToolCall(engine, 'request_tools', { area: key }, { ...HTTP });
+      expect(res.isError ?? false).toBe(false);
+      const body = parsed(res);
+      expect(body.catalog.length).toBeGreaterThan(1);
+      expect(body.did_you_mean).toBeUndefined();
+    }
+  });
+
+  test('GST-4958: {surface, tools, detail:"full"} forwards detail when no requested tool matches', async () => {
+    const res = await dispatchToolCall(
+      engine,
+      'request_tools',
+      { surface: 'starter', tools: ['no_such_tool_999'], detail: 'full' },
+      { ...HTTP, surfaceCeiling: 'full' },
+    );
+    expect(res.isError ?? false).toBe(false);
+    const body = parsed(res);
+    expect(body.tools).toEqual([]);
+    const firstTool = (body.catalog as FullCatalogEntry[])[0]?.tools[0];
+    expect(typeof firstTool).toBe('object');
+    expect(typeof firstTool?.name).toBe('string');
+    expect(typeof firstTool?.one_line).toBe('string');
+  });
+
+  test('GST-4958: legacyBridgeCatalog serves {name, one_line}[] by default while upgraded bridges and direct MCP stay compact', async () => {
+    expect(isLegacyBridgeCatalogClient('gbrain-stdio-bridge/0.60.750.0')).toBe(true);
+    expect(isLegacyBridgeCatalogClient('gbrain-stdio-bridge')).toBe(true);
+    expect(isLegacyBridgeCatalogClient(`gbrain-stdio-bridge/0.60.750.0+${COMPACT_CATALOG_CAP}`)).toBe(false);
+    expect(isLegacyBridgeCatalogClient('gbrain-remote-cli/0.60.750.0')).toBe(false);
+    expect(isLegacyBridgeCatalogClient(undefined)).toBe(false);
+    expect(isLegacyBridgeCatalogClient(null)).toBe(false);
+    expect(isLegacyBridgeCatalogClient('')).toBe(false);
+
+    // Pre-PR gbrain-stdio-bridge without +compact-catalog receives {name, one_line}[] when detail is omitted.
+    const legacyRes = await dispatchToolCall(engine, 'request_tools', {}, { ...HTTP, legacyBridgeCatalog: true });
+    expect(legacyRes.isError ?? false).toBe(false);
+    const legacyBody = parsed(legacyRes);
+    expect(legacyBody.catalog.length).toBeGreaterThan(0);
+    for (const group of legacyBody.catalog as FullCatalogEntry[]) {
+      for (const t of group.tools) {
+        expect(typeof t).toBe('object');
+        expect(typeof t.name).toBe('string');
+        expect(typeof t.one_line).toBe('string');
+      }
+    }
+
+    // Explicit detail:"summary" still returns compact string[] even for legacy bridge header.
+    const explicitSummary = await dispatchToolCall(engine, 'request_tools', { detail: 'summary' }, { ...HTTP, legacyBridgeCatalog: true });
+    expect(typeof (parsed(explicitSummary).catalog as SummaryCatalogEntry[])[0]?.tools[0]).toBe('string');
+
+    // Direct MCP / upgraded bridge (legacyBridgeCatalog unset/false) gets the compact string[] catalog.
+    const compactRes = await dispatchToolCall(engine, 'request_tools', {}, { ...HTTP });
+    expect(typeof (parsed(compactRes).catalog as SummaryCatalogEntry[])[0]?.tools[0]).toBe('string');
+  });
+
+  test('GST-4958: area one_lines never leak names of hidden ops for restricted callers', async () => {
+    // A read-only token on starter ceiling must never see hidden write/admin/full-only op names anywhere in the raw payload.
+    const res = await dispatchToolCall(engine, 'request_tools', {}, {
+      ...HTTP, surfaceCeiling: 'starter', auth: authFor('ro-starter', ['read']),
+    });
+    const body = parsed(res);
+    const visible = new Set(flatNames(body.catalog));
+    const oneLinesText = (body.catalog as SummaryCatalogEntry[]).map(g => g.one_line).join('\n');
+    for (const op of operations) {
+      if (visible.has(op.name)) continue;
+      // Neither tool lists nor area one_line summaries may leak hidden op names.
+      if (op.name.includes('_')) {
+        expect(res.content[0].text, `leaked hidden op ${op.name}`).not.toContain(op.name);
+      } else {
+        expect(new RegExp(`\\b${op.name}\\b`).test(oneLinesText), `leaked hidden op ${op.name} in area one_line`).toBe(false);
+      }
+    }
   });
 });
 

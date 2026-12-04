@@ -142,6 +142,7 @@ test/doctor-strict-facts-outside-git.test.ts
 test/doctor-sync-freshness-skill-pack-6076.test.ts
 test/doctor-typed-reads-deadline.test.ts
 test/doctor-write-gate-holds-stranded.test.ts
+test/duplicate-import-and-search-source-gst4957.test.ts
 test/edge-whitespace-twins.test.ts
 test/effect-commit-moved-head.test.ts
 test/embed-once-per-content-version.serial.test.ts
@@ -179,6 +180,7 @@ test/engine-parity/large-page.test.ts
 test/engine-parity/ledger-reads.test.ts
 test/engine-parity/lifecycle.test.ts
 test/engine-parity/links.test.ts
+test/engine-parity/needs-rederive-pages.test.ts
 test/engine-parity/open-loops.test.ts
 test/engine-parity/owner-only-marks.test.ts
 test/engine-parity/page-vector-flip.test.ts
@@ -727,6 +729,7 @@ test/provenance-stamps-7873.test.ts
 test/publish-redact-unpushed-gst2988.test.ts
 test/purge-age-coordinated.test.ts
 test/purge-context-facts-8859.test.ts
+test/purge-cross-source-rederive-10924.test.ts
 test/purge-expires-page-facts.test.ts
 test/purge-fact.test.ts
 test/purge-global-marker.test.ts
@@ -820,6 +823,7 @@ test/scripts/test-stress-postgres.test.ts
 test/search-during-upgrade-rebuild-9192.test.ts
 test/search-entity-facts-eligibility.test.ts
 test/search-keyword-evidence-label-gbra449.test.ts
+test/search-operator-meeting-quote.test.ts
 test/search-read-keyword-bound.test.ts
 test/search-remote-page-cap.test.ts
 test/search-transcript-quote-8384.test.ts
@@ -863,6 +867,7 @@ test/source-purge-stranded-pages-7072.test.ts
 test/source-resolver-null-path.test.ts
 test/source-retire-missing-checkout.test.ts
 test/source-row-diagnostics.test.ts
+test/sources-add-owner-marker-a7.test.ts
 test/sources-git-reconcile.test.ts
 test/sources-resolve-path.test.ts
 test/speaker-owner-connectors.test.ts

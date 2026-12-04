@@ -14,6 +14,7 @@ import { installFixtureChunks } from './page-projection.ts';
 import { withEnv } from './with-env.ts';
 import { leanRow } from '../../src/core/search/lean-rows.ts';
 import { degradedStampFor, degradedStampLine } from '../../src/core/degraded-stamp.ts';
+import { leanRetrievalMeta } from '../../src/core/lean-meta.ts';
 import { fenceTranscriptText } from '../../src/core/search/transcript-quote.ts';
 
 export const OFF_PATH_PAGES: Array<{ slug: string; body: string; timeline?: string; frontmatter?: Record<string, unknown> }> = [
@@ -176,12 +177,18 @@ export function withCostWave(key: string, frozen: string): string {
   const lean = base === 'mcp-search' || base === 'mcp-query';
   res.content[0].text = JSON.stringify(lean ? (body as Record<string, unknown>[]).map(r => quotedRow(leanRow(r), 'chunk_text'))
     : base === 'mcp-recall' ? { ...withFactsOrder(body), results: (body.results as Record<string, unknown>[]).map(r => quotedRow(r, 'chunk')) } : body);
-  if (lean && res._meta?.retrieval) res._meta.retrieval = leanRetrieval(res._meta.retrieval);
-  const stamp = degradedStampFor(base.slice('mcp-'.length), body, res._meta ?? {}, []);
+  const fullMetaForStamp = lean && res._meta?.retrieval ? { ...res._meta, retrieval: leanRetrieval(res._meta.retrieval) } : (res._meta ?? {});
+  if (lean && res._meta?.retrieval) {
+    const projected = leanRetrievalMeta(leanRetrieval(res._meta.retrieval));
+    if (projected) res._meta.retrieval = projected;
+    else delete res._meta.retrieval;
+  }
+  const stamp = degradedStampFor(base.slice('mcp-'.length), body, fullMetaForStamp, []);
   if (stamp) {
     res.content.push({ type: 'text', text: degradedStampLine(stamp) });
     res._meta = { ...res._meta, degraded: stamp as unknown as Record<string, unknown> };
   }
+  if (res._meta && Object.keys(res._meta).length === 0) delete res._meta;
   return JSON.stringify(res);
 }
 

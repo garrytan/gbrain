@@ -2,8 +2,9 @@ import { describe, test, expect } from "bun:test";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
-import { buildLlmsFiles } from "../scripts/build-llms";
-import { SECTIONS, FULL_SIZE_BUDGET } from "../scripts/llms-config";
+import { buildLlmsFiles, INTERNAL_ARTIFACT_PREFIXES, isInternalArtifactPath } from "../scripts/build-llms";
+import { PROJECT, SECTIONS, FULL_SIZE_BUDGET } from "../scripts/llms-config";
+import { INSTALL_RAW_BASE } from "../src/core/install-ref";
 
 const repoRoot = join(import.meta.dir, "..");
 
@@ -132,16 +133,63 @@ describe("CLAUDE.md restructure content contracts", () => {
     expect(agents).toContain("docs/TESTING.md");
   });
 
-  test("llms.txt indexes the relocated docs", () => {
+  test("llms.txt indexes the relocated docs and docs/README.md", () => {
     const { llmsTxt } = buildLlmsFiles();
+    expect(llmsTxt).toContain("docs/README.md");
     expect(llmsTxt).toContain("docs/architecture/KEY_FILES.md");
     expect(llmsTxt).toContain("docs/TESTING.md");
     expect(llmsTxt).toContain("docs/architecture/thin-client.md");
+  });
+
+  test("llms.txt and llms-full.txt exclude internal artifacts", () => {
+    const { llmsTxt, llmsFullTxt } = buildLlmsFiles();
+    for (const section of SECTIONS) {
+      for (const entry of section.entries) {
+        expect(isInternalArtifactPath(entry.path), `internal artifact in llms-config: ${entry.path}`).toBe(false);
+      }
+    }
+    for (const prefix of INTERNAL_ARTIFACT_PREFIXES) {
+      expect(llmsTxt, `internal prefix in llms.txt: ${prefix}`).not.toContain(`/${prefix}`);
+      expect(llmsFullTxt, `internal section in llms-full.txt: ${prefix}`).not.toContain(`\n## ${prefix}`);
+    }
   });
 
   test("llms-full.txt does NOT inline KEY_FILES.md (link-only; keeps the bundle lean)", () => {
     const { llmsFullTxt } = buildLlmsFiles();
     // This H1 appears only in KEY_FILES.md; if it were inlined the bundle would carry it.
     expect(llmsFullTxt).not.toContain("# Key files — per-file index (gbrain repo)");
+  });
+
+  test("llms.txt uses the stable raw base URL and current README positioning", () => {
+    const { llmsTxt } = buildLlmsFiles();
+    if (!process.env.LLMS_REPO_BASE) {
+      expect(PROJECT.rawBaseUrl).toBe(INSTALL_RAW_BASE);
+      expect(llmsTxt).not.toContain("https://raw.githubusercontent.com/garrytan/gbrain/master/");
+    }
+    expect(llmsTxt).toContain("shared, cited memory over plain Markdown");
+    expect(llmsTxt).toContain("#stable");
+    expect(llmsTxt).not.toContain("GStack mod");
+    expect(llmsTxt).not.toContain("30-minute setup");
+  });
+
+  test("AGENTS.md and INSTALL_FOR_AGENTS.md align hosted setup with README.md", () => {
+    for (const rel of ["AGENTS.md", "INSTALL_FOR_AGENTS.md"]) {
+      const text = readFileSync(join(repoRoot, rel), "utf8");
+      expect(text, rel).toContain("https://gbrain.io/mcp");
+      expect(text, rel).not.toContain("terminalwire.sh");
+      expect(text, rel).not.toContain("gbrainio terminal connect");
+      expect(text, rel).not.toContain("gbrainio workspace new");
+    }
+  });
+
+  test("canonical agent contract files stay lean (AGENTS.md + CLAUDE.md + INSTALL_FOR_AGENTS.md)", () => {
+    const agentsBytes = Buffer.byteLength(readFileSync(join(repoRoot, "AGENTS.md"), "utf8"), "utf8");
+    const claudeBytes = Buffer.byteLength(readFileSync(join(repoRoot, "CLAUDE.md"), "utf8"), "utf8");
+    const installBytes = Buffer.byteLength(readFileSync(join(repoRoot, "INSTALL_FOR_AGENTS.md"), "utf8"), "utf8");
+    const combined = agentsBytes + claudeBytes + installBytes;
+    expect(agentsBytes, `AGENTS.md is ${agentsBytes} bytes`).toBeLessThan(18_000);
+    expect(claudeBytes, `CLAUDE.md is ${claudeBytes} bytes`).toBeLessThan(16_000);
+    expect(installBytes, `INSTALL_FOR_AGENTS.md is ${installBytes} bytes`).toBeLessThan(22_000);
+    expect(combined, `combined agent docs are ${combined} bytes`).toBeLessThan(54_000);
   });
 });

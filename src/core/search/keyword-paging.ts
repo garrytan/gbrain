@@ -50,7 +50,7 @@ export const KEYWORD_COUNT_TIMEOUT_MS = 2_000;
 export const KEYWORD_COUNT_GRACE_MS = 250;
 
 /** Params a keyword `next` carries over unchanged. */
-const CARRIED_PARAMS = ['limit', 'types', 'source_id', 'snippet_chars', 'return_unit', 'return_window', 'token_budget', 'fields'] as const;
+const CARRIED_PARAMS = ['limit', 'types', 'source_id', 'snippet_chars', 'return_unit', 'return_window', 'token_budget', 'fields', 'include_meta'] as const;
 
 /** `names`: the entity names a first page ORed into the query, so later pages still mark rows found only under another name. */
 interface KeywordCursor extends KeywordPageAfter { shown: number; names?: string[] }

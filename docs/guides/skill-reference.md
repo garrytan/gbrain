@@ -65,7 +65,7 @@ with `cd evals/functional-area-resolver && node harness.mjs --model
 {opus|sonnet|haiku}` (~$0.30–1.70 per model). Open follow-ups (held-out corpus
 growth, cross-vendor verification, hierarchical area-of-areas, an embedding-based
 pre-router, and the run-1 vs run-2 prompt-design ablation methodology) are tracked
-in [TODOS.md](../../TODOS.md#functional-area-resolver-follow-ups-v03230).
+in [TODOS.md](../../internal/archive/TODOS.md#functional-area-resolver-follow-ups-v03230).
 
 **Operational health:** smoke-test (8 post-restart health checks; bounded
 auto-fix for Bun, CLI, and Zod CJS; read-only worker topology via native supervisor

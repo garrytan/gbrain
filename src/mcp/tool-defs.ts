@@ -42,6 +42,13 @@ export interface McpToolDef {
  * byte-stable for the byte-equality regression test.
  */
 export function paramDefToSchema(p: ParamDef): Record<string, unknown> {
+  if (p.anyOf?.length) {
+    return {
+      anyOf: p.anyOf.map(branch => paramDefToSchema(branch)),
+      ...(p.description ? { description: p.description } : {}),
+      ...(p.default !== undefined ? { default: p.default } : {}),
+    };
+  }
   return {
     type: p.type === 'array' ? 'array' : p.type,
     ...(p.description ? { description: p.description } : {}),
@@ -85,19 +92,27 @@ function strictPassthroughProperties(op: OperationMeta): Record<string, unknown>
 }
 
 /**
- * #5037 / agent contract A2: annotation-driven hosts need to tell reads from
- * writes. An op's curated `annotations` win as written. Otherwise derive only
- * what the op's required metadata states (every op declares `mutating` and
- * `idempotent`; test/ops-mutation-tags.test.ts): `readOnlyHint: true` iff
- * `mutating === false`; `readOnlyHint: false` iff `mutating === true`, plus
- * `idempotentHint: true` when the write is also `idempotent`.
- * `destructiveHint` and `openWorldHint` keep the MCP defaults (no metadata
- * separates additive from destructive writes yet).
+ * #5037 / agent contract A2 / GST-4935: annotation-driven hosts need to tell
+ * reads from additive vs destructive writes. An op's curated `annotations` win
+ * as written. Otherwise derive from the op's required metadata (every op
+ * declares `mutating`, `idempotent`, and `destructive`;
+ * test/ops-mutation-tags.test.ts): `readOnlyHint: true` iff `mutating === false`
+ * (per MCP ToolAnnotations, `destructiveHint` and `idempotentHint` are
+ * meaningful only when `readOnlyHint` is false); `readOnlyHint: false` iff
+ * `mutating === true`, plus explicit `destructiveHint` when `destructive` is
+ * declared and `idempotentHint: true` when the write is also `idempotent`.
+ * `openWorldHint` keeps the MCP default.
  */
 export function toolAnnotations(op: OperationMeta): McpToolDef['annotations'] | undefined {
   if (op.annotations) return op.annotations;
   if (op.mutating === false) return { readOnlyHint: true };
-  if (op.mutating === true) return op.idempotent === true ? { readOnlyHint: false, idempotentHint: true } : { readOnlyHint: false };
+  if (op.mutating === true) {
+    return {
+      readOnlyHint: false,
+      ...(typeof op.destructive === 'boolean' ? { destructiveHint: op.destructive } : {}),
+      ...(op.idempotent === true ? { idempotentHint: true } : {}),
+    };
+  }
   return undefined;
 }
 

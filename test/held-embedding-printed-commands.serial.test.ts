@@ -133,8 +133,8 @@ registerPrintedCommandProducer({
   env: MULTIMODAL,
 });
 registerPrintedCommandProducer({
-  name: 'docs/guides/repair.md (projection drain)',
-  text: async () => docSection('docs/guides/repair.md', 'id="projection-drain"', 'id="embedding-key-source"'),
+  name: 'docs/reference/repair-runbook.md (projection drain)',
+  text: async () => docSection('docs/reference/repair-runbook.md', 'id="projection-drain"', 'id="embedding-key-source"'),
   fill: { '<n>': '10', '<id>': 'alpha' },
   owns: projectionCommand,
   env: MULTIMODAL,
