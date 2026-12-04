@@ -60,7 +60,7 @@ export interface WriterReadPolicy {
 
 /** The SQL text of `policy` over page alias `pageAlias`: member access, then privacy when `hidePrivate`. */
 export function renderWriterReadPolicy(policy: WriterReadPolicy, pageAlias: string, hidePrivate: boolean): string {
-  const fragment = withCallerAccess({ folderCoverage: policy.folderCoverage, owner: policy.owner },
+  const fragment = withCallerAccess({ folderCoverage: policy.folderCoverage, ...(policy.owner ? { owner: true } : {}) },
     () => readPolicyFragment(pageAlias, { all: policy.identities }, hidePrivate, policy.satisfiedRuleIds));
   return policy.labelledOnly ? `(${fragment} AND ${labelledOnlyForSql(pageAlias, policy.identities, policy.satisfiedRuleIds)})` : fragment;
 }

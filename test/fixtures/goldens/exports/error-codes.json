@@ -941,6 +941,7 @@
     "write_pending",
     "write_quota_exhausted",
     "write_quota_insufficient",
+    "write_resubmit_required",
     "write_scope_refused",
     "writer_admin_intent_required",
     "writer_admin_locked",

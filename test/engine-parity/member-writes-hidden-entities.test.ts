@@ -24,8 +24,8 @@ import { addGroup, bindCredential, legacyTokenByName } from '../../src/core/acce
 import { testBackends } from '../helpers/test-backends.ts';
 import { callTool, startServeHttp } from '../helpers/live-mcp-servers.ts';
 import { hashToken } from '../../src/core/utils.ts';
-import { placedReaders } from '../../src/core/household/placement.ts';
-import { storedWriterCannotRead } from '../../src/core/persistence/page-visibility.ts';
+import { placedReaders, type SubjectHidden } from '../../src/core/household/placement.ts';
+import { storedWriterSubjectReadings } from '../../src/core/persistence/page-visibility.ts';
 import type { WriteAuthority } from '../../src/core/persistence/model.ts';
 import * as authorityModule from '../../src/core/persistence/authority.ts';
 import { HIDDEN, MISSING, OPEN, SECRET_TEXT, put, memberKey, rawCall, held, normalized } from './member-hidden-fixture.ts';
@@ -46,11 +46,11 @@ const noEffect = async (engine: import('../../src/core/engine.ts').BrainEngine) 
  * audience header (`header`) or with its own key alone. `emptySourceList` makes the brain's owner-only source list read
  * empty while the page keeps its lineage, as a Rust brain keeps a page's owner-only mark after its last owner-only source
  * is removed. */
-async function ownerLineageCase(engine: import('../../src/core/engine.ts').BrainEngine, emptySourceList: boolean, header = true, previousFormat = false) {
+async function ownerLineageCase(engine: import('../../src/core/engine.ts').BrainEngine, emptySourceList: boolean, header = true, previousFormat = false, childRole = true) {
   const CHILD = 'people/child-example';
   const TEAM = 'team-a-example';
   const OWNER_KEY = 'tok-owner-lineage';
-  await put(engine, CHILD, { household_role: 'child' }, { title: 'Child Example' });
+  await put(engine, CHILD, childRole ? { household_role: 'child' } : {}, { title: 'Child Example' });
   await memberKey(engine);
   await addGroup(engine, TEAM, [FIXTURE_MEMBER]);
   await engine.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('vault', 'vault', '{"owner_only":true}'::jsonb)`);
@@ -65,8 +65,10 @@ async function ownerLineageCase(engine: import('../../src/core/engine.ts').Brain
   if (emptySourceList) (engine as { readOwnerOnlySourcesPresent: () => Promise<boolean> }).readOwnerOnlySourcesPresent = async () => false;
   const live = await startServeHttp(engine, { surface: 'full' });
   try {
-    const add = () => callTool(live.base, OWNER_KEY, 'household_add', { kind: 'deadline', title: 'tickets-example', due: '2027-01-15', team: TEAM, about: [CHILD],
-      request_id: randomUUID(), _meta: { hot_memory: 'off' } }, header ? { 'X-Gbrain-On-Behalf-Of': FIXTURE_OWNER } : {});
+    const add = (requestId = randomUUID()) => callTool(live.base, OWNER_KEY, 'household_add', { kind: 'deadline', title: 'tickets-example', due: '2027-01-15', team: TEAM, about: [CHILD],
+      request_id: requestId, _meta: { hot_memory: 'off' } }, header ? { 'X-Gbrain-On-Behalf-Of': FIXTURE_OWNER } : {});
+    // The placement the reply names: a child subject keeps the team record to the adults; a subject with no role does not.
+    const placed = childRole ? { basis: 'child_subject', audience: 'adults' } : { basis: 'team', audience: 'team' };
     if (previousFormat) {
       // A write admitted before requests recorded whether they read as the owner, about a page only the owner reads, is
       // held for resubmission rather than placed: its admission no longer tells which placement its reply would name.
@@ -75,17 +77,33 @@ async function ownerLineageCase(engine: import('../../src/core/engine.ts').Brain
         const { ownerReads: _recorded, ...previous } = await read(...args);
         return previous;
       });
+      const firstId = randomUUID();
       let first;
-      try { first = await add(); } finally { spy.mockRestore(); }
+      try { first = await add(firstId); } finally { spy.mockRestore(); }
       const firstBody = JSON.parse(first.content[0]?.text || '{}');
-      expect({ isError: first.isError ?? false, code: firstBody.code ?? null, stored: firstBody.slug ? (await engine.getPage(firstBody.slug as string))?.frontmatter?.household_audience ?? 'missing' : null })
-        .toEqual({ isError: true, code: 'write_resubmit_required', stored: null });
+      if (!childRole) {
+        // Reading the subject and treating it as missing place the record the same way, so nothing is held.
+        expect({ isError: first.isError ?? false, basis: firstBody.placement_basis, audience: firstBody.audience,
+          stored: (await engine.getPage(firstBody.slug as string))?.frontmatter?.household_audience }).toEqual({ isError: false, ...placed, stored: placed.audience });
+        return { audience: firstBody.audience, basis: firstBody.placement_basis };
+      }
+      expect({ isError: first.isError ?? false, code: firstBody.code ?? null, writeError: firstBody.write_error ?? null,
+        stored: firstBody.slug ? (await engine.getPage(firstBody.slug as string))?.frontmatter?.household_audience ?? 'missing' : null })
+        .toEqual({ isError: true, code: 'write_resubmit_required', writeError: 'write_resubmit_required', stored: null });
+      // The refusal names what may already be saved (a subject role the same request set) and that a resend needs a new request ID.
+      expect(String(firstBody.message)).toContain('the record was not written');
+      expect(String(firstBody.message)).toContain('may already be saved');
+      expect(String(firstBody.suggestion ?? '')).toContain('new request_id');
+      const receipt = await callTool(live.base, OWNER_KEY, 'get_write_request', { request_id: firstId }, header ? { 'X-Gbrain-On-Behalf-Of': FIXTURE_OWNER } : {});
+      const receiptBody = JSON.parse(receipt.content[0]?.text || '{}');
+      expect({ state: receiptBody.state, code: receiptBody.diagnosis?.code ?? null, writeError: receiptBody.write_error ?? receiptBody.diagnosis?.write_error ?? null })
+        .toEqual({ state: 'failed', code: 'write_resubmit_required', writeError: 'write_resubmit_required' });
     }
     const result = await add();
     const body = JSON.parse(result.content[0]?.text || '{}');
-    expect({ isError: result.isError ?? false, basis: body.placement_basis }).toEqual({ isError: false, basis: 'child_subject' });
+    expect({ isError: result.isError ?? false, basis: body.placement_basis }).toEqual({ isError: false, basis: placed.basis });
     const stored = await engine.getPage(body.slug as string);
-    expect({ reply: body.audience, stored: stored?.frontmatter?.household_audience }).toEqual({ reply: 'adults', stored: 'adults' });
+    expect({ reply: body.audience, stored: stored?.frontmatter?.household_audience }).toEqual({ reply: placed.audience, stored: placed.audience });
     return { audience: body.audience, basis: body.placement_basis, readers: stored?.frontmatter?.readable_by ?? null };
   } finally { await live.close(); }
 }
@@ -374,7 +392,7 @@ describe('a member\'s calls that find a private page by name or by subject', () 
   // A stored write reads owner-only lineage as the owner only when its request did: a key bound to the owner after the
   // write was admitted (or a request that could not read the owner policy) gains nothing at storage, whether or not the
   // owner-only source list still names the source. A write admitted before requests recorded this (no ownerReads) is
-  // held for resubmission when the answer depends on its owner read, and judged as usual when it does not. Lineage rows are written by SQL, which the Rust arm refuses (requires raw_sql).
+  // judged both ways, and its placement is held for resubmission when the two place it differently. Lineage rows are written by SQL, which the Rust arm refuses (requires raw_sql).
   parityTest('a stored write reads a page still marked owner-only as the owner only when its request read as the owner', {
     requires: 'raw_sql', methods: ['putPage', 'insertAccessToken'], timeout: 120_000,
   }, async (engine) => {
@@ -397,15 +415,17 @@ describe('a member\'s calls that find a private page by name or by subject', () 
     const hidden: Record<string, unknown> = {};
     for (const list of ['listed', 'emptyList'] as const) {
       (engine as { readOwnerOnlySourcesPresent: () => Promise<boolean> }).readOwnerOnlySourcesPresent = list === 'listed' ? native : async () => false;
-      hidden[list] = { notOwner: await storedWriterCannotRead(engine, { ...authority, ownerReads: false }, 'default', CHILD),
-        owner: await storedWriterCannotRead(engine, { ...authority, ownerReads: true }, 'default', CHILD),
-        previousFormat: await storedWriterCannotRead(engine, authority, 'default', CHILD).catch((e: { code?: string }) => e.code ?? 'threw'),
-        previousFormatAbsent: await storedWriterCannotRead(engine, authority, 'default', ABSENT).catch((e: { code?: string }) => e.code ?? 'threw'),
-        previousFormatOwnerWrite: await storedWriterCannotRead(engine, { ...authority, ownerWrite: `member:${FIXTURE_OWNER}` }, 'default', CHILD).catch((e: { code?: string }) => e.code ?? 'threw') };
+      // Each reading a stored write judges its subjects by, answered for one page.
+      const answers = async (readings: SubjectHidden, slug: string) => Promise.all((typeof readings === 'function' ? [readings] : readings).map(read => read(slug)));
+      hidden[list] = { notOwner: await answers(storedWriterSubjectReadings(engine, { ...authority, ownerReads: false }, 'default'), CHILD),
+        owner: await answers(storedWriterSubjectReadings(engine, { ...authority, ownerReads: true }, 'default'), CHILD),
+        previousFormat: await answers(storedWriterSubjectReadings(engine, authority, 'default'), CHILD),
+        previousFormatAbsent: await answers(storedWriterSubjectReadings(engine, authority, 'default'), ABSENT),
+        previousFormatOwnerWrite: await answers(storedWriterSubjectReadings(engine, { ...authority, ownerWrite: `member:${FIXTURE_OWNER}` }, 'default'), CHILD) };
     }
-    // A write with no record of its request's owner read is held when the answer depends on it, judged as usual when it
-    // does not (a page that does not exist), and judged as the owner when it is an owner page write recorded at admission.
-    const expected = { notOwner: true, owner: false, previousFormat: 'write_resubmit_required', previousFormatAbsent: false, previousFormatOwnerWrite: false };
+    // A write with no record of its request's owner read is judged both ways, as the owner first (placement holds it only
+    // when the two place it differently); an owner page write recorded at admission is judged as the owner alone.
+    const expected = { notOwner: [true], owner: [false], previousFormat: [false, true], previousFormatAbsent: [false, false], previousFormatOwnerWrite: [false] };
     expect(hidden).toEqual({ listed: expected, emptyList: expected });
     return hidden;
   });
@@ -415,6 +435,12 @@ describe('a member\'s calls that find a private page by name or by subject', () 
   parityTest('household_add by the owner, admitted before requests recorded the owner read, is held for resubmission and stores the placement its reply names when sent again', {
     requires: 'raw_sql', methods: ['putPage', 'insertAccessToken', 'getPage'], timeout: 120_000,
   }, (engine) => ownerLineageCase(engine, true, true, true));
+
+  // The same write about a page only the owner reads that has no household role is placed the same way whether the page
+  // is read or treated as missing, so it is not held.
+  parityTest('household_add by the owner, admitted before requests recorded the owner read, about an owner-only page with no role is placed without a resubmission', {
+    requires: 'raw_sql', methods: ['putPage', 'insertAccessToken', 'getPage'], timeout: 120_000,
+  }, (engine) => ownerLineageCase(engine, true, true, true, false));
 
   // A role change re-places only the records the caller can read: a record it cannot read is left as it is, so the call
   // answers as it would with no such record.
