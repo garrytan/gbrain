@@ -578,12 +578,30 @@ stored write replay waiting for a replica, no longer owns its frame id or cancel
 begin or commit that still owes its reply does not reserve its frame id); G17 (a call being prepared can send a refusal after its cancel
 if the cancel arrives during the position read or the replica-busy check).
 The same family is closed too (follow-up to G14): the `cancel` and `txn` frames and a `txn` field on a call frame no longer convert
-before a type check (`wireId` and `wireTxnRef` in served/session-calls.ts). A cancel with an unusable id is answered
-`frame_malformed` (reason `cancel_id`, label `frame`, id 0), where it used to be a no-op; a txn frame with an unusable id or
-transaction reference is answered `frame_malformed` (reason `txn_fields`, label `transaction`), and a call frame with an unusable
-`txn` is refused as `call_fields`. Test: one test sends the cancel, the three txn control frames, and begin, commit and call frames
-with an unconvertible `txn` (red before the fix with `TypeError: No default value`; 15 pass after). Each of the four checks removed
-alone fails the test.
+before a type check (`wireId` and `wireTxnRef` in served/session-calls.ts). A cancel with an unusable id used to be a no-op; a txn
+frame with an unusable id or transaction reference, and a call frame with an unusable `txn`, are refused as `frame_malformed`
+(reasons `cancel_id`, `txn_fields`, `call_fields`). Test: one test sends the cancel, the three txn control frames, and begin, commit
+and call frames with an unconvertible `txn` (red before the fix with `TypeError: No default value`).
+
+**Review round 7 of the S5 merge (2026-12-03).** The seventh review found G14 fixed and one fault the round 6 follow-up introduced
+(G18), one more (G19) and one older (G20).
+- G18 (Medium): the follow-up answered a frame with an unusable id as `result(id 0, frame_malformed)`, and the server accepts 0 as a
+  request id, so that reply could settle a live call under id 0. Now `refuseMalformed` (served/session-calls.ts) answers a cancel,
+  call, fn or txn frame whose own id is not an integer with `result` with `id: null`. The client reads only a numeric id off a
+  result (client.ts `onFrame`), so it matches no pending call and the connection stays up. A frame whose id is usable but whose
+  other field is malformed is answered under its own id, or `duplicate_id` when a live call owns that id, as any frame is. The wire
+  has no other frame that is not tied to a call; the other choice, the `refused` frame and a close, would drop every call of the
+  connection for one bad frame.
+- G19 (Low): on a probe-token connection a txn frame got `probe_only` before its fields were checked, and a fractional id was
+  echoed. `onTxnFrame` now takes the probe refusal and sends it after the id, transaction reference and reused-id checks.
+- G20 (Medium, older): the follower client ran `String(header.replica)` on a `repl_detached` in its socket callback
+  (served/follower-serve.ts). A reply whose `replica` is not a string now stops the link with `frame_malformed` (reason
+  `repl_detached_replica`) through `onStop`, and the link closes (it reconnects as after any other drop).
+- Tests: retry serial file (17 pass): the two round 6 tests now expect `null` ids, a new test holds a call under id 0 and sends
+  an unusable-id cancel, call, fn and txn frames (the pending call is not settled and a later call answers), and a probe-token
+  test; a new `test/rust-served-follower-detach-frame.test.ts` (1 pass) runs the follower against a stand-in primary. All four new or
+  changed tests were red first. Mutations (rust-env): the null id replaced by 0 fails 4 tests; the probe refusal sent before
+  validation fails 1; `String()` on the replica again fails 1; the cancel converted with `Number()` again fails 2.
 
 **The one whole read.** `run_doctor` is an admin-scope read. Its checks read hundreds of engine members, most of them off
 `OWNER_IPC_REMOTE_READS`, so a client that ran it itself reported many checks as "could not run". It crosses whole: the
