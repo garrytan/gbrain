@@ -1,7 +1,7 @@
 # CLI reference
 
 <!-- GENERATED FILE — do not edit by hand. -->
-<!-- Source: docs/contracts/public-surface.json -->
+<!-- Source: docs/contracts/public-surface.json, src/core/operation-manifest.generated.ts, src/cli/command-table.ts, src/cli/top-help.ts -->
 <!-- Regenerate: bun run build:cli-reference (or bun run regen:all) -->
 <!-- Freshness-guarded by bun run check:cli-reference (scripts/ci-doc-checks.sh and bun run verify). -->
 
@@ -43,7 +43,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | `gbrain backfill` | — | v0.30.1: run a registered backfill (effective-date, ...) |
 | `gbrain backlinks` | `--all`, `--all-sources`, `--as-of`, `--cursor`, `--group`, `--limit`, `--slug`, `--source-id`, `--status`, `--type` | Links to a page, ≤500/call; group:"page" by referrer, newest first. |
 | `gbrain backup` | — | Run `gbrain backup --help`. |
-| `gbrain batch` | — | Subcommands: status, pickup, release, allow. |
+| `gbrain batch` | — | Subcommands: status, pickup, release, allow — Opt-in Anthropic batches for atom extraction (half the per-token price) |
 | `gbrain beliefs` | — | Belief ledger coverage: enable, disable, status, reconcile, backfill |
 | `gbrain bench` | — | Run `gbrain bench --help`. |
 | `gbrain book-mirror` | — | Run `gbrain book-mirror --help`. |
@@ -60,12 +60,12 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | `gbrain calibration` | — | Run `gbrain calibration --help`. |
 | `gbrain call` | — | Raw tool invocation |
 | `gbrain cancel-write-request` | `--request-id` | Cancel your accepted write before it publishes; returns the receipt. |
-| `gbrain capture` | — | Single entrypoint for getting content into the brain (a page; a fact to recall later is \`remember\`) |
+| `gbrain capture` | — | Single entrypoint for getting content into the brain (a page; a fact to recall later is `remember`) |
 | `gbrain check-backlinks` | — | Find/fix missing back-links across brain |
 | `gbrain check-resolvable` | — | Validate skill tree (reachability/MECE/DRY) |
 | `gbrain check-update` | — | Check for new versions |
 | `gbrain chronicle-backfill` | `--dated-since`, `--dry-run`, `--limit`, `--max-usd`, `--recent`, `--since`, `--yes` | Life Chronicle: queue existing meeting/conversation/calendar pages (by type or under meetings/, conversations/, cal/, calendar/) for timeline-event extraction. |
-| `gbrain claims` | — | Subcommands: check. |
+| `gbrain claims` | — | Subcommands: check — Check a draft's numbers against your allowed-claims facts pages |
 | `gbrain claw-test` | — | Run `gbrain claw-test --help`. |
 | `gbrain code-callees` | — | What does this symbol call? |
 | `gbrain code-callers` | — | Who calls this symbol? |
@@ -78,9 +78,9 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | `gbrain connectors` | — | Run `gbrain connectors --help`. |
 | `gbrain context-pack` | `--at-risk`, `--budget-tokens`, `--counterparty`, `--entities`, `--entity-refs`, `--include-private`, `--include-quarantined`, `--include-rules`, `--intent`, `--min-trust`, `--prefer-source-id`, `--profile`, `--session-id`, `--since`, `--source-id` | Core memory, cards, threads, facts (max 8 entities, zero LLM). |
 | `gbrain conversation-parser` | — | Run `gbrain conversation-parser --help`. |
-| `gbrain core` | — | Subcommands: list, show, status, add, remove. |
+| `gbrain core` | — | Subcommands: list, show, status, add, remove — Always-loaded core memory (also diff\|ack\|init\|suggest) |
 | `gbrain correct` | — | Save the user's correction as a standing rule and fix the fact |
-| `gbrain creds` | — | Subcommands: list, remove, export, import. |
+| `gbrain creds` | — | Subcommands: list, remove, export, import — Generic credential vault (redacted output; encrypted bundles) |
 
 ### D
 
@@ -125,7 +125,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 
 | Command | Flags | Summary |
 | --- | --- | --- |
-| `gbrain facts` | — | Subcommands: relink. |
+| `gbrain facts` | — | Subcommands: relink — Link facts saved without an entity to the entity they name |
 | `gbrain features` | — | Scan usage + recommend unused features |
 | `gbrain feedback` | — | retrieval feedback: learned page weights; rate answers with gbrain rate |
 | `gbrain fetch` | `--id`, `--include-quarantined`, `--min-trust` | Fetch the full text of one search result by its opaque, source-qualified `id` (OpenAI deep-research contract: the search/fetch pair). |
@@ -144,11 +144,11 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | --- | --- | --- |
 | `gbrain get` | `--around-chunk-id`, `--as-of`, `--body`, `--bytes`, `--content-only`, `--context`, `--context-lines`, `--cursor`, `--fuzzy`, `--grammar-diagnostics`, `--grep`, `--include-content`, `--include-deleted`, `--include-quarantined`, `--include-timeline-entries`, `--known-as-of`, `--lines`, `--max-bytes`, `--min-trust`, `--outline-from`, `--section`, `--slug`, `--source-id`, `--view` | Read a page; `section`/`grep` reads one part. |
 | `gbrain get_links` | `--all`, `--all-sources`, `--as-of`, `--cursor`, `--during`, `--limit`, `--link-type`, `--slug`, `--source-id`, `--status` | Alias for `gbrain links`. List a page's outgoing links (typed edges to other pages). |
-| `gbrain git` | — | Subcommands: commit-push. |
+| `gbrain git` | — | Subcommands: commit-push — Commit + push only those paths in a shared checkout (lock, in-memory merge, no rebase/stash); --pull, --push-only |
 | `gbrain google` | — | Subcommands: setup, connect, status, disconnect. |
 | `gbrain graph` | `--all-sources`, `--depth`, `--direction`, `--hops`, `--link-type`, `--slug`, `--source-id` | Walk the link graph from a page. |
 | `gbrain graph-query` | — | Edge-based traversal with type/direction filters |
-| `gbrain guests` | — | Subcommands: init. |
+| `gbrain guests` | — | Subcommands: init — Set up a guest source for outside guests' notes |
 
 ### H
 
@@ -157,7 +157,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | `gbrain health` | — | Brain health dashboard (embed coverage, stale pages, orphans) — remote callers see counters confined to their source grant. |
 | `gbrain history` | `--diff`, `--include-body`, `--known-as-of`, `--limit`, `--slug`, `--source-id` | Page version history, newest snapshot first: metadata only (id, snapshot_at, title, type, tags, frontmatter) for the newest 20 versions by default. |
 | `gbrain hook` | — | Run `gbrain hook --help`. |
-| `gbrain household` | — | Subcommands: due, add, mark, list. |
+| `gbrain household` | — | Subcommands: due, add, mark, list — Bills, supplies, birthdays and school dates: what is at risk at home |
 
 ### I
 
@@ -199,7 +199,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | `gbrain links` | `--all`, `--all-sources`, `--as-of`, `--cursor`, `--during`, `--limit`, `--link-type`, `--slug`, `--source-id`, `--status` | List a page's outgoing links (typed edges to other pages). |
 | `gbrain lint` | — | Catch LLM artifacts, placeholder dates, bad frontmatter |
 | `gbrain list` | `--include-deleted`, `--limit`, `--offset`, `--slug-prefix`, `--sort`, `--source-id`, `--source-ids`, `--tag`, `--type`, `--updated-after`, `--updated-after-slug`, `--where` | List pages by type, slug_prefix, frontmatter where; what did I touch this week: sort=updated_desc. |
-| `gbrain loops` | — | Subcommands: list, show, done, drop, mute. |
+| `gbrain loops` | — | Subcommands: list, show, done, drop, mute — Inspect and manage open loops (mute sender <email>) |
 | `gbrain lsd` | — | Lateral Synaptic Drift: inverted-judge brainstorm |
 
 ### M
@@ -208,7 +208,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | --- | --- | --- |
 | `gbrain maintain` | — | Run `gbrain maintain --help`. |
 | `gbrain mcp` | — | Subcommands: grant, verify. |
-| `gbrain memory-proposals` | — | Subcommands: list, show, approve, deny. |
+| `gbrain memory-proposals` | — | Subcommands: list, show, approve, deny — QM's proposed timeline entries and links awaiting your decision |
 | `gbrain memory-settings` | — | Memory writeback settings: the mode agents follow, the exact rule text, every mode's rule, background capture state, and whether you may change it. |
 | `gbrain migrate` | — | Move the brain between engines (PGLite -> Postgres graduates: plan, then --yes --expect) |
 | `gbrain models` | — | Run `gbrain models --help`. |
@@ -240,13 +240,13 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | Command | Flags | Summary |
 | --- | --- | --- |
 | `gbrain pages` | — | Run `gbrain pages --help`. |
-| `gbrain people` | — | Subcommands: candidates. |
+| `gbrain people` | — | Subcommands: candidates — People your chats keep mentioning who have no page yet |
 | `gbrain pglite-repair` | — | Run `gbrain pglite-repair --help`. |
-| `gbrain policy` | — | Subcommands: init, show, allow, ask, deny, edit, +2 more. |
+| `gbrain policy` | — | Subcommands: init, show, allow, ask, deny, edit, +2 more — When agents may send, spend, delete or sign up for you (advisory) |
 | `gbrain post-upgrade` | — | Run `gbrain post-upgrade --help`. |
 | `gbrain pricing` | — | Register model prices for cost caps (host only) |
 | `gbrain profile` | — | Your own profile: facts saved with remember --facet |
-| `gbrain projections` | — | Subcommands: drain. |
+| `gbrain projections` | — | Subcommands: drain — Rebuild queued text projections now [--json] |
 | `gbrain propose` | — | Jobs your agent could take on, from what is already in the brain |
 | `gbrain protocol` | — | MEMORY_VERBS v1: schemas, conformance certification, local usage stats + TTHW |
 | `gbrain providers` | — | Run `gbrain providers --help`. |
@@ -262,7 +262,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | --- | --- | --- |
 | `gbrain quarantine` | — | Run `gbrain quarantine --help`. |
 | `gbrain query` | `--adaptive-return`, `--autocut`, `--cross-modal`, `--detail`, `--embedding-column`, `--expand`, `--explain`, `--explain-target`, `--fields`, `--image`, `--image-mime`, `--include-meta`, `--lang`, `--limit`, `--min-trust`, `--mode`, `--near-symbol`, `--offset`, `--query`, `--recency`, `--relational`, `--return-unit`, `--return-window`, `--salience`, `--since`, `--snippet-chars`, `--source-id`, `--source-ids`, `--symbol-kind`, `--token-budget`, `--types`, `--until`, `--walk-depth`, `--where` | Hybrid search for concept/landscape questions and people/companies/projects by topic; adds fact rows. |
-| `gbrain questions` | — | Subcommands: pin, list, status, refresh, unpin. |
+| `gbrain questions` | — | Subcommands: pin, list, status, refresh, unpin — Pinned questions: cited answers kept current (owner-private) |
 
 ### R
 
@@ -289,7 +289,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | `gbrain retrieval-upgrade` | — | Run `gbrain retrieval-upgrade --help`. |
 | `gbrain revert` | `--expected-revision`, `--force`, `--reason`, `--request-id`, `--slug`, `--source-id`, `--version-id` | Restore a page to an earlier version from its history (a new revision; history is kept). |
 | `gbrain routing-eval` | — | Run `gbrain routing-eval --help`. |
-| `gbrain rules` | — | Subcommands: list, show, approve, check. |
+| `gbrain rules` | — | Subcommands: list, show, approve, check — Standing rules your agents load (also retire) |
 
 ### S
 
@@ -300,7 +300,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | `gbrain search` | `--cursor`, `--fields`, `--include-meta`, `--limit`, `--match`, `--min-trust`, `--mode`, `--offset`, `--query`, `--recency`, `--return-unit`, `--return-window`, `--salience`, `--snippet-chars`, `--source-id`, `--source-ids`, `--token-budget`, `--types`, `--where` | Cheap hybrid search, no LLM expansion, top 20: exact tokens, names, field values. |
 | `gbrain search-by-image` | `--image-data`, `--image-mime`, `--image-path`, `--image-url`, `--limit`, `--offset`, `--query`, `--source-id` | Image-as-query retrieval. |
 | `gbrain search-exact` | `--after`, `--case-sensitive`, `--limit`, `--max-seconds`, `--min-trust`, `--phrase`, `--slug-prefix`, `--source-id`, `--types` | Find every page containing a literal phrase or identifier, exhaustively: use instead of grep. |
-| `gbrain secrets` | — | Subcommands: list, reveal, restore, key. |
+| `gbrain secrets` | — | Subcommands: list, reveal, restore, key — Originals that redaction replaced with markers (encrypted store) |
 | `gbrain self-upgrade` | — | Run `gbrain self-upgrade --help`. |
 | `gbrain serve` | `--access`, `--advertise`, `--bind`, `--cli-socket`, `--enable-dcr`, `--enable-dcr-insecure`, `--fail-fast`, `--http`, `--log-full-params`, `--port`, `--print-admin-token`, `--public-url`, `--source-guard`, `--stdio-idle-timeout`, `--stdio-member`, `--suppress-bootstrap-token`, `--surface`, `--token-ttl` | Run the MCP server: stdio by default, or OAuth 2.1 HTTP with --http. |
 | `gbrain set-skill-policy` | `--expected-policy-epoch`, `--policy`, `--source-id` | Explicitly approve a versioned shared-skill disclosure and follow policy. |
@@ -350,7 +350,7 @@ Flags listed below are the contracted flags tracked in `public-surface.json` (op
 | `gbrain sources` | — | Subcommands: list, add, remove, archive, restore, archived, +2 more. |
 | `gbrain stats` | `--by`, `--collapse-aliases`, `--since` | Brain statistics (page count, chunk count, etc.) — remote callers see counters confined to their source grant. |
 | `gbrain status` | `--deadline-ms`, `--delete`, `--enable`, `--fast`, `--funnel`, `--json`, `--section` | One-screen operational snapshot: sync, cycle, locks, workers, queue and autopilot. |
-| `gbrain storage` | — | Subcommands: status. |
+| `gbrain storage` | — | Subcommands: status — Storage tier status and health |
 | `gbrain storage-find` | `--limit`, `--query`, `--status`, `--store` | Find archived items on the storage shelf (files moved to B2, Supabase Storage, S3 and similar) by a plain phrase, such as "the October Gmail dataset". |
 | `gbrain storage-get` | `--id` | Read one card from the storage shelf by id: what the item is, every stored copy (store, bucket, path, restic repository and snapshot, size, hash, when verified), the original path, why it was archived, the restore form (restore.skill and restore.args, run by the agent's own restore skill; cards carry no commands or credentials), past restores, who registered it, and its revision. |
 | `gbrain storage-list` | `--limit`, `--offset`, `--on-source-machine`, `--status`, `--store` | List cards on the storage shelf, sorted by id, optionally filtered by store, status or whether a copy is still on the source machine. |

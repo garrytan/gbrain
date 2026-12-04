@@ -49,11 +49,19 @@ describe('docs/CLI_REFERENCE.md generator', () => {
     for (const cmd of surface['cli-command']) {
       expect(doc).toContain(`| \`${cmd}\` |`);
     }
+    const rowsByCmd = new Map<string, string>();
+    for (const line of doc.split('\n')) {
+      const m = line.match(/^\| `([^`]+)` \|/);
+      if (m) rowsByCmd.set(m[1], line);
+    }
+    const commandsLongestFirst = [...surface['cli-command']].sort((a, b) => b.length - a.length);
     for (const entry of surface['cli-flag']) {
-      const idx = entry.lastIndexOf(' -');
-      expect(idx).toBeGreaterThan(0);
-      const flag = entry.slice(idx + 1);
-      expect(doc).toContain(`\`${flag}\``);
+      const cmd = commandsLongestFirst.find((c) => entry.startsWith(c + ' -'));
+      expect(cmd).toBeDefined();
+      const flag = entry.slice(cmd!.length + 1);
+      const row = rowsByCmd.get(cmd!);
+      expect(row).toBeDefined();
+      expect(row!).toContain('`' + flag + '`');
     }
     for (const field of surface['json-field']) {
       const idx = field.lastIndexOf(' .');
@@ -67,14 +75,28 @@ describe('docs/CLI_REFERENCE.md generator', () => {
     expect(doc).toContain(`**${Object.keys(surface['exit-code']).length} registered error exit codes**`);
   });
 
-  test('top-help summaries cover wrapped, single-space, and hidden-op commands cleanly', () => {
+  test('top-help summaries cover wrapped, single-space, and hidden-op commands without raw JS escapes', () => {
     const doc = readFileSync(DOC_PATH, 'utf8');
-    expect(doc).toContain('| `gbrain setup` | `--skill-loading` | Subcommands: claude-code, codex, verify. |');
-    expect(doc).toContain('| `gbrain telemetry` | — | Opt-in usage telemetry:');
-    expect(doc).toContain('| `gbrain export` | — | Coherent Markdown snapshot;');
-    expect(doc).toContain('| `gbrain reindex-search-vector` | — | Recreate FTS triggers');
-    expect(doc).toContain('| `gbrain code-callers` | — | Who calls this symbol? |');
-    expect(doc).toContain('| `gbrain code-callees` | — | What does this symbol call? |');
+    expect(doc).not.toContain('\\`');
+    for (const cmd of [
+      'gbrain setup',
+      'gbrain telemetry',
+      'gbrain export',
+      'gbrain reindex-search-vector',
+      'gbrain code-callers',
+      'gbrain code-callees',
+      'gbrain batch',
+    ]) {
+      const row = doc.split('\n').find((l) => l.startsWith('| `' + cmd + '` |'));
+      expect(row).toBeDefined();
+      expect(row!).not.toContain('Run `' + cmd + ' --help`');
+    }
+    const setupRow = doc.split('\n').find((l) => l.startsWith('| `gbrain setup` |'));
+    expect(setupRow).toContain('claude-code');
+    expect(setupRow).toContain('codex');
+    expect(setupRow).toContain('verify');
+    const batchRow = doc.split('\n').find((l) => l.startsWith('| `gbrain batch` |'));
+    expect(batchRow).toContain('—');
   });
 
   test('output is deterministic across repeated renders', async () => {
@@ -119,8 +141,10 @@ describe('docs/CLI_REFERENCE.md generator', () => {
     ).toThrow(/Malformed flag token/);
   });
 
-  test('main returns exit 1 when public-surface.json is missing, or doc is missing/stale', async () => {
+  test('main returns exit 2 on unknown flags and exit 1 when public-surface.json or doc is missing/stale', async () => {
     const dir = makeTmpDir();
+    expect(await main(['--chek'], dir)).toBe(2);
+    expect(existsSync(join(dir, CLI_REFERENCE_PATH))).toBe(false);
     // Missing public-surface.json
     expect(await main(['--check'], dir)).toBe(1);
 

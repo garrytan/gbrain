@@ -34,7 +34,11 @@ function escapeCell(text: string): string {
 }
 
 function codeSpan(text: string): string {
-  return '`' + text + '`';
+  if (!text.includes('`')) return '`' + text + '`';
+  const maxRun = Math.max(...[...text.matchAll(/`+/g)].map((m) => m[0].length));
+  const fence = '`'.repeat(maxRun + 1);
+  const needsPad = text.startsWith('`') || text.endsWith('`');
+  return needsPad ? `${fence} ${text} ${fence}` : `${fence}${text}${fence}`;
 }
 
 function cleanSentence(text: string): string {
@@ -72,12 +76,32 @@ function splitTopHelpLine(line: string): { verb: string; rest: string; desc: str
   return null;
 }
 
-function parseTopHelpSummaries(root: string): { exact: Map<string, string>; subcommands: Map<string, string[]> } {
+function extractTopHelpBody(source: string): string {
+  const startMarker = 'console.log(`';
+  const start = source.indexOf(startMarker);
+  if (start < 0) return '';
+  const bodyStart = start + startMarker.length;
+  const end = source.indexOf('`);', bodyStart);
+  if (end < 0) return '';
+  return source
+    .slice(bodyStart, end)
+    .replace(/\\`/g, '`')
+    .replace(/\\\$/g, '$');
+}
+
+function parseTopHelpSummaries(root: string): {
+  exact: Map<string, string>;
+  subcommands: Map<string, string[]>;
+  subcommandDescriptions: Map<string, string[]>;
+} {
   const exact = new Map<string, string>();
   const subcommands = new Map<string, string[]>();
+  const subcommandDescriptions = new Map<string, string[]>();
   const topHelpPath = join(root, 'src/cli/top-help.ts');
-  if (!existsSync(topHelpPath)) return { exact, subcommands };
-  const rawLines = readFileSync(topHelpPath, 'utf8').split('\n');
+  if (!existsSync(topHelpPath)) return { exact, subcommands, subcommandDescriptions };
+  const body = extractTopHelpBody(readFileSync(topHelpPath, 'utf8'));
+  if (!body) return { exact, subcommands, subcommandDescriptions };
+  const rawLines = body.split('\n');
 
   for (let i = 0; i < rawLines.length; i++) {
     const line = rawLines[i];
@@ -113,18 +137,22 @@ function parseTopHelpSummaries(root: string): { exact: Map<string, string>; subc
     const isSubcmd = /^[a-z][a-z0-9|-]*$/.test(firstToken) && !firstToken.startsWith('-') && firstToken !== 'or';
 
     if (isSubcmd) {
+      const cleaned = cleanSentence(desc);
       for (const sub of firstToken.split('|')) {
         const key = `${verb} ${sub}`;
-        if (!exact.has(key)) exact.set(key, cleanSentence(desc));
+        if (!exact.has(key)) exact.set(key, cleaned);
         const list = subcommands.get(verb) ?? [];
         if (!list.includes(sub)) list.push(sub);
         subcommands.set(verb, list);
       }
+      const descList = subcommandDescriptions.get(verb) ?? [];
+      if (!descList.includes(cleaned)) descList.push(cleaned);
+      subcommandDescriptions.set(verb, descList);
     } else if (!exact.has(verb) && !rest.startsWith('--help')) {
       exact.set(verb, cleanSentence(desc));
     }
   }
-  return { exact, subcommands };
+  return { exact, subcommands, subcommandDescriptions };
 }
 
 export async function loadCliMetadata(root = resolve(import.meta.dir, '..')): Promise<Map<string, CliCommandMetadata>> {
@@ -145,7 +173,7 @@ export async function loadCliMetadata(root = resolve(import.meta.dir, '..')): Pr
     meta.set(record.name, { summary: cleanSentence(help.summary) });
   }
 
-  const { exact, subcommands } = parseTopHelpSummaries(root);
+  const { exact, subcommands, subcommandDescriptions } = parseTopHelpSummaries(root);
   for (const [cmd, summary] of exact) {
     if (!meta.has(cmd)) meta.set(cmd, { summary });
   }
@@ -153,7 +181,11 @@ export async function loadCliMetadata(root = resolve(import.meta.dir, '..')): Pr
     if (!meta.has(verb) && subs.length > 0) {
       const shown = subs.slice(0, 6).join(', ');
       const suffix = subs.length > 6 ? `, +${subs.length - 6} more` : '';
-      meta.set(verb, { summary: `Subcommands: ${shown}${suffix}.` });
+      const descs = subcommandDescriptions.get(verb) ?? [];
+      const summary = descs.length === 1
+        ? `Subcommands: ${shown}${suffix} — ${descs[0]}`
+        : `Subcommands: ${shown}${suffix}.`;
+      meta.set(verb, { summary });
     }
   }
 
@@ -211,7 +243,7 @@ export function renderCliReferenceMarkdown(
   lines.push('# CLI reference');
   lines.push('');
   lines.push('<!-- GENERATED FILE — do not edit by hand. -->');
-  lines.push(`<!-- Source: ${MANIFEST} -->`);
+  lines.push(`<!-- Source: ${MANIFEST}, src/core/operation-manifest.generated.ts, src/cli/command-table.ts, src/cli/top-help.ts -->`);
   lines.push('<!-- Regenerate: bun run build:cli-reference (or bun run regen:all) -->');
   lines.push('<!-- Freshness-guarded by bun run check:cli-reference (scripts/ci-doc-checks.sh and bun run verify). -->');
   lines.push('');
@@ -327,6 +359,12 @@ export function renderCliReferenceMarkdown(
 }
 
 export async function main(argv: string[], root = resolve(import.meta.dir, '..')): Promise<number> {
+  const unknownArgs = argv.filter((arg) => arg !== '--check');
+  if (unknownArgs.length > 0) {
+    console.error('Usage: bun scripts/generate-cli-reference.ts [--check]');
+    console.error(`Unknown argument(s): ${unknownArgs.join(' ')}`);
+    return 2;
+  }
   const surfacePath = join(root, MANIFEST);
   if (!existsSync(surfacePath)) {
     console.error(`FAIL: ${MANIFEST} not found at ${surfacePath}.`);

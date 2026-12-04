@@ -82,9 +82,9 @@ export OPENAI_API_KEY=sk-...          # alternative embeddings; also powers auto
 export ANTHROPIC_API_KEY=sk-ant-...   # automatic fact extraction + chat models; also improves search via query expansion
 ```
 
-On a `--no-embedding` brain, adding a key alone does not enable embeddings — activate explicitly with `gbrain init --force --embedding-model voyage:voyage-4`. `gbrain config get <key>` redacts secrets by default (`--raw` prints the value). Chat features use Anthropic, else OpenAI (other providers need a `models.*` pin); without keys, memory comes from `## Facts` fences and `remember`.
+On a `--no-embedding` brain, adding a key alone does not enable embeddings — after reviewing provider disclosure, dimension choice, and cost, activate explicitly with `gbrain init --force --embedding-model voyage:voyage-4`. `gbrain config get <key>` redacts secrets by default (`--raw` prints the value). Chat features use Anthropic, else OpenAI (other providers need a `models.*` pin); without keys, memory comes from `## Facts` fences and `remember`.
 
-The autopilot daemon sources `~/.gbrain/env` (0600, honors `GBRAIN_HOME`, supports secret-manager lookups like `VOYAGE_API_KEY="$(op read ...)"`, #5196); re-run `gbrain autopilot --install` after edits. To switch embedding providers on an existing brain, follow [`skills/migrations/v0.46.3.0.md`](../skills/migrations/v0.46.3.0.md) and [`docs/guides/embedding-migration.md`](guides/embedding-migration.md).
+The autopilot daemon sources `~/.gbrain/env` (0600, honors `GBRAIN_HOME`, supports secret-manager lookups like `VOYAGE_API_KEY="$(op read ...)"`, #5196); re-run `gbrain autopilot --install` after edits. To switch embedding providers on an existing brain, preview the work and cost before approving a migration (do not repoint existing vectors at a different model); follow [`skills/migrations/v0.46.3.0.md`](../skills/migrations/v0.46.3.0.md) and [`docs/guides/embedding-migration.md`](guides/embedding-migration.md).
 
 Common follow-ups:
 

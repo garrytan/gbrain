@@ -52,7 +52,11 @@ function escapeCell(text: string): string {
 }
 
 function codeSpan(text: string): string {
-  return '`' + text + '`';
+  if (!text.includes('`')) return '`' + text + '`';
+  const maxRun = Math.max(...[...text.matchAll(/`+/g)].map((m) => m[0].length));
+  const fence = '`'.repeat(maxRun + 1);
+  const needsPad = text.startsWith('`') || text.endsWith('`');
+  return needsPad ? `${fence} ${text} ${fence}` : `${fence}${text}${fence}`;
 }
 
 function formatSimpleType(p: ParamDef): string {
@@ -61,7 +65,7 @@ function formatSimpleType(p: ParamDef): string {
   }
   if (p.type === 'array') {
     const itemType = p.items ? formatSimpleType(p.items) : 'unknown';
-    return itemType.includes(' ') ? `Array<${itemType}>` : `${itemType}[]`;
+    return itemType.includes(' ') ? codeSpan(`Array<${itemType}>`) : `${itemType}[]`;
   }
   if (p.type === 'object' && p.properties) {
     const keys = Object.keys(p.properties);
@@ -122,8 +126,26 @@ function formatSurfaces(name: string): string {
 
 export function loadToolReferenceNotes(root = resolve(import.meta.dir, '..')): ToolReferenceNotes {
   const notesPath = join(root, TOOL_REFERENCE_NOTES_PATH);
-  if (!existsSync(notesPath)) return {};
-  return JSON.parse(readFileSync(notesPath, 'utf8')) as ToolReferenceNotes;
+  if (!existsSync(notesPath)) {
+    throw new Error(`Missing ${TOOL_REFERENCE_NOTES_PATH} at ${notesPath}.`);
+  }
+  const parsed: unknown = JSON.parse(readFileSync(notesPath, 'utf8'));
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error(`Invalid ${TOOL_REFERENCE_NOTES_PATH}: expected a JSON object keyed by tool name.`);
+  }
+  for (const [toolName, note] of Object.entries(parsed as Record<string, unknown>)) {
+    if (!note || typeof note !== 'object' || Array.isArray(note)) {
+      throw new Error(`Invalid entry for "${toolName}" in ${TOOL_REFERENCE_NOTES_PATH}: expected an object.`);
+    }
+    const obj = note as Record<string, unknown>;
+    if (obj.description !== undefined && typeof obj.description !== 'string') {
+      throw new Error(`Invalid description for "${toolName}" in ${TOOL_REFERENCE_NOTES_PATH}: expected string.`);
+    }
+    if (obj.params !== undefined && (!obj.params || typeof obj.params !== 'object' || Array.isArray(obj.params))) {
+      throw new Error(`Invalid params for "${toolName}" in ${TOOL_REFERENCE_NOTES_PATH}: expected object.`);
+    }
+  }
+  return parsed as ToolReferenceNotes;
 }
 
 export function renderToolReferenceMarkdown(
@@ -192,7 +214,7 @@ export function renderToolReferenceMarkdown(
   lines.push('');
   lines.push('## Opt-in packs');
   lines.push('');
-  lines.push(`Load any of the ${TOOL_PACK_NAMES.length} domain packs (${totalPackTools} tools total) into a ${codeSpan('starter')} session with ${codeSpan('request_tools { pack: "<name>" }')} without widening to ${codeSpan('full')}:`);
+  lines.push(`Load any of the ${TOOL_PACK_NAMES.length} domain packs (${totalPackTools} tools total) into a stdio ${codeSpan('starter')} session with ${codeSpan('request_tools { pack: "<name>" }')} when ${codeSpan('mcp.allow_session_widen')} is enabled (HTTP clients receive read-only schemas and persist ${codeSpan('surface: "full"')} to widen):`);
   lines.push('');
   lines.push('| Pack | Tools | Summary | Operations |');
   lines.push('| --- | ---: | --- | --- |');
@@ -253,9 +275,24 @@ export function main(
   argv: string[],
   root = resolve(import.meta.dir, '..'),
   ops: readonly OperationMeta[] = OPERATION_MANIFEST,
-  notes: ToolReferenceNotes = loadToolReferenceNotes(root),
+  notes?: ToolReferenceNotes,
 ): number {
-  const rendered = renderToolReferenceMarkdown(ops, notes);
+  const unknownArgs = argv.filter((arg) => arg !== '--check');
+  if (unknownArgs.length > 0) {
+    console.error('Usage: bun scripts/generate-tool-reference.ts [--check]');
+    console.error(`Unknown argument(s): ${unknownArgs.join(' ')}`);
+    return 2;
+  }
+
+  let resolvedNotes: ToolReferenceNotes;
+  try {
+    resolvedNotes = notes ?? loadToolReferenceNotes(root);
+  } catch (err) {
+    console.error(`FAIL: ${err instanceof Error ? err.message : String(err)}`);
+    return 1;
+  }
+
+  const rendered = renderToolReferenceMarkdown(ops, resolvedNotes);
   const outPath = join(root, TOOL_REFERENCE_PATH);
 
   if (argv.includes('--check')) {

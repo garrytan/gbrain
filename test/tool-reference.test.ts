@@ -81,12 +81,27 @@ describe('docs/mcp/TOOL_REFERENCE.md generator', () => {
       const nextSection = doc.indexOf('\n## `', sectionStart + 1);
       const section = nextSection > -1 ? doc.slice(sectionStart, nextSection) : doc.slice(sectionStart);
 
+      const advertised = new Set(Object.keys(starterOp.params));
+      const callable = STARTER_CALLABLE_PARAMS[starterOp.name] ?? {};
+      const sectionLines = section.split('\n');
       for (const paramName of Object.keys(fullOp.params)) {
-        expect(section).toContain('| `' + paramName + '`');
-      }
-      for (const callableParam of Object.keys(STARTER_CALLABLE_PARAMS[starterOp.name] ?? {})) {
-        expect(section).toContain('| `' + callableParam + '`');
-        expect(section).toContain('starter (callable');
+        const row = sectionLines.find((l) => l.startsWith('| `' + paramName + '`'));
+        expect(row).toBeDefined();
+        let expectedAvail = 'full only';
+        if (advertised.has(paramName)) {
+          expectedAvail = 'starter';
+        } else if (Object.prototype.hasOwnProperty.call(callable, paramName)) {
+          const vals = STARTER_PARAM_VALUES[starterOp.name]?.[paramName];
+          const ceiling = STARTER_PARAM_CEILINGS[starterOp.name]?.[paramName];
+          if (vals && vals.length > 0) {
+            expectedAvail = 'starter (callable: ' + [...vals].sort().map((v) => '`' + v + '`').join(', ') + ' only)';
+          } else if (ceiling !== undefined) {
+            expectedAvail = 'starter (callable: `<= ' + ceiling + '`)';
+          } else {
+            expectedAvail = 'starter (callable)';
+          }
+        }
+        expect(row!).toContain('| ' + expectedAvail + ' |');
       }
     }
 
@@ -167,9 +182,15 @@ describe('docs/mcp/TOOL_REFERENCE.md generator', () => {
     expect(rendered).toContain('| `obj` | object { x, y } |');
   });
 
-  test('main --check exits 1 when doc is missing or stale and 0 after build', () => {
+  test('main rejects unknown flags (exit 2), fails when notes file is missing (exit 1), and checks freshness', () => {
     const dir = makeTmpDir();
     const notes = loadToolReferenceNotes(REPO_ROOT);
+
+    expect(main(['--chek'], dir, OPERATION_MANIFEST, notes)).toBe(2);
+    expect(existsSync(join(dir, TOOL_REFERENCE_PATH))).toBe(false);
+
+    expect(main([], dir, OPERATION_MANIFEST)).toBe(1);
+    expect(existsSync(join(dir, TOOL_REFERENCE_PATH))).toBe(false);
 
     expect(main(['--check'], dir, OPERATION_MANIFEST, notes)).toBe(1);
     expect(main([], dir, OPERATION_MANIFEST, notes)).toBe(0);
