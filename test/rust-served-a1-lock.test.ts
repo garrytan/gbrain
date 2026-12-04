@@ -229,9 +229,10 @@ describe('while the A1 pin file has rows or a hand read has no class, only the o
     expect(probeRow === undefined ? null : probeRow.hazard).toBe('host brain id, no page data; one remote read: the A1 swap probe token\'s only allowed call');
     const dir = 'src/core/rust-engine/served';
     // The member key's one build, in auth.ts only, is the only remote floor; every other served module is scanned whole.
+    // The literal `record: null` (a held-hit row with no row, remote-hit-scope.ts) builds no record and is the one exemption.
     const stripped = (f: string, text: string) => f === 'auth.ts' ? text.split(memberBuild).join('') : text;
     const hits = readdirSync(join(ROOT, dir)).filter(f => f.endsWith('.ts'))
-      .filter(f => /floorRemote:\s*true|\brecord:\s*(?!CallerAccess)\w/.test(stripped(f, read(`${dir}/${f}`).replace(/^\s*(\*|\/\/).*$/gm, ''))));
+      .filter(f => /floorRemote:\s*true|\brecord:\s*(?!CallerAccess|null\b)\w/.test(stripped(f, read(`${dir}/${f}`).replace(/^\s*(\*|\/\/).*$/gm, ''))));
     expect(hits).toEqual([]);
   });
 
