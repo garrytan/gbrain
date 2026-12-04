@@ -597,7 +597,7 @@ jobs:
           set -euo pipefail
           if [ "$EVENT" != pull_request ] && [ "$EVENT" != merge_group ]; then
             printf 'blocking=true\nreason=%s runs always block\n' "$EVENT" >> "$GITHUB_OUTPUT"
-          elif printf '%s' "$LABELS" | grep -q '"dependency-audit"'; then
+          elif grep -q '"dependency-audit"' <<< "$LABELS"; then
             printf 'blocking=true\nreason=the dependency-audit label is set\n' >> "$GITHUB_OUTPUT"
           else
             files=''
@@ -1301,7 +1301,7 @@ jobs:
           echo "nproc: $(nproc)"
           echo "loadavg: $(cat /proc/loadavg)"
           awk '/^cpu /{print "steal_jiffies", $9}' /proc/stat
-          lscpu | grep -m1 'Model name'
+          grep -m1 'Model name' < <(lscpu)
           (while true; do free -m | awk '/^Mem:/{print $3, $7}' >> "$RUNNER_TEMP/mem.log"; sleep 5; done) > /dev/null 2>&1 &
       - name: Run test shards ${{ join(matrix.shards, ' and ') }} of 64
         shell: bash
@@ -1315,7 +1315,7 @@ jobs:
           echo "nproc: $(nproc)"
           echo "loadavg: $(cat /proc/loadavg)"
           awk '/^cpu /{print "steal_jiffies", $9}' /proc/stat
-          lscpu | grep -m1 'Model name'
+          grep -m1 'Model name' < <(lscpu)
           echo "memory MB: peak used $(sort -n -k1 "$RUNNER_TEMP/mem.log" | tail -1 | cut -d' ' -f1), least available $(sort -n -k2 "$RUNNER_TEMP/mem.log" | head -1 | cut -d' ' -f2), total $(free -m | awk '/^Mem:/{print $2}')"
       - name: Upload receipts (shard ${{ matrix.shards[0] }})
         if: always()
