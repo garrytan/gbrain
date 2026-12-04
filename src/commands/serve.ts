@@ -289,8 +289,7 @@ async function serveBrain(
   // verifyAccessToken with legacy access_tokens fallback (so v0.22.7 callers
   // that used `gbrain auth create` keep working unchanged).
   const isHttp = args.includes('--http');
-  // Multi-user Rust: serve this owner's brain to other machines over protocol v3 (rust-engine/served/serve-listen.ts).
-  // The listen variable acts on the brain's own mode (the environment switch or its config row: rustListenRequested).
+  // Multi-user Rust: serve this owner's brain over protocol v3 (served/serve-listen.ts; rustListenRequested reads the env switch or config row).
   if (args.includes('--rust-listen') || process.env.GBRAIN_RUST_SERVER_LISTEN) {
     const listen = await import('../core/rust-engine/served/serve-listen.ts');
     if (listen.rustListenRequested(args, process.env, engine)) await listen.startRustListen(engine, args, (line) => console.error(line));
@@ -383,9 +382,7 @@ async function serveBrain(
 
   if (isHttp) {
     const portIdx = args.indexOf('--port');
-    // An explicit --port 0 asks the OS for a free port; only a missing or non-numeric value is 3131.
-    const { parseServeHttpPort } = await import('./serve-http-listen.ts');
-    const port = parseServeHttpPort(portIdx >= 0 ? args[portIdx + 1] : undefined);
+    const port = (await import('./serve-http-listen.ts')).parseServeHttpPort(portIdx >= 0 ? args[portIdx + 1] : undefined); // --port 0: a free OS port
 
     const ttlIdx = args.indexOf('--token-ttl');
     // auth.ts reaches the whole operations graph; only --http needs it.
