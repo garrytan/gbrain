@@ -5,7 +5,7 @@ Use this map to find the right doc in one jump. Start with the track that matche
 ## 1. New users
 
 1. [Project overview and quick start](../README.md) — install keyless, import Markdown, search with citations, and inspect graph backlinks.
-2. [Install guide](INSTALL.md) — PGLite default setup, optional Postgres + pgvector, keys, and verification.
+2. [Install guide](INSTALL.md) and [CLI reference](CLI_REFERENCE.md) — PGLite default setup, Postgres + pgvector, keys, verification, and every contracted CLI command.
 3. [Personal brain tutorial](tutorials/personal-brain.md) — build a local brain from scratch (also see [company brain](tutorials/company-brain.md) and [household brain](tutorials/household-brain.md)).
 4. [Brains and sources](architecture/brains-and-sources.md) — the two-axis model: a brain is a database, a source is a repository inside it.
 5. [Where your memory lives](guides/where-your-memory-lives.md) — Git files vs database rows, and [memory boundaries](guides/memory-boundaries.md).
@@ -17,7 +17,7 @@ Use this map to find the right doc in one jump. Start with the track that matche
 2. [MCP overview](mcp/README.md) — connect [Claude Code](mcp/CLAUDE_CODE.md), [Codex](mcp/CODEX.md), [ChatGPT](mcp/CHATGPT.md), [Claude Desktop](mcp/CLAUDE_DESKTOP.md), [OpenClaw](mcp/OPENCLAW.md), [Grok](mcp/GROK.md), [Hermes](mcp/HERMES.md), or [OpenCode](mcp/OPENCODE.md).
 3. [Connect a coding agent](tutorials/connect-coding-agent.md) — end-to-end walkthrough for local coding agents.
 4. [Hosted and remote MCP](guides/hosted-harness-access.md) — expose a brain over HTTPS ([remote MCP](guides/remote-mcp.md), [deploy](mcp/DEPLOY.md), [admin](mcp/ADMIN.md)).
-5. [Tool reference](mcp/TOOL_REFERENCE.md) and [full tool catalog](TOOL_CATALOG.md) — starter vs full MCP tool surfaces and parameters.
+5. [Tool reference](mcp/TOOL_REFERENCE.md) and [full tool catalog](TOOL_CATALOG.md) — 35-tool starter surface, opt-in packs, and full MCP catalog.
 6. [Agent operator protocol](protocol/AGENT_OPERATOR_v1.md) — machine-readable error envelopes, notices, exit codes, and [memory verbs](protocol/MEMORY_VERBS_v1.md).
 
 ## 3. Operators
