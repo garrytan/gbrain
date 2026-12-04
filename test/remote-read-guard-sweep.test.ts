@@ -12,8 +12,8 @@
  *    guard evidence from the dispatch tables and member branches of the served guard files, no other mention).
  * 2. Fails on: a rule change that hides a member, a reader that misses a declaration or counts a comment, a string, a type or any
  *    other mention of a member's name as a guard.
- * 3. Seam: none; the real files as they are. The count on the real tree is reported by `bun scripts/remote-read-guard-sweep.ts`,
- *    which exits 1 while any member is listed; this file does not pin it.
+ * 3. Seam: none; the real files as they are. The sweep is a step of the A1 slice gate (scripts/a1-slice-gates.tsv) and a test here:
+ *    a remote read with a parameter and no pin row, hand-read row or guard fails the real-tree test below, so a new one must be classified.
  */
 import { describe, expect, test } from 'bun:test';
 import { join } from 'node:path';
@@ -102,6 +102,10 @@ describe('the readers of the real tree', () => {
     expect(real.classed.has('getPage')).toBe(true);
     for (const member of ['listPooledFactRows', 'listNearestFacts', 'readPageTitlesById', 'readFactWrittenDates', 'readHeldHitRows']) expect({ member, guarded: real.guarded.has(member) }).toEqual({ member, guarded: true });
     expect(real.remote.length).toBeGreaterThan(280);
+  });
+
+  test('no remote read with a parameter is left without a pin row, a hand-read row or a guard: the sweep lists 0 members', () => {
+    expect(sweepRemoteReads(real).map(r => r.member)).toEqual([]);
   });
 
   test('a guarded or pinned member is not listed', () => {
