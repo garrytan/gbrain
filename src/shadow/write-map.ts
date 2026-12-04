@@ -251,7 +251,7 @@ export const READ_ONLY_MEMBERS: ReadonlySet<string> = new Set([
   'activeEmbeddingColId', 'aliasCanonicalRefs', 'generatedPagesIn', 'livePageIdsAt', 'pageCollapseFacts', 'pagesLinkingTo',
   'slugsEndingIn', 'supersedingPageSlugs',
   'dailyDecideSpend', 'decideConflictNoEntityCounts', 'decideSlotUsage',
-  'normalizeFenceLines', 'hasNotifierCoverage', 'sampleEffectiveDates', 'sampleEffectiveDateSources', 'sharedSkillPackTablePresent',
+  'normalizeFenceLines', 'hasNotifierCoverage', 'sampleDefaultHashTwinSlugs', 'sampleEffectiveDates', 'sampleEffectiveDateSources', 'sampleImportedDirSlugs', 'sharedSkillPackTablePresent',
   'storedTimelineRowsByPageIds',
   // Whether this role owns the schema tables (a catalog read; the import's guest lookup asks it).
   'ownsSchemaTables',
