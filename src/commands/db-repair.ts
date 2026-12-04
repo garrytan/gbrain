@@ -53,6 +53,7 @@ import { getCliOptions } from '../core/cli-options.ts';
 import { connectWithRetry } from '../core/db.ts';
 import { createEngine } from '../core/engine-factory.ts';
 import { deriveSessionPoolerUrl } from '../core/connection-manager.ts';
+import { isPublicCaCloudPgHost, isSupabasePgHost, pgConnectHosts } from '../core/pg-tls.ts';
 import { isProcessAlive } from '../core/pglite-lock.ts';
 import { redactPgUrl } from '../core/url-redact.ts';
 import {
@@ -355,6 +356,10 @@ function tierOf(reason: PgAccessReason): 'auto' | 'rewrite' | 'manual' {
     case 'storage_corrupt':
     case 'storage_interrupted':
     case 'tls_required_default':
+    case 'tls_cert_untrusted':
+    case 'tls13_unsupported':
+    case 'md5_auth_refused':
+    case 'channel_binding_required':
     case 'unknown':
       return 'manual';
     default: {
@@ -365,7 +370,23 @@ function tierOf(reason: PgAccessReason): 'auto' | 'rewrite' | 'manual' {
 }
 
 function appendSslmode(url: string): string {
-  return url.includes('?') ? `${url}&sslmode=require` : `${url}?sslmode=require`;
+  const hashIdx = url.indexOf('#');
+  const base = hashIdx >= 0 ? url.slice(0, hashIdx) : url;
+  const fragment = hashIdx >= 0 ? url.slice(hashIdx) : '';
+  const qIdx = base.indexOf('?');
+  const pathPart = qIdx >= 0 ? base.slice(0, qIdx) : base;
+  const queryPart = qIdx >= 0 ? base.slice(qIdx + 1) : '';
+  const params = new URLSearchParams(queryPart);
+  const existing = params.get('sslmode')?.toLowerCase();
+  if (existing === 'verify-full' || existing === 'verify-ca') return url;
+  const hosts = pgConnectHosts(url, {}, {});
+  const targetMode = hosts.length > 0 && hosts.every(h => isSupabasePgHost(h) || isPublicCaCloudPgHost(h)) ? 'verify-full' : 'require';
+  if (params.has('sslmode')) {
+    params.set('sslmode', targetMode);
+    return `${pathPart}?${params.toString()}${fragment}`;
+  }
+  const sep = queryPart ? '&' : '?';
+  return `${base}${sep}sslmode=${targetMode}${fragment}`;
 }
 
 export async function runDbRepair(args: string[], deps: DbRepairDeps = defaultDeps): Promise<number> {
@@ -575,7 +596,7 @@ function buildPlan(d: PgAccessDiagnosis, tier: 'auto' | 'rewrite' | 'manual', ur
     case 'network_unreachable':
       return ['probe the session pooler; persist it if reachable (rewrite tier, undo-able)'];
     case 'ssl_required':
-      return ['append ?sslmode=require to database_url (rewrite tier, undo-able)'];
+      return ['set sslmode=verify-full (or sslmode=require for private-CA servers) on database_url (rewrite tier, undo-able)'];
     case 'schema_missing':
       return ['run pending migrations in-process'];
     case 'pgvector_missing':
@@ -821,6 +842,10 @@ async function applyLadder(
     case 'storage_corrupt':
     case 'storage_interrupted':
     case 'tls_required_default':
+    case 'tls_cert_untrusted':
+    case 'tls13_unsupported':
+    case 'md5_auth_refused':
+    case 'channel_binding_required':
     case 'unknown':
       return manualStop();
 

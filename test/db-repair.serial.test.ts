@@ -615,3 +615,29 @@ describe('db-repair --yes that could not fix the access failure (#7137)', () => 
     expect(healed.doc.applied).toEqual(['bounded_reconnect']);
   });
 });
+
+describe('db-repair TLS/auth hardening guards (GST-5004)', () => {
+  test('TLS cert, TLS 1.3, MD5 refusal, and channel binding errors are manual tier and never rewrite the URL', async () => {
+    const cloudUrl = POOLER_URL + '?sslmode=verify-full';
+    writeConfig({ engine: 'postgres', database_url: cloudUrl });
+    for (const err of [
+      errWith('SELF_SIGNED_CERT_IN_CHAIN', 'self signed certificate in certificate chain'),
+      errWith('ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION', 'TLSV1_ALERT_PROTOCOL_VERSION'),
+      errWith('POSTGRES_MD5_AUTH_REFUSED', 'md5 refused'),
+      errWith('POSTGRES_CHANNEL_BINDING_REQUIRED', 'channel binding required'),
+    ]) {
+      const diag = classifyPgAccessError(err, { url: cloudUrl, source: 'config-file' });
+      const { deps } = makeDeps({ access: [diag] });
+      expect(await runDbRepair(['--yes', '--apply-rewrites'], deps)).toBe(1);
+      expect(String(readConfig().database_url)).toBe(cloudUrl);
+    }
+  });
+
+  test('ssl_required on a Supabase pooler URL rewrites to verify-full and preserves fragments without weakening', async () => {
+    const urlWithFragment = POOLER_URL + '#frag';
+    writeConfig({ engine: 'postgres', database_url: urlWithFragment });
+    const { deps } = makeDeps({ access: [sslRequiredDiag(urlWithFragment), null, null] });
+    expect(await runDbRepair(['--yes', '--apply-rewrites'], deps)).toBe(0);
+    expect(String(readConfig().database_url)).toBe(POOLER_URL + '?sslmode=verify-full#frag');
+  });
+});

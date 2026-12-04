@@ -71,6 +71,10 @@ export type PgAccessReason =
   | 'storage_corrupt'     // XX000/XX001/XX002: torn TOAST value, catalog/tuple damage (#5216, #4738)
   | 'storage_interrupted' // XX000 relation-file open/read failed with EINTR ("Interrupted system call"): a host I/O fault, not damaged data
   | 'tls_required_default' // postgres_tls_required: gbrain's TLS default met a non-local server without TLS
+  | 'tls_cert_untrusted'   // postgres_tls_cert_untrusted: TLS server certificate or hostname failed verification
+  | 'tls13_unsupported'    // postgres_tls13_unsupported: endpoint rejected the required TLS 1.3 minimum
+  | 'md5_auth_refused'     // postgres_md5_auth_refused: server requested legacy MD5 password auth
+  | 'channel_binding_required' // postgres_channel_binding_required: channel_binding=require could not negotiate SCRAM-SHA-256-PLUS
   | 'unknown';
 
 export type PgAccessFix =
@@ -191,6 +195,47 @@ const REASON_ROWS: ReadonlyArray<ReasonRow> = [
     codes: ['postgres_tls_required'],
   },
   {
+    reason: 'tls_cert_untrusted',
+    transient: false,
+    codes: [
+      'postgres_tls_cert_untrusted',
+      'SELF_SIGNED_CERT_IN_CHAIN',
+      'DEPTH_ZERO_SELF_SIGNED_CERT',
+      'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+      'UNABLE_TO_GET_ISSUER_CERT_LOCALLY',
+      'CERT_HAS_EXPIRED',
+      'CERT_NOT_YET_VALID',
+      'ERR_TLS_CERT_ALTNAME_INVALID',
+      'HOSTNAME_MISMATCH',
+    ],
+    patterns: [
+      /self[- ]signed certificate/i,
+      /unable to verify the first certificate/i,
+      /certificate has expired/i,
+      /hostname\/ip does not match certificate/i,
+    ],
+    advice: 'postgres_tls_cert_untrusted',
+  },
+  {
+    reason: 'tls13_unsupported',
+    transient: false,
+    codes: ['postgres_tls13_unsupported', 'ERR_SSL_TLSV1_ALERT_PROTOCOL_VERSION', 'ERR_SSL_UNSUPPORTED_PROTOCOL'],
+    patterns: [/TLSV1_ALERT_PROTOCOL_VERSION|UNSUPPORTED_PROTOCOL/i],
+    advice: 'postgres_tls13_unsupported',
+  },
+  {
+    reason: 'md5_auth_refused',
+    transient: false,
+    codes: ['postgres_md5_auth_refused', 'POSTGRES_MD5_AUTH_REFUSED'],
+    advice: 'postgres_md5_auth_refused',
+  },
+  {
+    reason: 'channel_binding_required',
+    transient: false,
+    codes: ['postgres_channel_binding_required', 'POSTGRES_CHANNEL_BINDING_REQUIRED'],
+    advice: 'postgres_channel_binding_required',
+  },
+  {
     reason: 'storage_interrupted',
     transient: false,
     patterns: [/could not (?:open file|read blocks? [^\n]*?in file) "[^"\n]+"[^\n]*: Interrupted system call/i],
@@ -254,8 +299,8 @@ const REASON_ROWS: ReadonlyArray<ReasonRow> = [
   {
     reason: 'ssl_required',
     transient: false,
-    patterns: [/no pg_hba\.conf entry.*no encryption/i, /ssl (?:connection )?(?:is )?required/i, /server does not support ssl/i, /self[- ]signed certificate/i],
-    remediation: 'The server requires SSL. Append ?sslmode=require to your database_url (gbrain db-repair --yes --apply-rewrites can do this).',
+    patterns: [/no pg_hba\.conf entry.*no encryption/i, /ssl (?:connection )?(?:is )?required/i, /server does not support ssl/i],
+    remediation: 'The server requires SSL. Add sslmode=verify-full (or sslmode=require for a server without a trusted CA) to your database_url (gbrain db-repair --yes --apply-rewrites can do this).',
     fix: { kind: 'rewrite_config_url', to: 'append_sslmode' },
   },
   {
@@ -365,6 +410,11 @@ const ACCESS_REASONS: ReadonlySet<PgAccessReason> = new Set([
   'permission_denied',
   'tenant_not_found',
   'ssl_required',
+  'tls_required_default',
+  'tls_cert_untrusted',
+  'tls13_unsupported',
+  'md5_auth_refused',
+  'channel_binding_required',
   'pool_exhausted',
   'conn_refused',
   'dns_failed',
