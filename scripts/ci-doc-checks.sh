@@ -31,6 +31,8 @@ check "KEY_FILES and TESTING.md byte caps / current-state voice" "follow the che
 check "README.md does not grow without explicit opt-in" "follow the check's message, then rerun bun run check:readme-append" bun run check:readme-append
 check "documented scripts/ and test/ paths exist" "fix or delete the reference the test names" bun run check:docs-repo-paths
 check "skill references resolve" "follow the check's message, then rerun bun run check:skill-refs" bun run check:skill-refs
+check "CLI reference is fresh" "bun run build:cli-reference" bun run check:cli-reference
+check "MCP tool reference is fresh" "bun run build:tool-reference" bun run check:tool-reference
 check "Rust engine status page is fresh" "bun run build:rust-engine-status" bun run check:rust-engine-status
 check "privacy guard" "replace real names with placeholders (alice-example, acme-example), then rerun bun run check:privacy" bun run check:privacy
 check "fixture privacy guard" "replace real names with placeholders, then rerun bun run check:fixture-privacy" bun run check:fixture-privacy

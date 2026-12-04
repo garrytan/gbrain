@@ -144,6 +144,8 @@ CHECKS=(
   "check:system-of-record"
   "check:eval-glossary"
   "check:tool-catalog"
+  "check:cli-reference"
+  "check:tool-reference"
   "check:skills-manifest"
   # GBRA-225: skills.lock.history.json covers the lock and only grows.
   "check:skills-lock-history"
