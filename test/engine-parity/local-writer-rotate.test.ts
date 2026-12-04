@@ -351,28 +351,33 @@ describe('postgres: the rotation row lock', () => {
     }).finally(aRead); // a failed A never strands the test at aHasRead
     a.catch(() => undefined); // observed by allSettled below; never an unhandled rejection meanwhile
     let b: Promise<void> | undefined;
+    let bPid = 0;
     let blockedByA = false;
+    let results: PromiseSettledResult<void>[];
     try {
-      await aHasRead;
+      await bounded(aHasRead, 'A to read');
       let bSettled = false;
       b = engine.transaction(async tx => {
+        [{ pid: bPid }] = await tx.executeRaw<{ pid: number }>('SELECT pg_backend_pid() AS pid');
         const row = await tx.readLocalWriterRow(W.id, { lock: 'update' });
         seen.b = stamp(row?.revoked_at);
         expect(await tx.insertLocalWriterRow(successor(2))).toBe(true);
         await tx.revokeLocalWriterRow(W.id);
       }).finally(() => { bSettled = true; });
       b.catch(() => undefined);
-      // Bounded (10 s, then fail): some backend reading this table FOR UPDATE must be blocked by A's backend.
-      for (let i = 0; i < 100 && !blockedByA && !bSettled && aPid; i++) {
-        const [row] = await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM pg_stat_activity
-          WHERE datname = current_database() AND $1::int = ANY(pg_blocking_pids(pid)) AND query LIKE '%persistence_local_writers%FOR UPDATE%'`, [aPid]);
-        blockedByA = row.n > 0;
+      // Bounded (10 s, then fail): B's backend, in its locking read of this table, must be blocked by A's backend.
+      for (let i = 0; i < 100 && !blockedByA && !bSettled; i++) {
+        if (aPid && bPid) {
+          const [row] = await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM pg_stat_activity
+            WHERE pid = $1::int AND $2::int = ANY(pg_blocking_pids(pid)) AND query LIKE '%persistence_local_writers%FOR UPDATE%'`, [bPid, aPid]);
+          blockedByA = row.n > 0;
+        }
         if (!blockedByA) await new Promise(resolve => setTimeout(resolve, 100));
       }
     } finally {
-      releaseA(); // always drain both transactions
+      releaseA(); // always drain every started transaction, even when a step above threw
+      results = await Promise.allSettled([a, b ?? Promise.reject(new Error('B never started'))]);
     }
-    const results = await Promise.allSettled([a, b ?? Promise.reject(new Error('B never started'))]);
     const codes = results.map(r => r.status === 'rejected' ? pgCode(r.reason) ?? String(r.reason) : 'ok');
     const final = stamp((await engine.readLocalWriterRow(W.id))?.revoked_at);
     expect({ blockedByA, codes, aSawRevoked: seen.a !== null, bSawRevoked: seen.b != null })
