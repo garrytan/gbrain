@@ -39,8 +39,10 @@
  * 13. Protects: a gbrain call past its timeout is a recorded failure that stops that engine only; the other engines
  *     still run and the report is still written with their results.
  *     Regression: a killed call read as an answer (exit -1), or ~30 more calls each waiting out the full timeout.
+ *     A child that cannot start rejects too, instead of an uncaught error that ends the run before the report.
  * 14. Protects: the Rust arm is selected the way gbrain selects it (config `engine: "rust"`, then `gbrain init`), and a
- *     Rust arm that never got a brain is a visible FAIL that fails the workflow, never a quiet pass.
+ *     Rust arm that never got a working brain is a visible FAIL that fails the workflow, never a quiet pass. Init only
+ *     keeps the config, so a pass also needs the import smoke to write and read back, and retrieval to score a question.
  *     Regression: `gbrain init --rust` (no such flag) refused every night and the run still went green.
  * 15. Protects: a keyword search that finds nothing scores 0 and counts in the mean; it is not left out as degraded.
  *     Regression: hard questions dropped from the keyword mean read as a higher score.
@@ -540,6 +542,11 @@ describe('a gbrain call past its timeout', () => {
     expect(ok.stdout.trim()).toBe('hi');
   });
 
+  test('a child that cannot start rejects instead of crashing the run', async () => {
+    await expect(spawnBounded(['/nonexistent/gbrain-pregate-missing-binary'], 'gbrain init', { env: { PATH: process.env.PATH ?? '' }, cwd: tmpdir(), timeoutMs: 10_000 }))
+      .rejects.toThrow(/^gbrain init could not start: /);
+  });
+
   test('stops a conformance surface: later calls fail at once and the timeout is kept for the caller', async () => {
     let calls = 0;
     const guarded = stopOnTimeout({
@@ -604,8 +611,10 @@ describe('the Rust arm', () => {
     expect(rustInitProblem('{"engine":"rust"}', { engine: 'pglite', database_path: '/x' }, want)).toBe('gbrain init rewrote the Rust config');
   });
 
-  test('passes only when it ran and its init passed; anything else is a visible FAIL', () => {
-    const base: EngineReport = { engine: 'rust', ran: true, init_path: 'p', init: { status: 'pass', detail: '' }, ms: 1 };
+  test('passes only when it ran, its init passed and the brain worked; anything else is a visible FAIL', () => {
+    const ok = { status: 'pass' as const, detail: '' };
+    const lme = { questions: 2, scored: 2, errors: 0, degraded: {}, arms: {}, ms: 1, vs_baseline: {} };
+    const base: EngineReport = { engine: 'rust', ran: true, init_path: 'p', init: ok, ms: 1, import_smoke: { import: ok, get: ok, search: ok, list: ok, pages_listed: 20, ms: 1 }, lme };
     expect(rustStatus([base]).status).toBe('pass');
     expect(rustStatus([]).status).toBe('not_requested');
     expect(rustStatus([{ engine: 'rust', ran: false, not_run_reason: 'the Rust addon is missing', ms: 0 }])).toEqual({ status: 'fail', detail: 'not run: the Rust addon is missing' });
@@ -613,6 +622,22 @@ describe('the Rust arm', () => {
     expect(rustStatus([{ ...base, init: { status: 'fail', detail: 'x' } }]).detail).toStartWith('init failed');
     expect(rustStatus([{ ...base, error: `${CLI_TIMEOUT}: x` }]).status).toBe('fail');
     expect(reportOf([{ ...base, init: { status: 'refuse', detail: 'unknown flag --rust' } }])).toContain('**Rust engine: FAIL.** not supported: init refused');
+  });
+
+  test('a config-only init is not a working brain: a store that never opens or a retrieval that never ran fails', () => {
+    const ok = { status: 'pass' as const, detail: '' };
+    const refused = { status: 'refuse' as const, detail: 'rust_engine_addon_mismatch: load_failed' };
+    const lme = { questions: 2, scored: 2, errors: 0, degraded: {}, arms: {}, ms: 1, vs_baseline: {} };
+    const base: EngineReport = { engine: 'rust', ran: true, init_path: 'p', init: ok, ms: 1, import_smoke: { import: ok, get: ok, search: ok, list: ok, pages_listed: 20, ms: 1 }, lme };
+    expect(rustStatus([{ ...base, import_smoke: undefined }])).toEqual({ status: 'fail', detail: 'the import smoke did not run' });
+    expect(rustStatus([{ ...base, import_smoke: { import: refused, get: refused, search: refused, list: refused, pages_listed: null, ms: 1 } }]).detail)
+      .toBe('the brain did not work: import refuse: rust_engine_addon_mismatch: load_failed');
+    expect(rustStatus([{ ...base, import_smoke: { ...base.import_smoke!, get: { status: 'fail', detail: 'get printed no page text' } } }]).status).toBe('fail');
+    expect(rustStatus([{ ...base, lme: undefined }]).status).toBe('fail');
+    expect(rustStatus([{ ...base, lme: { ...lme, scored: 0, errors: 2, first_error: 'init: refused' } }]).detail).toBe('LongMemEval retrieval scored no question: init: refused');
+    expect(rustStatus([{ ...base, lme: { ...lme, scored: 1, stopped_early: `${CLI_TIMEOUT}: gbrain import` } }]).detail).toStartWith('LongMemEval retrieval stopped early: cli_timeout');
+    // Search and list results are report-only: a refused search on a working store still passes.
+    expect(rustStatus([{ ...base, import_smoke: { ...base.import_smoke!, search: refused } }]).status).toBe('pass');
   });
 
   test('the workflow fails unless the report says the Rust engine passed', () => {

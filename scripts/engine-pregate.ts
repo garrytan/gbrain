@@ -207,6 +207,12 @@ export function spawnBounded(argv: string[], label: string, o: { env: Record<str
     const kill = () => p.kill('SIGKILL');
     const timer = setTimeout(() => { timedOut = true; kill(); }, o.timeoutMs);
     o.signal?.addEventListener('abort', kill, { once: true });
+    // A child that cannot start (a missing binary, EAGAIN) emits 'error', not 'close': reject so the caller sees it.
+    p.on('error', err => {
+      clearTimeout(timer);
+      o.signal?.removeEventListener('abort', kill);
+      rej(new Error(`${label} could not start: ${err.message}`));
+    });
     p.on('close', code => {
       clearTimeout(timer);
       o.signal?.removeEventListener('abort', kill);
@@ -1064,8 +1070,10 @@ export async function checkEngines(kinds: readonly EngineKind[], check: (rep: En
 export type RustStatus = { status: 'pass' | 'fail' | 'not_requested'; detail: string };
 
 /**
- * Whether the Rust engine was really checked. It passes only when it ran, its init passed and no error stopped it, so
- * a Rust arm that never got a brain can not read as a quiet pass. The workflow's last step fails unless this is `pass`.
+ * Whether the Rust engine was really checked. It passes only when it ran, its init passed, no error stopped it, the
+ * import smoke wrote and read back a page, and LongMemEval retrieval scored at least one question without stopping
+ * early. A Rust arm that never got a working brain can not read as a quiet pass. The workflow's last step fails
+ * unless this is `pass`. Quality numbers and verb differences stay report-only.
  */
 export function rustStatus(engines: readonly EngineReport[]): RustStatus {
   const e = engines.find(x => x.engine === 'rust');
@@ -1073,7 +1081,16 @@ export function rustStatus(engines: readonly EngineReport[]): RustStatus {
   if (!e.ran) return { status: 'fail', detail: `not run: ${e.not_run_reason ?? e.error ?? 'unknown reason'}` };
   if (e.init?.status !== 'pass') return { status: 'fail', detail: `${e.init?.status === 'refuse' ? 'not supported: init refused' : 'init failed'} (${e.init_path}): ${e.init?.detail ?? ''}` };
   if (e.error) return { status: 'fail', detail: `stopped: ${e.error}` };
-  return { status: 'pass', detail: `init passed (${e.init_path})` };
+  // Init only keeps the config; it never opens the store. A working brain is one that took the import and read it back.
+  const smoke = e.import_smoke;
+  if (!smoke) return { status: 'fail', detail: 'the import smoke did not run' };
+  for (const k of ['import', 'get'] as const) {
+    if (smoke[k].status !== 'pass') return { status: 'fail', detail: `the brain did not work: ${k} ${smoke[k].status}: ${smoke[k].detail}` };
+  }
+  if (!e.lme) return { status: 'fail', detail: 'LongMemEval retrieval did not run' };
+  if (e.lme.scored === 0) return { status: 'fail', detail: `LongMemEval retrieval scored no question: ${e.lme.first_error ?? 'no error recorded'}` };
+  if (e.lme.stopped_early) return { status: 'fail', detail: `LongMemEval retrieval stopped early: ${e.lme.stopped_early}` };
+  return { status: 'pass', detail: `init, import, get and retrieval passed (${e.init_path}); ${e.lme.scored} question(s) scored` };
 }
 
 const fmt = (n: number | null | undefined) => (n === null || n === undefined || !Number.isFinite(n) ? 'n/a' : n.toFixed(3));
