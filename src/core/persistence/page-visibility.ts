@@ -135,13 +135,15 @@ export async function storedWriterCannotRead(engine: VisibilityEngine, authority
 }
 
 /**
- * The readings a stored household write judges its subjects by (storedWriterCannotRead): its request's recorded owner
- * read; as the owner for a write admitted before that was recorded that is an owner page write (ownerWrite, recorded at
+ * The readings a stored household write judges its subjects by (storedWriterCannotRead): one for a local write, which
+ * no remote read policy judges; its request's recorded owner read; as the owner for a write admitted before that was recorded that is an owner page write (ownerWrite, recorded at
  * admission: the request read the owner policy and spoke for the owner itself); and otherwise both, as the owner first.
  * Placement holds a write with two readings for resubmission (write_resubmit_required) only when they place it differently.
  */
 export function storedWriterSubjectReadings(engine: VisibilityEngine, authority: WriteAuthority, sourceId: string): SubjectHidden {
   const reading = (ceiling: boolean) => (slug: string) => storedWriterCannotRead(engine, authority, sourceId, slug, ceiling);
+  // A local write is never judged by a remote reader (storedWriterCannotRead answers false either way), so one reading.
+  if (!authority.remote) return reading(true);
   if (authority.ownerReads !== undefined) return reading(authority.ownerReads);
   if (authority.ownerWrite) return reading(true);
   return [reading(true), reading(false)];
