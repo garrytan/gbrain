@@ -62,6 +62,37 @@ fn delete_row(s: &Store, id: u8) {
     .unwrap();
 }
 
+/// A primary update that moves every row of one tuple to another target (the slug-spelling repair rewrites
+/// `guest_promotions.target_slug`) leaves no row at the old tuple: the store must not keep a promotion there.
+#[test]
+fn moving_every_row_of_a_tuple_to_another_target_leaves_no_promotion_at_the_old_one() {
+    let s = promoted(&[5, 6]);
+    assert_eq!(record(&s), Some(6));
+    let moved = |id: &str| {
+        let mut r = promotion(id);
+        r.insert("target_slug".into(), Some("notes/b".into()));
+        r
+    };
+    s.replace_relation_rows(
+        SEED,
+        "guest_promotions",
+        1,
+        &[key(5, &[("id", "5")]), key(6, &[("id", "6")])],
+        &[moved("5"), moved("6")],
+        &[digv(5, 50), digv(6, 60)],
+    )
+    .unwrap();
+    let read = s.read().unwrap();
+    let at =
+        |slug: &str| crate::guest_promotions::stored_promotion(&*read, 7, "default", slug).unwrap();
+    assert!(at("notes/b").is_some(), "the rows now hold notes/b");
+    assert_eq!(
+        at(SLUG).map(|r| (r.id, r.holder_unproven)),
+        None,
+        "no primary row holds notes/a any more"
+    );
+}
+
 #[test]
 fn deleting_one_of_two_rows_with_one_tuple_keeps_the_promotion_for_the_other() {
     let s = promoted(&[5, 6]);
@@ -731,4 +762,37 @@ fn a_reconcile_takes_away_a_record_an_older_build_handed_to_a_row_of_another_pro
     delete_row_at(&s, 13, 4);
     delete_row_at(&s, 14, 9);
     assert!(!holds(&s), "no promotion is left");
+}
+
+/// `import_guest_promotion` raises the id counter past every row it stores, so the store never hands out an id the
+/// primary used. A row an older call brings, whose tuple a newer row's record holds, is skipped (the store keeps one
+/// record per tuple), but its id is still the primary's: the counter must still move past it, as a dropped chunk's does.
+#[test]
+fn an_older_row_a_newer_record_shadows_still_moves_the_counter_past_its_id() {
+    let s = linked_pages();
+    s.replace_relation_rows(
+        SEED,
+        "guest_promotions",
+        2,
+        &[key(6, &[("id", "6")])],
+        &[promotion("6")],
+        &[dig(6)],
+    )
+    .unwrap();
+    s.replace_relation_rows(
+        SEED,
+        "guest_promotions",
+        1,
+        &[key(100, &[("id", "100")])],
+        &[promotion("100")],
+        &[dig(100)],
+    )
+    .unwrap();
+    assert_eq!(record(&s), Some(6), "the newer row keeps the record");
+    let c = check_of(&s, "guest_promotions", Some("100"));
+    assert!(
+        c.ok,
+        "the guest_promotions counter stayed at {}, at or below the primary's id 100",
+        c.counter
+    );
 }

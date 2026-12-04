@@ -836,6 +836,12 @@ impl<'a> Apply<'a> {
         if self.relation == "guest_promotions"
             && remove_core::promotion_shadowed(&*tx, &todo.row, self.generation)?
         {
+            // The row's id is still one the primary used: the counter moves past it, as its import would.
+            super::raise_counter(
+                tx,
+                crate::guest_promotions::NEXT_GUEST_PROMOTION_ID,
+                todo.row.req_id("id")?,
+            )?;
             return Ok(Outcome::Skipped);
         }
         match (self.follow.replace, self.follow.remove) {
@@ -1298,6 +1304,8 @@ const DEPENDENTS: &[(&str, &[Dependent])] = &[
                     ("origin_page_id", "id"),
                 ],
             ),
+            ("guest_marks", &[("page_id", "id")]),
+            ("guest_promotions", &[("guest_page_id", "id")]),
         ],
     ),
     (
