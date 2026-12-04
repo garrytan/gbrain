@@ -175,12 +175,38 @@ fn an_array_with_a_null_element_refuses_and_writes_nothing() {
         bad.insert(column.into(), Some(value.into()));
         let e = import(&s, "chronicle_page_state", vec![bad]).unwrap_err();
         assert_eq!(e.code, INVALID_ARGUMENT, "{column}");
-        assert!(e.message.contains(column), "{e:?}");
+        assert_eq!(
+            e.message,
+            format!(
+                "chronicle_page_state row 0: seed refused: NULL element in array column: chronicle_page_state.{column} of source_id \"default\", page_id 7"
+            ),
+            "{column}"
+        );
         assert!(
             s.read_chronicle_row(&key("default", 7)).unwrap().is_none(),
             "{column}"
         );
     }
+}
+
+#[test]
+fn a_quoted_null_text_or_an_empty_array_is_kept() {
+    // `"NULL"` in a text array is the four letters, not a NULL element; `{}` holds nothing.
+    let s = store();
+    seed_page(&s);
+    let mut kept = full_row("default", "7");
+    kept.insert(
+        "event_slugs".into(),
+        Some("{\"NULL\",events/a-example}".into()),
+    );
+    kept.insert("cost_attempts".into(), Some("{}".into()));
+    import(&s, "chronicle_page_state", vec![kept]).unwrap();
+    let stored = s.read_chronicle_row(&key("default", 7)).unwrap().unwrap();
+    assert_eq!(
+        stored.event_slugs,
+        vec!["NULL".to_owned(), "events/a-example".to_owned()]
+    );
+    assert!(stored.cost_attempts.is_empty());
 }
 
 #[test]

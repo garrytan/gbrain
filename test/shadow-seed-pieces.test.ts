@@ -495,6 +495,26 @@ describe('readPiece', () => {
     expect(readSeedProgress(dir, null, { keep: true }).kind).toBe('ok');
     expect((await seedOnce(dir, { seedId: 'seed-wide' })).record.relations.pages!.rows_read).toBe(5);
   });
+
+  withAddon('a ledger array with a NULL element stops the seed by name, says how to fix the row, and resumes once fixed', async () => {
+    await fillMany(2);
+    const [page] = await primary.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE slug = 'notes/note-001'`);
+    const id = Number(page!.id);
+    await primary.executeRaw(
+      `INSERT INTO chronicle_page_state (source_id, page_id, content_hash, extractor_version, slug, state, trigger, cost_attempts)
+       VALUES ('default', ${id}, 'hash-1', 1, 'notes/note-001', 'failed', 'backfill', '{1,NULL}')`);
+    const dir = tempDir();
+    const err = await seedOnce(dir, { seedId: 'seed-null' }).catch(e => e);
+    expect(err).toBeInstanceOf(SeedStop);
+    const stop = err as SeedStop;
+    expect(stop.code).toBe('seed_import_failed');
+    expect(stop.reason).toBe('null_array_element');
+    expect(stop.message).toBe(`seed refused: NULL element in array column: chronicle_page_state.cost_attempts of source_id default, page_id ${id} on the brain database; the cursor did not move`);
+    expect(stop.fix).toContain(`UPDATE chronicle_page_state SET cost_attempts = array_remove(cost_attempts, NULL) WHERE source_id = 'default' AND page_id = ${id};`);
+    expect(readSeedProgress(dir, null, { keep: true }).kind).toBe('ok');
+    await primary.executeRaw(`UPDATE chronicle_page_state SET cost_attempts = array_remove(cost_attempts, NULL) WHERE source_id = 'default' AND page_id = ${id}`);
+    expect((await seedOnce(dir, { seedId: 'seed-null' })).record.relations.chronicle_page_state!.imported).toBe(1);
+  });
 });
 
 describe('the cancel confirmation is bounded', () => {
