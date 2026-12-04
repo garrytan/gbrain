@@ -554,3 +554,62 @@ describe('the other door: the HTTP front\'s principal session', () => {
     expect(calls(serverFiles(), /^openPrincipalSession$/)).toEqual(['served/http-session.ts | withHttpPrincipalSession | openPrincipalSession']);
   });
 });
+
+describe('the transaction frame: its ops, its calls and the position a commit answers', () => {
+  const onTxn = (): ts.FunctionLikeDeclaration => functionNamed(served('served/session-calls.ts'), 'onTxnFrame');
+  const afterBegin = (): string[] => { const stmts = statements(onTxn()); return stmts.slice(stmts.findIndex(s => s.startsWith("if (op === 'begin')")) + 1); };
+
+  test('a txn frame has these ops and no other branch: begin, commit, rollback', () => {
+    // Reason: `frame.op` is read once, into `op`; every comparison of it names one of three ops. Begin opens a transaction (next test), commit and
+    // rollback end one the connection holds. None names a member: calls inside a transaction arrive as `call` frames behind remoteCallRefusal.
+    expect(collect(onTxn(), ts.isPropertyAccessExpression).filter(a => /(^|\.)op$/.test(a.getText())).map(a => a.getText())).toEqual(['frame.op']);
+    const ops = collect(onTxn(), ts.isBinaryExpression).filter(b => /^(frame\.)?op$/.test(b.left.getText()) && ts.isStringLiteral(b.right)).map(b => (b.right as ts.StringLiteral).text);
+    expect([...new Set(ops)].sort()).toEqual(['begin', 'commit', 'rollback']);
+    expect(ops).toHaveLength(6);
+  });
+
+  test('the ops after begin: an open transaction of this connection is committed or rolled back, and any other op rolls it back', () => {
+    // Reason: `txns` and `txnSettled` hold only transactions this connection began, so a ref names one of its own. `commit` ends it with its writes; the
+    // else branch (rollback, or an op no branch names) discards them. Nothing here runs a member or reaches a store: the only read is committedPosition.
+    expect(afterBegin()).toEqual([
+      'const ref = String(frame.txn);',
+      'const open = txns.get(ref);',
+      'const settled = txnSettled.get(ref);',
+      "if (!open?.end || !settled) { replyDirect(id, 'transaction', ownerIpcRefusal('transaction', 'it is not open on this connection')); return; }",
+      "if (stale) { open.end.rollback(stale); void settled.then(() => undefined, () => undefined).finally(() => replyDirect(id, 'transaction', stale)); return; }",
+      "if (op === 'commit') open.end.commit(); else open.end.rollback(Object.assign(new Error('rolled back by the client'), { rolledBackByClient: true }));",
+      "void settled.then( async () => { if (op !== 'commit') { writeFrame({ t: 'result', id, ok: true, value: null }); return; } const position = await committedPosition(open.engine); const refused = open.gated && ctx.afterCommit ? await ctx.afterCommit(positionWire(position)) : null; writeFrame(refused ? { t: 'result', id, ok: false, error: encodeErr(refused) } : { t: 'result', id, ok: true, value: encodeValue(position) }); }, (error: unknown) => writeFrame(op === 'rollback' && (error as { rolledBackByClient?: boolean })?.rolledBackByClient ? { t: 'result', id, ok: true, value: null } : { t: 'result', id, ok: false, error: encodeErr(error) }), );",
+    ]);
+  });
+
+  test('the transaction frame calls exactly these functions: a new call, of a store or anything else, fails here', () => {
+    // Reason: bookkeeping of this connection's transactions (maps, timers, a rerun record), the frame writers, the credential check, and the one store
+    // door of the begin, `parent.transaction`. The commit reads one position, through committedPosition (next test).
+    expect([...new Set(collect(onTxn(), ts.isCallExpression).map(c => code(c.expression)))].sort()).toEqual([
+      'Date.now', 'Number', 'Object.assign', 'String', 'caps.has', 'clearTimeout', 'committedPosition', 'ctx.afterCommit', 'ctx.callOpen', 'ctx.callQueued',
+      'ctx.closed', 'ctx.staleCredential', 'encodeErr', 'encodeValue', 'ended.catch', 'newTransactionRerun', 'open.end.commit', 'open.end.rollback',
+      'ownerIpcRefusal', 'parent.transaction', 'positionWire', 'randomUUID', 'refusedReusedId', 'replyDirect', 'reruns.delete', 'reruns.get', 'reruns.keys',
+      'reruns.keys().next', 'reruns.set', 'reusedId', 'rollback', 'servedTransactionConflict', 'servedTransactionDeadline', 'setTimeout', 'settled.catch',
+      'settled.then', 'settled.then(() => undefined, () => undefined).finally', 'timer.unref', 'txnSettled.delete', 'txnSettled.get', 'txnSettled.set',
+      'txns.delete', 'txns.get', 'txns.set', 'withTransactionDeadline', 'withTransactionRerun', 'writeFrame',
+    ]);
+  });
+
+  test('a commit answers the position its own transaction committed at, never the log\'s newest', () => {
+    // Reason: committedPosition reads `lastCommitPosition` of the engine the transaction callback received (`open.engine`). On that engine the member
+    // answers the position the transaction committed at, kept on its scope (store-members/commit-log.ts), not a read of the log: a caller learns where
+    // its own commit landed (the write result carries the same number), and no other caller's commit.
+    expect(statements(functionNamed(served('served/session-calls.ts'), 'committedPosition'))).toEqual([
+      'const read = (engine as { lastCommitPosition?: () => Promise<unknown> } | null)?.lastCommitPosition;',
+      "if (typeof read !== 'function') return null;",
+      'try { return (await read.call(engine)) ?? null; } catch { return null; }',
+    ]);
+    const member = statements(functionNamed(parse(join(ENGINE, 'store-members/commit-log.ts')), 'lastCommitPosition'));
+    expect(member.slice(0, 3)).toEqual([
+      "if (!engine.capabilities.has('commit_log')) throw capabilityMissing('commit_log', 'lastCommitPosition');",
+      'if (engine._txScope) return engine._txScope.committedAt ?? null;',
+      "const store = await storeOf(engine, 'lastCommitPosition', []);",
+    ]);
+    expect(collect(onTxn(), ts.isCallExpression).filter(c => code(c.expression) === 'committedPosition').map(c => code(c))).toEqual(['committedPosition(open.engine)']);
+  });
+});
