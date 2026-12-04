@@ -102,6 +102,7 @@ on:
       - 'test/rust-cli-parity.serial.test.ts'
       - 'test/apply-migrations-rust-owner.serial.test.ts'
       - 'test/rust-owner-client-writes.serial.test.ts'
+      - 'test/rust-owner-notsent-rerun.serial.test.ts'
       - 'src/core/migration-orchestration-lock.ts'
       - 'test/apply-migrations-rust-swap.serial.test.ts'
       - 'test/apply-migrations-rust-client-conflict.serial.test.ts'
@@ -209,6 +210,7 @@ on:
       - 'test/rust-cli-parity.serial.test.ts'
       - 'test/apply-migrations-rust-owner.serial.test.ts'
       - 'test/rust-owner-client-writes.serial.test.ts'
+      - 'test/rust-owner-notsent-rerun.serial.test.ts'
       - 'src/core/migration-orchestration-lock.ts'
       - 'test/apply-migrations-rust-swap.serial.test.ts'
       - 'test/apply-migrations-rust-client-conflict.serial.test.ts'
@@ -952,6 +954,7 @@ jobs:
           lane write-compare "env $req bash scripts/run-with-receipt.sh rust-store write-compare -- $t test/shadow-write-compare.test.ts"
           lane cli-parity "env $req bash scripts/run-with-receipt.sh rust-cli parity -- $t test/rust-cli-parity.serial.test.ts"
           lane owner-client-writes "env $nosnap $req bash scripts/run-with-receipt.sh rust-store owner-client-writes -- bun test --timeout=900000 test/rust-owner-client-writes.serial.test.ts"
+          lane owner-notsent-rerun "env $nosnap $req bash scripts/run-with-receipt.sh rust-store owner-notsent-rerun -- bun test --timeout=900000 test/rust-owner-notsent-rerun.serial.test.ts"
           lane apply-migrations-rust-owner "env $nosnap $req bash scripts/run-with-receipt.sh rust-store apply-migrations-rust-owner -- bun test --timeout=900000 test/apply-migrations-rust-owner.serial.test.ts"
           lane apply-migrations-rust-swap "env $nosnap $req bash scripts/run-with-receipt.sh rust-store apply-migrations-rust-swap -- bun test --timeout=900000 test/apply-migrations-rust-swap.serial.test.ts"
           lane apply-migrations-rust-client-conflict "env $nosnap $req bash scripts/run-with-receipt.sh rust-store apply-migrations-rust-client-conflict -- bun test --timeout=900000 test/apply-migrations-rust-client-conflict.serial.test.ts"

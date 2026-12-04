@@ -116,6 +116,7 @@ describe('Rust engine addon job: one cell per target, one pool of test lanes', (
   // [lane name, test file, test timeout, receipt tag (or null), lane runs with no PGLite schema snapshot]
   const SPECIAL: [string, string, number, string | null, boolean][] = [
     ['owner-client-writes', 'test/rust-owner-client-writes.serial.test.ts', 900000, 'rust-store owner-client-writes', true],
+    ['owner-notsent-rerun', 'test/rust-owner-notsent-rerun.serial.test.ts', 900000, 'rust-store owner-notsent-rerun', true],
     ['apply-migrations-rust-owner', 'test/apply-migrations-rust-owner.serial.test.ts', 900000, 'rust-store apply-migrations-rust-owner', true],
     ['apply-migrations-rust-swap', 'test/apply-migrations-rust-swap.serial.test.ts', 900000, 'rust-store apply-migrations-rust-swap', true],
     ['apply-migrations-rust-client-conflict', 'test/apply-migrations-rust-client-conflict.serial.test.ts', 900000, 'rust-store apply-migrations-rust-client-conflict', true],
