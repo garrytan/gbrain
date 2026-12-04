@@ -13,7 +13,7 @@
  */
 
 import { readFileSync, writeFileSync, mkdirSync, realpathSync, statSync } from 'fs';
-import { randomBytes, createCipheriv, pbkdf2Sync } from 'crypto';
+import { randomBytes, randomInt, createCipheriv, createDecipheriv, pbkdf2Sync } from 'crypto';
 import { dirname, basename } from 'path';
 import { frontmatterBodyOffset, validatorFrontmatterFence } from '../core/markdown.ts';
 import { FRONTMATTER_SCHEMA, FrontmatterLanguageError, loadBoundedYaml, scanDataFrontmatter } from '../core/data-frontmatter.ts';
@@ -158,16 +158,51 @@ export function extractTitle(markdown: string): string {
 
 // ── Encryption ─────────────────────────────────────────────────────
 
+export const ENCRYPTED_ENVELOPE_VERSION = 2;
+export const PBKDF2_LEGACY_ITERATIONS = 100_000;
+export const PBKDF2_ITERATIONS = 600_000;
+const PBKDF2_MAX_ITERATIONS = 2_000_000;
+const STRICT_BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
+
 export interface EncryptedContent {
+  version?: number;
+  iterations?: number;
   salt: string;
   iv: string;
   ciphertext: string;
 }
 
+function resolveEnvelopeParams(encrypted: EncryptedContent): { version: 1 | 2; iterations: number } | null {
+  const { version, iterations } = encrypted;
+  if (version === undefined || version === 1) {
+    if (iterations === undefined || (typeof iterations === 'number' && iterations === PBKDF2_LEGACY_ITERATIONS)) {
+      return { version: 1, iterations: PBKDF2_LEGACY_ITERATIONS };
+    }
+    return null;
+  }
+  if (version === ENCRYPTED_ENVELOPE_VERSION) {
+    if (
+      typeof iterations === 'number' &&
+      Number.isSafeInteger(iterations) &&
+      iterations >= PBKDF2_ITERATIONS &&
+      iterations <= PBKDF2_MAX_ITERATIONS
+    ) {
+      return { version: 2, iterations };
+    }
+    return null;
+  }
+  return null;
+}
+
+function decodeStrictBase64(value: string): Buffer | null {
+  if (typeof value !== 'string' || value.length % 4 !== 0 || !STRICT_BASE64_RE.test(value)) return null;
+  return Buffer.from(value, 'base64');
+}
+
 export function encryptContent(plaintext: string, password: string): EncryptedContent {
   const salt = randomBytes(16);
   const iv = randomBytes(12);
-  const key = pbkdf2Sync(password, salt, 100_000, 32, 'sha256');
+  const key = pbkdf2Sync(password, salt, PBKDF2_ITERATIONS, 32, 'sha256');
   const cipher = createCipheriv('aes-256-gcm', key, iv);
 
   let encrypted = cipher.update(plaintext, 'utf8');
@@ -175,16 +210,48 @@ export function encryptContent(plaintext: string, password: string): EncryptedCo
   const authTag = cipher.getAuthTag();
 
   return {
+    version: ENCRYPTED_ENVELOPE_VERSION,
+    iterations: PBKDF2_ITERATIONS,
     salt: salt.toString('base64'),
     iv: iv.toString('base64'),
     ciphertext: Buffer.concat([encrypted, authTag]).toString('base64'),
   };
 }
 
+export function decryptContent(encrypted: EncryptedContent, password: string): string | null {
+  const params = resolveEnvelopeParams(encrypted);
+  if (!params) return null;
+
+  const salt = decodeStrictBase64(encrypted.salt);
+  const iv = decodeStrictBase64(encrypted.iv);
+  const raw = decodeStrictBase64(encrypted.ciphertext);
+  if (!salt || salt.length !== 16 || !iv || iv.length !== 12 || !raw || raw.length < 16) {
+    return null;
+  }
+
+  const ciphertext = raw.subarray(0, raw.length - 16);
+  const authTag = raw.subarray(raw.length - 16);
+  const key = pbkdf2Sync(password, salt, params.iterations, 32, 'sha256');
+  try {
+    const decipher = createDecipheriv('aes-256-gcm', key, iv, { authTagLength: 16 });
+    decipher.setAuthTag(authTag);
+    const decrypted = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+    return decrypted.toString('utf8');
+  } catch {
+    return null;
+  }
+}
+
 export function generatePassword(length: number = 16): string {
+  if (!Number.isSafeInteger(length) || length < 0) {
+    throw new RangeError('Password length must be a non-negative integer');
+  }
   const chars = 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-  const bytes = randomBytes(length);
-  return Array.from(bytes).map(b => chars[b % chars.length]).join('');
+  let out = '';
+  for (let i = 0; i < length; i++) {
+    out += chars[randomInt(chars.length)];
+  }
+  return out;
 }
 
 // ── HTML generation ────────────────────────────────────────────────
@@ -280,11 +347,25 @@ const PASSWORD_CSS = `
 const DECRYPT_JS = `
 const STORAGE_KEY = 'bp_' + location.pathname;
 
-async function deriveKey(password, salt) {
+function resolveIterations() {
+  const version = window.__ENC_V;
+  const iter = window.__PBKDF2_ITER;
+  if (version === undefined || version === 1) {
+    if (iter === undefined || (typeof iter === 'number' && iter === 100000)) return 100000;
+    return null;
+  }
+  if (version === 2) {
+    if (typeof iter === 'number' && Number.isSafeInteger(iter) && iter >= 600000 && iter <= 2000000) return iter;
+    return null;
+  }
+  return null;
+}
+
+async function deriveKey(password, salt, iterations) {
   const enc = new TextEncoder();
   const keyMaterial = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveKey']);
   return crypto.subtle.deriveKey(
-    { name: 'PBKDF2', salt, iterations: 100000, hash: 'SHA-256' },
+    { name: 'PBKDF2', salt, iterations, hash: 'SHA-256' },
     keyMaterial,
     { name: 'AES-GCM', length: 256 },
     false,
@@ -293,42 +374,42 @@ async function deriveKey(password, salt) {
 }
 
 async function decryptContent(password) {
+  const iterations = resolveIterations();
+  if (iterations === null) return { ok: false, reason: 'invalid_envelope' };
+  let salt, iv, data;
   try {
-    const salt = Uint8Array.from(atob(window.__SALT), c => c.charCodeAt(0));
-    const iv = Uint8Array.from(atob(window.__IV), c => c.charCodeAt(0));
-    const data = Uint8Array.from(atob(window.__CT), c => c.charCodeAt(0));
-    const ciphertext = data.slice(0, data.length - 16);
-    const authTag = data.slice(data.length - 16);
-    const combined = new Uint8Array(ciphertext.length + authTag.length);
-    combined.set(ciphertext);
-    combined.set(authTag, ciphertext.length);
-    const key = await deriveKey(password, salt);
-    const decrypted = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, combined);
-    return new TextDecoder().decode(decrypted);
+    salt = Uint8Array.from(atob(window.__SALT), c => c.charCodeAt(0));
+    iv = Uint8Array.from(atob(window.__IV), c => c.charCodeAt(0));
+    data = Uint8Array.from(atob(window.__CT), c => c.charCodeAt(0));
   } catch {
-    return null;
+    return { ok: false, reason: 'invalid_envelope' };
+  }
+  if (salt.length !== 16 || iv.length !== 12 || data.length < 16) {
+    return { ok: false, reason: 'invalid_envelope' };
+  }
+  try {
+    const key = await deriveKey(password, salt, iterations);
+    const decrypted = await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, data);
+    return { ok: true, plaintext: new TextDecoder().decode(decrypted) };
+  } catch {
+    return { ok: false, reason: 'wrong_password' };
   }
 }
 
 async function unlock(pw, remember) {
   const result = await decryptContent(pw);
-  if (result) {
+  if (result.ok) {
     if (remember) {
       try { localStorage.setItem(STORAGE_KEY, pw); } catch {}
     }
     document.getElementById('pw-overlay').remove();
-    renderPage(result);
-    return true;
+    renderPage(result.plaintext);
+    return { ok: true };
   }
-  return false;
+  return result;
 }
 
 (async () => {
-  try {
-    const saved = localStorage.getItem(STORAGE_KEY);
-    if (saved && await unlock(saved, false)) return;
-  } catch {}
-
   document.getElementById('pw-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const input = document.getElementById('pw-input');
@@ -337,10 +418,13 @@ async function unlock(pw, remember) {
     const remember = document.getElementById('pw-remember').checked;
     const pw = input.value;
 
-    if (await unlock(pw, remember)) return;
+    const outcome = await unlock(pw, remember);
+    if (outcome.ok) return;
 
     error.style.display = 'block';
-    error.textContent = 'Wrong password. Try again.';
+    error.textContent = outcome.reason === 'invalid_envelope'
+      ? 'Unsupported or corrupted encrypted page.'
+      : 'Wrong password. Try again.';
     card.classList.remove('shake');
     void card.offsetWidth;
     card.classList.add('shake');
@@ -351,6 +435,11 @@ async function unlock(pw, remember) {
   document.getElementById('pw-input').addEventListener('input', () => {
     document.getElementById('pw-error').style.display = 'none';
   });
+
+  try {
+    const saved = localStorage.getItem(STORAGE_KEY);
+    if (saved) await unlock(saved, false);
+  } catch {}
 })();
 `;
 
@@ -436,12 +525,21 @@ export function generateHtml({ title, markdown, encrypted }: GenerateHtmlOptions
       </div>
     </div>` : '';
 
-  const encryptedVars = encrypted ? `
+  let encryptedVars = '';
+  if (encrypted) {
+    const params = resolveEnvelopeParams(encrypted);
+    if (!params) {
+      throw opError('invalid_params', 'Encrypted payload has unsupported envelope version or PBKDF2 iteration count.', 'Re-encrypt the page with encryptContent() or pass a valid v1 (100,000) or v2 (600,000+) envelope.');
+    }
+    encryptedVars = `
     <script>
-      window.__SALT = ${JSON.stringify(encrypted.salt)};
-      window.__IV = ${JSON.stringify(encrypted.iv)};
-      window.__CT = ${JSON.stringify(encrypted.ciphertext)};
-    </script>` : '';
+      window.__ENC_V = ${params.version};
+      window.__PBKDF2_ITER = ${params.iterations};
+      window.__SALT = ${JSON.stringify(encrypted.salt).replace(/</g, '\\u003c')};
+      window.__IV = ${JSON.stringify(encrypted.iv).replace(/</g, '\\u003c')};
+      window.__CT = ${JSON.stringify(encrypted.ciphertext).replace(/</g, '\\u003c')};
+    </script>`;
+  }
 
   // Sanitize markdown rendering to prevent XSS from embedded HTML in brain pages
   const sanitizeScript = `
