@@ -1278,6 +1278,9 @@ export async function runExtract(engine: BrainEngine, args: string[], authority?
           if (r.pack_unavailable && !jsonMode) {
             console.log('Note: no active schema pack with link_types[].inference.regex — NER pass produced 0 links.');
           }
+          if (r.skipped_segmented && !jsonMode) {
+            console.log(`Note: skipped ${r.skipped_segmented} segmented page(s) (page_body_segmented).`);
+          }
           result.links_created += r.created;
           // pages already counted by by-mention if both ran; else count here.
           if (!byMention) result.pages_processed += r.pages;

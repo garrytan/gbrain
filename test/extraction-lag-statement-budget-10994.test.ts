@@ -1,0 +1,105 @@
+import { describe, expect, test } from 'bun:test';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { readExtractionLag } from '../src/core/extraction-lag.ts';
+import { checkLinksExtractionLag } from '../src/commands/doctor/checks/extraction-sync.ts';
+import { linksExtractionLagEntry } from '../src/commands/doctor/checks/sync-search.ts';
+import { SCAN_REPORT_RESERVE_MS } from '../src/commands/doctor/budget.ts';
+import { StatementDeadlineError, deadlineBoundEngine, withStatementDeadline } from '../src/core/statement-deadline.ts';
+
+interface RecordedCall {
+  timeoutMs?: number;
+  deadlineAt?: number;
+  hasSignal: boolean;
+}
+
+function recordingEngine(
+  kind: 'postgres' | 'pglite',
+  seen: RecordedCall[],
+  onCensus?: () => never,
+): BrainEngine {
+  return {
+    kind,
+    getConfig: async () => null,
+    executeRaw: async (sql: string, _params?: unknown[], opts?: { timeoutMs?: number; deadlineAt?: number; signal?: AbortSignal }) => {
+      if (/links_extracted/.test(sql)) {
+        seen.push({ timeoutMs: opts?.timeoutMs, deadlineAt: opts?.deadlineAt, hasSignal: opts?.signal !== undefined });
+        if (onCensus) onCensus();
+        return [{ total: 10, stale: 0, attendance_blocked: 0, held: 0 }];
+      }
+      if (/persistence_brain/.test(sql)) return [{ enabled: false }];
+      return [];
+    },
+  } as unknown as BrainEngine;
+}
+
+describe('links_extraction_lag statement budget (#10994)', () => {
+  test('large doctor entry deadline raises Postgres census timeout above 10s (leaving report reserve) through deadlineBoundEngine', async () => {
+    const seen: RecordedCall[] = [];
+    const bound = deadlineBoundEngine(recordingEngine('postgres', seen));
+    const now = Date.now();
+    const deadlineAt = now + 120_000;
+    const scope = { startedAt: now, deadlineAt, expired: false };
+
+    await withStatementDeadline(scope, async () => {
+      const checks = await linksExtractionLagEntry.run({
+        engine: bound,
+        progress: { heartbeat: () => {} },
+        entryDeadlineAt: deadlineAt,
+      } as never);
+      expect(Array.isArray(checks) && checks[0].name).toBe('links_extraction_lag');
+    });
+
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen[0].timeoutMs).toBeGreaterThan(10_000);
+    expect(seen[0].timeoutMs!).toBeLessThanOrEqual(120_000 - SCAN_REPORT_RESERVE_MS + 50);
+    expect(seen[0].deadlineAt).toBe(deadlineAt);
+    expect(seen[0].hasSignal).toBe(true);
+  });
+
+  test('smaller remaining deadline caps the census timeout below that remaining budget', async () => {
+    const seen: RecordedCall[] = [];
+    const bound = deadlineBoundEngine(recordingEngine('postgres', seen));
+    const now = Date.now();
+    const deadlineAt = now + 3_000;
+    const scope = { startedAt: now, deadlineAt, expired: false };
+
+    await withStatementDeadline(scope, () =>
+      checkLinksExtractionLag(bound, { deadlineAt }),
+    );
+
+    expect(seen.length).toBeGreaterThan(0);
+    expect(seen[0].timeoutMs!).toBeLessThanOrEqual(3_000 - SCAN_REPORT_RESERVE_MS + 50);
+  });
+
+  test('explicit smaller timeoutMs is respected and standalone read without deadline stays 10s', async () => {
+    const seenExplicit: RecordedCall[] = [];
+    const bound = deadlineBoundEngine(recordingEngine('postgres', seenExplicit));
+    const now = Date.now();
+    const deadlineAt = now + 120_000;
+    await withStatementDeadline({ startedAt: now, deadlineAt, expired: false }, () =>
+      readExtractionLag(bound, { timeoutMs: 4_000, deadlineAt }),
+    );
+    expect(seenExplicit[0].timeoutMs).toBe(4_000);
+
+    const seenDefault: RecordedCall[] = [];
+    await readExtractionLag(recordingEngine('postgres', seenDefault));
+    expect(seenDefault[0].timeoutMs).toBe(10_000);
+  });
+
+  test('already-expired deadline refuses before running census SQL', async () => {
+    const seen: RecordedCall[] = [];
+    const raw = recordingEngine('postgres', seen);
+    await expect(readExtractionLag(raw, { deadlineAt: Date.now() - 10 })).rejects.toBeInstanceOf(StatementDeadlineError);
+    expect(seen).toEqual([]);
+  });
+
+  test('census cancellation (57014) is reported honestly as non-ok, never healthy zero backlog', async () => {
+    const seen: RecordedCall[] = [];
+    const raw = recordingEngine('postgres', seen, () => {
+      throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
+    });
+    const check = await checkLinksExtractionLag(raw, { deadlineAt: Date.now() + 30_000 });
+    expect(check.status).not.toBe('ok');
+    expect(check.message).toContain('statement timeout');
+  });
+});
