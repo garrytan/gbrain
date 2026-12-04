@@ -41,6 +41,8 @@ export const MAX_FACT_IDS = 1000;
 const FACT_ID_GUARDS: Readonly<Record<string, FactIdGuard>> = {
   readFactWrittenDates: { ids: args => args[0], what: 'The fact dates read' },
   readOwnMemberFactIds: { ids: args => args[1], what: 'The own-page fact read' },
+  // Ask B: the recall fence's quoted page matches (its rows are then cut to readable pages, remote-output-guard.ts).
+  listFactQuotedPageMatches: { ids: args => (args[0] && typeof args[0] === 'object' ? (args[0] as { ids?: unknown }).ids : undefined), what: 'The quoted page matches read' },
 };
 
 /** The fact-id guarded call target for `member`, or undefined for a member off the table. */

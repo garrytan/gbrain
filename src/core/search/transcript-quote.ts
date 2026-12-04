@@ -140,6 +140,14 @@ export function isQuotedFactSource(source: string | null | undefined): boolean {
 const BACKSTOP_SESSION_PREFIXES: readonly [readonly [source: string, prefix: string], readonly [source: string, prefix: string]] = [['sync:import', 'sync:'], ['mcp:put_page', 'put_page:']];
 
 /**
+ * The page types and session prefixes `listFactQuotedPageMatches` is asked with. A brain server answers a remote caller's
+ * call only with exactly these (rust-engine/served/remote-output-guard.ts), so a client cannot probe a page's type.
+ */
+export function quotedPageMatchSpec(): { pageTypes: string[]; backstop: typeof BACKSTOP_SESSION_PREFIXES } {
+  return { pageTypes: [...QUOTED_PAGE_TYPES], backstop: BACKSTOP_SESSION_PREFIXES };
+}
+
+/**
  * Of `ids`, the facts taken from a page whose type holds third-party text, in the fact's own source: the page that
  * holds the fact (`source_markdown_slug`), a page recorded as its derivation input (`derivation_inputs`, which the
  * facts backstop and extract_facts already write), or the page a backstop fact's `source_session` names (facts saved
@@ -149,7 +157,7 @@ const BACKSTOP_SESSION_PREFIXES: readonly [readonly [source: string, prefix: str
  */
 export async function factsFromQuotedPages(engine: Pick<BrainEngine, 'listFactQuotedPageMatches'> & Partial<MeetingReads>, ids: readonly number[]): Promise<ReadonlySet<number>> {
   if (!ids.length) return new Set();
-  const rows = await engine.listFactQuotedPageMatches({ ids, pageTypes: [...QUOTED_PAGE_TYPES], backstop: BACKSTOP_SESSION_PREFIXES });
+  const rows = await engine.listFactQuotedPageMatches({ ids, ...quotedPageMatchSpec() });
   const quoted = new Set(rows.map(r => r.id));
   const meetings = rows.filter(r => r.type === 'meeting' && !r.changed);
   if (!meetings.length || !engine.readPageTrustRows || !engine.readPageSnapshotsBatch || !engine.readSourceRow) return quoted;

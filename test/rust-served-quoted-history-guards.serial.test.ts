@@ -1,0 +1,164 @@
+/**
+ * The recall fence's quoted page matches and the version history's page rows on the served wire (multi-user trunk
+ * Ask B; coordinator ruling EMBER-mu2-Dgo:1347-PST). Both reads name pages by id with no page-policy predicate, so a
+ * remote caller was refused them (owner-ipc/routes.ts OWNER_IPC_REMOTE_DENY): a remote recall could not fence quoted
+ * facts and a remote get_versions could not hide deleted pages. The brain server now runs each read and cuts its rows to
+ * the pages the caller may read (served/remote-output-guard.ts).
+ *
+ * Mode: the owner opens with GBRAIN_RUST_MULTIUSER=1 set in-run (after the preload); the test asserts its store reports
+ * `multiuser: true`. The member wire switch is injected open (`memberWire`), as the member-key test does.
+ *
+ * 1. Protects (both served call paths: an ordinary call frame and a call in a transaction the caller holds), for a member
+ *    key that may read chats/open but not chats/secret (readable_by the owner only):
+ *    - listFactQuotedPageMatches answers the rows of a readable quoted page as the owner reads them in process; a fact
+ *      the member may read whose quoted page it may not read keeps one row with no page in it (still fenced), so the
+ *      hidden page's id, source, slug and type never cross; a fact id the member may not read refuses the whole call;
+ *      page types or session prefixes other than the server's refuse the call;
+ *    - readVersionHistoryPageRows answers only the live pages the member may read, of the ids and the slug it names;
+ *    - the in-process owner read answers every row (the control: the guard, not the data, hides the page).
+ * 2. Fails on: a server that refuses either read to a member (the old deny), or answers a row that names a page the
+ *    member may not read.
+ * 3. Seam: none below the engine: a real owner, a real v3 listener, real served connections. Synthetic data only.
+ */
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { openRustEngine, type RustEngine } from '../src/core/rust-engine.ts';
+import { listenServed, type ServedListener } from '../src/core/rust-engine/served/listener.ts';
+import { connectServed, type ServedConnection } from '../src/core/rust-engine/served/client.ts';
+import { addMember, bindCredential } from '../src/core/access/members.ts';
+import { setOwner } from '../src/core/access/owner.ts';
+import { mintLegacyToken } from '../src/core/token-mint.ts';
+import { quotedPageMatchSpec } from '../src/core/search/transcript-quote.ts';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { loadRustArmAddon, rustArmAddonPath } from './engine-parity/rust-arm.ts';
+
+const HAVE_ADDON = existsSync(rustArmAddonPath());
+if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${rustArmAddonPath()} does not exist`);
+const describeAddon = HAVE_ADDON ? describe : describe.skip;
+
+const saved = process.env.GBRAIN_RUST_MULTIUSER;
+const OWNER = 'alice-example';
+const MEMBER = 'bob-example';
+const REFUSED = 'permission_denied:read_out_of_scope';
+const PAGE = (title: string, type: string, frontmatter: Record<string, unknown> = {}) =>
+  ({ type, title, compiled_truth: `Text of ${title}.`, timeline: '', frontmatter }) as never;
+/** [name, holding page, writer, session]: `onOpen` is held by a quoted page; the other two name one by their session. */
+const FACTS: ReadonlyArray<[string, string, string, string | null]> = [
+  ['onOpen', 'chats/open', 'test', null],
+  ['viaOpen', 'notes/open', 'mcp:put_page', 'put_page:chats/open'],
+  ['viaSecret', 'notes/open', 'mcp:put_page', 'put_page:chats/secret'],
+];
+
+type Outcome = { code: string; value: unknown };
+const settle = (p: Promise<unknown>): Promise<Outcome> => p.then(value => ({ code: 'ok', value }), (e: { code?: string; reason?: string; message?: string }) => ({ code: `${e.code ?? String(e.message)}${e.reason ? `:${e.reason}` : ''}`, value: e.message }));
+
+let dir = '';
+let owner: RustEngine;
+let listener: ServedListener;
+let key = '';
+const fact: Record<string, number> = {};
+const page: Record<string, number> = {};
+const open: ServedConnection[] = [];
+const factName = (v: unknown) => Object.keys(fact).find(k => fact[k] === Number(v)) ?? `unknown:${String(v)}`;
+const pageName = (v: unknown) => (Number(v) === 0 ? '-' : Object.keys(page).find(k => page[k] === Number(v)) ?? `unknown:${String(v)}`);
+
+/** The member sent with the member key on an ordinary frame and inside a transaction the caller holds. */
+async function sendMember(member: string, args: unknown[]): Promise<{ frame: Outcome; txn: Outcome }> {
+  const c = await connectServed(`gbrain+tcp://127.0.0.1:${listener.port}`, { token: key });
+  open.push(c);
+  const frame = await settle(c.request('call', member, args));
+  const ref = await c.txn('begin', { readOnly: true }) as string;
+  try {
+    return { frame, txn: await settle(c.request('call', member, args, { txn: ref })) };
+  } finally { await c.txn('rollback', { txn: ref }).catch(() => undefined); }
+}
+const both = (answer: unknown) => ({ frame: answer, txn: answer });
+const each = (out: { frame: Outcome; txn: Outcome }, read: (o: Outcome) => unknown) => ({ frame: read(out.frame), txn: read(out.txn) });
+type Match = { id: number; page_id: number; source_id: string; slug: string; type: string; changed: boolean };
+const matchRows = (rows: Match[]) => rows.map(r => `${factName(r.id)}>${pageName(r.page_id)}|${r.source_id}|${r.slug}|${r.type}|${r.changed}`);
+const matches = (o: Outcome) => (o.code !== 'ok' ? o.code : matchRows(o.value as Match[]));
+type PageRow = { id: number; source_id: string; deleted: boolean };
+const pageRows = (rows: PageRow[]) => rows.map(r => `${pageName(r.id)}|${r.source_id}|${r.deleted}`);
+const history = (o: Outcome) => (o.code !== 'ok' ? o.code : pageRows(o.value as PageRow[]));
+
+describeAddon('the quoted page matches and the version history page rows on the served wire', () => {
+  beforeAll(async () => {
+    process.env.GBRAIN_RUST_MULTIUSER = '1';
+    dir = mkdtempSync(join(tmpdir(), 'gbrain-quoted-history-'));
+    owner = openRustEngine({ addon: await loadRustArmAddon(), databasePath: dir, servedOptions: { verify: { memberWire: () => true } } });
+    await owner.connect({ engine: 'rust', database_path: dir } as never);
+    const e = owner as unknown as BrainEngine;
+    await addMember(e, OWNER);
+    await setOwner(e, OWNER);
+    await addMember(e, MEMBER);
+    const minted = await mintLegacyToken(e, { name: 'bob-key', scopes: ['read'], takesHolders: ['world'], sourceGrant: ['default'] });
+    await bindCredential(e, { kind: 'token', id: minted.id }, { member: MEMBER });
+    key = minted.token;
+    await owner.putPage('notes/open', PAGE('Notes open', 'note'));
+    await owner.putPage('chats/open', PAGE('Chat open', 'chat'));
+    await owner.putPage('chats/secret', PAGE('Chat secret', 'chat', { readable_by: [OWNER] }));
+    for (const slug of ['notes/open', 'chats/open', 'chats/secret']) page[slug] = Number((await owner.getPage(slug, { sourceId: 'default' }))!.id);
+    for (const [i, [name, holder, writer, session]] of FACTS.entries()) {
+      const out = await owner.insertFacts([{
+        fact: `fact ${name}`, kind: 'fact', visibility: 'world', source: writer, ...(session ? { source_session: session } : {}),
+        entity_slug: 'people/someone-example', source_markdown_slug: holder, row_num: i + 1, valid_from: new Date('2026-05-06T12:00:00Z'),
+      }] as never, { source_id: 'default' });
+      fact[name] = Number(out.ids[0]);
+    }
+    listener = await listenServed(owner.ownerServer()!, { host: '127.0.0.1', port: 0 });
+  }, 120_000);
+
+  afterAll(async () => {
+    for (const c of open.splice(0)) c.close();
+    await listener?.close().catch(() => undefined);
+    await owner?.disconnect().catch(() => undefined);
+    if (dir) rmSync(dir, { recursive: true, force: true });
+    if (saved === undefined) delete process.env.GBRAIN_RUST_MULTIUSER; else process.env.GBRAIN_RUST_MULTIUSER = saved;
+  });
+
+  test('the owner runs multi-user', () => {
+    expect(owner.openStore('quoted-history-guards').multiuser).toBe(true);
+  });
+
+  test('the quoted page matches answer readable pages and hide every detail of a page the member may not read', async () => {
+    const spec = quotedPageMatchSpec();
+    const ids = [fact.onOpen!, fact.viaOpen!, fact.viaSecret!];
+    const local = matchRows(await owner.listFactQuotedPageMatches({ ids, ...spec }) as Match[]);
+    const got = {
+      local,
+      member: each(await sendMember('listFactQuotedPageMatches', [{ ids, ...spec }]), matches),
+      unknownFact: each(await sendMember('listFactQuotedPageMatches', [{ ids: [fact.onOpen!, 987654321], ...spec }]), matches),
+      otherTypes: each(await sendMember('listFactQuotedPageMatches', [{ ids, ...spec, pageTypes: ['chat'] }]), matches),
+    };
+    expect(got).toEqual({
+      local: [
+        'onOpen>chats/open|default|chats/open|chat|false',
+        'viaOpen>chats/open|default|chats/open|chat|false',
+        'viaSecret>chats/secret|default|chats/secret|chat|false',
+      ],
+      member: both([
+        'onOpen>chats/open|default|chats/open|chat|false',
+        'viaOpen>chats/open|default|chats/open|chat|false',
+        'viaSecret>-||||true',
+      ]),
+      unknownFact: both(REFUSED),
+      otherTypes: both(REFUSED),
+    });
+  });
+
+  test('the version history page rows answer only the live pages the member may read', async () => {
+    const spec = { ids: [page['chats/open']!, page['chats/secret']!, page['notes/open']!], slug: 'chats/secret' };
+    const got = {
+      local: pageRows(await owner.readVersionHistoryPageRows(spec) as PageRow[]),
+      member: each(await sendMember('readVersionHistoryPageRows', [spec]), history),
+      bySlug: each(await sendMember('readVersionHistoryPageRows', [{ ids: [], slug: 'chats/secret' }]), history),
+    };
+    expect(got).toEqual({
+      local: ['notes/open|default|false', 'chats/open|default|false', 'chats/secret|default|false'],
+      member: both(['notes/open|default|false', 'chats/open|default|false']),
+      bySlug: both([]),
+    });
+  });
+});

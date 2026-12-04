@@ -26,6 +26,9 @@
  * (served/remote-arg-scope.ts ARG_SCOPES: getPage and the members of the A1 pin file that slices g0 to g3 guard) run with the
  * server's page policy and the claim's source grant instead; a page id or ref outside that grant is left out.
  *
+ * Two reads whose rows name pages with no page-policy predicate (served/remote-output-guard.ts, Ask B) run and come back
+ * cut to the pages the caller may read: the recall fence's quoted page matches and the version history's page rows.
+ *
  * The fact reads whose trust floor is an argument the client chose (served/remote-trust-floor.ts TRUST_FLOORS) run
  * with the caller credential's floor raised into those arguments first, before any guard above (follow-up D).
  *
@@ -39,6 +42,7 @@ import { nextReadablePage } from './remote-scan-guard.ts';
 import { pageIdRefsInGrant, remoteArgScope, type CallRoute } from './remote-arg-scope.ts';
 import { remoteFactIdGuard } from './remote-fact-guard.ts';
 import { remoteTrustFloor } from './remote-trust-floor.ts';
+import { remoteOutputGuard } from './remote-output-guard.ts';
 
 type Member = (...args: unknown[]) => Promise<unknown>;
 /** The page ids one call names, read from its arguments; a value that is not a list of safe integers is refused. */
@@ -88,6 +92,9 @@ function guardedMember(engine: object, member: string, method: Member, route: Ca
   if (member === 'readAccessMembers') return async (...args) => (isRemoteCaller() && !byMemberId(args[0]) ? Promise.reject(directoryRefused()) : plain(...args));
   // The fact-id pre-check (served/remote-fact-guard.ts): memory_recall's date and own-page reads name fact ids the client chose.
   const factGuarded = remoteFactIdGuard(engine, member, plain, isRemoteCaller);
+  // Output guards (served/remote-output-guard.ts, Ask B): rows that name pages are cut to the pages the caller may read.
+  const outputGuarded = remoteOutputGuard(engine, member, factGuarded ?? plain, plain, isRemoteCaller);
+  if (outputGuarded) return outputGuarded;
   if (factGuarded) return factGuarded;
   const guard = Object.hasOwn(PAGE_ID_GUARDS, member) ? PAGE_ID_GUARDS[member]! : undefined;
   if (!guard) return plain;
