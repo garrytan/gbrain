@@ -192,19 +192,26 @@ describe('link check (docs audit B12)', () => {
 });
 
 describe('test-shards jobs', () => {
-  test('six jobs of four processes run each of the 24 shards exactly once', async () => {
+  test('six jobs of two processes run each of the 12 shards exactly once', async () => {
     const { jobShards } = await import('../../scripts/test-shards.ts');
-    const all = [1, 2, 3, 4, 5, 6].flatMap(k => { const { shards, of } = jobShards(k, 6, 4); expect(of).toBe(24); return shards; });
-    expect(all.sort((a, b) => a - b)).toEqual(Array.from({ length: 24 }, (_, i) => i + 1));
+    const all12 = [1, 2, 3, 4, 5, 6].flatMap(k => { const { shards, of } = jobShards(k, 6, 2); expect(of).toBe(12); return shards; });
+    expect(all12.sort((a, b) => a - b)).toEqual(Array.from({ length: 12 }, (_, i) => i + 1));
+    const all24 = [1, 2, 3, 4, 5, 6].flatMap(k => { const { shards, of } = jobShards(k, 6, 4); expect(of).toBe(24); return shards; });
+    expect(all24.sort((a, b) => a - b)).toEqual(Array.from({ length: 24 }, (_, i) => i + 1));
     expect(jobShards(1, 1, 4)).toEqual({ shards: [1, 2, 3, 4], of: 4 });
-    expect(() => jobShards(7, 6, 4)).toThrow();
+    expect(() => jobShards(7, 6, 2)).toThrow();
     expect(() => jobShards(1, 6, 0)).toThrow();
   });
 
-  test('CI runs four processes per test job on an 8-vCPU runner, in six jobs', () => {
+  test('every CI job runs on free ubuntu-latest with cancel-in-progress, and tests run two processes per job across six shards', () => {
+    const runners = [...workflow.matchAll(/^\s+runs-on:\s*(\S+)$/gm)].map(m => m[1]);
+    expect(runners.length).toBe(11);
+    expect([...new Set(runners)]).toEqual(['ubuntu-latest']);
+    expect(workflow).toContain('cancel-in-progress: true');
     const job = workflow.slice(workflow.indexOf('\n  tests:'), workflow.indexOf('\n  tested-tree:'));
-    expect(job).toContain("TEST_SHARDS: '4'");
-    expect(job).toContain('runs-on: ubicloud-standard-8-');
+    expect(job).toContain("TEST_SHARDS: '2'");
+    expect(job).toContain('timeout-minutes: 20');
+    expect(job).toContain('runs-on: ubuntu-latest');
     expect(job).toContain('shard: [1, 2, 3, 4, 5, 6]');
   });
 });

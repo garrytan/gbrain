@@ -10,11 +10,8 @@
 # PGLite snapshot (test/support/pglite-snapshot.ts).
 # Per-job timeouts bound every job well above its observed runtime rather
 # than hoping for it.
-# Jobs run on Ubicloud runners on Ubuntu 26.04, the image ubuntu-latest
-# used: 4 vCPU and 16 GB for the checks, BrainBench, test and harness jobs,
-# the size of GitHub's hosted runner, and 2 vCPU for the small jobs. GitHub's
-# hosted runners are one pool for every repository on the account, and a PR
-# run waited about 42 minutes for them at p95 in November 2026 (GST-3302).
+# Jobs run on GitHub's hosted ubuntu-latest runners (4 vCPU, 16 GB RAM, free
+# for public repositories), matching links.yml and vorflux-hook.yml.
 #
 # The repository is about 2.3 GiB at its tip, nearly all of it published
 # receipts under docs/benchmarks/ that no job reads. So every job but
@@ -48,7 +45,7 @@ concurrency:
 
 jobs:
   checks:
-    runs-on: ubicloud-standard-4-ubuntu-2604
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -109,7 +106,7 @@ jobs:
   # external gbrain checkout and records a skip; BRAINBENCH_ALLOW_SKIP
   # acknowledges receipt-declared skips.
   brainbench:
-    runs-on: ubicloud-standard-4-ubuntu-2604
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -153,7 +150,7 @@ jobs:
   # visible. A failing run prints and keeps only its total, so nothing under
   # eval/reports/person-isolation-fuzz/ is uploaded.
   person-isolation-postgres:
-    runs-on: ubicloud-standard-4-ubuntu-2604
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     services:
       postgres:
@@ -188,7 +185,7 @@ jobs:
         run: env -i PATH="$PATH" HOME="$HOME" PI_PG_URL=postgres://postgres@127.0.0.1:55432/postgres timeout 1500 bun eval/runner/person-isolation-fuzz.ts --profile ci --cells mcp-dispatch-postgres,http-postgres --output "$RUNNER_TEMP/person-isolation-postgres"
 
   prereg-order:
-    runs-on: ubicloud-standard-2-ubuntu-2604
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -212,8 +209,8 @@ jobs:
         run: bun eval/runner/prereg.ts
 
   tests:
-    runs-on: ubicloud-standard-8-ubuntu-2604
-    timeout-minutes: 15
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
@@ -253,20 +250,19 @@ jobs:
         run: curl -fsSL --retry 3 -o "$RUNNER_TEMP/rg.tar.gz" "https://github.com/BurntSushi/ripgrep/releases/download/$RG_VERSION/ripgrep-$RG_VERSION-x86_64-unknown-linux-musl.tar.gz" && echo "$RG_SHA256  $RUNNER_TEMP/rg.tar.gz" > "$RUNNER_TEMP/rg.sha256" && sha256sum --check --strict "$RUNNER_TEMP/rg.sha256" && tar -xzf "$RUNNER_TEMP/rg.tar.gz" -C "$RUNNER_TEMP" && sudo install -m 0755 "$RUNNER_TEMP/ripgrep-$RG_VERSION-x86_64-unknown-linux-musl/rg" /usr/local/bin/rg && rg --version
 
       # test/eval/ plus the unit tests colocated under eval/. Each job runs
-      # four ordinary bun test --shard processes at once on its 8 vCPUs, as
-      # shards k, k+6, k+12 and k+18 of 24 (scripts/test-shards.ts --job), so
-      # the six jobs together run each of the 24 shards once. A bun test
-      # process keeps about one core busy, so one process per job left most
-      # of the runner idle. Each shard's JUnit report names the files it ran,
-      # for the tested-tree job below. --timings splits the files by their
-      # measured time, so a slow file no longer lands beside other slow files
-      # by its place in the sorted list, as file-count sharding did. A file
-      # missing from test/timings.json counts as a median file; when a shard
-      # nears 10 minutes, refresh the file from a main run's reports with
-      # scripts/test-timings.ts.
-      - name: Unit + integration tests (job ${{ matrix.shard }}/${{ strategy.job-total }}, four shards of 24)
+      # two ordinary bun test --shard processes at once on its 4 vCPUs, as
+      # shards k and k+6 of 12 (scripts/test-shards.ts --job), so the six
+      # jobs together run each of the 12 shards once without starving child
+      # processes spawned by timing-sensitive tests. Each shard's JUnit
+      # report names the files it ran, for the tested-tree job below.
+      # --timings splits the files by their measured time, so a slow file no
+      # longer lands beside other slow files by its place in the sorted list,
+      # as file-count sharding did. A file missing from test/timings.json
+      # counts as a median file; when a shard nears 12 minutes, refresh the
+      # file from a main run's reports with scripts/test-timings.ts.
+      - name: Unit + integration tests (job ${{ matrix.shard }}/${{ strategy.job-total }}, two shards of 12)
         env:
-          TEST_SHARDS: '4'
+          TEST_SHARDS: '2'
         run: bun scripts/test-shards.ts --job=${{ matrix.shard }}/${{ strategy.job-total }} --junit-dir="$RUNNER_TEMP/tested-files" test/eval/ eval/
 
       - name: Upload the files this job's shards ran
@@ -288,7 +284,7 @@ jobs:
   # the suite again. It runs no tests itself.
   tested-tree:
     needs: [checks, tests, harness]
-    runs-on: ubicloud-standard-2-ubuntu-2604
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -330,7 +326,7 @@ jobs:
   merge-gate:
     if: always()
     needs: [checks, tests, harness, tested-tree, prereg-order, scoreboard, receipt-secrets, brainbench, person-isolation-postgres, added-files]
-    runs-on: ubicloud-standard-2-ubuntu-2604
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Each needed job's result
@@ -351,7 +347,7 @@ jobs:
   # is a paid, ledger-reserved judge with no keyless fixture provider yet.
   # Wiring the fixture through it is gbrain-evals issue #195.
   scoreboard:
-    runs-on: ubicloud-standard-2-ubuntu-2604
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -388,7 +384,7 @@ jobs:
   # test/eval/receipt-machine-paths.test.ts. Those two tests' whole-tree cases
   # skip on the sparse test jobs.
   receipt-secrets:
-    runs-on: ubicloud-standard-2-ubuntu-2604
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -423,7 +419,7 @@ jobs:
   # every commit without file contents, and the new blobs are fetched in one
   # request to read their sizes.
   added-files:
-    runs-on: ubicloud-standard-2-ubuntu-2604
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -466,7 +462,7 @@ jobs:
   # prints a warning on the run, and bumping the key's v1 replaces the entry.
   # The venv is still built on every run.
   harness:
-    runs-on: ubicloud-standard-4-ubuntu-2604
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     strategy:
       fail-fast: false

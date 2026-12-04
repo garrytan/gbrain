@@ -121,19 +121,19 @@ describe('ubi-runner.sh vCPU lines', () => {
   });
 
   test('the project line: a VM that would take the project past 464 is refused, one that lands exactly on it is not', async () => {
-    project([['harn61', 28], ['geva2', 1, 'standard-2']]);
-    expect((await runner(['room'])).stdout).toContain('room=0 size=standard-16 need=16 used=450');
+    project([['harn61', 28], ['geva2', 3, 'standard-4'], ['gbra1', 1, 'standard-2']]);
+    expect((await runner(['room'])).stdout).toContain('room=0 size=standard-4 need=4 used=462');
     const refused = await runner(['up']);
     expect([refused.exit, creates()]).toEqual([1, []]);
-    project([['harn61', 28]]);
-    expect((await runner(['room'])).stdout).toContain('room=1 size=standard-16 need=16 used=448');
+    project([['harn61', 28], ['geva2', 3, 'standard-4']]);
+    expect((await runner(['room'])).stdout).toContain('room=1 size=standard-4 need=4 used=460');
   }, 30_000);
 
   test('a failed usage read launches nothing: an unreadable VM list, or one VM whose size cannot be read', async () => {
     project([['harn61', 2]]);
     api.listFails = true;
     const r = await runner(['room']);
-    expect([r.exit, r.stdout.trim()]).toEqual([1, 'UBICLOUD_ROOM: room=unknown size=standard-16']);
+    expect([r.exit, r.stdout.trim()]).toEqual([1, 'UBICLOUD_ROOM: room=unknown size=standard-4']);
     const up = await runner(['up']);
     expect(up.exit).toBe(1);
     expect(up.stderr).toContain("quota preflight refused");
@@ -153,7 +153,7 @@ describe('ubi-runner.sh vCPU lines', () => {
       expect([u.exit, u.stdout]).toEqual([1, '']);
       expect(u.stderr).toContain("usage: a VM's size names no vCPU count");
       const r = await runner(['room']);
-      expect([r.exit, r.stdout.trim()]).toEqual([1, 'UBICLOUD_ROOM: room=unknown size=standard-16']);
+      expect([r.exit, r.stdout.trim()]).toEqual([1, 'UBICLOUD_ROOM: room=unknown size=standard-4']);
       const up = await runner(['up']);
       expect(up.exit).toBe(1);
       expect(up.stderr).toContain("could not read the project's vCPU usage");
@@ -172,7 +172,7 @@ describe('ubi-runner.sh vCPU lines', () => {
   }, 30_000);
 
   test('creates from one machine take turns, so two launches with room for one make one VM', async () => {
-    project([['gbev95', 12]]);
+    project([['gbev95', 12], ['gbev3', 3, 'standard-4']]);
     api.createDelayMs = 1500;
     const state = join(tmp, 'shared-state');
     const [a, b] = await Promise.all([runner(['up'], {}, state), runner(['up'], {}, state)]);
@@ -183,7 +183,7 @@ describe('ubi-runner.sh vCPU lines', () => {
 
   test('a create lock file left behind, empty or naming a dead holder, never blocks: three launches with room for one make one VM', async () => {
     for (const [kind, leftover] of [['empty', ''], ['stale', '2147483646\n']]) {
-      project([['gbev95', 12]]);
+      project([['gbev95', 12], ['gbev3', 3, 'standard-4']]);
       api.createDelayMs = 500;
       const state = join(tmp, `${kind}-lock-state`);
       mkdirSync(state, { recursive: true });
@@ -195,7 +195,7 @@ describe('ubi-runner.sh vCPU lines', () => {
   }, 60_000);
 
   test("the create lock is the kernel's: two launches wait while a live process holds it, and a holder killed with SIGKILL frees it for exactly one create", async () => {
-    project([['gbev95', 12]]);
+    project([['gbev95', 12], ['gbev3', 3, 'standard-4']]);
     const state = join(tmp, 'killed-holder-state');
     mkdirSync(state, { recursive: true });
     const holder = Bun.spawn(['bash', '-c', 'exec 9>>"$1/create.lock"; flock 9; echo held; exec sleep 60', '_', state], { stdout: 'pipe', stderr: 'ignore', stdin: 'ignore' });
@@ -286,4 +286,25 @@ describe('ubi-runner.sh TTL and reaper', () => {
     expect(r.stderr).toContain('reap: could not list the project');
     expect(destroyed()).toEqual([]);
   });
+
+  test('up defaults to standard-4 and runs the 4h owner-age GC sweep unless UBI_GC_HOURS=0', async () => {
+    const add = project([]);
+    const stale = add('gbev95', { ageHours: 5, ttl: 12, size: 'standard-4' });
+    const young = add('gbev95', { ageHours: 2, ttl: 12, size: 'standard-4' });
+    const otherOld = add('gbev3', { ageHours: 5, ttl: 12, size: 'standard-4' });
+    const r = await runner(['up']);
+    expect(r.exit).toBe(0);
+    expect(creates()).toHaveLength(1);
+    expect(creates()[0]).toContain('standard-4');
+    expect(destroyed()).toEqual([stale]);
+    expect(api.vms.has(young)).toBe(true);
+    expect(api.vms.has(otherOld)).toBe(true);
+
+    const add2 = project([]);
+    const spared = add2('gbev95', { ageHours: 5, ttl: 12, size: 'standard-4' });
+    const disabled = await runner(['up'], { UBI_GC_HOURS: '0' });
+    expect(disabled.exit).toBe(0);
+    expect(destroyed()).toEqual([]);
+    expect(api.vms.has(spared)).toBe(true);
+  }, 30_000);
 });

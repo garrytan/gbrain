@@ -41,7 +41,7 @@ git -C "$REPO" cat-file -e "$COMMIT:$spec" || { log "$spec is not in $COMMIT"; e
 SHA=${GBRAIN_SHA:?GBRAIN_SHA}
 
 if [ ! -s "$M/vm" ]; then
-  vm=$($S up -s "${SIZE:-standard-16}") || { log "create failed"; exit 1; }
+  vm=$($S up -s "${SIZE:-standard-4}") || { log "create failed"; exit 1; }
   echo "$vm" > "$M/vm"
   mkdir -p "$OUT"
   [ -f "$OUT/VMS.md" ] || printf '# VMs used by memory proof wave 2, stage %s\n\nAny VM listed as created without a later "destroyed" line can be removed from anywhere with `UBI_OWNER=gbra52 ubi-runner.sh down <name>`.\n\n| time | VM | event |\n|---|---|---|\n' "$stage" > "$OUT/VMS.md"

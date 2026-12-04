@@ -226,6 +226,10 @@ describe('plan', () => {
     const r = cli(['plan', '--campaign', c.manifest]);
     expect(r.code).toBe(0);
     expect(r.out).toContain('| 1 | 2 | 32 | 11 |');
+
+    const def = campaign([cell('c-def', { vm: undefined })]);
+    const dp = plan(def.manifest, def.state);
+    expect(dp.cells[0]).toMatchObject({ id: 'c-def', vm: 'standard-4', vcpu: 4 });
   });
 });
 

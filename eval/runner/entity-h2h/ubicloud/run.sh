@@ -46,7 +46,7 @@ for v in UBI_QUOTA_VCPUS UBI_CREW_VCPUS; do
   if [ -n "${!v:-}" ] && [ "${!v}" -gt "$want" ]; then echo "run.sh: $v=${!v} is above the crew's line of $want vCPUs" >&2; exit 2; fi
 done
 export UBI_OWNER=${UBI_OWNER:-gbev99} UBI_GC_HOURS=0 UBI_REAP=0 UBI_TTL_HOURS=${UBI_TTL_HOURS:-12} UBI_QUOTA_VCPUS=${UBI_QUOTA_VCPUS:-464} UBI_CREW_VCPUS=${UBI_CREW_VCPUS:-208}
-SIZE=${UBI_SIZE:-standard-8}
+SIZE=${UBI_SIZE:-standard-4}
 CELLS=$HOME/.capy/work/entity-h2h-cells
 mkdir -p "$CELLS"
 in_flight() {
