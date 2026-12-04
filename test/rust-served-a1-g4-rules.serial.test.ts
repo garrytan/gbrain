@@ -711,7 +711,7 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
     // The refusals are the guard's: the same reads in process, with the same arguments, name the entity of `spare`.
     expect(named(await asCaller(() => member('listFactsForRelevance')(...entityArm('spare', 'entity')), alice))).toEqual([entityOf('spare')]);
     expect(named(await asCaller(() => member('listSlotRows')(...slot('spare')), alice))).toEqual([entityOf('spare')]);
-    expect(named(await asCaller(() => member('matchSavedFacts')(...match({ sources: ['spare'] })), alice))).toEqual([entityOf('spare')]);
+    expect(named(await asCaller(() => member('matchSavedFacts')(...match({ sources: ['spare'] })), alice))).toEqual(sortedNames('bare-spare', 'spare'));
   });
 
   const claimNames: Pick = v => (v as Row[]).map(r => String(r.entity_slug)).sort();

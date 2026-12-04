@@ -70,6 +70,8 @@
  * reads join the page-id guard of remote-member-policy.ts), and group E, the reads of the fact pool (remote-pool-scope.ts: the
  * pool scope is set by the server, the typed claim read answers by its output; `listFactHoldingRefs` and `listFactSourcePages`
  * join the fact-id guard of remote-fact-guard.ts, whose readable-fact check is remote-fact-readable.ts).
+ * A review of part 2 found four more allowlisted fact readers that no row listed and no guard named (`listPooledFactRows`,
+ * `listSlotRows`, `listFactsForRelevance`, `matchSavedFacts`); remote-pool-scope.ts sets their pool scope as for the others.
  * Every list of a remote call is bounded before a scope reads for it (`boundedClientLists`): at most 16384 distinct entries, no
  * string in a list over 4096 bytes and 16 MiB of strings in all; a prefix read takes at most 64 patterns and the seed read at most 64 types.
  * A belief history read is judged by the store in the read itself (by the rule the caller's own reader applies, belief/history.ts

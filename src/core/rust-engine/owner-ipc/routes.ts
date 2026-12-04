@@ -175,7 +175,8 @@ export const OWNER_IPC_REMOTE_TYPED_READS: readonly string[] = [
   'matchHeadStems',
   // ... and a remote recall naming an entity checks the pool's entity pairs for namesakes before it ranks.
   'listPoolEntityPairs',
-  // ... and a remote recall reads the whole rows of its ranked fact ids under the same pool policy (#10225's second read).
+  // ... and a remote recall reads the whole rows of its ranked fact ids under the same pool policy (#10225's second read). The store
+  // never applied that policy to a client-chosen scope: the server sets it (served/remote-pool-scope.ts, as for every pool read).
   'listPooledFactRows',
   // follow-up B (EMBER-mu-order:0715-PST): a remote memory_recall dates the facts it read and flags its own member-page facts;
   // served/remote-fact-guard.ts refuses the call unless every fact id names a fact the caller may read (memory-recall-dates).
@@ -207,7 +208,8 @@ export const OWNER_IPC_REMOTE_TYPED_READS: readonly string[] = [
   // overlay's global purges. A server guard sets the scope of the group-A reads (served/remote-arg-scope.ts ARG_SCOPES);
   // each other read answers at in-process parity with no server guard (test/fixtures/served-member-lists/a1-arg-guards.tsv,
   // which lists the members that still have none). The hit reads (served/remote-hit-scope.ts) and the fact pool reads
-  // (served/remote-pool-scope.ts) are group-C and group-E scopes of ARG_SCOPES.
+  // (served/remote-pool-scope.ts, which also sets the scope of listPooledFactRows, listSlotRows, listFactsForRelevance and
+  // matchSavedFacts) are group-C and group-E scopes of ARG_SCOPES.
   'countInboundLinks', 'countUncomparableFacts', 'countWorldFacts', 'findExactBasenameCandidates', 'listCallOffCueFacts',
   'listCorePageRows', 'listEntityIdentityRows', 'listExactRescanChunks', 'listFactHoldingRefs', 'listFactSourcePages',
   'listGlobalPurgeWithdrawals', 'listLivePageTitles', 'listNameVariantCandidates', 'listNearestFacts', 'listOpenLoops',

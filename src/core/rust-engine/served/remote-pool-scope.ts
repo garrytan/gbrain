@@ -1,10 +1,16 @@
 /**
  * The argument scopes of the reads of the fact pool (lane L3, slice g4, group E of the A1 pin file): `countUncomparableFacts`,
- * `listNearestFacts`, `listCallOffCueFacts`, `listPoolEntityPairs`, `listPoolUnbackedKeys` and `listTypedClaimFactsAtPages`. They are
+ * `listNearestFacts`, `listCallOffCueFacts`, `listPoolEntityPairs`, `listPoolUnbackedKeys` and `listTypedClaimFactsAtPages`, and the
+ * four pool readers a review found unguarded and no row listed (`listPooledFactRows`, `listSlotRows`, `listFactsForRelevance`,
+ * `matchSavedFacts`). They are
  * separate from remote-arg-scope.ts, which holds the table they join (`ARG_SCOPES`) and the helpers it shares with them
  * (`ScopeKit`): that file imports this one, so this one imports only the types of that file.
  *
- *  - The five pool reads take a `FactPoolScope` the client chose. The server sets it: the sources are the ones the client named
+ *  - The five pool reads, and the first three of the four late readers, take a `FactPoolScope` the client chose (`listPooledFactRows` and
+ *    `listSlotRows` as their first argument, `listFactsForRelevance` as `q.scope`). `matchSavedFacts` takes no scope record: its `sources`
+ *    are narrowed to the grant (none left reads nothing), `worldOnly` and `excludePrivate` are set as for a pool, and its `minTrust` is the
+ *    strictest of the brain's floor and the client's. An entity, slot or fact id a client names outside the pool's sources reads nothing,
+ *    because the store reads only the facts of the scope's sources. The server sets it: the sources are the ones the client named
  *    (else `default`, as the pool reads a scope that names none) that the grant holds, each once, so a scope that names no granted
  *    source reads nothing; `worldOnly` is what an in-process remote caller sends (`worldOnlyFacts(true)`: true unless the caller is
  *    the brain owner), or true when the client sent true; `excludePrivate` is the remote page privacy flag, or true when the client
@@ -36,8 +42,15 @@ const refOf = (source_id: string, slug: string) => ({ source_id, slug });
 const keyOf = (r: { source_id: string; slug: string }) => `${r.source_id}\u0000${r.slug}`;
 
 /** The scopes of this module, built over the helpers of remote-arg-scope.ts. */
-export function poolScopes(kit: ScopeKit): Record<'countUncomparableFacts' | 'listNearestFacts' | 'listCallOffCueFacts' | 'listPoolEntityPairs' | 'listPoolUnbackedKeys' | 'listTypedClaimFactsAtPages', ArgScope> {
+export function poolScopes(kit: ScopeKit): Record<'countUncomparableFacts' | 'listNearestFacts' | 'listCallOffCueFacts' | 'listPoolEntityPairs' | 'listPoolUnbackedKeys' | 'listTypedClaimFactsAtPages'
+  | 'listPooledFactRows' | 'listSlotRows' | 'listFactsForRelevance' | 'matchSavedFacts', ArgScope> {
   const { obj, strings, stringList, refusedForm, readableRefKeys, hidePrivate, run, empty } = kit;
+
+  /** The trust floor the server sets: the strictest of the brain's own read floor and the client's, if it names a tier. */
+  const trustFloor = async (engine: Parameters<ArgScope>[0], asked: unknown): Promise<TrustTier | undefined> => {
+    const asks = (TRUST_TIERS as readonly unknown[]).includes(asked) ? asked as TrustTier : undefined;
+    return strictestFloor((await resolveReadEligibility({ engine })).floor, asks);
+  };
 
   /** The client's scope as the server sets it, or null when no granted source is left. */
   const poolScope = async (engine: Parameters<ArgScope>[0], grant: Grant, given: unknown, floor: boolean): Promise<Raw | null> => {
@@ -47,8 +60,7 @@ export function poolScopes(kit: ScopeKit): Record<'countUncomparableFacts' | 'li
       : typeof sourceId === 'string' ? [sourceId] : sourceId === undefined || sourceId === null ? ['default'] : [];
     const kept = [...new Set(asked.filter(id => grant.has(id)))];
     if (kept.length === 0) return null;
-    const asks = (TRUST_TIERS as readonly unknown[]).includes(minTrust) ? minTrust as TrustTier : undefined;
-    const trust = strictestFloor((await resolveReadEligibility({ engine })).floor, asks);
+    const trust = await trustFloor(engine, minTrust);
     return { ...rest, sourceIds: kept, worldOnly: s.worldOnly === true || worldOnlyFacts(true), excludePrivate: hidePrivate(s.excludePrivate, floor), ...(trust ? { minTrust: trust } : {}) };
   };
 
@@ -80,6 +92,15 @@ export function poolScopes(kit: ScopeKit): Record<'countUncomparableFacts' | 'li
     return s && kept.length > 0 ? run(s, kept, ...rest) : empty([]);
   };
 
+  /** `matchSavedFacts({ sources, terms, pats, cue, supersede, excludePrivate, worldOnly, minTrust })`: it takes no scope record, so its own fields are set. */
+  const savedMatch: ArgScope = async (engine, grant, [q, ...rest], { floor }) => {
+    const { sources, minTrust, ...fields } = obj(q);
+    const kept = [...new Set(strings(sources).filter(id => grant.has(id)))];
+    if (kept.length === 0) return empty([]);
+    const trust = await trustFloor(engine, minTrust);
+    return run({ ...fields, sources: kept, worldOnly: fields.worldOnly === true || worldOnlyFacts(true), excludePrivate: hidePrivate(fields.excludePrivate, floor), ...(trust ? { minTrust: trust } : {}) }, ...rest);
+  };
+
   const typedClaims: ArgScope = async (engine, grant, [pageSlugs, entitySlugs, ...rest], { floor }) => {
     const what = 'The typed claim read';
     const pages = stringList('listTypedClaimFactsAtPages', what, pageSlugs, 'slugs', MAX_CLAIM_SLUGS);
@@ -105,5 +126,9 @@ export function poolScopes(kit: ScopeKit): Record<'countUncomparableFacts' | 'li
     listPoolEntityPairs: entityPairs,
     listPoolUnbackedKeys: unbackedKeys,
     listTypedClaimFactsAtPages: typedClaims,
+    listPooledFactRows: entityPairs,
+    listSlotRows: entityPairs,
+    listFactsForRelevance: queried,
+    matchSavedFacts: savedMatch,
   };
 }
