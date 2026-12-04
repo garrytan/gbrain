@@ -391,11 +391,12 @@ const CASES: Case[] = [
   },
   {
     name: 'config row: a change committed before the commit reruns the config guards',
-    sites: ['readConfigForUpdate', 'lockAgentWritebackSetting', 'lockEmbeddingSwitch', 'lockContentDriftState'],
+    sites: ['readConfigForUpdate', 'lockAgentWritebackSetting', 'lockEmbeddingSwitch', 'lockContentDriftState', 'getConfigValues'],
     probe: [
       (tx) => tx.readConfigForUpdate('lock_skips.cfg'),
       (tx) => tx.lockAgentWritebackSetting('lock_skips.cfg'),
       (tx) => tx.lockEmbeddingSwitch(),
+      (tx) => tx.getConfigValues(['lock_skips.cfg'], { forShare: true }),
     ],
     change: async (e) => { await e.setConfig('lock_skips.cfg', 'changed'); await e.setConfig('embedding_disabled', 'true'); },
   },

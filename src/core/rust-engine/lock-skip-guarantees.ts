@@ -64,6 +64,7 @@ export const MULTIUSER_PROVEN: Readonly<Record<string, ProvenLockSkip>> = {
   lockAgentWritebackSetting: { guarantee: 'read-set', test: 'test/multiuser-lock-skips.serial.test.ts::config row: a change committed before the commit reruns the config guards' },
   lockEmbeddingSwitch: { guarantee: 'read-set', test: 'test/multiuser-lock-skips.serial.test.ts::config row: a change committed before the commit reruns the config guards' },
   lockContentDriftState: { guarantee: 'read-set', test: 'test/multiuser-lock-skips.serial.test.ts::config row: a change committed before the commit reruns the config guards' },
+  getConfigValues: { guarantee: 'read-set', test: 'test/multiuser-lock-skips.serial.test.ts::config row: a change committed before the commit reruns the config guards' },
   readOAuthClientReceiptGrant: { guarantee: 'read-set', test: 'test/multiuser-lock-skips.serial.test.ts::oauth client row: a change committed before the commit reruns the client-row readers and locks' },
   readOAuthClientMemberGrant: { guarantee: 'read-set', test: 'test/multiuser-lock-skips.serial.test.ts::oauth client row: a change committed before the commit reruns the client-row readers and locks' },
   readOauthClientAttest: { guarantee: 'read-set', test: 'test/multiuser-lock-skips.serial.test.ts::oauth client row: a change committed before the commit reruns the client-row readers and locks' },

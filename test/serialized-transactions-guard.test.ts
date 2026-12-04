@@ -67,6 +67,7 @@ const SITES: Readonly<Record<string, readonly string[]>> = {
   'src/core/rust-engine/store-members/access-grants.ts': ['readOAuthClientReceiptGrant', 'readAccessTokenReceiptGrant', 'readOAuthClientMemberGrant', 'readAccessTokenMemberGrant', 'readLocalWriterMemberGrant'],
   'src/core/rust-engine/store-members/access-members.ts': ['readCredentialBindingForUpdate', 'readOauthClientAttest'],
   'src/core/rust-engine/store-members/cli-sources.ts': ['lockAllSourceRows', 'lockSourceRow', 'lockSourceForUpdate'],
+  'src/core/rust-engine/store-members/config.ts': ['getConfigValues'],
   'src/core/rust-engine/store-members/decide-proposals.ts': ['getDecideProposal', 'getDecideReviewProposal'],
   'src/core/rust-engine/store-members/effect-worker.ts': ['lockEffectGuard'],
   'src/core/rust-engine/store-members/embed-stale-work.ts': ['lockContentDriftState'],
@@ -188,6 +189,7 @@ const PROVEN_NOT_A_SKIP: Readonly<Record<string, { reason: string; test: string 
 
 /** Files that state the single-writer model or name a SQL lock, and hold no skip of their own: why. */
 const NOT_A_SKIP: Readonly<Record<string, string>> = {
+  'rust/crates/gbrain-store/src/facts/page_purges.rs': 'deletePagePurgeTombstones is one store write: it reads and deletes the tombstones in the same write transaction, atomic in both store modes; the doc names the caller\'s source write lock, it takes and skips no lock',
   'src/core/rust-engine/served/remote-arg-scope.ts': 'the served arg scope refuses a remote caller\'s locked readScopeSourceConfigs (scope_source_lock_refused); "row locks" names what it refuses, it takes and skips no lock',
   'src/core/rust-engine/served/remote-member-policy.ts': 'doc of the served member policy: "row locks" names arguments the server sets from the frame; it takes and skips no lock',
   'rust/crates/gbrain-napi/src/families/seed.rs': 'napi doc of the seed plan read: it opens no store and takes no lock; `advisory` means the answer is advice, the fence step decides',
