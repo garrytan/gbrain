@@ -79,6 +79,16 @@ export interface SessionCallsContext {
   callQueued?(id: number): boolean;
 }
 
+/**
+ * The id of a frame: NaN unless it is a number or a numeric string. A frame field is converted only once its type is known,
+ * because a JSON object whose conversions are not functions throws a TypeError out of the socket reader (review G14).
+ */
+export const wireId = (value: unknown): number => (typeof value === 'number' || typeof value === 'string' ? Number(value) : NaN);
+
+/** The transaction reference of a frame: undefined when absent, null when it is neither a string nor a number. */
+export const wireTxnRef = (value: unknown): string | undefined | null =>
+  value === undefined ? undefined : typeof value === 'string' || typeof value === 'number' ? String(value) : null;
+
 export function sessionCalls(ctx: SessionCallsContext) {
   const { side, opts, writeFrame, encodeErr, replyDirect } = ctx;
   const txns = new Map<string, OpenTxn>();
@@ -251,7 +261,8 @@ export function sessionCalls(ctx: SessionCallsContext) {
   const cancelInTransaction = (id: number) => txnCalls.get(id)?.abort(new DOMException('The caller cancelled the call.', 'AbortError'));
 
   const onTxnFrame = (frame: Record<string, unknown>) => {
-    const id = Number(frame.id);
+    const id = wireId(frame.id);
+    if (!Number.isInteger(id) || wireTxnRef(frame.txn) === null) { replyDirect(Number.isInteger(id) ? id : 0, 'transaction', servedProtocol('frame_malformed', 'reason=txn_fields')); return; }
     if (refusedReusedId(id, 'transaction')) return;
     if (ctx.callOpen?.(id) || ctx.callQueued?.(id)) { replyDirect(id, 'transaction', reusedId(id, 'transaction')); return; }
     const op = frame.op;

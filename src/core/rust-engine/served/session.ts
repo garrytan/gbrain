@@ -52,7 +52,7 @@ import {
   type ByteBudget,
 } from './framing.ts';
 import { storePositionReader, waitForPosition, type PositionReader } from './positions.ts';
-import { sessionCalls } from './session-calls.ts';
+import { sessionCalls, wireId, wireTxnRef } from './session-calls.ts';
 import { primaryFollowerSession, type FollowerServeOptions, type PrimaryFollowerSession } from './follower-serve.ts';
 import { FOLLOWER_CAP } from './follower-frames.ts';
 import { MAX_REQUEST_WAITERS, REQUEST_ID, RequestTable, type StoredOutcome } from './requests.ts';
@@ -465,12 +465,12 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
         return;
       }
       case 'cancel': {
-        const id = Number(frame.id);
+        const id = wireId(frame.id); if (!Number.isInteger(id)) { replyDirect(0, 'frame', servedProtocol('frame_malformed', 'reason=cancel_id')); return; }
         queued.get(id)?.abort(); preparing.get(id)?.abort(); side.cancel(calls, id); cancelInTransaction(id); // waiting, preparing, running, in a transaction
         return;
       }
       case 'cbresult': onCallbackResult(frame, tail); return;
-      case 'txn': { const refused = probeCallRefusal(principal, 'txn', 'transaction', frame); if (refused) replyDirect(Number(frame.id), 'transaction', refused); else onTxnFrame(frame); return; } // at once: a call frame sent before it holds its id from arrival (queued)
+      case 'txn': { const refused = probeCallRefusal(principal, 'txn', 'transaction', frame); if (refused) replyDirect(wireId(frame.id) || 0, 'transaction', refused); else onTxnFrame(frame); return; } // at once: a call frame sent before it holds its id from arrival (queued)
       case 'repl_follow': case 'repl_ack': case 'repl_snap_window': case 'repl_detach': follower?.onFrame(frame, tail); return;
       case 'hello': refuseConnection(servedProtocol('frame_malformed', 'reason=second_hello')); return;
       default: return; // unknown frame types are ignored (I-7)
@@ -496,12 +496,12 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
 
 /**
  * The id and the member (or function name) of a call or fn frame: a NaN id when it is not a number or numeric string, and a null
- * member when the name is not a string. Nothing is converted before its type is known: a JSON object whose conversions are not
- * functions would throw a TypeError out of the socket reader (review G14).
+ * member when the name is not a string or the transaction reference is neither a string nor a number. Nothing is converted
+ * before its type is known (review G14).
  */
 function callFields(frame: Record<string, unknown>): { id: number; member: string | null } {
   const named = frame.t === 'fn' ? frame.name : frame.member;
-  return { id: typeof frame.id === 'number' || typeof frame.id === 'string' ? Number(frame.id) : NaN, member: typeof named === 'string' ? named : null };
+  return { id: wireId(frame.id), member: typeof named === 'string' && wireTxnRef(frame.txn) !== null ? named : null };
 }
 
 /**
