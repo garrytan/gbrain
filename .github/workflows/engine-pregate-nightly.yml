@@ -212,6 +212,6 @@ jobs:
           fi
           rust="$(jq -r '.rust.status // "unknown"' "$OUT/report.json" 2>/dev/null || echo unknown)"
           if [ "$rust" != "pass" ]; then
-            echo "::error::Rust engine: FAIL. $(jq -r '.rust.detail // "report.json has no Rust status"' "$OUT/report.json" 2>/dev/null || echo 'no report was written')"
+            echo "::error::$(jq -r 'if .rust.expected then .rust.expected + ". Rust engine: FAIL. " + .rust.detail else "Rust engine: FAIL. " + (.rust.detail // "report.json has no Rust status") end' "$OUT/report.json" 2>/dev/null || echo 'Rust engine: FAIL. no report was written')"
             exit 1
           fi

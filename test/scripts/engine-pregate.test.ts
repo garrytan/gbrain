@@ -48,13 +48,22 @@
  *     Regression: hard questions dropped from the keyword mean read as a higher score.
  * 16. Protects: the dataset download is bounded, and the report upload does not depend on the hidden-path rule.
  *     Regression: a stalled download held the step for 30 minutes.
+ * 17. Protects: a restore puts back a store file that changed in the same second at the same size; all of an engine's
+ *     questions share one time budget and the run stops starting engines after its own budget, so the report is
+ *     written inside the 90-minute step; the scratch directory is removed when the run throws.
+ *     Regression: one question's writes leak into the next, a slow search on every question uses up the step with no
+ *     report, or each failed run leaves its scratch brains on the machine.
+ * 18. Protects: the Rust failure on master, an import refused for the missing persistence_journal capability, stays a
+ *     FAIL but the report and the workflow error say in plain words that it is the known, expected gap.
+ *     Regression: the known gap reads like a new break, or a note turns the failure into a pass.
  * Existing coverage: none; the script is new and runs only in the nightly workflow. No production seam is added.
  */
 import { describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ADMIN_DDL_TIMEOUT, ADMIN_DDL_TIMEOUT_MS, STORE_CLOSE_FAILED, withStore, adminDdl, ollamaModelDigest, snapshotBrain, type Brain } from '../../scripts/engine-pregate.ts';
+import { LME_BUDGET_MS, RUN_BUDGET_MS, RUST_IMPORT_GAP, lmeBudgetMs, withWorkDir } from '../../scripts/engine-pregate.ts';
 import { PAGE_NAMES, PAID_ENV, PROXY_IDLE_S, armOutcome, armScored, baselineFor, baselineMismatch, cleanup, databaseUrlFor, engineSettings, localEndpoint, pageName, runQuestions, sessionPages, classifyCases, lmeComplete, compareToBaseline, endpointLabel, nextBaseline, settlesWithin, workParent, startEmbedProxy, type BaselineFile, type EmbedCacheLike } from '../../scripts/engine-pregate.ts';
 import { CLI_TIMEOUT, checkEngines, meanMetrics, renderMarkdown, rustInitPlan, rustInitProblem, rustStatus, spawnBounded, stopOnTimeout, type EngineReport } from '../../scripts/engine-pregate.ts';
 import { CONFORMANCE_CASES } from '../../src/core/verbs/conformance-fixtures.ts';
@@ -215,7 +224,7 @@ describe('run completeness and paid-provider environment', () => {
   test('the search has no timeout of its own, so the question drain waits for the search itself', () => {
     const src = readFileSync(new URL('../../scripts/engine-pregate.ts', import.meta.url), 'utf8');
     expect(src).not.toContain("'search');");
-    expect(src).toContain('withTimeout(pending, opts.questionMs');
+    expect(src).toContain('withTimeout(pending, Math.min(opts.questionMs, left)');
     expect(src).toContain('questionMs: QUESTION_TIMEOUT_MS');
     expect(src).toContain('idleTimeout: PROXY_IDLE_S');
     expect(src).toContain('signal: AbortSignal.timeout((PROXY_IDLE_S - 10) * 1000)');
@@ -499,6 +508,67 @@ describe('cancelling questions and bounded cleanup', () => {
     }
   });
 
+  test('a restore puts back a file that changed at the same size in the same second', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pregate-snap-'));
+    try {
+      const home = join(dir, 'home');
+      mkdirSync(home);
+      const f = join(home, 'store.bin');
+      writeFileSync(f, 'AAAA');
+      const when = new Date('2026-12-04T00:00:00Z');
+      utimesSync(f, when, when);
+      const snap = await snapshotBrain({ home, pgDatabase: undefined } as unknown as Brain, null);
+      writeFileSync(f, 'BBBB');
+      utimesSync(f, when, when);
+      await snap.restore();
+      expect(readFileSync(f, 'utf8')).toBe('AAAA');
+      await snap.dispose();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('all questions share one time budget: a slow search on every question stops the loop, not the step', async () => {
+    let ran = 0;
+    const out = await runQuestions(['a', 'b', 'c', 'd', 'e'], async () => { ran++; await Bun.sleep(30); return 'ok'; }, (_q, err) => err, { questionMs: 1000, drainMs: 50, totalMs: 70 });
+    expect(ran).toBeLessThan(5);
+    expect(out.rows.length).toBe(ran);
+    expect(out.stopped).toMatch(/budget for all questions ran out/);
+  });
+
+  test('a question that hangs past the shared budget ends at the budget, not the per-question timeout', async () => {
+    const t = Date.now();
+    const out = await runQuestions(['hang', 'next'], () => new Promise<string>(() => {}), (_q, err) => err, { questionMs: 60_000, drainMs: 30, totalMs: 50 });
+    expect(Date.now() - t).toBeLessThan(5000);
+    expect(out.stopped).toBeDefined();
+  });
+
+  test('the engine budgets keep the whole run inside the 90-minute workflow step', () => {
+    expect(lmeBudgetMs(0)).toBe(LME_BUDGET_MS);
+    expect(lmeBudgetMs(RUN_BUDGET_MS)).toBe(LME_BUDGET_MS);
+    expect(lmeBudgetMs(RUN_BUDGET_MS + LME_BUDGET_MS + 1)).toBe(0);
+    // The last engine may start just before RUN_BUDGET_MS; its questions end by RUN_BUDGET_MS + LME_BUDGET_MS, and
+    // the verb checks, cleanup and report need the rest of the step.
+    expect((RUN_BUDGET_MS + LME_BUDGET_MS) / 60_000).toBeLessThanOrEqual(80);
+    const wf = WORKFLOW();
+    const run = wf.slice(wf.indexOf('- name: Run the engine pre-gate'));
+    expect(run.slice(0, run.indexOf('- name:', 10))).toContain('timeout-minutes: 90');
+  });
+
+  test('the scratch directory is removed when the run throws', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'pregate-work-'));
+    try {
+      let seen = '';
+      await expect(withWorkDir(root, async work => { seen = work; writeFileSync(join(work, 'brain'), 'x'); throw new Error('dataset missing'); })).rejects.toThrow('dataset missing');
+      expect(seen).toStartWith(join(root, 'engine-pregate-'));
+      expect(readdirSync(root)).toEqual([]);
+      expect(await withWorkDir(root, async () => 7)).toBe(7);
+      expect(readdirSync(root)).toEqual([]);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   test('a cleanup step that never ends returns an error within its bound; one that throws never throws', async () => {
     const t = Date.now();
     expect(await cleanup('drop db', () => new Promise(() => {}), 30)).toBe('drop db: timeout 30 ms: drop db');
@@ -638,6 +708,23 @@ describe('the Rust arm', () => {
     expect(rustStatus([{ ...base, lme: { ...lme, scored: 1, stopped_early: `${CLI_TIMEOUT}: gbrain import` } }]).detail).toStartWith('LongMemEval retrieval stopped early: cli_timeout');
     // Search and list results are report-only: a refused search on a working store still passes.
     expect(rustStatus([{ ...base, import_smoke: { ...base.import_smoke!, search: refused } }]).status).toBe('pass');
+  });
+
+  test('the known import gap on master stays a FAIL and says plainly that it is expected', () => {
+    const ok = { status: 'pass' as const, detail: '' };
+    const gap = { status: 'refuse' as const, detail: 'engine_capability_missing: readLedgerSource needs the persistence_journal capability' };
+    const lme = { questions: 2, scored: 0, errors: 2, degraded: {}, arms: {}, ms: 1, vs_baseline: {} };
+    const base: EngineReport = { engine: 'rust', ran: true, init_path: 'p', init: ok, ms: 1, import_smoke: { import: gap, get: gap, search: gap, list: gap, pages_listed: null, ms: 1 }, lme };
+    const s = rustStatus([base]);
+    expect(s.status).toBe('fail');
+    expect(s.expected).toBe(RUST_IMPORT_GAP);
+    expect(RUST_IMPORT_GAP).toBe('Rust: import refused on master (engine_capability_missing persistence_journal) — expected until the Rust engine parts land');
+    expect(reportOf([base])).toContain(`**${RUST_IMPORT_GAP}.** Rust engine: FAIL, so this run fails.`);
+    // Any other refusal is not the known gap.
+    expect(rustStatus([{ ...base, import_smoke: { ...base.import_smoke!, import: { status: 'refuse', detail: 'engine_capability_missing: vector_search' } } }]).expected).toBeUndefined();
+    const wf = WORKFLOW();
+    const step = wf.slice(wf.indexOf('- name: Fail when the Rust addon is missing or the Rust engine was not checked'));
+    expect(step).toContain('if .rust.expected then .rust.expected');
   });
 
   test('the workflow fails unless the report says the Rust engine passed', () => {

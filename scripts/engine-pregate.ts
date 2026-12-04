@@ -71,6 +71,14 @@ const CALL_TIMEOUT_MS = 180_000;
 const QUESTION_TIMEOUT_MS = 600_000;
 /** How long a timed-out question may keep running, after it is cancelled, before the engine's run stops. */
 const DRAIN_TIMEOUT_MS = 120_000;
+/** The most one engine's LongMemEval questions may take in all; a normal run takes about 3 min per engine. */
+export const LME_BUDGET_MS = 15 * 60_000;
+/** After this long, an engine that has not started is not run, so the report and the Rust check are written inside the 90-minute step. */
+export const RUN_BUDGET_MS = 60 * 60_000;
+/** One engine's question budget when the run is `elapsedMs` old: never past RUN_BUDGET_MS + LME_BUDGET_MS. */
+export function lmeBudgetMs(elapsedMs: number): number {
+  return Math.max(0, Math.min(LME_BUDGET_MS, RUN_BUDGET_MS + LME_BUDGET_MS - elapsedMs));
+}
 /** How long one cleanup step (a snapshot dispose, a database drop, closing the admin connection) may take. */
 export const CLEANUP_TIMEOUT_MS = 30_000;
 /** How long one CREATE or DROP DATABASE on the admin connection may take before it is cancelled and the engine fails. */
@@ -600,7 +608,9 @@ export async function snapshotBrain(b: Brain, admin: Pick<SQL, 'unsafe'> | null)
     async restore() {
       // In place, never remove-and-copy: the content root's own directory (its inode and birth time) is stamped at
       // init, and a recreated directory is refused as a relocated root. rsync keeps every directory that exists in both.
-      const r = Bun.spawnSync(['rsync', '-a', '--delete', `${snap}/`, `${b.home}/`]);
+      // --checksum compares content: by default rsync skips a file whose size and whole-second time match, so a store
+      // file the last question changed in the same second as the snapshot copy would carry its data into this one.
+      const r = Bun.spawnSync(['rsync', '-a', '--delete', '--checksum', `${snap}/`, `${b.home}/`]);
       if (!r.success) throw new Error(`rsync ${snap} -> ${b.home}: ${r.stderr.toString().trim()}`);
       if (db) {
         await adminDdl(admin!, `DROP DATABASE IF EXISTS "${db}" WITH (FORCE)`);
@@ -695,14 +705,18 @@ export async function runQuestions<Q, R>(
   items: Q[],
   run: (q: Q, signal: AbortSignal) => Promise<R>,
   failed: (q: Q, error: string) => R,
-  opts: { questionMs: number; drainMs: number; onProgress?: (done: number) => void },
+  opts: { questionMs: number; drainMs: number; totalMs?: number; onProgress?: (done: number) => void },
 ): Promise<{ rows: R[]; stopped?: string }> {
   const rows: R[] = [];
+  const start = performance.now();
   for (const [i, q] of items.entries()) {
+    // One budget for all the questions, so a search that is slow on every question can not use up the step.
+    const left = opts.totalMs === undefined ? opts.questionMs : opts.totalMs - (performance.now() - start);
+    if (left <= 0) return { rows, stopped: `stopped before question ${i + 1}: the ${opts.totalMs! / 1000} s budget for all questions ran out` };
     const ac = new AbortController();
     const pending = run(q, ac.signal);
     try {
-      rows.push(await withTimeout(pending, opts.questionMs, 'question'));
+      rows.push(await withTimeout(pending, Math.min(opts.questionMs, left), 'question'));
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       rows.push(failed(q, msg.slice(0, 500)));
@@ -830,7 +844,7 @@ export function meanMetrics(rows: QuestionRow[], arm: Arm): Metrics | undefined 
   return { p_at_5: mean('p_at_5'), r_at_5: mean('r_at_5'), mrr: mean('mrr'), ndcg_at_5: mean('ndcg_at_5') };
 }
 
-async function lmeRetrieval(b: Brain, questions: Question[], admin: SQL | null, o: Options, work: string, mods: EvalsModules, log: (s: string) => void): Promise<LmeResult> {
+async function lmeRetrieval(b: Brain, questions: Question[], admin: SQL | null, o: Options, work: string, mods: EvalsModules, log: (s: string) => void, budgetMs: number): Promise<LmeResult> {
   const t0 = performance.now();
   // gbrain reads GBRAIN_HOME and OLLAMA_BASE_URL when it builds the gateway for the in-process query embedding.
   process.env.GBRAIN_HOME = b.home;
@@ -845,7 +859,7 @@ async function lmeRetrieval(b: Brain, questions: Question[], admin: SQL | null, 
   try {
     run = await runQuestions(questions, (q, signal) => lmeQuestion(b, snap, q, work, mods.metrics, signal),
       (q, error) => ({ question_id: q.question_id, question_type: q.question_type, arms: {}, error, ms: { restore: 0, import: 0, embed: 0, search: 0 } }),
-      { questionMs: QUESTION_TIMEOUT_MS, drainMs: DRAIN_TIMEOUT_MS, onProgress: n => { if (n % 8 === 0) log(`  ${b.kind}: ${n}/${questions.length} questions`); } });
+      { questionMs: QUESTION_TIMEOUT_MS, drainMs: DRAIN_TIMEOUT_MS, totalMs: budgetMs, onProgress: n => { if (n % 8 === 0) log(`  ${b.kind}: ${n}/${questions.length} questions`); } });
   } finally {
     const err = await cleanup('snapshot dispose', () => snap.dispose());
     if (err) cleanupErrors.push(err);
@@ -1067,7 +1081,10 @@ export async function checkEngines(kinds: readonly EngineKind[], check: (rep: En
   return engines;
 }
 
-export type RustStatus = { status: 'pass' | 'fail' | 'not_requested'; detail: string };
+export type RustStatus = { status: 'pass' | 'fail' | 'not_requested'; detail: string; expected?: string };
+
+/** The known gap on master: the Rust engine has no persistence_journal yet, so every import refuses. */
+export const RUST_IMPORT_GAP = 'Rust: import refused on master (engine_capability_missing persistence_journal) — expected until the Rust engine parts land';
 
 /**
  * Whether the Rust engine was really checked. It passes only when it ran, its init passed, no error stopped it, the
@@ -1085,7 +1102,11 @@ export function rustStatus(engines: readonly EngineReport[]): RustStatus {
   const smoke = e.import_smoke;
   if (!smoke) return { status: 'fail', detail: 'the import smoke did not run' };
   for (const k of ['import', 'get'] as const) {
-    if (smoke[k].status !== 'pass') return { status: 'fail', detail: `the brain did not work: ${k} ${smoke[k].status}: ${smoke[k].detail}` };
+    if (smoke[k].status === 'pass') continue;
+    const detail = `the brain did not work: ${k} ${smoke[k].status}: ${smoke[k].detail}`;
+    // Still a failure: the note only says this red is the known gap, not a new regression.
+    const known = k === 'import' && /engine_capability_missing/.test(smoke[k].detail) && /persistence_journal/.test(smoke[k].detail);
+    return { status: 'fail', detail, ...(known ? { expected: RUST_IMPORT_GAP } : {}) };
   }
   if (!e.lme) return { status: 'fail', detail: 'LongMemEval retrieval did not run' };
   if (e.lme.scored === 0) return { status: 'fail', detail: `LongMemEval retrieval scored no question: ${e.lme.first_error ?? 'no error recorded'}` };
@@ -1102,7 +1123,8 @@ export function renderMarkdown(r: { started_at: string; gbrain: Record<string, u
   L.push('# Engine pre-gate', '');
   L.push(`Run ${r.started_at}, gbrain ${r.gbrain.version} at ${String(r.gbrain.commit).slice(0, 12)}, ${(r.ms / 60000).toFixed(1)} min. Report only: no quality threshold.`, '');
   L.push(`Rust addon: ${r.addon.present ? `present (${r.addon.path})` : '**missing**'}. Embedding: ${r.embedding.model}${r.embedding.digest ? ` (${String(r.embedding.digest).slice(0, 19)})` : ''}, ${r.embedding.cost}.`, '');
-  if (r.rust?.status === 'fail') L.push(`**Rust engine: FAIL.** ${cell(r.rust.detail)}. This run fails.`, '');
+  if (r.rust?.status === 'fail' && r.rust.expected) L.push(`**${r.rust.expected}.** Rust engine: FAIL, so this run fails. ${cell(r.rust.detail)}`, '');
+  else if (r.rust?.status === 'fail') L.push(`**Rust engine: FAIL.** ${cell(r.rust.detail)}. This run fails.`, '');
   else if (r.rust?.status === 'pass') L.push(`Rust engine: ${cell(r.rust.detail)}.`, '');
   for (const e of r.engines) if (e.error) L.push(`**${e.engine}: FAIL.** Its checks stopped: ${cell(e.error)}`, '');
   L.push('## Summary', '', '| Engine | Init | Managed storage (information) | Import smoke | Verbs CLI (pass/refuse/differ/expected-difference/skip) | Verbs MCP | LME scored | LME errors |', '|---|---|---|---|---|---|---|---|');
@@ -1178,7 +1200,21 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
   const t0 = performance.now();
   const log = (s: string) => process.stderr.write(`[pregate] ${s}\n`);
   mkdirSync(o.out, { recursive: true });
-  const work = mkdtempSync(join(workParent(), 'engine-pregate-'));
+  // Every exit, a thrown error included, removes the scratch brains and dataset copies.
+  return withWorkDir(workParent(), work => runInWork(o, work, started, t0, log));
+}
+
+/** Runs `fn` in a fresh scratch directory under `root` and removes it afterwards, also when `fn` throws. */
+export async function withWorkDir<T>(root: string, fn: (work: string) => Promise<T>): Promise<T> {
+  const work = mkdtempSync(join(root, 'engine-pregate-'));
+  try {
+    return await fn(work);
+  } finally {
+    rmSync(work, { recursive: true, force: true });
+  }
+}
+
+async function runInWork(o: Options, work: string, started: Date, t0: number, log: (s: string) => void): Promise<number> {
   // Random enough that two runs on one Postgres server never share a database name.
   const tag = randomUUID().replace(/-/g, '').slice(0, 16);
 
@@ -1211,6 +1247,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
       const kind = rep.engine;
       if (kind === 'postgres' && !admin) { rep.not_run_reason = 'no Postgres server (--pg-url)'; return; }
       if (kind === 'rust' && !o.addon) { rep.not_run_reason = 'the Rust addon is missing (build it with bun run rust:build)'; return; }
+      if (performance.now() - t0 > RUN_BUDGET_MS) { rep.not_run_reason = `the run's ${RUN_BUDGET_MS / 60_000} min budget ran out before this engine started`; return; }
       try {
         log(`${kind}: gbrain init`);
         const b = await initBrain(kind, o, work, admin, tag);
@@ -1229,7 +1266,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
           if (lmeBrain.init.status !== 'pass') {
             rep.lme = { questions: questions.length, scored: 0, errors: questions.length, first_error: `init: ${lmeBrain.init.detail}`, degraded: {}, arms: {}, ms: 0, vs_baseline: {} };
           } else {
-            const lme = await lmeRetrieval(lmeBrain, questions, admin, o, work, mods, log);
+            const lme = await lmeRetrieval(lmeBrain, questions, admin, o, work, mods, log, lmeBudgetMs(performance.now() - t0));
             const { rows, ...rest } = lme;
             writeFileSync(join(o.out, `lme-rows-${kind}.json`), JSON.stringify(rows, null, 1));
             // A run with a failed or degraded question averages other questions than the baseline did, and a run with
@@ -1280,9 +1317,8 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
       Object.fromEntries(complete.map(e => [e.engine, e.lme!.arms])));
     writeFileSync(BASELINE, JSON.stringify(baseline, null, 2) + '\n');
   }
-  rmSync(work, { recursive: true, force: true });
   log(`report: ${join(o.out, 'report.md')} (${(report.ms / 60000).toFixed(1)} min)`);
-  if (report.rust.status === 'fail') log(`rust: FAIL: ${report.rust.detail}`);
+  if (report.rust.status === 'fail') log(`rust: FAIL: ${report.rust.expected ?? report.rust.detail}`);
   return 0;
 }
 
