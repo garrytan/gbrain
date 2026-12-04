@@ -2,16 +2,17 @@
 // 256-bit AEAD cipher pinning with OpenSSH client capability probing.
 //
 // Protects:
-// - Modern OpenSSH (9.9+/10.x) pins mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com
-//   and aes256-gcm@openssh.com,chacha20-poly1305@openssh.com.
+// - Modern OpenSSH (9.9+/10.x) pins mlkem768x25519-sha256, standard sntrup761x25519-sha512,
+//   and sntrup761x25519-sha512@openssh.com alongside 256-bit AEAD ciphers.
 // - OpenSSH 8.5-9.8 (Ubuntu 24.04 OpenSSH 9.6p1) omits unsupported mlkem768x25519-sha256
 //   and pins sntrup761x25519-sha512@openssh.com + 256-bit AEAD ciphers.
-// - Older OpenSSH (<8.5) omits KexAlgorithms while pinning supported 256-bit AEAD ciphers.
-// - A failing ssh -Q probe fails closed before invoking transport SSH instead of downgrading.
-// - Policy-scoped ControlPath prevents pinned sessions from attaching to unpinned or legacy
-//   ControlMaster sockets on kept VMs.
-// - UBI_SSH_ALLOW_CLASSICAL_KEX=1 appends curve25519-sha256 after PQ hybrids on a distinct socket.
-// - Readiness loop surfaces KEX/cipher negotiation errors immediately instead of waiting 5 minutes.
+// - Failing or empty/unsupported ssh -Q probes fail closed before invoking transport SSH.
+// - Classical-only clients fail closed by default and require UBI_SSH_ALLOW_CLASSICAL_KEX=1.
+// - Policy-scoped ControlPath isolates sockets across policies and stays <= 85 chars
+//   (<= 102 with OpenSSH's 17-char temp suffix, fitting macOS 103 / Linux 107 sun_path)
+//   even for long /Users/<name> + 44-char VM state paths via owner-verified /tmp fallback.
+// - Readiness loop fails fast on KEX mismatch, cipher mismatch (distinct messages), and
+//   ControlPath sun_path errors without waiting 5 minutes.
 // - ssh -Q probes read from /dev/null so piped stdin reaches the remote command.
 // - Real host OpenSSH accepts the exact flags emitted for its advertised capabilities (ssh -G).
 
@@ -105,7 +106,7 @@ function extractControlPath(argvLine: string): string {
 }
 
 describe("ubi-runner.sh SSH PQ KEX and AEAD cipher pinning", () => {
-  it("pins mlkem768x25519-sha256 + sntrup761x25519-sha512@openssh.com and 256-bit AEAD ciphers on OpenSSH 9.9+/10.x", async () => {
+  it("pins mlkem768x25519-sha256 + both sntrup761x25519-sha512 spellings and 256-bit AEAD ciphers on OpenSSH 9.9+/10.x", async () => {
     installStubSsh({
       kex: [
         "curve25519-sha256",
@@ -123,7 +124,7 @@ describe("ubi-runner.sh SSH PQ KEX and AEAD cipher pinning", () => {
     const r = await runRunner(["ssh", "vm-a", "true"]);
     expect({ code: r.code, stderr: r.stderr }).toEqual({ code: 0, stderr: "" });
     const argv = readFileSync(join(dir, "ssh-argv.log"), "utf8");
-    expect(argv).toContain("-o KexAlgorithms=mlkem768x25519-sha256,sntrup761x25519-sha512@openssh.com");
+    expect(argv).toContain("-o KexAlgorithms=mlkem768x25519-sha256,sntrup761x25519-sha512,sntrup761x25519-sha512@openssh.com");
     expect(argv).toContain("-o Ciphers=aes256-gcm@openssh.com,chacha20-poly1305@openssh.com");
   });
 
@@ -140,27 +141,43 @@ describe("ubi-runner.sh SSH PQ KEX and AEAD cipher pinning", () => {
     expect(argv).toContain("-o Ciphers=aes256-gcm@openssh.com,chacha20-poly1305@openssh.com");
   });
 
-  it("omits KexAlgorithms cleanly on pre-8.5 classical-only OpenSSH while still pinning supported 256-bit AEAD cipher", async () => {
+  it("fails closed on classical-only OpenSSH by default and allows curve25519-sha256 only with UBI_SSH_ALLOW_CLASSICAL_KEX=1", async () => {
     installStubSsh({
       kex: ["curve25519-sha256", "diffie-hellman-group14-sha256"],
       cipher: ["aes128-ctr", "aes256-gcm@openssh.com"],
     });
-    const r = await runRunner(["ssh", "vm-a", "true"]);
-    expect({ code: r.code, stderr: r.stderr }).toEqual({ code: 0, stderr: "" });
+    const denied = await runRunner(["ssh", "vm-a", "true"]);
+    expect(denied.code).not.toBe(0);
+    expect(denied.stderr).toContain("UBI_SSH_ALLOW_CLASSICAL_KEX=1");
+    expect(existsSync(join(dir, "ssh-argv.log"))).toBe(false);
+
+    const allowed = await runRunner(["ssh", "vm-a", "true"], { UBI_SSH_ALLOW_CLASSICAL_KEX: "1" });
+    expect({ code: allowed.code, stderr: allowed.stderr }).toEqual({ code: 0, stderr: "" });
     const argv = readFileSync(join(dir, "ssh-argv.log"), "utf8");
-    expect(argv).not.toContain("KexAlgorithms");
+    expect(argv).toContain("-o KexAlgorithms=curve25519-sha256");
     expect(argv).toContain("-o Ciphers=aes256-gcm@openssh.com");
   });
 
-  it("does not invoke transport SSH when the capability query fails (fail closed)", async () => {
+  it("does not invoke transport SSH when ssh -Q fails or succeeds with empty/unsupported algorithms", async () => {
     installStubSsh({ failQuery: true });
-    const r = await runRunner(["ssh", "vm-a", "true"]);
-    expect(r.code).not.toBe(0);
-    expect(r.stderr).toContain("ssh -Q");
+    const rFail = await runRunner(["ssh", "vm-a", "true"]);
+    expect(rFail.code).not.toBe(0);
+    expect(rFail.stderr).toContain("ssh -Q");
+    expect(existsSync(join(dir, "ssh-argv.log"))).toBe(false);
+
+    installStubSsh({ kex: [], cipher: [] });
+    const rEmpty = await runRunner(["ssh", "vm-a", "true"]);
+    expect(rEmpty.code).not.toBe(0);
+    expect(existsSync(join(dir, "ssh-argv.log"))).toBe(false);
+
+    installStubSsh({ kex: ["sntrup761x25519-sha512@openssh.com"], cipher: ["aes128-ctr"] });
+    const rNoCipher = await runRunner(["ssh", "vm-a", "true"]);
+    expect(rNoCipher.code).not.toBe(0);
+    expect(rNoCipher.stderr).toContain("256-bit AEAD");
     expect(existsSync(join(dir, "ssh-argv.log"))).toBe(false);
   });
 
-  it("selects distinct policy-scoped ControlPath sockets for pinned, classical-fallback, and unpinned sessions on the same VM", async () => {
+  it("selects distinct policy-scoped ControlPath sockets across policies and never reuses legacy ctl", async () => {
     installStubSsh({
       kex: ["curve25519-sha256", "sntrup761x25519-sha512@openssh.com"],
       cipher: ["aes256-gcm@openssh.com", "chacha20-poly1305@openssh.com"],
@@ -171,30 +188,50 @@ describe("ubi-runner.sh SSH PQ KEX and AEAD cipher pinning", () => {
     const rFallback = await runRunner(["ssh", "vm-a", "true"], { UBI_SSH_ALLOW_CLASSICAL_KEX: "1" });
     expect({ code: rFallback.code, stderr: rFallback.stderr }).toEqual({ code: 0, stderr: "" });
 
-    installStubSsh({ kex: [], cipher: [] });
-    const rUnpinned = await runRunner(["ssh", "vm-a", "true"]);
-    expect({ code: rUnpinned.code, stderr: rUnpinned.stderr }).toEqual({ code: 0, stderr: "" });
-
     const lines = readFileSync(join(dir, "ssh-argv.log"), "utf8").trim().split("\n");
-    expect(lines).toHaveLength(3);
-    const [pinnedLine, fallbackLine, unpinnedLine] = lines;
+    expect(lines).toHaveLength(2);
+    const [pinnedLine, fallbackLine] = lines;
 
     expect(fallbackLine).toContain("-o KexAlgorithms=sntrup761x25519-sha512@openssh.com,curve25519-sha256");
 
     const pinnedCtl = extractControlPath(pinnedLine!);
     const fallbackCtl = extractControlPath(fallbackLine!);
-    const unpinnedCtl = extractControlPath(unpinnedLine!);
     const legacyCtl = join(dir, "state", "vm-a", "ctl");
 
     expect(pinnedCtl).not.toBe(legacyCtl);
     expect(fallbackCtl).not.toBe(legacyCtl);
-    expect(unpinnedCtl).toBe(join(dir, "state", "vm-a", "ctl-unpinned"));
-    expect(pinnedCtl).not.toBe(unpinnedCtl);
     expect(pinnedCtl).not.toBe(fallbackCtl);
-    expect(fallbackCtl).not.toBe(unpinnedCtl);
+    expect(pinnedCtl.length + 17).toBeLessThanOrEqual(103);
+    expect(fallbackCtl.length + 17).toBeLessThanOrEqual(103);
   });
 
-  it("fails fast in cmd_up when a legacy image rejects PQ KEX instead of timing out for 5 minutes", async () => {
+  it("keeps ControlPath + 17-char OpenSSH temp suffix <= 103 bytes even for long macOS/Linux VM state dirs", async () => {
+    installStubSsh({
+      kex: ["sntrup761x25519-sha512@openssh.com"],
+      cipher: ["aes256-gcm@openssh.com", "chacha20-poly1305@openssh.com"],
+    });
+    const longState = join(dir, "Users", "developername", ".local", "state", "ubi-runner");
+    const longVm = "ubirun-gbra1097long-1764860000-abcdef12-t24";
+    const vmDir = join(longState, longVm);
+    mkdirSync(vmDir, { recursive: true });
+    writeFileSync(
+      join(vmDir, "env"),
+      "NAME=" + longVm + "\nLOCATION=eu-central-h1\nSIZE=standard-16\nIP=192.0.2.1\nCREATED=yes\nCREATE_AT=0\nCREATE_PID=1\n",
+    );
+    writeFileSync(join(vmDir, "key"), "");
+    expect(vmDir.length).toBeGreaterThan(80);
+
+    const r = await runRunner(["ssh", longVm, "true"], { UBI_RUNNER_STATE: longState });
+    expect({ code: r.code, stderr: r.stderr }).toEqual({ code: 0, stderr: "" });
+    const argv = readFileSync(join(dir, "ssh-argv.log"), "utf8").trim();
+    const ctl = extractControlPath(argv);
+    expect(ctl.length).toBeGreaterThan(0);
+    expect(ctl.length + 17).toBeLessThanOrEqual(103);
+    expect(existsSync(join(vmDir, "ctl.path"))).toBe(true);
+    expect(readFileSync(join(vmDir, "ctl.path"), "utf8").trim()).toBe(ctl);
+  });
+
+  it("fails fast in cmd_up on KEX mismatch, cipher mismatch (distinct messages), and sun_path errors without retrying", async () => {
     mock = startMockUbicloud({ running: true, destroyDelayMs: 50 });
     installStubSsh({
       kex: ["curve25519-sha256", "sntrup761x25519-sha512@openssh.com"],
@@ -202,17 +239,34 @@ describe("ubi-runner.sh SSH PQ KEX and AEAD cipher pinning", () => {
       transportStderr: "Unable to negotiate with 192.0.2.1 port 22: no matching key exchange method found. Their offer: curve25519-sha256",
       transportExitCode: 255,
     });
-    const r = await runRunner(["up", "-n", "ubirun-t1-1700000000-ab12-t2"], {
+    const rKex = await runRunner(["up", "-n", "ubirun-t1-1700000000-ab12-t2"], {
       UBICLOUD_API_URL: mock.url,
       UBI_POLL_SECONDS: "1",
     });
-    expect(r.code).not.toBe(0);
-    expect(r.stderr).toContain("no matching key exchange method");
-    expect(r.stderr).toContain("UBI_SSH_ALLOW_CLASSICAL_KEX=1");
-    const attempts = readFileSync(join(dir, "ssh-argv.log"), "utf8").trim().split("\n");
-    expect(attempts).toHaveLength(1);
+    expect(rKex.code).not.toBe(0);
+    expect(rKex.stderr).toContain("no matching key exchange method");
+    expect(rKex.stderr).toContain("UBI_SSH_ALLOW_CLASSICAL_KEX=1");
+    expect(readFileSync(join(dir, "ssh-argv.log"), "utf8").trim().split("\n")).toHaveLength(1);
     expect(mock.vms.size).toBe(0);
     expect(mock.events).toContain("removed ubirun-t1-1700000000-ab12-t2");
+
+    rmSync(join(dir, "ssh-argv.log"), { force: true });
+    installStubSsh({
+      kex: ["sntrup761x25519-sha512@openssh.com"],
+      cipher: ["aes256-gcm@openssh.com"],
+      transportStderr: "Unable to negotiate with 192.0.2.1 port 22: no matching cipher found. Their offer: aes128-ctr",
+      transportExitCode: 255,
+    });
+    const rCipher = await runRunner(["up", "-n", "ubirun-t1-1700000000-cd34-t2"], {
+      UBICLOUD_API_URL: mock.url,
+      UBI_POLL_SECONDS: "1",
+    });
+    expect(rCipher.code).not.toBe(0);
+    expect(rCipher.stderr).toContain("no matching cipher");
+    expect(rCipher.stderr).toContain("aes256-gcm@openssh.com");
+    expect(rCipher.stderr).not.toContain("UBI_SSH_ALLOW_CLASSICAL_KEX=1");
+    expect(readFileSync(join(dir, "ssh-argv.log"), "utf8").trim().split("\n")).toHaveLength(1);
+    expect(mock.vms.size).toBe(0);
   }, 20_000);
 
   it("does not let ssh -Q probes consume piped stdin intended for the remote command", async () => {
@@ -237,8 +291,15 @@ describe("ubi-runner.sh SSH PQ KEX and AEAD cipher pinning", () => {
     const hostCiphers = new Set(
       Bun.spawnSync([realSsh!, "-Q", "cipher"], { timeout: 10_000 }).stdout.toString().trim().split("\n").filter(Boolean),
     );
-    const expectedKex = ["mlkem768x25519-sha256", "sntrup761x25519-sha512@openssh.com"].filter((a) => hostKex.has(a));
+    const expectedKex = ["mlkem768x25519-sha256", "sntrup761x25519-sha512", "sntrup761x25519-sha512@openssh.com"].filter((a) => hostKex.has(a));
     const expectedCiphers = ["aes256-gcm@openssh.com", "chacha20-poly1305@openssh.com"].filter((a) => hostCiphers.has(a));
+    const extraEnv: Record<string, string> = {};
+    if (expectedKex.length === 0) {
+      extraEnv.UBI_SSH_ALLOW_CLASSICAL_KEX = "1";
+      for (const fallback of ["curve25519-sha256", "curve25519-sha256@libssh.org"]) {
+        if (hostKex.has(fallback)) expectedKex.push(fallback);
+      }
+    }
 
     const wrapper = [
       "#!/usr/bin/env bash",
@@ -249,7 +310,7 @@ describe("ubi-runner.sh SSH PQ KEX and AEAD cipher pinning", () => {
     writeFileSync(join(dir, "bin", "ssh"), wrapper);
     chmodSync(join(dir, "bin", "ssh"), 0o755);
 
-    const r = await runRunner(["ssh", "vm-a", "true"]);
+    const r = await runRunner(["ssh", "vm-a", "true"], extraEnv);
     expect({ code: r.code, stderr: r.stderr }).toEqual({ code: 0, stderr: "" });
     const args = readFileSync(join(dir, "real-args.log"), "utf8").trim().split("\n");
     const optArgs: string[] = [];
@@ -259,25 +320,13 @@ describe("ubi-runner.sh SSH PQ KEX and AEAD cipher pinning", () => {
       }
     }
 
-    if (expectedKex.length > 0) {
-      expect(optArgs).toContain("KexAlgorithms=" + expectedKex.join(","));
-    } else {
-      expect(optArgs.some((a) => a.startsWith("KexAlgorithms="))).toBe(false);
-    }
-    if (expectedCiphers.length > 0) {
-      expect(optArgs).toContain("Ciphers=" + expectedCiphers.join(","));
-    } else {
-      expect(optArgs.some((a) => a.startsWith("Ciphers="))).toBe(false);
-    }
+    expect(optArgs).toContain("KexAlgorithms=" + expectedKex.join(","));
+    expect(optArgs).toContain("Ciphers=" + expectedCiphers.join(","));
 
     const check = Bun.spawnSync([realSsh!, ...optArgs, "-G", "localhost"], { timeout: 10_000 });
     expect(check.exitCode, check.stderr.toString()).toBe(0);
     const out = check.stdout.toString();
-    if (expectedKex.length > 0) {
-      expect(out).toContain("kexalgorithms " + expectedKex.join(","));
-    }
-    if (expectedCiphers.length > 0) {
-      expect(out).toContain("ciphers " + expectedCiphers.join(","));
-    }
+    expect(out).toContain("kexalgorithms " + expectedKex.join(","));
+    expect(out).toContain("ciphers " + expectedCiphers.join(","));
   });
 });

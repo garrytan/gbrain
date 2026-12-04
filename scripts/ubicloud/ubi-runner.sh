@@ -258,31 +258,67 @@ ssh_filter_algos() {
   printf '%s' "$out"
 }
 
-# Populates SSH_OPTS with policy-scoped ControlPath so pinned sessions never
-# attach to an unpinned pre-upgrade ControlMaster socket. Set
-# UBI_SSH_ALLOW_CLASSICAL_KEX=1 to append curve25519-sha256 for legacy images.
+# Populates SSH_OPTS with policy-scoped ControlPath (<= 85 bytes so OpenSSH's
+# 17-byte temp suffix fits macOS 103 / Linux 107 sun_path) so pinned sessions
+# never attach to an unpinned pre-upgrade ControlMaster socket. Fails closed if
+# the client supports no allowed KEX or 256-bit AEAD cipher; set
+# UBI_SSH_ALLOW_CLASSICAL_KEX=1 to allow curve25519-sha256 for legacy setups.
 SSH_OPTS=()
 build_ssh_opts() {
-  local kex ciphers ctl_tag="unpinned" policy_hash
-  local -a kex_candidates=(mlkem768x25519-sha256 sntrup761x25519-sha512@openssh.com)
+  local dir kex ciphers crc policy_hash tag ctl_path sock_dir vm_crc vm_hash
+  local -a kex_candidates=(mlkem768x25519-sha256 sntrup761x25519-sha512 sntrup761x25519-sha512@openssh.com)
   if [ "${UBI_SSH_ALLOW_CLASSICAL_KEX:-0}" = 1 ]; then
     kex_candidates+=(curve25519-sha256 curve25519-sha256@libssh.org)
   fi
   kex=$(ssh_filter_algos kex "${kex_candidates[@]}") ||
     die "failed to query local OpenSSH KEX capabilities (ssh -Q kex)"
+  if [ -z "$kex" ]; then
+    if [ "${UBI_SSH_ALLOW_CLASSICAL_KEX:-0}" = 1 ]; then
+      die "local OpenSSH supports no allowed KEX algorithm (mlkem768x25519-sha256, sntrup761x25519-sha512, curve25519-sha256)"
+    fi
+    die "local OpenSSH supports no hybrid PQ KEX (mlkem768x25519-sha256, sntrup761x25519-sha512); upgrade OpenSSH to 8.5+ or set UBI_SSH_ALLOW_CLASSICAL_KEX=1"
+  fi
   ciphers=$(ssh_filter_algos cipher aes256-gcm@openssh.com chacha20-poly1305@openssh.com) ||
     die "failed to query local OpenSSH cipher capabilities (ssh -Q cipher)"
-  if [ -n "$kex" ] || [ -n "$ciphers" ]; then
-    policy_hash=$(printf '%s|%s' "$kex" "$ciphers" | cksum | awk '{printf "%x", $1}')
-    ctl_tag="p${policy_hash}"
+  [ -n "$ciphers" ] ||
+    die "local OpenSSH supports no required 256-bit AEAD cipher (aes256-gcm@openssh.com, chacha20-poly1305@openssh.com)"
+
+  dir=$(dirname "$KEY")
+  crc=$(printf '%s|%s' "$kex" "$ciphers" | cksum)
+  crc=${crc%% *}
+  printf -v policy_hash '%08x' "$crc"
+  tag=${policy_hash:0:4}
+  ctl_path="$dir/c-${tag}"
+  if [ "${#ctl_path}" -gt 85 ]; then
+    sock_dir="/tmp/ubirun-$(id -u)"
+    if [ ! -e "$sock_dir" ] && [ ! -L "$sock_dir" ]; then
+      (umask 077 && mkdir "$sock_dir" 2>/dev/null) || true
+    fi
+    if [ -d "$sock_dir" ] && [ ! -L "$sock_dir" ] && [ -O "$sock_dir" ] && chmod 700 "$sock_dir" 2>/dev/null; then
+      vm_crc=$(printf '%s' "$dir" | cksum)
+      vm_crc=${vm_crc%% *}
+      printf -v vm_hash '%08x' "$vm_crc"
+      ctl_path="$sock_dir/${vm_hash}-${tag}"
+      if [ "${#ctl_path}" -le 85 ]; then
+        grep -qxF "$ctl_path" "$dir/ctl.path" 2>/dev/null || printf '%s\n' "$ctl_path" >>"$dir/ctl.path"
+      else
+        ctl_path=""
+      fi
+    else
+      ctl_path=""
+    fi
   fi
+
   SSH_OPTS=(
     -i "$KEY" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
     -o LogLevel=ERROR -o ServerAliveInterval=30 -o ServerAliveCountMax=6 -o ConnectTimeout=10
-    -o ControlMaster=auto -o "ControlPath=$(dirname "$KEY")/ctl-${ctl_tag}" -o ControlPersist=300
   )
-  [ -z "$kex" ] || SSH_OPTS+=(-o "KexAlgorithms=$kex")
-  [ -z "$ciphers" ] || SSH_OPTS+=(-o "Ciphers=$ciphers")
+  if [ -n "$ctl_path" ]; then
+    SSH_OPTS+=(-o ControlMaster=auto -o "ControlPath=$ctl_path" -o ControlPersist=300)
+  else
+    SSH_OPTS+=(-o ControlMaster=no)
+  fi
+  SSH_OPTS+=(-o "KexAlgorithms=$kex" -o "Ciphers=$ciphers")
 }
 
 # Ubuntu's default umask (002) leaves new directories group-writable, which
@@ -730,8 +766,14 @@ cmd_up() {
       break
     fi
     case "$ssh_err" in
-      *"no matching key exchange method"*|*"no matching cipher"*)
-        die "SSH algorithm negotiation failed on $IP ($ssh_err). Use a VM image with OpenSSH 8.5+ (hybrid PQ KEX), or set UBI_SSH_ALLOW_CLASSICAL_KEX=1 for legacy images."
+      *"no matching key exchange method"*)
+        die "SSH key exchange failed on $IP ($ssh_err). Use a VM image with OpenSSH 8.5+ (hybrid PQ KEX), or set UBI_SSH_ALLOW_CLASSICAL_KEX=1 for legacy images."
+        ;;
+      *"no matching cipher"*)
+        die "SSH cipher negotiation failed on $IP ($ssh_err). VM sshd must support aes256-gcm@openssh.com or chacha20-poly1305@openssh.com."
+        ;;
+      *"too long for Unix domain socket"*)
+        die "SSH ControlPath socket path too long on $IP ($ssh_err)."
         ;;
     esac
     [ "$(date +%s)" -lt "$deadline" ] || die "SSH did not come up on $IP${ssh_err:+ (last error: $ssh_err)}"
@@ -765,11 +807,22 @@ cmd_down() {
     loc=$LOCATION
     if [ -n "$IP" ]; then
       local sock
-      for sock in "$dir"/ctl "$dir"/ctl-*; do
+      for sock in "$dir"/ctl "$dir"/c-* "$dir"/ctl-*; do
         [ -S "$sock" ] || continue
         ssh -i "$KEY" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
           -o LogLevel=ERROR -o "ControlPath=$sock" -O exit "ubi@$IP" >/dev/null 2>&1 || true
+        rm -f "$sock" 2>/dev/null || true
       done
+      if [ -f "$dir/ctl.path" ]; then
+        while IFS= read -r sock; do
+          [ -n "$sock" ] || continue
+          if [ -S "$sock" ]; then
+            ssh -i "$KEY" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+              -o LogLevel=ERROR -o "ControlPath=$sock" -O exit "ubi@$IP" >/dev/null 2>&1 || true
+          fi
+          rm -f "$sock" 2>/dev/null || true
+        done <"$dir/ctl.path"
+      fi
     fi
   fi
 
