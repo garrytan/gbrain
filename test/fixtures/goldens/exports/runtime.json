@@ -1217,6 +1217,7 @@
         "traverseGraph",
         "traversePaths",
         "traversePathsDetailed",
+        "twinRead",
         "unsetConfig",
         "updatePageContextualRetrievalState",
         "updateSlug",
