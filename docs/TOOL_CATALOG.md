@@ -203,10 +203,10 @@ Every non-localOnly operation on the MCP surface: 205 tools across 33 areas. **S
 
 | Tool | Description | Scope | Starter | Gate |
 |---|---|---|---|---|
-| `context_pack` | Core memory, budget-packed cards, open threads and hot facts for up to 8 entities, zero LLM. | read | yes |  |
+| `context_pack` | Core memory, cards, threads, facts (max 8 entities, zero LLM). | read | yes |  |
 | `delta` | Pages, facts, thread events changed since a cursor, zero LLM. | read | yes |  |
 | `entity` | Entity card, zero LLM. | read | yes |  |
-| `forget` | Expire a remembered fact by its fact_id (never a page slug). | write | yes |  |
+| `forget` | Expire a fact by fact_id (not slug). | write | yes |  |
 | `recall` | Facts by entity, since or session_id; `query` also searches pages. | read | yes |  |
 | `remember` | Save {fact, provenance (required), `entity` (subject; recall needs it)} or items[]. | write | yes |  |
 | `synthesize` | [EXPENSIVE / SLOW: LLM calls] Cited answer to a broad question across pages. | read | yes |  |

@@ -278,6 +278,8 @@ export interface ParamDef {
   items?: ParamDef;
   /** Object members (O-DX-3); a member with `required: true` lands in the schema's `required`. */
   properties?: Record<string, ParamDef>;
+  /** Alternative JSON Schema shapes accepted beside `type` (emitted as `anyOf` on the wire). */
+  anyOf?: ParamDef[];
   /** Advertised on the full MCP surface only (keeps the starter tool list inside its size budget). */
   fullSurfaceOnly?: boolean;
   /** An object param the CLI takes as repeated `--flag key=value` (`key=a,b` is a list); MCP passes the object. */

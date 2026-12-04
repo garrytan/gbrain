@@ -1540,6 +1540,7 @@
     "find_trajectory.metric",
     "find_trajectory.since",
     "find_trajectory.until",
+    "forget.fact_id",
     "forget.id",
     "forget.reason",
     "forget.request_id",

@@ -55,7 +55,7 @@ const V1_DEFERRED_OPS: readonly string[] = ['capture', 'extract_facts', 'list_wr
  * v5 leave them out and every later version lists them; an attested call is refused them either way.
  */
 const DEFERRED_AFTER_V5: ReadonlySet<string> = new Set(['promote_guest_note', 'learned_keep', 'learned_undo', 'household_add', 'household_mark', 'log_action', 'policy_reserve', 'correct']);
-/** Tool text v3 to v5 published before it changed, frozen: GST-3256 added phone numbers to whois; GST-3338 said query's autocut is off by default; GST-3786 said get_page grep's a|b matches either side; GST-4959 tightened tool/param copy for schema budget. */
+/** Tool text v3 to v5 published before it changed, frozen: GST-3256 added phone numbers to whois; GST-3338 said query's autocut is off by default; GST-3786 said get_page grep's a|b matches either side; GST-4959 tightened tool/param copy for schema budget; GST-4960 trimmed context_pack text and widened entities to array or CSV. */
 const V5_SOURCE_IDS_DESC = 'Narrow to these sources (omit or [] for all you can read).';
 export const V5_TOOL_TEXT: Record<string, { description?: string; params: Record<string, string> }> = {
   whois: {
@@ -79,6 +79,14 @@ export const V5_TOOL_TEXT: Record<string, { description?: string; params: Record
   },
   volunteer_context: { params: { source_ids: V5_SOURCE_IDS_DESC } },
   get_page: { params: { grep: 'Only the paragraphs containing this text (case-insensitive substring, not a regex), with line numbers and total_matches.' } },
+  context_pack: {
+    description: 'Core memory, budget-packed cards, open threads and hot facts for up to 8 entities, zero LLM. Call at session start and after compaction.',
+    params: { budget_tokens: 'Token budget; cards pack first.' },
+  },
+};
+/** Param JSON Schemas v3 to v5 published before their type widened (GST-4960: context_pack.entities gained string[]). */
+export const V5_PARAM_SCHEMAS: Record<string, Record<string, Record<string, unknown>>> = {
+  context_pack: { entities: { type: 'string', description: 'Comma-separated names or slugs (max 8).' } },
 };
 /** Catalogue summaries v1 published before they changed, frozen. */
 const V1_SUMMARIES: Record<string, string> = {
@@ -206,9 +214,11 @@ function toolEntry(name: string, version: QmContractVersion) {
   const later = version <= 5 ? PARAMS_AFTER_V5[name] ?? [] : [];
   const params = Object.entries(op.params).filter(([k]) => (!frozen || frozen.includes(k)) && !later.includes(k));
   const text = version <= 5 ? V5_TOOL_TEXT[name] : undefined;
+  const schemas = version <= 5 ? V5_PARAM_SCHEMAS[name] : undefined;
   return {
     name, description: text?.description ?? op.description, scope: op.scope ?? 'read', mutating: op.mutating === true,
     input_schema: { type: 'object', properties: Object.fromEntries(params.map(([k, v]) => {
+      if (schemas?.[k]) return [k, schemas[k]];
       const schema = paramDefToSchema(v);
       return [k, text?.params[k] ? { ...schema, description: text.params[k] } : schema];
     })),

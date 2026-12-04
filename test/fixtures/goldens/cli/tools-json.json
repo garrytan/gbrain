@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 348848,
-    "stdoutSha256": "7809dcaef691c2722b7b5e582a5554cba096e883b6f71f0401de6fb85447b091",
+    "stdoutBytes": 349238,
+    "stdoutSha256": "a6d9d3bbd9c8cb15ac12529394e332f3ecf5680e8ec656ec8d8150cee8a84f80",
     "toolNames": [
       "remember",
       "entity",
@@ -464,13 +464,14 @@
         "scope": "read"
       },
       {
-        "description": "Expire a remembered fact by its fact_id (never a page slug). Idempotent; the audit trail is kept.",
+        "description": "Expire a fact by fact_id (not slug). Idempotent; audit kept.",
         "idempotent": true,
         "local_only": false,
         "mutating": true,
         "name": "forget",
         "parameters": {
-          "id": "string",
+          "fact_id": "string?",
+          "id": "string?",
           "reason": "string?",
           "request_id": "string?",
           "semantic_review": "boolean?"
@@ -478,12 +479,16 @@
         "required_scopes": [],
         "schema": {
           "properties": {
+            "fact_id": {
+              "description": "From remember/recall.",
+              "type": "string"
+            },
             "id": {
-              "description": "fact_id from remember or recall.",
+              "description": "fact_id alias.",
               "type": "string"
             },
             "reason": {
-              "description": "Audit note (default \"forgotten\").",
+              "description": "Audit note.",
               "type": "string"
             },
             "request_id": {
@@ -495,9 +500,7 @@
               "type": "boolean"
             }
           },
-          "required": [
-            "id"
-          ],
+          "required": [],
           "type": "object"
         },
         "scope": "write"
@@ -8400,7 +8403,7 @@
         "scope": "read"
       },
       {
-        "description": "Core memory, budget-packed cards, open threads and hot facts for up to 8 entities, zero LLM. Call at session start and after compaction.",
+        "description": "Core memory, cards, threads, facts (max 8 entities, zero LLM). Call at session start or compaction.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,
@@ -8430,7 +8433,7 @@
               "type": "boolean"
             },
             "budget_tokens": {
-              "description": "Token budget; cards pack first.",
+              "description": "Token cap.",
               "type": "number"
             },
             "counterparty": {
@@ -8438,8 +8441,18 @@
               "type": "string"
             },
             "entities": {
-              "description": "Comma-separated names or slugs (max 8).",
-              "type": "string"
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "string"
+                }
+              ],
+              "description": "Slugs/names as array or CSV (max 8)."
             },
             "entity_refs": {
               "description": "Source-qualified entities: [{\"source_id\":\"wiki\",\"slug\":\"people/alice-example\"}].",
@@ -8549,8 +8562,18 @@
               "type": "string"
             },
             "entities": {
-              "description": "Entities for thread events (max 8).",
-              "type": "string"
+              "anyOf": [
+                {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "type": "string"
+                }
+              ],
+              "description": "Entities for thread events (array or CSV, max 8)."
             },
             "include_private": {
               "description": "Local trusted callers only.",
