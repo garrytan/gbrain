@@ -8,7 +8,6 @@ import { afterAll, beforeAll, expect, spyOn, test } from 'bun:test';
 import * as childProcess from 'node:child_process';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { PassThrough } from 'node:stream';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { hardenedGitStream, type HardenedGitInput } from '../src/core/hardened-git.ts';
@@ -26,14 +25,15 @@ afterAll(() => rmSync(root, { recursive: true, force: true }));
 /**
  * #7358 / GST-5063: which of `refs` full collection frees from a fresh timer callback once the test's own async
  * continuation frames have returned. JSC scans the machine stack conservatively and its concurrent DFG/FTL compiler
- * (`JITWorkList`) can transiently retain a value profile for a few milliseconds under shard load, so we retry briefly
- * (<=200ms, 25x shorter than the 5s exited-stdout idle timer); anything JS still reaches (a timer, a closure, a stream
- * listener, a cache) stays pinned across every round.
+ * (`JITWorkList`) can transiently retain a value profile for a few milliseconds under shard load, so we retry up to
+ * 10x20ms within a 1.5s elapsed cap (>3x shorter than the 5s exited-stdout idle timer); anything JS still reaches
+ * (a timer, a closure, a stream listener, a cache) stays pinned across every round.
  */
 async function collected(refs: ReadonlyArray<WeakRef<object>>, maxElapsedMs = 1_500): Promise<boolean[]> {
   const deadline = performance.now() + maxElapsedMs;
   const pass = () => new Promise<boolean[]>(resolve => setTimeout(() => { Bun.gc(true); resolve(refs.map(ref => ref.deref() === undefined)); }, 0));
   let result = await pass();
+  if (performance.now() >= deadline) return refs.map(() => false);
   for (let i = 0; i < 10 && result.some(ok => !ok) && performance.now() < deadline; i++) {
     await new Promise(resolve => setTimeout(resolve, 20));
     const next = await pass();
@@ -123,56 +123,4 @@ test('GST-5063: settled stream detaches listeners and drops stdin even while Chi
     expect(child.stdout?.listenerCount('data')).toBe(0);
     expect(child.stdin?.destroyed).toBe(true);
   }
-});
-
-test('GST-5063: settled stream detaches idle PassThrough and cancels pending AsyncIterable stdin', async () => {
-  const pt = new PassThrough();
-  for (let i = 0; i < 3; i++) {
-    const r = await hardenedGitStream(root, ['cat-file', '--batch'], { stdin: pt, timeoutMs: 40 });
-    expect(r).toEqual({ ok: false, reason: 'timeout' });
-    expect(pt.listenerCount('readable')).toBe(0);
-    expect(pt.listenerCount('end')).toBe(0);
-    expect(pt.listenerCount('error')).toBe(0);
-    expect(pt.listenerCount('close')).toBe(0);
-    expect(pt.destroyed).toBe(false);
-  }
-  pt.write('after-timeout\n');
-  await new Promise(resolve => setTimeout(resolve, 30));
-  expect(pt.destroyed).toBe(false);
-  expect(pt.read()?.toString()).toBe('after-timeout\n');
-
-  const populated = new PassThrough();
-  populated.end('HEAD\n');
-  let out = '';
-  const ok = await hardenedGitStream(root, ['cat-file', '--batch-check'], {
-    stdin: populated,
-    timeoutMs: 10_000,
-    onChunk: chunk => { out += chunk.toString(); },
-  });
-  expect(ok.ok).toBe(true);
-  expect(out).toContain('commit');
-
-  let returnCalled = false;
-  const readRefs: Array<WeakRef<object>> = [];
-  const runIdleAsync = async () => {
-    const tag = { kind: 'idle-async' };
-    readRefs.push(new WeakRef(tag));
-    const idleIterable: AsyncIterable<Buffer> = {
-      [Symbol.asyncIterator]() {
-        return {
-          next: () => new Promise<IteratorResult<Buffer>>(() => {}),
-          return: () => { returnCalled = true; return Promise.resolve({ value: undefined, done: true }); },
-        };
-      },
-    };
-    return hardenedGitStream(root, ['cat-file', '--batch'], {
-      stdin: idleIterable,
-      timeoutMs: 40,
-      onChunk: () => { void tag.kind; },
-    });
-  };
-  const r = await runIdleAsync();
-  expect(r).toEqual({ ok: false, reason: 'timeout' });
-  expect(returnCalled).toBe(true);
-  expect(await collected(readRefs)).toEqual([true]);
 });

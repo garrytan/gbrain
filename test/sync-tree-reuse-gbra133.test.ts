@@ -46,6 +46,7 @@ const collected = async (refs: ReadonlyArray<WeakRef<object>>): Promise<boolean[
   const deadline = performance.now() + 1_500;
   const pass = () => new Promise<boolean[]>(resolve => setTimeout(() => { Bun.gc(true); resolve(refs.map(ref => ref.deref() === undefined)); }, 0));
   let result = await pass();
+  if (performance.now() >= deadline) return refs.map(() => false);
   for (let i = 0; i < 10 && result.some(ok => !ok) && performance.now() < deadline; i++) {
     await new Promise(resolve => setTimeout(resolve, 20));
     const next = await pass();
