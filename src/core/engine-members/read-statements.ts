@@ -523,8 +523,8 @@ export interface ReadStatementMembers {
   readBeliefHistoryRows(spec: BeliefHistoryRowQuery): Promise<Array<Record<string, unknown>>>;
   /** The listed page lifetimes that are live and whose page passes the remote read floor. */
   listVisibleBeliefLifetimes(lifetimes: readonly string[]): Promise<string[]>;
-  /** The stored snapshot tier of each listed page version, by id. */
-  listVersionTrustTiers(ids: readonly number[]): Promise<Array<{ id: number; trust_tier: string | null }>>;
+  /** The stored snapshot tier of each listed page version, by id; with `writeOrigin`, each row also carries the version's own stored write origin (null when none). */
+  listVersionTrustTiers(ids: readonly number[], opts?: { writeOrigin?: boolean }): Promise<Array<{ id: number; trust_tier: string | null; write_origin?: unknown }>>;
   /** The type and tier of the write that replaced each listed version (the next snapshot, or the live page), by id. */
   listVersionReasonWriters(ids: readonly number[]): Promise<Array<{ id: number; type: string | null; tier: string | null }>>;
   /** The source, slug and stored type of each listed page, deleted or not, by id (the GST-687 quoting reads); unknown ids answer nothing. */

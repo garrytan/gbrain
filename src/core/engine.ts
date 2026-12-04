@@ -1226,7 +1226,12 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
    * Unlike `deletePages` it scrubs nothing else: the page purge, its main
    * caller, scrubs those stores itself and records them in its receipt.
    */
-  deletePage(slug: string, opts?: { sourceId?: string }): Promise<void>;
+  /**
+   * With `ifUnchanged` (verify's probe cleanup) the row goes only while it still holds the revision (or, for a row with no
+   * revision yet, the content hash) the caller read: a page that changed since stays, and the caller re-reads to tell. A
+   * revision of null matches a row whose revision is null; a store that never has a null revision matches none.
+   */
+  deletePage(slug: string, opts?: { sourceId?: string; ifUnchanged?: { revision: string | null; contentHash: string | null } }): Promise<void>;
   /**
    * v0.41.19.0 — batch delete: single SQL round-trip via
    * `DELETE FROM pages WHERE slug = ANY($1::text[]) AND source_id = $2
@@ -3964,6 +3969,8 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   listVisiblePageSlugs(slugs: string[], sourceIds: string[] | null, policy: AdminReadsSql.PagePolicyPart): Promise<string[]>;
   /** The live pages with these ids: slug, source and frontmatter, for the version history. Reads pages. */
   readPagesForVersionHistory(pageIds: number[]): Promise<AdminReadsSql.VersionPageRow[]>;
+  /** Every page whose id is listed (deleted or not) and every live page at `slug` in the source scope (`sourceIds` when not empty, else `sourceId`, else every source), by id: id, source and soft-deleted flag. Under Postgres RLS source-scope binding it binds that scope. Reads pages. */
+  readVersionHistoryPageRows(spec: AdminReadsSql.VersionHistoryPageSpec): Promise<AdminReadsSql.VersionHistoryPageRow[]>;
 
   // Ingest log
   logIngest(entry: IngestLogInput): Promise<void>;
@@ -4316,10 +4323,10 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   getAllConfig(): Promise<Record<string, string>>;
 
   /**
-   * The stored `{ key, value }` rows for the named config keys in one read, ordered by key; a key with no row is
-   * absent. Reads the table itself, not the request config snapshot (`getConfig` / `getAllConfig` honor that).
+   * The stored `{ key, value }` rows for the named config keys in one read, ordered by key; a key with no row is absent.
+   * Reads the table, not the request snapshot. `forShare` locks the rows `FOR SHARE` until `transaction()` ends (Rust: no-op).
    */
-  getConfigValues(keys: readonly string[]): Promise<Array<{ key: string; value: string }>>;
+  getConfigValues(keys: readonly string[], opts?: { forShare?: boolean }): Promise<Array<{ key: string; value: string }>>;
   /**
    * One config key's stored value (null without a row), never from the request snapshot: inside `transaction()` on its
    * connection, so a value read twice in one transaction is the same (persistence/sync-admission.ts readSyncAdmission);

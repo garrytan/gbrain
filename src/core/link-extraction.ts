@@ -16,7 +16,7 @@ import type { PageType, EffectiveDateSource } from './types.ts';
 import { ensureWellFormed } from './text-safe.ts';
 import { stripCodeBlocks } from './markdown-code.ts';
 import { maskLinksFence } from './links-fence.ts';
-import { targetTakesVerb } from './link-target-roles.ts';
+import { crossesDelegatedClause, currentPageSlug, edgeTakesVerb, hasSentenceBreak, isDelegatedRelativeClause, isPassiveInvestmentBefore, isPostLinkObjectVerb, isThirdPartyPostLinkSubject, locateLinkSpan } from './link-target-roles.ts';
 import { inSuppressedRange, roleTriggerText, rolePriorSuppressedRanges } from './machine-sections.ts';
 import { statedRelationTypes } from './line-grammar.ts';
 import { isValidSourceId } from './source-id.ts';
@@ -34,7 +34,7 @@ import { isIdentityEntity, sameEntityName } from './entities/resolve.ts';
 import type { SchemaPackManifest } from './schema-pack/manifest-v1.ts';
 import { inferLinkTypeFromPack, frontmatterLinkTypeFromPack, ownsAttendanceInference } from './schema-pack/link-inference.ts';
 import { PageRegexBudget } from './schema-pack/redos-guard.ts';
-import { UNIT_VERB_RULES, typingUnitEnabled, unitOfRule, unitVerbVeto, type TypingUnit } from './link-typing-units.ts';
+import { UNIT_VERB_RULES, clauseBefore, typingUnitEnabled, unitOfRule, unitVerbVeto, type TypingUnit } from './link-typing-units.ts';
 import { deriveTemporalEvidence, rowKey, type DerivedTransition } from './link-temporal-evidence.ts';
 import { buildRelationshipState, relationSemantics, type AssertionTense, type Stint } from './link-validity.ts';
 
@@ -740,7 +740,7 @@ type TypeFor = (ctx: string, targetSlug: string, idx?: number, sourceId?: string
  * The per-occurrence typer of extractPageLinks. Order: a typed relation line (stated type), then the active pack's
  * inference rules, then meeting attendance, then inferLinkType's verb rules and role priors, then unit post-passes.
  */
-function makeTypeFor(content: string, pageType: PageType, opts: ExtractPageLinksOptions, attendancePending: Set<number>, attendanceResolved: Set<number>): TypeFor {
+function makeTypeFor(slug: string, content: string, pageType: PageType, opts: ExtractPageLinksOptions, attendancePending: Set<number>, attendanceResolved: Set<number>): TypeFor {
   // #3190: pack-aware verb inference. Pack-declared verbs win (page-type
   // bindings, then pack regexes under the shared per-page ReDoS budget);
   // the in-code inferLinkType stays the fall-through for everything the
@@ -791,8 +791,8 @@ function makeTypeFor(content: string, pageType: PageType, opts: ExtractPageLinks
       return decide('mentions', { rule: 'page.meeting' });
     }
     const suppressPrior = idx !== undefined && idx >= 0 && inSuppressedRange(suppressedRanges, idx);
-    const trace = traceLinkType(pageType, ctx, suppressPrior ? undefined : roleText, targetSlug,
-      opts.targetType ? targetType ?? null : undefined, bodyReference && idx !== undefined && idx >= 0 ? excerptAnchor(content, idx, 240) : undefined, roleText, !!explain);
+    const trace = traceLinkTypeImpl(pageType, ctx, suppressPrior ? undefined : roleText, targetSlug,
+      opts.targetType ? targetType ?? null : undefined, bodyReference && idx !== undefined && idx >= 0 ? excerptAnchor(content, idx, 240) : undefined, roleText, !!explain, slug);
     const { type, ...why } = trace;
     if (pack?.link_types.some(lt => lt.name === type && (lt.inference?.page_type || lt.inference?.target_type))) return decide('mentions', { ...why, packRule: type });
     return decide(type, why);
@@ -864,7 +864,7 @@ export async function extractBodyLinks(slug: string, content: string, pageType: 
   const attendancePending = new Set<number>();
   const attendanceResolved = new Set<number>();
   const attendanceAmbiguous = new Set<number>();
-  const typeFor = makeTypeFor(content, pageType, opts, attendancePending, attendanceResolved);
+  const typeFor = makeTypeFor(slug, content, pageType, opts, attendancePending, attendanceResolved);
 
   // 1. Markdown entity refs.
   for (const [refPass, refs] of entityRefPasses(content).entries()) for (const ref of refs) {
@@ -1304,14 +1304,14 @@ function excerpt(s: string, idx: number, width: number): string {
 //   - Possessive time: "his time at", "her time at", "their time at", "my time at".
 //   - Role noun forms: "role at", "tenure as", "stint as", "position at".
 //   - Promoted/staff-engineer forms: "promoted to (staff|senior|principal) engineer at".
-const WORKS_AT_RE = /\b(?:joined\b[^.\n]{0,80}?\bas (?:an? |the )?(?:senior |staff |principal |lead |founding |chief )?(?:engineer|developer|designer|product manager|engineering manager|manager|director|head of [a-z]+|scientist|researcher|analyst|employee|operator|cto|ceo|coo|cfo|cmo|vp)|CEO of|CTO of|COO of|CFO of|CMO of|CRO of|VP at|VP of|VPs? Engineering|VPs? Product|works at|worked at|working at|employed by|employed at|joined as|joined the team|engineer at|engineer for|director at|director of|head of|heads up .{0,20} at|leads engineering|leads product|leads the .{0,20} (?:team|org) at|manages engineering at|manages product at|running (?:engineering|product|design) at|currently at|previously at|previously worked at|spent .* (?:years|months) at|stint at|stint as|tenure at|tenure as|role at|position at|(?:senior|staff|principal|lead|backend|frontend|full-?stack|ML|data|security) engineer at|promoted to (?:senior|staff|principal|lead) .{0,20} at|(?:his|her|their|my) time at)\b/i;
+const WORKS_AT_RE = /\b(?:joined\b(?:[^.\n]|\.(?!\s|$)){0,80}?\bas (?:an? |the )?(?:senior |staff |principal |lead |founding |chief )?(?:engineer|developer|designer|product manager|engineering manager|manager|director|head of [a-z]+|scientist|researcher|analyst|employee|operator|cto|ceo|coo|cfo|cmo|vp)|CEO of|CTO of|COO of|CFO of|CMO of|CRO of|VP at|VP of|VPs? Engineering|VPs? Product|works at|worked at|working at|employed by|employed at|joined as|joined the team|(?:(?:general|managing|founding|venture|operating|investment|VC|senior) )?partner at|(?:general|managing|founding|venture|operating|investment|VC) partner of|(?:principal|associate) at|engineer at|engineer for|director at|director of|head of|heads up .{0,20} at|leads engineering|leads product|leads the .{0,20} (?:team|org) at|manages engineering at|manages product at|running (?:engineering|product|design) at|currently at|previously at|previously worked at|spent .* (?:years|months) at|stint at|stint as|tenure at|tenure as|role at|position at|(?:senior|staff|principal|lead|backend|frontend|full-?stack|ML|data|security) engineer at|promoted to (?:senior|staff|principal|lead) .{0,20} at|(?:his|her|their|my) time at)\b/i;
 
 // Investment context. Order patterns from most-specific to least to keep
 // regex efficient. Includes funding-round verbs ("led the seed", "led X's
 // Series A"), narrative verbs ("invests in", "investing in"), historical
 // ("early investor in", "first check"), and portfolio framing ("portfolio
 // company", "portfolio includes").
-const INVESTED_RE = /\b(?:invested in|invests in|investing in|invest in|investment in|investments in|backed by|funding from|funded by|raised from|led the (?:seed|Series|round|investment|round)|led .{0,30}(?:Series [A-Z]|seed|round|investment)|participated in (?:the )?(?:seed|Series|round)|wrote (?:a |the )?check|first check|early investor|portfolio (?:company|includes)|term sheet for)\b/i;
+const INVESTED_RE = /\b(?:invested in|invests in|investing in|invest in|investment in|investments in|backed by|funding from|funded by|raised from|led the (?:seed(?: round)?|Series(?: [A-Z])?(?: round)?|round|investment)|led .{0,30}(?:Series [A-Z](?: round)?|seed(?: round)?|round|investment)|participated in (?:the )?(?:seed(?: round)?|Series(?: [A-Z])?(?: round)?|round)|wrote (?:a |the )?check|first check|early investor|portfolio (?:company|includes)|term sheet for)\b/i;
 // "board seat at/in/on": its own rule (same verb, same precedence) so U3 can require an investor prior for it.
 const BOARD_SEAT_RE = /\bboard seat (?:at|in|on)\b/i;
 
@@ -1333,7 +1333,7 @@ const FOUNDED_RE = /\b(?:founded|co-?founded|started the company|incorporated|fo
 //     narratives where the direct "advises" verb isn't used.
 //   - Advisor-qualified: "strategic advisor to|at", "technical advisor to|at",
 //     "security advisor to|at", "product advisor to|at", "industry advisor".
-const ADVISES_RE = /\b(?:advises|advised|advisor (?:to|at|for|of)|advisory (?:board|role|position|capacity|engagement|partnership|contract|relationship|work)|board advisor|on .{0,20} advisory board|joined .{0,20} advisory board|in an? advisory (?:capacity|role|position)|as an? (?:advisor|security advisor|technical advisor|strategic advisor|industry advisor|product advisor|board advisor|senior advisor)|(?:strategic|technical|security|product|industry|senior|board) advisor (?:to|at|for|of)|consults for|consulting role (?:at|with))\b/i;
+const ADVISES_RE = /\b(?:advises|advised by|advised|advisor (?:to|at|for|of)|advisory (?:board|role|position|capacity|engagement|partnership|contract|relationship|work)|board advisor|on .{0,20} advisory board|joined .{0,20} advisory board|in an? advisory (?:capacity|role|position)|as an? (?:advisor|security advisor|technical advisor|strategic advisor|industry advisor|product advisor|board advisor|senior advisor)|(?:strategic|technical|security|product|industry|senior|board) advisor (?:to|at|for|of)|consults for|consulting role (?:at|with))\b/i;
 
 // Chinese link type patterns for CJK entity mentions.
 // NOTE: These patterns are Chinese-only (zh). Japanese and Korean link
@@ -1409,39 +1409,36 @@ const coordinated = (between: string) => {
   return !lead.trim() && gaps.length > 0 && gaps.every(gap => CONNECTOR_RE.test(gap));
 };
 const GLOBAL_VERB_RULES = VERB_RULES.map(r => ({ ...r, re: new RegExp(r.re.source, `${r.re.flags.replace('g', '')}g`) })); // nosemgrep: javascript.lang.security.audit.detect-non-literal-regexp.detect-non-literal-regexp -- recompiles the module's own literal VERB_RULES patterns
-interface Attachment { rule: VerbRule | null; suppressed: string[]; otherLink: boolean }
-function attachedVerb(context: string, targetSlug?: string, anchor?: number, explain = false, investorPrior: () => boolean = () => false, targetType?: string | null): Attachment | undefined {
-  const fromAnchor = targetSlug && anchor !== undefined ? context.indexOf(targetSlug, anchor) : -1;
-  const at = fromAnchor >= 0 ? fromAnchor : targetSlug ? context.indexOf(targetSlug) : -1;
-  if (at < 0) return undefined;
-  const open = context.lastIndexOf('[', at);
-  const linkStart = open >= 0 && at - open <= 120 ? (context[open - 1] === '[' ? open - 1 : open) : at;
-  const close = context.slice(at).search(/\)|\]\]/);
-  const linkEnd = close >= 0 ? at + close + (context[at + close] === ')' ? 1 : 2) : at + targetSlug!.length;
+interface Attachment { rule: VerbRule | null; suppressed: string[]; otherLink: boolean; otherSubject: boolean }
+function attachedVerb(context: string, targetSlug?: string, anchor?: number, explain = false, investorPrior: () => boolean = () => false, targetType?: string | null, pageType?: PageType, pageSlug?: string): Attachment | undefined {
+  const span = locateLinkSpan(context, targetSlug, anchor);
+  if (!span) return undefined;
+  const [linkStart, linkEnd] = span;
   const suppressed: string[] = [];
   let rule: VerbRule | null = null;
-  let otherLink = false;
+  let otherLink = false; let otherSubject = false;
   for (const r of GLOBAL_VERB_RULES) {
     if (!ruleOn(r)) continue;
     for (const m of context.matchAll(r.re)) {
-      const start = m.index ?? 0; const end = start + m[0].length;
-      if ((end <= linkStart && LINK_MARK_RE.test(context.slice(end, linkStart)) && !coordinated(context.slice(end, linkStart)))
-        || (start >= linkEnd && (LINK_MARK_RE.test(context.slice(linkEnd, start)) || /^\s*(?:(?:with|at|to|for|of|in|on)\s+)?\[/i.test(context.slice(end))))) {
-        otherLink = true;
-        if (explain) suppressed.push(`${r.id}:other-link`);
-        continue;
+      const start = m.index ?? 0; const end = start + m[0].length; const head = start < linkStart && end > linkEnd ? context.slice(start, linkStart) : null; // non-null: the match spans the link ("led [X]'s Series A")
+      const between = end <= linkStart ? context.slice(end, linkStart) : start >= linkEnd ? context.slice(linkEnd, start) : '';
+      if ((end <= linkStart && (LINK_MARK_RE.test(m[0]) || (LINK_MARK_RE.test(between) && !coordinated(between)))) || (head !== null && LINK_MARK_RE.test(head))
+        || (start >= linkEnd && (LINK_MARK_RE.test(between) || LINK_MARK_RE.test(m[0]) || /^\s*(?:[:—–-]\s*)?(?:(?:with|at|to|for|of|in|into|on)\s+)?\[/i.test(context.slice(end))))) {
+        if (start >= linkEnd && !LINK_MARK_RE.test(between) && isThirdPartyPostLinkSubject(r.verb, m[0], between)) otherSubject = true;
+        otherLink = true; if (explain) suppressed.push(`${r.id}:other-link`); continue;
       }
+      if (between && hasSentenceBreak(between)) { if (explain) suppressed.push(`${r.id}:other-sentence`); continue; }
+      if (end <= linkStart && isPassiveInvestmentBefore(r.verb, m[0], between)) { otherSubject = true; if (explain) suppressed.push(`${r.id}:passive-direction`); continue; }
+      if (start >= linkEnd && isPostLinkObjectVerb(r.verb, m[0], between, context.slice(end), pageSlug, pageType)) { if (isThirdPartyPostLinkSubject(r.verb, m[0], between)) otherSubject = true; if (explain) suppressed.push(`${r.id}:post-link-object`); continue; }
+      if ((end <= linkStart || head !== null) && (isDelegatedRelativeClause(pageType, clauseBefore(context, start), pageSlug, m[0], r.verb) || crossesDelegatedClause(head ?? between))) { otherSubject = true; if (explain) suppressed.push(`${r.id}:other-subject`); continue; }
       const veto = unitVerbVeto({ rule: r, context, start, end, investorPrior, linkStart, linkEnd });
       if (veto) { suppressed.push(veto); continue; }
-      // #6191: a target that cannot take the verb (works_at toward a meeting or person) skips the rule.
-      if (!targetTakesVerb(r.verb, targetSlug, targetType)) { if (explain) suppressed.push(`${r.id}:target-role`); continue; }
+      if (!edgeTakesVerb(pageType, r.verb, targetSlug, targetType)) { if (explain) suppressed.push(`${r.id}:target-role`); continue; }
       if (rule) { suppressed.push(`${r.id}:outranked`); break; }
-      rule = r;
-      if (!explain) return { rule, suppressed, otherLink };
-      break;
+      rule = r; if (!explain) return { rule, suppressed, otherLink, otherSubject }; break;
     }
   }
-  return { rule, suppressed: [...new Set(suppressed)], otherLink };
+  return { rule, suppressed: [...new Set(suppressed)], otherLink, otherSubject };
 }
 
 /** Why inferLinkType chose a type: the rule, how it attached, what it suppressed, and the prior. */
@@ -1482,6 +1479,9 @@ export function inferLinkType(pageType: PageType, context: string, globalContext
 
 /** inferLinkType with its reasons. `pageText` is the whole page (role priors read `globalContext`, which timeline links do not get). */
 export function traceLinkType(pageType: PageType, context: string, globalContext?: string, targetSlug?: string, targetType?: string | null, anchor?: number, pageText?: string, explain = false): LinkTypeTrace {
+  return traceLinkTypeImpl(pageType, context, globalContext, targetSlug, targetType, anchor, pageText, explain);
+}
+function traceLinkTypeImpl(pageType: PageType, context: string, globalContext?: string, targetSlug?: string, targetType?: string | null, anchor?: number, pageText?: string, explain = false, pageSlug?: string): LinkTypeTrace {
   const out = (type: string, rule: string | null, attachment: LinkTypeTrace['attachment'] = 'none', suppressed: string[] = [], prior: string | null = null): LinkTypeTrace =>
     ({ type, rule, attachment, suppressed, prior, unit: unitOfRule(rule) ?? unitOfRule(suppressed.find(id => id.startsWith('unit.'))) });
   if (pageType === 'media') {
@@ -1500,7 +1500,7 @@ export function traceLinkType(pageType: PageType, context: string, globalContext
   // (then the Chinese rules), over the verbs that belong to this link: in
   // "works at [A] and also advises [B]", A is works_at and B advises.
   const investorPrior = () => pageType === 'person' && PARTNER_ROLE_RE.test(pageText ?? globalContext ?? '');
-  const attached = attachedVerb(context, targetSlug, anchor, explain, investorPrior, targetType);
+  const attached = attachedVerb(context, targetSlug, anchor, explain, investorPrior, targetType, pageType, pageSlug ?? currentPageSlug());
   if (attached?.rule) return out(attached.rule.verb, attached.rule.id, 'attached', attached.suppressed);
   const suppressed = attached?.suppressed ?? [];
   if (attached === undefined) {
@@ -1509,7 +1509,7 @@ export function traceLinkType(pageType: PageType, context: string, globalContext
       for (const m of context.matchAll(r.re)) {
         const veto = unitVerbVeto({ rule: r, context, start: m.index ?? 0, end: (m.index ?? 0) + m[0].length, investorPrior });
         if (veto) { suppressed.push(veto); continue; }
-        if (!targetTakesVerb(r.verb, targetSlug, targetType)) { suppressed.push(`${r.id}:target-role`); continue; }
+        if (!edgeTakesVerb(pageType, r.verb, targetSlug, targetType)) { suppressed.push(`${r.id}:target-role`); continue; }
         return out(r.verb, r.id, 'window', suppressed);
       }
     }
@@ -1524,7 +1524,7 @@ export function traceLinkType(pageType: PageType, context: string, globalContext
   // also sit on boards ("board seat at portfolio company") which a naive
   // employee/advisor match would mis-classify; keep investor first so those
   // phrasings resolve correctly.
-  if (pageType === 'person' && globalContext && targetSlug?.startsWith('companies/')) {
+  if (pageType === 'person' && globalContext && !attached?.otherSubject && targetSlug?.startsWith('companies/')) {
     if (PARTNER_ROLE_RE.test(globalContext)) return out('invested_in', 'prior.investor', attachment, suppressed, 'prior.investor');
     if (ADVISOR_ROLE_RE.test(globalContext)) return out('advises', 'prior.advisor', attachment, suppressed, 'prior.advisor');
     if (EMPLOYEE_ROLE_RE.test(globalContext)) return out('works_at', 'prior.employee', attachment, suppressed, 'prior.employee');

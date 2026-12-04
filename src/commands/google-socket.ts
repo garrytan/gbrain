@@ -2,7 +2,8 @@
  * `gbrain google mint serve|status`, `gbrain google approvals [answer]` and
  * `gbrain google exec`: the local Google token socket (docs/guides/google-socket.md).
  */
-import { agentBlock } from '../core/agent-markers.ts';
+import { directiveBlock } from '../core/agent-markers.ts';
+import { isHumanStderr } from '../core/interaction.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { appendAuditLine } from '../core/google-socket/ledger.ts';
 import { spawn } from '../core/spawn.ts';
@@ -88,7 +89,7 @@ export async function runGoogleApprovals(args: string[]): Promise<void> {
     if (!requestId || !choice) { console.error('Usage: gbrain google approvals answer <request_id> <choice>'); process.exit(2); }
     if (!process.stdin.isTTY) {
       console.error('[gbrain] approvals are answered only by the account owner at a terminal; nothing was sent.');
-      process.stderr.write(agentBlock({ ask: 'the account owner answers the held prompt', actor: 'user', next: 'gbrain google approvals' }, { showUser: 'Run gbrain google approvals in a terminal and answer the held prompt there.' }));
+      process.stderr.write(directiveBlock({ ask: 'the account owner answers the held prompt', actor: 'user', next: 'gbrain google approvals' }, { showUser: 'Run gbrain google approvals in a terminal and answer the held prompt there.', human: isHumanStderr() }));
       setCliExitVerdict(2);
       return;
     }

@@ -566,8 +566,9 @@ syntax message.
 
 `brain.probeIdleWork(spec)` answers the consumer's idle probe (`persistence-idle-probe.ts`):
 `{ work, projection_work, projection_last, high_water }`. `spec` holds `hostId`, `excludedRoots`,
-`publishing`, `retryingTopologies`, `laneRoots`, the projection `cursor`, `abandonedBefore` and
-`foregroundPriority`. `work` is true when one of these holds:
+`publishing`, `retryingTopologies`, `laneRoots`, the projection `cursor`, `abandonedBefore`,
+`foregroundPriority` and `effectsPaused` (a maintenance pass holds the effect worker off: no effect row
+counts as due, recovering or abandoned work while it is set; writes are unaffected). `work` is true when one of these holds:
 
 - a write the claim may take (`queued`, or `deferred` with its refresh released) is claimable (the
   claim rules above, with `excludedRoots` and `laneRoots`) and is not blocked for writer pool capacity,
@@ -644,13 +645,18 @@ receipts by sequence as `{ request_id, slug, state, code, index, recovery }`.
 `brain.readOpenPassWork({ worktreeId, selfRequestId, ownRecovery })` answers the first request with
 a recovery record (not the stamp's own when `ownRecovery`), else the first other open
 `managed_sync_import`, `managed_sync_delete` or `managed_sync_checkpoint` request, or `null`. A
-request matches the worktree through the `worktree_id` the TypeScript journal members store beside
-the record, and a Rust brain stores none (an insert that names a worktree refuses), so on a brain
-that admitted its writes natively every read answers `null` or an empty list, as Postgres answers a
-worktree with no rows. The statements fix no order inside a probe; the store answers in sequence
-order. A worktree or own-request id that is not a uuid refuses with the uuid cast message, and a stored
+request matches the worktree through the `worktree_id` stored beside the record. A native request
+that names a worktree stores it there (`insertWriteRequest` accepts a worktree id once its
+`persistence_worktrees` row exists, see "Worktree rows"), so these reads do find the recovery
+records, open page receipts and open pass work of a worktree's requests, as Postgres does. They
+answer `null` or an empty list only for a worktree none of whose requests holds one, and for a
+request that names no worktree. The statements fix no order inside a probe; the store answers in
+sequence order. A worktree or own-request id that is not a uuid refuses with the uuid cast message, and a stored
 index that is not an integer refuses with the integer cast message. The caller maps a statement
 timeout to `checkpoint_validation_timeout`; the store has none.
+
+`brain.listWorktreeBlockerRequests` and `brain.listOpenPassCheckpointBlockers` (the doctor's checkpoint blocker map) read the same
+requests and are described in [cli-reads-doctor-terminal.md](cli-reads-doctor-terminal.md), "Open-pass blockers".
 
 ## Identity-downgrade read
 

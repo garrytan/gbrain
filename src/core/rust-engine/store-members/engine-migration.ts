@@ -6,10 +6,10 @@
  * rust/docs/store/engine-migration.md.
  */
 import type {
-  EngineMigrationHistory, ManualLinkTransition, MigrationPageColumns, MigrationRows, MigrationTable,
+  EngineMigrationHistory, ManualLinkTransition, MigrationPageColumns, MigrationRederiveState, MigrationRows, MigrationTable,
 } from '../../engine-sql/engine-migration.ts';
 import { MIGRATION_SOURCE_COLUMNS } from '../../engine-sql/engine-migration.ts';
-import type { SourceRecordRow } from '../../engine.ts';
+import type { SourceRecordRow, StoredTimelineRow } from '../../engine.ts';
 import { storeCall, type StoreMember } from './common.ts';
 
 export const readEngineMigrationHistory: StoreMember<[], EngineMigrationHistory> = (brain) =>
@@ -61,6 +61,13 @@ export const readMigrationPageColumns: StoreMember<[slug: string, sourceId: stri
   if (snapshot === null) return null;
   const p = snapshot.page;
   const revision = (r: string | null | undefined) => (r == null ? null : r.toLowerCase());
+  // The page's own timeline rows (no event page) in every state, hidden or not, newest date first then newest id, as the
+  // SQL read's json_agg orders them. `getTimeline` would hide a row a purge marked, and the copy would drop it.
+  const stored: StoredTimelineRow[] = await storeCall({ member: 'readMigrationPageColumns', slug },
+    () => brain.listStoredTimelineRows(sourceId, slug));
+  const raw_timeline = [...stored]
+    .sort((a, b) => (a.date === b.date ? Number(b.id) - Number(a.id) : a.date < b.date ? 1 : -1))
+    .map(r => ({ date: r.date, source: r.source, summary: r.summary, detail: r.detail }));
   return {
     page_kind: p.page_kind ?? null, source_path: p.source_path ?? null, effective_date: p.effective_date ?? null,
     effective_date_source: p.effective_date_source ?? null, import_filename: p.import_filename ?? null,
@@ -68,11 +75,15 @@ export const readMigrationPageColumns: StoreMember<[slug: string, sourceId: stri
     ingested_at: p.ingested_at ?? null,
     // IS NOT DISTINCT FROM: two missing revisions are equal.
     sealed: revision(p.text_projection_revision) === revision(p.knowledge_revision),
+    raw_timeline,
   };
 };
 
 export const listManualLinkTransitions: StoreMember<[slug: string, sourceId: string], ManualLinkTransition[]> = (brain, slug, sourceId) =>
   storeCall({ member: 'listManualLinkTransitions', slug }, () => brain.listManualLinkTransitions(sourceId, slug));
+
+export const readMigrationRederiveState: StoreMember<[], MigrationRederiveState> = (brain) =>
+  storeCall({ member: 'readMigrationRederiveState' }, () => brain.readMigrationRederiveState());
 
 export const countLiveTimelineEntries: StoreMember<[], number> = async (brain) =>
   Number(await storeCall({ member: 'countLiveTimelineEntries' }, () => brain.countLiveTimelineEntries()));

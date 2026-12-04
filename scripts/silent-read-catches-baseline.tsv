@@ -276,12 +276,8 @@ src/commands/migrate-embeddings.ts#executeMigrationFlow	capability_refusal_swall
 src/commands/migrate-embeddings.ts#planMigrationFlow	capability_refusal_swallowed	1
 src/commands/migrate-embeddings.ts#planMigrationFlow	catch_empty	6
 src/commands/migrate-embeddings.ts#runMigrateEmbeddings	catch_empty	1
-src/commands/migrate-engine.ts#copyMigrationFacts	capability_refusal_swallowed	2
-src/commands/migrate-engine.ts#copyMigrationFacts	catch_empty	1
 src/commands/migrate-engine.ts#copyMigrationSimpleTable	capability_refusal_swallowed	2
 src/commands/migrate-engine.ts#copyMigrationSimpleTable	catch_empty	1
-src/commands/migrate-engine.ts#copyMigrationSimpleTable>colsOf	capability_refusal_swallowed	1
-src/commands/migrate-engine.ts#copyMigrationSimpleTable>colsOf	catch_empty	1
 src/commands/migrate-engine.ts#copyPageLinksToTarget	promise_catch_empty	1
 src/commands/migrate-engine.ts#loadManifest	catch_empty	1
 src/commands/migrate-engine.ts#markerRelease<anon@1>	catch_empty	1

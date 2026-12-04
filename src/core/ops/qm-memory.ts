@@ -261,7 +261,7 @@ const memory_write: Operation = {
     source_id: { type: 'string', description: `One of this credential's scope sources: save on its shared ${SCOPE_PAGE_SLUG} page.`, fullSurfaceOnly: true },
   },
   scope: 'write',
-  annotations: { title: 'memory_write (QM memory write)', idempotentHint: true },
+  annotations: { title: 'memory_write (QM memory write)', destructiveHint: false, idempotentHint: true },
   handler: async (ctx, p) => {
     const actor = ctx.remote === false ? null : currentCallerAccess().actor ?? null;
     if (!actor) {
@@ -374,7 +374,7 @@ const memory_propose: Operation = {
     [ACTOR_ARGUMENT]: actorParam,
   },
   scope: 'write',
-  annotations: { title: 'memory_propose (QM proposed write)', idempotentHint: true },
+  annotations: { title: 'memory_propose (QM proposed write)', destructiveHint: false, idempotentHint: true },
   handler: async (ctx, p) => {
     const actor = ctx.remote === false ? null : currentCallerAccess().actor ?? null;
     if (!actor) {

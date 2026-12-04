@@ -303,6 +303,7 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
   private housekeepingOnly = false;
   /** GBRA-156: ends the effect drain where `stop()` would have, before the one-shot shutdown's housekeeping tick. */
   private effectsStop = new AbortController();
+  private effectsPaused = 0;
   /** #6317: the engine the tick's own statements run through (the direct route when the engine has one; consumer-lane.ts). */
   private readonly statements: BrainEngine;
   private routeLogged = false;
@@ -471,7 +472,7 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
     // write queued behind such a head clears it at once instead of waiting out its lease (30 s, or 365 s while publishing).
     const cutoff = this.abandonedReleased || this.opts.oneShot?.waiting() === false ? null : abandonedClaimCutoff(this.engine);
     const spec: IdleProbeSpec = { hostId: this.hostId, excludedRoots: excluded, publishing: publicationConcurrency(this.engine) > 0, retryingTopologies,
-      laneRoots: [...this.laneTasks.keys()], cursor, abandonedBefore: cutoff ? cutoff.toISOString() : null, foregroundPriority: foregroundPriorityOverride() };
+      laneRoots: [...this.laneTasks.keys()], cursor, abandonedBefore: cutoff ? cutoff.toISOString() : null, foregroundPriority: foregroundPriorityOverride(), effectsPaused: this.effectsPaused > 0 };
     const row = await this.phase('idle_probe', async signal => this.probeOn(this.laneInUse || direct ? undefined : await this.acquireIdleLane(signal),
       lane => lane ? this.engine.probeIdleWork(spec, { lane }) : this.engine.probeIdleWork(spec, { signal, direct: consumerOnDirectLane(this.engine) }), signal));
     // A window holding work stays put, so the tick it wakes reads the same rows.
@@ -656,12 +657,12 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
       if (!work && !this.deadOwnersSeen?.length) {
         if (this.active.size > 0) { this.nextDelayMs = this.pollMs; return; }
         this.nextDelayMs = this.backoff();
-        if (!this.maintenanceWorker && Date.now() >= this.nextMaintenance && await this.upkeepAllowed()) {
+        if (!this.effectsPaused && !this.maintenanceWorker && Date.now() >= this.nextMaintenance && await this.upkeepAllowed()) {
           this.nextMaintenance = Date.now() + 300_000;
           await this.phase('refresh_roots', signal => refreshManagedFilesystemRoots(this.engine,
             this.engine.kind === 'pglite' ? this.config.database_path : undefined, signal));
           // F4b: idle maintenance also refreshes stale PGLite planner statistics (a no-op on Postgres).
-          this.maintenanceWorker = runCompactionPass(this.engine, { hostId: this.hostId, notice: this.opts.drainNotice }).then(yieldToEventLoop).then(() => maybeRefreshPlannerStats(this.engine, 'idle'))
+          if (!this.stopping && !this.effectsPaused) this.maintenanceWorker = runCompactionPass(this.engine, { hostId: this.hostId, notice: this.opts.drainNotice }).then(yieldToEventLoop).then(() => maybeRefreshPlannerStats(this.engine, 'idle'))
             .then(yieldToEventLoop).then(() => runMemoryProposalUpkeep(this.engine).catch(error => this.report(error)))
             .catch(error => this.report(error)).finally(() => { this.maintenanceWorker = undefined; });
         }
@@ -689,11 +690,11 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
     }
     if (this.stopping) return;
     if (scan) this.scanTopologies();
-    if (!this.effectsWorker && !this.housekeepingOnly) this.effectsWorker = this.drainEffects().catch(error => this.report(error))
+    if (!this.effectsWorker && !this.housekeepingOnly && !this.effectsPaused) this.effectsWorker = this.drainEffects().catch(error => this.report(error))
       .finally(() => { this.effectsWorker = undefined; });
     // Queue upkeep also follows publication volume, like autovacuum's scale
     // factor, so a busy owner never plans against a much smaller queue.
-    if (upkeep && !this.maintenanceWorker && (Date.now() >= this.nextMaintenance || this.publishedSinceMaintenance >= this.maintenanceVolume)) {
+    if (upkeep && !this.effectsPaused && !this.maintenanceWorker && (Date.now() >= this.nextMaintenance || this.publishedSinceMaintenance >= this.maintenanceVolume)) {
       this.nextMaintenance = Date.now() + 60_000;
       this.publishedSinceMaintenance = 0;
       this.maintenanceWorker = runCompactionPass(this.engine, { hostId: this.hostId, notice: this.opts.drainNotice })
@@ -1372,6 +1373,20 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
         if (!transientDatabaseFailure(error) || Date.now() >= deadline) return;
       }
       await new Promise(resolve => setTimeout(resolve, Math.min(2000, 250 * 2 ** attempt)));
+    }
+  }
+  /** Pause background effects and upkeep during post-import maintenance on a non-resident consumer. */
+  async withBackgroundEffectsPaused<T>(fn: () => Promise<T>): Promise<T> {
+    this.effectsPaused++;
+    this.effectsStop.abort();
+    await Promise.all([this.effectsWorker, this.maintenanceWorker]);
+    try { return await fn(); }
+    finally {
+      this.effectsPaused--;
+      if (this.effectsPaused === 0 && !this.stopping && !this.housekeepingOnly) {
+        this.effectsStop = new AbortController();
+        this.schedule(0);
+      }
     }
   }
   /** Mandatory barrier: engine.close must be sequenced AFTER this promise. */

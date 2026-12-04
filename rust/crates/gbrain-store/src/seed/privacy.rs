@@ -330,6 +330,7 @@ fn import_guest_promotion(tx: &mut dyn KvWrite, row: &Row, _: &mut Losses) -> Re
         promoted_by_id: row.req("promoted_by_id")?,
         promoted_at_us: row.req_ts("promoted_at")?,
         request_id: row.value("request_id").map(str::to_owned),
+        holder_unproven: false,
     };
     let (source, slug) = (row.req("target_source_id")?, row.req("target_slug")?);
     Ok(stored(crate::guest_promotions::seed_promotion(

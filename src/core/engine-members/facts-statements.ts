@@ -31,6 +31,7 @@ import type * as OriginHoldsSql from '../engine-sql/origin-holds.ts';
 import type * as RetentionPurgeSql from '../engine-sql/retention-purge.ts';
 import type * as PagePurgeJournalSql from '../engine-sql/page-purge-journal.ts';
 import type * as PagePurgeSql from '../engine-sql/page-purge.ts';
+import type { PagePurgeTombstoneScope } from '../engine-sql/page-purge.ts';
 import type * as PagePurgeSweepSql from '../engine-sql/page-purge-sweep.ts';
 import type * as PurgeReceiptSql from '../engine-sql/purge-receipt.ts';
 import type * as PurgeStoresSql from '../engine-sql/purge-stores.ts';
@@ -304,7 +305,7 @@ export interface FactsStatementMembers {
   /** The page tombstones of one source, or of every source for null, newest first, up to `limit`. Reads page_purges. */
   listPagePurgeRows(sourceId: string | null, limit: number): Promise<PagePurgeSql.PagePurgeListRow[]>;
   /** Removes the source's page tombstones under the slug; each one's request id (null for none). Writes page_purges; run it in a transaction that holds `lockSourceRow`. */
-  deletePagePurgeTombstones(sourceId: string, slug: string): Promise<Array<string | null>>;
+  deletePagePurgeTombstones(sourceId: string, slug: string, scope?: PagePurgeTombstoneScope): Promise<Array<string | null>>;
   /** Removes the source's fact tombstones of these purge requests; how many. Writes fact_purges. */
   deleteFactPurgesByRequests(sourceId: string, requestIds: readonly string[]): Promise<number>;
   /** Removes the source's take tombstones of these purge requests; how many. Writes take_purges. */
@@ -703,6 +704,8 @@ export interface FactsStatementMembers {
   listLexicalContestCandidates(opts: { sourceId: string; entitySlug: string; kind: string; visibility: string; pageSlug?: string; writer: import('../trust/tier.ts').TrustTier }): Promise<Array<{ id: number; fact: string; trust_tier: string }>>;
   /** Of `ids`, the facts held on, derived from, or saved by a backstop naming a page of one of `pageTypes` (search/transcript-quote.ts). */
   listFactsFromQuotedPages(opts: Parameters<typeof FactsTrustSql.listFactsFromQuotedPages>[1]): Promise<number[]>;
+  /** Each page of one of `pageTypes` a fact of `ids` was taken from, with whether the page changed after the fact was saved (search/transcript-quote.ts). */
+  listFactQuotedPageMatches(opts: Parameters<typeof FactsTrustSql.listFactQuotedPageMatches>[1]): Promise<FactsTrustSql.FactQuotedPageMatch[]>;
   /** Of `ids`, the facts whose stored tier ranks at or above `floor`. */
   listOwnerTierFacts(opts: { ids: readonly number[]; floor: import('../trust/tier.ts').TrustTier }): Promise<number[]>;
   /** The active non-world copy of a claim that a world write would restate, more trusted than the writer, when no active world copy exists. */

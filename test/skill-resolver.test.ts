@@ -1680,7 +1680,7 @@ describe('OpenClaw compact block, hub references and short-turn recall (ranker v
       { id: 'do', name: 'do', description: 'Run do workflow' },
       { id: 'the-in', name: 'the-in', description: 'Run compound stopword workflow' },
       { id: 'ns:alpha', name: 'beta', description: 'Namespaced skill with distinct id and name' },
-      ...Array.from({ length: 500 }, (_, i) => ({ id: `filler-skill-${i}`, name: `filler-skill-${i}`, description: `Routine filler skill number ${i} for catalog sizing` })),
+      ...Array.from({ length: 500 }, (_, i) => ({ id: `filler-skill-${i}`, name: `filler-skill-${i}`, description: `Routine filler skill number ${i} for catalog sizing` })), // pregate-literal: LARGE_CATALOG_SKILLS=500 500-skill catalog sizing fixture for O(log N) selector lookup
     ]);
     for (const [msg, want] of [['skills do', 'do'], ['use "$do" now', 'do'], ['run the-in please', 'the-in'], ['invoke $ns:alpha', 'ns:alpha'], ['/ns:alpha', 'ns:alpha']] as const) {
       const rSel = await resolveSkills({ message: msg, harness: 'openclaw', top_k: 3, min_match_strength: 'description' }, { home, catalogs: ['sel11'] });

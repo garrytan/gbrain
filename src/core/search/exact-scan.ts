@@ -34,7 +34,7 @@ import type { BrainEngine } from '../engine.ts';
 import type { TrustTier } from '../trust/tier.ts';
 import { quarantineFilterFragment } from '../quarantine.ts';
 import { privatePagesFilterForCaller } from './private-visibility.ts';
-import { pageEligibleSql } from '../eligibility/sql.ts';
+import { pageEligibleSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 import { buildHardExcludeClause } from './sql-ranking.ts';
 import { escapeLikePattern } from './sql-ranking.ts';
 import { isStatementTimeoutError } from '../retry-matcher.ts';
@@ -128,6 +128,7 @@ export function buildExactBatchStatement(opts: ExactScanOpts, after: number, bat
   const pageFilters: string[] = [
     'p.id > ' + afterP + '::int',
     'p.deleted_at IS NULL',
+    rederiveHiddenSql('pages', 'p'),
     'NOT s.archived',
     quarantineFilterFragment('p'),
     "NOT (COALESCE(p.frontmatter, '{}'::jsonb) ? 'pinned_question')",

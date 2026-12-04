@@ -106,6 +106,13 @@ export const listFactsFromQuotedPages: Member<'listFactsFromQuotedPages'> = (bra
   storeCall({ member: 'listFactsFromQuotedPages' }, () => brain.listFactsFromQuotedPages({
     ids: [...new Set(q.ids.map(Number))], pageTypes: [...q.pageTypes], backstop: q.backstop.map(([source, prefix]) => [source, prefix]) }));
 
+export const listFactQuotedPageMatches: Member<'listFactQuotedPageMatches'> = async (brain, q) => {
+  if (!q.ids.length) return [];
+  const rows: Awaited<ReturnType<BrainEngine['listFactQuotedPageMatches']>> = await storeCall({ member: 'listFactQuotedPageMatches' }, () => brain.listFactQuotedPageMatches({
+    ids: [...new Set(q.ids.map(Number))], pageTypes: [...q.pageTypes], backstop: q.backstop.map(([source, prefix]) => [source, prefix]) }));
+  return rows.map(r => ({ id: Number(r.id), page_id: Number(r.page_id), source_id: r.source_id, slug: r.slug, type: r.type, changed: r.changed === true }));
+};
+
 export const listOwnerTierFacts: Member<'listOwnerTierFacts'> = async (brain, q) => {
   if (!q.ids.length) return [];
   assertOwnerTierFloor(q.floor);

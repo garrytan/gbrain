@@ -118,10 +118,17 @@ written by `brain.bumpPageRetrievals`. A hard delete drops the page's record in 
   that arrived after the soft delete stays. The same scrub (`scrub_purged_slugs`, `page_ops.rs`) also removes the
   gazetteer entries (`mention_state::scrub_purged_entries`), the volunteer log (`volunteer_events::scrub_purged_slugs`)
   and the retrieval logs, ratings and weights (`retrieval_feedback::scrub_purged_slugs`) that name the slug, and the
-  slug's secret store occurrences (`secret_store::purge_for_deleted_pages`). The single `deletePage` runs none of this:
-  it removes the page and its versions and nothing else (`pages.rs` `delete_page`), so it keeps the holds and every
-  one of these rows, as PGLite's plain `DELETE FROM pages` does. Core-edit notices, which PGLite scrubs, this scrub does
-  not touch.
+  slug's secret store occurrences (`secret_store::purge_for_deleted_pages`). The single `deletePage` (`pages.rs`
+  `delete_page`, which calls `remove_page`) runs none of this slug-keyed scrub. It does remove what hangs off the page by
+  id, as PGLite's `ON DELETE CASCADE` does: the versions, chunks and their vectors, the search timeline, links, timeline
+  entries and event projections (`pages::remove_page`), and the page-id rows `cascade::remove_page_rows` lists (takes and
+  their evidence, guest marks and promotions, raw files, extraction state, the page's mention state and the page's
+  retrieval timestamp (`page_ops/retrievals.rs`), among others). What it keeps is what PGLite's plain
+  `DELETE FROM pages` keeps: the write-gate holds and their receipts, and every row filed under the slug rather than the
+  page id (eval candidates, retrieval logs, ratings and weights, take proposals, open loops, page and slug aliases, rename
+  history, the volunteer log and gazetteer entries). A secret store occurrence stays with its page link cleared
+  (`ON DELETE SET NULL`, `secret_store::remove_page_rows`). Core-edit notices, which PGLite scrubs, this scrub does not
+  touch.
 
 ## The purgeDeletedPages holds
 

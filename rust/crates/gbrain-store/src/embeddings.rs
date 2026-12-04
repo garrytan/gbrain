@@ -30,6 +30,7 @@ use crate::chunks::{
     ChunkRecord, EmbedState, SegmentView, chunk_rows, read_chunks, read_segment_view,
 };
 use crate::error::{STORE_CORRUPT, StoreError};
+use crate::generations::needs_rederive::page_marked;
 use crate::kv::{KvRead, KvWrite, scan_prefix};
 use crate::pages::{PageRecord, all_pages, read_page};
 use crate::sources::{DEFAULT_SOURCE, read_source};
@@ -1180,7 +1181,10 @@ impl Store {
                 continue;
             }
             for chunk in ctx.visible() {
-                if !wanted.contains(&chunk.id) || !chunk.embed.has_vector() {
+                if !wanted.contains(&chunk.id)
+                    || !chunk.embed.has_vector()
+                    || page_marked(&*read, chunk.page_id)?
+                {
                     continue;
                 }
                 if let Some(stored) = read_chunk_vector(&*read, chunk.page_id, chunk.chunk_index)? {
@@ -1210,7 +1214,10 @@ impl Store {
                 continue;
             }
             for chunk in ctx.visible() {
-                if !wanted.contains(&chunk.id) || !chunk.embed.has_vector() {
+                if !wanted.contains(&chunk.id)
+                    || !chunk.embed.has_vector()
+                    || page_marked(&*read, chunk.page_id)?
+                {
                     continue;
                 }
                 if let Some(stored) = read_chunk_vector(&*read, chunk.page_id, chunk.chunk_index)? {
@@ -1245,7 +1252,7 @@ impl Store {
             };
             let sealed =
                 page.text_projection_revision.as_deref() == Some(page.knowledge_revision.as_str());
-            if !options.include_unsealed && !sealed {
+            if !options.include_unsealed && (!sealed || page_marked(&*read, page.id)?) {
                 continue;
             }
             for row in chunk_rows(&*read, &page, true, options.include_unsealed)? {

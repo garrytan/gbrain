@@ -130,8 +130,8 @@ pub(crate) use fence::jsonb_time;
 pub use fence::{FactRestore, FactSourcePrefix, FenceContext, FenceTarget};
 pub use fence_overlay::{FenceOverlayIncomingRow, FenceOverlayInput, FenceRowKey};
 pub use held_cells::{HeldFenceCellKey, HeldFenceCellsInput, HeldFenceMember};
-pub use page_purges::PagePurgeUpsert;
 pub(crate) use page_purges::has_page_purges;
+pub use page_purges::{PagePurgeScope, PagePurgeUpsert};
 pub use privacy::{LabelledOnly, PrivacyPolicy};
 pub(crate) use privacy::{
     OwnerOnlyCache, access_id, access_readers, caller_version_hidden, chronicle_depth,
@@ -1678,10 +1678,7 @@ pub(crate) fn hidden_by_policy(
     }
 }
 
-/// `rederiveHiddenSql('facts')`: a purge marked the row in `needs_rederive`.
-pub(crate) fn hidden_by_rederive(read: &dyn KvRead, row: &FactRecord) -> Result<bool> {
-    crate::generations::needs_rederive::is_marked(read, "facts", row.id)
-}
+pub(crate) use crate::generations::fact_hidden_by_rederive as hidden_by_rederive;
 
 /// `quarantinedProjectionHiddenSql('facts')`: the row's live page carries a `quarantine` key.
 pub(crate) fn hidden_by_quarantine(read: &dyn KvRead, row: &FactRecord) -> Result<bool> {
@@ -1738,8 +1735,8 @@ impl FactQuery {
         }
         Ok(!hidden_by_deleted_page(read, row)?
             && !hidden_by_policy(read, row, &self.exclude_private, owner_only)?
-            && !(self.eligible
-                && (hidden_by_quarantine(read, row)? || hidden_by_rederive(read, row)?))
+            && !hidden_by_rederive(read, row)?
+            && !(self.eligible && hidden_by_quarantine(read, row)?)
             && trust.admits(read, "facts", row.id, row.tier())?)
     }
 
@@ -2064,8 +2061,8 @@ impl Store {
                 || !visibility_admits(&*read, &q.visibility, &q.widen, &row)?
                 || hidden_by_policy(&*read, &row, &q.exclude_private, &mut owner_only)?
                 || hidden_by_deleted_page(&*read, &row)?
-                || (q.eligible
-                    && (hidden_by_quarantine(&*read, &row)? || hidden_by_rederive(&*read, &row)?))
+                || hidden_by_rederive(&*read, &row)?
+                || (q.eligible && hidden_by_quarantine(&*read, &row)?)
                 || !trust.admits(&*read, "facts", row.id, row.tier())?
             {
                 continue;
@@ -2351,6 +2348,7 @@ impl Store {
                     && row.active(now)
                     && (!q.world_only || row.visibility == "world")
                     && !hidden_by_deleted_page(&*read, &row)?
+                    && !hidden_by_rederive(&*read, &row)?
                     && !hidden_by_policy(&*read, &row, &q.exclude_private, &mut owner_only)?
                 {
                     rows.push(row);

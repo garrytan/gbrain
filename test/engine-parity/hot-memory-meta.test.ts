@@ -114,7 +114,7 @@ describe('hot memory on: the _meta payload of an MCP reply', () => {
 
   parityTest('allow: a flagged fact rides labelled unconfirmed, and the untrusted reader gets each lower-tier fact quoted', {
     rustMultiuserStop: UNBOUND_KEY_STOP(unwritten('people/lea-example')),
-    methods: ['putPage', 'insertAccessToken', 'insertFacts', 'upsertWriteGateReceipt', 'listFactsSince', 'readRowTrustRows', 'listFactsFromQuotedPages', 'listOwnerTierFacts', 'mergeOntologyFact'], timeout: 120_000,
+    methods: ['putPage', 'insertAccessToken', 'insertFacts', 'upsertWriteGateReceipt', 'listFactsSince', 'readRowTrustRows', 'listFactQuotedPageMatches', 'listOwnerTierFacts', 'mergeOntologyFact'], timeout: 120_000,
   }, async (engine) => {
     await put(engine, 'people/lea-example');
     await writerToken(engine, 'tok-hm-allow');

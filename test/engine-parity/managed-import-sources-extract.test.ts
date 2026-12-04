@@ -204,6 +204,19 @@ async function servedImportRefused(arm: ParityArm, f: Fixture, ran: { threw?: { 
   return true;
 }
 
+/**
+ * Known difference, named: an import on a SQL brain (PGLite, Postgres) extracts links right after it, activated or not
+ * (master's behaviour, the summary then carries `linksCreated`). A managed Rust brain does not extract links right after
+ * import; its links appear on the next extract or sync. Nothing else differs between the arms.
+ */
+const extractsRightAfterImport = (arm: ParityArm): boolean => arm.backend !== 'rust';
+/** The summary `runImport` returns for one imported note that names no stored page (so no link is made). */
+const importSummary = (arm: ParityArm) => ({ imported: 1, skipped: 0, errors: 0, chunksCreated: 1, failures: [],
+  ...(extractsRightAfterImport(arm) ? { linksCreated: 0 } : {}) });
+
+const BOB_TO_ALICE = { from_slug: 'notes/bob-example', from_source_id: 'work', to_slug: 'notes/alice-example', to_source_id: 'work', link_type: 'mentions',
+  context: 'See [Alice](alice-example.md). Works at widget-co.', link_source: 'markdown', origin_slug: null, origin_source_id: null, origin_field: null };
+
 const ALICE_STORED = '---\ntype: note\ntitle: Alice Example\n---\n\nWorks at acme-example.\n';
 const readFile = (f: Fixture, rel: string) => readFileSync(join(f.root, rel), 'utf8');
 
@@ -218,7 +231,7 @@ describe('import, sources add and extract on an activated brain', () => {
         await settle(engine, 1);
         const after = await snapshot(engine, f);
         expect({ arm: arm.backend, threw: ran.threw ?? null, returned: ran.returned }).toEqual({ arm: arm.backend, threw: null,
-          returned: { imported: 1, skipped: 0, errors: 0, chunksCreated: 1, failures: [] } });
+          returned: importSummary(arm) });
         expect(JSON.parse(ran.out.slice(ran.out.indexOf('{"status"')))).toMatchObject({ status: 'success', imported: 1, errors: 0, source_id: 'work' });
         expect({ arm: arm.backend, changed: changedKeys(before, after) }).toEqual({ arm: arm.backend, changed: ['commits', 'files', 'pages', 'requests'] });
         expect(after.pages.map((p: { key: string; type: string; title: string }) => [p.key, p.type, p.title])).toEqual([['work:notes/bob-example', 'note', 'Bob Example']]);
@@ -243,7 +256,7 @@ describe('import, sources add and extract on an activated brain', () => {
         await settle(engine, 1);
         const after = await snapshot(engine, f);
         expect({ arm: arm.backend, threw: ran.threw ?? null, returned: ran.returned }).toEqual({ arm: arm.backend, threw: null,
-          returned: { imported: 1, skipped: 0, errors: 0, chunksCreated: 1, failures: [] } });
+          returned: importSummary(arm) });
         expect({ arm: arm.backend, changed: changedKeys(before, after) }).toEqual({ arm: arm.backend, changed: ['commits', 'files', 'pages', 'requests'] });
         expect(readFileSync(join(f.root, 'notes', 'alice-example.md'))).toEqual(Buffer.from(ALICE_STORED));
         expect(Object.keys(after.files).filter(k => !(k in before.files)).sort()).toEqual([]);
@@ -293,16 +306,20 @@ describe('import, sources add and extract on an activated brain', () => {
         await captured(() => runImport(engine, [f.root, '--no-embed', '--json']));
         await settle(engine, 2);
         const before = await snapshot(engine, f);
-        expect(before.links).toEqual([]);
+        // The one link exists before extract runs only where import extracts right after it (see extractsRightAfterImport).
+        expect({ arm: arm.backend, links: before.links }).toEqual({ arm: arm.backend, links: extractsRightAfterImport(arm) ? [BOB_TO_ALICE] : [] });
         const ran = await captured(() => runExtract(engine, ['links', '--source', 'db', '--source-id', 'work']));
         await settle(engine, 2);
         const after = await snapshot(engine, f);
         expect({ arm: arm.backend, threw: ran.threw ?? null }).toEqual({ arm: arm.backend, threw: null });
         expect(ran.out).toContain('Links: created 1 from 2 pages (db source)');
         expect(ran.out).toContain('Done: 1 links, 0 timeline entries from 2 pages');
-        expect({ arm: arm.backend, changed: changedKeys(before, after) }).toEqual({ arm: arm.backend, changed: ['links'] });
-        expect(after.links).toEqual([{ from_slug: 'notes/bob-example', from_source_id: 'work', to_slug: 'notes/alice-example', to_source_id: 'work', link_type: 'mentions',
-          context: 'See [Alice](alice-example.md). Works at widget-co.', link_source: 'markdown', origin_slug: null, origin_source_id: null, origin_field: null }]);
+        expect({ arm: arm.backend, changed: changedKeys(before, after) }).toEqual({ arm: arm.backend, changed: extractsRightAfterImport(arm) ? [] : ['links'] });
+        expect(after.links).toEqual([BOB_TO_ALICE]);
+        // Running it again is a no-op on every arm: still the one link, no other row moves.
+        await captured(() => runExtract(engine, ['links', '--source', 'db', '--source-id', 'work']));
+        await settle(engine, 2);
+        expect({ arm: arm.backend, changed: changedKeys(after, await snapshot(engine, f)) }).toEqual({ arm: arm.backend, changed: [] });
       });
     }
   }, 240_000);

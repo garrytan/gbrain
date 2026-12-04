@@ -11,6 +11,7 @@ use gbrain_store::chunks::{ChunkInput, UpsertChunksOptions};
 use gbrain_store::code_edges::CodeEdgeInput;
 use gbrain_store::facts::InsertFactArgs;
 use gbrain_store::facts::purge::PurgeTargetArgs;
+use gbrain_store::generations::needs_rederive::MarkRederiveArgs;
 use gbrain_store::pages::{PageInput, PutPageOptions};
 use gbrain_store::salience::EmotionalWeightRow;
 use gbrain_store::sources::SourceInput;
@@ -681,6 +682,7 @@ fn a_take_trust_ref_reads_its_page_source_origin_in_jsonb_order_activity_and_qua
     assert_eq!(agent["trust_tier"], "agent_written");
     assert_eq!(agent["active"], true);
     assert_eq!(agent["quarantined"], false);
+    assert_eq!(agent["needs_rederive"], false);
     let keys: Vec<&String> = agent["write_origin"].as_object().unwrap().keys().collect();
     assert_eq!(keys, ["a", "mm", "zz"]);
     let inner: Vec<&String> = agent["write_origin"]["a"]
@@ -703,6 +705,45 @@ fn a_take_trust_ref_reads_its_page_source_origin_in_jsonb_order_activity_and_qua
     assert_eq!(quarantined["write_origin"], Value::Null);
     assert_eq!(b.read_take_trust_ref(987_654_321).unwrap(), None);
     assert_eq!(b.read_take_trust_ref(-1).unwrap(), None);
+    // A mark on the take, or on its page, hides it (`rederiveHiddenSql('takes', ..)`). Each mark is
+    // proved on a take of its own that nothing else has marked, so one cannot stand in for the other.
+    let page_only = page(&b, "other", "people/c-example");
+    let control = page(&b, "other", "people/d-example");
+    add(
+        &b,
+        &[
+            take(page_only, 1, "page marked", json!({})),
+            take(control, 1, "never marked", json!({})),
+        ],
+    );
+    // The ids are read first: a marked take drops out of `list_takes`.
+    let ids = [
+        (p, id),
+        (page_only, take_id(&b, page_only, 1)),
+        (control, take_id(&b, control, 1)),
+    ];
+    let hidden = |take_page: u64| {
+        let id = ids.iter().find(|(page, _)| *page == take_page).unwrap().1;
+        b.read_take_trust_ref(id as i64).unwrap().unwrap()["needs_rederive"].clone()
+    };
+    assert_eq!(hidden(p), false);
+    assert_eq!(hidden(page_only), false);
+    let mark = |table: &str, mark_id: u64| {
+        let mark: MarkRederiveArgs = serde_json::from_value(json!({
+            "table": table, "ids": [mark_id.to_string()], "sourceId": "other",
+            "reason": "purged", "hiddenNow": [],
+        }))
+        .unwrap();
+        b.mark_needs_rederive(&mark).unwrap();
+    };
+    // The take's own mark hides that take and no other.
+    mark("takes", id);
+    assert_eq!(hidden(p), true);
+    assert_eq!(hidden(page_only), false);
+    // The owning page's mark alone hides the take on it: the take itself is never marked.
+    mark("pages", page_only);
+    assert_eq!(hidden(page_only), true);
+    assert_eq!(hidden(control), false);
 }
 
 #[test]

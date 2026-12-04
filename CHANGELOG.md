@@ -10,6 +10,224 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.800.0] - 2026-12-03
+
+**Added a 25-tool `core` MCP memory surface (<5K tokens), switched `gbrain setup codex` to default to `core` instead of `full`, and added a stderr warning when bare `gbrain serve` defaults to `full`.**
+
+<!-- behavior-change: setup_codex_registers_core_gst4934 -->
+
+**Enable 90-day MCP request-log retention and exact Google Contacts identity links by default, and remove the unused brain_first.policy_line flag.**
+
+**`gbrain repair atoms-restore` and `gbrain doctor` no longer time out on brains with thousands of retired atoms.**
+
+<!-- behavior-change: import_extracts_links_gst4895 -->
+**Importing Markdown notes with gbrain import now extracts wikilink and frontmatter graph edges automatically and clears doctor pending link extraction lag.**
+
+**Inferred link extraction now keeps employment and investment edge direction accurate when a note describes a person working at a fund that invested in another company.**
+
+**Every mutating MCP tool now declares an explicit boolean `destructiveHint` annotation so MCP clients can distinguish strictly additive writes from destructive or mixed-mode operations.**
+
+<!-- behavior-change: mcp_destructive_hint_gst4935 -->
+
+**Cross-source derived pages marked for re-derivation after a purge now stay hidden across all read surfaces and survive deletion of the purged input's source.**
+
+<!-- behavior-change: needs_rederive_restricted_role_grant_10924 -->
+
+**Upgrade `@ai-sdk/openai` to 3.0.147 so GPT-6 models preserve `reasoningEffort`, and remove hard-coded old model IDs from eval and skill files.**
+
+<!-- behavior-change: openai_sdk_gpt6_eval_defaults_gst4936 -->
+
+**Fresh PGLite brains now initialize directly from a generated schema snapshot instead of replaying 342 migrations, and interactive human terminals no longer print raw `[AGENT]` or `[SHOW USER]` directive blocks.**
+
+<!-- behavior-change: pglite_fresh_schema_and_tty_agent_blocks_gst4901 -->
+
+**Scope the HTTP behavior-change notice provider-redaction test to the chat-fallback-chain item so release notices that mention OpenAI pass.**
+
+**Standard setup installs now have a passing `gbrain setup verify` command, and `gbrain bootstrap verify` delegates setup-only installs cleanly.**
+
+**Non-owner reads across schema packs, link sources, ontology dimensions, and page history no longer leak private, member-restricted, owner-only, or soft-deleted metadata.**
+
+**The Rust engine now has a one-page plan that says why it exists, how we will know it worked and when to stop, plus a status page that shows how much of the engine works today and that CI keeps up to date.**
+
+### Added
+- Added the `core` MCP tool surface (`verbs ⊂ core ⊂ starter ⊂ full`) containing 25 pure memory tools (7 memory verbs, search, query, page reads and writes, graph traversal, timeline writes and views, conflict checks, correction, identity, conversation mode, salience, and write-request status) with no `request_tools`, skill-management, household, action-policy, or agent-job operations, staying under 5K tokens (3,676 model-visible cl100k tokens and 4,006 full JSON cl100k tokens versus 40,745 on `full`).
+- Added a stderr warning when bare `gbrain serve` falls back to `full` without `--surface`, `GBRAIN_SURFACE`, or `mcp_surface` config, guiding callers to `--surface core` or `gbrain config set mcp_surface core` while keeping stdout strictly JSON-RPC and keeping explicit `--surface full` silent.
+- Routed `gbrain config set|get|unset mcp_surface` to the file plane (`~/.gbrain/config.json`) with surface validation so `gbrain serve` picks up the change on restart.
+
+- A thesis page for the Rust engine with three measured user targets (fast start, many writers at once, small memory) and the conditions that stop the work.
+- A generated status page that counts which engine operations the Rust engine serves, lists the ones that still refuse on common commands, and shows the latest eval result and open must-fix items. `bun run check:rust-engine-status` fails when the page is out of date.
+
+### Changed
+- Changed `gbrain setup codex` and `gbrain bootstrap hooks --harness codex` to default to `serve --surface core` instead of `serve --surface full`, cutting Codex per-turn tool schema overhead by ~90% while preserving core-memory tool-call accuracy; users who want the full catalog on Codex can pin `--surface full` or set `mcp.default_surface_codex full`.
+
+- Default `cycle.purge.mcp_request_log_retention_days` to 90 days so HTTP MCP request logs no longer grow without limit while preserving lifetime rollups in `mcp_request_log_rollup`, the 30-day minimum floor, audit rows forever, and explicit `off` or `0` opt-out.
+- Default `google_contacts.identity_links` to `on` for configured Google Contacts sources using exact email and phone matching only, leaving ambiguous or name-disagreement hits unlinked for owner review and keeping `off` and `--unlink` opt-outs.
+
+### Removed
+- Remove the unused default-off `brain_first.policy_line` setting, its block-rendering and upgrade-rewrite branches, and its reserved config plumbing.
+
+<!-- behavior-change: mcp_request_log_retention_default_90_gst4915 -->
+<!-- behavior-change: google_contacts_identity_links_default_on_gst4915 -->
+
+### Fixed
+- Rewrote `atomRetirementsSql` and its inlined `doctor-derived` queries to eliminate the doubly-nested correlated `EXISTS` replacement check and per-origin nested scans, using direct index probes for small sets and single-atom apply rechecks and set-based materialized JSONB lookup maps for large multi-source scans so `gbrain repair atoms-restore` and `gbrain doctor --only atom_retirements_restorable` stay fast before and after `ANALYZE`, and aligned `retired_at` ordering to `COLLATE "C"` across repair and doctor (#10968, reported by @andreineacsu).
+
+- Directory imports on both keyless and managed brains now run deterministic link and canonical timeline extraction by default with zero model or embedding keys, populating backlinks and graph traversal immediately and reporting extracted link counts in human and JSON summaries.
+- Managed link extraction now guarantees the links_extracted_at stamp clears sub-millisecond updated_at timestamps and watermark skew when deriving freshly imported slugs, and resolves earlier unresolved references across multi-step imports.
+- Plain-directory sync now forwards its extraction setting into directory import so plain-directory sources extract links by default while full Git sync keeps its deferred extraction path.
+- Small-brain doctor extraction lag reporting now uses the actionable stale count from readExtractionLag so attendance-blocked meetings are not misreported as pending link extraction.
+
+- Wikilink, markdown-link, filesystem, and typed NER link extraction now enforce source-and-target role compatibility so organizations never emit `invested_in` or `works_at` edges pointing at people.
+- Verb attachment now locates links by their exact offset, stops at sentence boundaries, recognizes `partner at`, `principal at`, and `associate at` as employment cues, avoids reversing passive `backed by` or `raised from` funding phrases, and leaves relative or appositive investment clauses attached to the fund rather than the person working there.
+- Added synthetic regression tests covering wikilink, markdown-link, filesystem, database, and plain-prose NER extraction for person, fund, and portfolio company notes.
+
+- Added explicit per-operation `destructive` metadata for every mutating operation and derived `annotations.destructiveHint` in MCP tool definitions (and curated write annotations) so strictly additive tools such as `append_page`, `add_tag`, `add_timeline_entry`, `takes_add`, `takes_resolve`, `memory_write`, and `policy_reserve` declare `destructiveHint` as `false` instead of inheriting the MCP `true` default, while destructive deletes, purges, withdrawals, removals, cancellations, overwrites, and mixed-mode tools declare `true`.
+- Kept read-only tools at `readOnlyHint` `true` without `destructiveHint` per the MCP ToolAnnotations specification, matching `idempotentHint`, and added contract tests guaranteeing every mutating operation emits an explicit boolean `destructiveHint` matching its metadata.
+
+- Pages in another source marked `needs_rederive` by `gbrain delete --purge` (whose `deleted_at` remains NULL) are now hidden across keyword, vector, title, exact-scan, and hybrid search, HTTP and MCP read endpoints, `grade_takes` evidence and candidate selection, page listing and lookup, chunks, links, graph traversal, tags, versions, core memory, export, reflex reads, and child facts, takes, and timeline projections across PGLite, Postgres, and the Rust store (#10924).
+- `hideDerivedRows` now records each `needs_rederive` mark under the derived row's own `source_id` (and refreshes `source_id` on conflict) so deleting the purged input's source no longer cascades and un-hides marked pages on surviving sources, while also clearing `query_cache` on trust-propagation and purge-mirror re-marks.
+- `get_raw_data` now returns nothing for a page marked `needs_rederive`, the same as `get_page`. Export and engine migration still copy that page's raw data.
+- Salience scores and the recent-salience list no longer count a take marked `needs_rederive`, on PGLite, Postgres, and the Rust store.
+- Upgrading moves every `needs_rederive` mark that an older release filed under the purged input's source to the source of the row it hides (schema migration 348). Deleting a source and migrating between engines make the same repair, so the hidden row stays hidden.
+- Engine migration keeps each link's origin page and each event timeline row's event page, so a link or event that was hidden on the old engine stays hidden on the new one, and it leaves out links and events whose origin or event page is deleted. It now stops when it cannot read a table's columns instead of skipping that table's rows.
+- Searching for an exact slug finds the live page in another source when the first match is hidden, even when many newer pages share the slug as a prefix.
+- Restricted Postgres `NOBYPASSRLS` read roles fail closed unless granted `SELECT` and a source-scoped policy on `needs_rederive` (added to the `docs/ENGINES.md` RLS recipe).
+
+- Upgrade `@ai-sdk/openai` from 3.0.58 to 3.0.147 (and `@ai-sdk/provider-utils` to 4.0.69) so GPT-6 models are recognized as reasoning models, preserve `reasoningEffort` on the Responses API, and emit `developer` system messages without unsupported `reasoningEffort` warnings.
+- Wire GPT-6 thinking-off rows in `src/core/ai/thinking-off.ts` (`none` for exact undated `gpt-6-luna`, `gpt-6-sol`, and `gpt-6.1-terra`; `low` at the caller's requested output cap for other non-chat GPT-6 models including dated snapshots) and align synopsis budget reservations and sweep previews with `thinkingOffOutputCap`.
+- Replace hard-coded 4.x and 5.2 model IDs in active eval runners, harnesses, and skills with `model-config.ts` defaults (`DEFAULT_ALIASES` and `TIER_DEFAULTS`), use low-effort adaptive thinking headroom for native Anthropic Opus 5.5 judges and classifiers, and regenerate the plugin trees and skills lockfile.
+
+- Fresh PGLite initialization now applies a canonical generated SQL schema snapshot directly at the current schema version rather than replaying 342 historical migrations from version 1, cutting on-disk `initSchema()` time by 46% to 62% with verified catalog, vector-dimension, FTS-language, sequence, and seed parity across all supported profiles.
+- Interactive human terminals now receive plain readable guidance instead of `[AGENT]`, `[/AGENT]`, `[SHOW USER]`, `[/SHOW USER]`, and agent-relay framing across `init`, `post-upgrade`, consent refusals, `advisor`, Google setup, connector auth, and CLI notices while preserving every command, warning, risk, and exit code.
+- Piped invocations, non-TTY callers, agent harnesses running inside a PTY, and callers setting `GBRAIN_AGENT_OUTPUT=1` keep full `[AGENT]` and `[SHOW USER]` blocks unchanged.
+
+- Scoped the `openai` provider-leak check in `test/behavior-change-notice.test.ts` to the `v0.60.68.0` chat-fallback-chain item while preserving full-disclosure checks against leaking configured fallback entries or local chain text.
+
+- Added `gbrain setup verify` (`--json`, `--source <id>`) to verify `gbrain setup` and `gbrain init` brains from any directory including `$HOME`, supporting repo-less write/recall round-trips with probe cleanup, truthful registered `mcp_surface` reporting, MCP wiring smoke tests, and per-turn hook checks. On a thin client (a remote brain) it probes the remote `/health` and skips the local engine, embedding and round-trip checks.
+- Made `gbrain bootstrap verify` delegate setup-only installs without `--workspace` to `gbrain setup verify` while preserving full bootstrap workspace checks and explicit `--workspace $HOME` refusals.
+- Updated `docs/INSTALL.md`, `docs/GBRAIN_VERIFY.md`, and `docs/guides/setup.md` to point standard installs at `gbrain setup verify`.
+
+<!-- behavior-change: setup_verify_command -->
+
+- `schema_review_orphans` and `schema_stats` now filter pages by the caller's visible sources, scopes, and member access instead of leaking private slugs, custom page types, or `owner_only` source counts.
+- `list_link_sources` and `ontology_dimensions` now enforce caller visibility, quarantine eligibility, diary exclusion, and live-page checks so soft-deleted, private, or member-restricted link sources and dimensions never appear to unauthorized callers.
+- `get_versions` now filters out versions of soft-deleted or concurrently purged pages for non-owner callers and fails closed under row-level security scope binding.
+- Added a deterministic seeded privacy-boundary fuzz test covering publish, export, search, graph, and MCP surfaces for non-owner callers.
+
+## [0.60.799.0] - 2026-12-03
+
+**GitHub Actions workflows for fix-wave PR closeout and Rust engine notifications now trigger on same-repo pull requests instead of pull_request_target so they keep running under GitHub's default workflow policy.**
+
+**Plain `bun test` now applies the 60s default timeout automatically and strips inherited Git author and committer environment variables.**
+
+**gbrain doctor now defaults to a concise summary of headline scores, warnings, and failures (--verbose lists all checks), stops penalizing keyless-by-choice brains in brain_score, and fixes skill_currency claiming it runs inside the gbrain repo on global installs.**
+
+<!-- behavior-change: doctor_summary_keyless_score_gst4900 -->
+
+**Take grading now skips deleted, quarantined, and pending-rederive pages and stops endlessly retrying unparseable judge replies.**
+
+**`gbrain setup claude-code` and `gbrain setup codex` now detect whether the target harness CLI binary is installed and report truthfully when it is missing instead of claiming memory works in that harness now.**
+
+<!-- behavior-change: setup_missing_harness_binary_gst4899 -->
+
+**The opt-in skill picker recovers recall on short and group-chat requests with prompt v3, and catalogs over 200 skills now get the 100 ms warm deadline plus OpenClaw resolve timing splits and boot warm-up.**
+
+**Temporal history queries now recognize natural leadership and supplier verb phrasings, stop promoting unrelated facts on directory-prefixed entities, broaden role and correction change cues, and keep unbacked slot tagging aligned after withdrawal filtering.**
+
+**Fix `gbrain sync --repo <path>` on managed brains so unregistered paths fail with an actionable first-try fix instead of ignoring the path and looping on `gbrain sync --source default`.**
+
+<!-- behavior-change: sync_repo_managed_fix_gst4897 -->
+
+**Rust CI checks on a pull request finish sooner: the Linux addon is built once per run and shared, Rust builds reuse a compiler cache, and the PGLite and PostgreSQL shadow tests run side by side.**
+
+### Changed
+- Migrated `.github/workflows/vorflux-notify.yml` from `pull_request_target` to `pull_request` on `closed` events while keeping the same-repository guard, read-only permissions, and zero-checkout behavior, and added reconciliation in the 30-minute digest for closed or merged Rust engine PRs whose immediate notification did not run.
+- Migrated `.github/workflows/fix-wave-closeout.yml` from `pull_request_target` to `pull_request` on `closed` events for merged same-repository PRs and pinned both sparse checkout steps explicitly to `ref: master` so `scripts/fix-wave-closeout.ts` always comes from the default branch.
+- Updated workflow unit tests and release documentation while leaving the fork-facing `.github/workflows/fix-wave-gate.yml` workflow unchanged.
+
+- Plain `gbrain doctor` now prints headline scores, top issues, warnings, and failures with a single count line for passing and informational checks instead of dumping over 300 lines. Pass `--verbose` to list every check, while `--only` and `--json` keep their full output.
+- The doctor `brain_score` check excludes the 35-point embedding component and rescales the four active graph components when embeddings are disabled by choice, so a healthy zero-key setup is no longer warned at 50/100.
+
+- Bumped `PICKER_PROMPT_VERSION` from 2 to 3 and recalibrated `pickerPrompt()` to lead with positive routing for terse commands, bare entity or topic lookups, and direct or group requests while abstaining only on pure acknowledgments, greetings, reactions, casual remarks with no ask, and pure general-knowledge or text-rewording turns.
+- Lowered `LARGE_CATALOG_SKILLS` from 500 to 200 so catalogs with more than 200 skills automatically receive the 100 ms warm deadline (`LARGE_CATALOG_DEADLINE_MS`) across the hook lane, OpenClaw plugin, Pi extension, and doctor reporting.
+- Updated `gbrain-skill-resolver` OpenClaw plugin code to version 16 with warm catalog handles (`openCatalog`), non-blocking background boot warm-up of active catalogs on plugin registration with bounded error handling, and per-turn resolve timing splits (`worker_wait_ms`, `rank_ms`, and `cold`) in `skill-index/logs/openclaw-<date>.jsonl`.
+
+- The Rust engine workflow builds the Linux addon in one job and hands it to every Linux job that needs it, instead of each job building its own.
+- Linux addon builds that miss the addon cache reuse compiled crates through a compiler cache, so they compile less.
+- The shadow seed and follow tests now run as two jobs at the same time, one on PGLite and one on PostgreSQL, instead of one after the other.
+- The macOS addon cache now names the runner image and the macOS SDK, so an image or Xcode update builds the addon again. The macOS snapshot build has its own time limit.
+- The addon hand-off between jobs is kept for seven days. A job re-run after that takes the same addon from the cache, even when the first run's smoke test failed, and a re-run of all jobs replaces the hand-off instead of failing.
+- The compiler cache is optional. When it cannot be downloaded or started, or the `GBRAIN_CI_SCCACHE` repository variable is `off`, the build logs "Compiler cache off" and goes on with plain cargo. Each cache restore and save has its own time limit, and the addon hand-off is uploaded before the caches are saved.
+
+### Fixed
+- Plain `bun test` invocations without `--timeout=60000` now apply `bunfig.toml`'s 60s timeout across every test file in sequential and `--parallel` runs through `test/helpers/default-timeout-preload.ts`, while keeping explicit CLI `--timeout` flags and per-file or per-test overrides intact.
+- Inherited `GIT_AUTHOR_*`, `GIT_COMMITTER_*`, and `EMAIL` environment variables are now scrubbed at test startup in `test/helpers/git-hermetic-preload.ts` and stripped directly in the affected Git fixture helpers (`scripts/contributor-audit-fixture.ts`, `test/db-wins-unimported-gst2579.test.ts`, `test/repair-file-drift-deleted-side-d5.test.ts`, and `test/repair-file-drift-origin-twin-gbra108.test.ts`).
+
+- The `skill_currency` doctor check now reports that it is using bundled skills from the gbrain install when invoked from a global install or outside a repository checkout instead of claiming it is running inside the gbrain repo.
+
+- Take grading and local take listing commands (`gbrain takes list`, `gbrain takes search`, and `gbrain founder scorecard`) now enforce read eligibility so takes on soft-deleted, quarantined, or `needs_rederive` pages are excluded across PGLite, Postgres, and the Rust store (#10923).
+- `grade_takes` now rechecks each take before evidence retrieval, before the judge call, and before an ensemble tiebreaker, so a page deleted or quarantined in the middle of a run never reaches a judge or the verdict cache, and the recheck finds a take even on a page with more than 500 newer takes (#10923).
+- Evidence gathered for a `grade_takes` judge now drops search hits from soft-deleted, quarantined, and `needs_rederive` pages before the evidence block is built, and a page whose state cannot be read loses only its own hits (#10923).
+- The `grade_takes` judge now turns thinking off with an 800-token output cap on models that allow it, and sends native Claude Opus 5.5 and Claude Fable 5 adaptive thinking at low effort with a 4,096-token cap, with the budget check pricing the exact cap each call sends (#10938).
+- Unparseable `grade_takes` judge replies now log `stop_reason` and `output_tokens`, back off across 24, 48, and 96 hours before parking after four failures, and skip paid evidence retrieval while backed off or when the budget is exhausted (#10938).
+- A parked take retries when its claim, judge model, prompt, or judge call options change, parked entries are never dropped from the backoff record, and a run that skips parked takes or cannot read the backoff record reports a warning instead of a clean pass (#10938).
+- Caching a verdict no longer makes `grade_takes` skip the next ungraded take when the work window spans more than one page (#10938).
+
+- Detected the `claude` and `codex` executables on `PATH` and in standard user install directories (`~/.local/bin`, `~/.claude/local`, and `~/.bun/bin`) during `gbrain setup claude-code` and `gbrain setup codex`, ignoring config-only directories created by setup itself.
+- Reported the brain and config writes accurately when the harness binary is absent, printing a `Harness` status line, guiding `Next` to install the harness before opening a session, replacing the misleading wired-and-working copy in `first_run_decisions`, and emitting structured `harness_binary` status in `--json` output.
+
+- Hardened `parsePickerReply()` to recognize clean conversational abstentions (such as replies starting with "No skill" or "None of the skills" that contain no JSON brackets and mention no known skill id) and fenced replies with trailing punctuation as abstentions instead of `parse_failed` fallbacks, while keeping malformed JSON and skill-mentioning text strict.
+
+- Temporal history dimension detection now matches verb phrasings such as running operations for an organization, plural leadership questions, and supplier verb forms without triggering on present-tense or non-temporal queries.
+- Temporal history topic matching now reads the entity-stripped query and trims adjacent entity kind words so queries about project-prefixed or company-prefixed entities no longer promote unrelated facts into tier one while preserving real topic queries.
+- Slot end derivation now recognizes natural role transitions such as taking on a role or starting a new job alongside explicit correction cues such as scratch and in fact while leaving static statements open across pages.
+- Conversation window extraction now remaps unbacked entity indices after purge and withdrawal filtering so surviving unbacked facts keep their slot tags and fuzzy-matched rows never inherit shifted unbacked labels.
+
+- Managed-brain `gbrain sync --repo <path>` now validates the requested path before running managed sync, refusing unregistered directories with `sync_not_applicable` (reason `unregistered_repo`) and a first-try fix (`gbrain sources add` for committed Git repos, or `gbrain import` for plain folders on a default content brain) while redirecting paths that belong to another registered source.
+- `resolveManagedSyncContext` now checks for gbrain-owned content directories before `managedGitTopLevel`, eliminating circular `gbrain sync --source default` fix hints when `default` is a managed content directory.
+- Updated `gbrain --help`, `gbrain sync --help`, `gbrain features`, and sync docs to show `gbrain sources add <id> --path <path>` and `gbrain sync --source <id>` for managed brains.
+
+## [0.60.798.0] - 2026-12-03
+
+**Added preview-first `gbrain identity backfill` and `gbrain facts relink --owner` to mark older Google and iMessage pages and move owner facts safely without re-extracting.**
+
+**Real Git repositories with tracked symlinks, nested skill directories, and multi-thousand-chunk embedding backfills now add, import, and embed cleanly without spurious failures.**
+
+<!-- behavior-change: real_repo_onboarding_fixes -->
+
+**CI test-sharding timing weights are refreshed from the December 2 nightly runs so unit, serial, and end-to-end shards stay balanced.**
+
+**Embedding rate-limit retries now honor standard HTTP Retry-After headers, and loopback digital twins for Google and embedding APIs are available for local end-to-end tests.**
+
+**Managed atom re-extraction no longer retires atoms without a live replacement, and doctor reports the full restorable count.**
+
+### Added
+- Added `gbrain identity backfill --source <id>` to preview and stamp `speaker_owner` on stored Google Mail and iMessage pages where the stored page proves which speaker is the owner. The preview shows eligible counts, skip reasons, sample slugs, zero estimated spend, and a hash that `--apply --expect <hash>` requires. Applying keeps extraction watermarks in place so no paid re-extraction runs, writes git-tracked files through `gbrain git commit-push` (untracked or non-Git Google files atomically in place with `0600`) or the managed writer coordinator, retries `commit_lock_busy` once, and returns structured `fix.argv` recovery commands for `writer_coordinator_required`, `commit_lock_busy`, and pending writes (exit 10).
+- Added `gbrain facts relink --owner --source <id>` to preview and link previously `speaker unknown` conversation facts onto the owner entity once their page carries a trusted `speaker_owner` marker, without calling a model.
+- Added `gbrain facts relink --owner --move-entity --source <id>` with `--apply --expect <hash>` to move active derived conversation facts onto the current owner entity after an owner-page change, paired with a read-only `owner_identity` warning in `gbrain doctor` that reports the flip and prints the preview command.
+
+<!-- public-surface: no-behavior-change: adding internal ./core/cli-options.ts import to the identity CLI dispatch case does not alter any existing command, flag, tool, config key, or exit code -->
+
+- Added strict IP-literal loopback endpoint override helpers (`GBRAIN_GOOGLE_API_BASE_URL` restricted to `http://127.0.0.1` and `http://[::1]` with no userinfo, path, query, or fragment, and quarantined from cwd `.env` files in `src/core/env-trust.ts`) in `src/core/google/base-url.ts`.
+- Added reusable loopback Google Workspace and OpenAI embedding HTTP digital twins with contract validation and headless end-to-end suites under `test/dtu/`.
+
+### Fixed
+- Managed `gbrain sources add`, `reclone`, and worktree manifest verification now hash tracked Git symlinks (`120000`) from their `readlink` target bytes with a domain-separated `symlink:<sha256>` tag (plus `core.symlinks=false` stub parity) and allow verified tracked symlink leaves during staged clone flushes without ever following link targets; symlinked parents, regular files replaced by symlinks, submodules, and non-Git `tree`-scope symlinks still refuse `writer_manifest_unsafe`.
+- Managed directory imports (`gbrain import <dir>`) now skip reserved skill paths (`skills/` at any depth and `skillpack.json`) with a stderr summary and skip paths beneath symlinked parent folders cleanly with exit code 0 instead of counting them as fatal errors, while explicit single-file imports of reserved skill paths still refuse with `skill_bundle_required`.
+- Capped embedding backfills (`gbrain embed --stale --yes` and `--max-usd`) now wait for in-flight reservations to settle, halve multi-input sub-batches when remaining headroom is tight, persist already-paid prefix vectors and settle per-page budgets proportionally when a cap stops mid-batch, include contextual title wrappers and pricing overrides in pre-flight estimates, and explain reservation-ceiling stops transparently in the verdict.
+
+- `embedBatchWithBackoff` and background embedding effects now honor RFC 7231 `Retry-After` response headers (delta-seconds and IMF-fixdate, RFC 850, and asctime HTTP dates) across error cause and AI SDK retry chains before falling back to OpenAI message text or the 60-second default.
+- Credential-bearing Google OAuth and Workspace API requests now reject HTTP redirects instead of following them off-host.
+
+- Managed atom re-extraction now verifies under page locks that every active replacement atom of a live generation has settled and still exists live before retiring an earlier atom, and resumes pending overwrites before pending retirements.
+- Empty rescans after an unrelated source-wide withdrawal and prose edit no longer falsely retire quote-bearing atoms, and intentional withdrawal and rename retirements now stamp `extract-atoms` instead of `managed-reextract` so `gbrain repair atoms-restore` never offers to revive withdrawn or private-renamed claims.
+- Renamed non-private managed pages now publish their new atom generation before retiring atoms under the old slug so a held or failed publication leaves old atoms live.
+- Same-hash re-extractions superseded by a live generation with live replacement atoms are now recognized as replaced instead of restorable duplicates across Postgres, PGLite, and the Rust store.
+- `gbrain doctor` `atom_retirements_restorable` now counts every restorable retirement (both legacy and generation-ledger-recorded) in a single faster query matching `gbrain repair atoms-restore` one-to-one, propagates statement deadlines instead of swallowing them, and flags budget-expired cached results as potentially stale.
+
+### Changed
+- Updated `scripts/test-weights.json`, `scripts/serial-weights.json`, `scripts/e2e-weights.json`, and their `.metadata.json` files from the December 2, 2026 nightly Test (`46834206050`) and full E2E (`46823566957`) runs, reducing unweighted test shares to 0.41% (unit), 0.00% (serial), and 0.68% (E2E) with zero dead entries.
+
 ## [0.60.797.0] - 2026-12-02
 
 **Codex worker sessions that another Codex launched are no longer saved as your own words.**

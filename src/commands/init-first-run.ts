@@ -29,6 +29,7 @@ import { costMatrixSentence, OPENAI_COST_MATRIX_MODELS } from '../core/search/mo
 import type { McpSurface } from '../mcp/surface.ts';
 import { awaitingAnswer } from '../core/telemetry/client.ts';
 import { telemetryEndpoint } from '../core/telemetry/endpoint.ts';
+import { missingHarnessFirstRunLead } from './setup-harness-binary.ts';
 
 export interface InitFirstRunInputs {
   /** The search mode the install-time picker applied and why; absent when `--search-mode` recorded the operator's choice. */
@@ -231,7 +232,11 @@ const WRITEBACK_IN_EFFECT = 'agents save only what you ask them to remember, unt
  * conversation when a job finishes (`opts.reportBack`: published) and the
  * one command that flips it.
  */
-export function setupFirstRunNotices(initNotices: readonly unknown[], harness: string, opts: { reportBack?: boolean } = {}): Notice[] {
+export function setupFirstRunNotices(
+  initNotices: readonly unknown[],
+  harness: string,
+  opts: { reportBack?: boolean; harnessInstalled?: boolean; harnessBinary?: string } = {},
+): Notice[] {
   const bundle = initNotices.find((n): n is Notice => (n as Notice | null)?.code === 'first_run_decisions');
   const matrix = costMatrixSentence(harness === 'Codex' ? OPENAI_COST_MATRIX_MODELS : undefined);
   const decisions = (bundle?.decisions ?? []).filter(d => d.id !== 'harness_wiring')
@@ -249,13 +254,18 @@ export function setupFirstRunNotices(initNotices: readonly unknown[], harness: s
   const reportBack = opts.reportBack
     ? 'Report back (Wakeshift): on. gbrain wakeshift disable turns it off.'
     : 'Report back (Wakeshift): off. gbrain wakeshift enable turns it on.';
+  const missingLead = opts.harnessInstalled === false
+    ? missingHarnessFirstRunLead(harness, opts.harnessBinary ?? (harness === 'Codex' ? 'codex' : 'claude'))
+    : null;
   return [{
     code: 'first_run_decisions',
     kind: 'ask',
-    why: `Setup is complete: the brain is ready and ${harness} is wired, so memory works now. These first-run settings are in effect as listed; none blocks memory or needs a new session to answer. `
+    why: (missingLead
+      ? `${missingLead.why} These first-run settings are in effect as listed; none blocks setup or needs a new session to answer. `
+      : `Setup is complete: the brain is ready and ${harness} is wired, so memory works now. These first-run settings are in effect as listed; none blocks memory or needs a new session to answer. `)
       + 'Relay them once, in the reply that reports this install, as the current settings and how to change them; do not hold the install open or end it waiting on an answer. '
       + 'When the user picks an option, run its command. Automatic saving (`writeback`) is separate from setup\'s capture decision (Stop/SessionEnd hooks); while unanswered it comes back in a later session until the user answers or mutes it.',
-    user_message: `gbrain is set up and ${harness} is wired, so memory works now.${inEffect.length ? ` In effect: ${inEffect.join('; ')}.` : ''} ${reportBack}${upkeep ? ` ${upkeep.question}` : ''}${archive ? ` ${archive.question}` : ''}${searchMode ? ` ${matrix}` : ''}${telemetry ? ` ${TELEMETRY_LINE}` : ''} Nothing needs an answer now; tell me any time if you want to change any of these, and I'll apply it.`,
+    user_message: `${missingLead ? missingLead.userLead : `gbrain is set up and ${harness} is wired, so memory works now.`}${inEffect.length ? ` In effect: ${inEffect.join('; ')}.` : ''} ${reportBack}${upkeep ? ` ${upkeep.question}` : ''}${archive ? ` ${archive.question}` : ''}${searchMode ? ` ${matrix}` : ''}${telemetry ? ` ${TELEMETRY_LINE}` : ''} Nothing needs an answer now; tell me any time if you want to change any of these, and I'll apply it.`,
     decisions,
   }];
 }

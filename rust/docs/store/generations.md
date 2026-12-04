@@ -142,3 +142,8 @@ marked row: the fact reads with a read eligibility, the fact pool, the saved-fac
 `findTrajectory`, `listContestedProposalPairs`, `factReadableUnder`, the take and timeline reads with a read
 eligibility, `listLiveTakesByIds`, and `getVersions` (a marked page shows no version). `pageAwaitsRederive` reads it.
 A source delete removes the source's rows.
+
+A mark is filed under its derived row's own source. A store written by a build before this merge can hold a mark
+filed under the purged input's source instead. That is never visible: a source delete and the migration export look
+up the row's owner first (a delete moves such a mark to the row's source instead of removing it). The old mark is not
+rewritten. If its row is deleted, at most an orphan mark stays, and it hides nothing because row ids are not reused.

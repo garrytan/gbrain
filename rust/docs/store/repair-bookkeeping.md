@@ -168,7 +168,7 @@ empty `source_path` that SQL's `IS NOT NULL` keeps.
 | `listLegacyOriginPairs(sourceId, prefix, limit)` | each live page whose path is `prefix` plus another live page's path, by the legacy id then the other's (the SQL now orders under its `LIMIT`) |
 | `listLiveOriginPages(sourceId, paths)` | live pages recording any of `paths`, by id |
 | `countLiveFileBackedPages(sourceId, { nonBlank? })` | live pages recording a `source_path`; with `nonBlank`, one that is not empty after trimming spaces |
-| `listRepairScanPages(sourceId, q)` | the page rows the ghost-pages and legacy-twins scans read, by id: `{ afterId, limit }` live pages after an id, `legacy: true` only those with a blank origin and no `database_only_reason`; `{ slugs }` live pages at the slugs with a non-blank origin; `{ ids }` pages in any state, with `deleted` set. Each row carries the revision, content hash, origin, the revision's write request id and `updated_ms` |
+| `listRepairScanPages(sourceId, q)` | the page rows the ghost-pages and legacy-twins scans read (no TypeScript calls it yet; both still read through `executeRaw`), by id: `{ afterId, limit }` live pages after an id, `legacy: true` only those with a blank origin and no `database_only_reason`; `{ slugs }` live pages at the slugs with a non-blank origin; `{ ids }` pages in any state, with `deleted` set. Each row carries the revision, content hash, origin, the revision's write request id and `updated_ms` |
 | `listTwinMergeLosers(survivorId, twinId)` | what merging the twin into the survivor would land on: each moving link and link transition (an endpoint or origin on the twin, not an edge between the two) whose key, with the twin mapped to the survivor, another row already holds (a moving row only when its id is lower), with whether every such row says the same thing; each twin timeline entry whose date, summary and source the survivor holds with another detail; each twin raw-data source the survivor holds with other data. Ids ascend; raw sources sort in byte order |
 | `listFileTombstones(sourceId, { before, limit })` | the tombstones `gbrain repair uncommitted-deletions` reads: soft-deleted pages recording a `source_path` that is not empty after trimming spaces, below page id `before` (all when null), by id descending, at most `limit`. `deleted_at` is ISO 8601 cut to milliseconds, as the SQL engines' `Date` is. `by_sync` is the SQL's `syncDeleteOrigin`: the page's `sync-delete-tombstone` record names its current `deleted_at` (a record time that does not parse is refused, as the SQL's cast refuses it), or a committed, uncompacted `managed_sync_delete` receipt of the same page and slug completed at or after it |
 
@@ -188,15 +188,16 @@ as the SQL filters its rows (`repair_fence_scans.rs`).
 A segmented page has no compiled truth on any engine, so an atom whose source page is segmented
 counts as `origin_unread` everywhere.
 
-On Rust, the origin-twins plan reads the source's owner binding, then groups live pages by origin. The store
-refuses a second live page per exact origin (`pages_live_origin_key` is always present), so a group on Rust is a
-pair of spellings of one file (case, or a legacy scope prefix). The kind previews and applies in both modes. Merge
-mode runs the twin merge (`mergeTwinInto`) on the engine's transaction: every statement is a typed member, the four
-fact rekey members (`listRekeyLosers`, `repointSupersededToKept`, `clearOntologySlots`, `deleteRekeyLosers`, which
-`dropRekeyDuplicates` calls between the page-children move and the fact move, `store-members/ontology-repair.ts`)
-among them. The verdict reads each claimant through `listOriginClaimants` (below) and the pair's revisions through
-`listRepairScanPages`; `droppedFrontmatter` reads both pages' frontmatter with `getPage`
-(`test/engine-parity/repair-twin-merge.test.ts`, equal on all 3 engines). The merge's moves are all served:
+The origin-twins repair does not run on a Rust brain yet. `gbrain repair origin-twins` (`src/core/repair/origin-twins.ts`)
+plans and applies through `executeRaw`, and the twin merge it calls (`mergeTwinInto`,
+`src/core/persistence/twin-merge.ts`, shared with the legacy-twins and moved-pages repairs) also runs raw SQL; this
+engine refuses `executeRaw`. No TypeScript calls the typed members below, and no engine-parity test covers the Rust twin
+merge. On the store side, `pages_live_origin_key` is always present, so a live origin has at most one page and a twin
+group is a pair of spellings of one file (case, or a legacy scope prefix).
+
+The store has a typed member for each statement of the merge: the four fact rekey members (`listRekeyLosers`,
+`repointSupersededToKept`, `clearOntologySlots`, `deleteRekeyLosers`), the claimant and revision reads (`listOriginClaimants`,
+`listRepairScanPages`, both described in this file), and these moves:
 
 | JS member | Store fn (`repair_twin_merge.rs`) | Mirrors |
 | --- | --- | --- |
@@ -217,8 +218,14 @@ The safe-chunks apply re-seals chunks, a B6 writer. Pinned by
 `scans_answer_what_the_sql_filters` and `repair_scan_pages_answer_each_query_shape`.
 
 The ghost-pages and legacy-twins plans stop off the owner host until the worktree binding is
-served. With a binding, ghost-pages previews and applies on Rust; legacy-twins finds its pairs and
-then reads `twinMergeConflicts` (`persistence/twin-merge.ts`) and merges the pair on Rust like the SQL engines (`test/engine-parity/repair-owner-kinds.test.ts`).
+served (see "Kinds that need the owner host"). Past that gate, legacy-twins does not run on Rust
+yet: its scan (`scanLegacyTwins`) and apply recheck (`pairNow`) in `src/core/repair/legacy-twins.ts`,
+and the merge it calls (`twinMergeConflicts` and `mergeTwinInto` in `src/core/persistence/twin-merge.ts`),
+read and write through `executeRaw`, which this engine refuses with `engine_capability_missing`
+(`raw_sql`). The ghost-pages apply stops at its `ghostFileBacked` raw read of `pages` when the
+import record names another revision. The typed members `listRepairScanPages` and
+`listTwinMergeLosers` answer these statements, but no TypeScript calls them yet, and no
+engine-parity test covers either kind on Rust.
 
 ## Repair plan scans
 
@@ -445,8 +452,9 @@ it: the attribution falls back to the host principal when no writer is registere
 `ghost-pages`, `legacy-twins` and `rows-behind` read the source's worktree binding first. With no
 binding, the three engines give the same answer: the first two refuse `not_owner_host`, and
 `rows-behind` previews no rows. The binding is a `persistence_journal` record, which a Rust brain
-does not serve yet, so their owner-host path waits for the batch that serves it. Pinned by
-`test/engine-parity/repair-owner-kinds.test.ts`.
+does not serve yet, so their owner-host path waits for the batch that serves it. No engine-parity
+test pins the Rust answer yet; the SQL engines' refusals are pinned by
+`test/ghost-pages-6696.test.ts` and `test/repair-legacy-twins-6885.test.ts`.
 
 ### Where each owner-host apply stops on Rust
 

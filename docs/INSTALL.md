@@ -136,7 +136,7 @@ gbrain setup claude-code   # Claude Code
 gbrain setup codex         # Codex
 ```
 
-The agent spawns `gbrain serve` as a stdio subprocess against your local brain. Setup registers it behind gbrain's launcher (`<gbrain config dir>/hook-launcher/gbrain-hook`), because both harnesses start a stdio server in the session's directory and a script-mode Bun install would otherwise load that directory's `bunfig.toml` and `.env`; `--no-hooks` registers the server without hooks. `--surface starter --advertise verbs` is what `gbrain setup claude-code` registers (`gbrain setup codex` registers `--surface full`, because Codex does not reload its tool list): the daily-driver set (49 ops) stays callable, and the tool list shows the seven memory verbs ([MEMORY_VERBS v1](protocol/MEMORY_VERBS_v1.md)) plus `request_tools`, which lists the other tools, returns any tool's full schema and reaches a left-out one. Drop `--advertise verbs` to list the whole starter set, or register `--surface full` (every operation) or `--surface verbs` (only the seven verbs, nothing else callable). Full walkthrough (both this local path and connecting to a remote brain), plus the brain-first protocol to paste into `CLAUDE.md` / `AGENTS.md`: **[Give your coding agent a memory](tutorials/connect-coding-agent.md)**.
+The agent spawns `gbrain serve` behind gbrain's launcher (`<gbrain config dir>/hook-launcher/gbrain-hook`) so the session directory's `bunfig.toml` and `.env` never load (`--no-hooks` skips hooks). `gbrain setup claude-code` registers `--surface starter --advertise verbs` (seven memory verbs plus `correct` and `request_tools`); `gbrain setup codex` registers `--surface core` (25 pure memory tools, <5K tokens) because Codex does not reload its tool list. Pass `--surface full` for every operation or `--surface verbs` for the seven verbs ([MEMORY_VERBS v1](protocol/MEMORY_VERBS_v1.md)). Full walkthrough: **[Give your coding agent a memory](tutorials/connect-coding-agent.md)**.
 
 ## 3. MCP server (any MCP client)
 
@@ -195,22 +195,19 @@ Useful for: team mounts, brain-as-a-service deployments, dev machines without di
 ## Verifying the install
 
 ```bash
-gbrain bootstrap verify           # the whole install contract; exits non-zero on failure
+gbrain setup verify               # brain, write/recall round-trip, surface, wiring and hook; exits non-zero on failure
 gbrain doctor --json              # full health check
 gbrain models                     # which AI models are configured for what
 gbrain models doctor              # 1-token probe per configured model
 ```
 
-If anything's yellow, `gbrain doctor` names the fix command in the message. Most issues are missing API keys or stale schema (`gbrain upgrade --force-schema`). For the manual check-by-check runbook, see [docs/GBRAIN_VERIFY.md](GBRAIN_VERIFY.md).
+Full identity workspaces (`gbrain bootstrap`) use `gbrain bootstrap verify`. On a thin client (a remote brain) `gbrain setup verify` probes the remote `/health` and skips the local engine, embedding and round-trip checks. If anything's yellow, `gbrain doctor` names the fix command; see [docs/GBRAIN_VERIFY.md](GBRAIN_VERIFY.md) for manual checks.
 
 ## Troubleshooting
 
 ### PGLite crashes at startup (`RuntimeError: Aborted()`)
 
-This crash (typically first seen after a macOS upgrade) is **not** a
-macOS/WASM incompatibility — an unclean shutdown tore the data dir's
-write-ahead log, and every subsequent open fails WAL replay. The short
-version of the recovery ladder:
+This crash (often after a macOS upgrade) is **not** a macOS/WASM incompatibility — an unclean shutdown tore the data dir's WAL and replay fails. Recovery ladder:
 
 1. **Auto-repair (default):** run any gbrain command — gbrain detects the
    abort, resets the WAL in place (data preserved, backup kept), and

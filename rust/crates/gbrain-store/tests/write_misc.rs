@@ -253,3 +253,22 @@ fn a_synopsis_frontmatter_override_is_a_live_default_page_naming_the_tier() {
     store.set_source_archived("default", true).unwrap();
     assert!(!store.has_synopsis_frontmatter_override().unwrap());
 }
+
+#[test]
+fn renaming_a_source_to_a_name_another_source_has_is_refused_and_changes_nothing() {
+    let dir = TempDir::new("write-misc-rename-duplicate");
+    let store = open(&dir);
+    source(&store, "alpha", json!({}));
+    source(&store, "beta", json!({}));
+    let name_of = |id: &str| store.get_source(id).unwrap().unwrap().name;
+    let refused = store.rename_source("beta", "alpha").unwrap_err();
+    assert_eq!(refused.code, "constraint_violation");
+    assert_eq!(name_of("beta").as_deref(), Some("beta"));
+    assert_eq!(name_of("alpha").as_deref(), Some("alpha"));
+    assert!(
+        store.rename_source("beta", "beta").unwrap(),
+        "a source keeps its own name"
+    );
+    assert!(store.rename_source("beta", "gamma").unwrap());
+    assert_eq!(name_of("beta").as_deref(), Some("gamma"));
+}

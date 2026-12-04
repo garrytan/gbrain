@@ -63,6 +63,8 @@ const EXEMPT = {
   'src/core/extract-timeline-from-meetings.ts': 'writes meeting timeline rows on entity pages; page text is unchanged',
   'src/core/facts/conversation-publication.ts': 'writes database-only conversation fact rows; page text is unchanged',
   'src/core/facts/conversation-relink.ts': 'sets entity_slug on database-only conversation fact rows; page text is unchanged',
+  'src/core/facts/owner-relink.ts': 'sets entity_slug and context on database-only conversation fact rows for owner relink or approved owner-entity moves; page text is unchanged',
+  'src/core/identity/speaker-backfill.ts': 'stamps speaker_owner frontmatter on preview-approved connector-owned Google or iMessage pages; skips core pages (fm.core) and connectors never set core marking',
   'src/core/cycle/extract-facts.ts': 'fence reconcile and deleted-page expiry write fact rows only; page text is unchanged',
   'src/core/cycle/extract-takes.ts': 'takes reextract writes take rows only; page text is unchanged',
   'src/core/persistence/upload-streamed.ts': 'an upload over the single-string ceiling refuses when the page is or would become always-loaded core (the guard renders it whole); smaller uploads go through preparePageMutation',

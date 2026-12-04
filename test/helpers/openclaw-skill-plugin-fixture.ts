@@ -160,7 +160,7 @@ let assertActiveCalls = 0;
 export const h = {};
 m.register({ on: (e, f) => { h[e] = f; } });
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-await sleep(500);
+await sleep(500); // pregate-literal: LARGE_CATALOG_SKILLS=500 worker startup wait in ms, unrelated to catalog threshold
 export const out = [];
 export const logLineCount = () => { try { return readdirSync(process.env.DRIVE_LOG_DIR).filter((f) => f.startsWith('openclaw-')).reduce((n, f) => n + readFileSync(join(process.env.DRIVE_LOG_DIR, f), 'utf8').split('\n').filter(Boolean).length, 0); } catch { return 0; } };
 export const waitForLogLines = async (n) => { const deadline = Date.now() + 30_000; while (logLineCount() < n && Date.now() < deadline) await sleep(20); };

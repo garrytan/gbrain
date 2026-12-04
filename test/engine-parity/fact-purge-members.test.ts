@@ -504,9 +504,10 @@ describe('engine parity: the fact purge transaction members', () => {
     expect(before.awaits).toEqual({ derived: false, kept: false, missing: false });
     expect(before.versions).toBe(1);
     expect(after.facts).toEqual(['kept fact', 'purged input']);
-    expect(after.factsNoPolicy).toEqual(['derived fact', 'kept fact', 'purged input']);
+    // #10971: a fact or take read with no eligibility policy also applies rederiveHiddenSql, so the marked derived rows are hidden there too.
+    expect(after.factsNoPolicy).toEqual(['kept fact', 'purged input']);
     expect(after.inactiveTakes).toEqual([]);
-    expect(after.inactiveTakesNoPolicy).toEqual(['derived take']);
+    expect(after.inactiveTakesNoPolicy).toEqual([]);
     expect(after.versions).toBe(0);
     expect(after.awaits).toEqual({ derived: true, kept: false, missing: false });
     void keptFact;

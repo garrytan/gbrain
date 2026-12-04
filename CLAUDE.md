@@ -361,9 +361,6 @@ four numeric segments are required first. Historical 3-segment versions
 - `src/core/db.ts`, `src/core/migrate.ts`, `src/core/import-file.ts`,
   `src/commands/reindex-code.ts` — code comments cite the release that
   introduced a feature. Once written, these are historical record.
-- `README.md` — references the latest published feature names by version
-  (e.g. "v0.21.0 Code Cathedral"); update only when the README's marketing
-  copy is intentionally being refreshed, NOT on every micro/patch bump.
 
 **PRs carry no version** ([releases per batch](docs/RELEASING.md#releases-per-batch)):
 /ship writes a `changelog.d` fragment, and the release PR picks the next PATCH

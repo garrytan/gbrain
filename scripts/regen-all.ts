@@ -39,6 +39,7 @@ const BUN_TEST = ['bun', 'test', '--timeout=60000'];
 export const ARTIFACTS: Artifact[] = [
   { name: 'schema (src/schema-embedded)', regen: ['bun', 'run', 'scripts/build-schema.ts'], check: ['bash', 'scripts/check-schema-fresh.sh'] },
   { name: 'schema migrations bundle', regen: ['bun', 'run', 'scripts/build-schema-migrations.ts'], check: ['bash', 'scripts/check-schema-migrations-fresh.sh'] },
+  { name: 'pglite fresh schema snapshot', regen: ['bun', 'run', 'scripts/build-pglite-fresh-schema.ts'], check: ['bash', 'scripts/check-pglite-fresh-schema.sh'] },
   { name: 'behavior-change table (behavior-changes.d)', regen: ['bun', 'scripts/build-behavior-changes.ts'], check: ['bun', 'scripts/build-behavior-changes.ts', '--check'] },
   { name: 'error-code registry docs', regen: ['bun', 'scripts/build-error-codes.ts'], check: ['bun', 'scripts/build-error-codes.ts', '--check'] },
   { name: 'agent operator protocol blocks', regen: ['bun', 'scripts/build-agent-protocol.ts'], check: ['bun', 'scripts/build-agent-protocol.ts', '--check'] },
@@ -55,6 +56,7 @@ export const ARTIFACTS: Artifact[] = [
   { name: 'shadow adapter digests', regen: ['bun', 'scripts/build-adapter-digests.ts'], check: ['bun', 'scripts/build-adapter-digests.ts', '--check'] },
   { name: 'structural suites manifest', regen: ['bun', 'scripts/classify-tests.ts'], check: ['bun', 'scripts/classify-tests.ts', '--check'] },
   { name: 'QM memory-provider contract', regen: ['bun', 'scripts/build-qm-memory-contract.ts'], check: ['bun', 'scripts/build-qm-memory-contract.ts', '--check'] },
+  { name: 'Rust engine status page (docs/designs/rust-engine/status.md)', regen: ['bun', 'scripts/build-rust-engine-status.ts'], check: ['bun', 'scripts/build-rust-engine-status.ts', '--check'] },
   { name: 'llms.txt + llms-full.txt', regen: ['bun', 'run', 'scripts/build-llms.ts'], check: [...BUN_TEST, 'test/build-llms.test.ts'] },
 ];
 

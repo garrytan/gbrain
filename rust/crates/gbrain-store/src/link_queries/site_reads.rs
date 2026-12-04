@@ -20,8 +20,10 @@ use crate::Store;
 use crate::chunk_queries::safe_chunks;
 use crate::chunks::read_chunks;
 use crate::cli_reads::pg_text::is_pg_space;
+use crate::env::iso;
 use crate::error::{Result, StoreError};
 use crate::facts::{PrivacyPolicy, page_hidden};
+use crate::generations::needs_rederive::page_marked;
 use crate::keys;
 use crate::kv::{KvRead, scan_prefix};
 use crate::links::{LinkRecord, in_links, out_links};
@@ -209,7 +211,7 @@ pub(super) fn kept_inbound_links(
     let mut pages = Pages::new(read);
     let mut kept = Vec::new();
     for link in in_links(read, target.id)? {
-        if !not_mentions(&link) {
+        if !not_mentions(&link) || link.touches_marked_page(read)? {
             continue;
         }
         let Some(from) = pages.get(link.from_page_id)? else {
@@ -458,7 +460,7 @@ impl Store {
                 "both" => true,
                 _ => link.from_page_id == root.id,
             };
-            if !wanted {
+            if !wanted || link.touches_marked_page(&*read)? {
                 continue;
             }
             let (Some(from), Some(to)) =
@@ -505,18 +507,20 @@ impl Store {
         Ok(kept_inbound_links(&*read, input)?.len() as u64)
     }
 
-    /// `listLinkEndpointPages`: `[{ slug, source_id, type, knowledge_revision }]`, the live pages of
+    /// `listLinkEndpointPages`: `[{ slug, source_id, type, knowledge_revision, updated_at_iso }]`, the live pages of
     /// `sourceId` named in `slugs` first (by slug), then, for the slugs that are in
     /// `crossSourceSlugs` or have no row there, the live pages of every other source (source order,
     /// then slug). The SQL leaves the row order to the plan.
     pub fn list_link_endpoint_pages(&self, input: &EndpointsInput) -> Result<Vec<Value>> {
         let read = self.read()?;
-        let row = |p: &PageRecord| {
+        // The origin source's rows carry the page's UTC update time (microseconds); another source's carry null.
+        let row = |p: &PageRecord, origin: bool| {
             json!({
                 "slug": p.slug,
                 "source_id": p.source_id,
                 "type": p.page_type,
                 "knowledge_revision": p.knowledge_revision,
+                "updated_at_iso": origin.then(|| iso(p.updated_at_us)),
             })
         };
         let slugs: BTreeSet<&str> = input.slugs.iter().map(String::as_str).collect();
@@ -532,7 +536,7 @@ impl Store {
                 && live(&page)
             {
                 own.insert(slug);
-                out.push(row(&page));
+                out.push(row(&page, true));
             }
         }
         let refs: Vec<&str> = slugs
@@ -551,7 +555,7 @@ impl Store {
                 if let Some(page) = read_page(&*read, &source.id, slug)?
                     && live(&page)
                 {
-                    out.push(row(&page));
+                    out.push(row(&page, false));
                 }
             }
         }
@@ -700,6 +704,7 @@ impl Store {
             for link in out_links(&*read, from.id)? {
                 if link.to_page_id != to.id
                     || link.link_type != ask.link_type
+                    || link.touches_marked_page(&*read)?
                     || !context_matches(&link.context, &ask.context)
                 {
                     continue;
@@ -728,7 +733,7 @@ impl Store {
             let Some(page) = read_page_by_id(&*read, id)? else {
                 continue;
             };
-            if page.compiled_truth.is_null() {
+            if page.compiled_truth.is_null() || page_marked(&*read, page.id)? {
                 continue;
             }
             out.push(json!({

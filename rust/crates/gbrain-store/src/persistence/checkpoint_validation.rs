@@ -3,13 +3,12 @@
 //! rust/docs/store/persistence.md, "Checkpoint validation"): the receipt that blocks a run's checkpoint, the
 //! open work that blocks a pass stamp, and the blocking receipts `sync status` lists.
 //!
-//! Each statement is a `UNION ALL` of index probes keyed on the request's worktree. A request here always
-//! has a null `worktree_id` (an insert that names one refuses), so no request matches a worktree and each
-//! read answers no blocker, as Postgres answers a worktree with no rows. The predicates are still
-//! evaluated over the request records (the worktree and recovery the TypeScript journal members store in
-//! `extra`), so a record that does carry them is judged as the SQL judges it; the unit tests below write
-//! such records directly. The worktree and own-request arguments are checked as their `::uuid` casts check
-//! them.
+//! Each statement is a `UNION ALL` of index probes keyed on the request's worktree. A native request that
+//! names a worktree (an insert accepts one once its `persistence_worktrees` row exists) keeps it in `extra`
+//! with its recovery, and a request that names none matches no worktree, so a worktree with no blocking
+//! request answers no blocker, as Postgres does. The predicates are evaluated over the request records, so
+//! a record that carries a worktree is judged as the SQL judges it; the unit tests below write such records
+//! directly. The worktree and own-request arguments are checked as their `::uuid` casts check them.
 //!
 //! Order. Each probe answers in the order the planner walks its index, which no statement fixes; here a
 //! probe answers in sequence order and the probes follow the statement's `UNION ALL` order, so the first
@@ -50,11 +49,11 @@ pub struct OpenPassWorkSpec {
 const LIST_LIMIT: usize = 20;
 
 /// `r.worktree_id = $1::uuid`.
-fn on_worktree(r: &RequestRecord, worktree: &str) -> bool {
+pub(super) fn on_worktree(r: &RequestRecord, worktree: &str) -> bool {
     json_text(r.extra.get("worktree_id")).is_some_and(|w| w.eq_ignore_ascii_case(worktree))
 }
 
-fn has_recovery(r: &RequestRecord) -> bool {
+pub(super) fn has_recovery(r: &RequestRecord) -> bool {
     !extra_is_null(r, "recovery")
 }
 
@@ -66,7 +65,7 @@ fn is_page_kind(r: &RequestRecord) -> bool {
     )
 }
 
-fn is_open(r: &RequestRecord) -> bool {
+pub(super) fn is_open(r: &RequestRecord) -> bool {
     matches!(r.state.as_str(), "queued" | "running" | "recovering")
 }
 

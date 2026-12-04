@@ -750,10 +750,9 @@ timeout of at least 10 s. The wrapper and its rules:
   (v0.60.426.0). Size the host for (concurrency + 1) × the cap
   ([deployment](docs/guides/minions-deployment.md#per-job-process-isolation---job-isolation-process)).
 
-- **Live sync** (every 15 min): `gbrain sync --repo ~/brain && gbrain embed --stale`
-  — or `gbrain sync --watch` for a continuous loop. Safe on keyless brains:
-  a bare `gbrain embed --stale` exits 0 with a stderr note when embeddings
-  are disabled, so the chain doesn't break.
+- **Live sync** (every 15 min): register once (`gbrain sources add <id> --path ~/brain`),
+  then run `gbrain sync --source <id> && gbrain embed --stale` (or `gbrain sync --watch`).
+  Safe keyless: `gbrain embed --stale` exits 0 with a stderr note when embeddings are off.
 - **Health gate** (daily): `gbrain autopilot --status` — exit 0 fresh (or
   nothing installed), 1 needs attention (stale heartbeat, never ran, or
   paused), 2 the daemon took itself out of rotation. Filesystem-only, so it

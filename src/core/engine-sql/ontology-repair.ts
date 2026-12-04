@@ -27,6 +27,7 @@ export const REKEY_WHERE_SHAPES: readonly string[] = [
   'f.entity_slug = $2',
   'f.source_markdown_slug = $2',
   'f.source_markdown_slug = $3 AND f.expired_at IS NULL',
+  'f.id = ANY($2::bigint[])',
 ];
 export const REKEY_ENTITY_SHAPES: readonly string[] = ['$3::text', 'f.entity_slug', '$2::text'];
 export const REKEY_SMS_SHAPES: readonly string[] = ['f.source_markdown_slug', '$3::text', '$2::text'];

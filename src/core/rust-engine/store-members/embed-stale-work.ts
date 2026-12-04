@@ -10,6 +10,7 @@
  */
 import type { BrainEngine } from '../../engine.ts';
 import type { ContentDriftChunkResult } from '../../engine-sql/embed-stale-work.ts';
+import type { CRMode } from '../../types.ts';
 import { assertStoreSerializedTransactions, refuseMember, storeCall, type StoreMember } from './common.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
@@ -69,6 +70,10 @@ export const listUnembeddedChunkIndexes: Member<'listUnembeddedChunkIndexes'> = 
 };
 
 export const sumEmbedBackfillChars: Member<'sumEmbedBackfillChars'> = async (brain, sourceId, all) => {
-  const row = await storeCall({ member: 'sumEmbedBackfillChars' }, () => brain.sumEmbedBackfillChars(sourceId ?? undefined, all)) as { chunk_chars: number | string; chunkless_chars: number | string };
-  return { chunk_chars: Number(row.chunk_chars), chunkless_chars: Number(row.chunkless_chars) };
+  const row = await storeCall({ member: 'sumEmbedBackfillChars' }, () => brain.sumEmbedBackfillChars(sourceId ?? undefined, all)) as { chunk_chars: number | string; chunkless_chars: number | string; wrapper_pages: Array<{ title: string | null; mode: CRMode; wrappable: number | string }> };
+  return {
+    chunk_chars: Number(row.chunk_chars),
+    chunkless_chars: Number(row.chunkless_chars),
+    wrapper_pages: row.wrapper_pages.map((r) => ({ title: r.title, mode: r.mode, wrappable: Number(r.wrappable) })),
+  };
 };

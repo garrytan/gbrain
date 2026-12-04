@@ -76,13 +76,70 @@ export function activationSuppressedSql(table: EligibilityTable, alias: string):
 }
 
 /**
- * A row a purge hid because one of its derivation inputs was purged
- * (`needs_rederive`, written by facts/derivation-inputs.ts) never surfaces,
- * even on reads that include expired or inactive rows, until a deriver
- * regenerates it.
+ * Fail-closed RLS guard for `needs_rederive`: when row-level security is active
+ * for the current role on `needs_rederive` (a non-owner NOBYPASSRLS role, or an
+ * owner under FORCE ROW LEVEL SECURITY) and no permissive SELECT policy covers
+ * that role, Postgres would otherwise read 0 rows from `needs_rederive` and
+ * fail open on `NOT EXISTS`. Require either RLS inactive or a permissive
+ * SELECT/ALL policy visible to the current role (matching v322's catalog check,
+ * with no SECURITY DEFINER helper).
+ */
+const REDERIVE_READABLE_SQL = `(NOT pg_catalog.row_security_active('needs_rederive') OR EXISTS (SELECT 1 FROM pg_catalog.pg_policy elig_nrpol WHERE elig_nrpol.polrelid = 'needs_rederive'::pg_catalog.regclass AND elig_nrpol.polpermissive AND elig_nrpol.polcmd::text IN ('*', 'r') AND EXISTS (SELECT 1 FROM pg_catalog.unnest(elig_nrpol.polroles) AS elig_nrr(id) WHERE elig_nrr.id = 0::oid OR pg_catalog.pg_has_role(elig_nrr.id, 'USAGE'))))`;
+
+/**
+ * A row marked in `needs_rederive` (written by facts/derivation-inputs.ts on
+ * purge or trust/propagation.ts on cross-source tier lowering) never surfaces
+ * on read surfaces, even on reads that include expired or inactive rows.
+ * Marks fail closed until an explicit rebuild or re-derivation removes or
+ * replaces the row; ordinary `put_page` edits do not clear them.
  */
 export function rederiveHiddenSql(table: EligibilityTable, alias: string): string {
-  return `NOT EXISTS (SELECT 1 FROM needs_rederive elig_nr WHERE elig_nr.derived_table = '${table}' AND elig_nr.derived_id = ${alias}.id::text)`;
+  const unmarked = (relation: EligibilityTable, id: string) =>
+    `NOT EXISTS (SELECT 1 FROM needs_rederive elig_nr WHERE elig_nr.derived_table = '${relation}' AND elig_nr.derived_id = ${id}::text)`;
+  const direct = unmarked(table, `${alias}.id`);
+  if (table === 'pages') return `(${REDERIVE_READABLE_SQL} AND ${direct})`;
+  if (table === 'facts') return `(${REDERIVE_READABLE_SQL} AND ${direct} AND NOT EXISTS (SELECT 1 FROM pages elig_nrp
+    WHERE elig_nrp.source_id = ${alias}.source_id AND elig_nrp.slug = ANY(ARRAY[${alias}.source_markdown_slug, ${alias}.entity_slug])
+      AND EXISTS (SELECT 1 FROM needs_rederive elig_nr WHERE elig_nr.derived_table = 'pages' AND elig_nr.derived_id = elig_nrp.id::text)))`;
+  const ownPage = unmarked('pages', `${alias}.page_id`);
+  return table === 'takes' ? `(${REDERIVE_READABLE_SQL} AND ${direct} AND ${ownPage})`
+    : `(${REDERIVE_READABLE_SQL} AND ${direct} AND ${ownPage} AND (${alias}.event_page_id IS NULL OR ${unmarked('pages', `${alias}.event_page_id`)}))`;
+}
+
+/**
+ * True when page `alias` owns any take row marked in `needs_rederive` (or when
+ * `needs_rederive` is hidden from the current role by RLS with no policy).
+ * Salience reads treat `pages.emotional_weight` as 0 (and `salience_touched_at`
+ * as unset) while any take on the page is marked so neither a stale cached
+ * weight nor an in-flight `recompute_emotional_weight` write can leak a purged
+ * take's signal.
+ */
+export function pageHasMarkedTakeSql(alias: string): string {
+  return `(NOT ${REDERIVE_READABLE_SQL} OR EXISTS (SELECT 1 FROM takes elig_mt JOIN needs_rederive elig_mtnr ON elig_mtnr.derived_table = 'takes' AND elig_mtnr.derived_id = elig_mt.id::text WHERE elig_mt.page_id = ${alias}.id))`;
+}
+
+/**
+ * True when a live page returned by a raw snapshot read (`engine.getPage`) is
+ * hidden by `needs_rederive`. Uses `livePageIdsAt` (served on PGLite, Postgres,
+ * and Rust) for live reads and falls back to `pageAwaitsRederive` when
+ * `includeDeleted` is set or `livePageIdsAt` is unavailable on a mock engine.
+ */
+export async function isPageHiddenByRederive(
+  engine: {
+    livePageIdsAt?: (refs: Array<{ slug: string; source_id: string }>) => Promise<number[]>;
+    pageAwaitsRederive?: (pageId: number) => Promise<boolean>;
+  },
+  page: { id: number; slug: string; source_id?: string | null },
+  opts?: { includeDeleted?: boolean },
+): Promise<boolean> {
+  if (!opts?.includeDeleted && typeof engine.livePageIdsAt === 'function') {
+    const live = await engine.livePageIdsAt([{ slug: page.slug, source_id: page.source_id ?? 'default' }]);
+    return !live.includes(page.id);
+  }
+  if (typeof engine.pageAwaitsRederive === 'function') {
+    return engine.pageAwaitsRederive(page.id);
+  }
+  return false;
 }
 
 /**

@@ -280,7 +280,7 @@ describe('assembleDeltaContext read failures', () => {
       listPages: async () => { throw new Error('private storage detail'); },
       listFactsKeyset: (...args: Parameters<BrainEngine['listFactsKeyset']>) => engine.listFactsKeyset(...args),
       // The facts arm reads each fact's source page to decide quoting (#8042), and an untrusted read its stored tier.
-      listFactsFromQuotedPages: (...args: Parameters<BrainEngine['listFactsFromQuotedPages']>) => engine.listFactsFromQuotedPages(...args),
+      listFactQuotedPageMatches: (...args: Parameters<BrainEngine['listFactQuotedPageMatches']>) => engine.listFactQuotedPageMatches(...args),
       listOwnerTierFacts: (...args: Parameters<BrainEngine['listOwnerTierFacts']>) => engine.listOwnerTierFacts(...args),
     } as unknown as BrainEngine;
 

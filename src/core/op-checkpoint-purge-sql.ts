@@ -2,7 +2,7 @@
  * The text of the seven-day purge of stale op checkpoints (engine-sql/op-checkpoint.ts `purgeStaleCheckpoints`).
  * It is built once from module constants (the op names), so it takes no input; `$1` binds the age in days. Each
  * exemption keeps a row another module still reads: the ops never purged, a sync delete tombstone or identity
- * downgrade while its page keeps the recorded `deleted_at`, the rows kept while their source incarnation lives, the
+ * downgrade while its page keeps the recorded `deleted_at`, the rows kept while their source incarnation lives, an owner identity entity record while its live source keeps that incarnation, the
  * managed sync run and manifest rules, and a checkpoint an incomplete ingestion receipt names. The Rust store keeps
  * the same rules in rust/crates/gbrain-store/src/persistence/op_checkpoint.rs.
  */
@@ -12,6 +12,7 @@ import { FENCE_UNCOMMITTED_OP } from './fence-repair/uncommitted-op.ts';
 import { SYNC_PASS_ROW_OPS } from './persistence/sync-pass-row.ts';
 import { SYNC_DELETE_TOMBSTONE_OP } from './persistence/sync-delete-tombstones.ts';
 import { TRUST_SCAN_CHECKPOINT } from './engine-sql/trust-scan.ts';
+import { OWNER_ENTITY_RECORD_OP } from './identity/owner-entity-record.ts';
 
 // Delete stale parents; the op_checkpoint_paths FK (ON DELETE CASCADE)
 // drops their child rows automatically. The FK also guarantees no child
@@ -32,6 +33,10 @@ export const PURGE_STALE_CHECKPOINTS_SQL = `WITH deleted AS (
            AND op<>'owed-page-purge'
            AND NOT (op='sync-identity-downgrade' AND completed_keys->0->>'disposition' IS NULL AND EXISTS (
              SELECT 1 FROM pages p WHERE p.id::text=op_checkpoints.fingerprint AND p.deleted_at=(op_checkpoints.completed_keys->0->>'old_deleted_at')::timestamptz))
+           AND NOT (op='${OWNER_ENTITY_RECORD_OP}' AND EXISTS (
+             SELECT 1 FROM sources s WHERE s.id=op_checkpoints.fingerprint
+               AND s.incarnation::text=op_checkpoints.completed_keys->0->>'source_incarnation'
+               AND s.archived IS NOT TRUE))
            AND NOT (op IN ('sync-hold','sync-hold-retry','sync-import-provenance','plain-directory-agreed','sync-hold-summary','sync-conversions','${FENCE_CANDIDATE_OP}','${FENCE_SCAN_OP}','${FENCE_REPAIR_ATTEMPT_OP}','${FENCE_UNCOMMITTED_OP}',${SYNC_PASS_ROW_OPS.map(op => `'${op}'`).join(',')})
              AND NOT (op='sync-hold-summary' AND COALESCE((completed_keys->0->>'count')::int,0)=0)
              AND EXISTS (SELECT 1 FROM sources s WHERE s.id=op_checkpoints.completed_keys->0->>'source_id'

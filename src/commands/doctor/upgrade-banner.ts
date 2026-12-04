@@ -34,23 +34,29 @@ async function connectorRewalkNote(engine: BrainEngine): Promise<string | null> 
 export const POST_UPGRADE_NOTES: Array<(engine: BrainEngine) => Promise<string | null>> = [connectorRewalkNote, legacyJobAuthorityBannerNote, legacyDefaultSpendBannerNote, frontmatterHoldsBannerNote, fenceHoldsBannerNote];
 
 /** One banner line for a non-ok wave finding (a check's `bannerHow` refines the parenthetical, e.g. fences the maintenance run repairs). */
-export function bannerFindingLine({ spec, check, state }: WaveFinding): string {
-  if (state === 'unknown') return `[AGENT]   ${spec.id}: could not be checked (health unknown)`;
+export function bannerFindingLine({ spec, check, state }: WaveFinding, opts: { human?: boolean } = {}): string {
+  const prefix = opts.human ? '  ' : '[AGENT]   ';
+  if (state === 'unknown') return `${prefix}${spec.id}: could not be checked (health unknown)`;
   const kind = waveRepairKind(spec);
   const source = findingSource({ check });
   const how = kind && repairSpec(kind).explicit_only ? `explicit_kind_required; preview with: ${repairPreviewCommand(kind, { source })}`
     : spec.resolution === 'repair' ? 'repairable after the user agrees' : spec.resolution === 'operator' ? 'needs an operator action' : 'reported only; no command clears it yet';
-  return `[AGENT]   ${spec.id}: ${spec.count(check.details ?? {})} (${spec.bannerHow ? spec.bannerHow(check.details ?? {}, how, source) : how})`;
+  return `${prefix}${spec.id}: ${spec.count(check.details ?? {})} (${spec.bannerHow ? spec.bannerHow(check.details ?? {}, how, source) : how})`;
 }
 
-export async function postUpgradeRecoveryBanner(engine: BrainEngine, brainLabel: string): Promise<string[]> {
+export async function postUpgradeRecoveryBanner(engine: BrainEngine, brainLabel: string, opts: { human?: boolean } = {}): Promise<string[]> {
   const findings = (await runWaveChecks(engine)).filter(f => f.state !== 'ok');
   const notes = (await Promise.all(POST_UPGRADE_NOTES.map(note => note(engine).catch(() => null)))).filter((n): n is string => !!n);
   if (!findings.length && !notes.length) return [];
-  const lines = ['', `[AGENT] Relay this to your operator: brain ${brainLabel} has residual state to review after the upgrade.`];
-  for (const finding of findings) lines.push(bannerFindingLine(finding));
-  for (const note of notes) lines.push(`[AGENT]   ${note}`);
-  lines.push('[AGENT] Preview (read-only): gbrain doctor --remediation-plan');
-  lines.push('[AGENT] Ask the user before applying any repair; the plan prints the exact commands. Recipe: docs/guides/repair.md#recover-after-upgrading-to-this-release');
+  const human = opts.human === true;
+  const lines = ['', human
+    ? `Brain ${brainLabel} has residual state to review after the upgrade:`
+    : `[AGENT] Relay this to your operator: brain ${brainLabel} has residual state to review after the upgrade.`];
+  for (const finding of findings) lines.push(bannerFindingLine(finding, opts));
+  for (const note of notes) lines.push(`${human ? '  ' : '[AGENT]   '}${note}`);
+  lines.push(human ? 'Preview (read-only): gbrain doctor --remediation-plan' : '[AGENT] Preview (read-only): gbrain doctor --remediation-plan');
+  lines.push(human
+    ? 'Review the plan before applying any repair; it prints the exact commands. Recipe: docs/guides/repair.md#recover-after-upgrading-to-this-release'
+    : '[AGENT] Ask the user before applying any repair; the plan prints the exact commands. Recipe: docs/guides/repair.md#recover-after-upgrading-to-this-release');
   return lines;
 }

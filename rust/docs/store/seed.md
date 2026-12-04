@@ -481,8 +481,8 @@ A row sent with a digest gets a digest entry, written in the same write transact
   the row again (for example a link's `from_page_id` and `to_page_id`). It is how a row is removed later, by sort key
   alone. A `guest_promotions` entry carries the link tuple (`guest_page_id`, `target_source_id`, `target_slug`) besides
   the `id`, because the store keeps one promotion per tuple: the remover keeps it while another entry holds the same
-  tuple. An entry written without the tuple removes the promotion by `id`, and gets the tuple when a reconcile pass
-  rewrites it. The identity is not part of any digest.
+  tuple. An entry written without the tuple finds the tuple from the record that names its row, treats another entry
+  without a tuple as a holder when that row owns no record, and gets the tuple when a reconcile pass rewrites it. The identity is not part of any digest.
 
 `importRelation` with digests stores an entry at generation 0 for every row it was given: stored, skipped and dropped.
 The entry records the primary row the caller read, whether or not the store could hold it, so a dropped row still counts

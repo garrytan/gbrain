@@ -86,7 +86,7 @@ export async function exactPersonMatches(engine: BrainEngine, sourceId: string, 
   const rows = await engine.listExactIdentityCandidates({
     probes: { titleKeys: [], titleRaw: '', basenames: [], aliasKeys: [], emails: [...new Set([...emails.map(e => e.trim()), ...emailKeys])],
       phones: [...new Set(phoneKeys.flatMap(p => phoneProbeDigits(p, countryCode)))] },
-    sourceIds, types: { types: ['person'], per_source: [] }, limit: CANDIDATE_CAP + 1,
+    sourceIds, types: { types: ['person'], per_source: [] }, includeMarked: true, limit: CANDIDATE_CAP + 1,
   });
   const matched = new Map<string, MatchedKey[]>();
   const keys = new Map<string, string[]>();
@@ -248,10 +248,27 @@ export async function readIdentityReviews(engine: SyncExec, sourceId: string): P
   return Array.isArray(value) ? value as IdentityReview[] : [];
 }
 
-export async function writeIdentityReviews(engine: SyncExec, sourceId: string, reviews: IdentityReview[]): Promise<void> {
+const CONFIG_ON_PREDICATE = "NOT EXISTS (SELECT 1 FROM config WHERE key=$3::text AND COALESCE(lower(btrim(value, E' \t\r\n')), '') NOT IN ('on','true','1'))";
+
+/**
+ * Without `onlyWhenConfigOn` the write goes through the named sync statements (a Rust brain answers them from its records). With it,
+ * the write is one conditional statement that runs only while that config key is on, as master sends it.
+ */
+export async function writeIdentityReviews(engine: SyncExec, sourceId: string, reviews: IdentityReview[], onlyWhenConfigOn?: string): Promise<void> {
   if (!reviews.length) {
-    await syncRows(engine, 'checkpoint_delete', [APPLE_CONTACTS_REVIEW_OP, sourceId]);
+    if (onlyWhenConfigOn) {
+      await engine.executeRaw(`DELETE FROM op_checkpoints WHERE op=$1 AND fingerprint=$2 AND ${CONFIG_ON_PREDICATE}`, [APPLE_CONTACTS_REVIEW_OP, sourceId, onlyWhenConfigOn]);
+    } else {
+      await syncRows(engine, 'checkpoint_delete', [APPLE_CONTACTS_REVIEW_OP, sourceId]);
+    }
     return;
   }
-  await syncRows(engine, 'slice_put', [APPLE_CONTACTS_REVIEW_OP, sourceId, JSON.stringify([...reviews].sort((a, b) => a.slug.localeCompare(b.slug)))]);
+  const payload = JSON.stringify([...reviews].sort((a, b) => a.slug.localeCompare(b.slug)));
+  if (onlyWhenConfigOn) {
+    await engine.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys)
+      SELECT $1::text,$2::text,$4::text::jsonb WHERE ${CONFIG_ON_PREDICATE}
+      ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys,updated_at=now()`, [APPLE_CONTACTS_REVIEW_OP, sourceId, onlyWhenConfigOn, payload]);
+    return;
+  }
+  await syncRows(engine, 'slice_put', [APPLE_CONTACTS_REVIEW_OP, sourceId, payload]);
 }

@@ -6,7 +6,7 @@
  */
 import type { PageReadPolicy, PageReadScope } from '../types.ts';
 import { pageReadFilter } from '../search/read-policy-sql.ts';
-import { accessAllowedSql, folderRulesAllowedSql, privatePagesFilterFragmentFast } from '../search/private-visibility.ts';
+import { accessAllowedSql, folderRulesAllowedSql, privatePagesFilterForCaller, privatePagesFilterFragmentFast } from '../search/private-visibility.ts';
 import { ownerOnlyPageSql, type OwnerOnlyForm } from '../access/owner-only.ts';
 import { chunkGenerationFilter } from '../search/safe-chunks.ts';
 import type { EngineRawRead } from './cli-reads-ops.ts';
@@ -48,8 +48,8 @@ export interface CompanyBrainEvidenceRows { owner: EvidenceLinkRow | null; decis
 export interface RetypeProbeQuery { fromType: string; pathFilter?: string; slugFilter?: string; sourceId?: string }
 /** A page's slug, body and frontmatter as the schema-pack page rules read them. */
 export interface PageBodyRow { slug: string; compiled_truth: string; frontmatter: Record<string, unknown> | string | null }
-/** A source scope: `sourceIds` when not empty, else `sourceId`, else every source. */
-export interface SourceIdScope { sourceId?: string; sourceIds?: string[] }
+/** A source scope: `sourceIds` when not empty, else `sourceId`, else every source. `excludePrivate` hides the pages the caller's page policy hides (the type-orphan reads). */
+export interface SourceIdScope { sourceId?: string; sourceIds?: string[]; excludePrivate?: boolean }
 
 /** A scanned page of the stale-mention scan (by-mention.ts scanStaleMentions). */
 export interface MentionScanPageRow { id: number; slug: string; source_id: string | null; body: string; title: string | null; body_storage: string | null }
@@ -222,6 +222,7 @@ function orphanWhere(scope: SourceIdScope, params: unknown[]): string {
   let where = 'deleted_at IS NULL';
   if (scope.sourceIds && scope.sourceIds.length > 0) where += ` AND source_id = ANY(${bindParam(params, scope.sourceIds)}::text[])`;
   else if (scope.sourceId) where += ` AND source_id = ${bindParam(params, scope.sourceId)}`;
+  if (scope.excludePrivate) where += ` AND ${privatePagesFilterForCaller('pages')}`;
   return where;
 }
 

@@ -4817,6 +4817,16 @@ Reasons: `queue_full`, `inflight_bytes`, `connections`.
 
 More: [docs/guides/google-socket.md#error-codes](../../docs/guides/google-socket.md#error-codes)
 
+### owner_degraded
+
+<a id="owner_degraded"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The brain owner identity could not be resolved reliably, so no owner facts were changed. | When the schema pack person types cannot be loaded or the owner identity is degraded, guessing an owner page could file facts on the wrong entity. | Inspect owner identity with gbrain identity --json and fix the reported issue before retrying. Run: gbrain identity --json | agent | `gbrain doctor --json` | 1 | no |
+
+More: [docs/guides/facts-relink.md#owner](../../docs/guides/facts-relink.md#owner)
+
 ### owner_ipc_peer_refused
 
 <a id="owner_ipc_peer_refused"></a>
@@ -4941,7 +4951,7 @@ More: [docs/guides/windowed-reads.md#page_too_large_for_inline](../../docs/guide
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| A remote caller passed a parameter that its tool surface leaves out of the tool's schema; nothing ran. | The tool surface the brain operator set for a connection (verbs, starter, full) limits the parameters it may pass as well as the tools it may call, so a starter client cannot reach behaviour such as include_deleted that only the full surface offers. | Repeat the call without that parameter, or widen the surface with request_tools when the fix offers it. | agent | `repeat the read that failed` | 1 | no |
+| A remote caller passed a parameter that its tool surface leaves out of the tool's schema; nothing ran. | The tool surface the brain operator set for a connection (verbs, core, starter, full) limits the parameters it may pass as well as the tools it may call, so a narrow client cannot reach behaviour such as include_deleted that only the full surface offers. | Repeat the call without that parameter, or widen the surface with request_tools when the fix offers it. | agent | `repeat the read that failed` | 1 | no |
 
 ### parse_error
 
@@ -5299,7 +5309,7 @@ More: [docs/guides/agent-policy.md#policy_approval_required](../../docs/guides/a
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| A write to a reserved agent-policy setting (policy.approved.<scope>, or brain_first.policy_line from an agent session) was refused, so nothing was changed. | The approved agent policy is what policy_check serves, so only an owner-confirmed gbrain policy command may write it; a plain config set, an agent session or a remote caller cannot approve a policy for itself. | Change the policy with gbrain policy allow\|ask\|deny\|edit, or approve a pending revision with gbrain policy accept <revision>, in your own terminal. | user | `gbrain doctor --json` | 1 | no |
+| A write to a reserved agent-policy setting (policy.approved.<scope>) was refused, so nothing was changed. | The approved agent policy is what policy_check serves, so only an owner-confirmed gbrain policy command may write it; a plain config set, an agent session or a remote caller cannot approve a policy for itself. | Change the policy with gbrain policy allow\|ask\|deny\|edit, or approve a pending revision with gbrain policy accept <revision>, in your own terminal. | user | `gbrain doctor --json` | 1 | no |
 
 More: [docs/guides/agent-policy.md#policy_approval_reserved](../../docs/guides/agent-policy.md#policy_approval_reserved)
 
@@ -7177,6 +7187,16 @@ More: [docs/guides/shared-brain-skills.md#migrate-an-existing-brain](../../docs/
 |---|---|---|---|---|---|---|
 | The server does not expose the shared-skills protocol. | A capability this request needs is not configured or not reachable on this brain. | A required capability is not available on this brain. Run `gbrain doctor --json` to see what is missing. | agent | `gbrain doctor --json` | 1 | no |
 
+### shared_source_unowned
+
+<a id="shared_source_unowned"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| This source does not belong to one member, so no owner speaker can be proven for backfill. | Backfilling speaker_owner requires a source owned by one person (a personal brain or a source bound to one member); on a shared source, connector labels like Me cannot be attributed to one member. | Bind the source to its owning member with gbrain access member source add, or inspect owner identity with gbrain identity --json. Run: gbrain identity --json | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/repair.md#identity-backfill](../../docs/guides/repair.md#identity-backfill)
+
 ### skill_activate_conflict
 
 <a id="skill_activate_conflict"></a>
@@ -8275,9 +8295,9 @@ More: [docs/guides/troubleshooting.md#sync-freshness-no-successful-sync](../../d
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| Sync does not apply to this source: its directory is not a Git checkout. | Sync imports changes between Git commits. A gbrain-owned content directory (created by init) holds files gbrain manages itself and is not a Git repository, so there is nothing to sync; gbrain never initializes Git on its own. `reason: plain_directory` (#7973): a plain directory registered with `sources add --force` is not a Git checkout, so the managed Git path refuses it; `gbrain sync --source <id>` imports its files without Git. `reason: checkout_missing`: a source that has synced from Git and whose root is no longer inside a Git checkout is refused, so its pages are not overwritten by an import; the user restores the checkout. | Correct the request using the message above, then retry. | agent | `repeat the read that failed` | 1 | no |
+| Sync does not apply to this source or path: it is not a registered Git checkout. | Sync imports changes between Git commits of a registered source. `reason: content_directory`: a gbrain-owned content directory (created by init) holds files gbrain manages itself and is not a Git repo; use `gbrain import`. `reason: plain_directory` (#7973): a user plain directory registered with `sources add` has no Git history, so the managed Git path refuses it and `gbrain sync --source <id>` imports it without Git. `reason: unregistered_repo`: `--repo <path>` is not a registered source on this managed brain; register a Git repo with `gbrain sources add` or import a plain folder with `gbrain import`. `reason: checkout_missing`: a Git-synced source lost its checkout, so the user restores it instead of overwriting pages with an import. | Correct the request using the message above, then retry. | agent | `repeat the read that failed` | 1 | no |
 
-Reasons: `checkout_missing`, `content_directory`, `plain_directory`.
+Reasons: `checkout_missing`, `content_directory`, `plain_directory`, `unregistered_repo`.
 
 ### sync_parser_regression
 
@@ -9221,7 +9241,7 @@ More: [docs/architecture/topologies.md#transfer-manifest-scope](../../docs/archi
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| The canonical worktree manifest cannot be recorded safely: the checkout holds a symlink or a Git submodule, a Git-scoped comparison ran on a directory Git cannot list, or Git cannot read a directory that holds .git. | The request itself was wrong or no longer matches the brain; nothing was changed. | Correct the request using the message above, then retry. | agent | `repeat the read that failed` | 1 | no |
+| The canonical worktree manifest cannot be recorded safely: the checkout holds a symlink Git does not track as one (any symlink outside a Git checkout), a symlinked folder or a Git submodule, a Git-scoped comparison ran on a directory Git cannot list, or Git cannot read a directory that holds .git. | The request itself was wrong or no longer matches the brain; nothing was changed. | Correct the request using the message above, then retry. | agent | `repeat the read that failed` | 1 | no |
 
 ### writer_not_initialized
 

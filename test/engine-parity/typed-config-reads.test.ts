@@ -89,4 +89,19 @@ describe('engine parity: typed config reads', () => {
       return { fresh: freshRest, set: setRest };
     },
   );
+
+  parityTest(
+    'getConfigValues with forShare inside a transaction returns the plain read\'s rows (remember\'s locked re-check)',
+    { methods: ['setConfig', 'getConfigValues', 'transaction'] },
+    async (engine) => {
+      await engine.setConfig('embedding_model', 'ollama:example');
+      await engine.setConfig('embedding_dimensions', '1024');
+      const keys = ['embedding_dimensions', 'embedding_model', 'no.such.key'];
+      const plain = await engine.getConfigValues(keys);
+      const locked = await engine.transaction(tx => tx.getConfigValues(keys, { forShare: true }));
+      expect(locked).toEqual(plain);
+      expect(locked).toEqual([{ key: 'embedding_dimensions', value: '1024' }, { key: 'embedding_model', value: 'ollama:example' }]);
+      return locked;
+    },
+  );
 });

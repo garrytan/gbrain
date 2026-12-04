@@ -13,6 +13,7 @@ use crate::cli_reads::pg_text::pg_lower;
 use crate::cli_reads::reads::retired;
 use crate::error::Result;
 use crate::facts::{OwnerOnlyCache, PrivacyPolicy};
+use crate::generations::needs_rederive::page_marked;
 use crate::pages::{PageRecord, all_pages, read_page};
 use crate::trust::TrustPolicy;
 use serde_json::{Value, json};
@@ -199,6 +200,7 @@ impl Store {
                 && types.contains(&p.page_type)
                 && pg_lower(&p.title) == wanted
                 && !retired(&p.frontmatter)
+                && !page_marked(&*read, p.id)?
             {
                 if let Some(policy) = policy
                     && owner_only.page_hidden(&*read, &p, policy)?

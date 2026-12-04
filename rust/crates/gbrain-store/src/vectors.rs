@@ -21,9 +21,10 @@
 //!   admitted chunk, so it reads pages in order of the best score each can reach and stops once
 //!   the result is settled (`bounded_scan`). The full scan (`full_scan`) reads every page and is
 //!   the reference both answer as.
-//! - The score is the cosine of the stored float32 vectors, summed in float64 and kept in
-//!   [-1, 1] as pgvector keeps it. A zero vector on either side gives NaN, which ranks above every
-//!   number (Postgres orders NaN as the largest value).
+//! - The score is the cosine of the stored float32 vectors, summed in float32 in index order as
+//!   PGLite's pgvector sums (`dot`), divided in float64 and kept in [-1, 1] as pgvector keeps it.
+//!   A zero vector on either side gives NaN, which ranks above every number (Postgres orders NaN
+//!   as the largest value).
 //! - A query vector PGLite cannot parse, and an offset its LIMIT/OFFSET cannot take, refuse with
 //!   `invalid_argument` and the PostgreSQL message.
 //!
@@ -38,6 +39,7 @@ use crate::embeddings::{
 };
 use crate::error::{Result, StoreError};
 use crate::facts::{OwnerOnlyCache, PrivacyPolicy};
+use crate::generations::needs_rederive::page_marked;
 use crate::keyword::{DateBound, DateWindow, frontmatter_holds, parse_trust_floor};
 use crate::kv::{KvRead, KvWrite};
 use crate::pages::{PageRecord, read_page_by_id};
@@ -281,24 +283,23 @@ fn load_index(read: &dyn KvRead, cache: Option<&VectorCache>) -> Result<Arc<Vect
 // ---------------------------------------------------------------------------------------------
 // Scoring.
 
-/// The float64 dot product of two float32 vectors of one length. Eight independent lanes let the
-/// compiler use SIMD registers; the lanes are added in a fixed order, so a result never depends on
-/// the machine.
+/// The dot product of two float32 vectors of one length, summed in float32 one element after
+/// another, as pgvector's `VectorCosineSimilarity` does in PGLite (the default engine and the
+/// parity reference), then widened to float64 for the divide. Each product rounds to float32
+/// before it is added: Rust never fuses a multiply and an add, so this is the same on every machine.
+///
+/// The summation order is the output: a score printed by the Rust engine equals PGLite's byte for
+/// byte only while this loop adds the elements in index order, in float32, with no fused
+/// multiply-add. A faster path (the SIMD vector slab) must give this loop's sum for every input,
+/// not only on the parity fixtures (they are regression checks, not the proof): lanes within one
+/// vector or float64 accumulators change the last digits of printed scores. SIMD across stored
+/// vectors (one vector per lane, each summed in this order) keeps the sum.
 fn dot(a: &[f32], b: &[f32]) -> f64 {
-    const LANES: usize = 8;
-    let mut acc = [0f64; LANES];
-    let (a_body, a_tail) = a.as_chunks::<LANES>();
-    let (b_body, b_tail) = b.as_chunks::<LANES>();
-    for (x, y) in a_body.iter().zip(b_body) {
-        for lane in 0..LANES {
-            acc[lane] += f64::from(x[lane]) * f64::from(y[lane]);
-        }
+    let mut sum = 0f32;
+    for (x, y) in a.iter().zip(b) {
+        sum += x * y;
     }
-    let mut sum = acc.iter().sum::<f64>();
-    for (x, y) in a_tail.iter().zip(b_tail) {
-        sum += f64::from(*x) * f64::from(*y);
-    }
-    sum
+    f64::from(sum)
 }
 
 /// pgvector's cosine similarity: `dot / sqrt(|a|² |b|²)`, kept in [-1, 1]. A zero vector gives
@@ -312,7 +313,7 @@ fn cosine(query: &[f32], query_norm_sq: f64, stored: &IndexedVector) -> f64 {
     }
 }
 
-/// The squared length of a vector, summed in float64.
+/// The squared length of a vector, summed in float32 in index order as `dot` sums.
 pub(crate) fn norm_sq(vector: &[f32]) -> f64 {
     dot(vector, vector)
 }
@@ -320,16 +321,23 @@ pub(crate) fn norm_sq(vector: &[f32]) -> f64 {
 /// The text-space cosine `cosinesByChunkIds` reports for one served stored vector
 /// (`cosineByChunkIdsStatement`): another dimension count, a zero vector or a zero query scores 0
 /// without a comparison; otherwise `1 - (stored <=> query)`, with pgvector's cosine kept in [-1, 1].
+///
+/// The zero test is pgvector's `vector_norm(v) = 0`, which sums in float64, so it holds only when
+/// every element is 0. The cosine itself sums in float32 (`dot`), where the squares of elements
+/// below about 1e-23 add to 0: such a vector is not zero here, and its cosine is 1, -1 or NaN, as
+/// in PGLite. NaN reaches JSON as null; the TypeScript member reads null back as NaN.
 pub(crate) fn served_cosine(query: &[f32], query_norm_sq: f64, stored: &[f32]) -> f64 {
-    if stored.len() != query.len() {
+    if stored.len() != query.len() || is_zero(stored) || is_zero(query) {
         return 0.0;
     }
-    let stored_norm_sq = dot(stored, stored);
-    if stored_norm_sq == 0.0 || query_norm_sq == 0.0 {
-        return 0.0;
-    }
-    let similarity = dot(query, stored) / (query_norm_sq * stored_norm_sq).sqrt();
+    let similarity = dot(query, stored) / (query_norm_sq * dot(stored, stored)).sqrt();
     1.0 - (1.0 - similarity.clamp(-1.0, 1.0))
+}
+
+/// pgvector's `vector_norm(v) = 0`: the float64 sum of squares of float32 elements is 0 only
+/// when every element is 0 (the smallest float32 squared is still a float64 above 0).
+fn is_zero(vector: &[f32]) -> bool {
+    vector.iter().all(|x| *x == 0.0)
 }
 
 /// `ORDER BY score DESC` with NaN first, as Postgres orders a float.
@@ -516,7 +524,7 @@ fn page_passes(
             && !page
                 .chunker_version
                 .is_some_and(|v| v >= SAFE_FENCE_CHUNKER_VERSION));
-    if hidden {
+    if hidden || page_marked(read, page.id)? {
         return Ok(false);
     }
     if let Some(policy) = &options.exclude_private
@@ -1424,6 +1432,7 @@ fn search_takes(
         let eligible = page.deleted_at_us.is_none() && !page.frontmatter.contains_key("quarantine");
         if !take_in_scope(&options.source_ids, &page.source_id)
             || (options.eligible_only && !eligible)
+            || crate::generations::take_hidden_by_rederive(read, take.id, take.page_id)?
         {
             continue;
         }
@@ -2495,6 +2504,23 @@ mod tests {
             claims(json!({"eligible_only": true})),
             ["axis zero take", "axis one take"]
         );
+        // Marking a take or its owning page in needs_rederive hides it when eligible_only is true.
+        let mark_take: crate::generations::needs_rederive::MarkRederiveArgs =
+            serde_json::from_value(json!({
+                "table": "takes", "ids": [id("axis one take").to_string()], "sourceId": "default",
+                "reason": "purged", "hiddenNow": [],
+            }))
+            .unwrap();
+        s.mark_needs_rederive(&mark_take).unwrap();
+        assert_eq!(claims(json!({"eligible_only": true})), ["axis zero take"]);
+        let mark_page: crate::generations::needs_rederive::MarkRederiveArgs =
+            serde_json::from_value(json!({
+                "table": "pages", "ids": [main.to_string()], "sourceId": "default",
+                "reason": "purged", "hiddenNow": [],
+            }))
+            .unwrap();
+        s.mark_needs_rederive(&mark_page).unwrap();
+        assert!(claims(json!({"eligible_only": true})).is_empty());
     }
 
     #[test]
@@ -2502,6 +2528,13 @@ mod tests {
         let a: Vec<f32> = (0..19).map(|i| i as f32 * 0.5).collect();
         let naive: f64 = a.iter().map(|x| f64::from(*x) * f64::from(*x)).sum();
         assert!((dot(&a, &a) - naive).abs() < 1e-9);
+        // Sums in float32 in index order, as PGLite's pgvector does: 1 + 2^-24 + 2^-24 is 1 in
+        // float32 when added left to right, and 1 + 2^-23 in float64 or in any other order.
+        let tiny = 2f32.powi(-12);
+        let (x, y) = ([1f32, tiny, tiny], [1f32, tiny, tiny]);
+        assert_eq!(dot(&x, &y), 1.0);
+        let (x, y) = ([tiny, tiny, 1f32], [tiny, tiny, 1f32]);
+        assert_eq!(dot(&x, &y), 1.0 + f64::from(2f32.powi(-23)));
         assert_eq!(js_number(101.5), "101.5");
         assert_eq!(js_number(1e-7), "1e-7");
         assert_eq!(js_number(1.5e21), "1.5e+21");

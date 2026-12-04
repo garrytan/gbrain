@@ -1,20 +1,18 @@
 # Connect an agent with `gbrain setup`
 
-`gbrain setup claude-code` and `gbrain setup codex` give Claude Code or Codex
-memory in one command: a brain (the existing one, or a new keyless local
-brain), a stdio MCP entry, the read-context hooks and a short
-[brain-first instruction block](#brain-first-instructions), verified with the same
-smoke test `gbrain doctor --only harness_wiring` runs. Setup changes only what
-it records, and `--remove` undoes exactly that.
+`gbrain setup claude-code` and `gbrain setup codex` give Claude Code or Codex memory in one command: a brain (existing or new keyless local), a stdio MCP entry, read-context hooks, and a [brain-first instruction block](#brain-first-instructions), verified with the `harness_wiring` smoke. Setup changes only what it records; `--remove` undoes it.
 
-**Say to your agent:** *"set up gbrain memory for Claude Code"* (or *"for Codex"*) — *"preview what gbrain setup would change"* — *"remove the gbrain setup from Codex"*. The agent runs `gbrain setup claude-code` or `gbrain setup codex` (with `--dry-run` or `--remove`).
+**Say to your agent:** *"set up gbrain memory for Claude Code"* (or *"for Codex"*) — *"preview what gbrain setup would change"* — *"remove the gbrain setup from Codex"*.
 
 ```bash
 bun install -g github:garrytan/gbrain
-gbrain setup codex --dry-run   # the resolved target and every step; writes nothing
+gbrain setup codex --dry-run   # preview target and steps; writes nothing
 gbrain setup codex             # wire and verify (or: gbrain setup claude-code)
+gbrain setup verify            # re-verify brain, round-trip, surface, wiring and hook
 gbrain setup codex --remove    # remove only what setup wrote
 ```
+
+On a thin client (a remote brain), `gbrain setup verify` probes the remote `/health` and skips the local engine, embedding and round-trip checks.
 
 ## Target first
 
@@ -26,7 +24,7 @@ Before it writes anything, setup resolves and prints:
 | Source | `--source`, else `GBRAIN_SOURCE`, else unpinned (the server uses the brain's default source). |
 | Transport | Local stdio: the harness starts `<launcher> serve --surface <surface>`, plus `--advertise verbs` on a new Claude Code registration that chose no surface. |
 | Launcher | `--gbrain-bin`, else the absolute `gbrain` on `PATH` (GUI-launched hosts inherit no `PATH`, so a bare name is never written). |
-| Surface | `--surface` (with `--advertise` to narrow its listing), else `GBRAIN_SURFACE`, else the surface already registered, else the harness default: Claude Code `starter`, listing only the seven memory verbs, `correct` and `request_tools` (`--advertise verbs`); Codex `full`, listed whole, because Codex does not reload its tool list and never calls a tool `request_tools` unlocks. A chosen surface is listed in full and recorded as pinned (`surface_origin: explicit` in the Codex receipt); an existing Claude Code registration keeps its surface and listing. An adopted plain `<gbrain> serve` entry keeps the surface it served: `mcp_surface`, else `full`. A Codex entry that follows the default (`surface_origin: default`) moves with it on a re-run, and setup prints the move and the line that keeps the old entry; `gbrain setup codex --surface starter --advertise verbs` pins the old registration. `gbrain config set mcp.default_surface_<claude_code\|codex\|hermes> full\|starter` turns one harness's default (the activation and rollback knob; `config unset` restores the shipped default). |
+| Surface | `--surface` (with `--advertise` to narrow its listing), else `GBRAIN_SURFACE`, else the surface already registered, else the harness default: Claude Code `starter` (`--advertise verbs`); Codex `core` (25 pure memory tools, <5K tokens), listed whole because Codex does not reload its tool list. An explicit `--surface` pins `surface_origin: explicit`; a `default`-origin Codex entry moves with the default on re-run and prints a restore line. `gbrain config set mcp.default_surface_<claude_code\|codex\|hermes> core\|starter\|full` overrides a harness default (`config unset` restores the shipped default). |
 | Owner | Who owns the MCP name now: nobody, this setup (its receipt), or the gbrain Claude Code or Codex plugin (setup then adds hooks only). |
 
 It refuses with a coded error, before any write, when the target is not safe:
