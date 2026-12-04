@@ -426,7 +426,7 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'insertOauthClient', 'insertOauthClientGrant', 'insertOauthCode', 'insertOauthGrantAudit', 'insertOauthToken',
   'insertPublicationEffects', 'insertPurgeEffects', 'insertReasonPurgeTombstones', 'insertSource', 'insertSpendLog',
   'insertSpendReservation', 'insertSubagentMessage', 'insertTakePurge', 'insertTopologyChange', 'insertTrustProposal',
-  'insertWithdrawalEffects', 'insertWriteRequest', 'insertWriteRequestGroup', 'installChunkEmbeddings', 'installFactEmbeddings',
+  'insertWithdrawalEffects', 'insertWriteRequest', 'insertWriteRequestGroup', 'installChunkEmbeddings',
   'killTimedOutJobs',
   'killWallClockJobs', 'leaveSharedSkillMember', 'linkConversationFact', 'linkEntityIdentityRow', 'linkSupersededFact',
   'lockAccessPolicy', 'lockAgentWritebackSetting', 'lockDreamMapConfigRow', 'lockEffectClaimRow', 'lockEffectGuard',
