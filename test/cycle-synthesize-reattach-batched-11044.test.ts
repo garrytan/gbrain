@@ -1,9 +1,3 @@
-/**
- * #11044: a managed run re-attaches the completed children of already-synthesized transcripts for postprocessing.
- * It used to find them with one prefix query per transcript (`left(idempotency_key, ...)`), which no index serves, so
- * each lookup scanned all of minion_jobs. The lookup is now one exact-key query over the keys the phase already
- * loaded, whatever the transcript count.
- */
 
 import { afterAll, beforeAll, expect, spyOn, test } from 'bun:test';
 import { createHash } from 'node:crypto';
@@ -73,10 +67,8 @@ test('#11044 a managed run re-attaches completed children with one exact-key loo
     const chunked = write('2026-09-02-chunked.txt');
     const pruned = write('2026-09-03-pruned.txt');
     const singleId = Number(await job(single.prefix));
-    // Chunks inserted last-first, so ascending id order (c2, c1, c0) differs from chunk order.
     const chunkIds = new Map<number, number>();
     for (const i of [2, 1, 0]) chunkIds.set(i, Number(await job(`${chunked.prefix}:c${i}of3`)));
-    // Each child wrote one page; a chunk child's bare-hash slug gets its chunk suffix from the chunk index in its key.
     const wrote = (jobId: number, slug: string) => engine.executeRaw(`INSERT INTO subagent_tool_executions (job_id, message_idx, tool_use_id, tool_name, status, input)
       VALUES ($1, 0, $2, 'brain_put_page', 'complete', $3::jsonb)`, [jobId, `tool-${jobId}`, JSON.stringify({ slug })]);
     await wrote(singleId, `wiki/personal/reflections/single-${single.hash6}`);
@@ -87,7 +79,6 @@ test('#11044 a managed run re-attaches completed children with one exact-key loo
     await engine.setConfig('dream.synthesize.session_corpus_dir', corpus);
     const jobsBefore = await engine.executeRaw('SELECT id FROM minion_jobs ORDER BY id');
 
-    // Statements over minion_jobs that name a transcript key of this run (the key-family LIKE loads do not).
     const runKeys = `dream:synth-v2:${encodeURIComponent(identity)}:filename:`;
     const lookups: Array<{ sql: string; params: unknown[] }> = [];
     const executeRaw = engine.executeRaw as (this: unknown, ...args: unknown[]) => unknown;
@@ -97,7 +88,6 @@ test('#11044 a managed run re-attaches completed children with one exact-key loo
       }
       return executeRaw.call(this, sql, params, ...rest);
     }) as typeof engine.executeRaw);
-    // What reaches postprocessing: the child ids in order, their transcripts and the (chunk-rewritten) output refs.
     let reached: { refs: Array<{ slug: string; raw_source?: string }>; childIds: number[]; jobRawSource: Map<number, string> } | undefined;
     const postprocessed = spyOn(postprocess, 'postprocessManagedSynthesis').mockImplementation((async (_e: unknown, _a: unknown, refs: never, childIds: number[], jobRawSource: Map<number, string>) => {
       reached = { refs, childIds: [...childIds], jobRawSource: new Map(jobRawSource) };
@@ -109,7 +99,6 @@ test('#11044 a managed run re-attaches completed children with one exact-key loo
 
     expect(result.status).not.toBe('fail');
     expect(result.details.synthesis_state).toEqual({ candidates: 0, already_synthesized: 3 });
-    // Transcript order, then ascending id within a transcript.
     const ascendingChunks = [...chunkIds.values()].sort((a, b) => a - b);
     expect((result.details.child_outcomes as Array<{ jobId: number | string }>).map(o => Number(o.jobId))).toEqual([singleId, ...ascendingChunks]);
     expect(reached!.childIds.map(Number)).toEqual([singleId, ...ascendingChunks]);
@@ -139,11 +128,6 @@ test('#11044 a managed run re-attaches completed children with one exact-key loo
 }, 240_000);
 
 
-/**
- * #11044 review: the re-attach lookup runs before the fan-out, so `jobs prune` can delete a re-attached child while an
- * earlier transcript submits. The pruned child is gone (its completion is archived): the phase finishes without it. A
- * child this run submitted that goes missing still fails the phase.
- */
 for (const missing of ['re-attached', 'submitted'] as const) {
   test(`#11044 a ${missing} child deleted during the fan-out ${missing === 're-attached' ? 'is dropped' : 'still fails the phase'}`, async () => {
     await managedSynthesisFixture(engines, async ({ engine, sourceId, root }) => {

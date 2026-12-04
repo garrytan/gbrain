@@ -681,8 +681,7 @@ async function runPhaseSynthesizeInner(
     // Grounding scope: pages created from here on are this run's own and are
     // verified whole; older pages are verified on their newly written units.
     const verifySince = await readVerifyEpoch(engine);
-    const childIds: number[] = [];
-    const reattachedChildIds = new Set<number>();
+    const children: Array<{ id: number; origin: 'submitted' | 'reattached' }> = [];
     const summaryRevision = maintenance ? null : (await engine.readPageSnapshot(buildDreamSummarySlug(config.outputRoot, summaryDate), { sourceId: cycleSourceId, includeDeleted: true }))?.revision ?? null;
     /** Map child job_id → chunk metadata for D6 orchestrator-side slug rewrite. */
     const chunkInfo = new Map<number, { idx: number; hash6: string }>();
@@ -773,8 +772,7 @@ async function runPhaseSynthesizeInner(
       if (v2Completion) {
         if (maintenance) {
           for (const job of completedChildren?.get(t.filePath) ?? []) {
-            childIds.push(job.id);
-            reattachedChildIds.add(job.id);
+            children.push({ id: job.id, origin: 'reattached' });
             jobRawSource.set(job.id, t.filePath);
             const chunk = job.idempotency_key.match(/:c(\d+)of\d+$/);
             if (chunk) chunkInfo.set(job.id, { idx: Number(chunk[1]), hash6 });
@@ -877,7 +875,8 @@ async function runPhaseSynthesizeInner(
       const rollbackTranscriptChunks = async (): Promise<void> => {
         for (const id of transcriptFreshIds) {
           try { await queue.cancelJob(id); } catch { /* best-effort rollback */ }
-          if (childIds.includes(id)) childIds.splice(childIds.indexOf(id), 1);
+          const index = children.findIndex(child => child.id === id);
+          if (index !== -1) children.splice(index, 1);
           jobRawSource.delete(id);
           chunkInfo.delete(id);
         }
@@ -1019,7 +1018,7 @@ async function runPhaseSynthesizeInner(
           submittedToday++;
           transcriptFreshIds.push(child.id);
         }
-        childIds.push(child.id);
+        children.push({ id: child.id, origin: 'submitted' });
         jobRawSource.set(child.id, t.filePath);
         if (isChunked) {
           chunkInfo.set(child.id, { idx: i, hash6 });
@@ -1031,7 +1030,7 @@ async function runPhaseSynthesizeInner(
     // legacy completion, or chunk-cap). Return WITHOUT stamping the cooldown:
     // a run that did no synthesis must not suppress the retry window that
     // would pick these files up.
-    if (childIds.length === 0) {
+    if (children.length === 0) {
       return ok(`no synthesis submitted (${skipReports.length} passing file(s) skipped)${resynthesisHoldSuffix(skipReports)}${deferralSuffix}`, {
         transcripts_discovered: transcripts.length,
         transcripts_processed: 0,
@@ -1054,7 +1053,7 @@ async function runPhaseSynthesizeInner(
     // #4194: bounded concurrency on Postgres; PGLite is FORCED serial (the
     // embedded engine is single-process/exclusive — concurrent loops would
     // contend on one WASM instance for zero gain).
-    let effectiveConcurrency = Math.min(config.inlineConcurrency, childIds.length);
+    let effectiveConcurrency = Math.min(config.inlineConcurrency, children.length);
     if (engine.kind === 'pglite' && effectiveConcurrency > 1) {
       process.stderr.write(
         `[dream] dream.synthesize.inline_concurrency=${config.inlineConcurrency} ignored on PGLite (exclusive engine); draining serially.\n`,
@@ -1092,22 +1091,12 @@ async function runPhaseSynthesizeInner(
     // Wait for every child to reach a terminal state. Tick yieldDuringPhase
     // every 5 min so the cycle lock TTL refreshes.
     const childOutcomes: Array<{ jobId: number; status: string; turns?: number; synth_mode_used?: string; fallback_reason?: string }> = [];
-    for (const jobId of [...childIds]) {
-      // Re-attached jobs were already terminal; only a missing row means prune won the race.
-      const completedJob = reattachedChildIds.has(jobId) ? await queue.getJob(jobId) : undefined;
-      if (completedJob === null) {
-        throwIfAborted(opts.signal, '[dream] synthesize completion wait');
-        childIds.splice(childIds.indexOf(jobId), 1);
-        jobRawSource.delete(jobId);
-        chunkInfo.delete(jobId);
-        continue;
-      }
+    for (const { id: jobId, origin } of children) {
       try {
-        // #4168: cap new-child waits by the remaining parent budget; preserve the terminal fast path.
         const remainingParentMs = opts.deadlineAtMs != null
           ? Math.max(1000, opts.deadlineAtMs - CYCLE_DEADLINE_RESERVE_MS - Date.now())
           : config.subagentWaitTimeoutMs;
-        const job = completedJob ?? await waitForCompletionRenewing(queue, jobId, {
+        const job = origin === 'reattached' ? await queue.getJob(jobId) : await waitForCompletionRenewing(queue, jobId, {
           timeoutMs: Math.min(config.subagentWaitTimeoutMs, remainingParentMs),
           pollMs: 5 * 1000,
           renew: renewPrivateQueueLease,
@@ -1117,6 +1106,11 @@ async function runPhaseSynthesizeInner(
         // throwing — unwind before recording a non-terminal status as an
         // outcome (finally cancels the still-live children).
         throwIfAborted(opts.signal, '[dream] synthesize completion wait');
+        if (job === null) {
+          jobRawSource.delete(jobId);
+          chunkInfo.delete(jobId);
+          continue;
+        }
         // Turn telemetry: surfaces max_turns cap pressure in details.synthesis
         // so the 30→16 default can be re-litigated on data. #4216 adds the
         // execution-path markers so operators see oneshot vs fallback mix.
@@ -1130,7 +1124,7 @@ async function runPhaseSynthesizeInner(
           ...(typeof jr?.fallback_reason === 'string' ? { fallback_reason: jr.fallback_reason } : {}),
         });
       } catch (e) {
-        if (e instanceof TimeoutError) childOutcomes.push({ jobId, status: 'timeout' });
+        if (origin === 'submitted' && e instanceof TimeoutError) childOutcomes.push({ jobId, status: 'timeout' });
         else throw e;
       }
       // After each child terminal, give the cycle lock + worker job lock a chance.
@@ -1138,6 +1132,8 @@ async function runPhaseSynthesizeInner(
         try { await opts.yieldDuringPhase(); } catch { /* best-effort */ }
       }
     }
+
+    const childIds = childOutcomes.map(outcome => outcome.jobId);
 
     // Collect slugs from put_page tool executions across the children
     // (codex finding #2: deterministic provenance, NOT pages.updated_at).

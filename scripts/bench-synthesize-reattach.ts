@@ -1,10 +1,4 @@
-/**
- * Managed synthesize re-attach lookup benchmark (#11044). Seeds a synthetic minion_jobs (default 1,100,000 filler
- * rows plus 1,000 single and 500 three-chunk synth-v2 keys) in its own schema, then times, for 66 completed
- * transcripts (33 single, 33 chunked): (1) the old per-transcript prefix statement, one call per transcript, and
- * (2) loadCompletedSynthChildren, the single exact-key statement. Both must find the same rows.
- *
- * Usage: bun scripts/bench-synthesize-reattach.ts --database-url postgres://user@host:port/bench [--filler 1100000] [--reseed] [--json]
+/** Usage: bun scripts/bench-synthesize-reattach.ts --database-url postgres://user@host:port/bench [--filler 1100000] [--reseed] [--json]
  * The explicit Postgres URL must name a scratch database with a `bench`, `scratch` or `test` name segment.
  * Creates or reuses the synthetic bench_synth_reattach schema. Only --reseed drops and recreates it.
  */
@@ -36,9 +30,19 @@ if (!Number.isSafeInteger(FILLER) || FILLER < 0 || FILLER + 2500 > 2 ** 31 - 1) 
   process.exit(2);
 }
 const sql = postgres(target.href, { max: 1, prepare: false, onnotice: () => {} });
-// The helper under test names an unqualified minion_jobs: point it at the bench table, nothing else.
-const engine = { kind: 'postgres', executeRaw: (text: string, params: unknown[] = []) =>
-  sql.unsafe(text.replace(/\bFROM minion_jobs\b/g, `FROM ${JOBS}`), params as never[]) } as unknown as BrainEngine;
+const COMPLETED_CHILDREN_LOOKUP = /^SELECT id, idempotency_key FROM minion_jobs WHERE status='completed' AND idempotency_key = ANY\(\$1::text\[\]\) ORDER BY id$/;
+let batchedStatements = 0;
+const fixtureLookupEngine: Pick<BrainEngine, 'executeRaw'> = {
+  async executeRaw<T>(text: string, params: unknown[] = []): Promise<T[]> {
+    if (!COMPLETED_CHILDREN_LOOKUP.test(text)) throw new Error('Unexpected SQL from the completed-child lookup');
+    const [keys] = params;
+    if (params.length !== 1 || !Array.isArray(keys) || !keys.every((key: unknown) => typeof key === 'string')) {
+      throw new Error('Expected one array of completed-child keys');
+    }
+    batchedStatements++;
+    return sql.unsafe<T[]>(text.replace('FROM minion_jobs', `FROM ${JOBS}`), [keys]);
+  },
+};
 
 const transcript = (t: number, hash: string): DiscoveredTranscript =>
   ({ filePath: `/bench/corpus/transcript-${t}.md`, basename: `transcript-${t}`, content: '', contentHash: hash.padEnd(64, '0') } as DiscoveredTranscript);
@@ -93,7 +97,7 @@ async function main() {
   for (const r of hashes) oldRows.push(...await sql.unsafe(OLD_SQL, [prefix(r.t, r.h)]) as Array<{ id: number; idempotency_key: string }>);
   const oldMs = performance.now() - t0;
   t0 = performance.now();
-  const batched = await loadCompletedSynthChildren(engine, keys, transcripts, IDENTITY);
+  const batched = await loadCompletedSynthChildren(fixtureLookupEngine, keys, transcripts, IDENTITY);
   const newMs = performance.now() - t0;
   const newRows = transcripts.flatMap(t => batched.get(t.filePath) ?? []);
 
@@ -102,14 +106,14 @@ async function main() {
   const result = {
     minion_jobs_rows: total, transcripts: transcripts.length, seed_ms: Math.round(seedMs),
     per_transcript: { statements: transcripts.length, rows: oldRows.length, elapsed_ms: Math.round(oldMs) },
-    batched: { statements: 1, rows: newRows.length, elapsed_ms: Number(newMs.toFixed(1)) },
+    batched: { statements: batchedStatements, rows: newRows.length, elapsed_ms: Number(newMs.toFixed(1)) },
     rows_equal: ids(oldRows) === ids(newRows),
   };
   if (process.argv.includes('--json')) console.log(JSON.stringify(result));
   else {
     console.log(`minion_jobs rows ${total}, ${transcripts.length} completed transcripts (seed ${result.seed_ms} ms)`);
     console.log(`per-transcript  ${transcripts.length} statements  ${oldRows.length} rows  ${result.per_transcript.elapsed_ms} ms`);
-    console.log(`batched         1 statement    ${newRows.length} rows  ${result.batched.elapsed_ms} ms`);
+    console.log(`batched         ${batchedStatements} statement(s) ${newRows.length} rows  ${result.batched.elapsed_ms} ms`);
     console.log(`rows equal: ${result.rows_equal}`);
   }
   if (!result.rows_equal) process.exitCode = 1;

@@ -180,20 +180,17 @@ export function resynthesisHoldUntil(recent: Array<{ key: string; at: number }>,
   return latest > 0 ? new Date(latest + hours * 3_600_000).toISOString() : null;
 }
 
-/** The unchunked synth-v2 key of one transcript version; its chunk keys append `:c<i>of<n>`. */
 function synthV2Prefix(identity: string, filePath: string, hash16: string): string {
   return `dream:synth-v2:${encodeURIComponent(identity)}:filename:${encodeURIComponent(basename(filePath))}:${hash16}`;
 }
 
-/**
- * #11044: the completed child jobs a managed run re-attaches, by transcript path, for every transcript whose synth-v2
- * completion is in `successfulKeys`: its unchunked key and every `:c…` key, ascending id. One exact-key query over
- * the keys already loaded (served by uniq_minion_jobs_idempotency) instead of a prefix scan of minion_jobs per
- * transcript. A completion archived by `jobs prune` has no job row left, so it re-attaches nothing.
- */
-export async function loadCompletedSynthChildren(engine: BrainEngine, successfulKeys: string[],
+function synthV2ChildPrefix(key: string): string | null {
+  const parts = key.split(':', 7);
+  return parts.length === 6 || parts[6]?.startsWith('c') ? parts.slice(0, 6).join(':') : null;
+}
+
+export async function loadCompletedSynthChildren(engine: Pick<BrainEngine, 'executeRaw'>, successfulKeys: string[],
   transcripts: DiscoveredTranscript[], identity: string): Promise<Map<string, Array<{ id: number; idempotency_key: string }>>> {
-  // A prefix is six `:` segments (its identity and basename are URI-encoded); its chunk keys add a `c…` segment.
   const pathsByPrefix = new Map<string, string[]>();
   for (const t of transcripts) {
     const hash16 = t.contentHash.slice(0, 16);
@@ -203,9 +200,9 @@ export async function loadCompletedSynthChildren(engine: BrainEngine, successful
   }
   const pathsByKey = new Map<string, string[]>();
   for (const key of successfulKeys) {
-    const parts = key.split(':');
-    const paths = pathsByPrefix.get(parts.slice(0, 6).join(':'));
-    if (paths && (parts.length === 6 || parts[6]!.startsWith('c'))) pathsByKey.set(key, paths);
+    const prefix = synthV2ChildPrefix(key);
+    const paths = prefix === null ? undefined : pathsByPrefix.get(prefix);
+    if (paths) pathsByKey.set(key, paths);
   }
   if (pathsByKey.size === 0) return new Map();
   const rows = await engine.executeRaw<{ id: number; idempotency_key: string }>(
