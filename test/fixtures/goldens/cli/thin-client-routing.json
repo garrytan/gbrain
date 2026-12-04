@@ -344,8 +344,8 @@
       "argv": "serve --surface Starter",
       "exitCode": 2,
       "stderr": [
-        "Error [invalid_params]: --surface must be one of verbs|starter|full; got 'Starter'.",
-        "Fix: Pass one of verbs|starter|full, e.g. --surface verbs.",
+        "Error [invalid_params]: --surface must be one of verbs|core|starter|full; got 'Starter'.",
+        "Fix: Pass one of verbs|core|starter|full, e.g. --surface verbs.",
         "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#invalid_params"
       ],
       "stdout": []
@@ -354,8 +354,8 @@
       "argv": "serve --advertise=bogus",
       "exitCode": 2,
       "stderr": [
-        "Error [invalid_params]: --advertise must be one of verbs|starter|full; got 'bogus'.",
-        "Fix: Pass one of verbs|starter|full, e.g. --advertise verbs.",
+        "Error [invalid_params]: --advertise must be one of verbs|core|starter|full; got 'bogus'.",
+        "Fix: Pass one of verbs|core|starter|full, e.g. --advertise verbs.",
         "Docs: https://github.com/garrytan/gbrain/blob/master/docs/guides/error-codes.md#invalid_params"
       ],
       "stdout": []

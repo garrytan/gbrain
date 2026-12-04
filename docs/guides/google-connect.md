@@ -473,7 +473,7 @@ account reports `refresh_probe: unprobed`. Less-common flags
 hosted fast path (a verified OAuth client brokering consent, tokens still
 stored locally) is feature-gated off until the relay server exists; its full
 design lives at
-[`docs/designs/HOSTED_OAUTH_RELAY.md`](../designs/HOSTED_OAUTH_RELAY.md).
+[`internal/docs/designs/HOSTED_OAUTH_RELAY.md`](../../internal/docs/designs/HOSTED_OAUTH_RELAY.md).
 
 Sync freshness is honest by construction: the GMAIL sweep's success gates the
 source's synced stamp (it protects loop freshness — the thing `gbrain

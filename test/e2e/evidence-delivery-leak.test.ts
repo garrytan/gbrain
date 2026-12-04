@@ -422,7 +422,7 @@ for (const backend of backends) describe(`evidence delivery leak canaries (${bac
     const verify = async (client: Client) => {
       for (const unit of UNITS) {
         for (const [name, args] of [
-          ['search', { query: 'heron', return_unit: unit, token_budget: 32000, limit: 50 }],
+          ['search', { query: 'heron', return_unit: unit, token_budget: 32000, limit: 50, include_meta: true }],
           ['query', { query: 'heron', return_unit: unit, token_budget: 32000, expand: false }],
           ['recall', { query: 'heron', return_unit: unit, budget_tokens: 32000 }],
         ] as const) {

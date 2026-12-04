@@ -21,9 +21,11 @@
  * untouched), so a request keeps its one Git effect and the worker's ordinary
  * claim runs it.
  */
-import { join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { isDurabilityHardenedAsync } from '../brain-repo-durability.ts';
 import { classifyGitCheckout } from '../git-checkout.ts';
+import { belongsToGitCheckout, hasOwnGitFile, isOwnGitCheckoutRoot } from './root-registry.ts';
+export { isOwnGitCheckoutRoot };
 import type { SqlEngine } from './model.ts';
 import type { WorktreeBinding } from './ownership.ts';
 import { declarePersistenceProtocol, PERSISTENCE_PROTOCOL_PREDICATE } from './protocol.ts';
@@ -33,9 +35,20 @@ export const DURABILITY_NOT_ENABLED_REASON = 'durability_not_enabled';
 
 export type GitDurabilityPolicy = { durable: boolean; source: 'binding' | 'legacy_hook' | 'no_hook' };
 
+/**
+ * GST-4933: a bound root with no `.git` of its own that a checkout only encloses (an untracked folder under a dotfiles
+ * home, bound as its own worktree). Its worktree lock does not cover that checkout, so it is a plain folder to Git
+ * durability: it never inherits the checkout's hook and never commits or pushes there.
+ */
+export function enclosedPlainRoot(root: string): boolean {
+  const resolved = resolve(root), parent = dirname(resolved);
+  return classifyGitCheckout(resolved) === 'git' && parent !== resolved && classifyGitCheckout(parent) === 'git' && !belongsToGitCheckout(resolved) && !hasOwnGitFile(resolved);
+}
+
 /** The policy for `root` under `binding`; `probe` is the legacy hook probe, used only when nothing is recorded. */
 export async function gitDurabilityPolicy(binding: Pick<WorktreeBinding, 'git_durability'> | null | undefined, root: string,
   probe: (root: string) => Promise<boolean> = isDurabilityHardenedAsync): Promise<GitDurabilityPolicy> {
+  if (enclosedPlainRoot(root)) return { durable: false, source: 'no_hook' };
   if (binding?.git_durability === 'enabled') return { durable: true, source: 'binding' };
   if (binding?.git_durability === 'disabled') return { durable: false, source: 'binding' };
   const hooked = await probe(root);
@@ -48,13 +61,16 @@ export async function gitDurabilityPolicy(binding: Pick<WorktreeBinding, 'git_du
  * `default` whose root lies in a Git checkout that is neither git-canonical (`config.canonical = "git"`, whose door commits
  * each file before its row) nor durable on this host (gitDurabilityPolicy: its Git effect skips the commit). Such a
  * checkout is fed from another writer's remote, so a file gbrain wrote there would stay untracked or dirty, block its
- * fast-forward, and be committed by whoever commits next. A plain folder, a durable or git-canonical checkout and the
- * `default` source (the user's own brain) keep their files; an unreadable checkout counts as a Git one (fail closed).
+ * fast-forward, and be committed by whoever commits next. A plain folder (one a checkout only encloses included), a
+ * durable or git-canonical checkout and the `default` source (the user's own brain) keep their files; an unreadable
+ * checkout counts as a Git one (fail closed).
  */
 export async function foreignCheckout(engine: SqlEngine, sourceId: string,
   binding: Pick<WorktreeBinding, 'git_durability' | 'local_path' | 'relative_path'> | null | undefined,
   probe: (root: string) => Promise<boolean> = isDurabilityHardenedAsync): Promise<boolean> {
-  if (sourceId === 'default' || !binding?.local_path || classifyGitCheckout(join(binding.local_path, binding.relative_path ?? '')) === 'not_git') return false;
+  if (sourceId === 'default' || !binding?.local_path) return false;
+  const path = join(binding.local_path, binding.relative_path ?? '');
+  if (classifyGitCheckout(path) === 'not_git' || enclosedPlainRoot(binding.local_path) && !isOwnGitCheckoutRoot(path)) return false;
   const [row] = await engine.executeRaw<{ canonical: boolean }>(`SELECT COALESCE(config->>'canonical','')='git' AS canonical FROM sources WHERE id=$1`, [sourceId]);
   if (row?.canonical === true) return false;
   return !(await gitDurabilityPolicy(binding, binding.local_path, probe).catch(() => ({ durable: false }))).durable;

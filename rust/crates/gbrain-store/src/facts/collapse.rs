@@ -99,6 +99,9 @@ impl Store {
         let body_ids: BTreeSet<i64> = body_ids.iter().copied().collect();
         let mut out = Vec::new();
         for id in ids {
+            if crate::generations::page_marked(&*read, id)? {
+                continue;
+            }
             let Some(page) = read_page_by_id(&*read, id)? else {
                 continue;
             };

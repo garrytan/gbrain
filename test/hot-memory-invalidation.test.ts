@@ -57,7 +57,7 @@ async function seed(engine: BrainEngine): Promise<{ id: number; marker: string }
   return { id, marker };
 }
 const call = (engine: BrainEngine, name: string, params: Record<string, unknown>, remote: boolean) =>
-  dispatchToolCall(engine, name, params, { remote, sourceId: 'default', transport: remote ? 'stdio' : undefined, metaHook: getBrainHotMemoryMeta });
+  dispatchToolCall(engine, name, params, { remote, sourceId: 'default', transport: remote ? 'stdio' : undefined, metaHook: getBrainHotMemoryMeta, includeMeta: true });
 const metaCarries = async (engine: BrainEngine, marker: string, remote: boolean) =>
   JSON.stringify((await call(engine, 'get_stats', {}, remote))._meta ?? null).includes(marker);
 const packCarries = async (engine: BrainEngine, marker: string, remote: boolean) =>

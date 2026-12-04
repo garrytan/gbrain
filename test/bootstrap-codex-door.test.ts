@@ -81,10 +81,10 @@ describe('Codex door — rendered AGENTS.md pull protocol (Gate 3)', () => {
   });
 });
 
-describe('Codex door — registerCodexMcp argv (--surface full + GBRAIN_SOURCE)', () => {
+describe('Codex door — registerCodexMcp argv (--surface core + GBRAIN_SOURCE)', () => {
   const BIN = '/opt/gbrain/bin/gbrain';
 
-  test('user-global stdio registration binds the source and pins the full surface (I1)', () => {
+  test('user-global stdio registration binds the source and pins the core surface', () => {
     const argvs = registerCodexMcp({ gbrainBin: BIN, sourceId: 'workspace' });
     expect(argvs.length).toBe(1);
     const argv = argvs[0]!;
@@ -92,12 +92,12 @@ describe('Codex door — registerCodexMcp argv (--surface full + GBRAIN_SOURCE)'
     expect(argv).toEqual([
       'codex', 'mcp', 'add', 'gbrain',
       '--env', 'GBRAIN_SOURCE=workspace',
-      '--', BIN, 'serve', '--surface', 'full',
+      '--', BIN, 'serve', '--surface', 'core',
     ]);
     // The two contracts, asserted independently so a reshuffle can't hide a drop.
     const joined = argv.join(' ');
     expect(joined).toContain('--env GBRAIN_SOURCE=workspace');
-    expect(joined).toContain('serve --surface full');
+    expect(joined).toContain('serve --surface core');
     // `serve` argv must NOT narrow to the verbs surface.
     expect(joined).not.toContain('--surface verbs');
   });
@@ -108,7 +108,7 @@ describe('Codex door — registerCodexMcp argv (--surface full + GBRAIN_SOURCE)'
     // GBRAIN_HOME is a second --env, GBRAIN_SOURCE still present, surface intact.
     expect(argv.filter((a) => a === '--env').length).toBe(2);
     expect(argv).toContain('GBRAIN_SOURCE=workspace');
-    expect(argv.join(' ')).toContain('serve --surface full');
+    expect(argv.join(' ')).toContain('serve --surface core');
   });
 
   test('a non-absolute gbrain binary is refused (GUI hosts inherit no PATH) [CX-P1.4]', () => {

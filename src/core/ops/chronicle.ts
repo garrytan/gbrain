@@ -10,11 +10,16 @@
 import type { Operation, OperationContext } from './contract.ts';
 import type { ChronicleTimelineRow, OntologyValue } from '../types.ts';
 import { readPolicyOpts, requireWritablePage, sourceScopeOpts } from './context.ts';
-import { withFolderRestricted, worldOnlyFacts } from '../search/private-visibility.ts';
+import { currentCallerAccess, privateFactFilterForReader, withFolderRestricted, worldOnlyFacts } from '../search/private-visibility.ts';
+import { factVisibilitySql } from '../access/member-facts.ts';
+import { NOT_CONVERSATION_SLOT_SQL } from '../chronicle/ontology.ts';
+import { projectionEligibleSql } from '../eligibility/sql.ts';
+import { scopedRawRead } from './scoped-raw-read.ts';
 import { invalidParam } from './op-fix.ts';
 import { legacySpellings } from './slug-params.ts';
 import { quoteTimelineRows } from './timeline-quote.ts';
 import { quoteFacts, quotePageText, quotesStored, unquoteAnyTranscriptText, unquoteFactText } from '../search/transcript-quote.ts';
+import { hasUnambiguousTranscriptLine, loadOperatorMeetingsByIds } from '../search/operator-meetings.ts';
 
 // ── Remote diary redaction (fail-closed) ─────────────────────────────────
 // The exact mechanism the ontology siblings use (`ctx.remote !== false` →
@@ -42,10 +47,13 @@ async function remoteTimeline(ctx: OperationContext, rows: ChronicleTimelineRow[
   if (ctx.remote === false || events.length === 0) return quoted;
   const pages = new Map((await ctx.engine.executeRaw<{ id: number | string; type: string | null; trust_tier: string | null }>(
     'SELECT id, type, trust_tier FROM pages WHERE id = ANY($1::bigint[])', [[...new Set(events)]])).map(p => [Number(p.id), p]));
+  // GST-4961: an event page that is a verified operator-authored meeting is quoted by its tier alone.
+  const own = await loadOperatorMeetingsByIds(ctx.engine, [...pages.values()].filter(p => p.type === 'meeting').map(p => Number(p.id)));
   return quoted.map(r => {
     const page = pages.get(Number(r.event_page_id));
-    return r.kind && quotesStored(page?.type, page?.trust_tier)
-      ? { ...r, kind: quotePageText(r.kind, r.event_slug ?? r.page_slug, page?.type), quoted: 'transcript' as const } : r;
+    const operatorMeeting = own.ids.has(Number(r.event_page_id)) && !hasUnambiguousTranscriptLine(r.kind);
+    return r.kind && quotesStored(page?.type, page?.trust_tier, operatorMeeting)
+      ? { ...r, kind: quotePageText(r.kind, r.event_slug ?? r.page_slug, page?.type, operatorMeeting), quoted: 'transcript' as const } : r;
   });
 }
 /** #8384: ontology values a remote reader gets, each quoted by its fact's stored tier as recall quotes the fact (quoteFacts). */
@@ -293,7 +301,54 @@ const ontology_dimensions: Operation = {
     'entity + observation counts. CLI: `gbrain ontology-dimensions`.',
   scope: 'read',
   params: {},
-  handler: async (ctx) => ctx.engine.discoverOntologyDimensions(sourceScopeOpts(ctx)),
+  handler: async (ctx) => {
+    const policy = await readPolicyOpts(ctx);
+    const caller = currentCallerAccess();
+    const asRemote = ctx.remote !== false || caller.applyRemoteReadPolicy;
+    if (!asRemote && !policy.excludePrivate) {
+      return ctx.engine.discoverOntologyDimensions(sourceScopeOpts(ctx));
+    }
+    if (policy.sourceIds?.length === 0) return [];
+    const params: unknown[] = [];
+    const where: string[] = [
+      'dimension IS NOT NULL',
+      'expired_at IS NULL',
+      NOT_CONVERSATION_SLOT_SQL,
+      projectionEligibleSql('facts', 'facts', undefined),
+    ];
+    if (policy.sourceIds && policy.sourceIds.length > 0) {
+      params.push(policy.sourceIds);
+      where.push(`source_id = ANY($${params.length}::text[])`);
+    } else if (policy.sourceId) {
+      params.push(policy.sourceId);
+      where.push(`source_id = $${params.length}`);
+    }
+    if (policy.excludePrivate) where.push(privateFactFilterForReader('facts'));
+    if (ctx.remote !== false || (caller.applyRemoteReadPolicy && !caller.owner)) {
+      where.push(
+        `NOT starts_with(COALESCE(source_markdown_slug, ''), '${DIARY_PREFIX}')`,
+        `NOT starts_with(COALESCE(entity_slug, ''), '${DIARY_PREFIX}')`,
+      );
+    }
+    if (asRemote && !caller.owner) {
+      where.push(factVisibilitySql('facts', ['world']));
+    }
+    const rows = await scopedRawRead<{ dimension: string; entities: number; observations: number }>(
+      ctx.engine,
+      policy,
+      `SELECT dimension, count(DISTINCT entity_slug)::int AS entities, count(*)::int AS observations
+       FROM facts
+       WHERE ${where.join(' AND ')}
+       GROUP BY dimension
+       ORDER BY entities DESC, dimension`,
+      params,
+    );
+    return rows.map((row) => ({
+      dimension: row.dimension,
+      entities: Number(row.entities),
+      observations: Number(row.observations),
+    }));
+  },
   cliHints: { name: 'ontology-dimensions' },
 };
 

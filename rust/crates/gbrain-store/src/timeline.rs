@@ -651,12 +651,12 @@ impl Store {
             {
                 let keep = |row: &TimelineRecord| -> Result<bool> {
                     if !trust.admits(&*read, "timeline_entries", row.id, row.trust.tier())?
-                        || (options.eligible_only
-                            && crate::generations::needs_rederive::is_marked(
-                                &*read,
-                                "timeline_entries",
-                                row.id,
-                            )?)
+                        || crate::generations::timeline_hidden_by_rederive(
+                            &*read,
+                            row.id,
+                            row.page_id,
+                            row.event_page_id,
+                        )?
                     {
                         return Ok(false);
                     }

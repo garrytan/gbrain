@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# v0.32.3 — CI guard for docs/eval/METRIC_GLOSSARY.md freshness.
+# v0.32.3 — CI guard for internal/docs/eval/METRIC_GLOSSARY.md freshness.
 #
 # Mirrors the scripts/check-jsonb-pattern.sh / check-progress-to-stdout.sh
 # discipline: regenerate the doc into a tmp file, diff against the committed
@@ -12,7 +12,7 @@
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-COMMITTED="$REPO_ROOT/docs/eval/METRIC_GLOSSARY.md"
+COMMITTED="$REPO_ROOT/internal/docs/eval/METRIC_GLOSSARY.md"
 TMP="$(mktemp)"
 trap 'rm -f "$TMP"' EXIT
 
@@ -30,7 +30,7 @@ cd "$REPO_ROOT"
 bun -e "import { renderMetricGlossaryMarkdown } from './src/core/eval/metric-glossary.ts'; process.stdout.write(renderMetricGlossaryMarkdown());" > "$TMP"
 
 if ! diff -q "$COMMITTED" "$TMP" >/dev/null 2>&1; then
-  echo "ERROR: docs/eval/METRIC_GLOSSARY.md is stale." >&2
+  echo "ERROR: internal/docs/eval/METRIC_GLOSSARY.md is stale." >&2
   echo "" >&2
   echo "Diff between committed and freshly-generated:" >&2
   echo "" >&2
@@ -40,4 +40,4 @@ if ! diff -q "$COMMITTED" "$TMP" >/dev/null 2>&1; then
   exit 1
 fi
 
-echo "✓ docs/eval/METRIC_GLOSSARY.md is fresh"
+echo "✓ internal/docs/eval/METRIC_GLOSSARY.md is fresh"

@@ -438,23 +438,17 @@ src/commands/migrate-embeddings.ts#executeMigrationFlow	capability_refusal_swall
 src/commands/migrate-embeddings.ts#planMigrationFlow	capability_refusal_swallowed	1
 src/commands/migrate-embeddings.ts#planMigrationFlow	catch_empty	6
 src/commands/migrate-embeddings.ts#runMigrateEmbeddings	catch_empty	1
-src/commands/migrate-engine.ts#copyMigrationFacts	capability_refusal_swallowed	2
-src/commands/migrate-engine.ts#copyMigrationFacts	catch_empty	1
 src/commands/migrate-engine.ts#copyMigrationSimpleTable	capability_refusal_swallowed	2
 src/commands/migrate-engine.ts#copyMigrationSimpleTable	catch_empty	1
-src/commands/migrate-engine.ts#copyMigrationSimpleTable>colsOf	capability_refusal_swallowed	1
-src/commands/migrate-engine.ts#copyMigrationSimpleTable>colsOf	catch_empty	1
 src/commands/migrate-engine.ts#copyPageLinksToTarget	capability_refusal_swallowed	1
 src/commands/migrate-engine.ts#copyPageLinksToTarget	promise_catch_empty	1
 src/commands/migrate-engine.ts#loadManifest	catch_empty	1
 src/commands/migrate-engine.ts#markerRelease<anon@1>	catch_empty	1
 src/commands/migrate-engine.ts#quiesceAutopilot	capability_refusal_swallowed	1
 src/commands/migrate-engine.ts#quiesceAutopilot	catch_empty	3
-src/commands/migrate-engine.ts#runMigrateEngine	capability_refusal_swallowed	2
 src/commands/migrate-engine.ts#runMigrateEngine	catch_empty	1
 src/commands/migrate-engine.ts#targetHasFactRows	capability_refusal_swallowed	1
 src/commands/migrate-engine.ts#targetHasFactRows	catch_empty	1
-src/commands/migrate-engine.ts#verifyTarget	capability_refusal_swallowed	1
 src/commands/migrations/v0_11_0-install.ts#autopilotInstalledForBrain	catch_empty	1
 src/commands/migrations/v0_11_0-install.ts#clearRepoPathWedge	promise_catch_empty	1
 src/commands/migrations/v0_11_0.ts#rewriteCronManifest	catch_empty	1
@@ -1365,8 +1359,6 @@ src/core/ops/loops.ts#withheldNoise	catch_empty	1
 src/core/ops/pages.ts#get_page.handler	catch_empty	1
 src/core/ops/pages.ts#get_page.handler	promise_catch_empty	1	audit pages-13: readHeldPages fails open (file_held silently omitted); the other get_page catches are not named
 src/core/ops/persistence.ts#handler	promise_catch_empty	1
-src/core/ops/put-page-revision-source.ts#rethrowNamingRevisionSource	capability_refusal_swallowed	1
-src/core/ops/put-page-revision-source.ts#rethrowNamingRevisionSource	catch_empty	1
 src/core/ops/request-tools.ts#request_tools.handler	capability_refusal_swallowed	1
 src/core/ops/search-type-filter.ts#reconcileTypeFilter	capability_refusal_swallowed	1
 src/core/ops/search.ts#emitFanoutNotices	promise_catch_empty	1
@@ -2079,7 +2071,7 @@ src/core/verbs/conformance.ts#runConformance	catch_empty	1
 src/core/verbs/entity-card-identity.ts#readSiblingIdentity	promise_catch_empty	1
 src/core/verbs/entity-card.ts#assembleCard	capability_refusal_swallowed	4
 src/core/verbs/entity-card.ts#assembleCard	catch_empty	1
-src/core/verbs/entity-card.ts#assembleCard	promise_catch_empty	8	audit contract-02, memory-13: card edges, facts, timeline and backlink count read as empty when the read fails; contract-10: trust lookup
+src/core/verbs/entity-card.ts#assembleCard	promise_catch_empty	7	audit contract-02, memory-13: card edges, facts, timeline and backlink count read as empty when the read fails; contract-10: trust lookup
 src/core/verbs/entity-card.ts#buildEntityCard	promise_catch_empty	1
 src/core/verbs/entity-card.ts#entityLookupScope	promise_catch_empty	1
 src/core/verbs/entity-card.ts#nearMissSuggestions	catch_empty	1

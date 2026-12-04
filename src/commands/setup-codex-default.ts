@@ -11,7 +11,8 @@ import { toEngineConfig, type GBrainConfig } from '../core/config.ts';
 import type { EngineConfig } from '../core/types.ts';
 import { profileFlags, registrationProfile, STARTER_PROFILE, type RegistrationHarness, type RegistrationProfile } from '../core/mcp-registration.ts';
 
-export const CODEX_DEFAULT_WHY = 'Codex does not reload its tool list, so a tool request_tools unlocks stays uncallable there';
+export const CODEX_DEFAULT_WHY = 'Codex does not reload its tool list, so core lists the essential memory tools directly under 5K tokens';
+const FULL_WHY = 'full lists every gbrain tool directly without relying on tool-list reload';
 const WIDEN_OFF_WHY = 'session widening is off on this brain (mcp.allow_session_widen), so request_tools cannot unlock tools there';
 const READ_TIMEOUT_MS = 1500;
 
@@ -55,15 +56,14 @@ export async function harnessDefaultProfile(harness: RegistrationHarness, cfg: G
   const file = registrationProfile(harness, cfg);
   const knob = cfg?.mcp?.default_surface_codex;
   if (harness !== 'codex') return { profile: file, why: '' };
-  if (knob === 'full' || knob === 'starter') return { profile: file, why: `mcp.default_surface_codex is ${knob}` };
-  const why = (p: RegistrationProfile) => p.surface === 'full' ? CODEX_DEFAULT_WHY : WIDEN_OFF_WHY;
-  if (!cfg || !o.probe) return { profile: file, why: why(file) };
+  if (knob === 'core' || knob === 'starter' || knob === 'full') return { profile: file, why: `mcp.default_surface_codex is ${knob}` };
+  const why = (p: RegistrationProfile) => p.surface === 'core' ? CODEX_DEFAULT_WHY : p.surface === 'full' ? FULL_WHY : WIDEN_OFF_WHY;
+  if (!cfg || !o.probe || file.surface !== 'full') return { profile: file, why: why(file) };
   const db = await read(cfg);
   if ('value' in db) {
     const profile = db.value === null ? file : registrationProfile('codex', { ...cfg, mcp: { ...cfg.mcp, allow_session_widen: db.value } });
     return { profile, why: why(profile) };
   }
-  if (file.surface !== 'full') return { profile: file, why: why(file) };
   const profile = o.keep ? { ...o.keep } : { ...STARTER_PROFILE };
   o.note(`setup could not read mcp.allow_session_widen from the brain database (${db.unreadable}), so ${o.keep ? 'the Codex registration stays' : 'Codex registers'} serve ${profileFlags(profile).join(' ')} (pin it with --surface starter --advertise verbs); run setup again once nothing holds the brain to apply that setting.`);
   return { profile, why: 'setup could not read mcp.allow_session_widen from the brain database' };

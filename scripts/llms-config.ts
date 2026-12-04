@@ -11,6 +11,7 @@
  * regenerate without manual URL rewrites:
  *   LLMS_REPO_BASE=https://raw.githubusercontent.com/fork-org/gbrain/main bun run build:llms
  */
+import { INSTALL_RAW_BASE } from '../src/core/install-ref.ts';
 import { repoBaseOrThrow } from '../src/core/repo-base.ts';
 
 export type DocEntry = {
@@ -29,9 +30,12 @@ export type DocSection = {
 export const PROJECT = {
   name: "GBrain",
   summary:
-    "GBrain is a personal knowledge brain and GStack mod for agent platforms. Pluggable engines (PGLite default, Postgres+pgvector for scale), contract-first operations, fat-markdown skills, and one agent operator contract for every error and recommendation. Teaches agents brain ops, ingestion, enrichment, scheduling, identity, and access control.",
+    "GBrain gives AI agents shared, cited memory over plain Markdown via MCP and the CLI. Keyless by default on local PGLite (keyword search and a typed knowledge graph; Postgres + pgvector for scale; synthesis needs a connected agent or chat API key), MIT-licensed to self-host or managed at gbrain.io. 0.x with frequent releases; #stable tracks soaked builds with a 14-day / 2-release contract deprecation window; the opt-in Rust engine is experimental and off by default.",
   repoUrl: "https://github.com/garrytan/gbrain",
-  rawBaseUrl: repoBaseOrThrow(process.env.LLMS_REPO_BASE, "https://raw.githubusercontent.com/garrytan/gbrain/master"),
+  // Intentional: default raw URLs target INSTALL_RAW_BASE (stable) so downstream
+  // readers stay on soaked docs; newly added master docs resolve on stable after
+  // the next weekly/urgent promotion (override with LLMS_REPO_BASE when needed).
+  rawBaseUrl: repoBaseOrThrow(process.env.LLMS_REPO_BASE, INSTALL_RAW_BASE),
 };
 
 export const SECTIONS: DocSection[] = [
@@ -71,13 +75,13 @@ export const SECTIONS: DocSection[] = [
       {
         title: "AGENTS.md",
         description:
-          "Start here if you are not Claude Code. Install order, the agent operator quick contract, trust boundary, skill resolver, config/debug/migration pointers.",
+          "Canonical agent contract: hosted/self-hosted install pointer, lookup table, memory operating protocol, shared-checkout Git rules, operator error contract, trust boundary, and on-demand task index.",
         path: "AGENTS.md",
       },
       {
         title: "CLAUDE.md",
         description:
-          "Orientation + resolver. North Star, two axes, architecture + cross-cutting invariants, the reference map pointing at on-demand docs, and the inline ship IRON RULES.",
+          "Claude Code and contributor delta built on AGENTS.md: North Star, two axes, architecture invariants, on-demand reference map, and inline ship IRON RULES.",
         path: "CLAUDE.md",
       },
       {
@@ -124,8 +128,14 @@ export const SECTIONS: DocSection[] = [
       },
       {
         title: "README.md",
-        description: "Project overview, benchmarks, 30-minute setup.",
+        description: "Project overview, keyless quickstart, hosted option, benchmarks, and architecture.",
         path: "README.md",
+      },
+      {
+        title: "docs/README.md",
+        description: "One-screen map of GBrain documentation with reading orders for new users, agent/MCP setup, operators, and contributors.",
+        path: "docs/README.md",
+        includeInFull: false,
       },
     ],
   },
@@ -140,8 +150,14 @@ export const SECTIONS: DocSection[] = [
       },
       {
         title: "docs/ENGINES.md",
-        description: "PGLite vs Postgres trade-off and when to migrate.",
+        description: "Choosing an engine (PGLite default, Postgres + pgvector, experimental off-by-default Rust), TLS, vector index limits, engine status, db-repair, and pool sizing.",
         path: "docs/ENGINES.md",
+      },
+      {
+        title: "docs/reference/engines-internals.md",
+        description: "Engine internals and operator reference: engine-sql domains, Postgres RLS SQL recipes, openEngine embedded-host API, canonical schema sources, pool diagnostics, JSONB rules, and experimental Rust engine shell and shadow mode.",
+        path: "docs/reference/engines-internals.md",
+        includeInFull: false,
       },
       {
         title: "docs/guides/engine-shadow-bench.md",
@@ -460,8 +476,15 @@ export const SECTIONS: DocSection[] = [
       {
         title: "docs/guides/error-codes.md",
         description:
-          "Generated: every error code with meaning, why, next step, who acts and consent, verify, exit code and retryability. Offline: `gbrain errors <code>`.",
+          "Generated user guide: error classes, common errors, frozen legacy `error` pairs, and direct code index. Offline: `gbrain errors <code>`.",
         path: "docs/guides/error-codes.md",
+        includeInFull: false,
+      },
+      {
+        title: "docs/reference/error-codes-catalog.md",
+        description:
+          "Generated full catalog: every registered error code with meaning, why, next step, actor and consent, verify command, exit code, retryability, reasons, and overrides.",
+        path: "docs/reference/error-codes-catalog.md",
         includeInFull: false,
       },
       {
@@ -480,8 +503,15 @@ export const SECTIONS: DocSection[] = [
       {
         title: "docs/guides/repair.md",
         description:
-          "`gbrain repair <kind>`: dry run vs --apply, --source/--limit/--json, resume, capacity stop, thin-client refusal, what each kind fixes and costs; held files walkthrough (sync holds a broken file, `gbrain repair frontmatter` two-pass preview and apply).",
+          "`gbrain repair <kind>` user guide: preview vs --apply, kind index, resume, capacity stop, doctor remediation plans, and upgrade recovery steps.",
         path: "docs/guides/repair.md",
+        includeInFull: false,
+      },
+      {
+        title: "docs/reference/repair-runbook.md",
+        description:
+          "Detailed per-kind `gbrain repair` runbooks, held-files and fences walkthroughs, upgrade symptom tables, refusal codes, setup refusals, connection notices, and identity backfill.",
+        path: "docs/reference/repair-runbook.md",
         includeInFull: false,
       },
       {
@@ -581,12 +611,6 @@ export const SECTIONS: DocSection[] = [
     heading: "Optional",
     optional: true,
     entries: [
-      {
-        title: "docs/designs/",
-        description: "Forward-looking designs.",
-        path: "docs/designs/",
-        includeInFull: false,
-      },
       {
         title: "docs/architecture/generations.md",
         description:

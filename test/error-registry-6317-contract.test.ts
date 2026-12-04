@@ -60,8 +60,8 @@ describe('#6317 codes are registered with a full envelope', () => {
     expect(row.effects).toEqual([]);
   });
 
-  test('the generated catalogue (docs/guides/error-codes.md) has a section per code', () => {
-    const doc = readFileSync(join(ROOT, 'docs/guides/error-codes.md'), 'utf8');
+  test('the generated catalogue (docs/reference/error-codes-catalog.md) has a section per code', () => {
+    const doc = readFileSync(join(ROOT, 'docs/reference/error-codes-catalog.md'), 'utf8');
     for (const code of CONTRACT_CODES) expect(doc).toContain(`<a id="${code}"></a>`);
   });
 

@@ -21,6 +21,7 @@ import { codeEntry, codeRetryable, exitCodeForCode } from '../src/core/error-cat
 import { errorCodeRow } from '../src/core/error-docs.ts';
 
 const GUIDE = readFileSync(join(import.meta.dir, '..', 'docs', 'guides', 'error-codes.md'), 'utf8');
+const CATALOG = readFileSync(join(import.meta.dir, '..', 'docs', 'reference', 'error-codes-catalog.md'), 'utf8');
 
 describe('brain_missing registry entry matches what doctor does', () => {
   const entry = codeEntry('brain_missing')!;
@@ -47,10 +48,11 @@ describe('brain_missing registry entry matches what doctor does', () => {
     expect(entry.why).not.toContain('is `gbrain init`, a decision for the user');
   });
 
-  test('the generated guide row carries the same meaning, why and exit', () => {
+  test('the generated guide and catalog rows carry the same meaning, why and exit', () => {
     const row = errorCodeRow('brain_missing')!;
     expect(row.exit_code).toBe(1);
     expect(GUIDE).toContain(row.meaning);
-    expect(GUIDE).toContain(row.why);
+    expect(CATALOG).toContain(row.meaning);
+    expect(CATALOG).toContain(row.why);
   });
 });

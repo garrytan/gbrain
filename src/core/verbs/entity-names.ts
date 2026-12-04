@@ -48,7 +48,7 @@ export function pageLead(body: string | null, max = ENTITY_LEAD_CHARS): string {
 }
 
 export async function lookupEntityNames(engine: BrainEngine, sourceId: string, names: string[],
-  opts: { remote: boolean; sources?: readonly string[]; surfaceCeiling?: 'verbs' | 'starter' | 'full'; emitNotice?: (n: Notice) => void; variants?: boolean }): Promise<{ results: EntityNameRow[]; found: number; missing: number; degraded?: DegradedStageEntry[] }> {
+  opts: { remote: boolean; sources?: readonly string[]; pinnedSource?: boolean; surfaceCeiling?: 'verbs' | 'core' | 'starter' | 'full'; emitNotice?: (n: Notice) => void; variants?: boolean }): Promise<{ results: EntityNameRow[]; found: number; missing: number; degraded?: DegradedStageEntry[] }> {
   const unique = [...new Set(names.map(n => n.trim()).filter(Boolean))];
   // #6723: each name resolves in the first source (home first) with a hit; a source's lookup scope is read once per batch.
   const sources = opts.sources?.length ? opts.sources : [sourceId];
@@ -74,14 +74,14 @@ export async function lookupEntityNames(engine: BrainEngine, sourceId: string, n
 
 /** One batched reference read per source for every found page and sibling, in input order (page first, then its siblings). */
 async function attachReferences(engine: BrainEngine, sourceId: string, results: EntityNameRow[], excludePrivate: boolean,
-  opts: { remote: boolean; home: string; surfaceCeiling?: 'verbs' | 'starter' | 'full'; emitNotice?: (n: Notice) => void }): Promise<void> {
+  opts: { remote: boolean; home: string; pinnedSource?: boolean; surfaceCeiling?: 'verbs' | 'core' | 'starter' | 'full'; emitNotice?: (n: Notice) => void }): Promise<void> {
   const pages: EntityNamePage[] = [];
   for (const r of results) if (r.found) pages.push(r, ...(r.siblings ?? []));
   if (!pages.length) return;
   const refs = await readRowReferences(engine, sourceId, pages.map(p => ({ slug: p.slug, sourceId })),
     { remote: opts.remote, excludePrivate, surfaceCeiling: opts.surfaceCeiling, surface: 'names', emitNotice: opts.emitNotice });
-  // A follow-up for a page outside the caller's home source names its source.
-  pages.forEach((p, i) => Object.assign(p, refs.rows[i], sourceId !== opts.home && refs.rows[i]?.next
+  // A follow-up for a pinned or non-home source names its source.
+  pages.forEach((p, i) => Object.assign(p, refs.rows[i], (opts.pinnedSource || sourceId !== opts.home) && refs.rows[i]?.next
     ? { next: { ...refs.rows[i]!.next, arguments: { ...refs.rows[i]!.next!.arguments, source_id: sourceId } } } : {}));
   if (refs.notice) opts.emitNotice?.(refs.notice);
   if (!refs.rows.some(r => r.referenced_by_count !== undefined || r.records)) return;

@@ -37,7 +37,7 @@ import {
   verifySlugsServable,
 } from '../src/core/skillpack/harness-bridge.ts';
 import { loadBridgeState, findBridgeEntry, updateBridgeState } from '../src/core/skillpack/bridge-state.ts';
-import { STARTER_OPS } from '../src/mcp/surface.ts';
+import { packForOp, STARTER_OPS } from '../src/mcp/surface.ts';
 import { getSkillDetail } from '../src/core/skill-catalog.ts';
 import type { OperationContext } from '../src/core/operations.ts';
 
@@ -441,9 +441,11 @@ describe('remove', () => {
 });
 
 describe('surface + servability contracts', () => {
-  test('get_skill is NOT in STARTER_OPS (the stub preflight warning premise) — if this ever flips, update the harness CLI warn text', () => {
-    expect(STARTER_OPS.has('get_skill')).toBe(true);
-    expect(STARTER_OPS.has('list_skills')).toBe(true);
+  test('get_skill is NOT in STARTER_OPS (lives in opt-in skills pack, matching stub preflight warning)', () => {
+    expect(STARTER_OPS.has('get_skill')).toBe(false);
+    expect(STARTER_OPS.has('list_skills')).toBe(false);
+    expect(packForOp('get_skill')).toBe('skills');
+    expect(packForOp('list_skills')).toBe('skills');
     expect(STARTER_OPS.has('request_tools')).toBe(true);
   });
 

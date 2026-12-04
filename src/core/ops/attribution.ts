@@ -17,6 +17,7 @@ import { opError, type Operation, type OperationContext } from './contract.ts';
 import type { McpCall } from '../agent-output.ts';
 import { opTransport, paramUse, readFix } from './op-fix.ts';
 import { readHolders, readPolicyOpts } from './context.ts';
+import { isPageHiddenByRederive } from '../eligibility/sql.ts';
 import { storedTrustTier, type TrustTier, type WriteOrigin } from '../trust/tier.ts';
 import { ownerOnlyTakeAllowedSql, ownerOnlyTimelineAllowedSql, privateFactFilterForReader, worldOnlyFacts } from '../search/private-visibility.ts';
 
@@ -32,10 +33,17 @@ interface StoredAttribution {
 
 interface StoredTrust { trust_tier: string | null; write_origin: unknown }
 /** jsonb reads back as an object on both engines; a text-shaped value (a driver path that hands jsonb back undecoded) is parsed. */
-function originObject(value: unknown): WriteOrigin | null {
+function originObject(value: unknown, remote = false): WriteOrigin | null {
   if (value === null || value === undefined) return null;
-  if (typeof value === 'string') { try { return JSON.parse(value) as WriteOrigin; } catch { return null; } }
-  return typeof value === 'object' ? value as WriteOrigin : null;
+  let obj: WriteOrigin | null = null;
+  if (typeof value === 'string') { try { obj = JSON.parse(value) as WriteOrigin; } catch { return null; } }
+  else if (typeof value === 'object') obj = value as WriteOrigin;
+  if (!obj) return null;
+  if (remote && typeof obj.source_uri === 'string' && /^file:/i.test(obj.source_uri.trim())) {
+    const { source_uri: _redacted, ...rest } = obj;
+    return rest;
+  }
+  return obj;
 }
 
 const iso = (value: Date | string | null | undefined): string | null =>
@@ -161,7 +169,7 @@ const get_write_attribution: Operation = {
     }
     const policy = await readPolicyOpts(ctx);
     const page = await ctx.engine.getPage(slug, policy);
-    if (!page?.id) {
+    if (!page?.id || await isPageHiddenByRederive(ctx.engine, page)) {
       throw opError('page_not_found', `No page '${slug}' is visible to this caller.`,
         'Find the exact slug by searching (fix), then call again with it. Pages outside your source grant read as missing.',
         { docs: DOCS, ...(SLUG.test(slug) ? { fix: readFix('Searches for pages near the slug you passed.', { argv: ['gbrain', 'search', slug], mcp: { tool: 'search', arguments: { query: slug } } }) } : {}) });
@@ -207,7 +215,7 @@ const get_write_attribution: Operation = {
     return {
       target, created: createdView, last: lastView,
       // CEO-1: the stored tier and its origin record (for a derived row, a bounded sample of the inputs that set it).
-      trust_tier: storedTrustTier(trust.trust_tier), write_origin: originObject(trust.write_origin),
+      trust_tier: storedTrustTier(trust.trust_tier), write_origin: originObject(trust.write_origin, ctx.remote !== false),
       live_revision: { knowledge_revision: live?.revision ?? null, written_by: liveView },
       ...(versions ? { versions } : {}),
     };

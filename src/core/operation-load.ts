@@ -17,6 +17,7 @@ import { withGuestMarks } from './guests/marker.ts';
 import { OPERATION_LOADERS } from './operation-loaders.generated.ts';
 import { withNormalizedSlugParams } from './ops/slug-params.ts';
 import { POLICY_EFFECTS } from './policy/effects.ts';
+import { OP_DESTRUCTIVE } from './ops/destructive.ts';
 import { ownerWriteAgentMarker } from './interaction.ts';
 
 /** Enforcement at dispatch: an op with a policy verb asks the agent policy before its handler runs for an agent (a remote caller, or the CLI from an agent session). */
@@ -167,6 +168,10 @@ export function finalizeOperation(op: Operation): void {
     op.area = OP_AREAS[op.name];
   }
   op.effect ??= op.mutating === true ? 'brain' : 'read';
+  if (op.destructive === undefined) {
+    if (op.mutating === false) op.destructive = false;
+    else if (op.mutating === true && Object.prototype.hasOwnProperty.call(OP_DESTRUCTIVE, op.name)) op.destructive = OP_DESTRUCTIVE[op.name];
+  }
   const policy = POLICY_EFFECTS[op.name];
   if (policy) {
     op.policyVerb = policy.verb;

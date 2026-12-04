@@ -323,7 +323,7 @@ export async function enforcedRead(engine: BrainEngine, command: string, opName:
   const declared = (await loadOperation(opName))?.params ?? {};
   const wire = Object.fromEntries(Object.entries(params).filter(([k]) => k in declared));
   const out = await dispatchToolCall(engine, opName, wire, {
-    remote: true, transport: 'stdio', stdioMember: member, enforcedMember: true, admissionOrigin: 'interactive',
+    remote: true, transport: 'stdio', stdioMember: member, enforcedMember: true, includeMeta: true, admissionOrigin: 'interactive',
     takesHoldersAllowList: ['world'],
     ...(scope.config ? { config: scope.config } : {}),
     ...(scope.sourceId ? { sourceId: scope.sourceId } : {}),

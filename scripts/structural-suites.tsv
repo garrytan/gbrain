@@ -59,7 +59,7 @@ test/brain-score-breakdown.test.ts	linkable scope — archive pages do not drag 
 test/brainstorm-timeout.test.ts	orchestrator entry-point wrap (CV11 single-point classification)	2	bun-file
 test/budget/no-pricing-registration.test.ts	explicit cap + unpriced model: refused with lookup-and-register guidance	3	readFileSync
 test/budget/no-pricing-registration.test.ts	trust boundary: a remote caller cannot register a price	3	readFileSync
-test/build-llms.test.ts	CLAUDE.md restructure content contracts	5	readFileSync
+test/build-llms.test.ts	CLAUDE.md restructure content contracts	9	readFileSync
 test/build-llms.test.ts	build-llms generator	7	readFileSync
 test/canonical-writer-inventory.test.ts	(file-level)	4	readFileSync
 test/chat-key-plane.test.ts	#3944 both planner surfaces share the helper (source guard)	2	readFileSync,source-surface-helper
@@ -159,7 +159,7 @@ test/e2e/codex-plugin-install-real.serial.test.ts	(file-level)	2	readFileSync
 test/e2e/household-cross-harness-real.serial.test.ts	(file-level)	2	readFileSync
 test/e2e/migration-flow.test.ts	(file-level)	4	readFileSync
 test/e2e/openclaw-reference-compat.test.ts	OpenClaw reference workspace compat (W1 + W2 + W3)	8	readFileSync
-test/e2e/segmented-rls-scope.test.ts	(file-level)	6	readFileSync
+test/e2e/segmented-rls-scope.test.ts	(file-level)	8	readFileSync
 test/e2e/workspace-generic-compat.test.ts	generic agent-workspace compat (INSTALL_FOR_AGENTS.md flow)	6	readFileSync
 test/embedding-dim-check-facts.test.ts	doctor checkFactsEmbeddingWidthConsistency wiring (T6)	4	doctor-source-helper
 test/embedding-dim-check-facts.test.ts	postgres-engine fact insert cast (T6, codex #20)	1	source-surface-helper
@@ -169,7 +169,7 @@ test/engine-status-brain-ref-safety.test.ts	the brain_ref write is best-effort a
 test/engine-swap-cli.test.ts	engine_swap_refused recovery table	1	readFileSync
 test/engine-swap-cli.test.ts	the swap report names each write type criterion 5 does not compare	10	readFileSync
 test/env-trust-protected-keys.test.ts	CWD_DOTENV_PROTECTED_KEYS covers every suspicious GBRAIN_* env read in src/	3	readFileSync
-test/error-catalogue.test.ts	error code registry (agent contract v1)	5	readFileSync
+test/error-catalogue.test.ts	error code registry (agent contract v1)	6	readFileSync
 test/error-registry-6317-contract.test.ts	#6317 codes are registered with a full envelope	3	readFileSync
 test/error-registry-6317-contract.test.ts	drain_stalled: the same-host stop has a cause vocabulary and a filled writer-status fix	3	readFileSync
 test/error-registry-6317-contract.test.ts	the doctor codes each have a troubleshooting symptom row that names who acts, consent and a verify step	1	readFileSync
@@ -328,7 +328,6 @@ test/retrieval-reflex-recipe-routing.test.ts	retrieval-reflex recipe routing is 
 test/run-e2e-seed-env.test.ts	(file-level)	1	readFileSync
 test/runtime-version.test.ts	stated Bun floor	2	readFileSync
 test/rust-engine-status.test.ts	currentFacts	3	readFileSync
-test/rust-engine-status.test.ts	validateInputs	6	readFileSync
 test/schema-bootstrap-coverage.test.ts	(file-level)	15	source-surface-helper
 test/schema-pack-unify-types-handler.test.ts	#1575 unify-types worker dry-run default	1	source-surface-helper
 test/schema-pack/suggest.test.ts	runSuggest — source-text contract (structural)	1	readFileSync

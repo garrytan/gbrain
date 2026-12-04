@@ -12,7 +12,7 @@ Retrieval feedback is **off by default**. Turn it on with
 Held-out tests with consistent ratings showed a gain on entity-centric brains
 (people, companies, deals: +2.0 NDCG@10, CI [+1.0, +3.3]) and no gain on
 chat-history brains (−0.1, CI [−1.0, +0.6]); results:
-[`docs/eval/decisions/p3-retrieval-feedback/VERDICTS.md`](../eval/decisions/p3-retrieval-feedback/VERDICTS.md).
+[`internal/docs/eval/decisions/p3-retrieval-feedback/VERDICTS.md`](../../internal/docs/eval/decisions/p3-retrieval-feedback/VERDICTS.md).
 
 **Say to your agent:** *"Turn on retrieval feedback for this brain."*
 **Say to your agent:** *"That last answer used the wrong page; rate it down."*

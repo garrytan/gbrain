@@ -115,8 +115,8 @@ describe('validateInputs', () => {
     expect(() => validateInputs({ ...inputs, open_findings: [{ source: 'PR 1', summary: 's', count: -1 }] })).toThrow('count of 0 or more');
   });
 
-  test('accepts the committed docs/designs/rust-engine/status-inputs.json', () => {
-    const raw = JSON.parse(readFileSync(join(ROOT, 'docs/designs/rust-engine/status-inputs.json'), 'utf8'));
+  test('accepts the committed internal/docs/designs/rust-engine/status-inputs.json', () => {
+    const raw = JSON.parse(readFileSync(join(ROOT, 'internal/docs/designs/rust-engine/status-inputs.json'), 'utf8'));
     const parsed = validateInputs(raw);
     expect(parsed.schema_version).toBe(1);
     expect(parsed.watched.length).toBeGreaterThan(0);
