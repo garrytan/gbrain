@@ -17,7 +17,7 @@ import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
-import { allowedOpNames } from '../src/mcp/surface.ts';
+import { allowedOpNames, packForOp } from '../src/mcp/surface.ts';
 import { operations } from '../src/core/operations.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import type { OperationContext } from '../src/core/ops/contract.ts';
@@ -313,10 +313,13 @@ for (const kind of testBackends()) describe(`value ledger: minutes and read-back
     }
   });
 
-  test('the starter surface lists get_action (read-only reconciliation); ledger_entries stays on the full surface', () => {
+  test('get_action and ledger_entries live in the opt-in action-policy pack and on full (not starter)', () => {
     const starter = allowedOpNames(operations, 'starter');
-    expect(starter.has('get_action')).toBe(true);
+    expect(starter.has('get_action')).toBe(false);
     expect(starter.has('ledger_entries')).toBe(false);
+    expect(packForOp('get_action')).toBe('action-policy');
+    expect(packForOp('ledger_entries')).toBe('action-policy');
+    expect(allowedOpNames(operations, 'full').has('get_action')).toBe(true);
     expect(allowedOpNames(operations, 'full').has('ledger_entries')).toBe(true);
   });
 });
