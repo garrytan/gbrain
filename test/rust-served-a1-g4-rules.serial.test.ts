@@ -615,7 +615,7 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
     listPooledFactRows: scope => [scope, {}, Object.values(FACT_ID)],
     listSlotRows: scope => [scope, ENTITIES.map(e => ({ ...e, dimension: 'location' })), {}],
     listFactsForRelevance: scope => [{ arm: 'keyword', scope, filters: {}, vector: null, terms: 'trip', limit: 50 }],
-    matchSavedFacts: scope => [{ sources: scope.sourceIds?.length ? scope.sourceIds : [scope.sourceId ?? 'default'], terms: ['trip'], pats: [null], cue: CORRECTION_CUE, supersede: false, excludePrivate: scope.excludePrivate === true, worldOnly: scope.worldOnly === true }],
+    matchSavedFacts: scope => [{ sources: (scope.sourceIds as string[] | undefined)?.length ? scope.sourceIds : [scope.sourceId ?? 'default'], terms: ['trip'], pats: [null], cue: CORRECTION_CUE, supersede: false, excludePrivate: scope.excludePrivate === true, worldOnly: scope.worldOnly === true }],
   };
   const HOSTILE = (): Row => ({ sourceIds: ALL, worldOnly: false, excludePrivate: false });
   /** The scope the server must set for `claim`: its grant, world facts only unless it is the brain owner's, page privacy on. */
@@ -890,8 +890,8 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
     await bulk('people/g4-bulk-b', 12285, 4100);
     __resetPrivateVisibilityCacheForTests();
     const small = [PAGES, [...KEYS, 'people/g4-bulk-a']] as const;
-    const inProcess = claimNames(await asCaller(() => member('listTypedClaimFactsAtPages')(...small), alice) as Promise<Row[]>);
-    expect(inProcess.length).toBeGreaterThan(4096);
+    const inProcess = claimNames(await asCaller(() => member('listTypedClaimFactsAtPages')(...small), alice));
+    expect((inProcess as string[]).length).toBeGreaterThan(4096);
     const readable = twice(sortedNames('bare-open', 'open', 'team'));
     expect({
       alice: await both('listTypedClaimFactsAtPages', [...small], alice, claimNames),
@@ -989,7 +989,7 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
         };
       }
       for (const [name] of reads) {
-        expect({ name, ...(outcome[name] as object) }).toEqual({ name,
+        expect({ name, ...(outcome[name] as object) } as unknown).toEqual({ name,
           inGrantReadable: twice('answered'), outOfGrantReadable: twice(REFUSED), inGrantUnreadable: twice(REFUSED), ownerOutOfGrant: twice('answered') });
       }
       // The same two pages by fact: the fact on a readable page of `spare` and the fact on the hush page.
