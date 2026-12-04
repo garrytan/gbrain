@@ -423,7 +423,8 @@ export async function planFence(engine: BrainEngine, sourceId: string, entitySlu
   Promise<{ body: string; assignments: Array<{ id: string; row_num: number; fact: string }>; rejected: UnadoptableFactRecord[] } | { warnings: string[] }> {
   body = (await withHeldFactsFence(engine, sourceId, entitySlug, { compiled_truth: body })).compiled_truth;
   if (hasRepeatedSectionFactsFence(body)) {
-    const repeated = scanCanonicalFences(parseMarkdown(body, entitySlug)).defects.find(d => d.fence === 'facts' && d.reason === 'repeated_marker');
+    let repeated;
+    try { repeated = scanCanonicalFences(parseMarkdown(body, entitySlug)).defects.find(d => d.fence === 'facts' && d.reason === 'repeated_marker'); } catch { /* unparseable frontmatter falls back to generic repeated-marker warning */ }
     return { warnings: [repeated ? fenceRefusal(repeated).message : 'FACTS_FENCE_REPEATED_MARKER: multiple facts fence markers in one section'] };
   }
   const existingFence = parseFactsFenceFor(body, { slug: entitySlug });

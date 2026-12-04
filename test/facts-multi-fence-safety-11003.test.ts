@@ -68,7 +68,7 @@ import { fenceRowKeys, pageFenceRowKeys } from '../src/core/generations/fence-ev
 import { parseFactsFence } from '../src/core/facts-fence.ts';
 import { runRepairCommand } from '../src/commands/repair.ts';
 import { writeFactsToFence } from '../src/core/facts/fence-write.ts';
-import { planFence } from '../src/core/facts/unfenced-facts.ts';
+import { auditUnadoptableFacts, planFence, planUnfencedFacts } from '../src/core/facts/unfenced-facts.ts';
 import { prepareReconcileResult } from '../src/core/persistence/reconcile-prepare.ts';
 import { reconcileCanonical } from '../src/core/persistence/reconcile-merge.ts';
 import type { ReconcileState } from '../src/core/persistence/reconcile-state.ts';
@@ -460,6 +460,28 @@ for (const backend of testBackends()) {
 
         const planned = await planFence(engine, 'default', slug, splitDoc, []);
         expect('warnings' in planned && planned.warnings.some(w => w.includes('Fence repeated_marker: in the facts fence (body)'))).toBe(true);
+
+        // Unsupported frontmatter (---toml) alongside repeated markers falls back cleanly without aborting auditUnadoptableFacts for sibling pages.
+        const tomlSlug = 'people/unmanaged-toml-multi-example';
+        const goodSlug = 'people/unmanaged-audit-sibling-example';
+        const tomlDoc = `---toml\ntitle = "Toml Multi"\n---\n\n# Toml Multi\n\n${fence([row(1, 'Toml fence one')])}\n\n${fence([row(2, 'Toml fence two')])}\n`;
+        const goodDoc = `---\ntitle: Good Sibling\ntype: person\n---\n\n# Good Sibling\n\nBody text.\n`;
+        const tomlPath = join(repoDir, `${tomlSlug}.md`);
+        const goodPath = join(repoDir, `${goodSlug}.md`);
+        writeFileSync(tomlPath, tomlDoc);
+        writeFileSync(goodPath, goodDoc);
+        await importFromContent(engine, tomlSlug, `---\ntitle: Toml Multi\ntype: person\n---\n\n# Toml Multi\n`, { noEmbed: true, sourceId: 'default', sourcePath: `${tomlSlug}.md` });
+        await importFromContent(engine, goodSlug, goodDoc, { noEmbed: true, sourceId: 'default', sourcePath: `${goodSlug}.md` });
+        const tomlPlanned = await planFence(engine, 'default', tomlSlug, tomlDoc, []);
+        expect('warnings' in tomlPlanned && tomlPlanned.warnings.some(w => w.includes('FACTS_FENCE_REPEATED_MARKER'))).toBe(true);
+        await engine.executeRaw(
+          `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, notability, source) VALUES ('default', $1, 'Toml legacy row', 'fact', 'world', 'medium', 'chat'), ('default', $2, '~~struck legacy row~~', 'fact', 'world', 'medium', 'chat')`,
+          [tomlSlug, goodSlug],
+        );
+        const plan = await planUnfencedFacts(engine, { sourceId: 'default' });
+        const audited = await auditUnadoptableFacts(engine, plan);
+        expect(audited.complete).toBe(true);
+        expect(audited.records.some(r => r.slug === goodSlug && r.reason === 'fence_unrenderable')).toBe(true);
       } finally {
         await engine.executeRaw(`UPDATE sources SET local_path=NULL WHERE id='default'`);
         await engine.setConfig('fences.normalize', 'true');
