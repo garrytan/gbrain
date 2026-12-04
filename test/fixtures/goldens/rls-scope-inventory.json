@@ -12423,6 +12423,7 @@
         "traversePaths": "none",
         "traversePathsDetailed": "none",
         "trueUpReservations": "none",
+        "twinRead": "none",
         "unapplyWaveTakeGrades": "none",
         "unlinkEntityIdentityRow": "none",
         "unsetConfig": "none",
