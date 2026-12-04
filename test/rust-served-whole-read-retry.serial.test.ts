@@ -160,7 +160,7 @@ describeAddon('a retried remote whole read and a member key\'s whole read over t
       },
       ownerIds: async () => new Set(['owner']),
       memberWire: () => true,
-    } } });
+    }, positions: async () => ({ sequence: 0, index: 0, exact: true }) } }); // a published position no test token reaches: a read that names a later one holds the preparation queue
     await owner.connect({ engine: 'rust', database_path: dir } as never);
     for (const m of [OWNER, MEMBER, OTHER]) await addMember(engineOf(), m);
     await setOwner(engineOf(), OWNER);
@@ -311,6 +311,58 @@ describeAddon('a retried remote whole read and a member key\'s whole read over t
       expect({ duplicateId: duplicate.id, duplicate: refusal(outcomeOf(duplicate)), runningId: running.id, running: stateOf(outcomeOf(running)), original: stateOf(await originalA), unread: second.unread() })
         .toEqual({ duplicateId: runningId, duplicate: 'owner_ipc_protocol/duplicate_id', runningId, running: 'committed', original: 'committed', unread: 0 });
     } finally { pauseA.restore(); }
+  });
+
+  /** Holds the connection's preparation FIFO: a read that waits for a commit position no commit reaches, until its deadline or its cancel. Returns its frame id. */
+  const holdFifo = (peer: Peer): number => {
+    const id = ++frameId;
+    peer.send({ t: 'call', id, member: 'getPage', args: encodeValue(['notes/dana-race']), min_position: 'cp1:99999.0', deadline_at: Date.now() + 25_000 });
+    return id;
+  };
+  /** Two ordinary whole reads after the cancel of the holder: the frames that arrive before the second one's answer are every answer that was sent. */
+  const drain = async (peer: Peer): Promise<unknown[]> => {
+    const seen: unknown[] = [];
+    for (const receipt of [RECEIPT(9), RECEIPT(10)]) {
+      const id = sendWhole(peer, Bun.randomUUIDv7(), 'get_write_request', { request_id: receipt }, receipt === RECEIPT(9) ? people.danaExtra.claim : people.danaExtraRun.claim);
+      for (;;) { const f = await peer.next(); seen.push(`${String(f.id)}:${refusal(outcomeOf(f))}`.replace(/answered/, 'ok')); if (f.id === id) break; }
+    }
+    return seen;
+  };
+
+  // Value: protects=a frame that reuses the id of a dispatched call is refused when it arrives, so it cannot run after that call replied and freed the id while an earlier call still holds the preparation queue; fails_when=ownership of the id is checked only when the frame is prepared; why_new=review G12
+  test('a frame with the id of a dispatched call that arrives behind a held preparation queue is refused at once, and no second result carries that id', async () => {
+    const pauseA = pauseRead(RECEIPT(6));
+    try {
+      const p = await rawPeer(OWNER_TOKEN);
+      const originalA = sendWhole(p, Bun.randomUUIDv7(), 'get_write_request', { request_id: RECEIPT(6) }, people.danaCancel.claim);
+      await pauseA.reached;
+      const holder = holdFifo(p);
+      sendWhole(p, Bun.randomUUIDv7(), 'get_write_request', { request_id: RECEIPT(7) }, people.danaDup.claim, false, { id: originalA });
+      const duplicate = await p.next(); // arrival check: the answer does not wait behind the held queue (a hang fails at the peer's 8 s bound)
+      pauseA.release();
+      const original = await p.next();
+      p.send({ t: 'cancel', id: holder });
+      const rest = await drain(p);
+      expect({ duplicate: `${String(duplicate.id)}:${refusal(outcomeOf(duplicate))}`, original: `${String(original.id)}:${stateOf(outcomeOf(original))}`, rest: rest.length, unread: p.unread() })
+        .toEqual({ duplicate: `${originalA}:owner_ipc_protocol/duplicate_id`, original: `${originalA}:committed`, rest: 2, unread: 0 });
+      expect(rest.some(r => String(r).startsWith(`${originalA}:`))).toBe(false);
+    } finally { pauseA.restore(); }
+  });
+
+  // Value: protects=a call frame that is queued behind another call and is cancelled there never runs and never replies; fails_when=a queued frame has no cancel state, so a cancel that arrives while it waits is lost; why_new=review G13
+  test('a frame cancelled while it waits behind a held preparation queue never runs and never replies', async () => {
+    const pauseC = pauseRead(RECEIPT(7));
+    pauseC.release(); // only counts the runs: a cancelled frame must make none
+    try {
+      const p = await rawPeer(OWNER_TOKEN);
+      const holder = holdFifo(p);
+      const queuedId = sendWhole(p, Bun.randomUUIDv7(), 'get_write_request', { request_id: RECEIPT(7) }, people.danaDup.claim);
+      p.send({ t: 'cancel', id: queuedId });
+      p.send({ t: 'cancel', id: holder });
+      const rest = await drain(p);
+      expect({ runs: pauseC.runs(), rest: rest.length, queuedAnswered: rest.some(r => String(r).startsWith(`${queuedId}:`)), unread: p.unread() })
+        .toEqual({ runs: 0, rest: 2, queuedAnswered: false, unread: 0 });
+    } finally { pauseC.restore(); }
   });
 
   // Value: protects=a whole read with an extra parameter key its handler ignores is still re-authorized on every resend; fails_when=the re-run rule is decided by the parameter keys, so an accepted extra key falls back to the stored record; why_new=review G7
