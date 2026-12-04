@@ -384,6 +384,25 @@ describeAddon('a retried remote whole read and a member key\'s whole read over t
       .toEqual({ replies: [`${idMember}:owner_ipc_protocol/frame_malformed`, `${idName}:owner_ipc_protocol/frame_malformed`, '0:owner_ipc_protocol/frame_malformed'], after: 'committed', unread: 0 });
   });
 
+  // Value: protects=a cancel frame, a txn control frame (begin, commit, rollback) or a call frame whose id or transaction reference cannot convert to a primitive is refused frame_malformed on a connection that stays up; fails_when=the cancel or txn path converts the raw field with Number() or String() in the socket reader; why_new=review round 6 follow-up
+  test('a cancel or transaction control frame whose id or transaction reference cannot convert to a primitive is refused frame_malformed, and the connection still answers a valid call', async () => {
+    const p = await rawPeer(OWNER_TOKEN);
+    const unconvertible = { toString: 1, valueOf: 1 }; // String() and Number() throw a TypeError on it
+    const ids = [++frameId, ++frameId, ++frameId, ++frameId, ++frameId];
+    p.send({ t: 'cancel', id: unconvertible });
+    for (const op of ['begin', 'commit', 'rollback']) p.send({ t: 'txn', op, id: unconvertible });
+    p.send({ t: 'txn', op: 'begin', id: ids[0], txn: unconvertible });
+    p.send({ t: 'txn', op: 'commit', id: ids[1], txn: unconvertible });
+    p.send({ t: 'call', id: ids[2], member: 'getPage', args: encodeValue(['notes/dana-race']), txn: unconvertible });
+    const labelled = (f: Record<string, unknown>) => `${String(f.id)}:${refusal(outcomeOf(f))}`;
+    const replies: string[] = [];
+    for (let n = 0; n < 7; n++) replies.push(labelled(await p.next()));
+    const after = await whole(p, Bun.randomUUIDv7(), 'get_write_request', { request_id: RECEIPT(9) }, people.danaExtra.claim);
+    const malformed = 'owner_ipc_protocol/frame_malformed';
+    expect({ replies, after: stateOf(after), unread: p.unread() })
+      .toEqual({ replies: ['0', '0', '0', '0', String(ids[0]), String(ids[1]), String(ids[2])].map(id => `${id}:${malformed}`), after: 'committed', unread: 0 });
+  });
+
   // Value: protects=a call frame that is queued behind another call and is cancelled there never runs and never replies; fails_when=a queued frame has no cancel state, so a cancel that arrives while it waits is lost; why_new=review G13
   test('a frame cancelled while it waits behind a held preparation queue never runs and never replies', async () => {
     const pauseC = pauseRead(RECEIPT(7));
