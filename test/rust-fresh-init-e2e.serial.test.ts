@@ -9,7 +9,7 @@
  *    links (current, all and as of two dates), backlinks, remember and recall. The same reads and writes then run as
  *    MCP tool calls through `gbrain serve`. Every output must equal PGLite's byte for byte after the shared
  *    normalizer (test/helpers/cli-golden-normalize.ts plus the store path, the engine name and per-run ids); the
- *    PostgreSQL arm alone is compared without the `stale` field (see POSTGRES_UNCOMPARED_FIELD).
+ *    PostgreSQL arm's search and query results are compared without the `stale` field (see POSTGRES_UNCOMPARED_FIELD).
  * 2. Fails when: any step on PostgreSQL or Rust exits differently from PGLite, or prints different bytes. The test
  *    collects every difference in step order before it fails, so one run lists every step that differs.
  * 3. Existing coverage: test/rust-cli-parity.serial.test.ts runs a hand-made brain with `import --no-embed`;
@@ -22,8 +22,9 @@
  *    GBRAIN_TEST_RUST_ADDON_REQUIRED=1 (set in CI) a missing DATABASE_URL is an error too, so neither arm can skip.
  * 5. Timing: `remember` commits the fact and queues the page's re-embedding, which the serve's persistence consumer
  *    commits in the background. On Rust and Postgres, a recall sent right after remember may miss the new embedding
- *    until the background write commits; PGLite waits (it runs every statement on one connection). After each MCP
- *    remember the test polls get_write_request until the receipt's effects commit, so every arm reads the same state. The serve's onboarding coaching notices come from a timed background
+ *    until the background write commits; PGLite waits. The test does not rely on any engine's timing: after each MCP
+ *    remember it polls get_write_request until the write and its embedding effect commit, so every arm reads the same
+ *    state. The serve's onboarding coaching notices come from a timed background
  *    read, so the children run with GBRAIN_NO_ONBOARD_NUDGE=1.
  *
  * Debugging: set GBRAIN_TEST_E2E_DUMP=<dir> to write <arm>.json there with every step's normalized output.
@@ -239,15 +240,25 @@ const MCP_STEPS: Array<{ name: string; tool: string; args: Record<string, unknow
 interface StepResult { code: number; out: string; err: string }
 type ArmResult = { steps: Map<string, StepResult> };
 
-/** Waits until every effect the write queued (the page's re-embedding) has committed. Bounded: 10 s, then it fails. */
+/**
+ * Waits until the write and its page re-embedding have committed: the receipt is `committed`, it lists an `embedding`
+ * effect, and every effect is `committed`. Bounded by one 10 s wall-clock deadline (each call gets what is left); on
+ * timeout it fails with the last receipt it read.
+ */
 async function settled(client: Client, requestId: string): Promise<void> {
-  for (let i = 0; i < 100; i++) {
-    const res = await client.callTool({ name: 'get_write_request', arguments: { request_id: requestId } }, undefined, { timeout: 60_000 }) as { content?: Array<{ text?: string }> };
-    const receipt = JSON.parse((res.content ?? []).map(c => c.text ?? '').join('\n').split('\n')[0]) as { effects?: Array<{ state: string }> };
-    if ((receipt.effects ?? []).every(e => e.state === 'committed')) return;
+  const deadline = Date.now() + 10_000;
+  let last = '<no receipt read>';
+  while (Date.now() < deadline) {
+    const res = await client.callTool({ name: 'get_write_request', arguments: { request_id: requestId } }, undefined,
+      { timeout: Math.max(500, deadline - Date.now()) }) as { isError?: boolean; content?: Array<{ text?: string }> };
+    last = (res.content ?? []).map(c => c.text ?? '').join('\n');
+    if (res.isError) throw new Error(`get_write_request ${requestId} refused: ${last.slice(0, 600)}`);
+    const receipt = JSON.parse(last.split('\n')[0]) as { state?: string; effects?: Array<{ kind: string; state: string }> };
+    const effects = receipt.effects ?? [];
+    if (receipt.state === 'committed' && effects.some(e => e.kind === 'embedding') && effects.every(e => e.state === 'committed')) return;
     await Bun.sleep(100);
   }
-  throw new Error(`the effects of write ${requestId} did not commit within 10 s`);
+  throw new Error(`write ${requestId} and its embedding did not commit within 10 s; last receipt: ${last.slice(0, 600)}`);
 }
 
 async function mcpSteps(home: string, target: string, record: (name: string, r: StepResult) => void): Promise<void> {
@@ -294,19 +305,22 @@ async function runArm(arm: Arm): Promise<ArmResult> {
   return { steps };
 }
 
-/** `text` with every value of the boolean JSON field `field` replaced, so that field is not compared. */
+/** Search and query steps (CLI and MCP): the only outputs whose result rows carry `stale`. */
+const isSearchStep = (name: string) => /^(mcp )?(search|query) /.test(name);
+
+/** `text` with each boolean value of the JSON key `field` replaced and every other byte kept, so it is not compared. */
 function withoutField(text: string, field: string): string {
-  return text.replace(new RegExp(`"${field}":\\s*(true|false)`, 'g'), `"${field}":"<not compared>"`);
+  return text.replace(new RegExp(`("${field}":\\s*)(true|false)\\b`, 'g'), '$1"<not compared>"');
 }
 
 /**
  * Each step where `arm` differs from the reference, in step order: exit code, then the first differing line. The
- * PostgreSQL arm is compared without POSTGRES_UNCOMPARED_FIELD.
+ * PostgreSQL arm's search and query steps are compared without POSTGRES_UNCOMPARED_FIELD.
  */
 function differences(reference: ArmResult, other: ArmResult, arm: Arm): string[] {
-  const view = (text: string) => (arm === 'postgres' ? withoutField(text, POSTGRES_UNCOMPARED_FIELD) : text);
   const out: string[] = [];
   for (const [name, ref] of reference.steps) {
+    const view = (text: string) => (arm === 'postgres' && isSearchStep(name) ? withoutField(text, POSTGRES_UNCOMPARED_FIELD) : text);
     const got = other.steps.get(name);
     if (!got) { out.push(`${name}: did not run (an earlier step stopped the arm)`); continue; }
     if (got.code !== ref.code) { out.push(`${name}: exit ${got.code}, PGLite exit ${ref.code}: ${got.err.replace(/\s+/g, ' ').slice(0, 500)}`); continue; }
