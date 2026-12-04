@@ -248,17 +248,23 @@ type ArmResult = { steps: Map<string, StepResult> };
 async function settled(client: Client, requestId: string): Promise<void> {
   const deadline = Date.now() + 10_000;
   let last = '<no receipt read>';
-  while (Date.now() < deadline) {
-    const res = await client.callTool({ name: 'get_write_request', arguments: { request_id: requestId } }, undefined,
-      { timeout: Math.max(500, deadline - Date.now()) }) as { isError?: boolean; content?: Array<{ text?: string }> };
+  const fail = (why: string) => new Error(`write ${requestId} and its embedding did not commit within 10 s (${why}); last receipt: ${last.slice(0, 600)}`);
+  for (let left = deadline - Date.now(); left > 0; left = deadline - Date.now()) {
+    let res: { isError?: boolean; content?: Array<{ text?: string }> };
+    try {
+      res = await client.callTool({ name: 'get_write_request', arguments: { request_id: requestId } }, undefined, { timeout: left }) as typeof res;
+    } catch (e) {
+      throw fail(`get_write_request threw: ${(e as Error).message}`);
+    }
     last = (res.content ?? []).map(c => c.text ?? '').join('\n');
-    if (res.isError) throw new Error(`get_write_request ${requestId} refused: ${last.slice(0, 600)}`);
+    if (res.isError) throw fail('get_write_request refused');
+    if (Date.now() > deadline) break;
     const receipt = JSON.parse(last.split('\n')[0]) as { state?: string; effects?: Array<{ kind: string; state: string }> };
     const effects = receipt.effects ?? [];
     if (receipt.state === 'committed' && effects.some(e => e.kind === 'embedding') && effects.every(e => e.state === 'committed')) return;
-    await Bun.sleep(100);
+    await Bun.sleep(Math.min(100, Math.max(0, deadline - Date.now())));
   }
-  throw new Error(`write ${requestId} and its embedding did not commit within 10 s; last receipt: ${last.slice(0, 600)}`);
+  throw fail('deadline passed');
 }
 
 async function mcpSteps(home: string, target: string, record: (name: string, r: StepResult) => void): Promise<void> {
