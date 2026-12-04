@@ -8,7 +8,7 @@ Two production engines ship today, plus a third experimental engine that stays o
 
 - **`PGLiteEngine` (`kind: 'pglite'`)** — embedded Postgres via WASM (`@electric-sql/pglite`), the zero-config keyless default. No server, no Docker, no account.
 - **`PostgresEngine` (`kind: 'postgres'`)** — Supabase or self-hosted Postgres + `pgvector`, for large brains (10K+ pages or >200K chunks) and multi-user concurrency.
-- **`RustEngine` (`kind: 'rust'`)** — experimental native store, off by default ([status](designs/rust-engine/status.md), [internals and shadow mode](reference/engines-internals.md#the-rust-engine-shell)).
+- **`RustEngine` (`kind: 'rust'`)** — experimental native store, off by default ([status](../internal/docs/designs/rust-engine/status.md), [internals and shadow mode](reference/engines-internals.md#the-rust-engine-shell)).
 
 | Need | Recommended engine |
 |---|---|
@@ -29,7 +29,7 @@ Move between production engines with `gbrain migrate --to postgres` ([walkthroug
 | Vector search | `pgvector` HNSW (up to ~250K chunks) | `pgvector` HNSW (no WASM ceiling) | Exact cosine scan |
 | Graph traversal | Recursive CTE (BFS) | Same SQL | Native graph queries |
 | Concurrency | Single process (kernel lock) | Pooled multi-process + RLS | Single owner process + Unix socket clients |
-| Largest page | 128 MiB (segmented) | 256 MiB (segmented) | See [status](designs/rust-engine/status.md) |
+| Largest page | 128 MiB (segmented) | 256 MiB (segmented) | See [status](../internal/docs/designs/rust-engine/status.md) |
 | Raw SQL / migrations | Full | Full | Refuses `raw_sql` (`engine_capability_missing`) |
 
 ## The interface

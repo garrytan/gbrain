@@ -94,7 +94,7 @@ local id, `forget` returns `no_id` without a request. The human-readable
 
 ## Known limits
 
-The server side is not deployed yet. The [telemetry deployment blockers](../../TODOS.md#opt-in-telemetry-client-follow-ups-filed-2026-11-22-telemetry-pr-2)
+The server side is not deployed yet. The [telemetry deployment blockers](../../internal/archive/TODOS.md#opt-in-telemetry-client-follow-ups-filed-2026-11-22-telemetry-pr-2)
 must be fixed first. Among them, a send still finishing on the
 server can bring back a record `forget` just deleted, an opt-out that lands while a
 send is starting can still let that one batch go, and `pulse` exits 0 on an

@@ -143,7 +143,7 @@ gbrain skillpack registry --url X     # point at a custom registry
 ## See also
 
 - \`examples/skillpack-reference/\` — the live 10/10 reference pack
-- \`docs/designs/SKILLPACK_REGISTRY_V1_SPEC.md\` — strategic spec + decisions
+- \`internal/docs/designs/SKILLPACK_REGISTRY_V1_SPEC.md\` — strategic spec + decisions
 - \`docs/guides/skillpacks-as-scaffolding.md\` — v0.36 scaffold/reference model
 `;
 
