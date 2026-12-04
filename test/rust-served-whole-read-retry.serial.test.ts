@@ -55,6 +55,7 @@ const describeAddon = HAVE_ADDON ? describe : describe.skip;
 
 const saved = process.env.GBRAIN_RUST_MULTIUSER;
 const OWNER_TOKEN = 'whole-read-retry-owner-token';
+const PROBE_TOKEN = 'whole-read-retry-probe-token';
 const OWNER = 'alice-example';
 const MEMBER = 'dana-member';
 const OTHER = 'bob-example';
@@ -157,8 +158,10 @@ describeAddon('a retried remote whole read and a member key\'s whole read over t
     owner = openRustEngine({ addon: await loadRustArmAddon(), databasePath: dir, servedOptions: { verify: {
       verify: async (e, t) => {
         if (t === OWNER_TOKEN) return { principal: { kind: 'legacy_token', id: 'owner' }, scopes: ['read', 'write', 'admin'], sourceId: 'default', hasSourceGrant: false, member: null, mayActFor: null, attest: null } as never;
+        if (t === PROBE_TOKEN) return { principal: { kind: 'legacy_token', id: 'probe-peer' }, scopes: ['read'], sourceId: 'default', hasSourceGrant: false, member: null, mayActFor: null, attest: null } as never;
         return await new GBrainOAuthProvider({ sql: sqlQueryForEngine(e), engine: e }).verifyAccessToken(t) as never;
       },
+      probeExpiries: async () => new Map([['probe-peer', Date.now() + 3_600_000]]),
       ownerIds: async () => new Set(['owner']),
       memberWire: () => true,
     }, positions: async () => { const seen = positionRead; positionRead = null; seen?.(); return { sequence: 0, index: 0, exact: true }; } } }); // a published position no test token reaches: a read that names a later one holds the preparation queue
@@ -381,7 +384,7 @@ describeAddon('a retried remote whole read and a member key\'s whole read over t
     const replies = [labelled(await p.next()), labelled(await p.next()), labelled(await p.next())];
     const after = await whole(p, Bun.randomUUIDv7(), 'get_write_request', { request_id: RECEIPT(9) }, people.danaExtra.claim);
     expect({ replies, after: stateOf(after), unread: p.unread() })
-      .toEqual({ replies: [`${idMember}:owner_ipc_protocol/frame_malformed`, `${idName}:owner_ipc_protocol/frame_malformed`, '0:owner_ipc_protocol/frame_malformed'], after: 'committed', unread: 0 });
+      .toEqual({ replies: [`${idMember}:owner_ipc_protocol/frame_malformed`, `${idName}:owner_ipc_protocol/frame_malformed`, 'null:owner_ipc_protocol/frame_malformed'], after: 'committed', unread: 0 });
   });
 
   // Value: protects=a cancel frame, a txn control frame (begin, commit, rollback) or a call frame whose id or transaction reference cannot convert to a primitive is refused frame_malformed on a connection that stays up; fails_when=the cancel or txn path converts the raw field with Number() or String() in the socket reader; why_new=review round 6 follow-up
@@ -400,7 +403,43 @@ describeAddon('a retried remote whole read and a member key\'s whole read over t
     const after = await whole(p, Bun.randomUUIDv7(), 'get_write_request', { request_id: RECEIPT(9) }, people.danaExtra.claim);
     const malformed = 'owner_ipc_protocol/frame_malformed';
     expect({ replies, after: stateOf(after), unread: p.unread() })
-      .toEqual({ replies: ['0', '0', '0', '0', String(ids[0]), String(ids[1]), String(ids[2])].map(id => `${id}:${malformed}`), after: 'committed', unread: 0 });
+      .toEqual({ replies: ['null', 'null', 'null', 'null', String(ids[0]), String(ids[1]), String(ids[2])].map(id => `${id}:${malformed}`), after: 'committed', unread: 0 });
+  });
+
+  // Value: protects=a frame without a usable id is never answered under an id, so its refusal cannot settle a live call whose id is 0 (an id the server accepts); fails_when=the refusal of a cancel, call, fn or txn frame carries id 0 (or any number) when the frame's own id is unusable; why_new=review G18
+  test('a refusal of a frame without a usable id carries no id, so it cannot settle a pending call under id 0', async () => {
+    const p = await rawPeer(OWNER_TOKEN);
+    const unconvertible = { toString: 1, valueOf: 1 };
+    const held = new Promise<void>(resolve => { positionRead = resolve; });
+    p.send({ t: 'call', id: 0, member: 'getPage', args: encodeValue(['notes/dana-race']), min_position: 'cp1:99999.0', deadline_at: Date.now() + 25_000 }); // pending under id 0
+    await held;
+    p.send({ t: 'cancel', id: unconvertible });
+    p.send({ t: 'cancel', id: 1.5 });
+    p.send({ t: 'call', id: unconvertible, member: 'getPage', args: encodeValue([]) });
+    p.send({ t: 'fn', id: 'not a number', name: 'x', args: encodeValue([]) });
+    p.send({ t: 'txn', op: 'begin', id: unconvertible });
+    p.send({ t: 'txn', op: 'commit', id: 2.5 });
+    const seen: string[] = [];
+    for (let n = 0; n < 6; n++) { const f = await p.next(); seen.push(`${String(f.t)}:${String(f.id)}:${refusal(outcomeOf(f))}`); }
+    p.send({ t: 'cancel', id: 0 }); // the pending call is still there to cancel, and the queue frees
+    const after = await whole(p, Bun.randomUUIDv7(), 'get_write_request', { request_id: RECEIPT(9) }, people.danaExtra.claim);
+    expect({ seen, after: stateOf(after), unread: p.unread() })
+      .toEqual({ seen: Array(6).fill('result:null:owner_ipc_protocol/frame_malformed'), after: 'committed', unread: 0 });
+  });
+
+  // Value: protects=a probe-token peer's transaction frame is validated before the probe_only refusal, so a frame with an unusable id or transaction reference is frame_malformed and a fractional id is never echoed; fails_when=the probe refusal replies before the transaction fields are checked; why_new=review G19
+  test('a probe-token peer\'s transaction frame with an unusable id or reference is refused frame_malformed, not probe_only', async () => {
+    const p = await rawPeer(PROBE_TOKEN);
+    const unconvertible = { toString: 1, valueOf: 1 };
+    const good = ++frameId;
+    p.send({ t: 'txn', op: 'begin', id: unconvertible });
+    p.send({ t: 'txn', op: 'begin', id: 1.5 });
+    p.send({ t: 'txn', op: 'commit', id: good, txn: unconvertible });
+    p.send({ t: 'txn', op: 'begin', id: good + 1 });
+    const labelled = (f: Record<string, unknown>) => `${String(f.id)}:${refusal(outcomeOf(f))}`;
+    const replies: string[] = [];
+    for (let n = 0; n < 4; n++) replies.push(labelled(await p.next()));
+    expect(replies).toEqual(['null:owner_ipc_protocol/frame_malformed', 'null:owner_ipc_protocol/frame_malformed', `${good}:owner_ipc_protocol/frame_malformed`, `${good + 1}:permission_denied/probe_only`]);
   });
 
   // Value: protects=a call frame that is queued behind another call and is cancelled there never runs and never replies; fails_when=a queued frame has no cancel state, so a cancel that arrives while it waits is lost; why_new=review G13
