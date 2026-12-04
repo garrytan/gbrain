@@ -32,6 +32,9 @@ export const PROJECT = {
   summary:
     "GBrain gives AI agents shared, cited memory over plain Markdown via MCP and the CLI. Keyless by default on local PGLite (keyword search and a typed knowledge graph; Postgres + pgvector for scale; synthesis needs a connected agent or chat API key), MIT-licensed to self-host or managed at gbrain.io. 0.x with frequent releases; #stable tracks soaked builds with a 14-day / 2-release contract deprecation window; the opt-in Rust engine is experimental and off by default.",
   repoUrl: "https://github.com/garrytan/gbrain",
+  // Intentional: default raw URLs target INSTALL_RAW_BASE (stable) so downstream
+  // readers stay on soaked docs; newly added master docs resolve on stable after
+  // the next weekly/urgent promotion (override with LLMS_REPO_BASE when needed).
   rawBaseUrl: repoBaseOrThrow(process.env.LLMS_REPO_BASE, INSTALL_RAW_BASE),
 };
 

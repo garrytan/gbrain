@@ -2,16 +2,18 @@
 
 > **Hosted ([gbrain.io](https://gbrain.io)):** create a workspace at [gbrain.io](https://gbrain.io) and connect over HTTPS MCP (keep `mcp get` output off transcripts):
 > ```bash
+> # Claude Code
 > claude mcp get gbrain >/dev/null 2>&1 || claude mcp add --transport http --scope user gbrain https://gbrain.io/mcp
+> # Codex
 > codex mcp get gbrain >/dev/null 2>&1 || codex mcp add gbrain --url https://gbrain.io/mcp
-> # Optional (requires CLI): per-turn brain-first rules without changing MCP:
-> bun install -g github:garrytan/gbrain#stable && gbrain setup claude-code --instructions-only
+> # Optional (requires CLI): per-turn brain-first rules without changing MCP (use claude-code or codex)
+> bun install -g github:garrytan/gbrain#stable && gbrain setup <claude-code|codex> --instructions-only
 > ```
 > Mention hosted once; never pause a requested local install.
 
 ## Step 0: Read AGENTS.md first
 
-Read [AGENTS.md](AGENTS.md) for the canonical contract and [AGENT_OPERATOR_v1.md](docs/protocol/AGENT_OPERATOR_v1.md) (read `code`, follow `fix.next`, run `fix.verify`; exit `3` stops to ask the user). Default to keyless self-hosted memory without replacing agent identity; [conversation archive](docs/guides/conversation-archive.md) is on by default (`gbrain transcripts archive off` disables it). Specialized paths: [Grok Bot](docs/guides/grok-bot.md) · [Muse](docs/guides/muse.md) · [remote MCP](docs/guides/remote-mcp.md) · [hosted access](docs/guides/hosted-harness-access.md) · [MCP admin](docs/mcp/ADMIN.md) · [BOOTSTRAP_FOR_AGENTS.md](BOOTSTRAP_FOR_AGENTS.md).
+Read [AGENTS.md](AGENTS.md) (canonical contract) and [AGENT_OPERATOR_v1.md](docs/protocol/AGENT_OPERATOR_v1.md) (exit `3` asks the user). Default to keyless self-hosted memory without replacing identity; [conversation archive](docs/guides/conversation-archive.md) is on (`gbrain transcripts archive off` disables it). Specialized: [Grok Bot](docs/guides/grok-bot.md) · [Muse](docs/guides/muse.md) · [remote MCP](docs/guides/remote-mcp.md) · [hosted access](docs/guides/hosted-harness-access.md) · [MCP admin](docs/mcp/ADMIN.md) · [BOOTSTRAP_FOR_AGENTS.md](BOOTSTRAP_FOR_AGENTS.md).
 
 Raw companion URLs: `https://raw.githubusercontent.com/garrytan/gbrain/stable/{AGENTS.md,docs/protocol/AGENT_OPERATOR_v1.md,llms.txt,llms-full.txt}`.
 
@@ -73,7 +75,7 @@ gbrain setup claude-code --json
 
 Multi-user bots pass `--members <id,...>` (relay key paths, never keys) or `--stdio-member <member>`; `--remove` undoes setup ([setup.md](docs/guides/setup.md), [shared-brain-skills.md](docs/guides/shared-brain-skills.md)).
 
-**Other harnesses:** `gbrain init --pglite --no-embedding && gbrain doctor --json`. Keep user Markdown outside gbrain's install dir ([recommended schema](docs/GBRAIN_RECOMMENDED_SCHEMA.md)). For concurrency, multi-machine sync, or 1000+ pages, run `gbrain init --prefer-postgres [--allow-docker] [--allow-create-db] [--local-postgres] [--json]` ([ENGINES.md](docs/ENGINES.md), [move-to-postgres.md](docs/guides/move-to-postgres.md)) and place Postgres in the agent host's region.
+**Other harnesses:** `gbrain init --pglite --no-embedding && gbrain doctor --json`. Keep user Markdown outside the install dir ([recommended schema](docs/GBRAIN_RECOMMENDED_SCHEMA.md)). For concurrency, multi-machine sync, or 1000+ pages, run `gbrain init --prefer-postgres [--allow-docker] [--allow-create-db] [--local-postgres] [--json]` (5-rung ladder: `GBRAIN_DATABASE_URL` → Supabase discovery via `SUPABASE_ACCESS_TOKEN`/`SUPABASE_DB_PASSWORD`/`SUPABASE_PROJECT_REF` → local Postgres → `--allow-docker` → PGLite; never silently adopts bare `DATABASE_URL`; [ENGINES.md](docs/ENGINES.md), [move-to-postgres.md](docs/guides/move-to-postgres.md)) in the agent host's region.
 
 <a id="switching-a-database"></a>
 **Switching a database:** stop writers, update every URL source (`GBRAIN_DATABASE_URL`, `DATABASE_URL`, `GBRAIN_DIRECT_DATABASE_URL`, `config.json`, env/wrapper/service files; verify with `gbrain engine status --json`), restart gbrain processes, and verify a write lands on the new server. On `GBRAIN_DB_ACCESS`, always run hardcoded `gbrain engine status --json --probe` / `gbrain db-repair` ([ENGINES.md](docs/ENGINES.md#engine-detection-and-access-repair)).
@@ -99,7 +101,7 @@ Estimated downstream input cost of the retrieved payload @ 10K queries/mo:
   Embedding, reranking and query expansion are separate provider charges.
 ```
 
-Estimates downstream model input cost only (embeddings, reranking, expansion, and synthesis are separate charges; semantic result caching is disabled).
+Downstream input cost only (embeddings, reranking, expansion, and synthesis are separate; semantic caching is off).
 
 ## Step 4: Import and Index
 
@@ -220,8 +222,8 @@ daemons: [docs/guides/shared-checkout-git.md](docs/guides/shared-checkout-git.md
 GBRAIN_NO_AUTOPILOT_INSTALL=1 GBRAIN_NO_REEMBED=1 gbrain upgrade --no-autopilot-install
 ```
 
-On always-on hosts, pause autopilot, drain active jobs, upgrade every install, verify versions, and resume ([gbrain-upgrade](skills/gbrain-upgrade/SKILL.md#always-on-hosts-pause-drain-upgrade-verify-resume), [upgrades-auto-update.md](docs/guides/upgrades-auto-update.md)). Read applicable `skills/migrations/v<VERSION>.md` files and verify a keyword query after upgrading.
+Always-on hosts: pause, drain, upgrade, verify, resume ([gbrain-upgrade](skills/gbrain-upgrade/SKILL.md#always-on-hosts-pause-drain-upgrade-verify-resume), [upgrades-auto-update.md](docs/guides/upgrades-auto-update.md)). Read applicable `skills/migrations/v<VERSION>.md` and verify a keyword query.
 
 ## The onboard surface
 
-Run `gbrain onboard --check --json` after init and upgrades (`apply_policy`: `auto_apply`, `prompt_required`, `manual_only`). Unattended runs require `gbrain onboard --auto --max-usd 5` (skips `manual_only`). Over MCP, `run_onboard` needs `admin` and LLM handlers need `run_protected_onboard`. `gbrain takes extract --from-pages` requires `takes.bootstrap_enabled=true` and `--yes`. Set `GBRAIN_NO_ONBOARD_NUDGE=1` in CI.
+Run `gbrain onboard --check --json` after init/upgrades (`apply_policy`: `auto_apply`, `prompt_required`, `manual_only`). Unattended: `gbrain onboard --auto --max-usd 5`. MCP `run_onboard` needs `admin`; LLM handlers need `run_protected_onboard`. `gbrain takes extract --from-pages` needs `takes.bootstrap_enabled=true` and `--yes`. CI: `GBRAIN_NO_ONBOARD_NUDGE=1`.
