@@ -34,9 +34,17 @@ import type { ArgScope, Grant, ScopeKit } from './remote-arg-scope.ts';
 
 type Raw = Record<string, unknown>;
 
-/** The most page and entity slugs one typed-claim read may name, and the most facts it checks for the caller. */
+/**
+ * The most page and entity slugs one typed-claim read may name, the most claims it answers (the ones the caller may read: a
+ * claim on a page the caller may not read, or a fact it may not read, does not count), and the most claims of the granted
+ * sources it looks at before it checks what the caller may read. The last is a GUESS (four times the answer bound): the
+ * native scan itself (recall.rs, the typed-claim read) has no bound, so this one only caps the checks the server does.
+ */
 const MAX_CLAIM_SLUGS = 1024;
 const MAX_CLAIM_ROWS = 4096;
+const MAX_CLAIM_SCAN = 4 * MAX_CLAIM_ROWS;
+/** The claims checked for fact readability in one step: a read that holds more than MAX_CLAIM_ROWS readable claims stops at the first step past it. */
+const CLAIM_STEP = 1024;
 
 const refOf = (source_id: string, slug: string) => ({ source_id, slug });
 const keyOf = (r: { source_id: string; slug: string }) => `${r.source_id}\u0000${r.slug}`;
@@ -110,12 +118,18 @@ export function poolScopes(kit: ScopeKit): Record<'countUncomparableFacts' | 'li
       const rows = (Array.isArray(answer) ? answer : []).filter((r): r is Raw => typeof r === 'object' && r !== null
         && typeof (r as Raw).source_id === 'string' && grant.has((r as Raw).source_id as string)
         && typeof (r as Raw).source_markdown_slug === 'string' && Number.isSafeInteger(Number((r as Raw).id)));
-      if (rows.length > MAX_CLAIM_ROWS) throw refusedForm('listTypedClaimFactsAtPages', what, 'probe_too_large', `it holds more than ${MAX_CLAIM_ROWS} typed claims`);
+      if (rows.length > MAX_CLAIM_SCAN) throw refusedForm('listTypedClaimFactsAtPages', what, 'scan_too_large', `it holds more than ${MAX_CLAIM_SCAN} typed claims of the granted sources`);
       const pageRef = (r: Raw) => refOf(r.source_id as string, r.source_markdown_slug as string);
       const readablePages = await readableRefKeys(engine, grant, rows.map(pageRef));
       const onReadable = rows.filter(r => readablePages.has(keyOf(pageRef(r))));
-      const facts = await readableFactIds(engine, [...grant], onReadable.map(r => Number(r.id)), { anyVisibility: callerIsOwner(), excludePrivate: floor });
-      return onReadable.filter(r => facts.has(Number(r.id)));
+      const answered: Raw[] = [];
+      for (let at = 0; at < onReadable.length; at += CLAIM_STEP) {
+        const step = onReadable.slice(at, at + CLAIM_STEP);
+        const facts = await readableFactIds(engine, [...grant], step.map(r => Number(r.id)), { anyVisibility: callerIsOwner(), excludePrivate: floor });
+        answered.push(...step.filter(r => facts.has(Number(r.id))));
+        if (answered.length > MAX_CLAIM_ROWS) throw refusedForm('listTypedClaimFactsAtPages', what, 'probe_too_large', `it holds more than ${MAX_CLAIM_ROWS} typed claims the caller may read`);
+      }
+      return answered;
     } };
   };
 

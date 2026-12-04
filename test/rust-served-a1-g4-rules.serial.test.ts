@@ -904,4 +904,23 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
       owner: await both('listTypedClaimFactsAtPages', [PAGES, [...KEYS, 'people/g4-bulk-a', 'people/g4-bulk-b']], dana, claimNames),
     }).toEqual({ alice: twice('permission_denied:scan_too_large'), owner: twice('permission_denied:scan_too_large') });
   }, 240_000);
+
+  test('the typed claim read still refuses an answer of more than 4096 claims the caller may read, and answers one of exactly 4096, on both routes', async () => {
+    const page = 'notes/pool-open';
+    const seed = async (entity: string, count: number, start: number) => {
+      const rows = Array.from({ length: count }, (_, i) => ({
+        fact: `readable ${entity} claim ${start + i}`, kind: 'fact', entity_slug: entity, visibility: 'world', source: 'cli:extract-conversation-facts:chat',
+        source_session: 'session-g4-readable', source_markdown_slug: page, row_num: start + i, claim_metric: `metric-${start + i}`, claim_value: 1, claim_unit: 'usd', claim_period: '2026',
+      }));
+      for (let at = 0; at < rows.length; at += 2048) await owner.insertFacts(rows.slice(at, at + 2048) as never, { source_id: 'default' });
+    };
+    await seed('people/g4-readable-a', 4096, 1000);
+    await seed('people/g4-readable-b', 1, 6000);
+    __resetPrivateVisibilityCacheForTests();
+    const count: Pick = v => (v as Row[]).length;
+    expect({
+      exactly: await both('listTypedClaimFactsAtPages', [[page], ['people/g4-readable-a']], alice, count),
+      over: await both('listTypedClaimFactsAtPages', [[page], ['people/g4-readable-a', 'people/g4-readable-b']], alice, count),
+    }).toEqual({ exactly: twice(4096), over: twice('permission_denied:probe_too_large') });
+  }, 240_000);
 });
