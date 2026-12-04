@@ -230,7 +230,7 @@ describe('piece seed', () => {
   });
 });
 
-/** Rows that make the store skip (config equal to its defaults), drop (a retired chunk, a different config version) and lose a value (an undated fact). */
+/** Rows that make the store skip (config equal to its defaults), drop (a retired chunk, a different config version) and lose a value (an emotional weight with no touch time), plus undated facts, which seed undated. */
 async function fillLossy(): Promise<void> {
   await fillMany(12);
   // A fresh brain's config: the store already holds this schema version, so that row is skipped.
@@ -241,6 +241,7 @@ async function fillLossy(): Promise<void> {
     await primary.insertFact({ fact: `undated fact ${i}`, entity_slug: 'people/alice-example', source: 'mcp:remember' }, { source_id: 'default' });
   }
   await primary.executeRaw(`UPDATE facts SET valid_from = NULL`);
+  await primary.executeRaw(`UPDATE pages SET emotional_weight = 0.5, salience_touched_at = NULL WHERE slug = 'notes/note-003'`);
   for (const n of [0, 1, 2]) {
     await primary.upsertChunks(`notes/note-00${n}`, [
       { chunk_index: 0, chunk_text: `chunk a ${n}`, chunk_source: 'compiled_truth' },
@@ -277,7 +278,9 @@ describe('crash accounting', () => {
     const one = await seedOnce(tempDir(), { seedId: 'seed-lossy', scratchStore: scratch });
     expect(one.record.relations.config!.skipped).toBeGreaterThan(0);
     expect(one.record.relations.content_chunks!.dropped).toBeGreaterThan(0);
-    expect(one.record.losses.values.fact_unknown_event_date).toBeGreaterThan(0);
+    // An undated fact seeds undated, as Postgres keeps it (no loss); a weight with no touch time is the value loss.
+    expect(one.record.losses.values.fact_unknown_event_date).toBeUndefined();
+    expect(one.record.losses.values.emotional_weight_without_touch).toBeGreaterThan(0);
     expect(counters(res.record)).toEqual(counters(one.record));
     expect(res.record.losses.values).toEqual(one.record.losses.values);
     expect(res.digests).toEqual(one.digests);
