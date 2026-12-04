@@ -96,6 +96,14 @@ function collect<T extends ts.Node>(root: ts.Node, is: (n: ts.Node) => n is T): 
   return found;
 }
 
+/** An access path with parentheses, `as`, `satisfies`, `!` and `?.` dropped (`(store.brain as any)?.getPage` is `store.brain.getPage`), and a computed key as `[?]`. */
+function flat(n: ts.Expression): string {
+  if (ts.isParenthesizedExpression(n) || ts.isAsExpression(n) || ts.isNonNullExpression(n) || ts.isTypeAssertionExpression(n) || ts.isSatisfiesExpression(n)) return flat(n.expression);
+  if (ts.isPropertyAccessExpression(n)) return `${flat(n.expression)}.${n.name.text}`;
+  if (ts.isElementAccessExpression(n)) return `${flat(n.expression)}${ts.isStringLiteralLike(n.argumentExpression) ? `.${n.argumentExpression.text}` : '[?]'}`;
+  return n.getText();
+}
+
 /** Each key of `reasons` is an exact entry found in the code, and each carries a reason. */
 function expectRuled(found: string[], reasons: Record<string, string>): void {
   expect([...found].sort()).toEqual(Object.keys(reasons).sort());
@@ -306,15 +314,76 @@ describe('(c) the follower capability', () => {
     expect([...text.matchAll(/follower\?\.onFrame\(/g)]).toHaveLength(1); // the `repl_*` case of the served switch
   });
 
-  test('the replication store is reached through these members of the store only', () => {
+  test('the replication store is reached directly through these members of the store only (the functions it calls are the next test)', () => {
     const used = new Set<string>();
     for (const access of collect(follower(), ts.isPropertyAccessExpression)) {
-      const text = access.getText();
-      const m = /^store\??\.(?:brain\??\.)?(\w+)$/.exec(text);
-      if (m && text !== 'store.brain') used.add(text.replace(/\?/g, ''));
+      const text = flat(access);
+      if (/^store\.(?:brain\.)?\w+$/.test(text) && text !== 'store.brain') used.add(text);
     }
     // Reason: attach, detach and ack keep the replica table; commitLog and multiuser are flags. None reads or writes a page, fact or link.
     expect([...used].sort()).toEqual(['store.brain.attachReplica', 'store.brain.detachReplica', 'store.brain.reportReplicaAck', 'store.commitLog', 'store.multiuser']);
+  });
+
+  /** The functions declared at the top of the follower modules, by name. */
+  const followerFunctions = (): Map<string, ts.FunctionLikeDeclaration> => {
+    const decl = new Map<string, ts.FunctionLikeDeclaration>();
+    for (const file of ['follower-serve.ts', 'follower-apply.ts', 'follower-frames.ts']) {
+      for (const st of served(`served/${file}`).statements) if (ts.isFunctionDeclaration(st) && st.name && st.body) decl.set(st.name.text, st);
+    }
+    return decl;
+  };
+  /** primaryFollowerSession and every follower-module function it reaches by a call of a plain name, to any depth. */
+  function reachedFromPrimary(): { names: string[]; other: string[] } {
+    const decl = followerFunctions();
+    const seen = new Set<string>(['primaryFollowerSession']);
+    const queue = ['primaryFollowerSession'];
+    const other = new Set<string>();
+    while (queue.length) {
+      for (const c of collect(decl.get(queue.pop()!)!, ts.isCallExpression)) {
+        const callee = c.expression;
+        if (ts.isIdentifier(callee)) {
+          if (decl.has(callee.text) && !seen.has(callee.text)) { seen.add(callee.text); queue.push(callee.text); }
+        } else if (!ts.isPropertyAccessExpression(callee)) other.add(ts.isParenthesizedExpression(callee) && ts.isArrowFunction(callee.expression) ? '(async arrow, called at once)' : code(callee));
+      }
+    }
+    return { names: [...seen].sort(), other: [...other].sort() };
+  }
+
+  test('the functions the primary follower session reaches are these, and it calls nothing else that cannot be named', () => {
+    // Reason: the walk follows each call of a plain name to a function declared in follower-serve.ts, follower-apply.ts or follower-frames.ts, to any
+    // depth. A new function that gets reached, or a callee that is a map entry or a computed value (not a name, not a member, not a callback called at
+    // once), fails here, so its store access is read before it is allowed. The frame codecs and `wireError` touch no store.
+    const { names, other } = reachedFromPrimary();
+    expect(names).toEqual([
+      'decodeReplDetach', 'decodeReplFollow', 'encodeReplMark', 'encodeReplRecords', 'encodeSnapshotBegin', 'encodeSnapshotChunk', 'encodeSnapshotEnd',
+      'hashFile', 'lineageOf', 'position', 'positionOf', 'primaryFollowerSession', 'primaryRecordsFrame', 'primarySnapshotStream', 'wireError',
+    ]);
+    expect(other).toEqual(['(async arrow, called at once)']);
+  });
+
+  test('the store is reached from the functions the primary follower session reaches through exactly these members, and handed on to exactly these', () => {
+    const decl = followerFunctions();
+    const reach: Record<string, string[]> = {};
+    const handedOn: string[] = [];
+    for (const name of reachedFromPrimary().names) {
+      const fn = decl.get(name)!;
+      const used = new Set<string>();
+      for (const access of [...collect(fn, ts.isPropertyAccessExpression), ...collect(fn, ts.isElementAccessExpression)]) {
+        const text = flat(access);
+        if (/^store(\.\w+|\[\?\])/.test(text) && text !== 'store.brain') used.add(text);
+      }
+      if (used.size) reach[name] = [...used].sort();
+      for (const c of collect(fn, ts.isCallExpression)) if (c.arguments.some(a => flat(a) === 'store')) handedOn.push(`${name} | ${code(c.expression)}`);
+    }
+    // Reason (owner token only: primaryFollowerSession returns null for any other principal, pinned above). primaryRecordsFrame reads the raw commit
+    // log after the follower's position and primarySnapshotStream copies the whole brain: both serve a replica of the whole brain, which an owner
+    // token is. Attach, detach and ack keep the replica table; commitLog and multiuser are flags.
+    expect(reach).toEqual({
+      primaryFollowerSession: ['store.brain.attachReplica', 'store.brain.detachReplica', 'store.brain.reportReplicaAck', 'store.commitLog', 'store.multiuser'],
+      primaryRecordsFrame: ['store.brain.readCommitLogRaw'],
+      primarySnapshotStream: ['store.snapshotTo'],
+    });
+    expect(handedOn.sort()).toEqual(['primaryFollowerSession | primaryRecordsFrame', 'primaryFollowerSession | primarySnapshotStream']);
   });
 });
 
