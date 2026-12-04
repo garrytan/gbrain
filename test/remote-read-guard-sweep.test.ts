@@ -91,6 +91,22 @@ describe('a guard table counts only when dispatch consumes it', () => {
     expect([...guardedNames(hasOwn, names)]).toEqual(['readTable']);
   });
 
+  test('a lookup counts only with the member as its operand: a number, a literal key or another variable is no lookup of this member', () => {
+    const table = "const SCOPES: Readonly<Record<string, ArgScope>> = { readTable: scope };";
+    const lookups = ['SCOPES[0]', "SCOPES['metadata']", 'SCOPES[other]', 'SCOPES[member.length]', "Object.hasOwn(SCOPES, 'metadata')", 'Object.hasOwn(SCOPES, other)', 'Object.hasOwn(SCOPES)', 'Object.hasOwn(member, SCOPES)'];
+    const guarded = Object.fromEntries(lookups.map(lookup => [lookup, [...guardedNames([table, `function pick(member: string, other: string) { return ${lookup}; }`].join('\n'), names)]]));
+    expect(guarded).toEqual(Object.fromEntries(lookups.map(lookup => [lookup, []])));
+  });
+
+  test('Object.hasOwn(TABLE, member) alone is a lookup, with no TABLE[member] anywhere', () => {
+    const source = [
+      "const SCOPES: Readonly<Record<string, ArgScope>> = { readTable: scope };",
+      'function pick(member: string) { if (!Object.hasOwn(SCOPES, member)) return undefined; return run(member); }',
+    ].join('\n');
+    expect(source).not.toContain('SCOPES[');
+    expect([...guardedNames(source, names)]).toEqual(['readTable']);
+  });
+
   test('a function that returns a table counts only when a consumed table spreads its call', () => {
     const declared = "export function more(kit: Kit): Record<'readSpread', ArgScope> { return { readSpread: scope } as never; }";
     const orphan = [declared, "const SCOPES: Readonly<Record<string, ArgScope>> = { readTable: scope };", 'function pick(member: string) { return SCOPES[member]; }'].join('\n');
@@ -101,11 +117,35 @@ describe('a guard table counts only when dispatch consumes it', () => {
     expect([...guardedNames(spreadUnread, names)]).toEqual([]);
   });
 
-  test('the function and the table it joins may be in different files', () => {
+  test('the function and the table it joins may be in different files, when the table\'s file imports the function', () => {
     const fileA = "export function more(kit: Kit): Record<'readSpread', ArgScope> { return { readSpread: scope } as never; }";
-    const fileB = ["const SCOPES: Readonly<Record<string, ArgScope>> = { ...more(kit) };", 'function pick(member: string) { return SCOPES[member]; }'].join('\n');
-    expect([...guardedNames([fileA, fileB], names)]).toEqual(['readSpread']);
-    expect([...guardedNames([fileA], names)]).toEqual([]);
+    const fileB = ["import { more } from './a.ts';", "const SCOPES: Readonly<Record<string, ArgScope>> = { ...more(kit) };", 'function pick(member: string) { return SCOPES[member]; }'].join('\n');
+    const aliased = fileB.replace("import { more }", "import { more as extra }").replace('...more(kit)', '...extra(kit)');
+    expect([...guardedNames({ 'a.ts': fileA, 'b.ts': fileB }, names)]).toEqual(['readSpread']);
+    expect([...guardedNames({ 'a.ts': fileA, 'b.ts': aliased }, names)]).toEqual(['readSpread']);
+    expect([...guardedNames({ 'a.ts': fileA }, names)]).toEqual([]);
+  });
+
+  test('a spread helper is the one the table\'s file declares or imports, never another file\'s function of the same name', () => {
+    const elsewhere = "export function more(kit: Kit): Record<'readSpread', ArgScope> { return { readSpread: scope } as never; }";
+    const lookup = 'function pick(member: string) { return SCOPES[member]; }';
+    const table = "const SCOPES: Readonly<Record<string, ArgScope>> = { ...more(kit) };";
+    const local = "function more(kit: Kit): Record<'readTable', ArgScope> { return { readTable: scope } as never; }";
+    const noImport = [table, lookup].join('\n'); // `more` is declared nowhere this file can see
+    const ownFunction = [local, table, lookup].join('\n');
+    const otherSource = ["import { more } from './c.ts';", table, lookup].join('\n'); // c.ts has no such function
+    expect([...guardedNames({ 'a.ts': elsewhere, 'b.ts': noImport }, names)]).toEqual([]);
+    expect([...guardedNames({ 'a.ts': elsewhere, 'b.ts': ownFunction }, names)]).toEqual(['readTable']);
+    expect([...guardedNames({ 'a.ts': elsewhere, 'b.ts': otherSource, 'c.ts': 'export const nothing = 1;' }, names)]).toEqual([]);
+  });
+
+  test('a table is the one the lookup\'s file declares or imports, never another file\'s table of the same name', () => {
+    const declared = "export const SCOPES: Readonly<Record<string, ArgScope>> = { readTable: scope };";
+    const lookup = 'function pick(member: string) { return SCOPES[member]; }';
+    expect([...guardedNames({ 'a.ts': declared, 'b.ts': lookup }, names)]).toEqual([]);
+    expect([...guardedNames({ 'a.ts': declared, 'b.ts': ["import { SCOPES } from './a.ts';", lookup].join('\n') }, names)]).toEqual(['readTable']);
+    expect([...guardedNames({ 'a.ts': declared, 'b.ts': ["import { SCOPES as TABLE } from './a.ts';", 'function pick(member: string) { return TABLE[member]; }'].join('\n') }, names)]).toEqual(['readTable']);
+    expect([...guardedNames({ 'a.ts': declared, 'b.ts': ["import { SCOPES } from './elsewhere.ts';", lookup].join('\n'), 'elsewhere.ts': 'export const other = 1;' }, names)]).toEqual([]);
   });
 
   test('an unconsumed table leaves its member on the sweep list', () => {
