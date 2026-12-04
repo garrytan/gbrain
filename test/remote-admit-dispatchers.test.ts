@@ -10,12 +10,20 @@
  *    reach) and the transaction begin; (c) the follower capability and the store members it uses; (d) the owner-side
  *    admission predicate, the principal kinds and the local-versus-remote predicates, and every refusal-returning
  *    function; (e) callbacks, which settle a pending call and never name a member; plus the one other door, the
- *    principal session of the HTTP front.
+ *    principal session of the HTTP front. Also: the transaction frame's ops, calls and the position a commit answers;
+ *    the follower's store reach through every function it calls; the owner dispatcher's choice of what to run after the
+ *    remote check; the commit position reads (ruled in one const) and the owner-only gate of the HTTP front with no
+ *    store; and, per server file, the exact set of `receiver.property` accesses on a store or an engine member.
  * 2. Fails on: a new frame kind, switch case or `.t` comparison in server-side code; a changed statement in the served
  *    call path, the held-transaction dispatcher, the transaction begin, the follower guard, the owner-side predicate
  *    or the callback handler; a new place that reaches the store or an engine member (a call to a sink in the lists
  *    below); a new function that returns `Error | null`; a changed principal kind; an admitted member that names a
- *    store method (`brain.x`, `x.y`).
+ *    store method (`brain.x`, `x.y`); a third op in the transaction frame; a store access (or a repeat of one) added
+ *    anywhere the follower session reaches, or in any server file, on a receiver named like a store or an engine member.
+ *    Limits: a store held in a variable the name list does not know (`s`, `replica`) and not accessed through an engine
+ *    method name; a dynamic callee in the follower call graph beyond a callback called at once; client modules (client*.ts);
+ *    a changed meaning behind an unchanged statement (the body of a function called from a pinned one); a table lookup or a
+ *    branch is not proof that a guard is enforced.
  * 3. Seam: none; the real source files, read with the TypeScript AST (comments and spacing do not count), and the real exports.
  */
 import { describe, expect, test } from 'bun:test';
@@ -102,6 +110,42 @@ function flat(n: ts.Expression): string {
   if (ts.isPropertyAccessExpression(n)) return `${flat(n.expression)}.${n.name.text}`;
   if (ts.isElementAccessExpression(n)) return `${flat(n.expression)}${ts.isStringLiteralLike(n.argumentExpression) ? `.${n.argumentExpression.text}` : '[?]'}`;
   return n.getText();
+}
+
+/** The method names of the engine interface and its member files (src/core/engine.ts, src/core/engine-members/*.ts). */
+function engineMemberNames(): Set<string> {
+  const names = new Set<string>();
+  const core = join(ROOT, 'src/core');
+  for (const path of [join(core, 'engine.ts'), ...sourceFiles(join(core, 'engine-members'))]) {
+    for (const n of collect(parse(path), ts.isMethodSignature)) if (ts.isIdentifier(n.name)) names.add(n.name.text);
+    for (const n of collect(parse(path), ts.isPropertySignature)) if (ts.isIdentifier(n.name) && n.type && ts.isFunctionTypeNode(n.type)) names.add(n.name.text);
+  }
+  return names;
+}
+
+/** A receiver whose last name says it holds a store, an engine or a transaction of one. */
+const STORE_RECEIVER = /(^|\.)(store|brain|engine|rust|parent|tx|readBrain|follower)$/;
+
+/**
+ * Every access `receiver.name` in `root` where the receiver is named like a store (STORE_RECEIVER) or `name` is a method of the engine interface,
+ * as `receiver.name` with ` xN` for a repeat; a computed key on such a receiver is `receiver[?]`. Parentheses, casts and `!` are dropped.
+ */
+function reach(root: ts.Node, members: Set<string>): string[] {
+  const count = new Map<string, number>();
+  const note = (key: string): void => { count.set(key, (count.get(key) ?? 0) + 1); };
+  const visit = (n: ts.Node): void => {
+    if (ts.isPropertyAccessExpression(n)) {
+      const receiver = flat(n.expression).replace(/\s+/g, ' ').slice(0, 48);
+      if (STORE_RECEIVER.test(receiver) || members.has(n.name.text)) note(`${receiver}.${n.name.text}`);
+    } else if (ts.isElementAccessExpression(n)) {
+      const receiver = flat(n.expression).replace(/\s+/g, ' ').slice(0, 48);
+      const key = ts.isStringLiteralLike(n.argumentExpression) ? n.argumentExpression.text : null;
+      if (key === null ? STORE_RECEIVER.test(receiver) : STORE_RECEIVER.test(receiver) || members.has(key)) note(`${receiver}${key === null ? '[?]' : `.${key}`}`);
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(root);
+  return [...count].map(([key, n]) => n > 1 ? `${key} x${n}` : key).sort();
 }
 
 /** Each key of `reasons` is an exact entry found in the code, and each carries a reason. */
@@ -781,5 +825,125 @@ describe('the commit position reads and the HTTP front with no store', () => {
       'served/http-session.ts | ownerOnlyGate | readOwnerMemberId': 'reads which member owns the brain, to compare with the credential\'s member; a config read, no content',
       'served/remote-identity-scope.ts | ownerBound | readOwnerMemberId': 'a guard read after the remote refusal: whether an identity is the brain owner\'s, to scope what a remote caller sees',
     });
+  });
+});
+
+
+/** Per file of the server side, why the receiver.property accesses on a store or an engine member are there; the list is exact (a new one, or a repeat, fails). */
+const REACH: Record<string, { reason: string; reach: string[] }> = {
+  "owner-ipc/owner-ops.ts": {
+    reason: "owner-side whole operations, run behind the pinned dispatch (admit) and the closed remote list; the dynamic lookups are the served-owner operations, which a remote caller cannot name",
+    reach: ['brain[?]', 'engine.kind x2', 'engine.openStoreIfOpen x2', 'engine[?] x2', 'rust._admit', 'rust.multiuser', 'rust.storeFor x2', 'store.multiuser', 'store[?] x2'],
+  },
+  "owner-ipc/remote-check.ts": {
+    reason: "the owner-side check reads whether the open store is multi-user; it runs no member",
+    reach: ['engine.openStoreIfOpen'],
+  },
+  "owner-ipc/server.ts": {
+    reason: "the owner dispatcher: capability and kind reads, and the member lookup pinned after the remote refusal",
+    reach: ['engine.capabilities', 'engine.kind', 'engine[?]'],
+  },
+  "principal-session.ts": {
+    reason: "the HTTP front's principal session: the store's scope calls for one grant (mint, check, release, caller record); admission is the pinned scope check",
+    reach: ['brain.checkScope', 'brain.mintScope', 'brain.releaseScope x2', 'brain.scopeCallerRecord', 'brain.scopeGrant'],
+  },
+  "served/auth.ts": {
+    reason: "credential checks: config rows that list owner and probe tokens and their expiries, and the open store's multi-user flag; no page, fact or link",
+    reach: ['engine.getConfig x3', 'engine.openStoreIfOpen'],
+  },
+  "served/engine.ts": {
+    reason: "held-transaction bookkeeping of page keys on the handle, and the store proxy for a held transaction; no remote member list",
+    reach: ['store[?]', 'tx._heldPageKeys'],
+  },
+  "served/follower-apply.ts": {
+    reason: "the follower's two sides. The primary's reads (raw commit log, snapshot copy) are for an owner token only, pinned in the follower tests; the `follower.` calls are the follower's own side, which a primary never runs",
+    reach: ['store.brain', 'store.brain.readCommitLogRaw', 'store.snapshotTo', 'this.follower.allowInstallOver x2', 'this.follower.applyRaw', 'this.follower.exportDivergedTail x2', 'this.follower.installSnapshot x2'],
+  },
+  "served/follower-serve.ts": {
+    reason: "the follower capability, an owner token only (primaryFollowerSession returns null for any other principal): the replica table, the commit-log flags, and the follower's own cursor and lineage",
+    reach: ['ctx.engine.openStoreIfOpen', 'opts.follower.cursor', 'opts.follower.lineage x2', 'opts.follower.notePrimaryAcked', 'store.brain x4', 'store.brain.attachReplica x2', 'store.brain.detachReplica', 'store.brain.reportReplicaAck', 'store.commitLog', 'store.multiuser'],
+  },
+  "served/http-session.ts": {
+    reason: "the HTTP front: what store or owner this process has, to pick the principal session or the owner-only gate (both pinned)",
+    reach: ['engine.kind', 'engine.openStoreIfOpen', 'engine.ownerRole', 'engine.ownerStoreMultiuser', 'rust.addon', 'rust.kind', 'rust.openStoreIfOpen x2', 'rust.ownerRole', 'rust.storeFor x2'],
+  },
+  "served/owner-token.ts": {
+    reason: "minting and revoking owner tokens: a command the operator runs on the host, not a wire caller",
+    reach: ['engine.revokeAccessTokensNamed', 'engine.setConfig x2', 'engine.transaction'],
+  },
+  "served/positions.ts": {
+    reason: POSITION_READ_REASON,
+    reach: ['engine.openStoreIfOpen', 'open.brain.commitPosition', 'open.brain.lastCommitPosition x2', 'store.brain', 'store.commitLog', 'store.readBrain'],
+  },
+  "served/remote-arg-scope.ts": {
+    reason: "guard reads that decide what a remote caller may see (page refs, name variants, belief history, writer rows); they run after remoteCallRefusal, under the caller's scope",
+    reach: ['engine.filterPageIdsByFrontmatter', 'engine.listPageRefsByIds x3', 'engine.listVisibleNameVariantCandidates', 'engine.pageAwaitsRederive', 'engine.readBeliefHistoryRows', 'engine.readLocalWriterRow'],
+  },
+  "served/remote-claim.ts": {
+    reason: "guard reads of the stored write grant of a token or an OAuth client, to build the caller's claim after remoteCallRefusal",
+    reach: ['engine.readAccessTokenWriteGrant', 'engine.readOAuthClientWriteGrant'],
+  },
+  "served/remote-fact-readable.ts": {
+    reason: "guard reads that decide which fact rows a remote caller may see, after remoteCallRefusal",
+    reach: ['engine.factReadableUnder', 'engine.getConfig', 'engine.listFactRowsByIds'],
+  },
+  "served/remote-identity-scope.ts": {
+    reason: "guard reads that scope pages naming the reader and a write request's own row, after remoteCallRefusal",
+    reach: ['engine.listPagesNamingReader', 'engine.readWriteRequestById'],
+  },
+  "served/remote-member-policy.ts": {
+    reason: "guard reads of versions, page refs and guest-ref pages that the per-member policy needs to scope a remote read, after remoteCallRefusal",
+    reach: ['engine.getVersions', 'engine.listPageRefsByIds', 'engine.readGuestRefPages'],
+  },
+  "served/remote-whole-ops.ts": {
+    reason: "the closed remote whole-operation list reads the engine's capability set",
+    reach: ['engine.capabilities'],
+  },
+  "served/replica-gate.ts": {
+    reason: "the replica gate: the store's replica coverage and ack settings, which hold a write answer until a replica has it; it admits no member",
+    reach: ['store.brain x7', 'store.brain.replicaAckSettings x3', 'store.brain.replicaCover x4', 'store.commitLog'],
+  },
+  "served/retrieval-event-policy.ts": {
+    reason: "reads the stored retrieval event row for the id a usage stamp names, to scope the stamp after remoteCallRefusal",
+    reach: ['typed.readRetrievalEvent'],
+  },
+  "served/serve-listen.ts": {
+    reason: "the listener at start: capability, kind, the owner server and the multi-user flag; registers its own close",
+    reach: ['engine.capabilities', 'engine.kind', 'engine.openStoreIfOpen', 'engine.ownerServer', 'engine.registerBeforeDisconnect'],
+  },
+  "served/session-calls.ts": {
+    reason: "the served session's held-transaction calls: pinned in section (b) and the transaction frame tests; a commit reads its own transaction's position",
+    reach: ['engine.lastCommitPosition', 'open.engine.multiuser', 'open.engine.storeFor', 'open.engine[?] x2', 'parent.transaction', 'v.getPage', 'v.transaction'],
+  },
+  "served/session.ts": {
+    reason: "the session: the store's multi-user flag and the follower capability (the follower tests pin who gets one)",
+    reach: ['engine.openStoreIfOpen', 'follower.close', 'follower.onFrame'],
+  },
+  "served/store-returning.ts": {
+    reason: "symbol-keyed registries of the stores a served owner call returned; not member names",
+    reach: ['engine[?] x4'],
+  },
+};
+
+describe('every access to a store or an engine member, per file', () => {
+  test('each server file reaches the store and the engine through exactly these accesses, each file ruled', () => {
+    // The names: a receiver named like a store, an engine, a transaction or a follower, or a property that is a method of the engine interface.
+    // A new access, a repeat of one (the count shows as xN), or a file that gains its first one, fails here, so it is read before it is allowed.
+    const members = engineMemberNames();
+    expect(members.size).toBeGreaterThan(2000);
+    for (const name of ['getPage', 'putPage', 'listPageRefsByIds', 'readBeliefHistoryRows', 'lastCommitPosition']) expect(members.has(name)).toBe(true);
+    const found: Record<string, string[]> = {};
+    for (const path of serverFiles()) { const r = reach(parse(path), members); if (r.length) found[rel(path)] = r; }
+    expect(found).toEqual(Object.fromEntries(Object.entries(REACH).map(([file, { reach: list }]) => [file, list])));
+    for (const [file, { reason }] of Object.entries(REACH)) expect({ file, reason: reason.length >= 24 }).toEqual({ file, reason: true });
+  });
+
+  test('the reach finder sees a store member through a cast, a bracket, a string key and an engine method name, and misses other names', () => {
+    const probe = (source: string): string[] => reach(ts.createSourceFile('probe.ts', source, ts.ScriptTarget.Latest, true), new Set(['getPage']));
+    expect(probe('(store.brain as any).readAll(); store!.brain?.listAll();')).toEqual(['store.brain x2', 'store.brain.listAll', 'store.brain.readAll']);
+    expect(probe('store.brain[name](); engine[member]();')).toEqual(['engine[?]', 'store.brain', 'store.brain[?]']);
+    expect(probe('thing.getPage(1); thing.getPage(2);')).toEqual(['thing.getPage x2']);
+    expect(probe("thing['getPage'](1); store['x'](); other['y']();")).toEqual(['store.x', 'thing.getPage']);
+    expect(probe('s.listAll(); replica.listAll();')).toEqual([]); // a store behind a name the list does not know, and not an engine method: a known limit
   });
 });
