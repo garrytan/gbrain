@@ -196,6 +196,42 @@ fn vector(text: &str) -> Option<Vec<f32>> {
     inner.split(',').map(|v| v.trim().parse().ok()).collect()
 }
 
+/// Whether `text`, a one-dimensional array's Postgres text, holds an unquoted `NULL` element
+/// (`{1,NULL}`). A quoted `"NULL"` is the text, not a NULL element.
+pub(super) fn has_null_element(text: &str) -> bool {
+    let Some(inner) = text.strip_prefix('{').and_then(|t| t.strip_suffix('}')) else {
+        return false;
+    };
+    let mut quoted = false;
+    let mut escaped = false;
+    let mut item = String::new();
+    let mut item_quoted = false;
+    for c in inner.chars().chain(std::iter::once(',')) {
+        if escaped {
+            escaped = false;
+            item.push(c);
+        } else if quoted {
+            match c {
+                '\\' => escaped = true,
+                '"' => quoted = false,
+                _ => item.push(c),
+            }
+        } else if c == '"' {
+            quoted = true;
+            item_quoted = true;
+        } else if c == ',' {
+            if !item_quoted && item == "NULL" {
+                return true;
+            }
+            item.clear();
+            item_quoted = false;
+        } else {
+            item.push(c);
+        }
+    }
+    false
+}
+
 fn text_array(text: &str) -> Option<Vec<String>> {
     let inner = text.strip_prefix('{')?.strip_suffix('}')?;
     let mut out = Vec::new();

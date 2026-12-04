@@ -3,11 +3,15 @@
 //! seeded refuses `source_not_found` or `page_not_found`. `chronicle_judge_reservations` is not seeded: the judge's
 //! 24-hour cap restarts at zero on a seeded store (rust/docs/store/seed.md).
 
-use super::decode::Row;
+use super::decode::{Row, has_null_element};
 use super::{Column::Kept, Losses, Outcome, Relation};
 use crate::chronicle_ledger::{SeededLedgerRow, seed_ledger_row};
 use crate::error::{Result, StoreError};
 use crate::kv::KvWrite;
+
+/// The start of the refusal message, a loss class the seed's stop report names (`null_array_element`);
+/// src/shadow/seed-pieces.ts matches this text.
+pub(crate) const NULL_ELEMENT_REFUSAL: &str = "seed refused: NULL element in array column";
 
 /// In import order (after `sources` and `pages`).
 pub(super) const RELATIONS: &[(&str, &Relation)] = &[("chronicle_page_state", &LEDGER)];
@@ -58,7 +62,26 @@ fn iso_text(row: &Row, col: &str) -> Result<Option<String>> {
     Ok(row.ts(col)?.map(crate::env::iso))
 }
 
+/// The named refusal of a ledger row whose array column holds a NULL element. Postgres allows the
+/// element; no gbrain writer makes one, and the store cannot keep it (dropping it would let a spend
+/// update pass where Postgres's NULL comparison blocks it). The message names the table, the column
+/// and the row's page key so the owner can fix that row and rerun the seed.
+fn refuse_null_elements(row: &Row) -> Result<()> {
+    for col in ["cost_attempts", "event_slugs", "event_hashes"] {
+        if row.value(col).is_some_and(has_null_element) {
+            return Err(StoreError::invalid(format!(
+                "{NULL_ELEMENT_REFUSAL}: {}.{col} of source_id {:?}, page_id {}",
+                row.relation,
+                row.value("source_id").unwrap_or(""),
+                row.value("page_id").unwrap_or("NULL"),
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn import_ledger_row(tx: &mut dyn KvWrite, row: &Row, _: &mut Losses) -> Result<Outcome> {
+    refuse_null_elements(row)?;
     let cost_attempts = row
         .text_array("cost_attempts")?
         .unwrap_or_default()

@@ -252,6 +252,9 @@ export const SEED_RESUME_STEP = 'run gbrain engine shadow seed again: it resumes
 // ---------------------------------------------------------------------------------------------------------------------
 // Error classification
 
+/** The store's named refusal of a row whose array column holds a NULL element (rust seed/chronicle.rs). */
+const NULL_ELEMENT = /seed refused: NULL element in array column: ([a-z_]{1,64})\.([a-z_]{1,64}) of source_id "([a-z0-9_-]{1,64})", page_id (-?\d{1,20})/;
+
 function errCode(e: unknown): string {
   const c = (e as { code?: unknown } | null)?.code;
   return typeof c === 'string' ? c : '';
@@ -385,6 +388,8 @@ class PieceRunner {
           ? `A read of ${rel} did not finish inside the piece cap. Ask the database owner to check that table's key index and load (the read is an index range scan on its primary key), then ${SEED_RESUME_STEP}. Raising the cap is not an option.`
           : code === 'seed_count_unknown'
             ? `Ask the database owner to check the query plan of the count on ${rel} (an index range scan on its primary key), then ${SEED_RESUME_STEP}: the counts already taken are kept. A larger transaction limit is not an option.`
+            : code === 'seed_import_failed' && reason === 'null_array_element'
+              ? `No gbrain writer puts a NULL element in ${String(detail.table)}.${String(detail.column)}, and the Rust store cannot keep one. Ask the owner to remove it on the brain database: UPDATE ${String(detail.table)} SET ${String(detail.column)} = array_remove(${String(detail.column)}, NULL) WHERE source_id = '${String(detail.source_id)}' AND page_id = ${String(detail.page_id)}; then ${SEED_RESUME_STEP}.`
             : code === 'seed_import_failed' && reason === 'row_too_large'
         ? `The seed cannot copy a row this large. Ask the owner to shrink or remove the oversized ${rel} row (the seed reads it without sending it), then ${SEED_RESUME_STEP}.`
         : code === 'seed_import_failed' && reason === 'missing_parent_source'
@@ -1150,6 +1155,12 @@ class PieceRunner {
   private importFailure(relation: string, e: unknown, phase: 'copy' | 'replay' | 'recount', reason?: string): SeedStop {
     const code = errCode(e);
     const safe = /^[a-z0-9_]{1,64}$/.test(code) ? code : null;
+    const nul = code === 'invalid_argument' ? NULL_ELEMENT.exec(String((e as Error)?.message)) : null;
+    if (nul) {
+      const [, table, column, source, page] = nul;
+      return this.stop('seed_import_failed', `seed refused: NULL element in array column: ${table}.${column} of source_id ${source}, page_id ${page} on the brain database; the cursor did not move`,
+        { relation, code: safe, phase, table: table!, column: column!, source_id: source!, page_id: Number(page) }, 'null_array_element');
+    }
     if (code === 'source_not_found' || reason === 'missing_parent_source') {
       return this.stop('seed_import_failed', `a ${relation} row names a source created after the seed copied sources, so it cannot be stored; the cursor did not move`,
         { relation, code: safe, phase }, 'missing_parent_source');
