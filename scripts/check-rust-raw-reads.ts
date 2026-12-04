@@ -1,0 +1,187 @@
+#!/usr/bin/env bun
+/**
+ * Rust raw-reads guard (docs/ci-guards.md#rust-raw-reads).
+ *
+ * A Rust brain refuses every raw-SQL entry point with `engine_capability_missing` (`raw_sql`): the members classed
+ * `raw_sql` in src/core/rust-engine/members/*.ts plus the helpers that forward to them (`scopedRawRead`,
+ * `executeRawJsonb`). The raw-SQL ratchet (check-engine-raw-sql-ratchet.ts) accepts a raised row with any note, so a new
+ * raw read on a path every brain runs (`gbrain sources add`, get, search, query) passed it and broke Rust brains.
+ *
+ * This guard looks only at the Rust-served surface (SURFACE below: the operation layer, search, and the
+ * sources/sync/import/serve/init pipeline) and fails on every call to a raw entry point there, unless
+ *   (a) the enclosing function keeps a Rust brain off the call: it names a capability test (servesRawSql, requireRawSql,
+ *       lacksRawSql, hasCapability, an engine `kind` test; a rethrow of the refusal is not one) or tests that a typed
+ *       Rust member is present (`typeof engine.<member> === 'function'`, member not classed raw_sql), or
+ *   (b) scripts/rust-raw-reads-baseline.tsv has an exemption row, `path<TAB>function<TAB>callee<TAB>count<TAB>kind<TAB>reason`.
+ * Row kinds: refusal-handled (reason cites `file:line` of the capability handling, checked), sql-only (reason cites
+ * `file:line` of the engine-kind test that keeps Rust out, checked), refuse-ok (free reason why Rust may refuse),
+ * known-gap (Rust refuses a path it should serve; the reason names the effect; the row leaves with a typed member).
+ * Stale rows (call gone or fewer calls), unknown kinds and empty or placeholder reasons fail. Imports are not followed:
+ * nearly every module is reachable from every command, so reachability separates nothing; SURFACE is the boundary.
+ * `--print` lists the sites. Seam: GBRAIN_GUARD_ROOT (fixture tree root).
+ */
+import { existsSync, readFileSync } from 'node:fs';
+import { join, relative } from 'node:path';
+import ts from 'typescript';
+import { isEngineFile } from './check-engine-raw-sql-ratchet.ts';
+import { tsFiles } from './lib/count-ratchet.ts';
+
+const ROOT = process.env.GBRAIN_GUARD_ROOT ?? join(import.meta.dir, '..');
+const BASELINE = 'scripts/rust-raw-reads-baseline.tsv';
+const ANCHOR = 'docs/ci-guards.md#rust-raw-reads';
+/** Files a Rust brain runs on its default request path. Engine files (isEngineFile) never count. */
+export const SURFACE = [
+  /^src\/core\/(ops|search)\//, /^src\/core\/operations\.ts$/, /^src\/mcp\//,
+  /^src\/commands\/(sources|sync|import|search|query|get|serve|init)[^/]*\.ts$/,
+  /^src\/core\/(page|sync|import|duplicate-import|source|search)[^/]*\.ts$/,
+];
+const KINDS = new Set(['refusal-handled', 'sql-only', 'refuse-ok', 'known-gap']);
+const EXTRA_ENTRIES = ['executeRawJsonb', 'scopedRawRead'];
+/** Forwarders: the helper's own body calls the entry point on behalf of its callers, who are the counted sites. */
+const FORWARDERS = new Set(['src/core/ops/scoped-raw-read.ts']);
+/** A test that keeps a Rust brain off the call. A rethrow (rethrowCapabilityRefusal) passes the refusal to the user, so it is no answer. */
+const CAP_TEST = /servesRawSql|requireRawSql|lacksRawSql|hasCapability|nullUnlessCapabilityRefusal|'raw_sql'|\.kind\s*[!=]==?\s*'/;
+/** A cited line that handles a refusal: a capability test, or a catch / rejection handler that answers without the read. */
+const HANDLED = new RegExp(CAP_TEST.source + '|catch|\\.then\\(');
+const PLACEHOLDER = /^(baseline|todo|tbd|fixme|legacy|n\/a|none|existing|grandfathered|pre-existing|raw sql)\b/i;
+
+/** The raw-SQL entry points: every member the Rust member table classes `raw_sql`, plus the forwarding helpers. */
+export function rawEntries(root: string): Set<string> {
+  const names = new Set(EXTRA_ENTRIES);
+  const dir = join(root, 'src/core/rust-engine/members');
+  for (const abs of tsFiles(dir)) for (const m of readFileSync(abs, 'utf8').matchAll(/^\s+(\w+): 'raw_sql'/gm)) names.add(m[1]);
+  return names;
+}
+
+/** Members a Rust brain serves from its store: every member of the table not classed raw_sql (HELD_FOR_CALLERS is empty). */
+function typedMembers(root: string, raw: Set<string>): Set<string> {
+  const out = new Set<string>();
+  for (const abs of tsFiles(join(root, 'src/core/rust-engine/members'))) {
+    for (const m of readFileSync(abs, 'utf8').matchAll(/^\s+(\w+): '(\w+)'/gm)) if (!raw.has(m[1])) out.add(m[1]);
+  }
+  return out;
+}
+
+export interface Site { file: string; line: number; fn: string; callee: string }
+
+function calleeName(e: ts.Expression): string | null {
+  if (ts.isIdentifier(e)) return e.text;
+  if (ts.isPropertyAccessExpression(e)) return e.name.text;
+  if (ts.isElementAccessExpression(e) && (ts.isStringLiteral(e.argumentExpression) || ts.isNoSubstitutionTemplateLiteral(e.argumentExpression))) return e.argumentExpression.text;
+  if (ts.isNonNullExpression(e) || ts.isParenthesizedExpression(e)) return calleeName(e.expression);
+  return null;
+}
+
+/** The nearest named function around `node` (a callback belongs to the function that holds it), with its name. */
+function namedFn(node: ts.Node): { fn: ts.Node | undefined; name: string } {
+  for (let n: ts.Node | undefined = node; n; n = n.parent) {
+    if ((ts.isFunctionDeclaration(n) || ts.isMethodDeclaration(n)) && n.name) return { fn: n, name: n.name.getText() };
+    const p = n.parent;
+    if (ts.isFunctionLike(n) && p && (ts.isVariableDeclaration(p) || ts.isPropertyAssignment(p) || ts.isPropertyDeclaration(p)) && ts.isIdentifier(p.name)) return { fn: n, name: p.name.text };
+  }
+  return { fn: undefined, name: '<top>' };
+}
+
+/** True when the function around a call names a capability test, or tests that a typed Rust member is present. */
+function answersRust(fn: ts.Node | undefined, sf: ts.SourceFile, typed: Set<string>): boolean {
+  if (!fn) return false;
+  const text = fn.getText(sf);
+  if (CAP_TEST.test(text)) return true;
+  // Presence tests of a member: typeof x.m === 'function', x.m?.(, 'm' in x, if (x.m), x.m ? a : b.
+  const presence = /typeof\s+[\w.?!]+\.(\w+)\s*[!=]==?\s*'function'|\.(\w+)\?\.\(|['"](\w+)['"]\s+in\s|\bif\s*\(\s*!?[\w.?]+\.(\w+)\s*\)|[\w)]\.(\w+)\s+\?\s/g;
+  for (const m of text.matchAll(presence)) if (typed.has(m[1] ?? m[2] ?? m[3] ?? m[4] ?? m[5])) return true;
+  return false;
+}
+
+export function scanFile(text: string, rel: string, entries: Set<string>, typed: Set<string>): { sites: Site[]; unguarded: Site[] } {
+  const sf = ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
+  const sites: Site[] = [];
+  const unguarded: Site[] = [];
+  const visit = (node: ts.Node): void => {
+    if (ts.isCallExpression(node)) {
+      const callee = calleeName(node.expression);
+      if (callee !== null && entries.has(callee) && (ts.isPropertyAccessExpression(node.expression) || ts.isElementAccessExpression(node.expression) || EXTRA_ENTRIES.includes(callee))) {
+        const { fn, name } = namedFn(node);
+        const site = { file: rel, line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1, fn: name, callee };
+        sites.push(site);
+        if (!answersRust(fn, sf, typed)) unguarded.push(site);
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return { sites, unguarded };
+}
+
+const keyOf = (s: Site): string => [s.file, s.fn, s.callee].join('\t');
+
+export function scanTree(root: string): Site[] {
+  const entries = rawEntries(root);
+  const typed = typedMembers(root, entries);
+  const out: Site[] = [];
+  for (const abs of tsFiles(join(root, 'src'))) {
+    const rel = relative(root, abs).replace(/\\/g, '/');
+    if (isEngineFile(rel) || FORWARDERS.has(rel) || !SURFACE.some((re) => re.test(rel))) continue;
+    out.push(...scanFile(readFileSync(abs, 'utf8'), rel, entries, typed).unguarded);
+  }
+  return out;
+}
+
+/** Whether `file:line` cited in a reason names a line that matches `re` (the claim the row makes). */
+function citeHolds(root: string, reason: string, re: RegExp): string | null {
+  const m = /(src\/[\w./-]+\.ts):(\d+)/.exec(reason);
+  if (!m) return 'the reason must cite the handling as src/path.ts:LINE';
+  const p = join(root, m[1]);
+  if (!existsSync(p)) return `${m[1]} does not exist`;
+  const lines = readFileSync(p, 'utf8').split('\n');
+  const near = lines.slice(Math.max(0, Number(m[2]) - 3), Number(m[2]) + 2).join('\n');
+  return re.test(near) ? null : `${m[1]}:${m[2]} (+-2 lines) holds no ${re.source.slice(0, 60)}`;
+}
+
+export function run(root: string, argv: string[]): number {
+  const sites = scanTree(root);
+  if (argv.includes('--print')) {
+    for (const s of sites) console.log(`${s.file}:${s.line}\t${s.fn}\t${s.callee}`);
+    return 0;
+  }
+  const fails: string[] = [];
+  const actual = new Map<string, Site[]>();
+  for (const s of sites) actual.set(keyOf(s), [...(actual.get(keyOf(s)) ?? []), s]);
+  const baselinePath = join(root, BASELINE);
+  const allowed = new Map<string, number>();
+  let gaps = 0;
+  (existsSync(baselinePath) ? readFileSync(baselinePath, 'utf8') : '').split('\n').forEach((raw, i) => {
+    if (raw.trim() === '' || raw.startsWith('#')) return;
+    const cols = raw.split('\t');
+    const [path, fn, callee, count, kind, reason = ''] = cols;
+    const where = `${BASELINE}:${i + 1}`;
+    const key = [path, fn, callee].join('\t');
+    const found = actual.get(key)?.length ?? 0;
+    if (cols.length !== 6 || !/^[1-9]\d*$/.test(count)) return void fails.push(`FAIL: ${where} malformed row: want path, function, callee, count, kind, reason (6 tab columns)`);
+    if (!KINDS.has(kind)) return void fails.push(`FAIL: ${where} unknown kind ${JSON.stringify(kind)} (one of ${[...KINDS].join(', ')})`);
+    if (reason.trim().length < 30 || PLACEHOLDER.test(reason.trim())) return void fails.push(`FAIL: ${where} unexplained row: the reason must say why a Rust brain may refuse ${path} ${fn}()`);
+    if (allowed.has(key)) return void fails.push(`FAIL: ${where} duplicate row for ${path} ${fn} ${callee}`);
+    allowed.set(key, Number(count));
+    if (kind === 'known-gap') gaps += Number(count);
+    const bad = kind === 'refusal-handled' ? citeHolds(root, reason, HANDLED)
+      : kind === 'sql-only' ? citeHolds(root, reason, /kind|postgres|pglite|isPostgres|getConnection/i) : null;
+    if (bad) fails.push(`FAIL: ${where} reason does not hold: ${bad}`);
+    if (found < Number(count)) fails.push(`FAIL: ${where} stale row: ${path} ${fn}() ${callee}: baseline ${count}, actual ${found}\n      Fix:  lower the row to ${found}${found === 0 ? ' (delete it)' : ''}; rows only fall`);
+  });
+  for (const [key, list] of actual) {
+    for (const s of list.slice(allowed.get(key) ?? 0)) {
+      fails.push(`FAIL: ${s.file}:${s.line} ${s.fn}() calls ${s.callee}, which a Rust brain refuses (engine_capability_missing raw_sql), on a Rust-served path\n`
+        + '      Fix:  read through a typed BrainEngine member (SQL in src/core/engine-sql/<domain>.ts, Rust arm in src/core/rust-engine/store-members/), or test servesRawSql(engine) and answer a Rust brain without the call,\n'
+        + `            or add a row to ${BASELINE} (kind refusal-handled | sql-only | refuse-ok) saying why a Rust brain may refuse it`);
+    }
+  }
+  if (fails.length) {
+    for (const f of fails) console.error(f);
+    console.error(`Why:  a Rust brain refuses raw SQL, so every raw call on a Rust-served path needs a typed member or a written reason.\nSee:  ${ANCHOR}\ncheck-rust-raw-reads: ${fails.length} violation(s)`);
+    return 1;
+  }
+  console.log(`check-rust-raw-reads: ok (${sites.length} raw call(s) on the Rust-served surface, explained by ${allowed.size} baseline row(s); ${gaps} known-gap)`);
+  return 0;
+}
+
+if (import.meta.main) process.exit(run(ROOT, process.argv));
