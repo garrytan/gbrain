@@ -19,7 +19,7 @@ import { execFile, spawn, spawnSync } from './spawn.ts';
 import { promisify } from 'node:util';
 import { lstatSync } from 'node:fs';
 import { once } from 'node:events';
-import type { Writable } from 'node:stream';
+import { Readable, type Writable } from 'node:stream';
 import { join } from 'node:path';
 import { envSafeDirectories, gitChildEnv, safeDirectoryEnv } from './git-env.ts';
 
@@ -239,6 +239,7 @@ export type HardenedGitStreamResult = { ok: true; exitCode: 0; signal: null; byt
  */
 const EXITED_STDOUT_IDLE_MS = 5_000;
 const ignoreStreamError = (): void => {};
+const STDIN_ABORTED = Symbol('stdin_aborted');
 export type HardenedGitInput = string | Buffer | Iterable<Buffer | string> | AsyncIterable<Buffer | string>;
 
 /**
@@ -284,6 +285,7 @@ export function hardenedGitStream(root: string, args: string[],
       child.stdout?.off('data', onData);
       child.off('exit', onExit);
       child.off('error', onError);
+      child.on('error', ignoreStreamError);
       child.off('close', onClose);
       stdinAbort?.abort();
       child.stdin?.destroy?.();
@@ -328,20 +330,110 @@ export function hardenedGitStream(root: string, args: string[],
 function feedStdin(stdin: Writable, input: HardenedGitInput, fail: (error: unknown) => void, signal?: AbortSignal): void {
   stdin.on('error', ignoreStreamError);
   if (typeof input === 'string' || Buffer.isBuffer(input)) { stdin.end(input); return; }
+  if (input instanceof Readable) { feedStdinReadable(stdin, input, fail, signal); return; }
   void feedStdinIterable(stdin, input, fail, signal);
+}
+
+function feedStdinReadable(stdin: Writable, input: Readable, fail: (error: unknown) => void, signal?: AbortSignal): void {
+  if (stdin.destroyed || signal?.aborted) return;
+  if (input.errored) { fail(input.errored); return; }
+  if (input.readableEnded || input.destroyed) { stdin.end(); return; }
+  let done = false;
+  let waitingDrain = false;
+  const cleanup = (): void => {
+    if (done) return;
+    done = true;
+    input.off('readable', pump);
+    input.off('end', onEnd);
+    input.off('error', onError);
+    input.off('close', onClose);
+    stdin.off('drain', onDrain);
+    signal?.removeEventListener('abort', cleanup);
+  };
+  const onDrain = (): void => { waitingDrain = false; pump(); };
+  const pump = (): void => {
+    if (done || waitingDrain) return;
+    if (stdin.destroyed || signal?.aborted) { cleanup(); return; }
+    try {
+      for (;;) {
+        const chunk = input.read() as Buffer | string | null;
+        if (chunk === null) return;
+        const ok = stdin.write(chunk);
+        if (done || stdin.destroyed || signal?.aborted) { cleanup(); return; }
+        if (!ok) { waitingDrain = true; stdin.once('drain', onDrain); return; }
+      }
+    } catch (error) {
+      cleanup();
+      if (!stdin.destroyed && !signal?.aborted) fail(error);
+    }
+  };
+  const onEnd = (): void => { cleanup(); if (!stdin.destroyed && !signal?.aborted) stdin.end(); };
+  const onError = (error: unknown): void => { cleanup(); if (!stdin.destroyed && !signal?.aborted) fail(error); };
+  const onClose = (): void => {
+    const err = input.errored;
+    cleanup();
+    if (stdin.destroyed || signal?.aborted) return;
+    if (err) fail(err);
+    else stdin.end();
+  };
+  input.on('readable', pump);
+  input.on('end', onEnd);
+  input.on('error', onError);
+  input.on('close', onClose);
+  signal?.addEventListener('abort', cleanup, { once: true });
+  pump();
 }
 
 async function feedStdinIterable(stdin: Writable, input: Iterable<Buffer | string> | AsyncIterable<Buffer | string>,
   fail: (error: unknown) => void, signal?: AbortSignal): Promise<void> {
-  try {
-    for await (const piece of input) {
+  if (Symbol.iterator in input && !(Symbol.asyncIterator in input)) {
+    try {
+      for (const piece of input as Iterable<Buffer | string>) {
+        if (stdin.destroyed || signal?.aborted) return;
+        if (!stdin.write(piece)) await once(stdin, 'drain', signal ? { signal } : undefined);
+      }
+      if (!stdin.destroyed && !signal?.aborted) stdin.end();
+    } catch (error) {
       if (stdin.destroyed || signal?.aborted) return;
-      if (!stdin.write(piece)) await once(stdin, 'drain', signal ? { signal } : undefined);
+      fail(error);
+    }
+    return;
+  }
+  let iter: AsyncIterator<Buffer | string> | undefined;
+  let onAbort: (() => void) | undefined;
+  let cancelled = false;
+  const aborted = signal
+    ? (signal.aborted
+        ? Promise.resolve(STDIN_ABORTED)
+        : new Promise<typeof STDIN_ABORTED>(resolve => {
+            onAbort = () => resolve(STDIN_ABORTED);
+            signal.addEventListener('abort', onAbort, { once: true });
+          }))
+    : undefined;
+  try {
+    iter = (input as AsyncIterable<Buffer | string>)[Symbol.asyncIterator]();
+    for (;;) {
+      if (stdin.destroyed || signal?.aborted) { cancelled = true; return; }
+      const nextP = iter.next();
+      const step = aborted ? await Promise.race([nextP, aborted]) : await nextP;
+      if (step === STDIN_ABORTED) {
+        cancelled = true;
+        void nextP.then(ignoreStreamError, ignoreStreamError);
+        return;
+      }
+      if (step.done) break;
+      if (stdin.destroyed || signal?.aborted) { cancelled = true; return; }
+      if (!stdin.write(step.value)) await once(stdin, 'drain', signal ? { signal } : undefined);
     }
     if (!stdin.destroyed && !signal?.aborted) stdin.end();
   } catch (error) {
-    if (stdin.destroyed || signal?.aborted) return;
+    if (stdin.destroyed || signal?.aborted) { cancelled = true; return; }
     fail(error);
+  } finally {
+    if (onAbort) signal?.removeEventListener('abort', onAbort);
+    if (cancelled && iter) {
+      try { void Promise.resolve(iter.return?.()).then(ignoreStreamError, ignoreStreamError); } catch {}
+    }
   }
 }
 

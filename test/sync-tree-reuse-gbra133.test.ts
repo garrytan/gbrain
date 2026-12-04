@@ -39,17 +39,18 @@ const note = (title: string, body: string) => `---\ntype: concept\ntitle: ${titl
 const KEY = ['source-a', 'incarnation-1'];
 const sorted = (tree: Map<string, GitTreeEntry>) => [...tree].sort(([a], [b]) => (a < b ? -1 : 1));
 /**
- * #7358 / GST-5063: which of `refs` full collection frees from a fresh timer callback. JSC scans the machine stack
- * conservatively and its concurrent DFG/FTL compiler (`JITWorkList`) can transiently retain a value profile for a few
- * milliseconds under shard load, so we retry briefly (<=200ms, well under the 5s idle timer and 10m reuse drop timer);
- * anything JS still reaches (a timer, a cache, a closure) stays pinned across every round.
+ * #7358 / GST-5063: full GC from a timer callback, retrying up to 10x20ms within a 1.5s elapsed cap (well under the 5s
+ * idle timer and 10m reuse expiry) so transient JSC JITWorkList compilations don't flake while pinned refs stay false.
  */
 const collected = async (refs: ReadonlyArray<WeakRef<object>>): Promise<boolean[]> => {
+  const deadline = performance.now() + 1_500;
   const pass = () => new Promise<boolean[]>(resolve => setTimeout(() => { Bun.gc(true); resolve(refs.map(ref => ref.deref() === undefined)); }, 0));
   let result = await pass();
-  for (let i = 0; i < 10 && result.some(ok => !ok); i++) {
+  for (let i = 0; i < 10 && result.some(ok => !ok) && performance.now() < deadline; i++) {
     await new Promise(resolve => setTimeout(resolve, 20));
-    result = await pass();
+    const next = await pass();
+    if (performance.now() >= deadline) break;
+    result = next;
   }
   return result;
 };
