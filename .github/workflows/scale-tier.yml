@@ -55,7 +55,7 @@ jobs:
   # scripts/check-dynamic-ci.ts guards the wiring.
   dynamic-ci:
     if: github.event_name == 'pull_request'
-    runs-on: ubicloud-standard-2-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
@@ -73,7 +73,7 @@ jobs:
           enable-annotation: 'true'
 
   plan:
-    runs-on: ubicloud-standard-2-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
