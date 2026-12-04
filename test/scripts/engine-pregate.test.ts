@@ -42,7 +42,7 @@ import { describe, expect, test } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { ADMIN_DDL_TIMEOUT_MS, STORE_CLOSE_FAILED, adminDdl, ollamaModelDigest, snapshotBrain, type Brain } from '../../scripts/engine-pregate.ts';
+import { ADMIN_DDL_TIMEOUT, ADMIN_DDL_TIMEOUT_MS, STORE_CLOSE_FAILED, withStore, adminDdl, ollamaModelDigest, snapshotBrain, type Brain } from '../../scripts/engine-pregate.ts';
 import { PAGE_NAMES, PAID_ENV, PROXY_IDLE_S, armOutcome, armScored, baselineFor, baselineMismatch, cleanup, databaseUrlFor, engineSettings, localEndpoint, pageName, runQuestions, sessionPages, classifyCases, lmeComplete, compareToBaseline, endpointLabel, nextBaseline, settlesWithin, workParent, startEmbedProxy, type BaselineFile, type EmbedCacheLike } from '../../scripts/engine-pregate.ts';
 import { CONFORMANCE_CASES } from '../../src/core/verbs/conformance-fixtures.ts';
 
@@ -138,6 +138,38 @@ describe('startEmbedProxy', () => {
       expect((await post('all-minilm')).status).toBe(200);
       expect((await post('all-minilm:latest')).status).toBe(200);
       expect(calls).toBe(0);
+    } finally {
+      proxy.stop();
+      upstream.stop(true);
+    }
+  });
+  test('given the model digest, refuses and caches nothing while the local model differs, and serves once it matches', async () => {
+    const want = 'b'.repeat(64);
+    let listed = 'c'.repeat(64);
+    let embedded = 0;
+    const upstream = Bun.serve({
+      port: 0, hostname: '127.0.0.1',
+      async fetch(req) {
+        if (new URL(req.url).pathname === '/api/tags') return Response.json({ models: [{ name: 'all-minilm:latest', digest: listed }] });
+        const body = (await req.json()) as { input: string[] };
+        embedded++;
+        return Response.json({ data: body.input.map((_, index) => ({ index, embedding: [1] })) });
+      },
+    });
+    const store = new Map<string, number[]>();
+    const cache: EmbedCacheLike = { get: t => store.get(t) ?? null, put: (t, v) => { store.set(t, v); }, stats: { hits: 0, misses: 0, inserts: 0 } };
+    const proxy = startEmbedProxy(`http://127.0.0.1:${upstream.port}/v1`, cache, 'all-minilm', `sha256:${want}`);
+    try {
+      const post = () => fetch(`${proxy.url}/embeddings`, { method: 'POST', body: JSON.stringify({ model: 'all-minilm', input: ['x'] }) });
+      const moved = await post();
+      expect(moved.status).toBe(502);
+      expect(await moved.text()).toContain('caches nothing from a changed model');
+      expect(embedded).toBe(0);
+      expect(store.size).toBe(0);
+      listed = want;
+      expect((await post()).status).toBe(200);
+      expect(embedded).toBe(1);
+      expect(store.get('x')).toEqual([1]);
     } finally {
       proxy.stop();
       upstream.stop(true);
@@ -340,6 +372,13 @@ describe('the mode each arm ran', () => {
     expect(armOutcome('keyword', { vector_enabled: false, degraded: [{ stage: 'keyword_arm_failed', reason: 'error' }] } as any).degraded).toEqual(['keyword_arm_failed:error']);
     expect(armOutcome('hybrid', null)).toEqual({ mode_ran: 'unknown', degraded: ['no_search_meta'] });
   });
+
+  test('a vector search whose candidate pool came back incomplete is degraded, not scored as a full vector run', () => {
+    expect(armOutcome('vector', null, { incomplete: true, reason: 'candidate_budget' } as any)).toEqual({ mode_ran: 'vector', degraded: ['vector_pool:candidate_budget'] });
+    expect(armScored('vector', { retrieved: [], ...armOutcome('vector', null, { incomplete: true } as any), p_at_5: 1, r_at_5: 1, mrr: 1, ndcg_at_5: 1 })).toBe(false);
+    expect(armOutcome('vector', null, { incomplete: false } as any).degraded).toEqual([]);
+    expect(armOutcome('vector', null).degraded).toEqual([]);
+  });
 });
 
 describe('cancelling questions and bounded cleanup', () => {
@@ -377,11 +416,52 @@ describe('cancelling questions and bounded cleanup', () => {
     expect(out.stopped).toContain('its store did not close');
   });
 
+  test('a database setup past its deadline stops the run, since every later restore would wait the same', async () => {
+    let ran = 0;
+    const out = await runQuestions(['a', 'b'], async () => { ran++; throw new Error(`${ADMIN_DDL_TIMEOUT}: timeout 120000 ms: DROP DATABASE "x"`); }, (_q, err) => err, { questionMs: 1000, drainMs: 50 });
+    expect(ran).toBe(1);
+    expect(out.stopped).toContain('database setup timed out');
+    let late = 0;
+    const lateOut = await runQuestions(['a', 'b'], (_q, signal) => { late++; return new Promise<string>((_, rej) => signal.addEventListener('abort', () => rej(new Error(`${ADMIN_DDL_TIMEOUT}: timeout 120000 ms: CREATE DATABASE "x"`)))); },
+      (_q, err) => err, { questionMs: 20, drainMs: 200 });
+    expect(late).toBe(1);
+    expect(lateOut.stopped).toContain('database setup timed out');
+  });
+
+  test('the next question waits for a cancelled one to settle before it starts', async () => {
+    const order: string[] = [];
+    let release!: () => void;
+    const out = await runQuestions(['slow', 'next'], (q) => {
+      order.push(`start ${q}`);
+      if (q === 'next') return Promise.resolve('next');
+      return new Promise<string>((_, rej) => { release = () => { order.push('slow settled'); rej(new Error('aborted')); }; setTimeout(() => release(), 80); });
+    }, (_q, err) => err, { questionMs: 20, drainMs: 500 });
+    expect(order).toEqual(['start slow', 'slow settled', 'start next']);
+    expect(out.rows).toEqual(['timeout 20 ms: question', 'next']);
+  });
+
+  test('a store whose open fails is still closed; a close that fails then stops the run', async () => {
+    const calls: string[] = [];
+    const engine = { connect: async () => { calls.push('connect'); throw new Error('lock held'); }, disconnect: async () => { calls.push('disconnect'); throw new Error('close poisoned'); } };
+    const ctl = new AbortController();
+    const err = await withStore(engine as any, {} as any, ctl.signal, async () => 'never').then(() => null, e => e as Error);
+    expect(calls).toEqual(['connect', 'disconnect']);
+    expect(err?.message).toBe(`${STORE_CLOSE_FAILED}: close poisoned`);
+    let ran = 0;
+    const out = await runQuestions(['a', 'b'], async () => { ran++; return withStore(engine as any, {} as any, ctl.signal, async () => 'never'); }, (_q, e) => e, { questionMs: 1000, drainMs: 50 });
+    expect(ran).toBe(1);
+    expect(out.stopped).toContain('its store did not close');
+    const ok = { connect: async () => {}, disconnect: async () => { calls.push('closed once'); } };
+    calls.length = 0;
+    expect(await withStore(ok as any, {} as any, ctl.signal, async () => 'done')).toBe('done');
+    expect(calls).toEqual(['closed once']);
+  });
+
   test('a CREATE DATABASE past its deadline is cancelled and fails with the statement', async () => {
     let cancelled = 0;
     const admin = { unsafe: () => Object.assign(new Promise(() => {}), { cancel: () => { cancelled++; } }) } as any;
     const t = Date.now();
-    await expect(adminDdl(admin, 'CREATE DATABASE "x"', 30)).rejects.toThrow('timeout 30 ms: CREATE DATABASE "x"');
+    await expect(adminDdl(admin, 'CREATE DATABASE "x"', 30)).rejects.toThrow(`${ADMIN_DDL_TIMEOUT}: timeout 30 ms: CREATE DATABASE "x"`);
     expect(Date.now() - t).toBeLessThan(1000);
     expect(cancelled).toBe(1);
     expect(ADMIN_DDL_TIMEOUT_MS).toBeGreaterThan(0);

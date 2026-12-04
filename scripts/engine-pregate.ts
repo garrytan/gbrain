@@ -52,7 +52,7 @@ import type { GBrainConfig } from '../src/core/config.ts';
 import { runConformance, type ConformanceClient } from '../src/core/verbs/conformance.ts';
 import { CONFORMANCE_CASES } from '../src/core/verbs/conformance-fixtures.ts';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
-import { affectsRecall, type HybridSearchMeta } from '../src/core/types.ts';
+import { affectsRecall, type HybridSearchMeta, type VectorPoolMeta } from '../src/core/types.ts';
 
 const REPO = resolve(import.meta.dir, '..');
 const CLI = join(REPO, 'src/cli.ts');
@@ -77,6 +77,8 @@ export const CLEANUP_TIMEOUT_MS = 30_000;
 export const ADMIN_DDL_TIMEOUT_MS = 120_000;
 /** The error a question throws when its search connection did not close; the engine's run stops on it. */
 export const STORE_CLOSE_FAILED = 'store_close_failed';
+/** The error a database setup statement throws past ADMIN_DDL_TIMEOUT_MS; the engine's run stops on it, since every restore would wait the same. */
+export const ADMIN_DDL_TIMEOUT = 'admin_ddl_timeout';
 /** How LongMemEval session pages are named. Part of the baseline key: a baseline taken with other names is not compared. */
 export const PAGE_NAMES = 'hashed-v1';
 /** SHA-256 of longmemeval_s_cleaned.json, the file every published LongMemEval-S run in gbrain-evals used. */
@@ -549,8 +551,9 @@ export interface LmeResult { questions: number; scored: number; errors: number; 
  * marks the arm degraded. The keyword arm opts out of embedding on purpose, so its `embed_unavailable` stamp is expected.
  * No meta at all is degraded too: the run cannot show which search ran.
  */
-export function armOutcome(arm: Arm, meta: Pick<HybridSearchMeta, 'vector_enabled' | 'degraded'> | null): { mode_ran: Arm | 'unknown'; degraded: string[] } {
-  if (arm === 'vector') return { mode_ran: 'vector', degraded: [] };
+export function armOutcome(arm: Arm, meta: Pick<HybridSearchMeta, 'vector_enabled' | 'degraded'> | null, pool?: Pick<VectorPoolMeta, 'incomplete' | 'reason'> | null): { mode_ran: Arm | 'unknown'; degraded: string[] } {
+  // The vector arm calls searchVector directly; a candidate scan that stopped before it proved the top results whole is degraded.
+  if (arm === 'vector') return { mode_ran: 'vector', degraded: pool?.incomplete ? [`vector_pool:${pool.reason ?? 'incomplete'}`] : [] };
   if (!meta) return { mode_ran: 'unknown', degraded: ['no_search_meta'] };
   const lost = (meta.degraded ?? []).filter(affectsRecall).map(d => d.reason ? `${d.stage}:${d.reason}` : d.stage);
   if (arm === 'keyword') return { mode_ran: 'keyword', degraded: lost.filter(d => !d.startsWith('embed_unavailable')) };
@@ -584,7 +587,10 @@ export async function adminDdl(admin: Pick<SQL, 'unsafe'>, statement: string, ms
   try {
     await withTimeout(Promise.resolve(q), ms, statement);
   } catch (e) {
-    if (e instanceof Error && e.message.startsWith('timeout ')) { try { q.cancel?.(); } catch { /* already finished */ } }
+    if (e instanceof Error && e.message.startsWith('timeout ')) {
+      try { q.cancel?.(); } catch { /* already finished */ }
+      throw new Error(`${ADMIN_DDL_TIMEOUT}: ${e.message}`);
+    }
     throw e;
   }
 }
@@ -592,6 +598,13 @@ export async function adminDdl(admin: Pick<SQL, 'unsafe'>, statement: string, ms
 /** Runs one cleanup step within CLEANUP_TIMEOUT_MS. Returns its error text, or null; never throws and never hangs. */
 export async function cleanup(what: string, step: () => Promise<unknown>, ms = CLEANUP_TIMEOUT_MS): Promise<string | null> {
   try { await withTimeout(Promise.resolve().then(step), ms, what); return null; } catch (e) { return `${what}: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300); }
+}
+
+/** Why a question's error stops its engine's run: a store that may still be open, or database setup that timed out. */
+function stopCause(msg: string): string | undefined {
+  if (msg.startsWith(STORE_CLOSE_FAILED)) return `its store did not close (${msg.slice(0, 300)}), so no restore runs over it`;
+  if (msg.startsWith(ADMIN_DDL_TIMEOUT)) return `its database setup timed out (${msg.slice(0, 300)}), and every later restore would wait the same`;
+  return undefined;
 }
 
 /**
@@ -615,19 +628,19 @@ export async function runQuestions<Q, R>(
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       rows.push(failed(q, msg.slice(0, 500)));
-      let closeFailed = msg.startsWith(STORE_CLOSE_FAILED) ? msg : undefined;
+      let cause = stopCause(msg);
       if (msg.startsWith('timeout ')) {
         ac.abort(new Error('question timed out'));
         const drained = pending.then(() => {}, (late: unknown) => {
-          const lateMsg = late instanceof Error ? late.message : String(late);
-          if (lateMsg.startsWith(STORE_CLOSE_FAILED)) closeFailed = lateMsg;
+          cause ??= stopCause(late instanceof Error ? late.message : String(late));
         });
         if (!(await settlesWithin(drained, opts.drainMs))) {
           return { rows, stopped: `stopped after question ${i + 1}: it was still running ${(opts.questionMs + opts.drainMs) / 1000} s after it started, after it was cancelled` };
         }
       }
-      // A store that did not close may still hold its lock and close work; restoring over it could corrupt it.
-      if (closeFailed) return { rows, stopped: `stopped after question ${i + 1}: its store did not close (${closeFailed.slice(0, 300)}), so no restore runs over it` };
+      // A store that did not close may still hold its lock and close work; restoring over it could corrupt it. A setup
+      // statement that timed out would time out again on every later restore and use up the step before the report.
+      if (cause) return { rows, stopped: `stopped after question ${i + 1}: ${cause}` };
       // A capability refusal repeats on every question; one is enough to report it.
       if (/engine_capability_missing|does not support/.test(msg)) return { rows, stopped: `stopped after question ${i + 1}: the engine refused the import` };
     }
@@ -640,6 +653,27 @@ export async function runQuestions<Q, R>(
 function engineConfigOf(b: Brain): EngineConfig {
   const c = JSON.parse(readFileSync(join(b.home, '.gbrain', 'config.json'), 'utf8')) as Record<string, string>;
   return b.kind === 'postgres' ? { engine: 'postgres', database_url: c.database_url, pool_max: 2 } : { engine: b.kind, database_path: c.database_path };
+}
+
+/**
+ * Connects the engine, runs body, then closes the connection once. A cancelled question closes the connection, which
+ * ends a search still waiting on the store. The connect runs inside this guard: a PGLite open that fails but keeps its
+ * datastore lock makes the close fail too. When the close fails or times out (PGLite gives up after its own close
+ * budget while its close work and datastore lock stay live), this throws store_close_failed and runQuestions stops,
+ * so no restore copies over that store.
+ */
+export async function withStore<T>(engine: Pick<BrainEngine, 'connect' | 'disconnect'>, config: EngineConfig, signal: AbortSignal, body: () => Promise<T>): Promise<T> {
+  let closing: Promise<void> | undefined;
+  const close = () => (closing ??= engine.disconnect());
+  const closeOnAbort = () => { close().catch(() => { /* reported by the await in finally */ }); };
+  signal.addEventListener('abort', closeOnAbort, { once: true });
+  try {
+    await engine.connect(config);
+    return await body();
+  } finally {
+    signal.removeEventListener('abort', closeOnAbort);
+    try { await close(); } catch (e) { throw new Error(`${STORE_CLOSE_FAILED}: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500)); }
+  }
 }
 
 /**
@@ -681,42 +715,32 @@ async function lmeQuestion(b: Brain, snap: Snapshot, q: Question, work: string, 
   const config = engineConfigOf(b);
   signal.throwIfAborted();
   const engine = await createEngine(config);
-  await engine.connect(config);
   // No timeout of its own: the caller's question timeout covers this search, and it waits for this whole function to
-  // settle before the next restore, so a search still running never shares a store with the next question. A
-  // cancelled question closes the connection, which ends a search still waiting on the store. The close runs once;
-  // when it fails or times out (PGLite gives up after its own close budget while its close work and datastore lock
-  // stay live), the question throws store_close_failed and runQuestions stops, so no restore copies over that store.
-  let closing: Promise<void> | undefined;
-  const close = () => (closing ??= engine.disconnect());
-  const closeOnAbort = () => { close().catch(() => { /* reported by the await in finally */ }); };
-  signal.addEventListener('abort', closeOnAbort, { once: true });
-  try {
+  // settle before the next restore, so a search still running never shares a store with the next question.
+  await withStore(engine, config, signal, async () => {
     for (const arm of b.keyless ? (['keyword'] as const) : ARMS) {
       signal.throwIfAborted();
       let meta: HybridSearchMeta | null = null;
+      let pool: VectorPoolMeta | null = null;
       const onMeta = (mm: HybridSearchMeta) => { meta = mm; };
       // The vector arm calls searchVector with the query embedding: a failed embedding fails the question, never
       // falls back. The keyword and hybrid arms report the search that ran through onMeta (see armOutcome).
       const results = arm === 'keyword'
         ? await hybridSearch(engine, q.question, { limit: TOP_K, expansion: false, anyWordFill: true, _embeddingOptedOut: true, onMeta })
         : arm === 'vector'
-          ? await engine.searchVector(await embedQuery(q.question), { limit: TOP_K })
+          ? await engine.searchVector(await embedQuery(q.question), { limit: TOP_K, onVectorPoolMeta: pm => { pool = pm; } })
           : await hybridSearch(engine, q.question, { limit: TOP_K, expansion: false, onMeta });
       const retrieved = m.uniqueInOrder(results.map(r => bySlug.get(r.slug) ?? r.slug));
       row.arms[arm] = {
         retrieved: retrieved.slice(0, TOP_K),
-        ...armOutcome(arm, meta),
+        ...armOutcome(arm, meta, pool),
         p_at_5: m.precisionAtK(retrieved, relevant, TOP_K),
         r_at_5: m.recallAtK(retrieved, relevant, TOP_K),
         mrr: m.reciprocalRank(retrieved.slice(0, TOP_K), relevant),
         ndcg_at_5: m.ndcgAtK(retrieved, grades, TOP_K),
       };
     }
-  } finally {
-    signal.removeEventListener('abort', closeOnAbort);
-    try { await close(); } catch (e) { throw new Error(`${STORE_CLOSE_FAILED}: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500)); }
-  }
+  });
   row.ms.search = performance.now() - t;
   return row;
 }
@@ -797,9 +821,18 @@ export async function ollamaModelDigest(ollamaUrl: string, model: string): Promi
  * An OpenAI-compatible /v1/embeddings endpoint on loopback that answers from the shared embedding cache and sends
  * only misses to the local Ollama. Every gbrain child (init's embedding check, import, serve) and the in-process
  * query embedding go through it as OLLAMA_BASE_URL, so a text is embedded once across engines and nights.
+ * Given the model's digest, it checks that digest before and after each miss batch and refuses the batch, caching
+ * nothing, when the local model changed during the run: the cache namespace names that digest.
  */
-export function startEmbedProxy(ollamaUrl: string, cache: EmbedCacheLike, model?: string): { url: string; stop(): void; misses(): number; dims(): number[] } {
+export function startEmbedProxy(ollamaUrl: string, cache: EmbedCacheLike, model?: string, digest?: string): { url: string; stop(): void; misses(): number; dims(): number[] } {
   const upstream = ollamaUrl.replace(/\/+$/, '');
+  const modelMoved = async (): Promise<string | null> => {
+    if (!digest || !model) return null;
+    try {
+      const now = await ollamaModelDigest(ollamaUrl, model);
+      return now === digest ? null : `the local Ollama's ${model} is now ${now.slice(0, 19)}, not ${digest.slice(0, 19)}; the embedding proxy caches nothing from a changed model`;
+    } catch (e) { return `could not confirm the local Ollama's ${model} digest: ${e instanceof Error ? e.message : String(e)}`; }
+  };
   let misses = 0;
   const widths = new Set<number>();
   const server = Bun.serve({
@@ -825,10 +858,14 @@ export function startEmbedProxy(ollamaUrl: string, cache: EmbedCacheLike, model?
       const missing = inputs.map((_, i) => i).filter(i => vectors[i] === null);
       if (missing.length > 0) {
         misses += missing.length;
+        const movedBefore = await modelMoved();
+        if (movedBefore) return Response.json({ error: { message: movedBefore } }, { status: 502 });
         const res = await fetch(upstream + '/embeddings', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...body, input: missing.map(i => inputs[i]) }), signal: AbortSignal.timeout((PROXY_IDLE_S - 10) * 1000), redirect: 'manual' });
         if (isRedirect(res)) return redirectRefused(res);
         if (!res.ok) return new Response(await res.text(), { status: res.status, headers: { 'content-type': 'application/json' } });
         const got = (await res.json()) as { data: Array<{ embedding: number[]; index: number }> };
+        const movedAfter = await modelMoved();
+        if (movedAfter) return Response.json({ error: { message: movedAfter } }, { status: 502 });
         for (const d of got.data) {
           const i = missing[d.index];
           vectors[i] = d.embedding;
@@ -1027,7 +1064,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
   const embedDigest = await ollamaModelDigest(ollamaUpstream, modelName);
   log(`${modelName} digest ${embedDigest}`);
   const cache = new mods.cache.EmbeddingCache(o.cache, `${EMBED_MODEL}@${embedDigest}:${EMBED_DIMS}`);
-  const proxy = startEmbedProxy(ollamaUpstream, cache, modelName);
+  const proxy = startEmbedProxy(ollamaUpstream, cache, modelName, embedDigest);
   o.ollamaUrl = proxy.url;
 
   const bytes = readFileSync(o.dataset);
