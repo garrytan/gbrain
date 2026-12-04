@@ -347,7 +347,7 @@ describeAddon('a retried remote whole read and a member key\'s whole read over t
     } finally { pause.restore(); }
   });
 
-  // Value: protects=a write resent while the original is still running keeps the attach rule (answered with the original's outcome, run once); fails_when=the wait-and-rerun rule of reads is applied to a write; why_new=the running-read change must not touch the write dedup
+  // Value: protects=a write resent while the original is still running keeps the attach rule (answered with the original's outcome, run once); fails_when=the busy rule of reads is applied to a write; why_new=the running-read change must not touch the write dedup
   test('a write resent while the original is still running still attaches: it answers the original outcome and the write runs once', async () => {
     const op = operationsByName.add_tag!;
     const handler = op.handler;

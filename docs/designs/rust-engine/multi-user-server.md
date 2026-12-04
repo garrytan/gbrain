@@ -504,10 +504,10 @@ server's own stdio writer. Named loss: a grant with no, null or malformed princi
 shape found no other crossed read that falls back to a host-local identity: the skill reads need the verified-local-writer scope that
 only the server's own credential verifier enters, and the job reads and `run_doctor` use no identity. A raw-frame test pins
 `get_skill_policy` and `list_skills` with publisher scopes and no or null principal as refused.
-(2) A whole read resent while its original is still running no longer attaches to it. It waits for the original to settle and then
-runs again through normal admission and authorization (served/requests.ts `wait`, re-queued in served/session.ts), so a credential
-revoked while the original ran is not answered from the original's outcome. This covers the whole reads of `REPLAYABLE_WHOLE_READS`
-only; a running write or journaled operation still attaches and runs once.
+(2) A whole read resent while its original is still running no longer attaches to it. Round 2 made it wait and run again; round 4
+replaced that with a busy refusal (see Review round 4), so a credential revoked while the original ran is never answered from the
+original's outcome. This covers the whole reads of `REPLAYABLE_WHOLE_READS` only; a running write or journaled operation still attaches
+and runs once.
 Open item for the lead: a whole write with no claim or a principal-less grant still resolves to the server's `local_stdio` writer
 (`requestPrincipalForContext`). That is the owner relay's own identity and by earlier ruling, so it was left alone; it is outside the
 receipt reads.
@@ -519,11 +519,29 @@ key its handler ignores (`rerunWholeRead`; served/requests.ts `begin`). The stri
 record of (`replayableWholeCall`): such a retry runs again only with recognized keys, and otherwise ends `outcome_unknown`. A retry
 whose finished record the server held runs again. This was the smaller change than rejecting unknown keys before admission, which would
 have changed what every accepted call may carry.
-(2) A resend that waits for its running original stays a pending call of its connection (served/session-wait.ts). Its frame id stays
-reserved, so a frame that reuses it is refused `duplicate_id`. A cancel frame or the close of the connection takes it off the running
-call, and it is never admitted or answered. Its own deadline answers it `timeout` / `not_started`, and the wait of one frame is bounded
-by 30 s across every readmission, so a running original that never ends cannot hold it. Named loss: a resend of a read whose original
-runs longer than 30 s is answered `timeout` / `not_started` (retryable) instead of waiting on.
+(2) Superseded in round 4: round 3 kept a waiting resend as a pending call (served/session-wait.ts, a 30 s total bound). That code is
+removed; see Review round 4.
+
+**Review round 4 of the S5 merge (2026-12-03).** The fourth review found three more faults in the wait-and-readmit code (G9: readmission
+dropped cancellation and a duplicate frame could take the id; G10: a resend could reserve an id a dispatched call already owned; G11: the
+30 s bound was not armed while queued). The wait code is deleted (served/session-wait.ts and the `wait` admission kind), and two rules
+replace it.
+(1) A resend of a non-mutating whole read (`rerunWholeRead`) that finds its original still running is refused at once with `owner_busy`
+(reason `queue_full`, the code the client already retries with backoff, as a fresh call within the caller's budget). The refusal never
+attaches, never waits, never reserves an id and never receives the original's outcome. The client's retry finds the finished record, which
+is dropped, and the read runs again under the caller's current authorization (served/requests.ts `begin`). A running write or journaled
+operation still attaches and runs once. Named loss: a resend of a read that is still running is refused as busy and must retry. This
+replaces the round 3 loss of 30 s. The `queue_full` reason is a guess: the existing reasons are `queue_full`, `inflight_bytes` and
+`connections`, and its message ("already has N calls waiting") is imprecise for this case; no reason was added.
+(2) A call frame whose id is already in the connection's call table, being prepared, or a transaction call is refused `duplicate_id`
+before it reaches the request table (served/session-calls.ts `refusedReusedId` also checks `callOpen`), so a resend cannot take the id of
+a dispatched call and the dispatched call replies once.
+Tests (test/rust-served-whole-read-retry.serial.test.ts, 10 pass): the busy refusal with a deterministic barrier (the original is paused
+by a test-local handler wrapper and the resend's own immediate answer is the barrier), the retried resend refused after release and
+revocation, the extra-key running case, and the duplicate id against a held call. Removed with the code they tested: the cancel-while-
+waiting, duplicate-while-waiting and deadline-while-waiting tests. No test of the 30 s bound ever existed. Against the round 3 source the
+busy and extra-key running tests and the duplicate-id test fail (7 pass 3 fail). Mutations (rust-env): dropping the busy return fails
+three tests (7 pass 3 fail); dropping the `callOpen` check fails the duplicate-id test (9 pass 1 fail).
 
 **The one whole read.** `run_doctor` is an admin-scope read. Its checks read hundreds of engine members, most of them off
 `OWNER_IPC_REMOTE_READS`, so a client that ran it itself reported many checks as "could not run". It crosses whole: the

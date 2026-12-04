@@ -30,8 +30,9 @@
  * get_job_stats), the shared-skill catalog reads, get_skill_policy, and the write-receipt reads get_write_request and
  * list_write_requests (their member lookups never reach a client). A retry of one with no request record runs it again
  * (replayableWholeRead), and only while its definition still says it writes nothing. A whole read is never answered from a
- * finished request record, and never from a running one: a resend runs it again under the caller's current authorization, after a
- * running original settles (served/requests.ts `begin`). A write or journaled operation still attaches to its running original.
+ * finished request record, and never from a running one: a resend of a finished one runs it again under the caller's
+ * current authorization, and a resend of a running one is refused busy (`owner_busy`) so its retry does (served/requests.ts `begin`).
+ * A write or journaled operation still attaches to its running original.
  */
 import { opError, type Operation, type OperationContext } from '../../ops/contract.ts';
 import type { McpSurface } from '../../../mcp/surface.ts';
