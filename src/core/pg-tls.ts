@@ -47,7 +47,7 @@ export function pgConnectHosts(url: string, opts: Record<string, unknown> = {}, 
   if (Array.isArray(optHost)) return optHost.map(String).map(stripPort);
   let urlHost = '';
   const afterScheme = url.indexOf('://') >= 0 ? url.slice(url.indexOf('://') + 3) : '';
-  const authority = afterScheme.split(/[?/]/)[0] ?? '';
+  const authority = afterScheme.split(/[?/#]/)[0] ?? '';
   try { urlHost = decodeURIComponent(authority.slice(authority.lastIndexOf('@') + 1)); } catch { urlHost = authority.slice(authority.lastIndexOf('@') + 1); }
   const raw = (typeof optHost === 'string' && optHost) || urlHost || env.PGHOST || 'localhost';
   if (raw.startsWith('/')) return [raw];
@@ -234,7 +234,7 @@ export function pgFirstHostPort(url: string, opts: Record<string, unknown> = {},
   const host = pgConnectHosts(url, opts, env)[0];
   if (!host || host.startsWith('/')) return null;
   if (typeof opts.port === 'number') return { host, port: opts.port };
-  const authority = (url.slice(url.indexOf('://') + 3).split(/[?/]/)[0] ?? '').split('@').pop() ?? '';
+  const authority = (url.slice(url.indexOf('://') + 3).split(/[?/#]/)[0] ?? '').split('@').pop() ?? '';
   const first = authority.split(',')[0] ?? '';
   const port = first.startsWith('[') ? first.slice(first.indexOf(']') + 2) : first.includes(':') ? first.slice(first.lastIndexOf(':') + 1) : '';
   return { host, port: Number(port) || Number(env.PGPORT) || 5432 };

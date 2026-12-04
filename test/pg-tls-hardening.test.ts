@@ -99,39 +99,52 @@ beforeAll(() => {
   badPemPath = join(certDir, 'not-a-cert.pem');
   writeFileSync(badPemPath, 'not a certificate\n');
 
+  const rsaCaCertPath = join(certDir, 'rsa-ca.crt');
+  const ecCaKeyPath = join(certDir, 'ec-ca.key');
+  const ecCaCertPath = join(certDir, 'ec-ca.crt');
   execFileSync('openssl', [
-    'req', '-x509', '-newkey', 'rsa:2048', '-keyout', caKeyPath, '-out', caCertPath,
-    '-days', '2', '-nodes', '-subj', '/CN=Test GBrain CA',
+    'req', '-x509', '-newkey', 'rsa:2048', '-keyout', caKeyPath, '-out', rsaCaCertPath,
+    '-days', '2', '-nodes', '-subj', '/CN=Test GBrain RSA CA',
   ], { stdio: 'ignore' });
-  caCertPem = readFileSync(caCertPath);
+  execFileSync('openssl', [
+    'ecparam', '-name', 'prime256v1', '-genkey', '-noout', '-out', ecCaKeyPath,
+  ], { stdio: 'ignore' });
+  execFileSync('openssl', [
+    'req', '-x509', '-new', '-key', ecCaKeyPath, '-out', ecCaCertPath,
+    '-days', '2', '-sha256', '-subj', '/CN=Test GBrain EC CA',
+  ], { stdio: 'ignore' });
+  caCertPem = Buffer.concat([readFileSync(rsaCaCertPath), Buffer.from('\n'), readFileSync(ecCaCertPath)]);
+  writeFileSync(caCertPath, caCertPem);
 
-  certs.rsa256 = makeSignedCert('rsa256', caKeyPath, caCertPath, {
+  certs.rsa256 = makeSignedCert('rsa256', caKeyPath, rsaCaCertPath, {
     keyArgs: ['-algorithm', 'RSA', '-pkeyopt', 'rsa_keygen_bits:2048'],
     digest: 'sha256',
     san: 'DNS:localhost,IP:127.0.0.1',
   });
-  certs.rsa384 = makeSignedCert('rsa384', caKeyPath, caCertPath, {
+  certs.rsa384 = makeSignedCert('rsa384', caKeyPath, rsaCaCertPath, {
     keyArgs: ['-algorithm', 'RSA', '-pkeyopt', 'rsa_keygen_bits:2048'],
     digest: 'sha384',
     san: 'IP:127.0.0.1',
   });
-  certs.rsa512 = makeSignedCert('rsa512', caKeyPath, caCertPath, {
+  certs.rsa512 = makeSignedCert('rsa512', caKeyPath, rsaCaCertPath, {
     keyArgs: ['-algorithm', 'RSA', '-pkeyopt', 'rsa_keygen_bits:2048'],
     digest: 'sha512',
     san: 'IP:127.0.0.1',
   });
-  certs.ecdsa256 = makeSignedCert('ecdsa256', caKeyPath, caCertPath, {
+  certs.ecdsa256 = makeSignedCert('ecdsa256', ecCaKeyPath, ecCaCertPath, {
     keyArgs: ['-algorithm', 'EC', '-pkeyopt', 'ec_paramgen_curve:prime256v1'],
     digest: 'sha256',
     san: 'IP:127.0.0.1',
   });
-  certs.rsaPss256 = makeSignedCert('rsa-pss-256', caKeyPath, caCertPath, {
+  const ecdsaText = execFileSync('openssl', ['x509', '-in', join(certDir, 'ecdsa256.crt'), '-noout', '-text'], { encoding: 'utf8' });
+  if (!ecdsaText.includes('ecdsa-with-SHA256')) throw new Error('expected ecdsa-with-SHA256 signature on ecdsa256 fixture');
+  certs.rsaPss256 = makeSignedCert('rsa-pss-256', caKeyPath, rsaCaCertPath, {
     keyArgs: ['-algorithm', 'RSA', '-pkeyopt', 'rsa_keygen_bits:2048'],
     digest: 'sha256',
     san: 'IP:127.0.0.1',
     pss: true,
   });
-  certs.wrongHost = makeSignedCert('wrong-host', caKeyPath, caCertPath, {
+  certs.wrongHost = makeSignedCert('wrong-host', caKeyPath, rsaCaCertPath, {
     keyArgs: ['-algorithm', 'RSA', '-pkeyopt', 'rsa_keygen_bits:2048'],
     digest: 'sha256',
     san: 'DNS:wrong.example.invalid',
@@ -560,6 +573,25 @@ describe('GST-5004: verify-full, verify-ca, and sslrootcert', () => {
       let ipErr: unknown;
       try { await badIpSql.unsafe('SELECT 1'); } catch (e) { ipErr = e; } finally { await badIpSql.end({ timeout: 1 }).catch(() => {}); }
       expect((ipErr as { code?: string })?.code).toBe('ERR_TLS_CERT_ALTNAME_INVALID');
+
+      // Throwing ssl_for_host callback rejects cleanly (no unhandled rejection)
+      const throwSql = postgres(`postgres://alice@127.0.0.1:${plainSrv.port}/db`, {
+        max: 1, fetch_types: false, prepare: false, connect_timeout: 5,
+        ssl_for_host: () => { throw new Error('policy-boom'); },
+      } as never);
+      let policyErr: unknown;
+      try { await throwSql.unsafe('SELECT 1'); } catch (e) { policyErr = e; } finally { await throwSql.end({ timeout: 1 }).catch(() => {}); }
+      expect((policyErr as Error)?.message).toContain('policy-boom');
+
+      // Disabled TLS (?sslmode=disable) does not fail pool construction when PGSSLROOTCERT points to a missing file
+      await withEnv({ PGSSLROOTCERT: join(certDir, 'does-not-exist.pem') }, async () => {
+        const disabledSql = postgres(`postgres://alice@127.0.0.1:${plainSrv.port}/db?sslmode=disable`, {
+          max: 1, fetch_types: false, prepare: false, connect_timeout: 5,
+        });
+        try {
+          expect((await disabledSql.unsafe('SELECT 1')).length).toBe(1);
+        } finally { await disabledSql.end({ timeout: 1 }).catch(() => {}); }
+      });
     } finally {
       await Promise.all([plainSrv.close(), tlsSrv.close(), wrongSanSrv.close()]);
     }
@@ -727,6 +759,7 @@ describe('GST-5004: SCRAM-SHA-256-PLUS channel binding and downgrade protection'
     const cases: Array<{ name: string; auth: AuthMode; expectedCode: string }> = [
       { name: 'tampered nonce', auth: { kind: 'scram', mechanisms: ['SCRAM-SHA-256-PLUS'], tamperNonce: true }, expectedCode: 'SASL_INVALID_MESSAGE' },
       { name: 'zero iterations', auth: { kind: 'scram', mechanisms: ['SCRAM-SHA-256-PLUS'], badIterations: '0' }, expectedCode: 'SASL_INVALID_MESSAGE' },
+      { name: 'excessive iterations (>1_000_000)', auth: { kind: 'scram', mechanisms: ['SCRAM-SHA-256-PLUS'], badIterations: '2000001' }, expectedCode: 'SASL_INVALID_MESSAGE' },
       { name: 'duplicate SASLContinue', auth: { kind: 'scram', mechanisms: ['SCRAM-SHA-256-PLUS'], duplicateContinue: true }, expectedCode: 'SASL_INVALID_MESSAGE' },
       { name: 'wrong server final signature', auth: { kind: 'scram', mechanisms: ['SCRAM-SHA-256-PLUS'], badServerFinal: true }, expectedCode: 'SASL_SIGNATURE_MISMATCH' },
     ];

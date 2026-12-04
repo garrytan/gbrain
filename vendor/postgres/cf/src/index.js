@@ -805,7 +805,7 @@ function parseOptions(a, b) {
   'timeout' in o && (console.log('The timeout option is deprecated, use idle_timeout instead'), o.idle_timeout = o.timeout) // eslint-disable-line
   const { ssl, sslrootcert, ssl_min_protocol_version, channel_binding, allow_md5_auth } = parseSecurityOptions(o, query, env)
   let sslrootcert_pem = null
-  if (sslrootcert && sslrootcert !== 'system') {
+  if ((ssl || typeof o.ssl_for_host === 'function') && sslrootcert && sslrootcert !== 'system') {
     if (typeof fs.readFileSync !== 'function')
       throw new Error('sslrootcert file path is not supported in this runtime')
     sslrootcert_pem = fs.readFileSync(sslrootcert, 'utf8')

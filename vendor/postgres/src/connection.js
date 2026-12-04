@@ -570,7 +570,13 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
     connectTimer.start()
 
     const targetHost = options.path || host[hostIndex]
-    hostSsl = typeof options.ssl_for_host === 'function' ? options.ssl_for_host(targetHost) : ssl
+    try {
+      hostSsl = typeof options.ssl_for_host === 'function' ? options.ssl_for_host(targetHost) : ssl
+    } catch (err) {
+      error(err)
+      socket.destroy()
+      return
+    }
 
     if (options.socket)
       return hostSsl ? secure() : connected()
@@ -1143,10 +1149,14 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
     }
     const iterations = Number(res.i)
     if (!state || state.continued || !res.r || !res.r.startsWith(state.nonce) || res.r.length === state.nonce.length
-      || !res.s || !/^[1-9][0-9]*$/.test(res.i) || !Number.isSafeInteger(iterations))
+      || !res.s || !/^[1-9][0-9]*$/.test(res.i) || !Number.isSafeInteger(iterations) || iterations > 1000000)
       return authFailure('SASL_INVALID_MESSAGE', 'Invalid SCRAM server nonce, salt, or iteration count')
     state.continued = true
-    const saltedPassword = await crypto.pbkdf2Sync(await Pass(), Buffer.from(res.s, 'base64'), iterations, 32, 'sha256')
+    const password = await Pass()
+    const salt = Buffer.from(res.s, 'base64')
+    const saltedPassword = typeof crypto.pbkdf2 === 'function'
+      ? await new Promise((resolve, reject) => crypto.pbkdf2(password, salt, iterations, 32, 'sha256', (err, key) => err ? reject(err) : resolve(key)))
+      : await crypto.pbkdf2Sync(password, salt, iterations, 32, 'sha256')
     const clientKey = await hmac(saltedPassword, 'Client Key')
     const finalWithoutProof = 'c=' + state.cbindInput + ',r=' + res.r
     const auth = state.clientFirstBare + ',' + serverFirst + ',' + finalWithoutProof

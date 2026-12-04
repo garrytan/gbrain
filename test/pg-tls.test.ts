@@ -10,7 +10,7 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { X509Certificate } from 'node:crypto';
 import postgres from '#postgres';
-import { isLoopbackPgHost, isPublicCaCloudPgHost, isSupabasePgHost, pgConnectHosts, resolvePgTls, withPgTls } from '../src/core/pg-tls.ts';
+import { isLoopbackPgHost, isPublicCaCloudPgHost, isSupabasePgHost, pgConnectHosts, pgFirstHostPort, resolvePgTls, withPgTls } from '../src/core/pg-tls.ts';
 import { getDefaultCaCerts, getSupabaseMergedCaCerts, SUPABASE_ROOT_2021_CA_NOT_AFTER, SUPABASE_ROOT_2021_CA_PEM, SUPABASE_ROOT_2021_CA_SHA256 } from '../src/core/pg-tls-roots.ts';
 
 const NO_ENV = {};
@@ -285,6 +285,12 @@ describe('resolvePgTls', () => {
 
     const mixedLoopbackSupaUrl = 'postgres://u@localhost:5432,aws-0-us-east-1.pooler.supabase.com:6543/x';
     expect(resolvePgTls(mixedLoopbackSupaUrl, {}, NO_ENV)).toMatchObject({ source: 'default', mode: 'verify-full', caSource: 'supabase-bundled+system' });
+    // Pathless cloud URL with #fragment must still classify as Supabase verify-full (not generic require)
+    const fragSupaUrl = 'postgres://db.abcdefghijklmnop.supabase.co#profile';
+    expect(pgConnectHosts(fragSupaUrl, {}, NO_ENV)).toEqual(['db.abcdefghijklmnop.supabase.co']);
+    expect(resolvePgTls(fragSupaUrl, {}, NO_ENV)).toMatchObject({ source: 'default', mode: 'verify-full', caSource: 'supabase-bundled+system' });
+    expect(pgFirstHostPort('postgres://db.abcdefghijklmnop.supabase.co:6543#profile', {}, NO_ENV)).toEqual({ host: 'db.abcdefghijklmnop.supabase.co', port: 6543 });
+
     const mixedLoopbackSupaOut = withPgTls(mixedLoopbackSupaUrl, {}, NO_ENV) as WithHostResolver;
     expect(mixedLoopbackSupaOut.ssl_for_host!('localhost')).toBe(false);
     const loopSupa = mixedLoopbackSupaOut.ssl_for_host!('aws-0-us-east-1.pooler.supabase.com') as { rejectUnauthorized?: boolean; ca?: string[] };
