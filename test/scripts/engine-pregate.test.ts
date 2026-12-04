@@ -39,7 +39,10 @@
  * Existing coverage: none; the script is new and runs only in the nightly workflow. No production seam is added.
  */
 import { describe, expect, test } from 'bun:test';
-import { readFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { ADMIN_DDL_TIMEOUT_MS, STORE_CLOSE_FAILED, adminDdl, ollamaModelDigest, snapshotBrain, type Brain } from '../../scripts/engine-pregate.ts';
 import { PAGE_NAMES, PAID_ENV, PROXY_IDLE_S, armOutcome, armScored, baselineFor, baselineMismatch, cleanup, databaseUrlFor, engineSettings, localEndpoint, pageName, runQuestions, sessionPages, classifyCases, lmeComplete, compareToBaseline, endpointLabel, nextBaseline, settlesWithin, workParent, startEmbedProxy, type BaselineFile, type EmbedCacheLike } from '../../scripts/engine-pregate.ts';
 import { CONFORMANCE_CASES } from '../../src/core/verbs/conformance-fixtures.ts';
 
@@ -104,6 +107,26 @@ describe('startEmbedProxy', () => {
     }
   });
 
+  test('refuses an upstream redirect with a 502 and never follows it, for embeddings and pass-through calls', async () => {
+    let elsewhere = 0;
+    const other = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch() { elsewhere++; return Response.json({ data: [{ index: 0, embedding: [1] }] }); } });
+    const upstream = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch(req) { return new Response(null, { status: 307, headers: { location: `http://127.0.0.1:${other.port}${new URL(req.url).pathname}` } }); } });
+    const cache: EmbedCacheLike = { get: () => null, put: () => {}, stats: { hits: 0, misses: 0, inserts: 0 } };
+    const proxy = startEmbedProxy(`http://127.0.0.1:${upstream.port}/v1`, cache);
+    try {
+      const emb = await fetch(`${proxy.url}/embeddings`, { method: 'POST', body: JSON.stringify({ model: 'm', input: ['secret text'] }) });
+      expect(emb.status).toBe(502);
+      expect(await emb.text()).toContain('does not follow redirects');
+      const pass = await fetch(`${proxy.url}/models`);
+      expect(pass.status).toBe(502);
+      expect(elsewhere).toBe(0);
+    } finally {
+      proxy.stop();
+      upstream.stop(true);
+      other.stop(true);
+    }
+  });
+
   test('refuses a model it does not serve and never asks upstream for it', async () => {
     let calls = 0;
     const upstream = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch() { calls++; return Response.json({ data: [] }); } });
@@ -154,6 +177,28 @@ describe('run completeness and paid-provider environment', () => {
   });
 });
 
+describe('the embedding model digest', () => {
+  test('reads the digest of the tag from /api/tags, without the /v1 suffix, and refuses a missing model', async () => {
+    const paths: string[] = [];
+    const hex = 'a'.repeat(64);
+    const ollama = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch(req) { paths.push(new URL(req.url).pathname); return Response.json({ models: [{ name: 'all-minilm:latest', digest: hex }] }); } });
+    try {
+      expect(await ollamaModelDigest(`http://127.0.0.1:${ollama.port}/v1`, 'all-minilm')).toBe(`sha256:${hex}`);
+      expect(paths).toEqual(['/api/tags']);
+      await expect(ollamaModelDigest(`http://127.0.0.1:${ollama.port}/v1`, 'nomic-embed-text')).rejects.toThrow(/does not list nomic-embed-text/);
+    } finally {
+      ollama.stop(true);
+    }
+  });
+
+  test('the workflow keys the embedding cache on the pulled digest, after the pull', () => {
+    const wf = readFileSync(new URL('../../.github/workflows/engine-pregate-nightly.yml', import.meta.url), 'utf8');
+    expect(wf.indexOf('/api/pull')).toBeLessThan(wf.indexOf('name: Restore the embedding cache'));
+    expect(wf).toContain('/api/tags');
+    expect(wf).toContain('restore-keys: |\n            ${{ steps.model.outputs.embed }}');
+  });
+});
+
 describe('scripts/engine-pregate-baseline.json', () => {
   const base = JSON.parse(readFileSync(new URL('../../scripts/engine-pregate-baseline.json', import.meta.url), 'utf8'));
   const workflow = readFileSync(new URL('../../.github/workflows/engine-pregate-nightly.yml', import.meta.url), 'utf8');
@@ -164,6 +209,7 @@ describe('scripts/engine-pregate-baseline.json', () => {
     expect(workflow).toContain(`PER_TYPE: \${{ inputs.per_type || '${base.sample.per_type}' }}`);
     expect(base.sample.questions).toBe(base.sample.per_type * 6);
     expect(base.sample).toMatchObject({ embedding: 'ollama:all-minilm', embedding_dimensions: 384, top_k: 5, page_names: PAGE_NAMES });
+    expect(base.sample.embedding_digest).toMatch(/^sha256:[0-9a-f]{64}$/);
   });
 
   test('holds all four metrics for every arm of PGLite and Postgres', () => {
@@ -200,7 +246,7 @@ describe('timeouts and the Rust build check', () => {
 });
 
 describe('baseline sample and report endpoint', () => {
-  const sample = { dataset_sha256: 'abc', per_type: 8, seed: 42, questions: 48, embedding: 'ollama:all-minilm', embedding_dimensions: 384, top_k: 5, page_names: PAGE_NAMES };
+  const sample = { dataset_sha256: 'abc', per_type: 8, seed: 42, questions: 48, embedding: 'ollama:all-minilm', embedding_digest: `sha256:${'1'.repeat(64)}`, embedding_dimensions: 384, top_k: 5, page_names: PAGE_NAMES };
   const m = { p_at_5: 0.3, r_at_5: 0.9, mrr: 0.8, ndcg_at_5: 0.8 };
   const file: BaselineFile = { schema: 'engine-pregate-baseline/1', recorded: {}, sample, engines: { pglite: { keyword: m }, postgres: { keyword: m } } };
 
@@ -222,6 +268,10 @@ describe('baseline sample and report endpoint', () => {
     expect(baselineMismatch(undefined, sample)).toBe('no stored baseline');
     expect(baselineMismatch(sample, { ...sample, embedding: 'ollama:nomic-embed-text' })).toContain('embedding differs');
     expect(baselineMismatch(sample, { ...sample, embedding_dimensions: 768 })).toContain('embedding_dimensions differs');
+    // The same tag on other weights is another model.
+    expect(baselineMismatch(sample, { ...sample, embedding_digest: `sha256:${'2'.repeat(64)}` })).toContain('embedding_digest differs');
+    const { embedding_digest: _d, ...undigested } = sample;
+    expect(baselineMismatch(undigested, sample)).toContain('embedding_digest differs: baseline null');
     expect(baselineMismatch(sample, { ...sample, top_k: 10 })).toContain('top_k differs');
     const { page_names: _, ...old } = sample;
     expect(baselineMismatch(old, sample)).toContain('page_names differs: baseline null');
@@ -308,6 +358,51 @@ describe('cancelling questions and bounded cleanup', () => {
     expect(Date.now() - t).toBeLessThan(1000);
     expect(out.rows).toHaveLength(1);
     expect(out.stopped).toContain('after it was cancelled');
+  });
+
+  test('a question whose store did not close stops the run, so no restore runs over that store', async () => {
+    let ran = 0;
+    const out = await runQuestions(['a', 'b'], async () => { ran++; throw new Error(`${STORE_CLOSE_FAILED}: close timed out`); }, (_q, err) => err, { questionMs: 1000, drainMs: 50 });
+    expect(ran).toBe(1);
+    expect(out.rows).toEqual([`${STORE_CLOSE_FAILED}: close timed out`]);
+    expect(out.stopped).toContain('its store did not close');
+  });
+
+  test('a timed-out question whose close then fails also stops the run', async () => {
+    let ran = 0;
+    const out = await runQuestions(['a', 'b'], (_q, signal) => { ran++; return new Promise<string>((_, rej) => signal.addEventListener('abort', () => rej(new Error(`${STORE_CLOSE_FAILED}: close timed out`)))); },
+      (_q, err) => err, { questionMs: 20, drainMs: 200 });
+    expect(ran).toBe(1);
+    expect(out.rows).toEqual(['timeout 20 ms: question']);
+    expect(out.stopped).toContain('its store did not close');
+  });
+
+  test('a CREATE DATABASE past its deadline is cancelled and fails with the statement', async () => {
+    let cancelled = 0;
+    const admin = { unsafe: () => Object.assign(new Promise(() => {}), { cancel: () => { cancelled++; } }) } as any;
+    const t = Date.now();
+    await expect(adminDdl(admin, 'CREATE DATABASE "x"', 30)).rejects.toThrow('timeout 30 ms: CREATE DATABASE "x"');
+    expect(Date.now() - t).toBeLessThan(1000);
+    expect(cancelled).toBe(1);
+    expect(ADMIN_DDL_TIMEOUT_MS).toBeGreaterThan(0);
+    await adminDdl({ unsafe: () => Promise.resolve([]) } as any, 'DROP DATABASE "x"');
+  });
+
+  test('a failed snapshot drop reaches the caller, so cleanup records it', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'pregate-snap-'));
+    try {
+      const home = join(dir, 'home');
+      mkdirSync(home);
+      writeFileSync(join(home, 'f'), 'x');
+      const seen: string[] = [];
+      const admin = { unsafe: (q: string) => { seen.push(q); return q.startsWith('DROP DATABASE IF EXISTS "db_snap"') ? Promise.reject(new Error('lock held')) : Promise.resolve([]); } } as any;
+      const snap = await snapshotBrain({ home, pgDatabase: 'db' } as Brain, admin);
+      expect(seen).toEqual(['CREATE DATABASE "db_snap" TEMPLATE "db"']);
+      expect(await cleanup('snapshot dispose', () => snap.dispose())).toBe('snapshot dispose: lock held');
+      expect(existsSync(`${home}.snapshot`)).toBe(false);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test('a cleanup step that never ends returns an error within its bound; one that throws never throws', async () => {

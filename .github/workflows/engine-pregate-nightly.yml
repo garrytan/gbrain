@@ -8,7 +8,7 @@ name: Engine pre-gate nightly
 # scripts/engine-pregate-baseline.json).
 #
 # Report only: no metric, verb check, init refusal or smoke result fails this workflow. The one failing step is the last: it fails
-# when the Rust addon is missing, so the Rust arm never silently reports "not run". It overlaps the required addon job
+# when the Rust addon is missing or this run did not build it, so the Rust arm never silently reports "not run". It overlaps the required addon job
 # the Rust engine owner plans; when that job lands, this step can go.
 #
 # Cost: $0. Embeddings come from a local Ollama all-minilm (384 dimensions) in a service container, through an
@@ -124,7 +124,6 @@ jobs:
         id: cachename
         run: |
           echo "cargo=rust-pregate-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust/Cargo.lock', 'rust/rust-toolchain.toml') }}" >> "$GITHUB_OUTPUT"
-          echo "embed=engine-pregate-embed-all-minilm-384-${{ github.run_id }}" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
         with:
           path: |
@@ -156,20 +155,27 @@ jobs:
           mkdir -p "$(dirname "$f")"
           [ -s "$f" ] || curl -fsSL --retry 3 -o "$f" "$LME_S_URL"
           echo "$LME_S_SHA256  $f" | sha256sum -c -
-      # The embedding cache rolls forward: each night restores the newest one and saves its own.
-      - name: Restore the embedding cache
-        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
-        with:
-          path: ~/.cache/gbrain-engine-pregate
-          key: ${{ steps.cachename.outputs.embed }}
-          restore-keys: |
-            engine-pregate-embed-all-minilm-384-
+      # The all-minilm tag can move to other weights. The pulled model's digest keys the embedding cache here, and the
+      # script keys its cache namespace and the baseline on it too, so other weights never reuse old vectors or numbers.
       - name: Pull the local embedding model
+        id: model
         timeout-minutes: 10
         run: |
           set -euo pipefail
           timeout 120 bash -c 'until curl -sf http://localhost:11434/api/version >/dev/null; do sleep 2; done'
           curl -fsS http://localhost:11434/api/pull -d '{"model":"all-minilm","stream":false}'
+          digest="$(curl -fsS http://localhost:11434/api/tags | jq -r '.models[] | select(.name == "all-minilm:latest") | .digest')"
+          [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::Ollama did not report a digest for all-minilm."; exit 1; }
+          echo "all-minilm digest sha256:$digest"
+          echo "embed=engine-pregate-embed-all-minilm-384-${digest:0:12}-" >> "$GITHUB_OUTPUT"
+      # The embedding cache rolls forward: each night restores the newest one for this model digest and saves its own.
+      - name: Restore the embedding cache
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: ~/.cache/gbrain-engine-pregate
+          key: ${{ format('{0}{1}', steps.model.outputs.embed, github.run_id) }}
+          restore-keys: |
+            ${{ steps.model.outputs.embed }}
       - name: Run the engine pre-gate
         timeout-minutes: 90
         env:

@@ -2,7 +2,8 @@
 /**
  * Nightly engine pre-gate: a small, report-only check that each storage engine (PGLite, Postgres, Rust) still works
  * from a fresh `gbrain init`, so the counted engine-bench wave in gbrain-evals is never the first place a Rust engine
- * break shows up. It sets no pass/fail threshold on quality; the workflow fails only when the Rust addon is missing.
+ * break shows up. It sets no pass/fail threshold on quality; the workflow fails only when the Rust addon is missing or
+ * this run did not build it.
  *
  * Per engine, from a fresh GBRAIN_HOME:
  *   1. `gbrain init` (`--pglite`, `--url <fresh database>` or `--rust`) with the init defaults and the local Ollama
@@ -72,6 +73,10 @@ const QUESTION_TIMEOUT_MS = 600_000;
 const DRAIN_TIMEOUT_MS = 120_000;
 /** How long one cleanup step (a snapshot dispose, a database drop, closing the admin connection) may take. */
 export const CLEANUP_TIMEOUT_MS = 30_000;
+/** How long one CREATE or DROP DATABASE on the admin connection may take before it is cancelled and the engine fails. */
+export const ADMIN_DDL_TIMEOUT_MS = 120_000;
+/** The error a question throws when its search connection did not close; the engine's run stops on it. */
+export const STORE_CLOSE_FAILED = 'store_close_failed';
 /** How LongMemEval session pages are named. Part of the baseline key: a baseline taken with other names is not compared. */
 export const PAGE_NAMES = 'hashed-v1';
 /** SHA-256 of longmemeval_s_cleaned.json, the file every published LongMemEval-S run in gbrain-evals used. */
@@ -256,7 +261,7 @@ async function initBrain(kind: EngineKind, o: Options, work: string, admin: SQL 
   if (kind === 'postgres') {
     if (!admin || !pg) throw new Error('postgres needs --pg-url');
     brain.pgDatabase = `pregate_${tag}_pg`;
-    await admin.unsafe(`CREATE DATABASE "${brain.pgDatabase}"`);
+    await adminDdl(admin, `CREATE DATABASE "${brain.pgDatabase}"`);
     brain.init_path = 'gbrain init --url <fresh database>';
     r = await runCli(env, work, ['init', '--url', pg.url, ...common]);
   } else if (kind === 'rust') {
@@ -502,9 +507,9 @@ const isAbs = (id: string) => id.includes('_abs');
  * Postgres, its database) is snapshotted once, and restored in place before each question, so the paths and the
  * directory stamps `gbrain init` recorded stay valid. Questions run one at a time.
  */
-interface Snapshot { restore(): Promise<void>; dispose(): Promise<void> }
+export interface Snapshot { restore(): Promise<void>; dispose(): Promise<void> }
 
-async function snapshotBrain(b: Brain, admin: SQL | null): Promise<Snapshot> {
+export async function snapshotBrain(b: Brain, admin: Pick<SQL, 'unsafe'> | null): Promise<Snapshot> {
   const snap = `${b.home}.snapshot`;
   const cp = (from: string, to: string) => {
     const r = Bun.spawnSync(['cp', '-a', from, to]);
@@ -513,7 +518,7 @@ async function snapshotBrain(b: Brain, admin: SQL | null): Promise<Snapshot> {
   rmSync(snap, { recursive: true, force: true });
   cp(b.home, snap);
   const db = b.pgDatabase;
-  if (db) await admin!.unsafe(`CREATE DATABASE "${db}_snap" TEMPLATE "${db}"`);
+  if (db) await adminDdl(admin!, `CREATE DATABASE "${db}_snap" TEMPLATE "${db}"`);
   return {
     async restore() {
       // In place, never remove-and-copy: the content root's own directory (its inode and birth time) is stamped at
@@ -521,13 +526,14 @@ async function snapshotBrain(b: Brain, admin: SQL | null): Promise<Snapshot> {
       const r = Bun.spawnSync(['rsync', '-a', '--delete', `${snap}/`, `${b.home}/`]);
       if (!r.success) throw new Error(`rsync ${snap} -> ${b.home}: ${r.stderr.toString().trim()}`);
       if (db) {
-        await admin!.unsafe(`DROP DATABASE IF EXISTS "${db}" WITH (FORCE)`);
-        await admin!.unsafe(`CREATE DATABASE "${db}" TEMPLATE "${db}_snap"`);
+        await adminDdl(admin!, `DROP DATABASE IF EXISTS "${db}" WITH (FORCE)`);
+        await adminDdl(admin!, `CREATE DATABASE "${db}" TEMPLATE "${db}_snap"`);
       }
     },
     async dispose() {
       rmSync(snap, { recursive: true, force: true });
-      if (db) await admin!.unsafe(`DROP DATABASE IF EXISTS "${db}_snap" WITH (FORCE)`).catch(() => {});
+      // No catch: the caller's cleanup() bounds this drop and records its error in cleanup_errors.
+      if (db) await admin!.unsafe(`DROP DATABASE IF EXISTS "${db}_snap" WITH (FORCE)`);
     },
   };
 }
@@ -568,6 +574,21 @@ function withTimeout<T>(p: Promise<T>, ms: number, what: string): Promise<T> {
   return Promise.race([p, new Promise<T>((_, rej) => { timer = setTimeout(() => rej(new Error(`timeout ${ms} ms: ${what}`)), ms); })]).finally(() => clearTimeout(timer));
 }
 
+/**
+ * Runs one CREATE or DROP DATABASE on the admin connection within ms. Past the deadline the query is cancelled and
+ * this throws `timeout <ms> ms: <statement>`, so a lock held elsewhere fails this engine and the other engines and
+ * the report still run.
+ */
+export async function adminDdl(admin: Pick<SQL, 'unsafe'>, statement: string, ms = ADMIN_DDL_TIMEOUT_MS): Promise<void> {
+  const q = admin.unsafe(statement) as unknown as PromiseLike<unknown> & { cancel?: () => unknown };
+  try {
+    await withTimeout(Promise.resolve(q), ms, statement);
+  } catch (e) {
+    if (e instanceof Error && e.message.startsWith('timeout ')) { try { q.cancel?.(); } catch { /* already finished */ } }
+    throw e;
+  }
+}
+
 /** Runs one cleanup step within CLEANUP_TIMEOUT_MS. Returns its error text, or null; never throws and never hangs. */
 export async function cleanup(what: string, step: () => Promise<unknown>, ms = CLEANUP_TIMEOUT_MS): Promise<string | null> {
   try { await withTimeout(Promise.resolve().then(step), ms, what); return null; } catch (e) { return `${what}: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300); }
@@ -594,12 +615,19 @@ export async function runQuestions<Q, R>(
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       rows.push(failed(q, msg.slice(0, 500)));
+      let closeFailed = msg.startsWith(STORE_CLOSE_FAILED) ? msg : undefined;
       if (msg.startsWith('timeout ')) {
         ac.abort(new Error('question timed out'));
-        if (!(await settlesWithin(pending, opts.drainMs))) {
+        const drained = pending.then(() => {}, (late: unknown) => {
+          const lateMsg = late instanceof Error ? late.message : String(late);
+          if (lateMsg.startsWith(STORE_CLOSE_FAILED)) closeFailed = lateMsg;
+        });
+        if (!(await settlesWithin(drained, opts.drainMs))) {
           return { rows, stopped: `stopped after question ${i + 1}: it was still running ${(opts.questionMs + opts.drainMs) / 1000} s after it started, after it was cancelled` };
         }
       }
+      // A store that did not close may still hold its lock and close work; restoring over it could corrupt it.
+      if (closeFailed) return { rows, stopped: `stopped after question ${i + 1}: its store did not close (${closeFailed.slice(0, 300)}), so no restore runs over it` };
       // A capability refusal repeats on every question; one is enough to report it.
       if (/engine_capability_missing|does not support/.test(msg)) return { rows, stopped: `stopped after question ${i + 1}: the engine refused the import` };
     }
@@ -656,9 +684,13 @@ async function lmeQuestion(b: Brain, snap: Snapshot, q: Question, work: string, 
   await engine.connect(config);
   // No timeout of its own: the caller's question timeout covers this search, and it waits for this whole function to
   // settle before the next restore, so a search still running never shares a store with the next question. A
-  // cancelled question closes the connection, which ends a search still waiting on the store.
-  const close = () => { engine.disconnect().catch(() => {}); };
-  signal.addEventListener('abort', close, { once: true });
+  // cancelled question closes the connection, which ends a search still waiting on the store. The close runs once;
+  // when it fails or times out (PGLite gives up after its own close budget while its close work and datastore lock
+  // stay live), the question throws store_close_failed and runQuestions stops, so no restore copies over that store.
+  let closing: Promise<void> | undefined;
+  const close = () => (closing ??= engine.disconnect());
+  const closeOnAbort = () => { close().catch(() => { /* reported by the await in finally */ }); };
+  signal.addEventListener('abort', closeOnAbort, { once: true });
   try {
     for (const arm of b.keyless ? (['keyword'] as const) : ARMS) {
       signal.throwIfAborted();
@@ -682,8 +714,8 @@ async function lmeQuestion(b: Brain, snap: Snapshot, q: Question, work: string, 
       };
     }
   } finally {
-    signal.removeEventListener('abort', close);
-    await engine.disconnect().catch(() => {});
+    signal.removeEventListener('abort', closeOnAbort);
+    try { await close(); } catch (e) { throw new Error(`${STORE_CLOSE_FAILED}: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500)); }
   }
   row.ms.search = performance.now() - t;
   return row;
@@ -739,6 +771,28 @@ async function lmeRetrieval(b: Brain, questions: Question[], admin: SQL | null, 
 
 // ─── Local embedding cache in front of Ollama ──────────────────────
 
+const isRedirect = (res: Response) => res.status >= 300 && res.status < 400;
+/** The proxy's answer to an upstream redirect: a 502 that names it. The redirect is not followed and its body is dropped. */
+function redirectRefused(res: Response): Response {
+  void res.body?.cancel().catch(() => {});
+  return Response.json({ error: { message: `the local Ollama answered ${res.status} (a redirect); the embedding proxy does not follow redirects` } }, { status: 502 });
+}
+
+/**
+ * The digest of the model the local Ollama serves under `model`, as `sha256:<hex>` from GET /api/tags. A tag such as
+ * all-minilm can move to other weights; the digest keys the embedding cache and the baseline, so vectors or numbers
+ * from other weights are never reused or compared.
+ */
+export async function ollamaModelDigest(ollamaUrl: string, model: string): Promise<string> {
+  const base = ollamaUrl.replace(/\/+$/, '').replace(/\/v1$/, '');
+  const res = await fetch(`${base}/api/tags`, { redirect: 'manual', signal: AbortSignal.timeout(30_000) });
+  if (!res.ok) throw new Error(`the local Ollama answered ${res.status} to GET /api/tags, so the ${model} digest is unknown`);
+  const tags = (await res.json()) as { models?: Array<{ name?: string; model?: string; digest?: string }> };
+  const found = (tags.models ?? []).find(m => [m.name, m.model].some(n => n === model || n === `${model}:latest`));
+  if (!found?.digest || !/^[0-9a-f]{64}$/.test(found.digest)) throw new Error(`the local Ollama does not list ${model} with a digest (pull it first)`);
+  return `sha256:${found.digest}`;
+}
+
 /**
  * An OpenAI-compatible /v1/embeddings endpoint on loopback that answers from the shared embedding cache and sends
  * only misses to the local Ollama. Every gbrain child (init's embedding check, import, serve) and the in-process
@@ -757,7 +811,9 @@ export function startEmbedProxy(ollamaUrl: string, cache: EmbedCacheLike, model?
     async fetch(req) {
       const path = new URL(req.url).pathname.replace(/^\/v1/, '');
       if (req.method !== 'POST' || path !== '/embeddings') {
-        return fetch(upstream + path, { method: req.method, headers: req.headers, body: req.method === 'GET' ? undefined : await req.arrayBuffer() });
+        // Never follow a redirect: a 3xx could send the request, and the benchmark text in it, to another host.
+        const res = await fetch(upstream + path, { method: req.method, headers: req.headers, body: req.method === 'GET' ? undefined : await req.arrayBuffer(), redirect: 'manual' });
+        return isRedirect(res) ? redirectRefused(res) : res;
       }
       const body = (await req.json()) as { model: string; input: string | string[] } & Record<string, unknown>;
       // The cache holds one model's vectors; a request for another model must not get them.
@@ -769,7 +825,8 @@ export function startEmbedProxy(ollamaUrl: string, cache: EmbedCacheLike, model?
       const missing = inputs.map((_, i) => i).filter(i => vectors[i] === null);
       if (missing.length > 0) {
         misses += missing.length;
-        const res = await fetch(upstream + '/embeddings', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...body, input: missing.map(i => inputs[i]) }), signal: AbortSignal.timeout((PROXY_IDLE_S - 10) * 1000) });
+        const res = await fetch(upstream + '/embeddings', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ ...body, input: missing.map(i => inputs[i]) }), signal: AbortSignal.timeout((PROXY_IDLE_S - 10) * 1000), redirect: 'manual' });
+        if (isRedirect(res)) return redirectRefused(res);
         if (!res.ok) return new Response(await res.text(), { status: res.status, headers: { 'content-type': 'application/json' } });
         const got = (await res.json()) as { data: Array<{ embedding: number[]; index: number }> };
         for (const d of got.data) {
@@ -799,8 +856,8 @@ export function workParent(env: Record<string, string | undefined> = process.env
 
 /** The fields that make two samples the same questions. */
 const SAMPLE_KEYS = ['dataset_sha256', 'per_type', 'seed', 'questions'] as const;
-/** The settings two runs must share for their numbers to compare: embedding model and width, top-k and page names. */
-const SETTING_KEYS = ['embedding', 'embedding_dimensions', 'top_k', 'page_names'] as const;
+/** The settings two runs must share for their numbers to compare: embedding model, its weights digest and width, top-k and page names. */
+const SETTING_KEYS = ['embedding', 'embedding_digest', 'embedding_dimensions', 'top_k', 'page_names'] as const;
 
 /** Why a stored baseline cannot be compared with this run, or null when it can. A missing setting is a mismatch. */
 export function baselineMismatch(base: Record<string, unknown> | undefined, run: Record<string, unknown>): string | null {
@@ -882,7 +939,7 @@ export function renderMarkdown(r: { started_at: string; gbrain: Record<string, u
   const L: string[] = [];
   L.push('# Engine pre-gate', '');
   L.push(`Run ${r.started_at}, gbrain ${r.gbrain.version} at ${String(r.gbrain.commit).slice(0, 12)}, ${(r.ms / 60000).toFixed(1)} min. Report only: no quality threshold.`, '');
-  L.push(`Rust addon: ${r.addon.present ? `present (${r.addon.path})` : '**missing**'}. Embedding: ${r.embedding.model}, ${r.embedding.cost}.`, '');
+  L.push(`Rust addon: ${r.addon.present ? `present (${r.addon.path})` : '**missing**'}. Embedding: ${r.embedding.model}${r.embedding.digest ? ` (${String(r.embedding.digest).slice(0, 19)})` : ''}, ${r.embedding.cost}.`, '');
   L.push('## Summary', '', '| Engine | Init | Managed storage (information) | Import smoke | Verbs CLI (pass/refuse/differ/expected-difference/skip) | Verbs MCP | LME scored | LME errors |', '|---|---|---|---|---|---|---|---|');
   for (const e of r.engines) {
     if (!e.ran) { L.push(`| ${e.engine} | not run: ${cell(e.not_run_reason ?? e.error ?? '')} | | | | | | |`); continue; }
@@ -964,9 +1021,13 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     metrics: await import(join(o.evals, 'eval/runner/metrics.ts')),
     cache: await import(join(o.evals, 'eval/runner/longmemeval-cache.ts')),
   };
-  const cache = new mods.cache.EmbeddingCache(o.cache, `${EMBED_MODEL}:${EMBED_DIMS}`);
   const ollamaUpstream = o.ollamaUrl;
-  const proxy = startEmbedProxy(ollamaUpstream, cache, EMBED_MODEL.replace(/^ollama:/, ''));
+  const modelName = EMBED_MODEL.replace(/^ollama:/, '');
+  // Read before the proxy starts: the cache and the baseline are keyed on the weights, not on the movable tag.
+  const embedDigest = await ollamaModelDigest(ollamaUpstream, modelName);
+  log(`${modelName} digest ${embedDigest}`);
+  const cache = new mods.cache.EmbeddingCache(o.cache, `${EMBED_MODEL}@${embedDigest}:${EMBED_DIMS}`);
+  const proxy = startEmbedProxy(ollamaUpstream, cache, modelName);
   o.ollamaUrl = proxy.url;
 
   const bytes = readFileSync(o.dataset);
@@ -977,7 +1038,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
   // Two connections: a drop or close at cleanup still gets one when a cancelled question holds the other.
   const admin = o.pgUrl ? new SQL(o.pgUrl, { max: 2 }) : null;
   const engines: EngineReport[] = [];
-  const sample = { per_type: o.perType, seed: o.seed, questions: questions.length, dataset_sha256: sha256, matches_published_sha256: sha256 === LME_S_SHA256, embedding: EMBED_MODEL, embedding_dimensions: EMBED_DIMS, top_k: TOP_K, page_names: PAGE_NAMES };
+  const sample = { per_type: o.perType, seed: o.seed, questions: questions.length, dataset_sha256: sha256, matches_published_sha256: sha256 === LME_S_SHA256, embedding: EMBED_MODEL, embedding_digest: embedDigest, embedding_dimensions: EMBED_DIMS, top_k: TOP_K, page_names: PAGE_NAMES };
   const baselineFile = existsSync(BASELINE) ? (JSON.parse(readFileSync(BASELINE, 'utf8')) as BaselineFile) : undefined;
   const baselineRefused = baselineMismatch(baselineFile?.sample, sample);
   try {
@@ -1023,7 +1084,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
       } finally {
         // initBrain names the databases from the tag; drop both even when an error skipped the drops above.
         if (kind === 'postgres' && admin) {
-          for (const db of [`pregate_${tag}_pg`, `pregate_${tag}_lme_pg`]) {
+          for (const db of [`pregate_${tag}_pg`, `pregate_${tag}_lme_pg`, `pregate_${tag}_pg_snap`, `pregate_${tag}_lme_pg_snap`]) {
             const err = await cleanup(`drop ${db}`, () => admin.unsafe(`DROP DATABASE IF EXISTS "${db}" WITH (FORCE)`));
             if (err) log(`${kind}: cleanup: ${err}`);
           }
@@ -1043,7 +1104,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     gbrain: { version: readFileSync(join(REPO, 'VERSION'), 'utf8').trim(), commit: git(['rev-parse', 'HEAD']) },
     gbrain_evals: { commit: Bun.spawnSync(['git', 'rev-parse', 'HEAD'], { cwd: o.evals }).stdout.toString().trim() || 'unknown', files: ['eval/runner/metrics.ts', 'eval/runner/longmemeval-cache.ts'] },
     addon: { present: !!o.addon, path: o.addon, target: detectAddonTarget() },
-    embedding: { model: EMBED_MODEL, dimensions: EMBED_DIMS, endpoint: `local Ollama at ${endpointLabel(ollamaUpstream)}`, cost: '$0 (local model, cached)', cache: { path: o.cache, ...cache.stats, sent_to_ollama: proxy.misses() }, dimensions_seen: proxy.dims() },
+    embedding: { model: EMBED_MODEL, digest: embedDigest, dimensions: EMBED_DIMS, endpoint: `local Ollama at ${endpointLabel(ollamaUpstream)}`, cost: '$0 (local model, cached)', cache: { path: o.cache, ...cache.stats, sent_to_ollama: proxy.misses() }, dimensions_seen: proxy.dims() },
     sample,
     baseline: { path: 'scripts/engine-pregate-baseline.json', comparable: baselineRefused === null, ...(baselineRefused ? { refused: baselineRefused } : {}) },
     engines,

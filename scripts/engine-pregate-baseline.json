@@ -12,6 +12,7 @@
     "dataset_sha256": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442",
     "matches_published_sha256": true,
     "embedding": "ollama:all-minilm",
+    "embedding_digest": "sha256:1b226e2802dbb772b5fc32a58f103ca1804ef7501331012de126ab22f67475ef",
     "embedding_dimensions": 384,
     "top_k": 5,
     "page_names": "hashed-v1"
