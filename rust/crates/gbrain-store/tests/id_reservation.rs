@@ -332,7 +332,10 @@ fn a_conflict_give_back_never_hands_out_a_committed_id_after_a_crash() {
             let txn = store.begin_with(optimistic()).unwrap();
             let refused = put(txn.store(), "notes/in-flight");
             put(txn.store(), "notes/hot");
-            put(&store, "notes/hot");
+            // The concurrent writer changes the page the transaction read without drawing a page id: a put_page
+            // draws one even for an update (its INSERT ... ON CONFLICT, as on Postgres), which would take the
+            // id after the transaction's range and leave nothing to give back.
+            store.soft_delete_page("notes/hot", None).unwrap();
             assert_eq!(
                 txn.commit().unwrap_err().code,
                 gbrain_store::error::WRITE_CONFLICT
