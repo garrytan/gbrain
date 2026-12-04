@@ -837,8 +837,11 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
     - The brain's trust floor is read in one place (`trustFloor`), which the pool scope and the saved fact match share.
   - The sweep (`scripts/remote-read-guard-sweep.ts`, `bun scripts/remote-read-guard-sweep.ts`) compares every member of
     `OWNER_IPC_REMOTE_READS` with `a1-arg-guards.tsv`, `a1-hand-reads.tsv` and the guard files (`served/remote-*.ts`,
-    `served/retrieval-event-policy.ts`): a member with a declared parameter and none of a pin row, a hand-read row, a guard name
-    or a text-only exemption (four pure text members) is listed. The count on this tree is 43, so the sweep is NOT in the gate
+    `served/retrieval-event-policy.ts`): a member with a declared parameter and none of a pin row, a hand-read row, a guard
+    or a text-only exemption (four pure text members) is listed. A guard is read from the code's syntax tree: a key of a table
+    typed as a `Record` to a scope or a guard (`ARG_SCOPES`, `PAGE_ID_GUARDS`, `FACT_ID_GUARDS`, the scope tables returned by the
+    g4 files) or a member the code branches on (`member === 'name'`, a `case` of a switch on `member`). A mention in a comment, a
+    string, a call argument, a type, a key type or a nested object is no guard (review round 2, G10). The count on this tree is 43, so the sweep is NOT in the gate
     (it exits 1 for any member listed). The rule reads parameters, not what the store does: a listed member is unclassified, not
     leaking. The list is a request for a ruling, and no member of it was guessed or guarded here.
   - G2 (a guarded remote read checks access and then reads a newer snapshot) is NOT fixed; it is master blocker M11.
@@ -853,11 +856,17 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
     for a claim granted other sources) no longer applies to them (`strict` in `PAGE_ID_GUARDS`).
   - G4, the typed-claim read counts what the caller may read. The 4096 answer cap now counts claims on readable pages with
     readable facts (`probe_too_large`); a separate scan bound of 16384 granted-source claims before the checks refuses with
-    `scan_too_large`. Facts are checked in steps of 1024, stopping at the first step past the answer cap. A caller with a small
-    readable answer is no longer refused for the hidden claims on pages that name readers.
+    `scan_too_large`. Facts are checked in steps of 1024, stopping at the first step past the answer cap. Hidden claims no longer count
+    toward the 4096 answer cap, so a caller with a small readable answer is not refused by it for the hidden claims on pages that
+    name readers. They still count toward the 16384 scan bound, and the native scan materializes its rows before that bound is
+    checked, so a caller with a small readable answer is still refused (`scan_too_large`) when the granted sources hold more than
+    16384 claims at the pages and entities it names, hidden ones included (a named loss, below).
   - G6, a trust policy that cannot be read fails closed. In process an unreadable `trust.read_policy` keeps label mode;
     `serverReadEligibility` (served/remote-fact-readable.ts) refuses a remote read instead (`permission_denied`/
     `trust_policy_unreadable`, retryable) in the pool scopes, the saved fact match, the typed-claim read and the fact-id guard.
+    Only `trust.read_policy` must be readable for that: the agent activation setting (`trust.agent_activation`) changes
+    eligibility for a proactive call alone, so an explicit read keeps its default when only that setting cannot be read, and
+    `serverReadEligibility` requires it only when called with `proactive` (no caller does yet).
   - G7, the page-id guard has a bound and checkpoints. A list of more than 16384 ids is refused before any lookup
     (`permission_denied`/`too_many_ids`); ids are looked up 1024 at a time; a cancelled call stops before each batch, before the
     access check and before the member read. It applies to every member of `PAGE_ID_GUARDS`.
@@ -870,6 +879,11 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
     checkpoint, no read checkpoint and one batch fail 2 each of 62; G4 no scan bound and no answer cap fail 2 each of 66, and a
     scan bound at the answer cap fails 4; G6 the pool floor, the fact readability and the failure check each fail 2 of 68;
     G8 no grant check fails 4, no access check 6, no privacy floor 8 and no server floor 4 of 74.
+  - Review round 2 mutation checks: G9 a failed activation read refuses an explicit read (the old code) fails 2 of 76 served tests and
+    1 of 3 unit tests; a read policy failure that no longer refuses fails 4 of 76 and 1 of 3; a proactive call that no longer needs the
+    activation setting, and a `proactive` flag that is not passed on, fail 1 of 3 each. G10 seven mutations of the sweep (no `member ===`
+    branch, no `case`, no returned table, any `Record` a table, any identifier compared, no declared table, key types counted) fail 1 to 3
+    of 9 tests; the sweep still lists the same 43 members.
   - Losses, each failing closed unless it says otherwise:
     - G2 (M11), word for word: A guarded remote read checks access and then reads a newer snapshot, so a page hidden in between
       can still be read once. Correction: this holds for a call outside a held transaction (an ordinary frame). A call inside a
@@ -878,6 +892,9 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
       of the unbacked list. Not fixed.
     - The native typed-claim scan (`recall.rs`) has no bound of its own: the 16384 bound caps only the server's checks, after the
       store has read the rows. It is older than this slice.
+    - G4 (partly fixed): hidden claims still count toward the 16384 scan bound, and the native scan reads and materializes the rows
+      before that bound is checked, so a caller with a small readable answer is still refused (`scan_too_large`) when the granted
+      sources hold more than 16384 claims at the pages and entities it names. Only the 4096 answer cap stopped counting hidden claims.
     - A trust policy that cannot be read refuses the remote fact read, where in process it answers in label mode.
     - 43 remote reads are unclassified by the sweep (see above).
   - Guesses, not rulings: the 16384 scan bound (four times the answer cap), the 1024 step of the fact check, the 16384 id bound
