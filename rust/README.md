@@ -152,7 +152,7 @@ instead of moving it to 19 on open; only the shadow seed's resume uses it ([docs
 Each family of store methods is documented in its own file under [`docs/store/`](docs/store/),
 one file per family, so documenting a new family adds a file and edits nothing here. The
 families, their files and their key tags are listed in
-[docs/designs/RUST_ENGINE_INTERFACES.md](../docs/designs/RUST_ENGINE_INTERFACES.md).
+[internal/docs/designs/RUST_ENGINE_INTERFACES.md](../internal/docs/designs/RUST_ENGINE_INTERFACES.md).
 
 ### Deterministic simulation
 
