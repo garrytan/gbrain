@@ -83,9 +83,10 @@ dispatched or already covered on that exact head, so a later push does not
 start a full run nobody asked for. Draft pull requests are skipped (a draft
 carrying `full-ci` dispatches on `ready_for_review`), a failed cheap-tier
 `pull_request` Test run on
-the head refuses dispatch until it passes, and an already-active or already-passed
-full-profile `workflow_dispatch` run on the head skips duplicate dispatch for
-that workflow. A refused or failed dispatch leaves the label on, where it shows.
+the head refuses dispatch until it passes, and an already-active (carrying
+non-skipped full-profile jobs) or already-passed full-profile `workflow_dispatch`
+run on the head skips duplicate dispatch for that workflow (except Test when
+`macos-validation` forces a macOS run). A refused or failed dispatch leaves the label on, where it shows.
 To gate a later head, add the label again at that head. A head that moved after
 the label was added keeps the label, and the push that moved it dispatches and
 removes it. A fork's branch is never dispatched. A thread that wants the full suite
@@ -251,9 +252,10 @@ The push must be a merge commit or a one-parent commit. A merge commit tries the
 runs on its merged head first, newest first, then other heads with the same
 tree. A one-parent commit (a squashed landing, a hand revert, a direct push) has
 no merged head, so its tree alone decides. The heads with that tree are the
-heads GitHub names for the commit, each with its first parents that still have
-the tree (a merge of master that changed no file leaves the full run on the
-commit before it), and the heads of recent dispatch and push runs. Every run on
+heads GitHub names for the commit, each with its parent commits (all parents,
+breadth-first up to 40 commits) that still have the tree (a merge of master
+that changed no file leaves the full run on the commit before it), and the
+heads of recent dispatch and push runs (checked in parallel batches). Every run on
 those heads is read, and the newest one decides, as in the
 [remote gate](#remote-gate-reuse): if that run failed or is still running, the
 push runs in full; a cancelled run, or one that skipped its full job, is passed
