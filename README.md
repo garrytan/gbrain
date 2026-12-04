@@ -29,7 +29,7 @@ capability and what changed between those commits and the pin.
 - **We learned that gbrain's interactive read tools turn questions about a person's own notes from mostly "I don't know" into mostly
   right answers, and close the gap against file search on 10-million-token chat logs. You should give your agent gbrain's `query`, `search`, `get_page` and `recall` tools directly rather than injecting one-shot retrieval.** Opus 5.5 goes from 13.3% with no retrieval to 86.7%, and particle-1 from 9.3% to 68.0%. A
   summarising helper between gbrain and the model added no right answers and cut answers that are right and cite only
-  supporting pages by 14.3 points for Opus and 14.4 for particle-1. On sealed BEAM-10M (10 to 11 million tokens per chat history, 199 questions), letting Opus 5.5 drive gbrain's 40-turn interactive agent tools (`GBRAIN_F6=1` at `v0.60.793.0`) proves **non-inferior** to the 40-turn `grep`+`read` file agent (**68.14%** vs **66.78%**, **+1.35 points**, exact `df = 9` Student-`t` 95% interval -3.27 to +5.98, clearing the -5.0-point margin; pre-stated MDD 8.9 to 10.0 points) at **2.81x lower query cost per correct answer** ($0.4260 vs $1.1958) with 0 context overflows against 6, while `particle-1` scores **59.83%** (-8.30 points vs Opus, -11.54 to -5.06) at **$0.1408** per correct answer and cross-build gains over `v0.60.748.0` single-shot `query {}` reach +11.88 to +15.62 points across Opus, Sol and `particle-1` (Holm p = 0.0059, 10 of 10 conversations up; bundled across build, ingest and tool loop, [BEAM-10M 40-turn agent results](docs/benchmarks/2026-12-01-beam10m-agent.md)).
+  supporting pages by 14.3 points for Opus and 14.4 for particle-1. On sealed BEAM-10M (10 to 11 million tokens per chat history, 199 questions), letting Opus 5.5 drive gbrain's 40-turn interactive agent tools (`GBRAIN_F6=1` at `v0.60.793.0`) proves **non-inferior** to the 40-turn `grep`+`read` file agent (**68.14%** vs **66.78%**, **+1.35 points**, exact `df = 9` Student-`t` 95% interval -3.27 to +5.98, clearing the -5.0-point margin; pre-stated MDD 8.9 to 10.0 points) at **2.81x lower query cost per correct answer** ($0.4260 vs $1.1958, excluding the one-time $8.71/conversation brain build; ~$1.01/correct or 1.19x lower if one reader carries the build, ~$0.57/correct or 2.09x lower across four readers) with 0 context overflows against 6, while `particle-1` scores **59.83%** (-8.30 points vs Opus, -11.54 to -5.06) at **$0.1408** per correct answer and cross-build gains over `v0.60.748.0` single-shot `query {}` reach +11.88 to +15.62 points across Opus, Sol and `particle-1` (Holm p = 0.0059, 10 of 10 conversations up; bundled across build, ingest and tool loop, [BEAM-10M 40-turn agent results](docs/benchmarks/2026-12-01-beam10m-agent.md)).
 - **We learned that on hard questions about a large company's documents, gbrain is near level with an agent that
   greps the same files on two new worlds, at its newest release and at an October build alike, and behind it where
   sources disagree. You should measure a memory tool on more than one world, with today's readers, before quoting its
@@ -290,7 +290,10 @@ canaries.
    10 conversations degraded, shared brain build $8.71/conversation;
    [results](docs/benchmarks/2026-12-01-beam10m-agent.md)): `gpt-6.2-astra` grades Opus 5.5, Gemini 4 Neon and the
    frozen October 2026 file agent's Opus 5.5 answers, and Opus 5.5 grades GPT-6.2 Sol and `particle-1` (judges
-   checked by a model panel, not people; pre-stated MDD 8.9 to 10.0 points; −5.0-point non-inferiority margin). Opus
+   checked by a model panel, not people; pre-stated MDD 8.9 to 10.0 points; −5.0-point non-inferiority margin; protocol
+   deviations: pre-launch `event_ordering` panel checks failed the 15% drop cap due to blank-line extraction while
+   3-class rubric calibration passed for both judges, and `claude-opus-5-5` was calibrated on `whole-agent` and
+   `baseline-file-agent` without a separate `whole-agent-particle` slice). Opus
    leads by +2.94 points (−2.61 to +8.49) on the 179 rubric-only questions, trails by −12.86 points (−20.44 to −5.29) on
    the 20 `event_ordering` questions, and leads by +4.56 points (−2.86 to +11.98; 83.13% vs 78.57%) on the descriptive
    86 validator-supported questions. Cross-build gains over v0.60.748.0 single-shot `query {}` (+11.88 pp Opus, +13.51
@@ -376,7 +379,8 @@ gbrain v0.60.753.0 is behind the memory-bank and extract-first servers on questi
 memory-bank server on what is true now and level with the extract-first server there. On BEAM-10M, the set is too small
 to rank servers, and while a 40-turn file agent scores 12.2 points above gbrain's passive single-shot `query {}`
 retrieval, giving Opus 5.5 gbrain's 40-turn interactive agent tools at v0.60.793.0 proves non-inferior to that file
-agent (+1.35 points, −3.27 to +5.98) at 2.81x lower query cost per correct answer. For a personal agent's month, gbrain at its shipped defaults costs less than most compared systems
+agent (+1.35 points, −3.27 to +5.98) at 2.81x lower query cost per correct answer (excluding the one-time
+$8.71/conversation brain build; 1.19x lower if one reader carries the whole build, 2.09x lower across four readers). For a personal agent's month, gbrain at its shipped defaults costs less than most compared systems
 and more than that file agent, and a saved chat is searchable in gbrain after 1.2 seconds at the median. Other systems
 publish different metrics on different protocols, so this section uses only published numbers we can put on the same
 footing, and says so where we cannot. Systems are named by kind; their names, versions, sources and every row we could

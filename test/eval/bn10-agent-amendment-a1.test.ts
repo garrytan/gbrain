@@ -490,10 +490,40 @@ describe('Amendment A1: verified read-only v0.60.793.0 brain-snapshot export, re
     } finally {
       await sys2.close();
     }
-    // Checksum stayed byte-identical and producer pilot passes evaluateR111Pilot.
+    // Checksum stayed byte-identical (both checksums.json and per-conversation checksums.d/1m-16.sha256) and producer pilot passes evaluateR111Pilot.
     expect((JSON.parse(readFileSync(join(snapDir, 'checksums.json'), 'utf8')) as Record<string, string>)['1m-16']).toBe(shaAfterRun1);
+    expect(readFileSync(join(snapDir, 'checksums.d', '1m-16.sha256'), 'utf8').trim()).toBe(shaAfterRun1);
     const prodPilot = evaluateR111Pilot(outProd, { expectedReaders: [OPUS], expectedQuestions: 1, requireGbrainTools: true });
     expect(prodPilot.passes).toBe(true);
+
+    // Run 2b: resuming a partially answered cell against a DIFFERENT valid brain snapshot refuses fail-closed before carryForward.
+    const outMixed = join(tmp, 'resume-mixed-out');
+    const snapA = join(tmp, 'resume-mixed-snap-a');
+    const snapB = join(tmp, 'resume-mixed-snap-b');
+    const sysA = new GbrainAgentSystem({
+      workDir: join(tmp, 'resume-mixed-sys-a'),
+      embed: 'hash',
+      f6: true,
+      extractCapUsd: 1,
+      extractor: async () => [{ fact: 'Maya adopted Biscuit at Riverside', kind: 'event', entity: 'Maya', entity_slug: 'people/maya', valid_from: new Date('2025-05-01T00:00:00Z') }],
+      scripted: () => () => ({ name: 'submit_answer', args: { answer: 'Riverside' } }),
+    });
+    const sysB = new GbrainAgentSystem({
+      workDir: join(tmp, 'resume-mixed-sys-b'),
+      embed: 'hash',
+      f6: true,
+      extractCapUsd: 1,
+      extractor: async () => [{ fact: 'Maya adopted Luna at Oakridge', kind: 'event', entity: 'Maya', entity_slug: 'people/maya', valid_from: new Date('2025-05-02T00:00:00Z') }],
+      scripted: () => () => ({ name: 'submit_answer', args: { answer: 'Oakridge' } }),
+    });
+    try {
+      await runCell(devProdDef, { out: outMixed, keyless: true, embed: 'hash', exportBrainSnapshot: snapA, stopAfterQuestions: 0, probeIntervalMs: 5, probeTimeoutMs: 2000 }, { corpus: fixtureCorpus, system: sysA, judge: stubJudge });
+      await runCell(devProdDef, { out: join(tmp, 'resume-mixed-out-b'), keyless: true, embed: 'hash', exportBrainSnapshot: snapB, stopAfterQuestions: 0, probeIntervalMs: 5, probeTimeoutMs: 2000 }, { corpus: fixtureCorpus, system: sysB, judge: stubJudge });
+      await expect(runCell(devProdDef, { out: outMixed, keyless: true, embed: 'hash', exportBrainSnapshot: snapB, probeIntervalMs: 5, probeTimeoutMs: 2000 }, { corpus: fixtureCorpus, system: sysB, judge: stubJudge })).rejects.toThrow(/snapshot_sha256.*mismatch/i);
+    } finally {
+      await sysA.close();
+      await sysB.close();
+    }
 
     // Run 3: --fresh-before against an existing immutable snapshot refuses fail-closed (never silently overwrites).
     const sysFresh = new GbrainAgentSystem({
@@ -622,6 +652,13 @@ describe('Amendment A1 (Opus Note 1): exact df = 9 Student-t cluster CI vs under
     expect(dropped.n_pairs).toBe(180);
     expect(dropped.min_pairs_required).toBe(BN10_AGENT_MIN_SCORED_PAIRS);
     expect(dropped.verdict).toBe('incomplete');
+    // Duplicating a shard on 9 clusters to inflate pair count >= 190 must also fail closed on duplicate IDs and <10 clusters
+    const nineClusters = makePairs(0.12, 9, 20);
+    const inflated = [...nineClusters, ...nineClusters.slice(0, 20)];
+    const dupRes = evaluateBn10AgentPrimaryDecision(inflated);
+    expect(dupRes.verdict).toBe('incomplete');
+    expect(dupRes.reasons.some(r => /duplicate question_id/i.test(r))).toBe(true);
+    expect(dupRes.reasons.some(r => /distinct conversation clusters 9 < required minimum 10/i.test(r))).toBe(true);
     expect(studentTClusterCi({ n_clusters: 1, delta: 0.1, se_cluster: 0.02 })).toBeNull();
   });
 });

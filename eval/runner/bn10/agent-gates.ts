@@ -136,6 +136,8 @@ export function evaluateBn10AgentPrimaryDecision(
   pairs: readonly PairedItem[],
   opts: {
     minPairs?: number;
+    minClusters?: number;
+    expectedQuestionIds?: ReadonlySet<string>;
     niMargin?: number;
     alpha?: number;
     seed?: number;
@@ -144,6 +146,7 @@ export function evaluateBn10AgentPrimaryDecision(
   } = {},
 ): PrimaryDecisionResult {
   const minPairs = opts.minPairs ?? BN10_AGENT_MIN_SCORED_PAIRS;
+  const minClusters = opts.minClusters ?? 10;
   const niMargin = opts.niMargin ?? BN10_AGENT_NI_MARGIN;
   const alpha = opts.alpha ?? 0.05;
   const seed = opts.seed ?? BN10_AGENT_CI_SEED;
@@ -152,8 +155,25 @@ export function evaluateBn10AgentPrimaryDecision(
   const primaryCi = studentTClusterCi(paired, alpha);
   const wildCi = opts.includeWildSensitivity ? wildBootstrapTClusterCi(pairs, { seed, draws, alpha }) : null;
   const reasons: string[] = [];
-  if (paired.n_pairs < minPairs) {
-    reasons.push(`scored pairs ${paired.n_pairs} < required minimum ${minPairs} of ${BN10_AGENT_SCHEDULED_QUESTIONS}`);
+  const seenIds = new Set<string>();
+  let duplicateIds = 0;
+  let unexpectedIds = 0;
+  for (const p of pairs) {
+    if (seenIds.has(p.id)) duplicateIds++;
+    else seenIds.add(p.id);
+    if (opts.expectedQuestionIds && !opts.expectedQuestionIds.has(p.id)) unexpectedIds++;
+  }
+  if (duplicateIds > 0) {
+    reasons.push(`duplicate question_id rows in paired input (${duplicateIds} duplicate(s) across ${pairs.length} rows)`);
+  }
+  if (unexpectedIds > 0) {
+    reasons.push(`unexpected question_id rows outside schedule (${unexpectedIds} unexpected)`);
+  }
+  if (seenIds.size < minPairs) {
+    reasons.push(`unique scored pairs ${seenIds.size} < required minimum ${minPairs} of ${BN10_AGENT_SCHEDULED_QUESTIONS}`);
+  }
+  if (paired.n_clusters < minClusters) {
+    reasons.push(`distinct conversation clusters ${paired.n_clusters} < required minimum ${minClusters}`);
   }
   if (!primaryCi) {
     reasons.push(`exact Student-t cluster CI unavailable (n_clusters=${paired.n_clusters}, se_cluster=${paired.se_cluster})`);

@@ -2,12 +2,12 @@ import { describe, expect, test } from 'bun:test';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { hashDirectoryTree, runAgentPilot } from '../../eval/runner/bn10/agent-pilot.ts';
-import { ASTRA, drawStratified, extractEventOrderingPairsFromCache, JUDGES, RUBRIC_LABELS, votersFor } from '../../eval/runner/bn10/agent-judge-check.ts';
+import { hashDirectoryTree, runAgentPilot, summarizeUsageByModel } from '../../eval/runner/bn10/agent-pilot.ts';
+import { ASTRA, checkJudgeHealthAndRequiredArms, drawStratified, extractEventOrderingPairsFromCache, JUDGES, RUBRIC_LABELS, votersFor } from '../../eval/runner/bn10/agent-judge-check.ts';
 import { BEAM_EQUIVALENCE_SYSTEM, BEAM_EQUIVALENCE_USER, instrumentFor } from '../../eval/runner/memory-qa/instruments.ts';
 import { chatCacheKey, judgeTemperature, UNCACHED_JUDGE_FINISHES } from '../../eval/runner/memory-qa/qa-v2.ts';
 import { PER_READER_JUDGE_SETTINGS } from '../../eval/runner/q1/cells/definitions.ts';
-import { ALL_AGENT_REJUDGE_SETS, buildAgentRejudgeTasks, guardNoSealedIds, summarizeAgentRejudge } from '../../eval/runner/bn10/agent-rejudge.ts';
+import { ALL_AGENT_REJUDGE_SETS, assertLoopbackKeylessUrl, buildAgentRejudgeTasks, guardNoSealedIds, summarizeAgentRejudge } from '../../eval/runner/bn10/agent-rejudge.ts';
 import { OPUS, PARTICLE } from '../../eval/runner/q1/cells/bn10.ts';
 
 describe('bn10-agent Phase 3a runners (keyless)', () => {
@@ -172,8 +172,72 @@ describe('bn10-agent Phase 3a runners (keyless)', () => {
       expect(() => guardNoSealedIds(`leak ${built.tasks[0]!.answer_id}`, built.scheduleIds, built.tasks)).toThrow();
       expect(ALL_AGENT_REJUDGE_SETS.find(s => s.id === 'bn10-whole-particle')!.reader).toBe(PARTICLE);
       expect(ALL_AGENT_REJUDGE_SETS.find(s => s.id === 'bn10-whole-particle')!.judge).toBe(OPUS);
+
+      // Failed judgment (parse_ok: false) or not_judged (reader_error) must mark complete: false and surface denominator_dropped.
+      const badAgg = summarizeAgentRejudge([spec], built, [{
+        answer_id: built.tasks[0]!.answer_id,
+        judge: ASTRA,
+        judge_replicate: 0,
+        outcome: 'scored',
+        parse_ok: false,
+        score: null,
+        settings: { effort: 'medium', max_tokens: 8000 },
+        view: 'gating',
+      } as any], { [ASTRA]: { calls: 1, truncated: 0 } }, true);
+      expect(badAgg.complete).toBe(false);
+      expect(badAgg.sets['q1-file-agent-opus']!.judge_errors).toBe(1);
+      expect(badAgg.sets['q1-file-agent-opus']!.denominator_dropped).toBe(1);
+
+      // Missing receipt.json or upstream.keyless=true must fail closed in buildAgentRejudgeTasks.
+      writeFileSync(join(cellDir, 'receipt.json'), JSON.stringify({ run_status: 'complete', upstream: { keyless: true } }));
+      expect(() => buildAgentRejudgeTasks([spec], { q1: q1Dir })).toThrow(/keyless receipt/i);
+      rmSync(join(cellDir, 'receipt.json'));
+      expect(() => buildAgentRejudgeTasks([spec], { q1: q1Dir })).toThrow(/missing receipt.json/i);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  test('Phase 3a review hardenings: loopback keyless URL guard, forwarded ingest-only counting, and judge health/arm gates', () => {
+    // 1. Non-loopback or non-http --keyless-upstream refuses before opening S1.
+    expect(assertLoopbackKeylessUrl('http://127.0.0.1:9123')).toBe('http://127.0.0.1:9123');
+    expect(assertLoopbackKeylessUrl('http://localhost:9123')).toBe('http://localhost:9123');
+    expect(() => assertLoopbackKeylessUrl('https://example.com/v1')).toThrow(/non-loopback/i);
+    expect(() => assertLoopbackKeylessUrl('http://10.0.0.5:8080')).toThrow(/non-loopback/i);
+    expect(() => assertLoopbackKeylessUrl('https://127.0.0.1:8080')).toThrow(/non-loopback/i);
+
+    // 2. summarizeUsageByModel counts only forwarded ingest: calls, not answer-time or refused Haiku query expansion.
+    const root = mkdtempSync(join(tmpdir(), 'bn10-usage-sum-test-'));
+    try {
+      const uPath = join(root, 'usage.ndjson');
+      writeFileSync(uPath, [
+        JSON.stringify({ key: 'answer:10m-1:q1', provider: 'anthropic', model: 'claude-haiku-5-5', outcome: 'refused', actual_usd: 0 }),
+        JSON.stringify({ key: 'answer:10m-1:q2', provider: 'anthropic', model: 'claude-haiku-5-5', outcome: 'forwarded', actual_usd: 0.001 }),
+        JSON.stringify({ key: 'ingest:10m-1', provider: 'anthropic', model: 'claude-haiku-5-5', outcome: 'refused', actual_usd: 0 }),
+        JSON.stringify({ key: 'ingest:10m-1', provider: 'anthropic', model: 'claude-haiku-5-5', outcome: 'forwarded', actual_usd: 0.02 }),
+      ].join('\n') + '\n');
+      const sum = summarizeUsageByModel(uPath);
+      expect(sum.f6_ingest_calls).toBe(1);
+      expect(sum.total_calls).toBe(4);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+
+    // 3. Judge pre-draw failure/truncation rate > 1% and missing required arms fail closed.
+    const cleanFails = checkJudgeHealthAndRequiredArms(
+      { 'whole-agent': { decided: 60 }, 'baseline-file-agent': { decided: 60 }, 'whole-agent-particle': { decided: 30 } },
+      { attempted: 200, scored: 199, failed: 1, truncated: 0, failed_or_truncated_rate: 0.005 },
+      ['whole-agent', 'baseline-file-agent', 'whole-agent-particle'],
+    );
+    expect(cleanFails).toEqual([]);
+
+    const badFails = checkJudgeHealthAndRequiredArms(
+      { 'whole-agent': { decided: 60 }, 'baseline-file-agent': { decided: 60 } },
+      { attempted: 100, scored: 95, failed: 3, truncated: 2, failed_or_truncated_rate: 0.05 },
+      ['whole-agent', 'baseline-file-agent', 'whole-agent-particle'],
+    );
+    expect(badFails.length).toBe(2);
+    expect(badFails[0]).toMatch(/exceeds 1%/i);
+    expect(badFails[1]).toMatch(/whole-agent-particle/i);
   });
 });

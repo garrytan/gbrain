@@ -43,7 +43,7 @@ import { BN10_AGENT_JUDGES, OPUS } from '../q1/cells/bn10.ts';
 import { PER_READER_JUDGE_SETTINGS } from '../q1/cells/definitions.ts';
 import { atPinned, leaseArgs, readCalls, tallyCalls } from '../q1/bn10-judges.ts';
 import { openRereadLease } from '../q1/reread-cell.ts';
-import { checkInstruments, checkPair, checkWindowRoom, exitFor, frontierId, judgeTasks, preflightKeys, stopCode, tieLedger, type Task } from '../q1/rejudge-systems.ts';
+import { checkIdentity, checkInstruments, checkPair, checkWindowRoom, exitFor, frontierId, judgeTasks, preflightKeys, stopCode, tieLedger, type Task } from '../q1/rejudge-systems.ts';
 import { seededRandom } from '../stats/paired.ts';
 import { CANT_TELL, familyOf, majority, PANEL_DISCLOSURE, panelFor, panelJudgeCheck, panelPrompt, parsePanelReply, R131_PANEL, type PanelItem, type PanelLabel, type PanelMember, type PanelTask, type Vote } from '../stats/panel.ts';
 import { flag, labelRun } from '../stats/panel-run.ts';
@@ -108,6 +108,16 @@ export interface EoUnit {
 
 export type PanelUnit = RubricUnit | EoUnit;
 
+export interface JudgeCallHealth {
+  attempted: number;
+  scored: number;
+  failed: number;
+  truncated: number;
+  failed_or_truncated_rate: number;
+}
+
+export const MAX_JUDGE_CALL_FAILURE_RATE = 0.01;
+
 export interface ItemsManifest {
   schema: 'gbrain-evals/bn10-agent-r138-items/v1';
   preregistration: string;
@@ -116,6 +126,7 @@ export interface ItemsManifest {
   eo_per_judge: number;
   rubric_census: Record<AgentJudge, number>;
   eo_census: Record<AgentJudge, number>;
+  judge_call_health?: Record<AgentJudge, JudgeCallHealth>;
   census_sha256: string;
   rubric_drawn: Record<AgentJudge, RubricUnit[]>;
   eo_drawn: Record<AgentJudge, EoUnit[]>;
@@ -284,7 +295,7 @@ export async function buildCensus(
   extraSpecs: ReadonlyArray<{ arm: string; dir: string }>,
   qMap: ReadonlyMap<string, MemoryQuestion>,
   allowKeyless = false,
-): Promise<{ rubric: RubricUnit[]; eo: EoUnit[] }> {
+): Promise<{ rubric: RubricUnit[]; eo: EoUnit[]; judge_call_health: Record<AgentJudge, JudgeCallHealth> }> {
   const arms = armSpecs.map(s => loadPublicDevArm(s.arm, s.dir, allowKeyless));
   const extraByArm = new Map<string, { judgments: JudgmentRecord[]; qaCacheDirs: string[] }>();
   for (const e of extraSpecs) {
@@ -301,6 +312,10 @@ export async function buildCensus(
   const eo: EoUnit[] = [];
   const seenRubric = new Set<string>();
   const seenEo = new Set<string>();
+  const healthCounts: Record<AgentJudge, { attempted: number; scored: number; failed: number; truncated: number }> = {
+    [ASTRA]: { attempted: 0, scored: 0, failed: 0, truncated: 0 },
+    [OPUS]: { attempted: 0, scored: 0, failed: 0, truncated: 0 },
+  };
 
   for (const src of arms) {
     const answerById = new Map(src.answers.filter(a => a.outcome === 'scored').map(a => [a.answer_id, a]));
@@ -309,7 +324,7 @@ export async function buildCensus(
     const qaDirs = [...src.qaCacheDirs, ...(extra?.qaCacheDirs ?? [])];
 
     for (const j of allJudgments) {
-      if (j.judge_replicate !== 0 || j.outcome !== 'scored' || !j.parse_ok) continue;
+      if (j.judge_replicate !== 0) continue;
       if (!JUDGES.includes(j.judge as AgentJudge)) continue;
       if (!atPinned(j)) continue;
       const judge = j.judge as AgentJudge;
@@ -318,6 +333,15 @@ export async function buildCensus(
       if (familyOf(ans.reader) === familyOf(judge)) continue; // never own-family
       const q = qMap.get(ans.question_id);
       if (!q || !q.rubric?.length) continue;
+
+      const hc = healthCounts[judge];
+      hc.attempted += 1;
+      const isTrunc = j.detail?.truncated === true;
+      const isOk = j.outcome === 'scored' && j.parse_ok === true;
+      if (isTrunc) hc.truncated += 1;
+      if (isOk) hc.scored += 1;
+      else hc.failed += 1;
+      if (!isOk) continue;
 
       const scores = Array.isArray(j.detail?.rubric_scores) ? (j.detail!.rubric_scores as number[]) : [];
       if (scores.length === q.rubric.length) {
@@ -355,7 +379,30 @@ export async function buildCensus(
       }
     }
   }
-  return { rubric, eo };
+  const judge_call_health = Object.fromEntries(JUDGES.map(j => {
+    const hc = healthCounts[j];
+    const bad = Math.min(hc.attempted, hc.failed + hc.truncated);
+    return [j, { ...hc, failed_or_truncated_rate: hc.attempted > 0 ? Math.round((bad / hc.attempted) * 1e6) / 1e6 : 0 }];
+  })) as Record<AgentJudge, JudgeCallHealth>;
+  return { rubric, eo, judge_call_health };
+}
+
+export function checkJudgeHealthAndRequiredArms(
+  perArm: Record<string, { decided: number }>,
+  health: JudgeCallHealth | undefined,
+  requiredArms: readonly string[],
+): string[] {
+  const failures: string[] = [];
+  if (health && health.attempted > 0 && health.failed_or_truncated_rate > MAX_JUDGE_CALL_FAILURE_RATE) {
+    failures.push(`pre-draw judge failed/truncated rate ${(health.failed_or_truncated_rate * 100).toFixed(2)}% (${health.failed} failed, ${health.truncated} truncated of ${health.attempted}) exceeds ${(MAX_JUDGE_CALL_FAILURE_RATE * 100).toFixed(0)}%`);
+  }
+  for (const arm of requiredArms) {
+    const entry = perArm[arm];
+    if (!entry || entry.decided <= 0) {
+      failures.push(`required arm ${JSON.stringify(arm)} missing from per-arm calibration (decided=${entry?.decided ?? 0})`);
+    }
+  }
+  return failures;
 }
 
 export function drawStratified<T extends { judge: AgentJudge; arm: string; verdict: string }>(
@@ -513,6 +560,7 @@ export async function main(argv: string[]) {
     }
     checkInstruments(tasks);
     claimOut(out, !!keyless, 'bn10-agent-cross-grade');
+    checkIdentity(join(out, 'identity-cross-grade.json'), tasks);
     tieLedger(out, lease.ledger);
     if (window) checkWindowRoom(window, lease.ledger, lease.runId, lease.leaseUsd);
     const [cellToken, controlToken] = [randomUUID(), randomUUID()];
@@ -570,7 +618,7 @@ export async function main(argv: string[]) {
     const eoPerJudge = Number(flag(argv, '--eo-per-judge') ?? DEFAULT_PER_JUDGE);
     const allowKeyless = argv.includes('--allow-keyless');
     const qMap = loadBeam1mDevQuestionMap();
-    const { rubric, eo } = await buildCensus(armSpecs, extraSpecs, qMap, allowKeyless);
+    const { rubric, eo, judge_call_health } = await buildCensus(armSpecs, extraSpecs, qMap, allowKeyless);
     const rubricDrawn = Object.fromEntries(JUDGES.map(j => [j, drawStratified(rubric, j, RUBRIC_LABELS, perJudge, SEED, CLASS_FLOOR)])) as Record<AgentJudge, RubricUnit[]>;
     const eoDrawn = Object.fromEntries(JUDGES.map(j => [j, drawStratified(eo, j, EVENT_ORDERING_EQUIVALENCE_LABELS, eoPerJudge, SEED + 50, 10)])) as Record<AgentJudge, EoUnit[]>;
     const manifest: ItemsManifest = {
@@ -581,6 +629,7 @@ export async function main(argv: string[]) {
       eo_per_judge: eoPerJudge,
       rubric_census: Object.fromEntries(JUDGES.map(j => [j, rubric.filter(u => u.judge === j).length])) as Record<AgentJudge, number>,
       eo_census: Object.fromEntries(JUDGES.map(j => [j, eo.filter(u => u.judge === j).length])) as Record<AgentJudge, number>,
+      judge_call_health,
       census_sha256: sha(JSON.stringify({ rubric, eo })),
       rubric_drawn: rubricDrawn,
       eo_drawn: eoDrawn,
@@ -744,6 +793,8 @@ export async function main(argv: string[]) {
     merged.set(ev.id, arr);
   }
 
+  const requiredArmsArg = flag(argv, '--require-arms');
+  const requiredArms = requiredArmsArg ? requiredArmsArg.split(',').map(s => s.trim()).filter(Boolean) : [];
   const judgeReports = JUDGES.map(judge => {
     const seated = votersFor(judge).all;
     const rubricUnits = manifest.rubric_drawn[judge];
@@ -764,6 +815,8 @@ export async function main(argv: string[]) {
     });
     const labelsById = new Map(rubricLabels.map(l => [l.id, l]));
     const perArm = buildPerArmStats(rubricUnits, labelsById);
+    const callHealth = manifest.judge_call_health?.[judge];
+    const extraFailures = checkJudgeHealthAndRequiredArms(perArm, callHealth, requiredArms);
 
     const eoUnits = manifest.eo_drawn[judge];
     const eoLabels: PanelLabel[] = eoUnits.map(u => {
@@ -783,8 +836,10 @@ export async function main(argv: string[]) {
       read_per_arm: true,
       rubric: rubricCheck,
       per_arm: perArm,
+      ...(callHealth ? { judge_call_health: callHealth } : {}),
+      ...(extraFailures.length ? { gate_failures: extraFailures } : {}),
       event_ordering: eoCheck,
-      passes: rubricCheck.passes && eoCheck.passes,
+      passes: rubricCheck.passes && eoCheck.passes && extraFailures.length === 0,
     };
   });
 

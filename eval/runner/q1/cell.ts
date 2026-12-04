@@ -72,8 +72,8 @@
  * writes the only file that may land inside the repository (allowlisted
  * counts, means and timings).
  */
-import { createHash } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, relative, resolve } from 'node:path';
 import { budgetOptionsFrom, startPaidRun } from '../budget-ledger.ts';
@@ -1110,7 +1110,8 @@ export async function runCell(def: CellDefinition, opts: CellOptions, deps: Cell
         realizations.set(convId, rid); live.add(rid);
         continue;
       }
-      const ingest = await ingestConversation(rid, convId, attempt, fresh);
+      const priorSnapshotSha = (!fresh && prior?.state === 'ingested') ? (prior.brain_snapshot?.snapshot_sha256 ?? null) : null;
+      const ingest = await ingestConversation(rid, convId, attempt, fresh, priorSnapshotSha);
       if (ingest === 'stopped') break;
       carryForward(convId, rid, attempt, redo);
       realizations.set(convId, rid); live.add(rid);
@@ -1175,7 +1176,7 @@ export async function runCell(def: CellDefinition, opts: CellOptions, deps: Cell
   return { cell: def.id, out, status: invalidReasons.length ? 'invalid' : armResults.every(a => a.status === 'complete') && !stopped ? 'complete' : 'partial', arms: armResults, stopped, invalid_reasons: invalidReasons, ...(share ? { share } : {}) };
 
   // ─── Ingest ───
-  async function ingestConversation(rid: string, convId: string, attempt: number, fresh = false): Promise<'ok' | 'stopped'> {
+  async function ingestConversation(rid: string, convId: string, attempt: number, fresh = false, priorSnapshotSha: string | null = null): Promise<'ok' | 'stopped'> {
     const conv = byConv.get(convId)!;
     const ns = sanitizer.ns(convId);
     staging.event({ realization_id: rid, conversation: convId, attempt, event: 'started', at: new Date().toISOString() });
@@ -1186,6 +1187,19 @@ export async function runCell(def: CellDefinition, opts: CellOptions, deps: Cell
 
     const readPinnedChecksum = (rootDir: string, cliSha: string | null, allowMissingEntry = false): string | null => {
       let expectedSha = cliSha;
+      const perConvPinPath = join(rootDir, 'checksums.d', `${convId}.sha256`);
+      let fromPerConv: string | null = null;
+      if (existsSync(perConvPinPath)) {
+        const raw = readFileSync(perConvPinPath, 'utf8').trim();
+        if (!/^[0-9a-f]{64}$/i.test(raw)) {
+          throw refuse({ code: 'PREFLIGHT_FAILED', message: `invalid sha256 in ${perConvPinPath}`, why: 'per-conversation snapshot checksum files must hold a valid 64-hex sha256', fix: { next: 'report' } });
+        }
+        fromPerConv = raw;
+        if (expectedSha && fromPerConv !== expectedSha) {
+          throw refuse({ code: 'PREFLIGHT_FAILED', message: `snapshot_sha256 checksum mismatch for ${convId}: pinned sha (${expectedSha.slice(0, 12)}) != checksums.d (${fromPerConv.slice(0, 12)})`, why: 'pinned snapshot hashes must agree', fix: { next: 'report' } });
+        }
+        expectedSha = expectedSha ?? fromPerConv;
+      }
       const checksumsPath = join(rootDir, 'checksums.json');
       if (!existsSync(checksumsPath)) return expectedSha;
       let parsed: unknown;
@@ -1200,9 +1214,68 @@ export async function runCell(def: CellDefinition, opts: CellOptions, deps: Cell
         throw refuse({ code: 'PREFLIGHT_FAILED', message: `checksums.json in ${rootDir} is missing a valid 64-hex sha256 entry for ${convId}`, why: 'when checksums.json is present, every reused conversation must match a pinned sha256', fix: { next: 'report' } });
       }
       if (expectedSha && fromFile !== expectedSha) {
-        throw refuse({ code: 'PREFLIGHT_FAILED', message: `snapshot checksum mismatch for ${convId}: --brain-snapshot-sha256 (${expectedSha.slice(0, 12)}) != checksums.json (${fromFile.slice(0, 12)})`, why: 'pinned snapshot hashes must agree', fix: { next: 'report' } });
+        throw refuse({ code: 'PREFLIGHT_FAILED', message: `snapshot_sha256 checksum mismatch for ${convId}: pinned sha (${expectedSha.slice(0, 12)}) != checksums.json (${fromFile.slice(0, 12)})`, why: 'pinned snapshot hashes must agree', fix: { next: 'report' } });
       }
       return expectedSha ?? fromFile;
+    };
+
+    const recordPinnedChecksum = (rootDir: string, snapshotSha256: string) => {
+      mkdirSync(join(rootDir, 'checksums.d'), { recursive: true });
+      const perConvPinPath = join(rootDir, 'checksums.d', `${convId}.sha256`);
+      if (existsSync(perConvPinPath)) {
+        const prev = readFileSync(perConvPinPath, 'utf8').trim();
+        if (prev && prev !== snapshotSha256) {
+          throw refuse({ code: 'PREFLIGHT_FAILED', message: `checksums.d/${convId}.sha256 already pins ${prev.slice(0, 12)}, refusing to overwrite with ${snapshotSha256.slice(0, 12)}`, why: 'exported brain snapshots are immutable once recorded', fix: { next: 'report' } });
+        }
+      } else {
+        const tmpPin = `${perConvPinPath}.${process.pid}.${randomUUID()}.tmp`;
+        writeFileSync(tmpPin, `${snapshotSha256}\n`);
+        renameSync(tmpPin, perConvPinPath);
+      }
+      const checksumsPath = join(rootDir, 'checksums.json');
+      const lockPath = join(rootDir, 'checksums.json.lock');
+      let fd: number | null = null;
+      const deadline = Date.now() + 10_000;
+      while (fd === null) {
+        try {
+          fd = openSync(lockPath, 'wx');
+        } catch (e) {
+          const code = (e as NodeJS.ErrnoException).code;
+          if (code !== 'EEXIST') throw e;
+          try {
+            if (Date.now() - statSync(lockPath).mtimeMs > 30_000) unlinkSync(lockPath);
+          } catch {}
+          if (Date.now() > deadline) {
+            throw refuse({ code: 'PREFLIGHT_FAILED', message: `timed out waiting for ${lockPath}`, why: 'concurrent checksums.json updates must serialize cleanly', fix: { next: 'report' } });
+          }
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+        }
+      }
+      try {
+        let existing: Record<string, string> = {};
+        if (existsSync(checksumsPath)) {
+          let parsed: unknown;
+          try { parsed = JSON.parse(readFileSync(checksumsPath, 'utf8')); }
+          catch (e) { throw refuse({ code: 'PREFLIGHT_FAILED', message: `unreadable checksums.json in ${rootDir}: ${(e as Error).message}`, why: 'corrupt checksums.json cannot be overwritten silently', fix: { next: 'report' } }); }
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+            throw refuse({ code: 'PREFLIGHT_FAILED', message: `invalid checksums.json in ${rootDir}: expected a JSON object`, why: 'corrupt checksums.json cannot be overwritten silently', fix: { next: 'report' } });
+          }
+          existing = { ...(parsed as Record<string, string>) };
+        }
+        if (existing[convId] && existing[convId] !== snapshotSha256) {
+          throw refuse({ code: 'PREFLIGHT_FAILED', message: `checksums.json already pins ${convId} to ${existing[convId].slice(0, 12)}, refusing to overwrite with ${snapshotSha256.slice(0, 12)}`, why: 'exported brain snapshots are immutable once recorded', fix: { next: 'report' } });
+        }
+        if (existing[convId] !== snapshotSha256) {
+          existing[convId] = snapshotSha256;
+          const sorted = Object.fromEntries(Object.entries(existing).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+          const tmp = `${checksumsPath}.${process.pid}.${randomUUID()}.tmp`;
+          writeFileSync(tmp, JSON.stringify(sorted, null, 2) + '\n');
+          renameSync(tmp, checksumsPath);
+        }
+      } finally {
+        try { closeSync(fd); } catch {}
+        try { unlinkSync(lockPath); } catch {}
+      }
     };
 
     const loadSnapshotRealization = async (
@@ -1280,7 +1353,10 @@ export async function runCell(def: CellDefinition, opts: CellOptions, deps: Cell
       const perConvDir = join(brainSnapshotDir, convId);
       const targetSnapDir = existsSync(join(perConvDir, 'snapshot.json')) ? perConvDir
         : existsSync(join(brainSnapshotDir, 'snapshot.json')) ? brainSnapshotDir : perConvDir;
-      const expectedSha = readPinnedChecksum(brainSnapshotDir, brainSnapshotSha256, false);
+      if (priorSnapshotSha && brainSnapshotSha256 && priorSnapshotSha !== brainSnapshotSha256) {
+        throw refuse({ code: 'PREFLIGHT_FAILED', message: `resume snapshot mismatch for ${convId}: prior realization used ${priorSnapshotSha.slice(0, 12)}, CLI requested ${brainSnapshotSha256.slice(0, 12)}`, why: 'resuming a shard cannot carry forward answers from a different brain snapshot', fix: { next: 'report' } });
+      }
+      const expectedSha = readPinnedChecksum(brainSnapshotDir, priorSnapshotSha ?? brainSnapshotSha256, false);
       await loadSnapshotRealization(targetSnapDir, def.brain_snapshot_reuse!.source_cell, expectedSha, 'read-only-reuse');
       return 'ok';
     }
@@ -1299,17 +1375,9 @@ export async function runCell(def: CellDefinition, opts: CellOptions, deps: Cell
           });
         }
         // Producer resume: reload this cell's own verified snapshot instead of re-paying F6 ingest and failing on overwrite.
-        const expectedSha = readPinnedChecksum(exportBrainSnapshot, null, true);
+        const expectedSha = readPinnedChecksum(exportBrainSnapshot, priorSnapshotSha, true);
         const manifest = await loadSnapshotRealization(perConvDir, def.id, expectedSha, 'exported');
-        const checksumsPath = join(exportBrainSnapshot, 'checksums.json');
-        const existingChecksums: Record<string, string> = existsSync(checksumsPath)
-          ? JSON.parse(readFileSync(checksumsPath, 'utf8')) as Record<string, string>
-          : {};
-        if (!existingChecksums[convId]) {
-          existingChecksums[convId] = manifest.snapshot_sha256;
-          const sortedChecksums = Object.fromEntries(Object.entries(existingChecksums).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
-          writeAtomic(checksumsPath, JSON.stringify(sortedChecksums, null, 2) + '\n');
-        }
+        recordPinnedChecksum(exportBrainSnapshot, manifest.snapshot_sha256);
         return 'ok';
       }
     }
@@ -1530,16 +1598,7 @@ export async function runCell(def: CellDefinition, opts: CellOptions, deps: Cell
         sourceCellId: def.id,
         upstreamKeyless: upstream.keyless,
       });
-      const checksumsPath = join(exportBrainSnapshot, 'checksums.json');
-      const existingChecksums: Record<string, string> = existsSync(checksumsPath)
-        ? JSON.parse(readFileSync(checksumsPath, 'utf8')) as Record<string, string>
-        : {};
-      if (existingChecksums[convId] && existingChecksums[convId] !== exported.snapshot_sha256) {
-        throw refuse({ code: 'PREFLIGHT_FAILED', message: `checksums.json already pins ${convId} to ${existingChecksums[convId].slice(0, 12)}, refusing to overwrite with ${exported.snapshot_sha256.slice(0, 12)}`, why: 'exported brain snapshots are immutable once recorded', fix: { next: 'report' } });
-      }
-      existingChecksums[convId] = exported.snapshot_sha256;
-      const sortedChecksums = Object.fromEntries(Object.entries(existingChecksums).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
-      writeAtomic(checksumsPath, JSON.stringify(sortedChecksums, null, 2) + '\n');
+      recordPinnedChecksum(exportBrainSnapshot, exported.snapshot_sha256);
       exportedProvenance = {
         mode: 'exported',
         source_cell_id: def.id,

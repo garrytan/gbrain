@@ -62,7 +62,7 @@ export function hashDirectoryTree(rootDir: string): { root: string; files: Recor
   return { root, files, tree_sha256: digest };
 }
 
-function summarizeUsageByModel(usagePath: string): { total_calls: number; total_actual_usd: number; f6_ingest_calls: number; by_model: Record<string, { calls: number; actual_usd: number }> } {
+export function summarizeUsageByModel(usagePath: string): { total_calls: number; total_actual_usd: number; f6_ingest_calls: number; by_model: Record<string, { calls: number; actual_usd: number }> } {
   const byModel: Record<string, { calls: number; actual_usd: number }> = {};
   let totalCalls = 0;
   let totalUsd = 0;
@@ -70,13 +70,13 @@ function summarizeUsageByModel(usagePath: string): { total_calls: number; total_
   if (existsSync(usagePath)) {
     for (const line of readFileSync(usagePath, 'utf8').split('\n')) {
       if (!line.trim()) continue;
-      const row = JSON.parse(line) as { key?: string; provider?: string; model?: string; actual_usd?: number | null };
+      const row = JSON.parse(line) as { key?: string; provider?: string; model?: string; outcome?: string; actual_usd?: number | null };
       const key = `${row.provider ?? 'unknown'}:${row.model ?? 'unknown'}`;
       const usd = typeof row.actual_usd === 'number' && Number.isFinite(row.actual_usd) ? row.actual_usd : 0;
       byModel[key] ??= { calls: 0, actual_usd: 0 };
       byModel[key].calls += 1;
       byModel[key].actual_usd = Math.round((byModel[key].actual_usd + usd) * 1e6) / 1e6;
-      if (row.key?.startsWith('ingest:') || row.model?.includes('haiku')) f6IngestCalls += 1;
+      if (row.outcome === 'forwarded' && row.key?.startsWith('ingest:')) f6IngestCalls += 1;
       totalCalls += 1;
       totalUsd += usd;
     }

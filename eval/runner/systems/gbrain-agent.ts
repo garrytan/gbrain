@@ -655,6 +655,11 @@ export class GbrainAgentSystem implements AnsweringSystem {
     const cloneDb = this.databasePath(ns);
     cpSync(join(resolve(opts.snapshotDir), 'brain.pglite'), cloneDb, { recursive: true, verbatimSymlinks: true });
     makeTreeWritable(cloneDb);
+    const copiedTree = hashSnapshotTree(cloneDb);
+    if (copiedTree.files_sha256 !== manifest.files_sha256) {
+      rmSync(nsDir, { recursive: true, force: true });
+      throw new SystemError('invalid_request', `cloned brain snapshot integrity mismatch after copy (${copiedTree.files_sha256.slice(0, 12)} != ${manifest.files_sha256.slice(0, 12)})`, 400);
+    }
     this.sources.set(ns, new Map(Object.entries(manifest.source_map)));
     this.readOnlySnapshots.add(ns);
     if (this.f6 && manifest.f6_build) {

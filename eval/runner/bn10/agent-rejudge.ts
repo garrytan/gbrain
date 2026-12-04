@@ -98,14 +98,33 @@ function loadS1Schedule(q1Root: string): { scheduled: Array<{ question_id: strin
   return { scheduled, excluded, allIds: s1.scheduled.map(q => q.question_id) };
 }
 
+export function assertLoopbackKeylessUrl(urlStr: string): string {
+  let parsed: URL;
+  try { parsed = new URL(urlStr); } catch {
+    throw refuse({ code: 'PREFLIGHT_FAILED', message: `invalid --keyless-upstream URL: ${JSON.stringify(urlStr)}`, why: 'keyless re-judge rehearsals may only talk to a local loopback fake upstream', fix: { next: 'report' } });
+  }
+  const host = parsed.hostname.toLowerCase();
+  const isLoopback = host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]';
+  if (parsed.protocol !== 'http:' || !isLoopback || parsed.username || parsed.password) {
+    throw refuse({ code: 'PREFLIGHT_FAILED', message: `refused non-loopback --keyless-upstream URL (${parsed.protocol}//${parsed.host}): sealed S1 answers and criteria cannot leave loopback during keyless rehearsals`, why: 'keyless re-judge must target an http://127.0.0.1, http://localhost, or http://[::1] fake server only', fix: { next: 'report' } });
+  }
+  return urlStr;
+}
+
 function loadAnswersForSpec(spec: AgentRejudgeSetSpec, roots: { q1: string; bn10Results?: string; bn10Reread?: string }): AnswerRecord[] {
   const byQ = new Map<string, AnswerRecord>();
   const ingest = (cellDir: string) => {
     const recPath = join(cellDir, 'receipt.json');
-    if (existsSync(recPath)) {
-      const rec = JSON.parse(readFileSync(recPath, 'utf8')) as { run_status?: string; keyless?: boolean };
-      if (rec.run_status === 'invalid') return;
-      if (rec.keyless === true) throw refuse({ code: 'PREFLIGHT_FAILED', message: `keyless receipt at ${recPath}`, why: 'never re-judge a keyless rehearsal', fix: { next: 'report' } });
+    if (!existsSync(recPath)) {
+      throw refuse({ code: 'PREFLIGHT_FAILED', message: `missing receipt.json at ${recPath}`, why: 'source comparator cells must present a paid receipt.json before re-judging', fix: { next: 'report' } });
+    }
+    const rec = JSON.parse(readFileSync(recPath, 'utf8')) as { run_status?: string; keyless?: boolean; upstream?: { keyless?: boolean } };
+    if (rec.run_status === 'invalid') return;
+    if (rec.keyless === true || rec.upstream?.keyless === true) {
+      throw refuse({ code: 'PREFLIGHT_FAILED', message: `keyless receipt at ${recPath}`, why: 'never re-judge a keyless rehearsal', fix: { next: 'report' } });
+    }
+    if (rec.upstream !== undefined && rec.upstream.keyless !== false) {
+      throw refuse({ code: 'PREFLIGHT_FAILED', message: `receipt at ${recPath} lacks affirmative upstream.keyless === false`, why: 'producer receipts with an upstream block must explicitly affirm paid provenance', fix: { next: 'report' } });
     }
     for (const a of readNdjson<AnswerRecord>(join(cellDir, 'answers.ndjson'))) {
       if (a.reader !== spec.reader || a.replicate !== 0) continue;
@@ -218,6 +237,8 @@ export function summarizeAgentRejudge(
     const withFailures = [...ok, ...Array<number>(c.product_failures).fill(0)];
     const eo = done.filter(j => scored(j) && typeof j.detail?.tau_b !== 'undefined').map(j => j.score!);
     const rubricOnly = done.filter(j => scored(j) && typeof j.detail?.tau_b === 'undefined').map(j => j.score!);
+    const judgeErrors = done.length - ok.length;
+    const denominatorDropped = judgeErrors + c.not_judged + c.missing;
     return [spec.id, {
       label: spec.label,
       reader: spec.reader,
@@ -225,10 +246,11 @@ export function summarizeAgentRejudge(
       ...c,
       judged: done.length,
       scored: ok.length,
-      judge_errors: done.length - ok.length,
+      judge_errors: judgeErrors,
+      denominator_dropped: denominatorDropped,
       truncated: done.filter(j => j.detail?.truncated === true).length,
       remaining: mine.length - done.length,
-      complete: done.length === mine.length && c.missing === 0,
+      complete: done.length === mine.length && judgeErrors === 0 && c.not_judged === 0 && c.missing === 0 && ok.length + c.product_failures === c.scheduled,
       mean_judged: mean(ok),
       mean_with_product_failures: mean(withFailures),
       rubric_only_scored: rubricOnly.length,
@@ -339,6 +361,7 @@ if (import.meta.main) {
     });
     const paid = sub === 'run';
     const keyless = paid ? keylessUpstreamArg(argv) : null;
+    if (keyless) assertLoopbackKeylessUrl(keyless);
     const window = paid ? requireRs1Window(argv, { what: `agent-rejudge.ts ${sub} without --keyless-upstream`, keyless: !!keyless, caps: () => [{ label: '--ledger-cap-usd', usd: positive('--ledger-cap-usd') }, { label: '--lease-usd', usd: positive('--lease-usd') }] }) : null;
     const lease = paid ? leaseArgs(one, sub) : null;
     if (keyless || !paid) for (const k of PROVIDER_KEYS) delete process.env[k];

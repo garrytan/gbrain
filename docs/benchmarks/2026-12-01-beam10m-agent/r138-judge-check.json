@@ -341,6 +341,138 @@
       "passes": false
     }
   ],
+  "passes": false,
   "rubric_3class_passes": true,
-  "event_ordering_empty_line_note": "All cant_tell drops on event_ordering (57/120 Astra, 23/120 Opus) came from blank \"\" lines split by beamEventOrdering before extractEventOrderingPairsFromCache was patched to skip empty candidate snippets. On all non-empty pairs (63/63 Astra, 97/97 Opus), drop rate was 0.0% with kappa=1.0000 (Astra) and kappa=0.9287 (Opus); both are below the 100-item R78 floor so sample_limited=true and the 179-question rubric-only sensitivity row is published beside the 199-question score."
+  "protocol_deviations": [
+    {
+      "id": "prelaunch-eo-gate-failed",
+      "summary": "Pre-launch event_ordering equivalence calibration failed the <=15% cant_tell drop gate for both judges (47.5% = 57/120 on openai:gpt-6.2-astra; 19.2% = 23/120 on anthropic:claude-opus-5-5), setting judges[].passes=false and top-level passes=false. Counted S1 shards proceeded as a documented protocol deviation because both judges passed the 3-class rubric calibration gate (kappa=0.7995 and 0.9052) and blank lines split by beamEventOrdering accounted for 55 of 57 Astra drops and 23 of 23 Opus drops; the extractor fix landed after S1, and the counted beamEventOrdering scorer still evaluates blank lines as non-matches. The 179-question rubric-only primary sensitivity (+2.94 pp, 95% Student-t CI -2.61 to +8.49) independently confirms non-inferiority on fully pre-launch-calibrated rubric items."
+    },
+    {
+      "id": "particle-arm-absent-from-opus-calibration",
+      "summary": "anthropic:claude-opus-5-5 rubric calibration was drawn from whole-agent (gpt-6.2-sol and gemini-4-neon) and baseline-file-agent (n=60 decided per arm, 98.33% binary >=0.5 agreement on both) and contained 0 whole-agent-particle items. The particle-1 arm therefore lacks a separate arm-specific judge calibration slice; the primary confirmatory Opus-vs-file-agent comparison (graded by openai:gpt-6.2-astra across both arms) is unaffected."
+    }
+  ],
+  "post_hoc_non_empty_event_ordering_recount": {
+    "computed_from": "stored pre-launch public BEAM-1M dev items.json and panel votes after excluding pairs whose candidate snippet is blank",
+    "note": "Post-hoc recount over stored pre-launch votes; does not retroactively turn the pre-launch gate into a pass. Both judges remain below the 100-item full-calibration floor (sample_limited=true).",
+    "judges": {
+      "openai:gpt-6.2-astra": {
+        "source_items_total": 120,
+        "blank_candidate_items_excluded": 57,
+        "blank_items_panel_cant_tell": 55,
+        "blank_items_panel_no": 2,
+        "non_empty_items_recounted": 63,
+        "result": {
+          "judge": "openai:gpt-6.2-astra",
+          "voters": [
+            "gemini:gemini-4-neon",
+            "gemini:gemini-4-carbon",
+            "anthropic:claude-opus-5-5",
+            "xai:grok-4.7"
+          ],
+          "families": 3,
+          "items": 63,
+          "decided": 61,
+          "counted": 61,
+          "cant_tell": 2,
+          "drop_rate": 0.031746031746031744,
+          "no_verdict": 0,
+          "failed_votes": {
+            "gemini:gemini-4-neon": 0,
+            "gemini:gemini-4-carbon": 0,
+            "anthropic:claude-opus-5-5": 0,
+            "xai:grok-4.7": 0
+          },
+          "kappa": {
+            "n": 61,
+            "kappa": 1,
+            "po": 1,
+            "pe": 0.7258801397473797,
+            "ci95": [
+              1,
+              1
+            ],
+            "counts": [
+              {
+                "label": "yes",
+                "a": 10,
+                "b": 10
+              },
+              {
+                "label": "no",
+                "a": 51,
+                "b": 51
+              }
+            ],
+            "refusal": null,
+            "reason": null
+          },
+          "passes": true,
+          "failures": [],
+          "sample_limited": true,
+          "limitation_note": "event_ordering equivalence binary kappa audited on 61 decided public BEAM-1M dev pairs (below the 100-item R78 full-calibration floor; event_ordering is 20 of 199 S1 questions, 10.1%, so the 179-question rubric-only sensitivity row is reported beside the 199-question primary score).",
+          "disclosure": "checked by a model panel, not people"
+        }
+      },
+      "anthropic:claude-opus-5-5": {
+        "source_items_total": 120,
+        "blank_candidate_items_excluded": 23,
+        "blank_items_panel_cant_tell": 23,
+        "blank_items_panel_no": 0,
+        "non_empty_items_recounted": 97,
+        "result": {
+          "judge": "anthropic:claude-opus-5-5",
+          "voters": [
+            "gemini:gemini-4-neon",
+            "gemini:gemini-4-carbon",
+            "openai:gpt-6.2-astra",
+            "xai:grok-4.7"
+          ],
+          "families": 3,
+          "items": 97,
+          "decided": 97,
+          "counted": 97,
+          "cant_tell": 0,
+          "drop_rate": 0,
+          "no_verdict": 0,
+          "failed_votes": {
+            "gemini:gemini-4-neon": 0,
+            "gemini:gemini-4-carbon": 0,
+            "openai:gpt-6.2-astra": 0,
+            "xai:grok-4.7": 0
+          },
+          "kappa": {
+            "n": 97,
+            "kappa": 0.928728875826598,
+            "po": 0.979381443298969,
+            "pe": 0.7107025188649165,
+            "ci95": [
+              0.8309775534591735,
+              1.0264801981940226
+            ],
+            "counts": [
+              {
+                "label": "yes",
+                "a": 18,
+                "b": 16
+              },
+              {
+                "label": "no",
+                "a": 79,
+                "b": 81
+              }
+            ],
+            "refusal": null,
+            "reason": null
+          },
+          "passes": true,
+          "failures": [],
+          "sample_limited": true,
+          "limitation_note": "event_ordering equivalence binary kappa audited on 97 decided public BEAM-1M dev pairs (below the 100-item R78 full-calibration floor; event_ordering is 20 of 199 S1 questions, 10.1%, so the 179-question rubric-only sensitivity row is reported beside the 199-question primary score).",
+          "disclosure": "checked by a model panel, not people"
+        }
+      }
+    }
+  }
 }
