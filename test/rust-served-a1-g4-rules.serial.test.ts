@@ -873,4 +873,35 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
       } finally { accessSpy.mockRestore(); }
     }
   });
+
+  // ---- Follow-up after review: the typed-claim cap counts what the caller may read, not what the page hides ----
+
+  test('the typed claim read is not refused for claims on pages the caller may not read, and a scan of more than 16384 granted-source claims is refused, on both routes', async () => {
+    const hidden = 'notes/household-hush';
+    const bulk = async (entity: string, count: number, offset: number) => {
+      const rows = Array.from({ length: count }, (_, i) => ({
+        fact: `bulk ${entity} claim ${offset + i}`, kind: 'fact', entity_slug: entity, visibility: 'world', source: 'cli:extract-conversation-facts:chat',
+        source_session: 'session-g4-bulk', source_markdown_slug: hidden, row_num: offset + i + 1, claim_metric: `metric-${offset + i}`, claim_value: 1, claim_unit: 'usd', claim_period: '2026',
+      }));
+      for (let at = 0; at < rows.length; at += 2048) await owner.insertFacts(rows.slice(at, at + 2048) as never, { source_id: 'default' });
+    };
+    // 4100 claims of one entity on a page that names readers (more than the 4096 the read may check), then 12285 more of another.
+    await bulk('people/g4-bulk-a', 4100, 0);
+    await bulk('people/g4-bulk-b', 12285, 4100);
+    __resetPrivateVisibilityCacheForTests();
+    const small = [PAGES, [...KEYS, 'people/g4-bulk-a']] as const;
+    const inProcess = claimNames(await asCaller(() => member('listTypedClaimFactsAtPages')(...small), alice) as Promise<Row[]>);
+    expect(inProcess.length).toBeGreaterThan(4096);
+    const readable = twice(sortedNames('bare-open', 'open', 'team'));
+    expect({
+      alice: await both('listTypedClaimFactsAtPages', [...small], alice, claimNames),
+      bob: await both('listTypedClaimFactsAtPages', [...small], bob, claimNames),
+      owner: await both('listTypedClaimFactsAtPages', [...small], dana, claimNames),
+    }).toEqual({ alice: readable, bob: readable, owner: twice(sortedNames('bare-open', 'bare-spare', 'mine-private', 'open', 'spare', 'team')) });
+    // The scan stays bounded: 16385 claims of the granted sources are more work than the read does, whatever they hold.
+    expect({
+      alice: await both('listTypedClaimFactsAtPages', [PAGES, [...KEYS, 'people/g4-bulk-a', 'people/g4-bulk-b']], alice, claimNames),
+      owner: await both('listTypedClaimFactsAtPages', [PAGES, [...KEYS, 'people/g4-bulk-a', 'people/g4-bulk-b']], dana, claimNames),
+    }).toEqual({ alice: twice('permission_denied:scan_too_large'), owner: twice('permission_denied:scan_too_large') });
+  }, 240_000);
 });
