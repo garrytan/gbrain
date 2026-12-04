@@ -66,10 +66,13 @@ const EVERY_STINT_CUE = new RegExp(
  * concurrent peers and instead ride the general dated-fact history arm with their fact cues and aliases below.
  * Only strictly single-valued-per-entity dimensions carry a non-null plural regex.
  */
-const ENTITY_PLACEHOLDER = '__ENTITY__';
-const WORK_AS_ROLE_IDIOM_SHARED = String.raw`expected|intended|designed|planned|advertised|described|documented|specified|requested|promised|scheduled|usual|normal|follows|part\s+of|(?:well|hard|fast|quickly|closely|long|much|far|early|late|often)\s+as`;
+const ENTITY_PLACEHOLDER = '_E_';
+const WORK_MODE_ADV = String.raw`(?:(?:remotely|hybrid|part-time|full-time|temporarily|briefly|primarily|mostly|directly|exclusively|previously|formerly)\s+)?`;
+const WORK_FROM_NON_LOC = String.raw`(?:scratch|memory|first\s+principles|the\s+ground\s+up|behind|dawn|dusk|morning|noon|night|monday|tuesday|wednesday|thursday|friday|saturday|sunday|january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\b|\d`;
+const WORK_OUT_OF_NON_LOC = String.raw`order|sync|curiosity|habit|necessity|spite|fear|bounds|date|luck|stock|reach|control|print|focus|touch|mind|hand|sight|tune|step|place|line|character|context|season|time|nowhere|nothing`;
+const WORK_AS_ROLE_IDIOM_SHARED = String.raw`of|if|though|expected|intended|designed|planned|advertised|described|documented|specified|requested|promised|scheduled|usual|normal|follows|part\s+of|(?:well|hard|fast|quickly|closely|long|much|far|early|late|often)\s+as`;
 const WORK_AS_ROLE_QUERY_CUE = String.raw`work(?:s|ed|ing)?\s+as(?!\s+(?:${WORK_AS_ROLE_IDIOM_SHARED})\b)`;
-const WORK_AS_ROLE_FACT_CUE = String.raw`work(?:s|ed|ing)?\s+as(?!\s+(?:${WORK_AS_ROLE_IDIOM_SHARED}|before)\b)`;
+const WORK_AS_ROLE_FACT_CUE = String.raw`work(?:s|ed|ing)?\s+${WORK_MODE_ADV}as(?!\s+(?:${WORK_AS_ROLE_IDIOM_SHARED}|before)\b)`;
 const PRICE_PREP_TAIL = String.raw`(?=\s*(?:[?!.;,]|$)|\s+(?:each|every|per|annually|yearly|monthly|quarterly|overall|in|on|at|with|as\s+of|before|after|since|until|till|during|over|from|between|back|prior\s+to|originally|historically|previously|formerly)\b)`;
 const LEAD_ORG_OBJECTS = '(?:operations|ops|engineering|eng|product|security|finance|accounting|marketing|infrastructure|infra|customer support|support|logistics|design|hr|people ops|human resources|comms|communications|sales|company|startup|firm|venture|practice|agency|studio|fund|shop|subsidiary|labs?|org|organization|team|division|department|group|unit|business|office|branch|site|project|program|platform)';
 const LEAD_ARTIFACT_VETO = String.raw`(?!\s+(?:(?!\b(?:at|for|of|in|on|over|since|before|after|during|from|until|with|by)\b)[\p{L}\p{N}-]+\s+){0,3}(?:tests?|benchmarks?|scripts?|jobs?|pipelines?|builds?|queries|migrations?|experiments?|evals?|checks?|audits?|scans?|reports?|simulations?|drills?|workshops?|interviews?|sprints?|campaigns?|ads?|models?|servers?|nodes?|containers?|clusters?|backups?|deployments?|deploys?|suites?|runners?|tasks?|processes?|services?|workloads?|metrics?|logs?|demos?|trials?|pilots?|reviews?|sessions?|meetings?|calls?|syncs?|events?|studies|analyses|analysis)\b)`;
@@ -81,7 +84,7 @@ const RUN_LEAD_LOOKAHEAD = String.raw`(?=\s+(?:(?:the|its|their|our)\s+)?(?:${EN
 const DIMENSION_CUES: ReadonlyArray<readonly [string, RegExp, RegExp | null]> = [
   ['role', new RegExp(String.raw`\b(roles?|titles?|jobs?|positions?|${WORK_AS_ROLE_QUERY_CUE})\b`, 'i'), /\b(roles|titles|jobs|positions)\b/i],
   ['employer', new RegExp(
-    String.raw`\b(employers?|compan(?:y|ies)|work(?:s|ed|ing)? (?:at|for)|where\b[^?!.;]{0,80}\b(?:(?<!\b(?:the|a|an|this|that|these|those|my|your|his|her|its|our|their|some|any|no|all|more|such)\s+(?:${ENTITY_PLACEHOLDER}\s+)?)(?<!['’]s\s+)work(?:s|ed|ing)?(?!\s+(?:from|remotely|out|off|up|through|around|well|properly|correctly|hard|late|overtime|polic(?:y|ies)|permits?|visas?|orders?|items?|logs?|schedules?|hours|done|completed|published|presented|performed)\b)|employed))\b`,
+    String.raw`\b(employers?|compan(?:y|ies)|work(?:s|ed|ing)? (?:at|for)|where\b[^?!.;]{0,80}\b(?:(?<!\b(?:the|a|an|this|that|these|those|my|your|his|her|its|our|their|some|any|no|all|more|such)\s+(?:${ENTITY_PLACEHOLDER}\s+)?)(?<!['’]s\s+(?:${ENTITY_PLACEHOLDER}\s+)?)work(?:s|ed|ing)?(?!\s+(?:from|remotely|out|off|up|through|around|well|properly|correctly|hard|late|overtime|polic(?:y|ies)|permits?|visas?|orders?|items?|logs?|schedules?|hours|done|completed|published|presented|performed)\b)|employed))\b`,
     'i',
   ), /\b(employers|companies)\b/i],
   ['location', /\b(cit(?:y|ies)|locations?|headquarters|hq|head offices?|headquartered|located|lived|lives?|living|based in|where\b[^?!.;]{0,80}\b(?:based(?!\s+on\b)|work(?:s|ed|ing)?\s+from\b)|relocat(?:e|ed|es|ing)|moved)\b/i, /\b(cities|locations)\b/i],
@@ -115,8 +118,14 @@ const DIMENSION_CUES: ReadonlyArray<readonly [string, RegExp, RegExp | null]> = 
 /** Deterministic fact-text cues used to match unslotted dated facts when a query names a slot dimension. */
 const DIMENSION_FACT_CUES: ReadonlyMap<string, RegExp> = new Map([
   ['role', new RegExp(String.raw`\b(roles?|titles?|jobs?|positions?|promoted|hired as|joined as|became|${WORK_AS_ROLE_FACT_CUE}|began as|started (?:out )?as|named|appointed|ceo|cto|cfo|coo|vp|director|manager|engineer|analyst|intern|lead|architect|head of|chief)\b`, 'i')],
-  ['employer', /\b(employers?|compan(?:y|ies)|work(?:s|ed|ing)? (?:at|for)|started (?:(?:a|an|the|his|her|their)\s+(?:new\s+)?)?(?:job|position|role)\s+(?:at|with)|started\s+at(?=\s+(?!\d|[$€£¥]|(?:noon|midnight|dawn|dusk)\b)(?-i:\p{Lu}))|took (?:a|the) (?:new )?job (?:at|with)|joined|left|quit|resigned|hired (?:by|at)|employed (?:by|at))\b/iu],
-  ['location', /\b(cit(?:y|ies)|locations?|headquarters|hq|head offices?|headquartered|located in|lived|lives?|living|based in|work(?:s|ed|ing)?\s+from(?!\s+(?:(?:scratch|memory|first\s+principles|the\s+ground\s+up|behind|dawn|dusk|morning|noon|night|monday|tuesday|wednesday|thursday|friday|saturday|sunday|january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\b|\d))|relocat(?:ed|es|ing)|moved to|resides? in)\b/i],
+  ['employer', new RegExp(
+    String.raw`\b(employers?|compan(?:y|ies)|work(?:s|ed|ing)?\s+${WORK_MODE_ADV}(?:at|for)|started (?:(?:a|an|the|his|her|their)\s+(?:new\s+)?)?(?:job|position|role)\s+(?:at|with)|started\s+at(?=\s+(?!\d|[$€£¥]|(?:noon|midnight|dawn|dusk)\b)(?-i:\p{Lu}))|took (?:a|the) (?:new )?job (?:at|with)|joined|left|quit|resigned|hired (?:by|at)|employed (?:by|at))\b`,
+    'iu',
+  )],
+  ['location', new RegExp(
+    String.raw`\b(cit(?:y|ies)|locations?|headquarters|hq|head offices?|headquartered|located in|lived|lives?|living|based in|work(?:s|ed|ing)?\s+(?:${WORK_MODE_ADV}from(?!\s+(?:${WORK_FROM_NON_LOC}))|${WORK_MODE_ADV}out\s+of(?!\s+(?:${WORK_OUT_OF_NON_LOC})\b)|remotely\s+in\b)|relocat(?:ed|es|ing)|moved to|resides? in)\b`,
+    'i',
+  )],
   ['team', /\b(teams?|departments?|divisions?|squads?|orgs?|unit)\b/i],
   ['manager', /\b(managers?|boss(?:es)?|supervisors?|report(?:s|ed|ing)? to|managed by)\b/i],
   ['compensation', /\b(compensations?|salar(?:y|ies)|wages?|stipends?|paychecks?|pay bands?|bonus(?:es)?|raises?|earns?|paid|comp)\b|\$\s*\d/i],

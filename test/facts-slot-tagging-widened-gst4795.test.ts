@@ -2143,6 +2143,96 @@ for (const backend of testBackends()) {
       const nounWorkRes = await readSlotHistory(engine, 'Where was the Ridgeway Example work stored in 2024?', scope, readScope, AS_OF);
       expect(nounWorkRes).not.toBeNull();
       expect(nounWorkRes!.rows.map(r => r.fact).join('\n')).toContain('archived in cold storage');
+
+      // 3. Employer possessive lookbehind parity with entity placeholder ("Bob's Ridgeway Example work")
+      await engine.executeRaw(
+        'INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from, dimension, value, value_hash, dim_status) VALUES ' +
+        "($1, 'companies/ridgeway-example', 'Ridgeway Example work archive entered Glacier status.', 'event', 'cli:extract-conversation-facts:v1', 'world', 1, '2024-05-15T00:00:00Z'::timestamptz, 'status', 'Glacier', $2, 'active')",
+        [sourceId, valueHash('Glacier')],
+      );
+      const possWorkRes = await readSlotHistory(engine, "Where was Bob's Ridgeway Example work archived in 2024?", scope, readScope, AS_OF);
+      expect(possWorkRes).not.toBeNull();
+      const possWorkText = possWorkRes!.rows.map(r => r.fact).join('\n');
+      expect(possWorkText).toContain('archived in cold storage');
+      expect(possWorkText).toContain('Glacier status');
+
+      // 4. Work-modality adverbs and "out of" / "remotely in" stay on Tier 1 for unslotted location, employer, and role facts
+      await putPage(engine, sourceId, 'people/mira-example', page('person', 'Mira Example', 'Product designer.'));
+      await engine.executeRaw(
+        'INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from, dimension, value, value_hash, dim_status) VALUES ' +
+        "($1, 'people/mira-example', 'Mira Example moved to Tokyo.', 'event', 'cli:extract-conversation-facts:v1', 'world', 1, '2025-02-01T00:00:00Z'::timestamptz, 'location', 'Tokyo', $2, 'active'), " +
+        "($1, 'people/mira-example', 'Mira Example joined Beta Labs.', 'event', 'cli:extract-conversation-facts:v1', 'world', 1, '2025-02-01T00:00:00Z'::timestamptz, 'employer', 'Beta Labs', $3, 'active'), " +
+        "($1, 'people/mira-example', 'Mira Example became VP of Design.', 'event', 'cli:extract-conversation-facts:v1', 'world', 1, '2025-02-01T00:00:00Z'::timestamptz, 'role', 'VP of Design', $4, 'active')",
+        [sourceId, valueHash('Tokyo'), valueHash('Beta Labs'), valueHash('VP of Design')],
+      );
+      await engine.executeRaw(
+        'INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from) VALUES ' +
+        "($1, 'people/mira-example', 'Mira Example worked remotely from Austin.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2023-03-01T00:00:00Z'::timestamptz), " +
+        "($1, 'people/mira-example', 'Mira Example worked out of the London office.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2023-06-01T00:00:00Z'::timestamptz), " +
+        "($1, 'people/mira-example', 'Mira Example worked remotely in Lisbon.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2023-09-01T00:00:00Z'::timestamptz), " +
+        "($1, 'people/mira-example', 'Mira Example worked out of necessity during the outage.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2023-10-01T00:00:00Z'::timestamptz), " +
+        "($1, 'people/mira-example', 'Mira Example worked remotely for Northstar Corp.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2023-04-01T00:00:00Z'::timestamptz), " +
+        "($1, 'people/mira-example', 'Mira Example worked part-time at Delta Studio.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2023-08-01T00:00:00Z'::timestamptz), " +
+        "($1, 'people/mira-example', 'Mira Example worked part-time as a design consultant.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2023-05-01T00:00:00Z'::timestamptz), " +
+        "($1, 'people/mira-example', 'Mira Example badge works as of March 2025.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2025-03-15T00:00:00Z'::timestamptz)",
+        [sourceId],
+      );
+
+      const miraLoc = await readSlotHistory(engine, 'Where did Mira Example work from in 2023?', scope, readScope, AS_OF);
+      expect(miraLoc).not.toBeNull();
+      const miraLocText = miraLoc!.rows.map(r => r.fact).join('\n');
+      expect(miraLocText).toContain('remotely from Austin');
+      expect(miraLocText).toContain('out of the London office');
+      expect(miraLocText).toContain('remotely in Lisbon');
+      expect(miraLocText).not.toContain('out of necessity');
+
+      const miraEmp = await readSlotHistory(engine, 'Where did Mira Example work in 2023?', scope, readScope, AS_OF);
+      expect(miraEmp).not.toBeNull();
+      const miraEmpText = miraEmp!.rows.map(r => r.fact).join('\n');
+      expect(miraEmpText).toContain('remotely for Northstar Corp');
+      expect(miraEmpText).toContain('part-time at Delta Studio');
+
+      const miraRole = await readSlotHistory(engine, 'What did Mira Example work as in 2023?', scope, readScope, AS_OF);
+      expect(miraRole).not.toBeNull();
+      const miraRoleText = miraRole!.rows.map(r => r.fact).join('\n');
+      expect(miraRoleText).toContain('part-time as a design consultant');
+      expect(miraRoleText).not.toContain('badge works as of March 2025');
+
+      const miraRoleAsOf = await readSlotHistory(engine, 'What did Mira Example work as as of August 1, 2025?', scope, readScope, AS_OF);
+      expect(miraRoleAsOf).not.toBeNull();
+      const miraRoleAsOfText = miraRoleAsOf!.rows.map(r => r.fact).join('\n');
+      expect(miraRoleAsOfText).toContain('VP of Design');
+      expect(miraRoleAsOfText).not.toContain('badge works as of March 2025');
+
+      // 5. "work as of <date>" must NOT misroute to role and filter out non-role slotted or unslotted work facts
+      await putPage(engine, sourceId, 'projects/kestrel-sync', page('project', 'Kestrel Sync', 'Data sync tool.'));
+      await engine.executeRaw(
+        'INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from, dimension, value, value_hash, dim_status) VALUES ' +
+        "($1, 'projects/kestrel-sync', 'Kestrel Sync reached Beta status.', 'event', 'cli:extract-conversation-facts:v1', 'world', 1, '2025-05-01T00:00:00Z'::timestamptz, 'status', 'Beta', $2, 'active')",
+        [sourceId, valueHash('Beta')],
+      );
+      await engine.executeRaw(
+        'INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from) VALUES ' +
+        "($1, 'projects/kestrel-sync', 'Kestrel Sync used batch SQL polling to work with partner APIs.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2025-06-01T00:00:00Z'::timestamptz)",
+        [sourceId],
+      );
+      const howWorkAsOf = await readSlotHistory(engine, 'How did Kestrel Sync work as of August 1, 2025?', scope, readScope, AS_OF);
+      expect(howWorkAsOf).not.toBeNull();
+      const howWorkAsOfText = howWorkAsOf!.rows.map(r => r.fact).join('\n');
+      const howWorkAsOfAll = [...howWorkAsOf!.rows, ...(howWorkAsOf!.fallbackRows ?? [])].map(r => r.fact).join('\n');
+      expect(howWorkAsOfText).toContain('batch SQL polling');
+      expect(howWorkAsOfAll).toContain('Beta status');
+
+      // 6. Short entity placeholder never inflates dimQuery past PAST_REFERENCE_CUE's {1,32} window
+      await putPage(engine, sourceId, 'companies/nova', page('company', 'Nova', 'Cloud firm.'));
+      await engine.executeRaw(
+        'INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from, dimension, value, value_hash, dim_status) VALUES ' +
+        "($1, 'companies/nova', 'Nova used Stratos Cloud as its cloud vendor.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2023-06-01T00:00:00Z'::timestamptz, 'vendor:cloud', 'Stratos Cloud', $2, 'active')",
+        [sourceId, valueHash('Stratos Cloud')],
+      );
+      const latestBefore = await readSlotHistory(engine, 'What was the latest cloud vendor deal for Nova before 2024?', scope, readScope, AS_OF);
+      expect(latestBefore).not.toBeNull();
+      expect(latestBefore!.rows.map(r => r.fact).join('\n')).toContain('Stratos Cloud');
     }, 60_000);
   });
 }
