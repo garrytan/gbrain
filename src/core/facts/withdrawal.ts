@@ -3,7 +3,7 @@ import { renderFactsTable, type ParsedFact } from '../facts-fence.ts';
 import { OperationError, opError, type WithdrawnDetail } from '../ops/contract.ts';
 import { fenceOperationError } from '../fence-repair/refusal.ts';
 import { withdrawnFact, withdrawalFenceBlocks } from './withdrawal-overlay.ts';
-import { ambiguousFenceClaims, discoverWithdrawalTargets, withdrawalDiscoveryFailure } from './withdrawal-discovery.ts';
+import { ambiguousFenceClaims, discoverWithdrawalTargets, withdrawalDiscoveryFailure, withdrawalMatchBatches } from './withdrawal-discovery.ts';
 import { dropPurgedFenceRows } from './purge-overlay.ts';
 import { remoteProvenanceFloorSql } from '../search/private-visibility.ts';
 import { outcomeMarkerSql } from './audit-sources.ts';
@@ -186,9 +186,8 @@ export async function recordFactWithdrawal(
 const FINGERPRINTED_CLAIMS = 'SELECT i.visibility, gbrain_fact_fingerprint(i.claim) AS fp, gbrain_fact_fingerprint_v1(i.claim) AS fp_v1';
 
 async function ambiguousFenceMatchesWithdrawal(engine: BrainEngine, sourceId: string, bodies: readonly string[], subject: string | null): Promise<boolean> {
-  const claims = bodies.flatMap(ambiguousFenceClaims);
-  if (!claims.length) return false;
-  const rows = await engine.executeRaw(`WITH incoming AS MATERIALIZED (${FINGERPRINTED_CLAIMS}
+  for (const batch of withdrawalMatchBatches(bodies.flatMap(ambiguousFenceClaims))) {
+    const rows = await engine.executeRaw(`WITH incoming AS MATERIALIZED (${FINGERPRINTED_CLAIMS}
       FROM jsonb_to_recordset($2::text::jsonb) i(claim text,visibility text))
     SELECT 1 FROM incoming
     JOIN (SELECT source_id,visibility,subject,fact_hash FROM fact_withdrawals WHERE source_id=$1
@@ -196,23 +195,28 @@ async function ambiguousFenceMatchesWithdrawal(engine: BrainEngine, sourceId: st
       ON w.source_id=$1 AND w.fact_hash IN (incoming.fp,incoming.fp_v1)
       AND (incoming.visibility IS NULL OR w.visibility=incoming.visibility)
       AND ($3::text IS NULL OR w.subject = '*' OR w.subject = $3::text) LIMIT 1`,
-  [sourceId, JSON.stringify(claims), subject]);
-  return rows.length > 0;
+    [sourceId, JSON.stringify(batch), subject]);
+    if (rows.length) return true;
+  }
+  return false;
 }
 
 async function withdrawalDates(engine: BrainEngine, sourceId: string, facts: readonly ParsedFact[], subject: string | null): Promise<Map<number,string>> {
-  if (!facts.length) return new Map();
-  const rows = await engine.executeRaw<{ row_num: number; withdrawn_at: string }>(
-    `WITH incoming AS MATERIALIZED (${FINGERPRINTED_CLAIMS}, i.row_num
+  const dates = new Map<number, string>();
+  for (const batch of withdrawalMatchBatches(facts.map(f => ({ row_num: f.rowNum, claim: f.claim, visibility: f.visibility })))) {
+    const rows = await engine.executeRaw<{ row_num: number; withdrawn_at: string }>(
+      `WITH incoming AS MATERIALIZED (${FINGERPRINTED_CLAIMS}, i.row_num
         FROM jsonb_to_recordset($2::text::jsonb) AS i(row_num integer,claim text,visibility text))
       SELECT incoming.row_num, min(w.withdrawn_at)::text AS withdrawn_at FROM incoming
       JOIN fact_withdrawals w ON w.source_id=$1 AND w.visibility=incoming.visibility
         AND w.fact_hash IN (incoming.fp,incoming.fp_v1)
         AND ($3::text IS NULL OR w.subject = '*' OR w.subject = $3::text)
       GROUP BY incoming.row_num`,
-    [sourceId, JSON.stringify(facts.map(f => ({ row_num:f.rowNum, claim:f.claim, visibility:f.visibility }))), subject],
-  );
-  return new Map(rows.map(r => [r.row_num, new Date(r.withdrawn_at).toISOString().slice(0,10)]));
+      [sourceId, JSON.stringify(batch), subject],
+    );
+    for (const row of rows) dates.set(row.row_num, new Date(row.withdrawn_at).toISOString().slice(0,10));
+  }
+  return dates;
 }
 
 /**

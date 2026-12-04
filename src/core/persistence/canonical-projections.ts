@@ -682,7 +682,7 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
   // #8819: the fence rows of the body this write replaces, read at the observed revision, for the fact generation's evidence.
   // An inline body parses without a statement; a segmented one is read from its segments only when the page has positioned facts.
   const priorFenceKeys = !prior || !projectFences ? null
-    : !isSegmentedPage(prior.page) ? fenceRowKeys(prior.page, slug, sourceId)
+    : !isSegmentedPage(prior.page) || !bodyUnread(prior.page) ? fenceRowKeys(prior.page, slug, sourceId)
     : (await engine.executeRaw(`SELECT 1 FROM facts WHERE source_id=$1 AND source_markdown_slug=$2
         AND row_num IS NOT NULL AND COALESCE(source,'') NOT LIKE 'cli:extract-conversation-facts%' LIMIT 1`, [sourceId, slug])).length
       ? await pageFenceRowKeys(engine, prior.page, slug, sourceId) : null;
