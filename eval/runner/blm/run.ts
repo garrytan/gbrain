@@ -918,6 +918,17 @@ export interface BlmArmReaderSummary {
 const EXCLUDED_ACCURACY_OUTCOMES = new Set(['reader_error', 'judge_error', 'budget_not_run']);
 
 /**
+ * A reader turn the provider's content-safety filter stopped (Gemini answers 200 with finish_reason
+ * "content_filter: PROHIBITED_CONTENT" and no message) is a safety stop, not a transient reader_error: it stays in the
+ * denominator as incorrect, is reported separately, and is never re-asked. Records already in that state pass through.
+ */
+export function applyProviderSafetyStop(rec: BlmPaidItemRecord): BlmPaidItemRecord {
+  if (rec.outcome !== 'reader_error' || !/content_filter|PROHIBITED_CONTENT/.test(rec.error ?? '')) return rec;
+  const { timed_out: _billedTurn, ...rest } = rec;
+  return { ...rest, outcome: 'safety_stop', stop_reason: 'content_filter' };
+}
+
+/**
  * Aggregates per-(arm, reader) accuracy excluding transient/harness/budget failures
  * (reader_error, judge_error, budget_not_run) from the accuracy denominator while keeping
  * scored, turn_cap, context_overflow, and safety_stop items in the eligible denominator.
@@ -1297,7 +1308,7 @@ export async function runBlmPaid(opts: RunBlmPaidOptions): Promise<RunBlmPaidRes
     if (rawExistingItems.length > 0) {
       for (const line of rawExistingItems.split('\n')) {
         if (!line.trim()) continue;
-        const parsed = JSON.parse(line) as BlmPaidItemRecord;
+        const parsed = applyProviderSafetyStop(JSON.parse(line) as BlmPaidItemRecord);
         priorItems.push(parsed);
         latestPriorByKey.set(`${parsed.reader}\0${parsed.arm}\0${parsed.question_id}`, parsed);
       }
@@ -1603,7 +1614,7 @@ export async function runBlmPaid(opts: RunBlmPaidOptions): Promise<RunBlmPaidRes
             recError = `S8 prose judge error: ${(judgeErr as Error).message}`;
           }
           scoreResults.push({ arm: cell.arm, reader, score: sc });
-          const rec: BlmPaidItemRecord = {
+          const rec: BlmPaidItemRecord = applyProviderSafetyStop({
             question_id: cell.question.question_id,
             stratum: cell.question.stratum,
             arm: cell.arm,
@@ -1629,7 +1640,7 @@ export async function runBlmPaid(opts: RunBlmPaidOptions): Promise<RunBlmPaidRes
             abstained: ans.blm_submission?.abstained ?? null,
             ...(ans.blm_submission?.answer_prose ? { answer_prose: ans.blm_submission.answer_prose } : {}),
             expected_answer: cell.question.canonical_answer,
-          };
+          });
           items.push(rec);
           appendFileSync(itemsPath, JSON.stringify(rec) + '\n');
           console.error(`[blm-paid] [${items.length}/${opts.readers.length * schedule.length}] ${reader} | ${cell.arm} | ${cell.question.question_id} (${cell.question.stratum}): outcome=${rec.outcome} score=${sc.final_score} turns=${ans.turns} tools=${sc.delivery.physical_tool_calls} stop=${ans.stop_reason} spent=$${proxy.stats().total.actual_usd.toFixed(4)}`);

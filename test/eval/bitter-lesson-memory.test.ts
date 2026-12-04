@@ -73,6 +73,7 @@ import {
   enforceBlmPaidGuards,
   runBlmPaid,
   runCiSlice,
+  applyProviderSafetyStop,
   summarizeBlmArmReaderStats,
   verifyBlmPreflightReceipts,
   type BlmPaidItemRecord,
@@ -2547,6 +2548,35 @@ describe('14. Ex 14 hardening regressions (all 16 items)', () => {
     expect(row.safety_stops).toBe(1);
     expect(row.turn_caps).toBe(1);
     expect(row.accuracy).toBe(0.4);
+  });
+
+  test('a Gemini PROHIBITED_CONTENT stop is a counted safety_stop, not a transient reader_error', () => {
+    const geminiStop = 'provider error 200: gemini answered 200 without choices[0].message: {"choices":[{"finish_reason":"content_filter: PROHIBITED_CONTENT","index":0}],"model":"gemini-4-neon","object":"chat.completion","usage":{"completion_tokens":0,"prompt_tokens":0,"total_tokens":0}}';
+    const base: BlmPaidItemRecord = {
+      question_id: 'blm-w04-S6-3', stratum: 'S6', arm: 'gbrain-raw', reader: 'gemini:gemini-4-neon',
+      outcome: 'reader_error', stop_reason: 'provider_error', error: geminiStop, timed_out: true,
+      turns: 1, physical_tool_calls: 0, evidence_tokens_delivered: 0, hit_evidence_cap: false,
+      deterministic_score: 0, final_score: 0, failure_class: 'provider_refusal', reason: 'no valid submit_answer payload',
+      citation_precision: 0, citation_recall: 0, gold_mentioned: false, sufficient_evidence_delivered: false,
+      latency_ms: 1000, canonical_value: null, abstained: null, expected_answer: 'x',
+    };
+    const stopped = applyProviderSafetyStop(base);
+    expect(stopped.outcome).toBe('safety_stop');
+    expect(stopped.stop_reason).toBe('content_filter');
+    expect(stopped.timed_out).toBeUndefined();
+    expect(stopped.error).toBe(geminiStop);
+    expect(applyProviderSafetyStop(stopped)).toEqual(stopped);
+
+    const proxyLost = { ...base, question_id: 'q-504', error: 'provider error 504: {"error":{"code":"MPW_PROXY_UPSTREAM_LOST"}}' };
+    expect(applyProviderSafetyStop(proxyLost)).toEqual(proxyLost);
+    const scored = { ...base, question_id: 'q-ok', outcome: 'scored', stop_reason: 'submitted', error: undefined, final_score: 1 as const };
+    expect(applyProviderSafetyStop(scored)).toEqual(scored);
+
+    const row = summarizeBlmArmReaderStats([stopped, proxyLost, scored])['gbrain-raw | gemini:gemini-4-neon']!;
+    expect(row.eligible).toBe(2);
+    expect(row.excluded_by_outcome.reader_error).toBe(1);
+    expect(row.safety_stops).toBe(1);
+    expect(row.accuracy).toBe(0.5);
   });
 
   test('Items 8, 9, 10, 11, 13, 16: outputDir lockfile, strict run-meta resume, submissions.ndjson re-judge without re-calling reader, skip stores when 0 reader calls remain, and cache_read <= total_attempt_requests', async () => {
