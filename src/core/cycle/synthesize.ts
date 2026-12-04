@@ -771,8 +771,11 @@ async function runPhaseSynthesizeInner(
       if (v2Completion) {
         if (maintenance) {
           const key = `dream:synth-v2:${encodeURIComponent(synthesisIdentity)}:filename:${encodeURIComponent(basename(t.filePath))}:${hash16}`;
+          // Exact keys (already loaded in successfulV2Keys) so the unique idempotency index serves the lookup;
+          // a prefix/left() predicate scans all of minion_jobs once per transcript.
+          const exactKeys = successfulV2Keys.filter(k => k === key || (k.startsWith(`${key}:c`) && /:c\d+of\d+$/.test(k)));
           const jobs = await engine.executeRaw<{ id: number; idempotency_key: string }>(
-            "SELECT id,idempotency_key FROM minion_jobs WHERE status='completed' AND (idempotency_key=$1 OR left(idempotency_key,length($1)+2)=$1||':c') ORDER BY id", [key]);
+            "SELECT id,idempotency_key FROM minion_jobs WHERE status='completed' AND idempotency_key = ANY($1::text[]) ORDER BY id", [exactKeys]);
           for (const job of jobs) {
             childIds.push(job.id);
             jobRawSource.set(job.id, t.filePath);
