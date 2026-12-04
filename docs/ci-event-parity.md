@@ -59,6 +59,7 @@ checks ([below](#full-ci-on-pull-requests)), never per-cell matrix names.
 | `harness-check.yml` | `pull_request` only; a missing `HARNESS_EVALS_READ_TOKEN` skips the job (succeeds with a notice); a fork head is refused | Named exception: advisory, non-required check ([below](#harness-check)) | None: pushes to master and schedules do not run it; the pin bump runs its steps by hand on master |
 | `full-ci.yml` | `full-ci` label, same-repository head; the label comes off once both dispatches are accepted | Not a test scope: dispatches the full profile on the head | — |
 | `test.yml`, `scale-tier.yml` | `dynamic-ci` filter (Trunk Dynamic CI) on pull requests; its gated jobs run unless the verdict is exactly `'false'` | Named exception ([below](#trunk-dynamic-ci)): pull requests only, Learning mode skips nothing | The full-ci dispatch, every push to master, the merge queue and the nightly schedules, which never run the filter |
+| `test.yml`, `e2e.yml`, `persistence-validation.yml`, `stress.yml` | Shard-weight cache jobs/steps (`prepare-pg-arms-weights` off pull requests; `save-shard-weights`, `save-pg-arms-weights`, and `stress.yml` `result` cache save on `master` pushes and schedules) | Named exception: pull requests restore read-only (and skip pg-arms); `master` pushes and schedules save updated rolling weights | Every non-reused push to master and nightly schedules |
 
 ## Full CI on pull requests
 

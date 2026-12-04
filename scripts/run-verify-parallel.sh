@@ -124,9 +124,8 @@ CHECKS=(
   # D8: every DATABASE_URL-gated PostgreSQL arm outside test/e2e/ runs in a
   # named Postgres lane (TS AST).
   "check:postgres-lanes"
-  # C2: weight maps name only existing files; the unweighted share per lane
-  # warns (step summary) and fails only on the scheduled run.
-  "check:weight-coverage"
+  # GST-4937: generated CI shard-weight JSONs belong in CI cache/artifacts, not git.
+  "check:no-committed-shard-weights"
   # X1 (wave 9 lane A): every recipe model is priced or marked unpriced_models.
   "check:recipe-pricing"
   # ── light tail (sub-second greps; historical order) ──
@@ -144,6 +143,8 @@ CHECKS=(
   "check:system-of-record"
   "check:eval-glossary"
   "check:tool-catalog"
+  "check:cli-reference"
+  "check:tool-reference"
   "check:skills-manifest"
   # GBRA-225: skills.lock.history.json covers the lock and only grows.
   "check:skills-lock-history"

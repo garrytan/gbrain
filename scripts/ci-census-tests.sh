@@ -45,19 +45,21 @@ if [ "$1" != --run ] || { [ "$#" -ne 1 ] && [ "$#" -ne 3 ]; }; then
   exit 2
 fi
 
+CENSUS_WEIGHTS_DIR="${GBRAIN_SHARD_WEIGHTS_DIR:-}"
 files=$(list)
 if [ "$#" -eq 3 ]; then
-  files=$(printf '%s\n' "$files" | bun run scripts/sharding.ts "$2" "$3")
+  files=$(printf '%s\n' "$files" | GBRAIN_SHARD_WEIGHTS_DIR="$CENSUS_WEIGHTS_DIR" bun run scripts/sharding.ts "$2" "$3")
 fi
 if [ -z "$files" ]; then
   echo "no census files selected" >&2
   exit 1
 fi
-echo "enumeration and census tests: $(printf '%s\n' "$files" | grep -c '^') files; $(printf '%s\n' "$files" | bun run scripts/sharding.ts --sum 2>/dev/null || echo 'predicted weight unavailable')"
+echo "enumeration and census tests: $(printf '%s\n' "$files" | grep -c '^') files; $(printf '%s\n' "$files" | GBRAIN_SHARD_WEIGHTS_DIR="$CENSUS_WEIGHTS_DIR" bun run scripts/sharding.ts --sum 2>/dev/null || echo 'predicted weight unavailable')"
 
 # The unit phase never sees a database URL, in CI or here: a Postgres arm would
-# turn this into a different run.
-unset DATABASE_URL GBRAIN_DATABASE_URL
+# turn this into a different run. Also strip GBRAIN_SHARD_WEIGHTS_DIR so unit
+# tests that check cold-cache defaults do not see the workflow's frozen weights.
+unset DATABASE_URL GBRAIN_DATABASE_URL GBRAIN_SHARD_WEIGHTS_DIR
 . scripts/lib/test-env.sh
 ensure_pglite_snapshot census
 # ./ makes each argument a path, run in the order given (see scripts/test-shard.sh).

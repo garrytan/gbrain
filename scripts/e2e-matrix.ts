@@ -3,7 +3,7 @@
 // selector -> exclusions -> weighted matrix -> isolated sequential workers
 import { readFileSync, realpathSync, statSync } from "node:fs";
 import { resolve, relative, isAbsolute } from "node:path";
-import { loadWeights, partition, type WeightMap } from "./sharding.ts";
+import { defaultWeightsPath, loadWeights, partition, type WeightMap } from "./sharding.ts";
 
 // PR owner of the reconciliation crash suites is persistence-validation.yml
 // (called from test.yml on every PR; postgres x every supported Bun; crash
@@ -127,7 +127,7 @@ async function main() {
     if (process.stdin.isTTY) throw new Error("prepare requires selector output on stdin");
     const raw = await new Response(Bun.stdin.stream()).text();
     const files = raw.split("\n").filter(Boolean);
-    const matrix = prepareMatrix(files, loadWeights(resolve(import.meta.dir, "e2e-weights.json")));
+    const matrix = prepareMatrix(files, loadWeights(defaultWeightsPath("e2e")));
     console.error(`selected E2E: ${files.length} selected, ${matrix.include.reduce((n, row) => n + row.files.length, 0)} executable, ${matrix.include.length} workers`);
     console.log(JSON.stringify(matrix));
   } else if (process.argv[2] === "run") {

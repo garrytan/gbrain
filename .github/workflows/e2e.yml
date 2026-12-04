@@ -189,10 +189,53 @@ jobs:
           path: ${{ runner.temp }}/reuse.json
           if-no-files-found: error
           retention-days: 90
+      - name: Restore E2E shard weights
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            .context/shard-weights/e2e-weights.json
+            .context/shard-weights/e2e-weights.history.json
+            .context/shard-weights/e2e-weights.metadata.json
+          key: ${{ format('shard-weights-v1-e2e-{0}', github.sha) }}
+          restore-keys: |
+            shard-weights-v1-e2e-
+      - name: Restore unit shard weights
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            .context/shard-weights/test-weights.json
+            .context/shard-weights/test-weights.history.json
+            .context/shard-weights/test-weights.metadata.json
+          key: ${{ format('shard-weights-v1-unit-{0}', github.sha) }}
+          restore-keys: |
+            shard-weights-v1-unit-
+      - name: Restore serial shard weights
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            .context/shard-weights/serial-weights.json
+            .context/shard-weights/serial-weights.history.json
+            .context/shard-weights/serial-weights.metadata.json
+          key: ${{ format('shard-weights-v1-serial-{0}', github.sha) }}
+          restore-keys: |
+            shard-weights-v1-serial-
+      - name: Freeze shard weights for this run
+        run: mkdir -p .context/shard-weights && touch .context/shard-weights/.frozen
+      - name: Upload frozen shard weights
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: shard-weights
+          path: |
+            .context/shard-weights/.frozen
+            .context/shard-weights/*-weights.json
+          include-hidden-files: true
+          retention-days: 14
+          overwrite: true
       - name: Select and freeze E2E files
         id: select
         shell: bash
         env:
+          GBRAIN_SHARD_WEIGHTS_DIR: .context/shard-weights
           FULL_CORPUS: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_corpus) }}
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
@@ -552,6 +595,11 @@ jobs:
       - name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile
+      - name: Download frozen shard weights
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: shard-weights
+          path: ${{ runner.temp }}/shard-weights
       - name: Run engine graduation suites (direct Postgres and PgBouncer)
         # The agent flow, stale clients and respawned serves, SIGKILL at every
         # custody boundary, faults, and the legacy copier. Every PR, with the
@@ -569,6 +617,7 @@ jobs:
           E2E_FILE_TIMEOUT_SECS: '900'
           GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
           GBRAIN_TEST_RECEIPT_LANE: tier1
+          GBRAIN_SHARD_WEIGHTS_DIR: ${{ runner.temp }}/shard-weights
           SHARD: ${{ matrix.shard }}/3
       # #8003: the graduation files skip without DATABASE_URL and run-e2e.sh
       # exits 0 on an all-skip run, so a shard with a broken database env
@@ -663,6 +712,11 @@ jobs:
       - name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile
+      - name: Download frozen shard weights
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: shard-weights
+          path: ${{ runner.temp }}/shard-weights
       - name: Run backend matrix (direct Postgres, then PgBouncer)
         # scripts/e2e-backend-matrix.txt: the E5 executor binding matrix and the
         # engine parity files, each run on direct Postgres and again through the
@@ -683,6 +737,7 @@ jobs:
           GBRAIN_TEST_ALLOW_DATABASE_URL: '1'
           GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
           GBRAIN_TEST_RECEIPT_LANE: backend-matrix
+          GBRAIN_SHARD_WEIGHTS_DIR: ${{ runner.temp }}/shard-weights
           SHARD: ${{ matrix.shard }}/2
       - name: Upload receipts
         if: always()
@@ -992,6 +1047,7 @@ jobs:
   # Selected E2E instead.
   # ──────────────────────────────────────────────────────────────────────
   coverage-full-unit:
+    needs: [prepare-e2e]
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_corpus)
     runs-on: ubicloud-standard-4-ubuntu-2404
     timeout-minutes: 30
@@ -1014,12 +1070,18 @@ jobs:
       - name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile
+      - name: Download frozen shard weights
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: shard-weights
+          path: ${{ runner.temp }}/shard-weights
       - name: Coverage shard ${{ matrix.shard }}/64
         run: scripts/test-shard.sh ${{ matrix.shard }} 64
         env:
           COVERAGE_DIR: ${{ runner.temp }}/coverage
           GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
           GBRAIN_TEST_RECEIPT_LANE: full-unit
+          GBRAIN_SHARD_WEIGHTS_DIR: ${{ runner.temp }}/shard-weights
       - name: Upload receipts
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -1116,6 +1178,7 @@ jobs:
 
   coverage-full-serial:
     # Named exception: nightly E2E schedule only (docs/TESTING.md#event-parity).
+    needs: [prepare-e2e]
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_corpus)
     runs-on: ubicloud-standard-8-ubuntu-2404
     timeout-minutes: 30
@@ -1134,11 +1197,17 @@ jobs:
       - name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile
+      - name: Download frozen shard weights
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: shard-weights
+          path: ${{ runner.temp }}/shard-weights
       - run: bun run test:serial
         env:
           COVERAGE_DIR: ${{ runner.temp }}/coverage
           GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
           GBRAIN_TEST_RECEIPT_LANE: full-serial
+          GBRAIN_SHARD_WEIGHTS_DIR: ${{ runner.temp }}/shard-weights
       - name: Upload receipts
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -1206,6 +1275,7 @@ jobs:
 
   coverage-full-e2e:
     # Named exception: nightly E2E schedule only (docs/TESTING.md#event-parity).
+    needs: [prepare-e2e]
     if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_corpus)
     runs-on: ubicloud-standard-4-ubuntu-2404
     timeout-minutes: 60
@@ -1265,6 +1335,11 @@ jobs:
           DATABASE_URL: postgresql://postgres:postgres@localhost:5432/gbrain_test
           GBRAIN_CI_DISABLE_TEST_ENV_FILE: '1'
           GBRAIN_MODEL_DISCOVERY: 'off'
+      - name: Download frozen shard weights
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: shard-weights
+          path: ${{ runner.temp }}/shard-weights
       - name: Full e2e shard ${{ matrix.shard }}/4 with coverage
         # run-e2e.sh redirects HOME, so COVERAGE_DIR must be absolute; its
         # env scrub keeps non-GBRAIN vars, so COVERAGE_DIR and
@@ -1281,6 +1356,17 @@ jobs:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
           GBRAIN_TEST_RECEIPT_LANE: full-e2e
+          GBRAIN_SHARD_WEIGHTS_DIR: ${{ runner.temp }}/shard-weights
+          GBRAIN_E2E_TIMINGS_OUT: ${{ runner.temp }}/timings/e2e-timings.json
+      - name: Upload full E2E timings
+        if: success()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: timings-full-e2e-${{ matrix.shard }}
+          path: ${{ runner.temp }}/timings/e2e-timings.json
+          retention-days: 14
+          if-no-files-found: ignore
+          overwrite: true
       - name: Upload receipts
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -1366,10 +1452,17 @@ jobs:
           FULL_E2E_RESULT: ${{ needs.coverage-full-e2e.result }}
           GH_TOKEN: ${{ github.token }}
         run: bun scripts/classify-full-e2e-shards.ts
+      - name: Download frozen shard weights
+        if: steps.shards.outputs.state == 'complete'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: shard-weights
+          path: ${{ runner.temp }}/shard-weights
       - name: Merge full corpus
         if: steps.shards.outputs.state == 'complete'
         env:
           COVERAGE_CORPUS: fullCorpus
+          GBRAIN_SHARD_WEIGHTS_DIR: ${{ runner.temp }}/shard-weights
         run: |
           bun scripts/verify-nightly-e2e.ts "$RUNNER_TEMP/coverage-artifacts" 4 "$GITHUB_SHA"
           bun scripts/merge-lcov.ts \
@@ -1545,6 +1638,12 @@ jobs:
         if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_corpus)
         with:
           bun-version: 1.4.4
+      - name: Download frozen shard weights
+        if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_corpus)
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: shard-weights
+          path: ${{ runner.temp }}/shard-weights
       - name: Download nightly execution receipts
         if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_corpus)
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
@@ -1553,6 +1652,8 @@ jobs:
           path: ${{ runner.temp }}/e2e-execution
       - name: Verify complete nightly execution
         if: github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.full_corpus)
+        env:
+          GBRAIN_SHARD_WEIGHTS_DIR: ${{ runner.temp }}/shard-weights
         run: bun scripts/verify-nightly-e2e.ts "$RUNNER_TEMP/e2e-execution" 4 "$GITHUB_SHA"
 
   # Full CI on pull requests (docs/ci-event-parity.md#full-ci-on-pull-requests): the E2E
@@ -1630,3 +1731,63 @@ jobs:
       - env:
           SOURCE: ${{ needs.prepare-e2e.outputs.reuse-source-run-id }}
         run: echo "Reused full-suite run $SOURCE (identical tree)"
+
+  # Event parity (docs/TESTING.md#event-parity): master push and nightly schedule
+  # only; refreshes the rolling E2E shard-weight cache from green shard timings
+  # without committing to git. Advisory (continue-on-error: true).
+  save-shard-weights:
+    needs: [prepare-e2e, selected-e2e, coverage-full-e2e]
+    if: ${{ !cancelled() && needs.prepare-e2e.outputs.reuse != 'true' && github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') }}
+    runs-on: ubicloud-standard-2-ubuntu-2404
+    timeout-minutes: 10
+    continue-on-error: true
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        continue-on-error: true
+      - name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
+      - name: Restore prior E2E shard weights
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            .context/shard-weights/e2e-weights.json
+            .context/shard-weights/e2e-weights.history.json
+            .context/shard-weights/e2e-weights.metadata.json
+          key: ${{ format('shard-weights-v1-e2e-{0}', github.sha) }}
+          restore-keys: |
+            shard-weights-v1-e2e-
+      - name: Download selected E2E timing logs
+        if: github.event_name == 'push'
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          pattern: timings-e2e-*
+          path: ${{ runner.temp }}/timings-e2e
+      - name: Download full E2E timings
+        if: github.event_name == 'schedule'
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          pattern: timings-full-e2e-*
+          path: ${{ runner.temp }}/timings-e2e
+      - name: Update rolling E2E shard weights
+        id: update-weights
+        env:
+          E2E_PROFILE: ${{ github.event_name == 'schedule' && 'full' || 'selected' }}
+        run: bun scripts/ci-shard-weights.ts update --lane e2e --from-dir "$RUNNER_TEMP/timings-e2e" --out-dir .context/shard-weights --sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --e2e-profile "$E2E_PROFILE" --github-output-key e2e_updated
+      - name: Save E2E shard weights
+        if: steps.update-weights.outputs.e2e_updated == 'true'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            .context/shard-weights/e2e-weights.json
+            .context/shard-weights/e2e-weights.history.json
+            .context/shard-weights/e2e-weights.metadata.json
+          key: ${{ format('shard-weights-v1-e2e-{0}-{1}-{2}', github.sha, github.run_id, github.run_attempt) }}
