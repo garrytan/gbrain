@@ -609,8 +609,11 @@ jobs:
           jq -e '.rust_addon.installed == true and .rust_addon.override == false and .probe.ok == true' "$work/status.json"
           echo "the published addon installed and opened a Rust brain"
 
-  # The production soak on the new tag's exact tree. Its search speed gate decides
-  # whether this release may reach stable (docs/RELEASING.md#search-speed-gate).
+  # Immediate production soak on important releases only (folded important:
+  # changelog fragment or unpromoted merged stable:important PR). Routine batch
+  # releases are covered by production-soak-schedule.yml (daily 22:17 UTC)
+  # and stable-daily.yml, cutting per-release soak volume while preserving R74
+  # promotion SLAs (docs/RELEASING.md#search-speed-gate).
   # A workflow_dispatch from GITHUB_TOKEN starts a run, unlike its tag push.
   soak:
     needs: [version, ci-gate, release]
@@ -618,13 +621,75 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
-      actions: write  # dispatch production-soak.yml (scoped to this job only)
+      contents: read
+      actions: write      # dispatch production-soak.yml (scoped to this job only)
+      pull-requests: read # search merged stable:important PRs
     steps:
-      - name: Dispatch the production soak on v${{ needs.version.outputs.version }}
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          ref: ${{ needs.ci-gate.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Dispatch the production soak on v${{ needs.version.outputs.version }} when important
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_VERSION: ${{ needs.version.outputs.version }}
-        run: gh workflow run production-soak.yml -R "$GITHUB_REPOSITORY" --ref "v$RELEASE_VERSION"
+        run: |
+          set -euo pipefail
+          reason=""
+          if git rev-parse --verify HEAD^ >/dev/null 2>&1; then
+            while IFS= read -r path; do
+              [ -n "$path" ] || continue
+              [[ "$path" =~ ^changelog\.d/[^/]+\.md$ ]] || continue
+              [ "$path" = "changelog.d/README.md" ] && continue
+              if git show "HEAD^:${path}" | awk '
+                NR == 1 && $0 == "---" { in_fm = 1; next }
+                in_fm && $0 == "---" { in_fm = 0; next }
+                in_fm && /^important:[[:space:]]*(security|regression|data-loss|blocker)([[:space:]]|$)/ { found = 1 }
+                END { exit(found ? 0 : 1) }
+              '; then
+                reason="important fragment ${path}"
+                break
+              fi
+            done < <(git diff --name-only --diff-filter=D HEAD^ HEAD -- changelog.d)
+          fi
+
+          if [ -z "$reason" ]; then
+            since="$(date -u -d '14 days ago' +%Y-%m-%d 2>/dev/null || date -u -v-14d +%Y-%m-%d)"
+            q="repo:${GITHUB_REPOSITORY} is:pr is:merged label:\"stable:important\" merged:>=${since}"
+            encoded_q="$(printf '%s' "$q" | jq -sRr @uri)"
+            stable_commit="$(git rev-parse --verify 'refs/tags/stable^{commit}' 2>/dev/null || true)"
+            if search_json="$(gh api "search/issues?q=${encoded_q}&per_page=50")"; then
+              while IFS= read -r pr_num; do
+                [ -n "$pr_num" ] || continue
+                if ! pr_json="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${pr_num}")"; then
+                  echo "::warning::Could not inspect stable:important PR #${pr_num}; dispatching production soak conservatively."
+                  reason="PR #${pr_num} lookup failed (conservative dispatch)"
+                  break
+                fi
+                merge_sha="$(printf '%s' "$pr_json" | jq -r '.merge_commit_sha // ""')"
+                [ -n "$merge_sha" ] || continue
+                git merge-base --is-ancestor "$merge_sha" HEAD 2>/dev/null || continue
+                if [ -n "$stable_commit" ] && git merge-base --is-ancestor "$merge_sha" "$stable_commit" 2>/dev/null; then
+                  continue
+                fi
+                reason="unpromoted stable:important PR #${pr_num}"
+                break
+              done < <(printf '%s' "$search_json" | jq -r '.items[]?.number // empty')
+            else
+              echo "::warning::Could not query stable:important PRs (GitHub API error); dispatching production soak conservatively."
+              reason="important-PR lookup failed (conservative dispatch)"
+            fi
+          fi
+
+          if [ -n "$reason" ]; then
+            echo "Dispatching production soak for v${RELEASE_VERSION} (${reason})."
+            gh workflow run production-soak.yml -R "$GITHUB_REPOSITORY" --ref "v${RELEASE_VERSION}"
+            printf 'Dispatched production-soak.yml on v%s (%s).\n' "$RELEASE_VERSION" "$reason" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Skipping immediate soak for routine release v${RELEASE_VERSION}; covered by daily production-soak schedule (22:17 UTC) and stable-daily."
+            printf 'Routine release v%s has no important fragment or unpromoted stable:important PR; immediate soak skipped (covered by the daily 22:17 UTC soak schedule).\n' "$RELEASE_VERSION" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
   # [G7/S3#4] Publishes the rendered agent-workspace template repo (the
   # GitHub "Use this template" door) from CI ONLY — no human pushes it by
