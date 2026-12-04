@@ -56,7 +56,7 @@ export const ARTIFACTS: Artifact[] = [
   { name: 'shadow adapter digests', regen: ['bun', 'scripts/build-adapter-digests.ts'], check: ['bun', 'scripts/build-adapter-digests.ts', '--check'] },
   { name: 'structural suites manifest', regen: ['bun', 'scripts/classify-tests.ts'], check: ['bun', 'scripts/classify-tests.ts', '--check'] },
   { name: 'QM memory-provider contract', regen: ['bun', 'scripts/build-qm-memory-contract.ts'], check: ['bun', 'scripts/build-qm-memory-contract.ts', '--check'] },
-  { name: 'Rust engine status page (docs/designs/rust-engine/status.md)', regen: ['bun', 'scripts/build-rust-engine-status.ts'], check: ['bun', 'scripts/build-rust-engine-status.ts', '--check'] },
+  { name: 'Rust engine status page (internal/docs/designs/rust-engine/status.md)', regen: ['bun', 'scripts/build-rust-engine-status.ts'], check: ['bun', 'scripts/build-rust-engine-status.ts', '--check'] },
   { name: 'llms.txt + llms-full.txt', regen: ['bun', 'run', 'scripts/build-llms.ts'], check: [...BUN_TEST, 'test/build-llms.test.ts'] },
 ];
 

@@ -42,6 +42,7 @@ export interface SourceLifecycleInput {
   createDirectory?:boolean;
   expiredOnly?:boolean;
   requireGitContent?:boolean;
+  allowDuplicateImport?:boolean;
   expectedAdminState?:string;
   automaticClaim?:boolean;
 }
@@ -66,7 +67,7 @@ function retireSuperseded(row:TopologyChange):OperationError{
 /** A prior receipt of this request_id, replayed; a retire admission (#8984) returns null so the run resumes. */
 /** The arguments a lifecycle request id is bound to (its receipt digest). */
 export function topologyIntent(input:SourceLifecycleInput):Record<string,unknown>{
-  return {...input,requestId:undefined,dryRun:undefined,automaticClaim:undefined};
+  return {...input,requestId:undefined,dryRun:undefined,automaticClaim:undefined,allowDuplicateImport:undefined};
 }
 
 function replayTopologyChange(row:TopologyChange|null):Record<string,unknown>|null{
@@ -137,7 +138,7 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
 }):Promise<Record<string,unknown>>{
   if(!['add','claim','archive','restore','remove','purge','rebind','reclone'].includes(input.operation)) throw opError('invalid_params','Unknown source lifecycle operation.',
     'Use one of: add, claim, archive, restore, remove, purge, rebind, reclone.');
-  for(const key of ['dryRun','refederate','confirmDestructive','createDirectory','expiredOnly','requireGitContent'] as const) if(input[key]!==undefined&&typeof input[key]!=='boolean') throw opError('invalid_params',`${key} must be a boolean.`,`Pass ${key} as true or false, or omit it.`);
+  for(const key of ['dryRun','refederate','confirmDestructive','createDirectory','expiredOnly','requireGitContent','allowDuplicateImport'] as const) if(input[key]!==undefined&&typeof input[key]!=='boolean') throw opError('invalid_params',`${key} must be a boolean.`,`Pass ${key} as true or false, or omit it.`);
   for(const key of ['path','name','expectedIncarnation','requestId','remoteUrl'] as const) if(input[key]!==undefined&&(typeof input[key]!=='string'||input[key]!.length>8192)) throw opError('invalid_params',`${key} must be a bounded string.`,`Pass ${key} as a string of at most 8192 characters, or omit it.`);
   if(input.config!==undefined&&(!input.config||Array.isArray(input.config)||typeof input.config!=='object'||Buffer.byteLength(JSON.stringify(input.config))>8192)) throw opError('invalid_params','Source configuration must be a bounded object.',
     'Pass the source configuration as one JSON object whose serialized form is at most 8192 bytes.');
@@ -168,6 +169,13 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
     `Pass the canonical directory for '${input.sourceId}' (the one the command in fix reports, or its verified successor), then rerun the ${input.operation}.`,
     {fix:ownerStatusFix(input.sourceId)});
   const [before]=await engine.executeRaw<SourceState>('SELECT id,incarnation,archived,local_path,config,name,last_commit FROM sources WHERE id=$1',[input.sourceId]);
+  let duplicateImport: { entries: import('../duplicate-import-check.ts').PriorDirectoryImport[]; truncated_sources: number } | null = null;
+  if(input.operation==='add'&&root&&!input.createDirectory&&(!before||before.local_path===null)){
+    const {findPriorDirectoryImport,duplicateImportRefusal,boundDuplicateImportReceipt}=await import('../duplicate-import-check.ts');
+    const priorImports=await findPriorDirectoryImport(engine,root.source,input.sourceId);
+    if(priorImports.length>0&&!input.allowDuplicateImport) throw duplicateImportRefusal(input.sourceId,root.source,priorImports);
+    if(priorImports.length>0) duplicateImport=boundDuplicateImportReceipt(priorImports);
+  }
   // #8984: idempotency is per principal, so a request_id another CLI registration admitted against an earlier incarnation
   // (the registration was replaced since) refuses too; one bound to this incarnation still resumes under the new registration.
   const [superseded]=prior?[prior]:['remove','purge'].includes(input.operation)?await engine.executeRaw<TopologyChange>(`SELECT * FROM persistence_topology_changes
@@ -209,7 +217,7 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
       throw error;
     }
   }
-  if(input.dryRun) return {dry_run:true,operation:input.operation,source_id:input.sourceId,source_incarnation:before?.incarnation??null,path:root?.source??before?.local_path??null,manifest_required:manifestRequired};
+  if(input.dryRun) return {dry_run:true,operation:input.operation,source_id:input.sourceId,source_incarnation:before?.incarnation??null,path:root?.source??before?.local_path??null,manifest_required:manifestRequired,...(duplicateImport?{duplicate_import:duplicateImport.entries,...(duplicateImport.truncated_sources?{duplicate_import_truncated:duplicateImport.truncated_sources}:{})}:{})};
   return withTopologyLocks(engine,input.sourceId,async bindings=>{
     // Hash canonical bytes while holding native exclusion, without a database
     // connection checked out. The final transaction rejects new pending mirrors.
@@ -397,7 +405,7 @@ export async function runManagedSourceLifecycle(engine:BrainEngine,input:SourceL
       return {operation:input.operation,source_id:input.sourceId,source_incarnation:incarnation,invalidated_requests:invalidated,
         ...(missingCheckout?{retired_without_checkout:missingCheckout}:{}),...(contentReceipts.length?{content_receipts:contentReceipts}:{}),
         ...(root?{local_path:root.source}:{}),...(['remove','purge'].includes(input.operation)?{storage_retained:true,local_path:ownedSourcePath??null,pages_deleted:pagesDeleted}:{}),
-        ...(input.operation==='add'?{name:input.name??source?.name??input.sourceId,config:redactSourceConfig({...source?.config,...input.config}),id:input.sourceId}: {})};
+        ...(input.operation==='add'?{name:input.name??source?.name??input.sourceId,config:redactSourceConfig({...source?.config,...input.config}),id:input.sourceId,...(duplicateImport?{duplicate_import:duplicateImport.entries,...(duplicateImport.truncated_sources?{duplicate_import_truncated:duplicateImport.truncated_sources}:{})}:{})}: {})};
     },principalAttribution({kind:'local_cli',id:principal}));
     if(admission) await admission.after(tx,String(result.source_incarnation));
     const row=await recordTopologyChange(tx,{principal,requestId,intent,operation:input.operation,sourceId:input.sourceId,incarnation:source?.incarnation??String(result.source_incarnation),worktrees},result);

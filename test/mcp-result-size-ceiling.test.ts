@@ -106,8 +106,12 @@ describe('canonical remote result size', () => {
   for (const name of ['search', 'query'] as const) {
     test(`${name}: keyword fallback (deterministic), notices present`, async () => {
       const { res } = await visible(name);
-      expect((res._meta?.retrieval as { vector_enabled?: boolean }).vector_enabled).toBe(false);
+      expect(((res._meta?.retrieval as { degraded?: Array<{ stage: string }> })?.degraded ?? []).map(d => d.stage)).toContain('embed_unavailable');
+      expect((res._meta?.retrieval as { vector_enabled?: boolean })?.vector_enabled).toBeUndefined();
       expect(res.content.length).toBeGreaterThan(1);
+      const full = await withEnv({ GBRAIN_BACKUP_CHECK: '0' }, () => dispatchToolCall(engine, name,
+        { query: 'Numbat Labs billing contact renewal', ...(name === 'query' ? { expand: false } : {}), include_meta: true }, HTTP_CLIENT));
+      expect((full._meta?.retrieval as { vector_enabled?: boolean }).vector_enabled).toBe(false);
     });
 
     test(`${name}: content[0] is compact JSON (C2)`, async () => {

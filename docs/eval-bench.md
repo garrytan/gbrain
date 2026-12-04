@@ -11,7 +11,7 @@ that lives on top of that format.
 If you're touching **memory behavior** rather than retrieval ranking — the
 Retrieval Reflex push path, conversation→facts write-back, cross-session
 continuity, source isolation — the gate for that layer is **BrainBench**
-(`gbrain eval brainbench`): see [`eval/BRAINBENCH.md`](./eval/BRAINBENCH.md).
+(`gbrain eval brainbench`): see [`internal/docs/eval/BRAINBENCH.md`](../internal/docs/eval/BRAINBENCH.md).
 The two stack: this doc's capture→baseline→replay loop gates query-level
 result sets; BrainBench gates the memory behaviors above them, with its own
 committed baseline (`evals/brainbench/baselines/main.json`) compared against
@@ -21,16 +21,16 @@ MAIN's copy in CI so a PR can't self-approve a regression.
 
 Before repeating an approach, read its measured outcome and limitations. Every
 experiment, eval, pilot and trial since November 2026 has a page in
-[research/README.md](research/README.md); the older ones are below.
+[research/README.md](../internal/docs/research/README.md); the older ones are below.
 
-- [Answer-evidence packets: did not help](eval/ANSWER_PACKET_RESULTS.md).
+- [Answer-evidence packets: did not help](../internal/docs/eval/ANSWER_PACKET_RESULTS.md).
   Query-selected conversational excerpts over fixed retrieved sessions produced
   zero answer improvements and five judged regressions on a 60-question holdout
   (48/60 correct versus 53/60 for full sessions). A wider-context variant only
   tied in development, mostly with unchanged prompts. The notes cover both
   attempts, every regression, grading caveats, the $8.01 total usage-priced cost,
   and why full sessions remain the default. This tested presentation, not
-  retrieval quality. The [experiment guide](eval/ANSWER_PACKET.md) records the
+  retrieval quality. The [experiment guide](../internal/docs/eval/ANSWER_PACKET.md) records the
   reproducible setup and spending safeguards.
 
 - [Relative dates, reranker fusion, titled reranker documents, rank labels and tail trim: not adopted](https://github.com/garrytan/gbrain-evals/blob/main/docs/benchmarks/2026-10-21-external-ideas-wave-a.md).
@@ -52,16 +52,16 @@ experiment, eval, pilot and trial since November 2026 has a page in
   ([wave A2](https://github.com/garrytan/gbrain-evals/blob/main/docs/benchmarks/2026-10-21-external-ideas-wave-a2.md)).
   It's a candidate, not shipped.
 
-- [What actually helps an AI use its memory?](research/answer-evidence/compendium.md)
+- [What actually helps an AI use its memory?](../internal/docs/research/answer-evidence/compendium.md)
   explains the relevant research in plain English, separates published findings
   from GBrain's measured failures, and ranks narrowly testable next experiments.
-  Its [source index](research/answer-evidence/index.md) records primary citations,
+  Its [source index](../internal/docs/research/answer-evidence/index.md) records primary citations,
   per-paper summaries and limits on what the results establish.
 
-- [Intact-evidence reading replication](eval/READING_NOTES_REPLICATION.md)
+- [Intact-evidence reading replication](../internal/docs/eval/READING_NOTES_REPLICATION.md)
   records a frozen follow-up: 361 fresh GBrain comparisons and the full
   500-question, four-condition published reading comparison. The completed
-  [GBrain results](eval/READING_NOTES_RESULTS.md) improved from 308/361 to
+  [GBrain results](../internal/docs/eval/READING_NOTES_RESULTS.md) improved from 308/361 to
   324/361 under automated judging, with source-verified wins, grading caveats
   and nine truncated notes responses. The completed paper replication improved
   from 424/500 to 463/500; notes helped in both formats, while JSON alone did
@@ -671,7 +671,7 @@ unchanged. A `max_tokens` finish is recorded as `reader_max_tokens`, with no
 completed hypothesis or judge verdict; its question still counts as an error in
 the judged headline denominator, and the run exits nonzero. A larger cap avoids
 known cutoffs but does not establish a new measured accuracy figure. A bounded
-[completion smoke](eval/reading-notes-completion-smoke.json) replayed the nine
+[completion smoke](../internal/docs/eval/reading-notes-completion-smoke.json) replayed the nine
 original cutoff inputs through the packaged reader request and gateway at 1024:
 all nine finished naturally with nonempty outputs (445–603 tokens), at $0.562143
 for nine calls and no retries. This selected-case completion check was not a
@@ -986,7 +986,7 @@ sessions. There is no default conversation list, and the sealed split is
 converted only with `--custodian`.
 
 Kill gates, sealed bars and budgets are fixed in
-[`docs/eval/TIME_AWARE_RETRIEVAL_PREREG.md`](eval/TIME_AWARE_RETRIEVAL_PREREG.md).
+[`internal/docs/eval/TIME_AWARE_RETRIEVAL_PREREG.md`](../internal/docs/eval/TIME_AWARE_RETRIEVAL_PREREG.md).
 
 ### System One arms (`--decide`)
 

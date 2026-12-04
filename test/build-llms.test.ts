@@ -2,7 +2,7 @@ import { describe, test, expect } from "bun:test";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
-import { buildLlmsFiles } from "../scripts/build-llms";
+import { buildLlmsFiles, INTERNAL_ARTIFACT_PREFIXES, isInternalArtifactPath } from "../scripts/build-llms";
 import { SECTIONS, FULL_SIZE_BUDGET } from "../scripts/llms-config";
 
 const repoRoot = join(import.meta.dir, "..");
@@ -132,11 +132,25 @@ describe("CLAUDE.md restructure content contracts", () => {
     expect(agents).toContain("docs/TESTING.md");
   });
 
-  test("llms.txt indexes the relocated docs", () => {
+  test("llms.txt indexes the relocated docs and docs/README.md", () => {
     const { llmsTxt } = buildLlmsFiles();
+    expect(llmsTxt).toContain("docs/README.md");
     expect(llmsTxt).toContain("docs/architecture/KEY_FILES.md");
     expect(llmsTxt).toContain("docs/TESTING.md");
     expect(llmsTxt).toContain("docs/architecture/thin-client.md");
+  });
+
+  test("llms.txt and llms-full.txt exclude internal artifacts", () => {
+    const { llmsTxt, llmsFullTxt } = buildLlmsFiles();
+    for (const section of SECTIONS) {
+      for (const entry of section.entries) {
+        expect(isInternalArtifactPath(entry.path), `internal artifact in llms-config: ${entry.path}`).toBe(false);
+      }
+    }
+    for (const prefix of INTERNAL_ARTIFACT_PREFIXES) {
+      expect(llmsTxt, `internal prefix in llms.txt: ${prefix}`).not.toContain(`/${prefix}`);
+      expect(llmsFullTxt, `internal section in llms-full.txt: ${prefix}`).not.toContain(`\n## ${prefix}`);
+    }
   });
 
   test("llms-full.txt does NOT inline KEY_FILES.md (link-only; keeps the bundle lean)", () => {

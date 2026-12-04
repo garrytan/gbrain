@@ -123,5 +123,5 @@ happens to live inside a brain repo.
 ## See also
 
 - `examples/skillpack-reference/` — the live 10/10 reference pack
-- `docs/designs/SKILLPACK_REGISTRY_V1_SPEC.md` — strategic spec + decisions
+- `internal/docs/designs/SKILLPACK_REGISTRY_V1_SPEC.md` — strategic spec + decisions
 - `docs/guides/skillpacks-as-scaffolding.md` — the scaffold/reference model

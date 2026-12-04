@@ -202,7 +202,7 @@ graph signals, the full `delivered` object):
 {"query": "acme-example renewal terms", "fields": "full"}
 ```
 
-`_meta.retrieval.rows` reports `"lean"` or `"full"` for every remote call.
+`_meta.retrieval.rows` reports `"lean"` or `"full"` when `include_meta: true` is set (or for local CLI / thin clients).
 
 | Client | Rows by default | How to get full rows |
 | --- | --- | --- |
@@ -246,12 +246,9 @@ rows only fill free slots, so `limit` caps the whole result.
 
 ## Recent facts in `_meta.brain_hot_memory`
 
-Most successful tool calls carry `_meta.brain_hot_memory`: up to 10 recent
-facts from the connection's own source. For a token, that is its write source,
-the first id of its source grant. For a member token whose first source is the
-member's private source, the block holds that member's own facts. A harness
-that answers a channel or other shared session should send
-`_meta.hot_memory: "off"` with each call, on the request beside `arguments`
-or inside the arguments, so those facts can't ride into a reply other people
-read. Without it, the block is unchanged. When it appears and which facts it
-holds: [MCP_META_CHANNELS.md](../protocol/MCP_META_CHANNELS.md#brain_hot_memory-when-it-appears-and-how-to-turn-it-off).
+Remote MCP calls omit `_meta.brain_hot_memory` by default, even when a tool
+call passes `include_meta: true`. Pass request-level `_meta.include_meta: true`
+or `_meta.hot_memory: "on"` to attach up to 10
+recent facts from the connection's write source. Shared-channel harnesses can
+pin `_meta.hot_memory: "off"` (which overrides `include_meta: true`). Details:
+[MCP_META_CHANNELS.md](../protocol/MCP_META_CHANNELS.md#brain_hot_memory).
