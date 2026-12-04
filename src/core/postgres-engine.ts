@@ -5164,6 +5164,10 @@ export class PostgresEngine implements BrainEngine {
   // The admin operations' statements (engine-sql/admin-reads.ts).
   listVisiblePageSlugs(slugs: string[], sourceIds: string[] | null, policy: adminReadsImpl.PagePolicyPart) { return adminReadsImpl.listVisiblePageSlugs(this.executeRaw.bind(this), slugs, sourceIds, policy); }
   readPagesForVersionHistory(pageIds: number[]) { return adminReadsImpl.readPagesForVersionHistory(this.executeRaw.bind(this), pageIds); }
+  readVersionHistoryPageRows(spec: adminReadsImpl.VersionHistoryPageSpec) {
+    return this.withScopedReadTransaction(spec.sourceIds ? [...spec.sourceIds] : undefined, spec.sourceId, tx =>
+      adminReadsImpl.readVersionHistoryPageRows(async (query, params) => Array.from(await tx.unsafe(query, params as never, { prepare: true })) as never, spec));
+  }
   // The pinned-question reads (engine-sql/question-reads.ts).
   listQuestionCandidatePages(sourceId: string, slugs: readonly string[]) { return questionReadsImpl.listQuestionCandidatePages(this.executeRaw.bind(this), sourceId, slugs); }
   listPublishedQuestionAnswers(sourceId: string) { return questionReadsImpl.listPublishedQuestionAnswers(this.executeRaw.bind(this), sourceId); }

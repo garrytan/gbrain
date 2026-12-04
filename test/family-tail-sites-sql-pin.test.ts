@@ -417,6 +417,21 @@ const PINS: Pin[] = [
     run: e => e.readPagesForVersionHistory([4, 5]),
     sent: [{ text: 'SELECT id, slug, source_id, frontmatter FROM pages WHERE id = ANY($1::bigint[])', params: [[4, 5]] }],
   },
+  {
+    from: 'src/core/ops/admin.ts get_versions page check, sourceIds scope',
+    run: e => e.readVersionHistoryPageRows({ ids: [4, 5], slug: 'notes/a', sourceId: 'src-b', sourceIds: ['src-a'] }),
+    sent: [{ text: 'SELECT id, source_id, deleted_at IS NOT NULL AS deleted FROM pages WHERE id = ANY($1::bigint[]) OR (slug = $2 AND deleted_at IS NULL AND source_id = ANY($3::text[])) ORDER BY id', params: [[4, 5], 'notes/a', ['src-a']] }],
+  },
+  {
+    from: 'src/core/ops/admin.ts get_versions page check, sourceId scope',
+    run: e => e.readVersionHistoryPageRows({ ids: [4], slug: 'notes/a', sourceId: 'src-b', sourceIds: [] }),
+    sent: [{ text: 'SELECT id, source_id, deleted_at IS NOT NULL AS deleted FROM pages WHERE id = ANY($1::bigint[]) OR (slug = $2 AND deleted_at IS NULL AND source_id = $3) ORDER BY id', params: [[4], 'notes/a', 'src-b'] }],
+  },
+  {
+    from: 'src/core/ops/admin.ts get_versions page check, no scope',
+    run: e => e.readVersionHistoryPageRows({ ids: [4], slug: 'notes/a' }),
+    sent: [{ text: 'SELECT id, source_id, deleted_at IS NOT NULL AS deleted FROM pages WHERE id = ANY($1::bigint[]) OR (slug = $2 AND deleted_at IS NULL) ORDER BY id', params: [[4], 'notes/a'] }],
+  },
 ];
 
 test.each(PINS.map(pin => [pin.from, pin] as const))('%s keeps its Postgres text and params byte for byte', async (_from, pin) => {

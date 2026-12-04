@@ -439,7 +439,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readTopologyChange', 'readTopologyChangeDigest', 'readTransactionSettings', 'readTrigramCandidates',
   'readTrustAllowRule', 'readTrustGeneration', 'readTrustScanCeilings', 'readTrustScanCursor',
   'readUnembeddedPageSummary', 'readUnfinishedAccessMigration', 'readUntakenWaitingJobs', 'readUploadSessionByRequest',
-  'readVersionAttributions', 'readVersionContent', 'readVersionSourcePath', 'readVisibleVariantPages',
+  'readVersionAttributions', 'readVersionContent', 'readVersionHistoryPageRows', 'readVersionSourcePath', 'readVisibleVariantPages',
   'readVoiceGateHealth', 'readVolunteerUsage', 'readWaitingQueueDepths', 'readWaitingScopeState', 'readWakeDoctor',
   'readWantedMarkers', 'readWedgeSignals', 'readWhoCanReadRows', 'readWindowChunk', 'readWithdrawalAnchor',
   'readWithdrawalDiscovery', 'readWorktreeAdmission', 'readWorktreeManifest', 'readWriteAttributionNames',

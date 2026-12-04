@@ -1604,6 +1604,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'pagePrefixSamples': OOS.schemaDetect,
   'countPagesByTypeForSource': OOS.schemaDetect,
   'readPagesForVersionHistory': OOS.adminReads,
+  'readVersionHistoryPageRows': OOS.adminReads,
   // chunks
   'upsertChunks': 'chunks', 'sealChunks': 'chunks', 'getChunks': 'chunks', 'getChunkPage': 'chunks', 'getChunkWindows': 'chunks', 'countStaleChunks': 'chunks', 'sumStaleChunkChars': 'chunks',
   'setPageEmbeddingSignature': 'chunks', 'invalidateStaleSignatureEmbeddings': 'chunks',
@@ -2877,6 +2878,11 @@ export const SQL_CASES: SqlCase[] = [
  * scoping is pinned, including the search paths that open transactions.
  */
 export const EXTRA_READ_CASES: SqlCase[] = [
+  ...variants('readVersionHistoryPageRows', [
+    ['default', (e) => e.readVersionHistoryPageRows({ ids: [4, 5], slug: SLUG })],
+    ['sourceId', (e) => e.readVersionHistoryPageRows({ ids: [4, 5], slug: SLUG, sourceId: SRC })],
+    ['sourceIds', (e) => e.readVersionHistoryPageRows({ ids: [4, 5], slug: SLUG, sourceId: SRC, sourceIds: SRCS })],
+  ]),
   ...variants('searchKeyword', [
     ['fts', (e) => e.searchKeyword('alice example')],
     ['fts+sourceIds', (e) => e.searchKeyword('alice example', { sourceIds: SRCS })],

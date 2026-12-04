@@ -33,7 +33,6 @@ import { openSegmentedBody } from '../page-body/read-range.ts';
 import { segmentedReadDocument } from '../page-window/segmented.ts';
 import { getVersionsKnownAsOf, KNOWN_AS_OF_PARAM, VERSIONS_DIFF_PARAM } from './known-as-of.ts';
 import type { GetVersionsOpts, PageVersionRows } from '../page-state/version-types.ts';
-import { scopedRawRead } from './scoped-raw-read.ts';
 import { STATS_BY_PARAMS, statsBy, wantsStatsBy } from './stats-by.ts';
 
 // --- Admin ---
@@ -235,28 +234,15 @@ async function versionsThroughAlias<B extends boolean = true>(ctx: OperationCont
   if (hideDeleted && rows.length > 0) {
     const ids = [...new Set(rows.map(r => r.page_id).filter(id => id != null).map(String))];
     if (ids.length > 0) {
-      const scopeParams: unknown[] = [ids, slug];
-      const scopeSql = opts.sourceIds && opts.sourceIds.length > 0
-        ? (scopeParams.push(opts.sourceIds), 'AND source_id = ANY($3::text[])')
-        : opts.sourceId ? (scopeParams.push(opts.sourceId), 'AND source_id = $3') : '';
-      const pageRows = await scopedRawRead<{ id: number | string | null; source_id: string | null; deleted_at: unknown; present: boolean }>(
-        ctx.engine,
-        opts,
-        `SELECT id, source_id, deleted_at, TRUE AS present FROM pages WHERE id = ANY($1::bigint[]) OR (slug = $2 AND deleted_at IS NULL ${scopeSql})
-         UNION ALL
-         SELECT NULL::bigint, NULL::text, NULL::timestamptz, FALSE AS present`,
-        scopeParams,
-      );
-      if (pageRows.length > 0) {
-        const liveRows = pageRows.filter(r => r.present && r.deleted_at == null && r.id != null && r.source_id != null);
-        const liveIds = new Set(liveRows.map(r => String(r.id)));
-        if (rows.some(r => r.page_id != null && !liveIds.has(String(r.page_id)))) {
-          const liveSources = [...new Set(liveRows.map(r => r.source_id as string))];
-          rows = liveSources.length > 0
-            ? (await ctx.engine.getVersions<B>(slug, { ...opts, sourceId: undefined, sourceIds: liveSources }))
-                .filter(r => r.page_id != null && liveIds.has(String(r.page_id))) as unknown as PageVersionRows<B>
-            : [] as unknown as PageVersionRows<B>;
-        }
+      const pageRows = await ctx.engine.readVersionHistoryPageRows({ ids: ids.map(Number), slug, sourceId: opts.sourceId, sourceIds: opts.sourceIds });
+      const liveRows = pageRows.filter(r => !r.deleted);
+      const liveIds = new Set(liveRows.map(r => String(r.id)));
+      if (rows.some(r => r.page_id != null && !liveIds.has(String(r.page_id)))) {
+        const liveSources = [...new Set(liveRows.map(r => r.source_id))];
+        rows = liveSources.length > 0
+          ? (await ctx.engine.getVersions<B>(slug, { ...opts, sourceId: undefined, sourceIds: liveSources }))
+              .filter(r => r.page_id != null && liveIds.has(String(r.page_id))) as unknown as PageVersionRows<B>
+          : [] as unknown as PageVersionRows<B>;
       }
     }
   }

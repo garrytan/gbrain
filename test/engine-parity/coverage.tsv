@@ -6,7 +6,7 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 2578/2615
+# covered: 2579/2616
 # lifecycle: 21/22
 # pages: 153/155
 # search: 8/8
@@ -28,7 +28,7 @@
 # facts: 42/42
 # segmented_body: 47/47
 # versions: 18/18
-# stats_ingest: 12/12
+# stats_ingest: 13/13
 # sync_aliases: 10/10
 # config: 7/7
 # import_guards: 13/13
@@ -151,13 +151,13 @@ getPage	pages	yes	333	yes	yes	yes	serves
 readPageSnapshot	pages	yes	153	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	12	no	yes	yes	serves
 lockPageKeys	pages	yes	17	no	yes	yes	serves
-putPage	pages	yes	1563	yes	yes	yes	serves
+putPage	pages	yes	1564	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	60	yes	yes	yes	serves
 deletePages	pages	yes	11	yes	yes	yes	serves
 resolveSlugsByPaths	pages	yes	2	yes	yes	yes	serves
-softDeletePage	pages	yes	382	yes	yes	yes	serves
+softDeletePage	pages	yes	383	yes	yes	yes	serves
 softDeletePages	pages	yes	11	yes	yes	yes	serves
 restorePage	pages	yes	22	yes	yes	yes	serves
 purgeDeletedPages	pages	yes	15	no	yes	yes	serves
@@ -523,7 +523,7 @@ upsertCliFileRow	raw_files	yes	7	no	yes	yes	serves
 upsertRawFileRow	raw_files	yes	3	no	yes	yes	serves
 upsertSyncFileRow	raw_files	yes	2	no	yes	yes	serves
 sourceIdExists	raw_files	yes	2	no	yes	yes	serves
-readPageIdInSource	raw_files	yes	19	no	yes	yes	serves
+readPageIdInSource	raw_files	yes	20	no	yes	yes	serves
 readFileOwner	raw_files	yes	3	no	yes	yes	serves
 claimFilePage	raw_files	yes	2	no	yes	yes	serves
 upsertOpFileRow	raw_files	yes	4	no	yes	yes	serves
@@ -794,6 +794,7 @@ getHealth	stats_ingest	yes	7	yes	yes	yes	serves
 pingStore	stats_ingest	yes	4	no	yes	yes	serves
 listVisiblePageSlugs	stats_ingest	yes	1	no	yes	yes	serves
 readPagesForVersionHistory	stats_ingest	yes	2	no	yes	yes	serves
+readVersionHistoryPageRows	stats_ingest	yes	1	no	yes	yes	serves
 logIngest	stats_ingest	yes	10	no	yes	yes	serves
 getIngestLog	stats_ingest	yes	2	no	yes	yes	serves
 updateSlug	sync_aliases	yes	58	no	yes	yes	serves

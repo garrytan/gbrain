@@ -3963,6 +3963,8 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   listVisiblePageSlugs(slugs: string[], sourceIds: string[] | null, policy: AdminReadsSql.PagePolicyPart): Promise<string[]>;
   /** The live pages with these ids: slug, source and frontmatter, for the version history. Reads pages. */
   readPagesForVersionHistory(pageIds: number[]): Promise<AdminReadsSql.VersionPageRow[]>;
+  /** Every page whose id is listed (deleted or not) and every live page at `slug` in the source scope (`sourceIds` when not empty, else `sourceId`, else every source), by id: id, source and soft-deleted flag. Under Postgres RLS source-scope binding it binds that scope. Reads pages. */
+  readVersionHistoryPageRows(spec: AdminReadsSql.VersionHistoryPageSpec): Promise<AdminReadsSql.VersionHistoryPageRow[]>;
 
   // Ingest log
   logIngest(entry: IngestLogInput): Promise<void>;
