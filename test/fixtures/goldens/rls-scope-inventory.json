@@ -6855,6 +6855,17 @@
         ],
         "flagOnScopes": []
       },
+      "readLocalWriterRow#update": {
+        "flagOffLanes": [
+          "tx"
+        ],
+        "flagOffOpensTransaction": true,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "tx"
+        ],
+        "flagOnScopes": []
+      },
       "readManagedModeRows#default": {
         "flagOffLanes": [
           "pool"

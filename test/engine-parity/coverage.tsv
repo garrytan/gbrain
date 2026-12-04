@@ -817,9 +817,9 @@ readStoredConfigValue	config	yes	6	no	yes	yes	serves
 readManagedModeRows	import_guards	yes	2	no	yes	yes	serves
 getSourceStrictness	import_guards	yes	3	no	yes	yes	serves
 readPersistenceBrainId	import_guards	yes	34	no	yes	yes	serves
-readLocalWriterRow	import_guards	yes	13	no	yes	yes	serves
-listLocalWriters	import_guards	yes	1	no	yes	yes	serves
-insertLocalWriterRow	import_guards	yes	14	no	yes	yes	serves
+readLocalWriterRow	import_guards	yes	17	no	yes	yes	serves
+listLocalWriters	import_guards	yes	5	no	yes	yes	serves
+insertLocalWriterRow	import_guards	yes	18	no	yes	yes	serves
 readTransactionSettings	import_guards	yes	17	no	yes	yes	serves
 applyTransactionSettings	import_guards	yes	125	no	yes	yes	serves
 beginSnapshotRead	import_guards	yes	4	no	yes	yes	serves
@@ -2491,7 +2491,7 @@ readMigrationPageColumns	engine_migration	yes	2	no	yes	yes	serves
 listManualLinkTransitions	engine_migration	yes	4	no	yes	yes	serves
 countLiveTimelineEntries	engine_migration	yes	2	no	yes	yes	serves
 readMigrationRederiveState	engine_migration	yes	1	no	yes	yes	serves
-revokeLocalWriterRow	access_grants	yes	3	no	yes	yes	serves
+revokeLocalWriterRow	access_grants	yes	4	no	yes	yes	serves
 readOAuthClientReceiptGrant	access_grants	yes	1	no	yes	yes	serves
 readAccessTokenReceiptGrant	access_grants	yes	1	no	yes	yes	serves
 readOAuthClientMemberGrant	access_grants	yes	1	no	yes	yes	serves

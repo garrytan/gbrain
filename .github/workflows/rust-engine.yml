@@ -1225,6 +1225,24 @@ jobs:
           set -euo pipefail
           bash scripts/run-with-receipt.sh rust-local-writer-admin local-writer-admin -- bun test --timeout=200000 test/engine-parity/local-writer-admin.test.ts
           bun scripts/require-executed-tests.ts "$RUNNER_TEMP/receipts" rust-local-writer-admin
+      # register --replace on all three engines: the CLI rotates the credential (new row active, old row revoked, the
+      # files published) with the same output as PGLite and no secret printed; a replacement whose minted id is taken
+      # refuses permission_denied and changes nothing; and on PostgreSQL the rotation's FOR UPDATE read makes a second
+      # rotation wait where two FOR SHARE reads deadlock. Its own receipt lane, checked in the same step.
+      - name: Local writer replace on PGLite, PostgreSQL and Rust
+        timeout-minutes: 10
+        shell: bash
+        env:
+          GBRAIN_TEST_RUST_ARM: '1'
+          GBRAIN_TEST_RUST_ADDON_REQUIRED: '1'
+          GBRAIN_TEST_REQUIRE_ALL_ENGINES: '1'
+          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/gbrain_test
+          GBRAIN_TEST_ALLOW_DATABASE_URL: '1'
+        run: |
+          set -euo pipefail
+          bash scripts/run-with-receipt.sh rust-local-writer-rotate local-writer-rotate -- bun test --timeout=200000 test/engine-parity/local-writer-rotate.test.ts
+          bun scripts/require-executed-tests.ts "$RUNNER_TEMP/receipts" rust-local-writer-rotate
       # Vector scores on all three engines: PGLite and Rust give the same float, and this runner's pgvector build (an
       # FMA clone that sums 8 lanes) stays within 1e-6 of it; the log line says how many scores are equal. The parity
       # job above has no database, so the Postgres arm runs here. Its own receipt lane, checked in the same step.
