@@ -102,7 +102,7 @@ function writeDump(dump: string[]): void {
 }
 
 function walkthrough(): Step[] {
-  const guide = readFileSync(join(REPO, 'docs', 'guides', 'repair.md'), 'utf8');
+  const guide = readFileSync(join(REPO, 'docs', 'reference', 'repair-runbook.md'), 'utf8');
   const start = guide.indexOf('<a id="fences"></a>');
   const section = guide.slice(start, guide.indexOf('\n## ', start));
   const steps: Step[] = [];

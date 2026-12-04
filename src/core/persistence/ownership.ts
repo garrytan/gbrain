@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { realpathSync, statSync } from 'node:fs';
-import { isAbsolute, relative, resolve, sep } from 'node:path';
+import { isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { pipelined } from '../page-state/transactions.ts';
 import type { BrainEngine } from '../engine.ts';
 import { OperationError, opError } from '../ops/contract.ts';
@@ -19,7 +19,7 @@ import { acquireShared, deferToLease, exclusiveAcquired, foreignWaiterAhead, joi
 import { managedFilesystemDatastorePath, refreshManagedFilesystemRoots } from './filesystem-guard.ts';
 import { assertPhysicalRoot, claimPhysicalRoot, preparePhysicalRootTransfer, readPhysicalRootReservation, restampPhysicalRoot } from './physical-root.ts';
 import { assertPhysicalRootReservation, isNewDeviceDirectoryMessage, readPhysicalRootStamp, relocatedRootTransferFix } from './physical-root-record.ts';
-import { nativeFilesystemPath } from './root-registry.ts';
+import { checkoutGitMetadata, nativeFilesystemPath } from './root-registry.ts';
 import { assertWriterAdminState } from './admin-intent.ts';
 import { readGraduationRow } from './graduation-schema.ts';
 import { checkoutGitMissingError, ownerMarkerMissingError, ownershipReservationMissingError } from './owner-marker.ts';
@@ -113,8 +113,12 @@ export async function claimWorktree(engine: BrainEngine, sourceId: string, path:
     throw new OperationError('storage_error', 'Configured canonical source root is unavailable or is not a directory.',
       'Restore access to the configured source directory before retrying.');
   }
-  let root = sourceRoot;
-  try { root = realpathSync(discoverGitRoot(root)); } catch { /* ordinary directory source */ }
+  let root = checkoutGitMetadata(sourceRoot) ? (() => { try { return realpathSync(discoverGitRoot(sourceRoot)); } catch { return sourceRoot; } })() : sourceRoot;
+  const existingBinding = await getWorktreeBinding(engine, sourceId, hostId);
+  if (existingBinding?.local_path && containsPath(existingBinding.local_path, root)
+    && nativeFilesystemPath(join(existingBinding.local_path, existingBinding.relative_path)) === nativeFilesystemPath(sourceRoot)) {
+    root = existingBinding.local_path;
+  }
   // Probe the native capability before recording ownership. Stable lock lives
   // outside any source directory, so reclone cannot produce a second inode.
   // A wedged reservation is repaired in one claim-store transaction, so every engine reads its brain and worktree facts.
@@ -136,10 +140,12 @@ export async function claimWorktree(engine: BrainEngine, sourceId: string, path:
       { fix: readFix('Lists the registered sources with their archived state, read-only.', { argv: ['gbrain', 'sources', 'list', '--json'] }) });
     const current = await store.binding(sourceId, hostId);
     if (current) {
-      if (current.source_incarnation !== source.incarnation || current.owner_host_id !== hostId || current.local_path !== root) {
+      const sameRoot = current.local_path === root || (!!current.local_path && containsPath(current.local_path, root)
+        && nativeFilesystemPath(join(current.local_path, current.relative_path)) === nativeFilesystemPath(sourceRoot));
+      if (current.source_incarnation !== source.incarnation || current.owner_host_id !== hostId || !sameRoot) {
         throw new OperationError('writer_transfer_required', 'This source already has an owner or a different binding.', 'Use a verified source writer transfer.');
       }
-      assertPhysicalRoot(root, { worktreeId: current.worktree_id, coordinationPath: current.coordination_path });
+      assertPhysicalRoot(current.local_path ?? root, { worktreeId: current.worktree_id, coordinationPath: current.coordination_path });
       await refreshManagedFilesystemRoots(tx, managedFilesystemDatastorePath(engine));
       return;
     }

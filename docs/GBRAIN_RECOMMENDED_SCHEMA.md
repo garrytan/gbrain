@@ -789,7 +789,7 @@ Posts to the Emails notification channel:
 > From: David Park, GP at Ridgeline Ventures
 > He's reaching out about co-investing in NovaTech's Series A. Ridgeline focuses on enterprise SaaS.
 > NovaTech is already in the brain — you met their founder in February.
-> [Open in Gmail](link)
+> Open in Gmail (deep link)
 
 **The email monitor didn't just triage — it grew the brain by two pages** (one person, one company) and cross-linked them to an existing entity.
 

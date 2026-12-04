@@ -84,13 +84,13 @@ temporal state, a different field, and the `status` input filter is unchanged.
 ## What the agent gets
 
 `entity {names: ["Acme Example"]}` returns, for the found page (and for each
-identity sibling, side by side):
+identity sibling, side by side; remote MCP adds `include_meta: true` to `next.arguments`, omitted locally):
 
 ```json
 {
   "name": "Acme Example", "found": true, "slug": "accounts/acme-example",
   "referenced_by_count": 14,
-  "next": { "tool": "entity", "arguments": { "name": "accounts/acme-example" } },
+  "next": { "tool": "entity", "arguments": { "name": "accounts/acme-example", "include_meta": true } },
   "records": [
     { "canonical_type": "amendment", "total": 2, "rows": [
       { "slug": "contracts/acme-example-msa-amendment-2", "title": "Acme Example MSA amendment 2",

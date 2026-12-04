@@ -12,7 +12,7 @@
  * existing imports keep working.
  */
 
-import type { Operation } from '../core/operations.ts';
+import type { Operation, ParamDef } from '../core/operations.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import type { GBrainConfig } from '../core/config.ts';
 import { suggestNearest } from '../core/levenshtein.ts';
@@ -24,6 +24,28 @@ import type { Action } from '../core/agent-output.ts';
 /** One validation failure: the message (never echoes the caller's value) and the param it names. */
 export interface ParamValidationFailure { message: string; param: string }
 
+function matchesParamBranch(def: ParamDef, val: unknown): boolean {
+  if (def.anyOf?.length) return def.anyOf.some(branch => matchesParamBranch(branch, val));
+  if (def.type === 'string') return typeof val === 'string' && (!def.enum || def.enum.includes(val));
+  if (def.type === 'number') return typeof val === 'number';
+  if (def.type === 'integer') return Number.isInteger(val);
+  if (def.type === 'boolean') return typeof val === 'boolean';
+  if (def.type === 'object') return typeof val === 'object' && val !== null && !Array.isArray(val);
+  if (def.type === 'array') {
+    if (!Array.isArray(val)) return false;
+    return !def.items || val.every(item => item !== null && item !== undefined && matchesParamBranch(def.items!, item));
+  }
+  return false;
+}
+
+function describeAnyOf(branches: readonly ParamDef[]): string {
+  return branches.map(b =>
+    b.type === 'array' && b.items ? `an array of ${b.items.type}s`
+      : b.type === 'integer' ? 'a whole number'
+        : `${/^[aeiou]/i.test(b.type) ? 'an' : 'a'} ${b.type}`,
+  ).join(' or ');
+}
+
 /** Validate required params exist and have the expected type. Returns the first failure, or null. */
 export function findInvalidParam(op: Operation, params: Record<string, unknown>): ParamValidationFailure | null {
   for (const [key, def] of Object.entries(op.params)) {
@@ -33,6 +55,10 @@ export function findInvalidParam(op: Operation, params: Record<string, unknown>)
     }
     if (params[key] !== undefined && params[key] !== null) {
       const val = params[key];
+      if (def.anyOf?.length) {
+        if (!matchesParamBranch(def, val)) return fail(`Parameter "${key}" must be ${describeAnyOf(def.anyOf)}`);
+        continue;
+      }
       const expected = def.type;
       if (expected === 'string' && typeof val !== 'string') return fail(`Parameter "${key}" must be a string`);
       if (expected === 'number' && typeof val !== 'number') return fail(`Parameter "${key}" must be a number`);
@@ -95,9 +121,11 @@ function retryWithValidParam(op: Operation, failure: ParamValidationFailure, par
   const args: Record<string, unknown> = {};
   for (const [key, val] of Object.entries(params)) {
     if (key === failure.param || !(key in op.params)) continue;
+    if (val === undefined || val === null) continue;
     const scalar = typeof val === 'number' || typeof val === 'boolean' || (typeof val === 'string' && val.length <= 200);
-    if (scalar) args[key] = val;
-    else if (op.params[key]?.required) return undefined;
+    const stringList = Array.isArray(val) && val.length <= 20 && val.every(x => typeof x === 'string' && x.length <= 200);
+    if (scalar || stringList) args[key] = val;
+    else if (op.params[key]?.required || (Array.isArray(val) && val.length > 0)) return undefined;
   }
   args[failure.param] = value;
   return {
@@ -162,7 +190,7 @@ export function normalizeOptionalParams(op: Operation, params: Record<string, un
  */
 function isAbsentValue(op: Operation, def: Operation['params'][string], val: unknown): boolean {
   if (val === null) return true;
-  if (val === '') return def.type === 'string';
+  if (val === '') return def.type === 'string' || (def.anyOf?.some(b => b.type === 'string') ?? false);
   if (val === 0) return (def.minimum ?? 0) > 0 || (def.exclusiveMinimum ?? -1) >= 0;
   if (val === false) return def.actsWhenTrue === true;
   if (Array.isArray(val)) return val.length === 0 && (def.minItems ?? 0) >= 1;

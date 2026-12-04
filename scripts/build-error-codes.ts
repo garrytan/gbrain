@@ -1,25 +1,38 @@
 #!/usr/bin/env bun
 /**
- * Generate docs/guides/error-codes.md from the error code registry
- * (src/core/error-registry.ts) — agent contract v1, A2.
- *   bun run build:error-codes          write the guide
- *   bun run build:error-codes --check  exit 1 when the committed guide is stale
+ * Generate docs/guides/error-codes.md (short user guide) and
+ * docs/reference/error-codes-catalog.md (full reference catalog) from the error
+ * code registry (src/core/error-registry.ts) — agent contract v1, A2.
+ *   bun run build:error-codes          write both docs
+ *   bun run build:error-codes --check  exit 1 when either committed doc is stale
  */
-import { readFileSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
-import { renderErrorCodesMarkdown } from '../src/core/error-docs.ts';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { renderErrorCodesCatalogMarkdown, renderErrorCodesMarkdown } from '../src/core/error-docs.ts';
 
-const path = join(import.meta.dir, '..', 'docs', 'guides', 'error-codes.md');
-const fresh = renderErrorCodesMarkdown();
+const ROOT = join(import.meta.dir, '..');
+const OUTPUTS: Array<{ rel: string; render: () => string }> = [
+  { rel: 'docs/guides/error-codes.md', render: renderErrorCodesMarkdown },
+  { rel: 'docs/reference/error-codes-catalog.md', render: renderErrorCodesCatalogMarkdown },
+];
+
 if (process.argv.includes('--check')) {
-  let current = '';
-  try { current = readFileSync(path, 'utf8'); } catch { /* missing */ }
-  if (current !== fresh) {
-    console.error('docs/guides/error-codes.md is stale. Run: bun run build:error-codes');
+  const stale: string[] = [];
+  for (const { rel, render } of OUTPUTS) {
+    let current = '';
+    try { current = readFileSync(join(ROOT, rel), 'utf8'); } catch { /* missing */ }
+    if (current !== render()) stale.push(rel);
+  }
+  if (stale.length) {
+    console.error(`${stale.join(', ')} is stale. Run: bun run build:error-codes`);
     process.exit(1);
   }
-  console.log('error-codes.md: up to date');
+  console.log('error-codes docs: up to date');
 } else {
-  writeFileSync(path, fresh);
-  console.log(`wrote ${path}`);
+  for (const { rel, render } of OUTPUTS) {
+    const abs = join(ROOT, rel);
+    mkdirSync(dirname(abs), { recursive: true });
+    writeFileSync(abs, render());
+    console.log(`wrote ${abs}`);
+  }
 }

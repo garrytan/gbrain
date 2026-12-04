@@ -207,9 +207,11 @@ describe('critical-path accounting', () => {
     expect(t.overlapped_ms!.keyword_arm).toBeLessThan(2 * DELAY - 20);
   });
 
-  test('timings stay out of MCP content blocks and ride _meta.retrieval', async () => {
+  test('timings stay out of MCP content blocks, omit by default on lean MCP, and ride _meta.retrieval with include_meta: true', async () => {
     withEmbeddings();
-    const res = await dispatchToolCall(engine as never, 'search', { query: 'widget roadmap' }, { remote: true, transport: 'stdio', sourceId: 'default' });
+    const lean = await dispatchToolCall(engine as never, 'search', { query: 'widget roadmap' }, { remote: true, transport: 'stdio', sourceId: 'default' });
+    expect((lean._meta?.retrieval as Record<string, unknown> | undefined)?.timings).toBeUndefined();
+    const res = await dispatchToolCall(engine as never, 'search', { query: 'widget roadmap', include_meta: true }, { remote: true, transport: 'stdio', sourceId: 'default' });
     const timings = (res._meta?.retrieval as Record<string, unknown> | undefined)?.timings as SearchTimingsMeta;
     expectTimings(timings);
     const content = JSON.stringify(res.content);
