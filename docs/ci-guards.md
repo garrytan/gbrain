@@ -165,6 +165,45 @@ A check after other statements, inside a nested function, on a shadowing name
 or through a cast (`kind as never`) does not exempt a switch. Baseline
 `scripts/engine-kind-branches-baseline.tsv`, same rules as above.
 
+### Rust raw reads
+
+`scripts/check-rust-raw-reads.ts` (`bun run check:rust-raw-reads`, in `bun run
+verify`) keeps new raw SQL off the paths a Rust brain runs. A Rust brain refuses
+every raw-SQL entry point with `engine_capability_missing` (`raw_sql`), so a
+`gbrain sources add`, a get, a search or a query that reads through one fails
+there. The raw-SQL ratchet above accepts a raised row with any note and so
+cannot stop that. This guard parses the Rust-served surface (`src/core/ops/`,
+`src/core/search/`, `src/core/operations.ts`, `src/mcp/`, the
+`src/commands/{sources,sync,import,search,query,get,serve,init}*.ts` files and the
+`src/core/{page,sync,import,duplicate-import,source,search}*.ts` files; never the
+engine files the raw-SQL ratchet skips) and fails on every call to a raw entry
+point: `executeRaw`, `executeRawDirect`, `executeRawJsonb`, `scopedRawRead`, and
+each member the Rust member table (`src/core/rust-engine/members/`) classes
+`raw_sql`. Imports are not followed, because nearly every module is reachable
+from every command; the surface list is the boundary, and a new directory on a
+Rust-served path is added to `SURFACE` in the script.
+
+A call passes when its enclosing named function either
+
+- tests a capability or engine kind (`servesRawSql`, `requireRawSql`,
+  `lacksRawSql`, `hasCapability`, `engine.kind === '...'`); a rethrow of the
+  refusal (`rethrowCapabilityRefusal`) is not a test, because it hands the
+  refusal to the user, or
+- tests that a typed Rust member is present (`if (engine.readFoo)`,
+  `typeof engine.readFoo === 'function'`, `engine.readFoo?.()`) and so reaches the
+  raw call only on an engine without it.
+
+A call also passes when `scripts/rust-raw-reads-baseline.tsv` holds a row for it:
+`path`, `function`, `callee`, `count`, `kind`, `reason`. The kind says what the
+reason claims: `refusal-handled` and `sql-only` cite `src/file.ts:LINE` and the
+guard checks that line holds a capability test, a catch or an engine-kind test;
+`refuse-ok` says why a Rust brain may refuse; `known-gap` names a path a Rust
+brain should serve and cannot yet, and leaves with the typed member that serves
+it. A row with a placeholder or empty reason fails, and so does a row whose call
+is gone or fewer. The fix for a new call is a typed `BrainEngine` member (SQL in
+`src/core/engine-sql/<domain>.ts`, Rust arm in
+`src/core/rust-engine/store-members/`), not a row. `--print` lists the sites.
+
 ### Silent read-catches
 
 `scripts/check-silent-read-catches.ts` (`bun run check:silent-read-catches`, in

@@ -1,0 +1,71 @@
+/**
+ * scripts/check-rust-raw-reads.ts: a raw-SQL call on the Rust-served surface needs a typed member, a capability
+ * test, or a baseline row with a real reason. Fixture trees live under test/fixtures/guards/check-rust-raw-reads.ts
+ * (the guard self-test in `bun run verify` runs the same trees).
+ */
+import { describe, expect, test } from 'bun:test';
+import { spawnSync } from 'node:child_process';
+import { join, resolve } from 'node:path';
+
+const REPO = resolve(import.meta.dir, '..', '..');
+const GUARD = join(REPO, 'scripts', 'check-rust-raw-reads.ts');
+const FIXTURES = join(REPO, 'test', 'fixtures', 'guards', 'check-rust-raw-reads.ts');
+
+function run(root: string, args: string[] = []) {
+  const r = spawnSync('bun', [GUARD, ...args], { encoding: 'utf8', env: { ...process.env, GBRAIN_GUARD_ROOT: root } });
+  return { code: r.status, out: `${r.stdout}\n${r.stderr}` };
+}
+
+describe('check-rust-raw-reads.ts', () => {
+  test('a new raw read with no row fails, naming file:line and how to fix it', () => {
+    const r = run(join(FIXTURES, 'bad'));
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('src/core/ops/new-read.ts:2 readNames() calls executeRaw');
+    expect(r.out).toContain('read through a typed BrainEngine member');
+    expect(r.out).toContain('scripts/rust-raw-reads-baseline.tsv');
+  });
+
+  test('a rethrow of the refusal is not an answer: the duplicate-import shape that broke `sources add` fails', () => {
+    const r = run(join(FIXTURES, 'bad-rethrow'));
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('src/core/duplicate-import-check.ts:5 findPrior() calls executeRaw');
+  });
+
+  test('typed member path, capability test, and explained rows pass; engine files, forwarders and other areas are not counted', () => {
+    const r = run(join(FIXTURES, 'good'));
+    expect(r.code).toBe(0);
+    expect(r.out).toContain('4 raw call(s)');
+    expect(r.out).toContain('4 baseline row(s)');
+    expect(r.out).toContain('1 known-gap');
+  });
+
+  test('a stale row (the call is gone) fails', () => {
+    const r = run(join(FIXTURES, 'bad-stale'));
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('scripts/rust-raw-reads-baseline.tsv:2 stale row: src/core/ops/gone.ts readGone()');
+  });
+
+  test('a placeholder reason fails as an unexplained row', () => {
+    const r = run(join(FIXTURES, 'bad-unexplained'));
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('unexplained row');
+  });
+
+  test('a refusal-handled row must cite a line that handles the refusal', () => {
+    const r = run(join(FIXTURES, 'bad-cite'));
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('reason does not hold: src/core/ops/new-read.ts:1');
+  });
+
+  test('--print lists the unexplained-or-not sites as file:line, function, callee', () => {
+    const r = run(join(FIXTURES, 'bad'), ['--print']);
+    expect(r.code).toBe(0);
+    expect(r.out).toContain('src/core/ops/new-read.ts:2\treadNames\texecuteRaw');
+  });
+
+  test('the repository tree passes with its committed baseline', () => {
+    const r = run(REPO);
+    expect(r.out).toContain('check-rust-raw-reads: ok');
+    expect(r.code).toBe(0);
+  });
+});

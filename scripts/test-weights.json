@@ -4698,6 +4698,7 @@
   "test/scripts/release-gate.test.ts": 10,
   "test/scripts/release-restamp.test.ts": 17898,
   "test/scripts/render-coverage-summary.test.ts": 143,
+  "test/scripts/rust-raw-reads.test.ts": 3300,
   "test/scripts/require-executed-tests.test.ts": 1497,
   "test/scripts/run-heavy.test.ts": 74,
   "test/scripts/run-serial-pool.test.ts": 8227,
