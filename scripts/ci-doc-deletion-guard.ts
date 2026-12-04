@@ -130,7 +130,7 @@ export function classifyGuardedPath(rawPath: string): DocCategory | null {
   const path = rawPath.replace(/^\.\//, '');
   if (path.toUpperCase() === 'CHANGELOG.MD') return 'changelog';
   if (/^[^/]+\.md$/i.test(path)) return 'root-doc';
-  if (/^docs\/.*\.md$/i.test(path)) return 'docs';
+  if (/^docs\/[\s\S]*\.md$/i.test(path)) return 'docs';
   return null;
 }
 
@@ -323,12 +323,17 @@ export function evaluateStats(
 
   const hitsHeavySharePool = heavilyNetDeleted >= thresholds.totalDocsMinNetDeletedLines;
   const hitsAbsoluteCap = totalShrunkDocsNetDeleted >= thresholds.totalDocsAbsoluteNetDeletedLines;
+  const heavySingleAlreadyFlagged =
+    hitsHeavySharePool &&
+    heavilyShrunk.length === 1 &&
+    flaggedDocPaths.has(heavilyShrunk[0]!.oldPath);
+  const useHeavyPool = hitsHeavySharePool && !heavySingleAlreadyFlagged;
 
-  if (hitsHeavySharePool || hitsAbsoluteCap) {
-    const pool = hitsHeavySharePool ? heavilyShrunk : shrunkDocs;
-    const poolOldLines = hitsHeavySharePool ? heavilyOldLines : totalShrunkDocsOldLines;
-    const poolNetDeleted = hitsHeavySharePool ? heavilyNetDeleted : totalShrunkDocsNetDeleted;
-    const poolShare = hitsHeavySharePool ? heavilyShare : totalShrunkDocsShare;
+  if (useHeavyPool || hitsAbsoluteCap) {
+    const pool = useHeavyPool ? heavilyShrunk : shrunkDocs;
+    const poolOldLines = useHeavyPool ? heavilyOldLines : totalShrunkDocsOldLines;
+    const poolNetDeleted = useHeavyPool ? heavilyNetDeleted : totalShrunkDocsNetDeleted;
+    const poolShare = useHeavyPool ? heavilyShare : totalShrunkDocsShare;
     const alreadySingleFlagged = pool.length === 1 && flaggedDocPaths.has(pool[0]!.oldPath);
 
     if (!alreadySingleFlagged) {
@@ -340,7 +345,7 @@ export function evaluateStats(
         .map((file) => file.oldPath)
         .join(', ');
       const more = pool.length > 5 ? `, +${pool.length - 5} more` : '';
-      const ruleDetail = hitsHeavySharePool
+      const ruleDetail = useHeavyPool
         ? `>=${thresholds.totalDocsMinNetDeletedLines} net lines across docs losing >=${limitPct}% each`
         : `>=${thresholds.totalDocsAbsoluteNetDeletedLines} total net doc lines deleted`;
       violations.push({
@@ -376,8 +381,13 @@ function gitRun(cwd: string, args: string[], maxBuffer = 64 * 1024 * 1024): { ok
   return { ok: r.status === 0, out: r.stdout ?? '', err };
 }
 
+function isSafeGitRef(ref: string): boolean {
+  return ref.length > 0 && !ref.startsWith('-') && !/[\0\r\n\s]/.test(ref);
+}
+
 function resolveRefSha(cwd: string, ref: string): string | null {
-  const r = gitRun(cwd, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]);
+  if (!isSafeGitRef(ref)) return null;
+  const r = gitRun(cwd, ['rev-parse', '--verify', '--quiet', '--end-of-options', `${ref}^{commit}`]);
   return r.ok ? r.out.trim() : null;
 }
 
@@ -413,19 +423,40 @@ export function resolveDiffRange(
   if (!headSha) return { ok: false, error: 'Cannot resolve HEAD commit.' };
 
   if (prHeadSha) {
+    if (!isSafeGitRef(prHeadSha)) {
+      return { ok: false, error: `Invalid PR head ref "${prHeadSha}".` };
+    }
+    const expectedHeadSha = resolveRefSha(cwd, prHeadSha) ?? prHeadSha.toLowerCase();
     const p1 = resolveRefSha(cwd, 'HEAD^1');
     const p2 = resolveRefSha(cwd, 'HEAD^2');
-    if (p1 && p2 && headSha !== prHeadSha && p2 === prHeadSha) {
+    if (p1 && p2 && headSha !== expectedHeadSha && p2 === expectedHeadSha) {
       return { ok: true, range: { base: p1, head: headSha, source: 'pr-merge-commit' } };
+    }
+    if (headSha !== expectedHeadSha) {
+      return {
+        ok: false,
+        error: `Checked-out HEAD (${headSha.slice(0, 12)}) does not match PR head SHA (${expectedHeadSha.slice(0, 12)}) or its merge commit.`,
+      };
     }
   }
 
   const baseCandidate = prBaseSha || (prBaseRef ? `origin/${prBaseRef}` : 'origin/master');
   const remoteRef = prBaseSha || prBaseRef || 'master';
+  if (!isSafeGitRef(remoteRef)) {
+    return { ok: false, error: `Invalid base ref "${remoteRef}".` };
+  }
   let baseSha = resolveRefSha(cwd, baseCandidate);
   if (!baseSha) {
-    gitRun(cwd, ['fetch', '--no-tags', '--depth=1', 'origin', remoteRef]);
-    baseSha = resolveRefSha(cwd, baseCandidate) ?? resolveRefSha(cwd, 'FETCH_HEAD');
+    const fetched = gitRun(cwd, ['fetch', '--no-tags', '--depth=1', '--', 'origin', remoteRef]);
+    if (!fetched.ok) {
+      return {
+        ok: false,
+        error: `Failed to fetch base ref "${remoteRef}" from origin: ${fetched.err || 'git fetch failed'}.`,
+      };
+    }
+    baseSha = prBaseSha
+      ? resolveRefSha(cwd, prBaseSha)
+      : (resolveRefSha(cwd, baseCandidate) ?? resolveRefSha(cwd, 'FETCH_HEAD'));
   }
   if (!baseSha) {
     return {
@@ -439,7 +470,7 @@ export function resolveDiffRange(
     const isShallow = gitRun(cwd, ['rev-parse', '--is-shallow-repository']);
     if (isShallow.ok && isShallow.out.trim() === 'true') {
       for (let attempt = 0; attempt < 5 && !mb.ok; attempt++) {
-        const deepen = gitRun(cwd, ['fetch', '--no-tags', '--deepen=100', 'origin', remoteRef, headSha]);
+        const deepen = gitRun(cwd, ['fetch', '--no-tags', '--deepen=100', '--', 'origin', remoteRef, headSha]);
         if (!deepen.ok) {
           const fallback = gitRun(cwd, ['fetch', '--no-tags', '--deepen=100', 'origin']);
           if (!fallback.ok) break;
@@ -464,7 +495,7 @@ export function resolveDiffRange(
 export function collectGuardedStats(cwd: string, range: DiffRange): GuardedFileStat[] {
   const diff = gitRun(
     cwd,
-    ['-c', 'diff.renameLimit=5000', 'diff', '--numstat', '-z', '-M', range.base, range.head],
+    ['-c', 'diff.relative=false', '-c', 'diff.renameLimit=5000', 'diff', '--numstat', '-z', '-M', range.base, range.head],
     128 * 1024 * 1024,
   );
   if (!diff.ok) {
@@ -492,7 +523,7 @@ export function collectGuardedStats(cwd: string, range: DiffRange): GuardedFileS
       const show = gitRun(cwd, ['show', `${range.base}:${entry.oldPath}`], 256 * 1024 * 1024);
       if (show.ok) {
         const wasText = !show.out.includes('\0');
-        oldLines = wasText ? lineCount(show.out) : 0;
+        oldLines = !entry.binary || wasText ? lineCount(show.out) : 0;
         if (entry.binary && wasText && oldLines > 0) {
           binaryReplacement = true;
           deleted = oldLines;
@@ -503,7 +534,7 @@ export function collectGuardedStats(cwd: string, range: DiffRange): GuardedFileS
           entry.deleted > 0 ||
           entry.renamed ||
           (() => {
-            const tree = gitRun(cwd, ['ls-tree', '--name-only', range.base, '--', entry.oldPath]);
+            const tree = gitRun(cwd, ['ls-tree', '--full-tree', '--name-only', range.base, '--', entry.oldPath]);
             return !tree.ok || tree.out.trim().length > 0;
           })();
         if (existedAtBase) {
@@ -552,7 +583,10 @@ function formatSummaryMarkdown(result: EvaluationResult, range: DiffRange): stri
       '|---|---:|---:|---:|---:|---:|---|',
     );
     for (const v of result.violations) {
-      const displayPath = (v.newPath ? `${v.path} -> ${v.newPath}` : v.path).replaceAll('|', '\\|');
+      const displayPath = (v.newPath ? `${v.path} -> ${v.newPath}` : v.path)
+        .replace(/[\r\n]+/g, ' ')
+        .replaceAll('`', "'")
+        .replaceAll('|', '\\|');
       lines.push(
         `| ${bt}${displayPath}${bt} | ${v.oldLines} | +${v.added} | -${v.deleted} | -${v.netDeleted} | ${formatPct(v.share)} | ${v.kind} |`,
       );
@@ -616,9 +650,12 @@ export function main(opts: MainOptions = {}): number {
       if (summaryPath) appendFileSync(summaryPath, md, 'utf8');
     });
 
+  const escapeWorkflowCommand = (value: string): string =>
+    value.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
+
   const failWith = (msg: string, jsonMode: boolean): number => {
     if (jsonMode) log(JSON.stringify({ passed: false, error: msg }, null, 2));
-    else log(`::error title=Doc deletion guard::${msg}`);
+    else log(`::error title=Doc deletion guard::${escapeWorkflowCommand(msg)}`);
     return 1;
   };
 
@@ -659,7 +696,9 @@ export function main(opts: MainOptions = {}): number {
 
   if (result.waived) {
     const summaryList = result.violations.map((v) => `${v.path} (${v.reason})`).join('; ');
-    log(`::notice title=Doc deletion guard waived::Label "${WAIVER_LABEL}" waived ${result.violations.length} violation(s): ${summaryList}`);
+    log(
+      `::notice title=Doc deletion guard waived::${escapeWorkflowCommand(`Label "${WAIVER_LABEL}" waived ${result.violations.length} violation(s): ${summaryList}`)}`,
+    );
     log(`doc-deletion-guard: WAIVED by label "${WAIVER_LABEL}" (${result.violations.length} violation(s); range ${rangeLabel})`);
     for (const v of result.violations) {
       log(`  - ${v.path}: ${v.reason}`);
@@ -668,7 +707,9 @@ export function main(opts: MainOptions = {}): number {
   }
 
   const offending = result.violations.map((v) => v.path).join(', ');
-  log(`::error title=Doc deletion guard::Large CHANGELOG.md or doc deletion blocked (${offending}). Add label "${WAIVER_LABEL}" if intentional, or restore the deleted lines.`);
+  log(
+    `::error title=Doc deletion guard::${escapeWorkflowCommand(`Large CHANGELOG.md or doc deletion blocked (${offending}). Add label "${WAIVER_LABEL}" if intentional, or restore the deleted lines.`)}`,
+  );
   log(`FAIL: doc-deletion-guard blocked ${result.violations.length} large deletion(s) (range ${rangeLabel}):`);
   for (const v of result.violations) {
     log(`  - ${v.path}: ${v.reason}`);

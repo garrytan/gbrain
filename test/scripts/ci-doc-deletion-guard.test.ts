@@ -8,7 +8,7 @@
  */
 import { afterAll, describe, expect, test } from 'bun:test';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { load as loadYaml } from 'js-yaml';
@@ -563,6 +563,115 @@ describe('GitHub Actions PR merge-commit & stale-base behavior', () => {
     const errParsed = JSON.parse(errProc.stdout) as { passed: boolean; error: string };
     expect(errParsed.passed).toBe(false);
     expect(errParsed.error).toContain('Cannot resolve base ref');
+  });
+
+  test('fails closed when base fetch fails and stale FETCH_HEAD points to HEAD', () => {
+    const { root } = initRepo({ 'CHANGELOG.md': makeLines(500, '- entry') });
+    git(root, 'remote', 'add', 'origin', 'file:///nonexistent/gbrain-fetch-fail');
+    git(root, 'checkout', '-q', '-b', 'feat/stale-fetch-head');
+    writeFileSync(join(root, 'CHANGELOG.md'), makeLines(10, '- entry'), 'utf8');
+    const head = commitAll(root, 'truncate changelog');
+    git(root, 'update-ref', '-d', 'refs/remotes/origin/master');
+    writeFileSync(join(root, '.git', 'FETCH_HEAD'), `${head}\t\tbranch 'feat/stale-fetch-head'\n`, 'utf8');
+
+    const r = runGuard(root, { env: { PR_BASE_REF: 'master', PR_HEAD_SHA: head } });
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('Failed to fetch base ref');
+  });
+
+  test('fails closed when PR_HEAD_SHA matches neither HEAD nor HEAD^2', () => {
+    const { root, baseSha } = initRepo({ 'CHANGELOG.md': makeLines(500, '- entry') });
+    git(root, 'checkout', '-q', '-b', 'feat/mismatched-head');
+    writeFileSync(join(root, 'CHANGELOG.md'), makeLines(10, '- entry'), 'utf8');
+    const badHead = commitAll(root, 'truncate changelog');
+    git(root, 'checkout', '-q', baseSha);
+
+    const r = runGuard(root, { env: { PR_BASE_SHA: baseSha, PR_HEAD_SHA: badHead, PR_BASE_REF: 'master' } });
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('does not match PR head SHA');
+  });
+
+  test('rejects leading-dash refs before invoking git fetch or rev-parse', () => {
+    const { root } = initRepo({ 'CHANGELOG.md': makeLines(500, '- entry') });
+    git(root, 'checkout', '-q', '-b', 'feat/opt-inject');
+    writeFileSync(join(root, 'CHANGELOG.md'), makeLines(10, '- entry'), 'utf8');
+    const head = commitAll(root, 'truncate changelog');
+    git(root, 'update-ref', '-d', 'refs/remotes/origin/master');
+    const marker = join(root, 'injected-marker');
+
+    const r = runGuard(root, {
+      env: { PR_BASE_REF: `--upload-pack=touch ${marker}`, PR_HEAD_SHA: head },
+    });
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('Invalid base ref');
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  test('does not let one already-flagged heavy doc suppress the 1000-line aggregate cap', () => {
+    const result = evaluateStats(
+      [
+        {
+          category: 'docs',
+          oldPath: 'docs/a.md',
+          newPath: 'docs/a.md',
+          renamed: false,
+          oldLines: 1000,
+          added: 0,
+          deleted: 600,
+          netDeleted: 600,
+          deletedShare: 0.6,
+          netDeletedShare: 0.6,
+          binaryReplacement: false,
+        },
+        {
+          category: 'docs',
+          oldPath: 'docs/b.md',
+          newPath: 'docs/b.md',
+          renamed: false,
+          oldLines: 4000,
+          added: 0,
+          deleted: 1000,
+          netDeleted: 1000,
+          deletedShare: 0.25,
+          netDeletedShare: 0.25,
+          binaryReplacement: false,
+        },
+      ],
+      [],
+    );
+    expect(result.passed).toBe(false);
+    expect(result.violations.map((v) => v.kind)).toEqual(['doc-deletion', 'total-doc-deletion']);
+    expect(result.violations[1]!.path).toContain('docs/b.md');
+  });
+
+  test('handles subdirectory invocation when diff.relative=true', () => {
+    const { root } = initRepo({
+      'CHANGELOG.md': makeLines(500, '- entry'),
+      'docs/guide.md': makeLines(200, 'guide'),
+    });
+    git(root, 'config', 'diff.relative', 'true');
+    git(root, 'checkout', '-q', '-b', 'feat/subdir-run');
+    writeFileSync(join(root, 'docs/guide.md'), makeLines(10, 'guide'), 'utf8');
+    commitAll(root, 'truncate guide');
+
+    const r = runGuard(join(root, 'docs'));
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('FAIL: doc-deletion-guard blocked');
+    expect(r.out).toContain('docs/guide.md');
+  });
+
+  test('classifies docs paths with newlines and escapes workflow command payloads', () => {
+    expect(classifyGuardedPath('docs/a\nb.md')).toBe('docs');
+    const { root } = initRepo({ 'docs/a\nb.md': makeLines(200, 'line') });
+    git(root, 'checkout', '-q', '-b', 'feat/nl-name');
+    writeFileSync(join(root, 'docs/a\nb.md'), makeLines(10, 'line'), 'utf8');
+    commitAll(root, 'truncate newline path');
+
+    const r = runGuard(root);
+    expect(r.code).toBe(1);
+    const errorLines = r.out.split('\n').filter((line) => line.startsWith('::error '));
+    expect(errorLines.length).toBe(1);
+    expect(errorLines[0]).toContain('%0A');
   });
 });
 
