@@ -237,9 +237,12 @@ export function sessionCalls(ctx: SessionCallsContext) {
   };
 
   const reusedId = (id: number, member: string) => ownerIpcProtocol('duplicate_id', member, `id=${id} is still open on this connection`);
-  /** Refuses (`duplicate_id`) a call whose id a call in a transaction the client holds still runs under; true when it did. */
-  const refusedReusedId = (id: number, member: string): boolean => {
-    if (!txnCalls.has(id) && !ctx.callOpen?.(id)) return false; // a transaction call, a dispatched call or one being prepared owns the id (review G10)
+  /**
+   * Refuses (`duplicate_id`) a call whose id a transaction call, a dispatched call or a call being prepared owns (review G10); true
+   * when it did. `arriving` is the check of a frame that has just arrived: a frame already queued owns its id too (review G12).
+   */
+  const refusedReusedId = (id: number, member: string, arriving = false): boolean => {
+    if (!txnCalls.has(id) && !ctx.callOpen?.(id) && !(arriving && ctx.callQueued?.(id))) return false;
     replyDirect(id, member, reusedId(id, member));
     return true;
   };

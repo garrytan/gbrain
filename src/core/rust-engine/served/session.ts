@@ -208,7 +208,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
   let chain: Promise<void> = Promise.resolve();
   // Calls whose preparation has not reached the dispatcher yet, so a cancel can still stop them.
   const preparing = new Map<number, AbortController>();
-  const queued = new Map<number, number>(); // call frames in the chain by id, from arrival: a transaction frame checks them
+  const queued = new Map<number, AbortController>(); // call frames in the chain by id, from arrival: a transaction frame checks them, a cancel or a close aborts them (review G12, G13)
   let follower: PrimaryFollowerSession | null = null;
   let recheckTimer: ReturnType<typeof setInterval> | null = null;
   let helloTimer: ReturnType<typeof setTimeout> | null = null;
@@ -327,12 +327,12 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
 
   const replica = sessionReplica({ gate: state.gate, positions: state.positions, writeFrame, encodeErr }); // replica acks
 
-  const prepareCall = async (sent: Record<string, unknown>, tail: Buffer | null, bytes: number): Promise<void> => {
+  const prepareCall = async (sent: Record<string, unknown>, tail: Buffer | null, bytes: number, abort: AbortController): Promise<void> => {
     const frame = principal!.claim ? { ...sent, claim: principal!.claim } : sent; // a member key: the stored claim (B3)
     const id = Number(frame.id);
     const kind = frame.t === 'fn' ? 'fn' : 'call';
     const member = String(kind === 'fn' ? frame.name : frame.member);
-    if (refusedReusedId(id, member)) return; // before every answer by id (a replay too); frames prepare one at a time
+    if (abort.signal.aborted || closed || refusedReusedId(id, member)) return; // cancelled or closed in the chain: never runs, never replies (review G13)
     const stale = staleCredential() ?? probeCallRefusal(principal!, kind, member, frame);
     if (stale) { replyDirect(id, member, stale); return; }
     let remote: boolean;
@@ -370,7 +370,8 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
       // (its receipt answers), or a whole read with no write of its own (remote-whole-ops.ts replayableWholeRead).
       const rerunnable = ownerMemberOnlyReads(member) || journaled || (frame.retry === true && await replayableWholeCall(kind, member, args));
       // Every whole read is re-authorized on every resend, whatever parameters it carries, never answered from its record (review G7).
-      entry = state.requests.begin(principal!.key, req, ph, member, frame.retry === true, rerunnable, await rerunWholeRead(kind, member, args));
+      const rerun = await rerunWholeRead(kind, member, args); if (abort.signal.aborted || closed) return; // cancelled during the awaits: before it takes or drops a record
+      entry = state.requests.begin(principal!.key, req, ph, member, frame.retry === true, rerunnable, rerun);
       if (entry.kind === 'conflict') { replyDirect(id, member, servedReqConflict(member, req)); return; }
       if (entry.kind === 'busy') { replyDirect(id, member, ownerBusy('queue_full', member, MAX_REQUEST_WAITERS)); return; }
       if (entry.kind === 'unknown') { replyDirect(id, member, servedOutcomeUnknown(member, req)); return; }
@@ -385,8 +386,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
     const tracked = entry && (entry.kind === 'fresh' || entry.kind === 'replay') ? entry.entry : null;
     // Until the call reaches the dispatcher this preparation owns its request record: every way out forgets it (review G5).
     let handed = false;
-    const abort = new AbortController();
-    preparing.set(id, abort);
+    preparing.set(id, abort); // the controller the frame was queued with, so one cancel reaches it wherever it is
     try {
       // Read-your-writes (I-2): wait for the published position before the call is queued.
       if (frame.min_position !== undefined && caps.has('positions')) {
@@ -457,16 +457,16 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
     }
     switch (frame.t) {
       case 'call': case 'fn': {
-        const id = Number(frame.id); queued.set(id, (queued.get(id) ?? 0) + 1);
-        chain = chain.then(() => prepareCall(frame, tail, bytes)).catch(error => {
-          replyDirect(id, String(frame.t === 'fn' ? frame.name : frame.member), error);
-        }).finally(() => { const left = queued.get(id)! - 1; if (left > 0) queued.set(id, left); else queued.delete(id); });
+        const id = Number(frame.id), member = String(frame.t === 'fn' ? frame.name : frame.member);
+        if (refusedReusedId(id, member, true)) return; // at arrival too: the owner may reply and free the id while the chain is held (review G12)
+        const abort = new AbortController(); queued.set(id, abort);
+        chain = chain.then(() => prepareCall(frame, tail, bytes, abort)).catch(error => replyDirect(id, member, error))
+          .finally(() => { if (queued.get(id) === abort) queued.delete(id); });
         return;
       }
       case 'cancel': {
         const id = Number(frame.id);
-        preparing.get(id)?.abort();
-        side.cancel(calls, id); cancelInTransaction(id); // and a call in a transaction the client holds
+        queued.get(id)?.abort(); preparing.get(id)?.abort(); side.cancel(calls, id); cancelInTransaction(id); // waiting, preparing, running, in a transaction
         return;
       }
       case 'cbresult': onCallbackResult(frame, tail); return;
@@ -486,6 +486,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
       if (helloTimer) clearTimeout(helloTimer);
       if (recheckTimer) clearInterval(recheckTimer);
       releaseReader?.();
+      for (const abort of queued.values()) abort.abort();
       for (const abort of preparing.values()) abort.abort();
       closeCalls();
       follower?.close();
