@@ -4,4 +4,6 @@
 - The Rust store now carries its own keyword search index, which folds new writes in small steps so that a page save does not wait for a full index rebuild.
 - The Rust store now stores and searches page vectors.
 - The Rust store now keeps guest pages and their promotions, and the read paths that the doctor, export and import commands use.
-- Nothing changes for a brain on PGLite or Postgres. Only the Rust store code under `rust/` and its tests change.
+- The Postgres and PGLite engines gain a few read-only helpers that the Rust store's checks use. They do not change what a brain on either engine returns.
+- `gbrain engine shadow seed` now stops with the reason `null_array_element` when a Chronicle ledger row holds an array with an empty (NULL) element, which Postgres allows but no gbrain writer makes. The message names the row by its full key and says how to fix that one row by hand, where it used to stop with a generic store error.
+- Nothing else changes for a brain on PGLite or Postgres.
