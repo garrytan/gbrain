@@ -416,10 +416,12 @@ fn remove_guest_promotion(tx: &mut dyn KvWrite, id: &Identity, _: Mode) -> Resul
 /// After a follow call on `guest_promotions`, each marked record is judged against the entries the call left: a call
 /// that removes or replaces several rows judges each against entries the others have not rewritten yet, and a reconcile
 /// gives entries their tuple without removing anything, so a mark no remaining row can hold would otherwise stay.
+/// A proven record whose row's entry now names another tuple is judged the same way: a call that moves every row of a
+/// tuple to another target releases each against the others' old entries, so the record would name a moved row.
 pub(super) fn sweep_marked_promotions(tx: &mut dyn KvWrite) -> Result<()> {
     use crate::guest_promotions::remove_promotion_at;
     let records = crate::guest_promotions::stored_promotions(&*tx)?;
-    if !records.iter().any(|(_, r)| r.holder_unproven) {
+    if records.is_empty() {
         return Ok(());
     }
     let mut entries = Vec::new();
@@ -429,9 +431,16 @@ pub(super) fn sweep_marked_promotions(tx: &mut dyn KvWrite) -> Result<()> {
         }
         true
     })?;
-    for (tuple, record) in records.iter().filter(|(_, r)| r.holder_unproven) {
+    for (tuple, record) in &records {
+        let moved = !record.holder_unproven
+            && entries
+                .iter()
+                .any(|(n, t)| *n == record.id && t.as_ref().is_some_and(|t| t != tuple));
+        if !record.holder_unproven && !moved {
+            continue;
+        }
         let holder = holder_of(&entries, tuple);
-        if holder != Holder::Unproven {
+        if holder != Holder::Unproven || moved {
             remove_promotion_at(tx, record.id, tuple.0, &tuple.1, &tuple.2, holder)?;
         }
     }

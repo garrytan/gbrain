@@ -2372,3 +2372,34 @@ fn a_chunk_the_store_drops_still_moves_the_counter_past_its_id() {
     assert_eq!(r.dropped, 1);
     assert!(check_of(&s, "content_chunks", Some("950")).ok);
 }
+
+/// `guest_marks.page_id` and `guest_promotions.guest_page_id` reference `pages(id) ON DELETE CASCADE`
+/// (src/core/guests/schema.ts): the primary's page delete takes both rows, so the store's follow of it takes their
+/// digest entries too, as it does a tag's or a chunk's; else the interval digests still count rows the primary lost.
+#[test]
+fn a_deleted_page_takes_its_guest_mark_and_promotion_entries() {
+    let s = linked_pages();
+    let all = fixtures();
+    for relation in ["guest_sources", "guest_marks", "guest_promotions"] {
+        let rows = &all.iter().find(|(r, _)| *r == relation).unwrap().1;
+        import_with_digests(&s, relation, rows);
+    }
+    assert_eq!(entries(&s, "guest_marks"), 1);
+    assert_eq!(entries(&s, "guest_promotions"), 1);
+    let r = s
+        .replace_relation_rows(SEED, "pages", 1, &[key(1, &[("id", "7")])], &[], &[])
+        .unwrap();
+    assert_eq!((r.upserted, r.deleted), (0, 1));
+    assert!(!crate::guest_promotions::page_promoted(&*s.read().unwrap(), 7).unwrap());
+    // The primary holds no mark and no promotion now: the store's intervals must digest to empty too.
+    assert_eq!(
+        entries(&s, "guest_marks"),
+        0,
+        "guest_marks entry left after its page went"
+    );
+    assert_eq!(
+        entries(&s, "guest_promotions"),
+        0,
+        "guest_promotions entry left after its page went"
+    );
+}

@@ -442,3 +442,32 @@ fn soak_counter_events_add_up_per_day_and_keep_the_other_counters() {
         .unwrap();
     assert_eq!(rows[0]["repair_apply"], json!(4));
 }
+
+/// Postgres tells a missing first record (`completed_keys->0` is SQL NULL: the `||` gives NULL and the row becomes
+/// `[null]`) from a JSON null one (`'null'::jsonb || object` is `[null, object]`). PGLite, from a `[]` row: one add
+/// gives `[null]`, a second gives `[[null, {"repair_apply": 2}]]`.
+#[test]
+fn a_soak_counter_add_to_a_json_null_first_record_concatenates_as_postgres_does() {
+    let (store, _) = brain("soak-counter-null-first");
+    store
+        .write_op_checkpoint_keys("sync-soak-counters", "2026-01-02", &[])
+        .unwrap();
+    store
+        .add_soak_counter_event("sync-soak-counters", "2026-01-02", "repair_apply", 1)
+        .unwrap();
+    assert_eq!(
+        store
+            .read_op_checkpoint_records("sync-soak-counters", &["2026-01-02".into()])
+            .unwrap(),
+        json!([null])
+    );
+    store
+        .add_soak_counter_event("sync-soak-counters", "2026-01-02", "repair_apply", 2)
+        .unwrap();
+    assert_eq!(
+        store
+            .read_op_checkpoint_records("sync-soak-counters", &["2026-01-02".into()])
+            .unwrap(),
+        json!([[null, { "repair_apply": 2 }]])
+    );
+}
