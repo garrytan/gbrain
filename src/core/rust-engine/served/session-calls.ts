@@ -257,14 +257,27 @@ export function sessionCalls(ctx: SessionCallsContext) {
     return true;
   };
 
+  /**
+   * The refusal of a frame with a malformed field (`frame_malformed`, `reason`). A frame whose own id is usable is answered
+   * under that id, unless a live call owns it (then `duplicate_id`, as for any frame). A frame without a usable id is answered
+   * by a result whose id is null: the client reads only a numeric id off a result, so it settles no call, and an id the server
+   * accepts (0 included) is never borrowed for a reply that is not the frame's (review G18).
+   */
+  const refuseMalformed = (id: number, label: string, reason: string) => {
+    if (!Number.isInteger(id)) writeFrame({ t: 'result', id: null, ok: false, error: encodeErr(servedProtocol('frame_malformed', `reason=${reason}`)) });
+    else if (!refusedReusedId(id, label)) replyDirect(id, label, servedProtocol('frame_malformed', `reason=${reason}`));
+  };
+
   /** A cancel frame for a call running in a transaction the client holds: its request signal aborts. */
   const cancelInTransaction = (id: number) => txnCalls.get(id)?.abort(new DOMException('The caller cancelled the call.', 'AbortError'));
 
-  const onTxnFrame = (frame: Record<string, unknown>) => {
+  /** A transaction control frame; `probeRefusal` is the refusal of a probe-token peer, sent once the frame's fields are known good. */
+  const onTxnFrame = (frame: Record<string, unknown>, probeRefusal: Error | null) => {
     const id = wireId(frame.id);
-    if (!Number.isInteger(id) || wireTxnRef(frame.txn) === null) { replyDirect(Number.isInteger(id) ? id : 0, 'transaction', servedProtocol('frame_malformed', 'reason=txn_fields')); return; }
+    if (!Number.isInteger(id) || wireTxnRef(frame.txn) === null) { refuseMalformed(id, 'transaction', 'txn_fields'); return; }
     if (refusedReusedId(id, 'transaction')) return;
     if (ctx.callOpen?.(id) || ctx.callQueued?.(id)) { replyDirect(id, 'transaction', reusedId(id, 'transaction')); return; }
+    if (probeRefusal) { replyDirect(id, 'transaction', probeRefusal); return; }
     const op = frame.op;
     // Begin and commit do work: once the credential stopped working they refuse, and a commit rolls back instead
     // (review G2). Rollback always runs, so cleanup never needs a working credential.
@@ -371,5 +384,5 @@ export function sessionCalls(ctx: SessionCallsContext) {
     reruns.clear();
   };
 
-  return { rebuildFunction, onCallbackResult, runInTransaction, cancelInTransaction, refusedReusedId, onTxnFrame, closeCalls };
+  return { rebuildFunction, onCallbackResult, runInTransaction, cancelInTransaction, refusedReusedId, refuseMalformed, onTxnFrame, closeCalls };
 }

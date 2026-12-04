@@ -439,7 +439,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
   };
 
   // Returning callbacks and transactions over the wire (session-calls.ts).
-  const { rebuildFunction, onCallbackResult, runInTransaction, cancelInTransaction, refusedReusedId, onTxnFrame, closeCalls } = sessionCalls({
+  const { rebuildFunction, onCallbackResult, runInTransaction, cancelInTransaction, refusedReusedId, refuseMalformed, onTxnFrame, closeCalls } = sessionCalls({
     side, opts, caps: () => caps, closed: () => closed, writeFrame, encodeErr, replyDirect, staleCredential, callOpen: id => calls.has(id) || preparing.has(id), callQueued: id => queued.has(id),
     afterCommit: position => replica.afterCommit(position),
   });
@@ -458,19 +458,19 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
     switch (frame.t) {
       case 'call': case 'fn': {
         const { id, member } = callFields(frame);
-        if (member === null || !Number.isInteger(id)) { replyDirect(Number.isInteger(id) ? id : 0, 'frame', servedProtocol('frame_malformed', 'reason=call_fields')); return; }
+        if (member === null || !Number.isInteger(id)) { refuseMalformed(id, 'frame', 'call_fields'); return; }
         if (refusedReusedId(id, member, true)) return; // at arrival too: the owner may reply and free the id while the chain is held (review G12)
         const abort = new AbortController(); queued.set(id, abort);
         chain = chain.then(() => prepareCall(frame, tail, bytes, abort)).catch(error => replyDirect(id, member, error)).finally(() => { if (queued.get(id) === abort) queued.delete(id); });
         return;
       }
       case 'cancel': {
-        const id = wireId(frame.id); if (!Number.isInteger(id)) { replyDirect(0, 'frame', servedProtocol('frame_malformed', 'reason=cancel_id')); return; }
+        const id = wireId(frame.id); if (!Number.isInteger(id)) { refuseMalformed(id, 'frame', 'cancel_id'); return; }
         queued.get(id)?.abort(); preparing.get(id)?.abort(); side.cancel(calls, id); cancelInTransaction(id); // waiting, preparing, running, in a transaction
         return;
       }
       case 'cbresult': onCallbackResult(frame, tail); return;
-      case 'txn': { const refused = probeCallRefusal(principal, 'txn', 'transaction', frame); if (refused) replyDirect(wireId(frame.id) || 0, 'transaction', refused); else onTxnFrame(frame); return; } // at once: a call frame sent before it holds its id from arrival (queued)
+      case 'txn': { onTxnFrame(frame, probeCallRefusal(principal, 'txn', 'transaction', frame)); return; } // at once: a call frame sent before it holds its id from arrival (queued)
       case 'repl_follow': case 'repl_ack': case 'repl_snap_window': case 'repl_detach': follower?.onFrame(frame, tail); return;
       case 'hello': refuseConnection(servedProtocol('frame_malformed', 'reason=second_hello')); return;
       default: return; // unknown frame types are ignored (I-7)
