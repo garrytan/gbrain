@@ -15,7 +15,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members/doctor.ts", "ec5940352710ef03f1c20ed85067657009139d73a4a0eabec69cd0614e05ffe9"],
 
-  ["members/facts.ts", "a0623a63ea59e9224e18a7341cf8e8fa6ce01337f93de86a3320594c4453b794"],
+  ["members/facts.ts", "1ac5a7436ed6b0fb6d59fd0afee00f365f7453e95145918a549d17e8b0e57a0e"],
 
   ["members/foundation.ts", "b40096dc48242456b5dfcb6c0eb695ffcaa5c943ae09e31314e8a4a8589bbd9e"],
 
@@ -25,7 +25,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members/pages.ts", "ae47409c3ff17cd9747e3bad85532cb53a7742c9dca42a465bbb3c0d0afd97de"],
 
-  ["members/persistence.ts", "24efcb5e8adec7e8b69e22e16869215fa28779fea3effb47056897cba5397bf1"],
+  ["members/persistence.ts", "1c566a04ef7e1732cdf14eb9ce1a5e18a0ecf2ba8d2eed08db67a310d023a659"],
 
   ["members/records.ts", "df27d66aad39193aacbb3a463d00d4135c5d48a8979d8dacc4235adca86a3663"],
 
@@ -169,7 +169,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/embed-stale-work.ts", "9ef740719a3fdd67aa0cd8a92b03a83fe53fe3d3c515265a6a5b1298402ebc64"],
 
-  ["store-members/embedding-catalog.ts", "252c1d964631a56e9cbb892784e9362608eafb5fb59a878305eaa159ac105a45"],
+  ["store-members/embedding-catalog.ts", "ebeec190aac30eece595b2d36850e9c162120f9dd74680361483ca5c5ebde934"],
 
   ["store-members/embedding-install.ts", "bc01909944e9c5fc74207351687232dda2f4124724823a8c70767a3f3d53c53f"],
 
@@ -413,7 +413,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/persistence-upkeep.ts", "4fec53d53a1e84a77a94e254b90dc2d52d617dec537fb64a847bf4a7d4c76c8e"],
 
-  ["store-members/persistence.ts", "dd16ccb8e004d0deb3aece70aba5fade58cceff83b29ca6b3a9c09bbe012fcff"],
+  ["store-members/persistence.ts", "42c89800541bb453585e53a42491e5ba718584bf8f841d82f87966566ad94ff7"],
 
   ["store-members/pinned-questions.ts", "caed1d3a094fa975bb123ac5c40e77f2aeafc9db261dd8ddc0472636478f1cc1"],
 

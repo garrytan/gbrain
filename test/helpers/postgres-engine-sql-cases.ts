@@ -315,6 +315,9 @@ export const DOMAIN_OF: Record<string, string> = {
   'countDerivedFactTaint': OOS.factsTrust,
   'countFactEmbeddingCoverage': OOS.factsDoctor,
   'countStaleFactEmbeddings': OOS.factsDoctor,
+  'readStaleFactEmbeddingCensus': OOS.factsDoctor,
+  'listStaleFactEmbeddingBatch': OOS.factsDoctor,
+  'installFactEmbeddings': OOS.factsDoctor,
   'readChunkVectorColumn': OOS.embeddingCatalog,
   'readEmbeddingColumnTypmod': OOS.callerRawSql,
   'readEmbeddingSignatureCensus': OOS.callerRawSql,
@@ -1651,7 +1654,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'declarePersistence': OOS.persistenceDeclaration,
   'requireSynchronousCommit': OOS.persistenceDeclaration,
   'readManagedModeRows': OOS.importGuards, 'getSourceStrictness': OOS.importGuards, 'readPersistenceBrainId': OOS.importGuards,
-  'readLocalWriterRow': OOS.importGuards, 'insertLocalWriterRow': OOS.importGuards, 'readTransactionSettings': OOS.importGuards,
+  'readLocalWriterRow': OOS.importGuards, 'listLocalWriters': OOS.importGuards, 'insertLocalWriterRow': OOS.importGuards, 'readTransactionSettings': OOS.importGuards,
   'applyTransactionSettings': OOS.importGuards, 'readCurrentWriteTrust': OOS.importGuards, 'setWriteContext': OOS.importGuards, 'beginSnapshotRead': OOS.importGuards, 'readLedgerSource': OOS.importGuards, 'isFolderRestricted': OOS.importGuards, 'listCoveredSources': OOS.extractTakes,
   'listAppliedPolicyRevisions': OOS.callerRawSql,
   'readOAuthClientReceiptGrant': OOS.accessGrants, 'readAccessTokenReceiptGrant': OOS.accessGrants, 'readOAuthClientMemberGrant': OOS.accessGrants,
@@ -2900,9 +2903,14 @@ export const EXTRA_READ_CASES: SqlCase[] = [
   ...variants('readManagedModeRows', [['default', (e) => e.readManagedModeRows()]]),
   ...variants('getSourceStrictness', [['default', (e) => e.getSourceStrictness(SRC)]]),
   ...variants('readPersistenceBrainId', [['default', (e) => e.readPersistenceBrainId()]]),
+  ...variants('listLocalWriters', [
+    ['default', (e) => e.listLocalWriters({ before: null, limit: 2 })],
+    ['before', (e) => e.listLocalWriters({ before: '00000000-0000-4000-8000-000000000002', limit: 2 })],
+  ]),
   ...variants('readLocalWriterRow', [
     ['default', (e) => e.readLocalWriterRow('writer-1')],
     ['lock', (e) => e.transaction((tx: any) => tx.readLocalWriterRow('writer-1', { lock: true }))],
+    ['update', (e) => e.transaction((tx: any) => tx.readLocalWriterRow('writer-1', { lock: 'update' }))],
   ]),
   ...variants('readOAuthClientReceiptGrant', [
     ['default', (e) => e.readOAuthClientReceiptGrant('client-1')],

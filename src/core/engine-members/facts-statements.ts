@@ -20,7 +20,7 @@ import type * as OpenTwinsSql from '../engine-sql/open-twins.ts';
 import type * as OpenFactsScansSql from '../engine-sql/open-facts-scans.ts';
 import type * as PrivateLabelScansSql from '../engine-sql/private-label-scans.ts';
 import type * as FactsTrustSql from '../engine-sql/facts-trust.ts';
-import type { LocalWriterInsert, LocalWriterRow } from '../engine-sql/persistence-state.ts';
+import type { LocalWriterInsert, LocalWriterListRow, LocalWriterRow } from '../engine-sql/persistence-state.ts';
 import type { PageReadScope } from '../types.ts';
 import type * as ProjectionRebuildSql from '../engine-sql/projection-rebuild.ts';
 import type * as FactTextRepairSql from '../engine-sql/fact-text-repair.ts';
@@ -61,6 +61,12 @@ export interface FactsStatementMembers {
   countFactEmbeddingCoverage(opts: { sourceId?: string | null; model: string; dims: number }): Promise<FactsDoctorSql.FactEmbeddingCoverageRow[]>;
   /** The embeddable facts whose vector is not current for `model` and `dims` or the text, over every source or `sourceId`, with the sum of their lengths in characters. */
   countStaleFactEmbeddings(opts: { model: string; dims: number; sourceId?: string | null }): Promise<{ count: number; chars: number }>;
+  /** embed --stale --facts: the stale embeddable facts of one source, how many and the largest id (`'0'` when none). */
+  readStaleFactEmbeddingCensus(opts: FactsDoctorSql.StaleFactQuery): Promise<{ count: number; lastId: string }>;
+  /** embed --stale --facts: the stale embeddable facts of one source with `afterId < id <= lastId`, by id, at most `limit`, each with its version token. */
+  listStaleFactEmbeddingBatch(opts: FactsDoctorSql.StaleFactQuery & { afterId: string; lastId: string; limit: number }): Promise<FactsDoctorSql.StaleFactRow[]>;
+  /** embed --stale --facts: under a share lock on the embedding configuration, installs each vector on a fact that still has its batch version and is still stale; `config_changed` when the configuration moved off `expect` or turned embeddings off. Call it inside `engine.transaction`: the lock holds only until that transaction ends. */
+  installFactEmbeddings(opts: FactsDoctorSql.FactEmbeddingInstall): Promise<FactsDoctorSql.FactEmbeddingInstallResult>;
   /** fence_integrity: live markdown pages of these sources stored in segments with no checkout file walked; null when no row answers. */
   countSegmentedCensusPages(sourceIds: string[], checkedOutSourceIds: string[]): Promise<{ n: number } | null>;
   /** unlinked_facts: the `facts` and `fact_relink_attempts` table names the brain has (null for one it lacks). */
@@ -911,8 +917,10 @@ export interface FactsStatementMembers {
   /** Synchronous commit for the rest of the current transaction (engine-sql/persistence-declaration.ts); nothing outside one. */
   requireSynchronousCommit(): Promise<void>;
 
-  /** One local writer registration row (lane, credential hash, grant ceiling, revoked_at), or undefined; `lock` reads it `FOR SHARE`. */
-  readLocalWriterRow(id: string, opts?: { lock?: boolean }): Promise<LocalWriterRow | undefined>;
+  /** One local writer registration row (lane, credential hash, grant ceiling, revoked_at), or undefined; `lock: true` reads it `FOR SHARE`, `lock: 'update'` `FOR UPDATE`. */
+  readLocalWriterRow(id: string, opts?: { lock?: boolean | 'update' }): Promise<LocalWriterRow | undefined>;
+  /** Local writer registrations by id descending, revoked ones included, before the `before` id; never the credential hash. */
+  listLocalWriters(opts: { before: string | null; limit: number }): Promise<LocalWriterListRow[]>;
 
   /** Registers a local writer unless its id or credential hash is already registered; true when this call inserted the row. */
   insertLocalWriterRow(row: LocalWriterInsert): Promise<boolean>;

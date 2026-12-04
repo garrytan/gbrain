@@ -58,6 +58,9 @@ export const FACTS_MEMBERS = {
   listUnlinkedConversationSlugs: 'facts',
   countFactEmbeddingCoverage: 'facts',
   countStaleFactEmbeddings: 'facts',
+  readStaleFactEmbeddingCensus: 'facts',
+  listStaleFactEmbeddingBatch: 'facts',
+  installFactEmbeddings: 'facts',
   countSegmentedCensusPages: 'facts',
   readFactTableCatalog: 'facts',
 

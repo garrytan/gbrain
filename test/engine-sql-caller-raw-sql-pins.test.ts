@@ -1872,6 +1872,34 @@ const PINS: Pin[] = [
     texts: ['SELECT * FROM access_tokens WHERE revoked_at IS NULL AND source_grant IS NULL ORDER BY created_at, id FOR UPDATE'],
   },
   {
+    from: 'src/core/persistence/administration.ts:409 local_writer_list (at e1fc4ed130)',
+    case: { method: 'listLocalWriters', variant: 'before', run: e => e.listLocalWriters({ before: '00000000-0000-4000-8000-0000000000c1', limit: 3 }) },
+    texts: [`SELECT id,lane,grant_ceiling,revoked_at,created_at FROM persistence_local_writers
+      WHERE ($1::uuid IS NULL OR id<$1::uuid) ORDER BY id DESC LIMIT $2`],
+  },
+  {
+    // An equivalent statement: the caller read only credential_hash,lane; the member reads the whole registration row.
+    // The lock is the same FOR UPDATE, so a second rotation of the writer waits for the first instead of deadlocking.
+    from: 'src/core/persistence/identity.ts:353 rotateLocalWriter prior read (at 35fa5ab543)',
+    case: { method: 'readLocalWriterRow', variant: 'update', run: e => e.transaction((tx: any) => tx.readLocalWriterRow('00000000-0000-4000-8000-0000000000c1', { lock: 'update' })) },
+    texts: ['SELECT lane,credential_hash,grant_ceiling,revoked_at FROM persistence_local_writers WHERE id=$1::uuid FOR UPDATE'],
+  },
+  {
+    // An equivalent statement: the caller's INSERT raised a unique violation on a taken id or credential hash; the
+    // member's ON CONFLICT DO NOTHING RETURNING id answers false, and the rotation refuses permission_denied, rolled back.
+    from: 'src/core/persistence/identity.ts:357 rotateLocalWriter replacement insert (at 35fa5ab543)',
+    case: { method: 'insertLocalWriterRow', variant: 'rotate', run: e => e.insertLocalWriterRow({ id: '00000000-0000-4000-8000-0000000000c2', lane: 'cli', credentialHash: 'hash',
+      grant: { sourceIds: ['*'], operations: null, scopes: ['read', 'write'], slugPrefixes: null } }) },
+    texts: [`INSERT INTO persistence_local_writers(id,lane,credential_hash,grant_ceiling)
+    VALUES($1::uuid,$2,$3,$4::text::jsonb) ON CONFLICT DO NOTHING RETURNING id`],
+  },
+  {
+    // An equivalent statement: the caller's revoke had no RETURNING; the member returns the id (true when the row exists).
+    from: 'src/core/persistence/identity.ts:359 rotateLocalWriter old revoke (at 35fa5ab543)',
+    case: { method: 'revokeLocalWriterRow', variant: 'rotate', run: e => e.revokeLocalWriterRow('00000000-0000-4000-8000-0000000000c1') },
+    texts: ['UPDATE persistence_local_writers SET revoked_at=COALESCE(revoked_at,now()) WHERE id=$1::uuid RETURNING id'],
+  },
+  {
     from: 'src/core/persistence/identity.ts:404 revokeLocalWriter (at 6631e1bb57)',
     case: { method: 'revokeLocalWriterRow', variant: 'default', run: e => e.revokeLocalWriterRow('00000000-0000-4000-8000-0000000000c1') },
     texts: ['UPDATE persistence_local_writers SET revoked_at=COALESCE(revoked_at,now()) WHERE id=$1::uuid RETURNING id'],

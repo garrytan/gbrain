@@ -76,7 +76,7 @@ export const OWNER_IPC_TYPED_READS: readonly string[] = [
   'countPurgeVersionsCarryingClaim', 'countPurgedPageFacts', 'countRecentCompletedJobs',
   'countRecentDreamSynthSubmissions', 'countRedactedFacts', 'countRelinkCandidates', 'countSearchVectorRows',
   'countSegmentedCensusPages', 'countSegmentedTimelinePages', 'countSegmentedVersionsOfPage', 'countSourcePages',
-  'countStaleFactEmbeddings', 'countSubagentMessages', 'countTakes', 'countTimelineCommentMarkupRows',
+  'countStaleFactEmbeddings', 'listStaleFactEmbeddingBatch', 'readStaleFactEmbeddingCensus', 'countSubagentMessages', 'countTakes', 'countTimelineCommentMarkupRows',
   'countTtlCancelledByName', 'countTtlExpiredWaiting', 'countUncomparableFacts', 'countUnconsolidatedFactsBySource',
   'countUnfencedFactGroups', 'countUnlinkedFactStats', 'countUnlinkedFactsByOrigin', 'countUnreadableFilesAt', 'countUnscannedTrustRows',
   'countWakeWatches', 'countWorldFacts', 'countZeroWeightWithTakes', 'currentCodeChunksExist', 'edgeClosureLanded',
@@ -458,6 +458,10 @@ export const OWNER_IPC_TYPED_READS: readonly string[] = [
   // The code walk's language gate and mixed-language filter, the two-pass walk's symbol chunk lookup (engine-sql/chunk-reads.ts) and the reindex spend estimate
   // (engine-sql/remediation-records.ts): SELECTs only; the store answers each from a read snapshot.
   'listSymbolLanguages', 'listSupportedChunkIds', 'listSymbolChunkIds', 'listWalkChunkRows', 'readReindexSpendInputs',
+  // gbrain auth local-writer list (engine-sql/persistence-state.ts listLocalWriters; journal::list_local_writers only
+  // `self.read`): a keyset SELECT with no credential hash. Local-only: it is not in routes.ts OWNER_IPC_REMOTE_READS,
+  // because the writer list is administration output a remote caller never reads.
+  'listLocalWriters',
 ];
 
 const nothingSetting = 'nothing: the setting lasts only for the call, so running it again repeats no write';
@@ -708,6 +712,7 @@ export const OWNER_IPC_TYPED_CONFIRMING_READS: Readonly<Record<string, string>> 
   insertTrustProposal: 'getTrustProposal for that id', transitionTrustProposal: 'getTrustProposal for that id',
   updatePendingTrustProposalAfter: 'getTrustProposal for that id',
   installChunkEmbeddings: 'getChunksWithEmbeddings for that page',
+  installFactEmbeddings: 'listStaleFactEmbeddingBatch for those facts',
   linkEntityIdentityRow: 'listEntityIdentityRows for that entity',
   unlinkEntityIdentityRow: 'listEntityIdentityRows for that entity',
   lockAgentWritebackSetting: nothingLock, lockDreamMapConfigRow: nothingLock, lockEffectClaimRow: nothingLock,
