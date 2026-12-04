@@ -894,5 +894,40 @@ for (const backend of testBackends()) {
       expect(parseFactsFence(resolved.ready!.parsedPage.compiled_truth).facts.map(f => [f.rowNum, f.claim]))
         .toEqual([[1, 'Public fact'], [2, 'Chain claim A'], [3, 'Chain old claim'], [4, 'Chain claim B']]);
     }), 120_000);
+
+    test('remote put_page matches exact moved private rows before claim-only edits on same-claim collisions', () => legacy(async () => {
+      const slug = 'people/legacy-same-claim-move-strike-example';
+      await storeLegacy(slug, 'Move And Strike',
+        `${fence([cellRow(1, 'Same claim', 'private', 'first context')])}\n\n${reorderedFence([reorderedCellRow(1, 'Same claim', 'private', 'second context')])}`);
+      await remotePut(slug, 'Move And Strike', fence([
+        cellRow(1, '~~Same claim~~', 'private', 'forgotten: second context'),
+        cellRow(2, 'Same claim', 'private', 'first context'),
+      ]));
+      expect((await bodyFacts(slug)).map(f => [f.rowNum, f.active, f.context])).toEqual([
+        [1, false, 'forgotten: second context'],
+        [2, true, 'first context'],
+      ]);
+    }), 120_000);
+
+    test('remote put_page refuses same-claim world downgrade in the non-repeating section of a legacy 2-fence page', () => legacy(async () => {
+      const slug = 'people/legacy-nonrepeating-timeline-downgrade-example';
+      await storeLegacy(slug, 'Nonrepeating Downgrade',
+        `${fence([row(1, 'Body one')])}\n\n${reorderedFence([reorderedRow(2, 'Body two')])}\n\n<!-- timeline -->\n\n${fence([row(3, 'Timeline private secret', 'private')])}`);
+      const before = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+      expect((await refusal(remotePut(slug, 'Nonrepeating Downgrade',
+        `${fence([row(1, 'Body one'), row(2, 'Body two')])}\n\n<!-- timeline -->\n\n${fence([row(3, 'Timeline private secret', 'world')])}`))).reason).toBe('target_fence_malformed');
+      const after = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+      expect(after.revision).toBe(before.revision);
+    }), 120_000);
+
+    test('remote put_page and reconcile refuse renumbering a colliding body row referenced by supersededBy in timeline', () => legacy(async () => {
+      const slug = 'people/legacy-cross-section-superseded-example';
+      await storeLegacy(slug, 'Cross Section Superseded',
+        `${fence([row(1, 'Public fact'), row(2, 'Body claim A', 'private')])}\n\n${reorderedFence([reorderedRow(2, 'Body claim B', 'private')])}\n\n<!-- timeline -->\n\n${fence([cellRow(3, '~~Old timeline claim~~', 'world', 'superseded by #2')])}`);
+      expect((await refusal(remotePut(slug, 'Cross Section Superseded',
+        `${fence([row(1, 'Public fact')])}\n\n<!-- timeline -->\n\n${fence([cellRow(3, '~~Old timeline claim~~', 'world', 'superseded by #2')])}`))).reason).toBe('target_fence_malformed');
+      const recRef = await refusal(reconcile(slug, { compiled_truth: `# Cross Section Superseded\n\n${fence([row(1, 'Public fact')])}` }));
+      expect({ code: recRef.code, names: recRef.message.includes('superseded') }).toEqual({ code: 'invalid_params', names: true });
+    }), 120_000);
   });
 }

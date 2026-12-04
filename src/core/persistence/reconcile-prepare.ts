@@ -91,7 +91,7 @@ export function privateFactViolation(next: readonly ParsedFact[], prior: readonl
   return null;
 }
 
-function preservePrivateFacts(incoming: string, stored: string, section: string, sourceId: string, slug: string, elsewhere: readonly ParsedFact[], rowCounter?: { max: number }): string {
+function preservePrivateFacts(incoming: string, stored: string, section: string, sourceId: string, slug: string, elsewhere: readonly ParsedFact[], rowCounter?: { max: number }, pageReferenced?: ReadonlySet<number>): string {
   if (hasRepeatedFactsFenceMarker(incoming)) {
     throw opError('invalid_params', 'Fact fences must not repeat in one section before reconciliation.',
       'The ## Facts table of the file repeats a facts fence marker in one section; each section holds at most one facts fence, so nothing was written. Merge the extra fence into one valid ## Facts table, then generate a fresh preview and apply it.');
@@ -110,7 +110,7 @@ function preservePrivateFacts(incoming: string, stored: string, section: string,
         fix: pageFix(sourceId, slug), docs: 'docs/guides/write-refusals.md#reconcile-private-facts' });
   }
   if (repeatedStored) {
-    const settled = settleRepeatedHiddenRows(next.facts, prior.facts, { minNextRowNum: rowCounter?.max });
+    const settled = settleRepeatedHiddenRows(next.facts, prior.facts, { minNextRowNum: rowCounter?.max, extraReferenced: pageReferenced });
     if ('refused' in settled) {
       throw opError('invalid_params', 'Reconciliation cannot renumber a private fact row that a superseded row points at.',
         `The stored ## Facts blocks of ${slug} (${section}) hold different rows under row ${settled.rowNum}, and a "superseded by #${settled.rowNum}" cell points at that number, so moving one of them to a new number could point that cell at the wrong claim; nothing was written. `
@@ -138,16 +138,23 @@ export async function prepareReconcileResult(engine: BrainEngine, state: Reconci
   const result = merged.result;
   const cols = ['compiled_truth', 'timeline'] as const;
   const rowCounter = cols.some(k => hasRepeatedFactsFenceMarker(state.snapshot.page[k] ?? '')) ? { max: 0 } : undefined;
+  const pageReferenced = rowCounter ? new Set<number>() : undefined;
   const storedFacts = cols.map(k => parseAllFactsFencesFor(state.snapshot.page[k] ?? '', { slug: state.pins.slug }).facts);
   if (rowCounter) {
     for (const [i, k] of cols.entries()) {
-      for (const f of storedFacts[i]!) rowCounter.max = Math.max(rowCounter.max, f.rowNum);
-      for (const f of parseFactsFenceFor(result[k], { slug: state.pins.slug }).facts) rowCounter.max = Math.max(rowCounter.max, f.rowNum);
+      for (const f of storedFacts[i]!) {
+        rowCounter.max = Math.max(rowCounter.max, f.rowNum);
+        if (f.supersededBy != null) pageReferenced!.add(f.supersededBy);
+      }
+      for (const f of parseFactsFenceFor(result[k], { slug: state.pins.slug }).facts) {
+        rowCounter.max = Math.max(rowCounter.max, f.rowNum);
+        if (f.supersededBy != null) pageReferenced!.add(f.supersededBy);
+      }
     }
   }
   for (const [i, key] of cols.entries()) {
     result[key] = preservePrivateFacts(preserveProtectedTakes(result[key], state.snapshot.page[key] ?? ''), state.snapshot.page[key] ?? '',
-      key === 'timeline' ? 'timeline' : 'page body', state.pins.source_id, state.pins.slug, storedFacts[1 - i]!, rowCounter);
+      key === 'timeline' ? 'timeline' : 'page body', state.pins.source_id, state.pins.slug, storedFacts[1 - i]!, rowCounter, pageReferenced);
   }
   // #5567: reconcile renders from the merged database state; an operator-approved
   // body decision edits the file side, every other merge preserves history.

@@ -31,6 +31,8 @@ function mergeHiddenFactRowsIntoBody(
   held?: ReadonlySet<number>,
   kept?: { count: number; renumbered: number },
   rowCounter?: { max: number },
+  legacyPage = false,
+  extraReferenced?: ReadonlySet<number>,
 ): string {
   if (!existingBody) return incomingBody;
   const incomingFacts = parseFactsFenceFor(incomingBody, { slug });
@@ -41,12 +43,18 @@ function mergeHiddenFactRowsIntoBody(
     if (incomingFacts.warnings.length || hasRepeatedFactsFenceMarker(incomingBody)) {
       throw fenceOperationError({ ...location, reason: incomingFacts.warnings.length ? 'unparseable' : 'repeated_marker' }, slug, sourceId);
     }
-    const settled = settleRepeatedHiddenRows(incomingFacts.facts, existingFacts.facts, { held, minNextRowNum: rowCounter?.max, edits: true });
+    const settled = settleRepeatedHiddenRows(incomingFacts.facts, existingFacts.facts, { held, minNextRowNum: rowCounter?.max, edits: true, extraReferenced });
     if ('refused' in settled || (settled.moved > 0 && !isInt4RowRef(settled.max))) {
       throw targetFenceRefusal({ ...location, reason: 'row_collision' }, slug, sourceId);
     }
     existingFacts.facts = settled.facts;
     if (rowCounter) rowCounter.max = settled.max;
+  } else if (legacyPage && !existingFacts.warnings.length && !incomingFacts.warnings.length) {
+    for (const f of existingFacts.facts) {
+      if (f.visibility !== 'world' && incomingFacts.facts.some(c => c.rowNum === f.rowNum && c.claim === f.claim && c.visibility === 'world')) {
+        throw targetFenceRefusal({ ...location, reason: 'row_collision' }, slug, sourceId);
+      }
+    }
   }
   const merge = restoreHiddenFactRows(incomingFacts, existingFacts, held, rowCounter?.max ?? 0);
   if (merge && merge.renumbered.some(r => !isInt4RowRef(r.to))) {
@@ -92,16 +100,23 @@ export async function mergeHiddenFactRows(engine: BrainEngine, slug: string, par
   const repeatedCols = columns.map(column => hasRepeatedFactsFenceMarker(stored[column]));
   const legacy = repeatedCols.some(Boolean);
   const rowCounter = legacy ? { max: 0 } : undefined;
+  const pageReferenced = legacy ? new Set<number>() : undefined;
   if (rowCounter) {
     for (const column of columns) {
-      for (const f of parseAllFactsFencesFor(stored[column], { slug }).facts) rowCounter.max = Math.max(rowCounter.max, f.rowNum);
-      for (const f of parseFactsFenceFor(parsed[column], { slug }).facts) rowCounter.max = Math.max(rowCounter.max, f.rowNum);
+      for (const f of parseAllFactsFencesFor(stored[column], { slug }).facts) {
+        rowCounter.max = Math.max(rowCounter.max, f.rowNum);
+        if (f.supersededBy != null) pageReferenced!.add(f.supersededBy);
+      }
+      for (const f of parseFactsFenceFor(parsed[column], { slug }).facts) {
+        rowCounter.max = Math.max(rowCounter.max, f.rowNum);
+        if (f.supersededBy != null) pageReferenced!.add(f.supersededBy);
+      }
     }
   }
   for (let i = 0; i < columns.length; i++) {
     const column = columns[i]!;
     parsed[column] = mergeHiddenFactRowsIntoBody(slug, existing.source_id, column === 'timeline' ? 'timeline' : 'body',
-      parsed[column], stored[column], repeatedCols[i]!, held, kept, rowCounter);
+      parsed[column], stored[column], repeatedCols[i]!, held, kept, rowCounter, legacy, pageReferenced);
   }
   if (legacy) {
     const seenRowNums = new Set<number>();

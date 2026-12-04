@@ -716,13 +716,17 @@ export function restoreHiddenFactRows(
 export function settleRepeatedHiddenRows(
   incoming: readonly ParsedFact[],
   stored: readonly ParsedFact[],
-  opts: { held?: ReadonlySet<number>; minNextRowNum?: number; edits?: boolean } = {},
+  opts: { held?: ReadonlySet<number>; minNextRowNum?: number; edits?: boolean; extraReferenced?: ReadonlySet<number> } = {},
 ): { facts: ParsedFact[]; max: number; moved: number } | { refused: 'downgrade' | 'referenced' | 'held'; rowNum: number } {
   const cells = ({ rowNum: _rowNum, ...rest }: ParsedFact) => JSON.stringify(rest);
   const distinct = [...new Map(stored.map(f => [JSON.stringify(f), f])).values()];
   const sharing = new Map<number, number>();
   for (const f of distinct) sharing.set(f.rowNum, (sharing.get(f.rowNum) ?? 0) + 1);
-  const referenced = new Set(stored.flatMap(f => (f.supersededBy != null ? [f.supersededBy] : [])));
+  const referenced = new Set<number>([
+    ...stored.flatMap(f => (f.supersededBy != null ? [f.supersededBy] : [])),
+    ...incoming.flatMap(f => (f.supersededBy != null ? [f.supersededBy] : [])),
+    ...(opts.extraReferenced ?? []),
+  ]);
   const pool = new Map<number, ParsedFact[]>();
   for (const f of incoming) pool.set(f.rowNum, [...(pool.get(f.rowNum) ?? []), f]);
   const takeAt = (rowNum: number, match: (f: ParsedFact) => boolean): boolean => {
@@ -731,15 +735,26 @@ export function settleRepeatedHiddenRows(
     if (i !== -1) at.splice(i, 1);
     return i !== -1;
   };
+  const takeElsewhere = (skipRowNum: number, match: (f: ParsedFact) => boolean): boolean => {
+    for (const [rowNum, at] of pool) {
+      if (rowNum === skipRowNum) continue;
+      const i = at.findIndex(match);
+      if (i !== -1) { at.splice(i, 1); return true; }
+    }
+    return false;
+  };
   const hidden = distinct.filter(f => f.visibility !== 'world' || opts.held?.has(f.rowNum) === true);
   for (const f of hidden) {
     if (f.visibility !== 'world' && pool.get(f.rowNum)?.some(c => c.claim === f.claim && c.visibility === 'world')) return { refused: 'downgrade', rowNum: f.rowNum };
   }
   const inPlace = new Set<ParsedFact>();
   for (const f of hidden) if (takeAt(f.rowNum, c => cells(c) === cells(f))) inPlace.add(f);
-  if (opts.edits) for (const f of hidden) if (!inPlace.has(f) && takeAt(f.rowNum, c => c.claim === f.claim)) inPlace.add(f);
-  const spare = new Map<string, number>();
-  for (const at of pool.values()) for (const c of at) if (c.visibility !== 'world') spare.set(cells(c), (spare.get(cells(c)) ?? 0) + 1);
+  const carried = new Set<ParsedFact>();
+  for (const f of hidden) {
+    if (inPlace.has(f) || f.visibility === 'world' || (sharing.get(f.rowNum) ?? 0) < 2) continue;
+    if (takeElsewhere(f.rowNum, c => c.visibility !== 'world' && cells(c) === cells(f))) carried.add(f);
+  }
+  if (opts.edits) for (const f of hidden) if (!inPlace.has(f) && !carried.has(f) && takeAt(f.rowNum, c => c.claim === f.claim)) inPlace.add(f);
   let max = opts.minNextRowNum ?? 0;
   for (const f of incoming) max = Math.max(max, f.rowNum);
   for (const f of stored) max = Math.max(max, f.rowNum);
@@ -747,9 +762,8 @@ export function settleRepeatedHiddenRows(
   const hiddenRows = new Set(hidden);
   const facts = distinct.filter(f => !hiddenRows.has(f));
   for (const f of hidden) {
+    if (carried.has(f)) continue;
     if (inPlace.has(f) || (sharing.get(f.rowNum) ?? 0) < 2) { facts.push(f); continue; }
-    const carried = f.visibility !== 'world' ? spare.get(cells(f)) ?? 0 : 0;
-    if (carried > 0) { spare.set(cells(f), carried - 1); continue; }
     if (referenced.has(f.rowNum)) return { refused: 'referenced', rowNum: f.rowNum };
     if (opts.held?.has(f.rowNum)) return { refused: 'held', rowNum: f.rowNum };
     facts.push({ ...f, rowNum: ++max });
