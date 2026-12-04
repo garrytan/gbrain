@@ -5248,6 +5248,7 @@
         "traversePaths",
         "traversePathsDetailed",
         "trueUpReservations",
+        "twinRead",
         "unapplyWaveTakeGrades",
         "unlinkEntityIdentityRow",
         "unsetConfig",

@@ -5146,6 +5146,7 @@
           "private timelineBoundedRead",
           "private timelineRead",
           "private transactionOn",
+          "private twinRead",
           "private vectorIterativeScan",
           "private vectorIterativeScanSupported",
           "private vectorScope",
