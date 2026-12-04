@@ -23,6 +23,7 @@ import type { BrainEngine } from '../../../core/engine.ts';
 import type { Check } from '../../doctor.ts';
 import { assessDefaultSourcePath } from '../../../core/default-source-path-check.ts';
 import { isForeignAbsolutePath, isHostAbsolutePath } from '../../../core/path-confine.ts';
+import { managedPersistenceEnabled } from '../../../core/persistence/ownership.ts';
 import { otherSourceOwning } from '../../../core/write-through.ts';
 
 type PathRow = { id: string; local_path: string };
@@ -111,7 +112,9 @@ export async function defaultSourceLocalPathCheck(engine: BrainEngine): Promise<
     }
   }
 
+  const managed = collidingSourceId ? await managedPersistenceEnabled(engine).catch(() => false) : false;
   const assessment = assessDefaultSourcePath({
+    managed,
     defaultSource,
     livePages,
     fileBackedPages,

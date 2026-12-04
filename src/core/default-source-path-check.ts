@@ -52,6 +52,8 @@ export interface DefaultSourcePathInput {
   collidingSourceId: string | null;
   /** Live default-source pages whose source_path also names a live page of collidingSourceId. */
   sharedPages?: number;
+  /** Managed persistence is on: `sources set-path` is a rebind that only accepts a copy of the colliding source's checkout. */
+  managed?: boolean;
 }
 
 export interface DefaultSourcePathAssessment {
@@ -62,7 +64,7 @@ export interface DefaultSourcePathAssessment {
 export function assessDefaultSourcePath(
   input: DefaultSourcePathInput,
 ): DefaultSourcePathAssessment {
-  const { defaultSource, livePages, fileBackedPages, repoPath, repoPathIsDir, collidingSourceId, sharedPages = 0 } = input;
+  const { defaultSource, livePages, fileBackedPages, repoPath, repoPathIsDir, collidingSourceId, sharedPages = 0, managed = false } = input;
   if (!defaultSource) {
     // No `default` row at all is a different, more fundamental problem than
     // this check's scope — leave it to whatever check owns sources-table
@@ -126,6 +128,20 @@ export function assessDefaultSourcePath(
     };
   }
   const rootResolvable = Boolean(repoPath) && repoPathIsDir;
+  if (rootResolvable && collidingSourceId && managed) {
+    // Managed persistence writes these pages into the colliding checkout itself, and `set-path` here is a rebind that accepts
+    // only a directory equal to that checkout, so the unmanaged "set-path default <path>" repair cannot work.
+    return {
+      status: 'warn',
+      message:
+        `default source has local_path: null and sync.repo_path (${repoPath}) is, or lies inside, source ` +
+        `"${collidingSourceId}"'s own working tree, so the ${livePages} default-source page(s) are written into that tree by managed ` +
+        `persistence and a sync of "${collidingSourceId}" can import tracked files a second time. On a managed brain ` +
+        '`gbrain sources set-path default <path>` is a rebind that accepts only a copy of that checkout, so it does not repair this. ' +
+        `Keep the default-source folders out of "${collidingSourceId}"'s git tracking (declare them under storage.db_only in its gbrain.yml and ` +
+        'add them to its .gitignore) and ask the user before moving or deleting anything; nothing was changed.',
+    };
+  }
   if (rootResolvable && collidingSourceId) {
     return {
       status: 'warn',
