@@ -614,7 +614,7 @@ Without the flag the suite runs as before, on PGLite and (with `DATABASE_URL`) P
 
 ```bash
 bun run rust:build                                              # writes the addon under rust/target/addon
-GBRAIN_TEST_RUST_ARM=1 bun test test/engine-parity/search.test.ts   # one file; run each file in its own process, as CI does
+GBRAIN_TEST_RUST_ARM=1 bun test test/engine-parity/search.test.ts   # one file; CI runs the small ones about eleven to a Bun process, the slow ones alone
 ```
 
 - The flag must be exactly `1`. With it set and no addon, the run fails instead of skipping. Point
