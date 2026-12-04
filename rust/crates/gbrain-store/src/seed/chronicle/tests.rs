@@ -4,7 +4,7 @@
 use crate::Store;
 use crate::chronicle_state::{ChronicleLedgerRow, ChronicleRowKey};
 use crate::env::iso;
-use crate::error::{PAGE_NOT_FOUND, SOURCE_NOT_FOUND};
+use crate::error::{INVALID_ARGUMENT, PAGE_NOT_FOUND, SOURCE_NOT_FOUND};
 use crate::seed::{ImportResult, SeedRow};
 use crate::test_support::store;
 
@@ -156,6 +156,31 @@ fn a_row_whose_source_or_page_is_not_seeded_refuses_and_writes_nothing() {
     assert_eq!(neither.code, SOURCE_NOT_FOUND);
     assert!(s.read_chronicle_row(&key("missing", 7)).unwrap().is_none());
     assert!(s.read_chronicle_row(&key("default", 99)).unwrap().is_none());
+}
+
+#[test]
+fn an_array_with_a_null_element_refuses_and_writes_nothing() {
+    // Postgres lets `{1,NULL}` sit in these columns, but no gbrain writer puts a NULL element there
+    // (`array_append` of an int, never NULL). The store cannot hold the NULL element, so the seed
+    // stops on it with the column named, instead of dropping the element: a dropped NULL would let
+    // `NOT ($n = ANY(cost_attempts))` pass where Postgres's NULL answer blocks the spend update.
+    let s = store();
+    seed_page(&s);
+    for (column, value) in [
+        ("cost_attempts", "{1,NULL}"),
+        ("event_slugs", "{events/a-example,NULL}"),
+        ("event_hashes", "{NULL}"),
+    ] {
+        let mut bad = full_row("default", "7");
+        bad.insert(column.into(), Some(value.into()));
+        let e = import(&s, "chronicle_page_state", vec![bad]).unwrap_err();
+        assert_eq!(e.code, INVALID_ARGUMENT, "{column}");
+        assert!(e.message.contains(column), "{e:?}");
+        assert!(
+            s.read_chronicle_row(&key("default", 7)).unwrap().is_none(),
+            "{column}"
+        );
+    }
 }
 
 #[test]
