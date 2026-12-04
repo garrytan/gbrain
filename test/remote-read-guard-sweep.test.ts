@@ -1,0 +1,69 @@
+/**
+ * The remote read guard sweep (multi-user lane L3, slice g4; coordinator ruling EMBER-L3-g4S5-findings:1736-PST): the
+ * rows of test/fixtures/served-member-lists/a1-arg-guards.tsv list only reads that have no server guard, so a read that
+ * takes an argument the client chose and is on neither list nor guarded was invisible to the lock (a review found four
+ * allowlisted fact readers in that state). scripts/remote-read-guard-sweep.ts compares every member of
+ * OWNER_IPC_REMOTE_READS (the hand list and the typed additions) against the pin file, the hand-read class file and the
+ * guard tables of served/, and lists each member with a declared parameter that has none of them.
+ *
+ * 1. Protects: the sweep's rule on injected lists (a member with a parameter and no row, class or named guard is listed with its
+ *    parameters; a row, a class, a guard name in code, no parameter, or a text-only function takes it off the list; a member whose
+ *    declaration is not found stays on it), the readers of the real tree (parameters from the engine member declarations,
+ *    guard names from the code of the served guard files, comments left out).
+ * 2. Fails on: a rule change that hides a member, a reader that misses a declaration or counts a comment as a guard.
+ * 3. Seam: none; the real files as they are. The count on the real tree is reported by `bun scripts/remote-read-guard-sweep.ts`,
+ *    which exits 1 while any member is listed; this file does not pin it.
+ */
+import { describe, expect, test } from 'bun:test';
+import { join } from 'node:path';
+import { guardedNames, loadSweepInputs, sweepRemoteReads, type SweepInputs } from '../scripts/remote-read-guard-sweep.ts';
+
+const ROOT = join(import.meta.dir, '..');
+const inputs = (over: Partial<SweepInputs> = {}): SweepInputs => ({
+  remote: ['readThing', 'listThing'], pins: new Set(), classed: new Set(), guarded: new Set(),
+  params: new Map([['readThing', ['id:number']], ['listThing', ['sourceIds:string[]', 'ids:number[]']]]), textOnly: new Map(), ...over,
+});
+
+describe('the sweep rule', () => {
+  test('lists a remote member that takes an argument and has no row, class or guard, with its parameters', () => {
+    expect(sweepRemoteReads(inputs())).toEqual([{ member: 'listThing', params: ['sourceIds:string[]', 'ids:number[]'] }, { member: 'readThing', params: ['id:number'] }]);
+  });
+
+  test('a pin row, a hand-read class, a named guard, no parameter or a text-only function takes a member off the list', () => {
+    expect(sweepRemoteReads(inputs({ pins: new Set(['readThing']) })).map(r => r.member)).toEqual(['listThing']);
+    expect(sweepRemoteReads(inputs({ classed: new Set(['readThing']) })).map(r => r.member)).toEqual(['listThing']);
+    expect(sweepRemoteReads(inputs({ guarded: new Set(['readThing', 'listThing']) }))).toEqual([]);
+    expect(sweepRemoteReads(inputs({ params: new Map([['readThing', []], ['listThing', []]]) }))).toEqual([]);
+    expect(sweepRemoteReads(inputs({ textOnly: new Map([['readThing', 'a function of its text'], ['listThing', 'a function of its text']]) }))).toEqual([]);
+  });
+
+  test('a member whose declaration is not found stays on the list: no argument is not proven', () => {
+    expect(sweepRemoteReads(inputs({ remote: ['readUnknown'], params: new Map() }))).toEqual([{ member: 'readUnknown', params: ['?'] }]);
+  });
+
+  test('a guard name counts in code only, as a table key or a quoted name, never in a comment', () => {
+    const source = ['/** readThing is guarded below.', ' * listThing too */', '  // readCommented: nothing', '  readKey: (a) => a,', "  const names = ['readQuoted'];", 'const unrelated = 1;'].join('\n');
+    expect([...guardedNames(source, ['readThing', 'listThing', 'readCommented', 'readKey', 'readQuoted'])].sort()).toEqual(['readKey', 'readQuoted']);
+  });
+});
+
+describe('the readers of the real tree', () => {
+  const real = loadSweepInputs(ROOT);
+
+  test('reads the parameters of the engine member declarations', () => {
+    expect(real.params.get('listPooledFactRows')).toEqual(['scope:FactsTrustSql.FactPoolScope', 'filters:FactsTrustSql.FactPoolFilters | undefined', 'ids:readonly number[]']);
+    expect(real.params.get('readTrustGeneration')).toEqual([]);
+  });
+
+  test('reads the pin rows, the hand classes and the names of the guard tables', () => {
+    expect(real.pins.has('aliasCanonicalRefs')).toBe(true);
+    expect(real.classed.has('getPage')).toBe(true);
+    for (const member of ['listPooledFactRows', 'listNearestFacts', 'readPageTitlesById', 'readFactWrittenDates', 'readHeldHitRows']) expect({ member, guarded: real.guarded.has(member) }).toEqual({ member, guarded: true });
+    expect(real.remote.length).toBeGreaterThan(280);
+  });
+
+  test('a guarded or pinned member is not listed', () => {
+    const listed = new Set(sweepRemoteReads(real).map(r => r.member));
+    for (const member of ['listPooledFactRows', 'readPageTitlesById', 'aliasCanonicalRefs', 'getPage', 'wordLexemes']) expect({ member, listed: listed.has(member) }).toEqual({ member, listed: false });
+  });
+});
