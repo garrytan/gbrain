@@ -68,9 +68,10 @@ Evidence keys: `routes.ts` = src/core/rust-engine/owner-ipc/routes.ts (allowlist
 
 ## Severity used in the pin rows
 
-- high: readLinkContextOriginPages, readEntityCardRows, readSourceRow.
-- medium: listPagesTitledIn, listPendingCoreEditNotices, readReferrerRows, readVisibleVariantPages, listVisibleNameVariantCandidates.
-- low: the other 35 (ids, booleans, counts or aggregates).
+- high: readLinkContextOriginPages, readEntityCardRows, readSourceRow, listPagesTitledIn, listPendingCoreEditNotices, readWriteRequest, listWriteRequestRows, readMemoryProposal.
+- medium: readReferrerRows, readVisibleVariantPages, listVisibleNameVariantCandidates.
+- low: the other 32 (ids, booleans, counts or aggregates).
+- The coordinator ruling (EMBER-L3-g4sweep-A) set the high rows: it raised listPagesTitledIn and listPendingCoreEditNotices from medium, and the three receipt readers (readWriteRequest, listWriteRequestRows, readMemoryProposal) from low. The severity order paragraph under Notes is the earlier static reading; this list is the ruled one.
 
 ## Caveats
 
