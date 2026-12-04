@@ -21,21 +21,31 @@
  *      resolveSlugWithAliasDetailed, searchKeywordChunks) are refused for a remote caller (EXCLUDED_UNREACHED);
  *    - a remote request's config snapshot on the served client never asks for the whole table (the client would refuse
  *      it), so the request reads config per key with no refusal on its way; a local caller's snapshot still takes it;
- *    - a remote request still reads the brain's decide settings (search mode and decide config), the same as a local one.
- * 2. Fails on: a server that runs getPage with the privacy flag or sources the client sent, that reads every source for
+ *    - a remote request still reads the brain's decide settings (search mode and decide config), the same as a local one;
+ *    - filterUnarchivedSourceIds, a member of neither remote list, sent as a raw call frame (a plain frame and a frame in a held
+ *      transaction, from a frame that names dana-member's credential claim and from the owner's floor with no claim) naming real
+ *      source ids, is refused engine_capability_missing (a held frame only by session.ts remoteCallRefusal; a plain frame by that and
+ *      again by owner-ipc/remote-check.ts), and the owner engine never runs it; the same frame sent as a local owner call (not remote) does run it, so the run counter can see a call.
+ * 2. Fails on: a session that lets filterUnarchivedSourceIds (or any member off the remote lists) cross from a remote caller, plain or
+ *    in a held transaction; a server that runs getPage with the privacy flag or sources the client sent, that reads every source for
  *    a scalar grant or for a call with no claim, a client whose remote operation sends no claim or drops its federated
  *    sources, an owner-socket client that sends no claim, a remote request that drops the decide settings, or a server that serves getAllConfig or an
  *    UNSCOPED_UNREACHED or EXCLUDED_UNREACHED member to a remote caller; a config snapshot that sends getAllConfig for a remote caller.
  * 3. Seam: none below the engine: a real owner, a real v3 listener, a real served client, a real owner-socket client,
- *    raw frames through the served client.
+ *    raw frames through the served client, and raw v3 peers with hand-built frames (the served client itself refuses a
+ *    plain remote call to a member off the remote lists, so only a raw frame reaches the session's own check). The run
+ *    counter is a test-local spy on the owner engine.
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import net, { type Socket } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openRustEngine, type RustEngine } from '../src/core/rust-engine.ts';
 import { listenServed, type ServedListener } from '../src/core/rust-engine/served/listener.ts';
 import { servedConnectionOf } from '../src/core/rust-engine/served/store-returning.ts';
+import { byteBudget, encodeLengthFrame, readLengthFrames } from '../src/core/rust-engine/served/framing.ts';
+import { decodeError, decodeValue, encodeValue, type Wire } from '../src/core/rust-engine/owner-ipc/codec.ts';
 import { withRemoteCaller } from '../src/core/remote-caller.ts';
 import { withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { remoteCallerAccess } from '../src/core/access/caller.ts';
@@ -141,6 +151,27 @@ const EXCLUDED_UNREACHED: ReadonlyArray<[string, unknown[]]> = [
   ['searchKeywordChunks', ['Private', {}]],
 ];
 
+type Peer = { socket: Socket; send(frame: object): void; next(): Promise<Record<string, unknown>> };
+const rawPeers: Socket[] = [];
+/** A raw v3 peer past its hello with the owner token, for call frames the served client never sends. */
+function rawPeer(): Promise<Peer> {
+  return new Promise(resolve => {
+    const socket = net.createConnection({ host: '127.0.0.1', port: listener.port }, () => {
+      const queue: Record<string, unknown>[] = [];
+      const waiters: Array<(f: Record<string, unknown>) => void> = [];
+      readLengthFrames(socket, { maxFrameBytes: () => 1 << 26, budget: byteBudget(1 << 30), onFrame: f => { const w = waiters.shift(); if (w) w(f); else queue.push(f); }, onBad: () => {} });
+      const peer: Peer = { socket, send: f => { socket.write(encodeLengthFrame(f)!); },
+        next: () => queue.length ? Promise.resolve(queue.shift()!) : new Promise((r, fail) => { waiters.push(r); setTimeout(() => fail(new Error('no frame within 8 s')), 8000).unref(); }) };
+      peer.send({ t: 'hello', v: 3, version: 3, caps: ['txn', 'request_ids'], auth: { scheme: 'bearer', token: TOKEN } });
+      void peer.next().then(() => { rawPeers.push(socket); resolve(peer); });
+    });
+    socket.on('error', () => {});
+  });
+}
+/** The answer to a raw frame: its value, or the refusal code. */
+const answerOf = (reply: Record<string, unknown>): string =>
+  reply.ok === false ? String((decodeError(reply.error as Wire) as { code?: unknown }).code) : `ok ${JSON.stringify(decodeValue(reply.value as Wire))}`;
+
 describeAddon('served hand reads with hostile scope arguments', () => {
   beforeAll(async () => {
     process.env.GBRAIN_RUST_MULTIUSER = '1';
@@ -177,6 +208,7 @@ describeAddon('served hand reads with hostile scope arguments', () => {
   }, 120_000);
 
   afterAll(async () => {
+    for (const socket of rawPeers) socket.destroy();
     await client?.disconnect().catch(() => undefined);
     await socketClient?.disconnect().catch(() => undefined);
     await listener?.close().catch(() => undefined);
@@ -267,6 +299,34 @@ describeAddon('served hand reads with hostile scope arguments', () => {
       got[member] = `${plain.code} ${held.code}`;
     }
     expect(got).toEqual(Object.fromEntries(EXCLUDED_UNREACHED.map(([m]) => [m, 'engine_capability_missing engine_capability_missing'])));
+  });
+
+  test('filterUnarchivedSourceIds, a member of neither remote list, is refused on a raw call frame and in a held transaction, and the owner never runs it', async () => {
+    const spy = spyOn(owner, 'filterUnarchivedSourceIds');
+    try {
+      const peer = await rawPeer();
+      let id = 100;
+      const answer = async (frame: object) => { peer.send({ ...frame, id: ++id }); return answerOf(await peer.next()); };
+      const args = encodeValue([['default', 'team']]);
+      const DANA_CLAIM = { clientId: 'dana-client', sourceId: 'default', allowedSources: null };
+      peer.send({ t: 'txn', id: 1, op: 'begin' });
+      const ref = (await peer.next()).value as string;
+      const call = (extra: object) => ({ t: 'call', member: 'filterUnarchivedSourceIds', args, remote: true, ...extra });
+      const got = {
+        memberFrame: await answer(call({ claim: DANA_CLAIM })),
+        memberHeld: await answer(call({ claim: DANA_CLAIM, txn: ref })),
+        ownerFrame: await answer(call({})),
+        ownerHeld: await answer(call({ txn: ref })),
+        remoteRuns: spy.mock.calls.length,
+        // The same member as a local owner call (not remote) does run: the counter sees a call.
+        local: await answer({ ...call({}), remote: false }),
+        localRuns: spy.mock.calls.length,
+      };
+      peer.send({ t: 'txn', id: 2, op: 'rollback', txn: ref });
+      await peer.next();
+      const refused = 'engine_capability_missing';
+      expect(got).toEqual({ memberFrame: refused, memberHeld: refused, ownerFrame: refused, ownerHeld: refused, remoteRuns: 0, local: 'ok ["default","team"]', localRuns: 1 });
+    } finally { spy.mockRestore(); }
   });
 
   test('a remote config snapshot on the served client reads per key and never asks for the whole table', async () => {
