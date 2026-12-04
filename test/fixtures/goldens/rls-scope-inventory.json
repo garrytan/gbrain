@@ -4526,6 +4526,8 @@
         "readPageSnapshotsBatch": "direct",
         "readPageTitle": "none",
         "readPageTrustRows": "none",
+        "readPageTwinCandidates": "none",
+        "readPageTwinMeta": "none",
         "readPageVersionEdition": "none",
         "readPendingProposalSummary": "none",
         "readPersistenceBrainId": "none",
