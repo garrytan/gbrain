@@ -27,7 +27,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members/persistence.ts", "24efcb5e8adec7e8b69e22e16869215fa28779fea3effb47056897cba5397bf1"],
 
-  ["members/records.ts", "ad90ee1cb40b65782c0789dd937372965829db418ac4ddeed3324d71310530aa"],
+  ["members/records.ts", "df27d66aad39193aacbb3a463d00d4135c5d48a8979d8dacc4235adca86a3663"],
 
   ["seeded-store.ts", "4f9931d6ca9ae9ca6e2842962bb0ed4ac3c03bb259cfc85614b7c6054c72839f"],
 
@@ -503,7 +503,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/tags.ts", "40d2bdf4f2a2cd35464259d2ce3c4f8cffbc2e11c2b9d4ea54370a578bcd5625"],
 
-  ["store-members/tail-reads.ts", "2062cfe62b6a7d67c7a58441816fb4548f4c4c02c4ec5f150f8f3129d88cb04a"],
+  ["store-members/tail-reads.ts", "bd8db5e5c1e38e8e200178661725474007e8478e629472106b2fa288adc4c64b"],
 
   ["store-members/take-proposals.ts", "8ef6348096e36ea76074921bf50a94d9bf6174b61ff708012fe44ac08b1fea9b"],
 

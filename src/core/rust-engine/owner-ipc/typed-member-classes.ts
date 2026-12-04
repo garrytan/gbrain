@@ -197,7 +197,7 @@ export const OWNER_IPC_TYPED_READS: readonly string[] = [
   'readPageExtractionReceipt', 'readPageExtractionWatermark',
   'readPageFeedbackWeights', 'readPageFileOrigin', 'readPageHiddenFromCaller', 'readPageIdInSource', 'readPageIndexingState', 'readPageOrigin', 'readPageWorldVisible',
   'readPageRevisionAttribution', 'readPageRevisions', 'readPageTierRef', 'readPageTierRows', 'readPageTitle',
-  'readPageTrustRows', 'readPageVersionEdition', 'readPagesForVersionHistory', 'readPairFactRow',
+  'readPageTrustRows', 'readPageVersionEdition', 'readPagesForVersionHistory', 'readVersionHistoryPageRows', 'readPairFactRow',
   'readPendingProposalSummary', 'readPendingWriteReceipt', 'readPlainSyncSource', 'readPrincipalCounters',
   'readPrivateQueueState', 'readProjectionReadiness', 'readProjectionReadinessGeneration',
   'readPurgeReceiptSourcePath', 'readPurgeSourceLocalPath', 'readQueueDivergence', 'readQueueFamilyStats',
