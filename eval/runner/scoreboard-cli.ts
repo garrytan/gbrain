@@ -312,7 +312,7 @@ export function plan(manifestPath: string, stateDir?: string) {
   const waves = planWaves(m);
   const state = stateDir ?? `eval/reports/scoreboard/${m.campaign_id}/state`;
   const cmd = (sub: string, ...x: string[]) => [...FRONT, sub, '--campaign', manifestPath, '--state', state, ...x].join(' ');
-  const cells = m.cells.map(c => ({ id: c.id, system: c.system, benchmark: c.benchmark, config: c.config, block: c.block ?? null, lease_usd: c.lease_usd, vm: c.vm?.size ?? 'standard-8', vcpu: vcpuOf(c),
+  const cells = m.cells.map(c => ({ id: c.id, system: c.system, benchmark: c.benchmark, config: c.config, block: c.block ?? null, lease_usd: c.lease_usd, vm: c.vm?.size ?? 'standard-4', vcpu: vcpuOf(c),
     wave: waves.find(w => w.cells.includes(c.id))!.wave, timeout_hours: c.timeout_hours ?? null, expected_hours: c.expected_hours ?? null, sealed: !!c.sealed, smoke: !!c.smoke,
     command: cmd('run', '--cell', c.id, ...(c.sealed ? ['--sealed'] : [])) }));
   const blocks = Object.entries(m.blocks ?? {}).map(([b, v]) => ({ block: b, estimate_usd: v.estimate_usd, cap_usd: v.cap_usd, leases_usd: Math.round(m.cells.filter(c => c.block === b).reduce((n, c) => n + c.lease_usd, 0) * 100) / 100 }));

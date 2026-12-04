@@ -521,7 +521,7 @@ async function runVms(o: VmRun): Promise<boolean> {
     const args = [runner, 'run', '-s', o.size, '-l', location, '-n', vm.name, '--src', REPO_ROOT, '--only', shipFile, '--setup', setup,
       ...VM_KEYS.flatMap(k => ['--pass', k]), '--pull', `${vm.remote}:${vm.local}`, '--', `bun eval/runner/shootout-cell.ts remote --cell-b64 ${Buffer.from(JSON.stringify(p)).toString('base64')}`];
     const log = openSync(join(o.out, `${world}.log`), 'a');
-    const proc = Bun.spawn(['bash', ...args], { cwd: REPO_ROOT, env: process.env, stdin: 'ignore', stdout: log, stderr: log });
+    const proc = Bun.spawn(['bash', ...args], { cwd: REPO_ROOT, env: { ...process.env, UBI_GC_HOURS: '0' }, stdin: 'ignore', stdout: log, stderr: log });
     running.push(proc.exited.finally(() => closeSync(log)));
   }
   const codes = await Promise.all(running);

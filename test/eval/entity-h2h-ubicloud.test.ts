@@ -35,12 +35,12 @@ esac
 }
 
 describe('entity-h2h ubicloud run.sh, with a fake runner', () => {
-  test('a launch passes the seed and the one key by name only, on a standard-8 VM inside the vCPU lines, detached through ubi-runner run', () => {
+  test('a launch passes the seed and the one key by name only, on a standard-4 VM inside the vCPU lines, detached through ubi-runner run', () => {
     const f = fakeRunner('launch');
     const r = f.launch(['launch', 'tg-default', 'ext-temporal-graph', 'default', '107.51']);
     expect(r.status).toBe(0);
     const [line] = f.launches();
-    expect(line).toContain('-s standard-8');
+    expect(line).toContain('-s standard-4');
     expect(line).toContain('--setup eval/runner/entity-h2h/ubicloud/setup.sh --env ENTITY_H2H_SYSTEM=ext-temporal-graph --env ENTITY_H2H_WORLD=full --pass ENTITY_H2H_SEED --pass OPENAI_API_KEY');
     expect(line).toContain(`--push ${f.cells}/tg-default:work/tg-default --pull work/tg-default:${f.cells}`);
     expect(line).toContain('-- bash eval/runner/entity-h2h/ubicloud/vm-run.sh tg-default ext-temporal-graph default 107.51 run 1 none');

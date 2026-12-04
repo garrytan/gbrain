@@ -8,7 +8,7 @@
 # checkout tarball to many VMs. (Kept in sync with gbrain's
 # scripts/ubicloud/ubi-runner.sh.)
 #
-# Creates a VM (standard-16 by default), streams the checkout to it (tracked +
+# Creates a VM (standard-4 by default; override with -s standard-16 only for CPU- or RAM-heavy workloads), streams the checkout to it (tracked +
 # untracked-unignored files + .git, so uncommitted edits are included; with
 # --only LIST, just the tracked files under the paths LIST names and no .git),
 # runs an optional setup script and the command, copies requested artifacts back, and
@@ -28,11 +28,12 @@
 # characters of [a-z0-9-], so a generated name stays under 45. A -n name must have the same shape, with this owner.
 #
 # Lifetime: the -t<hours> tail is the VM's TTL, UBI_TTL_HOURS (rounded up to a whole hour, 1-999, default 12), the
-# encoding gstack's runner writes and reads. `reap` destroys only this owner's VMs: those whose TTL ended more than ten
-# minutes ago, and its TTL-less ubirun-<owner>-* VMs (made before TTLs) once they are UBI_LEGACY_HOURS old (default
-# 24). Another owner's VM, an untagged one and names outside the ubirun- prefix are never reaped. Every `up` (and so
-# every `run`) reaps first (UBI_REAP=0 skips it), so a VM kept on exit 253 or 255, or left by a killed launcher, is
-# destroyed by its owner's next launch once its TTL ends. The TTL is a hard cap: set it above your longest run.
+# encoding gstack's runner writes and reads. Unkept -t<hours> TTLs cap at 24h under the shared zombie sweeper unless
+# listed in a keep-file. `reap` destroys only this owner's VMs: those whose TTL ended more than ten minutes ago, and
+# its TTL-less ubirun-<owner>-* VMs (made before TTLs) once they are UBI_LEGACY_HOURS old (default 24). Another owner's
+# VM, an untagged one and names outside the ubirun- prefix are never reaped. Every `up` (and so every `run`) reaps
+# first (UBI_REAP=0 skips it), so a VM kept on exit 253 or 255, or left by a killed launcher, is destroyed by its
+# owner's next launch once its TTL ends. The TTL is a hard cap: set it above your longest run.
 #
 # vCPU lines: the shared project holds 512 vCPUs, and eval VMs leave 48 free for merge checks and canaries. Before each
 # create, `up` reads the project's usage and refuses unless the project's VMs plus this one stay at or under
@@ -50,18 +51,19 @@
 # that `down`; further signals are ignored until it finishes. A create refused
 # for vCPU quota prints the project's usage per owner.
 #
-# Stale-VM sweeps are off by default. With UBI_GC_HOURS set to a positive
-# number, every `up` first destroys this owner's VMs older than that; `gc HOURS`
-# runs the same sweep on demand. Neither ever touches another owner's VMs.
+# The owner-age sweep defaults to 4h (UBI_GC_HOURS=4; set 0 to disable; TTL reap
+# always runs). With UBI_GC_HOURS set to a positive number, every `up` first
+# destroys this owner's VMs older than that; `gc HOURS` runs the same sweep on
+# demand. Neither ever touches another owner's VMs.
 set -euo pipefail
 # Keep heredoc bodies on temp files, not the pipe window (test/heredoc-pipe-deadlock.test.ts).
 BASH_COMPAT=50
 
 API="${UBICLOUD_API_URL:-https://api.ubicloud.com}"
 STATE_ROOT="${UBI_RUNNER_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/ubi-runner}"
-DEFAULT_SIZE="${UBI_SIZE:-standard-16}"
+DEFAULT_SIZE="${UBI_SIZE:-standard-4}"
 DEFAULT_LOCATION="${UBI_LOCATION:-eu-central-h1}"
-GC_HOURS="${UBI_GC_HOURS:-0}"
+GC_HOURS="${UBI_GC_HOURS:-4}"
 TTL_RAW="${UBI_TTL_HOURS:-12}"
 TTL_HOURS=$TTL_RAW
 if [[ "$TTL_RAW" =~ ^0*([0-9]{1,4})(\.([0-9]+))?$ ]]; then
@@ -97,7 +99,7 @@ for bin in curl python3 ssh ssh-keygen tar; do
   command -v "$bin" >/dev/null || die "$bin is required"
 done
 UBICLOUD_API_KEY="${UBICLOUD_API_KEY:-${UBICLOUD_API_TOKEN:-}}"
-[[ "$GC_HOURS" =~ ^[0-9]+$ ]] || die "UBI_GC_HOURS must be a whole number of hours (unset or 0 disables the sweep)"
+[[ "$GC_HOURS" =~ ^[0-9]+$ ]] || die "UBI_GC_HOURS must be a whole number of hours (0 disables the sweep; default 4)"
 for v in QUOTA_VCPUS CREW_VCPUS QUOTA_WAIT; do
   [[ "${!v}" =~ ^[0-9]+$ ]] || die "UBI_$v must be a whole number"
 done
@@ -957,11 +959,11 @@ usage: ubi-runner.sh <command> [args]
 VMs are named $PREFIX-<owner>-<epoch>-<suffix>-t<hours>; up, run, reap and room need
 UBI_OWNER (your thread code, e.g. gbev95).
 defaults: size=$DEFAULT_SIZE location=$DEFAULT_LOCATION (env UBI_SIZE, UBI_LOCATION)
-env: UBI_TTL_HOURS (12h, 1-999, rounded up), UBI_REAP (0: up skips the reap),
+env: UBI_TTL_HOURS (12h, 1-999, rounded up; unkept TTLs cap at 24h), UBI_REAP (0: up skips the reap),
      UBI_LEGACY_HOURS (24h: reap's bound for this owner's TTL-less VMs),
      UBI_QUOTA_VCPUS (464: the project's line for these VMs), UBI_CREW_VCPUS (208: the crew's line),
      UBI_QUOTA_WAIT (0s: how long up waits for room instead of refusing),
-     UBI_GC_HOURS (unset/0: no sweep on up), UBI_CREATE_GRACE (${CREATE_GRACE}s),
+     UBI_GC_HOURS (${GC_HOURS}h: owner-age sweep on up; 0 disables), UBI_CREATE_GRACE (${CREATE_GRACE}s),
      UBI_DOWN_TIMEOUT (${DOWN_TIMEOUT}s), UBI_API_TIMEOUT (${API_TIMEOUT}s)
 EOF
 }
