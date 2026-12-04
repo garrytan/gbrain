@@ -198,12 +198,12 @@ describe(`gbrain init --embedding-model ${MODEL} records ${DIMS} on every engine
       expect(JSON.parse(imported.stdout.trim().split('\n').at(-1)!)).toMatchObject({ status: 'success', imported: 4, errors: 0 });
       const stale = await gbrain(brain!.home, ['embed', '--stale']);
       expect(stale.code).toBe(0);
-      const vector = await ranked(brain!.home, VECTOR_QUERY) as { meaningOnly: boolean; rows: Array<{ slug: string }> };
+      const vector = await ranked(brain!.home, VECTOR_QUERY) as { meaningOnly: boolean; rows: Array<{ slug: string; cosine: number }> };
       const hybrid = await ranked(brain!.home, HYBRID_QUERY) as { meaningOnly: boolean; rows: Array<{ slug: string }> };
       expect(vector.meaningOnly).toBe(true);
       // Every vector row carries a cosine, so the comparison with PGLite below compares numbers, not NaN with NaN.
       expect(vector.rows.length).toBeGreaterThan(0);
-      for (const row of vector.rows as Array<{ cosine: number }>) expect(Number.isFinite(row.cosine)).toBe(true);
+      for (const row of vector.rows) expect(Number.isFinite(row.cosine)).toBe(true);
       expect(vector.rows[0]?.slug).toBe('notes/bicycle');
       expect(hybrid.meaningOnly).toBe(false);
       expect(hybrid.rows[0]?.slug).toBe('notes/sourdough');
