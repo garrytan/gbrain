@@ -646,6 +646,8 @@ describe('db-repair TLS/auth hardening guards (GST-5004)', () => {
     const cases: Array<{ url: string; pgsslmode?: string }> = [
       { url: privateBase, pgsslmode: 'verify-full' },
       { url: privateBase + '?ssl=verify-full' },
+      { url: privateBase + '?ssl=true' },
+      { url: privateBase + '?sslmode=custom-strict' },
       { url: privateBase + '?sslmode=require&sslmode=verify-full' },
     ];
     for (const c of cases) {

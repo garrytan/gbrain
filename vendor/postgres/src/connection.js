@@ -116,6 +116,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
     , delay = 0
     , rows = 0
     , scram = null
+    , hostSsl = ssl
     , nextWriteTimer = null
     , lastWritten = null
     , lastExecuted = null
@@ -463,7 +464,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
     if (sslnegotiation !== 'direct') {
       write(SSLRequest)
       const reply = await new Promise(r => socket.once('data', x => r(x.length === 1 ? x[0] : null)))
-      if (reply === 78 && ssl === 'prefer')
+      if (reply === 78 && hostSsl === 'prefer')
         return connected()
       if (reply !== 83) {
         error(Errors.generic('SSL_REFUSED', 'The server does not support SSL connections'))
@@ -482,11 +483,13 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
     if (sslnegotiation === 'direct')
       tlsOptions.ALPNProtocols = ['postgresql']
 
-    if (typeof ssl === 'object') {
-      Object.assign(tlsOptions, ssl)
+    if (hostSsl && typeof hostSsl === 'object') {
+      Object.assign(tlsOptions, hostSsl)
       tlsOptions.minVersion ??= ssl_min_protocol_version || 'TLSv1.3'
-    } else if (ssl === 'verify-ca' || ['require', 'allow', 'prefer'].includes(ssl)) {
-      tlsOptions.rejectUnauthorized = ssl === 'verify-ca' || !!sslrootcert_pem
+      if (tlsOptions.rejectUnauthorized !== false && !tlsOptions.checkServerIdentity && net.isIP(host) && typeof tls.checkServerIdentity === 'function')
+        tlsOptions.checkServerIdentity = (_, cert) => tls.checkServerIdentity(host, cert)
+    } else if (hostSsl === 'verify-ca' || ['require', 'allow', 'prefer'].includes(hostSsl)) {
+      tlsOptions.rejectUnauthorized = hostSsl === 'verify-ca' || !!sslrootcert_pem
       if (tlsOptions.rejectUnauthorized)
         tlsOptions.checkServerIdentity = noop
     } else {
@@ -566,15 +569,18 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
 
     connectTimer.start()
 
-    if (options.socket)
-      return ssl ? secure() : connected()
+    const targetHost = options.path || host[hostIndex]
+    hostSsl = typeof options.ssl_for_host === 'function' ? options.ssl_for_host(targetHost) : ssl
 
-    socket.on('connect', ssl ? secure : connected)
+    if (options.socket)
+      return hostSsl ? secure() : connected()
+
+    socket.on('connect', hostSsl ? secure : connected)
 
     if (options.path)
       return socket.connect(options.path)
 
-    socket.ssl = ssl
+    socket.ssl = hostSsl
     socket.connect(port[hostIndex], host[hostIndex])
     socket.host = host[hostIndex]
     socket.port = port[hostIndex]

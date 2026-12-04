@@ -71,45 +71,116 @@ const neon = new RegExp(`^(?:${label}\\.)+neon\\.tech\\.?$`, 'i');
 export function isSupabasePgHost(host: string): boolean { return supabase.test(host); }
 export function isPublicCaCloudPgHost(host: string): boolean { return neon.test(host); }
 
-export function resolvePgTls(url: string, opts: Record<string, unknown> = {}, env: Env = processEnv()): PgTlsResolution {
-  const query = urlQuery(url);
-  const { ssl, sslrootcert, source, ssl_min_protocol_version, channel_binding, allow_md5_auth } = postgres.parseSecurityOptions(opts, query, env);
+type ParsedSecurity = ReturnType<typeof postgres.parseSecurityOptions>;
+type HostTlsDecision = PgTlsResolution & { sslOption: unknown; needsOverride: boolean };
+
+function resolveHostTls(host: string, parsed: ParsedSecurity): HostTlsDecision {
+  const { ssl, sslrootcert, source, ssl_explicit, ssl_min_protocol_version, channel_binding, allow_md5_auth } = parsed;
   const custom = typeof ssl === 'object' && ssl ? ssl as tls.ConnectionOptions : undefined;
   const minVersion = custom?.minVersion === 'TLSv1.2' || custom?.minVersion === 'TLSv1.3' ? custom.minVersion : ssl_min_protocol_version;
   const policy = { minVersion, channelBinding: channel_binding, allowMd5Auth: allow_md5_auth };
+  const isSupa = isSupabasePgHost(host);
+  const isCloud = isSupa || isPublicCaCloudPgHost(host);
+
+  if (ssl_explicit && source) {
+    const mode = ssl === false ? 'disable' : custom ? 'custom' : ssl === true || ssl === 'true' || ssl === 'disable' || ssl === 'false' ? 'verify-full' : String(ssl);
+    const implicitSupabaseBundle = !custom && !sslrootcert && (mode === 'verify-full' || mode === 'verify-ca') && isSupa;
+    const caSource: PgTlsResolution['caSource'] = mode === 'disable' ? 'none' : custom?.ca ? 'custom' : sslrootcert && sslrootcert !== 'system' ? 'sslrootcert'
+      : implicitSupabaseBundle ? 'supabase-bundled+system'
+      : mode === 'verify-full' || mode === 'verify-ca' || (custom && custom.rejectUnauthorized !== false) ? 'system' : 'none';
+    const sslOption = implicitSupabaseBundle
+      ? {
+          rejectUnauthorized: true,
+          ca: getSupabaseMergedCaCerts(),
+          minVersion,
+          ...(mode === 'verify-ca' ? { checkServerIdentity: () => undefined } : {}),
+        }
+      : (ssl ?? false);
+    return { source, mode, caSource, ...policy, sslOption, needsOverride: implicitSupabaseBundle };
+  }
+
+  if (sslrootcert && source) {
+    if (sslrootcert === 'system') {
+      return { source, mode: 'verify-full', caSource: 'system', ...policy, sslOption: 'verify-full', needsOverride: false };
+    }
+    if (isCloud) {
+      return { source, mode: 'verify-full', caSource: 'sslrootcert', ...policy, sslOption: 'verify-full', needsOverride: true };
+    }
+    return { source, mode: 'verify-ca', caSource: 'sslrootcert', ...policy, sslOption: 'verify-ca', needsOverride: false };
+  }
+
+  if (isLoopbackPgHost(host)) {
+    return { source: 'loopback', mode: 'driver-default', caSource: 'none', ...policy, sslOption: false, needsOverride: false };
+  }
+  if (isSupa) {
+    return {
+      source: 'default', mode: 'verify-full', caSource: 'supabase-bundled+system', ...policy,
+      sslOption: { rejectUnauthorized: true, ca: getSupabaseMergedCaCerts(), minVersion }, needsOverride: true,
+    };
+  }
+  if (isPublicCaCloudPgHost(host)) {
+    return { source: 'default', mode: 'verify-full', caSource: 'system', ...policy, sslOption: 'verify-full', needsOverride: true };
+  }
+  return { source: 'default', mode: 'require', caSource: 'none', ...policy, sslOption: 'require', needsOverride: true };
+}
+
+export function resolvePgTlsForHost(
+  host: string,
+  url: string,
+  opts: Record<string, unknown> = {},
+  env: Env = processEnv(),
+): PgTlsResolution {
+  const parsed = postgres.parseSecurityOptions(opts, urlQuery(url), env);
+  const custom = typeof parsed.ssl === 'object' && parsed.ssl ? parsed.ssl as tls.ConnectionOptions : undefined;
   const generated = (custom as GeneratedTlsMeta | undefined)?.[GBRAIN_PG_TLS_META] ?? (opts as GeneratedTlsMeta)[GBRAIN_PG_TLS_META];
+  const minVersion = custom?.minVersion === 'TLSv1.2' || custom?.minVersion === 'TLSv1.3' ? custom.minVersion : parsed.ssl_min_protocol_version;
+  const policy = { minVersion, channelBinding: parsed.channel_binding, allowMd5Auth: parsed.allow_md5_auth };
+  if (generated) return { ...generated, ...policy };
+  const { source, mode, caSource } = resolveHostTls(host, parsed);
+  return { source, mode, caSource, ...policy };
+}
+
+export function resolvePgTls(url: string, opts: Record<string, unknown> = {}, env: Env = processEnv()): PgTlsResolution {
+  const parsed = postgres.parseSecurityOptions(opts, urlQuery(url), env);
+  const custom = typeof parsed.ssl === 'object' && parsed.ssl ? parsed.ssl as tls.ConnectionOptions : undefined;
+  const generated = (custom as GeneratedTlsMeta | undefined)?.[GBRAIN_PG_TLS_META] ?? (opts as GeneratedTlsMeta)[GBRAIN_PG_TLS_META];
+  const minVersion = custom?.minVersion === 'TLSv1.2' || custom?.minVersion === 'TLSv1.3' ? custom.minVersion : parsed.ssl_min_protocol_version;
+  const policy = { minVersion, channelBinding: parsed.channel_binding, allowMd5Auth: parsed.allow_md5_auth };
   if (generated) return { ...generated, ...policy };
   const hosts = pgConnectHosts(url, opts, env);
-  const allSupabase = hosts.length > 0 && hosts.every(isSupabasePgHost);
-  if (source) {
-    const mode = ssl === false ? 'disable' : custom ? 'custom' : ssl === true || ssl === 'disable' || ssl === 'false' ? 'verify-full' : String(ssl);
-    const implicitSupabaseBundle = !custom && !sslrootcert && (mode === 'verify-full' || mode === 'verify-ca') && allSupabase;
-    const caSource = mode === 'disable' ? 'none' : custom?.ca ? 'custom' : sslrootcert && sslrootcert !== 'system' ? 'sslrootcert'
-      : implicitSupabaseBundle ? 'supabase-bundled+system'
-      : mode === 'verify-full' || mode === 'verify-ca' || custom && custom.rejectUnauthorized !== false ? 'system' : 'none';
-    return { source, mode, caSource, ...policy };
-  }
-  if (hosts.length && hosts.every(isLoopbackPgHost)) return { source: 'loopback', mode: 'driver-default', caSource: 'none', ...policy };
-  if (hosts.length && hosts.every(h => isSupabasePgHost(h) || isPublicCaCloudPgHost(h))) {
-    return { source: 'default', mode: 'verify-full', caSource: allSupabase ? 'supabase-bundled+system' : 'system', ...policy };
-  }
-  return { source: 'default', mode: 'require', caSource: 'none', ...policy };
+  const target = hosts.length === 0 || hosts.every(isLoopbackPgHost)
+    ? (hosts[0] ?? 'localhost')
+    : (parsed.ssl_explicit ? hosts[0]! : (hosts.find(h => !isLoopbackPgHost(h)) ?? hosts[0]!));
+  const { source, mode, caSource } = resolveHostTls(target, parsed);
+  return { source, mode, caSource, ...policy };
 }
 
 export function withPgTls<T extends Record<string, unknown>>(url: string, opts: T, env: Env = processEnv()): T {
-  if ((opts as GeneratedTlsMeta)[GBRAIN_PG_TLS_META] || (opts.ssl as GeneratedTlsMeta | undefined)?.[GBRAIN_PG_TLS_META]) return opts;
-  const r = resolvePgTls(url, opts, env);
-  if (r.source !== 'default' && r.caSource !== 'supabase-bundled+system') return opts;
-  const meta = { source: r.source, mode: r.mode, caSource: r.caSource };
-  const ssl = r.caSource === 'supabase-bundled+system'
-    ? Object.defineProperty({
-        rejectUnauthorized: true,
-        ca: getSupabaseMergedCaCerts(),
-        minVersion: r.minVersion,
-        ...(r.mode === 'verify-ca' ? { checkServerIdentity: () => undefined } : {}),
-      }, GBRAIN_PG_TLS_META, { value: meta })
-    : r.mode;
-  return Object.defineProperty({ ...opts, ssl }, GBRAIN_PG_TLS_META, { value: meta });
+  if ((opts as GeneratedTlsMeta)[GBRAIN_PG_TLS_META]
+    || (opts.ssl as GeneratedTlsMeta | undefined)?.[GBRAIN_PG_TLS_META]
+    || typeof opts.ssl_for_host === 'function') return opts;
+  const parsed = postgres.parseSecurityOptions(opts, urlQuery(url), env);
+  const hosts = pgConnectHosts(url, opts, env);
+  if (hosts.length === 0) return opts;
+  const decisions = hosts.map(h => resolveHostTls(h, parsed));
+  const first = decisions[0]!;
+  const homogeneous = decisions.every(d => d.source === first.source && d.mode === first.mode && d.caSource === first.caSource && d.needsOverride === first.needsOverride);
+  if (homogeneous) {
+    if (!first.needsOverride) return opts;
+    const meta = { source: first.source, mode: first.mode, caSource: first.caSource };
+    const ssl = first.sslOption && typeof first.sslOption === 'object'
+      ? Object.defineProperty({ ...(first.sslOption as Record<string, unknown>) }, GBRAIN_PG_TLS_META, { value: meta })
+      : first.sslOption;
+    return Object.defineProperty({ ...opts, ssl }, GBRAIN_PG_TLS_META, { value: meta });
+  }
+  if (!decisions.some(d => d.needsOverride)) return opts;
+  const primary = parsed.ssl_explicit ? first : (decisions.find((_, i) => !isLoopbackPgHost(hosts[i]!)) ?? first);
+  const meta = { source: primary.source, mode: primary.mode, caSource: primary.caSource };
+  const ssl = primary.sslOption && typeof primary.sslOption === 'object'
+    ? Object.defineProperty({ ...(primary.sslOption as Record<string, unknown>) }, GBRAIN_PG_TLS_META, { value: meta })
+    : primary.sslOption;
+  const ssl_for_host = (dialedHost: string) => resolveHostTls(dialedHost, parsed).sslOption;
+  return Object.defineProperty({ ...opts, ...(primary.needsOverride ? { ssl } : {}), ssl_for_host }, GBRAIN_PG_TLS_META, { value: meta });
 }
 
 /** Ask a Postgres server whether it accepts TLS: 'S' yes, 'N' no, null when it could not be asked. */

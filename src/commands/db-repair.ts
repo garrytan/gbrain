@@ -53,7 +53,7 @@ import { getCliOptions } from '../core/cli-options.ts';
 import { connectWithRetry } from '../core/db.ts';
 import { createEngine } from '../core/engine-factory.ts';
 import { deriveSessionPoolerUrl } from '../core/connection-manager.ts';
-import { isPublicCaCloudPgHost, isSupabasePgHost, pgConnectHosts, resolvePgTls } from '../core/pg-tls.ts';
+import { isPublicCaCloudPgHost, isSupabasePgHost, pgConnectHosts, resolvePgTlsForHost } from '../core/pg-tls.ts';
 import { isProcessAlive } from '../core/pglite-lock.ts';
 import { redactPgUrl } from '../core/url-redact.ts';
 import {
@@ -381,18 +381,23 @@ const TLS_MODE_STRENGTH: Record<string, number> = {
 };
 
 function appendSslmode(url: string, env: Record<string, string | undefined> = process.env): string | null {
-  let before;
+  const hosts = pgConnectHosts(url, {}, env);
+  const checkHosts = hosts.length > 0 ? hosts : ['localhost'];
+  let beforeList;
   try {
-    before = resolvePgTls(url, {}, env);
-  } catch {
+    beforeList = checkHosts.map(h => resolvePgTlsForHost(h, url, {}, env));
+  } catch { // silent-read-ok: fail closed on invalid/conflicting TLS options so db-repair never rewrites the URL
     return null;
   }
-  const beforeRank = TLS_MODE_STRENGTH[before.mode] ?? 0;
-  if (before.source !== 'default' && beforeRank >= TLS_MODE_STRENGTH['verify-ca']) return null;
-  const hosts = pgConnectHosts(url, {}, env);
   const targetMode = hosts.length > 0 && hosts.every(h => isSupabasePgHost(h) || isPublicCaCloudPgHost(h)) ? 'verify-full' : 'require';
-  const targetRank = TLS_MODE_STRENGTH[targetMode] ?? 0;
-  if (targetRank < beforeRank) return null;
+  const targetRank = TLS_MODE_STRENGTH[targetMode];
+  if (targetRank === undefined) return null;
+  for (const before of beforeList) {
+    const beforeRank = TLS_MODE_STRENGTH[before.mode];
+    if (beforeRank === undefined) return null;
+    if (before.source !== 'default' && beforeRank >= TLS_MODE_STRENGTH['verify-ca']!) return null;
+    if (targetRank < beforeRank) return null;
+  }
 
   const hashIdx = url.indexOf('#');
   const base = hashIdx >= 0 ? url.slice(0, hashIdx) : url;
@@ -411,14 +416,20 @@ function appendSslmode(url: string, env: Record<string, string | undefined> = pr
     candidate = `${pathPart}?${rebuilt ? rebuilt + '&' : ''}sslmode=${targetMode}${fragment}`;
   }
   if (candidate === url) return null;
-  let after;
+  let afterList;
   try {
-    after = resolvePgTls(candidate, {}, env);
-  } catch {
+    afterList = checkHosts.map(h => resolvePgTlsForHost(h, candidate, {}, env));
+  } catch { // silent-read-ok: fail closed on invalid/conflicting TLS options so db-repair never rewrites the URL
     return null;
   }
-  if ((TLS_MODE_STRENGTH[after.mode] ?? 0) < beforeRank) return null;
-  if (before.caSource !== 'none' && after.caSource === 'none') return null;
+  for (let i = 0; i < beforeList.length; i++) {
+    const before = beforeList[i]!;
+    const after = afterList[i]!;
+    const beforeRank = TLS_MODE_STRENGTH[before.mode]!;
+    const afterRank = TLS_MODE_STRENGTH[after.mode];
+    if (afterRank === undefined || afterRank < beforeRank) return null;
+    if (before.caSource !== 'none' && after.caSource === 'none') return null;
+  }
   return candidate;
 }
 

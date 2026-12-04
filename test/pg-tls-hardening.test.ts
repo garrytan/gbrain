@@ -518,6 +518,52 @@ describe('GST-5004: verify-full, verify-ca, and sslrootcert', () => {
       await Promise.all([plain1.close(), plain2.close(), tlsSrv.close()]);
     }
   });
+
+  test('per-host ssl_for_host enforces distinct CA/mode per dialed host and preserves IP-SAN checks', async () => {
+    const plainSrv = await startFakePgServer({ tls: null, auth: { kind: 'trust' } });
+    const tlsSrv = await startFakePgServer({
+      tls: { bundle: certs.rsa256! },
+      auth: { kind: 'scram', mechanisms: ['SCRAM-SHA-256-PLUS', 'SCRAM-SHA-256'] },
+    });
+    const wrongSanSrv = await startFakePgServer({
+      tls: { bundle: certs.wrongHost! },
+      auth: { kind: 'trust' },
+    });
+    try {
+      // Host 1 (127.0.0.1) refuses TLS under verify-full, host 2 (localhost) succeeds under per-host CA object
+      const seenHosts: string[] = [];
+      const url = `postgres://alice@127.0.0.1:${plainSrv.port},localhost:${tlsSrv.port}/db`;
+      const sql = postgres(url, {
+        max: 1, fetch_types: false, prepare: false, connect_timeout: 5, password: 'test-fixture-value',
+        ssl_for_host: (h: string) => {
+          seenHosts.push(h);
+          return h === '127.0.0.1'
+            ? 'verify-full'
+            : { rejectUnauthorized: true, ca: caCertPem, minVersion: 'TLSv1.3' };
+        },
+      } as never);
+      try {
+        expect((await sql.unsafe('SELECT 1')).length).toBe(1);
+        expect(seenHosts).toEqual(['127.0.0.1', 'localhost']);
+        expect(tlsSrv.log.negotiatedTlsProtocol).toBe('TLSv1.3');
+      } finally { await sql.end({ timeout: 1 }).catch(() => {}); }
+
+      // Object TLS config on an IP host still enforces IP-SAN verification (wrongSan must fail, matching IP passes)
+      const badIpUrl = `postgres://alice@127.0.0.1:${wrongSanSrv.port}/db`;
+      const badIpSql = postgres(badIpUrl, {
+        max: 1,
+        fetch_types: false,
+        prepare: false,
+        connect_timeout: 5,
+        ssl_for_host: () => ({ rejectUnauthorized: true, ca: caCertPem, minVersion: 'TLSv1.3' }),
+      } as never);
+      let ipErr: unknown;
+      try { await badIpSql.unsafe('SELECT 1'); } catch (e) { ipErr = e; } finally { await badIpSql.end({ timeout: 1 }).catch(() => {}); }
+      expect((ipErr as { code?: string })?.code).toBe('ERR_TLS_CERT_ALTNAME_INVALID');
+    } finally {
+      await Promise.all([plainSrv.close(), tlsSrv.close(), wrongSanSrv.close()]);
+    }
+  });
 });
 
 describe('GST-5004: MD5 authentication refusal and opt-in', () => {

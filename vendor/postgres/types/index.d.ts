@@ -45,6 +45,7 @@ interface BaseOptions<T extends Record<string, postgres.PostgresType>> {
    * @default false
   */
   ssl: 'require' | 'allow' | 'prefer' | 'verify-ca' | 'verify-full' | boolean | object;
+  ssl_for_host?: (host: string) => 'require' | 'allow' | 'prefer' | 'verify-ca' | 'verify-full' | boolean | object;
   ssl_min_protocol_version?: 'TLSv1.2' | 'TLSv1.3';
   sslrootcert?: string;
   channel_binding?: 'prefer' | 'require' | 'disable';
@@ -261,6 +262,7 @@ type Return<T, K extends readonly any[]> =
 declare namespace postgres {
   function parseSecurityOptions(options: Record<string, unknown>, query: Record<string, string>, env: Record<string, string | undefined>): {
     source: 'option' | 'url' | 'env' | null;
+    ssl_explicit: boolean;
     ssl: string | boolean | object | undefined;
     sslrootcert: string | null;
     ssl_min_protocol_version: 'TLSv1.2' | 'TLSv1.3';

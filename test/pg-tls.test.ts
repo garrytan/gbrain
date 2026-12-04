@@ -69,7 +69,6 @@ describe('resolvePgTls', () => {
       'postgres://u@10.0.0.5:5432/x',
       'postgres://u@postgres-1:5432/x',
       'postgres://u@localhost:5432,db.example.com:5432/x',
-      'postgres://u@localhost:5432,aws-0-us-east-1.pooler.supabase.com:6543/x',
     ]) {
       const r = resolvePgTls(url, {}, NO_ENV);
       expect(r.source).toBe('default');
@@ -240,14 +239,57 @@ describe('resolvePgTls', () => {
     expect(resolvePgTls(systemOnlyUrl, {}, NO_ENV).caSource).toBe('system');
     expect('ssl' in withPgTls(systemOnlyUrl, {}, NO_ENV)).toBe(false);
 
-    // Mixed host lists (non-Supabase or IPv4 + Supabase) must NOT inject the Supabase CA bundle or bypass IP identity checks
+    // p3/red-team#1: sslrootcert / PGSSLROOTCERT without explicit sslmode keeps cloud verify-full default
+    const neonCaUrl = 'postgres://u@ep-cool-rain.us-east-2.aws.neon.tech:5432/db?sslrootcert=/tmp/custom-ca.pem';
+    expect(resolvePgTls(neonCaUrl, {}, NO_ENV).mode).toBe('verify-full');
+    expect(resolvePgTls(neonCaUrl, {}, NO_ENV).caSource).toBe('sslrootcert');
+    expect((withPgTls(neonCaUrl, { max: 1 }, NO_ENV) as { ssl?: unknown }).ssl).toBe('verify-full');
+
+    const neonEnvCaUrl = 'postgres://u@ep-cool-rain.us-east-2.aws.neon.tech:5432/db';
+    expect(resolvePgTls(neonEnvCaUrl, {}, { PGSSLROOTCERT: '/tmp/custom-ca.pem' }).mode).toBe('verify-full');
+    expect((withPgTls(neonEnvCaUrl, { max: 1 }, { PGSSLROOTCERT: '/tmp/custom-ca.pem' }) as { ssl?: unknown }).ssl).toBe('verify-full');
+
+    const neonExplicitVerifyCa = 'postgres://u@ep-cool-rain.us-east-2.aws.neon.tech:5432/db?sslmode=verify-ca&sslrootcert=/tmp/custom-ca.pem';
+    expect(resolvePgTls(neonExplicitVerifyCa, {}, NO_ENV).mode).toBe('verify-ca');
+
+    // p3/red-team#3: ?ssl=true canonicalizes to verify-full with system CA verification
+    const sslTrueUrl = 'postgres://alice@db.internal.example.com:5432/brain?ssl=true';
+    expect(resolvePgTls(sslTrueUrl, {}, NO_ENV).mode).toBe('verify-full');
+    expect(resolvePgTls(sslTrueUrl, {}, NO_ENV).caSource).toBe('system');
+
+    // p3/red-team#2: mixed multi-host URLs resolve TLS mode & CA per dialed host (no pool-wide leak or primary downgrade)
+    type WithHostResolver = { ssl?: unknown; ssl_for_host?: (host: string) => unknown };
     const mixedIpUrl = 'postgres://alice@127.0.0.1:5432,aws-0-us-west-2.pooler.supabase.com:6543/postgres?sslmode=verify-full';
-    expect(resolvePgTls(mixedIpUrl, {}, NO_ENV).caSource).toBe('system');
-    expect('ssl' in withPgTls(mixedIpUrl, {}, NO_ENV)).toBe(false);
+    const mixedIpOut = withPgTls(mixedIpUrl, {}, NO_ENV) as WithHostResolver;
+    expect(typeof mixedIpOut.ssl_for_host).toBe('function');
+    expect(mixedIpOut.ssl_for_host!('127.0.0.1')).toBe('verify-full');
+    const supaIpEntry = mixedIpOut.ssl_for_host!('aws-0-us-west-2.pooler.supabase.com') as { rejectUnauthorized?: boolean; ca?: string[] };
+    expect(supaIpEntry.rejectUnauthorized).toBe(true);
+    expect(supaIpEntry.ca?.some(c => c.includes(SUPABASE_ROOT_2021_CA_PEM.trim()))).toBe(true);
 
     const mixedCloudUrl = 'postgres://alice@ep-cool-rain.us-east-2.aws.neon.tech:5432,aws-0-us-west-2.pooler.supabase.com:6543/postgres';
-    expect(resolvePgTls(mixedCloudUrl, {}, NO_ENV).caSource).toBe('system');
-    expect(withPgTls(mixedCloudUrl, {}, NO_ENV)).toEqual({ ssl: 'verify-full' });
+    const mixedCloudOut = withPgTls(mixedCloudUrl, {}, NO_ENV) as WithHostResolver;
+    expect(typeof mixedCloudOut.ssl_for_host).toBe('function');
+    expect(mixedCloudOut.ssl_for_host!('ep-cool-rain.us-east-2.aws.neon.tech')).toBe('verify-full');
+    const supaCloudEntry = mixedCloudOut.ssl_for_host!('aws-0-us-west-2.pooler.supabase.com') as { rejectUnauthorized?: boolean; ca?: string[] };
+    expect(supaCloudEntry.rejectUnauthorized).toBe(true);
+    expect(supaCloudEntry.ca?.some(c => c.includes(SUPABASE_ROOT_2021_CA_PEM.trim()))).toBe(true);
+
+    const mixedSupaPrivateUrl = 'postgres://alice@aws-0-us-west-2.pooler.supabase.com:6543,db.internal.example.com:5432/postgres';
+    const mixedSupaPrivateOut = withPgTls(mixedSupaPrivateUrl, {}, NO_ENV) as WithHostResolver;
+    expect(typeof mixedSupaPrivateOut.ssl_for_host).toBe('function');
+    const supaPrimary = mixedSupaPrivateOut.ssl_for_host!('aws-0-us-west-2.pooler.supabase.com') as { rejectUnauthorized?: boolean; ca?: string[] };
+    expect(supaPrimary.rejectUnauthorized).toBe(true);
+    expect(supaPrimary.ca?.some(c => c.includes(SUPABASE_ROOT_2021_CA_PEM.trim()))).toBe(true);
+    expect(mixedSupaPrivateOut.ssl_for_host!('db.internal.example.com')).toBe('require');
+
+    const mixedLoopbackSupaUrl = 'postgres://u@localhost:5432,aws-0-us-east-1.pooler.supabase.com:6543/x';
+    expect(resolvePgTls(mixedLoopbackSupaUrl, {}, NO_ENV)).toMatchObject({ source: 'default', mode: 'verify-full', caSource: 'supabase-bundled+system' });
+    const mixedLoopbackSupaOut = withPgTls(mixedLoopbackSupaUrl, {}, NO_ENV) as WithHostResolver;
+    expect(mixedLoopbackSupaOut.ssl_for_host!('localhost')).toBe(false);
+    const loopSupa = mixedLoopbackSupaOut.ssl_for_host!('aws-0-us-east-1.pooler.supabase.com') as { rejectUnauthorized?: boolean; ca?: string[] };
+    expect(loopSupa.rejectUnauthorized).toBe(true);
+    expect(loopSupa.ca?.some(c => c.includes(SUPABASE_ROOT_2021_CA_PEM.trim()))).toBe(true);
   });
 
   test('the driver PGSSL variable is an explicit setting the resolver leaves alone', () => {

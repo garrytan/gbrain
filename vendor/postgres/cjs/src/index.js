@@ -754,6 +754,7 @@ function parseSecurityOptions(o, query, env) {
 
   const urlMode = query.sslmode || query.ssl
   let source = o.ssl != null && o.ssl !== '' ? 'option' : urlMode ? 'url' : env.PGSSLMODE || env.PGSSL ? 'env' : null
+  const ssl_explicit = source !== null
   let ssl = source === 'option' ? o.ssl : source === 'url' ? urlMode : env.PGSSLMODE || env.PGSSL || undefined
   if (!(source === 'env' && !env.PGSSLMODE) && (ssl === 'disable' || ssl === 'false'))
     ssl = false
@@ -765,7 +766,7 @@ function parseSecurityOptions(o, query, env) {
     if (!source)
       source = nonEmpty(o.sslrootcert) != null ? 'option' : nonEmpty(query.sslrootcert) != null ? 'url' : 'env'
     if (sslrootcert === 'system') {
-      if (ssl === false || (typeof ssl === 'string' && ssl !== 'verify-full') || (ssl && typeof ssl === 'object' && ssl.rejectUnauthorized === false))
+      if (ssl === false || (typeof ssl === 'string' && ssl !== 'verify-full' && ssl !== 'true') || (ssl && typeof ssl === 'object' && ssl.rejectUnauthorized === false))
         throw new Error('sslrootcert=system requires sslmode=verify-full')
       ssl ??= 'verify-full'
     } else if (ssl === undefined || ['require', 'allow', 'prefer'].includes(ssl)) {
@@ -784,7 +785,7 @@ function parseSecurityOptions(o, query, env) {
   const md5 = nonEmpty(o.allow_md5_auth) ?? nonEmpty(query.allow_md5_auth) ?? nonEmpty(env.GBRAIN_PG_ALLOW_MD5_AUTH) ?? false
   if (![true, false, 'true', 'false', '1', '0'].includes(md5))
     throw new Error('allow_md5_auth must be true, false, 1, or 0')
-  return { source, ssl, sslrootcert, ssl_min_protocol_version, channel_binding, allow_md5_auth: [true, 'true', '1'].includes(md5) }
+  return { source, ssl_explicit, ssl, sslrootcert, ssl_min_protocol_version, channel_binding, allow_md5_auth: [true, 'true', '1'].includes(md5) }
 }
 
 function parseOptions(a, b) {
@@ -839,6 +840,7 @@ function parseOptions(a, b) {
     database        : o.database || o.db || (url.pathname || '').slice(1) || env.PGDATABASE || user,
     user            : user,
     ssl             : ssl ?? false,
+    ssl_for_host    : typeof o.ssl_for_host === 'function' ? o.ssl_for_host : null,
     sslrootcert, sslrootcert_pem, ssl_min_protocol_version, channel_binding, allow_md5_auth,
     pass            : o.pass || o.password || url.password || env.PGPASSWORD || '',
     ...Object.entries(defaults).reduce(
