@@ -6,11 +6,11 @@
 
 use crate::Store;
 use crate::cli_reads::pg_text::timestamptz_text;
-use crate::error::Result;
+use crate::error::{INVALID_ARGUMENT, Result, StoreError};
 use crate::facts::privacy::access_readers;
 use crate::kv::scan_prefix;
 use crate::pages::{all_pages, versions_of};
-use crate::telemetry::{LogRecord, days_before, log_prefix};
+use crate::telemetry::{LogRecord, TIMESTAMP_END_US, TIMESTAMP_MIN_US, days_before, log_prefix};
 use serde_json::{Value, json};
 
 const OP_PAST_WINDOW: &str = "hasMcpLogRowsPastWindow";
@@ -96,7 +96,8 @@ impl Store {
     pub fn list_reader_pages(&self, updated_within_days: Option<f64>) -> Result<Vec<Value>> {
         let read = self.read()?;
         let cutoff = updated_within_days
-            .map(|days| self.env.now_micros() - (days * 86_400_000_000.0).round() as i64);
+            .map(|days| window_start(self.env.now_micros(), days))
+            .transpose()?;
         let mut pages: Vec<_> = all_pages(&*read)?
             .into_iter()
             .filter(|p| p.deleted_at_us.is_none() && cutoff.is_none_or(|c| p.updated_at_us > c))
@@ -128,4 +129,26 @@ impl Store {
         }
         Ok(rows)
     }
+}
+
+/// `now - days`, with the day count kept fractional. A day count that is not finite, or that puts the
+/// cutoff outside PostgreSQL's timestamp range (the bound `telemetry::days_before` uses), is an
+/// `invalid_argument` and never wraps or panics.
+fn window_start(now_us: i64, days: f64) -> Result<i64> {
+    let span = (days * 86_400_000_000.0).round();
+    let out_of_range = || {
+        StoreError::new(
+            INVALID_ARGUMENT,
+            "listReaderPages: timestamp out of range".to_string(),
+        )
+    };
+    // `i64::MIN as f64` is exact; `i64::MAX as f64` rounds up to 2^63, so the upper bound is exclusive.
+    if !span.is_finite() || span < i64::MIN as f64 || span >= i64::MAX as f64 {
+        return Err(out_of_range());
+    }
+    let cutoff = i128::from(now_us) - i128::from(span as i64);
+    if !(TIMESTAMP_MIN_US..TIMESTAMP_END_US).contains(&cutoff) {
+        return Err(out_of_range());
+    }
+    i64::try_from(cutoff).map_err(|_| out_of_range())
 }

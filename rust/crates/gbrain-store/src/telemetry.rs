@@ -51,8 +51,8 @@ const PENDING_STATES: &[&str] = &["queued", "deferred", "running", "recovering"]
 const ENDED_UNCOMMITTED: &[&str] = &["conflict", "failed", "cancelled"];
 /// The `timestamptz` range in Unix microseconds: 4714-11-24 BC 00:00:00 UTC up to (not including)
 /// 294277-01-01 UTC, Postgres's `MIN_TIMESTAMP` and `END_TIMESTAMP` moved from the 2000 epoch.
-const TIMESTAMP_MIN_US: i128 = -212_760_172_800_000_000;
-const TIMESTAMP_END_US: i128 = 9_224_318_016_000_000_000;
+pub(crate) const TIMESTAMP_MIN_US: i128 = -212_760_172_800_000_000;
+pub(crate) const TIMESTAMP_END_US: i128 = 9_224_318_016_000_000_000;
 /// The statuses `readClientOpUsage` counts as a successful request.
 const SUCCESS_STATUSES: [&str; 3] = ["success", "success_with_warnings", "accepted_pending"];
 
