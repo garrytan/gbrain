@@ -197,7 +197,7 @@ function loadPublicDevArm(arm: string, dir: string, allowKeyless: boolean): ArmS
   return { arm, dir: root, answers, judgments, qaCacheDirs };
 }
 
-async function extractEventOrderingPairsFromCache(
+export async function extractEventOrderingPairsFromCache(
   arm: string,
   answer: AnswerRecord,
   judge: AgentJudge,
@@ -253,22 +253,24 @@ async function extractEventOrderingPairsFromCache(
       const m = /^First snippet:\s*([\s\S]*?)\s*\n\n\s*Second snippet:\s*([\s\S]*)$/.exec(call.prompt.trim());
       const firstSnippet = m ? m[1]!.trim() : call.prompt;
       const secondSnippet = m ? m[2]!.trim() : '';
-      const id = 'eo-' + sha([arm, answer.answer_id, sha(answer.text).slice(0, 12), judge, pairIndex, firstSnippet, secondSnippet].join('|')).slice(0, 14);
-      pairIndex++;
-      pairs.push({
-        id,
-        kind: 'event_ordering',
-        judge,
-        arm,
-        reader: answer.reader,
-        question_id: q.id,
-        verdict,
-        item: {
+      if (firstSnippet.length > 0 && secondSnippet.length > 0) {
+        const id = 'eo-' + sha([arm, answer.answer_id, sha(answer.text).slice(0, 12), judge, pairIndex, firstSnippet, secondSnippet].join('|')).slice(0, 14);
+        pairIndex++;
+        pairs.push({
           id,
-          question: `Reference event snippet:\n${firstSnippet}`,
-          answer: `Candidate response event snippet:\n${secondSnippet}`,
-        },
-      });
+          kind: 'event_ordering',
+          judge,
+          arm,
+          reader: answer.reader,
+          question_id: q.id,
+          verdict,
+          item: {
+            id,
+            question: `Reference event snippet:\n${firstSnippet}`,
+            answer: `Candidate response event snippet:\n${secondSnippet}`,
+          },
+        });
+      }
       return { value: parsed.value, raw };
     });
   } catch {

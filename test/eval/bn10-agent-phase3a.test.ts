@@ -3,7 +3,10 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { hashDirectoryTree, runAgentPilot } from '../../eval/runner/bn10/agent-pilot.ts';
-import { ASTRA, drawStratified, JUDGES, RUBRIC_LABELS, votersFor } from '../../eval/runner/bn10/agent-judge-check.ts';
+import { ASTRA, drawStratified, extractEventOrderingPairsFromCache, JUDGES, RUBRIC_LABELS, votersFor } from '../../eval/runner/bn10/agent-judge-check.ts';
+import { BEAM_EQUIVALENCE_SYSTEM, BEAM_EQUIVALENCE_USER, instrumentFor } from '../../eval/runner/memory-qa/instruments.ts';
+import { chatCacheKey, judgeTemperature, UNCACHED_JUDGE_FINISHES } from '../../eval/runner/memory-qa/qa-v2.ts';
+import { PER_READER_JUDGE_SETTINGS } from '../../eval/runner/q1/cells/definitions.ts';
 import { ALL_AGENT_REJUDGE_SETS, buildAgentRejudgeTasks, guardNoSealedIds, summarizeAgentRejudge } from '../../eval/runner/bn10/agent-rejudge.ts';
 import { OPUS, PARTICLE } from '../../eval/runner/q1/cells/bn10.ts';
 
@@ -70,6 +73,52 @@ describe('bn10-agent Phase 3a runners (keyless)', () => {
     expect(drawn.length).toBe(30);
     for (const lbl of RUBRIC_LABELS) {
       expect(drawn.filter(x => x.verdict === lbl).length).toBeGreaterThanOrEqual(5);
+    }
+  });
+
+  test('extractEventOrderingPairsFromCache replays blank lines for alignment but skips empty candidate snippets', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'bn10-eo-cache-test-'));
+    try {
+      const qaDir = join(root, 'qa-cache', 'paid');
+      mkdirSync(qaDir, { recursive: true });
+      const refEvents = ['Signed lease on Jan 5', 'Moved boxes on Jan 12'];
+      const responseLines = ['Signed lease on Jan 5', '', '   ', 'Moved boxes on Jan 12'];
+      const inst = instrumentFor('beam-1m');
+      const temperature = judgeTemperature(ASTRA, inst);
+      const pyFormat = (tpl: string, ...args: string[]) => { let i = 0; return tpl.replace(/\{\}/g, () => args[i++] ?? ''); };
+
+      for (const s of responseLines) {
+        for (const r of refEvents) {
+          const prompt = pyFormat(BEAM_EQUIVALENCE_USER, r, s);
+          const key = chatCacheKey(ASTRA, prompt, {
+            maxTokens: PER_READER_JUDGE_SETTINGS.max_tokens,
+            effort: PER_READER_JUDGE_SETTINGS.effort,
+            outputFloor: PER_READER_JUDGE_SETTINGS.max_tokens,
+            uncachedFinishes: UNCACHED_JUDGE_FINISHES,
+            replicate: 0,
+            temperature,
+            system: BEAM_EQUIVALENCE_SYSTEM,
+          });
+          writeFileSync(join(qaDir, `${key}.json`), JSON.stringify({ text: s === r ? 'YES' : 'NO' }));
+        }
+      }
+
+      const pairs = await extractEventOrderingPairsFromCache(
+        'whole-agent',
+        { answer_id: 'c'.repeat(64), question_id: '1m-16:event_ordering:0', reader: OPUS, replicate: 0, outcome: 'scored', text: responseLines.join('\n') } as any,
+        ASTRA,
+        { id: '1m-16:event_ordering:0', category: 'event_ordering', question: 'Order the events', rubric: refEvents } as any,
+        [qaDir],
+      );
+      // Both blank and whitespace-only candidate lines are replayed against cache without drift,
+      // but excluded from EoUnit pairs; only the two non-empty matched pairs remain.
+      expect(pairs.length).toBe(2);
+      expect(pairs.every(p => p.verdict === 'yes')).toBe(true);
+      expect(pairs.every(p => !p.item.answer.endsWith('snippet:\n'))).toBe(true);
+      expect(pairs[0]!.item.answer).toContain('Signed lease on Jan 5');
+      expect(pairs[1]!.item.answer).toContain('Moved boxes on Jan 12');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
     }
   });
 
