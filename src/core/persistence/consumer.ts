@@ -618,7 +618,8 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
    */
   async tick(afterProgress = false): Promise<void> {
     if (this.tickPromise) return this.tickPromise;
-    this.tickPromise = this.doTick(afterProgress).then(() => {
+    // A waiter can run this tick itself (awaitWrite); claimed writes belong to other callers, so none inherits its access.
+    this.tickPromise = withoutCallerAccess(() => this.doTick(afterProgress)).then(() => {
       if (!this.schemaMigrationWaited) this.schemaMigrationDelayMs = 0;
       this.schemaMigrationWaited = false;
       this.settleTurn();

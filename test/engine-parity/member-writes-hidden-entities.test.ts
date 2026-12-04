@@ -98,6 +98,10 @@ async function ownerLineageCase(engine: import('../../src/core/engine.ts').Brain
       const receiptBody = JSON.parse(receipt.content[0]?.text || '{}');
       expect({ state: receiptBody.state, code: receiptBody.diagnosis?.code ?? null, writeError: receiptBody.write_error ?? receiptBody.diagnosis?.write_error ?? null })
         .toEqual({ state: 'failed', code: 'write_resubmit_required', writeError: 'write_resubmit_required' });
+      // The receipt a pending caller reads later says the same as the refusal: a subject role may already be saved.
+      expect(String(receiptBody.write_error_message ?? '')).toContain('may already be saved');
+      expect(String(receiptBody.write_error_message ?? '')).not.toContain('nothing was saved');
+      expect(String(receiptBody.suggestion ?? '')).toContain('new request_id');
     }
     const result = await add();
     const body = JSON.parse(result.content[0]?.text || '{}');
@@ -421,11 +425,13 @@ describe('a member\'s calls that find a private page by name or by subject', () 
         owner: await answers(storedWriterSubjectReadings(engine, { ...authority, ownerReads: true }, 'default'), CHILD),
         previousFormat: await answers(storedWriterSubjectReadings(engine, authority, 'default'), CHILD),
         previousFormatAbsent: await answers(storedWriterSubjectReadings(engine, authority, 'default'), ABSENT),
-        previousFormatOwnerWrite: await answers(storedWriterSubjectReadings(engine, { ...authority, ownerWrite: `member:${FIXTURE_OWNER}` }, 'default'), CHILD) };
+        previousFormatOwnerWrite: await answers(storedWriterSubjectReadings(engine, { ...authority, ownerWrite: `member:${FIXTURE_OWNER}` }, 'default'), CHILD),
+        // A local write is not judged by a remote reader, so it has one reading.
+        previousFormatLocal: typeof storedWriterSubjectReadings(engine, { ...authority, remote: false }, 'default') };
     }
     // A write with no record of its request's owner read is judged both ways, as the owner first (placement holds it only
     // when the two place it differently); an owner page write recorded at admission is judged as the owner alone.
-    const expected = { notOwner: [true], owner: [false], previousFormat: [false, true], previousFormatAbsent: [false, false], previousFormatOwnerWrite: [false] };
+    const expected = { notOwner: [true], owner: [false], previousFormat: [false, true], previousFormatAbsent: [false, false], previousFormatOwnerWrite: [false], previousFormatLocal: 'function' };
     expect(hidden).toEqual({ listed: expected, emptyList: expected });
     return hidden;
   });
