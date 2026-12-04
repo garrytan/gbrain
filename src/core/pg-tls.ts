@@ -80,9 +80,10 @@ export function resolvePgTls(url: string, opts: Record<string, unknown> = {}, en
   const generated = (custom as GeneratedTlsMeta | undefined)?.[GBRAIN_PG_TLS_META] ?? (opts as GeneratedTlsMeta)[GBRAIN_PG_TLS_META];
   if (generated) return { ...generated, ...policy };
   const hosts = pgConnectHosts(url, opts, env);
+  const allSupabase = hosts.length > 0 && hosts.every(isSupabasePgHost);
   if (source) {
     const mode = ssl === false ? 'disable' : custom ? 'custom' : ssl === true || ssl === 'disable' || ssl === 'false' ? 'verify-full' : String(ssl);
-    const implicitSupabaseBundle = !custom && !sslrootcert && (mode === 'verify-full' || mode === 'verify-ca') && hosts.some(isSupabasePgHost);
+    const implicitSupabaseBundle = !custom && !sslrootcert && (mode === 'verify-full' || mode === 'verify-ca') && allSupabase;
     const caSource = mode === 'disable' ? 'none' : custom?.ca ? 'custom' : sslrootcert && sslrootcert !== 'system' ? 'sslrootcert'
       : implicitSupabaseBundle ? 'supabase-bundled+system'
       : mode === 'verify-full' || mode === 'verify-ca' || custom && custom.rejectUnauthorized !== false ? 'system' : 'none';
@@ -90,7 +91,7 @@ export function resolvePgTls(url: string, opts: Record<string, unknown> = {}, en
   }
   if (hosts.length && hosts.every(isLoopbackPgHost)) return { source: 'loopback', mode: 'driver-default', caSource: 'none', ...policy };
   if (hosts.length && hosts.every(h => isSupabasePgHost(h) || isPublicCaCloudPgHost(h))) {
-    return { source: 'default', mode: 'verify-full', caSource: hosts.some(isSupabasePgHost) ? 'supabase-bundled+system' : 'system', ...policy };
+    return { source: 'default', mode: 'verify-full', caSource: allSupabase ? 'supabase-bundled+system' : 'system', ...policy };
   }
   return { source: 'default', mode: 'require', caSource: 'none', ...policy };
 }

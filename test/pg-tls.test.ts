@@ -239,6 +239,15 @@ describe('resolvePgTls', () => {
     const systemOnlyUrl = 'postgres://postgres.abc@aws-0-us-west-2.pooler.supabase.com:6543/postgres?sslmode=verify-full&sslrootcert=system';
     expect(resolvePgTls(systemOnlyUrl, {}, NO_ENV).caSource).toBe('system');
     expect('ssl' in withPgTls(systemOnlyUrl, {}, NO_ENV)).toBe(false);
+
+    // Mixed host lists (non-Supabase or IPv4 + Supabase) must NOT inject the Supabase CA bundle or bypass IP identity checks
+    const mixedIpUrl = 'postgres://alice@127.0.0.1:5432,aws-0-us-west-2.pooler.supabase.com:6543/postgres?sslmode=verify-full';
+    expect(resolvePgTls(mixedIpUrl, {}, NO_ENV).caSource).toBe('system');
+    expect('ssl' in withPgTls(mixedIpUrl, {}, NO_ENV)).toBe(false);
+
+    const mixedCloudUrl = 'postgres://alice@ep-cool-rain.us-east-2.aws.neon.tech:5432,aws-0-us-west-2.pooler.supabase.com:6543/postgres';
+    expect(resolvePgTls(mixedCloudUrl, {}, NO_ENV).caSource).toBe('system');
+    expect(withPgTls(mixedCloudUrl, {}, NO_ENV)).toEqual({ ssl: 'verify-full' });
   });
 
   test('the driver PGSSL variable is an explicit setting the resolver leaves alone', () => {
