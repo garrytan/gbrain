@@ -390,7 +390,7 @@ Ubicloud VM:
 
 1. `scripts/nightly-export.sh <dest>` writes the files a night needs: every tracked file outside `docs/`, plus the few
    `docs/benchmarks` inputs the runner reads. The rest of `docs/` is past results a night never reads.
-2. From that export, `UBI_OWNER=<thread code> scripts/ubicloud/ubi-runner.sh run -s standard-16 --src . --setup scripts/nightly-vm.sh -- '<night command>'`
+2. From that export, `UBI_OWNER=<thread code> UBI_GC_HOURS=0 scripts/ubicloud/ubi-runner.sh run -s standard-16 --src . --setup scripts/nightly-vm.sh -- '<night command>'`
    boots the VM, runs the night and destroys the VM on every exit path. `ubi-runner.sh list --mine` printing nothing
    confirms it is gone. The runner refuses without `UBI_OWNER`, starts the VM only while the shared project stays at or
    under 464 vCPUs and your team (owner tags with your tag's leading letters) at or under 208, and names the VM with a
@@ -406,6 +406,10 @@ Disclosure: Y Combinator, which Garry Tan runs, is an investor in Particle, whic
 [disclosures](disclosures.md).
 
 ## Changelog
+
+### 2026-12-04: Nightly VM command sets UBI_GC_HOURS=0
+
+Adds `UBI_GC_HOURS=0` to the documented nightly `ubi-runner.sh` launch command so a second launch by the same owner does not sweep a long-running nightly VM after `ubi-runner.sh`'s 4-hour default owner-age GC window.
 
 ### 2026-11-30: Facts stored without a page count as saved, and write-agent rows keep the report and call arguments
 

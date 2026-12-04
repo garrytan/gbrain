@@ -37,10 +37,10 @@
  * gbrain loads from the build under test (gbrain-under-test.ts: `--gbrain` or GBRAIN_UNDER_TEST, else the pinned
  * dependency).
  */
-import { createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
+import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import type { AgentRun, Arm, ScriptedModel, ToolCallEvent, ToolSpec } from '../cat40/loop.ts';
 import { gbrainSpecFrom, importGbrain, productIdentityFor, resolveGbrainUnderTest, type GbrainUnderTest } from '../gbrain-under-test.ts';
 import { renderSessionPage } from '../memory-qa/corpus.ts';
@@ -355,6 +355,8 @@ export class GbrainAgentSystem implements AnsweringSystem {
   private open: { ns: string; engine: Promise<any> } | null = null;
   private gatewaySig: string | null = null;
   private f6Builds = new Map<string, { pages_sha256: string; record: Record<string, unknown> }>();
+  /** Namespaces materialized from a verified read-only brain snapshot; mutating ops fail closed. */
+  private readOnlySnapshots = new Set<string>();
 
   constructor(private opts: GbrainAgentOptions = {}) {
     this.workDir = opts.workDir ?? mkdtempSync(join(tmpdir(), 'gbrain-agent-'));
@@ -534,13 +536,173 @@ export class GbrainAgentSystem implements AnsweringSystem {
     };
   }
 
+  private buildIdentity(m: GbrainAgentModules): GbrainAgentSnapshotBuild {
+    const identity = productIdentityFor(m.gut);
+    const version = identity.version ?? '';
+    const commit = identity.loaded_git_head ?? identity.declared_sha ?? '';
+    const package_sha256 = identity.package_sha256 ?? '';
+    if (!version || !commit || !package_sha256) {
+      throw new SystemError('invalid_request', `cannot identify gbrain build for brain snapshot (version=${version || 'missing'}, commit=${commit || 'missing'}, package_sha256=${package_sha256 || 'missing'})`, 400);
+    }
+    return { version, commit, package_sha256 };
+  }
+
+  /**
+   * Flushes PGLite and writes an immutable, SHA-256-verified snapshot bundle (`snapshot.json` + `brain.pglite/`)
+   * for a cleanly ingested namespace before Phase-2 answers touch the database.
+   */
+  async exportBrainSnapshot(ns: string, opts: {
+    outDir: string;
+    conversationId: string;
+    sessionsSha256: string;
+    sourceCellId: string;
+    upstreamKeyless: boolean;
+  }): Promise<GbrainAgentSnapshotManifest> {
+    const slugs = this.slugs(ns);
+    if (!slugs.size) throw new SystemError('invalid_request', `namespace ${ns} has no ingested pages to snapshot`, 400);
+    const f6Entry = this.f6 ? this.f6Builds.get(ns) : undefined;
+    if (this.f6) {
+      const factsInserted = Number((f6Entry?.record.totals as { facts_inserted?: unknown } | undefined)?.facts_inserted ?? 0);
+      if (!f6Entry || f6Entry.record.ok !== true || !(Number.isFinite(factsInserted) && factsInserted > 0)) {
+        throw new SystemError('invalid_request', `refusing to export brain snapshot for ${opts.conversationId}: F6 build is missing or not ok with facts_inserted > 0`, 400);
+      }
+    }
+    if (this.open?.ns === ns) {
+      const engine = this.open.engine;
+      this.open = null;
+      await engine.then(e => e.disconnect());
+    }
+    const dbPath = this.databasePath(ns);
+    if (!existsSync(dbPath)) throw new SystemError('invalid_request', `brain database missing at ${dbPath}`, 400);
+    const m = await this.modules();
+    const build = this.buildIdentity(m);
+    const sourceMap = canonicalStringMap(Object.fromEntries(slugs.entries()));
+    const pagesSha = sha256Hex(JSON.stringify(Object.keys(sourceMap).sort()));
+    const targetDir = resolve(opts.outDir);
+    mkdirSync(dirname(targetDir), { recursive: true });
+    const stageDir = join(dirname(targetDir), `.${basename(targetDir)}.tmp-${randomBytes(6).toString('hex')}`);
+    try {
+      mkdirSync(stageDir, { recursive: true });
+      const stageDb = join(stageDir, 'brain.pglite');
+      cpSync(dbPath, stageDb, { recursive: true, verbatimSymlinks: true });
+      const { files, files_sha256 } = hashSnapshotTree(stageDb);
+      const embed: 'hash' | 'real' = this.opts.embed === 'hash' ? 'hash' : 'real';
+      const brainSettings = canonicalStringMap(this.settings());
+      const baseManifest: Omit<GbrainAgentSnapshotManifest, 'snapshot_sha256'> = {
+        schema: GBRAIN_AGENT_SNAPSHOT_SCHEMA,
+        conversation_id: opts.conversationId,
+        sessions_sha256: opts.sessionsSha256,
+        source_cell_id: opts.sourceCellId,
+        gbrain_build: build,
+        f6: this.f6,
+        embed,
+        upstream_keyless: opts.upstreamKeyless,
+        brain_settings: brainSettings,
+        pages_sha256: pagesSha,
+        source_map: sourceMap,
+        f6_build: f6Entry ? structuredClone(f6Entry.record) : null,
+        files,
+        files_sha256,
+        created_at: new Date().toISOString(),
+      };
+      const manifest: GbrainAgentSnapshotManifest = {
+        ...baseManifest,
+        snapshot_sha256: computeSnapshotSha256(baseManifest),
+      };
+      writeFileSync(join(stageDir, 'snapshot.json'), JSON.stringify(manifest, null, 2) + '\n');
+      if (existsSync(targetDir)) {
+        const existing = verifyBrainSnapshot(targetDir, {
+          conversationId: opts.conversationId,
+          sessionsSha256: opts.sessionsSha256,
+          gbrainBuild: build,
+          f6: this.f6,
+          embed,
+          upstreamKeyless: opts.upstreamKeyless,
+          brainSettings,
+          expectedSourceCellId: opts.sourceCellId,
+          expectedSnapshotSha256: manifest.snapshot_sha256,
+          expectedSourceIds: Object.values(sourceMap),
+        });
+        rmSync(stageDir, { recursive: true, force: true });
+        return existing;
+      }
+      renameSync(stageDir, targetDir);
+      return manifest;
+    } catch (e) {
+      rmSync(stageDir, { recursive: true, force: true });
+      throw e;
+    }
+  }
+
+  /**
+   * Verifies every SHA-256 and build/conversation invariant of an immutable brain snapshot in place (strictly read-only),
+   * then clones `brain.pglite/` into this system's disposable working directory so queries never mutate the source snapshot.
+   */
+  async loadVerifiedBrainSnapshot(ns: string, opts: {
+    snapshotDir: string;
+    conversationId: string;
+    sessionsSha256: string;
+    upstreamKeyless: boolean;
+    expectedSourceCellId?: string | null;
+    expectedSnapshotSha256?: string | null;
+    expectedSourceIds?: readonly string[];
+  }): Promise<GbrainAgentSnapshotManifest> {
+    const m = await this.modules();
+    const build = this.buildIdentity(m);
+    const embed: 'hash' | 'real' = this.opts.embed === 'hash' ? 'hash' : 'real';
+    const manifest = verifyBrainSnapshot(opts.snapshotDir, {
+      conversationId: opts.conversationId,
+      sessionsSha256: opts.sessionsSha256,
+      gbrainBuild: build,
+      f6: this.f6,
+      embed,
+      upstreamKeyless: opts.upstreamKeyless,
+      brainSettings: this.settings(),
+      expectedSourceCellId: opts.expectedSourceCellId,
+      expectedSnapshotSha256: opts.expectedSnapshotSha256,
+      expectedSourceIds: opts.expectedSourceIds,
+    });
+    if (this.open) {
+      const prev = this.open.engine;
+      this.open = null;
+      await prev.then(e => e.disconnect()).catch(() => {});
+    }
+    const nsDir = join(this.workDir, ns);
+    rmSync(nsDir, { recursive: true, force: true });
+    mkdirSync(nsDir, { recursive: true });
+    const cloneDb = this.databasePath(ns);
+    cpSync(join(resolve(opts.snapshotDir), 'brain.pglite'), cloneDb, { recursive: true, verbatimSymlinks: true });
+    makeTreeWritable(cloneDb);
+    const copiedTree = hashSnapshotTree(cloneDb);
+    if (copiedTree.files_sha256 !== manifest.files_sha256) {
+      rmSync(nsDir, { recursive: true, force: true });
+      throw new SystemError('invalid_request', `cloned brain snapshot integrity mismatch after copy (${copiedTree.files_sha256.slice(0, 12)} != ${manifest.files_sha256.slice(0, 12)})`, 400);
+    }
+    this.sources.set(ns, new Map(Object.entries(manifest.source_map)));
+    this.readOnlySnapshots.add(ns);
+    if (this.f6 && manifest.f6_build) {
+      this.f6Builds.set(ns, {
+        pages_sha256: manifest.pages_sha256,
+        record: { ...manifest.f6_build, reused_snapshot: true, snapshot_sha256: manifest.snapshot_sha256, source_cell_id: manifest.source_cell_id },
+      });
+    } else {
+      this.f6Builds.delete(ns);
+    }
+    await this.brain(ns, false);
+    return manifest;
+  }
+
   async reset(ns: string) {
+    this.readOnlySnapshots.delete(ns);
     await this.brain(ns, true);
     this.sources.set(ns, new Map());
     this.f6Builds.delete(ns);
   }
 
   async ingestSession(ns: string, s: SessionInput, event_time: string | null): Promise<IngestResult> {
+    if (this.readOnlySnapshots.has(ns)) {
+      throw new SystemError('invalid_request', `namespace ${ns} is backed by a read-only brain snapshot; ingestSession is forbidden`, 400);
+    }
     const slugs = this.slugs(ns);
     const engine = await this.brain(ns);
     const m = await this.modules();
@@ -672,6 +834,9 @@ export class GbrainAgentSystem implements AnsweringSystem {
   async retrieve(): Promise<RetrieveResult> { throw new SystemError('unsupported', 'the gbrain agent answers whole questions; it has no passive retrieval', 501); }
 
   async deleteSource(ns: string, src: string): Promise<DeleteResult> {
+    if (this.readOnlySnapshots.has(ns)) {
+      throw new SystemError('invalid_request', `namespace ${ns} is backed by a read-only brain snapshot; deleteSource is forbidden`, 400);
+    }
     const slugs = this.slugs(ns);
     const engine = await this.brain(ns);
     await engine.deletePage(slugOf(src));
@@ -730,7 +895,243 @@ export class GbrainAgentSystem implements AnsweringSystem {
     const engine = this.open?.engine;
     this.open = null;
     this.gatewaySig = null;
+    this.readOnlySnapshots.clear();
     if (engine) await engine.then(e => e.disconnect()).catch(() => {});
     if (!this.opts.workDir) rmSync(this.workDir, { recursive: true, force: true });
   }
+}
+
+// ─── Verified read-only brain snapshots ──────────────────────────────
+
+export const GBRAIN_AGENT_SNAPSHOT_SCHEMA = 'gbrain-evals/gbrain-agent-snapshot/v1' as const;
+
+export interface GbrainAgentSnapshotFile { path: string; size: number; sha256: string }
+export interface GbrainAgentSnapshotBuild { version: string; commit: string; package_sha256: string }
+
+export interface GbrainAgentSnapshotManifest {
+  schema: typeof GBRAIN_AGENT_SNAPSHOT_SCHEMA;
+  conversation_id: string;
+  sessions_sha256: string;
+  source_cell_id: string;
+  gbrain_build: GbrainAgentSnapshotBuild;
+  f6: boolean;
+  embed: 'hash' | 'real';
+  upstream_keyless: boolean;
+  brain_settings: Record<string, string>;
+  pages_sha256: string;
+  source_map: Record<string, string>;
+  f6_build: Record<string, unknown> | null;
+  files: GbrainAgentSnapshotFile[];
+  files_sha256: string;
+  snapshot_sha256: string;
+  created_at: string;
+}
+
+export interface VerifyBrainSnapshotExpect {
+  conversationId: string;
+  sessionsSha256: string;
+  gbrainBuild: GbrainAgentSnapshotBuild;
+  f6: boolean;
+  embed: 'hash' | 'real';
+  upstreamKeyless: boolean;
+  brainSettings: Record<string, string>;
+  expectedSourceCellId?: string | null;
+  expectedSnapshotSha256?: string | null;
+  expectedSourceIds?: readonly string[];
+}
+
+function sha256Hex(data: string | Uint8Array): string {
+  return createHash('sha256').update(data).digest('hex');
+}
+
+function canonicalStringMap(map: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(Object.entries(map).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+}
+
+function canonicalJsonValue(v: unknown): unknown {
+  if (Array.isArray(v)) return v.map(canonicalJsonValue);
+  if (v && typeof v === 'object') {
+    return Object.fromEntries(
+      Object.entries(v as Record<string, unknown>)
+        .filter(([, val]) => val !== undefined)
+        .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+        .map(([k, val]) => [k, canonicalJsonValue(val)]),
+    );
+  }
+  return v;
+}
+
+/** Cryptographic digest over ordered conversation sessions (source ids, event times, and turns). */
+export function sessionsDigest(
+  sessions: ReadonlyArray<{ source_id: string; event_time: string | null; turns: ReadonlyArray<{ speaker: string; content: string }> }>,
+): string {
+  const payload = sessions.map(s => ({
+    source_id: s.source_id,
+    event_time: s.event_time,
+    turns: s.turns.map(t => [t.speaker, t.content]),
+  }));
+  return sha256Hex(JSON.stringify(payload));
+}
+
+function computeSnapshotSha256(m: Omit<GbrainAgentSnapshotManifest, 'snapshot_sha256'>): string {
+  return sha256Hex(JSON.stringify({
+    schema: m.schema,
+    conversation_id: m.conversation_id,
+    sessions_sha256: m.sessions_sha256,
+    source_cell_id: m.source_cell_id,
+    gbrain_build: {
+      version: m.gbrain_build.version,
+      commit: m.gbrain_build.commit,
+      package_sha256: m.gbrain_build.package_sha256,
+    },
+    f6: m.f6,
+    embed: m.embed,
+    upstream_keyless: m.upstream_keyless,
+    brain_settings: canonicalStringMap(m.brain_settings),
+    pages_sha256: m.pages_sha256,
+    source_map: canonicalStringMap(m.source_map),
+    f6_build: canonicalJsonValue(m.f6_build),
+    files_sha256: m.files_sha256,
+  }));
+}
+
+function isSafeRelPath(p: string): boolean {
+  if (!p || p.startsWith('/') || p.includes('\\') || p.includes('\0')) return false;
+  const parts = p.split('/');
+  return parts.every(seg => seg !== '' && seg !== '.' && seg !== '..');
+}
+
+function hashSnapshotTree(rootDir: string): { files: GbrainAgentSnapshotFile[]; files_sha256: string } {
+  if (!existsSync(rootDir)) throw new SystemError('invalid_request', `brain snapshot directory missing: ${rootDir}`, 400);
+  const rootStat = lstatSync(rootDir);
+  if (rootStat.isSymbolicLink() || !rootStat.isDirectory()) {
+    throw new SystemError('invalid_request', `brain snapshot database path must be a real directory, not a symlink or file: ${rootDir}`, 400);
+  }
+  const files: GbrainAgentSnapshotFile[] = [];
+  const walk = (dir: string, relPrefix: string) => {
+    const names = readdirSync(dir).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    for (const name of names) {
+      if (!isSafeRelPath(name)) throw new SystemError('invalid_request', `unsafe path segment in brain snapshot: ${JSON.stringify(name)}`, 400);
+      const abs = join(dir, name);
+      const rel = relPrefix ? `${relPrefix}/${name}` : name;
+      const st = lstatSync(abs);
+      if (st.isSymbolicLink()) throw new SystemError('invalid_request', `brain snapshot must not contain symlinks: ${rel}`, 400);
+      if (st.isDirectory()) {
+        walk(abs, rel);
+      } else if (st.isFile()) {
+        const bytes = readFileSync(abs);
+        files.push({ path: rel, size: bytes.length, sha256: sha256Hex(bytes) });
+      } else {
+        throw new SystemError('invalid_request', `brain snapshot contains unsupported non-file entry: ${rel}`, 400);
+      }
+    }
+  };
+  walk(rootDir, '');
+  if (!files.length) throw new SystemError('invalid_request', `brain snapshot database directory is empty: ${rootDir}`, 400);
+  files.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  return { files, files_sha256: sha256Hex(JSON.stringify(files)) };
+}
+
+function makeTreeWritable(rootDir: string): void {
+  chmodSync(rootDir, 0o700);
+  for (const name of readdirSync(rootDir).sort()) {
+    const abs = join(rootDir, name);
+    const st = lstatSync(abs);
+    if (st.isDirectory()) makeTreeWritable(abs);
+    else if (st.isFile()) chmodSync(abs, 0o600);
+  }
+}
+
+/**
+ * Verifies a brain snapshot directory strictly read-only against every build, conversation, F6, mode, and
+ * file-level SHA-256 invariant before cloning it into a consumer's disposable working directory.
+ */
+export function verifyBrainSnapshot(snapshotDir: string, expect: VerifyBrainSnapshotExpect): GbrainAgentSnapshotManifest {
+  const dir = resolve(snapshotDir);
+  if (!existsSync(dir)) throw new SystemError('invalid_request', `brain snapshot directory does not exist: ${dir}`, 400);
+  const dirStat = lstatSync(dir);
+  if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+    throw new SystemError('invalid_request', `brain snapshot path must be a real directory: ${dir}`, 400);
+  }
+  const manifestPath = join(dir, 'snapshot.json');
+  if (!existsSync(manifestPath)) throw new SystemError('invalid_request', `brain snapshot manifest missing: ${manifestPath}`, 400);
+  const mStat = lstatSync(manifestPath);
+  if (mStat.isSymbolicLink() || !mStat.isFile()) {
+    throw new SystemError('invalid_request', `brain snapshot manifest must be a regular file: ${manifestPath}`, 400);
+  }
+  let raw: unknown;
+  try { raw = JSON.parse(readFileSync(manifestPath, 'utf8')); }
+  catch (e) { throw new SystemError('invalid_request', `brain snapshot manifest is unreadable JSON: ${(e as Error).message}`, 400); }
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    throw new SystemError('invalid_request', 'brain snapshot manifest must be a JSON object', 400);
+  }
+  const m = raw as GbrainAgentSnapshotManifest;
+  const fail = (reason: string): never => {
+    throw new SystemError('invalid_request', `brain snapshot verification failed (${dir}): ${reason}`, 400);
+  };
+  if (m.schema !== GBRAIN_AGENT_SNAPSHOT_SCHEMA) fail(`unexpected schema ${JSON.stringify(m.schema)}`);
+  if (m.conversation_id !== expect.conversationId) fail(`conversation_id ${JSON.stringify(m.conversation_id)} != expected ${JSON.stringify(expect.conversationId)}`);
+  if (m.sessions_sha256 !== expect.sessionsSha256) fail(`sessions_sha256 mismatch (${String(m.sessions_sha256).slice(0, 12)} != ${expect.sessionsSha256.slice(0, 12)})`);
+  if (expect.expectedSourceCellId && m.source_cell_id !== expect.expectedSourceCellId) {
+    fail(`source_cell_id ${JSON.stringify(m.source_cell_id)} != expected ${JSON.stringify(expect.expectedSourceCellId)}`);
+  }
+  if (!m.gbrain_build || typeof m.gbrain_build !== 'object') fail('missing gbrain_build metadata');
+  if (m.gbrain_build.version !== expect.gbrainBuild.version) fail(`gbrain version ${JSON.stringify(m.gbrain_build.version)} != expected ${JSON.stringify(expect.gbrainBuild.version)}`);
+  if (m.gbrain_build.commit !== expect.gbrainBuild.commit) fail(`gbrain commit ${String(m.gbrain_build.commit).slice(0, 12)} != expected ${expect.gbrainBuild.commit.slice(0, 12)}`);
+  if (m.gbrain_build.package_sha256 !== expect.gbrainBuild.package_sha256) fail(`gbrain package_sha256 mismatch (${String(m.gbrain_build.package_sha256).slice(0, 12)} != ${expect.gbrainBuild.package_sha256.slice(0, 12)})`);
+  if (m.f6 !== expect.f6) fail(`f6=${String(m.f6)} != expected ${String(expect.f6)}`);
+  if (m.embed !== expect.embed) fail(`embed=${JSON.stringify(m.embed)} != expected ${JSON.stringify(expect.embed)}`);
+  if (m.upstream_keyless !== expect.upstreamKeyless) fail(`upstream_keyless=${String(m.upstream_keyless)} != expected ${String(expect.upstreamKeyless)} (paid runs never reuse keyless snapshots)`);
+  if (!m.brain_settings || typeof m.brain_settings !== 'object' || Array.isArray(m.brain_settings)) fail('missing brain_settings');
+  if (JSON.stringify(canonicalStringMap(m.brain_settings)) !== JSON.stringify(canonicalStringMap(expect.brainSettings))) {
+    fail('brain_settings mismatch');
+  }
+  if (!m.source_map || typeof m.source_map !== 'object' || Array.isArray(m.source_map)) fail('missing source_map');
+  for (const [k, v] of Object.entries(m.source_map)) {
+    if (typeof k !== 'string' || !k || typeof v !== 'string' || !v) fail('invalid source_map entry');
+  }
+  const recomputedPagesSha = sha256Hex(JSON.stringify(Object.keys(m.source_map).sort()));
+  if (m.pages_sha256 !== recomputedPagesSha) fail('pages_sha256 does not match source_map keys');
+  if (expect.expectedSourceIds) {
+    const expectedMap = canonicalStringMap(Object.fromEntries(expect.expectedSourceIds.map(id => [slugOf(id), id])));
+    if (JSON.stringify(canonicalStringMap(m.source_map)) !== JSON.stringify(expectedMap)) {
+      fail('source_map does not match expected conversation sessions');
+    }
+  }
+  if (expect.f6) {
+    const f6Build = m.f6_build;
+    const factsInserted = Number((f6Build?.totals as { facts_inserted?: unknown } | undefined)?.facts_inserted ?? 0);
+    if (!f6Build || f6Build.ok !== true || !(Number.isFinite(factsInserted) && factsInserted > 0)) {
+      return fail(`f6_build must have ok=true and facts_inserted > 0 (got ok=${String(f6Build?.ok)}, facts_inserted=${factsInserted})`);
+    }
+    if (f6Build.pages_sha256 !== m.pages_sha256) return fail('f6_build.pages_sha256 does not match snapshot pages_sha256');
+  }
+  if (!Array.isArray(m.files) || !m.files.length) fail('manifest files list is missing or empty');
+  const declaredPaths = new Set<string>();
+  for (const f of m.files) {
+    if (!f || typeof f.path !== 'string' || !isSafeRelPath(f.path) || typeof f.size !== 'number' || typeof f.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(f.sha256)) {
+      fail(`invalid file entry in manifest: ${JSON.stringify(f)}`);
+    }
+    if (declaredPaths.has(f.path)) fail(`duplicate file entry in manifest: ${f.path}`);
+    declaredPaths.add(f.path);
+  }
+  const actual = hashSnapshotTree(join(dir, 'brain.pglite'));
+  if (actual.files.length !== m.files.length) {
+    fail(`brain.pglite file count mismatch (found ${actual.files.length}, manifest lists ${m.files.length})`);
+  }
+  const declaredSorted = [...m.files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+  for (let i = 0; i < actual.files.length; i++) {
+    const a = actual.files[i]!;
+    const d = declaredSorted[i]!;
+    if (a.path !== d.path || a.size !== d.size || a.sha256 !== d.sha256) {
+      fail(`file integrity mismatch at ${a.path} (expected ${d.path} ${d.size}B ${d.sha256.slice(0, 12)}, got ${a.size}B ${a.sha256.slice(0, 12)})`);
+    }
+  }
+  if (actual.files_sha256 !== m.files_sha256) fail(`files_sha256 mismatch (${actual.files_sha256.slice(0, 12)} != ${String(m.files_sha256).slice(0, 12)})`);
+  const recomputedSnapSha = computeSnapshotSha256(m);
+  if (recomputedSnapSha !== m.snapshot_sha256) fail(`snapshot_sha256 mismatch (${recomputedSnapSha.slice(0, 12)} != ${String(m.snapshot_sha256).slice(0, 12)})`);
+  if (expect.expectedSnapshotSha256 && m.snapshot_sha256 !== expect.expectedSnapshotSha256) {
+    fail(`snapshot_sha256 ${m.snapshot_sha256.slice(0, 12)} != pinned ${expect.expectedSnapshotSha256.slice(0, 12)}`);
+  }
+  return m;
 }

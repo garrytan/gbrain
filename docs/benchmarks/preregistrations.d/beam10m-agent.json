@@ -13,11 +13,11 @@
       "paid_tier": "over-500",
       "decision": [
         {
-          "if": "whole-agent on claude-opus-5-5 overturns frozen S1 baseline-file-agent (final two-sided 95% cluster-bootstrap interval wholly above 0 under gpt-6.2-astra using beam-v1 scoring)",
+          "if": "whole-agent on claude-opus-5-5 overturns frozen S1 baseline-file-agent (final exact two-sided df=9 Student-t 95% cluster interval wholly above 0 under gpt-6.2-astra using beam-v1 scoring, with wild cluster bootstrap-t sensitivity)",
           "then": "BEAM-10M leaves README's 'where gbrain loses' section and moves into the main results as a win for gbrain's 40-turn interactive agent at v0.60.793.0, keeping single-shot whole labelled separately as passive retrieval"
         },
         {
-          "if": "whole-agent on claude-opus-5-5 proves non-inferiority to baseline-file-agent (final 95% interval includes 0 and its lower bound lies strictly above the prespecified -5.0 pp non-inferiority margin)",
+          "if": "whole-agent on claude-opus-5-5 proves non-inferiority to baseline-file-agent (final exact df=9 Student-t 95% cluster interval includes 0 and its lower bound lies strictly above the prespecified -5.0 pp non-inferiority margin; true parity delta=0 has 29.0% exact noncentral-t power at SE=3.18 pp)",
           "then": "BEAM-10M leaves 'where gbrain loses' as non-inferior within 5 pp (naming the 8.9-10.0 pp MDD and cost per correct answer beside accuracy), while reporting the cross-build single-shot contrast explicitly as a bundled cross-build comparison rather than proof of tool causation alone"
         },
         {
@@ -94,14 +94,14 @@
         {
           "arm": "whole-agent",
           "max_budget_fraction": 0.1,
-          "part_under_test_ran": "s2b-ingest.gbrain-defaults.bn10-agent on public BEAM-1M dev 1m-16 (10 stratified questions) at v0.60.793.0 with descriptive_view=false completes all expected answers with zero budget stops and emits a clean r139_verdict=PASS receipt from stage0-smoke.ts (f6_build.ok=true, 928/928 pages parsed, facts_inserted>0, >=50% unforced gbrain tool activation for Opus 5.5, GPT-6.2 Sol and Gemini 4 Neon)",
-          "judge_passes": "both primary cross-family judges (gpt-6.2-astra and claude-opus-5-5) pass the amended R138 blind 3-family model-panel check on 3-class BEAM rubric labels {complete 1.0, partial 0.5, none 0.0} (>=100 decided items from 130 drawn public BEAM-1M dev outputs, minPerClass=5, <=15% cant_tell drop, 3-class kappa>=0.60, <=1% failed votes/truncations) read per arm plus event_ordering equivalence audit before any S1 shard runs",
+          "part_under_test_ran": "Stage-0 mechanical smoke (stage0-smoke.ts --limit 6) emits r139_verdict=PASS on public BEAM-1M dev 1m-16 at v0.60.793.0, and separately the 10-question R111 pilot (s2b-ingest.gbrain-defaults.bn10-agent with descriptive_view=false) passes evaluateR111Pilot (run_status=complete, instrument.judge=null, 10/10 scored answers and gating judgments per reader, f6_build.ok=true, facts_inserted>0, >=50% unforced gbrain tool activation for Opus 5.5, GPT-6.2 Sol and Gemini 4 Neon)",
+          "judge_passes": "both primary cross-family judges (gpt-6.2-astra and claude-opus-5-5) pass the amended R138 blind 3-family model-panel check on 3-class BEAM rubric labels {complete 1.0, partial 0.5, none 0.0} (>=100 decided items from 130 drawn public BEAM-1M dev outputs, minPerClass=5, <=15% cant_tell drop, 3-class kappa>=0.60, <=1% failed votes/truncations) read per arm plus fail-closed binary kappa>=0.60 checkEventOrderingEquivalence gate (with explicit sample-size limitation note if <100 decided dev equivalence pairs) before any S1 shard runs",
           "units_supplied_at_rate": "all 10 stratified pilot questions complete across all three frontier readers with zero budget stops, zero unbudgeted retries or rate-limit stops, and the pilot-to-MDD check confirms S1 (8.9-10.0 pp MDD) can resolve the 12.2 pp decision effect"
         },
         {
           "arm": "whole-agent-particle",
           "max_budget_fraction": 0.1,
-          "part_under_test_ran": "10-question pilot on public BEAM-1M dev 1m-16 at v0.60.793.0 with descriptive_view=false inside an isolated crew-granted paid Particle window completes all expected answers with zero budget stops and passes f6_build.ok=true and >=50% unforced gbrain tool activation on particle-1",
+          "part_under_test_ran": "10-question R111 pilot cell s2b-ingest.gbrain-defaults.bn10-agent-particle on public BEAM-1M dev 1m-16 at v0.60.793.0 with descriptive_view=false and verified read-only brain-snapshot reuse from s2b-ingest.gbrain-defaults.bn10-agent inside an isolated crew-granted paid Particle window passes evaluateR111Pilot (10/10 scored answers and gating judgments, read-only-reuse provenance verified, f6_build.ok=true, >=50% unforced gbrain tool activation on particle-1)",
           "judge_passes": "claude-opus-5-5 passes the amended R138 blind 3-family model-panel 3-class check (>=100 decided items, minPerClass=5, <=15% cant_tell drop, 3-class kappa>=0.60) with error rates read separately on particle-1's own arm outputs",
           "units_supplied_at_rate": "all 10 pilot questions complete on particle-1 inside the granted window with zero budget stops, zero unbudgeted retries and zero PARTICLE_API_KEY exposure on frontier units"
         },

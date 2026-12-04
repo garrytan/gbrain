@@ -1031,7 +1031,7 @@ export class Campaign {
       setup = join(this.stateDir, 'setup', `${l.cell}.sh`);
       writeFileSync(setup, `set -euo pipefail\n${c.setup_command}\n`);
     }
-    return ['bash', resolveRunner(), 'run', '-s', c.vm?.size ?? 'standard-8', '-l', c.vm?.location ?? 'eu-central-h1', ...(c.vm?.storage_gib ? ['-S', String(c.vm.storage_gib)] : []),
+    return ['bash', resolveRunner(), 'run', '-s', c.vm?.size ?? 'standard-4', '-l', c.vm?.location ?? 'eu-central-h1', ...(c.vm?.storage_gib ? ['-S', String(c.vm.storage_gib)] : []),
       ...(opts.vm ? ['-n', opts.vm] : []), ...onlyArgs, ...(setup ? ['--setup', setup] : []), ...(c.pass ?? []).flatMap(p => ['--pass', p]), ...pushArgs,
       '--pull', `${this.remotePath(l)}:${dirname(this.resultsDir(l))}`,
       '--', `bun eval/runner/shootout-cell.ts remote --cell-b64 ${payload}`];
@@ -1259,8 +1259,8 @@ export class Campaign {
 
 export interface Wave { wave: number; cells: string[]; vcpu: number; expected_hours: number }
 
-/** vCPUs of a Ubicloud size name (`standard-8` is 8). */
-export const vcpuOf = (c: CellSpec) => Number((c.vm?.size ?? 'standard-8').match(/(\d+)$/)?.[1] ?? 8);
+/** vCPUs of a Ubicloud size name (`standard-4` is 4). */
+export const vcpuOf = (c: CellSpec) => Number((c.vm?.size ?? 'standard-4').match(/(\d+)$/)?.[1] ?? 4);
 
 /**
  * Q1 schedule: cells with an explicit `wave` go there; the rest pack greedily
@@ -1466,7 +1466,7 @@ export const localPort = (leaseId: string) => 9000 + parseInt(createHash('sha256
 export const BACKSTOP_HOURS = 4;
 export function ubiRunner(campaign?: Campaign): Runner {
   return async (argv, ctx) => {
-    const p = Bun.spawn(argv, { stdout: 'inherit', stderr: 'inherit', env: process.env });
+    const p = Bun.spawn(argv, { stdout: 'inherit', stderr: 'inherit', env: { ...process.env, UBI_GC_HOURS: '0' } });
     const timers: Array<ReturnType<typeof setTimeout>> = [];
     // The VM enforces the cell's timeout itself (from the cell's start); this backstop allows for VM setup and the
     // snapshot, and its SIGTERM makes ubi-runner stop the command and pull its output before the VM is destroyed (A22).

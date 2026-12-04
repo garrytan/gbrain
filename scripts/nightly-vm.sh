@@ -2,7 +2,7 @@
 # Bootstrap for the nightly gbrain check on a fresh Ubicloud VM (Ubuntu 24.04), run once as user ubi from the root of
 # the synced gbrain-evals checkout (or an export made by scripts/nightly-export.sh), for example:
 #
-#   UBI_OWNER=<owner> UBI_IDLE_TIMEOUT=600 scripts/ubicloud/ubi-runner.sh run -s standard-16 --setup scripts/nightly-vm.sh -- '<nightly command>'
+#   UBI_OWNER=<owner> UBI_GC_HOURS=0 UBI_IDLE_TIMEOUT=600 scripts/ubicloud/ubi-runner.sh run -s standard-16 --setup scripts/nightly-vm.sh -- '<nightly command>'
 #
 # It mirrors CI (.github/workflows/ci.yml): Bun at the version CI pins, python3 and git, then a frozen install of this
 # checkout, which installs the gbrain the package.json pins. On top of CI it installs Docker with the pgvector images

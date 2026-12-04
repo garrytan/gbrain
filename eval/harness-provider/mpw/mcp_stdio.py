@@ -20,9 +20,10 @@ class McpToolError(RuntimeError):
 
 class McpChild:
     def __init__(self, argv: list[str], env: dict[str, str], cwd: str | os.PathLike, stderr_path: str | os.PathLike,
-                 timeout_s: float = 600.0):
+                 timeout_s: float = 600.0, request_meta: dict | None = None):
         self.argv = argv
         self.timeout_s = timeout_s
+        self.request_meta = dict(request_meta) if request_meta else None
         self._stderr = open(stderr_path, "ab")
         self.proc = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self._stderr,
                                      env=env, cwd=str(cwd), start_new_session=True)
@@ -68,9 +69,15 @@ class McpChild:
         self.tools = {t["name"]: t for t in self.request("tools/list").get("tools", [])}
         return self
 
+    def _call_params(self, name: str, arguments: dict) -> dict:
+        params: dict = {"name": name, "arguments": arguments}
+        if self.request_meta:
+            params["_meta"] = self.request_meta
+        return params
+
     def call(self, name: str, arguments: dict) -> tuple[object, dict]:
         """(parsed first text content, _meta). Raises on a tool error."""
-        return _tool_result(name, self.request("tools/call", {"name": name, "arguments": arguments}))
+        return _tool_result(name, self.request("tools/call", self._call_params(name, arguments)))
 
     def call_many(self, calls: list[tuple[str, dict]], in_flight: int = 8) -> list:
         """Pipelined tool calls: up to `in_flight` requests outstanding at once, results in call order.
@@ -87,7 +94,7 @@ class McpChild:
                 while nxt < len(calls) and len(pending) < max(1, in_flight):
                     self._id += 1
                     name, arguments = calls[nxt]
-                    self._send({"jsonrpc": "2.0", "id": self._id, "method": "tools/call", "params": {"name": name, "arguments": arguments}})
+                    self._send({"jsonrpc": "2.0", "id": self._id, "method": "tools/call", "params": self._call_params(name, arguments)})
                     pending[self._id] = nxt
                     nxt += 1
                 line = self.proc.stdout.readline()

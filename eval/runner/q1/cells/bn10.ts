@@ -21,10 +21,13 @@
  *
  * Judging: every single-shot answer gets BEAM's canonical judge (gpt-4.1-mini), the bridge view, and its per-reader
  * frontier judge (`frontierJudgeOf`: gpt-6.1-sol for claude-opus-5-5 and particle-1, claude-opus-5-5 for gpt-6.2-sol).
- * The new 40-turn `bn10-agent` cells keep the canonical bridge view (`gpt-4.1-mini`) and pin cross-family
- * current-generation frontier judges (`BN10_AGENT_JUDGES`: `openai:gpt-6.2-astra` for `claude-opus-5-5` and
- * `gemini-4-neon`, `anthropic:claude-opus-5-5` for `gpt-6.2-sol` and `particle-1`; never Google judging
- * `gemini-4-neon` and never `particle-1` judging), every call pinned to PER_READER_JUDGE_SETTINGS.
+ * The 40-turn `bn10-agent` cells set `descriptive_view: false` so the historical `gpt-4.1-mini` bridge stays
+ * strictly decoupled from counted gating and pilot completeness, and pin cross-family current-generation frontier
+ * judges (`BN10_AGENT_JUDGES`: `openai:gpt-6.2-astra` for `claude-opus-5-5` and `gemini-4-neon`,
+ * `anthropic:claude-opus-5-5` for `gpt-6.2-sol` and `particle-1`; never Google judging `gemini-4-neon` and never
+ * `particle-1` judging), every call pinned to PER_READER_JUDGE_SETTINGS. `s1.gbrain-defaults.bn10-agent-particle`
+ * declares verified read-only brain-snapshot reuse from `s1.gbrain-defaults.bn10-agent` so it never repeats the
+ * identical `v0.60.793.0` F6 extraction, ingest, and embedding build.
  *
  * `bun eval/runner/q1/cells/bn10.ts` regenerates bn10-cells.json; a test fails when the committed file is stale.
  */
@@ -114,6 +117,7 @@ const agentCell = (set: SetId, block: 'BN10-agent' | 'BN10-agent-dry') => {
     runner: 'in-process',
     shards: set === 'S1' ? ALL_SETS.S1.conversations : 1,
     launch: bn10AgentLaunch(set),
+    descriptiveView: false,
   });
   const leased = withLease({ ...built, gbrain_build: { release: BN10_AGENT_ASSUMPTIONS.gbrain_version, commit: BN10_AGENT_ASSUMPTIONS.gbrain_sha } });
   const bounded = block === 'BN10-agent-dry'
@@ -122,15 +126,18 @@ const agentCell = (set: SetId, block: 'BN10-agent' | 'BN10-agent-dry') => {
   return withHours(bounded);
 };
 
-const agentParticleCell = (set: SetId): CellDefinition => {
+const agentParticleCell = (set: SetId, block: 'BN10-agent-particle' | 'BN10-agent-particle-dry' = 'BN10-agent-particle'): CellDefinition => {
   const built = makeCell(set, 'gbrain-defaults', BN10_AGENT_PARTICLE_CONFIGURATION, particleAgentArms('gbrain agent: query (token_budget 5500 facts block), search, get_page and recall, GBRAIN_F6=1, 40 turns'), {
-    block: 'BN10-agent-particle',
+    block,
     probes: { sample: 0, seed: `bn10-agent-particle-probes-${set.toLowerCase()}`, conversations: 0 },
     runner: 'in-process',
     shards: set === 'S1' ? ALL_SETS.S1.conversations : 1,
     launch: bn10AgentLaunch(set),
+    descriptiveView: false,
+    brainSnapshotReuse: { source_cell: `${set.toLowerCase()}.gbrain-defaults.${BN10_AGENT_CONFIGURATION}`, read_only: true },
   });
-  return withHours(withLease({ ...built, gbrain_build: { release: BN10_AGENT_ASSUMPTIONS.gbrain_version, commit: BN10_AGENT_ASSUMPTIONS.gbrain_sha } }));
+  // Snapshot-reusing particle shards skip F6 ingest and run only agent Q&A turns per shard.
+  return withLease({ ...built, expected_hours: set === 'S1' ? 3 : 1, gbrain_build: { release: BN10_AGENT_ASSUMPTIONS.gbrain_version, commit: BN10_AGENT_ASSUMPTIONS.gbrain_sha } });
 };
 
 const fileAgentDryCell = (): CellDefinition => {
@@ -139,6 +146,7 @@ const fileAgentDryCell = (): CellDefinition => {
     probes: { sample: 0, seed: 'bn10-agent-probes-s2b-ingest', conversations: 0 },
     runner: 'in-process',
     shards: 1,
+    descriptiveView: false,
   });
   return withHours({ ...built, lease: { usd: BN10_AGENT_DRY_BASELINE_LEASE_USD, basis: `BN10-agent-dry Stage-0 R139 headroom share ($${BN10_AGENT_DRY_BASELINE_LEASE_USD} of $${BN10_AGENT_STAGE0_CAP_USD} block cap)` } });
 };
@@ -151,6 +159,8 @@ export const generateBN10DryRunCells = (): CellDefinition[] => [cell('S2b-ingest
 export const generateBN10AgentCells = (): CellDefinition[] => [agentCell('S1', 'BN10-agent'), agentParticleCell('S1')];
 /** The 40-turn gbrain-agent + file-agent Stage-0 / dry-run cells on public BEAM-1M dev conversation 1m-16 (frontier only; zero Particle key). */
 export const generateBN10AgentDryRunCells = (): CellDefinition[] => [agentCell('S2b-ingest', 'BN10-agent-dry'), fileAgentDryCell()];
+/** The isolated 40-turn particle-1 R111 dev pilot on public BEAM-1M dev conversation 1m-16 (read-only snapshot reuse from s2b-ingest.gbrain-defaults.bn10-agent; requires a crew paid Particle window). */
+export const generateBN10AgentParticleDryCells = (): CellDefinition[] => [agentParticleCell('S2b-ingest', 'BN10-agent-particle-dry')];
 
 /**
  * particle-1's re-read of each single-shot arm (eval/runner/q1/reread-cell.ts): every frozen context read once and
@@ -173,7 +183,8 @@ const BN10_BLOCKS: Record<BN10BlockId, string> = {
   BN10: 'BEAM-10M re-measure counted cell (gbrain at the newest release: arms P, A0 and whole on the sealed set)',
   'BN10-agent-dry': 'BEAM-10M 40-turn gbrain-agent Stage-0 mechanical smoke and dry run (public BEAM-1M dev conversation 1m-16; gbrain-agent GBRAIN_F6=1 vs baseline-file-agent; R139 <$25 cap)',
   'BN10-agent': 'BEAM-10M 40-turn gbrain-agent counted cell (frontier readers Opus/Sol/Neon; in-process GbrainAgentSystem with GBRAIN_F6=1, query facts block, search, get_page and recall on sealed S1)',
-  'BN10-agent-particle': 'BEAM-10M 40-turn gbrain-agent particle-1 counted cell (isolated from frontier units; runs only inside a crew-granted paid Particle window)',
+  'BN10-agent-particle': 'BEAM-10M 40-turn gbrain-agent particle-1 counted cell (isolated from frontier units; verified read-only snapshot reuse; runs only inside a crew-granted paid Particle window)',
+  'BN10-agent-particle-dry': 'BEAM-10M 40-turn gbrain-agent particle-1 R111 dev pilot (public BEAM-1M dev conversation 1m-16; verified read-only snapshot reuse; runs only inside a crew-granted paid Particle window)',
 };
 
 export interface BN10Manifest extends Manifest {
@@ -188,7 +199,7 @@ export interface BN10Manifest extends Manifest {
 export function buildBN10Manifest(): BN10Manifest {
   const cells = generateBN10Cells();
   const smoke = generateBN10DryRunCells();
-  const addons = [...generateBN10AgentCells(), ...generateBN10AgentDryRunCells()];
+  const addons = [...generateBN10AgentCells(), ...generateBN10AgentDryRunCells(), ...generateBN10AgentParticleDryCells()];
   const rereads = [...rereadPlans(cells), ...rereadPlans(smoke)];
   const round = (x: number) => Math.round(x * 100) / 100;
   const allDefs = [...cells, ...smoke, ...addons];

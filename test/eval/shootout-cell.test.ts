@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { BudgetRun, closeLedgers, ledgerStatus } from '../../eval/runner/budget-ledger.ts';
-import { Campaign, runRemote, type CampaignManifest } from '../../eval/runner/shootout-cell.ts';
+import { Campaign, runRemote, ubiRunner, vcpuOf, type CampaignManifest } from '../../eval/runner/shootout-cell.ts';
 import { freePort } from '../../eval/runner/lifecycle/slice.ts';
 
 const ROOT = resolve(import.meta.dir, '../..');
@@ -151,6 +151,31 @@ describe('campaign leases', () => {
     c.init();
     const argv = c.launchArgv(c.reserve('xf-sealed'));
     expect(JSON.parse(Buffer.from(argv.at(-1)!.split('--cell-b64 ')[1], 'base64').toString('utf8')).sealed).toBe(true);
+  });
+
+  test('cells omitting vm.size default to standard-4 (4 vCPUs), and ubiRunner forces UBI_GC_HOURS=0 so long waves keep their TTL', async () => {
+    const cell = { id: 'default-vm', system: 'ext-extract-first', benchmark: 'locomo', config: 'common', lease_usd: 2, command: 'echo hi' };
+    const { manifestPath, state } = campaign({ cells: [cell] });
+    const c = new Campaign(manifestPath, state);
+    c.init();
+    const l = c.reserve('default-vm');
+    const argv = c.launchArgv(l);
+    expect(argv.slice(0, 5)).toEqual(['bash', expect.stringContaining('ubi-runner.sh'), 'run', '-s', 'standard-4']);
+    expect(vcpuOf(cell)).toBe(4);
+    const out = join(tmp, 'ubi-gc-env.txt');
+    const saved = process.env.UBI_GC_HOURS;
+    delete process.env.UBI_GC_HOURS;
+    try {
+      const ctx = { cell, lease: l, resultsDir: c.resultsDir(l), remoteOut: '', runner: '', vm: null, timeoutMs: null, pullEveryMs: null };
+      const cmd = 'printf "%s" "${UBI_GC_HOURS:-unset}" > "$1"';
+      const code = await ubiRunner()(['bash', '-c', cmd, '_', out], ctx);
+      expect([code, readFileSync(out, 'utf8')]).toEqual([0, '0']);
+      process.env.UBI_GC_HOURS = '6';
+      const code2 = await ubiRunner()(['bash', '-c', cmd, '_', out], ctx);
+      expect([code2, readFileSync(out, 'utf8')]).toEqual([0, '0']);
+    } finally {
+      if (saved === undefined) delete process.env.UBI_GC_HOURS; else process.env.UBI_GC_HOURS = saved;
+    }
   });
 });
 

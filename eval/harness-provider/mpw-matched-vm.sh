@@ -32,7 +32,7 @@ publish() {  # commit and push paths under $OUT, one writer at a time
 }
 
 if [ ! -s "$M/vm" ]; then
-  vm=$($S up -s "${SIZE:-standard-16}") || { log "create failed"; exit 1; }
+  vm=$($S up -s "${SIZE:-standard-4}") || { log "create failed"; exit 1; }
   echo "$vm" > "$M/vm"
   mkdir -p "$OUT"
   echo "| $(date -u +%FT%TZ) | $name | \`$vm\` | created |" >> "$OUT/VMS.md"

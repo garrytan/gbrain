@@ -5,7 +5,7 @@
 # DEST/.evals-commit records the gbrain-evals commit, marked dirty when the working tree differs from it.
 #
 #   scripts/nightly-export.sh <dest>
-#   cd <dest> && UBI_OWNER=<owner> scripts/ubicloud/ubi-runner.sh run -s standard-16 --src . --setup scripts/nightly-vm.sh -- '<night>'
+#   cd <dest> && UBI_OWNER=<owner> UBI_GC_HOURS=0 scripts/ubicloud/ubi-runner.sh run -s standard-16 --src . --setup scripts/nightly-vm.sh -- '<night>'
 set -euo pipefail
 DEST=${1:?usage: scripts/nightly-export.sh <dest>}
 cd "$(dirname "$0")/.."
