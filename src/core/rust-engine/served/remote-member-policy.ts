@@ -12,7 +12,10 @@
  * could move what other callers see. The brain server therefore stamps only page ids the caller may read: it resolves each
  * id to its page and checks it against the caller's read scope: its page must be in the source grant of the call's member claim
  * (remote-arg-scope.ts pageIdRefsInGrant) and readable to the caller (persistence/page-visibility.ts remotePageAccess, under the
- * caller's access record and remote mark, which the served session set for this call). One id that names no page the
+ * caller's access record and remote mark, which the served session set for this call). A list of more than MAX_PAGE_IDS ids is
+ * refused before any lookup, ids are looked up ID_BATCH at a time, and a cancelled call stops between batches. Three reads
+ * (readPageRevisionAttribution, readPageTitlesById, readReferrerRecordPages) are `strict`: the page must be in a source the claim
+ * grants, with no exception for the default core block. One id that names no page the
  * caller may read refuses the whole call with `permission_denied`, and nothing is stamped. The same page-id pre-check guards
  * the reads keyed by page ids the client chose (PAGE_ID_GUARDS), with reason `read_out_of_scope`, and the reads keyed by fact
  * ids the client chose (served/remote-fact-guard.ts) check each id against the facts the caller may read the same way. The guest marks read

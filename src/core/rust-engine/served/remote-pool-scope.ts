@@ -14,13 +14,17 @@
  *    (else `default`, as the pool reads a scope that names none) that the grant holds, each once, so a scope that names no granted
  *    source reads nothing; `worldOnly` is what an in-process remote caller sends (`worldOnlyFacts(true)`: true unless the caller is
  *    the brain owner), or true when the client sent true; `excludePrivate` is the remote page privacy flag, or true when the client
- *    sent true; `minTrust` is the strictest of the brain's own read floor (eligibility/policy.ts resolveReadEligibility on the
+ *    sent true; `minTrust` is the strictest of the brain's own read floor (serverReadEligibility on the
  *    server's config) and the client's. The pool's SQL applies the scope before any count or limit, so no hidden fact displaces a
  *    readable one or is counted. The (source, entity) pairs the client lists are dropped when their source is outside the grant, and
  *    a key list or pair list that is no list reads nothing. A key read's limit is a safe non-negative integer, else 0.
  *  - `listTypedClaimFactsAtPages` answers by its output: a row stays only when its source is granted, its page is one the caller may
  *    read, and the fact is one the caller may read (a private fact, an audit row and a fact below the trust floor are not). The
- *    slug lists are at most 1024 slugs each, and the facts checked at most 4096.
+ *    slug lists are at most 1024 slugs each; the answer holds at most 4096 claims the caller may read (`probe_too_large`; a claim on a
+ *    page or fact the caller may not read does not count); and at most 16384 claims of the granted sources are looked at before those
+ *    checks (`scan_too_large`).
+ * The brain's trust policy is read with serverReadEligibility (remote-fact-readable.ts): where in process an unreadable config keeps
+ * label mode, a remote read is refused (`trust_policy_unreadable`).
  * The brain owner's credential (bound to config access.owner_member) with a grant reads private facts in the pool and in the typed
  * claim answer, as in process. What the server cannot know is the connection's own trust floor (`auth.minTrust`) and the proactive
  * `suppressFlagged` flag of an in-process caller: only the brain's floor and a stricter client floor apply, and the client's

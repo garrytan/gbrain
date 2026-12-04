@@ -823,9 +823,66 @@ Slice g1 also fixed these (coordinator rulings EMBER-L3:0912-PST and EMBER-L3-g1
       it applies the brain's floor and a stricter client floor, and keeps the client's `suppressFlagged`.
     - The `pool` form of the two fact-id guards, and the 1024 and 4096 caps.
     - Whether `factReadableUnder` is stricter than the pool for an id the pool admits (the parity tests show it).
-  - Not guarded, observed only: `listPooledFactRows`, `listSlotRows`, `listFactsForRelevance` and `matchSavedFacts` read the fact
-    pool too and have no row in this slice. `readFactWrittenDates` and `readOwnMemberFactIds` keep the strictest form, which can
+  - Not guarded in this part, guarded in the follow-up below: `listPooledFactRows`, `listSlotRows`, `listFactsForRelevance` and
+    `matchSavedFacts` read the fact pool too. `readFactWrittenDates` and `readOwnMemberFactIds` keep the strictest form, which can
     refuse the owner's own private recall ids, as before.
+
+- Slice g4, follow-up after review (the same test file, both routes and both call paths; each guard is a red-test commit and then
+  a fix commit; 74 tests, 37 for each route) answers the findings of the second review of this slice.
+  - G1, four fact readers had no guard. `a1-arg-guards.tsv` lists only reads with no server guard, so the red commit added four
+    rows (147 data rows) with the failing tests, and the guard commit removed them (143 data rows). Nothing was rewritten.
+    - `listPooledFactRows` and `listSlotRows` take the first argument's pool scope as the other pool reads do;
+      `listFactsForRelevance` takes the scope of its query; `matchSavedFacts` (no scope record) takes `sources` narrowed to the
+      grant (an empty list reads nothing), `worldOnly`, `excludePrivate` and the strictest `minTrust`, as the pool scope does.
+    - The brain's trust floor is read in one place (`trustFloor`), which the pool scope and the saved fact match share.
+  - The sweep (`scripts/remote-read-guard-sweep.ts`, `bun scripts/remote-read-guard-sweep.ts`) compares every member of
+    `OWNER_IPC_REMOTE_READS` with `a1-arg-guards.tsv`, `a1-hand-reads.tsv` and the guard files (`served/remote-*.ts`,
+    `served/retrieval-event-policy.ts`): a member with a declared parameter and none of a pin row, a hand-read row, a guard name
+    or a text-only exemption (four pure text members) is listed. The count on this tree is 43, so the sweep is NOT in the gate
+    (it exits 1 for any member listed). The rule reads parameters, not what the store does: a listed member is unclassified, not
+    leaking. The list is a request for a ruling, and no member of it was guessed or guarded here.
+  - G2 (a guarded remote read checks access and then reads a newer snapshot) is NOT fixed; it is master blocker M11.
+    - Cause: on an ordinary frame the guard and the member each read a fresh snapshot of the store. A held transaction reads one
+      bound view, so the loss does not apply there.
+    - Cost of a fix: either run the guarded call in a transaction (TS only, but it holds the one store writer from its start in
+      serialized mode and adds a read-set, a commit validation and `write_conflict` reruns in multi-user mode, for every remote
+      search, query and context call), or pin one read snapshot (a Rust store field, a napi handle, a pinned engine clone, Rust
+      tests and an addon rebuild). A check-read-check only narrows the window.
+  - G3, the three page-keyed reads (`readPageRevisionAttribution`, `readPageTitlesById`, `readReferrerRecordPages`) admit a page
+    of a source the claim grants only. The default core block exception of the other page-id guards (a core page of `default`
+    for a claim granted other sources) no longer applies to them (`strict` in `PAGE_ID_GUARDS`).
+  - G4, the typed-claim read counts what the caller may read. The 4096 answer cap now counts claims on readable pages with
+    readable facts (`probe_too_large`); a separate scan bound of 16384 granted-source claims before the checks refuses with
+    `scan_too_large`. Facts are checked in steps of 1024, stopping at the first step past the answer cap. A caller with a small
+    readable answer is no longer refused for the hidden claims on pages that name readers.
+  - G6, a trust policy that cannot be read fails closed. In process an unreadable `trust.read_policy` keeps label mode;
+    `serverReadEligibility` (served/remote-fact-readable.ts) refuses a remote read instead (`permission_denied`/
+    `trust_policy_unreadable`, retryable) in the pool scopes, the saved fact match, the typed-claim read and the fact-id guard.
+  - G7, the page-id guard has a bound and checkpoints. A list of more than 16384 ids is refused before any lookup
+    (`permission_denied`/`too_many_ids`); ids are looked up 1024 at a time; a cancelled call stops before each batch, before the
+    access check and before the member read. It applies to every member of `PAGE_ID_GUARDS`.
+  - G8, tests only (they passed on the guards as built; each has a mutation): a page readable by the caller in a source outside
+    its grant (`notes/pool-spare`) and a page in its grant it may not read (`notes/household-hush`) are refused alone; a hidden
+    fact nearer than the nearest visible one does not take the only place of a read of one row; a server trust floor
+    (`trust.read_policy=filter`) hides a fact of the lowest tier whatever floor the client sends.
+  - Mutation checks (failures of 74 tests across both routes, 2 or more per mutation): G1 seven mutations fail 2 to 8 of 56;
+    G3 `strict` back to `read` fails 2 of 58, for each of the three members; G7 no cap, no batch checkpoint, no access
+    checkpoint, no read checkpoint and one batch fail 2 each of 62; G4 no scan bound and no answer cap fail 2 each of 66, and a
+    scan bound at the answer cap fails 4; G6 the pool floor, the fact readability and the failure check each fail 2 of 68;
+    G8 no grant check fails 4, no access check 6, no privacy floor 8 and no server floor 4 of 74.
+  - Losses, each failing closed unless it says otherwise:
+    - G2 (M11), word for word: A guarded remote read checks access and then reads a newer snapshot, so a page hidden in between
+      can still be read once. Correction: this holds for a call outside a held transaction (an ordinary frame). A call inside a
+      held transaction reads one bound view, so it does not apply there.
+    - G5: `listPoolUnbackedKeys` asks only whether a live page backs a key, so a page the caller may not read can keep a key out
+      of the unbacked list. Not fixed.
+    - The native typed-claim scan (`recall.rs`) has no bound of its own: the 16384 bound caps only the server's checks, after the
+      store has read the rows. It is older than this slice.
+    - A trust policy that cannot be read refuses the remote fact read, where in process it answers in label mode.
+    - 43 remote reads are unclassified by the sweep (see above).
+  - Guesses, not rulings: the 16384 scan bound (four times the answer cap), the 1024 step of the fact check, the 16384 id bound
+    and the 1024 lookup batch of the page-id guard (the sizes of the argument lists in `remote-arg-scope.ts`), and the reason names
+    `scan_too_large` and `trust_policy_unreadable`.
 
 The lock also holds while any member of `OWNER_IPC_REMOTE_HAND_READS` (the hand reads, which a remote caller sends with
 arguments it chose) has no class in `test/fixtures/served-member-lists/a1-hand-reads.tsv`. A class needs its evidence:
