@@ -32,7 +32,8 @@ export interface MentionCoverage {
 }
 
 /** Sources that contributed pending pages to a coverage read (internal; not part of the serialized coverage). */
-const pendingSourcesOf = new WeakMap<MentionCoverage, string[]>();
+const PENDING_SOURCES = Symbol('pendingSources');
+const pendingSourcesOf = (c: MentionCoverage): string[] | undefined => (c as { [PENDING_SOURCES]?: string[] })[PENDING_SOURCES];
 
 const toIso = (v: unknown): string | null => {
   if (v == null) return null;
@@ -102,7 +103,7 @@ export async function readMentionCoverage(engine: Pick<BrainEngine, 'executeRaw'
   flush();
   const state: CoverageState = !policy.enabled ? 'disabled' : failed ? 'failed' : pending > 0 || unsettled ? 'pending' : 'complete';
   const coverage: MentionCoverage = { state, pending_pages: policy.enabled ? pending : 0, last_pass_at: last, ...(state === 'complete' ? {} : { degraded: true as const }) };
-  pendingSourcesOf.set(coverage, pendingSources);
+  Object.defineProperty(coverage, PENDING_SOURCES, { value: pendingSources, enumerable: false });
   return coverage;
 }
 
@@ -137,7 +138,7 @@ export function mentionCoverageNotice(coverage: MentionCoverage, entityType?: st
   }
   // The count spans every readable source, so the fix names each source with pending pages (an explicit
   // --source-id keeps the render-time routing pin from narrowing it to one source).
-  const sources = pendingSourcesOf.get(coverage) ?? [];
+  const sources = pendingSourcesOf(coverage) ?? [];
   const catchUp = (id?: string): string[] => ['gbrain', 'extract', '--stale', '--catch-up', ...(id ? ['--source-id', id] : [])];
   const fixBase = { consent: [] as Action['consent'], actor: 'agent' as const, requires_exclusive: false,
     why: 'Scans the pending pages for entity names and links them; free (no model calls). Then call entity again.' };
