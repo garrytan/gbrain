@@ -54,10 +54,10 @@ export function sweepRemoteReads(i: SweepInputs): OpenRead[] {
 
 const stripComments = (source: string): string => source.replace(/\/\*[\s\S]*?\*\//g, '').replace(/^\s*\/\/.*$/gm, '');
 
-/** The members among `members` that `source` names in code: as `  name:` (a table key) or `'name'` (a quoted name). */
+/** The members among `members` that `source` names in code: as `  name:` (a table key) or `'name'` (a quoted name, but not `Type['name']`, which only borrows the member's type). */
 export function guardedNames(source: string, members: readonly string[]): Set<string> {
   const code = stripComments(source);
-  return new Set(members.filter(m => new RegExp(`(^\\s+${m}:)|('${m}')`, 'm').test(code)));
+  return new Set(members.filter(m => new RegExp(`(^\\s+${m}:)|((?<![\\w\\])]\\[)'${m}')`, 'm').test(code)));
 }
 
 const tsvMembers = (text: string): Set<string> => new Set(text.split('\n').filter(line => line !== '' && !line.startsWith('#')).slice(1).map(line => line.split('\t')[0]!));
