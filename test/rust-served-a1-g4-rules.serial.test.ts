@@ -40,6 +40,7 @@ import { withRemoteCaller } from '../src/core/remote-caller.ts';
 import { __resetPrivateVisibilityCacheForTests, withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { withMemberClaim, type MemberClaim } from '../src/core/member-claim.ts';
 import { remoteArgScope } from '../src/core/rust-engine/served/remote-arg-scope.ts';
+import { remoteMemberPolicy } from '../src/core/rust-engine/served/remote-member-policy.ts';
 import { withRequestSignal } from '../src/core/request-signal.ts';
 import { readPageBodyPolicy } from '../src/core/page-body/limits.ts';
 import { importStreamedMarkdownFile } from '../src/core/page-body/streamed-import.ts';
@@ -808,6 +809,68 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
       if (name === 'readPageTitlesById') expect(inProcess).toEqual([{ id: FOLLOW.core!, title: 'Core default' }]);
       // A claim granted `default` reads the page as before.
       expect({ name, granted: await both(name, args(FOLLOW.core!), alice, same) }).toEqual({ name, granted: twice(await asCaller(() => member(name)(...args(FOLLOW.core!)), alice)) });
+    }
+  });
+
+  const LISTS = ['readPageTitlesById', 'readReferrerRecordPages'] as const;
+  test('the page id list reads refuse a list of more than 16384 ids before they look any up, and answer one of exactly 16384, on both routes', async () => {
+    let lookups = 0;
+    const orig = owner.listPageRefsByIds.bind(owner);
+    const spy = spyOn(owner, 'listPageRefsByIds').mockImplementation((async (...args: Parameters<RustEngine['listPageRefsByIds']>) => { lookups += 1; return orig(...args); }) as never);
+    try {
+      for (const name of LISTS) {
+        const copies = (n: number) => [Array.from({ length: n }, () => PAGE_ID.open!)];
+        const before = lookups;
+        const over = await both(name, copies(16385), alice, same);
+        expect({ name, over, lookups: lookups - before }).toEqual({ name, over: twice('permission_denied:too_many_ids'), lookups: 0 });
+        const at = await both(name, copies(16384), alice, same);
+        expect({ name, at }).toEqual({ name, at: twice(await asCaller(() => member(name)(...copies(16384)), alice)) });
+      }
+    } finally { spy.mockRestore(); }
+  });
+
+  test('a cancelled page id list read stops before the next batch of lookups and before the member read', async () => {
+    const reads = (name: string) => { let calls = 0; return { count: () => calls, method: (...args: unknown[]) => { calls += 1; return member(name)(...args); } }; };
+    for (const name of LISTS) {
+      // Cancelled before the call: no lookup, no read.
+      const early = new AbortController();
+      early.abort();
+      let lookups = 0;
+      const orig = owner.listPageRefsByIds.bind(owner);
+      const spy = spyOn(owner, 'listPageRefsByIds').mockImplementation((async (...args: Parameters<RustEngine['listPageRefsByIds']>) => { lookups += 1; return orig(...args); }) as never);
+      try {
+        const first = reads(name);
+        const outcome = await withRequestSignal(early.signal, () => asCaller(() => remoteMemberPolicy(owner, name, first.method)([PAGE_ID.open!]), alice)).then(() => 'answered', (e: { name?: string }) => String(e.name));
+        expect({ name, outcome, lookups, reads: first.count() }).toEqual({ name, outcome: 'AbortError', lookups: 0, reads: 0 });
+        // Cancelled after the first batch of a list of two batches: the second batch is not looked up.
+        const mid = new AbortController();
+        lookups = 0;
+        const second = reads(name);
+        const many = Array.from({ length: 1500 }, (_, i) => PAGE_ID.open! + i);
+        const sizes: number[] = [];
+        spy.mockImplementation((async (...args: Parameters<RustEngine['listPageRefsByIds']>) => { lookups += 1; sizes.push(args[0].length); const out = await orig(...args); mid.abort(); return out; }) as never);
+        const midOutcome = await withRequestSignal(mid.signal, () => asCaller(() => remoteMemberPolicy(owner, name, second.method)(many), alice)).then(() => 'answered', (e: { name?: string }) => String(e.name));
+        expect({ name, midOutcome, lookups, sizes, reads: second.count() }).toEqual({ name, midOutcome: 'AbortError', lookups: 1, sizes: [1024], reads: 0 });
+        // Cancelled after the only lookup of a short list: the access check does not run.
+        const one = new AbortController();
+        let checks = 0;
+        const access0 = owner.readCallerPageAccess.bind(owner);
+        const checkSpy = spyOn(owner, 'readCallerPageAccess').mockImplementation((async (...args: Parameters<RustEngine['readCallerPageAccess']>) => { checks += 1; return access0(...args); }) as never);
+        spy.mockImplementation((async (...args: Parameters<RustEngine['listPageRefsByIds']>) => { const out = await orig(...args); one.abort(); return out; }) as never);
+        try {
+          const shortOutcome = await withRequestSignal(one.signal, () => asCaller(() => remoteMemberPolicy(owner, name, reads(name).method)([PAGE_ID.open!]), alice)).then(() => 'answered', (e: { name?: string }) => String(e.name));
+          expect({ name, shortOutcome, checks }).toEqual({ name, shortOutcome: 'AbortError', checks: 0 });
+        } finally { checkSpy.mockRestore(); }
+      } finally { spy.mockRestore(); }
+      // Cancelled after the access check: the member does not read.
+      const late = new AbortController();
+      const access = owner.readCallerPageAccess.bind(owner);
+      const accessSpy = spyOn(owner, 'readCallerPageAccess').mockImplementation((async (...args: Parameters<RustEngine['readCallerPageAccess']>) => { const out = await access(...args); late.abort(); return out; }) as never);
+      try {
+        const third = reads(name);
+        const lateOutcome = await withRequestSignal(late.signal, () => asCaller(() => remoteMemberPolicy(owner, name, third.method)([PAGE_ID.open!]), alice)).then(() => 'answered', (e: { name?: string }) => String(e.name));
+        expect({ name, lateOutcome, reads: third.count() }).toEqual({ name, lateOutcome: 'AbortError', reads: 0 });
+      } finally { accessSpy.mockRestore(); }
     }
   });
 });
