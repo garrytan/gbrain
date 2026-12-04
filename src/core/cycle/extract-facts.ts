@@ -424,6 +424,11 @@ async function planFenceReconcile(db: BrainEngine, page: PageFenceInput, slug: s
   // A segmented page's view and fence text come from its fences rows: only runs changed since their row was written are read.
   const segmented = isSegmentedPage(page) ? await incrementalFactsFence(db, page) : null;
   const view = segmented?.view ?? factsFenceView({ ...page, slug });
+  if (view.repeated.body || view.repeated.timeline) {
+    const section = view.repeated.body ? 'body' : 'timeline';
+    warnings.push(`${slug}: FACTS_FENCE_REPEATED_MARKER: multiple facts fence markers in one section; keeping existing facts (${section})`);
+    return null;
+  }
   // #6686: a lone fence below the timeline sentinel that parses cleanly is the page's fence, read where the writers
   // edit it; one that does not parse keeps the #3625 guard below.
   const below = !view.sections.body && view.sections.timeline ? view.timeline : null;
@@ -439,7 +444,10 @@ async function planFenceReconcile(db: BrainEngine, page: PageFenceInput, slug: s
   // #3625: a fence below the timeline sentinel lands in page.timeline, where
   // parseFactsFence cannot see it; reading compiled_truth alone would treat
   // its rows as deleted. timelineHasGenuineFactsFenceMarker explains the scan.
-  if (!lone && view.timelineMarker) {
+  // #11003: a marker pair alone is not a fence (a quoted or prose mention of both markers holds no table): the timeline
+  // counts when it parses to rows or to a malformed table, or when the marker scan finds a genuine begin line.
+  const timelineFence = view.sections.timeline && (view.timeline.facts.length > 0 || view.timeline.warnings.some(w => !w.startsWith('FACTS_FENCE_UNBALANCED:')));
+  if (!lone && (timelineFence || view.timelineMarker)) {
     // #6686: a fence in each section (a writer added one above the sentinel) is merged by an explicit repair.
     if (view.sections.body) {
       warnings.push(`${slug}: FACTS_FENCE_BELOW_SENTINEL: the page holds a ## Facts fence above the <!-- timeline --> sentinel and another below it `
