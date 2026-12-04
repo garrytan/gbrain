@@ -8,9 +8,9 @@
  * fact-id pre-check first (served/remote-fact-guard.ts: every id must name a fact the caller may read, else the whole call
  * is refused). The page types and session prefixes must be the server's own (transcript-quote.ts quotedPageMatchSpec),
  * so a client cannot probe a page's type with a list of its choosing. A row whose page the caller may read comes back as
- * it is. A fact whose matched pages include one the caller may not read keeps one row with no page in it (`page_id` 0,
- * empty source, slug and type, `changed` true): the fact stays fenced as quoted text, as it is in process, and the hidden
- * page's id, source, slug, type and count never cross.
+ * it is; a row whose page the caller may not read is left out, so the answer is the one a brain without that page gives
+ * and nothing about the page, its existence included, crosses. A fact quoted only from such a page is therefore not
+ * fenced by this read for that caller (a remote reader's fence by trust tier still applies, transcript-quote.ts quoteFacts).
  *
  * `readVersionHistoryPageRows` (ops/admin.ts get_versions with hideDeleted): the rows are the pages the version history
  * keeps. A row comes back only when its page is a live page the caller may read; every other row is left out, so the
@@ -58,10 +58,7 @@ function quotedMatches(engine: object, member: string, factGuarded: Member): Mem
     }
     const rows = await factGuarded(...args) as QuotedMatch[];
     const readable = await readablePageIds(engine as BrainEngine, rows.map(r => r.page_id));
-    const hidden = new Set(rows.filter(r => !readable.has(r.page_id)).map(r => r.id));
-    const kept = rows.filter(r => readable.has(r.page_id));
-    const out = [...kept, ...[...hidden].map(id => ({ id, page_id: 0, source_id: '', slug: '', type: '', changed: true }))];
-    return out.sort((a, b) => a.id - b.id || a.page_id - b.page_id);
+    return rows.filter(r => readable.has(r.page_id));
   };
 }
 

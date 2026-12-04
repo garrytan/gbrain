@@ -10,9 +10,9 @@
  *
  * 1. Protects (both served call paths: an ordinary call frame and a call in a transaction the caller holds), for a member
  *    key that may read chats/open but not chats/secret (readable_by the owner only):
- *    - listFactQuotedPageMatches answers the rows of a readable quoted page as the owner reads them in process; a fact
- *      the member may read whose quoted page it may not read keeps one row with no page in it (still fenced), so the
- *      hidden page's id, source, slug and type never cross; a fact id the member may not read refuses the whole call;
+ *    - listFactQuotedPageMatches answers the rows of a readable quoted page as the owner reads them in process; the row of
+ *      a quoted page the member may not read is left out, so the answer equals the one with that page deleted (nothing
+ *      about the page, its existence included, crosses); a fact id the member may not read refuses the whole call;
  *      page types or session prefixes other than the server's refuse the call;
  *    - readVersionHistoryPageRows answers only the live pages the member may read, of the ids and the slug it names;
  *    - the in-process owner read answers every row (the control: the guard, not the data, hides the page).
@@ -122,7 +122,7 @@ describeAddon('the quoted page matches and the version history page rows on the 
     expect(owner.openStore('quoted-history-guards').multiuser).toBe(true);
   });
 
-  test('the quoted page matches answer readable pages and hide every detail of a page the member may not read', async () => {
+  test('the quoted page matches answer readable pages and leave out, without a trace, a page the member may not read', async () => {
     const spec = quotedPageMatchSpec();
     const ids = [fact.onOpen!, fact.viaOpen!, fact.viaSecret!];
     const local = matchRows(await owner.listFactQuotedPageMatches({ ids, ...spec }) as Match[]);
@@ -131,6 +131,8 @@ describeAddon('the quoted page matches and the version history page rows on the 
       member: each(await sendMember('listFactQuotedPageMatches', [{ ids, ...spec }]), matches),
       unknownFact: each(await sendMember('listFactQuotedPageMatches', [{ ids: [fact.onOpen!, 987654321], ...spec }]), matches),
       otherTypes: each(await sendMember('listFactQuotedPageMatches', [{ ids, ...spec, pageTypes: ['chat'] }]), matches),
+      // The fact whose quoted page the member may not read answers as a fact whose quoted page does not exist (none).
+      gone: each(await sendMember('listFactQuotedPageMatches', [{ ids: [fact.viaSecret!], ...spec }]), matches),
     };
     expect(got).toEqual({
       local: [
@@ -141,8 +143,8 @@ describeAddon('the quoted page matches and the version history page rows on the 
       member: both([
         'onOpen>chats/open|default|chats/open|chat|false',
         'viaOpen>chats/open|default|chats/open|chat|false',
-        'viaSecret>-||||true',
       ]),
+      gone: both([]),
       unknownFact: both(REFUSED),
       otherTypes: both(REFUSED),
     });
