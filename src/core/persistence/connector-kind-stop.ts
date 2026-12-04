@@ -1,5 +1,5 @@
 /**
- * The managed connector kinds a Rust brain syncs (docs/designs/RUST_ENGINE.md row 74a, closed). A managed sync of a
+ * The managed connector kinds a Rust brain syncs (internal/docs/designs/RUST_ENGINE.md row 74a, closed). A managed sync of a
  * served kind runs on a Rust brain: its statements are named (engine-sql/managed-connector-statements.ts) or typed, and
  * the Rust store answers them. Every kind is served today, so the stop refuses nothing. It stays as the gate for a kind
  * added later: until that kind's statements are named, its sync could send raw SQL at sites reached only after it asks

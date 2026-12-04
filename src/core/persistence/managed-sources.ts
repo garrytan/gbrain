@@ -67,7 +67,7 @@ export function managedSourceAddInput(opts:AddSourceOpts):SourceLifecycleInput{
     config=appleContactsSourceConfig(opts.appleContacts,choice,opts.federated,true);
   }
   return {operation:'add',sourceId:opts.id,path,name:opts.name,config,remoteUrl:opts.remoteUrl,
-    createDirectory:!!(opts.github||opts.google||(opts.meetings||opts.slack||opts.appleContacts)&&path),requireGitContent:!!(path&&!opts.remoteUrl&&!opts.github&&!opts.google&&!opts.meetings&&!opts.slack&&!opts.imessage&&!opts.appleContacts&&!opts.force),requestId:opts.requestId,expectedIncarnation:opts.expectedIncarnation};
+    createDirectory:!!(opts.github||opts.google||(opts.meetings||opts.slack||opts.appleContacts)&&path),requireGitContent:!!(path&&!opts.remoteUrl&&!opts.github&&!opts.google&&!opts.meetings&&!opts.slack&&!opts.imessage&&!opts.appleContacts&&!opts.force),...(opts.force?{allowDuplicateImport:true}:{}),requestId:opts.requestId,expectedIncarnation:opts.expectedIncarnation};
 }
 export async function addManagedSource(engine:BrainEngine,opts:AddSourceOpts):Promise<SourceRow>{
   const result=await runManagedSourceLifecycle(engine,managedSourceAddInput(opts));

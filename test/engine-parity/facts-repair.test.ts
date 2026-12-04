@@ -14,7 +14,7 @@
  *    countPurgedPageFacts over its `page_purges` ledger, listUnwithdrawnFacts over its generation ledger and
  *    listExtractorFactsForClassification over its write journal's requests (rust/docs/store/facts.md).
  *  - Why existing coverage misses it: these statements ran through `executeRaw`, which the parity cases cannot call
- *    (D18), so no case compared them across engines (docs/research/rust-cli-executeraw-map.md).
+ *    (D18), so no case compared them across engines (internal/docs/research/rust-cli-executeraw-map.md).
  *  - Seam: page_purges rows are written through the typed upsertPagePurges the page purge sweep uses, on every arm.
  *    recordFenceRetirement (harness.ts) writes a facts-fence generation through the typed ledger writers the fence
  *    publish uses (activateGenerationRows, recordHeldGenerationRow), so every arm runs the listUnwithdrawnFacts cases.

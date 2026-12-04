@@ -12,7 +12,7 @@
  *    as left, which pages a withdrawal rewrites, which facts relink and fence repair touch, and which fact a save treats
  *    as already stored; the Rust engine has no SQL, so each read has to exist as a typed method it can implement or refuse.
  *  - Why existing coverage misses it: these statements ran through `executeRaw`, which the parity cases cannot call
- *    (D18), so no case compared them across engines (docs/research/rust-cli-executeraw-map.md).
+ *    (D18), so no case compared them across engines (internal/docs/research/rust-cli-executeraw-map.md).
  *  - Seam: the watermark is written through the typed settleFactsReconcile and selectFactsReconcileDrain, and read back
  *    through listFactsReconcileBacklog. A reconciled revision older than the page comes from an edit after the settle.
  *    No product path writes an attempt older than the reconciled revision (a complete settles both at the page's

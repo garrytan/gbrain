@@ -1,5 +1,5 @@
 /**
- * The lane 14 swap blockers of the refusal-swallow triage (docs/research/rust-refusal-swallow-triage.tsv on
+ * The lane 14 swap blockers of the refusal-swallow triage (internal/docs/research/rust-refusal-swallow-triage.tsv on
  * rust-engine/refusal-swallow-triage) that no parity case reaches cheaply: each site, run on an engine that refuses raw
  * SQL as the Rust engine does, now answers from a typed member or lets the capability refusal surface.
  *

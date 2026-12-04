@@ -14,7 +14,7 @@
  *    caller, or a refusal) fails the harness comparison; a refusal fails the case.
  *  - Why existing coverage misses it: write-misc, cycle-locks, import-path, source-resolver-reads, surfaced-reads and
  *    skill-pack-roots call these members on the arm's own engine, and no served case calls them with a remote caller
- *    (docs/research/served-remote-proof-inventory.tsv). The skill pack roots are read on a brain with no pack: the pack
+ *    (internal/docs/research/served-remote-proof-inventory.tsv). The skill pack roots are read on a brain with no pack: the pack
  *    seed writes the Rust store directly, which a served client cannot reach.
  *  - Seam: none. Sources are written with the harness's createSource and pages with putPage; the reads run inside
  *    withRemoteCaller as the production callers call them.
@@ -91,7 +91,7 @@ parityTest('a remote caller reads source details, strictness, local paths, admis
     () => withMemberClaim(granted('client-owner'), fn)));
   const ownerAlpha = await asOwner(() => engine.readOwnerOnlySourceConfig('alpha'));
   if (rustServedRequested()) {
-    // A named difference (docs/research/served-remote-proof-overrides.tsv, functional loss): the server answers only the
+    // A named difference (internal/docs/research/served-remote-proof-overrides.tsv, functional loss): the server answers only the
     // owner-only mark of a source config (remote-arg-scope.ts ownerOnlyMark), to the owner-bound caller too; in process the
     // whole config comes back. Both sides are then cut to the mark and compared as is.
     const served = backend === 'rust';

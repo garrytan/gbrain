@@ -325,7 +325,7 @@ export const READ_ONLY_MEMBERS: ReadonlySet<string> = new Set([
   'activeEmbeddingColId', 'aliasCanonicalRefs', 'generatedPagesIn', 'livePageIdsAt', 'pageCollapseFacts', 'pagesLinkingTo',
   'slugsEndingIn', 'supersedingPageSlugs',
   'dailyDecideSpend', 'decideConflictNoEntityCounts', 'decideSlotUsage',
-  'normalizeFenceLines', 'sampleEffectiveDates', 'sampleEffectiveDateSources', 'sharedSkillPackTablePresent',
+  'normalizeFenceLines', 'sampleDefaultHashTwinSlugs', 'sampleEffectiveDates', 'sampleEffectiveDateSources', 'sampleImportedDirSlugs', 'sharedSkillPackTablePresent',
   'storedTimelineRowsByPageIds',
   // The commit position of the newest write (engine-members/commit-log.ts; readCommitLog is read-named): a read, and
   // the SQL engines refuse it.
@@ -373,7 +373,7 @@ export const READ_ONLY_MEMBERS: ReadonlySet<string> = new Set([
 ]);
 
 /**
- * The trunk's typed write members the write map does not cover yet (TODOS.md, loss row 46 in docs/designs/RUST_ENGINE.md).
+ * The trunk's typed write members the write map does not cover yet (TODOS.md, loss row 46 in internal/docs/designs/RUST_ENGINE.md).
  * Each one writes through its own statement, so a write through it is unmapped: the wrapper publishes `invalid`
  * (`unmapped_write:<member>`) and reconcile re-reads what changed, as for any member outside the map. The set is exact
  * (test/shadow-follow-producer.test.ts): a member that gains a write plan leaves it, and an engine member that is

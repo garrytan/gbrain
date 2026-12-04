@@ -11,7 +11,7 @@
  *    after, what the facts home scan reports, and which file the body guard treats as replaceable; the Rust engine has
  *    no SQL, so each statement has to exist as a typed method it can implement or refuse.
  *  - Why existing coverage misses it: these statements ran through `executeRaw`, which the parity cases cannot call
- *    (D18), so no case compared them across engines (docs/research/rust-cli-executeraw-map.md).
+ *    (D18), so no case compared them across engines (internal/docs/research/rust-cli-executeraw-map.md).
  *  - Seam: none; every fact, page, link, timeline entry, version, tag and proposal is seeded through the typed members
  *    (`insertFacts`, `insertFact`, `putPage`, `addLink`, `addTimelineEntry`, `createVersion`, `addTag`,
  *    `insertTrustProposal`), except the source row with a checkout path, which `createSource` writes with harness SQL.

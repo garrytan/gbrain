@@ -319,7 +319,7 @@ async function gatedRollupOwner() {
 
 describe('an extract rollup add whose reply was lost (Ember ruling B, option 2)', () => {
   // Value: protects=upsertExtractRollupDay is classed on the owner socket with a read of the day's row and the note that this
-  // read cannot confirm one delta, in the advice and in docs/designs/RUST_ENGINE.md, and the socket never resends the call by
+  // read cannot confirm one delta, in the advice and in internal/docs/designs/RUST_ENGINE.md, and the socket never resends the call by
   // itself after a deadline or a cancel (one owner call, error retryable false, nothing sent again while the caller waits);
   // fails_when=the entry or its note is dropped, the advice says the call is safe to rerun, or the client replays a lost-reply
   // write (the owner then holds two calls and the day is counted twice); why_new=the member was the one the port left
@@ -332,9 +332,9 @@ describe('an extract rollup add whose reply was lost (Ember ruling B, option 2)'
     expect(advice).toContain('Parallel extractions add to the same row, so that read cannot confirm this one delta, and a rerun can double-count the day');
     expect(advice).toContain('report-only cache that the JSONL audit can rebuild');
     expect(advice).toContain('never reruns a call whose reply was lost');
-    const design = readFileSync(join(import.meta.dir, '..', 'docs', 'designs', 'RUST_ENGINE.md'), 'utf8');
+    const design = readFileSync(join(import.meta.dir, '..', 'internal', 'docs', 'designs', 'RUST_ENGINE.md'), 'utf8');
     expect(design).toContain('parallel extractions share that row, so the read cannot confirm one delta and a rerun can double-count a report-only cache that the JSONL audit can rebuild');
-    const todos = readFileSync(join(import.meta.dir, '..', 'TODOS.md'), 'utf8');
+    const todos = readFileSync(join(import.meta.dir, '..', 'internal', 'archive', 'TODOS.md'), 'utf8');
     expect(todos).toContain('extract-rollup-confirming-read');
   });
 

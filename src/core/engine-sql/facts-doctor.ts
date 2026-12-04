@@ -15,6 +15,7 @@ import { eligibleFactEmbedding, partiallyEmbeddedFact, staleFactEmbedding } from
 import { boundedBodyPrefixSql } from '../page-window/bounded-lead.ts';
 import { renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 import type { EngineRawRead } from './cli-reads-ops.ts';
+import type { SqlExecutor } from './executor.ts';
 
 export type { EngineRawRead } from './cli-reads-ops.ts';
 
@@ -37,6 +38,18 @@ function partiallyEmbeddedFactSql(): string { return partiallyEmbeddedFact; }
 function eligibleFactEmbeddingSql(): string { return eligibleFactEmbedding; }
 /** The source scope of the embedding coverage statement: `$1` is the optional source id. */
 function factSourceScopeSql(): string { return '($1::text IS NULL OR f.source_id = $1)'; }
+/** The stale-fact backfill's source: `$1` is the source id. */
+function factBackfillSourceSql(): string { return 'f.source_id = $1'; }
+/** The stale-fact backfill's id window: `$5` after this id, `$6` up to this id, `$7` at most this many. */
+function factBackfillWindowSql(): string { return 'f.id > $5::bigint AND f.id <= $6::bigint\n       ORDER BY f.id LIMIT $7'; }
+/** The stale-fact backfill's vector write: `$7` the vector cast to the facts column type, `$3` the model. */
+function factBackfillSetSql(columnType: FactVectorColumnType): string {
+  return columnType === 'vector'
+    ? 'embedding=$7::vector, embedded_at=now(),\n             embedding_model=$3,embedded_text_hash=md5(f.fact)'
+    : 'embedding=$7::halfvec, embedded_at=now(),\n             embedding_model=$3,embedded_text_hash=md5(f.fact)';
+}
+/** The stale-fact backfill's row match: `$5` the fact id, `$6` the version its batch read. */
+function factBackfillMatchSql(): string { return 'f.id=$5::bigint AND f.xmin::text=$6 RETURNING f.id::text'; }
 
 /** The active, entity-linkable facts the unlinked-fact checks count (fact alias `f`); `audit` is the audit-row source list. */
 function activeUnlinkedSql(audit: string[]): SqlFragment {
@@ -208,6 +221,66 @@ export async function countStaleFactEmbeddings(raw: EngineRawRead, opts: { model
     WHERE ${trustedSql(factSourceScopeSql())} AND ${trustedSql(eligibleFactEmbeddingSql())} AND ${trustedSql(staleFactEmbeddingSql())}`);
   const [row] = await raw<{ count: number; chars: string }>(text, [opts.sourceId ?? null, [...AUDIT_ROW_SOURCES], opts.model, opts.dims]);
   return { count: Number(row.count), chars: Number(row.chars) };
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Stale-fact backfill statements (src/core/embed-facts.ts, `gbrain embed --stale --facts`). Numbered as the shared
+// fragments number them: `$1` source, `$2` audit sources, `$3` model, `$4` width.
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** The facts vector column types the backfill writes. */
+export type FactVectorColumnType = 'vector' | 'halfvec';
+/** A stale fact the backfill embeds; `version` is the row's version token (`xmin`), compared only within one engine. */
+export interface StaleFactRow { id: string; fact: string; version: string }
+/** The scan of the stale-fact backfill: one source, the configured model and width. */
+export interface StaleFactQuery { sourceId: string; model: string; dims: number }
+/** One fact vector to install: the id and version its batch read, and the vector literal `[x,y,...]`. */
+export interface FactEmbeddingInstallRow { id: string; version: string; embedding: string }
+/** The guarded install: the configuration the run started under (`config` values as text) and the rows. */
+export interface FactEmbeddingInstall extends StaleFactQuery {
+  columnType: FactVectorColumnType;
+  expect: { model: string; dims: string };
+  rows: FactEmbeddingInstallRow[];
+}
+export type FactEmbeddingInstallResult = { status: 'installed'; installed: number } | { status: 'config_changed' };
+
+const staleBackfillParams = (q: StaleFactQuery): unknown[] => [q.sourceId, [...AUDIT_ROW_SOURCES], q.model, q.dims];
+
+/** The stale embeddable facts of one source: how many, and the largest id (`'0'` when none). */
+export async function readStaleFactEmbeddingCensus(raw: EngineRawRead, q: StaleFactQuery): Promise<{ count: number; lastId: string }> {
+  const { text } = renderFragment(sqlFragment`SELECT count(*)::text AS count, COALESCE(max(f.id),0)::text AS last_id FROM facts f WHERE ${trustedSql(factBackfillSourceSql())} AND ${trustedSql(eligibleFactEmbeddingSql())} AND ${trustedSql(staleFactEmbeddingSql())}`);
+  const [row] = await raw<{ count: string; last_id: string }>(text, staleBackfillParams(q));
+  return { count: Number(row.count), lastId: row.last_id };
+}
+
+/** The stale embeddable facts of one source with `afterId < id <= lastId`, by id, at most `limit`. */
+export async function listStaleFactEmbeddingBatch(raw: EngineRawRead, q: StaleFactQuery & { afterId: string; lastId: string; limit: number }): Promise<StaleFactRow[]> {
+  const { text } = renderFragment(sqlFragment`SELECT f.id::text, f.fact, f.xmin::text AS version FROM facts f
+       WHERE ${trustedSql(factBackfillSourceSql())} AND ${trustedSql(eligibleFactEmbeddingSql())} AND ${trustedSql(staleFactEmbeddingSql())} AND ${trustedSql(factBackfillWindowSql())}`);
+  return raw<StaleFactRow>(text, [...staleBackfillParams(q), q.afterId, q.lastId, q.limit]);
+}
+
+const CONFIG_LOCK_SQL = "SELECT key, value FROM config WHERE key IN ('embedding_model','embedding_dimensions','embedding_disabled') ORDER BY key FOR SHARE";
+
+/**
+ * Locks the embedding configuration rows (FOR SHARE) and, while they still record `expect` and embeddings are not
+ * turned off (`embedding_disabled` unset or `'false'`), writes each row's vector onto its fact while the fact still has
+ * the version its batch read and is still embeddable and stale. Run it inside the caller's transaction.
+ */
+export async function installFactEmbeddings(exec: SqlExecutor, q: FactEmbeddingInstall): Promise<FactEmbeddingInstallResult> {
+  const config = new Map((await exec.executeRaw<{ key: string; value: string }>(CONFIG_LOCK_SQL)).map(row => [row.key, row.value]));
+  const disabled = config.get('embedding_disabled');
+  // The scan's model and width must be the ones `expect` pins, so a row is never stamped with a model the check did not see.
+  if (q.model !== q.expect.model || Number(q.expect.dims) !== q.dims
+    || config.get('embedding_model') !== q.expect.model || config.get('embedding_dimensions') !== q.expect.dims
+    || disabled !== undefined && disabled !== null && disabled !== 'false') return { status: 'config_changed' };
+  const { text } = renderFragment(sqlFragment`UPDATE facts f SET ${trustedSql(factBackfillSetSql(q.columnType))}
+             WHERE ${trustedSql(factBackfillSourceSql())} AND ${trustedSql(eligibleFactEmbeddingSql())} AND ${trustedSql(staleFactEmbeddingSql())} AND ${trustedSql(factBackfillMatchSql())}`);
+  let installed = 0;
+  for (const row of q.rows) {
+    installed += (await exec.executeRaw(text, [...staleBackfillParams(q), row.id, row.version, row.embedding])).length;
+  }
+  return { status: 'installed', installed };
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

@@ -11,7 +11,7 @@
  *  - Regression: a served answer that differs from the in-process one (a version missing or added, a type or tier
  *    changed) fails the harness comparison; a refusal fails the case.
  *  - Why existing coverage misses it: trust-tier-reads calls listVersionReasonWriters on the arm's own engine, and no
- *    served case calls it with a remote caller (docs/research/served-remote-proof-inventory.tsv).
+ *    served case calls it with a remote caller (internal/docs/research/served-remote-proof-inventory.tsv).
  *  - Seam: none. Versions are written with putPage and createVersion; the reads run inside withRemoteCaller. Version ids
  *    are per arm, so answers name each version by a label.
  */
@@ -65,7 +65,7 @@ parityTest('a remote caller reads the writer of each replaced version of open, p
   const answer = { world: await read(granted(asWorld, 'client-world')), alice: await read(granted(asAlice, 'client-alice')) };
   const ownerWriters = (await asOwner(() => engine.listVersionReasonWriters(ids))).length;
   if (backend === 'rust' && rustServedRequested()) {
-    // A named difference (docs/research/served-remote-proof-overrides.tsv, functional loss): the server answers no writer
+    // A named difference (internal/docs/research/served-remote-proof-overrides.tsv, functional loss): the server answers no writer
     // to any remote caller (remote-arg-scope.ts listVersionReasonWriters), the owner-bound caller included, and with no
     // member claim too.
     expect({ world: answer.world.writers, alice: answer.alice.writers, ownerWriters }).toEqual({ world: [], alice: [], ownerWriters: 0 });

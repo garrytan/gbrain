@@ -3842,6 +3842,17 @@
         ],
         "flagOnScopes": []
       },
+      "listImportOriginDirs#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
       "listKeysReadingSource#default": {
         "flagOffLanes": [
           "pool"
@@ -3941,6 +3952,28 @@
         "flagOnScopes": []
       },
       "listLocalPathSources#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
+      "listLocalWriters#before": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
+      "listLocalWriters#default": {
         "flagOffLanes": [
           "pool"
         ],
@@ -6833,6 +6866,17 @@
         ],
         "flagOnScopes": []
       },
+      "readLocalWriterRow#update": {
+        "flagOffLanes": [
+          "tx"
+        ],
+        "flagOffOpensTransaction": true,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "tx"
+        ],
+        "flagOnScopes": []
+      },
       "readManagedModeRows#default": {
         "flagOffLanes": [
           "pool"
@@ -8657,6 +8701,28 @@
         ],
         "flagOnScopes": []
       },
+      "sampleDefaultHashTwinSlugs#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
+      "sampleImportedDirSlugs#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
       "scrubGenerationPageRows#default": {
         "flagOffLanes": [
           "tx"
@@ -10464,6 +10530,7 @@
         "insertWriteRequest": "none",
         "insertWriteRequestGroup": "none",
         "installChunkEmbeddings": "none",
+        "installFactEmbeddings": "none",
         "installSegmentedVectors": "none",
         "invalidateContentDriftChunks": "none",
         "invalidateContentDriftEmbeddings": "none",
@@ -10778,6 +10845,7 @@
         "listImageAssetFiles": "none",
         "listImageSealChunks": "none",
         "listImageSealWindow": "none",
+        "listImportOriginDirs": "none",
         "listInactiveTakeIds": "none",
         "listInlineVersionTexts": "none",
         "listInterimStoredObjectCounts": "none",
@@ -10831,6 +10899,7 @@
         "listLiveTakesByIds": "none",
         "listLocalEditAdoptions": "none",
         "listLocalPathSources": "none",
+        "listLocalWriters": "none",
         "listLoopSuppressions": "none",
         "listMalformedReaderPages": "none",
         "listManagedPurgeCandidates": "none",
@@ -11115,6 +11184,7 @@
         "listStaleChunks": "direct",
         "listStaleDerivedAliasSlugs": "none",
         "listStaleEmbeddingEffects": "none",
+        "listStaleFactEmbeddingBatch": "none",
         "listStaleFrontmatterKeyPages": "direct",
         "listStalePagesForExtraction": "direct",
         "listStaleSyncSourceIds": "none",
@@ -11823,6 +11893,8 @@
         "readPageTombstoneSourcePath": "none",
         "readPageTrustRows": "none",
         "readPageTruthLead": "none",
+        "readPageTwinCandidates": "none",
+        "readPageTwinMeta": "none",
         "readPageVersionEdition": "none",
         "readPageVersionRow": "none",
         "readPageViewDigest": "none",
@@ -11971,6 +12043,7 @@
         "readSourcesNotReadable": "none",
         "readSpellingKeyPages": "none",
         "readStaleEmbeddingCounts": "none",
+        "readStaleFactEmbeddingCensus": "none",
         "readStaleMentionScan": "none",
         "readStoredBodyBytes": "none",
         "readStoredConfigValue": "none",
@@ -12213,8 +12286,10 @@
         "runSyncStatement": "none",
         "runUnsafe": "none",
         "runVectorAttempt": "direct",
+        "sampleDefaultHashTwinSlugs": "none",
         "sampleEffectiveDateSources": "none",
         "sampleEffectiveDates": "none",
+        "sampleImportedDirSlugs": "none",
         "scanExactBatch": "none",
         "scanTextColumns": "none",
         "scanUnfencedFactRows": "none",

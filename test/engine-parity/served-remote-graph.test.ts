@@ -13,7 +13,7 @@
  *    in another order) fails the harness comparison; a refusal fails the case.
  *  - Why existing coverage misses it: links, collate-engine-sql and the served-remote links case call these members on the
  *    arm's own engine or no graph member at all; none calls them with a remote caller
- *    (docs/research/served-remote-proof-inventory.tsv).
+ *    (internal/docs/research/served-remote-proof-inventory.tsv).
  *  - Seam: none. Pages and links are written with typed members (putPage, sealChunks, addLink, softDeletePage); the reads
  *    run inside withRemoteCaller with the options their production callers pass (src/commands/orphans.ts,
  *    src/core/ops/links.ts: excludePrivate, sourceId or sourceIds, mode, scopeInbound; depth, linkType, direction,

@@ -11,7 +11,7 @@
  *  - Regression: a served answer that differs from the in-process one (a chunk missing or added, a wrong total or window,
  *    a chunkless page missed or counted twice) fails the harness comparison; a refusal fails the case.
  *  - Why existing coverage misses it: chunks, chunk-page-segmented and segmented-body call these members on the arm's own
- *    engine, and no served case calls them with a remote caller (docs/research/served-remote-proof-inventory.tsv).
+ *    engine, and no served case calls them with a remote caller (internal/docs/research/served-remote-proof-inventory.tsv).
  *  - Seam: none. Pages and chunks are written with typed members (putPage, sealChunks, softDeletePage); the reads run
  *    inside withRemoteCaller. Ids and times are per arm, so answers leave them out.
  */

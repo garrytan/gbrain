@@ -1,5 +1,5 @@
 /**
- * The swap report's `collation_order_differs` line (docs/designs/RUST_ENGINE.md D25 A1, the maintainer's ruling of
+ * The swap report's `collation_order_differs` line (internal/docs/designs/RUST_ENGINE.md D25 A1, the maintainer's ruling of
  * 2026-11-22 at 8:50 PM PST): the Rust engine lists text keys in byte order, as PGLite does. On a Postgres source whose
  * collation is not byte order (libc en_US, or any ICU locale), the plan names every list whose answer changes after the
  * swap, in three classes per site: the same rows in another order (`reordered`), different rows in a capped list

@@ -12,7 +12,7 @@
  *    guest-source guard refuses, which pages a trust stamp marks, which links reconciliation sees and which extract
  *    stamps land; the Rust engine has no SQL, so each read has to exist as a typed method it can implement.
  *  - Why existing coverage misses it: these statements ran through `executeRaw`, which the parity cases cannot call
- *    (D18), so no case compared them across engines (docs/research/rust-cli-executeraw-map.md).
+ *    (D18), so no case compared them across engines (internal/docs/research/rust-cli-executeraw-map.md).
  *  - Seam: none in the cases. Typed methods only (no executeRaw: D18); sources are created through harness.ts behind
  *    the backend switch. Generated values (serial ids, incarnations, revisions, timestamps) are compared by shape or by
  *    a relation, never by value; reads with no ORDER BY are sorted before they are compared.

@@ -731,7 +731,7 @@ gbrain sources writer retry-effects <source> --parked-code git_unavailable --dry
 
 Run the printed command without `--dry-run` to retry them. PGLite, Postgres and a Rust brain (single-host or
 multi-user) work this way: the failure record reads its recovery through a typed read
-([RUST_ENGINE.md](../designs/RUST_ENGINE.md) conflict row 55a, closed), and `gbrain sync status` reads the holds the
+([RUST_ENGINE.md](../../internal/docs/designs/RUST_ENGINE.md) conflict row 55a, closed), and `gbrain sync status` reads the holds the
 same way on each ([troubleshooting](troubleshooting.md#symptom-table)).
 
 CLI and stdio registrations are durable, separate principals. The CLI lane is

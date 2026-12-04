@@ -14,7 +14,7 @@
  *    dropped, a take count or an average that moved, a page ranked or limited differently, a briefing page not left out)
  *    fails the harness comparison; a refusal fails the case.
  *  - Why existing coverage misses it: access-policy.test.ts calls these members on the arm's own engine for a folder rule
- *    only, and no served case calls them with a remote caller (docs/research/served-remote-proof-inventory.tsv).
+ *    only, and no served case calls them with a remote caller (internal/docs/research/served-remote-proof-inventory.tsv).
  *  - Seam: none. Pages, takes and emotional weights are written with typed members (putPage, addTakesBatch,
  *    setEmotionalWeightBatch, softDeletePage); the reads run inside withRemoteCaller as get_recent_salience calls them.
  *    getRecentSalience reads "now" for its window and its recency term, so every page is written at run time, the window

@@ -1,5 +1,5 @@
 //! Optimistic explicit transactions (multi-user mode): the store half of lane L1. Conformance case
-//! names (C12, C13, C15, C20) are the multi-writer suite's (`docs/designs/rust-engine/multi-user-server.md`).
+//! names (C12, C13, C15, C20) are the multi-writer suite's (`internal/docs/designs/rust-engine/multi-user-server.md`).
 
 use super::*;
 use crate::error::{TIMEOUT, WRITE_CONFLICT};

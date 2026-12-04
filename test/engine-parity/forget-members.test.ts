@@ -12,7 +12,7 @@
  *    The answers are equal on every engine arm (PGLite always; Postgres with DATABASE_URL; the Rust arm with
  *    GBRAIN_TEST_RUST_ARM=1).
  *  - Regression: a Rust brain refused all four members, so a whole forget of a fact stopped before it read the fact
- *    (docs/research/rust-cli-executeraw-map.md); an engine that reads the ledger by a different rule withdraws or keeps
+ *    (internal/docs/research/rust-cli-executeraw-map.md); an engine that reads the ledger by a different rule withdraws or keeps
  *    the wrong copies.
  *  - Why existing coverage misses it: test/engine-parity/facts-rest-sites.test.ts reads the anchor with the
  *    readFactVisibility and readFactActivity members, which Rust does not serve yet, so that case stopped before the

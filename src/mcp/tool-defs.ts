@@ -42,6 +42,13 @@ export interface McpToolDef {
  * byte-stable for the byte-equality regression test.
  */
 export function paramDefToSchema(p: ParamDef): Record<string, unknown> {
+  if (p.anyOf?.length) {
+    return {
+      anyOf: p.anyOf.map(branch => paramDefToSchema(branch)),
+      ...(p.description ? { description: p.description } : {}),
+      ...(p.default !== undefined ? { default: p.default } : {}),
+    };
+  }
   return {
     type: p.type === 'array' ? 'array' : p.type,
     ...(p.description ? { description: p.description } : {}),

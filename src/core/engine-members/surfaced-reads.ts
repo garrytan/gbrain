@@ -1,6 +1,6 @@
 /**
  * Typed members for reads that once ran through executeRaw behind a catch that turned any error, a Rust engine's
- * capability refusal included, into a quiet default (docs/research/rust-refusal-swallow-triage.tsv, lane 15 rows). Each
+ * capability refusal included, into a quiet default (internal/docs/research/rust-refusal-swallow-triage.tsv, lane 15 rows). Each
  * member's SQL is the statement its caller sent; the Rust store serves the same member, so a Rust brain answers instead
  * of refusing. `BrainEngine` extends this interface.
  */

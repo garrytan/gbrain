@@ -1,6 +1,6 @@
 # Rust refusal-swallow triage
 
-Every site the silent-read-catches guard lists under rule `capability_refusal_swallowed` over rust-engine/main, read at its file and line and classified. Docs only: no `src/` code changed, nothing fixed. The rows are in `docs/research/rust-refusal-swallow-triage.tsv` (same order as the guard list).
+Every site the silent-read-catches guard lists under rule `capability_refusal_swallowed` over rust-engine/main, read at its file and line and classified. Docs only: no `src/` code changed, nothing fixed. The rows are in `internal/docs/research/rust-refusal-swallow-triage.tsv` (same order as the guard list).
 
 ## What this says
 

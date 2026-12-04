@@ -16,7 +16,7 @@
  *    doctor checks report, which fact a write supersedes or drops as a duplicate, and which claim conflicts the dream cycle
  *    proposes; the Rust engine has no SQL, so each read and write has to exist as a typed member it can implement or refuse.
  *  - Why existing coverage misses it: these statements ran through `executeRaw`, which the parity cases cannot call (D18), so
- *    no case compared them across engines (docs/research/rust-cli-executeraw-map.md).
+ *    no case compared them across engines (internal/docs/research/rust-cli-executeraw-map.md).
  *  - Seam: sources are created through createSource/archiveSource (harness.ts), as the other facts parity files do. Every
  *    fact, page, take, alias and consolidation is seeded through typed members. A page stored in segments comes from
  *    createSegmentedPageShell, so countSegmentedCensusPages and listFactsPageBodies are compared with segmented pages too. Generated values (ids, timestamps, the brain id, a source incarnation) are

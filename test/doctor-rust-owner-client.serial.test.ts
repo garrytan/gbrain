@@ -1,6 +1,6 @@
 /**
  * `gbrain doctor` and `doctor --fix` from a second process while `gbrain serve` owns a Rust brain
- * (docs/designs/RUST_ENGINE.md, "Maintenance path").
+ * (internal/docs/designs/RUST_ENGINE.md, "Maintenance path").
  *
  * Regression pin, first written to pass on rust-engine/main 9063ea55b5. Doctor reaches a running Rust owner as an
  * owner-IPC engine client (src/core/rust-engine/owner-ipc/election.ts electOwner), not through an administration

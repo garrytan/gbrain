@@ -11,7 +11,7 @@
  *  - Regression: a served answer that differs from the in-process one (a failure dropped, a reason changed, the cutoff read
  *    in the wrong zone or as the epoch) fails the harness comparison; a refusal fails the case.
  *  - Why existing coverage misses it: code-eval-salience.test.ts calls listEvalCaptureFailures on the arm's own engine, and no
- *    served case calls it with a remote caller (docs/research/served-remote-proof-inventory.tsv).
+ *    served case calls it with a remote caller (internal/docs/research/served-remote-proof-inventory.tsv).
  *  - Seam: none. Failures are written with logEvalCaptureFailure; the reads run inside withRemoteCaller. The failure log belongs
  *    to the brain, not to a page, so the open / private / readers split does not apply: both remote callers read the same rows.
  *    Ids and times are per arm, so answers carry the reason only, and the case waits until the clock is past the newest row

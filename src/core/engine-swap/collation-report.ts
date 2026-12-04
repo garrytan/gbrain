@@ -1,5 +1,5 @@
 /**
- * The swap report's `collation_order_differs` line (docs/designs/RUST_ENGINE.md D25 A1; the maintainer, Slack channel
+ * The swap report's `collation_order_differs` line (internal/docs/designs/RUST_ENGINE.md D25 A1; the maintainer, Slack channel
  * C0CJDTJG5PE, 2026-11-22 at 8:50 PM PST, "Do it"). The Rust engine lists text keys in byte order, as PGLite does. A
  * Postgres brain whose collation is not byte order (libc en_US, or any ICU locale) lists some of them in its own order,
  * so after the swap those lists answer differently. This is a named loss, never a refusal: the plan names every such

@@ -198,7 +198,7 @@ export function embeddingMismatchMessage(opts: EmbeddingMismatchOpts): string {
     : `Refusing to silently re-template existing brain.`;
 
   if (engineKind === 'rust') {
-    // Loss "no vector-width change on Rust" (docs/designs/RUST_ENGINE.md): no command changes or keeps the width, so
+    // Loss "no vector-width change on Rust" (internal/docs/designs/RUST_ENGINE.md): no command changes or keeps the width, so
     // the recipe names none.
     return [
       header,
@@ -539,14 +539,15 @@ function isCustomDimValidForProvider(
 export interface FactsColumnDimResult {
   /** Whether the `facts.embedding` column exists (false on pre-v40 brains). */
   exists: boolean;
-  /** Parsed dim from format_type, or null when the column doesn't exist. */
+  /** The declared width (`atttypmod`), or null when the column doesn't exist or declares none. */
   dims: number | null;
   /** Column type — `halfvec` (pgvector >=0.7) or `vector` (older). */
   columnType: 'halfvec' | 'vector' | null;
 }
 
 /**
- * Read the actual width + type of `facts.embedding`. Mirrors
+ * Read the actual width + type of `facts.embedding` through the typed
+ * `readFactsEmbeddingColumn` member (served on every engine). Mirrors
  * `readContentChunksEmbeddingDim` but for the facts table; covers
  * BOTH `vector(N)` and `halfvec(N)` shapes per codex #19.
  *
@@ -554,44 +555,12 @@ export interface FactsColumnDimResult {
  * brains (facts table absent) and a fully-populated result otherwise.
  */
 export async function readFactsEmbeddingDim(engine: BrainEngine): Promise<FactsColumnDimResult> {
-  // Probe the embedding column directly. The facts table itself may
-  // exist on a partial-v40 brain but without the embedding column on
-  // very-old upgrade chains; both null branches yield exists:false.
-  const existsRows = await engine.executeRaw<{ exists: boolean }>(
-    `SELECT EXISTS (
-       SELECT 1 FROM information_schema.columns
-       WHERE table_schema = 'public'
-         AND table_name = 'facts'
-         AND column_name = 'embedding'
-     ) AS exists`,
-  );
-  const exists = !!existsRows?.[0]?.exists;
-  if (!exists) return { exists: false, dims: null, columnType: null };
-
-  const formatRows = await engine.executeRaw<{ formatted: string | null }>(
-    `SELECT format_type(a.atttypid, a.atttypmod) AS formatted
-       FROM pg_attribute a
-       JOIN pg_class c ON c.oid = a.attrelid
-       JOIN pg_namespace n ON n.oid = c.relnamespace
-      WHERE n.nspname = 'public'
-        AND c.relname = 'facts'
-        AND a.attname = 'embedding'
-        AND NOT a.attisdropped`,
-  );
-  const formatted = formatRows?.[0]?.formatted ?? null;
-  if (!formatted) return { exists: true, dims: null, columnType: null };
-
-  // Order matters: try `halfvec(N)` BEFORE `vector(N)` because the
-  // half-vector regex would otherwise be shadowed by the generic
-  // `vector` match (halfvec is a separate pgvector type that also
-  // contains "vec" as a substring).
-  const halfMatch = formatted.match(/halfvec\((\d+)\)/i);
-  if (halfMatch) {
-    return { exists: true, dims: parseInt(halfMatch[1], 10), columnType: 'halfvec' };
-  }
-  const vecMatch = formatted.match(/vector\((\d+)\)/i);
-  if (vecMatch) {
-    return { exists: true, dims: parseInt(vecMatch[1], 10), columnType: 'vector' };
+  // The column's type name and declared width (atttypmod); a facts table with no
+  // embedding column, as on very old upgrade chains, reads as absent.
+  const column = await engine.readFactsEmbeddingColumn();
+  if (!column) return { exists: false, dims: null, columnType: null };
+  if ((column.type === 'halfvec' || column.type === 'vector') && Number.isInteger(column.dims) && column.dims > 0) {
+    return { exists: true, dims: column.dims, columnType: column.type };
   }
   return { exists: true, dims: null, columnType: null };
 }

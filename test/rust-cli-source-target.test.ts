@@ -15,6 +15,13 @@
  *    typed `unknown_source` error (a capability refusal, exit 0, or a listing of any source).
  * 3. Existing coverage: test/source-resolver*.test.ts covers the tiers on PGLite; the Rust CLI parity suite clears
  *    GBRAIN_SOURCE, so it never selects a source.
+ *
+ * The same file also covers the source commands that read the duplicate-import check on a Rust brain: `sources add` of a
+ * fresh folder must register it, `sources add` of a folder already imported into another source must be refused with
+ * the same text PGLite prints, and a named source's first `sync` must finish and print the same overlap advisory. Those
+ * commands once ended in the typed `engine_capability_missing` raw_sql refusal, because the check ran raw SQL.
+ * Fails when (these cases): the fresh `sources add`, or the first sync of a named source, exits non-zero or prints a
+ * capability refusal; or the already-imported refusal or the first-sync advisory lose their text.
  * 4. Seams: none. It runs the real CLI and needs the addon `bun run rust:build` writes; it skips without it
  *    (GBRAIN_TEST_REQUIRE_RUST_ADDON=1 makes a missing addon an error). main gained the capability, so this replaces the
  *    capability-refusal cases master #9946 wrote against a Rust engine that served no source reads.
@@ -138,4 +145,67 @@ describe('a selected source on a Rust brain', () => {
     expect(refusal(unknown)).toMatchObject({ code: 'unknown_source' });
     expect(unknown.stdout).not.toContain('notes/');
   }, 120_000);
+});
+
+/** A git folder of two notes (the CLI's `sources add` registers a folder only when it holds committed files). */
+function gitFolder(dir: string): void {
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'a.md'), '# A\n\nalpha note body.\n');
+  writeFileSync(join(dir, 'b.md'), '# B\n\nbeta note body.\n');
+  const git = (...args: string[]) => spawnSync('git', ['-c', 'user.email=t@t', '-c', 'user.name=t', ...args], { cwd: dir, encoding: 'utf8' });
+  git('init', '-q');
+  git('add', '.');
+  git('commit', '-q', '-m', 'init');
+}
+
+/** Source `old` holds notes/a and notes/b with the file origin an earlier `gbrain import <dir>` leaves behind. */
+async function seedImportedFrom(dir: string): Promise<void> {
+  const engine = openRustEngine({ addon: await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: ADDON } }), databasePath: join(root, 'db') });
+  await engine.connect({ engine: 'pglite', database_path: join(root, 'db') } as never);
+  await engine.openStore('test').brain.upsertSource({ id: 'old', name: 'old', config: {} });
+  for (const n of ['a', 'b']) {
+    await engine.putPage(`notes/${n}`, { type: 'note', title: n, compiled_truth: `${n} body`, timeline: '' } as never, { sourceId: 'old' } as never);
+    await engine.refreshPageOrigin(`notes/${n}`, { sourceId: 'old', sourcePath: `${n}.md`, sourceUri: `file://${dir}/${n}.md` });
+  }
+  await engine.disconnect();
+}
+
+describe('the duplicate-import check on a Rust brain: sources add and a named source\'s first sync', () => {
+  const PRIOR_IMPORT = 'was already imported into source "old" (2 live page(s): notes/a, notes/b)';
+  const OVERLAP_ADVISORY = "[gbrain sync] Warning: 2 page(s) from this directory already exist in source 'old' (notes/a, notes/b).";
+
+  withAddon('sources add registers a fresh folder, and its first sync finishes with no advisory', async () => {
+    const dir = join(root, 'fresh');
+    gitFolder(dir);
+    const add = run(['sources', 'add', 'fresh1', '--path', dir]);
+    expect({ status: add.status, capability: /engine_capability_missing|raw_sql/.test(add.stderr) }).toEqual({ status: 0, capability: false });
+    expect(add.stdout).toContain(`Created source "fresh1" → ${dir}`);
+    const sync = run(['sync', '--source', 'fresh1', '--no-pull', '--no-embed']);
+    expect({ status: sync.status, capability: /engine_capability_missing|raw_sql/.test(sync.stderr) }).toEqual({ status: 0, capability: false });
+    expect(sync.stdout).toContain('First sync complete.');
+    expect(sync.stderr).not.toContain('Warning: ');
+  }, 180_000);
+
+  withAddon('sources add of a folder already imported into another source is refused with the text PGLite prints', async () => {
+    const dir = join(root, 'imported');
+    gitFolder(dir);
+    await seedImportedFrom(dir);
+    const add = run(['sources', 'add', 'dup1', '--path', dir]);
+    expect(add.status).toBe(1);
+    expect(add.stderr).toContain(`path "${dir}" ${PRIOR_IMPORT}. Adding "dup1" on the same directory creates duplicate copies on sync.`);
+    expect(add.stderr).not.toContain('engine_capability_missing');
+    expect(run(['sources', 'list', '--json']).stdout).not.toContain('dup1');
+  }, 180_000);
+
+  withAddon('the first sync of a named source over an already-imported folder finishes and prints the overlap advisory', async () => {
+    const dir = join(root, 'imported');
+    gitFolder(dir);
+    await seedImportedFrom(dir);
+    const add = run(['sources', 'add', 'syn2', '--path', dir, '--force']);
+    expect(add.status).toBe(0);
+    expect(add.stderr + add.stdout).toContain(OVERLAP_ADVISORY.replace('[gbrain sync]', '[gbrain]'));
+    const sync = run(['sync', '--source', 'syn2', '--no-pull', '--no-embed']);
+    expect({ status: sync.status, capability: /engine_capability_missing|raw_sql/.test(sync.stderr) }).toEqual({ status: 0, capability: false });
+    expect(sync.stderr).toContain(OVERLAP_ADVISORY);
+  }, 180_000);
 });

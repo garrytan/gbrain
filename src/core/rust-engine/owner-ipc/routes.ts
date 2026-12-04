@@ -283,6 +283,10 @@ export const OWNER_IPC_REMOTE_DENY: Readonly<Record<string, string>> = {
   // Each stays refused for a remote caller until a server guard narrows it to what the caller may read.
   listFactQuotedPageMatches: 'the id, source, slug and type of every quoted page any fact id the client names was taken from, private pages of other callers included, with no page-policy predicate (it replaced the fact-id-only listFactsFromQuotedPages in remote recall quoting)',
   readVersionHistoryPageRows: 'the source and deleted flag of any page id the client names, private pages of other callers included; the source scope narrows only the slug match, and no page-policy predicate applies (a remote get_versions reaches it)',
+  // Merge-4 sync (rust-engine/main b842a54c4e): typed twin reads main added that a remote get_page and search collapse reach.
+  // Each stays refused for a remote caller until a server guard narrows it to what the caller may read.
+  readPageTwinCandidates: 'the id, source, source path and URI of every page with a slug the client names, and its source\'s host local_path and last commit; excludePrivate drops only private pages, not pages another member\'s readable_by withholds (a remote unscoped get_page reaches it)',
+  readPageTwinMeta: 'the source, source path and URI of any page id the client names and its source\'s host local_path and last commit, private and deleted pages of other callers included, with no page-policy predicate (a remote search collapse reaches it)',
 };
 
 /**

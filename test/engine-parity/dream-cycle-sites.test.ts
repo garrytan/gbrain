@@ -16,7 +16,7 @@
  *    counts against the daily cap. The Rust engine has no SQL, so each read has to exist as a typed method it can
  *    implement or refuse by name (rust/docs/store/dream.md lists what its store would need).
  *  - Why existing coverage misses it: these statements ran through `executeRaw`, which the parity cases cannot call
- *    (D18), so no case compared them across engines (docs/research/rust-cli-executeraw-map.md).
+ *    (D18), so no case compared them across engines (internal/docs/research/rust-cli-executeraw-map.md).
  *  - Seam: none for the jobs, locks, pages, facts, takes and config, which are seeded through the typed members
  *    (admitJob, claimNextJob, completeJob, cancelJobs, acquireCycleLock, putPage, createVersion, insertFacts,
  *    addTakesBatch, getConfig). The three journal reads (readDreamDeferralReceipt, listLaterPersistenceRequests,

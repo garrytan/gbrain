@@ -11,7 +11,7 @@
  *    a refusal) fails the harness comparison; a refusal fails the case.
  *  - Why existing coverage misses it: write-misc, import-path, access-policy and access-sort-order call these members on
  *    the arm's own engine, hasNonOwnerAccessHolder has no parity case (whoami-shared-owner-change scripts the engine),
- *    and no served case calls them with a remote caller (docs/research/served-remote-proof-inventory.tsv).
+ *    and no served case calls them with a remote caller (internal/docs/research/served-remote-proof-inventory.tsv).
  *  - Seam: none. Rules and pending prefixes are written with the harness's restrictFolder, and members with
  *    insertAccessMember and setAccessMemberDisabled, outside the remote caller; the reads run inside withRemoteCaller as
  *    the production callers call them.

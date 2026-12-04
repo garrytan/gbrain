@@ -5,8 +5,8 @@
  *
  *   bun run rust:build
  *   bun scripts/rust-census/census.ts [--only cli|mcp] [--filter <substring>] [--concurrency N] [--work-dir DIR]
- *        [--out docs/research/rust-census.md] [--json docs/research/rust-census.json] [--no-member] [--composition <text>]
- *   bun scripts/rust-census/census.ts --from-json docs/research/rust-census.json   (re-render the report and packages only)
+ *        [--out internal/docs/research/rust-census.md] [--json internal/docs/research/rust-census.json] [--no-member] [--composition <text>]
+ *   bun scripts/rust-census/census.ts --from-json internal/docs/research/rust-census.json   (re-render the report and packages only)
  *  The report also counts hidden refusals: equal rows that log a refusal a fail-soft path caught (see hiddenRefusals).
  *   GBRAIN_CENSUS_PG_URL=postgres://postgres:postgres@127.0.0.1:5439/postgres  (optional Postgres arm)
  *
@@ -58,8 +58,8 @@ function flag(name: string): string | undefined {
 const ONLY = flag('--only');
 const FILTER = flag('--filter');
 const CONCURRENCY = Number(flag('--concurrency') ?? 6);
-const OUT_MD = resolve(flag('--out') ?? join(ROOT, 'docs', 'research', 'rust-census.md'));
-const OUT_JSON = resolve(flag('--json') ?? join(ROOT, 'docs', 'research', 'rust-census.json'));
+const OUT_MD = resolve(flag('--out') ?? join(ROOT, 'internal', 'docs', 'research', 'rust-census.md'));
+const OUT_JSON = resolve(flag('--json') ?? join(ROOT, 'internal', 'docs', 'research', 'rust-census.json'));
 const PG_URL = process.env.GBRAIN_CENSUS_PG_URL;
 const TIMEOUT_MS = Number(flag('--timeout-ms') ?? 120_000);
 /** --no-member skips the member-caller pass; --composition names a tree that is not one commit (written to the meta). */

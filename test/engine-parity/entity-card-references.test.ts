@@ -37,7 +37,7 @@ const REMOTE = { remote: true, transport: 'http' as const, sourceId: 'default',
 /** One `entity` tools/call: the parsed card body (or the error text) and the notice codes. */
 async function entity(engine: Parameters<typeof dispatchToolCall>[0], name: string, caller: typeof LOCAL | typeof REMOTE = LOCAL) {
   const res = await withEnv({ GBRAIN_BACKUP_CHECK: 'off' },
-    () => dispatchToolCall(engine, 'entity', { name }, { ...caller, noticeLedger: new NoticeLedger() }));
+    () => dispatchToolCall(engine, 'entity', { name, include_meta: true }, { ...caller, noticeLedger: new NoticeLedger() }));
   const blocks = res.content.map(c => (c as { text?: string }).text ?? '');
   const text = blocks.find(b => b.trimStart().startsWith('{')) ?? blocks.join('\n');
   const meta = (res as { _meta?: { gbrain_notices?: Array<{ code?: string }> } })._meta;

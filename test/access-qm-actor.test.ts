@@ -582,7 +582,7 @@ describe('serverInfo.description (GST-359 item 6)', () => {
     expect(MCP_SERVER_DESCRIPTION.length).toBeLessThanOrEqual(120);
     expect(MCP_SERVER_DESCRIPTION).toContain('gbrain');
     expect(MCP_SERVER_DESCRIPTION).toContain('remember');
-    // GST-4628: added the one-line find_conflicts/entity_timeline guidance clause to GBRAIN_MCP_INSTRUCTIONS.
-    expect(createHash('sha256').update(GBRAIN_MCP_INSTRUCTIONS).digest('hex')).toBe('beabe4c75a55b2e1e3c575a8b19af55d7efb8b9411928177a1204fa0f66aa6e1');
+    // GST-4959: updated the entity brief clause in GBRAIN_MCP_INSTRUCTIONS to note include_meta for referenced_by.
+    expect(createHash('sha256').update(GBRAIN_MCP_INSTRUCTIONS).digest('hex')).toBe('f0ae78a12bcd55922d1d5e513352524b5d761a6beb50472073805bed29716b43');
   });
 });

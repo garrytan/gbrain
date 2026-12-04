@@ -34,7 +34,7 @@ the parity tests prove no result changed.
 ## Why it matters
 
 The Rust engine cannot be selected while keyword search takes seconds (row 4 of "Open before
-`rust` can be selected" in `docs/designs/RUST_ENGINE.md` on the harness branch). Keyword search
+`rust` can be selected" in `internal/docs/designs/RUST_ENGINE.md` on the harness branch). Keyword search
 is in every hybrid query, so a 7 s arm makes every search 7 s. The scan also grows linearly
 with the brain, so a bigger cache does not fix it. Without the index the Rust engine stays a
 small-brain engine.
@@ -419,7 +419,7 @@ Accepted at the gate (gate_rev 4, every item `rec`), and where each one lives in
     keeps or raises every equal count.
 12. Bench gate. Timing: `keyword_scale` from `a059d000f9` (copied into this crate's
     `examples/`, unchanged except imports), cited from row 4 of "Open before `rust` can be
-    selected" in `docs/designs/RUST_ENGINE.md` at `a059d000f9`, on `dbpedia.py --chunks 200000`
+    selected" in `internal/docs/designs/RUST_ENGINE.md` at `a059d000f9`, on `dbpedia.py --chunks 200000`
     (50,000 pages, 200,000 chunks): `load ... nosync`, `queries`, then
     `run <store> queries-200k.json <member> 900 2`, one fresh process per member, for
     `arm chunks pages_count pages_search titles titles_complete fuzzy`. Pass: warm p50 under

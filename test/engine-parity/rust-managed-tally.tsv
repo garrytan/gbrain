@@ -117,9 +117,11 @@ test/engine-parity/doctor-sync.test.ts	1	0
 test/engine-parity/doctor-terminal.test.ts	3	0
 test/engine-parity/dream-config-members.test.ts	5	0
 test/engine-parity/dream-cycle-sites.test.ts	10	0
+test/engine-parity/duplicate-import.test.ts	4	0
 test/engine-parity/edge-proposals-cli.test.ts	3	0
 test/engine-parity/effect-claim-upkeep.test.ts	2	0
 test/engine-parity/effect-scans.test.ts	3	0
+test/engine-parity/embed-stale-facts.test.ts	6	0
 test/engine-parity/embed-stale-work.test.ts	10	0
 test/engine-parity/embedding-catalog.test.ts	8	0
 test/engine-parity/embedding-install.test.ts	3	0
@@ -265,6 +267,8 @@ test/engine-parity/link-temporal.test.ts	23	0
 test/engine-parity/links-effect-rerun.test.ts	1	0
 test/engine-parity/links.test.ts	41	0
 test/engine-parity/list-reads.test.ts	2	0
+test/engine-parity/local-writer-admin.test.ts	2	0
+test/engine-parity/local-writer-rotate.test.ts	4	0
 test/engine-parity/loop-mutes.test.ts	5	0
 test/engine-parity/managed-claims-on-rust.test.ts	6	0
 test/engine-parity/managed-git-commit-holds.test.ts	5	0
@@ -273,6 +277,7 @@ test/engine-parity/managed-on-rust.test.ts	12	0
 test/engine-parity/managed-publication-rerun.test.ts	4	0
 test/engine-parity/managed-recovery-on-rust.test.ts	8	0
 test/engine-parity/managed-refresh-on-rust.test.ts	5	0
+test/engine-parity/managed-restore-federation.test.ts	1	0
 test/engine-parity/managed-sync-on-rust.test.ts	5	0
 test/engine-parity/managed-sync-pass-on-rust.test.ts	9	0
 test/engine-parity/managed-sync-run-on-rust.test.ts	11	0
@@ -336,6 +341,7 @@ test/engine-parity/page-purges.test.ts	1	0
 test/engine-parity/page-read-options.test.ts	3	0
 test/engine-parity/page-repair-writes.test.ts	5	0
 test/engine-parity/page-snapshot-alias.test.ts	2	0
+test/engine-parity/page-twin.test.ts	6	0
 test/engine-parity/page-vector-flip.test.ts	1	0
 test/engine-parity/page-vector-overflow.test.ts	2	0
 test/engine-parity/page-visibility.test.ts	8	0

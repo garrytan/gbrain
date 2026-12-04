@@ -23,6 +23,7 @@ import { boundedBodyPrefixSql } from '../page-window/bounded-lead.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
 import { renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 import { cosineByChunkIdsStatement } from './chunks.ts';
+import { privatePagesFilterForCaller } from '../search/private-visibility.ts';
 
 /**
  * The supersede-edge probe. `link_type` stays a literal so the planner matches the partial index
@@ -155,4 +156,44 @@ export async function cosinesByChunkIds(exec: LegacyUnscopedRead, ids: number[],
   const { text, params } = cosineByChunkIdsStatement(ids, column, query);
   const found = await exec.executeRaw<{ id: number; cosine: number }>(text, params);
   return new Map(found.map(row => [Number(row.id), Number(row.cosine)]));
+}
+
+/** One page that may be a copy of another (GST-4957): where it lives and how fresh its source is. Timestamps are `Date` or ISO text by engine. */
+export interface PageTwinRow {
+  id: number;
+  source_id: string;
+  updated_at: Date | string | null;
+  source_path: string | null;
+  source_uri: string | null;
+  local_path: string | null;
+  last_sync_at: Date | string | null;
+  last_commit: string | null;
+}
+
+/**
+ * The live pages at `slug` in a non-archived source, one per source (get_page's twin pick). `sourceIds` narrows the
+ * sources; `excludePrivate` adds the caller's page policy `privatePagesFilterForCaller('p')`. No ORDER BY: callers
+ * rank the rows themselves.
+ */
+export async function readPageTwinCandidates(
+  exec: LegacyUnscopedRead, slug: string, opts: { sourceIds?: readonly string[]; excludePrivate?: boolean } = {},
+): Promise<PageTwinRow[]> {
+  const scope = opts.sourceIds ? sqlFragment` AND p.source_id = ANY(${[...opts.sourceIds]}::text[])` : trustedSql('');
+  const priv = opts.excludePrivate ? trustedSql(` AND ${privatePagesFilterForCaller('p')}`) : trustedSql('');
+  return rows<PageTwinRow>(exec, sqlFragment`SELECT p.id, p.source_id, p.updated_at, p.source_path, p.source_uri, s.local_path, s.last_sync_at, s.last_commit
+         FROM pages p
+         JOIN sources s ON s.id = p.source_id AND s.archived IS NOT TRUE
+        WHERE p.slug = ${slug}${scope}
+          AND p.deleted_at IS NULL${priv}`);
+}
+
+/**
+ * Per page id in `ids`, its source's freshness (collapse's twin pick). A page whose source row is gone still answers,
+ * with null source columns; soft-deleted pages answer too, as the statement has no filter but the ids.
+ */
+export async function readPageTwinMeta(exec: LegacyUnscopedRead, ids: readonly number[]): Promise<PageTwinRow[]> {
+  return rows<PageTwinRow>(exec, sqlFragment`SELECT p.id, p.source_id, p.updated_at, p.source_path, p.source_uri, s.local_path, s.last_sync_at, s.last_commit
+         FROM pages p
+         LEFT JOIN sources s ON s.id = p.source_id
+        WHERE p.id = ANY(${[...ids]}::int[])`);
 }

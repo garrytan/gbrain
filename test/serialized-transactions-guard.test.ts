@@ -131,6 +131,7 @@ const DISPOSITIONS: Readonly<Record<string, Disposition>> = {
   insertFact: { atomic: 'one store write: atomic in both store modes, the SQL lock covers only rows the same statement writes' },
   insertRetrievalEvents: { atomic: 'one store write: atomic in both store modes, the SQL lock covers only rows the same statement writes' },
   insertVolunteerEvents: { atomic: 'one store write: atomic in both store modes, the SQL lock covers only rows the same statement writes' },
+  installFactEmbeddings: { atomic: 'one store write: the Rust install reads the embedding config rows and writes the fact vectors in the same store write transaction (facts/embed_backfill.rs install_fact_embeddings), atomic in both store modes; each fact is compared by its version token' },
   invalidateContentDriftChunks: { atomic: 'one store write: atomic in both store modes, the SQL lock covers only rows the same statement writes' },
   invalidateStaleSignatureEmbeddings: { atomic: 'one store write: atomic in both store modes, the SQL lock covers only rows the same statement writes' },
   listExpiredPages: { unproven: UNPROVEN_MULTIUSER },

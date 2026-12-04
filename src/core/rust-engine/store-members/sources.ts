@@ -1,6 +1,6 @@
 /** Source members (BrainEngine listAllSources, updateSourceConfig, replaceSourceConfig, renameSource, markSourceSynced, advanceSyncCheckpoint, readLiveSlugAliases, readSourceSlugProbe, readStoredSlugSpellings, getSource, listSourceLocalPaths, countRepoBoundSources, getSourceStrictness). */
 import type { SourceDetailRow, SourceRow } from '../../engine.ts';
-import type { SourceSyncStampOptions, SyncCheckpointAdvance } from '../../engine-sql/sources.ts';
+import type { ImportOriginDirRow, SlugSampleRow, SourceSyncStampOptions, SyncCheckpointAdvance } from '../../engine-sql/sources.ts';
 import type { LiveSlugAliasRow, SourceSlugProbe } from '../../engine-sql/link-slug-reads.ts';
 import type { StoredSpellingScope } from '../../engine-sql/slug-spellings.ts';
 import type { FederationExposedRow } from '../../engine-sql/federation-exposure.ts';
@@ -73,3 +73,13 @@ export const listSourceLocalPaths: StoreMember<[], string[]> = (brain) =>
 
 export const getSourceStrictness: StoreMember<[sourceId: string], boolean> = (brain, sourceId) =>
   storeCall({ member: 'getSourceStrictness', sourceId }, () => brain.getSourceStrictness(sourceId));
+
+/** The duplicate-import check's reads (engine-sql/sources.ts `listImportOriginDirs`): rows in (source, directory) byte order. */
+export const listImportOriginDirs: StoreMember<[excludeSourceId: string], ImportOriginDirRow[]> = async (brain, excludeSourceId) =>
+  (await storeCall({ member: 'listImportOriginDirs' }, () => brain.listImportOriginDirs(excludeSourceId))) as ImportOriginDirRow[];
+
+export const sampleImportedDirSlugs: StoreMember<[sourceId: string, dirUris: string[]], SlugSampleRow[]> = async (brain, sourceId, dirUris) =>
+  (await storeCall({ member: 'sampleImportedDirSlugs', sourceId }, () => brain.sampleImportedDirSlugs(sourceId, dirUris))) as SlugSampleRow[];
+
+export const sampleDefaultHashTwinSlugs: StoreMember<[targetSourceId: string], SlugSampleRow[]> = async (brain, targetSourceId) =>
+  (await storeCall({ member: 'sampleDefaultHashTwinSlugs', sourceId: targetSourceId }, () => brain.sampleDefaultHashTwinSlugs(targetSourceId))) as SlugSampleRow[];

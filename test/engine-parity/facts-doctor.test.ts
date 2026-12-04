@@ -11,7 +11,7 @@
  *    fact_take_vectors doctor checks report; the Rust engine has no SQL, so each read has to exist as a typed method it
  *    can implement or refuse.
  *  - Why existing coverage misses it: these statements ran through `executeRaw`, which the parity cases cannot call
- *    (D18), so no case compared them across engines (docs/research/rust-cli-executeraw-map.md).
+ *    (D18), so no case compared them across engines (internal/docs/research/rust-cli-executeraw-map.md).
  *  - Seam: none for the facts, pages, takes, links and relink attempts, which are seeded through typed methods on every
  *    arm (the attempts through upsertFactRelinkAttempt). listUnpreviewedTrustFacts reads `write_gate_holds`, which has no
  *    typed writer: its case seeds nothing and compares the empty answer, so it pins the statement's validity, not its

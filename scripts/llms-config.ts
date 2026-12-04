@@ -127,6 +127,12 @@ export const SECTIONS: DocSection[] = [
         description: "Project overview, benchmarks, 30-minute setup.",
         path: "README.md",
       },
+      {
+        title: "docs/README.md",
+        description: "One-screen map of GBrain documentation with reading orders for new users, agent/MCP setup, operators, and contributors.",
+        path: "docs/README.md",
+        includeInFull: false,
+      },
     ],
   },
   {
@@ -140,8 +146,14 @@ export const SECTIONS: DocSection[] = [
       },
       {
         title: "docs/ENGINES.md",
-        description: "PGLite vs Postgres trade-off and when to migrate.",
+        description: "Choosing an engine (PGLite default, Postgres + pgvector, experimental off-by-default Rust), TLS, vector index limits, engine status, db-repair, and pool sizing.",
         path: "docs/ENGINES.md",
+      },
+      {
+        title: "docs/reference/engines-internals.md",
+        description: "Engine internals and operator reference: engine-sql domains, Postgres RLS SQL recipes, openEngine embedded-host API, canonical schema sources, pool diagnostics, JSONB rules, and experimental Rust engine shell and shadow mode.",
+        path: "docs/reference/engines-internals.md",
+        includeInFull: false,
       },
       {
         title: "docs/guides/engine-shadow-bench.md",
@@ -460,8 +472,15 @@ export const SECTIONS: DocSection[] = [
       {
         title: "docs/guides/error-codes.md",
         description:
-          "Generated: every error code with meaning, why, next step, who acts and consent, verify, exit code and retryability. Offline: `gbrain errors <code>`.",
+          "Generated user guide: error classes, common errors, frozen legacy `error` pairs, and direct code index. Offline: `gbrain errors <code>`.",
         path: "docs/guides/error-codes.md",
+        includeInFull: false,
+      },
+      {
+        title: "docs/reference/error-codes-catalog.md",
+        description:
+          "Generated full catalog: every registered error code with meaning, why, next step, actor and consent, verify command, exit code, retryability, reasons, and overrides.",
+        path: "docs/reference/error-codes-catalog.md",
         includeInFull: false,
       },
       {
@@ -480,8 +499,15 @@ export const SECTIONS: DocSection[] = [
       {
         title: "docs/guides/repair.md",
         description:
-          "`gbrain repair <kind>`: dry run vs --apply, --source/--limit/--json, resume, capacity stop, thin-client refusal, what each kind fixes and costs; held files walkthrough (sync holds a broken file, `gbrain repair frontmatter` two-pass preview and apply).",
+          "`gbrain repair <kind>` user guide: preview vs --apply, kind index, resume, capacity stop, doctor remediation plans, and upgrade recovery steps.",
         path: "docs/guides/repair.md",
+        includeInFull: false,
+      },
+      {
+        title: "docs/reference/repair-runbook.md",
+        description:
+          "Detailed per-kind `gbrain repair` runbooks, held-files and fences walkthroughs, upgrade symptom tables, refusal codes, setup refusals, connection notices, and identity backfill.",
+        path: "docs/reference/repair-runbook.md",
         includeInFull: false,
       },
       {
@@ -581,12 +607,6 @@ export const SECTIONS: DocSection[] = [
     heading: "Optional",
     optional: true,
     entries: [
-      {
-        title: "docs/designs/",
-        description: "Forward-looking designs.",
-        path: "docs/designs/",
-        includeInFull: false,
-      },
       {
         title: "docs/architecture/generations.md",
         description:

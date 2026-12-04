@@ -12,7 +12,7 @@ look up.
 Core memory is opt-in: it is off until the owner turns it on. In the held-out
 evaluation, loading a standing-preferences page in every session helped one
 model and hurt another on instruction following, so it is not on by default
-(see [the verdict](../eval/decisions/p4-heldout-core-2026-10-06/README.md)).
+(see [the verdict](../../internal/docs/eval/decisions/p4-heldout-core-2026-10-06/README.md)).
 To use it:
 
 ```bash

@@ -10,7 +10,7 @@ Hand-kept rows (parts, gate, must-fix, findings) are as of 2026-12-03. The membe
 
 ## BrainEngine members served
 
-**2605 of 2623 members (99.3%)** run on the Rust engine: 10 lifecycle members the engine class handles itself and 2595 served by the store. 17 refuse with `engine_capability_missing`. 1 optional member is left undefined on purpose, so callers in the owner process take their own fallback: `holdSchemaMigrationLock`. A second process that reaches the brain over the owner socket refuses `holdSchemaMigrationLock` instead, so the fallback does not run there.
+**2614 of 2632 members (99.3%)** run on the Rust engine: 10 lifecycle members the engine class handles itself and 2604 served by the store. 17 refuse with `engine_capability_missing`. 1 optional member is left undefined on purpose, so callers in the owner process take their own fallback: `holdSchemaMigrationLock`. A second process that reaches the brain over the owner socket refuses `holdSchemaMigrationLock` instead, so the fallback does not run there.
 
 Served is not the same as usable: one refusing member, or one refused option of a served member, stops the whole command. The watched rows below sit on user command paths; a "no" there stops that command.
 
@@ -26,7 +26,7 @@ Served is not the same as usable: one refusing member, or one refused option of 
 | embeddings | 42 | 42 | yes |
 | entity_identities | 5 | 5 | yes |
 | eval_capture | 49 | 49 | yes |
-| facts | 493 | 495 | no |
+| facts | 496 | 498 | no |
 | files | 19 | 19 | yes |
 | graph | 9 | 9 | yes |
 | guest_sources | 1 | 1 | yes |
@@ -39,14 +39,14 @@ Served is not the same as usable: one refusing member, or one refused option of 
 | ontology | 7 | 7 | yes |
 | page_body | 51 | 51 | yes |
 | page_versions | 27 | 27 | yes |
-| pages | 397 | 406 | no |
-| persistence_journal | 502 | 502 | yes |
+| pages | 399 | 408 | no |
+| persistence_journal | 503 | 503 | yes |
 | raw_data | 2 | 2 | yes |
 | raw_sql | 3 | 9 | no |
 | salience | 5 | 5 | yes |
 | schema | 8 | 8 | yes |
 | session_state | 7 | 7 | yes |
-| sources | 92 | 92 | yes |
+| sources | 95 | 95 | yes |
 | tags | 5 | 5 | yes |
 | takes | 89 | 89 | yes |
 | telemetry | 37 | 37 | yes |

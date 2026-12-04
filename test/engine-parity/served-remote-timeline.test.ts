@@ -13,7 +13,7 @@
  *    a last-seen date taken from a hidden event, a row ordered or limited differently) fails the harness comparison; a
  *    refusal fails the case.
  *  - Why existing coverage misses it: timeline.test.ts calls these members on the arm's own engine with no remote caller or
- *    privacy flag, and no served case calls them with a remote caller (docs/research/served-remote-proof-inventory.tsv).
+ *    privacy flag, and no served case calls them with a remote caller (internal/docs/research/served-remote-proof-inventory.tsv).
  *  - Seam: none. Pages and rows are written with typed members (putPage, addTimelineEntry, upsertEventProjection); the
  *    reads run inside withRemoteCaller as chronicle_day, chronicle_since, chronicle_on_this_day and chronicle_last_seen call
  *    them. Every date is fixed and passed explicitly (getTimelineForDate, getSince, getOnThisDay take a date; getLastSeen

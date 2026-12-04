@@ -15,7 +15,7 @@
  *    request returned, a membership missing, or a refusal) fails the harness comparison; a refusal fails the case.
  *  - Why existing coverage misses it: persistence, import-path, write-misc, persistence-declaration, access-tokens,
  *    journal-typed-sites and credential-grant-writes call these members on the arm's own engine, and no served case calls
- *    them with a remote caller (docs/research/served-remote-proof-inventory.tsv).
+ *    them with a remote caller (internal/docs/research/served-remote-proof-inventory.tsv).
  *  - Seam: none. The token is minted with mintLegacyToken, the OAuth clients are written with insertOauthClient, and the
  *    write is a remote put_page through dispatchToolCall; the reads run inside withRemoteCaller.
  */

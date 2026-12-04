@@ -34,7 +34,7 @@ remote read (`page_hidden`). `readHiddenPageSlugs` (the output guard) serves a l
 
 A labelled-only member's read of an existing page is served and equal to PGLite and Postgres: it reads true for a page that names the member (or one of
 its identities, or a folder rule it satisfies), false for one that does not, null for no row, soft-deleted rows included (row ec05-1 of
-`docs/designs/RUST_ENGINE.md`). Tests: `crates/gbrain-store/tests/enforced_member_reads.rs`,
+`internal/docs/designs/RUST_ENGINE.md`). Tests: `crates/gbrain-store/tests/enforced_member_reads.rs`,
 `test/engine-parity/enforced-member-reads.test.ts`, `test/enforced-member-store-refusals.test.ts`, `test/token-member-cli-parity.serial.test.ts`.
 
 `capture --file` reads the source's local path through `readSourceLocalPath`, the member
