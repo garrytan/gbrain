@@ -49,7 +49,7 @@ const DIM = 1536;
 const INTERFACE_METHODS: readonly string[] = [
   // The import path's typed reads (part A), each the statement a raw executeRaw call ran on master:
   // sources (engine-sql/sources.ts): the resolver's local-path, routing, default-split and one-row reads, the active-source configs that scope a legacy remote caller, and the folder-import stamp.
-  'listLocalPathSources', 'listSourceRoutingRows', 'countDefaultSourceSplit', 'listActiveSourceConfigs', 'markSourceSynced',
+  'listLocalPathSources', 'listSourceRoutingRows', 'countDefaultSourceSplit', 'listImportOriginDirs', 'sampleImportedDirSlugs', 'sampleDefaultHashTwinSlugs', 'listActiveSourceConfigs', 'markSourceSynced',
   // cli reads (engine-sql/cli-reads-import.ts): the source list, a source's incarnation and company-brain receipt, and the guest lookup.
   'listSourceRecords', 'readSourceIncarnation', 'hasCompanyBrainReceipt', 'readGuestSourceRow',
   // entity reads and writer state: the ignored-privacy-label notice reads, the committed page's frontmatter, the writer-admin state, and whether this role owns the schema tables.

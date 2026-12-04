@@ -6,7 +6,7 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 336/581
+# covered: 339/584
 # mention_pass: 0/1
 # belief_purge: 0/2
 # connect_gate: 0/2
@@ -31,7 +31,7 @@
 # access_members: 0/1
 # cli_reads_import: 1/7
 # lifecycle: 9/9
-# pages: 35/43
+# pages: 38/46
 # search: 7/7
 # search_reads: 9/9
 # chunks: 22/32
@@ -243,13 +243,13 @@ getPage	pages	yes	59	yes	yes	yes	serves
 readPageSnapshot	pages	yes	31	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	1	no	yes	yes	serves
 lockPageKeys	pages	yes	1	no	yes	yes	serves
-putPage	pages	yes	219	yes	yes	yes	serves
+putPage	pages	yes	223	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	22	yes	yes	yes	serves
 deletePages	pages	yes	3	yes	yes	yes	serves
 resolveSlugsByPaths	pages	yes	1	yes	yes	yes	serves
-softDeletePage	pages	yes	56	yes	yes	yes	serves
+softDeletePage	pages	yes	57	yes	yes	yes	serves
 softDeletePages	pages	yes	1	yes	yes	yes	serves
 restorePage	pages	yes	8	yes	yes	yes	serves
 purgeDeletedPages	pages	yes	5	no	yes	yes	serves
@@ -266,13 +266,16 @@ applyIdentityDecisions	pages	yes	1	no	yes	yes	refuses:pages
 listAllPageRefs	pages	yes	1	yes	yes	yes	serves
 listAllSources	pages	yes	5	no	yes	yes	serves
 updateSourceConfig	pages	yes	18	no	yes	yes	serves
-getSource	pages	yes	3	no	yes	yes	serves
+getSource	pages	yes	5	no	yes	yes	serves
 listSourceLocalPaths	pages	yes	1	no	yes	yes	serves
 listLocalPathSources	pages	no	0	no	-	-	-
 listSourceRoutingRows	pages	no	0	no	-	-	-
 countDefaultSourceSplit	pages	no	0	no	-	-	-
+listImportOriginDirs	pages	yes	4	no	yes	yes	serves
+sampleImportedDirSlugs	pages	yes	3	no	yes	yes	serves
+sampleDefaultHashTwinSlugs	pages	yes	2	no	yes	yes	serves
 readSourceRow	pages	yes	1	no	yes	yes	serves
-markSourceSynced	pages	yes	1	no	yes	yes	serves
+markSourceSynced	pages	yes	2	no	yes	yes	serves
 listActiveSourceConfigs	pages	no	0	no	-	-	-
 readOwnerOnlySourcesPresent	pages	no	0	no	-	-	-
 readOwnerOnlySourceConfig	pages	no	0	no	-	-	-

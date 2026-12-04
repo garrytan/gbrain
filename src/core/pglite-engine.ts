@@ -1699,6 +1699,9 @@ export class PGLiteEngine implements BrainEngine {
   listLocalPathSources() { return sourcesImpl.listLocalPathSources(this); }
   listSourceRoutingRows() { return sourcesImpl.listSourceRoutingRows(this); }
   countDefaultSourceSplit() { return sourcesImpl.countDefaultSourceSplit(this); }
+  listImportOriginDirs(excludeSourceId: string) { return sourcesImpl.listImportOriginDirs(this, excludeSourceId); }
+  sampleImportedDirSlugs(sourceId: string, dirUris: string[]) { return sourcesImpl.sampleImportedDirSlugs(this, sourceId, dirUris); }
+  sampleDefaultHashTwinSlugs(targetSourceId: string) { return sourcesImpl.sampleDefaultHashTwinSlugs(this, targetSourceId); }
   readSourceRow(sourceId: string) { return sourcesImpl.readSourceRow(this, sourceId); }
   markSourceSynced(sourceId: string) { return sourcesImpl.markSourceSynced(this.engineSql, sourceId); }
   readFolderAccess(readers: readonly string[]) { return accessControlImpl.readFolderAccess(this, readers); }
