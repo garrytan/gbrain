@@ -33,7 +33,7 @@ import { isRemoteCaller } from '../../remote-caller.ts';
 import type { BrainEngine } from '../../engine.ts';
 import { retrievalEventPolicy } from './retrieval-event-policy.ts';
 import { nextReadablePage } from './remote-scan-guard.ts';
-import { pageIdRefsInGrant, remoteArgScope, type CallRoute } from './remote-arg-scope.ts';
+import { grantedSources, pageIdRefsInGrant, remoteArgScope, type CallRoute } from './remote-arg-scope.ts';
 import { remoteFactIdGuard } from './remote-fact-guard.ts';
 
 type Member = (...args: unknown[]) => Promise<unknown>;
@@ -44,11 +44,13 @@ type PageIds = (args: readonly unknown[]) => unknown;
  * The page-id pre-check: every page id the call names must name a page the caller may read, else the whole call is
  * refused with `permission_denied` and nothing runs. An empty id list runs the member (its own empty answer).
  */
-interface PageIdGuard { ids: PageIds; reason: string; what: string; deleted?: true }
+interface PageIdGuard { ids: PageIds; reason: string; what: string; deleted?: true; strict?: true }
 
 const one: PageIds = args => [args[0]];
 const list: PageIds = args => args[0];
 const read = (what: string, ids: PageIds): PageIdGuard => ({ ids, reason: 'read_out_of_scope', what });
+/** A read of a page the claim's grant holds, with no exception for the default core block (the three reads of slice g4). */
+const strict = (what: string, ids: PageIds): PageIdGuard => ({ ...read(what, ids), strict: true });
 
 /** The closed guard table: members a remote caller reaches whose answer is keyed by page ids the client chose. */
 const PAGE_ID_GUARDS: Readonly<Record<string, PageIdGuard>> = {
@@ -63,9 +65,9 @@ const PAGE_ID_GUARDS: Readonly<Record<string, PageIdGuard>> = {
   // A guest mark rides on a soft-deleted page the caller may read too, as get_page include_deleted reads it.
   readGuestMarks: { ...read('The guest marks read', list), deleted: true },
   readOldestVersionAttribution: read('The first-writer attribution read', one),
-  readPageRevisionAttribution: read('The page revision attribution read', one),
-  readPageTitlesById: read('The page titles read', list),
-  readReferrerRecordPages: read('The referrer record pages read', list),
+  readPageRevisionAttribution: strict('The page revision attribution read', one),
+  readPageTitlesById: strict('The page titles read', list),
+  readReferrerRecordPages: strict('The referrer record pages read', list),
 };
 
 /**
@@ -92,8 +94,11 @@ export function remoteMemberPolicy(engine: object, member: string, method: Membe
     if (ids.length === 0) return plain(...args);
     const typed = engine as BrainEngine;
     // A page outside the claim's grant is refused even when the page policy lets the caller read it (pageIdRefsInGrant:
-    // only the default core block counts too, for a caller with no allowlist; a call with no claim reads no page).
-    const refs = await pageIdRefsInGrant(typed, await typed.listPageRefsByIds([...new Set(ids as number[])]));
+    // only the default core block counts too, for a caller with no allowlist; a call with no claim reads no page). A strict
+    // guard has no core exception: the page's source must be one the claim grants.
+    const listed = await typed.listPageRefsByIds([...new Set(ids as number[])]);
+    const granted = grantedSources();
+    const refs = guard.strict ? listed.filter(r => granted?.has(r.source_id)) : await pageIdRefsInGrant(typed, listed);
     const { remotePageAccess } = await import('../../persistence/page-visibility.ts');
     const { readable } = await remotePageAccess(typed, refs.map(r => ({ source_id: r.source_id, slug: r.slug })));
     const allowed = new Set(refs.filter(r => readable.has(`${r.source_id}\u0000${r.slug}`)).map(r => Number(r.id)));
