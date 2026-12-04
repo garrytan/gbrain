@@ -116,7 +116,7 @@ const DIMENSION_CUES: ReadonlyArray<readonly [string, RegExp, RegExp | null]> = 
 const DIMENSION_FACT_CUES: ReadonlyMap<string, RegExp> = new Map([
   ['role', new RegExp(String.raw`\b(roles?|titles?|jobs?|positions?|promoted|hired as|joined as|became|${WORK_AS_ROLE_FACT_CUE}|began as|started (?:out )?as|named|appointed|ceo|cto|cfo|coo|vp|director|manager|engineer|analyst|intern|lead|architect|head of|chief)\b`, 'i')],
   ['employer', /\b(employers?|compan(?:y|ies)|work(?:s|ed|ing)? (?:at|for)|started (?:(?:a|an|the|his|her|their)\s+(?:new\s+)?)?(?:job|position|role)\s+(?:at|with)|started\s+at(?=\s+(?!\d|[$€£¥]|(?:noon|midnight|dawn|dusk)\b)(?-i:\p{Lu}))|took (?:a|the) (?:new )?job (?:at|with)|joined|left|quit|resigned|hired (?:by|at)|employed (?:by|at))\b/iu],
-  ['location', /\b(cit(?:y|ies)|locations?|headquarters|hq|head offices?|headquartered|located in|lived|lives?|living|based in|relocat(?:ed|es|ing)|moved to|resides? in)\b/i],
+  ['location', /\b(cit(?:y|ies)|locations?|headquarters|hq|head offices?|headquartered|located in|lived|lives?|living|based in|work(?:s|ed|ing)?\s+from(?!\s+(?:(?:scratch|memory|first\s+principles|the\s+ground\s+up|behind|dawn|dusk|morning|noon|night|monday|tuesday|wednesday|thursday|friday|saturday|sunday|january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\b|\d))|relocat(?:ed|es|ing)|moved to|resides? in)\b/i],
   ['team', /\b(teams?|departments?|divisions?|squads?|orgs?|unit)\b/i],
   ['manager', /\b(managers?|boss(?:es)?|supervisors?|report(?:s|ed|ing)? to|managed by)\b/i],
   ['compensation', /\b(compensations?|salar(?:y|ies)|wages?|stipends?|paychecks?|pay bands?|bonus(?:es)?|raises?|earns?|paid|comp)\b|\$\s*\d/i],

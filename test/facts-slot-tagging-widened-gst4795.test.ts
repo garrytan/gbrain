@@ -2058,6 +2058,9 @@ for (const backend of testBackends()) {
       );
       await engine.executeRaw(
         'INSERT INTO facts (source_id, entity_slug, fact, kind, source, visibility, confidence, valid_from) VALUES ' +
+        "($1, 'people/elena-example', 'Elena Example worked from Denver in 2023.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2023-03-01T00:00:00Z'::timestamptz), " +
+        "($1, 'people/elena-example', 'Elena Example worked from scratch on the parser.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2023-05-01T00:00:00Z'::timestamptz), " +
+        "($1, 'people/elena-example', 'Elena Example worked from 9am to 5pm.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2023-06-01T00:00:00Z'::timestamptz), " +
         "($1, 'people/elena-example', 'Elena Example prototype works as before.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2025-07-01T00:00:00Z'::timestamptz), " +
         "($1, 'people/elena-example', 'Elena Example prototype works as expected.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2025-07-02T00:00:00Z'::timestamptz), " +
         "($1, 'people/elena-example', 'Elena Example worked on the migration sprint.', 'fact', 'cli:extract-conversation-facts:v1', 'world', 1, '2025-07-03T00:00:00Z'::timestamptz)",
@@ -2088,8 +2091,19 @@ for (const backend of testBackends()) {
       expect(locRes).not.toBeNull();
       const locText = locRes!.rows.map(r => r.fact).join('\n');
       expect(locText).toContain('Austin');
+      expect(locText).toContain('worked from Denver in 2023');
+      expect(locText).not.toContain('worked from scratch');
+      expect(locText).not.toContain('9am to 5pm');
       expect(locText).not.toContain('works as expected');
       expect(locText).not.toContain('migration sprint');
+
+      const loc2023 = await readSlotHistory(engine, 'Where did Elena Example work from in 2023?', scope, readScope, AS_OF);
+      expect(loc2023).not.toBeNull();
+      const loc2023Text = loc2023!.rows.map(r => r.fact).join('\n');
+      expect(loc2023!.rows[0]?.fact).toContain('worked from Denver in 2023');
+      expect(loc2023Text).not.toContain('worked from scratch');
+      expect(loc2023Text).not.toContain('9am to 5pm');
+      expect(loc2023Text).not.toContain('migration sprint');
 
       // 2. Determiner + entity + noun parity for team, project, and employer noun-work veto
       await putPage(engine, sourceId, 'companies/ridgeway-example', page('company', 'Ridgeway Example', 'Cloud vendor.'));
