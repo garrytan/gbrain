@@ -13,11 +13,13 @@ use serde_json::{Value, json};
 
 use super::doctor::{embeddable_staleness, embedding_dims};
 use super::embedding::{md5_hex, parse_vector, to_halfvec};
-use super::{FactRecord, fact_key, source_rows, write_fact};
+use super::{BY_SOURCE, FactRecord, fact_key, read_fact, text_key, with_id, write_fact};
 use crate::Store;
 use crate::config::read_config;
 use crate::error::{Result, StoreError};
+use crate::keys::be8;
 use crate::kv::KvRead;
+use crate::kv::for_each_prefix_paged_from;
 use crate::links::no_nul;
 use crate::sources::read_source;
 
@@ -106,15 +108,25 @@ impl Store {
         if source.archived {
             return Ok(());
         }
-        let mut rows = source_rows(read, &source.id)?;
-        rows.retain(|row| row.id > after && row.id <= last);
-        rows.sort_by_key(|row| row.id);
-        for row in rows {
-            if embeddable_staleness(read, &row, &q.model, dims, now)? == Some(true) && !f(&row) {
-                break;
+        // The source index is keyed by big-endian id, so the walk starts at the first id after
+        // `after`, reads each fact in id order, and stops past `last`.
+        let Some(first) = after.checked_add(1) else {
+            return Ok(());
+        };
+        let prefix = text_key(BY_SOURCE, &[&source.id]);
+        let from = with_id(prefix.clone(), first);
+        for_each_prefix_paged_from(read, &prefix, &from, 64, &mut |k, _| {
+            let Some(id) = k.get(prefix.len()..).and_then(be8) else {
+                return Ok(true);
+            };
+            if id > last {
+                return Ok(false);
             }
-        }
-        Ok(())
+            let Some(row) = read_fact(read, id)? else {
+                return Ok(true);
+            };
+            Ok(embeddable_staleness(read, &row, &q.model, dims, now)? != Some(true) || f(&row))
+        })
     }
 
     /// `readStaleFactEmbeddingCensus({ sourceId, model, dims })`: `{ count, lastId }`, the number
@@ -225,7 +237,7 @@ impl Store {
                 if archived || row_version(&*tx, id)?.as_deref() != Some(row.version.as_str()) {
                     continue;
                 }
-                let Some(old) = super::read_fact(&*tx, id)? else {
+                let Some(old) = read_fact(&*tx, id)? else {
                     continue;
                 };
                 if old.source_id != q.source_id
@@ -243,5 +255,59 @@ impl Store {
             }
             Ok(json!({ "status": "installed", "installed": installed }))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::facts::InsertFactArgs;
+    use crate::sources::SourceInput;
+    use crate::test_support::store;
+    use crate::trust::fingerprint::fact_fingerprint_v2;
+    use crate::trust::withdrawals::seed_withdrawal;
+
+    /// `gbrain_fact_fingerprint_v2` on Postgres 16, `en_US.utf8`, and the claims it answers NULL for.
+    #[test]
+    fn the_v2_fingerprint_is_the_en_us_postgres_hash_where_it_differs() {
+        assert_eq!(
+            fact_fingerprint_v2("Alpha\u{85}Beta.").as_deref(),
+            Some("aa0ba198c62bb24a1ec70caff7f8a53d7e423117ac7cb452e1d5e77251bba9ec")
+        );
+        assert_eq!(fact_fingerprint_v2("alpha\u{1680}beta"), None);
+        assert_eq!(fact_fingerprint_v2("plain claim"), None);
+    }
+
+    /// A fact withdrawn only under a v2 hash a shadow seed copied from Postgres stays out of the census and the batch,
+    /// so its text never goes to the provider.
+    #[test]
+    fn a_v2_only_withdrawal_keeps_the_fact_out_of_the_backfill() {
+        let s = store();
+        s.upsert_source(&SourceInput {
+            id: "default".into(),
+            ..SourceInput::default()
+        })
+        .unwrap();
+        s.set_config("embedding_model", "m1").unwrap();
+        s.set_config("embedding_dimensions", "4").unwrap();
+        let claim = "Alpha\u{85}Beta.";
+        let args: InsertFactArgs = serde_json::from_value(json!({
+            "input": { "fact": claim, "visibility": "world", "source": "chat" },
+            "sourceId": "default",
+        }))
+        .unwrap();
+        let id = s.insert_fact(&args).unwrap()["id"].as_u64().unwrap();
+        let q: StaleFactQuery = serde_json::from_value(json!({
+            "sourceId": "default", "model": "m1", "dims": 4.0,
+            "afterId": "0", "lastId": i64::MAX.to_string(), "limit": 5.0,
+        }))
+        .unwrap();
+        let census = |s: &Store| s.read_stale_fact_embedding_census(&q).unwrap();
+        assert_eq!(census(&s), json!({ "count": 1, "lastId": id.to_string() }));
+        let v2 = fact_fingerprint_v2(claim).unwrap();
+        s.write(|tx| seed_withdrawal(tx, ["default", "world", "*", &v2], 0))
+            .unwrap();
+        assert_eq!(census(&s), json!({ "count": 0, "lastId": "0" }));
+        assert!(s.list_stale_fact_embedding_batch(&q).unwrap().is_empty());
     }
 }

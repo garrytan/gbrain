@@ -64,7 +64,7 @@ export interface FactsStatementMembers {
   readStaleFactEmbeddingCensus(opts: FactsDoctorSql.StaleFactQuery): Promise<{ count: number; lastId: string }>;
   /** embed --stale --facts: the stale embeddable facts of one source with `afterId < id <= lastId`, by id, at most `limit`, each with its version token. */
   listStaleFactEmbeddingBatch(opts: FactsDoctorSql.StaleFactQuery & { afterId: string; lastId: string; limit: number }): Promise<FactsDoctorSql.StaleFactRow[]>;
-  /** embed --stale --facts: under a share lock on the embedding configuration, installs each vector on a fact that still has its batch version and is still stale; `config_changed` when the configuration moved off `expect` or turned embeddings off. */
+  /** embed --stale --facts: under a share lock on the embedding configuration, installs each vector on a fact that still has its batch version and is still stale; `config_changed` when the configuration moved off `expect` or turned embeddings off. Call it inside `engine.transaction`: the lock holds only until that transaction ends. */
   installFactEmbeddings(opts: FactsDoctorSql.FactEmbeddingInstall): Promise<FactsDoctorSql.FactEmbeddingInstallResult>;
   /** fence_integrity: live markdown pages of these sources stored in segments with no checkout file walked; null when no row answers. */
   countSegmentedCensusPages(sourceIds: string[], checkedOutSourceIds: string[]): Promise<{ n: number } | null>;

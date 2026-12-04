@@ -1014,3 +1014,47 @@ fn stale_fact_backfill_counts_lists_and_installs_under_its_guards() {
         json!({ "status": "installed", "installed": 0 })
     );
 }
+
+/// The store's ledger hash of a claim that holds U+0085 is the current fold's (U+0085 is space), so a withdrawal of the
+/// plain-space spelling keeps the fact out of the backfill, as on PGLite. (A v2 hash a shadow seed copies is matched too:
+/// see `facts/embed_backfill.rs`.) The batch window starts after `afterId`.
+#[test]
+fn stale_fact_backfill_leaves_out_a_withdrawn_claim_spelled_with_a_list_space() {
+    let b = brain("doctor-embed-backfill-withdrawal");
+    b.set_config("embedding_model", "m1").unwrap();
+    b.set_config("embedding_dimensions", "4").unwrap();
+    let nel = fact(
+        &b,
+        "default",
+        json!({ "fact": "alpha\u{85}beta", "visibility": "world" }),
+    );
+    let keep = fact(
+        &b,
+        "default",
+        json!({ "fact": "keep", "visibility": "world" }),
+    );
+    let scan =
+        || -> StaleFactQuery { args(json!({ "sourceId": "default", "model": "m1", "dims": 4.0 })) };
+    let census = || b.read_stale_fact_embedding_census(&scan()).unwrap();
+    let batch = |after: &str| {
+        let mut q = scan();
+        q.after_id = after.into();
+        q.last_id = i64::MAX.to_string();
+        q.limit = 5.0;
+        b.list_stale_fact_embedding_batch(&q)
+            .unwrap()
+            .iter()
+            .map(|r| r["id"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(census(), json!({ "count": 2, "lastId": keep.to_string() }));
+    assert_eq!(batch("0"), vec![nel.to_string(), keep.to_string()]);
+    // The window starts after `after`: nothing at or before it is read, and no id follows the largest.
+    assert_eq!(batch(&nel.to_string()), vec![keep.to_string()]);
+    assert!(batch(&keep.to_string()).is_empty());
+    assert!(batch(&i64::MAX.to_string()).is_empty());
+    b.insert_fact_withdrawal("default", "world", "alpha beta", "*", None)
+        .unwrap();
+    assert_eq!(census(), json!({ "count": 1, "lastId": keep.to_string() }));
+    assert_eq!(batch("0"), vec![keep.to_string()]);
+}
