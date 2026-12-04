@@ -10,11 +10,17 @@
  *    MCP tool calls through `gbrain serve`. Every output must equal PGLite's byte for byte after the shared
  *    normalizer (test/helpers/cli-golden-normalize.ts plus the store path, the engine name and per-run ids); the
  *    PostgreSQL arm's search and query results are compared without the `stale` field (see POSTGRES_UNCOMPARED_FIELD).
+ *    A second case, over the CLI only, adds a second source to such a brain: `gbrain sources add` on a git folder,
+ *    unscoped get, search and query while that source is still empty, `gbrain sync --source` on it, the same reads
+ *    once both sources hold a slug (a twin copy, which unscoped reads take from the fresher synced source, and an
+ *    unrelated page, which stays on the default source), and a second named sync after a new commit.
  * 2. Fails when: any step on PostgreSQL or Rust exits differently from PGLite, or prints different bytes. The test
  *    collects every difference in step order before it fails, so one run lists every step that differs.
  * 3. Existing coverage: test/rust-cli-parity.serial.test.ts runs a hand-made brain with `import --no-embed`;
  *    test/rust-init-db-only.serial.test.ts and test/rust-init-embedding-width.serial.test.ts stop at init and search.
  *    No test runs the whole first-day path on a brain that init made, over both the CLI and MCP.
+ *    test/rust-cli-source-target.test.ts runs sources add and a first named sync on Rust alone, and
+ *    test/engine-parity/page-twin.test.ts compares the twin reads through engine calls, not the CLI.
  * 4. Seams: none. Real CLI, one child process per command, fresh homes. A local OpenAI-compatible server stands in for
  *    Ollama and returns fixed 384-wide vectors (a hashed bag of words), so no paid provider is called. The Rust arm
  *    needs the addon `bun run rust:build` writes and skips without it (GBRAIN_TEST_RUST_ADDON_REQUIRED=1 makes that an
@@ -34,6 +40,7 @@ import postgres from '#postgres';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
 import { randomUUID } from 'node:crypto';
+import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -153,13 +160,14 @@ async function scratchPostgres(): Promise<string> {
   const admin = postgres(DATABASE_URL!, { max: 1, prepare: false, connect_timeout: 10 });
   try {
     await admin.unsafe(`CREATE DATABASE ${database}`);
+    // Registered as soon as the database exists, so a failed close below still leaves teardown a drop to run.
+    drops.push(async () => {
+      const dropper = postgres(DATABASE_URL!, { max: 1, prepare: false, connect_timeout: 10 });
+      try { await dropper.unsafe(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`); } finally { await dropper.end(); }
+    });
   } finally {
     await admin.end();
   }
-  drops.push(async () => {
-    const dropper = postgres(DATABASE_URL!, { max: 1, prepare: false, connect_timeout: 10 });
-    try { await dropper.unsafe(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`); } finally { await dropper.end(); }
-  });
   const url = new URL(DATABASE_URL!);
   url.pathname = `/${database}`;
   return url.toString();
@@ -319,18 +327,42 @@ function withoutField(text: string, field: string): string {
   return text.replace(new RegExp(`("${field}":\\s*)(true|false)\\b`, 'g'), '$1"<not compared>"');
 }
 
+/** The search and query score fields, the only JSON numbers closeJson compares within a tolerance. */
+const SCORE_FIELDS: ReadonlySet<string> = new Set(['score', 'base_score', 'fused_score', 'cosine', 'backlink_boost', 'recency_boost']);
+
+/**
+ * Whether two outputs are the same JSON document with every number under a SCORE_FIELDS key within `tolerance` of
+ * the reference. Every other number (counts, ids, ranks), keys, key order, array order and length, strings, booleans
+ * and nulls must match exactly; text that is not JSON never matches here.
+ */
+function closeJson(a: string, b: string, tolerance: number): boolean {
+  let x: unknown, y: unknown;
+  try { x = JSON.parse(a); y = JSON.parse(b); } catch { return false; }
+  const close = (p: unknown, q: unknown, key: string | null): boolean => {
+    if (typeof p === 'number' && typeof q === 'number') return key !== null && SCORE_FIELDS.has(key) ? Math.abs(p - q) <= tolerance : p === q;
+    if (Array.isArray(p) && Array.isArray(q)) return p.length === q.length && p.every((v, i) => close(v, q[i], null));
+    if (p && q && typeof p === 'object' && typeof q === 'object' && !Array.isArray(p) && !Array.isArray(q)) {
+      const kp = Object.keys(p), kq = Object.keys(q);
+      return kp.length === kq.length && kp.every((k, i) => k === kq[i] && close((p as Record<string, unknown>)[k], (q as Record<string, unknown>)[k], k));
+    }
+    return p === q;
+  };
+  return close(x, y, null);
+}
+
 /**
  * Each step where `arm` differs from the reference, in step order: exit code, then the first differing line. The
- * PostgreSQL arm's search and query steps are compared without POSTGRES_UNCOMPARED_FIELD.
+ * PostgreSQL arm's search and query steps are compared without POSTGRES_UNCOMPARED_FIELD. With `numberTolerance`, a
+ * JSON output that differs only in score fields within that tolerance (closeJson) counts as equal.
  */
-function differences(reference: ArmResult, other: ArmResult, arm: Arm): string[] {
+function differences(reference: ArmResult, other: ArmResult, arm: Arm, numberTolerance?: number): string[] {
   const out: string[] = [];
   for (const [name, ref] of reference.steps) {
     const view = (text: string) => (arm === 'postgres' && isSearchStep(name) ? withoutField(text, POSTGRES_UNCOMPARED_FIELD) : text);
     const got = other.steps.get(name);
     if (!got) { out.push(`${name}: did not run (an earlier step stopped the arm)`); continue; }
     if (got.code !== ref.code) { out.push(`${name}: exit ${got.code}, PGLite exit ${ref.code}: ${got.err.replace(/\s+/g, ' ').slice(0, 500)}`); continue; }
-    if (view(got.out) !== view(ref.out)) {
+    if (view(got.out) !== view(ref.out) && !(numberTolerance !== undefined && closeJson(view(ref.out), view(got.out), numberTolerance))) {
       const a = view(ref.out).split('\n');
       const b = view(got.out).split('\n');
       const i = a.findIndex((line, n) => line !== b[n]);
@@ -364,6 +396,159 @@ describe('a brain from a plain gbrain init answers the first-day commands the sa
       }
       expect(results.pglite).toBeDefined();
       expect(differences(results.pglite!, results[arm]!, arm)).toEqual([]);
+    }, 600_000);
+  }
+});
+
+/**
+ * The second source, a git folder: an edited copy of the corpus's notes/bicycle (a twin: most words shared, so an
+ * unscoped read picks the fresher synced copy), an unrelated page that only shares the slug notes/tides (it stays on
+ * the default source), and a page of its own.
+ */
+const SECOND_SOURCE = 'field-notes';
+const SECOND_PAGES: Record<string, string> = {
+  'notes/bicycle.md': '---\ntype: note\ntitle: Bicycle chain care\n---\nClean the bicycle chain with a rag, then oil each link. A dry chain wears the gears fast. Wipe off extra oil so dust does not stick. Tip from [[people/alice-example]].\n',
+  'notes/tides.md': '---\ntype: note\ntitle: Spring tides\n---\nSpring tides follow the full moon and the new moon. The tide range is widest then.\n',
+  'notes/kayak.md': '---\ntype: note\ntitle: Kayak launch\n---\nLaunch the kayak at slack water, when the current is calm. Paddle close to the shore.\n',
+};
+const KAYAK_EDIT = '---\ntype: note\ntitle: Kayak launch\n---\nLaunch the kayak at slack water, when the current is calm. Paddle close to the shore. Wear a spray skirt in wind.\n';
+
+/**
+ * Git in the fixture folder with only PATH from this process and no system or global config, so no GIT_DIR,
+ * template, hook or default-branch setting of the host can reach it. A fixed author and date give every arm the same
+ * commit ids.
+ */
+function git(dir: string, args: string[], date = '2026-01-02T03:04:05Z'): void {
+  const env = { PATH: process.env.PATH ?? '', HOME: dir, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null', GIT_AUTHOR_DATE: date, GIT_COMMITTER_DATE: date };
+  const r = spawnSync('git', ['-c', 'user.email=e2e@example.com', '-c', 'user.name=e2e', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=/dev/null', ...args], { cwd: dir, env, encoding: 'utf8' });
+  if (r.status !== 0) throw new Error(`git ${args.join(' ')} failed in ${dir}: ${r.stderr}`);
+}
+
+function commitAll(dir: string, date: string): void {
+  git(dir, ['add', '-A'], date);
+  git(dir, ['commit', '-q', '-m', `notes at ${date}`], date);
+}
+
+function secondSourceFolder(home: string): string {
+  const dir = join(home, SECOND_SOURCE);
+  for (const [path, body] of Object.entries(SECOND_PAGES)) {
+    mkdirSync(join(dir, path, '..'), { recursive: true });
+    writeFileSync(join(dir, path), body);
+  }
+  git(dir, ['init', '-q', '--template=', '-b', 'main']);
+  commitAll(dir, '2026-01-02T03:04:05Z');
+  return dir;
+}
+
+// A query both bicycle copies match by keyword and by meaning, so both are in the pool and the twin collapse decides.
+const TWIN_QUERY = 'bicycle chain oil';
+
+/** The second case's CLI steps after init, import and embed. `<second>` is the second source's folder. */
+const MULTI_SOURCE_STEPS: Array<{ name: string; args: string[]; timeoutMs?: number; before?: (dir: string) => void }> = [
+  { name: 'sources add', args: ['sources', 'add', SECOND_SOURCE, '--path', '<second>', '--json'] },
+  { name: 'sources list (second source empty)', args: ['sources', 'list', '--json'] },
+  { name: 'get (second source empty)', args: ['get', 'notes/bicycle'] },
+  { name: 'search keyword (second source empty)', args: ['search', 'chain', '--match', 'keyword', '--json'] },
+  { name: 'query hybrid (second source empty)', args: ['query', KEYWORD_QUERY, '--no-expand', '--json'] },
+  { name: 'sync second source', args: ['sync', '--source', SECOND_SOURCE, '--no-pull', '--no-embed', '--workers', '1'], timeoutMs: 120_000 },
+  { name: 'embed --stale (two sources)', args: ['embed', '--stale'], timeoutMs: 120_000 },
+  { name: 'sources list (two sources)', args: ['sources', 'list', '--json'] },
+  { name: 'get twin (fresher synced copy)', args: ['get', 'notes/bicycle'] },
+  { name: 'get twin pinned to default', args: ['get', 'notes/bicycle', '--source', 'default'] },
+  { name: 'get unrelated same slug', args: ['get', 'notes/tides'] },
+  { name: 'get second-source page', args: ['get', 'notes/kayak'] },
+  { name: 'search keyword (two sources)', args: ['search', 'chain', '--match', 'keyword', '--json'] },
+  { name: 'search keyword unrelated same slug', args: ['search', 'tide', '--match', 'keyword', '--json'] },
+  { name: 'search hybrid twin', args: ['search', TWIN_QUERY, '--match', 'hybrid', '--json'] },
+  { name: 'query twin by meaning', args: ['query', 'wipe the oil off a bicycle chain', '--no-expand', '--json'] },
+  { name: 'query hybrid twin', args: ['query', TWIN_QUERY, '--no-expand', '--json'] },
+  { name: 'query hybrid second-source page', args: ['query', 'when to launch a kayak', '--no-expand', '--json'] },
+  { name: 'sync second source after a new commit', args: ['sync', '--source', SECOND_SOURCE, '--no-pull', '--no-embed', '--workers', '1'], timeoutMs: 120_000,
+    before: dir => { writeFileSync(join(dir, 'notes/kayak.md'), KAYAK_EDIT); commitAll(dir, '2026-01-03T03:04:05Z'); } },
+  { name: 'get second-source page after the new commit', args: ['get', 'notes/kayak'] },
+];
+
+/**
+ * The multi-source case compares score fields (SCORE_FIELDS) within 1e-5 rather than as six-decimal text. Its fused
+ * hybrid scores (for example 0.8224745) land on a sixth-decimal rounding edge, so float32 and float64 print different
+ * last digits.
+ */
+const MULTI_SOURCE_TOLERANCE = 1e-5;
+
+/**
+ * The named syncs run with `--workers 1`. A full sync otherwise imports serially on PGLite (one connection) and with 4
+ * workers on PostgreSQL and Rust (src/commands/sync/full.ts, autoConcurrency): the progress lines then differ, and the
+ * parallel import gives the new pages their serial ids in no fixed order, which reorders rows whose scores tie.
+ */
+async function runMultiSourceArm(arm: Arm): Promise<ArmResult> {
+  const home = mkdtempSync(join(scratch, `${arm}-sources-`));
+  mkdirSync(join(home, 'tmp'));
+  const steps = new Map<string, StepResult>();
+  const { args, target: url } = await initArgs(arm);
+  const target = url ?? join(home, '.gbrain', arm === 'rust' ? 'brain.rust' : 'brain.pglite');
+  const record = (name: string, r: StepResult) => steps.set(name, r);
+  const setup: Array<{ name: string; args: string[] }> = [
+    { name: 'init', args }, { name: 'import', args: ['import', corpus, '--json'] }, { name: 'embed --stale', args: ['embed', '--stale'] },
+  ];
+  for (const step of setup) {
+    const r = await gbrain(home, step.args, 120_000);
+    record(step.name, { code: r.code, out: normalised(r.stdout, home, target), err: r.code === 0 ? '' : r.stderr.slice(-800) });
+    if (r.code !== 0) return { steps };
+  }
+  const dir = secondSourceFolder(home);
+  for (const step of MULTI_SOURCE_STEPS) {
+    step.before?.(dir);
+    const r = await gbrain(home, step.args.map(a => (a === '<second>' ? dir : a)), step.timeoutMs);
+    record(step.name, { code: r.code, out: normalised(r.stdout, home, target), err: r.code === 0 ? '' : r.stderr.slice(-800) });
+  }
+  if (process.env.GBRAIN_TEST_E2E_DUMP) mkdirSync(process.env.GBRAIN_TEST_E2E_DUMP, { recursive: true });
+  if (process.env.GBRAIN_TEST_E2E_DUMP) writeFileSync(join(process.env.GBRAIN_TEST_E2E_DUMP, `${arm}-sources.json`), JSON.stringify(Object.fromEntries(steps), null, 1));
+  return { steps };
+}
+
+describe('a fresh gbrain init brain with a second source answers unscoped reads and named syncs the same on every engine', () => {
+  const results: Partial<Record<Arm, ArmResult>> = {};
+
+  for (const { arm, skip } of ARMS) {
+    test.skipIf(skip)(`${arm}: sources add, unscoped get, search and query, sync --source, then the same reads over two sources`, async () => {
+      results[arm] = await runMultiSourceArm(arm);
+      if (arm === 'pglite') {
+        // The reference must succeed at every step, and its reads must show the second source's pages.
+        const steps = results.pglite!.steps;
+        const failed = [...steps].filter(([, r]) => r.code !== 0).map(([name, r]) => `${name}: exit ${r.code}: ${r.err.slice(0, 400)}`);
+        expect(failed).toEqual([]);
+        expect(steps.size).toBe(3 + MULTI_SOURCE_STEPS.length);
+        type Row = { slug: string; source_id: string };
+        const rows = (name: string) => JSON.parse(steps.get(name)!.out) as Row[];
+        const pageCounts = (name: string) => Object.fromEntries((JSON.parse(steps.get(name)!.out) as { sources: Array<{ id: string; page_count: number }> }).sources.map(r => [r.id, r.page_count]));
+        expect(pageCounts('sources list (second source empty)')).toEqual({ default: 7, [SECOND_SOURCE]: 0 });
+        expect(pageCounts('sources list (two sources)')).toEqual({ default: 7, [SECOND_SOURCE]: 3 });
+        expect(rows('search keyword (second source empty)').map(r => [r.slug, r.source_id])).toEqual([['notes/bicycle', 'default']]);
+        expect(rows('query hybrid (second source empty)').every(r => r.source_id === 'default')).toBe(true);
+        expect(rows('query hybrid (second source empty)')[0]?.slug).toBe('notes/tides');
+        expect(rows('search keyword unrelated same slug').filter(r => r.slug === 'notes/tides').map(r => r.source_id).sort()).toEqual(['default', SECOND_SOURCE]);
+        expect(steps.get('sync second source')!.out).toContain('First sync complete.');
+        // The second named sync takes the incremental path: one modified file, nothing re-imported in full.
+        expect(steps.get('sync second source after a new commit')!.out).toContain('+0 added, ~1 modified, -0 soft-deleted');
+        expect(steps.get('sync second source after a new commit')!.out).not.toContain('Running full import');
+        expect(steps.get('get second-source page')!.out).toContain('Launch the kayak at slack water');
+        expect(steps.get('get (second source empty)')!.out).not.toContain('Wipe off extra oil');
+        expect(steps.get('get twin (fresher synced copy)')!.out).toContain('Wipe off extra oil');
+        expect(steps.get('get twin pinned to default')!.out).not.toContain('Wipe off extra oil');
+        expect(steps.get('get unrelated same slug')!.out).toContain('Check the tide table');
+        expect(steps.get('get second-source page after the new commit')!.out).toContain('Wear a spray skirt in wind');
+        expect(closeJson('[{"score":0.456435,"slug":"x"}]', '[{"score":0.456436,"slug":"x"}]', MULTI_SOURCE_TOLERANCE)).toBe(true);
+        expect(closeJson('[{"score":0.4564,"slug":"x"}]', '[{"score":0.4565,"slug":"x"}]', MULTI_SOURCE_TOLERANCE)).toBe(false);
+        expect(closeJson('{"score":1,"cosine":2}', '{"cosine":2,"score":1}', MULTI_SOURCE_TOLERANCE)).toBe(false);
+        expect(closeJson('{"page_count":7}', '{"page_count":8}', MULTI_SOURCE_TOLERANCE)).toBe(false);
+        expect(closeJson('{"page_count":7}', '{"page_count":7.000001}', MULTI_SOURCE_TOLERANCE)).toBe(false);
+        expect(closeJson('{"a":[0.5]}', '{"a":[0.500001]}', MULTI_SOURCE_TOLERANCE)).toBe(false);
+        const twin = JSON.parse(steps.get('query hybrid twin')!.out) as Array<{ slug: string; source_id: string; collapsed?: Array<{ source_id: string; reason: string }> }>;
+        expect(twin.filter(r => r.slug === 'notes/bicycle').map(r => [r.source_id, r.collapsed])).toEqual([[SECOND_SOURCE, [expect.objectContaining({ source_id: 'default', reason: 'twin' })]]]);
+        return;
+      }
+      expect(results.pglite).toBeDefined();
+      expect(differences(results.pglite!, results[arm]!, arm, MULTI_SOURCE_TOLERANCE)).toEqual([]);
     }, 600_000);
   }
 });
