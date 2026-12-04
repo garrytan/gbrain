@@ -279,6 +279,10 @@ export const OWNER_IPC_REMOTE_DENY: Readonly<Record<string, string>> = {
   getTakeEmbeddings: 'the embeddings of any take id the client names, with no page binding; no remote operation reads them',
   resolveSlugWithAliasDetailed: 'resolves any slug or alias, private pages included unless the client asks otherwise; no remote operation reads it',
   searchKeywordChunks: 'a chunk keyword search whose privacy and sources come from the client; only the shadow compare names it, and no remote operation reads it',
+  // Merge-3 sync (rust-engine/main fe18a2aa3c): typed reads main added that a remote operation reaches, with no page-policy predicate.
+  // Each stays refused for a remote caller until a server guard narrows it to what the caller may read.
+  listFactQuotedPageMatches: 'the id, source, slug and type of every quoted page any fact id the client names was taken from, private pages of other callers included, with no page-policy predicate (it replaced the fact-id-only listFactsFromQuotedPages in remote recall quoting)',
+  readVersionHistoryPageRows: 'the source and deleted flag of any page id the client names, private pages of other callers included; the source scope narrows only the slug match, and no page-policy predicate applies (a remote get_versions reaches it)',
 };
 
 /**
