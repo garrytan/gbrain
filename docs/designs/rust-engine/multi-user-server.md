@@ -543,6 +543,27 @@ waiting, duplicate-while-waiting and deadline-while-waiting tests. No test of th
 busy and extra-key running tests and the duplicate-id test fail (7 pass 3 fail). Mutations (rust-env): dropping the busy return fails
 three tests (7 pass 3 fail); dropping the `callOpen` check fails the duplicate-id test (9 pass 1 fail).
 
+**Review round 5 of the S5 merge (2026-12-03).** The fifth review found two faults in the preparation queue that ordinary calls share
+(not only whole reads). Both are fixed inside served/session.ts and served/session-calls.ts.
+(1) G12: a call frame is checked for a reused id when it arrives, not only when it is prepared. A frame whose id a dispatched call, a call
+being prepared, a transaction call or a frame already waiting in the queue owns is refused `duplicate_id` at once and never queued. Before,
+the owner of the id could reply while an earlier call held the queue, and the waiting frame then passed the preparation-time check and
+produced a second result under the freed id. The preparation-time check stays.
+(2) G13: each call frame gets its cancel state (an `AbortController` in `queued`) when it arrives, and it is the controller later used
+for `preparing`. A cancel frame or the close of the connection aborts a frame that is still waiting, and preparation returns before it
+touches the request table, so the frame never runs and never replies (a cancel of a frame being prepared already sent no reply). Before,
+a cancel that arrived while a frame waited behind another call was lost and the frame ran afterwards.
+Tests (test/rust-served-whole-read-retry.serial.test.ts, 13 pass, deterministic: the queue is held by a read that waits for a commit
+position the test's injected position reader never reaches, and the test waits for the owner's first position read before it sends the
+next frame): a dispatched call's id reused behind a held queue, a queued frame's id reused, and a cancelled queued frame that never runs
+or replies. The first and third are red on the round 4 head (the first hangs, since the duplicate is not answered until the queue
+clears, so it fails at the test peer's 8 s bound; the third fails on its assertions: the frame ran once and answered). Mutations (rust-env):
+removing the arrival check fails 2 tests (11 pass 2 fail); removing the queued-frame ownership part fails 1 (12 pass 1 fail); removing
+the cancel's abort of a queued frame fails 1 (11 pass 1 fail). Not caught: the abort of queued frames when the connection closes, the
+`aborted || closed` check at the top of preparation, and the one before the request table, each on its own and the last two together.
+They back each other up and the existing abort check before dispatch (which runs after request-table admission), so what they add is
+that a cancelled frame does not take or drop a request record; no test pins that.
+
 **The one whole read.** `run_doctor` is an admin-scope read. Its checks read hundreds of engine members, most of them off
 `OWNER_IPC_REMOTE_READS`, so a client that ran it itself reported many checks as "could not run". It crosses whole: the
 brain server runs the doctor handler as the owner (`ctx.remote` true), under the caller's grant as a narrowing claim, and
