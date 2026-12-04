@@ -7,7 +7,7 @@
 import { afterAll, describe, expect, test } from 'bun:test';
 import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { load as loadYaml } from 'js-yaml';
 import {
   assertCitedSearchHit,
@@ -171,6 +171,7 @@ describe('renderQuickstartCommand and clean env', () => {
     expect(() => assertKeylessEnv(env)).not.toThrow();
     expect(env.HOME).toBe('/tmp/clean-home');
     expect(env.GBRAIN_HOME).toBe('/tmp/clean-home');
+    expect(env.GBRAIN_SKIP_STARTUP_HOOKS).toBe('1');
     expect(env.OPENAI_API_KEY).toBeUndefined();
     expect(env.ANTHROPIC_API_KEY).toBeUndefined();
 
@@ -281,6 +282,20 @@ describe('assertTypedGraphEdge (fail-closed)', () => {
       jsonStdout: json,
       importedSlugs,
       targetSlug: 'companies/acme',
+    });
+    expect(edge.from_slug).toBe('people/alice');
+    expect(edge.to_slug).toBe('companies/acme');
+    expect(edge.link_type).toBe('works_at');
+  });
+
+  test('supports outgoing direction for gbrain links commands', () => {
+    const json = JSON.stringify([typedEdge]);
+    const edge = assertTypedGraphEdge({
+      literalStdout: json,
+      jsonStdout: json,
+      importedSlugs,
+      targetSlug: 'people/alice',
+      direction: 'out',
     });
     expect(edge.from_slug).toBe('people/alice');
     expect(edge.to_slug).toBe('companies/acme');
@@ -445,6 +460,17 @@ describe('runReadmeQuickstart end-to-end smoke (stubbed CLI)', () => {
         log: () => {},
       }),
     ).rejects.toThrow(/Expected at least one typed graph edge/);
+  });
+
+  test('resolves a relative cliExecutable path before executing in isolated workDir', async () => {
+    const absStub = makeStubCli('pass');
+    const relStub = relative(process.cwd(), absStub);
+    const result = await runReadmeQuickstart({
+      repoRoot: ROOT,
+      cliExecutable: relStub,
+      log: () => {},
+    });
+    expect(result.typedEdge.link_type).toBe('works_at');
   });
 
   test('fails closed when a quick-start command exits non-zero', async () => {

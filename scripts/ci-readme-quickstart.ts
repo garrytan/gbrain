@@ -469,6 +469,7 @@ export function buildCleanEnv(opts: {
   return {
     HOME: opts.cleanHome,
     GBRAIN_HOME: opts.cleanHome,
+    GBRAIN_SKIP_STARTUP_HOOKS: '1',
     PATH: dedupedPath,
     TMPDIR: opts.tmpDir,
     TERM: 'dumb',
@@ -634,8 +635,9 @@ export function assertTypedGraphEdge(opts: {
   jsonStdout: string;
   importedSlugs: ReadonlySet<string>;
   targetSlug: string;
+  direction?: 'in' | 'out';
 }): TypedGraphEdge {
-  const { literalStdout, jsonStdout, importedSlugs, targetSlug } = opts;
+  const { literalStdout, jsonStdout, importedSlugs, targetSlug, direction = 'in' } = opts;
   if (!literalStdout.trim()) {
     throw new Error(`Literal README backlinks command for "${targetSlug}" produced empty stdout.`);
   }
@@ -660,8 +662,11 @@ export function assertTypedGraphEdge(opts: {
     const linkType = typeof edge.link_type === 'string' ? edge.link_type.trim() : '';
     const linkSource = typeof edge.link_source === 'string' ? edge.link_source.trim() : 'unknown';
     const context = typeof edge.context === 'string' ? edge.context.trim() : '';
-    if (!importedSlugs.has(fromSlug)) continue;
-    if (toSlug !== targetSlug) continue;
+    const matchesEndpoints =
+      direction === 'out'
+        ? fromSlug === targetSlug && importedSlugs.has(toSlug)
+        : importedSlugs.has(fromSlug) && toSlug === targetSlug;
+    if (!matchesEndpoints) continue;
     if (UNTYPED_LINK_TYPES.has(linkType.toLowerCase())) continue;
     if (!context) continue;
     typedEdges.push({
@@ -678,16 +683,17 @@ export function assertTypedGraphEdge(opts: {
       .map((e) => `${String(e?.from_slug)} --[${String(e?.link_type)}]--> ${String(e?.to_slug)} (${String(e?.link_source)})`)
       .join('; ');
     throw new Error(
-      `Expected at least one typed graph edge targeting "${targetSlug}" (not untyped mentions). Observed edges: [${summary}]`,
+      `Expected at least one typed graph edge ${direction === 'out' ? 'from' : 'targeting'} "${targetSlug}" (not untyped mentions). Observed edges: [${summary}]`,
     );
   }
 
-  const surfacedInLiteral = typedEdges.find(
-    (edge) => literalStdout.includes(edge.from_slug) && literalStdout.includes(edge.link_type),
-  );
+  const surfacedInLiteral = typedEdges.find((edge) => {
+    const peerSlug = direction === 'out' ? edge.to_slug : edge.from_slug;
+    return literalStdout.includes(peerSlug) && literalStdout.includes(edge.link_type);
+  });
   if (!surfacedInLiteral) {
     throw new Error(
-      `Literal README backlinks output did not include a typed edge's source slug and link_type (${typedEdges.map((e) => `${e.from_slug}:${e.link_type}`).join(', ')}).`,
+      `Literal README graph output did not include a typed edge's peer slug and link_type (${typedEdges.map((e) => `${e.from_slug}->${e.to_slug}:${e.link_type}`).join(', ')}).`,
     );
   }
 
@@ -754,8 +760,9 @@ export async function runReadmeQuickstart(opts: QuickstartRunOptions = {}): Prom
     mkdirSync(binDir, { recursive: true });
 
     const shimPath = join(binDir, 'gbrain');
-    const shimBody = opts.cliExecutable
-      ? `#!/bin/sh\nexec ${shellQuote(opts.cliExecutable)} "$@"\n`
+    const resolvedCli = opts.cliExecutable ? resolve(opts.cliExecutable) : null;
+    const shimBody = resolvedCli
+      ? `#!/bin/sh\nexec ${shellQuote(resolvedCli)} "$@"\n`
       : `#!/bin/sh\nexec ${shellQuote(process.execPath)} ${shellQuote(join(repoRoot, 'src', 'cli.ts'))} "$@"\n`;
     writeFileSync(shimPath, shimBody, 'utf8');
     chmodSync(shimPath, 0o755);
@@ -814,11 +821,13 @@ export async function runReadmeQuickstart(opts: QuickstartRunOptions = {}): Prom
         const jsonStdout = hasJsonFlag
           ? res.stdout
           : runShellCommand(`${codeWithoutComment} --json`, { cwd: workDir, env: cleanEnv, timeoutMs }).stdout;
+        const direction = /^gbrain\s+links\b/.test(codeWithoutComment) ? 'out' : 'in';
         typedEdge = assertTypedGraphEdge({
           literalStdout: res.stdout,
           jsonStdout,
           importedSlugs,
           targetSlug: spec.targetSlug,
+          direction,
         });
       }
     }
