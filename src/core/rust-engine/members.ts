@@ -62,6 +62,8 @@ export const RUST_ENGINE_MEMBERS = {
   getPage: 'pages',
   readPageSnapshot: 'pages',
   readPageSnapshotsBatch: 'pages',
+  readPageTwinCandidates: 'pages',
+  readPageTwinMeta: 'pages',
   putPage: 'pages',
   findDuplicatePage: 'pages',
   findDuplicatePages: 'pages',

@@ -48,6 +48,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readDecideState', 'readEmbeddingStateCounts', 'readEntityOpenLoops', 'readFieldUsageSamples',
   'readGuestSourceRow', 'readIgnoredPrivacyLabelPages', 'readLivePageFrontmatter', 'readLocalWriterRow',
   'readManagedModeRows', 'readManifest', 'readOldestWaitingAge', 'readPageSnapshot', 'readPageSnapshotsBatch',
+  'readPageTwinCandidates', 'readPageTwinMeta',
   'readPersistenceBrainId', 'readProposalReviewRates', 'readQueueDivergence', 'readQueueHealthSignals',
   'readSegmentDerivations', 'readSegmentTexts', 'readSourceIncarnation', 'readSourceRow', 'readTransactionSettings',
   'readWedgeSignals', 'readWriterAdminState', 'relationalChainHop', 'relationalFanout', 'resolveAliases',
