@@ -73,8 +73,8 @@ async function registrationGrant(engine: BrainEngine, params: Record<string, unk
     'Pass --source-ids as a comma-separated list of active source ids, or omit it to grant every source; "*" cannot be combined with ids.',
     sourcesListFix('Lists the active source ids a grant can name, read-only.'));
   if (!sourceIds.includes('*')) {
-    const rows = await engine.executeRaw<{ id: string }>('SELECT id FROM sources WHERE id=ANY($1::text[]) AND NOT archived', [sourceIds]);
-    const missing = sourceIds.filter(id => !rows.some(row => row.id === id));
+    const active = new Set((await engine.listActiveSourceConfigs()).map(row => row.id));
+    const missing = sourceIds.filter(id => !active.has(id));
     if (missing.length) throw invalid('Every source_ids entry must name an active source.',
       `${missing.join(', ')} ${missing.length === 1 ? 'is' : 'are'} not an active source on this brain: drop ${missing.length === 1 ? 'it' : 'them'} from --source-ids, or add or restore the source first.`,
       sourcesListFix('Lists the active source ids a grant can name, read-only.'));
@@ -409,8 +409,7 @@ export async function runPersistenceAdministration(engine: BrainEngine, operatio
       'Pass --limit as an integer from 1 to 1000, e.g. gbrain auth local-writer list --limit 100.');
     const before = params.before === undefined ? null : uuid(params.before, 'A valid local writer UUID is required.',
       'Pass --before with the next value the previous gbrain auth local-writer list page printed (a writer UUID).', writerListFix);
-    const rows = await engine.executeRaw<{ id: string }>(`SELECT id,lane,grant_ceiling,revoked_at,created_at FROM persistence_local_writers
-      WHERE ($1::uuid IS NULL OR id<$1::uuid) ORDER BY id DESC LIMIT $2`, [before, limit + 1]);
+    const rows = await engine.listLocalWriters({ before, limit: limit + 1 });
     return { writers: rows.slice(0, limit), next: rows.length > limit ? rows[limit - 1].id : null };
   }
   if (operation === 'local_writer_register') {
@@ -425,7 +424,8 @@ export async function runPersistenceAdministration(engine: BrainEngine, operatio
       try { existing = await readLocalWriter(engine, params.lane); }
       catch (error) { if (!(error instanceof OperationError && error.code === 'writer_registration_required')) throw error; }
       if (existing) {
-        const [row] = await engine.executeRaw<{ grant_ceiling: LocalGrant }>('SELECT grant_ceiling FROM persistence_local_writers WHERE id=$1::uuid', [existing.id]);
+        // readLocalWriter verified this row just above (registrations are revoked, never deleted).
+        const row = (await engine.readLocalWriterRow(existing.id))!;
         const sameSet = (a: string[] | null, b: string[] | null) => a === null || b === null ? a === b : JSON.stringify([...a].sort()) === JSON.stringify([...b].sort());
         if (!sameSet(row.grant_ceiling.sourceIds, grant.sourceIds) || !sameSet(row.grant_ceiling.scopes, grant.scopes)
           || !sameSet(row.grant_ceiling.operations, grant.operations) || !sameSet(row.grant_ceiling.slugPrefixes, grant.slugPrefixes)) {
