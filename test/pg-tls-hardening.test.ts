@@ -41,6 +41,7 @@ type AuthMode =
     };
 
 interface ServerLog {
+  sslRequests: number;
   negotiatedTlsProtocol: string | null;
   startupParams: Record<string, string>;
   clientAuthMessages: Buffer[];
@@ -206,6 +207,7 @@ async function startFakePgServer(opts: {
   const expectedPass = opts.password ?? 'test-fixture-value';
   const expectedUser = opts.user ?? 'alice';
   const log: ServerLog = {
+    sslRequests: 0,
     negotiatedTlsProtocol: null,
     startupParams: {},
     clientAuthMessages: [],
@@ -253,6 +255,7 @@ async function startFakePgServer(opts: {
             const frame = buf.subarray(0, len);
             buf = buf.subarray(len);
             if (code === 80877103) {
+              log.sslRequests++;
               // SSLRequest
               if (tlsCtx) {
                 sock.write(Buffer.from('S'));
@@ -477,9 +480,43 @@ describe('GST-5004: verify-full, verify-ca, and sslrootcert', () => {
     }
   });
 
-  test('rejects invalid sslrootcert PEM and conflicting sslrootcert=system + sslmode=require', () => {
+  test('rejects invalid sslrootcert PEM, sslrootcert=system with weaker modes including verify-ca, and unsupported security options', () => {
     expect(() => postgres(`postgres://alice@127.0.0.1:5432/db?sslrootcert=${encodeURIComponent(badPemPath)}`)).toThrow(/PEM certificate/);
     expect(() => postgres('postgres://alice@127.0.0.1:5432/db?sslmode=require&sslrootcert=system')).toThrow(/verify-full/);
+    expect(() => postgres('postgres://alice@127.0.0.1:5432/db?sslmode=verify-ca&sslrootcert=system')).toThrow(/verify-full/);
+    expect(() => postgres('postgres://alice@127.0.0.1:5432/db?require_auth=scram-sha-256')).toThrow(/require_auth/);
+    expect(() => postgres('postgres://alice@127.0.0.1:5432/db?sslcrl=/tmp/crl.pem')).toThrow(/sslcrl/);
+    expect(() => postgres('postgres://alice@127.0.0.1:5432/db?ssl_max_protocol_version=TLSv1.3')).toThrow(/ssl_max_protocol_version/);
+    expect(() => postgres('postgres://alice@127.0.0.1:5432/db?sslcert=/tmp/c.pem')).toThrow(/sslcert/);
+    expect(() => postgres('postgres://alice@127.0.0.1:5432/db?sslkey=/tmp/k.pem')).toThrow(/sslkey/);
+  });
+
+  test('multi-host fails over from a TLS-refusing host to a TLS 1.3 host and stops boundedly when all hosts refuse TLS', async () => {
+    const plain1 = await startFakePgServer({ tls: null, auth: { kind: 'trust' } });
+    const plain2 = await startFakePgServer({ tls: null, auth: { kind: 'trust' } });
+    const tlsSrv = await startFakePgServer({
+      tls: { bundle: certs.rsa256! },
+      auth: { kind: 'scram', mechanisms: ['SCRAM-SHA-256-PLUS', 'SCRAM-SHA-256'] },
+    });
+    try {
+      const failoverUrl = `postgres://alice@127.0.0.1:${plain1.port},127.0.0.1:${tlsSrv.port}/db?sslmode=verify-full&sslrootcert=${encodeURIComponent(caCertPath)}`;
+      const okSql = postgres(failoverUrl, { max: 1, fetch_types: false, prepare: false, connect_timeout: 5, password: 'test-fixture-value' });
+      try {
+        const rows = await okSql.unsafe('SELECT 1');
+        expect(rows.length).toBe(1);
+        expect(plain1.log.sslRequests).toBe(1);
+        expect(tlsSrv.log.negotiatedTlsProtocol).toBe('TLSv1.3');
+      } finally { await okSql.end({ timeout: 1 }).catch(() => {}); }
+
+      const allPlainUrl = `postgres://alice@127.0.0.1:${plain1.port},127.0.0.1:${plain2.port}/db?sslmode=verify-full&sslrootcert=${encodeURIComponent(caCertPath)}`;
+      const failSql = postgres(allPlainUrl, { max: 1, fetch_types: false, prepare: false, connect_timeout: 5, password: 'test-fixture-value' });
+      let err: unknown;
+      try { await failSql.unsafe('SELECT 1'); } catch (e) { err = e; } finally { await failSql.end({ timeout: 1 }).catch(() => {}); }
+      expect((err as { code?: string })?.code).toBe('SSL_REFUSED');
+      expect(plain2.log.sslRequests).toBe(1);
+    } finally {
+      await Promise.all([plain1.close(), plain2.close(), tlsSrv.close()]);
+    }
   });
 });
 

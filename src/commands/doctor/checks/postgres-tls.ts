@@ -49,18 +49,26 @@ export function postgresTlsCheck(
   const { source, mode, caSource, minVersion, channelBinding, allowMd5Auth } = resolvePgTls(url, {}, env);
   const serverView = session ? { server_reports_ssl: session.ssl, server_ssl_version: session.version } : {};
   const policyDetails = { ca_source: caSource, min_tls_version: minVersion, channel_binding: channelBinding, allow_md5_auth: allowMd5Auth };
-  const optedOut = mode === 'disable' && source !== 'env';
+  const optedOut = mode === 'disable';
   const prefer = mode === 'prefer';
   if (optedOut || (prefer && (preferAnswer === 'N' || session?.ssl === false))) {
+    const envDisabled = optedOut && source === 'env';
     return {
       name: 'postgres_tls', status: 'warn',
-      message: optedOut
-        ? 'Connected to a non-local Postgres host without TLS (sslmode=disable in the database URL): the password and page contents cross the network in plaintext. Turn TLS on at the server and use sslmode=require or sslmode=verify-full.'
-        : preferAnswer === 'N'
-          ? 'sslmode=prefer fell back to plaintext: the non-local Postgres server does not offer TLS, so the password and page contents cross the network unencrypted. Turn TLS on at the server and use sslmode=require, which refuses to fall back.'
-          : 'sslmode=prefer may have fallen back to plaintext: the server reports this session unencrypted, and prefer lets the driver connect without TLS whenever a server does not offer it. Use sslmode=require, which refuses to fall back.',
+      message: envDisabled
+        ? 'Connected to a non-local Postgres host without TLS (PGSSLMODE=disable in the environment): the password and page contents cross the network in plaintext. Unset PGSSLMODE (or set PGSSLMODE=verify-full) and turn TLS on at the server.'
+        : optedOut
+          ? 'Connected to a non-local Postgres host without TLS (sslmode=disable in the database URL): the password and page contents cross the network in plaintext. Turn TLS on at the server and use sslmode=require or sslmode=verify-full.'
+          : preferAnswer === 'N'
+            ? 'sslmode=prefer fell back to plaintext: the non-local Postgres server does not offer TLS, so the password and page contents cross the network unencrypted. Turn TLS on at the server and use sslmode=require, which refuses to fall back.'
+            : 'sslmode=prefer may have fallen back to plaintext: the server reports this session unencrypted, and prefer lets the driver connect without TLS whenever a server does not offer it. Use sslmode=require, which refuses to fall back.',
       details: { client_tls: optedOut || preferAnswer === 'N' ? false : null, sslmode: mode, ...policyDetails, ...serverView },
-      fix: TLS_FIX,
+      fix: envDisabled
+        ? {
+            ...TLS_FIX,
+            user_message: 'This brain talks to a database server that is not on this machine without encryption because PGSSLMODE=disable is set in the environment, so the password and page contents cross the network in plaintext. Unset PGSSLMODE (or set PGSSLMODE=verify-full) and turn TLS on at the server.',
+          }
+        : TLS_FIX,
     };
   }
   if (prefer && preferAnswer !== 'S' && !session?.ssl) return null;

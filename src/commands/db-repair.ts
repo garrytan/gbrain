@@ -53,7 +53,7 @@ import { getCliOptions } from '../core/cli-options.ts';
 import { connectWithRetry } from '../core/db.ts';
 import { createEngine } from '../core/engine-factory.ts';
 import { deriveSessionPoolerUrl } from '../core/connection-manager.ts';
-import { isPublicCaCloudPgHost, isSupabasePgHost, pgConnectHosts } from '../core/pg-tls.ts';
+import { isPublicCaCloudPgHost, isSupabasePgHost, pgConnectHosts, resolvePgTls } from '../core/pg-tls.ts';
 import { isProcessAlive } from '../core/pglite-lock.ts';
 import { redactPgUrl } from '../core/url-redact.ts';
 import {
@@ -369,7 +369,31 @@ function tierOf(reason: PgAccessReason): 'auto' | 'rewrite' | 'manual' {
   }
 }
 
-function appendSslmode(url: string): string {
+const TLS_MODE_STRENGTH: Record<string, number> = {
+  disable: 0,
+  'driver-default': 0,
+  allow: 1,
+  prefer: 2,
+  require: 3,
+  'verify-ca': 4,
+  'verify-full': 5,
+  custom: 5,
+};
+
+function appendSslmode(url: string, env: Record<string, string | undefined> = process.env): string | null {
+  let before;
+  try {
+    before = resolvePgTls(url, {}, env);
+  } catch {
+    return null;
+  }
+  const beforeRank = TLS_MODE_STRENGTH[before.mode] ?? 0;
+  if (before.source !== 'default' && beforeRank >= TLS_MODE_STRENGTH['verify-ca']) return null;
+  const hosts = pgConnectHosts(url, {}, env);
+  const targetMode = hosts.length > 0 && hosts.every(h => isSupabasePgHost(h) || isPublicCaCloudPgHost(h)) ? 'verify-full' : 'require';
+  const targetRank = TLS_MODE_STRENGTH[targetMode] ?? 0;
+  if (targetRank < beforeRank) return null;
+
   const hashIdx = url.indexOf('#');
   const base = hashIdx >= 0 ? url.slice(0, hashIdx) : url;
   const fragment = hashIdx >= 0 ? url.slice(hashIdx) : '';
@@ -377,16 +401,25 @@ function appendSslmode(url: string): string {
   const pathPart = qIdx >= 0 ? base.slice(0, qIdx) : base;
   const queryPart = qIdx >= 0 ? base.slice(qIdx + 1) : '';
   const params = new URLSearchParams(queryPart);
-  const existing = params.get('sslmode')?.toLowerCase();
-  if (existing === 'verify-full' || existing === 'verify-ca') return url;
-  const hosts = pgConnectHosts(url, {}, {});
-  const targetMode = hosts.length > 0 && hosts.every(h => isSupabasePgHost(h) || isPublicCaCloudPgHost(h)) ? 'verify-full' : 'require';
+  params.delete('ssl');
+  let candidate: string;
   if (params.has('sslmode')) {
     params.set('sslmode', targetMode);
-    return `${pathPart}?${params.toString()}${fragment}`;
+    candidate = `${pathPart}?${params.toString()}${fragment}`;
+  } else {
+    const rebuilt = params.toString();
+    candidate = `${pathPart}?${rebuilt ? rebuilt + '&' : ''}sslmode=${targetMode}${fragment}`;
   }
-  const sep = queryPart ? '&' : '?';
-  return `${base}${sep}sslmode=${targetMode}${fragment}`;
+  if (candidate === url) return null;
+  let after;
+  try {
+    after = resolvePgTls(candidate, {}, env);
+  } catch {
+    return null;
+  }
+  if ((TLS_MODE_STRENGTH[after.mode] ?? 0) < beforeRank) return null;
+  if (before.caSource !== 'none' && after.caSource === 'none') return null;
+  return candidate;
 }
 
 export async function runDbRepair(args: string[], deps: DbRepairDeps = defaultDeps): Promise<number> {
@@ -799,7 +832,9 @@ async function applyLadder(
 
     case 'ssl_required': {
       if (!url) return manualStop();
-      return (await applyRewrite(appendSslmode(url), 'append_sslmode_require')) ?? manualStop();
+      const candidate = appendSslmode(url);
+      if (!candidate) return manualStop();
+      return (await applyRewrite(candidate, 'append_sslmode_require')) ?? manualStop();
     }
 
     case 'schema_missing': {

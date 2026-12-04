@@ -738,19 +738,27 @@ function Postgres(a, b) {
 }
 
 const clientSecurityOptions = new Set([
-  'ssl', 'sslmode', 'sslrootcert', 'sslcert', 'sslkey', 'sslcrl',
-  'ssl_min_protocol_version', 'sslminprotocolversion', 'ssl_max_protocol_version', 'sslmaxprotocolversion',
-  'channel_binding', 'allow_md5_auth', 'require_auth'
+  'ssl', 'sslmode', 'sslrootcert',
+  'ssl_min_protocol_version', 'sslminprotocolversion',
+  'channel_binding', 'allow_md5_auth'
 ])
+const unsupportedSecurityOptions = [
+  'require_auth', 'sslcrl', 'ssl_max_protocol_version', 'sslmaxprotocolversion', 'sslcert', 'sslkey'
+]
 
 function parseSecurityOptions(o, query, env) {
+  const nonEmpty = v => v === '' ? undefined : v
+  for (const key of unsupportedSecurityOptions) {
+    if (nonEmpty(o[key]) != null || nonEmpty(query[key]) != null)
+      throw new Error('Unsupported Postgres security option: ' + key)
+  }
+
   const urlMode = query.sslmode || query.ssl
   let source = o.ssl != null && o.ssl !== '' ? 'option' : urlMode ? 'url' : env.PGSSLMODE || env.PGSSL ? 'env' : null
   let ssl = source === 'option' ? o.ssl : source === 'url' ? urlMode : env.PGSSLMODE || env.PGSSL || undefined
   if (!(source === 'env' && !env.PGSSLMODE) && (ssl === 'disable' || ssl === 'false'))
     ssl = false
 
-  const nonEmpty = v => v === '' ? undefined : v
   const sslrootcert = nonEmpty(o.sslrootcert) ?? nonEmpty(query.sslrootcert) ?? nonEmpty(env.PGSSLROOTCERT) ?? null
   if (sslrootcert != null && typeof sslrootcert !== 'string')
     throw new Error('sslrootcert must be a certificate file path or system')
@@ -758,8 +766,8 @@ function parseSecurityOptions(o, query, env) {
     if (!source)
       source = nonEmpty(o.sslrootcert) != null ? 'option' : nonEmpty(query.sslrootcert) != null ? 'url' : 'env'
     if (sslrootcert === 'system') {
-      if (ssl === false || ['disable', 'false', 'allow', 'prefer', 'require'].includes(ssl) || ssl && typeof ssl === 'object' && ssl.rejectUnauthorized === false)
-        throw new Error('sslrootcert=system requires sslmode=verify-full (or verify-ca)')
+      if (ssl === false || (typeof ssl === 'string' && ssl !== 'verify-full') || (ssl && typeof ssl === 'object' && ssl.rejectUnauthorized === false))
+        throw new Error('sslrootcert=system requires sslmode=verify-full')
       ssl ??= 'verify-full'
     } else if (ssl === undefined || ['require', 'allow', 'prefer'].includes(ssl)) {
       ssl = 'verify-ca'

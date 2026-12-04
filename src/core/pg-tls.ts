@@ -79,13 +79,15 @@ export function resolvePgTls(url: string, opts: Record<string, unknown> = {}, en
   const policy = { minVersion, channelBinding: channel_binding, allowMd5Auth: allow_md5_auth };
   const generated = (custom as GeneratedTlsMeta | undefined)?.[GBRAIN_PG_TLS_META] ?? (opts as GeneratedTlsMeta)[GBRAIN_PG_TLS_META];
   if (generated) return { ...generated, ...policy };
+  const hosts = pgConnectHosts(url, opts, env);
   if (source) {
     const mode = ssl === false ? 'disable' : custom ? 'custom' : ssl === true || ssl === 'disable' || ssl === 'false' ? 'verify-full' : String(ssl);
+    const implicitSupabaseBundle = !custom && !sslrootcert && (mode === 'verify-full' || mode === 'verify-ca') && hosts.some(isSupabasePgHost);
     const caSource = mode === 'disable' ? 'none' : custom?.ca ? 'custom' : sslrootcert && sslrootcert !== 'system' ? 'sslrootcert'
+      : implicitSupabaseBundle ? 'supabase-bundled+system'
       : mode === 'verify-full' || mode === 'verify-ca' || custom && custom.rejectUnauthorized !== false ? 'system' : 'none';
     return { source, mode, caSource, ...policy };
   }
-  const hosts = pgConnectHosts(url, opts, env);
   if (hosts.length && hosts.every(isLoopbackPgHost)) return { source: 'loopback', mode: 'driver-default', caSource: 'none', ...policy };
   if (hosts.length && hosts.every(h => isSupabasePgHost(h) || isPublicCaCloudPgHost(h))) {
     return { source: 'default', mode: 'verify-full', caSource: hosts.some(isSupabasePgHost) ? 'supabase-bundled+system' : 'system', ...policy };
@@ -94,11 +96,17 @@ export function resolvePgTls(url: string, opts: Record<string, unknown> = {}, en
 }
 
 export function withPgTls<T extends Record<string, unknown>>(url: string, opts: T, env: Env = processEnv()): T {
+  if ((opts as GeneratedTlsMeta)[GBRAIN_PG_TLS_META] || (opts.ssl as GeneratedTlsMeta | undefined)?.[GBRAIN_PG_TLS_META]) return opts;
   const r = resolvePgTls(url, opts, env);
-  if (r.source !== 'default' || (opts as GeneratedTlsMeta)[GBRAIN_PG_TLS_META] || (opts.ssl as GeneratedTlsMeta | undefined)?.[GBRAIN_PG_TLS_META]) return opts;
+  if (r.source !== 'default' && r.caSource !== 'supabase-bundled+system') return opts;
   const meta = { source: r.source, mode: r.mode, caSource: r.caSource };
   const ssl = r.caSource === 'supabase-bundled+system'
-    ? Object.defineProperty({ rejectUnauthorized: true, ca: getSupabaseMergedCaCerts(), minVersion: r.minVersion }, GBRAIN_PG_TLS_META, { value: meta })
+    ? Object.defineProperty({
+        rejectUnauthorized: true,
+        ca: getSupabaseMergedCaCerts(),
+        minVersion: r.minVersion,
+        ...(r.mode === 'verify-ca' ? { checkServerIdentity: () => undefined } : {}),
+      }, GBRAIN_PG_TLS_META, { value: meta })
     : r.mode;
   return Object.defineProperty({ ...opts, ssl }, GBRAIN_PG_TLS_META, { value: meta });
 }

@@ -217,6 +217,30 @@ describe('resolvePgTls', () => {
     expect(withPgTls('postgres://u@db.example.com/x', { ssl: tlsObject }, NO_ENV).ssl).toBe(tlsObject);
   });
 
+  test('explicit verify-full/verify-ca on a Supabase host without sslrootcert keeps the bundled Supabase root + system CAs', () => {
+    const url = 'postgres://postgres.abc@aws-0-us-west-2.pooler.supabase.com:6543/postgres?sslmode=verify-full';
+    const r = resolvePgTls(url, {}, NO_ENV);
+    expect(r.source).toBe('url');
+    expect(r.mode).toBe('verify-full');
+    expect(r.caSource).toBe('supabase-bundled+system');
+    const out = withPgTls(url, { max: 1 }, NO_ENV) as { ssl?: { rejectUnauthorized?: boolean; ca?: unknown[]; checkServerIdentity?: unknown } };
+    expect(out.ssl?.rejectUnauthorized).toBe(true);
+    expect(Array.isArray(out.ssl?.ca)).toBe(true);
+    expect((out.ssl?.ca as string[]).some(c => c.includes(SUPABASE_ROOT_2021_CA_PEM.trim()))).toBe(true);
+    expect(out.ssl?.checkServerIdentity).toBeUndefined();
+    expect(resolvePgTls(url, out as Record<string, unknown>, NO_ENV).source).toBe('url');
+
+    const verifyCaUrl = 'postgres://postgres.abc@aws-0-us-west-2.pooler.supabase.com:6543/postgres?sslmode=verify-ca';
+    const caOut = withPgTls(verifyCaUrl, { max: 1 }, NO_ENV) as { ssl?: { rejectUnauthorized?: boolean; ca?: unknown[]; checkServerIdentity?: unknown } };
+    expect(caOut.ssl?.rejectUnauthorized).toBe(true);
+    expect(typeof caOut.ssl?.checkServerIdentity).toBe('function');
+    expect((caOut.ssl?.ca as string[]).some(c => c.includes(SUPABASE_ROOT_2021_CA_PEM.trim()))).toBe(true);
+
+    const systemOnlyUrl = 'postgres://postgres.abc@aws-0-us-west-2.pooler.supabase.com:6543/postgres?sslmode=verify-full&sslrootcert=system';
+    expect(resolvePgTls(systemOnlyUrl, {}, NO_ENV).caSource).toBe('system');
+    expect('ssl' in withPgTls(systemOnlyUrl, {}, NO_ENV)).toBe(false);
+  });
+
   test('the driver PGSSL variable is an explicit setting the resolver leaves alone', () => {
     const r = resolvePgTls('postgres://u@db.example.com/x', {}, { PGSSL: 'verify-full' });
     expect(r.source).toBe('env');

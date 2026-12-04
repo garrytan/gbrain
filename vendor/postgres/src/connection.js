@@ -144,6 +144,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
     inflightCap: 0,
     connect(query) {
       initial = query
+      retries = 0
       reconnect()
     },
     terminate,
@@ -465,7 +466,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
       if (reply === 78 && ssl === 'prefer')
         return connected()
       if (reply !== 83) {
-        errored(Errors.generic('SSL_REFUSED', 'The server does not support SSL connections'))
+        error(Errors.generic('SSL_REFUSED', 'The server does not support SSL connections'))
         socket.destroy()
         return
       }
@@ -500,7 +501,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
       socket = tls.connect(tlsOptions)
     } catch (err) {
       socket.on('close', closed)
-      errored(err)
+      error(err)
       socket.destroy()
       return
     }
@@ -715,6 +716,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
       // rejecting with nobody to hear it.
       query && query !== initial && queryError(query, Errors.connection('CONNECTION_CLOSED', options, socket))
       query = results = errorResponse = null
+      retries++
       return reconnect()
     }
 

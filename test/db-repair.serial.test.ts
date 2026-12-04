@@ -640,4 +640,28 @@ describe('db-repair TLS/auth hardening guards (GST-5004)', () => {
     expect(await runDbRepair(['--yes', '--apply-rewrites'], deps)).toBe(0);
     expect(String(readConfig().database_url)).toBe(POOLER_URL + '?sslmode=verify-full#frag');
   });
+
+  test('ssl_required on a private host never weakens PGSSLMODE, ssl alias, or repeated sslmode=verify-full to require', async () => {
+    const privateBase = 'postgresql://alice@db.internal.example.com:5432/brain';
+    const cases: Array<{ url: string; pgsslmode?: string }> = [
+      { url: privateBase, pgsslmode: 'verify-full' },
+      { url: privateBase + '?ssl=verify-full' },
+      { url: privateBase + '?sslmode=require&sslmode=verify-full' },
+    ];
+    for (const c of cases) {
+      const prev = process.env.PGSSLMODE;
+      if (c.pgsslmode) process.env.PGSSLMODE = c.pgsslmode;
+      else delete process.env.PGSSLMODE;
+      try {
+        writeConfig({ engine: 'postgres', database_url: c.url });
+        const { deps, accessCalls } = makeDeps({ access: [sslRequiredDiag(c.url), null, null] });
+        expect(await runDbRepair(['--yes', '--apply-rewrites'], deps)).toBe(1);
+        expect(String(readConfig().database_url)).toBe(c.url);
+        expect(accessCalls.map((call) => call.url)).toEqual([c.url]);
+      } finally {
+        if (prev === undefined) delete process.env.PGSSLMODE;
+        else process.env.PGSSLMODE = prev;
+      }
+    }
+  });
 });

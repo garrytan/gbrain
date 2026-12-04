@@ -102,6 +102,15 @@ describe('postgres_tls doctor check', () => {
     expect(c.status).toBe('ok');
   });
 
+  test('PGSSLMODE=disable warns as plaintext and names PGSSLMODE in remediation', () => {
+    const c = postgresTlsCheck(REMOTE, { ssl: false, version: null }, { PGSSLMODE: 'disable' })!;
+    expect(c.status).toBe('warn');
+    expect(c.details?.client_tls).toBe(false);
+    expect(c.details?.sslmode).toBe('disable');
+    expect(c.message).toContain('PGSSLMODE');
+    expect(c.fix?.user_message).toContain('PGSSLMODE');
+  });
+
   test('sslmode=prefer with no answer from the server emits nothing', () => {
     expect(postgresTlsCheck(REMOTE + '?sslmode=prefer', null, {}, null)).toBeNull();
   });
