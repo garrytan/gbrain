@@ -107,7 +107,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/concept-rebuild.ts", "9d05f6ea43fdb62d2b9591be64bf6e60e6ca4e71456454651a4b1de21bf1dfda"],
 
-  ["store-members/config.ts", "db5a33fefb9848e12cce4453d6dfbf5e65c02f75b4f8a21d8d02f6d51734b108"],
+  ["store-members/config.ts", "da5fe54b746f89b982606c16a34173acec88719b0acf2769c2bccf5035bea34f"],
 
   ["store-members/connect-gate.ts", "7b6c51ccec9839a6eb52d056d96b2ee8ca6524493aa98f2b216ccac3ffff8bc3"],
 
