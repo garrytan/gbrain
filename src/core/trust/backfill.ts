@@ -223,7 +223,7 @@ function classifier(cols: Columns, assumeClaimed: readonly string[] = [], ceilin
     const rule = pageRule(p, s, r);
     const stored = trustRankSql(`${p}.trust_tier`);
     const classified = relower ? `CASE WHEN ${relowerableSql(p)} THEN LEAST(${stored}, COALESCE(${rule}, ${stored})) ELSE ${stored} END` : stored;
-    return hasTrust ? `CASE WHEN ${p}.id IS NULL THEN NULL WHEN ${p}.trust_tier <> 'unknown' THEN ${classified} ELSE ${rule} END` : rule;
+    return hasTrust ? `CASE WHEN ${p}.id IS NULL THEN NULL WHEN ${p}.trust_tier <> 'unknown' THEN LEAST(${rank('operator_curated')}, ${classified}) ELSE ${rule} END` : rule;
   };
   const pageJoins = (p: string, s: string, r: string, on: string) =>
     `LEFT JOIN pages ${p} ON ${on} ${cols.has('sources', 'config') ? `LEFT JOIN sources ${s} ON ${s}.id = ${p}.source_id` : ''} ${requestJoin('pages', 'revision_write_request_id', r, p)}`;
