@@ -36,8 +36,16 @@
 set -euo pipefail
 RUNNER_SHARD="${SHARD:-}"
 unset SHARD
+SHARD_WEIGHTS_DIR="${GBRAIN_SHARD_WEIGHTS_DIR:-}"
+E2E_TIMINGS_OUT="${GBRAIN_E2E_TIMINGS_OUT:-}"
 
 cd "$(dirname "$0")/.."
+if [ -n "$E2E_TIMINGS_OUT" ]; then
+  case "$E2E_TIMINGS_OUT" in
+    /*) ;;
+    *) E2E_TIMINGS_OUT="$PWD/$E2E_TIMINGS_OUT" ;;
+  esac
+fi
 # Executed-test receipts (X2): captured here, before the GBRAIN_* scrub below,
 # and unset so test processes never inherit them. Each file pass keeps its
 # native JUnit report as a receipt (lane e2e unless GBRAIN_TEST_RECEIPT_LANE
@@ -203,7 +211,7 @@ if [ -n "$RUNNER_SHARD" ]; then
   fi
   shard_n=${RUNNER_SHARD%/*}
   shard_m=${RUNNER_SHARD#*/}
-  selected=$(printf '%s\n' "${files[@]}" | bun scripts/sharding.ts "$shard_n" "$shard_m" --weights scripts/e2e-weights.json)
+  selected=$(printf '%s\n' "${files[@]}" | GBRAIN_SHARD_WEIGHTS_DIR="$SHARD_WEIGHTS_DIR" bun scripts/sharding.ts "$shard_n" "$shard_m" --lane e2e)
   files=()
   while IFS= read -r f; do
     [ -n "$f" ] && files+=("$f")
@@ -500,6 +508,8 @@ $cleanup_note"
       rc=1
     fi
   }
+  file_started_s=0
+  [ -z "$E2E_TIMINGS_OUT" ] || file_started_s=$(date +%s)
   if [ "$in_backend_matrix" = "1" ]; then
     run_e2e_pass direct postgres-direct GBRAIN_TEST_BACKEND=postgres-direct
   else
@@ -552,6 +562,11 @@ $cleanup_note"
     fi
     pass_files=$((pass_files + 1))
     total_pass=$((total_pass + p))
+    if [ -n "$E2E_TIMINGS_OUT" ]; then
+      file_elapsed_s=$(( $(date +%s) - file_started_s ))
+      [ "$file_elapsed_s" -lt 1 ] && file_elapsed_s=1
+      printf '%s\t%s\n' "${f#./}" "$((file_elapsed_s * 1000))" >> "$E2E_TMP_HOME/timings.tsv"
+    fi
     echo "$output" | tail -8
   else
     fail_files=$((fail_files + 1))
@@ -626,6 +641,28 @@ if [ ${#fail_list[@]} -gt 0 ]; then
     echo "  - $f"
   done
   exit 1
+fi
+
+if [ -n "$E2E_TIMINGS_OUT" ] && [ -f "$E2E_TMP_HOME/timings.tsv" ]; then
+  mkdir -p "$(dirname "$E2E_TIMINGS_OUT")"
+  python3 - "$E2E_TMP_HOME/timings.tsv" "$E2E_TIMINGS_OUT" <<'PY'
+import json, sys
+src, dst = sys.argv[1:]
+out = {}
+with open(src) as f:
+    for line in f:
+        parts = line.rstrip("\n").split("\t")
+        if len(parts) == 2 and parts[0]:
+            try:
+                ms = int(parts[1])
+                if ms > 0:
+                    out[parts[0]] = ms
+            except ValueError:
+                pass
+with open(dst, "w") as f:
+    json.dump(dict(sorted(out.items())), f, indent=2)
+    f.write("\n")
+PY
 fi
 
 # Lane manifest: written ONLY on a fully green run (isolation breach exits 2

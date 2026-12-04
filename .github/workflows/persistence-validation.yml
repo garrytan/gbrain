@@ -240,8 +240,8 @@ jobs:
   # scripts/check-postgres-lane-coverage.ts fails a new DATABASE_URL-gated arm
   # until it is listed there or wrapped in a test/e2e registerPostgresTests
   # file. The forty shards (ARM_SHARDS in scripts/postgres-unit-arms.ts) are
-  # balanced by measured runtime (scripts/postgres-arm-weights.json, mined
-  # from this job's ARM_FILE lines). Each job runs two files at a time, each
+  # balanced by measured runtime (cached per-run via prepare-pg-arms-weights
+  # and refreshed on master by save-pg-arms-weights). Each job runs two files at a time, each
   # worker against its own PostgreSQL service; a shard's two-worker makespan,
   # doubled for a slow runner, must end a minute inside the step's 20 minutes
   # (ARM_SHARD_BUDGET_MS, 570 s). On 2026-11-14 (gbrain#9342) the list filled
@@ -261,11 +261,45 @@ jobs:
   # every listed file: the unit shards skip *.slow.test.ts, so this lane is the
   # only GitHub lane that runs the PGLite side of the listed slow
   # testBackends() suites.
+  # Event parity (docs/TESTING.md#event-parity): full profile only; restores
+  # rolling pg-arms shard weights once and freezes them into a workflow artifact
+  # so all 40 matrix shards share the exact same partition.
+  prepare-pg-arms-weights:
+    if: ${{ github.event_name != 'pull_request' }}
+    runs-on: ubicloud-standard-2-ubuntu-2404
+    timeout-minutes: 5
+    steps:
+      - name: Restore pg-arms shard weights
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            .context/shard-weights/postgres-arm-weights.json
+            .context/shard-weights/postgres-arm-weights.history.json
+            .context/shard-weights/postgres-arm-weights.metadata.json
+          key: ${{ format('shard-weights-v1-pg-arms-{0}', github.sha) }}
+          restore-keys: |
+            shard-weights-v1-pg-arms-
+      - name: Freeze pg-arms shard weights for this run
+        run: |
+          mkdir -p .context/shard-weights
+          : > .context/shard-weights/.frozen
+      - name: Upload frozen pg-arms shard weights
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: shard-weights-pg-arms
+          path: |
+            .context/shard-weights/.frozen
+            .context/shard-weights/*-weights.json
+          include-hidden-files: true
+          retention-days: 14
+          overwrite: true
+
   # Event parity (docs/ci-event-parity.md#full-ci-on-pull-requests): full profile only; a
   # pull request (cheap tier) runs only the crash robot and convergence here. The
   # full-ci dispatch on its head, every push and the nightly run this lane.
   unit-postgres-arms:
     name: Unit-lane PostgreSQL arms ${{ matrix.shard }}/40 / Bun ${{ matrix.bun }}
+    needs: [prepare-pg-arms-weights]
     if: ${{ github.event_name != 'pull_request' }}
     runs-on: ubicloud-standard-4-ubuntu-2404
     timeout-minutes: 30
@@ -318,6 +352,11 @@ jobs:
       # against its own service. Each file writes its own executed-test receipt
       # (JUnit included) for the executed-receipts ledger and nightly-watch's
       # failure manifest, and its output prints whole inside one ::group:: block.
+      - name: Download frozen pg-arms shard weights
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: shard-weights-pg-arms
+          path: ${{ runner.temp }}/shard-weights
       - name: Require PostgreSQL arms of unit-lane suites
         timeout-minutes: 20
         env:
@@ -327,7 +366,18 @@ jobs:
           GBRAIN_TEST_ALLOW_DATABASE_URL: '1'
           GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
           GBRAIN_TEST_RECEIPT_LANE: pg-arms-bun-${{ matrix.bun }}
+          GBRAIN_SHARD_WEIGHTS_DIR: ${{ runner.temp }}/shard-weights
+          GBRAIN_ARM_TIMINGS_OUT: ${{ runner.temp }}/timings/pg-arms-${{ matrix.shard }}.json
         run: bun scripts/postgres-unit-arms.ts run ${{ matrix.shard }} 40
+      - name: Upload pg-arms timings
+        if: success()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: timings-pg-arms-${{ matrix.shard }}-bun-${{ matrix.bun }}
+          path: ${{ runner.temp }}/timings/pg-arms-${{ matrix.shard }}.json
+          retention-days: 14
+          if-no-files-found: ignore
+          overwrite: true
       - name: Upload receipts
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -677,3 +727,53 @@ jobs:
           name: convergence-bun-${{ matrix.bun }}-${{ matrix.modes }}
           path: ${{ runner.temp }}/convergence
           if-no-files-found: warn
+
+  # Event parity (docs/TESTING.md#event-parity): master push and nightly schedule
+  # only; refreshes the rolling pg-arms shard-weight cache from green shard
+  # timings without committing to git. Advisory (continue-on-error: true).
+  save-pg-arms-weights:
+    needs: [unit-postgres-arms]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') }}
+    runs-on: ubicloud-standard-2-ubuntu-2404
+    timeout-minutes: 10
+    continue-on-error: true
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        continue-on-error: true
+      - name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
+      - name: Restore prior pg-arms shard weights
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            .context/shard-weights/postgres-arm-weights.json
+            .context/shard-weights/postgres-arm-weights.history.json
+            .context/shard-weights/postgres-arm-weights.metadata.json
+          key: ${{ format('shard-weights-v1-pg-arms-{0}', github.sha) }}
+          restore-keys: |
+            shard-weights-v1-pg-arms-
+      - name: Download pg-arms timings
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          pattern: timings-pg-arms-*
+          path: ${{ runner.temp }}/timings-pg-arms
+      - name: Update rolling pg-arms shard weights
+        id: update-weights
+        run: bun scripts/ci-shard-weights.ts update --lane pg-arms --from-dir "$RUNNER_TEMP/timings-pg-arms" --out-dir .context/shard-weights --sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --github-output-key pg_arms_updated
+      - name: Save pg-arms shard weights
+        if: steps.update-weights.outputs.pg_arms_updated == 'true'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            .context/shard-weights/postgres-arm-weights.json
+            .context/shard-weights/postgres-arm-weights.history.json
+            .context/shard-weights/postgres-arm-weights.metadata.json
+          key: ${{ format('shard-weights-v1-pg-arms-{0}-{1}-{2}', github.sha, github.run_id, github.run_attempt) }}
