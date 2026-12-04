@@ -484,8 +484,8 @@ describe('every place server-side code reaches the store or an engine member', (
     const found = calls(serverFiles(), /^(admit|runInTransaction|transaction|storeFor|openStoreIfOpen|openStore|primaryFollowerSession|remoteMemberPolicy|openPrincipalSession|withRemoteCaller)$/, true);
     const reasons: Record<string, string> = {
       'owner-ipc/owner-ops.ts | handedOverIfClosing | (...).openStoreIfOpen': 'owner side: reads whether the store is multi-user, for a whole operation of the closed list',
-      'owner-ipc/owner-ops.ts | ownerWholeOperations | [member] on engine x2': 'owner side: a whole operation names a member of a closed list of operations, run by name (served/remote-whole-ops.ts)',
-      'owner-ipc/owner-ops.ts | ownerWholeOperations | rust.storeFor': 'owner side: a whole operation opens its store; reached only through a `fn` frame the remote refusal let through',
+      'owner-ipc/owner-ops.ts | ownerWholeOperations | [member] on engine x2': 'owner side: the dynamic engine lookups of SERVED_STORE_KEYS and SERVED_STORE_CALL, each naming a member that must be in STORE_RETURNING_MEMBERS (served/store-returning.ts); served-owner operations, outside the remote whole-operation allowlist (served/remote-whole-ops.ts)',
+      'owner-ipc/owner-ops.ts | ownerWholeOperations | rust.storeFor': 'owner side: SERVED_BRAIN_CALL opens the store to run one method of SERVED_BRAIN_METHODS; a served-owner operation, outside the remote whole-operation allowlist (served/remote-whole-ops.ts)',
       'owner-ipc/owner-ops.ts | runOperation | (...).openStoreIfOpen': 'owner side: reads whether the store is multi-user before the operation runs',
       'owner-ipc/routes.ts | memberCapability | [member] on engine': 'a lookup of a member\'s capability name in a table; it runs nothing',
       'owner-ipc/server.ts | admit | [member] on engine': 'the owner dispatcher: looks up the method of a member the ROUTES table forwards, after the remote refusal',
@@ -529,7 +529,11 @@ describe('every place server-side code reaches the store or an engine member', (
     // the run-operation member and its approved forms, so a remote caller reaches none of the three served-owner operations.
     expect(reasons['owner-ipc/owner-ops.ts | ownerWholeOperations | [member] on engine x2']).toMatch(/SERVED_STORE_KEYS.*SERVED_STORE_CALL.*STORE_RETURNING_MEMBERS.*outside the remote whole-operation allowlist/);
     expect(reasons['owner-ipc/owner-ops.ts | ownerWholeOperations | rust.storeFor']).toMatch(/SERVED_BRAIN_CALL.*outside the remote whole-operation allowlist/);
-    for (const name of [SERVED_STORE_KEYS, SERVED_STORE_CALL, SERVED_BRAIN_CALL]) expect({ name, remote: remoteWholeOperationCall('fn', name, [name]) }).toEqual({ name, remote: false });
+    // The arguments are a form the run-operation member admits, so only the member name refuses them.
+    const form = ['put_page', {}, {}, {}];
+    expect(remoteWholeOperationCall('fn', OWNER_RUN_OPERATION, form)).toBe(true);
+    for (const name of [SERVED_STORE_KEYS, SERVED_STORE_CALL, SERVED_BRAIN_CALL]) expect({ name, remote: remoteWholeOperationCall('fn', name, form) }).toEqual({ name, remote: false });
+    expect(remoteWholeOperationCall('call', OWNER_RUN_OPERATION, form)).toBe(false);
     expect(remoteWholeOperationCall('fn', OWNER_RUN_OPERATION, ['no_such_operation', {}, {}, {}])).toBe(false);
   });
 });
