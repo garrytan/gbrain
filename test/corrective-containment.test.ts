@@ -80,6 +80,8 @@ describe('remote history uses strict body sanitization', () => {
           listVersionReasonWriters: (async () => []) as never,
           // Remote history reads the live page rows (quarantine check) through the typed member; none are recorded here.
           readPagesForVersionHistory: (async () => []) as never,
+          // The history's live-page check (hide versions of deleted pages) is a typed member since 2d8ee2b1c4: version 1's page 1 is live in the caller's source.
+          readVersionHistoryPageRows: (async () => [{ id: 1, source_id: 'default', deleted: false }]) as never,
           readRowTrustRows: (async () => []) as never,
           // The facts-table overlay (held and low-trust rows) is a typed member too; no row is held here.
           readFenceOverlayRows: (async () => []) as never,

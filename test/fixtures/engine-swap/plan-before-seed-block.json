@@ -232,9 +232,9 @@
   },
   "write_pause": {
     "seconds": 1,
-    "rows": 2,
+    "rows": 14,
     "pending_requests": 0,
-    "basis": "0 pending request(s) at 50 ms each, then 2 digest passes over about 2 rows at 20000 rows/s"
+    "basis": "0 pending request(s) at 50 ms each, then 2 digest passes over about 14 rows at 20000 rows/s"
   },
   "blockers": [],
   "way_back": {

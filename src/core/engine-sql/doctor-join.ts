@@ -46,10 +46,10 @@ export const LIST_GOOGLE_SOURCE_MEMBERS_SQL = `SELECT s.id, s.config->>'g_accoun
 /** `listSourceOwnerRecordRows`, for every live source ($1 = op) and for one ($2 = source id): the caller built the text by hand, so each form is its own constant. */
 export const LIST_SOURCE_OWNER_RECORD_ALL_SQL = `SELECT s.id AS source_id, s.incarnation::text AS source_incarnation, c.completed_keys
      FROM sources s LEFT JOIN op_checkpoints c ON c.op=$1 AND c.fingerprint=s.id
-     WHERE s.archived IS NOT TRUE ORDER BY s.id`;
+     WHERE s.archived IS NOT TRUE ORDER BY s.id COLLATE "C"`;
 export const LIST_SOURCE_OWNER_RECORD_ONE_SQL = `SELECT s.id AS source_id, s.incarnation::text AS source_incarnation, c.completed_keys
      FROM sources s LEFT JOIN op_checkpoints c ON c.op=$1 AND c.fingerprint=s.id
-     WHERE s.archived IS NOT TRUE AND s.id=$2 ORDER BY s.id`;
+     WHERE s.archived IS NOT TRUE AND s.id=$2 ORDER BY s.id COLLATE "C"`;
 /** `$PREFIX` is the conversation extractor's source prefix (CONVERSATION_FACTS_SOURCE_PREFIX), put in by a call so the text stays a constant. */
 export const LIST_ACTIVE_DERIVED_OWNER_ENTITIES_SQL = `SELECT DISTINCT f.entity_slug FROM facts f
      WHERE f.source_id=$1 AND f.entity_slug=ANY($2::text[])
