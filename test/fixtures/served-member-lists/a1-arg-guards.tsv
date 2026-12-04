@@ -7,20 +7,24 @@ cosinesByChunkIds	client picks chunk ids; no ownership check
 countChunklessPagesWithContent	count leaks private page population
 countEmbeddingHeldPages	aggregate count of held pages, no row text; counted across every source and private page, with the scope the client chose
 countKeywordPages	keyword match count includes private pages without excludePrivate
+countLivePagesInSource	Client picks sourceId; returns a live-page count for any source; severity: low; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
 countOnboardSignal	scalar count, no row text; counted across every source and private page, with the scope the client chose
 countPagesBy	page count across sources without privacy filter
 countPendingProjectionPages	aggregate projection count, no row text; counted across every source and private page, with the scope the client chose
+countReferrerRows	Client picks target sources and referrerSources; the referrers() wrapper (remote-arg-scope.ts:370) is keyed on other names, so this one is unguarded; severity: low; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
 countStaleChunks	stale-chunk stats; no remote caller, unscoped
 countStaleFrontmatterKeyPages	maintenance count; no remote caller
 countStalePagesForExtraction	extraction maintenance count; no remote caller
 countStaleTakes	takes maintenance count; no remote caller
 countUnconsolidatedFacts	fact count for a chosen source without privacy filter
 discoverOntologyDimensions	ontology dimensions per chosen source, no grant check
+filterPageIdsByFrontmatter	Client picks ids and a frontmatter filter; a per-id yes/no oracle over pages of any source; severity: low; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
 findAnomalies	page slugs and anomalies unless excludePrivate forced
 findByTitleFuzzy	fuzzy title match enumerates private page titles
 findCandidateDuplicates	fact content across sources; no remote caller
 findDuplicatePage	existence oracle for private pages by hash
 findDuplicatePages	batch existence oracle for private pages
+findExactSlug	Client picks sourceId and slugs; unscoped executor; reveals which slugs (private page names included) exist in any source; severity: low; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
 findOntologyConflicts	conflict rows reveal private entities unless excludePrivate forced
 findOrphanPages	orphan slugs leak private pages; no remote caller
 findPages	pattern search lists private pages with no privacy filter
@@ -76,20 +80,33 @@ listAllPageRefs	full enumeration of private slugs with no filter
 listAllSources	returns host local_path to remote
 listChunklessPagesWithContent	lists private page content without excludePrivate
 listConfigKeys	enumerates owner-token config keys
+listContestedProposalPairs	ids and ContestedReadPolicy (remote, excludePrivate) both come from the client, so the client can send remote:false; returns proposal pairs of facts in any source; severity: low; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
 listCorpusSample	random sample exposes private page slugs
 listEmbeddingStateRows	slug-level rows with no privacy filter
 listEnrichCandidates	candidate lists show private thin pages
 listEntityKeyRows	identity keys; no remote need
 listEvalCaptureFailures	capture failure records; no remote need
+listFactProvenance	Client picks sourceId and fact ids; returns each fact's stored provenance from any source; severity: low; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
+listFactRowsByIds	The server calls it with the grant (remote-fact-readable.ts:49), but the member is callable directly with any sourceIds; it returns full fact rows of any source; severity: low; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
 listFactsByEntity	facts for any entity and source; no privacy filter
 listFactsBySession	facts for any session and source; no privacy filter
+listFactsFromQuotedPages	Client picks ids and pageTypes; returns which given fact ids are quoted from pages of those types, with no source or privacy check (oracle); severity: low; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
 listFactsKeyset	keyset pages through facts across sources
 listFactsSince	facts since time for any source; no privacy filter
+listFenceHoldRows	Client picks sourceIds, kinds and ownerKey; returns hold rows of fence pages in other sources; severity: low; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
+listFenceRowTrust	Client picks (source, slug, row) keys; returns trust tier, flagged and contested state of any source's fence row; severity: low; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
 listFilesForPage	client picks page id; storage paths exposed
+listHeldFenceCells	Client picks keys in any source; returns which cells are held (oracle that echoes the client's claim text); severity: low; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
 listIdentityDecisions	decisions and evidence for all members
 listKnownNames	client picks the sources and passes the read policy as an argument (none reads every person page)
 listLinkSources	per-source link counts with no privacy filter
+listOwnerTierFacts	Client picks ids and floor; returns which fact ids of any source have a stored tier at or above the floor (oracle); severity: low; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
+listPageQuoteTiers	Spec by id, or by (slug, sourceIds), both client-chosen; returns type and trust tier of any page; no grant check; severity: low; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
+listPageRefsByIds	Client picks page ids; returns source_id and slug of any page, private pages of other sources included; ids are sequential, so they are enumerable; severity: low; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
+listPageStatusByRef	Client picks refs and scope (excludePrivate, includeQuarantined); status of pages in any source; severity: low; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
 listPages	page list; privacy flag-gated
+listPagesTitledIn	queryLower and PageReadScope are both client-chosen and sourceIds is not forced to the grant; returns titles of matching pages in any source, including private page titles; severity: medium; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
+listPendingCoreEditNotices	A null sourceIds means every source; returns up to 50 pending notices (slug, actor, revision) across all sources; severity: medium; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
 listPrefixSampledPages	prefix sample exposes private slugs
 listRestrictedIdentityMembers	restricted identity data; no remote need
 listSharedSkillPackRoots	lists every shared skill pack with its source root and worktree path for a client-named host, across all sources; the server guard (served/remote-arg-scope.ts) keeps only the packs of granted sources, row kept by ruling EMBER-L3-g1-split:1727-PST
@@ -98,33 +115,59 @@ listStaleChunks	stale chunk rows; no remote caller
 listStaleFrontmatterKeyPages	maintenance page rows; no remote caller
 listSupersessions	fact supersessions; factPolicy flag-gated
 listTakes	take rows; privacy flag-gated
+listVisibleBeliefLifetimes	Client picks lifetime uuids; filtered only by the remote read floor, not the grant; a liveness check on uuids the client already knows; severity: low; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
+listVisibleNameVariantCandidates	The grant-scoped twin is listNameVariantCandidates (remote-arg-scope.ts:1065), which calls this member on the server. The raw member is still allowlisted and callable with any sourceId and excludePrivate:false, returning name variants and titles of any source; severity: medium; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
+listWriteRequestRows	Client picks principal and sourceId; no principal check on the arguments (remote-claim.ts checks only the claim); returns write receipts of any principal. S5 whole-op work does not cover it (remote-whole-ops.ts has no reference); severity: low; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
 livePageIdsAt	client picks slug and source refs
 loadContradictionsTrend	contradiction data; no remote need
+pageAwaitsRederive	Client picks an integer page id; a yes/no per page id for any page (low severity, enumerable); severity: low; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
 pageCollapseFacts	client picks page id; the server does not check that the caller may read those pages
 pagesLinkingTo	client picks page ids; exposes linking slugs
 projectionRebuildProgress	progress counters only; counted across every source and private page, with the scope the client chose
+rankEntities	Client picks opts including sourceIds; omitting sourceIds is brain-wide (per the type comment); returns ranked entity rows across sources; severity: low; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
 readAccessTokenWriteGrant	answers the scopes, source grant and revocation of any client-named legacy token; the server guard (served/remote-arg-scope.ts) refuses any token but the caller's own, row kept by ruling EMBER-L3-g1-split:1727-PST
 readAdmissionSource	answers the local path, kind, role and guest settings of any source the client names; the server guard (served/remote-arg-scope.ts) answers null for a source outside the grant, row kept by ruling EMBER-L3-g1-split:1727-PST
+readAdmittedPageRefs	Client picks refs and PageReadPolicy; no grant; returns which refs of any source the client's policy admits; severity: low; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
 readCycleLocks	operator job state; no remote need
 readEmbeddingStateCounts	aggregate counts only; counted across every source and private page, with the scope the client chose
+readEntityAliasRows	Client picks sourceId and slugs; returns aliases of pages in any source; severity: low; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
+readEntityCardRows	Client picks sourceId, match and excludePrivate; returns title, type, frontmatter and body prefix of pages in any source, private ones too when the client sends excludePrivate:false; severity: high; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
+readFenceOverlayRows	Client picks the page and incoming rows; returns row visibility and trust for any page in any source; severity: low; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
 readGuestRefPages	guest ref pages by ids and keys the client chose, soft-deleted pages included; the server guard (served/remote-arg-scope.ts) narrows them to the grant and forces the caller's page policy, row kept by ruling EMBER-L3:0912-PST
 readHeldCoverageRows	sync hold rows; no remote need
+readHeldPageRows	Client picks pageIds; returns held-write records and revision for any page, no grant; severity: low; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
+readIdentitySiblingCandidates	Client picks sourceId and query; no served code applies a grant under this name. The slice g2 comment at remote-arg-scope.ts:44 says identity candidates are read in granted sources, so either the comment is stale or the scope is missing; severity: low; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
 readLedgerSource	ledger source internals; no remote need
+readLinkContextMatches	Client picks asks with fromSourceId and toSourceId; returns link rows and origin page ids for links in any source; severity: low; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
+readLinkContextOriginPages	Client picks page ids; returns compiled_truth and timeline (full text) of any non-segmented page by id, with no source or privacy check; severity: high; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
 readLocalWriterRow	returns credential hash to remote
 readManagedModeRows	host configuration; no remote need
 readManifest	client picks page id; the server does not check that the caller may read those pages
+readMemoryProposal	Client picks principal and request uuid; returns a memory proposal row of any principal. S5 whole-op work does not cover it; severity: low; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
+readMentionIndexStatus	Client picks sourceIds; returns mention-index status for any source; severity: low; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
 readOAuthClientWriteGrant	answers the scopes, source and deletion of any client-named OAuth client; the server guard (served/remote-arg-scope.ts) refuses any client but the caller's own, row kept by ruling EMBER-L3-g1-split:1727-PST
 readOwnerOnlySourceConfig	answers the full config of any source the client names, an owner-only source included; the server guard (served/remote-arg-scope.ts) refuses a source outside the grant and answers only the owner-only mark, row kept by ruling EMBER-L3-g1-split:1727-PST
 readPageSnapshot	page snapshot; privacy flag-gated
 readPageSnapshotsBatch	client picks page refs; no PAGE_ID_GUARDS entry
+readPageTrustRows	Client picks ids or keys; returns source_id, slug, trust tier and write_origin of any page, deleted ones included; severity: low; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
 readPersistenceBrainId	host brain id, no page data; one remote read: the A1 swap probe token's only allowed call
 readProjectionReadiness	readiness counters only; counted across every source and private page, with the scope the client chose
 readProjectionReadinessGeneration	generation counter only; counted across every source and private page, with the scope the client chose
+readRankCoverage	Client picks sourceId and excludePrivate; returns coverage aggregates for any source; severity: low; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
+readReferrerPageDetails	Client picks page ids; returns slug and title details of referring pages in any source; severity: low; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
+readReferrerRows	Client picks target sources, slugs and referrerSources; returns referring rows of any source. The referrers() wrapper covers readReferrerGroupRows, readReferrerRecordCandidates and readReferrerTypes, not this name; severity: medium; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
+readReferrerTargetCounts	Same shape as readReferrerRows; returns referrer counts per target index of any source; severity: low; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
+readRetirementHop	Client picks sourceId, slug and privacy (the client can choose 'none'); returns the successor slug of a retired page in any source; severity: low; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
+readRowTrustRows	Client picks table (facts, takes or timeline) and ids; returns trust tier, write_origin and contested ref of rows in any source; severity: low; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
 readSegmentDerivations	client picks occurrence ids
 readSegmentTexts	client picks content hashes; no page binding
 readSourceMembership	tells whether any client-named source exists, its incarnation and whether it is archived; the server guard (served/remote-arg-scope.ts) answers null for a source outside the grant, row kept by ruling EMBER-L3-g1-split:1727-PST
+readSourceRow	Client picks sourceId; returns local_path and the full config of any source. The owner-only and membership guards (remote-arg-scope.ts:44 comment) do not cover this name; severity: high; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
 readSourcesNotReadable	the readable set and `excludePrivate` come from the client; the server guard (served/remote-arg-scope.ts) reads the grant as the readable set and sets excludePrivate, row kept by ruling EMBER-L3-g1-split:1727-PST
+readStoredSlugSpellings	Client picks scope and the after cursor; pages through stored slugs of any source (enumeration); severity: low; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
 readTransactionSettings	operator settings; no remote need
+readVisibleVariantPages	Client picks sourceId, slugs and excludePrivate; returns title, type and frontmatter of named pages in any source; severity: medium; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
+readWriteRequest	Client picks principal and request uuid; returns the full write request row of any principal. S5 whole-op work does not cover it; severity: low; found by the g4 sweep (docs/research/a1-remote-read-sweep-classes.md)
 readWriteRequestsByRequestIds	the principal comes from the client, so a caller could read the write requests of another principal; the server guard (served/remote-arg-scope.ts) refuses any principal but the caller's own, row kept by ruling EMBER-L3-g1-split:1727-PST
 readWriterSlugFence	the principal comes from the client, so a caller could read another OAuth client's or local writer's slug fence; the server guard (served/remote-arg-scope.ts) refuses any principal but the caller's own, row kept by ruling EMBER-L3-g1-split:1727-PST
 relationalChainHop	client picks page ids; the server does not check that the caller may read those pages
