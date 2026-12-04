@@ -36,7 +36,7 @@ import { verifiedStatusMarkers } from '../../../core/serve-http-status-marker.ts
 import { agentProcessMarker } from '../../../core/interaction.ts';
 import { resolveGbrainBin } from '../../../core/gbrain-bin.ts';
 import { enabledPluginLanes } from '../../../core/bootstrap/plugin-lanes.ts';
-import { claudeConfigDir, claudeUserSettingsPath, opencodeProjectConfigPath } from '../../../core/bootstrap/host-specs.ts';
+import { claudeConfigDir, claudeUserMcpConfigPath, claudeUserSettingsPath, opencodeProjectConfigPath } from '../../../core/bootstrap/host-specs.ts';
 import { readReceipt } from '../../../core/bootstrap/format.ts';
 import { CODEX_PROJECT_CONFIG } from '../../../core/bootstrap/adopted-connections.ts';
 import { resolveGbrainHome } from '../../../core/gbrain-home.ts';
@@ -101,12 +101,16 @@ function bootstrapReceipt(): ReturnType<typeof readReceipt> {
 }
 
 function claudeRegistration(name: string): HarnessRegistration | null {
-  const path = join(home(), '.claude.json');
-  const cfg = readJson(path) as { mcpServers?: Record<string, unknown>; projects?: Record<string, { mcpServers?: Record<string, unknown> }> } | null;
+  type UserCfg = { mcpServers?: Record<string, unknown>; projects?: Record<string, { mcpServers?: Record<string, unknown> }> };
+  // #11031: Claude Code's user config is $CLAUDE_CONFIG_DIR/.claude.json when set; read it first, then ~/.claude.json.
+  const userPaths = [...new Set([claudeUserMcpConfigPath(), join(home(), '.claude.json')])];
   const ws = bootstrapReceipt()?.workspace_dir;
   const projectPath = ws ? join(ws, '.mcp.json') : null;
   const project = projectPath ? readJson(projectPath) as { mcpServers?: Record<string, unknown> } | null : null;
-  const candidates: Array<[string, unknown]> = [[path, cfg?.mcpServers?.[name]], ...Object.values(cfg?.projects ?? {}).map((p): [string, unknown] => [path, p?.mcpServers?.[name]])];
+  const candidates: Array<[string, unknown]> = userPaths.flatMap((path) => {
+    const cfg = readJson(path) as UserCfg | null;
+    return [[path, cfg?.mcpServers?.[name]] as [string, unknown], ...Object.values(cfg?.projects ?? {}).map((p): [string, unknown] => [path, p?.mcpServers?.[name]])];
+  });
   if (projectPath) candidates.push([projectPath, project?.mcpServers?.[name]]);
   const [source, entry] = (candidates.find(([, c]) => c && typeof c === 'object') ?? []) as [string?, Record<string, unknown>?];
   if (!source || !entry) return null;
