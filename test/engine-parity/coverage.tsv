@@ -6,7 +6,7 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 2579/2616
+# covered: 2582/2619
 # lifecycle: 21/22
 # pages: 153/155
 # search: 8/8
@@ -45,7 +45,7 @@
 # minion_subagent: 17/17
 # cli_reads_export: 15/15
 # cli_reads_ops: 15/15
-# facts_doctor: 14/14
+# facts_doctor: 17/17
 # graduation_drain: 6/6
 # embedding_catalog: 14/14
 # fact_relink_attempts: 3/3
@@ -261,7 +261,7 @@ listLiveSourceIncarnations	pages	yes	3	no	yes	yes	serves
 readAttendanceWindow	pages	yes	3	no	yes	yes	serves
 listEmailAliasPages	pages	yes	1	no	yes	yes	serves
 readUploadSessionByRequest	pages	yes	1	no	yes	yes	serves
-readSourceIncarnationArchived	pages	yes	4	no	yes	yes	serves
+readSourceIncarnationArchived	pages	yes	6	no	yes	yes	serves
 listEnabledLabelledOnlyMemberIds	pages	yes	1	no	yes	yes	serves
 readChatCensusRows	pages	yes	3	no	yes	yes	serves
 readWhoCanReadRows	pages	yes	5	no	yes	yes	serves
@@ -627,7 +627,7 @@ listDreamPageIds	dream	yes	1	no	yes	yes	serves
 countDreamProvenancePages	dream	yes	1	no	yes	yes	serves
 readDreamDeferralReceipt	dream	yes	2	no	yes	yes	serves
 listConsolidationClaimValues	dream	yes	1	no	yes	yes	serves
-setConsolidatedFactValidUntil	dream	yes	1	no	yes	yes	serves
+setConsolidatedFactValidUntil	dream	yes	2	no	yes	yes	serves
 listReadersSourcedFactIds	dream	yes	1	no	yes	yes	serves
 findConsolidationPageIds	dream	yes	1	no	yes	yes	serves
 readConsolidationTakesMaxRowNum	dream	yes	1	no	yes	yes	serves
@@ -1496,6 +1496,9 @@ countFactRelinkOutcomes	facts_doctor	yes	1	no	yes	yes	serves
 listUnlinkedConversationSlugs	facts_doctor	yes	4	no	yes	yes	serves
 countFactEmbeddingCoverage	facts_doctor	yes	1	no	yes	yes	serves
 countStaleFactEmbeddings	facts_doctor	yes	1	no	yes	yes	serves
+readStaleFactEmbeddingCensus	facts_doctor	yes	3	no	yes	yes	serves
+listStaleFactEmbeddingBatch	facts_doctor	yes	3	no	yes	yes	serves
+installFactEmbeddings	facts_doctor	yes	3	no	yes	yes	serves
 countSegmentedCensusPages	facts_doctor	yes	2	no	yes	yes	serves
 readFactTableCatalog	facts_doctor	yes	1	no	yes	yes	serves
 listFactsPageBodies	facts_doctor	yes	3	no	yes	yes	serves
@@ -1820,8 +1823,8 @@ countClaimConflictPairs	facts_trust	yes	2	no	yes	yes	serves
 listUnarchivedSourceRows	facts_trust	yes	1	no	yes	yes	serves
 listAllUnarchivedSourceIds	facts_trust	no	0	no	-	-	-
 readPendingWriteReceipt	facts_trust	yes	1	no	yes	yes	serves
-lockSourceShared	facts_trust	yes	1	no	yes	yes	serves
-listOversizedStaleFacts	facts_trust	yes	1	no	yes	yes	serves
+lockSourceShared	facts_trust	yes	2	no	yes	yes	serves
+listOversizedStaleFacts	facts_trust	yes	2	no	yes	yes	serves
 listLivePersonTitles	facts_trust	yes	1	no	yes	yes	serves
 listLiveEntityPages	facts_trust	yes	1	no	yes	yes	serves
 readLiveFactEntityPage	facts_trust	yes	2	no	yes	yes	serves
@@ -1851,7 +1854,7 @@ swapFactsFtsIndex	facts_trust	yes	1	no	yes	yes	refuses:facts
 listOntologyStreamSlugs	facts_trust	yes	3	no	yes	yes	serves
 readOntologyRival	facts_trust	yes	3	no	yes	yes	serves
 listBeliefStreamSlugs	facts_trust	yes	1	no	yes	yes	serves
-readFactsEmbeddingColumn	facts_recall	yes	5	no	yes	yes	serves
+readFactsEmbeddingColumn	facts_recall	yes	7	no	yes	yes	serves
 listNearestFacts	facts_recall	yes	5	no	yes	yes	serves
 listFactSourcePages	facts_recall	yes	1	no	yes	yes	serves
 listTypedClaimFactsAtPages	facts_recall	yes	1	no	yes	yes	serves

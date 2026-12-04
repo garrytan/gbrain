@@ -281,6 +281,7 @@ test/engine-parity/dream-cycle-sites.test.ts
 test/engine-parity/edge-proposals-cli.test.ts
 test/engine-parity/effect-claim-upkeep.test.ts
 test/engine-parity/effect-scans.test.ts
+test/engine-parity/embed-stale-facts.test.ts
 test/engine-parity/embed-stale-work.test.ts
 test/engine-parity/embedding-catalog.test.ts
 test/engine-parity/embedding-install.test.ts
