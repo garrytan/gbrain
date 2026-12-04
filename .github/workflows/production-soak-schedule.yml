@@ -6,10 +6,11 @@ name: Production soak schedule
 # (preventing plan-only runs from polluting stable-daily/promote-stable or
 # colliding with manual soak concurrency on master). Validates production soak
 # shape and gates from uploaded scoreboard artifacts before skipping a release
-# tag, and fails visibly when the newest completed release-tag soak concluded
-# failure, timed_out, or failed a production gate (even after a newer release
-# tag is cut and dispatched) so nightly-watch.yml opens and maintains the
-# nightly incident.
+# tag, ignores 1-cell diagnostic/smoke runs (both passing and failing), fails
+# closed when run evidence cannot be read, and fails visibly when the newest
+# completed release-tag production soak failed or timed out (even after a newer
+# release tag is cut and dispatched) so nightly-watch.yml opens and maintains
+# the nightly incident.
 
 on:
   schedule:
@@ -46,12 +47,13 @@ jobs:
           # Classifies a completed conclusion=success run of production-soak.yml into:
           #   pass      - full SOAK_SHAPE (65ms + 2ms, >=2h, >=7200s, >=600k pages, clean privacy probes) AND all INTEGRITY_GATES + SEARCH_GATES passed
           #   gate_fail - full SOAK_SHAPE duration/pages/RTTs ran, but an integrity, search, or privacy gate failed (do not auto-retry; alert nightly-watch)
-          #   non_prod  - manual smoke/short/partial run or missing scoreboards (ignore; do not suppress daily soak or mask a real failure)
+          #   non_prod  - confirmed manual smoke/short/partial run (ignore; do not suppress daily soak or mask a real failure)
+          #   unknown   - jobs API or scoreboard download failed (fail closed; do not treat unreadable evidence as non_prod or green)
           # Constants match SOAK_SHAPE, INTEGRITY_GATES, and SEARCH_GATES in scripts/stable-daily.ts.
           classify_soak_run() {
             local rid="$1" jobs_json full_cells tmp_dir verdict
-            jobs_json="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${rid}/jobs?per_page=100" 2>/dev/null)" || { echo "non_prod"; return 0; }
-            full_cells="$(printf '%s' "$jobs_json" | jq -s '[.[].jobs[]? | select((.name == "Soak (65 ms RTT)" or .name == "Soak (2 ms RTT)") and .conclusion == "success") | .name] | unique | length')"
+            jobs_json="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${rid}/jobs?per_page=100" 2>/dev/null)" || { echo "unknown"; return 0; }
+            full_cells="$(printf '%s' "$jobs_json" | jq -s '[.[].jobs[]? | select((.name == "Soak (65 ms RTT)" or .name == "Soak (2 ms RTT)") and .conclusion == "success") | .name] | unique | length' 2>/dev/null)" || { echo "unknown"; return 0; }
             if [ "$full_cells" != "2" ]; then
               echo "non_prod"
               return 0
@@ -60,7 +62,7 @@ jobs:
             tmp_dir="$(mktemp -d)"
             if ! gh run download "$rid" -R "$GITHUB_REPOSITORY" -p 'production-soak-*' -D "$tmp_dir" >/dev/null 2>&1; then
               rm -rf "$tmp_dir"
-              echo "non_prod"
+              echo "unknown"
               return 0
             fi
 
@@ -70,7 +72,7 @@ jobs:
             done < <(find "$tmp_dir" -maxdepth 2 -name 'scoreboard.json' -print0 2>/dev/null)
             if [ "${#boards[@]}" -lt 2 ]; then
               rm -rf "$tmp_dir"
-              echo "non_prod"
+              echo "unknown"
               return 0
             fi
 
@@ -99,8 +101,30 @@ jobs:
               else
                 "gate_fail"
               end
-            ' "${boards[@]}" 2>/dev/null || echo "non_prod")"
+            ' "${boards[@]}" 2>/dev/null || echo "unknown")"
             rm -rf "$tmp_dir"
+            echo "$verdict"
+          }
+
+          # Classifies a failed or timed_out run of production-soak.yml into:
+          #   prod_fail - both production RTT cells (65 ms + 2 ms) were scheduled, or plan failed, or run failed before jobs materialized
+          #   non_prod  - confirmed manual diagnostic/smoke dispatch (only a single RTT or custom non-production RTTs)
+          #   unknown   - jobs API could not be read (fail closed)
+          classify_failed_soak() {
+            local rid="$1" jobs_json verdict
+            jobs_json="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${rid}/jobs?per_page=100" 2>/dev/null)" || { echo "unknown"; return 0; }
+            verdict="$(printf '%s' "$jobs_json" | jq -s -r '
+              [.[].jobs[]?] as $jobs |
+              if ($jobs | length) == 0 then
+                "prod_fail"
+              elif any($jobs[]; .name == "plan" and (.conclusion == "failure" or .conclusion == "timed_out")) then
+                "prod_fail"
+              elif ([$jobs[] | select(.name == "Soak (65 ms RTT)" or .name == "Soak (2 ms RTT)") | .name] | unique | length) == 2 then
+                "prod_fail"
+              else
+                "non_prod"
+              end
+            ' 2>/dev/null || echo "unknown")"
             echo "$verdict"
           }
 
@@ -179,11 +203,24 @@ jobs:
                   skip_reason="production-shape soak run ${run_id} on ${candidate_tag} failed a promotion gate (${run_url}); not re-dispatching automatically"
                   candidate_failed=1
                   break
+                elif [ "$verdict" = "unknown" ]; then
+                  skip_reason="could not read jobs or scoreboards for soak run ${run_id} on ${candidate_tag} (${run_url}); failing closed without dispatching a duplicate soak"
+                  candidate_failed=1
+                  break
                 fi
                 echo "Ignoring non-production-shape soak run ${run_id} on ${candidate_tag}."
                 continue
               fi
               if [ "$run_conclusion" = "failure" ] || [ "$run_conclusion" = "timed_out" ]; then
+                fail_kind="$(classify_failed_soak "$run_id")"
+                if [ "$fail_kind" = "non_prod" ]; then
+                  echo "Ignoring failed non-production-shape soak run ${run_id} on ${candidate_tag}."
+                  continue
+                elif [ "$fail_kind" = "unknown" ]; then
+                  skip_reason="could not inspect failed soak run ${run_id} on ${candidate_tag} (${run_url}); failing closed without re-dispatching"
+                  candidate_failed=1
+                  break
+                fi
                 skip_reason="soak run ${run_id} concluded ${run_conclusion} on ${candidate_tag} (${run_url}); not re-dispatching automatically"
                 candidate_failed=1
                 break
@@ -208,7 +245,7 @@ jobs:
 
           # Report the newest completed release-tag production soak verdict to nightly-watch.yml
           # even when a newer release tag was just dispatched, so repeated real soak failures across
-          # releases never stay silent.
+          # releases never stay silent. Fails closed if evidence cannot be read.
           latest_red_id=""
           latest_red_ref=""
           latest_red_conclusion=""
@@ -225,10 +262,10 @@ jobs:
               verdict="$(classify_soak_run "$run_id")"
               if [ "$verdict" = "pass" ]; then
                 break
-              elif [ "$verdict" = "gate_fail" ]; then
+              elif [ "$verdict" = "gate_fail" ] || [ "$verdict" = "unknown" ]; then
                 latest_red_id="$run_id"
                 latest_red_ref="$run_branch"
-                latest_red_conclusion="gate_fail"
+                latest_red_conclusion="$verdict"
                 latest_red_url="$run_url"
                 break
               fi
@@ -236,9 +273,17 @@ jobs:
               continue
             fi
             if [ "$run_conclusion" = "failure" ] || [ "$run_conclusion" = "timed_out" ]; then
+              fail_kind="$(classify_failed_soak "$run_id")"
+              if [ "$fail_kind" = "non_prod" ]; then
+                echo "Ignoring failed non-production-shape soak run ${run_id} (${run_branch}) for nightly health."
+                continue
+              fi
               latest_red_id="$run_id"
               latest_red_ref="$run_branch"
-              latest_red_conclusion="$run_conclusion"
+              latest_red_conclusion="${fail_kind}"
+              if [ "$fail_kind" = "prod_fail" ]; then
+                latest_red_conclusion="$run_conclusion"
+              fi
               latest_red_url="$run_url"
               break
             fi

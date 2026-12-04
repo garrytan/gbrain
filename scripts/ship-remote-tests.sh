@@ -75,14 +75,16 @@ else
     remote_sha="$(gh api "repos/$REPO/commits/heads/$BRANCH" --jq .sha 2>/dev/null || true)"
     if [[ "$remote_sha" =~ ^[0-9a-f]{40}$ ]]; then
       HEAD_SHA="$remote_sha"
+    else
+      echo "ship-remote-tests: could not verify remote HEAD for branch '$BRANCH' in $REPO — check GitHub API access or pass --ref" >&2
+      exit 2
     fi
-  fi
-  if [ -z "$HEAD_SHA" ]; then
+  else
     HEAD_SHA="$(git rev-parse --verify "refs/remotes/origin/$BRANCH" 2>/dev/null || git rev-parse --verify "refs/heads/$BRANCH" 2>/dev/null || true)"
-  fi
-  if [ -z "$HEAD_SHA" ]; then
-    echo "ship-remote-tests: could not resolve commit for branch '$BRANCH' — fetch origin or pass --ref" >&2
-    exit 2
+    if [ -z "$HEAD_SHA" ]; then
+      echo "ship-remote-tests: could not resolve commit for branch '$BRANCH' — fetch origin or pass --ref" >&2
+      exit 2
+    fi
   fi
 fi
 
@@ -94,9 +96,11 @@ case "$WORKFLOW" in
 esac
 
 PRE_RUN_IDS="[]"
+PRE_DISPATCH_OK=0
 if [ -n "$REPO" ]; then
   if existing_json="$(gh api "repos/$REPO/actions/workflows/$WORKFLOW/runs?head_sha=$HEAD_SHA&event=workflow_dispatch&per_page=20" 2>/dev/null)"; then
     PRE_RUN_IDS="$(printf '%s' "$existing_json" | jq -c --arg sha "$HEAD_SHA" '[.workflow_runs[] | select(.head_sha == $sha) | .id]')"
+    PRE_DISPATCH_OK=1
     # Only reuse/attach for workflows whose full-profile jobs we can verify (test.yml, e2e.yml).
     # Other workflows (e.g. upgrade-matrix.yml) may take custom inputs and always dispatch fresh.
     if [ "$FORCE" = "0" ] && [ -n "$FULL_JOB" ]; then
@@ -151,20 +155,31 @@ fi
 
 if [ -z "$RUN_ID" ]; then
   echo "ship-remote-tests: dispatching $WORKFLOW on $BRANCH @ ${HEAD_SHA:0:8} ..." >&2
-  gh workflow run "$WORKFLOW" --ref "${REF:-$BRANCH}" >/dev/null
+  DISPATCH_TS="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  dispatch_out="$(gh workflow run "$WORKFLOW" --ref "${REF:-$BRANCH}" 2>&1)"
+  if [[ "$dispatch_out" =~ /actions/runs/([0-9]+) ]]; then
+    RUN_ID="${BASH_REMATCH[1]}"
+  fi
 
-  # Poll for the newly dispatched run to register, excluding any run ID that already existed on HEAD_SHA before dispatch.
-  for _ in $(seq 1 30); do
-    list_json="$(gh run list --workflow "$WORKFLOW" --branch "$BRANCH" \
-      --event workflow_dispatch --limit 10 \
-      --json databaseId,headSha,status 2>/dev/null || echo '[]')"
-    RUN_ID="$(printf '%s' "$list_json" | jq -r --arg sha "$HEAD_SHA" --argjson pre "$PRE_RUN_IDS" '[.[] | select(.headSha == $sha and (.databaseId as $id | ($pre | index($id) | not)))] | sort_by(.databaseId) | last | .databaseId // ""')"
-    [ -n "$RUN_ID" ] && [ "$RUN_ID" != "null" ] && break
-    sleep 3
-  done
+  # Poll for the newly dispatched run to register when gh workflow run did not return a run URL.
+  # Exclude pre-existing run IDs when PRE_DISPATCH_OK=1; otherwise fail closed unless createdAt >= DISPATCH_TS.
+  if [ -z "$RUN_ID" ]; then
+    for _ in $(seq 1 30); do
+      list_json="$(gh run list --workflow "$WORKFLOW" --branch "$BRANCH" \
+        --event workflow_dispatch --limit 10 \
+        --json databaseId,headSha,status,createdAt 2>/dev/null || echo '[]')"
+      if [ "$PRE_DISPATCH_OK" = "1" ]; then
+        RUN_ID="$(printf '%s' "$list_json" | jq -r --arg sha "$HEAD_SHA" --argjson pre "$PRE_RUN_IDS" '[.[] | select(.headSha == $sha and (.databaseId as $id | ($pre | index($id) | not)))] | sort_by(.databaseId) | last | .databaseId // ""')"
+      else
+        RUN_ID="$(printf '%s' "$list_json" | jq -r --arg sha "$HEAD_SHA" --arg since "$DISPATCH_TS" '[.[] | select(.headSha == $sha and ((.createdAt // "") >= $since))] | sort_by(.databaseId) | last | .databaseId // ""')"
+      fi
+      [ -n "$RUN_ID" ] && [ "$RUN_ID" != "null" ] && break
+      sleep 3
+    done
+  fi
 
   if [ -z "$RUN_ID" ] || [ "$RUN_ID" = "null" ]; then
-    echo "ship-remote-tests: could not find the dispatched run after 90s." >&2
+    echo "ship-remote-tests: could not identify the newly dispatched run after 90s." >&2
     echo "  Check manually: gh run list --workflow $WORKFLOW --branch $BRANCH" >&2
     exit 2
   fi

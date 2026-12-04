@@ -703,12 +703,35 @@ describe('production soak cadence and sizing (GST-5050 / R148)', () => {
       expect(active.status, active.stderr).toBe(0);
       expect(active.dispatches).toBe('');
 
-      // Prior failed OR timed_out soak on v0.60.801.0 -> does not auto-retry AND exits 1 so nightly-watch alerts.
-      const failed = runSched([{ id: 103, event: 'workflow_dispatch', status: 'completed', conclusion: 'failure', head_sha: sha801, head_branch: 'v0.60.801.0', html_url: 'https://example.invalid/runs/103' }]);
+      // Failed 1-cell manual smoke on v0.60.801.0 must NOT suppress the daily 2-cell soak or open nightly-red.
+      const failedOneCellSmoke = runSched(
+        [{ id: 107, event: 'workflow_dispatch', status: 'completed', conclusion: 'failure', head_sha: sha801, head_branch: 'v0.60.801.0', html_url: 'https://example.invalid/runs/107' }],
+        { 107: [{ name: 'plan', conclusion: 'success' }, { name: 'Soak (2 ms RTT)', conclusion: 'failure' }] },
+      );
+      expect(failedOneCellSmoke.status, failedOneCellSmoke.stderr).toBe(0);
+      expect(failedOneCellSmoke.dispatches).toBe('workflow run production-soak.yml -R owner-example/repo-example --ref v0.60.801.0');
+
+      // Unreadable scoreboards on a green 2-cell soak must fail closed (never exit 0 or dispatch duplicate soak).
+      const unreadableArtifact = runSched(
+        [{ id: 108, event: 'workflow_dispatch', status: 'completed', conclusion: 'success', head_sha: sha801, head_branch: 'v0.60.801.0', html_url: 'https://example.invalid/runs/108' }],
+        { 108: fullJobs },
+        {},
+      );
+      expect(unreadableArtifact.dispatches).toBe('');
+      expect(unreadableArtifact.status).toBe(1);
+
+      // Prior failed OR timed_out 2-cell production soak on v0.60.801.0 -> does not auto-retry AND exits 1 so nightly-watch alerts.
+      const failed = runSched(
+        [{ id: 103, event: 'workflow_dispatch', status: 'completed', conclusion: 'failure', head_sha: sha801, head_branch: 'v0.60.801.0', html_url: 'https://example.invalid/runs/103' }],
+        { 103: [{ name: 'Soak (65 ms RTT)', conclusion: 'success' }, { name: 'Soak (2 ms RTT)', conclusion: 'failure' }] },
+      );
       expect(failed.dispatches).toBe('');
       expect(failed.status).toBe(1);
 
-      const timedOut = runSched([{ id: 104, event: 'workflow_dispatch', status: 'completed', conclusion: 'timed_out', head_sha: sha801, head_branch: 'v0.60.801.0', html_url: 'https://example.invalid/runs/104' }]);
+      const timedOut = runSched(
+        [{ id: 104, event: 'workflow_dispatch', status: 'completed', conclusion: 'timed_out', head_sha: sha801, head_branch: 'v0.60.801.0', html_url: 'https://example.invalid/runs/104' }],
+        { 104: [{ name: 'Soak (65 ms RTT)', conclusion: 'timed_out' }, { name: 'Soak (2 ms RTT)', conclusion: 'success' }] },
+      );
       expect(timedOut.dispatches).toBe('');
       expect(timedOut.status).toBe(1);
 
@@ -718,9 +741,10 @@ describe('production soak cadence and sizing (GST-5050 / R148)', () => {
       git('commit', '-q', '-m', 'Release v0.60.803.0');
       git('tag', 'v0.60.803.0');
       const sha803 = git('rev-parse', 'HEAD');
-      const failedPrevNewRel = runSched([
-        { id: 103, event: 'workflow_dispatch', status: 'completed', conclusion: 'failure', head_sha: sha801, head_branch: 'v0.60.801.0', html_url: 'https://example.invalid/runs/103' },
-      ]);
+      const failedPrevNewRel = runSched(
+        [{ id: 103, event: 'workflow_dispatch', status: 'completed', conclusion: 'failure', head_sha: sha801, head_branch: 'v0.60.801.0', html_url: 'https://example.invalid/runs/103' }],
+        { 103: [{ name: 'Soak (65 ms RTT)', conclusion: 'success' }, { name: 'Soak (2 ms RTT)', conclusion: 'failure' }] },
+      );
       expect(failedPrevNewRel.dispatches).toBe('workflow run production-soak.yml -R owner-example/repo-example --ref v0.60.803.0');
       expect(failedPrevNewRel.status).toBe(1);
       expect(failedPrevNewRel.stdout).toContain('https://example.invalid/runs/103');

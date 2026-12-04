@@ -8,11 +8,14 @@ const SCRIPT = resolve(import.meta.dir, '../../scripts/ship-remote-tests.sh');
 
 interface StubOpts {
   dirty?: boolean;
+  failRemoteSha?: boolean;
+  failPreDispatch?: boolean;
+  dispatchStdout?: string;
   cheapRuns?: Array<{ id: number; status: string; conclusion: string | null; head_sha?: string; html_url?: string }>;
   dispatchRuns?: Array<{ id: number; status: string; conclusion: string | null; head_sha?: string; html_url?: string }>;
   jobs?: Record<number, Array<{ name: string; conclusion: string | null }>>;
   postWatchJobs?: Record<number, Array<{ name: string; conclusion: string | null }>>;
-  runListSequence?: Array<Array<{ databaseId: number; headSha?: string; status?: string }>>;
+  runListSequence?: Array<Array<{ databaseId: number; headSha?: string; status?: string; createdAt?: string }>>;
   args?: string[];
 }
 
@@ -60,8 +63,11 @@ case "$1" in
   api)
     path="$2"; [ "$path" = "--paginate" ] && path="$3"
     case "$path" in
+      *commits/heads/*)
+        ${opts.failRemoteSha ? 'exit 1' : `jq -r '.sha' "${fixtures}"; exit 0`} ;;
       *event=pull_request*) jq '.cheap' "${fixtures}"; exit 0 ;;
-      *event=workflow_dispatch*) jq '.dispatch' "${fixtures}"; exit 0 ;;
+      *event=workflow_dispatch*)
+        ${opts.failPreDispatch ? 'exit 1' : `jq '.dispatch' "${fixtures}"; exit 0`} ;;
       *actions/runs/*/jobs*)
         id=$(printf '%s' "$path" | sed -E 's|.*runs/([0-9]+)/jobs.*|\\1|')
         if [ -f "${watchMarker}" ]; then
@@ -72,7 +78,7 @@ case "$1" in
         exit 0 ;;
     esac
     ;;
-  workflow) exit 0 ;;
+  workflow) ${opts.dispatchStdout ? `printf '%s\\n' '${opts.dispatchStdout}'; ` : ''}exit 0 ;;
   run)
     case "$2" in
       list)
@@ -301,6 +307,43 @@ exit 0
     expect(r.stderr).not.toContain('REUSE PASS');
     expect(r.calls.some(c => c.startsWith('workflow run upgrade-matrix.yml'))).toBe(true);
     expect(r.calls.some(c => c.startsWith('run watch 915'))).toBe(true);
+  });
+
+  test('--no-push fails closed instead of falling back to a stale local tracking ref when remote HEAD lookup fails', () => {
+    const r = runShip({
+      failRemoteSha: true,
+      dispatchRuns: [{ id: 606, status: 'completed', conclusion: 'success', html_url: 'https://example.invalid/runs/606' }],
+      jobs: { 606: [{ name: 'full-suite', conclusion: 'success' }] },
+    });
+    expect(r.status).toBe(2);
+    expect(r.stderr).toContain('could not verify remote HEAD');
+    expect(r.stderr).not.toContain('REUSE PASS');
+  });
+
+  test('when pre-dispatch run lookup fails, uses returned dispatch URL or createdAt >= DISPATCH_TS and never latches onto an older run', () => {
+    // Returned URL from gh workflow run is used directly even when pre-dispatch lookup failed.
+    const fromUrl = runShip({
+      failPreDispatch: true,
+      dispatchStdout: 'https://github.com/acme-example/gbrain/actions/runs/922',
+      runListSequence: [[{ databaseId: 612, createdAt: '2020-01-01T00:00:00Z' }]],
+      args: ['--force', '--workflow', 'upgrade-matrix.yml'],
+    });
+    expect(fromUrl.status, fromUrl.stderr).toBe(0);
+    expect(fromUrl.calls.some(c => c.startsWith('run watch 922'))).toBe(true);
+    expect(fromUrl.calls.some(c => c.startsWith('run watch 612'))).toBe(false);
+
+    // Without a returned URL, ignores pre-dispatch old createdAt run 612 and picks fresh run 923 once registered.
+    const fromTs = runShip({
+      failPreDispatch: true,
+      runListSequence: [
+        [{ databaseId: 612, createdAt: '2020-01-01T00:00:00Z' }],
+        [{ databaseId: 612, createdAt: '2020-01-01T00:00:00Z' }, { databaseId: 923, createdAt: '2099-01-01T00:00:00Z' }],
+      ],
+      args: ['--force', '--workflow', 'upgrade-matrix.yml'],
+    });
+    expect(fromTs.status, fromTs.stderr).toBe(0);
+    expect(fromTs.calls.some(c => c.startsWith('run watch 923'))).toBe(true);
+    expect(fromTs.calls.some(c => c.startsWith('run watch 612'))).toBe(false);
   });
 
   test('reuses an already-passed full-suite workflow_dispatch run on HEAD with zero dispatch, but dispatches if only a diagnostic run passed', () => {
