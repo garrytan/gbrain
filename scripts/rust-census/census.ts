@@ -58,8 +58,8 @@ function flag(name: string): string | undefined {
 const ONLY = flag('--only');
 const FILTER = flag('--filter');
 const CONCURRENCY = Number(flag('--concurrency') ?? 6);
-const OUT_MD = resolve(flag('--out') ?? join(ROOT, 'docs', 'research', 'rust-census.md'));
-const OUT_JSON = resolve(flag('--json') ?? join(ROOT, 'docs', 'research', 'rust-census.json'));
+const OUT_MD = resolve(flag('--out') ?? join(ROOT, 'internal', 'docs', 'research', 'rust-census.md'));
+const OUT_JSON = resolve(flag('--json') ?? join(ROOT, 'internal', 'docs', 'research', 'rust-census.json'));
 const PG_URL = process.env.GBRAIN_CENSUS_PG_URL;
 const TIMEOUT_MS = Number(flag('--timeout-ms') ?? 120_000);
 /** --no-member skips the member-caller pass; --composition names a tree that is not one commit (written to the meta). */

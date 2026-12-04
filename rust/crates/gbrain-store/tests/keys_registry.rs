@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 
 const KEYS_RS: &str = include_str!("../src/keys.rs");
-const REGISTRY: &str = include_str!("../../../../docs/designs/RUST_ENGINE_INTERFACES.md");
+const REGISTRY: &str = include_str!("../../../../internal/docs/designs/RUST_ENGINE_INTERFACES.md");
 
 /// A `pub const NAME: u8 = b'x';` (a tag) or `= 0xNN;` (a sub-tag) line of `keys.rs`.
 fn constants(src: &str) -> Vec<(String, u8, bool)> {

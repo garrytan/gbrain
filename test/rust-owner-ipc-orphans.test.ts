@@ -332,9 +332,9 @@ describe('an extract rollup add whose reply was lost (Ember ruling B, option 2)'
     expect(advice).toContain('Parallel extractions add to the same row, so that read cannot confirm this one delta, and a rerun can double-count the day');
     expect(advice).toContain('report-only cache that the JSONL audit can rebuild');
     expect(advice).toContain('never reruns a call whose reply was lost');
-    const design = readFileSync(join(import.meta.dir, '..', 'docs', 'designs', 'RUST_ENGINE.md'), 'utf8');
+    const design = readFileSync(join(import.meta.dir, '..', 'internal', 'docs', 'designs', 'RUST_ENGINE.md'), 'utf8');
     expect(design).toContain('parallel extractions share that row, so the read cannot confirm one delta and a rerun can double-count a report-only cache that the JSONL audit can rebuild');
-    const todos = readFileSync(join(import.meta.dir, '..', 'TODOS.md'), 'utf8');
+    const todos = readFileSync(join(import.meta.dir, '..', 'internal', 'archive', 'TODOS.md'), 'utf8');
     expect(todos).toContain('extract-rollup-confirming-read');
   });
 
