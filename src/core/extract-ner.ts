@@ -23,6 +23,8 @@ import { inferLinkTypeFromPack } from './schema-pack/link-inference.ts';
 import { PageRegexBudget } from './schema-pack/redos-guard.ts';
 import { crossesDelegatedClause, edgeTakesVerb, endsWithOtherOrgName, isCoordinatedNerMention, isDelegatedRelativeClause, isPassiveNerBefore, isPrevOrgDirectlyBeforeVerb, linkCloseLengthAfterMention, nerClauseAfterMention, nerClauseBeforeMention, nerPostMentionTakesVerb } from './link-target-roles.ts';
 import { loadActivePackForLocalEngine, packSupportsNerInference } from './schema-pack/best-effort.ts';
+import { OperationError } from './ops/contract.ts';
+import { isSegmentedPage } from './page-body/page-shape.ts';
 import { isQuarantined } from './quarantine.ts';
 import { renderFragment, sqlFragment } from './engine-sql/fragment.ts';
 import { entityTypePredicateSql, resolveEntityTypes } from './schema-pack/entity-types.ts';
@@ -52,6 +54,8 @@ export interface ExtractNerResult {
   created: number;
   /** The active schema pack had no NER inference rules, or a pack in scope did not load (entity types unknown). */
   pack_unavailable: boolean;
+  /** Pages skipped because their body is stored in segments (`page_body_segmented`). Omitted when zero. */
+  skipped_segmented?: number;
 }
 
 /** Context window scanned around each mention for verb-pattern matching. */
@@ -245,6 +249,7 @@ export async function extractNerLinks(
 
   let processed = 0;
   let created = 0;
+  let skippedSegmented = 0;
   const batch: LinkBatchInput[] = [];
   const BATCH_SIZE = 500;
   const sinceMs = opts.since ? new Date(opts.since).getTime() : null;
@@ -264,17 +269,38 @@ export async function extractNerLinks(
   }
 
   for (const { slug, source_id } of allRefs) {
-    const page = await engine.getPage(slug, { sourceId: source_id });
+    let page: Awaited<ReturnType<BrainEngine['getPage']>>;
+    try {
+      page = await engine.getPage(slug, { sourceId: source_id });
+    } catch (error) {
+      if (error instanceof OperationError && error.canonicalCode === 'page_body_segmented') {
+        skippedSegmented++;
+        continue;
+      }
+      throw error;
+    }
     if (!page || isQuarantined(page.frontmatter)) continue;
     if (opts.typeFilter && page.type !== opts.typeFilter) continue;
     if (sinceMs !== null) {
       const updatedMs = new Date(page.updated_at).getTime();
       if (Number.isFinite(updatedMs) && updatedMs <= sinceMs) continue;
     }
+    if (isSegmentedPage(page)) {
+      skippedSegmented++;
+      continue;
+    }
+    let body: string;
+    try {
+      body = page.compiled_truth + '\n\n' + (page.timeline ?? '');
+    } catch (error) {
+      if (error instanceof OperationError && error.canonicalCode === 'page_body_segmented') {
+        skippedSegmented++;
+        continue;
+      }
+      throw error;
+    }
     processed++;
     opts.onProgress?.(processed, allRefs.length, created);
-
-    const body = page.compiled_truth + '\n\n' + (page.timeline ?? '');
     if (!body.trim()) continue;
 
     const mentions = findMentionedEntities(body, gazetteer, {
@@ -348,7 +374,12 @@ export async function extractNerLinks(
   }
 
   await flush();
-  return { pages: processed, created, pack_unavailable: false };
+  return {
+    pages: processed,
+    created,
+    pack_unavailable: false,
+    ...(skippedSegmented > 0 ? { skipped_segmented: skippedSegmented } : {}),
+  };
 }
 
 /**

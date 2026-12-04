@@ -96,34 +96,36 @@ if [ ! -e "$keychain" ]; then
   (umask 077 && /usr/bin/openssl rand -hex 24 >"$password_file")
   password="$(cat "$password_file")"
   security create-keychain -p "$password" "$keychain"
-  cat >"$work/cert.cnf" <<'EOF'
+  cat >"$work/cert.cnf" <<EOF
 [req]
 distinguished_name = dn
 x509_extensions = ext
 prompt = no
 [dn]
-CN = GBrain Helper Local Signing
+CN = $cert_name
 [ext]
 basicConstraints = critical,CA:false
 keyUsage = critical,digitalSignature
 extendedKeyUsage = critical,codeSigning
 subjectKeyIdentifier = hash
 EOF
-  /usr/bin/openssl req -new -x509 -newkey rsa:2048 -nodes -days 3650 -config "$work/cert.cnf" \
-    -keyout "$work/key.pem" -out "$work/cert.pem" 2>/dev/null
-  legacy=""
-  case "$(/usr/bin/openssl version)" in
-    OpenSSL\ 3*) legacy="-legacy" ;;
-  esac
-  p12_unlock="$(/usr/bin/openssl rand -hex 16)"
-  # shellcheck disable=SC2086
-  /usr/bin/openssl pkcs12 -export $legacy -inkey "$work/key.pem" -in "$work/cert.pem" \
-    -name "$cert_name" -out "$work/identity.p12" -passout "pass:$p12_unlock"
+  (umask 077 && /usr/bin/openssl ecparam -name secp384r1 -genkey -noout -out "$work/key.pem")
+  /usr/bin/openssl req -new -x509 -key "$work/key.pem" -sha384 -days 3650 -config "$work/cert.cnf" \
+    -out "$work/cert.pem" 2>/dev/null
   security unlock-keychain -p "$password" "$keychain"
-  security import "$work/identity.p12" -k "$keychain" -P "$p12_unlock" -T /usr/bin/codesign >/dev/null
+  security import "$work/key.pem" -k "$keychain" -t priv -f openssl -x -T /usr/bin/codesign >/dev/null
+  security import "$work/cert.pem" -k "$keychain" -t cert -f x509 >/dev/null
   security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
-  rm -f "$work/key.pem" "$work/identity.p12"
-  minting=0
+  rm -f "$work/key.pem"
+  expected_sha256="$(/usr/bin/openssl x509 -in "$work/cert.pem" -outform der | shasum -a 256 | awk '{print toupper($1)}')"
+  cert_info="$(security find-certificate -a -Z "$keychain")"
+  found_sha256="$(printf '%s\n' "$cert_info" | awk '/^SHA-256 hash:/ {print toupper($3)}' | sort -u)"
+  [ "$found_sha256" = "$expected_sha256" ] ||
+    die "newly minted signing certificate SHA-256 mismatch in $keychain. Nothing was changed." 1
+  expected_sha1="$(/usr/bin/openssl x509 -in "$work/cert.pem" -outform der | shasum -a 1 | awk '{print toupper($1)}')"
+  minted_ids="$(security find-identity -p codesigning "$keychain" | awk '$2 ~ /^[0-9A-F]{40}$/ {print $2}' | sort -u)"
+  [ "$minted_ids" = "$expected_sha1" ] ||
+    die "newly minted signing identity is missing its private key in $keychain. Nothing was changed." 1
   say "Made a signing identity in $keychain."
 fi
 password="$(cat "$password_file")"
@@ -170,6 +172,7 @@ fi
 designated() { codesign -d -r- "$1" 2>&1 | grep '^designated' || true; }
 codesign --verify --strict "-R=$requirement" "$staged" 2>"$work/codesign.err" ||
   die "the signed app failed verification: $(tr '\n' ' ' <"$work/codesign.err") Nothing was installed." 1
+minting=0
 new="$(designated "$staged")"
 if [ -e "$app" ]; then
   old="$(designated "$app")"
@@ -189,7 +192,8 @@ fi
 rm -rf "$app.previous"
 say "Installed $app, signed by certificate $leaf."
 
-/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$app"
+lsregister="${GBRAIN_HELPER_LSREGISTER:-/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister}"
+"$lsregister" -f "$app"
 registration="$("$app/Contents/MacOS/$program" register)"
 say "$registration"
 label="gui/$(id -u)/$bundle_id"

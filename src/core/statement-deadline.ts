@@ -111,13 +111,16 @@ const JOURNAL_TYPED_READS: ReadonlySet<string> = new Set(['readJournalLimitRows'
 /**
  * Typed reads that replaced a statement a doctor entry sent through this wrapper's executeRaw, outside the doctor-*.ts
  * member lists: the embedding column check, the entity duplicate finder, the source lists, onboard coverage, derived
- * taint, managed generations, backup maturity, the trust backfill, and the sync hold and pass-row reads.
+ * taint, managed generations, backup maturity, the trust backfill, the sync hold and pass-row reads, and the extraction
+ * lag census.
  */
 const DOCTOR_PATH_TYPED_READS: readonly string[] = [
   'readChunkColumnTypes', 'countChunkColumnCoverage', 'listUnretiredPagesBySlugPattern', 'countDistinctInboundLinkers',
   'listNameVariantCandidates', 'readSoleSourceId', 'readFirstSourceId', 'listSourceIds', 'countDatedMeetingPages',
   'entityFeatureCoverage', 'countDerivedRowTaint', 'listPendingGenerationMembers', 'listGenerationOrphanCandidates',
   'readBrainMaturity', 'readOpCheckpointKeys', 'readGitHoldRecords', 'readLiveSyncPassRows',
+  // links_extraction_lag's census (extraction-lag.ts), the statement master runs through this wrapper's executeRaw.
+  'readExtractionLagCounts',
 ];
 /** The typed reads (engine-sql/decide-store.ts) that replaced statements this wrapper bounded through executeRaw: decide_health. */
 export const BOUNDED_TYPED_READS: ReadonlySet<string> = new Set(['readDecideState', 'readSegmentedGateEvidence', 'decideSlotUsage', 'dailyDecideSpend', 'listDecideResolvedModels', 'listDecideMixedModelDecisions', 'listDecideReceiptStats', 'listDecideCalibrations',

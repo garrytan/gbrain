@@ -34,6 +34,18 @@ const CLIENT = 'client-freshness';
 let engine: PGLiteEngine;
 let home: string;
 
+const PERSON_BODY = `---
+type: person
+title: Bob Example
+---
+
+Met [[people/alice-example]] today. Bob works at [[companies/acme-example]] as head of research.
+
+## Timeline
+
+- **2026-09-14** | meeting — Bob joined [[companies/acme-example]].
+`;
+
 const BODY = `---
 type: note
 title: Freshness example
@@ -98,20 +110,21 @@ const timelineRows = (slug: string) => engine.executeRaw<{ date: string }>(`SELE
 describe('remote put_page graph freshness', () => {
   test('commit, then mention links from the effect, then typed edges from extract', async () => {
     const t0 = Date.now();
-    await remoteWrite('notes/freshness-example', BODY);
+    // #10921: role verbs (works_at) require an entity subject, not a document note.
+    await remoteWrite('people/bob-example', PERSON_BODY);
     const commitMs = Date.now() - t0;
-    expect(await timelineRows('notes/freshness-example')).toEqual([{ date: '2026-09-14' }]);
-    expect(await edges('notes/freshness-example')).toEqual([]);
+    expect(await timelineRows('people/bob-example')).toEqual([{ date: '2026-09-14' }]);
+    expect(await edges('people/bob-example')).toEqual([]);
 
     await drainEffects();
     const mentionMs = Date.now() - t0;
-    const afterEffect = await edges('notes/freshness-example');
+    const afterEffect = await edges('people/bob-example');
     expect(afterEffect.filter(e => e.link_type === 'mentions').map(e => e.to_slug)).toEqual(['companies/acme-example', 'people/alice-example']);
     expect(afterEffect.some(e => e.link_type === 'works_at')).toBe(false);
 
     await withEnv({ GBRAIN_HOME: home }, () => runCycle(engine, { brainDir: null, sourceId: SOURCE, phases: ['extract'] } as never));
     const typedMs = Date.now() - t0;
-    const afterExtract = await edges('notes/freshness-example');
+    const afterExtract = await edges('people/bob-example');
     console.log(`[remote-graph-freshness] commit=${commitMs}ms mention_links=${mentionMs}ms typed_edges=${typedMs}ms edges=${JSON.stringify(afterExtract)}`);
     expect(afterExtract.some(e => e.link_type === 'mentions' && e.to_slug === 'people/alice-example')).toBe(true);
     expect(afterExtract.some(e => e.link_type !== 'mentions')).toBe(true);

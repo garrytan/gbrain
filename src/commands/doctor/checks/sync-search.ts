@@ -124,7 +124,7 @@ async function runLinksExtractionLag(ctx: DoctorContext): Promise<Check[]> {
   const checks: Check[] = [];
   if (engine !== null) {
     ctx.progress.heartbeat('links_extraction_lag');
-    checks.push(await checkLinksExtractionLag(engine, { sourceId: ctx.orphanRatioSourceId }));
+    checks.push(await checkLinksExtractionLag(engine, { sourceId: ctx.orphanRatioSourceId, deadlineAt: ctx.entryDeadlineAt }));
   }
   return checks;
 }
