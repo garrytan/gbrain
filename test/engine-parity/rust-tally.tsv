@@ -496,7 +496,7 @@ test/engine-parity/tie-purge-files-links-facts.test.ts	4	1
 test/engine-parity/timeline-add.test.ts	6	0
 test/engine-parity/timeline-held-rows.test.ts	2	0
 test/engine-parity/timeline-reads.test.ts	4	0
-test/engine-parity/timeline.test.ts	36	0
+test/engine-parity/timeline.test.ts	37	0
 test/engine-parity/title-fuzzy-like-bound.test.ts	1	0
 test/engine-parity/title-fuzzy-unicode.test.ts	1	0
 test/engine-parity/topology-named-stop.test.ts	2	0
