@@ -67,7 +67,7 @@ import type { PageEmbeddingBudgetRow, PageEmbeddingReservation, PageEmbeddingRes
 import type { EmbeddingCompletionOpts, EmbeddingCompletionRow } from './engine-sql/embedding-install.ts';
 import type { CallerPageAccessRow, PagePolicyPart, WriteVisibilityProbe } from './engine-sql/page-visibility.ts';
 import type { PageDateFieldsByIdRow, PageDateFieldsRow, PageRefRow, RelationalPageRow } from './engine-sql/relational-reads.ts';
-import type { ActiveSourceConfigRow, DefaultSourceSplit, LiveIdentityHolderRow, LocalPathSourceRow, PlainSyncSourceRow, RenameIdentityRow, SourceCheckRow, SourceInsert, SourcesNotReadableOpts, SourceUpstreamObservation, PageIdentityRow, PageSizeRow, ReasonPurgeTombstone, SourcePathPageRow, SourceRoutingRow, SourcePathRow } from './engine-sql/sources.ts';
+import type { ActiveSourceConfigRow, DefaultSourceSplit, ImportOriginDirRow, LiveIdentityHolderRow, LocalPathSourceRow, PlainSyncSourceRow, RenameIdentityRow, SourceCheckRow, SourceInsert, SourcesNotReadableOpts, SourceUpstreamObservation, PageIdentityRow, PageSizeRow, ReasonPurgeTombstone, SourcePathPageRow, SlugSampleRow, SourceRoutingRow, SourcePathRow } from './engine-sql/sources.ts';
 import type {
   Coverage as NotifierCoverage, MarkerIntent, NotifierHostSourceRow, NotifierLeaseClaim, NotifierLeaseClaimInput, NotifierLeaseHolder,
   NotifierSourceRow, NotifierStatusRow, PendingWantedMarker, StatePatch as NotifierStatePatch, WantedMarker, WantedMarkerInput, FirstDueRow,
@@ -1585,6 +1585,15 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   readOwnerOnlySourceConfig(sourceId: string): Promise<{ config: unknown } | null>;
   listSourceRoutingRows(): Promise<SourceRoutingRow[]>;
   countDefaultSourceSplit(): Promise<DefaultSourceSplit>;
+  /**
+   * The duplicate-import check's reads (src/core/duplicate-import-check.ts, SQL in engine-sql/sources.ts): the distinct
+   * (source, origin directory) pairs of live pages imported from a `file://` path into live sources other than
+   * `excludeSourceId`; the first five slugs (with the full count) of one source's live pages imported from any of
+   * `dirUris`; the first five slugs (with the full count) of a source's live pages that an unsynced legacy `default` page repeats by slug and content hash.
+   */
+  listImportOriginDirs(excludeSourceId: string): Promise<ImportOriginDirRow[]>;
+  sampleImportedDirSlugs(sourceId: string, dirUris: string[]): Promise<SlugSampleRow[]>;
+  sampleDefaultHashTwinSlugs(targetSourceId: string): Promise<SlugSampleRow[]>;
   /** Live sources last synced more than seven days ago by the database clock, by id (engine-sql/sources.ts). */
   listStaleSyncSourceIds(): Promise<string[]>;
   /** Every source id, archived sources included, by id (engine-sql/sources.ts). */

@@ -2558,6 +2558,9 @@ export class PostgresEngine implements BrainEngine {
   listLocalPathSources() { return this.ownRawRead(exec => sourcesImpl.listLocalPathSources(exec)); }
   listSourceRoutingRows() { return this.ownRawRead(exec => sourcesImpl.listSourceRoutingRows(exec)); }
   countDefaultSourceSplit() { return this.ownRawRead(exec => sourcesImpl.countDefaultSourceSplit(exec)); }
+  listImportOriginDirs(excludeSourceId: string) { return this.ownRawRead(exec => sourcesImpl.listImportOriginDirs(exec, excludeSourceId)); }
+  sampleImportedDirSlugs(sourceId: string, dirUris: string[]) { return this.ownRawRead(exec => sourcesImpl.sampleImportedDirSlugs(exec, sourceId, dirUris)); }
+  sampleDefaultHashTwinSlugs(targetSourceId: string) { return this.ownRawRead(exec => sourcesImpl.sampleDefaultHashTwinSlugs(exec, targetSourceId)); }
   readSourceRow(sourceId: string) { return this.ownRawRead(exec => sourcesImpl.readSourceRow(exec, sourceId)); }
   // The member lookup and the folder access read run through this engine's executeRaw, as access/caller.ts did; under a
   // preparer's read deadline they run as the other typed preparation reads do (preparationRead), ending at the deadline.

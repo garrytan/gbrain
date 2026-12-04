@@ -6,9 +6,9 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 2582/2619
+# covered: 2585/2622
 # lifecycle: 21/22
-# pages: 153/155
+# pages: 156/158
 # search: 8/8
 # search_reads: 9/9
 # link_reads: 15/15
@@ -151,13 +151,13 @@ getPage	pages	yes	333	yes	yes	yes	serves
 readPageSnapshot	pages	yes	153	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	12	no	yes	yes	serves
 lockPageKeys	pages	yes	17	no	yes	yes	serves
-putPage	pages	yes	1564	yes	yes	yes	serves
+putPage	pages	yes	1568	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	60	yes	yes	yes	serves
 deletePages	pages	yes	11	yes	yes	yes	serves
 resolveSlugsByPaths	pages	yes	2	yes	yes	yes	serves
-softDeletePage	pages	yes	383	yes	yes	yes	serves
+softDeletePage	pages	yes	384	yes	yes	yes	serves
 softDeletePages	pages	yes	11	yes	yes	yes	serves
 restorePage	pages	yes	22	yes	yes	yes	serves
 purgeDeletedPages	pages	yes	15	no	yes	yes	serves
@@ -179,7 +179,7 @@ listAllSources	pages	yes	27	no	yes	yes	serves
 updateSourceConfig	pages	yes	29	no	yes	yes	serves
 renameSource	pages	yes	1	no	yes	yes	serves
 readFederationExposedPages	pages	yes	2	no	yes	yes	serves
-getSource	pages	yes	47	no	yes	yes	serves
+getSource	pages	yes	49	no	yes	yes	serves
 listSourceLocalPaths	pages	yes	2	no	yes	yes	serves
 listActiveSourceConfigs	pages	no	0	no	-	-	-
 countRepoBoundSources	pages	yes	2	no	yes	yes	serves
@@ -191,6 +191,9 @@ readOwnerOnlySourcesPresent	pages	yes	1	no	yes	yes	serves
 readOwnerOnlySourceConfig	pages	yes	1	no	yes	yes	serves
 listSourceRoutingRows	pages	yes	2	no	yes	yes	serves
 countDefaultSourceSplit	pages	yes	1	no	yes	yes	serves
+listImportOriginDirs	pages	yes	4	no	yes	yes	serves
+sampleImportedDirSlugs	pages	yes	3	no	yes	yes	serves
+sampleDefaultHashTwinSlugs	pages	yes	2	no	yes	yes	serves
 listStaleSyncSourceIds	pages	yes	1	no	yes	yes	serves
 listSourceIds	pages	yes	3	no	yes	yes	serves
 readSoleSourceId	pages	yes	1	no	yes	yes	serves
@@ -203,7 +206,7 @@ advanceSourceCommit	pages	yes	8	no	yes	yes	serves
 writeSourceSyncHeartbeat	pages	yes	1	no	yes	yes	serves
 writeSourceUpstreamObservation	pages	yes	1	no	yes	yes	serves
 readPageIdentity	pages	yes	2	no	yes	yes	serves
-markSourceSynced	pages	yes	9	no	yes	yes	serves
+markSourceSynced	pages	yes	10	no	yes	yes	serves
 advanceSyncCheckpoint	pages	yes	2	no	yes	yes	serves
 countSourcePages	pages	yes	6	no	yes	yes	serves
 readSourcesNotReadable	pages	yes	3	no	yes	yes	serves

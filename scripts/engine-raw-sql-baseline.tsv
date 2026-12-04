@@ -211,7 +211,6 @@ src/core/db-lock.ts	execute_raw	1
 src/core/db.ts	driver_call	2
 src/core/db.ts	sql_template	4
 src/core/derived-links.ts	execute_raw	10
-src/core/duplicate-import-check.ts	execute_raw	4	GST-4957: read-only pages.source_uri origin-directory and bounded duplicate-slug overlap queries without widening BrainEngine/Rust store-member surface
 src/core/eligibility/explain.ts	execute_raw	2
 src/core/embed-backfill-stall.ts	execute_raw	1
 src/core/embed-backfill-submit.ts	execute_raw	2

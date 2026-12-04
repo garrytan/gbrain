@@ -23,7 +23,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["members/ledgers.ts", "2019850ef3c89f9ac7c4231f00e1dea7304eb66a7fd65002c0aa8eb762faf1ee"],
 
-  ["members/pages.ts", "ae47409c3ff17cd9747e3bad85532cb53a7742c9dca42a465bbb3c0d0afd97de"],
+  ["members/pages.ts", "4998b61a06fe3ce9cde6b2059f0200db656dd1d742f6fd1e1619d7dfc5afac5a"],
 
   ["members/persistence.ts", "24efcb5e8adec7e8b69e22e16869215fa28779fea3effb47056897cba5397bf1"],
 
@@ -487,7 +487,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/source-movement.ts", "b83a9db94443d3185cea2aa5d3d5f1092e44dfb2256bce69233cdfe03e6851e7"],
 
-  ["store-members/sources.ts", "8cf566d59315ae95fd12e298e71ab5ce2fef3fd612c0c7ee41c81f24d4f34b67"],
+  ["store-members/sources.ts", "506b4f080f2362160ada95a7e2441865f2f0e486d0a946dd4af83c4ece86b441"],
 
   ["store-members/stats.ts", "d198921c94ae43aa703ea2dfbb17c269f407583e9b93e8443b215f78e89d4ab9"],
 

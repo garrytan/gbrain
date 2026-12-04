@@ -656,12 +656,14 @@ describe('GST-4957 Pass 1 review hardening regressions', () => {
 
     // 2. Real SQL error propagates from findPriorDirectoryImport; missing-table 42P01 falls open
     const timeoutEngine = {
-      executeRaw: async () => { throw new Error('canceling statement due to statement timeout'); },
+      listImportOriginDirs: async () => { throw new Error('canceling statement due to statement timeout'); },
+      sampleImportedDirSlugs: async () => [],
     } as unknown as BrainEngine;
     await expect(findPriorDirectoryImport(timeoutEngine, '/tmp/x', 'notes')).rejects.toThrow('statement timeout');
 
     const missingTableEngine = {
-      executeRaw: async () => { const e = new Error('relation "pages" does not exist') as Error & { code: string }; e.code = '42P01'; throw e; },
+      listImportOriginDirs: async () => { const e = new Error('relation "pages" does not exist') as Error & { code: string }; e.code = '42P01'; throw e; },
+      sampleImportedDirSlugs: async () => [],
     } as unknown as BrainEngine;
     expect(await findPriorDirectoryImport(missingTableEngine, '/tmp/x', 'notes')).toEqual([]);
 
@@ -679,7 +681,12 @@ describe('GST-4957 Pass 1 review hardening regressions', () => {
 
     // 4. maybeDuplicateImportNotice is a no-op on up_to_date and incremental synced status (runs on first_sync)
     let queries = 0;
-    const spyEngine = { executeRaw: async () => { queries++; return []; } } as unknown as BrainEngine;
+    const spyEngine = {
+      getSource: async () => { queries++; return null; },
+      listImportOriginDirs: async () => { queries++; return []; },
+      sampleImportedDirSlugs: async () => { queries++; return []; },
+      sampleDefaultHashTwinSlugs: async () => { queries++; return []; },
+    } as unknown as BrainEngine;
     await maybeDuplicateImportNotice(spyEngine, 'notes', 'up_to_date');
     await maybeDuplicateImportNotice(spyEngine, 'notes', 'synced');
     expect(queries).toBe(0);

@@ -3842,6 +3842,17 @@
         ],
         "flagOnScopes": []
       },
+      "listImportOriginDirs#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
       "listKeysReadingSource#default": {
         "flagOffLanes": [
           "pool"
@@ -8657,6 +8668,28 @@
         ],
         "flagOnScopes": []
       },
+      "sampleDefaultHashTwinSlugs#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
+      "sampleImportedDirSlugs#default": {
+        "flagOffLanes": [
+          "pool"
+        ],
+        "flagOffOpensTransaction": false,
+        "flagOn": "unscoped",
+        "flagOnLanes": [
+          "pool"
+        ],
+        "flagOnScopes": []
+      },
       "scrubGenerationPageRows#default": {
         "flagOffLanes": [
           "tx"
@@ -10776,6 +10809,7 @@
         "listImageAssetFiles": "none",
         "listImageSealChunks": "none",
         "listImageSealWindow": "none",
+        "listImportOriginDirs": "none",
         "listInactiveTakeIds": "none",
         "listInlineVersionTexts": "none",
         "listInterimStoredObjectCounts": "none",
@@ -12211,8 +12245,10 @@
         "runSyncStatement": "none",
         "runUnsafe": "none",
         "runVectorAttempt": "direct",
+        "sampleDefaultHashTwinSlugs": "none",
         "sampleEffectiveDateSources": "none",
         "sampleEffectiveDates": "none",
+        "sampleImportedDirSlugs": "none",
         "scanExactBatch": "none",
         "scanTextColumns": "none",
         "scanUnfencedFactRows": "none",

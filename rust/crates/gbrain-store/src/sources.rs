@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 mod archive;
+mod duplicate_import;
 #[cfg(test)]
 mod owner_only_hold_tests;
 pub use archive::{
@@ -20,6 +21,7 @@ pub(crate) use archive::{
     rescrub_removed_source_in, source_expired, source_page_count_in,
     source_pages as all_source_pages,
 };
+pub use duplicate_import::{ImportOriginDirRow, SlugSampleRow};
 
 pub const DEFAULT_SOURCE: &str = "default";
 
