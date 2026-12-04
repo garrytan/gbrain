@@ -161,7 +161,7 @@ names an alias field (`nickname`, `alias`, `trading name`, `account code`, ...),
 and a quoted defined term after the page's own name. A name is a quoted name or
 up to 4 capitalized or code words; lowercase words, possessives, common words
 (`the Board`, `Q3 Plan`) and names after `competitor`/`partner`/... are
-rejected. The full list is the [alias conventions spec](../designs/ALIAS_CONVENTIONS.md).
+rejected. The full list is the [alias conventions spec](../../internal/docs/designs/ALIAS_CONVENTIONS.md).
 `mentions.alias_deny` (or frontmatter `alias_deny:`) drops a name. The card's
 `identity_excerpt` (local or `include_meta: true` over remote MCP) shows other name-like lines verbatim.
 
