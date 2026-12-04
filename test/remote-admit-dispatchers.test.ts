@@ -110,6 +110,12 @@ function expectRuled(found: string[], reasons: Record<string, string>): void {
   for (const [entry, reason] of Object.entries(reasons)) expect({ entry, reason: reason.length >= 12 }).toEqual({ entry, reason: true });
 }
 
+/**
+ * The ruling on the commit position (Garry Tan, provisional, pending a second review): the position reads are trunk-owned and stay as they are.
+ * One const, so a change of ruling is one edit.
+ */
+const POSITION_READ_REASON = 'aggregate commit counter, disclosed by design on write results and min_position waits (I-2); no content';
+
 /** Every call in `files` whose callee name is in `names`, as `file | function | callee` (a repeat adds `xN`). */
 function calls(files: string[], names: RegExp, element = false): string[] {
   const count = new Map<string, number>();
@@ -587,7 +593,7 @@ describe('every place server-side code reaches the store or an engine member', (
       'served/http-session.ts | withHttpPrincipalSession | rust.openStoreIfOpen x2': 'the HTTP front finds the store it opens a session on',
       'served/http-session.ts | withHttpPrincipalSession | rust.storeFor': 'the HTTP front waits for the store when this process is taking the brain over',
       'served/owner-token.ts | mintOwnerServerToken | engine.transaction': 'the command that mints an owner token, run by the operator on the host, not a wire caller',
-      'served/positions.ts | storePositionReader | (engine as { openStoreIfOpen?: (member: string) ': 'reads the published commit position for read-your-writes; takes no member',
+      'served/positions.ts | storePositionReader | (engine as { openStoreIfOpen?: (member: string) ': POSITION_READ_REASON,
       'served/serve-listen.ts | startRustListen | (...).openStoreIfOpen': 'the listener reads the store\'s multi-user flag at start',
       'served/session-calls.ts | onTxnFrame | parent.transaction': 'the transaction begin (section b): takes no member',
       'served/session-calls.ts | runRegistered | (...).storeFor': 'held `brain.x`: a store method on the transaction\'s store, for a served owner only (section b)',
@@ -696,5 +702,84 @@ describe('the transaction frame: its ops, its calls and the position a commit an
       "const store = await storeOf(engine, 'lastCommitPosition', []);",
     ]);
     expect(collect(onTxn(), ts.isCallExpression).filter(c => code(c.expression) === 'committedPosition').map(c => code(c))).toEqual(['committedPosition(open.engine)']);
+  });
+});
+
+describe('the commit position reads and the HTTP front with no store', () => {
+  test('the commit position is read by these calls only, each ruled, and `min_position` is read behind the remote refusal', () => {
+    const files = serverFiles();
+    const found = [...calls(files, /^(storePositionReader|waitForPosition|notePosition|positions|reader|comparePositions|lastCommitPosition|commitPosition)$/),
+      ...calls([join(ENGINE, 'served/positions.ts')], /^read$/)];
+    // Reason (all but the last two of the first group): the position is an aggregate counter of the brain's commits, not a page, fact or link. A
+    // remote member key can make the server read it (a `min_position` and a short deadline; the refusal error echoes `published=`), and the same
+    // number goes out on every write result. Ruled to stay (see POSITION_READ_REASON). `comparePositions` in the replica gate and the wait compare
+    // two numbers and read nothing.
+    expectRuled(found, {
+      'served/positions.ts | storePositionReader | open.brain.lastCommitPosition': POSITION_READ_REASON,
+      'served/positions.ts | waitForPosition | read': POSITION_READ_REASON,
+      'served/positions.ts | waitForPosition | comparePositions': 'compares two positions already read; reads nothing',
+      'served/replica-gate.ts | check | comparePositions x2': 'compares two positions already read; reads nothing',
+      'served/session-replica.ts | notePosition | o.positions': POSITION_READ_REASON,
+      'served/session.ts | stateOf | storePositionReader': POSITION_READ_REASON,
+      'served/session.ts | prepareCall | reader': POSITION_READ_REASON,
+      'served/session.ts | prepareCall | waitForPosition': POSITION_READ_REASON,
+      'served/session.ts | prepareCall | replica.notePosition': POSITION_READ_REASON,
+    });
+    // The wait is one block of prepareCall, entered only for a call the client sent with `min_position` and `positions` offered, and it sits after the
+    // remote refusal: a frame that the closed list refuses never gets here. The member it runs is the call's own, so the block adds no member.
+    const stmts = statements(functionNamed(served('served/session.ts'), 'prepareCall'));
+    const refusal = stmts.findIndex(s => s.startsWith('if (remoteRefused)'));
+    const block = stmts.findIndex(s => s.includes('waitForPosition('));
+    expect(refusal).toBeGreaterThan(0);
+    expect(block).toBeGreaterThan(refusal);
+    expect(stmts.filter(s => /\bmin_position\b/.test(s))).toHaveLength(1);
+    expect(collect(functionNamed(served('served/session.ts'), 'prepareCall'), ts.isIfStatement).map(i => code(i.expression)).filter(t => /position/.test(t)))
+      .toEqual(["frame.min_position !== undefined && caps.has('positions')"]);
+    // The reader is the store's published position and nothing else: these are every member of the open store it touches.
+    const reader = functionNamed(served('served/positions.ts'), 'storePositionReader');
+    expect([...new Set(collect(reader, ts.isPropertyAccessExpression).map(flat).filter(t => /^(store|open)\./.test(t)))].sort())
+      .toEqual(['open.brain', 'open.brain.commitPosition', 'open.brain.lastCommitPosition', 'open.commitLog', 'store.brain', 'store.commitLog', 'store.readBrain']);
+    // A write result carries the position (session.ts settle), only for a call that wrote; a read result never does.
+    expect(code(collect(functionNamed(served('served/session.ts'), 'prepareCall'), ts.isVariableDeclaration).find(d => d.name.getText() === 'position')!))
+      .toBe("position = outcome.ok && call.write ? await replica.notePosition(outcome, caps.has('positions')) : null");
+  });
+
+  test('a front with no store admits only the credential bound to the brain\'s owner member; every other credential gets permission_denied', () => {
+    // Reason: ownerOnlyGate is the one admission of the HTTP front when this process holds no store (a served client, or an owner's client). It reads the
+    // brain's owner member id, compares the request credential's member to it, and refuses all others with the session's one `permission_denied`
+    // (principal-session.ts denied). No other member's key gets in on this front (ruled 2026-11-28); it never opens a store or runs a member.
+    const gate = functionNamed(served('served/http-session.ts'), 'ownerOnlyGate');
+    expect(statements(gate)).toEqual([
+      "const { readOwnerMemberId } = await import('../../access/owner.ts');",
+      'let owner: string | null;',
+      'try { owner = await readOwnerMemberId(engine); } catch (error) { return { run: () => Promise.reject(error) }; }',
+      "if (owner && typeof member?.id === 'string' && member.id === owner) return front === 'owner_client' ? undefined : { run: (_member, _opts, fn) => fn() };",
+      "const { denied } = await import('../principal-session.ts');",
+      "const refusal = denied(`front=${front} owner_member=${owner ? 'set' : 'unset'} credential_member=${typeof member?.id === 'string' ? 'other' : 'none'}`);",
+      'return { run: () => Promise.reject(refusal) };',
+    ]);
+    expect([...new Set(collect(gate, ts.isCallExpression).map(c => code(c.expression)))].sort())
+      .toEqual(['Promise.reject', 'denied', 'fn', 'import', 'readOwnerMemberId']);
+    // Where the front is told to use it: only when there is no store of this process and the brain is multi-user.
+    const withSession = statements(functionNamed(served('served/http-session.ts'), 'withHttpPrincipalSession'));
+    expect(withSession.filter(s => s.includes('ownerOnlyGate('))).toEqual([
+      "if (front) return fn(await ownerOnlyGate(engine as { getConfig(key: string): Promise<string | null> }, front, member));",
+    ]);
+    expect(withSession.filter(s => /^const (store|front) =/.test(s))).toEqual([
+      "const store = rust.openStoreIfOpen?.('serveHttp');",
+      'const front = store ? null : storelessFront(rust);',
+    ]);
+    expect(statements(functionNamed(served('served/http-session.ts'), 'storelessFront'))).toEqual([
+      "if (servedMultiuserClient(engine)) return 'served';",
+      "if (engine.ownerRole === 'client' && engine.ownerStoreMultiuser === true) return 'owner_client';",
+      'return null;',
+    ]);
+    expectRuled(calls(serverFiles(), /^(ownerOnlyGate|storelessFront|readOwnerMemberId)$/), {
+      'served/http-session.ts | rustHttpServing | storelessFront': 'the HTTP front asks whether it serves in multi-user mode with no store of its own',
+      'served/http-session.ts | withHttpPrincipalSession | storelessFront': 'picks the front, only when this process has no store',
+      'served/http-session.ts | withHttpPrincipalSession | ownerOnlyGate': 'the storeless front admits the owner member\'s credential only (pinned above)',
+      'served/http-session.ts | ownerOnlyGate | readOwnerMemberId': 'reads which member owns the brain, to compare with the credential\'s member; a config read, no content',
+      'served/remote-identity-scope.ts | ownerBound | readOwnerMemberId': 'a guard read after the remote refusal: whether an identity is the brain owner\'s, to scope what a remote caller sees',
+    });
   });
 });
