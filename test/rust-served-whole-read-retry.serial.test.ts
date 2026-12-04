@@ -369,6 +369,21 @@ describeAddon('a retried remote whole read and a member key\'s whole read over t
     } finally { pauseC.restore(); }
   });
 
+  // Value: protects=a call or fn frame whose member or name (or id) is not a primitive is answered frame_malformed on a connection that stays up, and nothing throws out of the socket reader; fails_when=the arrival check coerces the raw field with String() or Number(); why_new=review G14
+  test('a call frame whose member, name or id cannot convert to a primitive is refused frame_malformed, and the connection still answers a valid call', async () => {
+    const p = await rawPeer(OWNER_TOKEN);
+    const unconvertible = { toString: 1, valueOf: 1 }; // a plain JSON object whose conversions are not functions: String() and Number() throw a TypeError
+    const idMember = ++frameId, idName = ++frameId;
+    p.send({ t: 'call', id: idMember, member: unconvertible, args: encodeValue([]) });
+    p.send({ t: 'fn', id: idName, name: unconvertible, args: encodeValue([]) });
+    p.send({ t: 'call', id: unconvertible, member: 'getPage', args: encodeValue(['notes/dana-race']) });
+    const labelled = (f: Record<string, unknown>) => `${String(f.id)}:${refusal(outcomeOf(f))}`;
+    const replies = [labelled(await p.next()), labelled(await p.next()), labelled(await p.next())];
+    const after = await whole(p, Bun.randomUUIDv7(), 'get_write_request', { request_id: RECEIPT(9) }, people.danaExtra.claim);
+    expect({ replies, after: stateOf(after), unread: p.unread() })
+      .toEqual({ replies: [`${idMember}:owner_ipc_protocol/frame_malformed`, `${idName}:owner_ipc_protocol/frame_malformed`, '0:owner_ipc_protocol/frame_malformed'], after: 'committed', unread: 0 });
+  });
+
   // Value: protects=a call frame that is queued behind another call and is cancelled there never runs and never replies; fails_when=a queued frame has no cancel state, so a cancel that arrives while it waits is lost; why_new=review G13
   test('a frame cancelled while it waits behind a held preparation queue never runs and never replies', async () => {
     const pauseC = pauseRead(RECEIPT(7));
