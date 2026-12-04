@@ -180,7 +180,7 @@ describe("runLedger", () => {
     expect(JSON.parse(readFileSync(join(import.meta.dir, "../../scripts/ci-cost-baseline.json"), "utf8")).threshold).toBe(0.2);
   });
 
-  it("pickSample never returns empty when budget > 0 even if budget is smaller than the weighted group count (ci-health 46396338350 bug)", () => {
+  it("pickSample never returns empty when budget > 0 even if budget is smaller than the weighted group count", () => {
     const runs: Run[] = [
       ...Array.from({ length: 12 }, (_, i) => run("Test", "workflow_dispatch", "success", T0 + i * 1000)),
       ...Array.from({ length: 10 }, (_, i) => run("E2E Tests", "workflow_dispatch", "success", T0 + i * 1000)),

@@ -530,7 +530,7 @@ describe('production soak cadence and sizing (GST-5050 / R148)', () => {
       mkdirSync(bin, { recursive: true });
       const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
       git('init', '-q', '-b', 'master');
-      git('config', 'user.email', 't@t.co');
+      git('config', 'user.email', 'ci@localhost');
       git('config', 'user.name', 't');
       git('config', 'commit.gpgsign', 'false');
       writeFileSync(join(repo, 'VERSION'), '0.60.800.0\n');
@@ -616,7 +616,7 @@ describe('production soak cadence and sizing (GST-5050 / R148)', () => {
       mkdirSync(bin, { recursive: true });
       const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
       git('init', '-q', '-b', 'master');
-      git('config', 'user.email', 't@t.co');
+      git('config', 'user.email', 'ci@localhost');
       git('config', 'user.name', 't');
       git('config', 'commit.gpgsign', 'false');
       writeFileSync(join(repo, 'VERSION'), '0.60.800.0\n');

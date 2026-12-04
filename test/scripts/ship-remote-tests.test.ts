@@ -24,7 +24,7 @@ function runShip(opts: StubOpts = {}) {
     execFileSync('mkdir', ['-p', repo, bin]);
     const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
     git('init', '-q', '-b', 'feat-branch');
-    git('config', 'user.email', 't@t.co');
+    git('config', 'user.email', 'ci@localhost');
     git('config', 'user.name', 't');
     git('config', 'commit.gpgsign', 'false');
     git('remote', 'add', 'origin', 'https://github.com/acme-example/gbrain.git');
@@ -89,7 +89,7 @@ describe('scripts/ship-remote-tests.sh dispatch discipline (GST-5050 / R148)', (
       execFileSync('mkdir', ['-p', repo, bin]);
       const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
       git('init', '-q', '-b', 'feat-branch');
-      git('config', 'user.email', 't@t.co');
+      git('config', 'user.email', 'ci@localhost');
       git('config', 'user.name', 't');
       git('config', 'commit.gpgsign', 'false');
       writeFileSync(join(repo, 'a.txt'), 'v1\n');
