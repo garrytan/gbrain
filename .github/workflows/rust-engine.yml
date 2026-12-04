@@ -761,6 +761,23 @@ jobs:
           set -euo pipefail
           bash scripts/run-with-receipt.sh shadow-follow pglite -- bun test --timeout=200000 test/shadow-seed.test.ts test/shadow-seed-managed-gate.test.ts test/shadow-follow.test.ts test/shadow-seed-cli.test.ts test/shadow-seed-command.test.ts test/shadow-seed-safety.test.ts test/shadow-seed-live.test.ts test/shadow-seed-pieces-owner-only.test.ts test/shadow-reseed-process.test.ts test/shadow-store-admission.test.ts test/rust-engine-shadow-reseed-refusal.test.ts test/shadow-follow-seal.test.ts test/shadow-store-admission-format7.test.ts test/shadow-closure-drop-reads.test.ts test/backup-rust-restore-format7-seed.test.ts
           bash scripts/run-with-receipt.sh shadow-follow-pg postgres -- bun test --timeout=240000 test/e2e/shadow-seed.test.ts test/e2e/shadow-seed-managed-gate.test.ts test/e2e/shadow-follow.test.ts test/e2e/shadow-serve-short-sessions.test.ts test/e2e/shadow-seed-converge.test.ts test/e2e/shadow-seed-pieces.test.ts test/e2e/shadow-seed-pg17.test.ts test/e2e/shadow-reseed.test.ts test/e2e/shadow-owner-only-marks-lock.test.ts test/e2e/shadow-write-compare.test.ts test/e2e/shadow-follow-limited-reads.test.ts
+      # gbrain sources restore on a managed brain, through writer administration, on all three engines: the restore
+      # commits, federates the source again and names the remote-written pages it exposes. The parity job above has no
+      # database, so the PostgreSQL arm runs here. Its own receipt lane, checked in the same step.
+      - name: Managed source restore on PGLite, PostgreSQL and Rust
+        timeout-minutes: 10
+        shell: bash
+        env:
+          GBRAIN_TEST_RUST_ARM: '1'
+          GBRAIN_TEST_RUST_ADDON_REQUIRED: '1'
+          GBRAIN_TEST_REQUIRE_ALL_ENGINES: '1'
+          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/gbrain_test
+          GBRAIN_TEST_ALLOW_DATABASE_URL: '1'
+        run: |
+          set -euo pipefail
+          bash scripts/run-with-receipt.sh rust-managed-restore managed-restore -- bun test --timeout=200000 test/engine-parity/managed-restore-federation.test.ts
+          bun scripts/require-executed-tests.ts "$RUNNER_TEMP/receipts" rust-managed-restore
       # gbrain put and get through the real CLI on PGLite, PostgreSQL and Rust brains with no managed persistence. It runs
       # here, not in the CLI parity step, because its PostgreSQL cases need the service container: without it they skip,
       # and a skip fails the receipt check below. Its own lane, so it cannot pass on another file's receipt.
