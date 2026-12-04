@@ -121,6 +121,7 @@ on:
       - 'test/rust-init-first-run-migrations.serial.test.ts'
       - 'test/rust-remember-embedding-config.serial.test.ts'
       - 'test/rust-writer-failures-source-check.serial.test.ts'
+      - 'test/rust-fresh-init-e2e.serial.test.ts'
       - 'test/rust-embedding-install-column.test.ts'
       - 'test/rust-receipt-compaction-refusal.test.ts'
       - 'test/rust-seed-gap-gate-rederive-guest.test.ts'
@@ -218,6 +219,7 @@ on:
       - 'test/rust-cli-put.test.ts'
       - 'test/rust-remember-embedding-config.serial.test.ts'
       - 'test/rust-writer-failures-source-check.serial.test.ts'
+      - 'test/rust-fresh-init-e2e.serial.test.ts'
       - 'test/rust-embedding-install-column.test.ts'
       - 'test/rust-receipt-compaction-refusal.test.ts'
       - 'test/rust-seed-gap-gate-rederive-guest.test.ts'
@@ -1356,6 +1358,19 @@ jobs:
           GBRAIN_TEST_ALLOW_DATABASE_URL: '1'
           GBRAIN_TEST_REQUIRE_ALL_ENGINES: '1'
         run: bash scripts/run-with-receipt.sh rust-cli-writer-failures writer-failures -- bun test --timeout=300000 test/rust-writer-failures-source-check.serial.test.ts
+      # A brain from a plain gbrain init on PGLite, PostgreSQL and Rust: import, embed, search, query, get, links, remember
+      # and recall over the CLI and MCP give the same output. Here for the same reason as the put lane: the PostgreSQL arm
+      # needs the service container. The test throws, not skips, when the addon or DATABASE_URL is missing.
+      - name: A fresh gbrain init brain answers first-day commands the same on PGLite, PostgreSQL and Rust
+        timeout-minutes: 15
+        shell: bash
+        env:
+          GBRAIN_TEST_REQUIRE_RUST_ADDON: '1'
+          GBRAIN_TEST_RUST_ADDON_REQUIRED: '1'
+          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
+          DATABASE_URL: postgresql://postgres:postgres@localhost:5432/gbrain_test
+          GBRAIN_TEST_ALLOW_DATABASE_URL: '1'
+        run: bash scripts/run-with-receipt.sh rust-cli-fresh-init fresh-init -- bun test --timeout=600000 test/rust-fresh-init-e2e.serial.test.ts
       # gbrain embed --stale --facts on all three engines: the preview, the batched install and its version and config
       # guards give the same result on PGLite, PostgreSQL and Rust. The parity job above has no database, so the
       # PostgreSQL arm runs here. Its own receipt lane, checked in the same step.
@@ -1373,7 +1388,7 @@ jobs:
           set -euo pipefail
           bash scripts/run-with-receipt.sh rust-embed-stale-facts embed-stale-facts -- bun test --timeout=120000 test/engine-parity/embed-stale-facts.test.ts
           bun scripts/require-executed-tests.ts "$RUNNER_TEMP/receipts" rust-embed-stale-facts
-      - name: Fail the PostgreSQL shadow, put, init, init first-run, remember and writer-failures lanes when no test ran
+      - name: Fail the PostgreSQL shadow, put, init, init first-run, remember, writer-failures and fresh-init lanes when no test ran
         shell: bash
         run: |
           set -euo pipefail
@@ -1383,6 +1398,7 @@ jobs:
           bun scripts/require-executed-tests.ts "$RUNNER_TEMP/receipts" rust-cli-init-first-run
           bun scripts/require-executed-tests.ts "$RUNNER_TEMP/receipts" rust-cli-remember-embedding
           bun scripts/require-executed-tests.ts "$RUNNER_TEMP/receipts" rust-cli-writer-failures
+          bun scripts/require-executed-tests.ts "$RUNNER_TEMP/receipts" rust-cli-fresh-init
 
   # Event parity (docs/TESTING.md#event-parity): the schedule runs only `checks`.
   # Check mode only: each command exits 1 if a committed file differs from what PostgreSQL 18.6 produces.
