@@ -459,7 +459,7 @@ for (const backend of testBackends()) {
         expect(writeRes.inserted).toBe(0);
 
         const planned = await planFence(engine, 'default', slug, splitDoc, []);
-        expect('warnings' in planned && planned.warnings.some(w => w.includes('FACTS_FENCE_REPEATED_MARKER'))).toBe(true);
+        expect('warnings' in planned && planned.warnings.some(w => w.includes('Fence repeated_marker: in the facts fence (body)'))).toBe(true);
       } finally {
         await engine.executeRaw(`UPDATE sources SET local_path=NULL WHERE id='default'`);
         await engine.setConfig('fences.normalize', 'true');

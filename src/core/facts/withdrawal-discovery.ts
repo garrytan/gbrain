@@ -2,14 +2,14 @@ import type { BrainEngine } from '../engine.ts';
 import { OperationError } from '../ops/contract.ts';
 import { getCode } from '../retry-matcher.ts';
 import { parseRowCells, isSeparatorRow, stripStrikethrough } from '../fence-shared.ts';
-import { withdrawalFenceBlocks, ambiguousWithdrawalFenceSegments } from './withdrawal-overlay.ts';
+import { WITHDRAWAL_LIMITS, ambiguousWithdrawalFenceSegments, chunkJsonRows, withdrawalFenceBlocks, withdrawalMatchBatches } from './withdrawal-overlay.ts';
 import { fenceTooLargeError, readStoredFence } from '../page-body/read-range.ts';
 import { FENCE_MAX_BYTES } from '../page-body/limits.ts';
 import type { BodyRegion } from '../page-body/types.ts';
 import { onOwnedMemoryPageSql } from '../access/member-facts.ts';
 import type { WithdrawalDiscoveryCandidate, WithdrawalDiscoveryKey } from '../engine-sql/withdrawal-discovery.ts';
 
-export const WITHDRAWAL_LIMITS = { targets: 256, targetBytes: 1024 * 1024, scanMs: 10_000, batch: 128, matchRows: 16_384, matchBytes: 8 * 1024 * 1024 } as const;
+export { WITHDRAWAL_LIMITS, chunkJsonRows, withdrawalMatchBatches };
 export interface WithdrawalTarget { slug: string; page_id: number; revision: string }
 /** `subject` is the ledger subject ('*' = every entity); `claim` is the fact text when the caller already holds it. */
 export interface WithdrawalClaim { visibility: string; fact_hash: string; subject?: string | null; claim?: string | null }
@@ -38,33 +38,6 @@ export function ambiguousFenceClaims(body: string): Array<{ claim: string; visib
     if (!struck && text) claims.push({ claim: text, visibility: ['private', 'world'].includes(cells[4]?.toLowerCase()) ? cells[4].toLowerCase() : null });
   }
   return claims;
-}
-
-export function chunkJsonRows<T>(items: readonly T[], maxRows: number, maxBytes: number): T[][] | null {
-  const batches: T[][] = [];
-  let batch: T[] = [], bytes = 2;
-  for (const item of items) {
-    const rowBytes = Buffer.byteLength(JSON.stringify(item) ?? 'null', 'utf8');
-    if (rowBytes + 2 > maxBytes || maxRows < 1) return null;
-    if (batch.length >= maxRows || bytes + (batch.length ? 1 : 0) + rowBytes > maxBytes) {
-      batches.push(batch);
-      batch = [];
-      bytes = 2;
-    }
-    bytes += (batch.length ? 1 : 0) + rowBytes;
-    batch.push(item);
-  }
-  if (batch.length) batches.push(batch);
-  return batches;
-}
-
-export function withdrawalMatchBatches<T>(items: readonly T[]): T[][] {
-  const batches = chunkJsonRows(items, WITHDRAWAL_LIMITS.matchRows, WITHDRAWAL_LIMITS.matchBytes);
-  if (batches === null) {
-    throw new OperationError('withdrawal_capacity', `A single claim row exceeds the ${WITHDRAWAL_LIMITS.matchBytes}-byte withdrawal lookup limit.`,
-      `Do not retry unchanged. Inspect the oversized row with the host operator. ${RECOVERY}`);
-  }
-  return batches;
 }
 
 /** A fence's claims as discovery matches them: every row of a clean block, and every ambiguous row. */

@@ -11,8 +11,7 @@ import type { BrainEngine } from '../engine.ts';
 import { renderFactsTable } from '../facts-fence.ts';
 import { locateOutsideCode } from '../fence-scan.ts';
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END, parseTakesFence, renderTakesFence } from '../takes-fence.ts';
-import { withdrawalFenceBlocks } from './withdrawal-overlay.ts';
-import { withdrawalMatchBatches } from './withdrawal-discovery.ts';
+import { withdrawalFenceBlocks, withdrawalMatchBatches } from './withdrawal-overlay.ts';
 
 /** True when the source has any fact or take purge tombstone (one indexed probe). */
 function sourceHasPurges(engine: BrainEngine, sourceId: string): Promise<{ facts: boolean; takes: boolean }> {
