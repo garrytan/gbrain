@@ -248,7 +248,7 @@ more provider calls. Downstream prompt caching in the agent loop is independent.
 Mismatched pairings waste capacity in both directions — a tokenmax payload overwhelms a cheap model,
 a conservative payload starves an expensive one. The full methodology and
 realistic-scale walkthrough live in
-[`docs/eval/SEARCH_MODE_METHODOLOGY.md`](../eval/SEARCH_MODE_METHODOLOGY.md).
+[`internal/docs/eval/SEARCH_MODE_METHODOLOGY.md`](../../internal/docs/eval/SEARCH_MODE_METHODOLOGY.md).
 
 ### CLI surfaces
 

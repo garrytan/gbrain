@@ -83,7 +83,7 @@ CHECKS=(
   "check:orphan-modules"
   # agent contract v1 (A2): generated docs/guides/error-codes.md matches the registry
   "check:error-codes"
-  # docs/designs/rust-engine/status.md matches the Rust member table and status-inputs.json
+  # internal/docs/designs/rust-engine/status.md matches the Rust member table and status-inputs.json
   "check:rust-engine-status"
   # #5575 ENG-16: write-gate detector patterns are bounded and window-safe
   "check:write-gate-regex"

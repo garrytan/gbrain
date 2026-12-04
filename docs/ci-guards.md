@@ -27,7 +27,7 @@ instead of masquerading as coverage.
 A guard may carry extra known-bad trees named `bad-<variant>/`; each one must
 fail on its own. Refactor wave 1 adds one inside each split module location for
 every scanner that names a split file, listed in
-[`docs/designs/refactor-wave-1/path-consumers.md`](designs/refactor-wave-1/path-consumers.md).
+[`internal/docs/designs/refactor-wave-1/path-consumers.md`](../internal/docs/designs/refactor-wave-1/path-consumers.md).
 
 ### Layering guard
 

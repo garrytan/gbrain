@@ -34,7 +34,7 @@
 set -euo pipefail
 
 REPO_ROOT="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
-PROPOSALS_DIR="$REPO_ROOT/docs/proposals"
+PROPOSALS_DIRS=("$REPO_ROOT/internal/docs/proposals" "$REPO_ROOT/docs/proposals")
 
 # Structural patterns. One per line. Matched case-insensitively, fixed-string
 # (no regex). Comments start with #. Blank lines OK.
@@ -106,22 +106,26 @@ for arg in "$@"; do
   esac
 done
 
-if [ ! -d "$PROPOSALS_DIR" ]; then
+EXISTING_PROPOSALS_DIRS=()
+for d in "${PROPOSALS_DIRS[@]}"; do
+  [ -d "$d" ] && EXISTING_PROPOSALS_DIRS+=("$d")
+done
+if [ "${#EXISTING_PROPOSALS_DIRS[@]}" -eq 0 ]; then
   # No proposals dir yet — nothing to lint. Not a failure.
   exit 0
 fi
 
 # Build the file list. Staged mode filters git's staged set down to
-# docs/proposals/*.md; working mode globs the directory directly.
+# (internal/)docs/proposals/*.md; working mode globs the directories directly.
 if [ "$MODE" = staged ]; then
   if ! command -v git >/dev/null 2>&1; then
     echo "check-proposal-pii: git not found" >&2
     exit 2
   fi
   FILES=$(git diff --cached --name-only --diff-filter=ACMR 2>/dev/null \
-    | grep -E '^docs/proposals/.+\.md$' || true)
+    | grep -E '^(internal/)?docs/proposals/.+\.md$' || true)
 else
-  FILES=$(find "$PROPOSALS_DIR" -maxdepth 1 -type f -name '*.md' 2>/dev/null \
+  FILES=$(find "${EXISTING_PROPOSALS_DIRS[@]}" -maxdepth 1 -type f -name '*.md' 2>/dev/null \
     | sed "s|^$REPO_ROOT/||")
 fi
 

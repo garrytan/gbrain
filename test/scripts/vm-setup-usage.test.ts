@@ -10,7 +10,7 @@ import { join, resolve } from 'node:path';
 
 const ROOT = resolve(import.meta.dir, '..', '..');
 const SCRIPTS = [
-  'docs/eval/system-one/runners/ubicloud-setup.sh',
+  'internal/docs/eval/system-one/runners/ubicloud-setup.sh',
   'scripts/bench/production-soak/vm-setup.sh',
   'scripts/bench/stall-repro-vm-setup.sh',
 ];

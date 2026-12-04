@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "note": "Hand-kept inputs for docs/designs/rust-engine/status.md. Everything else on that page is computed from src/core/rust-engine/. Edit this file, then run: bun run build:rust-engine-status",
+  "note": "Hand-kept inputs for internal/docs/designs/rust-engine/status.md. Everything else on that page is computed from src/core/rust-engine/. Edit this file, then run: bun run build:rust-engine-status",
   "as_of": "2026-12-03",
   "watched": [
     {
