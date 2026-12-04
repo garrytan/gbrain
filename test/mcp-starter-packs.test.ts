@@ -118,15 +118,43 @@ describe('starter surface trim and opt-in pack invariants (B2)', () => {
 
 describe('request_tools opt-in packs on stdio and HTTP (B2)', () => {
   let engine: PGLiteEngine;
+  let starterHome: string | undefined;
+  let releaseHomeEnv: (() => void) | undefined;
+  let homeEnvDone: Promise<void> | undefined;
+  const cleanupHomeEnv = async () => {
+    const release = releaseHomeEnv;
+    const done = homeEnvDone;
+    const dir = starterHome;
+    releaseHomeEnv = undefined;
+    homeEnvDone = undefined;
+    starterHome = undefined;
+    release?.();
+    await done;
+    if (dir) rmSync(dir, { recursive: true, force: true });
+  };
 
   beforeAll(async () => {
-    engine = new PGLiteEngine();
-    await engine.connect({});
-    await engine.initSchema();
+    starterHome = mkdtempSync(join(tmpdir(), 'gbrain-starter-packs-'));
+    await new Promise<void>(entered => {
+      homeEnvDone = withEnv({ GBRAIN_HOME: starterHome }, () => new Promise<void>(done => { releaseHomeEnv = done; entered(); }));
+    });
+    try {
+      engine = new PGLiteEngine();
+      await engine.connect({});
+      await engine.initSchema();
+    } catch (err) {
+      await engine?.disconnect().catch(() => {});
+      await cleanupHomeEnv();
+      throw err;
+    }
   }, 120_000);
 
   afterAll(async () => {
-    await engine?.disconnect();
+    try {
+      await engine?.disconnect();
+    } finally {
+      await cleanupHomeEnv();
+    }
   });
 
   function makeStdioSession(opts: { surface?: 'starter' | 'full'; readOnly?: boolean } = {}) {

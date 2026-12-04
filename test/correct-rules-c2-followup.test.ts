@@ -9,6 +9,9 @@
  * Keyless repo-less PGLite brain, no model calls (tripwire). Synthetic names only.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -31,6 +34,7 @@ import { runRulesCheck } from '../src/core/rules/check.ts';
 import { runRulesRegressionDoctor } from '../src/commands/doctor/checks/rules-regression.ts';
 import { CONFIRM_CODE_LENGTH, type TerminalProbe } from '../src/core/policy/authority.ts';
 import { installTripwire, type Tripwire } from './helpers/ai-tripwire.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 const OWNER = 'alice-example';
 const MEMBER = 'bob-example';
@@ -82,30 +86,60 @@ async function liveFacts(entity = 'people/alice-example') {
 const doctorCtx = () => ({ engine, args: [], jsonOutput: true, fastMode: false, doFix: false, dryRun: false }) as never;
 
 for (const kind of testBackends()) describe(`correct follow-up (${kind})`, () => {
+let isolatedHome: string | undefined;
+let releaseHomeEnv: (() => void) | undefined;
+let homeEnvDone: Promise<void> | undefined;
+const cleanupHomeEnv = async () => {
+  const release = releaseHomeEnv;
+  const done = homeEnvDone;
+  const dir = isolatedHome;
+  releaseHomeEnv = undefined;
+  homeEnvDone = undefined;
+  isolatedHome = undefined;
+  release?.();
+  await done;
+  if (dir) rmSync(dir, { recursive: true, force: true });
+};
+
 beforeAll(async () => {
-  tripwire = installTripwire();
-  if (kind === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
-  else { const lite = new PGLiteEngine(); await lite.connect({}); await lite.initSchema(); engine = lite; close = () => lite.disconnect(); }
-  for (const m of [OWNER, MEMBER, THIRD]) await addMember(engine, m, { remote: false });
-  await setOwner(engine, OWNER);
-  await engine.executeRaw("INSERT INTO sources (id, name, config) VALUES ('source-a', 'source-a', '{}'::jsonb) ON CONFLICT (id) DO NOTHING");
-  for (const who of [OWNER, MEMBER, THIRD]) {
-    const minted = await mintLegacyToken(engine, { name: 'c2f-' + who, scopes: ['read', 'write'], takesHolders: ['world'] });
-    await bindCredential(engine, { kind: 'token', id: minted.id }, { member: who });
-    tokens[who] = minted.token;
+  isolatedHome = mkdtempSync(join(tmpdir(), 'gbrain-c2-followup-'));
+  await new Promise<void>(entered => {
+    homeEnvDone = withEnv({ GBRAIN_HOME: isolatedHome }, () => new Promise<void>(done => { releaseHomeEnv = done; entered(); }));
+  });
+  try {
+    tripwire = installTripwire();
+    if (kind === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
+    else { const lite = new PGLiteEngine(); await lite.connect({}); await lite.initSchema(); engine = lite; close = () => lite.disconnect(); }
+    for (const m of [OWNER, MEMBER, THIRD]) await addMember(engine, m, { remote: false });
+    await setOwner(engine, OWNER);
+    await engine.executeRaw("INSERT INTO sources (id, name, config) VALUES ('source-a', 'source-a', '{}'::jsonb) ON CONFLICT (id) DO NOTHING");
+    for (const who of [OWNER, MEMBER, THIRD]) {
+      const minted = await mintLegacyToken(engine, { name: 'c2f-' + who, scopes: ['read', 'write'], takesHolders: ['world'] });
+      await bindCredential(engine, { kind: 'token', id: minted.id }, { member: who });
+      tokens[who] = minted.token;
+    }
+    for (const p of ['alice-example', 'bob-example']) {
+      await local('put_page', { slug: `people/${p}`, content: `---\ntype: person\ntitle: ${p}\n---\n\n${p} works on the platform group.` });
+    }
+    __resetPrivateVisibilityCacheForTests();
+  } catch (err) {
+    tripwire?.dispose();
+    await close?.().catch(() => {});
+    await cleanupHomeEnv();
+    throw err;
   }
-  for (const p of ['alice-example', 'bob-example']) {
-    await local('put_page', { slug: `people/${p}`, content: `---\ntype: person\ntitle: ${p}\n---\n\n${p} works on the platform group.` });
-  }
-  __resetPrivateVisibilityCacheForTests();
 }, 120_000);
 
 afterAll(async () => {
   __correctFaults.after = undefined;
   __correctFaults.before = undefined;
   __correctFaults.claimed = undefined;
-  tripwire.dispose();
-  await close?.();
+  try {
+    tripwire?.dispose();
+    await close?.();
+  } finally {
+    await cleanupHomeEnv();
+  }
 });
 
 describe('an owner approval interrupted by a pending write', () => {
@@ -464,7 +498,14 @@ describe('final review: approvals run only what the owner approved', () => {
     let fired = false;
     __correctFaults.before = s => { if (s === 'fact' && !fired) { fired = true; throw new OperationError('write_pending', 'The write is accepted and is still pending.', 'Read the receipt again.'); } };
     try { await approveRule(engine, `${r.json.rule_id}@${r.json.revision}`, { probe: ownerTty() }); } finally { __correctFaults.before = undefined; }
-    const polled = await withRegisteredLocalWriter(engine, 'stdio', () => withRemoteCaller(true, () => runCorrect(localRulesCtx(engine), { receipt_id: r.json.receipt_id }))) as any;
+    const stdioHome = mkdtempSync(join(tmpdir(), 'gbrain-c2-followup-stdio-'));
+    let polled: any;
+    try {
+      polled = await withEnv({ GBRAIN_HOME: stdioHome }, () =>
+        withRegisteredLocalWriter(engine, 'stdio', () => withRemoteCaller(true, () => runCorrect(localRulesCtx(engine), { receipt_id: r.json.receipt_id }))));
+    } finally {
+      rmSync(stdioHome, { recursive: true, force: true });
+    }
     expect(polled).toMatchObject({ state: 'committed', confirmed: true });
   });
 });

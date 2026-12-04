@@ -83,6 +83,17 @@ for (const kind of testBackends()) {
     let engine: BrainEngine;
     let close: () => Promise<void>;
     const home = mkdtempSync(join(tmpdir(), 'gbrain-origin-carry-'));
+    let releaseHomeEnv: (() => void) | undefined;
+    let homeEnvDone: Promise<void> | undefined;
+    const cleanupHomeEnv = async () => {
+      const release = releaseHomeEnv;
+      const done = homeEnvDone;
+      releaseHomeEnv = undefined;
+      homeEnvDone = undefined;
+      release?.();
+      await done;
+      rmSync(home, { recursive: true, force: true });
+    };
     const tokens: Record<string, string> = {};
     const provider = () => new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), transaction: fn => engine.transaction(tx => fn(sqlQueryForEngine(tx))) });
     const local = { remote: false, sourceId: SRC } as const;
@@ -177,28 +188,39 @@ for (const kind of testBackends()) {
     }
 
     beforeAll(async () => {
-      if (kind === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
-      else { engine = new PGLiteEngine(); await engine.connect({ engine: 'pglite' } as never); await engine.initSchema(); close = () => engine.disconnect(); }
-      __resetPrivateVisibilityCacheForTests();
-      await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING', [SRC]);
-      for (const id of [OWNER, ALICE]) await engine.executeRaw('INSERT INTO access_members (id) VALUES ($1)', [id]);
-      const mint = async (name: string, scopes: string[], member?: string) => {
-        const minted = await mintLegacyToken(engine, { name, scopes, takesHolders: ['world'], sourceGrant: [SRC] });
-        tokens[name] = minted.token;
-        if (member) await bindCredential(engine, { kind: 'token', id: minted.id }, { member });
-        else await readsUnscopedOnPurpose(engine, minted.id);
-        return minted.id;
-      };
-      await mint('owner', ['read'], OWNER);
-      await mint('owner-writer', ['read', 'write'], OWNER);
-      await mint('alice', ['read'], ALICE);
-      await mint('unbound', ['read']);
-      const granted = await mint('granted', ['read']);
-      await engine.executeRaw("UPDATE access_tokens SET private_pages = 'granted_sources' WHERE id = $1::uuid", [granted]);
-      await setOwner(engine, OWNER);
+      await new Promise<void>(entered => {
+        homeEnvDone = withEnv({ GBRAIN_HOME: home }, () => new Promise<void>(done => { releaseHomeEnv = done; entered(); }));
+      });
+      try {
+        if (kind === 'postgres') ({ engine, close } = await isolatedPersistencePostgres(process.env.DATABASE_URL!));
+        else { engine = new PGLiteEngine(); await engine.connect({ engine: 'pglite' } as never); await engine.initSchema(); close = () => engine.disconnect(); }
+        __resetPrivateVisibilityCacheForTests();
+        await engine.executeRaw('INSERT INTO sources (id, name) VALUES ($1, $1) ON CONFLICT (id) DO NOTHING', [SRC]);
+        for (const id of [OWNER, ALICE]) await engine.executeRaw('INSERT INTO access_members (id) VALUES ($1)', [id]);
+        const mint = async (name: string, scopes: string[], member?: string) => {
+          const minted = await mintLegacyToken(engine, { name, scopes, takesHolders: ['world'], sourceGrant: [SRC] });
+          tokens[name] = minted.token;
+          if (member) await bindCredential(engine, { kind: 'token', id: minted.id }, { member });
+          else await readsUnscopedOnPurpose(engine, minted.id);
+          return minted.id;
+        };
+        await mint('owner', ['read'], OWNER);
+        await mint('owner-writer', ['read', 'write'], OWNER);
+        await mint('alice', ['read'], ALICE);
+        await mint('unbound', ['read']);
+        const granted = await mint('granted', ['read']);
+        await engine.executeRaw("UPDATE access_tokens SET private_pages = 'granted_sources' WHERE id = $1::uuid", [granted]);
+        await setOwner(engine, OWNER);
+      } catch (err) {
+        await close?.().catch(() => {});
+        await cleanupHomeEnv();
+        throw err;
+      }
     }, 240_000);
 
-    afterAll(async () => { await close?.(); rmSync(home, { recursive: true, force: true }); }, 60_000);
+    afterAll(async () => {
+      try { await close?.(); } finally { await cleanupHomeEnv(); }
+    }, 60_000);
 
     test('an explicit purge of a private origin stamps its derived pages private first', async () => {
       const k = 'purge';
