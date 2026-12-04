@@ -503,3 +503,182 @@ describe('which release GitHub calls Latest', () => {
     expect(mac).toContain('https://raw.githubusercontent.com/garrytan/gbrain/latest-stable/VERSION');
   });
 });
+
+describe('production soak cadence and sizing (GST-5050 / R148)', () => {
+  const SOAK_WF = load(readFileSync(join(ROOT, '.github/workflows/production-soak.yml'), 'utf8')) as any;
+  const REL_WF = load(WORKFLOW) as any;
+
+  test('production-soak.yml runs plan on ubuntu-latest, soak on ubicloud-standard-8, cancels superseded runs, and schedules daily', () => {
+    expect(SOAK_WF.concurrency).toEqual({ group: '${{ github.workflow }}-${{ github.ref }}', 'cancel-in-progress': true });
+    expect(SOAK_WF.permissions).toEqual({ contents: 'read', actions: 'read' });
+    expect(SOAK_WF.jobs.plan['runs-on']).toBe('ubuntu-latest');
+    expect(SOAK_WF.jobs.plan.permissions).toEqual({ contents: 'read', actions: 'write' });
+    expect(SOAK_WF.jobs.soak['runs-on']).toBe('ubicloud-standard-8-ubuntu-2404');
+    expect(String(SOAK_WF.jobs.soak.if)).toContain("needs.plan.outputs.run_soak == 'true'");
+    expect(SOAK_WF.on.schedule).toEqual([{ cron: '17 22 * * *' }]);
+  });
+
+  test('production-soak.yml schedule dispatches only the newest unsoaked release newer than stable, and skips active/passed/failed/rolled-back tags', () => {
+    const step = (SOAK_WF.jobs.plan.steps as any[]).find(s => s.id === 'schedule-dispatch');
+    expect(step?.run).toBeTruthy();
+    const script: string = step.run;
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-soak-sched-'));
+    try {
+      const repo = join(dir, 'repo');
+      const bin = join(dir, 'bin');
+      mkdirSync(repo, { recursive: true });
+      mkdirSync(bin, { recursive: true });
+      const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+      git('init', '-q', '-b', 'master');
+      git('config', 'user.email', 't@t.co');
+      git('config', 'user.name', 't');
+      git('config', 'commit.gpgsign', 'false');
+      writeFileSync(join(repo, 'VERSION'), '0.60.800.0\n');
+      git('add', 'VERSION');
+      git('commit', '-q', '-m', 'Release v0.60.800.0');
+      git('tag', 'v0.60.800.0');
+      git('tag', 'stable');
+      const sha800 = git('rev-parse', 'HEAD');
+
+      writeFileSync(join(repo, 'VERSION'), '0.60.801.0\n');
+      git('add', 'VERSION');
+      git('commit', '-q', '-m', 'Release v0.60.801.0');
+      git('tag', 'v0.60.801.0');
+      const sha801 = git('rev-parse', 'HEAD');
+
+      // Rolled-back newer release must be skipped by stable-v<version> record tag.
+      writeFileSync(join(repo, 'VERSION'), '0.60.802.0\n');
+      git('add', 'VERSION');
+      git('commit', '-q', '-m', 'Release v0.60.802.0');
+      git('tag', 'v0.60.802.0');
+      git('tag', 'stable-v0.60.802.0');
+
+      const logFile = join(dir, 'gh.log');
+      const runsFile = join(dir, 'runs.json');
+      writeFileSync(join(bin, 'gh'), '#!/usr/bin/env bash\nset -euo pipefail\nif [ "$1" = "api" ]; then\n  cat "$RUNS_FILE"\nelif [ "$1" = "workflow" ] && [ "$2" = "run" ]; then\n  echo "$*" >> "$GH_LOG"\nelse\n  exit 9\nfi\n', { mode: 0o755 });
+
+      const runSched = (runs: unknown[]) => {
+        writeFileSync(logFile, '');
+        writeFileSync(runsFile, JSON.stringify({ workflow_runs: runs }));
+        const output = join(dir, 'output');
+        const summary = join(dir, 'summary');
+        writeFileSync(output, '');
+        writeFileSync(summary, '');
+        execFileSync('bash', ['-euo', 'pipefail', '-c', script], {
+          cwd: repo,
+          encoding: 'utf8',
+          env: {
+            PATH: `${bin}:${process.env.PATH}`,
+            GH_LOG: logFile,
+            RUNS_FILE: runsFile,
+            GITHUB_REPOSITORY: 'owner-example/repo-example',
+            GITHUB_RUN_ID: '9999',
+            GITHUB_OUTPUT: output,
+            GITHUB_STEP_SUMMARY: summary,
+          },
+        });
+        return { dispatches: readFileSync(logFile, 'utf8').trim(), output: readFileSync(output, 'utf8') };
+      };
+
+      // No prior soak on v0.60.801.0 -> dispatches v0.60.801.0 (skipping rolled-back v0.60.802.0) and sets run_soak=false.
+      const fresh = runSched([{ id: 100, status: 'completed', conclusion: 'success', head_sha: sha800, head_branch: 'v0.60.800.0' }]);
+      expect(fresh.dispatches).toBe('workflow run production-soak.yml -R owner-example/repo-example --ref v0.60.801.0');
+      expect(fresh.output).toContain('run_soak=false');
+
+      // Already passed on v0.60.801.0 tree -> dispatches nothing.
+      const passed = runSched([{ id: 101, status: 'completed', conclusion: 'success', head_sha: sha801, head_branch: 'v0.60.801.0' }]);
+      expect(passed.dispatches).toBe('');
+      expect(passed.output).toContain('run_soak=false');
+
+      // Active run on v0.60.801.0 -> dispatches nothing.
+      const active = runSched([{ id: 102, status: 'in_progress', conclusion: null, head_sha: sha801, head_branch: 'v0.60.801.0' }]);
+      expect(active.dispatches).toBe('');
+
+      // Prior failed soak on v0.60.801.0 -> does not auto-retry.
+      const failed = runSched([{ id: 103, status: 'completed', conclusion: 'failure', head_sha: sha801, head_branch: 'v0.60.801.0' }]);
+      expect(failed.dispatches).toBe('');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('release.yml soak job dispatches immediately only for releases with an important: fragment or unpromoted stable:important PR', () => {
+    const soakJob = REL_WF.jobs.soak;
+    expect(soakJob.permissions).toEqual({ contents: 'read', actions: 'write', 'pull-requests': 'read' });
+    const step = (soakJob.steps as any[]).find(s => String(s.name ?? '').toLowerCase().includes('dispatch'));
+    expect(step?.run).toBeTruthy();
+    const script: string = step.run;
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-rel-soak-'));
+    try {
+      const repo = join(dir, 'repo');
+      const bin = join(dir, 'bin');
+      mkdirSync(join(repo, 'changelog.d'), { recursive: true });
+      mkdirSync(bin, { recursive: true });
+      const git = (...args: string[]) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
+      git('init', '-q', '-b', 'master');
+      git('config', 'user.email', 't@t.co');
+      git('config', 'user.name', 't');
+      git('config', 'commit.gpgsign', 'false');
+      writeFileSync(join(repo, 'VERSION'), '0.60.800.0\n');
+      git('add', 'VERSION');
+      git('commit', '-q', '-m', 'Release v0.60.800.0');
+      git('tag', 'stable');
+
+      // Routine change + release
+      writeFileSync(join(repo, 'changelog.d/routine.md'), '**Routine tweak.**\n');
+      git('add', 'changelog.d/routine.md');
+      git('commit', '-q', '-m', 'Routine tweak (#10)');
+      const routinePrSha = git('rev-parse', 'HEAD');
+      git('rm', '-q', 'changelog.d/routine.md');
+      writeFileSync(join(repo, 'VERSION'), '0.60.801.0\n');
+      git('add', 'VERSION');
+      git('commit', '-q', '-m', 'Release v0.60.801.0');
+      const routineRelSha = git('rev-parse', 'HEAD');
+
+      // Important fragment change + release
+      mkdirSync(join(repo, 'changelog.d'), { recursive: true });
+      writeFileSync(join(repo, 'changelog.d/sec-fix.md'), '---\nimportant: security\n---\n**Security fix.**\n');
+      git('add', 'changelog.d/sec-fix.md');
+      git('commit', '-q', '-m', 'Security fix (#11)');
+      git('rm', '-q', 'changelog.d/sec-fix.md');
+      writeFileSync(join(repo, 'VERSION'), '0.60.802.0\n');
+      git('add', 'VERSION');
+      git('commit', '-q', '-m', 'Release v0.60.802.0');
+      const importantRelSha = git('rev-parse', 'HEAD');
+
+      const logFile = join(dir, 'gh.log');
+      const searchFile = join(dir, 'search.json');
+      const prShaFile = join(dir, 'pr-sha.txt');
+      writeFileSync(join(bin, 'gh'), '#!/usr/bin/env bash\nset -euo pipefail\nif [ "$1" = "api" ]; then\n  case "$2" in\n    search/issues*) cat "$SEARCH_FILE" ;;\n    repos/*/pulls/*) printf \'{"merge_commit_sha":"%s"}\n\' "$(cat "$PR_SHA_FILE")" ;;\n    *) exit 9 ;;\n  esac\nelif [ "$1" = "workflow" ] && [ "$2" = "run" ]; then\n  echo "$*" >> "$GH_LOG"\nelse\n  exit 9\nfi\n', { mode: 0o755 });
+
+      const runGate = (sha: string, ver: string, importantPrs: number[], prSha = '') => {
+        git('checkout', '-q', sha);
+        writeFileSync(logFile, '');
+        writeFileSync(searchFile, JSON.stringify({ items: importantPrs.map(number => ({ number })) }));
+        writeFileSync(prShaFile, prSha);
+        const summary = join(dir, 'summary');
+        writeFileSync(summary, '');
+        execFileSync('bash', ['-euo', 'pipefail', '-c', script], {
+          cwd: repo,
+          encoding: 'utf8',
+          env: {
+            PATH: `${bin}:${process.env.PATH}`,
+            GH_LOG: logFile,
+            SEARCH_FILE: searchFile,
+            PR_SHA_FILE: prShaFile,
+            GITHUB_REPOSITORY: 'owner-example/repo-example',
+            RELEASE_VERSION: ver,
+            GITHUB_STEP_SUMMARY: summary,
+          },
+        });
+        return readFileSync(logFile, 'utf8').trim();
+      };
+
+      expect(runGate(routineRelSha, '0.60.801.0', [])).toBe('');
+      expect(runGate(importantRelSha, '0.60.802.0', [])).toBe('workflow run production-soak.yml -R owner-example/repo-example --ref v0.60.802.0');
+      expect(runGate(routineRelSha, '0.60.801.0', [10], routinePrSha)).toBe('workflow run production-soak.yml -R owner-example/repo-example --ref v0.60.801.0');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

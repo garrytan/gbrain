@@ -81,12 +81,14 @@ retried on the next poll; another 4xx fails at once. `down` gives up after
 prints the command to rerun. `reap` waits at most `UBI_REAP_DOWN_TIMEOUT`
 seconds (default 180) for each VM.
 
-Nothing sweeps stale VMs unless you ask. With `UBI_GC_HOURS` set to a positive
-number, each `up` first destroys the caller's own VMs older than that many
-hours. An operator runs the same sweep with `ubi-runner.sh gc HOURS`. Neither
-ever destroys another owner's VM, an untagged legacy `ubirun-<epoch>-*` VM, or a
-VM the runner did not name. Use `down NAME` for those after checking who owns
-them.
+By default `ubi-runner.sh` creates `standard-4` VMs (pass `-s standard-16/30/60`
+only when justified; `ci:ubicloud` passes `-s standard-16` explicitly) and sets
+`UBI_GC_HOURS=4` (R148): each `up` first destroys the caller's own stale VMs
+older than 4 hours while sparing any VM with an unexpired `-t<H>` or
+`-x<expiry>-` TTL (set `UBI_GC_HOURS=0` to disable). An operator runs the same
+sweep with `ubi-runner.sh gc [HOURS]`. Neither ever destroys another owner's VM,
+an untagged legacy `ubirun-<epoch>-*` VM, or a VM the runner did not name. Use
+`down NAME` for those after checking who owns them.
 
 A machine that goes to sleep kills the run outright, with no signal, so
 teardown can't run: on Capy, run `ci:ubicloud` as a watched background

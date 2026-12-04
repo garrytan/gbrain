@@ -79,11 +79,13 @@ push to master: every unit shard, serial, slow, both PostgreSQL arms and the
 whole E2E corpus. A maintainer adds the `full-ci` label (a label needs triage
 access, so contributors cannot add one). `full-ci.yml` then dispatches Test
 and E2E on the head branch and removes the label once both dispatches were
-accepted, so a later push does not start a full run nobody asked for. A refused
-or failed dispatch leaves the label on, where it shows. To gate a later head, add
-the label again at that head. A head that moved after the label was added keeps
-the label, and the push that moved it dispatches and removes it. A fork's branch
-is never dispatched. A thread that wants the full suite
+accepted, so a later push does not start a full run nobody asked for. Draft pull requests are skipped, a failed cheap-tier `pull_request` Test run on
+the head refuses dispatch until it passes, and an already-active or already-passed
+full-profile `workflow_dispatch` run on the head skips duplicate dispatch for
+that workflow. A refused or failed dispatch leaves the label on, where it shows.
+To gate a later head, add the label again at that head. A head that moved after
+the label was added keeps the label, and the push that moved it dispatches and
+removes it. A fork's branch is never dispatched. A thread that wants the full suite
 earlier, for a risky change, dispatches it itself:
 `gh workflow run test.yml --ref <branch> && gh workflow run e2e.yml --ref <branch>`.
 
@@ -237,7 +239,9 @@ complete full-suite run of the same workflow (`scripts/ci-reuse.ts`, in Test
 - Its latest attempt completed with success.
 - Its single `full-suite` (or `e2e-full-suite`) job succeeded in that attempt.
 - Its `tree.json` matches the run (id, attempt, commit, event, workflow,
-  profile `full`).
+  profile `full`; an earlier attempt number is accepted only when the latest
+  attempt carried over that exact `full-suite` / `e2e-full-suite` job with an
+  unchanged `started_at`).
 - The recorded tree equals both the push tree and the tree of the run's head.
 
 The push must be a merge commit or a one-parent commit. A merge commit tries the

@@ -9,11 +9,12 @@
 # (~12min for 1/3 of files vs ~85s normally). The suite already runs on
 # GitHub's ephemeral runners on every PR push; this script makes a local
 # caller (human or agent, e.g. /ship Step 5) AWAIT that cloud run exactly
-# like a local `bun run test` — push, dispatch, `gh run watch --exit-status`.
+# like a local `bun run test` — push, dispatch (or reuse/attach to an
+# existing run on HEAD), and watch with `gh run watch --interval 30`.
 #
 # USAGE:
 #   scripts/ship-remote-tests.sh [--workflow test.yml] [--branch <name>]
-#                                [--no-push] [--ref <sha>]
+#                                [--no-push] [--ref <sha>] [--force]
 #
 # EXIT: mirrors the GitHub run — 0 on success, non-zero on failure (so it
 # drops into a test gate unchanged). 2 = usage/precondition error.
@@ -26,6 +27,7 @@ WORKFLOW="test.yml"
 BRANCH=""
 DO_PUSH=1
 REF=""
+FORCE=0
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -33,6 +35,7 @@ while [ $# -gt 0 ]; do
     --branch)   BRANCH="$2"; shift 2 ;;
     --ref)      REF="$2"; shift 2 ;;
     --no-push)  DO_PUSH=0; shift ;;
+    --force)    FORCE=1; shift ;;
     -h|--help)
       sed -n '2,30p' "$0"; exit 0 ;;
     *) echo "ship-remote-tests: unknown arg '$1'" >&2; exit 2 ;;
@@ -45,6 +48,13 @@ gh auth status >/dev/null 2>&1 || { echo "ship-remote-tests: gh not authenticate
 [ -n "$BRANCH" ] || BRANCH="$(git branch --show-current 2>/dev/null || true)"
 [ -n "$BRANCH" ] || { echo "ship-remote-tests: could not determine branch (detached HEAD?) — pass --branch" >&2; exit 2; }
 
+if [ "$DO_PUSH" = "1" ] && [ -z "$REF" ] && [ "$FORCE" = "0" ]; then
+  if [ -n "$(git status --porcelain 2>/dev/null || true)" ]; then
+    echo "ship-remote-tests: working tree has uncommitted changes — commit first, or pass --no-push / --force" >&2
+    exit 2
+  fi
+fi
+
 if [ "$DO_PUSH" = "1" ]; then
   echo "ship-remote-tests: pushing $BRANCH ..." >&2
   git push -u origin "$BRANCH"
@@ -54,32 +64,83 @@ fi
 # on the workflow. The HEAD sha lets us disambiguate OUR run from any
 # concurrent pull_request run on the same branch.
 HEAD_SHA="$(git rev-parse "${REF:-HEAD}")"
-echo "ship-remote-tests: dispatching $WORKFLOW on $BRANCH @ ${HEAD_SHA:0:8} ..." >&2
-gh workflow run "$WORKFLOW" --ref "${REF:-$BRANCH}" >/dev/null
-
-# Poll for the dispatched run to register (cli/cli#8194: `gh run watch` can
-# skip a not-yet-registered run, so we resolve the databaseId ourselves first).
+REPO="$(gh repo view --json nameWithOwner -q .nameWithOwner 2>/dev/null || true)"
 RUN_ID=""
-for _ in $(seq 1 30); do
-  RUN_ID="$(gh run list --workflow "$WORKFLOW" --branch "$BRANCH" \
-    --event workflow_dispatch --limit 10 \
-    --json databaseId,headSha,status \
-    -q "[.[] | select(.headSha==\"$HEAD_SHA\")] | sort_by(.databaseId) | last | .databaseId" 2>/dev/null || true)"
-  [ -n "$RUN_ID" ] && [ "$RUN_ID" != "null" ] && break
-  sleep 3
-done
 
-if [ -z "$RUN_ID" ] || [ "$RUN_ID" = "null" ]; then
-  echo "ship-remote-tests: could not find the dispatched run after 90s." >&2
-  echo "  Check manually: gh run list --workflow $WORKFLOW --branch $BRANCH" >&2
-  exit 2
+if [ "$FORCE" = "0" ] && [ -n "$REPO" ]; then
+  full_job=""
+  case "$WORKFLOW" in
+    test.yml) full_job="full-suite" ;;
+    e2e.yml)  full_job="e2e-full-suite" ;;
+  esac
+
+  # Reuse an already-passed full run or attach to an already-active run on HEAD_SHA.
+  if runs_json="$(gh api "repos/$REPO/actions/workflows/$WORKFLOW/runs?head_sha=$HEAD_SHA&event=workflow_dispatch&per_page=20" 2>/dev/null)"; then
+    while IFS=$'\t' read -r cand_id cand_status cand_conclusion cand_url; do
+      [ -n "$cand_id" ] || continue
+      if [ "$cand_status" != "completed" ]; then
+        RUN_ID="$cand_id"
+        echo "ship-remote-tests: attaching to already-active $WORKFLOW run $RUN_ID ($cand_status) on ${HEAD_SHA:0:8}  $cand_url" >&2
+        break
+      fi
+      if [ "$cand_conclusion" = "success" ]; then
+        if [ -z "$full_job" ]; then
+          echo "ship-remote-tests: REUSE PASS $WORKFLOW run $cand_id on ${HEAD_SHA:0:8}  $cand_url" >&2
+          exit 0
+        fi
+        if jobs_json="$(gh api --paginate "repos/$REPO/actions/runs/$cand_id/jobs?per_page=100" 2>/dev/null)"; then
+          full_ok="$(printf '%s' "$jobs_json" | jq -s --arg job "$full_job" '[.[].jobs[]? | select(.name == $job and .conclusion == "success")] | length')"
+          if [ "$full_ok" = "1" ]; then
+            echo "ship-remote-tests: REUSE PASS $WORKFLOW run $cand_id ($full_job) on ${HEAD_SHA:0:8}  $cand_url" >&2
+            exit 0
+          fi
+        fi
+      fi
+    done < <(printf '%s' "$runs_json" | jq -r --arg sha "$HEAD_SHA" '[.workflow_runs[] | select(.head_sha == $sha)] | sort_by(.id) | reverse | .[] | [(.id | tostring), (.status // ""), (.conclusion // ""), (.html_url // "")] | @tsv')
+  fi
+
+  # Before dispatching a new full run of test.yml or e2e.yml, refuse if cheap-tier pull_request Test failed on HEAD_SHA.
+  if [ -z "$RUN_ID" ] && { [ "$WORKFLOW" = "test.yml" ] || [ "$WORKFLOW" = "e2e.yml" ]; }; then
+    if cheap_json="$(gh api "repos/$REPO/actions/workflows/test.yml/runs?head_sha=$HEAD_SHA&event=pull_request&per_page=10" 2>/dev/null)"; then
+      cheap_line="$(printf '%s' "$cheap_json" | jq -r --arg sha "$HEAD_SHA" '[.workflow_runs[] | select(.head_sha == $sha and .status == "completed")] | sort_by(.id) | reverse | .[0] | if . then [(.id | tostring), (.conclusion // ""), (.html_url // "")] | @tsv else "" end')"
+      if [ -n "$cheap_line" ]; then
+        IFS=$'\t' read -r cheap_id cheap_conclusion cheap_url <<< "$cheap_line"
+        if [ "$cheap_conclusion" = "failure" ] || [ "$cheap_conclusion" = "timed_out" ]; then
+          echo "ship-remote-tests: cheap-tier Test run $cheap_id concluded $cheap_conclusion on ${HEAD_SHA:0:8} ($cheap_url); fix cheap-tier before dispatching $WORKFLOW (or pass --force)" >&2
+          exit 1
+        fi
+      fi
+    fi
+  fi
+fi
+
+if [ -z "$RUN_ID" ]; then
+  echo "ship-remote-tests: dispatching $WORKFLOW on $BRANCH @ ${HEAD_SHA:0:8} ..." >&2
+  gh workflow run "$WORKFLOW" --ref "${REF:-$BRANCH}" >/dev/null
+
+  # Poll for the dispatched run to register (cli/cli#8194: `gh run watch` can
+  # skip a not-yet-registered run, so we resolve the databaseId ourselves first).
+  for _ in $(seq 1 30); do
+    RUN_ID="$(gh run list --workflow "$WORKFLOW" --branch "$BRANCH" \
+      --event workflow_dispatch --limit 10 \
+      --json databaseId,headSha,status \
+      -q "[.[] | select(.headSha==\"$HEAD_SHA\")] | sort_by(.databaseId) | last | .databaseId" 2>/dev/null || true)"
+    [ -n "$RUN_ID" ] && [ "$RUN_ID" != "null" ] && break
+    sleep 3
+  done
+
+  if [ -z "$RUN_ID" ] || [ "$RUN_ID" = "null" ]; then
+    echo "ship-remote-tests: could not find the dispatched run after 90s." >&2
+    echo "  Check manually: gh run list --workflow $WORKFLOW --branch $BRANCH" >&2
+    exit 2
+  fi
 fi
 
 RUN_URL="$(gh run view "$RUN_ID" --json url -q .url 2>/dev/null || echo "")"
 echo "ship-remote-tests: watching run $RUN_ID  $RUN_URL" >&2
 
 # Block until the cloud run finishes; mirror its pass/fail as our exit code.
-if gh run watch "$RUN_ID" --exit-status; then
+if gh run watch "$RUN_ID" --interval 30 --exit-status; then
   echo "ship-remote-tests: PASS  $RUN_URL" >&2
   exit 0
 else

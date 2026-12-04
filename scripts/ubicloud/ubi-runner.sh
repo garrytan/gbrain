@@ -38,7 +38,7 @@
 # file to find VMs an earlier turn left behind (docs/TESTING_INTERNALS.md,
 # "Resuming after a wake").
 #
-# Creates a VM (standard-16 by default), streams the checkout to it (tracked +
+# Creates a VM (standard-4 by default, R148; pass -s standard-16/30/60 when justified), streams the checkout to it (tracked +
 # untracked-unignored files + .git, so uncommitted edits are included), runs an
 # optional setup script and the command, copies requested artifacts back, and
 # destroys the VM on every exit path. Exits with the command's status.
@@ -59,8 +59,9 @@
 # that `down`; further signals are ignored until it finishes. A create refused
 # for vCPU quota prints the project's usage per owner.
 #
-# The owner-age sweep is off by default (the TTL reap below always runs). With UBI_GC_HOURS set to a positive
-# number, every `up` first destroys this owner's VMs older than that; `gc HOURS`
+# The owner-age sweep defaults to 4 hours (UBI_GC_HOURS=4, R148; set UBI_GC_HOURS=0
+# to disable). Every `up` first destroys this owner's stale VMs older than that
+# while sparing any VM with an unexpired -t<H> or -x<expiry>- TTL; `gc HOURS`
 # runs the same sweep on demand. Neither ever touches another owner's VMs.
 #
 # TTL and reaper: a name this script generates ends in -t<hours> (UBI_TTL_HOURS,
@@ -105,9 +106,9 @@ BASH_COMPAT=50
 
 API="${UBICLOUD_API_URL:-https://api.ubicloud.com}"
 STATE_ROOT="${UBI_RUNNER_STATE:-${XDG_STATE_HOME:-$HOME/.local/state}/ubi-runner}"
-DEFAULT_SIZE="${UBI_SIZE:-standard-16}"
+DEFAULT_SIZE="${UBI_SIZE:-standard-4}"
 DEFAULT_LOCATION="${UBI_LOCATION:-eu-central-h1}"
-GC_HOURS="${UBI_GC_HOURS:-0}"
+GC_HOURS="${UBI_GC_HOURS:-4}"
 API_TIMEOUT="${UBI_API_TIMEOUT:-120}"
 CREATE_GRACE="${UBI_CREATE_GRACE:-180}"
 DOWN_TIMEOUT="${UBI_DOWN_TIMEOUT:-900}"
@@ -155,7 +156,7 @@ for bin in curl python3 ssh ssh-keygen tar; do
   command -v "$bin" >/dev/null || die "$bin is required"
 done
 UBICLOUD_API_KEY="${UBICLOUD_API_KEY:-${UBICLOUD_API_TOKEN:-}}"
-[[ "$GC_HOURS" =~ ^[0-9]+$ ]] || die "UBI_GC_HOURS must be a whole number of hours (unset or 0 disables the sweep)"
+[[ "$GC_HOURS" =~ ^[0-9]+$ ]] || die "UBI_GC_HOURS must be a whole number of hours (0 disables the sweep; default 4)"
 for v in IDLE_TIMEOUT RUN_TIMEOUT HEARTBEAT QUOTA_WAIT; do
   [[ "${!v}" =~ ^[0-9]+$ ]] || die "UBI_$v must be a whole number of seconds (0 disables it)"
 done
@@ -424,12 +425,15 @@ cmd_reap() {
 }
 
 cmd_gc() {
-  local hours=${1:-$GC_HOURS} now loc name owner
+  local hours=${1:-$GC_HOURS} now loc name owner expires _created
   [[ "$hours" =~ ^[0-9]+$ ]] || die "gc: HOURS must be a whole number (or set UBI_GC_HOURS)"
   if [ "$hours" -eq 0 ]; then log "gc: no sweep (give HOURS > 0 or set UBI_GC_HOURS); nothing listed, nothing destroyed"; return 0; fi
   now=$(date +%s)
-  mine_rows | while read -r loc name owner _; do
+  mine_rows | while read -r loc name owner expires _created; do
+    [ -n "$name" ] || continue
     [[ "$name" =~ -([0-9]{10})- ]] || continue
+    # Spare VMs carrying an unexpired -t<H> or -x<expiry>- TTL (e.g. long soak VMs).
+    [ "$expires" = - ] || [ "$now" -ge $(( expires + REAP_GRACE )) ] || continue
     if [ $(( (now - BASH_REMATCH[1]) / 3600 )) -ge "$hours" ]; then
       log "destroying stale $loc/$name (owner $owner, older than ${hours}h)"
       cmd_down "$name" -l "$loc" || log "failed to destroy $loc/$name"
@@ -1140,7 +1144,7 @@ env: UBI_TTL_HOURS (${TTL_HOURS}h in the name, 1-999), UBI_REAP (default 0 in gb
      UBI_RUN_TIMEOUT (${RUN_TIMEOUT}s wall clock; 0 unlimited), UBI_HEARTBEAT (${HEARTBEAT}s between heartbeat lines),
      UBI_QUOTA_VCPUS (project vCPU ceiling for the preflight; else the last refusal's maximum),
      UBI_QUOTA_WAIT (${QUOTA_WAIT}s to wait for quota room instead of refusing),
-     UBI_GC_HOURS (unset/0: no sweep on up), UBI_CREATE_GRACE (${CREATE_GRACE}s),
+     UBI_GC_HOURS (${GC_HOURS}h owner-age sweep on up, sparing unexpired TTL VMs; 0 disables), UBI_CREATE_GRACE (${CREATE_GRACE}s),
      UBI_DOWN_TIMEOUT (${DOWN_TIMEOUT}s), UBI_REAP_DOWN_TIMEOUT (${REAP_DOWN_TIMEOUT}s per VM in reap), UBI_API_TIMEOUT (${API_TIMEOUT}s), UBI_VM_RECORD (scratch VM-id file),
      UBI_ALLOWED_STORAGE (the -S sizes Ubicloud accepts; default "320 640")
 EOF

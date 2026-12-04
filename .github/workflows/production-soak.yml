@@ -17,12 +17,14 @@ name: Production soak
 # cell records it only. Every other gate is record-only. A gate flips to
 # blocking (#7355 is closed) after two consecutive soaks are clean on it, as its
 # own reviewed PR.
-# Every release (release.yml dispatches it on the new tag), weekly (Monday
-# 06:17 UTC) and on dispatch; never in the PR tier.
+# Daily at 22:17 UTC (plan dispatches the newest unsoaked release tag newer than
+# stable, 7 hours ahead of the 05:17 UTC stable-daily check), immediately on
+# releases carrying an important: fragment or unpromoted stable:important PR
+# (release.yml), and on manual dispatch; never in the PR tier.
 
 on:
   schedule:
-    - cron: '17 6 * * 1'
+    - cron: '17 22 * * *'
   workflow_dispatch:
     inputs:
       pages:
@@ -48,18 +50,106 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   plan:
-    runs-on: ubicloud-standard-2-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write  # schedule dispatches production-soak.yml on the newest unsoaked v<VERSION> tag
     outputs:
-      rtts: ${{ steps.plan.outputs.rtts }}
-      pages: ${{ steps.plan.outputs.pages }}
-      hours: ${{ steps.plan.outputs.hours }}
+      run_soak: ${{ steps.plan.outputs.run_soak || steps.schedule-dispatch.outputs.run_soak || 'false' }}
+      rtts: ${{ steps.plan.outputs.rtts || '[65,2]' }}
+      pages: ${{ steps.plan.outputs.pages || '600000' }}
+      hours: ${{ steps.plan.outputs.hours || '2' }}
     steps:
+      - name: Check out release tags for daily schedule
+        if: github.event_name == 'schedule'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: schedule-dispatch
+        name: Dispatch daily soak for the newest unsoaked release
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          echo "run_soak=false" >> "$GITHUB_OUTPUT"
+          stable_commit="$(git rev-parse --verify 'refs/tags/stable^{commit}' 2>/dev/null || true)"
+          candidate_tag=""
+          candidate_tree=""
+          while IFS= read -r tag; do
+            [ -n "$tag" ] || continue
+            [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || continue
+            ver="${tag#v}"
+            commit="$(git rev-parse --verify "refs/tags/${tag}^{commit}" 2>/dev/null || true)"
+            [ -n "$commit" ] || continue
+            git merge-base --is-ancestor "$commit" HEAD || continue
+            if [ -n "$stable_commit" ] && git merge-base --is-ancestor "$commit" "$stable_commit"; then
+              continue
+            fi
+            if git show-ref --verify --quiet "refs/tags/stable-v${ver}"; then
+              echo "Skipping ${tag}: stable-v${ver} exists (rolled-back release)."
+              continue
+            fi
+            candidate_tag="$tag"
+            candidate_tree="$(git rev-parse "refs/tags/${tag}^{tree}")"
+            break
+          done < <(git tag --list 'v*' | sort -V -r)
+
+          if [ -z "$candidate_tag" ]; then
+            echo "No release newer than stable; skipping scheduled soak."
+            echo "Daily soak skipped: no release newer than stable." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          runs_json="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/production-soak.yml/runs?per_page=50")"
+          skip_reason=""
+          warn=0
+          while IFS=$'\t' read -r run_id run_status run_conclusion run_sha run_branch; do
+            [ -n "$run_id" ] || continue
+            [ "$run_id" = "${GITHUB_RUN_ID:-}" ] && continue
+            run_tree=""
+            if [ -n "$run_sha" ]; then
+              run_tree="$(git rev-parse "${run_sha}^{tree}" 2>/dev/null || true)"
+            fi
+            if [ "$run_tree" != "$candidate_tree" ] && [ "$run_branch" != "$candidate_tag" ]; then
+              continue
+            fi
+            if [ "$run_status" != "completed" ]; then
+              skip_reason="soak run ${run_id} on ${candidate_tag} is already ${run_status}"
+              break
+            fi
+            if [ "$run_conclusion" = "success" ]; then
+              skip_reason="soak run ${run_id} already passed on ${candidate_tag}"
+              break
+            fi
+            if [ "$run_conclusion" = "failure" ]; then
+              skip_reason="soak run ${run_id} failed on ${candidate_tag}; not re-dispatching automatically"
+              warn=1
+              break
+            fi
+          done < <(printf '%s' "$runs_json" | jq -r '.workflow_runs[] | [(.id | tostring), (.status // ""), (.conclusion // ""), (.head_sha // ""), (.head_branch // "")] | @tsv')
+
+          if [ -n "$skip_reason" ]; then
+            if [ "$warn" = "1" ]; then
+              echo "::warning::Daily production soak skipped for ${candidate_tag}: ${skip_reason}"
+            else
+              echo "Daily production soak skipped for ${candidate_tag}: ${skip_reason}"
+            fi
+            printf 'Daily soak skipped for %s: %s.\n' "$candidate_tag" "$skip_reason" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          gh workflow run production-soak.yml -R "$GITHUB_REPOSITORY" --ref "$candidate_tag"
+          echo "Dispatched production-soak.yml on ${candidate_tag}."
+          printf 'Dispatched production-soak.yml on %s.\n' "$candidate_tag" >> "$GITHUB_STEP_SUMMARY"
       - id: plan
+        if: github.event_name != 'schedule'
         env:
           RTTS: ${{ inputs.rtts || '65,2' }}
           PAGES: ${{ inputs.pages || '600000' }}
@@ -70,6 +160,7 @@ jobs:
           [[ "$PAGES" =~ ^[0-9]+$ ]] && [ "$PAGES" -ge 2000 ] || { echo "::error::pages must be an integer >= 2000, got '$PAGES'"; exit 1; }
           [[ "$HOURS" =~ ^[0-9]+(\.[0-9]+)?$ ]] || { echo "::error::hours must be a number, got '$HOURS'"; exit 1; }
           {
+            echo "run_soak=true"
             echo "rtts=$(printf '%s' "$RTTS" | jq -Rc 'split(",") | map(tonumber)')"
             echo "pages=$PAGES"
             echo "hours=$HOURS"
@@ -77,8 +168,9 @@ jobs:
 
   soak:
     needs: plan
+    if: needs.plan.outputs.run_soak == 'true'
     name: Soak (${{ matrix.rtt }} ms RTT)
-    runs-on: ubicloud-standard-16-ubuntu-2404
+    runs-on: ubicloud-standard-8-ubuntu-2404
     timeout-minutes: 600
     strategy:
       fail-fast: false
