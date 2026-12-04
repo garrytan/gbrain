@@ -948,6 +948,33 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
     expect(await answered()).toEqual(control);
   });
 
+  test('an explicit fact read still answers when only the agent activation setting cannot be read, and refuses when the read policy cannot, on both routes', async () => {
+    const reads: Array<[string, unknown[]]> = [
+      ['listNearestFacts', POOL.listNearestFacts!(HOSTILE())],
+      ['listPooledFactRows', POOL.listPooledFactRows!(HOSTILE())],
+      ['matchSavedFacts', POOL.matchSavedFacts!({ sourceIds: ['default'] })],
+      ['listTypedClaimFactsAtPages', [PAGES, KEYS]],
+      ['listFactHoldingRefs', [[FACT_ID.open!]]],
+    ];
+    const answered = async () => Object.fromEntries(await Promise.all(reads.map(async ([name, args]) => [name, await both(name, args, alice, v => Array.isArray(v) ? 'answered' : v)] as const)));
+    const control = await answered();
+    expect(Object.values(control).every(v => JSON.stringify(v) === JSON.stringify(twice('answered')))).toBe(true);
+    const real = owner.getConfig.bind(owner);
+    const failing = (unreadable: string) => spyOn(owner, 'getConfig').mockImplementation((async (key: string) => {
+      if (key === unreadable) throw new Error('config unreadable');
+      return real(key);
+    }) as never);
+    let spy = failing('trust.agent_activation');
+    try {
+      expect(await answered()).toEqual(control);
+    } finally { spy.mockRestore(); }
+    spy = failing('trust.read_policy');
+    try {
+      expect(await answered()).toEqual(Object.fromEntries(reads.map(([name]) => [name, twice('permission_denied:trust_policy_unreadable')])));
+    } finally { spy.mockRestore(); }
+    expect(await answered()).toEqual(control);
+  });
+
   // ---- Follow-up after review: fixtures that fail one rule at a time ----
   describe('fixtures that fail one rule at a time', () => {
     const factIds: Pick = v => (v as Row[]).map(r => Number(r.id)).sort((a, b) => a - b);
