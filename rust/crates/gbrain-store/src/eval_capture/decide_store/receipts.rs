@@ -30,8 +30,8 @@ const DAY_US: i64 = 24 * HOUR_US;
 /// `timestamptz` starts at 4713 BC; a window that reaches before it (or past the end) is
 /// Postgres's "timestamp out of range".
 const MIN_TIMESTAMP_US: i64 = -210_866_803_200_000_000;
-/// `timestamptz` ends at 294276 AD, about this many microseconds after the epoch.
-const MAX_TIMESTAMP_US: i64 = 9_223_371_331_200_000_000;
+/// `timestamptz` ends at 294276 AD, after the store's i64 microseconds end, so the store's own end is the bound.
+const MAX_TIMESTAMP_US: i64 = i64::MAX;
 /// Spend rows outlive receipts: they are pruned no sooner than this many days.
 const MIN_SPEND_RETENTION_DAYS: i64 = 31;
 /// The outcomes a replay reads back.
@@ -660,4 +660,24 @@ pub(crate) fn remove_receipt(tx: &mut dyn KvWrite, id: u64) -> Result<bool> {
     tx.delete(&time_key(record.created_at_us, id))?;
     tx.delete(&receipt_key(id))?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_end_is_refused_only_outside_the_store_timestamp_range() {
+        // Year 294247 is inside PostgreSQL's range and inside the store's i64 microseconds.
+        assert_eq!(
+            ago(0, -1, 9_223_371_331_200_000_001, "m").unwrap(),
+            9_223_371_331_200_000_001
+        );
+        assert_eq!(ago(0, -1, i64::MAX, "m").unwrap(), i64::MAX);
+        assert_eq!(ago(0, 2_440_588, DAY_US, "m").unwrap(), MIN_TIMESTAMP_US);
+        for (n, unit) in [(-2, i64::MAX), (2_440_589, DAY_US)] {
+            let err = ago(0, n, unit, "m").unwrap_err();
+            assert_eq!(err.message, "m: timestamp out of range");
+        }
+    }
 }
