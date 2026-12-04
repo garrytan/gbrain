@@ -10,8 +10,10 @@
  * This guard looks only at the Rust-served surface (SURFACE below: the operation layer, search, and the
  * sources/sync/import/serve/init pipeline) and fails on every call to a raw entry point there, unless
  *   (a) the enclosing function keeps a Rust brain off the call: it names a capability test (servesRawSql, requireRawSql,
- *       lacksRawSql, hasCapability, an engine `kind` test; a rethrow of the refusal is not one) or tests that a typed
- *       Rust member is present (`typeof engine.<member> === 'function'`, member not classed raw_sql), or
+ *       lacksRawSql, hasCapability; a rethrow of the refusal is not one), or an engine-kind test covers the call (kindGuarded:
+ *       `engine.kind` / `ctx.engine.kind` / a variable set from it, compared with 'postgres', 'pglite' or 'rust', in the branch
+ *       a Rust brain does not take or in an early return before the call; `config.kind === 'string'`, `ref.kind` and a test
+ *       after the call guard nothing), or tests that a typed Rust member is present (`typeof engine.<member> === 'function'`, member not classed raw_sql), or
  *   (b) scripts/rust-raw-reads-baseline.tsv has an exemption row, `path<TAB>function<TAB>callee<TAB>count<TAB>kind<TAB>c1<TAB>user_visible<TAB>reason`.
  * Row kinds: refusal-handled (reason cites `file:line` of the capability handling, checked), sql-only (reason cites
  * `file:line` of the engine-kind test that keeps Rust out, checked), refuse-ok (free reason why Rust may refuse),
@@ -45,10 +47,10 @@ const KINDS = new Set(['refusal-handled', 'sql-only', 'refuse-ok', 'known-gap'])
 const EXTRA_ENTRIES = ['executeRawJsonb', 'scopedRawRead'];
 /** Forwarders: the helper's own body calls the entry point on behalf of its callers, who are the counted sites. */
 const FORWARDERS = new Set(['src/core/ops/scoped-raw-read.ts']);
-/** A test that keeps a Rust brain off the call. A rethrow (rethrowCapabilityRefusal) passes the refusal to the user, so it is no answer. */
-const CAP_TEST = /servesRawSql|requireRawSql|lacksRawSql|hasCapability|nullUnlessCapabilityRefusal|'raw_sql'|\.kind\s*[!=]==?\s*'/;
-/** A cited line that handles a refusal: a capability test, or a catch / rejection handler that answers without the read. */
-const HANDLED = new RegExp(CAP_TEST.source + '|catch|\\.then\\(');
+/** A test that keeps a Rust brain off the call. A rethrow (rethrowCapabilityRefusal) passes the refusal to the user, so it is no answer. An engine-kind test is judged on the syntax tree (kindGuarded), not by this pattern. */
+const CAP_TEST = /servesRawSql|requireRawSql|lacksRawSql|hasCapability|nullUnlessCapabilityRefusal|'raw_sql'/;
+/** A cited line that handles a refusal: a capability test, an engine-kind test, or a catch / rejection handler that answers without the read. */
+const HANDLED = new RegExp(CAP_TEST.source + "|\\b(?:engine|eng)\\.kind\\s*[!=]==?\\s*'(?:postgres|pglite|rust)'|catch|\\.then\\(");
 const PLACEHOLDER = /^(baseline|todo|tbd|fixme|legacy|n\/a|none|existing|grandfathered|pre-existing|raw sql)\b/i;
 
 /** The raw-SQL entry points: every member the Rust member table classes `raw_sql`, plus the forwarding helpers. */
@@ -88,11 +90,98 @@ function namedFn(node: ts.Node): { fn: ts.Node | undefined; name: string } {
   return { fn: undefined, name: '<top>' };
 }
 
-/** True when the function around a call names a capability test, or tests that a typed Rust member is present. */
-function answersRust(fn: ts.Node | undefined, sf: ts.SourceFile, typed: Set<string>): boolean {
+const ENGINE_KINDS = new Set(['postgres', 'pglite', 'rust']);
+
+function unwrap(e: ts.Expression): ts.Expression {
+  while (ts.isParenthesizedExpression(e) || ts.isNonNullExpression(e) || ts.isAsExpression(e)) e = e.expression;
+  return e;
+}
+
+/** `engine`, `eng`, `ctx.engine`, `this.engine`: an expression whose last name is `engine` or `eng`. */
+function isEngineExpr(e: ts.Expression): boolean {
+  const x = unwrap(e);
+  return (ts.isIdentifier(x) && (x.text === 'engine' || x.text === 'eng')) || (ts.isPropertyAccessExpression(x) && (x.name.text === 'engine' || x.name.text === 'eng'));
+}
+
+/** The engine kind: `<engine>.kind`, or a variable the function set from it (`const kind = engine.kind`, `const { kind } = engine`). */
+function isEngineKind(e: ts.Expression, kindVars: Set<string>): boolean {
+  const x = unwrap(e);
+  return (ts.isPropertyAccessExpression(x) && x.name.text === 'kind' && isEngineExpr(x.expression)) || (ts.isIdentifier(x) && kindVars.has(x.text));
+}
+
+function engineKindVars(fn: ts.Node): Set<string> {
+  const vars = new Set<string>();
+  const visit = (n: ts.Node): void => {
+    if (ts.isVariableDeclaration(n) && n.initializer) {
+      if (ts.isIdentifier(n.name) && isEngineKind(n.initializer, vars)) vars.add(n.name.text);
+      if (ts.isObjectBindingPattern(n.name) && isEngineExpr(n.initializer)) for (const el of n.name.elements) if (ts.isIdentifier(el.name) && (el.propertyName ?? el.name).getText() === 'kind') vars.add(el.name.text);
+    }
+    ts.forEachChild(n, visit);
+  };
+  visit(fn);
+  return vars;
+}
+
+/** What `cond` is when the engine kind is 'rust': true, false, or undefined when it does not depend on the engine kind alone. Only a comparison of the engine kind with 'postgres', 'pglite' or 'rust' counts. */
+function underRust(cond: ts.Expression, kindVars: Set<string>): boolean | undefined {
+  const c = unwrap(cond);
+  if (ts.isPrefixUnaryExpression(c) && c.operator === ts.SyntaxKind.ExclamationToken) {
+    const v = underRust(c.operand, kindVars);
+    return v === undefined ? undefined : !v;
+  }
+  if (!ts.isBinaryExpression(c)) return undefined;
+  const op = c.operatorToken.kind;
+  if (op === ts.SyntaxKind.AmpersandAmpersandToken || op === ts.SyntaxKind.BarBarToken) {
+    const l = underRust(c.left, kindVars);
+    const r = underRust(c.right, kindVars);
+    if (op === ts.SyntaxKind.AmpersandAmpersandToken) return l === false || r === false ? false : l === true && r === true ? true : undefined;
+    return l === true || r === true ? true : l === false && r === false ? false : undefined;
+  }
+  const eq = op === ts.SyntaxKind.EqualsEqualsEqualsToken || op === ts.SyntaxKind.EqualsEqualsToken;
+  const ne = op === ts.SyntaxKind.ExclamationEqualsEqualsToken || op === ts.SyntaxKind.ExclamationEqualsToken;
+  if (!eq && !ne) return undefined;
+  const [a, b] = [unwrap(c.left), unwrap(c.right)];
+  const lit = ts.isStringLiteral(b) && isEngineKind(a, kindVars) ? b : ts.isStringLiteral(a) && isEngineKind(b, kindVars) ? a : null;
+  if (!lit || !ENGINE_KINDS.has(lit.text)) return undefined;
+  return eq ? lit.text === 'rust' : lit.text !== 'rust';
+}
+
+const ends = (s: ts.Statement): boolean => ts.isReturnStatement(s) || ts.isThrowStatement(s) || ts.isContinueStatement(s) || ts.isBreakStatement(s)
+  || (ts.isBlock(s) && s.statements.length > 0 && ends(s.statements[s.statements.length - 1]));
+
+/**
+ * True when an engine-kind test keeps a Rust brain off `call`: the call sits in the branch of an `if`, a `?:`, or the right side of a
+ * `&&` / `||` that a Rust brain does not take, or an earlier `if` in an enclosing block returns or throws for a Rust brain.
+ * `config.kind`, `ref.kind` and the like, a kind compared with another literal, and a test that follows the call or leaves a Rust brain on the call's path guard nothing.
+ */
+function kindGuarded(call: ts.Node, fn: ts.Node): boolean {
+  const kindVars = engineKindVars(fn);
+  for (let n: ts.Node = call, p: ts.Node | undefined = call.parent; p && n !== fn; n = p, p = p.parent) {
+    if (ts.isIfStatement(p)) {
+      if (n === p.thenStatement && underRust(p.expression, kindVars) === false) return true;
+      if (n === p.elseStatement && underRust(p.expression, kindVars) === true) return true;
+    } else if (ts.isConditionalExpression(p)) {
+      if (n === p.whenTrue && underRust(p.condition, kindVars) === false) return true;
+      if (n === p.whenFalse && underRust(p.condition, kindVars) === true) return true;
+    } else if (ts.isBinaryExpression(p) && n === p.right) {
+      if (p.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken && underRust(p.left, kindVars) === false) return true;
+      if (p.operatorToken.kind === ts.SyntaxKind.BarBarToken && underRust(p.left, kindVars) === true) return true;
+    }
+    if (ts.isBlock(p) || ts.isSourceFile(p) || ts.isCaseClause(p) || ts.isDefaultClause(p)) {
+      for (const s of p.statements) {
+        if (s === n) break;
+        if (ts.isIfStatement(s) && ends(s.thenStatement) && underRust(s.expression, kindVars) === true) return true;
+      }
+    }
+  }
+  return false;
+}
+
+/** True when the function around a call names a capability test, tests an engine kind that covers the call, or tests that a typed Rust member is present. */
+function answersRust(fn: ts.Node | undefined, sf: ts.SourceFile, typed: Set<string>, call: ts.Node): boolean {
   if (!fn) return false;
   const text = fn.getText(sf);
-  if (CAP_TEST.test(text)) return true;
+  if (CAP_TEST.test(text) || kindGuarded(call, fn)) return true;
   // Presence tests of a member: typeof x.m === 'function', x.m?.(, 'm' in x, if (x.m), x.m ? a : b.
   const presence = /typeof\s+[\w.?!]+\.(\w+)\s*[!=]==?\s*'function'|\.(\w+)\?\.\(|['"](\w+)['"]\s+in\s|\bif\s*\(\s*!?[\w.?]+\.(\w+)\s*\)|[\w)]\.(\w+)\s+\?\s/g;
   for (const m of text.matchAll(presence)) if (typed.has(m[1] ?? m[2] ?? m[3] ?? m[4] ?? m[5])) return true;
@@ -110,7 +199,7 @@ export function scanFile(text: string, rel: string, entries: Set<string>, typed:
         const { fn, name } = namedFn(node);
         const site = { file: rel, line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1, fn: name, callee };
         sites.push(site);
-        if (!answersRust(fn, sf, typed)) unguarded.push(site);
+        if (!answersRust(fn, sf, typed, node)) unguarded.push(site);
       }
     }
     ts.forEachChild(node, visit);

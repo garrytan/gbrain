@@ -185,10 +185,17 @@ Rust-served path is added to `SURFACE` in the script.
 
 A call passes when its enclosing named function either
 
-- tests a capability or engine kind (`servesRawSql`, `requireRawSql`,
-  `lacksRawSql`, `hasCapability`, `engine.kind === '...'`); a rethrow of the
-  refusal (`rethrowCapabilityRefusal`) is not a test, because it hands the
-  refusal to the user, or
+- names a capability test (`servesRawSql`, `requireRawSql`, `lacksRawSql`,
+  `hasCapability`); a rethrow of the refusal (`rethrowCapabilityRefusal`) is not
+  a test, because it hands the refusal to the user, or
+- has an engine-kind test that covers the call: `engine.kind`,
+  `ctx.engine.kind`, `this.engine.kind` or a variable set from one of them,
+  compared with `'postgres'`, `'pglite'` or `'rust'`, where the call is in the
+  branch a Rust brain does not take (the `if` or `?:` arm, the right side of a
+  `&&` or `||`) or an earlier `if` returns or throws for a Rust brain. Any other
+  `.kind` (`config.kind === 'string'`, `ref.kind`), a kind compared with another
+  literal, a test that follows the call, and a test a Rust brain passes
+  through guard nothing, or
 - tests that a typed Rust member is present (`if (engine.readFoo)`,
   `typeof engine.readFoo === 'function'`, `engine.readFoo?.()`) and so reaches the
   raw call only on an engine without it.

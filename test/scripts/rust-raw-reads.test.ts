@@ -82,6 +82,21 @@ describe('check-rust-raw-reads.ts', () => {
     expect(r.out).toContain('scripts/rust-raw-reads-baseline.tsv:2 known-gap reason must name the refusal the user sees (engine_capability_missing)');
   });
 
+  test('a `.kind` test that is not about the engine (config.kind, ref.kind) or does not cover the call exempts nothing', () => {
+    const r = run(join(FIXTURES, 'bad-kind-lookalike'));
+    expect(r.code).toBe(1);
+    for (const [line, fn] of [[4, 'connectorLookalike'], [8, 'refLookalike'], [12, 'otherReceiver'], [16, 'wrongLiteral'], [19, 'testAfterTheCall'], [24, 'testOnAnotherPath']] as const) {
+      expect(r.out).toContain(`src/core/ops/new-read.ts:${line} ${fn}() calls executeRaw`);
+    }
+    expect(r.out).toContain('6 violation(s)');
+  });
+
+  test('a real engine-kind test that covers the call still exempts it: early return, branch, ternary, &&, a variable holding the kind, ctx.engine and this.engine', () => {
+    const r = run(join(FIXTURES, 'good-kind-guards'));
+    expect(r.code).toBe(0);
+    expect(r.out).toContain('0 raw call(s)');
+  });
+
   test('--print lists the unexplained-or-not sites as file:line, function, callee', () => {
     const r = run(join(FIXTURES, 'bad'), ['--print']);
     expect(r.code).toBe(0);
