@@ -67,7 +67,7 @@ export const PAID_ENV = /^GBRAIN_(EMBEDDING|CHAT|EXPANSION)_|_API_KEY$|_API_TOKE
 const TOP_K = 5;
 const ARMS = ['keyword', 'vector', 'hybrid'] as const;
 const ENGINES = ['pglite', 'postgres', 'rust'] as const;
-const CALL_TIMEOUT_MS = 180_000;
+export const CALL_TIMEOUT_MS = 180_000;
 const QUESTION_TIMEOUT_MS = 600_000;
 /** How long a timed-out question may keep running, after it is cancelled, before the engine's run stops. */
 const DRAIN_TIMEOUT_MS = 120_000;
@@ -75,9 +75,15 @@ const DRAIN_TIMEOUT_MS = 120_000;
 export const LME_BUDGET_MS = 15 * 60_000;
 /** After this long, an engine that has not started is not run, so the report and the Rust check are written inside the 90-minute step. */
 export const RUN_BUDGET_MS = 60 * 60_000;
-/** One engine's question budget when the run is `elapsedMs` old: never past RUN_BUDGET_MS + LME_BUDGET_MS. */
+/**
+ * The run deadline, counted from the start of the run. Every gbrain call (init, the import smoke, both verb suites,
+ * the retrieval imports) and every question ends by it, so a run of slow calls that each stay under CALL_TIMEOUT_MS
+ * can not use up the 90-minute step before the report and the Rust check are written.
+ */
+export const RUN_DEADLINE_MS = RUN_BUDGET_MS + LME_BUDGET_MS;
+/** One engine's question budget when the run is `elapsedMs` old: never past RUN_DEADLINE_MS. */
 export function lmeBudgetMs(elapsedMs: number): number {
-  return Math.max(0, Math.min(LME_BUDGET_MS, RUN_BUDGET_MS + LME_BUDGET_MS - elapsedMs));
+  return Math.max(0, Math.min(LME_BUDGET_MS, RUN_DEADLINE_MS - elapsedMs));
 }
 /** How long one cleanup step (a snapshot dispose, a database drop, closing the admin connection) may take. */
 export const CLEANUP_TIMEOUT_MS = 30_000;
@@ -230,8 +236,19 @@ export function spawnBounded(argv: string[], label: string, o: { env: Record<str
   });
 }
 
-function runCli(env: Record<string, string>, cwd: string, args: string[], signal?: AbortSignal): Promise<Run> {
-  return spawnBounded([process.execPath, CLI, ...args], `gbrain ${args[0] === 'call' ? `call ${args[1]}` : args[0]}`, { env, cwd, signal, timeoutMs: CALL_TIMEOUT_MS });
+/**
+ * How long one gbrain call may take: CALL_TIMEOUT_MS, cut to what is left before the run deadline (a
+ * performance.now() time). Past the deadline it throws `cli_timeout`, which stops that engine like a killed call does.
+ */
+export function callBudgetMs(deadline: number, label: string, now = performance.now()): number {
+  const left = Math.floor(deadline - now);
+  if (left <= 0) throw new Error(`${CLI_TIMEOUT}: the run deadline passed before ${label}`);
+  return Math.min(CALL_TIMEOUT_MS, left);
+}
+
+function runCli(env: Record<string, string>, cwd: string, args: string[], deadline: number, signal?: AbortSignal): Promise<Run> {
+  const label = `gbrain ${args[0] === 'call' ? `call ${args[1]}` : args[0]}`;
+  return spawnBounded([process.execPath, CLI, ...args], label, { env, cwd, signal, timeoutMs: callBudgetMs(deadline, label) });
 }
 
 function parseJson(text: string): unknown {
@@ -265,6 +282,8 @@ export interface Brain {
   /** No embedding model: import runs with --no-embed (as gbrain asks) and only the keyword arm runs. */
   keyless?: boolean;
   pgDatabase?: string;
+  /** The run deadline (a performance.now() time) every gbrain call on this brain ends by. */
+  deadline: number;
 }
 
 /**
@@ -302,33 +321,33 @@ export function rustInitProblem(stdout: string, config: Record<string, unknown> 
   return null;
 }
 
-async function initBrain(kind: EngineKind, o: Options, work: string, admin: SQL | null, tag: string): Promise<Brain> {
+async function initBrain(kind: EngineKind, o: Options, work: string, admin: SQL | null, tag: string, deadline: number): Promise<Brain> {
   const home = join(work, kind, 'home');
   mkdirSync(home, { recursive: true });
   const pg = kind === 'postgres' && o.pgUrl ? databaseUrlFor(o.pgUrl, `pregate_${tag}_pg`) : null;
   const env = childEnv(home, o, kind === 'rust', pg?.password);
   const common = ['--non-interactive', '--embedding-model', EMBED_MODEL, '--json'];
-  const brain: Brain = { kind, home, env, config: {} as Brain['config'], init_path: 'gbrain init --pglite', init: { status: 'pass', detail: '' } };
+  const brain: Brain = { kind, home, env, config: {} as Brain['config'], init_path: 'gbrain init --pglite', init: { status: 'pass', detail: '' }, deadline };
   let r: Run;
   if (kind === 'postgres') {
     if (!admin || !pg) throw new Error('postgres needs --pg-url');
     brain.pgDatabase = `pregate_${tag}_pg`;
-    await adminDdl(admin, `CREATE DATABASE "${brain.pgDatabase}"`);
+    await adminDdl(admin, `CREATE DATABASE "${brain.pgDatabase}"`, Math.min(ADMIN_DDL_TIMEOUT_MS, callBudgetMs(deadline, 'CREATE DATABASE')));
     brain.init_path = 'gbrain init --url <fresh database>';
-    r = await runCli(env, work, ['init', '--url', pg.url, ...common]);
+    r = await runCli(env, work, ['init', '--url', pg.url, ...common], deadline);
   } else if (kind === 'rust') {
     const plan = rustInitPlan(home);
     brain.init_path = plan.init_path;
     mkdirSync(join(home, '.gbrain'), { recursive: true, mode: 0o700 });
     writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify(plan.config, null, 2) + '\n', { mode: 0o600 });
-    r = await runCli(env, work, plan.args);
+    r = await runCli(env, work, plan.args, deadline);
     if (r.code === 0) {
       const kept = existsSync(join(home, '.gbrain', 'config.json')) ? JSON.parse(readFileSync(join(home, '.gbrain', 'config.json'), 'utf8')) : null;
       const problem = rustInitProblem(r.stdout, kept, plan.config);
       if (problem) { brain.init = { status: 'fail', detail: problem }; return brain; }
     }
   } else {
-    r = await runCli(env, work, ['init', '--pglite', ...common]);
+    r = await runCli(env, work, ['init', '--pglite', ...common], deadline);
   }
   if (r.code !== 0) {
     brain.init = { status: isRefusal(r) ? 'refuse' : 'fail', detail: errorText(r) };
@@ -358,10 +377,10 @@ async function importSmoke(b: Brain, work: string): Promise<ImportSmoke> {
     const problem = ok(parseJson(r.stdout.trim()) ?? r.stdout);
     return problem ? { status: 'fail', detail: problem } : { status: 'pass', detail: '' };
   };
-  const imp = await runCli(b.env, work, ['import', dir, ...(b.keyless ? ['--no-embed'] : []), '--json']);
-  const get = await runCli(b.env, work, ['get', 'people/alice-example']);
-  const search = await runCli(b.env, work, ['search', 'Acme', '--json']);
-  const list = await runCli(b.env, work, ['list', '--json', '--limit', '100']);
+  const imp = await runCli(b.env, work, ['import', dir, ...(b.keyless ? ['--no-embed'] : []), '--json'], b.deadline);
+  const get = await runCli(b.env, work, ['get', 'people/alice-example'], b.deadline);
+  const search = await runCli(b.env, work, ['search', 'Acme', '--json'], b.deadline);
+  const list = await runCli(b.env, work, ['list', '--json', '--limit', '100'], b.deadline);
   const listed = parseJson(list.stdout.trim());
   const pages = Array.isArray(listed) ? listed.length : null;
   return {
@@ -384,14 +403,14 @@ function cliClient(b: Brain, work: string): ConformanceClient & { close(): Promi
   return {
     async listTools() {
       if (!tools) {
-        const r = await runCli(b.env, work, ['--tools-json']);
+        const r = await runCli(b.env, work, ['--tools-json'], b.deadline);
         const parsed = parseJson(r.stdout.trim());
         tools = Array.isArray(parsed) ? (parsed as Array<{ name: string; description?: string }>) : [];
       }
       return tools.map(t => ({ name: t.name, description: t.description }));
     },
     async callTool(name, args) {
-      const r = await runCli(b.env, work, ['call', name, JSON.stringify(args)]);
+      const r = await runCli(b.env, work, ['call', name, JSON.stringify(args)], b.deadline);
       return { isError: isRefusal(r), text: r.stdout.trim() || JSON.stringify({ error: 'no_output', message: errorText(r) }) };
     },
     async close() {},
@@ -404,21 +423,27 @@ async function mcpClient(b: Brain, work: string): Promise<ConformanceClient & { 
   const { StdioClientTransport } = await import('@modelcontextprotocol/sdk/client/stdio.js');
   const client = new Client({ name: 'gbrain-engine-pregate', version: '1.0.0' }, { capabilities: {} });
   const transport = new StdioClientTransport({ command: process.execPath, args: [CLI, 'serve'], env: b.env, cwd: work, stderr: 'ignore' });
-  await client.connect(transport);
+  // Each request gets the same bound a CLI call has, cut to the run deadline; the SDK's request timeout becomes cli_timeout.
+  const bounded = async <T>(label: string, call: (timeout: number) => Promise<T>): Promise<T> => {
+    const timeout = callBudgetMs(b.deadline, label);
+    try { return await call(timeout); } catch (e) {
+      if (/request timed out/i.test(e instanceof Error ? e.message : String(e))) throw new Error(`${CLI_TIMEOUT}: ${label} ran over ${timeout / 1000} s`);
+      throw e;
+    }
+  };
+  try {
+    await bounded('MCP connect', timeout => client.connect(transport, { timeout }));
+  } catch (e) {
+    await client.close().catch(() => {});
+    throw e;
+  }
   return {
     async listTools() {
-      const { tools } = await client.listTools();
+      const { tools } = await bounded('MCP tools/list', timeout => client.listTools(undefined, { timeout }));
       return tools.map(t => ({ name: t.name, description: t.description }));
     },
     async callTool(name, args) {
-      let res: { isError?: boolean; content?: Array<{ text?: string }> };
-      try {
-        res = (await client.callTool({ name, arguments: args }, undefined, { timeout: CALL_TIMEOUT_MS })) as typeof res;
-      } catch (e) {
-        // The SDK's request timeout: the `gbrain serve` child did not answer within the same bound a CLI call has.
-        if (/request timed out/i.test(e instanceof Error ? e.message : String(e))) throw new Error(`${CLI_TIMEOUT}: MCP ${name} ran over ${CALL_TIMEOUT_MS / 1000} s`);
-        throw e;
-      }
+      const res = (await bounded(`MCP ${name}`, timeout => client.callTool({ name, arguments: args }, undefined, { timeout }))) as { isError?: boolean; content?: Array<{ text?: string }> };
       const first = res.content?.[0];
       return { isError: !!res.isError, text: typeof first?.text === 'string' ? first.text : '' };
     },
@@ -628,7 +653,7 @@ export async function snapshotBrain(b: Brain, admin: Pick<SQL, 'unsafe'> | null)
 /** One arm's result for one question. `mode_ran` is the search that actually ran; `degraded` lists what fell back. */
 export type ArmRow = { retrieved: string[]; mode_ran: Arm | 'unknown'; degraded: string[] } & Metrics;
 export interface QuestionRow { question_id: string; question_type: string; arms: Partial<Record<Arm, ArmRow>>; error?: string; ms: { restore: number; import: number; embed: number; search: number } }
-export interface LmeResult { questions: number; scored: number; errors: number; first_error?: string; stopped_early?: string; cleanup_errors?: string[]; degraded: Partial<Record<Arm, number>>; arms: Partial<Record<Arm, Metrics>>; rows: QuestionRow[]; ms: number }
+export interface LmeResult { questions: number; scored: number; answered: number; errors: number; first_error?: string; stopped_early?: string; cleanup_errors?: string[]; degraded: Partial<Record<Arm, number>>; arms: Partial<Record<Arm, Metrics>>; rows: QuestionRow[]; ms: number }
 
 /**
  * Which search a keyword or hybrid call actually ran, from hybridSearch's meta. A hybrid call whose vector arm did not
@@ -786,7 +811,7 @@ async function lmeQuestion(b: Brain, snap: Snapshot, q: Question, work: string, 
     writeFileSync(join(dir, `${p.slug}.md`), p.content);
   }
   t = performance.now();
-  const imp = await runCli(b.env, work, ['import', dir, ...(b.keyless ? ['--no-embed'] : []), '--json'], signal);
+  const imp = await runCli(b.env, work, ['import', dir, ...(b.keyless ? ['--no-embed'] : []), '--json'], b.deadline, signal);
   row.ms.import = performance.now() - t;
   if (isRefusal(imp)) throw new Error(`gbrain import: ${errorText(imp)}`);
   const impBody = parseJson(imp.stdout.trim()) as { imported?: number; errors?: number } | undefined;
@@ -796,7 +821,7 @@ async function lmeQuestion(b: Brain, snap: Snapshot, q: Question, work: string, 
   // A managed brain's import writes pages and chunks; the vectors come from the embed pass, as on a user's brain.
   if (!b.keyless) {
     t = performance.now();
-    const emb = await runCli(b.env, work, ['embed', '--stale', '--json'], signal);
+    const emb = await runCli(b.env, work, ['embed', '--stale', '--json'], b.deadline, signal);
     row.ms.embed = performance.now() - t;
     if (isRefusal(emb)) throw new Error(`gbrain embed --stale: ${errorText(emb)}`);
   }
@@ -837,6 +862,11 @@ async function lmeQuestion(b: Brain, snap: Snapshot, q: Question, work: string, 
   return row;
 }
 
+/** Questions that count as scored: no error, not an abstention, and at least one arm that ran whole and was scored. */
+export function scoredCount(rows: readonly QuestionRow[]): number {
+  return rows.filter(r => !r.error && !isAbs(r.question_id) && ARMS.some(arm => armScored(arm, r.arms[arm]))).length;
+}
+
 export function meanMetrics(rows: QuestionRow[], arm: Arm): Metrics | undefined {
   const scored = rows.filter(r => !r.error && !isAbs(r.question_id) && armScored(arm, r.arms[arm]));
   if (scored.length === 0) return undefined;
@@ -859,7 +889,7 @@ async function lmeRetrieval(b: Brain, questions: Question[], admin: SQL | null, 
   try {
     run = await runQuestions(questions, (q, signal) => lmeQuestion(b, snap, q, work, mods.metrics, signal),
       (q, error) => ({ question_id: q.question_id, question_type: q.question_type, arms: {}, error, ms: { restore: 0, import: 0, embed: 0, search: 0 } }),
-      { questionMs: QUESTION_TIMEOUT_MS, drainMs: DRAIN_TIMEOUT_MS, totalMs: budgetMs, onProgress: n => { if (n % 8 === 0) log(`  ${b.kind}: ${n}/${questions.length} questions`); } });
+      { questionMs: QUESTION_TIMEOUT_MS, drainMs: DRAIN_TIMEOUT_MS, totalMs: Math.max(0, budgetMs - (performance.now() - t0)), onProgress: n => { if (n % 8 === 0) log(`  ${b.kind}: ${n}/${questions.length} questions`); } });
   } finally {
     const err = await cleanup('snapshot dispose', () => snap.dispose());
     if (err) cleanupErrors.push(err);
@@ -876,7 +906,8 @@ async function lmeRetrieval(b: Brain, questions: Question[], admin: SQL | null, 
   }
   return {
     questions: questions.length,
-    scored: rows.filter(r => !r.error && !isAbs(r.question_id)).length,
+    scored: scoredCount(rows),
+    answered: rows.length,
     errors: errors.length,
     ...(errors[0] ? { first_error: errors[0].error } : {}),
     ...(stopped ? { stopped_early: stopped } : {}),
@@ -1020,9 +1051,30 @@ export function nextBaseline(old: BaselineFile | undefined, recorded: Record<str
   return { schema: 'engine-pregate-baseline/1', recorded, sample, engines: { ...(old && sameSample(old.sample, sample) ? old.engines : {}), ...measured } };
 }
 
-/** Every selected question ran without an error, so the means cover the whole sample. */
-export function lmeComplete(l: { questions: number; errors: number; degraded?: Partial<Record<Arm, number>>; arms: Partial<Record<Arm, Metrics>> }): boolean {
-  return l.questions > 0 && l.errors === 0 && Object.keys(l.degraded ?? {}).length === 0 && Object.keys(l.arms).length > 0;
+type Completeness = { questions: number; answered: number; errors: number; stopped_early?: string; degraded?: Partial<Record<Arm, number>>; arms: Partial<Record<Arm, Metrics>> };
+/**
+ * Why a run's means do not cover the whole sample, or null when they do. A sample the question budget cut short
+ * (stopped early, or fewer rows than questions) is incomplete even with no error row: it gets no delta and never
+ * becomes the baseline.
+ */
+export function lmeIncomplete(l: Completeness): string | null {
+  if (l.questions <= 0) return 'the sample has no question';
+  if (l.stopped_early) return `the run stopped early (${l.stopped_early})`;
+  if (l.answered !== l.questions) return `only ${l.answered} of ${l.questions} questions ran`;
+  if (l.errors > 0) return 'this run has an errored question';
+  if (Object.keys(l.degraded ?? {}).length > 0) return 'this run has a degraded question';
+  if (Object.keys(l.arms).length === 0) return 'no arm was scored';
+  return null;
+}
+
+/** Every selected question ran whole without an error, so the means cover the whole sample. */
+export function lmeComplete(l: Completeness): boolean {
+  return lmeIncomplete(l) === null;
+}
+
+/** The engines whose results may become the baseline: complete, and measured with this run's settings. */
+export function baselineCandidates<E extends { lme?: Completeness & { settings?: Record<string, unknown> } }>(engines: readonly E[], sample: Record<string, unknown>): E[] {
+  return engines.filter(e => e.lme && lmeComplete(e.lme) && e.lme.settings && baselineMismatch(sample, e.lme.settings) === null);
 }
 
 /** The embedding endpoint as scheme, host and port: user information, path and query can hold a credential. */
@@ -1111,6 +1163,8 @@ export function rustStatus(engines: readonly EngineReport[]): RustStatus {
   if (!e.lme) return { status: 'fail', detail: 'LongMemEval retrieval did not run' };
   if (e.lme.scored === 0) return { status: 'fail', detail: `LongMemEval retrieval scored no question: ${e.lme.first_error ?? 'no error recorded'}` };
   if (e.lme.stopped_early) return { status: 'fail', detail: `LongMemEval retrieval stopped early: ${e.lme.stopped_early}` };
+  // A question counts as scored only with a scored arm; an engine with no arm mean has no usable score, so it fails.
+  if (Object.keys(e.lme.arms).length === 0) return { status: 'fail', detail: 'LongMemEval retrieval gave no usable score: every search arm was degraded or unscored' };
   return { status: 'pass', detail: `init, import, get and retrieval passed (${e.init_path}); ${e.lme.scored} question(s) scored` };
 }
 
@@ -1242,6 +1296,8 @@ async function runInWork(o: Options, work: string, started: Date, t0: number, lo
   const sample = { per_type: o.perType, seed: o.seed, questions: questions.length, dataset_sha256: sha256, matches_published_sha256: sha256 === LME_S_SHA256, embedding: EMBED_MODEL, embedding_digest: embedDigest, embedding_dimensions: EMBED_DIMS, top_k: TOP_K, page_names: PAGE_NAMES };
   const baselineFile = existsSync(BASELINE) ? (JSON.parse(readFileSync(BASELINE, 'utf8')) as BaselineFile) : undefined;
   const baselineRefused = baselineMismatch(baselineFile?.sample, sample);
+  // Every gbrain call and question ends by this, so the report and the Rust check are written inside the step.
+  const deadline = t0 + RUN_DEADLINE_MS;
   try {
     engines = await checkEngines(o.engines, async rep => {
       const kind = rep.engine;
@@ -1250,7 +1306,7 @@ async function runInWork(o: Options, work: string, started: Date, t0: number, lo
       if (performance.now() - t0 > RUN_BUDGET_MS) { rep.not_run_reason = `the run's ${RUN_BUDGET_MS / 60_000} min budget ran out before this engine started`; return; }
       try {
         log(`${kind}: gbrain init`);
-        const b = await initBrain(kind, o, work, admin, tag);
+        const b = await initBrain(kind, o, work, admin, tag, deadline);
         rep.ran = true;
         rep.init_path = b.init_path;
         rep.init = b.init;
@@ -1262,9 +1318,9 @@ async function runInWork(o: Options, work: string, started: Date, t0: number, lo
           rep.verbs = { cli: await conformance(b, work, 'cli'), mcp: await conformance(b, work, 'mcp') };
           log(`${kind}: LongMemEval-S retrieval`);
           // A second fresh init for retrieval, so the smoke and verb writes never reach the LongMemEval stores.
-          const lmeBrain = await initBrain(kind, o, join(work, 'lme'), admin, `${tag}_lme`);
+          const lmeBrain = await initBrain(kind, o, join(work, 'lme'), admin, `${tag}_lme`, deadline);
           if (lmeBrain.init.status !== 'pass') {
-            rep.lme = { questions: questions.length, scored: 0, errors: questions.length, first_error: `init: ${lmeBrain.init.detail}`, degraded: {}, arms: {}, ms: 0, vs_baseline: {} };
+            rep.lme = { questions: questions.length, scored: 0, answered: 0, errors: questions.length, first_error: `init: ${lmeBrain.init.detail}`, degraded: {}, arms: {}, ms: 0, vs_baseline: {} };
           } else {
             const lme = await lmeRetrieval(lmeBrain, questions, admin, o, work, mods, log, lmeBudgetMs(performance.now() - t0));
             const { rows, ...rest } = lme;
@@ -1272,7 +1328,7 @@ async function runInWork(o: Options, work: string, started: Date, t0: number, lo
             // A run with a failed or degraded question averages other questions than the baseline did, and a run with
             // other settings than the baseline's measures something else: neither gets a delta.
             const settings = engineSettings(sample, lmeBrain.config, proxy.dims());
-            const refused = baselineMismatch(baselineFile?.sample, settings) ?? (lmeComplete(lme) ? null : 'this run has an errored or degraded question');
+            const refused = baselineMismatch(baselineFile?.sample, settings) ?? lmeIncomplete(lme);
             rep.lme = { ...rest, settings, ...(refused ? { baseline_refused: refused } : {}), vs_baseline: compareToBaseline(lme.arms, refused ? undefined : baselineFor(baselineFile, settings, kind)) };
           }
           if (lmeBrain.pgDatabase) await cleanup('drop the LongMemEval database', () => admin!.unsafe(`DROP DATABASE IF EXISTS "${lmeBrain.pgDatabase}" WITH (FORCE)`));
@@ -1308,8 +1364,8 @@ async function runInWork(o: Options, work: string, started: Date, t0: number, lo
   writeFileSync(join(o.out, 'report.json'), JSON.stringify(report, null, 2) + '\n');
   writeFileSync(join(o.out, 'report.md'), renderMarkdown(report));
   // Only an engine that ran every question whole, with this run's settings, can become the baseline.
-  const complete = engines.filter(e => e.lme && lmeComplete(e.lme) && e.lme.settings && baselineMismatch(sample, e.lme.settings) === null);
-  if (o.writeBaseline && complete.length === 0) log('baseline not written: no engine ran every question without an error');
+  const complete = baselineCandidates(engines, sample);
+  if (o.writeBaseline && complete.length === 0) log('baseline not written: no engine ran every question whole, without an error or an early stop');
   if (o.writeBaseline && complete.length > 0) {
     const baseline = nextBaseline(baselineFile,
       { at: report.started_at, gbrain_version: report.gbrain.version, gbrain_commit: report.gbrain.commit },

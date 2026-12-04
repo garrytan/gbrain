@@ -56,6 +56,11 @@
  * 18. Protects: the Rust failure on master, an import refused for the missing persistence_journal capability, stays a
  *     FAIL but the report and the workflow error say in plain words that it is the known, expected gap.
  *     Regression: the known gap reads like a new break, or a note turns the failure into a pass.
+ * 19. Protects: a sample the question budget cut short (stopped early, or fewer rows than questions) is incomplete, so
+ *     it gets no delta and --write-baseline refuses it; every gbrain call ends by one run deadline, so slow calls that
+ *     each stay under the per-call limit can not use up the step; a question counts as scored only with a scored arm,
+ *     so a Rust run with no usable score fails retrieval.
+ *     Regression: a cut-short sample stored as the full baseline, a run with no report, or a false green Rust check.
  * Existing coverage: none; the script is new and runs only in the nightly workflow. No production seam is added.
  */
 import { describe, expect, test } from 'bun:test';
@@ -64,6 +69,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ADMIN_DDL_TIMEOUT, ADMIN_DDL_TIMEOUT_MS, STORE_CLOSE_FAILED, withStore, adminDdl, ollamaModelDigest, snapshotBrain, type Brain } from '../../scripts/engine-pregate.ts';
 import { LME_BUDGET_MS, RUN_BUDGET_MS, RUST_IMPORT_GAP, lmeBudgetMs, withWorkDir } from '../../scripts/engine-pregate.ts';
+import { CALL_TIMEOUT_MS, RUN_DEADLINE_MS, baselineCandidates, callBudgetMs, lmeIncomplete, scoredCount } from '../../scripts/engine-pregate.ts';
 import { PAGE_NAMES, PAID_ENV, PROXY_IDLE_S, armOutcome, armScored, baselineFor, baselineMismatch, cleanup, databaseUrlFor, engineSettings, localEndpoint, pageName, runQuestions, sessionPages, classifyCases, lmeComplete, compareToBaseline, endpointLabel, nextBaseline, settlesWithin, workParent, startEmbedProxy, type BaselineFile, type EmbedCacheLike } from '../../scripts/engine-pregate.ts';
 import { CLI_TIMEOUT, checkEngines, meanMetrics, renderMarkdown, rustInitPlan, rustInitProblem, rustStatus, spawnBounded, stopOnTimeout, type EngineReport } from '../../scripts/engine-pregate.ts';
 import { CONFORMANCE_CASES } from '../../src/core/verbs/conformance-fixtures.ts';
@@ -208,12 +214,32 @@ describe('run completeness and paid-provider environment', () => {
   });
 
   test('a run with a failed question is not complete', () => {
-    expect(lmeComplete({ questions: 2, errors: 0, arms })).toBe(true);
-    expect(lmeComplete({ questions: 2, errors: 1, arms })).toBe(false);
-    expect(lmeComplete({ questions: 0, errors: 0, arms })).toBe(false);
-    expect(lmeComplete({ questions: 2, errors: 0, arms: {} })).toBe(false);
-    expect(lmeComplete({ questions: 2, errors: 0, degraded: { hybrid: 1 }, arms })).toBe(false);
-    expect(lmeComplete({ questions: 2, errors: 0, degraded: {}, arms })).toBe(true);
+    expect(lmeComplete({ questions: 2, answered: 2, errors: 0, arms })).toBe(true);
+    expect(lmeComplete({ questions: 2, answered: 2, errors: 1, arms })).toBe(false);
+    expect(lmeComplete({ questions: 0, answered: 0, errors: 0, arms })).toBe(false);
+    expect(lmeComplete({ questions: 2, answered: 2, errors: 0, arms: {} })).toBe(false);
+    expect(lmeComplete({ questions: 2, answered: 2, errors: 0, degraded: { hybrid: 1 }, arms })).toBe(false);
+    expect(lmeComplete({ questions: 2, answered: 2, errors: 0, degraded: {}, arms })).toBe(true);
+  });
+
+  test('a sample the question budget cut short is incomplete: it gets no delta and never becomes the baseline', async () => {
+    // A real cut: the shared budget stops the loop between questions, with no error row.
+    const out = await runQuestions(['a', 'b', 'c', 'd', 'e'], async () => { await Bun.sleep(30); return 'ok'; }, (_q, err) => err, { questionMs: 1000, drainMs: 50, totalMs: 70 });
+    const cut = { questions: 5, answered: out.rows.length, errors: 0, degraded: {}, arms, ...(out.stopped ? { stopped_early: out.stopped } : {}) };
+    expect(out.rows.length).toBeLessThan(5);
+    expect(lmeComplete(cut)).toBe(false);
+    expect(lmeIncomplete(cut)).toStartWith('the run stopped early (stopped before question');
+    // Fewer rows than questions is incomplete even without a stop message.
+    expect(lmeIncomplete({ questions: 5, answered: 3, errors: 0, degraded: {}, arms })).toBe('only 3 of 5 questions ran');
+    expect(lmeIncomplete({ questions: 5, answered: 5, errors: 0, degraded: {}, arms })).toBeNull();
+    // --write-baseline takes only complete engines measured with this run's settings.
+    const settings = { a: 1 };
+    const engines = [
+      { engine: 'pglite', lme: { questions: 5, answered: 5, errors: 0, degraded: {}, arms, settings } },
+      { engine: 'postgres', lme: { ...cut, settings } },
+      { engine: 'rust', lme: { questions: 5, answered: 3, errors: 0, degraded: {}, arms, settings } },
+    ];
+    expect(baselineCandidates(engines, settings).map(e => e.engine)).toEqual(['pglite']);
   });
 
   test('matches provider keys and embedding overrides, not the local endpoint or database', () => {
@@ -544,6 +570,7 @@ describe('cancelling questions and bounded cleanup', () => {
   });
 
   test('the engine budgets keep the whole run inside the 90-minute workflow step', () => {
+    expect(RUN_DEADLINE_MS).toBe(RUN_BUDGET_MS + LME_BUDGET_MS);
     expect(lmeBudgetMs(0)).toBe(LME_BUDGET_MS);
     expect(lmeBudgetMs(RUN_BUDGET_MS)).toBe(LME_BUDGET_MS);
     expect(lmeBudgetMs(RUN_BUDGET_MS + LME_BUDGET_MS + 1)).toBe(0);
@@ -610,6 +637,35 @@ describe('a gbrain call past its timeout', () => {
     const ok = await spawnBounded([process.execPath, '-e', 'console.log("hi")'], 'gbrain get', { env: { PATH: process.env.PATH ?? '' }, cwd: tmpdir(), timeoutMs: 10_000 });
     expect(ok.code).toBe(0);
     expect(ok.stdout.trim()).toBe('hi');
+  });
+
+  test('one run deadline caps the total time of all calls, not only each call', async () => {
+    expect(callBudgetMs(1000 + 10 * 60_000, 'x', 1000)).toBe(CALL_TIMEOUT_MS);
+    expect(callBudgetMs(1500, 'x', 1000)).toBe(500);
+    expect(() => callBudgetMs(1000, 'gbrain import', 1000)).toThrow(`${CLI_TIMEOUT}: the run deadline passed before gbrain import`);
+    // Three calls of 300 ms, each far under the per-call limit, against a 500 ms run deadline: the second is killed at
+    // the deadline and the third never starts, so the three together end near 500 ms, not 900 ms.
+    const deadline = performance.now() + 500;
+    const call = async () => spawnBounded(['sleep', '0.3'], 'gbrain call', { env: { PATH: process.env.PATH ?? '' }, cwd: tmpdir(), timeoutMs: callBudgetMs(deadline, 'gbrain call') });
+    const t = performance.now();
+    expect((await call()).code).toBe(0);
+    await expect(call()).rejects.toThrow(`${CLI_TIMEOUT}: gbrain call ran over`);
+    await expect(call()).rejects.toThrow(`${CLI_TIMEOUT}: the run deadline passed before gbrain call`);
+    expect(performance.now() - t).toBeLessThan(800);
+  });
+
+  test('init, the import smoke and both verb suites take the run deadline', () => {
+    const src = readFileSync(new URL('../../scripts/engine-pregate.ts', import.meta.url), 'utf8');
+    expect(src).not.toContain('timeoutMs: CALL_TIMEOUT_MS');
+    expect(src).not.toContain('timeout: CALL_TIMEOUT_MS');
+    const calls = src.match(/await runCli\([^\n]*/g) ?? [];
+    expect(calls.length).toBeGreaterThanOrEqual(11);
+    for (const c of calls) expect(c).toMatch(/, (b\.)?deadline(, signal)?\);$/);
+    expect(src).toContain('const deadline = t0 + RUN_DEADLINE_MS;');
+    expect(src).toContain('initBrain(kind, o, work, admin, tag, deadline)');
+    expect(src).toContain("initBrain(kind, o, join(work, 'lme'), admin, `${tag}_lme`, deadline)");
+    expect(src).toContain('const timeout = callBudgetMs(b.deadline, label);');
+    expect(src).toContain("callBudgetMs(deadline, 'CREATE DATABASE')");
   });
 
   test('a child that cannot start rejects instead of crashing the run', async () => {
@@ -683,7 +739,7 @@ describe('the Rust arm', () => {
 
   test('passes only when it ran, its init passed and the brain worked; anything else is a visible FAIL', () => {
     const ok = { status: 'pass' as const, detail: '' };
-    const lme = { questions: 2, scored: 2, errors: 0, degraded: {}, arms: {}, ms: 1, vs_baseline: {} };
+    const lme = { questions: 2, scored: 2, answered: 2, errors: 0, degraded: {}, arms: { keyword: { p_at_5: 0.2, r_at_5: 1, mrr: 1, ndcg_at_5: 1 } }, ms: 1, vs_baseline: compareToBaseline({ keyword: { p_at_5: 0.2, r_at_5: 1, mrr: 1, ndcg_at_5: 1 } }, undefined) };
     const base: EngineReport = { engine: 'rust', ran: true, init_path: 'p', init: ok, ms: 1, import_smoke: { import: ok, get: ok, search: ok, list: ok, pages_listed: 20, ms: 1 }, lme };
     expect(rustStatus([base]).status).toBe('pass');
     expect(rustStatus([]).status).toBe('not_requested');
@@ -697,7 +753,7 @@ describe('the Rust arm', () => {
   test('a config-only init is not a working brain: a store that never opens or a retrieval that never ran fails', () => {
     const ok = { status: 'pass' as const, detail: '' };
     const refused = { status: 'refuse' as const, detail: 'rust_engine_addon_mismatch: load_failed' };
-    const lme = { questions: 2, scored: 2, errors: 0, degraded: {}, arms: {}, ms: 1, vs_baseline: {} };
+    const lme = { questions: 2, scored: 2, answered: 2, errors: 0, degraded: {}, arms: { keyword: { p_at_5: 0.2, r_at_5: 1, mrr: 1, ndcg_at_5: 1 } }, ms: 1, vs_baseline: compareToBaseline({ keyword: { p_at_5: 0.2, r_at_5: 1, mrr: 1, ndcg_at_5: 1 } }, undefined) };
     const base: EngineReport = { engine: 'rust', ran: true, init_path: 'p', init: ok, ms: 1, import_smoke: { import: ok, get: ok, search: ok, list: ok, pages_listed: 20, ms: 1 }, lme };
     expect(rustStatus([{ ...base, import_smoke: undefined }])).toEqual({ status: 'fail', detail: 'the import smoke did not run' });
     expect(rustStatus([{ ...base, import_smoke: { import: refused, get: refused, search: refused, list: refused, pages_listed: null, ms: 1 } }]).detail)
@@ -710,10 +766,27 @@ describe('the Rust arm', () => {
     expect(rustStatus([{ ...base, import_smoke: { ...base.import_smoke!, search: refused } }]).status).toBe('pass');
   });
 
+  test('a question counts as scored only with a scored arm; Rust with no usable score fails retrieval', () => {
+    const m = { p_at_5: 0.2, r_at_5: 1, mrr: 1, ndcg_at_5: 1 };
+    const row = (id: string, arms: Record<string, unknown>) => ({ question_id: id, question_type: 't', ms: { restore: 0, import: 0, embed: 0, search: 0 }, arms }) as any;
+    // q1: hybrid fell back to keyword and the vector pool came back incomplete, so no arm is scored.
+    const q1 = row('q1', { hybrid: { retrieved: [], mode_ran: 'keyword', degraded: [], ...m }, vector: { retrieved: [], mode_ran: 'vector', degraded: ['vector_pool_incomplete'], ...m } });
+    const q2 = row('q2', {});
+    const q3 = row('q3', { keyword: { retrieved: [], mode_ran: 'keyword', degraded: [], ...m } });
+    expect(scoredCount([q1, q2])).toBe(0);
+    expect(scoredCount([q1, q2, q3])).toBe(1);
+    expect(scoredCount([{ ...q3, error: 'x' }, row('q4_abs', q3.arms)])).toBe(0);
+    // A report that claims scored questions but has no arm mean is still a FAIL: never a false green.
+    const ok = { status: 'pass' as const, detail: '' };
+    const base: EngineReport = { engine: 'rust', ran: true, init_path: 'p', init: ok, ms: 1, import_smoke: { import: ok, get: ok, search: ok, list: ok, pages_listed: 20, ms: 1 },
+      lme: { questions: 2, scored: 2, answered: 2, errors: 0, degraded: { hybrid: 2, vector: 2 }, arms: {}, ms: 1, vs_baseline: {} } };
+    expect(rustStatus([base])).toEqual({ status: 'fail', detail: 'LongMemEval retrieval gave no usable score: every search arm was degraded or unscored' });
+  });
+
   test('the known import gap on master stays a FAIL and says plainly that it is expected', () => {
     const ok = { status: 'pass' as const, detail: '' };
     const gap = { status: 'refuse' as const, detail: 'engine_capability_missing: readLedgerSource needs the persistence_journal capability' };
-    const lme = { questions: 2, scored: 0, errors: 2, degraded: {}, arms: {}, ms: 1, vs_baseline: {} };
+    const lme = { questions: 2, scored: 0, answered: 2, errors: 2, degraded: {}, arms: {}, ms: 1, vs_baseline: {} };
     const base: EngineReport = { engine: 'rust', ran: true, init_path: 'p', init: ok, ms: 1, import_smoke: { import: gap, get: gap, search: gap, list: gap, pages_listed: null, ms: 1 }, lme };
     const s = rustStatus([base]);
     expect(s.status).toBe('fail');
