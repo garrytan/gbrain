@@ -27,9 +27,9 @@
  * `suppressFlagged` is kept. The losses, each failing closed, are named in docs/designs/rust-engine/multi-user-server.md.
  */
 import { callerIsOwner, worldOnlyFacts } from '../../search/private-visibility.ts';
-import { resolveReadEligibility, strictestFloor } from '../../eligibility/policy.ts';
+import { strictestFloor } from '../../eligibility/policy.ts';
 import { TRUST_TIERS, type TrustTier } from '../../trust/tier.ts';
-import { readableFactIds } from './remote-fact-readable.ts';
+import { readableFactIds, serverReadEligibility } from './remote-fact-readable.ts';
 import type { ArgScope, Grant, ScopeKit } from './remote-arg-scope.ts';
 
 type Raw = Record<string, unknown>;
@@ -57,7 +57,7 @@ export function poolScopes(kit: ScopeKit): Record<'countUncomparableFacts' | 'li
   /** The trust floor the server sets: the strictest of the brain's own read floor and the client's, if it names a tier. */
   const trustFloor = async (engine: Parameters<ArgScope>[0], asked: unknown): Promise<TrustTier | undefined> => {
     const asks = (TRUST_TIERS as readonly unknown[]).includes(asked) ? asked as TrustTier : undefined;
-    return strictestFloor((await resolveReadEligibility({ engine })).floor, asks);
+    return strictestFloor((await serverReadEligibility(engine)).floor, asks);
   };
 
   /** The client's scope as the server sets it, or null when no granted source is left. */

@@ -14,8 +14,27 @@
  */
 import type { BrainEngine } from '../../engine.ts';
 import { AUDIT_ROW_SOURCES } from '../../facts/audit-sources.ts';
-import { resolveReadEligibility } from '../../eligibility/policy.ts';
+import { loadTrustReadConfig, resolveReadEligibility, type ReadEligibility } from '../../eligibility/policy.ts';
+import { opError } from '../../ops/contract.ts';
 import { throwIfRequestAborted } from '../../request-signal.ts';
+
+/**
+ * The read eligibility the server sets for a remote caller: the brain's own trust policy (resolveReadEligibility), read
+ * from its config. In process an unreadable config keeps the defaults (label mode, nothing filtered); a remote caller's
+ * read fails closed instead, so the brain's `filter` floor is never dropped by a failed read: the call is refused
+ * (`permission_denied`/`trust_policy_unreadable`, retryable) and nothing is read. A cancelled call stays cancelled.
+ */
+export async function serverReadEligibility(engine: BrainEngine): Promise<ReadEligibility> {
+  let failed = false;
+  const watched = { getConfig: async (key: string) => { try { return await engine.getConfig(key); } catch (e) { failed = true; throw e; } } };
+  const config = await loadTrustReadConfig(watched);
+  if (failed) {
+    throwIfRequestAborted();
+    throw opError('permission_denied', 'The read was refused: the brain\'s trust policy could not be read, so nothing was read.',
+      'Retry the call; this is a server fault, not a client bug.', { reason: 'trust_policy_unreadable', retryable: true, detail: 'via=served read=nothing' });
+  }
+  return resolveReadEligibility({ engine }, { config });
+}
 
 /**
  * The ids among `ids` that name a fact the caller may read in a source of `grant`. With `stopAtMiss` the check ends at the first
@@ -35,7 +54,7 @@ export async function readableFactIds(engine: BrainEngine, grant: readonly strin
     return row !== undefined && !(row.source !== null && audit.has(row.source));
   });
   if (opts.stopAtMiss && found.length !== unique.length) return readable;
-  const eligibility = await resolveReadEligibility({ engine });
+  const eligibility = await serverReadEligibility(engine);
   for (const id of found) {
     throwIfRequestAborted();
     const spec = { id, sourceId: byId.get(id)!.source_id, anyVisibility: opts.anyVisibility, eligibility, excludePrivate: opts.excludePrivate };
