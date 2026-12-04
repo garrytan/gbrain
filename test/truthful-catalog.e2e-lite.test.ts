@@ -373,6 +373,23 @@ async function legacyToolCall(name: string, args: Record<string, unknown>): Prom
 // ---------------------------------------------------------------------------
 
 describe('E5 truthful catalog — legacy bearer transport (real HTTP, PGLite)', () => {
+  e5test('code reads are absent from HTTP listing and discovery and cannot be called', async () => {
+    const names = ['code_callers', 'code_callees', 'code_def', 'code_refs', 'code_blast', 'code_flow'];
+    const listed = await legacyToolsList();
+    const catalogResult = await legacyRpc('tools/call', { name: 'request_tools', arguments: {} });
+    const catalog = JSON.parse((catalogResult.result as ToolResult).content[0]!.text);
+    const catalogNames = catalog.catalog.flatMap((group: { tools: Array<{ name: string }> }) => group.tools.map(tool => tool.name));
+    const detailsResult = await legacyRpc('tools/call', { name: 'request_tools', arguments: { tools: [...names, 'get_health'] } });
+    const details = JSON.parse((detailsResult.result as ToolResult).content[0]!.text);
+    expect(details.tools.map((tool: { name: string }) => tool.name)).toEqual(['get_health']);
+    for (const name of names) {
+      expect(listed.has(name)).toBe(false);
+      expect(catalogNames).not.toContain(name);
+      const denied = await legacyToolCall(name, name === 'code_flow' ? { entry_point: 'exampleFn' } : { symbol: 'exampleFn' });
+      expect(denied.kind).toBe('unknown');
+    }
+  });
+
   e5test('gates off: tools/list is exactly the expected honest set (no gated, no localOnly)', async () => {
     await setGates(false);
     const listed = await legacyToolsList();

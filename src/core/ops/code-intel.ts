@@ -341,6 +341,7 @@ const codeReadOperations: Operation[] = [
 export const codeIntelOperations: Operation[] = [
   ...codeReadOperations.map((op): Operation => ({
     ...op,
+    localOnly: true,
     description: `${op.description} Temporarily available only to trusted local CLI callers; agent-facing code reads are suspended.`,
     handler: async (ctx, params) => {
       if (ctx.remote !== false) throw codeReadRefusal(ctx, op, params);

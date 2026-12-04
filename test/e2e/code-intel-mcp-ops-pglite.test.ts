@@ -1,14 +1,9 @@
 /**
- * v0.34 W3 — MCP exposure of code-intel ops.
- *
- * Pre-v0.34 code-callers / code-callees / code-def / code-refs lived in
- * CLI_ONLY at cli.ts:30. Agents calling gbrain via MCP couldn't reach
- * them and fell through to text search.
+ * Code-intel ops are registered for trusted local CLI use, not remote MCP.
  *
  * This E2E pins:
  *   - All four ops appear in the operations registry with scope:'read'.
- *   - Tool descriptions match the constants in operations-descriptions.ts
- *     so the LLM tool-selection prompt sees the right wording (D10 fix).
+ *   - Their local descriptions match the constants in operations-descriptions.ts.
  *   - Each op routes to the right engine method / library function and
  *     returns the documented envelope shape.
  *   - Source scoping honors ctx.sourceId and the per-call source_id /
@@ -18,6 +13,10 @@
  */
 
 import { describe, test, expect, beforeAll, afterAll, beforeEach } from 'bun:test';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { operations, operationsByName } from '../../src/core/operations.ts';
 import {
@@ -46,7 +45,7 @@ beforeEach(async () => {
   await resetPgliteState(engine);
 });
 
-describe('v0.34 W3 — code-intel MCP ops registered', () => {
+describe('code-intel local ops registered', () => {
   test('code_callers exists with scope:read and v0.34 description', () => {
     expect(operationsByName.code_callers).toBeDefined();
     expect(operationsByName.code_callers!.scope).toBe('read');
@@ -71,6 +70,12 @@ describe('v0.34 W3 — code-intel MCP ops registered', () => {
     expect(operationsByName.code_refs!.description).toStartWith(CODE_REFS_DESCRIPTION);
   });
 
+  test('all six code reads are local only', () => {
+    for (const name of ['code_callers', 'code_callees', 'code_def', 'code_refs', 'code_blast', 'code_flow']) {
+      expect(operationsByName[name]!.localOnly).toBe(true);
+    }
+  });
+
   test('all four code_* ops have a symbol param marked required', () => {
     for (const opName of ['code_callers', 'code_callees', 'code_def', 'code_refs']) {
       const op = operationsByName[opName];
@@ -80,6 +85,27 @@ describe('v0.34 W3 — code-intel MCP ops registered', () => {
     }
   });
 });
+
+test('gbrain call dispatches code_def on the trusted host', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'gbrain-code-local-'));
+  const dbPath = join(home, '.gbrain', 'brain.pglite');
+  mkdirSync(join(home, '.gbrain'), { recursive: true });
+  writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', database_path: dbPath }));
+  const localEngine = new PGLiteEngine();
+  try {
+    await localEngine.connect({ engine: 'pglite', database_path: dbPath });
+    await localEngine.initSchema();
+    await localEngine.disconnect();
+    const result = spawnSync('bun', ['run', 'src/cli.ts', 'call', 'code_def', '{"symbol":"exampleFn"}'], {
+      cwd: process.cwd(), encoding: 'utf8', timeout: 60_000,
+      env: { ...process.env, GBRAIN_HOME: home, DATABASE_URL: '', GBRAIN_DATABASE_URL: '', GBRAIN_SKIP_STARTUP_HOOKS: '1' },
+    });
+    expect(result.status, result.stderr).toBe(0);
+    expect(JSON.parse(result.stdout).symbol).toBe('exampleFn');
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+}, 60_000);
 
 describe('v0.34 W3 — code_callers / code_callees route to the engine', () => {
   test('code_callers finds direct callers', async () => {
