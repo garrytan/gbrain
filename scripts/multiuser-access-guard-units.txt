@@ -33,3 +33,10 @@ test/remote-read-floor.test.ts
 test/policy-enforcement.test.ts
 test/shadow-evidence.test.ts
 test/engine-sql-caller-raw-sql-pins.test.ts
+# Follow-up D (ruling EMBER-mu2-Dgo:1347-PST): a member key's trust floor limits the facts it reads, on both served call
+# paths. The served file needs the addon, which this job builds; the test lane's serial shard has none and skips it.
+test/member-claim-trust-floor.test.ts
+test/rust-served-member-trust-floor.serial.test.ts
+# The multi-writer lock proof (ruling EMBER-mu-l0-guards:2010-PST): every lock a multi-user brain skips holds with a
+# concurrent second writer (two-writer reruns, lock-skip-guarantees.ts MULTIUSER_PROVEN). Needs the addon too.
+test/multiuser-lock-skips.serial.test.ts
