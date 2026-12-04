@@ -923,4 +923,28 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
       over: await both('listTypedClaimFactsAtPages', [[page], ['people/g4-readable-a', 'people/g4-readable-b']], alice, count),
     }).toEqual({ exactly: twice(4096), over: twice('permission_denied:probe_too_large') });
   }, 240_000);
+
+  // ---- Follow-up after review: a brain whose trust policy cannot be read answers no fact read ----
+
+  test('a fact read refuses when the server cannot read its trust policy, where the policy default would answer, on both routes', async () => {
+    const reads: Array<[string, unknown[]]> = [
+      ['listNearestFacts', POOL.listNearestFacts!(HOSTILE())],
+      ['listPooledFactRows', POOL.listPooledFactRows!(HOSTILE())],
+      ['matchSavedFacts', POOL.matchSavedFacts!({ sourceIds: ['default'] })],
+      ['listTypedClaimFactsAtPages', [PAGES, KEYS]],
+      ['listFactHoldingRefs', [[FACT_ID.open!]]],
+    ];
+    const answered = async () => Object.fromEntries(await Promise.all(reads.map(async ([name, args]) => [name, await both(name, args, alice, v => Array.isArray(v) ? 'answered' : v)] as const)));
+    const control = await answered();
+    expect(Object.values(control).every(v => JSON.stringify(v) === JSON.stringify(twice('answered')))).toBe(true);
+    const real = owner.getConfig.bind(owner);
+    const spy = spyOn(owner, 'getConfig').mockImplementation((async (key: string) => {
+      if (key.startsWith('trust.')) throw new Error('config unreadable');
+      return real(key);
+    }) as never);
+    try {
+      expect(await answered()).toEqual(Object.fromEntries(reads.map(([name]) => [name, twice('permission_denied:trust_policy_unreadable')])));
+    } finally { spy.mockRestore(); }
+    expect(await answered()).toEqual(control);
+  });
 });
