@@ -420,6 +420,22 @@ describe('(d) the admission predicates: owner side, local versus remote, and eve
     expect(calls(serverFiles(), /^ownerRemoteRefusal$/)).toEqual(['owner-ipc/server.ts | admit | ownerRemoteRefusal']);
   });
 
+  test('after the owner-side check, a whole operation is run only from the operation table and a member only if the ROUTES table forwards it, under the member guards', () => {
+    // Reason: `admit` is the one place the owner picks what to run. Whole operations (`fn` frames): a name must be an own key of the operation table,
+    // a v3-only one only on the served wire, a local-socket-only one never from a network client; otherwise the owner does not run it. Members
+    // (`call` frames): the ROUTES table must say `forward` and the engine must have a method of that name; the method is then wrapped by
+    // remoteMemberPolicy, in `served` mode on the served wire and `socket` mode on the v2 socket, which scopes a remote caller's reads.
+    // Both branches come after `ownerRemoteRefusal` (the previous test), so a remote caller meets the closed list before this lookup.
+    const admit = statements(functionNamed(served('owner-ipc/server.ts'), 'admit'));
+    const at = admit.findIndex(s => s.includes('ownerRemoteRefusal('));
+    expect(admit.slice(at + 2, at + 4)).toEqual([
+      'let target: (...args: unknown[]) => Promise<unknown>;',
+      "if (frame.t === 'fn') { const operation = Object.hasOwn(wholeOperations, member) && (served || !V3_ONLY_OPERATIONS.has(member)) && !(served?.network && LOCAL_SOCKET_ONLY_OPERATIONS.has(member)) ? wholeOperations[member] : undefined; if (!operation) { refuse(ownerIpcRefusal(member, 'the owner does not run this operation for other processes')); return; } target = (...args) => operation(engine, ...args); } else { const route = (OWNER_IPC_ROUTES as Record<string, string>)[member]; const method = (engine as unknown as Record<string, unknown>)[member]; if (route !== 'forward' || typeof method !== 'function') { refuse(ownerIpcRefusal(member, 'it is not sent across the owner socket')); return; } target = remoteMemberPolicy(engine, member, method as (...a: unknown[]) => Promise<unknown>, served ? 'served' : 'socket'); }",
+    ]);
+    // Nothing between the refusal and the lookup, and nothing else in `admit` reads the operation table or the routes.
+    expect(admit.filter(s => /wholeOperations|OWNER_IPC_ROUTES|remoteMemberPolicy/.test(s)).length).toBe(1);
+  });
+
   test('the owner check is on when the store, or with no store the environment, says multi-user; off, a v2 frame is not checked', () => {
     const remoteCheck = parse(join(ENGINE, 'owner-ipc/remote-check.ts'));
     expect(statements(functionNamed(remoteCheck, 'ownerRemoteCheckOn'))).toEqual([
