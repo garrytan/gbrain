@@ -7,10 +7,11 @@
  * guard tables of served/, and lists each member with a declared parameter that has none of them.
  *
  * 1. Protects: the sweep's rule on injected lists (a member with a parameter and no row, class or named guard is listed with its
- *    parameters; a row, a class, a guard name in code, no parameter, or a text-only function takes it off the list; a member whose
+ *    parameters; a row, a class, a guard (a table key or a member branch), no parameter, or a text-only function takes it off the list; a member whose
  *    declaration is not found stays on it), the readers of the real tree (parameters from the engine member declarations,
- *    guard names from the code of the served guard files, comments left out).
- * 2. Fails on: a rule change that hides a member, a reader that misses a declaration or counts a comment as a guard.
+ *    guard evidence from the dispatch tables and member branches of the served guard files, no other mention).
+ * 2. Fails on: a rule change that hides a member, a reader that misses a declaration or counts a comment, a string, a type or any
+ *    other mention of a member's name as a guard.
  * 3. Seam: none; the real files as they are. The count on the real tree is reported by `bun scripts/remote-read-guard-sweep.ts`,
  *    which exits 1 while any member is listed; this file does not pin it.
  */
@@ -41,16 +42,50 @@ describe('the sweep rule', () => {
     expect(sweepRemoteReads(inputs({ remote: ['readUnknown'], params: new Map() }))).toEqual([{ member: 'readUnknown', params: ['?'] }]);
   });
 
-  test('a guard name counts in code only, as a table key or a quoted name, never in a comment', () => {
-    const source = ['/** readThing is guarded below.', ' * listThing too */', '  // readCommented: nothing', '  readKey: (a) => a,', "  const names = ['readQuoted'];", 'const unrelated = 1;'].join('\n');
-    expect([...guardedNames(source, ['readThing', 'listThing', 'readCommented', 'readKey', 'readQuoted'])].sort()).toEqual(['readKey', 'readQuoted']);
+  test('a guard is a key of a table of scopes or guards or an explicit member branch, never a comment', () => {
+    const source = [
+      'const SCOPES: Readonly<Record<string, ArgScope>> = {',
+      '  // readCommented: nothing',
+      '  readKey: (a) => a,',
+      "  'readQuotedKey': scope,",
+      '  ...other,',
+      '};',
+      "export function more(kit: Kit): Record<'readReturned' | 'readUnionOnly', ArgScope> {",
+      '  return { readReturned: scope } as never;',
+      '}',
+      'function branch(member: string) {',
+      "  if (member === 'readBranch') return 1;",
+      "  switch (member) { case 'readCase': return 2; }",
+      '}',
+    ].join('\n');
+    expect([...guardedNames(source, ['readThing', 'readCommented', 'readKey', 'readQuotedKey', 'readReturned', 'readUnionOnly', 'readBranch', 'readCase'])].sort())
+      .toEqual(['readBranch', 'readCase', 'readKey', 'readQuotedKey', 'readReturned']);
   });
 });
 
-describe('the name of a member in a type position', () => {
-  test('is no guard: BrainEngine[\'name\'] only borrows the member\'s type', () => {
-    const source = ["async function f(): ReturnType<BrainEngine['readThing']> {", "  return {} as Awaited<ReturnType<BrainEngine[\"listThing\"]>>;", '}', "const guarded = ['readQuoted'];"].join('\n');
-    expect([...guardedNames(source, ['readThing', 'listThing', 'readQuoted'])]).toEqual(['readQuoted']);
+describe('an unrelated mention of a member', () => {
+  const source = [
+    '/** readThing is guarded below.',
+    ' * listThing too */',
+    'const note = 1; // readInline is meant here',
+    "const label = 'readString';",
+    "const names = ['readQuoted', 'readInList'];",
+    "const plain = { readPlainKey: 1 };",
+    "const SCOPES: Readonly<Record<string, ArgScope>> = { holder: { readNested: 1 } };",
+    "const other: Record<string, string> = { readOtherTable: 'x' };",
+    "function f(other: string, member: string) { refusedForm('readArgument', 'what'); return other === 'readOtherName' || member === other; }",
+    "export function g(): Record<'readUnion', ArgScope> { return { readUnionKey: scope } as never; }",
+    "type T = ReturnType<BrainEngine['readTyped']>;",
+  ].join('\n');
+  const mentioned = ['readThing', 'listThing', 'readInline', 'readString', 'readQuoted', 'readInList', 'readPlainKey', 'readNested', 'readOtherTable', 'readArgument', 'readOtherName', 'readUnion', 'readTyped'];
+
+  test('is no guard: a comment, a string, a list, a plain object, a nested key, a call argument, another comparison, a key type or a type reference', () => {
+    expect([...guardedNames(source, mentioned)]).toEqual([]);
+  });
+
+  test('leaves the member on the sweep list', () => {
+    const open = sweepRemoteReads(inputs({ remote: mentioned, params: new Map(mentioned.map(m => [m, ['id:number']])), guarded: guardedNames(source, mentioned) }));
+    expect(open.map(r => r.member)).toEqual([...mentioned].sort());
   });
 });
 
