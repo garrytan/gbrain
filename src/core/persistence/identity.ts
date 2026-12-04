@@ -39,6 +39,9 @@ function invalidIdentityFile(message: string, path: string, what: string): Opera
 const credentialMismatch = (path: string, id: string, lane: string) => opError('permission_denied', 'Local writer credential does not match this registration.',
   `The private credential in ${path} does not match registration ${id} in this brain's database (the file was copied from another brain or host, or the database was restored), so nothing was registered. Do not overwrite either side: show the user the path; moving the file aside and running gbrain auth local-writer register ${lane} for a new principal is their decision.`,
   { fix: registrationsFix() });
+const replacementTaken = (id: string) => opError('permission_denied', 'The replacement local writer is already registered.',
+  `The new id or credential minted to replace registration ${id} already belongs to a registration in this brain's database, so nothing was replaced and ${id} stays active. Run the replacement again; it mints a new id and credential.`,
+  { fix: registrationsFix() });
 const defaultGrant = (): LocalGrant => ({ sourceIds: ['*'], operations: null, scopes: ['read', 'write'], slugPrefixes: null });
 export function persistenceHome(): string { return join(configDir(), 'persistence'); }
 
@@ -349,14 +352,12 @@ async function rotateLocalWriter(engine: BrainEngine, lane: 'cli' | 'stdio', gra
   let durable = false;
   try {
     await engine.transaction(async tx => {
-      const [prior] = await tx.executeRaw<{ credential_hash: string; lane: string }>(
-        'SELECT credential_hash,lane FROM persistence_local_writers WHERE id=$1::uuid FOR UPDATE', [old.id]);
+      const prior = await tx.readLocalWriterRow(old.id, { lock: 'update' });
       if (prior && (prior.lane !== lane || prior.credential_hash !== sha256(old.credential))) {
         throw credentialMismatch(path, old.id, lane);
       }
-      await tx.executeRaw(`INSERT INTO persistence_local_writers(id,lane,credential_hash,grant_ceiling)
-        VALUES($1::uuid,$2,$3,$4::text::jsonb)`, [next.id, lane, sha256(next.credential), JSON.stringify(grant)]);
-      await tx.executeRaw('UPDATE persistence_local_writers SET revoked_at=COALESCE(revoked_at,now()) WHERE id=$1::uuid', [old.id]);
+      if (!await tx.insertLocalWriterRow({ id: next.id, lane, credentialHash: sha256(next.credential), grant })) throw replacementTaken(old.id);
+      await tx.revokeLocalWriterRow(old.id);
     });
     forgetRequestIdentity();
     durable = true;

@@ -51,10 +51,15 @@ export async function readPersistenceBrainId(exec: LegacyUnscopedRead): Promise<
   return brain ? brain.brain_id : null;
 }
 
-/** The registration row of a local writer, or undefined; `lock` appends `FOR SHARE` so a revocation waits for the reader. */
-export async function readLocalWriterRow(exec: LegacyUnscopedRead, id: string, opts: { lock?: boolean } = {}): Promise<LocalWriterRow | undefined> {
+/**
+ * The registration row of a local writer, or undefined. `lock: true` appends `FOR SHARE` so a revocation waits for the
+ * reader; `lock: 'update'` appends `FOR UPDATE`, for a transaction that revokes the row itself (rotation), so a second
+ * one waits instead of deadlocking on two share locks.
+ */
+export async function readLocalWriterRow(exec: LegacyUnscopedRead, id: string, opts: { lock?: boolean | 'update' } = {}): Promise<LocalWriterRow | undefined> {
+  const lock = opts.lock === 'update' ? trustedSql(' FOR UPDATE') : opts.lock ? trustedSql(' FOR SHARE') : sqlFragment``;
   const { rows: [row] } = await exec.run<LocalWriterRow>(
-    sqlFragment`SELECT lane,credential_hash,grant_ceiling,revoked_at FROM persistence_local_writers WHERE id=${id}::uuid${opts.lock ? trustedSql(' FOR SHARE') : sqlFragment``}`);
+    sqlFragment`SELECT lane,credential_hash,grant_ceiling,revoked_at FROM persistence_local_writers WHERE id=${id}::uuid${lock}`);
   return row;
 }
 

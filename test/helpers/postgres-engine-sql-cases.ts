@@ -2907,6 +2907,7 @@ export const EXTRA_READ_CASES: SqlCase[] = [
   ...variants('readLocalWriterRow', [
     ['default', (e) => e.readLocalWriterRow('writer-1')],
     ['lock', (e) => e.transaction((tx: any) => tx.readLocalWriterRow('writer-1', { lock: true }))],
+    ['update', (e) => e.transaction((tx: any) => tx.readLocalWriterRow('writer-1', { lock: 'update' }))],
   ]),
   ...variants('readOAuthClientReceiptGrant', [
     ['default', (e) => e.readOAuthClientReceiptGrant('client-1')],

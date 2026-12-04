@@ -44,11 +44,12 @@ export const readManagedModeRows: StoreMember<[], Array<{ enabled: unknown }>> =
   [{ enabled: (await readBrainMode(brain, 'readManagedModeRows')).enabled }];
 
 /**
- * The registration row of a local writer, or undefined. `lock` asks PGLite for FOR SHARE so a revocation waits; the
- * store runs one write transaction at a time, so a read never overlaps a revocation and the option changes nothing.
+ * The registration row of a local writer, or undefined. `lock` asks PGLite for FOR SHARE (`'update'`: FOR UPDATE) so a
+ * revocation waits; the store runs one write transaction at a time, so a read never overlaps a revocation and the
+ * option changes nothing.
  * `revoked_at` comes back as a Date, as PGLite returns a timestamptz.
  */
-export const readLocalWriterRow: StoreMember<[id: string, opts?: { lock?: boolean }], LocalWriterRow | undefined> =
+export const readLocalWriterRow: StoreMember<[id: string, opts?: { lock?: boolean | 'update' }], LocalWriterRow | undefined> =
   async (brain, id) => {
     const row = await storeCall({ member: 'readLocalWriterRow' }, () => brain.readLocalWriter(id)) as
       { lane: string; credential_hash: string; grant_ceiling: LocalWriterRow['grant_ceiling']; revoked_at: string | null } | null;

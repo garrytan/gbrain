@@ -911,8 +911,8 @@ export interface FactsStatementMembers {
   /** Synchronous commit for the rest of the current transaction (engine-sql/persistence-declaration.ts); nothing outside one. */
   requireSynchronousCommit(): Promise<void>;
 
-  /** One local writer registration row (lane, credential hash, grant ceiling, revoked_at), or undefined; `lock` reads it `FOR SHARE`. */
-  readLocalWriterRow(id: string, opts?: { lock?: boolean }): Promise<LocalWriterRow | undefined>;
+  /** One local writer registration row (lane, credential hash, grant ceiling, revoked_at), or undefined; `lock: true` reads it `FOR SHARE`, `lock: 'update'` `FOR UPDATE`. */
+  readLocalWriterRow(id: string, opts?: { lock?: boolean | 'update' }): Promise<LocalWriterRow | undefined>;
   /** Local writer registrations by id descending, revoked ones included, before the `before` id; never the credential hash. */
   listLocalWriters(opts: { before: string | null; limit: number }): Promise<LocalWriterListRow[]>;
 
