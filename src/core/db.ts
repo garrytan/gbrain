@@ -11,6 +11,7 @@ import type { BrainEngine } from './engine.ts';
 import { verifySchema } from './schema-verify.ts';
 import { POOL_END_TIMEOUT_SECONDS } from './pool-end-timeout.ts';
 import { isConnectTimeoutError, isRetryableConnError } from './retry-matcher.ts';
+import { classifyPgAccessError } from './pg-access-classify.ts';
 import { loadSharedParameterTypes, sharedArrayTypes, sharedParameterTypes, type SharedArrayTypes, type SharedParameterTypes } from './pg-type-cache.ts';
 
 let sql: ReturnType<typeof postgres> | null = null;
@@ -558,11 +559,19 @@ export async function connect(config: EngineConfig, hooks: PoolHealthHooks = {})
     await setSessionDefaults(sql);
     return true; // we created the singleton — caller is the owner
   } catch (e: unknown) {
+    // End the pool that failed its check: a connection it opened beside the refused one (the one-shot warm-up above)
+    // would otherwise hold a server or pooler slot until idle_timeout, once per connect attempt.
+    const failed = sql;
     sql = null;
     connectedUrl = null;
+    failed?.end({ timeout: 0 }).catch(() => {});
     const tlsRefusal = await tlsRequiredDefaultError(url, e);
     if (tlsRefusal) throw tlsRefusal;
     const msg = e instanceof Error ? e.message : String(e);
+    const diagnosis = classifyPgAccessError(e, { url });
+    if (diagnosis.reason === 'pool_exhausted') {
+      throw new GBrainError('Cannot connect to database (pool exhausted)', msg, diagnosis.remediation);
+    }
     throw new GBrainError(
       'Cannot connect to database',
       msg,
@@ -642,6 +651,8 @@ export interface ConnectWithRetryOpts {
    * keeps failing fast on a timeout, which usually means a bad route.
    */
   retryConnectTimeout?: boolean;
+  /** Jitter source in [0, 1); a test seam, Math.random otherwise. */
+  random?: () => number;
 }
 
 export async function connectWithRetry(
@@ -661,12 +672,16 @@ export async function connectWithRetry(
       return;
     } catch (e: unknown) {
       lastErr = e;
-      const retryable = isRetryableDbConnectError(e) || (opts.retryConnectTimeout === true && isConnectTimeoutError(e));
+      // A pooler at its client cap is retried by its classification: the refusal gbrain wraps carries a fix that names
+      // docs, and the connection matcher does not read a message that quotes a path.
+      const retryable = isRetryableDbConnectError(e) || classifyPgAccessError(e).reason === 'pool_exhausted'
+        || (opts.retryConnectTimeout === true && isConnectTimeoutError(e));
       const isLast = i === attempts - 1;
       if (!retryable || isLast) {
         throw e;
       }
-      const delay = baseDelayMs * Math.pow(2, i);
+      // Jittered: processes refused together (a pooler at its client cap) do not all come back at the same instant.
+      const delay = Math.round(baseDelayMs * Math.pow(2, i) * (0.5 + 0.5 * (opts.random ?? Math.random)()));
       const msg = e instanceof Error ? e.message : String(e);
       log(`[connect] attempt ${i + 1} failed (${msg.slice(0, 80)}), retrying in ${delay}ms`);
       await new Promise(resolve => setTimeout(resolve, delay));

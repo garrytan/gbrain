@@ -57,6 +57,10 @@ const CONN_PATTERNS = [
   /too many clients already/i,
   /max.*clients?.*in session mode/i,
   /remaining connection slots are reserved/i,
+  // Supavisor's transaction-mode client cap: "(EMAXCONN) max client connections reached, limit: 200". Many resident
+  // processes on one host each holding a pool fill it; a slot frees as soon as one of them releases a connection.
+  /\bEMAXCONN\b/,
+  /max client connections reached/i,
 ];
 
 interface PgError {

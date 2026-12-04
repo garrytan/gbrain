@@ -750,7 +750,7 @@ index 07f6716..e5c4f20 100644
    seconds = typeof seconds === 'function' ? seconds() : seconds
    if (!seconds)
 diff --git a/cjs/src/index.js b/vendor/postgres/cjs/src/index.js
-index f09c61c..8e92781 100644
+index f09c61c..0c7857c 100644
 --- a/cjs/src/index.js
 +++ b/vendor/postgres/cjs/src/index.js
 @@ -62,10 +62,47 @@ function Postgres(a, b) {
@@ -941,7 +941,7 @@ index f09c61c..8e92781 100644
 +    if (ending)
 +      throw Errors.connection('CONNECTION_ENDED', options, options)
 +    const sql = open.length
-+      ? claim(open.shift())
++      ? claim(open.pop())
        : await new Promise((resolve, reject) => {
 -        const query = { reserve: resolve, reject }
 +        let settled = false
@@ -1124,7 +1124,19 @@ index f09c61c..8e92781 100644
      }
    }
  
-@@ -351,7 +595,7 @@ function Postgres(a, b) {
+@@ -330,8 +574,10 @@ function Postgres(a, b) {
+     if (ending)
+       return query.reject(Errors.connection('CONNECTION_ENDED', options, options))
+ 
++    // GBrain: the most recently idle connection takes the next statement, so a lightly used pool keeps one warm
++    // connection and the rest close through idle_timeout instead of each being touched in turn.
+     if (open.length)
+-      return go(open.shift(), query)
++      return go(open.pop(), query)
+ 
+     if (closed.length)
+       return connect(closed.shift(), query)
+@@ -351,7 +597,7 @@ function Postgres(a, b) {
      return new Promise((resolve, reject) => {
        query.state
          ? query.active
@@ -1133,7 +1145,7 @@ index f09c61c..8e92781 100644
            : query.cancelled = { resolve, reject }
          : (
            queries.remove(query),
-@@ -362,6 +606,25 @@ function Postgres(a, b) {
+@@ -362,6 +608,25 @@ function Postgres(a, b) {
      })
    }
  
@@ -1159,7 +1171,7 @@ index f09c61c..8e92781 100644
    async function end({ timeout = null } = {}) {
      if (ending)
        return ending
-@@ -398,7 +661,14 @@ function Postgres(a, b) {
+@@ -398,7 +663,14 @@ function Postgres(a, b) {
      move(c, ended)
    }
  
@@ -1175,7 +1187,7 @@ index f09c61c..8e92781 100644
      if (queries.length === 0)
        return move(c, open)
  
-@@ -418,12 +688,50 @@ function Postgres(a, b) {
+@@ -418,12 +690,50 @@ function Postgres(a, b) {
        : move(c, full)
    }
  
@@ -1227,7 +1239,7 @@ index f09c61c..8e92781 100644
    }
  }
  
-@@ -444,7 +752,7 @@ function parseOptions(a, b) {
+@@ -444,7 +754,7 @@ function parseOptions(a, b) {
    'timeout' in o && (console.log('The timeout option is deprecated, use idle_timeout instead'), o.idle_timeout = o.timeout) // eslint-disable-line
    query.sslrootcert === 'system' && (query.ssl = 'verify-full')
  
@@ -1236,7 +1248,7 @@ index f09c61c..8e92781 100644
    const defaults = {
      max             : globalThis.Cloudflare ? 3 : 10,
      ssl             : false,
-@@ -453,6 +761,10 @@ function parseOptions(a, b) {
+@@ -453,6 +763,10 @@ function parseOptions(a, b) {
      connect_timeout : 30,
      max_lifetime    : max_lifetime,
      max_pipeline    : 100,
@@ -1247,7 +1259,7 @@ index f09c61c..8e92781 100644
      backoff         : backoff,
      keep_alive      : 60,
      prepare         : true,
-@@ -491,11 +803,19 @@ function parseOptions(a, b) {
+@@ -491,11 +805,19 @@ function parseOptions(a, b) {
      onnotice        : o.onnotice,
      onnotify        : o.onnotify,
      onclose         : o.onclose,
@@ -1313,14 +1325,27 @@ index 45327f2..1d09250 100644
            this.execute()
            return promise
 diff --git a/cjs/src/queue.js b/vendor/postgres/cjs/src/queue.js
-index 8438f5d..c444310 100644
+index 8438f5d..4f20aed 100644
 --- a/cjs/src/queue.js
 +++ b/vendor/postgres/cjs/src/queue.js
-@@ -15,6 +15,7 @@ function Queue(initial = []) {
+@@ -15,6 +15,20 @@ function Queue(initial = []) {
          : (xs.splice(index, 1), x)
      },
      push: (x) => (xs.push(x), x),
 +    peek: () => xs[index],
++    pop: () => {
++      if (xs.length === index)
++        return undefined
++
++      const out = xs.pop()
++
++      if (index === xs.length) {
++        index = 0
++        xs = []
++      }
++
++      return out
++    },
      shift: () => {
        const out = xs[index++]
  
@@ -2089,7 +2114,7 @@ index 1b1cccd..5cce859 100644
    seconds = typeof seconds === 'function' ? seconds() : seconds
    if (!seconds)
 diff --git a/src/index.js b/vendor/postgres/src/index.js
-index c7fba3d..dbeca3e 100644
+index c7fba3d..23c5aab 100644
 --- a/src/index.js
 +++ b/vendor/postgres/src/index.js
 @@ -62,10 +62,47 @@ function Postgres(a, b) {
@@ -2280,7 +2305,7 @@ index c7fba3d..dbeca3e 100644
 +    if (ending)
 +      throw Errors.connection('CONNECTION_ENDED', options, options)
 +    const sql = open.length
-+      ? claim(open.shift())
++      ? claim(open.pop())
        : await new Promise((resolve, reject) => {
 -        const query = { reserve: resolve, reject }
 +        let settled = false
@@ -2463,7 +2488,19 @@ index c7fba3d..dbeca3e 100644
      }
    }
  
-@@ -351,7 +595,7 @@ function Postgres(a, b) {
+@@ -330,8 +574,10 @@ function Postgres(a, b) {
+     if (ending)
+       return query.reject(Errors.connection('CONNECTION_ENDED', options, options))
+ 
++    // GBrain: the most recently idle connection takes the next statement, so a lightly used pool keeps one warm
++    // connection and the rest close through idle_timeout instead of each being touched in turn.
+     if (open.length)
+-      return go(open.shift(), query)
++      return go(open.pop(), query)
+ 
+     if (closed.length)
+       return connect(closed.shift(), query)
+@@ -351,7 +597,7 @@ function Postgres(a, b) {
      return new Promise((resolve, reject) => {
        query.state
          ? query.active
@@ -2472,7 +2509,7 @@ index c7fba3d..dbeca3e 100644
            : query.cancelled = { resolve, reject }
          : (
            queries.remove(query),
-@@ -362,6 +606,25 @@ function Postgres(a, b) {
+@@ -362,6 +608,25 @@ function Postgres(a, b) {
      })
    }
  
@@ -2498,7 +2535,7 @@ index c7fba3d..dbeca3e 100644
    async function end({ timeout = null } = {}) {
      if (ending)
        return ending
-@@ -398,7 +661,14 @@ function Postgres(a, b) {
+@@ -398,7 +663,14 @@ function Postgres(a, b) {
      move(c, ended)
    }
  
@@ -2514,7 +2551,7 @@ index c7fba3d..dbeca3e 100644
      if (queries.length === 0)
        return move(c, open)
  
-@@ -418,12 +688,50 @@ function Postgres(a, b) {
+@@ -418,12 +690,50 @@ function Postgres(a, b) {
        : move(c, full)
    }
  
@@ -2566,7 +2603,7 @@ index c7fba3d..dbeca3e 100644
    }
  }
  
-@@ -444,7 +752,7 @@ function parseOptions(a, b) {
+@@ -444,7 +754,7 @@ function parseOptions(a, b) {
    'timeout' in o && (console.log('The timeout option is deprecated, use idle_timeout instead'), o.idle_timeout = o.timeout) // eslint-disable-line
    query.sslrootcert === 'system' && (query.ssl = 'verify-full')
  
@@ -2575,7 +2612,7 @@ index c7fba3d..dbeca3e 100644
    const defaults = {
      max             : globalThis.Cloudflare ? 3 : 10,
      ssl             : false,
-@@ -453,6 +761,10 @@ function parseOptions(a, b) {
+@@ -453,6 +763,10 @@ function parseOptions(a, b) {
      connect_timeout : 30,
      max_lifetime    : max_lifetime,
      max_pipeline    : 100,
@@ -2586,7 +2623,7 @@ index c7fba3d..dbeca3e 100644
      backoff         : backoff,
      keep_alive      : 60,
      prepare         : true,
-@@ -491,11 +803,19 @@ function parseOptions(a, b) {
+@@ -491,11 +805,19 @@ function parseOptions(a, b) {
      onnotice        : o.onnotice,
      onnotify        : o.onnotify,
      onclose         : o.onclose,
@@ -2652,14 +2689,27 @@ index 0d44a15..9696778 100644
            this.execute()
            return promise
 diff --git a/src/queue.js b/vendor/postgres/src/queue.js
-index c4ef971..8fba891 100644
+index c4ef971..d22ec06 100644
 --- a/src/queue.js
 +++ b/vendor/postgres/src/queue.js
-@@ -15,6 +15,7 @@ function Queue(initial = []) {
+@@ -15,6 +15,20 @@ function Queue(initial = []) {
          : (xs.splice(index, 1), x)
      },
      push: (x) => (xs.push(x), x),
 +    peek: () => xs[index],
++    pop: () => {
++      if (xs.length === index)
++        return undefined
++
++      const out = xs.pop()
++
++      if (index === xs.length) {
++        index = 0
++        xs = []
++      }
++
++      return out
++    },
      shift: () => {
        const out = xs[index++]
  

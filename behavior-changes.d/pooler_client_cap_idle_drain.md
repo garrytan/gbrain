@@ -1,0 +1,4 @@
+---
+kind: fix
+---
+An idle gbrain serve, autopilot or jobs worker now lets its Postgres pool drain: the driver hands idle connections out newest first, so the connections it no longer needs close after the 20 second idle timeout instead of being kept alive by background checks; an idle serve now holds about 2 connections instead of 4 to 5 of its default 10. A Supavisor transaction-mode refusal, (EMAXCONN) max client connections reached, is now treated like the session-mode EMAXCONNSESSION: the connect is retried with jittered backoff, and when it still fails the error says the pool is exhausted and names GBRAIN_POOL_SIZE and GBRAIN_DIRECT_POOL_SIZE. A drained process opens new connections for its next burst, so the first statements after a quiet period pay a connection handshake. Pool size defaults are unchanged.

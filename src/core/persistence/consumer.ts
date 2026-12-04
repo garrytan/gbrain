@@ -492,9 +492,11 @@ ${this.effectsPaused ? '' : `      OR EXISTS (SELECT 1 FROM persistence_effects 
     return row?.work === true;
   }
   /**
-   * postgres.js hands out idle connections first-in-first-out, so a pooled
-   * probe every few seconds would keep ceil(idle_timeout / interval) sockets
-   * alive. Idle probes therefore share one reserved connection; the rest of
+   * Stock postgres.js hands out idle connections first-in-first-out, so a
+   * pooled probe every few seconds would keep ceil(idle_timeout / interval)
+   * sockets alive; the vendored driver now hands out the newest idle
+   * connection first, and the lane still keeps the probe off the pool's
+   * statements. Idle probes therefore share one reserved connection; the rest of
    * the pool drains through idle_timeout. Pools too small to spare a long-hold
    * permit fall back to pooled probes. The lane always comes from the ordinary
    * pool (#5233); with a direct/session route configured the probe does not
