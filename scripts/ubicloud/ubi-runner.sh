@@ -242,10 +242,33 @@ load() {
   KEY="$dir/key"
 }
 
+# gbrain: pin hybrid PQ KEX and 256-bit AEAD ciphers supported by the local
+# OpenSSH client (OpenSSH <9.9 rejects unknown mlkem768x25519-sha256).
+ssh_filter_algos() {
+  local query=$1 avail alg out=""
+  shift
+  avail=$(ssh -Q "$query" </dev/null 2>/dev/null || true)
+  [ -n "$avail" ] || return 0
+  for alg in "$@"; do
+    case $'\n'"$avail"$'\n' in
+      *$'\n'"$alg"$'\n'*) out="${out:+$out,}$alg" ;;
+    esac
+  done
+  printf '%s' "$out"
+}
+
 ssh_opts() {
-  echo -i "$KEY" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
-    -o LogLevel=ERROR -o ServerAliveInterval=30 -o ServerAliveCountMax=6 -o ConnectTimeout=10 \
+  local kex ciphers
+  local -a opts=(
+    -i "$KEY" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
+    -o LogLevel=ERROR -o ServerAliveInterval=30 -o ServerAliveCountMax=6 -o ConnectTimeout=10
     -o ControlMaster=auto -o "ControlPath=$(dirname "$KEY")/ctl" -o ControlPersist=300
+  )
+  kex=$(ssh_filter_algos kex mlkem768x25519-sha256 sntrup761x25519-sha512@openssh.com)
+  [ -z "$kex" ] || opts+=(-o "KexAlgorithms=$kex")
+  ciphers=$(ssh_filter_algos cipher aes256-gcm@openssh.com chacha20-poly1305@openssh.com)
+  [ -z "$ciphers" ] || opts+=(-o "Ciphers=$ciphers")
+  echo "${opts[@]}"
 }
 
 # Ubuntu's default umask (002) leaves new directories group-writable, which
