@@ -9129,7 +9129,7 @@ More: [docs/guides/write-refusals.md#write_quota_insufficient](../../docs/guides
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| A household write queued before the brain recorded whether its request read as the owner named a page that reads differently either way, so its placement could not be decided and nothing was written. | A household record is placed from the subject pages its writer can read; a write admitted before that fact was recorded cannot show which reading its reply used, so it is held rather than placed wider or narrower than the reply named. | Send the same write again; it is admitted afresh and placed from what the new request reads. | agent | `repeat the read that failed` | 1 | yes |
+| A household record queued before the brain recorded whether its request read as the owner names a subject that places it differently either way, so the record was not written; a subject role the same request set may already be saved. | A household record is placed from the subject pages its writer can read; a write admitted before that fact was recorded cannot show which placement its reply named, so it is held rather than placed wider or narrower than the reply named. | Send the same write again with a new request_id; it is admitted afresh and placed from what the new request reads, and a subject role already saved is kept. | agent | `repeat the read that failed` | 1 | yes |
 
 More: [docs/guides/household.md#write_resubmit_required](../../docs/guides/household.md#write_resubmit_required)
 

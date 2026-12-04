@@ -1,5 +1,6 @@
 import { assertUnmanagedCanonicalWriter } from './persistence/maintenance.ts';
 import { legacyImportHold } from './persistence/legacy-slug-put.ts';
+import type { SubjectHidden } from './household/placement.ts';
 import { suffixedFrontmatterSlugHold } from './persistence/suffixed-slug.ts';
 import { noncanonicalPrivateHold } from './persistence/visibility-request.ts';
 import { noncanonicalReadersHold } from './persistence/readers-request.ts';
@@ -203,8 +204,8 @@ interface ImportFenceOptions {
 interface HouseholdStoredWriteOptions {
   /** Whether a stored remote write is the owner's own; the household non-owner rule binds it. */
   householdOwner?: () => Promise<boolean>;
-  /** Whether the stored write's writer cannot read a household subject page (it then classifies nothing). */
-  householdSubjectHidden?: (slug: string) => Promise<boolean>;
+  /** Whether the stored write's writer cannot read a household subject page (it then classifies nothing), under one reading or two. */
+  householdSubjectHidden?: SubjectHidden;
 }
 
 /**

@@ -24,8 +24,8 @@ import { addGroup, bindCredential, legacyTokenByName } from '../../src/core/acce
 import { testBackends } from '../helpers/test-backends.ts';
 import { callTool, startServeHttp } from '../helpers/live-mcp-servers.ts';
 import { hashToken } from '../../src/core/utils.ts';
-import { placedReaders } from '../../src/core/household/placement.ts';
-import { storedWriterCannotRead } from '../../src/core/persistence/page-visibility.ts';
+import { placedReaders, type SubjectHidden } from '../../src/core/household/placement.ts';
+import { storedWriterSubjectReadings } from '../../src/core/persistence/page-visibility.ts';
 import type { WriteAuthority } from '../../src/core/persistence/model.ts';
 import * as authorityModule from '../../src/core/persistence/authority.ts';
 import { HIDDEN, MISSING, OPEN, SECRET_TEXT, put, memberKey, rawCall, held, normalized } from './member-hidden-fixture.ts';
@@ -392,7 +392,7 @@ describe('a member\'s calls that find a private page by name or by subject', () 
   // A stored write reads owner-only lineage as the owner only when its request did: a key bound to the owner after the
   // write was admitted (or a request that could not read the owner policy) gains nothing at storage, whether or not the
   // owner-only source list still names the source. A write admitted before requests recorded this (no ownerReads) is
-  // held for resubmission when the answer depends on its owner read, and judged as usual when it does not. Lineage rows are written by SQL, which the Rust arm refuses (requires raw_sql).
+  // judged both ways, and its placement is held for resubmission when the two place it differently. Lineage rows are written by SQL, which the Rust arm refuses (requires raw_sql).
   parityTest('a stored write reads a page still marked owner-only as the owner only when its request read as the owner', {
     requires: 'raw_sql', methods: ['putPage', 'insertAccessToken'], timeout: 120_000,
   }, async (engine) => {
@@ -415,15 +415,17 @@ describe('a member\'s calls that find a private page by name or by subject', () 
     const hidden: Record<string, unknown> = {};
     for (const list of ['listed', 'emptyList'] as const) {
       (engine as { readOwnerOnlySourcesPresent: () => Promise<boolean> }).readOwnerOnlySourcesPresent = list === 'listed' ? native : async () => false;
-      hidden[list] = { notOwner: await storedWriterCannotRead(engine, { ...authority, ownerReads: false }, 'default', CHILD),
-        owner: await storedWriterCannotRead(engine, { ...authority, ownerReads: true }, 'default', CHILD),
-        previousFormat: await storedWriterCannotRead(engine, authority, 'default', CHILD).catch((e: { code?: string }) => e.code ?? 'threw'),
-        previousFormatAbsent: await storedWriterCannotRead(engine, authority, 'default', ABSENT).catch((e: { code?: string }) => e.code ?? 'threw'),
-        previousFormatOwnerWrite: await storedWriterCannotRead(engine, { ...authority, ownerWrite: `member:${FIXTURE_OWNER}` }, 'default', CHILD).catch((e: { code?: string }) => e.code ?? 'threw') };
+      // Each reading a stored write judges its subjects by, answered for one page.
+      const answers = async (readings: SubjectHidden, slug: string) => Promise.all((typeof readings === 'function' ? [readings] : readings).map(read => read(slug)));
+      hidden[list] = { notOwner: await answers(storedWriterSubjectReadings(engine, { ...authority, ownerReads: false }, 'default'), CHILD),
+        owner: await answers(storedWriterSubjectReadings(engine, { ...authority, ownerReads: true }, 'default'), CHILD),
+        previousFormat: await answers(storedWriterSubjectReadings(engine, authority, 'default'), CHILD),
+        previousFormatAbsent: await answers(storedWriterSubjectReadings(engine, authority, 'default'), ABSENT),
+        previousFormatOwnerWrite: await answers(storedWriterSubjectReadings(engine, { ...authority, ownerWrite: `member:${FIXTURE_OWNER}` }, 'default'), CHILD) };
     }
-    // A write with no record of its request's owner read is held when the answer depends on it, judged as usual when it
-    // does not (a page that does not exist), and judged as the owner when it is an owner page write recorded at admission.
-    const expected = { notOwner: true, owner: false, previousFormat: 'write_resubmit_required', previousFormatAbsent: false, previousFormatOwnerWrite: false };
+    // A write with no record of its request's owner read is judged both ways, as the owner first (placement holds it only
+    // when the two place it differently); an owner page write recorded at admission is judged as the owner alone.
+    const expected = { notOwner: [true], owner: [false], previousFormat: [false, true], previousFormatAbsent: [false, false], previousFormatOwnerWrite: [false] };
     expect(hidden).toEqual({ listed: expected, emptyList: expected });
     return hidden;
   });

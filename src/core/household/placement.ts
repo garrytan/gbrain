@@ -114,6 +114,23 @@ export async function classifySubjects(engine: Pick<BrainEngine, 'getPage'> & Pa
   return new Map(about.map((slug, i) => [slug, subjectClass(pages[i])]));
 }
 
+/**
+ * Which subject pages a stored write's writer cannot read: one reading, or, for a write queued before requests recorded
+ * whether they read as the owner, the reading as the owner and the reading as another member, in that order.
+ */
+export type SubjectHidden = ((slug: string) => Promise<boolean>) | readonly [(slug: string) => Promise<boolean>, (slug: string) => Promise<boolean>];
+
+/**
+ * The refusal of a household record queued before requests recorded whether they read as the owner, whose subjects place
+ * it differently under the two readings: its reply could have named either placement, so the record is not written. A
+ * subject role the same household_add set (about_role) is a separate write and may already be saved.
+ */
+export function writeResubmitRequired(): Error {
+  return opError('write_resubmit_required',
+    'This household record was queued before the brain recorded whether its request read as the owner, and a subject it names places it differently either way, so the record was not written. A subject\'s household_role that the same request set (about_role) is a separate write and may already be saved.',
+    'Send the same write again with a new request_id; it is admitted afresh and placed from what the new request reads, and a subject role already saved is kept.');
+}
+
 /** The class a page's household_role gives the records about it. */
 export function roleClass(raw: unknown): SubjectClass {
   const role = typeof raw === 'string' ? raw.trim().toLowerCase() : null;
@@ -230,7 +247,7 @@ export function assertHouseholdTransition(previous: { type?: string | null; fron
  */
 export async function placeHouseholdFrontmatter(engine: Pick<BrainEngine, 'executeRaw' | 'getConfig' | 'getPage' | 'listActiveAccessMembers'>, sourceId: string,
   frontmatter: Record<string, unknown>, tags: readonly string[], previous?: { slug?: string; type?: string | null; frontmatter?: Record<string, unknown> | null; deleted_at?: unknown } | null,
-  body?: { compiled_truth?: string | null; timeline?: string | null }, subjectHidden?: (slug: string) => Promise<boolean>): Promise<PlacementDecision> {
+  body?: { compiled_truth?: string | null; timeline?: string | null }, subjectHidden?: SubjectHidden): Promise<PlacementDecision> {
   assertHouseholdTransition(previous, frontmatter, previous?.slug ?? 'this page');
   refuseAccountNumbers(recordAccountNumbers(frontmatter, body));
   const about = aboutOf(frontmatter.about);
@@ -240,8 +257,15 @@ export async function placeHouseholdFrontmatter(engine: Pick<BrainEngine, 'execu
   // A subject page the writer cannot read classifies nothing, whether the write adds it or the stored record already
   // names it: the record is placed exactly as a record about a missing page, so no write or edit (household_mark), and
   // no refusal, depends on a page its writer cannot read.
-  const classes = await classifySubjects(engine, sourceId, about, { hidden: subjectHidden });
-  const decision = placeRecord({ kind: frontmatter.kind, school: tags.map(t => t.toLowerCase()).includes('school'), subjects: [...classes.values()], requested: frontmatter.audience, team });
+  // A write with two readings (queued before its request's owner read was recorded) is placed under each; it is held
+  // only when they place the record differently, since its reply could have named either.
+  const school = tags.map(t => t.toLowerCase()).includes('school');
+  const decisions: PlacementDecision[] = [];
+  for (const hidden of typeof subjectHidden === 'function' || !subjectHidden ? [subjectHidden] : subjectHidden) {
+    decisions.push(placeRecord({ kind: frontmatter.kind, school, subjects: [...(await classifySubjects(engine, sourceId, about, { hidden })).values()], requested: frontmatter.audience, team }));
+  }
+  const [decision] = decisions as [PlacementDecision];
+  if (decisions.some(d => d.audience !== decision.audience || d.team !== decision.team)) throw writeResubmitRequired();
   frontmatter.household_audience = decision.audience;
   const owner = await ownerMemberId(engine);
   const table = await placedReaders(engine, decision.audience, decision.team);
@@ -339,7 +363,7 @@ export function nonOwnerRoleRefusal(subject: string, role: string) {
  */
 export async function householdWriteAdmission(engine: Pick<BrainEngine, 'executeRaw' | 'getConfig' | 'getPage' | 'listPages' | 'listActiveAccessMembers'>, sourceId: string, slug: string,
   parsed: { type: string; frontmatter: Record<string, unknown>; tags: readonly string[]; compiled_truth?: string | null; timeline?: string | null },
-  previous: StoredPage | null | undefined, remote: boolean, owner?: () => Promise<boolean>, subjectHidden?: (slug: string) => Promise<boolean>): Promise<void> {
+  previous: StoredPage | null | undefined, remote: boolean, owner?: () => Promise<boolean>, subjectHidden?: SubjectHidden): Promise<void> {
   const live = previous && !previous.deleted_at ? previous : null;
   if (live?.type === HOUSEHOLD_TYPE && parsed.type !== HOUSEHOLD_TYPE && remote) {
     throw reclassifyRefusal(`Only the brain's owner can change ${slug} from a household record to another type, since that would drop the readers the placement table gives it, so nothing was written.`,
