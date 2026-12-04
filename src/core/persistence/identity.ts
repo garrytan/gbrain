@@ -75,6 +75,9 @@ async function registrationPending(engine: LocalWriterEngine, brain: () => Promi
     return false;
   }
 }
+const replacementTaken = (id: string) => opError('permission_denied', 'The replacement local writer is already registered.',
+  `The new id or credential minted to replace registration ${id} already belongs to a registration in this brain's database, so nothing changed: no registration was added or revoked and ${id} keeps its state. Run the replacement again; it mints a new id and credential.`,
+  { fix: registrationsFix() });
 const defaultGrant = (): LocalGrant => ({ sourceIds: ['*'], operations: null, scopes: ['read', 'write'], slugPrefixes: null });
 export function persistenceHome(): string { return join(configDir(), 'persistence'); }
 
@@ -374,7 +377,9 @@ export function takeRegisteredWriterRow(id: string): LocalWriterRow | undefined 
 /** Commit replacement and revocation together, then atomically publish the private credential. */
 async function rotateLocalWriter(engine: BrainEngine, lane: 'cli' | 'stdio', grant: LocalGrant, path: string): Promise<LocalRegistration> {
   const old = JSON.parse(readFileSync(path, 'utf8')) as LocalRegistration;
-  if (old.lane !== lane || typeof old.id !== 'string' || typeof old.credential !== 'string') {
+  // The id must be a UUID before anything is staged: PostgreSQL would reject it at the uuid cast, while Rust would read
+  // no row and rotate, leaving the file's registration (if any) active.
+  if (old.lane !== lane || typeof old.id !== 'string' || !UUID.test(old.id) || typeof old.credential !== 'string') {
     throw invalidIdentityFile('Local writer registration is invalid.', path, `${lane} writer registration`);
   }
   const next: LocalRegistration = { id: randomUUID(), credential: randomBytes(32).toString('hex'), lane };
@@ -385,14 +390,12 @@ async function rotateLocalWriter(engine: BrainEngine, lane: 'cli' | 'stdio', gra
   let durable = false;
   try {
     await engine.transaction(async tx => {
-      const [prior] = await tx.executeRaw<{ credential_hash: string; lane: string }>(
-        'SELECT credential_hash,lane FROM persistence_local_writers WHERE id=$1::uuid FOR UPDATE', [old.id]);
+      const prior = await tx.readLocalWriterRow(old.id, { lock: 'update' });
       if (prior && (prior.lane !== lane || prior.credential_hash !== sha256(old.credential))) {
         throw credentialMismatch(path, old.id, lane);
       }
-      await tx.executeRaw(`INSERT INTO persistence_local_writers(id,lane,credential_hash,grant_ceiling)
-        VALUES($1::uuid,$2,$3,$4::text::jsonb)`, [next.id, lane, sha256(next.credential), JSON.stringify(grant)]);
-      await tx.executeRaw('UPDATE persistence_local_writers SET revoked_at=COALESCE(revoked_at,now()) WHERE id=$1::uuid', [old.id]);
+      if (!await tx.insertLocalWriterRow({ id: next.id, lane, credentialHash: sha256(next.credential), grant })) throw replacementTaken(old.id);
+      await tx.revokeLocalWriterRow(old.id);
     });
     forgetRequestIdentity();
     durable = true;

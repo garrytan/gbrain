@@ -25,7 +25,7 @@ afterAll(async () => { await engine.disconnect(); for (const dir of homes) rmSyn
 function stopsBeforeTheRow(): BrainEngine {
   return {
     readPersistenceBrainId: () => engine.readPersistenceBrainId(),
-    readLocalWriterRow: (id: string, opts?: { lock?: boolean }) => engine.readLocalWriterRow(id, opts),
+    readLocalWriterRow: (id: string, opts?: Parameters<BrainEngine['readLocalWriterRow']>[1]) => engine.readLocalWriterRow(id, opts),
     insertLocalWriterRow: async () => { throw new Error('stopped before the row'); },
   } as unknown as BrainEngine;
 }

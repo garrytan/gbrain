@@ -539,6 +539,7 @@ listLiveSourceIncarnations	local owner code only: a gbrain command reads it with
 listLiveTakesByIds	ruling A default
 listLocalEditAdoptions	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
 listLocalPathSources	run_doctor and write path only: run_doctor crosses whole and the brain server runs it as the owner (admin scope); a remote caller's write crosses whole and runs on the server, or is refused
+listLocalWriters	owner administration only: gbrain auth local-writer list reads it in the owner's process; the writer list is administration output a remote caller never reads
 listLoopSuppressions	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
 listMalformedReaderPages	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
 listManagedPurgeCandidates	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
@@ -788,6 +789,7 @@ listStaleAtoms	ruling A default
 listStaleChunkVectors	ruling A default
 listStaleDerivedAliasSlugs	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
 listStaleEmbeddingEffects	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
+listStaleFactEmbeddingBatch	jobs and maintenance only: gbrain embed --stale --facts, migrate-embeddings, the maintenance run and the owner administration writer_embed_facts read it in the owner's process; no remote-callable operation reaches it
 listStaleSyncSourceIds	ruling A default
 listStaleWaitingJobIds	ruling A default
 listStalledCatchupRows	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
@@ -1399,6 +1401,7 @@ readSourceSyncShape	owner process only: a gbrain command, a job worker or cycle 
 readSourceWriteRow	run_doctor and write path only: run_doctor crosses whole and the brain server runs it as the owner (admin scope); a remote caller's write crosses whole and runs on the server, or is refused
 readSpellingKeyPages	run_doctor and write path only: run_doctor crosses whole and the brain server runs it as the owner (admin scope); a remote caller's write crosses whole and runs on the server, or is refused
 readStaleEmbeddingCounts	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
+readStaleFactEmbeddingCensus	jobs and maintenance only: gbrain embed --stale --facts, migrate-embeddings, the maintenance run and the owner administration writer_embed_facts read it in the owner's process; no remote-callable operation reaches it
 readStaleMentionScan	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
 readStoredConfigValue	ruling A default
 readStoredConversationEntry	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it

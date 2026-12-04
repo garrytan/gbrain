@@ -322,6 +322,34 @@ reads serve both forms of `hasAttempts`.
   indexes; a fact counts only with a `row_num` and `source_markdown_slug`, so only `insertFacts`
   rows are seen.
 
+### The stale-fact backfill (`facts/embed_backfill.rs`)
+
+`gbrain embed --stale --facts` (src/core/embed-facts.ts) reads and writes through three members over the same
+embeddable-fact scan as `countStaleFactEmbeddings`, scoped to one source.
+
+| Member | Status | Notes |
+| --- | --- | --- |
+| `readStaleFactEmbeddingCensus` | served | `{ count, lastId }`; `lastId` is `'0'` when no fact is stale |
+| `listStaleFactEmbeddingBatch` | served | `afterId < id <= lastId`, by id, at most `limit`; each row carries a `version` token |
+| `installFactEmbeddings` | served | one write; `config_changed` when the config moved off `expect` or turned embeddings off |
+
+- The `version` token is the MD5 of the stored fact record, where Postgres and PGLite answer `xmin::text`. The
+  install writes a row only while it still has that token and is still embeddable and stale, so a fact that changed
+  while its batch was at the provider keeps its row. A token is compared only within one engine. A fact rewritten
+  byte for byte to the same record keeps its MD5 token, so the install accepts it (the vector still matches its
+  text); Postgres's `xmin` would refuse it.
+- The batch seeks the source index to the first id after `afterId` and stops past `lastId`, so a batch reads only
+  its window, not the whole source.
+- The embedding scans (`eligibleFactEmbedding`) match a withdrawal by the current, v1 and v2 fingerprints. v2 is the
+  `en_US.utf8` Postgres fold before v353 (`fact_fingerprint_v2`), present only where the claim keeps U+0085: a shadow
+  seed copies a Postgres primary's ledger hashes as they are, so a v2-only withdrawal keeps the fact's text from the
+  provider. The store's own ledger rows use the current fold, and PGLite's v2 is NULL. The other withdrawal reads of
+  the store match the current and v1 fingerprints only.
+- The install writes the vector as `halfvec` at the configured width, `embedding_model`, `embedded_text_hash` (the MD5
+  of the fact text) and `embedded_at`. It refuses any other column type: the store keeps the facts vector as
+  `halfvec` only.
+- As `eligibleFactEmbedding` does on Postgres, all three skip the facts of a source that is gone or archived.
+
 ## Group 5: command, cycle and fence reads (`facts/cycle.rs`)
 
 Each member is one store call (a scan of the fact rows, no SQL). The TypeScript statements live in
