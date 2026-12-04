@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -10,6 +10,7 @@ const SCRIPT = join(REPO, 'scripts', 'check-no-committed-shard-weights.ts');
 
 describe('check-no-committed-shard-weights', () => {
   test('passes on the real repository (no committed weight JSON under scripts/)', () => {
+    expect(existsSync(join(REPO, 'scripts/check-weight-coverage.ts'))).toBe(false);
     expect(findCommittedShardWeights(REPO)).toEqual([]);
     const r = spawnSync(process.execPath, [SCRIPT], { cwd: REPO, encoding: 'utf8' });
     expect(r.status, r.stderr).toBe(0);
