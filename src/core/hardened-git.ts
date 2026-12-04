@@ -271,11 +271,13 @@ export function hardenedGitStream(root: string, args: string[],
     let exited = false;
     let holding = false;
     let idle: ReturnType<typeof setTimeout> | undefined;
-    const settle = (outcome: () => void): void => { if (settled) return; settled = true; onChunk = undefined; clearTimeout(timer); clearTimeout(idle); outcome(); };
-    const fail = (error: unknown): void => { failure ??= { error }; child.kill('SIGKILL'); };
+    const settle = (outcome: () => void): void => { if (settled) return; settled = true; onChunk = undefined; clearTimeout(timer); clearTimeout(idle); idle = undefined; outcome(); };
+    const fail = (error: unknown): void => { if (settled) return; failure ??= { error }; child.kill('SIGKILL'); };
     const timer = setTimeout(() => { stopped ??= 'timeout'; child.kill('SIGKILL'); }, timeoutMs);
     const watchIdle = (): void => {
       clearTimeout(idle);
+      idle = undefined;
+      if (settled) return;
       if (exited && !holding) idle = setTimeout(() => settle(() => failure ? reject(failure.error) : accept({ ok: false, reason: stopped ?? 'stalled' })), EXITED_STDOUT_IDLE_MS);
     };
     child.stdout?.on('data', (chunk: Buffer) => {
@@ -285,7 +287,7 @@ export function hardenedGitStream(root: string, args: string[],
       last = chunk[chunk.length - 1] ?? last;
       let held: void | Promise<void>;
       try { held = onChunk?.(chunk); } catch (error) { fail(error); return; }
-      if (held) { holding = true; child.stdout?.pause(); held.then(() => { holding = false; watchIdle(); child.stdout?.resume(); }, fail); }
+      if (held) { holding = true; child.stdout?.pause(); held.then(() => { holding = false; watchIdle(); if (!settled) child.stdout?.resume(); }, fail); }
       watchIdle();
     });
     child.on('exit', () => { exited = true; watchIdle(); });

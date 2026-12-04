@@ -211,6 +211,7 @@ src/core/db-lock.ts	execute_raw	1
 src/core/db.ts	driver_call	2
 src/core/db.ts	sql_template	4
 src/core/derived-links.ts	execute_raw	10
+src/core/duplicate-import-check.ts	execute_raw	4	GST-4957: read-only pages.source_uri origin-directory and bounded duplicate-slug overlap queries without widening BrainEngine/Rust store-member surface
 src/core/eligibility/explain.ts	execute_raw	2
 src/core/embed-backfill-stall.ts	execute_raw	1
 src/core/embed-backfill-submit.ts	execute_raw	2
@@ -323,6 +324,7 @@ src/core/onboard/onboard-propose.ts	execute_raw	2	onboard --propose PR 1b (GST-4
 src/core/onboard/propose-accept.ts	execute_raw	2	onboard --propose PR 1a (GST-4184): propose status measures an accepted job on its own stored page refs, one bounded open_loops read (closed as done) and one bounded links read (prep pages linked since accept); converts with propose.ts when the detectors get engine-sql members
 src/core/onboard/propose.ts	execute_raw	9	lane 5 O2 job proposals: five bounded keyless detector reads over open_loops, meeting, email and conversation pages under the caller source scope, the prep-page probe, and the google-synced source check; +2 onboard --propose PR 1a (GST-4184): the example-title read for the owner terminal and the oldest-open-loops read for the first-unit brief, same bounded shapes; converts when the detectors get engine-sql members
 src/core/onboard/setup-history.ts	execute_raw	7	setup history import: install-receipt compare-and-swap in config and the card's archive-source counts; converts with src/core/transcripts/archive.ts
+src/core/ops/get-page-twin.ts	execute_raw	1	GST-4957: read-only twin candidate freshness query for unqualified get_page without widening BrainEngine/Rust store-member surface
 src/core/ops/jobs.ts	execute_raw	3
 src/core/ops/known-as-of.ts	execute_raw	3
 src/core/ops/page-upload.ts	execute_raw	2
@@ -518,6 +520,7 @@ src/core/schema-pack/sync.ts	execute_raw	1
 src/core/schema-pack/unify-types-handler.ts	execute_raw	1
 src/core/schema-verify.ts	execute_raw	2
 src/core/search-vector-backfill.ts	execute_raw	3
+src/core/search/collapse.ts	execute_raw	1	GST-4957: read-only twin source freshness lookup on same-slug collisions without widening pageCollapseFacts/Rust store-member surface
 src/core/search/dedup.ts	execute_raw	1
 src/core/search/fact-relevance.ts	execute_raw	1	GST-4534 (master): readEntityDatedFacts, the general dated-fact history read; the Rust brain refuses it with engine_capability_missing until a typed member exists
 src/core/search/projection-statistics.ts	execute_raw	11

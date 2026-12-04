@@ -74,6 +74,7 @@ export async function performPlainDirectorySync(engine: BrainEngine, opts: SyncO
     slog(`Plain-directory dry run: ${files.length} file(s) would be imported from ${root}.`);
     return { ...empty, status: 'dry_run', added: files.length };
   }
+  const firstSync = (await engine.getSource(sourceId))?.last_sync_at == null;
   const keyless = loadConfig()?.embedding_disabled === true || (await engine.getConfig('embedding_disabled')) === 'true';
   let result: Awaited<ReturnType<typeof runImport>>;
   try {
@@ -94,6 +95,6 @@ export async function performPlainDirectorySync(engine: BrainEngine, opts: SyncO
     const attribution = await maintenanceAttribution(engine);
     await engine.transaction(tx => withCoordinatedWrite(tx, [sourceId], () => tx.markSourceSynced(sourceId), attribution));
   }
-  return { ...empty, status: 'synced', added: result.imported, chunksCreated: result.chunksCreated, ...(result.malformedSkipped ? { malformedSkipped: result.malformedSkipped } : {}),
+  return { ...empty, status: 'synced', ...(firstSync ? { firstSync: true } : {}), added: result.imported, chunksCreated: result.chunksCreated, ...(result.malformedSkipped ? { malformedSkipped: result.malformedSkipped } : {}),
     ...(result.privacy_label_notice ? { privacy_label_notice: result.privacy_label_notice } : {}) };
 }

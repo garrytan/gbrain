@@ -15,7 +15,7 @@
 > (`docs/benchmarks/2026-09-30-evidence-auto-v2.md`). Earlier history: whole
 > sessions beat chunks 361/400 against 253/400 while neighbor windows reached
 > only 285–292, and a lexical excerpt selector lost 53/60 → 48/60 (see
-> [`docs/eval/ANSWER_PACKET_RESULTS.md`](eval/ANSWER_PACKET_RESULTS.md)).
+> [`internal/docs/eval/ANSWER_PACKET_RESULTS.md`](../internal/docs/eval/ANSWER_PACKET_RESULTS.md)).
 
 Search returns ranked **chunks**. An agent that needs the surrounding
 conversation or section has to call `get_page` for each hit. Evidence delivery
@@ -494,7 +494,7 @@ One result is returned per expanded page, at the page's best rank. `chunk_id`,
 best-ranked hit (anchor provenance).
 
 Response meta (`_meta.retrieval.delivery` over MCP; top-level `delivery` on
-`recall`):
+`recall` — omitted on happy-path lean remote MCP unless `dropped > 0`, `fallbacks` is non-empty, or `include_meta: true` is set):
 
 ```jsonc
 "delivery": {
@@ -519,7 +519,7 @@ Response meta (`_meta.retrieval.delivery` over MCP; top-level `delivery` on
 
 `recall` keeps its frozen v1 fields (`chunk`, `evidence`, char/4 packing via
 `budget_tokens`); with a non-`chunk` unit its `results[].chunk` carries the
-delivered text and each result gains `delivered`.
+delivered text and each result gains `delivered` (lean remote MCP keeps citation locators, `truncated`, and long-page / `conversation_over_budget` markers; pass `include_meta: true` for full token accounting).
 
 ### Fallback and drop codes
 

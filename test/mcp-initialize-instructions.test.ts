@@ -92,7 +92,7 @@ describe('F1 generated instructions', () => {
 
   test('entity recall brief: on every surface serving entity; get_backlinks named only where callable', () => {
     // d5b: the walk is on the single-name card; a `names` row carries no `referenced_by`.
-    const brief = "For a brief on an account, person or company, walk the `entity` card's `referenced_by`";
+    const brief = "For a brief on an account/person/company, walk `entity` (include_meta) `referenced_by`";
     for (const surface of SURFACES) {
       const listed = new Set(filterOpsForSurface(operations, surface).map(o => o.name));
       const text = buildMcpInstructions({ tools: { callable: n => listed.has(n) } });

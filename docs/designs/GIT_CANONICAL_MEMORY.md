@@ -1,7 +1,7 @@
 # Git as the source of truth for agent-written memory
 
 Status: design. Every switch named here ships off, and nothing changes on upgrade.
-Supersedes: [DATABASE_CANONICAL_MEMORY.md](DATABASE_CANONICAL_MEMORY.md) (database as the source of truth, files as a one-way export), which is kept for its incident analysis.
+Supersedes: [DATABASE_CANONICAL_MEMORY.md](../../internal/docs/designs/DATABASE_CANONICAL_MEMORY.md) (database as the source of truth, files as a one-way export), which is kept for its incident analysis.
 Citation convention: repo-relative paths on master 5a4c5805 (v0.60.433.0).
 
 ## Decision

@@ -14509,6 +14509,7 @@
           "explicitReadBinding?: ExplicitReadBinding | undefined",
           "guestChannels?: GuestChannels | undefined",
           "inboundFrameBytes?: number | undefined",
+          "includeMeta?: boolean | undefined",
           "isCallable?: ((opName: string, args?: Record<string, unknown>) => boolean) | undefined",
           "jobId?: number | undefined",
           "legacyBridgeCatalog?: boolean | undefined",
@@ -14585,6 +14586,7 @@
         "kind": "interface",
         "members": [
           "actsWhenTrue?: boolean | undefined",
+          "anyOf?: ParamDef[] | undefined",
           "appliesWith?: string | undefined",
           "cliKeyValue?: boolean | undefined",
           "cliRange?: readonly [string, string] | undefined",

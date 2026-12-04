@@ -96,7 +96,7 @@ trips and does not use bulk groups.
 unchanged file, or a delete of a page that is already deleted) and advanced
 the cursor without a request. The ETA covers indexing only; embeddings and
 extraction queued by the run drain afterwards. Measured throughput by database
-distance is in [`docs/eval/managed-sync-catchup.md`](../eval/managed-sync-catchup.md).
+distance is in [`internal/docs/eval/managed-sync-catchup.md`](../../internal/docs/eval/managed-sync-catchup.md).
 
 The run ends in exactly one outcome:
 
