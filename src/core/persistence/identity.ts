@@ -40,7 +40,7 @@ const credentialMismatch = (path: string, id: string, lane: string) => opError('
   `The private credential in ${path} does not match registration ${id} in this brain's database (the file was copied from another brain or host, or the database was restored), so nothing was registered. Do not overwrite either side: show the user the path; moving the file aside and running gbrain auth local-writer register ${lane} for a new principal is their decision.`,
   { fix: registrationsFix() });
 const replacementTaken = (id: string) => opError('permission_denied', 'The replacement local writer is already registered.',
-  `The new id or credential minted to replace registration ${id} already belongs to a registration in this brain's database, so nothing was replaced and ${id} stays active. Run the replacement again; it mints a new id and credential.`,
+  `The new id or credential minted to replace registration ${id} already belongs to a registration in this brain's database, so nothing changed: no registration was added or revoked and ${id} keeps its state. Run the replacement again; it mints a new id and credential.`,
   { fix: registrationsFix() });
 const defaultGrant = (): LocalGrant => ({ sourceIds: ['*'], operations: null, scopes: ['read', 'write'], slugPrefixes: null });
 export function persistenceHome(): string { return join(configDir(), 'persistence'); }
@@ -341,7 +341,9 @@ export function takeRegisteredWriterRow(id: string): LocalWriterRow | undefined 
 /** Commit replacement and revocation together, then atomically publish the private credential. */
 async function rotateLocalWriter(engine: BrainEngine, lane: 'cli' | 'stdio', grant: LocalGrant, path: string): Promise<LocalRegistration> {
   const old = JSON.parse(readFileSync(path, 'utf8')) as LocalRegistration;
-  if (old.lane !== lane || typeof old.id !== 'string' || typeof old.credential !== 'string') {
+  // The id must be a UUID before anything is staged: PostgreSQL would reject it at the uuid cast, while Rust would read
+  // no row and rotate, leaving the file's registration (if any) active.
+  if (old.lane !== lane || typeof old.id !== 'string' || !UUID.test(old.id) || typeof old.credential !== 'string') {
     throw invalidIdentityFile('Local writer registration is invalid.', path, `${lane} writer registration`);
   }
   const next: LocalRegistration = { id: randomUUID(), credential: randomBytes(32).toString('hex'), lane };

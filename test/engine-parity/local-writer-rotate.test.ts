@@ -7,7 +7,8 @@
  *    the new credential file and keeps the old one as `<file>.revoked.<new id>`; the CLI prints the same document on
  *    every engine and never a credential or its hash. When the new id or credential is already registered, the
  *    replacement refuses permission_denied and nothing changes: no new row, the old writer stays active, the
- *    credential file is the same and no pending file is left.
+ *    credential file is the same and no pending file is left. A failure after the insert and the revoke rolls both back
+ *    the same way, and a credential file whose id is not a UUID refuses writer_identity_invalid before anything is staged.
  *  - Regression: the rotation read, inserted and revoked with raw SQL, which a Rust brain refuses
  *    (engine_capability_missing), so `register --replace` failed on Rust; on PGLite and Postgres a collision surfaced
  *    as an untyped unique violation. The typed read must lock the old row FOR UPDATE: two rotations that both read it
@@ -15,7 +16,8 @@
  *  - Why existing coverage misses it: persistence-administration.test.ts rotates on PGLite only, with a fault injected
  *    into executeRaw, and nothing rotated on Rust or ran two rotation transactions at once on Postgres.
  *  - Seam: real engines under a scratch GBRAIN_HOME through the in-process CLI; the collision forces the minted id
- *    with a spy on node:crypto randomUUID, only for calls from rotateLocalWriter. The lock case runs two
+ *    with a spy on node:crypto randomUUID, only for calls from rotateLocalWriter; the late failure wraps the engine so
+ *    the transaction handle's revokeLocalWriterRow throws after it revoked. The lock case runs two
  *    rotation-shaped member transactions (read, insert, revoke) on one Postgres writer; real rotations in one home
  *    are also serialized by the registration file lock, which this case does not use.
  */
@@ -35,11 +37,13 @@ import type { BrainEngine } from '../../src/core/engine.ts';
 
 const { parityTest, arms } = parityArms(testBackends());
 /** The arms each case ran; with GBRAIN_TEST_REQUIRE_ALL_ENGINES=1 (the CI step) a missing arm fails instead of passing on fewer. */
-const armsRan = { rotate: new Set<string>(), rollback: new Set<string>(), lock: new Set<string>() };
+const armsRan = { rotate: new Set<string>(), rollback: new Set<string>(), afterWrite: new Set<string>(), invalidId: new Set<string>(), lock: new Set<string>() };
 afterAll(() => {
   if (process.env.GBRAIN_TEST_REQUIRE_ALL_ENGINES !== '1') return;
   expect([...armsRan.rotate].sort()).toEqual(['pglite', 'postgres', 'rust']);
   expect([...armsRan.rollback].sort()).toEqual(['pglite', 'postgres', 'rust']);
+  expect([...armsRan.afterWrite].sort()).toEqual(['pglite', 'postgres', 'rust']);
+  expect([...armsRan.invalidId].sort()).toEqual(['pglite', 'postgres', 'rust']);
   expect([...armsRan.lock]).toEqual(['postgres']);
 });
 
@@ -199,6 +203,86 @@ describe('engine parity: local writer register --replace', () => {
     armsRan.rollback.add(backend);
     return out;
   }));
+
+  parityTest('a replacement that fails after it inserted and revoked rolls both back: the old writer stays active', {
+    methods: ['readLocalWriterRow', 'insertLocalWriterRow', 'revokeLocalWriterRow', 'listLocalWriters'],
+    timeout: 180_000,
+  }, async (engine, backend) => withBrain(engine, backend, async (dir, home) => {
+    const texts: string[] = [];
+    expect((await cli(engine, ['register', 'cli', '--json'], texts)).exit).toBe(0);
+    const [current] = files(dir).current;
+    const old = readRegistration(join(dir, current));
+    const file = readFileSync(join(dir, current), 'utf8');
+    let revoked = false;
+    // The transaction handle's revoke runs for real, then the rotation fails before it commits.
+    const failing = new Proxy(engine, { get(target, property) {
+      if (property === 'transaction') return (fn: (tx: BrainEngine) => Promise<unknown>) => target.transaction(tx => fn(new Proxy(tx, {
+        get(inner, key) {
+          if (key === 'revokeLocalWriterRow') return async (id: string) => {
+            revoked = await inner.revokeLocalWriterRow(id);
+            throw new Error('Simulated failure after the revoke.');
+          };
+          const value = Reflect.get(inner, key); return typeof value === 'function' ? value.bind(inner) : value;
+        },
+      })));
+      const value = Reflect.get(target, property); return typeof value === 'function' ? value.bind(target) : value;
+    } }) as BrainEngine;
+    const failed = await cli(failing, ['register', 'cli', '--replace', '--json'], texts);
+    const rows = (await engine.listLocalWriters({ before: null, limit: 10 })).map(row => row.id);
+    const out = {
+      exit: failed.exit,
+      stdout: normalize(failed.stdout, { [old.id]: '<old>' }, home),
+      stderr: normalize(failed.stderr, { [old.id]: '<old>' }, home),
+      revokedInTransaction: revoked,
+      rows: rows.map(id => id === old.id ? '<old>' : '<other>'),
+      old: await writerState(engine, old.id),
+      file: readFileSync(join(dir, current), 'utf8') === file,
+      files: files(dir).pending.length + files(dir).revoked.length,
+    };
+    expect(failed.exit).toBe(1);
+    expect(failed.stdout + failed.stderr).toContain('Simulated failure after the revoke.');
+    expect(out.revokedInTransaction).toBe(true);
+    expect(out.rows).toEqual(['<old>']);
+    expect(out.old).toMatchObject({ lane: 'cli', revoked: false });
+    expect(out.file).toBe(true);
+    expect(out.files).toBe(0);
+    expect((await cli(engine, ['list', '--json'], texts)).exit).toBe(0);
+    expectNoSecrets(texts, [old.credential, sha(old.credential)]);
+    armsRan.afterWrite.add(backend);
+    return out;
+  }));
+
+  parityTest('a credential file whose id is not a UUID refuses writer_identity_invalid before anything is staged', {
+    methods: ['readLocalWriterRow', 'insertLocalWriterRow', 'listLocalWriters'],
+    timeout: 180_000,
+  }, async (engine, backend) => withBrain(engine, backend, async (dir, home) => {
+    const texts: string[] = [];
+    expect((await cli(engine, ['register', 'cli', '--json'], texts)).exit).toBe(0);
+    const [current] = files(dir).current;
+    const old = readRegistration(join(dir, current));
+    const corrupt = JSON.stringify({ ...old, id: 'not-a-uuid' });
+    writeFileSync(join(dir, current), corrupt);
+    const refused = await cli(engine, ['register', 'cli', '--replace', '--json'], texts);
+    const document = JSON.parse(refused.stdout) as { code?: string; error?: string };
+    const out = {
+      exit: refused.exit,
+      stdout: normalize(refused.stdout, { [brainOf(current)]: '<brain>' }, home),
+      stderr: normalize(refused.stderr, { [brainOf(current)]: '<brain>' }, home),
+      rows: (await engine.listLocalWriters({ before: null, limit: 10 })).map(row => row.id === old.id ? '<old>' : '<other>'),
+      old: await writerState(engine, old.id),
+      file: readFileSync(join(dir, current), 'utf8') === corrupt,
+      files: files(dir).pending.length + files(dir).revoked.length,
+    };
+    expect(refused.exit).toBe(1);
+    expect(document.code ?? document.error).toBe('writer_identity_invalid');
+    expect(out.rows).toEqual(['<old>']);
+    expect(out.old).toMatchObject({ lane: 'cli', revoked: false });
+    expect(out.file).toBe(true);
+    expect(out.files).toBe(0);
+    expectNoSecrets(texts, [old.credential, sha(old.credential)]);
+    armsRan.invalidId.add(backend);
+    return out;
+  }));
 });
 
 /** The Postgres error code of `error` or its cause. */
@@ -214,6 +298,13 @@ describe('postgres: the rotation row lock', () => {
   const W = { id: 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee', hash: 'lock-old-hash' };
   const successor = (n: number) => ({ id: `0000000${n}-0000-4000-8000-00000000000${n}`, lane: 'cli', credentialHash: `lock-new-hash-${n}`, grant: GRANT });
 
+  /** Rejects after `ms`, so a gate that a failed worker never opens ends the test instead of stranding a transaction. */
+  const bounded = (gate: Promise<void>, what: string, ms = 15_000) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    return Promise.race([gate, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(`timed out waiting for ${what}`)), ms); })])
+      .finally(() => clearTimeout(timer));
+  };
+
   test('two rotations that read the old row FOR SHARE deadlock (40P01) when each revokes it', async () => {
     const arm = postgres();
     if (!arm) return;
@@ -226,10 +317,10 @@ describe('postgres: the rotation row lock', () => {
     const rotate = (n: number) => engine.transaction(async tx => {
       await tx.readLocalWriterRow(W.id, { lock: true });
       if (++arrived === 2) release();
-      await bothRead; // both now hold the share lock
+      await bounded(bothRead, 'both share locks'); // both now hold the share lock
       expect(await tx.insertLocalWriterRow(successor(n))).toBe(true);
       await tx.revokeLocalWriterRow(W.id);
-    });
+    }).finally(release); // a worker that failed early opens the gate, so the other never waits on it
     const results = await Promise.allSettled([rotate(1), rotate(2)]);
     const codes = results.map(r => r.status === 'rejected' ? pgCode(r.reason) ?? String(r.reason) : 'ok').sort();
     expect(codes).toEqual(['40P01', 'ok']);
@@ -246,39 +337,53 @@ describe('postgres: the rotation row lock', () => {
     const aHasRead = new Promise<void>(resolve => { aRead = resolve; });
     let releaseA!: () => void;
     const aMayWrite = new Promise<void>(resolve => { releaseA = resolve; });
-    const seen: Record<string, boolean> = {};
+    const seen: { a?: string | null; b?: string | null } = {};
+    let aPid = 0;
+    const stamp = (value: unknown) => value == null ? null : new Date(value as string).toISOString();
     const a = engine.transaction(async tx => {
       const row = await tx.readLocalWriterRow(W.id, { lock: 'update' });
-      seen.a = row?.revoked_at != null;
+      seen.a = stamp(row?.revoked_at);
+      [{ pid: aPid }] = await tx.executeRaw<{ pid: number }>('SELECT pg_backend_pid() AS pid');
       aRead();
-      await aMayWrite;
+      await bounded(aMayWrite, 'the release of A');
       expect(await tx.insertLocalWriterRow(successor(1))).toBe(true);
       await tx.revokeLocalWriterRow(W.id);
-    });
-    await aHasRead;
-    let bSettled = false;
-    const b = engine.transaction(async tx => {
-      const row = await tx.readLocalWriterRow(W.id, { lock: 'update' });
-      seen.b = row?.revoked_at != null;
-      expect(await tx.insertLocalWriterRow(successor(2))).toBe(true);
-      await tx.revokeLocalWriterRow(W.id);
-    }).finally(() => { bSettled = true; });
-    // Bounded: B's locking read must be waiting on a row lock while A holds it (10 s, then fail).
-    let waiting = false;
-    for (let i = 0; i < 100 && !waiting && !bSettled; i++) {
-      const [row] = await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM pg_stat_activity
-        WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE '%persistence_local_writers%FOR UPDATE%'`);
-      waiting = row.n > 0;
-      if (!waiting) await new Promise(resolve => setTimeout(resolve, 100));
+    }).finally(aRead); // a failed A never strands the test at aHasRead
+    a.catch(() => undefined); // observed by allSettled below; never an unhandled rejection meanwhile
+    let b: Promise<void> | undefined;
+    let blockedByA = false;
+    try {
+      await aHasRead;
+      let bSettled = false;
+      b = engine.transaction(async tx => {
+        const row = await tx.readLocalWriterRow(W.id, { lock: 'update' });
+        seen.b = stamp(row?.revoked_at);
+        expect(await tx.insertLocalWriterRow(successor(2))).toBe(true);
+        await tx.revokeLocalWriterRow(W.id);
+      }).finally(() => { bSettled = true; });
+      b.catch(() => undefined);
+      // Bounded (10 s, then fail): some backend reading this table FOR UPDATE must be blocked by A's backend.
+      for (let i = 0; i < 100 && !blockedByA && !bSettled && aPid; i++) {
+        const [row] = await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM pg_stat_activity
+          WHERE datname = current_database() AND $1::int = ANY(pg_blocking_pids(pid)) AND query LIKE '%persistence_local_writers%FOR UPDATE%'`, [aPid]);
+        blockedByA = row.n > 0;
+        if (!blockedByA) await new Promise(resolve => setTimeout(resolve, 100));
+      }
+    } finally {
+      releaseA(); // always drain both transactions
     }
-    releaseA();
-    const results = await Promise.allSettled([a, b]);
+    const results = await Promise.allSettled([a, b ?? Promise.reject(new Error('B never started'))]);
     const codes = results.map(r => r.status === 'rejected' ? pgCode(r.reason) ?? String(r.reason) : 'ok');
-    const revoked = await engine.readLocalWriterRow(W.id);
-    expect({ waiting, codes, seen }).toEqual({ waiting: true, codes: ['ok', 'ok'], seen: { a: false, b: true } });
-    // The first revocation's time stays: the second revoke keeps revoked_at (COALESCE).
-    expect(revoked?.revoked_at).not.toBeNull();
-    for (const n of [1, 2]) expect((await engine.readLocalWriterRow(successor(n).id))?.revoked_at ?? null).toBeNull();
+    const final = stamp((await engine.readLocalWriterRow(W.id))?.revoked_at);
+    expect({ blockedByA, codes, aSawRevoked: seen.a !== null, bSawRevoked: seen.b != null })
+      .toEqual({ blockedByA: true, codes: ['ok', 'ok'], aSawRevoked: false, bSawRevoked: true });
+    // B read A's committed revocation, and B's revoke kept that time (COALESCE): the first revocation's time stays.
+    expect(final).toBe(seen.b!);
+    for (const n of [1, 2]) {
+      const row = await engine.readLocalWriterRow(successor(n).id);
+      expect(row).toBeDefined();
+      expect(row?.revoked_at ?? null).toBeNull();
+    }
     armsRan.lock.add('postgres');
   }, 60_000);
 });
