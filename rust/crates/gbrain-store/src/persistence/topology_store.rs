@@ -840,6 +840,21 @@ fn with_source(
     put_json(tx, &source_key(id), &record)
 }
 
+/// `sources.name` is `UNIQUE` (C collation, so the compare is byte-exact): Postgres refuses a name another source
+/// holds, archived or not, with this message, before anything is written.
+fn refuse_taken_source_name(read: &dyn KvRead, id: &str, name: &str) -> Result<()> {
+    if crate::sources::all_sources(read)?
+        .iter()
+        .any(|s| s.id != id && s.name.as_deref() == Some(name))
+    {
+        return Err(StoreError::new(
+            CONSTRAINT_VIOLATION,
+            "duplicate key value violates unique constraint \"sources_name_key\"",
+        ));
+    }
+    Ok(())
+}
+
 fn topology_write_in(tx: &mut dyn KvWrite, env: &dyn Env, what: &TopologyWrite) -> Result<Value> {
     let now = env.now_micros();
     match what {
@@ -963,6 +978,12 @@ fn topology_write_in(tx: &mut dyn KvWrite, env: &dyn Env, what: &TopologyWrite) 
             let config = object(config, "config")?;
             crate::guest_sources::refuse_local_path_on_guest(&*tx, id)?;
             hold_for_config(tx, id, &config)?;
+            // Keeping the source's own name adds no duplicate, so it passes even on a store that already holds one.
+            if let Some(name) = name
+                && read_source(&*tx, id)?.and_then(|s| s.name).as_deref() != Some(name.as_str())
+            {
+                refuse_taken_source_name(&*tx, id, name)?;
+            }
             with_source(tx, id, |s| {
                 s.local_path = Some(local_path.clone());
                 if let Some(name) = name {
@@ -993,6 +1014,7 @@ fn topology_write_in(tx: &mut dyn KvWrite, env: &dyn Env, what: &TopologyWrite) 
                     ),
                 ));
             }
+            refuse_taken_source_name(&*tx, id, name)?;
             let record = SourceRecord {
                 id: id.clone(),
                 name: Some(name.clone()),
