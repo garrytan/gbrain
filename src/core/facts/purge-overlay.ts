@@ -11,7 +11,7 @@ import type { BrainEngine } from '../engine.ts';
 import { renderFactsTable } from '../facts-fence.ts';
 import { locateOutsideCode } from '../fence-scan.ts';
 import { TAKES_FENCE_BEGIN, TAKES_FENCE_END, parseTakesFence, renderTakesFence } from '../takes-fence.ts';
-import { withdrawalFenceBlocks } from './withdrawal-overlay.ts';
+import { withdrawalFenceBlocks, withdrawalMatchBatches } from './withdrawal-overlay.ts';
 
 /** True when the source has any fact or take purge tombstone (one indexed probe). */
 function sourceHasPurges(engine: BrainEngine, sourceId: string): Promise<{ facts: boolean; takes: boolean }> {
@@ -22,24 +22,27 @@ type FenceFactRow = { rowNum: number; claim: string; visibility: string };
 
 /**
  * The fence rows a fact tombstone names: same visibility and fingerprint, subject '*' or `subject` (without a subject,
- * any subject's tombstone applies). One statement on an engine with raw SQL; an engine without it (Rust) answers a
+ * any subject's tombstone applies). One statement per bounded batch on an engine with raw SQL; an engine without it (Rust) answers a
  * page's rows with one typed `isFactPurged` probe each, the same predicate with the subject bound, from its fact purge
  * ledger. The Rust engine has no subjectless caller to serve, so that case keeps the statement.
  */
 async function purgedFenceRows(engine: BrainEngine, sourceId: string, facts: readonly FenceFactRow[], subject: string | undefined): Promise<Set<number>> {
+  const drop = new Set<number>();
   if (subject !== undefined && engine.capabilities?.has('raw_sql') === false) {
-    const drop = new Set<number>();
     for (const f of facts) if (await engine.isFactPurged(sourceId, f.visibility, f.claim, subject)) drop.add(f.rowNum);
     return drop;
   }
-  const rows = await engine.executeRaw<{ row_num: number }>(`WITH incoming AS MATERIALIZED (
+  for (const batch of withdrawalMatchBatches(facts.map(f => ({ row_num: f.rowNum, claim: f.claim, visibility: f.visibility })))) {
+    const rows = await engine.executeRaw<{ row_num: number }>(`WITH incoming AS MATERIALIZED (
       SELECT i.row_num, i.visibility, gbrain_fact_fingerprint(i.claim) AS fp
       FROM jsonb_to_recordset($2::text::jsonb) AS i(row_num integer, claim text, visibility text))
     SELECT DISTINCT incoming.row_num FROM incoming JOIN fact_purges p ON p.source_id=$1
       AND p.visibility=incoming.visibility AND p.fact_hash=incoming.fp
       AND ($3::text IS NULL OR p.subject='*' OR p.subject=$3::text)`,
-  [sourceId, JSON.stringify(facts.map(f => ({ row_num: f.rowNum, claim: f.claim, visibility: f.visibility }))), subject ?? null]);
-  return new Set(rows.map(r => Number(r.row_num)));
+    [sourceId, JSON.stringify(batch), subject ?? null]);
+    for (const row of rows) drop.add(Number(row.row_num));
+  }
+  return drop;
 }
 
 /** Drop every fence row naming a purged claim. `subject` is the page slug; without it every subject's tombstone applies. */
