@@ -63,7 +63,9 @@ export const readLocalWriterRow: StoreMember<[id: string, opts?: { lock?: boolea
  */
 export const listLocalWriters: StoreMember<[opts: { before: string | null; limit: number }], LocalWriterListRow[]> =
   async (brain, opts) => {
-    const rows = await storeCall({ member: 'listLocalWriters' }, () => brain.listLocalWriters(opts.before, opts.limit)) as
+    // The cursor reads as `$1::uuid` reads it (any case, braces, optional hyphens); anything else throws Postgres's message.
+    const before = opts.before === null ? null : uuidText(opts.before);
+    const rows = await storeCall({ member: 'listLocalWriters' }, () => brain.listLocalWriters(before, opts.limit)) as
       Array<{ id: string; lane: string; grant_ceiling: LocalWriterListRow['grant_ceiling']; revoked_at: string | null; created_at: string }>;
     return rows.map(row => ({ id: row.id, lane: row.lane, grant_ceiling: row.grant_ceiling,
       revoked_at: row.revoked_at === null ? null : new Date(row.revoked_at), created_at: new Date(row.created_at) }));

@@ -976,12 +976,19 @@ impl Store {
     /// the ids below `before` (every id when `None`), at most `limit` rows. Each row is
     /// `{id, lane, grant_ceiling, revoked_at, created_at}` and never the credential hash: the
     /// listing is administration output. Keys are the lowercase ids, so a reverse scan of the
-    /// writer prefix is PostgreSQL's uuid order; `before` is folded to lowercase the same way.
+    /// writer prefix is PostgreSQL's uuid order; `before` is folded to lowercase the same way. A `before`
+    /// that is not a hyphenated uuid is refused with PostgreSQL's message (the TypeScript member
+    /// normalizes the other spellings `$1::uuid` accepts before it calls here).
     pub fn list_local_writers(&self, before: Option<&str>, limit: usize) -> Result<Vec<Value>> {
+        if let Some(b) = before.filter(|b| !is_uuid(b)) {
+            return Err(StoreError::invalid(format!(
+                "invalid input syntax for type uuid: \"{b}\""
+            )));
+        }
         let read = self.read()?;
         let before = before.map(str::to_lowercase);
         let mut out = Vec::new();
-        if limit == 0 || before.as_deref().is_some_and(|b| b.contains('\0')) {
+        if limit == 0 {
             return Ok(out);
         }
         let mut failed = None;

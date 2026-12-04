@@ -667,4 +667,17 @@ fn listing_local_writers_pages_in_uuid_order_with_revoked_rows_and_no_credential
         Vec::<Value>::new()
     );
     assert!(store.list_local_writers(None, 0).unwrap().is_empty());
+    for bad in [
+        "nope",
+        "",
+        "bbbbbbbbbbbb4bbb8bbbbbbbbbbbbbbb",
+        "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb\0",
+    ] {
+        let err = store.list_local_writers(Some(bad), 2).unwrap_err();
+        assert_eq!(err.code, "invalid_argument", "{bad:?}");
+        assert!(
+            err.message.contains("invalid input syntax for type uuid"),
+            "{bad:?}"
+        );
+    }
 }
