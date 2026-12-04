@@ -10,7 +10,7 @@ import { runChildJobEntry } from '../src/core/minions/run-child.ts';
 import { authorizePageVisibility } from '../src/core/persistence/page-visibility.ts';
 import { scopedSchemaVersion } from '../src/core/search/private-visibility.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
-import { testBackends } from './helpers/test-backends.ts';
+import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
 
 for (const backend of testBackends()) {
   describe(`runChildJobEntry engine scope (#10988) [${backend}]`, () => {
@@ -21,7 +21,7 @@ for (const backend of testBackends()) {
     beforeAll(async () => {
       dir = mkdtempSync(join(tmpdir(), `gbrain-run-child-scope-${backend}-`));
       if (backend === 'postgres') {
-        const pg = await isolatedPersistencePostgres('run_child_scope');
+        const pg = await isolatedPersistencePostgres(requirePostgresTestDatabase());
         engine = pg.engine;
         teardown = pg.close;
       } else {
@@ -59,7 +59,7 @@ for (const backend of testBackends()) {
     }, 120_000);
 
     afterAll(async () => {
-      await teardown();
+      await teardown?.();
       try { rmSync(dir, { recursive: true, force: true }); } catch { /* best effort */ }
     });
 
