@@ -112,11 +112,21 @@ describe('scripts/ship-remote-tests.sh dispatch discipline (GST-5050 / R148)', (
     expect(r.calls.some(c => c.startsWith('workflow run '))).toBe(false);
   });
 
-  test('attaches to an already-active workflow_dispatch run on HEAD without dispatching a duplicate', () => {
-    const r = runShip({ dispatchRuns: [{ id: 505, status: 'in_progress', conclusion: null, html_url: 'https://example.invalid/runs/505' }] });
-    expect(r.status).toBe(0);
-    expect(r.calls.some(c => c.startsWith('workflow run '))).toBe(false);
-    expect(r.calls.some(c => c.startsWith('run watch 505'))).toBe(true);
+  test('attaches to an already-active full workflow_dispatch run on HEAD, but dispatches if the active run is diagnostic-only', () => {
+    const activeFull = runShip({
+      dispatchRuns: [{ id: 505, status: 'in_progress', conclusion: null, html_url: 'https://example.invalid/runs/505' }],
+      jobs: { 505: [{ name: 'full-suite', conclusion: null }] },
+    });
+    expect(activeFull.status).toBe(0);
+    expect(activeFull.calls.some(c => c.startsWith('workflow run '))).toBe(false);
+    expect(activeFull.calls.some(c => c.startsWith('run watch 505'))).toBe(true);
+
+    const activeDiag = runShip({
+      dispatchRuns: [{ id: 506, status: 'in_progress', conclusion: null, html_url: 'https://example.invalid/runs/506' }],
+      jobs: { 506: [{ name: 'stress-gate', conclusion: null }] },
+    });
+    expect(activeDiag.status).toBe(0);
+    expect(activeDiag.calls.some(c => c.startsWith('workflow run test.yml'))).toBe(true);
   });
 
   test('reuses an already-passed full-suite workflow_dispatch run on HEAD with zero dispatch, but dispatches if only a diagnostic run passed', () => {

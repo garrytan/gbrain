@@ -79,7 +79,7 @@ export const SOAK_SHAPE = { rtts: [65, 2], hours: 2, pages: 600_000 } as const;
 const DAY_MS = 86_400_000;
 const VERSION_RE = /^\d+\.\d+\.\d+(\.\d+)?$/;
 
-export interface SoakRunRow { id: number; status: string | null; conclusion: string | null; head_sha: string; html_url: string }
+export interface SoakRunRow { id: number; status: string | null; conclusion: string | null; head_sha: string; html_url: string; event?: string }
 export interface Scoreboard {
   label?: string; rtt_ms?: number | null; hours?: number | null; elapsed_s?: number | null; privacy?: { probes?: number; probe_errors?: number };
   brain?: { fixture?: { pages?: number; options?: { pages?: number } } } | null;
@@ -264,7 +264,8 @@ export async function daily(deps: DailyDeps): Promise<DailyResult> {
   const activeMatrix = matrixRuns.find(r => r.status !== 'completed');
   const dispatchMatrix = (version: string) => deps.ghPost(`repos/${deps.repo}/actions/workflows/${matrixFile}/dispatches`, { ref: 'master', inputs: { candidate: `v${version}` } });
 
-  const runs = ((await deps.ghApi(`repos/${deps.repo}/actions/workflows/${soakPath.split('/').at(-1)}/runs?per_page=100`)) as { workflow_runs?: SoakRunRow[] }).workflow_runs ?? [];
+  const allSoakRuns = ((await deps.ghApi(`repos/${deps.repo}/actions/workflows/${soakPath.split('/').at(-1)}/runs?per_page=100`)) as { workflow_runs?: SoakRunRow[] }).workflow_runs ?? [];
+  const runs = allSoakRuns.filter(r => r.event !== 'schedule');
   const runsByTree = new Map<string, SoakRunRow[]>();
   for (const run of runs) {
     const tree = await treeOf(deps, run.head_sha);

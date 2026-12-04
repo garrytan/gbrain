@@ -816,6 +816,15 @@ describe('daily: the install canary gates stable', () => {
     await expect(daily(w.deps)).rejects.toThrow(/install canary's statuses on v1\.0\.3 .*could not be read .*HTTP 403/);
     expect(w.pushes).toEqual([]);
   });
+
+  test('scheduled plan-only production-soak runs (event=schedule) are ignored rather than counted as failed or active soaks', async () => {
+    const completedPlan = { ...soak(55, 4, { status: 'completed', conclusion: 'success' }), event: 'schedule', boards: [] };
+    const activePlan = { ...soak(56, 4, { status: 'in_progress', conclusion: null }), event: 'schedule', boards: [] };
+    const w = world(base({ stable: old, runs: [activePlan, completedPlan] }));
+    const r = await daily(w.deps);
+    expect(r).toMatchObject({ action: 'soak_dispatched', version: '1.0.4' });
+    expect(w.posts.some(p => p.path.includes('production-soak.yml/dispatches'))).toBe(true);
+  });
 });
 
 describe('stable-daily.yml', () => {

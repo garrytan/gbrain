@@ -508,8 +508,8 @@ describe('production soak cadence and sizing (GST-5050 / R148)', () => {
   const SOAK_WF = load(readFileSync(join(ROOT, '.github/workflows/production-soak.yml'), 'utf8')) as any;
   const REL_WF = load(WORKFLOW) as any;
 
-  test('production-soak.yml runs plan on ubuntu-latest, soak on ubicloud-standard-8, cancels superseded runs, and schedules daily', () => {
-    expect(SOAK_WF.concurrency).toEqual({ group: '${{ github.workflow }}-${{ github.ref }}', 'cancel-in-progress': true });
+  test('production-soak.yml runs plan on ubuntu-latest, soak on ubicloud-standard-8, isolates scheduled concurrency, cancels superseded runs, and schedules daily', () => {
+    expect(SOAK_WF.concurrency).toEqual({ group: "${{ github.workflow }}-${{ github.event_name == 'schedule' && 'schedule' || github.ref }}", 'cancel-in-progress': true });
     expect(SOAK_WF.permissions).toEqual({ contents: 'read', actions: 'read' });
     expect(SOAK_WF.jobs.plan['runs-on']).toBe('ubuntu-latest');
     expect(SOAK_WF.jobs.plan.permissions).toEqual({ contents: 'read', actions: 'write' });
@@ -595,8 +595,12 @@ describe('production soak cadence and sizing (GST-5050 / R148)', () => {
       expect(active.dispatches).toBe('');
 
       // Prior failed soak on v0.60.801.0 -> does not auto-retry.
-      const failed = runSched([{ id: 103, status: 'completed', conclusion: 'failure', head_sha: sha801, head_branch: 'v0.60.801.0' }]);
+      const failed = runSched([{ id: 103, event: 'workflow_dispatch', status: 'completed', conclusion: 'failure', head_sha: sha801, head_branch: 'v0.60.801.0' }]);
       expect(failed.dispatches).toBe('');
+
+      // Scheduled plan-only run on master HEAD matching v0.60.801.0 tree must NOT suppress dispatching the real soak.
+      const schedPlanOnly = runSched([{ id: 104, event: 'schedule', status: 'completed', conclusion: 'success', head_sha: sha801, head_branch: 'master' }]);
+      expect(schedPlanOnly.dispatches).toBe('workflow run production-soak.yml -R owner-example/repo-example --ref v0.60.801.0');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -674,8 +678,25 @@ describe('production soak cadence and sizing (GST-5050 / R148)', () => {
         return readFileSync(logFile, 'utf8').trim();
       };
 
+      // Important fragment folded via a 2-parent merge commit must also trigger immediate soak dispatch.
+      git('checkout', '-q', routineRelSha);
+      git('checkout', '-q', '-b', 'merge-base-rel');
+      mkdirSync(join(repo, 'changelog.d'), { recursive: true });
+      writeFileSync(join(repo, 'changelog.d/merge-sec.md'), '---\nimportant: data-loss\n---\n**Merge security fix.**\n');
+      git('add', 'changelog.d/merge-sec.md');
+      git('commit', '-q', '-m', 'Add important fragment before merge release');
+      git('checkout', '-q', '-b', 'rel-branch');
+      git('rm', '-q', 'changelog.d/merge-sec.md');
+      writeFileSync(join(repo, 'VERSION'), '0.60.803.0\n');
+      git('add', 'VERSION');
+      git('commit', '-q', '-m', 'Fold important fragment on release branch');
+      git('checkout', '-q', 'merge-base-rel');
+      git('merge', '--no-ff', '-q', '-m', 'Merge release v0.60.803.0', 'rel-branch');
+      const mergeImportantRelSha = git('rev-parse', 'HEAD');
+
       expect(runGate(routineRelSha, '0.60.801.0', [])).toBe('');
       expect(runGate(importantRelSha, '0.60.802.0', [])).toBe('workflow run production-soak.yml -R owner-example/repo-example --ref v0.60.802.0');
+      expect(runGate(mergeImportantRelSha, '0.60.803.0', [])).toBe('workflow run production-soak.yml -R owner-example/repo-example --ref v0.60.803.0');
       expect(runGate(routineRelSha, '0.60.801.0', [10], routinePrSha)).toBe('workflow run production-soak.yml -R owner-example/repo-example --ref v0.60.801.0');
     } finally {
       rmSync(dir, { recursive: true, force: true });

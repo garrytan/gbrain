@@ -407,13 +407,24 @@ describe('full CI on pull requests', () => {
       expect(activeE2e.status).toBe(0);
       expect(activeE2e.actions).toEqual(['workflow run test.yml -R acme-example/gbrain --ref feature', removal]);
 
-      // Diagnostic Test dispatch (full-suite skipped) must NOT prevent a real full Test dispatch.
+      // Diagnostic Test dispatch (completed or active without full-suite) must NOT prevent a real full Test dispatch.
       const diag = dispatch({
         testRuns: [{ id: 202, status: 'completed', conclusion: 'success', head_sha: sha }],
         jobs: { 202: [{ name: 'full-suite', conclusion: 'skipped' }] },
       });
       expect(diag.status).toBe(0);
       expect(diag.actions).toEqual([
+        'workflow run test.yml -R acme-example/gbrain --ref feature',
+        'workflow run e2e.yml -R acme-example/gbrain --ref feature',
+        removal,
+      ]);
+
+      const activeDiag = dispatch({
+        testRuns: [{ id: 203, status: 'in_progress', conclusion: null, head_sha: sha }],
+        jobs: { 203: [{ name: 'native-locks', conclusion: null }] },
+      });
+      expect(activeDiag.status).toBe(0);
+      expect(activeDiag.actions).toEqual([
         'workflow run test.yml -R acme-example/gbrain --ref feature',
         'workflow run e2e.yml -R acme-example/gbrain --ref feature',
         removal,

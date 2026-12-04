@@ -79,6 +79,14 @@ if [ "$FORCE" = "0" ] && [ -n "$REPO" ]; then
     while IFS=$'\t' read -r cand_id cand_status cand_conclusion cand_url; do
       [ -n "$cand_id" ] || continue
       if [ "$cand_status" != "completed" ]; then
+        if [ -n "$full_job" ]; then
+          if jobs_json="$(gh api --paginate "repos/$REPO/actions/runs/$cand_id/jobs?per_page=100" 2>/dev/null)"; then
+            active_ok="$(printf '%s' "$jobs_json" | jq -s --arg job "$full_job" '([.[].jobs[]?] | length == 0) or any(.[].jobs[]?; .name == $job and .conclusion != "skipped")')"
+            [ "$active_ok" = "true" ] || continue
+          else
+            continue
+          fi
+        fi
         RUN_ID="$cand_id"
         echo "ship-remote-tests: attaching to already-active $WORKFLOW run $RUN_ID ($cand_status) on ${HEAD_SHA:0:8}  $cand_url" >&2
         break

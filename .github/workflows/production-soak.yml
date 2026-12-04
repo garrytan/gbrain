@@ -49,7 +49,7 @@ permissions:
   actions: read  # the search speed gate reads the last release's soak artifact
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && 'schedule' || github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -133,7 +133,7 @@ jobs:
               warn=1
               break
             fi
-          done < <(printf '%s' "$runs_json" | jq -r '.workflow_runs[] | [(.id | tostring), (.status // ""), (.conclusion // ""), (.head_sha // ""), (.head_branch // "")] | @tsv')
+          done < <(printf '%s' "$runs_json" | jq -r '.workflow_runs[] | select(.event != "schedule") | [(.id | tostring), (.status // ""), (.conclusion // ""), (.head_sha // ""), (.head_branch // "")] | @tsv')
 
           if [ -n "$skip_reason" ]; then
             if [ "$warn" = "1" ]; then

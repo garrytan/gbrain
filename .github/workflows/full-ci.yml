@@ -68,13 +68,18 @@ jobs:
 
           # Check whether a workflow already has an active or passed full-profile workflow_dispatch run on HEAD_SHA.
           workflow_covered() {
-            local wf="$1" full_job="$2" runs_json run_id run_status run_conclusion jobs_json full_ok
+            local wf="$1" full_job="$2" runs_json run_id run_status run_conclusion jobs_json full_ok active_ok
             runs_json=$(gh api "repos/$REPO/actions/workflows/$wf/runs?head_sha=$HEAD_SHA&event=workflow_dispatch&per_page=20" 2>/dev/null) || return 1
             while IFS=$'\t' read -r run_id run_status run_conclusion; do
               [ -n "$run_id" ] || continue
               if [ "$run_status" != "completed" ]; then
-                echo "active:$run_id:$run_status"
-                return 0
+                jobs_json=$(gh api --paginate "repos/$REPO/actions/runs/$run_id/jobs?per_page=100" 2>/dev/null) || continue
+                active_ok=$(printf '%s' "$jobs_json" | jq -s --arg job "$full_job" '([.[].jobs[]?] | length == 0) or any(.[].jobs[]?; .name == $job and .conclusion != "skipped")')
+                if [ "$active_ok" = "true" ]; then
+                  echo "active:$run_id:$run_status"
+                  return 0
+                fi
+                continue
               fi
               if [ "$run_conclusion" = "success" ]; then
                 jobs_json=$(gh api --paginate "repos/$REPO/actions/runs/$run_id/jobs?per_page=100" 2>/dev/null) || continue
