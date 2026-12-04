@@ -111,6 +111,7 @@ function rawPeer(token: string): Promise<Peer> {
 
 type Outcome = { ok: true; value: unknown } | { ok: false; code: unknown; reason: unknown };
 let frameId = 0;
+let positionRead: (() => void) | null = null; // resolved by the owner's first read of the published position after it is armed
 /** Sends one whole operation of `claim` under request id `req` (`retry` marks a resend after a lost answer); returns the frame id. */
 function sendWhole(peer: Peer, req: string, name: string, params: Record<string, unknown>, claim: Claim | null, retry = false, extra: Record<string, unknown> = {}): number {
   const id = ++frameId;
@@ -160,7 +161,7 @@ describeAddon('a retried remote whole read and a member key\'s whole read over t
       },
       ownerIds: async () => new Set(['owner']),
       memberWire: () => true,
-    }, positions: async () => ({ sequence: 0, index: 0, exact: true }) } }); // a published position no test token reaches: a read that names a later one holds the preparation queue
+    }, positions: async () => { const seen = positionRead; positionRead = null; seen?.(); return { sequence: 0, index: 0, exact: true }; } } }); // a published position no test token reaches: a read that names a later one holds the preparation queue
     await owner.connect({ engine: 'rust', database_path: dir } as never);
     for (const m of [OWNER, MEMBER, OTHER]) await addMember(engineOf(), m);
     await setOwner(engineOf(), OWNER);
@@ -313,10 +314,12 @@ describeAddon('a retried remote whole read and a member key\'s whole read over t
     } finally { pauseA.restore(); }
   });
 
-  /** Holds the connection's preparation FIFO: a read that waits for a commit position no commit reaches, until its deadline or its cancel. Returns its frame id. */
-  const holdFifo = (peer: Peer): number => {
+  /** Holds the connection's preparation FIFO: a read that waits for a commit position no commit reaches, until its deadline or its cancel. Resolves with its frame id once the owner is waiting on it. */
+  const holdFifo = async (peer: Peer): Promise<number> => {
     const id = ++frameId;
+    const held = new Promise<void>(resolve => { positionRead = resolve; });
     peer.send({ t: 'call', id, member: 'getPage', args: encodeValue(['notes/dana-race']), min_position: 'cp1:99999.0', deadline_at: Date.now() + 25_000 });
+    await held;
     return id;
   };
   /** Two ordinary whole reads after the cancel of the holder: the frames that arrive before the second one's answer are every answer that was sent. */
@@ -336,7 +339,7 @@ describeAddon('a retried remote whole read and a member key\'s whole read over t
       const p = await rawPeer(OWNER_TOKEN);
       const originalA = sendWhole(p, Bun.randomUUIDv7(), 'get_write_request', { request_id: RECEIPT(6) }, people.danaCancel.claim);
       await pauseA.reached;
-      const holder = holdFifo(p);
+      const holder = await holdFifo(p);
       sendWhole(p, Bun.randomUUIDv7(), 'get_write_request', { request_id: RECEIPT(7) }, people.danaDup.claim, false, { id: originalA });
       const duplicate = await p.next(); // arrival check: the answer does not wait behind the held queue (a hang fails at the peer's 8 s bound)
       pauseA.release();
@@ -355,7 +358,7 @@ describeAddon('a retried remote whole read and a member key\'s whole read over t
     pauseC.release(); // only counts the runs: a cancelled frame must make none
     try {
       const p = await rawPeer(OWNER_TOKEN);
-      const holder = holdFifo(p);
+      const holder = await holdFifo(p);
       const queuedId = sendWhole(p, Bun.randomUUIDv7(), 'get_write_request', { request_id: RECEIPT(7) }, people.danaDup.claim);
       p.send({ t: 'cancel', id: queuedId });
       p.send({ t: 'cancel', id: holder });
