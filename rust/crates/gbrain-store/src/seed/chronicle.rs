@@ -3,7 +3,7 @@
 //! seeded refuses `source_not_found` or `page_not_found`. `chronicle_judge_reservations` is not seeded: the judge's
 //! 24-hour cap restarts at zero on a seeded store (rust/docs/store/seed.md).
 
-use super::decode::{Row, has_null_element};
+use super::decode::{NullElement, Row, null_element};
 use super::{Column::Kept, Losses, Outcome, Relation};
 use crate::chronicle_ledger::{SeededLedgerRow, seed_ledger_row};
 use crate::error::{Result, StoreError};
@@ -65,17 +65,28 @@ fn iso_text(row: &Row, col: &str) -> Result<Option<String>> {
 /// The named refusal of a ledger row whose array column holds a NULL element. Postgres allows the
 /// element; no gbrain writer makes one, and the store cannot keep it (dropping it would let a spend
 /// update pass where Postgres's NULL comparison blocks it). The message names the table, the column
-/// and the row's page key so the owner can fix that row and rerun the seed.
+/// and the row's whole primary key (source_id, page_id, content_hash, extractor_version), so the owner
+/// can fix that one revision and rerun the seed; a multidimensional or explicitly bounded array is
+/// marked, since `array_remove` cannot fix it.
 fn refuse_null_elements(row: &Row) -> Result<()> {
     for col in ["cost_attempts", "event_slugs", "event_hashes"] {
-        if row.value(col).is_some_and(has_null_element) {
-            return Err(StoreError::invalid(format!(
-                "{NULL_ELEMENT_REFUSAL}: {}.{col} of source_id {:?}, page_id {}",
-                row.relation,
-                row.value("source_id").unwrap_or(""),
-                row.value("page_id").unwrap_or("NULL"),
-            )));
+        let shape = row.value(col).map_or(NullElement::None, null_element);
+        if shape == NullElement::None {
+            continue;
         }
+        return Err(StoreError::invalid(format!(
+            "{NULL_ELEMENT_REFUSAL}: {}.{col} of source_id {:?}, page_id {}, content_hash {:?}, extractor_version {}{}",
+            row.relation,
+            row.value("source_id").unwrap_or(""),
+            row.value("page_id").unwrap_or("NULL"),
+            row.value("content_hash").unwrap_or(""),
+            row.value("extractor_version").unwrap_or("NULL"),
+            if shape == NullElement::Shaped {
+                " (a multidimensional or explicitly bounded array: edit the row by hand)"
+            } else {
+                ""
+            },
+        )));
     }
     Ok(())
 }
