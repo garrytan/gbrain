@@ -10,6 +10,29 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.804.0] - 2026-12-04
+
+**Pull requests that delete a large share of `CHANGELOG.md` or markdown documentation now fail CI unless the `allow-large-doc-deletion` label is applied.**
+
+**Add a CI job that runs the README quick start in a clean keyless HOME and asserts a cited search hit and a typed graph edge.**
+
+**Prevent silent fact expiration on multi-fence pages and batch withdrawal discovery for facts fences larger than 16,384 rows.**
+
+<!-- behavior-change: split_fence_chunked_withdrawal_and_single_fence_guard_11003 -->
+
+### Added
+- A GitHub Actions workflow (`.github/workflows/doc-deletion-guard.yml`) running `scripts/ci-doc-deletion-guard.ts` on every pull request into `master` using free `ubuntu-latest` runners. It checks `CHANGELOG.md`, root `*.md` files, and `docs/**/*.md` via rename-aware `git diff --numstat -M` so pure `git mv` renames pass while accidental truncations and bulk doc deletions fail with actionable counts and fix steps unless waived with `allow-large-doc-deletion`.
+
+- Add `.github/workflows/readme-quickstart.yml` on `ubuntu-latest` to run the self-hosted quick-start commands from `README.md` on pull requests and master pushes without any API keys.
+- Add `scripts/ci-readme-quickstart.ts` to parse the primary self-hosted commands and example Markdown note directly from `README.md`, execute them in an isolated temporary `HOME`, and fail if any step exits non-zero, if search returns no cited hit from imported notes, or if backlinks return no typed graph edge.
+- Add `test/scripts/ci-readme-quickstart.test.ts` covering README extraction, keyless environment isolation, and fail-closed assertion behavior.
+
+### Fixed
+- Guarded inline and segmented facts-fence readers, `extract_facts`, `readFenceBlocks`, `publishFenceGeneration`, unmanaged fence writes, unfenced adoption, duplicate-fact repair, and single-section fence editors against repeated facts-fence markers outside code so a stored second facts fence never causes silent fact expiration or uncaught rewrite failures, held repeated takes-fence markers the same way in `readFenceBlocks` and `publishFenceGeneration` so `extract_takes` never silently retires rows on a page with repeated takes fences, bumped `SEGMENT_PIPELINE_VERSIONS.fences` to version 3 to re-derive marker counts across runs, and fixed body-plus-timeline splits whose timeline begin marker shares its line with prose so timeline facts hold under `FACTS_FENCE_BELOW_SENTINEL` instead of expiring.
+- Updated remote hidden-row preservation (`hiddenFenceRows`, `mergeHiddenFactRows`, streamed upload checks) and `reconcile-prepare` private-fact preservation to read across legacy multi-fence blocks with cross-section row-number allocation or refuse unambiguously rather than dropping or downgrading private rows from a second fence. On such a page a remote write or reconcile now refuses a world restatement of a private row at the same row number and claim, keeps a struck or edited private row from coming back as an active copy, keeps a consolidated file at one row per claim, keeps identical private rows stored under two row numbers, and refuses to renumber a row that a `superseded by #N` cell points at.
+- Reconcile refuses a world facts row that copies a private claim or context from the page's other section, a remote streamed replace over 24 MiB refuses when a world facts row of the page is stored private, an unmanaged fence write appends to a `memory/unattributed` fence that carries an `entity` column instead of aborting, and a quoted mention of both facts markers in a timeline no longer holds body fence edits under `FACTS_FENCE_BELOW_SENTINEL`.
+- Replaced the contradictory `split_fence_rows` refusal in `discoverWithdrawalTargets` (and batched `withdrawalDates`, `ambiguousFenceMatchesWithdrawal`, and `purgedFenceRows`) with bounded batches of at most `WITHDRAWAL_LIMITS.matchRows` (16,384 rows) and `WITHDRAWAL_LIMITS.matchBytes` (8 MiB of exact UTF-8 JSON) per lookup, subject to the 10 s scan budget and the 24 MiB single-fence read bound, let `prepareCanonicalProjections` read already-materialized segmented bodies directly so 8 to 24 MiB single fences stay editable, and updated `fenceTooLargeError`, `blockTooLargeError`, and `docs/guides/concurrent-writes.md` to advise moving older facts onto a separate page rather than splitting fences on the same page.
+
 ## [0.60.803.0] - 2026-12-04
 
 **Generate CI-guarded CLI and MCP starter tool references and sync `docs/INSTALL.md` surface counts and keyless commands.**
