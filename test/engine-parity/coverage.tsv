@@ -147,7 +147,7 @@ scanTextColumns	lifecycle	yes	18	no	yes	yes	serves
 pauseManagedPersistence	lifecycle	yes	2	no	yes	yes	serves
 restoreManagedPersistence	lifecycle	no	0	no	-	-	-
 withManagedPersistencePaused	lifecycle	yes	10	no	yes	yes	serves
-getPage	pages	yes	333	yes	yes	yes	serves
+getPage	pages	yes	334	yes	yes	yes	serves
 readPageSnapshot	pages	yes	155	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	12	no	yes	yes	serves
 lockPageKeys	pages	yes	17	no	yes	yes	serves
@@ -179,7 +179,7 @@ listAllSources	pages	yes	27	no	yes	yes	serves
 updateSourceConfig	pages	yes	29	no	yes	yes	serves
 renameSource	pages	yes	1	no	yes	yes	serves
 readFederationExposedPages	pages	yes	2	no	yes	yes	serves
-getSource	pages	yes	49	no	yes	yes	serves
+getSource	pages	yes	50	no	yes	yes	serves
 listSourceLocalPaths	pages	yes	2	no	yes	yes	serves
 listActiveSourceConfigs	pages	yes	1	no	yes	yes	serves
 countRepoBoundSources	pages	yes	2	no	yes	yes	serves
@@ -189,7 +189,7 @@ listSourcePathRows	pages	yes	2	no	yes	yes	serves
 readPlainSyncSource	pages	yes	3	no	yes	yes	serves
 readOwnerOnlySourcesPresent	pages	yes	1	no	yes	yes	serves
 readOwnerOnlySourceConfig	pages	yes	1	no	yes	yes	serves
-listSourceRoutingRows	pages	yes	2	no	yes	yes	serves
+listSourceRoutingRows	pages	yes	4	no	yes	yes	serves
 countDefaultSourceSplit	pages	yes	1	no	yes	yes	serves
 listImportOriginDirs	pages	yes	4	no	yes	yes	serves
 sampleImportedDirSlugs	pages	yes	3	no	yes	yes	serves
@@ -199,7 +199,7 @@ listSourceIds	pages	yes	3	no	yes	yes	serves
 readSoleSourceId	pages	yes	1	no	yes	yes	serves
 readFirstSourceId	pages	yes	1	no	yes	yes	serves
 lockAllSourceRows	pages	yes	1	no	yes	yes	serves
-readSourceRow	pages	yes	13	no	yes	yes	serves
+readSourceRow	pages	yes	14	no	yes	yes	serves
 lockSourceRow	pages	yes	8	no	yes	yes	serves
 lockSourceForUpdate	pages	yes	4	no	yes	yes	serves
 advanceSourceCommit	pages	yes	8	no	yes	yes	serves
@@ -506,7 +506,7 @@ listEventProjectionRows	timeline	yes	3	no	yes	yes	serves
 readEventProjectionId	timeline	yes	1	no	yes	yes	serves
 deleteEventProjections	timeline	yes	3	no	yes	yes	serves
 restoreEventProjection	timeline	yes	2	no	yes	yes	serves
-mergeOntologyFact	ontology	yes	29	no	yes	yes	serves
+mergeOntologyFact	ontology	yes	30	no	yes	yes	serves
 getOntology	ontology	yes	12	no	yes	yes	serves
 discoverOntologyDimensions	ontology	yes	2	no	yes	yes	serves
 findOntologyConflicts	ontology	yes	7	no	yes	yes	serves
@@ -686,10 +686,10 @@ hasActiveFactText	facts	yes	2	no	yes	yes	serves
 readFactTrustTier	facts	yes	2	no	yes	yes	serves
 listFenceFactRowNums	facts	yes	2	no	yes	yes	serves
 readLiveFactRowTier	facts	yes	1	no	yes	yes	serves
-insertFact	facts	yes	204	yes	yes	yes	serves
-insertFacts	facts	yes	353	no	yes	yes	serves
+insertFact	facts	yes	208	yes	yes	yes	serves
+insertFacts	facts	yes	355	no	yes	yes	serves
 deleteFactsForPage	facts	yes	8	no	yes	yes	serves
-expireFact	facts	yes	102	no	yes	yes	serves
+expireFact	facts	yes	103	no	yes	yes	serves
 listFactsByEntity	facts	yes	74	yes	yes	yes	serves
 listFactsSince	facts	yes	61	yes	yes	yes	serves
 listFactsKeyset	facts	yes	12	no	yes	yes	serves
@@ -772,7 +772,7 @@ installSegmentedVectors	segmented_body	yes	2	no	yes	yes	serves
 listLiveEmbedSegments	segmented_body	yes	1	no	yes	yes	serves
 listSegmentChunkRows	segmented_body	yes	1	no	yes	yes	serves
 listInlineVersionTexts	versions	yes	2	no	yes	yes	serves
-createVersion	versions	yes	105	no	yes	yes	serves
+createVersion	versions	yes	106	no	yes	yes	serves
 getVersions	versions	yes	45	no	yes	yes	serves
 readLatestVersionId	versions	yes	1	no	yes	yes	serves
 readLatestVersionIdAtTier	versions	yes	1	no	yes	yes	serves
@@ -812,8 +812,8 @@ replaceDerivedAliases	sync_aliases	yes	19	no	yes	yes	serves
 refreshPageBody	sync_aliases	yes	2	no	yes	yes	serves
 updatePageContextualRetrievalState	sync_aliases	yes	4	no	yes	yes	serves
 migrateFactsToCanonical	sync_aliases	yes	2	no	yes	yes	serves
-getConfig	config	yes	66	no	yes	yes	serves
-setConfig	config	yes	111	no	yes	yes	serves
+getConfig	config	yes	67	no	yes	yes	serves
+setConfig	config	yes	112	no	yes	yes	serves
 unsetConfig	config	yes	4	no	yes	yes	serves
 listConfigKeys	config	yes	7	no	yes	yes	serves
 getAllConfig	config	yes	2	no	yes	yes	serves
@@ -942,9 +942,9 @@ listRestorableGenerationRows	persistence_journal	yes	3	no	yes	yes	serves
 listHeldGenerationRows	persistence_journal	yes	5	no	yes	yes	serves
 readHeldGenerationProposal	persistence_journal	yes	1	no	yes	yes	serves
 listGenerationSourceIncarnations	persistence_journal	yes	2	no	yes	yes	serves
-listRecordedFenceItemKeys	persistence_journal	yes	2	no	yes	yes	serves
-hasBodylessPageVersion	persistence_journal	yes	1	no	yes	yes	serves
-listFenceVersionBodies	persistence_journal	yes	1	no	yes	yes	serves
+listRecordedFenceItemKeys	persistence_journal	yes	3	no	yes	yes	serves
+hasBodylessPageVersion	persistence_journal	yes	2	no	yes	yes	serves
+listFenceVersionBodies	persistence_journal	yes	2	no	yes	yes	serves
 moveKeptFactRows	persistence_journal	yes	1	no	yes	yes	serves
 readGenerationFenceBlocks	persistence_journal	yes	3	no	yes	yes	serves
 listOwnedGenerationItems	persistence_journal	yes	2	no	yes	yes	serves
@@ -1559,9 +1559,9 @@ listOwnLinkIds	facts_cycle_sites	yes	1	no	yes	yes	serves
 listActiveFactIdsOfPage	facts_cycle_sites	yes	2	no	yes	yes	serves
 listFactIdsStillOnPage	facts_cycle_sites	yes	1	no	yes	yes	serves
 listLinkIdsOnPage	facts_cycle_sites	yes	1	no	yes	yes	serves
-readPageFileOrigin	facts_cycle_sites	yes	3	no	yes	yes	serves
-listFenceRowClaims	facts_cycle_sites	yes	1	no	yes	yes	serves
-adoptFactIntoFence	facts_cycle_sites	yes	2	no	yes	yes	serves
+readPageFileOrigin	facts_cycle_sites	yes	5	no	yes	yes	serves
+listFenceRowClaims	facts_cycle_sites	yes	5	no	yes	yes	serves
+adoptFactIntoFence	facts_cycle_sites	yes	3	no	yes	yes	serves
 listFenceRowSupersession	facts_cycle_sites	yes	1	no	yes	yes	serves
 setFactSupersededBy	facts_cycle_sites	yes	2	no	yes	yes	serves
 listHeldWideningFactIds	facts_cycle_sites	yes	1	no	yes	yes	serves
@@ -1578,7 +1578,7 @@ listHeldFactRows	facts_cycle_sites	yes	3	no	yes	yes	serves
 listFencedFactsOfMissingPages	facts_cycle_sites	yes	2	no	yes	yes	serves
 readFenceRowNumHint	facts_cycle_sites	yes	1	no	yes	yes	serves
 readSourceCheckoutPath	facts_cycle_sites	yes	1	no	yes	yes	serves
-readLiveStoredBody	facts_cycle_sites	yes	1	no	yes	yes	serves
+readLiveStoredBody	facts_cycle_sites	yes	2	no	yes	yes	serves
 listPageStates	facts_cycle_sites	yes	1	no	yes	yes	serves
 countSegmentedVersionsOfPage	facts_cycle_sites	yes	1	no	yes	yes	serves
 insertReasonPurgeTombstones	facts_purge	yes	4	no	yes	yes	serves
@@ -1608,9 +1608,9 @@ countRelinkCandidates	facts_purge	yes	1	no	yes	yes	serves
 listSimilarActiveFacts	facts_purge	yes	5	no	yes	yes	serves
 findActiveSingleFact	facts_purge	yes	9	no	yes	yes	serves
 listSingleFactMetadata	facts_purge	yes	4	no	yes	yes	serves
-countUnfencedFactGroups	facts_purge	yes	1	no	yes	yes	serves
-listUnfencedFactRows	facts_purge	yes	2	no	yes	yes	serves
-listHeldFenceFactRows	facts_purge	yes	1	no	yes	yes	serves
+countUnfencedFactGroups	facts_purge	yes	3	no	yes	yes	serves
+listUnfencedFactRows	facts_purge	yes	10	no	yes	yes	serves
+listHeldFenceFactRows	facts_purge	yes	2	no	yes	yes	serves
 listWithdrawalSlugs	facts_purge	yes	5	no	yes	yes	serves
 expireFactsByWithdrawal	facts_purge	yes	9	no	yes	yes	serves
 insertFactPurge	facts_purge	yes	31	no	yes	yes	serves

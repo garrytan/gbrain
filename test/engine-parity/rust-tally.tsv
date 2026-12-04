@@ -517,6 +517,7 @@ test/engine-parity/twin-merge-rows.test.ts	3	0
 test/engine-parity/two-pass-symbol-order.test.ts	3	0
 test/engine-parity/typed-config-reads.test.ts	3	0
 test/engine-parity/unbound-claim.test.ts	3	0
+test/engine-parity/unfenced-facts.test.ts	9	0
 test/engine-parity/unowned-refusal-sites.test.ts	4	0
 test/engine-parity/unrestricted-caller-reads.test.ts	2	0
 test/engine-parity/unrestricted-fact-list-reads.test.ts	2	0
