@@ -79,6 +79,8 @@ export const ADMIN_DDL_TIMEOUT_MS = 120_000;
 export const STORE_CLOSE_FAILED = 'store_close_failed';
 /** The error a database setup statement throws past ADMIN_DDL_TIMEOUT_MS; the engine's run stops on it, since every restore would wait the same. */
 export const ADMIN_DDL_TIMEOUT = 'admin_ddl_timeout';
+/** The error a gbrain call throws when it runs past CALL_TIMEOUT_MS and is killed; that engine's checks stop on it. */
+export const CLI_TIMEOUT = 'cli_timeout';
 /** How LongMemEval session pages are named. Part of the baseline key: a baseline taken with other names is not compared. */
 export const PAGE_NAMES = 'hashed-v1';
 /** SHA-256 of longmemeval_s_cleaned.json, the file every published LongMemEval-S run in gbrain-evals used. */
@@ -187,20 +189,35 @@ function childEnv(home: string, o: Options, rust: boolean, pgPassword?: string):
   };
 }
 
-function runCli(env: Record<string, string>, cwd: string, args: string[], signal?: AbortSignal): Promise<Run> {
+/**
+ * Runs one child process. A cancel (signal) kills it and resolves with its output, as a refusal. A child still running
+ * after timeoutMs is killed and this rejects with `cli_timeout: ...`, so the caller can never read a killed call as an
+ * answer: main records it as the error that stopped that engine, and the other engines and the report still run.
+ */
+export function spawnBounded(argv: string[], label: string, o: { env: Record<string, string>; cwd: string; signal?: AbortSignal; timeoutMs: number }): Promise<Run> {
   const t0 = performance.now();
-  signal?.throwIfAborted();
-  return new Promise(res => {
-    const p = spawn(process.execPath, [CLI, ...args], { cwd, env, stdio: ['ignore', 'pipe', 'pipe'] });
+  o.signal?.throwIfAborted();
+  return new Promise((res, rej) => {
+    const p = spawn(argv[0]!, argv.slice(1), { cwd: o.cwd, env: o.env, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
+    let timedOut = false;
     p.stdout.on('data', d => { stdout += d; });
     p.stderr.on('data', d => { stderr += d; });
     const kill = () => p.kill('SIGKILL');
-    const timer = setTimeout(kill, CALL_TIMEOUT_MS);
-    signal?.addEventListener('abort', kill, { once: true });
-    p.on('close', code => { clearTimeout(timer); signal?.removeEventListener('abort', kill); res({ stdout, stderr, code: code ?? -1, ms: performance.now() - t0 }); });
+    const timer = setTimeout(() => { timedOut = true; kill(); }, o.timeoutMs);
+    o.signal?.addEventListener('abort', kill, { once: true });
+    p.on('close', code => {
+      clearTimeout(timer);
+      o.signal?.removeEventListener('abort', kill);
+      if (timedOut) rej(new Error(`${CLI_TIMEOUT}: ${label} ran over ${o.timeoutMs / 1000} s and was killed`));
+      else res({ stdout, stderr, code: code ?? -1, ms: performance.now() - t0 });
+    });
   });
+}
+
+function runCli(env: Record<string, string>, cwd: string, args: string[], signal?: AbortSignal): Promise<Run> {
+  return spawnBounded([process.execPath, CLI, ...args], `gbrain ${args[0] === 'call' ? `call ${args[1]}` : args[0]}`, { env, cwd, signal, timeoutMs: CALL_TIMEOUT_MS });
 }
 
 function parseJson(text: string): unknown {
@@ -230,8 +247,6 @@ export interface Brain {
   /** The init command that made the brain. */
   init_path: string;
   init: Step;
-  /** Set when the first init refused and the arm fell back to the engine's default init (see initBrain). */
-  init_note?: string;
   managed_storage?: ManagedStorage;
   /** No embedding model: import runs with --no-embed (as gbrain asks) and only the keyword arm runs. */
   keyless?: boolean;
@@ -252,6 +267,27 @@ export function databaseUrlFor(serverUrl: string, database: string): { url: stri
   return { url: u.toString(), password };
 }
 
+/**
+ * How a fresh Rust brain is made today. gbrain has no `init --rust`: a config.json with `"engine": "rust"` and an
+ * absolute `database_path` selects the engine (a hand edit, docs/reference/engines-internals.md "The Rust engine shell"),
+ * and `gbrain init` then keeps that brain and reports `engine: "rust"`. The store is created on the first open.
+ */
+export function rustInitPlan(home: string): { config: Record<string, unknown>; args: string[]; init_path: string } {
+  return {
+    config: { engine: 'rust', database_path: join(home, '.gbrain', 'brain.rust'), embedding_model: EMBED_MODEL, embedding_dimensions: EMBED_DIMS },
+    args: ['init', '--non-interactive', '--json'],
+    init_path: 'config.json with engine "rust", then gbrain init',
+  };
+}
+
+/** The init refusal when `gbrain init` did not keep the hand-written Rust config (another engine, a rewritten config). */
+export function rustInitProblem(stdout: string, config: Record<string, unknown> | null, want: Record<string, unknown>): string | null {
+  const body = parseJson(stdout.trim()) as { engine?: string } | undefined;
+  if (body?.engine !== 'rust') return `gbrain init reported engine ${JSON.stringify(body?.engine ?? null)}, not "rust"`;
+  if (config?.engine !== 'rust' || config.database_path !== want.database_path) return 'gbrain init rewrote the Rust config';
+  return null;
+}
+
 async function initBrain(kind: EngineKind, o: Options, work: string, admin: SQL | null, tag: string): Promise<Brain> {
   const home = join(work, kind, 'home');
   mkdirSync(home, { recursive: true });
@@ -267,19 +303,18 @@ async function initBrain(kind: EngineKind, o: Options, work: string, admin: SQL 
     brain.init_path = 'gbrain init --url <fresh database>';
     r = await runCli(env, work, ['init', '--url', pg.url, ...common]);
   } else if (kind === 'rust') {
-    brain.init_path = 'gbrain init --rust';
-    r = await runCli(env, work, ['init', '--rust', ...common]);
+    const plan = rustInitPlan(home);
+    brain.init_path = plan.init_path;
+    mkdirSync(join(home, '.gbrain'), { recursive: true, mode: 0o700 });
+    writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify(plan.config, null, 2) + '\n', { mode: 0o600 });
+    r = await runCli(env, work, plan.args);
+    if (r.code === 0) {
+      const kept = existsSync(join(home, '.gbrain', 'config.json')) ? JSON.parse(readFileSync(join(home, '.gbrain', 'config.json'), 'utf8')) : null;
+      const problem = rustInitProblem(r.stdout, kept, plan.config);
+      if (problem) { brain.init = { status: 'fail', detail: problem }; return brain; }
+    }
   } else {
     r = await runCli(env, work, ['init', '--pglite', ...common]);
-  }
-  if (r.code !== 0 && kind === 'rust' && /embedding_width_mismatch/.test(errorText(r))) {
-    // The Rust store can fix its vector width before init applies the model. Keep that refusal in the report and
-    // fall back to the plain `gbrain init --rust` (no embedding model), so import, verbs and keyword search still run.
-    brain.init_note = `gbrain init --rust --embedding-model ${EMBED_MODEL} refused: ${errorText(r)}`;
-    rmSync(home, { recursive: true, force: true });
-    mkdirSync(home, { recursive: true });
-    brain.init_path = 'gbrain init --rust (no embedding model; the embedding init refused)';
-    r = await runCli(env, work, ['init', '--rust', '--non-interactive', '--json']);
   }
   if (r.code !== 0) {
     brain.init = { status: isRefusal(r) ? 'refuse' : 'fail', detail: errorText(r) };
@@ -362,7 +397,14 @@ async function mcpClient(b: Brain, work: string): Promise<ConformanceClient & { 
       return tools.map(t => ({ name: t.name, description: t.description }));
     },
     async callTool(name, args) {
-      const res = (await client.callTool({ name, arguments: args }, undefined, { timeout: CALL_TIMEOUT_MS })) as { isError?: boolean; content?: Array<{ text?: string }> };
+      let res: { isError?: boolean; content?: Array<{ text?: string }> };
+      try {
+        res = (await client.callTool({ name, arguments: args }, undefined, { timeout: CALL_TIMEOUT_MS })) as typeof res;
+      } catch (e) {
+        // The SDK's request timeout: the `gbrain serve` child did not answer within the same bound a CLI call has.
+        if (/request timed out/i.test(e instanceof Error ? e.message : String(e))) throw new Error(`${CLI_TIMEOUT}: MCP ${name} ran over ${CALL_TIMEOUT_MS / 1000} s`);
+        throw e;
+      }
       const first = res.content?.[0];
       return { isError: !!res.isError, text: typeof first?.text === 'string' ? first.text : '' };
     },
@@ -398,17 +440,40 @@ export function classifyCases(results: Array<{ name: string; verb: string; statu
 
 export interface SurfaceResult { cases: CaseRow[]; seeded: boolean; error?: string; ms: number }
 
+/**
+ * Wraps a conformance client so a call past its timeout stops the whole surface. runConformance catches each call's
+ * error and goes on, which would let ~30 more calls wait their full timeout and then report the rest as refusals.
+ * After the first `cli_timeout` every later call throws it at once, and `timedOut()` returns it for the caller to rethrow.
+ */
+export function stopOnTimeout(inner: ConformanceClient): ConformanceClient & { timedOut(): Error | null } {
+  let stop: Error | null = null;
+  const guard = async <T>(call: () => Promise<T>): Promise<T> => {
+    if (stop) throw stop;
+    try { return await call(); } catch (e) {
+      if (e instanceof Error && e.message.startsWith(CLI_TIMEOUT)) stop ??= e;
+      throw e;
+    }
+  };
+  return {
+    listTools: () => guard(() => inner.listTools()),
+    callTool: (name, args) => guard(() => inner.callTool(name, args)),
+    timedOut: () => stop,
+  };
+}
+
 async function conformance(b: Brain, work: string, surface: 'cli' | 'mcp'): Promise<SurfaceResult> {
   const t0 = performance.now();
   let inner: (ConformanceClient & { close(): Promise<void> }) | null = null;
+  let guarded: ReturnType<typeof stopOnTimeout> | null = null;
   try {
     inner = surface === 'cli' ? cliClient(b, work) : await mcpClient(b, work);
+    guarded = stopOnTimeout(inner);
     const calls: CallRecord[] = [];
     const recorded: ConformanceClient = {
-      listTools: () => inner!.listTools(),
+      listTools: () => guarded!.listTools(),
       async callTool(name, args) {
         try {
-          const res = await inner!.callTool(name, args);
+          const res = await guarded!.callTool(name, args);
           calls.push({ name, isError: !!res.isError, text: res.text });
           return res;
         } catch (e) {
@@ -419,6 +484,8 @@ async function conformance(b: Brain, work: string, surface: 'cli' | 'mcp'): Prom
     };
     // synthesize: true runs the two synthesize cases; keyless, they pass only through the `unavailable` refusal.
     const report = await runConformance(recorded, { marker: `pregate-${surface}`, synthesize: true });
+    const timedOut = guarded.timedOut();
+    if (timedOut) throw timedOut;
     const seed = calls[0]?.name === 'put_page' ? calls[0] : null;
     return {
       cases: classifyCases(report.results, seed ? calls.slice(1) : calls, surface),
@@ -426,6 +493,8 @@ async function conformance(b: Brain, work: string, surface: 'cli' | 'mcp'): Prom
       ms: performance.now() - t0,
     };
   } catch (e) {
+    // A call past its timeout stops this engine's checks (main records it); any other error is this surface's alone.
+    if (e instanceof Error && e.message.startsWith(CLI_TIMEOUT)) throw e;
     return { cases: [], seeded: false, error: e instanceof Error ? e.message : String(e), ms: performance.now() - t0 };
   } finally {
     await inner?.close();
@@ -549,13 +618,15 @@ export interface LmeResult { questions: number; scored: number; errors: number; 
  * Which search a keyword or hybrid call actually ran, from hybridSearch's meta. A hybrid call whose vector arm did not
  * run (no query embedding, a failed or timed-out vector arm) ran as keyword search; any other stage that lost recall
  * marks the arm degraded. The keyword arm opts out of embedding on purpose, so its `embed_unavailable` stamp is expected.
+ * A search whose keyword arm found nothing (`keyword_zero`) is whole: it scores 0 and counts in the mean.
  * No meta at all is degraded too: the run cannot show which search ran.
  */
 export function armOutcome(arm: Arm, meta: Pick<HybridSearchMeta, 'vector_enabled' | 'degraded'> | null, pool?: Pick<VectorPoolMeta, 'incomplete' | 'reason'> | null): { mode_ran: Arm | 'unknown'; degraded: string[] } {
   // The vector arm calls searchVector directly; a candidate scan that stopped before it proved the top results whole is degraded.
   if (arm === 'vector') return { mode_ran: 'vector', degraded: pool?.incomplete ? [`vector_pool:${pool.reason ?? 'incomplete'}`] : [] };
   if (!meta) return { mode_ran: 'unknown', degraded: ['no_search_meta'] };
-  const lost = (meta.degraded ?? []).filter(affectsRecall).map(d => d.reason ? `${d.stage}:${d.reason}` : d.stage);
+  // keyword_zero is the keyword arm finding nothing: a true answer that scores 0, not a fallback to leave out.
+  const lost = (meta.degraded ?? []).filter(d => affectsRecall(d) && d.stage !== 'keyword_zero').map(d => d.reason ? `${d.stage}:${d.reason}` : d.stage);
   if (arm === 'keyword') return { mode_ran: 'keyword', degraded: lost.filter(d => !d.startsWith('embed_unavailable')) };
   const vectorLost = !meta.vector_enabled || lost.some(d => /^(vector_arm_failed|embed_timeout|embed_unavailable)/.test(d));
   return vectorLost ? { mode_ran: 'keyword', degraded: lost.length ? lost : ['vector_arm_not_run'] } : { mode_ran: 'hybrid', degraded: lost };
@@ -600,10 +671,11 @@ export async function cleanup(what: string, step: () => Promise<unknown>, ms = C
   try { await withTimeout(Promise.resolve().then(step), ms, what); return null; } catch (e) { return `${what}: ${e instanceof Error ? e.message : String(e)}`.slice(0, 300); }
 }
 
-/** Why a question's error stops its engine's run: a store that may still be open, or database setup that timed out. */
+/** Why a question's error stops its engine's run: a store that may still be open, database setup or a gbrain call that timed out. */
 function stopCause(msg: string): string | undefined {
   if (msg.startsWith(STORE_CLOSE_FAILED)) return `its store did not close (${msg.slice(0, 300)}), so no restore runs over it`;
   if (msg.startsWith(ADMIN_DDL_TIMEOUT)) return `its database setup timed out (${msg.slice(0, 300)}), and every later restore would wait the same`;
+  if (msg.startsWith(CLI_TIMEOUT)) return `a gbrain call timed out (${msg.slice(0, 300)})`;
   return undefined;
 }
 
@@ -960,7 +1032,6 @@ export interface EngineReport {
   error?: string;
   init_path?: string;
   init?: Step;
-  init_note?: string;
   managed_storage?: ManagedStorage;
   import_smoke?: ImportSmoke;
   verbs?: { cli: SurfaceResult; mcp: SurfaceResult };
@@ -968,21 +1039,61 @@ export interface EngineReport {
   ms: number;
 }
 
+/**
+ * Runs each engine's checks in order. An error (a gbrain call past its timeout, a database statement past its bound)
+ * stops that engine only: it is recorded as the engine's `error`, and the next engine and the report still run.
+ */
+export async function checkEngines(kinds: readonly EngineKind[], check: (rep: EngineReport) => Promise<void>, log: (s: string) => void = () => {}): Promise<EngineReport[]> {
+  const engines: EngineReport[] = [];
+  for (const kind of kinds) {
+    const te = performance.now();
+    const rep: EngineReport = { engine: kind, ran: false, ms: 0 };
+    engines.push(rep);
+    try {
+      await check(rep);
+    } catch (e) {
+      rep.error = (e instanceof Error ? e.message : String(e)).slice(0, 500);
+      log(`${kind}: error: ${rep.error}`);
+    }
+    rep.ms = performance.now() - te;
+    log(`${kind}: done in ${(rep.ms / 1000).toFixed(0)} s`);
+  }
+  return engines;
+}
+
+export type RustStatus = { status: 'pass' | 'fail' | 'not_requested'; detail: string };
+
+/**
+ * Whether the Rust engine was really checked. It passes only when it ran, its init passed and no error stopped it, so
+ * a Rust arm that never got a brain can not read as a quiet pass. The workflow's last step fails unless this is `pass`.
+ */
+export function rustStatus(engines: readonly EngineReport[]): RustStatus {
+  const e = engines.find(x => x.engine === 'rust');
+  if (!e) return { status: 'not_requested', detail: 'the rust engine was not in --engines' };
+  if (!e.ran) return { status: 'fail', detail: `not run: ${e.not_run_reason ?? e.error ?? 'unknown reason'}` };
+  if (e.init?.status !== 'pass') return { status: 'fail', detail: `${e.init?.status === 'refuse' ? 'not supported: init refused' : 'init failed'} (${e.init_path}): ${e.init?.detail ?? ''}` };
+  if (e.error) return { status: 'fail', detail: `stopped: ${e.error}` };
+  return { status: 'pass', detail: `init passed (${e.init_path})` };
+}
+
 const fmt = (n: number | null | undefined) => (n === null || n === undefined || !Number.isFinite(n) ? 'n/a' : n.toFixed(3));
 const fmtDelta = (n: number | null) => (n === null ? 'no baseline' : (n >= 0 ? '+' : '') + n.toFixed(3));
 const cell = (s: string) => s.replace(/\|/g, '\\|').replace(/\n/g, ' ').slice(0, 300);
 
-export function renderMarkdown(r: { started_at: string; gbrain: Record<string, unknown>; addon: Record<string, unknown>; embedding: Record<string, unknown>; sample: Record<string, unknown>; baseline?: { comparable: boolean; refused?: string }; engines: EngineReport[]; ms: number }): string {
+export function renderMarkdown(r: { started_at: string; gbrain: Record<string, unknown>; addon: Record<string, unknown>; embedding: Record<string, unknown>; sample: Record<string, unknown>; baseline?: { comparable: boolean; refused?: string }; engines: EngineReport[]; rust?: RustStatus; ms: number }): string {
   const L: string[] = [];
   L.push('# Engine pre-gate', '');
   L.push(`Run ${r.started_at}, gbrain ${r.gbrain.version} at ${String(r.gbrain.commit).slice(0, 12)}, ${(r.ms / 60000).toFixed(1)} min. Report only: no quality threshold.`, '');
   L.push(`Rust addon: ${r.addon.present ? `present (${r.addon.path})` : '**missing**'}. Embedding: ${r.embedding.model}${r.embedding.digest ? ` (${String(r.embedding.digest).slice(0, 19)})` : ''}, ${r.embedding.cost}.`, '');
+  if (r.rust?.status === 'fail') L.push(`**Rust engine: FAIL.** ${cell(r.rust.detail)}. This run fails.`, '');
+  else if (r.rust?.status === 'pass') L.push(`Rust engine: ${cell(r.rust.detail)}.`, '');
+  for (const e of r.engines) if (e.error) L.push(`**${e.engine}: FAIL.** Its checks stopped: ${cell(e.error)}`, '');
   L.push('## Summary', '', '| Engine | Init | Managed storage (information) | Import smoke | Verbs CLI (pass/refuse/differ/expected-difference/skip) | Verbs MCP | LME scored | LME errors |', '|---|---|---|---|---|---|---|---|');
   for (const e of r.engines) {
     if (!e.ran) { L.push(`| ${e.engine} | not run: ${cell(e.not_run_reason ?? e.error ?? '')} | | | | | | |`); continue; }
     const smoke = e.import_smoke ? (['import', 'get', 'search', 'list'] as const).map(k => `${k} ${e.import_smoke![k].status}`).join(', ') : 'not run';
     const tally = (s?: SurfaceResult) => s ? (s.error ? `error: ${cell(s.error)}` : (['pass', 'refuse', 'differ', 'expected-difference', 'skip'] as const).map(st => s.cases.filter(c => c.status === st).length).join('/')) : 'not run';
-    L.push(`| ${e.engine} | ${e.init?.status}${e.init_note ? ' (fallback, see below)' : ''} | ${e.managed_storage ? (e.managed_storage.present ? 'yes' : 'none') : 'n/a'} | ${smoke} | ${tally(e.verbs?.cli)} | ${tally(e.verbs?.mcp)} | ${e.lme ? `${e.lme.scored}/${e.lme.questions}` : 'not run'} | ${e.lme?.errors ?? ''} |`);
+    L.push(`| ${e.engine} | ${e.init?.status} | ${e.managed_storage ? (e.managed_storage.present ? 'yes' : 'none') : 'n/a'} | ${smoke} | ${tally(e.verbs?.cli)} | ${tally(e.verbs?.mcp)} | ${e.lme ? `${e.lme.scored}/${e.lme.questions}` : 'not run'} | ${e.lme?.errors ?? ''} |`);
   }
   L.push('');
   L.push('## LongMemEval-S retrieval (top 5, session level, abstention questions excluded)', '');
@@ -1005,7 +1116,7 @@ export function renderMarkdown(r: { started_at: string; gbrain: Record<string, u
   }
   for (const e of r.engines) {
     if (!e.ran) continue;
-    L.push(`## ${e.engine}`, '', `Init path: ${e.init_path}.${e.init?.detail ? ` Init: ${e.init.status}: ${cell(e.init.detail)}` : ''}${e.init_note ? ` First init: ${cell(e.init_note.replace(/\.+$/, ''))}. Only the keyword arm runs.` : ''}`, '');
+    L.push(`## ${e.engine}`, '', `Init path: ${e.init_path}.${e.init?.detail ? ` Init: ${e.init.status}: ${cell(e.init.detail)}` : ''}`, '');
     if (e.error) L.push(`Error that stopped this engine's checks: ${cell(e.error)}`, '');
     if (e.managed_storage) L.push(`Managed storage (information, not a check): ${e.managed_storage.present ? 'yes' : 'none'}, ${cell(e.managed_storage.detail)}.`, '');
     if (e.import_smoke) {
@@ -1074,24 +1185,21 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
 
   // Two connections: a drop or close at cleanup still gets one when a cancelled question holds the other.
   const admin = o.pgUrl ? new SQL(o.pgUrl, { max: 2 }) : null;
-  const engines: EngineReport[] = [];
+  let engines: EngineReport[] = [];
   const sample = { per_type: o.perType, seed: o.seed, questions: questions.length, dataset_sha256: sha256, matches_published_sha256: sha256 === LME_S_SHA256, embedding: EMBED_MODEL, embedding_digest: embedDigest, embedding_dimensions: EMBED_DIMS, top_k: TOP_K, page_names: PAGE_NAMES };
   const baselineFile = existsSync(BASELINE) ? (JSON.parse(readFileSync(BASELINE, 'utf8')) as BaselineFile) : undefined;
   const baselineRefused = baselineMismatch(baselineFile?.sample, sample);
   try {
-    for (const kind of o.engines) {
-      const te = performance.now();
-      const rep: EngineReport = { engine: kind, ran: false, ms: 0 };
-      engines.push(rep);
-      if (kind === 'postgres' && !admin) { rep.not_run_reason = 'no Postgres server (--pg-url)'; continue; }
-      if (kind === 'rust' && !o.addon) { rep.not_run_reason = 'the Rust addon is missing (build it with bun run rust:build)'; continue; }
+    engines = await checkEngines(o.engines, async rep => {
+      const kind = rep.engine;
+      if (kind === 'postgres' && !admin) { rep.not_run_reason = 'no Postgres server (--pg-url)'; return; }
+      if (kind === 'rust' && !o.addon) { rep.not_run_reason = 'the Rust addon is missing (build it with bun run rust:build)'; return; }
       try {
         log(`${kind}: gbrain init`);
         const b = await initBrain(kind, o, work, admin, tag);
         rep.ran = true;
         rep.init_path = b.init_path;
         rep.init = b.init;
-        if (b.init_note) rep.init_note = b.init_note;
         if (b.managed_storage) rep.managed_storage = b.managed_storage;
         if (b.init.status === 'pass') {
           log(`${kind}: import smoke`);
@@ -1115,9 +1223,6 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
           }
           if (lmeBrain.pgDatabase) await cleanup('drop the LongMemEval database', () => admin!.unsafe(`DROP DATABASE IF EXISTS "${lmeBrain.pgDatabase}" WITH (FORCE)`));
         }
-      } catch (e) {
-        rep.error = (e instanceof Error ? e.message : String(e)).slice(0, 500);
-        log(`${kind}: error: ${rep.error}`);
       } finally {
         // initBrain names the databases from the tag; drop both even when an error skipped the drops above.
         if (kind === 'postgres' && admin) {
@@ -1127,9 +1232,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
           }
         }
       }
-      rep.ms = performance.now() - te;
-      log(`${kind}: done in ${(rep.ms / 1000).toFixed(0)} s`);
-    }
+    }, log);
   } finally {
     if (admin) { const err = await cleanup('close the admin connection', () => admin.close({ timeout: 5 })); if (err) log(err); }
     proxy.stop();
@@ -1145,6 +1248,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
     sample,
     baseline: { path: 'scripts/engine-pregate-baseline.json', comparable: baselineRefused === null, ...(baselineRefused ? { refused: baselineRefused } : {}) },
     engines,
+    rust: rustStatus(engines),
     ms: performance.now() - t0,
   };
   writeFileSync(join(o.out, 'report.json'), JSON.stringify(report, null, 2) + '\n');
@@ -1161,6 +1265,7 @@ export async function main(argv = process.argv.slice(2)): Promise<number> {
   }
   rmSync(work, { recursive: true, force: true });
   log(`report: ${join(o.out, 'report.md')} (${(report.ms / 60000).toFixed(1)} min)`);
+  if (report.rust.status === 'fail') log(`rust: FAIL: ${report.rust.detail}`);
   return 0;
 }
 

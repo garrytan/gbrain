@@ -36,6 +36,16 @@
  * 12. Protects: the admin password leaves the database URL (and so argv and config.json) and goes to PGPASSWORD; a
  *    `database` URL parameter cannot point init at another database; the embedding endpoint must be this machine.
  *    Regression: a password in `ps` output or report files, or benchmark text sent to a remote server.
+ * 13. Protects: a gbrain call past its timeout is a recorded failure that stops that engine only; the other engines
+ *     still run and the report is still written with their results.
+ *     Regression: a killed call read as an answer (exit -1), or ~30 more calls each waiting out the full timeout.
+ * 14. Protects: the Rust arm is selected the way gbrain selects it (config `engine: "rust"`, then `gbrain init`), and a
+ *     Rust arm that never got a brain is a visible FAIL that fails the workflow, never a quiet pass.
+ *     Regression: `gbrain init --rust` (no such flag) refused every night and the run still went green.
+ * 15. Protects: a keyword search that finds nothing scores 0 and counts in the mean; it is not left out as degraded.
+ *     Regression: hard questions dropped from the keyword mean read as a higher score.
+ * 16. Protects: the dataset download is bounded, and the report upload does not depend on the hidden-path rule.
+ *     Regression: a stalled download held the step for 30 minutes.
  * Existing coverage: none; the script is new and runs only in the nightly workflow. No production seam is added.
  */
 import { describe, expect, test } from 'bun:test';
@@ -44,7 +54,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ADMIN_DDL_TIMEOUT, ADMIN_DDL_TIMEOUT_MS, STORE_CLOSE_FAILED, withStore, adminDdl, ollamaModelDigest, snapshotBrain, type Brain } from '../../scripts/engine-pregate.ts';
 import { PAGE_NAMES, PAID_ENV, PROXY_IDLE_S, armOutcome, armScored, baselineFor, baselineMismatch, cleanup, databaseUrlFor, engineSettings, localEndpoint, pageName, runQuestions, sessionPages, classifyCases, lmeComplete, compareToBaseline, endpointLabel, nextBaseline, settlesWithin, workParent, startEmbedProxy, type BaselineFile, type EmbedCacheLike } from '../../scripts/engine-pregate.ts';
+import { CLI_TIMEOUT, checkEngines, meanMetrics, renderMarkdown, rustInitPlan, rustInitProblem, rustStatus, spawnBounded, stopOnTimeout, type EngineReport } from '../../scripts/engine-pregate.ts';
 import { CONFORMANCE_CASES } from '../../src/core/verbs/conformance-fixtures.ts';
+import { runCli as runGbrain } from '../helpers/cli-spawn.ts';
 
 const fence = CONFORMANCE_CASES.find(c => /never leaks private facts to remote callers/.test(c.name))!;
 const other = CONFORMANCE_CASES.find(c => c !== fence)!;
@@ -507,5 +519,130 @@ describe('database URL and embedding endpoint', () => {
     for (const u of ['http://localhost:11434/v1', 'http://127.0.0.1:11434/v1', 'http://[::1]:11434/v1']) expect(localEndpoint(u)).toBe(u);
     expect(() => localEndpoint('http://ollama.example.com:11434/v1')).toThrow(/not this machine/);
     expect(() => localEndpoint('http://10.0.0.5:11434/v1')).toThrow(/not this machine/);
+  });
+});
+
+const WORKFLOW = () => readFileSync(new URL('../../.github/workflows/engine-pregate-nightly.yml', import.meta.url), 'utf8');
+const reportOf = (engines: EngineReport[]) => renderMarkdown({
+  started_at: '2026-12-04T00:00:00Z', gbrain: { version: 'x', commit: 'abc' }, addon: { present: true, path: '/a' },
+  embedding: { model: 'ollama:all-minilm', cost: '$0' }, sample: { questions: 1, per_type: 1, seed: 42, dataset_sha256: 'd' },
+  engines, rust: rustStatus(engines), ms: 1,
+});
+
+describe('a gbrain call past its timeout', () => {
+  test('is killed and rejects with cli_timeout, never resolves as an answer', async () => {
+    const t = Date.now();
+    await expect(spawnBounded([process.execPath, '-e', 'await Bun.sleep(10000)'], 'gbrain import', { env: { PATH: process.env.PATH ?? '' }, cwd: tmpdir(), timeoutMs: 200 }))
+      .rejects.toThrow(`${CLI_TIMEOUT}: gbrain import ran over 0.2 s and was killed`);
+    expect(Date.now() - t).toBeLessThan(5000);
+    const ok = await spawnBounded([process.execPath, '-e', 'console.log("hi")'], 'gbrain get', { env: { PATH: process.env.PATH ?? '' }, cwd: tmpdir(), timeoutMs: 10_000 });
+    expect(ok.code).toBe(0);
+    expect(ok.stdout.trim()).toBe('hi');
+  });
+
+  test('stops a conformance surface: later calls fail at once and the timeout is kept for the caller', async () => {
+    let calls = 0;
+    const guarded = stopOnTimeout({
+      async listTools() { return []; },
+      async callTool(name) { calls++; if (name === 'slow') throw new Error(`${CLI_TIMEOUT}: gbrain call slow ran over 180 s and was killed`); if (name === 'bad') throw new Error('refused'); return { isError: false, text: '{}' }; },
+    });
+    await expect(guarded.callTool('bad', {})).rejects.toThrow('refused');
+    expect(guarded.timedOut()).toBeNull();
+    await expect(guarded.callTool('slow', {})).rejects.toThrow(CLI_TIMEOUT);
+    await expect(guarded.callTool('fast', {})).rejects.toThrow(CLI_TIMEOUT);
+    await expect(guarded.listTools()).rejects.toThrow(CLI_TIMEOUT);
+    expect(calls).toBe(2);
+    expect(guarded.timedOut()?.message).toStartWith(CLI_TIMEOUT);
+  });
+
+  test('stops the LongMemEval run of that engine after the question it hit', async () => {
+    let ran = 0;
+    const out = await runQuestions(['a', 'b'], async () => { ran++; throw new Error(`${CLI_TIMEOUT}: gbrain embed ran over 180 s and was killed`); }, (_q, err) => err, { questionMs: 1000, drainMs: 50 });
+    expect(ran).toBe(1);
+    expect(out.stopped).toContain('a gbrain call timed out');
+  });
+
+  test('fails that engine only: the next engine still runs and the report keeps both', async () => {
+    const order: string[] = [];
+    const engines = await checkEngines(['pglite', 'postgres'], async rep => {
+      order.push(rep.engine);
+      rep.ran = true;
+      rep.init = { status: 'pass', detail: '' };
+      if (rep.engine === 'pglite') throw new Error(`${CLI_TIMEOUT}: gbrain import ran over 180 s and was killed`);
+      rep.import_smoke = { import: { status: 'pass', detail: '' }, get: { status: 'pass', detail: '' }, search: { status: 'pass', detail: '' }, list: { status: 'pass', detail: '' }, pages_listed: 20, ms: 1 };
+    });
+    expect(order).toEqual(['pglite', 'postgres']);
+    expect(engines[0]!.error).toStartWith(CLI_TIMEOUT);
+    expect(engines[1]!.error).toBeUndefined();
+    const md = reportOf(engines);
+    expect(md).toContain('**pglite: FAIL.** Its checks stopped: cli_timeout: gbrain import ran over 180 s');
+    expect(md).toContain('| postgres | pass |');
+  });
+});
+
+describe('the Rust arm', () => {
+  test('is selected the way gbrain selects it: init keeps a config that names the rust engine', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'pregate-rust-'));
+    try {
+      const plan = rustInitPlan(home);
+      expect(plan.config.engine).toBe('rust');
+      expect(String(plan.config.database_path)).toStartWith(home);
+      mkdirSync(join(home, '.gbrain'), { recursive: true });
+      writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify(plan.config));
+      const r = await runGbrain(plan.args, { home });
+      expect(r.exitCode).toBe(0);
+      const kept = JSON.parse(readFileSync(join(home, '.gbrain', 'config.json'), 'utf8'));
+      expect(rustInitProblem(r.stdout, kept, plan.config)).toBeNull();
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test('init that reports another engine or rewrites the config is a failure', () => {
+    const want = { engine: 'rust', database_path: '/h/.gbrain/brain.rust' };
+    expect(rustInitProblem('{"engine":"pglite"}', { engine: 'pglite' }, want)).toContain('not "rust"');
+    expect(rustInitProblem('{"engine":"rust"}', { engine: 'pglite', database_path: '/x' }, want)).toBe('gbrain init rewrote the Rust config');
+  });
+
+  test('passes only when it ran and its init passed; anything else is a visible FAIL', () => {
+    const base: EngineReport = { engine: 'rust', ran: true, init_path: 'p', init: { status: 'pass', detail: '' }, ms: 1 };
+    expect(rustStatus([base]).status).toBe('pass');
+    expect(rustStatus([]).status).toBe('not_requested');
+    expect(rustStatus([{ engine: 'rust', ran: false, not_run_reason: 'the Rust addon is missing', ms: 0 }])).toEqual({ status: 'fail', detail: 'not run: the Rust addon is missing' });
+    expect(rustStatus([{ ...base, init: { status: 'refuse', detail: 'unknown flag --rust' } }]).detail).toStartWith('not supported: init refused (p): unknown flag --rust');
+    expect(rustStatus([{ ...base, init: { status: 'fail', detail: 'x' } }]).detail).toStartWith('init failed');
+    expect(rustStatus([{ ...base, error: `${CLI_TIMEOUT}: x` }]).status).toBe('fail');
+    expect(reportOf([{ ...base, init: { status: 'refuse', detail: 'unknown flag --rust' } }])).toContain('**Rust engine: FAIL.** not supported: init refused');
+  });
+
+  test('the workflow fails unless the report says the Rust engine passed', () => {
+    const wf = WORKFLOW();
+    const step = wf.slice(wf.indexOf('- name: Fail when the Rust addon is missing or the Rust engine was not checked'));
+    expect(step).toContain(`rust="$(jq -r '.rust.status // "unknown"' "$OUT/report.json"`);
+    expect(step).toContain('if [ "$rust" != "pass" ]; then');
+  });
+});
+
+describe('a keyword search that finds nothing', () => {
+  test('scores 0 and counts in the mean, for the keyword and the hybrid arm', () => {
+    const zero = { vector_enabled: false, degraded: [{ stage: 'keyword_zero' }, { stage: 'embed_unavailable', reason: 'opted_out' }] };
+    expect(armOutcome('keyword', zero as any)).toEqual({ mode_ran: 'keyword', degraded: [] });
+    expect(armOutcome('hybrid', { vector_enabled: true, degraded: [{ stage: 'keyword_zero' }] } as any)).toEqual({ mode_ran: 'hybrid', degraded: [] });
+    const m0 = { p_at_5: 0, r_at_5: 0, mrr: 0, ndcg_at_5: 0 };
+    const m1 = { p_at_5: 0.4, r_at_5: 1, mrr: 1, ndcg_at_5: 1 };
+    const row = (id: string, m: typeof m0, degraded: unknown) => ({ question_id: id, question_type: 't', ms: { restore: 0, import: 0, embed: 0, search: 0 }, arms: { keyword: { retrieved: [], ...armOutcome('keyword', degraded as any), ...m } } });
+    expect(meanMetrics([row('q1', m1, { vector_enabled: false, degraded: [] }), row('q2', m0, zero)], 'keyword')).toEqual({ p_at_5: 0.2, r_at_5: 0.5, mrr: 0.5, ndcg_at_5: 0.5 });
+  });
+});
+
+describe('the dataset download and the report upload', () => {
+  test('each download try and the step are bounded; the upload includes hidden paths', () => {
+    const wf = WORKFLOW();
+    const dl = wf.slice(wf.indexOf('- name: Download the LongMemEval-S dataset'), wf.indexOf('- name: Pull the local embedding model'));
+    expect(dl).toMatch(/timeout-minutes: \d+/);
+    expect(dl).toContain('--max-time 300');
+    expect(dl).toContain('--connect-timeout 30');
+    const up = wf.slice(wf.indexOf('- name: Upload the report'));
+    expect(up.slice(0, up.indexOf('- name:', 10))).toContain('include-hidden-files: true');
   });
 });

@@ -148,12 +148,14 @@ jobs:
         with:
           path: ~/datasets/longmemeval/longmemeval_s_cleaned.json
           key: ${{ format('longmemeval-s-cleaned-{0}', env.LME_S_SHA256) }}
+      # A stalled download once held this step for 30 minutes: each try is bounded, and so is the step.
       - name: Download the LongMemEval-S dataset (when not cached) and check its sha256
+        timeout-minutes: 15
         run: |
           set -euo pipefail
           f="$HOME/datasets/longmemeval/longmemeval_s_cleaned.json"
           mkdir -p "$(dirname "$f")"
-          [ -s "$f" ] || curl -fsSL --retry 3 -o "$f" "$LME_S_URL"
+          [ -s "$f" ] || curl -fsSL --connect-timeout 30 --max-time 300 --retry 2 -o "$f" "$LME_S_URL"
           echo "$LME_S_SHA256  $f" | sha256sum -c -
       # The all-minilm tag can move to other weights. The pulled model's digest keys the embedding cache here, and the
       # script keys its cache namespace and the baseline on it too, so other weights never reuse old vectors or numbers.
@@ -191,17 +193,25 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
           name: engine-pregate
+          # The report sits under .context/. The named files uploaded without this, but upload-artifact v4.4+ can skip
+          # hidden paths; this keeps the report from depending on that rule.
+          include-hidden-files: true
           path: |
             .context/engine-pregate/report.json
             .context/engine-pregate/report.md
             .context/engine-pregate/lme-rows-*.json
           if-no-files-found: warn
-      - name: Fail when the Rust addon is missing
+      - name: Fail when the Rust addon is missing or the Rust engine was not checked
         env:
           BUILD_OUTCOME: ${{ steps.rustbuild.outcome }}
         run: |
           present="$(jq -r .addon.present "$OUT/report.json" 2>/dev/null || echo unknown)"
           if [ "$BUILD_OUTCOME" != "success" ] || [ "$present" != "true" ]; then
             echo "::error::The Rust addon is missing (bun run rust:build failed or did not run), so the Rust engine was not checked."
+            exit 1
+          fi
+          rust="$(jq -r '.rust.status // "unknown"' "$OUT/report.json" 2>/dev/null || echo unknown)"
+          if [ "$rust" != "pass" ]; then
+            echo "::error::Rust engine: FAIL. $(jq -r '.rust.detail // "report.json has no Rust status"' "$OUT/report.json" 2>/dev/null || echo 'no report was written')"
             exit 1
           fi
