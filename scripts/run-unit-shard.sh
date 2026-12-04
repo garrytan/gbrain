@@ -16,6 +16,8 @@ set -euo pipefail
 
 RUNNER_SHARD="${SHARD:-}"
 unset SHARD
+SHARD_WEIGHTS_DIR="${GBRAIN_SHARD_WEIGHTS_DIR:-}"
+unset GBRAIN_SHARD_WEIGHTS_DIR
 
 # #3485: unit/slow tests need no database — strip ambient DB URLs at this
 # wrapper boundary so the bunfig preload guard passes and nothing can reach a
@@ -73,7 +75,7 @@ if [ -n "$RUNNER_SHARD" ]; then
     echo "ERROR: invalid SHARD=$RUNNER_SHARD (expected N/M with 1<=N<=M, both integers)" >&2
     exit 1
   fi
-  selected=$(printf '%s\n' "${all_files[@]}" | bun scripts/sharding.ts "$shard_n" "$shard_m")
+  selected=$(printf '%s\n' "${all_files[@]}" | GBRAIN_SHARD_WEIGHTS_DIR="$SHARD_WEIGHTS_DIR" bun scripts/sharding.ts "$shard_n" "$shard_m" --lane unit)
   while IFS= read -r f; do
     [ -n "$f" ] && files+=("$f")
   done <<< "$selected"

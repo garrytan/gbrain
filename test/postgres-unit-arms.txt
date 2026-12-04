@@ -10,7 +10,7 @@
 # Unit-lane suites whose PostgreSQL arm is gated on DATABASE_URL and that no
 # file is a one-line edit: insert its path in sorted order. Shards balance
 # other Postgres lane runs. The unit, serial and slow lanes unset
-# themselves from scripts/postgres-arm-weights.json.
+# themselves from cached postgres-arm-weights.json (cold fallback: uniform).
 test/access-as.test.ts
 test/access-audience-members.test.ts
 test/access-binding.test.ts

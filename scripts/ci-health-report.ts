@@ -250,7 +250,7 @@ export function renderHealth(data: HealthData): string {
   const steps: string[] = [];
   for (const f of data.failing_files.slice(0, 3)) steps.push(`Fix the flake or regression in \`${f.file}\` (${f.count} failure annotations in the window); reproduce with \`bun run test:stress ${f.file} --iterations 10\`.`);
   for (const w of data.workflows) {
-    if (w.miner && (w.spread.mean_ratio ?? 0) > SPREAD_LIMIT) steps.push(`Shards in ${w.workflow} are unbalanced (mean slowest/mean ${ratio(w.spread.mean_ratio)} > ${SPREAD_LIMIT}): \`${w.miner}\`, then commit the weights.`);
+    if (w.miner && (w.spread.mean_ratio ?? 0) > SPREAD_LIMIT) steps.push(`Shards in ${w.workflow} are unbalanced (mean slowest/mean ${ratio(w.spread.mean_ratio)} > ${SPREAD_LIMIT}): check the CI shard-weight cache or inspect locally with \`${w.miner}\`.`);
   }
   for (const c of data.criteria.filter(x => x.verdict === 'missed')) steps.push(`Exit criterion missed: ${c.name} at ${pct(c.rate)} (target ${pct(c.target)}). Record it on this issue and fix the top failing files above; a missed acceptance window gets a follow-up issue. Docs: ${DOCS}`);
   for (const c of data.criteria.filter(x => x.verdict === 'indeterminate')) steps.push(`Exit criterion indeterminate: ${c.name} (${c.why}). It is not satisfied; re-run the report (\`gh workflow run ci-health.yml -f since=${data.since} -f until=${data.until} -f dry_run=false\`) once the API reads in full.`);

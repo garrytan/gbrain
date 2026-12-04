@@ -103,3 +103,11 @@ regexTarget = "match"
 # Character classes break the keyword and hex literal so this exact single-value
 # pin does not itself resemble a credential to other scanners.
 regexes = ['''^token[_]secret":"5140b80f[e]00e4a798b8496b921b817e1df0b58a6f239485eb730c0f457ea28c6"$''']
+
+[[allowlists]]
+description = "GitHub Actions cache restore-keys prefixes for CI shard weights"
+targetRules = ["generic-api-key"]
+condition = "AND"
+paths = ['''^\.github/workflows/(test|e2e|persistence-validation|stress)\.yml$''']
+regexTarget = "secret"
+regexes = ['''^shard-weights-v1-(unit|serial|e2e|pg-arms|stress)-$''']

@@ -7,7 +7,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -15,6 +15,7 @@ import {
   armMakespan, armShards, armWeights, mineArmWeights, parseArmsList, readArmsList,
 } from '../../scripts/postgres-unit-arms.ts';
 import { computeQuantile } from '../../scripts/sharding.ts';
+import { withEnv } from '../helpers/with-env.ts';
 
 const REPO = join(import.meta.dir, '..', '..');
 const cli = (...args: string[]) => spawnSync(process.execPath, [join(REPO, 'scripts', 'postgres-unit-arms.ts'), ...args], { encoding: 'utf8', cwd: REPO });
@@ -26,10 +27,26 @@ describe('postgres-unit-arms list', () => {
     expect(list.files.length).toBeGreaterThan(50);
   });
 
-  test('every weight in both committed weight files names a listed arm file', () => {
-    const listed = new Set(readArmsList(REPO).files);
-    for (const file of ['scripts/postgres-arm-weights.json', 'scripts/postgres-arm-weights-postgres-only.json']) {
-      expect(Object.keys(JSON.parse(readFileSync(join(REPO, file), 'utf8'))).filter(name => !listed.has(name))).toEqual([]);
+  test('armWeights falls back cleanly on cold cache and honors GBRAIN_SHARD_WEIGHTS_DIR', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-arm-weights-'));
+    try {
+      await withEnv({ GBRAIN_SHARD_WEIGHTS_DIR: undefined }, () => {
+        expect(armWeights(dir, false).size).toBe(0);
+        mkdirSync(join(dir, '.context', 'shard-weights'), { recursive: true });
+        writeFileSync(join(dir, '.context', 'shard-weights', 'postgres-arm-weights.json'), JSON.stringify({ 'test/a.test.ts': 5000 }));
+        expect(armWeights(dir, false).get('test/a.test.ts')).toBe(5000);
+        expect(armWeights(dir, true).get('test/a.test.ts')).toBe(5000);
+      });
+      const override = join(dir, 'override');
+      mkdirSync(override, { recursive: true });
+      writeFileSync(join(override, 'postgres-arm-weights.json'), JSON.stringify({ 'test/a.test.ts': 7000 }));
+      writeFileSync(join(override, 'postgres-arm-weights-postgres-only.json'), JSON.stringify({ 'test/a.test.ts': 2500 }));
+      await withEnv({ GBRAIN_SHARD_WEIGHTS_DIR: override }, () => {
+        expect(armWeights(dir, false).get('test/a.test.ts')).toBe(7000);
+        expect(armWeights(dir, true).get('test/a.test.ts')).toBe(2500);
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
     }
   });
 
@@ -148,7 +165,8 @@ describe('postgres-unit-arms run', () => {
     const root = mkdtempSync(join(tmpdir(), 'gbrain-arms-run-'));
     mkdirSync(join(root, 'scripts'), { recursive: true });
     for (const name of ['postgres-unit-arms.ts', 'sharding.ts']) copyFileSync(join(REPO, 'scripts', name), join(root, 'scripts', name));
-    writeFileSync(join(root, 'scripts', 'postgres-arm-weights.json'), JSON.stringify(Object.fromEntries(Object.keys(files).map((f, i) => [f, 1000 * (i + 1)]))));
+    mkdirSync(join(root, '.context', 'shard-weights'), { recursive: true });
+    writeFileSync(join(root, '.context', 'shard-weights', 'postgres-arm-weights.json'), JSON.stringify(Object.fromEntries(Object.keys(files).map((f, i) => [f, 1000 * (i + 1)]))));
     mkdirSync(join(root, 'test'), { recursive: true });
     writeFileSync(join(root, 'test', 'postgres-unit-arms.txt'), `${Object.keys(files).sort().join('\n')}\n`);
     for (const [file, body] of Object.entries(files)) writeFileSync(join(root, file), body);
@@ -214,6 +232,44 @@ test('${name}', async () => {
       expect(none.stderr).toContain('GBRAIN_ARM_DATABASE_URLS is empty');
     } finally {
       rmSync(root, { recursive: true, force: true });
+    }
+  }, 60_000);
+
+  test('GBRAIN_ARM_TIMINGS_OUT writes sorted per-file timings on green shards, omits on failure, and scrubs env vars from child tests', () => {
+    const envProbe = (extra = '') => `import { test, expect } from 'bun:test';
+test('env', () => {
+  console.log('env ' + JSON.stringify({ timingsOut: process.env.GBRAIN_ARM_TIMINGS_OUT ?? null, weightsDir: process.env.GBRAIN_SHARD_WEIGHTS_DIR ?? null }));
+  ${extra}
+});
+`;
+    const passRoot = scratchRepo({ 'test/b.test.ts': envProbe(), 'test/a.test.ts': envProbe() });
+    const failRoot = scratchRepo({ 'test/a.test.ts': envProbe("expect(1).toBe(2);") });
+    try {
+      const passOut = join(passRoot, 'out', 'timings.json');
+      const passRes = spawnSync(process.execPath, [join(passRoot, 'scripts', 'postgres-unit-arms.ts'), 'run', '1', '1'], {
+        cwd: passRoot,
+        encoding: 'utf8',
+        env: { ...process.env, GBRAIN_ARM_DATABASE_URLS: 'postgres://one/db', GBRAIN_ARM_TIMINGS_OUT: passOut, GBRAIN_SHARD_WEIGHTS_DIR: join(passRoot, '.context', 'shard-weights') },
+      });
+      expect(passRes.status, passRes.stderr).toBe(0);
+      const parsed = JSON.parse(readFileSync(passOut, 'utf8')) as Record<string, number>;
+      expect(Object.keys(parsed)).toEqual(['test/a.test.ts', 'test/b.test.ts']);
+      expect(parsed['test/a.test.ts']).toBeGreaterThan(0);
+      for (const m of passRes.stdout.matchAll(/env (\{.*\})/g)) {
+        expect(JSON.parse(m[1]!)).toEqual({ timingsOut: null, weightsDir: null });
+      }
+
+      const failOut = join(failRoot, 'out', 'timings.json');
+      const failRes = spawnSync(process.execPath, [join(failRoot, 'scripts', 'postgres-unit-arms.ts'), 'run', '1', '1'], {
+        cwd: failRoot,
+        encoding: 'utf8',
+        env: { ...process.env, GBRAIN_ARM_DATABASE_URLS: 'postgres://one/db', GBRAIN_ARM_TIMINGS_OUT: failOut },
+      });
+      expect(failRes.status).toBe(1);
+      expect(existsSync(failOut)).toBe(false);
+    } finally {
+      rmSync(passRoot, { recursive: true, force: true });
+      rmSync(failRoot, { recursive: true, force: true });
     }
   }, 60_000);
 });

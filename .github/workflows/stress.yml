@@ -69,9 +69,60 @@ jobs:
       # path and ref before use. Named exception (docs/TESTING.md#event-parity):
       # the gate plans work only for pull_request, merge_group and a stress
       # dispatch; push and nightly runs execute every file in the full suite.
+      - name: Restore stress iteration weights
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            .context/shard-weights/stress-iteration-weights.json
+            .context/shard-weights/stress-iteration-weights.history.json
+            .context/shard-weights/stress-iteration-weights.metadata.json
+          key: ${{ format('shard-weights-v1-stress-{0}', github.sha) }}
+          restore-keys: |
+            shard-weights-v1-stress-
+      - name: Restore unit shard weights
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            .context/shard-weights/test-weights.json
+            .context/shard-weights/test-weights.history.json
+            .context/shard-weights/test-weights.metadata.json
+          key: ${{ format('shard-weights-v1-unit-{0}', github.sha) }}
+          restore-keys: |
+            shard-weights-v1-unit-
+      - name: Restore serial shard weights
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            .context/shard-weights/serial-weights.json
+            .context/shard-weights/serial-weights.history.json
+            .context/shard-weights/serial-weights.metadata.json
+          key: ${{ format('shard-weights-v1-serial-{0}', github.sha) }}
+          restore-keys: |
+            shard-weights-v1-serial-
+      - name: Restore E2E shard weights
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            .context/shard-weights/e2e-weights.json
+            .context/shard-weights/e2e-weights.history.json
+            .context/shard-weights/e2e-weights.metadata.json
+          key: ${{ format('shard-weights-v1-e2e-{0}', github.sha) }}
+          restore-keys: |
+            shard-weights-v1-e2e-
+      - name: Restore pg-arms shard weights
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            .context/shard-weights/postgres-arm-weights.json
+            .context/shard-weights/postgres-arm-weights.history.json
+            .context/shard-weights/postgres-arm-weights.metadata.json
+          key: ${{ format('shard-weights-v1-pg-arms-{0}', github.sha) }}
+          restore-keys: |
+            shard-weights-v1-pg-arms-
       - name: Plan
         id: plan
         env:
+          GBRAIN_SHARD_WEIGHTS_DIR: .context/shard-weights
           MODE: ${{ inputs.mode }}
           EVENT: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}
@@ -208,3 +259,33 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GATE_SINCE: ${{ github.event.pull_request.created_at || github.event.merge_group.head_commit.timestamp }}
         run: bun scripts/stress/gate.ts report --mode "$MODE" --plan "$RUNNER_TEMP/plan/plan.json" --manifests "$RUNNER_TEMP/manifests"
+      # Event parity (docs/TESTING.md#event-parity): master push and nightly
+      # schedule only; updates the rolling stress iteration weight cache from
+      # shard manifests, non-blocking.
+      - name: Restore prior stress iteration weights
+        if: success() && github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule')
+        continue-on-error: true
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            .context/shard-weights/stress-iteration-weights.json
+            .context/shard-weights/stress-iteration-weights.history.json
+            .context/shard-weights/stress-iteration-weights.metadata.json
+          key: ${{ format('shard-weights-v1-stress-{0}', github.sha) }}
+          restore-keys: |
+            shard-weights-v1-stress-
+      - name: Update rolling stress iteration weights
+        id: update-weights
+        if: success() && github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule')
+        continue-on-error: true
+        run: bun scripts/ci-shard-weights.ts update --lane stress --from-dir "$RUNNER_TEMP/manifests" --out-dir .context/shard-weights --sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --github-output-key stress_updated
+      - name: Save stress iteration weights
+        if: success() && github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') && steps.update-weights.outputs.stress_updated == 'true'
+        continue-on-error: true
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            .context/shard-weights/stress-iteration-weights.json
+            .context/shard-weights/stress-iteration-weights.history.json
+            .context/shard-weights/stress-iteration-weights.metadata.json
+          key: ${{ format('shard-weights-v1-stress-{0}-{1}-{2}-{3}', github.sha, github.run_id, github.run_attempt, inputs.mode) }}
