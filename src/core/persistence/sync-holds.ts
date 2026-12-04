@@ -564,6 +564,21 @@ export async function readGitImageHoldCounts(engine: Exec, sourceIds: string[]):
   return new Map(rows.map(row => [row.source_id, Number(row.images)]));
 }
 
+/**
+ * The summary counters outlive hold records removed without `clearGitHold` (a purge that took the held pages). When the
+ * incarnation has no hold record left, zeroes its summary so surfaces stop reporting holds no command can find.
+ * Returns the count it dropped (0 when the summary already matched).
+ */
+export async function reconcileEmptyHoldSummary(engine: Exec, sourceId: string, incarnation: string): Promise<number> {
+  const before = await countGitHolds(engine, sourceId, incarnation);
+  if (before === 0) return 0;
+  const zeroed = SUMMARY_COUNTERS.map(name => `'${name}',0`).join(',');
+  await engine.executeRaw(`UPDATE op_checkpoints SET completed_keys=jsonb_build_array((completed_keys->0)||jsonb_build_object('count',0,${zeroed})),updated_at=now()
+    WHERE op=$1 AND fingerprint=$2 AND NOT EXISTS (SELECT 1 FROM op_checkpoints h WHERE h.op=$3 AND starts_with(h.fingerprint,$4))`,
+  [GIT_HOLD_SUMMARY_OP, summaryFingerprint(sourceId, incarnation), GIT_HOLD_OP, `${summaryFingerprint(sourceId, incarnation)}:`]);
+  return before - await countGitHolds(engine, sourceId, incarnation);
+}
+
 /** Outstanding holds of the source's current incarnation (one indexed read). */
 export async function countGitHolds(engine: Exec, sourceId: string, incarnation: string): Promise<number> {
   const [row] = await engine.executeRaw<{ count: number | string }>("SELECT COALESCE((completed_keys->0->>'count')::int,0) AS count FROM op_checkpoints WHERE op=$1 AND fingerprint=$2",
