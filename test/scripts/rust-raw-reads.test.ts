@@ -91,6 +91,27 @@ describe('check-rust-raw-reads.ts', () => {
     expect(r.out).toContain('6 violation(s)');
   });
 
+  test('a comment that names a capability test (servesRawSql, requireRawSql, lacksRawSql, hasCapability, \'raw_sql\') exempts nothing: line, block, doc and trailing comments', () => {
+    const r = run(join(FIXTURES, 'bad-capability-comment'));
+    expect(r.code).toBe(1);
+    for (const [line, fn] of [[4, 'lineComment'], [8, 'blockComment'], [14, 'docComment'], [17, 'trailingComment'], [22, 'quotedInComment']] as const) {
+      expect(r.out).toContain(`src/core/ops/new-read.ts:${line} ${fn}() calls executeRaw`);
+    }
+    expect(r.out).toContain('5 violation(s)');
+  });
+
+  test('a refusal-handled row whose cited lines only hold a comment naming a capability test or a catch fails', () => {
+    const r = run(join(FIXTURES, 'bad-cite-comment'));
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('reason does not hold: src/core/ops/new-read.ts:3');
+  });
+
+  test('a capability test in code still exempts after comments are stripped: next to a string or template that holds comment markers, and a quoted \'raw_sql\'', () => {
+    const r = run(join(FIXTURES, 'good-capability-code'));
+    expect(r.code).toBe(0);
+    expect(r.out).toContain('0 raw call(s)');
+  });
+
   test('a real engine-kind test that covers the call still exempts it: early return, branch, ternary, &&, a variable holding the kind, ctx.engine and this.engine', () => {
     const r = run(join(FIXTURES, 'good-kind-guards'));
     expect(r.code).toBe(0);

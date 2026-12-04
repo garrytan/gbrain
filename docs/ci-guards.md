@@ -186,8 +186,11 @@ Rust-served path is added to `SURFACE` in the script.
 A call passes when its enclosing named function either
 
 - names a capability test (`servesRawSql`, `requireRawSql`, `lacksRawSql`,
-  `hasCapability`); a rethrow of the refusal (`rethrowCapabilityRefusal`) is not
-  a test, because it hands the refusal to the user, or
+  `hasCapability`, the string `'raw_sql'`) in its code. The guard strips comments
+  first and matches on what is left, so a comment that names one (a TODO, a note
+  that the caller checks) guards nothing; strings and templates stay. A rethrow
+  of the refusal (`rethrowCapabilityRefusal`) is not a test, because it hands the
+  refusal to the user. Or
 - has an engine-kind test that covers the call: `engine.kind`,
   `ctx.engine.kind`, `this.engine.kind` or a variable set from one of them,
   compared with `'postgres'`, `'pglite'` or `'rust'`, where the call is in the
@@ -199,6 +202,25 @@ A call passes when its enclosing named function either
 - tests that a typed Rust member is present (`if (engine.readFoo)`,
   `typeof engine.readFoo === 'function'`, `engine.readFoo?.()`) and so reaches the
   raw call only on an engine without it.
+
+The same comment stripping applies to the line a `refusal-handled` or `sql-only`
+row cites: a comment that mentions a catch or a capability test does not hold the
+claim. Fixtures: `bad-kind-lookalike` and `good-kind-guards` for the engine-kind
+rule, `bad-capability-comment`, `bad-cite-comment` and `good-capability-code` for
+comment stripping.
+
+Known limits, named so nobody reads the guard as stronger than it is:
+
+- The capability words still exempt the whole function by presence, not by
+  position: a `lacksRawSql(engine)` call that sits after the raw call, or on
+  another path, still exempts it. Only the engine-kind test is judged by where it
+  sits.
+- `switch (engine.kind)` is not recognized as a guard; a function that guards
+  with one needs a baseline row.
+- The engine-kind analysis is syntactic (an `if`, a `?:` or a `&&`/`||` that
+  Rust does not take, or an earlier return or throw in an enclosing block), not
+  full dominance analysis. A guard split across helpers, loops or a `try` that
+  catches its own throw is not followed.
 
 A call also passes when `scripts/rust-raw-reads-baseline.tsv` holds a row for it:
 `path`, `function`, `callee`, `count`, `kind`, `c1`, `user_visible`, `reason`

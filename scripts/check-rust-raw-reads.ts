@@ -9,8 +9,8 @@
  *
  * This guard looks only at the Rust-served surface (SURFACE below: the operation layer, search, and the
  * sources/sync/import/serve/init pipeline) and fails on every call to a raw entry point there, unless
- *   (a) the enclosing function keeps a Rust brain off the call: it names a capability test (servesRawSql, requireRawSql,
- *       lacksRawSql, hasCapability; a rethrow of the refusal is not one), or an engine-kind test covers the call (kindGuarded:
+ *   (a) the enclosing function keeps a Rust brain off the call: its code (comments stripped, strings kept) names a capability test (servesRawSql, requireRawSql,
+ *       lacksRawSql, hasCapability; a rethrow of the refusal is not one; a comment that names one is not), or an engine-kind test covers the call (kindGuarded:
  *       `engine.kind` / `ctx.engine.kind` / a variable set from it, compared with 'postgres', 'pglite' or 'rust', in the branch
  *       a Rust brain does not take or in an early return before the call; `config.kind === 'string'`, `ref.kind` and a test
  *       after the call guard nothing), or tests that a typed Rust member is present (`typeof engine.<member> === 'function'`, member not classed raw_sql), or
@@ -47,7 +47,7 @@ const KINDS = new Set(['refusal-handled', 'sql-only', 'refuse-ok', 'known-gap'])
 const EXTRA_ENTRIES = ['executeRawJsonb', 'scopedRawRead'];
 /** Forwarders: the helper's own body calls the entry point on behalf of its callers, who are the counted sites. */
 const FORWARDERS = new Set(['src/core/ops/scoped-raw-read.ts']);
-/** A test that keeps a Rust brain off the call. A rethrow (rethrowCapabilityRefusal) passes the refusal to the user, so it is no answer. An engine-kind test is judged on the syntax tree (kindGuarded), not by this pattern. */
+/** A test that keeps a Rust brain off the call. Matched on comment-stripped code only (blankComments). A rethrow (rethrowCapabilityRefusal) passes the refusal to the user, so it is no answer. An engine-kind test is judged on the syntax tree (kindGuarded), not by this pattern. */
 const CAP_TEST = /servesRawSql|requireRawSql|lacksRawSql|hasCapability|nullUnlessCapabilityRefusal|'raw_sql'/;
 /** A cited line that handles a refusal: a capability test, an engine-kind test, or a catch / rejection handler that answers without the read. */
 const HANDLED = new RegExp(CAP_TEST.source + "|\\b(?:engine|eng)\\.kind\\s*[!=]==?\\s*'(?:postgres|pglite|rust)'|catch|\\.then\\(");
@@ -177,10 +177,28 @@ function kindGuarded(call: ts.Node, fn: ts.Node): boolean {
   return false;
 }
 
+/** The source with every comment replaced by spaces (newlines kept, so offsets and line numbers hold). Strings and templates stay. */
+export function blankComments(sf: ts.SourceFile): string {
+  const text = sf.text;
+  const out = text.split('');
+  const blank = (pos: number) => {
+    for (const c of [...(ts.getLeadingCommentRanges(text, pos) ?? []), ...(ts.getTrailingCommentRanges(text, pos) ?? [])]) for (let i = c.pos; i < c.end; i++) if (out[i] !== '\n' && out[i] !== '\r') out[i] = ' ';
+  };
+  const walk = (n: ts.Node) => {
+    if (ts.isJSDoc(n)) return;
+    const kids = n.getChildren(sf);
+    if (kids.length === 0) { blank(n.pos); return; }
+    for (const k of kids) walk(k);
+  };
+  walk(sf);
+  blank(sf.endOfFileToken.pos);
+  return out.join('');
+}
+
 /** True when the function around a call names a capability test, tests an engine kind that covers the call, or tests that a typed Rust member is present. */
-function answersRust(fn: ts.Node | undefined, sf: ts.SourceFile, typed: Set<string>, call: ts.Node): boolean {
+function answersRust(fn: ts.Node | undefined, sf: ts.SourceFile, typed: Set<string>, call: ts.Node, code: string): boolean {
   if (!fn) return false;
-  const text = fn.getText(sf);
+  const text = code.slice(fn.getStart(sf), fn.end);
   if (CAP_TEST.test(text) || kindGuarded(call, fn)) return true;
   // Presence tests of a member: typeof x.m === 'function', x.m?.(, 'm' in x, if (x.m), x.m ? a : b.
   const presence = /typeof\s+[\w.?!]+\.(\w+)\s*[!=]==?\s*'function'|\.(\w+)\?\.\(|['"](\w+)['"]\s+in\s|\bif\s*\(\s*!?[\w.?]+\.(\w+)\s*\)|[\w)]\.(\w+)\s+\?\s/g;
@@ -192,6 +210,7 @@ export function scanFile(text: string, rel: string, entries: Set<string>, typed:
   const sf = ts.createSourceFile(rel, text, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS);
   const sites: Site[] = [];
   const unguarded: Site[] = [];
+  let code: string | undefined;
   const visit = (node: ts.Node): void => {
     if (ts.isCallExpression(node)) {
       const callee = calleeName(node.expression);
@@ -199,7 +218,7 @@ export function scanFile(text: string, rel: string, entries: Set<string>, typed:
         const { fn, name } = namedFn(node);
         const site = { file: rel, line: sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1, fn: name, callee };
         sites.push(site);
-        if (!answersRust(fn, sf, typed, node)) unguarded.push(site);
+        if (!answersRust(fn, sf, typed, node, (code ??= blankComments(sf)))) unguarded.push(site);
       }
     }
     ts.forEachChild(node, visit);
@@ -228,7 +247,8 @@ function citeHolds(root: string, reason: string, re: RegExp): string | null {
   if (!m) return 'the reason must cite the handling as src/path.ts:LINE';
   const p = join(root, m[1]);
   if (!existsSync(p)) return `${m[1]} does not exist`;
-  const lines = readFileSync(p, 'utf8').split('\n');
+  const src = readFileSync(p, 'utf8');
+  const lines = blankComments(ts.createSourceFile(m[1], src, ts.ScriptTarget.Latest, true, ts.ScriptKind.TS)).split('\n');
   const near = lines.slice(Math.max(0, Number(m[2]) - 3), Number(m[2]) + 2).join('\n');
   return re.test(near) ? null : `${m[1]}:${m[2]} (+-2 lines) holds no ${re.source.slice(0, 60)}`;
 }
