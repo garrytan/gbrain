@@ -81,7 +81,7 @@ describe('Rust engine addon job: one cell per target, one pool of test lanes', (
     expect(workflow.name).toBe('Rust engine');
     expect(addon.name).toBe('Addon and Bun smoke / ${{ matrix.target }}');
     expect(scopeTargets()).toEqual([
-      { target: 'linux-x64-glibc', runner: 'ubicloud-standard-4-ubuntu-2404' },
+      { target: 'linux-x64-glibc', runner: 'ubuntu-latest' },
       { target: 'darwin-arm64', runner: 'macos-26' },
     ]);
   });
