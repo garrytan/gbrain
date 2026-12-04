@@ -963,9 +963,11 @@ fn topology_write_in(tx: &mut dyn KvWrite, env: &dyn Env, what: &TopologyWrite) 
             let config = object(config, "config")?;
             crate::guest_sources::refuse_local_path_on_guest(&*tx, id)?;
             hold_for_config(tx, id, &config)?;
-            // Keeping the source's own name adds no duplicate, so it passes even on a store that already holds one.
+            // Keeping the source's own name adds no duplicate, so it passes even on a store that already holds one;
+            // an UPDATE of a missing source touches no row, so it checks nothing either.
             if let Some(name) = name
-                && read_source(&*tx, id)?.and_then(|s| s.name).as_deref() != Some(name.as_str())
+                && let Some(current) = read_source(&*tx, id)?
+                && current.name.as_deref() != Some(name.as_str())
             {
                 crate::sources::refuse_taken_source_name(&*tx, id, name)?;
             }
@@ -991,6 +993,8 @@ fn topology_write_in(tx: &mut dyn KvWrite, env: &dyn Env, what: &TopologyWrite) 
                     "a source id is 1 to 32 characters of a-z, 0-9 and -",
                 ));
             }
+            // A malformed uuid is refused before any constraint: Postgres casts `$5::uuid` before the row is checked.
+            let incarnation = pg_uuid(incarnation)?;
             if read_source(&*tx, id)?.is_some() {
                 return Err(StoreError::new(
                     CONSTRAINT_VIOLATION,
@@ -999,8 +1003,6 @@ fn topology_write_in(tx: &mut dyn KvWrite, env: &dyn Env, what: &TopologyWrite) 
                     ),
                 ));
             }
-            // A malformed uuid is refused before any constraint, as Postgres parses it before the insert.
-            let incarnation = pg_uuid(incarnation)?;
             crate::sources::refuse_taken_source_name(&*tx, id, name)?;
             crate::sources::refuse_taken_incarnation(&*tx, id, &incarnation)?;
             let record = SourceRecord {

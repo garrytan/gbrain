@@ -211,3 +211,38 @@ fn insert_source_refuses_an_incarnation_another_source_holds() {
         .topology_write(&insert_write("essays", "essays"))
         .unwrap();
 }
+
+#[test]
+fn update_source_root_of_a_missing_source_is_a_no_op_even_with_a_taken_name() {
+    let dir = TempDir::new("topology-source-name-missing");
+    let store = open(&dir);
+    source(&store, "wiki", "notes");
+    let ids = ["default", "wiki", "ghost"];
+    let before = state(&store, &ids);
+    // Postgres's UPDATE ... WHERE id = 'ghost' touches no row, so no unique check runs.
+    store
+        .topology_write(&root_write("ghost", Some("notes")))
+        .unwrap();
+    assert_eq!(state(&store, &ids), before);
+}
+
+#[test]
+fn insert_source_refuses_a_malformed_incarnation_before_a_taken_id() {
+    let dir = TempDir::new("topology-source-insert-uuid-first");
+    let store = open(&dir);
+    source(&store, "wiki", "notes");
+    let ids = ["default", "wiki"];
+    let before = state(&store, &ids);
+    let write: TopologyWrite = de(json!({
+        "kind": "insert_source",
+        "id": "wiki",
+        "name": "other",
+        "localPath": null,
+        "config": {},
+        "incarnation": "not-a-uuid",
+    }));
+    let err = store.topology_write(&write).unwrap_err();
+    assert_ne!(err.code, CONSTRAINT_VIOLATION, "{}", err.message);
+    assert!(!err.message.contains("sources_pkey"), "{}", err.message);
+    assert_eq!(state(&store, &ids), before);
+}
