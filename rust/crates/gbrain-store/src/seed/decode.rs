@@ -247,7 +247,9 @@ pub(super) fn null_element(text: &str) -> NullElement {
                     item_quoted = false;
                 }
                 ',' | '}' => {
-                    found |= !item_quoted && item.trim() == "NULL";
+                    // Postgres prints a NULL element as the exact unquoted word, with no padding; any other
+                    // unquoted text (one that starts with a no-break space, say) is the text itself.
+                    found |= !item_quoted && item == "NULL";
                     item.clear();
                     item_quoted = false;
                     if c == '}' {

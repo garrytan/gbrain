@@ -539,11 +539,41 @@ describe('readPiece', () => {
       expect(stop.reason).toBe('null_array_element');
       expect(stop.message).toBe(`seed refused: NULL element in array column: chronicle_page_state.cost_attempts of source_id default, page_id ${id}, content_hash hash-1, extractor_version 1 (a multidimensional or explicitly bounded array) on the brain database; the cursor did not move`);
       expect(stop.fix).toContain(`edit that one row by hand on the brain database (source_id 'default', page_id ${id}, content_hash 'hash-1', extractor_version 1)`);
+      expect(stop.fix).toContain('so cost_attempts is a flat array (one dimension, no [lo:hi]= bounds) with no NULL element');
       expect(stop.fix).not.toContain('array_remove');
       expect(stop.fix).not.toContain('UPDATE');
       expect(readSeedProgress(dir, null, { keep: true }).kind).toBe('ok');
       await primary.executeRaw(`UPDATE chronicle_page_state SET cost_attempts = '{1}' WHERE source_id = 'default' AND page_id = ${id} AND content_hash = 'hash-1' AND extractor_version = 1`);
       expect((await seedOnce(dir, { seedId: 'seed-null-shaped' })).record.relations.chronicle_page_state!.imported).toBe(1);
+    });
+  }
+
+  // A content_hash the seed does not quote (a quote, backslash or apostrophe; over 256 characters) keeps the named stop
+  // and its row key, and the fix is a hand edit with no SQL, never the generic store_error.
+  for (const [what, hashSql, value, shaped] of [
+    ['a quote, a backslash and an apostrophe', `'it''s "odd" \\ hash'`, '{1,NULL}', false],
+    ['300 characters', `repeat('h', 300)`, '{{1,NULL},{2,3}}', true],
+  ] as const) {
+    withAddon(`a ledger array with a NULL element whose content_hash holds ${what} still stops by name and asks for a hand edit`, async () => {
+      await fillMany(2);
+      const [page] = await primary.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE slug = 'notes/note-001'`);
+      const id = Number(page!.id);
+      await primary.executeRaw(
+        `INSERT INTO chronicle_page_state (source_id, page_id, content_hash, extractor_version, slug, state, trigger, cost_attempts)
+         VALUES ('default', ${id}, ${hashSql}, 3, 'notes/note-001', 'failed', 'backfill', '${value}')`);
+      const dir = tempDir();
+      const err = await seedOnce(dir, { seedId: 'seed-null-unquoted' }).catch(e => e);
+      expect(err).toBeInstanceOf(SeedStop);
+      const stop = err as SeedStop;
+      expect(stop.code).toBe('seed_import_failed');
+      expect(stop.reason).toBe('null_array_element');
+      expect(stop.message).toBe(`seed refused: NULL element in array column: chronicle_page_state.cost_attempts of source_id default, page_id ${id}, a content_hash the seed does not quote, extractor_version 3${shaped ? ' (a multidimensional or explicitly bounded array)' : ''} on the brain database; the cursor did not move`);
+      expect(stop.fix).toContain(`find the one revision of page_id ${id}, extractor_version 3, in source_id 'default' whose cost_attempts holds a NULL element and edit that row by hand on the brain database so cost_attempts is a flat array (one dimension, no [lo:hi]= bounds) with no NULL element`);
+      expect(stop.fix).not.toContain('array_remove');
+      expect(stop.fix).not.toContain('UPDATE');
+      expect(readSeedProgress(dir, null, { keep: true }).kind).toBe('ok');
+      await primary.executeRaw(`UPDATE chronicle_page_state SET cost_attempts = '{1}' WHERE source_id = 'default' AND page_id = ${id} AND content_hash = ${hashSql} AND extractor_version = 3`);
+      expect((await seedOnce(dir, { seedId: 'seed-null-unquoted' })).record.relations.chronicle_page_state!.imported).toBe(1);
     });
   }
 });
