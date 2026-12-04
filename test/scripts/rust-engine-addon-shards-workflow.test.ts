@@ -168,14 +168,34 @@ describe('Rust engine addon job: one cell per target, one pool of test lanes', (
     }
   });
 
-  test('every parity file is exactly one lane, and only the lifecycle file runs with a cold PGLite init', () => {
+  // The small parity files share a Bun process (about eleven to a lane); a few keep a lane of their own. Whatever the
+  // grouping, each parity file runs exactly once, with the Rust arm, and only the lifecycle file runs cold.
+  test('every parity file runs in exactly one lane, and only the lifecycle file runs with a cold PGLite init', () => {
     const all = readdirSync(join(root, 'test/engine-parity')).filter(f => f.endsWith('.test.ts')).sort();
     const parity = poolLanes().filter(l => l.name.startsWith('parity-'));
-    expect(parity.length).toBe(all.length);
-    expect(parity.map(l => l.name.slice('parity-'.length) + '.test.ts').sort()).toEqual(all);
+    const ran = parity.flatMap(l => l.cmd.split(/\s+/).filter(w => /^test\/engine-parity\/[^/]+\.test\.ts$/.test(w)).map(w => w.slice('test/engine-parity/'.length)));
+    expect([...ran].sort()).toEqual(all);
     for (const lane of parity) {
       expect(lane.cmd).toContain('GBRAIN_TEST_RUST_ADDON_REQUIRED=1 GBRAIN_TEST_RUST_ARM=1');
       expect(lane.cmd.includes('GBRAIN_NO_SNAPSHOT=1')).toBe(lane.name === 'parity-lifecycle');
+    }
+    expect(parity.find(l => l.name === 'parity-lifecycle')!.cmd).toContain('test/engine-parity/lifecycle.test.ts');
+    expect(parity.find(l => l.name === 'parity-lifecycle')!.cmd.match(/test\/engine-parity\//g)!.length).toBe(1);
+  });
+
+  test('the parity lanes are few, none holds more than a dozen files, and a shared lane writes a JUnit report that names each file', () => {
+    const parity = poolLanes().filter(l => l.name.startsWith('parity-'));
+    const files = (l: { cmd: string }) => l.cmd.split(/\s+/).filter(w => w.startsWith('test/engine-parity/'));
+    const shared = parity.filter(l => l.name.startsWith('parity-group-'));
+    expect(shared.length).toBeGreaterThan(0);
+    expect(parity.length).toBeLessThanOrEqual(70);
+    for (const lane of parity) expect(files(lane).length).toBeLessThanOrEqual(12);
+    for (const lane of shared) expect(lane.cmd).toMatch(new RegExp(`--reporter=junit --reporter-outfile=\\S*/${lane.name}\\.junit\\.xml `));
+    // The slowest parity files keep a lane each and start before the shared lanes.
+    const order = poolLanes().map(l => l.name);
+    for (const name of ['parity-reads-privacy', 'parity-snapshot-body-generation']) {
+      expect(order.indexOf(name)).toBeGreaterThan(-1);
+      expect(order.indexOf(name)).toBeLessThan(order.indexOf(shared[0]!.name));
     }
   });
 
