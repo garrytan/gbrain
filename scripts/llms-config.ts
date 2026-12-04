@@ -11,6 +11,7 @@
  * regenerate without manual URL rewrites:
  *   LLMS_REPO_BASE=https://raw.githubusercontent.com/fork-org/gbrain/main bun run build:llms
  */
+import { INSTALL_RAW_BASE } from '../src/core/install-ref.ts';
 import { repoBaseOrThrow } from '../src/core/repo-base.ts';
 
 export type DocEntry = {
@@ -29,9 +30,12 @@ export type DocSection = {
 export const PROJECT = {
   name: "GBrain",
   summary:
-    "GBrain is a personal knowledge brain and GStack mod for agent platforms. Pluggable engines (PGLite default, Postgres+pgvector for scale), contract-first operations, fat-markdown skills, and one agent operator contract for every error and recommendation. Teaches agents brain ops, ingestion, enrichment, scheduling, identity, and access control.",
+    "GBrain gives AI agents shared, cited memory over plain Markdown via MCP and the CLI. Keyless by default on local PGLite (keyword search and a typed knowledge graph; Postgres + pgvector for scale; synthesis needs a connected agent or chat API key), MIT-licensed to self-host or managed at gbrain.io. 0.x with frequent releases; #stable tracks soaked builds with a 14-day / 2-release contract deprecation window; the opt-in Rust engine is experimental and off by default.",
   repoUrl: "https://github.com/garrytan/gbrain",
-  rawBaseUrl: repoBaseOrThrow(process.env.LLMS_REPO_BASE, "https://raw.githubusercontent.com/garrytan/gbrain/master"),
+  // Intentional: default raw URLs target INSTALL_RAW_BASE (stable) so downstream
+  // readers stay on soaked docs; newly added master docs resolve on stable after
+  // the next weekly/urgent promotion (override with LLMS_REPO_BASE when needed).
+  rawBaseUrl: repoBaseOrThrow(process.env.LLMS_REPO_BASE, INSTALL_RAW_BASE),
 };
 
 export const SECTIONS: DocSection[] = [
@@ -71,13 +75,13 @@ export const SECTIONS: DocSection[] = [
       {
         title: "AGENTS.md",
         description:
-          "Start here if you are not Claude Code. Install order, the agent operator quick contract, trust boundary, skill resolver, config/debug/migration pointers.",
+          "Canonical agent contract: hosted/self-hosted install pointer, lookup table, memory operating protocol, shared-checkout Git rules, operator error contract, trust boundary, and on-demand task index.",
         path: "AGENTS.md",
       },
       {
         title: "CLAUDE.md",
         description:
-          "Orientation + resolver. North Star, two axes, architecture + cross-cutting invariants, the reference map pointing at on-demand docs, and the inline ship IRON RULES.",
+          "Claude Code and contributor delta built on AGENTS.md: North Star, two axes, architecture invariants, on-demand reference map, and inline ship IRON RULES.",
         path: "CLAUDE.md",
       },
       {
@@ -124,7 +128,7 @@ export const SECTIONS: DocSection[] = [
       },
       {
         title: "README.md",
-        description: "Project overview, benchmarks, 30-minute setup.",
+        description: "Project overview, keyless quickstart, hosted option, benchmarks, and architecture.",
         path: "README.md",
       },
       {
