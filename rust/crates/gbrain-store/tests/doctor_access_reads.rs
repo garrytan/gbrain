@@ -232,8 +232,9 @@ fn reader_pages_refuse_a_day_count_that_leaves_the_timestamp_range() {
         -1e308,
         1e15,
         -1e15,
-        // Fits an i64 cutoff, but lands before the earliest timestamp PostgreSQL stores (4713 BC).
+        // Fit an i64 cutoff, but land before the earliest timestamp PostgreSQL stores (4714-11-24 BC).
         3_000_000.0,
+        2_470_000.0,
     ] {
         let err = store.list_reader_pages(Some(days)).unwrap_err();
         assert_eq!(err.code, "invalid_argument", "days {days}");
