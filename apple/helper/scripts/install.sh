@@ -126,7 +126,6 @@ EOF
   minted_ids="$(security find-identity -p codesigning "$keychain" | awk '$2 ~ /^[0-9A-F]{40}$/ {print $2}' | sort -u)"
   [ "$minted_ids" = "$expected_sha1" ] ||
     die "newly minted signing identity is missing its private key in $keychain. Nothing was changed." 1
-  minting=0
   say "Made a signing identity in $keychain."
 fi
 password="$(cat "$password_file")"
@@ -173,6 +172,7 @@ fi
 designated() { codesign -d -r- "$1" 2>&1 | grep '^designated' || true; }
 codesign --verify --strict "-R=$requirement" "$staged" 2>"$work/codesign.err" ||
   die "the signed app failed verification: $(tr '\n' ' ' <"$work/codesign.err") Nothing was installed." 1
+minting=0
 new="$(designated "$staged")"
 if [ -e "$app" ]; then
   old="$(designated "$app")"
@@ -192,7 +192,8 @@ fi
 rm -rf "$app.previous"
 say "Installed $app, signed by certificate $leaf."
 
-/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$app"
+lsregister="${GBRAIN_HELPER_LSREGISTER:-/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister}"
+"$lsregister" -f "$app"
 registration="$("$app/Contents/MacOS/$program" register)"
 say "$registration"
 label="gui/$(id -u)/$bundle_id"

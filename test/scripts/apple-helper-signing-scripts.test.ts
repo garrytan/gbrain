@@ -5,10 +5,13 @@
 // - Newly minted signing identities use ECDSA P-384 (secp384r1) + SHA-384, never RSA-2048.
 // - Legacy OpenSSL PKCS#12 export (-legacy / RC2-40 / 3DES / HMAC-SHA1) is eliminated via
 //   direct PEM import (non-extractable private key, umask 077) into the signing keychain.
-// - Fresh minting verifies both the imported certificate SHA-256 fingerprint and the
-//   codesigning identity leaf before clearing minting=1, rolling back on mismatch.
-// - Existing installed keychains skip minting completely, preserving existing identities
-//   and macOS TCC grants.
+// - Fresh minting verifies imported certificate SHA-256 + codesigning identity AND keeps
+//   minting=1 armed through codesign --verify --strict so a failed fresh codesign rolls back
+//   the new keychain instead of wedging reruns.
+// - Existing installed keychains skip minting completely and are never deleted even if
+//   codesign fails, preserving existing identities and macOS TCC grants.
+// - Tests isolate LaunchServices (GBRAIN_HELPER_LSREGISTER) and launchctl so running tests
+//   on a developer Mac never registers temp fixtures or restarts the live helper.
 // - signing-probe.sh keeps $work/cert.pem intact for Attempt C cleanup.
 
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
@@ -99,8 +102,10 @@ describe("ECDSA P-384 certificate generation via local OpenSSL", () => {
   });
 });
 
-describe("install.sh mocked Darwin minting, rollback, and existing-keychain compatibility", () => {
-  function setupMockDarwin(opts: { mismatchSha256?: boolean; missingIdentity?: boolean; preExistingLeaf?: string } = {}) {
+describe("install.sh mocked Darwin minting, rollback, registration isolation, and existing-keychain compatibility", () => {
+  function setupMockDarwin(
+    opts: { mismatchSha256?: boolean; missingIdentity?: boolean; failCodesign?: boolean; preExistingLeaf?: string } = {},
+  ) {
     const fakeHome = join(dir, "home");
     const fakeBin = join(dir, "bin");
     const logDir = join(dir, "logs");
@@ -113,23 +118,49 @@ describe("install.sh mocked Darwin minting, rollback, and existing-keychain comp
       const p = join(fakeBin, name);
       writeFileSync(p, "#!/usr/bin/env bash\nset -euo pipefail\n" + body + "\n");
       chmodSync(p, 0o755);
+      return p;
     };
 
     writeStub("uname", "echo Darwin");
     writeStub("xcode-select", "echo /Applications/Xcode.app/Contents/Developer");
     writeStub("ditto", 'mkdir -p "$(dirname "$2")"; cp -R "$1" "$2"');
+    const lsregisterStub = writeStub(
+      "lsregister",
+      'printf "lsregister %s\n" "$*" >> ' + JSON.stringify(join(logDir, "lsregister.log")),
+    );
+    writeStub(
+      "launchctl",
+      [
+        'printf "launchctl %s\n" "$*" >> ' + JSON.stringify(join(logDir, "launchctl.log")),
+        'if [ "${1:-}" = "print" ]; then exit 1; fi',
+        "exit 0",
+      ].join("\n"),
+    );
+
+    const helperBin = join(dir, "swift-bin", "gbrain-apple-helper");
     writeStub("swift", [
       'if [[ "$*" == *"--show-bin-path"* ]]; then',
       "  mkdir -p " + JSON.stringify(join(dir, "swift-bin")),
-      "  printf '#!/usr/bin/env bash\\necho ok\\n' > " + JSON.stringify(join(dir, "swift-bin", "gbrain-apple-helper")),
-      "  chmod +x " + JSON.stringify(join(dir, "swift-bin", "gbrain-apple-helper")),
+      "  cat > " + JSON.stringify(helperBin) + " <<'HELPER'",
+      "#!/usr/bin/env bash",
+      'case "${1:-}" in',
+      '  register) echo "background agent registered and off" ;;',
+      "  validate-config) exit 1 ;;",
+      "  *) exit 0 ;;",
+      "esac",
+      "HELPER",
+      "  chmod +x " + JSON.stringify(helperBin),
       "  echo " + JSON.stringify(join(dir, "swift-bin")),
       "fi",
     ].join("\n"));
+
     writeStub("codesign", [
-      "printf 'codesign %s\\n' \"$*\" >> " + JSON.stringify(join(logDir, "codesign.log")),
+      'printf "codesign %s\n" "$*" >> ' + JSON.stringify(join(logDir, "codesign.log")),
+      opts.failCodesign
+        ? 'if [[ "$1" == "--force" ]]; then echo "errSecInternalComponent" >&2; exit 1; fi'
+        : "  :",
       'if [[ "$1" == "-d" ]]; then',
-      '  echo "designated => identifier \\"io.gbrain.apple-helper\\" and certificate leaf = H\\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\\""',
+      '  echo "designated => identifier \"io.gbrain.apple-helper\" and certificate leaf = H\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\""',
       "fi",
     ].join("\n"));
 
@@ -150,12 +181,12 @@ describe("install.sh mocked Darwin minting, rollback, and existing-keychain comp
         : [
             "    if [ -f " + importedCert + " ]; then",
             "      h1=\"$(/usr/bin/openssl x509 -in " + importedCert + " -outform der | shasum -a 1 | awk '{print toupper($1)}')\"",
-            '      echo "  1) $h1 \\"GBrain Helper Local Signing\\" (CSSMERR_TP_NOT_TRUSTED)"',
+            '      echo "  1) $h1 \"GBrain Helper Local Signing\" (CSSMERR_TP_NOT_TRUSTED)"',
             "    fi",
           ].join("\n");
 
     writeStub("security", [
-      "printf 'security %s\\n' \"$*\" >> " + JSON.stringify(join(logDir, "security.log")),
+      'printf "security %s\n" "$*" >> ' + JSON.stringify(join(logDir, "security.log")),
       'sub="$1"; shift',
       'case "$sub" in',
       "  create-keychain)",
@@ -182,7 +213,7 @@ describe("install.sh mocked Darwin minting, rollback, and existing-keychain comp
       findIdBody,
       "    ;;",
       "  list-keychains)",
-      '    if [[ "$*" != *"-s"* ]]; then echo "    \\"/Library/Keychains/login.keychain-db\\""; fi',
+      '    if [[ "$*" != *"-s"* ]]; then echo "    \"/Library/Keychains/login.keychain-db\""; fi',
       "    ;;",
       "  *) ;;",
       "esac",
@@ -195,18 +226,20 @@ describe("install.sh mocked Darwin minting, rollback, and existing-keychain comp
       writeFileSync(join(support, "signing-keychain-password"), "existing-pw\n", { mode: 0o600 });
     }
 
-    return { fakeHome, fakeBin, logDir };
+    const env = {
+      PATH: fakeBin + ":" + (process.env.PATH ?? "/usr/bin:/bin"),
+      HOME: fakeHome,
+      GBRAIN_HELPER_LSREGISTER: lsregisterStub,
+    };
+
+    return { fakeHome, fakeBin, logDir, env };
   }
 
-  it("fresh install mints ECDSA P-384 + SHA-384 via direct PEM import and verifies SHA-256 + identity", () => {
-    const { fakeHome, fakeBin, logDir } = setupMockDarwin();
-    const res = Bun.spawnSync(["bash", INSTALL_SH], {
-      env: {
-        PATH: fakeBin + ":" + (process.env.PATH ?? "/usr/bin:/bin"),
-        HOME: fakeHome,
-      },
-    });
+  it("fresh install mints ECDSA P-384 + SHA-384 via direct PEM import, verifies SHA-256 + identity, and finishes exit 0 isolated from host services", () => {
+    const { logDir, env } = setupMockDarwin();
+    const res = Bun.spawnSync(["bash", INSTALL_SH], { env });
     const combined = res.stdout.toString() + res.stderr.toString();
+    expect(res.exitCode, combined).toBe(0);
     expect(combined).toContain("Made a signing identity in");
     expect(combined).toContain("Installed ");
 
@@ -215,6 +248,10 @@ describe("install.sh mocked Darwin minting, rollback, and existing-keychain comp
     expect(secLog).toContain("-t cert -f x509");
     expect(secLog).toContain("find-certificate -a -Z");
     expect(secLog).not.toContain(".p12");
+
+    expect(readFileSync(join(logDir, "lsregister.log"), "utf8")).toContain("GBrain Helper.app");
+    expect(readFileSync(join(logDir, "launchctl.log"), "utf8")).toContain("launchctl print");
+    expect(readFileSync(join(logDir, "launchctl.log"), "utf8")).not.toContain("kickstart");
 
     expect(readFileSync(join(logDir, "imported-key-header.txt"), "utf8").trim()).toBe(["-----BEGIN", "EC PRIVATE", "KEY-----"].join(" "));
     expect(readFileSync(join(logDir, "imported-key-mode.txt"), "utf8").trim()).toBe("600");
@@ -226,30 +263,22 @@ describe("install.sh mocked Darwin minting, rollback, and existing-keychain comp
 
   it("existing keychain skips minting and preserves the installed identity without regenerating", () => {
     const legacyLeaf = "1111111111111111111111111111111111111111";
-    const { fakeHome, fakeBin, logDir } = setupMockDarwin({ preExistingLeaf: legacyLeaf });
-    const res = Bun.spawnSync(["bash", INSTALL_SH], {
-      env: {
-        PATH: fakeBin + ":" + (process.env.PATH ?? "/usr/bin:/bin"),
-        HOME: fakeHome,
-      },
-    });
+    const { logDir, env } = setupMockDarwin({ preExistingLeaf: legacyLeaf });
+    const res = Bun.spawnSync(["bash", INSTALL_SH], { env });
     const combined = res.stdout.toString() + res.stderr.toString();
+    expect(res.exitCode, combined).toBe(0);
     expect(combined).not.toContain("Made a signing identity");
     expect(combined).toContain("signed by certificate " + legacyLeaf + ".");
 
     const secLog = readFileSync(join(logDir, "security.log"), "utf8");
     expect(secLog).not.toContain("create-keychain");
     expect(secLog).not.toContain("import ");
+    expect(readFileSync(join(logDir, "lsregister.log"), "utf8")).toContain("GBrain Helper.app");
   });
 
   it("rolls back the new keychain and password file if SHA-256 verification fails during minting", () => {
-    const { fakeHome, fakeBin, logDir } = setupMockDarwin({ mismatchSha256: true });
-    const res = Bun.spawnSync(["bash", INSTALL_SH], {
-      env: {
-        PATH: fakeBin + ":" + (process.env.PATH ?? "/usr/bin:/bin"),
-        HOME: fakeHome,
-      },
-    });
+    const { fakeHome, logDir, env } = setupMockDarwin({ mismatchSha256: true });
+    const res = Bun.spawnSync(["bash", INSTALL_SH], { env });
     expect(res.exitCode).not.toBe(0);
     expect(res.stderr.toString()).toContain("SHA-256");
     expect(existsSync(join(fakeHome, "Library", "Keychains", "gbrain-helper-signing.keychain-db"))).toBe(false);
@@ -258,16 +287,32 @@ describe("install.sh mocked Darwin minting, rollback, and existing-keychain comp
   });
 
   it("rolls back the new keychain and password file if private key is missing from find-identity during minting", () => {
-    const { fakeHome, fakeBin, logDir } = setupMockDarwin({ missingIdentity: true });
-    const res = Bun.spawnSync(["bash", INSTALL_SH], {
-      env: {
-        PATH: fakeBin + ":" + (process.env.PATH ?? "/usr/bin:/bin"),
-        HOME: fakeHome,
-      },
-    });
+    const { fakeHome, logDir, env } = setupMockDarwin({ missingIdentity: true });
+    const res = Bun.spawnSync(["bash", INSTALL_SH], { env });
     expect(res.exitCode).not.toBe(0);
     expect(existsSync(join(fakeHome, "Library", "Keychains", "gbrain-helper-signing.keychain-db"))).toBe(false);
     expect(existsSync(join(fakeHome, "Library", "Application Support", "GBrain Helper", "signing-keychain-password"))).toBe(false);
     expect(readFileSync(join(logDir, "security.log"), "utf8")).toContain("delete-keychain");
+  });
+
+  it("rolls back a newly minted keychain if codesign fails on a fresh install so reruns do not get stuck", () => {
+    const { fakeHome, logDir, env } = setupMockDarwin({ failCodesign: true });
+    const res = Bun.spawnSync(["bash", INSTALL_SH], { env });
+    expect(res.exitCode).not.toBe(0);
+    expect(res.stderr.toString()).toContain("codesign failed");
+    expect(existsSync(join(fakeHome, "Library", "Keychains", "gbrain-helper-signing.keychain-db"))).toBe(false);
+    expect(existsSync(join(fakeHome, "Library", "Application Support", "GBrain Helper", "signing-keychain-password"))).toBe(false);
+    expect(readFileSync(join(logDir, "security.log"), "utf8")).toContain("delete-keychain");
+  });
+
+  it("preserves an existing signing keychain if codesign fails during reinstall", () => {
+    const legacyLeaf = "1111111111111111111111111111111111111111";
+    const { fakeHome, logDir, env } = setupMockDarwin({ preExistingLeaf: legacyLeaf, failCodesign: true });
+    const res = Bun.spawnSync(["bash", INSTALL_SH], { env });
+    expect(res.exitCode).not.toBe(0);
+    expect(res.stderr.toString()).toContain("codesign failed");
+    expect(existsSync(join(fakeHome, "Library", "Keychains", "gbrain-helper-signing.keychain-db"))).toBe(true);
+    expect(existsSync(join(fakeHome, "Library", "Application Support", "GBrain Helper", "signing-keychain-password"))).toBe(true);
+    expect(readFileSync(join(logDir, "security.log"), "utf8")).not.toContain("delete-keychain");
   });
 });

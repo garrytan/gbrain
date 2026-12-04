@@ -375,12 +375,17 @@ describe('PBKDF2 v2 hardening, backward-compatible v1 decrypt, and unbiased pass
     expect(decryptContent(env, 'wrong-password')).toBeNull();
   });
 
-  test('decryptContent supports empty plaintext and unicode on v2 envelopes', () => {
+  test('decryptContent supports empty plaintext, unicode, and large 8 MiB documents on v2 envelopes', () => {
     const emptyEnv = encryptContent('', 'pw');
     expect(decryptContent(emptyEnv, 'pw')).toBe('');
     const uniEnv = encryptContent('Unicode: café — 日本語', 'p@ss');
     expect(decryptContent(uniEnv, 'p@ss')).toBe('Unicode: café — 日本語');
-  });
+
+    const large = 'A'.repeat(8 * 1024 * 1024);
+    const largeEnv = encryptContent(large, 'big-doc-pw');
+    expect(decryptContent(largeEnv, 'big-doc-pw')).toBe(large);
+    expect(decryptContent(largeEnv, 'wrong')).toBeNull();
+  }, 15_000);
 
   test('decryptContent preserves backward compatibility with legacy v1 100,000-iteration payloads', () => {
     const legacy = encryptLegacyV1('# Legacy Page\n\nStill readable.', 'old-pw');
@@ -408,6 +413,9 @@ describe('PBKDF2 v2 hardening, backward-compatible v1 decrypt, and unbiased pass
       { ...v2, version: 0 },
       { ...v2, version: null },
       { ...v2, salt: 'not-valid-b64!!!' },
+      { ...v2, salt: 'AAAAAAAAAAAAAAAAAAAAAAAB' },
+      { ...v2, salt: 'AAAAAAAAAAAAAAAAAAAAAB==' },
+      { ...v2, salt: '====' },
       { ...v2, salt: Buffer.alloc(8).toString('base64') },
       { ...v2, iv: Buffer.alloc(8).toString('base64') },
       { ...v2, ciphertext: Buffer.alloc(15).toString('base64') },
@@ -471,6 +479,90 @@ describe('PBKDF2 v2 hardening, backward-compatible v1 decrypt, and unbiased pass
     const rUnknown = await runBrowserDecrypt(v2Html, 'pw-v2', { __ENC_V: 99, __PBKDF2_ITER: 600000 });
     expect(rUnknown.unlocked).toBe(false);
     expect(rUnknown.errorText).toContain('Unsupported or corrupted');
+  }, 30_000);
+
+  test('browser unlock is idempotent when saved-password auto-unlock and manual submit race', async () => {
+    const v2 = encryptContent('# Race Safe', 'pw-race');
+    const html = generateHtml({ title: 'T', markdown: '# Race Safe', encrypted: v2 });
+    const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]!);
+    const varsScript = scripts.find((s) => s.includes('window.__SALT'))!;
+    const decryptScript = scripts.find((s) => s.includes('function resolveIterations'))!;
+
+    const win: Record<string, unknown> = {};
+    const elements: Record<string, { value: string; checked: boolean; style: { display: string }; textContent: string; disabled: boolean; listeners: Record<string, Array<(e?: unknown) => Promise<void> | void>>; addEventListener: (ev: string, fn: (e?: unknown) => Promise<void> | void) => void; remove: () => void; focus: () => void; classList: { remove: () => void; add: () => void }; offsetWidth: number }> = {};
+    const makeEl = (id: string) => {
+      const el = {
+        value: id === 'pw-input' ? 'pw-race' : '',
+        checked: false,
+        style: { display: '' },
+        textContent: '',
+        disabled: false,
+        listeners: {} as Record<string, Array<(e?: unknown) => Promise<void> | void>>,
+        addEventListener(ev: string, fn: (e?: unknown) => Promise<void> | void) {
+          (this.listeners[ev] ??= []).push(fn);
+        },
+        remove() {
+          delete elements[id];
+        },
+        focus() {},
+        classList: { remove() {}, add() {} },
+        offsetWidth: 0,
+      };
+      elements[id] = el;
+      return el;
+    };
+    makeEl('pw-overlay');
+    const pwForm = makeEl('pw-form');
+    makeEl('pw-input');
+    makeEl('pw-error');
+    makeEl('pw-remember');
+    makeEl('content');
+    const pwCard = makeEl('pw-card');
+    const pwBtn = makeEl('pw-btn');
+
+    const documentStub = {
+      getElementById(id: string) {
+        return elements[id] ?? null;
+      },
+      querySelector(sel: string) {
+        if (sel === '.pw-card') return pwCard;
+        if (sel === '#pw-form button[type="submit"]') return pwBtn;
+        return null;
+      },
+      createElement() {
+        return { innerHTML: '', querySelectorAll: () => [] };
+      },
+    };
+    const markedStub = { parse: (md: string) => md };
+    const localStorageStub = { getItem: () => 'pw-race', setItem: () => {} };
+    const locationStub = { pathname: '/race.html' };
+
+    new Function('window', varsScript)(win);
+    const wrapped = decryptScript
+      .replace(
+        'function renderPage(markdown) {',
+        'function renderPage(markdown) { window.__RENDER_COUNT = (window.__RENDER_COUNT || 0) + 1; window.__RENDERED = markdown; return;',
+      )
+      .replace('(async () => {', 'window.__INIT_PROMISE = (async () => {');
+    new Function('window', 'document', 'marked', 'localStorage', 'location', wrapped)(
+      win,
+      documentStub,
+      markedStub,
+      localStorageStub,
+      locationStub,
+    );
+
+    const submitHandler = pwForm.listeners['submit']?.[0];
+    expect(submitHandler).toBeDefined();
+    await Promise.all([
+      win.__INIT_PROMISE as Promise<void>,
+      submitHandler!({ preventDefault() {} }),
+      submitHandler!({ preventDefault() {} }),
+    ]);
+
+    expect(Number(win.__RENDER_COUNT ?? 0)).toBe(1);
+    expect(win.__RENDERED).toBe('# Race Safe');
+    expect(elements['pw-overlay']).toBeUndefined();
   }, 30_000);
 
   test('generatePassword uses unbiased crypto.randomInt (no 256 % 56 modulo bias) and validates length', () => {

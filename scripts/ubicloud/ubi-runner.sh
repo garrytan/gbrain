@@ -243,11 +243,12 @@ load() {
 }
 
 # gbrain: pin hybrid PQ KEX and 256-bit AEAD ciphers supported by the local
-# OpenSSH client (OpenSSH <9.9 rejects unknown mlkem768x25519-sha256).
+# OpenSSH client (OpenSSH <9.9 rejects unknown mlkem768x25519-sha256). Fails
+# closed if `ssh -Q` exits nonzero instead of downgrading to default options.
 ssh_filter_algos() {
   local query=$1 avail alg out=""
   shift
-  avail=$(ssh -Q "$query" </dev/null 2>/dev/null || true)
+  avail=$(ssh -Q "$query" </dev/null 2>/dev/null) || return 1
   [ -n "$avail" ] || return 0
   for alg in "$@"; do
     case $'\n'"$avail"$'\n' in
@@ -257,18 +258,31 @@ ssh_filter_algos() {
   printf '%s' "$out"
 }
 
-ssh_opts() {
-  local kex ciphers
-  local -a opts=(
+# Populates SSH_OPTS with policy-scoped ControlPath so pinned sessions never
+# attach to an unpinned pre-upgrade ControlMaster socket. Set
+# UBI_SSH_ALLOW_CLASSICAL_KEX=1 to append curve25519-sha256 for legacy images.
+SSH_OPTS=()
+build_ssh_opts() {
+  local kex ciphers ctl_tag="unpinned" policy_hash
+  local -a kex_candidates=(mlkem768x25519-sha256 sntrup761x25519-sha512@openssh.com)
+  if [ "${UBI_SSH_ALLOW_CLASSICAL_KEX:-0}" = 1 ]; then
+    kex_candidates+=(curve25519-sha256 curve25519-sha256@libssh.org)
+  fi
+  kex=$(ssh_filter_algos kex "${kex_candidates[@]}") ||
+    die "failed to query local OpenSSH KEX capabilities (ssh -Q kex)"
+  ciphers=$(ssh_filter_algos cipher aes256-gcm@openssh.com chacha20-poly1305@openssh.com) ||
+    die "failed to query local OpenSSH cipher capabilities (ssh -Q cipher)"
+  if [ -n "$kex" ] || [ -n "$ciphers" ]; then
+    policy_hash=$(printf '%s|%s' "$kex" "$ciphers" | cksum | awk '{printf "%x", $1}')
+    ctl_tag="p${policy_hash}"
+  fi
+  SSH_OPTS=(
     -i "$KEY" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null
     -o LogLevel=ERROR -o ServerAliveInterval=30 -o ServerAliveCountMax=6 -o ConnectTimeout=10
-    -o ControlMaster=auto -o "ControlPath=$(dirname "$KEY")/ctl" -o ControlPersist=300
+    -o ControlMaster=auto -o "ControlPath=$(dirname "$KEY")/ctl-${ctl_tag}" -o ControlPersist=300
   )
-  kex=$(ssh_filter_algos kex mlkem768x25519-sha256 sntrup761x25519-sha512@openssh.com)
-  [ -z "$kex" ] || opts+=(-o "KexAlgorithms=$kex")
-  ciphers=$(ssh_filter_algos cipher aes256-gcm@openssh.com chacha20-poly1305@openssh.com)
-  [ -z "$ciphers" ] || opts+=(-o "Ciphers=$ciphers")
-  echo "${opts[@]}"
+  [ -z "$kex" ] || SSH_OPTS+=(-o "KexAlgorithms=$kex")
+  [ -z "$ciphers" ] || SSH_OPTS+=(-o "Ciphers=$ciphers")
 }
 
 # Ubuntu's default umask (002) leaves new directories group-writable, which
@@ -276,8 +290,8 @@ ssh_opts() {
 remote() {
   local name=$1; shift
   load "$name"
-  # shellcheck disable=SC2046
-  ssh $(ssh_opts) "ubi@$IP" "umask 022; $*"
+  build_ssh_opts
+  ssh "${SSH_OPTS[@]}" "ubi@$IP" "umask 022; $*"
 }
 
 mtime() { stat -c %Y "$1" 2>/dev/null || stat -f %m "$1"; }
@@ -320,13 +334,15 @@ watched() {
   # behind keeps the ssh channel open after the wrapper exits, and remote_cancel
   # still needs the session id to end it. remote_cancel removes the file.
   cmd="if command -v setsid >/dev/null 2>&1; then setsid -w bash -c $inner; else bash -c $inner; fi"
+  # Build SSH options before forking the watchdog subshell so capability-probe
+  # failures abort cleanly before transport SSH starts.
+  build_ssh_opts
   # The caller's stdin is handed to the background ssh explicitly (a background
   # job in a non-interactive shell would otherwise read /dev/null), so piped
   # input reaches the remote command as it did before the watchdog.
   exec 3<&0
-  # shellcheck disable=SC2046
   ( exec python3 -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' \
-      ssh $(ssh_opts) "ubi@$IP" "umask 022; $cmd" ) <&3 > >(tee -a "$out") 2> >(tee -a "$out" >&2) &
+      ssh "${SSH_OPTS[@]}" "ubi@$IP" "umask 022; $cmd" ) <&3 > >(tee -a "$out") 2> >(tee -a "$out" >&2) &
   pid=$!
   exec 3<&-
   # A signal to this process takes the ssh session down with it, so Ctrl-C on
@@ -706,10 +722,19 @@ cmd_up() {
   write_state "$name" "$location" "$size" "$ip" yes "$create_at"
 
   load "$name"
+  build_ssh_opts
   deadline=$(( $(date +%s) + 300 ))
-  # shellcheck disable=SC2046
-  until ssh $(ssh_opts) "ubi@$IP" true 2>/dev/null; do
-    [ "$(date +%s)" -lt "$deadline" ] || die "SSH did not come up on $IP"
+  local ssh_err=""
+  while :; do
+    if ssh_err=$(ssh "${SSH_OPTS[@]}" "ubi@$IP" true 2>&1); then
+      break
+    fi
+    case "$ssh_err" in
+      *"no matching key exchange method"*|*"no matching cipher"*)
+        die "SSH algorithm negotiation failed on $IP ($ssh_err). Use a VM image with OpenSSH 8.5+ (hybrid PQ KEX), or set UBI_SSH_ALLOW_CLASSICAL_KEX=1 for legacy images."
+        ;;
+    esac
+    [ "$(date +%s)" -lt "$deadline" ] || die "SSH did not come up on $IP${ssh_err:+ (last error: $ssh_err)}"
     sleep "$POLL"
   done
   remote "$name" 'cloud-init status --wait >/dev/null 2>&1 || true'
@@ -738,9 +763,13 @@ cmd_down() {
   if [ -f "$dir/env" ]; then
     load "$name"
     loc=$LOCATION
-    if [ -S "$dir/ctl" ] && [ -n "$IP" ]; then
-      # shellcheck disable=SC2046
-      ssh $(ssh_opts) -O exit "ubi@$IP" >/dev/null 2>&1 || true
+    if [ -n "$IP" ]; then
+      local sock
+      for sock in "$dir"/ctl "$dir"/ctl-*; do
+        [ -S "$sock" ] || continue
+        ssh -i "$KEY" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null \
+          -o LogLevel=ERROR -o "ControlPath=$sock" -O exit "ubi@$IP" >/dev/null 2>&1 || true
+      done
     fi
   fi
 
@@ -1182,8 +1211,7 @@ case $cmd in
       trap 'exit 130' INT TERM HUP QUIT
       cmd_up "$@" ;;
   ssh) name=$1; shift; load "$name"
-       # shellcheck disable=SC2046
-       if [ $# -eq 0 ]; then exec ssh -t $(ssh_opts) "ubi@$IP"; else watched "$name" ssh "bash -lc $(printf %q "$*")"; fi ;;
+       if [ $# -eq 0 ]; then build_ssh_opts; exec ssh -t "${SSH_OPTS[@]}" "ubi@$IP"; else watched "$name" ssh "bash -lc $(printf %q "$*")"; fi ;;
   sync) cmd_sync "$@" ;;
   pack) cmd_pack "$@" ;;
   unpack) cmd_unpack "$@" ;;

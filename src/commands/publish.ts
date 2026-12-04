@@ -162,7 +162,6 @@ export const ENCRYPTED_ENVELOPE_VERSION = 2;
 export const PBKDF2_LEGACY_ITERATIONS = 100_000;
 export const PBKDF2_ITERATIONS = 600_000;
 const PBKDF2_MAX_ITERATIONS = 2_000_000;
-const STRICT_BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 
 export interface EncryptedContent {
   version?: number;
@@ -194,8 +193,27 @@ function resolveEnvelopeParams(encrypted: EncryptedContent): { version: 1 | 2; i
   return null;
 }
 
+function base64CharValue(code: number): number {
+  if (code >= 65 && code <= 90) return code - 65;
+  if (code >= 97 && code <= 122) return code - 71;
+  if (code >= 48 && code <= 57) return code + 4;
+  if (code === 43) return 62;
+  if (code === 47) return 63;
+  return -1;
+}
+
 function decodeStrictBase64(value: string): Buffer | null {
-  if (typeof value !== 'string' || value.length % 4 !== 0 || !STRICT_BASE64_RE.test(value)) return null;
+  if (typeof value !== 'string' || value.length % 4 !== 0) return null;
+  if (value.length === 0) return Buffer.alloc(0);
+  let pad = 0;
+  if (value.endsWith('==')) pad = 2;
+  else if (value.endsWith('=')) pad = 1;
+  const bodyEnd = value.length - pad;
+  for (let i = 0; i < bodyEnd; i++) {
+    if (base64CharValue(value.charCodeAt(i)) < 0) return null;
+  }
+  if (pad === 2 && (base64CharValue(value.charCodeAt(bodyEnd - 1)) & 0x0f) !== 0) return null;
+  if (pad === 1 && (base64CharValue(value.charCodeAt(bodyEnd - 1)) & 0x03) !== 0) return null;
   return Buffer.from(value, 'base64');
 }
 
@@ -351,11 +369,11 @@ function resolveIterations() {
   const version = window.__ENC_V;
   const iter = window.__PBKDF2_ITER;
   if (version === undefined || version === 1) {
-    if (iter === undefined || (typeof iter === 'number' && iter === 100000)) return 100000;
+    if (iter === undefined || (typeof iter === 'number' && iter === ${PBKDF2_LEGACY_ITERATIONS})) return ${PBKDF2_LEGACY_ITERATIONS};
     return null;
   }
-  if (version === 2) {
-    if (typeof iter === 'number' && Number.isSafeInteger(iter) && iter >= 600000 && iter <= 2000000) return iter;
+  if (version === ${ENCRYPTED_ENVELOPE_VERSION}) {
+    if (typeof iter === 'number' && Number.isSafeInteger(iter) && iter >= ${PBKDF2_ITERATIONS} && iter <= ${PBKDF2_MAX_ITERATIONS}) return iter;
     return null;
   }
   return null;
@@ -396,13 +414,20 @@ async function decryptContent(password) {
   }
 }
 
+let unlocked = false;
+let submitting = false;
+
 async function unlock(pw, remember) {
+  if (unlocked) return { ok: true };
   const result = await decryptContent(pw);
   if (result.ok) {
+    if (unlocked) return { ok: true };
+    unlocked = true;
     if (remember) {
       try { localStorage.setItem(STORAGE_KEY, pw); } catch {}
     }
-    document.getElementById('pw-overlay').remove();
+    const overlay = document.getElementById('pw-overlay');
+    if (overlay) overlay.remove();
     renderPage(result.plaintext);
     return { ok: true };
   }
@@ -412,24 +437,33 @@ async function unlock(pw, remember) {
 (async () => {
   document.getElementById('pw-form').addEventListener('submit', async (e) => {
     e.preventDefault();
+    if (submitting || unlocked) return;
+    submitting = true;
     const input = document.getElementById('pw-input');
     const error = document.getElementById('pw-error');
     const card = document.querySelector('.pw-card');
+    const btn = document.querySelector('#pw-form button[type="submit"]');
     const remember = document.getElementById('pw-remember').checked;
     const pw = input.value;
+    if (btn) btn.disabled = true;
 
-    const outcome = await unlock(pw, remember);
-    if (outcome.ok) return;
+    try {
+      const outcome = await unlock(pw, remember);
+      if (outcome.ok) return;
 
-    error.style.display = 'block';
-    error.textContent = outcome.reason === 'invalid_envelope'
-      ? 'Unsupported or corrupted encrypted page.'
-      : 'Wrong password. Try again.';
-    card.classList.remove('shake');
-    void card.offsetWidth;
-    card.classList.add('shake');
-    input.value = '';
-    input.focus();
+      error.style.display = 'block';
+      error.textContent = outcome.reason === 'invalid_envelope'
+        ? 'Unsupported or corrupted encrypted page.'
+        : 'Wrong password. Try again.';
+      card.classList.remove('shake');
+      void card.offsetWidth;
+      card.classList.add('shake');
+      input.value = '';
+      input.focus();
+    } finally {
+      submitting = false;
+      if (btn && !unlocked) btn.disabled = false;
+    }
   });
 
   document.getElementById('pw-input').addEventListener('input', () => {
@@ -438,7 +472,7 @@ async function unlock(pw, remember) {
 
   try {
     const saved = localStorage.getItem(STORAGE_KEY);
-    if (saved) await unlock(saved, false);
+    if (saved && !unlocked) await unlock(saved, false);
   } catch {}
 })();
 `;
