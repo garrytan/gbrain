@@ -947,4 +947,80 @@ for (const route of ['env', 'config'] as const) describeAddon(`the g4 rules of t
     } finally { spy.mockRestore(); }
     expect(await answered()).toEqual(control);
   });
+
+  // ---- Follow-up after review: fixtures that fail one rule at a time ----
+  describe('fixtures that fail one rule at a time', () => {
+    const factIds: Pick = v => (v as Row[]).map(r => Number(r.id)).sort((a, b) => a - b);
+    const unit = (axes: Array<[number, number]>) => { const e = new Float32Array(1536); for (const [at, weight] of axes) e[at] = weight; return e; };
+    const vectorOf = (e: Float32Array) => ({ ...vector, literal: `[${Array.from(e).join(',')}]` });
+    const G8: Record<string, number> = {};
+    const G8_PAGE: Record<string, number> = {};
+    beforeAll(async () => {
+      for (const [name, slug, sourceId] of [['spare', 'notes/pool-spare', 'spare'], ['hush', 'notes/household-hush', 'default'], ['open', 'notes/pool-open', 'default']] as const) G8_PAGE[name] = Number((await owner.getPage(slug, { sourceId }))!.id);
+      const one = async (name: string, holding: string, embedding: Float32Array) => {
+        const out = await owner.insertFacts([{
+          fact: `${name} meeting moved to a later date`, kind: 'fact', entity_slug: entityOf(name), visibility: 'world', source: 'cli:extract-conversation-facts:chat',
+          source_session: `session-g4-g8-${name}`, source_markdown_slug: holding, row_num: 900_000 + Object.keys(G8).length, embedding, embedding_model: 'm1',
+        }] as never, { source_id: 'default' });
+        expect({ name, inserted: out.inserted, w: out.warnings }).toEqual({ name, inserted: 1, w: [] });
+        G8[name] = Number(out.ids[0]);
+      };
+      // Nearer to the query than every visible fact, and on a page that names readers (nobody's pool shows it).
+      await one('near-hidden', 'notes/household-hush', unit([[1, 1]]));
+      // The nearest fact the caller may read for the same query.
+      await one('near-visible', 'notes/pool-open', unit([[1, 0.6], [0, 0.8]]));
+      // Readable, with the lowest tier: only a server floor hides it.
+      await one('low-tier', 'notes/pool-open', unit([[2, 1]]));
+      await owner.setRowTrustTier('facts', G8['low-tier']!, 'external_untrusted', JSON.stringify({ tier: 'external_untrusted', at: new Date().toISOString() }));
+      __resetPrivateVisibilityCacheForTests();
+    }, 120_000);
+
+    test('a page readable by the caller in a source outside its grant, and a page in its grant it may not read, are each refused alone, on both routes', async () => {
+      // pool-spare: names no reader, in `spare` (alice holds default and team). household-hush: in `default`, readable by carol and dana only.
+      const readable = G8_PAGE.open!;
+      const reads: Array<[string, (id: number) => unknown[]]> = [['readPageDateFieldsByIds', id => [[id]]], ['readPageTitlesById', id => [[id]]], ['readPageFeedbackWeights', id => [[id]]]];
+      const outcome: Record<string, unknown> = {};
+      for (const [name, args] of reads) {
+        outcome[name] = {
+          inGrantReadable: await both(name, args(readable), alice, v => (v === undefined ? 'ok' : 'answered')),
+          outOfGrantReadable: await both(name, args(G8_PAGE.spare!), alice, same),
+          inGrantUnreadable: await both(name, args(G8_PAGE.hush!), alice, same),
+          ownerOutOfGrant: await both(name, args(G8_PAGE.spare!), dana, v => (v === undefined ? 'ok' : 'answered')),
+        };
+      }
+      for (const [name] of reads) {
+        expect({ name, ...(outcome[name] as object) }).toEqual({ name,
+          inGrantReadable: twice('answered'), outOfGrantReadable: twice(REFUSED), inGrantUnreadable: twice(REFUSED), ownerOutOfGrant: twice('answered') });
+      }
+      // The same two pages by fact: the fact on a readable page of `spare` and the fact on the hush page.
+      const factRead = (id: number, claim: MemberClaim) => both('listFactHoldingRefs', [[id]], claim, v => (Array.isArray(v) ? 'answered' : v));
+      expect({ spare: await factRead(FACT_ID.spare!, alice), hush: await factRead(FACT_ID.hush!, alice), open: await factRead(FACT_ID.open!, alice) })
+        .toEqual({ spare: twice(REFUSED), hush: twice(REFUSED), open: twice('answered') });
+    });
+
+    test('a hidden fact nearer than the nearest visible one does not take the only place of a read of one row, on both routes', async () => {
+      const query = unit([[1, 1]]);
+      const args = (limit: number) => [{ scope: HOSTILE(), filters: {}, vector: vectorOf(query), declared, limit, hnswIterativeScan: false }];
+      // Without the server's pool rule the nearest fact of that query is the hidden one.
+      const unguarded = factIds(await asCaller(() => member('listNearestFacts')(...args(1)), alice));
+      expect(unguarded).toEqual([G8['near-hidden']!]);
+      expect({ one: await both('listNearestFacts', args(1), alice, factIds), two: await both('listNearestFacts', args(2), alice, factIds) })
+        .toEqual({ one: twice([G8['near-visible']!]), two: twice([G8['near-visible']!, FACT_ID.open!, FACT_ID['bare-open']!].slice(0, 2).sort((a, b) => a - b)) });
+    });
+
+    test('a server trust floor stricter than the client\'s hides the facts below it, and a client floor cannot lower it, on both routes', async () => {
+      const query = unit([[2, 1]]);
+      const args = (minTrust?: string) => [{ scope: { ...HOSTILE(), ...(minTrust ? { minTrust } : {}) }, filters: {}, vector: vectorOf(query), declared, limit: 1, hnswIterativeScan: false }];
+      const top = (claim: MemberClaim, minTrust?: string) => both('listNearestFacts', args(minTrust), claim, factIds);
+      const label = { lax: await top(alice, 'external_untrusted'), none: await top(alice) };
+      expect(label).toEqual({ lax: twice([G8['low-tier']!]), none: twice([G8['low-tier']!]) });
+      await owner.setConfig('trust.read_policy', 'filter');
+      try {
+        const filtered = { lax: await top(alice, 'external_untrusted'), none: await top(alice), strict: await top(alice, 'user_confirmed') };
+        expect(filtered.lax).toEqual(filtered.none);
+        expect(filtered.none).toEqual(twice(expect.not.arrayContaining([G8['low-tier']!])));
+        expect(filtered.strict).toEqual(twice([]));
+      } finally { await owner.setConfig('trust.read_policy', 'label'); }
+    });
+  });
 });
