@@ -10,7 +10,7 @@
 # Unit-lane suites whose PostgreSQL arm is gated on DATABASE_URL and that no
 # file is a one-line edit: insert its path in sorted order. Shards balance
 # other Postgres lane runs. The unit, serial and slow lanes unset
-# themselves from scripts/postgres-arm-weights.json.
+# themselves from cached postgres-arm-weights.json (cold fallback: uniform).
 test/access-archived-personal-source.test.ts
 test/access-as.test.ts
 test/access-audience-members.test.ts
@@ -497,6 +497,7 @@ test/engine-parity/page-delete-slug-stores.test.ts
 test/engine-parity/page-embedding-budget.test.ts
 test/engine-parity/page-extraction-state.test.ts
 test/engine-parity/page-fence-writes.test.ts
+test/engine-parity/page-id-draws.test.ts
 test/engine-parity/page-lock-anchors.test.ts
 test/engine-parity/page-mutation-reads.test.ts
 test/engine-parity/page-policy-reads.test.ts
@@ -764,6 +765,7 @@ test/engine-parity/twin-merge-rows.test.ts
 test/engine-parity/two-pass-symbol-order.test.ts
 test/engine-parity/typed-config-reads.test.ts
 test/engine-parity/unbound-claim.test.ts
+test/engine-parity/unfenced-facts.test.ts
 test/engine-parity/unowned-refusal-sites.test.ts
 test/engine-parity/unrestricted-caller-reads.test.ts
 test/engine-parity/unrestricted-fact-list-reads.test.ts
@@ -841,6 +843,7 @@ test/facts-entity-moved-7602.test.ts
 test/facts-future-valid-from-gst3170.test.ts
 test/facts-home-review-gst2492.test.ts
 test/facts-insert-guards-7105.test.ts
+test/facts-multi-fence-safety-11003.test.ts
 test/facts-publication-large-fence-6898.test.ts
 test/facts-relink-owner-gst3216.test.ts
 test/facts-subject-infer-10895.test.ts

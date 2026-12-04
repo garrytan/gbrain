@@ -31,7 +31,8 @@ const members: ReadonlyArray<readonly [string, string, (e: BrainEngine) => Promi
   ['listStoredTimelineRowsOrdered', 'FROM timeline_entries WHERE page_id=$1 AND event_page_id IS NULL', e => e.listStoredTimelineRowsOrdered(1)],
   ['matchTakeRows', 'FROM takes k', e => e.matchTakeRows(1, [{ row_num: 1, claim: 'a claim', kind: 'take', holder: 'self' }], 10)],
   ['listFactWithdrawalDates', 'JOIN fact_withdrawals w', e => e.listFactWithdrawalDates('default', [{ row_num: 1, claim: 'a claim', visibility: 'world' }], null)],
-  ['listCorePageRows', 'FROM pages p WHERE p.deleted_at IS NULL AND p.frontmatter @>', e => e.listCorePageRows({ limit: 10 })],
+  // The statement's text between `p.deleted_at IS NULL` and the always_load test now carries the needs_rederive hiding clause (master #10971), so the mark is the always_load test.
+  ['listCorePageRows', "p.frontmatter @> '{\"always_load\": true}'", e => e.listCorePageRows({ limit: 10 })],
   ['lockRegisteredSourceIds', 'FROM sources WHERE id = ANY($1::text[]) ORDER BY id FOR SHARE', e => e.lockRegisteredSourceIds(['default'])],
   ['getConfig', 'SELECT value FROM config WHERE key = $1', e => e.getConfig('a.key')],
   // The sync.admission read (persistence/sync-admission.ts readSyncAdmission) a managed sync and a keep_db reconcile prepare with.

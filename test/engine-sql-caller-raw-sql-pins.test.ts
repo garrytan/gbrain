@@ -4376,18 +4376,18 @@ const PINS: Pin[] = [
     texts: ['SELECT system, external_id FROM access_member_links WHERE member_id = $1 ORDER BY system, external_id'],
   },
   {
-    from: 'src/core/identity/owner-entity-record.ts:31 the live sources with their recorded owner entity (at a3169b9686, master cba30eca84), every source',
+    from: 'src/core/identity/owner-entity-record.ts:31 the live sources with their recorded owner entity (at a3169b9686, master cba30eca84; the sort now carries COLLATE "C" so every engine orders ids by bytes, test/source-id-order-collation.test.ts), every source',
     case: { method: 'listSourceOwnerRecordRows', variant: 'all_sources', run: e => e.listSourceOwnerRecordRows('owner-identity-entity', null) },
     texts: [`SELECT s.id AS source_id, s.incarnation::text AS source_incarnation, c.completed_keys
      FROM sources s LEFT JOIN op_checkpoints c ON c.op=$1 AND c.fingerprint=s.id
-     WHERE s.archived IS NOT TRUE ORDER BY s.id`],
+     WHERE s.archived IS NOT TRUE ORDER BY s.id COLLATE "C"`],
   },
   {
-    from: 'src/core/identity/owner-entity-record.ts:31 the live sources with their recorded owner entity (at a3169b9686, master cba30eca84), one source',
+    from: 'src/core/identity/owner-entity-record.ts:31 the live sources with their recorded owner entity (at a3169b9686, master cba30eca84; sort collated as above), one source',
     case: { method: 'listSourceOwnerRecordRows', variant: 'one_source', run: e => e.listSourceOwnerRecordRows('owner-identity-entity', 'src-a') },
     texts: [`SELECT s.id AS source_id, s.incarnation::text AS source_incarnation, c.completed_keys
      FROM sources s LEFT JOIN op_checkpoints c ON c.op=$1 AND c.fingerprint=s.id
-     WHERE s.archived IS NOT TRUE AND s.id=$2 ORDER BY s.id`],
+     WHERE s.archived IS NOT TRUE AND s.id=$2 ORDER BY s.id COLLATE "C"`],
   },
   {
     from: 'src/core/identity/speaker-owner.ts:103 the members bound to a source (at a3169b9686, master cba30eca84)',

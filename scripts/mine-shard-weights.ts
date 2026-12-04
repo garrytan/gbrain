@@ -27,12 +27,11 @@ import { basename, dirname, join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { loadWeights } from "./sharding.ts";
+import { defaultWeightsPath, loadWeights } from "./sharding.ts";
 
 const ROOT = process.env.GBRAIN_MINE_ROOT ?? resolve(dirname(fileURLToPath(import.meta.url)), "..");
 export type Lane = "unit" | "serial" | "e2e";
 type E2EProfile = "selected" | "full";
-const OUTPUTS = { unit: "test-weights", serial: "serial-weights", e2e: "e2e-weights" };
 /** --latest reads at most this many pages of 100 completed master runs before it gives up. */
 const LATEST_PAGES = 5;
 /** A full-profile map's provenance; a coverage-only merge keeps it under `baseline`, since the merged map is no longer that one run's. */
@@ -300,7 +299,7 @@ async function main(): Promise<void> {
   const full = e2eProfile === "full";
   if (full && (lane !== "e2e" || (runs.length || latest) !== 1)) throw new Error("full E2E requires --lane e2e and exactly one run (--run or --latest 1) for verified source provenance");
   if (full && coverageOnly) throw new Error("--coverage-only adds to an existing map; a full E2E profile replaces it");
-  out ??= resolve(ROOT, `scripts/${OUTPUTS[lane]}.json`);
+  out ??= defaultWeightsPath(lane, ROOT);
   type Mined = { run: string | null; commit: string | null; measured: Map<string, number>; attempt?: number; jobs: Array<{ name: string; databaseId: number }>; expectedFiles?: string[]; raw: string };
   const viewRun = (run: string) => JSON.parse(gh(["run", "view", run, "--json", full ? "attempt,conclusion,headSha,jobs" : "conclusion,headSha,jobs"]));
   type RunJobs = { jobs: Array<{ name: string; conclusion: string }> };
@@ -388,6 +387,7 @@ async function main(): Promise<void> {
       ...(coverageOnly ? { coverageOnly: [batch] } : {}),
       ...(full ? { e2eProfile, attempt, jobs: fullJobs, logSha256: createHash("sha256").update(raw).digest("hex"), corpusSha256: createHash("sha256").update([...expectedFiles!].sort().join("\n") + "\n").digest("hex") } : {}),
     };
+  mkdirSync(dirname(out), { recursive: true });
   const temp = `${out}.${process.pid}.tmp`;
   try {
     writeFileSync(temp, serializeWeights(weights));

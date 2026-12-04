@@ -104,6 +104,7 @@ on:
       - 'test/rust-cli-parity.serial.test.ts'
       - 'test/apply-migrations-rust-owner.serial.test.ts'
       - 'test/rust-owner-client-writes.serial.test.ts'
+      - 'test/rust-owner-notsent-rerun.serial.test.ts'
       - 'src/core/migration-orchestration-lock.ts'
       - 'test/apply-migrations-rust-swap.serial.test.ts'
       - 'test/apply-migrations-rust-client-conflict.serial.test.ts'
@@ -128,6 +129,7 @@ on:
       - 'test/rust-remember-embedding-config.serial.test.ts'
       - 'test/rust-writer-failures-source-check.serial.test.ts'
       - 'test/rust-fresh-init-e2e.serial.test.ts'
+      - 'test/rust-raw-read-refusal.serial.test.ts'
       - 'test/rust-embedding-install-column.test.ts'
       - 'test/rust-receipt-compaction-refusal.test.ts'
       - 'test/rust-seed-gap-gate-rederive-guest.test.ts'
@@ -214,6 +216,7 @@ on:
       - 'test/rust-cli-parity.serial.test.ts'
       - 'test/apply-migrations-rust-owner.serial.test.ts'
       - 'test/rust-owner-client-writes.serial.test.ts'
+      - 'test/rust-owner-notsent-rerun.serial.test.ts'
       - 'src/core/migration-orchestration-lock.ts'
       - 'test/apply-migrations-rust-swap.serial.test.ts'
       - 'test/apply-migrations-rust-client-conflict.serial.test.ts'
@@ -230,6 +233,7 @@ on:
       - 'test/rust-remember-embedding-config.serial.test.ts'
       - 'test/rust-writer-failures-source-check.serial.test.ts'
       - 'test/rust-fresh-init-e2e.serial.test.ts'
+      - 'test/rust-raw-read-refusal.serial.test.ts'
       - 'test/rust-embedding-install-column.test.ts'
       - 'test/rust-receipt-compaction-refusal.test.ts'
       - 'test/rust-seed-gap-gate-rederive-guest.test.ts'
@@ -242,7 +246,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || (github.event_name == 'push' && github.sha) || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -256,7 +260,7 @@ jobs:
   # pull request every output is the full set. On a pull request whose file list cannot be read
   # (the API stops at 3000 files, or the call fails), everything runs.
   scope:
-    runs-on: ubicloud-standard-2-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
@@ -284,7 +288,7 @@ jobs:
               grep -Eq '^(rust/|src/core/rust-engine(\.ts$|/)|\.github/workflows/rust-engine\.yml$)' <<< "$files" || macos=false
             fi
           fi
-          linux='{"target":"linux-x64-glibc","runner":"ubicloud-standard-4-ubuntu-2404"}'
+          linux='{"target":"linux-x64-glibc","runner":"ubuntu-latest"}'
           # Unverified before the first CI run: the dylib name (libgbrain_napi.dylib) and Bun
           # loading an unsigned .node with process.dlopen.
           darwin='{"target":"darwin-arm64","runner":"macos-26"}'
@@ -296,7 +300,7 @@ jobs:
   checks:
     name: Format, clippy, unit tests, cargo-deny
     needs: scope
-    runs-on: ubicloud-standard-4-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
       - id: checkout
@@ -398,7 +402,7 @@ jobs:
   linux-addon:
     name: Build the Linux addon once
     if: github.event_name != 'schedule'
-    runs-on: ubicloud-standard-4-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     outputs:
       key: ${{ steps.addonkey.outputs.value }}
@@ -900,9 +904,10 @@ jobs:
             echo "::error::Every conformance check must pass, none skipped (summary: '${summary:-none}', check lines: $checks, passed lines: $ticks)."; fail=1
           fi
           exit "$fail"
-      # Every engine test file against the built addon, each in its own Bun process (the four store files share one
-      # lane, as their step did), as many at once as the runner has CPUs, longest files first. Each lane keeps the
-      # environment its own step had before the pool:
+      # Every engine test file against the built addon, as many Bun processes at once as the runner has CPUs, longest
+      # lanes first. Most files get a Bun process of their own (the four store files share one lane, as their step
+      # did); the small parity files share one, about eleven to a lane (see the parity block below). Each lane keeps
+      # the environment its own step had before the pool:
       #   - store and parity lanes (GBRAIN_TEST_RUST_ADDON_REQUIRED + GBRAIN_TEST_RUST_ARM): the store tests, the
       #     raw-value differential against PGLite, the Rust write path's own files (guest admission and derived links, the
       #     embedding column width, receipt compaction of a real put), and every parity file with the Rust arm added. A
@@ -933,8 +938,10 @@ jobs:
       #     Postgres cases run there.
       # Every lane's log is printed in its own group after the pool ends; any failed lane fails the step.
       - name: Engine tests against the built addon (store, holds, swap, parity suite Rust arm, install, migrations, shadow, transactions, CLI parity, tokens, MCP)
-        # 40 minutes, not 28: the macOS pool needs about 31.5 minutes (run 46601416764: 458 of 561 lanes in 28 minutes, 3 at
-        # once). A slower limit is a named speed loss; running the small parity files in fewer Bun processes lowers it again.
+        # 40 minutes, not 28: the macOS pool needed about 31.5 minutes (run 46601416764: 458 of 561 lanes in 28 minutes, 3 at
+        # once), then 38 (run 47364156273: 2286 s), then run 47392403858 hit this limit with one lane unfinished. Most of
+        # that is Bun starting 549 times for parity files that mostly run a few seconds, so the small parity files now share
+        # Bun processes (below). The limit stays: a pool that grows back past it fails loudly.
         timeout-minutes: 40
         shell: bash
         env:
@@ -962,17 +969,19 @@ jobs:
             lanes=$((lanes + 1)); id="$(printf '%03d' "$lanes")"
             printf '%s\n' "$1" > "$pool/$id.name"; printf '%s\n' "$2" > "$pool/$id.cmd"; echo "$id" >> "$pool/order.txt"
           }
-          # The longest files first (measured for the first two; the rest are estimated from their test timeouts), then the
-          # parity files by size, then the short files.
-          lane write-compare "env $req bash scripts/run-with-receipt.sh rust-store write-compare -- $t test/shadow-write-compare.test.ts"
-          lane cli-parity "env $req bash scripts/run-with-receipt.sh rust-cli parity -- $t test/rust-cli-parity.serial.test.ts"
-          lane owner-client-writes "env $nosnap $req bash scripts/run-with-receipt.sh rust-store owner-client-writes -- bun test --timeout=900000 test/rust-owner-client-writes.serial.test.ts"
+          # The longest lanes first (measured on the macOS runner, run 47392403858, seconds in brackets), then the other
+          # special lanes, then the parity files, then the short files.
+          lane engine-swap-run "env $nosnap $arm bun test --timeout=120000 test/engine-swap-run.serial.test.ts"   # 377
+          lane owner-client-writes "env $nosnap $req bash scripts/run-with-receipt.sh rust-store owner-client-writes -- bun test --timeout=900000 test/rust-owner-client-writes.serial.test.ts"   # 302
+          lane write-compare "env $req bash scripts/run-with-receipt.sh rust-store write-compare -- $t test/shadow-write-compare.test.ts"   # 182
+          lane engine-swap-kill "env $nosnap $arm bun test --timeout=300000 test/engine-swap-kill.serial.test.ts"   # 181
+          lane cli-parity "env $req bash scripts/run-with-receipt.sh rust-cli parity -- $t test/rust-cli-parity.serial.test.ts"   # 147
+          lane token-member-parity "env $nosnap GBRAIN_TEST_RUST_ADDON_REQUIRED=1 $t test/token-member-cli-parity.serial.test.ts"   # 145 (it did not finish in that run)
+          lane owner-notsent-rerun "env $nosnap $req bash scripts/run-with-receipt.sh rust-store owner-notsent-rerun -- bun test --timeout=900000 test/rust-owner-notsent-rerun.serial.test.ts"
           lane apply-migrations-rust-owner "env $nosnap $req bash scripts/run-with-receipt.sh rust-store apply-migrations-rust-owner -- bun test --timeout=900000 test/apply-migrations-rust-owner.serial.test.ts"
           lane apply-migrations-rust-swap "env $nosnap $req bash scripts/run-with-receipt.sh rust-store apply-migrations-rust-swap -- bun test --timeout=900000 test/apply-migrations-rust-swap.serial.test.ts"
           lane apply-migrations-rust-client-conflict "env $nosnap $req bash scripts/run-with-receipt.sh rust-store apply-migrations-rust-client-conflict -- bun test --timeout=900000 test/apply-migrations-rust-client-conflict.serial.test.ts"
           lane apply-migrations-rust-skill-adoption "env $nosnap $req bash scripts/run-with-receipt.sh rust-store apply-migrations-rust-skill-adoption -- bun test --timeout=900000 test/apply-migrations-rust-skill-adoption.serial.test.ts"
-          lane engine-swap-kill "env $nosnap $arm bun test --timeout=300000 test/engine-swap-kill.serial.test.ts"
-          lane engine-swap-run "env $nosnap $arm bun test --timeout=120000 test/engine-swap-run.serial.test.ts"
           lane private-reads "env $req bash scripts/run-with-receipt.sh rust-private-reads private-reads -- $t test/rust-engine-private-reads.test.ts"
           lane transaction-gate "env $req bash scripts/run-with-receipt.sh rust-store transaction-gate -- $t test/rust-engine-transaction-gate.test.ts"
           lane transaction-lifetime "env $req bash scripts/run-with-receipt.sh rust-store transaction-lifetime -- $t test/rust-engine-transaction-lifetime.test.ts"
@@ -999,27 +1008,48 @@ jobs:
             managed_mu=$((managed_mu + 1))
             lane "managed-mu-$(basename "$file" .test.ts)" "env $nosnap $arm GBRAIN_TEST_RUST_MU_ARM=env bun test --timeout=240000 $(printf '%q' "$file")"
           done
+          # Parity files. A new Bun process cost about 2.4 s of CPU before its first test (measured: the same 20 small
+          # files alone, then in one process, 3 at a time on 3 CPUs), and 548 of the 549 files ran under 30 s on the
+          # macOS runner (run 47392403858), so one process per file spent most of the pool starting Bun.
+          #   - the four files that took a minute or more there keep a lane each and start early;
+          #   - the lifecycle file keeps its own lane (it checks that initSchema on an existing brain keeps its data, which
+          #     a PGLite brain restored from the snapshot skips, so it runs cold);
+          #   - every other file is dealt, biggest first, into 55 lanes of about eleven files each, so each lane
+          #     mixes sizes. A lane is one `bun test` over its files with the environment each file had alone; Bun
+          #     prints each file's name above its results, and a JUnit report in the pool directory times each file.
           # Each path is quoted for the lane's command line. A discovery that finds no parity file fails the step
-          # (the loop alone would run no parity lane and stay green). The lifecycle file checks that initSchema on an
-          # existing brain keeps its data, which a PGLite brain restored from the snapshot skips, so it runs cold.
+          # (the loop alone would run no parity lane and stay green).
+          groups=55
+          members=()
+          slow=' reads-privacy snapshot-body-generation lineage-fact-reads mention-coverage-private '
           parity=0
           while IFS= read -r file; do
             parity=$((parity + 1))
-            cold=''
-            [ "$(basename "$file")" = lifecycle.test.ts ] && cold='GBRAIN_NO_SNAPSHOT=1'
-            lane "parity-$(basename "$file" .test.ts)" "env $cold $arm $t $(printf '%q' "$file")"
+            name="$(basename "$file" .test.ts)"
+            if [ "$name" = lifecycle ]; then
+              lane "parity-$name" "env GBRAIN_NO_SNAPSHOT=1 $arm $t $(printf '%q' "$file")"
+            elif [[ "$slow" == *" $name "* ]]; then
+              lane "parity-$name" "env $arm $t $(printf '%q' "$file")"
+            else
+              slot=$(( (parity - 1) % groups ))
+              members[slot]="${members[slot]:-} $(printf '%q' "$file")"
+            fi
           done < <(ls -S test/engine-parity/*.test.ts)
           if [ "$parity" -eq 0 ]; then
             echo "::error::No test/engine-parity/*.test.ts file was found, so the parity suite's Rust arm would not run."
             exit 1
           fi
+          for ((slot = 0; slot < groups; slot++)); do
+            [ -n "${members[slot]:-}" ] || continue
+            group="parity-group-$(printf '%02d' $((slot + 1)))"
+            lane "$group" "env $arm $t --reporter=junit --reporter-outfile=$(printf '%q' "$pool/$group.junit.xml")${members[slot]}"
+          done
           lane drill-addon "env $req bash scripts/run-with-receipt.sh rust-store drill-addon -- $t test/shadow-drill-addon.test.ts"
           lane source-target "env $req bash scripts/run-with-receipt.sh rust-cli source-target -- $t test/rust-cli-source-target.test.ts"
           lane writer-seed "env $req bash scripts/run-with-receipt.sh rust-store writer-seed -- $t test/shadow-writer-seed.test.ts"
           lane withdrawn-lead "env $req bash scripts/run-with-receipt.sh rust-store withdrawn-lead -- $t test/rust-engine-withdrawn-lead.test.ts"
           lane write-drain "env $req bash scripts/run-with-receipt.sh rust-store write-drain -- $t test/rust-engine-write-drain.test.ts"
           lane addon-install "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 $t test/rust-engine-addon-install.test.ts"
-          lane token-member-parity "env $nosnap GBRAIN_TEST_RUST_ADDON_REQUIRED=1 $t test/token-member-cli-parity.serial.test.ts"
           lane mcp-receipts "env $nosnap GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=150000 test/rust-mcp-receipts.serial.test.ts"
           # The multi-user HTTP gates on a real Rust store (receipt name rust-store, read after the pool): the owner-only check on
           # every HTTP server of a multi-user brain, and the per-connection principal session under it. A missing addon is an error.
@@ -1027,6 +1057,7 @@ jobs:
           lane served-http-owner-gate "env $nosnap GBRAIN_TEST_RUST_ADDON_REQUIRED=1 $req bash scripts/run-with-receipt.sh rust-store served-http-owner-gate -- $t test/rust-served-http-owner-gate.serial.test.ts"
           lane mcp-http-transport "env $nosnap GBRAIN_TEST_RUST_ADDON_REQUIRED=1 $req bash scripts/run-with-receipt.sh rust-store mcp-http-transport -- $t test/rust-mcp-http-transport.serial.test.ts"
           lane principal-session "env $nosnap GBRAIN_TEST_RUST_ADDON_REQUIRED=1 $req bash scripts/run-with-receipt.sh rust-store principal-session -- $t test/rust-principal-session.serial.test.ts"
+          lane raw-read-refusal "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=150000 test/rust-raw-read-refusal.serial.test.ts"
           # One lane: run its command, keep its log, record "<exit> <seconds>". Always exits 0 so xargs runs every lane.
           cat > "$pool/run-lane.sh" <<'LANE'
           id="$1"; pool="$2"; started=$(date +%s)
@@ -1042,6 +1073,11 @@ jobs:
           started=$(date +%s)
           xargs -P "$cpus" -I '{}' bash "$pool/run-lane.sh" '{}' "$pool" < "$pool/order.txt"
           echo "pool wall time: $(( $(date +%s) - started ))s"
+          # A lane that ran several files: one line per file from Bun's JUnit report, "<seconds> <failed tests> <file>".
+          per_file() {
+            [ -f "$pool/$1.junit.xml" ] || return 0
+            sed -n 's/^  <testsuite name="\([^"]*\)" file="\1" tests="[0-9]*" assertions="[0-9]*" failures="\([0-9]*\)" skipped="[0-9]*" time="\([0-9.]*\)".*/\3s \2 \1/p' "$pool/$1.junit.xml"
+          }
           failed=0
           while read -r id; do
             name="$(cat "$pool/$id.name")"
@@ -1050,9 +1086,15 @@ jobs:
             fi
             read -r rc secs < "$pool/$id.rc"
             if [ "$rc" = 0 ]; then
-              echo "::group::$name (${secs}s, exit 0)"; cat "$pool/$id.log"; echo "::endgroup::"
+              echo "::group::$name (${secs}s, exit 0)"; cat "$pool/$id.log"; per_file "$name"; echo "::endgroup::"
             else
               echo "::error::$name failed (exit $rc, ${secs}s): $(cat "$pool/$id.cmd")"; cat "$pool/$id.log"; failed=1
+              # Name the files of a shared lane that failed. A lane Bun was killed in wrote no report: the last file
+              # header in its log is the file it died in.
+              per_file "$name" | while read -r _ count file; do
+                if [ "$count" != 0 ]; then echo "::error::$name: $file had $count failed tests"; fi
+              done
+              per_file "$name"
             fi
           done < "$pool/order.txt"
           exit "$failed"
@@ -1092,7 +1134,7 @@ jobs:
     name: Shadow seed and follow with the Rust addon and PGLite
     needs: linux-addon
     if: github.event_name != 'schedule'
-    runs-on: ubicloud-standard-4-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - id: checkout
@@ -1156,7 +1198,7 @@ jobs:
     name: Shadow seed and follow with the Rust addon and PostgreSQL
     needs: linux-addon
     if: github.event_name != 'schedule'
-    runs-on: ubicloud-standard-4-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 40
     services:
       postgres:
@@ -1441,7 +1483,7 @@ jobs:
     name: Keyword search goldens match PostgreSQL 18.6
     needs: scope
     if: github.event_name != 'schedule' && needs.scope.outputs.rust == 'true'
-    runs-on: ubicloud-standard-4-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - id: checkout
@@ -1480,7 +1522,7 @@ jobs:
   without-rust:
     name: Builds and runs with no Rust installed
     if: github.event_name != 'schedule'
-    runs-on: ubicloud-standard-4-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - id: checkout

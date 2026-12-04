@@ -81,18 +81,22 @@ retried on the next poll; another 4xx fails at once. `down` gives up after
 prints the command to rerun. `reap` waits at most `UBI_REAP_DOWN_TIMEOUT`
 seconds (default 180) for each VM.
 
-Nothing sweeps stale VMs unless you ask. With `UBI_GC_HOURS` set to a positive
-number, each `up` first destroys the caller's own VMs older than that many
-hours. An operator runs the same sweep with `ubi-runner.sh gc HOURS`. Neither
-ever destroys another owner's VM, an untagged legacy `ubirun-<epoch>-*` VM, or a
-VM the runner did not name. Use `down NAME` for those after checking who owns
-them.
+By default `ubi-runner.sh` creates `standard-4` VMs (pass `-s standard-16/30/60`
+only when justified; `ci:ubicloud` passes `-s standard-16` explicitly) and sets
+`UBI_GC_HOURS=4` (R148): each `up` first runs `gc --owner-only`, destroying
+the caller's own stale VMs older than 4 hours while sparing any VM with an
+unexpired `-t<H>` or `-x<expiry>-` TTL (set `UBI_GC_HOURS=0` to disable). An
+operator runs the sweep on demand with `ubi-runner.sh gc [--owner-only] [HOURS]`
+(without `--owner-only`, it covers `list --mine`, including VMs this machine
+created under another tag). Neither ever destroys another owner's unrelated VM,
+an untagged legacy `ubirun-<epoch>-*` VM, or a VM the runner did not name. Use
+`down NAME` for those after checking who owns them.
 
 A machine that goes to sleep kills the run outright, with no signal, so
 teardown can't run: on Capy, run `ci:ubicloud` as a watched background
 operation so the machine stays awake. After any interrupted run, check
-`list --mine` and reap leftovers with `down NAME` (or `gc HOURS`, which only
-destroys your own VMs older than HOURS). A gate VM nobody reaps still dies
+`list --mine` and reap leftovers with `down NAME` (or `gc [HOURS]`, default 4 h,
+sparing unexpired TTL VMs). A gate VM nobody reaps still dies
 once its expiry passes and the operator reaper next runs with `--apply`.
 
 `ubi-runner.sh list --mine` lists your VMs: those tagged with your owner tag
@@ -171,14 +175,16 @@ runs every file in `test/postgres-unit-arms.txt` the way persistence-validation'
 own empty `gbrain_arms_test` database. The summary takes the two-worker makespan of its
 measured durations over that job's `ARM_SHARDS` partition (40 shards, `ARM_WORKERS` = 2
 files at a time), and a shard over the step's 20-minute timeout
-fails the run, since GitHub would cut that shard off mid-list. The committed
-weights must also fit each shard twice over with a minute to spare
-(`ARM_SHARD_BUDGET_MS`, 570 s), because a slow runner ran the files 1.3-2x
-their mined weights. With the unit and slow lanes, the summary checks
-test.yml's unit shards exactly as `test/scripts/unit-shard-budget.test.ts`
-does: `test-shard.sh`'s `UNIT_SHARDS` partition, each shard's weight from
-`scripts/test-weights.json`, failing a shard over `UNIT_SHARD_BUDGET_MS`
-(`unitShardCheck`, `docs/TESTING.md#keeping-ci-partitions-balanced`). It
+fails the run, since GitHub would cut that shard off mid-list. When cached weights exist, they must also fit each shard twice over with a
+minute to spare (`ARM_SHARD_BUDGET_MS`, 570 s), because a slow runner ran the
+files 1.3-2x their mined weights; on a cold cache (`scripts/ci-ubicloud.ts` has
+no `.context/shard-weights/postgres-arm-weights.json`), the mined-budget check
+is skipped while the 20-minute measured wall-clock check still runs. With the
+unit and slow lanes, `unitShardCheck` checks `test-shard.sh`'s `UNIT_SHARDS`
+partition against `.context/shard-weights/test-weights.json`, failing a shard
+over `UNIT_SHARD_BUDGET_MS` when weights exist and skipping the mined-budget
+failure (drift-only) on a cold cache
+(`docs/TESTING.md#keeping-ci-partitions-balanced`). It
 prints each shard's measured time beside its mined weight but never fails on
 it: every item is its own Bun process on a shared VM, so the same partition
 measured 1.2-2.5x its mined weight across gates (one shard 1,274 s, about
@@ -188,9 +194,8 @@ a non-root user on Ubuntu 24.04, the same OS as the CI runners, instead of as
 root in the `oven/bun` container.
 
 Weights come from, in order: `.context/ci-ubicloud/weights.json` (merged after
-every run), the committed `scripts/ubicloud/weights.json` (refresh it with
-`--record-weights` on a green full run), then the lane weight files mined from
-GitHub CI. Unknown files get their lane's p75. Per-item logs, failure logs and
+every run; `--record-weights` prunes inactive keys), then cached lane weight
+files under `.context/shard-weights/`. Unknown files get their lane's p75. Per-item logs, failure logs and
 `summary.json` land in `.context/ci-ubicloud/<run>/`. The exit status is non-zero
 when any item fails, an item never produces a result, or no VM becomes ready.
 An item whose SSH batch dies without a result is retried once on any slot, and a

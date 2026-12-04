@@ -424,8 +424,9 @@ fn counter_text(first: &Value, kind: &str) -> Option<String> {
 
 /// `addSoakCounterEvent(op, day, kind, n)` (engine-sql/soak-counters.ts): the row `(op, day)` becomes
 /// `[{ day, kind: n }]` when new; otherwise its first record gets `kind` = `(first->>kind)::int` (0 when absent) + `n`.
-/// As in Postgres: `kind` = "day" overwrites the day in a new row, a first record that is NULL leaves `[null]`, an
-/// array or scalar first record concatenates (`||`), and a count that is not an int4 or overflows one refuses.
+/// As in Postgres: `kind` = "day" overwrites the day in a new row, a missing first record (`->0` is SQL NULL) leaves
+/// `[null]`, an array or scalar first record (JSON null included) concatenates (`||`), and a count that is not an int4
+/// or overflows one refuses.
 pub(crate) fn add_soak_counter_event_in(
     tx: &mut dyn KvWrite,
     env: &dyn Env,
@@ -443,8 +444,9 @@ pub(crate) fn add_soak_counter_event_in(
             json!([Value::Object(record)])
         }
         Some(row) => {
-            let first = row.completed_keys.get(0).cloned().unwrap_or(Value::Null);
-            let old = match counter_text(&first, kind) {
+            // `completed_keys->0`: SQL NULL when there is no first element; a JSON null element is a jsonb scalar.
+            let first = row.completed_keys.get(0).cloned();
+            let old = match first.as_ref().and_then(|f| counter_text(f, kind)) {
                 Some(text) => int4_text(&text)?,
                 None => 0,
             };
@@ -453,16 +455,16 @@ pub(crate) fn add_soak_counter_event_in(
             let mut add = serde_json::Map::new();
             add.insert(kind.to_owned(), json!(sum));
             let merged = match first {
-                Value::Null => Value::Null,
-                Value::Object(mut record) => {
+                None => Value::Null,
+                Some(Value::Object(mut record)) => {
                     record.extend(add);
                     Value::Object(record)
                 }
-                Value::Array(mut items) => {
+                Some(Value::Array(mut items)) => {
                     items.push(Value::Object(add));
                     Value::Array(items)
                 }
-                scalar => json!([scalar, Value::Object(add)]),
+                Some(scalar) => json!([scalar, Value::Object(add)]),
             };
             json!([merged])
         }

@@ -840,6 +840,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'lockRegisteredSourceIds': OOS.wantedLinks,
   'replaceWantedLinkRows': OOS.wantedLinks,
   'searchRead': OOS.helper,
+  'twinRead': OOS.helper,
   'engineRead': OOS.helper,
   'decideRead': OOS.helper, 'timelineBoundedRead': OOS.helper,
   'countOnboardSignal': OOS.stats,

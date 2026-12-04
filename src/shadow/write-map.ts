@@ -196,6 +196,8 @@ export const WRITE_MAP: Record<string, WriteSpec> = {
   retireSupersededFact: { tables: ['facts'], plan: (a) => [{ relation: 'facts', sel: { id: id(a[0]?.oldId) } }] },
   migrateFactsToCanonical: { tables: ['facts', 'owner_only_marks'] },
   mergeOntologyFact: { tables: ['facts', 'owner_only_marks'] },
+  // embed --stale --facts (engine-sql/facts-doctor.ts): the stale-fact vector install, one statement per fact that writes only its embedding columns. Before ab4172be47 it was a raw statement the follower read as a relation-level facts item; the same answer stays.
+  installFactEmbeddings: { tables: ['facts'] },
   // Takes
   addTakesBatch: { tables: ['takes'], plan: (a) => each<any>(a[0], (t) => [childById('takes', t.page_id)]) },
   updateTakeEmbeddings: { tables: ['takes'], plan: (a) => each<any>(a[0], (t) => [{ relation: 'takes', sel: { id: id(t.take_id) } }]) },

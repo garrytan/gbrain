@@ -963,6 +963,14 @@ fn topology_write_in(tx: &mut dyn KvWrite, env: &dyn Env, what: &TopologyWrite) 
             let config = object(config, "config")?;
             crate::guest_sources::refuse_local_path_on_guest(&*tx, id)?;
             hold_for_config(tx, id, &config)?;
+            // Keeping the source's own name adds no duplicate, so it passes even on a store that already holds one;
+            // an UPDATE of a missing source touches no row, so it checks nothing either.
+            if let Some(name) = name
+                && let Some(current) = read_source(&*tx, id)?
+                && current.name.as_deref() != Some(name.as_str())
+            {
+                crate::sources::refuse_taken_source_name(&*tx, id, name)?;
+            }
             with_source(tx, id, |s| {
                 s.local_path = Some(local_path.clone());
                 if let Some(name) = name {
@@ -985,6 +993,8 @@ fn topology_write_in(tx: &mut dyn KvWrite, env: &dyn Env, what: &TopologyWrite) 
                     "a source id is 1 to 32 characters of a-z, 0-9 and -",
                 ));
             }
+            // A malformed uuid is refused before any constraint: Postgres casts `$5::uuid` before the row is checked.
+            let incarnation = pg_uuid(incarnation)?;
             if read_source(&*tx, id)?.is_some() {
                 return Err(StoreError::new(
                     CONSTRAINT_VIOLATION,
@@ -993,13 +1003,15 @@ fn topology_write_in(tx: &mut dyn KvWrite, env: &dyn Env, what: &TopologyWrite) 
                     ),
                 ));
             }
+            crate::sources::refuse_taken_source_name(&*tx, id, name)?;
+            crate::sources::refuse_taken_incarnation(&*tx, id, &incarnation)?;
             let record = SourceRecord {
                 id: id.clone(),
                 name: Some(name.clone()),
                 local_path: local_path.clone(),
                 last_sync_at_us: None,
                 config: object(config, "config")?.into(),
-                incarnation: pg_uuid(incarnation)?,
+                incarnation,
                 archived: false,
                 created_at_us: now,
                 chunker_version: None,

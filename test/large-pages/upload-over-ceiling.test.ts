@@ -7,7 +7,8 @@
  *    revision_changed and releases the reservation) and the shrink guard (a 50 MiB page replaced by 24.5 MiB refuses
  *    page_shrink_refused until allow_shrink); no step builds the body as one string (stagedUploadWork: no whole-text
  *    read, one streamed preparation, no part held over 4 MiB); a remote writer under the default write gate is refused
- *    file_too_large at begin, as put_page over the ceiling is, and nothing is staged.
+ *    file_too_large at begin, as put_page over the ceiling is, and nothing is staged; a remote replace above 24 MiB of a
+ *    holding page whose world facts row is stored private (held from the writer) refuses upload_protected_content (#11003).
  * 2. Fails when: begin refuses total_bytes over 24 MiB, commit reads the staged parts back as one string, the revision
  *    or shrink guard is skipped for a large replace, or the write gate is bypassed for an agent-written page.
  * 3. Runs on PGLite, and on Postgres when DATABASE_URL is set (no embedding, no model calls).
@@ -25,6 +26,8 @@ import { ContentHashStream } from '../../src/core/page-body/content-hash-stream.
 import { FACTS_FENCE_BEGIN, FACTS_FENCE_END, parseFactsFence } from '../../src/core/facts-fence.ts';
 import { segmentedFactsFenceView } from '../../src/core/page-body/segment-facts.ts';
 import { importFromContent } from '../../src/core/import-file.ts';
+import { withCoordinatedWrite } from '../../src/core/persistence/context.ts';
+import { TEST_WRITE_ATTRIBUTION } from '../helpers/write-attribution.ts';
 import { isolatedPersistencePostgres } from '../helpers/persistence-postgres.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 
@@ -199,23 +202,51 @@ for (const kind of testBackends()) {
           await importFromContent(engine, 'notes/segmented-with-facts', `---\ntitle: Segmented facts\ntype: note\n---\n\n${conversation(2 * MiB, 'segmented-facts')}\n\n## Facts\n\n${FACTS_FENCE_BEGIN}\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|\n| 1 | Private launch budget is forty thousand. | fact | 1.0 | private | high | 2026-01-01 |  | s |  |\n${FACTS_FENCE_END}\n`, { sourceId: 'default', noEmbed: true });
           expect((await stored('notes/segmented-with-facts')).body_storage).toBe('segmented');
         }],
+        ['facts', 'notes/repeated-world-facts', async () => {
+          await setConfig('fences.normalize', 'false');
+          try {
+            const fenceBlock = (n: number, claim: string) => `${FACTS_FENCE_BEGIN}\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|\n| ${n} | ${claim} | fact | 1.0 | world | high | 2026-01-01 |  | s |  |\n${FACTS_FENCE_END}`;
+            await importFromContent(engine, 'notes/repeated-world-facts', `---\ntitle: Repeated facts\ntype: note\n---\n\n# Repeated facts\n\n${fenceBlock(1, 'First fence row.')}\n\n${fenceBlock(2, 'Second fence row.')}\n`, { sourceId: 'default', noEmbed: true });
+          } finally {
+            await setConfig('fences.normalize', 'true');
+          }
+        }],
         ['timeline', 'notes/huge-with-timeline', () => call('add_timeline_entry', { slug: 'notes/huge-with-timeline', date: '2026-01-02', summary: 'Kickoff held', request_id: randomUUID() })],
       ];
       await setConfig('write_gate.agent_mode', 'off');
       for (const [reason, slug, protect] of cases) {
-        if (slug !== 'notes/segmented-with-facts') await call('put_page', { slug, content: `---\ntitle: Protected ${reason}\ntype: note\n---\n\n# Protected ${reason}\n\nShort page.\n`, request_id: randomUUID(), wait_ms: 30_000 });
+        if (slug !== 'notes/segmented-with-facts' && slug !== 'notes/repeated-world-facts') await call('put_page', { slug, content: `---\ntitle: Protected ${reason}\ntype: note\n---\n\n# Protected ${reason}\n\nShort page.\n`, request_id: randomUUID(), wait_ms: 30_000 });
         await protect();
-        if (reason === 'facts') expect(await privateFactRows(slug)).toEqual(['Private launch budget is forty thousand.']);
+        if (reason === 'facts' && slug !== 'notes/repeated-world-facts') expect(await privateFactRows(slug)).toEqual(['Private launch budget is forty thousand.']);
         const prior = await counters();
         const before = await engine.readPageSnapshot(slug, { sourceId: 'default' });
         const id = await staged(conversation(25 * MiB, `protected-${reason}`), slug, { mode: 'replace', expected_revision: before!.revision });
         const refused = await commitRefusal({ upload_id: id });
         expect({ reason, code: refused.code, names: refused.message.includes(({ takes: 'takes fence', facts: 'facts rows', timeline: 'timeline rows' })[reason]) }).toEqual({ reason, code: 'upload_protected_content', names: true });
         expect((await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.revision).toBe(before!.revision);
-        if (reason === 'facts') expect(await privateFactRows(slug)).toEqual(['Private launch budget is forty thousand.']);
+        if (reason === 'facts' && slug !== 'notes/repeated-world-facts') expect(await privateFactRows(slug)).toEqual(['Private launch budget is forty thousand.']);
         const after = await counters();
         for (const [key, value] of Object.entries(after)) expect([reason, key, value]).toEqual([reason, key, prior[key] ?? [0, 0]]);
       }
+    }, 900_000);
+
+    test('a remote replace over 24 MiB of a holding page whose world facts row is stored private refuses upload_protected_content (#11003)', async () => {
+      await setConfig('write_gate.agent_mode', 'off');
+      const slug = 'memory/unattributed';
+      const claim = 'Acme Example renews the lease in May.';
+      await importFromContent(engine, slug, `---\ntitle: Unattributed memory\ntype: note\n---\n\n# Unattributed memory\n\n## Facts\n\n${FACTS_FENCE_BEGIN}\n| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context | entity |\n|---|-------|------|------------|------------|------------|------------|-------------|--------|---------|--------|\n| 1 | ${claim} | fact | 1.0 | world | high | 2026-01-01 |  | s |  | companies/acme-example |\n${FACTS_FENCE_END}\n`, { sourceId: 'default', noEmbed: true });
+      expect((await stored(slug)).body_storage).not.toBe('segmented');
+      // The held shape (GST-2891): the fence cell says world, the stored fact at its row number is private.
+      await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], () => tx.executeRaw(
+        `INSERT INTO facts(source_id, fact, entity_slug, visibility, source, source_markdown_slug, row_num) VALUES ('default', $1, 'companies/acme-example', 'private', 'test', $2, 1)`, [claim, slug]), TEST_WRITE_ATTRIBUTION));
+      const prior = await counters();
+      const before = await engine.readPageSnapshot(slug, { sourceId: 'default' });
+      const id = await staged(conversation(25 * MiB, 'held-row'), slug, { mode: 'replace', expected_revision: before!.revision });
+      const refused = await commitRefusal({ upload_id: id });
+      expect({ code: refused.code, names: refused.message.includes('facts rows') }).toEqual({ code: 'upload_protected_content', names: true });
+      expect((await engine.readPageSnapshot(slug, { sourceId: 'default' }))!.revision).toBe(before!.revision);
+      const after = await counters();
+      for (const [key, value] of Object.entries(after)) expect([key, value]).toEqual([key, prior[key] ?? [0, 0]]);
     }, 900_000);
 
     test('GST-2051: a member-bound client creating a page over the ceiling in default keeps it to its member', async () => {

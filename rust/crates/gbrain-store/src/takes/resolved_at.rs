@@ -311,7 +311,9 @@ fn time_field(s: &str) -> std::result::Result<(i64, i64, i64, i64), ResolvedAtEr
     if h > 24 || mi > 59 || sec > 60 {
         return Err(Range);
     }
-    if h == 24 && (mi, sec, us) != (0, 0, 0) {
+    // Postgres refuses a time field past 24:00:00 once its fraction is counted (`23:59:60.5`,
+    // `24:00:00.1`), before am/pm moves the hour; `23:59:60` and `24:00:00` stay valid.
+    if ((h * 60 + mi) * 60 + sec) * 1_000_000 + us > 86_400_000_000 {
         return Err(Range);
     }
     Ok((h, mi, sec, us))
@@ -709,5 +711,23 @@ mod tests {
         assert_eq!(parse("now", now), Ok(now));
         assert_eq!(parse("epoch", now), Ok(0));
         assert_eq!(parse("today 10:00", now), Err(Unmodeled));
+    }
+
+    #[test]
+    fn a_time_past_the_end_of_the_day_is_out_of_range_after_its_fraction() {
+        // Each expectation is what `SELECT '<text>'::timestamptz` gave on PostgreSQL 16 (TimeZone UTC):
+        // the whole time field, fraction included, may reach 24:00:00 but not pass it; the check runs
+        // before am/pm moves the hour.
+        for (text, want) in [
+            ("2026-03-01 23:59:60.5", "Range"),
+            ("2026-03-01 24:00:00.1", "Range"),
+            ("2026-03-01 23:59:60", "2026-03-02T00:00:00.000000Z"),
+            ("2026-03-01 24:00:00", "2026-03-02T00:00:00.000000Z"),
+            ("2026-03-01 23:59:59.9999995", "2026-03-02T00:00:00.000000Z"),
+            ("2026-03-01 11:59:60.5 pm", "2026-03-02T00:00:00.500000Z"),
+            ("2026-03-01 12:59:60.5 am", "2026-03-01T01:00:00.500000Z"),
+        ] {
+            assert_eq!(at(text), want, "{text}");
+        }
     }
 }

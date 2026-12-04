@@ -44,11 +44,11 @@ function pathWithoutTimeout(root: string): string {
   return bin;
 }
 
-function run(plan: string[], seconds = '20', opts: { noTimeoutBin?: boolean } = {}) {
+function run(plan: string[], seconds = '20', opts: { noTimeoutBin?: boolean; seedBuildinfo?: boolean } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'gbrain-ci-typecheck-'));
   roots.push(root);
   mkdirSync(join(root, 'node_modules/.cache'), { recursive: true });
-  writeFileSync(join(root, BUILDINFO), 'restored from another head');
+  if (opts.seedBuildinfo ?? true) writeFileSync(join(root, BUILDINFO), 'restored from another head');
   writeFileSync(join(root, 'tsc'), FAKE_TSC);
   chmodSync(join(root, 'tsc'), 0o755);
   writeFileSync(join(root, 'plan'), plan.join('\n') + '\n');
@@ -135,22 +135,41 @@ describe('scripts/ci-typecheck.sh', () => {
     expect(r.stdout).toContain('::error title=typecheck aborted twice::');
   });
 
-  test('an attempt past its time limit is not retried and saves nothing', () => {
+  test('a warm timeout (exit 124 with cached tsbuildinfo) deletes tsbuildinfo, retries once cold, and saves state on pass', () => {
     const r = run(['hang', '0'], '1');
-    expect(r).toMatchObject({ status: 124, attempts: ['warm'], output: 'state_written=false', buildinfoLeft: true });
+    expect(r).toMatchObject({ status: 0, attempts: ['warm', 'cold'], output: 'state_written=true', buildinfoLeft: false });
+    expect(r.stdout).toContain('::warning title=typecheck timed out::');
   });
 
-  test('with neither timeout nor gtimeout on PATH (macOS), the limit still ends the attempt, its children included, with 124 and a pressure report', () => {
+  test('a warm timeout followed by a second timeout fails with 124 after two attempts and saves nothing', () => {
+    const r = run(['hang', 'hang', '0'], '1');
+    expect(r).toMatchObject({ status: 124, attempts: ['warm', 'cold'], output: 'state_written=false', buildinfoLeft: false });
+    expect(r.stdout).toContain('::error title=typecheck timed out twice::');
+  });
+
+  test('a warm timeout followed by a type error fails at once with the type error and saves state', () => {
+    const r = run(['hang', '2', '0'], '1');
+    expect(r).toMatchObject({ status: 2, attempts: ['warm', 'cold'], output: 'state_written=true', buildinfoLeft: false });
+  });
+
+  test('a cold timeout (exit 124 with no cached tsbuildinfo) is not retried and saves nothing', () => {
+    const r = run(['hang', '0'], '1', { seedBuildinfo: false });
+    expect(r).toMatchObject({ status: 124, attempts: ['cold'], output: 'state_written=false', buildinfoLeft: false });
+    expect(r.stdout).not.toContain('::warning title=typecheck timed out::');
+  });
+
+  test('with neither timeout nor gtimeout on PATH (macOS), a warm hang ends with a pressure report, retries cold, and recovers on pass', () => {
     const started = performance.now();
     const r = run(['hang', '0'], '1', { noTimeoutBin: true });
-    expect(r).toMatchObject({ status: 124, attempts: ['warm'], output: 'state_written=false', buildinfoLeft: true });
+    expect(r).toMatchObject({ status: 0, attempts: ['warm', 'cold'], output: 'state_written=true', buildinfoLeft: false });
     expect(r.stdout).toContain('::error title=typecheck time limit::tsc ran past 1s');
+    expect(r.stdout).toContain('::warning title=typecheck timed out::');
     expect(performance.now() - started).toBeLessThan(25_000); // the hang's own 30 s sleep was ended with it
   });
 
   test('without a timeout binary, a child that ignores SIGTERM is gone once its leader exits on the limit\'s SIGTERM', () => {
-    const r = run(['orphan'], '1', { noTimeoutBin: true });
-    expect(r).toMatchObject({ status: 124, attempts: ['warm'] });
+    const r = run(['orphan', '0'], '1', { noTimeoutBin: true, seedBuildinfo: false });
+    expect(r).toMatchObject({ status: 124, attempts: ['cold'] });
     const child = Number(readFileSync(`${r.log}.child`, 'utf8').trim());
     expect(child).toBeGreaterThan(0);
     expect(alive(child)).toBe(false);

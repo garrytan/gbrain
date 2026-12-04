@@ -87,23 +87,18 @@ plus `request_tools`, which describes the rest; all of `--surface` stays callabl
 
 **Surface modes:** `--surface verbs` exposes EXACTLY the seven verbs —
 advertised list AND dispatch are filtered fail-closed (a hidden op returns
-`unknown_tool` even when called by name). `--surface starter` exposes the
-49-op daily-driver set (`STARTER_OPS` in `src/mcp/surface.ts`): the seven
-verbs plus the daily brain-tool slice, the agent lane, `whoami`, `capture`, and the
-`request_tools` discovery meta-op (re-derivable from production usage via
-`scripts/derive-starter-ops.ts`). Monotonic by construction: verbs ⊆ starter ⊆ full
-(pinned by test) — starter extends the ladder ABOVE verbs and never changes
-verb semantics. `--surface full` (the default for a bare `serve`) exposes
-every operation, verbs included. Every stdio registration gbrain writes
-(`gbrain init`'s quickstart, readiness, `gbrain bootstrap hooks`, the plugins)
-pins `full`, callable and advertised: in the held-out agent benchmark, listing
-only `starter` or `verbs` lowered task success and saved no tokens. A harness
-that caps its tool count can register `--surface starter` or `--surface verbs`.
+`unknown_tool` even when called by name). `--surface core` adds the pure-memory
+graph and write tools (25 ops). `--surface starter` exposes the 35-op
+daily-driver memory set (`STARTER_OPS` in `src/mcp/surface.ts`): `core` plus
+the daily read/graph/write-receipt slice, the agent lane, `whoami`, `capture`,
+and `request_tools`. Household, action-policy/ledger, and skill-management tools
+live in opt-in packs loaded on demand via `request_tools {"pack":"household"|"action-policy"|"skills"}`.
+Monotonic by construction: `verbs ⊂ core ⊂ starter ⊂ full` (pinned by test).
+`--surface full` (default for bare `serve`) exposes every operation.
 Persist a default for bare `serve` with `gbrain config set mcp_surface verbs`.
-On stdio, `GBRAIN_SURFACE` in the server's env overrides `--surface` (a
-`.env` file in the working directory cannot set it); a
-session widens itself with `request_tools {"surface":"full"}` (see
-`docs/operations/mcp-surface-runbook.md`).
+On stdio, `GBRAIN_SURFACE` in the server's env overrides `--surface` (a `.env`
+file in cwd cannot set it); a session loads packs or widens with `request_tools`
+(see `docs/operations/mcp-surface-runbook.md`).
 
 **Ceiling semantics (OAuth HTTP transport):** the server-resolved surface
 is a CEILING, not the final answer. Each request resolves

@@ -816,6 +816,14 @@ describe('daily: the install canary gates stable', () => {
     await expect(daily(w.deps)).rejects.toThrow(/install canary's statuses on v1\.0\.3 .*could not be read .*HTTP 403/);
     expect(w.pushes).toEqual([]);
   });
+
+  test('historical scheduled production-soak runs with qualifying scoreboards remain promotable (scheduler lives in separate workflow)', async () => {
+    const historicalCron = { ...soak(55, 4, { status: 'completed', conclusion: 'success' }), event: 'schedule' };
+    const w = world(base({ stable: old, runs: [historicalCron] }));
+    const r = await daily(w.deps);
+    expect(r).toMatchObject({ action: 'promoted' });
+    expect(w.tags.stable!.commit).toBe(4);
+  });
 });
 
 describe('stable-daily.yml', () => {

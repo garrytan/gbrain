@@ -575,6 +575,14 @@ describe('write map coverage', () => {
     expect(listed.filter((name) => !real.has(name))).toEqual([]);
   });
 
+  test('the stale-fact embedding install publishes a facts relation item, as its raw UPDATE did, never an invalid (unmapped) write', async () => {
+    expect(memberKind('installFactEmbeddings')).toBe('mapped');
+    const fake = { kind: 'pglite', installFactEmbeddings: async () => ({ status: 'installed', count: 1 }), registerBeforeDisconnect() {} };
+    const h = followHarness(fake as never);
+    await (h.engine as unknown as Record<string, () => Promise<unknown>>).installFactEmbeddings!();
+    expect(h.batches.flatMap((b) => b.items).map((i) => (i.kind === 'relation' ? `relation:${i.relation}` : i.kind))).toEqual(['relation:facts']);
+  });
+
   test('a mapped member is never also ignored, and a map entry with no plan says which tables it writes', () => {
     for (const name of Object.keys(WRITE_MAP)) {
       expect(IGNORED_MEMBERS.has(name)).toBe(false);

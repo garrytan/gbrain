@@ -320,12 +320,12 @@ async function stubPreflight(gbrainRoot: string, slugs: readonly string[]): Prom
 
     // (3) surface warn — best-effort, local config only.
     const surface = (config as { mcp_surface?: string } | null)?.mcp_surface;
-    if (surface === 'verbs' || surface === 'core') {
+    if (surface === 'verbs' || surface === 'core' || surface === 'starter') {
       console.error(
-        `warn: your configured MCP surface is '${surface}', which does not expose get_skill\n` +
-          '      The stubs need surface starter or full, plus explicit operation grants\n' +
-          '      and skill publishing. This check reads local configuration only;\n' +
-          '      inspect the actual connection capabilities after restarting.',
+        `warn: your configured MCP surface is '${surface}', which does not expose get_skill by default\n` +
+          '      The stubs need the opt-in skills pack (request_tools {"pack":"skills"}) on starter,\n' +
+          '      or surface full, plus explicit operation grants and skill publishing. This check\n' +
+          '      reads local configuration only; inspect the actual connection capabilities after restarting.',
       );
     }
   });

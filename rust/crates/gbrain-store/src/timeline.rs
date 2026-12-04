@@ -66,8 +66,11 @@ impl TimelineRecord {
         keys::timeline_dedup(self.page_id, &self.date, &digest, &self.source)
     }
 
-    /// The `TimelineEntry` row with its trust and receipt columns. `date` stays `YYYY-MM-DD`;
-    /// `created_at` and `last_written_at` are ISO strings.
+    /// The `TimelineEntry` row with its receipt and trust columns, in the column order of a brain at
+    /// schema v121 or later (`SELECT te.*`): the table's own columns, then the write-attribution
+    /// columns of v193, then the trust columns of v226. A brain created before v121 lists
+    /// `event_page_id` after `created_at` instead; that order is not matched. `date` stays
+    /// `YYYY-MM-DD`; `created_at` and `last_written_at` are ISO strings.
     pub(crate) fn to_json(&self) -> Value {
         let mut row = json!({
             "id": self.id,
@@ -80,8 +83,8 @@ impl TimelineRecord {
             "created_at": iso(self.created_at_us),
         });
         if let Value::Object(map) = &mut row {
-            self.trust.extend_json(map);
             self.receipt.extend_json(map);
+            self.trust.extend_json(map);
         }
         row
     }

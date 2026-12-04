@@ -55,7 +55,7 @@ jobs:
   # scripts/check-dynamic-ci.ts guards the wiring.
   dynamic-ci:
     if: github.event_name == 'pull_request'
-    runs-on: ubicloud-standard-2-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       contents: read
@@ -73,7 +73,7 @@ jobs:
           enable-annotation: 'true'
 
   plan:
-    runs-on: ubicloud-standard-2-ubuntu-2404
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
@@ -146,7 +146,7 @@ jobs:
                 # The PR files API returns at most 3000 files; an unknown diff runs the tier.
                 run=true
               elif files=$(gh api --paginate "repos/$REPO/pulls/$PR/files?per_page=100" --jq '.[].filename'); then
-                if printf '%s\n' "$files" | grep -Eq "$paths"; then run=true; fi
+                if grep -Eq "$paths" <<< "$files"; then run=true; fi
               else
                 run=true
               fi

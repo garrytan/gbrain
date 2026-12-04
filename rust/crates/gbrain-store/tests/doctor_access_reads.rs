@@ -213,6 +213,45 @@ fn reader_pages_list_live_pages_naming_readers_with_the_newest_earlier_version()
 }
 
 #[test]
+fn reader_pages_refuse_a_day_count_that_leaves_the_timestamp_range() {
+    let dir = TempDir::new("doctor-reader-pages-range");
+    let store = open(&dir);
+    put(
+        &store,
+        "default",
+        "notes/valid",
+        "note",
+        "valid",
+        json!({"readable_by": ["member:b"]}),
+    );
+    for days in [
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        1e308,
+        -1e308,
+        1e15,
+        -1e15,
+        // Fit an i64 cutoff, but land before the earliest timestamp PostgreSQL stores (4714-11-24 BC).
+        3_000_000.0,
+        2_470_000.0,
+    ] {
+        let err = store.list_reader_pages(Some(days)).unwrap_err();
+        assert_eq!(err.code, "invalid_argument", "days {days}");
+        assert_eq!(
+            err.message, "listReaderPages: timestamp out of range",
+            "days {days}"
+        );
+    }
+    // A very long window that still starts inside the timestamp range reads every page.
+    assert_eq!(store.list_reader_pages(Some(2_000_000.0)).unwrap().len(), 1);
+    // An ordinary window, a negative one and a fractional one still read as before.
+    assert_eq!(store.list_reader_pages(Some(7.0)).unwrap().len(), 1);
+    assert_eq!(store.list_reader_pages(Some(0.5)).unwrap().len(), 1);
+    assert!(store.list_reader_pages(Some(-1.0)).unwrap().is_empty());
+}
+
+#[test]
 fn folder_drift_counts_pages_whose_kept_rule_ids_differ_from_the_rules_now() {
     let dir = TempDir::new("doctor-folder-drift");
     let store = open(&dir);

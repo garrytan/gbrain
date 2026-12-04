@@ -674,7 +674,7 @@ export async function prepareCanonicalProjections(engine: BrainEngine, page: Par
   // #8819: the fence rows of the body this write replaces, read at the observed revision, for the fact generation's evidence.
   // An inline body parses without a statement; a segmented one is read from its segments only when the page has positioned facts.
   const priorFenceKeys = !prior || !projectFences ? null
-    : !isSegmentedPage(prior.page) ? fenceRowKeys(prior.page, slug, sourceId)
+    : !isSegmentedPage(prior.page) || !bodyUnread(prior.page) ? fenceRowKeys(prior.page, slug, sourceId)
     : await engine.hasPositionedPageFacts(sourceId, slug) ? await pageFenceRowKeys(engine, prior.page, slug, sourceId) : null;
   const { timeline, exactIncoming, pinned } = classifyTimeline(storedRows, page, prior_?.rows ?? null, slug, writer, policy);
   const deletionRows = pinned.filter(row => row.action === 'delete')

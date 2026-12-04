@@ -1,0 +1,2 @@
+# fixture baseline
+src/core/ops/new-read.ts	readNames	executeRaw	1	refusal-handled	no	yes	The caller drops a refusal at src/core/ops/new-read.ts:1 so Rust may refuse this read.

@@ -173,8 +173,8 @@ describe('doctor search reads', () => {
   );
 
   parityTest(
-    'countPagesHiddenByPrefix counts served, chunked, unquarantined pages in live sources whose slug matches the pattern',
-    { methods: ['putPage', 'sealChunks', 'softDeletePage', 'countPagesHiddenByPrefix'] },
+    'countPagesHiddenByPrefix counts served, chunked, unquarantined pages in live sources whose slug matches the pattern, never a page a purge marked needs_rederive',
+    { methods: ['putPage', 'sealChunks', 'softDeletePage', 'markNeedsRederive', 'getPage', 'countPagesHiddenByPrefix'] },
     async (engine, backend) => {
       await createSource(engine, backend, 'other');
       await createSource(engine, backend, 'shelved');
@@ -193,6 +193,10 @@ describe('doctor search reads', () => {
       await chunked('test/pinned', { frontmatter: { pinned_question: true } });
       await chunked('test/gone');
       await engine.softDeletePage('test/gone');
+      // Search hides a live page marked needs_rederive (buildVisibilityClause, master #10971), so the audit does not count it either.
+      await chunked('test/rederive');
+      const rederiveId = String((await engine.getPage('test/rederive'))!.id);
+      await engine.markNeedsRederive('pages', [rederiveId], 'default', null, 'input_purged', [rederiveId]);
       await put(engine, 'test/unchunked');
       await archiveSource(engine, backend, 'shelved');
       const count = async (pattern: string, sourceIds: string[] | null) => engine.countPagesHiddenByPrefix(pattern, sourceIds);

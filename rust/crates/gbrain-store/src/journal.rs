@@ -28,7 +28,9 @@ use crate::error::{
     StoreError, WRITER_NOT_INITIALIZED, WRITER_REJECTED,
 };
 use crate::kv::{KvRead, KvWrite, scan_prefix};
-use crate::pages::{PageInput, PutPageOptions, put_page_in, read_page, snapshot_in, validate_slug};
+use crate::pages::{
+    PageInput, PutPageOptions, put_page_counting, read_page, snapshot_in, validate_slug,
+};
 use crate::sources::{DEFAULT_SOURCE, require_source};
 use crate::{Store, get_json, keys, put_json};
 use serde::{Deserialize, Serialize};
@@ -760,14 +762,16 @@ impl Store {
             .unwrap_or_else(|| DEFAULT_SOURCE.into());
         let admission = mutation.admission(operation, &source_id);
         let applying = Cell::new(false);
+        let drawn = Cell::new(false);
         let attempt = self.write(|tx| {
             applying.set(false);
+            drawn.set(false);
             let (record, fresh) = admit_in(tx, &*self.env, &admission, limits)?;
             if !fresh {
                 return Ok(record);
             }
             applying.set(true);
-            let outcome = self.apply_put(tx, &record, &input, &options)?;
+            let outcome = self.apply_put(tx, &record, &input, &options, &drawn)?;
             applying.set(false);
             let finish = FinishWrite {
                 state: "committed".into(),
@@ -776,6 +780,9 @@ impl Store {
             };
             finish_in(tx, &*self.env, record, &finish)
         });
+        if attempt.is_err() {
+            self.burn_page_id(&drawn);
+        }
         match attempt {
             Ok(record) => Ok(record.receipt()),
             Err(error) if applying.get() && recordable(&error) => {
@@ -813,9 +820,10 @@ impl Store {
         request: &RequestRecord,
         input: &PageInput,
         options: &PutPageOptions,
+        drawn: &Cell<bool>,
     ) -> Result<Value> {
         let prior = read_page(&*tx, &request.source_id, &request.slug)?;
-        let record = put_page_in(tx, &*self.env, &request.slug, input, options)?;
+        let record = put_page_counting(tx, &*self.env, &request.slug, input, options, drawn)?;
         let mut version_id = Value::Null;
         let mut status = "created";
         if let Some(prior) = &prior {
