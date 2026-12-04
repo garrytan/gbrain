@@ -15,6 +15,7 @@ import { resolveHoursEnv } from '../../../core/env-number.ts';
 import { chunkerStamp } from '../../../core/chunkers/code.ts';
 import { formatSmallBrainBacklogNote } from '../../../core/link-extraction-watermark.ts';
 import { extractionLagVerdict, extractionRoutes, heldExtractionReport, readExtractionLag } from '../../../core/extraction-lag.ts';
+import { StatementDeadlineError } from '../../../core/statement-deadline.ts';
 import { isMissingSchemaObject } from '../../../core/utils.ts';
 import { ATOM_PROVENANCE_CTE, unchangedBodyAtoms } from './atom-body-recheck.ts';
 import { countRetirableStaleAtoms } from '../../../core/repair/stale-atoms.ts';
@@ -103,14 +104,14 @@ export { EXTRACTION_LAG_WARN_PCT_DEFAULT, EXTRACTION_LAG_MIN_PAGES } from '../..
  */
 export async function checkLinksExtractionLag(
   engine: BrainEngine,
-  opts?: { sourceId?: string; remote?: boolean },
+  opts?: { sourceId?: string; remote?: boolean; deadlineAt?: number },
 ): Promise<Check> {
   const name = 'links_extraction_lag';
   const sourceId = opts?.sourceId;
   try {
     // #6803 (D1): one statement and one verdict shared with the sync nudge; attendance-blocked pages (#5761: stale
     // only by an unresolved attendee, `extract --stale` cannot clear them) are reported apart from lag.
-    const lag = await readExtractionLag(engine, { sourceId });
+    const lag = await readExtractionLag(engine, { sourceId, deadlineAt: opts?.deadlineAt });
     const { total, actionable: stale, attendance_blocked: attendanceBlocked, held = 0 } = lag;
     if (total === 0) {
       return { name, status: 'ok', message: 'Extraction lag not applicable (no pages)' };
@@ -143,6 +144,7 @@ export async function checkLinksExtractionLag(
     if (heldFix) details.held_fix = heldFix;
     return { name, status: verdict.status, message: `${stale}/${total} pages (${pctStr}%)${scope} ${what}${mentionNote}. ${fixText}${blockedNote}${heldNote}`, details, fix };
   } catch (e) {
+    if (e instanceof StatementDeadlineError) throw e;
     // Pre-v112 brain: links_extracted_at column doesn't exist yet. Graceful OK
     // (migration/bootstrap adds it; nothing to assess until then).
     if (isMissingSchemaObject(e, 'column', 'links_extracted_at')) {

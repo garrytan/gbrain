@@ -1524,7 +1524,7 @@ function traceLinkTypeImpl(pageType: PageType, context: string, globalContext?: 
   // also sit on boards ("board seat at portfolio company") which a naive
   // employee/advisor match would mis-classify; keep investor first so those
   // phrasings resolve correctly.
-  if (pageType === 'person' && globalContext && !attached?.otherSubject && targetSlug?.startsWith('companies/')) {
+  if (pageType === 'person' && globalContext && !attached?.otherSubject && targetSlug?.startsWith('companies/') && edgeTakesVerb(pageType, 'works_at', targetSlug, targetType)) {
     if (PARTNER_ROLE_RE.test(globalContext)) return out('invested_in', 'prior.investor', attachment, suppressed, 'prior.investor');
     if (ADVISOR_ROLE_RE.test(globalContext)) return out('advises', 'prior.advisor', attachment, suppressed, 'prior.advisor');
     if (EMPLOYEE_ROLE_RE.test(globalContext)) return out('works_at', 'prior.employee', attachment, suppressed, 'prior.employee');

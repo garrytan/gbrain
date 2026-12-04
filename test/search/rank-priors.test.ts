@@ -104,6 +104,86 @@ describe('scoresFollowRank (#7156)', () => {
   });
 });
 
+describe('superseded pages after the reranker (#10952)', () => {
+  const stale = r('decisions/old-mail-route', 'decision', { score: 0.18, rerank_score: 0.845, superseded: true, superseded_by: 'system/architecture', supersede_penalty: 0.5 });
+  const current = r('system/architecture', 'note', { score: 0.36, rerank_score: 0.8 });
+  const query = 'how does the agent read mail and calendar';
+
+  test('a superseded page the reranker put first drops below a close current page', () => {
+    const out = applyRankPriors([stale, current], query);
+    expect(out.map(x => x.slug)).toEqual(['system/architecture', 'decisions/old-mail-route']);
+    expect(out[1]).toMatchObject({ superseded: true, rank_prior: 0.5, rank_score: 0.845 * 0.5 });
+  });
+
+  test('the stamped penalty controls the preference', () => {
+    expect(applyRankPriors([{ ...stale, supersede_penalty: 0.99 }, current], query)[0].slug).toBe('decisions/old-mail-route');
+    expect(applyRankPriors([{ ...stale, supersede_penalty: 0.9 }, current], query)[0].slug).toBe('system/architecture');
+  });
+
+  test('negative rerank scores never promote a superseded page and still demote it downward', () => {
+    const lowStale = { ...stale, rerank_score: -1.0 };
+    const negCurrent = { ...current, rerank_score: -0.7 };
+    const outAlreadyBelow = applyRankPriors([negCurrent, lowStale], query);
+    expect(outAlreadyBelow.map(x => x.slug)).toEqual(['system/architecture', 'decisions/old-mail-route']);
+    expect(outAlreadyBelow[1].rank_score).toBeLessThan(lowStale.rerank_score!);
+
+    const highStale = { ...stale, rerank_score: -0.4 };
+    const lowerCurrent = { ...current, rerank_score: -0.6 };
+    const outDemoted = applyRankPriors([highStale, lowerCurrent], query);
+    expect(outDemoted.map(x => x.slug)).toEqual(['system/architecture', 'decisions/old-mail-route']);
+    expect(outDemoted[1].rank_score).toBe(-0.8);
+  });
+
+  test('zero rerank score and unreranked lists stay safe and unchanged', () => {
+    const zeroStale = { ...stale, rerank_score: 0 };
+    const zeroCurrent = { ...current, rerank_score: 0 };
+    const zeroOut = applyRankPriors([zeroStale, zeroCurrent], query);
+    expect(zeroOut.every(x => Number.isFinite(x.rank_score ?? x.rerank_score))).toBe(true);
+
+    const unreranked = [{ ...stale, rerank_score: undefined, score: 0.5 }, { ...current, rerank_score: undefined }];
+    expect(applyRankPriors(unreranked, query)).toBe(unreranked);
+  });
+
+  test('a superseded row already ranked below a current row (e.g. by feedback) is never promoted above it', () => {
+    const feedbackFirstCurrent = r('system/architecture', 'note', { score: 0.6, rerank_score: 0.4 });
+    const feedbackSecondStale = r('decisions/old-mail-route', 'decision', { score: 0.45, rerank_score: 0.9, superseded: true, superseded_by: 'system/architecture', supersede_penalty: 0.5 });
+    const out = applyRankPriors([feedbackFirstCurrent, feedbackSecondStale], query);
+    expect(out.map(x => x.slug)).toEqual(['system/architecture', 'decisions/old-mail-route']);
+  });
+
+  test('multiple penalized rows reorder by post-penalty score (dated superseded vs undated current on temporal query)', () => {
+    const datedStale = r('decisions/old-mail-route', 'decision', {
+      rerank_score: 0.9, effective_date: '2026-03-01', effective_date_source: 'date',
+      superseded: true, superseded_by: 'system/architecture', supersede_penalty: 0.5,
+    });
+    const undatedCurrent = r('system/architecture', 'note', { rerank_score: 0.8 });
+    const out = applyRankPriors([datedStale, undatedCurrent], 'when did mail route change');
+    expect(out[0].rank_prior).toBeLessThan(1);
+    expect(out[1].rank_prior).toBeLessThan(1);
+    expect(out.map(x => x.slug)).toEqual(['system/architecture', 'decisions/old-mail-route']);
+    expect(out[0].rank_score).toBeCloseTo(0.68, 5);
+    expect(out[1].rank_score).toBeCloseTo(0.45, 5);
+
+    const unrerankedA = r('images/a.png', 'image', { score: 0.9, chunk_text: 'badge', effective_date: '2026-03-01', effective_date_source: 'date' });
+    const unrerankedB = r('notes/undated', 'note', { score: 0.8 });
+    const unrerankedOut = applyRankPriors([unrerankedA, unrerankedB], 'when did harbor open');
+    expect(unrerankedOut[0].rank_prior).toBeLessThan(1);
+    expect(unrerankedOut[1].rank_prior).toBeLessThan(1);
+    expect(unrerankedOut.map(x => x.slug)).toEqual(['notes/undated', 'images/a.png']);
+    expect(unrerankedOut[0].score).toBeCloseTo(0.68, 5);
+    expect(unrerankedOut[1].score).toBeCloseTo(0.54, 5);
+  });
+
+  test('with nothing current to prefer, unscored superseded row, or relational pin, order stays intact', () => {
+    const older = r('decisions/older-mail-route', 'decision', { rerank_score: 0.7, superseded: true, supersede_penalty: 0.5 });
+    expect(applyRankPriors([stale, older], query).map(x => x.slug)).toEqual(['decisions/old-mail-route', 'decisions/older-mail-route']);
+    const unscored = { ...stale, rerank_score: undefined };
+    expect(applyRankPriors([unscored, current], query).map(x => x.slug)).toEqual(['decisions/old-mail-route', 'system/architecture']);
+    const pinned = { ...stale, relational_pinned: true };
+    expect(applyRankPriors([pinned, current], query)[0].slug).toBe('decisions/old-mail-route');
+  });
+});
+
 describe('pins and feedback order survive the priors (review)', () => {
   const r = (slug: string, type: string, extra: Partial<SearchResult> = {}) => ({ slug, type, title: slug, chunk_text: slug, score: 0.5, page_id: 1, chunk_id: 1, chunk_index: 0, chunk_source: 'compiled_truth', stale: false, source_id: 'default', ...extra }) as SearchResult;
   test('a relational pin keeps rank 1 when an image row below it is demoted', () => {
