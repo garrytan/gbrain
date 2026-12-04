@@ -217,10 +217,14 @@ export async function stdioVisibleTools<T extends OperationMeta>(
   surfacedOps: T[],
 ): Promise<T[]> {
   let scopes: readonly string[] = [];
+  let scopedAllowedOps: readonly string[] | null = null;
   if (surfacedOps.some(op => op.requiredScopes?.length) && !isEngineDegraded(engine)) {
     try {
       const verified = await verifyLocalWriter(engine, await readLocalWriter(engine, 'stdio'));
-      if (verified.remote) scopes = verified.grant.scopes;
+      if (verified.remote) {
+        scopes = verified.grant.scopes;
+        scopedAllowedOps = verified.grant.operations;
+      }
     } catch {}
   }
   // Degraded serve (db-availability 4c): fail-closed WITHOUT touching the
@@ -243,7 +247,10 @@ export async function stdioVisibleTools<T extends OperationMeta>(
   // Agent contract v1 (A2): the one callability predicate. The surface was
   // applied by the caller (surfacedOps), so 'full' here adds no filter.
   const publishGates = publishGatesFromDisabled(surfacedOps, gateDisabled);
-  return surfacedOps.filter(op => isCallable(op, { transport: 'stdio', surface: 'full', scopes, publishGates }));
+  return surfacedOps.filter(op =>
+    isCallable(op, { transport: 'stdio', surface: 'full', scopes, publishGates })
+    && (!op.requiredScopes?.length || scopedAllowedOps == null || scopedAllowedOps.includes(op.name)),
+  );
 }
 
 // ─── #4409: in-flight stdio RPC tracking ────────────────────────────────
@@ -291,6 +298,10 @@ function stdioSurfaceSession(
     surface: clampSurface(opts.surface ?? 'full'), source: opts.surfaceSource ?? (opts.surface ? 'flag' : 'default'), readOnly: opts.access === 'read-only',
     onWiden: ({ from, to, added }) => {
       process.stderr.write(`[gbrain-serve] surface_widened from=${from} to=${to} op=request_tools added=${added.length}\n`);
+      Promise.resolve(server()?.sendToolListChanged()).catch(() => { /* best-effort */ });
+    },
+    onEnablePack: ({ pack, added }) => {
+      process.stderr.write(`[gbrain-serve] pack_enabled pack=${pack} op=request_tools added=${added.length}\n`);
       Promise.resolve(server()?.sendToolListChanged()).catch(() => { /* best-effort */ });
     },
   });
@@ -430,7 +441,7 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
         if (verified.remote) scopes = verified.grant.scopes;
       } catch {}
     }
-    return { transport: 'stdio', scopes, surface: session.surface, surface_source: session.source, access: session.readOnly ? 'read-only' : 'full', source_id: scope.sourceId,
+    return { transport: 'stdio', scopes, surface: session.surface, surface_source: session.source, access: session.readOnly ? 'read-only' : 'full', source_id: scope.sourceId, ...(session.enabledPacks.size > 0 ? { enabled_packs: [...session.enabledPacks] } : {}),
       available_operations: available,
       administration: mcpAdministrationGuidance(),
       shared_skills: { protocol_version: 2, catalog: available.includes('list_skills') && available.includes('get_skill'),

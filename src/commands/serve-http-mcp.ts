@@ -37,6 +37,7 @@ import { buildToolDefs } from '../mcp/tool-defs.ts';
 import { withEngineScope } from '../core/engine-scope.ts';
 import {
   filterOpsForSurface,
+  grantedCompatOpsForAuth,
   advertisedOps,
   clientAdvertisedSurface,
   clampSurface,
@@ -207,7 +208,8 @@ export function mountMcp(app: Express, ctx: ServeHttpContext): void {
     // C1: gbrain's thin client keeps full rows. The header is unverified and
     // selects a row shape only; it never gates anything security-relevant.
     const resultRows = resultRowsForRequest(req.get(GBRAIN_CLIENT_HEADER), hostResultRows);
-    const mcpOperations = filterOpsForSurface(mcpOperationsBase, surface)
+    const grantedCompat = grantedCompatOpsForAuth(authInfo, surface, surfaceCeiling);
+    const mcpOperations = filterOpsForSurface(mcpOperationsBase, surface, undefined, grantedCompat)
       .filter(op => authInfo.allowedOperations == null || authInfo.allowedOperations.includes(op.name));
     authInfo.effectiveSurface = surface;
     const surfaceAllowedOps: ReadonlySet<string> | undefined =
@@ -258,12 +260,12 @@ function createMcpRequestServer(
   // F1: the contract for THIS token's callable set + readiness tail, resolved at initialize.
   installInstructionsResolver(server, async () => resolveMcpInstructions(config, process.env, {
     writeback: writebackOpts,
-    tools: await httpInstructionTools(engine, config, { ops: mcpOperations, surface, auth: authInfo, allowedOps: surfaceAllowedOps, cache: ctx.readinessCache, advertise: ctx.advertise ?? null }),
+    tools: await httpInstructionTools(engine, config, { ops: mcpOperations, surface, surfaceCeiling, auth: authInfo, allowedOps: surfaceAllowedOps, cache: ctx.readinessCache, advertise: ctx.advertise ?? null }),
     ...await readInstructionContent(engine),
   }));
   installCapabilitiesResource(server, async () => {
     return { transport: authTransport(authInfo), client_id: authInfo.clientId,
-      ...await resolveAuthCapabilities(authInfo, engine, config), administration: mcpAdministrationGuidance(mcpResourceUrl.toString()) };
+      ...await resolveAuthCapabilities(authInfo, engine, config, { surfaceCeiling }), administration: mcpAdministrationGuidance(mcpResourceUrl.toString()) };
   }, state.actorHeader != null || state.audienceHeader !== undefined ? undefined : createSkillResources(engine, async () => {
     const sourceId = authInfo.sourceId ?? 'default';
     const { noGrantFederatedScope } = await import('../core/source-resolver.ts');
@@ -320,7 +322,7 @@ async function listMcpTools(ctx: ServeHttpContext, state: McpRequestState) {
   // GST-359 C1: under a valid x-qm-actor header from an attest credential, only the operations it may run as the person.
   const attest = state.actorHeader != null && EXTERNAL_ID_RE.test(state.actorHeader) ? authInfo.attest : null;
   const visibleOps = mcpOperations.filter(op =>
-    isCallable(op, { transport: 'http', surface, scopes: authInfo.scopes, publishGates, allowedOps: surfaceAllowedOps })
+    isCallable(op, { transport: 'http', surface, scopes: authInfo.scopes, publishGates, allowedOps: surfaceAllowedOps, extraOps: grantedCompatOpsForAuth(authInfo, surface, state.surfaceCeiling) })
     && opAllowedForBoundClient(authInfo, op) && (!attest || (attest.ops.includes(op.name) && attestableOp(op.name, op))),
   );
   // WP3 (amendment 14): ONE schema mapper — the inline map this handler
