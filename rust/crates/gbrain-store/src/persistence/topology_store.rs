@@ -840,21 +840,6 @@ fn with_source(
     put_json(tx, &source_key(id), &record)
 }
 
-/// `sources.name` is `UNIQUE` (C collation, so the compare is byte-exact): Postgres refuses a name another source
-/// holds, archived or not, with this message, before anything is written.
-fn refuse_taken_source_name(read: &dyn KvRead, id: &str, name: &str) -> Result<()> {
-    if crate::sources::all_sources(read)?
-        .iter()
-        .any(|s| s.id != id && s.name.as_deref() == Some(name))
-    {
-        return Err(StoreError::new(
-            CONSTRAINT_VIOLATION,
-            "duplicate key value violates unique constraint \"sources_name_key\"",
-        ));
-    }
-    Ok(())
-}
-
 fn topology_write_in(tx: &mut dyn KvWrite, env: &dyn Env, what: &TopologyWrite) -> Result<Value> {
     let now = env.now_micros();
     match what {
@@ -982,7 +967,7 @@ fn topology_write_in(tx: &mut dyn KvWrite, env: &dyn Env, what: &TopologyWrite) 
             if let Some(name) = name
                 && read_source(&*tx, id)?.and_then(|s| s.name).as_deref() != Some(name.as_str())
             {
-                refuse_taken_source_name(&*tx, id, name)?;
+                crate::sources::refuse_taken_source_name(&*tx, id, name)?;
             }
             with_source(tx, id, |s| {
                 s.local_path = Some(local_path.clone());
@@ -1014,14 +999,17 @@ fn topology_write_in(tx: &mut dyn KvWrite, env: &dyn Env, what: &TopologyWrite) 
                     ),
                 ));
             }
-            refuse_taken_source_name(&*tx, id, name)?;
+            // A malformed uuid is refused before any constraint, as Postgres parses it before the insert.
+            let incarnation = pg_uuid(incarnation)?;
+            crate::sources::refuse_taken_source_name(&*tx, id, name)?;
+            crate::sources::refuse_taken_incarnation(&*tx, id, &incarnation)?;
             let record = SourceRecord {
                 id: id.clone(),
                 name: Some(name.clone()),
                 local_path: local_path.clone(),
                 last_sync_at_us: None,
                 config: object(config, "config")?.into(),
-                incarnation: pg_uuid(incarnation)?,
+                incarnation,
                 archived: false,
                 created_at_us: now,
                 chunker_version: None,

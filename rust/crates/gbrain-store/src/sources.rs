@@ -257,6 +257,40 @@ pub(crate) fn seed_default_source(tx: &mut dyn KvWrite, env: &dyn Env) -> Result
     put_json(tx, &source_key(DEFAULT_SOURCE), &record)
 }
 
+/// `sources.name` is `UNIQUE` (C collation, so the compare is byte-exact): Postgres refuses a name another source
+/// holds, archived or not, with this message, before anything is written.
+pub(crate) fn refuse_taken_source_name(read: &dyn KvRead, id: &str, name: &str) -> Result<()> {
+    if all_sources(read)?
+        .iter()
+        .any(|s| s.id != id && s.name.as_deref() == Some(name))
+    {
+        return Err(StoreError::new(
+            CONSTRAINT_VIOLATION,
+            "duplicate key value violates unique constraint \"sources_name_key\"",
+        ));
+    }
+    Ok(())
+}
+
+/// `sources_incarnation_key` is a UNIQUE index: Postgres refuses an incarnation another source holds, archived or
+/// not, with this message, before anything is written.
+pub(crate) fn refuse_taken_incarnation(
+    read: &dyn KvRead,
+    id: &str,
+    incarnation: &str,
+) -> Result<()> {
+    if all_sources(read)?
+        .iter()
+        .any(|s| s.id != id && s.incarnation == incarnation)
+    {
+        return Err(StoreError::new(
+            CONSTRAINT_VIOLATION,
+            "duplicate key value violates unique constraint \"sources_incarnation_key\"",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn all_sources(read: &dyn KvRead) -> Result<Vec<SourceRecord>> {
     let mut out = Vec::new();
     let mut failure = None;
@@ -340,8 +374,12 @@ impl Store {
                     purge_epoch: 0,
                 },
             };
-            if input.name.is_some() {
-                record.name = input.name.clone();
+            if let Some(name) = &input.name
+                && record.name.as_deref() != Some(name.as_str())
+            {
+                // `sources.name` is UNIQUE; keeping the source's own name passes.
+                refuse_taken_source_name(&*tx, &record.id, name)?;
+                record.name = Some(name.clone());
             }
             if input.local_path.is_some() {
                 // The `UPDATE OF local_path` guard trigger: a source with a guest row takes no local path.
