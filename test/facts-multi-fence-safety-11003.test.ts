@@ -928,6 +928,24 @@ for (const backend of testBackends()) {
         `${fence([row(1, 'Public fact')])}\n\n<!-- timeline -->\n\n${fence([cellRow(3, '~~Old timeline claim~~', 'world', 'superseded by #2')])}`))).reason).toBe('target_fence_malformed');
       const recRef = await refusal(reconcile(slug, { compiled_truth: `# Cross Section Superseded\n\n${fence([row(1, 'Public fact')])}` }));
       expect({ code: recRef.code, names: recRef.message.includes('superseded') }).toEqual({ code: 'invalid_params', names: true });
+      // Moving BOTH colliding #2 rows to #4 and #5 (leaving #2 absent while timeline still points at superseded by #2) must also refuse.
+      const movedBoth = fence([row(1, 'Public fact'), row(4, 'Body claim A', 'private'), row(5, 'Body claim B', 'private')]);
+      expect((await refusal(remotePut(slug, 'Cross Section Superseded',
+        `${movedBoth}\n\n<!-- timeline -->\n\n${fence([cellRow(3, '~~Old timeline claim~~', 'world', 'superseded by #2')])}`))).reason).toBe('target_fence_malformed');
+      const recMovedBoth = await refusal(reconcile(slug, { compiled_truth: `# Cross Section Superseded\n\n${movedBoth}` }));
+      expect({ code: recMovedBoth.code, names: recMovedBoth.message.includes('superseded') }).toEqual({ code: 'invalid_params', names: true });
+    }), 120_000);
+
+    test('remote put_page refuses a legacy 2-fence page whose non-repeating sibling section has parse warnings alongside private rows', () => legacy(async () => {
+      const slug = 'people/legacy-malformed-sibling-section-example';
+      const malformedTimeline = `${FACTS_FENCE_BEGIN}\n${HEADER}| bad | malformed |\n${row(3, 'Sibling private secret', 'private')}\n${FACTS_FENCE_END}`;
+      await storeLegacy(slug, 'Malformed Sibling',
+        `${fence([row(1, 'Body one')])}\n\n${reorderedFence([reorderedRow(2, 'Body two')])}\n\n<!-- timeline -->\n\n${malformedTimeline}`);
+      const before = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+      expect((await refusal(remotePut(slug, 'Malformed Sibling',
+        `${fence([row(1, 'Body one'), row(2, 'Body two')])}\n\n<!-- timeline -->\n\n${fence([row(3, 'Sibling private secret', 'world')])}`))).reason).toBe('target_fence_malformed');
+      const after = (await engine.readPageSnapshot(slug, { sourceId: 'default' }))!;
+      expect(after.revision).toBe(before.revision);
     }), 120_000);
   });
 }

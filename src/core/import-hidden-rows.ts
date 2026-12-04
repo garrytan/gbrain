@@ -49,7 +49,11 @@ function mergeHiddenFactRowsIntoBody(
     }
     existingFacts.facts = settled.facts;
     if (rowCounter) rowCounter.max = settled.max;
-  } else if (legacyPage && !existingFacts.warnings.length && !incomingFacts.warnings.length) {
+  } else if (legacyPage) {
+    if (existingFacts.warnings.length) throw targetFenceRefusal({ ...location, reason: 'unparseable' }, slug, sourceId);
+    if (incomingFacts.warnings.length && existingFacts.facts.some(f => f.visibility !== 'world' || held?.has(f.rowNum))) {
+      throw fenceOperationError({ ...location, reason: 'unparseable' }, slug, sourceId);
+    }
     for (const f of existingFacts.facts) {
       if (f.visibility !== 'world' && incomingFacts.facts.some(c => c.rowNum === f.rowNum && c.claim === f.claim && c.visibility === 'world')) {
         throw targetFenceRefusal({ ...location, reason: 'row_collision' }, slug, sourceId);

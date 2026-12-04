@@ -769,6 +769,12 @@ export function settleRepeatedHiddenRows(
     facts.push({ ...f, rowNum: ++max });
     moved++;
   }
+  if (carried.size > 0) {
+    const present = new Set<number>([...incoming.map(f => f.rowNum), ...facts.map(f => f.rowNum)]);
+    for (const f of carried) {
+      if (referenced.has(f.rowNum) && !present.has(f.rowNum)) return { refused: 'referenced', rowNum: f.rowNum };
+    }
+  }
   return { facts, max, moved };
 }
 
