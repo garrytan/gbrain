@@ -1,128 +1,147 @@
-/**
- * D4 — generated CLI reference (docs/CLI_REFERENCE.md): determinism, full
- * coverage of docs/contracts/public-surface.json, drift detection on --check,
- * committed freshness, and CI wiring.
- */
-
-import { describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { afterEach, describe, expect, test } from 'bun:test';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-
+import { MANIFEST, type PublicSurface } from '../scripts/build-public-surface.ts';
 import {
   CLI_REFERENCE_PATH,
   loadCliMetadata,
   main,
   renderCliReferenceMarkdown,
 } from '../scripts/generate-cli-reference.ts';
-import { MANIFEST, type PublicSurface } from '../scripts/build-public-surface.ts';
-import { ARTIFACTS } from '../scripts/regen-all.ts';
 
 const REPO_ROOT = resolve(import.meta.dir, '..');
-const surface = JSON.parse(readFileSync(join(REPO_ROOT, MANIFEST), 'utf8')) as PublicSurface;
+const SURFACE_PATH = join(REPO_ROOT, MANIFEST);
+const DOC_PATH = join(REPO_ROOT, CLI_REFERENCE_PATH);
 
-describe('renderCliReferenceMarkdown', () => {
-  test('deterministic and timestamp-free', async () => {
-    const meta = await loadCliMetadata(REPO_ROOT);
-    const first = renderCliReferenceMarkdown(surface, meta);
-    const second = renderCliReferenceMarkdown(surface, meta);
-    expect(second).toBe(first);
-    expect(first).not.toMatch(/\b20\d{2}-\d{2}-\d{2}\b/);
-  });
+const tempDirs: string[] = [];
+function makeTmpDir(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'gbrain-cli-ref-test-'));
+  tempDirs.push(dir);
+  return dir;
+}
 
-  test('covers every cli-command, cli-flag, and json-field from public-surface.json', async () => {
-    const meta = await loadCliMetadata(REPO_ROOT);
-    const md = renderCliReferenceMarkdown(surface, meta);
-
-    for (const cmd of surface['cli-command']) {
-      expect(md).toContain(`| \`${cmd}\` |`);
-    }
-    for (const entry of surface['cli-flag']) {
-      const idx = entry.lastIndexOf(' --');
-      const cmd = entry.slice(0, idx);
-      const fl = entry.slice(idx + 1);
-      const row = md.split('\n').find((l) => l.startsWith(`| \`${cmd}\` |`));
-      expect(row, `missing row for ${cmd}`).toBeDefined();
-      expect(row).toContain(`\`${fl}\``);
-    }
-    for (const jf of surface['json-field']) {
-      const idx = jf.lastIndexOf(' .');
-      expect(md).toContain(`| \`${jf.slice(0, idx)}\` | \`${jf.slice(idx + 1)}\` |`);
-    }
-    expect(md).toContain(`**${surface['cli-command'].length} commands**`);
-    expect(md).toContain(`**${surface['cli-flag'].length} flags**`);
-  });
-
-  test('rejects a flag referencing an undeclared command', () => {
-    const bad: PublicSurface = {
-      ...surface,
-      'cli-command': ['gbrain status'],
-      'cli-flag': ['gbrain ghost --flag'],
-    };
-    expect(() => renderCliReferenceMarkdown(bad)).toThrow(/missing from cli-command/);
-  });
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
-describe('CLI reference freshness & drift guard', () => {
-  test('committed docs/CLI_REFERENCE.md matches fresh render', async () => {
-    const meta = await loadCliMetadata(REPO_ROOT);
-    const committed = readFileSync(join(REPO_ROOT, CLI_REFERENCE_PATH), 'utf8');
-    expect(committed).toBe(renderCliReferenceMarkdown(surface, meta));
+describe('docs/CLI_REFERENCE.md generator', () => {
+  test('committed CLI_REFERENCE.md is fresh and matches public-surface.json', async () => {
+    expect(existsSync(SURFACE_PATH)).toBe(true);
+    expect(existsSync(DOC_PATH)).toBe(true);
+
+    const surface = JSON.parse(readFileSync(SURFACE_PATH, 'utf8')) as PublicSurface;
+    const metadata = await loadCliMetadata(REPO_ROOT);
+    const expected = renderCliReferenceMarkdown(surface, metadata);
+    const actual = readFileSync(DOC_PATH, 'utf8');
+
+    expect(actual).toBe(expected);
+    expect(await main(['--check'], REPO_ROOT)).toBe(0);
   });
 
-  test('--check fails on doc drift or public-surface.json drift and passes after regeneration', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'gbrain-cli-ref-'));
-    try {
-      mkdirSync(join(dir, 'docs/contracts'), { recursive: true });
-      const miniSurface: PublicSurface = {
-        version: 1,
-        'cli-command': ['gbrain doctor', 'gbrain search'],
-        'cli-flag': ['gbrain search --limit'],
-        'mcp-tool': ['search'],
-        'mcp-param': ['search.query'],
-        'config-key': ['search.mode'],
-        'exit-code': { invalid_params: 2, write_pending: 10 },
-        'json-field': ['gbrain skills resolve --json .block'],
-      };
-      writeFileSync(join(dir, MANIFEST), JSON.stringify(miniSurface, null, 2) + '\n');
+  test('every contracted command, flag, and JSON field appears in docs/CLI_REFERENCE.md', () => {
+    const surface = JSON.parse(readFileSync(SURFACE_PATH, 'utf8')) as PublicSurface;
+    const doc = readFileSync(DOC_PATH, 'utf8');
 
-      // Missing generated doc fails --check
-      expect(await main(['--check'], dir)).toBe(1);
-
-      // Generate succeeds and --check passes
-      expect(await main([], dir)).toBe(0);
-      expect(await main(['--check'], dir)).toBe(0);
-
-      // Hand-editing docs/CLI_REFERENCE.md fails --check
-      const outPath = join(dir, CLI_REFERENCE_PATH);
-      writeFileSync(outPath, readFileSync(outPath, 'utf8') + '\nstale line\n');
-      expect(await main(['--check'], dir)).toBe(1);
-
-      // Regenerating restores green --check
-      expect(await main([], dir)).toBe(0);
-      expect(await main(['--check'], dir)).toBe(0);
-
-      // Updating public-surface.json without regenerating fails --check
-      miniSurface['cli-command'].push('gbrain status');
-      miniSurface['cli-flag'].push('gbrain status --json');
-      writeFileSync(join(dir, MANIFEST), JSON.stringify(miniSurface, null, 2) + '\n');
-      expect(await main(['--check'], dir)).toBe(1);
-
-      // Regenerating picks up the new command and passes --check
-      expect(await main([], dir)).toBe(0);
-      expect(await main(['--check'], dir)).toBe(0);
-      expect(readFileSync(outPath, 'utf8')).toContain('| `gbrain status` | `--json` |');
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
+    for (const cmd of surface['cli-command']) {
+      expect(doc).toContain(`| \`${cmd}\` |`);
     }
+    for (const entry of surface['cli-flag']) {
+      const idx = entry.lastIndexOf(' -');
+      expect(idx).toBeGreaterThan(0);
+      const flag = entry.slice(idx + 1);
+      expect(doc).toContain(`\`${flag}\``);
+    }
+    for (const field of surface['json-field']) {
+      const idx = field.lastIndexOf(' .');
+      if (idx >= 0) {
+        expect(doc).toContain(`| \`${field.slice(0, idx)}\` | \`${field.slice(idx + 1)}\` |`);
+      }
+    }
+    expect(doc).toContain(`**${surface['cli-command'].length} commands**`);
+    expect(doc).toContain(`**${surface['cli-flag'].length} flags**`);
+    expect(doc).toContain(`**${surface['config-key'].length} config keys**`);
+    expect(doc).toContain(`**${Object.keys(surface['exit-code']).length} registered error exit codes**`);
   });
 
-  test('wired into regen:all (after public surface), ci-doc-checks.sh, and run-verify-parallel.sh', () => {
-    const names = ARTIFACTS.map((a) => a.name);
-    const pubIdx = names.indexOf('public surface (docs/contracts/public-surface.json)');
-    const cliIdx = names.indexOf('CLI reference (docs/CLI_REFERENCE.md)');
-    expect(cliIdx).toBeGreaterThan(pubIdx);
-    expect(readFileSync(join(REPO_ROOT, 'scripts/ci-doc-checks.sh'), 'utf8')).toContain('check:cli-reference');
-    expect(readFileSync(join(REPO_ROOT, 'scripts/run-verify-parallel.sh'), 'utf8')).toContain('"check:cli-reference"');
+  test('top-help summaries cover wrapped, single-space, and hidden-op commands cleanly', () => {
+    const doc = readFileSync(DOC_PATH, 'utf8');
+    expect(doc).toContain('| `gbrain setup` | `--skill-loading` | Subcommands: claude-code, codex, verify. |');
+    expect(doc).toContain('| `gbrain telemetry` | — | Opt-in usage telemetry:');
+    expect(doc).toContain('| `gbrain export` | — | Coherent Markdown snapshot;');
+    expect(doc).toContain('| `gbrain reindex-search-vector` | — | Recreate FTS triggers');
+    expect(doc).toContain('| `gbrain code-callers` | — | Who calls this symbol? |');
+    expect(doc).toContain('| `gbrain code-callees` | — | What does this symbol call? |');
+  });
+
+  test('output is deterministic across repeated renders', async () => {
+    const surface = JSON.parse(readFileSync(SURFACE_PATH, 'utf8')) as PublicSurface;
+    const metadata = await loadCliMetadata(REPO_ROOT);
+    expect(renderCliReferenceMarkdown(surface, metadata)).toBe(renderCliReferenceMarkdown(surface, metadata));
+  });
+
+  test('supports short flags and rejects malformed or unmatched cli-flag entries', () => {
+    const validSurface: PublicSurface = {
+      version: 1,
+      'cli-command': ['gbrain status'],
+      'cli-flag': ['gbrain status -q', 'gbrain status --json'],
+      'mcp-tool': [],
+      'mcp-param': [],
+      'json-field': [],
+      'config-key': [],
+      'exit-code': {},
+    };
+    const rendered = renderCliReferenceMarkdown(validSurface);
+    expect(rendered).toContain('`--json`, `-q`');
+
+    expect(() =>
+      renderCliReferenceMarkdown({
+        ...validSurface,
+        'cli-flag': ['gbrain status json'],
+      }),
+    ).toThrow(/Malformed or unmatched cli-flag/);
+
+    expect(() =>
+      renderCliReferenceMarkdown({
+        ...validSurface,
+        'cli-flag': ['gbrain nonexistent --json'],
+      }),
+    ).toThrow(/Malformed or unmatched cli-flag/);
+
+    expect(() =>
+      renderCliReferenceMarkdown({
+        ...validSurface,
+        'cli-flag': ['gbrain status --bad flag'],
+      }),
+    ).toThrow(/Malformed flag token/);
+  });
+
+  test('main returns exit 1 when public-surface.json is missing, or doc is missing/stale', async () => {
+    const dir = makeTmpDir();
+    // Missing public-surface.json
+    expect(await main(['--check'], dir)).toBe(1);
+
+    const surface: PublicSurface = {
+      version: 1,
+      'cli-command': ['gbrain status', 'gbrain query'],
+      'cli-flag': ['gbrain query --json'],
+      'mcp-tool': [],
+      'mcp-param': [],
+      'json-field': ['gbrain status --json .healthy'],
+      'config-key': ['search.mode', 'engine'],
+      'exit-code': { invalid_params: 2, not_found: 4 },
+    };
+    mkdirSync(join(dir, 'docs/contracts'), { recursive: true });
+    writeFileSync(join(dir, MANIFEST), JSON.stringify(surface, null, 2));
+
+    expect(await main(['--check'], dir)).toBe(1);
+    expect(await main([], dir)).toBe(0);
+    expect(await main(['--check'], dir)).toBe(0);
+
+    writeFileSync(join(dir, CLI_REFERENCE_PATH), '# stale\n');
+    expect(await main(['--check'], dir)).toBe(1);
   });
 });

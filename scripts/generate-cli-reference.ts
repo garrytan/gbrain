@@ -54,6 +54,24 @@ function cleanSentence(text: string): string {
   return oneLine;
 }
 
+function splitTopHelpLine(line: string): { verb: string; rest: string; desc: string } | null {
+  const twoSpace = line.match(/^  ([a-z][a-z0-9-]*)(?:\s+([^\n]*?))?\s{2,}(.+)$/);
+  if (twoSpace) {
+    return { verb: twoSpace[1], rest: (twoSpace[2] ?? '').trim(), desc: twoSpace[3].trim() };
+  }
+  // Long command usage lines (e.g. export, transcripts, report, guests, reindex-code, jobs supervisor)
+  // sometimes leave only a single space before the column-36+ description.
+  const singleSpace = line.match(/^  ([a-z][a-z0-9-]*)\s+(.+)$/);
+  if (!singleSpace) return null;
+  const verb = singleSpace[1];
+  const tail = singleSpace[2];
+  const usageEnd = tail.match(/^((?:(?:\[[^\]]*\]|<[^>]*>|--?[a-z0-9-]+|\.\.\.|[a-z][a-z0-9|-]*)\s+)+)([A-Z0-9].+|v\d.+)$/);
+  if (usageEnd && usageEnd[1].length + verb.length + 3 >= 34) {
+    return { verb, rest: usageEnd[1].trim(), desc: usageEnd[2].trim() };
+  }
+  return null;
+}
+
 function parseTopHelpSummaries(root: string): { exact: Map<string, string>; subcommands: Map<string, string[]> } {
   const exact = new Map<string, string>();
   const subcommands = new Map<string, string[]>();
@@ -63,15 +81,28 @@ function parseTopHelpSummaries(root: string): { exact: Map<string, string>; subc
 
   for (let i = 0; i < rawLines.length; i++) {
     const line = rawLines[i];
-    const m = line.match(/^  ([a-z][a-z0-9-]*)(?:\s+([^\n]*?))?\s{2,}(.+)$/);
-    if (!m) continue;
-    const verb = m[1];
-    const rest = (m[2] ?? '').trim();
-    let desc = m[3].trim();
+    let parsed = splitTopHelpLine(line);
+
+    // Handle wrapped entries where usage occupies line i and the description starts indented on line i+1
+    // (e.g. setup claude-code|codex, telemetry, reindex-search-vector).
+    if (!parsed) {
+      const wrappedHead = line.match(/^  ([a-z][a-z0-9-]*)(?:\s+(.+))?$/);
+      if (wrappedHead && i + 1 < rawLines.length && /^\s{25,}\S/.test(rawLines[i + 1])) {
+        const nextTrim = rawLines[i + 1].trim();
+        if (!nextTrim.startsWith('[') && !nextTrim.startsWith('--')) {
+          parsed = { verb: wrappedHead[1], rest: (wrappedHead[2] ?? '').trim(), desc: nextTrim };
+          i++;
+        }
+      }
+    }
+    if (!parsed) continue;
+
+    const { verb, rest } = parsed;
+    let desc = parsed.desc;
     if (!desc || desc.startsWith('--')) continue;
 
     // Join indented continuation lines that wrap the same description in top-help.ts.
-    while (i + 1 < rawLines.length && /^\s{30,}\S/.test(rawLines[i + 1])) {
+    while (i + 1 < rawLines.length && /^\s{25,}\S/.test(rawLines[i + 1])) {
       const cont = rawLines[i + 1].trim();
       if (cont.startsWith('[') || cont.startsWith('--')) break;
       desc = `${desc} ${cont}`;
@@ -114,14 +145,6 @@ export async function loadCliMetadata(root = resolve(import.meta.dir, '..')): Pr
     meta.set(record.name, { summary: cleanSentence(help.summary) });
   }
 
-  // Fallback to OPERATION_MANIFEST by operation name for deferred-persistence commands like capture/forget.
-  for (const op of OPERATION_MANIFEST) {
-    const kebab = op.name.replace(/_/g, '-');
-    if (!meta.has(kebab) && CLI_COMMANDS.some((c) => c.name === kebab)) {
-      meta.set(kebab, { summary: cleanSentence(op.description) });
-    }
-  }
-
   const { exact, subcommands } = parseTopHelpSummaries(root);
   for (const [cmd, summary] of exact) {
     if (!meta.has(cmd)) meta.set(cmd, { summary });
@@ -134,6 +157,15 @@ export async function loadCliMetadata(root = resolve(import.meta.dir, '..')): Pr
     }
   }
 
+  // Fallback to non-hidden OPERATION_MANIFEST entries for commands without top-help or curated help.
+  for (const op of OPERATION_MANIFEST) {
+    if (op.cliHints?.hidden) continue;
+    const kebab = op.name.replace(/_/g, '-');
+    if (!meta.has(kebab) && CLI_COMMANDS.some((c) => c.name === kebab)) {
+      meta.set(kebab, { summary: cleanSentence(op.description) });
+    }
+  }
+
   return meta;
 }
 
@@ -142,20 +174,23 @@ export function renderCliReferenceMarkdown(
   metadata: ReadonlyMap<string, CliCommandMetadata> = new Map(),
 ): string {
   const commands = [...surface['cli-command']].sort(asciiCompare);
-  const commandSet = new Set(commands);
+  const commandsLongestFirst = [...commands].sort((a, b) => b.length - a.length || asciiCompare(a, b));
 
   const flagsByCommand = new Map<string, string[]>();
   for (const entry of [...surface['cli-flag']].sort(asciiCompare)) {
-    const idx = entry.lastIndexOf(' --');
-    if (idx < 0) throw new Error(`Malformed cli-flag entry in public-surface.json: ${entry}`);
-    const cmd = entry.slice(0, idx);
-    const fl = entry.slice(idx + 1);
-    if (!commandSet.has(cmd)) {
-      throw new Error(`Flag "${entry}" references command "${cmd}" missing from cli-command`);
+    const matchedCmd = commandsLongestFirst.find(
+      (cmd) => entry.startsWith(`${cmd} `) && entry.slice(cmd.length + 1).startsWith('-'),
+    );
+    if (!matchedCmd) {
+      throw new Error(`Malformed or unmatched cli-flag entry in public-surface.json: ${entry}`);
     }
-    const list = flagsByCommand.get(cmd) ?? [];
+    const fl = entry.slice(matchedCmd.length + 1).trim();
+    if (!/^--?[A-Za-z0-9][A-Za-z0-9-]*$/.test(fl)) {
+      throw new Error(`Malformed flag token "${fl}" in public-surface.json entry: ${entry}`);
+    }
+    const list = flagsByCommand.get(matchedCmd) ?? [];
     list.push(fl);
-    flagsByCommand.set(cmd, list);
+    flagsByCommand.set(matchedCmd, list);
   }
 
   const jsonFields = [...surface['json-field']].sort(asciiCompare);
@@ -190,7 +225,7 @@ export function renderCliReferenceMarkdown(
   lines.push(
     'Run `gbrain <command> --help` for full usage, subcommands, and examples. ' +
     'For MCP tools, see [MCP tool reference](mcp/TOOL_REFERENCE.md) (starter surface) and ' +
-    '[MCP tool catalog](TOOL_CATALOG.md) (all remote-callable tools).',
+    '[MCP tool catalog](TOOL_CATALOG.md) (full MCP catalog).',
   );
   lines.push('');
   lines.push('## Contents');
