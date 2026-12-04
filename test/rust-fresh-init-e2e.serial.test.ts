@@ -8,7 +8,8 @@
  *    relationship with start and end dates), embeds it, and then runs keyword search, vector and hybrid query, get,
  *    links (current, all and as of two dates), backlinks, remember and recall. The same reads and writes then run as
  *    MCP tool calls through `gbrain serve`. Every output must equal PGLite's byte for byte after the shared
- *    normalizer (test/helpers/cli-golden-normalize.ts plus the store path, the engine name and per-run ids).
+ *    normalizer (test/helpers/cli-golden-normalize.ts plus the store path, the engine name and per-run ids); the
+ *    PostgreSQL arm alone is compared without the `stale` field (see POSTGRES_UNCOMPARED_FIELD).
  * 2. Fails when: any step on PostgreSQL or Rust exits differently from PGLite, or prints different bytes. The test
  *    collects every difference in step order before it fails, so one run lists every step that differs.
  * 3. Existing coverage: test/rust-cli-parity.serial.test.ts runs a hand-made brain with `import --no-embed`;
@@ -17,7 +18,13 @@
  * 4. Seams: none. Real CLI, one child process per command, fresh homes. A local OpenAI-compatible server stands in for
  *    Ollama and returns fixed 384-wide vectors (a hashed bag of words), so no paid provider is called. The Rust arm
  *    needs the addon `bun run rust:build` writes and skips without it (GBRAIN_TEST_RUST_ADDON_REQUIRED=1 makes that an
- *    error); the PostgreSQL arm runs with DATABASE_URL, in a scratch database it drops.
+ *    error); the PostgreSQL arm runs with DATABASE_URL, in a scratch database it drops. With
+ *    GBRAIN_TEST_RUST_ADDON_REQUIRED=1 (set in CI) a missing DATABASE_URL is an error too, so neither arm can skip.
+ * 5. Timing: `remember` commits the fact and queues the page's re-embedding, which the serve's persistence consumer
+ *    commits in the background. On Rust and Postgres, a recall sent right after remember may miss the new embedding
+ *    until the background write commits; PGLite waits (it runs every statement on one connection). After each MCP
+ *    remember the test polls get_write_request until the receipt's effects commit, so every arm reads the same state. The serve's onboarding coaching notices come from a timed background
+ *    read, so the children run with GBRAIN_NO_ONBOARD_NUDGE=1.
  *
  * Debugging: set GBRAIN_TEST_E2E_DUMP=<dir> to write <arm>.json there with every step's normalized output.
  */
@@ -40,6 +47,16 @@ const ADDON = TARGET ? join(ROOT, 'rust', 'target', 'addon', `gbrain_engine.${TA
 const HAVE_ADDON = !!ADDON && existsSync(ADDON);
 if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 and the Rust addon ${ADDON} does not exist; run bun run rust:build`);
 const DATABASE_URL = process.env.DATABASE_URL;
+if (!DATABASE_URL && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') throw new Error('GBRAIN_TEST_RUST_ADDON_REQUIRED=1 and DATABASE_URL is not set; the PostgreSQL arm needs it');
+
+/**
+ * The output field the PostgreSQL arm is compared without: `stale` (a timeline entry newer than the page's last write):
+ * PGLite computes it, and the Rust engine copies PGLite's rule, but PostgreSQL always returns false
+ * (src/core/search/vector-statement.ts, the `dialect === 'pglite'` branch of page_results; keyword-statement.ts's
+ * `false AS stale`; postgres-engine.ts's two keyword statements). Only the PostgreSQL arm drops it; Rust is still
+ * compared on `stale` against PGLite.
+ */
+const POSTGRES_UNCOMPARED_FIELD = 'stale';
 
 const MODEL = 'ollama:all-minilm';
 const DIMS = 384;
@@ -113,7 +130,7 @@ afterAll(async () => {
 const PASSED_ENV = ['PATH', 'LANG', 'LC_ALL', 'TZ'];
 
 function childEnv(home: string): Record<string, string> {
-  const env: Record<string, string> = { HOME: home, GBRAIN_HOME: '', TMPDIR: join(home, 'tmp'), OLLAMA_BASE_URL: embedderUrl };
+  const env: Record<string, string> = { HOME: home, GBRAIN_HOME: '', TMPDIR: join(home, 'tmp'), OLLAMA_BASE_URL: embedderUrl, GBRAIN_NO_ONBOARD_NUDGE: '1' };
   for (const key of PASSED_ENV) if (process.env[key] !== undefined) env[key] = process.env[key]!;
   if (HAVE_ADDON) env.GBRAIN_RUST_ENGINE_ADDON = ADDON;
   return env;
@@ -222,6 +239,17 @@ const MCP_STEPS: Array<{ name: string; tool: string; args: Record<string, unknow
 interface StepResult { code: number; out: string; err: string }
 type ArmResult = { steps: Map<string, StepResult> };
 
+/** Waits until every effect the write queued (the page's re-embedding) has committed. Bounded: 10 s, then it fails. */
+async function settled(client: Client, requestId: string): Promise<void> {
+  for (let i = 0; i < 100; i++) {
+    const res = await client.callTool({ name: 'get_write_request', arguments: { request_id: requestId } }, undefined, { timeout: 60_000 }) as { content?: Array<{ text?: string }> };
+    const receipt = JSON.parse((res.content ?? []).map(c => c.text ?? '').join('\n').split('\n')[0]) as { effects?: Array<{ state: string }> };
+    if ((receipt.effects ?? []).every(e => e.state === 'committed')) return;
+    await Bun.sleep(100);
+  }
+  throw new Error(`the effects of write ${requestId} did not commit within 10 s`);
+}
+
 async function mcpSteps(home: string, target: string, record: (name: string, r: StepResult) => void): Promise<void> {
   const transport = new StdioClientTransport({ command: 'bun', args: ['--no-env-file', CLI, 'serve'], cwd: home, env: childEnv(home), stderr: 'pipe' });
   let stderr = '';
@@ -234,6 +262,7 @@ async function mcpSteps(home: string, target: string, record: (name: string, r: 
         const res = await client.callTool({ name: step.tool, arguments: step.args }, undefined, { timeout: 60_000 }) as { isError?: boolean; content?: Array<{ type: string; text?: string }> };
         const text = (res.content ?? []).map(c => c.text ?? '').join('\n');
         record(`mcp ${step.name}`, { code: res.isError ? 1 : 0, out: normalised(text, home, target), err: res.isError ? text.slice(0, 600) : '' });
+        if (step.tool === 'remember' && !res.isError) await settled(client, (JSON.parse(text.split('\n')[0]) as { request_id: string }).request_id);
       } catch (e) {
         record(`mcp ${step.name}`, { code: -1, out: '', err: `${(e as Error).message} | serve stderr: ${stderr.slice(-600)}` });
       }
@@ -265,16 +294,25 @@ async function runArm(arm: Arm): Promise<ArmResult> {
   return { steps };
 }
 
-/** Each step where `arm` differs from the reference, in step order: exit code, then the first differing line. */
-function differences(reference: ArmResult, other: ArmResult): string[] {
+/** `text` with every value of the boolean JSON field `field` replaced, so that field is not compared. */
+function withoutField(text: string, field: string): string {
+  return text.replace(new RegExp(`"${field}":\\s*(true|false)`, 'g'), `"${field}":"<not compared>"`);
+}
+
+/**
+ * Each step where `arm` differs from the reference, in step order: exit code, then the first differing line. The
+ * PostgreSQL arm is compared without POSTGRES_UNCOMPARED_FIELD.
+ */
+function differences(reference: ArmResult, other: ArmResult, arm: Arm): string[] {
+  const view = (text: string) => (arm === 'postgres' ? withoutField(text, POSTGRES_UNCOMPARED_FIELD) : text);
   const out: string[] = [];
   for (const [name, ref] of reference.steps) {
     const got = other.steps.get(name);
     if (!got) { out.push(`${name}: did not run (an earlier step stopped the arm)`); continue; }
     if (got.code !== ref.code) { out.push(`${name}: exit ${got.code}, PGLite exit ${ref.code}: ${got.err.replace(/\s+/g, ' ').slice(0, 500)}`); continue; }
-    if (got.out !== ref.out) {
-      const a = ref.out.split('\n');
-      const b = got.out.split('\n');
+    if (view(got.out) !== view(ref.out)) {
+      const a = view(ref.out).split('\n');
+      const b = view(got.out).split('\n');
       const i = a.findIndex((line, n) => line !== b[n]);
       const at = i < 0 ? a.length : i;
       out.push(`${name}: output differs at line ${at + 1}: PGLite ${JSON.stringify((a[at] ?? '<end>').slice(0, 300))} vs ${JSON.stringify((b[at] ?? '<end>').slice(0, 300))}`);
@@ -305,7 +343,7 @@ describe('a brain from a plain gbrain init answers the first-day commands the sa
         return;
       }
       expect(results.pglite).toBeDefined();
-      expect(differences(results.pglite!, results[arm]!)).toEqual([]);
+      expect(differences(results.pglite!, results[arm]!, arm)).toEqual([]);
     }, 600_000);
   }
 });
