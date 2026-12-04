@@ -98,7 +98,7 @@ describe("ECDSA P-384 certificate generation via local OpenSSL", () => {
     expect(text).toContain("CA:FALSE");
     expect(text).toContain("Digital Signature");
     expect(text).toContain("Code Signing");
-    expect(text).toContain("CN = GBrain Helper Local Signing");
+    expect(text).toMatch(/CN\s*=\s*GBrain Helper Local Signing/);
   });
 });
 

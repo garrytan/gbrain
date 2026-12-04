@@ -289,7 +289,7 @@ build_ssh_opts() {
   printf -v policy_hash '%08x' "$crc"
   tag=${policy_hash:0:4}
   ctl_path="$dir/c-${tag}"
-  if [ "${#ctl_path}" -gt 85 ]; then
+  if [ "$(LC_ALL=C; printf '%s' "${#ctl_path}")" -gt 85 ]; then
     sock_dir="/tmp/ubirun-$(id -u)"
     if [ ! -e "$sock_dir" ] && [ ! -L "$sock_dir" ]; then
       (umask 077 && mkdir "$sock_dir" 2>/dev/null) || true
@@ -299,7 +299,7 @@ build_ssh_opts() {
       vm_crc=${vm_crc%% *}
       printf -v vm_hash '%08x' "$vm_crc"
       ctl_path="$sock_dir/${vm_hash}-${tag}"
-      if [ "${#ctl_path}" -le 85 ]; then
+      if [ "$(LC_ALL=C; printf '%s' "${#ctl_path}")" -le 85 ]; then
         grep -qxF "$ctl_path" "$dir/ctl.path" 2>/dev/null || printf '%s\n' "$ctl_path" >>"$dir/ctl.path"
       else
         ctl_path=""
@@ -316,7 +316,7 @@ build_ssh_opts() {
   if [ -n "$ctl_path" ]; then
     SSH_OPTS+=(-o ControlMaster=auto -o "ControlPath=$ctl_path" -o ControlPersist=300)
   else
-    SSH_OPTS+=(-o ControlMaster=no)
+    SSH_OPTS+=(-o ControlMaster=no -o ControlPath=none)
   fi
   SSH_OPTS+=(-o "KexAlgorithms=$kex" -o "Ciphers=$ciphers")
 }
@@ -772,7 +772,7 @@ cmd_up() {
       *"no matching cipher"*)
         die "SSH cipher negotiation failed on $IP ($ssh_err). VM sshd must support aes256-gcm@openssh.com or chacha20-poly1305@openssh.com."
         ;;
-      *"too long for Unix domain socket"*)
+      *"too long for Unix domain socket"*|*"ControlPath too long"*)
         die "SSH ControlPath socket path too long on $IP ($ssh_err)."
         ;;
     esac

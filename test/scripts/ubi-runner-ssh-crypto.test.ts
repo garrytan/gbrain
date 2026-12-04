@@ -226,9 +226,29 @@ describe("ubi-runner.sh SSH PQ KEX and AEAD cipher pinning", () => {
     const argv = readFileSync(join(dir, "ssh-argv.log"), "utf8").trim();
     const ctl = extractControlPath(argv);
     expect(ctl.length).toBeGreaterThan(0);
-    expect(ctl.length + 17).toBeLessThanOrEqual(103);
+    expect(Buffer.byteLength(ctl, "utf8") + 17).toBeLessThanOrEqual(103);
     expect(existsSync(join(vmDir, "ctl.path"))).toBe(true);
     expect(readFileSync(join(vmDir, "ctl.path"), "utf8").trim()).toBe(ctl);
+
+    // Also verify a multibyte UTF-8 path (<= 85 characters, > 85 UTF-8 bytes) triggers the short fallback.
+    rmSync(join(dir, "ssh-argv.log"), { force: true });
+    const utf8State = join(dir, "日本語パス名日本語パス名日本語パス名");
+    const utf8Vm = "vm-utf8";
+    const utf8VmDir = join(utf8State, utf8Vm);
+    mkdirSync(utf8VmDir, { recursive: true });
+    writeFileSync(
+      join(utf8VmDir, "env"),
+      "NAME=" + utf8Vm + "\nLOCATION=eu-central-h1\nSIZE=standard-16\nIP=192.0.2.1\nCREATED=yes\nCREATE_AT=0\nCREATE_PID=1\n",
+    );
+    writeFileSync(join(utf8VmDir, "key"), "");
+    expect(utf8VmDir.length + 7).toBeLessThanOrEqual(85);
+    expect(Buffer.byteLength(utf8VmDir, "utf8") + 7).toBeGreaterThan(85);
+
+    const rUtf8 = await runRunner(["ssh", utf8Vm, "true"], { UBI_RUNNER_STATE: utf8State });
+    expect({ code: rUtf8.code, stderr: rUtf8.stderr }).toEqual({ code: 0, stderr: "" });
+    const utf8Ctl = extractControlPath(readFileSync(join(dir, "ssh-argv.log"), "utf8").trim());
+    expect(Buffer.byteLength(utf8Ctl, "utf8") + 17).toBeLessThanOrEqual(103);
+    expect(existsSync(join(utf8VmDir, "ctl.path"))).toBe(true);
   });
 
   it("fails fast in cmd_up on KEX mismatch, cipher mismatch (distinct messages), and sun_path errors without retrying", async () => {
