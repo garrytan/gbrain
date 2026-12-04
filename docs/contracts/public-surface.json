@@ -2016,6 +2016,7 @@
     "replay_job.id",
     "request_tools.area",
     "request_tools.detail",
+    "request_tools.pack",
     "request_tools.surface",
     "request_tools.tools",
     "resolve_slugs.partial",

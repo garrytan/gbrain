@@ -12,6 +12,7 @@ const guides = [
 ];
 const documents = [
   'README.md', 'CLAUDE.md', 'AGENTS.md', 'INSTALL_FOR_AGENTS.md', 'docs/README.md', 'docs/INSTALL.md',
+  'docs/CLI_REFERENCE.md', 'docs/mcp/TOOL_REFERENCE.md',
   'docs/architecture/KEY_FILES.md', 'docs/tutorials/connect-coding-agent.md',
   'docs/operations/backfill-pacing.md', 'docs/contributing/version-recovery.md',
   'docs/guides/search-modes.md', 'docs/architecture/RETRIEVAL.md',

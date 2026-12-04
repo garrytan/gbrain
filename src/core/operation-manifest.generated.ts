@@ -6657,7 +6657,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "name": "request_tools",
     "idempotent": false,
     "outputRedaction": "no_stored_text",
-    "description": "Tools: {} lists catalog; {tools} gets schemas; {surface} widens.",
+    "description": "Tools: {} lists catalog; {tools} schemas; {pack} opt-in pack; {surface} widens.",
     "area": "discovery",
     "agentCallable": true,
     "params": {
@@ -6667,6 +6667,15 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
           "type": "string"
         },
         "description": "Tool names."
+      },
+      "pack": {
+        "type": "string",
+        "enum": [
+          "household",
+          "action-policy",
+          "skills"
+        ],
+        "description": "Opt-in pack."
       },
       "surface": {
         "type": "string",
@@ -6679,7 +6688,8 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "area": {
         "type": "string",
-        "description": "Area."
+        "description": "Area.",
+        "fullSurfaceOnly": true
       },
       "detail": {
         "type": "string",
@@ -6687,7 +6697,8 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
           "summary",
           "full"
         ],
-        "description": "Level."
+        "description": "Level.",
+        "fullSurfaceOnly": true
       }
     },
     "scope": "read",

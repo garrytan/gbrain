@@ -131,6 +131,10 @@
     "check:privacy": "bash scripts/check-privacy.sh",
     "check:proposal-pii": "bash scripts/check-proposal-pii.sh",
     "check:eval-glossary": "bash scripts/check-eval-glossary-fresh.sh",
+    "build:cli-reference": "bun scripts/generate-cli-reference.ts",
+    "check:cli-reference": "bun scripts/generate-cli-reference.ts --check",
+    "build:tool-reference": "bun scripts/generate-tool-reference.ts",
+    "check:tool-reference": "bun scripts/generate-tool-reference.ts --check",
     "check:tool-catalog": "bash scripts/check-tool-catalog-fresh.sh",
     "check:skills-manifest": "bash scripts/check-skills-manifest-fresh.sh",
     "check:skills-lock-history": "bun scripts/check-skills-lock-history.ts",
@@ -144,7 +148,7 @@
     "check:test-isolation": "bash scripts/check-test-isolation.sh",
     "check:test-env-opt-ins": "bun scripts/check-test-env-opt-ins.ts",
     "check:postgres-lanes": "bun scripts/check-postgres-lane-coverage.ts",
-    "check:weight-coverage": "bun scripts/check-weight-coverage.ts",
+    "check:no-committed-shard-weights": "bun scripts/check-no-committed-shard-weights.ts",
     "check:recipe-pricing": "bun scripts/check-recipe-pricing.ts",
     "check:fuzz-purity": "bash scripts/check-fuzz-purity.sh",
     "check:operations-filter-bypass": "bash scripts/check-operations-filter-bypass.sh",
@@ -277,7 +281,7 @@
     "bun": ">=1.4.4"
   },
   "license": "MIT",
-  "version": "0.60.801.0",
+  "version": "0.60.804.0",
   "overrides": {
     "cross-spawn": "^7.1.0",
     "@aws-sdk/util-format-url": "3.972.9",

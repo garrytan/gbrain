@@ -3,7 +3,7 @@ import { renderFactsTable, type ParsedFact } from '../facts-fence.ts';
 import { OperationError, opError, type WithdrawnDetail } from '../ops/contract.ts';
 import { fenceOperationError } from '../fence-repair/refusal.ts';
 import { withdrawnFact, withdrawalFenceBlocks } from './withdrawal-overlay.ts';
-import { ambiguousFenceClaims, discoverWithdrawalTargets, withdrawalDiscoveryFailure } from './withdrawal-discovery.ts';
+import { ambiguousFenceClaims, discoverWithdrawalTargets, withdrawalDiscoveryFailure, withdrawalMatchBatches } from './withdrawal-discovery.ts';
 import { dropPurgedFenceRows } from './purge-overlay.ts';
 import { coverageActive, noteBelief, readLedgerSource, withBeliefBatch } from '../belief/ledger.ts';
 import { createPageVersion } from '../page-state/versions.ts';
@@ -151,13 +151,19 @@ export async function recordFactWithdrawal(
 }
 
 async function ambiguousFenceMatchesWithdrawal(engine: BrainEngine, sourceId: string, bodies: readonly string[], subject: string | null): Promise<boolean> {
-  return engine.hasWithdrawnFenceClaim(sourceId, bodies.flatMap(ambiguousFenceClaims), subject);
+  for (const batch of withdrawalMatchBatches(bodies.flatMap(ambiguousFenceClaims))) {
+    if (await engine.hasWithdrawnFenceClaim(sourceId, batch, subject)) return true;
+  }
+  return false;
 }
 
 async function withdrawalDates(engine: BrainEngine, sourceId: string, facts: readonly ParsedFact[], subject: string | null): Promise<Map<number,string>> {
-  if (!facts.length) return new Map();
-  const rows = await engine.listFactWithdrawalDates(sourceId, facts.map(f => ({ row_num: f.rowNum, claim: f.claim, visibility: f.visibility })), subject);
-  return new Map(rows.map(r => [r.row_num, r.withdrawn_at.toISOString().slice(0,10)]));
+  const dates = new Map<number, string>();
+  for (const batch of withdrawalMatchBatches(facts.map(f => ({ row_num: f.rowNum, claim: f.claim, visibility: f.visibility })))) {
+    const rows = await engine.listFactWithdrawalDates(sourceId, batch, subject);
+    for (const row of rows) dates.set(row.row_num, row.withdrawn_at.toISOString().slice(0,10));
+  }
+  return dates;
 }
 
 /**

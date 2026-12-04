@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 349238,
-    "stdoutSha256": "a6d9d3bbd9c8cb15ac12529394e332f3ecf5680e8ec656ec8d8150cee8a84f80",
+    "stdoutBytes": 349483,
+    "stdoutSha256": "7ac2108cc711c2647cac68ac48213611f29bc10294b50ab61c425be663eb8237",
     "toolNames": [
       "remember",
       "entity",
@@ -7325,7 +7325,7 @@
         "scope": "read"
       },
       {
-        "description": "Tools: {} lists catalog; {tools} gets schemas; {surface} widens.",
+        "description": "Tools: {} lists catalog; {tools} schemas; {pack} opt-in pack; {surface} widens.",
         "idempotent": false,
         "local_only": false,
         "mutating": true,
@@ -7333,6 +7333,7 @@
         "parameters": {
           "area": "string?",
           "detail": "string?",
+          "pack": "string?",
           "surface": "string?",
           "tools": "array?"
         },
@@ -7348,6 +7349,15 @@
               "enum": [
                 "summary",
                 "full"
+              ],
+              "type": "string"
+            },
+            "pack": {
+              "description": "Opt-in pack.",
+              "enum": [
+                "household",
+                "action-policy",
+                "skills"
               ],
               "type": "string"
             },

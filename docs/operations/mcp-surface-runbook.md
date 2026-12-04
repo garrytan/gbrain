@@ -55,7 +55,7 @@ widen as for a hidden tool (`request_tools {"surface":"full"}`) where the
 connection may widen, and otherwise asks the user, because only the operator widens
 a pinned client. `STARTER_CALLABLE_PARAMS` in `src/mcp/surface.ts` lists the few
 hidden parameters a starter caller may still pass, each with its reason (page
-windows, the shared-skill follower, the thin client's source binding, the
+windows, the thin client's source binding, the
 connection check, `remember` `valid_from` (already accepted inside `items`), a delegating client's `submit_agent` `queue`, `model` and
 `allowed_slug_prefixes`, `list_pages` paging with `offset`). An agent job (`submit_agent`)
 records the surface of the connection that submitted it, and its tool calls are refused
@@ -66,10 +66,10 @@ may pass. Structured fixes never name a parameter the caller's
 surface refuses (`page_not_found` offers a search instead of `include_deleted`);
 plain-text suggestions may still name one.
 
-**Session widening.** On the owner's stdio pipe, `request_tools {surface}`
-widens this session's tool set (never past `--access read-only` or
-`GBRAIN_MCP_FORCE_SURFACE`), sends `tools/list_changed`, and returns the new
-tools' schemas. Codex and OpenClaw never take a new tool in the turn that asked
+**Session widening and opt-in packs.** On the owner's stdio pipe,
+`request_tools {pack}` loads an opt-in pack (`household`, `action-policy`,
+`skills`) and `request_tools {surface}` widens the surface (never past
+`--access read-only` or `GBRAIN_MCP_FORCE_SURFACE`), sending `tools/list_changed`. Codex and OpenClaw never take a new tool in the turn that asked
 for it ([client behaviour](../protocol/AGENT_OPERATOR_v1.md#tool-catalog-changes-toolslist_changed)),
 so for those clients the note says so and names the lasting route instead.
 Nothing is written; a new session starts at the registered surface. Each widen

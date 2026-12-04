@@ -20,9 +20,9 @@ import type { Action, McpCall } from '../core/agent-output.ts';
 import type { Operation, OperationMeta } from '../core/ops/contract.ts';
 import { cliEquivalent } from '../core/ops/cli-equivalent.ts';
 import { opError, type OperationError } from '../core/ops/contract.ts';
-import { clampSurface, filterOpsForSurface, isReadOnlyOperation, itemParamKeys, paramCallable, paramCeiling, paramValueOffSurface, surfaceWiderThan, type McpSurface } from './surface.ts';
+import { clampSurface, filterOpsForSurface, grantedCompatOpsForAuth, isReadOnlyOperation, itemParamKeys, packForOp, paramCallable, paramCeiling, paramValueOffSurface, surfaceWiderThan, type McpSurface } from './surface.ts';
 
-export { itemParamKeys, paramCallable };
+export { grantedCompatOpsForAuth, itemParamKeys, paramCallable };
 
 const PERSISTENT_ROUTE = 'To keep the full surface for new sessions, set GBRAIN_SURFACE=full in the env of this harness\'s MCP server entry for gbrain '
   + '(`claude mcp add gbrain -e GBRAIN_SURFACE=full -- …`, the env table of the Codex server entry, or the plugin\'s GBRAIN_SURFACE setting on launcher installs), '
@@ -86,6 +86,15 @@ export function hiddenToolHint(
     return { suggestion: `${why} CLI equivalent: \`${argv.join(' ')}\`.`, fix: { argv, consent: [], actor: 'agent', requires_exclusive: false, why, ...inputs } };
   }
   if (route.kind === 'widen') {
+    const pack = packForOp(name);
+    if (pack) {
+      const why = `${name} is in the opt-in '${pack}' pack, which is not loaded on this session's ${surface} tool surface. `
+        + `Call request_tools {"pack":"${pack}"} to load the ${pack} pack into this session (no restart; nothing is written), then call ${name} by name. ${PERSISTENT_ROUTE}`;
+      return {
+        suggestion: `${why} CLI equivalent: \`${argv.join(' ')}\`.`,
+        fix: { mcp: { tool: 'request_tools', arguments: { pack } }, argv, consent: [], actor: 'agent', requires_exclusive: false, why, ...inputs },
+      };
+    }
     const why = `${name} exists, but this session serves the ${surface} tool surface, which does not include it. `
       + `Call request_tools {"surface":"${route.surface}"} to add it to this session (no restart; nothing is written), then call ${name} by name. ${PERSISTENT_ROUTE}`;
     return {

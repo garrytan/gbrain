@@ -316,6 +316,43 @@ jobs:
             unit=$(bun scripts/ci-unit-suite-gate.ts scope --files "$RUNNER_TEMP/pr-files.ndjson" --changed "$CHANGED_FILES" --policy .gstack/ship-policy.json) || unit=run
           fi
           echo "unit=$unit" >> "$GITHUB_OUTPUT"
+      # Restore rolling unit and serial shard weights once and freeze them into
+      # a workflow artifact so every matrix shard and rerun sees the exact same
+      # partition (cold cache falls back deterministically in scripts/sharding.ts).
+      - name: Restore unit shard weights
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            .context/shard-weights/test-weights.json
+            .context/shard-weights/test-weights.history.json
+            .context/shard-weights/test-weights.metadata.json
+          key: ${{ format('shard-weights-v1-unit-{0}', github.sha) }}
+          restore-keys: |
+            shard-weights-v1-unit-
+      - name: Restore serial shard weights
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            .context/shard-weights/serial-weights.json
+            .context/shard-weights/serial-weights.history.json
+            .context/shard-weights/serial-weights.metadata.json
+          key: ${{ format('shard-weights-v1-serial-{0}', github.sha) }}
+          restore-keys: |
+            shard-weights-v1-serial-
+      - name: Freeze shard weights for this run
+        run: |
+          mkdir -p .context/shard-weights
+          : > .context/shard-weights/.frozen
+      - name: Upload frozen shard weights
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: shard-weights
+          path: |
+            .context/shard-weights/.frozen
+            .context/shard-weights/*-weights.json
+          include-hidden-files: true
+          retention-days: 14
+          overwrite: true
 
   # The full-ci dispatch's macOS decision, in its own job because gstack-pregate counts its GSTACK_SKIP lines only
   # while this job's own inputs match master byte for byte: the workflow, the scope scripts it checks out, the pregate
@@ -597,7 +634,7 @@ jobs:
           set -euo pipefail
           if [ "$EVENT" != pull_request ] && [ "$EVENT" != merge_group ]; then
             printf 'blocking=true\nreason=%s runs always block\n' "$EVENT" >> "$GITHUB_OUTPUT"
-          elif printf '%s' "$LABELS" | grep -q '"dependency-audit"'; then
+          elif grep -q '"dependency-audit"' <<< "$LABELS"; then
             printf 'blocking=true\nreason=the dependency-audit label is set\n' >> "$GITHUB_OUTPUT"
           else
             files=''
@@ -850,8 +887,15 @@ jobs:
       - name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile
+      - name: Download frozen shard weights
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: shard-weights
+          path: ${{ runner.temp }}/shard-weights
       - name: Run shard ${{ matrix.shard }} of 2
         timeout-minutes: 10
+        env:
+          GBRAIN_SHARD_WEIGHTS_DIR: ${{ runner.temp }}/shard-weights
         run: bash scripts/ci-census-tests.sh --run ${{ matrix.shard }} 2
 
   # Event parity (docs/ci-event-parity.md#full-ci-on-pull-requests): full profile only. A
@@ -915,11 +959,17 @@ jobs:
       - name: Install dependencies (bounded, retried once)
         timeout-minutes: 8
         run: bun scripts/ci-bun-install.ts --frozen-lockfile
+      - name: Download frozen shard weights
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: shard-weights
+          path: ${{ runner.temp }}/shard-weights
       - run: bun run test:serial
         env:
           SHARD: ${{ matrix.shard }}/4
           COVERAGE_DIR: ${{ runner.temp }}/coverage
           GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
+          GBRAIN_SHARD_WEIGHTS_DIR: ${{ runner.temp }}/shard-weights
       - name: Upload receipts
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -1245,9 +1295,9 @@ jobs:
     # at the timeout on master run 39121354115.
     #
     # Partition policy is weight-aware LPT bin-packing via scripts/sharding.ts
-    # (replaces FNV-1a path hash). Weights live in scripts/test-weights.json,
-    # mined from real CI logs via scripts/mine-shard-weights.ts. Missing
-    # weights fall back to the corpus p75 — new test files work immediately.
+    # (replaces FNV-1a path hash). Weights live in CI cache and are frozen once
+    # per run by the changes job (scripts/ci-shard-weights.ts); missing weights
+    # fall back deterministically to uniform / p75 — cold runs work immediately.
     # 4 vCPUs: a shard is one bun process (1.1-1.5 busy cores on average), but
     # on 2 vCPUs the unit shard mean rose from 542s to 608s on PR #6013 and
     # made Test the PR critical path, so shards stay on 4.
@@ -1301,8 +1351,13 @@ jobs:
           echo "nproc: $(nproc)"
           echo "loadavg: $(cat /proc/loadavg)"
           awk '/^cpu /{print "steal_jiffies", $9}' /proc/stat
-          lscpu | grep -m1 'Model name'
+          grep -m1 'Model name' < <(lscpu)
           (while true; do free -m | awk '/^Mem:/{print $3, $7}' >> "$RUNNER_TEMP/mem.log"; sleep 5; done) > /dev/null 2>&1 &
+      - name: Download frozen shard weights
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          name: shard-weights
+          path: ${{ runner.temp }}/shards/weights
       - name: Run test shards ${{ join(matrix.shards, ' and ') }} of 64
         shell: bash
         run: bash scripts/test-shard-pack.sh 64 ${{ join(matrix.shards, ' ') }}
@@ -1315,7 +1370,7 @@ jobs:
           echo "nproc: $(nproc)"
           echo "loadavg: $(cat /proc/loadavg)"
           awk '/^cpu /{print "steal_jiffies", $9}' /proc/stat
-          lscpu | grep -m1 'Model name'
+          grep -m1 'Model name' < <(lscpu)
           echo "memory MB: peak used $(sort -n -k1 "$RUNNER_TEMP/mem.log" | tail -1 | cut -d' ' -f1), least available $(sort -n -k2 "$RUNNER_TEMP/mem.log" | head -1 | cut -d' ' -f2), total $(free -m | awk '/^Mem:/{print $2}')"
       - name: Upload receipts (shard ${{ matrix.shards[0] }})
         if: always()
@@ -1942,3 +1997,80 @@ jobs:
         env:
           NATIVE_RESULT: ${{ needs.native-locks.result }}
         run: test "$NATIVE_RESULT" = success
+
+  # Event parity (docs/TESTING.md#event-parity): master push and nightly schedule
+  # only; refreshes the rolling unit and serial shard-weight caches from green
+  # shard timings without committing to git. Advisory (continue-on-error: true).
+  save-shard-weights:
+    needs: [changes, test, serial-tests]
+    if: ${{ !cancelled() && needs.changes.outputs.reuse != 'true' && github.ref == 'refs/heads/master' && (github.event_name == 'push' || github.event_name == 'schedule') }}
+    runs-on: ubicloud-standard-2-ubuntu-2404
+    timeout-minutes: 10
+    continue-on-error: true
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        continue-on-error: true
+      - name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
+      - name: Restore prior unit shard weights
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            .context/shard-weights/test-weights.json
+            .context/shard-weights/test-weights.history.json
+            .context/shard-weights/test-weights.metadata.json
+          key: ${{ format('shard-weights-v1-unit-{0}', github.sha) }}
+          restore-keys: |
+            shard-weights-v1-unit-
+      - name: Restore prior serial shard weights
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            .context/shard-weights/serial-weights.json
+            .context/shard-weights/serial-weights.history.json
+            .context/shard-weights/serial-weights.metadata.json
+          key: ${{ format('shard-weights-v1-serial-{0}', github.sha) }}
+          restore-keys: |
+            shard-weights-v1-serial-
+      - name: Download unit timing logs
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          pattern: timings-unit-*
+          path: ${{ runner.temp }}/timings-unit
+      - name: Download serial timings
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4.3.0
+        with:
+          pattern: timings-serial-*
+          path: ${{ runner.temp }}/timings-serial
+      - name: Update rolling unit and serial shard weights
+        id: update-weights
+        run: |
+          bun scripts/ci-shard-weights.ts update --lane unit --from-dir "$RUNNER_TEMP/timings-unit" --out-dir .context/shard-weights --sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --github-output-key unit_updated
+          bun scripts/ci-shard-weights.ts update --lane serial --from-dir "$RUNNER_TEMP/timings-serial" --out-dir .context/shard-weights --sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" --github-output-key serial_updated
+      - name: Save unit shard weights
+        if: steps.update-weights.outputs.unit_updated == 'true'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            .context/shard-weights/test-weights.json
+            .context/shard-weights/test-weights.history.json
+            .context/shard-weights/test-weights.metadata.json
+          key: ${{ format('shard-weights-v1-unit-{0}-{1}-{2}', github.sha, github.run_id, github.run_attempt) }}
+      - name: Save serial shard weights
+        if: steps.update-weights.outputs.serial_updated == 'true'
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            .context/shard-weights/serial-weights.json
+            .context/shard-weights/serial-weights.history.json
+            .context/shard-weights/serial-weights.metadata.json
+          key: ${{ format('shard-weights-v1-serial-{0}-{1}-{2}', github.sha, github.run_id, github.run_attempt) }}
