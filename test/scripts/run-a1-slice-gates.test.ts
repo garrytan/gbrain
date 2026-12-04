@@ -117,7 +117,7 @@ describe('the checked-in A1 slice gate manifest', () => {
   test('the remote read guard sweep and the admit path pins are in the gate: the sweep runs as a step and must list 0 members', () => {
     expect(steps.find(s => s.name === 'remote-read-guard-sweep')?.command).toBe('bun scripts/remote-read-guard-sweep.ts');
     const guards = steps.find(s => s.name === 'guards')?.command ?? '';
-    expect(['test/remote-read-guard-sweep.test.ts', 'test/remote-admit-paths.test.ts'].filter(f => !guards.includes(f))).toEqual([]);
+    expect(['test/remote-read-guard-sweep.test.ts', 'test/remote-admit-paths.test.ts', 'test/remote-admit-dispatchers.test.ts'].filter(f => !guards.includes(f))).toEqual([]);
   });
 
   test('every test file a step names exists', () => {
