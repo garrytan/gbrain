@@ -217,6 +217,7 @@ export function probeServerTls12(host: string, port: number, timeoutMs = 3000): 
     socket.once('data', reply => {
       if (reply.length !== 1 || reply[0] !== 0x53) return finish(false);
       try {
+        // nosemgrep: problem-based-packs.insecure-transport.js-node.bypass-tls-verification.bypass-tls-verification -- diagnostic TLS 1.2 handshake-only probe after a failed connect; sends zero credentials or queries and destroys the socket immediately on secureConnect
         secured = tls.connect({ socket, servername: isIP(host) ? undefined : host, minVersion: 'TLSv1.2', maxVersion: 'TLSv1.2', rejectUnauthorized: false });
         secured.once('secureConnect', () => finish(true));
         secured.once('error', () => finish(false));
