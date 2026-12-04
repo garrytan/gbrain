@@ -11,7 +11,7 @@
  *   - fail-CLOSED: module that registers nothing throws GuardrailLoadError
  */
 
-import { describe, test, expect, beforeEach, afterAll, spyOn } from 'bun:test';
+import { describe, test, expect, beforeEach, afterEach, afterAll, spyOn } from 'bun:test';
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'fs';
 import { join, relative } from 'path';
 import { homedir, tmpdir } from 'os';
@@ -31,6 +31,7 @@ const dirs: string[] = [];
 
 afterAll(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
 beforeEach(() => __resetGuardrailProvidersForTests());
+afterEach(() => __resetGuardrailProvidersForTests());
 
 /** Write a fixture module into its own temp dir; returns the absolute path. */
 function fixture(name: string, source: string): string {

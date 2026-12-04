@@ -44,7 +44,7 @@ describe('native-only CI remains separate from full validation', () => {
     // macos-scope decides the darwin cells of every dispatch that runs native-locks, native_only included.
     for (const flag of [undefined, false, true]) expect(Boolean(evaluate(workflow.jobs['macos-scope'].if!, 'workflow_dispatch', flag)), `macos-scope/${flag}`).toBe(true);
     for (const event of ['push', 'pull_request']) expect(Boolean(evaluate(workflow.jobs['macos-scope'].if!, event)), `macos-scope/${event}`).toBe(false);
-    const ownModes = new Set(['native-locks', 'changes', 'macos-scope', 'stress-changed-tests', 'race-hunt']);
+    const ownModes = new Set(['native-locks', 'changes', 'macos-scope', 'stress-changed-tests', 'race-hunt', 'save-shard-weights']);
     for (const [name, job] of Object.entries(workflow.jobs)) {
       if (ownModes.has(name)) continue;
       expect(job.if).toBeDefined();
@@ -64,6 +64,23 @@ describe('native-only CI remains separate from full validation', () => {
     expect(Boolean(evaluate(workflow.jobs['native-locks'].if!, 'workflow_dispatch', true))).toBe(true);
     expect(workflow.jobs['test-status'].needs).toContain('native-locks');
     expect(workflow.jobs['test-status'].needs).toContain('persistence-validation');
+    // save-shard-weights is advisory and runs only on non-reused master push/schedule (never PR, workflow_dispatch, or non-master push).
+    for (const event of ['push', 'pull_request', 'workflow_dispatch']) {
+      for (const flag of [undefined, false, true]) {
+        expect(Boolean(evaluate(workflow.jobs['save-shard-weights'].if!, event, flag)), `save-shard-weights/${event}/${flag}`).toBe(false);
+      }
+    }
+    const evalOnMaster = (event: string, changes: Changes = {}) => {
+      const ctx = context(event, undefined, {}, changes);
+      ctx.github.ref = 'refs/heads/master';
+      const js = workflow.jobs['save-shard-weights'].if!.replace(/^\$\{\{\s*|\s*\}\}$/g, '').replace(/outputs\.(\w+(?:-\w+)+)/g, (_, k) => `outputs['${k}']`);
+      return Boolean(runInNewContext(js, ctx, { timeout: 100 }));
+    };
+    expect(evalOnMaster('push')).toBe(true);
+    expect(evalOnMaster('schedule')).toBe(true);
+    expect(evalOnMaster('push', { reuse: 'true' })).toBe(false);
+    expect(evalOnMaster('pull_request')).toBe(false);
+    expect(evalOnMaster('workflow_dispatch')).toBe(false);
   });
 
   test('a diagnostic dispatch (race_hunt or stress inputs) runs only its lane and never emits test-status', () => {

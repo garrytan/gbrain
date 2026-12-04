@@ -12,10 +12,11 @@
 # cold run of the same tree fits. Rerunning the job restores the same stale
 # file, so it fails the same way every time.
 #
-# So: an attempt that ends by abort or signal (exit status above 128) deletes
-# the buildinfo and runs once more, cold. Any other status ends the step at
-# once with that status, so a type error (tsc exits 1 or 2) is never retried,
-# and neither is an attempt cut off by its own time limit (timeout exits 124).
+# So: an attempt that ends by abort or signal (exit status above 128), OR hits
+# its time limit (exit 124) while a cached tsbuildinfo was present before the
+# run (stale incremental state hanging tsc), deletes the buildinfo and runs
+# once more, cold. A type error (tsc exits 1 or 2) or a cold timeout (exit 124
+# with no cached tsbuildinfo) ends the step at once with no retry.
 #
 # Writes state_written=true|false to $GITHUB_OUTPUT: false when the last
 # attempt aborted or hit its time limit, because tsc then wrote no state. The
@@ -88,19 +89,28 @@ attempt() {
   return "$status"
 }
 
+had_buildinfo=0
+[ -f "$BUILDINFO" ] && had_buildinfo=1
+
 attempt "$@"
 status=$?
-if [ "$status" -le 128 ]; then
+if [ "$status" -le 128 ] && { [ "$status" -ne 124 ] || [ "$had_buildinfo" -eq 0 ]; }; then
   record "$status"
   exit "$status"
 fi
 
-echo "::warning title=typecheck aborted::tsc ended by abort or signal (exit $status) without a type error; deleting $BUILDINFO and running it once more from cold"
+if [ "$status" -eq 124 ]; then
+  echo "::warning title=typecheck timed out::tsc ran past ${SECONDS_PER_ATTEMPT}s with cached $BUILDINFO (exit 124); deleting $BUILDINFO and running it once more from cold"
+else
+  echo "::warning title=typecheck aborted::tsc ended by abort or signal (exit $status) without a type error; deleting $BUILDINFO and running it once more from cold"
+fi
 rm -f "$BUILDINFO"
 attempt "$@"
 status=$?
 record "$status"
 if [ "$status" -gt 128 ]; then
   echo "::error title=typecheck aborted twice::tsc ended by abort or signal (exit $status) on the cold run too; this is not a type error"
+elif [ "$status" -eq 124 ]; then
+  echo "::error title=typecheck timed out twice::tsc ran past ${SECONDS_PER_ATTEMPT}s on the cold run too (exit 124); this is not a type error"
 fi
 exit "$status"
