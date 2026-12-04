@@ -46,10 +46,12 @@ export interface Thresholds {
   docMinNetDeletedLines: number;
   /** Minimum net share deleted (0..1) in a single root *.md or docs/ markdown file to fail. */
   docMaxNetDeletedShare: number;
-  /** Minimum aggregate net deleted lines across all shrunk non-changelog docs in a PR. */
+  /** Minimum aggregate net deleted lines across heavily shrunk (>= totalDocsMaxNetDeletedShare) docs in a PR. */
   totalDocsMinNetDeletedLines: number;
-  /** Minimum aggregate net share deleted (0..1) across all shrunk non-changelog docs in a PR. */
+  /** Per-file net deletion share (0..1) that includes a doc in the heavily shrunk aggregate pool. */
   totalDocsMaxNetDeletedShare: number;
+  /** Unconditional aggregate net deleted lines across all shrunk non-changelog docs (prevents giant-doc truncation blind spots). */
+  totalDocsAbsoluteNetDeletedLines: number;
 }
 
 export const DEFAULT_THRESHOLDS: Readonly<Thresholds> = {
@@ -60,6 +62,7 @@ export const DEFAULT_THRESHOLDS: Readonly<Thresholds> = {
   docMaxNetDeletedShare: 0.5,
   totalDocsMinNetDeletedLines: 500,
   totalDocsMaxNetDeletedShare: 0.3,
+  totalDocsAbsoluteNetDeletedLines: 1000,
 };
 
 export interface NumstatEntry {
@@ -309,30 +312,48 @@ export function evaluateStats(
   const totalShrunkDocsShare =
     totalShrunkDocsOldLines > 0 ? totalShrunkDocsNetDeleted / totalShrunkDocsOldLines : 0;
 
-  const alreadySingleFlagged = shrunkDocs.length === 1 && flaggedDocPaths.has(shrunkDocs[0]!.oldPath);
-  if (
-    !alreadySingleFlagged &&
-    totalShrunkDocsNetDeleted >= thresholds.totalDocsMinNetDeletedLines &&
-    totalShrunkDocsShare >= thresholds.totalDocsMaxNetDeletedShare
-  ) {
-    const limitPct = Math.round(thresholds.totalDocsMaxNetDeletedShare * 100);
-    const totalAdded = shrunkDocs.reduce((sum, file) => sum + file.added, 0);
-    const totalDeleted = shrunkDocs.reduce((sum, file) => sum + file.deleted, 0);
-    const pathsPreview = shrunkDocs
-      .slice(0, 5)
-      .map((file) => file.oldPath)
-      .join(', ');
-    const more = shrunkDocs.length > 5 ? `, +${shrunkDocs.length - 5} more` : '';
-    violations.push({
-      kind: 'total-doc-deletion',
-      path: `PR doc total [${shrunkDocs.length} docs: ${pathsPreview}${more}]`,
-      oldLines: totalShrunkDocsOldLines,
-      added: totalAdded,
-      deleted: totalDeleted,
-      netDeleted: totalShrunkDocsNetDeleted,
-      share: totalShrunkDocsShare,
-      reason: `aggregate net deleted ${totalShrunkDocsNetDeleted} of ${totalShrunkDocsOldLines} lines (${formatPct(totalShrunkDocsShare)}) across ${shrunkDocs.length} doc(s); threshold: >=${thresholds.totalDocsMinNetDeletedLines} net lines and >=${limitPct}%`,
-    });
+  // Evaluate the share-gated aggregate over docs whose own share meets the floor so removing
+  // 1 line from a huge doc can never dilute the denominator, plus an unconditional total cap.
+  const heavilyShrunk = shrunkDocs.filter(
+    (file) => file.netDeletedShare >= thresholds.totalDocsMaxNetDeletedShare,
+  );
+  const heavilyOldLines = heavilyShrunk.reduce((sum, file) => sum + file.oldLines, 0);
+  const heavilyNetDeleted = heavilyShrunk.reduce((sum, file) => sum + file.netDeleted, 0);
+  const heavilyShare = heavilyOldLines > 0 ? heavilyNetDeleted / heavilyOldLines : 0;
+
+  const hitsHeavySharePool = heavilyNetDeleted >= thresholds.totalDocsMinNetDeletedLines;
+  const hitsAbsoluteCap = totalShrunkDocsNetDeleted >= thresholds.totalDocsAbsoluteNetDeletedLines;
+
+  if (hitsHeavySharePool || hitsAbsoluteCap) {
+    const pool = hitsHeavySharePool ? heavilyShrunk : shrunkDocs;
+    const poolOldLines = hitsHeavySharePool ? heavilyOldLines : totalShrunkDocsOldLines;
+    const poolNetDeleted = hitsHeavySharePool ? heavilyNetDeleted : totalShrunkDocsNetDeleted;
+    const poolShare = hitsHeavySharePool ? heavilyShare : totalShrunkDocsShare;
+    const alreadySingleFlagged = pool.length === 1 && flaggedDocPaths.has(pool[0]!.oldPath);
+
+    if (!alreadySingleFlagged) {
+      const limitPct = Math.round(thresholds.totalDocsMaxNetDeletedShare * 100);
+      const totalAdded = pool.reduce((sum, file) => sum + file.added, 0);
+      const totalDeleted = pool.reduce((sum, file) => sum + file.deleted, 0);
+      const pathsPreview = pool
+        .slice(0, 5)
+        .map((file) => file.oldPath)
+        .join(', ');
+      const more = pool.length > 5 ? `, +${pool.length - 5} more` : '';
+      const ruleDetail = hitsHeavySharePool
+        ? `>=${thresholds.totalDocsMinNetDeletedLines} net lines across docs losing >=${limitPct}% each`
+        : `>=${thresholds.totalDocsAbsoluteNetDeletedLines} total net doc lines deleted`;
+      violations.push({
+        kind: 'total-doc-deletion',
+        path: `PR doc total [${pool.length} docs: ${pathsPreview}${more}]`,
+        oldLines: poolOldLines,
+        added: totalAdded,
+        deleted: totalDeleted,
+        netDeleted: poolNetDeleted,
+        share: poolShare,
+        reason: `aggregate net deleted ${poolNetDeleted} of ${poolOldLines} lines (${formatPct(poolShare)}) across ${pool.length} doc(s); threshold: ${ruleDetail}`,
+      });
+    }
   }
 
   const waived = violations.length > 0 && hasWaiverLabel(labels);
@@ -477,6 +498,19 @@ export function collectGuardedStats(cwd: string, range: DiffRange): GuardedFileS
           deleted = oldLines;
           added = 0;
         }
+      } else {
+        const existedAtBase =
+          entry.deleted > 0 ||
+          entry.renamed ||
+          (() => {
+            const tree = gitRun(cwd, ['ls-tree', '--name-only', range.base, '--', entry.oldPath]);
+            return !tree.ok || tree.out.trim().length > 0;
+          })();
+        if (existedAtBase) {
+          throw new Error(
+            `Cannot read base blob ${range.base.slice(0, 12)}:${entry.oldPath} (${show.err || 'git show failed'})`,
+          );
+        }
       }
     }
 
@@ -582,29 +616,30 @@ export function main(opts: MainOptions = {}): number {
       if (summaryPath) appendFileSync(summaryPath, md, 'utf8');
     });
 
+  const failWith = (msg: string, jsonMode: boolean): number => {
+    if (jsonMode) log(JSON.stringify({ passed: false, error: msg }, null, 2));
+    else log(`::error title=Doc deletion guard::${msg}`);
+    return 1;
+  };
+
   let cli: ReturnType<typeof parseCliArgs>;
   try {
     cli = parseCliArgs(argv);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    log(`::error title=Doc deletion guard::${msg}`);
-    return 1;
+    return failWith(msg, argv.includes('--json'));
   }
 
   const eventPayload = readEventPayload(env);
   const resolved = resolveDiffRange(cwd, env, { base: cli.base, head: cli.head }, eventPayload);
-  if (!resolved.ok) {
-    log(`::error title=Doc deletion guard::${resolved.error}`);
-    return 1;
-  }
+  if (!resolved.ok) return failWith(resolved.error, cli.json);
 
   let stats: GuardedFileStat[];
   try {
     stats = collectGuardedStats(cwd, resolved.range);
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    log(`::error title=Doc deletion guard::${msg}`);
-    return 1;
+    return failWith(msg, cli.json);
   }
 
   const labels = parseLabels(env, cli.labels, eventPayload);

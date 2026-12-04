@@ -17,6 +17,7 @@ import {
   WAIVER_LABEL,
   classifyGuardedPath,
   evaluateStats,
+  hasWaiverLabel,
   lineCount,
   main,
   parseLabels,
@@ -132,9 +133,18 @@ describe('unit helpers', () => {
     ]);
   });
 
+  test('parseNumstatZ throws on malformed, non-numeric, or truncated rename records', () => {
+    expect(() => parseNumstatZ('malformed-without-tabs\0')).toThrow('Malformed git diff --numstat -z record');
+    expect(() => parseNumstatZ('abc\t10\tREADME.md\0')).toThrow('Invalid line counts');
+    expect(() => parseNumstatZ('0\t0\t\0docs/old.md\0')).toThrow('Truncated rename record');
+  });
+
   test('parseLabels supports JSON arrays, comma lists, GITHUB_EVENT_PATH, and case-insensitive waiver matching', () => {
     expect(parseLabels({ PR_LABELS: '["bug","allow-large-doc-deletion"]' })).toEqual(['bug', 'allow-large-doc-deletion']);
-    expect(parseLabels({ PR_LABELS: 'bug, Allow-Large-Doc-Deletion' })).toEqual(['bug', 'Allow-Large-Doc-Deletion']);
+    const mixed = parseLabels({ PR_LABELS: 'bug, Allow-Large-Doc-Deletion' });
+    expect(mixed).toEqual(['bug', 'Allow-Large-Doc-Deletion']);
+    expect(hasWaiverLabel(mixed)).toBe(true);
+    expect(hasWaiverLabel(['documentation', 'bug'])).toBe(false);
     expect(parseLabels({ PR_LABELS: '' })).toEqual([]);
 
     const eventDir = makeTempDir('gbrain-doc-del-event-');
@@ -174,9 +184,31 @@ describe('unit helpers', () => {
     expect(evaluateStats([mk({})], [], DEFAULT_THRESHOLDS).passed).toBe(false);
     // 1 line under per-file threshold (99 net lines, 49.5%) -> passes
     expect(evaluateStats([mk({ deleted: 99, netDeleted: 99, deletedShare: 99 / 200, netDeletedShare: 99 / 200 })], [], DEFAULT_THRESHOLDS).passed).toBe(true);
-    // CHANGELOG.md at 99 deleted lines on huge file -> passes; at 100 -> fails
+    // CHANGELOG.md absolute threshold: 99 deleted lines on huge file -> passes; 100 -> fails
     expect(evaluateStats([mk({ category: 'changelog', oldPath: 'CHANGELOG.md', newPath: 'CHANGELOG.md', oldLines: 50000, deleted: 99, netDeleted: 99, deletedShare: 99 / 50000, netDeletedShare: 99 / 50000 })], [], DEFAULT_THRESHOLDS).passed).toBe(true);
     expect(evaluateStats([mk({ category: 'changelog', oldPath: 'CHANGELOG.md', newPath: 'CHANGELOG.md', oldLines: 50000, deleted: 100, netDeleted: 100, deletedShare: 100 / 50000, netDeletedShare: 100 / 50000 })], [], DEFAULT_THRESHOLDS).passed).toBe(false);
+
+    // CHANGELOG.md share threshold (>= 20 lines and >= 25% share while < 100 lines)
+    expect(evaluateStats([mk({ category: 'changelog', oldPath: 'CHANGELOG.md', newPath: 'CHANGELOG.md', oldLines: 80, deleted: 20, netDeleted: 20, deletedShare: 20 / 80, netDeletedShare: 20 / 80 })], [], DEFAULT_THRESHOLDS).passed).toBe(false);
+    expect(evaluateStats([mk({ category: 'changelog', oldPath: 'CHANGELOG.md', newPath: 'CHANGELOG.md', oldLines: 60, deleted: 19, netDeleted: 19, deletedShare: 19 / 60, netDeletedShare: 19 / 60 })], [], DEFAULT_THRESHOLDS).passed).toBe(true);
+    expect(evaluateStats([mk({ category: 'changelog', oldPath: 'CHANGELOG.md', newPath: 'CHANGELOG.md', oldLines: 100, deleted: 20, netDeleted: 20, deletedShare: 20 / 100, netDeletedShare: 20 / 100 })], [], DEFAULT_THRESHOLDS).passed).toBe(true);
+
+    // Aggregate dilution resistance: 1-line edit on a huge doc never dilutes heavily shrunk docs
+    const tenSmall = Array.from({ length: 10 }, (_, idx) =>
+      mk({ oldPath: `docs/small-${idx}.md`, newPath: `docs/small-${idx}.md`, oldLines: 80, deleted: 80, netDeleted: 80, deletedShare: 1, netDeletedShare: 1 }),
+    );
+    const tinyTrimOnHuge = mk({ oldPath: 'docs/huge.md', newPath: 'docs/huge.md', oldLines: 8000, deleted: 1, netDeleted: 1, deletedShare: 1 / 8000, netDeletedShare: 1 / 8000 });
+    expect(evaluateStats([...tenSmall, tinyTrimOnHuge], [], DEFAULT_THRESHOLDS).passed).toBe(false);
+
+    // Unconditional total doc net-deletion ceiling catches 1,200 lines cut at 20% from a huge doc
+    const hugeCut20Pct = mk({ oldPath: 'docs/catalog.md', newPath: 'docs/catalog.md', oldLines: 6000, deleted: 1200, netDeleted: 1200, deletedShare: 0.2, netDeletedShare: 0.2 });
+    expect(evaluateStats([hugeCut20Pct], [], DEFAULT_THRESHOLDS).passed).toBe(false);
+
+    // Gentle 5% cleanup across 8 large docs (400 net lines < 1000 cap, none >= 30%) still passes
+    const gentleTrims = Array.from({ length: 8 }, (_, idx) =>
+      mk({ oldPath: `docs/large-${idx}.md`, newPath: `docs/large-${idx}.md`, oldLines: 1000, deleted: 50, netDeleted: 50, deletedShare: 0.05, netDeletedShare: 0.05 }),
+    );
+    expect(evaluateStats(gentleTrims, [], DEFAULT_THRESHOLDS).passed).toBe(true);
   });
 });
 
@@ -335,28 +367,24 @@ describe('docs/**/*.md and root *.md protection (end-to-end git repos)', () => {
     expect(blocked.out).toContain('net deleted 150 of 200 lines (75.0%)');
   });
 
-  test('bulk deletion of many small docs triggers the PR-wide aggregate rule without denominator dilution', () => {
+  test('bulk deletion of many small docs triggers the PR-wide aggregate rule even when 1 line is deleted from a huge doc', () => {
     const files: Record<string, string> = {
-      'CONTRIBUTING.md': makeLines(1_500, 'contributing line'),
+      'docs/reference/large-catalog.md': makeLines(5_000, 'catalog line'),
     };
-    for (let i = 1; i <= 10; i++) files[`docs/guides/part-${i}.md`] = makeLines(60, `part ${i} line`);
+    for (let i = 1; i <= 10; i++) files[`docs/guides/part-${i}.md`] = makeLines(80, `part ${i} line`);
     const { root } = initRepo(files);
 
     git(root, 'checkout', '-q', '-b', 'feat/bulk-small-delete');
-    // Touch a huge unrelated root doc (+1 / -1, net 0) so denominator dilution would hide the deletion if unguarded
-    writeFileSync(
-      join(root, 'CONTRIBUTING.md'),
-      files['CONTRIBUTING.md']!.replace('contributing line 1:', 'updated contributing line 1:'),
-      'utf8',
-    );
+    // Delete 1 line from a 5,000-line doc (netDeleted = 1, 0.02% share) to prove no denominator dilution
+    writeFileSync(join(root, 'docs/reference/large-catalog.md'), makeLines(4_999, 'catalog line'), 'utf8');
     for (let i = 1; i <= 10; i++) git(root, 'rm', '-q', `docs/guides/part-${i}.md`);
-    commitAll(root, 'delete 10 small docs');
+    commitAll(root, 'delete 10 small docs and trim 1 line from large catalog');
 
     const blocked = runGuard(root);
     expect(blocked.code).toBe(1);
-    expect(blocked.out).toContain('aggregate net deleted 600 of 600 lines (100.0%) across 10 doc(s)');
+    expect(blocked.out).toContain('aggregate net deleted 800 of 800 lines (100.0%) across 10 doc(s)');
 
-    const waived = runGuard(root, { env: { PR_LABELS: WAIVER_LABEL } });
+    const waived = runGuard(root, { env: { PR_LABELS: 'Allow-Large-Doc-Deletion' } });
     expect(waived.code).toBe(0);
   });
 
@@ -483,7 +511,34 @@ describe('GitHub Actions PR merge-commit & stale-base behavior', () => {
     expect(badArg.out).toContain('Unknown or incomplete argument');
   });
 
-  test('CLI executable works end-to-end with --json', () => {
+  test('fails closed when base blob is unreadable instead of silently assuming 0 old lines', () => {
+    const { root, baseSha } = initRepo({ 'docs/guide.md': makeLines(200, 'guide') });
+    const blobSha = git(root, 'rev-parse', `${baseSha}:docs/guide.md`).trim();
+    git(root, 'checkout', '-q', '-b', 'feat/cut-missing-blob');
+    writeFileSync(join(root, 'docs/guide.md'), makeLines(20, 'guide'), 'utf8');
+    commitAll(root, 'cut guide');
+
+    // Simulate a corrupt/missing base blob (e.g. broken partial clone): git diff --numstat needs the blob too,
+    // or replacing the file with binary while removing its base blob forces git show failure.
+    const objPath = join(root, '.git', 'objects', blobSha.slice(0, 2), blobSha.slice(2));
+    rmSync(objPath, { force: true });
+
+    const r = runGuard(root);
+    expect(r.code).toBe(1);
+    expect(r.out).toContain('::error title=Doc deletion guard::');
+  });
+
+  test('newly added binary file under docs/ passes without tripping fail-closed base lookup', () => {
+    const { root } = initRepo({ 'docs/guide.md': makeLines(20, 'guide') });
+    git(root, 'checkout', '-q', '-b', 'feat/add-binary-doc');
+    writeFileSync(join(root, 'docs/new-binary.md'), Buffer.from([0x00, 0x01, 0x02, 0x00]));
+    commitAll(root, 'add new binary file');
+
+    const r = runGuard(root);
+    expect(r.code).toBe(0);
+  });
+
+  test('CLI executable works end-to-end with --json (isolated from CI env)', () => {
     const { root } = initRepo({ 'docs/guide.md': makeLines(200, 'guide') });
     git(root, 'checkout', '-q', '-b', 'feat/cut');
     writeFileSync(join(root, 'docs/guide.md'), makeLines(20, 'guide'), 'utf8');
@@ -492,11 +547,22 @@ describe('GitHub Actions PR merge-commit & stale-base behavior', () => {
     const proc = spawnSync(process.execPath, [SCRIPT_PATH, '--json'], {
       cwd: root,
       encoding: 'utf8',
+      env: { PATH: process.env.PATH },
     });
     expect(proc.status).toBe(1);
     const parsed = JSON.parse(proc.stdout) as { passed: boolean; violations: Array<{ path: string; netDeleted: number }> };
     expect(parsed.passed).toBe(false);
     expect(parsed.violations[0]).toMatchObject({ path: 'docs/guide.md', netDeleted: 180 });
+
+    const errProc = spawnSync(process.execPath, [SCRIPT_PATH, '--json', '--base', 'does-not-exist'], {
+      cwd: root,
+      encoding: 'utf8',
+      env: { PATH: process.env.PATH },
+    });
+    expect(errProc.status).toBe(1);
+    const errParsed = JSON.parse(errProc.stdout) as { passed: boolean; error: string };
+    expect(errParsed.passed).toBe(false);
+    expect(errParsed.error).toContain('Cannot resolve base ref');
   });
 });
 
@@ -521,6 +587,7 @@ describe('workflow contract (.github/workflows/doc-deletion-guard.yml)', () => {
     expect(wf.on.pull_request).toBeDefined();
     expect(wf.on.pull_request!.paths).toBeUndefined();
     expect([...(wf.on.pull_request!.types ?? [])].sort()).toEqual([
+      'edited',
       'labeled',
       'opened',
       'reopened',
@@ -530,7 +597,8 @@ describe('workflow contract (.github/workflows/doc-deletion-guard.yml)', () => {
     expect(wf.permissions).toEqual({ contents: 'read' });
     expect(wf.concurrency['cancel-in-progress']).toBe(true);
 
-    const job = wf.jobs['doc-deletion-guard']!;
+    const job = wf.jobs['doc-deletion-guard']! as (typeof wf.jobs)[string] & { if?: string };
+    expect(job.if).toBeUndefined();
     expect(job['runs-on']).toBe('ubuntu-latest');
     expect(job['timeout-minutes']).toBeGreaterThan(0);
     expect(job['timeout-minutes']).toBeLessThanOrEqual(10);
