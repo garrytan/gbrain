@@ -777,7 +777,7 @@ export function settleRepeatedHiddenRows(
       set.add(s.claim);
     }
     const survivedAt = new Set<number>();
-    for (const row of [...incoming, ...facts]) {
+    for (const row of [...incoming, ...facts.filter(r => r.visibility !== 'world' || opts.held?.has(r.rowNum) === true)]) {
       if (origClaims.get(row.rowNum)?.has(row.claim)) survivedAt.add(row.rowNum);
     }
     for (const f of carried) {

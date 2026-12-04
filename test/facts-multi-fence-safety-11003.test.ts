@@ -940,6 +940,13 @@ for (const backend of testBackends()) {
         `${hijackedTarget}\n\n<!-- timeline -->\n\n${fence([cellRow(3, '~~Old timeline claim~~', 'world', 'superseded by #2')])}`))).reason).toBe('target_fence_malformed');
       const recHijacked = await refusal(reconcile(slug, { compiled_truth: `# Cross Section Superseded\n\n${hijackedTarget}` }));
       expect({ code: recHijacked.code, names: recHijacked.message.includes('superseded') }).toEqual({ code: 'invalid_params', names: true });
+      // Also refuse when one stored #2 was world (omitted by incoming), the private #2 moved to #5, and an unrelated claim took #2.
+      const mixedSlug = 'people/legacy-mixed-world-private-superseded-example';
+      await storeLegacy(mixedSlug, 'Mixed Superseded',
+        `${fence([row(1, 'Public fact'), row(2, 'Original world claim', 'world')])}\n\n${reorderedFence([reorderedRow(2, 'Original private claim', 'private')])}\n\n<!-- timeline -->\n\n${fence([cellRow(3, '~~Old timeline claim~~', 'world', 'superseded by #2')])}`);
+      const mixedHijack = fence([row(1, 'Public fact'), row(2, 'Unrelated replacement claim', 'world'), row(5, 'Original private claim', 'private')]);
+      expect((await refusal(remotePut(mixedSlug, 'Mixed Superseded',
+        `${mixedHijack}\n\n<!-- timeline -->\n\n${fence([cellRow(3, '~~Old timeline claim~~', 'world', 'superseded by #2')])}`))).reason).toBe('target_fence_malformed');
     }), 120_000);
 
     test('remote put_page refuses a legacy 2-fence page whose non-repeating sibling section has parse warnings alongside private rows', () => legacy(async () => {
