@@ -1031,7 +1031,7 @@ and keeps stable between one day and one week behind what matters:
 Releases carrying an `important:` changelog fragment or an unpromoted merged
 `stable:important` PR get an immediate production soak on their tag from
 `release.yml`'s `soak` job right after publication; routine batch releases are
-soaked once a day at 22:17 UTC by `production-soak.yml`'s schedule (which
+soaked once a day at 22:17 UTC by `production-soak-schedule.yml` (which
 dispatches the newest unsoaked release tag newer than `stable`, 7 hours before
 `stable-daily.yml`). After each cell's
 soak, `scripts/bench/production-soak/search-gate.ts` measures warm search on
@@ -1081,10 +1081,12 @@ An overridden run never serves as the next release's baseline. To compare two
 builds on one loaded brain, run the script again with `--repo <other
 checkout>`.
 
-Cost: `production-soak.yml` runs its `plan` job on `ubuntu-latest` and each
-soak cell on `ubicloud-standard-8-ubuntu-2404` (8 vCPU, 32 GB RAM), once a
-day for the newest unsoaked release plus immediately on releases carrying an
-`important:` fix (about $2-$3 per soak, down from ~$6 per release x 4+
+Cost: `production-soak-schedule.yml` and `production-soak.yml`'s `plan` job
+run on `ubuntu-latest`, and each soak cell runs on
+`ubicloud-standard-8-ubuntu-2404` (8 vCPU, 32 GB RAM), once a day for the
+newest unsoaked release plus immediately on releases carrying an `important:`
+fix (estimated ~$2.50-$3 per soak at half the Standard-16 vCPU rate until
+measured on the first Standard-8 run, down from ~$6 per release x 4+
 releases/day). The gate itself adds about 10 to 15 minutes per cell.
 
 ### The `publish-template` job

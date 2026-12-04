@@ -425,12 +425,20 @@ cmd_reap() {
 }
 
 cmd_gc() {
-  local hours=${1:-$GC_HOURS} now loc name owner expires _created
+  local owner_only=0 hours="" now loc name owner expires _created
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --owner-only) owner_only=1; shift ;;
+      *) [ -z "$hours" ] || die "gc: unexpected argument '$1'"; hours=$1; shift ;;
+    esac
+  done
+  hours=${hours:-$GC_HOURS}
   [[ "$hours" =~ ^[0-9]+$ ]] || die "gc: HOURS must be a whole number (or set UBI_GC_HOURS)"
   if [ "$hours" -eq 0 ]; then log "gc: no sweep (give HOURS > 0 or set UBI_GC_HOURS); nothing listed, nothing destroyed"; return 0; fi
   now=$(date +%s)
   mine_rows | while read -r loc name owner expires _created; do
     [ -n "$name" ] || continue
+    [ "$owner_only" -eq 0 ] || [ "$owner" = "$OWNER" ] || continue
     [[ "$name" =~ -([0-9]{10})- ]] || continue
     # Spare VMs carrying an unexpired -t<H> or -x<expiry>- TTL (e.g. long soak VMs).
     [ "$expires" = - ] || [ "$now" -ge $(( expires + REAP_GRACE )) ] || continue
@@ -635,7 +643,7 @@ cmd_up() {
     log "reap skipped: gbrain defaults UBI_REAP=0 until its TTL-less VMs older than ${LEGACY_HOURS}h are gone (UBI_REAP=1 reaps; reap-expired.ts still destroys expired TTL VMs)"
   fi
   if [ "$GC_HOURS" -gt 0 ]; then
-    cmd_gc "$GC_HOURS" || log "stale-VM cleanup failed; continuing"
+    cmd_gc --owner-only "$GC_HOURS" || log "stale-VM cleanup failed; continuing"
   fi
   quota_preflight "$location" "$name" "$size"
 

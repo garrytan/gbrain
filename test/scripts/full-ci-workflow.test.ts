@@ -255,7 +255,7 @@ describe('full CI on pull requests', () => {
 
   test('E2E never runs on pull_request events; the full-ci label dispatches Test and E2E on a same-repository head', () => {
     expect(e2e.on.pull_request).toBeUndefined();
-    expect(dispatcher.on.pull_request).toEqual({ branches: ['master'], types: ['labeled', 'synchronize', 'reopened'] });
+    expect(dispatcher.on.pull_request).toEqual({ branches: ['master'], types: ['labeled', 'synchronize', 'reopened', 'ready_for_review'] });
     expect(dispatcher.permissions).toEqual({});
     const job = dispatcher.jobs.dispatch!;
     expect(job.permissions).toEqual({ actions: 'write', contents: 'read', 'pull-requests': 'write' });
@@ -269,6 +269,7 @@ describe('full CI on pull requests', () => {
       [{ event: 'pull_request', action: 'synchronize', pr: { ...own, labels: labels('full-ci') } }, true],
       [{ event: 'pull_request', action: 'synchronize', pr: { ...own, draft: true, labels: labels('full-ci') } }, false],
       [{ event: 'pull_request', action: 'reopened', pr: { ...own, labels: labels('full-ci') } }, true],
+      [{ event: 'pull_request', action: 'ready_for_review', pr: { ...own, labels: labels('full-ci') } }, true],
       [{ event: 'pull_request', action: 'synchronize', pr: { ...own, labels: labels('docs') } }, false],
       [{ event: 'pull_request', action: 'labeled', label: 'full-ci', pr: { ...fork, labels: labels('full-ci') } }, false],
       [{ event: 'pull_request', action: 'synchronize', pr: { ...fork, labels: labels('full-ci') } }, false],
@@ -431,13 +432,37 @@ describe('full CI on pull requests', () => {
         removal,
       ]);
 
-      // Active full run still in early stages (full-suite aggregator not materialized yet) MUST count as covered so duplicate dispatch never cancels it.
+      // Active full run still in early stages OR carrying a skipped Native-only job MUST count as covered so duplicate dispatch never cancels it.
       const activeEarlyFull = dispatch({
         testRuns: [{ id: 204, status: 'in_progress', conclusion: null, head_sha: sha }],
-        jobs: { 204: [{ name: 'changes', conclusion: 'success' }, { name: 'typecheck', conclusion: null }] },
+        jobs: {
+          204: [
+            { name: 'changes', conclusion: 'success' },
+            { name: 'typecheck', conclusion: null },
+            { name: 'Native-only result (full CI not run)', conclusion: 'skipped' },
+          ],
+        },
       });
       expect(activeEarlyFull.status).toBe(0);
       expect(activeEarlyFull.actions).toEqual([
+        'workflow run e2e.yml -R acme-example/gbrain --ref feature',
+        removal,
+      ]);
+
+      // A newer completed failed full run MUST supersede an older passing full run so recovery can dispatch a fresh run.
+      const newerFailed = dispatch({
+        testRuns: [
+          { id: 210, status: 'completed', conclusion: 'failure', head_sha: sha },
+          { id: 201, status: 'completed', conclusion: 'success', head_sha: sha },
+        ],
+        jobs: {
+          210: [{ name: 'typecheck', conclusion: 'success' }, { name: 'full-suite', conclusion: 'failure' }],
+          201: [{ name: 'full-suite', conclusion: 'success' }],
+        },
+      });
+      expect(newerFailed.status).toBe(0);
+      expect(newerFailed.actions).toEqual([
+        'workflow run test.yml -R acme-example/gbrain --ref feature',
         'workflow run e2e.yml -R acme-example/gbrain --ref feature',
         removal,
       ]);

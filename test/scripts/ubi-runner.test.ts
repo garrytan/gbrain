@@ -197,13 +197,17 @@ describe("stale sweep and ownership", () => {
     expect(api0.vms.size).toBe(seed.length);
   });
 
-  it("with UBI_GC_HOURS set, up sweeps only the caller's own stale VMs", async () => {
+  it("with UBI_GC_HOURS set, up sweeps only the caller's own stale VMs and never another owner's VM even if a local state dir exists", async () => {
     const api = serve({ seed });
+    const other = `ubirun-other-${OLD}-cccccccc`;
+    execFileSync("mkdir", ["-p", join(dir, "state", other)]);
+    writeFileSync(join(dir, "state", other, "env"), `NAME=${other}\nLOCATION=eu-central-h1\n`);
     const proc = spawnRunner(["up"], { UBI_OWNER: "t1", UBI_GC_HOURS: "1" });
     const name = (await waitForEvent(api, /^created /)).split(" ")[1]!;
     proc.kill("SIGTERM");
     await proc.exited;
     expect(api.events.filter((e) => e.startsWith("destroy "))).toEqual([`destroy ubirun-t1-${OLD}-aaaaaaaa`, `destroy ${name}`]);
+    expect(api.vms.has(other)).toBe(true);
     expect([...api.vms.keys()].sort()).toEqual(seed.slice(1).map((s) => s.name).sort());
   });
 

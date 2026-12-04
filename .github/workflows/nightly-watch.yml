@@ -51,7 +51,7 @@ on:
       - Scale tier
       - Convergence nightly
       - Sync freshness gate
-      - Production soak
+      - Production soak schedule
       - macOS 26 validation
       - Semgrep
       - OSV-Scanner

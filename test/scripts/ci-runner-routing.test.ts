@@ -47,6 +47,7 @@ describe('CI runner routing', () => {
       'harness-check.yml',
       'skill-resolver-bench.yml',
       'openclaw-skill-resolver-bench.yml',
+      'production-soak-schedule.yml',
     ];
     for (const file of freeWorkflows) {
       for (const [name, job] of Object.entries(load(file).jobs)) {

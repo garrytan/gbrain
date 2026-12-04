@@ -506,20 +506,31 @@ describe('which release GitHub calls Latest', () => {
 
 describe('production soak cadence and sizing (GST-5050 / R148)', () => {
   const SOAK_WF = load(readFileSync(join(ROOT, '.github/workflows/production-soak.yml'), 'utf8')) as any;
+  const SOAK_SCHED_PATH = join(ROOT, '.github/workflows/production-soak-schedule.yml');
   const REL_WF = load(WORKFLOW) as any;
 
-  test('production-soak.yml runs plan on ubuntu-latest, soak on ubicloud-standard-8, isolates scheduled concurrency, cancels superseded runs, and schedules daily', () => {
-    expect(SOAK_WF.concurrency).toEqual({ group: "${{ github.workflow }}-${{ github.event_name == 'schedule' && 'schedule' || github.ref }}", 'cancel-in-progress': true });
+  test('production-soak.yml runs only on workflow_dispatch (plan on ubuntu-latest, soak on standard-8), while daily 22:17 UTC schedule lives in production-soak-schedule.yml watched by nightly-watch', () => {
+    expect(SOAK_WF.on.schedule).toBeUndefined();
+    expect(SOAK_WF.on.workflow_dispatch).toBeTruthy();
+    expect(SOAK_WF.concurrency).toEqual({ group: '${{ github.workflow }}-${{ github.ref }}', 'cancel-in-progress': true });
     expect(SOAK_WF.permissions).toEqual({ contents: 'read', actions: 'read' });
     expect(SOAK_WF.jobs.plan['runs-on']).toBe('ubuntu-latest');
-    expect(SOAK_WF.jobs.plan.permissions).toEqual({ contents: 'read', actions: 'write' });
     expect(SOAK_WF.jobs.soak['runs-on']).toBe('ubicloud-standard-8-ubuntu-2404');
-    expect(String(SOAK_WF.jobs.soak.if)).toContain("needs.plan.outputs.run_soak == 'true'");
-    expect(SOAK_WF.on.schedule).toEqual([{ cron: '17 22 * * *' }]);
+
+    const SCHED_WF = load(readFileSync(SOAK_SCHED_PATH, 'utf8')) as any;
+    expect(SCHED_WF.name).toBe('Production soak schedule');
+    expect(SCHED_WF.on.schedule).toEqual([{ cron: '17 22 * * *' }]);
+    expect(SCHED_WF.jobs.schedule['runs-on']).toBe('ubuntu-latest');
+    expect(SCHED_WF.jobs.schedule.permissions).toEqual({ contents: 'read', actions: 'write' });
+
+    const WATCH_WF = load(readFileSync(join(ROOT, '.github/workflows/nightly-watch.yml'), 'utf8')) as any;
+    expect(WATCH_WF.on.workflow_run.workflows).toContain('Production soak schedule');
+    expect(WATCH_WF.on.workflow_run.workflows).not.toContain('Production soak');
   });
 
-  test('production-soak.yml schedule dispatches only the newest unsoaked release newer than stable, and skips active/passed/failed/rolled-back tags', () => {
-    const step = (SOAK_WF.jobs.plan.steps as any[]).find(s => s.id === 'schedule-dispatch');
+  test('production-soak-schedule.yml dispatches newest unsoaked release, resists null-conclusion column collapse, checks 2-cell shape, and fails visibly on failed/timed_out soaks', () => {
+    const SCHED_WF = load(readFileSync(SOAK_SCHED_PATH, 'utf8')) as any;
+    const step = (SCHED_WF.jobs.schedule.steps as any[]).find(s => s.id === 'schedule-dispatch');
     expect(step?.run).toBeTruthy();
     const script: string = step.run;
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-soak-sched-'));
@@ -555,52 +566,84 @@ describe('production soak cadence and sizing (GST-5050 / R148)', () => {
 
       const logFile = join(dir, 'gh.log');
       const runsFile = join(dir, 'runs.json');
-      writeFileSync(join(bin, 'gh'), '#!/usr/bin/env bash\nset -euo pipefail\nif [ "$1" = "api" ]; then\n  cat "$RUNS_FILE"\nelif [ "$1" = "workflow" ] && [ "$2" = "run" ]; then\n  echo "$*" >> "$GH_LOG"\nelse\n  exit 9\nfi\n', { mode: 0o755 });
+      const jobsFile = join(dir, 'jobs.json');
+      writeFileSync(join(bin, 'gh'), [
+        '#!/usr/bin/env bash',
+        'set -euo pipefail',
+        'if [ "$1" = "api" ]; then',
+        '  path="$2"; [ "$path" = "--paginate" ] && path="$3"',
+        '  case "$path" in',
+        `    *actions/runs/*/jobs*) id=$(printf "%s" "$path" | sed -E "s|.*runs/([0-9]+)/jobs.*|\\1|"); jq --arg id "$id" '{jobs: (.[$id] // [])}' "$JOBS_FILE" ;;`,
+        '    *) cat "$RUNS_FILE" ;;',
+        '  esac',
+        'elif [ "$1" = "workflow" ] && [ "$2" = "run" ]; then',
+        '  echo "$*" >> "$GH_LOG"',
+        'else',
+        '  exit 9',
+        'fi',
+      ].join('\n') + '\n', { mode: 0o755 });
 
-      const runSched = (runs: unknown[]) => {
+      const runSched = (runs: unknown[], jobs: Record<number, Array<{ name: string; conclusion: string | null }>> = {}) => {
         writeFileSync(logFile, '');
         writeFileSync(runsFile, JSON.stringify({ workflow_runs: runs }));
-        const output = join(dir, 'output');
+        writeFileSync(jobsFile, JSON.stringify(jobs));
         const summary = join(dir, 'summary');
-        writeFileSync(output, '');
         writeFileSync(summary, '');
-        execFileSync('bash', ['-euo', 'pipefail', '-c', script], {
+        const res = spawnSync('bash', ['-euo', 'pipefail', '-c', script], {
           cwd: repo,
           encoding: 'utf8',
           env: {
             PATH: `${bin}:${process.env.PATH}`,
             GH_LOG: logFile,
             RUNS_FILE: runsFile,
+            JOBS_FILE: jobsFile,
             GITHUB_REPOSITORY: 'owner-example/repo-example',
             GITHUB_RUN_ID: '9999',
-            GITHUB_OUTPUT: output,
             GITHUB_STEP_SUMMARY: summary,
           },
         });
-        return { dispatches: readFileSync(logFile, 'utf8').trim(), output: readFileSync(output, 'utf8') };
+        return { status: res.status, stdout: res.stdout, stderr: res.stderr, dispatches: readFileSync(logFile, 'utf8').trim() };
       };
 
-      // No prior soak on v0.60.801.0 -> dispatches v0.60.801.0 (skipping rolled-back v0.60.802.0) and sets run_soak=false.
-      const fresh = runSched([{ id: 100, status: 'completed', conclusion: 'success', head_sha: sha800, head_branch: 'v0.60.800.0' }]);
-      expect(fresh.dispatches).toBe('workflow run production-soak.yml -R owner-example/repo-example --ref v0.60.801.0');
-      expect(fresh.output).toContain('run_soak=false');
+      const fullJobs = [
+        { name: 'Soak (65 ms RTT)', conclusion: 'success' },
+        { name: 'Soak (2 ms RTT)', conclusion: 'success' },
+      ];
 
-      // Already passed on v0.60.801.0 tree -> dispatches nothing.
-      const passed = runSched([{ id: 101, status: 'completed', conclusion: 'success', head_sha: sha801, head_branch: 'v0.60.801.0' }]);
+      // Active run on master at OLDER commit sha800 with conclusion: null must NOT shift master into run_sha and suppress v0.60.801.0.
+      const activeOldMaster = runSched([{ id: 99, event: 'workflow_dispatch', status: 'in_progress', conclusion: null, head_sha: sha800, head_branch: 'master' }]);
+      expect(activeOldMaster.status, activeOldMaster.stderr).toBe(0);
+      expect(activeOldMaster.dispatches).toBe('workflow run production-soak.yml -R owner-example/repo-example --ref v0.60.801.0');
+
+      // Short 1-RTT smoke run on v0.60.801.0 must NOT suppress full 2-cell production soak.
+      const smokeOnly = runSched(
+        [{ id: 100, event: 'workflow_dispatch', status: 'completed', conclusion: 'success', head_sha: sha801, head_branch: 'v0.60.801.0' }],
+        { 100: [{ name: 'Soak (2 ms RTT)', conclusion: 'success' }] },
+      );
+      expect(smokeOnly.status, smokeOnly.stderr).toBe(0);
+      expect(smokeOnly.dispatches).toBe('workflow run production-soak.yml -R owner-example/repo-example --ref v0.60.801.0');
+
+      // Full 2-cell passed soak on v0.60.801.0 -> skips dispatch and exits 0.
+      const passed = runSched(
+        [{ id: 101, event: 'workflow_dispatch', status: 'completed', conclusion: 'success', head_sha: sha801, head_branch: 'v0.60.801.0' }],
+        { 101: fullJobs },
+      );
+      expect(passed.status, passed.stderr).toBe(0);
       expect(passed.dispatches).toBe('');
-      expect(passed.output).toContain('run_soak=false');
 
-      // Active run on v0.60.801.0 -> dispatches nothing.
-      const active = runSched([{ id: 102, status: 'in_progress', conclusion: null, head_sha: sha801, head_branch: 'v0.60.801.0' }]);
+      // Active soak on v0.60.801.0 -> skips dispatch and exits 0.
+      const active = runSched([{ id: 102, event: 'workflow_dispatch', status: 'in_progress', conclusion: null, head_sha: sha801, head_branch: 'v0.60.801.0' }]);
+      expect(active.status, active.stderr).toBe(0);
       expect(active.dispatches).toBe('');
 
-      // Prior failed soak on v0.60.801.0 -> does not auto-retry.
+      // Prior failed OR timed_out soak on v0.60.801.0 -> does not auto-retry AND exits 1 so nightly-watch alerts.
       const failed = runSched([{ id: 103, event: 'workflow_dispatch', status: 'completed', conclusion: 'failure', head_sha: sha801, head_branch: 'v0.60.801.0' }]);
       expect(failed.dispatches).toBe('');
+      expect(failed.status).toBe(1);
 
-      // Scheduled plan-only run on master HEAD matching v0.60.801.0 tree must NOT suppress dispatching the real soak.
-      const schedPlanOnly = runSched([{ id: 104, event: 'schedule', status: 'completed', conclusion: 'success', head_sha: sha801, head_branch: 'master' }]);
-      expect(schedPlanOnly.dispatches).toBe('workflow run production-soak.yml -R owner-example/repo-example --ref v0.60.801.0');
+      const timedOut = runSched([{ id: 104, event: 'workflow_dispatch', status: 'completed', conclusion: 'timed_out', head_sha: sha801, head_branch: 'v0.60.801.0' }]);
+      expect(timedOut.dispatches).toBe('');
+      expect(timedOut.status).toBe(1);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -653,9 +696,9 @@ describe('production soak cadence and sizing (GST-5050 / R148)', () => {
       const logFile = join(dir, 'gh.log');
       const searchFile = join(dir, 'search.json');
       const prShaFile = join(dir, 'pr-sha.txt');
-      writeFileSync(join(bin, 'gh'), '#!/usr/bin/env bash\nset -euo pipefail\nif [ "$1" = "api" ]; then\n  case "$2" in\n    search/issues*) cat "$SEARCH_FILE" ;;\n    repos/*/pulls/*) printf \'{"merge_commit_sha":"%s"}\n\' "$(cat "$PR_SHA_FILE")" ;;\n    *) exit 9 ;;\n  esac\nelif [ "$1" = "workflow" ] && [ "$2" = "run" ]; then\n  echo "$*" >> "$GH_LOG"\nelse\n  exit 9\nfi\n', { mode: 0o755 });
+      writeFileSync(join(bin, 'gh'), '#!/usr/bin/env bash\nset -euo pipefail\nif [ "$1" = "api" ]; then\n  case "$2" in\n    search/issues*) [ "${FAIL_SEARCH:-0}" = "1" ] && { echo "HTTP 502" >&2; exit 1; }; cat "$SEARCH_FILE" ;;\n    repos/*/pulls/*) printf \'{"merge_commit_sha":"%s"}\n\' "$(cat "$PR_SHA_FILE")" ;;\n    *) exit 9 ;;\n  esac\nelif [ "$1" = "workflow" ] && [ "$2" = "run" ]; then\n  echo "$*" >> "$GH_LOG"\nelse\n  exit 9\nfi\n', { mode: 0o755 });
 
-      const runGate = (sha: string, ver: string, importantPrs: number[], prSha = '') => {
+      const runGate = (sha: string, ver: string, importantPrs: number[], prSha = '', failSearch = false) => {
         git('checkout', '-q', sha);
         writeFileSync(logFile, '');
         writeFileSync(searchFile, JSON.stringify({ items: importantPrs.map(number => ({ number })) }));
@@ -670,6 +713,7 @@ describe('production soak cadence and sizing (GST-5050 / R148)', () => {
             GH_LOG: logFile,
             SEARCH_FILE: searchFile,
             PR_SHA_FILE: prShaFile,
+            FAIL_SEARCH: failSearch ? '1' : '0',
             GITHUB_REPOSITORY: 'owner-example/repo-example',
             RELEASE_VERSION: ver,
             GITHUB_STEP_SUMMARY: summary,
@@ -704,6 +748,22 @@ describe('production soak cadence and sizing (GST-5050 / R148)', () => {
       expect(runGate(importantRelSha, '0.60.802.0', [])).toBe('workflow run production-soak.yml -R owner-example/repo-example --ref v0.60.802.0');
       expect(runGate(mergeImportantRelSha, '0.60.803.0', [])).toBe('workflow run production-soak.yml -R owner-example/repo-example --ref v0.60.803.0');
       expect(runGate(routineRelSha, '0.60.801.0', [10], routinePrSha)).toBe('workflow run production-soak.yml -R owner-example/repo-example --ref v0.60.801.0');
+      // Transient search/issues API failure must conservatively dispatch soak instead of silently skipping.
+      expect(runGate(routineRelSha, '0.60.801.0', [], '', true)).toBe('workflow run production-soak.yml -R owner-example/repo-example --ref v0.60.801.0');
+
+      // Large (>100 KiB) important fragment must not trigger SIGPIPE under pipefail when awk finishes frontmatter.
+      git('checkout', '-q', routineRelSha);
+      git('checkout', '-q', '-b', 'large-frag-rel');
+      mkdirSync(join(repo, 'changelog.d'), { recursive: true });
+      writeFileSync(join(repo, 'changelog.d/large-sec.md'), '---\nimportant: security\n---\n' + 'x'.repeat(130_000) + '\n');
+      git('add', 'changelog.d/large-sec.md');
+      git('commit', '-q', '-m', 'Add large important fragment');
+      git('rm', '-q', 'changelog.d/large-sec.md');
+      writeFileSync(join(repo, 'VERSION'), '0.60.804.0\n');
+      git('add', 'VERSION');
+      git('commit', '-q', '-m', 'Release v0.60.804.0');
+      const largeImportantSha = git('rev-parse', 'HEAD');
+      expect(runGate(largeImportantSha, '0.60.804.0', [])).toBe('workflow run production-soak.yml -R owner-example/repo-example --ref v0.60.804.0');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

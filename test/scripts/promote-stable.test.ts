@@ -250,6 +250,10 @@ describe('soak run validation', () => {
     refused(() => checkSoakRun({ ...good, path: '.github/workflows/test.yml' }, 'soak.yml', RUN_URL), /ran \.github\/workflows\/test\.yml, not the soak workflow \.github\/workflows\/soak\.yml/);
   });
 
+  test('refuses a scheduled plan-only run even when completed and green', () => {
+    refused(() => checkSoakRun({ ...good, event: 'schedule' }, 'soak.yml', RUN_URL), /scheduled .*not a real soak|workflow_dispatch/i);
+  });
+
   test('refuses when the STABLE_SOAK_WORKFLOW variable is unset, naming where to set it', () => {
     refused(() => checkSoakRun(good, '', RUN_URL), /set the repository variable STABLE_SOAK_WORKFLOW to the soak workflow's file \(Settings → Secrets and variables → Actions → Variables\)/);
   });

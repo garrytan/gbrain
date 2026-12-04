@@ -4,7 +4,7 @@ Harness that runs gbrain the way a large personal brain runs in
 production, for hours, and writes a pass/fail scoreboard. It exists because
 50k-300k clean synthetic pages never show the bugs a brain with years of
 history, connectors, private pages, held items and concurrent writers shows.
-Daily at 22:17 UTC on the newest unsoaked release tag, immediately on releases carrying an `important:` fix, and on manual dispatch in `.github/workflows/production-soak.yml`; never in the PR tier.
+Dispatched daily at 22:17 UTC on the newest unsoaked release tag by `.github/workflows/production-soak-schedule.yml`, immediately on releases carrying an `important:` fix by `release.yml`, and on manual dispatch in `.github/workflows/production-soak.yml`; never in the PR tier.
 
 ## Pieces
 

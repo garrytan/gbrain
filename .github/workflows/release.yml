@@ -611,7 +611,7 @@ jobs:
 
   # Immediate production soak on important releases only (folded important:
   # changelog fragment or unpromoted merged stable:important PR). Routine batch
-  # releases are covered by the daily production-soak.yml schedule (22:17 UTC)
+  # releases are covered by production-soak-schedule.yml (daily 22:17 UTC)
   # and stable-daily.yml, cutting per-release soak volume while preserving R74
   # promotion SLAs (docs/RELEASING.md#search-speed-gate).
   # A workflow_dispatch from GITHUB_TOKEN starts a run, unlike its tag push.
@@ -644,7 +644,7 @@ jobs:
               [ "$path" = "changelog.d/README.md" ] && continue
               if git show "HEAD^:${path}" | awk '
                 NR == 1 && $0 == "---" { in_fm = 1; next }
-                in_fm && $0 == "---" { exit(found ? 0 : 1) }
+                in_fm && $0 == "---" { in_fm = 0; next }
                 in_fm && /^important:[[:space:]]*(security|regression|data-loss|blocker)([[:space:]]|$)/ { found = 1 }
                 END { exit(found ? 0 : 1) }
               '; then
@@ -659,10 +659,15 @@ jobs:
             q="repo:${GITHUB_REPOSITORY} is:pr is:merged label:\"stable:important\" merged:>=${since}"
             encoded_q="$(printf '%s' "$q" | jq -sRr @uri)"
             stable_commit="$(git rev-parse --verify 'refs/tags/stable^{commit}' 2>/dev/null || true)"
-            if search_json="$(gh api "search/issues?q=${encoded_q}&per_page=50" 2>/dev/null)"; then
+            if search_json="$(gh api "search/issues?q=${encoded_q}&per_page=50")"; then
               while IFS= read -r pr_num; do
                 [ -n "$pr_num" ] || continue
-                merge_sha="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${pr_num}" 2>/dev/null | jq -r '.merge_commit_sha // ""')"
+                if ! pr_json="$(gh api "repos/${GITHUB_REPOSITORY}/pulls/${pr_num}")"; then
+                  echo "::warning::Could not inspect stable:important PR #${pr_num}; dispatching production soak conservatively."
+                  reason="PR #${pr_num} lookup failed (conservative dispatch)"
+                  break
+                fi
+                merge_sha="$(printf '%s' "$pr_json" | jq -r '.merge_commit_sha // ""')"
                 [ -n "$merge_sha" ] || continue
                 git merge-base --is-ancestor "$merge_sha" HEAD 2>/dev/null || continue
                 if [ -n "$stable_commit" ] && git merge-base --is-ancestor "$merge_sha" "$stable_commit" 2>/dev/null; then
@@ -671,6 +676,9 @@ jobs:
                 reason="unpromoted stable:important PR #${pr_num}"
                 break
               done < <(printf '%s' "$search_json" | jq -r '.items[]?.number // empty')
+            else
+              echo "::warning::Could not query stable:important PRs (GitHub API error); dispatching production soak conservatively."
+              reason="important-PR lookup failed (conservative dispatch)"
             fi
           fi
 

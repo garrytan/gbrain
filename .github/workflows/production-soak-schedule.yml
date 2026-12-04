@@ -1,0 +1,117 @@
+name: Production soak schedule
+
+# Daily 22:17 UTC scheduler for production-soak.yml (7 hours before the
+# 05:17 UTC stable-daily promotion check). Runs as its own lightweight
+# ubuntu-latest workflow so production-soak.yml only ever holds real soak runs
+# (preventing plan-only runs from polluting stable-daily/promote-stable or
+# colliding with manual soak concurrency on master). If the newest unsoaked
+# release tag already has a failed or timed_out soak, exits 1 without
+# auto-retrying so nightly-watch.yml opens/maintains the nightly incident.
+
+on:
+  schedule:
+    - cron: '17 22 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+
+jobs:
+  schedule:
+    name: Schedule daily production soak
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - name: Check out release tags
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: schedule-dispatch
+        name: Dispatch daily soak for the newest unsoaked release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          stable_commit="$(git rev-parse --verify 'refs/tags/stable^{commit}' 2>/dev/null || true)"
+          candidate_tag=""
+          candidate_tree=""
+          while IFS= read -r tag; do
+            [ -n "$tag" ] || continue
+            [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || continue
+            ver="${tag#v}"
+            commit="$(git rev-parse --verify "refs/tags/${tag}^{commit}" 2>/dev/null || true)"
+            [ -n "$commit" ] || continue
+            git merge-base --is-ancestor "$commit" HEAD || continue
+            if [ -n "$stable_commit" ] && git merge-base --is-ancestor "$commit" "$stable_commit"; then
+              continue
+            fi
+            if git show-ref --verify --quiet "refs/tags/stable-v${ver}"; then
+              echo "Skipping ${tag}: stable-v${ver} exists (rolled-back release)."
+              continue
+            fi
+            candidate_tag="$tag"
+            candidate_tree="$(git rev-parse "refs/tags/${tag}^{tree}")"
+            break
+          done < <(git tag --list 'v*' | sort -V -r)
+
+          if [ -z "$candidate_tag" ]; then
+            echo "No release newer than stable; skipping scheduled soak."
+            echo "Daily soak skipped: no release newer than stable." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          runs_json="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/production-soak.yml/runs?per_page=50")"
+          skip_reason=""
+          failed_soak=0
+          while IFS='|' read -r run_id run_status run_conclusion run_sha run_branch; do
+            [ -n "$run_id" ] && [ "$run_id" != "-" ] || continue
+            [ "$run_id" = "${GITHUB_RUN_ID:-}" ] && continue
+            run_tree=""
+            if [ -n "$run_sha" ] && [ "$run_sha" != "-" ]; then
+              run_tree="$(git rev-parse "${run_sha}^{tree}" 2>/dev/null || true)"
+            fi
+            if [ "$run_tree" != "$candidate_tree" ] && [ "$run_branch" != "$candidate_tag" ]; then
+              continue
+            fi
+            if [ "$run_status" != "completed" ]; then
+              skip_reason="soak run ${run_id} on ${candidate_tag} is already ${run_status}"
+              break
+            fi
+            if [ "$run_conclusion" = "success" ]; then
+              jobs_json="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runs/${run_id}/jobs?per_page=100" 2>/dev/null)" || continue
+              full_cells="$(printf '%s' "$jobs_json" | jq -s '[.[].jobs[]? | select((.name == "Soak (65 ms RTT)" or .name == "Soak (2 ms RTT)") and .conclusion == "success") | .name] | unique | length')"
+              if [ "$full_cells" = "2" ]; then
+                skip_reason="full 2-cell soak run ${run_id} already passed on ${candidate_tag}"
+                break
+              fi
+              echo "Ignoring non-production-shape soak run ${run_id} on ${candidate_tag} (passed production cells: ${full_cells}/2)."
+              continue
+            fi
+            if [ "$run_conclusion" = "failure" ] || [ "$run_conclusion" = "timed_out" ]; then
+              skip_reason="soak run ${run_id} concluded ${run_conclusion} on ${candidate_tag}; not re-dispatching automatically"
+              failed_soak=1
+              break
+            fi
+          done < <(printf '%s' "$runs_json" | jq -r '.workflow_runs[] | select(.event != "schedule") | [(.id | tostring), (.status // "-"), (.conclusion // "-"), (.head_sha // "-"), (.head_branch // "-")] | map(if . == "" then "-" else . end) | join("|")')
+
+          if [ -n "$skip_reason" ]; then
+            if [ "$failed_soak" = "1" ]; then
+              echo "::error::Daily production soak blocked for ${candidate_tag}: ${skip_reason}"
+              printf 'Daily soak blocked for %s: %s.\n' "$candidate_tag" "$skip_reason" >> "$GITHUB_STEP_SUMMARY"
+              exit 1
+            fi
+            echo "Daily production soak skipped for ${candidate_tag}: ${skip_reason}"
+            printf 'Daily soak skipped for %s: %s.\n' "$candidate_tag" "$skip_reason" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          gh workflow run production-soak.yml -R "$GITHUB_REPOSITORY" --ref "$candidate_tag"
+          echo "Dispatched production-soak.yml on ${candidate_tag}."
+          printf 'Dispatched production-soak.yml on %s.\n' "$candidate_tag" >> "$GITHUB_STEP_SUMMARY"
