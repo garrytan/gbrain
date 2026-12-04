@@ -5,7 +5,7 @@
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: a managed restore of an archived source commits, federates the source again, and names the
  *    remote-written pages with no readers that the federation exposes (`pages_exposed`, #8982), with the same receipt on
- *    every engine. `--no-refederate` restores without federating and names nothing.
+ *    every engine. `--no-federate` restores without federating and names nothing.
  *  - Regression: after the restore committed, administration read the restored config with raw SQL
  *    (`SELECT config FROM sources`), which a Rust brain refuses (engine_capability_missing): the source came back, yet
  *    the command failed and named no exposed page.
@@ -18,7 +18,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect } from 'bun:test';
+import { afterAll, describe, expect } from 'bun:test';
 import { createSource, parityArms, type ParityBackend } from './harness.ts';
 import { liftManagedHold } from './rust-managed.ts';
 import { testBackends } from '../helpers/test-backends.ts';
@@ -31,6 +31,11 @@ import { withCoordinatedWrite } from '../../src/core/persistence/context.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../../src/core/search/private-visibility.ts';
 
 const { parityTest } = parityArms(testBackends());
+/** The arms this file ran; with GBRAIN_TEST_REQUIRE_ALL_ENGINES=1 (the CI step) a missing arm fails instead of passing on fewer. */
+const armsRan = new Set<string>();
+afterAll(() => {
+  if (process.env.GBRAIN_TEST_REQUIRE_ALL_ENGINES === '1') expect([...armsRan].sort()).toEqual(['pglite', 'postgres', 'rust']);
+});
 
 /** A Git checkout at `root` with one committed note, and its own identity so the managed Git effects can commit. */
 function gitCheckout(root: string, note: string, body: string): void {
@@ -94,11 +99,17 @@ describe('engine parity: managed source restore through writer administration', 
         await tx.putPage('notes/remote-one', page('Remote one'), { sourceId: 'second' });
         await tx.putPage('notes/remote-readers', page('Remote readers', { readable_by: ['member:alice-example'] }), { sourceId: 'second' });
     }, { requestId: null, principal: { kind: 'oauth_client', id: 'client-a' } } as never));
+    // Whether `second` is archived after each step, so a restore that found the source already active (a noop) fails.
+    const archived = async () => (await engine.readSourceRow('second'))?.archived ?? null;
     steps.archive = await lifecycle({ action: 'archive', source_id: 'second' });
+    steps.archivedAfterArchive = await archived();
     steps.restore = await lifecycle({ action: 'restore', source_id: 'second' });
+    steps.archivedAfterRestore = await archived();
     steps.federated = (await engine.getSource('second'))?.config as Record<string, unknown> | undefined;
     steps.archiveAgain = await lifecycle({ action: 'archive', source_id: 'second' });
+    steps.archivedAfterArchiveAgain = await archived();
     steps.restoreIsolated = await lifecycle({ action: 'restore', source_id: 'second', refederate: false });
+    steps.archivedAfterRestoreIsolated = await archived();
     steps.isolated = ((await engine.getSource('second'))?.config as Record<string, unknown> | undefined)?.federated ?? null;
     // What every engine must do, so equal arms cannot all be wrong together.
     expect(steps.restore).toMatchObject({ operation: 'restore', state: 'committed',
@@ -107,6 +118,11 @@ describe('engine parity: managed source restore through writer administration', 
     expect(steps.restoreIsolated).toMatchObject({ operation: 'restore', state: 'committed' });
     expect(steps.restoreIsolated).not.toHaveProperty('pages_exposed');
     expect(steps.isolated).toBe(false);
+    expect([steps.archivedAfterArchive, steps.archivedAfterRestore, steps.archivedAfterArchiveAgain, steps.archivedAfterRestoreIsolated])
+      .toEqual([true, false, true, false]);
+    expect(steps.restore).not.toHaveProperty('noop', true);
+    expect(steps.restoreIsolated).not.toHaveProperty('noop', true);
+    armsRan.add(backend);
     return steps;
   }));
 });
