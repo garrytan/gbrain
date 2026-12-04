@@ -79,7 +79,7 @@ import { stampDreamProvenance, summaryProvenanceLines } from './dream-provenance
 import { activateSynthesisGenerations } from './synthesize-generations.ts';
 import { summaryDerivation, withTranscriptTaint } from './dream-taint.ts';
 import { DREAM_SUMMARY_KIND, publishSinglePage } from '../generations/adapters/single-page.ts';
-import { findSynthV2Completion, noCandidates, noNewTranscripts, partitionCompletedSynthesis, resynthesisHold, resynthesisHoldSuffix } from './synthesize-completion.ts';
+import { findSynthV2Completion, loadCompletedSynthChildren, noCandidates, noNewTranscripts, partitionCompletedSynthesis, resynthesisHold, resynthesisHoldSuffix } from './synthesize-completion.ts';
 
 // Re-exports: the drain was peeled to inline-drain.ts (dream-wave C7), the
 // allow-list loader to filing-rules.ts (#2397); patterns.ts and the
@@ -727,6 +727,7 @@ async function runPhaseSynthesizeInner(
     // out mid-fan-out (distinct from the quota latch: deferral is budget-time,
     // quota is admission-space; both stop further submits this run).
     const budgetExhaustedDeferrals: string[] = [];
+    const completedChildren = maintenance ? await loadCompletedSynthChildren(engine, successfulV2Keys, worthProcessing, synthesisIdentity) : null;
     for (const t of worthProcessing) {
       // #4077: never submit new children after cancellation; the finally's
       // reconcilePrivateQueue cancels anything already submitted.
@@ -770,10 +771,7 @@ async function runPhaseSynthesizeInner(
       );
       if (v2Completion) {
         if (maintenance) {
-          const key = `dream:synth-v2:${encodeURIComponent(synthesisIdentity)}:filename:${encodeURIComponent(basename(t.filePath))}:${hash16}`;
-          const jobs = await engine.executeRaw<{ id: number; idempotency_key: string }>(
-            "SELECT id,idempotency_key FROM minion_jobs WHERE status='completed' AND (idempotency_key=$1 OR left(idempotency_key,length($1)+2)=$1||':c') ORDER BY id", [key]);
-          for (const job of jobs) {
+          for (const job of completedChildren?.get(t.filePath) ?? []) {
             childIds.push(job.id);
             jobRawSource.set(job.id, t.filePath);
             const chunk = job.idempotency_key.match(/:c(\d+)of\d+$/);

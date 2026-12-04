@@ -180,6 +180,33 @@ export function resynthesisHoldUntil(recent: Array<{ key: string; at: number }>,
   return latest > 0 ? new Date(latest + hours * 3_600_000).toISOString() : null;
 }
 
+/** The unchunked synth-v2 key of one transcript version; its chunk keys append `:c<i>of<n>`. */
+function synthV2Prefix(identity: string, filePath: string, hash16: string): string {
+  return `dream:synth-v2:${encodeURIComponent(identity)}:filename:${encodeURIComponent(basename(filePath))}:${hash16}`;
+}
+
+/**
+ * #11044: the completed child jobs a managed run re-attaches, by transcript path, for every transcript whose synth-v2
+ * completion is in `successfulKeys`: its unchunked key and every `:c…` key, ascending id. One exact-key query over
+ * the keys already loaded (served by uniq_minion_jobs_idempotency) instead of a prefix scan of minion_jobs per
+ * transcript. A completion archived by `jobs prune` has no job row left, so it re-attaches nothing.
+ */
+export async function loadCompletedSynthChildren(engine: BrainEngine, successfulKeys: string[],
+  transcripts: DiscoveredTranscript[], identity: string): Promise<Map<string, Array<{ id: number; idempotency_key: string }>>> {
+  const keysByPath = new Map<string, Set<string>>();
+  for (const t of transcripts) {
+    const hash16 = t.contentHash.slice(0, 16);
+    if (!findSynthV2Completion(successfulKeys, t.filePath, hash16, identity)) continue;
+    const prefix = synthV2Prefix(identity, t.filePath, hash16);
+    keysByPath.set(t.filePath, new Set(successfulKeys.filter(key => key === prefix || key.startsWith(prefix + ':c'))));
+  }
+  const keys = [...new Set([...keysByPath.values()].flatMap(set => [...set]))];
+  if (keys.length === 0) return new Map();
+  const rows = await engine.executeRaw<{ id: number; idempotency_key: string }>(
+    "SELECT id, idempotency_key FROM minion_jobs WHERE status='completed' AND idempotency_key = ANY($1::text[]) ORDER BY id", [keys]);
+  return new Map([...keysByPath].map(([path, own]) => [path, rows.filter(row => own.has(row.idempotency_key))]));
+}
+
 /**
  * Mirror of findLegacyCompletion for the synth-v2 key family (grammar as
  * produced by the submit loop / parsed by `parseSynthV2Key`): `'single'` when
@@ -192,9 +219,7 @@ export function findSynthV2Completion(
   hash16: string,
   sourceId: string,
 ): 'single' | 'chunked' | null {
-  const prefix =
-    `dream:synth-v2:${encodeURIComponent(sourceId)}` +
-    `:filename:${encodeURIComponent(basename(filePath))}:${hash16}`;
+  const prefix = synthV2Prefix(sourceId, filePath, hash16);
   const chunkSets = new Map<number, Set<number>>();
   for (const key of successfulKeys) {
     if (key === prefix) return 'single';
