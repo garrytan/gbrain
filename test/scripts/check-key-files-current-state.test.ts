@@ -94,6 +94,16 @@ describe("check-key-files-current-state.sh", () => {
     expect(run({ GBRAIN_CLAUDE_MD_MAX_BYTES: "10000" }).status).toBe(0);
   });
 
+  it("default CLAUDE.md cap is ratcheted to 20000 bytes", () => {
+    seedClean();
+    writeDoc("CLAUDE.md", "x".repeat(20_000));
+    expect(run().status).toBe(0);
+    writeDoc("CLAUDE.md", "x".repeat(20_001));
+    const over = run();
+    expect(over.status).toBe(1);
+    expect(over.stderr).toContain("over the 20000 cap");
+  });
+
   it("FAILS when docs/TESTING.md exceeds its ratchet cap, naming file, size, cap and the trimming rule", () => {
     seedClean();
     writeDoc("docs/TESTING.md", "# Testing\n\n" + "x".repeat(5_000) + "\n");
