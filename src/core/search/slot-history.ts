@@ -67,7 +67,9 @@ const EVERY_STINT_CUE = new RegExp(
  * Only strictly single-valued-per-entity dimensions carry a non-null plural regex.
  */
 const ENTITY_PLACEHOLDER = '__ENTITY__';
-const WORK_AS_ROLE_CUE = String.raw`work(?:s|ed|ing)?\s+as(?!\s+(?:expected|intended|designed|planned|advertised|described|documented|specified|requested|promised|scheduled|usual|before|normal|follows|part\s+of|(?:well|hard|fast|quickly|closely|long|much|far|early|late|often)\s+as)\b)`;
+const WORK_AS_ROLE_IDIOM_SHARED = String.raw`expected|intended|designed|planned|advertised|described|documented|specified|requested|promised|scheduled|usual|normal|follows|part\s+of|(?:well|hard|fast|quickly|closely|long|much|far|early|late|often)\s+as`;
+const WORK_AS_ROLE_QUERY_CUE = String.raw`work(?:s|ed|ing)?\s+as(?!\s+(?:${WORK_AS_ROLE_IDIOM_SHARED})\b)`;
+const WORK_AS_ROLE_FACT_CUE = String.raw`work(?:s|ed|ing)?\s+as(?!\s+(?:${WORK_AS_ROLE_IDIOM_SHARED}|before)\b)`;
 const PRICE_PREP_TAIL = String.raw`(?=\s*(?:[?!.;,]|$)|\s+(?:each|every|per|annually|yearly|monthly|quarterly|overall|in|on|at|with|as\s+of|before|after|since|until|till|during|over|from|between|back|prior\s+to|originally|historically|previously|formerly)\b)`;
 const LEAD_ORG_OBJECTS = '(?:operations|ops|engineering|eng|product|security|finance|accounting|marketing|infrastructure|infra|customer support|support|logistics|design|hr|people ops|human resources|comms|communications|sales|company|startup|firm|venture|practice|agency|studio|fund|shop|subsidiary|labs?|org|organization|team|division|department|group|unit|business|office|branch|site|project|program|platform)';
 const LEAD_ARTIFACT_VETO = String.raw`(?!\s+(?:(?!\b(?:at|for|of|in|on|over|since|before|after|during|from|until|with|by)\b)[\p{L}\p{N}-]+\s+){0,3}(?:tests?|benchmarks?|scripts?|jobs?|pipelines?|builds?|queries|migrations?|experiments?|evals?|checks?|audits?|scans?|reports?|simulations?|drills?|workshops?|interviews?|sprints?|campaigns?|ads?|models?|servers?|nodes?|containers?|clusters?|backups?|deployments?|deploys?|suites?|runners?|tasks?|processes?|services?|workloads?|metrics?|logs?|demos?|trials?|pilots?|reviews?|sessions?|meetings?|calls?|syncs?|events?|studies|analyses|analysis)\b)`;
@@ -77,10 +79,13 @@ const RUN_DATE_FOLLOW = String.raw`(?:over|since|before|after|during|from|betwee
 const RUN_LEAD_LOOKAHEAD = String.raw`(?=\s+(?:(?:the|its|their|our)\s+)?(?:${ENTITY_PLACEHOLDER}(?:['’]s)?\s+|['’]s\s+)?(?:${LEAD_ORG_OBJECTS}|it|them)\b${LEAD_ARTIFACT_VETO}|\s+(?:the\s+)?${ENTITY_PLACEHOLDER}\b(?!-)(?:\s+${RUN_DATE_FOLLOW}\b|\s*[?!.;,]|$)|\s+${RUN_DATE_FOLLOW}\b|\s*[?!.;,]|$)`;
 
 const DIMENSION_CUES: ReadonlyArray<readonly [string, RegExp, RegExp | null]> = [
-  ['role', new RegExp(String.raw`\b(roles?|titles?|jobs?|positions?|${WORK_AS_ROLE_CUE})\b`, 'i'), /\b(roles|titles|jobs|positions)\b/i],
-  ['employer', /\b(employers?|compan(?:y|ies)|work(?:s|ed|ing)? (?:at|for)|where\b[^?!.;]{0,80}\b(?:(?<!\b(?:the|a|an|this|that|these|those|my|your|his|her|its|our|their|some|any|no|all|more|such)\s+)(?<!['’]s\s+)work(?:s|ed|ing)?(?!\s+(?:from|remotely|out|off|up|through|around|well|properly|correctly|hard|late|overtime|polic(?:y|ies)|permits?|visas?|orders?|items?|logs?|schedules?|hours|done|completed|published|presented|performed)\b)|employed))\b/i, /\b(employers|companies)\b/i],
+  ['role', new RegExp(String.raw`\b(roles?|titles?|jobs?|positions?|${WORK_AS_ROLE_QUERY_CUE})\b`, 'i'), /\b(roles|titles|jobs|positions)\b/i],
+  ['employer', new RegExp(
+    String.raw`\b(employers?|compan(?:y|ies)|work(?:s|ed|ing)? (?:at|for)|where\b[^?!.;]{0,80}\b(?:(?<!\b(?:the|a|an|this|that|these|those|my|your|his|her|its|our|their|some|any|no|all|more|such)\s+(?:${ENTITY_PLACEHOLDER}\s+)?)(?<!['’]s\s+)work(?:s|ed|ing)?(?!\s+(?:from|remotely|out|off|up|through|around|well|properly|correctly|hard|late|overtime|polic(?:y|ies)|permits?|visas?|orders?|items?|logs?|schedules?|hours|done|completed|published|presented|performed)\b)|employed))\b`,
+    'i',
+  ), /\b(employers|companies)\b/i],
   ['location', /\b(cit(?:y|ies)|locations?|headquarters|hq|head offices?|headquartered|located|lived|lives?|living|based in|where\b[^?!.;]{0,80}\b(?:based(?!\s+on\b)|work(?:s|ed|ing)?\s+from\b)|relocat(?:e|ed|es|ing)|moved)\b/i, /\b(cities|locations)\b/i],
-  ['team', /\b(teams|departments?|divisions?|squads?|(?:which|what|every|each|the|his|her|their|'s)\s+team(?!\s+leads?\b))\b/i, null],
+  ['team', new RegExp(String.raw`\b(teams|departments?|divisions?|squads?|(?:which|what|every|each|the|his|her|their|'s)\s+(?:${ENTITY_PLACEHOLDER}\s+)?team(?!\s+leads?\b))\b`, 'i'), null],
   ['manager', /\b(managers?|boss(?:es)?|supervisors?|report(?:s|ed|ing)? to)\b/i, null],
   ['compensation', /\b(compensations?|salar(?:y|ies)|wages?|stipends?|paychecks?|pay bands?)\b/i, /\b(compensations|salaries|wages|stipends|paychecks|pay bands)\b/i],
   ['education', /\b(education|schools?|universit(?:y|ies)|colleges?|degrees?|alma maters?)\b/i, null],
@@ -90,7 +95,7 @@ const DIMENSION_CUES: ReadonlyArray<readonly [string, RegExp, RegExp | null]> = 
   ['status', /\b(status(?:es)?|stages?|phases?)\b/i, null],
   ['plan', /\b(plans?|tiers?|subscriptions?|packages?)\b/i, null],
   ['pricing', new RegExp(
-    String.raw`\b(pric(?:e|es|ing)|fees?|rates?|renewal\s+(?:costs?|amounts?|values?)|(?:what|how\s+much)\b[^?!.;]{0,80}\b(?:renew(?:s|ed|ing)?\s+(?:for|at)${PRICE_PREP_TAIL}|(?:did|does|do|was|were|is|are|will|would|had|have|has)\b[^?!.;]{0,60}\bcost(?:s|ing)?|(?<!\bin\s+)charg(?:e|ed|ing)(?!\s+(?:of|with|against|into|at|forward|ahead|down|up)\b)|bill(?:s|ed|ing)?\s+(?:for|at)${PRICE_PREP_TAIL})|how\s+much\b[^?!.;]{0,80}\b(?:cost(?:s|ing)?|renewals?))\b`,
+    String.raw`\b(pric(?:e|es|ing)|fees?|rates?|renewal\s+(?:costs?|amounts?|values?)|(?:what|how\s+much)\b[^?!.;]{0,80}\b(?:renew(?:s|ed|ing)?\s+(?:(?:the\s+)?${ENTITY_PLACEHOLDER}\s+)?(?:for|at)${PRICE_PREP_TAIL}|(?:did|does|do|was|were|is|are|will|would|had|have|has)\b[^?!.;]{0,60}\bcost(?:s|ing)?|(?<!\bin\s+)charg(?:e|ed|ing)(?!\s+(?:of|with|against|into|at|forward|ahead|down|up)\b)|bill(?:s|ed|ing)?\s+(?:(?:the\s+)?${ENTITY_PLACEHOLDER}\s+)?(?:for|at)${PRICE_PREP_TAIL})|how\s+much\b[^?!.;]{0,80}\b(?:cost(?:s|ing)?|renewals?))\b`,
     'i',
   ), null],
   ['valuation', /\b(valuations?|market caps?)\b/i, /\b(valuations|market caps)\b/i],
@@ -104,12 +109,12 @@ const DIMENSION_CUES: ReadonlyArray<readonly [string, RegExp, RegExp | null]> = 
   ['policy', /\b(polic(?:y|ies)|rules?|refund windows?|return windows?|slas?|quotas?|thresholds?)\b/i, null],
   ['deadline', /\b(deadlines?|due dates?|target dates?|launch dates?|renewal dates?)\b/i, null],
   ['address', /\b(address(?:es)?)\b/i, null],
-  ['project', /\b(projects|initiatives?|(?:which|what|every|each|'s)\s+project(?!\s+leads?\b))\b/i, null],
+  ['project', new RegExp(String.raw`\b(projects|initiatives?|(?:which|what|every|each|'s)\s+(?:${ENTITY_PLACEHOLDER}\s+)?project(?!\s+leads?\b))\b`, 'i'), null],
 ];
 
 /** Deterministic fact-text cues used to match unslotted dated facts when a query names a slot dimension. */
 const DIMENSION_FACT_CUES: ReadonlyMap<string, RegExp> = new Map([
-  ['role', new RegExp(String.raw`\b(roles?|titles?|jobs?|positions?|promoted|hired as|joined as|became|${WORK_AS_ROLE_CUE}|began as|started (?:out )?as|named|appointed|ceo|cto|cfo|coo|vp|director|manager|engineer|analyst|intern|lead|architect|head of|chief)\b`, 'i')],
+  ['role', new RegExp(String.raw`\b(roles?|titles?|jobs?|positions?|promoted|hired as|joined as|became|${WORK_AS_ROLE_FACT_CUE}|began as|started (?:out )?as|named|appointed|ceo|cto|cfo|coo|vp|director|manager|engineer|analyst|intern|lead|architect|head of|chief)\b`, 'i')],
   ['employer', /\b(employers?|compan(?:y|ies)|work(?:s|ed|ing)? (?:at|for)|started (?:(?:a|an|the|his|her|their)\s+(?:new\s+)?)?(?:job|position|role)\s+(?:at|with)|started\s+at(?=\s+(?!\d|[$€£¥]|(?:noon|midnight|dawn|dusk)\b)(?-i:\p{Lu}))|took (?:a|the) (?:new )?job (?:at|with)|joined|left|quit|resigned|hired (?:by|at)|employed (?:by|at))\b/iu],
   ['location', /\b(cit(?:y|ies)|locations?|headquarters|hq|head offices?|headquartered|located in|lived|lives?|living|based in|relocat(?:ed|es|ing)|moved to|resides? in)\b/i],
   ['team', /\b(teams?|departments?|divisions?|squads?|orgs?|unit)\b/i],
@@ -441,6 +446,7 @@ const BASE_CUE_WORDS: Readonly<Record<string, ReadonlySet<string>>> = {
   ]),
   role: new Set(['work', 'works', 'worked', 'working']),
   employer: new Set(['work', 'works', 'worked', 'working']),
+  location: new Set(['work', 'works', 'worked', 'working']),
 };
 
 const TEMPORAL_SCOPE_QUALIFIER = String.raw`(?:(?:early|earlier|late|later|mid|back)(?:[\s-]+(?:\d{4}|q[1-4]|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|spring|summer|fall|autumn|winter)\b|\s+(?:in|on|at|during|before|after|since|until|till|from|to|by|then)\b)|(?:prior|up)\s+to\b|(?:just|right)\s+(?:before|after|prior|around|in|on|at|until|till|now|then)\b|(?:last|past|next)\s+(?:(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|few|several)\s+)?(?:days?|weeks?|months?|years?|quarters?|decades?|spring|summer|fall|autumn|winter|\d{4}|q[1-4])\b|(?:(?:almost|nearly|roughly|about|around|approximately|more\s+than|less\s+than|under|over)\s+)?(?:\d+|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|several|few|many|multiple|half\s+a|a\s+few|(?:a\s+)?couple(?:\s+of)?|a|an)\s+(?:days?|weeks?|months?|years?|quarters?|decades?)\s+(?:ago|earlier|later|before|after|prior)\b|(?:spring|summer|fall|autumn|winter)\s+\d{4}\b|(?:recently|initially|yesterday|today)\b)`;
