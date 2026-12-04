@@ -37,17 +37,24 @@ export interface RegistrationProfile { surface: McpSurface; advertise: McpSurfac
  */
 export const STARTER_PROFILE: Readonly<RegistrationProfile> = Object.freeze({ surface: 'starter', advertise: 'verbs' });
 
+/**
+ * The 25-tool memory core, listed in full (`serve --surface core`):
+ * for hosts like Codex that do not reload their tool list after
+ * `request_tools`, keeping tools/list well under 5K tokens while exposing
+ * everyday memory, search, page, graph and correction tools directly.
+ */
+export const CORE_PROFILE: Readonly<RegistrationProfile> = Object.freeze({ surface: 'core', advertise: null });
+
 /** Every operation, listed in full (`serve --surface full`). */
 export const FULL_PROFILE: Readonly<RegistrationProfile> = Object.freeze({ surface: 'full', advertise: null });
 
 /**
- * The default each harness ships with. Codex registers full (decision I1,
- * 2026-11-24): on harness-evals#609 Codex called request_tools and then
- * never called the tool it unlocked, because it does not reload its tool list,
- * so the starter registration got 12/64 right calls against 62/64 on full, at
- * about the same cost per request. Every other harness keeps starter.
+ * The default each harness ships with. Codex registers core: Codex does not
+ * reload its tool list after `request_tools`, while full (~200 tools) costs
+ * ~40K+ tokens per turn; core lists the 25 memory tools directly under 5K
+ * tokens. Every other harness keeps starter listing the verbs.
  */
-const SHIPPED_DEFAULT: Readonly<Partial<Record<RegistrationHarness, 'full' | 'starter'>>> = { codex: 'full' };
+const SHIPPED_DEFAULT: Readonly<Partial<Record<RegistrationHarness, 'core' | 'starter' | 'full'>>> = { codex: 'core' };
 
 /** The harnesses whose default a config key can turn (`defaultSurfaceKey`): the ones gbrain setup writes an entry for. */
 export const DEFAULT_SURFACE_HARNESSES = ['claude-code', 'codex', 'hermes'] as const;
@@ -55,10 +62,10 @@ export type DefaultSurfaceHarness = typeof DEFAULT_SURFACE_HARNESSES[number];
 
 /**
  * The file-plane activation and rollback knob for one harness's default:
- * `gbrain config set mcp.default_surface_codex starter` turns Codex back to
- * the starter profile, `... full` turns a harness to full, `config unset`
- * returns to the shipped default. Setup reads it on every run, so a re-run
- * moves default-origin entries to it without a release.
+ * `gbrain config set mcp.default_surface_codex full|starter|core` overrides
+ * Codex's default, and `config unset` returns to the shipped default. Setup
+ * reads it on every run, so a re-run moves default-origin entries to it without
+ * a release.
  */
 export function defaultSurfaceKey(harness: DefaultSurfaceHarness): string {
   return `mcp.default_surface_${harness.replace('-', '_')}`;
@@ -71,16 +78,21 @@ export function isDefaultSurfaceKey(key: string): boolean {
 /**
  * The profile a new registration for `harness` gets when the user chose no
  * surface: the harness's knob (file plane `mcp.default_surface_<harness>`,
- * `full` or `starter`), else its shipped default. Every writer and printed
- * registration line reads this one function: setup, the bootstrap harness
- * lane, init's readiness line and the Hermes writer.
+ * `core`, `starter` or `full`), else its shipped default. Every writer and
+ * printed registration line reads this one function: setup, the bootstrap
+ * harness lane, init's readiness line and the Hermes writer.
  */
 export function registrationProfile(harness: RegistrationHarness, config?: { mcp?: object } | null): RegistrationProfile {
   const knob = (DEFAULT_SURFACE_HARNESSES as readonly string[]).includes(harness)
     ? (config?.mcp as Record<string, unknown> | undefined)?.[defaultSurfaceKey(harness as DefaultSurfaceHarness).slice('mcp.'.length)]
     : undefined;
-  const choice = knob === 'full' || knob === 'starter' ? knob : sessionWidenOff((config?.mcp as Record<string, unknown> | undefined)?.allow_session_widen) ? 'starter' : SHIPPED_DEFAULT[harness] ?? 'starter';
-  return { ...(choice === 'full' ? FULL_PROFILE : STARTER_PROFILE) };
+  const shipped = SHIPPED_DEFAULT[harness] ?? 'starter';
+  const choice = knob === 'core' || knob === 'starter' || knob === 'full'
+    ? knob
+    : shipped === 'full' && sessionWidenOff((config?.mcp as Record<string, unknown> | undefined)?.allow_session_widen)
+      ? 'starter'
+      : shipped;
+  return { ...(choice === 'full' ? FULL_PROFILE : choice === 'core' ? CORE_PROFILE : STARTER_PROFILE) };
 }
 
 /** Whether an `mcp.allow_session_widen` value turns session widening off: the one check `gbrain serve` and setup share. */
@@ -106,12 +118,12 @@ export function profileFlags(p: RegistrationProfile): string[] {
  */
 export const PLUGIN_SURFACE: McpSurface = 'full';
 
-/** A registration command's surface value (`verbs`, `starter` or `full`). */
+/** A registration command's surface value (`verbs`, `core`, `starter` or `full`). */
 export function isRegistrationSurface(v: unknown): v is McpSurface {
-  return v === 'verbs' || v === 'starter' || v === 'full';
+  return v === 'verbs' || v === 'core' || v === 'starter' || v === 'full';
 }
 
-const SURFACE_ORDER: readonly McpSurface[] = ['verbs', 'starter', 'full'];
+const SURFACE_ORDER: readonly McpSurface[] = ['verbs', 'core', 'starter', 'full'];
 
 /**
  * `<bin> serve --surface <surface> [--advertise <advertise>]`. `null` renders
@@ -139,7 +151,7 @@ export function registrationAdvertise(opts: { userChoseSurface: boolean; prior?:
 
 /** An existing registration's `--advertise` value, `null` when it lists everything it serves. */
 export function registeredAdvertise(text: string): McpSurface | null {
-  const m = /--advertise[\s=]+["']?(verbs|starter|full)\b/.exec(text);
+  const m = /--advertise[\s=]+["']?(verbs|core|starter|full)\b/.exec(text);
   return m ? m[1] as McpSurface : null;
 }
 
@@ -149,7 +161,7 @@ export function registeredAdvertise(text: string): McpSurface | null {
  * a bare `serve`, `undefined` when no serve command is visible.
  */
 export function registeredSurface(text: string): McpSurface | null | undefined {
-  const pinned = /--surface[\s=]+["']?(verbs|starter|full)\b/.exec(text);
+  const pinned = /--surface[\s=]+["']?(verbs|core|starter|full)\b/.exec(text);
   if (pinned) return pinned[1] as McpSurface;
   return /\bserve\b/.test(text) ? null : undefined;
 }

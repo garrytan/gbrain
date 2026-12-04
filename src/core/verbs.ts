@@ -30,6 +30,7 @@ import type { Operation } from './operations.ts';
 import { WRITE_RECEIPT_SCHEMA, WRITE_REQUEST_PARAM, AGENT_CONTENT_PARAMS, CONTENT_ORIGIN_PARAM } from './persistence/params.ts';
 import { WRITE_ERROR_CODES } from './persistence/types.ts';
 import { isStrictIsoDateTime } from './utils.ts';
+import { ENTITY_INCLUDE_META_PARAM, includeFullMeta, leanEntityCard } from './lean-meta.ts';
 
 /** Frozen protocol version for the MEMORY_VERBS v1 verb set. Single source of truth. */
 export const MEMORY_VERBS_VERSION = 1;
@@ -84,7 +85,7 @@ const remember: Operation = {
     },
     ttl: {
       type: 'string',
-      description: '"30d", "12h", ISO; omit = never.',
+      description: '"30d", "12h", ISO; omit=never.',
     },
     valid_from: {
       type: 'string',
@@ -106,7 +107,7 @@ const remember: Operation = {
     },
     share: {
       type: 'boolean',
-      description: 'Members save privately, owner shared; true: all source readers recall it. Not for facts about a person.',
+      description: 'Members private, owner shared; true shares to source. Not for facts about a person.',
     },
     visibility: {
       type: 'string',
@@ -124,7 +125,7 @@ const remember: Operation = {
   mutating: true,
   scope: 'write',
   verb: true,
-  annotations: { title: 'remember (memory write)', idempotentHint: true },
+  annotations: { title: 'remember (memory write)', destructiveHint: true, idempotentHint: true },
   handler: async (ctx, p) => {
     const [{ verbError }, { parseTtlParam }] = await Promise.all([import('./ops/contract.ts'), import('./ops/facts.ts')]);
     if (p.items !== undefined) {
@@ -266,10 +267,11 @@ const entity: Operation = {
   mutating: false,
   idempotent: true,
   outputRedaction: 'retrieval',
-  description: 'Person/company/account card, zero LLM. Previews are not evidence: fetch the page before stating status or dates. Miss: found:false with near matches (create_safety). Facts: recall.',
+  description: 'Entity card, zero LLM. Fetch page before stating status/dates. Miss: found:false with near matches (create_safety). Facts: recall.',
   params: {
     name: { type: 'string', description: 'Name, alias or slug.' },
-    names: { type: 'array', items: { type: 'string' }, description: 'Or up to 50 names/codes at once: compact rows.' },
+    names: { type: 'array', items: { type: 'string' }, description: 'Up to 50 names/codes: compact rows.' },
+    include_meta: ENTITY_INCLUDE_META_PARAM,
     source_id: { type: 'string', description: 'Read only this source. Default: your source first, then every source you can read.', fullSurfaceOnly: true },
     prefer_source_id: { type: 'string', description: 'Source to try first (thin clients send .gbrain-source here); never narrows.', fullSurfaceOnly: true },
     variants: { type: 'boolean', description: 'false: exact names only. Default true: with no exact match, one unambiguous name variant (card.match says which).', fullSurfaceOnly: true },
@@ -295,7 +297,7 @@ const entity: Operation = {
           `Pass either name: "Alice Example" for one full card, or names: ["Alice Example", "WGCO"] (up to ${ENTITY_NAMES_MAX}) for compact rows.`);
       }
       const t0 = Date.now();
-      const { degraded, ...out } = await lookupEntityNames(ctx.engine, walk.home, names, { remote: ctx.remote !== false, sources: walk.sources, surfaceCeiling: ctx.surfaceCeiling, variants: p.variants !== false,
+      const { degraded, ...out } = await lookupEntityNames(ctx.engine, walk.home, names, { remote: ctx.remote !== false, sources: walk.sources, pinnedSource: typeof p.source_id === 'string' && p.source_id.trim() !== '', surfaceCeiling: ctx.surfaceCeiling, variants: p.variants !== false,
         emitNotice: n => ctx.emitNotice?.(n) });
       // A failed lookup read is marked degraded (the shape search uses), never left as a clean found:false row.
       if (degraded?.length) ctx.emitResponseMeta?.('retrieval', { degraded });
@@ -333,13 +335,17 @@ const entity: Operation = {
       const { siblingsCappedNotice } = await import('./verbs/entity-card-identity.ts');
       ctx.emitNotice?.(siblingsCappedNotice(result.card.entity.slug));
     }
+    const fullMeta = includeFullMeta(ctx, p);
+    const card = result.card ? (fullMeta ? result.card : leanEntityCard(result.card)) : undefined;
+    const missCoverage = !result.card && result.coverage && (fullMeta || result.coverage.state !== 'complete' || result.coverage.degraded === true)
+      ? result.coverage : undefined;
     return {
       protocol_version: MEMORY_VERBS_VERSION,
       found: result.found,
       latency_ms: Date.now() - t0,
-      ...(result.card ? { card: result.card } : {}),
+      ...(card ? { card } : {}),
       ...(result.suggestions !== undefined ? { suggestions: result.suggestions } : {}),
-      ...(!result.card && result.coverage ? { coverage: result.coverage } : {}),
+      ...(missCoverage ? { coverage: missCoverage } : {}),
       ...(result.text_mentions ? { text_mentions: result.text_mentions } : {}),
       ...(result.ambiguous ? { ambiguous: true } : {}),
     };
@@ -501,11 +507,12 @@ const forget: Operation = {
   name: 'forget',
   idempotent: true,
   outputRedaction: 'no_stored_text',
-  description: 'Expire a remembered fact by its fact_id (never a page slug). Idempotent; the audit trail is kept.',
+  description: 'Expire a fact by fact_id (not slug). Idempotent; audit kept.',
   params: {
     request_id: WRITE_REQUEST_PARAM,
-    id: { type: 'string', required: true, description: 'fact_id from remember or recall.' },
-    reason: { type: 'string', description: 'Audit note (default "forgotten").' },
+    fact_id: { type: 'string', description: 'From remember/recall.' },
+    id: { type: 'string', description: 'fact_id alias.' },
+    reason: { type: 'string', description: 'Audit note.' },
     semantic_review: { type: 'boolean', description: 'false: skip overnight rewording review.', fullSurfaceOnly: true },
   },
   mutating: true,
@@ -514,12 +521,34 @@ const forget: Operation = {
   annotations: { title: 'forget (expire a fact)', destructiveHint: true, idempotentHint: true },
   handler: async (ctx, p) => {
     const { verbError } = await import('./ops/contract.ts');
-    const rawId = typeof p.id === 'string' ? p.id.trim() : typeof p.id === 'number' ? String(p.id) : '';
+    const toId = (key: 'fact_id' | 'id', v: unknown) => {
+      if (v === undefined || v === null) return '';
+      if (typeof v === 'string') return v.trim();
+      if (typeof v === 'number' && Number.isFinite(v)) return String(v);
+      throw verbError('invalid_params', `Parameter "${key}" must be a string.`, 'Pass `fact_id` (or legacy `id`) as a string from remember or recall.');
+    };
+    const rawFactId = toId('fact_id', p.fact_id);
+    const rawAliasId = toId('id', p.id);
+    if (rawFactId && rawAliasId && rawFactId !== rawAliasId) {
+      throw verbError(
+        'invalid_params',
+        'Conflicting fact_id and id parameters.',
+        'Pass `fact_id` or `id` (or identical values for both) — never two different fact ids.',
+      );
+    }
+    const rawId = rawFactId || rawAliasId;
+    if (!rawId) {
+      throw verbError(
+        'invalid_params',
+        'Missing required parameter: fact_id (or id).',
+        'Pass `fact_id` (or legacy `id`) as a string from remember or recall. Example: forget {"fact_id": "42"}.',
+      );
+    }
     const numericId = Number(rawId);
-    if (!rawId || !Number.isInteger(numericId) || numericId <= 0) {
+    if (!Number.isSafeInteger(numericId) || numericId <= 0) {
       throw verbError(
         'not_found',
-        `No fact with id "${String(p.id)}".`,
+        `No fact with id "${rawId}".`,
         'Pass the opaque string id returned by remember or recall (facts[].fact_id) — page slugs are not fact ids.',
       );
     }
@@ -529,9 +558,10 @@ const forget: Operation = {
       return { dry_run: true, action: 'forget', id: rawId, protocol_version: MEMORY_VERBS_VERSION };
     }
 
+    const { fact_id: _factId, ...rest } = p;
     const { submitForgetMutation } = await import('./persistence/memory-mutations.ts');
     const { runMemoryWrite } = await import('./persistence/verb-errors.ts');
-    const out = await runMemoryWrite(() => submitForgetMutation(ctx, 'forget', { ...p, id: rawId, ...(reason ? { reason } : {}) }));
+    const out = await runMemoryWrite(() => submitForgetMutation(ctx, 'forget', { ...rest, id: rawId, ...(reason ? { reason } : {}) }));
     recordFunnelEvent('withdrawal');
     return out;
   },

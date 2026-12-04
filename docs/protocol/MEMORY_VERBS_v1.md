@@ -87,23 +87,18 @@ plus `request_tools`, which describes the rest; all of `--surface` stays callabl
 
 **Surface modes:** `--surface verbs` exposes EXACTLY the seven verbs —
 advertised list AND dispatch are filtered fail-closed (a hidden op returns
-`unknown_tool` even when called by name). `--surface starter` exposes the
-49-op daily-driver set (`STARTER_OPS` in `src/mcp/surface.ts`): the seven
-verbs plus the daily brain-tool slice, the agent lane, `whoami`, `capture`, and the
-`request_tools` discovery meta-op (re-derivable from production usage via
-`scripts/derive-starter-ops.ts`). Monotonic by construction: verbs ⊆ starter ⊆ full
-(pinned by test) — starter extends the ladder ABOVE verbs and never changes
-verb semantics. `--surface full` (the default for a bare `serve`) exposes
-every operation, verbs included. Every stdio registration gbrain writes
-(`gbrain init`'s quickstart, readiness, `gbrain bootstrap hooks`, the plugins)
-pins `full`, callable and advertised: in the held-out agent benchmark, listing
-only `starter` or `verbs` lowered task success and saved no tokens. A harness
-that caps its tool count can register `--surface starter` or `--surface verbs`.
+`unknown_tool` even when called by name). `--surface core` adds the pure-memory
+graph and write tools (25 ops). `--surface starter` exposes the 35-op
+daily-driver memory set (`STARTER_OPS` in `src/mcp/surface.ts`): `core` plus
+the daily read/graph/write-receipt slice, the agent lane, `whoami`, `capture`,
+and `request_tools`. Household, action-policy/ledger, and skill-management tools
+live in opt-in packs loaded on demand via `request_tools {"pack":"household"|"action-policy"|"skills"}`.
+Monotonic by construction: `verbs ⊂ core ⊂ starter ⊂ full` (pinned by test).
+`--surface full` (default for bare `serve`) exposes every operation.
 Persist a default for bare `serve` with `gbrain config set mcp_surface verbs`.
-On stdio, `GBRAIN_SURFACE` in the server's env overrides `--surface` (a
-`.env` file in the working directory cannot set it); a
-session widens itself with `request_tools {"surface":"full"}` (see
-`docs/operations/mcp-surface-runbook.md`).
+On stdio, `GBRAIN_SURFACE` in the server's env overrides `--surface` (a `.env`
+file in cwd cannot set it); a session loads packs or widens with `request_tools`
+(see `docs/operations/mcp-surface-runbook.md`).
 
 **Ceiling semantics (OAuth HTTP transport):** the server-resolved surface
 is a CEILING, not the final answer. Each request resolves
@@ -556,7 +551,8 @@ threads: call `entity` with `name` for the full card.
 
 Every found row and each of its `siblings` carries `referenced_by_count` (the
 full card's count, every link source) and a row-level `next`, `{ tool: "entity",
-arguments: { name: <slug> } }`, the call that returns that page's full card,
+arguments: { name: <slug>, include_meta: true } }` on remote MCP (without
+`include_meta` locally), the call that returns that page's full card,
 under `entity.names_references` (default on; `false` drops both). When
 `entity.record_types` names page types (empty by default, so records are off),
 each found row and sibling also carries `records[]` (below). The found page and
@@ -621,7 +617,7 @@ record view, below):
 
 - `referenced_by_count` — distinct pages with any inbound link to the entity,
   every link source included (`backlink_count` keeps excluding mentions).
-- `referenced_by[]` — those pages grouped by pack-canonical type:
+- `referenced_by[]` (omitted by default on lean remote MCP; pass `include_meta: true`, and likewise for complete non-degraded `coverage`, `aka_sources`, `alias_guidance`, `identity_excerpt`, and edge `context`) — those pages grouped by pack-canonical type:
   `{ canonical_type, total, rows[], next? }`, groups ordered by their newest
   row. Each row: `{ slug, title, type, canonical_type, date, date_source,
   preview }`; `date` is `COALESCE(effective_date, updated_at)`, rows newest
@@ -633,7 +629,7 @@ record view, below):
   `requires_surface: "starter"`.
 - `coverage` — `{ state, pending_pages, last_pass_at, degraded? }` with
   `state` one of `complete`, `pending`, `disabled`, `type_not_linkable`,
-  `failed`. A miss carries `coverage` at the top level. Any state but
+  `failed`. A miss carries `coverage` at the top level (degraded/incomplete by default on lean remote MCP; pass `include_meta: true` for complete). Any state but
   `complete` sets `degraded: true` and adds a `[gbrain notice mention_index]`
   block. Coverage means recognized names within the caller's source.
 - `open_threads` (best-effort in v1): active commitment-kind facts + timeline
@@ -674,7 +670,7 @@ the full surface does, and every surface accepts them.
 Every card carries `card.entity.source_id`, every `names` row `source_id`,
 and each suggestion its `source_id`: `(source_id, slug)` is the entity's
 identity, and two pages sharing a slug in two sources are two entities. A
-row's `next` names `source_id` when the page is outside the home source.
+row's `next` names `source_id` when `source_id` was pinned or the page is outside the home source.
 
 #### entity open_threads loop backing (additive)
 
@@ -807,9 +803,9 @@ on. Callers that cannot rate see no new fields. Pass the id to the `rate_answer`
 operation to rate how useful the answer's evidence was; see
 [retrieval feedback](../guides/retrieval-feedback.md).
 
-### forget(id, reason?, request_id?) — write
+### forget(fact_id | id, reason?, request_id?) — write
 
-Expire a fact by its opaque string id (from `remember` or
+Expire a fact by its opaque string `fact_id` (alias `id`, from `remember` or
 `recall.facts[].fact_id` — never a page slug). Idempotent: re-forgetting an
 already-expired fact returns `expired: false` (success); unknown id ⇒
 `not_found`. Facts are expired with an audit trail, never deleted.
@@ -1021,7 +1017,7 @@ entities — entity cards + open threads + hot facts. Built for **session
 boundaries**: call it at session start and right after compaction. Never
 calls an LLM.
 
-`entities` is comma-separated, capped at 8 (the response echoes the capped list). `budget_tokens` packs
+`entities` accepts a string array or comma-separated string, capped at 8 (the response echoes the capped list). `budget_tokens` packs
 server-side (cards first, then facts; each item costs its rendered line after the
 envelope and headers are reserved, so `text` fits) and reports `budget_used`
 (tokens of `text`) + `dropped_count`. `since` filters

@@ -36,6 +36,8 @@ import { pageLeadSource, projectedLead } from '../page-window/bounded-lead.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { type IdentityTierOpts, isExcludedIdentity } from './alias-hop.ts';
 import { isPrivatePageForCaller } from './private-visibility.ts';
+import { sameImportedFile } from '../duplicate-import-check.ts';
+import { isPageHiddenByRederive } from '../eligibility/sql.ts';
 
 export type CollapseReason = 'twin' | 'redirect' | 'family';
 export interface CollapsedRef { slug: string; source_id?: string; reason: CollapseReason }
@@ -54,7 +56,7 @@ const DATED_SOURCES = new Set(['date', 'published', 'filename', 'event_date']);
 const FAMILY_HEAD = 40;
 const INJECTED_LEAD_CHARS = 1500;
 /** Share of the shorter body's words the other must contain: twins are copies, a summary keeps fewer. */
-const TWIN_OVERLAP = 0.5;
+export const TWIN_OVERLAP = 0.5;
 const FAMILY_OVERLAP = 0.4;
 const STOPWORDS = new Set(['the', 'and', 'for', 'that', 'with', 'this', 'from', 'are', 'was', 'were', 'has', 'have', 'had', 'but', 'not', 'you', 'our', 'their', 'its', 'into', 'about', 'will', 'can', 'all', 'any', 'one', 'they', 'them', 'his', 'her', 'she', 'him', 'who', 'what', 'when', 'which', 'also', 'than', 'then', 'there', 'these', 'those', 'been', 'more', 'most', 'some', 'such', 'only', 'other', 'over', 'each']);
 
@@ -72,14 +74,14 @@ export function redirectTargetSlug(value: string): string | null {
   return v && !/^[a-z]+:\/\//i.test(v) ? v : null;
 }
 
-function wordSet(text: string | null): Set<string> | null {
+export function wordSet(text: string | null): Set<string> | null {
   if (!text) return null;
   const words = new Set((text.toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) ?? []).filter(w => !STOPWORDS.has(w)));
   return words.size >= 5 ? words : null;
 }
 
 /** Share of the smaller word set found in the larger; 0 when either body is too short to say. */
-function overlap(a: Set<string> | null | undefined, b: Set<string> | null | undefined): number {
+export function overlap(a: Set<string> | null | undefined, b: Set<string> | null | undefined): number {
   if (!a || !b) return 0;
   const [small, large] = a.size <= b.size ? [a, b] : [b, a];
   let shared = 0;
@@ -117,6 +119,13 @@ class Groups {
     const [keep, fold] = this.order.get(ra)! <= this.order.get(rb)! ? [ra, rb] : [rb, ra];
     this.parent.set(fold, keep);
     this.reason.set(fold, reason);
+  }
+  /** Join two pages with an explicit winning representative root. */
+  joinWithWinner(winner: string, loser: string, reason: CollapseReason): void {
+    const [rw, rl] = [this.find(winner), this.find(loser)];
+    if (rw === rl) return;
+    this.parent.set(rl, rw);
+    this.reason.set(rl, reason);
   }
   reasonOf(k: string): CollapseReason | undefined { return this.reason.get(k); }
 }
@@ -191,7 +200,7 @@ async function readTarget(engine: BrainEngine, sourceId: string, slug: string, s
   if (opts.sourceId && opts.sourceId !== sourceId) return null;
   try {
     const page = await engine.getPage(slug, { sourceId, excludePrivate: opts.excludePrivate });
-    if (!page || (opts.excludePrivate && isPrivatePageForCaller(page))) return null;
+    if (!page || (opts.excludePrivate && isPrivatePageForCaller(page)) || await isPageHiddenByRederive(engine, page)) return null;
     const lead = await projectedLead(engine, { slug: page.slug, source_id: page.source_id ?? sourceId, compiled_truth: await pageLeadSource(engine, page) });
     if (!lead.trim()) return null;
     return {
@@ -210,10 +219,48 @@ async function readTarget(engine: BrainEngine, sourceId: string, slug: string, s
  * order, and a redirect target takes its stub's slot when the stub ranked
  * higher. Returns a new array; rows that gain `collapsed` or `redirect_to` are copies.
  */
+interface TwinMeta {
+  id: number;
+  source_id: string;
+  updated_at: Date | string | null;
+  source_path: string | null;
+  source_uri: string | null;
+  local_path: string | null;
+  last_sync_at: Date | string | null;
+  last_commit: string | null;
+}
+
+const twinTs = (v: Date | string | null | undefined): number => {
+  if (!v) return 0;
+  if (v instanceof Date) return Number.isFinite(v.getTime()) ? v.getTime() : 0;
+  const n = Date.parse(String(v));
+  return Number.isFinite(n) ? n : 0;
+};
+
+const isTwinSynced = (m: TwinMeta | undefined): boolean => m != null && (m.last_sync_at != null || m.last_commit != null);
+
+async function readTwinMeta(engine: BrainEngine, ids: number[]): Promise<Map<number, TwinMeta>> {
+  const out = new Map<number, TwinMeta>();
+  if (ids.length === 0 || typeof engine.executeRaw !== 'function') return out;
+  try {
+    const rows = await engine.executeRaw<TwinMeta>(
+      `SELECT p.id, p.source_id, p.updated_at, p.source_path, p.source_uri, s.local_path, s.last_sync_at, s.last_commit
+         FROM pages p
+         LEFT JOIN sources s ON s.id = p.source_id
+        WHERE p.id = ANY($1::int[])`,
+      [ids],
+    );
+    for (const r of rows) out.set(Number(r.id), { ...r, id: Number(r.id) });
+  } catch (err) { // silent-read-ok: stub engines without sources table keep existing rank order
+    rethrowCapabilityRefusal(err);
+  }
+  return out;
+}
+
 export async function collapseResults(
   engine: BrainEngine,
   results: SearchResult[],
-  opts: IdentityTierOpts & { onDecision?: (d: CollapseDecision) => void; facts?: Map<number, PageFacts>; prefetched?: Promise<Map<number, PageFacts> | null> } = {},
+  opts: IdentityTierOpts & { onDecision?: (d: CollapseDecision) => void; facts?: Map<number, PageFacts>; prefetched?: Promise<Map<number, PageFacts> | null>; skipRedirectReads?: boolean } = {},
 ): Promise<SearchResult[]> {
   if (results.length === 0) return results;
   const pages = new Map<string, SearchResult[]>();
@@ -249,14 +296,16 @@ export async function collapseResults(
     if (target && target !== r.slug) targets.set(k, target);
   }
   const injected = new Map<string, SearchResult>();
-  for (const [stubKey, target] of targets) {
-    const stub = pages.get(stubKey)![0];
-    const targetKey = pageKey({ source_id: stub.source_id, slug: target });
-    if (pages.has(targetKey) || injected.has(targetKey)) continue;
-    const row = await readTarget(engine, stub.source_id ?? 'default', target, stub.score, opts);
-    if (row) { injected.set(targetKey, row); decision.redirect_reads++; }
+  if (!opts.skipRedirectReads) {
+    for (const [stubKey, target] of targets) {
+      const stub = pages.get(stubKey)![0];
+      const targetKey = pageKey({ source_id: stub.source_id, slug: target });
+      if (pages.has(targetKey) || injected.has(targetKey)) continue;
+      const row = await readTarget(engine, stub.source_id ?? 'default', target, stub.score, opts);
+      if (row) { injected.set(targetKey, row); decision.redirect_reads++; }
+    }
+    for (const [targetKey, row] of injected) { pages.set(targetKey, [row]); order.set(targetKey, Number.MAX_SAFE_INTEGER - order.size); }
   }
-  for (const [targetKey, row] of injected) { pages.set(targetKey, [row]); order.set(targetKey, Number.MAX_SAFE_INTEGER - order.size); }
 
   const sameBody = (a: SearchResult, b: SearchResult) => { const h = facts.get(a.page_id)?.body; return !!h && h === facts.get(b.page_id)?.body; };
   const copies = (a: SearchResult, b: SearchResult, min: number) => sameBody(a, b) || overlap(facts.get(a.page_id)?.words, facts.get(b.page_id)?.words) >= min;
@@ -272,11 +321,50 @@ export async function collapseResults(
     groups.join(targetKey, stubKey, 'redirect');
   }
 
+  const duplicateSlugIds = [...pages.keys()]
+    .filter(k => !redirectStubs.has(k) && (slugCount.get(pages.get(k)![0].slug) ?? 0) > 1)
+    .map(idOf)
+    .filter(valid);
+  const twinMeta = duplicateSlugIds.length > 0 ? await readTwinMeta(engine, duplicateSlugIds) : new Map<number, TwinMeta>();
+  const preferSecondTwin = (a: SearchResult, b: SearchResult): boolean => {
+    const ma = twinMeta.get(a.page_id);
+    const mb = twinMeta.get(b.page_id);
+    const sa = isTwinSynced(ma);
+    const sb = isTwinSynced(mb);
+    if (sa !== sb) {
+      const ta = twinTs(ma?.updated_at);
+      const tb = twinTs(mb?.updated_at);
+      if (tb > ta) return true;
+      if (ta > tb) return false;
+      return sb;
+    }
+    if (sa && sb && Math.abs((a.score ?? 0) - (b.score ?? 0)) <= 1e-6 && !sameBody(a, b) && ma?.updated_at && mb?.updated_at) {
+      if (twinTs(mb.updated_at) > twinTs(ma.updated_at)) return true;
+      if (twinTs(ma.updated_at) > twinTs(mb.updated_at)) return false;
+    }
+    return false;
+  };
+
   const bySlug = new Map<string, string>();
   for (const [k, rows] of pages) {
     if (redirectStubs.has(k)) continue;
     const twin = bySlug.get(rows[0].slug);
-    if (twin && copies(pages.get(twin)![0], rows[0], TWIN_OVERLAP)) groups.join(twin, k, 'twin'); else if (!twin) bySlug.set(rows[0].slug, k);
+    if (!twin) { bySlug.set(rows[0].slug, k); continue; }
+    const a = pages.get(twin)![0];
+    const b = rows[0];
+    const ma = twinMeta.get(a.page_id);
+    const mb = twinMeta.get(b.page_id);
+    const importedPair =
+      (!isTwinSynced(ma) && isTwinSynced(mb) && sameImportedFile(ma?.source_uri, mb?.local_path, mb?.source_path)) ||
+      (!isTwinSynced(mb) && isTwinSynced(ma) && sameImportedFile(mb?.source_uri, ma?.local_path, ma?.source_path));
+    if (!copies(a, b, TWIN_OVERLAP) && !importedPair) continue;
+    if (preferSecondTwin(a, b)) {
+      order.set(k, Math.min(order.get(k)!, order.get(twin)! - 0.5));
+      groups.joinWithWinner(k, twin, 'twin');
+      bySlug.set(rows[0].slug, k);
+    } else {
+      groups.join(twin, k, 'twin');
+    }
   }
   const family = head.filter(k => !redirectStubs.has(k));
   for (let i = 0; i < family.length; i++) {
@@ -314,10 +402,14 @@ export async function collapseResults(
     const k = pageKey(r);
     const root = groups.find(k);
     if (root !== k) {
-      // A redirect stub's slot goes to its target when the stub ranked higher.
+      // A redirect target or preferred fresher twin takes the higher-ranked slot.
       const lead = pages.get(root)![0];
-      if (groups.reasonOf(k) === 'redirect' && !moved.has(lead) && !out.some(o => pageKey(o) === root)) {
-        out.push(mark(lead, root));
+      const reason = groups.reasonOf(k);
+      if ((reason === 'redirect' || reason === 'twin') && !moved.has(lead) && !out.some(o => pageKey(o) === root)) {
+        const promoted = reason === 'twin' && r.score > lead.score
+          ? { ...lead, score: r.score, ...(lead.fused_score === undefined ? { fused_score: lead.score } : {}) }
+          : lead;
+        out.push(mark(promoted, root));
         moved.add(lead);
       }
       continue;

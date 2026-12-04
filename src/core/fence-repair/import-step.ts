@@ -11,7 +11,7 @@
  * number is never reused and a stored row keeps its number.
  */
 import type { BrainEngine } from '../engine.ts';
-import { parseFactsFenceFor } from '../facts-fence.ts';
+import { parseAllFactsFencesFor } from '../facts-fence.ts';
 import { parseTakesFence } from '../takes-fence.ts';
 import { screenFenceCtx, type ContentRefusal, type FenceScreen, type ImportScreenResult } from '../import-screen.ts';
 import type { ParsedMarkdown, ParseOpts } from '../markdown.ts';
@@ -27,7 +27,7 @@ import type { FenceCtx, FenceFix, FenceKind, FencePage, StoredRowMap } from './t
 export function hiddenFenceRows(existing: FencePage): Set<number> {
   const rows = new Set<number>();
   for (const text of [existing.compiled_truth ?? '', existing.timeline ?? '']) {
-    for (const fact of parseFactsFenceFor(text, existing).facts) if (fact.visibility !== 'world') rows.add(fact.rowNum);
+    for (const fact of parseAllFactsFencesFor(text, existing).facts) if (fact.visibility !== 'world') rows.add(fact.rowNum);
     for (const take of parseTakesFence(text).takes) rows.add(take.rowNum);
   }
   return rows;

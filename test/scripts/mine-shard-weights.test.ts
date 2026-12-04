@@ -680,16 +680,32 @@ describe('medianWeights', () => {
   });
 });
 
-describe('committed shard weights', () => {
-  it.each([
-    ['scripts/test-weights.json', 'scripts/test-weights.metadata.json', 'unit', 'milliseconds'],
-    ['scripts/serial-weights.json', 'scripts/serial-weights.metadata.json', 'serial', 'seconds'],
-    ['scripts/e2e-weights.json', 'scripts/e2e-weights.metadata.json', 'e2e', 'milliseconds'],
-  ])('%s matches the metadata the miner wrote beside it', (weightsPath, metadataPath, lane, unit) => {
-    const root = join(import.meta.dir, '..', '..');
-    const weights = JSON.parse(readFileSync(join(root, weightsPath), 'utf8')) as Record<string, number>;
-    const metadata = JSON.parse(readFileSync(join(root, metadataPath), 'utf8'));
-    expect(metadata).toMatchObject({ lane, unit, totalFiles: Object.keys(weights).length });
-    expect(metadata.runs?.length ?? 1).toBe(metadata.commits?.length ?? 1);
+describe('default shard weight output path', () => {
+  it('writes mined weights under .context/shard-weights/ (gitignored) instead of scripts/', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-mine-default-out-'));
+    try {
+      const env = trackedCheckout(dir, ['test/alpha.test.ts']);
+      const root = env.GBRAIN_MINE_ROOT!;
+      const logPath = join(dir, 'unit.log');
+      writeFileSync(
+        logPath,
+        'test (1)\tcapture\t2026-05-25T11:26:50.000Z ##[gbrain-capture-start]\n'
+          + 'test (1)\tcapture\t2026-05-25T11:26:50.000Z ::group::test/alpha.test.ts:\n'
+          + 'test (1)\tcapture\t2026-05-25T11:26:51.500Z  0 fail\n'
+          + 'test (1)\tcapture\t2026-05-25T11:26:51.500Z Ran 1 test across 1 file. [1500ms]\n'
+          + 'test (1)\tcapture\t2026-05-25T11:26:51.500Z ##[gbrain-capture-complete] exit=0\n',
+      );
+      const r = spawnSync(process.execPath, [join(import.meta.dir, '../../scripts/mine-shard-weights.ts'), '--lane', 'unit', '--from-file', logPath], {
+        env,
+        encoding: 'utf8',
+      });
+      expect(r.status, r.stderr).toBe(0);
+      const outPath = join(root, '.context/shard-weights/test-weights.json');
+      const metaPath = join(root, '.context/shard-weights/test-weights.metadata.json');
+      expect(JSON.parse(readFileSync(outPath, 'utf8'))).toEqual({ 'test/alpha.test.ts': 1500 });
+      expect(JSON.parse(readFileSync(metaPath, 'utf8'))).toMatchObject({ lane: 'unit', unit: 'milliseconds', totalFiles: 1 });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

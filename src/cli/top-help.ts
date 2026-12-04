@@ -16,6 +16,7 @@ SETUP
   mcp verify --help                 Verify connection, permissions, and memory
   setup claude-code|codex [--dry-run]
                                      Give an agent memory: brain + MCP + hooks, verified (--remove undoes)
+  setup verify [--json]              Verify brain, round-trip, MCP wiring and hook
   init [--pglite|--supabase|--url]   Create brain (PGLite default, no server)
   init --prefer-postgres [--allow-docker]
                                      Postgres-first install ladder (env URL >
@@ -62,7 +63,7 @@ SEARCH
 
 IMPORT/EXPORT
   import <dir> [--no-embed]          Import markdown directory
-  sync [--repo <path>] [flags]       Git-to-brain incremental sync
+  sync [--source <id>] [flags]       Git-to-brain incremental sync
   sync --watch [--interval N]        Continuous sync (loops until stopped)
                                      See also: autopilot --install (continuous daemon).
   sync --all --missing-path skip     Classify sources whose local_path is absent
@@ -228,10 +229,10 @@ ADMIN
   storage status [--repo <path>]     Storage tier status and health
         [--json]                     (git-tracked vs supabase-only)
   serve                              MCP server (stdio)
-    --surface verbs|starter|full     Tool surface: the 7 memory verbs, the ~20-op
-                                     starter set, or every op (default full).
-                                     On --http this is the per-client CEILING.
-    --advertise verbs|starter|full   List only this surface in tools/list (plus
+    --surface verbs|core|starter|full  Tool surface: 7 memory verbs, 25-tool core
+                                     memory profile (<5K tokens), starter, or full
+                                     (bare serve defaults to full with a warning).
+    --advertise verbs|core|starter|full  List only this surface in tools/list (plus
                                      request_tools); the rest stays callable.
     --access read-only|full          stdio: list and dispatch only read operations
   serve --http [--port N]            HTTP MCP server with OAuth 2.1

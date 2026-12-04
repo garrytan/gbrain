@@ -361,7 +361,7 @@ export async function runRecall(engine: BrainEngine, args: string[]): Promise<vo
   // MEMORY_VERBS v1 [c4]: the verb params route through the recall OP so the
   // CLI and MCP exercise the same arm (query/budget packing/superset envelope).
   if (flags.query !== null || flags.budgetTokens !== null || flags.question !== null) {
-    await renderRecallVerbResult(flags, await recallVerbResult(engine, flags, sourceId));
+    await renderRecallVerbResult(flags, await recallVerbResult(engine, flags, sourceId, callerRouting()));
     return;
   }
 
@@ -409,7 +409,7 @@ export async function oneShotRecallResult(engine: BrainEngine, flags: ParsedFlag
   const thinClient = isThinClient(loadConfig());
   const sourceId = resolveSourceIdEngineFree(flags.sourceExplicit ? flags.source : null, routing.cwd, { env: routing.env })
     ?? (thinClient ? undefined : await resolveSourceId(engine, null, routing.cwd, { env: routing.env }));
-  return recallVerbResult(engine, flags, sourceId);
+  return recallVerbResult(engine, flags, sourceId, routing);
 }
 
 /** How a one-shot recall failure is reported (exit code and envelope); rethrows what it does not own. */
@@ -441,16 +441,16 @@ export async function recallVerbForCaller(engine: BrainEngine, args: string[], r
   const flags = parseFlags(args);
   if (!isRecallVerbForm(flags)) return null;
   if (isOneShotRecall(flags)) return oneShotRecallResult(engine, flags, routing);
-  return recallVerbResult(engine, flags, await resolveSourceForRecall(engine, flags.source, false, flags.sourceExplicit, routing));
+  return recallVerbResult(engine, flags, await resolveSourceForRecall(engine, flags.source, false, flags.sourceExplicit, routing), routing);
 }
 
 export type RecallVerbResult = {
-  facts: Array<{ fact_id: string; fact: string; kind: string; entity_slug: string | null; provenance: string; relevance?: number; rank_score?: number; contested?: { fact_id?: string } }>;
+  facts: Array<{ fact_id: string; source_id?: string; fact: string; kind: string; entity_slug: string | null; provenance: string; relevance?: number; rank_score?: number; contested?: { fact_id?: string } }>;
   facts_order?: 'relevance' | 'newest';
   facts_groups?: Array<{ source_id: string; entity_slug: string | null; fact_ids: string[] }>;
   entity_unspecified?: { candidates: Array<{ source_id: string; entity_slug: string }>; suggestion: string };
   facts_degraded?: { reason?: string; unembedded?: number };
-  results?: Array<{ slug: string; title: string | null; evidence: string; chunk: string | null }>;
+  results?: Array<{ slug: string; source_id?: string; title: string | null; evidence: string; chunk: string | null }>;
   search_degraded?: string;
   /** GBRA-200: the degraded stamp (CLI only; MCP carries it as `_meta.degraded`). */
   degraded?: DegradedStamp;
@@ -465,13 +465,20 @@ export type RecallVerbResult = {
  * prints facts + search results with the budget footer. `--json` prints the
  * raw envelope.
  */
-async function recallVerbResult(engine: BrainEngine, flags: ParsedFlags, sourceId?: string): Promise<RecallVerbResult> {
+async function recallVerbResult(engine: BrainEngine, flags: ParsedFlags, sourceId?: string, routing: RecallRouting = callerRouting()): Promise<RecallVerbResult> {
   const { operationsByName } = await import('../core/operations.ts');
   const { degradedStampFor } = await import('../core/degraded-stamp.ts');
   const op = operationsByName['recall'];
   // GBRA-200: the stamp reads the op's retrieval stages and degraded notices.
   let retrieval: Record<string, unknown> | null = null;
   const notices: Notice[] = [];
+  const pinnedByCaller = flags.sourceExplicit || resolveSourceIdEngineFree(null, routing.cwd, { env: routing.env }) !== null;
+  const localFederated = pinnedByCaller
+    ? undefined
+    : await (await import('../core/source-resolver.ts')).localFederatedSourceIds(engine, sourceId ?? 'default', 'seed_default').catch(async err => {
+        (await import('../core/engine-capability-refusal.ts')).rethrowCapabilityRefusal(err);
+        return undefined;
+      });
   const ctx = {
     engine,
     emitResponseMeta: (key: string, value: unknown) => { if (key === 'retrieval' && value && typeof value === 'object') retrieval = value as Record<string, unknown>; },
@@ -485,6 +492,7 @@ async function recallVerbResult(engine: BrainEngine, flags: ParsedFlags, sourceI
     dryRun: false,
     remote: false as const,
     sourceId: sourceId ?? 'default',
+    ...(localFederated ? { localFederatedSourceIds: localFederated } : {}),
   };
   const oneShot = flags.budgetPolicy !== null || flags.question !== null;
   const params = {
@@ -499,7 +507,7 @@ async function recallVerbResult(engine: BrainEngine, flags: ParsedFlags, sourceI
     limit: flags.limit,
     ...(oneShot ? {
       ...(flags.budgetPolicy !== null ? { budget_policy: flags.budgetPolicy } : {}),
-      ...(sourceId !== undefined ? { source_id: sourceId } : {}),
+      ...(pinnedByCaller && sourceId !== undefined ? { source_id: sourceId } : {}),
       ...(flags.sessionId ? { session_id: flags.sessionId } : {}),
       ...(flags.supersessions ? { supersessions: true } : {}),
       ...(flags.pending ? { include_pending: true } : {}),
@@ -508,7 +516,7 @@ async function recallVerbResult(engine: BrainEngine, flags: ParsedFlags, sourceI
   const stamped = (result: RecallVerbResult, stamp: RecallVerbResult['degraded'] | null): RecallVerbResult => (stamp ? { ...result, degraded: stamp } : result);
   if (process.env.GBRAIN_ENFORCED_MEMBER !== undefined) { // GST-2476 G2: read as the enforced member's stdio server would answer
     const { enforcedRead } = await import('../cli/enforced-member.ts');
-    const result = await enforcedRead(engine, 'recall', 'recall', params, { sourceId: ctx.sourceId, config: ctx.config }) as RecallVerbResult;
+    const result = await enforcedRead(engine, 'recall', 'recall', params, { sourceId: ctx.sourceId, ...(localFederated ? { localFederatedSourceIds: localFederated } : {}), config: ctx.config }) as RecallVerbResult;
     return stamped(result, degradedStampFor('recall', result, null, []));
   }
   if (!oneShot || !isThinClient(ctx.config)) {
@@ -549,7 +557,7 @@ export async function renderRecallVerbResult(flags: ParsedFlags, result: RecallV
   if (result.facts.length) {
     lines.push(result.facts_order === 'relevance' ? 'Facts (ranked by relevance to the question):' : 'Facts:');
     const factLine = (f: RecallVerbResult['facts'][number], indent: string) =>
-      `${indent}#${f.fact_id} [${f.kind}]${f.entity_slug ? ` (${f.entity_slug})` : ''} ${f.fact} — ${f.provenance}${typeof f.relevance === 'number' ? ` (relevance ${f.relevance.toFixed(2)})` : ''}${f.contested?.fact_id ? ` (contested by #${f.contested.fact_id})` : ''}`;
+      `${indent}#${f.fact_id} [${f.kind}]${f.source_id ? ` [${f.source_id}]` : ''}${f.entity_slug ? ` (${f.entity_slug})` : ''} ${f.fact} — ${f.provenance}${typeof f.relevance === 'number' ? ` (relevance ${f.relevance.toFixed(2)})` : ''}${f.contested?.fact_id ? ` (contested by #${f.contested.fact_id})` : ''}`;
     const byId = new Map(result.facts.map(f => [f.fact_id, f]));
     if (result.facts_groups?.length) {
       for (const g of result.facts_groups) {
@@ -564,7 +572,7 @@ export async function renderRecallVerbResult(flags: ParsedFlags, result: RecallV
   if (result.results?.length) {
     lines.push('Pages:');
     for (const r of result.results) {
-      lines.push(`  ${r.slug} [${r.evidence}] ${r.title ?? ''}`);
+      lines.push(`  ${r.source_id ? `[${r.source_id}] ` : ''}${r.slug} [${r.evidence}] ${r.title ?? ''}`);
       if (r.chunk) lines.push(`    ${r.chunk.replace(/\s+/g, ' ').slice(0, 160)}`);
     }
   }
@@ -1204,7 +1212,7 @@ function remoteFactToRow(o: Record<string, unknown>): FactRow {
   };
   return {
     id: Number(o.id),
-    source_id: typeof o.source === 'string' ? o.source : 'default',
+    source_id: typeof o.source_id === 'string' ? o.source_id : 'default',
     fact: String(o.fact ?? ''),
     kind: (o.kind as FactKind) ?? 'fact',
     entity_slug: typeof o.entity_slug === 'string' ? o.entity_slug : null,
@@ -1229,6 +1237,7 @@ function remoteFactToRow(o: Record<string, unknown>): FactRow {
 function factRowToJson(r: FactRow): Record<string, unknown> {
   return {
     id: r.id,
+    source_id: r.source_id,
     fact: r.fact,
     kind: r.kind,
     entity_slug: r.entity_slug,
@@ -1351,8 +1360,8 @@ export async function runForget(engine: BrainEngine | (() => Promise<BrainEngine
         process.stdout.write(`Close matches still active: ${similar.candidates.map(c => `#${c.fact_id} (${c.similarity})`).join(', ')}\n`);
       }
       if (similar?.next) {
-        const { agentBlock } = await import('../core/agent-markers.ts');
-        process.stderr.write(agentBlock({ next: similar.next }));
+        const [{ directiveBlock }, { isHumanStderr }] = await Promise.all([import('../core/agent-markers.ts'), import('../core/interaction.ts')]);
+        process.stderr.write(directiveBlock({ next: similar.next }, { human: isHumanStderr() }));
       }
     }
   } catch (error) {
@@ -1406,10 +1415,11 @@ function renderHumanList(rows: FactRow[]): string {
   const parts: string[] = [];
   for (const r of rows) {
     const icon = KIND_ICON[r.kind];
+    const src = r.source_id ? `[${r.source_id}] ` : '';
     const tag = r.entity_slug ? `[${r.entity_slug}] ` : '';
     const conf = effectiveConfidence(r).toFixed(2);
     const expired = r.expired_at ? ' (expired)' : '';
-    parts.push(`${icon} id=${r.id} ${tag}${r.fact} (${r.kind}, conf ${conf})${expired}`);
+    parts.push(`${icon} id=${r.id} ${src}${tag}${r.fact} (${r.kind}, conf ${conf})${expired}`);
   }
   return parts.join('\n') + '\n';
 }

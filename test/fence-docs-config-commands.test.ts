@@ -25,7 +25,7 @@ const ROOT = join(import.meta.dir, '..');
 const MIGRATION_NOTE = 'skills/migrations/v0.60.102.0.md';
 const DOCS = [
   'AGENTS.md', MIGRATION_NOTE, 'docs/guides/fence-format.md', 'docs/guides/write-refusals.md', 'docs/guides/live-sync.md',
-  'docs/guides/troubleshooting.md', 'docs/guides/repair.md', 'docs/operations/spend-controls.md',
+  'docs/guides/troubleshooting.md', 'docs/guides/repair.md', 'docs/reference/repair-runbook.md', 'docs/operations/spend-controls.md',
 ];
 const OPT_OUTS = ['gbrain config set fences.normalize false', 'gbrain config set fences.repair.enabled false', 'gbrain config set fences.repair.llm false'];
 /** The value ends before closing quotes, brackets or the sentence punctuation of the prose (or CLI output line) that prints it. */

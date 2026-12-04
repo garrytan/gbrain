@@ -21,7 +21,7 @@ Vector search alone underdelivers on real personal-knowledge queries. This doc e
 
 ## The benchmark
 
-BrainBench (corpus + harness in the sibling [gbrain-evals](https://github.com/garrytan/gbrain-evals) repo) measures retrieval P@5, R@5, MRR, nDCG@5 on a 240-page Opus-generated rich-prose corpus. (This is the retrieval-ranking benchmark; the in-repo `gbrain eval brainbench` suite — [`docs/eval/BRAINBENCH.md`](../eval/BRAINBENCH.md) — gates the memory behaviors *above* retrieval: unprompted context push, write-back fidelity, cross-session continuity.)
+BrainBench (corpus + harness in the sibling [gbrain-evals](https://github.com/garrytan/gbrain-evals) repo) measures retrieval P@5, R@5, MRR, nDCG@5 on a 240-page Opus-generated rich-prose corpus. (This is the retrieval-ranking benchmark; the in-repo `gbrain eval brainbench` suite — [`internal/docs/eval/BRAINBENCH.md`](../../internal/docs/eval/BRAINBENCH.md) — gates the memory behaviors *above* retrieval: unprompted context push, write-back fidelity, cross-session continuity.)
 
 The [September 9, 2026 refresh](https://github.com/garrytan/gbrain-evals/blob/main/docs/benchmarks/2026-09-09-retrieval-refresh.md) (gbrain v0.48.4.0, three ingestion
 orders, fixed-denominator P@5) measured the 145 relationship questions two ways.
@@ -93,7 +93,7 @@ The defaults fit one vault layout, so each brain can carry its own map: `gbrain 
 A brain organized around *chosen names* (project codenames, place nicknames —
 say a project named "Helios" whose page is also known as "the Sun Room") needs
 more than embedding proximity. Four layers (the failure mode they close is
-written up in [`RETRIEVAL_MAXPOOL_INCIDENT.md`](../incidents/RETRIEVAL_MAXPOOL_INCIDENT.md)):
+written up in [`RETRIEVAL_MAXPOOL_INCIDENT.md`](../../internal/docs/incidents/RETRIEVAL_MAXPOOL_INCIDENT.md)):
 
 - **Per-page max-pool** — `searchVector` (both engines) collapses chunk-grain
   candidates to the best chunk per page (`DISTINCT ON (slug)`) over the full
@@ -654,7 +654,7 @@ gbrain eval --qrels qrels.json --config-a baseline.json --config-b balanced.json
 
 The current measured LongMemEval result (95.53% session-level `recall_all@5` on the release default path, 449/470, and 93.40% with the reranker off, 439/470; cleaned S split, 470 scored questions, k=5, measured 2026-09-06 by the in-repo harness), its per-type table, every measured ranker arm and the judged answer-accuracy row live in [`docs/eval-bench.md`](../eval-bench.md#public-benchmarks-longmemeval).
 
-Methodology + metric glossary in [`docs/eval/SEARCH_MODE_METHODOLOGY.md`](../eval/SEARCH_MODE_METHODOLOGY.md).
+Methodology + metric glossary in [`internal/docs/eval/SEARCH_MODE_METHODOLOGY.md`](../../internal/docs/eval/SEARCH_MODE_METHODOLOGY.md).
 
 ## Restricted salience
 

@@ -71,13 +71,13 @@ export async function runGoogleSetup(args: string[]): Promise<void> {
         process.stdout.write(JSON.stringify({ ok: false, status: 'api_access_blocked', account, api_access: { ...access, fix },
           ...(narrower ? { reachable_services_command: narrower } : {}) }, null, 2) + '\n');
       } else {
-        const { agentBlock } = await import('../core/agent-markers.ts');
+        const [{ directiveBlock }, { isHumanStderr }] = await Promise.all([import('../core/agent-markers.ts'), import('../core/interaction.ts')]);
         process.stderr.write([`Google account ${account} cannot reach every service yet; nothing was registered or synced.`,
           ...access.problems.map((p) => p.code === 'api_not_enabled'
             ? `  - ${p.api_title} (${p.api}) is disabled for Google Cloud project ${p.project ?? 'unknown'}. Enable it: ${p.enable_url}`
             : `  - ${p.service}: access was not granted. Run: gbrain google connect --reauth ${account}`),
           'Then re-run: gbrain google setup', ...(narrower ? [`Or set up only the services it can reach now: ${narrower}`] : [])].join('\n') + '\n'
-          + agentBlock({ why: fix.why, actor: fix.actor, next: fix.next, verify: 'gbrain google status --json' }, { showUser: fix.user_message ?? '' }));
+          + directiveBlock({ why: fix.why, actor: fix.actor, next: fix.next, verify: 'gbrain google status --json' }, { showUser: fix.user_message ?? '', human: isHumanStderr() }));
       }
       setCliExitVerdict(2);
       return;

@@ -2,6 +2,8 @@ import { closeSync, createReadStream, existsSync, lstatSync, openSync, readFileS
 import { createHash } from 'node:crypto';
 import { lstat } from 'node:fs/promises';
 import { basename, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { tagImportOriginUri } from '../duplicate-import-check.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
 import type { Page } from '../types.ts';
@@ -15,7 +17,7 @@ import { OperationError, opError } from '../ops/contract.ts';
 import { contentRefusalError, importSizeLimit, screenImportContent, type ContentRefusal } from '../import-screen.ts';
 import { fenceWhere } from '../fence-repair/refusal.ts';
 import { pageFencesNormalized } from '../fence-repair/report.ts';
-import { isWriteTargetContained } from '../path-confine.ts';
+import { isWriteTargetContained, realpathOrResolve } from '../path-confine.ts';
 import { assertPageRevision } from '../page-state/types.ts';
 import { sealImportedPage, sealPageTextProjection } from '../page-state/projections.ts';
 import { materializedSnapshot, sealSegmentedPage } from './segmented-apply.ts';
@@ -262,12 +264,17 @@ export async function prepareManagedImportMutation(engine: BrainEngine, row: Wri
   const code = isCodeFilePath(p.sourcePath);
   const image = isImageFilePath(p.sourcePath);
   const imageBytes = image ? Buffer.from(content, 'base64') : undefined;
+  const externalOriginUri = realpathOrResolve(p.inputPath) !== realpathOrResolve(path)
+    && (!snapshot?.page.source_uri || snapshot.page.source_uri.startsWith('file:'))
+    ? pathToFileURL(realpathOrResolve(p.inputPath)).href
+    : undefined;
   const result = image
-    ? await importImageFile(engine, p.inputPath, p.sourcePath, { ...source, noEmbed: p.noEmbed, bytes: imageBytes, prepare })
+    ? await importImageFile(engine, p.inputPath, p.sourcePath, tagImportOriginUri({ ...source, noEmbed: p.noEmbed, bytes: imageBytes, prepare }, externalOriginUri))
     : code
-    ? await importCodeFile(engine, p.sourcePath, content, { ...source, noEmbed: true, prepare })
+    ? await importCodeFile(engine, p.sourcePath, content, tagImportOriginUri({ ...source, noEmbed: true, prepare }, externalOriginUri))
     : await importFromContent(engine, row.slug, content, { ...source, noEmbed: true, remote: false, preserveGateMarkers: true, prepare, fences: 'coordinated', boundedChunkWrites: true, writeGate: await ownerGateInput(engine, row, parseMarkdown(content, row.slug).frontmatter, p.sourcePath),
       coordinated: true, existingSnapshot: snapshot, activePack: p.activePack, sourcePath: p.sourcePath, filename: basename(p.sourcePath, '.md'), allowEmptyOverwrite: true,
+      ...(externalOriginUri ? { source_uri: externalOriginUri } : {}),
       segmentedOwner: { kind: 'import', principalKind: row.principal_kind, principalId: row.principal_id, baseRevision: snapshot?.revision ?? null } });
   if (!prepared && result.refusal?.code === 'invalid_fence') throw managedImportRefusal(result.refusal, p.sourcePath);
   if (!prepared) throw opError('invalid_params', result.error ?? 'The file could not be prepared.',

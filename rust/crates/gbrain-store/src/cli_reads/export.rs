@@ -15,6 +15,7 @@ use crate::Store;
 use crate::env::iso;
 use crate::error::{Result, StoreError};
 use crate::facts::purge_ledger::source_purges;
+use crate::generations::page_marked;
 use crate::links::no_nul;
 use crate::page_body::{
     ManifestRow, in_generation, manifest_rows, page_u64, read_body_state, segmented_reference,
@@ -223,6 +224,7 @@ impl Store {
                 || q.slug_prefix
                     .as_ref()
                     .is_some_and(|p| !page.slug.starts_with(p.as_str()))
+                || page_marked(&*read, page.id)?
             {
                 return Ok(true);
             }
@@ -350,7 +352,7 @@ impl Store {
             let Some(page) = read_page_by_id(&*read, id)? else {
                 continue;
             };
-            if page.deleted_at_us.is_some() {
+            if page.deleted_at_us.is_some() || page_marked(&*read, page.id)? {
                 continue;
             }
             let mut tags = page.tags.clone();

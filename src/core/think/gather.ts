@@ -30,7 +30,7 @@ import { filterPagesToWindow, type TemporalWindow } from './temporal-window.ts';
 import { pageContentDate } from './temporal-context.ts';
 import { sanitizeQueryForPrompt } from '../search/expansion.ts';
 import { evidenceTitle } from '../search/evidence-date.ts';
-import { fenceTranscriptText, neutralizeToolCalls, quoteLabel } from '../search/transcript-quote.ts';
+import { fenceTranscriptText, neutralizeToolCalls, quoteLabel, type OperatorMeetingSet } from '../search/transcript-quote.ts';
 import { ensureWellFormed } from '../text-safe.ts';
 import { CJK_SLUG_CHARS } from '../cjk.ts';
 import type { IntentAsk } from '../search/decide-retrieval.ts';
@@ -666,7 +666,7 @@ export function renderPagesBlockDetailed(
   pages: SearchResult[],
   excerptLen = 600,
   query = '',
-  opts: { verbatim?: boolean | ((p: SearchResult) => boolean); verbatimLen?: number; timeZone?: string; titles?: boolean } = {},
+  opts: { verbatim?: boolean | ((p: SearchResult) => boolean); verbatimLen?: number; timeZone?: string; titles?: boolean; operatorMeetings?: OperatorMeetingSet } = {},
 ): { text: string; truncated: boolean } {
   let truncated = false;
   const text = pages.map((p, idx) => {
@@ -684,7 +684,8 @@ export function renderPagesBlockDetailed(
     const slugIdentity = slug.split('/').pop()?.replace(/[-_]/g, ' ') ?? '';
     const raw = String(page.chunk_text ?? page.compiled_truth ?? page.snippet ?? '');
     // #8042: a chat page's text is quoted (tool calls summarized before the excerpt, the rendered text fenced).
-    const quote = quoteLabel({ ...p, chunk_text: raw });
+    // GST-4961: a meeting verified as the operator's own notes (`operatorMeetings`) is not a chat page.
+    const quote = quoteLabel({ ...p, chunk_text: raw }, false, opts.operatorMeetings);
     const content = quote === null ? raw : neutralizeToolCalls(raw);
     const quoted = (text: string) => (quote === null ? text : fenceTranscriptText(text, quote));
     const flag = (p.injection_suspected ? `${INJECTION_SUSPECTED_LINE}\n` : '')

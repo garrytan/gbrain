@@ -42,7 +42,7 @@ import { emptyRead, hiddenTakesNotice, localTranscriptsNotice, recallInteropNoti
 import { degradedStampFor, degradedStampLine, emptyRetrievalStages, KEYWORD_ONLY_BY_CHOICE_EMPTY, type DegradedStamp } from '../core/degraded-stamp.ts';
 import { assertUnscopedReadReachesPages } from '../core/sources-not-readable.ts';
 import { accessPolicyNotices } from '../core/access/policy-notice.ts';
-import { hiddenToolHint, hiddenToolNext, hiddenToolRoute, itemParamKeys, paramCallable, paramNotOnSurface, type ToolConnection } from './hidden-tool-hint.ts';
+import { grantedCompatOpsForAuth, hiddenToolHint, hiddenToolNext, hiddenToolRoute, itemParamKeys, paramCallable, paramNotOnSurface, type ToolConnection } from './hidden-tool-hint.ts';
 import { opAllowedForBoundClient } from '../core/ops/context.ts';
 import { takePostUpgradeMcpNotice } from '../core/post-upgrade-notice.ts';
 import { takeHttpBehaviorNotice, takeLocalBehaviorNotice } from '../core/behavior-change-notice.ts';
@@ -69,6 +69,7 @@ import { isEngineDegraded } from '../core/degraded-marker.ts';
 import { admittedPendingReceipt, isWriteReceipt, publicWriteReceipt, type WriteReceipt } from '../core/persistence/types.ts';
 import { currentVerifiedLocalWriter, readLocalWriter, verifyLocalWriter, withRequestIdentityMemo, withVerifiedLocalRegistration } from '../core/persistence/identity.ts';
 import { frameOverCap, resultTooLargeError } from '../core/egress-budget.ts';
+import { egressAccessMeta, hotMemoryOnIn, includeFullMeta, includeMetaIn, leanResponseMeta, resolveDispatchMetaMode, stripResponseMetaParams } from '../core/lean-meta.ts';
 import { withRemoteCaller } from '../core/remote-caller.ts';
 import { isAIInvocationPolicyError } from '../core/ai/invocation-guard.ts';
 import { countOperation } from '../core/telemetry/client.ts';
@@ -283,6 +284,8 @@ export interface DispatchOpts {
    * facts never ride into a reply other people read.
    */
   hotMemoryOff?: boolean;
+  hotMemoryOn?: boolean;
+  includeMeta?: boolean;
   /**
    * v0.31 (eD3): hook called by the dispatcher AFTER op.handler succeeds
    * to compute `_meta.brain_hot_memory` for the response. Wrapped in its
@@ -322,7 +325,7 @@ export interface DispatchOpts {
    * per-request EFFECTIVE surface (D2 ceiling resolution, recomputed per
    * request — amendment 20).
    */
-  surface?: 'verbs' | 'starter' | 'full';
+  surface?: 'verbs' | 'core' | 'starter' | 'full';
   /**
    * WP4 (D2): the SERVER surface ceiling for this transport (force-clamped),
    * threaded into `OperationContext.surfaceCeiling` for the request_tools
@@ -330,7 +333,7 @@ export interface DispatchOpts {
    * branch rejects widening past it. Unset (local CLI / direct dispatch) is
    * treated as 'full'.
    */
-  surfaceCeiling?: 'verbs' | 'starter' | 'full';
+  surfaceCeiling?: 'verbs' | 'core' | 'starter' | 'full';
   /** The stdio session surface (OperationContext.stdioSurface); its allow-set is the one `allowedOps` mirrors. */
   stdioSurface?: OperationContext['stdioSurface'];
   /** GST-363: OperationContext.stdioMember, from the stdio server's own argv (serve --stdio-member); no other transport sets it. */
@@ -353,8 +356,8 @@ export interface DispatchOpts {
   writeWaitMs?: number;
   /** PR B: the owner socket answers a write deferred behind a refresh as the write_pending error, so its CLI exits 10 and polls. */
   pendingAsError?: boolean;
-  /** Large pages: the caller sent X-Gbrain-Client (OperationContext.thinClient). Shape only, never authority. */
-  thinClient?: boolean;
+  /** Shape-only X-Gbrain-Client hints (thinClient, legacyBridgeCatalog); never authority. */
+  thinClient?: boolean; legacyBridgeCatalog?: boolean;
   /** C1: search/query row shape chosen by the transport (OperationContext.resultRows); unset = lean for remote callers. */
   resultRows?: OperationContext['resultRows'];
 }
@@ -651,7 +654,7 @@ export function unknownToolEnvelope(name: string, opts: DispatchOpts, legacyErro
  */
 export function dispatchRenderContext(opts: DispatchOpts): RenderContext {
   const transport = opts.transport === 'stdio' ? 'stdio' : opts.remote === false ? 'cli' : 'http';
-  const surface = opts.surface ?? 'full';
+  const surface = opts.surface ?? 'full', extraOps = opts.stdioSurface ? opts.stdioSurface.enabledPackOps : grantedCompatOpsForAuth(opts.auth, surface, opts.surfaceCeiling);
   const byName = new Map(operations.map(op => [op.name, op]));
   // A1: CLI fixes name the served brain and the request's source (ids only; the HTTP pass strips paths).
   const brain = servedBrainId();
@@ -663,7 +666,7 @@ export function dispatchRenderContext(opts: DispatchOpts): RenderContext {
     isCallable: (opName: string, args?: Record<string, unknown>) => {
       const op = byName.get(opName);
       return !!op && isCallable(op, {
-        transport, surface, scopes: opts.auth?.scopes ?? [], publishGates: {}, allowedOps: opts.allowedOps,
+        transport, surface, scopes: opts.auth?.scopes ?? [], publishGates: {}, allowedOps: opts.allowedOps, extraOps,
       }) && (transport === 'cli' || (opAllowedForBoundClient(opts.auth, op) && [...Object.keys(args ?? {}), ...itemParamKeys(op, args ?? {})].every(key => paramCallable(op, key, surface))));
     },
     preapproved: () => false,
@@ -925,10 +928,9 @@ export function requestMetaSessionId(requestParams: unknown): string | undefined
   return typeof raw === 'string' && raw.length > 0 ? raw : undefined;
 }
 
-/** GBRA-156: `_meta.hot_memory: "off"` on the request (pass `request.params`) or inside the tool arguments (pass the arguments). */
-export function hotMemoryOffIn(params: unknown): boolean {
-  return (params as { _meta?: { hot_memory?: unknown } } | undefined)?._meta?.hot_memory === 'off';
-}
+/** GBRA-156: `_meta.hot_memory: "off"` on the request or inside tool arguments. */
+export function hotMemoryOffIn(params: unknown): boolean { return (params as { _meta?: { hot_memory?: unknown } } | undefined)?._meta?.hot_memory === 'off'; }
+export { hotMemoryOnIn, includeMetaIn };
 
 /**
  * Read `_meta.session_id` out of the tool arguments when present. The MCP
@@ -985,7 +987,8 @@ export function buildOperationContext(
     ...(opts.admissionOrigin ? { admissionOrigin: opts.admissionOrigin } : {}),
     ...(opts.agentLabel ? { agentLabel: opts.agentLabel } : {}),
     ...(opts.resultRows ? { resultRows: opts.resultRows } : {}),
-    ...(opts.thinClient ? { thinClient: true } : {}),
+    ...(opts.thinClient ? { thinClient: true } : {}), ...(opts.legacyBridgeCatalog ? { legacyBridgeCatalog: true } : {}),
+    ...(opts.includeMeta !== undefined ? { includeMeta: opts.includeMeta } : {}),
     ...(opts.mcpCaller ? { mcpCaller: opts.mcpCaller } : {}),
     isCallable: (opName: string, args?: Record<string, unknown>) => (render ??= dispatchRenderContext(opts)).isCallable(opName, args),
     toolAccess: { connection: () => toolConnection(opts), ...(opts.isListed ? { isListed: opts.isListed } : {}), ...(opts.servedToClient ? { servedToClient: opts.servedToClient } : {}) },
@@ -1024,9 +1027,10 @@ export async function dispatchToolCall(
   const op = operations.find(o => o.name === name);
   if (op && (opts.transport === 'stdio' || opts.transport === 'http')) countOperation(op.name, opts.transport);
   const readOnly = op?.mutating === false;
+  const { fullMeta, wantHotMemory } = resolveDispatchMetaMode(opts, params); params = stripResponseMetaParams(params);
   const args = op && params ? normalizeOptionalParams(op, params) : params;
   const [privateSources, privateFactSources] = readOnly && opts.remote !== false && !WORLD_ONLY_PACK_OPS.has(name) ? [opts.auth?.privatePages?.sources, opts.auth?.privateFacts?.sources] : [];
-  const resolved = opts.metaHook && (opts.hotMemoryOff === true || hotMemoryOffIn(params)) ? { ...opts, metaHook: undefined } : opts;
+  const resolved: DispatchOpts = { ...opts, includeMeta: fullMeta, ...(opts.metaHook && !wantHotMemory ? { metaHook: undefined } : {}) };
   // GBRA-218: a remote call also carries its credential's member identity, which every caller-aware read checks page readers against.
   // GBRA-231: or the audience a shared agent's harness asserts, resolved (and refused) on every call before any work.
   const run = async () => {
@@ -1098,12 +1102,10 @@ export async function dispatchToolCall(
       const logged = readOnly && opts.readLog !== false && readLogged(access, opts.enforcedMember);
       const { value: out, pageIds } = await collectReturnedPages(logged, () => withRequestIdentityMemo(() => withReadMode(readMode, () => dispatchResolvedCall(engine, name, callParams, scoped))));
       if (logged) recordAccessRead(engine, { member: readLogMember(access), audience: access.audience ? [...access.audience] : null, operation: name, transport: opts.enforcedMember ? 'cli' : opts.transport ?? 'unknown', result_code: resultCode(out), page_ids: pageIds });
-      // _meta.access (MCP_META_CHANNELS.md): the view this call was answered under, for the harness; own producer, isolated.
-      try { out._meta = { ...(out._meta ?? {}), access: await appliedAccessSummary(engine, scoped.auth, [scoped.sourceId, ...(scoped.localFederatedSourceIds ?? [])]) }; } catch { /* the key is absent */ }
-      if (scopeNotice) {
-        const applied = (out._meta?.access ?? {}) as Record<string, unknown>;
-        out._meta = { ...(out._meta ?? {}), access: { ...applied, requester_scope: { ...scopeNotice, fix: renderAction(scopeNotice.fix, dispatchRenderContext(opts)) } } };
-      }
+      // _meta.access (MCP_META_CHANNELS.md): omitted for lean unbound single-user calls; active access or include_meta attaches it.
+      const applied = await appliedAccessSummary(engine, scoped.auth, [scoped.sourceId, ...(scoped.localFederatedSourceIds ?? [])]).then(a => ({ ...a })).catch(() => undefined);
+      const accessMeta = egressAccessMeta(applied, scopeNotice ? { ...scopeNotice, fix: renderAction(scopeNotice.fix, dispatchRenderContext(opts)) } : undefined, fullMeta);
+      if (accessMeta) out._meta = { ...(out._meta ?? {}), access: accessMeta };
       const personal = !!attested?.actor;
       const shaped = qmMemoryToolResult(name, out, personal);
       // GST-1158 F2: a personal read's structuredContent repeats its JSON, so the final frame is measured again.
@@ -1191,18 +1193,15 @@ async function roomCapFallback(build: (meta: Record<string, unknown>, extra: Not
 }
 
 function assembleToolResult(
-  call: { name: string; result: unknown; batchError: boolean; evidence: (retrieval: unknown) => string[]; tail: ToolTail | undefined; opts: DispatchOpts },
+  call: { name: string; result: unknown; batchError: boolean; evidence: (retrieval: unknown) => string[]; tail: ToolTail | undefined; opts: DispatchOpts; params: Record<string, unknown> },
   body: unknown, shown: Notice[], stamped: Notice[], meta: Record<string, unknown>, hook: Record<string, unknown> | undefined,
 ): ToolResult {
   const built: ToolResult = call.batchError ? toolErrorResult(body as never) : toolResultWithNotices(body, shown, dispatchRenderContext(call.opts));
   const evidenceBlocks = call.evidence(meta.retrieval);
   if (evidenceBlocks.length > 0) built.content.splice(1, 0, ...evidenceBlocks.map(text => ({ type: 'text' as const, text })));
-  // _meta assembly (WP2 amendment 9): one producer per top-level key,
-  // each isolated — handler-emitted keys (retrieval, warnings) attach
-  // BEFORE and independently of the metaHook, so a hot-memory hook
-  // failure can never drop the retrieval channel. Per-key merge, never
-  // wholesale assignment. See docs/protocol/MCP_META_CHANNELS.md.
-  attachResponseMeta(built, meta, degradedStampFor(call.name, call.result, meta, stamped)); if (call.tail) appendToolTail(built, call.tail);
+  // _meta assembly (WP2 amendment 9): evidence & degradedStampFor read full meta; lean egress strips routine diagnostics only.
+  const full = call.opts.includeMeta ?? includeFullMeta({ remote: call.opts.remote ?? true, thinClient: call.opts.thinClient }, call.params);
+  attachResponseMeta(built, full ? meta : leanResponseMeta(meta), degradedStampFor(call.name, call.result, meta, stamped)); if (call.tail) appendToolTail(built, call.tail);
   if (hook && Object.keys(hook).length > 0) built._meta = { ...(built._meta ?? {}), ...hook };
   return built;
 }
@@ -1471,7 +1470,7 @@ async function dispatchResolvedCall(
     let { hookOut, room } = opts.roomDeclaration && ctx.remote !== false && !batchError ? await markForRoom(engine, opts, name, result, responseMeta.retrieval, ctx, metaHook && (earlyMeta ?? runMetaHook(metaHook, name, ctx))) : { hookOut: undefined, room: null };
     const admitted = admitNotices(room ? [...notices, ...room.notices] : notices, opts);
     const assemble = (body: unknown, shown: Notice[], stamped: Notice[], meta: Record<string, unknown>, hook: Record<string, unknown> | undefined) =>
-      assembleToolResult({ name, result, batchError, evidence, tail, opts }, body, shown, stamped, meta, hook);
+      assembleToolResult({ name, result, batchError, evidence, tail, opts, params: safeParams }, body, shown, stamped, meta, hook);
     if (opts.transport === 'stdio') {
       maybeRefreshBackupStatusInProcess(engine);
     }

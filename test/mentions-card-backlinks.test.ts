@@ -94,7 +94,10 @@ describe('entity card referenced_by', () => {
     await account();
     await tickets(14);
     await sweep(engine);
-    const card = (await call('entity', { name: 'QUCO' }, remote)).json.card;
+    const leanCard = (await call('entity', { name: 'QUCO' }, remote)).json.card;
+    expect(leanCard.referenced_by_count).toBe(14);
+    expect(leanCard.referenced_by).toBeUndefined();
+    const card = (await call('entity', { name: 'QUCO', include_meta: true }, remote)).json.card;
     const group = card.referenced_by.find((g: { canonical_type: string }) => g.canonical_type === 'ticket');
     expect(group.total).toBe(14);
     expect(group.rows.length).toBe(10);

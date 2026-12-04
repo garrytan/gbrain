@@ -37,12 +37,12 @@
  */
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
-import { loadWeights, partition, type WeightMap } from './sharding.ts';
+import { basename, dirname, join } from 'node:path';
+import { defaultWeightsPath, loadWeights, partition, type WeightMap } from './sharding.ts';
 
 export const ARMS_LIST = 'test/postgres-unit-arms.txt';
-export const ARM_WEIGHTS = 'scripts/postgres-arm-weights.json';
-export const ARM_WEIGHTS_POSTGRES_ONLY = 'scripts/postgres-arm-weights-postgres-only.json';
+export const ARM_WEIGHTS = '.context/shard-weights/postgres-arm-weights.json';
+export const ARM_WEIGHTS_POSTGRES_ONLY = '.context/shard-weights/postgres-arm-weights-postgres-only.json';
 /** persistence-validation's unit-postgres-arms matrix size; test/scripts/postgres-unit-arms.test.ts pins the workflow to it. */
 export const ARM_SHARDS = 40;
 /** Files run at once per job, each against its own PostgreSQL service; the workflow lists one URL per worker. */
@@ -123,8 +123,8 @@ export function mineArmWeights(logs: string[]): Map<string, number> {
 
 /** The cell's weights: the PostgreSQL-only cell falls back to the both-arms weights until its own are mined. */
 export function armWeights(root: string, postgresOnly: boolean): WeightMap {
-  const own = join(root, ARM_WEIGHTS_POSTGRES_ONLY);
-  return loadWeights(postgresOnly && existsSync(own) ? own : join(root, ARM_WEIGHTS));
+  const own = defaultWeightsPath('pg-arms-postgres-only', root);
+  return loadWeights(postgresOnly && existsSync(own) ? own : defaultWeightsPath('pg-arms', root));
 }
 
 /** Shard n of m (1-based), as persistence-validation's unit-postgres-arms matrix runs it and ci:ubicloud's pg-arms lane reports it. */
@@ -177,9 +177,10 @@ async function run(root: string, shard: number, of: number, postgresOnly: boolea
   }
   const receiptDir = process.env.GBRAIN_TEST_RECEIPT_DIR ?? '';
   if (receiptDir) mkdirSync(receiptDir, { recursive: true });
+  const timingsOut = process.env.GBRAIN_ARM_TIMINGS_OUT ?? '';
   const lane = process.env.GBRAIN_TEST_RECEIPT_LANE || 'pg-arms';
   const env: Record<string, string | undefined> = { ...process.env, ...(postgresOnly ? { GBRAIN_TEST_BACKEND: 'postgres' } : {}) };
-  for (const name of ['GBRAIN_TEST_RECEIPT_DIR', 'GBRAIN_TEST_RECEIPT_LANE', 'GBRAIN_ARM_DATABASE_URLS']) delete env[name];
+  for (const name of ['GBRAIN_TEST_RECEIPT_DIR', 'GBRAIN_TEST_RECEIPT_LANE', 'GBRAIN_ARM_DATABASE_URLS', 'GBRAIN_ARM_TIMINGS_OUT', 'GBRAIN_SHARD_WEIGHTS_DIR']) delete env[name];
   const workers = Math.min(urls.length, files.length);
   console.log(`postgres-unit-arms: shard ${shard}/${of}, ${files.length} files, ${workers} workers${postgresOnly ? ', PostgreSQL side only (GBRAIN_TEST_BACKEND=postgres)' : ''}`);
 
@@ -231,6 +232,16 @@ async function run(root: string, shard: number, of: number, postgresOnly: boolea
     }
   }));
   const failed = results.filter(r => r!.rc !== 0).map(r => r!.file);
+  if (timingsOut && !failed.length) {
+    const timings = Object.fromEntries(
+      results
+        .filter((r): r is FileRun => Boolean(r && r.rc === 0 && r.ms > 0))
+        .sort((a, b) => (a.file < b.file ? -1 : 1))
+        .map(r => [r.file, r.ms]),
+    );
+    mkdirSync(dirname(timingsOut), { recursive: true });
+    writeFileSync(timingsOut, `${JSON.stringify(timings, null, 2)}\n`);
+  }
   const backend = postgresOnly ? 'GBRAIN_TEST_BACKEND=postgres ' : '';
   for (const file of failed) console.log(`::error file=${file}::PostgreSQL arm failed. Reproduce: DATABASE_URL=<pgvector test database> GBRAIN_TEST_ALLOW_DATABASE_URL=1 ${backend}${ARM_TEST_COMMAND.join(' ')} ${file}`);
   console.log(`ARM_SHARD shard=${shard}/${of} workers=${workers} files=${files.length} wall_ms=${Date.now() - started} busy_ms=${busy.join(',')} failed=${failed.length}`);
@@ -261,12 +272,13 @@ async function main(argv: string[]): Promise<number> {
     return 0;
   }
   if (command === 'mine' && rest.length) {
-    const target = postgresOnly ? ARM_WEIGHTS_POSTGRES_ONLY : ARM_WEIGHTS;
+    const targetPath = defaultWeightsPath(postgresOnly ? 'pg-arms-postgres-only' : 'pg-arms', root);
     const mined = mineArmWeights(rest.map(path => readFileSync(path, 'utf8')));
     const sorted = Object.fromEntries([...mined].sort(([a], [b]) => (a < b ? -1 : 1)));
-    writeFileSync(join(root, target), `${JSON.stringify(sorted, null, 2)}\n`);
+    mkdirSync(dirname(targetPath), { recursive: true });
+    writeFileSync(targetPath, `${JSON.stringify(sorted, null, 2)}\n`);
     const missing = list.files.filter(f => !mined.has(f));
-    console.log(`postgres-arm weights: ${mined.size} files mined into ${target}${missing.length ? `; no timing for ${missing.join(', ')}` : ''}`);
+    console.log(`postgres-arm weights: ${mined.size} files mined into ${targetPath}${missing.length ? `; no timing for ${missing.join(', ')}` : ''}`);
     return 0;
   }
   console.error('usage: bun scripts/postgres-unit-arms.ts list | shard <n> <m> [--postgres-only] | run <n> <m> [--postgres-only] | mine [--postgres-only] <job.log>…');

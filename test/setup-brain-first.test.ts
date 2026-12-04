@@ -426,7 +426,7 @@ describe('brain-first block: hardening', () => {
 });
 
 describe('doctor harness_wiring: a full registration is information only', () => {
-  test('a stdio registration pinned to --surface full gets a note; status and fix are unchanged; starter, a GBRAIN_SURFACE override or Codex (whose default is full) gets none', () => {
+  test('a stdio registration pinned to --surface full gets a note; status and fix are unchanged; core, starter, or a GBRAIN_SURFACE override gets none', () => {
     const ok = { name: 'harness_wiring', status: 'ok' as const, message: 'wired.' };
     const full = withSurfaceNote(ok, [{ harness: 'claude-code', source: '/x/.claude.json', kind: 'stdio', command: '/bin/gbrain', args: ['serve', '--surface', 'full'] }]);
     expect(full.status).toBe('ok');
@@ -434,7 +434,9 @@ describe('doctor harness_wiring: a full registration is information only', () =>
     expect(String(full.details?.surface_note)).toContain('Claude Code registered with --surface full, which stays supported');
     expect(withSurfaceNote(ok, [{ harness: 'claude-code', source: '/x', kind: 'stdio', args: ['serve', '--surface', 'starter'] }])).toEqual(ok);
     expect(withSurfaceNote(ok, [{ harness: 'claude-code', source: '/x', kind: 'stdio', args: ['serve', '--surface', 'full'], env: { GBRAIN_SURFACE: 'starter' } }])).toEqual(ok);
-    expect(withSurfaceNote(ok, [{ harness: 'codex', source: '/x/config.toml', kind: 'stdio', command: '/bin/gbrain', args: ['serve', '--surface', 'full'] }])).toEqual(ok);
+    const codexFull = withSurfaceNote(ok, [{ harness: 'codex', source: '/x/config.toml', kind: 'stdio', command: '/bin/gbrain', args: ['serve', '--surface', 'full'] }]);
+    expect(String(codexFull.details?.surface_note)).toContain('Codex registered with --surface full, which stays supported');
+    expect(withSurfaceNote(ok, [{ harness: 'codex', source: '/x/config.toml', kind: 'stdio', command: '/bin/gbrain', args: ['serve', '--surface', 'core'] }])).toEqual(ok);
   });
 });
 
@@ -452,8 +454,30 @@ describe('brain-first block: text', () => {
   });
 
   test('stays short: it loads into every turn', () => {
-    const words = renderBrainFirstBlock('claude-code', { kind: 'mcp', server: 'gbrain', surface: 'full' }).split(/\s+/).length;
-    expect(words).toBeLessThan(160);
+    const block = renderBrainFirstBlock('claude-code', { kind: 'mcp', server: 'gbrain', surface: 'full' });
+    expect(block).not.toContain('- Outside actions:');
+    expect(block.split(/\s+/).length).toBeLessThan(160);
+  });
+
+  const REMOVED_POLICY_LINE_MODULE = '../src/core/setup/policy-line.ts';
+  test(`legacy brain_first.policy_line=on in config.json is ignored after removing ${REMOVED_POLICY_LINE_MODULE}`, async () => {
+    const home = mkdtempSync(join(tmpdir(), 'gbrain-legacy-policy-block-'));
+    try {
+      const targetFile = join(home, '.codex', 'AGENTS.md');
+      mkdirSync(join(home, '.codex'), { recursive: true });
+      mkdirSync(join(home, '.gbrain'), { recursive: true });
+      writeFileSync(targetFile, '# house rules\n');
+      writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine: 'pglite', brain_first: { policy_line: 'on' } }));
+      await withEnv({ HOME: home, GBRAIN_HOME: home }, async () => {
+        const { installerBrainFirst, brainFirstTargetAt } = await import('../src/core/setup/brain-first.ts');
+        installerBrainFirst({ target: brainFirstTargetAt('codex', targetFile), access: { kind: 'mcp', server: 'gbrain', surface: 'full' }, writer: 'test' });
+      });
+      const written = readFileSync(targetFile, 'utf8');
+      expect(written).toContain('# house rules');
+      expect(written).not.toContain('- Outside actions:');
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
   });
 });
 

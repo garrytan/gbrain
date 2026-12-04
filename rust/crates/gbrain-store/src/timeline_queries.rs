@@ -455,7 +455,14 @@ fn joined_entries(
         let Some(depth) = page(entry.page_id)?.filter(|p| p.deleted_at_us.is_none()) else {
             continue;
         };
-        if !in_scope(scope, &depth) {
+        if !in_scope(scope, &depth)
+            || crate::generations::timeline_hidden_by_rederive(
+                read,
+                entry.id,
+                entry.page_id,
+                entry.event_page_id,
+            )?
+        {
             continue;
         }
         if let Some(policy) = policy

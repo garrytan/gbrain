@@ -125,7 +125,7 @@ export async function cardExcerptHidesWithdrawnRows(engine: BrainEngine): Promis
   const gone = await call(engine, 'remember', { fact: CLAIM, entity: 'crm/acme-example', provenance: 'call notes' });
   expect([kept.body.status, gone.body.status]).toEqual(['inserted', 'inserted']);
   const lines = async (caller: Caller) =>
-    ((await call(engine, 'entity', { name: 'crm/acme-example' }, caller)).body.card?.identity_excerpt ?? []).map((l: { line: string }) => l.line).join('\n');
+    ((await call(engine, 'entity', { name: 'crm/acme-example', ...(caller === 'remote' ? { include_meta: true } : {}) }, caller)).body.card?.identity_excerpt ?? []).map((l: { line: string }) => l.line).join('\n');
   expect(await lines('remote')).toContain('renewed for three years');
   expect((await call(engine, 'forget_fact', { id: Number(gone.body.id) })).body.expired).toBe(true);
   for (const caller of ['remote', 'local'] as const) {

@@ -13,7 +13,7 @@
  * Pure in-memory; no DB, no network.
  */
 
-import { describe, test, expect, beforeEach } from 'bun:test';
+import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
 import {
   registerGuardrailProvider,
   unregisterGuardrailProvider,
@@ -23,6 +23,8 @@ import {
   type GuardrailInput,
   type GuardrailProvider,
 } from '../src/core/guardrails.ts';
+
+afterEach(() => __resetGuardrailProvidersForTests());
 
 function recordingProvider(id: string, calls: GuardrailInput[]): GuardrailProvider {
   return {

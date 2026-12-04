@@ -84,7 +84,7 @@ for (const kind of testBackends()) {
       __resetPrivateVisibilityCacheForTests();
       const out = await dispatchToolCall(engine, op, { ...params }, {
         remote: true, transport: 'http', auth, sourceId: auth.sourceId ?? 'default', takesHoldersAllowList: auth.takesHoldersAllowList ?? ['world'],
-        metaHook: getBrainHotMemoryMeta, sessionId: 'ride-along-' + token + '-' + op + '-' + Math.random(),
+        metaHook: getBrainHotMemoryMeta, includeMeta: true, sessionId: 'ride-along-' + token + '-' + op + '-' + Math.random(),
         ...(header ? { onBehalfOf: { header } } : {}),
       });
       return JSON.stringify(out);

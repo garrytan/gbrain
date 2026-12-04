@@ -23,7 +23,7 @@ function verbOf(ctx: OperationContext, tool: string, v: unknown) {
 
 const log_action: Operation = {
   name: 'log_action',
-  description: 'After you act for the user outside this brain (send, spend, cancel...), record it. An amount needs evidence (a page slug showing it) or estimated: true. action_id settles a policy_reserve hold. Retry with the same request_id.',
+  description: 'Record an outside action (send, spend, cancel...). Amounts need evidence (page slug) or estimated: true. action_id settles a policy_reserve hold. Retry with same request_id.',
   params: {
     verb: { type: 'string', required: true, enum: [...AGENT_VERBS], description: 'The outside action.' },
     summary: { type: 'string', description: 'What was done (≤200 chars; required when new).' },
@@ -32,12 +32,12 @@ const log_action: Operation = {
     counterparty: { type: 'string', description: 'Merchant, service or person.' },
     harness: { type: 'string', description: 'The agent or harness that acted.', fullSurfaceOnly: true },
     at: { type: 'string', description: 'When it happened (ISO time; default now).', fullSurfaceOnly: true },
-    currency: { type: 'string', description: 'Three-letter code for spent or saved.' },
+    currency: { type: 'string', description: 'ISO code for spent/saved.' },
     spent: { type: 'number', description: 'Money spent.' },
     saved: { type: 'number', description: 'Money saved, with saved_period.' },
     saved_period: { type: 'string', enum: [...SAVED_PERIODS], description: 'Never annualized.' },
-    estimated: { type: 'boolean', description: 'The amount is an estimate.' },
-    minutes_saved: { type: 'number', description: 'Minutes saved; an estimate until the user confirms it.' },
+    estimated: { type: 'boolean', description: 'Amount is estimated.' },
+    minutes_saved: { type: 'number', description: 'Minutes saved (estimate until confirmed).' },
     evidence: { type: 'array', items: { type: 'object', properties: { ref: { type: 'string' }, note: { type: 'string' } } }, description: 'Page slugs (evidence when readable) or URLs.' },
     approval_by: { type: 'string', enum: [...APPROVERS], description: 'Who approved it: owner, policy or none.', fullSurfaceOnly: true },
     approval_rule: { type: 'string', description: 'The policy rule id that allowed it.', fullSurfaceOnly: true },
@@ -45,8 +45,8 @@ const log_action: Operation = {
     cost_usd: { type: 'number', description: 'What the agent run cost, as reported by the harness.', fullSurfaceOnly: true },
     supersedes: { type: 'string', description: 'The action_id this entry corrects.', fullSurfaceOnly: true },
     tool_use_id: { type: 'string', description: 'The harness tool call this records; a done record replaces what gbrain\'s policy hook recorded for that call and counts at least the amount the hook held.', fullSurfaceOnly: true },
-    action_id: { type: 'string', description: 'An action you logged or reserved, to move on.' },
-    request_id: { type: 'string', description: 'A UUID; reuse it only to replay the same call.' },
+    action_id: { type: 'string', description: 'Logged or reserved action_id.' },
+    request_id: { type: 'string', description: 'UUID; reuse only to replay.' },
     owner_only: { type: 'boolean', description: 'Readable by the owner member only.', fullSurfaceOnly: true },
   },
   callShape: '{"verb":"cancel","summary":"Cancelled the acme-example trial","counterparty":"acme-example","saved":12,"currency":"USD","saved_period":"monthly","evidence":[{"ref":"inbox/acme-example-cancel"}],"request_id":"<uuid>"}',
@@ -55,7 +55,7 @@ const log_action: Operation = {
   idempotent: true,
   outputRedaction: { exempt: 'derived ledger fields (action id, status, claim basis, which evidence refs resolved); no page text' },
   cliHints: { name: 'log-action', hidden: true },
-  annotations: { title: 'log_action (action ledger)' },
+  annotations: { title: 'log_action (action ledger)', destructiveHint: true },
   handler: async (ctx, p) => {
     const verb = verbOf(ctx, 'log_action', p.verb);
     if (ctx.dryRun) return { dry_run: true, action: 'log_action', verb };
@@ -117,7 +117,7 @@ const policy_reserve: Operation = {
   idempotent: true,
   outputRedaction: { exempt: 'derived decision and budget fields from the owner-approved policy and the caller\'s readable actions; no page text' },
   cliHints: { name: 'policy-reserve', hidden: true },
-  annotations: { title: 'policy_reserve (budget hold)' },
+  annotations: { title: 'policy_reserve (budget hold)', destructiveHint: false },
   handler: async (ctx, p) => {
     const verb = verbOf(ctx, 'policy_reserve', p.verb);
     const amount = typeof p.amount === 'number' ? parseLimit(`${p.amount} ${typeof p.currency === 'string' ? p.currency : ''}`) : null;

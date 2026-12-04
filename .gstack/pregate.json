@@ -9,6 +9,35 @@
     "docs/research/rust-engine/scripts/**": [
       "test/docs-repo-paths.test.ts"
     ],
+    "docs/designs/rust-engine/status-inputs.json": [
+      "test/rust-engine-status.test.ts"
+    ],
+    "docs/eval/**": [
+      "test/eval-canary.test.ts"
+    ],
+    "internal/docs/eval/**": [
+      "test/eval-canary.test.ts"
+    ],
+    "internal/docs/eval/system-one/runners/ubicloud-setup.sh": [
+      "test/scripts/vm-setup-usage.test.ts"
+    ],
+    "docs/research/**": [
+      "test/docs-repo-paths.test.ts"
+    ],
+    "internal/docs/research/**": [
+      "test/docs-repo-paths.test.ts"
+    ],
+    "scripts/build-skillpack-anatomy.ts": [
+      "test/scripts/regen-all.test.ts"
+    ],
+    "scripts/check-eval-glossary-fresh.sh": [
+      "test/scripts/regen-all.test.ts",
+      "test/eval-canary.test.ts"
+    ],
+    "scripts/generate-metric-glossary.ts": [
+      "test/scripts/regen-all.test.ts",
+      "test/eval-canary.test.ts"
+    ],
     "test/**/*.serial.test.ts": [
       "test/scripts/serial-files.test.ts"
     ],
@@ -78,14 +107,11 @@
     "scripts/ubicloud/*.sh": [
       "test/scripts/awk-portability.test.ts"
     ],
-    "scripts/postgres-arm-weights-postgres-only.json": [
-      "test/scripts/postgres-unit-arms.test.ts"
+    "scripts/ci-shard-weights.ts": [
+      "test/scripts/ci-shard-weights.test.ts"
     ],
-    "scripts/*-weights.json": [
-      "test/scripts/mine-shard-weights.test.ts"
-    ],
-    "scripts/*-weights.metadata.json": [
-      "test/scripts/mine-shard-weights.test.ts"
+    "scripts/check-no-committed-shard-weights.ts": [
+      "test/scripts/check-no-committed-shard-weights.test.ts"
     ],
     "docs/eval/system-one/runners/ubicloud-setup.sh": [
       "test/scripts/vm-setup-usage.test.ts"

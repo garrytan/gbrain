@@ -15,7 +15,7 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { load } from 'js-yaml';
 import { E2E_EXCLUSIONS, MAX_E2E_WORKERS, prepareMatrix } from '../../scripts/e2e-matrix.ts';
-import { loadWeights, partition, predictedWeight, type WeightMap } from '../../scripts/sharding.ts';
+import { defaultWeightsPath, loadWeights, partition, predictedWeight, type WeightMap } from '../../scripts/sharding.ts';
 
 const REPO = join(import.meta.dir, '..', '..');
 const ACTUAL_OVER_PREDICTED = 2.02;
@@ -23,7 +23,7 @@ const SETUP_ALLOWANCE_MS = 2 * 60_000;
 const SPARE_MS = 60_000;
 type Job = { 'timeout-minutes': number };
 const jobs = (load(readFileSync(join(REPO, '.github/workflows/e2e.yml'), 'utf8')) as { jobs: Record<string, Job> }).jobs;
-const weights = loadWeights(join(REPO, 'scripts/e2e-weights.json'));
+const weights = loadWeights(defaultWeightsPath('e2e', REPO));
 
 function overBudget(shards: string[][], w: WeightMap, timeoutMinutes: number) {
   const budget = timeoutMinutes * 60_000 - SETUP_ALLOWANCE_MS - SPARE_MS;
@@ -52,5 +52,11 @@ describe('E2E shard-time budget', () => {
   test('a shard whose predicted time times the factor passes the timeout is reported', () => {
     const w: WeightMap = new Map([['test/e2e/a.test.ts', 20 * 60_000], ['test/e2e/b.test.ts', 10 * 60_000]]);
     expect(overBudget([['test/e2e/a.test.ts'], ['test/e2e/b.test.ts']], w, 30)).toEqual([{ shard: 1, expectedMs: 2_424_000 }]);
+  });
+
+  test('non-empty E2E weights balance graduation shards within the timeout budget', () => {
+    const graduation = [...E2E_EXCLUSIONS].filter(f => f.startsWith('test/e2e/graduation-'));
+    const synthetic: WeightMap = new Map(graduation.map((f, i) => [f, (i + 1) * 20_000]));
+    expect(overBudget(partition(graduation, synthetic, 3), synthetic, jobs['tier1-graduation']['timeout-minutes'])).toEqual([]);
   });
 });

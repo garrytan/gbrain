@@ -130,6 +130,7 @@ async function sweepCall(name: string, params: Record<string, unknown>, shape: S
     takesHoldersAllowList: ['world'],
     sourceId: 'default',
     metaHook: getBrainHotMemoryMeta,
+    includeMeta: true,
     ...(shape === 'federated'
       ? {
           auth: {

@@ -3612,7 +3612,6 @@
           "azure_openai_use_entra?: string | undefined",
           "backup?: { check_enabled?: boolean | string; check_interval_days?: number | string; } | undefined",
           "brain?: { audience?: string; } | undefined",
-          "brain_first?: { policy_line?: string; } | undefined",
           "chat_fallback_chain?: string[] | undefined",
           "chat_fallback_on_refusal?: boolean | undefined",
           "chat_model?: string | undefined",
@@ -3641,8 +3640,8 @@
           "hooks?: { stop_push_debounce_min?: number | string; } | undefined",
           "integrations?: { memorable?: { enabled?: boolean; }; } | undefined",
           "litellm_api_key?: string | undefined",
-          "mcp?: { instructions?: string; default_surface_claude_code?: \"full\" | \"starter\"; default_surface_codex?: \"full\" | \"starter\"; default_surface_hermes?: \"full\" | \"starter\"; publish_skills?: boolean; publish_advisor?: boolean; skills_dir?: string; strict_params?: \"warn\" | \"reject\"; default_surface_dcr?: \"verbs\" | \"starter\" | \"full\"; advertised_surface?: \"verbs\" | \"starter\" | \"full\"; result_rows?: \"lean\" | \"full\"; allow_session_widen?: boolean | string; } | undefined",
-          "mcp_surface?: \"verbs\" | \"starter\" | \"full\" | undefined",
+          "mcp?: { instructions?: string; default_surface_claude_code?: \"core\" | \"starter\" | \"full\"; default_surface_codex?: \"core\" | \"starter\" | \"full\"; default_surface_hermes?: \"core\" | \"starter\" | \"full\"; publish_skills?: boolean; publish_advisor?: boolean; skills_dir?: string; strict_params?: \"warn\" | \"reject\"; default_surface_dcr?: \"verbs\" | \"core\" | \"starter\" | \"full\"; advertised_surface?: \"verbs\" | \"core\" | \"starter\" | \"full\"; result_rows?: \"lean\" | \"full\"; allow_session_widen?: boolean | string; } | undefined",
+          "mcp_surface?: \"core\" | \"verbs\" | \"starter\" | \"full\" | undefined",
           "memory?: { auto_writeback?: string; auto_writeback_transient_ttl?: string; visibility_posture?: string; } | undefined",
           "migrate?: { graduation?: boolean; } | undefined",
           "minions?: { terminal_hook?: string[] | { argv: string[]; timeout_ms?: number; }; } | undefined",
@@ -6370,7 +6369,7 @@
         "kind": "function",
         "name": "extractStaleFromDB",
         "signature": [
-          "(engine: BrainEngine, opts: { dryRun: boolean; jsonMode: boolean; quiet?: boolean; includeFrontmatter?: boolean; sourceIdFilter?: string; catchUp: boolean; timeBudgetMs?: number; retryHeld?: boolean; signal?: AbortSignal; }) => Promise<{ linksCreated: number; timelineCreated: number; pagesProcessed: number; staleRemaining: number; skippedMissingTarget?: number; skippedCrossSource?: number; skippedAttendanceIncomplete?: number; skippedChanged?: number; skippedConcurrentWrite?: number; skippedUnknownSource?: number; mentions?: MentionPassResult; linkFailed?: number; linkFailures?: LinkExtractionFailure[]; linkSystemic?: LinkExtractionSystemic[]; }>"
+          "(engine: BrainEngine, opts: { dryRun: boolean; jsonMode: boolean; quiet?: boolean; includeFrontmatter?: boolean; sourceIdFilter?: string; catchUp: boolean; timeBudgetMs?: number; retryHeld?: boolean; signal?: AbortSignal; mentions?: boolean; slugs?: readonly string[]; maxPages?: number; }) => Promise<{ linksCreated: number; timelineCreated: number; pagesProcessed: number; staleRemaining: number; skippedMissingTarget?: number; skippedCrossSource?: number; skippedAttendanceIncomplete?: number; skippedChanged?: number; skippedConcurrentWrite?: number; skippedUnknownSource?: number; mentions?: MentionPassResult; linkFailed?: number; linkFailures?: LinkExtractionFailure[]; linkSystemic?: LinkExtractionSystemic[]; }>"
         ]
       },
       {
@@ -8256,7 +8255,7 @@
           "createdAt?: number | null | undefined",
           "delegatedNamespace?: \"prefixes\" | \"job\" | undefined",
           "delegatedSlugPrefixes?: string[] | null | undefined",
-          "effectiveSurface?: \"verbs\" | \"starter\" | \"full\" | undefined",
+          "effectiveSurface?: \"core\" | \"verbs\" | \"starter\" | \"full\" | undefined",
           "expiresAt?: number | undefined",
           "fenceProjectionDegraded?: boolean | undefined",
           "grantProfile?: string | null | undefined",
@@ -8332,6 +8331,7 @@
           "cliHints?: { name?: string; aliases?: string[]; positional?: string[]; stdin?: string; hidden?: boolean; } | undefined",
           "cliOnly?: { argv: readonly string[]; } | undefined",
           "description: string",
+          "destructive?: boolean | undefined",
           "effect?: \"read\" | \"brain\" | \"outside\" | undefined",
           "handler: (ctx: OperationContext, params: Record<string, unknown>) => Promise<unknown>",
           "idempotent?: boolean | undefined",
@@ -8372,8 +8372,10 @@
           "explicitReadBinding?: ExplicitReadBinding | undefined",
           "guestChannels?: GuestChannels | undefined",
           "inboundFrameBytes?: number | undefined",
+          "includeMeta?: boolean | undefined",
           "isCallable?: ((opName: string, args?: Record<string, unknown>) => boolean) | undefined",
           "jobId?: number | undefined",
+          "legacyBridgeCatalog?: boolean | undefined",
           "localFederatedSourceIds?: string[] | undefined",
           "localSourceFromCheckout?: boolean | undefined",
           "localSourceImplicit?: boolean | undefined",
@@ -8389,8 +8391,8 @@
           "stdioMember?: string | undefined",
           "stdioSurface?: StdioSurfaceState | undefined",
           "subagentId?: number | undefined",
-          "surface?: \"verbs\" | \"starter\" | \"full\" | undefined",
-          "surfaceCeiling?: \"verbs\" | \"starter\" | \"full\" | undefined",
+          "surface?: \"core\" | \"verbs\" | \"starter\" | \"full\" | undefined",
+          "surfaceCeiling?: \"core\" | \"verbs\" | \"starter\" | \"full\" | undefined",
           "takesHoldersAllowList?: string[] | undefined",
           "thinClient?: boolean | undefined",
           "toolAccess?: { connection: () => ToolConnection; isListed?: (op: OperationMeta) => Promise<boolean>; servedToClient?: (name: string) => boolean; } | undefined",
@@ -8447,6 +8449,7 @@
         "kind": "interface",
         "members": [
           "actsWhenTrue?: boolean | undefined",
+          "anyOf?: ParamDef[] | undefined",
           "appliesWith?: string | undefined",
           "cliKeyValue?: boolean | undefined",
           "cliRange?: readonly [string, string] | undefined",
@@ -10068,7 +10071,7 @@
         "kind": "function",
         "name": "capEvidenceToBudget",
         "signature": [
-          "<T extends SearchResult & { delivered?: DeliveredEvidence; }>(results: T[], delivery: DeliveryMeta, quote?: boolean, untrusted?: boolean) => T[]"
+          "<T extends SearchResult & { delivered?: DeliveredEvidence; }>(results: T[], delivery: DeliveryMeta, quote?: boolean, untrusted?: boolean, operatorMeetings?: OperatorMeetingSet) => T[]"
         ]
       },
       {
@@ -11188,7 +11191,7 @@
         "kind": "function",
         "name": "composeExtractiveFallback",
         "signature": [
-          "(pages: SearchResult[], question: string, untrusted?: boolean) => ExtractiveFallback | null"
+          "(pages: SearchResult[], question: string, untrusted?: boolean, operatorMeetings?: OperatorMeetingSet) => ExtractiveFallback | null"
         ]
       },
       {

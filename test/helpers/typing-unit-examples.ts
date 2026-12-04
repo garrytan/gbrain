@@ -103,7 +103,7 @@ const U1: TypingExample[] = [
     on: { types: ['advises'], transitions: ['advises start 2024-05-06'], live: { type: 'advises', at: { '2024-01-01': false, today: true } } } },
   { id: 'u1-employer-not-closed-by-advising-line', unit: null, target: BETA,
     content: page(`Alice works at ${L(BETA)} as CTO.`, [`**2019-01-02** | linkedin — Joined ${L(BETA)} as CTO`, `**2024-05-06** | note — Now advising ${L(ACME)}`]),
-    off: { types: ['mentions', 'works_at'], transitions: ['works_at start 2019-01-02'], live: { type: 'works_at', at: { today: true } } } },
+    off: { types: ['works_at'], transitions: ['works_at start 2019-01-02'], live: { type: 'works_at', at: { today: true } } } },
 ];
 
 // ─── U3: board, observer and investor wording never types works_at ─────
@@ -161,12 +161,12 @@ const E5_PAGE = (line: string, target = ACME) => page(`Alice works at ${L(ACME)}
   [`**2015-01-02** | linkedin — Joined ${L(ACME)} as CTO`, `**2021-06-07** | ${line.replace('{X}', L(target))}`]);
 const U4: TypingExample[] = [
   { id: 'u4-became-advisor-at-employer', unit: 'U4', target: ACME, content: E5_PAGE('note — Became an advisor at {X}'),
-    off: { types: ['advises', 'mentions', 'works_at'], transitions: ['works_at start 2015-01-02', 'works_at start 2021-06-07', 'advises start 2021-06-07'] },
-    on: { types: ['advises', 'mentions', 'works_at'], transitions: ['works_at start 2015-01-02', 'advises start 2021-06-07'],
+    off: { types: ['advises', 'works_at'], transitions: ['works_at start 2015-01-02', 'works_at start 2021-06-07', 'advises start 2021-06-07'] },
+    on: { types: ['advises', 'works_at'], transitions: ['works_at start 2015-01-02', 'advises start 2021-06-07'],
       live: { type: 'works_at', at: { '2016-01-01': true, today: true } } } },
   { id: 'u4-took-advisory-role-with-employer', unit: 'U4', target: ACME, content: E5_PAGE('linkedin — Took an advisory role with {X}'),
-    off: { types: ['advises', 'mentions', 'works_at'], transitions: ['works_at start 2015-01-02', 'works_at start 2021-06-07'] },
-    on: { types: ['advises', 'mentions', 'works_at'], transitions: ['works_at start 2015-01-02'] } },
+    off: { types: ['advises', 'works_at'], transitions: ['works_at start 2015-01-02', 'works_at start 2021-06-07'] },
+    on: { types: ['advises', 'works_at'], transitions: ['works_at start 2015-01-02'] } },
   // U3 retypes the board line (mentions) but leaves its start cue; U4 drops the start (the job, stated in prose, stays undated).
   { id: 'u4-took-board-role-at-other-employer', unit: ['U3', 'U4'], target: BETA,
     content: page(`Alice works at ${L(ACME)} as CTO. She also works at ${L(BETA)}.`, [`**2021-06-07** | linkedin — Took a board role at ${L(BETA)}`]),

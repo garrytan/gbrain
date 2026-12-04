@@ -1,0 +1,4 @@
+---
+kind: fix
+---
+Adding a new untracked directory inside an enclosing Git repository (such as a dotfiles home directory) with gbrain sources add --force no longer hoists ownership markers up to the enclosing repository root or blocks unrelated sibling folders in another brain, and plain-directory gbrain sync imports newly added untracked directories as plain folders while sources already synced from an enclosing repository stay compatible across upgrade. Classic and --db-only brains can now run read-only gbrain import on a directory owned by another managed brain when every covering marker verifies as a foreign brain_id and no registered source path overlaps it, while writes and unverified markers stay refused. Cross-brain gbrain sources add and writer claim refusals (including dry-run) now name the blocking parent reservation and stamp paths, the owning brain_id, and safe recovery options instead of a bare identity error.

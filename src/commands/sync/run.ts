@@ -19,7 +19,7 @@ import {
 import type { SyncEmbedBackfillOutcome } from '../../core/sync-embed-backfill.ts';
 import { runBreakLock } from '../../core/sync-lock.ts';
 import { automaticSyncSkip, isSyncDisabledConfig } from '../../core/sync-policy.ts';
-import { assertSyncAnchorAbsolute, syncAnchorRelativeError } from '../../core/sync-applicability.ts';
+import { assertManagedRepoPathApplicable, assertSyncAnchorAbsolute, syncAnchorRelativeError, syncContentDirectory } from '../../core/sync-applicability.ts';
 import { composeAbortSignals } from '../../core/sync-reconcile.ts';
 import { acknowledgeFailures, unacknowledgedSyncFailures } from '../../core/sync.ts';
 import type { SyncResult, SyncOpts } from '../sync.ts';
@@ -32,6 +32,7 @@ import { partitionMissingPathSources } from './missing-path.ts';
 import { performSync } from './perform.ts';
 import {
   maybeExtractionNudge,
+  maybeDuplicateImportNotice,
   maybeBackupCoverageRefresh,
   printSyncResult,
   shouldNudgeAfterSync,
@@ -147,7 +148,7 @@ export async function runSyncInner(engine: BrainEngine, args: string[], opts: { 
 }
 
 async function runRoutedSync(engine: BrainEngine, args: string[], flags: ReturnType<typeof parseSyncFlags>, opts: { ownSignals?: boolean } = {}): Promise<void> {
-  const { repoPath, dryRun, skipFailed, syncAll, jsonOut } = flags;
+  const { repoPath, dryRun, skipFailed, syncAll, jsonOut, noExtract, noSchemaPack } = flags;
   let { noEmbed } = flags;
   const fanout = parseSyncFanoutFlags(args, syncAll);
   await refuseManagedForbiddenFlags(engine, flags, args);
@@ -160,10 +161,23 @@ async function runRoutedSync(engine: BrainEngine, args: string[], flags: ReturnT
   // never reached, and "Already up to date." leaves the log untouched. Both
   // doctor and printSyncResult instruct users to run --skip-failed in
   // exactly this case, so the flag has to handle stale entries up-front.
-  const cli = await resolveCliSyncSource(engine, args, { repoPath, syncAll, dryRun, jsonOut, noEmbed });
+  const cli = await resolveCliSyncSource(engine, args, {
+    repoPath,
+    srcSubpath: fanout.srcSubpath,
+    exclude: fanout.excludePatterns.length > 0 ? fanout.excludePatterns : undefined,
+    includeHidden: fanout.includeHiddenPatterns.length > 0 ? fanout.includeHiddenPatterns : undefined,
+    syncAll,
+    dryRun,
+    jsonOut,
+    noEmbed,
+    noExtract,
+    noSchemaPack,
+  });
   const { sourceId, companyPolicy, embeddingCredentialError } = cli;
   noEmbed = cli.noEmbed;
-  await implyManagedNoPull(engine, flags, syncAll ? null : sourceId);
+  if (syncAll || !(await syncContentDirectory(engine, { sourceId, repoPath }))) {
+    await implyManagedNoPull(engine, flags, syncAll ? null : sourceId);
+  }
 
   // --skip-failed: acknowledge pre-existing unacked failures BEFORE the sync
   // runs, not only ones the current run produces. Without this, the common
@@ -285,9 +299,9 @@ async function runSyncBreakLock(
 async function resolveCliSyncSource(
   engine: BrainEngine,
   args: string[],
-  input: { repoPath: string | undefined; syncAll: boolean; dryRun: boolean; jsonOut: boolean; noEmbed: boolean },
+  input: { repoPath: string | undefined; srcSubpath?: string; exclude?: string[]; includeHidden?: string[]; syncAll: boolean; dryRun: boolean; jsonOut: boolean; noEmbed: boolean; noExtract?: boolean; noSchemaPack?: boolean },
 ): Promise<{ sourceId: string; companyPolicy: Awaited<ReturnType<typeof getCompanyBrainProfile>> | null; noEmbed: boolean; embeddingCredentialError: Error | undefined }> {
-  const { repoPath, syncAll, dryRun, jsonOut } = input;
+  const { repoPath, srcSubpath, exclude, includeHidden, syncAll, dryRun, jsonOut, noExtract, noSchemaPack } = input;
   let { noEmbed } = input;
   // v0.18.0 Step 5: --source resolves to a sources(id) row. Falls back
   // to pre-v0.17 global config (sync.repo_path + sync.last_commit) when
@@ -348,6 +362,20 @@ async function resolveCliSyncSource(
       }
       embeddingCredentialError = error instanceof Error ? error : new Error(String(error));
     }
+  }
+  if (!syncAll && repoPath && await readManagedMode(engine)) {
+    await assertManagedRepoPathApplicable(engine, {
+      sourceId,
+      repoPath,
+      srcSubpath,
+      exclude,
+      includeHidden,
+      noEmbed,
+      noExtract,
+      noSchemaPack,
+      dryRun,
+      explicitSource: Boolean(explicitSource),
+    });
   }
   if (resolved.tier === 'sole_non_default') {
     const nudge = formatSoleNonDefaultNudge(sourceId);
@@ -652,7 +680,12 @@ async function runSyncAll(
 
   // v0.42.7 (#1696): brain-wide extraction-lag nudge after the --all wave.
   // Best-effort, stderr-only; skipped on dry-run.
-  if (!dryRun && terminated === null) await maybeExtractionNudge(engine);
+  if (!dryRun && terminated === null) {
+    await maybeExtractionNudge(engine);
+    for (const r of perSourceResults) {
+      if (r.status === 'ok' && r.result) await maybeDuplicateImportNotice(engine, r.sourceId, r.result.status, r.result.firstSync === true);
+    }
+  }
   // Monthly backup-coverage stale-only refresh (trusted local engine holder).
   if (!dryRun && terminated === null) await maybeBackupCoverageRefresh(engine);
 
@@ -1011,7 +1044,10 @@ async function runSingleSourceSync(
     // sync. Fire on every non-error completion (synced | first_sync | up_to_date)
     // — NOT just 'synced'; a fresh/--full import (`first_sync`) is the biggest
     // un-extracted backlog. Scoped to this source; best-effort, stderr-only.
-    if (terminated === null && shouldNudgeAfterSync(result.status)) await maybeExtractionNudge(engine, sourceId);
+    if (terminated === null && shouldNudgeAfterSync(result.status)) {
+      await maybeExtractionNudge(engine, sourceId);
+      await maybeDuplicateImportNotice(engine, sourceId, result.status, result.firstSync === true);
+    }
     // Monthly backup-coverage: the sync CLI legitimately holds the engine
     // (trusted local), so the stale-only compute piggybacks here — covering
     // active CLI users without any serve involvement. Dry-run stays pure.

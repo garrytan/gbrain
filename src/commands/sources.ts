@@ -430,6 +430,17 @@ async function runAdd(engine: BrainEngine, args: string[]): Promise<void> {
     `  federated: ${fed}${fed ? ' — appears in cross-source default search' : ' — only searched when explicitly named via --source'}`,
   );
   const notices = await reportAddOutcome({ id, chosen: ghKind || gKind ? true : federated, federated: fed, path: finalRemoteUrl || ghKind || gKind ? null : created.local_path, json, say });
+  let duplicateImport: import('../core/duplicate-import-check.ts').PriorDirectoryImport[] = [];
+  if (force && created.local_path && !finalRemoteUrl && !ghKind && !gKind) {
+    try {
+      const dupMod = await import('../core/duplicate-import-check.ts');
+      duplicateImport = await dupMod.findPriorDirectoryImport(engine, created.local_path, id);
+      if (duplicateImport.length > 0) say(dupMod.formatDuplicateImportWarning(id, duplicateImport));
+    } catch (err) {
+      (await import('../core/engine-capability-refusal.ts')).rethrowCapabilityRefusal(err);
+      console.error(`[gbrain] Warning: could not check for prior duplicate imports: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
   const next = !fed && federated === null ? await noGrantFloorNext(engine, id).catch(() => null) : null;
   if (next) say(`  next: ${next.command} — ${next.why}`);
   if (ghKind || gKind) {
@@ -465,7 +476,7 @@ async function runAdd(engine: BrainEngine, args: string[]): Promise<void> {
       console.error(`         Run \`gbrain sources harden ${id}\` to retry.`);
     }
   }
-  if (json) console.log(JSON.stringify({ id, name: created.name, local_path: created.local_path, remote_url: finalRemoteUrl ?? null, federated: fed, ...(next ? { next } : {}), ...(notices ? { notices } : {}) }));
+  if (json) console.log(JSON.stringify({ id, name: created.name, local_path: created.local_path, remote_url: finalRemoteUrl ?? null, federated: fed, ...(next ? { next } : {}), ...(notices ? { notices } : {}), ...(duplicateImport.length ? { duplicate_import: duplicateImport } : {}) }));
 }
 
 /**
@@ -493,7 +504,10 @@ async function maybeAnnounceBrainPack(engine: BrainEngine, created: OpsSourceRow
     const { loadNagState, saveNagState, findNag, decideNagAction, recordNagDisplay, upsertNag } = await import(
       '../core/skillpack/nag-state.ts'
     );
-    const { buildBrainPackAdvisory } = await import('../core/skillpack/brain-pack-advisory.ts');
+    const [{ buildBrainPackAdvisory }, { isHumanStderr }] = await Promise.all([
+      import('../core/skillpack/brain-pack-advisory.ts'),
+      import('../core/interaction.ts'),
+    ]);
 
     // Installed = pack present in skillpack-state at this exact version (#12: state-based).
     const stateEntry = findEntry(loadState(), manifest.name);
@@ -521,6 +535,7 @@ async function maybeAnnounceBrainPack(engine: BrainEngine, created: OpsSourceRow
         scaffoldSource: localPath,
         installed: true,
         activeSchemaPack,
+        human: isHumanStderr(),
       });
       if (text) process.stderr.write(text);
       return;
@@ -536,6 +551,7 @@ async function maybeAnnounceBrainPack(engine: BrainEngine, created: OpsSourceRow
       installed: false,
       activeSchemaPack,
       level: decision.level,
+      human: isHumanStderr(),
     });
     if (!text) return;
     process.stderr.write(text);

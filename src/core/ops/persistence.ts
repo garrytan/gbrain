@@ -169,6 +169,13 @@ async function publicReceipt(ctx: OperationContext, row: WriteRequest, facts?: W
   const settled = await (await import('../persistence/change-reason.ts')).settledReasonRecorded(ctx.engine, row);
   if (settled) ctx.emitNotice?.(settled.notice);
   const outcome = settled ? { ...receipt.outcome, reason_recorded: settled.recorded } : receipt.outcome;
+  const rawIntent = row.intent as { preconditions?: { expected_revision?: unknown }; expected_revision?: unknown } | null;
+  const expectedRev = typeof rawIntent?.preconditions?.expected_revision === 'string' ? rawIntent.preconditions.expected_revision
+    : typeof rawIntent?.expected_revision === 'string' ? rawIntent.expected_revision : null;
+  const revisionHint = (row.state === 'failed' || row.state === 'conflict') && (row.error_code === 'revision_conflict' || row.error_code === 'revision_changed') && row.slug && expectedRev
+    ? await (await import('./put-page-revision-source.ts')).findMatchingRevisionSource(ctx, row.source_id, row.slug, expectedRev)
+    : null;
+  const revisionFix = revisionHint ? { ...renderAction(revisionHint.fix, render), ...(revisionHint.fix.mcp ? { mcp: revisionHint.fix.mcp } : {}) } : null;
   return {
     ...receipt,
     ...(ctx.remote !== false && outcome ? { outcome: await quotedOutcome(outcome, String(row.slug ?? '')) } : settled ? { outcome } : {}),
@@ -180,7 +187,8 @@ async function publicReceipt(ctx: OperationContext, row: WriteRequest, facts?: W
     ...(diagnostic ? { write_error: row.error_code, write_error_message: diagnostic.message, write_error_reason: diagnostic.reason, suggestion: diagnostic.suggestion } : {}),
     ...(terminal ? { diagnosis: { category: terminal.category, public_category: terminal.public_category, code: terminal.code, class: terminal.class, safe_actions: terminal.safe_actions, needs_human: terminal.needs_human,
       ...(terminal.human_reason ? { human_reason: terminal.human_reason } : {}), escalate: terminal.escalate, historical: terminal.historical,
-      fix: renderAction(terminal.action, render) } } : {}),
+      fix: revisionFix ?? renderAction(terminal.action, render) } } : {}),
+    ...(revisionHint ? { suggestion: revisionHint.suggestion, fix: revisionHint.fix } : {}),
     ...(withdrawn ? { withdrawn } : {}),
     ...(checkpoint ? { detail: checkpoint.detail, suggestion: checkpoint.suggestion, docs: checkpoint.docs } : {}),
     effects: (await publicEffectsForRequest(ctx.engine, row.id)).map(effect => {
@@ -327,7 +335,7 @@ export const persistenceOperations: Operation[] = [
     idempotent: true,
     outputRedaction: 'no_stored_text',
     description: 'Cancel your accepted write before it publishes; returns the receipt.',
-    params: { request_id: requestParam },
+    params: { request_id: { ...requestParam, description: 'Sent or receipt id.' } },
     scope: 'write', mutating: true, area: 'pages',
     cliHints: { name: 'cancel-write-request', positional: ['request_id'] },
     handler: async (ctx, params) => {
