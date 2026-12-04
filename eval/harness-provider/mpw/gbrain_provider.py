@@ -466,7 +466,8 @@ class GbrainMemoryProvider(MemoryProvider):
                     u.search_applied = True
                 t0 = time.perf_counter()
                 u.child = McpChild([self.bun, self.cli, "serve"], env=self.env_for(home), cwd=home,
-                                   stderr_path=home / "serve.stderr.log").start()
+                                   stderr_path=home / "serve.stderr.log",
+                                   request_meta={"include_meta": True, "hot_memory": "off"}).start()
                 u.receipt["child_start_s"] = round(time.perf_counter() - t0, 3)
                 self._open.append(unit)
             return u

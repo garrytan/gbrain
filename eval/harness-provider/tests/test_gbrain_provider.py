@@ -320,3 +320,18 @@ def test_search_config_is_read_time_and_never_inherited(tmp_path, embed_stub):
         q.cleanup()
     with pytest.raises(RuntimeError, match="not found"):
         q._cli(home, "config", "get", "search.return_budget_max_remote")
+
+
+def test_mcp_child_call_params_attaches_request_meta():
+    from mpw.mcp_stdio import McpChild
+
+    with_meta = McpChild.__new__(McpChild)
+    with_meta.request_meta = {"include_meta": True, "hot_memory": "off"}
+    assert with_meta._call_params("query", {"query": "cat"}) == {
+        "name": "query",
+        "arguments": {"query": "cat"},
+        "_meta": {"include_meta": True, "hot_memory": "off"},
+    }
+    plain = McpChild.__new__(McpChild)
+    plain.request_meta = None
+    assert plain._call_params("query", {"query": "cat"}) == {"name": "query", "arguments": {"query": "cat"}}
