@@ -569,13 +569,13 @@ describe('production soak cadence and sizing (GST-5050 / R148)', () => {
   const SOAK_SCHED_PATH = join(ROOT, '.github/workflows/production-soak-schedule.yml');
   const REL_WF = load(WORKFLOW) as any;
 
-  test('production-soak.yml runs only on workflow_dispatch (plan on ubuntu-latest, soak on standard-8), while daily 22:17 UTC schedule lives in production-soak-schedule.yml watched by nightly-watch', () => {
+  test('production-soak.yml runs only on workflow_dispatch (plan on ubuntu-latest, soak on standard-16), while daily 22:17 UTC schedule lives in production-soak-schedule.yml watched by nightly-watch', () => {
     expect(SOAK_WF.on.schedule).toBeUndefined();
     expect(SOAK_WF.on.workflow_dispatch).toBeTruthy();
     expect(SOAK_WF.concurrency).toEqual({ group: '${{ github.workflow }}-${{ github.ref }}', 'cancel-in-progress': true });
     expect(SOAK_WF.permissions).toEqual({ contents: 'read', actions: 'read' });
     expect(SOAK_WF.jobs.plan['runs-on']).toBe('ubuntu-latest');
-    expect(SOAK_WF.jobs.soak['runs-on']).toBe('ubicloud-standard-8-ubuntu-2404');
+    expect(SOAK_WF.jobs.soak['runs-on']).toBe('ubicloud-standard-16-ubuntu-2404');
 
     const SCHED_WF = load(readFileSync(SOAK_SCHED_PATH, 'utf8')) as any;
     expect(SCHED_WF.name).toBe('Production soak schedule');
