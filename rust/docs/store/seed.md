@@ -40,13 +40,18 @@ previous build seeded at a native format is upgraded to `FORMAT_VERSION` and mov
 seed makes to resume a partial store (`OpenOptions::keep_seed_format`, `keepSeedFormat` in the addon): that open
 leaves the number, the seed checks that the build and schema match the ones that started it, and its first write
 moves the store. A refused resume therefore leaves a partial store the original build still opens. That open never
-upgrades: a store this build would upgrade (an older build wrote it, whether `FORMAT` or only the record file says so) is
-refused with `format_upgrade_refused` and nothing is written, and the seed reports it as `incompatible_build`. The shadow child's
+upgrades a store a seed owns: one this build would upgrade (an older build's partial seed) is refused with
+`format_upgrade_refused` and no record is written, and the seed reports it as `incompatible_build` with both format
+numbers. The open judges the format the records are at, never `FORMAT` alone, which can lag them: a record file another
+handle holds is `store_locked`, and one a crash left open gets redb's own recovery first (it rewrites pages, no record).
+A number of another line is `format_unknown`. A store no seed owns (an older build made it and stopped before its seed
+claimed it) is no partial seed and is upgraded as usual, so a new seed claims it. The shadow child's
 admission asks which seed the store holds through a read-only open (`storedSeedIdAt` in the addon), and only a store of the
 right seed is then opened writable and moved to the seeded number, so a misplaced store of another seed stays as it was. A record file a crash left
 open is first repaired by redb's own recovery (no record and no format number changes) and then read. When the read-only
-open still cannot run (another handle has the store), it asks through the open that keeps the number instead, which refuses a store
-at an older format as above. A read-only open
+open still cannot run (another handle has the store), it asks through the open that keeps the number instead: that open is
+then `store_locked` too, and the child asks again later. A `format_upgrade_refused` there refuses the store for the
+child, which names no evidence epoch, as for a store of another seed. A read-only open
 leaves its number as it is. A native brain, with no manifest, stays on the native line (`FORMAT_VERSION`). See `docs/store/format.md`.
 
 ### The owner-only held flag and a store seeded by older code

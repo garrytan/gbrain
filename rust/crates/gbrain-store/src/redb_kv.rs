@@ -272,14 +272,21 @@ impl RedbSink {
 /// elsewhere or cannot be read this way; the caller then opens it normally and gets that
 /// open's own answer.
 pub fn peek(path: &Path, key: &[u8]) -> Option<Vec<u8>> {
+    peek_many(path, &[key])?.pop()?
+}
+
+/// `peek` for several records, read in one read transaction: each record, `None` for one that is not there. `None`
+/// as a whole when the file cannot be read this way (missing, needing recovery, open elsewhere, no record table).
+pub fn peek_many(path: &Path, keys: &[&[u8]]) -> Option<Vec<Option<Vec<u8>>>> {
     if !path.exists() {
         return None;
     }
     let db = Database::builder().open_read_only(path).ok()?;
     let tx = db.begin_read().ok()?;
     let table = tx.open_table(TABLE).ok()?;
-    let value = table.get(key).ok()??;
-    Some(value.value().to_vec())
+    keys.iter()
+        .map(|key| Some(table.get(*key).ok()?.map(|value| value.value().to_vec())))
+        .collect()
 }
 
 /// Reads one record by key, from whichever transaction the caller holds.

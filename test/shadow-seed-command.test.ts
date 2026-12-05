@@ -329,6 +329,7 @@ describe('stops', () => {
         else expect(existsSync(join(store, 'FORMAT'))).toBe(false);
         const doc = JSON.parse(r.out);
         expect(doc.error).toMatchObject({ code: 'seed_progress_mismatch', reason: 'incompatible_build' });
+        expect(doc.seed).toMatchObject({ store_format: 7, build_format: 25 }); // the store's records and this build's native number
         expect(r.code).toBe(exitCodeForCode('seed_progress_mismatch', 'incompatible_build'));
         expect(r.errLines.at(-1)).toContain('--restart');
       });

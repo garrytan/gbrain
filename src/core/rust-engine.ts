@@ -378,10 +378,11 @@ export class RustEngine implements BrainEngine {
   /**
    * Opens the store, and with a store hook shows it is the right one BEFORE anything is written to it: a store that holds a seed
    * record is moved to the seeded-store number by a writable open. The hook first asks a read-only open which seed the store
-   * holds (`storedSeedIdAt`, which writes nothing), so a refused store stays byte for byte as it was. Only when that read-only
-   * open cannot run (an addon without it, a record file left open by a crash, a store another handle holds) does the first ask
-   * go through a writable open that keeps the format number (`keepSeedFormat`): the store's records may then be touched, but
-   * its format stays. A store that is accepted is opened the usual way (which makes the move) and asked once more, since the
+   * holds (`storedSeedIdAt`, which writes no record; a record file a crash left open gets redb's own recovery first), so a
+   * refused store keeps every record and its format. Only when that read-only open cannot run (an addon without it, a store
+   * another handle holds) does the first ask go through a writable open that keeps the format number (`keepSeedFormat`): it is
+   * `rust_store_locked` while the other handle holds the store, and it refuses a seeded store of an older build
+   * (`format_upgrade_refused`) rather than upgrade it. A store that is accepted is opened the usual way (which makes the move) and asked once more, since the
    * same admission still holds the lock and the store directory.
    */
   private async _openVerified(): Promise<RustStore> {

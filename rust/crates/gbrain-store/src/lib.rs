@@ -213,9 +213,11 @@ pub struct OpenOptions {
     /// checks that the build and the schema match the ones that started the seed before it writes a row, and a build
     /// that refuses the resume must leave a store the build that started the seed still opens. The seed's first write
     /// to the store moves it (`seed::claim`, the follow writers), so no row of this build is stored at the native number.
-    /// A store this build would upgrade (an older build wrote it) is refused with `format_upgrade_refused` before any
-    /// byte of it is written: no build resumes a seed another build started, and the upgrade would leave a store the
-    /// older build refuses.
+    /// A store a seed owns that this build would upgrade (an older build wrote it) is refused with
+    /// `format_upgrade_refused` before any record of it is written: no build resumes a seed another build started, and
+    /// the upgrade would leave a store the older build refuses. The format is read from the records, never from
+    /// `FORMAT` alone. A record file a crash left needing redb's recovery gets that recovery first, which rewrites pages
+    /// but no record; a clean file keeps every byte. A store no seed owns is upgraded as usual.
     pub keep_seed_format: bool,
     /// False: the directory must already hold a brain (its record file); `open_dir` creates no file or folder
     /// and refuses with `store_missing` otherwise, also when the store moves away during the open. True (the default) creates a missing brain, as before.
@@ -323,25 +325,26 @@ fn open_records_as(
         redb_kv::RedbKv::open_existing_path(&path)?
     };
     Ok(if concurrent {
-        // An open that keeps the format number never upgrades; `open_kv_in` refuses such a store.
-        if !keep_seed_format {
-            upgrade_before_occ(&kv, known)?;
-        }
+        upgrade_before_occ(&kv, known, keep_seed_format)?;
         Arc::new(occ_kv::OccKv::new(kv)?)
     } else {
         Arc::new(kv)
     })
 }
 
-/// Refuses, with `format_upgrade_refused`, an open that keeps the format number (`OpenOptions::keep_seed_format`) of a
-/// store at `version` when this build would upgrade it.
-fn refuse_kept_upgrade(version: u32) -> Result<()> {
-    if format::needs_upgrade(version) {
+/// For an open that keeps the format number (`OpenOptions::keep_seed_format`) of a store whose records are at `version`:
+/// `format_unknown` for a number this build does not open (checked first, so a number of another line is never taken
+/// for an older one), then `format_upgrade_refused` when a seed owns the store (`seeded`) and this build would upgrade
+/// it. A store no seed owns is upgraded as usual: there is no partial seed of another build to keep.
+fn refuse_kept_upgrade(version: u32, seeded: bool, known: &[u32]) -> Result<()> {
+    format::check_version_in(version, known)?;
+    if seeded && format::needs_upgrade(version) {
+        // `gbrain engine shadow seed` reads both numbers from this message (`refusedFormats`); keep their wording.
         return Err(StoreError::new(
             error::FORMAT_UPGRADE_REFUSED,
             format!(
                 "the store is at format {version}, which an older gbrain build wrote; this open keeps the format number, \
-                 so it did not upgrade the store to format {} and wrote nothing",
+                 so it did not upgrade the store to format {} and wrote no record",
                 format::FORMAT_VERSION
             ),
         ));
@@ -355,10 +358,17 @@ fn refuse_kept_upgrade(version: u32) -> Result<()> {
 /// key the upgrade deletes until it commits (a format-14 upgrade over 2 million legacy postings
 /// peaked at about 1 GB that way, against about 150 MB here). A format this build does not open is
 /// left to `open_kv_in`, which refuses it.
-fn upgrade_before_occ(kv: &dyn Kv, known: &[u32]) -> Result<()> {
-    let stored: Option<StoredFormat> = get_json(&*kv.snapshot()?, &keys::meta("format"))?;
+/// An open that keeps the format number (`keep_seed_format`) does not upgrade a store a seed owns here; `open_kv_in`
+/// refuses it.
+fn upgrade_before_occ(kv: &dyn Kv, known: &[u32], keep_seed_format: bool) -> Result<()> {
+    let read = kv.snapshot()?;
+    let stored: Option<StoredFormat> = get_json(&*read, &keys::meta("format"))?;
     match stored {
         Some(s) if known.contains(&s.format_version) && format::needs_upgrade(s.format_version) => {
+            if keep_seed_format && read.get(&keys::meta(seed::MANIFEST))?.is_some() {
+                return Ok(());
+            }
+            drop(read);
             upgrade_format(kv).map(|_| ())
         }
         _ => Ok(()),
@@ -460,13 +470,20 @@ impl Store {
             }
         }
         if options.keep_seed_format {
-            // The format the records are at (FORMAT can lag them), read without opening the file for writing, so a
-            // refused store keeps every byte. A record file that cannot be peeked is judged by `open_kv_in`.
-            let peeked = redb_kv::peek(&dir.join(format::RECORDS_FILE), &keys::meta("format"))
-                .and_then(|b| serde_json::from_slice::<StoredFormat>(&b).ok())
-                .map(|stored| stored.format_version);
-            if let Some(version) = peeked.or(existing.as_ref().map(|f| f.format_version)) {
-                refuse_kept_upgrade(version)?;
+            // The records say the format the store is at and whether a seed owns it. `FORMAT` is never asked: it can lag
+            // the records (a crash between the two writes). They are read without opening the file for writing, so a
+            // refused store keeps every byte. A file that cannot be read that way (another handle holds it, or a crash
+            // left it needing redb's recovery) is judged by the writable open below: `store_locked`, or redb's recovery
+            // (which rewrites pages but no record) and then `open_kv_in`'s check of the same records.
+            let (format_key, manifest_key) = (keys::meta("format"), keys::meta(seed::MANIFEST));
+            let found = redb_kv::peek_many(
+                &dir.join(format::RECORDS_FILE),
+                &[&format_key, &manifest_key],
+            );
+            if let Some([Some(format), manifest]) = found.as_deref()
+                && let Ok(stored) = serde_json::from_slice::<StoredFormat>(format)
+            {
+                refuse_kept_upgrade(stored.format_version, manifest.is_some(), known)?;
             }
         }
         let kv = open_records_as(
@@ -556,7 +573,8 @@ impl Store {
                 // earlier build moves to the seeded number after the upgrade (`seed::mark_seeded_at_open`).
                 let stored = if format::needs_upgrade(stored.format_version) {
                     if options.keep_seed_format {
-                        refuse_kept_upgrade(stored.format_version)?;
+                        let seeded = kv.snapshot()?.get(&keys::meta(seed::MANIFEST))?.is_some();
+                        refuse_kept_upgrade(stored.format_version, seeded, known)?;
                     }
                     upgrade_format(&*kv)?
                 } else {

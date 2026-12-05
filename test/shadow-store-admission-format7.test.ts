@@ -97,4 +97,35 @@ const connectCode = (call: Promise<unknown>): Promise<string> => call.then(() =>
     expect(after.format_file_version).toBe(26);
     expect(JSON.parse(readFileSync(join(store, 'FORMAT'), 'utf8')).format_version).toBe(26);
   }, 120_000);
+  // The store another process holds (here `flock`, which redb's own lock honours) cannot be asked through the read-only open, so
+  // the admission asks through the open that keeps the format number. That open must say the store is held
+  // (`rust_store_locked`, which the shadow child asks again), not refuse it for good from FORMAT (`format_upgrade_refused`, which
+  // the child would never ask again). The store stays at format 7 and is admitted once the other process lets go.
+  test('a format-7 store another process holds is rust_store_locked, keeps its format, and is admitted once it is let go', async () => {
+    const { shadow, store } = await shadowWith(FIXTURE_SEED);
+    const holder = Bun.spawn(['flock', '-o', '-x', join(store, 'records.redb'), 'cat'], { stdin: 'pipe', stdout: 'pipe' });
+    try {
+      // `cat` runs only once the lock is held: a line echoed back says it is.
+      holder.stdin.write('held\n');
+      await holder.stdin.flush();
+      const reader = holder.stdout.getReader();
+      expect(new TextDecoder().decode((await reader.read()).value)).toBe('held\n');
+      reader.releaseLock();
+      const guard = storeGuard(shadow, { waitMs: 150, pollMs: 10 });
+      const rust = openRustEngine({ addon, databasePath: store, admit: guard.admit, verifyStore: guard.verifyStore });
+      try {
+        expect(await connectCode(rust.connect({}))).toBe('rust_store_locked');
+      } finally { await rust.disconnect(); }
+    } finally {
+      await holder.stdin.end();
+      await holder.exited;
+    }
+    expect((await verifyStoreDir(addon, store)).engine_format_version).toBe(7);
+    const guard = storeGuard(shadow, { waitMs: 150, pollMs: 10 });
+    const rust = openRustEngine({ addon, databasePath: store, admit: guard.admit, verifyStore: guard.verifyStore });
+    try {
+      expect(await connectCode(rust.connect({}))).toBe('connected');
+    } finally { await rust.disconnect(); }
+    expect((await verifyStoreDir(addon, store)).engine_format_version).toBe(26);
+  }, 120_000);
 });

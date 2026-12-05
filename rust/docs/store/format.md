@@ -19,8 +19,9 @@ upgraded to `FORMAT_VERSION` and moved to 26 in the upgrade's one write transact
 two cannot leave it at the native number where a build of the native line would read it without its row marks
 (`seed::format_tests::a_crash_after_the_native_upgrade_commits_never_leaves_a_seeded_store_at_the_native_number`).
 One already at `FORMAT_VERSION` is moved by this build's next writable open (`seed::mark_seeded_at_open`), unless the caller opens with `OpenOptions::keep_seed_format` (the shadow seed
-does, when it may resume a partial store): that open leaves the number alone and never upgrades (a store this build would upgrade is
-refused with `format_upgrade_refused`, nothing written), and the seed's first write
+does, when it may resume a partial store): that open leaves the number alone and never upgrades a store a seed owns (one this build
+would upgrade is refused with `format_upgrade_refused` and no record is written; the format is read from the records, never
+from `FORMAT` alone, and a record file another handle holds is `store_locked`; a store no seed owns is upgraded as usual), and the seed's first write
 (`seed::claim`, a follow writer, `replace_interval`) moves it to 26. A store at the older seeded number 19 is upgraded on its next writable open: the
 native steps from 20 (the format its records are at) to `FORMAT_VERSION` run and the number moves to 26, all in one
 exclusive write transaction, so a crash leaves it at 19 with no new entry, and a build that knows only 19 refuses

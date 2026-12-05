@@ -340,9 +340,10 @@ export async function openRustStore(addon: object, databasePath: string, options
  * closed cleanly rejects `rust_store_unreadable`.
  */
 /**
- * Which seed owns the brain directory `dir`, read through a read-only open that writes nothing (`Pool.storedSeedIdAt`): `read` is
- * false, with no seed id, when that open cannot run (an addon built before it, a record file a crash left open, a store another
- * handle holds, or any other failure), so the caller asks through its own open instead. Never throws.
+ * Which seed owns the brain directory `dir`, read through a read-only open that writes no record (`Pool.storedSeedIdAt`; a record
+ * file a crash left open gets redb's own recovery first, which rewrites pages but no record): `read` is false, with no seed id,
+ * when that open cannot run (an addon built before it, a store another handle holds, or any other failure), so the caller asks
+ * through its own open instead. Never throws.
  */
 export async function storedSeedIdAt(addon: object, dir: string): Promise<{ read: true; seedId: string | null } | { read: false }> {
   const { Pool } = addon as { Pool?: new (threads: number) => StorePool & { storedSeedIdAt?: (dir: string) => Promise<unknown> } };
