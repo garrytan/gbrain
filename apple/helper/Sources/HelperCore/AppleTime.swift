@@ -11,7 +11,11 @@ public enum AppleTime {
     }
 
     public static func date(fromRaw raw: Int64) -> Date {
-        Date(timeIntervalSince1970: Double(referenceOffset) + Double(nanoseconds(fromRaw: raw)) / 1e9)
+        date(fromNanoseconds: nanoseconds(fromRaw: raw))
+    }
+
+    static func date(fromNanoseconds value: Int64) -> Date {
+        Date(timeIntervalSince1970: Double(referenceOffset) + Double(value) / 1e9)
     }
 
     public static func raw(from date: Date) -> Int64 {

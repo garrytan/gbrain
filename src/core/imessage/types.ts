@@ -31,6 +31,7 @@ export interface IMessageThread {
   participants: string[];
   isGroup: boolean;
   lastMessageAt: string | null;
+  firstActiveRowid?: number;
 }
 
 export interface IMessageMessage {
