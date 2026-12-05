@@ -16,8 +16,8 @@
 //!   window x4 (at most three times, to at most `max(initial, 20000)`) while it is full and holds
 //!   fewer than `offset + limit` pages, as `searchVectorPool` does.
 //! - `searchVector` walks the chunks nearest first, reading each page once, until the window is
-//!   full (`window_walk`); a run of equal distances is ordered by chunk id from the chunk records and its pages are read
-//!   one at a time, only as far as the window takes them. When every vector fits the first window, the window holds every
+//!   full (`window_walk`); equal distances are ordered by the chunk id the index keeps, a batch at a time, so a run of
+//!   equal distances reads its pages one at a time, only as far as the window takes them. When every vector fits the first window, the window holds every
 //!   admitted chunk, so it reads pages in order of the best score each can reach and stops once
 //!   the result is settled (`bounded_scan`). The full scan (`full_scan`) reads every page and is
 //!   the reference both answer as.
@@ -50,7 +50,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
-use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex};
 
 /// `limit` default of `searchVector` (`clampSearchLimit(opts.limit, 20, cap)`).
@@ -160,12 +160,44 @@ impl IndexedVector {
     }
 }
 
+/// Each chunk vector's chunk id (`content_chunks.id`, the window's tie-break), read from its chunk
+/// record by key: one read per vector, so the work follows the vectors, not every chunk of the
+/// store, and no range is scanned (a scan inside a transaction copies the staged entries of its
+/// range). A vector with no chunk record has none (no page read finds a chunk for it).
+fn read_chunk_ids(read: &dyn KvRead, chunks: &[IndexedVector]) -> Result<Vec<Option<u64>>> {
+    #[derive(Deserialize)]
+    struct ChunkId {
+        id: u64,
+    }
+    chunks
+        .iter()
+        .map(|stored| {
+            Ok(
+                match read.get(&keys::chunk(stored.id, stored.chunk_index))? {
+                    Some(bytes) => Some(serde_json::from_slice::<ChunkId>(&bytes)?.id),
+                    None => None,
+                },
+            )
+        })
+        .collect()
+}
+
 /// Every stored vector of one snapshot: chunk vectors in (page id, chunk index) order, take
 /// vectors in take id order.
 #[derive(Debug, Default)]
 pub(crate) struct VectorIndex {
     generation: u64,
     chunks: Vec<IndexedVector>,
+    /// Each chunk vector's chunk id (`read_chunk_ids`), read by the first window walk that needs
+    /// them and kept with the index when no statement of a shared transaction and no clear
+    /// overlapped the read (`CacheGuard`). Building the index reads no chunk record, so a search
+    /// that never walks (takes, the bounded and full scans) never pays for them. The index lives
+    /// only in memory and is rebuilt when the vector generation moves; a statement that changes the
+    /// chunk id at a place that holds a vector moves the generation
+    /// (`keyed_index::KeyedWriter::flush`).
+    chunk_ids: Mutex<Option<Arc<[Option<u64>]>>>,
+    /// The guard of the cache the index was built for; `None` for an index built for one call.
+    guard: Option<Arc<CacheGuard>>,
     takes: Vec<IndexedVector>,
     /// Each page's run of vectors in `chunks`, as `start..end`, in page id order (a page's
     /// vectors are adjacent because `chunks` is in page id order).
@@ -199,10 +231,77 @@ impl VectorIndex {
         Ok(VectorIndex {
             generation,
             chunks,
+            chunk_ids: Mutex::new(None),
+            guard: None,
             takes,
             page_runs,
             chunk_width,
         })
+    }
+}
+
+impl VectorIndex {
+    /// Each chunk vector's chunk id: the ids an earlier walk kept with the index, or read now
+    /// (`read_chunk_ids`) and kept when no statement and no clear overlapped the read.
+    fn chunk_ids(&self, read: &dyn KvRead) -> Result<Arc<[Option<u64>]>> {
+        if let Some(ids) = self
+            .chunk_ids
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            return Ok(Arc::clone(ids));
+        }
+        let ticket = self.guard.as_ref().map(|guard| guard.ticket());
+        let ids: Arc<[Option<u64>]> = read_chunk_ids(read, &self.chunks)?.into();
+        let keep = match (&self.guard, ticket) {
+            (Some(guard), Some(ticket)) => guard.still(ticket),
+            _ => true,
+        };
+        if keep {
+            let mut slot = self.chunk_ids.lock().unwrap_or_else(|e| e.into_inner());
+            slot.get_or_insert_with(|| Arc::clone(&ids));
+        }
+        Ok(ids)
+    }
+}
+
+/// Tells a cache whether what it read may be kept. A transaction's store is one handle that
+/// native callers can share across threads; its reads see a sibling statement's writes as they
+/// are made, and a statement that fails takes them back. So nothing read while a statement of the
+/// transaction runs, or across a clear (a rollback), is kept. `epoch` moves at every statement's
+/// start and end and at every clear; `open` counts the statements running.
+#[derive(Debug, Default)]
+pub(crate) struct CacheGuard {
+    epoch: AtomicU64,
+    open: AtomicUsize,
+}
+
+impl CacheGuard {
+    /// Taken before a read: `None` while a statement runs (nothing read now may be kept).
+    fn ticket(&self) -> Option<u64> {
+        if self.open.load(AtomicOrdering::SeqCst) > 0 {
+            return None;
+        }
+        Some(self.epoch.load(AtomicOrdering::SeqCst))
+    }
+
+    /// After the read: whether no statement and no clear overlapped it since `ticket`.
+    fn still(&self, ticket: Option<u64>) -> bool {
+        ticket.is_some_and(|t| {
+            self.open.load(AtomicOrdering::SeqCst) == 0
+                && self.epoch.load(AtomicOrdering::SeqCst) == t
+        })
+    }
+}
+
+/// Marks one statement of a transaction's store as running until it is dropped.
+pub(crate) struct StatementMark<'a>(&'a CacheGuard);
+
+impl Drop for StatementMark<'_> {
+    fn drop(&mut self) {
+        self.0.epoch.fetch_add(1, AtomicOrdering::SeqCst);
+        self.0.open.fetch_sub(1, AtomicOrdering::SeqCst);
     }
 }
 
@@ -212,6 +311,7 @@ impl VectorIndex {
 #[derive(Debug, Default)]
 pub(crate) struct VectorCache {
     slot: Mutex<Option<Arc<VectorIndex>>>,
+    guard: Arc<CacheGuard>,
 }
 
 impl VectorCache {
@@ -219,21 +319,37 @@ impl VectorCache {
     /// rolls back: the vector generation goes back with the dropped writes, so the next write
     /// would reach a cached generation number again with other vectors.
     pub(crate) fn clear(&self) {
-        *self.slot.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
+        self.guard.epoch.fetch_add(1, AtomicOrdering::SeqCst);
+        *slot = None;
     }
 
-    /// The index of `read`'s snapshot, from the cache when its generation matches.
+    /// Marks a statement of the store's transaction as running until the mark is dropped
+    /// (`CacheGuard`).
+    pub(crate) fn statement(&self) -> StatementMark<'_> {
+        self.guard.open.fetch_add(1, AtomicOrdering::SeqCst);
+        self.guard.epoch.fetch_add(1, AtomicOrdering::SeqCst);
+        StatementMark(&self.guard)
+    }
+
+    /// The index of `read`'s snapshot, from the cache when its generation matches. While a
+    /// statement of the store's transaction runs, the index is built for the call and is neither
+    /// taken from nor kept in the cache; an index whose build overlapped a statement or a clear is
+    /// not kept either (`CacheGuard`).
     pub(crate) fn index(&self, read: &dyn KvRead) -> Result<Arc<VectorIndex>> {
+        let ticket = self.guard.ticket();
         let generation = vector_generation(read)?;
-        {
+        if ticket.is_some() {
             let slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(index) = slot.as_ref().filter(|i| i.generation == generation) {
                 return Ok(Arc::clone(index));
             }
         }
-        let built = Arc::new(VectorIndex::build(read, generation)?);
+        let mut built = VectorIndex::build(read, generation)?;
+        built.guard = Some(Arc::clone(&self.guard));
+        let built = Arc::new(built);
         let mut slot = self.slot.lock().unwrap_or_else(|e| e.into_inner());
-        if slot.as_ref().is_none_or(|i| i.generation < generation) {
+        if self.guard.still(ticket) && slot.as_ref().is_none_or(|i| i.generation < generation) {
             *slot = Some(Arc::clone(&built));
         }
         Ok(built)
@@ -632,6 +748,35 @@ impl ChunkScan<'_> {
         }))
     }
 
+    /// One page's source factor and the body generation its chunks are visible at, after the page
+    /// filters, without reading its chunks; `None` when the page is gone or filtered out. The window
+    /// walk reads a page's chunk records one at a time, only those its window takes.
+    fn page_terms(&mut self, page_id: u64) -> Result<Option<(f64, u64)>> {
+        #[cfg(test)]
+        tests::PAGES_READ.with(|n| n.set(n.get() + 1));
+        Ok(self.page_view(page_id)?.map(|(_, terms)| terms))
+    }
+
+    /// The page record with its terms (`page_terms`).
+    fn page_view(&mut self, page_id: u64) -> Result<Option<(PageRecord, (f64, u64))>> {
+        let Some(page) = read_page_by_id(self.read, page_id)? else {
+            return Ok(None);
+        };
+        if !page_passes(
+            self.read,
+            &page,
+            self.options,
+            &self.bounds,
+            &mut self.archived,
+            &mut self.owner_only,
+        )? {
+            return Ok(None);
+        }
+        let generation = crate::chunks::read_segment_generation(self.read, page_id)?;
+        let factor = source_factor(&page, &self.options.source_factors);
+        Ok(Some((page, (factor, generation))))
+    }
+
     /// The generation filter of the candidate window: the named model wrote the chunk, or no model
     /// is named and no embedding migration runs. The content hash is checked after the window
     /// (`fresh`), as PGLite's statement checks it outside its candidate window.
@@ -925,167 +1070,146 @@ const WINDOW_ESCALATIONS: usize = 3;
 const WINDOW_CAP: usize = 20_000;
 
 /// The pages of a window: each page's best fresh chunk among the window's admitted chunks, which
-/// are fed in window order.
+/// are fed in window order. It holds that chunk's record (the one the filters admitted) and no
+/// page record.
 #[derive(Default)]
 struct WindowPages {
-    /// page id -> (score, chunk id, vector position)
-    best: HashMap<u64, (f64, u64, usize)>,
+    /// page id -> (score, best chunk)
+    best: HashMap<u64, (f64, ChunkRecord)>,
     admitted: usize,
 }
 
 impl WindowPages {
+    /// Takes one admitted chunk of page `page_id`, whose source factor is `factor`.
     fn take(
         &mut self,
         scan: &ChunkScan<'_>,
-        scanned: &ScannedPage,
+        (page_id, factor): (u64, f64),
         chunk: &ChunkRecord,
         raw: f64,
-        vector: usize,
     ) {
         self.admitted += 1;
         if !scan.fresh(chunk) {
             return;
         }
-        let score = if raw.is_nan() {
-            f64::NAN
-        } else {
-            raw * scanned.factor
-        };
-        let entry = self.best.entry(scanned.page.id);
-        match entry {
+        let score = if raw.is_nan() { f64::NAN } else { raw * factor };
+        match self.best.entry(page_id) {
             std::collections::hash_map::Entry::Vacant(slot) => {
-                slot.insert((score, chunk.id, vector));
+                slot.insert((score, chunk.clone()));
             }
             std::collections::hash_map::Entry::Occupied(mut slot) => {
-                let (current, kept, _) = *slot.get();
-                let replace = match score_desc(score, current) {
+                let (current, kept) = slot.get();
+                let replace = match score_desc(score, *current) {
                     Ordering::Less => true,
-                    Ordering::Equal => chunk.id < kept,
+                    Ordering::Equal => chunk.id < kept.id,
                     Ordering::Greater => false,
                 };
                 if replace {
-                    slot.insert((score, chunk.id, vector));
+                    slot.insert((score, chunk.clone()));
                 }
             }
         }
     }
 
-    /// The window's hits, from the pages read.
-    fn hits(self, index: &VectorIndex, pages: &HashMap<u64, Option<ScannedPage>>) -> Vec<Hit> {
-        self.best
+    /// The window's first `keep` hits in `hit_order` (score, page id, chunk id). `page` gives a
+    /// hit's page record, or `None` to drop the hit; it is asked in rank order until `keep` hits
+    /// stand, so a dropped hit leaves room for the next and only those pages' records are read.
+    fn hits(
+        self,
+        keep: usize,
+        mut page: impl FnMut(u64, &ChunkRecord) -> Result<Option<PageRecord>>,
+    ) -> Result<Vec<Hit>> {
+        let mut best: Vec<(u64, f64, ChunkRecord)> = self
+            .best
             .into_iter()
-            .map(|(page_id, (score, _, vector))| {
-                let scanned = pages[&page_id]
-                    .as_ref()
-                    .expect("a page with a hit was read");
-                let chunk = scanned.chunks[&index.chunks[vector].chunk_index].clone();
-                Hit {
-                    page: scanned.page.clone(),
-                    chunk,
-                    score,
-                }
-            })
-            .collect()
+            .map(|(page_id, (score, chunk))| (page_id, score, chunk))
+            .collect();
+        best.sort_by(|a, b| {
+            score_desc(a.1, b.1)
+                .then(a.0.cmp(&b.0))
+                .then(a.2.id.cmp(&b.2.id))
+        });
+        let mut hits = Vec::with_capacity(keep.min(best.len()));
+        for (page_id, score, chunk) in best {
+            if hits.len() >= keep {
+                break;
+            }
+            if let Some(page) = page(page_id, &chunk)? {
+                hits.push(Hit { page, chunk, score });
+            }
+        }
+        Ok(hits)
     }
 }
 
-/// The vector positions in window order, sorted a batch at a time: `order[..sorted]` is in
-/// distance order and holds every vector at its last distance, so each run of equal distances
-/// lies whole inside it.
+/// The chunk vectors in window order, `(distance, chunk id)` as Postgres orders `dist, id`, then
+/// vector position (the full scan's stable sort, for a chunk id a seed stored twice), sorted a
+/// batch at a time: `order[..sorted]` is in window order and every position after it ranks later.
+/// The order is total, so a run of equal distances is cut at the batch like any other run: no
+/// batch reads or holds more than its own vectors. Each batch is at least as large as everything
+/// sorted before it, so a walk whose filters keep rejecting vectors partitions the rest
+/// O(log n) times, not once per fixed-size batch. A vector with no chunk record is left out (no
+/// page read would find a chunk for it).
 struct NearestFirst<'a> {
     dists: &'a [f64],
+    ids: &'a [Option<u64>],
     order: Vec<usize>,
     sorted: usize,
     next: usize,
 }
 
 impl<'a> NearestFirst<'a> {
-    fn new(dists: &'a [f64]) -> Self {
+    fn new(dists: &'a [f64], ids: &'a [Option<u64>]) -> Self {
         NearestFirst {
             dists,
-            order: (0..dists.len()).collect(),
+            ids,
+            order: (0..dists.len()).filter(|&i| ids[i].is_some()).collect(),
             sorted: 0,
             next: 0,
         }
     }
 
-    /// Sorts at least `more` further positions (fewer at the end).
+    /// Sorts at least `more` further positions, and at least as many as are sorted already (fewer
+    /// at the end).
     fn extend(&mut self, more: usize) {
-        let dists = self.dists;
-        let by = |a: &usize, b: &usize| distance_order(dists[*a], dists[*b]);
+        let (dists, ids) = (self.dists, self.ids);
+        let by = |a: &usize, b: &usize| {
+            distance_order(dists[*a], dists[*b])
+                .then(ids[*a].cmp(&ids[*b]))
+                .then(a.cmp(b))
+        };
         let rest = &mut self.order[self.sorted..];
-        let mut take = more.min(rest.len());
+        let take = more.max(self.sorted).min(rest.len());
         if take == 0 {
             return;
         }
+        #[cfg(test)]
+        tests::NEAREST_SORTS.with(|n| n.set(n.get() + 1));
         if take < rest.len() {
             rest.select_nth_unstable_by(take - 1, by);
-            // Pull every vector at the batch's last distance into the batch.
-            let last = dists[rest[take - 1]];
-            let mut filled = take;
-            for i in take..rest.len() {
-                if distance_order(dists[rest[i]], last) == Ordering::Equal {
-                    rest.swap(i, filled);
-                    filled += 1;
-                }
-            }
-            take = filled;
         }
         rest[..take].sort_unstable_by(by);
         self.sorted += take;
     }
 
-    /// The next run of vectors at one distance, or `None` after the last vector.
-    fn next_run(&mut self, batch: usize) -> Option<&[usize]> {
+    /// The next vector in window order, sorting `batch` more when the sorted ones are used up.
+    fn next(&mut self, batch: usize) -> Option<usize> {
         if self.next == self.sorted {
             self.extend(batch);
         }
-        if self.next == self.sorted {
-            return None;
-        }
-        let start = self.next;
-        let at = self.dists[self.order[start]];
-        let mut end = start + 1;
-        while end < self.sorted
-            && distance_order(self.dists[self.order[end]], at) == Ordering::Equal
-        {
-            end += 1;
-        }
-        self.next = end;
-        Some(&self.order[start..end])
+        let vector = *self.order.get(self.next)?;
+        self.next += 1;
+        Some(vector)
     }
 }
 
-/// One run of equal distances in window order: by chunk id, as Postgres orders `dist, id`. A chunk's id is in its record, so
-/// a run of more than one vector reads those records (not their pages). A vector with no chunk record is left out: no page
-/// read would find a chunk for it.
-fn in_chunk_id_order(
-    read: &dyn KvRead,
-    index: &VectorIndex,
-    run: &[usize],
-) -> Result<Vec<(u64, usize)>> {
-    if let [only] = run {
-        return Ok(vec![(0, *only)]);
-    }
-    #[derive(Deserialize)]
-    struct ChunkId {
-        id: u64,
-    }
-    let mut ordered = Vec::with_capacity(run.len());
-    for &vector in run {
-        let stored = &index.chunks[vector];
-        if let Some(bytes) = read.get(&keys::chunk(stored.id, stored.chunk_index))? {
-            let ChunkId { id } = serde_json::from_slice(&bytes)?;
-            ordered.push((id, vector));
-        }
-    }
-    ordered.sort_unstable();
-    Ok(ordered)
-}
-
-/// The window walk: take admitted chunks nearest first (equal distances by chunk id), reading each
-/// page once, until the window is full; keep each page's best fresh chunk; widen the window as the
-/// pool does. Every vector has the query's width (the caller checks).
+/// The window walk: take admitted chunks nearest first (distance, then chunk id), until the window
+/// is full; keep each page's best fresh chunk; widen the window as the pool does. Each page is read
+/// once for its filters and factor, and each chunk record only when its vector comes up, so what
+/// the walk reads and holds follows the window, not the pages or chunks behind it: a page's other
+/// chunks are never read, and only each kept page's best chunk record is held; page records are
+/// read at the end for the first `offset + limit` hits only. Every vector has the query's width
+/// (the caller checks).
 fn window_walk(
     scan: &mut ChunkScan<'_>,
     index: &VectorIndex,
@@ -1096,67 +1220,48 @@ fn window_walk(
     let keep = offset.saturating_add(limit);
     let initial = initial_window(offset, limit);
     let cap = initial.max(WINDOW_CAP);
-    let mut nearest = NearestFirst::new(dists);
-    let mut pages: HashMap<u64, Option<ScannedPage>> = HashMap::new();
+    let ids = index.chunk_ids(scan.read)?;
+    let mut nearest = NearestFirst::new(dists, &ids);
+    // page id -> (source factor, body generation), or `None` for a page that is gone or filtered
+    // out: a fixed-size entry per page read and no record, like the ids of rejected pages a walk
+    // must remember to read each page once.
+    let mut pages: HashMap<u64, Option<(f64, u64)>> = HashMap::new();
     let mut window_pages = WindowPages::default();
-    // Pages that are gone, filtered out, or have no chunk the filters admit: only their ids are kept.
-    let mut dead: std::collections::HashSet<u64> = std::collections::HashSet::new();
-    // The vectors of the current run not yet resolved, by chunk id: (chunk id, vector position). A page is read only when
-    // its vector is next, so a long run of equal distances reads as many pages as the window takes, not the whole run.
-    let mut unresolved: std::collections::VecDeque<(u64, usize)> = Default::default();
     let mut window = initial;
     let mut escalations = 0;
     loop {
         while window_pages.admitted < window {
-            let Some((_, vector)) = unresolved.pop_front() else {
-                let batch = (window - window_pages.admitted).saturating_mul(2).max(1024);
-                let Some(run) = nearest.next_run(batch) else {
-                    break;
-                };
-                unresolved.extend(in_chunk_id_order(scan.read, index, run)?);
-                continue;
+            let batch = (window - window_pages.admitted).saturating_mul(2).max(1024);
+            let Some(vector) = nearest.next(batch) else {
+                break;
             };
             let stored = &index.chunks[vector];
-            if dead.contains(&stored.id) {
-                continue;
-            }
-            if let std::collections::hash_map::Entry::Vacant(slot) = pages.entry(stored.id) {
-                // Keep a page only with the chunks that can be a candidate; a page with none is remembered by id
-                // alone, so memory follows the candidates, not the pages read.
-                let loaded = match scan.load_page(stored.id)? {
-                    Some(mut scanned) => {
-                        let mut kept = HashMap::new();
-                        for (chunk_index, chunk) in std::mem::take(&mut scanned.chunks) {
-                            if chunk_passes(&chunk, scan.options) && scan.admits(&chunk)? {
-                                kept.insert(chunk_index, chunk);
-                            }
-                        }
-                        scanned.chunks = kept;
-                        (!scanned.chunks.is_empty()).then_some(scanned)
-                    }
-                    None => None,
-                };
-                match loaded {
-                    Some(scanned) => {
-                        slot.insert(Some(scanned));
-                    }
-                    None => {
-                        dead.insert(stored.id);
-                        continue;
-                    }
+            let terms = match pages.get(&stored.id) {
+                Some(terms) => *terms,
+                None => {
+                    let terms = scan.page_terms(stored.id)?;
+                    pages.insert(stored.id, terms);
+                    terms
                 }
+            };
+            let Some((factor, generation)) = terms else {
+                continue;
+            };
+            let Some(chunk) = crate::get_json::<ChunkRecord>(
+                scan.read,
+                &keys::chunk(stored.id, stored.chunk_index),
+            )?
+            else {
+                continue;
+            };
+            if chunk.visible_at(generation)
+                && chunk_passes(&chunk, scan.options)
+                && scan.admits(&chunk)?
+            {
+                window_pages.take(scan, (stored.id, factor), &chunk, 1.0 - dists[vector]);
             }
             #[cfg(test)]
-            tests::note_retained(&pages);
-            let Some(scanned) = pages[&stored.id].as_ref() else {
-                continue;
-            };
-            let Some(chunk) = scanned.chunks.get(&stored.chunk_index) else {
-                continue;
-            };
-            if chunk_passes(chunk, scan.options) && scan.admits(chunk)? {
-                window_pages.take(scan, scanned, chunk, 1.0 - dists[vector], vector);
-            }
+            tests::note_retained(window_pages.best.len());
         }
         let full = window_pages.admitted >= window;
         if window_pages.best.len() >= keep || !full || escalations >= WINDOW_ESCALATIONS {
@@ -1165,7 +1270,23 @@ fn window_walk(
         window = window.saturating_mul(4).min(cap);
         escalations += 1;
     }
-    Ok(window_pages.hits(index, &pages))
+    // Only the returned pages' records are read. Each hit is read again first, its page with the
+    // terms the walk used and its chunk as the walk admitted it: a hit that another statement of
+    // a shared transaction changed since is dropped, rather than pair a page with a chunk it no
+    // longer holds, and the next hit takes its place.
+    window_pages.hits(keep, |page_id, admitted| {
+        let used = pages.get(&page_id).copied().flatten();
+        let Some((page, (factor, generation))) = scan.page_view(page_id)? else {
+            return Ok(None);
+        };
+        let same_terms =
+            used.is_some_and(|(f, g)| f.to_bits() == factor.to_bits() && g == generation);
+        let now =
+            crate::get_json::<ChunkRecord>(scan.read, &keys::chunk(page_id, admitted.chunk_index))?;
+        let same_chunk = now
+            .is_some_and(|now| serde_json::to_vec(&now).ok() == serde_json::to_vec(admitted).ok());
+        Ok((same_terms && same_chunk).then_some(page))
+    })
 }
 
 /// The full scan: read every page with a vector, admit its chunks (a stored vector of another width
@@ -1219,11 +1340,18 @@ fn full_scan(
                 .as_ref()
                 .expect("admitted from a read page");
             let chunk = &scanned.chunks[&stored.chunk_index];
-            window_pages.take(scan, scanned, chunk, 1.0 - distance, vector);
+            window_pages.take(
+                scan,
+                (scanned.page.id, scanned.factor),
+                chunk,
+                1.0 - distance,
+            );
         }
         let full = admitted.len() >= window;
         if window_pages.best.len() >= keep || !full || escalations >= WINDOW_ESCALATIONS {
-            return Ok(window_pages.hits(index, &pages));
+            return window_pages.hits(keep, |page_id, _| {
+                Ok(pages[&page_id].as_ref().map(|scanned| scanned.page.clone()))
+            });
         }
         window = window.saturating_mul(4).min(cap);
         escalations += 1;
@@ -1453,6 +1581,7 @@ impl Store {
         query: &[f64],
         options: &VectorSearchOptions,
     ) -> Result<Vec<Value>> {
+        let _turn = self.statement_turn();
         let read = self.read()?;
         let index = load_index(&*read, Some(&self.vectors))?;
         search_chunks(&*read, &index, query, options)
@@ -1464,6 +1593,7 @@ impl Store {
         query: &[f64],
         options: &TakesVectorOptions,
     ) -> Result<Vec<Value>> {
+        let _turn = self.statement_turn();
         let read = self.read()?;
         let index = load_index(&*read, Some(&self.vectors))?;
         search_takes(&*read, &index, query, options)
@@ -1503,15 +1633,17 @@ mod tests {
         /// Pages `ChunkScan::best_chunk` read on this thread, so a test can show the bounded scan
         /// reads fewer pages than the full scan.
         pub(super) static PAGES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// How many times the window walk's nearest-first order sorted a further batch.
+        pub(super) static NEAREST_SORTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         /// The most pages and chunks the window walk held at once on this thread.
         pub(super) static WALK_RETAINED: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
     }
 
-    /// Records what the window walk holds after a run, for the retention test.
-    pub(super) fn note_retained(pages: &HashMap<u64, Option<ScannedPage>>) {
-        let held = pages.values().flatten();
-        let chunks = held.clone().map(|p| p.chunks.len()).sum::<usize>();
-        let now = (held.count(), chunks);
+    /// Records what the window walk holds after a vector, for the retention tests: the pages it
+    /// keeps a candidate for, each with one chunk record. The walk holds no page record and no other
+    /// chunk record; its fixed-size entry per page read (factor and generation) is not counted.
+    pub(super) fn note_retained(kept: usize) {
+        let now = (kept, kept);
         WALK_RETAINED.with(|peak| {
             let (p, c) = peak.get();
             peak.set((p.max(now.0), c.max(now.1)));
@@ -2663,6 +2795,354 @@ mod tests {
         assert_eq!(default, full);
     }
 
+    /// A read that counts what a search reads: every `get` and every entry a scan hands back, and
+    /// the `get`s of chunk records (`K page_id index`) on their own.
+    struct CountingRead<'a> {
+        inner: &'a dyn KvRead,
+        reads: std::cell::Cell<usize>,
+        chunk_gets: std::cell::Cell<usize>,
+    }
+
+    impl KvRead for CountingRead<'_> {
+        fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
+            self.reads.set(self.reads.get() + 1);
+            if key.first() == Some(&keys::CHUNK) && key.len() == keys::chunk(0, 0).len() {
+                self.chunk_gets.set(self.chunk_gets.get() + 1);
+            }
+            self.inner.get(key)
+        }
+
+        fn scan(
+            &self,
+            start: &[u8],
+            end: &[u8],
+            reverse: bool,
+            f: &mut dyn FnMut(&[u8], &[u8]) -> bool,
+        ) -> Result<()> {
+            self.inner.scan(start, end, reverse, &mut |k, v| {
+                self.reads.set(self.reads.get() + 1);
+                f(k, v)
+            })
+        }
+    }
+
+    /// `pages` pages of `per_page` chunks hold the same vector, so every chunk ties at one
+    /// distance, and a limit-1 search walks a window of 100 of them. Returns the rows, the records
+    /// read and the chunk records read by `get`, for one search over an index already built.
+    fn tied_walk(pages: usize, per_page: usize) -> (Vec<String>, usize, usize) {
+        tied_walk_from(pages, per_page, true)
+    }
+
+    /// `tied_walk`, from an index whose chunk ids a walk already read (`warm`) or not (the first
+    /// walk after a rebuild, which reads each chunk vector's id).
+    fn tied_walk_from(pages: usize, per_page: usize, warm: bool) -> (Vec<String>, usize, usize) {
+        let s = store();
+        for i in 0..pages {
+            page(
+                &s,
+                "default",
+                &format!("same-{i:04}"),
+                &vec![axis(0, 4); per_page],
+                json!({}),
+            );
+        }
+        let query = q(&axis(0, 4));
+        let read = s.read().unwrap();
+        let index = load_index(&*read, Some(&s.vectors)).unwrap();
+        if warm {
+            index.chunk_ids(&*read).unwrap();
+        }
+        let counting = CountingRead {
+            inner: &*read,
+            reads: Default::default(),
+            chunk_gets: Default::default(),
+        };
+        let o = opts(json!({"limit": 1}));
+        let rows = search_chunks_by(&counting, &index, &query, &o, ScanPath::Walk).unwrap();
+        let [default, walked, full] = all_paths(&s, &query, &o);
+        assert_eq!(walked, full);
+        assert_eq!(default, full);
+        (
+            names(&rows),
+            counting.reads.get(),
+            counting.chunk_gets.get(),
+        )
+    }
+
+    /// MF-1, vector search memory on ties: a run of equal distances is cut to the window by
+    /// (distance, chunk id) without reading or holding a chunk record for every vector of the run,
+    /// so what a small-limit search reads does not grow with the size of the tie, whether the tie
+    /// spans many pages or many chunks of one page. Postgres sorts with a limit
+    /// (`ORDER BY dist, id LIMIT n`) and keeps only `n` rows.
+    #[test]
+    fn a_long_tie_reads_no_more_than_a_short_one() {
+        let window = initial_window(0, 1);
+        // The walk reads a chunk record for each vector its window takes, and each kept hit's
+        // record once more for its row (at most one hit per page, at most the window).
+        let bound = 2 * window;
+        // One page: 10,000 tied chunks read exactly what 4 windows of tied chunks read.
+        let (rows, long_reads, chunk_gets) = tied_walk(1, 10_000);
+        let (short_rows, short_reads, short_chunk_gets) = tied_walk(1, 4 * window);
+        assert_eq!(rows, ["same-0000#0 1.0000"]);
+        assert_eq!(short_rows, rows);
+        // The window's 100 chunk records, and the returned hit's once more to recheck it.
+        assert_eq!(
+            chunk_gets,
+            window + 1,
+            "chunk records read for the 10,000 tie"
+        );
+        assert!(
+            chunk_gets <= bound && short_chunk_gets <= bound,
+            "chunk records read: {chunk_gets} for a tie of 10000 chunks, {short_chunk_gets} for {}, window {window}",
+            4 * window
+        );
+        assert_eq!(
+            long_reads, short_reads,
+            "a one-page tie of 10000 chunks read {long_reads} records against {short_reads}"
+        );
+        // The first walk after a rebuild also reads each chunk vector's id once. Master read
+        // 20,007 records (10,000 chunk records by key) on every search of this tie, so even that
+        // first walk reads no more than master did.
+        let (cold_rows, cold_reads, cold_chunk_gets) = tied_walk_from(1, 10_000, false);
+        assert_eq!(cold_rows, rows);
+        assert!(
+            cold_chunk_gets <= 10_000 + bound && cold_reads <= 20_007,
+            "the first walk after a rebuild read {cold_reads} records, {cold_chunk_gets} chunk records"
+        );
+        // A tie over 4x more pages reads exactly what the shorter one reads.
+        let (short_rows, short_reads, short_chunk_gets) = tied_walk(3 * window, 1);
+        let (long_rows, long_reads, long_chunk_gets) = tied_walk(12 * window, 1);
+        assert_eq!(short_rows, ["same-0000#0 1.0000"]);
+        assert_eq!(long_rows, short_rows);
+        assert!(
+            short_chunk_gets <= bound && long_chunk_gets <= bound,
+            "chunk records read one by one: {short_chunk_gets} for a tie of {}, {long_chunk_gets} for a tie of {}, window {window}",
+            3 * window,
+            12 * window
+        );
+        assert_eq!(
+            long_reads, short_reads,
+            "a tie 4x longer read {long_reads} records against {short_reads}"
+        );
+    }
+
+    /// The walk's order is the full scan's: (distance, chunk id), then vector position, the full
+    /// scan's stable sort. A seed can store one chunk id at two places; the tie between them goes
+    /// to the earlier vector on every path.
+    #[test]
+    fn nearest_first_breaks_a_repeated_chunk_id_by_vector_position() {
+        let n = 3000;
+        // Every chunk id appears twice, at positions far apart, and the ids run backwards.
+        let ids: Vec<Option<u64>> = (0..n).map(|i| Some(((n - i) % (n / 2)) as u64)).collect();
+        let dists = vec![0.0; n];
+        let mut want: Vec<usize> = (0..n).collect();
+        want.sort_by(|a, b| ids[*a].cmp(&ids[*b]));
+        for batch in [1, 7, 1024, n] {
+            let mut nearest = NearestFirst::new(&dists, &ids);
+            let got: Vec<usize> = std::iter::from_fn(|| nearest.next(batch)).collect();
+            assert_eq!(got, want, "batch {batch}");
+        }
+    }
+
+    /// A walk whose filters keep rejecting tied vectors sorts each batch at least as large as all
+    /// it sorted before, so it partitions the run O(log n) times, not once per fixed-size batch.
+    #[test]
+    fn nearest_first_grows_its_batches_through_a_long_tie() {
+        let n = 200_000;
+        let ids: Vec<Option<u64>> = (0..n).map(|i| Some(i as u64)).collect();
+        let dists = vec![0.0; n];
+        let mut nearest = NearestFirst::new(&dists, &ids);
+        NEAREST_SORTS.with(|c| c.set(0));
+        let mut seen = 0;
+        while let Some(vector) = nearest.next(1024) {
+            assert_eq!(vector, seen);
+            seen += 1;
+        }
+        assert_eq!(seen, n);
+        let sorts = NEAREST_SORTS.with(|c| c.get());
+        // 1024, 1024, 2048, ... doubles past 200,000 in 9 sorts.
+        assert!(
+            sorts <= 9,
+            "{sorts} sorts for a tie of {n} in batches of 1024"
+        );
+    }
+
+    /// The index's chunk ids are the chunk records' ids, read by key when a walk first needs them:
+    /// one read per chunk vector and no scan of the chunk records or the chunk-id entries, however
+    /// many chunks hold no vector (a scan inside a transaction copies its range's staged entries).
+    #[test]
+    fn the_index_holds_each_vectors_chunk_id() {
+        let s = store();
+        page(&s, "default", "two", &[axis(0, 4), axis(1, 4)], json!({}));
+        page(&s, "default", "one", &[axis(0, 4)], json!({}));
+        page(&s, "default", "bare", &vec![Vec::new(); 50], json!({}));
+        let read = s.read().unwrap();
+        let mut chunks = Vec::new();
+        scan_chunk_vectors(&*read, &mut |v| {
+            chunks.push(IndexedVector::new(v));
+            true
+        })
+        .unwrap();
+        let expected: Vec<Option<u64>> = chunks
+            .iter()
+            .map(|v| {
+                crate::get_json::<ChunkRecord>(&*read, &keys::chunk(v.id, v.chunk_index))
+                    .unwrap()
+                    .map(|c| c.id)
+            })
+            .collect();
+        assert_eq!(expected.len(), 3);
+        assert!(expected.iter().all(Option::is_some));
+        let counting = CountingRead {
+            inner: &*read,
+            reads: Default::default(),
+            chunk_gets: Default::default(),
+        };
+        let ids = read_chunk_ids(&counting, &chunks).unwrap();
+        assert_eq!(ids, expected);
+        assert_eq!(
+            (counting.reads.get(), counting.chunk_gets.get()),
+            (3, 3),
+            "one chunk record read per vector, nothing scanned"
+        );
+        let index = VectorIndex::build(&*read, 0).unwrap();
+        assert_eq!(&*index.chunk_ids(&*read).unwrap(), expected.as_slice());
+    }
+
+    /// The window's hits are its first `offset + limit` in hit order (score, page id, chunk id),
+    /// with the chunk record each page's best chunk was admitted with; only those pages' records
+    /// are read.
+    #[test]
+    fn window_hits_read_only_the_pages_they_return() {
+        let s = store();
+        let ids: Vec<u64> = (0..101)
+            .map(|i| {
+                page(
+                    &s,
+                    "default",
+                    &format!("w-{i:03}"),
+                    &[axis(0, 4)],
+                    json!({}),
+                )
+            })
+            .collect();
+        let read = s.read().unwrap();
+        let chunk = |page_id: u64| {
+            crate::get_json::<ChunkRecord>(&*read, &keys::chunk(page_id, 0))
+                .unwrap()
+                .unwrap()
+        };
+        let mut window = WindowPages::default();
+        let options = opts(json!({}));
+        let scan = ChunkScan {
+            read: &*read,
+            options: &options,
+            bounds: ScanBounds::parse(&options).unwrap(),
+            query_len: 4,
+            migrating: None,
+            archived: HashMap::new(),
+            owner_only: OwnerOnlyCache::default(),
+        };
+        // Every page ties at score 1 but the last, which scores 2 (a source factor).
+        for (n, &id) in ids.iter().enumerate() {
+            let factor = if n == 100 { 2.0 } else { 1.0 };
+            window.take(&scan, (id, factor), &chunk(id), 1.0);
+        }
+        let mut read_pages = Vec::new();
+        let hits = window
+            .hits(2, |page_id, _| {
+                read_pages.push(page_id);
+                read_page_by_id(&*read, page_id)
+            })
+            .unwrap();
+        assert_eq!(read_pages, [ids[100], ids[0]]);
+        let got: Vec<(u64, u64, f64)> = hits
+            .iter()
+            .map(|h| (h.page.id, h.chunk.id, h.score))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (ids[100], chunk(ids[100]).id, 2.0),
+                (ids[0], chunk(ids[0]).id, 1.0)
+            ]
+        );
+    }
+
+    /// A statement that puts another chunk id at a place holding a vector, and writes no vector,
+    /// moves the vector generation, so the cached index (and its chunk ids) is rebuilt.
+    #[test]
+    fn a_new_chunk_id_under_a_kept_vector_moves_the_vector_generation() {
+        let s = store();
+        let page_id = page(&s, "default", "kept", &[axis(0, 4)], json!({}));
+        let before = vector_generation(&*s.read().unwrap()).unwrap();
+        let key = keys::chunk(page_id, 0);
+        let mut chunk: ChunkRecord = crate::get_json(&*s.read().unwrap(), &key).unwrap().unwrap();
+        chunk.id += 1000;
+        s.write(|tx| crate::put_json(tx, &key, &chunk)).unwrap();
+        let read = s.read().unwrap();
+        assert_eq!(vector_generation(&*read).unwrap(), before + 1);
+        let index = load_index(&*read, Some(&s.vectors)).unwrap();
+        assert_eq!(&*index.chunk_ids(&*read).unwrap(), [Some(chunk.id)]);
+        // A chunk write that leaves the id alone moves nothing.
+        chunk.chunk_text.push_str(" more");
+        s.write(|tx| crate::put_json(tx, &key, &chunk)).unwrap();
+        assert_eq!(vector_generation(&*s.read().unwrap()).unwrap(), before + 1);
+        // A statement that changes the id and writes the vector too moves it once, by its vector
+        // write: the guard adds nothing then.
+        chunk.id += 1000;
+        s.write(|tx| {
+            crate::put_json(tx, &key, &chunk)?;
+            crate::embeddings::put_chunk_vector(tx, page_id, 0, "m", 0, &axis(1, 4))
+        })
+        .unwrap();
+        let read = s.read().unwrap();
+        assert_eq!(vector_generation(&*read).unwrap(), before + 2);
+        let index = load_index(&*read, Some(&s.vectors)).unwrap();
+        assert_eq!(&*index.chunk_ids(&*read).unwrap(), [Some(chunk.id)]);
+    }
+
+    /// Chunk writes with no vector involved leave the vector generation alone: new chunks with no
+    /// embedding (new chunk ids at places that hold no vector), on a new page and on a page that
+    /// already holds vectors, and a page write.
+    #[test]
+    fn a_chunk_write_without_a_vector_leaves_the_vector_generation_alone() {
+        let s = store();
+        page(&s, "default", "kept", &[axis(0, 4)], json!({}));
+        let before = vector_generation(&*s.read().unwrap()).unwrap();
+        page(&s, "default", "plain", &[vec![], vec![]], json!({}));
+        assert_eq!(vector_generation(&*s.read().unwrap()).unwrap(), before);
+        let read = s.read().unwrap();
+        let kept = crate::pages::read_page(&*read, "default", "kept")
+            .unwrap()
+            .unwrap()
+            .id;
+        let mut extra: ChunkRecord = crate::get_json(&*read, &keys::chunk(kept, 0))
+            .unwrap()
+            .unwrap();
+        drop(read);
+        extra.chunk_index = 7;
+        extra.id += 5000;
+        s.write(|tx| crate::put_json(tx, &keys::chunk(kept, 7), &extra))
+            .unwrap();
+        assert_eq!(vector_generation(&*s.read().unwrap()).unwrap(), before);
+        // A page write with the same body keeps its chunks and vectors: nothing moves. A body edit
+        // drops the stale vector, which moves the generation once, as it did before the guard.
+        let put = |body: &str| {
+            let input: PageInput = serde_json::from_value(
+                json!({"type": "note", "title": "kept", "compiled_truth": body}),
+            )
+            .unwrap();
+            let opts: PutPageOptions =
+                serde_json::from_value(json!({"sourceId": "default"})).unwrap();
+            s.put_page("kept", &input, &opts).unwrap();
+            vector_generation(&*s.read().unwrap()).unwrap()
+        };
+        assert_eq!(put("body kept"), before);
+        assert_eq!(put("body kept, edited"), before + 1);
+        assert_eq!(put("body kept, edited"), before + 1);
+    }
+
     /// A unit vector at `angle` radians from axis 0 toward axis 1: a larger angle is farther from
     /// the axis-0 query.
     fn at(angle: f32) -> Vec<f32> {
@@ -2910,6 +3390,339 @@ mod tests {
             assert_eq!(a.to_bits(), b.to_bits());
         }
         assert_eq!(HELPERS_IN_USE.load(AtomicOrdering::Relaxed), 0);
+    }
+
+    /// A read that answers one key with `then` once a switch is on, and turns the switch on at the
+    /// first `get` of `trigger`: a record that another statement of a shared transaction changed
+    /// between two reads of one search.
+    struct ChangingRead<'a> {
+        inner: &'a dyn KvRead,
+        trigger: Vec<u8>,
+        key: Vec<u8>,
+        then: Option<Vec<u8>>,
+        on: std::cell::Cell<bool>,
+    }
+
+    impl KvRead for ChangingRead<'_> {
+        fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
+            if key == self.trigger.as_slice() {
+                self.on.set(true);
+            }
+            if self.on.get() && key == self.key.as_slice() {
+                return Ok(self.then.clone());
+            }
+            self.inner.get(key)
+        }
+
+        fn scan(
+            &self,
+            start: &[u8],
+            end: &[u8],
+            reverse: bool,
+            f: &mut dyn FnMut(&[u8], &[u8]) -> bool,
+        ) -> Result<()> {
+            self.inner.scan(start, end, reverse, f)
+        }
+    }
+
+    /// `win` (score 1) and `run` (score 0.6) are each one page's only chunk vector. A limit-1 walk
+    /// admits both; after it reads `run`'s page, `key` reads as `then`.
+    fn walk_while_changing(
+        key: impl Fn(u64) -> Vec<u8>,
+        then: impl Fn(&dyn KvRead, u64) -> Option<Vec<u8>>,
+    ) -> Vec<String> {
+        let s = store();
+        let win = page(&s, "default", "win", &[axis(0, 4)], json!({}));
+        let run = page(&s, "default", "run", &[vec![0.6, 0.8, 0.0, 0.0]], json!({}));
+        let read = s.read().unwrap();
+        let index = load_index(&*read, Some(&s.vectors)).unwrap();
+        let changing = ChangingRead {
+            inner: &*read,
+            trigger: keys::page_id(run),
+            key: key(win),
+            then: then(&*read, win),
+            on: std::cell::Cell::new(false),
+        };
+        let o = opts(json!({"limit": 1}));
+        let rows =
+            search_chunks_by(&changing, &index, &q(&axis(0, 4)), &o, ScanPath::Walk).unwrap();
+        names(&rows)
+    }
+
+    /// A chunk the walk admitted, then changed before the walk returns it, is read again at the
+    /// end: the walk never pairs a page with a chunk record it no longer holds. The changed hit is
+    /// dropped and the next candidate fills the row.
+    #[test]
+    fn an_admitted_chunk_that_changed_is_read_again_before_it_is_returned() {
+        let rows = walk_while_changing(
+            |win| keys::chunk(win, 0),
+            |read, win| {
+                let mut chunk: ChunkRecord = crate::get_json(read, &keys::chunk(win, 0))
+                    .unwrap()
+                    .unwrap();
+                chunk.chunk_text = "rewritten by another statement".into();
+                Some(serde_json::to_vec(&chunk).unwrap())
+            },
+        );
+        assert_eq!(rows, ["run#0 0.6000"]);
+    }
+
+    /// A winner whose page is gone by the end of the walk is dropped before the window is cut to
+    /// the limit, so the next candidate still fills the row.
+    #[test]
+    fn a_dropped_winner_still_leaves_a_full_result() {
+        let rows = walk_while_changing(keys::page_id, |_, _| None);
+        assert_eq!(rows, ["run#0 0.6000"]);
+    }
+
+    /// A read that answers one chunk record with bytes that do not decode.
+    struct DamagedChunkRead<'a> {
+        inner: &'a dyn KvRead,
+        damaged: Vec<u8>,
+    }
+
+    impl KvRead for DamagedChunkRead<'_> {
+        fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
+            if key == self.damaged.as_slice() {
+                return Ok(Some(b"{".to_vec()));
+            }
+            self.inner.get(key)
+        }
+
+        fn scan(
+            &self,
+            start: &[u8],
+            end: &[u8],
+            reverse: bool,
+            f: &mut dyn FnMut(&[u8], &[u8]) -> bool,
+        ) -> Result<()> {
+            self.inner.scan(start, end, reverse, &mut |k, v| {
+                if k == self.damaged.as_slice() {
+                    f(k, b"{")
+                } else {
+                    f(k, v)
+                }
+            })
+        }
+    }
+
+    /// Building the index reads what it read before the chunk ids were kept: the vectors, and no
+    /// chunk record. So a cold search costs no more than it did, and a chunk record that does not
+    /// decode cannot fail a take search, which never reads chunks.
+    #[test]
+    fn building_the_index_reads_no_chunk_record() {
+        let s = store();
+        let main = page(&s, "default", "main", &[axis(0, 2), axis(1, 2)], json!({}));
+        page(&s, "default", "other", &[axis(0, 2)], json!({}));
+        let input: TakeInput = serde_json::from_value(json!({
+            "page_id": main, "row_num": 1, "claim": "a take", "kind": "take",
+            "holder": "garry", "weight": 0.5, "active": true,
+        }))
+        .unwrap();
+        s.add_takes_batch(&[input]).unwrap();
+        let take_id = all_takes(&*s.read().unwrap()).unwrap()[0].id;
+        let row = TakeEmbeddingInput {
+            take_id,
+            embedding: vec![1.0, 0.0],
+            claim: "a take".into(),
+            model: MODEL.to_string(),
+        };
+        assert_eq!(s.update_take_embeddings(&[row]).unwrap(), 1);
+        let read = s.read().unwrap();
+        let counting = CountingRead {
+            inner: &*read,
+            reads: Default::default(),
+            chunk_gets: Default::default(),
+        };
+        let index = VectorIndex::build(&counting, 0).unwrap();
+        assert_eq!(index.chunks.len(), 3);
+        assert_eq!(
+            counting.chunk_gets.get(),
+            0,
+            "chunk records read to build the index"
+        );
+        let damaged = DamagedChunkRead {
+            inner: &*read,
+            damaged: keys::chunk(main, 0),
+        };
+        let index = load_index(&damaged, None).unwrap();
+        let rows = search_takes(
+            &damaged,
+            &index,
+            &[1.0, 0.0],
+            &TakesVectorOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["claim"], json!("a take"));
+    }
+
+    /// A search on a transaction's store that runs while a sibling statement has a chunk deleted,
+    /// and that statement then fails, leaves no index behind built from the dropped writes: the
+    /// next search sees the chunk again.
+    #[test]
+    fn a_failed_statement_leaves_no_index_built_from_its_writes() {
+        let s = store();
+        let near = page(&s, "default", "near", &[axis(0, 4)], json!({}));
+        for i in 0..150 {
+            page(
+                &s,
+                "default",
+                &format!("far-{i:03}"),
+                &[vec![0.5, 1.0, 0.0, 0.0]],
+                json!({}),
+            );
+        }
+        let query = q(&axis(0, 4));
+        let o = opts(json!({"limit": 1}));
+        let bound = s.begin_transaction(false).unwrap();
+        assert_eq!(
+            names(&bound.search_vector(&query, &o).unwrap()),
+            ["near#0 1.0000"]
+        );
+        bound.vectors.clear();
+        let failed = bound.write(|w| {
+            w.delete(&keys::chunk(near, 0))?;
+            let during = bound.search_vector(&query, &o)?;
+            assert_ne!(names(&during), ["near#0 1.0000"]);
+            Err::<(), _>(StoreError::new(
+                crate::error::INVALID_STATE,
+                "the statement fails",
+            ))
+        });
+        assert!(failed.is_err());
+        assert_eq!(
+            names(&bound.search_vector(&query, &o).unwrap()),
+            ["near#0 1.0000"]
+        );
+        bound.rollback_transaction().unwrap();
+    }
+
+    /// `near` (score 1) and 150 `far` pages (score 0.4472) on a transaction's store, which a
+    /// limit-1 search answers with `near`.
+    fn shared_transaction() -> (Store, Arc<Store>, u64) {
+        let s = store();
+        let near = page(&s, "default", "near", &[axis(0, 4)], json!({}));
+        for i in 0..150 {
+            page(
+                &s,
+                "default",
+                &format!("far-{i:03}"),
+                &[vec![0.5, 1.0, 0.0, 0.0]],
+                json!({}),
+            );
+        }
+        let bound = Arc::new(s.begin_transaction(false).unwrap());
+        (s, bound, near)
+    }
+
+    fn near_first(bound: &Store) -> Vec<String> {
+        names(
+            &bound
+                .search_vector(&q(&axis(0, 4)), &opts(json!({"limit": 1})))
+                .unwrap(),
+        )
+    }
+
+    /// Runs a vector search on `bound` from another thread while a statement on this thread has
+    /// deleted `near`'s chunk, and ends the statement with `end` only once the search is waiting
+    /// for it (the `WAITING_FOR_STATEMENT` seam: the search found the statement running).
+    /// Returns the search's rows (or its error code) and the statement's result (`Err` when it
+    /// panicked).
+    fn search_during_statement(
+        bound: &Arc<Store>,
+        near: u64,
+        end: fn() -> Result<()>,
+    ) -> (
+        std::result::Result<Vec<String>, String>,
+        std::thread::Result<Result<()>>,
+    ) {
+        let (waiting_tx, waiting) = std::sync::mpsc::channel::<()>();
+        let (started_tx, started) = std::sync::mpsc::channel::<()>();
+        let reader = {
+            let bound = Arc::clone(bound);
+            std::thread::spawn(move || {
+                started.recv().unwrap();
+                crate::transactions::WAITING_FOR_STATEMENT.with(|seam| {
+                    *seam.borrow_mut() = Some(Box::new(move || waiting_tx.send(()).unwrap()));
+                });
+                bound
+                    .search_vector(&q(&axis(0, 4)), &opts(json!({"limit": 1})))
+                    .map(|rows| names(&rows))
+                    .map_err(|e| e.code.to_string())
+            })
+        };
+        let statement = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            bound.write(|w| {
+                w.delete(&keys::chunk(near, 0))?;
+                started_tx.send(()).unwrap();
+                // A bound, not a sleep: a search that never waits fails here rather than hangs.
+                waiting
+                    .recv_timeout(std::time::Duration::from_secs(60))
+                    .expect("the search waits for the running statement");
+                end()
+            })
+        }));
+        // The reader holds the receiving end: with the sender gone, a statement that ended before
+        // the handshake ends the reader's wait for it too, so the test fails rather than hangs.
+        drop(started_tx);
+        (reader.join().unwrap(), statement)
+    }
+
+    /// A vector search on a transaction's store that another thread shares never reads the state
+    /// of a sibling statement still running: it waits for the statement to end, as statements on
+    /// one Postgres connection run one at a time. So a search never pairs a page or chunk read
+    /// before that statement with one read during it (a page made owner-only, a chunk replaced or
+    /// removed under the window), and never sees writes the statement then takes back.
+    #[test]
+    fn a_search_on_a_shared_transaction_waits_for_a_running_statement() {
+        let (_s, bound, near) = shared_transaction();
+        assert_eq!(near_first(&bound), ["near#0 1.0000"]);
+        let (during, statement) = search_during_statement(&bound, near, || {
+            Err(StoreError::new(
+                crate::error::INVALID_STATE,
+                "the statement fails",
+            ))
+        });
+        assert!(statement.unwrap().is_err());
+        assert_eq!(during, Ok(vec!["near#0 1.0000".to_string()]));
+        bound.rollback_transaction().unwrap();
+    }
+
+    /// A statement that panics on a shared transaction leaves the transaction rollback-only: a
+    /// vector search that waited for it and a plain read after it are refused, never answered from
+    /// the statement's half-made writes; only a rollback ends it, and that keeps nothing.
+    #[test]
+    fn a_statement_that_panics_leaves_no_writes_for_later_reads() {
+        let (s, bound, near) = shared_transaction();
+        assert_eq!(near_first(&bound), ["near#0 1.0000"]);
+        let (during, statement) =
+            search_during_statement(&bound, near, || panic!("a member panics mid-statement"));
+        assert!(statement.is_err(), "the statement panicked");
+        let read_after = bound
+            .read()
+            .and_then(|read| read.get(&keys::chunk(near, 0)))
+            .map(|chunk| chunk.is_some())
+            .map_err(|e| e.code.to_string());
+        let invalid = crate::error::INVALID_STATE.to_string();
+        assert_eq!(
+            (during.err(), read_after.err()),
+            (Some(invalid.clone()), Some(invalid)),
+            "(the waiting search's error, a plain read's error after the panic)"
+        );
+        assert_eq!(
+            bound.commit_transaction().map_err(|e| e.code.to_string()),
+            Err(crate::error::INVALID_STATE.to_string())
+        );
+        bound.rollback_transaction().unwrap();
+        assert_eq!(near_first(&s), ["near#0 1.0000"]);
+        assert!(
+            s.read()
+                .unwrap()
+                .get(&keys::chunk(near, 0))
+                .unwrap()
+                .is_some()
+        );
     }
 
     mod differential {

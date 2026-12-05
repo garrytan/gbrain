@@ -829,6 +829,8 @@ impl Store {
             } else {
                 keyword::Upkeep::Fold
             };
+            // Nothing the vector cache reads while the statement runs is kept (`vectors::CacheGuard`).
+            let _statement = self.vectors.statement();
             let out = tx.statement(|w| {
                 // Each statement reads the scope and the lease fences again.
                 let scope = self.write_context.scope(|| self.env.now_micros());
