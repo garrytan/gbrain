@@ -450,10 +450,12 @@ describe('runUpgrade target verification (#4366)', () => {
     });
     try {
       expect(exitCode).toBe(1);
+      const resolvedExecDir = realpathSync(join(home, 'exec'));
+      expect(stderr).toContain('https://raw.githubusercontent.com/garrytan/gbrain/stable/VERSION');
       expect(stderr).toContain('https://raw.githubusercontent.com/garrytan/gbrain/stable/scripts/install.sh');
-      expect(stderr).toContain(`--no-init --prefix '${realpathSync(join(home, 'exec'))}'`);
+      expect(stderr).toContain(`--no-init --prefix '${resolvedExecDir}' --version "v$v"`);
       expect(stderr).not.toContain(`--version v${TARGET}`);
-      expect(stderr).toContain('gbrain upgrade --channel alpha');
+      expect(stderr).toContain(`'${join(resolvedExecDir, 'gbrain')}' upgrade --channel alpha --swap-only`);
       expect(stderr).toContain('github:garrytan/gbrain#stable');
       expect(stderr).not.toMatch(/github:garrytan\/gbrain(?![#])/);
       expect(stderr).not.toContain('reinstall via scripts/install.sh');

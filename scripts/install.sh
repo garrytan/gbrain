@@ -105,7 +105,6 @@ brain_home="${GBRAIN_HOME:-$HOME}/.gbrain"
 if [ "$uninstall" = 1 ]; then
   if [ -e "$bin" ]; then
     rm -f "$bin" || fail 24 prefix_not_writable "could not remove $bin" "remove it yourself: rm $bin"
-    rm -f "$prefix/.gbrain-swap-d94077a84b77f60277805960c10c7655.lock" 2>/dev/null || true
     say "Removed $bin. Your brains under $brain_home are unchanged."
   else
     say "No gbrain at $bin; nothing to remove."

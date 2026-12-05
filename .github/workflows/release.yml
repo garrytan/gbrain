@@ -132,6 +132,17 @@ jobs:
               local asset_name="$1"
               local local_file="$2"
               [ -f "$local_file" ] || return 1
+              local expected_digest=""
+              expected_digest="$(jq -r --arg n "$asset_name" 'first(.assets[] | select(.name == $n) | .digest // empty)' "$sums_tmp/assets.json" 2>/dev/null || true)"
+              # Require positive sha256 digest evidence from the release API before
+              # accepting a downloaded manifest/signature (size alone or missing
+              # metadata cannot distinguish a transient CDN error from a broken release).
+              printf '%s' "$expected_digest" | grep -Eq '^sha256:[0-9a-fA-F]{64}$' || return 1
+              local expected_hex=""
+              local actual_hex=""
+              expected_hex="$(printf '%s' "${expected_digest#sha256:}" | tr '[:upper:]' '[:lower:]')"
+              actual_hex="$(sha256sum "$local_file" | awk '{print $1}' | tr '[:upper:]' '[:lower:]')"
+              [ "$actual_hex" = "$expected_hex" ] || return 1
               local expected_size=""
               expected_size="$(jq -er --arg n "$asset_name" 'first(.assets[] | select(.name == $n) | .size) | select(type == "number")' "$sums_tmp/assets.json" 2>/dev/null || true)"
               if [ -n "$expected_size" ]; then
@@ -139,17 +150,6 @@ jobs:
                 actual_size="$(wc -c < "$local_file" | tr -d '[:space:]')"
                 [ "$actual_size" = "$expected_size" ] || return 1
               fi
-              local expected_digest=""
-              expected_digest="$(jq -r --arg n "$asset_name" 'first(.assets[] | select(.name == $n) | .digest // empty)' "$sums_tmp/assets.json" 2>/dev/null || true)"
-              case "$expected_digest" in
-                sha256:*)
-                  local expected_hex=""
-                  local actual_hex=""
-                  expected_hex="$(printf '%s' "${expected_digest#sha256:}" | tr '[:upper:]' '[:lower:]')"
-                  actual_hex="$(sha256sum "$local_file" | awk '{print $1}' | tr '[:upper:]' '[:lower:]')"
-                  [ "$actual_hex" = "$expected_hex" ] || return 1
-                  ;;
-              esac
               return 0
             }
             dl_ok=false

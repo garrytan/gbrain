@@ -47,7 +47,7 @@
  *   linux-x64    → gbrain-linux-x64    (+ gbrain-linux-x64.tar.xz)
  */
 
-import { chmodSync, closeSync, constants as fsConstants, fchmodSync, fsyncSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmdirSync, rmSync, unlinkSync, writeFileSync, type Stats } from 'node:fs';
+import { chmodSync, closeSync, constants as fsConstants, fchmodSync, fchownSync, fstatSync, fsyncSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmdirSync, rmSync, unlinkSync, writeFileSync, type Stats } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { execFileSync } from './spawn.ts';
@@ -244,7 +244,7 @@ export interface BinarySelfUpdateDeps {
   readInstalledVersion?: (swapTarget: string) => string | null;
   /** Max milliseconds for the `--version` probe on the installed binary under the swap lock. Default: 10000. */
   versionProbeTimeoutMs?: number;
-  /** Max milliseconds to wait for the interprocess swap lock. Default: 5000. */
+  /** Max milliseconds to wait for the interprocess swap lock. Default: 15000 (DEFAULT_SWAP_LOCK_TIMEOUT_MS). */
   swapLockTimeoutMs?: number;
   platform?: NodeJS.Platform;
   arch?: NodeJS.Architecture;
@@ -1023,7 +1023,10 @@ export async function runBinarySelfUpdate(
       swapLockTimeoutMs,
     });
   } finally {
-    rmSync(stageDir, { recursive: true, force: true });
+    try {
+      rmSync(stageDir, { recursive: true, force: true });
+    } catch { // silent-read-ok: best-effort staging cleanup if target dir became unwritable mid-update
+    }
   }
 }
 
@@ -1077,44 +1080,55 @@ async function commitStagedBinaryWithLock(params: {
       };
     }
     if (legacyLockPath && legacyLockPath !== lockPath) {
-      let legacySafeErr: string | null = null;
-      let skipLegacy = false;
+      const legacyPresence = inspectLegacyLockPresence(legacyLockPath);
+      if (legacyPresence === 'inaccessible') {
+        return {
+          ok: false,
+          reason: 'replace_failed',
+          error: formatLockPermissionError(legacyLockPath, 'EACCES'),
+          asset: assetName,
+          targetVersion,
+        };
+      }
+      const legacySafeErr = checkSwapLockPathSafe(legacyLockPath);
+      if (legacySafeErr) {
+        return { ok: false, reason: 'replace_failed', error: legacySafeErr, asset: assetName, targetVersion };
+      }
+      const remainingMs = Math.max(0, swapLockTimeoutMs - (Date.now() - lockStartMs));
+      let legacyContended = false;
       try {
-        legacySafeErr = checkSwapLockPathSafe(legacyLockPath);
+        legacyLock = await acquireNativeLock(legacyLockPath, { timeoutMs: remainingMs });
+        if (!legacyLock) legacyContended = true;
       } catch (err) {
-        if (isLegacyHomeLockIgnorableError(err)) {
-          skipLegacy = true;
+        // Only skip when the legacy lock is CONFIRMED absent (ENOENT before and after)
+        // inside a read-only/unwritable HOME. If the lock exists (e.g. 0600 held by a
+        // privileged old updater) or its presence cannot be determined, fail closed.
+        if (
+          legacyPresence === 'missing' &&
+          isLegacyHomeLockIgnorableError(err) &&
+          inspectLegacyLockPresence(legacyLockPath) === 'missing'
+        ) {
+          legacyLock = null;
+        } else if (isLockOpenFailure(err) && (err.osError === 'EACCES' || err.osError === 'EPERM')) {
+          return {
+            ok: false,
+            reason: 'replace_failed',
+            error: formatLockPermissionError(legacyLockPath, err.osError),
+            asset: assetName,
+            targetVersion,
+          };
         } else {
           throw err;
         }
       }
-      if (legacySafeErr) {
-        return { ok: false, reason: 'replace_failed', error: legacySafeErr, asset: assetName, targetVersion };
-      }
-      if (!skipLegacy) {
-        const remainingMs = Math.max(0, swapLockTimeoutMs - (Date.now() - lockStartMs));
-        let legacyContended = false;
-        try {
-          legacyLock = await acquireNativeLock(legacyLockPath, { timeoutMs: remainingMs });
-          if (!legacyLock) legacyContended = true;
-        } catch (err) {
-          if (isLegacyHomeLockIgnorableError(err)) {
-            // Read-only or inaccessible HOME: pre-GST-5160 updaters under this HOME
-            // could not hold the legacy lock either; proceed under the primary lock.
-            legacyLock = null;
-          } else {
-            throw err;
-          }
-        }
-        if (legacyContended) {
-          return {
-            ok: false,
-            reason: 'replace_failed',
-            error: 'Another gbrain upgrade is currently replacing this binary; retry shortly',
-            asset: assetName,
-            targetVersion,
-          };
-        }
+      if (legacyContended) {
+        return {
+          ok: false,
+          reason: 'replace_failed',
+          error: 'Another gbrain upgrade is currently replacing this binary; retry shortly',
+          asset: assetName,
+          targetVersion,
+        };
       }
     }
     const targetState = inspectExistingTarget(swapTarget);
@@ -1237,6 +1251,17 @@ export function legacyHomeSwapLockPathForTarget(swapTarget: string): string {
   return resolve(baseDir, 'locks', `binary-swap-${digest}.lock`);
 }
 
+function inspectLegacyLockPresence(lockPath: string): 'exists' | 'missing' | 'inaccessible' {
+  try {
+    lstatSync(lockPath);
+    return 'exists';
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (code === 'ENOENT') return 'missing';
+    return 'inaccessible';
+  }
+}
+
 function prepareSharedSwapLockFile(lockPath: string): void {
   if (process.platform === 'win32') return;
   try {
@@ -1252,7 +1277,17 @@ function prepareSharedSwapLockFile(lockPath: string): void {
       (fsConstants.O_NOFOLLOW ?? 0);
     const fd = openSync(lockPath, flags, 0o600);
     try {
-      fchmodSync(fd, 0o660);
+      // On Linux without the setgid bit, a new file inherits the creator's primary
+      // GID instead of the shared directory's GID; align the open fd to dirSt.gid
+      // and only widen to 0660 once the lock's group matches the directory's group.
+      try {
+        fchownSync(fd, -1, dirSt.gid);
+      } catch {
+        // silent-read-ok: caller may not belong to dirSt.gid; verified via fstatSync below
+      }
+      if (fstatSync(fd).gid === dirSt.gid) {
+        fchmodSync(fd, 0o660);
+      }
     } finally {
       closeSync(fd);
     }
@@ -1262,16 +1297,30 @@ function prepareSharedSwapLockFile(lockPath: string): void {
 }
 
 function formatLockPermissionError(lockPath: string, osError: string): string {
-  let ownerDetail = '';
+  let st: Stats | null = null;
   try {
-    const st = lstatSync(lockPath);
-    if (typeof st.uid === 'number') {
-      ownerDetail = `, owned by uid ${st.uid}`;
+    st = lstatSync(lockPath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+      const dir = dirname(lockPath);
+      return `Cannot create upgrade lock in ${dir} (${osError}): install directory is not writable; re-run with write permission to ${dir} or reinstall into a directory you own`;
     }
-  } catch {
-    // silent-read-ok: best-effort owner lookup for diagnostic message
+    return `Cannot access upgrade lock ${lockPath} (${osError}): check directory permissions on ${dirname(lockPath)} or re-run as the directory owner`;
   }
-  return `Cannot open upgrade lock ${lockPath} (${osError}${ownerDetail}): remove ${lockPath} once no other gbrain upgrade is running, or re-run as the lock owner`;
+  let dirGid: number | null = null;
+  let dirGroupWritable = false;
+  try {
+    const dirSt = lstatSync(dirname(lockPath));
+    dirGid = dirSt.gid;
+    dirGroupWritable = (dirSt.mode & 0o020) !== 0;
+  } catch {
+    // silent-read-ok: best-effort directory metadata lookup for diagnostic message
+  }
+  const ownerDetail = typeof st.uid === 'number' ? `, owned by uid ${st.uid}, gid ${st.gid}` : '';
+  if (dirGroupWritable && dirGid !== null && st.gid !== dirGid) {
+    return `Cannot open upgrade lock ${lockPath} (${osError}${ownerDetail}): lock group (${st.gid}) does not match shared directory group (${dirGid}); re-run as uid ${st.uid} or align group/permissions on ${lockPath} (do not unlink an active lock)`;
+  }
+  return `Cannot open upgrade lock ${lockPath} (${osError}${ownerDetail}): re-run as uid ${st.uid} or fix permissions on ${lockPath} once no other gbrain upgrade is running`;
 }
 
 function isLegacyHomeLockIgnorableError(err: unknown): boolean {

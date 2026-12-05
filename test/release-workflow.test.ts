@@ -402,8 +402,24 @@ describe('release.yml ↔ ML-DSA-65 offline release signing (GST-5003)', () => {
       writeFileSync(join(dir, 'assets-valid.json'), validAssetsJson);
       writeFileSync(join(dir, 'assets-zero-sums.json'), zeroSumsAssetsJson);
       writeFileSync(join(dir, 'assets-zero-sig.json'), zeroSigAssetsJson);
+      const noDigestSumsAssetsJson = JSON.stringify({
+        assets: [
+          ...expected.map((n) => ({ name: n, size: 123, digest: `sha256:${digest}` })),
+          { name: 'SHA256SUMS' },
+        ],
+      });
+      const sizeOnlySumsAssetsJson = JSON.stringify({
+        assets: [
+          ...expected.map((n) => ({ name: n, size: 123, digest: `sha256:${digest}` })),
+          { name: 'SHA256SUMS', size: Buffer.byteLength(validSums) },
+        ],
+      });
+      const staleSameSizeSums = expected.map((n) => `${'f'.repeat(64)}  ${n}`).join('\n') + '\n';
       writeFileSync(join(dir, 'assets-healthy-sig.json'), healthySigAssetsJson);
+      writeFileSync(join(dir, 'assets-no-digest-sums.json'), noDigestSumsAssetsJson);
+      writeFileSync(join(dir, 'assets-size-only-sums.json'), sizeOnlySumsAssetsJson);
       writeFileSync(join(dir, 'sums-valid.txt'), validSums);
+      writeFileSync(join(dir, 'sums-stale-same-size.txt'), staleSameSizeSums);
       writeFileSync(
         join(bin, 'gh'),
         `#!/usr/bin/env bash
@@ -413,6 +429,8 @@ if [ "$1" = "release" ] && [ "$2" = "view" ]; then
     zero-sums) cat "$FIXTURE_DIR/assets-zero-sums.json" ;;
     zero-sig) cat "$FIXTURE_DIR/assets-zero-sig.json" ;;
     cdn-zero-sig) cat "$FIXTURE_DIR/assets-healthy-sig.json" ;;
+    no-digest-sums) cat "$FIXTURE_DIR/assets-no-digest-sums.json" ;;
+    size-only-sums) cat "$FIXTURE_DIR/assets-size-only-sums.json" ;;
     bad-json) printf '{corrupt-json' ;;
     empty-json) printf '' ;;
     obj-assets) printf '{"assets":{}}' ;;
@@ -434,7 +452,8 @@ if [ "$1" = "release" ] && [ "$2" = "download" ]; then
   done
   case "$MODE:$pattern" in
     dl-fail:SHA256SUMS) exit 1 ;;
-    zero-sums:SHA256SUMS|cdn-zero-sums:SHA256SUMS) : > "$out_dir/SHA256SUMS"; exit 0 ;;
+    zero-sums:SHA256SUMS|cdn-zero-sums:SHA256SUMS|no-digest-sums:SHA256SUMS) : > "$out_dir/SHA256SUMS"; exit 0 ;;
+    size-only-sums:SHA256SUMS|cdn-stale-same-size:SHA256SUMS) cp "$FIXTURE_DIR/sums-stale-same-size.txt" "$out_dir/SHA256SUMS"; exit 0 ;;
     zero-sig:SHA256SUMS|cdn-zero-sig:SHA256SUMS) cp "$FIXTURE_DIR/sums-valid.txt" "$out_dir/SHA256SUMS"; exit 0 ;;
     zero-sig:SHA256SUMS.mldsa65.sig|cdn-zero-sig:SHA256SUMS.mldsa65.sig) : > "$out_dir/SHA256SUMS.mldsa65.sig"; exit 0 ;;
     ok:SHA256SUMS|verify-crash:SHA256SUMS) cp "$FIXTURE_DIR/sums-valid.txt" "$out_dir/SHA256SUMS"; exit 0 ;;
@@ -491,6 +510,14 @@ exit 9
       expect(rCdnZeroSig.status).toBe(1);
       expect(rCdnZeroSig.stderr).toContain('Failed to download published SHA256SUMS.mldsa65.sig matching release API metadata');
       expect(rCdnZeroSig.output).not.toContain('exists=false');
+
+      // Missing digest metadata (name-only or size-only) OR same-length stale CDN response -> MUST abort exit 1
+      for (const metaMode of ['no-digest-sums', 'size-only-sums', 'cdn-stale-same-size'] as const) {
+        const rMeta = runMode(metaMode);
+        expect(rMeta.status, metaMode).toBe(1);
+        expect(rMeta.stderr, metaMode).toContain('Failed to download published SHA256SUMS matching release API metadata');
+        expect(rMeta.output, metaMode).not.toContain('exists=false');
+      }
 
       const rDlFail = runMode('dl-fail');
       expect(rDlFail.status).toBe(1);

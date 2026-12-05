@@ -263,7 +263,9 @@ describe('GST-5160 item 1: swap-lock-home-scope', () => {
       expect(resShared.ok).toBe(true);
       const sharedLock = swapLockPathForTarget(sharedTarget);
       if (process.platform !== 'win32') {
-        expect(lstatSync(sharedLock).mode & 0o777).toBe(0o660);
+        const sharedLockSt = lstatSync(sharedLock);
+        expect(sharedLockSt.mode & 0o777).toBe(0o660);
+        expect(sharedLockSt.gid).toBe(lstatSync(sharedBin).gid);
       }
 
       // Single-owner 0700 prefix keeps lock 0600, and an unreadable lock fails closed naming lockPath + uid.
@@ -298,8 +300,43 @@ describe('GST-5160 item 1: swap-lock-home-scope', () => {
           expect(blockedPerm.error).toContain(privateLock);
           expect(blockedPerm.error).toContain('EACCES');
           expect(blockedPerm.error).toContain(`uid ${process.getuid()}`);
+          expect(blockedPerm.error).not.toContain(`remove ${privateLock}`);
         } finally {
           chmodSync(privateLock, 0o600);
+        }
+
+        // Missing lock inside an unwritable binary directory names the directory, not a nonexistent lock owner.
+        const roMidBin = join(dir, 'ro-mid-bin');
+        mkdirSync(roMidBin, { recursive: true, mode: 0o700 });
+        const roMidTarget = join(roMidBin, 'gbrain');
+        writeFileSync(roMidTarget, '#!/bin/sh\necho "gbrain 0.60.810.0"\n', { mode: 0o755 });
+        try {
+          const blockedDir = await withEnv({ HOME: home }, () =>
+            runBinarySelfUpdate(roMidTarget, {
+              platform: 'linux',
+              arch: 'x64',
+              currentVersion: '0.60.810.0',
+              expectedVersion: '0.60.811.0',
+              keyring: { enforcedFromVersion: '0.60.810.0', keys: [k1.key] },
+              fetchRelease: async () => ({ tag: 'v0.60.811.0', assets: rel.assets }),
+              fetchTextAsset: rel.fetchTextAsset,
+              fetchAttestation: rel.fetchAttestation,
+              download: async (_url, dest) => {
+                writeFileSync(dest, rawPayload);
+                chmodSync(roMidBin, 0o555);
+              },
+              readInstalledVersion: () => '0.60.810.0',
+              smoke: () => true,
+              checkVersion: () => true,
+            }),
+          );
+          expect(blockedDir.ok).toBe(false);
+          expect(blockedDir.reason).toBe('replace_failed');
+          expect(blockedDir.error).toContain('not writable');
+          expect(blockedDir.error).toContain(realpathSync(roMidBin));
+          expect(blockedDir.error).not.toContain('owned by uid');
+        } finally {
+          chmodSync(roMidBin, 0o700);
         }
       }
 
@@ -330,6 +367,35 @@ describe('GST-5160 item 1: swap-lock-home-scope', () => {
         expect(blockedByLegacy.error).toContain('Another gbrain upgrade is currently replacing this binary');
       } finally {
         await legacyHeld!.release();
+      }
+
+      // Existing inaccessible legacy HOME lock (e.g. 0600 held by a privileged old updater) MUST fail closed, never be skipped.
+      if (process.platform !== 'win32' && typeof process.getuid === 'function' && process.getuid() !== 0) {
+        chmodSync(legacyLockPath, 0o000);
+        try {
+          const blockedLegacyPerm = await withEnv({ HOME: home }, () =>
+            runBinarySelfUpdate(privateTarget, {
+              platform: 'linux',
+              arch: 'x64',
+              currentVersion: '0.60.810.0',
+              expectedVersion: '0.60.811.0',
+              keyring: { enforcedFromVersion: '0.60.810.0', keys: [k1.key] },
+              fetchRelease: async () => ({ tag: 'v0.60.811.0', assets: rel.assets }),
+              fetchTextAsset: rel.fetchTextAsset,
+              fetchAttestation: rel.fetchAttestation,
+              download: async (_url, dest) => writeFileSync(dest, rawPayload),
+              readInstalledVersion: () => '0.60.810.0',
+              smoke: () => true,
+              checkVersion: () => true,
+            }),
+          );
+          expect(blockedLegacyPerm.ok).toBe(false);
+          expect(blockedLegacyPerm.reason).toBe('replace_failed');
+          expect(blockedLegacyPerm.error).toContain(legacyLockPath);
+          expect(blockedLegacyPerm.error).toContain('EACCES');
+        } finally {
+          chmodSync(legacyLockPath, 0o600);
+        }
       }
     });
   });
@@ -461,58 +527,98 @@ describe('GST-5160 item 2: --verify-published exit 2 on corrupt/incomplete publi
 });
 
 describe('GST-5160 item 3: key-recovery-hint points at actual install path + #stable (never unpinned default branch)', () => {
-  test('binaryKeyRecoveryHint formats exact standalone binary reinstall path and #stable Bun fallback without pinning revoked tags', () => {
-    const stableUnknown = binaryKeyRecoveryHint({
-      execPath: '/opt/my team/bin/gbrain',
-      channel: 'stable',
-      reason: 'pq_key_unknown',
-      targetVersion: '0.60.810.0',
-    });
-    expect(stableUnknown).toContain('https://raw.githubusercontent.com/garrytan/gbrain/stable/scripts/install.sh');
-    expect(stableUnknown).toContain("--no-init --prefix '/opt/my team/bin'");
-    expect(stableUnknown).toContain('github:garrytan/gbrain#stable');
-    expect(stableUnknown).not.toMatch(/github:garrytan\/gbrain(?![#])/);
+  test('binaryKeyRecoveryHint formats exact standalone binary reinstall path and #stable Bun fallback without pinning unverified/revoked tags', async () => {
+    await withTmp(async (dir) => {
+      const teamBin = join(dir, 'my team', 'bin');
+      const stdBin = join(dir, 'std-bin');
+      const linkDir = join(dir, 'link-bin');
+      const toolsDir = join(dir, 'tools');
+      mkdirSync(teamBin, { recursive: true });
+      mkdirSync(stdBin, { recursive: true });
+      mkdirSync(linkDir, { recursive: true });
+      mkdirSync(toolsDir, { recursive: true });
 
-    // Alpha unknown key must bootstrap trust from #stable first (never pin --version to the unverified alpha tag)
-    const alphaUnknown = binaryKeyRecoveryHint({
-      execPath: '/usr/local/bin/gbrain',
-      channel: 'alpha',
-      reason: 'pq_key_unknown',
-      targetVersion: '0.60.811.0',
-    });
-    expect(alphaUnknown).toContain('https://raw.githubusercontent.com/garrytan/gbrain/stable/scripts/install.sh');
-    expect(alphaUnknown).toContain("--no-init --prefix '/usr/local/bin'");
-    expect(alphaUnknown).not.toContain('--version v0.60.811.0');
-    expect(alphaUnknown).toContain('gbrain upgrade --channel alpha');
-    expect(alphaUnknown).toContain('github:garrytan/gbrain#stable');
-    expect(alphaUnknown).not.toMatch(/github:garrytan\/gbrain(?![#])/);
+      const teamExe = join(teamBin, 'gbrain');
+      const stdExe = join(stdBin, 'gbrain');
+      const linkedExe = join(linkDir, 'gbrain');
+      const altExe = join(toolsDir, 'gbrain-linux-x64');
+      writeFileSync(teamExe, '#!/bin/sh\n', { mode: 0o755 });
+      writeFileSync(stdExe, '#!/bin/sh\n', { mode: 0o755 });
+      symlinkSync(stdExe, linkedExe);
+      writeFileSync(altExe, '#!/bin/sh\n', { mode: 0o755 });
 
-    // Revoked key must NEVER tell the user to install --version v<revoked-tag>
-    const alphaRevoked = binaryKeyRecoveryHint({
-      execPath: '/usr/local/bin/gbrain',
-      channel: 'alpha',
-      reason: 'pq_key_revoked',
-      targetVersion: '0.60.811.0',
-    });
-    expect(alphaRevoked).toContain("--no-init --prefix '/usr/local/bin'");
-    expect(alphaRevoked).not.toContain('--version v0.60.811.0');
-    expect(alphaRevoked).toContain('github:garrytan/gbrain#stable');
+      const resolvedTeamBin = realpathSync(teamBin);
+      const resolvedStdBin = realpathSync(stdBin);
+      const resolvedStdExe = realpathSync(stdExe);
+      const resolvedToolsDir = realpathSync(toolsDir);
+      const resolvedAltExe = realpathSync(altExe);
 
-    // Non-canonical executable basename (e.g. gbrain-linux-x64) must be called out explicitly
-    const nonCanonical = binaryKeyRecoveryHint({
-      execPath: '/opt/tools/gbrain-linux-x64',
-      channel: 'stable',
-      reason: 'pq_key_unknown',
-      targetVersion: '0.60.810.0',
-    });
-    expect(nonCanonical).toContain('/opt/tools/gbrain-linux-x64');
-    expect(nonCanonical).toContain('will not replace gbrain-linux-x64');
-    expect(nonCanonical).toContain('/opt/tools/gbrain');
-    expect(nonCanonical).not.toContain('--version');
+      const stableUnknown = binaryKeyRecoveryHint({
+        execPath: teamExe,
+        channel: 'stable',
+        reason: 'pq_key_unknown',
+        targetVersion: '0.60.810.0',
+      });
+      expect(stableUnknown).toContain('https://raw.githubusercontent.com/garrytan/gbrain/stable/scripts/install.sh');
+      expect(stableUnknown).toContain(`--no-init --prefix '${resolvedTeamBin}'`);
+      expect(stableUnknown).not.toContain('--version');
+      expect(stableUnknown).toContain('github:garrytan/gbrain#stable');
+      expect(stableUnknown).not.toMatch(/github:garrytan\/gbrain(?![#])/);
 
-    // Hint helper must NOT leak install.sh flags (--no-init) into upgrade / post-upgrade CLI flag registry
-    expect(CLI_FLAG_REGISTRY.upgrade).not.toContain('--no-init');
-    expect(CLI_FLAG_REGISTRY['post-upgrade']).not.toContain('--no-init');
+      // Alpha unknown key resolves symlinks, fetches #stable VERSION independently (so install.sh replaces a newer alpha binary),
+      // never pins the rejected alpha tag, and quotes the exact resolved binary path on follow-up.
+      const alphaUnknown = binaryKeyRecoveryHint({
+        execPath: linkedExe,
+        channel: 'alpha',
+        reason: 'pq_key_unknown',
+        targetVersion: '0.60.811.0',
+      });
+      expect(alphaUnknown).toContain('https://raw.githubusercontent.com/garrytan/gbrain/stable/VERSION');
+      expect(alphaUnknown).toContain('https://raw.githubusercontent.com/garrytan/gbrain/stable/scripts/install.sh');
+      expect(alphaUnknown).toContain(`--no-init --prefix '${resolvedStdBin}' --version "v$v"`);
+      expect(alphaUnknown).not.toContain('--version v0.60.811.0');
+      expect(alphaUnknown).toContain(`'${resolvedStdExe}' upgrade --channel alpha --swap-only`);
+      expect(alphaUnknown).toContain('github:garrytan/gbrain#stable');
+      expect(alphaUnknown).not.toMatch(/github:garrytan\/gbrain(?![#])/);
+
+      // Revoked key must NEVER tell the user to install --version v<revoked-tag>
+      const alphaRevoked = binaryKeyRecoveryHint({
+        execPath: stdExe,
+        channel: 'alpha',
+        reason: 'pq_key_revoked',
+        targetVersion: '0.60.811.0',
+      });
+      expect(alphaRevoked).toContain(`--no-init --prefix '${resolvedStdBin}' --version "v$v"`);
+      expect(alphaRevoked).not.toContain('--version v0.60.811.0');
+      expect(alphaRevoked).toContain('github:garrytan/gbrain#stable');
+
+      // Non-canonical executable basename (e.g. gbrain-linux-x64) calls out the path explicitly and quotes the installed path on alpha follow-up
+      const nonCanonicalAlpha = binaryKeyRecoveryHint({
+        execPath: altExe,
+        channel: 'alpha',
+        reason: 'pq_key_unknown',
+        targetVersion: '0.60.811.0',
+      });
+      expect(nonCanonicalAlpha).toContain(resolvedAltExe);
+      expect(nonCanonicalAlpha).toContain('will not replace gbrain-linux-x64');
+      expect(nonCanonicalAlpha).toContain(`'${resolvedAltExe}' upgrade --channel alpha --swap-only`);
+      expect(nonCanonicalAlpha).toContain(`'${join(resolvedToolsDir, 'gbrain')}' upgrade --channel alpha --swap-only`);
+      expect(nonCanonicalAlpha).not.toContain('--version v0.60.811.0');
+
+      const nonCanonicalStable = binaryKeyRecoveryHint({
+        execPath: altExe,
+        channel: 'stable',
+        reason: 'pq_key_unknown',
+        targetVersion: '0.60.810.0',
+      });
+      expect(nonCanonicalStable).toContain(resolvedAltExe);
+      expect(nonCanonicalStable).toContain('will not replace gbrain-linux-x64');
+      expect(nonCanonicalStable).not.toContain('--version');
+
+      // Hint helper must NOT leak install.sh flags (--no-init) into upgrade / post-upgrade CLI flag registry
+      expect(CLI_FLAG_REGISTRY.upgrade).not.toContain('--no-init');
+      expect(CLI_FLAG_REGISTRY['post-upgrade']).not.toContain('--no-init');
+    });
   });
 });
 

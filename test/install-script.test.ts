@@ -374,12 +374,9 @@ describe.skipIf(TARGET === null)('scripts/install.sh', () => {
     expect((await run(['--setup', 'openclaw'])).code).toBe(2);
     expect((await run(['--import-history'])).code).toBe(2);
     const r = await run(['--json', '--no-init']);
-    const swapLock = join(r.home, 'bin', '.gbrain-swap-d94077a84b77f60277805960c10c7655.lock');
-    writeFileSync(swapLock, '');
     const un = await sh(['bash', SCRIPT, '--prefix', join(r.home, 'bin'), '--uninstall', '--json'], envFor(r.home));
     expect(un.code).toBe(0);
     expect(existsSync(r.bin)).toBe(false);
-    expect(existsSync(swapLock)).toBe(false);
   });
 });
 
