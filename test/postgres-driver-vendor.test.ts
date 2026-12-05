@@ -87,4 +87,36 @@ describe('vendored Postgres driver packaging', () => {
     expect(types).toContain('inflight_max: number | null;');
     expect(types).toContain("reason: 'age' | 'idle'; budget_ms: number");
   });
+
+  test('GST-5004: all three shipped copies carry TLS 1.3 floor, MD5 refusal, SCRAM-SHA-256-PLUS, and client security param stripping (offline)', () => {
+    const indexPaths = [
+      '../vendor/postgres/src/index.js',
+      '../vendor/postgres/cjs/src/index.js',
+      '../vendor/postgres/cf/src/index.js',
+    ];
+    const connPaths = [
+      '../vendor/postgres/src/connection.js',
+      '../vendor/postgres/cjs/src/connection.js',
+      '../vendor/postgres/cf/src/connection.js',
+    ];
+    for (const rel of indexPaths) {
+      const index = readFileSync(new URL(rel, import.meta.url), 'utf8');
+      expect(index).toContain('function parseSecurityOptions(');
+      expect(index).toContain('clientSecurityOptions.has(k)');
+      expect(index).toContain('ssl_min_protocol_version');
+      expect(index).toContain('allow_md5_auth');
+    }
+    for (const rel of connPaths) {
+      const connection = readFileSync(new URL(rel, import.meta.url), 'utf8');
+      expect(connection).toContain("minVersion: ssl_min_protocol_version || 'TLSv1.3'");
+      expect(connection).toContain('POSTGRES_MD5_AUTH_REFUSED');
+      expect(connection).toContain('POSTGRES_CHANNEL_BINDING_REQUIRED');
+      expect(connection).toContain('SCRAM-SHA-256-PLUS');
+      expect(connection).toContain('function tlsServerEndPointHash(');
+    }
+    const types = readFileSync(new URL('../vendor/postgres/types/index.d.ts', import.meta.url), 'utf8');
+    expect(types).toContain("'verify-ca'");
+    expect(types).toContain("ssl_min_protocol_version?: 'TLSv1.2' | 'TLSv1.3';");
+    expect(types).toContain('allow_md5_auth?: boolean;');
+  });
 });

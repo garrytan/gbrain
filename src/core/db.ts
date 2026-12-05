@@ -1,7 +1,7 @@
 import postgres from '#postgres'
 import { claimOwner, isOneShotCommand } from './persistence/claim-phase.ts';
 import { traceSqlOptions } from './sql-trace.ts';
-import { tlsRequiredDefaultError, withPgTls } from './pg-tls.ts';
+import { postgresSecurityConnectError, withPgTls } from './pg-tls.ts';
 import { beginReadWrite } from './postgres-engine/read-write-transactions.ts';
 import { warnPoolerPrepareOffOnce } from './pooler-notice.ts';
 import { GBrainError, type EngineConfig } from './types.ts';
@@ -517,6 +517,7 @@ export async function connect(config: EngineConfig, hooks: PoolHealthHooks = {})
     );
   }
 
+  let connectOpts: Record<string, unknown> = {};
   try {
     const prepare = resolvePrepare(url);
     const timeouts = resolveSessionTimeouts();
@@ -546,6 +547,7 @@ export async function connect(config: EngineConfig, hooks: PoolHealthHooks = {})
       opts.prepare = prepare;
       if (!prepare) warnPoolerPrepareOffOnce(url);
     }
+    connectOpts = opts;
     sql = postgres(url, traceSqlOptions(withPgTls(url, opts), 'module'));
 
     // GBRA-156: a one-shot command's startup reads its retired-marker state beside its persistence row, which opened the
@@ -560,8 +562,8 @@ export async function connect(config: EngineConfig, hooks: PoolHealthHooks = {})
   } catch (e: unknown) {
     sql = null;
     connectedUrl = null;
-    const tlsRefusal = await tlsRequiredDefaultError(url, e);
-    if (tlsRefusal) throw tlsRefusal;
+    const securityRefusal = await postgresSecurityConnectError(url, e, connectOpts);
+    if (securityRefusal) throw securityRefusal;
     const msg = e instanceof Error ? e.message : String(e);
     throw new GBrainError(
       'Cannot connect to database',

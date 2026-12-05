@@ -5,7 +5,7 @@ Every gbrain error carries a stable `code`. Read `code` first and fall back to `
 (older servers send only `error`); then follow `fix.next` as described in
 [AGENT_OPERATOR_v1](../protocol/AGENT_OPERATOR_v1.md). Exit codes are in [exit codes](exit-codes.md).
 Offline, `gbrain errors <code>` prints the full row and `gbrain errors --changed` lists legacy pairs.
-For all 957 codes with full `why`, `next step`, `verify`, and override details, see the
+For all 961 codes with full `why`, `next step`, `verify`, and override details, see the
 [Error codes catalog](../reference/error-codes-catalog.md).
 
 **Say to your agent:** *"gbrain returned an error code I don't recognize. Look it up and tell me what to do."*
@@ -263,6 +263,10 @@ Codes whose default `docs` URL points to this page. Click any code for its full 
 | <a id="permission_denied"></a>[`permission_denied`](../reference/error-codes-catalog.md#permission_denied) | host_only | 1 | This caller is not authorized for the operation. |
 | <a id="plan_output_failed"></a>[`plan_output_failed`](../reference/error-codes-catalog.md#plan_output_failed) | server | 1 | Writing the plan output failed. |
 | <a id="plan_stale"></a>[`plan_stale`](../reference/error-codes-catalog.md#plan_stale) | caller | 1 | The saved plan has no valid repository identity. |
+| <a id="postgres_channel_binding_required"></a>[`postgres_channel_binding_required`](../reference/error-codes-catalog.md#postgres_channel_binding_required) | host_only | 1 | The Postgres server did not complete SCRAM-SHA-256-PLUS authentication, so gbrain did not connect. |
+| <a id="postgres_md5_auth_refused"></a>[`postgres_md5_auth_refused`](../reference/error-codes-catalog.md#postgres_md5_auth_refused) | host_only | 1 | The Postgres server requested legacy MD5 password authentication, so gbrain refused to send a password response. |
+| <a id="postgres_tls13_unsupported"></a>[`postgres_tls13_unsupported`](../reference/error-codes-catalog.md#postgres_tls13_unsupported) | host_only | 1 | The Postgres endpoint could not negotiate the required TLS 1.3 connection. |
+| <a id="postgres_tls_cert_untrusted"></a>[`postgres_tls_cert_untrusted`](../reference/error-codes-catalog.md#postgres_tls_cert_untrusted) | host_only | 1 | Postgres certificate verification failed, so gbrain did not connect. |
 | <a id="postgres_tls_required"></a>[`postgres_tls_required`](../reference/error-codes-catalog.md#postgres_tls_required) | host_only | 1 | TLS was required by default for a non-local Postgres host, and the server does not accept TLS connections, so gbrain did not connect. |
 | <a id="profile_incompatible"></a>[`profile_incompatible`](../reference/error-codes-catalog.md#profile_incompatible) | caller | 1 | The stored profile is incompatible with this operation. |
 | <a id="projection_pending"></a>[`projection_pending`](../reference/error-codes-catalog.md#projection_pending) | retryable | 1 | The current text projection is not ready. |
