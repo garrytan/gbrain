@@ -25,6 +25,7 @@ import * as pageViewDigests from './page-view-digests.ts';
 import * as segmentedWrites from './segmented-writes.ts';
 import * as pageSpend from './page-spend.ts';
 import * as dream from './dream.ts';
+import * as dreamJournal from './dream-journal.ts';
 import * as sessionState from './session-state.ts';
 import * as codeEdges from './code-edges.ts';
 import * as salience from './salience.ts';
@@ -138,7 +139,7 @@ export const STORE_MEMBERS = {
   getPage: pages.getPage, readPageSnapshot: pages.readPageSnapshot, putPage: pages.putPage, deletePage: pages.deletePage,
   softDeletePage: pages.softDeletePage, restorePage: pages.restorePage, listPages: pages.listPages, resolveSlugs: pages.resolveSlugs,
   // Planned families: a member is served once its family file exports it.
-  ...pageOps, ...budgetLedger, ...secretStore, ...extraction, ...aliases, ...pageBody, ...segmentedWrites, ...pageSpend, ...pageViewDigests, ...facts, ...ontology, ...takes, ...contradictions, ...dream,
+  ...pageOps, ...budgetLedger, ...secretStore, ...extraction, ...aliases, ...pageBody, ...segmentedWrites, ...pageSpend, ...pageViewDigests, ...facts, ...ontology, ...takes, ...contradictions, ...dream, ...dreamJournal,
   ...evalCapture, ...codeEdges, ...salience, ...stats, ...rawFiles, ...linkQueries, ...timelineQueries, ...keyword,
   ...chunkQueries, ...vectors, ...embeddings, ...embedStaleWork, ...transactions, ...relations, ...wantedLinks, ...trustWithdrawals, ...openLoops, ...loopMutes,
   // The minion queue and its cycle locks (rust/crates/gbrain-store/src/jobs.rs).
