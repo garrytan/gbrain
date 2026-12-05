@@ -194,7 +194,7 @@ export interface UnslottedTransitionRow {
   cross_entity?: boolean;
 }
 
-const SPECULATIVE_OR_NEGATED_TRANSITION_RE = /\b(?:might|may\s+(?:be|have|not|soon|also|still|eventually|already|move|relocate|join|leave|switch|change|start|work|lead|run|head|take|become|step|get|end|drop|raise|cut|increase|decrease|upgrade|downgrade|transfer|assign|hire|appoint|promote)|could|possibly|probably|perhaps|maybe|rumou?r(?:ed|s)?|unconfirmed|allegedly|supposedly|gossip|speculat(?:ed|es|ing|ion)|wonder(?:ed|s|ing)|guess(?:ed|es|ing)|think(?:s|ing)?|thought|believ(?:e|es|ed|ing)|assum(?:e|es|ed|ing)|planning\s+to|plans\s+to|thinking\s+about|considering|hopes?\s+to|wants?\s+to|intends?\s+to|unlikely|not\s+true|never\s+(?:joined|moved|relocated|worked|started|became|switched|led|took\s+over|ran|promoted)|did(?:n['’]t|\s+not)\s+(?:join|move|relocate|work|start|become|switch|lead|take\s+over|run)|called\s+off|cancell?ed|fell\s+through|retracted|asked\s+(?:whether|if))\b|\?\s*$/iu;
+const SPECULATIVE_OR_NEGATED_TRANSITION_RE = /\b(?:might|may\s+(?:be|have|not|soon|also|still|eventually|already|move|relocate|join|leave|switch|change|start|work|lead|run|head|take|become|step|get|end|drop|raise|cut|increase|decrease|upgrade|downgrade|transfer|assign|hire|appoint|promote)|could|possibly|probably|perhaps|maybe|rumou?r(?:ed|s)?|unconfirmed|allegedly|supposedly|gossip|speculat(?:ed|es|ing|ion)|wonder(?:ed|s|ing)|guess(?:ed|es|ing)|think(?:s|ing)?|thought|believ(?:e|es|ed|ing)|assum(?:e|es|ed|ing)|planning\s+to|plans\s+to|thinking\s+about|considering|hopes?\s+to|wants?\s+to|intends?\s+to|unlikely|not\s+true|(?:never|(?:has|have|had|is|are|was|were|will|would|does|do|did)(?:n['’]t|\s+not)|cannot|can['’]t)\s+(?:actually\s+|yet\s+|ever\s+|really\s+)?(?:moved?|relocat(?:ed?|ing)|joined?|joining|worked?|working|started?|starting|bec[ao]me|becoming|switched?|switching|led|leading|t(?:ook|aken|aking)\s+over|r[au]n|running|headed|heading|promoted?|hired|appointed|named|changed?|updated?|upgraded?|downgraded?|migrated?|transferred?|reassigned?|replaced?|entered|shifted|transitioned)|called\s+off|cancell?ed|fell\s+through|retracted|asked\s+(?:whether|if))\b|\?\s*$/iu;
 
 const DEPARTURE_BEFORE_VALUE_RE = /\b(?:left|quit|resigned\s+from|departed(?:\s+from)?|stepped\s+down\s+from|moved\s+from|relocated\s+from|switched\s+from|migrated\s+from|replaced|instead\s+of|rather\s+than|no\s+longer\s+(?:at|in|with|using|leading|running|the)|formerly\s+(?:at|in|with|the)|used\s+to\s+(?:work\s+at|live\s+in|be\s+(?:at|in|the)))\s*$/iu;
 
@@ -203,6 +203,7 @@ const UNSLOTTED_EMPLOYER_JOINED_RE = new RegExp(
   'iu',
 );
 const UNSLOTTED_EMPLOYER_NON_ORG_JOIN_RE = /\bjoined\s+(?:the\s+)?(?:[\p{L}\p{N}&.'’-]+\s+){0,4}(?:team|department|division|squad|group|project|club|committee|board|council|panel|class|gym|league|meeting|call|trip|effort|initiative|band|choir|crew|unit|pod|guild|cohort|session|workshop|program|programme)\b/iu;
+const UNSLOTTED_LOCATION_NON_PLACE_RE = /\bmoved\s+to\s+(?:the\s+)?(?:[\p{L}\p{N}&.'’-]+\s+){0,4}(?:team|department|division|squad|group|org|organization|project|role|position|title|plan|tier|package|subscription|vendor|provider|company|firm|startup)\b/iu;
 
 const UNSLOTTED_TRANSITION_CUES: Readonly<Record<string, RegExp>> = {
   employer: new RegExp(
@@ -331,7 +332,11 @@ function restatesStintValue(fact: string, stint: readonly SlotRow[]): boolean {
 
 const THIRD_PARTY_SUBJECT_RE = /(?:['’]s|\b(?:his|her|their|my|our|its))\s+(?:husband|wife|spouse|partner|fianc[eé]e?|boyfriend|girlfriend|sister|brother|sibling|mother|father|mom|dad|parent|son|daughter|child|kid|cousin|aunt|uncle|niece|nephew|grandmother|grandfather|friend|roommate|colleague|coworker|boss|manager|assistant|client|customer|neighbor|neighbour|mentor|advisor|teammate)\b/iu;
 const REPORTING_INTRO_RE = /^.*\b(?:that|saying|stating|reporting|noting|mentioning|confirming)\s+/iu;
-const LEADING_ADVERBIAL_RE = /^(?:(?:in|on|as\s+of|since|by|from|after|before|during|around|earlier|last|this)\s+[^,;]{1,30},\s*|(?:recently|earlier|yesterday|today|apparently|reportedly|also|now|then|actually|meanwhile|however|later|eventually),?\s+)+/iu;
+const TIME_WORD_PAT = '(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|mon(?:day)?|tue(?:s(?:day)?)?|wed(?:nesday)?|thu(?:r(?:s(?:day)?)?)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)';
+const LEADING_ADVERBIAL_RE = new RegExp(
+  String.raw`^(?:(?:in|on|as\s+of|since|by|from|after|before|during|around|earlier\s+in|late|early|mid)\s+(?:the\s+)?(?:${TIME_WORD_PAT}(?:\s+\d{1,2}(?:st|nd|rd|th)?)?(?:,?\s+\d{4})?|\d{4}(?:-\d{2}(?:-\d{2})?)?|q[1-4](?:\s+\d{4})?|spring|summer|fall|autumn|winter)(?:\s+\d{4})?,?\s+|(?:last|this|next)\s+(?:week|month|year|quarter|spring|summer|fall|autumn|winter|${TIME_WORD_PAT}),?\s+|(?:in|on|as\s+of|since|by|from|after|before|during|around|earlier|last|this)\s+[^,;]{1,30},\s*|(?:recently|earlier|yesterday|today|apparently|reportedly|also|now|then|actually|meanwhile|however|later|eventually),?\s+)+`,
+  'iu',
+);
 const PRONOUN_OR_GENERIC_SUBJECT_RE = /^(?:he|she|they|it|i|we|user|the\s+user|the\s+company|the\s+org|the\s+organization|the\s+team|the\s+project|the\s+office|the\s+hq|the\s+headquarters|headquarters|hq|the\s+salary|salary|pay|compensation|the\s+budget|budget|spending\s+limit|spend\s+cap|the\s+valuation|valuation|market\s+cap|the\s+plan|plan|status|the\s+role|role|title|his|her|their|its|our)$/iu;
 const COORD_CONJ_RE = /\b(?:and|but|while|whereas)\b/giu;
 const LEAD_PASSIVE_OR_ORG_SUBJECT_RE = /^(?:(?:is|are|was|were|been)\s+(?:now\s+)?(?:led|headed)\s+by|(?:appointed|named)\s+)/iu;
@@ -355,6 +360,11 @@ function deriveEntitySurfacePhrases(slug: string, explicit: readonly string[] | 
   const words = full.split(/\s+/).filter(Boolean);
   const isPersonLike = slug.startsWith('people/') || (!slug.includes('/') && words.length >= 2 && (base === 'employer' || base === 'location' || base === 'role' || base === 'team' || base === 'manager' || base === 'compensation'));
   if (isPersonLike && words[0] && words[0].length >= 3) add(words[0]);
+  const ORG_SUFFIX_RE = /^(?:inc|llc|corp|corporation|ltd|labs|group|co|company|technologies|systems|solutions|holdings|partners|ventures|studios|example)$/i;
+  if (!slug.startsWith('people/') && words.length >= 2 && ORG_SUFFIX_RE.test(words[words.length - 1]!)) {
+    const stem = words.slice(0, -1).join(' ');
+    if (stem.length >= 3) add(stem);
+  }
   return out;
 }
 
@@ -370,9 +380,19 @@ function findUnslottedCueMatch(fact: string, base: string): RegExpExecArray | nu
   const cue = UNSLOTTED_TRANSITION_CUES[base];
   if (!cue) return null;
   const direct = cue.exec(fact);
-  if (direct) return direct;
-  if (base === 'employer' && !UNSLOTTED_EMPLOYER_NON_ORG_JOIN_RE.test(fact)) {
-    return UNSLOTTED_EMPLOYER_JOINED_RE.exec(fact);
+  if (direct) {
+    if (base === 'location') {
+      const { afterClause } = extractClauseParts(fact, direct.index);
+      if (UNSLOTTED_LOCATION_NON_PLACE_RE.test(afterClause)) return null;
+    }
+    return direct;
+  }
+  if (base === 'employer') {
+    const joined = UNSLOTTED_EMPLOYER_JOINED_RE.exec(fact);
+    if (joined) {
+      const { afterClause } = extractClauseParts(fact, joined.index);
+      if (!UNSLOTTED_EMPLOYER_NON_ORG_JOIN_RE.test(afterClause)) return joined;
+    }
   }
   return null;
 }
@@ -495,33 +515,46 @@ export function deriveSlotEnds(
   }
   for (const group of groups.values()) {
     group.sort((a, b) => time(a) - time(b) || a.value_hash.localeCompare(b.value_hash) || Number(a.id) - Number(b.id));
+    const entityKey = [group[0]!.source_id, group[0]!.entity_slug].join('\u0000');
+    const entityUnslotted = unslottedByEntity.get(entityKey);
     const stints: SlotRow[][] = [];
     for (const r of group) {
       const last = stints.at(-1);
-      if (last && last[0]!.value_hash === r.value_hash) last.push(r);
-      else stints.push([r]);
+      if (last && last[0]!.value_hash === r.value_hash) {
+        const lastMs = time(last[last.length - 1]!);
+        const rMs = time(r);
+        const splitByUnslotted = Boolean(entityUnslotted?.some(u => {
+          const uMs = time(u);
+          return uMs > lastMs && uMs < rMs && unslottedTransitionMatchesSlot(u, last);
+        }));
+        if (splitByUnslotted) stints.push([r]);
+        else last.push(r);
+      } else stints.push([r]);
     }
-    const entityKey = [group[0]!.source_id, group[0]!.entity_slug].join('\u0000');
-    const entityUnslotted = unslottedByEntity.get(entityKey);
     for (let i = 0; i < stints.length; i++) {
       const stint = stints[i]!;
-      const stintStart = time(stint[0]!);
+      const stintLast = time(stint[stint.length - 1]!);
+      const stintHasNonAssistant = stint.some(r => r.attributed_to !== 'assistant');
       let endTime: Date | null = null;
-      if (i + 1 < stints.length) {
-        const next = stints[i + 1]![0]!;
-        const assistantClosingNonAssistant = next.attributed_to === 'assistant' && stint.some(r => r.attributed_to !== 'assistant');
-        if (!assistantClosingNonAssistant && time(next) > stintStart) {
+      for (let j = i + 1; j < stints.length; j++) {
+        const cand = stints[j]!;
+        if (cand[0]!.value_hash === stint[0]!.value_hash) break;
+        const eligible = stintHasNonAssistant ? cand.filter(r => r.attributed_to !== 'assistant') : cand;
+        if (!eligible.length) continue;
+        const next = eligible[0]!;
+        if (time(next) > stintLast) {
           const samePage = next.source_markdown_slug != null && stint.some(r => r.source_markdown_slug === next.source_markdown_slug);
           if (samePage || CHANGE_CUE.test(next.fact)) {
             endTime = new Date(next.valid_from!);
           }
         }
+        break;
       }
       if (entityUnslotted?.length) {
         const endMs = endTime?.getTime() ?? Number.POSITIVE_INFINITY;
         for (const u of entityUnslotted) {
           const uMs = time(u);
-          if (uMs <= stintStart) continue;
+          if (uMs <= stintLast) continue;
           if (uMs >= endMs) break;
           if (unslottedTransitionMatchesSlot(u, stint)) {
             endTime = new Date(u.valid_from!);

@@ -802,7 +802,13 @@ export async function extractFactsFromTurnWithOutcome(
   // never has its fact text sent to the provider.
   const { factEmbeddingDisabled } = await import('../embedding-disabled.ts');
   const embedFacts = input.embedding !== null && (input.embedding !== undefined || !await factEmbeddingDisabled(input.engine));
-  for (const candidate of selectCandidatesWithinCap(parsedRaw, cap)) {
+  const admittedRaw = input.notabilityAdmission
+    ? parsedRaw.filter(c => {
+        const tier = ['high', 'medium', 'low'].includes(c.notability ?? '') ? c.notability as FactNotability : null;
+        return tier != null && input.notabilityAdmission!.allowed.includes(tier);
+      })
+    : parsedRaw;
+  for (const candidate of selectCandidatesWithinCap(admittedRaw, cap)) {
     if (input.abortSignal?.aborted) {
       const e = new Error('aborted');
       e.name = 'AbortError';
@@ -949,13 +955,12 @@ export function selectCandidatesWithinCap<T extends Pick<RawExtracted, 'fact' | 
       && !isUnknownSpeakerLabel(rawEntity)
       && !isNullLikeEntity(rawEntity)
       && !GENERIC_SELF_ENTITY_RE.test(rawEntity);
-    const notabilityRank = c.notability === 'high' ? 2 : c.notability === 'low' ? 0 : 1;
+    const tierBase = c.notability === 'high' ? 16 : c.notability === 'low' ? 0 : 8;
     const hasChangeCue = CHANGE_CUE.test(c.fact);
     const assistantPenalty = c.attributed_to === 'assistant' ? 1 : 0;
-    return (hasNamedEntity && (notabilityRank >= 1 || hasChangeCue) ? 8 : 0)
-      + notabilityRank * 2
-      + (hasNamedEntity ? 2 : 0)
-      + (hasChangeCue ? 1 : 0)
+    return tierBase
+      + (hasNamedEntity ? 4 : 0)
+      + (hasChangeCue ? 2 : 0)
       - assistantPenalty;
   };
   const ranked = candidates.map((item, idx) => ({ item, idx, s: score(item) }));

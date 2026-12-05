@@ -17,6 +17,8 @@ import { valueHash } from '../src/core/chronicle/ontology.ts';
 import { readSlotHistory, slotWindows } from '../src/core/search/slot-history.ts';
 import { applySlotEnds } from '../src/core/search/slot-ends.ts';
 import { readUnslottedTransitionRows } from '../src/core/search/fact-relevance.ts';
+import { conversationRunEstimate } from '../src/core/facts/conversation-budget.ts';
+import { thinkingOffOutputCap } from '../src/core/ai/gateway.ts';
 import { handleToolCall } from '../src/mcp/server.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { LEGACY_EMBEDDING_CONFIG } from './helpers/legacy-embedding-config.ts';
@@ -505,5 +507,155 @@ describe('Bugs 2 & 3 (PGLite integration): cross-entity readSlotHistory, tagSlot
     __setChatTransportForTests(async () => reply(JSON.stringify({ slots: [{ i: 1, dimension: 'lead', value: 'Alice Example' }] })));
     const selfOut = await tagSlots(engine, 'default', [{ fact: 'Alice Example became the lead on Project Alpha.', kind: 'event', entity_slug: 'people/alice-example' }], [true]);
     expect((selfOut.rows[0] as { dimension?: string }).dimension).toBeUndefined();
+  });
+
+  test('Step 11 blockers: pure deriveSlotEnds (return-to-value split, auxiliary negations, assistant-stint skip, non-location moved-to, comma-less time phrases, clause-scoped joined, short company stem)', () => {
+    // #1: Move away (unslotted) and return to earlier value must split stints, NEVER end the return row before its start
+    const returnEnds = deriveSlotEnds(
+      [
+        { id: 1, source_id: 's', entity_slug: 'people/alice-example', dimension: 'location', value: 'Paris', value_hash: valueHash('Paris'), valid_from: '2024-01-01', source_markdown_slug: null, fact: 'Alice lives in Paris.' },
+        { id: 3, source_id: 's', entity_slug: 'people/alice-example', dimension: 'location', value: 'Paris', value_hash: valueHash('Paris'), valid_from: '2024-06-01', source_markdown_slug: null, fact: 'Alice moved back to Paris.' },
+      ],
+      [{ id: 2, source_id: 's', entity_slug: 'people/alice-example', valid_from: '2024-03-01', source_markdown_slug: null, fact: 'She moved to Berlin.', attributed_to: 'user', kind: 'event' }],
+    );
+    expect(returnEnds.get(1)?.toISOString().slice(0, 10)).toBe('2024-03-01');
+    expect(returnEnds.has(3)).toBe(false);
+
+    // #4: Auxiliary negations ('has not moved', 'is not moving', 'hasn\'t joined') must NOT close confirmed slots
+    for (const neg of ['Alice has not moved to Berlin.', 'Alice hasn\'t moved to Berlin.', 'Alice is not moving to Berlin.', 'Alice has not joined Globex.']) {
+      const negEnds = deriveSlotEnds(
+        [
+          { id: 1, source_id: 's', entity_slug: 'people/alice-example', dimension: 'location', value: 'Paris', value_hash: valueHash('Paris'), valid_from: '2024-01-01', source_markdown_slug: null, fact: 'Alice lives in Paris.' },
+          { id: 2, source_id: 's', entity_slug: 'people/alice-example', dimension: 'employer', value: 'Acme', value_hash: valueHash('Acme'), valid_from: '2024-01-01', source_markdown_slug: null, fact: 'Alice works at Acme.' },
+        ],
+        [{ id: 3, source_id: 's', entity_slug: 'people/alice-example', valid_from: '2025-01-01', source_markdown_slug: null, fact: neg, attributed_to: 'user', kind: 'fact' }],
+      );
+      expect(negEnds.size).toBe(0);
+    }
+
+    // #7: Assistant stint between two user stints on same page must not block the later user stint from closing the first
+    const skipAssistEnds = deriveSlotEnds([
+      { id: 1, source_id: 's', entity_slug: 'people/alice-example', dimension: 'location', value: 'Paris', value_hash: valueHash('Paris'), valid_from: '2024-01-01', source_markdown_slug: 'chat/a', fact: 'Alice lives in Paris.', attributed_to: 'user' },
+      { id: 2, source_id: 's', entity_slug: 'people/alice-example', dimension: 'location', value: 'London', value_hash: valueHash('London'), valid_from: '2024-02-01', source_markdown_slug: 'chat/a', fact: 'Assistant suggested London.', attributed_to: 'assistant' },
+      { id: 3, source_id: 's', entity_slug: 'people/alice-example', dimension: 'location', value: 'Tokyo', value_hash: valueHash('Tokyo'), valid_from: '2024-03-01', source_markdown_slug: 'chat/a', fact: 'Alice moved to Tokyo.', attributed_to: 'user' },
+    ]);
+    expect(skipAssistEnds.get(1)?.toISOString().slice(0, 10)).toBe('2024-03-01');
+    expect(skipAssistEnds.has(3)).toBe(false);
+
+    // #8: Non-location destination ('moved to Data Platform team') must NOT close location stint
+    const nonPlaceEnds = deriveSlotEnds(
+      [{ id: 1, source_id: 's', entity_slug: 'people/alice-example', dimension: 'location', value: 'Paris', value_hash: valueHash('Paris'), valid_from: '2024-01-01', source_markdown_slug: null, fact: 'Alice lives in Paris.' }],
+      [{ id: 2, source_id: 's', entity_slug: 'people/alice-example', valid_from: '2025-01-01', source_markdown_slug: null, fact: 'Alice moved to Data Platform team.', attributed_to: 'user', kind: 'event' }],
+    );
+    expect(nonPlaceEnds.size).toBe(0);
+
+    // Pass 2 red-team#1 & #2: comma-less leading date phrases, clause-scoped non-org join, short company stem
+    for (const datedMove of ['In March she moved to City B.', 'Last week she moved to City B.', 'On Monday she moved to City B.', 'In 2026 the user moved to City B.']) {
+      const mEnds = deriveSlotEnds(
+        [{ id: 1, source_id: 's', entity_slug: 'people/alice-example', dimension: 'location', value: 'City A', value_hash: valueHash('City A'), valid_from: '2024-01-01', source_markdown_slug: null, fact: 'Alice lives in City A.' }],
+        [{ id: 2, source_id: 's', entity_slug: 'people/alice-example', valid_from: '2026-03-05', source_markdown_slug: null, fact: datedMove, attributed_to: 'user', kind: 'event' }],
+      );
+      expect(mEnds.get(1)?.toISOString().slice(0, 10)).toBe('2026-03-05');
+    }
+    const clauseJoinEnds = deriveSlotEnds(
+      [{ id: 1, source_id: 's', entity_slug: 'people/alice-example', dimension: 'employer', value: 'Org A', value_hash: valueHash('Org A'), valid_from: '2024-01-01', source_markdown_slug: null, fact: 'Alice works at Org A.' }],
+      [{ id: 2, source_id: 's', entity_slug: 'people/alice-example', valid_from: '2026-03-05', source_markdown_slug: null, fact: 'In March she joined Stripe and joined the book club.', attributed_to: 'user', kind: 'event' }],
+    );
+    expect(clauseJoinEnds.get(1)?.toISOString().slice(0, 10)).toBe('2026-03-05');
+    const shortOrgEnds = deriveSlotEnds(
+      [{ id: 1, source_id: 's', entity_slug: 'companies/acme-example', dimension: 'location', value: 'City A', value_hash: valueHash('City A'), valid_from: '2024-01-01', source_markdown_slug: null, fact: 'Acme is based in City A.' }],
+      [{ id: 2, source_id: 's', entity_slug: 'companies/acme-example', valid_from: '2026-03-05', source_markdown_slug: null, fact: 'Acme moved its headquarters to City B.', attributed_to: 'user', kind: 'event' }],
+    );
+    expect(shortOrgEnds.get(1)?.toISOString().slice(0, 10)).toBe('2026-03-05');
+  });
+
+  test('Step 11 blockers (DB & extraction): high-only admission before cap, money cap parity on gemini-2.5-pro, per-entity SQL transition filter, superseded exclusion, clause participation, single-word slotWindows, hyphenated ILIKE, auxiliary read resilience', async () => {
+    // #2: High-notability personal fact survives under high-only admission even behind 10 medium named-company facts
+    const mixedFacts = [
+      { fact: 'User decided to bootstrap the company.', kind: 'decision', entity: null, confidence: 0.9, notability: 'high', attributed_to: 'user' },
+      ...Array.from({ length: 10 }, (_, i) => ({ fact: `Acme Corp updated partner ${i}.`, kind: 'fact', entity: 'Acme Corp', confidence: 0.9, notability: 'medium', attributed_to: 'user' })),
+    ];
+    __setChatTransportForTests(async () => reply(JSON.stringify({ facts: mixedFacts })));
+    const highOnlyRes = await extractFactsFromTurnWithOutcome({
+      turnText: 'User decided to bootstrap the company and mentioned Acme Corp updates.',
+      source: 'test:gst5166',
+      engine,
+      model: 'anthropic:claude-haiku-5-5',
+      maxFactsPerTurn: 10,
+      embedding: null,
+      notabilityAdmission: { allowed: ['high'], invalid: 'drop' },
+    });
+    expect(highOnlyRes.ok).toBe(true);
+    if (highOnlyRes.ok) {
+      expect(highOnlyRes.facts).toHaveLength(1);
+      expect(highOnlyRes.facts[0]!.fact).toContain('bootstrap');
+    }
+
+    // #12 (money): conversationRunEstimate prices slot tagging at thinkingOffOutputCap(model, 400) for gemini-2.5-pro
+    await engine.setConfig('facts.extraction_model', 'google:gemini-2.5-pro');
+    const gemCap = thinkingOffOutputCap('google:gemini-2.5-pro', 400);
+    expect(gemCap).toBeGreaterThan(400);
+    const gemEst = await conversationRunEstimate(engine, 1);
+    expect(gemEst.output_tokens).toBe(2000 + gemCap);
+    await engine.setConfig('facts.extraction_model', 'anthropic:claude-haiku-5-5');
+
+    // #3: Unrelated non-transition chatter after a move never evicts the move from readUnslottedTransitionRows, and per-entity partition stops chatty entities starving others
+    const parisId = await seedFact({ entity_slug: 'people/alice-example', fact: 'Alice Example lives in Paris.', day: '2024-01-01', dimension: 'location', value: 'Paris' });
+    await seedFact({ entity_slug: 'people/alice-example', fact: 'Alice Example moved to Berlin.', day: '2024-03-01' });
+    const valuesSql = Array.from({ length: 210 }, (_, i) => `('default','people/alice-example','Alice Example enjoyed coffee number ${i}.','fact','world',0.9,'low','cli:extract-conversation-facts','conversations/2024-01-01/chat','2025-01-01T10:00:00Z'::timestamptz + interval '${i} hours',NULL,NULL,NULL,NULL,'user',NULL)`).join(',');
+    await engine.executeRaw(`INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, confidence, notability, source, source_markdown_slug, valid_from, dimension, value, value_hash, dim_status, attributed_to, expired_at) VALUES ${valuesSql}`);
+    const activeLoc = await applySlotEnds(engine, scope, [{ id: parisId, source_id: 'default', entity_slug: 'people/alice-example', dimension: 'location', valid_until: null as Date | null }], { activeOnly: true });
+    expect(activeLoc).toHaveLength(0);
+    // Per-entity partition: 3 newer moves on Entity A with limit=2 never starve Entity B's earlier move
+    await seedFact({ entity_slug: 'people/chatty-a', fact: 'Chatty A moved to City 1.', day: '2026-01-01' });
+    await seedFact({ entity_slug: 'people/chatty-a', fact: 'Chatty A moved to City 2.', day: '2026-02-01' });
+    await seedFact({ entity_slug: 'people/chatty-a', fact: 'Chatty A moved to City 3.', day: '2026-03-01' });
+    await seedFact({ entity_slug: 'people/quiet-b', fact: 'Quiet B moved to Lisbon.', day: '2025-02-01' });
+    const perEntity = await readUnslottedTransitionRows(engine, scope, [{ source_id: 'default', entity_slug: 'people/chatty-a' }, { source_id: 'default', entity_slug: 'people/quiet-b' }], { minValidFrom: '2024-01-01T00:00:00Z', limit: 2 });
+    expect(perEntity.filter(r => r.entity_slug === 'people/quiet-b')).toHaveLength(1);
+    expect(perEntity.filter(r => r.entity_slug === 'people/chatty-a')).toHaveLength(2);
+
+    // #5: Superseded cross-entity fact must NOT close current active lead stint
+    await engine.putPage('projects/project-omega', { type: 'project' as never, title: 'Project Omega', compiled_truth: '# Project Omega', timeline: '', frontmatter: {} });
+    const aliceLeadId = await seedFact({ entity_slug: 'projects/project-omega', fact: 'Alice Example leads Project Omega.', day: '2025-01-01', dimension: 'lead', value: 'Alice Example' });
+    await seedFact({ entity_slug: 'people/bob-example', fact: 'Bob Example now leads Project Omega.', day: '2025-06-01', expired_at: '2025-06-02T00:00:00Z' });
+    const omegaHist = await readSlotHistory(engine, 'Who has led Project Omega, oldest first?', scope, readScope, '2026-10-01');
+    expect(omegaHist).not.toBeNull();
+    const omegaEnds = await slotWindows(engine, scope, readScope, omegaHist!.rows, omegaHist!.keys);
+    expect(omegaEnds.has(aliceLeadId)).toBe(false);
+
+    // #6: Unrelated lead clause ('Carol leads Project Beta and mentors Project Omega') must NOT match Project Omega lead history
+    await seedFact({ entity_slug: 'people/carol-example', fact: 'Carol Example leads Project Beta and mentors Project Omega.', day: '2025-07-01' });
+    const omegaHist2 = await readSlotHistory(engine, 'Who has led Project Omega, oldest first?', scope, readScope, '2026-10-01');
+    expect(omegaHist2!.rows.map(r => r.fact)).not.toContain('Carol Example leads Project Beta and mentors Project Omega.');
+
+    // #9 & #10: Single-word backed entity ('companies/nova') closes in slotWindows without page title AND hyphenated 'Project-Omega' matches SQL prefilter
+    await engine.putPage('companies/nova', { type: 'company' as never, title: 'Nova', compiled_truth: '# Nova', timeline: '', frontmatter: {} });
+    const novaLead1 = await seedFact({ entity_slug: 'companies/nova', fact: 'Alice Example leads Nova.', day: '2025-01-01', dimension: 'lead', value: 'Alice Example' });
+    const novaLead2 = await seedFact({ entity_slug: 'people/bob-example', fact: 'Bob Example now leads Nova.', day: '2025-08-01' });
+    const novaEnds = await slotWindows(engine, scope, readScope, [
+      { id: novaLead1, source_id: 'default', entity_slug: 'companies/nova', dimension: 'lead', value: 'Alice Example', value_hash: valueHash('Alice Example'), valid_from: new Date('2025-01-01T10:00:00Z'), valid_until: null, claim_metric: null, claim_period: null, fact: 'Alice Example leads Nova.', kind: 'event', source: 'cli:extract-conversation-facts', entity: true },
+      { id: novaLead2, source_id: 'default', entity_slug: 'people/bob-example', dimension: null, value: null, value_hash: null, valid_from: new Date('2025-08-01T10:00:00Z'), valid_until: null, claim_metric: null, claim_period: null, fact: 'Bob Example now leads Nova.', kind: 'event', source: 'cli:extract-conversation-facts', entity: true },
+    ], null);
+    expect(novaEnds.get(novaLead1)?.toISOString().slice(0, 10)).toBe('2025-08-01');
+
+    await seedFact({ entity_slug: 'people/dan-example', fact: 'Dan Example now leads Project-Omega.', day: '2025-09-01' });
+    const omegaHyphen = await readSlotHistory(engine, 'Who has led Project Omega, oldest first?', scope, readScope, '2026-10-01');
+    expect(omegaHyphen!.rows.map(r => r.fact)).toContain('Dan Example now leads Project-Omega.');
+
+    // #11: Auxiliary readUnslottedTransitionRows failure in applySlotEnds preserves already-fetched slotted ends
+    const loc1 = await seedFact({ entity_slug: 'people/dana-example', fact: 'Dana lives in Rome.', day: '2025-01-01', dimension: 'location', value: 'Rome', source_markdown_slug: 'conversations/2025-01-01/dana' });
+    const loc2 = await seedFact({ entity_slug: 'people/dana-example', fact: 'Dana moved to Milan.', day: '2025-05-01', dimension: 'location', value: 'Milan', source_markdown_slug: 'conversations/2025-01-01/dana' });
+    const origExec = engine.executeRaw.bind(engine);
+    const flakyEngine = Object.create(engine) as PGLiteEngine;
+    flakyEngine.executeRaw = (async (sql: string, params?: unknown[]) => {
+      if (sql.includes('f.dimension IS NULL')) throw new Error('auxiliary timeout');
+      return origExec(sql, params);
+    }) as typeof engine.executeRaw;
+    const resilient = await applySlotEnds(flakyEngine, scope, [
+      { id: loc1, source_id: 'default', entity_slug: 'people/dana-example', dimension: 'location', valid_until: null as Date | null },
+      { id: loc2, source_id: 'default', entity_slug: 'people/dana-example', dimension: 'location', valid_until: null as Date | null },
+    ], { activeOnly: true });
+    expect(resilient.map(r => r.id)).toEqual([loc2]);
   });
 });

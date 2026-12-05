@@ -736,8 +736,9 @@ function entityMentionPhrases(keys: EntityKeys, entityTitle: string | null): str
     out.push(phrase);
   };
   add(entityTitle, false);
-  const canonicalTail = keys.canonical.includes('/') ? keys.canonical.slice(keys.canonical.lastIndexOf('/') + 1) : keys.canonical;
-  add(canonicalTail.replace(/-/g, ' '), !entityTitle);
+  const isBacked = keys.canonical.includes('/');
+  const canonicalTail = isBacked ? keys.canonical.slice(keys.canonical.lastIndexOf('/') + 1) : keys.canonical;
+  add(canonicalTail.replace(/-/g, ' '), !entityTitle && !isBacked);
   for (const slug of keys.slugs) {
     const tail = slug.includes('/') ? slug.slice(slug.lastIndexOf('/') + 1) : slug;
     add(tail.replace(/-/g, ' '), true);
@@ -768,6 +769,26 @@ function factMentionsEntity(fact: string, phrases: readonly string[]): boolean {
         if (!atSentenceStart) continue;
       }
       return true;
+    }
+  }
+  return false;
+}
+
+const CLAUSE_SPLIT_RE = /(?:[.;!?\n]+|\s+\b(?:and|but|while|whereas)\b\s+)/iu;
+const CLAUSE_VERB_HEAD_RE = /^(?:(?:now|also|then|recently|later)\s+)?(?:leads?|led|leading|heads?|headed|heading|runs?|ran|running|oversees?|oversaw|took\s+over|switched|replaced|migrated|moved|uses?|buys?|contracts?)\b/iu;
+
+/** True when `re` matches in a clause of `fact` that also mentions one of `phrases` (or inherits a subject clause mentioning it). */
+function crossEntityClauseMatches(fact: string, re: RegExp, phrases: readonly string[]): boolean {
+  if (!phrases.length) return re.test(fact);
+  const clauses = fact.split(CLAUSE_SPLIT_RE).map(c => c.trim()).filter(Boolean);
+  if (clauses.length <= 1) return re.test(fact) && factMentionsEntity(fact, phrases);
+  for (let i = 0; i < clauses.length; i++) {
+    const clause = clauses[i]!;
+    if (!re.test(clause)) continue;
+    if (factMentionsEntity(clause, phrases)) return true;
+    if (i > 0 && CLAUSE_VERB_HEAD_RE.test(clause)) {
+      const prevHead = clauses[i - 1]!.replace(/\s+(?:grew|left|quit|started|stopped|had|was|is|were|are|has|have)\b.*$/iu, '').trim();
+      if (prevHead && factMentionsEntity(prevHead, phrases)) return true;
     }
   }
   return false;
@@ -862,11 +883,12 @@ function selectTemporalFacts(
     const metricNorm = row.claim_metric ? stemToken(row.claim_metric) : '';
     const metricRaw = row.claim_metric?.toLowerCase() ?? '';
     const claimMatch = !isCrossEntity && !!metricRaw && effectiveTopics.some(t => metricNorm === t || metricRaw === t || metricRaw.includes(t));
+    const crossPhrases = isCrossEntity ? entityMentionPhrases(keys, entityTitle) : [];
     const matchedCueDims = dims.filter(d => {
       if (isCrossEntity && !CROSS_ENTITY_DIMENSIONS.has(d)) return false;
       const re = isCrossEntity && d === 'lead' ? CROSS_ENTITY_LEAD_RE : DIMENSION_FACT_CUES.get(d);
       if (!re) return false;
-      let matched = re.test(row.fact);
+      let matched = isCrossEntity ? crossEntityClauseMatches(row.fact, re, crossPhrases) : re.test(row.fact);
       if (!matched && d === 'lead') {
         matched = stripEntityName(row.fact, keys.canonical ?? keys.slugs[0] ?? '', entityTitle, entityType).entityIsLeadObject;
       }
@@ -1183,13 +1205,14 @@ export async function readSlotHistory(
     const { tier1, fallback } = selectTemporalFacts(attrQuery, allDims, keys, page?.title ?? null, unslottedPool, slotRows.length > 0, windows, narrowedScopes, page?.type ?? null, crossEntityIds);
     const entityPhrases = entityMentionPhrases(keys, page?.title ?? null);
     const isConvRow = (r: FactCandidate) => typeof r.source === 'string' && r.source.startsWith(CONVERSATION_FACTS_SOURCE_PREFIX);
+    const isActiveRow = (r: FactCandidate) => !r.is_ended && r.valid_until == null;
     const unslottedTransitions: UnslottedTransitionRow[] = [
-      ...ownUnslotted.filter(r => r.dimension == null && r.valid_from != null && isConvRow(r)).map(r => ({
+      ...ownUnslotted.filter(r => r.dimension == null && r.valid_from != null && isActiveRow(r) && isConvRow(r)).map(r => ({
         id: r.id, source_id: r.source_id, entity_slug: keys.canonical, valid_from: r.valid_from,
         source_markdown_slug: r.source_markdown_slug ?? null, fact: r.fact, attributed_to: r.attributed_to ?? null, kind: r.kind ?? null,
         entity_phrases: entityPhrases,
       })),
-      ...tier1.filter(e => crossEntityIds?.has(e.row.id) && e.row.valid_from != null && isConvRow(e.row) && (e.matchedCueDims?.length ?? 0) > 0).map(e => ({
+      ...tier1.filter(e => crossEntityIds?.has(e.row.id) && e.row.valid_from != null && isActiveRow(e.row) && isConvRow(e.row) && (e.matchedCueDims?.length ?? 0) > 0).map(e => ({
         id: e.row.id, source_id: e.row.source_id, entity_slug: keys.canonical, valid_from: e.row.valid_from,
         source_markdown_slug: e.row.source_markdown_slug ?? null, fact: e.row.fact, attributed_to: e.row.attributed_to ?? null, kind: e.row.kind ?? null,
         allowed_dimensions: e.matchedCueDims!,
@@ -1282,7 +1305,7 @@ export async function slotWindows(engine: BrainEngine, scope: FactPoolScope, rea
       if (!phrases.length) continue;
       const allowedDims = [...dims];
       for (const f of facts) {
-        if (f.source_id !== k.source_id || f.valid_from == null) continue;
+        if (f.source_id !== k.source_id || f.valid_from == null || f.is_ended || f.valid_until != null) continue;
         if (f.entity_slug && k.slugs.includes(f.entity_slug)) continue;
         if (typeof f.source !== 'string' || !f.source.startsWith(CONVERSATION_FACTS_SOURCE_PREFIX)) continue;
         if (f.attributed_to === 'assistant') continue;

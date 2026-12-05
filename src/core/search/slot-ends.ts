@@ -64,29 +64,34 @@ export async function applySlotEnds<T extends { id: number; source_id: string; e
   if (!slots.length) return rows;
   const includeScoped = unknownDimKeys.size > 0 || entityUnknownDim.size > 0;
   let slotRows: Awaited<ReturnType<typeof readSlotRows>>;
-  let unslottedRows: Awaited<ReturnType<typeof readUnslottedTransitionRows>> = [];
   try {
     slotRows = await readSlotRows(engine, scope, slots, { includeScoped });
-    if (!slotRows.length) return rows;
-    let earliestMs = Infinity;
-    const activeCanonKeys = new Set<string>();
-    for (const sr of slotRows) {
-      if (sr.valid_from == null) continue;
-      const ms = sr.valid_from instanceof Date ? sr.valid_from.getTime() : Date.parse(sr.valid_from);
-      if (Number.isNaN(ms)) continue;
-      if (ms < earliestMs) earliestMs = ms;
-      const sk = key(sr.source_id, sr.entity_slug);
-      activeCanonKeys.add(key(sr.source_id, canonical.get(sk) ?? sr.entity_slug));
-    }
-    if (Number.isFinite(earliestMs) && activeCanonKeys.size > 0) {
-      const activeEntities = [...keyed.entries()]
-        .filter(([k, e]) => activeCanonKeys.has(key(e.source_id, canonical.get(k) ?? e.entity_slug)))
-        .map(([, e]) => e);
-      unslottedRows = await readUnslottedTransitionRows(engine, scope, activeEntities, { minValidFrom: new Date(earliestMs) });
-    }
   } catch (err) {
     rethrowCapabilityRefusal(err);
     return rows;
+  }
+  if (!slotRows.length) return rows;
+  let unslottedRows: Awaited<ReturnType<typeof readUnslottedTransitionRows>> = [];
+  let earliestMs = Infinity;
+  const activeCanonKeys = new Set<string>();
+  for (const sr of slotRows) {
+    if (sr.valid_from == null) continue;
+    const ms = sr.valid_from instanceof Date ? sr.valid_from.getTime() : Date.parse(sr.valid_from);
+    if (Number.isNaN(ms)) continue;
+    if (ms < earliestMs) earliestMs = ms;
+    const sk = key(sr.source_id, sr.entity_slug);
+    activeCanonKeys.add(key(sr.source_id, canonical.get(sk) ?? sr.entity_slug));
+  }
+  if (Number.isFinite(earliestMs) && activeCanonKeys.size > 0) {
+    const activeEntities = [...keyed.entries()]
+      .filter(([k, e]) => activeCanonKeys.has(key(e.source_id, canonical.get(k) ?? e.entity_slug)))
+      .map(([, e]) => e);
+    try {
+      unslottedRows = await readUnslottedTransitionRows(engine, scope, activeEntities, { minValidFrom: new Date(earliestMs) });
+    } catch (err) { // silent-read-ok: auxiliary unslotted transition read falls back to already-fetched slotRows ends
+      rethrowCapabilityRefusal(err);
+      unslottedRows = [];
+    }
   }
   const ends = deriveSlotEnds(
     slotRows.map(r => ({ ...r, entity_slug: canonical.get(key(r.source_id, r.entity_slug)) ?? r.entity_slug })),
