@@ -1184,18 +1184,21 @@ describe('v0.41.27.0 — sync_freshness git short-circuit', () => {
     expect(result.details?.stale_count).toBe(1);
   });
 
-  test('case 8: stale + matching HEAD + DIRTY tree + chunker match + localOnly=true → warn (dirty gate fires)', async () => {
+  test('case 8: stale + matching HEAD + DIRTY tree + sync.include_working_tree + localOnly=true → warn (dirty gate fires)', async () => {
     const { checkSyncFreshness } = await import('../src/commands/doctor.ts');
     const { _setGitHeadProbeForTests, _setGitCleanProbeForTests } =
       await import('../src/core/git-head.ts');
     _setGitHeadProbeForTests(() => 'abc');
     _setGitCleanProbeForTests(() => false);  // dirty
 
-    const result = await checkSyncFreshness(makeStubEngine([
+    // The dirty gate applies only when sync imports the working tree (here: the opt-in).
+    const engine = makeStubEngine([
       { id: 'wip', name: '', local_path: '/tmp/wip',
         last_sync_at: agoMs(30 * 60 * 60 * 1000),
         last_commit: 'abc', chunker_version: currentChunkerVersion },
-    ]), { localOnly: true });
+    ]);
+    engine.getConfig = async (key: string) => (key === 'sync.include_working_tree' ? 'true' : null);
+    const result = await checkSyncFreshness(engine, { localOnly: true });
 
     expect(result.status).toBe('warn');
     expect(result.details?.unchanged_count).toBe(0);

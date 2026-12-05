@@ -8,6 +8,7 @@ import { join } from 'path';
 import { existsSync, readdirSync } from 'fs';
 import type { BrainEngine } from '../../../core/engine.ts';
 import { probeSourceGitState } from '../../../core/git-head.ts';
+import { git } from '../../../core/sync-git.ts';
 // v0.41.32.0: remote staleness reads the stored newest_content_at column via
 // this pure comparator (no git subprocess on the HTTP MCP doctor path).
 import { lagFromContentMs, loadSyncFreshnessSources, resolveStalenessCeilingSeconds } from '../../../core/source-health.ts';
@@ -1275,6 +1276,13 @@ export async function checkSyncFreshness(
     let upstream_unknown_count = 0, upstream_behind_count = 0;
     const staleIds: string[] = [];
     const stoppedConnectors = await stoppedConnectorIssues(engine, sources, now - failMs).catch(() => new Map());
+    // Sync imports the working tree only on a detached HEAD or with `sync.include_working_tree`
+    // (sync/preflight.ts, persistence/sync-discovery.ts).
+    let includeWorkingTree = false;
+    try { includeWorkingTree = (await engine.getConfig('sync.include_working_tree')) === 'true'; } catch { /* commit-driven default */ }
+    const headDetached = (path: string) => {
+      try { git(path, ['symbolic-ref', '--quiet', 'HEAD'], [], 5000, { silenceStderr: true }); return false; } catch { return true; }
+    };
     for (const source of sources) {
       if (ownedContent.has(source.id)) { writer_owned_count++; continue; }
       if (catalogPacks.ids.has(source.id)) { read_only_pack_count++; continue; }
@@ -1387,11 +1395,12 @@ export async function checkSyncFreshness(
       // masked (D7): it disables the fallback too.
       let cloneUnavailable = false;
       if (localOnly) {
-        const gitState = probeSourceGitState(
-          source.local_path,
-          source.last_commit,
-          { requireCleanWorkingTree: 'ignore-untracked' },
-        );
+        let gitState = probeSourceGitState(source.local_path, source.last_commit);
+        // Tracked edits are sync work only when sync imports the working tree. Checked after a matching HEAD,
+        // so a missing clone or a non-Git path never reaches the detached-HEAD or clean-tree probes.
+        if (gitState === 'unchanged' && (includeWorkingTree || headDetached(source.local_path!))) {
+          gitState = probeSourceGitState(source.local_path, source.last_commit, { requireCleanWorkingTree: 'ignore-untracked' });
+        }
         const chunkerMatch = source.chunker_version === currentChunkerVersion;
         if (gitState === 'unchanged' && chunkerMatch) {
           unchanged_count++;
