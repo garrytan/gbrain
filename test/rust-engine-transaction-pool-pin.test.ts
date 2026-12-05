@@ -29,6 +29,7 @@ function files(dir: string, keep: (path: string) => boolean): string[] {
 const count = (text: string, part: string | RegExp) => text.split(part).length - 1;
 
 describe('the Rust transaction pool has one worker on every shipped path', () => {
+  // test-reads-source-ok[structural]: the one-worker pool and the single begin site are structure no runtime call can observe.
   const engine = readFileSync(join(ROOT, ENGINE), 'utf8');
 
   test('TRANSACTION_POOL_THREADS is 1 and is assigned once', () => {
