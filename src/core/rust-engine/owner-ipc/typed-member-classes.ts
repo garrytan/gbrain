@@ -236,7 +236,7 @@ export const OWNER_IPC_TYPED_READS: readonly string[] = [
   'listMaterializedMarkerPages', 'listMuteRecheckThreads', 'listNamedVisibilityRows', 'listOriginTwinCounts',
   'listOriginTwinGroups', 'listOrphanBindings', 'listOrphanConnectorCheckpoints', 'listOrphanedFenceRows',
   'listOverwriteCandidates', 'listOverwriteLivePages', 'listOwnedContentRows',
-  'listPagesByOriginPath', 'listProjectedFenceRows', 'listProvenAttributionTargets',
+  'listPagesByOriginPath', 'listProjectedFenceRows', 'listProvenAttributionTargets', 'listPurgeProbeItems',
   'listPurgedPageFactCandidates', 'listPurgedTakeRows', 'listQueuedPageProjections', 'listReceiptCompactionCandidates',
   'listRedactedFactCandidates', 'listRepairScanPages', 'listRequestsCarryingClaim', 'listRequestsHoldingStagings',
   'listRestorableAtoms', 'listRetainedVersionBodies', 'listRetiredFenceItems', 'listSafeChunksPending',

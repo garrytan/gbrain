@@ -47,6 +47,7 @@ import * as dreamCycle from './dream-cycle.ts';
 import * as tailReads from './tail-reads.ts';
 import * as factsHeld from './facts-held.ts';
 import * as factsRest from './facts-rest.ts';
+import * as factsHoldingPurges from './facts-holding-purges.ts';
 import * as listReads from './list-reads.ts';
 import * as cliReadsOps from './cli-reads-ops.ts';
 import * as cliReadsSearchPages from './cli-reads-search-pages.ts';
@@ -61,7 +62,16 @@ import * as fenceHolds from './fence-holds.ts';
 import * as factsCycle from './facts-cycle.ts';
 import * as factsCycleFence from './facts-cycle-fence.ts';
 import * as factsPhantom from './facts-phantom.ts';
+import * as factsPurge from './facts-purge.ts';
+import * as factsPurgeJournal from './facts-purge-journal.ts';
 import * as factsConversation from './facts-conversation.ts';
+import * as factsPurgeProbe from './facts-purge-probe.ts';
+import * as factsPurgeReceipt from './facts-purge-receipt.ts';
+import * as factsPurgeTx from './facts-purge-tx.ts';
+import * as purgePlan from './purge-plan.ts';
+import * as purgeEffects from './purge-effects.ts';
+import * as beliefPurge from './belief-purge.ts';
+import * as beliefPurgeLedger from './belief-purge-ledger.ts';
 import * as visibilityScans from './visibility-scans.ts';
 import * as factsTrust from './facts-trust.ts';
 import * as factsRecall from './facts-recall.ts';
@@ -76,6 +86,13 @@ import * as factsTrustReads from './facts-trust-reads.ts';
 import * as factsProvenance from './facts-provenance.ts';
 import * as trustTierReads from './trust-tier-reads.ts';
 import * as checkpointValidation from './checkpoint-validation.ts';
+import * as pagePurge from './page-purge.ts';
+import * as pagePurgeHolds from './page-purge-holds.ts';
+import * as retentionPurge from './retention-purge.ts';
+import * as pagePurgeJournal from './page-purge-journal.ts';
+import * as pagePurgeScrubs from './page-purge-scrubs.ts';
+import * as purgeReceipt from './purge-receipt.ts';
+import * as pagePurgeSweep from './page-purge-sweep.ts';
 import * as jobs from './jobs.ts';
 import * as housekeeping from './housekeeping.ts';
 import * as notifier from './notifier.ts';
@@ -179,16 +196,16 @@ export const STORE_MEMBERS = {
   // Typed reads that replace raw SQL in CLI paths (rust/crates/gbrain-store/src/cli_reads/).
   // Content-root setup of gbrain init (rust/docs/store/content-setup.md).
   ...contentSetup,
-  ...cliSources, ...dreamConfig, ...dreamCycle, ...tailReads, ...factsHeld, ...factsRest,
+  ...cliSources, ...dreamConfig, ...dreamCycle, ...tailReads, ...factsHeld, ...factsRest, ...factsHoldingPurges,
   // Typed reads that CLI paths ran through executeRaw (docs/research/rust-cli-executeraw-map.md).
   ...cliReadsImport, ...cliReadsOps, ...cliReadsSearchPages, ...sweepReads,
   // The reads gbrain export makes (rust/docs/store/cli-reads-export.md).
   ...cliReadsExport,
   ...cliEntities, ...adminReads, ...reflexReads, ...briefReads,
   // Group 5 facts statements (docs/research/rust-cli-contract-map.md).
-  ...factsDoctor, ...fenceHolds, ...factsCycle, ...lostFenceReads, ...factsTrust, ...factsTrustReads, ...factRelinkAttempts, ...factsRecall, ...factsWritePath, ...factsProvenance, ...factsQuoted,
+  ...factsDoctor, ...fenceHolds, ...factsCycle, ...factsPurge, ...purgePlan, ...purgeEffects, ...beliefPurge, ...beliefPurgeLedger, ...lostFenceReads, ...factsTrust, ...factsTrustReads, ...factRelinkAttempts, ...factsRecall, ...factsWritePath, ...factsProvenance, ...factsQuoted,
   ...factRelinkWrites,
-  ...factsCycleFence, ...factsPhantom, ...factsConversation,
+  ...factsCycleFence, ...factsPhantom, ...factsPurgeReceipt, ...factsPurgeTx, ...factsPurgeJournal, ...factsPurgeProbe, ...factsConversation,
   // The `gbrain schema detect` page-shape reads (rust/docs/store/schema_detect.md).
   ...schemaDetect,
   // The access read log (rust/docs/store/telemetry.md, "Access read log").
@@ -200,6 +217,18 @@ export const STORE_MEMBERS = {
   // Typed reads of stamped trust tiers (rust/docs/store/trust.md, "Tier reads").
   ...trustTierReads, ...cycleReads,
   ...checkpointValidation,
+  // The reads and tombstone edits of a page purge (rust/docs/store/facts.md).
+  ...pagePurge,
+  // The deletes and reads of a page purge's sweep, its segment storage and its slug stores (rust/docs/store/facts.md).
+  ...pagePurgeSweep,
+  // The journal statements of a page purge's sweep and intent redaction (rust/docs/store/persistence.md).
+  ...pagePurgeJournal,
+  ...pagePurgeScrubs,
+  // The reads a page purge's receipt and verification make on the brain's own tables (rust/docs/store/pages.md).
+  ...purgeReceipt,
+  // The parks and owed-purge records of a derived-origin purge (rust/docs/store/label_door.md).
+  ...pagePurgeHolds,
+  ...retentionPurge,
   // The persistence brain identity the store already keeps (rust/docs/store/journal.md).
   ...persistenceIdentity,
   // Search telemetry (rust/docs/store/telemetry.md).

@@ -24,7 +24,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createSource, parityArms } from './harness.ts';
+import { createSource, enableBeliefCoverage, parityArms } from './harness.ts';
 import { seedTypedEffects, seedTypedRequest, settleTypedEffects } from '../helpers/persistence-typed-seed.ts';
 import { seedHostBinding, seedSource, seedSourceBinding, seedWorktree } from './persistence-fixtures.ts';
 
@@ -44,6 +44,9 @@ import { readSourceMovement } from '../../src/core/persistence/sync-movement.ts'
 import { readParkedGroups } from '../../src/core/persistence/parked-groups.ts';
 import { movedPhysicalRoot } from '../../src/core/persistence/physical-root.ts';
 import { claimWorktree } from '../../src/core/persistence/ownership.ts';
+import { recordPurgeFailure, readPurgeParks, PURGE_PARK_LIMIT, purgeParkKey } from '../../src/core/persistence/purge-parks.ts';
+import { selectPurgeCandidates } from '../../src/core/persistence/purge-deleted.ts';
+import { readUnreviewedSyncTombstones, SYNC_DELETE_TOMBSTONE_OP } from '../../src/core/persistence/sync-delete-tombstones.ts';
 import { auditCanonicalSource } from '../../src/core/persistence/reconcile-audit.ts';
 import { assertRevivalUnclaimed } from '../../src/core/persistence/origin-guard.ts';
 import { ORIGIN_INDEX, originTwinCounts } from '../../src/core/persistence/origin-index.ts';
@@ -260,6 +263,53 @@ async function seedTombstones(engine: BrainEngine, backend: Parameters<typeof cr
 
 /** Tombstone keys in the order a byte sort gives. */
 const BYTE_TOMBSTONES = byteOrder(TOMBSTONE_SOURCES).flatMap(source => BYTE_SLUGS.map(slug => `${source}/${slug}`));
+
+describe('purge reads sort tombstones and park records by byte', () => {
+  parityTest('selectPurgeCandidates on an unmanaged brain lists parked tombstones by byte source id, then byte slug', {
+    methods: ['executeRaw', 'putPage'], requires: 'raw_sql',
+  }, async (engine, backend) => {
+    const tombstones = await seedTombstones(engine, backend);
+    for (const source of TOMBSTONE_SOURCES) await enableBeliefCoverage(engine, backend, source);
+    for (const row of tombstones) for (let i = 0; i < PURGE_PARK_LIMIT; i++) await recordPurgeFailure(engine as never, { ...row, code: 'purge_failed', reason: 'the delete failed' });
+    const selection = await selectPurgeCandidates(engine, 24);
+    const parked = selection.parked.map(row => `${row.source_id}/${row.slug}`);
+    expect(selection.managed).toBe(false);
+    expect(parked).toEqual(BYTE_TOMBSTONES);
+    return parked;
+  });
+
+  parityTest('selectPurgeCandidates on a managed brain lists candidates by byte source id, then byte slug, and readPurgeParks lists records by byte key', {
+    methods: ['executeRaw', 'putPage'], requires: 'raw_sql',
+  }, async (engine, backend) => inHome(async () => {
+    const tombstones = await seedTombstones(engine, backend);
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    for (const row of tombstones) await recordPurgeFailure(engine as never, { ...row, code: 'purge_failed', reason: 'the delete failed' });
+    const selection = await selectPurgeCandidates(engine, 24);
+    const candidates = selection.candidates.map(row => `${row.source_id}/${row.slug}`);
+    const keys = [...(await readPurgeParks(engine as never)).keys()];
+    expect(selection.managed).toBe(true);
+    expect(candidates).toEqual(BYTE_TOMBSTONES);
+    expect(keys).toEqual(byteOrder(tombstones.map(row => purgeParkKey(row.source_id, row.slug, row.deleted_us))));
+    // The deletion time differs between arms, so only the order of the keys is returned.
+    return { candidates, keyOrder: keys.map(key => (JSON.parse(key) as string[]).slice(0, 2).join('/')) };
+  }));
+
+  // The Rust arm's stop, by design (RUST_ENGINE.md row 65): the tie this case checks needs tombstones of two sources deleted
+  // at one instant, which a Rust brain cannot stamp (each soft delete takes its own store time), so the fixture is raw SQL and
+  // the case stays on the SQL arms. The Rust store serves listUnreviewedSyncTombstones; rust/crates/gbrain-store/tests/repair_scans.rs
+  // writes the records it reads.
+  parityTest('readUnreviewedSyncTombstones lists sync-deleted tombstones by byte source id, then byte slug', {
+    methods: ['executeRaw', 'putPage', 'listUnreviewedSyncTombstones'], requires: 'raw_sql',
+  }, async (engine, backend) => {
+    await seedTombstones(engine, backend);
+    await engine.executeRaw(`INSERT INTO op_checkpoints(op, fingerprint, completed_keys)
+      SELECT $1, p.id::text, jsonb_build_array(jsonb_build_object('source_id', p.source_id, 'slug', p.slug, 'deleted_at', p.deleted_at)) FROM pages p WHERE p.deleted_at IS NOT NULL`, [SYNC_DELETE_TOMBSTONE_OP]);
+    const rows = (await readUnreviewedSyncTombstones(engine, 24)).map(row => `${row.source_id}/${row.slug}`);
+    expect(rows).toEqual(BYTE_TOMBSTONES);
+    expect((await engine.listUnreviewedSyncTombstones(24)).map(row => `${row.source_id}/${row.slug}`)).toEqual(rows);
+    return rows;
+  });
+});
 
 describe('the reconcile audit pages by byte slug', () => {
   parityTest('auditCanonicalSource walks the pages of a source in byte slug order, and its next_after cursor neither repeats nor skips a page', {

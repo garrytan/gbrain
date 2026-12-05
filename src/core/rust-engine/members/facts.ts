@@ -151,7 +151,7 @@ export const FACTS_MEMBERS = {
   listRequestsCarryingClaim: 'facts',
   listRequestsHoldingStagings: 'facts',
   countPurgeProbe: 'facts',
-  listPurgeProbeItems: 'pages',
+  listPurgeProbeItems: 'facts',
   expireFactsOfGonePages: 'facts',
   readPurgeSourceLocalPath: 'facts',
   insertReasonPurgeTombstones: 'sources',
