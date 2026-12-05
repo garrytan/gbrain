@@ -209,6 +209,7 @@ export const PAGES_MEMBERS = {
   listSourceRecords: 'sources',
   listActiveSourceConfigs: 'sources',
   readSourceIncarnation: 'sources',
+  readSyncDispatchRow: 'sources',
   // #9968's retained read (connector-status.ts): no Rust store member yet, so it is refused like raw SQL and the caller
   // counts every source as retained (RUST_ENGINE.md loss row 37, lane 11). Remap when the store serves it.
   readRetainedSources: 'sources',
@@ -294,6 +295,11 @@ export const PAGES_MEMBERS = {
   readAtomGeneration: 'persistence_journal',
   recordAtomGenerationBump: 'persistence_journal',
   readSyncImportPageRows: 'persistence_journal',
+  // A managed sync run's journal reads and the sync.admission stamp and probes (sync-admitted.ts, sync-concurrent-write.ts,
+  // sync-admission.ts): persistence_journal's request, page receipt, checkpoint and cycle-lock rows.
+  readAdmittedWriteRequests: 'persistence_journal',
+  readPageRevisionWriter: 'persistence_journal',
+  readRevisionWriterRequest: 'persistence_journal',
   writeSyncAdmissionStamp: 'persistence_journal',
   readSyncAdmissionEffects: 'persistence_journal',
   // Postgres's whole-source sync pass cursor (persistence/sync-pass.ts readPages). The store has no cursor; a Rust sync
@@ -305,9 +311,38 @@ export const PAGES_MEMBERS = {
   // Repair bookkeeping (engine-sql/repair-bookkeeping.ts): source incarnations, writer bindings and connector
   // checkpoints are persistence_journal's; a loop's fact row and its expiry are facts'.
   listSourceIncarnations: 'persistence_journal',
+  listOrphanBindings: 'persistence_journal',
+  deleteOrphanBinding: 'persistence_journal',
+  readLoopFactState: 'facts',
+  expireSourceFactNow: 'facts',
+  listConnectorSources: 'persistence_journal',
+  listOrphanConnectorCheckpoints: 'persistence_journal',
+  countConnectorCheckpointsKeyed: 'persistence_journal',
+  deleteOrphanConnectorCheckpoint: 'persistence_journal',
+  // Managed-sync orphans and owned content (engine-sql/managed-sync-orphans.ts, engine-sql/owned-content.ts): the op
+  // checkpoints, requests and writer bindings are persistence_journal's; a config row is config's.
+  listManagedSyncOrphanRows: 'persistence_journal',
+  listArchivedSourceIds: 'persistence_journal',
+  listManagedSyncFailureKeys: 'persistence_journal',
+  applyManagedSyncRetireLimits: 'persistence_journal',
+  retireManagedSyncPassSlugMode: 'persistence_journal',
+  retireManagedSyncCursor: 'persistence_journal',
+  deleteManagedSyncFailureRow: 'persistence_journal',
+  deleteManagedSyncManifest: 'persistence_journal',
+  listSourceManagedSyncFailures: 'persistence_journal',
+  deleteManagedSyncFailureObservation: 'persistence_journal',
   listOwnedContentRows: 'persistence_journal',
   readContentReceiptBinding: 'persistence_journal',
   readConfigForUpdate: 'config',
+  // The page repair reads (engine-sql/repair-page-reads.ts): answered from the store's page invariants.
+  countPageChildOrphans: 'pages',
+  clearPageChildOrphans: 'pages',
+  probeTornPages: 'pages',
+  listAccessReaderDrift: 'pages',
+  countAccessReaderDrift: 'pages',
+  deriveAccessReaders: 'pages',
+  readOriginIndexState: 'pages',
+  listOriginTwinCounts: 'pages',
   // The alias targets of repair aliases and doctor dangling_aliases (engine-sql/alias-orphans.ts).
   listAliasTargets: 'pages',
   deleteOrphanedAliases: 'pages',

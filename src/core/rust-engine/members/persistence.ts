@@ -17,6 +17,9 @@ export const PERSISTENCE_MEMBERS = {
   readLinkTargetPages: 'persistence_journal',
   readPageHiddenFromWriter: 'persistence_journal',
   rearmLinksEffects: 'persistence_journal',
+  // The facts backstop effect's two extraction reads (engine-sql/facts-backstop.ts).
+  hasPendingFactsExtraction: 'persistence_journal',
+  hasCompletedFactsExtraction: 'persistence_journal',
   insertLocalWriterRow: 'persistence_journal',
   revokeLocalWriterRow: 'persistence_journal',
   readOAuthClientReceiptGrant: 'persistence_journal',

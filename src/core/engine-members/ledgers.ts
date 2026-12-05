@@ -5,7 +5,7 @@
 import type { AccessCoverageRow, AccessPolicyMarks, AccessRestampWindow, AccessRevisionInsert, AccessRevisionQuery, AccessRevisionRow, AccessRuleChanges, AccessRuleRow } from '../engine-sql/access-policy.ts';
 import type { AccessCredentialLookup, AccessCredentialRow, AccessGroupRow, AccessMemberLookup, AccessMemberRow, AppliedPolicyRevision, AudiencePrincipalRows, FolderAccessRows, JobPrincipalKind, LiveMemberRow, MayActForVia, MemberBindingVia, OwnerCredentialRow, PageNamingReaderRow } from '../engine-sql/access-control.ts';
 import type { AccessMigrationRow, LiveAccessTokenRow, MemberKeyReadingRow, OpenPageCount, OpenPageExclusion, PeopleFolderCount } from '../engine-sql/access-setup.ts';
-import type { AccessTokenGrantWrite, AccessTokenPrivateAxis, ActiveTokenGrantField, ActiveTokenTarget, DeletedOAuthClient, LegacyTokenGrantColumns, OauthClientGrantInsert, OauthClientProbe, OauthCodeInsert, OauthCodeRow, OauthTokenInsert, OauthTokenRow, OauthTokenRung, ScopeSourceLock, TokenByHashCaller } from '../engine-sql/access-credentials.ts';
+import type { AccessTokenGrantWrite, AccessTokenListRow, AccessTokenPrivateAxis, ActiveTokenGrantField, ActiveTokenTarget, DeletedOAuthClient, LegacyTokenGrantColumns, OauthClientGrantInsert, OauthClientProbe, OauthCodeInsert, OauthCodeRow, OauthTokenInsert, OauthTokenRow, OauthTokenRung, ScopeSourceLock, TokenByHashCaller } from '../engine-sql/access-credentials.ts';
 import type * as BeliefLedgerSql from '../engine-sql/belief-ledger.ts';
 import type { DeltaSessionRow, SessionCursorRow, SessionStateWrite } from '../engine-sql/session-state.ts';
 import type { FactsFencePagesQuery, SweepDeferredPageRow, SweepDeferredPagesQuery, SweepPageRefRow, SweepStalePageRow, SweepStalePagesQuery } from '../engine-sql/sweep-reads.ts';
@@ -14,6 +14,7 @@ import type { OauthClientRow } from '../engine-sql/oauth-clients.ts';
 import type { OauthGrantAuditInsert } from '../engine-sql/oauth-revocation.ts';
 import type { ListLoopsOpts as OpenLoopListOpts, LoopStatus as OpenLoopStatus, OpenLoopUpsert as OpenLoopUpsertInput } from '../loops/loops-store.ts';
 import type * as OpenLoopsSql from '../engine-sql/open-loops.ts';
+import type * as BeliefPurgeSql from '../engine-sql/belief-purge.ts';
 import type * as BeliefPurgeLedgerSql from '../engine-sql/belief-purge-ledger.ts';
 import type * as BeliefStateSql from '../engine-sql/belief-state.ts';
 import type * as ReadSharedSourcesSql from '../engine-sql/read-shared-sources.ts';
@@ -72,6 +73,14 @@ export interface LedgerMembers {
   bumpSourcePurgeEpoch(sourceId: string): Promise<number | null>;
   /** Whether the source has any belief event, of any incarnation. */
   hasBeliefEvents(sourceId: string): Promise<boolean>;
+  /** Records a purge suppression unless the same (source, subject, field, request, hash) is recorded. Write. */
+  registerPurgeRedaction(row: BeliefPurgeSql.PurgeRedactionInsert): Promise<void>;
+  /** Releases one field's suppressions on a subject to the hash of its current text; the purge request of each released row, no set order. Write. */
+  releasePurgeRedactionsForField(row: BeliefPurgeSql.PurgeRedactionRelease): Promise<string[]>;
+  /** The restore replay's page purge tombstones under the slug; a hash already tombstoned takes the new slug and request and keeps its time. Write. */
+  replayPagePurges(row: BeliefPurgeSql.ReplayPagePurges): Promise<void>;
+  /** What the restored archive has that the purge replay probes: which of `stores` exist, page_versions.change_reason, persistence_brain, derivation_inputs, belief_events. */
+  readPurgeReplaySchema(stores: readonly string[]): Promise<BeliefPurgeSql.PurgeReplaySchema>;
   // The belief-ledger half of a purge (engine-sql/belief-purge-ledger.ts). Each runs the statement belief/purge.ts or belief/preimages.ts ran through executeRaw.
   /** The stream slug of each derived row of the source, as `facts:<id>`, `takes:<id>` and `pages:<id>` refs. No set order. */
   listDerivedStreamSlugs(sourceId: string, factIds: readonly number[], takeIds: readonly number[], pageIds: readonly number[]): Promise<Array<{ ref: string; slug: string }>>;

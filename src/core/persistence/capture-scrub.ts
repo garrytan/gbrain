@@ -4,6 +4,7 @@
  * capture installed costs one catalog read.
  */
 import type { BrainEngine } from '../engine.ts';
+import { servesRawSql } from '../rust-engine/errors.ts';
 
 export const CAPTURE_IMAGES = 'engine_shadow_row_images';
 export const CAPTURE_GAPS = 'engine_shadow_capture_gaps';
@@ -12,6 +13,8 @@ export const CAPTURE_COMMENT = 'GBRAIN:RLS_EXEMPT reason=shadow write capture';
 
 /** True when the brain's own schema has the capture (both tables carry CAPTURE_COMMENT, as install checks) and the role may read and delete its images and add a gap. */
 async function sweepable(engine: Pick<BrainEngine, 'executeRaw'>): Promise<boolean> {
+  // The capture lives only in a Postgres brain's own schema: an engine without raw SQL (the Rust engine) holds none, so there is nothing to sweep.
+  if (!servesRawSql(engine)) return false;
   const own = (t: string): string => `starts_with(coalesce(obj_description(to_regclass(format('%I.%I', current_schema(), '${t}')), 'pg_class'), ''), $1)`;
   const [present] = await engine.executeRaw<{ ok: boolean }>(`SELECT CASE WHEN to_regclass(format('%I.%I', current_schema(), '${CAPTURE_IMAGES}')) IS NOT NULL AND to_regclass(format('%I.%I', current_schema(), '${CAPTURE_GAPS}')) IS NOT NULL
     AND ${own(CAPTURE_IMAGES)} AND ${own(CAPTURE_GAPS)} THEN has_table_privilege('${CAPTURE_IMAGES}', 'SELECT') AND has_table_privilege('${CAPTURE_IMAGES}', 'DELETE') AND has_table_privilege('${CAPTURE_GAPS}', 'INSERT') ELSE false END AS ok`, [CAPTURE_COMMENT]);

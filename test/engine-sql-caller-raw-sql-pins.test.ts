@@ -50,6 +50,7 @@ import { activationSuppressedSql, pageEligibleSql, projectionEligibleSql, rederi
 import { trustRankSql } from '../src/core/trust/tier.ts';
 import { grantedPrivateFactSql, memberFactAdmitSql } from '../src/core/access/member-facts.ts';
 import { quarantineFilterFragment } from '../src/core/quarantine.ts';
+import { MANAGED_MODE_SQL } from '../src/core/persistence/managed-mode.ts';
 import { FACT_PREIMAGE_SQL } from '../src/core/engine-sql/facts.ts';
 import { pageReadFilter } from '../src/core/search/read-policy-sql.ts';
 import { NEUTRAL_WEIGHT } from '../src/core/feedback/store.ts';
@@ -2109,6 +2110,15 @@ const PINS: Pin[] = [
     ORDER BY s.id COLLATE "C",h.fingerprint COLLATE "C"`],
   })),
   {
+    from: 'src/core/sync-dispatch-read.ts:51 syncDispatchRow',
+    case: { method: 'readSyncDispatchRow', variant: 'default', run: e => e.readSyncDispatchRow('default') },
+    texts: () => [`SELECT s.id, s.archived, s.config, s.incarnation::text AS incarnation, s.local_path,
+  EXISTS(SELECT 1 FROM persistence_source_bindings b WHERE b.source_id=s.id AND b.source_incarnation=s.incarnation) AS claimed,
+  EXISTS(SELECT 1 FROM source_ingestion_receipts r WHERE r.source_id=s.id AND r.source_incarnation=s.incarnation AND r.profile='company-brain') AS company_receipt,
+  (SELECT COALESCE(jsonb_agg(m.enabled), '[]'::jsonb) FROM (${MANAGED_MODE_SQL}) m) AS modes
+  FROM (SELECT $1::text AS want) w LEFT JOIN sources s ON s.id=w.want`],
+  },
+  {
     from: 'src/core/persistence/sync-holds.ts:1186 readGitHoldRetryPaths',
     case: { method: 'readGitHoldRetryRequest', variant: 'default', run: e => e.readGitHoldRetryRequest('default:1') },
     texts: ['SELECT completed_keys FROM op_checkpoints WHERE op=$1 AND fingerprint=$2'],
@@ -3306,6 +3316,27 @@ const PINS: Pin[] = [
     case: { method: 'fetchSyncImportPageCursor', variant: 'default', run: e => e.fetchSyncImportPageCursor(4_000) },
     texts: ['FETCH 4000 FROM sync_pass_pages'],
   },
+  // The managed sync run's journal reads and the sync.admission statements, copied verbatim from the callers at bdb0fb17a4.
+  {
+    from: 'src/core/persistence/sync-admitted.ts:38 readAdmitted (every admitted request)',
+    case: { method: 'readAdmittedWriteRequests', variant: 'all', run: e => e.readAdmittedWriteRequests('local_cli', 'writer-1', [ADMITTED_REQUEST], false) },
+    texts: ['SELECT * FROM persistence_requests WHERE principal_kind=$1 AND principal_id=$2 AND request_id=ANY($3::uuid[])'],
+  },
+  {
+    from: 'src/core/persistence/sync-admitted.ts:38 readAdmitted (committed only)',
+    case: { method: 'readAdmittedWriteRequests', variant: 'committed', run: e => e.readAdmittedWriteRequests('local_cli', 'writer-1', [ADMITTED_REQUEST], true) },
+    texts: ["SELECT * FROM persistence_requests WHERE principal_kind=$1 AND principal_id=$2 AND request_id=ANY($3::uuid[]) AND state='committed'"],
+  },
+  {
+    from: 'src/core/persistence/sync-concurrent-write.ts:30 concurrentWriteProof (the page; the same text as sync-page-fault.ts:76 pageChangeProof)',
+    case: { method: 'readPageRevisionWriter', variant: 'default', run: e => e.readPageRevisionWriter(7, 'default') },
+    texts: ['SELECT knowledge_revision::text AS revision, revision_write_request_id::text AS writer FROM pages WHERE id=$1 AND source_id=$2'],
+  },
+  {
+    from: 'src/core/persistence/sync-concurrent-write.ts:33 concurrentWriteProof (the writer; the same text as sync-page-fault.ts:79 and :99)',
+    case: { method: 'readRevisionWriterRequest', variant: 'default', run: e => e.readRevisionWriterRequest(ADMITTED_REQUEST) },
+    texts: [`SELECT request_id::text, operation, intent->>'kind' AS kind, state, source_incarnation::text AS incarnation, page_id FROM persistence_requests WHERE id=$1::uuid`],
+  },
   {
     from: 'src/core/persistence/sync-admission.ts:98 writeSyncAdmission (the dating row)',
     case: { method: 'writeSyncAdmissionStamp', variant: 'default', run: e => e.writeSyncAdmissionStamp('sync-admission', 'brain', 'imports_only'),
@@ -3368,6 +3399,15 @@ const PINS: Pin[] = [
         WHERE source_id = $1 AND deleted_at IS NULL AND NOT ${retiredPageSql('pages')}
           AND slug LIKE ANY($2::text[]) AND lower(title) = lower($3)
         LIMIT 3`],
+  },
+  {
+    from: 'src/core/sync-dispatch-read.ts:51 syncDispatchRow',
+    case: { method: 'readSyncDispatchRow', variant: 'default', run: e => e.readSyncDispatchRow('default') },
+    texts: () => [`SELECT s.id, s.archived, s.config, s.incarnation::text AS incarnation, s.local_path,
+  EXISTS(SELECT 1 FROM persistence_source_bindings b WHERE b.source_id=s.id AND b.source_incarnation=s.incarnation) AS claimed,
+  EXISTS(SELECT 1 FROM source_ingestion_receipts r WHERE r.source_id=s.id AND r.source_incarnation=s.incarnation AND r.profile='company-brain') AS company_receipt,
+  (SELECT COALESCE(jsonb_agg(m.enabled), '[]'::jsonb) FROM (${MANAGED_MODE_SQL}) m) AS modes
+  FROM (SELECT $1::text AS want) w LEFT JOIN sources s ON s.id=w.want`],
   },
   {
     from: 'src/core/persistence/sync-holds.ts:1186 readGitHoldRetryPaths',
@@ -4385,6 +4425,45 @@ const PINS: Pin[] = [
     case: { method: 'listTypedClaimFactsAtPages', variant: 'default', run: e => e.listTypedClaimFactsAtPages(['meetings/a'], ['people/a']) },
     texts: [`SELECT f.id, f.source_markdown_slug, f.source_id, f.entity_slug, f.claim_metric, f.claim_period, f.valid_from FROM facts f
      WHERE f.source_markdown_slug = ANY($1::text[]) AND f.entity_slug = ANY($2::text[]) AND f.claim_metric IS NOT NULL`],
+  },
+  {
+    from: 'src/core/persistence/graduation-drain.ts:47 graduationBlockers (PENDING_REQUESTS_SQL; at 85ad984039)',
+    case: { method: 'listGraduationPendingRequests', variant: 'default', run: e => e.listGraduationPendingRequests() },
+    texts: [`SELECT r.request_id::text AS request_id, r.source_id, r.operation, r.state,
+    r.recovery IS NOT NULL AS recovering, r.blocked_reason, w.owner_host_id::text AS owner_host_id
+  FROM persistence_requests r LEFT JOIN persistence_worktrees w ON w.id = r.worktree_id
+  WHERE r.state IN ('queued', 'deferred', 'running', 'recovering') OR r.recovery IS NOT NULL
+  ORDER BY r.sequence`],
+  },
+  {
+    from: 'src/core/persistence/graduation-drain.ts:61 graduationBlockers (the recovering topology changes; at 85ad984039)',
+    case: { method: 'listGraduationTopologyRecoveries', variant: 'default', run: e => e.listGraduationTopologyRecoveries() },
+    texts: ["SELECT id::text AS id, operation, source_id, request_id::text AS request_id, (state = 'recovering' AND recovery IS NULL) AS admission, COALESCE(outcome->>'expired_only', 'false') = 'true' AS automatic FROM persistence_topology_changes WHERE state = 'recovering' OR recovery IS NOT NULL ORDER BY created_at"],
+  },
+  {
+    from: 'src/core/persistence/graduation-drain.ts:71 graduationBlockers (the recovering effects; at 85ad984039)',
+    case: { method: 'listGraduationEffectRecoveries', variant: 'default', run: e => e.listGraduationEffectRecoveries() },
+    texts: [`SELECT e.id::text AS id, e.kind, e.state, e.error_code, COALESCE(e.source_id, r.source_id) AS source_id, r.request_id::text AS request_id
+     FROM persistence_effects e JOIN persistence_requests r ON r.id = e.request_id WHERE e.recovery IS NOT NULL ORDER BY e.id`],
+  },
+  {
+    from: 'src/core/persistence/graduation-drain.ts:81 graduationBlockers (the host bindings of other hosts; at 85ad984039)',
+    case: { method: 'listForeignHostBindings', variant: 'default', run: e => e.listForeignHostBindings('00000000-0000-4000-8000-000000000001') },
+    texts: [`SELECT b.worktree_id::text AS worktree_id, b.host_id::text AS host_id,
+       (SELECT s.source_id FROM persistence_source_bindings s WHERE s.worktree_id = b.worktree_id ORDER BY s.source_id COLLATE "C" LIMIT 1) AS source_id
+     FROM persistence_host_bindings b WHERE b.host_id <> $1::uuid ORDER BY b.worktree_id, b.host_id`],
+  },
+  {
+    from: 'src/core/persistence/graduation-drain.ts:89 graduationBlockers (the bound_source_id column check; at 85ad984039)',
+    case: { method: 'hasOAuthBoundSourceColumn', variant: 'default', run: e => e.hasOAuthBoundSourceColumn() },
+    texts: [`SELECT EXISTS (SELECT 1 FROM information_schema.columns
+    WHERE table_schema = current_schema() AND table_name = 'oauth_clients' AND column_name = 'bound_source_id') AS present`],
+  },
+  {
+    from: 'src/core/persistence/graduation-drain.ts:92 graduationBlockers (the dangling OAuth clients; at 85ad984039)',
+    case: { method: 'listDanglingOAuthClients', variant: 'default', run: e => e.listDanglingOAuthClients() },
+    texts: [`SELECT c.client_id, c.client_name, c.bound_source_id
+      FROM oauth_clients c WHERE c.bound_source_id IS NOT NULL AND NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = c.bound_source_id) ORDER BY c.client_id COLLATE "C"`],
   },
   {
     from: 'src/core/persistence/mirror-read-only.ts:50 isMirrorOnlyPage (the page\'s database-only reason; at 85ad984039)',

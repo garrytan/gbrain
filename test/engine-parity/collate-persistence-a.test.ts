@@ -35,12 +35,15 @@ import { BYTE_IDS, BYTE_SLUGS, MIXED_IDS, MIXED_SLUGS, byteOrder } from '../help
 import { withEnv } from '../helpers/with-env.ts';
 import { declarePersistenceProtocol } from '../../src/core/persistence/protocol.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
-import { GIT_HOLD_OP } from '../../src/core/engine-sql/persistence-journal.ts';
+import { GIT_HOLD_OP, GIT_HOLD_SUMMARY_OP } from '../../src/core/engine-sql/persistence-journal.ts';
 import { activatePersistence } from '../../src/core/persistence/activation.ts';
 import { writerAdminState } from '../../src/core/persistence/admin-intent.ts';
 import { runPersistenceAdministration } from '../../src/core/persistence/administration.ts';
+import { ATOM_REEXTRACT_RETIRED_BY } from '../../src/core/persistence/atom-retirement-hold.ts';
+import { orphanConnectorCheckpoints } from '../../src/core/persistence/connector-checkpoint-migration.ts';
 import { hostIdentityMismatches } from '../../src/core/persistence/consumer-diagnostics.ts';
-import { physicalRootBlockers, deactivatePersistence } from '../../src/core/persistence/deactivation.ts';
+import { deactivationBlockers, physicalRootBlockers, deactivatePersistence } from '../../src/core/persistence/deactivation.ts';
+import { readDerivedOriginParks, DERIVED_ORIGIN_PARK_OP } from '../../src/core/persistence/derived-origin-hold.ts';
 import { readWriterDiagnostics } from '../../src/core/persistence/diagnostics.ts';
 import { auditDriftConflicts } from '../../src/core/persistence/drift-conflicts.ts';
 import { readStalledCatchups } from '../../src/core/persistence/effect-catchup.ts';
@@ -49,8 +52,11 @@ import { retryParkedPushes } from '../../src/core/persistence/git-durability-adm
 import { planGitDurabilityCatchUp, DURABILITY_NOT_ENABLED_REASON } from '../../src/core/persistence/git-durability-policy.ts';
 import { readGitPushHolds } from '../../src/core/persistence/git-push-holds.ts';
 import { graduationBlockers } from '../../src/core/persistence/graduation-drain.ts';
+import { stampHeldHits } from '../../src/core/persistence/held-reads.ts';
 import { localHostId } from '../../src/core/persistence/identity.ts';
 import { readLandingGaps } from '../../src/core/persistence/landing-gaps.ts';
+import { inspectLegacyWriterLocks } from '../../src/core/persistence/legacy-locks.ts';
+import { classifyManagedSyncOrphans } from '../../src/core/persistence/managed-sync-orphans.ts';
 import { disposePersistenceConsumer } from '../../src/core/persistence/service.ts';
 
 const { parityTest } = parityArms(testBackends());
@@ -159,6 +165,19 @@ async function checkpoint(engine: BrainEngine, op: string, fingerprint: string, 
   await engine.executeRaw('INSERT INTO op_checkpoints(op,fingerprint,completed_keys,updated_at) VALUES($1,$2,$3::text::jsonb,$4::timestamptz)', [op, fingerprint, JSON.stringify(keys), updatedAt]);
 }
 
+describe('legacy writer lock and cycle-lock listings sort ids by byte', () => {
+  parityTest('inspectLegacyWriterLocks and the deactivation lease blockers list lock ids by byte', {
+    methods: ['acquireCycleLock', 'readCycleLocks'],
+  }, async (engine) => inHome(async () => {
+    await typedLockRows(engine, MIXED_IDS);
+    const locks = (await inspectLegacyWriterLocks(engine)).map(lock => lock.id);
+    const leases = (await deactivationBlockers(engine)).filter(blocker => blocker.kind === 'lease').map(blocker => blocker.id);
+    expect(locks).toEqual([...BYTE_IDS]);
+    expect(leases).toEqual([...BYTE_IDS]);
+    return { locks, leases };
+  }));
+});
+
 describe('writer diagnostics sort counters and effect kinds by byte', () => {
   parityTest('readWriterDiagnostics lists counters by byte key and the effect summary by byte kind', {
     methods: ['lockPersistenceCounters', 'insertWriteRequest', 'completeWriteRow', 'insertPublicationEffects', 'readWriterDiagnosticRows'],
@@ -176,6 +195,60 @@ describe('writer diagnostics sort counters and effect kinds by byte', () => {
     expect(kinds).toEqual([...BYTE_IDS]);
     return { counters, kinds };
   }));
+});
+
+describe('connector, derived-origin and atom-retirement readers sort by byte', () => {
+  parityTest('orphanConnectorCheckpoints lists orphans by byte op, then byte fingerprint', {
+    methods: ['writeOpCheckpointRecord', 'listOrphanConnectorCheckpoints'],
+  }, async (engine) => {
+    for (const fingerprint of MIXED_IDS) {
+      await engine.writeOpCheckpointRecord('managed-connector', fingerprint, []);
+      await engine.writeOpCheckpointRecord('managed-connector-retry', fingerprint, [{ checkpointKey: `k-${fingerprint}` }]);
+    }
+    const rows = await orphanConnectorCheckpoints(engine);
+    const listed = rows.map(row => `${row.op}:${row.fingerprint}`);
+    const limited = (await orphanConnectorCheckpoints(engine, { limit: 3 })).map(row => `${row.op}:${row.fingerprint}`);
+    expect(listed).toEqual([...BYTE_IDS.map(id => `managed-connector:${id}`), ...BYTE_IDS.map(id => `managed-connector-retry:${id}`)]);
+    expect(limited).toEqual(listed.slice(0, 3));
+    return { listed, limited };
+  });
+
+  parityTest('readDerivedOriginParks lists parks oldest first, ties by fingerprint', {
+    methods: ['putPage', 'softDeletePage', 'writeOpCheckpointRecords', 'listDerivedOriginParks'],
+  }, async (engine) => {
+    const ids: number[] = [];
+    for (const slug of ['collate/one', 'collate/two', 'collate/three']) {
+      const page = await engine.putPage(slug, { type: 'note', title: slug, compiled_truth: 'x', timeline: '' });
+      await engine.softDeletePage(slug);
+      ids.push(Number(page.id));
+    }
+    // Every park is written by one statement, so all share one timestamp and the fingerprint breaks the tie. Page ids
+    // are decimal text, which orders the same by byte or locale.
+    await engine.writeOpCheckpointRecords(DERIVED_ORIGIN_PARK_OP, ids.map(id => ({ fingerprint: String(id), record: { page_id: id } })));
+    const parks = (await readDerivedOriginParks(engine)).map(park => park.page_id);
+    expect(parks).toEqual(byteOrder(ids.map(String)).map(Number));
+    return parks.length;
+  });
+
+  parityTest('atomRetirementsSql keeps the byte-latest retirement of an origin as the latest', {
+    methods: ['putPage', 'softDeletePage', 'listRestorableAtoms', 'countKeptAtomRetirements'],
+  }, async (engine) => {
+    const put = (slug: string, type: string, frontmatter: Record<string, unknown>) =>
+      engine.putPage(slug, { type: type as never, title: slug, compiled_truth: 'x', timeline: '', frontmatter }, { sourceId: 'default' });
+    await put('notes/origin', 'note', {});
+    const retire = async (slug: string, hash: string, retiredAt: string) => {
+      await put(slug, 'atom', { retired_by: ATOM_REEXTRACT_RETIRED_BY, source_slug: 'notes/origin', source_hash: hash, retired_at: retiredAt });
+      await engine.softDeletePage(slug, { sourceId: 'default' });
+    };
+    // en_US puts `ab` before `a-z`, so a descending locale sort would pick `a-z`; bytes pick `ab`. The restorable atom
+    // is the latest retirement of its origin (atomRetirementsSql's `latest`); the other counts as an older generation.
+    await retire('atoms/older', 'hash-older', 'a-z');
+    await retire('atoms/newer', 'hash-newer', 'ab');
+    const latest = (await engine.listRestorableAtoms(['default'], null)).map(row => row.slug);
+    const kept = await engine.countKeptAtomRetirements(['default']);
+    expect({ latest, kept }).toEqual({ latest: ['atoms/newer'], kept: { origin_gone: 0, replaced: 0, older_generation: 1 } });
+    return { latest, kept };
+  });
 });
 
 describe('drift, stalled-effect and retry listings sort by byte', () => {
@@ -475,6 +548,38 @@ describe('topology status and blocker lists sort source ids by byte', () => {
     return listed;
   }));
 
+  // A known engine difference, named here and in RUST_ENGINE.md row 69: PGLite has no foreign key on
+  // oauth_clients.bound_source_id (v085's sqlFor.pglite skips it), so a deleted source leaves its clients bound to a gone
+  // id, which graduation then reports. Postgres (fk_oauth_clients_bound_source, ON DELETE SET NULL) and the Rust store
+  // (jobs/oauth_clients.rs remove_source_rows) clear the binding. The case asserts that per engine family, and on every
+  // arm that the dangling-client read and the graduation blockers name exactly the clients whose bound source is gone.
+  parityTest('removing a source through deleteSourceRecord clears its OAuth clients\' binding on Postgres and Rust and keeps it on PGLite, and the dangling reads name exactly the clients left bound to a gone source', {
+    methods: ['insertOauthClient', 'deleteSourceRecord', 'readOauthClient', 'hasOAuthBoundSourceColumn', 'listDanglingOAuthClients'],
+  }, async (engine, backend) => {
+    for (const id of MIXED_SRC) {
+      await createSource(engine, backend, id);
+      await engine.insertOauthClient({ client_id: `c-${id}`, client_name: `c-${id}`, scope: 'agents', bound_tools: null, source_id: null,
+        bound_source_id: id, federated_read: [], delegated_namespace: 'prefixes', delegated_slug_prefixes: null, bound_max_concurrent: 1 } as never);
+    }
+    const removed = await engine.deleteSourceRecord('a-z');
+    const live = new Set<string>(MIXED_SRC.filter(id => id !== 'a-z'));
+    const bound = new Map<string, string | null>();
+    for (const id of MIXED_SRC) {
+      const row = await engine.readOauthClient(`c-${id}`) as { bound_source_id?: string | null } | null;
+      bound.set(`c-${id}`, row?.bound_source_id ?? null);
+    }
+    const keptOnPglite = engine.kind === 'pglite';
+    expect({ engine: engine.kind, binding: bound.get('c-a-z') }, keptOnPglite
+      ? 'PGLite keeps a deleted source\'s bound_source_id (no foreign key on PGLite, RUST_ENGINE.md row 69)'
+      : 'Postgres and Rust clear a deleted source\'s bound_source_id (ON DELETE SET NULL)')
+      .toEqual({ engine: engine.kind, binding: keptOnPglite ? 'a-z' : null });
+    const gone = [...bound].filter(([, source]) => source !== null && !live.has(source)).map(([client]) => client).sort();
+    const dangling = (await engine.listDanglingOAuthClients()).map(c => c.client_id);
+    const blockers = (await graduationBlockers(engine, randomUUID())).filter(blocker => blocker.kind === 'dangling_reference').map(blocker => blocker.id);
+    expect({ dangling, blockers }).toEqual({ dangling: gone, blockers: gone.map(client => `oauth_clients.${client}`) });
+    return { removed, others: ['c-ab', 'c-a-y'].map(client => bound.get(client)), danglingIsGone: true, blockersAreGone: true };
+  });
+
   // The Rust arm's stop, by design (RUST_ENGINE.md row 67): an OAuth client bound to a source that does not exist is a
   // state only an unchecked SQL write makes (the rows go in with session_replication_role = replica). The Rust store
   // checks the reference and clears it when its source is removed, so it never holds one; the fixture is raw SQL.
@@ -490,5 +595,48 @@ describe('topology status and blocker lists sort source ids by byte', () => {
     const clients = blockers.filter(blocker => blocker.kind === 'dangling_reference').map(blocker => blocker.id);
     expect(clients).toEqual(BYTE_IDS.map(id => `oauth_clients.${id}`));
     return clients;
+  });
+});
+
+describe('held-read and managed-sync orphan readers sort by byte', () => {
+  parityTest('stampHeldHits stamps a page from its byte-first hold', {
+    methods: ['putPage', 'readSourceMembership', 'writeOpCheckpointRecord', 'readHeldCoverageRows', 'readHeldHitRows'],
+  }, async (engine, backend) => {
+    await createSource(engine, backend, 'ab');
+    const { incarnation } = (await engine.readSourceMembership('ab'))!;
+    const page = await engine.putPage('notes/held', { type: 'note', title: 'held', compiled_truth: 'x', timeline: '' }, { sourceId: 'ab' });
+    await engine.writeOpCheckpointRecord(GIT_HOLD_SUMMARY_OP, `ab:${incarnation}`, [{ count: 2, stale: 2 }]);
+    // Two holds on one page: the first row read sets the stamp, and the byte-first fingerprint (`a-z`) is the 2020 hold.
+    for (const [path, heldAt] of [['ab', '2021-01-01T00:00:00.000Z'], ['a-z', '2020-01-01T00:00:00.000Z']] as const) {
+      await engine.writeOpCheckpointRecord(GIT_HOLD_OP, `ab:${incarnation}:${path}`, [{ version: 1, source_id: 'ab', incarnation, path, page_id: Number(page.id), held_at: heldAt, code: 'invalid_frontmatter' }]);
+    }
+    const hits: Array<{ page_id: number; stale?: { held_since: string; last_indexed_revision: string | null } }> = [{ page_id: Number(page.id) }];
+    await stampHeldHits(engine, hits, { sourceId: 'ab' }, { all: false, types: [], patterns: [], pageIds: [], exactTopPageId: null, imageArm: false });
+    expect(hits[0]!.stale?.held_since).toBe('2020-01-01T00:00:00.000Z');
+    return hits[0]!.stale?.held_since;
+  });
+
+  parityTest('classifyManagedSyncOrphans lists cursors and failure rows of one source by byte key', {
+    methods: ['readSourceMembership', 'writeOpCheckpointRecords', 'listManagedSyncOrphanRows'],
+  }, async (engine, backend) => {
+    await createSource(engine, backend, 'ab');
+    const { incarnation } = (await engine.readSourceMembership('ab'))!;
+    const retired = randomUUID();
+    const keys = (prefix: string) => MIXED_IDS.map(id => `${prefix}-${id}`);
+    // Every row of one kind is written by one statement, so all share one timestamp and the key breaks the tie.
+    const rows = (prefix: string, record: Record<string, unknown>) => keys(prefix).map(fingerprint => ({ fingerprint, record }));
+    await engine.writeOpCheckpointRecords('managed-sync', [...rows('live', { sourceId: 'ab', incarnation, runId: 'run-live', done: false }),
+      ...rows('gone', { sourceId: 'ab', incarnation: retired, runId: 'run-gone', done: false })]);
+    await engine.writeOpCheckpointRecords('managed-sync-failure', [...rows('fail', { source_id: 'ab', source_incarnation: incarnation, run_id: 'run-fail' }),
+      ...rows('lost', { source_id: 'ab', source_incarnation: retired, run_id: 'run-lost' })]);
+    const { orphans } = await classifyManagedSyncOrphans(engine);
+    const by = (kind: string, reason: string) => orphans.filter(orphan => orphan.kind === kind && orphan.reason === reason).map(orphan => orphan.cursor_key);
+    const listed = { cursors: by('unfinished_cursor', 'principal_unadoptable'), retiredCursors: by('unfinished_cursor', 'incarnation_retired'),
+      failures: by('failure_row', 'no_cursor'), retiredFailures: by('failure_row', 'incarnation_retired') };
+    expect(listed.cursors).toEqual(byteOrder(keys('live')));
+    expect(listed.retiredCursors).toEqual(byteOrder(keys('gone')));
+    expect(listed.failures).toEqual(byteOrder(keys('fail')));
+    expect(listed.retiredFailures).toEqual(byteOrder(keys('lost')));
+    return listed;
   });
 });

@@ -6,9 +6,9 @@ import type * as EntityIdentitiesSql from '../engine-sql/entity-identities.ts';
 import type * as SharedSkillMembersSql from '../engine-sql/shared-skill-members.ts';
 import type { StoredSkillRevision } from '../shared-skills/model.ts';
 import type * as TrustWithdrawalsSql from '../engine-sql/trust-withdrawals.ts';
+import type * as TrustWriteGateSql from '../engine-sql/trust-write-gate.ts';
 import type * as LoopMutesSql from '../engine-sql/loop-mutes.ts';
 import type * as SourceArchiveSql from '../engine-sql/source-archive.ts';
-import type * as TrustWriteGateSql from '../engine-sql/trust-write-gate.ts';
 
 export interface GovernanceMembers {
   // Shared-skill membership (engine-sql/shared-skill-members.ts): the rows join_brain, sync_brain_skills, leave_brain and the catalog read.
@@ -144,12 +144,26 @@ export interface GovernanceMembers {
   upsertWriteGateReceipt(input: TrustWriteGateSql.WriteGateReceiptInput): Promise<number>;
   /** Record a receipt on the live page (sourceId, slug); null when no live page has that slug. */
   upsertPageWriteGateReceipt(sourceId: string, slug: string, receipt: TrustWriteGateSql.WriteGateReceiptFields): Promise<number | null>;
+  /** Remove the live or deleted page's receipts whose content hash is not `contentHash` (null keeps none). */
+  deleteStalePageWriteGateReceipts(sourceId: string, slug: string, contentHash: string | null): Promise<void>;
   /** One row's receipts, newest `last_seen_at` first (ties: higher id first), at most `limit`. */
   listWriteGateReceiptsFor(targetTable: string, targetId: string, limit: number): Promise<TrustWriteGateSql.WriteGateReceiptRow[]>;
+  /** Delete receipts not seen for `olderThanDays` days, except those of a hold still held. Returns how many. */
+  deleteStaleWriteGateReceipts(olderThanDays: number): Promise<number>;
   /** Hold a quarantined fact or take; the same source, slug, fingerprint and detector version re-opens the hold. Returns its id. */
   upsertWriteGateHold(input: TrustWriteGateSql.WriteGateHoldRowInput): Promise<number>;
   /** Holds, highest id first. */
   listWriteGateHoldRows(opts: TrustWriteGateSql.WriteGateHoldListOpts): Promise<TrustWriteGateSql.WriteGateHoldRow[]>;
+  /** The owner's write-gate allow rules as stored, by id: active ones only unless `includeRemoved`, in the given sources (all when none). */
+  listTrustAllowRuleRows(opts?: TrustWriteGateSql.TrustAllowRuleListOpts): Promise<Array<Record<string, unknown>>>;
+  /** `trust allow add`: nothing when the source is not active; else inserts the rule or returns the active one with the same key. */
+  addTrustAllowRule(rule: TrustWriteGateSql.TrustAllowRuleInsert): Promise<TrustWriteGateSql.TrustAllowRuleAdd>;
+  /** `trust allow remove`: marks the active rule removed and returns it (the receipt), or null when none is active. */
+  removeTrustAllowRule(id: number, removedBy: string): Promise<Record<string, unknown> | null>;
+  /** One allow rule by id, active or removed, or null. */
+  readTrustAllowRule(id: number): Promise<Record<string, unknown> | null>;
   /** One hold by id, any status. */
   getWriteGateHoldRow(id: number): Promise<TrustWriteGateSql.WriteGateHoldRow | null>;
+  /** Mark a held row released or dropped; false when it does not exist or was already decided. */
+  decideWriteGateHold(id: number, status: 'released' | 'dropped', decidedBy: string): Promise<boolean>;
 }

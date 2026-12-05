@@ -467,10 +467,17 @@ export const FACTS_MEMBERS = {
   // trust: the write gate's receipts and holds (engine-sql/trust-write-gate.ts)
   upsertWriteGateReceipt: 'facts',
   upsertPageWriteGateReceipt: 'facts',
+  deleteStalePageWriteGateReceipts: 'facts',
   listWriteGateReceiptsFor: 'facts',
+  deleteStaleWriteGateReceipts: 'facts',
   upsertWriteGateHold: 'facts',
   listWriteGateHoldRows: 'facts',
+  listTrustAllowRuleRows: 'facts',
+  addTrustAllowRule: 'facts',
+  removeTrustAllowRule: 'facts',
+  readTrustAllowRule: 'facts',
   getWriteGateHoldRow: 'facts',
+  decideWriteGateHold: 'facts',
   // trust: the trust decision queue (engine-sql/trust-proposals.ts)
   insertTrustProposal: 'facts',
   getTrustProposal: 'facts',
