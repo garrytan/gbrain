@@ -27,6 +27,7 @@ import type { BrainEngine, CycleLockFilter } from './engine.ts';
 import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
 import { isRustEngineKind } from './sql-engine-kind.ts';
 import { syncRows } from './engine-sql/managed-sync-store.ts';
+import { consumeAbandonedPgliteLock, isAbandonedPgliteLock, trackActiveDbLockToken, untrackActiveDbLockToken } from './pglite-lifecycle.ts';
 
 export interface DbLockHandle {
   id: string;
@@ -260,8 +261,9 @@ export async function tryAcquireDbLock(
     // reports it when a lease is lost) and is never compared (#6028).
     const fence = held.fence;
     const owner = { holderPid: pid, acquisitionToken };
+    trackActiveDbLockToken(engine, acquisitionToken);
     const deregister = registerCleanup(`db-lock:${lockId}`, async () => {
-      await engine.releaseCycleLock(lockId, owner);
+      try { await engine.releaseCycleLock(lockId, owner); } finally { untrackActiveDbLockToken(engine, acquisitionToken); }
     });
     return {
       id: lockId,
@@ -270,10 +272,14 @@ export async function tryAcquireDbLock(
       // v0.41.13.0: bumps BOTH ttl_expires_at AND last_refreshed_at. v0.42.x (#1794): Postgres routes it through the
       // DIRECT session pool, not the transaction pool, so a Supavisor pooler exhaustion (EMAXCONNSESSION) can't kill
       // the heartbeat and let the live lock get stolen.
-      refresh: async (refreshOpts?: { signal?: AbortSignal }) => engine.refreshCycleLock(lockId, { ...owner, ttlMinutes }, refreshOpts),
+      refresh: async (refreshOpts?: { signal?: AbortSignal }) => {
+        const ok = await engine.refreshCycleLock(lockId, { ...owner, ttlMinutes }, refreshOpts);
+        if (!ok) untrackActiveDbLockToken(engine, acquisitionToken);
+        return ok;
+      },
       release: async () => {
         deregister();
-        await engine.releaseCycleLock(lockId, owner);
+        try { await engine.releaseCycleLock(lockId, owner); } finally { untrackActiveDbLockToken(engine, acquisitionToken); }
       },
     };
   };
@@ -291,9 +297,11 @@ export async function tryAcquireDbLock(
   // through to `return null` (busy), exactly as the pre-takeover behavior.
   try {
     const snap = await inspectLock(engine, lockId);
-    if (snap && !snap.ttl_expired && isHolderDeadLocally(snap.holder_pid, snap.holder_host, snap.age_ms)) {
+    const abandonedPglite = snap ? isAbandonedPgliteLock(engine, lockId, snap.acquisition_token) : false;
+    if (snap && (abandonedPglite || (!snap.ttl_expired && isHolderDeadLocally(snap.holder_pid, snap.holder_host, snap.age_ms)))) {
       const { deleted } = await deleteLockRow(engine, lockId, snap.holder_pid, snap.acquisition_token);
       if (deleted) {
+        if (abandonedPglite) consumeAbandonedPgliteLock(engine, lockId);
         const second = await acquireOnce();
         if (second) return second;
       }
@@ -663,9 +671,13 @@ export async function reapDeadHolderLocks(
     if (!isReapableNamespace(s.id)) continue;
     // isHolderDeadLocally combines same-host + ESRCH + the 60s reuse grace,
     // so pure-PID-liveness (which PID-space wrap defeats) is never used alone.
-    if (!isHolderDeadLocally(s.holder_pid, s.holder_host, s.age_ms, opts)) continue;
+    const abandonedPglite = isAbandonedPgliteLock(engine, s.id, s.acquisition_token);
+    if (!abandonedPglite && !isHolderDeadLocally(s.holder_pid, s.holder_host, s.age_ms, opts)) continue;
     const { deleted } = await deleteLockRowExact(engine, s.id, s.holder_pid, s.acquisition_token);
-    if (deleted) reapedIds.push(s.id);
+    if (deleted) {
+      if (abandonedPglite) consumeAbandonedPgliteLock(engine, s.id);
+      reapedIds.push(s.id);
+    }
   }
   return { reaped: reapedIds.length, reapedIds };
 }
