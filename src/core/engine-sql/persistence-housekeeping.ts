@@ -14,7 +14,7 @@ import type { SqlExecutor } from './executor.ts';
 
 /**
  * `compactWriteReceiptsDetailed`'s listing (`UNRESOLVED_CALLER_REFUSAL_SQL('r')`, `OPEN_SYNC_CURSOR_EXCLUSION('r')` and
- * `NEWEST_SYNC_RECEIPT_EXCLUSION('r')` written out): $1 retention days. At most 100 rows, oldest first.
+ * `NEWEST_SYNC_RECEIPT_EXCLUSION('r')` written out): $1 retention days. At most 100 rows, oldest completion first.
  */
 export const COMPACTABLE_RECEIPTS_SQL = `SELECT * FROM persistence_requests r
     WHERE state IN ('committed','conflict','failed','cancelled') AND recovery IS NULL AND NOT compacted
@@ -51,7 +51,7 @@ export const COMPACTABLE_RECEIPTS_SQL = `SELECT * FROM persistence_requests r
     AND NOT (r.state='committed' AND r.worktree_id IS NOT NULL AND (r.intent ? 'runId' OR r.intent ? 'passId')
       AND COALESCE(r.intent->>'kind','') LIKE 'managed_sync_%' AND r.id=(SELECT n.id FROM persistence_requests n WHERE n.worktree_id=r.worktree_id
         AND n.state='committed' AND COALESCE(n.intent->>'kind','') LIKE 'managed_sync_%' ORDER BY n.completed_at DESC, n.sequence DESC LIMIT 1))
-    ORDER BY sequence LIMIT 100`;
+    ORDER BY completed_at, sequence LIMIT 100`;
 
 export function listCompactableReceipts<R = Record<string, unknown>>(exec: LegacyUnscopedRead, retentionDays: number): Promise<R[]> {
   return exec.executeRaw<R>(COMPACTABLE_RECEIPTS_SQL, [retentionDays]);
@@ -60,39 +60,32 @@ export function listCompactableReceipts<R = Record<string, unknown>>(exec: Legac
 // ---------------------------------------------------------------------------------------------------------------------
 // The capacity forecast's reads (capacity-forecast.ts). The arithmetic stays in the forecast.
 
-/** The forecast's 7-day window and its principal-index walk step. */
+/** The forecast's 7-day window. */
 export const CAPACITY_WINDOW_DAYS = 7;
-export const CAPACITY_WALK_STEP = 1000;
 
 export const CAPACITY_COUNTERS_SQL = "SELECT key,lifetime_ids::text,terminal_bytes::text FROM persistence_counters WHERE key='brain' OR key LIKE 'principal:%' ORDER BY key COLLATE \"C\"";
 
-/** One principal's window by UTC day (`COMPACTED_RECEIPT_BYTES_SQL('w','e')` written out): $1 kind, $2 id, $3 window days, $4 walk step. */
-export const CAPACITY_PRINCIPAL_DAYS_SQL = `WITH RECURSIVE walk(lo,oldest,n) AS (
-      SELECT min(sequence),min(created_at),count(*) FROM (SELECT sequence,created_at FROM persistence_requests
-        WHERE principal_kind=$1 AND principal_id=$2 ORDER BY sequence DESC LIMIT $4) s
-      UNION ALL
-      SELECT c.lo,c.oldest,c.n FROM walk w CROSS JOIN LATERAL (SELECT min(sequence) AS lo,min(created_at) AS oldest,count(*) AS n FROM (SELECT sequence,created_at
-        FROM persistence_requests WHERE principal_kind=$1 AND principal_id=$2 AND sequence<w.lo ORDER BY sequence DESC LIMIT $4) s) c
-      WHERE w.n=$4 AND w.oldest>now()-($3::double precision*interval '1 day') AND c.n>0),
-    w AS (SELECT * FROM persistence_requests WHERE principal_kind=$1 AND principal_id=$2 AND sequence>=(SELECT min(lo) FROM walk)
-      AND created_at>now()-($3::double precision*interval '1 day')),
-    e AS (SELECT request_id,SUM(octet_length(data::text)+octet_length(kind)+1024) AS bytes FROM persistence_effects WHERE request_id IN (SELECT id FROM w) GROUP BY request_id)
-    SELECT to_char(w.created_at AT TIME ZONE 'UTC','YYYY-MM-DD') AS day,
+/** All principals' 7-day window by UTC day via `persistence_requests_created` (`COMPACTED_RECEIPT_BYTES_SQL('w','e')` written out). */
+export const CAPACITY_PRINCIPAL_DAYS_SQL = `SELECT 'principal:'||w.principal_kind||':'||w.principal_id AS scope,
+      to_char(w.created_at AT TIME ZONE 'UTC','YYYY-MM-DD') AS day,
       count(*)::text AS ids,COALESCE(SUM(w.terminal_reservation),0)::text AS gross,COALESCE(SUM(LEAST(w.terminal_reservation,octet_length(w.authority::text)+COALESCE(octet_length(w.outcome::text),0)
   +COALESCE(octet_length(w.error_detail::text),0)+COALESCE(octet_length(w.client_request_id),0)+COALESCE(e.bytes,0)+1024)),0)::text AS net,
       count(*) FILTER (WHERE w.created_at>now()-interval '1 day')::text AS recent_ids,
       COALESCE(SUM(w.terminal_reservation) FILTER (WHERE w.created_at>now()-interval '1 day'),0)::text AS recent_gross,
       COALESCE(SUM(LEAST(w.terminal_reservation,octet_length(w.authority::text)+COALESCE(octet_length(w.outcome::text),0)
   +COALESCE(octet_length(w.error_detail::text),0)+COALESCE(octet_length(w.client_request_id),0)+COALESCE(e.bytes,0)+1024)) FILTER (WHERE w.created_at>now()-interval '1 day'),0)::text AS recent_net
-    FROM w LEFT JOIN e ON e.request_id=w.id GROUP BY 1`;
+    FROM persistence_requests w
+    LEFT JOIN LATERAL (SELECT SUM(octet_length(pe.data::text)+octet_length(pe.kind)+1024) AS bytes FROM persistence_effects pe WHERE pe.request_id=w.id) e ON true
+    WHERE w.created_at>now()-interval '7 days'
+    GROUP BY 1,2`;
 
-/** Local-writer topology changes in the window, by UTC day: $1 window days. */
+/** Local-writer topology changes in the 7-day window, by UTC day. */
 export const CAPACITY_TOPOLOGY_SQL = `SELECT 'principal:local_cli:'||principal_id::text AS scope,to_char(created_at AT TIME ZONE 'UTC','YYYY-MM-DD') AS day,
       count(*)::text AS ids,COALESCE(SUM(terminal_bytes),0)::text AS gross,COALESCE(SUM(terminal_bytes),0)::text AS net,
       count(*) FILTER (WHERE created_at>now()-interval '1 day')::text AS recent_ids,
       COALESCE(SUM(terminal_bytes) FILTER (WHERE created_at>now()-interval '1 day'),0)::text AS recent_gross,
       COALESCE(SUM(terminal_bytes) FILTER (WHERE created_at>now()-interval '1 day'),0)::text AS recent_net
-    FROM persistence_topology_changes WHERE created_at>now()-($1::double precision*interval '1 day') GROUP BY 1,2`;
+    FROM persistence_topology_changes WHERE created_at>now()-interval '7 days' GROUP BY 1,2`;
 
 export const CAPACITY_HISTORY_SQL = `SELECT
       (SELECT EXTRACT(EPOCH FROM now()-created_at)/86400 FROM persistence_requests ORDER BY sequence LIMIT 1)::float8 AS age_days,
@@ -126,24 +119,28 @@ export interface CapacityForecastInputs {
 }
 
 /**
- * The forecast's reads, issued together (GBRA-133: one round trip for the lot). The principal walks wait only for the
- * counters. The table size is null when the read fails.
+ * The forecast's reads, issued together in a single round trip (GBRA-133, #8810). Principal day buckets come from one
+ * indexed scan over `persistence_requests_created`, then filter to the live principal counter keys for parity with the
+ * native store. The table size is null when the read fails.
  */
 export async function readCapacityForecastInputs(exec: LegacyUnscopedRead, opts: { light?: boolean } = {}): Promise<CapacityForecastInputs> {
   const counterRead = exec.executeRaw<{ key: string; lifetime_ids: string; terminal_bytes: string }>(CAPACITY_COUNTERS_SQL);
-  const principals = counterRead.then(rows => Promise.all(rows.filter(counter => counter.key !== 'brain').map(async counter => {
-    const [, kind, ...rest] = counter.key.split(':');
-    const id = rest.join(':');
-    if (!kind || !id) return [];
-    const days = await exec.executeRaw<Omit<CapacityDayRow, 'scope'>>(CAPACITY_PRINCIPAL_DAYS_SQL, [kind, id, CAPACITY_WINDOW_DAYS, CAPACITY_WALK_STEP]);
-    return days.map(day => ({ ...day, scope: counter.key }));
-  })));
-  const topology = exec.executeRaw<CapacityDayRow>(CAPACITY_TOPOLOGY_SQL, [CAPACITY_WINDOW_DAYS]);
+  const principals = exec.executeRaw<CapacityDayRow>(CAPACITY_PRINCIPAL_DAYS_SQL);
+  const topology = exec.executeRaw<CapacityDayRow>(CAPACITY_TOPOLOGY_SQL);
   const history = exec.executeRaw<NonNullable<CapacityForecastInputs['history']>>(CAPACITY_HISTORY_SQL);
   const reclaim = opts.light ? Promise.resolve([]) : exec.executeRaw<{ scope: string; bytes: string; under: string }>(CAPACITY_RECLAIM_SQL);
   const tableBytes = opts.light ? Promise.resolve(null) : exec.executeRaw<{ bytes: string }>(CAPACITY_TABLE_BYTES_SQL).then(r => Number(r[0]?.bytes), () => null);
   const [counters, principalRows, topologyRows, [historyRow], reclaimRows, bytes] = await Promise.all([counterRead, principals, topology, history, reclaim, tableBytes]);
-  return { counters, days: [...principalRows.flat(), ...topologyRows], history: historyRow ?? null, reclaim: reclaimRows,
+  const principalOrder = new Map<string, number>();
+  for (const counter of counters) {
+    if (counter.key === 'brain') continue;
+    const [, kind, ...rest] = counter.key.split(':');
+    if (kind && rest.join(':')) principalOrder.set(counter.key, principalOrder.size);
+  }
+  const filteredPrincipals = principalRows
+    .filter(row => principalOrder.has(row.scope))
+    .sort((a, b) => (principalOrder.get(a.scope)! - principalOrder.get(b.scope)!) || (a.day < b.day ? -1 : a.day > b.day ? 1 : 0));
+  return { counters, days: [...filteredPrincipals, ...topologyRows], history: historyRow ?? null, reclaim: reclaimRows,
     tableBytes: bytes !== null && Number.isFinite(bytes) ? bytes : null };
 }
 
