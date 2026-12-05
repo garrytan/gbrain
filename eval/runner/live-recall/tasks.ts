@@ -9,14 +9,14 @@
  *   bun eval/runner/live-recall/tasks.ts estimate --tasks <private.jsonl> --freeze <freeze.json> --smoke <smoke run dir>
  *     --smoke-check <smoke judge-check dir> --gbrain <checkout>@<commit> [--arms A,B,C,D,grep] [--models <ids>] [--database-url-env ...] [--out <estimate.json>]
  *   bun eval/runner/live-recall/tasks.ts judge-check (--fixture | --tasks <private.jsonl> --freeze <freeze.json> --gbrain ...)
- *     --budget-usd <dollars> --budget-ledger <ledger> [--limit 20] [--out <judge-check dir>] [--resume [--window-note <id>]]
- *     [--truncation-waiver <GBEV-3 note>]
+ *     --budget-usd <dollars> --budget-ledger <ledger> [--limit 20] [--out <judge-check dir>] [--count-keyword-timeouts]
+ *     [--resume [--window-note <id>]] [--truncation-waiver <GBEV-3 note>]
  *   bun eval/runner/live-recall/tasks.ts export-dry-run (--fixture | --gbrain <checkout>@<commit> [--database-url-env ...])
  *     [--export-root /data/tmp] [--max-export-bytes 20GiB] [--max-disk-usage-pct 80] [--out <dry-run.json>]
  *   bun eval/runner/live-recall/tasks.ts run (--fixture | --tasks <private.jsonl> --freeze <freeze.json> --gbrain ...
  *     --judge-check <judge-check.json> [--judge-check-waiver <GBEV-3 note>]) --budget-usd <dollars> --budget-ledger <ledger>
  *     [--forms paraphrase,exact] [--arms A,B,C,D,grep] [--models <ids>] [--limit <tasks>] [--concurrency 4] [--out <run dir>]
- *     [--export-root /data/tmp] [--max-export-bytes 20GiB] [--max-disk-usage-pct 80] [--dry-run-export]
+ *     [--count-keyword-timeouts] [--export-root /data/tmp] [--max-export-bytes 20GiB] [--max-disk-usage-pct 80] [--dry-run-export]
  *     [--resume [--window-note <id>] [--truncation-waiver <GBEV-3 note>]]
  *   bun eval/runner/live-recall/tasks.ts judge <run dir> [--window-note <extension id> --budget-usd <new cap>]
  *     [--truncation-waiver <GBEV-3 note>]
@@ -50,7 +50,7 @@ import { DEFAULT_MAX_DISK_USAGE_PCT, DEFAULT_MAX_EXPORT_BYTES, EXPORT_DIR_PREFIX
 import { FAILURE_STAGES, FIXTURE_DIR, GOLD_MISSING_CAP, PREFLIGHT_PROBE, buildFixtureBrain, captureOutput } from './run.ts';
 import { GOLD_FOUND_BY } from './scorecard.ts';
 import {
-  ALL_ARMS, ARMS, EFFORT, FORMS, MAX_ATTEMPTS, MAX_OUTPUT_TOKENS, MAX_TURNS, PASTE_CHARS, PASTE_PAGES, SECOND_JUDGE_ARMS, TOOL_RESULT_CHARS, episodeKey, judgeEpisode, openReader, runEpisode,
+  ALL_ARMS, ARMS, EFFORT, FORMS, KEYWORD_TIMEOUT_STAGE, MAX_ATTEMPTS, MAX_OUTPUT_TOKENS, MAX_TURNS, PASTE_CHARS, PASTE_PAGES, SECOND_JUDGE_ARMS, TOOL_RESULT_CHARS, episodeKey, judgeEpisode, openReader, runEpisode,
   type AnswerRecord, type EpisodeContext, type GbrainReader, type JudgeRecord, type Task, type TaskArm, type TaskForm,
 } from './task-arms.ts';
 import { JUDGE_PAGE_CHARS, JUDGE_PROFILES, LABELLERS, LABEL_EFFORT, MODELS, SUPPORTED_MODELS, judgeFor, normalizeModelId, secondJudgeFor, type JudgeProfile } from './task-judge.ts';
@@ -89,7 +89,7 @@ export { SECOND_JUDGE_ARMS };
  */
 const RESUME_IDENTITY = [
   'harness_digest', 'gbrain_loaded_version', 'gbrain_loaded_commit', 'schema_version', 'barrier', 'source_id', 'search_mode', 'reranker_enabled', 'reranker_model', 'embedding_model',
-  'crag_escalation', 'crag_think', 'result_cache', 'tool_defs_digest', 'export_sha256', 'models', 'arms', 'forms', 'kept_ids', 'judges', 'labellers', 'label_effort',
+  'crag_escalation', 'crag_think', 'result_cache', 'tool_defs_digest', 'export_sha256', 'models', 'arms', 'forms', 'kept_ids', 'judges', 'labellers', 'label_effort', 'count_keyword_timeouts',
 ] as const;
 const AUDIT_ROWS = 30;
 const KEY_ENV = { anthropic: 'ANTHROPIC_API_KEY', openai: 'OPENAI_API_KEY', particle: 'PARTICLE_API_KEY', gemini: 'GEMINI_API_KEY' } as const;
@@ -254,7 +254,7 @@ export async function assertPrivate(gut: GbrainUnderTest, engine: any, reader?: 
  * private-page visibility. The env escape hatch is deleted from this process first, so only the brain's config could
  * relax it; runTaskSet checks again before every task and after every episode.
  */
-async function openBrain(o: { fixture: boolean; gut: GbrainUnderTest; databaseUrlEnv: string; openPostgres?: typeof openPostgresBrain }, capped: () => boolean): Promise<Brain> {
+async function openBrain(o: { fixture: boolean; gut: GbrainUnderTest; databaseUrlEnv: string; countKeywordTimeouts?: boolean; openPostgres?: typeof openPostgresBrain }, capped: () => boolean): Promise<Brain> {
   delete process.env.GBRAIN_REMOTE_PRIVATE_PAGES;
   const counters: GuardCounters = { refusals: {} };
   let engine: any, barrier: string, connection: string, schemaVersion: number, close: () => Promise<void>;
@@ -282,7 +282,7 @@ async function openBrain(o: { fixture: boolean; gut: GbrainUnderTest; databaseUr
     if (!embeddingModel) throw new LiveRecallAbort('LR_EMBEDDING_UNVERIFIED', 'no explicit embedding_model in the loaded gbrain config');
     const config = async (key: string) => (await engine.getConfig(key).catch(() => null)) === 'true';
     const cache = await importGbrain<any>(o.gut, 'src/core/search/query-cache.ts').catch(() => null);
-    const reader = await openReader(o.gut, engine, Boolean(knobs.reranker_enabled), capped);
+    const reader = await openReader(o.gut, engine, Boolean(knobs.reranker_enabled), capped, { countKeywordTimeouts: o.countKeywordTimeouts === true });
     await assertPrivate(o.gut, engine, reader);
     return {
       engine, barrier, connection, schemaVersion, counters, reader, knobs, embeddingModel,
@@ -300,12 +300,14 @@ async function openBrain(o: { fixture: boolean; gut: GbrainUnderTest; databaseUr
  * any task. runTaskSet sends it again after an episode degrades, so a failure that persists stops the run with that
  * episode unwritten, and only a failure the probe no longer sees leaves the episode degraded.
  */
-async function preflight(reader: GbrainReader): Promise<void> {
-  const top = await reader.top(PREFLIGHT_PROBE);
-  const failed = top.degraded.filter(s => FAILURE_STAGES.has(s));
-  if (failed.length) throw new LiveRecallAbort(failed.some(s => s.startsWith('embed')) ? 'LR_EMBEDDING_UNAVAILABLE' : 'LR_ARM_PREFLIGHT', 'phase 2 search on the public probe query reported ' + failed.join(','));
-  const q = await reader.call('query', { query: PREFLIGHT_PROBE });
-  const qFailed = q.degraded.filter(s => FAILURE_STAGES.has(s));
+const isPreflightFailure = (s: string) => FAILURE_STAGES.has(s) || s === KEYWORD_TIMEOUT_STAGE;
+
+export async function preflight(reader: GbrainReader): Promise<void> {
+  const top = await reader.top(PREFLIGHT_PROBE, { countKeywordTimeouts: false });
+  const failed = top.degraded.filter(isPreflightFailure);
+  if (top.metaMissing || failed.length) throw new LiveRecallAbort(failed.some(s => s.startsWith('embed')) ? 'LR_EMBEDDING_UNAVAILABLE' : 'LR_ARM_PREFLIGHT', 'phase 2 search on the public probe query reported ' + (top.metaMissing ? 'missing or malformed retrieval meta' : failed.join(',')));
+  const q = await reader.call('query', { query: PREFLIGHT_PROBE }, { countKeywordTimeouts: false });
+  const qFailed = q.degraded.filter(isPreflightFailure);
   if (q.isError || q.metaMissing || qFailed.length) throw new LiveRecallAbort('LR_ARM_PREFLIGHT', 'the query tool on the public probe query: ' + (q.isError ? 'error' : q.metaMissing ? 'no retrieval meta' : qFailed.join(',')));
 }
 
@@ -563,6 +565,8 @@ export interface RunOptions {
   r138PanelCheck?: string | null;
   /** GBEV-3's note lifting an LR_JUDGE_TRUNCATED stop for the truncations recorded so far. */
   truncationWaiver?: string | null;
+  /** Opt-in: count shipped fail-open keyword statement timeouts (reason: timeout | skipped_after_timeout) as keyword_arm_timeout instead of degraded. */
+  countKeywordTimeouts?: boolean;
   /** Root directory for the confined grep baseline export (defaults to /data/tmp when present, else os.tmpdir()). */
   exportRoot?: string;
   /** Maximum bytes permitted for the grep baseline Markdown export (default 20 GiB). */
@@ -1002,6 +1006,7 @@ export async function runTaskSet(o: RunOptions, say: (line: string) => void, sha
         crag_escalation: brain.crag.escalation, crag_think: brain.crag.think, result_cache: brain.resultCache, tool_defs_digest: sha256(JSON.stringify(usesGrep ? [...brain.reader.tools, ...GREP_TOOLS] : brain.reader.tools)),
         models: o.models, arms: o.arms, forms: o.forms, judges: Object.fromEntries(o.models.map(m => [m, judgeFor(m, profile)])), second_judge_model: o.judgeCheck || profile === 'r138' ? null : 'claude-opus-5-5',
         ...(profile !== 'legacy' ? { judge_profile: profile } : {}),
+        ...(o.countKeywordTimeouts ? { count_keyword_timeouts: true } : {}),
         labellers: o.judgeCheck ? [...LABELLERS] : null, label_effort: o.judgeCheck ? LABEL_EFFORT : null,
         effort: EFFORT, max_output_tokens: MAX_OUTPUT_TOKENS, max_turns: MAX_TURNS, tool_result_chars: TOOL_RESULT_CHARS, paste_pages: PASTE_PAGES, paste_chars: PASTE_CHARS,
         budget_usd: previous?.identity.budget_usd ?? o.paid.capUsd, window_note: o.windowNote, concurrency: o.concurrency, openai_store: false,
@@ -1079,8 +1084,9 @@ export async function runTaskSet(o: RunOptions, say: (line: string) => void, sha
           if (stopped()) return;
           a = await runEpisode(ctx, task, form, arm, model, (a?.attempt ?? 0) + 1);
           await assertPrivate(o.gut, brain.engine, brain.reader);
-          if (a.status === 'degraded') await preflight(brain.reader).catch(e => { ctx.capCheck(); throw e; });
-          store.write(a);
+          if (a.status === 'timed_out') store.write(a);
+          if (a.status === 'degraded' || a.stages.includes(KEYWORD_TIMEOUT_STAGE)) await preflight(brain.reader).catch(e => { ctx.capCheck(); throw e; });
+          if (a.status !== 'timed_out') store.write(a);
         }
         if (a.status !== 'answered') return;
         const judged = (r: JudgeRecord) => { store.write(r); checkTruncation(store.calls, TRUNCATION_FLOOR, waived); };
@@ -1285,7 +1291,7 @@ function buildJudgeCheck(dir: string) {
     run: {
       started_at: id.started_at, finished_at: id.finished_at, runner_commit: id.runner_commit, runner_dirty: id.runner_dirty, harness_digest: id.harness_digest,
       gbrain_loaded_version: id.gbrain_loaded_version, gbrain_loaded_commit: id.gbrain_loaded_commit, schema_version: id.schema_version, control: id.control,
-      effort: id.effort, judge_profile: profileOf(run), labellers: id.labellers, label_effort: id.label_effort, models: id.models, arms: id.arms, truncation_waivers: run.truncation_waivers ?? [],
+      effort: id.effort, judge_profile: profileOf(run), ...(id.count_keyword_timeouts ? { count_keyword_timeouts: true } : {}), labellers: id.labellers, label_effort: id.label_effort, models: id.models, arms: id.arms, truncation_waivers: run.truncation_waivers ?? [],
     },
     cost: { model_calls_usd: r4(roles.answer + roles.summariser + roles.judge + roles.label), by_role_usd: { answer: r4(roles.answer), summariser: r4(roles.summariser), judge: r4(roles.judge), label: r4(roles.label) }, ledger_usd: (u => (u === null ? null : r4(u)))(ledgerUsd(run.budget)) },
   };
@@ -1677,6 +1683,7 @@ export async function main(argv: string[]): Promise<number> {
         judgeProfile,
         judgeCheckPath: flag(argv, '--judge-check') ?? null, judgeCheckWaiver: flag(argv, '--judge-check-waiver') ?? null,
         r138PanelCheck: flag(argv, '--r138-panel-check') ?? null, truncationWaiver: flag(argv, '--truncation-waiver') ?? null,
+        countKeywordTimeouts: argv.includes('--count-keyword-timeouts'),
         exportRoot, maxExportBytes, maxDiskUsagePct,
       };
       if (checking) {

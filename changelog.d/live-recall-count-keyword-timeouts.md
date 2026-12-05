@@ -1,0 +1,1 @@
+- Live recall Phase 2 runner adds opt-in `--count-keyword-timeouts` so shipped fail-open keyword statement timeouts (`reason: timeout` or `skipped_after_timeout`) count in episode denominators and report under `keyword_arm_timeout` in `custody.degraded_stages`, while non-timeout errors and preflight probes stay fail-closed (GST-5224).
