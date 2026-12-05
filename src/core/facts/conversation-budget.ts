@@ -2,6 +2,7 @@ import type { BrainEngine } from '../engine.ts';
 import { buildExtractorSystem, getExtractorVariant, getFactsExtractionModel } from './extract.ts';
 import { SEGMENT_TEXT_CHAR_LIMIT } from './conversation-windows.ts';
 import { SLOT_TAG_INPUT_CHARS, SLOT_TAG_MAX_TOKENS } from './slot-tagging.ts';
+import { thinkingOffOutputCap } from '../ai/gateway.ts';
 import { CHAT_INPUT_CHARS_PER_TOKEN } from '../ai/chat-input-estimate.ts';
 import { usageCostUsd } from '../budget/reservation-cost.ts';
 import { loadPricingOverrides } from '../budget/budget-tracker.ts';
@@ -50,8 +51,9 @@ export async function conversationRunEstimate(engine: BrainEngine, segments: num
   const perTag = Math.ceil(SLOT_TAG_INPUT_CHARS / CHAT_INPUT_CHARS_PER_TOKEN);
   const overrides = await loadPricingOverrides(engine);
   const price = usageCostUsd(model, perSegment, OUTPUT_TOKENS_PER_SEGMENT, 'chat', overrides);
-  const tagPrice = usageCostUsd(model, perTag, SLOT_TAG_MAX_TOKENS, 'chat', overrides);
-  return { model, segments, input_tokens: segments * (perSegment + perTag), output_tokens: segments * (OUTPUT_TOKENS_PER_SEGMENT + SLOT_TAG_MAX_TOKENS),
+  const tagOutputCap = thinkingOffOutputCap(model, SLOT_TAG_MAX_TOKENS);
+  const tagPrice = usageCostUsd(model, perTag, tagOutputCap, 'chat', overrides);
+  return { model, segments, input_tokens: segments * (perSegment + perTag), output_tokens: segments * (OUTPUT_TOKENS_PER_SEGMENT + tagOutputCap),
     usd: price == null || tagPrice == null ? null : segments * (price + tagPrice) };
 }
 
