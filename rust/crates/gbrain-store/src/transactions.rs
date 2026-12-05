@@ -891,14 +891,18 @@ impl Store {
         // A seed call inside the transaction wrote the seeded number in the transaction's own view, so its publication
         // (`FORMAT`, the handle) found nothing committed then. The commit is durable here, so a failure to write `FORMAT`
         // does not fail it: the handle keeps the number `FORMAT` holds and the next writable open repairs `FORMAT`. A
-        // panic there does not fail it either: the caller would roll back a commit that is already durable.
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // panic there does not fail it either: the caller would roll back a commit that is already durable. The panic's
+        // payload is dropped inside its own catch, since a payload's destructor may panic too.
+        let published = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             #[cfg(test)]
             if let Some(seam) = PUBLISH_AFTER_COMMIT.with(|seam| seam.borrow_mut().take()) {
                 seam();
             }
             self.publish_seeded_format()
         }));
+        if let Err(payload) = published {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(payload)));
+        }
         Ok(version)
     }
 
@@ -1556,10 +1560,16 @@ mod tests {
 
     /// With concurrent writers on, a failed statement that raised an id counter directly leaves
     /// the sequence usable: the counter goes back to the base as a raise the shared allocator
-    /// accepts, not as a direct write that refuses every later id.
+    /// accepts, not as a direct write that refuses every later id. The next id, inside the
+    /// transaction and after it, is at or above the raised counter, also when the shared
+    /// allocator already holds a lower value.
     #[test]
     fn with_concurrent_writers_a_failed_statement_leaves_the_id_sequence_usable() {
         let s = crate::test_support::occ_store();
+        let earlier = s
+            .write(|tx| crate::pages::next_id(tx, "next_probe_id"))
+            .unwrap();
+        assert!(earlier < 5);
         let t = s.begin_transaction(false).unwrap();
         let failed = t.write(|tx| -> Result<()> {
             tx.put(&keys::meta("next_probe_id"), &5u64.to_be_bytes())?;
@@ -1567,12 +1577,15 @@ mod tests {
         });
         assert!(failed.is_err());
         let next = t.write(|tx| crate::pages::next_id(tx, "next_probe_id"));
-        assert!(next.is_ok(), "the sequence refused an id: {next:?}");
+        assert!(
+            matches!(next, Ok(id) if id >= 5),
+            "the next id was {next:?}, not at or above the raised counter 5"
+        );
         t.commit_transaction().unwrap();
         let after = s
             .write(|tx| crate::pages::next_id(tx, "next_probe_id"))
             .unwrap();
-        assert!(after >= 5, "id {after} was below the raised counter 5");
+        assert!(after > next.unwrap(), "id {after} was reused");
     }
 
     /// A panic while the seeded format is published, after the commit is durable, does not fail
@@ -1593,6 +1606,35 @@ mod tests {
         );
         assert_eq!(
             s.read().unwrap().get(b"pa").unwrap(),
+            Some(b"kept".to_vec())
+        );
+    }
+
+    /// A post-commit panic whose payload panics again when it is dropped still reports the commit:
+    /// the payload is dropped inside its own catch.
+    #[test]
+    fn a_post_commit_panic_whose_payload_panics_on_drop_still_reports_the_commit() {
+        struct PanicsOnDrop;
+        impl Drop for PanicsOnDrop {
+            fn drop(&mut self) {
+                panic!("the payload panics when it is dropped");
+            }
+        }
+        let s = store();
+        let t = s.begin_transaction(false).unwrap();
+        t.write(|tx| tx.put(b"pb", b"kept")).unwrap();
+        PUBLISH_AFTER_COMMIT.with(|seam| {
+            *seam.borrow_mut() = Some(Box::new(|| std::panic::panic_any(PanicsOnDrop)))
+        });
+        let committed =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| t.commit_transaction()));
+        PUBLISH_AFTER_COMMIT.with(|seam| seam.borrow_mut().take());
+        assert!(
+            matches!(committed, Ok(Ok(_))),
+            "a durable commit was not reported as committed"
+        );
+        assert_eq!(
+            s.read().unwrap().get(b"pb").unwrap(),
             Some(b"kept".to_vec())
         );
     }
@@ -1622,6 +1664,26 @@ mod tests {
         // A store with no transaction has nothing to mark.
         s.abort_after_panic();
         s.check_transaction().unwrap();
+    }
+
+    /// The write trust members refuse on a rollback-only transaction, in the same store call that
+    /// would change or read the context, as Postgres refuses `set_config` and `current_setting`
+    /// in an aborted transaction. One call keeps the order the caller made the calls in.
+    #[test]
+    fn the_write_trust_members_refuse_on_a_rollback_only_transaction() {
+        let s = store();
+        let t = s.begin_transaction(false).unwrap();
+        let tier = vec!["gbrain.write_trust_tier".to_string()];
+        t.apply_write_trust(&tier, &["operator_curated".to_string()])
+            .unwrap();
+        t.abort_after_panic();
+        let applied = t.apply_write_trust(&tier, &["agent_written".to_string()]);
+        assert_eq!(applied.map_err(|e| e.code), Err(INVALID_STATE));
+        assert_eq!(
+            t.read_write_trust(&tier).map_err(|e| e.code),
+            Err(INVALID_STATE)
+        );
+        t.rollback_transaction().unwrap();
     }
 
     /// Known limit A (master behaviour, not changed here): a plain read on another thread does not

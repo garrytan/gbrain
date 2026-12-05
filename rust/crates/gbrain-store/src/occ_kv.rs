@@ -926,6 +926,12 @@ impl KvWrite for OccTxn {
 
     fn allocate(&mut self, key: &[u8], count: u64) -> Result<u64> {
         reject_reserved(key)?;
+        // A raise this transaction already staged is a floor for its own next id: the shared
+        // allocator does not see staged writes, so the start is the larger of the two.
+        let floor = match self.writes.get(key) {
+            Some(Op::Max(m)) => *m,
+            _ => 0,
+        };
         let first = {
             let mut sequences = self
                 .shared
@@ -940,7 +946,8 @@ impl KvWrite for OccTxn {
                     let latest = self.shared.base.versioned_snapshot()?.0;
                     decode_u64_be(latest.get(key)?.as_deref())?.unwrap_or(1)
                 }
-            };
+            }
+            .max(floor);
             sequences.insert(key.to_vec(), next + count);
             next
         };

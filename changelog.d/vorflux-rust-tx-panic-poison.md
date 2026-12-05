@@ -9,8 +9,15 @@
 - Rust engine (off by default): a panic after a commit was already saved could report the commit as failed. The commit is now reported as done.
 - Rust engine (off by default): when a failed statement's id counters could not be written back, the transaction could hand out an id that a rolled-back statement had already used. That transaction is now rollback-only, and its rollback still moves the counters forward.
 - Rust engine (off by default): after a failed statement inside a savepoint had set an id counter directly, the next id from that sequence was refused with `invalid_state`. The sequence now keeps allocating, from at or above the counter, with one writer or with several writers at once.
+- Rust engine (off by default): a panic while a store call's result was turned into a JavaScript value left the transaction usable, with that call's writes ready to commit. The transaction is now rollback-only after such a panic too.
+- Rust engine (off by default): `readTransactionSettings` and `applyTransactionSettings` could let a write sent at the same moment run before them, so the write was stamped with the old trust setting. The settings calls now reach the store in the order they were made.
+- Rust engine (off by default): with several writers at once, a transaction could hand out an id below a counter it had raised itself. The next id is now at or above that counter.
+- Rust engine (off by default): an invalid `plan_cache_mode` on a rollback-only transaction was reported as a bad setting. It is now refused with `invalid_state` first, as every other command on that transaction is.
+- Rust engine (off by default): a panic after a saved commit could still report the commit as failed when the panic's own payload panicked as it was dropped. The commit is now reported as done.
+- Rust engine (off by default): an addon built from older source than this release now fails to load with `rust_engine_addon_mismatch`, instead of failing at the first transaction setting.
 
 ### Known limits
 - Rust engine (off by default): if the store's own commit panics, the outcome is unknown, as with a lost Postgres COMMIT, and a later rollback does nothing. That commit's id counters can be lost, so an id can be reused.
 - Rust engine (off by default): after a failed statement, only the `next_*` id counters are restored. The trust-proposal seed counter is not, so one of its ids can repeat. A fix is tracked before the Rust engine can be switched on by default.
 - Rust engine (off by default): an id counter very close to its largest value can wrap around when a batch of ids is taken. A fix is tracked before the Rust engine can be switched on by default.
+- Rust engine (off by default): a native `Brain` that runs a transaction on more than one worker thread can commit before a panicked statement on another thread marks the transaction rollback-only. Every shipped path uses one transaction worker, and a test pins it. A fix is tracked before the Rust engine can be switched on by default and before a multi-user Rust server.

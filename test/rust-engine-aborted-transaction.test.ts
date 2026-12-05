@@ -14,7 +14,7 @@
  *  - `createVersion` and `updateSlug` pass the aborted error through. Before the fix they reported it as a missing
  *    engine capability ("a segmented page").
  */
-import { describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync } from 'node:fs';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -31,6 +31,15 @@ const HAVE_ADDON = detectAddonTarget() !== null && existsSync(rustArmAddonPath()
 if (!HAVE_ADDON && process.env.GBRAIN_TEST_REQUIRE_RUST_ADDON === '1') {
   throw new Error(`GBRAIN_TEST_REQUIRE_RUST_ADDON=1 but ${rustArmAddonPath()} does not exist; run bun run rust:build`);
 }
+
+// One PGLite engine for the file (test/helpers/reset-pglite.ts): neither PGLite arm leaves a row the other reads.
+let pglite: PGLiteEngine;
+beforeAll(async () => {
+  pglite = new PGLiteEngine();
+  await pglite.connect({ engine: 'pglite' } as never);
+  await pglite.initSchema();
+}, 60_000);
+afterAll(() => pglite.disconnect());
 
 const ABORTED = 'the transaction is aborted: a statement panicked or could not be undone; only a rollback can end it';
 const aborted = () => Object.assign(new Error(ABORTED), { code: 'invalid_state' });
@@ -58,14 +67,7 @@ async function abortedSettings(engine: BrainEngine): Promise<{ read: string; app
 
 describe('an aborted transaction refuses the transaction settings', () => {
   test('PGLite refuses both with 25P02', async () => {
-    const engine = new PGLiteEngine();
-    await engine.connect({ engine: 'pglite' } as never);
-    try {
-      await engine.initSchema();
-      expect(await abortedSettings(engine)).toEqual({ read: '25P02', apply: '25P02' });
-    } finally {
-      await engine.disconnect();
-    }
+    expect(await abortedSettings(pglite)).toEqual({ read: '25P02', apply: '25P02' });
   }, 60_000);
 
   test.skipIf(!process.env.DATABASE_URL)('Postgres refuses both with 25P02', async () => {
@@ -81,8 +83,8 @@ describe('an aborted transaction refuses the transaction settings', () => {
     const calls: string[] = [];
     const brain = {
       checkTransaction: async () => { calls.push('checkTransaction'); throw aborted(); },
-      readWriteTrust: async () => { calls.push('readWriteTrust'); return [null]; },
-      applyWriteTrust: async () => { calls.push('applyWriteTrust'); return null; },
+      readWriteTrust: async () => { calls.push('readWriteTrust'); throw aborted(); },
+      applyWriteTrust: async () => { calls.push('applyWriteTrust'); throw aborted(); },
     } as unknown as StoreBrain;
     const settings = new Map([['gbrain.aborted_probe', 'before']]);
     const root = { _seenSettings: new Set<string>() };
@@ -90,8 +92,12 @@ describe('an aborted transaction refuses the transaction settings', () => {
     const read = await outcome(() => readTransactionSettings.call(engine, brain, ['gbrain.aborted_probe']));
     const apply = await outcome(() => applyTransactionSettings.call(engine, brain, ['gbrain.aborted_probe', 'gbrain.write_trust_tier'], ['after', 'standard']));
     expect({ read, apply }).toEqual({ read: 'invalid_state', apply: 'invalid_state' });
-    expect(calls).toEqual(['checkTransaction', 'checkTransaction']);
+    // A call with trust names refuses in the store's own trust call, which checks the transaction first.
+    expect(calls).toEqual(['checkTransaction', 'applyWriteTrust']);
     expect(settings.get('gbrain.aborted_probe')).toBe('before');
+    // A planner value the engine refuses still gets the aborted error first, as PGLite gives 25P02 before it checks.
+    const planner = await outcome(() => applyTransactionSettings.call(engine, brain, ['plan_cache_mode'], ['not_a_mode']));
+    expect(planner).toBe('invalid_state');
   });
 
   test.skipIf(!HAVE_ADDON)('Rust: the addon checkTransaction resolves on a healthy transaction', async () => {
@@ -105,6 +111,54 @@ describe('an aborted transaction refuses the transaction settings', () => {
       await brain.engine.disconnect();
       removeBrainDir(brain.dir);
     }
+  }, 60_000);
+});
+
+/**
+ * A settings call keeps its place among the calls made after it on the same transaction: its store work is submitted
+ * before the call first awaits, so a write started right after it runs under the new setting (one connection on PGLite
+ * and Postgres; one FIFO transaction worker on Rust).
+ */
+describe('the transaction settings keep the order they were called in', () => {
+  /**
+   * Rust: the store runs a transaction's calls one at a time, in the order they were submitted (one FIFO transaction
+   * worker, test/rust-engine-transaction-pool-pin.test.ts). This stub runs each call when it is submitted, so the tier
+   * a later write stores is the tier its submission order gives it. No served Rust member reads a page's stored tier
+   * back, so the stub stands in for the store; the PGLite arm below reads the real stored tier.
+   */
+  test('Rust: a write started right after a tier change stores the new tier, and the map change is already made', async () => {
+    let tier = 'operator_curated';
+    let stored: string | undefined;
+    const brain = {
+      checkTransaction: async () => undefined,
+      applyWriteTrust: async (_names: string[], values: string[]) => { tier = values[0]!; },
+      putPage: async () => { stored = tier; },
+    } as unknown as StoreBrain & { putPage: () => Promise<void> };
+    const settings = new Map<string, string>();
+    const root = { _seenSettings: new Set<string>() };
+    const engine = { _txScope: { root, brain, live: true, ended: false, pendingChildren: 0, settings } } as unknown as RustEngine;
+    await Promise.all([
+      applyTransactionSettings.call(engine, brain, ['gbrain.write_trust_tier'], ['agent_written']),
+      brain.putPage(),
+    ]);
+    expect(stored).toBe('agent_written');
+    const mapped = applyTransactionSettings.call(engine, brain, ['gbrain.aborted_probe'], ['1']);
+    // A savepoint opened now snapshots the map with the new value, as it would see the setting on PGLite.
+    expect(settings.get('gbrain.aborted_probe')).toBe('1');
+    await mapped;
+  });
+
+  test('PGLite stores a page written right after a tier change under the new tier', async () => {
+    await pglite.transaction(async (tx) => {
+      await tx.applyTransactionSettings(['gbrain.write_trust_tier'], ['operator_curated']);
+      await Promise.all([
+        tx.applyTransactionSettings(['gbrain.write_trust_tier'], ['agent_written']),
+        tx.putPage('notes/order-probe', { type: 'note', title: 'Order probe', compiled_truth: 'Order probe body.' } as never),
+      ]);
+    });
+    const tiers = ['operator_curated', 'agent_written', 'unknown'];
+    const rows = await pglite.listTrustScanRows({ table: 'pages', afterId: 0, limit: 100, tiers } as never);
+    expect((rows as Array<{ title?: string; trust_tier?: string }>).find((row) => row.title === 'Order probe')?.trust_tier).toBe('agent_written');
   }, 60_000);
 });
 

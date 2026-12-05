@@ -124,7 +124,7 @@ read-only transaction`. A transaction becomes read-only two ways:
 | `txBrain.savepoint()` | the new savepoint depth (1, 2, ...) | `SAVEPOINT` |
 | `txBrain.releaseSavepoint(depth)` / `rollbackSavepoint(depth)` | `null`; only the innermost savepoint can end, any other depth is `invalid_state` | `RELEASE` / `ROLLBACK TO` |
 | `txBrain.setTransactionReadOnly()` | `null`; every later write rejects `read_only_transaction`. `store_closed` once the transaction ended | `SET TRANSACTION READ ONLY` |
-| `txBrain.checkTransaction()` | `null` while the transaction can run a statement; `invalid_state` ("the transaction is aborted: ...") once it is rollback-only, `store_closed` once it ended. Memory only; the transaction settings call it first | an aborted transaction's refusal (25P02) |
+| `txBrain.checkTransaction()` | `null` while the transaction can run a statement; `invalid_state` ("the transaction is aborted: ...") once it is rollback-only, `store_closed` once it ended. Memory only. A settings call with no trust names calls it; the write trust members make the same check first. The addon loader refuses an addon without it (`rust_engine_addon_mismatch`, `engine_abi`) | an aborted transaction's refusal (25P02) |
 | `txBrain.commitTransaction()` | the new commit version; releases the remaining savepoints | `COMMIT` |
 | `txBrain.rollbackTransaction()` | `null`; a no-op once the transaction ended | `ROLLBACK` |
 | `txBrain.holdPageKeys(keys, hinted)` | every held `[sourceId, slug]`, sorted | `pg_advisory_xact_lock` per key |
@@ -143,8 +143,9 @@ leaves a transaction after an error ("current transaction is aborted", SQLSTATE 
 
 - a statement, savepoint change, commit or page-key change that panics (in JavaScript the call
   rejects with `internal_error`);
-- a store member that panics after its statements returned (the binding's panic boundary calls
-  `Store::abort_after_panic`, since a statement it ran has already merged);
+- a store member that panics after its statements returned, including while the binding encodes its
+  result for JavaScript (the binding's panic boundary calls `Store::abort_after_panic`, since a
+  statement it ran has already merged);
 - a statement's merge into the base that fails part way;
 - id counters that cannot be written back after a failed statement or a savepoint rollback.
 
@@ -157,12 +158,26 @@ statement's layer is dropped and the transaction is marked, with no store call. 
 the statement raised stay in memory, and the rollback writes them forward, so no id is reused.
 After a failed statement, a raised counter that no open savepoint wrote goes back into the base as a
 raise (`raise_counter`), not a direct write, so the id sequence keeps allocating inside a savepoint
-and under concurrent writers. A panic after the store's commit is durable (while the engine
-publishes the seeded format) does not change the result: the commit is reported.
+and under concurrent writers. With concurrent writers, a transaction's next id is the larger of the
+shared counter and any raise it has staged, since the shared counter does not see staged writes. A
+panic after the store's commit is durable (while the engine publishes the seeded format) does not
+change the result: the commit is reported, even when the panic's payload panics as it is dropped.
+
+`readTransactionSettings` and `applyTransactionSettings` send their store call (the write trust
+member, or `checkTransaction` when no trust name is involved) before they wait on anything, so calls
+made together reach the store in the order they were made. A settings call that names no trust
+setting changes the transaction's settings at once and puts them back if the store refuses. An
+invalid `plan_cache_mode` is refused after the rollback-only check, so an aborted transaction reports
+`invalid_state` first.
 
 Known limits: if the store's own commit panics, the outcome is unknown, as with a lost Postgres
 COMMIT, and that commit's counter floors can be lost. A plain read on another thread can see a
-running statement's uncommitted writes (only vector search waits for the statement).
+running statement's uncommitted writes (only vector search waits for the statement). A native
+`Brain` that runs a transaction on a pool of more than one worker can commit before a panicked
+statement on another worker marks the transaction rollback-only. Every shipped path runs the
+transaction on one worker (`TRANSACTION_POOL_THREADS = 1` in `src/core/rust-engine.ts`, pinned by
+`test/rust-engine-transaction-pool-pin.test.ts`); the fix is tracked before the Rust engine can be
+switched on by default and before a multi-user Rust server.
 
 Page-key locks are kept in memory, per layer. The store has a single writer, so no lock record is
 written; the `w` (lock queue) key tag stays reserved. A scan callback must not call the store
