@@ -588,11 +588,20 @@ export async function connect(config: EngineConfig, hooks: PoolHealthHooks = {})
       if (diagnosis.sqlstate) (wrapped as Error & { code?: string }).code = diagnosis.sqlstate;
       throw wrapped;
     }
-    throw new GBrainError(
+    const wrapped = new GBrainError(
       'Cannot connect to database',
       msg,
       'Check the database URL; `gbrain engine status --probe` names where it comes from (environment variable or the config file under GBRAIN_HOME)',
     );
+    if (e && typeof e === 'object') {
+      const src = e as { code?: unknown; syscall?: unknown; path?: unknown };
+      const dst = wrapped as Error & { code?: string; syscall?: string; path?: string; cause?: unknown };
+      if (typeof src.code === 'string') dst.code = src.code;
+      if (typeof src.syscall === 'string') dst.syscall = src.syscall;
+      if (typeof src.path === 'string') dst.path = src.path;
+      dst.cause = e;
+    }
+    throw wrapped;
   }
 }
 

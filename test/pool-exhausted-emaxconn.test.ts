@@ -12,7 +12,7 @@ import { connectWithRetry, isRetryableDbConnectError } from '../src/core/db.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { opError } from '../src/core/ops/contract.ts';
 import { markOneShotCommand } from '../src/core/persistence/claim-phase.ts';
-import { connectionCapFailure } from '../src/core/persistence/transient-retry.ts';
+import { connectionCapFailure, transientDatabaseFailure } from '../src/core/persistence/transient-retry.ts';
 import { classifyPgAccessError } from '../src/core/pg-access-classify.ts';
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { isRetryableConnError } from '../src/core/retry-matcher.ts';
@@ -110,6 +110,52 @@ describe('pooler client cap: transaction-mode EMAXCONN matching and classificati
         expect(calls.n).toBe(1);
       });
     }
+  });
+
+  test('permanent SQL errors quoting EMAXCONN or pool wording are never classified as pool_exhausted, retried, or released as contention', () => {
+    for (const sqlErr of [
+      pgFailure('22P02', 'invalid input syntax for type integer: "EMAXCONN"'),
+      pgFailure('22P02', 'invalid input syntax for type integer: "(EMAXCONN)"'),
+      pgFailure('22P02', 'invalid input syntax for type integer: "max client connections reached"'),
+      pgFailure('23505', 'duplicate key value violates unique constraint "pages_pkey": Key (slug)=(EMAXCONN) already exists.'),
+      new Error('invalid input syntax for type integer: "EMAXCONN"'),
+    ]) {
+      expect(isRetryableConnError(sqlErr)).toBe(false);
+      expect(classifyPgAccessError(sqlErr).reason).toBe('unknown');
+      expect(connectionCapFailure(sqlErr)).toBe(false);
+      expect(transientDatabaseFailure(sqlErr)).toBe(false);
+    }
+  });
+
+  test('missing bare sslrootcert=EMAXCONN.pem through real db.connect() fails in 1 attempt and maps to config_error, never pool_exhausted', async () => {
+    const missingCertUrl = 'postgresql://gbrain@127.0.0.1:5432/postgres?sslmode=verify-full&sslrootcert=EMAXCONN.pem';
+    let attempts = 0;
+    const engine = {
+      async connect(cfg: { database_url?: string }) {
+        attempts++;
+        await db.connect(cfg);
+      },
+    } as unknown as BrainEngine;
+
+    let caught: unknown;
+    await withEnv({ GBRAIN_NO_RETRY_CONNECT: undefined }, async () => {
+      try {
+        await connectWithRetry(engine, { database_url: missingCertUrl }, { attempts: 3, baseDelayMs: 1, log: () => {}, random: () => 0 });
+      } catch (e) {
+        caught = e;
+      }
+    });
+
+    expect(attempts).toBe(1);
+    expect(caught).toBeInstanceOf(GBrainError);
+    expect((caught as { code?: string }).code).toBe('ENOENT');
+    expect(isRetryableConnError(caught)).toBe(false);
+    expect(classifyPgAccessError(caught).reason).toBe('unknown');
+
+    const render = { transport: 'stdio' as const, surface: 'full' as const, isCallable: () => true, preapproved: () => false };
+    const env = toAgentError(caught, { transport: 'stdio', op: 'query', render });
+    expect(env.code).toBe('config_error');
+    expect(env.reason).toBeUndefined();
   });
 });
 
@@ -554,6 +600,53 @@ describe('real PostgresEngine against a pooler at its client cap', () => {
 
     expect(err).not.toBeNull();
     expect((engine as unknown as { _sql: unknown })._sql).toBeNull();
+    expect(await waitUntilZero(() => server.sockets.size)).toBe(0);
+  }, 15_000);
+
+  test('stale reconnect probe failing after disconnect + healthy replacement connect does not close the replacement pool', async () => {
+    let probes = 0;
+    const gate = { rejectStale: null as (() => void) | null };
+    let staleProbeSeen!: () => void;
+    const staleProbeReady = new Promise<void>(r => { staleProbeSeen = r; });
+    const okRow = Buffer.concat([pgMsg('C', Buffer.from('SELECT 1\0')), pgMsg('Z', Buffer.from('I'))]);
+    const server = await startHoldablePgServer((socket) => {
+      probes++;
+      if (probes === 2) {
+        gate.rejectStale = () => {
+          if (!socket.destroyed) socket.end(errorResponse('57P01', 'stale reconnect probe failed', 'FATAL'));
+        };
+        staleProbeSeen();
+        return;
+      }
+      socket.write(okRow);
+    });
+    closers.push(server.close);
+
+    const cfg = {
+      database_url: `postgresql://gbrain@127.0.0.1:${server.port}/postgres?sslmode=disable`,
+      poolSize: 2,
+    };
+    const engine = new PostgresEngine();
+    await engine.connect(cfg);
+
+    const staleReconn = engine.reconnect().then(() => null, e => e);
+    await staleProbeReady;
+    const disc = engine.disconnect();
+    const waitDetachDeadline = performance.now() + 2000;
+    while (performance.now() < waitDetachDeadline && (engine as unknown as { _sql: unknown })._sql !== null) {
+      await new Promise(r => setImmediate(r));
+    }
+    await engine.connect(cfg);
+    // Replacement pool B answers SELECT 1 before stale probe settles.
+    await engine.sql`SELECT 1`;
+
+    gate.rejectStale?.();
+    const [reconnErr] = await Promise.all([staleReconn, disc]);
+    expect(reconnErr).not.toBeNull();
+
+    // Replacement pool B must still be open and healthy after stale reconnect settles.
+    await engine.sql`SELECT 1`;
+    await engine.disconnect();
     expect(await waitUntilZero(() => server.sockets.size)).toBe(0);
   }, 15_000);
 });

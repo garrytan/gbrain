@@ -58,7 +58,7 @@ const CONN_PATTERNS = [
   /max.*clients?.*in session mode/i,
   /remaining connection slots are reserved/i,
   // Supavisor transaction-mode client cap: "(EMAXCONN) max client connections reached, limit: 200".
-  /\bEMAXCONN\b/i,
+  /(?:\(EMAXCONN\)|\bEMAXCONN\s*:)/i,
   /max client connections reached/i,
 ];
 
@@ -101,6 +101,13 @@ export function isFilesystemError(err: unknown): boolean {
     typeof (err as { path?: unknown }).path === 'string' &&
     typeof (err as { syscall?: unknown }).syscall === 'string',
   );
+}
+
+/** True for a 5-char Postgres SQLSTATE that cannot be a connection or pooler error (e.g. 22P02, 23505, 42601). */
+export function isNonConnectionSqlstate(code: string | undefined): boolean {
+  if (!code || !/^[0-9A-Z]{5}$/.test(code)) return false;
+  return !code.startsWith('08') && code !== '53300' && code !== 'XX000' && code !== '28P01'
+    && code !== '57P01' && code !== '57P02' && code !== '57P03';
 }
 
 /**
@@ -210,7 +217,7 @@ export function isRetryableConnError(err: unknown): boolean {
   ) {
     return true;
   }
-  if (isFilesystemError(err)) return false;
+  if (isFilesystemError(err) || isNonConnectionSqlstate(code)) return false;
   const msg = getMessage(err);
   return !quotesPath(msg) && CONN_PATTERNS.some(p => p.test(msg));
 }
