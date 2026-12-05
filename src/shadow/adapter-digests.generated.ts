@@ -33,7 +33,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-codec.ts", "b2a66b381e6fd712cd5dbf555a8752dcd3871a1b9c6835c4a137704cb00b1941"],
 
-  ["store-errors.ts", "faedb90df0a6db52e6bb1ef09c076524897506b283a6fb7bd9227241914eec5b"],
+  ["store-errors.ts", "dd34ee0448f6e31e30bc553f3c25013afacf4cdf06d9f7e2dc7fcf8a32055481"],
 
   ["store-members/access-grants.ts", "b41387ccf67f65f978d8f8ea8a010c0dff17fc946ea6e8d5cf95bf624fa6b61e"],
 
@@ -55,7 +55,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/alias-orphans.ts", "4f30c0741ef1a2bb2251f5d45a8a9807eb16a3b71ac8d42043013ec95146a7b6"],
 
-  ["store-members/aliases.ts", "2606b3190d36ae6bab0c73bd2f06efee569507f3ee22bf311f87f79a765ebc37"],
+  ["store-members/aliases.ts", "04651f3efbda3cc97275000910b2a503eb866bbfad34010bf52c9bd120652168"],
 
   ["store-members/belief-ledger.ts", "dc749f3c4976a7410fb85549038053516c05ce66bbe1afd50ef003b900cce0d3"],
 
