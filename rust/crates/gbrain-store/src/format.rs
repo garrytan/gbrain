@@ -63,13 +63,15 @@ use std::path::Path;
 ///   `searchKeyword` answers as `searchKeywordArm` (`search.rs`). A build that stops at format 13
 ///   refuses a format-14 brain.
 /// - 20 (formats 15 to 18 are held by other branches and are not opened by this build; 19 is the
-///   seeded-store number, `SEEDED_FORMAT_VERSION`, off the native line): on a store
+///   seeded-store number, `SEEDED_FORMAT_VERSION`, off the native line, used by master's shadow
+///   privacy follow-up, PR 10905): on a store
 ///   with one writer, each write that stages keyword postings moves a slice of the pending records
 ///   into the postings (`keyword/prefold.rs`), so a pending document's posting keys may hold terms
 ///   its forward record does not list. Every keyword read still takes the pending record. The
 ///   upgrade writes no record: a format-14 brain has no pre-folded key. A build that stops at
 ///   format 14 would leave a dropped term's pre-folded key behind on its next edit, so it refuses
-///   a format-20 brain. Format 19 is the seeded-store number (`SEEDED_FORMAT_VERSION`), so this
+///   a format-20 brain. Format 19 is the seeded-store number (`SEEDED_FORMAT_VERSION`, master's shadow privacy
+///   follow-up uses it, so it is not free), so this
 ///   change takes the next free number above the census maximum when it was pushed; the
 ///   trunk may renumber it at merge by landing order: change this constant only; every test and
 ///   the upgrade read it.

@@ -16,7 +16,8 @@
 //!   window x4 (at most three times, to at most `max(initial, 20000)`) while it is full and holds
 //!   fewer than `offset + limit` pages, as `searchVectorPool` does.
 //! - `searchVector` walks the chunks nearest first, reading each page once, until the window is
-//!   full (`window_walk`). When every vector fits the first window, the window holds every
+//!   full (`window_walk`); a run of equal distances is ordered by chunk id from the chunk records and its pages are read
+//!   one at a time, only as far as the window takes them. When every vector fits the first window, the window holds every
 //!   admitted chunk, so it reads pages in order of the best score each can reach and stops once
 //!   the result is settled (`bounded_scan`). The full scan (`full_scan`) reads every page and is
 //!   the reference both answer as.
@@ -44,7 +45,7 @@ use crate::pages::{PageRecord, read_page_by_id};
 use crate::sources::read_source;
 use crate::takes::{TakeRecord, all_takes, real_out};
 use crate::trust::{TrustTier, activation_suppressed};
-use crate::{Store, env::iso};
+use crate::{Store, env::iso, keys};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::cmp::Ordering;
@@ -393,11 +394,7 @@ fn resolve_offset(offset: &Option<Value>, limit: u64) -> Result<usize> {
 
 /// `p.frontmatter->>key`: a string as is, JSON null as NULL, anything else as its jsonb text.
 fn frontmatter_text(page: &PageRecord, key: &str) -> Option<String> {
-    match page.frontmatter.get(key)? {
-        Value::Null => None,
-        Value::String(s) => Some(s.clone()),
-        other => Some(crate::timeline_queries::jsonb_text(other)),
-    }
+    page.frontmatter.field_text(key)
 }
 
 /// Postgres `[[:space:]]`.
@@ -1059,6 +1056,33 @@ impl<'a> NearestFirst<'a> {
     }
 }
 
+/// One run of equal distances in window order: by chunk id, as Postgres orders `dist, id`. A chunk's id is in its record, so
+/// a run of more than one vector reads those records (not their pages). A vector with no chunk record is left out: no page
+/// read would find a chunk for it.
+fn in_chunk_id_order(
+    read: &dyn KvRead,
+    index: &VectorIndex,
+    run: &[usize],
+) -> Result<Vec<(u64, usize)>> {
+    if let [only] = run {
+        return Ok(vec![(0, *only)]);
+    }
+    #[derive(Deserialize)]
+    struct ChunkId {
+        id: u64,
+    }
+    let mut ordered = Vec::with_capacity(run.len());
+    for &vector in run {
+        let stored = &index.chunks[vector];
+        if let Some(bytes) = read.get(&keys::chunk(stored.id, stored.chunk_index))? {
+            let ChunkId { id } = serde_json::from_slice(&bytes)?;
+            ordered.push((id, vector));
+        }
+    }
+    ordered.sort_unstable();
+    Ok(ordered)
+}
+
 /// The window walk: take admitted chunks nearest first (equal distances by chunk id), reading each
 /// page once, until the window is full; keep each page's best fresh chunk; widen the window as the
 /// pool does. Every vector has the query's width (the caller checks).
@@ -1077,72 +1101,62 @@ fn window_walk(
     let mut window_pages = WindowPages::default();
     // Pages that are gone, filtered out, or have no chunk the filters admit: only their ids are kept.
     let mut dead: std::collections::HashSet<u64> = std::collections::HashSet::new();
-    // Admitted chunks of the current run not yet taken, by chunk id: (chunk id, vector position).
-    let mut pending: std::collections::VecDeque<(u64, usize)> = Default::default();
+    // The vectors of the current run not yet resolved, by chunk id: (chunk id, vector position). A page is read only when
+    // its vector is next, so a long run of equal distances reads as many pages as the window takes, not the whole run.
+    let mut unresolved: std::collections::VecDeque<(u64, usize)> = Default::default();
     let mut window = initial;
     let mut escalations = 0;
     loop {
         while window_pages.admitted < window {
-            if let Some((_, vector)) = pending.pop_front() {
-                let stored = &index.chunks[vector];
-                let scanned = pages[&stored.id]
-                    .as_ref()
-                    .expect("admitted from a read page");
-                let chunk = &scanned.chunks[&stored.chunk_index];
-                window_pages.take(scan, scanned, chunk, 1.0 - dists[vector], vector);
+            let Some((_, vector)) = unresolved.pop_front() else {
+                let batch = (window - window_pages.admitted).saturating_mul(2).max(1024);
+                let Some(run) = nearest.next_run(batch) else {
+                    break;
+                };
+                unresolved.extend(in_chunk_id_order(scan.read, index, run)?);
+                continue;
+            };
+            let stored = &index.chunks[vector];
+            if dead.contains(&stored.id) {
                 continue;
             }
-            let batch = (window - window_pages.admitted).saturating_mul(2).max(1024);
-            let Some(run) = nearest.next_run(batch) else {
-                break;
-            };
-            let mut admitted = Vec::new();
-            for &vector in run {
-                let stored = &index.chunks[vector];
-                if dead.contains(&stored.id) {
-                    continue;
-                }
-                if let std::collections::hash_map::Entry::Vacant(slot) = pages.entry(stored.id) {
-                    // Keep a page only with the chunks that can be a candidate; a page with none
-                    // is remembered by id alone, so memory follows the candidates, not the pages
-                    // read.
-                    let loaded = match scan.load_page(stored.id)? {
-                        Some(mut scanned) => {
-                            let mut kept = HashMap::new();
-                            for (chunk_index, chunk) in std::mem::take(&mut scanned.chunks) {
-                                if chunk_passes(&chunk, scan.options) && scan.admits(&chunk)? {
-                                    kept.insert(chunk_index, chunk);
-                                }
+            if let std::collections::hash_map::Entry::Vacant(slot) = pages.entry(stored.id) {
+                // Keep a page only with the chunks that can be a candidate; a page with none is remembered by id
+                // alone, so memory follows the candidates, not the pages read.
+                let loaded = match scan.load_page(stored.id)? {
+                    Some(mut scanned) => {
+                        let mut kept = HashMap::new();
+                        for (chunk_index, chunk) in std::mem::take(&mut scanned.chunks) {
+                            if chunk_passes(&chunk, scan.options) && scan.admits(&chunk)? {
+                                kept.insert(chunk_index, chunk);
                             }
-                            scanned.chunks = kept;
-                            (!scanned.chunks.is_empty()).then_some(scanned)
                         }
-                        None => None,
-                    };
-                    match loaded {
-                        Some(scanned) => {
-                            slot.insert(Some(scanned));
-                        }
-                        None => {
-                            dead.insert(stored.id);
-                            continue;
-                        }
+                        scanned.chunks = kept;
+                        (!scanned.chunks.is_empty()).then_some(scanned)
+                    }
+                    None => None,
+                };
+                match loaded {
+                    Some(scanned) => {
+                        slot.insert(Some(scanned));
+                    }
+                    None => {
+                        dead.insert(stored.id);
+                        continue;
                     }
                 }
-                let Some(scanned) = pages[&stored.id].as_ref() else {
-                    continue;
-                };
-                let Some(chunk) = scanned.chunks.get(&stored.chunk_index) else {
-                    continue;
-                };
-                if chunk_passes(chunk, scan.options) && scan.admits(chunk)? {
-                    admitted.push((chunk.id, vector));
-                }
             }
-            admitted.sort_unstable();
-            pending.extend(admitted);
             #[cfg(test)]
             tests::note_retained(&pages);
+            let Some(scanned) = pages[&stored.id].as_ref() else {
+                continue;
+            };
+            let Some(chunk) = scanned.chunks.get(&stored.chunk_index) else {
+                continue;
+            };
+            if chunk_passes(chunk, scan.options) && scan.admits(chunk)? {
+                window_pages.take(scan, scanned, chunk, 1.0 - dists[vector], vector);
+            }
         }
         let full = window_pages.admitted >= window;
         if window_pages.best.len() >= keep || !full || escalations >= WINDOW_ESCALATIONS {
@@ -2614,6 +2628,39 @@ mod tests {
             names(&s.search_vector(&query, &o).unwrap()),
             ["y-low#0 0.5000"]
         );
+    }
+
+    #[test]
+    fn a_run_of_identical_vectors_loads_only_as_many_pages_as_the_window_takes() {
+        // 300 pages hold the same vector, so all 300 chunks tie at one distance. The window of a
+        // limit-1 search holds 100 chunks, taken by chunk id, so the walk reads 100 pages, not
+        // the 300 of the run. The answer is the full scan's.
+        let s = store();
+        for i in 0..300 {
+            page(
+                &s,
+                "default",
+                &format!("same-{i:03}"),
+                &[axis(0, 4)],
+                json!({}),
+            );
+        }
+        let query = q(&axis(0, 4));
+        let read = s.read().unwrap();
+        let index = load_index(&*read, Some(&s.vectors)).unwrap();
+        let o = opts(json!({"limit": 1}));
+        WALK_RETAINED.with(|n| n.set((0, 0)));
+        let rows = search_chunks_by(&*read, &index, &query, &o, ScanPath::Walk).unwrap();
+        let (pages, chunks) = WALK_RETAINED.with(|n| n.get());
+        assert_eq!(names(&rows), ["same-000#0 1.0000"]);
+        assert!(
+            pages <= initial_window(0, 1) && chunks <= initial_window(0, 1),
+            "the walk held {pages} pages and {chunks} chunks for a window of {}",
+            initial_window(0, 1)
+        );
+        let [default, walked, full] = all_paths(&s, &query, &o);
+        assert_eq!(walked, full);
+        assert_eq!(default, full);
     }
 
     /// A unit vector at `angle` radians from axis 0 toward axis 1: a larger angle is farther from

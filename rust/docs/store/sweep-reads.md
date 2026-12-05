@@ -18,3 +18,16 @@ and has no keys of its own.
 `since` is an ISO 8601 UTC string; any other shape refuses `invalid_argument`, as does a negative `scanCap` or
 `limit`. Pages with the same `updated_at` are ordered by page id, newest first; the SQL leaves that tie in no set order.
 Each read scans every page record and filters in memory: the store has no `(source_id, updated_at)` index.
+
+## Extract bookkeeping
+
+The extract receipt write (`src/core/extract/receipt-writer.ts`) and the rollup write
+(`src/core/extract/rollup-writer.ts`) still run their statements through `executeRaw`; no TypeScript calls a typed
+member for them yet. The store has the receipt's two page reads, `readExtractReceiptSlot(sourceId, slug)` and
+`readExtractReceiptSeal(sourceId, slug, safeVersion)` (the latter resolves true, false or null), documented with their
+results in [extract-bookkeeping.md](extract-bookkeeping.md).
+
+The store's rollup write is `upsertExtractRollupDay` (`extract_bookkeeping.rs`, rows under `A 0x0A`; see
+[facts.md](facts.md#extract-rollup-extract_bookkeepingrs-family-extract_bookkeeping) and
+[extract-bookkeeping.md](extract-bookkeeping.md)). The store has no native `upsertExtractRollup`; that name is the TypeScript
+writer in `src/core/extract/rollup-writer.ts`. The rollup is a best-effort cache on every engine.

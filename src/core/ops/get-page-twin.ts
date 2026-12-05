@@ -16,26 +16,18 @@
  * - Remote visibility and trust rules (`excludePrivate` + `pageTrustForRead`
  *   are verified before switching, preventing existence oracles and false 404s).
  */
+import type { PageTwinRow } from '../engine-sql/search-reads.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import type { OperationContext } from './contract.ts';
 import { ALL_SOURCES } from '../source-resolver.ts';
-import { isPrivatePageForCaller, privatePagesFilterForCaller } from '../search/private-visibility.ts';
+import { isPrivatePageForCaller } from '../search/private-visibility.ts';
 import { pageTrustForRead } from './get-page-projection.ts';
 import { isPageHiddenByRederive } from '../eligibility/sql.ts';
 import { sameImportedFile } from '../duplicate-import-check.ts';
 import { TWIN_OVERLAP, wordSet, overlap } from '../search/collapse.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 
-interface TwinCandidateRow {
-  id: number;
-  source_id: string;
-  updated_at: Date | string | null;
-  source_path: string | null;
-  source_uri: string | null;
-  local_path: string | null;
-  last_sync_at: Date | string | null;
-  last_commit: string | null;
-}
+type TwinCandidateRow = PageTwinRow;
 
 const toMs = (value: Date | string | null | undefined): number => {
   if (!value) return 0;
@@ -65,21 +57,11 @@ export async function resolvePreferredPageSnapshot(
   if (sourceOpts.sourceId !== undefined) return snapshot;
   if (sourceOpts.sourceIds !== undefined && sourceOpts.sourceIds.length < 2) return snapshot;
   if (excludePrivate && isPrivatePageForCaller(snapshot.page)) return snapshot;
-  if (typeof ctx.engine.executeRaw !== 'function') return snapshot;
+  if (typeof ctx.engine.readPageTwinCandidates !== 'function') return snapshot;
 
   let candidates: TwinCandidateRow[];
   try {
-    const privClause = excludePrivate ? ` AND ${privatePagesFilterForCaller('p')}` : '';
-    const scopeClause = sourceOpts.sourceIds ? ' AND p.source_id = ANY($2::text[])' : '';
-    const params: unknown[] = sourceOpts.sourceIds ? [slug, sourceOpts.sourceIds] : [slug];
-    candidates = await ctx.engine.executeRaw<TwinCandidateRow>(
-      `SELECT p.id, p.source_id, p.updated_at, p.source_path, p.source_uri, s.local_path, s.last_sync_at, s.last_commit
-         FROM pages p
-         JOIN sources s ON s.id = p.source_id AND s.archived IS NOT TRUE
-        WHERE p.slug = $1${scopeClause}
-          AND p.deleted_at IS NULL${privClause}`,
-      params,
-    );
+    candidates = await ctx.engine.readPageTwinCandidates(slug, { sourceIds: sourceOpts.sourceIds, excludePrivate });
   } catch (err) { // silent-read-ok: stub engines without sources table keep primary snapshot
     rethrowCapabilityRefusal(err);
     return snapshot;

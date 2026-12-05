@@ -1,17 +1,22 @@
 //! The page reads of hybrid search's ranking stage: the bare-slug suffix lookup, the generated pages
-//! among a set of ids and the live page ids at (source, slug) refs. PGLite and Postgres run the SQL in
-//! `src/core/engine-sql/search-reads.ts` (`slugsEndingIn`, `generatedPagesIn`, `livePageIdsAt`);
-//! these answer the same rows from the store's page records (rust/docs/store/cli-reads-search-pages.md).
+//! among a set of ids, the live page ids at (source, slug) refs and the twin reads of collapse and get_page
+//! (the pages at one slug, and the source freshness of a set of page ids). PGLite and Postgres run the SQL in
+//! `src/core/engine-sql/search-reads.ts` (`slugsEndingIn`, `generatedPagesIn`, `livePageIdsAt`,
+//! `readPageTwinCandidates`, `readPageTwinMeta`); these answer the same rows from the store's page records
+//! (rust/docs/store/cli-reads-search-pages.md).
 //!
 //! `generatedPagesIn` has no `deleted_at` or source filter in SQL: it reads soft-deleted pages and
 //! pages of any source too.
 //!
 //! Keys: none of its own. It reads the page records (`P`) and the page id keys (`I`).
 
+use crate::env::iso;
 use crate::error::{Result, StoreError};
+use crate::facts::{OwnerOnlyCache, PrivacyPolicy};
 use crate::generations::page_marked;
 use crate::kv::scan_prefix;
-use crate::pages::{read_page, read_page_by_id};
+use crate::pages::{PageRecord, read_page, read_page_by_id};
+use crate::sources::{SourceRecord, all_sources, read_source};
 use crate::{Store, keys};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -32,6 +37,48 @@ pub struct GeneratedPageRow {
 pub struct LivePageRef {
     pub slug: String,
     pub source_id: String,
+}
+
+/// `readPageTwinCandidates(slug, opts)`: the pages at `slug`, the sources they may live in and the page policy.
+/// `source_ids` is `sourceIds` (`None` reads every source; an empty list reads none, as `ANY('{}')`);
+/// `exclude_private` is `excludePrivate` as the TypeScript member read it from `privatePagesFilterForCaller('p')`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PageTwinQuery {
+    pub slug: String,
+    pub source_ids: Option<Vec<String>>,
+    pub exclude_private: Option<PrivacyPolicy>,
+}
+
+/// One row of `readPageTwinCandidates` and `readPageTwinMeta` (`PageTwinRow` of
+/// `src/core/engine-sql/search-reads.ts`): the page's origin columns and its source's freshness; the
+/// timestamps are ISO text. The source columns are `null` for a page whose source record is gone (only
+/// `readPageTwinMeta` reads such a page).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PageTwinRow {
+    pub id: u64,
+    pub source_id: String,
+    pub updated_at: String,
+    pub source_path: Option<String>,
+    pub source_uri: Option<String>,
+    pub local_path: Option<String>,
+    pub last_sync_at: Option<String>,
+    pub last_commit: Option<String>,
+}
+
+impl PageTwinRow {
+    fn new(page: &PageRecord, source: Option<&SourceRecord>) -> Self {
+        Self {
+            id: page.id,
+            source_id: page.source_id.clone(),
+            updated_at: iso(page.updated_at_us),
+            source_path: page.source_path.clone(),
+            source_uri: page.source_uri.clone(),
+            local_path: source.and_then(|s| s.local_path.clone()),
+            last_sync_at: source.and_then(|s| s.last_sync_at_us.map(iso)),
+            last_commit: source.and_then(|s| s.last_commit.clone()),
+        }
+    }
 }
 
 /// The fields of a page record `slugsEndingIn` needs; the rest of the record is not decoded.
@@ -135,7 +182,7 @@ impl Store {
                 out.push(GeneratedPageRow {
                     id: page.id,
                     compiled_truth: page.compiled_truth.as_deref().map(String::from),
-                    frontmatter: page.frontmatter,
+                    frontmatter: page.frontmatter.into_inner(),
                 });
             }
         }
@@ -156,6 +203,63 @@ impl Store {
             }
         }
         Ok(ids.into_iter().collect())
+    }
+
+    /// `readPageTwinCandidates(slug, opts)`: the live (not soft-deleted) page at `slug` in each source that
+    /// exists and is not archived, narrowed to `source_ids` when given and, under `exclude_private`, to the
+    /// pages the page policy shows, as `{ id, source_id, updated_at, source_path, source_uri, local_path,
+    /// last_sync_at, last_commit }`. The SQL has no `ORDER BY` and no quarantine filter; the store answers
+    /// by source id.
+    pub fn read_page_twin_candidates(&self, query: &PageTwinQuery) -> Result<Vec<PageTwinRow>> {
+        if query.slug.contains('\0') {
+            return Ok(Vec::new());
+        }
+        let read = self.read()?;
+        let mut owner_only = OwnerOnlyCache::default();
+        let mut out = Vec::new();
+        for source in all_sources(&*read)? {
+            if source.archived
+                || query
+                    .source_ids
+                    .as_ref()
+                    .is_some_and(|ids| !ids.contains(&source.id))
+            {
+                continue;
+            }
+            let Some(page) = read_page(&*read, &source.id, &query.slug)? else {
+                continue;
+            };
+            if page.deleted_at_us.is_some() {
+                continue;
+            }
+            if let Some(policy) = &query.exclude_private
+                && owner_only.page_hidden(&*read, &page, policy)?
+            {
+                continue;
+            }
+            out.push(PageTwinRow::new(&page, Some(&source)));
+        }
+        Ok(out)
+    }
+
+    /// `readPageTwinMeta(ids)`: the origin columns and source freshness of each page among `ids`, soft-deleted
+    /// pages included, each once, by id. A page whose source record is gone answers with `null` source columns
+    /// (the SQL's `LEFT JOIN`); an id that names no page has no row.
+    pub fn read_page_twin_meta(&self, ids: &[i64]) -> Result<Vec<PageTwinRow>> {
+        let read = self.read()?;
+        let ids: BTreeSet<u64> = ids
+            .iter()
+            .filter_map(|id| u64::try_from(*id).ok())
+            .collect();
+        let mut out = Vec::new();
+        for id in ids {
+            let Some(page) = read_page_by_id(&*read, id)? else {
+                continue;
+            };
+            let source = read_source(&*read, &page.source_id)?;
+            out.push(PageTwinRow::new(&page, source.as_ref()));
+        }
+        Ok(out)
     }
 }
 

@@ -270,7 +270,7 @@ impl Store {
             knowledge_revision: page.knowledge_revision,
             text_projection_revision: page.text_projection_revision,
             title: page.title,
-            frontmatter: Value::Object(page.frontmatter),
+            frontmatter: Value::Object(page.frontmatter.into_inner()),
             body_flags: state.body_flags.clone(),
             timeline_lead: state.timeline_lead.clone(),
         }))
@@ -338,7 +338,7 @@ impl Store {
             title: page.title,
             page_type: page.page_type,
             page_kind: page.page_kind,
-            frontmatter: Value::Object(page.frontmatter),
+            frontmatter: Value::Object(page.frontmatter.into_inner()),
             body_generation: state.body_generation,
             body_flags: state.body_flags.clone(),
             chunker_version: page.chunker_version.map(i64::from),

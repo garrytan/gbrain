@@ -156,7 +156,8 @@ impl Store {
     /// the source: `retired` stamps soft-deleted pages, `atom_source_hash` live pages of type
     /// `atom`. A page whose frontmatter changes takes a new knowledge revision and its text
     /// projection is cleared, as the revision trigger does; `updated_at` does not change. A page
-    /// the stamp leaves as it was is not written.
+    /// whose stored text the stamp leaves as it was is not written; a change of scale only is
+    /// written without a new revision.
     pub fn stamp_page_frontmatter(&self, spec: &FrontmatterStampSpec) -> Result<()> {
         let op = "stampPageFrontmatter";
         let deleted = match spec.match_kind.as_str() {
@@ -180,13 +181,18 @@ impl Store {
                 }
                 let before = page.frontmatter.clone();
                 for (k, v) in &spec.entries {
-                    page.frontmatter.insert(k.clone(), v.clone());
+                    page.frontmatter.set(k.clone(), v.clone());
                 }
-                if page.frontmatter == before {
+                // jsonb `=` decides the new revision; the stored text decides the write, so a
+                // stamp that changes only a number's scale (`1.50` as `1.5`) writes its digits.
+                let changed = page.frontmatter != before;
+                if !changed && page.frontmatter.pg_text() == before.pg_text() {
                     continue;
                 }
-                page.knowledge_revision = self.env.new_uuid();
-                page.text_projection_revision = None;
+                if changed {
+                    page.knowledge_revision = self.env.new_uuid();
+                    page.text_projection_revision = None;
+                }
                 write_page(tx, &page)?;
             }
             Ok(())

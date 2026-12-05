@@ -106,7 +106,7 @@ impl Store {
                 json!({
                     "id": f.id, "entity_slug": f.entity_slug, "fact": f.fact, "row_num": f.row_num,
                     "source_markdown_slug": f.source_markdown_slug,
-                    "valid_from": timestamptz_text(f.valid_from_us),
+                    "valid_from": f.valid_from().map(timestamptz_text),
                     "valid_until_day": f.valid_until_us.map(|u| iso(u)[..10].to_string()),
                 })
             })
@@ -137,13 +137,14 @@ impl Store {
                             && g.claim_metric.as_ref() == Some(metric)
                             && g.claim_unit == f.claim_unit
                             && g.claim_period == f.claim_period
+                            && g.valid_from().is_some()
                             && g.valid_from_us == f.valid_from_us
                     })
                     .map(|g| g.id)
                     .collect();
                 out.push(json!({
                     "source_id": source, "id": f.id, "entity_slug": entity, "take_id": take,
-                    "valid_from": timestamptz_text(f.valid_from_us),
+                    "valid_from": f.valid_from().map(timestamptz_text),
                     "partners": if partners.is_empty() { Value::Null } else { json!(partners) },
                 }));
             }

@@ -14,10 +14,10 @@ and has no keys of its own.
 | `brain.readSourceIncarnation(sourceId)` | `{ config, incarnation }`, or `null` for an unknown id | `readSourceIncarnation` |
 | `brain.hasCompanyBrainReceipt(sourceId)` | always `false` | `hasCompanyBrainReceipt` |
 | `brain.readGuestSourceRow(sourceId)` | always `{ hidden: false, source_id: null, writers: null, trust_ceiling: null }` | `readGuestSourceRow` |
-| `brain.listGuestSourceIds(sourceIds)` | the given ids, each once and in id order, of sources whose config says guest | `listGuestSourceIds` |
-| `brain.hasGuestSource()` | whether any source's config says guest | `hasGuestSource` |
-| `brain.readPageTrustRows({ ids?, keys?, includeDeleted? })` | one row per page found: by id (deleted pages too) and by `{ source_id, slug }` key (live pages unless `includeDeleted`); `{ id, source_id, slug, trust_tier, write_origin, flagged, guest, byId }` | `readPageTrustRows` |
-| `brain.readRowTrustRows({ table, ids })` | one row per `timeline_entries`, `facts` or `takes` id found, in id order; `{ id, trust_tier, write_origin, flagged, contested }` (`contested` is always null for a timeline row). Any other table refuses `invalid_argument` | `readRowTrustRows` |
+| `brain.listGuestSourceIds(sourceIds)` | the given ids, each once and in id order, of guest sources (the config says guest, or the source has a guest row) | `listGuestSourceIds` |
+| `brain.hasGuestSource()` | whether any source is a guest source (config or guest row) | `hasGuestSource` |
+| `brain.readPageTrustRows({ ids?, keys?, includeDeleted? })` | one row per page found: by id (deleted pages too) and by `{ source_id, slug }` key (live pages unless `includeDeleted`); `{ id, source_id, slug, trust_tier, write_origin, flagged, guest, precedence, byId }`. `precedence` is the source class (`external`, `approved`, the source's `config.precedence`, `chat` or `curated`, in that order) that `precedenceSql` gives; a label only, it never raises a tier | `readPageTrustRows` |
+| `brain.readRowTrustRows({ table, ids })` | one row per `timeline_entries`, `facts` or `takes` id found, in id order; `{ id, trust_tier, write_origin, flagged, contested, precedence }` (`contested` is always null for a timeline row; `precedence` is the source class as in `readPageTrustRows`, for a fact row only, and null for a take or timeline row). Any other table refuses `invalid_argument` | `readRowTrustRows` |
 | `brain.readDatabaseClock()` | the store clock, `YYYY-MM-DDTHH:MM:SS.ffffffZ` in UTC | `readDatabaseClock` |
 | `brain.listLinkPageMetadata(sourceId?)` | live pages (of `sourceId` when given) by source then slug: `{ slug, source_id, type, title, aliases, knowledge_revision }`, `aliases` from the frontmatter or `null` | `listLinkPageMetadata` |
 | `brain.listStoredTimelineRows(sourceId, slug)` | the page's timeline rows that no event page projects, by id: `{ id, date, source, summary, detail }`; the page may be soft-deleted | `listStoredTimelineRows` |
@@ -29,14 +29,12 @@ Each answer below is what Postgres gives for a brain that never wrote the missin
 
 - **Ingestion receipts.** The store keeps no `source_ingestion_receipts`, so `hasCompanyBrainReceipt` is `false`.
   The company-brain profile then reads the source as one that has not finished an ingestion.
-- **Guest sources.** The store has no `guest_sources` table and no row-level security. A guest source is a source
-  whose config has `guest` set to `true` or to the text `"true"`, as the SQL `config->>'guest' = 'true'` reads it.
-  `readGuestSourceRow` is never hidden and never finds a row, so it answers "not a guest" for an ordinary source.
-  For a source whose config says guest, the TypeScript member refuses with `engine_capability_missing` (it asks
-  `listGuestSourceIds` first): no `guest_sources` row, and so no writer list, can exist on Rust (`guests/sources.ts`
-  adds one through `executeRaw`, which the engine refuses), and answering "not a guest" would let the import guard
-  in `guests/admission.ts` pass a write that the guest rules restrict. Page trust stamping matches Postgres, because
-  the trigger's guest rules key on a `guest_sources` row only.
+- **Guest sources.** The store has no row-level security. A guest source is a source whose config has `guest` set to
+  `true` or to the text `"true"`, as the SQL `config->>'guest' = 'true'` reads it, or one with a guest row (`guestSourceSql`). `readGuestSourceRow` is never hidden.
+  It finds the source's `guest_sources` row when `upsertGuestSource` wrote one ([guest_sources.md](guest_sources.md)),
+  and no row for a source that is a guest by config alone or is not a guest: the Postgres answer for those sources, so
+  the import guard in `guests/admission.ts` lets the write through, as it does on Postgres for them. Page trust stamping
+  reads the row for the guest-source rules ([guest_sources.md](guest_sources.md)).
 - **Page trust.** A page reads the `trust_tier` and `write_origin` its last write stamped
   ([`write_trust.md`](write_trust.md), "Page stamping"); a page written by an undeclared writer reads
   `trust_tier: 'unknown'` and `write_origin: null`. `flagged` is `activationSuppressedSql`: the page's tier is at or
@@ -55,10 +53,7 @@ Each answer below is what Postgres gives for a brain that never wrote the missin
   column became `NOT NULL`.
 - **Timeline detail.** `detail` is always a string; an entry written without one reads `''`, as the Postgres column
   default gives.
-- **Sync routing row.** The store has no combined sync routing read, and the shim
-  (`src/core/rust-engine/store-members/cli-reads-import.ts`) exports no `readSyncDispatchRow`; it exports only
-  `listSourceRecords`, `readSourceIncarnation`, `hasCompanyBrainReceipt` and `readGuestSourceRow`. A single-source CLI
-  sync reads its routing row in `src/core/sync-dispatch-read.ts` (`syncDispatchRow`, lines 46-55), which sends one SQL
-  statement through `engine.executeRaw` (line 51) and answers `undefined` when that read fails. On a Rust brain
-  `executeRaw` refuses (`raw_sql`, `src/core/rust-engine/members.ts:32`), so the combined read fails and each reader runs
-  its own query, as the file's header says (lines 10-11). Only PGLite and Postgres answer the combined statement.
+- **Sync routing row.** The store has no combined sync routing read, and no member named `readSyncDispatchRow` exists in
+  TypeScript or Rust. A single-source CLI sync reads its routing row in `src/core/sync-dispatch-read.ts`
+  (`syncDispatchRow`), which always sends one SQL statement through `engine.executeRaw` and treats a failed read as no
+  row, so each reader then runs its own query. A Rust brain refuses `executeRaw`, so its sync always takes that fallback.

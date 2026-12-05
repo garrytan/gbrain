@@ -23,7 +23,6 @@ use crate::facts::{OwnerOnlySources, PrivacyPolicy, page_hidden_with};
 use crate::kv::KvRead;
 use crate::pages::PageRecord;
 use crate::sources::read_source;
-use crate::timeline_queries::jsonb_field_text;
 use crate::trust::{TrustTier, activation_suppressed};
 
 /// The `text_projection_revision` the v153 activation leaves on a page whose pre-upgrade index it
@@ -337,7 +336,7 @@ pub(super) fn source_factor(page: &PageRecord, boosts: &[(String, f64)]) -> f64 
     if boosts.is_empty() {
         return 1.0;
     }
-    let field = |key: &str| page.frontmatter.get(key).and_then(jsonb_field_text);
+    let field = |key: &str| page.frontmatter.field_text(key);
     if field("provenance").as_deref() == Some("auto-extracted")
         && field("status").as_deref() == Some("unverified")
     {
@@ -379,7 +378,7 @@ fn is_space(c: char) -> bool {
 
 /// The `SearchResult` row the keyword statements select, before `rowToSearchResult`.
 pub(super) fn result_row(page: &PageRecord, chunk: &ChunkRecord, score: f64, stale: bool) -> Value {
-    let field = |key: &str| page.frontmatter.get(key).and_then(jsonb_field_text);
+    let field = |key: &str| page.frontmatter.field_text(key);
     let message_id = field("message_id").filter(|m| !m.trim_matches(is_space).is_empty());
     let source_subject = message_id
         .as_ref()

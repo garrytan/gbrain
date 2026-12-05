@@ -2377,7 +2377,7 @@ impl Store {
                 trust_tier: tier.as_str().to_owned(),
                 write_origin: page.write_origin.clone(),
                 flagged: crate::trust::activation_suppressed(read, "pages", page.id, tier)?,
-                frontmatter: Value::Object(page.frontmatter.clone()),
+                frontmatter: Value::Object((*page.frontmatter).clone()),
                 title: page.title,
             });
         }

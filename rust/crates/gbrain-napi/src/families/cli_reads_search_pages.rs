@@ -1,5 +1,6 @@
 //! The page reads of hybrid search's ranking stage (gbrain-store `cli_reads::search_reads_pages`):
-//! the bare-slug suffix lookup, the generated pages among ids and the live page ids at refs.
+//! the bare-slug suffix lookup, the generated pages among ids, the live page ids at refs and the twin reads
+//! of collapse and get_page.
 //!
 //! One `#[napi] impl Brain` block per family file; `families/mod.rs` lists every family once.
 
@@ -44,6 +45,33 @@ impl Brain {
     ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| {
             s.live_page_ids_at(&required::<Vec<_>>(refs, "livePageIdsAt refs")?)
+        })
+    }
+
+    /// `readPageTwinCandidates(slug, opts)`: the pages at one slug with their source's freshness
+    /// (`PageTwinQuery`).
+    #[napi]
+    pub fn read_page_twin_candidates<'env>(
+        &self,
+        env: &'env Env,
+        query: Value,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            let q: gbrain_store::cli_reads::search_reads_pages::PageTwinQuery =
+                required(query, "readPageTwinCandidates query")?;
+            s.read_page_twin_candidates(&q)
+        })
+    }
+
+    /// `readPageTwinMeta(ids)`: the origin columns and source freshness of the pages among `ids`.
+    #[napi]
+    pub fn read_page_twin_meta<'env>(
+        &self,
+        env: &'env Env,
+        ids: Value,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            s.read_page_twin_meta(&required::<Vec<i64>>(ids, "readPageTwinMeta ids")?)
         })
     }
 }

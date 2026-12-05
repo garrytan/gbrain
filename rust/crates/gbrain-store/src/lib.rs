@@ -8,9 +8,6 @@
 //! This crate has no JavaScript types. `gbrain-napi` turns each `Store` method into an async
 //! addon method and each `StoreError::code` into a JavaScript `Error.code`.
 
-// Staged: code that later parts of the engine call is not called yet; removed once they land.
-#![allow(dead_code)]
-
 mod access_flag;
 mod access_key_split;
 pub mod access_member_links;
@@ -19,9 +16,11 @@ pub mod access_migrations;
 pub mod access_policy;
 pub mod access_rules;
 mod cascade;
+pub mod chronicle_reads;
 pub mod chunks;
 pub mod cli_reads;
 pub mod commit_profile;
+pub mod concept_rebuild;
 pub mod config;
 pub mod env;
 pub mod error;
@@ -30,12 +29,16 @@ mod fingerprint_fixture;
 #[cfg(feature = "fjall")]
 pub mod fjall_kv;
 pub mod format;
+pub mod git_gap_census;
 pub mod journal;
 pub(crate) mod jsonb;
+pub(crate) mod jsonb_exact;
 pub(crate) mod keyed_index;
 pub mod keys;
+pub mod keyspaces;
 pub mod kv;
 pub(crate) mod legacy_postings;
+pub mod link_slug_reads;
 pub mod links;
 pub mod occ_kv;
 mod owner_only;
@@ -53,6 +56,8 @@ pub mod seed;
 pub mod shared_skill_catalog;
 pub mod shared_skill_members;
 pub mod shared_skill_publication;
+pub mod slug_spelling_repair;
+pub mod slug_spellings;
 pub mod snapshot;
 pub mod sources;
 pub mod swap_fence;
@@ -62,14 +67,23 @@ pub mod timeline;
 
 // One module per planned family (docs/designs/RUST_ENGINE_INTERFACES.md). Each is listed once, here,
 // so building a family never edits this list.
+pub mod access_read_log;
 pub mod alias_fanout_reads;
 pub mod aliases;
+pub mod budget_ledger;
 pub mod chat_usage;
+pub mod chronicle_ledger;
+pub mod chronicle_state;
 pub mod chunk_queries;
 pub mod code_edges;
+pub mod content_setup;
 pub mod contradictions;
+pub mod cycle_window;
+#[cfg(test)]
+mod derivation_walks;
 pub mod dream;
 pub mod dream_config;
+pub mod dream_reads;
 pub mod drift_conflicts;
 pub mod edge_proposals;
 pub mod embedding_catalog;
@@ -78,11 +92,19 @@ pub mod embeddings;
 pub mod engine_migration;
 pub mod entity_identities;
 pub mod eval_capture;
+pub mod eval_harness_catalog;
+pub mod eval_harness_reads;
+pub mod extract_bookkeeping;
 pub mod extraction;
 pub mod facts;
+pub mod federation_exposure;
 pub mod field_usage;
+pub mod file_claims;
 pub mod generations;
+pub mod guest_marks;
+pub mod guest_promotions;
 pub mod guest_sources;
+pub mod handover_reads;
 pub mod identity_auto;
 pub mod identity_reviews;
 pub mod import_members;
@@ -91,16 +113,21 @@ pub mod keyword;
 pub mod label_door;
 pub mod large_page;
 pub mod link_queries;
+pub mod list_reads;
+pub mod meeting_pages;
 pub mod memory_mutation_reads;
 pub mod mention_state;
 pub mod moved_page_reads;
 pub mod ontology;
 pub mod page_body;
 pub mod page_embedding_budget;
+pub mod page_extraction_state;
+pub mod page_mutation_reads;
 pub mod page_ops;
 pub mod page_visibility;
 pub mod persistence;
 pub mod purge_version_bodies;
+pub mod question_reads;
 pub mod raw_files;
 pub mod reason_tombstones;
 pub mod relations;
@@ -111,6 +138,7 @@ pub mod repair_fence_scans;
 pub mod repair_plan_scans;
 pub mod repair_scans;
 pub mod repair_secret_spans;
+pub mod repair_twin_merge;
 pub mod repair_versions;
 pub mod restore;
 pub mod salience;
@@ -120,6 +148,7 @@ pub mod session_state;
 pub mod source_cr_mode;
 pub mod stats;
 pub mod synopsis_tier;
+pub mod tail_reads;
 pub mod takes;
 pub mod telemetry;
 pub mod timeline_queries;
@@ -136,6 +165,7 @@ pub mod write_misc;
 mod write_receipt;
 pub(crate) mod write_scope;
 pub mod write_trust;
+mod write_watch;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -259,6 +289,8 @@ pub struct Store {
     /// Whether the records have one writer (no concurrent-writer statistics), read once at open:
     /// such a store's writes pre-fold, others fold (`keyword/prefold.rs`).
     pub(crate) one_writer: bool,
+    /// The writes in flight, by start time (`write_watch.rs`): what holds the cycle's listing instant back.
+    pub(crate) writes: Arc<write_watch::WriteWatch>,
 }
 
 /// The record file of a brain directory, with one writer or many. Only for the storage bake-off:
@@ -561,6 +593,7 @@ impl Store {
             dir: None,
             prefold: Arc::new(keyword::PrefoldHint::default()),
             one_writer,
+            writes: Arc::new(write_watch::WriteWatch::default()),
         };
         if index.needs_build && store.runs_builder {
             store.start_keyword_index_builder();
@@ -585,6 +618,7 @@ impl Store {
             dir: self.dir.clone(),
             prefold: Arc::new(keyword::PrefoldHint::default()),
             one_writer: self.one_writer,
+            writes: Arc::clone(&self.writes),
         }
     }
 
@@ -666,6 +700,7 @@ impl Store {
             // the last step left it (`keyword/prefold.rs`).
             prefold: Arc::clone(&self.prefold),
             one_writer: self.one_writer,
+            writes: Arc::clone(&self.writes),
         }
     }
 
@@ -807,6 +842,8 @@ impl Store {
             }
             return out;
         }
+        // Until this write commits or fails, a page it writes may not be visible to a reader, and carries the time it began.
+        let _in_flight = self.writes.begin(self.env.now_micros());
         let one_writer = self.one_writer;
         let mut locked: std::collections::BTreeSet<Vec<u8>> = std::collections::BTreeSet::new();
         let mut attempt = 0u32;

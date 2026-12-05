@@ -31,7 +31,7 @@ here.
 | `listRefusalBreakerRows(...)` | slugs refused at least `threshold` times in the window | `listRefusalBreakerRows` |
 | `readCounterDrift(clampedKey)` | per counter: receipt rows and bytes, topology rows and bytes, the clamp tally | `readCounterDrift` |
 | `readPublicationRefusals()` | refusals by origin: guard, trigger, opaque | `readPublicationRefusals` |
-| `listRunningClaimOwners()` | running requests on no worktree with a claim owner | `listRunningClaimOwners` |
+| `listRunningClaimOwners(hostId)` | running requests with a claim owner, on no worktree or on a worktree `hostId` owns | `listRunningClaimOwners` |
 | `listLocalEditAdoptions()` | adopted local edits per source, with their paths | `listLocalEditAdoptions` |
 | `listCallerRefusalRows(sources, operations)` | refused caller writes, with whether the revision is stale or the write unpinned | `listCallerRefusalRows` |
 | `countCompactedCallerRefusals(sources, operations)` | the same refusals whose row was compacted | `countCompactedCallerRefusals` |
@@ -43,8 +43,8 @@ Where the statements differ from what Postgres does, the store follows the effec
 
 - `countPersistenceRequestRows` ignores `estimate`: the store counts exactly (there is no planner to be cheaper than).
 - `listOlderDriftReceiptSlugs` ignores `timeoutMs`: the store scans in memory, so there is no statement to cut short.
-- `listRunningClaimOwners` ignores `hostId`: the store records no worktree, so a running claim on one has no host to
-  match. It reads claims on no worktree only.
+- `listRunningClaimOwners` lists the claims on no worktree plus those on worktrees `hostId` owns, as the SQL does. With
+  no `hostId` it lists only the claims on no worktree.
 - `listRunningRequestStalls` reports `no_root_progress` and `waiting` as the SQL does for a request with no worktree.
 - Postgres rejects a malformed uuid or bigint argument in a cast. The store compares text and does not reproduce that
   error, except `floor`, which must parse as an integer.
@@ -58,15 +58,15 @@ same read gives on a PGLite brain with none (the precedent is `store-members/con
 members" in [journal.md](journal.md)). Each is listed in `TODOS.md` under "Rust engine lane 14 follow-ups" for the day
 the store gains the writer.
 
+`countParkedEffects()`, `listParkedEffects()`, `listGitPushHoldRows()`, `listStalledCatchupRows()`, `listParkedGroupRows()` and
+`listSourceBindingsForMovement()` are served from the store's
+effect, request, binding, worktree and source records: see "Writer status" in [persistence.md](persistence.md).
+
 | JS | Answer | Why |
 | --- | --- | --- |
 | `readLiveConsumerSummary()` | `{ live: "0", oldest_hours: null }` | no consumer heartbeat is recorded |
-| `countParkedEffects()`, `listParkedEffects()` | 0, `[]` | no effect is recorded |
-| `listGitPushHoldRows()`, `listStalledCatchupRows()`, `listParkedGroupRows()` | `[]` | no effect or worktree is recorded |
-| `readStaleEmbeddingCounts()`, `listStaleEmbeddingEffects()` | zeros, `[]` | no embedding effect is recorded |
-| `listOrphanBindingRows()`, `listWorktreeIds()`, `listSourceBindingsForMovement()`, `listOwnerBindings()`, `listConsumerOwners()`, `listStuckWorktreeRefreshes()` | `[]` | the store records no worktree, host binding or consumer |
+| `listConsumerOwners()`, `listStuckWorktreeRefreshes()` | `[]` | the store records no consumer or refresh row |
 | `listDerivationPurgeSweeps()` | `[]` | no derivation-result sweep of a fact purge is recorded |
-| `listUnboundSourcePages()` | `[]` | a page has no `database_only_reason` |
 | `listOverwriteCandidates()` | `[]` | page versions carry no link to the request that wrote them |
 | `readWriterVersionCutoff()` | the epoch | the store has no migration cutoff, so every request counts as after it |
 
@@ -76,3 +76,22 @@ Reads in `src/core/repair/failed-writes.ts` after the first two (by slug, by dig
 refusal read in `src/core/persistence/refusal-breaker.ts` (the admission path), and the per-binding reads in
 `src/core/persistence/sync-movement.ts` still go through `executeRaw`; on a Rust brain they refuse with the typed
 capability error. They are listed in `TODOS.md`.
+
+## Binding reads (`crates/gbrain-store/src/persistence/binding_reads.rs`)
+
+These read the worktree, host binding and source binding rows the writer claim keeps (`persistence/worktrees.rs`).
+
+| JS | Resolves |
+| --- | --- |
+| `listOrphanBindingRows(limit \| null)` | source bindings whose source is gone (`source_removed`) or carries another incarnation (`incarnation_replaced`), by source id bytewise, at most `limit` when given; `pending_requests` counts that source and incarnation's queued, deferred, running and recovering requests |
+| `listWorktreeIds()` | every worktree id (no order in the SQL; the store answers in key order) |
+| `listOwnerBindings(hostId)` | worktrees a host other than `hostId` owns, not `recovering`, that have a host binding for their owner: the owner's `local_path`, `created_at` as Postgres timestamptz text, and the source ids bytewise (null when none), oldest first |
+
+## Served from the effect rows
+
+| JS | Reads |
+| --- | --- |
+| `brain.readStaleEmbeddingCounts(sourceIds \| null)` | `{ count, failed, requeued }` over the embedding effects of committed requests with no recovery and no claim that failed (with a code other than `targets_parked` or `embedding_zero_norm`), or are queued over an hour or re-queued by a repair; `sourceIds` narrows by the request's source |
+| `brain.listStaleEmbeddingEffects(sourceIds \| null)` | the first 10 of them by effect id: `{ effect_id, source_id, slug, request_id, state, updated_at }`, `updated_at` as `timestamptz::text` |
+
+Both live in `rust/crates/gbrain-store/src/persistence/embedding_candidates.rs` next to `listEmbeddingCandidates`, which applies the same stale rule with the repair's source scope.

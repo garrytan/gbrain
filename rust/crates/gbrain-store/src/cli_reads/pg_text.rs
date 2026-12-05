@@ -90,22 +90,32 @@ fn write_jsonb(value: &Value, out: &mut String) {
             }
             out.push(']');
         }
-        Value::Object(map) => {
-            out.push('{');
-            for (i, (key, item)) in crate::jsonb::sorted_entries(map).into_iter().enumerate() {
-                if i > 0 {
-                    out.push_str(", ");
-                }
-                out.push_str(&Value::String(key.clone()).to_string());
-                out.push_str(": ");
-                write_jsonb(item, out);
-            }
-            out.push('}');
-        }
+        Value::Object(map) => write_jsonb_map(map, out),
     }
 }
 
-fn number_text(n: &serde_json::Number) -> String {
+/// [`jsonb_text`] of an object column, without wrapping it in a `Value`.
+pub(crate) fn jsonb_map_text(map: &Map<String, Value>) -> String {
+    let mut out = String::new();
+    write_jsonb_map(map, &mut out);
+    out
+}
+
+fn write_jsonb_map(map: &Map<String, Value>, out: &mut String) {
+    out.push('{');
+    for (i, (key, item)) in crate::jsonb::sorted_entries(map).into_iter().enumerate() {
+        if i > 0 {
+            out.push_str(", ");
+        }
+        out.push_str(&Value::String(key.clone()).to_string());
+        out.push_str(": ");
+        write_jsonb(item, out);
+    }
+    out.push('}');
+}
+
+/// jsonb's text of a number held as `f64` (or a whole number): what Postgres prints for the value.
+pub(crate) fn number_text(n: &serde_json::Number) -> String {
     if let Some(i) = n.as_i64() {
         return i.to_string();
     }

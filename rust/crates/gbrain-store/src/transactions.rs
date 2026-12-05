@@ -130,6 +130,9 @@ struct State {
     /// absent). A rollback that must write sequences forward puts these back in the same base
     /// write, so it never releases the writer before the sequences are saved.
     undo: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
+    /// The transaction in the brain's record of writes in flight (`write_watch.rs`); released once the transaction has
+    /// committed or rolled back. Declared last, so a transaction dropped without an end releases it after its rollback.
+    in_flight: Option<crate::write_watch::WatchGuard>,
 }
 
 /// An open transaction. Shared by the bound [`Store`] and every reader it hands out.
@@ -569,6 +572,8 @@ impl Store {
             ));
         }
         let base = self.kv.begin_write_exclusive()?;
+        // Noted before the transaction's clock starts, so the start it holds back is never later than the clock's.
+        let in_flight = Some(self.writes.begin(self.env.now_micros()));
         let tx = Arc::new(Transaction {
             state: Mutex::new(State {
                 base: Some(base),
@@ -578,6 +583,7 @@ impl Store {
                 counters: BTreeMap::new(),
                 allocated: BTreeMap::new(),
                 undo: BTreeMap::new(),
+                in_flight,
             }),
             exclusive: Mutex::new(()),
             kv: self.kv.clone(),
@@ -603,6 +609,13 @@ impl Store {
         self.bound
             .as_ref()
             .is_some_and(|tx| lock(&tx.state).base.is_some())
+    }
+
+    /// The depth of the innermost open savepoint: 0 outside every savepoint or transaction.
+    pub(crate) fn savepoint_depth(&self) -> u32 {
+        self.bound
+            .as_ref()
+            .map_or(0, |tx| lock(&tx.state).savepoints.len() as u32)
     }
 
     /// Opens a savepoint and returns its depth (1 for the first).
@@ -636,7 +649,9 @@ impl Store {
         let mut state = lock(&tx.state);
         Self::top_savepoint(&state, depth)?;
         let layer = state.savepoints.pop().unwrap_or_default();
-        state.merge_down(layer)
+        state.merge_down(layer)?;
+        self.write_context.release_fences(depth);
+        Ok(())
     }
 
     /// Rolls back the innermost savepoint: its writes and page keys are dropped; the counters it
@@ -647,6 +662,7 @@ impl Store {
         let mut state = lock(&tx.state);
         Self::top_savepoint(&state, depth)?;
         state.savepoints.pop();
+        self.write_context.roll_back_fences(depth);
         // The dropped writes take the vector generation back with them; the cached index was
         // built from them.
         self.vectors.clear();
@@ -671,9 +687,13 @@ impl Store {
         state.undo.clear();
         if tx.opened_read_only {
             drop(base);
+            state.in_flight = None;
             return tx.kv.version();
         }
-        let version = base.commit()?;
+        let committed = base.commit();
+        // The pages the transaction wrote are visible now (or it failed and wrote none).
+        state.in_flight = None;
+        let version = committed?;
         // A seed call inside the transaction wrote the seeded number in the transaction's own view, so its publication
         // (`FORMAT`, the handle) found nothing committed then. The commit is durable here, so a failure to write `FORMAT`
         // does not fail it: the handle keeps the number `FORMAT` holds and the next writable open repairs `FORMAT`.
@@ -691,6 +711,7 @@ impl Store {
             let mut state = lock(&tx.state);
             let open = state.base.is_some();
             let result = state.roll_back();
+            state.in_flight = None;
             if open {
                 self.vectors.clear();
             }

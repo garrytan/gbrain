@@ -146,6 +146,86 @@ fn owner_source(read: &dyn KvRead, table: &str, id: &str) -> Result<Option<Strin
     }
 }
 
+/// `readMigrationRederiveState().marks`: every mark with the identity of the row it names (`copyMigrationNeedsRederive`).
+/// Page, timeline and take ids are reassigned by a copy, so those marks carry the row's page, date and text, or the
+/// take's page and `row_num`; a mark files under its row's own source (`COALESCE(owner_source_id, source_id)`).
+pub(crate) fn migration_marks(read: &dyn KvRead) -> Result<Vec<serde_json::Value>> {
+    use serde_json::{Value, json};
+    let prefix = [keys::DERIVED_GENERATION, REDERIVE];
+    let timeline = crate::cli_reads::doctor_facts_trust::timeline_entries(read)?;
+    let mut out = Vec::new();
+    for (key, value) in collect_prefix(read, &prefix, false, usize::MAX)? {
+        let row: RederiveRecord = serde_json::from_slice(&value)?;
+        let mut parts = key[prefix.len()..].splitn(2, |b| *b == 0);
+        let (Some(Ok(table)), Some(Ok(id))) = (
+            parts.next().map(std::str::from_utf8),
+            parts.next().map(std::str::from_utf8),
+        ) else {
+            continue;
+        };
+        let row_id = parse_row_id(id);
+        let owner = owner_source(read, table, id)?;
+        let mut mark = json!({
+            "derived_table": table, "derived_id": id,
+            "source_id": owner.or(row.source_id.clone()),
+            "request_id": row.request_id, "reason": row.reason,
+            "marked_at": crate::telemetry::pg_timestamptz_text(row.marked_at_us),
+            "page_slug": Value::Null, "page_source_id": Value::Null,
+            "tl_page_slug": Value::Null, "tl_page_source_id": Value::Null,
+            "tl_date": Value::Null, "tl_summary": Value::Null, "tl_source": Value::Null, "tl_detail": Value::Null,
+            "take_page_slug": Value::Null, "take_page_source_id": Value::Null, "take_row_num": Value::Null,
+            "take_claim": Value::Null, "take_kind": Value::Null, "take_holder": Value::Null,
+            "take_weight": Value::Null, "take_since_date": Value::Null, "take_until_date": Value::Null,
+            "take_source": Value::Null, "take_active": Value::Null,
+        });
+        let fields = mark.as_object_mut().expect("an object");
+        match (table, row_id) {
+            ("pages", Some(page_id)) => {
+                if let Some(page) = read_page_by_id(read, page_id)? {
+                    fields.insert("page_slug".into(), json!(page.slug));
+                    fields.insert("page_source_id".into(), json!(page.source_id));
+                }
+            }
+            ("timeline_entries", Some(entry_id)) => {
+                if let Some(entry) = timeline.iter().find(|e| e.id == entry_id) {
+                    if let Some(page) = read_page_by_id(read, entry.page_id)? {
+                        fields.insert("tl_page_slug".into(), json!(page.slug));
+                        fields.insert("tl_page_source_id".into(), json!(page.source_id));
+                    }
+                    fields.insert("tl_date".into(), json!(entry.date));
+                    fields.insert("tl_summary".into(), json!(entry.summary));
+                    fields.insert("tl_source".into(), json!(entry.source));
+                    fields.insert("tl_detail".into(), json!(entry.detail));
+                }
+            }
+            ("takes", Some(take_id)) => {
+                if let Some(take) = crate::takes::read_take(read, take_id)? {
+                    // `LEFT JOIN pages tp ON tp.id = t.page_id AND tp.deleted_at IS NULL`.
+                    if let Some(page) = read_page_by_id(read, take.page_id)?
+                        && page.deleted_at_us.is_none()
+                    {
+                        fields.insert("take_page_slug".into(), json!(page.slug));
+                        fields.insert("take_page_source_id".into(), json!(page.source_id));
+                    }
+                    fields.insert("take_row_num".into(), json!(take.row_num));
+                    fields.insert("take_claim".into(), json!(take.claim));
+                    fields.insert("take_kind".into(), json!(take.kind));
+                    fields.insert("take_holder".into(), json!(take.holder));
+                    let weight = take.weight.to_string().parse::<f64>().unwrap_or(0.5);
+                    fields.insert("take_weight".into(), json!(weight));
+                    fields.insert("take_since_date".into(), json!(take.since_date));
+                    fields.insert("take_until_date".into(), json!(take.until_date));
+                    fields.insert("take_source".into(), json!(take.source));
+                    fields.insert("take_active".into(), json!(take.active));
+                }
+            }
+            _ => {}
+        }
+        out.push(mark);
+    }
+    Ok(out)
+}
+
 /// Removes the rows of a deleted source (`needs_rederive.source_id -> sources ON DELETE CASCADE`). A row whose
 /// derived row belongs to another source moves to that source first (`rehomeNeedsRederiveSql`), so it stays.
 pub(crate) fn remove_source_rows(tx: &mut dyn KvWrite, source_id: &str) -> Result<()> {
@@ -197,7 +277,8 @@ impl Store {
         Ok(read_page_by_id(&*read, id)?.is_some() && page_marked(&*read, id)?)
     }
 
-    /// `markNeedsRederive`: `MARK_NEEDS_REDERIVE_SQL`. Each id is marked with the reason and request; a new mark's
+    /// `markNeedsRederive`: `MARK_NEEDS_REDERIVE_SQL`. Each id is marked with the reason and request, under its row's own
+    /// source (`COALESCE(rederiveOwnerSql, $3)`: the `sourceId` argument files only a row that is gone); a new mark's
     /// `marked_at` is the `deleted_at` of the page with that id when the id is in `hiddenNow` (the pages this transaction
     /// just hid), else now. On a row already marked, an id in `hiddenNow` takes the new moment; any other keeps a page's
     /// moment while the page is still deleted at it (`KEEP_HIDDEN_AT`), else is stamped now. An empty list writes
@@ -233,15 +314,9 @@ impl Store {
         let hidden: BTreeSet<&str> = a.hidden_now.iter().map(String::as_str).collect();
         let now = self.env.now_micros();
         self.write(|tx| {
-            // The foreign key is checked only on a row the statement inserts: `ON CONFLICT DO UPDATE` keeps the stored
-            // `source_id`, so a mark of a row already queued never reads the source.
-            let source_exists = match &a.source_id {
-                None => true,
-                Some(source) => {
-                    no_nul(OP, &[("sourceId", source.as_str())])?;
-                    crate::sources::read_source(&*tx, source)?.is_some()
-                }
-            };
+            if let Some(source) = &a.source_id {
+                no_nul(OP, &[("sourceId", source.as_str())])?;
+            }
             for id in &a.ids {
                 let fresh = if hidden.contains(id.as_str()) {
                     page_deleted_at(&*tx, id)?.flatten().unwrap_or(now)
@@ -249,7 +324,8 @@ impl Store {
                     now
                 };
                 let key = row_key(&a.table, id);
-                let marked_at_us = match get_json::<RederiveRecord>(&*tx, &key)? {
+                let old = get_json::<RederiveRecord>(&*tx, &key)?;
+                let marked_at_us = match &old {
                     None => fresh,
                     Some(_) if hidden.contains(id.as_str()) => fresh,
                     Some(old) => {
@@ -258,22 +334,29 @@ impl Store {
                         if kept { old.marked_at_us } else { now }
                     }
                 };
+                // `COALESCE(rederiveOwnerSql, $3)`: a row that exists is filed under its own source (#10924); the
+                // argument only files a row that is gone or whose id is not a row id.
+                let source_id = match owner_source(&*tx, &a.table, id)? {
+                    Some(owner) => Some(owner),
+                    None => a.source_id.clone(),
+                };
+                // The foreign key is checked on a row the statement inserts and on one whose source it changes.
+                if source_id.is_some()
+                    && old.as_ref().is_none_or(|o| o.source_id != source_id)
+                    && let Some(source) = &source_id
+                    && crate::sources::read_source(&*tx, source)?.is_none()
+                {
+                    return Err(StoreError::new(
+                        CONSTRAINT_VIOLATION,
+                        "insert or update on table \"needs_rederive\" violates foreign key constraint \"needs_rederive_source_id_fkey\"",
+                    ));
+                }
+                // `ON CONFLICT ... DO UPDATE SET source_id, reason, request_id, marked_at`.
                 let row = RederiveRecord {
-                    source_id: a.source_id.clone(),
+                    source_id,
                     request_id: request_id.clone(),
                     reason: a.reason.clone(),
                     marked_at_us,
-                };
-                // `ON CONFLICT ... DO UPDATE SET reason, request_id, marked_at`: the source stays the first one.
-                let row = match get_json::<RederiveRecord>(&*tx, &key)? {
-                    Some(old) => RederiveRecord { source_id: old.source_id, ..row },
-                    None if !source_exists => {
-                        return Err(StoreError::new(
-                            CONSTRAINT_VIOLATION,
-                            "insert or update on table \"needs_rederive\" violates foreign key constraint \"needs_rederive_source_id_fkey\"",
-                        ));
-                    }
-                    None => row,
                 };
                 put_json(tx, &key, &row)?;
                 if a.table == "takes"
@@ -386,6 +469,15 @@ mod tests {
                 .get_backlinks(visible, &Default::default())
                 .unwrap()
                 .is_empty()
+        );
+        // The engine migration's copy asks for the marked page's links anyway (`includeRederiveHidden`): the mark travels with it.
+        let copy = input(json!({"sourceId": "default", "includeRederiveHidden": true}));
+        let copied = store.get_links(marked, &copy).unwrap();
+        assert_eq!(copied.len(), 1);
+        assert_eq!(copied[0]["to_slug"], visible);
+        assert!(
+            store.get_backlinks(visible, &copy).unwrap().is_empty(),
+            "the option reaches getLinks only"
         );
         let marked_page = store
             .get_chunk_page(marked, &input(json!({"fromIndex": 0, "limit": 10})))
@@ -697,19 +789,22 @@ mod tests {
             ("pages", "not-a-row-id".to_string()),
             ("facts", "9223372036854775808".to_string()),
         ];
-        // Every mark is filed under fixture-a, as releases before #10924 filed a cross-source mark.
-        for (table, id) in kept.iter().chain(&removed) {
-            store
-                .mark_needs_rederive(&MarkRederiveArgs {
-                    table: (*table).into(),
-                    ids: vec![id.clone()],
-                    source_id: Some("fixture-a".into()),
-                    request_id: None,
-                    reason: "purged".into(),
-                    hidden_now: vec![],
-                })
-                .unwrap();
-        }
+        // Every mark is filed under fixture-a, as releases before #10924 filed a cross-source mark. The mark member now
+        // files a row that exists under its own source, so the legacy rows are written as stored.
+        store
+            .write(|tx| {
+                for (table, id) in kept.iter().chain(&removed) {
+                    let row = RederiveRecord {
+                        source_id: Some("fixture-a".into()),
+                        request_id: None,
+                        reason: "purged".into(),
+                        marked_at_us: 1,
+                    };
+                    put_json(tx, &row_key(table, id), &row)?;
+                }
+                Ok(())
+            })
+            .unwrap();
         store
             .write(|tx| crate::cascade::remove_source_rows(tx, "fixture-a"))
             .unwrap();
@@ -766,8 +861,14 @@ mod tests {
                 .contains("needs_rederive_source_id_fkey"),
             "{unknown}"
         );
-        // A row already queued keeps its source, so its source is not checked again.
-        mark(&store, Some("no-such-source"), &["1"], &[]).unwrap();
+        // A row already queued moves to the source the mark names (`DO UPDATE SET source_id`), so an unknown one is refused
+        // and the row stays where it was; a mark that keeps its source reads no source.
+        let moved = mark(&store, Some("no-such-source"), &["1"], &[]).unwrap_err();
+        assert!(
+            moved.to_string().contains("needs_rederive_source_id_fkey"),
+            "{moved}"
+        );
+        mark(&store, Some("default"), &["1"], &[]).unwrap();
         store
             .write(|tx| crate::cascade::remove_source_rows(tx, "side"))
             .unwrap();

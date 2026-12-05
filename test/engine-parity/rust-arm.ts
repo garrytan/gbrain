@@ -89,6 +89,14 @@ export async function archiveRustSource(engine: unknown, id: string): Promise<vo
   await (engine as RustEngine).openStore('archiveSource').brain.setSourceArchived(id, true);
 }
 
+/**
+ * Fixture: record a page's file origin on the Rust brain. The Rust engine's `refreshPageOrigin` member is not served yet
+ * (it refuses with the pages capability), so the fixture reaches the store's own write, as `createRustSource` does.
+ */
+export async function refreshRustPageOrigin(engine: unknown, slug: string, refresh: { sourceId: string; sourcePath: string; sourceUri?: string | null }): Promise<void> {
+  await (engine as RustEngine).openStore('refreshPageOrigin').brain.refreshPageOrigin(slug, refresh);
+}
+
 export interface DivergenceRow { file: string; name: string; normalizer: string; reason: string }
 
 /**

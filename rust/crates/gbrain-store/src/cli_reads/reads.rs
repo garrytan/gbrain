@@ -946,7 +946,7 @@ impl Store {
             .skip(offset)
             .take(limit)
             .map(|page| ExtractionPendingRow {
-                extracted_from: fm_text(&page.frontmatter, "source"),
+                extracted_from: page.frontmatter.field_text("source"),
                 created_at: timestamptz_text(page.created_at_us),
                 slug: page.slug,
                 title: page.title,

@@ -83,7 +83,7 @@ impl Store {
             title: page.title,
             page_type: page.page_type,
             page_kind: page.page_kind,
-            frontmatter: Value::Object(page.frontmatter),
+            frontmatter: Value::Object(page.frontmatter.into_inner()),
             body_generation: state.map_or(0, |s| s.body_generation),
             body_bytes: state.and_then(|s| s.body_bytes),
             body_flags: state.and_then(|s| s.body_flags.clone()),

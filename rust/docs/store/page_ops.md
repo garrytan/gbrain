@@ -1,5 +1,7 @@
 # The brain store: Page operations
 
+Some TypeScript files and parity tests this page names reach master in later changes. A release without them does not offer what those files describe for a Rust brain.
+
 Part of the store contract in [rust/README.md](../../README.md) ("The brain store"): the rules there apply to every method here.
 These methods work on the pages of [Pages](pages.md). The one key they add is the retrieval record (family tag `p`, see
 "Retrieval records" below).
@@ -26,7 +28,7 @@ The native `minTrust` (the page's stamped tier at or above the floor) and `suppr
 
 | JS | Resolves | Mirrors |
 | --- | --- | --- |
-| `brain.readPageSnapshotsBatch(refs, { maxBytes?, includeDeleted? }?)` | `{ snapshots, covered }`. `snapshots[i]` is `readPageSnapshot` of ref `i` or `null`; `covered` counts the refs whose prior refs' `compiled_truth` + `timeline` bytes stay within `maxBytes` (the first ref always counts). A segmented page (NULL body) comes back with `compiled_truth` and `timeline` `null` and counts as 0 bytes; the TypeScript member decodes it with `toGetPage`, so reading its body throws `page_body_segmented` | `readPageSnapshotsBatch` |
+| `brain.readPageSnapshotsBatch(refs, { maxBytes?, includeDeleted? }?)` | `{ snapshots, covered }`. `snapshots[i]` is `readPageSnapshot` of ref `i` or `null`; `covered` counts the refs whose prior refs' `compiled_truth` + `timeline` bytes stay within `maxBytes` (the first ref always counts). A segmented page (NULL body) comes back with `compiled_truth` and `timeline` `null` and counts as 0 bytes; the TypeScript member decodes each snapshot with `toGetPage` and applies the withdrawal ledger as `readPageSnapshot` does (`store-members/page-withdrawals.ts`), so reading a segmented page's body throws `page_body_segmented` | `readPageSnapshotsBatch` |
 | `brain.findDuplicatePage(sourceId, { hash, frontmatterId?, excludeSlug? })` | `{ id, slug, content_hash }` or `null`: a live page with frontmatter `id` equal to `frontmatterId`, else one with `content_hash` equal to `hash`; lowest id wins | `findDuplicatePage` |
 | `brain.findDuplicatePages(sourceId, queries)` | one `findDuplicatePage` answer per query | `findDuplicatePages` |
 | `brain.softDeletePages(slugs, { sourceId? }?)` | slugs that turned deleted now, once each, in page id order. `updated_at` stays; the knowledge revision changes | `softDeletePages` |
@@ -34,12 +36,13 @@ The native `minTrust` (the page's stamped tier at or above the floor) and `suppr
 | `brain.purgeDeletedPages(olderThanHours, { dryRun?, excludeIds? }?)` | `{ slugs, count }` of pages deleted more than `floor(olderThanHours)` hours ago, plus `pages: [{ slug, source_id, deleted_at }]` (dry run and real run alike). An age that is NaN, negative or not finite refuses `invalid_argument` before anything is read or written; the TypeScript member throws `PurgeAgeError` first, as the SQL engines do (`src/core/engine-errors.ts`) | `purgeDeletedPages` (minus the pages a hold keeps, see below) |
 | `brain.resolveSlugsByPaths(paths, { sourceId })` | `[{ slug, source_path, live }]` for every page of the source whose `source_path` is one of `paths`, sorted by path then slug; the TypeScript member keeps one slug per path (`pickCanonicalOrigin`) | `resolveSlugsByPaths` |
 | `brain.findPages({ pattern: { kind, like }, types?, limit, sourceId?, sourceIds?, excludeSlugPrefixes? })` | `{ rows, total }`. `like` is a Postgres `LIKE` pattern (`%`, `_`, `\` escape), case-folded. A `name` pattern matches the title, or the slug when its last segment matches too; `prefix` and `glob` match the slug or `source_path`. Live pages of unarchived sources only. Rows sort by slug, then source; `total` is every match, or 0 when no row is returned | `findPages` |
-| `brain.countPagesBy({ sourceId?, sourceIds?, since?, typeGroups? }?)` | `{ bySourceType, byTypeGroup, total }` over visible pages (live, source present and not archived) whose effective date (else `updated_at`) is at or after `since`, an ISO date or instant. `typeGroups` maps a type to its group; with it, only mapped types count in `byTypeGroup` and `total` | `countPagesBy` |
+| `brain.countPagesBy({ sourceId?, sourceIds?, since?, typeGroups?, untrusted? }?)` | `{ bySourceType, byTypeGroup, total }` over visible pages (live, source present and not archived) whose effective date (else `updated_at`) is at or after `since`, an ISO date or instant. `typeGroups` maps a type to its group; with it, only mapped types count in `byTypeGroup` and `total`. `untrusted` is a remote caller's read scope, applied as in `findPages`: a counted page must also pass it | `countPagesBy` |
 | `brain.getAllSlugs({ sourceId? }?)` | every slug, deleted pages included, sorted and distinct; `''` means every source | `getAllSlugs` |
 | `brain.listAllPageRefs()` | `[{ source_id, slug, updated_at }]` of live pages, by source then slug | `listAllPageRefs` |
+| `brain.listMarkdownPageSlugs(sourceId)` | the slugs of the source's markdown pages, deleted pages included, in byte order | `listMarkdownPageSlugs` |
 | `brain.listPrefixSampledPages({ prefixes, excludeSlugs?, staleBias?, staleThresholdDays?, sourceId?, sourceIds? })` | one domain-bank row per prefix: the live inline page under it (segmented pages are left out) with the most inbound links, then the lowest slug. With `staleBias`, a page never retrieved ranks first, then one last retrieved before `staleThresholdDays` (default 90) ago, then the rest; links and slug break ties | `listPrefixSampledPages` |
 | `brain.listCorpusSample({ n, excludeSlugs?, seed?, sourceId?, sourceIds? })` | up to `n` domain-bank rows of live inline pages (segmented pages are left out), in a shuffle fixed by `seed` | `listCorpusSample` |
-| `brain.bumpPageRetrievals(ids)` | the number of records written. Records now as the last retrieval of each listed page that exists, once per id; it skips an id that is not a page, and a page whose record is less than 5 minutes old | no TypeScript member: `bumpPageRetrievals` is named in no file under `src/`; the CLI bump `bumpLastRetrievedAt` (`src/core/last-retrieved.ts:206`) runs `BUMP_LAST_RETRIEVED_SQL` through `executeRaw` (`last-retrieved.ts:224`), which a Rust brain refuses |
+| `brain.bumpPageRetrievals(ids)` | the number of records written. Records now as the last retrieval of each listed page that exists, once per id; it skips an id that is not a page, and a page whose record is less than 5 minutes old | `bumpPageRetrievals` (`src/core/rust-engine/store-members/page-ops.ts`; an empty id list writes nothing); the CLI bump `bumpLastRetrievedAt` (`src/core/last-retrieved.ts`) calls it |
 | `brain.readAdmittedPageRefs(refs, scope)` | `[{ source_id, slug }]` for each ref whose live, unquarantined page of an unarchived source the read scope admits (the live filter always applies), in ref order | `readAdmittedPageRefs` |
 | `brain.readPageSynopses(refs, scope)` | `[{ page_id, slug, source_id, title, type, synopsis }]` for each ref whose page the read scope admits and the search visibility clause shows (live, served text projection, unarchived source, unquarantined, no `pinned_question`); `synopsis` is the first 65536 code points of the body, in ref order | `readPageSynopses` |
 | `brain.readSeedTitleSlugs(sourceId, types, title)` | at most two slugs of live pages of the source whose type is listed, whose lowered title equals the lowered `title`, and which are not retired (`retiredPageSql`), in page-key order (the SQL sets none) | `readSeedTitleSlugs` |
@@ -52,6 +55,9 @@ The native `minTrust` (the page's stamped tier at or above the floor) and `suppr
 | `brain.readLivePageFrontmatter(sourceId, slug)` | `{ type, frontmatter }` of the live page at the slug in the source, or `null` when none is live there (put_page's ignored-label notice reads the stored page back) | `readLivePageFrontmatter` |
 | `brain.readEntityAnchoredPages(sourceId, entitySlug)` | `{ entity, pages }`: the live entity page's `{ id, title }` (or `null`), then up to 10 other live pages of the source, no question, synthesis or `pinned_question` page, whose compiled truth names the entity as a word (its slug tail or title, 3 UTF-16 units or more, matched as `~* '\m(...)\M'` matches, case by PGLite's table) or that link to it by a ranking link, by `COALESCE(effective_date, updated_at)` then id, newest first | `readEntityAnchoredPages` |
 | `brain.readPageTitlesById(ids)` | `{ id, title }` of each page id, deleted or not, each once; an id outside `integer` is refused as the `::int[]` cast refuses it (the anchored rows' titles) | `readPageTitlesById` |
+| `brain.readImageSealProbe(sourceId, slug)` | `{ has_visual }` when the page record at the slug (live or soft-deleted) is sealed past the safe-chunk fence (`chunker_version >= 4`; no version reads as below it), else `null`. The store keeps no image vector, so `has_visual` is always `false`, as `sealImagePages` answers | `readImageSealProbe` (import-file.ts `importImageFile`) |
+| `brain.readPageChunkerVersion(pageId)` | `{ chunker_version }` of the page record with the id, live, soft-deleted or segmented (`null` for a record written before the store kept one), or `null` when no record has the id; an id outside `integer` is refused | `readPageChunkerVersion` (safe-chunks.ts `provenanceDistrusted`) |
+| `brain.readPrefixAnchoredPages(sourceId, prefix)` | `[{ id, slug }]`: up to 10 live pages of the source whose slug starts with `prefix` (literal: the SQL escapes `\\`, `%` and `_` for `LIKE`), no question, synthesis or pinned-question page, by `COALESCE(effective_date, updated_at)` newest first, then by id descending | `readPrefixAnchoredPages` (entity-anchor.ts `prefixAnchoredPages`) |
 | `brain.readTextMentionPages(sourceIds, slugs)` | `[{ slug, source_id, title, type, frontmatter, date }]` for each live page whose source and slug are among the given ones, `date` being `COALESCE(effective_date, updated_at)` as ISO text (the member returns a `Date`), in no set order (the entity card's text mentions) | `readTextMentionPages` |
 | `brain.readReflexLiveKeys(sourceIds, slugs, policy)` | `[{ slug, source_id }]` for each live page whose source and slug are among the given ones and that the page policy (when not `null`) does not hide, in no set order (the retrieval reflex's live-page check) | `readReflexLiveKeys` |
 | `brain.readReflexPages(sourceIds, match, policy)` | `[{ slug, source_id, title, type, frontmatter, compiled_truth }]` for the live pages of the sources that the match picks and the page policy (when not `null`) does not hide; `compiled_truth` is the bounded 64K body prefix. `match.kind` is `names` (lowered title in `titlesLc`, slug in `exactSlugs`, slug `LIKE` a `slugSuffixes` pattern, or a person page whose lowered title is `LIKE` a `surnamePatterns` pattern; by page id), `slugs`, `cjkExact` (lowered title or slug in `norms`) or `titles` (lowered title in `titlesLc`); no set order except `names` | `readReflexPages` |
@@ -89,8 +95,8 @@ outer catch of the retrieval reflex in `src/core/context/reflex.ts`.
 | `p 0x01 page_id` (u64 big-endian) | microseconds since the epoch (JSON integer) | `page_retrievals.last_retrieved_at` |
 
 `gbrain search`, `query`, `get` and `fetch` bump the retrieval time after they answer with `bumpLastRetrievedAt`
-(`src/core/last-retrieved.ts:206`), which sends SQL through `executeRaw`; a Rust brain refuses that, so on this tree no
-TypeScript caller writes the record that `brain.bumpPageRetrievals` keeps. A hard delete drops the page's record in the same transaction, as the
+(`src/core/last-retrieved.ts`), which calls the engine member `bumpPageRetrievals`, so on a Rust brain the record is
+written by `brain.bumpPageRetrievals`. A hard delete drops the page's record in the same transaction, as the
 `pages_forget_retrievals` trigger does on Postgres.
 
 ## Differences from Postgres
@@ -103,15 +109,32 @@ TypeScript caller writes the record that `brain.bumpPageRetrievals` keeps. A har
 - `countPagesBy` refuses a `since` that is not an ISO date or instant (Postgres also takes other
   `timestamptz` text).
 - `revertToVersion` writes no new version, as PGLite. The interface spec says it snapshots first.
-- After a hard delete PGLite also scrubs ratings, weights, the volunteer log, the
-  gazetteer, take proposals, open loops, core-edit notices and write-gate holds. The store keeps none
-  of those yet, so only eval candidates, retrieval records, page aliases, slug aliases and rename history change.
+- A hard delete (`deletePages`, `purgeDeletedPages`) scrubs, in the delete's write, the eval candidates, retrieval
+  records, the take proposals (with their idempotency entries and nudges) and open loops (with their dedupe keys) filed
+  under the slug in its source, and the page aliases, slug aliases and rename history, as PGLite's
+  `deletePurgedSlugStoreRows` does. Before the slug stores it drops the slug's write-gate holds in the source with the
+  receipts of those holds (`trust::write_gate::delete_slug_holds`, the `deletePurgedSlugHolds` rule): `deletePages`
+  drops every hold of the slug, `purgeDeletedPages` only the holds last seen up to the page's `deleted_at`, so a hold
+  that arrived after the soft delete stays. The same scrub (`scrub_purged_slugs`, `page_ops.rs`) also removes the
+  gazetteer entries (`mention_state::scrub_purged_entries`), the volunteer log (`volunteer_events::scrub_purged_slugs`)
+  and the retrieval logs, ratings and weights (`retrieval_feedback::scrub_purged_slugs`) that name the slug, and the
+  slug's secret store occurrences (`secret_store::purge_for_deleted_pages`). The single `deletePage` (`pages.rs`
+  `delete_page`, which calls `remove_page`) runs none of this slug-keyed scrub. It does remove what hangs off the page by
+  id, as PGLite's `ON DELETE CASCADE` does: the versions, chunks and their vectors, the search timeline, links, timeline
+  entries and event projections (`pages::remove_page`), and the page-id rows `cascade::remove_page_rows` lists (takes and
+  their evidence, guest marks and promotions, raw files, extraction state, the page's mention state and the page's
+  retrieval timestamp (`page_ops/retrievals.rs`), among others). What it keeps is what PGLite's plain
+  `DELETE FROM pages` keeps: the write-gate holds and their receipts, and every row filed under the slug rather than the
+  page id (eval candidates, retrieval logs, ratings and weights, take proposals, open loops, page and slug aliases, rename
+  history, the volunteer log and gazetteer entries). A secret store occurrence stays with its page link cleared
+  (`ON DELETE SET NULL`, `secret_store::remove_page_rows`). Core-edit notices, which PGLite scrubs, this scrub does not
+  touch.
 
 ## The purgeDeletedPages holds
 
 PGLite's purge (`purgeDeletedPages`, `src/core/engine-sql/pages.ts:329`) skips a tombstone that one
 of four holds keeps (`pages.ts:349-353` for the dry run, `:370-380` for the delete). The store
-applies the two that read only the page row and `config`, and the other two never match a Rust row:
+applies all four:
 
 - Derived retirement (`derivedRetirementPurgeHold`,
   `src/core/persistence/derived-retirement-hold.ts:38-41`): the page's `retired_by` text is one of
@@ -136,12 +159,13 @@ applies the two that read only the page row and `config`, and the other two neve
 - Both windows are open while `deleted_at` is strictly after `now` minus the days. PGLite runs in
   `Etc/GMT0`, so a day is 24 hours. Text compares in byte order.
 - Sync identity downgrade (`op_checkpoints`, op `sync-identity-downgrade`, `pages.ts:349`) and
-  derived origin park (`derivedOriginPurgeHold`, `src/core/persistence/derived-origin-hold.ts:31`)
-  never match: only `executeRaw` writes those rows, through `recordIdentityDowngrades`
-  (`src/core/sync-identity-downgrades.ts`) and `parkDerivedOrigin` (`derived-origin-hold.ts`,
-  called from `src/core/repair/origin-carry.ts`), and the Rust engine refuses `executeRaw`. The
-  store serves the resumable-op checkpoints (persistence.md, "Op checkpoints"), not these rows; the
-  family that serves these writers must add both holds.
+  derived origin park (`derivedOriginPurgeHold`, `src/core/persistence/derived-origin-hold.ts:31`):
+  the store keeps both rows (`recordIdentityDowngrades` through `writeOpCheckpointRecord`, the park through
+  `upsertDerivedOriginPark`). A downgrade holds while its record has no `disposition` and the page is
+  soft-deleted at the record's `old_deleted_at` instant (text the timestamptz cast refuses, refuses
+  here); a park holds while its row exists. Both are `persistence::identity_downgrade_open` and
+  `persistence::origin_parked`, the same rules as the retention purge's reads (label_door.md, "The
+  retention purge's bookkeeping").
 
 Each purged page goes through `remove_page`, the eval-candidate scrub and the alias and rename-history
 scrub, as `deletePages` does.

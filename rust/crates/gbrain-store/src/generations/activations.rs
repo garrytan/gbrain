@@ -300,7 +300,8 @@ impl Store {
     }
 
     /// `listPendingGenerationMembers(sourceIds, kind)`: the pending items of the live generations
-    /// of `sourceIds` (one kind when given), ordered by source, kind, owner and item key.
+    /// of `sourceIds` (one kind when given), ordered by source, kind, owner, then retired items after the
+    /// owner's other items (#10922: a retirement waits for its replacement), then item key.
     pub fn list_pending_generation_members(
         &self,
         source_ids: &[String],
@@ -330,6 +331,7 @@ impl Store {
                             record.source_id.clone(),
                             record.kind.clone(),
                             record.owner_key.clone(),
+                            item.action == "retired",
                             slug.clone(),
                         ),
                         json!({

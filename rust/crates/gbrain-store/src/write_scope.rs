@@ -724,3 +724,6 @@ pub(crate) mod grant {
         UPSERT.with(|g| g.borrow().as_deref() == Some(key))
     }
 }
+
+#[cfg(test)]
+mod tests;

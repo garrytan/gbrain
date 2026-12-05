@@ -278,8 +278,8 @@ fn sources_scope_search_and_archived_sources_are_hidden() {
 }
 
 /// The caller names the hidden slug prefixes (`hardExcludes`; the TypeScript member passes
-/// `test/`, `attachments/`, `.raw/` and `atoms/_` unless asked otherwise) and exact slugs to leave
-/// out. `atoms/_` also hides an underscore folder nested under `atoms/`.
+/// `test/`, `attachments/`, `.raw/` and the retired-atoms prefix `atoms/_` unless asked otherwise) and exact slugs
+/// to leave out. `atoms/_` hides a retired folder at any depth under `atoms/`.
 #[test]
 fn hard_excludes_and_excluded_slugs_hide_pages() {
     let dir = TempDir::new("search-excludes");

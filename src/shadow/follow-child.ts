@@ -59,7 +59,7 @@ const FOREIGN_LEASE_MS = 1_000;
  */
 const DISPLACED_DEPENDENTS: Readonly<Record<string, readonly string[]>> = {
   pages: ['tags', 'content_chunks', 'links', 'timeline_entries', 'page_versions', 'raw_data', 'wanted_links', 'takes', 'synthesis_evidence',
-    'page_facts_reconcile', 'entity_identities', 'link_relationships', 'link_transitions'],
+    'page_facts_reconcile', 'chronicle_page_state', 'entity_identities', 'link_relationships', 'link_transitions', 'guest_marks', 'guest_promotions'],
   content_chunks: ['code_edges_chunk', 'code_edges_symbol'],
   takes: ['synthesis_evidence'],
   derived_generations: ['derived_generation_items'],
