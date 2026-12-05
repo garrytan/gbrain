@@ -11,6 +11,11 @@ name: Engine pre-gate nightly
 # when the Rust addon is missing or this run did not build it, so the Rust arm never silently reports "not run". It overlaps the required addon job
 # the Rust engine owner plans; when that job lands, this step can go.
 #
+# Issues: nightly-watch does not watch this workflow. After a red scheduled run, the `issue` job
+# (scripts/engine-pregate-issue.ts) updates one standing `Nightly known-red: Engine pre-gate nightly` issue when the run
+# failed only on the known Rust persistence_journal import refusal, and opens a new issue for any other failure, every
+# time. The nightly pre-gate opens a new issue for every non-known failure; duplicates are closed by hand.
+#
 # Cost: $0. Embeddings come from a local Ollama all-minilm (384 dimensions) in a service container, through an
 # embedding cache kept between nights. No secret is read.
 
@@ -65,6 +70,9 @@ jobs:
         ports: ['11434:11434']
     env:
       OUT: ${{ github.workspace }}/.context/engine-pregate
+    outputs:
+      build: ${{ steps.rustbuild.outcome }}
+      rustcheck: ${{ steps.rustcheck.conclusion }}
     steps:
       - id: checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
@@ -202,6 +210,7 @@ jobs:
             .context/engine-pregate/lme-rows-*.json
           if-no-files-found: warn
       - name: Fail when the Rust addon is missing or the Rust engine was not checked
+        id: rustcheck
         env:
           BUILD_OUTCOME: ${{ steps.rustbuild.outcome }}
         run: |
@@ -215,3 +224,40 @@ jobs:
             echo "::error::$(jq -r 'if .rust.expected then .rust.expected + ". Rust engine: FAIL. " + .rust.detail else "Rust engine: FAIL. " + (.rust.detail // "report.json has no Rust status") end' "$OUT/report.json" 2>/dev/null || echo 'Rust engine: FAIL. no report was written')"
             exit 1
           fi
+
+  issue:
+    name: File the nightly issue
+    needs: pregate
+    # Scheduled runs only, on any result but success: a timed-out or cancelled run files an issue too.
+    if: always() && github.event_name == 'schedule' && needs.pregate.result != 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
+      - name: Download the report
+        # A missing report is not a reason to skip the issue: the script files a new issue without one.
+        continue-on-error: true
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        with:
+          name: engine-pregate
+          path: .context/engine-pregate
+      - name: Update the known-red issue or open a new one
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RESULT: ${{ needs.pregate.result }}
+          BUILD: ${{ needs.pregate.outputs.build }}
+          RUSTCHECK: ${{ needs.pregate.outputs.rustcheck }}
+          RUN_ID: ${{ github.run_id }}
+        run: >-
+          bun --no-env-file scripts/engine-pregate-issue.ts --report .context/engine-pregate/report.json
+          --result "$RESULT" --build "$BUILD" --rustcheck "$RUSTCHECK" --run-id "$RUN_ID" --repo "$GITHUB_REPOSITORY"

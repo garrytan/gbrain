@@ -113,6 +113,15 @@ describe('classifyCases', () => {
   });
 });
 
+/** A Rust report with only the known gap, shaped like the real master run (run 47457037333). */
+const knownGapRust = (): EngineReport => {
+  const ok = { status: 'pass' as const, detail: '' };
+  const gap = { status: 'refuse' as const, detail: "engine_capability_missing: This brain's engine does not support readLedgerSource yet (it needs the persistence_journal capability), so nothing ran." };
+  const surface = { cases: [], seeded: true, ms: 1 };
+  return { engine: 'rust', ran: true, init_path: 'p', init: ok, ms: 1, import_smoke: { import: gap, get: gap, search: gap, list: gap, pages_listed: null, ms: 1 }, verbs: { cli: surface, mcp: surface },
+    lme: { questions: 48, scored: 0, answered: 1, scoreable: 40, all_arms: 0, errors: 1, first_error: `gbrain import: ${gap.detail}`, stopped_early: 'stopped after question 1: the engine refused the import', degraded: {}, arms: {}, ms: 1, vs_baseline: {} } };
+};
+
 const wholeLme = () => {
   const m = { p_at_5: 0.2, r_at_5: 1, mrr: 1, ndcg_at_5: 1 };
   const arms = { keyword: m, vector: m, hybrid: m };
@@ -849,11 +858,33 @@ describe('the Rust arm', () => {
     expect(allArmsCount([row('q1', ['keyword', 'vector', 'hybrid']), row('q2', ['keyword']), row('q3_abs', ['keyword', 'vector', 'hybrid'])])).toBe(1);
   });
 
+  test('the known gap with any other Rust failure in the same run is not reported as only the known gap', () => {
+    // The real shape of the known gap on master (run 47457037333): retrieval stops at its first import with the refusal.
+    expect(rustStatus([knownGapRust()]).expected).toBe(RUST_IMPORT_GAP);
+    const lme = knownGapRust().lme!;
+    const mixed: Array<[string, Partial<EngineReport>]> = [
+      ['retrieval failed: cli_timeout', { lme: { ...lme, first_error: `${CLI_TIMEOUT}: gbrain import ran over 180 s`, stopped_early: `stopped after question 1: ${CLI_TIMEOUT}` } }],
+      ['2 errored questions', { lme: { ...lme, errors: 2 } }],
+      ['retrieval stopped early: stopped before question 2: the 900 s budget', { lme: { ...lme, stopped_early: 'stopped before question 2: the 900 s budget for all questions ran out' } }],
+      ['retrieval cleanup failed', { lme: { ...lme, cleanup_errors: ['snapshot dispose: x'] } }],
+      ['LongMemEval retrieval did not run', { lme: undefined }],
+      ['the mcp verb suite stopped: cli_timeout', { verbs: { ...knownGapRust().verbs!, mcp: { cases: [], seeded: false, error: `${CLI_TIMEOUT}: call ran over 180 s`, ms: 1 } } }],
+      ['the cli verb suite did not run', { verbs: undefined }],
+    ];
+    for (const [why, patch] of mixed) {
+      const s = rustStatus([{ ...knownGapRust(), ...patch }]);
+      expect(s.status).toBe('fail');
+      expect(s.expected).toBeUndefined();
+      expect(s.detail).toContain('besides the known gap');
+      expect(s.detail).toContain(why);
+      expect(reportOf([{ ...knownGapRust(), ...patch }])).not.toContain(RUST_IMPORT_GAP);
+    }
+  });
+
   test('the known import gap on master stays a FAIL and says plainly that it is expected', () => {
     const ok = { status: 'pass' as const, detail: '' };
     const gap = { status: 'refuse' as const, detail: 'engine_capability_missing: readLedgerSource needs the persistence_journal capability' };
-    const lme = { questions: 2, scored: 0, answered: 2, scoreable: 2, all_arms: 0, errors: 2, degraded: {}, arms: {}, ms: 1, vs_baseline: {} };
-    const base: EngineReport = { engine: 'rust', ran: true, init_path: 'p', init: ok, ms: 1, import_smoke: { import: gap, get: gap, search: gap, list: gap, pages_listed: null, ms: 1 }, lme };
+    const base = knownGapRust();
     const s = rustStatus([base]);
     expect(s.status).toBe('fail');
     expect(s.expected).toBe(RUST_IMPORT_GAP);

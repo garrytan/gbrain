@@ -1178,6 +1178,32 @@ export const RUST_IMPORT_GAP = 'Rust: import refused on master (engine_capabilit
  * early. A Rust arm that never got a working brain can not read as a quiet pass. The workflow's last step fails
  * unless this is `pass`. Quality numbers and verb differences stay report-only.
  */
+const isKnownRefusal = (s?: string | null) => !!s && /engine_capability_missing/.test(s) && /persistence_journal/.test(s);
+
+/**
+ * What else failed in a Rust run whose import smoke shows the known persistence_journal refusal. Only the refusal's own
+ * consequences are expected: retrieval stops at its first import with that same refusal, and the verb suites ran. A
+ * retrieval error of another kind, more than that one error, another stop, a cleanup error or a verb suite that did not
+ * run or stopped on another error is a separate failure.
+ */
+export function besidesKnownGap(e: EngineReport): string[] {
+  const out: string[] = [];
+  const l = e.lme;
+  if (!l) out.push('LongMemEval retrieval did not run');
+  else {
+    if (!isKnownRefusal(l.first_error)) out.push(`retrieval failed: ${l.first_error ?? 'no error recorded'}`);
+    if (l.errors !== 1) out.push(`retrieval had ${l.errors} errored questions, not only the refused import`);
+    if (l.stopped_early && !/the engine refused the import$/.test(l.stopped_early)) out.push(`retrieval stopped early: ${l.stopped_early}`);
+    if (l.cleanup_errors?.length) out.push(`retrieval cleanup failed: ${l.cleanup_errors.join('; ')}`);
+  }
+  for (const surface of ['cli', 'mcp'] as const) {
+    const v = e.verbs?.[surface];
+    if (!v) out.push(`the ${surface} verb suite did not run`);
+    else if (v.error && !isKnownRefusal(v.error)) out.push(`the ${surface} verb suite stopped: ${v.error}`);
+  }
+  return out;
+}
+
 export function rustStatus(engines: readonly EngineReport[]): RustStatus {
   const e = engines.find(x => x.engine === 'rust');
   if (!e) return { status: 'not_requested', detail: 'the rust engine was not in --engines' };
@@ -1190,9 +1216,11 @@ export function rustStatus(engines: readonly EngineReport[]): RustStatus {
   for (const k of ['import', 'get'] as const) {
     if (smoke[k].status === 'pass') continue;
     const detail = `the brain did not work: ${k} ${smoke[k].status}: ${smoke[k].detail}`;
-    // Still a failure: the note only says this red is the known gap, not a new regression.
-    const known = k === 'import' && /engine_capability_missing/.test(smoke[k].detail) && /persistence_journal/.test(smoke[k].detail);
-    return { status: 'fail', detail, ...(known ? { expected: RUST_IMPORT_GAP } : {}) };
+    // Still a failure: the note only says this red is the known gap, not a new regression. It is the known gap only
+    // when nothing else in the Rust run failed; any other failure is named and the run is not marked expected.
+    if (!(k === 'import' && isKnownRefusal(smoke[k].detail))) return { status: 'fail', detail };
+    const others = besidesKnownGap(e);
+    return others.length ? { status: 'fail', detail: `${detail}; and, besides the known gap: ${others.join('; ')}` } : { status: 'fail', detail, expected: RUST_IMPORT_GAP };
   }
   if (!e.lme) return { status: 'fail', detail: 'LongMemEval retrieval did not run' };
   if (e.lme.scored === 0) return { status: 'fail', detail: `LongMemEval retrieval scored no question: ${e.lme.first_error ?? 'no error recorded'}` };

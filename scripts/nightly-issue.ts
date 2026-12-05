@@ -6,24 +6,17 @@
  *
  * Reads one completed scheduled workflow run (run, jobs, the failing jobs'
  * check-run annotations, the workflow's last green scheduled run) and keeps
- * one GitHub issue per workflow and failure signature titled
- * `Nightly red: <workflow> — <job> / <step> / <error start>` (label
+ * one GitHub issue per workflow titled `Nightly red: <workflow>` (label
  * `nightly-red`): opens it on a red run, updates it while red, reopens it on
  * a flap (recording the run attempt), and closes it only when a later
  * scheduled run is green AND every previously failing job executed and
  * passed (a skipped job never closes an incident).
  *
  * `.github/nightly-known-red.tsv` (at most 3 rows) lists known-red and
- * known-skipped cells. The incident is keyed on the failure signature: a run
- * whose only problems match rows keeps a separate standing issue titled
- * `Nightly known-red: <workflow>` (labels `nightly-red`, `known-red`) and
- * comments only when the failing set changes or a row's review-by date passes.
- * Any failure that matches no row (a new step or error text, even inside a
- * listed job) goes to the `Nightly red` incident of its signature (a new
- * signature opens a new one): it never updates the standing known-red issue,
- * and it closes once a newer complete run ran every job it recorded with no
- * failure outside the known-red rows. Each signature in a run is its own
- * incident with its own first red run.
+ * known-skipped cells. A run whose only problems match rows keeps the issue
+ * open with the `known-red` label and comments only when the failing set
+ * changes or a row's review-by date passes. A new failure inside a listed job
+ * (different step or error text) is a new incident.
  *
  * Everything that comes from the run (job, step and test names, error text)
  * passes through inert(): no mentions, no links, no fence breaks. The issue
@@ -141,8 +134,7 @@ export function assessRun(run: RunInfo, jobs: JobInfo[], annotations: Record<num
   const matched: Assessment['matched'] = [];
   const stale: KnownRow[] = [];
   const unmatched = failures.filter(f => {
-    // Matched by error text, every error of the job must carry the signature: one other error is a new failure.
-    const row = mine.find(r => r.kind === 'known-red' && r.job === f.job && (f.step.includes(r.signature) || (f.errors.length > 0 && f.errors.every(e => e.includes(r.signature)))));
+    const row = mine.find(r => r.kind === 'known-red' && r.job === f.job && (f.step.includes(r.signature) || f.errors.some(e => e.includes(r.signature))));
     if (row) matched.push({ row, failure: f });
     return !row;
   });
@@ -170,59 +162,6 @@ export function dispatchArgv(run: RunInfo, failures: Failure[]): string[] {
     if (pages) argv.push('-f', `pages=${pages}`);
   }
   return argv;
-}
-
-/** The first 60 characters of an error as the incident record stores it, digits folded, so run-specific numbers do not split an incident. */
-const errorKey = (stored: string | undefined) => (stored ?? '').replace(/\d+/g, 'N').slice(0, 60).trim();
-
-/** One failure's signature: its job, its step and the start of its first error (the stored, inert form). */
-const signatureOf = (job: string, step: string, firstError?: string) => [job, step, errorKey(firstError)].filter(Boolean).join(' / ');
-
-/** The signature of a failure from this run, in the same form as one read back from an incident record. */
-const liveSignature = (f: Failure) => signatureOf(inert(f.job), inert(f.step), f.errors[0] === undefined ? undefined : inert(redactCredentials(f.errors[0]), 400));
-
-/** The signatures an incident recorded. */
-const recordSignatures = (rec: IncidentRecord | undefined) => (rec?.failing ?? []).map(f => signatureOf(f.job, f.step, f.errors[0]));
-
-/** The failures no known-red row matches, grouped by signature (sorted): each group is its own incident. */
-export function redGroups(assessment: Pick<Assessment, 'unmatched'>): Array<{ signature: string; failures: Failure[] }> {
-  const groups = new Map<string, Failure[]>();
-  for (const f of assessment.unmatched) groups.set(liveSignature(f), [...(groups.get(liveSignature(f)) ?? []), f]);
-  return [...groups.keys()].sort().map(signature => ({ signature, failures: groups.get(signature)! }));
-}
-
-/**
- * The incident a run belongs to. Failures that all match known-red rows share one standing `Nightly known-red` issue;
- * any other failure is a `Nightly red` incident keyed on its signature, so a different failure opens a new one.
- */
-export function incidentTitle(workflow: string, state: Assessment['state'], signature?: string): string {
-  if (state !== 'red' && state !== 'green') return `Nightly known-red: ${inert(workflow, 100)}`;
-  const base = `Nightly red: ${inert(workflow, 100)}`;
-  return signature ? `${base} — ${signature}`.slice(0, 250) : base;
-}
-
-/** This run comes after the one an incident last recorded (GitHub run ids only grow; a rerun has a higher attempt). */
-const newerThan = (run: RunInfo, rec: IncidentRecord | undefined) =>
-  !!rec && (run.id > rec.run_id || (run.id === rec.run_id && run.run_attempt > rec.run_attempt));
-
-/** A red incident's failure is gone: every job it recorded ran in this run and passed or failed only on a known-red row. */
-function failureGone(record: IncidentRecord | undefined, assessment: Assessment, succeededJobs: string[]): boolean {
-  const ok = new Set([...succeededJobs.map(j => inert(j)), ...assessment.matched.flatMap(m => (m.failure ? [inert(m.failure.job)] : []))]);
-  const jobs = [...new Set((record?.failing ?? []).map(f => f.job))];
-  return jobs.length > 0 && jobs.every(j => ok.has(j));
-}
-
-/** Every nightly-red issue of one workflow, read to the end: the legacy shared title, each signature-keyed title and the known-red title. */
-async function workflowIncidents(client: GitHubClient, workflow: string, maxPages = 100): Promise<Issue[]> {
-  const base = incidentTitle(workflow, 'red');
-  const known = incidentTitle(workflow, 'known-red');
-  const found: Issue[] = [];
-  for (let page = 1; page <= maxPages; page++) {
-    const batch = await client.request<Issue[]>('GET', `repos/{repo}/issues?labels=${encodeURIComponent(LABEL)}&state=all&sort=updated&direction=desc&per_page=100&page=${page}`);
-    found.push(...batch.filter(i => !i.pull_request && (i.title === base || i.title === known || i.title.startsWith(`${base} — `))));
-    if (batch.length < 100) break;
-  }
-  return found;
 }
 
 const failingKey = (rec: Pick<IncidentRecord, 'failing'> | undefined) => (rec?.failing ?? []).map(f => `${f.job} > ${f.step} > ${f.errors.join(' / ')}`).sort().join('\n');
@@ -299,7 +238,7 @@ export function renderBody(rec: IncidentRecord, assessment: Assessment, exemptio
 }
 
 export function planIncident(run: RunInfo, assessment: Assessment, existing: Issue | undefined, lastGreenSha: string | null, repo: string, succeededJobs: string[], evidence?: RunEvidence, today?: string): Plan {
-  const title = incidentTitle(run.name, assessment.state, assessment.state === 'red' ? redGroups(assessment)[0]?.signature : undefined);
+  const title = `Nightly red: ${inert(run.name, 100)}`;
   const previous = existing ? readJsonBlock<IncidentRecord>(existing.body, JSON_MARKER) : undefined;
   const keepLabels = existing ? labelNames(existing).filter(l => l !== KNOWN_LABEL && l !== LABEL) : [];
   const runUrl = `https://github.com/${repo}/actions/runs/${run.id}`;
@@ -375,7 +314,7 @@ export function planIncident(run: RunInfo, assessment: Assessment, existing: Iss
   return { action: 'update', title, labels, body, record, issue: existing.number, comment, reason: changed ? 'failing set changed' : 'same failing set' };
 }
 
-export interface WatchResult { plan: Plan; others?: Plan[]; assessment: Assessment; run: RunInfo; evidence: RunEvidence; masterRed?: MasterRedPlan; flakesClosed: number[] }
+export interface WatchResult { plan: Plan; assessment: Assessment; run: RunInfo; evidence: RunEvidence; masterRed?: MasterRedPlan; flakesClosed: number[] }
 export interface WatchOptions extends EvidenceOptions { client: GitHubClient; repo: string; runId: number; rows: KnownRow[]; today: string; dryRun: boolean; run?: RunInfo }
 
 const sameRepoCheck = (run: RunInfo) => {
@@ -394,87 +333,31 @@ export async function watchRun(opts: WatchOptions): Promise<WatchResult> {
   }
   const evidence = await collectEvidence(client, run, opts);
   if (run.event === 'schedule' && (run.conclusion === 'cancelled' || evidence.verdict === 'ignored')) {
-    const plan: Plan = { action: 'none', title: incidentTitle(run.name, 'red'), labels: [], reason: 'run or its failing lanes were cancelled (not run); no state change' };
+    const plan: Plan = { action: 'none', title: `Nightly red: ${inert(run.name, 100)}`, labels: [], reason: 'run or its failing lanes were cancelled (not run); no state change' };
     return { plan, assessment: { state: 'green', failures: [], unmatched: [], matched: [], stale: [], reviewPassed: [] }, run, evidence, flakesClosed: [] };
   }
   const assessment = assessRun(run, evidence.jobs, evidence.annotations, opts.rows, opts.today);
   const greens = await client.request<{ workflow_runs: Array<{ head_sha: string }> }>('GET',
     `repos/{repo}/actions/workflows/${run.workflow_id}/runs?event=schedule&status=success&per_page=1`).catch(() => ({ workflow_runs: [] }));
-  const all = await workflowIncidents(client, run.name);
-  const base = incidentTitle(run.name, 'red');
-  const knownTitle = incidentTitle(run.name, 'known-red');
-  // An open issue under the shared title that carries known-red is the standing known-red incident from before the split.
-  const legacyKnown = all.find(i => i.title === base && i.state === 'open' && labelNames(i).includes(KNOWN_LABEL));
-  const knownIssue = all.find(i => i.title === knownTitle && i.state === 'open') ?? all.find(i => i.title === knownTitle) ?? legacyKnown;
-  const reds = all.filter(i => i !== legacyKnown && i.title !== knownTitle);
+  const existing = await findIssueByTitle(client, LABEL, `Nightly red: ${inert(run.name, 100)}`);
   const succeeded = evidence.jobs.filter(j => j.conclusion === 'success').map(j => j.name);
-  const lastGreen = greens.workflow_runs[0]?.head_sha ?? null;
-  const plan$ = (issue: Issue | undefined, a: Assessment = assessment) => planIncident(run, a, issue, lastGreen, repo, succeeded, evidence, opts.today);
-  const recordOf = (i: Issue) => readJsonBlock<IncidentRecord>(i.body ?? '', JSON_MARKER);
-  const before: Plan[] = [];
-  const others: Plan[] = [];
-  // A red incident whose failure is gone closes; its jobs may never go green while a known-red row stands. Only a run
-  // newer than the one the incident recorded may close it, so a replayed older run never clears a newer failure.
-  const closeGone = (keep: Set<Issue>) => {
-    if (!evidence.complete) return;
-    for (const i of reds) {
-      const rec = recordOf(i);
-      if (keep.has(i) || i.state !== 'open' || !newerThan(run, rec) || !failureGone(rec, assessment, succeeded)) continue;
-      others.push({ action: 'close', title: i.title, labels: [], issue: i.number, reason: 'its failure is gone',
-        comment: `Scheduled run https://github.com/${repo}/actions/runs/${run.id} (attempt ${run.run_attempt}) ran every job this incident recorded, and none failed except on known-red rows. Closing.` });
-    }
-  };
-  let plan: Plan;
-  if (assessment.state === 'red') {
-    // Each failure signature is its own incident with its own first red run. The same signature reuses its incident
-    // (a closed one reopens: a flap); an issue under the shared title from before the split is adopted only by the
-    // signature its record holds.
-    const used = new Set<Issue>();
-    const plans = redGroups(assessment).map(({ signature, failures }) => {
-      const title = incidentTitle(run.name, 'red', signature);
-      const legacy = reds.filter(i => i.title === base && !used.has(i) && recordSignatures(recordOf(i)).includes(signature));
-      const existing = reds.find(i => i.title === title && i.state === 'open') ?? reds.find(i => i.title === title)
-        ?? legacy.find(i => i.state === 'open') ?? legacy[0];
-      if (existing) used.add(existing);
-      return plan$(existing, { ...assessment, failures, unmatched: failures });
-    });
-    plan = plans[0]!;
-    others.push(...plans.slice(1));
-    closeGone(used);
-    // Move a legacy standing known-red issue to its own title first, so a red issue under the shared title never hides it.
-    if (legacyKnown) before.push({ action: 'update', title: knownTitle, labels: labelNames(legacyKnown), issue: legacyKnown.number, reason: 'standing known-red issue moved to its own title' });
-  } else if (assessment.state === 'green') {
-    const open = reds.filter(i => i.state === 'open');
-    const plans = [...open, ...(knownIssue?.state === 'open' ? [knownIssue] : [])].map(i => plan$(i));
-    plan = plans[0] ?? plan$(undefined);
-    others.push(...plans.slice(1));
-  } else {
-    plan = plan$(knownIssue);
-    closeGone(new Set());
-  }
+  const plan = planIncident(run, assessment, existing, greens.workflow_runs[0]?.head_sha ?? null, repo, succeeded, evidence, opts.today);
   const fed = run.event === 'schedule' && PUSH_ALLOWLIST[run.name] ? await externalPass(client, repo, run, evidence, { dryRun: opts.dryRun, today: opts.today }) : undefined;
   const flakesClosed = run.event === 'schedule' ? await closeFlakes(client, repo, run, evidence, opts.dryRun) : [];
-  others.unshift(...before);
-  if (opts.dryRun) return { plan, others, assessment, run, evidence, masterRed: fed, flakesClosed };
-  const ensured = new Set<string>();
-  for (const p of [...before, plan, ...others.slice(before.length)]) await applyPlan(client, p, ensured);
-  return { plan, others, assessment, run, evidence, masterRed: fed, flakesClosed };
-}
+  if (opts.dryRun) return { plan, assessment, run, evidence, masterRed: fed, flakesClosed };
 
-async function applyPlan(client: GitHubClient, plan: Plan, ensured: Set<string>): Promise<void> {
   if (plan.action === 'create' || plan.action === 'reopen' || plan.action === 'update') {
-    // Each label is ensured once per watch, however many incidents it writes.
-    if (!ensured.has(LABEL)) { ensured.add(LABEL); await ensureLabel(client, LABEL, 'b60205', 'A scheduled workflow is red (nightly-watch)'); }
-    if (plan.labels.includes(KNOWN_LABEL) && !ensured.has(KNOWN_LABEL)) { ensured.add(KNOWN_LABEL); await ensureLabel(client, KNOWN_LABEL, 'fbca04', 'Red or skipped on a tracked .github/nightly-known-red.tsv row'); }
+    await ensureLabel(client, LABEL, 'b60205', 'A scheduled workflow is red (nightly-watch)');
+    if (plan.labels.includes(KNOWN_LABEL)) await ensureLabel(client, KNOWN_LABEL, 'fbca04', 'Red or skipped on a tracked .github/nightly-known-red.tsv row');
   }
   if (plan.action === 'create') {
     plan.issue = (await createIssue(client, plan.title, plan.body!, plan.labels)).number;
   } else if (plan.action === 'reopen' || plan.action === 'update') {
-    // The title moves a standing known-red issue opened under the old shared title to its own title.
-    await updateIssue(client, plan.issue!, { title: plan.title, body: plan.body, labels: plan.labels, ...(plan.action === 'reopen' ? { state: 'open' as const } : {}) });
+    await updateIssue(client, plan.issue!, { body: plan.body, labels: plan.labels, ...(plan.action === 'reopen' ? { state: 'open' as const } : {}) });
   }
   if (plan.comment && plan.issue) await commentIssue(client, plan.issue, plan.comment);
   if (plan.action === 'close') await updateIssue(client, plan.issue!, { state: 'closed' });
+  return { plan, assessment, run, evidence, masterRed: fed, flakesClosed };
 }
 
 export type Route = { track: 'schedule' | 'push' | 'replay' } | { refuse: string };
@@ -539,7 +422,6 @@ function printNightly(r: WatchResult, dryRun: boolean) {
     if (plan.comment) console.log(`--- comment:\n${plan.comment}`);
     if (plan.body) console.log(`--- body:\n${plan.body}`);
   }
-  for (const o of r.others ?? []) console.log(`[nightly-watch] ${run.name}: also ${o.action} #${o.issue} (${o.reason})${dryRun ? ' [dry run]' : ''}`);
 }
 
 function printMasterRed(plan: MasterRedPlan | undefined, run: RunInfo, dryRun: boolean) {

@@ -61,7 +61,7 @@ const scaleRow: KnownRow = { workflow: 'Scale tier', job: 'scale pglite 20000', 
 const scaleRows = [...realRows, scaleRow];
 const recordOf = (body: unknown) => readJsonBlock<IncidentRecord>(String(body), JSON_MARKER)!;
 const issueWith = (state: 'open' | 'closed', record: Partial<IncidentRecord>, labels = ['nightly-red']): Issue => ({
-  number: 7, title: 'Nightly red: Heavy Tests — Heavy tests / Bootstrap offline Docker e2e (placeholder)', state, labels: labels.map(name => ({ name })),
+  number: 7, title: 'Nightly red: Heavy Tests', state, labels: labels.map(name => ({ name })),
   body: `old\n<!-- ${JSON_MARKER} -->\n\`\`\`json\n${JSON.stringify(record)}\n\`\`\``,
 });
 
@@ -71,20 +71,16 @@ describe('nightly-watch incidents', () => {
     const { plan, assessment } = await watchRun({ client, repo: REPO, runId: 37195155240, rows: realRows, today: TODAY, dryRun: false });
     expect(assessment.state).toBe('red');
     expect(plan.action).toBe('create');
-    // Each failure signature is its own incident: three failing jobs open three issues.
-    const creates = calls.filter(c => c.method === 'POST' && c.path === 'repos/{repo}/issues');
-    expect(creates.map(c => String(c.body!.title).split(' — ')[1]!.split(' / ')[0]).sort()).toEqual(['Heavy tests', 'Hermes door e2e (credentialed, real binary, loud-fail)', 'Plugin doors (codex + claude, install tier)']);
-    const create = creates.find(c => String(c.body!.title).startsWith('Nightly red: Heavy Tests — Heavy tests / Bootstrap offline Docker e2e (placeholder)'))!;
+    const create = calls.find(c => c.method === 'POST' && c.path === 'repos/{repo}/issues')!;
+    expect(create.body!.title).toBe('Nightly red: Heavy Tests');
     expect(create.body!.labels).toEqual(['nightly-red', 'agent-filed']);
     const body = String(create.body!.body);
     expect(body).toContain('| `Heavy tests` | `Bootstrap offline Docker e2e (placeholder)` | failure | no |');
     expect(body).toContain('### Next step for the agent');
-    // The failure whose error names an owner-only fix gets an owner-action next step in its own issue.
-    expect(creates.map(c => recordOf(c.body!.body).next_step).sort()).toEqual(['code_fix', 'code_fix', 'owner_action']);
-    expect(creates.map(c => String(c.body!.body)).join('\n')).toContain('Owner action (not a code fix)');
+    expect(body).toContain('owner action');
     expect(body).toContain('https://github.com/garrytan/gbrain/compare/');
     const record = recordOf(body);
-    expect(record.failing.map(f => f.job)).toEqual(['Heavy tests']);
+    expect(record.failing.map(f => f.job).sort()).toEqual(['Heavy tests', 'Hermes door e2e (credentialed, real binary, loud-fail)', 'Plugin doors (codex + claude, install tier)']);
     expect(record.first_red).toEqual({ run_id: 37195155240, sha: record.head_sha });
     expect(record.dispatch_argv).toEqual(['gh', 'workflow', 'run', 'heavy-tests.yml', '--ref', 'master']);
     expect(record.next_step).toBe('code_fix');
@@ -160,131 +156,6 @@ describe('nightly-watch incidents', () => {
     expect(fresh.plan.labels).toEqual(['nightly-red']);
   });
 
-  test('the engine pre-gate incident is keyed on the failure signature: the known Rust refusal keeps one standing known-red issue, any other signature opens a new one', async () => {
-    const JOB = 'Engine pre-gate (PGLite, Postgres, Rust)';
-    const RUST = 'Rust: import refused on master (engine_capability_missing persistence_journal) — expected until the Rust engine parts land. Rust engine: FAIL. the brain did not work';
-    const ADDON = 'The Rust addon is missing (bun run rust:build failed or did not run), so the Rust engine was not checked.';
-    const pregateRun = (...messages: string[]) => ({
-      run: { ...load<RunInfo>('run-heavy.json'), name: 'Engine pre-gate nightly', path: '.github/workflows/engine-pregate-nightly.yml' },
-      jobs: { total_count: 1, jobs: [{ id: 1, name: JOB, conclusion: 'failure', steps: [{ number: 20, name: 'Fail when the Rust addon is missing or the Rust engine was not checked', conclusion: 'failure' }] }] },
-      annotations: { 1: messages.map(message => ({ annotation_level: 'failure', message })) },
-    });
-    const STEP = 'Fail when the Rust addon is missing or the Rust engine was not checked';
-    const BASE = 'Nightly red: Engine pre-gate nightly';
-    const ADDON_TITLE = `${BASE} — ${JOB} / ${STEP} / ${ADDON.slice(0, 60).trim()}`;
-    const later = <T extends { run: RunInfo }>(r: T, by = 1): T => ({ ...r, run: { ...r.run, id: r.run.id + by } });
-    const posted = (calls: Call[]) => calls.filter(c => c.method === 'POST' && c.path === 'repos/{repo}/issues').map(c => c.body!.title);
-    const patched = (calls: Call[], n: number) => calls.filter(c => c.method === 'PATCH' && c.path === `repos/{repo}/issues/${n}`).map(c => c.body!);
-
-    // The known refusal opens the standing known-red issue.
-    const first = fakeClient(pregateRun(RUST));
-    const known = await watchRun({ client: first.client, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: false });
-    expect(known.assessment.state).toBe('known-red');
-    expect(posted(first.calls)).toEqual(['Nightly known-red: Engine pre-gate nightly']);
-    const standing: Issue = { ...issueWith('open', known.plan.record!, ['nightly-red', 'known-red']), number: 41, title: 'Nightly known-red: Engine pre-gate nightly' };
-
-    // The same refusal the next night updates it quietly.
-    const again = fakeClient({ ...pregateRun(RUST), issues: [standing] });
-    await watchRun({ client: again.client, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: false });
-    expect(posted(again.calls)).toEqual([]);
-    expect(again.calls.some(c => c.path.endsWith('/comments'))).toBe(false);
-
-    // An addon build break is a different signature: a NEW incident, and the standing issue is not touched.
-    const broke = fakeClient({ ...pregateRun(ADDON), issues: [standing] });
-    const fresh = await watchRun({ client: broke.client, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: false });
-    expect(fresh.assessment.state).toBe('red');
-    expect(posted(broke.calls)).toEqual([ADDON_TITLE]);
-    expect(patched(broke.calls, 41)).toEqual([]);
-
-    // Another error beside the known one is also a new failure, not the known gap.
-    const both = fakeClient({ ...pregateRun(RUST, 'report.json was not written'), issues: [standing] });
-    expect((await watchRun({ client: both.client, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: false })).assessment.state).toBe('red');
-    expect(posted(both.calls)).toEqual([`${BASE} — ${JOB} / ${STEP} / ${RUST.slice(0, 60).trim()}`]);
-
-    // While that red incident is open, a failure with another signature (a crash in another step) opens its own.
-    const addonIssue: Issue = { ...issueWith('open', fresh.plan.record!), number: 42, title: ADDON_TITLE };
-    const crashRun = pregateRun('report.json was not written');
-    crashRun.jobs.jobs[0]!.steps = [{ number: 18, name: 'Run the engine pre-gate', conclusion: 'failure' }];
-    const crash = fakeClient({ ...crashRun, issues: [addonIssue, standing] });
-    await watchRun({ client: crash.client, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: false });
-    expect(posted(crash.calls)).toEqual([`${BASE} — ${JOB} / Run the engine pre-gate / report.json was not written`]);
-    expect(patched(crash.calls, 42)).toEqual([]);
-    // The same signature again updates its own incident instead of opening another.
-    const repeat = fakeClient({ ...pregateRun(ADDON), issues: [addonIssue, standing] });
-    expect((await watchRun({ client: repeat.client, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: false })).plan.issue).toBe(42);
-    expect(posted(repeat.calls)).toEqual([]);
-
-    // Once only the known refusal remains, the red incident closes and the standing issue carries on.
-    const fixed = fakeClient({ ...later(pregateRun(RUST)), issues: [addonIssue, standing] });
-    const back = await watchRun({ client: fixed.client, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: false });
-    expect(back.plan.issue).toBe(41);
-    expect(patched(fixed.calls, 42)).toContainEqual({ state: 'closed' });
-    expect(posted(fixed.calls)).toEqual([]);
-    // ...but not when the job it recorded did not run: a skipped job is not a fix.
-    const skippedRun = pregateRun(RUST);
-    skippedRun.jobs.jobs.push({ id: 2, name: 'Other job', conclusion: 'success', steps: [] } as never);
-    const otherIssue: Issue = { ...issueWith('open', { ...fresh.plan.record!, failing: [{ job: 'Other job (skipped)', job_id: 9, step: 's', errors: [] }] }), number: 43, title: `${BASE} — Other job (skipped) / s` };
-    const notRun = fakeClient({ ...later(skippedRun), issues: [otherIssue, standing] });
-    await watchRun({ client: notRun.client, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: false });
-    expect(patched(notRun.calls, 43)).toEqual([]);
-    // An older run (a replayed or late watch) never closes a newer incident, even with only the known refusal.
-    const stale = fakeClient({ ...later(pregateRun(RUST), -1), issues: [addonIssue, standing] });
-    await watchRun({ client: stale.client, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: false });
-    expect(patched(stale.calls, 42)).toEqual([]);
-    // A Rust retrieval failure ends in the same step as an addon break but is its own incident.
-    const RETRIEVAL = 'Rust engine: FAIL. LongMemEval retrieval was not whole: this run has an errored question';
-    const retr = fakeClient({ ...later(pregateRun(RETRIEVAL)), issues: [addonIssue, standing] });
-    await watchRun({ client: retr.client, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: false });
-    expect(posted(retr.calls)).toEqual([`${BASE} — ${JOB} / ${STEP} / ${RETRIEVAL.slice(0, 60).trim()}`]);
-    expect(patched(retr.calls, 42).filter(p => p.body)).toEqual([]);
-    // While the addon incident stays red, a new failure in another job gets its own incident and first red run.
-    const twoRun = later(pregateRun(ADDON));
-    twoRun.jobs.jobs.push({ id: 2, name: 'Second job', conclusion: 'failure', steps: [{ number: 3, name: 'Check B', conclusion: 'failure' }] } as never);
-    const two = fakeClient({ ...twoRun, annotations: { ...twoRun.annotations, 2: [{ annotation_level: 'failure', message: 'B broke' }] }, issues: [addonIssue, standing] });
-    const twoOut = await watchRun({ client: two.client, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: false });
-    expect(posted(two.calls)).toEqual([`${BASE} — Second job / Check B / B broke`]);
-    expect(recordOf(patched(two.calls, 42).find(p => p.body)!.body).failing.map(f => f.job)).toEqual([JOB]);
-    expect([twoOut.plan, ...(twoOut.others ?? [])].find(p => p.action === 'create')!.record!.first_red.run_id).toBe(twoRun.run.id);
-    // An incident past the first 300 nightly-red issues is still found: no duplicate.
-    const filler = (n: number): Issue[] => Array.from({ length: n }, (_, k) => ({ number: 1000 + k, title: `Nightly red: Other ${k}`, state: 'closed', labels: [{ name: 'nightly-red' }], body: '' }));
-    const pages = [filler(100), filler(100), filler(100), [addonIssue, standing]];
-    const deep = fakeClient(later(pregateRun(ADDON)));
-    const paged: GitHubClient = { request: (m, path, b) => {
-      const page = /[?&]labels=.*[?&]page=(\d+)/.exec(path);
-      return page ? Promise.resolve((pages[Number(page[1]) - 1] ?? []) as never) : deep.client.request(m, path, b);
-    } };
-    await watchRun({ client: paged, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: false });
-    expect(posted(deep.calls)).toEqual([]);
-    expect(patched(deep.calls, 42).length).toBeGreaterThan(0);
-
-    // A standing known-red issue opened under the old shared title is found and moved to its own title.
-    const legacy: Issue = { ...standing, title: 'Nightly red: Engine pre-gate nightly' };
-    const moved = fakeClient({ ...pregateRun(RUST), issues: [legacy] });
-    await watchRun({ client: moved.client, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: false });
-    expect(posted(moved.calls)).toEqual([]);
-    expect(patched(moved.calls, 41)[0]!.title).toBe('Nightly known-red: Engine pre-gate nightly');
-    // A red run that meets the legacy standing issue first moves it too, then opens its own red incident.
-    const first2 = fakeClient({ ...pregateRun(ADDON), issues: [legacy] });
-    await watchRun({ client: first2.client, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: false });
-    expect(posted(first2.calls)).toEqual([ADDON_TITLE]);
-    expect(patched(first2.calls, 41)[0]!.title).toBe('Nightly known-red: Engine pre-gate nightly');
-    // The move comes before the new issue, so a failed create never leaves the standing issue under the shared title.
-    const writes = first2.calls.filter(c => c.method !== 'GET' && c.path.startsWith('repos/{repo}/issues'));
-    expect(writes.findIndex(c => c.method === 'PATCH' && c.path.endsWith('/41'))).toBeLessThan(writes.findIndex(c => c.method === 'POST'));
-    // A red issue under the shared title for another failure is not adopted: the new signature opens its own issue.
-    const unrelated: Issue = { ...issueWith('open', { failing: [{ job: 'Other job', job_id: 9, step: 'Other step', errors: [] }] }), number: 44, title: 'Nightly red: Engine pre-gate nightly' };
-    const fresh2 = fakeClient({ ...pregateRun(ADDON), issues: [unrelated, standing] });
-    await watchRun({ client: fresh2.client, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: false });
-    expect(posted(fresh2.calls)).toEqual([ADDON_TITLE]);
-    expect(patched(fresh2.calls, 44)).toEqual([]);
-    // ...while one recording this same failure is adopted and moved to the keyed title.
-    const same: Issue = { ...issueWith('open', fresh.plan.record!), number: 45, title: 'Nightly red: Engine pre-gate nightly' };
-    const adopt = fakeClient({ ...pregateRun(ADDON), issues: [same, standing] });
-    await watchRun({ client: adopt.client, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: false });
-    expect(posted(adopt.calls)).toEqual([]);
-    expect(patched(adopt.calls, 45)[0]!.title).toBe(ADDON_TITLE);
-  });
-
   test('a passed review-by date asks for a fix once, then stays quiet', async () => {
     const watchdog = '[scale] FAIL phase watchdog: vectors ran 676 s';
     const late = '2026-11-01';
@@ -318,10 +189,8 @@ describe('nightly-watch incidents', () => {
     const jobs = h.jobs.jobs.map(j => (j.id === 111415376248 ? { ...j, name: hostile } : j));
     const annotations = { ...h.annotations, 111415376248: [{ annotation_level: 'failure', message: `boom @maintainer [click](https://evil.example)\n~~~\n\`\`\`` }] };
     const { client } = fakeClient({ ...h, jobs: { ...h.jobs, jobs }, annotations });
-    const { plan, others } = await watchRun({ client, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: true });
-    const all = [plan, ...(others ?? [])];
-    for (const p of all) expect(p.title).not.toMatch(/@attacker|@maintainer|https:\/\/evil|`/);
-    const body = all.map(p => p.body ?? '').find(b => b.includes('attacker'))!;
+    const { plan } = await watchRun({ client, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: true });
+    const body = plan.body!;
     expect(body).not.toMatch(/@attacker|@maintainer/);
     expect(body).not.toContain('https://evil');
     expect(body).not.toContain('`rm -rf ~`');
@@ -369,6 +238,7 @@ describe('.github/nightly-known-red.tsv', () => {
  */
 const UNWATCHED_SCHEDULED: Record<string, string> = {
   'Vorflux notify': 'a notifier, not a test scope: its 30-minute digest run shows red on its own, and the next run re-reads the window it missed',
+  'Engine pre-gate nightly': 'files its own issues (scripts/engine-pregate-issue.ts): one standing known-red issue for the known Rust gap, a new issue for any other failure',
 };
 
 describe('nightly-watch coverage ratchet', () => {
@@ -1048,7 +918,7 @@ describe('master-red: push-to-master runs', () => {
     expect(push.track).toBe('push');
     expect(nightly.track).toBe('schedule');
     expect(w.labeled('master-red').map(i => i.title)).toEqual(['Master red: Test']);
-    expect(w.labeled('nightly-red').map(i => i.title.split(' / ').slice(0, 4).join(' / ')).sort()).toEqual(['Nightly red: Test — persistence-validation / Unit-lane PostgreSQL arms 2/2 / Bun 1.4.0 / Require PostgreSQL arms of unit-lane suites', 'Nightly red: Test — test-status / Aggregate result']);
+    expect(w.labeled('nightly-red').map(i => i.title)).toEqual(['Nightly red: Test']);
   });
 
   test('a dispatch and an automatic watch of the same target resolve to one serialization key; a write that moved the issue makes the watch re-plan', async () => {
