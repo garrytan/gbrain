@@ -29,6 +29,8 @@ import {
   type TargetFloor,
 } from '../core/bun-floor.ts';
 import { askBunForBinDir, bunShimDir, moveAsideOrphanedShim, shimLinked } from './upgrade-windows-shim.ts';
+import { printAlphaBinaryFailure, printStableBinaryFailure } from './upgrade-binary-hints.ts';
+export { binaryKeyRecoveryHint } from './upgrade-binary-hints.ts';
 
 const GBRAIN_GITHUB_REPO = 'garrytan/gbrain';
 
@@ -151,31 +153,10 @@ export async function runUpgrade(args: string[], opts: { targetVersion?: string 
         console.log('No published binary for this platform/arch.');
         console.log('Download the latest binary from GitHub Releases:');
         console.log('  https://github.com/garrytan/gbrain/releases');
-      } else if (result.reason === 'integrity_failed' || result.reason === 'integrity_unavailable' || result.reason === 'version_mismatch' || result.reason?.startsWith('pq_')) {
-        const keyRotated = result.reason === 'pq_key_unknown' || result.reason === 'pq_key_revoked';
-        const detail =
-          result.reason === 'integrity_failed' ? 'the downloaded binary did not match its build-provenance attestation (digest/builder mismatch)'
-          : result.reason === 'version_mismatch' ? (result.error ?? 'the downloaded binary reported a different version than the release it was fetched for (possible downgrade)')
-          : result.reason === 'integrity_unavailable' ? 'the build-provenance attestation could not be fetched (offline, rate-limited, or missing)'
-          : `offline ML-DSA-65 release signature check failed (${result.reason}${result.error ? `: ${result.error}` : ''})`;
-        const recoverHint = keyRotated ? `Release key rotated or revoked; reinstall via scripts/install.sh or: ${bunReinstallCommand('')}` : 'Retry later, or download + verify manually: https://github.com/garrytan/gbrain/releases';
-        console.error(`Binary self-update rejected — integrity not confirmed: ${detail}.`);
-        console.error('Your existing binary is unchanged and the download was discarded.');
-        console.error(recoverHint);
-        recordUpgradeError({ phase: 'binary-self-update', fromVersion: oldVersion, toVersion: opts.targetVersion ?? result.targetVersion ?? 'unknown', error: result.error ? `${result.reason}: ${result.error}` : result.reason, recover: recoverHint });
-        setCliExitVerdict(1);
       } else {
-        const brew = result.reason === 'managed_by_homebrew';
-        console.error(`Binary self-update failed (${result.reason}${result.error ? `: ${result.error}` : ''}).`);
-        console.error(brew ? 'Your existing binary is unchanged. Upgrade it through Homebrew with the command above.' : 'Your existing binary is unchanged. Download manually if needed:');
-        if (!brew) console.error('  https://github.com/garrytan/gbrain/releases');
-        recordUpgradeError({
-          phase: 'binary-self-update',
-          fromVersion: oldVersion,
-          toVersion: opts.targetVersion ?? result.targetVersion ?? 'unknown',
-          error: `${result.reason}${result.error ? `: ${result.error}` : ''}`,
-          recover: brew ? 'brew upgrade gbrain && gbrain post-upgrade' : 'Download from https://github.com/garrytan/gbrain/releases',
-        });
+        const toVersion = opts.targetVersion ?? result.targetVersion;
+        const { error, recover } = printAlphaBinaryFailure({ ...result, targetVersion: toVersion });
+        recordUpgradeError({ phase: 'binary-self-update', fromVersion: oldVersion, toVersion: toVersion ?? 'unknown', error, recover });
         setCliExitVerdict(1);
       }
       break;
@@ -376,11 +357,8 @@ async function installStableRelease(method: string, target: { version: string; c
       console.log(`${result.error ?? 'Another upgrade already installed a newer gbrain binary'}; existing binary unchanged.`);
       return 'refused';
     }
-    const keyRotated = result.reason === 'pq_key_unknown' || result.reason === 'pq_key_revoked';
-    const recover = keyRotated ? `Release key rotated or revoked; reinstall via scripts/install.sh or: ${bunReinstallCommand('')}` : 'Retry gbrain upgrade --channel stable, or download the release asset manually.';
-    console.error(`Binary self-update to the stable release ${target.version} failed (${result.reason}${result.error ? `: ${result.error}` : ''}). Your existing binary is unchanged.`);
-    if (keyRotated) console.error(recover);
-    recordUpgradeError({ phase: 'binary-self-update', fromVersion: ctx.oldVersion, toVersion: target.version, error: `${result.reason}`, recover });
+    const { error, recover } = printStableBinaryFailure(target.version, result);
+    recordUpgradeError({ phase: 'binary-self-update', fromVersion: ctx.oldVersion, toVersion: target.version, error, recover });
     setCliExitVerdict(1);
     return 'failed';
   }

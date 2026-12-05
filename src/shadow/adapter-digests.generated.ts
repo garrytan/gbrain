@@ -33,7 +33,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-codec.ts", "b2a66b381e6fd712cd5dbf555a8752dcd3871a1b9c6835c4a137704cb00b1941"],
 
-  ["store-errors.ts", "2ed2a815bced6ceb955d99ffb0ee08e691ff9db5f58f34741a2c60e5372dd136"],
+  ["store-errors.ts", "08d9292775e699e56ea8faf3019627cddbf7b564c2930c2b988c149a593b3213"],
 
   ["store-members/access-grants.ts", "be2ce879db449b290e1941951f4754bde8d0004a0d9313bfc96ed423197073e5"],
 
@@ -53,7 +53,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/alias-orphans.ts", "4f30c0741ef1a2bb2251f5d45a8a9807eb16a3b71ac8d42043013ec95146a7b6"],
 
-  ["store-members/aliases.ts", "2606b3190d36ae6bab0c73bd2f06efee569507f3ee22bf311f87f79a765ebc37"],
+  ["store-members/aliases.ts", "04651f3efbda3cc97275000910b2a503eb866bbfad34010bf52c9bd120652168"],
 
   ["store-members/belief-ledger.ts", "a26ed471c0972c11e71dd3fcd7c7f285af387f3f071813a94b2db9e70b5477c6"],
 
@@ -201,7 +201,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/facts-backstop.ts", "5ac84daa0f0b85203d81f4d6555fb2ee9376014ef02ec2bef8fb5e684f870e68"],
 
-  ["store-members/facts-conversation.ts", "c2cb101e9eb5f5d8f0ca26b3730936009bbfec67ad731dfe54f67d986299edcc"],
+  ["store-members/facts-conversation.ts", "c7779244e2445f96ad158af88cbc8d8206c1bf48222fa3783e7ecacdc1908aa1"],
 
   ["store-members/facts-cycle-fence.ts", "1f9494873eab57832e06fed7d18d84e049eef5f7757ab87961f35a6b4f302c39"],
 
@@ -323,7 +323,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/jobs-wake.ts", "0b2d3b87ab59ff2565ffc27eb2477d8bf2d7c8732b8503fa3ad29473b5bfd032"],
 
-  ["store-members/jobs.ts", "f11c0ddb5e373d0f87933eea2873c8b4ca748f2eec7d8f8512e8b63c975657e9"],
+  ["store-members/jobs.ts", "5c6f5889332ed1b2012e4c71a7f7a2addf9c9ecc2a8efefa3a4f5e96e69195fa"],
 
   ["store-members/keyword.ts", "e717b14648b7892c94f822c58f484512448733d7cb9c2df3919eca60963c6f17"],
 

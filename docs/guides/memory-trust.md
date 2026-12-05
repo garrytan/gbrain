@@ -313,6 +313,13 @@ model summaries of another page (#9284). A claim caps them at "written by an
 agent" and never above the tier of the page they summarise. Events an earlier
 claim lifted change only when you run `--relower`.
 
+Legacy synthesized concept pages (`synthesized_by: synthesize_concepts*`, written
+before `trust_tier` markers were stamped on derived concepts) are model-written
+(#11067). A claim and `gbrain trust backfill` cap them (and their child facts,
+takes, and timeline entries) at "written by an agent", never "your notes".
+Concept pages an earlier claim already lifted change only when you run
+`gbrain trust claim-sources --relower`.
+
 `gbrain sources set-trust <id> <lower tier>` or `--clear` ends a claim. Rows
 it already lifted keep their tier. To lower them anyway, name the source:
 `gbrain trust claim-sources --relower --dry-run --source <id>`, then the same

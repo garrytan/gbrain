@@ -119,7 +119,7 @@ async function refusal(p: Promise<unknown>): Promise<{ code: string; reason: str
   throw new Error('expected a refusal');
 }
 
-const fakeDlopen = (target = TARGET, engineBuild = BUILD) => () => ({ target, engineAbi: RUST_ENGINE_ABI, engineBuild, catalogVersion: 1, formatVersions: [] });
+const fakeDlopen = (target = TARGET, engineBuild = BUILD) => () => ({ target, engineAbi: RUST_ENGINE_ABI, engineBuild, catalogVersion: 1, formatVersions: [], Brain: class { checkTransaction() { return Promise.resolve(); } } });
 
 describe('installRustAddon', () => {
   test('installs the checked addon where the loader finds it with no GBRAIN_RUST_ENGINE_ADDON', async () => {

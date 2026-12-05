@@ -14,7 +14,7 @@ import { WATCHDOG_SUSPECT_MARK } from '../../minions/watchdog-attribution.ts';
 import type { RustEngine } from '../../rust-engine.ts';
 import { withDates } from '../store-codec.ts';
 import type { StoreBrain } from '../store.ts';
-import { storeErrorCode } from '../store-errors.ts';
+import { isAbortedTransaction, storeErrorCode } from '../store-errors.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
 
 /** The `timestamptz` columns of `minion_jobs`. */
@@ -46,8 +46,9 @@ function admitError(error: unknown, spec: AdmitJobSpec): unknown {
       return new QueueQuotaExceededError(parts.slice(1).join(':') || spec.insert.name, waiting, max);
     }
   }
-  // The parent refusals (not found, remote parent, finished parent, depth, max_children) are plain errors on PGLite.
-  if (code === 'invalid_state') return new Error(message);
+  // The parent refusals (not found, remote parent, finished parent, depth, max_children) are plain errors on PGLite. A
+  // transaction left rollback-only rejects with its own `invalid_state`, which passes through.
+  if (code === 'invalid_state' && !isAbortedTransaction(error)) return new Error(message);
   return error;
 }
 

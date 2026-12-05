@@ -177,12 +177,12 @@ fn stored_window(w: &Option<Value>) -> Option<Value> {
 }
 
 /// Whether the row has a `source_window` (`source_window IS NOT NULL`).
-fn anchored(row: &FactRecord) -> bool {
+pub(crate) fn anchored(row: &FactRecord) -> bool {
     row.source_window.as_ref().is_some_and(|w| !w.is_null())
 }
 
 /// `key = ANY(keys)`: false for an empty list, NULL (`None`) for a NULL key, else membership.
-fn key_in(key: Option<&str>, keys: &[String]) -> Option<bool> {
+pub(crate) fn key_in(key: Option<&str>, keys: &[String]) -> Option<bool> {
     if keys.is_empty() {
         return Some(false);
     }

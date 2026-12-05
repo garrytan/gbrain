@@ -651,6 +651,41 @@ describe('engine parity: group 5 facts conversation publication and relink state
     return found;
   });
 
+  parityTest('listClearedRelinkedFacts with candidates and an active scope reads the retired active rows first and carries only an expired or retiring relinked row', {
+    methods: ['putPage', 'insertFacts', 'expireFact', 'stampConversationSourceWindows', 'listClearedRelinkedFacts'],
+  }, async (engine) => {
+    await engine.putPage('people/alive', note('Alive', 'body', {}, 'person'));
+    const relinked = (text: string) => derived(engine, PAGE, text, { entity_slug: 'people/alive', context: `said; entity relinked from ${text}` });
+    const expired = await relinked('claim');
+    expect(await engine.expireFact(expired)).toBe(true);
+    const inWindow = await relinked('claim');
+    const kept = await relinked('kept');
+    const loose = await relinked('loose');
+    const plain = await derived(engine, PAGE, 'claim', { entity_slug: 'people/alive', context: 'no marker' });
+    await engine.stampConversationSourceWindows([{ id: inWindow, w: win(1, 1, 'a') }, { id: kept, w: win(1, 2, 'b') }, { id: plain, w: win(1, 3, 'c') }]);
+    const read = async (opts: Parameters<typeof engine.listClearedRelinkedFacts>[2]) =>
+      (await engine.listClearedRelinkedFacts(SRC, PAGE, opts)).map(r => `${r.fact}:${r.context === 'no marker' ? 'plain' : 'relinked'}:${r.carried}`);
+    const out = {
+      expiredOnly: await read({ candidates: ['claim'] }),
+      none: await read({ candidates: ['claim'], activeScope: { kind: 'none' } }),
+      all: await read({ candidates: ['claim'], activeScope: { kind: 'all' } }),
+      replace: await read({ candidates: ['claim'], activeScope: { kind: 'windows', replace: ['1:1:a'], live: null } }),
+      live: await read({ activeScope: { kind: 'windows', replace: [], live: ['1:1:a', '1:3:c'] } }),
+      nothing: await read({ candidates: ['claim'], activeScope: { kind: 'windows', replace: [], live: null } }),
+      noClaims: await read({ candidates: [] }),
+    };
+    expect(out).toEqual({
+      expiredOnly: ['claim:relinked:true'],
+      none: ['claim:plain:false', 'claim:relinked:false', 'claim:relinked:true'],
+      all: ['claim:plain:false', 'claim:relinked:true', 'claim:relinked:true'],
+      replace: ['claim:relinked:true', 'claim:plain:false', 'claim:relinked:true'],
+      live: ['loose:relinked:true', 'kept:relinked:true', 'claim:plain:false', 'claim:relinked:false', 'claim:relinked:true'],
+      nothing: ['claim:plain:false', 'claim:relinked:false', 'claim:relinked:true'],
+      noClaims: [],
+    });
+    return out;
+  });
+
   parityTest('narrowConversationExpiredCopies makes the page\'s wider expired extractor copies of the named claims private and leaves every other row', {
     methods: ['putPage', 'insertFacts', 'expireFact', 'narrowConversationExpiredCopies', 'listFactsSince'],
   }, async (engine) => {
