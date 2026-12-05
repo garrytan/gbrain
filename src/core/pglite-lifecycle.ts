@@ -219,7 +219,7 @@ function isPgliteReclaimableLockId(lockId: string): boolean {
 export async function snapshotPglitePreOpenLocks(
   engine: object,
   databasePath: string | undefined,
-  db?: { query: <T>(sql: string) => Promise<{ rows: T[] }> },
+  hasTable?: () => Promise<boolean>,
 ): Promise<void> {
   const host = ((engine as PreOpenLockHost)[ENGINE_ROOT] ?? engine) as PreOpenLockHost;
   if (!databasePath || host.holdsDatastoreLock?.() !== true || typeof host.readCycleLocks !== 'function') {
@@ -228,12 +228,9 @@ export async function snapshotPglitePreOpenLocks(
   }
   const preExitCode = process.exitCode;
   try {
-    if (db) {
-      const { rows: present } = await db.query<{ present: boolean }>("SELECT to_regclass('gbrain_cycle_locks') IS NOT NULL AS present");
-      if (present[0]?.present !== true) {
-        delete host[PRE_OPEN_LOCKS_SYM];
-        return;
-      }
+    if (hasTable && !(await hasTable())) {
+      delete host[PRE_OPEN_LOCKS_SYM];
+      return;
     }
     const rows = (await host.readCycleLocks({ by: 'all' }))
       .filter(row => isPgliteReclaimableLockId(row.id) && !isActiveProcessDbLockToken(host, row.acquisition_token));
