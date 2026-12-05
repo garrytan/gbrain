@@ -63,6 +63,13 @@ export function rareTermPagesSql(ftsLang: string): string {
 
 export interface RareTermPages { term: string; chunks: number | string; page_ids: unknown[] }
 
+/** Rare-term candidates eligible for the rarity probe, or null when rarity ranking does not apply. */
+export function rareTermsToRead(query: string, offset: number, common: ReadonlySet<string>): string[] | null {
+  const terms = orFallbackTokens(query);
+  if (terms.length < 2 || terms.length > RARITY_MAX_KEYWORD_TERMS || offset > 0) return null;
+  return terms.filter(t => !common.has(t));
+}
+
 export async function rankOrFallbackByRarity<R>(args: {
   query: string;
   rows: R[];
