@@ -1093,7 +1093,7 @@ run on `ubuntu-latest`, and each soak cell runs on
 on the 601k-page Postgres brain stays at 1.5–1.6 s p95 instead of 3.2–4.2 s on
 `standard-8`), once a day for the newest unsoaked release plus immediately on
 releases carrying an `important:` fragment or unpromoted `stable:important` PR
-(about $6 per soak at $0.010 a minute across both cells, down from ~$6 per
+(about $6 per soak across both cells at $0.010 per cell-minute, down from ~$6 per
 release x 4+ releases/day). The gate itself adds about 10 to 15 minutes per
 cell.
 
