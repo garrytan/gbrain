@@ -119,7 +119,7 @@ async function readColumns(engine: BrainEngine): Promise<Columns> {
   const rows = await engine.executeRaw<{ table_name: string; column_name: string }>(
     `SELECT table_name, column_name FROM information_schema.columns
       WHERE table_schema = current_schema() AND table_name = ANY($1::text[])`,
-    [['pages', 'facts', 'takes', 'timeline_entries', 'sources', 'persistence_requests']]);
+    [['pages', 'facts', 'takes', 'timeline_entries', 'sources', 'persistence_requests', 'derivation_inputs']]);
   const set = new Set(rows.map(r => `${r.table_name}.${r.column_name}`));
   const tables = new Set(rows.map(r => r.table_name));
   return { has: (table, column) => set.has(`${table}.${column}`), table: name => tables.has(name) };
@@ -165,6 +165,12 @@ function classifier(cols: Columns, assumeClaimed: readonly string[] = [], ceilin
   };
   const requestJoin = (table: string, column: string, alias: string, row: string) =>
     requests && cols.has(table, column) ? `LEFT JOIN persistence_requests ${alias} ON ${alias}.id = ${row}.${column}` : '';
+  const least = (terms: string[]) => (terms.length ? `LEAST(${terms.join(', ')})` : 'NULL::int');
+  const hasDerivationInputs = cols.has('derivation_inputs', 'derived_table') && cols.has('derivation_inputs', 'derived_id');
+  const synthesizedByConcept = (p: string) =>
+    `(CASE WHEN jsonb_typeof(${p}.frontmatter->'synthesized_by') = 'string' THEN ${edgeTrimSql(`${p}.frontmatter->>'synthesized_by'`)} END) LIKE '${SYNTHESIZE_CONCEPTS_PREFIX.replace(/_/g, '\\_')}%'`;
+  const recordedDerivation = (p: string) =>
+    `EXISTS (SELECT 1 FROM derivation_inputs di WHERE di.derived_table = 'pages' AND di.derived_id = ${p}.id::text)`;
   const pageTerms = (p: string, s: string, r: string): string[] => {
     const terms: string[] = [];
     const c = connector(s); if (c) terms.push(c);
@@ -178,14 +184,24 @@ function classifier(cols: Columns, assumeClaimed: readonly string[] = [], ceilin
       terms.push(`CASE WHEN ${p}.frontmatter ? 'transcript_import' OR ${p}.frontmatter->>'provenance' = 'auto-extracted'
         OR ${p}.frontmatter->>'dream_generated' = 'true'
         OR (CASE WHEN jsonb_typeof(${p}.frontmatter->'extracted_by') = 'string' THEN ${edgeTrimSql(`${p}.frontmatter->>'extracted_by'`)} END)
-          LIKE '${EXTRACT_ATOMS_EXTRACTOR_PREFIX.replace(/_/g, '\\_')}%'
-        OR (CASE WHEN jsonb_typeof(${p}.frontmatter->'synthesized_by') = 'string' THEN ${edgeTrimSql(`${p}.frontmatter->>'synthesized_by'`)} END)
-          LIKE '${SYNTHESIZE_CONCEPTS_PREFIX.replace(/_/g, '\\_')}%' THEN ${rank('agent_written')} END`);
+          LIKE '${EXTRACT_ATOMS_EXTRACTOR_PREFIX.replace(/_/g, '\\_')}%' THEN ${rank('agent_written')} END`);
+      const originUnset = cols.has('pages', 'write_origin')
+        ? `AND (${p}.write_origin IS NULL${relower ? ` OR ${relowerableSql(p)}` : ''})`
+        : '';
+      const notDerived = hasDerivationInputs ? `AND NOT ${recordedDerivation(p)}` : '';
+      terms.push(`CASE WHEN ${synthesizedByConcept(p)} AND ${legacyRowSql('pages', p, ceilings)} ${originUnset} ${notDerived}
+        THEN ${least([String(rank('agent_written')), ...frontmatterTrustCapsSql(`${p}.frontmatter`)])} END`);
+      if (!relower && cols.has('pages', 'trust_tier') && (cols.has('pages', 'write_origin') || hasDerivationInputs)) {
+        const recorded = [
+          ...(cols.has('pages', 'write_origin') ? [`${p}.write_origin IS NOT NULL`] : []),
+          ...(hasDerivationInputs ? [recordedDerivation(p)] : []),
+        ].join(' OR ');
+        terms.push(`CASE WHEN ${synthesizedByConcept(p)} AND ${p}.trust_tier = 'unknown' AND (${recorded}) THEN ${rank('unknown')} END`);
+      }
     }
     if (cols.has('pages', 'revision_write_request_id')) { const q = request(r); if (q) terms.push(q); }
     return terms;
   };
-  const least = (terms: string[]) => (terms.length ? `LEAST(${terms.join(', ')})` : 'NULL::int');
   /**
    * #9284: a legacy Life Chronicle event is model-extracted from its depth page (`event.depth`, a live page in the
    * same source), so it ranks no higher than that page: its stored tier and frontmatter caps when classified, else

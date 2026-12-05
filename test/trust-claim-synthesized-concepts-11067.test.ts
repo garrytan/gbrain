@@ -18,6 +18,8 @@ import { relowerClaimedRows, runTrustBackfill } from '../src/core/trust/backfill
 import { frontmatterTrustCaps, frontmatterTrustCapsSql, ownerPageTrust } from '../src/core/trust/channel.ts';
 import { TRUST_TIER_RANK, type TrustTier } from '../src/core/trust/tier.ts';
 import { withTrustBackfill, withTrustPromotion } from '../src/core/persistence/context.ts';
+import { importFromContent } from '../src/core/import-file.ts';
+import { publishClassicConcept } from '../src/core/cycle/concept-publication.ts';
 import { WRITE_GATE_SCAN_BASELINE_KEY } from '../src/core/write-gate-schema.ts';
 import { runSetTrust } from '../src/commands/sources-trust.ts';
 import { runTrustClaimSources } from '../src/commands/trust-claim.ts';
@@ -280,6 +282,93 @@ for (const backend of testBackends()) {
       expect(await tier('pages', endedHuman)).toEqual({ t: 'operator_curated', c: 'trust_claim' });
 
       expect((await relowerClaimedRows(engine, { dryRun: true, sources: ['relower-active', 'relower-ended'] })).rows).toBe(0);
+    }, 120_000);
+
+    test('backfill and claim never raise a post-baseline, derived, owner-decided, or lower-capped unknown synthesize_concepts page', async () => {
+      await repolessSource('guard-unclaimed');
+      await repolessSource('guard-claimed');
+
+      // Legacy (within baseline) concepts with lower frontmatter caps, recorded derivation, or owner decision.
+      const legacyLowerExternal = await page('guard-unclaimed', 'concepts/legacy-external', 'concept',
+        { type: 'concept', synthesized_by: 'synthesize_concepts-v0.41', trust_tier: 'external_untrusted' });
+      const legacyLowerUnknown = await page('guard-unclaimed', 'concepts/legacy-unknown-marker', 'concept',
+        { type: 'concept', synthesized_by: 'synthesize_concepts-v0.41', trust_tier: 'unknown' });
+      const legacyOwnerLowered = await page('guard-claimed', 'concepts/legacy-owner-lowered', 'concept',
+        { type: 'concept', synthesized_by: 'synthesize_concepts-v0.41' });
+      await stamp('pages', legacyOwnerLowered, 'unknown', 'trust_lower');
+      await engine.executeRaw(
+        `UPDATE pages SET write_origin = '{"channel":"trust_lower","owner_decision":{"action":"lower","tier":"unknown"}}'::jsonb WHERE id = $1`,
+        [legacyOwnerLowered]);
+      const legacyDerivedAtom = await page('guard-claimed', 'atoms/legacy-unknown-atom', 'atom', {});
+      const legacyDerivedConcept = await page('guard-claimed', 'concepts/legacy-derived', 'concept',
+        { type: 'concept', synthesized_by: 'synthesize_concepts-v0.41' });
+      await engine.executeRaw(
+        `INSERT INTO derivation_inputs(derived_table, derived_id, input_table, input_id, source_id) VALUES('pages', $1::text, 'pages', $2::text, 'guard-claimed')`,
+        [legacyDerivedConcept, legacyDerivedAtom]);
+      const legacyGenuine = await page('guard-claimed', 'concepts/legacy-genuine', 'concept',
+        { type: 'concept', synthesized_by: 'synthesize_concepts-v0.41' });
+
+      // Fix the legacy baseline ceiling right here so the next concept page is strictly post-baseline (current).
+      const [{ max_id }] = await engine.executeRaw<{ max_id: number | string }>('SELECT COALESCE(MAX(id), 0) AS max_id FROM pages');
+      const ceiling = Number(max_id);
+      await engine.executeRaw('UPDATE config SET value = $2 WHERE key = $1', [WRITE_GATE_SCAN_BASELINE_KEY,
+        JSON.stringify({ detector_version: 0, until: { pages: ceiling, facts: 1e12, takes: 1e12, timeline_entries: 1e12 } })]);
+
+      try {
+        // Current (post-baseline) concept published by the real classic writer from an unknown atom.
+        const unknownAtom = await page('guard-unclaimed', 'atoms/current-unknown', 'atom', {});
+        expect(unknownAtom).toBeGreaterThan(ceiling);
+        await publishClassicConcept(
+          engine, 'concepts/current-classic', 'guard-unclaimed',
+          { synthesized_by: 'synthesize_concepts-v0.41', visibility: 'world', tier: 'T2' },
+          'Synthesized from an unknown atom.', '',
+          {
+            writeThrough: false,
+            members: ['atoms/current-unknown'],
+            importPage: (markdown, tx) => importFromContent(tx ?? engine, 'concepts/current-classic', markdown, {
+              noEmbed: true, sourceId: 'guard-unclaimed', preserveGateMarkers: true,
+            }),
+          },
+        );
+        const [{ id: currentClassicId }] = await engine.executeRaw<{ id: number }>(
+          `SELECT id FROM pages WHERE source_id = 'guard-unclaimed' AND slug = 'concepts/current-classic'`);
+        const currentClassic = Number(currentClassicId);
+        expect(currentClassic).toBeGreaterThan(ceiling);
+        expect((await tier('pages', currentClassic)).t).toBe('unknown');
+
+        // Also a post-baseline concept with no write_origin (outside legacy cohort).
+        const currentRaw = await page('guard-claimed', 'concepts/current-raw', 'concept',
+          { type: 'concept', synthesized_by: 'synthesize_concepts-v0.41' });
+        expect(currentRaw).toBeGreaterThan(ceiling);
+
+        // Dry-run preview and apply on unclaimed source must agree and honor lower caps + preserve current unknown concepts.
+        const dryUnclaimed = await runTrustBackfill(engine, { dryRun: true, sources: ['guard-unclaimed'] });
+        expect(dryUnclaimed.projected.agent_written).toBe(0);
+        expect(dryUnclaimed.projected.external_untrusted).toBe(1);
+        expect(dryUnclaimed.projected.unknown).toBe(3); // legacyLowerUnknown + unknownAtom + currentClassic
+
+        await runTrustBackfill(engine, { sources: ['guard-unclaimed'] });
+        expect((await tier('pages', legacyLowerExternal)).t).toBe('external_untrusted');
+        expect((await tier('pages', legacyLowerUnknown)).t).toBe('unknown');
+        expect((await tier('pages', currentClassic)).t).toBe('unknown');
+
+        // Claiming guard-claimed lifts legacyGenuine to agent_written, never raises legacyDerivedConcept, legacyOwnerLowered, or currentRaw.
+        const listing = await listClaimSources(engine);
+        const claimedEntry = listing.sources.find(s => s.id === 'guard-claimed')!;
+        expect(claimedEntry.projected_if_claimed.operator_curated).toBe(1); // legacyDerivedAtom
+        expect(claimedEntry.projected_if_claimed.agent_written).toBe(1); // legacyGenuine
+        expect(claimedEntry.projected_if_claimed.unknown).toBe(3); // legacyOwnerLowered + legacyDerivedConcept + currentRaw
+
+        await recordSourceClaims(engine, ['guard-claimed']);
+        await liftClaimedSources(engine);
+        expect((await tier('pages', legacyGenuine)).t).toBe('agent_written');
+        expect((await tier('pages', legacyOwnerLowered)).t).toBe('unknown');
+        expect((await tier('pages', legacyDerivedConcept)).t).toBe('unknown');
+        expect((await tier('pages', currentRaw)).t).toBe('unknown');
+      } finally {
+        await engine.executeRaw('UPDATE config SET value = $2 WHERE key = $1', [WRITE_GATE_SCAN_BASELINE_KEY,
+          JSON.stringify({ detector_version: 0, until: { pages: 1e12, facts: 1e12, takes: 1e12, timeline_entries: 1e12 } })]);
+      }
     }, 120_000);
   });
 }
