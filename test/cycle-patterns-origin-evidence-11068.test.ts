@@ -1,0 +1,96 @@
+/**
+ * #11068 item 1: `dream.patterns.min_evidence` must count distinct origin
+ * transcripts (via frontmatter.raw_source first, else trailing 6-hex transcript
+ * hash in the reflection slug), not raw reflection pages, across both owner
+ * and external-tier passes.
+ */
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { resetPgliteState } from './helpers/reset-pglite.ts';
+import { runPhasePatterns } from '../src/core/cycle/patterns.ts';
+
+let engine: PGLiteEngine;
+let brainDir: string;
+
+beforeAll(async () => {
+  engine = new PGLiteEngine();
+  await engine.connect({});
+  await engine.initSchema();
+  brainDir = mkdtempSync(join(tmpdir(), 'gbrain-patterns-11068-'));
+}, 60_000);
+
+afterAll(async () => {
+  await engine.disconnect();
+  rmSync(brainDir, { recursive: true, force: true });
+}, 30_000);
+
+beforeEach(async () => {
+  await resetPgliteState(engine);
+  await engine.setConfig('dream.patterns.enabled', 'true');
+  await engine.setConfig('dream.patterns.min_evidence', '3');
+  await engine.setConfig('dream.patterns.min_interval_hours', '0');
+});
+
+async function seedReflection(opts: { slug: string; rawSource?: string; trustTier?: string }) {
+  const fm = opts.rawSource ? { raw_source: opts.rawSource } : {};
+  await engine.executeRaw(
+    `INSERT INTO pages (slug, source_id, type, title, compiled_truth, timeline, frontmatter, trust_tier)
+     VALUES ($1, 'default', 'note', $1, 'Reflection body text.', '', $2::text::jsonb, $3)`,
+    [opts.slug, JSON.stringify(fm), opts.trustTier ?? 'owner'],
+  );
+}
+
+describe('patterns min_evidence counts distinct origin transcripts (#11068)', () => {
+  test('3 reflections sharing one transcript hash suffix skip as insufficient_evidence', async () => {
+    await seedReflection({ slug: 'wiki/personal/reflections/2026-08-01-alpha-abc123' });
+    await seedReflection({ slug: 'wiki/personal/reflections/2026-08-01-beta-abc123-c0' });
+    await seedReflection({ slug: 'wiki/personal/reflections/2026-08-01-gamma-abc123-c1' });
+
+    const res = await runPhasePatterns(engine, { brainDir, dryRun: true, once: true });
+    expect(res.status).toBe('skipped');
+    expect(res.details.reason).toBe('insufficient_evidence');
+  });
+
+  test('3 reflections sharing one frontmatter.raw_source skip even with distinct non-hash slugs', async () => {
+    await seedReflection({ slug: 'wiki/personal/reflections/2026-08-01-first-note', rawSource: '/transcripts/meeting-1.md' });
+    await seedReflection({ slug: 'wiki/personal/reflections/2026-08-01-second-note', rawSource: '/transcripts/meeting-1.md' });
+    await seedReflection({ slug: 'wiki/personal/reflections/2026-08-01-third-note', rawSource: '/transcripts/meeting-1.md' });
+
+    const res = await runPhasePatterns(engine, { brainDir, dryRun: true, once: true });
+    expect(res.status).toBe('skipped');
+    expect(res.details.reason).toBe('insufficient_evidence');
+  });
+
+  test('3 reflections from 3 distinct transcripts clear min_evidence=3', async () => {
+    await seedReflection({ slug: 'wiki/personal/reflections/2026-08-01-a-111aaa' });
+    await seedReflection({ slug: 'wiki/personal/reflections/2026-08-02-b-222bbb' });
+    await seedReflection({ slug: 'wiki/personal/reflections/2026-08-03-c-333ccc' });
+
+    const res = await runPhasePatterns(engine, { brainDir, dryRun: true, once: true });
+    expect(res.status).toBe('ok');
+    expect(res.details.reflections_considered).toBe(3);
+  });
+
+  test('distinct raw_source values stay distinct even when slugs end in hex-like English words', async () => {
+    await seedReflection({ slug: 'wiki/personal/reflections/2026-08-01-first-decade', rawSource: '/transcripts/t1.md' });
+    await seedReflection({ slug: 'wiki/personal/reflections/2026-08-02-second-decade', rawSource: '/transcripts/t2.md' });
+    await seedReflection({ slug: 'wiki/personal/reflections/2026-08-03-third-decade', rawSource: '/transcripts/t3.md' });
+
+    const res = await runPhasePatterns(engine, { brainDir, dryRun: true, once: true });
+    expect(res.status).toBe('ok');
+  });
+
+  test('external-tier partition also gates on distinct origins rather than raw reflection count', async () => {
+    await seedReflection({ slug: 'wiki/personal/reflections/2026-08-01-ext1-def456', trustTier: 'external_untrusted' });
+    await seedReflection({ slug: 'wiki/personal/reflections/2026-08-01-ext2-def456-c0', trustTier: 'external_untrusted' });
+    await seedReflection({ slug: 'wiki/personal/reflections/2026-08-01-ext3-def456-c1', trustTier: 'external_untrusted' });
+
+    const res = await runPhasePatterns(engine, { brainDir, dryRun: true, once: true });
+    expect(res.status).toBe('skipped');
+    expect(res.details.reason).toBe('insufficient_evidence');
+    expect(res.details.external_pass).toBeUndefined();
+  });
+});

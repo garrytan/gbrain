@@ -192,9 +192,15 @@ export async function runPhasePatterns(
   const external = reflections.filter(r => isExternalTier(r.taint?.tier ?? 'unknown'));
   const owner = await runPatternsPass(engine, opts, config, reflections.filter(r => !external.includes(r)), { evidence: evidenceKey, cadence: cadenceKey });
   if (!external.length) return withAppendRetry(owner, retried);
-  const externalPass = external.length >= config.minEvidence
+  const externalPass = distinctOrigins(external) >= config.minEvidence
     ? await runPatternsPass(engine, opts, config, external, { evidence: `${evidenceKey}.external`, cadence: `${cadenceKey}.external` }) : null;
   return withAppendRetry(mergeExternalPass(owner, externalPass, external.length), retried);
+}
+
+function insufficientOriginsSkip(reflections: ReadonlyArray<Pick<ReflectionRef, 'slug' | 'rawSource'>>, config: PatternsConfig, scope = ''): PhaseResult | null {
+  const origins = distinctOrigins(reflections);
+  if (origins >= config.minEvidence) return null;
+  return skipped('insufficient_evidence', `${reflections.length} reflections${scope} (${origins} distinct origin transcripts) in last ${config.lookbackDays}d (need ≥${config.minEvidence})`);
 }
 
 /** One patterns child over one partition of the reflections; `keys` are that partition's evidence watermark and cadence stamp. */
@@ -203,12 +209,8 @@ async function runPatternsPass(engine: BrainEngine, opts: PatternsPhaseOpts, con
   const start = Date.now();
   let ownedPrivateQueue: { queue: MinionQueue; name: string } | null = null;
   try {
-    if (reflections.length < config.minEvidence) {
-      return skipped(
-        'insufficient_evidence',
-        `${reflections.length} reflections in last ${config.lookbackDays}d (need ≥${config.minEvidence})`,
-      );
-    }
+    const initialSkip = insufficientOriginsSkip(reflections, config);
+    if (initialSkip) return initialSkip;
 
     // #4879: evidence watermark. Autopilot re-dispatches this phase every
     // global tick (~60 min); without a consumed-marker it re-paid a Sonnet
@@ -290,6 +292,8 @@ async function runPatternsPass(engine: BrainEngine, opts: PatternsPhaseOpts, con
     const sized = await sizePatternsRun(engine, { budgetMs: opts.deadlineAtMs == null ? null : budgets.timeoutMs, reflections: reflections.length, minEvidence: config.minEvidence });
     if (sized.kind === 'skip') return sized.result;
     const { plan } = sized, selected = reflections.length, submitted = reflections.slice(0, plan.n);
+    const sliceSkip = insufficientOriginsSkip(submitted, config, ' in cycle slice');
+    if (sliceSkip) return sliceSkip;
 
     const queue = new MinionQueue(engine);
     // #2050: children drain inline on BOTH engines (see runSubagentsInline),
@@ -592,6 +596,24 @@ async function loadPatternsConfig(engine: BrainEngine): Promise<PatternsConfig> 
  *  `dream.synthesize.last_completion_ts`; `dream.` is already a known prefix. */
 const LAST_EVIDENCE_KEY = 'dream.patterns.last_evidence_ts';
 
+/**
+ * #11068: Identify which conversation/transcript produced a reflection page so
+ * multiple reflections synthesized from one transcript count once toward
+ * `dream.patterns.min_evidence`. Prefers stored `frontmatter.raw_source`
+ * provenance; falls back to the trailing 6-hex transcript hash suffix
+ * (`-<hash6>` or `-<hash6>-c<idx>`), else treats the slug as its own origin.
+ */
+export function reflectionOrigin(reflection: Pick<ReflectionRef, 'slug' | 'rawSource'>): string {
+  const raw = reflection.rawSource?.trim();
+  if (raw) return `raw:${raw}`;
+  const m = /-([0-9a-f]{6})(?:-c\d+)?$/.exec(reflection.slug);
+  return m ? `hash:${m[1]}` : `slug:${reflection.slug}`;
+}
+
+export function distinctOrigins(reflections: ReadonlyArray<Pick<ReflectionRef, 'slug' | 'rawSource'>>): number {
+  return new Set(reflections.map(reflectionOrigin)).size;
+}
+
 export interface ReflectionRef {
   slug: string;
   title: string;
@@ -599,6 +621,8 @@ export interface ReflectionRef {
   updatedAt: Date;
   /** #4618: the seat the reflection was synthesized from, when stamped. */
   seat: string | null;
+  /** #11068: stored transcript provenance (`frontmatter.raw_source`); never part of the submission key. */
+  rawSource?: string | null;
   /** #5575: the reflection page's stored tier; never part of the submission key. */
   taint?: TaintInput;
 }
@@ -625,9 +649,9 @@ async function gatherReflections(
   // Reflections live under the configured source slug prefix (bound as a
   // parameter; see PatternsConfig.sourceSlugPrefix / dream.patterns.source_slug_prefix).
   const rows = await engine.executeRaw<{
-    id: number | string; slug: string; title: string | null; compiled_truth: string | null; updated_at: string | Date; seat: string | null; trust_tier: string | null;
+    id: number | string; slug: string; title: string | null; compiled_truth: string | null; updated_at: string | Date; seat: string | null; raw_source: string | null; trust_tier: string | null;
   }>(
-    `SELECT id, slug, title, ${boundedBodyPrefixSql('pages')} AS compiled_truth, updated_at, frontmatter->>'seat' AS seat, trust_tier
+    `SELECT id, slug, title, ${boundedBodyPrefixSql('pages')} AS compiled_truth, updated_at, frontmatter->>'seat' AS seat, frontmatter->>'raw_source' AS raw_source, trust_tier
        FROM pages
       WHERE slug LIKE $2
         AND source_id = $3 AND deleted_at IS NULL AND COALESCE(frontmatter->>'visibility','') <> 'private'
@@ -648,6 +672,7 @@ async function gatherReflections(
     // reflection containing emoji cannot abort the entire patterns phase.
     excerpt: truncateUtf8(publicBody(r.compiled_truth ?? ''), 600),
     seat: r.seat ?? null,
+    rawSource: r.raw_source ?? null,
     taint: { table: 'pages', id: Number(r.id), tier: storedTrustTier(r.trust_tier) },
   }));
 }
@@ -668,7 +693,7 @@ function buildPatternsPrompt(
   return `You are surfacing recurring themes across the user's recent reflections.
 
 OUTPUT POLICY
-- Only name a pattern if it appears in at least ${minEvidence} DISTINCT reflections.
+- Only name a pattern if it recurs across at least ${minEvidence} DISTINCT origin conversations (multiple reflections synthesized from the same transcript share an origin and count as one piece of evidence).
 - Each pattern page MUST cite the reflections that constitute its evidence (use [[${sourceSlugPrefix}/...]] wikilinks).
 - Use \`search\` to check whether a similar pattern page already exists. If no, create a new one.
 - If one exists, keep its slug. Skip it when its cited evidence already covers the pattern. Otherwise read it with \`get_page\` and write the merged page back with \`put_page\`, passing the \`revision\` get_page returned as \`expected_revision\` (a \`put_page\` without it is refused \`revision_required\`). When the read comes back summarized (\`read_budget_exhausted\`), do not rewrite the page: append the new evidence with \`add_timeline_entry\` or skip it.

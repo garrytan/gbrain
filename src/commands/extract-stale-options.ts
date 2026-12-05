@@ -53,6 +53,20 @@ export function parseStaleSourceArgs(args: readonly string[]): StaleSourceSelect
   return selection;
 }
 
+/** #10993: parse and validate `--limit N` / `--limit=N` for `gbrain extract --stale`. */
+export function parseStaleLimitArg(args: readonly string[]): number | undefined {
+  const idx = args.findIndex(arg => arg === '--limit' || arg.startsWith('--limit='));
+  if (idx < 0) return undefined;
+  const raw = args[idx]!.startsWith('--limit=') ? args[idx]!.slice('--limit='.length) : args[idx + 1];
+  if (!raw || !/^[1-9][0-9]*$/.test(raw) || !Number.isSafeInteger(Number(raw))) {
+    throw invalid(
+      `--limit requires a positive whole number of pages (got ${raw ?? 'nothing'}).`,
+      'Pass a positive integer to --limit, e.g. gbrain extract --stale --limit 10.',
+    );
+  }
+  return Number(raw);
+}
+
 /** Engine half: `--source db` is ambiguous when a registered source has that id. */
 export async function assertStaleSourceModeUnambiguous(engine: Pick<BrainEngine, 'executeRaw'>, args: readonly string[]): Promise<void> {
   if (parseStaleSourceArgs(args).mode !== 'db') return;

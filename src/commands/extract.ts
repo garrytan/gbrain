@@ -107,7 +107,7 @@ import { plannerStatsForLinkDrain } from '../core/planner-stats.ts';
 import { isSegmentedPage, withoutBody } from '../core/page-body/page-shape.ts';
 import { extractSegmentedPageLinks } from '../core/page-body/segment-links.ts';
 import { STALE_TIME_BUDGET_MS, formatStaleCounts, staleExtractionCounts } from '../core/extraction-lag.ts';
-import { assertStaleSourceModeUnambiguous } from './extract-stale-options.ts';
+import { assertStaleSourceModeUnambiguous, parseStaleLimitArg } from './extract-stale-options.ts';
 import { withoutGuestSources } from '../core/guests/derived.ts';
 
 // Batch size for addLinksBatch / addTimelineEntriesBatch.
@@ -877,7 +877,7 @@ Extraction:
 
 Incremental sweep:
 ${ATTENDANCE_REPAIR_HELP}
-  gbrain extract --stale [--source-id <id>] [--include-frontmatter]
+  gbrain extract --stale [--source-id <id>] [--limit N] [--include-frontmatter]
                          [--catch-up] [--retry-held] [--dry-run] [--json]
       Re-extract links + timeline for stale pages, then the mention pass (entity
       aliases and title subjects; link_source='mentions'; off: gbrain config set
@@ -971,6 +971,7 @@ export async function runExtract(engine: BrainEngine, args: string[], authority?
     const sidIdx = args.indexOf('--source-id');
     const staleSourceId = (sidIdx >= 0 && sidIdx + 1 < args.length) ? args[sidIdx + 1] : undefined;
     await extractStaleFromDB(engine, {
+      maxPages: parseStaleLimitArg(args),
       dryRun: args.includes('--dry-run'),
       jsonMode: args.includes('--json'),
       // Flag present → true; absent → the configured knob, so the stale sweep
@@ -2161,10 +2162,12 @@ export async function extractStaleFromDB(
   const totalStale = await engine.countStalePagesForExtraction({ sourceId: sourceIdFilter, versionTs, wantedProducers });
   if (dryRun) {
     const m = await previewMentionPass(engine, sourceIdFilter), counts = opts.quiet ? null : await staleExtractionCounts(engine, sourceIdFilter);
+    const limitFields = opts.maxPages !== undefined ? { limit: opts.maxPages, selected_stale_pages: Math.min(totalStale, opts.maxPages), selected_mention_due_pages: Math.min(m.due, Math.max(0, opts.maxPages - totalStale)) } : {};
     if (jsonMode && !opts.quiet) {
-      process.stdout.write(JSON.stringify({ action: 'extract_stale_dry_run', stale_pages: totalStale, mention_due_pages: m.due, mention_last_pass_at: m.last_pass_at, ...counts }) + '\n');
+      process.stdout.write(JSON.stringify({ action: 'extract_stale_dry_run', stale_pages: totalStale, ...limitFields, mention_due_pages: m.due, mention_last_pass_at: m.last_pass_at, ...counts }) + '\n');
     } else {
-      log(`(dry run) ${totalStale} page(s) need link/timeline extraction; ${m.due} page(s) need a mention pass (last pass: ${m.last_pass_at ?? 'never'}). Run without --dry-run to extract.${counts ? `\n${formatStaleCounts(counts)}` : ''}`);
+      const limitNote = opts.maxPages !== undefined ? ` (${limitFields.selected_stale_pages} selected by --limit ${opts.maxPages})` : '';
+      log(`(dry run) ${totalStale} page(s) need link/timeline extraction${limitNote}; ${m.due} page(s) need a mention pass (last pass: ${m.last_pass_at ?? 'never'}). Run without --dry-run to extract.${counts ? `\n${formatStaleCounts(counts)}` : ''}`);
     }
     return { linksCreated: 0, timelineCreated: 0, pagesProcessed: 0, staleRemaining: totalStale + m.due };
   }
@@ -2344,7 +2347,8 @@ export async function extractStaleFromDB(
 
   progress.finish();
   if (packUnavailable) throw new Error('Cannot extract links: active schema pack is unavailable.');
-  const mentions: MentionPassResult = opts.mentions === false ? { pages: 0, created: 0, removed: 0, skipped: 0, aliasPages: 0, remaining: 0, state: 'disabled' } : await runMentionPass(engine, { sourceId: sourceIdFilter, ...(catchUp ? {} : { deadline: opts.signal?.aborted ? 0 : startMs + timeBudgetMs }) });
+  const mentionBudget = opts.maxPages !== undefined && !opts.slugs?.length ? Math.max(0, opts.maxPages - attempted) : undefined;
+  const mentions: MentionPassResult = opts.mentions === false ? { pages: 0, created: 0, removed: 0, skipped: 0, aliasPages: 0, remaining: 0, state: 'disabled' } : await runMentionPass(engine, { sourceId: sourceIdFilter, ...(mentionBudget === undefined ? {} : { maxPages: mentionBudget }), ...(catchUp ? {} : { deadline: opts.signal?.aborted ? 0 : startMs + timeBudgetMs }) });
   const staleRemaining = await engine.countStalePagesForExtraction({ sourceId: sourceIdFilter, versionTs, wantedProducers }) + mentions.remaining;
   const counts = opts.quiet ? null : await staleExtractionCounts(engine, sourceIdFilter);
 

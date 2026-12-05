@@ -221,7 +221,6 @@ src/commands/doctor/checks/knowledge-health.ts#runFactsExtraction	capability_ref
 src/commands/doctor/checks/knowledge-health.ts#runFactsExtraction	promise_catch_empty	1
 src/commands/doctor/checks/knowledge-health.ts#runSalience	capability_refusal_swallowed	1
 src/commands/doctor/checks/legacy-job-authority.ts#runLegacyJobAuthority	promise_catch_empty	1
-src/commands/doctor/checks/local-audits.ts#runDefaultSourcePath	capability_refusal_swallowed	1
 src/commands/doctor/checks/local-audits.ts#runDefaultSourcePath	catch_empty	1
 src/commands/doctor/checks/local-audits.ts#runExtractionBacklogs	capability_refusal_swallowed	1
 src/commands/doctor/checks/local-audits.ts#runExtractionBacklogs	catch_empty	9	includes audit health-5: progressive_batch_audit_health answers ok "Skipped"; the other catches here are not named in the audit
@@ -333,7 +332,7 @@ src/commands/doctor/last-known.ts#writeLastKnown	catch_empty	1
 src/commands/doctor/registry.ts#readEntryBudget	promise_catch_empty	1
 src/commands/doctor/remediate.ts#pendingMigrationsNotice	catch_empty	1
 src/commands/doctor/remediate.ts#pendingMigrationsNotice	promise_catch_empty	1
-src/commands/doctor/report-remote.ts#doctorReportRemote	capability_refusal_swallowed	2
+src/commands/doctor/report-remote.ts#doctorReportRemote	capability_refusal_swallowed	1
 src/commands/doctor/report-remote.ts#doctorReportRemote	catch_empty	3
 src/commands/doctor/schema-pack-checks.ts#checkSchemaPackActive	catch_empty	1
 src/commands/doctor/schema-pack-checks.ts#checkSchemaPackConsistency	capability_refusal_swallowed	1

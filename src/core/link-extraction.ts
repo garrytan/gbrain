@@ -278,7 +278,7 @@ const QUALIFIED_WIKILINK_RE = new RegExp(
  *
  * Adapted from PR #1233 (rayers).
  */
-const WIKILINK_GENERIC_RE = /\[\[([^|\]#\n[]+?)(?:#[^|\]]*?)?(?:\|([^\]]+?))?\]\]/g;
+const WIKILINK_GENERIC_RE = /\[\[([^|\]#\n[]+?)(?:#[^|\]\n]*?)?(?:\|([^\]\n]+?))?\]\]/g;
 
 /**
  * Issue #972 (codex [P2]): a markdown link whose LABEL contains a wikilink,
@@ -559,7 +559,7 @@ export function entityRefPasses(content: string): EntityRef[][] {
  * so stripping the trailing run is lossless. Applied to passes 2a/2b/2c.
  */
 function stripEscapedPipeTail(slug: string): string {
-  return slug.replace(/\\+$/, '');
+  return slug.replace(/\\+$/, '').trim();
 }
 
 /**
@@ -1160,7 +1160,7 @@ export function extractMarkdownLinks(content: string, positions = false): { name
     const rawPath = match[1].trim();
     if (rawPath.includes('://')) continue;
     const hashIdx = rawPath.indexOf('#');
-    const pagePath = hashIdx >= 0 ? rawPath.slice(0, hashIdx) : rawPath;
+    const pagePath = stripEscapedPipeTail(hashIdx >= 0 ? rawPath.slice(0, hashIdx) : rawPath);
     if (!pagePath) continue;
     const relTarget = pagePath.endsWith('.md') ? pagePath : pagePath + '.md';
     const pipeIdx = match[0].indexOf('|');
@@ -1973,7 +1973,7 @@ export function unwrapWikilink(value: string): string {
   if (!match) return value;
   // Take the link target: drop |alias, then #heading / ^block suffixes.
   const target = match[1].split('|')[0].split('#')[0].split('^')[0];
-  return target.trim();
+  return stripEscapedPipeTail(target.trim());
 }
 
 export interface UnresolvedFrontmatterRef {

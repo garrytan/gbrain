@@ -43,11 +43,18 @@ export async function maybeDelegateExtractStale(hostConfig: GBrainConfig | null,
       } else if (arg === '--source' || arg === '--source=db') {
         if (arg === '--source') i++;
         params.source_mode = selection.mode;
+      } else if (arg === '--limit' || arg.startsWith('--limit=')) {
+        const raw = arg === '--limit' ? args[++i] : arg.slice('--limit='.length);
+        if (!raw || !/^[1-9][0-9]*$/.test(raw) || !Number.isSafeInteger(Number(raw))) {
+          throw invalid(`--limit requires a positive whole number of pages (got ${raw ?? 'nothing'}).`,
+            'Pass a positive integer to --limit, e.g. gbrain extract --stale --limit 10.');
+        }
+        params.limit = Number(raw);
       } else if (arg === '--catch-up') params.catch_up = true;
       else if (arg === '--retry-held') params.retry_held = true;
       else if (!['--stale', '--json', '--include-frontmatter', 'all'].includes(arg)) {
         throw invalid(`Unsupported owner-delegated extract --stale option: ${arg.split('=')[0]}.`,
-          `Remove ${arg.split('=')[0]}; while the running serve holds the brain, extract --stale accepts --source-id, --dry-run, --json, --include-frontmatter, --catch-up and --retry-held. Stop the serve to use other extract options.`);
+          `Remove ${arg.split('=')[0]}; while the running serve holds the brain, extract --stale accepts --source-id, --limit, --dry-run, --json, --include-frontmatter, --catch-up and --retry-held. Stop the serve to use other extract options.`);
       }
     }
     const delegated = await maybeDelegateLocalAdministration('writer_extract_stale', params, config, { timeoutMs: 86_400_000 });
