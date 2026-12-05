@@ -30,7 +30,7 @@ Code: `rust/crates/gbrain-store/src/link_queries.rs`, the napi methods in
 | `listJunkEntityHubs({ edgeThreshold, maxChunks, limit })` | served |
 | `countEntityPages(filter, { sourceId?, excludeQuarantined? })` | served |
 | `entityGraphCoverage(filter)` | served |
-| `entityFeatureCoverage(filter, feature, { samplePercent? })` | served; a `samplePercent` refuses |
+| `entityFeatureCoverage(filter, feature, { samplePercent? })` | served; a `samplePercent` of 100 reads every page, a lower one refuses |
 | `countDatedMeetingPages()` | served |
 | `countForeignEdges(slug, sourceId, direction)` | served |
 | `listLivePageSummaries(scope?)` | served |
@@ -40,7 +40,7 @@ Code: `rust/crates/gbrain-store/src/link_queries.rs`, the napi methods in
 | `listPagesTitledIn(queryLower, scope)` | served |
 | `probePageTypes(sets, scope)` | served |
 | `readLongPageSizes(ids, scope, { includeTimeline })` | served |
-| `wordLexemes(words)` | served under the English text search configuration |
+| `wordLexemes(words, config?)` | served under the `english` and `german` text search configurations (`keyword/stem_german.rs`) |
 | `readLinkContextMatches(asks)` | served |
 | `readLinkContextOriginPages(ids)` | served |
 
@@ -69,7 +69,7 @@ Code: `rust/crates/gbrain-store/src/link_queries.rs`, the napi methods in
   `int[]`); ids below 1 are dropped.
 - A `relationalFanout` depth or limit, or a `relationalChainHop` `neighborCap`, that is not an integer after the clamp.
 - A `listJunkEntityHubs` threshold, chunk cap or limit that is not a safe integer, or a negative limit.
-- `wordLexemes` under any text search configuration other than English: the store has only the English stemmer.
+- `wordLexemes` under a text search configuration other than `english` or `german`: the store has no Snowball port for it.
 
 ## Keys
 
@@ -163,8 +163,9 @@ alone unless the statement also applies `pageReadFilter(.., live)`.
   fixtures (`tools/gbrain/test/`) or the person template. `withTimeline` counts pages with a timeline row.
 - `entityFeatureCoverage`: `{ sampleSize, matched }` over live, unquarantined entity pages in every source: the page
   count, and how many are the target of a link (`links`) or have a timeline row (`timeline`). PGLite and Postgres take
-  an optional `TABLESAMPLE BERNOULLI` percent; the store reads every page, so a `samplePercent` refuses with
-  `engine_capability_missing`.
+  an optional `TABLESAMPLE BERNOULLI` percent. The store reads every page: a `samplePercent` of 100 draws every row,
+  so it is served as the whole population; a lower one is a random draw and refuses with `engine_capability_missing`
+  (doctor and onboard sample only on Postgres). A percent outside (0, 100] fails with the SQL engines' message.
 - `countDatedMeetingPages`: live pages of type `meeting` with an effective date.
 - `countForeignEdges`: links of one page, whose other end is in another source; `in`, `out` or `both` (each link once).
 - `listLivePageSummaries`: `{ slug, type, quarantined }` for pages that are not soft-deleted and pass
@@ -176,7 +177,8 @@ alone unless the statement also applies `pageReadFilter(.., live)`.
   there is no relationship row. The shim turns the two timestamps into `Date`, as Postgres returns them.
 - `listLinkEndpointPages`: the live pages of `sourceId` named in `slugs` (by slug), then, for slugs in
   `crossSourceSlugs` or with no row in `sourceId`, the live pages of other sources (source order, then slug). The SQL
-  leaves the row order to the plan.
+  leaves the row order to the plan. Each row of `sourceId` carries `updated_at_iso` (the page's UTC update time, microseconds,
+  as `to_char` projects it); a row of another source carries `null` (automatic link preparation's `originUpdatedAtIso`).
 - `listPagesTitledIn`: pages whose lowercased title (three characters or more) occurs in `queryLower` and that pass
   `pageReadFilter(.., scope, live)`, by source then slug in byte order, at most 50.
 - `probePageTypes`: search's type-filter probe (engine-sql/cli-reads-ops.ts). `present[i]` is whether a page that
@@ -203,8 +205,9 @@ alone unless the statement also applies `pageReadFilter(.., live)`.
 ## Known differences
 
 - Link temporal state is served by the link_temporal family ([link_temporal.md](link_temporal.md)): a derived-link
-  publication takes `snapshot`, `lineGrammar`, `wanted` and `temporalBody`, then runs the temporal and wanted steps as
-  separate store calls after the link write (not one transaction). `semanticsPrimed` is ignored.
+  publication takes `snapshot`, `lineGrammar`, `wanted` and `temporalBody`. The link write, wanted rows, temporal
+  evidence and relationship state share one transaction, including every origin in a batch. Relation semantics are
+  primed before publication unless `semanticsPrimed` is true for every item.
 - `lockPageKeys` is not needed: the store's write transaction is serial.
 - `PageSourceMissingError` and the `REVISION_BACKFILL_PENDING` path do not occur: every store page has a source and a
   revision.

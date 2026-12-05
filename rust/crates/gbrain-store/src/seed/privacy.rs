@@ -4,7 +4,7 @@
 use super::decode::Row;
 use super::{
     Column::{Kept, Unmapped},
-    Losses, Outcome, Relation, raise_counter, require_source,
+    Losses, Outcome, Relation, raise_counter, require_page, require_source,
 };
 use crate::error::Result;
 use crate::kv::KvWrite;
@@ -16,6 +16,9 @@ pub(super) const RELATIONS: &[(&str, &Relation)] = &[
     ("fact_withdrawals", &FACT_WITHDRAWALS),
     ("page_purges", &PAGE_PURGES),
     ("oauth_clients", &OAUTH_CLIENTS),
+    ("guest_sources", &GUEST_SOURCES),
+    ("guest_marks", &GUEST_MARKS),
+    ("guest_promotions", &GUEST_PROMOTIONS),
 ];
 
 /// Maps the family's "newly stored" answer to the row's outcome.
@@ -232,3 +235,105 @@ fn import_oauth_client(tx: &mut dyn KvWrite, row: &Row, _: &mut Losses) -> Resul
 
 #[cfg(test)]
 mod tests;
+
+// ---- guest_sources -------------------------------------------------------------------------
+
+static GUEST_SOURCES: Relation = Relation {
+    key: &["source_id"],
+    columns: &[
+        ("source_id", Kept),
+        ("writers", Kept),
+        ("trust_ceiling", Kept),
+        ("created_at", Unmapped(None)),
+    ],
+    import: import_guest_source,
+};
+
+/// A guest source's record (guest_sources.rs), its writers in the primary's order. Imported after the pages, so the
+/// trust stamp's guest rules never refuse the seed's own page rows. The row's time is not kept.
+fn import_guest_source(tx: &mut dyn KvWrite, row: &Row, _: &mut Losses) -> Result<Outcome> {
+    let source = row.req("source_id")?;
+    require_source(&*tx, &source)?;
+    let writers = row.text_array("writers")?.unwrap_or_default();
+    let ceiling = row.req("trust_ceiling")?;
+    Ok(stored(crate::guest_sources::seed_row(
+        tx, &source, writers, ceiling,
+    )?))
+}
+
+// ---- guest_marks ---------------------------------------------------------------------------
+
+static GUEST_MARKS: Relation = Relation {
+    key: &["page_id"],
+    columns: &[
+        ("page_id", Kept),
+        ("source_id", Kept),
+        ("slug_at_write", Kept),
+        ("audience_member", Kept),
+        ("group_slug", Kept),
+        ("sender_label", Kept),
+        ("saved_at", Kept),
+        ("writer_kind", Kept),
+        ("writer_id", Kept),
+        ("request_id", Kept),
+        ("created_at", Kept),
+    ],
+    import: import_guest_mark,
+};
+
+/// A guest note's mark (guest_marks.rs), keyed by its page, which the seed imported before it.
+fn import_guest_mark(tx: &mut dyn KvWrite, row: &Row, _: &mut Losses) -> Result<Outcome> {
+    let page_id = row.req_id("page_id")?;
+    require_page(&*tx, page_id)?;
+    let mark = crate::guest_marks::MarkRecord {
+        source_id: row.req("source_id")?,
+        slug_at_write: row.req("slug_at_write")?,
+        audience_member: row.req("audience_member")?,
+        group_slug: row.req("group_slug")?,
+        sender_label: row.req("sender_label")?,
+        saved_at_us: row.req_ts("saved_at")?,
+        writer_kind: row.req("writer_kind")?,
+        writer_id: row.req("writer_id")?,
+        request_id: row.value("request_id").map(str::to_owned),
+        created_at_us: row.req_ts("created_at")?,
+    };
+    Ok(stored(crate::guest_marks::seed_mark(tx, page_id, mark)?))
+}
+
+// ---- guest_promotions ----------------------------------------------------------------------
+
+static GUEST_PROMOTIONS: Relation = Relation {
+    key: &["id"],
+    columns: &[
+        ("id", Kept),
+        ("guest_page_id", Kept),
+        ("target_source_id", Kept),
+        ("target_slug", Kept),
+        ("promoted_by_kind", Kept),
+        ("promoted_by_id", Kept),
+        ("promoted_at", Kept),
+        ("request_id", Kept),
+    ],
+    import: import_guest_promotion,
+};
+
+/// The owner's promotion of a guest note (guest_promotions.rs), keyed by its guest page, which the seed imported before
+/// it. The id counter is raised past the row's id, so a later link never reuses it.
+fn import_guest_promotion(tx: &mut dyn KvWrite, row: &Row, _: &mut Losses) -> Result<Outcome> {
+    let id = row.req_id("id")?;
+    let page_id = row.req_id("guest_page_id")?;
+    require_page(&*tx, page_id)?;
+    raise_counter(tx, crate::guest_promotions::NEXT_GUEST_PROMOTION_ID, id)?;
+    let promotion = crate::guest_promotions::PromotionRecord {
+        id,
+        promoted_by_kind: row.req("promoted_by_kind")?,
+        promoted_by_id: row.req("promoted_by_id")?,
+        promoted_at_us: row.req_ts("promoted_at")?,
+        request_id: row.value("request_id").map(str::to_owned),
+        holder_unproven: false,
+    };
+    let (source, slug) = (row.req("target_source_id")?, row.req("target_slug")?);
+    Ok(stored(crate::guest_promotions::seed_promotion(
+        tx, page_id, &source, &slug, promotion,
+    )?))
+}

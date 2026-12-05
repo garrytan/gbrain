@@ -55,6 +55,75 @@ impl Brain {
         })
     }
 
+    /// `renameSource(id, name)`: sets the display name; whether the source exists.
+    #[napi]
+    pub fn rename_source<'env>(
+        &self,
+        env: &'env Env,
+        id: String,
+        name: String,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| s.rename_source(&id, &name))
+    }
+
+    /// `readLiveSlugAliases(sourceId, targets)`: `{ alias_slug, canonical_slug }[]`.
+    #[napi]
+    pub fn read_live_slug_aliases<'env>(
+        &self,
+        env: &'env Env,
+        source_id: String,
+        targets: Vec<String>,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| s.read_live_slug_aliases(&source_id, &targets))
+    }
+
+    /// `readSourceSlugProbe(sourceId, afterId)`: `{ count, hash, maxId, added, addedHash }`.
+    #[napi]
+    pub fn read_source_slug_probe<'env>(
+        &self,
+        env: &'env Env,
+        source_id: String,
+        after_id: f64,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            if !(after_id.is_finite() && after_id >= 0.0 && after_id.fract() == 0.0) {
+                return Err(gbrain_store::error::StoreError::invalid(format!(
+                    "readSourceSlugProbe afterId must be a non-negative integer, got {after_id}"
+                )));
+            }
+            s.read_source_slug_probe(&source_id, after_id as u64)
+        })
+    }
+
+    /// `readStoredSlugSpellings(key, sourceId, sourceIds, after)`: up to 200 stored slugs, in byte order.
+    #[napi]
+    pub fn read_stored_slug_spellings<'env>(
+        &self,
+        env: &'env Env,
+        key: String,
+        source_id: Option<String>,
+        source_ids: Option<Vec<String>>,
+        after: String,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            s.read_stored_slug_spellings(&key, source_id.as_deref(), source_ids.as_deref(), &after)
+        })
+    }
+
+    /// `readFederationExposedPages(sourceId, hidePrivate, honorAliases)`: `{ slug, member, total }[]`.
+    #[napi]
+    pub fn read_federation_exposed_pages<'env>(
+        &self,
+        env: &'env Env,
+        source_id: String,
+        hide_private: bool,
+        honor_aliases: bool,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            s.read_federation_exposed_pages(&source_id, hide_private, honor_aliases)
+        })
+    }
+
     /// `markSourceSynced(id, { incarnation? }?)`: whether a source was stamped.
     #[napi]
     pub fn mark_source_synced<'env>(
@@ -145,6 +214,41 @@ impl Brain {
         id: String,
     ) -> napi::Result<Object<'env>> {
         self.run(env, move |s| s.get_source_strictness(&id))
+    }
+
+    /// `listImportOriginDirs(excludeSourceId)`: `{ source_id, dir_uri, local_path }[]`, by source then directory.
+    #[napi]
+    pub fn list_import_origin_dirs<'env>(
+        &self,
+        env: &'env Env,
+        exclude_source_id: String,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| s.list_import_origin_dirs(&exclude_source_id))
+    }
+
+    /// `sampleImportedDirSlugs(sourceId, dirUris)`: `{ total, slug }[]`, up to five slugs in byte order.
+    #[napi]
+    pub fn sample_imported_dir_slugs<'env>(
+        &self,
+        env: &'env Env,
+        source_id: String,
+        dir_uris: Vec<String>,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            s.sample_imported_dir_slugs(&source_id, &dir_uris)
+        })
+    }
+
+    /// `sampleDefaultHashTwinSlugs(targetSourceId)`: `{ total, slug }[]`, up to five slugs in byte order.
+    #[napi]
+    pub fn sample_default_hash_twin_slugs<'env>(
+        &self,
+        env: &'env Env,
+        target_source_id: String,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            s.sample_default_hash_twin_slugs(&target_source_id)
+        })
     }
 
     /// `archiveSource(id, ttlHours)`: `{ id, name, archived_at, archive_expires_at }` of the

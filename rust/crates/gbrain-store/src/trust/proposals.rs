@@ -115,10 +115,8 @@ pub(crate) struct ProposalRecord {
     pub(crate) target_id: i64,
     pub(crate) related_table: Option<String>,
     pub(crate) related_id: Option<i64>,
-    #[serde(deserialize_with = "crate::jsonb::de_value")]
-    pub(crate) before_state: Value,
-    #[serde(deserialize_with = "crate::jsonb::de_value")]
-    pub(crate) after_state: Value,
+    pub(crate) before_state: crate::jsonb_exact::Exact<Value>,
+    pub(crate) after_state: crate::jsonb_exact::Exact<Value>,
     pub(crate) proposer: String,
     pub(crate) status: String,
     pub(crate) decided_at_us: Option<i64>,
@@ -660,8 +658,8 @@ impl Store {
                 target_id: input.target.id,
                 related_table: input.related.as_ref().map(|r| r.table.clone()),
                 related_id: input.related.as_ref().map(|r| r.id),
-                before_state: input.before.clone(),
-                after_state: after.clone(),
+                before_state: input.before.clone().into(),
+                after_state: after.clone().into(),
                 proposer: input.proposer.clone(),
                 status: "pending".into(),
                 decided_at_us: None,
@@ -787,7 +785,7 @@ impl Store {
             if let Some(mut p) = read_record(tx, id)?
                 && p.status == "pending"
             {
-                p.after_state = after.clone();
+                p.after_state = after.clone().into();
                 p.updated_at_us = now;
                 put_record(tx, &p)?;
             }
@@ -849,7 +847,7 @@ impl Store {
             p.status = to.to_string();
             p.updated_at_us = now;
             if let Some(after) = after {
-                p.after_state = after.clone();
+                p.after_state = after.clone().into();
             }
             if DECIDED.contains(&to) {
                 p.decided_at_us = Some(now);
@@ -878,8 +876,8 @@ pub(crate) fn probe_proposals(read: &dyn KvRead, f: EachRow) -> Result<()> {
                     "related_table",
                     ProbeCell::opt_text(p.related_table.as_deref()),
                 ),
-                ("before_state", ProbeCell::jsonb(&p.before_state)),
-                ("after_state", ProbeCell::jsonb(&p.after_state)),
+                ("before_state", ProbeCell::exact(&p.before_state)),
+                ("after_state", ProbeCell::exact(&p.after_state)),
                 ("proposer", ProbeCell::text(&p.proposer)),
                 ("proposer_principal_kind", ProbeCell::Null),
                 ("proposer_principal_id", ProbeCell::Null),

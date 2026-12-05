@@ -30,8 +30,8 @@ const DAY_US: i64 = 24 * HOUR_US;
 /// `timestamptz` starts at 4713 BC; a window that reaches before it (or past the end) is
 /// Postgres's "timestamp out of range".
 const MIN_TIMESTAMP_US: i64 = -210_866_803_200_000_000;
-/// `timestamptz` ends at 294276 AD, about this many microseconds after the epoch.
-const MAX_TIMESTAMP_US: i64 = 9_223_371_331_200_000_000;
+/// `timestamptz` ends at 294276 AD, after the store's i64 microseconds end, so the store's own end is the bound.
+const MAX_TIMESTAMP_US: i64 = i64::MAX;
 /// Spend rows outlive receipts: they are pruned no sooner than this many days.
 const MIN_SPEND_RETENTION_DAYS: i64 = 31;
 /// The outcomes a replay reads back.
@@ -268,15 +268,6 @@ fn whole(value: f64, member: &str, what: &str) -> Result<i64> {
     Ok(value as i64)
 }
 
-/// Whether a whole-hour receipt window holds nothing: zero or fewer hours name no time, so the
-/// read answers empty before it reads the clock or a row (`windowHoldsNothing` in
-/// src/core/engine-sql/decide-store.ts). A receipt stamped in the read's own clock tick would
-/// otherwise be inside `created_at >= now - 0`. Called after the hours and the text arguments are
-/// checked, so a fraction, a window outside `int4` or a NUL byte is still refused.
-fn holds_nothing(hours: i64) -> bool {
-    hours <= 0
-}
-
 /// `now() - (n * interval)`, or the refusal for a time before the first `timestamptz`.
 fn ago(now: i64, n: i64, unit_us: i64, member: &str) -> Result<i64> {
     let at = i128::from(now) - i128::from(n) * i128::from(unit_us);
@@ -409,9 +400,6 @@ impl Store {
         if let Some(slot) = slot {
             no_nul(MEMBER, &[("slot", slot)])?;
         }
-        if holds_nothing(hours) {
-            return Ok(Value::Array(Vec::new()));
-        }
         let since = ago(self.env.now_micros(), hours, HOUR_US, MEMBER)?;
         let read = self.read()?;
         type Key = (String, String, String, bool, String);
@@ -468,9 +456,6 @@ impl Store {
     pub fn decide_slot_usage(&self, since_hours: f64) -> Result<Value> {
         const MEMBER: &str = "decideSlotUsage";
         let hours = whole(since_hours, MEMBER, "sinceHours")?;
-        if holds_nothing(hours) {
-            return Ok(Value::Array(Vec::new()));
-        }
         let since = ago(self.env.now_micros(), hours, HOUR_US, MEMBER)?;
         let read = self.read()?;
         #[derive(Default)]
@@ -515,9 +500,6 @@ impl Store {
     pub fn decide_conflict_no_entity_counts(&self, since_hours: f64) -> Result<Value> {
         const MEMBER: &str = "decideConflictNoEntityCounts";
         let hours = whole(since_hours, MEMBER, "sinceHours")?;
-        if holds_nothing(hours) {
-            return Ok(json!({ "receipts": 0, "skipped": 0 }));
-        }
         let since = ago(self.env.now_micros(), hours, HOUR_US, MEMBER)?;
         let read = self.read()?;
         let (mut receipts, mut skipped) = (0_i64, 0_i64);
@@ -540,9 +522,6 @@ impl Store {
         const MEMBER: &str = "listDecideReplayReceipts";
         let hours = whole(since_hours, MEMBER, "sinceHours")?;
         no_nul(MEMBER, &[("slot", slot)])?;
-        if holds_nothing(hours) {
-            return Ok(Value::Array(Vec::new()));
-        }
         let since = ago(self.env.now_micros(), hours, HOUR_US, MEMBER)?;
         let read = self.read()?;
         let mut rows: Vec<ReceiptRecord> = receipts_since(&*read, since)?
@@ -577,9 +556,6 @@ impl Store {
     pub fn list_decide_resolved_models(&self, since_hours: f64) -> Result<Value> {
         const MEMBER: &str = "listDecideResolvedModels";
         let hours = whole(since_hours, MEMBER, "sinceHours")?;
-        if holds_nothing(hours) {
-            return Ok(Value::Array(Vec::new()));
-        }
         let since = ago(self.env.now_micros(), hours, HOUR_US, MEMBER)?;
         let read = self.read()?;
         let mut groups: BTreeMap<(String, String, String), (i64, i64)> = BTreeMap::new();
@@ -616,9 +592,6 @@ impl Store {
     pub fn list_decide_mixed_model_decisions(&self, since_hours: f64) -> Result<Value> {
         const MEMBER: &str = "listDecideMixedModelDecisions";
         let hours = whole(since_hours, MEMBER, "sinceHours")?;
-        if holds_nothing(hours) {
-            return Ok(Value::Array(Vec::new()));
-        }
         let since = ago(self.env.now_micros(), hours, HOUR_US, MEMBER)?;
         let read = self.read()?;
         let mut by_slot: BTreeMap<String, i64> = BTreeMap::new();
@@ -660,4 +633,24 @@ pub(crate) fn remove_receipt(tx: &mut dyn KvWrite, id: u64) -> Result<bool> {
     tx.delete(&time_key(record.created_at_us, id))?;
     tx.delete(&receipt_key(id))?;
     Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_window_end_is_refused_only_outside_the_store_timestamp_range() {
+        // Year 294247 is inside PostgreSQL's range and inside the store's i64 microseconds.
+        assert_eq!(
+            ago(0, -1, 9_223_371_331_200_000_001, "m").unwrap(),
+            9_223_371_331_200_000_001
+        );
+        assert_eq!(ago(0, -1, i64::MAX, "m").unwrap(), i64::MAX);
+        assert_eq!(ago(0, 2_440_588, DAY_US, "m").unwrap(), MIN_TIMESTAMP_US);
+        for (n, unit) in [(-2, i64::MAX), (2_440_589, DAY_US)] {
+            let err = ago(0, n, unit, "m").unwrap_err();
+            assert_eq!(err.message, "m: timestamp out of range");
+        }
+    }
 }

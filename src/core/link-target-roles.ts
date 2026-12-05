@@ -12,16 +12,39 @@
  * `calendar/`, `cal/`, `emails/`, ...). Every other target is allowed, so
  * pack-defined organization types keep working.
  */
-const TEMPORAL_OR_MEDIA_TYPES = new Set(['meeting', 'calendar', 'calendar-event', 'media', 'image', 'transcript']);
-const TEMPORAL_PREFIXES = ['meetings/', 'calendar/', 'cal/'];
-const DOCUMENT_TYPES = ['conversation', 'email', 'source', 'note', 'inbox'];
+const TEMPORAL_OR_MEDIA_TYPES = new Set([
+  'meeting', 'calendar', 'calendar-event', 'media', 'image', 'transcript',
+  'slack', 'slack-message', 'slack-thread',
+]);
+const TEMPORAL_PREFIXES = ['meetings/', 'calendar/', 'cal/', 'slack/'];
+const DOCUMENT_TYPES = [
+  'conversation', 'email', 'email-thread', 'source', 'source/article', 'sources/article', 'note', 'inbox',
+];
 const DOCUMENT_PREFIXES = ['conversations/', 'emails/', 'sources/', 'notes/', 'inbox/'];
 const ROLE_VERBS = new Set(['works_at', 'founded', 'invested_in', 'advises']);
 const ORG_SOURCE_TYPES = new Set(['company', 'fund', 'deal']);
+const NON_ENTITY_SUBJECT_ONLY_TYPES = [
+  'imessage', 'daily', 'weekly', 'podcast', 'podcast-episode', 'video', 'youtube-video',
+  'tweet', 'tweet-bundle', 'tweet-single', 'tweet-stub', 'tweet-thread', 'twitter-post',
+  'social-digest', 'social-digest-daily', 'social-digest-monthly', 'diary', 'trip',
+  'writing', 'article', 'blog-post', 'book', 'code', 'draft', 'essay',
+  'guide', 'memo', 'post-draft', 'ref', 'research', 'analysis', 'architecture', 'runbook',
+  'concept', 'concept-stub', 'event', 'decision', 'reflection', 'synthesis', 'atom', 'question', 'rule',
+];
+const NON_ENTITY_SUBJECT_TYPES = new Set([
+  ...TEMPORAL_OR_MEDIA_TYPES, ...DOCUMENT_TYPES, ...NON_ENTITY_SUBJECT_ONLY_TYPES,
+]);
+const NON_ENTITY_SUBJECT_PREFIXES = [...TEMPORAL_PREFIXES, ...DOCUMENT_PREFIXES, 'imessage/', 'writing/'];
 
 /** #6953: never employers. Shared with edge_contradictions' stored-edge admission; custom employer types stay allowed. */
 export const NON_EMPLOYER_TYPES: readonly string[] = [...TEMPORAL_OR_MEDIA_TYPES, 'person', ...DOCUMENT_TYPES];
 export const NON_EMPLOYER_PREFIXES: readonly string[] = [...TEMPORAL_PREFIXES, 'people/', ...DOCUMENT_PREFIXES];
+
+export function subjectTakesVerb(verb: string, pageType?: string | null, pageSlug?: string): boolean {
+  if (!ROLE_VERBS.has(verb)) return true;
+  if (pageType) return !NON_ENTITY_SUBJECT_TYPES.has(pageType);
+  return !NON_ENTITY_SUBJECT_PREFIXES.some(p => pageSlug?.startsWith(p));
+}
 
 export function targetTakesVerb(verb: string, targetSlug?: string, targetType?: string | null): boolean {
   if (!ROLE_VERBS.has(verb)) return true;
@@ -31,7 +54,8 @@ export function targetTakesVerb(verb: string, targetSlug?: string, targetType?: 
   return targetType ? !types.includes(targetType) : !prefixes.some(p => targetSlug?.startsWith(p));
 }
 
-export function edgeTakesVerb(sourceType: string | null | undefined, verb: string, targetSlug?: string, targetType?: string | null): boolean {
+export function edgeTakesVerb(sourceType: string | null | undefined, verb: string, targetSlug?: string, targetType?: string | null, sourceSlug?: string): boolean {
+  if (!subjectTakesVerb(verb, sourceType, sourceSlug ?? activePageSlug)) return false;
   if (!targetTakesVerb(verb, targetSlug, targetType)) return false;
   if (!ROLE_VERBS.has(verb)) return true;
   const isPersonTarget = targetType ? targetType === 'person' : !!targetSlug?.startsWith('people/');

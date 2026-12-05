@@ -10,6 +10,7 @@
 
 use crate::cli_reads::pg_text::jsonb_text;
 use crate::error::{Result, StoreError};
+use crate::jsonb_exact::{Exact, JsonbColumn};
 use crate::kv::{KvRead, scan_prefix};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -36,6 +37,12 @@ impl ProbeCell {
     /// A `jsonb` column: the text Postgres prints for it.
     pub(crate) fn jsonb(value: &Value) -> Self {
         ProbeCell::Text(jsonb_text(value))
+    }
+
+    /// A `jsonb` column the store keeps as an [`Exact`]: `column::text` with the digits Postgres stored (`1.50`, not the parsed
+    /// `1.5`), so a needle naming them is found.
+    pub(crate) fn exact<T: JsonbColumn>(column: &Exact<T>) -> Self {
+        ProbeCell::Text(column.pg_text())
     }
 
     pub(crate) fn opt_jsonb(value: Option<&Value>) -> Self {
@@ -345,7 +352,7 @@ mod tests {
                 mime_type: None,
                 size_bytes: None,
                 content_hash: "h".into(),
-                metadata: serde_json::json!({}),
+                metadata: serde_json::json!({}).into(),
                 created_at_us: 0,
             };
             let mut key = vec![crate::keys::RAW_FILES, 0x02];

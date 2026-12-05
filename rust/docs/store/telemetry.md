@@ -24,8 +24,22 @@ Keys: every record starts with the family tag `a` (`keys::TELEMETRY`) and the ta
   (`keys::TELEMETRY_CHAT_USAGE`, a reviewed key reservation). Key order is `created_at` order, ties by id; the id
   comes from the `next_chat_usage_id` counter.
 
-The other sub-tags of `a` (retrieval feedback, budget ledger) have no records yet. No table has a source or
-page column, so page and source deletes never touch them.
+- `a 0x0C <id BE8>` holds one volunteered-page event and `a 0x0D` the id counter
+  ([volunteer-events.md](volunteer-events.md)).
+- `a 0x0E <source> 0x00 <page id BE8> <hash> 0x00 <version BE4>` holds one chronicle ledger row, `a 0x0F <id BE8>` one judge
+  reservation and `a 0x10` the reservation id counter ([chronicle-ledger.md](chronicle-ledger.md)).
+
+Retrieval feedback holds records under `a 0x04` to `a 0x08` ([retrieval-feedback.md](retrieval-feedback.md)), and the
+budget ledger under `a 0x09` and `a 0x0A`. Page and source deletes reach several of these tables:
+
+- The chronicle ledger rows (`0x0E`) carry a source and page: a page or source delete removes them (`chronicle_state.rs`,
+  [chronicle-state.md](chronicle-state.md)).
+- The retrieval event pages and links, ratings and weights (`0x05` to `0x08`) and the volunteer log (`0x0C`) name a slug and
+  source rather than a page id. A bulk hard delete (`deletePages`, `purgeDeletedPages`) scrubs the rows naming its slugs
+  (`retrieval_feedback::scrub_purged_slugs`, `volunteer_events::scrub_purged_slugs`, called from `page_ops.rs`); the single
+  `deletePage` does not. Removing a source drops the weights and events of the source.
+- The search telemetry, request log, tally and chat usage tables have no source or page column, so page and source deletes
+  never touch them.
 
 | JS | Resolves | Mirrors |
 | --- | --- | --- |
@@ -82,3 +96,22 @@ Differences from PGLite:
 The legacy HTTP transport (`src/mcp/http-transport.ts`, `logRequest`) writes its request
 log row through `logMcpRequest`, and `lifetimeUsage` (`src/core/mcp-request-log-retention.ts`) reads through
 `readMcpLifetimeUsage`, which also absorbs the tally-table probe `rollupTablePresent` used to make.
+
+## Access read log
+
+`access_read_log` (GST-2476 gap 1) holds one row per read a non-owner member or audience made. The read-log writer
+(`src/core/access/read-log.ts`) appends rows in batches and prunes them; `gbrain access log` and `gbrain access who-read`
+(`src/commands/access-read-log.ts`) read them. The SQL is in `src/core/engine-sql/access-read-log.ts`; the store keeps the
+rows in `access_read_log.rs`, under `a 0x11 <id BE8>` with ids from `next_access_read_log_id`.
+
+| Member | Result |
+| --- | --- |
+| `insertAccessReadLogRows(rows)` | appends each row with the next id. A `created_at` that is not ISO text, a page id that is not a whole `int4` or a NUL in text refuses the batch (`invalid_argument`) and writes nothing. |
+| `pruneAccessReadLog(days, maxRows)` | deletes the rows logged before `now - days`, then the rows whose id is at most the highest id less `maxRows`. |
+| `readAccessReadLog({ since, member, limit })` | the rows at or after `since`, newest first (a tie by the higher id), at most `limit`; with `member`, its rows and the rows whose audience names `member:<member>`. |
+| `listAccessReadPageRefs(slug, sourceId)` | `{ id, source_id, slug }` of every stored page with the slug (in the source when given), soft-deleted ones too, by source id in byte order. |
+| `readAccessReadsOfPages({ pageIds, since, limit })` | the rows at or after `since` that name one of the page ids, newest first, at most `limit`. |
+| `tallyAccessReadsOfPages({ pageIds, since })` | `{ who, reads, last_at }` per reader of those rows: the member, else the audience joined by `+` (an empty audience is the empty text), else `(unbound)`; the latest last read first, a tie by who in byte order. |
+
+A read row lists each page id as `source:slug` (a soft-deleted page too), or `#<id>` for a page no longer stored. Times
+cross the binding as ISO text. Page deletes and purges leave the rows, as on PGLite and Postgres.

@@ -33,6 +33,7 @@ use std::rc::Rc;
 use crate::facts::PrivacyPolicy;
 
 mod link_read;
+pub mod phantom_merge;
 use link_read::EdgeRules;
 pub use link_read::{During, EdgeTemporal, FromType, Keep, LinkPage, RelationshipKeep};
 
@@ -150,6 +151,9 @@ pub struct LinkScope {
     pub exclude_private: Option<PrivacyPolicy>,
     pub temporal: Option<EdgeTemporal>,
     pub page: Option<LinkPage>,
+    /// `getLinks` only, the engine migration's copy: a page a `needs_rederive` mark hides still answers
+    /// its links (and as an origin); soft-deleted pages stay out.
+    pub include_rederive_hidden: Option<bool>,
 }
 
 /// `TraverseGraphOpts`.
@@ -306,7 +310,7 @@ fn read_link(read: &dyn KvRead, from: u64, id: u64) -> Result<Option<LinkRecord>
 }
 
 /// The link that holds a unique key, if any.
-fn link_at(read: &dyn KvRead, from: u64, unique: &[u8]) -> Result<Option<LinkRecord>> {
+pub(crate) fn link_at(read: &dyn KvRead, from: u64, unique: &[u8]) -> Result<Option<LinkRecord>> {
     match read.get(unique)? {
         Some(bytes) => {
             let id = keys::be8(&bytes).ok_or_else(|| corrupt("link unique"))?;
@@ -399,6 +403,8 @@ struct PageHead {
 /// A read's page cache, keyed by page id.
 struct Heads<'a> {
     read: &'a dyn KvRead,
+    /// A marked page still has a head (`includeRederiveHidden`).
+    include_marked: bool,
     cache: HashMap<u64, Option<Rc<PageHead>>>,
 }
 
@@ -406,8 +412,14 @@ impl<'a> Heads<'a> {
     fn new(read: &'a dyn KvRead) -> Self {
         Self {
             read,
+            include_marked: false,
             cache: HashMap::new(),
         }
+    }
+
+    fn including_marked(mut self, on: bool) -> Self {
+        self.include_marked = on;
+        self
     }
 
     fn get(&mut self, id: u64) -> Result<Option<Rc<PageHead>>> {
@@ -415,7 +427,7 @@ impl<'a> Heads<'a> {
             return Ok(head.clone());
         }
         let head = match self.read.get(&keys::page_id(id))? {
-            Some(key) if !page_marked(self.read, id)? => {
+            Some(key) if self.include_marked || !page_marked(self.read, id)? => {
                 get_json::<PageHead>(self.read, &key)?.map(Rc::new)
             }
             _ => None,
@@ -835,7 +847,8 @@ impl Store {
             Scope::Many(_) => (&scope, &scope),
             _ => (&scope, &Scope::All),
         };
-        let mut heads = Heads::new(&*read);
+        let mut heads = Heads::new(&*read)
+            .including_marked(outgoing && options.include_rederive_hidden == Some(true));
         let mut rows: Vec<(u64, Value)> = Vec::new();
         for page in near_scope.pages(&*read, slug)? {
             if page.deleted_at_us.is_some() || pinned.is_some_and(|s| s != page.source_id) {

@@ -12,7 +12,7 @@
 //! atoms of those sources, the origin page check reads any live page of the atom's source.
 
 use super::{
-    ATOM_REEXTRACT_RETIRED_BY, atom_hash, atom_not_imported, atom_origin_key, fm_nonempty, fm_text,
+    ATOM_REEXTRACT_RETIRED_BY, atom_hash, atom_not_imported, atom_origin_key, fm_nonempty,
     ledger_replaced_atoms,
 };
 use crate::Store;
@@ -80,7 +80,7 @@ fn retirements<'a>(
             p.deleted_at_us.is_some()
                 && atom_not_imported(p)
                 && in_scope(p)
-                && fm_text(&p.frontmatter, "retired_by").as_deref()
+                && p.frontmatter.field_text("retired_by").as_deref()
                     == Some(ATOM_REEXTRACT_RETIRED_BY)
         })
         .map(|p| (p, atom_origin_key(p), atom_hash(p)))
@@ -90,7 +90,7 @@ fn retirements<'a>(
     for (page, key, hash) in &retired {
         let Some(key) = key else { continue };
         let rank = (
-            fm_text(&page.frontmatter, "retired_at"),
+            page.frontmatter.field_text("retired_at"),
             page.id,
             hash.clone(),
         );
@@ -173,15 +173,15 @@ impl Store {
             let origin_slug = fm_nonempty(page, "source_slug");
             let origin = origin_slug
                 .clone()
-                .or_else(|| fm_text(&page.frontmatter, "source_path"));
+                .or_else(|| page.frontmatter.field_text("source_path"));
             let origin_page_id = origin_slug
                 .as_deref()
                 .and_then(|slug| live_ids.get(&(page.source_id.as_str(), slug)).copied());
             let version_id = versions_of(&*read, page.id)?
                 .into_iter()
                 .filter(|v| {
-                    !v.is_deleted && fm_text(&v.frontmatter, "retired_by").is_none() && {
-                        let raw = fm_text(&v.frontmatter, "source_hash").unwrap_or_default();
+                    !v.is_deleted && v.frontmatter.field_text("retired_by").is_none() && {
+                        let raw = v.frontmatter.field_text("source_hash").unwrap_or_default();
                         raw.strip_prefix("pending:").unwrap_or(&raw) == r.hash
                     }
                 })
@@ -197,7 +197,7 @@ impl Store {
                 "origin": origin,
                 "origin_page_id": origin_page_id,
                 "hash": r.hash,
-                "retired_at": fm_text(&page.frontmatter, "retired_at"),
+                "retired_at": page.frontmatter.field_text("retired_at"),
                 "version_id": version_id,
             }));
         }

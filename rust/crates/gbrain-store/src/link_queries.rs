@@ -47,7 +47,6 @@ use crate::pages::{
     PageRecord, all_pages, clean, find_in_scope, next_id, read_page, read_page_by_id,
 };
 use crate::sources::read_source;
-use crate::timeline_queries::jsonb_field_text;
 use crate::trust::{TrustPolicy, TrustTier};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -1158,7 +1157,7 @@ impl Store {
             out.push(json!({
                 "slug": page.slug,
                 "title": page.title,
-                "domain": page.frontmatter.get("domain").and_then(jsonb_field_text),
+                "domain": page.frontmatter.field_text("domain"),
                 "type": page.page_type,
                 "quarantined": page.frontmatter.contains_key(QUARANTINE_KEY),
                 "source_id": page.source_id,

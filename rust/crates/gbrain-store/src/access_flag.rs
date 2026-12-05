@@ -417,7 +417,9 @@ mod tests {
         //   transaction fail like a disk and passes every call on (4 calls and definitions).
         let allowed: &[(&str, usize)] = &[
             ("access_flag.rs", 1),
+            ("facts/owner_only_once_tests.rs", 2),
             ("fjall_kv.rs", 1),
+            ("keyed_index/tests.rs", 1),
             ("keyword/index_build.rs", 1),
             ("keyword/index_build/tests.rs", 1),
             ("keyword/index_writer/tests.rs", 2),

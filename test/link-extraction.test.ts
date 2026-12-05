@@ -264,8 +264,11 @@ describe('extractPageLinks', () => {
     expect(aliceLink).toBeDefined();
     // #6191: a person is not an employer, so the role phrase no longer types this edge works_at.
     expect(aliceLink!.linkType).toBe('mentions');
-    const { candidates: employer } = await extractPageLinks('docs/x', 'Alice is the CEO of [Acme](companies/acme).', {}, 'concept', allowAllResolver);
+    const { candidates: employer } = await extractPageLinks('people/alice', 'Alice is the CEO of [Acme](companies/acme).', {}, 'person', allowAllResolver);
     expect(employer.find(c => c.targetSlug === 'companies/acme')!.linkType).toBe('works_at');
+    // #10921: a concept page is not an entity subject, so its role phrase stays mentions.
+    const { candidates: conceptSubject } = await extractPageLinks('docs/x', 'Alice is the CEO of [Acme](companies/acme).', {}, 'concept', allowAllResolver);
+    expect(conceptSubject.find(c => c.targetSlug === 'companies/acme')!.linkType).toBe('mentions');
   });
 
   test('#2011: excerpt window slicing a non-BMP char yields well-formed context', async () => {

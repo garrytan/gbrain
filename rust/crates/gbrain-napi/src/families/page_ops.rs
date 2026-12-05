@@ -125,7 +125,7 @@ impl Brain {
         })
     }
 
-    /// `countPagesBy({ sourceId?, sourceIds?, since?, typeGroups? })`: `{ bySourceType,
+    /// `countPagesBy({ sourceId?, sourceIds?, since?, typeGroups?, untrusted? })`: `{ bySourceType,
     /// byTypeGroup, total }`.
     #[napi]
     pub fn count_pages_by<'env>(
@@ -148,6 +148,16 @@ impl Brain {
         self.run(env, move |s| {
             s.get_all_slugs(&arg(options, "getAllSlugs options")?)
         })
+    }
+
+    /// `listMarkdownPageSlugs(sourceId)`: `string[]`.
+    #[napi]
+    pub fn list_markdown_page_slugs<'env>(
+        &self,
+        env: &'env Env,
+        source_id: String,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| s.list_markdown_page_slugs(&source_id))
     }
 
     /// `listAllPageRefs()`: `[{ slug, source_id, updated_at }]`.
@@ -261,6 +271,33 @@ impl Brain {
                 &required(scope, "readAdmittedPageRefs scope")?,
             )
         })
+    }
+
+    /// `readAdmittedPageDateFields(refs, { sourceId?, sourceIds?, excludePrivate?, minTrust?, suppressFlagged? })`:
+    /// `[{ source_id, slug, frontmatter, import_filename }]`.
+    #[napi]
+    pub fn read_admitted_page_date_fields<'env>(
+        &self,
+        env: &'env Env,
+        refs: Value,
+        scope: Value,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            s.read_admitted_page_date_fields(
+                &required::<Vec<_>>(refs, "readAdmittedPageDateFields refs")?,
+                &required(scope, "readAdmittedPageDateFields scope")?,
+            )
+        })
+    }
+
+    /// `readPageDateFieldsByIds(ids)`: `[{ id, slug, frontmatter, import_filename }]`.
+    #[napi]
+    pub fn read_page_date_fields_by_ids<'env>(
+        &self,
+        env: &'env Env,
+        ids: Vec<f64>,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| s.read_page_date_fields_by_ids(&ids))
     }
 
     /// `readPageSynopses(refs, { sourceId?, sourceIds?, excludePrivate?, minTrust?, suppressFlagged? })`:

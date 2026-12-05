@@ -22,7 +22,9 @@ import { existsSync, statSync } from 'fs';
 import type { BrainEngine } from '../../../core/engine.ts';
 import type { Check } from '../../doctor.ts';
 import { assessDefaultSourcePath } from '../../../core/default-source-path-check.ts';
+import { rethrowCapabilityRefusal } from '../../../core/engine-capability-refusal.ts';
 import { isForeignAbsolutePath, isHostAbsolutePath } from '../../../core/path-confine.ts';
+import { persistenceEnabledForHealth } from '../../../core/persistence/ownership.ts';
 import { otherSourceOwning } from '../../../core/write-through.ts';
 
 type PathRow = { id: string; local_path: string };
@@ -111,6 +113,15 @@ export async function defaultSourceLocalPathCheck(engine: BrainEngine): Promise<
     }
   }
 
+  let managed: boolean | 'unknown' | undefined;
+  if (collidingSourceId) {
+    try {
+      managed = await persistenceEnabledForHealth(engine);
+    } catch (err) {
+      rethrowCapabilityRefusal(err);
+      managed = 'unknown';
+    }
+  }
   const assessment = assessDefaultSourcePath({
     defaultSource,
     livePages,
@@ -119,6 +130,7 @@ export async function defaultSourceLocalPathCheck(engine: BrainEngine): Promise<
     repoPathIsDir,
     collidingSourceId,
     sharedPages,
+    managed,
   });
   const note = siblingNote(relative, pathless);
   const failedNote = scanFailed === null ? '' : `Other sources' local_path values could not be read, so they were not checked (${scanFailed}).`;

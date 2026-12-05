@@ -28,6 +28,7 @@ use crate::kv::{KvRead, KvWrite, scan_prefix};
 use crate::pages::read_page_by_id;
 use crate::sources::read_source;
 use crate::{Store, get_json, keys, put_json};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 /// Refuses NUL, which Postgres text cannot hold, so a key part cannot run into the next one.
@@ -352,6 +353,158 @@ pub(crate) fn write_op_checkpoint_record_in(
     )
 }
 
+/// `insertOpCheckpointIfAbsent(op, fingerprint, completedKeys)`: `INSERT ... ON CONFLICT (op,
+/// fingerprint) DO NOTHING RETURNING 1`. True when this call stored the parent; an existing parent
+/// is kept as it is.
+pub(crate) fn insert_op_checkpoint_if_absent_in(
+    tx: &mut dyn KvWrite,
+    env: &dyn Env,
+    op: &str,
+    fingerprint: &str,
+    completed: &Value,
+) -> Result<bool> {
+    if get_json::<HousekeepingRow>(&*tx, &parent_key(op, fingerprint)?)?.is_some() {
+        return Ok(false);
+    }
+    write_op_checkpoint_record_in(tx, env, op, fingerprint, Some(completed))?;
+    Ok(true)
+}
+
+/// `upsertFenceTrendRunRecord(op, fingerprint, record)`: `INSERT ... ON CONFLICT (op, fingerprint) DO
+/// UPDATE SET completed_keys = jsonb_build_array((EXCLUDED.completed_keys->0) ||
+/// jsonb_build_object('day', op_checkpoints.completed_keys->0->'day'))`. A new parent stores
+/// `[record]`; an existing one is rewritten as `[record]` carrying the `day` of its first record
+/// (null when it has none), so a sync run's rewrite keeps the day of its first write.
+pub(crate) fn upsert_fence_trend_run_record_in(
+    tx: &mut dyn KvWrite,
+    env: &dyn Env,
+    op: &str,
+    fingerprint: &str,
+    record: &Value,
+) -> Result<()> {
+    let Some(mut next) = record.as_object().cloned() else {
+        return Err(StoreError::invalid(
+            "a fence trend run record must be a JSON object",
+        ));
+    };
+    if let Some(row) = get_json::<HousekeepingRow>(&*tx, &parent_key(op, fingerprint)?)? {
+        let day = row
+            .completed_keys
+            .get(0)
+            .and_then(|first| first.get("day"))
+            .cloned()
+            .unwrap_or(Value::Null);
+        next.insert("day".to_owned(), day);
+    }
+    write_op_checkpoint_record_in(
+        tx,
+        env,
+        op,
+        fingerprint,
+        Some(&json!([Value::Object(next)])),
+    )
+}
+
+/// `(text)::int`: Postgres's int4 input, which allows surrounding white space and a sign and refuses anything else.
+fn int4_text(text: &str) -> Result<i64> {
+    let trimmed = text.trim_matches(|c: char| c.is_ascii_whitespace());
+    trimmed.parse::<i32>().map(i64::from).map_err(|_| {
+        StoreError::invalid(format!("invalid input syntax for type integer: \"{text}\""))
+    })
+}
+
+/// `jsonb ->> key` of a soak counter: the value's text, or `None` for a missing key, a JSON null or a non-object.
+fn counter_text(first: &Value, kind: &str) -> Option<String> {
+    match first.as_object()?.get(kind)? {
+        Value::Null => None,
+        Value::String(s) => Some(s.clone()),
+        other => Some(other.to_string()),
+    }
+}
+
+/// `addSoakCounterEvent(op, day, kind, n)` (engine-sql/soak-counters.ts): the row `(op, day)` becomes
+/// `[{ day, kind: n }]` when new; otherwise its first record gets `kind` = `(first->>kind)::int` (0 when absent) + `n`.
+/// As in Postgres: `kind` = "day" overwrites the day in a new row, a missing first record (`->0` is SQL NULL) leaves
+/// `[null]`, an array or scalar first record (JSON null included) concatenates (`||`), and a count that is not an int4
+/// or overflows one refuses.
+pub(crate) fn add_soak_counter_event_in(
+    tx: &mut dyn KvWrite,
+    env: &dyn Env,
+    op: &str,
+    day: &str,
+    kind: &str,
+    n: i64,
+) -> Result<()> {
+    let n = i32::try_from(n).map_err(|_| StoreError::invalid("integer out of range"))?;
+    let completed = match get_json::<HousekeepingRow>(&*tx, &parent_key(op, day)?)? {
+        None => {
+            let mut record = serde_json::Map::new();
+            record.insert("day".to_owned(), json!(day));
+            record.insert(kind.to_owned(), json!(n));
+            json!([Value::Object(record)])
+        }
+        Some(row) => {
+            // `completed_keys->0`: SQL NULL when there is no first element; a JSON null element is a jsonb scalar.
+            let first = row.completed_keys.get(0).cloned();
+            let old = match first.as_ref().and_then(|f| counter_text(f, kind)) {
+                Some(text) => int4_text(&text)?,
+                None => 0,
+            };
+            let sum = i32::try_from(old + i64::from(n))
+                .map_err(|_| StoreError::invalid("integer out of range"))?;
+            let mut add = serde_json::Map::new();
+            add.insert(kind.to_owned(), json!(sum));
+            let merged = match first {
+                None => Value::Null,
+                Some(Value::Object(mut record)) => {
+                    record.extend(add);
+                    Value::Object(record)
+                }
+                Some(Value::Array(mut items)) => {
+                    items.push(Value::Object(add));
+                    Value::Array(items)
+                }
+                Some(scalar) => json!([scalar, Value::Object(add)]),
+            };
+            json!([merged])
+        }
+    };
+    write_op_checkpoint_record_in(tx, env, op, day, Some(&completed))
+}
+
+/// `replaceOpCheckpointAtVersion(op, fingerprint, completedKeys, expected)`: `UPDATE ... WHERE op=$1
+/// AND fingerprint=$2 AND (completed_keys->0->>'v')::int = $4 RETURNING 1`. True when the parent's
+/// first record held `v` = `expected` and this call replaced the records. A `v` that is not an
+/// integer refuses, as the `::int` cast does; a missing `v` matches nothing.
+pub(crate) fn replace_op_checkpoint_at_version_in(
+    tx: &mut dyn KvWrite,
+    env: &dyn Env,
+    op: &str,
+    fingerprint: &str,
+    completed: &Value,
+    expected: i64,
+) -> Result<bool> {
+    let Some(row) = get_json::<HousekeepingRow>(&*tx, &parent_key(op, fingerprint)?)? else {
+        return Ok(false);
+    };
+    let version = match row.completed_keys.get(0).and_then(|first| first.get("v")) {
+        None | Some(Value::Null) => return Ok(false),
+        Some(Value::Number(n)) => n.to_string(),
+        Some(Value::String(s)) => s.clone(),
+        Some(other) => other.to_string(),
+    };
+    let Ok(version) = version.trim().parse::<i32>() else {
+        return Err(StoreError::invalid(format!(
+            "invalid input syntax for type integer: \"{version}\""
+        )));
+    };
+    if i64::from(version) != expected {
+        return Ok(false);
+    }
+    write_op_checkpoint_record_in(tx, env, op, fingerprint, Some(completed))?;
+    Ok(true)
+}
+
 const DAY_US: f64 = 86_400_000_000.0;
 
 /// The ops the purge never deletes (`op NOT IN (...)` and each `op<>'...'` of the statement).
@@ -395,6 +548,9 @@ const KEPT_WITH_INCARNATION: &[&str] = &[
 
 /// `SYNC_DELETE_TOMBSTONE_OP`.
 const SYNC_DELETE_TOMBSTONE: &str = "sync-delete-tombstone";
+
+/// `OWNER_ENTITY_RECORD_OP`: the owner identity entity record, fingerprinted by its source id.
+const OWNER_ENTITY_RECORD: &str = "owner-identity-entity";
 
 /// One parent the purge reads: its op, fingerprint, first completed key and stamp.
 struct Parent {
@@ -458,6 +614,15 @@ fn exempt(read: &dyn KvRead, p: &Parent, parents: &[Parent]) -> Result<bool> {
     if op == "sync-identity-downgrade" {
         return Ok(p.field("disposition").is_none()
             && page_deleted_at(read, &p.fingerprint, p.field("old_deleted_at"))?);
+    }
+    if op == OWNER_ENTITY_RECORD {
+        // `EXISTS (SELECT 1 FROM sources s WHERE s.id = fingerprint AND s.incarnation::text =
+        // completed_keys->0->>'source_incarnation' AND s.archived IS NOT TRUE)`.
+        let Some(incarnation) = p.field("source_incarnation") else {
+            return Ok(false);
+        };
+        return Ok(read_source(read, &p.fingerprint)?
+            .is_some_and(|s| !s.archived && s.incarnation == incarnation));
     }
     if KEPT_WITH_INCARNATION.contains(&op) {
         if op == "sync-hold-summary" {
@@ -542,7 +707,147 @@ pub(crate) fn purge_stale_checkpoints_in(
     Ok(stale.len() as i64)
 }
 
+/// The op of a page's atom generation ledger (`ATOM_GENERATION_OP`).
+const ATOM_GENERATION_OP: &str = "managed-atoms-generation";
+/// The op of a completed managed atom run.
+const MANAGED_ATOMS_OP: &str = "managed-atoms";
+
+/// `recordAtomGenerationBump(sourceId, incarnation, pageId, keepContentHash, keepGeneration)`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AtomGenerationBump {
+    pub source_id: String,
+    pub incarnation: String,
+    pub page_id: i64,
+    pub keep_content_hash: Option<String>,
+    pub keep_generation: Option<i64>,
+}
+
+/// `completed_keys->0->>field` of a checkpoint row.
+fn first_key_text(row: &HousekeepingRow, field: &str) -> Option<String> {
+    row.completed_keys
+        .get(0)
+        .and_then(|first| first.get(field))
+        .and_then(crate::timeline_queries::jsonb_field_text)
+}
+
 impl Store {
+    /// `readAtomGeneration(pageId, contentHash)`: of the page's `managed-atoms-generation` ledger row, `keep_generation`
+    /// when `keep` is `contentHash`, else `generation`, as a number (`Number(text ?? 0)`); 0 with no row.
+    pub fn read_atom_generation(&self, page_id: i64, content_hash: &str) -> Result<f64> {
+        let read = self.read()?;
+        let Some(row) = get_json::<HousekeepingRow>(
+            &*read,
+            &parent_key(ATOM_GENERATION_OP, &page_id.to_string())?,
+        )?
+        else {
+            return Ok(0.0);
+        };
+        let field = if first_key_text(&row, "keep").as_deref() == Some(content_hash) {
+            "keep_generation"
+        } else {
+            "generation"
+        };
+        Ok(match first_key_text(&row, field) {
+            None => 0.0,
+            Some(text) => text.trim().parse::<f64>().unwrap_or(f64::NAN),
+        })
+    }
+
+    /// `recordAtomGenerationBump(...)`: upserts the page's ledger row `[{ generation, keep, keep_generation }]`
+    /// (generation 1, or the stored one plus 1), stamped now, and deletes the `managed-atoms` checkpoints of the source's
+    /// page whose `contentHash` is not the kept one. The store keeps no `extract_atoms_page_state` rows, so that
+    /// statement deletes nothing here.
+    pub fn record_atom_generation_bump(&self, a: &AtomGenerationBump) -> Result<()> {
+        let _ = &a.incarnation;
+        let fingerprint = a.page_id.to_string();
+        self.write(|tx| {
+            let key = parent_key(ATOM_GENERATION_OP, &fingerprint)?;
+            let generation = match get_json::<HousekeepingRow>(&*tx, &key)? {
+                None => 1,
+                Some(row) => match first_key_text(&row, "generation") {
+                    None => 1,
+                    Some(text) => text.trim().parse::<i64>().map_err(|_| {
+                        StoreError::invalid(format!("invalid input syntax for type integer: \"{text}\""))
+                    })? + 1,
+                },
+            };
+            let record = crate::jsonb::order(json!({
+                "generation": generation, "keep": a.keep_content_hash, "keep_generation": a.keep_generation,
+            }));
+            write_op_checkpoint_record_in(tx, &*self.env, ATOM_GENERATION_OP, &fingerprint, Some(&json!([record])))?;
+            let mut prefix = vec![keys::PERSISTENCE, super::HOUSEKEEPING];
+            prefix.extend_from_slice(MANAGED_ATOMS_OP.as_bytes());
+            prefix.push(0);
+            let mut gone: Vec<String> = Vec::new();
+            let mut bad = false;
+            scan_prefix(&*tx, &prefix, false, &mut |k, v| {
+                match (std::str::from_utf8(&k[prefix.len()..]), serde_json::from_slice::<HousekeepingRow>(v)) {
+                    (Ok(fp), Ok(row)) => {
+                        if first_key_text(&row, "sourceId").as_deref() == Some(a.source_id.as_str())
+                            && first_key_text(&row, "kind").as_deref() == Some("page")
+                            && first_key_text(&row, "pageId").as_deref() == Some(fingerprint.as_str())
+                            && first_key_text(&row, "contentHash") != a.keep_content_hash
+                        {
+                            gone.push(fp.to_string());
+                        }
+                    }
+                    _ => bad = true,
+                }
+                !bad
+            })?;
+            if bad {
+                return Err(StoreError::new(crate::error::STORE_CORRUPT, "an op checkpoint row is not readable"));
+            }
+            for fp in gone {
+                delete_op_checkpoint_in(tx, MANAGED_ATOMS_OP, &fp)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// `readOpCheckpointDoc(op, fingerprint)`: the one JSON document the parent holds
+    /// (`completed_keys -> 0`), or JSON null when there is no parent, its keys are not an array or
+    /// the array is empty. The propose_takes failure ledger keeps its record this way.
+    pub fn read_op_checkpoint_doc(&self, op: &str, fingerprint: &str) -> Result<Value> {
+        let row = get_json::<HousekeepingRow>(&*self.read()?, &parent_key(op, fingerprint)?)?;
+        Ok(row
+            .and_then(|r| match r.completed_keys {
+                Value::Array(mut items) if !items.is_empty() => Some(items.swap_remove(0)),
+                _ => None,
+            })
+            .unwrap_or(Value::Null))
+    }
+
+    /// `writeOpCheckpointDoc(op, fingerprint, doc)`: the parent's keys replaced by `[doc]`, its
+    /// stamp now (`ON CONFLICT ... DO UPDATE`). The children stay.
+    pub fn write_op_checkpoint_doc(&self, op: &str, fingerprint: &str, doc: &Value) -> Result<()> {
+        let key = parent_key(op, fingerprint)?;
+        fn has_nul(v: &Value) -> bool {
+            match v {
+                Value::String(t) => t.contains('\0'),
+                Value::Array(items) => items.iter().any(has_nul),
+                Value::Object(map) => map.iter().any(|(k, v)| k.contains('\0') || has_nul(v)),
+                _ => false,
+            }
+        }
+        // jsonb refuses `\u0000`, as the SQL's `$3::jsonb` parse does.
+        if has_nul(doc) {
+            return Err(StoreError::invalid(
+                "an op checkpoint document cannot contain NUL",
+            ));
+        }
+        self.write(|tx| {
+            put_json(
+                tx,
+                &key,
+                &HousekeepingRow {
+                    completed_keys: json!([crate::jsonb::ordered(doc)]),
+                    updated_at_us: self.env.now_micros(),
+                },
+            )
+        })
+    }
     /// `readOpCheckpointRecord(op, fingerprint, { freshWithinDays })`.
     pub fn read_op_checkpoint_record(
         &self,
@@ -566,6 +871,53 @@ impl Store {
         completed: Option<&Value>,
     ) -> Result<()> {
         self.write(|tx| write_op_checkpoint_record_in(tx, &*self.env, op, fingerprint, completed))
+    }
+
+    /// `insertOpCheckpointIfAbsent(op, fingerprint, completedKeys)`.
+    pub fn insert_op_checkpoint_if_absent(
+        &self,
+        op: &str,
+        fingerprint: &str,
+        completed: &Value,
+    ) -> Result<bool> {
+        self.write(|tx| {
+            insert_op_checkpoint_if_absent_in(tx, &*self.env, op, fingerprint, completed)
+        })
+    }
+
+    /// `upsertFenceTrendRunRecord(op, fingerprint, record)`.
+    pub fn upsert_fence_trend_run_record(
+        &self,
+        op: &str,
+        fingerprint: &str,
+        record: &Value,
+    ) -> Result<()> {
+        self.write(|tx| upsert_fence_trend_run_record_in(tx, &*self.env, op, fingerprint, record))
+    }
+
+    /// `addSoakCounterEvent(op, day, kind, n)`.
+    pub fn add_soak_counter_event(&self, op: &str, day: &str, kind: &str, n: i64) -> Result<()> {
+        self.write(|tx| add_soak_counter_event_in(tx, &*self.env, op, day, kind, n))
+    }
+
+    /// `replaceOpCheckpointAtVersion(op, fingerprint, completedKeys, expected)`.
+    pub fn replace_op_checkpoint_at_version(
+        &self,
+        op: &str,
+        fingerprint: &str,
+        completed: &Value,
+        expected: i64,
+    ) -> Result<bool> {
+        self.write(|tx| {
+            replace_op_checkpoint_at_version_in(
+                tx,
+                &*self.env,
+                op,
+                fingerprint,
+                completed,
+                expected,
+            )
+        })
     }
 
     /// `readOpCheckpointKeys(op, fingerprint)`.
@@ -796,6 +1148,17 @@ mod tests {
             "999",
             json!({ "deleted_at": "2026-01-01T00:00:00Z" }),
         );
+        // An owner identity entity record is kept while its live source keeps the recorded incarnation.
+        put(
+            "owner-identity-entity",
+            "default",
+            json!({ "source_incarnation": incarnation }),
+        );
+        put(
+            "owner-identity-entity",
+            "no-such-source",
+            json!({ "source_incarnation": incarnation }),
+        );
         put(
             "trust_scan",
             "v1",
@@ -810,8 +1173,9 @@ mod tests {
             .unwrap();
 
         // Deleted: embed/old, managed-sync/finished, managed-sync-manifest/manifest-2,
-        // sync-hold/gone, sync-hold-summary/empty and the tombstone with no page.
-        assert_eq!(store.purge_stale_checkpoints(7.0).unwrap(), 6);
+        // sync-hold/gone, sync-hold-summary/empty, the tombstone with no page and the owner
+        // identity entity record of no source.
+        assert_eq!(store.purge_stale_checkpoints(7.0).unwrap(), 7);
         let none = json!({ "keys": [], "corruptParent": false });
         assert_eq!(store.read_op_checkpoint_keys("embed", "old").unwrap(), none);
         assert_eq!(
@@ -840,6 +1204,7 @@ mod tests {
                 "managed-sync/running",
                 "managed-sync-failure/failed",
                 "managed-sync-manifest/manifest-1",
+                "owner-identity-entity/default",
                 "sync-hold/live",
                 "sync-hold-summary/counted",
                 "trust_scan/v1",
@@ -1003,6 +1368,25 @@ mod tests {
         assert!(
             store
                 .write_op_checkpoint_keys("embed", "f", &strings(&["a\0b"]))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn a_checkpoint_document_reads_back_and_keeps_the_paths() {
+        let s = store();
+        assert_eq!(s.read_op_checkpoint_doc("op", "fp").unwrap(), json!(null));
+        s.append_op_checkpoint_paths("op", "fp", &strings(&["a"]))
+            .unwrap();
+        assert_eq!(s.read_op_checkpoint_doc("op", "fp").unwrap(), json!(null));
+        s.write_op_checkpoint_doc("op", "fp", &json!({"pages": {"x": 3}}))
+            .unwrap();
+        assert_eq!(
+            s.read_op_checkpoint_doc("op", "fp").unwrap(),
+            json!({"pages": {"x": 3}})
+        );
+        assert!(
+            s.write_op_checkpoint_doc("op", "fp", &json!({"k": "a\u{0}b"}))
                 .is_err()
         );
     }

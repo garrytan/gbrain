@@ -47,6 +47,18 @@
           }
         ]
       },
+      "listImportOriginDirs": {
+        "default": [
+          {
+            "lane": "pool",
+            "params": [
+              "string"
+            ],
+            "sql": "SELECT DISTINCT p.source_id, regexp_replace(p.source_uri, '[/\\\\][^/\\\\]+$', '') AS dir_uri, s.local_path FROM pages p JOIN sources s ON s.id = p.source_id AND s.archived IS NOT TRUE WHERE p.deleted_at IS NULL AND p.source_id <> $1 AND p.source_uri LIKE 'file://%'",
+            "textSha256": "12d9794c71f61834a972d2701473679fc628071a1a850ec6969baf37e40bc912"
+          }
+        ]
+      },
       "listLocalPathSources": {
         "default": [
           {
@@ -110,6 +122,31 @@
             ],
             "sql": "SELECT id, local_path, config, archived FROM sources WHERE id=$1",
             "textSha256": "38c9109affe2faf67e65aa6c6874018bf3b040173ea8d5836ccab976354a368d"
+          }
+        ]
+      },
+      "sampleDefaultHashTwinSlugs": {
+        "default": [
+          {
+            "lane": "pool",
+            "params": [
+              "string"
+            ],
+            "sql": "WITH shared AS ( SELECT p1.slug FROM pages p1 JOIN pages p2 ON p2.slug = p1.slug AND p2.source_id = 'default' AND p2.deleted_at IS NULL AND p2.source_uri IS NULL AND p2.content_hash IS NOT NULL AND p2.content_hash = p1.content_hash JOIN sources sd ON sd.id = 'default' AND sd.archived IS NOT TRUE AND sd.last_sync_at IS NULL AND sd.last_commit IS NULL WHERE p1.source_id = $1 AND p1.deleted_at IS NULL ) SELECT (SELECT count(*)::int FROM shared) AS total, slug FROM shared ORDER BY slug LIMIT 5",
+            "textSha256": "287af86073d99437d69a123146611c8eab7cace9cc1153b4c2408b25fcf5e724"
+          }
+        ]
+      },
+      "sampleImportedDirSlugs": {
+        "default": [
+          {
+            "lane": "pool",
+            "params": [
+              "string",
+              "array<string>"
+            ],
+            "sql": "WITH matched AS ( SELECT slug FROM pages WHERE source_id = $1 AND deleted_at IS NULL AND regexp_replace(source_uri, '[/\\\\][^/\\\\]+$', '') = ANY($2::text[]) ) SELECT (SELECT count(*)::int FROM matched) AS total, slug FROM matched ORDER BY slug LIMIT 5",
+            "textSha256": "f03d8a74c592d2633a0d9659eef7a16139eaed091dec12f402acc8494f838ff1"
           }
         ]
       },

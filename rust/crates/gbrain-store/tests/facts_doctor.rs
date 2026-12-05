@@ -650,6 +650,81 @@ fn attempts_forms_read_the_tried_paid_and_no_subject_memos() {
 }
 
 #[test]
+fn an_authored_link_gained_after_the_attempt_rearms_a_memoized_miss() {
+    let b = brain("doctor-authored-rearm");
+    for slug in ["conv/a", "conv/b", "conv/c", "conv/d"] {
+        page(&b, "default", slug, "note", json!({}));
+    }
+    page(&b, "default", "ent/x", "person", json!({}));
+    let conv = |b: &Brain, slug: &str| {
+        fact(
+            b,
+            "default",
+            json!({ "fact": slug, "source": CONVERSATION, "source_markdown_slug": slug }),
+        )
+    };
+    let ids = ["conv/a", "conv/b", "conv/c", "conv/d"].map(|slug| conv(&b, slug));
+    b.clock.advance(1);
+    // `ambiguous` is memoized: only an authored link re-arms it (#10588).
+    for id in ids {
+        attempt(
+            &b,
+            id,
+            "conversation_unresolved",
+            Some("ambiguous"),
+            Some("mention"),
+            None,
+        );
+    }
+    let tried = || -> u64 {
+        let q = unlinked(json!({
+            "sourceIds": ["default"], "sourceId": "default", "auditSources": [TERMINAL], "windowPerSource": 100,
+            "fix": "relink", "hasAttempts": true, "rearmedReasons": REARMED,
+        }));
+        let rows = b.count_unlinked_facts_by_origin(&q).unwrap();
+        rows.iter().find(|r| r["origin"] == "conversation").unwrap()["conversation_tried"]
+            .as_u64()
+            .unwrap()
+    };
+    assert_eq!(tried(), 4);
+    b.clock.advance(1);
+    let link = |from: &str, to: &str, extra: Value| {
+        let mut options = json!({});
+        for (k, v) in extra.as_object().unwrap() {
+            options[k] = v.clone();
+        }
+        b.add_link(from, to, &args::<AddLinkOptions>(options))
+            .unwrap();
+    };
+    // A link that leaves the page with a source that is not authored leaves the miss memoized.
+    link("conv/a", "ent/x", json!({ "linkSource": "inferred" }));
+    assert_eq!(tried(), 4);
+    // An authored link leaving the page re-arms its rows.
+    link("conv/b", "ent/x", json!({ "linkSource": "markdown" }));
+    assert_eq!(tried(), 3);
+    // So does a frontmatter link the page is the origin of.
+    link(
+        "ent/x",
+        "conv/c",
+        json!({ "linkSource": "frontmatter", "originSlug": "conv/c", "originField": "mentions" }),
+    );
+    assert_eq!(tried(), 2);
+    // A link made no later than the attempt does not: the attempt is re-recorded after it.
+    b.clock.advance(1);
+    for id in ids {
+        attempt(
+            &b,
+            id,
+            "conversation_unresolved",
+            Some("ambiguous"),
+            Some("mention"),
+            None,
+        );
+    }
+    assert_eq!(tried(), 4);
+}
+
+#[test]
 fn embedding_coverage_counts_missing_stale_and_partial_rows() {
     let b = brain("doctor-coverage");
     source(&b, "other", json!({}));

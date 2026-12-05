@@ -10,6 +10,7 @@
  */
 import { isAbsolute, resolve } from 'node:path';
 import type { BrainEngine } from './engine.ts';
+import { IMPORT_SAMPLE_LIMIT, type ImportOriginDirRow, type SlugSampleRow } from './engine-sql/sources.ts';
 import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
 import { realpathOrResolve } from './path-confine.ts';
 import { opError, type OperationError } from './ops/contract.ts';
@@ -24,7 +25,7 @@ export interface PriorDirectoryImport {
 }
 
 const FILE_URI_PREFIX = 'file://';
-const SAMPLE_LIMIT = 5;
+const SAMPLE_LIMIT = IMPORT_SAMPLE_LIMIT;
 const MAX_RECEIPT_SOURCES = 5;
 const MAX_RECEIPT_PATH_CHARS = 256;
 const MAX_RECEIPT_SLUG_CHARS = 128;
@@ -141,15 +142,9 @@ function isMissingTableStubError(err: unknown): boolean {
   return /relation\s+"[^"]+"\s+does\s+not\s+exist|no\s+such\s+table/i.test(msg);
 }
 
-interface DistinctOriginDirRow {
-  source_id: string;
-  dir_uri: string;
-  local_path: string | null;
-}
-
-interface MatchedSlugRow {
-  total: number;
-  slug: string;
+/** Byte-order comparison of two strings, as UTF-8 text sorts (the Rust store's order), not UTF-16 code units. */
+function compareBytes(a: string, b: string): number {
+  return Buffer.compare(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'));
 }
 
 async function sourceSharesWriteRoot(
@@ -182,20 +177,10 @@ export async function findPriorDirectoryImport(
   dirPath: string,
   targetSourceId: string,
 ): Promise<PriorDirectoryImport[]> {
-  if (!dirPath || typeof engine.executeRaw !== 'function') return [];
-  let dirRows: DistinctOriginDirRow[];
+  if (!dirPath || typeof engine.listImportOriginDirs !== 'function' || typeof engine.sampleImportedDirSlugs !== 'function') return [];
+  let dirRows: ImportOriginDirRow[];
   try {
-    dirRows = await engine.executeRaw<DistinctOriginDirRow>(
-      `SELECT DISTINCT p.source_id,
-              regexp_replace(p.source_uri, '[/\\\\][^/\\\\]+$', '') AS dir_uri,
-              s.local_path
-         FROM pages p
-         JOIN sources s ON s.id = p.source_id AND s.archived IS NOT TRUE
-        WHERE p.deleted_at IS NULL
-          AND p.source_id <> $1
-          AND p.source_uri LIKE 'file://%'`,
-      [targetSourceId],
-    );
+    dirRows = await engine.listImportOriginDirs(targetSourceId);
   } catch (err) { // silent-read-ok: only missing-table stub engines fall open; real DB errors rethrow
     rethrowCapabilityRefusal(err);
     if (isMissingTableStubError(err)) return [];
@@ -203,6 +188,8 @@ export async function findPriorDirectoryImport(
   }
   if (!dirRows.length) return [];
 
+  // The read states no row order; the first directory of a source names it in the receipt, so every engine reads in one order.
+  dirRows = [...dirRows].sort((a, b) => compareBytes(a.source_id, b.source_id) || compareBytes(a.dir_uri, b.dir_uri));
   const grouped = new Map<string, { dirUris: string[]; firstDir: string; localPath: string | null }>();
   for (const row of dirRows) {
     const dirFromUri = dirPathFromDirUri(row.dir_uri);
@@ -218,21 +205,9 @@ export async function findPriorDirectoryImport(
 
   const out: PriorDirectoryImport[] = [];
   for (const [sourceId, entry] of grouped) {
-    let rows: MatchedSlugRow[];
+    let rows: SlugSampleRow[];
     try {
-      rows = await engine.executeRaw<MatchedSlugRow>(
-        `WITH matched AS (
-           SELECT slug FROM pages
-            WHERE source_id = $1
-              AND deleted_at IS NULL
-              AND regexp_replace(source_uri, '[/\\\\][^/\\\\]+$', '') = ANY($2::text[])
-         )
-         SELECT (SELECT count(*)::int FROM matched) AS total, slug
-           FROM matched
-          ORDER BY slug
-          LIMIT ${SAMPLE_LIMIT}`,
-        [sourceId, entry.dirUris],
-      );
+      rows = await engine.sampleImportedDirSlugs(sourceId, entry.dirUris);
     } catch (err) { // silent-read-ok: only missing-table stub engines fall open; real DB errors rethrow
       rethrowCapabilityRefusal(err);
       if (isMissingTableStubError(err)) continue;
@@ -262,43 +237,17 @@ export async function findDuplicateSourceOverlap(
   engine: BrainEngine,
   targetSourceId: string,
 ): Promise<PriorDirectoryImport[]> {
-  if (!targetSourceId || targetSourceId === 'default' || typeof engine.executeRaw !== 'function') return [];
+  if (!targetSourceId || targetSourceId === 'default') return [];
+  if (typeof engine.getSource !== 'function' || typeof engine.sampleDefaultHashTwinSlugs !== 'function') return [];
   try {
-    const [source] = await engine.executeRaw<{ local_path: string | null }>(
-      `SELECT local_path FROM sources WHERE id = $1`,
-      [targetSourceId],
-    );
+    const source = await engine.getSource(targetSourceId);
     const matches = source?.local_path
       ? await findPriorDirectoryImport(engine, source.local_path, targetSourceId)
       : [];
     const byId = new Map(matches.map(m => [m.source_id, m]));
 
     if (!byId.has('default')) {
-      const shared = await engine.executeRaw<MatchedSlugRow>(
-        `WITH shared AS (
-           SELECT p1.slug
-             FROM pages p1
-             JOIN pages p2
-               ON p2.slug = p1.slug
-              AND p2.source_id = 'default'
-              AND p2.deleted_at IS NULL
-              AND p2.source_uri IS NULL
-              AND p2.content_hash IS NOT NULL
-              AND p2.content_hash = p1.content_hash
-             JOIN sources sd
-               ON sd.id = 'default'
-              AND sd.archived IS NOT TRUE
-              AND sd.last_sync_at IS NULL
-              AND sd.last_commit IS NULL
-            WHERE p1.source_id = $1
-              AND p1.deleted_at IS NULL
-         )
-         SELECT (SELECT count(*)::int FROM shared) AS total, slug
-           FROM shared
-          ORDER BY slug
-          LIMIT ${SAMPLE_LIMIT}`,
-        [targetSourceId],
-      );
+      const shared = await engine.sampleDefaultHashTwinSlugs(targetSourceId);
       if (shared.length > 0) {
         const sharesWriteRoot = source?.local_path
           ? await sourceSharesWriteRoot(engine, 'default', null, source.local_path)

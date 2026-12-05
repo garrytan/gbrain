@@ -3,6 +3,7 @@
 
 use crate::env::parse_iso;
 use crate::error::{Result, StoreError};
+use crate::jsonb_exact::Exact;
 use crate::trust::RowTrust;
 use crate::write_receipt::{ActorColumns, WriteReceipt};
 use serde_json::{Map, Value};
@@ -106,12 +107,20 @@ impl<'a> Row<'a> {
         self.parse(col, |t| serde_json::from_str(t).ok())
     }
 
-    /// A `jsonb` that must be an object. NULL reads as `{}`.
-    pub fn object(&self, col: &str) -> Result<Map<String, Value>> {
-        match self.json(col)? {
-            None => Ok(Map::new()),
-            Some(Value::Object(map)) => Ok(map),
-            Some(_) => Err(self.bad(col, "is not a JSON object")),
+    /// A `jsonb` with Postgres's text kept beside the value when f64 would change its digits
+    /// (`1.50`, a 20-digit integer): see `jsonb_exact`.
+    pub fn exact_json(&self, col: &str) -> Result<Option<Exact<Value>>> {
+        self.parse(col, Exact::from_pg_text)
+    }
+
+    /// A `jsonb` that must be an object, with its text kept as [`Row::exact_json`] keeps it. NULL
+    /// reads as `{}`.
+    pub fn exact_object(&self, col: &str) -> Result<Exact<Map<String, Value>>> {
+        match self.exact_json(col)? {
+            None => Ok(Map::new().into()),
+            Some(value) => value
+                .into_object()
+                .ok_or_else(|| self.bad(col, "is not a JSON object")),
         }
     }
 
@@ -185,6 +194,77 @@ fn vector(text: &str) -> Option<Vec<f32>> {
         return Some(Vec::new());
     }
     inner.split(',').map(|v| v.trim().parse().ok()).collect()
+}
+
+/// Whether an array column's Postgres text holds an unquoted `NULL` element, and in what shape.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum NullElement {
+    /// No NULL element (a quoted `"NULL"` is the text, not a NULL element).
+    None,
+    /// A NULL element in a one-dimensional array with default bounds (`{1,NULL}`): `array_remove` fixes it.
+    Flat,
+    /// A NULL element in a multidimensional (`{{1,NULL},{2,3}}`) or explicitly bounded (`[0:1]={1,NULL}`) array:
+    /// `array_remove` rejects or reshapes it, so the row is edited by hand.
+    Shaped,
+}
+
+/// The NULL element, if any, in an array column's Postgres text. Postgres prints a bounds prefix (`[0:1]=`) for an
+/// array whose lower bound is not 1, and nested braces for a multidimensional array.
+pub(super) fn null_element(text: &str) -> NullElement {
+    let (body, bounded) = match text.strip_prefix('[') {
+        Some(_) => match text.find('=') {
+            Some(at) => (&text[at + 1..], true),
+            None => return NullElement::None,
+        },
+        None => (text, false),
+    };
+    if !(body.starts_with('{') && body.ends_with('}')) {
+        return NullElement::None;
+    }
+    let (mut quoted, mut escaped, mut item_quoted, mut found) = (false, false, false, false);
+    let (mut depth, mut deepest) = (0usize, 0usize);
+    let mut item = String::new();
+    for c in body.chars() {
+        if escaped {
+            escaped = false;
+            item.push(c);
+        } else if quoted {
+            match c {
+                '\\' => escaped = true,
+                '"' => quoted = false,
+                _ => item.push(c),
+            }
+        } else {
+            match c {
+                '"' => {
+                    quoted = true;
+                    item_quoted = true;
+                }
+                '{' => {
+                    depth += 1;
+                    deepest = deepest.max(depth);
+                    item.clear();
+                    item_quoted = false;
+                }
+                ',' | '}' => {
+                    // Postgres prints a NULL element as the exact unquoted word, with no padding; any other
+                    // unquoted text (one that starts with a no-break space, say) is the text itself.
+                    found |= !item_quoted && item == "NULL";
+                    item.clear();
+                    item_quoted = false;
+                    if c == '}' {
+                        depth = depth.saturating_sub(1);
+                    }
+                }
+                _ => item.push(c),
+            }
+        }
+    }
+    match (found, bounded || deepest > 1) {
+        (false, _) => NullElement::None,
+        (true, false) => NullElement::Flat,
+        (true, true) => NullElement::Shaped,
+    }
 }
 
 fn text_array(text: &str) -> Option<Vec<String>> {

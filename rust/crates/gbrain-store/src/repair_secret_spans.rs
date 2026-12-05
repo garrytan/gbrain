@@ -85,7 +85,7 @@ pub(crate) fn page_stores(
         links,
         raw_data: crate::raw_files::page_raw_rows(read, page_id)?
             .into_iter()
-            .map(|row| row.data)
+            .map(|row| row.data.into_inner())
             .collect(),
     })
 }
@@ -119,7 +119,7 @@ impl Store {
             "title": page.title,
             "type": page.page_type,
             "page_kind": page.page_kind,
-            "frontmatter": Value::Object(page.frontmatter.clone()),
+            "frontmatter": Value::Object((*page.frontmatter).clone()),
             "compiled_truth": page.compiled_truth.as_deref(),
             "timeline": page.timeline.as_deref(),
             "body_storage": if segmented { "segmented" } else { "inline" },
@@ -193,7 +193,7 @@ impl Store {
                 json!({
                     "id": v.id,
                     "compiled_truth": v.compiled_truth.as_deref(),
-                    "frontmatter": Value::Object(v.frontmatter.clone()),
+                    "frontmatter": Value::Object((*v.frontmatter).clone()),
                     "body_storage": v.body_storage.as_deref().unwrap_or("inline"),
                 })
             })
@@ -244,7 +244,7 @@ impl Store {
                 Some(text) => text.as_str().into(),
                 None => crate::pages::PageText::null(),
             };
-            row.frontmatter = frontmatter.clone();
+            row.frontmatter = frontmatter.clone().into();
             put_json(tx, &key, &row)
         })
     }
@@ -330,7 +330,7 @@ impl Store {
             page.title = fields.title.clone();
             page.compiled_truth = fields.compiled_truth.as_str().into();
             page.timeline = fields.timeline.as_str().into();
-            page.frontmatter = fields.frontmatter.clone();
+            page.frontmatter = fields.frontmatter.clone().into();
             page.content_hash = Some(fields.content_hash.clone());
             page.updated_at_us = self.env.now_micros();
             if changed {

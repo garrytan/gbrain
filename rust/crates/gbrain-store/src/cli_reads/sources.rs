@@ -1,12 +1,13 @@
 //! Source-resolution reads: `listLocalPathSources`, `listSourceRoutingRows`,
-//! `countDefaultSourceSplit` and `countSourcePages` (SQL in `src/core/engine-sql/sources.ts`).
+//! `countDefaultSourceSplit`, `countSourcePages` and `readSourcesNotReadable` (SQL in
+//! `src/core/engine-sql/sources.ts`).
 //! Each reads one snapshot. `insertSource` is the CLI's plain source insert.
 //! `listSourcePathPages` and `readRenameIdentityRows` are the page reads of a git sync: the live
 //! pages a full sync reconciles, and the stored side a rename's identity check compares.
 //! `listQuarantinedSlugs` names the live pages its link and timeline extraction skips.
 
-use crate::cli_reads::pg_text::fm_text;
 use crate::error::{CONSTRAINT_VIOLATION, Result, StoreError};
+use crate::facts::{OwnerOnlyCache, PrivacyPolicy};
 use crate::kv::{KvRead, scan_prefix};
 use crate::pages::PageRecord;
 use crate::sources::{
@@ -16,6 +17,9 @@ use crate::{Store, keys, put_json};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
+
+/// The frontmatter key that marks a quarantined page (`QUARANTINE_KEY`).
+const QUARANTINE_KEY: &str = "quarantine";
 
 /// The source a plain-directory sync reads (`PlainSyncSourceRow`). `last_commit` is the one
 /// `advance_source_commit` stored.
@@ -86,6 +90,49 @@ pub(super) fn scan_live_pages(
     failure.map_or(Ok(()), Err)
 }
 
+/// Whether the source holds a live page with no `quarantine` frontmatter key that `policy`
+/// (when given) does not hide.
+fn any_visible_page(
+    read: &dyn KvRead,
+    source_id: &str,
+    policy: Option<&PrivacyPolicy>,
+    owner_only: &mut OwnerOnlyCache,
+) -> Result<bool> {
+    let mut found = false;
+    let mut failure: Option<StoreError> = None;
+    scan_prefix(
+        read,
+        &keys::text(keys::PAGE, &[source_id, ""]),
+        false,
+        &mut |_, v| {
+            let page = match serde_json::from_slice::<PageRecord>(v) {
+                Ok(page) => page,
+                Err(e) => {
+                    failure = Some(e.into());
+                    return false;
+                }
+            };
+            if page.deleted_at_us.is_some() || page.frontmatter.contains_key(QUARANTINE_KEY) {
+                return true;
+            }
+            match policy.map_or(Ok(false), |policy| {
+                owner_only.page_hidden(read, &page, policy)
+            }) {
+                Ok(true) => true,
+                Ok(false) => {
+                    found = true;
+                    false
+                }
+                Err(e) => {
+                    failure = Some(e);
+                    false
+                }
+            }
+        },
+    )?;
+    failure.map_or(Ok(found), Err)
+}
+
 fn default_has_live_pages(read: &dyn KvRead) -> Result<bool> {
     let mut found = false;
     scan_live_pages(
@@ -142,7 +189,7 @@ struct PageOrigin {
     #[serde(default)]
     title: Option<String>,
     #[serde(default)]
-    frontmatter: Map<String, Value>,
+    frontmatter: crate::jsonb_exact::Exact<Map<String, Value>>,
     #[serde(default)]
     source_path: Option<String>,
     #[serde(default)]
@@ -239,7 +286,7 @@ impl Store {
                     slug: page.slug,
                     bytes,
                     segmented,
-                    frontmatter: page.frontmatter,
+                    frontmatter: page.frontmatter.into_inner(),
                     state,
                     reason,
                 });
@@ -281,7 +328,7 @@ impl Store {
         let read = self.read()?;
         let mut rows = Vec::new();
         scan_live_origins(&*read, source_id, &mut |page| {
-            let fm_id = fm_text(&page.frontmatter, "id");
+            let fm_id = page.frontmatter.field_text("id");
             let by_id = fm_id.as_deref().is_some_and(|id| ids.contains(id));
             let by_title = page
                 .title
@@ -367,7 +414,7 @@ impl Store {
             .map(|s| PlainSyncSourceRow {
                 local_path: s.local_path,
                 last_commit: s.last_commit,
-                config: s.config,
+                config: s.config.into_inner(),
             }))
     }
 
@@ -382,7 +429,7 @@ impl Store {
                 id: s.id,
                 local_path: s.local_path,
                 archived: s.archived,
-                config: s.config,
+                config: s.config.into_inner(),
                 default_has_pages,
             })
             .collect())
@@ -441,6 +488,53 @@ impl Store {
         failure.map_or(Ok(n), Err)
     }
 
+    /// `readSourcesNotReadable(readable, { facts, excludePrivate })`: whether an unscoped remote
+    /// read over `readable` reads nothing while other sources hold pages. True when no live,
+    /// unquarantined page of `readable` passes `policy` (with `facts`, and no active world fact
+    /// of `readable` exists) and such a page lives in a source outside `readable` that is not
+    /// archived. A `None` policy judges every page visible.
+    pub fn read_sources_not_readable(
+        &self,
+        readable: &[String],
+        facts: bool,
+        policy: Option<&PrivacyPolicy>,
+    ) -> Result<bool> {
+        let read = self.read()?;
+        let mut owner_only = OwnerOnlyCache::default();
+        for source_id in readable {
+            if source_id.contains('\0') {
+                continue;
+            }
+            if any_visible_page(&*read, source_id, policy, &mut owner_only)? {
+                return Ok(false);
+            }
+        }
+        if facts {
+            let now = self.env.now_micros();
+            for source_id in readable {
+                if source_id.contains('\0') {
+                    continue;
+                }
+                let rows = crate::facts::source_rows(&*read, source_id)?;
+                if rows
+                    .iter()
+                    .any(|f| f.visibility == "world" && f.active(now))
+                {
+                    return Ok(false);
+                }
+            }
+        }
+        for source in all_sources(&*read)? {
+            if source.archived || readable.contains(&source.id) {
+                continue;
+            }
+            if any_visible_page(&*read, &source.id, policy, &mut owner_only)? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// `insertSource(row)`: creates a source with this name, path and config. Like the SQL
     /// primary key and the unique name, a source that already has the id or the name refuses
     /// `constraint_violation` and nothing is written. Source ids are 1 to 32 characters of
@@ -478,7 +572,7 @@ impl Store {
                 name: Some(name.to_string()),
                 local_path: local_path.map(str::to_string),
                 last_sync_at_us: None,
-                config: config.clone(),
+                config: config.clone().into(),
                 incarnation: self.env.new_uuid(),
                 archived: false,
                 created_at_us: self.env.now_micros(),

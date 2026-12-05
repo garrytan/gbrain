@@ -59,6 +59,7 @@ use crate::dream::{int4, jsonb_check};
 use crate::error::{CONSTRAINT_VIOLATION, INVALID_ARGUMENT, Result, STORE_CORRUPT, StoreError};
 use crate::facts::purge_probe::{EachRow, ProbeCell, ProbeRow, each_json};
 use crate::jsonb::ordered;
+use crate::jsonb_exact::Exact;
 use crate::kv::{KvRead, KvWrite, collect_prefix, scan_prefix};
 use crate::links::no_nul;
 use crate::{Store, get_json, keys, put_json};
@@ -84,7 +85,7 @@ pub use chronicle_events::{
 };
 pub use derivation_inputs::DerivationInputsArgs;
 pub(crate) use derivation_inputs::{
-    derived_closure, derived_from, has_inputs, hop_limit, lineage_reaches,
+    derived_closure, derived_from, has_inputs, hop_limit, inputs_of, lineage_reaches,
 };
 pub(crate) use needs_rederive::{
     fact_hidden_by_rederive, page_marked, take_hidden_by_rederive, timeline_hidden_by_rederive,
@@ -185,8 +186,10 @@ struct GenerationRecord {
 struct ItemRecord {
     identity_hash: String,
     action: String,
-    #[serde(default, deserialize_with = "crate::jsonb::de_opt_value")]
-    preimage: Option<Value>,
+    // `Exact` orders keys and reads a null or a missing field as None, as `de_opt_value` does, and also keeps the digits of the
+    // stored jsonb text (`1.50`), so no `deserialize_with` is needed.
+    #[serde(default)]
+    preimage: Option<crate::jsonb_exact::Exact<Value>>,
     #[serde(default)]
     preimage_bytes: Option<i32>,
     pending: bool,
@@ -689,7 +692,7 @@ impl Store {
                 ItemRecord {
                     identity_hash: item.identity_hash.clone(),
                     action: item.action.clone(),
-                    preimage,
+                    preimage: preimage.map(Exact::from),
                     preimage_bytes,
                     pending: item.pending,
                 },
@@ -1261,7 +1264,6 @@ impl Store {
             let text = pg_lower(text);
             needles.iter().any(|needle| text.contains(needle.as_str()))
         };
-        let carries = |value: &Value| carries_text(&jsonb_text_of(value));
         let now = self.env.now_micros();
         self.write(|tx| {
             let (mut items, mut generations) = (0u64, 0u64);
@@ -1269,7 +1271,11 @@ impl Store {
             for record in &records {
                 for (k, v) in collect_prefix(&*tx, &item_prefix(record.id), false, usize::MAX)? {
                     let mut item: ItemRecord = serde_json::from_slice(&v)?;
-                    if item.preimage.as_ref().is_some_and(&carries) {
+                    if item
+                        .preimage
+                        .as_ref()
+                        .is_some_and(|p| carries_text(&p.pg_text()))
+                    {
                         item.preimage = None;
                         put_json(tx, &k, &item)?;
                         items += 1;
@@ -1393,7 +1399,7 @@ pub(crate) fn source_live_lineage_views(
             items.push(GenerationItemView {
                 item_key: key_text,
                 action: item.action,
-                preimage: item.preimage,
+                preimage: item.preimage.map(Exact::into_inner),
                 pending: item.pending,
             });
         }
@@ -1429,7 +1435,7 @@ pub(crate) fn source_generation_views(
             items.push(GenerationItemView {
                 item_key: key_text,
                 action: item.action,
-                preimage: item.preimage,
+                preimage: item.preimage.map(Exact::into_inner),
                 pending: item.pending,
             });
         }
@@ -1597,7 +1603,7 @@ pub(crate) fn seed_item(
     generation_id: u64,
     item_key_text: &str,
     action: &str,
-    preimage: Option<Value>,
+    preimage: Option<Exact<Value>>,
 ) -> Result<bool> {
     if read_record(&*tx, generation_id)?.is_none() {
         return Err(crate::takes::fk_failed(
@@ -1615,10 +1621,7 @@ pub(crate) fn seed_item(
     if tx.get(&key)?.is_some() {
         return Ok(false);
     }
-    let preimage = match preimage {
-        None | Some(Value::Null) => None,
-        Some(value) => Some(ordered(&value)),
-    };
+    let preimage = preimage.filter(|value| !value.is_null());
     put_json(
         tx,
         &key,
@@ -1733,7 +1736,13 @@ pub(crate) fn probe_items(read: &dyn KvRead, f: EachRow) -> Result<()> {
                 ("item_key", ProbeCell::text(&item_key)),
                 ("identity_hash", ProbeCell::text(&item.identity_hash)),
                 ("action", ProbeCell::text(&item.action)),
-                ("preimage", ProbeCell::opt_jsonb(item.preimage.as_ref())),
+                (
+                    "preimage",
+                    // The kept digits, as `preimage::text` prints them.
+                    item.preimage
+                        .as_ref()
+                        .map_or(ProbeCell::Null, |p| ProbeCell::text(&p.pg_text())),
+                ),
             ],
         })
     })
@@ -2076,6 +2085,7 @@ mod tests {
             .unwrap()
             .unwrap()
             .preimage
+            .map(Exact::into_inner)
     }
 
     #[test]
@@ -2342,5 +2352,37 @@ mod tests {
         assert_eq!(count("held_context", r#""n": 1.50}"#), 1);
         assert_eq!(count("proposal", "[2.500]"), 1);
         assert_eq!(count("completeness", "8675309.00}"), 1);
+    }
+
+    /// A seeded item's preimage keeps Postgres's digits, and the table probe prints them: `1.50` stays `1.50` in
+    /// `derived_generation_items.preimage::text` (a probe that printed the parsed value would show `1.5`).
+    #[test]
+    fn the_purge_probe_prints_a_seeded_preimage_with_its_digits() {
+        let store = store();
+        let row = activation("op1", 1.0);
+        store
+            .activate_generation_rows(&key(), None, &row, &[owned("notes/a")])
+            .unwrap();
+        let id = store
+            .read()
+            .and_then(|read| source_records(&*read, "default"))
+            .unwrap()[0]
+            .id;
+        let preimage = crate::jsonb_exact::Exact::<Value>::from_pg_text(r#"{"n": 1.50}"#).unwrap();
+        let seeded = store
+            .write(|tx| seed_item(tx, id, "notes/seeded", "published", Some(preimage.clone())))
+            .unwrap();
+        assert!(seeded);
+        let count = |needle: &str| {
+            let probe: crate::facts::purge_plan::PurgeProbeArgs = serde_json::from_value(json!({
+                "table": "derived_generation_items", "sourceId": "default", "scoped": false,
+                "columns": ["preimage"], "rows": 100,
+                "needles": [{ "text": needle, "lower": needle, "escaped": needle }],
+            }))
+            .unwrap();
+            store.count_purge_probe(&probe).unwrap()
+        };
+        assert_eq!(count(r#""n": 1.50}"#), 1);
+        assert_eq!(count(r#""n": 1.5}"#), 0);
     }
 }

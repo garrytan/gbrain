@@ -436,7 +436,6 @@ src/core/db.ts	driver_call	2
 src/core/db.ts	sql_template	4
 src/core/derived-links.ts	execute_raw	10
 src/core/destructive-guard.ts	execute_raw	17
-src/core/duplicate-import-check.ts	execute_raw	4	GST-4957: read-only pages.source_uri origin-directory and bounded duplicate-slug overlap queries without widening BrainEngine/Rust store-member surface
 src/core/eligibility/activation.ts	execute_raw	1
 src/core/eligibility/explain.ts	execute_raw	3
 src/core/eligibility/generation.ts	execute_raw	1
@@ -694,7 +693,6 @@ src/core/ops/facts.ts	execute_raw	1
 src/core/ops/files.ts	execute_raw	13
 src/core/ops/get-page-body.ts	execute_raw	2
 src/core/ops/get-page-projection.ts	execute_raw	1
-src/core/ops/get-page-twin.ts	execute_raw	1	GST-4957: read-only twin candidate freshness query for unqualified get_page without widening BrainEngine/Rust store-member surface
 src/core/ops/graph-rank.ts	execute_raw	3
 src/core/ops/jobs.ts	execute_raw	4
 src/core/ops/known-as-of.ts	execute_raw	3
@@ -1121,7 +1119,6 @@ src/core/schema-pack/unify-types-handler.ts	execute_raw	1
 src/core/schema-verify.ts	execute_raw	2
 src/core/search-vector-backfill.ts	execute_raw	3
 src/core/search/alias-fanout.ts	execute_raw	1
-src/core/search/collapse.ts	execute_raw	1	GST-4957: read-only twin source freshness lookup on same-slug collisions without widening pageCollapseFacts/Rust store-member surface
 src/core/search/dedup.ts	execute_raw	1
 src/core/search/embedding-column.ts	execute_raw	1
 src/core/search/entity-anchor.ts	execute_raw	5

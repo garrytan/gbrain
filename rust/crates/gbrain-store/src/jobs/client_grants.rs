@@ -414,7 +414,7 @@ impl Store {
     pub fn read_source_grant_state(&self, id: &str) -> Result<Option<Value>> {
         let read = self.read()?;
         Ok(read_source(&*read, id)?
-            .map(|s| json!({ "archived": s.archived, "config": jsonb(&Value::Object(s.config)) })))
+            .map(|s| json!({ "archived": s.archived, "config": jsonb(&Value::Object(s.config.into_inner())) })))
     }
 
     /// `replaceSourceConfig(id, config)`: sets the source's whole `config`; whether the source exists.
@@ -423,7 +423,7 @@ impl Store {
             let Some(mut record) = read_source(&*tx, id)? else {
                 return Ok(false);
             };
-            record.config = config.clone();
+            record.config = config.clone().into();
             // The sources trigger holds on the new config only: opening an owner-only source holds nothing.
             if crate::owner_only::owner_only_config(&record.config) {
                 crate::owner_only_marks::hold(tx)?;

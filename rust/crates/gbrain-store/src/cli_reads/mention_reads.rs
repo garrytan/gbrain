@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use crate::Store;
 use crate::cli_reads::entities::is_retired;
-use crate::cli_reads::pg_text::{fm_text, fm_value};
+use crate::cli_reads::pg_text::fm_value;
 use crate::env::iso;
 use crate::error::Result;
 use crate::mention_state::{mention_due, read_page_state};
@@ -77,7 +77,7 @@ fn name_text(p: &PageRecord) -> PageNameTextRow {
         title: p.title.clone(),
         compiled_truth: p.compiled_truth.as_deref().map(str::to_owned),
         timeline: p.timeline.as_deref().map(str::to_owned),
-        frontmatter: Value::Object(p.frontmatter.clone()),
+        frontmatter: Value::Object((*p.frontmatter).clone()),
     }
 }
 
@@ -108,11 +108,11 @@ impl Store {
             .into_iter()
             .filter(|p| types.contains(&p.page_type) && !is_retired(p))
             .map(|p| GazetteerPageRow {
-                connector_stub: fm_text(&p.frontmatter, "google_contact_id").is_some(),
-                h1: fm_text(&p.frontmatter, key(0)),
-                h2: fm_text(&p.frontmatter, key(1)),
-                h3: fm_text(&p.frontmatter, key(2)),
-                h4: fm_text(&p.frontmatter, key(3)),
+                connector_stub: p.frontmatter.field_text("google_contact_id").is_some(),
+                h1: p.frontmatter.field_text(key(0)),
+                h2: p.frontmatter.field_text(key(1)),
+                h3: p.frontmatter.field_text(key(2)),
+                h4: p.frontmatter.field_text(key(3)),
                 slug: p.slug,
                 source_id: p.source_id,
                 title: p.title,
@@ -141,7 +141,7 @@ impl Store {
                 origin,
                 case_sensitive: value.case_sensitive,
                 alias_text: value.alias_text,
-                identity: fm_text(&p.frontmatter, "identity"),
+                identity: p.frontmatter.field_text("identity"),
             });
         }
         Ok(out)

@@ -38,7 +38,7 @@ use crate::sources::{SourceRecord, all_sources, read_source};
 use crate::trust::{TrustPolicy, TrustTier};
 use crate::{Store, get_json, keys};
 use serde::Deserialize;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -202,11 +202,6 @@ fn jsonb_text(value: &Value) -> String {
         }
         other => other.to_string(),
     }
-}
-
-/// `frontmatter ->> key`.
-pub(crate) fn fm_text(frontmatter: &Map<String, Value>, key: &str) -> Option<String> {
-    frontmatter.get(key).and_then(json_text)
 }
 
 /// `COALESCE(effective_date, updated_at, created_at)`.
@@ -552,7 +547,7 @@ fn restore_days(read: &dyn KvRead) -> Result<i64> {
 
 /// `NULLIF(frontmatter->>key, '')`.
 fn fm_nonempty(page: &PageRecord, key: &str) -> Option<String> {
-    fm_text(&page.frontmatter, key).filter(|v| !v.is_empty())
+    page.frontmatter.field_text(key).filter(|v| !v.is_empty())
 }
 
 /// The origin key of `atomRetirementsSql` (`atom-retirement-hold.ts:31`): `slug:<source_slug>`, else
@@ -568,7 +563,10 @@ fn atom_origin_key(page: &PageRecord) -> Option<String> {
 /// The stripped source hash of `atomRetirementsSql` (`atom-retirement-hold.ts:30`): `source_hash`
 /// (empty when absent) with one leading `pending:` removed.
 fn atom_hash(page: &PageRecord) -> String {
-    let hash = fm_text(&page.frontmatter, "source_hash").unwrap_or_default();
+    let hash = page
+        .frontmatter
+        .field_text("source_hash")
+        .unwrap_or_default();
     match hash.strip_prefix("pending:") {
         Some(rest) => rest.to_string(),
         None => hash,
@@ -674,7 +672,7 @@ pub(crate) fn restorable_atoms(read: &dyn KvRead, pages: &[PageRecord]) -> Resul
         .filter(|p| {
             p.deleted_at_us.is_some()
                 && atom_not_imported(p)
-                && fm_text(&p.frontmatter, "retired_by").as_deref()
+                && p.frontmatter.field_text("retired_by").as_deref()
                     == Some(ATOM_REEXTRACT_RETIRED_BY)
         })
         .filter_map(|p| atom_origin_key(p).map(|key| (p, key, atom_hash(p))))
@@ -682,7 +680,7 @@ pub(crate) fn restorable_atoms(read: &dyn KvRead, pages: &[PageRecord]) -> Resul
     let mut latest: HashMap<(&str, &str), (Option<String>, u64, &str)> = HashMap::new();
     for (page, key, hash) in &retired {
         let rank = (
-            fm_text(&page.frontmatter, "retired_at"),
+            page.frontmatter.field_text("retired_at"),
             page.id,
             hash.as_str(),
         );
@@ -755,7 +753,10 @@ impl PurgeHolds {
             return false;
         };
         let within = |days: i64| deleted > self.now.saturating_sub(days.saturating_mul(DAY_US));
-        let stamp = fm_text(&page.frontmatter, "retired_by").unwrap_or_default();
+        let stamp = page
+            .frontmatter
+            .field_text("retired_by")
+            .unwrap_or_default();
         let derived = DERIVED_RETIRED_BY.contains(&stamp.as_str()) && within(self.restore_days);
         let atom = page.page_type == "atom"
             && stamp == ATOM_REEXTRACT_RETIRED_BY
@@ -806,13 +807,13 @@ fn find_duplicate_in(
         .iter()
         .filter(|p| p.source_id == source_id && p.deleted_at_us.is_none())
         .filter(|p| {
-            let id = fm_text(&p.frontmatter, "id");
+            let id = p.frontmatter.field_text("id");
             p.content_hash.as_deref() == Some(query.hash.as_str())
                 || (fm_id.is_some() && id.as_deref() == fm_id)
         })
         .filter(|p| query.exclude_slug.as_deref() != Some(p.slug.as_str()))
         .min_by(|a, b| {
-            let same = |p: &PageRecord| fm_text(&p.frontmatter, "id").as_deref() == fm_id;
+            let same = |p: &PageRecord| p.frontmatter.field_text("id").as_deref() == fm_id;
             same(b).cmp(&same(a)).then_with(|| a.id.cmp(&b.id))
         })
         .map(|p| json!({ "slug": p.slug, "id": p.id }))
@@ -1014,10 +1015,10 @@ impl Store {
         }
         let mut out = Vec::new();
         for page in self.pages_by_ids(ids, scope)? {
-            let Some(status) = fm_text(&page.frontmatter, "status") else {
+            let Some(status) = page.frontmatter.field_text("status") else {
                 continue;
             };
-            let unverified = fm_text(&page.frontmatter, "provenance").as_deref()
+            let unverified = page.frontmatter.field_text("provenance").as_deref()
                 == Some("auto-extracted")
                 && status == "unverified";
             out.push(json!({ "id": page.id, "status": status, "unverified": unverified }));
@@ -2016,7 +2017,11 @@ mod tests {
         record.deleted_at_us = Some(now - 5 * DAY_US + 1);
         assert!(holds.holds(&record));
         record.id = 7;
-        record.frontmatter = atom("notes/o", "h", "t").as_object().unwrap().clone();
+        record.frontmatter = atom("notes/o", "h", "t")
+            .as_object()
+            .unwrap()
+            .clone()
+            .into();
         record.deleted_at_us = Some(now - 30 * DAY_US);
         assert!(!holds.holds(&record), "an atom deleted exactly 30 days ago");
         record.deleted_at_us = Some(now - 30 * DAY_US + 1);

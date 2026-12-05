@@ -449,7 +449,7 @@ pub(crate) fn holds_marker(text: &str, id: &str) -> bool {
 /// `pageHoldsSql('p', id)`: whether the page's inline columns, raw data, timeline rows, takes, outgoing link contexts or
 /// facts hold the marker of entry `id`.
 fn page_holds(read: &dyn KvRead, page: &PageRecord, id: &str) -> Result<bool> {
-    let frontmatter = serde_json::to_string(&Value::Object(page.frontmatter.clone()))?;
+    let frontmatter = serde_json::to_string(&Value::Object((*page.frontmatter).clone()))?;
     let inline = format!(
         "{} {} {} {}",
         page.title,
@@ -1209,7 +1209,7 @@ impl Store {
         };
         let segmented = crate::page_body::read_body_state(&*read, page.id)?
             .is_some_and(|s| s.body_storage == "segmented");
-        let frontmatter = serde_json::to_string(&Value::Object(page.frontmatter.clone()))?;
+        let frontmatter = serde_json::to_string(&Value::Object((*page.frontmatter).clone()))?;
         let text = format!(
             "{}{}{}{}",
             page.title,

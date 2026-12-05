@@ -170,7 +170,7 @@ impl Store {
         for p in pages {
             out.push(ReflexPageRow {
                 compiled_truth: bounded_body_prefix(&*read, &p)?,
-                frontmatter: Value::Object(p.frontmatter),
+                frontmatter: Value::Object(p.frontmatter.into_inner()),
                 slug: p.slug,
                 source_id: p.source_id,
                 title: p.title,
