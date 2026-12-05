@@ -213,6 +213,9 @@ pub struct OpenOptions {
     /// checks that the build and the schema match the ones that started the seed before it writes a row, and a build
     /// that refuses the resume must leave a store the build that started the seed still opens. The seed's first write
     /// to the store moves it (`seed::claim`, the follow writers), so no row of this build is stored at the native number.
+    /// A store this build would upgrade (an older build wrote it) is refused with `format_upgrade_refused` before any
+    /// byte of it is written: no build resumes a seed another build started, and the upgrade would leave a store the
+    /// older build refuses.
     pub keep_seed_format: bool,
     /// False: the directory must already hold a brain (its record file); `open_dir` creates no file or folder
     /// and refuses with `store_missing` otherwise, also when the store moves away during the open. True (the default) creates a missing brain, as before.
@@ -302,6 +305,7 @@ fn open_records_as(
     concurrent: bool,
     create: bool,
     known: &[u32],
+    keep_seed_format: bool,
 ) -> Result<Arc<dyn Kv>> {
     #[cfg(feature = "fjall")]
     if std::env::var("GBRAIN_RUST_BAKEOFF_STORE").is_ok_and(|v| v == "fjall") {
@@ -319,11 +323,30 @@ fn open_records_as(
         redb_kv::RedbKv::open_existing_path(&path)?
     };
     Ok(if concurrent {
-        upgrade_before_occ(&kv, known)?;
+        // An open that keeps the format number never upgrades; `open_kv_in` refuses such a store.
+        if !keep_seed_format {
+            upgrade_before_occ(&kv, known)?;
+        }
         Arc::new(occ_kv::OccKv::new(kv)?)
     } else {
         Arc::new(kv)
     })
+}
+
+/// Refuses, with `format_upgrade_refused`, an open that keeps the format number (`OpenOptions::keep_seed_format`) of a
+/// store at `version` when this build would upgrade it.
+fn refuse_kept_upgrade(version: u32) -> Result<()> {
+    if format::needs_upgrade(version) {
+        return Err(StoreError::new(
+            error::FORMAT_UPGRADE_REFUSED,
+            format!(
+                "the store is at format {version}, which an older gbrain build wrote; this open keeps the format number, \
+                 so it did not upgrade the store to format {} and wrote nothing",
+                format::FORMAT_VERSION
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// Runs a pending format upgrade on the record file itself, before the concurrent-writes layer
@@ -436,11 +459,22 @@ impl Store {
                 format::check_version_in(stored.format_version, known)?;
             }
         }
+        if options.keep_seed_format {
+            // The format the records are at (FORMAT can lag them), read without opening the file for writing, so a
+            // refused store keeps every byte. A record file that cannot be peeked is judged by `open_kv_in`.
+            let peeked = redb_kv::peek(&dir.join(format::RECORDS_FILE), &keys::meta("format"))
+                .and_then(|b| serde_json::from_slice::<StoredFormat>(&b).ok())
+                .map(|stored| stored.format_version);
+            if let Some(version) = peeked.or(existing.as_ref().map(|f| f.format_version)) {
+                refuse_kept_upgrade(version)?;
+            }
+        }
         let kv = open_records_as(
             dir,
             options.concurrent_writes,
             options.create_missing,
             known,
+            options.keep_seed_format,
         )?;
         let mut store = Store::open_kv_in(kv, Arc::new(SystemEnv), options.clone(), known)?;
         store.dir = Some(dir.to_path_buf());
@@ -521,6 +555,9 @@ impl Store {
                 // that line (`format::SEEDED_FORMAT_VERSION`), and a native store that holds a seed record from an
                 // earlier build moves to the seeded number after the upgrade (`seed::mark_seeded_at_open`).
                 let stored = if format::needs_upgrade(stored.format_version) {
+                    if options.keep_seed_format {
+                        refuse_kept_upgrade(stored.format_version)?;
+                    }
                     upgrade_format(&*kv)?
                 } else {
                     stored

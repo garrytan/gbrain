@@ -1173,12 +1173,16 @@ impl Store {
     /// be sure the store is the one that file names.
     /// The id of the seed that owns the brain directory `dir`, or `None` when no seed has written to it, read without
     /// opening the store: `FORMAT` and the format record are checked as an open checks them, then the seed record is
-    /// read from a read-only record file. Nothing is written, and a store at an older native format is read as it is
-    /// (an open would upgrade it first). Errors: `format_unknown`, `store_io` for a record file that is missing or was
-    /// not closed cleanly, `store_locked` while a writable handle has it open.
+    /// read from a read-only record file. No record is written, and a store at an older native format is read as it
+    /// is (an open would upgrade it first). A record file that was not closed cleanly is repaired first by redb's own
+    /// recovery, which changes no record and no format number (`RedbReadOnlyKv::open_path_recovering`), so the
+    /// admission never has to ask through a writable open of the store. Errors: `format_unknown`, `store_io` for a
+    /// record file that is missing, `store_locked` while a writable handle has it open.
     pub fn stored_seed_id_at(dir: &std::path::Path) -> Result<Option<String>> {
         crate::format::read(dir)?;
-        let kv = crate::redb_kv::RedbReadOnlyKv::open_path(&dir.join(crate::format::RECORDS_FILE))?;
+        let kv = crate::redb_kv::RedbReadOnlyKv::open_path_recovering(
+            &dir.join(crate::format::RECORDS_FILE),
+        )?;
         let read = crate::kv::Kv::snapshot(&kv)?;
         if let Some(stored) = get_json::<crate::StoredFormat>(&*read, &keys::meta("format"))? {
             crate::format::check_version(stored.format_version)?;

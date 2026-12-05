@@ -113,13 +113,6 @@ fn the_seeded_number_has_exactly_one_row_of_its_own() {
         FORMAT_VERSION, SEEDED_FORMAT_VERSION,
         "the native line must never take the seeded-store number"
     );
-    // The addon exports `FORMAT_VERSIONS` as `formatVersions`; the shadow seed reads its last two numbers as the formats
-    // this build writes (src/commands/engine-shadow-seed.ts `olderBuildPartial`).
-    assert_eq!(
-        FORMAT_VERSIONS[FORMAT_VERSIONS.len() - 2..],
-        [FORMAT_VERSION, SEEDED_FORMAT_VERSION],
-        "FORMAT_VERSIONS ends with this build's native number, then its seeded number"
-    );
     let older: Vec<u32> = OLDER_SEEDED_FORMATS.iter().map(|(s, _)| *s).collect();
     assert_eq!(
         with("seeded-older"),

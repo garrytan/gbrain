@@ -207,6 +207,7 @@ Errors from the addon are real `Error` objects with a `code`:
 | `store_locked` | Another handle or process has the brain open. |
 | `store_missing` | `open` with `createMissing: false` found no brain in the directory (no `FORMAT`, no record file). Nothing was created. The TypeScript wrapper maps it to `brain_missing`. |
 | `format_unknown` | `FORMAT` or the format record is not a version this build reads. Nothing was written. |
+| `format_upgrade_refused` | An open with `keepSeedFormat` (the shadow seed resuming a partial store) found a store this build would upgrade: an older build wrote it. Nothing was written, so that build still opens it. The seed reports it as `seed_progress_mismatch` (`incompatible_build`). |
 | `store_closed` | The brain is not open on this handle. |
 | `engine_swap_write_fenced` | An engine swap run fences the store until its route probe passes (`gbrain_store::swap_fence`, [docs/store/swap-fence.md](docs/store/swap-fence.md)). Nothing was written. The message names the run; the TypeScript wrapper maps it to the typed `engine_swap_write_fenced` refusal. |
 | `store_io` | The file system or the storage engine failed; the write did not commit. |

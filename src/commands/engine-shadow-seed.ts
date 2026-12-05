@@ -17,7 +17,6 @@ import { exitCodeForCode } from '../core/error-catalogue.ts';
 import type { RegistryCode } from '../core/error-registry.ts';
 import type { RustEngineAddonLoad } from '../core/rust-engine/addon-loader.ts';
 import { quoteIdent } from '../core/persistence/graduation-digest.ts';
-import { storeFormatVersion } from '../shadow/eval-gates.ts';
 import { LIFECYCLE_BUSY_FIX, lifecycleBusyMessage, takeLifecycleLock } from '../shadow/lifecycle-lock.ts';
 import { readManagedStorage, storageLine } from '../shadow/managed-gate.ts';
 import {
@@ -380,24 +379,23 @@ class SeedRun {
       removeSeedProgress(this.brain.dir);
       removeSeedIncomplete(this.brain.dir);
     }
-    const older = olderBuildPartial(this.brain.dir, load.addon);
-    if (older) {
-      return this.stopFailure(new SeedStop('seed_progress_mismatch',
-        `the partial store was written by an older gbrain build (store format ${older.store}; this build writes ${older.own}), so it was not resumed; nothing was changed`,
-        'Resume with the gbrain build that started the seed, or ask the owner whether to start over with gbrain engine shadow seed --restart (it deletes only the partial store; nothing in the brain changes).',
-        { store_format: older.store, build_format: older.own }, 'incompatible_build'));
-    }
     let store: SeedStore;
     try {
       // A partial store of the build that started the seed stays at its format number until this seed has checked that
       // it may resume it and writes its first row; a build that refuses the resume leaves a store that build still opens.
-      // Any writable open upgrades a store at an older native format first, so a partial store of an older build is
-      // refused before this open (`olderBuildPartial`).
+      // The store refuses this open, writing nothing, when an older build wrote it (`format_upgrade_refused`): the usual
+      // open would upgrade it first, and the older build would then refuse its own partial seed.
       store = await this.deps.openStore(load.addon, this.storePath, { keepSeedFormat: true });
     } catch (e) {
       if ((e as { code?: unknown }).code === 'rust_store_locked') {
         this.err('engine shadow: stop shadow mode first (gbrain engine shadow stop, then wait 30 seconds): another process holds the Rust store. Nothing was written.');
         return this.refuse('shadow_running', 'Run gbrain engine shadow stop, wait 30 seconds, then run the seed again.');
+      }
+      if ((e as { code?: unknown }).code === 'format_upgrade_refused') {
+        return this.stopFailure(new SeedStop('seed_progress_mismatch',
+          'the Rust store was written by an older gbrain build, so this build did not open or resume it; nothing was changed',
+          'Resume with the gbrain build that started the seed, or ask the owner whether to start over with gbrain engine shadow seed --restart (it deletes only the partial store; nothing in the brain changes).',
+          {}, 'incompatible_build'));
       }
       throw e;
     }
@@ -726,23 +724,6 @@ export async function runSeedCommand(brain: Brain, a: SeedArgs, deps: SeedComman
   return new SeedRun(brain, a, deps).run();
 }
 
-
-/**
- * A resume (a progress file is there) over a store whose FORMAT names a number this build opens but does not write: the
- * store of an older build, which every writable open of this build upgrades in place and that older build then refuses.
- * Such a resume would be refused as `incompatible_build` anyway (another build, another compat descriptor), so it is
- * refused before the open, from a plain file read. The addon lists the formats it opens with its own native number, then
- * its own seeded number, last (rust/crates/gbrain-store/tests/format_registry.rs pins it). Null for anything else; an
- * unknown or newer number is left to the open, which refuses it with `format_unknown`.
- */
-function olderBuildPartial(dir: string, addon: object): { store: number; own: number } | null {
-  if (!existsSync(seedProgressPath(dir))) return null;
-  const known = ((addon as { formatVersions?: unknown }).formatVersions as unknown[] | undefined ?? []).filter((v): v is number => typeof v === 'number');
-  const store = storeFormatVersion(dir);
-  if (store === null || known.length < 2 || !known.includes(store)) return null;
-  const own = known.slice(-2);
-  return own.includes(store) ? null : { store, own: own[0]! };
-}
 /**
  * Deletes the partial Rust store a stopped seed left (`--restart`). It opens the store first, so it holds the store's
  * lock: a store another process holds, or one this build cannot read, is refused and left alone. Holding the lock it

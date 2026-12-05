@@ -147,6 +147,22 @@ impl RedbReadOnlyKv {
         let db = Database::builder().open_read_only(path).map_err(map)?;
         Ok(Self { db })
     }
+
+    /// [`open_path`](Self::open_path), but a record file that was not closed cleanly is first repaired by one
+    /// writable open of the file that runs no transaction (redb's own recovery: no record and no format number
+    /// changes), then opened read-only. Errors as `open_path`, and `store_locked` while another handle has it open.
+    pub fn open_path_recovering(path: &Path) -> Result<Self> {
+        if path.exists() {
+            match Database::builder().open_read_only(path) {
+                Ok(db) => return Ok(Self { db }),
+                Err(redb::DatabaseError::RepairAborted) => {
+                    drop(Database::builder().open(path).map_err(map)?);
+                }
+                Err(_) => {}
+            }
+        }
+        Self::open_path(path)
+    }
 }
 
 impl Kv for RedbReadOnlyKv {

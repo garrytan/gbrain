@@ -1026,6 +1026,16 @@ fn a_crash_after_the_native_upgrade_commits_never_leaves_a_seeded_store_at_the_n
             options,
             FORMAT_VERSIONS,
         );
+        if keep_seed_format {
+            // An open that keeps the number never upgrades: it refuses before the first commit.
+            assert_eq!(
+                opened.err().map(|e| e.code),
+                Some(crate::error::FORMAT_UPGRADE_REFUSED)
+            );
+            assert_eq!(record_number(&dir), 7);
+            clean(&dir);
+            continue;
+        }
         drop(opened);
         let after_crash = record_number(&dir);
         assert_ne!(
@@ -1056,4 +1066,116 @@ fn a_crash_after_the_native_upgrade_commits_never_leaves_a_seeded_store_at_the_n
         );
         clean(&dir);
     }
+}
+
+/// A copy of the closed store in `dir`, taken while a writable handle has the record file open: a record file left as a
+/// crash leaves it (not closed cleanly), which a read-only open refuses until a writable open repairs it.
+fn unclean_copy(dir: &Path, name: &str) -> PathBuf {
+    let copy = fresh_dir(name).join("brain");
+    fs::create_dir_all(&copy).unwrap();
+    let records = dir.join(crate::format::RECORDS_FILE);
+    let held = crate::redb_kv::RedbKv::open_existing_path(&records).unwrap();
+    fs::copy(&records, copy.join(crate::format::RECORDS_FILE)).unwrap();
+    drop(held);
+    fs::copy(dir.join(FORMAT_FILE), copy.join(FORMAT_FILE)).unwrap();
+    assert_eq!(
+        crate::redb_kv::RedbReadOnlyKv::open_path(&copy.join(crate::format::RECORDS_FILE))
+            .err()
+            .map(|e| e.code),
+        Some(crate::error::STORE_IO),
+        "the copy must need redb's recovery"
+    );
+    copy
+}
+
+/// A store an older build wrote, opened to resume a seed (`keep_seed_format`), is refused with `format_upgrade_refused`
+/// and stays at its format, with or without `FORMAT`, with or without the concurrent-writes layer (whose open upgraded a
+/// store before the store looked at the options) and when the crash left its record file open. The usual open then
+/// upgrades it. Before the refusal, this open upgraded the store to this build's format, which the older build refuses.
+#[test]
+fn an_open_that_keeps_the_format_number_refuses_a_store_an_older_build_wrote() {
+    for (with_format, concurrent_writes, unclean) in [
+        (true, false, false),
+        (false, false, false),
+        (true, true, false),
+        (false, true, false),
+        (false, true, true),
+        (false, false, true),
+    ] {
+        let name = format!("keep-refuses-{with_format}-{concurrent_writes}-{unclean}");
+        let closed = seeded_dir(&name);
+        set_record_raw(&closed, 20);
+        let dir = if unclean {
+            unclean_copy(&closed, &format!("{name}-copy"))
+        } else {
+            closed.clone()
+        };
+        if !with_format {
+            fs::remove_file(dir.join(FORMAT_FILE)).unwrap();
+        }
+        let records = fs::read(dir.join(crate::format::RECORDS_FILE)).unwrap();
+        let options = OpenOptions {
+            keep_seed_format: true,
+            concurrent_writes,
+            ..OpenOptions::default()
+        };
+        let case =
+            format!("FORMAT {with_format}, concurrent {concurrent_writes}, unclean {unclean}");
+        let error = Store::open_dir(&dir, options).err().unwrap_or_else(|| {
+            panic!("an open that keeps the number opened an older store ({case})")
+        });
+        assert_eq!(
+            error.code,
+            crate::error::FORMAT_UPGRADE_REFUSED,
+            "{case}: {}",
+            error.message
+        );
+        assert_eq!(record_number(&dir), 20, "{case}");
+        if !unclean {
+            // redb's recovery of an unclean file rewrites its own pages; a clean file keeps every byte.
+            assert!(
+                fs::read(dir.join(crate::format::RECORDS_FILE)).unwrap() == records,
+                "{case}"
+            );
+        }
+        assert_eq!(dir.join(FORMAT_FILE).exists(), with_format, "{case}");
+        if with_format {
+            assert_eq!(
+                crate::format::read(&dir).unwrap().unwrap().format_version,
+                20,
+                "{case}"
+            );
+        }
+        // The usual open upgrades it and moves it to the seeded number.
+        assert_eq!(
+            open(&dir).info().format_version,
+            SEEDED_FORMAT_VERSION,
+            "{case}"
+        );
+        clean(&dir);
+        clean(&closed);
+    }
+}
+
+/// The admission asks which seed a store holds before any open that could move its format (`stored_seed_id_at`). A
+/// record file a crash left open used to fail that read, and the admission then asked through a writable open, which
+/// upgraded the store of another seed before it was refused. The read now repairs the file with redb's own recovery and
+/// answers, and the store stays at its format.
+#[test]
+fn the_seed_id_of_a_store_a_crash_left_open_is_read_without_moving_its_format() {
+    let closed = seeded_dir("unclean-seed-id");
+    set_record_raw(&closed, 20);
+    let dir = unclean_copy(&closed, "unclean-seed-id-copy");
+    assert_eq!(
+        Store::stored_seed_id_at(&dir).unwrap().as_deref(),
+        Some("seed-1")
+    );
+    assert_eq!(numbers(&dir), (20, 20));
+    // A second read needs no repair.
+    assert_eq!(
+        Store::stored_seed_id_at(&dir).unwrap().as_deref(),
+        Some("seed-1")
+    );
+    clean(&dir);
+    clean(&closed);
 }

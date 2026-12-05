@@ -39,10 +39,14 @@ without the row marks the seed writes. A reseed into a new store directory write
 previous build seeded at a native format is upgraded to `FORMAT_VERSION` and moved to 19 by the next writable open of this build, except the open the
 seed makes to resume a partial store (`OpenOptions::keep_seed_format`, `keepSeedFormat` in the addon): that open
 leaves the number, the seed checks that the build and schema match the ones that started it, and its first write
-moves the store. A refused resume therefore leaves a partial store the original build still opens. The shadow child's
+moves the store. A refused resume therefore leaves a partial store the original build still opens. That open never
+upgrades: a store this build would upgrade (an older build wrote it, whether `FORMAT` or only the record file says so) is
+refused with `format_upgrade_refused` and nothing is written, and the seed reports it as `incompatible_build`. The shadow child's
 admission asks which seed the store holds through a read-only open (`storedSeedIdAt` in the addon), and only a store of the
-right seed is then opened writable and moved to 19, so a misplaced store of another seed stays byte for byte as it was. When
-the read-only open cannot run (a record file a crash left open), it asks through the open that keeps the number instead (a store at an older native format is then upgraded and moved to 19 in one transaction). A read-only open
+right seed is then opened writable and moved to the seeded number, so a misplaced store of another seed stays as it was. A record file a crash left
+open is first repaired by redb's own recovery (no record and no format number changes) and then read. When the read-only
+open still cannot run (another handle has the store), it asks through the open that keeps the number instead, which refuses a store
+at an older format as above. A read-only open
 leaves its number as it is. A native brain, with no manifest, stays on the native line (`FORMAT_VERSION`). See `docs/store/format.md`.
 
 ### The owner-only held flag and a store seeded by older code

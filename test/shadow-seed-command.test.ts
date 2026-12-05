@@ -302,40 +302,38 @@ describe('stops', () => {
     });
   });
 
-  withAddon('a partial store an older build wrote is refused as incompatible_build before any open, and stays at its format byte for byte', async () => {
-    await inHome(async (dir, run) => {
-      // A partial seed of this build: Ctrl-C after the first import call leaves a progress file beside the store.
-      let fire: (() => void) | null = null;
-      const first = await run(['seed'], {
-        seed: { onSignal: h => { fire = h; return () => { fire = null; }; }, exit: () => {}, pieceOptions: { faults: { afterImport: () => { fire?.(); } } } },
+  for (const withFormat of [true, false]) {
+    withAddon(`a partial store an older build wrote is refused as incompatible_build and keeps every byte${withFormat ? '' : ', also with no FORMAT file'}`, async () => {
+      await inHome(async (dir, run) => {
+        // A partial seed of this build: Ctrl-C after the first import call leaves a progress file beside the store.
+        let fire: (() => void) | null = null;
+        const first = await run(['seed'], {
+          seed: { onSignal: h => { fire = h; return () => { fire = null; }; }, exit: () => {}, pieceOptions: { faults: { afterImport: () => { fire?.(); } } } },
+        });
+        expect(first.code).toBe(130);
+        expect(existsSync(seedProgressPath(dir))).toBe(true);
+        // The same store directory now holds what an older build wrote: records at native format 7. The usual open of
+        // this build upgrades such a store in place, which the build that started the seed could then no longer open.
+        // Without FORMAT (a crash before it, or a deleted file) only the records say which format the store is at.
+        const store = join(dir, 'store');
+        const fixture = join(import.meta.dir, 'fixtures', 'shadow-format7-seed');
+        writeFileSync(join(store, 'records.redb'), readFileSync(join(fixture, 'records.redb')));
+        if (withFormat) writeFileSync(join(store, 'FORMAT'), readFileSync(join(fixture, 'FORMAT')));
+        else rmSync(join(store, 'FORMAT'));
+        const records = readFileSync(join(store, 'records.redb'));
+        const format = withFormat ? readFileSync(join(store, 'FORMAT')) : null;
+        const r = await run(['seed', '--json']);
+        // The loss this guards: a writable open first would have upgraded the records to this build's format.
+        expect(readFileSync(join(store, 'records.redb')).equals(records)).toBe(true);
+        if (format) expect(readFileSync(join(store, 'FORMAT')).equals(format)).toBe(true);
+        else expect(existsSync(join(store, 'FORMAT'))).toBe(false);
+        const doc = JSON.parse(r.out);
+        expect(doc.error).toMatchObject({ code: 'seed_progress_mismatch', reason: 'incompatible_build' });
+        expect(r.code).toBe(exitCodeForCode('seed_progress_mismatch', 'incompatible_build'));
+        expect(r.errLines.at(-1)).toContain('--restart');
       });
-      expect(first.code).toBe(130);
-      expect(existsSync(seedProgressPath(dir))).toBe(true);
-      // The same store directory now holds what an older build wrote: records at native format 7 (the opens of this
-      // build upgrade a native store in place, which the build that started the seed could then no longer open).
-      const store = join(dir, 'store');
-      const fixture = join(import.meta.dir, 'fixtures', 'shadow-format7-seed');
-      for (const name of ['records.redb', 'FORMAT']) writeFileSync(join(store, name), readFileSync(join(fixture, name)));
-      const files = (): Buffer[] => ['FORMAT', 'records.redb'].map(name => readFileSync(join(store, name)));
-      const before = files();
-      const opens: string[] = [];
-      const r = await run(['seed', '--json'], { openStore: async (a: object, path: string, options?: { keepSeedFormat?: boolean }) => {
-        opens.push(path);
-        return openRustStore(a as never, path, options) as never;
-      } });
-      // The loss this guards: an open first would have upgraded the store to this build's format.
-      expect(JSON.parse(readFileSync(join(store, 'FORMAT'), 'utf8')).format_version).toBe(7);
-      const now = files();
-      expect(now[0]!.equals(before[0]!)).toBe(true); // FORMAT
-      expect(now[1]!.equals(before[1]!)).toBe(true); // records.redb
-      expect(opens.filter(path => path === store)).toEqual([]); // the estimate opens a scratch store of its own
-      const doc = JSON.parse(r.out);
-      expect(doc.error).toMatchObject({ code: 'seed_progress_mismatch', reason: 'incompatible_build' });
-      expect(doc.seed).toMatchObject({ store_format: 7 });
-      expect(r.code).toBe(exitCodeForCode('seed_progress_mismatch', 'incompatible_build'));
-      expect(r.errLines.at(-1)).toContain('--restart');
     });
-  });
+  }
 
   withAddon('two budget stops in a row that copy nothing say so and name the budget, not "run again"', async () => {
     await inHome(async (_dir, run) => {
