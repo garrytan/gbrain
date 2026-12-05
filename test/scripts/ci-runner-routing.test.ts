@@ -62,7 +62,7 @@ describe('CI runner routing', () => {
     expect(load('scale-tier.yml').jobs.plan!['runs-on']).toBe('ubuntu-latest');
     expect(load('scale-tier.yml').jobs.scale!['runs-on']).toBe(pooled);
     expect(load('production-soak.yml').jobs.plan!['runs-on']).toBe('ubuntu-latest');
-    expect(load('production-soak.yml').jobs.soak!['runs-on']).toBe(pooled);
+    expect(load('production-soak.yml').jobs.soak!['runs-on']).toBe(normal);
     // rust-engine.yml runs all Linux jobs on ubuntu-latest while keeping macos-26 for the Darwin addon cell.
     for (const [name, job] of Object.entries(load('rust-engine.yml').jobs)) {
       const runner = job['runs-on'];

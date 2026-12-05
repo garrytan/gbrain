@@ -1089,11 +1089,13 @@ checkout>`.
 
 Cost: `production-soak-schedule.yml` and `production-soak.yml`'s `plan` job
 run on `ubuntu-latest`, and each soak cell runs on
-`ubicloud-standard-8-ubuntu-2404` (8 vCPU, 32 GB RAM), once a day for the
-newest unsoaked release plus immediately on releases carrying an `important:`
-fragment or unpromoted `stable:important` PR (estimated ~$2.50-$3 per soak at half the Standard-16 vCPU rate until
-measured on the first Standard-8 run, down from ~$6 per release x 4+
-releases/day). The gate itself adds about 10 to 15 minutes per cell.
+`ubicloud-standard-16-ubuntu-2404` (16 vCPU, 64 GB RAM, required so warm search
+on the 601k-page Postgres brain stays at 1.5–1.6 s p95 instead of 3.2–4.2 s on
+`standard-8`), once a day for the newest unsoaked release plus immediately on
+releases carrying an `important:` fragment or unpromoted `stable:important` PR
+(about $6 per soak across both cells at $0.010 per cell-minute, down from ~$6 per
+release x 4+ releases/day). The gate itself adds about 10 to 15 minutes per
+cell.
 
 ### The `publish-template` job
 
