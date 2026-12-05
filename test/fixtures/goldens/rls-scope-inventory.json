@@ -10727,6 +10727,7 @@
         "listEmbeddingStores": "none",
         "listEnabledLabelledOnlyMemberIds": "none",
         "listEnrichCandidates": "none",
+        "listEntityDatedFacts": "none",
         "listEntityHintPages": "none",
         "listEntityIdentityRows": "none",
         "listEntityKeyRows": "none",

@@ -2136,6 +2136,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'listPoolEntityPairs': OOS.factsRecallSites,
   'listFactRowsByIds': OOS.factsRecallSites,
   'listPooledFactRows': OOS.factsRecallSites,
+  'listEntityDatedFacts': OOS.factsRecallSites,
   'countArchivedEmbeddingWork': OOS.embedStaleWork,
   'countEmbedPendingProjections': OOS.embedStaleWork,
   'listEmbedPendingProjections': OOS.embedStaleWork,

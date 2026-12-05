@@ -3,7 +3,7 @@
  * (rust/crates/gbrain-store/src/facts/recall.rs). A member not exported here refuses with `engine_capability_missing`.
  *
  * Served: `readFactsEmbeddingColumn`, `listNearestFacts`, `listTypedClaimFactsAtPages`, `listSlotRows`, `listPoolUnbackedKeys`, `listCallOffCueFacts`,
- * `listPoolEntityPairs` and `listPooledFactRows` (recall's second read of its ranked ids, #10225), `readFactWrittenDates` (memory_recall's date column, a
+ * `listPoolEntityPairs`, `listEntityDatedFacts` (the dated history read of one entity, facts/entity_dated.rs) and `listPooledFactRows` (recall's second read of its ranked ids, #10225), `readFactWrittenDates` (memory_recall's date column, a
  * plain read by fact id) and `readOwnMemberFactIds` (its `own_page` flag, judged under the caller's member-page policy). Each of the pool reads reads under
  * the pool's read policy, which `poolArgs` (fact-pool.ts) resolves as it does for
  * `listFactsForRelevance`: the store answers it exactly when the visibility and privacy policies are ones it serves;
@@ -20,6 +20,7 @@ import { currentCallerAccess } from '../../search/private-visibility.ts';
 import { SCOPED_SLOT_BASES } from '../../facts/slots.ts';
 import { callerFolders, callerFoldersPagePolicy, callerReference, judgeWidenedCaller, ownerMemberRecords, renderForStoreCaller, type StorePrivacyPolicy } from './private-provenance.ts';
 import { FACT_DATES, withVector } from './fact-codec.ts';
+import { datedFactWindowBounds } from '../../engine-sql/facts-recall.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 type Row = Record<string, unknown>;
@@ -115,6 +116,26 @@ export const listSlotRows: Member<'listSlotRows'> = async (brain, scope, slots, 
     ...(includeScoped ? { scopedBases: [...SCOPED_SLOT_BASES] } : {}),
   }));
   return rows(found);
+};
+
+/**
+ * The dated history read of one entity (BrainEngine listEntityDatedFacts): the pool's active rows and its ended rows of the named
+ * source under the entity keys, each cut at the limit, from the store's facts (facts/entity_dated.rs). The windows are sent as the
+ * instants the SQL binds (datedFactWindowBounds), so both engines read the same day bounds.
+ */
+export const listEntityDatedFacts: Member<'listEntityDatedFacts'> = async (brain, q) => {
+  const member = 'listEntityDatedFacts';
+  const pool = poolArgs(member, q.scope, undefined);
+  const bounds = q.windows?.length ? datedFactWindowBounds(q.windows) : null;
+  const found = await storeCall({ member, sourceId: q.sourceId }, () => brain.listEntityDatedFacts({
+    pool,
+    sourceId: q.sourceId,
+    slugs: [...q.slugs],
+    ...(q.dimensions?.length ? { dimensions: [...q.dimensions] } : {}),
+    ...(bounds ? { windows: bounds.starts.map((start, i) => ({ start, end: bounds.ends[i] })) } : {}),
+    limit: q.limit,
+  })) as { active: Row[]; ended: Row[] };
+  return { active: rows(found.active), ended: rows(found.ended) };
 };
 
 export const listPoolUnbackedKeys: Member<'listPoolUnbackedKeys'> = async (brain, scope, keys, limit) => {

@@ -10,7 +10,7 @@ Hand-kept rows (parts, gate, must-fix, findings) are as of 2026-12-04. The membe
 
 ## BrainEngine members served
 
-**2609 of 2627 members (99.3%)** run on the Rust engine: 7 lifecycle members the engine class handles itself and 2602 served by the store. 17 refuse with `engine_capability_missing`. 1 optional member is left undefined on purpose, so callers in the owner process take their own fallback: `holdSchemaMigrationLock`. A second process that reaches the brain over the owner socket refuses `holdSchemaMigrationLock` instead, so the fallback does not run there.
+**2610 of 2628 members (99.3%)** run on the Rust engine: 7 lifecycle members the engine class handles itself and 2603 served by the store. 17 refuse with `engine_capability_missing`. 1 optional member is left undefined on purpose, so callers in the owner process take their own fallback: `holdSchemaMigrationLock`. A second process that reaches the brain over the owner socket refuses `holdSchemaMigrationLock` instead, so the fallback does not run there.
 
 Served is not the same as usable: one refusing member, or one refused option of a served member, stops the whole command. The watched rows below sit on user command paths; a "no" there stops that command.
 
@@ -26,7 +26,7 @@ Served is not the same as usable: one refusing member, or one refused option of 
 | embeddings | 42 | 42 | yes |
 | entity_identities | 5 | 5 | yes |
 | eval_capture | 49 | 49 | yes |
-| facts | 495 | 497 | no |
+| facts | 496 | 498 | no |
 | files | 19 | 19 | yes |
 | graph | 9 | 9 | yes |
 | guest_sources | 1 | 1 | yes |

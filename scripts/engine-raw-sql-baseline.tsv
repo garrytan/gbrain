@@ -517,7 +517,6 @@ src/core/schema-pack/unify-types-handler.ts	execute_raw	1
 src/core/schema-verify.ts	execute_raw	2
 src/core/search-vector-backfill.ts	execute_raw	3
 src/core/search/dedup.ts	execute_raw	1
-src/core/search/fact-relevance.ts	execute_raw	1	GST-4534 (master): readEntityDatedFacts, the general dated-fact history read; the Rust brain refuses it with engine_capability_missing until a typed member exists
 src/core/search/projection-statistics.ts	execute_raw	11
 src/core/search/query-cache-gate.ts	execute_raw	2
 src/core/search/query-cache.ts	execute_raw	6

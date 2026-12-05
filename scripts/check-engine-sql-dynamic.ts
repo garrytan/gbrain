@@ -62,6 +62,7 @@ const CONSTANT_ALLOWLIST: Record<string, string> = {
   RELINKED_DERIVED_ROW: 'src/core/engine-sql/facts-conversation.ts: constant relinked-or-promoted-row predicate over the facts alias f; the owner relink and owner move notes are module constants (conversation-owner-guard.ts), no input',
   REDACT_PURGED_KEYS_LEGACY_SQL: 'src/core/belief/legacy-fingerprint.ts: the constant purged-key redaction UPDATE with the legacySubjectKeysSql CTE over the constant factFingerprintV2Sql (placeholders $1 to $4 bound by redactPurgedBeliefKeys); no input',
   FACT_POOL_COLUMNS: 'src/core/engine-sql/facts-trust.ts: constant select list of the facts pool columns (no input)',
+  ENDED_FACT_SQL: 'src/core/engine-sql/facts-trust.ts: constant ended-fact predicate over the facts alias f (superseded or lapsed, not withdrawn, page still there); the page-extraction source list and the withdrawal and conversation-slot predicates are module constants (no input)',
   RELEASE_STAGED_CTE: 'src/core/persistence/limits.ts: constant CTE releasing upload reservations of a preceding gone CTE (no input)',
   EXPIRED_ARCHIVE_SQL: 'src/core/engine-sql/sources.ts: constant archive-window-elapsed predicate over sources (no input)',
   UNVERIFIED_ARCHIVE_SQL: 'src/core/engine-sql/sources.ts: constant missing-or-epoch archive-time predicate over sources (no input)',
