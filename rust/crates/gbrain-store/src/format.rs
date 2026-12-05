@@ -210,25 +210,43 @@ pub fn read(dir: &Path) -> Result<Option<FormatRecord>> {
 
 /// `read` for a build that opens only the formats in `known` (see `check_version_in`).
 pub(crate) fn read_in(dir: &Path, known: &[u32]) -> Result<Option<FormatRecord>> {
+    read_in_as(dir, known, FORMAT_UNKNOWN)
+}
+
+/// `read_in`, with `malformed` as the code for a `FORMAT` this build cannot read at all: not a file, not JSON (no byte,
+/// bytes that are not UTF-8), no `format_version`, or a record of a format this build opens that does not parse. A
+/// plain open reports it as `format_unknown`; an open that keeps the format number as `store_corrupt`. A
+/// well-formed `FORMAT` of a format this build does not open is `format_unknown` either way.
+pub(crate) fn read_in_as(
+    dir: &Path,
+    known: &[u32],
+    malformed: &'static str,
+) -> Result<Option<FormatRecord>> {
     let path = dir.join(FORMAT_FILE);
     let bytes = match fs::read(&path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if path.is_dir() => {
+            return Err(StoreError::new(
+                malformed,
+                format!("FORMAT is not a file: {e}"),
+            ));
+        }
         Err(e) => return Err(StoreError::new(STORE_IO, format!("reading FORMAT: {e}"))),
     };
     let value: serde_json::Value = serde_json::from_slice(&bytes)
-        .map_err(|e| StoreError::new(FORMAT_UNKNOWN, format!("FORMAT is not valid JSON: {e}")))?;
+        .map_err(|e| StoreError::new(malformed, format!("FORMAT is not valid JSON: {e}")))?;
     // The version is judged before the rest of the record is parsed, so a future record with new
     // required fields still reads as "newer", not "malformed".
     let version = value
         .get("format_version")
         .and_then(|v| v.as_u64())
         .and_then(|v| u32::try_from(v).ok())
-        .ok_or_else(|| StoreError::new(FORMAT_UNKNOWN, "FORMAT has no format_version"))?;
+        .ok_or_else(|| StoreError::new(malformed, "FORMAT has no format_version"))?;
     check_version_in(version, known)?;
     serde_json::from_value(value)
         .map(Some)
-        .map_err(|e| StoreError::new(FORMAT_UNKNOWN, format!("FORMAT is malformed: {e}")))
+        .map_err(|e| StoreError::new(malformed, format!("FORMAT is malformed: {e}")))
 }
 
 /// Writes `FORMAT` by temporary file and atomic rename, so a reader sees the old or the new file.

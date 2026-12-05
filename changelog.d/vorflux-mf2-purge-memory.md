@@ -9,4 +9,5 @@
 - The Rust store's format moves to 25 (a shadow store's to 26). The first writable open by this build adds the lookup in one transaction; until it commits, the store stays as it was.
 - After this build opens a Rust brain or a shadow store, an older gbrain build refuses to open it (format 25, seeded 26); roll back by restoring a backup or reseeding the shadow.
 - A shadow seed that an older gbrain build started and that was stopped part way is no longer resumed by this build. The seed now refuses it as `incompatible_build` before it opens the store, so the older build can still open and finish it. To continue with this build instead, run `gbrain engine shadow seed --restart`.
+- When a shadow seed resumes a store, it now checks the whole store once, read-only, before it writes anything. It sets up only an empty store and opens only a healthy one at this build's format; any other damaged store is refused with `store_corrupt` and is left as it was.
 - Nothing changes for a brain on PGLite or Postgres.

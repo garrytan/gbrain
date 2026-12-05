@@ -215,12 +215,19 @@ pub struct OpenOptions {
     /// to the store moves it (`seed::claim`, the follow writers), so no row of this build is stored at the native number.
     /// A store this build would upgrade (an older build wrote it) is refused with `format_upgrade_refused` before any
     /// record of it is written, whether a seed owns it or not: no build resumes a seed another build started, and the
-    /// upgrade would leave a store the older build refuses (`gbrain engine shadow seed --restart` clears it). Only an
-    /// empty store is set up as a new brain: a directory with no `FORMAT` file whose records hold nothing. A store with
-    /// no format record and a `FORMAT` file, a seed record or any other record is damaged and refused with
-    /// `store_corrupt`, and so is one whose `FORMAT` names another brain; every refusal comes before the open writes a
-    /// record. The format is read from the records, never from `FORMAT` alone. A record file a crash left needing
-    /// redb's recovery gets that recovery first, which rewrites pages but no record; a clean file keeps every byte.
+    /// upgrade would leave a store the older build refuses (`gbrain engine shadow seed --restart` clears it). Before it
+    /// creates or writes anything, the open classes the directory from `FORMAT` and one read-only read of the record
+    /// file (its presence, its tables, the commit sequence and every record the open reads before it writes, `config`
+    /// `version` included): empty-fresh (no `FORMAT` file, and a record file that is missing, has no byte or no table,
+    /// or holds nothing but a commit sequence of 0) is set up as a new brain, and healthy-current (this build's format,
+    /// a commit, and records that read) is opened. An older store is `format_upgrade_refused`, a store another handle
+    /// holds `store_locked`, a well-formed format this build does not open `format_unknown`, and every other store
+    /// `store_corrupt`: a `FORMAT` that does not parse or names another brain, a record file redb does not read or with
+    /// other tables, a format record with no commit, a store with no format record that holds any entry or commit, and
+    /// a record the open-time steps cannot read. The write that sets up a new brain judges the store again, with the
+    /// commit sequence read inside it. The format is read from the records, never from `FORMAT` alone. A record file a
+    /// crash left needing redb's recovery gets that recovery first, which rewrites pages but no record; a clean file
+    /// keeps every byte.
     pub keep_seed_format: bool,
     /// False: the directory must already hold a brain (its record file); `open_dir` creates no file or folder
     /// and refuses with `store_missing` otherwise, also when the store moves away during the open. True (the default) creates a missing brain, as before.
@@ -379,12 +386,118 @@ fn kept_damaged_store() -> StoreError {
     )
 }
 
+/// For an open that keeps the format number: a record file that is not one (redb does not read it, or it holds tables a
+/// record file never has) is damaged.
+fn kept_unreadable_store(why: &str) -> StoreError {
+    StoreError::new(
+        error::STORE_CORRUPT,
+        format!(
+            "the record file is not one this build reads ({why}), so the store is damaged; this open keeps the format \
+             number, so it wrote no record"
+        ),
+    )
+}
+
+/// What an open that keeps the format number found a brain directory to be ([`classify_kept_dir`]): the only two classes
+/// it opens. Every other store is refused before the open writes anything: `format_unknown` for a format this build does
+/// not open, `format_upgrade_refused` for an older store, `store_locked` for a store another handle has open, and
+/// `store_corrupt` for every other store.
+#[derive(Debug, PartialEq, Eq)]
+enum KeptClass {
+    /// No `FORMAT` file, and a record file that is missing, has no byte, has no record table, or holds nothing but a commit
+    /// sequence of 0: the open sets it up as a new brain.
+    EmptyFresh,
+    /// A store at this build's format with at least one commit, whose every record the open reads before it writes passes
+    /// ([`judge_kept_store`]).
+    HealthyCurrent,
+}
+
+/// Classifies the brain directory `dir` for an open that keeps the format number, from its `FORMAT` file and one read
+/// of its record file (`redb_kv::look`) that changes no record: the file's presence and tables, its commit sequence and
+/// the records the open reads. See [`KeptClass`] for the classes and the refusals.
+fn classify_kept_dir(dir: &Path, known: &[u32]) -> Result<KeptClass> {
+    let on_disk = format::read_in_as(dir, known, error::STORE_CORRUPT)?;
+    let fresh_unless_format_file = || {
+        if on_disk.is_some() {
+            Err(kept_damaged_store())
+        } else {
+            Ok(KeptClass::EmptyFresh)
+        }
+    };
+    let snapshot = match redb_kv::look(&dir.join(format::RECORDS_FILE))? {
+        redb_kv::RecordsLook::Missing | redb_kv::RecordsLook::NoBytes => {
+            return fresh_unless_format_file();
+        }
+        redb_kv::RecordsLook::Locked => {
+            return Err(StoreError::new(
+                error::STORE_LOCKED,
+                "another handle or process already has this brain open; this open keeps the format number, so it \
+                 wrote no record",
+            ));
+        }
+        redb_kv::RecordsLook::Unreadable(why) => return Err(kept_unreadable_store(&why)),
+        redb_kv::RecordsLook::Read(snapshot) => snapshot,
+    };
+    if !snapshot.other_tables().is_empty() {
+        return Err(kept_unreadable_store(&format!(
+            "it holds tables a record file never has: {}",
+            snapshot.other_tables().join(", ")
+        )));
+    }
+    let Some(read) = snapshot.records() else {
+        return fresh_unless_format_file();
+    };
+    let sequence = snapshot.sequence()?;
+    match read.get(&keys::meta("format"))? {
+        Some(bytes) => {
+            let stored = kept_format_record(&bytes, known)?;
+            if sequence == 0 {
+                return Err(StoreError::new(
+                    error::STORE_CORRUPT,
+                    "the store holds a format record but no commit, so its records are damaged; this open keeps the \
+                     format number, so it wrote no record",
+                ));
+            }
+            judge_kept_store(&stored, on_disk.as_ref(), known, read)?;
+            Ok(KeptClass::HealthyCurrent)
+        }
+        None if read.get(&keys::meta(seed::MANIFEST))?.is_some() => {
+            Err(kept_store_without_format())
+        }
+        None if on_disk.is_some() || sequence != 0 || snapshot.holds_entries()? => {
+            Err(kept_damaged_store())
+        }
+        None => Ok(KeptClass::EmptyFresh),
+    }
+}
+
+/// The format record `bytes` as an open that keeps the format number reads it: `format_unknown` for a number this build
+/// does not open (judged before the rest of the record, as `FORMAT` is), `store_corrupt` for a record that does not
+/// parse.
+fn kept_format_record(bytes: &[u8], known: &[u32]) -> Result<StoredFormat> {
+    let value: serde_json::Value = serde_json::from_slice(bytes)?;
+    let version = value
+        .get("format_version")
+        .and_then(|v| v.as_u64())
+        .and_then(|v| u32::try_from(v).ok())
+        .ok_or_else(|| {
+            StoreError::new(
+                error::STORE_CORRUPT,
+                "the format record has no format_version",
+            )
+        })?;
+    format::check_version_in(version, known)?;
+    Ok(serde_json::from_value(value)?)
+}
+
 /// For an open that keeps the format number, on a store whose format record is `stored` and whose `FORMAT` file is
-/// `on_disk`: every refusal the open can make, made before it writes a record. `format_unknown` and
-/// `format_upgrade_refused` (`refuse_kept_upgrade`), `store_corrupt` when `FORMAT` names another brain and the record
-/// does not say it rotated away from it (the check a plain open makes after it opens), and `format_unknown` for a
-/// keyword index of a newer layout (`keyword::open_index` makes it after other open-time writes).
-fn refuse_kept_store(
+/// `on_disk`: every refusal the open can make, made before it writes anything. `format_unknown` and
+/// `format_upgrade_refused` (`refuse_kept_upgrade`); `store_corrupt` when `FORMAT` names another brain and the record
+/// does not say it rotated away from it (the check a plain open makes after it opens); `format_unknown` for a keyword
+/// index of a newer layout (`keyword::open_index`); and every record the open-time steps read before they write that
+/// they cannot read: the native-store and mirror marks (`owner_only_marks::judge_at_open`), the sweep records the
+/// source-index repair indexes (`page_body::purge_record::judge_at_open`) and the schema version (`config.version`).
+fn judge_kept_store(
     stored: &StoredFormat,
     on_disk: Option<&format::FormatRecord>,
     known: &[u32],
@@ -401,17 +514,18 @@ fn refuse_kept_store(
              no record",
         ));
     }
-    keyword::check_index_state(read).map(|_| ())
+    keyword::check_index_state(read)?;
+    config::read_config(read, "version")?;
+    owner_only_marks::judge_at_open(read)?;
+    page_body::purge_record::judge_at_open(read)
 }
 
-/// Whether `read` holds any record.
-fn holds_any(read: &dyn KvRead) -> Result<bool> {
-    let mut any = false;
-    kv::scan_prefix(read, &[], false, &mut |_, _| {
-        any = true;
-        false
-    })?;
-    Ok(any)
+#[cfg(test)]
+thread_local! {
+    /// Runs once after an open that keeps the format number has classified the store (`classify_kept_dir`) and before
+    /// it opens the record file for writing: the seam a test uses to change the store between the two.
+    pub(crate) static AFTER_KEPT_LOOK: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// Runs a pending format upgrade on the record file itself, before the concurrent-writes layer
@@ -496,6 +610,16 @@ impl Store {
     /// `open_dir` for a build that opens only the formats in `known`: the seam the older-build
     /// tests use (`format::check_version_in`).
     pub(crate) fn open_dir_in(dir: &Path, options: OpenOptions, known: &[u32]) -> Result<Store> {
+        // An open that keeps the format number classifies the store before it creates or writes anything
+        // (`classify_kept_dir`); the writable open below judges the records again (`open_kv_with`), for a store another
+        // handle changed in between.
+        if options.keep_seed_format {
+            classify_kept_dir(dir, known)?;
+            #[cfg(test)]
+            if let Some(hook) = AFTER_KEPT_LOOK.with(|h| h.borrow_mut().take()) {
+                hook();
+            }
+        }
         // With `create_missing` false nothing below creates a file or folder: the directory and its
         // record file must be there, and a store moved away mid-open is refused, not recreated.
         if !options.create_missing && !dir.join(format::RECORDS_FILE).is_file() {
@@ -522,38 +646,6 @@ impl Store {
                 peeked.and_then(|b| serde_json::from_slice::<StoredFormat>(&b).ok())
             {
                 format::check_version_in(stored.format_version, known)?;
-            }
-        }
-        if options.keep_seed_format {
-            // The records say the format the store is at and whether it holds a seed record. `FORMAT` is never asked: it
-            // can lag the records (a crash between the two writes). They are read without opening the file for writing,
-            // so a refused store keeps every byte. A file that cannot be read that way (another handle holds it, or a
-            // crash left it needing redb's recovery) is judged by the writable open below: `store_locked`, or redb's
-            // recovery (which rewrites pages but no record) and then `open_kv_in`'s check of the same records. Only a
-            // directory with no `FORMAT` file and records that hold nothing is set up as a new brain.
-            let records = dir.join(format::RECORDS_FILE);
-            if existing.is_some() && !records.is_file() {
-                return Err(kept_damaged_store());
-            }
-            let (format_key, manifest_key) = (keys::meta("format"), keys::meta(seed::MANIFEST));
-            let found = redb_kv::peek_many(&records, &[&format_key, &manifest_key]);
-            match found.as_deref() {
-                Some([Some(format), _]) => {
-                    if let Ok(stored) = serde_json::from_slice::<StoredFormat>(format) {
-                        let read = redb_kv::RedbReadOnlyKv::open_path(&records)
-                            .and_then(|kv| kv.snapshot());
-                        if let Ok(read) = read {
-                            refuse_kept_store(&stored, existing.as_ref(), known, &*read)?;
-                        }
-                    }
-                }
-                Some([None, Some(_)]) => return Err(kept_store_without_format()),
-                Some([None, None])
-                    if existing.is_some() || redb_kv::peek_holds_any(&records) == Some(true) =>
-                {
-                    return Err(kept_damaged_store());
-                }
-                _ => {}
             }
         }
         let kv = open_records_as(
@@ -640,7 +732,7 @@ impl Store {
     }
 
     /// `open_kv_in` for a store whose `FORMAT` file is `on_disk`: an open that keeps the format number judges it before it
-    /// writes a record (`refuse_kept_store`, `kept_damaged_store`).
+    /// writes anything (`judge_kept_store`, `kept_damaged_store`).
     fn open_kv_with(
         kv: Arc<dyn Kv>,
         env: Arc<dyn Env>,
@@ -657,7 +749,7 @@ impl Store {
             Some(stored) => {
                 format::check_version_in(stored.format_version, known)?;
                 if options.keep_seed_format {
-                    refuse_kept_store(&stored, on_disk, known, &*kv.snapshot()?)?;
+                    judge_kept_store(&stored, on_disk, known, &*kv.snapshot()?)?;
                 }
                 // A native store below this build's format is upgraded to `FORMAT_VERSION`; a seeded store is not a step in
                 // that line (`format::SEEDED_FORMAT_VERSION`), and a native store that holds a seed record from an
@@ -683,15 +775,14 @@ impl Store {
                     created_at_us: env.now_micros(),
                     rotated_from: None,
                 };
-                // An open that keeps the format number sets up only an empty store: no `FORMAT` file and no commit yet.
-                let kept_empty =
-                    !options.keep_seed_format || (on_disk.is_none() && kv.version()? == 0);
-                let mut tx = kv.begin_write()?;
+                // Exclusive: nothing else commits while it is open, so what it reads, the commit sequence included, is
+                // what it commits on.
+                let mut tx = kv.begin_write_exclusive()?;
                 // Another handle may have created the brain between the read and this write.
                 if let Some(raced) = get_json::<StoredFormat>(&*tx, &keys::meta("format"))? {
                     format::check_version_in(raced.format_version, known)?;
                     if options.keep_seed_format {
-                        refuse_kept_store(&raced, on_disk, known, &*tx)?;
+                        judge_kept_store(&raced, on_disk, known, &*tx)?;
                     }
                     drop(tx);
                     (raced, false)
@@ -699,7 +790,11 @@ impl Store {
                 {
                     // Dropped uncommitted: nothing of a new brain is written.
                     return Err(kept_store_without_format());
-                } else if options.keep_seed_format && (!kept_empty || holds_any(&*tx)?) {
+                } else if options.keep_seed_format
+                    && (on_disk.is_some() || kv.version()? != 0 || tx.holds_entries()?)
+                {
+                    // An open that keeps the format number sets up only an empty store: no `FORMAT` file, no commit
+                    // and no entry, read inside this write.
                     return Err(kept_damaged_store());
                 } else {
                     put_json(&mut *tx, &keys::meta("format"), &fresh)?;

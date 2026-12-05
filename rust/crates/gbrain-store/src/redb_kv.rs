@@ -9,8 +9,9 @@ use crate::error::{
 };
 use crate::kv::{FileBackend, Kv, KvRead, KvWrite};
 use redb::{
-    Database, Durability, ReadOnlyDatabase, ReadTransaction, ReadableDatabase, ReadableTable,
-    StorageBackend, TableDefinition, WriteTransaction,
+    Database, DatabaseError, Durability, MultimapTableHandle, ReadOnlyDatabase, ReadTransaction,
+    ReadableDatabase, ReadableTable, StorageBackend, TableDefinition, TableHandle,
+    WriteTransaction,
 };
 use std::path::Path;
 use std::sync::Arc;
@@ -272,34 +273,159 @@ impl RedbSink {
 /// elsewhere or cannot be read this way; the caller then opens it normally and gets that
 /// open's own answer.
 pub fn peek(path: &Path, key: &[u8]) -> Option<Vec<u8>> {
-    peek_many(path, &[key])?.pop()?
-}
-
-/// `peek` for several records, read in one read transaction: each record, `None` for one that is not there. `None`
-/// as a whole when the file cannot be read this way (missing, needing recovery, open elsewhere, no record table).
-pub fn peek_many(path: &Path, keys: &[&[u8]]) -> Option<Vec<Option<Vec<u8>>>> {
     if !path.exists() {
         return None;
     }
     let db = Database::builder().open_read_only(path).ok()?;
     let tx = db.begin_read().ok()?;
     let table = tx.open_table(TABLE).ok()?;
-    keys.iter()
-        .map(|key| Some(table.get(*key).ok()?.map(|value| value.value().to_vec())))
-        .collect()
+    let value = table.get(key).ok()??;
+    Some(value.value().to_vec())
 }
 
-/// Whether the file at `path` holds any entry at all (any record, or a commit sequence), read as `peek` reads: without
-/// changing a byte. `None` when the file cannot be read this way (missing, needing recovery, open elsewhere, no record
-/// table).
-pub fn peek_holds_any(path: &Path) -> Option<bool> {
-    if !path.exists() {
-        return None;
+/// What an open that keeps the format number reads of a record file before it opens the file for writing
+/// (`Store::open_dir_in`): one look that changes no record. A file a crash left open gets redb's recovery first (one
+/// writable open that runs no transaction: it rewrites pages, never a record), as `RedbReadOnlyKv::open_path_recovering`.
+pub(crate) enum RecordsLook {
+    /// No record file.
+    Missing,
+    /// A record file with no byte (a crash before redb wrote its header).
+    NoBytes,
+    /// Another handle or process has the file open.
+    Locked,
+    /// A file redb does not read as a record file, and why.
+    Unreadable(String),
+    /// The file, read in one read transaction.
+    Read(RecordsSnapshot),
+}
+
+/// One read transaction on a record file ([`look`]). The records are read through [`RecordsSnapshot::records`]; the
+/// commit sequence and the keys a scan never reaches through [`RecordsSnapshot::sequence`] and
+/// [`RecordsSnapshot::holds_entries`].
+pub(crate) struct RecordsSnapshot {
+    // Declared before the database, so it ends first.
+    snapshot: Option<Snapshot>,
+    other_tables: Vec<String>,
+    _db: ReadOnlyDatabase,
+}
+
+impl RecordsSnapshot {
+    /// The records, or `None` when the file has no record table yet (redb wrote its header, the store its first open not).
+    pub(crate) fn records(&self) -> Option<&dyn KvRead> {
+        self.snapshot.as_ref().map(|s| s as &dyn KvRead)
     }
-    let db = Database::builder().open_read_only(path).ok()?;
-    let tx = db.begin_read().ok()?;
-    let table = tx.open_table(TABLE).ok()?;
-    Some(table.iter().ok()?.next().is_some())
+
+    /// The tables the file holds besides the record table: a record file has none.
+    pub(crate) fn other_tables(&self) -> &[String] {
+        &self.other_tables
+    }
+
+    /// The commit sequence (0 with no record table, or none stored). `store_corrupt` when it does not decode.
+    pub(crate) fn sequence(&self) -> Result<u64> {
+        match &self.snapshot {
+            Some(s) => Ok(read_seq(&mut |key| s.get(key))?.0),
+            None => Ok(0),
+        }
+    }
+
+    /// Whether the file holds any entry besides the commit sequence (see [`KvRead::holds_entries`]).
+    pub(crate) fn holds_entries(&self) -> Result<bool> {
+        match &self.snapshot {
+            Some(s) => s.holds_entries(),
+            None => Ok(false),
+        }
+    }
+}
+
+/// Opens the file at `path` read-only, as [`look`] does: `Err` carries the look for a file it cannot read this way.
+fn look_open(path: &Path) -> std::result::Result<ReadOnlyDatabase, RecordsLook> {
+    match Database::builder().open_read_only(path) {
+        Ok(db) => Ok(db),
+        Err(DatabaseError::DatabaseAlreadyOpen | DatabaseError::LockProtocolMismatch) => {
+            Err(RecordsLook::Locked)
+        }
+        Err(e) => Err(RecordsLook::Unreadable(e.to_string())),
+    }
+}
+
+/// Reads the record file at `path` in one read transaction (see [`RecordsLook`]). `store_io` when the file cannot be
+/// read at all (its metadata, or opening it).
+pub(crate) fn look(path: &Path) -> Result<RecordsLook> {
+    let meta = match std::fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(RecordsLook::Missing),
+        Err(e) => return Err(StoreError::io(format!("reading {}: {e}", path.display()))),
+    };
+    if !meta.is_file() {
+        return Ok(RecordsLook::Unreadable("it is not a file".into()));
+    }
+    if meta.len() == 0 {
+        return Ok(RecordsLook::NoBytes);
+    }
+    std::fs::File::open(path)
+        .map_err(|e| StoreError::io(format!("reading {}: {e}", path.display())))?;
+    let db = match Database::builder().open_read_only(path) {
+        Ok(db) => db,
+        Err(DatabaseError::RepairAborted) => {
+            match Database::builder().open(path) {
+                Ok(db) => drop(db),
+                Err(DatabaseError::DatabaseAlreadyOpen | DatabaseError::LockProtocolMismatch) => {
+                    return Ok(RecordsLook::Locked);
+                }
+                Err(e) => return Ok(RecordsLook::Unreadable(e.to_string())),
+            }
+            match look_open(path) {
+                Ok(db) => db,
+                Err(look) => return Ok(look),
+            }
+        }
+        Err(_) => match look_open(path) {
+            Ok(db) => db,
+            Err(look) => return Ok(look),
+        },
+    };
+    let tx = match db.begin_read() {
+        Ok(tx) => tx,
+        Err(e) => return Ok(RecordsLook::Unreadable(e.to_string())),
+    };
+    let mut other_tables = Vec::new();
+    let mut has_table = false;
+    match tx.list_tables() {
+        Ok(tables) => {
+            for table in tables {
+                if table.name() == TABLE.name() {
+                    has_table = true;
+                } else {
+                    other_tables.push(table.name().to_string());
+                }
+            }
+        }
+        Err(e) => return Ok(RecordsLook::Unreadable(e.to_string())),
+    }
+    match tx.list_multimap_tables() {
+        Ok(tables) => other_tables.extend(tables.map(|t| t.name().to_string())),
+        Err(e) => return Ok(RecordsLook::Unreadable(e.to_string())),
+    }
+    // A record table of other key or value types is not this store's.
+    if has_table && let Err(e) = tx.open_table(TABLE) {
+        return Ok(RecordsLook::Unreadable(e.to_string()));
+    }
+    Ok(RecordsLook::Read(RecordsSnapshot {
+        snapshot: has_table.then_some(Snapshot { tx }),
+        other_tables,
+        _db: db,
+    }))
+}
+
+/// Whether `table` holds any entry besides the commit sequence: every key, also those a scan never reaches.
+fn table_holds_entries(table: &impl ReadableTable<&'static [u8], &'static [u8]>) -> Result<bool> {
+    for item in table.iter().map_err(map)? {
+        let (key, _) = item.map_err(map)?;
+        if key.value() != SEQ_KEY && key.value() != LEGACY_SEQ_KEY {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// Reads one record by key, from whichever transaction the caller holds.
@@ -390,6 +516,10 @@ impl KvRead for Snapshot {
         let table = self.tx.open_table(TABLE).map_err(map)?;
         scan_table(&table, start, end, reverse, f)
     }
+
+    fn holds_entries(&self) -> Result<bool> {
+        table_holds_entries(&self.tx.open_table(TABLE).map_err(map)?)
+    }
 }
 
 struct Writer {
@@ -412,6 +542,10 @@ impl KvRead for Writer {
     ) -> Result<()> {
         let table = self.tx.open_table(TABLE).map_err(map)?;
         scan_table(&table, start, end, reverse, f)
+    }
+
+    fn holds_entries(&self) -> Result<bool> {
+        table_holds_entries(&self.tx.open_table(TABLE).map_err(map)?)
     }
 }
 

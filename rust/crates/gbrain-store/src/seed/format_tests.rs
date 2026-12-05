@@ -1677,7 +1677,8 @@ fn an_open_that_keeps_the_format_number_refuses_a_format_file_without_records() 
 }
 
 /// The only store an open that keeps the format number sets up as a new brain: an empty one, with no `FORMAT` file and
-/// a record file that is missing or holds nothing.
+/// a record file that is missing or holds nothing. A positive control: it passes on the code before the fix too, and
+/// shows the refusals above do not refuse an empty store.
 #[test]
 fn an_open_that_keeps_the_format_number_sets_up_an_empty_store() {
     for (concurrent_writes, empty_file) in

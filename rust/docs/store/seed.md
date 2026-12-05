@@ -45,10 +45,15 @@ upgrades a store: one this build would upgrade (an older build wrote it, with or
 numbers. That includes an empty store an older build created before it wrote any seed progress;
 `gbrain engine shadow seed --restart` clears it. A store that holds a seed record but no format record is damaged and is
 refused with `store_corrupt`, by the admission's seed check (`storedSeedIdAt`) and by the open that keeps the
-format number, before it would be set up as a new brain. That open sets up only an empty store (no `FORMAT` file, and
-records that hold nothing): any other store without a format record (a `FORMAT` file, or any record or commit) is
-refused with `store_corrupt` too, and so is one whose `FORMAT` names another brain. Each refusal comes before the open
-writes a record. The open judges the format the records are at, never `FORMAT` alone, which can lag them: a record file another
+format number, before it would be set up as a new brain. Before it creates or writes anything, that open classes the
+store from `FORMAT` and one read-only read of the record file (its presence, its tables, the commit sequence and every
+record the open reads before it writes, `config` `version` included). It sets up only an empty store (no `FORMAT` file,
+and a record file that is missing, has no byte or no table, or holds nothing but a commit sequence of 0) and opens only
+a healthy store at this build's format (a commit, and records that read). Every other store is refused with
+`store_corrupt`: one without a format record that holds a `FORMAT` file, any entry or a commit, a `FORMAT` that does not
+parse or names another brain, a record file redb does not read or with other tables, a format record with no commit, or
+a record the open-time steps cannot read. Each refusal comes before the open writes anything, and the write that sets
+up a new brain reads the commit sequence again inside itself. The open judges the format the records are at, never `FORMAT` alone, which can lag them: a record file another
 handle holds is `store_locked`, and one a crash left open gets redb's own recovery first (it rewrites pages, no record).
 A number of another line is `format_unknown`. The shadow child's
 admission asks which seed the store holds through a read-only open (`storedSeedIdAt` in the addon), and only a store of the
