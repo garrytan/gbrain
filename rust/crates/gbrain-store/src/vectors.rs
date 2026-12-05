@@ -2663,6 +2663,103 @@ mod tests {
         assert_eq!(default, full);
     }
 
+    /// A read that counts what a search reads: every `get` and every entry a scan hands back, and
+    /// the `get`s of chunk records (`K page_id index`) on their own.
+    struct CountingRead<'a> {
+        inner: &'a dyn KvRead,
+        reads: std::cell::Cell<usize>,
+        chunk_gets: std::cell::Cell<usize>,
+    }
+
+    impl KvRead for CountingRead<'_> {
+        fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
+            self.reads.set(self.reads.get() + 1);
+            if key.first() == Some(&keys::CHUNK) && key.len() == keys::chunk(0, 0).len() {
+                self.chunk_gets.set(self.chunk_gets.get() + 1);
+            }
+            self.inner.get(key)
+        }
+
+        fn scan(
+            &self,
+            start: &[u8],
+            end: &[u8],
+            reverse: bool,
+            f: &mut dyn FnMut(&[u8], &[u8]) -> bool,
+        ) -> Result<()> {
+            self.inner.scan(start, end, reverse, &mut |k, v| {
+                self.reads.set(self.reads.get() + 1);
+                f(k, v)
+            })
+        }
+    }
+
+    /// `pages` pages of `per_page` chunks hold the same vector, so every chunk ties at one
+    /// distance, and a limit-1 search walks a window of 100 of them. Returns the rows, the records
+    /// read and the chunk records read by `get`, for one search over an index already built.
+    fn tied_walk(pages: usize, per_page: usize) -> (Vec<String>, usize, usize) {
+        let s = store();
+        for i in 0..pages {
+            page(
+                &s,
+                "default",
+                &format!("same-{i:04}"),
+                &vec![axis(0, 4); per_page],
+                json!({}),
+            );
+        }
+        let query = q(&axis(0, 4));
+        let read = s.read().unwrap();
+        let index = load_index(&*read, Some(&s.vectors)).unwrap();
+        let counting = CountingRead {
+            inner: &*read,
+            reads: Default::default(),
+            chunk_gets: Default::default(),
+        };
+        let o = opts(json!({"limit": 1}));
+        let rows = search_chunks_by(&counting, &index, &query, &o, ScanPath::Walk).unwrap();
+        let [default, walked, full] = all_paths(&s, &query, &o);
+        assert_eq!(walked, full);
+        assert_eq!(default, full);
+        (
+            names(&rows),
+            counting.reads.get(),
+            counting.chunk_gets.get(),
+        )
+    }
+
+    /// MF-1, vector search memory on ties: a run of equal distances is cut to the window by
+    /// (distance, chunk id) without reading or holding a chunk record for every vector of the run,
+    /// so what a small-limit search reads does not grow with the size of the tie. Postgres sorts
+    /// with a limit (`ORDER BY dist, id LIMIT n`) and keeps only `n` rows.
+    #[test]
+    fn a_long_tie_reads_no_more_than_a_short_one() {
+        let window = initial_window(0, 1);
+        // 10,000 tied chunks on one page: the walk reads that one page, and no chunk record by
+        // itself.
+        let (rows, _, chunk_gets) = tied_walk(1, 10_000);
+        assert_eq!(rows, ["same-0000#0 1.0000"]);
+        assert!(
+            chunk_gets <= window,
+            "a tie of 10000 chunks read {chunk_gets} chunk records one by one, window {window}"
+        );
+        // A tie over 4x more pages reads exactly what the shorter one reads.
+        let (short_rows, short_reads, short_chunk_gets) = tied_walk(3 * window, 1);
+        let (long_rows, long_reads, long_chunk_gets) = tied_walk(12 * window, 1);
+        assert_eq!(short_rows, ["same-0000#0 1.0000"]);
+        assert_eq!(long_rows, short_rows);
+        assert!(
+            short_chunk_gets <= window && long_chunk_gets <= window,
+            "chunk records read one by one: {short_chunk_gets} for a tie of {}, {long_chunk_gets} for a tie of {}, window {window}",
+            3 * window,
+            12 * window
+        );
+        assert_eq!(
+            long_reads, short_reads,
+            "a tie 4x longer read {long_reads} records against {short_reads}"
+        );
+    }
+
     /// A unit vector at `angle` radians from axis 0 toward axis 1: a larger angle is farther from
     /// the axis-0 query.
     fn at(angle: f32) -> Vec<f32> {
