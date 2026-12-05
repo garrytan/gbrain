@@ -131,14 +131,15 @@ export async function readCapacityForecastInputs(exec: LegacyUnscopedRead, opts:
   const reclaim = opts.light ? Promise.resolve([]) : exec.executeRaw<{ scope: string; bytes: string; under: string }>(CAPACITY_RECLAIM_SQL);
   const tableBytes = opts.light ? Promise.resolve(null) : exec.executeRaw<{ bytes: string }>(CAPACITY_TABLE_BYTES_SQL).then(r => Number(r[0]?.bytes), () => null);
   const [counters, principalRows, topologyRows, [historyRow], reclaimRows, bytes] = await Promise.all([counterRead, principals, topology, history, reclaim, tableBytes]);
-  const principalScopes = new Set(counters.filter(counter => {
-    if (counter.key === 'brain') return false;
+  const principalOrder = new Map<string, number>();
+  for (const counter of counters) {
+    if (counter.key === 'brain') continue;
     const [, kind, ...rest] = counter.key.split(':');
-    return Boolean(kind && rest.join(':'));
-  }).map(counter => counter.key));
+    if (kind && rest.join(':')) principalOrder.set(counter.key, principalOrder.size);
+  }
   const filteredPrincipals = principalRows
-    .filter(row => principalScopes.has(row.scope))
-    .sort((a, b) => (a.scope < b.scope ? -1 : a.scope > b.scope ? 1 : a.day < b.day ? -1 : a.day > b.day ? 1 : 0));
+    .filter(row => principalOrder.has(row.scope))
+    .sort((a, b) => (principalOrder.get(a.scope)! - principalOrder.get(b.scope)!) || (a.day < b.day ? -1 : a.day > b.day ? 1 : 0));
   return { counters, days: [...filteredPrincipals, ...topologyRows], history: historyRow ?? null, reclaim: reclaimRows,
     tableBytes: bytes !== null && Number.isFinite(bytes) ? bytes : null };
 }

@@ -190,23 +190,35 @@ for (const kind of testBackends()) {
         [recentReq.id, randomUUID()],
       );
 
-      // Add a second principal (oauth_client) with counter + request inside 7d, plus an orphan principal without a counter.
+      // Add countered oauth_client principals including U+F900 vs U+10000 (where UTF-8 / COLLATE "C" orders U+F900 before U+10000,
+      // the reverse of JS UTF-16 code-unit comparison), plus an orphan principal without a counter.
       const secondPrincipalId = 'alice-example-client';
+      const bmpPrincipalId = 'unicode-\uF900';
+      const astralPrincipalId = 'unicode-\u{10000}';
       const orphanPrincipalId = 'orphan-no-counter';
       await engine.transaction(async tx => {
         await declarePersistenceProtocol(tx);
-        await tx.executeRaw(
-          "INSERT INTO persistence_counters(key,lifetime_ids,terminal_bytes) VALUES($1,1,4096) ON CONFLICT(key) DO NOTHING",
-          [`principal:oauth_client:${secondPrincipalId}`],
-        );
+        for (const id of [secondPrincipalId, bmpPrincipalId, astralPrincipalId]) {
+          await tx.executeRaw(
+            "INSERT INTO persistence_counters(key,lifetime_ids,terminal_bytes) VALUES($1,1,4096) ON CONFLICT(key) DO NOTHING",
+            [`principal:oauth_client:${id}`],
+          );
+        }
         await tx.executeRaw(
           `INSERT INTO persistence_requests(
              principal_kind,principal_id,request_id,operation,source_id,source_incarnation,slug,digest,
              intent,authority,intent_bytes,terminal_reservation,state,created_at,completed_at
            ) VALUES
              ('oauth_client',$1,$2::uuid,'put_page',$3,$4::uuid,'cap/oauth','d','{}'::jsonb,'{}'::jsonb,10,4096,'committed',now()-interval '2 hours',now()-interval '2 hours'),
-             ('oauth_client',$5,$6::uuid,'put_page',$3,$4::uuid,'cap/orphan','d','{}'::jsonb,'{}'::jsonb,10,4096,'committed',now()-interval '2 hours',now()-interval '2 hours')`,
-          [secondPrincipalId, randomUUID(), fixture.sourceId, fixture.incarnation, orphanPrincipalId, randomUUID()],
+             ('oauth_client',$5,$6::uuid,'put_page',$3,$4::uuid,'cap/orphan','d','{}'::jsonb,'{}'::jsonb,10,4096,'committed',now()-interval '2 hours',now()-interval '2 hours'),
+             ('oauth_client',$7,$8::uuid,'put_page',$3,$4::uuid,'cap/astral','d','{}'::jsonb,'{}'::jsonb,10,4096,'committed',now()-interval '2 hours',now()-interval '2 hours'),
+             ('oauth_client',$9,$10::uuid,'put_page',$3,$4::uuid,'cap/bmp','d','{}'::jsonb,'{}'::jsonb,10,4096,'committed',now()-interval '2 hours',now()-interval '2 hours')`,
+          [
+            secondPrincipalId, randomUUID(), fixture.sourceId, fixture.incarnation,
+            orphanPrincipalId, randomUUID(),
+            astralPrincipalId, randomUUID(),
+            bmpPrincipalId, randomUUID(),
+          ],
         );
         await tx.executeRaw(
           `INSERT INTO persistence_topology_changes(principal_id,request_id,digest,operation,source_id,state,terminal_bytes,created_at)
@@ -255,10 +267,19 @@ for (const kind of testBackends()) {
       expect(topoDays[0]!.ids).toBe('1');
       expect(topoDays[0]!.gross).toBe('2048');
 
-      // Principal rows appear before topology rows and in C-collation scope order.
+      // Principal rows appear before topology rows in PostgreSQL COLLATE "C" / UTF-8 byte order (matching counters),
+      // so BMP U+F900 sorts before astral U+10000 (the reverse of JS UTF-16 `<`).
       const principalOnly = inputs.days.slice(0, inputs.days.length - topoDays.length);
-      const sortedCopy = [...principalOnly].sort((a, b) => (a.scope < b.scope ? -1 : a.scope > b.scope ? 1 : a.day < b.day ? -1 : a.day > b.day ? 1 : 0));
-      expect(principalOnly).toEqual(sortedCopy);
+      const bmpScope = `principal:oauth_client:${bmpPrincipalId}`;
+      const astralScope = `principal:oauth_client:${astralPrincipalId}`;
+      expect(astralScope < bmpScope).toBe(true);
+      expect(principalOnly.map(d => d.scope)).toEqual([
+        cliScope,
+        ...(cliDays.length > 1 ? Array(cliDays.length - 1).fill(cliScope) : []),
+        `principal:oauth_client:${secondPrincipalId}`,
+        bmpScope,
+        astralScope,
+      ]);
     });
 
     if (kind === 'postgres') {
