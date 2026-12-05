@@ -15,7 +15,28 @@ export function markEntityMiss(opName: string, r: any, retrieval?: { degraded?: 
   if (opName === 'entity' && r && r.found === false && !r.text_mentions?.total) markNoResults('entity');
 }
 
+function formatEntityBatch(r: any): string {
+  const hitSources = new Set(r.results.filter((x: any) => x?.found && x.source_id).map((x: any) => String(x.source_id)));
+  const showSource = hitSources.size > 1 || [...hitSources].some(s => s !== 'default');
+  const lines = r.results.map((x: any) => {
+    if (x.found) {
+      const slug = showSource && x.source_id ? `${x.source_id}:${x.slug}` : x.slug;
+      const type = x.type ? ` [${x.type}]` : '';
+      const variant = x.match
+        ? ` (matched "${x.match.via}" as a name variant (${x.match.kind}); check the page before relying on it)`
+        : '';
+      return `${x.name} → ${slug}${type}${variant}`;
+    }
+    const ambig = x.ambiguous ? ' (ambiguous)' : '';
+    const sug = x.suggestions?.length ? `; did you mean: ${x.suggestions.map((s: any) => s.slug).join(', ')}` : '';
+    return `${x.name} → not found${ambig}${sug}`;
+  });
+  lines.push(`found: ${r.found} | missing: ${r.missing}`);
+  return lines.join('\n') + '\n';
+}
+
 export function formatEntityResult(r: any): string {
+  if (Array.isArray(r.results)) return formatEntityBatch(r);
   if (!r.found) {
     const tm = r.text_mentions;
     const lines = tm?.total
