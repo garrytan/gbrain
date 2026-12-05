@@ -1609,6 +1609,14 @@ mod tests {
             );
         }
         t.rollback_transaction().unwrap();
+        // A refused batch leaves the shared counter where it was: the next id follows the last one.
+        let key = keys::meta("next_other_id");
+        assert_eq!(s.write(|tx| tx.allocate(&key, 1)).unwrap(), 1);
+        assert!(s.write(|tx| tx.allocate(&key, u64::MAX)).is_err());
+        let next = s
+            .write(|tx| crate::pages::next_id(tx, "next_other_id"))
+            .unwrap();
+        assert_eq!(next, 2, "a refused allocation moved the shared counter");
     }
 
     /// A panic while the seeded format is published, after the commit is durable, does not fail
