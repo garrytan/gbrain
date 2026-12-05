@@ -34,6 +34,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, 
 import { basename, join } from 'node:path';
 import type { WindowTurn } from './entity-salience.ts';
 import type { CorpusFileStat, CorpusProgress } from './corpus-windows.ts';
+import { parseCorpusTurns } from './corpus-turns.ts';
 import { toCorpusText, type ToolCallRecord } from '../transcripts/claude-code-jsonl.ts';
 import { mapOpenclawLine } from '../transcripts/openclaw.ts';
 import { stripPastedContent, stripPastedContentFromCorpus } from '../transcripts/pasted-content.ts';
@@ -246,6 +247,33 @@ export async function renderSegmentText(
   } catch {
     return null;
   }
+}
+
+/**
+ * Drop the LEADING turns of a compaction window that an earlier segment of the
+ * same session already banked (a failed-then-retried compaction, or a window
+ * overlapping a previously banked one), so Dream synthesizes each turn once.
+ * Compared on the redacted per-turn hash. Fail-open: unreadable files or an
+ * unavailable scanner keep every turn.
+ */
+export async function dropBankedTurns(dir: string, sessionId: string, turns: WindowTurn[]): Promise<WindowTurn[]> {
+  const id = safeIdComponent(sessionId);
+  const banked = new Set<string>();
+  try {
+    for (const name of readdirSync(dir)) {
+      if (parseSegmentFileName(name)?.sessionId !== id) continue;
+      const raw = readFileSync(join(dir, name), 'utf8');
+      for (const t of parseCorpusTurns(raw)) banked.add(t.sha256);
+    }
+  } catch { return turns; }
+  if (!banked.size) return turns;
+  let drop = 0;
+  while (drop < turns.length) {
+    const r = await renderSegmentText([turns[drop]]);
+    if (!r || !banked.has(createHash('sha256').update(r.text.trimEnd()).digest('hex'))) break;
+    drop++;
+  }
+  return turns.slice(drop);
 }
 
 /** Read the ledger. Fail-open: absent/unreadable/malformed ⇒ []. */
