@@ -130,6 +130,11 @@ struct State {
     /// absent). A rollback that must write sequences forward puts these back in the same base
     /// write, so it never releases the writer before the sequences are saved.
     undo: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
+    /// Set when a statement or a savepoint, commit or page-key change panicked, when a statement's
+    /// merge into the base failed part way, or when a dropped layer's id counters could not be
+    /// written back. From then on every read, write, savepoint and commit refuses (Postgres's
+    /// "current transaction is aborted", SQLSTATE 25P02); only a rollback ends the transaction.
+    aborted: bool,
     /// The transaction in the brain's record of writes in flight (`write_watch.rs`); released once the transaction has
     /// committed or rolled back. Declared last, so a transaction dropped without an end releases it after its rollback.
     in_flight: Option<crate::write_watch::WatchGuard>,
@@ -161,20 +166,57 @@ fn closed() -> StoreError {
     StoreError::new(STORE_CLOSED, "the transaction has ended")
 }
 
+fn aborted() -> StoreError {
+    StoreError::new(
+        INVALID_STATE,
+        "the transaction is aborted: a statement panicked or could not be undone; only a rollback can end it",
+    )
+}
+
+/// The transaction's exclusive lock for one statement, savepoint change, commit or page-key
+/// change ([`Transaction::exclusive`]). A panic that unwinds out of that step drops the running
+/// statement's layer and leaves the transaction rollback-only, before the lock is released. That
+/// only touches memory: a store call that failed or panicked during the unwind could leave a
+/// half-made change or abort the process. The id counters the statement raised stay in
+/// `State::counters`, so the rollback writes them forward.
+struct Exclusive<'a> {
+    tx: &'a Transaction,
+    /// The thread was already unwinding when the step began (a call from a `Drop`), so that
+    /// panic is not the step's.
+    panicking_before: bool,
+    /// Declared last: released after `drop` has marked the transaction.
+    _lock: MutexGuard<'a, ()>,
+}
+
+impl Drop for Exclusive<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() && !self.panicking_before {
+            let mut state = lock(&self.tx.state);
+            state.statement = None;
+            state.aborted = true;
+        }
+    }
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
+
+/// A test seam's hook, given the key it runs for.
+#[cfg(test)]
+type KeySeam = std::cell::RefCell<Option<Box<dyn FnMut(&[u8])>>>;
+/// A test seam's hook that may fail, given the key it runs for.
+#[cfg(test)]
+type FallibleKeySeam = std::cell::RefCell<Option<Box<dyn FnMut(&[u8]) -> Result<()>>>>;
 
 #[cfg(test)]
 thread_local! {
     /// Test seam: runs before each write a statement's merge sends to the base, with its key; a
     /// test panics from it to stand for a store that panics part way through the merge.
-    static MERGE_BASE_WRITE: std::cell::RefCell<Option<Box<dyn FnMut(&[u8])>>> =
-        std::cell::RefCell::new(None);
+    static MERGE_BASE_WRITE: KeySeam = std::cell::RefCell::new(None);
     /// Test seam: runs before each read that writes a counter floor back after a dropped layer; a
     /// test fails or panics from it to stand for a store read that fails there.
-    static RESTORE_READ: std::cell::RefCell<Option<Box<dyn FnMut(&[u8]) -> Result<()>>>> =
-        std::cell::RefCell::new(None);
+    static RESTORE_READ: FallibleKeySeam = std::cell::RefCell::new(None);
     /// Test seam: runs on the rolling-back thread right after the rollback releases the writer.
     static ROLLBACK_RELEASED_WRITER: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         std::cell::RefCell::new(None);
@@ -201,8 +243,13 @@ fn in_range(key: &[u8], start: &[u8], end: &[u8]) -> bool {
 }
 
 impl State {
+    /// The base, while the transaction is open and not aborted.
     fn base(&self) -> Result<&dyn KvWrite> {
-        self.base.as_deref().ok_or_else(closed)
+        let base = self.base.as_deref().ok_or_else(closed)?;
+        if self.aborted {
+            return Err(aborted());
+        }
+        Ok(base)
     }
 
     /// The overlay layers, top first.
@@ -296,9 +343,7 @@ impl State {
 
     /// Writes into the top layer: the statement, else the top savepoint, else the base.
     fn write_top(&mut self, key: &[u8], value: Option<&[u8]>) -> Result<()> {
-        if self.base.is_none() {
-            return Err(closed());
-        }
+        self.base()?;
         if let Some(v) = value.and_then(|v| counter_value(key, v)) {
             let seen = self.counters.entry(key.to_vec()).or_insert(v);
             *seen = (*seen).max(v);
@@ -318,6 +363,7 @@ impl State {
 
     /// Writes into the base, first keeping what the key held before (`undo`).
     fn write_base(&mut self, key: &[u8], value: Option<&[u8]>) -> Result<()> {
+        self.base()?;
         let base = self.base.as_mut().ok_or_else(closed)?;
         if !self.undo.contains_key(key) {
             self.undo.insert(key.to_vec(), base.get(key)?);
@@ -331,6 +377,7 @@ impl State {
     /// Takes `count` ids from the base's allocator and remembers the highest value the sequence
     /// took, so a rollback writes it forward.
     fn allocate(&mut self, key: &[u8], count: u64) -> Result<u64> {
+        self.base()?;
         if self
             .layers_top_down()
             .any(|layer| layer.writes.contains_key(key))
@@ -348,7 +395,9 @@ impl State {
         Ok(first)
     }
 
-    /// Merges `layer` into what is now the top (the statement's parent savepoint, or the base).
+    /// Merges `layer` into what is now the top (the statement's parent savepoint, or the base). A
+    /// merge into the base that fails part way leaves the transaction rollback-only, so the half
+    /// of it already in the base is never committed.
     fn merge_down(&mut self, layer: Layer) -> Result<()> {
         if let Some(parent) = self.savepoints.last_mut() {
             parent.writes.extend(layer.writes);
@@ -364,7 +413,10 @@ impl State {
                     seam(&key);
                 }
             });
-            self.write_base(&key, value.as_deref())?;
+            if let Err(error) = self.write_base(&key, value.as_deref()) {
+                self.aborted = true;
+                return Err(error);
+            }
         }
         Ok(())
     }
@@ -380,6 +432,7 @@ impl State {
         };
         self.savepoints.clear();
         self.statement = None;
+        self.aborted = false;
         self.root_locks.clear();
         let undo = std::mem::take(&mut self.undo);
         let mut counters = std::mem::take(&mut self.counters);
@@ -404,8 +457,19 @@ impl State {
     }
 
     /// After a layer is dropped: every counter is at least the highest value this transaction
-    /// gave it, so an id handed out by the dropped layer is not handed out again.
+    /// gave it, so an id handed out by the dropped layer is not handed out again. A counter no
+    /// open savepoint wrote goes back into the base (kept in `undo`), so a savepoint never holds
+    /// it as a direct write and the sequence still allocates. When this fails the transaction is
+    /// rollback-only: it might otherwise hand out an id below a counter it raised.
     fn restore_counters(&mut self) -> Result<()> {
+        let restored = self.write_counters_back();
+        if restored.is_err() {
+            self.aborted = true;
+        }
+        restored
+    }
+
+    fn write_counters_back(&mut self) -> Result<()> {
         let counters: Vec<(Vec<u8>, u64)> =
             self.counters.iter().map(|(k, v)| (k.clone(), *v)).collect();
         for (key, value) in counters {
@@ -418,8 +482,14 @@ impl State {
                 .get(&key)?
                 .and_then(|bytes| keys::be8(&bytes))
                 .unwrap_or(0);
-            if visible < value {
-                self.write_top(&key, Some(&value.to_be_bytes()))?;
+            if visible >= value {
+                continue;
+            }
+            let bytes = value.to_be_bytes();
+            if self.layers_top_down().any(|l| l.writes.contains_key(&key)) {
+                self.write_top(&key, Some(&bytes))?;
+            } else {
+                self.write_base(&key, Some(&bytes))?;
             }
         }
         Ok(())
@@ -538,9 +608,20 @@ impl Transaction {
         Box::new(TxReader(self.clone()))
     }
 
+    /// Takes the exclusive lock for one step; a panic out of the step leaves the transaction
+    /// rollback-only ([`Exclusive`]).
+    fn exclusive(&self) -> Exclusive<'_> {
+        let lock = lock(&self.exclusive);
+        Exclusive {
+            tx: self,
+            panicking_before: std::thread::panicking(),
+            _lock: lock,
+        }
+    }
+
     /// Runs `f` as one statement of the transaction (see the module docs).
     pub(crate) fn statement<T>(&self, f: impl FnOnce(&mut dyn KvWrite) -> Result<T>) -> Result<T> {
-        let _exclusive = lock(&self.exclusive);
+        let _exclusive = self.exclusive();
         {
             let mut state = lock(&self.state);
             state.base()?;
@@ -602,6 +683,7 @@ impl Store {
                 counters: BTreeMap::new(),
                 allocated: BTreeMap::new(),
                 undo: BTreeMap::new(),
+                aborted: false,
                 in_flight,
             }),
             exclusive: Mutex::new(()),
@@ -640,7 +722,7 @@ impl Store {
     /// Opens a savepoint and returns its depth (1 for the first).
     pub fn savepoint(&self) -> Result<u32> {
         let tx = self.transaction()?;
-        let _exclusive = lock(&tx.exclusive);
+        let _exclusive = tx.exclusive();
         let mut state = lock(&tx.state);
         state.base()?;
         state.savepoints.push(Layer::default());
@@ -664,7 +746,7 @@ impl Store {
     /// Releases the innermost savepoint: its writes and page keys move to its parent.
     pub fn release_savepoint(&self, depth: u32) -> Result<()> {
         let tx = self.transaction()?;
-        let _exclusive = lock(&tx.exclusive);
+        let _exclusive = tx.exclusive();
         let mut state = lock(&tx.state);
         Self::top_savepoint(&state, depth)?;
         let layer = state.savepoints.pop().unwrap_or_default();
@@ -677,7 +759,7 @@ impl Store {
     /// advanced stay advanced.
     pub fn rollback_savepoint(&self, depth: u32) -> Result<()> {
         let tx = self.transaction()?;
-        let _exclusive = lock(&tx.exclusive);
+        let _exclusive = tx.exclusive();
         let mut state = lock(&tx.state);
         Self::top_savepoint(&state, depth)?;
         state.savepoints.pop();
@@ -693,7 +775,7 @@ impl Store {
     /// sequence; one made read-only later commits the writes it made before.
     pub fn commit_transaction(&self) -> Result<u64> {
         let tx = self.transaction()?;
-        let _exclusive = lock(&tx.exclusive);
+        let _exclusive = tx.exclusive();
         let mut state = lock(&tx.state);
         state.base()?;
         while let Some(layer) = state.savepoints.pop() {
@@ -748,7 +830,7 @@ impl Store {
     /// Returns every key the transaction holds, sorted.
     pub fn hold_page_keys(&self, keys: &[PageKeyHint], hinted: bool) -> Result<Vec<HeldKey>> {
         let tx = self.transaction()?;
-        let _exclusive = lock(&tx.exclusive);
+        let _exclusive = tx.exclusive();
         let mut state = lock(&tx.state);
         state.base()?;
         let mut ordered: Vec<&PageKeyHint> = keys.iter().collect();

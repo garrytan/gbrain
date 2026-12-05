@@ -1,0 +1,6 @@
+**The optional Rust engine now refuses to go on with a transaction after a statement in it panics, so the half-made writes of that statement are never read or committed.**
+
+### Fixed
+- Rust engine (off by default): a statement that panicked inside a transaction left its writes in place. Later reads on that transaction saw them, and a panic part way through a merge into the stored records could commit half of the statement. The transaction is now rollback-only after a panic, as Postgres leaves a transaction after an error: every later read, write, savepoint and commit is refused with `invalid_state`, and the rollback keeps nothing. While the panic unwinds, the engine touches only memory, never the store.
+- Rust engine (off by default): when a failed statement's id counters could not be written back, the transaction could hand out an id that a rolled-back statement had already used. That transaction is now rollback-only, and its rollback still moves the counters forward.
+- Rust engine (off by default): after a failed statement inside a savepoint had set an id counter directly, the next id from that sequence was refused with `invalid_state`. The sequence now keeps allocating, from at or above the counter.

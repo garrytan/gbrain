@@ -137,6 +137,22 @@ stored record. A statement that fails drops only its own layer, so the caller ca
 and carry on, as with a Postgres statement inside a transaction. A statement that succeeds merges
 into the innermost savepoint, or into the base when there is none.
 
+Some failures cannot be undone in place, so they leave the transaction rollback-only, as Postgres
+leaves a transaction after an error ("current transaction is aborted", SQLSTATE 25P02):
+
+- a statement, savepoint change, commit or page-key change that panics (in JavaScript the call
+  rejects with `internal_error`);
+- a statement's merge into the base that fails part way;
+- id counters that cannot be written back after a failed statement or a savepoint rollback.
+
+From then on every read, write, savepoint and commit on the transaction is refused with
+`invalid_state`; only `rollbackTransaction` (or dropping the handle) ends it, and the rollback
+keeps nothing the transaction wrote. A panic changes only memory while it unwinds: the running
+statement's layer is dropped and the transaction is marked, with no store call. The id counters
+the statement raised stay in memory, and the rollback writes them forward, so no id is reused.
+After a failed statement, a raised counter that no open savepoint wrote goes back into the base, so
+the id sequence keeps allocating inside a savepoint.
+
 Page-key locks are kept in memory, per layer. The store has a single writer, so no lock record is
 written; the `w` (lock queue) key tag stays reserved. A scan callback must not call the store
 again: the layers are locked while the scan runs.
