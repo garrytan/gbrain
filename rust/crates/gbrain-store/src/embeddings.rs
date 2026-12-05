@@ -316,7 +316,8 @@ pub fn read_chunk_vector(
 }
 
 /// The vector generation: 0 on a store that never held a vector, then one more for every vector
-/// write or delete.
+/// write or delete, and for a statement that changes the chunk id under a kept vector
+/// (`keyed_index::KeyedWriter::flush`).
 pub fn vector_generation(read: &dyn KvRead) -> Result<u64> {
     match read.get(&generation_key())? {
         None => Ok(0),
@@ -324,8 +325,18 @@ pub fn vector_generation(read: &dyn KvRead) -> Result<u64> {
     }
 }
 
+/// Whether `key` is the vector generation's key.
+pub(crate) fn is_generation_key(key: &[u8]) -> bool {
+    key == generation_key()
+}
+
+/// Whether the chunk at `page_id`, `chunk_index` has a stored vector.
+pub(crate) fn has_chunk_vector(read: &dyn KvRead, page_id: u64, chunk_index: u32) -> Result<bool> {
+    Ok(read.get(&chunk_vector_key(page_id, chunk_index))?.is_some())
+}
+
 /// Raises the vector generation by one, in `tx`.
-fn bump_generation(tx: &mut dyn KvWrite) -> Result<()> {
+pub(crate) fn bump_generation(tx: &mut dyn KvWrite) -> Result<()> {
     let next = vector_generation(&*tx)? + 1;
     tx.put(&generation_key(), &next.to_be_bytes())
 }

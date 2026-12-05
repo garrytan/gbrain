@@ -7,53 +7,92 @@
  * The compiled standalone binary is the only method gbrain itself writes, so
  * it's the only place we can (and now do) guarantee atomicity:
  *
- *   resolve published asset → download to a temp sibling of the live binary →
- *   verify attestation integrity → fsync + chmod +x → `--version` smoke test →
- *   verify version matches the release tag (downgrade-replay guard) →
+ *   resolve published asset → verify offline ML-DSA-65 signed SHA256SUMS →
+ *   download into a private 0700 staging sibling of the live binary →
+ *   verify attestation + signed manifest digest (and extracted raw binary digest) →
+ *   fsync + chmod +x → `--version` smoke test →
+ *   verify exact version matches the release tag (downgrade-replay guard) →
  *   renameSync over the live path.
  *
  * rename(2) over a running binary is safe on darwin/linux (the running process
  * keeps the old inode; the next exec picks up the new file). Every failure
- * (no asset / fetch / download / integrity / smoke / rename) leaves the OLD
- * binary untouched — there is no half-written-binary brick path. Windows can't
- * rename over a running .exe, and no Windows/`darwin-x64`/`linux-arm64` asset is
- * published, so those degrade to notify-only via `resolvePlatformAsset`
- * returning null.
+ * (no asset / fetch / download / integrity / PQ signature / smoke / rename)
+ * leaves the OLD binary untouched — there is no half-written-binary brick path.
+ * Windows can't rename over a running .exe, and no Windows/`darwin-x64`/
+ * `linux-arm64` asset is published, so those degrade to notify-only via
+ * `resolvePlatformAsset` returning null.
  *
- * Integrity (D7a, done): before the downloaded binary is ever executed, its
- * SHA-256 is verified against the SLSA build-provenance attestation
- * `attest-build-provenance` publishes for every release
- * (`.github/workflows/release.yml`). The attestation is fetched from the GitHub
- * REST API (`/repos/OWNER/REPO/attestations/sha256:<digest>`) — a DIFFERENT
- * origin than the `objects.githubusercontent.com` CDN that serves the bytes —
- * and we check that (a) an attested subject's digest equals the locally-computed
- * digest and (b) the attestation's builder id is THIS repo's release workflow.
- * The verify is dependency-free (node:crypto + fetch + base64 + JSON only, all
- * Bun built-ins that survive `bun build --compile`; the `sigstore` npm package
- * does NOT bundle under `--compile`, so it is deliberately not used). Honest
- * guarantee: this is GitHub-account trust + origin separation + a signed
- * digest/identity match — it does NOT independently validate the Fulcio cert
- * chain or Rekor inclusion (that needs the trusted-root material sigstore-js
- * loads from disk). An unverified binary is NEVER chmod-exec'd or renamed over
- * the live path; integrity failure is fail-closed.
+ * Dual-layer integrity:
+ * 1. Offline post-quantum FIPS 204 ML-DSA-65 signature verification (GST-5003):
+ *    when pinned keys are present (or at/above `MLDSA65_ENFORCED_FROM_VERSION`),
+ *    fetches `SHA256SUMS` + `SHA256SUMS.mldsa65.sig`, verifies the domain-separated
+ *    ML-DSA-65 signature offline via Bun's built-in `node:crypto` against
+ *    `RELEASE_MLDSA65_KEYRING`, confirms the signed tag equals the requested tag,
+ *    and requires the downloaded archive (pre-untar) AND extracted/raw binary
+ *    SHA-256 to match the signed manifest BEFORE `chmod +x` or execution.
+ * 2. Online SLSA build-provenance attestation (D7a): verifies the downloaded
+ *    artifact's SHA-256 against the GitHub attestation REST API
+ *    (`/repos/OWNER/REPO/attestations/sha256:<digest>`) and checks that the
+ *    builder id is THIS repo's release workflow on `refs/heads/master`.
+ *    (Does not independently verify the Fulcio cert chain or Rekor inclusion;
+ *    offline cryptographic authentication comes from layer 1.)
+ *
+ * Both checks are dependency-free (`node:crypto` + fetch + base64 + JSON only,
+ * all Bun built-ins that survive `bun build --compile --bytecode --format=esm`).
+ * An unverified binary is NEVER chmod-exec'd or renamed over the live path;
+ * integrity failure is fail-closed.
  *
  * Published asset matrix mirrors `.github/workflows/release.yml`:
  *   darwin-arm64 → gbrain-darwin-arm64 (+ gbrain-darwin-arm64.tar.xz)
  *   linux-x64    → gbrain-linux-x64    (+ gbrain-linux-x64.tar.xz)
- *
- * The `.tar.xz` archive holds one file, `gbrain`, byte-identical to the raw
- * binary, and carries its own build-provenance attestation. When the release has
- * it and this machine can unpack it (system tar, plus xz on Linux), the update
- * downloads the archive (about a quarter of the bytes), verifies the archive's
- * attestation, unpacks it and continues as above. A missing archive, a failed
- * archive download or a failed unpack falls back to the raw binary; an archive
- * that fails its attestation does not.
  */
 
-import { chmodSync, closeSync, fsyncSync, lstatSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { chmodSync, closeSync, fsyncSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
 import { execFileSync } from './spawn.ts';
 import { createHash } from 'node:crypto';
+import { acquireNativeLock } from './persistence/native-lock.ts';
+import { parseSemver, semverGt } from './semver.ts';
+import {
+  MAX_SHA256SUMS_BYTES,
+  MAX_SIG_BYTES,
+  MLDSA65_ENFORCED_FROM_VERSION,
+  RELEASE_MLDSA65_ENDORSEMENTS,
+  RELEASE_MLDSA65_KEYRING,
+  SHA256SUMS_ASSET_NAME,
+  SHA256SUMS_SIG_ASSET_NAME,
+  isSignatureRequiredForVersion,
+  isValidReleaseTag,
+  parseSha256Sums,
+  parseSignatureEnvelope,
+  verifyAssetDigestAgainstManifest,
+  verifyReleaseManifestSignature,
+  type PqVerifyReason,
+  type ReleaseKeyStatus,
+  type ReleaseMlDsa65Key,
+  type ReleaseMlDsa65KeyEndorsement,
+  type ReleaseMlDsa65KeyringConfig,
+  type ReleaseMlDsa65SignatureEnvelope,
+} from './release-mldsa65.ts';
+
+export {
+  MLDSA65_ENFORCED_FROM_VERSION,
+  RELEASE_MLDSA65_ENDORSEMENTS,
+  RELEASE_MLDSA65_KEYRING,
+  SHA256SUMS_ASSET_NAME,
+  SHA256SUMS_SIG_ASSET_NAME,
+  isSignatureRequiredForVersion,
+  parseSha256Sums,
+  parseSignatureEnvelope,
+  verifyReleaseManifestSignature,
+  type PqVerifyReason,
+  type ReleaseKeyStatus,
+  type ReleaseMlDsa65Key,
+  type ReleaseMlDsa65KeyEndorsement,
+  type ReleaseMlDsa65KeyringConfig,
+  type ReleaseMlDsa65SignatureEnvelope,
+};
 
 /**
  * The attestation's builder id must be EXACTLY one of these — it binds the
@@ -74,6 +113,9 @@ export const EXPECTED_BUILDER_IDS: readonly string[] = [
 const ATTESTATION_API_BASE =
   'https://api.github.com/repos/garrytan/gbrain/attestations/sha256:';
 
+/** Hard byte cap for downloaded release binaries/archives (512 MiB). */
+const MAX_BINARY_DOWNLOAD_BYTES = 512 * 1024 * 1024;
+
 export interface ReleaseAsset {
   name: string;
   url: string;
@@ -83,9 +125,12 @@ export type BinarySelfUpdateReason =
   | 'unsupported_platform'
   | 'fetch_failed'
   | 'no_asset'
+  | 'already_newer'
+  | 'concurrent_newer'
   | 'download_failed'
   | 'integrity_unavailable'
   | 'integrity_failed'
+  | PqVerifyReason
   | 'version_mismatch'
   | 'smoke_failed'
   | 'replace_failed'
@@ -156,17 +201,16 @@ export function resolvePlatformAsset(
 export interface BinarySelfUpdateDeps {
   /** Fetch the latest release's tag + asset list. Default hits the GitHub API. */
   fetchRelease?: () => Promise<{ tag: string; assets: ReleaseAsset[] } | null>;
-  /** Download `url` to `destPath`. Default streams the HTTP body to disk. */
+  /** Download `url` to `destPath`. Default streams the HTTP body to disk with a size cap. */
   download?: (url: string, destPath: string) => Promise<void>;
+  /** Fetch a small release metadata asset (SHA256SUMS / .sig) with a strict byte cap. */
+  fetchTextAsset?: (url: string, maxBytes: number) => Promise<Buffer>;
   /** Smoke-test the staged binary; returns true if `<path> --version` looks like gbrain. */
   smoke?: (stagedPath: string) => boolean;
   /**
    * Confirm the staged binary actually IS the release it claims to be — its
-   * `--version` must contain `expectedVersion` (derived from the release tag).
-   * Defaults to a real `--version` exec. Blocks a downgrade-replay: an attacker
-   * who swaps the published asset for an OLDER, still-validly-attested binary
-   * passes the digest+builder check (the old digest has a real attestation) but
-   * reports the wrong version here. Injected in tests that stage non-binary bytes.
+   * `--version` must report `expectedVersion` (derived from the release tag).
+   * Defaults to a real `--version` exec with exact version token matching.
    */
   checkVersion?: (stagedPath: string, expectedVersion: string) => boolean;
   /** SHA-256 (hex) of the file at `path`. Default reads the file with node:crypto. */
@@ -175,17 +219,31 @@ export interface BinarySelfUpdateDeps {
    * Fetch + parse the build-provenance attestations for `digest` (hex, no
    * prefix). Returns the parsed attestations, or null when none are available
    * (missing / network / rate-limited) — null maps to `integrity_unavailable`,
-   * NOT `integrity_failed`. Default hits the GitHub attestation REST API.
-   * Injected in tests so the real digest/identity verify logic is exercised
-   * against crafted attestation data (the network is the only mocked seam).
+   * NOT `integrity_failed`.
    */
   fetchAttestation?: (digest: string) => Promise<ParsedAttestation[] | null>;
+  /** Injectable ML-DSA-65 keyring for unit tests; defaults to the pinned keyring. */
+  keyring?: ReleaseMlDsa65KeyringConfig;
+  /**
+   * When set (e.g. stable channel pinned target), require `release.tag` to match
+   * this exact version BEFORE downloading or executing any asset.
+   */
+  expectedVersion?: string;
+  /**
+   * When set without `expectedVersion` (e.g. floating alpha channel), refuse any
+   * release numerically older than `currentVersion` BEFORE downloading anything.
+   */
+  currentVersion?: string;
   /** Whether this machine can unpack a `.tar.xz`. Default: `tar` on PATH, plus `xz` on Linux (GNU tar shells out to it). */
   archiveSupported?: (platform: NodeJS.Platform) => boolean;
   /** Unpack the archive's single `gbrain` entry to `destPath`. Default runs the system tar. Throws on failure. */
   extractArchive?: (archivePath: string, destPath: string) => void;
   /** Whether `targetPath` belongs to a Homebrew install. Default: `isHomebrewManaged`. */
   homebrewManaged?: (targetPath: string) => boolean;
+  /** Read the version currently installed at `swapTarget` under the swap lock. Default runs `--version`. */
+  readInstalledVersion?: (swapTarget: string) => string | null;
+  /** Max milliseconds to wait for the interprocess swap lock. Default: 5000. */
+  swapLockTimeoutMs?: number;
   platform?: NodeJS.Platform;
   arch?: NodeJS.Architecture;
 }
@@ -208,18 +266,24 @@ export async function fetchAlphaRelease(fetchImpl: typeof fetch = fetch): Promis
     if (!res.ok) return null;
     const version = /^v?(\d+\.\d+\.\d+(?:\.\d+)?)(?:[-+][0-9A-Za-z.-]+)?$/.exec(((await res.text()).slice(0, 256).trim().split('\n')[0] ?? '').trim())?.[1];
     if (!version) return null;
-    return fetchReleaseJson(`https://api.github.com/repos/garrytan/gbrain/releases/tags/v${version}`, fetchImpl);
+    const expectedTag = `v${version}`;
+    return fetchReleaseJson(`https://api.github.com/repos/garrytan/gbrain/releases/tags/${expectedTag}`, fetchImpl, expectedTag);
   } catch {
     return null;
   }
 }
 
 /** GBRA-175: one named release (the stable channel's), in the same shape as the latest release. */
-export function fetchReleaseByTag(tag: string): Promise<{ tag: string; assets: ReleaseAsset[] } | null> {
-  return fetchReleaseJson(`https://api.github.com/repos/garrytan/gbrain/releases/tags/${encodeURIComponent(tag)}`);
+export function fetchReleaseByTag(tag: string, fetchImpl: typeof fetch = fetch): Promise<{ tag: string; assets: ReleaseAsset[] } | null> {
+  if (!isValidReleaseTag(tag)) return Promise.resolve(null);
+  return fetchReleaseJson(`https://api.github.com/repos/garrytan/gbrain/releases/tags/${encodeURIComponent(tag)}`, fetchImpl, tag);
 }
 
-async function fetchReleaseJson(url: string, fetchImpl: typeof fetch = fetch): Promise<{ tag: string; assets: ReleaseAsset[] } | null> {
+async function fetchReleaseJson(
+  url: string,
+  fetchImpl: typeof fetch = fetch,
+  expectedTag?: string,
+): Promise<{ tag: string; assets: ReleaseAsset[] } | null> {
   try {
     const res = await fetchImpl(url, {
       headers: { 'User-Agent': 'gbrain-self-upgrade' },
@@ -227,32 +291,114 @@ async function fetchReleaseJson(url: string, fetchImpl: typeof fetch = fetch): P
     });
     if (!res.ok) return null;
     const data = (await res.json()) as any;
+    const tag = String(data.tag_name ?? '').trim();
+    if (!isValidReleaseTag(tag)) return null;
+    if (expectedTag && tag !== expectedTag) return null;
     const assets: ReleaseAsset[] = Array.isArray(data.assets)
       ? data.assets.map((a: any) => ({ name: String(a.name ?? ''), url: String(a.browser_download_url ?? '') }))
       : [];
-    return { tag: String(data.tag_name ?? ''), assets };
+    return { tag, assets };
   } catch {
     return null;
   }
 }
 
-export async function defaultDownload(url: string, destPath: string): Promise<void> {
+async function readResponseBounded(res: Response, maxBytes: number): Promise<Buffer> {
+  const lenHeader = res.headers.get('content-length');
+  if (lenHeader !== null) {
+    const declared = Number(lenHeader);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      throw new Error(`response exceeds maximum allowed size (${maxBytes} bytes)`);
+    }
+  }
+  if (!res.body) {
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length > maxBytes) throw new Error(`response exceeds maximum allowed size (${maxBytes} bytes)`);
+    return buf;
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel();
+        throw new Error(`response exceeds maximum allowed size (${maxBytes} bytes)`);
+      }
+      chunks.push(value);
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, total);
+}
+
+export async function defaultFetchTextAsset(url: string, maxBytes: number): Promise<Buffer> {
+  const res = await fetch(url, {
+    headers: { 'User-Agent': 'gbrain-self-upgrade' },
+    redirect: 'follow',
+    signal: AbortSignal.timeout(30_000),
+  });
+  if (!res.ok) throw new Error(`metadata fetch HTTP ${res.status}`);
+  const buf = await readResponseBounded(res, maxBytes);
+  if (buf.length === 0) throw new Error('downloaded metadata asset is empty');
+  return buf;
+}
+
+export async function defaultDownload(url: string, destPath: string, maxBytes: number = MAX_BINARY_DOWNLOAD_BYTES): Promise<void> {
   const res = await fetch(url, {
     headers: { 'User-Agent': 'gbrain-self-upgrade' },
     redirect: 'follow',
     signal: AbortSignal.timeout(120_000),
   });
   if (!res.ok) throw new Error(`download HTTP ${res.status}`);
-  const buf = Buffer.from(await res.arrayBuffer());
-  if (buf.length === 0) throw new Error('downloaded asset is empty');
-  // fsync the descriptor that wrote the bytes, so a crash between write and
-  // rename can't leave a torn file. A read-only reopen fails on Windows (EPERM).
-  const fd = openSync(destPath, 'w');
+  const lenHeader = res.headers.get('content-length');
+  if (lenHeader !== null) {
+    const declared = Number(lenHeader);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      throw new Error(`downloaded asset exceeds maximum allowed size (${maxBytes} bytes)`);
+    }
+  }
+  // Stream chunks directly into the exclusive (wx, 0600) descriptor so large
+  // binaries never double memory in Buffer.concat; fsync on the writable fd
+  // prevents torn files on crash and satisfies Windows FlushFileBuffers.
+  const fd = openSync(destPath, 'wx', 0o600);
+  let total = 0;
+  let succeeded = false;
   try {
-    writeFileSync(fd, buf);
+    if (!res.body) {
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (buf.length > maxBytes) throw new Error(`downloaded asset exceeds maximum allowed size (${maxBytes} bytes)`);
+      if (buf.length > 0) writeFileSync(fd, buf);
+      total = buf.length;
+    } else {
+      const reader = res.body.getReader();
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value || value.byteLength === 0) continue;
+          total += value.byteLength;
+          if (total > maxBytes) {
+            await reader.cancel();
+            throw new Error(`downloaded asset exceeds maximum allowed size (${maxBytes} bytes)`);
+          }
+          writeFileSync(fd, value);
+        }
+      } finally {
+        reader.releaseLock();
+      }
+    }
+    if (total === 0) throw new Error('downloaded asset is empty');
     fsyncSync(fd);
+    succeeded = true;
   } finally {
     closeSync(fd);
+    if (!succeeded) safeUnlink(destPath);
   }
 }
 
@@ -265,13 +411,13 @@ function defaultSmoke(stagedPath: string): boolean {
   }
 }
 
-function defaultCheckVersion(stagedPath: string, expectedVersion: string): boolean {
+export function defaultCheckVersion(stagedPath: string, expectedVersion: string): boolean {
   try {
     const out = execFileSync(stagedPath, ['--version'], { encoding: 'utf-8', timeout: 10_000 });
-    // Substring, not equality: `--version` prints `gbrain <version>` (+ maybe a
-    // build suffix). The release workflow enforces binary-version == VERSION at
-    // build time, so the tag's numeric version must appear here.
-    return out.includes(expectedVersion);
+    // Exact version token match: prevents prefix collisions such as
+    // "gbrain 0.42.67.0" falsely matching expected version "0.42.6".
+    const match = /\bgbrain\s+v?(\d+\.\d+\.\d+(?:\.\d+)?)\b/i.exec(out);
+    return match !== null && match[1] === expectedVersion.replace(/^v/, '');
   } catch {
     return false;
   }
@@ -282,15 +428,18 @@ function defaultArchiveSupported(platform: NodeJS.Platform): boolean {
 }
 
 /**
- * Unpack only the `gbrain` entry into a private directory beside `destPath`, require a regular file, then move it to
- * `destPath`. -o (no-same-owner in both GNU tar and bsdtar) keeps a root-run update from taking the build runner's uid.
+ * Unpack only the `gbrain` entry into a private directory beside `destPath`, require a single-link regular file,
+ * lock mode to 0600 before fsync, then move it to `destPath`. -o (no-same-owner in both GNU tar and bsdtar) keeps a
+ * root-run update from taking the build runner's uid.
  */
 export function defaultExtractArchive(archivePath: string, destPath: string): void {
   const dir = mkdtempSync(join(dirname(destPath), '.gbrain-unpack.'));
   try {
     execFileSync('tar', ['-xJof', archivePath, '-C', dir, 'gbrain'], { stdio: 'ignore', timeout: 120_000 });
     const out = join(dir, 'gbrain');
-    if (!lstatSync(out).isFile()) throw new Error('archive entry gbrain is not a regular file');
+    const st = lstatSync(out);
+    if (!st.isFile() || st.nlink !== 1) throw new Error('archive entry gbrain is not a single-link regular file');
+    chmodSync(out, 0o600);
     const fd = openSync(out, 'r+');
     try {
       fsyncSync(fd);
@@ -376,13 +525,18 @@ export async function defaultFetchAttestation(
             `HTTP ${res.status} from the GitHub attestation API (${label})`,
             remaining === null ? null : `x-ratelimit-remaining ${remaining}`,
             Number.isFinite(reset) && reset > 0 ? `x-ratelimit-reset ${new Date(reset * 1000).toISOString()}` : null,
-          ].filter(Boolean).join(', '),
+          ]
+            .filter(Boolean)
+            .join(', '),
         );
         continue;
       }
       const data = (await res.json()) as any;
-      const raw = Array.isArray(data?.attestations) ? data.attestations : [];
-      const parsed = raw
+      if (!Array.isArray(data?.attestations)) {
+        failures.push(`the GitHub attestation API returned an unexpected body (${label})`);
+        continue;
+      }
+      const parsed = data.attestations
         .map((a: any) => parseAttestationBundle(a?.bundle))
         .filter((p: ParsedAttestation | null): p is ParsedAttestation => p !== null);
       if (parsed.length > 0) return parsed;
@@ -447,7 +601,52 @@ export async function verifyIntegrity(
   return verified ? null : 'integrity_failed';
 }
 
-let _tmpCounter = 0;
+function resolveSwapTarget(targetPath: string): string {
+  try {
+    if (lstatSync(targetPath).isSymbolicLink()) {
+      return realpathSync(targetPath);
+    }
+  } catch {
+    // silent-read-ok: targetPath may not exist yet or may not be a symlink; fall back to targetPath directly
+  }
+  return targetPath;
+}
+
+function readInstalledBinaryVersion(binaryPath: string): string | null {
+  try {
+    const out = execFileSync(binaryPath, ['--version'], { encoding: 'utf-8', timeout: 5_000 });
+    return /\bgbrain\s+v?(\d+\.\d+\.\d+(?:\.\d+)?)\b/i.exec(out)?.[1] ?? null;
+  } catch {
+    // silent-read-ok: target binary may be a non-executable fixture in unit tests or missing on disk
+    return null;
+  }
+}
+
+function hasDuplicateAssetNames(assets: readonly ReleaseAsset[], names: readonly string[]): boolean {
+  const watched = new Set(names);
+  const seen = new Set<string>();
+  for (const a of assets) {
+    if (!watched.has(a.name)) continue;
+    if (seen.has(a.name)) return true;
+    seen.add(a.name);
+  }
+  return false;
+}
+
+function verifyAgainstSignedManifest(
+  manifest: ReadonlyMap<string, string>,
+  filePath: string,
+  assetName: string,
+  computeDigest: (path: string) => string,
+): { ok: true } | { ok: false; reason: BinarySelfUpdateReason; error: string } {
+  let digest: string;
+  try {
+    digest = computeDigest(filePath);
+  } catch (err) {
+    return { ok: false, reason: 'integrity_unavailable', error: errMsg(err) };
+  }
+  return verifyAssetDigestAgainstManifest(manifest, assetName, digest);
+}
 
 /**
  * Perform a real atomic self-update of the binary at `targetPath` (defaults to
@@ -462,6 +661,7 @@ export async function runBinarySelfUpdate(
   const arch = deps.arch ?? process.arch;
   const fetchRelease = deps.fetchRelease ?? defaultFetchRelease;
   const download = deps.download ?? defaultDownload;
+  const fetchTextAsset = deps.fetchTextAsset ?? defaultFetchTextAsset;
   const smoke = deps.smoke ?? defaultSmoke;
   const checkVersion = deps.checkVersion ?? defaultCheckVersion;
   const computeDigest = deps.computeDigest ?? defaultComputeDigest;
@@ -469,6 +669,13 @@ export async function runBinarySelfUpdate(
   const archiveSupported = deps.archiveSupported ?? defaultArchiveSupported;
   const extractArchive = deps.extractArchive ?? defaultExtractArchive;
   const homebrewManaged = deps.homebrewManaged ?? isHomebrewManaged;
+  const readInstalledVersion = deps.readInstalledVersion ?? readInstalledBinaryVersion;
+  const swapLockTimeoutMs = deps.swapLockTimeoutMs ?? 5_000;
+  const keyring: ReleaseMlDsa65KeyringConfig = deps.keyring ?? {
+    enforcedFromVersion: MLDSA65_ENFORCED_FROM_VERSION,
+    keys: RELEASE_MLDSA65_KEYRING,
+    endorsements: RELEASE_MLDSA65_ENDORSEMENTS,
+  };
 
   const assetName = expectedAssetName(platform, arch);
   if (!assetName) {
@@ -477,89 +684,419 @@ export async function runBinarySelfUpdate(
   if (homebrewManaged(targetPath)) {
     return { ok: false, reason: 'managed_by_homebrew', error: `Homebrew owns this binary; run: ${HOMEBREW_UPGRADE_COMMAND}`, asset: assetName };
   }
+  const swapTarget = resolveSwapTarget(targetPath);
+  sweepStaleStageDirs(dirname(swapTarget));
 
-  const release = await fetchRelease();
+  let release: { tag: string; assets: ReleaseAsset[] } | null;
+  try {
+    release = await fetchRelease();
+  } catch (e) {
+    return { ok: false, reason: 'fetch_failed', error: errMsg(e), asset: assetName };
+  }
   if (!release) {
     return { ok: false, reason: 'fetch_failed', asset: assetName };
   }
-  const targetVersion = release.tag.replace(/^v/, '').trim();
+  const rawTag = String(release.tag ?? '').trim();
+  const targetVersion = rawTag.replace(/^v/, '').trim();
+  if (!isValidReleaseTag(rawTag)) {
+    return {
+      ok: false,
+      reason: 'version_mismatch',
+      error: `Release metadata carried an invalid tag: ${rawTag || '(empty)'}`,
+      asset: assetName,
+      targetVersion,
+    };
+  }
+  if (deps.expectedVersion !== undefined) {
+    const wantVersion = deps.expectedVersion.replace(/^v/, '').trim();
+    if (targetVersion !== wantVersion) {
+      return {
+        ok: false,
+        reason: 'version_mismatch',
+        error: `Release tag ${rawTag} does not match requested version ${wantVersion}`,
+        asset: assetName,
+        targetVersion,
+      };
+    }
+  } else if (deps.currentVersion !== undefined) {
+    const curTuple = parseSemver(deps.currentVersion);
+    const tgtTuple = parseSemver(targetVersion);
+    if (curTuple && tgtTuple && semverGt(curTuple, tgtTuple)) {
+      return {
+        ok: false,
+        reason: 'already_newer',
+        error: `Running version ${deps.currentVersion} is already newer than ${targetVersion}`,
+        asset: assetName,
+        targetVersion,
+      };
+    }
+  }
+
+  const archiveName = expectedArchiveName(platform, arch)!;
+  if (hasDuplicateAssetNames(release.assets, [assetName, archiveName, SHA256SUMS_ASSET_NAME, SHA256SUMS_SIG_ASSET_NAME])) {
+    return {
+      ok: false,
+      reason: 'integrity_failed',
+      error: 'Release metadata contains duplicate asset names',
+      asset: assetName,
+      targetVersion,
+    };
+  }
 
   const url = resolvePlatformAsset(release.assets, platform, arch);
   if (!url) {
     return { ok: false, reason: 'no_asset', asset: assetName, targetVersion };
   }
 
-  // Stage in a temp sibling so the rename is same-filesystem (atomic).
-  const staged = join(dirname(targetPath), `.${assetName}.tmp.${process.pid}.${_tmpCounter++}`);
+  // Up-front offline ML-DSA-65 verification of SHA256SUMS + SHA256SUMS.mldsa65.sig
+  // BEFORE downloading any executable bytes.
+  const hasConfiguredTrust = keyring.keys.length > 0 || keyring.enforcedFromVersion !== null;
+  const sigAsset = release.assets.find((a) => a.name === SHA256SUMS_SIG_ASSET_NAME);
+  const sumsAsset = release.assets.find((a) => a.name === SHA256SUMS_ASSET_NAME);
+  // Once a running binary enforces ML-DSA-65, an unauthenticated channel rollback
+  // cannot downgrade it across the floor to an unsigned pre-enforcement build.
+  const callerEnforcesPq =
+    hasConfiguredTrust &&
+    deps.currentVersion !== undefined &&
+    isSignatureRequiredForVersion(deps.currentVersion, keyring);
+  const sigRequired = isSignatureRequiredForVersion(targetVersion, keyring) || callerEnforcesPq;
+  let verifiedManifest: ReadonlyMap<string, string> | null = null;
 
-  // Prefer the compressed archive. Its attestation is checked before it is unpacked, and a failed check is final;
-  // only a missing archive, a failed download or a failed unpack falls back to the raw binary.
-  let verified = false;
-  const archiveName = expectedArchiveName(platform, arch)!;
-  const archiveUrl = release.assets.find((a) => a.name === archiveName)?.url;
-  if (archiveUrl && archiveSupported(platform)) {
-    const stagedArchive = `${staged}.tar.xz`;
-    try {
-      await download(archiveUrl, stagedArchive);
-      const archiveFailure = await verifyIntegrity(stagedArchive, archiveName, computeDigest, fetchAttestation);
-      if (archiveFailure) {
-        return { ok: false, reason: archiveFailure, asset: archiveName, targetVersion };
-      }
-      extractArchive(stagedArchive, staged);
-      verified = true;
-    } catch {
-      safeUnlink(staged);
-    } finally {
-      safeUnlink(stagedArchive);
+  if (hasConfiguredTrust && (sigRequired || sigAsset !== undefined)) {
+    if (!sigAsset || !sumsAsset) {
+      const crossingFloor = callerEnforcesPq && !isSignatureRequiredForVersion(targetVersion, keyring);
+      return {
+        ok: false,
+        reason: 'pq_signature_missing',
+        error: crossingFloor
+          ? `Refusing unsigned downgrade to ${rawTag} across the ML-DSA-65 enforcement floor`
+          : `Release ${rawTag} is missing ${!sigAsset ? SHA256SUMS_SIG_ASSET_NAME : SHA256SUMS_ASSET_NAME}`,
+        asset: assetName,
+        targetVersion,
+      };
     }
-  }
-
-  if (!verified) {
+    let rawSha256Sums: Buffer;
+    let rawSignature: Buffer;
     try {
-      await download(url, staged);
+      [rawSha256Sums, rawSignature] = await Promise.all([
+        fetchTextAsset(sumsAsset.url, MAX_SHA256SUMS_BYTES),
+        fetchTextAsset(sigAsset.url, MAX_SIG_BYTES),
+      ]);
     } catch (e) {
-      safeUnlink(staged);
-      return { ok: false, reason: 'download_failed', error: errMsg(e), asset: assetName, targetVersion };
+      return {
+        ok: false,
+        reason: 'pq_signature_unavailable',
+        error: errMsg(e),
+        asset: assetName,
+        targetVersion,
+      };
     }
-
-    // Integrity BEFORE chmod/exec: never make an unverified binary executable and
-    // never run its `--version` smoke test. Fail-closed on unavailable or mismatch.
-    const integrityFailure = await verifyIntegrity(staged, assetName, computeDigest, fetchAttestation);
-    if (integrityFailure) {
-      safeUnlink(staged);
-      return { ok: false, reason: integrityFailure, asset: assetName, targetVersion };
+    const pqResult = verifyReleaseManifestSignature({
+      expectedTag: rawTag,
+      rawSha256Sums,
+      rawSignature,
+      keyring,
+    });
+    if (!pqResult.ok) {
+      return {
+        ok: false,
+        reason: pqResult.reason,
+        error: pqResult.error,
+        asset: assetName,
+        targetVersion,
+      };
     }
+    verifiedManifest = pqResult.manifest;
   }
 
+  // Stage inside a private 0700 sibling directory marked as updater-owned so
+  // every rename is same-filesystem (atomic), predictable temp filenames cannot
+  // be symlink-hijacked, and stale cleanup never touches operator directories.
+  let stageDir: string;
   try {
-    chmodSync(staged, 0o755);
+    stageDir = mkdtempSync(join(dirname(swapTarget), '.gbrain-stage-'));
+    const markerFd = openSync(join(stageDir, STAGE_OWNER_MARKER), 'wx', 0o600);
+    try {
+      writeFileSync(markerFd, STAGE_OWNER_CONTENT, 'utf8');
+    } finally {
+      closeSync(markerFd);
+    }
   } catch (e) {
-    safeUnlink(staged);
     return { ok: false, reason: 'download_failed', error: errMsg(e), asset: assetName, targetVersion };
   }
 
-  if (!smoke(staged)) {
-    safeUnlink(staged);
-    return { ok: false, reason: 'smoke_failed', asset: assetName, targetVersion };
-  }
-
-  // Downgrade-replay guard: the staged binary must actually be the release it
-  // claims. A swapped asset serving an older, still-validly-attested binary
-  // clears digest+builder but reports the wrong version here.
-  const expectedVersion = targetVersion;
-  if (expectedVersion && !checkVersion(staged, expectedVersion)) {
-    safeUnlink(staged);
-    return { ok: false, reason: 'version_mismatch', asset: assetName, targetVersion };
-  }
-
   try {
-    renameSync(staged, targetPath); // atomic on same fs; old binary intact if this throws
-  } catch (e) {
-    safeUnlink(staged);
-    return { ok: false, reason: 'replace_failed', error: errMsg(e), asset: assetName, targetVersion };
-  }
+    const staged = join(stageDir, assetName);
+    const stagedArchive = join(stageDir, archiveName);
 
-  return { ok: true, asset: assetName, targetVersion };
+    // Prefer the compressed archive. Integrity failures (attestation OR signed manifest
+    // mismatch on archive or extracted binary) are final; only a missing archive, a
+    // failed archive download, or a failed unpack falls back to the raw binary.
+    let verified = false;
+    const archiveUrl = release.assets.find((a) => a.name === archiveName)?.url;
+    if (archiveUrl && archiveSupported(platform)) {
+      let archiveDownloaded = false;
+      try {
+        await download(archiveUrl, stagedArchive);
+        archiveDownloaded = true;
+      } catch {
+        // silent-read-ok: transport failure on optional compressed archive falls back to raw binary
+        safeUnlink(stagedArchive);
+      }
+
+      if (archiveDownloaded) {
+        const archiveFailure = await verifyIntegrity(stagedArchive, archiveName, computeDigest, fetchAttestation);
+        if (archiveFailure) {
+          return { ok: false, reason: archiveFailure, asset: archiveName, targetVersion };
+        }
+        if (verifiedManifest !== null) {
+          const pqArchive = verifyAgainstSignedManifest(verifiedManifest, stagedArchive, archiveName, computeDigest);
+          if (!pqArchive.ok) {
+            return { ok: false, reason: pqArchive.reason, error: pqArchive.error, asset: archiveName, targetVersion };
+          }
+        }
+
+        let unpacked = false;
+        try {
+          extractArchive(stagedArchive, staged);
+          unpacked = true;
+        } catch {
+          // silent-read-ok: unpack failure on optional compressed archive falls back to raw binary
+          safeUnlink(staged);
+        } finally {
+          safeUnlink(stagedArchive);
+        }
+
+        if (unpacked) {
+          if (verifiedManifest !== null) {
+            const pqExtracted = verifyAgainstSignedManifest(verifiedManifest, staged, assetName, computeDigest);
+            if (!pqExtracted.ok) {
+              return { ok: false, reason: pqExtracted.reason, error: pqExtracted.error, asset: assetName, targetVersion };
+            }
+          }
+          verified = true;
+        }
+      }
+    }
+
+    if (!verified) {
+      try {
+        await download(url, staged);
+      } catch (e) {
+        return { ok: false, reason: 'download_failed', error: errMsg(e), asset: assetName, targetVersion };
+      }
+
+      // Integrity BEFORE chmod/exec: never make an unverified binary executable and
+      // never run its `--version` smoke test. Fail-closed on unavailable or mismatch.
+      const integrityFailure = await verifyIntegrity(staged, assetName, computeDigest, fetchAttestation);
+      if (integrityFailure) {
+        return { ok: false, reason: integrityFailure, asset: assetName, targetVersion };
+      }
+      if (verifiedManifest !== null) {
+        const pqRaw = verifyAgainstSignedManifest(verifiedManifest, staged, assetName, computeDigest);
+        if (!pqRaw.ok) {
+          return { ok: false, reason: pqRaw.reason, error: pqRaw.error, asset: assetName, targetVersion };
+        }
+      }
+    }
+
+    try {
+      chmodSync(staged, 0o755);
+    } catch (e) {
+      return { ok: false, reason: 'download_failed', error: errMsg(e), asset: assetName, targetVersion };
+    }
+
+    if (!smoke(staged)) {
+      return { ok: false, reason: 'smoke_failed', asset: assetName, targetVersion };
+    }
+
+    // Downgrade-replay guard: the staged binary must actually report the exact
+    // version of the release tag it was verified against.
+    if (!checkVersion(staged, targetVersion)) {
+      return { ok: false, reason: 'version_mismatch', asset: assetName, targetVersion };
+    }
+
+    return await commitStagedBinaryWithLock({
+      staged,
+      swapTarget,
+      assetName,
+      targetVersion,
+      currentVersion: deps.currentVersion,
+      expectedVersion: deps.expectedVersion,
+      readInstalledVersion,
+      swapLockTimeoutMs,
+    });
+  } finally {
+    rmSync(stageDir, { recursive: true, force: true });
+  }
+}
+
+async function commitStagedBinaryWithLock(params: {
+  staged: string;
+  swapTarget: string;
+  assetName: string;
+  targetVersion: string;
+  currentVersion: string | undefined;
+  expectedVersion: string | undefined;
+  readInstalledVersion: (path: string) => string | null;
+  swapLockTimeoutMs: number;
+}): Promise<BinarySelfUpdateResult> {
+  const { staged, swapTarget, assetName, targetVersion, currentVersion, expectedVersion, readInstalledVersion, swapLockTimeoutMs } = params;
+  // Serialize the final on-disk version check and atomic rename across
+  // concurrent updater processes using the kernel-backed OS lock (no TTL
+  // takeover, released automatically by the OS if a holder crashes).
+  const lockPath = swapLockPathForTarget(swapTarget);
+  let lock: Awaited<ReturnType<typeof acquireNativeLock>> = null;
+  try {
+    const lockErr = checkSwapLockPathSafe(lockPath);
+    if (lockErr) {
+      return { ok: false, reason: 'replace_failed', error: lockErr, asset: assetName, targetVersion };
+    }
+    lock = await acquireNativeLock(lockPath, { timeoutMs: swapLockTimeoutMs });
+    if (!lock) {
+      return {
+        ok: false,
+        reason: 'replace_failed',
+        error: 'Another gbrain upgrade is currently replacing this binary; retry shortly',
+        asset: assetName,
+        targetVersion,
+      };
+    }
+    const targetState = inspectExistingTarget(swapTarget);
+    if (targetState === 'error') {
+      return {
+        ok: false,
+        reason: 'replace_failed',
+        error: `Could not stat existing binary at ${swapTarget} before swap`,
+        asset: assetName,
+        targetVersion,
+      };
+    }
+    const onDisk = targetState === 'exists' ? readInstalledVersion(swapTarget) : null;
+    const onDiskTuple = onDisk ? parseSemver(onDisk) : null;
+    const tgtTuple = parseSemver(targetVersion);
+    const curTuple = currentVersion ? parseSemver(currentVersion) : null;
+    if (targetState === 'exists' && currentVersion !== undefined && !onDiskTuple) {
+      return {
+        ok: false,
+        reason: 'replace_failed',
+        error: `Could not verify version of installed binary at ${swapTarget} before swap`,
+        asset: assetName,
+        targetVersion,
+      };
+    }
+    if (onDiskTuple && tgtTuple && semverGt(onDiskTuple, tgtTuple)) {
+      const intentionalWithdrawal =
+        expectedVersion !== undefined &&
+        curTuple !== null &&
+        onDiskTuple.join('.') === curTuple.join('.');
+      if (!intentionalWithdrawal) {
+        return {
+          ok: false,
+          reason: 'concurrent_newer',
+          error: `Another upgrade already installed newer version ${onDisk}`,
+          asset: assetName,
+          targetVersion,
+        };
+      }
+    }
+    renameSync(staged, swapTarget); // atomic on same fs; old binary intact if this throws
+    return { ok: true, asset: assetName, targetVersion };
+  } catch (e) {
+    return { ok: false, reason: 'replace_failed', error: errMsg(e), asset: assetName, targetVersion };
+  } finally {
+    if (lock) {
+      try {
+        await lock.release();
+      } catch { // silent-read-ok: best-effort kernel lock release in finally
+      }
+    }
+  }
+}
+
+const STALE_STAGE_MAX_AGE_MS = 60 * 60 * 1000;
+const STAGE_OWNER_MARKER = '.gbrain-self-update-stage';
+const STAGE_OWNER_CONTENT = '{"owner":"gbrain-binary-self-update","v":1}\n';
+const STAGE_OWNED_FILE_RE = /^gbrain-[a-z0-9-]+(?:\.tar\.xz)?$/;
+
+/**
+ * Resolve the stable, owner-private kernel lock path for serializing swaps of
+ * `swapTarget`. Lives under `~/.gbrain/locks/` (keyed by canonical target path
+ * SHA-256) so persistent OS lock files never pollute `bin/` directories.
+ */
+export function swapLockPathForTarget(swapTarget: string): string {
+  const canonical = resolveSwapTarget(swapTarget);
+  const digest = createHash('sha256').update(canonical).digest('hex').slice(0, 32);
+  const home = homedir();
+  const baseDir = home ? join(home, '.gbrain') : join(tmpdir(), 'gbrain');
+  return resolve(baseDir, 'locks', `binary-swap-${digest}.lock`);
+}
+
+function checkSwapLockPathSafe(lockPath: string): string | null {
+  try {
+    const dirSt = lstatSync(dirname(lockPath));
+    if (dirSt.isSymbolicLink()) return `Refusing symlink upgrade lock directory at ${dirname(lockPath)}`;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
+  }
+  try {
+    const st = lstatSync(lockPath);
+    if (st.isSymbolicLink()) return `Refusing symlink upgrade lock at ${lockPath}`;
+    if (st.isDirectory()) return `Refusing directory at upgrade lock path ${lockPath}`;
+    return null;
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
+    throw err;
+  }
+}
+
+function inspectExistingTarget(swapTarget: string): 'exists' | 'missing' | 'error' {
+  try {
+    lstatSync(swapTarget);
+    return 'exists';
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return 'missing';
+    return 'error';
+  }
+}
+
+function sweepStaleStageDirs(dir: string): void {
+  let entries: string[];
+  try {
+    entries = readdirSync(dir);
+  } catch { // silent-read-ok: best-effort cleanup of abandoned staging directories
+    return;
+  }
+  const now = Date.now();
+  for (const entry of entries) {
+    if (!entry.startsWith('.gbrain-stage-')) continue;
+    const full = join(dir, entry);
+    try {
+      const st = lstatSync(full);
+      if (!st.isDirectory() || st.isSymbolicLink() || now - st.mtimeMs <= STALE_STAGE_MAX_AGE_MS) continue;
+      const markerPath = join(full, STAGE_OWNER_MARKER);
+      const markerSt = lstatSync(markerPath);
+      if (!markerSt.isFile() || markerSt.isSymbolicLink() || markerSt.size > 256) continue;
+      if (readFileSync(markerPath, 'utf8') !== STAGE_OWNER_CONTENT) continue;
+      const children = readdirSync(full);
+      let allOwnedFiles = true;
+      for (const child of children) {
+        if (child !== STAGE_OWNER_MARKER && !STAGE_OWNED_FILE_RE.test(child)) {
+          allOwnedFiles = false;
+          break;
+        }
+        const childSt = lstatSync(join(full, child));
+        if (!childSt.isFile() || childSt.isSymbolicLink()) {
+          allOwnedFiles = false;
+          break;
+        }
+      }
+      if (!allOwnedFiles) continue;
+      for (const child of children) safeUnlink(join(full, child));
+      rmdirSync(full);
+    } catch { // silent-read-ok: best-effort cleanup of abandoned staging directories
+    }
+  }
 }
 
 function safeUnlink(path: string): void {
