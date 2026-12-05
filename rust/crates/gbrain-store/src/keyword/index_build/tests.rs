@@ -295,6 +295,94 @@ fn an_index_of_a_newer_layout_is_refused_on_open_and_an_older_or_missing_one_is_
     }
 }
 
+/// A format-14 brain whose keyword index has a newer layout: the open is refused before the
+/// format upgrade writes anything, on one writer and with concurrent writers (whose upgrade runs
+/// before the concurrent layer wraps the record file), so a build that knows that index can still
+/// open the brain at the format it left it.
+#[test]
+fn a_newer_keyword_index_is_refused_before_the_format_upgrade_writes_anything() {
+    const OLDER: u32 = 14;
+    let newer = IndexState {
+        version: INDEX_VERSION + 1,
+        complete: true,
+        cursor: None,
+    };
+    let at_older_format = |w: &mut dyn crate::kv::KvWrite| {
+        let mut stored: crate::StoredFormat = get_json(&*w, &keys::meta("format"))?.unwrap();
+        stored.format_version = OLDER;
+        put_json(w, &keys::meta("format"), &stored)?;
+        put_json(w, &keys::keyword_index_state(), &newer)
+    };
+    let format_of = |read: &dyn KvRead| {
+        get_json::<crate::StoredFormat>(read, &keys::meta("format"))
+            .unwrap()
+            .unwrap()
+            .format_version
+    };
+
+    let kv = mem_kv();
+    let store = open(&kv, false).unwrap();
+    corpus(&store);
+    store.write(at_older_format).unwrap();
+    drop(store);
+    let version = kv.version().unwrap();
+    let refused = open(&kv, false).err().expect("refused");
+    assert_eq!(refused.code, FORMAT_UNKNOWN, "{refused}");
+    assert_eq!(kv.version().unwrap(), version, "the refused open wrote");
+    assert_eq!(format_of(&*kv.snapshot().unwrap()), OLDER);
+    assert_eq!(raw_state(&kv), Some(newer.clone()));
+
+    let dir = std::env::temp_dir().join(format!(
+        "gbrain-newer-index-before-upgrade-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let store = Store::open_dir(&dir, OpenOptions::default()).unwrap();
+    corpus(&store);
+    store.write(at_older_format).unwrap();
+    drop(store);
+    let mut record = crate::format::read(&dir).unwrap().unwrap();
+    record.format_version = OLDER;
+    crate::format::write(&dir, &record).unwrap();
+    let format_file = std::fs::read(dir.join(crate::format::FORMAT_FILE)).unwrap();
+    let before = records(&dir);
+    for concurrent_writes in [false, true] {
+        let options = OpenOptions {
+            concurrent_writes,
+            keyword_index_builder: false,
+            ..OpenOptions::default()
+        };
+        let refused = Store::open_dir(&dir, options).err().expect("refused");
+        assert_eq!(refused.code, FORMAT_UNKNOWN, "{refused}");
+        // The record file's own bytes may change on a writable open (redb's header); its
+        // records and `FORMAT` may not.
+        assert!(
+            records(&dir) == before,
+            "the refused open changed a record (concurrent writes: {concurrent_writes})"
+        );
+        assert_eq!(
+            std::fs::read(dir.join(crate::format::FORMAT_FILE)).unwrap(),
+            format_file,
+            "the refused open changed FORMAT (concurrent writes: {concurrent_writes})"
+        );
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Every record of the closed brain in `dir`, key and value.
+fn records(dir: &std::path::Path) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let kv =
+        crate::redb_kv::RedbKv::open_existing_path(&dir.join(crate::format::RECORDS_FILE)).unwrap();
+    let snap = kv.snapshot().unwrap();
+    let mut out = Vec::new();
+    crate::kv::scan_prefix(&*snap, &[], false, &mut |k, v| {
+        out.push((k.to_vec(), v.to_vec()));
+        true
+    })
+    .unwrap();
+    out
+}
+
 #[test]
 fn verify_finds_missing_changed_and_orphan_records_and_rebuild_repairs_them() {
     let kv = mem_kv();
