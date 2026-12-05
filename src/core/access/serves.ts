@@ -26,9 +26,8 @@ export interface ServesView {
   since: string | null;
 }
 
-export async function brainServes(engine: Pick<BrainEngine, 'getConfig' | 'executeRaw'>): Promise<ServesView> {
-  const members = (await engine.executeRaw<{ id: string }>(
-    'SELECT id FROM access_members WHERE disabled_at IS NULL AND tombstoned_at IS NULL ORDER BY id')).map(r => r.id);
+export async function brainServes(engine: Pick<BrainEngine, 'getConfig' | 'listActiveAccessMembers'>): Promise<ServesView> {
+  const members = await engine.listActiveAccessMembers();
   const [explicit, derived, since] = await Promise.all([engine.getConfig(SERVES_KEY), engine.getConfig(SERVES_DERIVED_KEY), engine.getConfig(SERVES_SINCE_KEY)]);
   const policy = servesPolicyFrom({ [SERVES_KEY]: explicit ?? undefined, [SERVES_DERIVED_KEY]: derived ?? undefined });
   return { serves: policy.several ? 'several' : 'one', from: policy.from, enabled_members: members, since: since?.trim() || null };
@@ -61,10 +60,8 @@ export async function brainShared(engine: Pick<BrainEngine, 'getConfig' | 'hasNo
 export interface PeopleFolder { source: string; prefix: string; pages: number }
 
 /** Top-level people/<x>/ folders holding pages that no applied rule covers (a rule on people/<x>/ or on people/). */
-export async function unlabeledPeopleFolders(engine: Pick<BrainEngine, 'executeRaw'>): Promise<PeopleFolder[]> {
-  const folders = await engine.executeRaw<{ source_id: string; folder: string; pages: number }>(
-    `SELECT source_id, split_part(slug, '/', 2) AS folder, count(*)::int AS pages FROM pages
-      WHERE deleted_at IS NULL AND slug LIKE 'people/%/%' GROUP BY 1, 2 ORDER BY 1, 2`);
+export async function unlabeledPeopleFolders(engine: BrainEngine): Promise<PeopleFolder[]> {
+  const folders = await engine.countPeopleFolderPages();
   const rulesBySource = new Map<string, string[]>();
   const unlabeled: PeopleFolder[] = [];
   for (const f of folders) {

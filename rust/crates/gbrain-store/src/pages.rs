@@ -25,6 +25,7 @@ use crate::{Store, get_json, keys, put_json};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
+use std::cell::Cell;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -1266,6 +1267,7 @@ fn body_write_chunker_version(
 }
 
 /// Inserts or updates a page inside the caller's write transaction. Returns the stored record.
+#[cfg(test)]
 pub(crate) fn put_page_in(
     tx: &mut dyn KvWrite,
     env: &dyn Env,
@@ -1273,12 +1275,29 @@ pub(crate) fn put_page_in(
     input: &PageInput,
     options: &PutPageOptions,
 ) -> Result<PageRecord> {
+    put_page_counting(tx, env, slug, input, options, &Cell::new(false))
+}
+
+/// [`put_page_in`], which sets `drawn` the moment the write takes a page id. TypeScript's one
+/// `INSERT ... ON CONFLICT DO UPDATE` draws the `pages_id_seq` value while it builds the row, so
+/// the draw happens for an update and for a write the database then refuses (a body over a
+/// segmented page), and a sequence value is never given back. A caller on a single writer that
+/// rolls back after `drawn` is set must burn the id itself ([`Store::burn_page_id`]).
+pub(crate) fn put_page_counting(
+    tx: &mut dyn KvWrite,
+    env: &dyn Env,
+    slug: &str,
+    input: &PageInput,
+    options: &PutPageOptions,
+    drawn: &Cell<bool>,
+) -> Result<PageRecord> {
     let slug = validate_slug(slug)?;
     let source_id = options
         .source_id
         .clone()
         .unwrap_or_else(|| DEFAULT_SOURCE.into());
     let _upsert = crate::write_scope::grant::page_upsert(page_key(&source_id, &slug));
+    // TypeScript's `lockPageKeys` refuses a missing source before the INSERT, so no page id is drawn.
     require_source(&*tx, &source_id)?;
     let existing = read_page(&*tx, &source_id, &slug)?;
     if options.expected_revision.is_some() || options.force.is_some() {
@@ -1318,7 +1337,6 @@ pub(crate) fn put_page_in(
             ),
         ));
     }
-    assert_body_inline(existing.as_ref())?;
     let now = env.now_micros();
     let effective_date = input
         .effective_date
@@ -1338,10 +1356,15 @@ pub(crate) fn put_page_in(
     let page_kind = input.page_kind.clone().unwrap_or_else(|| "markdown".into());
     let new_version = new_page_chunker_version(input.chunker_version)?;
 
+    // The INSERT's row is built here: the id is drawn (and dropped for an update), then
+    // `pages_body_storage_chk` refuses a body over a segmented page.
+    let drawn_id = next_id(tx, NEXT_PAGE_ID)?;
+    drawn.set(true);
+    assert_body_inline(existing.as_ref())?;
     let existed = existing.is_some();
     let record = match existing {
         None => PageRecord {
-            id: next_id(tx, NEXT_PAGE_ID)?,
+            id: drawn_id,
             source_id,
             slug,
             page_type: input.page_type.clone(),
@@ -1632,7 +1655,24 @@ impl Store {
         input: &PageInput,
         options: &PutPageOptions,
     ) -> Result<Value> {
-        self.write(|tx| Ok(put_page_in(tx, &*self.env, slug, input, options)?.to_page()))
+        let drawn = Cell::new(false);
+        let out = self.write(|tx| {
+            drawn.set(false);
+            Ok(put_page_counting(tx, &*self.env, slug, input, options, &drawn)?.to_page())
+        });
+        if out.is_err() {
+            self.burn_page_id(&drawn);
+        }
+        out
+    }
+
+    /// A write that took a page id and then rolled back keeps the id spent, as a Postgres sequence
+    /// does. A bound transaction and concurrent writers already keep it (`transactions.rs`,
+    /// `OccKv`); a single writer drops it with the transaction, so one id is taken again here.
+    pub(crate) fn burn_page_id(&self, drawn: &Cell<bool>) {
+        if drawn.get() && self.bound.is_none() && self.one_writer {
+            let _ = self.write(|tx| next_id(tx, NEXT_PAGE_ID).map(|_| ()));
+        }
     }
 
     /// `listPages(filters)`. Sorted by `updated_at` with no type, tag or slug filter it walks the

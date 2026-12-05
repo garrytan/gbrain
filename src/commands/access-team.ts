@@ -190,7 +190,7 @@ async function contentProblems(engine: BrainEngine): Promise<FreshProblem[]> {
     const n = await rowCount(engine, t);
     if (n) out.push({ what: t, detail: `the brain holds ${n} row(s) of ${t.replace(/_/g, ' ')}`, remedy: 'A brain with history is not fresh; create a new brain for the team (a new GBRAIN_HOME)' });
   }
-  for (const s of await engine.executeRaw<{ id: string; local_path: string | null; config: { remote_url?: unknown } | null }>('SELECT id, local_path, config FROM sources ORDER BY id')) {
+  for (const s of await engine.executeRaw<{ id: string; local_path: string | null; config: { remote_url?: unknown } | null }>('SELECT id, local_path, config FROM sources ORDER BY id COLLATE "C"')) {
     if (s.config?.remote_url) out.push({ what: `source ${s.id}`, detail: `it syncs from a remote (${String(s.config.remote_url)}), whose notes this host cannot check`, remedy: 'Use a new brain whose sources are empty local folders' });
     else if (s.local_path && !(existsSync(s.local_path) && lstatSync(s.local_path).isDirectory())) out.push({ what: `source ${s.id}`, detail: `its folder ${s.local_path} is missing on this host, so its notes cannot be checked`, remedy: `Create the folder empty, or point the source at an empty folder (gbrain sources list)` });
     const file = s.local_path && existsSync(s.local_path) && lstatSync(s.local_path).isDirectory() ? firstNote(s.local_path, mode, includeHidden) : null;
@@ -219,7 +219,7 @@ async function accessProblems(engine: BrainEngine, roster: TeamRoster, source: s
     const extra = g.members.filter(m => !want.includes(m));
     if (extra.length) out.push({ what: `group ${g.id}`, detail: `group ${g.id} already holds ${extra.join(', ')}, who this roster leaves out of it`, remedy: `Remove them (gbrain access group rm ${g.id} --members ${extra.join(',')}), or use a new brain` });
   }
-  for (const s of await engine.executeRaw<{ id: string }>('SELECT id FROM sources ORDER BY id')) {
+  for (const s of await engine.executeRaw<{ id: string }>('SELECT id FROM sources ORDER BY id COLLATE "C"')) {
     for (const rule of await currentFolderRules(engine, s.id)) {
       const mine = s.id === source && rules.some(w => w.id === rule.id && sameRule(w, rule));
       if (!mine) out.push({ what: `rule ${s.id}:${rule.id}`, detail: `source ${s.id} already has folder rule "${rule.id}" on ${rule.prefix} (readable by ${readerArg(rule.readable_by)})`, remedy: 'The team template writes its own rules on a brand-new brain only; use a new brain' });

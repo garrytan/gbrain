@@ -40,7 +40,7 @@ export function teamNeedsMembersError(team: string, serves: { from: 'config' | '
  * The team id a record names, once the brain serves several people and the group exists; refuses
  * household_team_needs_members or household_team_unknown otherwise. Writes nothing.
  */
-export async function assertTeamPlacement(engine: Pick<BrainEngine, 'executeRaw' | 'getConfig'>, raw: unknown): Promise<string> {
+export async function assertTeamPlacement(engine: Pick<BrainEngine, 'executeRaw' | 'getConfig' | 'listActiveAccessMembers'>, raw: unknown): Promise<string> {
   const team = typeof raw === 'string' ? raw.trim().toLowerCase() : '';
   if (!TEAM_ID_RE.test(team)) {
     throw opError('household_team_unknown', 'A team record needs team: <group id> naming an access group, and it names none, so nothing was written.',

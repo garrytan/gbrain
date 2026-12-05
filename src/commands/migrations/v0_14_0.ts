@@ -28,6 +28,7 @@ import { join } from 'path';
 import type { Migration, OrchestratorOpts, OrchestratorResult, OrchestratorPhaseResult } from './types.ts';
 import { loadConfig, gbrainPath } from '../../core/config.ts';
 import { connectMigrationEngine, type MigrationEngine } from './run-engine.ts';
+import { servesRawSql } from '../../core/rust-engine/errors.ts';
 
 // gbrainPath() honors GBRAIN_HOME at call time (not module-load) and routes
 // through the centralized config dir, so the prior resolveHome()/HOME-env
@@ -53,6 +54,17 @@ async function phaseASchema(opts: OrchestratorOpts): Promise<{ result: Orchestra
     }
     const opened = await connectMigrationEngine(config);
     const { engine } = opened;
+    if (!servesRawSql(engine)) {
+      // The Rust engine has no SQL catalog to read: its store keeps jobs in a keyspace, and a job submitted without
+      // max_stalled gets 5 (rust/crates/gbrain-store/src/jobs.rs), so the default this phase raises is already met.
+      const catalog = await engine.listCatalogRelations();
+      if (catalog.store === 'keyspaces') {
+        if (!catalog.keyspaces.some(k => k.family === 'jobs')) {
+          return { result: { name: 'schema', status: 'failed', detail: 'the store\'s catalog lists no jobs keyspace' }, engine: opened };
+        }
+        return { result: { name: 'schema', status: 'skipped', detail: 'max_stalled default already 5 (the store\'s jobs keyspace)' }, engine: opened };
+      }
+    }
     // Only a default below 3 is raised: schema migration v15 later set 5,
     // which a fresh brain already has, and lowering it would undo that fix.
     const [column] = await engine.executeRaw<{ column_default: string | null }>(

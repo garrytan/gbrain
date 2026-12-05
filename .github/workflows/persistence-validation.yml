@@ -253,11 +253,17 @@ jobs:
   # shards bring that list's largest to 545.0 s. On 2026-11-19 a re-mine from the
   # arms jobs of five complete full runs, with gbrain#9730's arm files, put
   # 26,609 s of file time on the list, which fills 24 shards to 557.4 s (97.8%);
-  # 28 shards bring the largest to 478.4 s (83.9%). On 2026-11-28 gbrain#10598 and
-  # gbrain#10600 together put two of the 28 shards over (570.4 s and 570.2 s);
-  # 32 shards bring the largest to 499.6 s (87.7%). On 2026-11-30 (GST-4399) the
-  # longest arms job ran 594 s of a 14.5-minute Test run (46450912014), the
-  # last lane of the critical path; 40 shards bring the largest to ~360 s. The job runs both arms of
+  # 28 shards bring the largest to 478.4 s (83.9%). On 2026-11-21 the main join
+  # (rust-engine/main into cli-members-next, da99c637a7) put both lines' arm files
+  # on one list: 1,112 files, 29,022 s measured plus 128 unmeasured files at the
+  # 32.8 s p75, which fills 28 shards to 596.1 s (104.6%, every shard over);
+  # 32 shards bring the largest to 522.0 s (91.6%).
+  # Master's own list (2026-11-28): gbrain#10598 and gbrain#10600 together put two of
+  # its 28 shards over (570.4 s and 570.2 s); 32 shards brought its largest to 499.6 s
+  # (87.7%). On 2026-11-30 (GST-4399) master's longest arms job ran 594 s of a
+  # 14.5-minute Test run (46450912014), the last lane of the critical path; 40 shards
+  # bring master's largest to ~360 s, and the trunk takes the same 40.
+  # The job runs both arms of
   # every listed file: the unit shards skip *.slow.test.ts, so this lane is the
   # only GitHub lane that runs the PGLite side of the listed slow
   # testBackends() suites.

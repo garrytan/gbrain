@@ -1,4 +1,4 @@
-//! Multi-writer conformance suite C01..C22 (docs/designs/rust-engine/multi-user-server.md, "Tests to
+//! Multi-writer conformance suite C01..C22 (internal/docs/designs/rust-engine/multi-user-server.md, "Tests to
 //! write now", 1). Each case names a typed operation and an invariant, and asserts outcomes, never the
 //! order the store took.
 //!

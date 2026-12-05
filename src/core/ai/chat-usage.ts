@@ -39,6 +39,7 @@ import { canonicalLookup, priceAtPromptSize } from '../model-pricing.ts';
 import { overrideFor, priceFor, type PricingOverrides } from '../budget/reservation-cost.ts';
 import { embeddedEngineInScope } from '../engine-scope.ts';
 import { engineKey } from '../engine-key.ts';
+import type { BrainEngine } from '../engine.ts';
 
 export interface ChatUsageRecord {
   /** "provider:modelId" of the model that actually answered. */
@@ -243,8 +244,8 @@ export const CHAT_USAGE_OVERRIDES_TTL_MS = 60_000;
 export const CHAT_USAGE_DRAIN_TIMEOUT_MS = 5_000;
 
 /**
- * Standard sink: INSERT into chat_usage_log via the engine's executeRaw.
- * Positional parameters only — no JSONB, no string-built SQL. Registered by
+ * Standard sink: appends the record to chat_usage_log through the engine's
+ * typed `logChatUsage` member (SQL in engine-sql/chat-usage.ts). Registered by
  * the engine factory (last engine created wins; multi-brain processes log
  * against the most recently created engine — documented best-effort).
  *
@@ -258,8 +259,7 @@ export const CHAT_USAGE_DRAIN_TIMEOUT_MS = 5_000;
  * awaits `drain()` so a row recorded just before it still lands, for at most
  * CHAT_USAGE_DRAIN_TIMEOUT_MS: a stalled write never holds the close.
  */
-export function makeEngineChatUsageSink(engine: {
-  executeRaw: (sql: string, params?: unknown[]) => Promise<unknown>;
+export function makeEngineChatUsageSink(engine: Pick<BrainEngine, 'logChatUsage'> & {
   getConfig?: (key: string) => Promise<string | null>;
 }): ChatUsageSink & { drain(timeoutMs?: number): Promise<void> } {
   let cached: { overrides: Promise<PricingOverrides | undefined>; readAt: number } | null = null;
@@ -285,22 +285,7 @@ export function makeEngineChatUsageSink(engine: {
     const r = override
       ? { ...record, cost_usd: (record.input_tokens * override.input + record.output_tokens * override.output) / 1_000_000 }
       : record;
-    await engine.executeRaw(
-      `INSERT INTO chat_usage_log
-         (model, provider, phase, input_tokens, output_tokens,
-          cache_read_tokens, cache_write_tokens, cost_usd)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-      [
-        r.model,
-        r.provider,
-        r.phase,
-        r.input_tokens,
-        r.output_tokens,
-        r.cache_read_tokens,
-        r.cache_write_tokens,
-        r.cost_usd,
-      ],
-    );
+    await engine.logChatUsage(r);
   };
   const sink = (record: ChatUsageRecord): Promise<void> => {
     const write$ = write(record);
