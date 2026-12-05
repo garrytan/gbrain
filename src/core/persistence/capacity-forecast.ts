@@ -130,7 +130,7 @@ export async function readCapacityThresholds(engine: SqlEngine): Promise<{ warnD
 }
 
 export async function readCapacityForecast(engine: Pick<BrainEngine, 'readJournalLimitRows' | 'readCapacityForecastInputs' | 'getConfigValues'> & { kind?: string },
-  opts: { limits?: JournalLimits; light?: boolean; config?: Promise<CapacityConfig>; onRates?: (info: { firstId: string | null; means: Parameters<typeof recordForecastRates>[3] }) => void } = {}): Promise<CapacityForecast> {
+  opts: { limits?: JournalLimits | Promise<JournalLimits>; light?: boolean; config?: Promise<CapacityConfig>; onRates?: (info: { firstId: string | null; means: Parameters<typeof recordForecastRates>[3] }) => void } = {}): Promise<CapacityForecast> {
   // Every read is independent of the others, so they are issued together in one round trip (GBRA-133, #8810).
   // engine-sql/persistence-housekeeping.ts holds the statements.
   // The typed read is called inside an async function: a member that throws on the call (the deadline wrapper refusing a

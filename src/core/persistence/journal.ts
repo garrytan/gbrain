@@ -9,6 +9,7 @@ import type { Action } from '../agent-output.ts';
 import { digest, jsonBytes, requireUuid } from './digest.ts';
 import { authorizeWrite } from './authority.ts';
 import { journalLimitKey, oneYearCapacity, readJournalLimits, readReceiptRetentionDays } from './limits.ts';
+import { invalidateCapacitySnapshotCache } from './capacity-snapshot.ts';
 import { UNRESOLVED_CALLER_REFUSAL_SQL } from './terminal-classify.ts';
 import { outstandingCapacityDetail, retryWriteAdmission, waitOutRefreshFence } from './admission-retry.ts';
 import { PreadmitBrainChanged } from './preadmit-cache.ts';
@@ -1258,6 +1259,7 @@ export async function compactWriteReceiptsDetailed(engine: BrainEngine, retentio
     if ('skipped' in done) result.skipped_by_reason[done.skipped] = (result.skipped_by_reason[done.skipped] ?? 0) + 1;
     else { result.compacted++; result.freed_bytes += done.freed_bytes; }
   }
+  if (result.compacted > 0) invalidateCapacitySnapshotCache(engine);
   return result;
 }
 /** Terminal states a compaction may take; the receipt-compaction repair keeps failures unless asked. */

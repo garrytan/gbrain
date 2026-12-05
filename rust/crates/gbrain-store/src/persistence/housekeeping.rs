@@ -411,25 +411,29 @@ pub(crate) fn list_compactable_receipts_in(
 ) -> Result<Vec<Value>> {
     let before = days_before(env, retention_days);
     let all = all_requests(read)?;
-    let mut rows: Vec<&RequestRecord> = Vec::new();
-    for r in &all {
-        if !compactable(r)
-            || !r.completed_at_us.is_some_and(|t| t < before)
-            || unresolved_caller_refusal(r, &all)
-        {
-            continue;
-        }
+    let mut candidates: Vec<&RequestRecord> = all
+        .iter()
+        .filter(|r| {
+            compactable(r)
+                && r.completed_at_us.is_some_and(|t| t < before)
+                && !unresolved_caller_refusal(r, &all)
+        })
+        .collect();
+    candidates.sort_by_key(|r| (r.completed_at_us, r.sequence));
+    let mut rows = Vec::with_capacity(COMPACTION_BATCH.min(candidates.len()));
+    for r in candidates {
         if request_effects(read, &r.id)?
             .iter()
             .any(|e| e.state != "committed")
         {
             continue;
         }
-        rows.push(r);
+        rows.push(r.to_row());
+        if rows.len() == COMPACTION_BATCH {
+            break;
+        }
     }
-    rows.sort_by_key(|r| (r.completed_at_us, r.sequence));
-    rows.truncate(COMPACTION_BATCH);
-    Ok(rows.iter().map(|r| r.to_row()).collect())
+    Ok(rows)
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -21,6 +21,7 @@ import type { BrainEngine } from '../engine.ts';
 import { OperationError } from '../ops/contract.ts';
 import { OLDER_THAN_RE } from '../../cli/strict-args.ts';
 import { COMPACTABLE_STATES, compactReceipt, OPEN_SYNC_CURSOR_EXCLUSION } from '../persistence/journal.ts';
+import { invalidateCapacitySnapshotCache } from '../persistence/capacity-snapshot.ts';
 import { readReceiptRetentionDays, RECEIPT_RETENTION_KEY } from '../persistence/limits.ts';
 import { clearApprovedSet, loadApprovedSet, previewHash, saveApprovedSet } from '../persistence/preview-approval.ts';
 import type { WriteRequest } from '../persistence/model.ts';
@@ -102,7 +103,9 @@ export const receiptCompactionRepair: RepairHandler = {
   async apply(ctx, item) {
     const row = JSON.parse(item.change!.from!) as { id: string; principal_kind: WriteRequest['principal_kind']; principal_id: string; states: string[]; cutoff: string };
     const done = await compactReceipt(ctx.engine, row, { states: row.states, completedBefore: row.cutoff });
-    return 'skipped' in done ? { applied: false, outcome: done.skipped } : { applied: true, outcome: 'compacted', detail: { freed_bytes: done.freed_bytes } };
+    if ('skipped' in done) return { applied: false, outcome: done.skipped };
+    invalidateCapacitySnapshotCache(ctx.engine);
+    return { applied: true, outcome: 'compacted', detail: { freed_bytes: done.freed_bytes } };
   },
   render(details) {
     const d = details as { cutoff?: string; states?: string[]; reserved_bytes?: number };

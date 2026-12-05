@@ -10,7 +10,7 @@
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -27,8 +27,11 @@ import { readCapacityForecast } from '../src/core/persistence/capacity-forecast.
 import {
   __resetCapacityNoticesForTests,
   cachedCapacitySnapshot,
+  CAPACITY_SNAPSHOT_CACHE_DIR,
   CAPACITY_SNAPSHOT_TTL_MS,
+  snapshotDiskCacheKey,
 } from '../src/core/persistence/capacity-snapshot.ts';
+import { MAX_NOTICE_CACHE_BYTES, writeNoticeCacheFileAsync } from '../src/core/notice-ledger.ts';
 import { compactWriteReceiptsDetailed } from '../src/core/persistence/journal.ts';
 import { HOUSEKEEPING_FLOOR_DAYS, oneYearCapacity, RECEIPT_TARGET_KEY } from '../src/core/persistence/limits.ts';
 import { declarePersistenceProtocol } from '../src/core/persistence/protocol.ts';
@@ -55,6 +58,67 @@ function walkPlan(node: PlanNode | undefined, out: PlanNode[] = []): PlanNode[] 
   for (const child of node.Plans ?? []) walkPlan(child, out);
   return out;
 }
+
+describe('#8810 disk cache key isolation, byte caps, and temp-file cleanup', () => {
+  const fakePg = (url: string) => ({ kind: 'postgres', _savedConfig: { database_url: url } });
+  const buildPgUrl = (opts: { host?: string; port?: string; db: string; user?: string; pass?: string; query?: Record<string, string> }) => {
+    const u = new URL(`postgresql://${opts.host ?? ''}${opts.port ? `:${opts.port}` : ''}/${opts.db}`);
+    if (opts.user) u.username = opts.user;
+    if (opts.pass) u.password = opts.pass;
+    for (const [k, v] of Object.entries(opts.query ?? {})) u.searchParams.set(k, v);
+    return u.toString();
+  };
+
+  test('distinct routing identities (pooler username, Unix socket ?host=, ?hostaddr=, role, ?options=) get distinct keys', () => {
+    const poolHost = 'pooler.db.invalid';
+    const supaA = snapshotDiskCacheKey(fakePg(buildPgUrl({ host: poolHost, port: '6543', db: 'postgres', user: 'postgres.proj_a', pass: 'pw-a' })));
+    const supaB = snapshotDiskCacheKey(fakePg(buildPgUrl({ host: poolHost, port: '6543', db: 'postgres', user: 'postgres.proj_b', pass: 'pw-b' })));
+    expect(supaA).not.toBeNull();
+    expect(supaB).not.toBeNull();
+    expect(supaA).not.toBe(supaB);
+
+    // Same routing identity with different password produces the exact same key (passwords never hashed).
+    const supaARotated = snapshotDiskCacheKey(fakePg(buildPgUrl({ host: poolHost, port: '6543', db: 'postgres', user: 'postgres.proj_a', pass: 'pw-rotated' })));
+    expect(supaARotated).toBe(supaA);
+
+    const sockA = snapshotDiskCacheKey(fakePg(buildPgUrl({ db: 'gbrain', query: { host: '/tmp/pg-a' } })));
+    const sockB = snapshotDiskCacheKey(fakePg(buildPgUrl({ db: 'gbrain', query: { host: '/tmp/pg-b' } })));
+    expect(sockA).not.toBeNull();
+    expect(sockB).not.toBeNull();
+    expect(sockA).not.toBe(sockB);
+
+    const addrA = snapshotDiskCacheKey(fakePg(buildPgUrl({ db: 'gbrain', query: { hostaddr: '127.0.0.1' } })));
+    const addrB = snapshotDiskCacheKey(fakePg(buildPgUrl({ db: 'gbrain', query: { hostaddr: '127.0.0.2' } })));
+    expect(addrA).not.toBeNull();
+    expect(addrA).not.toBe(addrB);
+
+    const roleA = snapshotDiskCacheKey(fakePg(buildPgUrl({ host: 'db.invalid', port: '5432', db: 'gbrain', user: 'tenant_a' })));
+    const roleB = snapshotDiskCacheKey(fakePg(buildPgUrl({ host: 'db.invalid', port: '5432', db: 'gbrain', user: 'tenant_b' })));
+    expect(roleA).not.toBe(roleB);
+
+    // Hostless URL with no ?host= or ?hostaddr= skips disk caching cleanly.
+    expect(snapshotDiskCacheKey(fakePg(buildPgUrl({ db: 'gbrain' })))).toBeNull();
+  });
+
+  test('oversized payloads are skipped and failed renames (EISDIR) leave no temporary files behind', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'gbrain-cap-cache-bounds-'));
+    try {
+      await withEnv({ GBRAIN_HOME: home }, async () => {
+        const oversized = { pad: 'x'.repeat(MAX_NOTICE_CACHE_BYTES + 1024) };
+        expect(await writeNoticeCacheFileAsync(CAPACITY_SNAPSHOT_CACHE_DIR, 'oversized.json', oversized)).toBe(false);
+
+        const dirPath = gbrainPath('notices', CAPACITY_SNAPSHOT_CACHE_DIR);
+        const blocker = join(dirPath, 'is-a-dir.json');
+        mkdirSync(blocker, { recursive: true });
+        expect(await writeNoticeCacheFileAsync(CAPACITY_SNAPSHOT_CACHE_DIR, 'is-a-dir.json', { v: 1 })).toBe(false);
+        const leftovers = readdirSync(dirPath).filter(name => name.includes('.tmp-'));
+        expect(leftovers).toEqual([]);
+      });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
 
 for (const kind of testBackends()) {
   describe(`#11043 & #8810 compaction and capacity scan (${kind})`, () => {
@@ -311,7 +375,9 @@ for (const kind of testBackends()) {
             engineB = p2;
             closeExtra.push(() => p2.disconnect());
 
-            const cachePath = gbrainPath('notices', 'capacity-snapshot.json');
+            const diskKey = snapshotDiskCacheKey(engineA)!;
+            expect(diskKey).toMatch(/^[0-9a-f]{64}$/);
+            const cachePath = gbrainPath('notices', CAPACITY_SNAPSHOT_CACHE_DIR, `${diskKey}.json`);
             const raw = readFileSync(cachePath, 'utf8');
             expect(statSync(cachePath).mode & 0o777).toBe(0o600);
             expect(raw).not.toContain(dbPath);
@@ -331,32 +397,73 @@ for (const kind of testBackends()) {
             expect(second).toEqual(first);
             expect(forecastCallsB).toBe(0);
 
-            // Forecast rates were warmed on disk hit so oneYearCapacity skips the LIMIT 1000 sample read.
-            const reads: string[] = [];
-            const countedB = new Proxy(engineB, {
+            // In-process cache preserves the original computation timestamp (t0), so it expires at t0 + TTL (not t0 + 10s + TTL).
+            const expired = await cachedCapacitySnapshot(spyB, t0 + CAPACITY_SNAPSHOT_TTL_MS);
+            expect(expired.status).toBe('ok');
+            expect(forecastCallsB).toBe(1);
+
+            // Disconnect p2 before opening fresh on-disk PGLite handles (exclusive data-dir lock).
+            const liveNow = Date.now();
+            const liveFirst = await cachedCapacitySnapshot(engineB, liveNow);
+            expect(liveFirst.status).toBe('ok');
+            await p2.disconnect();
+            closeExtra = [];
+
+            // Forecast rates are warmed on disk hit with the original computation timestamp (liveNow), so oneYearCapacity
+            // calls readAdmissionRate with sample=false (no 1000-row sample scan).
+            const p2b = await openDiskPglite(dbPath, false);
+            closeExtra.push(() => p2b.disconnect());
+            const rateSampleCalls: Array<boolean | undefined> = [];
+            const spiedRates = new Proxy(p2b, {
               get(target, prop) {
-                if (prop === 'executeRaw') {
-                  return (sql: string, params?: unknown[]) => {
-                    if (/FROM persistence_requests/.test(sql)) reads.push(sql);
-                    return target.executeRaw(sql, params);
+                if (prop === 'readAdmissionRate') {
+                  return (principal: any, opts?: { sample?: boolean }) => {
+                    rateSampleCalls.push(opts?.sample);
+                    return target.readAdmissionRate(principal, opts);
                   };
                 }
                 const v = Reflect.get(target, prop, target);
                 return typeof v === 'function' ? v.bind(target) : v;
               },
             }) as BrainEngine;
-            const row = second.rows.find(r => r.scope.startsWith('principal:') && r.resource === 'lifetime_ids')!;
-            await oneYearCapacity(countedB, row.scope, 'LifetimeIds', row.used, row.limit);
-            expect(reads.some(sql => sql.includes('LIMIT 1000'))).toBe(false);
+            const liveHit = await cachedCapacitySnapshot(spiedRates, liveNow + 5_000);
+            expect(liveHit).toEqual(liveFirst);
+            const row = liveHit.rows.find(r => r.scope.startsWith('principal:') && r.resource === 'lifetime_ids')!;
+            await oneYearCapacity(spiedRates, row.scope, 'LifetimeIds', row.used, row.limit);
+            expect(rateSampleCalls).toEqual([false]);
+            await p2b.disconnect();
+            closeExtra = [];
 
-            // In-process cache preserves the original computation timestamp (t0), so it expires at t0 + TTL (not t0 + 10s + TTL).
-            const expired = await cachedCapacitySnapshot(spyB, t0 + CAPACITY_SNAPSHOT_TTL_MS);
-            expect(expired.status).toBe('ok');
-            expect(forecastCallsB).toBe(1);
+            // Confirm recordForecastRates uses entry.at (not Date.now()): loading an entry stamped >60s before wall clock
+            // does NOT extend rate freshness for another 60s, so oneYearCapacity falls back to sample=true.
+            const expiredAt = Date.now() - CAPACITY_SNAPSHOT_TTL_MS - 1_000;
+            const parsedLive = JSON.parse(readFileSync(cachePath, 'utf8'));
+            parsedLive.at = expiredAt;
+            writeFileSync(cachePath, JSON.stringify(parsedLive), { mode: 0o600 });
+            const p2c = await openDiskPglite(dbPath, false);
+            closeExtra.push(() => p2c.disconnect());
+            const expiredSampleCalls: Array<boolean | undefined> = [];
+            const spiedExpired = new Proxy(p2c, {
+              get(target, prop) {
+                if (prop === 'readAdmissionRate') {
+                  return (principal: any, opts?: { sample?: boolean }) => {
+                    expiredSampleCalls.push(opts?.sample);
+                    return target.readAdmissionRate(principal, opts);
+                  };
+                }
+                const v = Reflect.get(target, prop, target);
+                return typeof v === 'function' ? v.bind(target) : v;
+              },
+            }) as BrainEngine;
+            await cachedCapacitySnapshot(spiedExpired, expiredAt + 5_000);
+            await oneYearCapacity(spiedExpired, row.scope, 'LifetimeIds', row.used, row.limit);
+            // Default readAdmissionRate omits opts (sample defaults to true), proving expired entry.at was not refreshed to Date.now().
+            expect(expiredSampleCalls.length).toBe(1);
+            expect(expiredSampleCalls[0]).not.toBe(false);
 
             // Changing a limit invalidates the disk cache immediately for the next process.
-            await engineB.setConfig('persistence.limits.principal_lifetime_ids', '500');
-            await p2.disconnect();
+            await p2c.setConfig('persistence.limits.principal_lifetime_ids', '500');
+            await p2c.disconnect();
             closeExtra = [];
 
             const p3 = await openDiskPglite(dbPath, false);
@@ -391,11 +498,38 @@ for (const kind of testBackends()) {
             const first = await cachedCapacitySnapshot(engineA, t0);
             expect(first.status).toBe('ok');
 
-            const cachePath = gbrainPath('notices', 'capacity-snapshot.json');
+            const diskKey = snapshotDiskCacheKey(engineA)!;
+            expect(diskKey).toMatch(/^[0-9a-f]{64}$/);
+            const cachePath = gbrainPath('notices', CAPACITY_SNAPSHOT_CACHE_DIR, `${diskKey}.json`);
             const raw = readFileSync(cachePath, 'utf8');
             expect(statSync(cachePath).mode & 0o777).toBe(0o600);
             expect(raw).not.toContain(pgUrl);
             expect(raw).not.toContain('postgres://');
+
+            // Verify brain_id mismatch rejects a cached snapshot even on the exact same URL and config fingerprint.
+            const forged = JSON.parse(raw);
+            forged.fingerprint = forged.fingerprint.replace(/^[^|]+/, randomUUID());
+            writeFileSync(cachePath, JSON.stringify(forged), { mode: 0o600 });
+            const pgMismatch = new PostgresEngine();
+            assertSafeE2eDatabaseUrl(pgUrl);
+            await pgMismatch.connect({ database_url: pgUrl, poolSize: 2 });
+            closeExtra.push(() => pgMismatch.disconnect());
+            let mismatchForecastCalls = 0;
+            const spyMismatch = new Proxy(pgMismatch, {
+              get(target, prop) {
+                if (prop === 'readCapacityForecastInputs') {
+                  return (...args: unknown[]) => { mismatchForecastCalls++; return target.readCapacityForecastInputs(...(args as [any])); };
+                }
+                const v = Reflect.get(target, prop, target);
+                return typeof v === 'function' ? v.bind(target) : v;
+              },
+            }) as BrainEngine;
+            const afterMismatch = await cachedCapacitySnapshot(spyMismatch, t0 + 1_000);
+            expect(afterMismatch.status).toBe('ok');
+            expect(mismatchForecastCalls).toBe(1);
+            await pgMismatch.disconnect();
+            // Restore original t0 cache file for the subsequent hit & expiry assertions.
+            writeFileSync(cachePath, raw, { mode: 0o600 });
 
             assertSafeE2eDatabaseUrl(pgUrl);
             const pg2 = new PostgresEngine();
