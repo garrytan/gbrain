@@ -27,11 +27,11 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-codec.ts", "dca5860d780151219d1c0f00ce42d0ed2845f9d84f4b2a5194e76b2ce0c8b9a5"],
 
-  ["store-errors.ts", "a7025f8aff25fd3539a1a553f51b822530f85bbb0b76fd96bbe9fe96260aea1f"],
+  ["store-errors.ts", "8a2252aab40e965d330d274616506e362c99ea2143a5ddc8cc9d34ff4bfaf88f"],
 
   ["store-members/access.ts", "dac4bfbdeed0756fbd2fe94f63aae53c4e12bf316907d277e427accbc522140f"],
 
-  ["store-members/aliases.ts", "ee86c3b6edabb6813fc556d3a3ca76a14c6afff4cf10c73a6e41d6aae29ce2e4"],
+  ["store-members/aliases.ts", "30c24d69af4461a4c6c01d410d3420c64e023ebc3f27e7eedcdd0239e6e32ee0"],
 
   ["store-members/chunk-queries.ts", "165ca8510ddf44bc9289349481c0232008a3293254062fe1d9bba2218e4fcc27"],
 
@@ -127,7 +127,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/vectors.ts", "b0aaa286aaf4fded3dc22da773c8e3074b11bd5949e57a6451e497b83b1254de"],
 
-  ["store-members/versions.ts", "fa2e5afb1d727cc6ad865155db71d1472419efc3ca4b2f03ff67347e0f7f1dda"],
+  ["store-members/versions.ts", "8461469b7d8a381fbaa62f23ea784605217442a3f3650b4de013c717fa1ec0fb"],
 
   ["store-members/writer-admin.ts", "e62be825192f815a2d1ead0f17a181c1d0622c2ac3b79c665dbda83a43e30f44"],
 
