@@ -48,19 +48,20 @@ chunks costs far more than scoring a vector, so the store scores first and reads
 1. Every chunk vector of the cached index is scored (`embedding <=> q`, the same arithmetic as above),
    split across the machine's cores when there are at least 4,096 vectors. Helper threads come from one
    process-wide budget (cores minus one), so concurrent searches share the cores.
-2. The window walk (`window_walk`): the vectors are sorted in window order, distance then chunk id, a
-   batch at a time (`select_nth_unstable`). The cached index keeps each chunk vector's chunk id (from the
-   keyed chunk-id entries, built in memory with the index), so the order is total and a run of equal
-   distances is cut at the batch like any other: no chunk record is read to order a tie, and a tie of
-   10,000 vectors under a limit-1 window reads what a tie of 100 does (unit test
-   `a_long_tie_reads_no_more_than_a_short_one`). Each page is
-   read once, with every filter, the model guard and the source factor, when its first vector comes up,
-   and admitted chunks fill the window; the window widens as above, continuing from where it stopped.
-   Pages past the window are never read, inside a run of equal distances too: a run of 300 identical vectors
-   under a window of 100 reads 100 pages, not 300 (unit test
-   `a_run_of_identical_vectors_loads_only_as_many_pages_as_the_window_takes`).
-   The walk keeps a page only with the chunks the filters admit and drops a page with none (it keeps the
-   page's id), so memory follows the candidates, not the pages read; a filter that admits nothing holds nothing.
+2. The window walk (`window_walk`): the vectors are sorted in window order, distance, then chunk id, then
+   vector position, a batch at a time (`select_nth_unstable`); each batch is at least as large as all sorted
+   before it, so a walk whose filters keep rejecting a long tie sorts it O(log n) times. The cached index
+   keeps each chunk vector's chunk id (from the keyed chunk-id entries at the places that hold a vector,
+   built in memory with the index), so the order is total and a run of equal distances is cut at the batch
+   like any other. Each page is read once, with every filter, the model guard and the source factor, when
+   its first vector comes up, without its chunks; each chunk record is read when its own vector comes up.
+   Admitted chunks fill the window; the window widens as above, continuing from where it stopped. Pages
+   and chunks past the window are never read, inside a run of equal distances too: a run of 300 identical
+   vectors under a window of 100 reads 100 pages, not 300 (unit test
+   `a_run_of_identical_vectors_loads_only_as_many_pages_as_the_window_takes`), and a limit-1 tie of 10,000
+   chunks on one page reads what a tie of 400 does (unit test `a_long_tie_reads_no_more_than_a_short_one`).
+   The walk holds one entry per page read and only each kept page's best chunk, so memory follows the
+   window, not the pages or chunks behind it.
 3. The bounded scan, when every vector fits the first window (so the window holds every admitted chunk).
    Each page gets a bound: the largest of `raw * f` over its best and worst raw score and every factor `f`
    the call can apply (1 and each source factor). A product is monotone in the raw for a fixed factor, so

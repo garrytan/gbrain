@@ -165,36 +165,40 @@ impl IndexedVector {
 }
 
 /// Sets each chunk vector's `chunk_id` (`chunks` is in (page id, chunk index) order). The ids come
-/// from the keyed chunk-id entries (one key-only scan, no chunk record decoded); a vector whose
-/// place has no entry, or more than one, reads its chunk record. The index lives only in memory
-/// and is rebuilt when the vector generation moves; a statement that changes the chunk id at a
-/// place that holds a vector moves the generation (`keyed_index::KeyedWriter::flush`).
+/// from the keyed chunk-id entries (one key-only scan, no chunk record decoded), keeping only the
+/// entries at a place that holds a vector, so the work held is bounded by the vectors, not by every
+/// chunk of the store. A vector whose place has no entry, or more than one, reads its chunk record.
+/// The index lives only in memory and is rebuilt when the vector generation moves; a statement that
+/// changes the chunk id at a place that holds a vector moves the generation
+/// (`keyed_index::KeyedWriter::flush`).
 fn fill_chunk_ids(read: &dyn KvRead, chunks: &mut [IndexedVector]) -> Result<()> {
     #[derive(Deserialize)]
     struct ChunkId {
         id: u64,
     }
-    let mut places = crate::keyed_index::chunk_id_places(read)?;
-    places.sort_unstable();
-    let mut next = 0;
-    for stored in chunks.iter_mut() {
-        let place = (stored.id, stored.chunk_index);
-        while next < places.len() && (places[next].0, places[next].1) < place {
-            next += 1;
+    if chunks.is_empty() {
+        return Ok(());
+    }
+    let places: HashMap<(u64, u32), usize> = chunks
+        .iter()
+        .enumerate()
+        .map(|(i, v)| ((v.id, v.chunk_index), i))
+        .collect();
+    // How many entries each vector's place has: exactly one gives the id.
+    let mut entries = vec![0u8; chunks.len()];
+    crate::keyed_index::for_each_chunk_id_place(read, &mut |page_id, index, id| {
+        if let Some(&i) = places.get(&(page_id, index)) {
+            entries[i] = entries[i].saturating_add(1);
+            chunks[i].chunk_id = Some(id);
         }
-        let mut end = next;
-        while end < places.len() && (places[end].0, places[end].1) == place {
-            end += 1;
-        }
-        stored.chunk_id = if end == next + 1 {
-            Some(places[next].2)
-        } else {
-            match read.get(&keys::chunk(stored.id, stored.chunk_index))? {
+    })?;
+    for (stored, found) in chunks.iter_mut().zip(entries) {
+        if found != 1 {
+            stored.chunk_id = match read.get(&keys::chunk(stored.id, stored.chunk_index))? {
                 Some(bytes) => Some(serde_json::from_slice::<ChunkId>(&bytes)?.id),
                 None => None,
-            }
-        };
-        next = end;
+            };
+        }
     }
     Ok(())
 }
@@ -672,6 +676,32 @@ impl ChunkScan<'_> {
         }))
     }
 
+    /// One page's source factor and the body generation its chunks are visible at, after the page
+    /// filters, without reading its chunks; `None` when the page is gone or filtered out. The window
+    /// walk reads a page's chunk records one at a time, only those its window takes.
+    fn page_terms(&mut self, page_id: u64) -> Result<Option<(f64, u64)>> {
+        #[cfg(test)]
+        tests::PAGES_READ.with(|n| n.set(n.get() + 1));
+        let Some(page) = read_page_by_id(self.read, page_id)? else {
+            return Ok(None);
+        };
+        if !page_passes(
+            self.read,
+            &page,
+            self.options,
+            &self.bounds,
+            &mut self.archived,
+            &mut self.owner_only,
+        )? {
+            return Ok(None);
+        }
+        let generation = crate::chunks::read_segment_view(self.read, page_id)?.generation;
+        Ok(Some((
+            source_factor(&page, &self.options.source_factors),
+            generation,
+        )))
+    }
+
     /// The generation filter of the candidate window: the named model wrote the chunk, or no model
     /// is named and no embedding migration runs. The content hash is checked after the window
     /// (`fresh`), as PGLite's statement checks it outside its candidate window.
@@ -974,10 +1004,11 @@ struct WindowPages {
 }
 
 impl WindowPages {
+    /// Takes one admitted chunk of page `page_id`, whose source factor is `factor`.
     fn take(
         &mut self,
         scan: &ChunkScan<'_>,
-        scanned: &ScannedPage,
+        (page_id, factor): (u64, f64),
         chunk: &ChunkRecord,
         raw: f64,
         vector: usize,
@@ -986,12 +1017,8 @@ impl WindowPages {
         if !scan.fresh(chunk) {
             return;
         }
-        let score = if raw.is_nan() {
-            f64::NAN
-        } else {
-            raw * scanned.factor
-        };
-        let entry = self.best.entry(scanned.page.id);
+        let score = if raw.is_nan() { f64::NAN } else { raw * factor };
+        let entry = self.best.entry(page_id);
         match entry {
             std::collections::hash_map::Entry::Vacant(slot) => {
                 slot.insert((score, chunk.id, vector));
@@ -1010,30 +1037,30 @@ impl WindowPages {
         }
     }
 
-    /// The window's hits, from the pages read.
-    fn hits(self, index: &VectorIndex, pages: &HashMap<u64, Option<ScannedPage>>) -> Vec<Hit> {
-        self.best
-            .into_iter()
-            .map(|(page_id, (score, _, vector))| {
-                let scanned = pages[&page_id]
-                    .as_ref()
-                    .expect("a page with a hit was read");
-                let chunk = scanned.chunks[&index.chunks[vector].chunk_index].clone();
-                Hit {
-                    page: scanned.page.clone(),
-                    chunk,
-                    score,
-                }
-            })
-            .collect()
+    /// The window's hits: `resolve` gives each kept page's record and the chunk record at a vector
+    /// position (`None` drops the hit; the readers here always find both).
+    fn hits(
+        self,
+        mut resolve: impl FnMut(u64, usize) -> Result<Option<(PageRecord, ChunkRecord)>>,
+    ) -> Result<Vec<Hit>> {
+        let mut hits = Vec::with_capacity(self.best.len());
+        for (page_id, (score, _, vector)) in self.best {
+            if let Some((page, chunk)) = resolve(page_id, vector)? {
+                hits.push(Hit { page, chunk, score });
+            }
+        }
+        Ok(hits)
     }
 }
 
-/// The chunk vectors in window order, `(distance, chunk id)` as Postgres orders `dist, id`, sorted
-/// a batch at a time: `order[..sorted]` is in window order and every position after it ranks
-/// later. The chunk id makes the order total, so a run of equal distances is cut at the batch like
-/// any other run: no batch reads or holds more than its own vectors. A vector with no chunk record
-/// is left out (no page read would find a chunk for it).
+/// The chunk vectors in window order, `(distance, chunk id)` as Postgres orders `dist, id`, then
+/// vector position (the full scan's stable sort, for a chunk id a seed stored twice), sorted a
+/// batch at a time: `order[..sorted]` is in window order and every position after it ranks later.
+/// The order is total, so a run of equal distances is cut at the batch like any other run: no
+/// batch reads or holds more than its own vectors. Each batch is at least as large as everything
+/// sorted before it, so a walk whose filters keep rejecting vectors partitions the rest
+/// O(log n) times, not once per fixed-size batch. A vector with no chunk record is left out (no
+/// page read would find a chunk for it).
 struct NearestFirst<'a> {
     dists: &'a [f64],
     index: &'a VectorIndex,
@@ -1055,17 +1082,22 @@ impl<'a> NearestFirst<'a> {
         }
     }
 
-    /// Sorts at least `more` further positions (fewer at the end).
+    /// Sorts at least `more` further positions, and at least as many as are sorted already (fewer
+    /// at the end).
     fn extend(&mut self, more: usize) {
         let (dists, chunks) = (self.dists, &self.index.chunks);
         let by = |a: &usize, b: &usize| {
-            distance_order(dists[*a], dists[*b]).then(chunks[*a].chunk_id.cmp(&chunks[*b].chunk_id))
+            distance_order(dists[*a], dists[*b])
+                .then(chunks[*a].chunk_id.cmp(&chunks[*b].chunk_id))
+                .then(a.cmp(b))
         };
         let rest = &mut self.order[self.sorted..];
-        let take = more.min(rest.len());
+        let take = more.max(self.sorted).min(rest.len());
         if take == 0 {
             return;
         }
+        #[cfg(test)]
+        tests::NEAREST_SORTS.with(|n| n.set(n.get() + 1));
         if take < rest.len() {
             rest.select_nth_unstable_by(take - 1, by);
         }
@@ -1084,9 +1116,12 @@ impl<'a> NearestFirst<'a> {
     }
 }
 
-/// The window walk: take admitted chunks nearest first (equal distances by chunk id), reading each
-/// page once, until the window is full; keep each page's best fresh chunk; widen the window as the
-/// pool does. Every vector has the query's width (the caller checks).
+/// The window walk: take admitted chunks nearest first (distance, then chunk id), until the window
+/// is full; keep each page's best fresh chunk; widen the window as the pool does. Each page is read
+/// once for its filters and factor, and each chunk record only when its vector comes up, so what
+/// the walk reads and holds follows the window, not the pages or chunks behind it: a page's other
+/// chunks are never read, and only each kept page's best chunk is held. Every vector has the
+/// query's width (the caller checks).
 fn window_walk(
     scan: &mut ChunkScan<'_>,
     index: &VectorIndex,
@@ -1098,61 +1133,51 @@ fn window_walk(
     let initial = initial_window(offset, limit);
     let cap = initial.max(WINDOW_CAP);
     let mut nearest = NearestFirst::new(dists, index);
-    let mut pages: HashMap<u64, Option<ScannedPage>> = HashMap::new();
+    // page id -> (source factor, body generation), or `None` for a page that is gone or filtered
+    // out: a fixed-size entry per page read, no record.
+    let mut pages: HashMap<u64, Option<(f64, u64)>> = HashMap::new();
     let mut window_pages = WindowPages::default();
-    // Pages that are gone, filtered out, or have no chunk the filters admit: only their ids are kept.
-    let mut dead: std::collections::HashSet<u64> = std::collections::HashSet::new();
     let mut window = initial;
     let mut escalations = 0;
     loop {
-        // A page is read only when its vector is next, so a long run of equal distances reads as many pages as the window
-        // takes, not the whole run.
         while window_pages.admitted < window {
             let batch = (window - window_pages.admitted).saturating_mul(2).max(1024);
             let Some(vector) = nearest.next(batch) else {
                 break;
             };
             let stored = &index.chunks[vector];
-            if dead.contains(&stored.id) {
-                continue;
-            }
-            if let std::collections::hash_map::Entry::Vacant(slot) = pages.entry(stored.id) {
-                // Keep a page only with the chunks that can be a candidate; a page with none is remembered by id
-                // alone, so memory follows the candidates, not the pages read.
-                let loaded = match scan.load_page(stored.id)? {
-                    Some(mut scanned) => {
-                        let mut kept = HashMap::new();
-                        for (chunk_index, chunk) in std::mem::take(&mut scanned.chunks) {
-                            if chunk_passes(&chunk, scan.options) && scan.admits(&chunk)? {
-                                kept.insert(chunk_index, chunk);
-                            }
-                        }
-                        scanned.chunks = kept;
-                        (!scanned.chunks.is_empty()).then_some(scanned)
-                    }
-                    None => None,
-                };
-                match loaded {
-                    Some(scanned) => {
-                        slot.insert(Some(scanned));
-                    }
-                    None => {
-                        dead.insert(stored.id);
-                        continue;
-                    }
+            let terms = match pages.get(&stored.id) {
+                Some(terms) => *terms,
+                None => {
+                    let terms = scan.page_terms(stored.id)?;
+                    pages.insert(stored.id, terms);
+                    terms
                 }
+            };
+            let Some((factor, generation)) = terms else {
+                continue;
+            };
+            let Some(chunk) = crate::get_json::<ChunkRecord>(
+                scan.read,
+                &keys::chunk(stored.id, stored.chunk_index),
+            )?
+            else {
+                continue;
+            };
+            if chunk.visible_at(generation)
+                && chunk_passes(&chunk, scan.options)
+                && scan.admits(&chunk)?
+            {
+                window_pages.take(
+                    scan,
+                    (stored.id, factor),
+                    &chunk,
+                    1.0 - dists[vector],
+                    vector,
+                );
             }
             #[cfg(test)]
-            tests::note_retained(&pages);
-            let Some(scanned) = pages[&stored.id].as_ref() else {
-                continue;
-            };
-            let Some(chunk) = scanned.chunks.get(&stored.chunk_index) else {
-                continue;
-            };
-            if chunk_passes(chunk, scan.options) && scan.admits(chunk)? {
-                window_pages.take(scan, scanned, chunk, 1.0 - dists[vector], vector);
-            }
+            tests::note_retained(window_pages.best.len());
         }
         let full = window_pages.admitted >= window;
         if window_pages.best.len() >= keep || !full || escalations >= WINDOW_ESCALATIONS {
@@ -1161,7 +1186,14 @@ fn window_walk(
         window = window.saturating_mul(4).min(cap);
         escalations += 1;
     }
-    Ok(window_pages.hits(index, &pages))
+    let read = scan.read;
+    window_pages.hits(|page_id, vector| {
+        let stored = &index.chunks[vector];
+        let page = read_page_by_id(read, page_id)?;
+        let chunk =
+            crate::get_json::<ChunkRecord>(read, &keys::chunk(stored.id, stored.chunk_index))?;
+        Ok(page.zip(chunk))
+    })
 }
 
 /// The full scan: read every page with a vector, admit its chunks (a stored vector of another width
@@ -1215,11 +1247,23 @@ fn full_scan(
                 .as_ref()
                 .expect("admitted from a read page");
             let chunk = &scanned.chunks[&stored.chunk_index];
-            window_pages.take(scan, scanned, chunk, 1.0 - distance, vector);
+            window_pages.take(
+                scan,
+                (scanned.page.id, scanned.factor),
+                chunk,
+                1.0 - distance,
+                vector,
+            );
         }
         let full = admitted.len() >= window;
         if window_pages.best.len() >= keep || !full || escalations >= WINDOW_ESCALATIONS {
-            return Ok(window_pages.hits(index, &pages));
+            return window_pages.hits(|page_id, vector| {
+                let scanned = pages[&page_id]
+                    .as_ref()
+                    .expect("a page with a hit was read");
+                let chunk = scanned.chunks[&index.chunks[vector].chunk_index].clone();
+                Ok(Some((scanned.page.clone(), chunk)))
+            });
         }
         window = window.saturating_mul(4).min(cap);
         escalations += 1;
@@ -1499,15 +1543,16 @@ mod tests {
         /// Pages `ChunkScan::best_chunk` read on this thread, so a test can show the bounded scan
         /// reads fewer pages than the full scan.
         pub(super) static PAGES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        /// How many times the window walk's nearest-first order sorted a further batch.
+        pub(super) static NEAREST_SORTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
         /// The most pages and chunks the window walk held at once on this thread.
         pub(super) static WALK_RETAINED: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
     }
 
-    /// Records what the window walk holds after a run, for the retention test.
-    pub(super) fn note_retained(pages: &HashMap<u64, Option<ScannedPage>>) {
-        let held = pages.values().flatten();
-        let chunks = held.clone().map(|p| p.chunks.len()).sum::<usize>();
-        let now = (held.count(), chunks);
+    /// Records what the window walk holds after a vector, for the retention tests: the pages it
+    /// keeps a candidate for, each with one chunk (the walk holds no other page or chunk record).
+    pub(super) fn note_retained(kept: usize) {
+        let now = (kept, kept);
         WALK_RETAINED.with(|peak| {
             let (p, c) = peak.get();
             peak.set((p.max(now.0), c.max(now.1)));
@@ -2726,18 +2771,28 @@ mod tests {
 
     /// MF-1, vector search memory on ties: a run of equal distances is cut to the window by
     /// (distance, chunk id) without reading or holding a chunk record for every vector of the run,
-    /// so what a small-limit search reads does not grow with the size of the tie. Postgres sorts
-    /// with a limit (`ORDER BY dist, id LIMIT n`) and keeps only `n` rows.
+    /// so what a small-limit search reads does not grow with the size of the tie, whether the tie
+    /// spans many pages or many chunks of one page. Postgres sorts with a limit
+    /// (`ORDER BY dist, id LIMIT n`) and keeps only `n` rows.
     #[test]
     fn a_long_tie_reads_no_more_than_a_short_one() {
         let window = initial_window(0, 1);
-        // 10,000 tied chunks on one page: the walk reads that one page, and no chunk record by
-        // itself.
-        let (rows, _, chunk_gets) = tied_walk(1, 10_000);
+        // The walk reads a chunk record for each vector its window takes, and each kept hit's
+        // record once more for its row (at most one hit per page, at most the window).
+        let bound = 2 * window;
+        // One page: 10,000 tied chunks read exactly what 4 windows of tied chunks read.
+        let (rows, long_reads, chunk_gets) = tied_walk(1, 10_000);
+        let (short_rows, short_reads, short_chunk_gets) = tied_walk(1, 4 * window);
         assert_eq!(rows, ["same-0000#0 1.0000"]);
+        assert_eq!(short_rows, rows);
         assert!(
-            chunk_gets <= window,
-            "a tie of 10000 chunks read {chunk_gets} chunk records one by one, window {window}"
+            chunk_gets <= bound && short_chunk_gets <= bound,
+            "chunk records read: {chunk_gets} for a tie of 10000 chunks, {short_chunk_gets} for {}, window {window}",
+            4 * window
+        );
+        assert_eq!(
+            long_reads, short_reads,
+            "a one-page tie of 10000 chunks read {long_reads} records against {short_reads}"
         );
         // A tie over 4x more pages reads exactly what the shorter one reads.
         let (short_rows, short_reads, short_chunk_gets) = tied_walk(3 * window, 1);
@@ -2745,7 +2800,7 @@ mod tests {
         assert_eq!(short_rows, ["same-0000#0 1.0000"]);
         assert_eq!(long_rows, short_rows);
         assert!(
-            short_chunk_gets <= window && long_chunk_gets <= window,
+            short_chunk_gets <= bound && long_chunk_gets <= bound,
             "chunk records read one by one: {short_chunk_gets} for a tie of {}, {long_chunk_gets} for a tie of {}, window {window}",
             3 * window,
             12 * window
@@ -2753,6 +2808,66 @@ mod tests {
         assert_eq!(
             long_reads, short_reads,
             "a tie 4x longer read {long_reads} records against {short_reads}"
+        );
+    }
+
+    /// A hand-built index of `n` chunk vectors, all at distance 0, whose chunk ids are `id(i)`.
+    fn tied_index(n: usize, id: impl Fn(usize) -> Option<u64>) -> VectorIndex {
+        VectorIndex {
+            generation: 0,
+            chunks: (0..n)
+                .map(|i| IndexedVector {
+                    id: i as u64,
+                    chunk_index: 0,
+                    chunk_id: id(i),
+                    norm_sq: 1.0,
+                    vector: vec![1.0].into_boxed_slice(),
+                })
+                .collect(),
+            takes: Vec::new(),
+            page_runs: Vec::new(),
+            chunk_width: Some(1),
+        }
+    }
+
+    /// The walk's order is the full scan's: (distance, chunk id), then vector position, the full
+    /// scan's stable sort. A seed can store one chunk id at two places; the tie between them goes
+    /// to the earlier vector on every path.
+    #[test]
+    fn nearest_first_breaks_a_repeated_chunk_id_by_vector_position() {
+        let n = 3000;
+        // Every chunk id appears twice, at positions far apart, and the ids run backwards.
+        let index = tied_index(n, |i| Some(((n - i) % (n / 2)) as u64));
+        let dists = vec![0.0; n];
+        let mut want: Vec<usize> = (0..n).collect();
+        want.sort_by(|a, b| index.chunks[*a].chunk_id.cmp(&index.chunks[*b].chunk_id));
+        for batch in [1, 7, 1024, n] {
+            let mut nearest = NearestFirst::new(&dists, &index);
+            let got: Vec<usize> = std::iter::from_fn(|| nearest.next(batch)).collect();
+            assert_eq!(got, want, "batch {batch}");
+        }
+    }
+
+    /// A walk whose filters keep rejecting tied vectors sorts each batch at least as large as all
+    /// it sorted before, so it partitions the run O(log n) times, not once per fixed-size batch.
+    #[test]
+    fn nearest_first_grows_its_batches_through_a_long_tie() {
+        let n = 200_000;
+        let index = tied_index(n, |i| Some(i as u64));
+        let dists = vec![0.0; n];
+        let mut nearest = NearestFirst::new(&dists, &index);
+        NEAREST_SORTS.with(|c| c.set(0));
+        let mut seen = 0;
+        while let Some(vector) = nearest.next(1024) {
+            assert_eq!(vector, seen);
+            seen += 1;
+        }
+        assert_eq!(seen, n);
+        let sorts = NEAREST_SORTS.with(|c| c.get());
+        // 1024, 1024, 2048, ... doubles past 200,000 in 9 sorts.
+        assert!(
+            sorts <= 9,
+            "{sorts} sorts for a tie of {n} in batches of 1024"
         );
     }
 

@@ -651,12 +651,14 @@ pub(crate) fn unserved_pages(read: &dyn KvRead) -> Result<Vec<PageRecord>> {
     pages_by_ids(read, ids)
 }
 
-/// Every chunk-id entry as (page id, chunk index, chunk id), in chunk id order. Under the test
-/// switch it returns none, so a caller reads each chunk record instead.
-pub(crate) fn chunk_id_places(read: &dyn KvRead) -> Result<Vec<(u64, u32, u64)>> {
-    let mut out = Vec::new();
+/// Calls `f(page id, chunk index, chunk id)` for every chunk-id entry, in chunk id order, reading
+/// keys only. Under the test switch it calls nothing, so a caller reads each chunk record instead.
+pub(crate) fn for_each_chunk_id_place(
+    read: &dyn KvRead,
+    f: &mut dyn FnMut(u64, u32, u64),
+) -> Result<()> {
     if full_scan() {
-        return Ok(out);
+        return Ok(());
     }
     let prefix = kind_prefix(CHUNK_ID);
     scan_prefix(read, &prefix, false, &mut |k, _| {
@@ -668,11 +670,10 @@ pub(crate) fn chunk_id_places(read: &dyn KvRead) -> Result<Vec<(u64, u32, u64)>>
                 keys::be4(&ids[16..]),
             )
         {
-            out.push((page_id, index, id));
+            f(page_id, index, id);
         }
         true
-    })?;
-    Ok(out)
+    })
 }
 
 /// The ids of the pages that hold a chunk record with one of `chunk_ids`, in id order.
