@@ -19,7 +19,7 @@
 import { describe, expect, test } from 'bun:test';
 import { KNOWN_CONFIG_KEYS, KNOWN_CONFIG_KEY_PREFIXES } from '../src/core/config.ts';
 import { ENUMERATED_TEMPLATE_PREFIXES, INTERNAL_CONFIG_STATE } from './helpers/config-reader-registry.ts';
-import { CONFIG_CLASS_ROWS, configClassRow, memberMayReadConfig } from '../src/core/rust-engine/served/remote-config-classes.ts';
+import { CONFIG_CLASS_ROWS, configClassRow, memberMayReadConfig, memberMayReadConfigValue } from '../src/core/rust-engine/served/remote-config-classes.ts';
 import { REGISTRY_GUARD_MEMBERS, registryReadRefusal, remoteRegistryGuard } from '../src/core/rust-engine/served/remote-registry-guard.ts';
 import { withMemberKeyCaller } from '../src/core/rust-engine/served/member-key-caller.ts';
 import { withMemberClaim } from '../src/core/member-claim.ts';
@@ -70,6 +70,10 @@ describe('config read classes for a member key', () => {
       registeredUnderMember: true, templateUnderMember: true, internalMember: true,
     });
     expect(configClassRow('zz_unclassed.example')).toBeUndefined();
+    expect([
+      memberMayReadConfigValue('sources.default', 'team-secret', GRANT), memberMayReadConfigValue('sources.default', ' team-open ', GRANT),
+      memberMayReadConfigValue('sources.default', null, GRANT), memberMayReadConfigValue('search.mode', 'team-secret', GRANT),
+    ]).toEqual([false, true, true, true]);
   });
 });
 

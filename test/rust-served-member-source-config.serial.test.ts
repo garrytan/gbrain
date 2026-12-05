@@ -15,7 +15,8 @@
  *    - readSourceRow and getSourceStrictness answer a source outside the grant as missing (null, false) and a granted
  *      source as the owner reads it; listSourceLocalPaths lists only granted sources' paths; hasGuestSource answers
  *      for the member's sources (false for a grant with no guest source, true for a key granted the guest source);
- *    - getConfig of rust_server.owner_token_ids, of a policy approval and of the mention exclusion slugs, and getConfigValues of a per-source key of a
+ *    - getConfig of rust_server.owner_token_ids, of a policy approval, of the mention exclusion slugs and of a default
+ *      source set to a source outside the grant, and getConfigValues of a per-source key of a
  *      source outside the grant, refuse permission_denied/read_out_of_scope; listConfigKeys leaves those keys out; a
  *      granted per-source key and a member key stay readable;
  *    - the refusal reaches the client with its one shape;
@@ -96,6 +97,8 @@ async function reads(token: string) {
     listedServer: each(await send(token, 'listConfigKeys', ['rust_server.']), o => (o.code !== 'ok' ? o.code : (o.value as string[]).length > 0 ? 'some' : 'none')),
     approval: each(await send(token, 'getConfig', [APPROVAL]), o => (o.code === 'ok' ? (o.value ? 'read' : null) : o.code)),
     excludedSlugs: each(await send(token, 'getConfig', ['mentions.exclude_slugs']), value),
+    defaultSource: each(await send(token, 'getConfig', ['sources.default']), value),
+    defaultSourceValues: each(await send(token, 'getConfigValues', [['sources.default', 'search.mode']]), valueKeys),
   };
 }
 
@@ -126,6 +129,7 @@ describeAddon('a member key\'s source-registry and config reads on the served wi
     await e.setConfig(`${AUDIENCE}team-open`, 'personal');
     await e.setConfig('search.mode', 'balanced');
     await e.setConfig('mentions.exclude_slugs', 'plans/team-secret-plan');
+    await e.setConfig('sources.default', 'team-secret');
     // A policy approval is written only under the owner's proof; the fixture writes the row in that scope directly.
     await withOwnerProof({ method: 'terminal', by: OWNER, at: '2026-12-05T00:00:00.000Z' } as never, () => e.setConfig(APPROVAL, '{"scope":"owner"}'));
     approvalSeeded = (await e.getConfig(APPROVAL)) !== null;
@@ -171,14 +175,15 @@ describeAddon('a member key\'s source-registry and config reads on the served wi
         ownerTokens: both(REFUSED), secretAudience: both(REFUSED),
         openAudience: both(['search.mode=balanced', `${AUDIENCE}team-open=personal`]), openAudienceOne: both('personal'),
         listedAudience: both([`${AUDIENCE}team-open`]), listedServer: both('none'), approval: both(REFUSED), excludedSlugs: both(REFUSED),
+        defaultSource: both(REFUSED), defaultSourceValues: both(REFUSED),
       });
     }, 60_000);
   }
 
   test('a member key granted the guest source reads that source and its guest bit', async () => {
     const got = await reads(keys.guest);
-    expect({ rowSecret: got.rowSecret, rowOpen: got.rowOpen, guest: got.guest, paths: got.paths, secretAudience: got.secretAudience, listedAudience: got.listedAudience })
-      .toEqual({ rowSecret: both('team-secret'), rowOpen: both(null), guest: both(true), paths: both([SECRET_PATH]), secretAudience: both([`${AUDIENCE}team-secret=shared`]), listedAudience: both([`${AUDIENCE}team-secret`]) });
+    expect({ rowSecret: got.rowSecret, rowOpen: got.rowOpen, guest: got.guest, paths: got.paths, secretAudience: got.secretAudience, listedAudience: got.listedAudience, defaultSource: got.defaultSource })
+      .toEqual({ defaultSource: both('team-secret'), rowSecret: both('team-secret'), rowOpen: both(null), guest: both(true), paths: both([SECRET_PATH]), secretAudience: both([`${AUDIENCE}team-secret=shared`]), listedAudience: both([`${AUDIENCE}team-secret`]) });
   }, 60_000);
 
   test('an owner token over the wire reads every source and key as the owner does in process', async () => {
@@ -189,6 +194,7 @@ describeAddon('a member key\'s source-registry and config reads on the served wi
       ownerTokens: both('listed'), secretAudience: both([`${AUDIENCE}team-secret=shared`]),
       openAudience: both(['search.mode=balanced', `${AUDIENCE}team-open=personal`]), openAudienceOne: both('personal'),
       listedAudience: both([`${AUDIENCE}team-open`, `${AUDIENCE}team-secret`]), listedServer: both('some'), approval: both('read'), excludedSlugs: both('plans/team-secret-plan'),
+      defaultSource: both('team-secret'), defaultSourceValues: both(['search.mode=balanced', 'sources.default=team-secret']),
     });
   }, 60_000);
 

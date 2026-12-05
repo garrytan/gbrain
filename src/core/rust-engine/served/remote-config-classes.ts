@@ -110,7 +110,7 @@ export const CONFIG_CLASS_ROWS: readonly ConfigClassRow[] = Object.freeze([
   ...['eval', 'storage', 'sync', 'artifacts_sync_mode', 'cross_project_learnings', 'mcp_surface', 'remote_mcp', 'ocr_attempted',
     'ocr_succeeded', 'ocr_failed_no_key', 'ocr_failed_other', 'ocr_skipped_budget'].map(k => owner(k, OWNER_JOB)),
   member('sync.slug_root_mode', 'how slugs map to paths, which reads resolve with'),
-  member('sources.default', 'the brain\'s default source id'),
+  member('sources.default', 'the brain\'s default source id; its value must name a granted source (VALUE_NAMES_SOURCE)'),
   // Per-source keys: readable for a source in the caller's grant.
   perSource('schema_pack.source.', 'a source\'s schema pack'),
   perSource('transcripts.archive.audience.', 'a source\'s transcript archive audience'),
@@ -147,4 +147,13 @@ export function memberMayReadConfig(key: string, grant: ReadonlySet<string>): bo
   if (!row || row.class === 'owner') return false;
   if (row.class === 'source') return grant.has(key.slice(row.key.length));
   return !row.prefix || registeredMemberKey(key);
+}
+
+/** Member-readable keys whose value is a source id: a member key reads the value only when it names a granted source. */
+export const VALUE_NAMES_SOURCE: ReadonlySet<string> = new Set(['sources.default']);
+
+/** Whether a member key with source grant `grant` may see `value`, read from config key `key`. */
+export function memberMayReadConfigValue(key: string, value: string | null, grant: ReadonlySet<string>): boolean {
+  if (!VALUE_NAMES_SOURCE.has(key) || value === null || !value.trim()) return true;
+  return grant.has(value.trim());
 }

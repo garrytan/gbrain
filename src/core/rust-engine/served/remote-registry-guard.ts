@@ -9,7 +9,8 @@
  *    sources, so a member whose sources hold no guest source reads no guest note to stamp;
  *  - getConfig, getConfigValues and listConfigKeys read only the keys remote-config-classes.ts lets a member read:
  *    getConfig and getConfigValues refuse a key it may not read (permission_denied, read_out_of_scope; nothing is
- *    read), listConfigKeys leaves such keys out.
+ *    read), and a key whose value is a source id (VALUE_NAMES_SOURCE: sources.default) when that value names a
+ *    source outside the grant (nothing is returned); listConfigKeys leaves such keys out.
  * Only a member-key caller (served/member-key-caller.ts) is cut; a local caller, the owner's own process and an owner
  * token run every read unchanged. getWorktreeBinding, readOwnerOnlySourceConfig and readScopeSourceConfigs are scoped
  * for every remote caller by remote-arg-scope.ts.
@@ -19,7 +20,7 @@ import { isRemoteCaller } from '../../remote-caller.ts';
 import type { BrainEngine } from '../../engine.ts';
 import { callerIsMemberKey } from './member-key-caller.ts';
 import { coreGrant, grantedSources } from './remote-arg-scope.ts';
-import { memberMayReadConfig } from './remote-config-classes.ts';
+import { memberMayReadConfig, memberMayReadConfigValue } from './remote-config-classes.ts';
 
 type Member = (...args: unknown[]) => Promise<unknown>;
 type Grant = ReadonlySet<string>;
@@ -31,6 +32,8 @@ export function registryReadRefusal(member: string, why: string): Error {
     'A member key reads only the settings and sources its grant covers; the brain owner reads the rest.',
     { reason: 'read_out_of_scope', retryable: false, why, detail: `member=${member} via=served caller=member_key read=nothing` });
 }
+
+const VALUE_OUTSIDE = 'the config value names a source outside the grant';
 
 const inGrant = (grant: Grant, id: unknown): boolean => typeof id === 'string' && grant.has(id);
 
@@ -54,12 +57,16 @@ const REGISTRY_GUARDS: Readonly<Record<string, Guard>> = {
   hasGuestSource: async engine => (await engine.listGuestSourceIds([...coreGrant()])).length > 0,
   getConfig: async (_e, grant, plain, [key, ...rest]) => {
     if (typeof key !== 'string' || !memberMayReadConfig(key, grant)) throw registryReadRefusal('getConfig', 'the config key is owner-only or names a source outside the grant');
-    return plain(key, ...rest);
+    const value = await plain(key, ...rest);
+    if (!memberMayReadConfigValue(key, value as string | null, grant)) throw registryReadRefusal('getConfig', VALUE_OUTSIDE);
+    return value;
   },
   getConfigValues: async (_e, grant, plain, [keys, ...rest]) => {
     const list = configKeys('getConfigValues', keys);
     if (!list.every(key => memberMayReadConfig(key, grant))) throw registryReadRefusal('getConfigValues', 'a config key is owner-only or names a source outside the grant');
-    return plain(list, ...rest);
+    const rows = (await plain(list, ...rest)) as Array<{ key: string; value: string }>;
+    if (!rows.every(row => memberMayReadConfigValue(row.key, row.value, grant))) throw registryReadRefusal('getConfigValues', VALUE_OUTSIDE);
+    return rows;
   },
   listConfigKeys: async (_e, grant, plain, args) => ((await plain(...args)) as string[]).filter(key => memberMayReadConfig(key, grant)),
 };
