@@ -394,6 +394,7 @@ export async function watchRun(opts: WatchOptions): Promise<WatchResult> {
   const lastGreen = greens.workflow_runs[0]?.head_sha ?? null;
   const plan$ = (issue: Issue | undefined) => planIncident(run, assessment, issue, lastGreen, repo, succeeded, evidence, opts.today);
   const recordOf = (i: Issue) => readJsonBlock<IncidentRecord>(i.body ?? '', JSON_MARKER);
+  const before: Plan[] = [];
   const others: Plan[] = [];
   // A red incident whose failure is gone closes; its jobs may never go green while a known-red row stands.
   const closeGone = (keep?: Issue) => {
@@ -406,15 +407,18 @@ export async function watchRun(opts: WatchOptions): Promise<WatchResult> {
   };
   let plan: Plan;
   if (assessment.state === 'red') {
-    const title = incidentTitle(run.name, 'red', redSignature(assessment));
-    // The same signature reuses its incident (a closed one reopens: a flap); an issue under the shared title from
-    // before the split is adopted and moved to the keyed title.
+    const signature = redSignature(assessment);
+    const title = incidentTitle(run.name, 'red', signature);
+    // The same signature reuses its incident (a closed one reopens: a flap). An issue under the shared title from
+    // before the split is adopted only when its recorded failures hold this same signature.
+    const sameSignature = (i: Issue) => (recordOf(i)?.failing ?? []).some(f => `${inert(f.job, 80)} / ${inert(f.step, 80)}` === signature);
+    const legacy = reds.filter(i => i.title === base && sameSignature(i));
     const existing = reds.find(i => i.title === title && i.state === 'open') ?? reds.find(i => i.title === title)
-      ?? reds.find(i => i.title === base && i.state === 'open') ?? reds.find(i => i.title === base);
+      ?? legacy.find(i => i.state === 'open') ?? legacy[0];
     plan = plan$(existing);
     closeGone(existing);
-    // Move a legacy standing known-red issue to its own title now, so a red issue under the shared title never hides it.
-    if (legacyKnown) others.push({ action: 'update', title: knownTitle, labels: labelNames(legacyKnown), issue: legacyKnown.number, reason: 'standing known-red issue moved to its own title' });
+    // Move a legacy standing known-red issue to its own title first, so a red issue under the shared title never hides it.
+    if (legacyKnown) before.push({ action: 'update', title: knownTitle, labels: labelNames(legacyKnown), issue: legacyKnown.number, reason: 'standing known-red issue moved to its own title' });
   } else if (assessment.state === 'green') {
     const open = reds.filter(i => i.state === 'open');
     const k = await known();
@@ -427,8 +431,9 @@ export async function watchRun(opts: WatchOptions): Promise<WatchResult> {
   }
   const fed = run.event === 'schedule' && PUSH_ALLOWLIST[run.name] ? await externalPass(client, repo, run, evidence, { dryRun: opts.dryRun, today: opts.today }) : undefined;
   const flakesClosed = run.event === 'schedule' ? await closeFlakes(client, repo, run, evidence, opts.dryRun) : [];
+  others.unshift(...before);
   if (opts.dryRun) return { plan, others, assessment, run, evidence, masterRed: fed, flakesClosed };
-  for (const p of [plan, ...others]) await applyPlan(client, p);
+  for (const p of [...before, plan, ...others.slice(before.length)]) await applyPlan(client, p);
   return { plan, others, assessment, run, evidence, masterRed: fed, flakesClosed };
 }
 

@@ -61,7 +61,7 @@ const scaleRow: KnownRow = { workflow: 'Scale tier', job: 'scale pglite 20000', 
 const scaleRows = [...realRows, scaleRow];
 const recordOf = (body: unknown) => readJsonBlock<IncidentRecord>(String(body), JSON_MARKER)!;
 const issueWith = (state: 'open' | 'closed', record: Partial<IncidentRecord>, labels = ['nightly-red']): Issue => ({
-  number: 7, title: 'Nightly red: Heavy Tests', state, labels: labels.map(name => ({ name })),
+  number: 7, title: 'Nightly red: Heavy Tests — Heavy tests / Bootstrap offline Docker e2e (placeholder)', state, labels: labels.map(name => ({ name })),
   body: `old\n<!-- ${JSON_MARKER} -->\n\`\`\`json\n${JSON.stringify(record)}\n\`\`\``,
 });
 
@@ -233,6 +233,21 @@ describe('nightly-watch incidents', () => {
     await watchRun({ client: first2.client, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: false });
     expect(posted(first2.calls)).toEqual([ADDON_TITLE]);
     expect(patched(first2.calls, 41)[0]!.title).toBe('Nightly known-red: Engine pre-gate nightly');
+    // The move comes before the new issue, so a failed create never leaves the standing issue under the shared title.
+    const writes = first2.calls.filter(c => c.method !== 'GET' && c.path.startsWith('repos/{repo}/issues'));
+    expect(writes.findIndex(c => c.method === 'PATCH' && c.path.endsWith('/41'))).toBeLessThan(writes.findIndex(c => c.method === 'POST'));
+    // A red issue under the shared title for another failure is not adopted: the new signature opens its own issue.
+    const unrelated: Issue = { ...issueWith('open', { failing: [{ job: 'Other job', job_id: 9, step: 'Other step', errors: [] }] }), number: 44, title: 'Nightly red: Engine pre-gate nightly' };
+    const fresh2 = fakeClient({ ...pregateRun(ADDON), issues: [unrelated, standing] });
+    await watchRun({ client: fresh2.client, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: false });
+    expect(posted(fresh2.calls)).toEqual([ADDON_TITLE]);
+    expect(patched(fresh2.calls, 44)).toEqual([]);
+    // ...while one recording this same failure is adopted and moved to the keyed title.
+    const same: Issue = { ...issueWith('open', fresh.plan.record!), number: 45, title: 'Nightly red: Engine pre-gate nightly' };
+    const adopt = fakeClient({ ...pregateRun(ADDON), issues: [same, standing] });
+    await watchRun({ client: adopt.client, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: false });
+    expect(posted(adopt.calls)).toEqual([]);
+    expect(patched(adopt.calls, 45)[0]!.title).toBe(ADDON_TITLE);
   });
 
   test('a passed review-by date asks for a fix once, then stays quiet', async () => {
