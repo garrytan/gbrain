@@ -113,6 +113,8 @@ const str = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
  * (before `dream_generated`) carry only this, so it is an agent_written signal on its own.
  */
 export const EXTRACT_ATOMS_EXTRACTOR_PREFIX = 'extract_atoms';
+/** `synthesized_by` stamp of model-written concept pages (synthesize_concepts; pre-#7914 pages carry no trust_tier marker). */
+export const SYNTHESIZE_CONCEPTS_PREFIX = 'synthesize_concepts';
 
 /** The tier a single channel stamp names (`source_kind`, `ingested_via`, `captured_via`), or undefined. */
 function stampTier(value: unknown): TrustTier | undefined {
@@ -145,7 +147,8 @@ export function frontmatterTrustCaps(frontmatter: Record<string, unknown> | null
     caps.push('external_untrusted');
   }
   if (str(fm.provenance) === 'auto-extracted' || fm.dream_generated === true || str(fm.dream_generated) === 'true'
-    || str(fm.extracted_by).startsWith(EXTRACT_ATOMS_EXTRACTOR_PREFIX)) caps.push('agent_written');
+    || str(fm.extracted_by).startsWith(EXTRACT_ATOMS_EXTRACTOR_PREFIX)
+    || str(fm.synthesized_by).startsWith(SYNTHESIZE_CONCEPTS_PREFIX)) caps.push('agent_written');
   return caps;
 }
 
@@ -170,7 +173,8 @@ export function frontmatterTrustCapsSql(fm: string): string[] {
     `CASE WHEN ${text('source_url')} IS NOT NULL AND (${text('clipped_at')} IS NOT NULL OR ${text('clipper')} IS NOT NULL
       OR ${text('captured_via')} = 'clipper' OR ${text('type')} = 'clipping') THEN ${TRUST_TIER_RANK.external_untrusted} END`,
     `CASE WHEN ${text('provenance')} = 'auto-extracted' OR ${fm}->'dream_generated' = 'true'::jsonb OR ${text('dream_generated')} = 'true'
-      OR ${text('extracted_by')} LIKE '${EXTRACT_ATOMS_EXTRACTOR_PREFIX.replace(/_/g, '\\_')}%' THEN ${TRUST_TIER_RANK.agent_written} END`,
+      OR ${text('extracted_by')} LIKE '${EXTRACT_ATOMS_EXTRACTOR_PREFIX.replace(/_/g, '\\_')}%'
+      OR ${text('synthesized_by')} LIKE '${SYNTHESIZE_CONCEPTS_PREFIX.replace(/_/g, '\\_')}%' THEN ${TRUST_TIER_RANK.agent_written} END`,
   ];
 }
 
