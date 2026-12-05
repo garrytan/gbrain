@@ -107,4 +107,14 @@ describe('#11031 harness_wiring honors CLAUDE_CONFIG_DIR', () => {
     expect(c.status).toBe('warn');
     expect(c.message).toContain('has no gbrain MCP registration');
   });
+
+  test('when CLAUDE_CONFIG_DIR points to an uncreated directory, ~/.claude.json still does not leak into the profile', async () => {
+    const b = makeBox({
+      homeJson: { mcpServers: { gbrain: { command: '/opt/example/bin/gbrain', args: ['serve'] } } },
+    });
+    rmSync(b.cdir, { recursive: true, force: true });
+    const c = await b.run();
+    expect(c.status).toBe('warn');
+    expect(c.message).toContain('has no gbrain MCP registration');
+  });
 });

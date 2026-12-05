@@ -707,15 +707,25 @@ async function gatherReflections(
 
 // ── Prompt ────────────────────────────────────────────────────────────
 
-function buildPatternsPrompt(
+export function buildPatternsPrompt(
   reflections: ReflectionRef[],
   minEvidence: number,
   sourceSlugPrefix = 'wiki/personal/reflections',
   outputSlugPrefix = 'wiki/personal/patterns',
   today: string,
 ): string {
+  const originLabels = new Map<string, string>();
+  const labelFor = (r: ReflectionRef): string => {
+    const key = reflectionOrigin(r);
+    let label = originLabels.get(key);
+    if (!label) {
+      label = `origin-${originLabels.size + 1}`;
+      originLabels.set(key, label);
+    }
+    return label;
+  };
   const corpus = reflections
-    .map((r, i) => `### ${i + 1}. [[${r.slug}]] — ${r.title} (origin: ${reflectionOrigin(r)})\n${r.excerpt}`)
+    .map((r, i) => `### ${i + 1}. [[${r.slug}]] — ${r.title} (${labelFor(r)})\n${r.excerpt}`)
     .join('\n\n---\n\n');
 
   return `You are surfacing recurring themes across the user's recent reflections.

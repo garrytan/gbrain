@@ -26,7 +26,7 @@
  */
 import type { SkillsIndexState, SkillsIndexView } from '../../../core/setup/skills-block.ts';
 import type { SkillResolverView } from './skill-resolver.ts';
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { gbrainPath, loadConfig } from '../../../core/config.ts';
@@ -101,21 +101,10 @@ function bootstrapReceipt(): ReturnType<typeof readReceipt> {
 }
 
 function claudeUserMcpConfigPaths(): string[] {
-  const primary = claudeUserMcpConfigPath();
-  const configDir = process.env.CLAUDE_CONFIG_DIR?.trim();
-  if (configDir) {
-    // #11031: when CLAUDE_CONFIG_DIR exists (or is unreadable), Claude Code uses
-    // only $CLAUDE_CONFIG_DIR/.claude.json and never falls back to ~/.claude.json.
-    // Fall back only when CLAUDE_CONFIG_DIR itself does not exist (ENOENT).
-    try {
-      statSync(configDir);
-      return [primary];
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') return [primary];
-    }
-  }
-  const fallback = join(home(), '.claude.json');
-  return [...new Set([primary, fallback])];
+  // #11031: mirrors Claude Code and claudeUserMcpConfigPath() across host-specs/setup/doctor —
+  // when CLAUDE_CONFIG_DIR is set, Claude Code reads only $CLAUDE_CONFIG_DIR/.claude.json
+  // and never falls back to ~/.claude.json, even if the profile directory is uncreated.
+  return [claudeUserMcpConfigPath()];
 }
 
 function claudeRegistration(name: string): HarnessRegistration | null {
