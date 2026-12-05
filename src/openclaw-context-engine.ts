@@ -94,7 +94,10 @@ interface PluginCtx {
 export function register(api: PluginApi) {
   const foldingOpts = foldingOptionsFromPluginConfig(api.pluginConfig);
   const foldingCfg = resolveContextFoldingConfig(foldingOpts);
-  const foldStore = getSharedFoldStore(foldingCfg);
+  if (foldingCfg.disabledReason) {
+    api.logger?.warn(`GBrain context folding disabled: ${foldingCfg.disabledReason}`);
+  }
+  const foldStore = getSharedFoldStore(foldingCfg) ?? undefined;
   const factory = (ctx: PluginCtx = {}): ContextEngine => {
     const configuredWorkspace = api.pluginConfig?.workspaceDir
       ?? ((api.config?.agents?.list?.length ?? 0) === 0 && Object.keys(api.config?.agents?.entries ?? {}).length === 0
@@ -159,9 +162,10 @@ export function register(api: PluginApi) {
     api.registerTool(
       (toolCtx = {}) => {
         const activeCfg = resolveContextFoldingConfig(foldingOpts);
-        if (!activeCfg.enabled) return null;
+        const activeStore = foldStore ?? getSharedFoldStore(activeCfg);
+        if (!activeCfg.enabled || !activeStore) return null;
         return createUnfoldTool({
-          store: foldStore,
+          store: activeStore,
           sessionId: toolCtx?.sessionId,
           sessionKey: toolCtx?.sessionKey,
           unfoldCap: activeCfg.unfoldCap,

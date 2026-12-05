@@ -20,7 +20,7 @@ import { join } from 'path';
 import { buildReflexAddition, warmReflex, type ResolveEntitiesFn as ReflexResolveEntitiesFn } from './context/reflex.ts';
 import { backupNagReadOnlyConsult, backupNoticeText, loadBackupStatus } from './backup/status-file.ts';
 import { estimateMessageTokens, openClawCoreLane } from './context/openclaw-core.ts';
-import { assembleMessagesWithFolding, getSharedFoldStore, planCompactWithFolding, resolveContextFoldingConfig, type ContextFoldingOptions, type ContextFoldStore, type UnfoldResult } from './context/folding.ts';
+import { assembleMessagesWithFolding, getSharedFoldStore, planCompactWithFolding, resolveContextFoldingConfig, unfoldWithConfig, type ContextFoldingOptions, type ContextFoldStore, type UnfoldResult } from './context/folding.ts';
 import { TURN_CONTEXT_ENVELOPE } from './context/turn-context-envelope.ts';
 import { loadContextModule } from './context/load-warning.ts';
 import { hookSessionCwd } from './session-cwd.ts';
@@ -988,7 +988,7 @@ export function createGBrainContextEngine(ctx: {
 }): ContextEngine {
   const workspaceDir = ctx.workspaceDir ?? hookSessionCwd();
   const initialFoldingCfg = resolveContextFoldingConfig(ctx.contextFolding);
-  const foldStore = ctx.foldStore ?? getSharedFoldStore(initialFoldingCfg);
+  const activeFoldStore = (cfg: ReturnType<typeof resolveContextFoldingConfig>) => ctx.foldStore ?? getSharedFoldStore(cfg);
   // Warm the Postgres connection ahead of the first salient turn (no-op for
   // PGLite/host paths). Fire-and-forget; never blocks engine construction.
   warmReflex();
@@ -1409,7 +1409,7 @@ export function createGBrainContextEngine(ctx: {
       // manifest ⇒ parts untouched ⇒ byte-identical to the pre-cathedral-5
       // output (pinned).
       const activeFoldingCfg = resolveContextFoldingConfig(ctx.contextFolding);
-      const assembledMessages = assembleMessagesWithFolding({ store: foldStore, config: activeFoldingCfg, sessionId, sessionKey, messages: msgs, tokenBudget });
+      const assembledMessages = assembleMessagesWithFolding({ store: activeFoldStore(activeFoldingCfg), config: activeFoldingCfg, sessionId, sessionKey, messages: msgs, tokenBudget });
       const parts = [contextBlock, ...await openClawCoreLane(workspaceDir, CHECKPOINT_POLL_TIMEOUT_MS).additions({
         sessionId: sanitizeEngineSessionId(sessionId ?? sessionKey ?? null), messages: assembledMessages, tokenBudget, availableTools })];
       if (checkpointBlock) parts.push(checkpointBlock);
@@ -1478,7 +1478,7 @@ export function createGBrainContextEngine(ctx: {
       const activeFoldingCfg = resolveContextFoldingConfig(ctx.contextFolding);
       const foldSid = params?.sessionId ?? params?.sessionTarget?.sessionId ?? null;
       const foldKey = (typeof params?.sessionKey === 'string' ? params.sessionKey : null) ?? params?.sessionTarget?.sessionKey ?? null;
-      const plan = planCompactWithFolding({ store: foldStore, config: activeFoldingCfg, sessionId: foldSid, sessionKey: foldKey, currentTokenCount: params?.currentTokenCount, tokenBudget: params?.tokenBudget, customInstructions: params?.customInstructions });
+      const plan = planCompactWithFolding({ store: activeFoldStore(activeFoldingCfg), config: activeFoldingCfg, sessionId: foldSid, sessionKey: foldKey, currentTokenCount: params?.currentTokenCount, tokenBudget: params?.tokenBudget, customInstructions: params?.customInstructions, reason: typeof params?.reason === 'string' ? params.reason : undefined, force: params?.force, compactionTarget: typeof params?.compactionTarget === 'string' ? params.compactionTarget : undefined });
       if (plan.action === 'fold') {
         return { ok: true, compacted: true, result: { tokensBefore: plan.tokensBefore, gbrain_checkpoint: gbrainCheckpoint, gbrain_fold: { path: 'fold', tokensBefore: plan.tokensBefore, tokenBudget: plan.tokenBudget } } };
       }
@@ -1487,7 +1487,7 @@ export function createGBrainContextEngine(ctx: {
     },
     async unfold(params) {
       const cfg = resolveContextFoldingConfig(ctx.contextFolding);
-      return foldStore.unfold({ ...params, maxChars: params.maxChars ?? cfg.unfoldCap });
+      return unfoldWithConfig({ store: activeFoldStore(cfg), config: cfg, ...params });
     },
   };
 

@@ -2,7 +2,7 @@
  * Unit & integration tests for D1 OpenClaw context folding + unfold(id) (GST-5100).
  */
 import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
-import { existsSync, mkdtempSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdtempSync, mkdirSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { withEnv } from './helpers/with-env.ts';
@@ -488,6 +488,247 @@ describe('OpenClaw D1 context folding + unfold(id) (GST-5100)', () => {
         path: 'runtime_fallback',
         reason: 'custom_instructions',
       });
+    });
+  });
+
+  it('never deletes foreign directories or chmods a pre-existing custom storeDir', async () => {
+    await inIsolatedHome(async () => {
+      const customDir = mkdtempSync(join(tmpdir(), 'gbrain-fold-custom-'));
+      try {
+        chmodSync(customDir, 0o755);
+        const foreignDir = join(customDir, 'my-project');
+        mkdirSync(foreignDir, { recursive: true });
+        writeFileSync(join(foreignDir, 'notes.md'), 'keep me');
+        const thirtyDaysAgo = (Date.now() - 30 * 86_400_000) / 1000;
+        utimesSync(foreignDir, thirtyDaysAgo, thirtyDaysAgo);
+
+        const store = new ContextFoldStore({ storeDir: customDir, maxSessions: 1 });
+        const engine = createGBrainContextEngine({
+          workspaceDir,
+          foldStore: store,
+          contextFolding: { keepRecentSteps: 0, minChars: 200, targetRatio: 0.1 },
+        });
+
+        await engine.compact({ sessionId: 'sess-owned-1', currentTokenCount: 20000, tokenBudget: 1000 });
+        await engine.assemble({
+          sessionId: 'sess-owned-1',
+          messages: [{ role: 'user', content: 'fold' }, ...makeToolTurn('o_1', 'bash', bigOutput('owned1', 30))],
+        });
+
+        await engine.compact({ sessionId: 'sess-owned-2', currentTokenCount: 20000, tokenBudget: 1000 });
+        await engine.assemble({
+          sessionId: 'sess-owned-2',
+          messages: [{ role: 'user', content: 'fold2' }, ...makeToolTurn('o_2', 'bash', bigOutput('owned2', 30))],
+        });
+
+        expect(existsSync(join(foreignDir, 'notes.md'))).toBe(true);
+        expect(statSync(customDir).mode & 0o777).toBe(0o755);
+        expect(existsSync(join(customDir, 'sess-owned-1'))).toBe(false);
+        expect(existsSync(join(customDir, 'sess-owned-2'))).toBe(true);
+      } finally {
+        rmSync(customDir, { recursive: true, force: true });
+      }
+    });
+  });
+
+  it('fails open on invalid GBRAIN_HOME in register, factory, assemble, compact, and unfold whether disabled or enabled', async () => {
+    for (const foldEnv of ['0', undefined] as const) {
+      await withEnv({ GBRAIN_HOME: 'relative/dir', GBRAIN_CONTEXT_FOLDING: foldEnv }, async () => {
+        const warnings: string[] = [];
+        const engines = new Map<string, (ctx?: Record<string, unknown>) => any>();
+        const tools: unknown[] = [];
+
+        expect(() =>
+          pluginEntry.register({
+            pluginConfig: { workspaceDir },
+            logger: { warn(msg: string) { warnings.push(msg); } },
+            registerContextEngine(id: string, factory: (ctx?: Record<string, unknown>) => unknown) {
+              engines.set(id, factory as any);
+            },
+            registerTool(t: unknown) { tools.push(t); },
+          } as any),
+        ).not.toThrow();
+
+        expect(tools).toHaveLength(0);
+        if (foldEnv === undefined) {
+          expect(warnings.some((w) => w.includes('GBRAIN_HOME'))).toBe(true);
+        }
+
+        const engine = engines.get('gbrain-context-engine')!({ workspaceDir });
+        expect(engine.info.ownsCompaction).toBe(false);
+
+        const msgs = [{ role: 'user', content: 'hello' }];
+        const assembled = await engine.assemble({ sessionId: 's-bad-home', messages: msgs });
+        expect(assembled.messages).toBe(msgs);
+
+        const compacted = await engine.compact({ sessionId: 's-bad-home', currentTokenCount: 20000, tokenBudget: 2000 });
+        expect(compacted.compacted).toBe(false);
+
+        const unfolded = await engine.unfold({ sessionId: 's-bad-home', id: 'f1' });
+        expect(unfolded.ok).toBe(false);
+        if (!unfolded.ok) expect(unfolded.code).toBe('fold_not_found');
+      });
+    }
+  });
+
+  it('skips folding and never shares a default bucket when both sessionId and sessionKey are missing', async () => {
+    await inIsolatedHome(async () => {
+      const storeDir = join(tmpHome, 'idless-folds');
+      const store = new ContextFoldStore({ storeDir });
+      const engine = createGBrainContextEngine({
+        workspaceDir,
+        foldStore: store,
+        contextFolding: { keepRecentSteps: 0, minChars: 200, targetRatio: 0.1 },
+      });
+
+      const msgs = [{ role: 'user', content: 'idless' }, ...makeToolTurn('idless_1', 'bash', bigOutput('secret', 40))];
+      const compacted = await engine.compact({ sessionId: '', currentTokenCount: 20000, tokenBudget: 1000 });
+      expect(compacted.compacted).toBe(false);
+      expect((compacted.result as Record<string, unknown>)?.gbrain_fold).toMatchObject({
+        path: 'runtime_fallback',
+        reason: 'no_session_id',
+      });
+
+      const assembled = await engine.assemble({ sessionId: '', messages: msgs, tokenBudget: 1000 });
+      expect(assembled.messages).toBe(msgs);
+      expect(existsSync(join(storeDir, 'default'))).toBe(false);
+
+      const u = await engine.unfold({ id: 'f1' });
+      expect(u.ok).toBe(false);
+      if (!u.ok) expect(u.code).toBe('fold_not_found');
+    });
+  });
+
+  it('delegates immediately without falsely reporting compacted:true when nothing is foldable, folding cannot fit, pending is unapplied, or manual threshold is requested', async () => {
+    await inIsolatedHome(async () => {
+      const engine = createGBrainContextEngine({ workspaceDir });
+
+      // 1. After assemble with zero tool outputs, compact immediately delegates (never claims compacted:true).
+      const textOnly = [
+        { role: 'user', content: 'U'.repeat(12000) },
+        { role: 'assistant', content: 'A'.repeat(12000) },
+      ];
+      await engine.assemble({ sessionId: 'sess-empty-tools', messages: textOnly });
+      for (let i = 0; i < 3; i++) {
+        const res = await engine.compact({ sessionId: 'sess-empty-tools', currentTokenCount: 8000, tokenBudget: 3000 });
+        expect(res.compacted).toBe(false);
+        expect((res.result as Record<string, unknown>)?.gbrain_fold).toMatchObject({
+          path: 'runtime_fallback',
+          reason: 'nothing_to_fold',
+        });
+      }
+
+      // 2. When foldable outputs exist but cannot bring context within budget, delegate immediately.
+      const mostlyText = [
+        { role: 'user', content: 'P'.repeat(24000) },
+        ...makeToolTurn('tiny_1', 'bash', bigOutput('one-tool', 15)),
+        ...makeToolTurn('tiny_2', 'bash', bigOutput('recent-1', 15)),
+        ...makeToolTurn('tiny_3', 'bash', bigOutput('recent-2', 15)),
+      ];
+      await engine.assemble({ sessionId: 'sess-insufficient', messages: mostlyText });
+      const ins = await engine.compact({ sessionId: 'sess-insufficient', currentTokenCount: 9000, tokenBudget: 3000 });
+      expect(ins.compacted).toBe(false);
+      expect((ins.result as Record<string, unknown>)?.gbrain_fold).toMatchObject({
+        path: 'runtime_fallback',
+        reason: 'fold_insufficient',
+      });
+
+      // 3. Two consecutive compacts without an intervening assemble delegate on the second call.
+      const first = await engine.compact({ sessionId: 'sess-unapplied', currentTokenCount: 15000, tokenBudget: 5000 });
+      expect(first.compacted).toBe(true);
+      const second = await engine.compact({ sessionId: 'sess-unapplied', currentTokenCount: 15000, tokenBudget: 5000 });
+      expect(second.compacted).toBe(false);
+      expect((second.result as Record<string, unknown>)?.gbrain_fold).toMatchObject({
+        path: 'runtime_fallback',
+        reason: 'fold_pending_unapplied',
+      });
+
+      // 4. Manual /compact with compactionTarget: 'threshold' delegates immediately.
+      const manualThresh = await engine.compact({
+        sessionId: 'sess-manual-thresh',
+        currentTokenCount: 15000,
+        tokenBudget: 5000,
+        reason: 'manual',
+        compactionTarget: 'threshold',
+      });
+      expect(manualThresh.compacted).toBe(false);
+      expect((manualThresh.result as Record<string, unknown>)?.gbrain_fold).toMatchObject({
+        path: 'runtime_fallback',
+        reason: 'manual_threshold',
+      });
+    });
+  });
+
+  it('keeps active sessions fresh on disk pruning and never reuses fold IDs across pruning or restarts', async () => {
+    await inIsolatedHome(async () => {
+      const storeDir = join(tmpHome, 'lru-folds');
+      const store1 = new ContextFoldStore({ storeDir, maxSessions: 2 });
+      const engine1 = createGBrainContextEngine({
+        workspaceDir,
+        foldStore: store1,
+        contextFolding: { keepRecentSteps: 0, minChars: 200, targetRatio: 0.1 },
+      });
+
+      // Fold s-active first, then s-idle.
+      const activeMsgs = [{ role: 'user', content: 'active' }, ...makeToolTurn('act_1', 'bash', bigOutput('active', 25))];
+      await engine1.compact({ sessionId: 's-active', currentTokenCount: 20000, tokenBudget: 1000 });
+      const activeAssembled = await engine1.assemble({ sessionId: 's-active', messages: activeMsgs });
+
+      await engine1.compact({ sessionId: 's-idle', currentTokenCount: 20000, tokenBudget: 1000 });
+      await engine1.assemble({
+        sessionId: 's-idle',
+        messages: [{ role: 'user', content: 'idle' }, ...makeToolTurn('idle_1', 'bash', bigOutput('idle', 25))],
+      });
+
+      // Backdate both on disk, then touch s-active via unfold/assemble so s-active ranks newer than s-idle.
+      const oldSec = (Date.now() - 3 * 86_400_000) / 1000;
+      utimesSync(join(storeDir, 's-active'), oldSec, oldSec);
+      utimesSync(join(storeDir, 's-active', 'index.json'), oldSec, oldSec);
+      utimesSync(join(storeDir, 's-idle'), oldSec + 60, oldSec + 60);
+      utimesSync(join(storeDir, 's-idle', 'index.json'), oldSec + 60, oldSec + 60);
+
+      // Fresh process loads and reads s-active -> refreshes its disk mtime.
+      const store2 = new ContextFoldStore({ storeDir, maxSessions: 2 });
+      const engine2 = createGBrainContextEngine({
+        workspaceDir,
+        foldStore: store2,
+        contextFolding: { keepRecentSteps: 0, minChars: 200, targetRatio: 0.1 },
+      });
+      expect((await engine2.unfold({ sessionId: 's-active', id: 'f1' })).ok).toBe(true);
+
+      // Another process folds s-new -> maxSessions=2 must prune s-idle, keeping s-active + s-new!
+      const store3 = new ContextFoldStore({ storeDir, maxSessions: 2 });
+      const engine3 = createGBrainContextEngine({
+        workspaceDir,
+        foldStore: store3,
+        contextFolding: { keepRecentSteps: 0, minChars: 200, targetRatio: 0.1 },
+      });
+      await engine3.compact({ sessionId: 's-new', currentTokenCount: 20000, tokenBudget: 1000 });
+      await engine3.assemble({
+        sessionId: 's-new',
+        messages: [{ role: 'user', content: 'new' }, ...makeToolTurn('new_1', 'bash', bigOutput('new', 25))],
+      });
+
+      expect(existsSync(join(storeDir, 's-active', 'f1.txt'))).toBe(true);
+      expect(existsSync(join(storeDir, 's-idle'))).toBe(false);
+
+      // Even if a session folder is externally removed while prior messages reference f1,
+      // the next fold assigns f2 instead of colliding with f1.
+      rmSync(join(storeDir, 's-active'), { recursive: true, force: true });
+      const store4 = new ContextFoldStore({ storeDir, maxSessions: 4 });
+      const engine4 = createGBrainContextEngine({
+        workspaceDir,
+        foldStore: store4,
+        contextFolding: { keepRecentSteps: 0, minChars: 200, targetRatio: 0.1 },
+      });
+      const continuedMsgs = [
+        ...activeAssembled.messages,
+        ...makeToolTurn('act_2', 'read', bigOutput('active-second', 25)),
+      ];
+      await engine4.compact({ sessionId: 's-active', currentTokenCount: 20000, tokenBudget: 1000 });
+      const resumed = await engine4.assemble({ sessionId: 's-active', messages: continuedMsgs });
+      const trs = resumed.messages.filter((m) => m.role === 'toolResult');
+      expect((trs[1]!.content as Array<{ text: string }>)[0]!.text).toContain('[folded f2:');
     });
   });
 });
