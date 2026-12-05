@@ -50,6 +50,17 @@ export const OWNER_IPC_TYPED_READS: readonly string[] = [
   'listPageOutLinks',
   'readMentionStatusStates',
   'readMentionPolicyFingerprints',
+  'listLivePageSourceIds',
+  'listGazetteerPages',
+  'listGazetteerAliases',
+  'readPageStampTimes',
+  'readPageRevisionForShare',
+  'readExplainPage',
+  'readExplainScanPage',
+  'countMentionLinksTo',
+  'readPageNameText',
+  'listFrontmatterAliasNorms',
+  'listRejectedDeclarationPages',
   'closedLoopWithActiveFact', 'codeChunksExist', 'computeFactFingerprints',
   'countAtomFacts', 'countChunkVectorCoverage', 'countClaimConflictPairs', 'countCoalescibleSynthJobs',
   'countCodeChunkPages', 'countDeadDreamSubmissionRows', 'countDefaultSourceSplit', 'countDerivedFactTaint',
@@ -238,6 +249,8 @@ export const OWNER_IPC_TYPED_READS: readonly string[] = [
   'readGitImageHoldCountRows', 'readIdentityDowngradeRows', 'readLinkTargetPages', 'readLiveAccessToken', 'readPageHiddenFromWriter',
   'readLiveIdentityHolders', 'readLivePageTypes', 'readLiveSlugs', 'readLiveSyncJobId', 'readLiveSyncPassRows', 'readIdentityDowngradeOldPage', 'readIdentityRemedySide',
   'readManagedSyncCursorHeader', 'readManagedSyncFailureRows', 'readNamedEntitySlugs', 'readNotifierStatusRows', 'readOpCheckpointRecords', 'readOrphanedManagedSyncFailureRows',
+  // Link preparation's slug reads (engine-sql/link-slug-reads.ts, link_slug_reads.rs): SELECTs and a store read only.
+  'readLiveSlugAliases', 'readSourceSlugProbe',
   // A scalar slug read's stored-spelling scan (engine-sql/slug-spellings.ts, slug_spellings.rs): a SELECT and a store read only.
   'readStoredSlugSpellings', 'listPreviewHashCheckpoints',
   // The legacy_slug_spellings check (engine-sql/slug-spelling-repair.ts, slug_spelling_repair.rs): a catalog SELECT and a page scan only.

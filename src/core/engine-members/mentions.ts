@@ -4,6 +4,7 @@
  * `BrainEngine` extends this interface, so the member set is unchanged.
  */
 import type * as MentionPassSql from '../engine-sql/mention-pass.ts';
+import type * as MentionReadsSql from '../engine-sql/mention-reads.ts';
 import type * as SegmentDeriveStoreSql from '../engine-sql/segment-derive-store.ts';
 
 export interface MentionPassMembers {
@@ -67,4 +68,26 @@ export interface MentionPassMembers {
   readMentionPolicyFingerprints(sourceIds: readonly string[]): Promise<Array<{ source_id: string; policy_fingerprint: string | null }>>;
   /** A changed policy: every page of the source is due for the alias refresh and the reconcile. */
   resetSourceMentionIndexRevisions(sourceId: string): Promise<void>;
+  /** The sources that hold a live page (buildGazetteer). */
+  listLivePageSourceIds(): Promise<Array<{ id: string }>>;
+  /** Live pages of `types`, with the four handle frontmatter keys `handleKeys` names and whether a connector made it. */
+  listGazetteerPages(types: readonly string[], handleKeys: readonly [string, string, string, string]): Promise<MentionReadsSql.GazetteerPageRow[]>;
+  /** The alias rows of live pages of `types`, with each page's title, type and frontmatter identity. */
+  listGazetteerAliases(types: readonly string[]): Promise<MentionReadsSql.GazetteerAliasRow[]>;
+  /** Each live page among (`slugs[i]`, `sourceIds[i]`) with its updated_at as ISO microseconds (the full walk's snapshot). */
+  readPageStampTimes(slugs: readonly string[], sourceIds: readonly string[]): Promise<MentionReadsSql.PageStampTimeRow[]>;
+  /** The live page's content revision, row-locked FOR SHARE (the by-mention rebuild's conditional publish). */
+  readPageRevisionForShare(sourceId: string, slug: string): Promise<Array<{ revision: string }>>;
+  /** The live page at the slug, if any (explain). */
+  readExplainPage(sourceId: string, slug: string): Promise<Array<{ slug: string; type: string | null; title: string | null }>>;
+  /** The live page's text, its `mention_ignore` and whether it is due for the mention pass at extractor `version`. */
+  readExplainScanPage(sourceId: string, slug: string, version: number): Promise<MentionReadsSql.ExplainScanPageRow[]>;
+  /** How many mention links the page has to `targets` in the source. */
+  countMentionLinksTo(pageId: number, sourceId: string, targets: readonly string[]): Promise<Array<{ n: number }>>;
+  /** The live page's title, body and frontmatter. */
+  readPageNameText(sourceId: string, slug: string): Promise<MentionReadsSql.PageNameTextRow[]>;
+  /** The page's frontmatter alias rows, by alias. */
+  listFrontmatterAliasNorms(sourceId: string, slug: string): Promise<Array<{ alias_norm: string }>>;
+  /** Up to 50 live pages of `types` whose title or body ILIKE `pattern` (explain's rejected-declaration search). */
+  listRejectedDeclarationPages(sourceId: string, types: readonly string[], pattern: string): Promise<MentionReadsSql.PageNameTextRow[]>;
 }

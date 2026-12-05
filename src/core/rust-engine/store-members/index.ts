@@ -7,6 +7,7 @@ import * as guestSources from './guest-sources.ts';
 import * as guestNotes from './guest-notes.ts';
 import * as chunks from './chunks.ts';
 import * as config from './config.ts';
+import * as graph from './graph.ts';
 import * as pages from './pages.ts';
 import * as search from './search.ts';
 import * as tags from './tags.ts';
@@ -21,7 +22,9 @@ import * as pageViewDigests from './page-view-digests.ts';
 import * as segmentedWrites from './segmented-writes.ts';
 import * as dream from './dream.ts';
 import * as sessionState from './session-state.ts';
+import * as codeEdges from './code-edges.ts';
 import * as stats from './stats.ts';
+import * as linkQueries from './link-queries.ts';
 import * as chunkQueries from './chunk-queries.ts';
 import * as embedStaleWork from './embed-stale-work.ts';
 import * as transactions from './transactions.ts';
@@ -36,7 +39,9 @@ import * as tailReads from './tail-reads.ts';
 import * as listReads from './list-reads.ts';
 import * as cliReadsOps from './cli-reads-ops.ts';
 import * as cliReadsSearchPages from './cli-reads-search-pages.ts';
+import * as wantedLinks from './wanted-links.ts';
 import * as persistence from './persistence.ts';
+import * as cliEntities from './cli-entities.ts';
 import * as adminReads from './admin-reads.ts';
 import * as reflexReads from './reflex-reads.ts';
 import * as briefReads from './brief-reads.ts';
@@ -64,6 +69,7 @@ import * as accessPolicy from './access-policy.ts';
 import * as accessSetup from './access-setup.ts';
 import * as linkTemporal from './link-temporal.ts';
 import * as aliasFanoutReads from './alias-fanout-reads.ts';
+import * as entityIdentities from './entity-identities.ts';
 import * as writeGuards from './write-guards.ts';
 import * as ownerOnlyMarks from './owner-only-marks.ts';
 import * as pageVisibility from './page-visibility.ts';
@@ -84,7 +90,6 @@ import * as aliasOrphans from './alias-orphans.ts';
 import * as synopsisTier from './synopsis-tier.ts';
 import * as access from './access.ts';
 import * as opCheckpoint from './op-checkpoint.ts';
-import * as graph from './graph.ts';
 import * as links from './links.ts';
 import * as sources from './sources.ts';
 import * as timeline from './timeline.ts';
@@ -95,17 +100,14 @@ import * as ontology from './ontology.ts';
 import * as takes from './takes.ts';
 import * as contradictions from './contradictions.ts';
 import * as evalCapture from './eval-capture.ts';
-import * as codeEdges from './code-edges.ts';
 import * as salience from './salience.ts';
 import * as rawFiles from './raw-files.ts';
-import * as linkQueries from './link-queries.ts';
 import * as timelineQueries from './timeline-queries.ts';
 import * as keyword from './keyword.ts';
 import * as vectors from './vectors.ts';
 import * as embeddings from './embeddings.ts';
 import * as cliSources from './cli-sources.ts';
 import * as cliReadsImport from './cli-reads-import.ts';
-import * as cliEntities from './cli-entities.ts';
 import * as importMembers from './import-members.ts';
 import * as jobs from './jobs.ts';
 import * as persistenceIdentity from './persistence-identity.ts';
@@ -122,7 +124,7 @@ export const STORE_MEMBERS = {
   // Planned families: a member is served once its family file exports it.
   ...pageOps, ...budgetLedger, ...secretStore, ...extraction, ...aliases, ...pageBody, ...segmentedWrites, ...pageViewDigests, ...facts, ...ontology, ...takes, ...contradictions, ...dream,
   ...evalCapture, ...codeEdges, ...salience, ...stats, ...rawFiles, ...linkQueries, ...timelineQueries, ...keyword,
-  ...chunkQueries, ...vectors, ...embeddings, ...embedStaleWork, ...transactions, ...relations, ...trustWithdrawals, ...openLoops, ...loopMutes,
+  ...chunkQueries, ...vectors, ...embeddings, ...embedStaleWork, ...transactions, ...relations, ...wantedLinks, ...trustWithdrawals, ...openLoops, ...loopMutes,
   // The minion queue and its cycle locks (rust/crates/gbrain-store/src/jobs.rs).
   ...jobs,
   // Typed reads that replace raw SQL in CLI paths (rust/crates/gbrain-store/src/cli_reads/).
@@ -150,6 +152,7 @@ export const STORE_MEMBERS = {
   ...linkTemporal,
   // Alias fan-out reads (rust/docs/store/alias_fanout_reads.md).
   ...aliasFanoutReads,
+  ...entityIdentities,
   ...persistence, ...housekeeping, ...ownerScans, ...noopSettle,
   ...writeMisc,
   // The write-time chronicle ledger decision (rust/docs/store/chronicle-ledger.md).
