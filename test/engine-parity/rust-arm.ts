@@ -326,6 +326,16 @@ const SERVED_OWNER: unique symbol = Symbol('gbrain.test.served-owner') as never;
 /** The owner engine a served arm engine reaches, or undefined for any other engine. */
 export function servedOwnerOf(engine: object): object | undefined { return (engine as Record<symbol, object | undefined>)[SERVED_OWNER]; }
 
+/**
+ * Take `capability` off a Rust arm engine as a case's premise ("an engine whose store does not report it"). On the served arm
+ * the client's capabilities only mirror its owner's hello and every store call is answered by the owner, so the capability
+ * comes off the owner too: taking it off the client alone builds a state no served client can reach.
+ */
+export function dropArmCapability(engine: object, capability: string): void {
+  (engine as { capabilities: Set<string> }).capabilities.delete(capability);
+  (servedOwnerOf(engine) as { capabilities?: Set<string> } | undefined)?.capabilities?.delete(capability);
+}
+
 const SERVED_PEER: unique symbol = Symbol('gbrain.test.served-peer') as never;
 const SERVED_PEER_CREDENTIALS: unique symbol = Symbol('gbrain.test.served-peer-credentials') as never;
 

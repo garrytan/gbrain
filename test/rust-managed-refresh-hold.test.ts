@@ -25,7 +25,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { openRustBrain, removeBrainDir, rustArmRequested, createRustSource, type RustBrainDir } from './engine-parity/rust-arm.ts';
+import { dropArmCapability, openRustBrain, removeBrainDir, rustArmRequested, rustServedRequested, createRustSource, type RustBrainDir } from './engine-parity/rust-arm.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import type { RustEngine } from '../src/core/rust-engine.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -45,6 +45,8 @@ const refusal = (run: () => Promise<unknown>) => run().then(() => null, (e: { co
   capability: /capability=(\w+)/.exec(String(e?.detail ?? ''))?.[1] ?? null, written: /written=(\w+)/.exec(String(e?.detail ?? ''))?.[1] ?? null }));
 const RAW = { code: 'engine_capability_missing', member: 'executeRaw', capability: 'raw_sql', written: 'nothing' };
 const member = (name: string, capability = 'managed_persistence') => ({ code: 'engine_capability_missing', member: name, capability, written: 'nothing' });
+/** The import hold's refusal. A served client refuses importManagedFiles itself, before the owner: it names a file path on the owner's disk (served/session.ts SERVER_PATH_OPERATIONS). Either way nothing is written. */
+const IMPORT_REFUSAL = rustServedRequested() ? member('importManagedFiles', 'served') : RAW;
 const page = (title: string) => `---\ntype: note\ntitle: ${title}\n---\nWorks at widget-co.\n`;
 const git = (root: string, ...args: string[]) => execFileSync('git', ['-C', root, '-c', 'user.name=Example', '-c', 'user.email=example@example.invalid', ...args], { encoding: 'utf8' }).trim();
 
@@ -54,8 +56,8 @@ describe.skipIf(!rustArmRequested())('an engine without the managed_persistence 
   let home: string;
   beforeAll(async () => {
     brain = await openRustBrain();
-    // An engine whose store does not report managed_persistence: the capability taken off by hand.
-    (brain.engine.capabilities as Set<string>).delete('managed_persistence');
+    // An engine whose store does not report managed_persistence: the capability taken off by hand (served: off the owner too).
+    dropArmCapability(brain.engine, 'managed_persistence');
     engine = brain.engine as unknown as BrainEngine;
     home = realpathSync(mkdtempSync(join(tmpdir(), 'gbrain-rust-refresh-hold-')));
   }, 60_000);
@@ -129,7 +131,7 @@ describe.skipIf(!rustArmRequested())('an engine without the managed_persistence 
       };
       expect(out).toEqual({
         refresh: member('the refresh writer', 'raw_sql'), dryRun: member('the refresh writer', 'raw_sql'), resume: member('the refresh writer', 'raw_sql'),
-        write: member('admitWrite'), putPages: member('admitWriteGroupInTransaction'), importFiles: RAW,
+        write: member('admitWrite'), putPages: member('admitWriteGroupInTransaction'), importFiles: IMPORT_REFUSAL,
         // These members answered on a Rust brain before the refresh was typed, and answer the same: none held, a consumer-free worktree has room,
         // the timing of a refresh row that exists, and no syncing refresh to complete.
         heldCount: { count: 0, bytes: 0 }, deferralRoom: true, timing: { elapsed_ms: expect.any(Number), typical_ms: null }, completeSynced: false,

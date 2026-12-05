@@ -21,7 +21,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { openRustBrain, removeBrainDir, rustArmRequested, createRustSource, type RustBrainDir } from './engine-parity/rust-arm.ts';
+import { dropArmCapability, openRustBrain, removeBrainDir, rustArmRequested, createRustSource, type RustBrainDir } from './engine-parity/rust-arm.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { writerAdminState } from '../src/core/persistence/admin-intent.ts';
@@ -61,8 +61,8 @@ describe.skipIf(!rustArmRequested())('an engine without the managed_persistence 
   let home: string;
   beforeAll(async () => {
     brain = await openRustBrain();
-    // An engine whose store does not report managed_persistence: the capability taken off by hand.
-    (brain.engine.capabilities as Set<string>).delete('managed_persistence');
+    // An engine whose store does not report managed_persistence: the capability taken off by hand (served: off the owner too).
+    dropArmCapability(brain.engine, 'managed_persistence');
     engine = brain.engine as unknown as BrainEngine;
     home = realpathSync(mkdtempSync(join(tmpdir(), 'gbrain-rust-hold-')));
   }, 60_000);
@@ -225,7 +225,7 @@ describe.skipIf(!rustArmRequested())('an engine without the managed_persistence 
       // added outside writer administration (managed_writer_guard:topology), as Postgres does.
       const plain = await openRustBrain();
       try {
-        (plain.engine.capabilities as Set<string>).delete('managed_persistence');
+        dropArmCapability(plain.engine, 'managed_persistence');
         const own = plain.engine as unknown as BrainEngine;
         expect(own.capabilities.has('managed_persistence')).toBe(false);
         const repo = join(home, 'scoped-repo');
