@@ -57,8 +57,10 @@ import * as chronicleEvents from './chronicle-events.ts';
 import * as chronicleReads from './chronicle-reads.ts';
 import * as factsProvenance from './facts-provenance.ts';
 import * as trustTierReads from './trust-tier-reads.ts';
+import * as jobs from './jobs.ts';
 import * as housekeeping from './housekeeping.ts';
 import * as ownerScans from './owner-scans.ts';
+import * as effectWorker from './effect-worker.ts';
 import * as noopSettle from './noop-settle.ts';
 import * as writeMisc from './write-misc.ts';
 import * as chronicleLedger from './chronicle-ledger.ts';
@@ -112,7 +114,6 @@ import * as embeddings from './embeddings.ts';
 import * as cliSources from './cli-sources.ts';
 import * as cliReadsImport from './cli-reads-import.ts';
 import * as importMembers from './import-members.ts';
-import * as jobs from './jobs.ts';
 import * as persistenceIdentity from './persistence-identity.ts';
 
 const { readBrainMode: _brainModeHelper, ...writerReleaseMembers } = writerRelease;
@@ -158,7 +159,7 @@ export const STORE_MEMBERS = {
   // Alias fan-out reads (rust/docs/store/alias_fanout_reads.md).
   ...aliasFanoutReads,
   ...entityIdentities,
-  ...persistence, ...housekeeping, ...ownerScans, ...noopSettle,
+  ...persistence, ...housekeeping, ...ownerScans, ...effectWorker, ...noopSettle,
   ...writeMisc,
   // The write-time chronicle ledger decision (rust/docs/store/chronicle-ledger.md).
   ...chronicleLedger,

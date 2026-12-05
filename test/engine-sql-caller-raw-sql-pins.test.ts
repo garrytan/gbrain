@@ -2620,6 +2620,21 @@ const PINS: Pin[] = [
     texts: ['SELECT data FROM minion_jobs WHERE idempotency_key = $1'],
   },
   {
+    from: 'src/commands/jobs-watch.ts:163 the budget owners (at 1bc04e66a8)',
+    case: { method: 'listBudgetOwners', variant: 'default', run: e => e.listBudgetOwners() },
+    texts: [`SELECT
+         mj.id AS owner_id,
+         mj.budget_remaining_cents AS remaining_cents,
+         COALESCE((SELECT SUM(ABS(cents_delta)) FROM minion_budget_log
+                    WHERE owner_id = mj.id AND event_type = 'reserved'), 0) AS total_spent_cents
+       FROM minion_jobs mj
+       WHERE mj.budget_remaining_cents IS NOT NULL
+         AND mj.budget_owner_job_id = mj.id
+         AND mj.status NOT IN ('completed', 'failed', 'dead', 'cancelled')
+       ORDER BY mj.id DESC
+       LIMIT 5`],
+  },
+  {
     from: 'src/core/access/actor.ts:171 linkedMember, the attested-actor link (at a38152fde1, with its COLLATE "C" group order)',
     case: { method: 'readLinkedMember', variant: 'default', run: e => e.readLinkedMember('qm', 'person-1') },
     texts: [`SELECT m.id, COALESCE(array_agg(g.group_id ORDER BY g.group_id COLLATE "C") FILTER (WHERE g.group_id IS NOT NULL), '{}') AS groups
@@ -4961,5 +4976,24 @@ describe('the typed job reads of the refusal-swallow fixes send the statement th
   test('listUnfinishedJobsByName: the old text (one read, ordered by id) and the names as one array parameter', async () => {
     expect(await sent(e => e.listUnfinishedJobsByName(['unify-types', 'extract-takes-from-pages'])))
       .toEqual([{ text: UNFINISHED, params: [['unify-types', 'extract-takes-from-pages']] }]);
+  });
+
+  test('listRecentSourceCycleFailures: the old 471-byte statement and the cutoff, unscoped', async () => {
+    const cutoff = '2026-11-23T00:00:00.000Z';
+    expect(Buffer.byteLength(FAILURES)).toBe(471);
+    expect(await sent(e => e.listRecentSourceCycleFailures({ cutoff }))).toEqual([{ text: FAILURES, params: [cutoff] }]);
+  });
+
+  test('listRecentSourceCycleFailures: the old 499-byte statement, the cutoff then the source id, for one source', async () => {
+    const cutoff = '2026-11-23T00:00:00.000Z';
+    expect(Buffer.byteLength(FAILURES_ONE_SOURCE)).toBe(499);
+    expect(await sent(e => e.listRecentSourceCycleFailures({ cutoff, sourceId: 'src-1' }))).toEqual([{ text: FAILURES_ONE_SOURCE, params: [cutoff, 'src-1'] }]);
+  });
+
+  test('listRecentSourceCycleFailures: an empty or null source id is no filter (the unscoped statement)', async () => {
+    const cutoff = '2026-11-23T00:00:00.000Z';
+    for (const sourceId of ['', null, undefined]) {
+      expect(await sent(e => e.listRecentSourceCycleFailures({ cutoff, sourceId }))).toEqual([{ text: FAILURES, params: [cutoff] }]);
+    }
   });
 });

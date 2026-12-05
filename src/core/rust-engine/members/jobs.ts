@@ -87,7 +87,21 @@ export const JOBS_MEMBERS = {
   countWaitingJobs: 'minion_queue',
   countWaitingJobsForNames: 'minion_queue',
   listStuckActiveJobsByName: 'minion_queue',
+  // Job counts and last-run reads for the status surfaces (engine-sql/jobs-status.ts).
+  readLastAutopilotCycles: 'minion_queue',
+  countJobsByStatus: 'minion_queue',
+  readWaitingQueueDepths: 'minion_queue',
+  readLastCompletedJobAt: 'minion_queue',
   readLastFinishedJobAt: 'minion_queue',
+  listRecentSourceCycleFailures: 'minion_queue',
+  countTtlCancelledByName: 'minion_queue',
+  readWaitingScopeState: 'minion_queue',
+  countRecentCompletedJobs: 'minion_queue',
+  listRecentFailedJobErrors: 'minion_queue',
+  listBudgetOwners: 'minion_queue',
+  readQueuedPageChars: 'minion_queue',
+  readSourceJobCounts: 'minion_queue',
+  readEmbedBackfillBySource: 'minion_queue',
   readLastSyncJob: 'minion_queue',
   // Group C: the queue reads of the doctor checks and the dream breaker.
   listStalledEmbedBackfillSources: 'minion_queue',
@@ -100,6 +114,8 @@ export const JOBS_MEMBERS = {
   countDeadDreamSubmissionRows: 'minion_queue',
   listFactsAbsorbJobsByKeyPrefix: 'minion_queue',
   listDeadFactsAbsorbJobsByKeys: 'minion_queue',
+  // Group D (jobs insight)
+  readJobInsight: 'minion_queue',
   // Group C (spend reservations and lease pressure)
   readJobSpendTree: 'minion_queue',
   insertSpendReservation: 'minion_queue',
