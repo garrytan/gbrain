@@ -3289,6 +3289,212 @@ mod tests {
         assert_eq!(HELPERS_IN_USE.load(AtomicOrdering::Relaxed), 0);
     }
 
+    /// A read that answers one key with `then` once a switch is on, and turns the switch on at the
+    /// first `get` of `trigger`: a record that another statement of a shared transaction changed
+    /// between two reads of one search.
+    struct ChangingRead<'a> {
+        inner: &'a dyn KvRead,
+        trigger: Vec<u8>,
+        key: Vec<u8>,
+        then: Option<Vec<u8>>,
+        on: std::cell::Cell<bool>,
+    }
+
+    impl KvRead for ChangingRead<'_> {
+        fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
+            if key == self.trigger.as_slice() {
+                self.on.set(true);
+            }
+            if self.on.get() && key == self.key.as_slice() {
+                return Ok(self.then.clone());
+            }
+            self.inner.get(key)
+        }
+
+        fn scan(
+            &self,
+            start: &[u8],
+            end: &[u8],
+            reverse: bool,
+            f: &mut dyn FnMut(&[u8], &[u8]) -> bool,
+        ) -> Result<()> {
+            self.inner.scan(start, end, reverse, f)
+        }
+    }
+
+    /// `win` (score 1) and `run` (score 0.6) are each one page's only chunk vector. A limit-1 walk
+    /// admits both; after it reads `run`'s page, `key` reads as `then`.
+    fn walk_while_changing(
+        key: impl Fn(u64) -> Vec<u8>,
+        then: impl Fn(&dyn KvRead, u64) -> Option<Vec<u8>>,
+    ) -> Vec<String> {
+        let s = store();
+        let win = page(&s, "default", "win", &[axis(0, 4)], json!({}));
+        let run = page(&s, "default", "run", &[vec![0.6, 0.8, 0.0, 0.0]], json!({}));
+        let read = s.read().unwrap();
+        let index = load_index(&*read, Some(&s.vectors)).unwrap();
+        let changing = ChangingRead {
+            inner: &*read,
+            trigger: keys::page_id(run),
+            key: key(win),
+            then: then(&*read, win),
+            on: std::cell::Cell::new(false),
+        };
+        let o = opts(json!({"limit": 1}));
+        let rows =
+            search_chunks_by(&changing, &index, &q(&axis(0, 4)), &o, ScanPath::Walk).unwrap();
+        names(&rows)
+    }
+
+    /// A chunk the walk admitted, then changed before the walk returns it, is read again at the
+    /// end: the walk never pairs a page with a chunk record it no longer holds. The changed hit is
+    /// dropped and the next candidate fills the row.
+    #[test]
+    fn an_admitted_chunk_that_changed_is_read_again_before_it_is_returned() {
+        let rows = walk_while_changing(
+            |win| keys::chunk(win, 0),
+            |read, win| {
+                let mut chunk: ChunkRecord = crate::get_json(read, &keys::chunk(win, 0))
+                    .unwrap()
+                    .unwrap();
+                chunk.chunk_text = "rewritten by another statement".into();
+                Some(serde_json::to_vec(&chunk).unwrap())
+            },
+        );
+        assert_eq!(rows, ["run#0 0.6000"]);
+    }
+
+    /// A winner whose page is gone by the end of the walk is dropped before the window is cut to
+    /// the limit, so the next candidate still fills the row.
+    #[test]
+    fn a_dropped_winner_still_leaves_a_full_result() {
+        let rows = walk_while_changing(keys::page_id, |_, _| None);
+        assert_eq!(rows, ["run#0 0.6000"]);
+    }
+
+    /// A read that answers one chunk record with bytes that do not decode.
+    struct DamagedChunkRead<'a> {
+        inner: &'a dyn KvRead,
+        key: Vec<u8>,
+    }
+
+    impl KvRead for DamagedChunkRead<'_> {
+        fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
+            if key == self.key.as_slice() {
+                return Ok(Some(b"{".to_vec()));
+            }
+            self.inner.get(key)
+        }
+
+        fn scan(
+            &self,
+            start: &[u8],
+            end: &[u8],
+            reverse: bool,
+            f: &mut dyn FnMut(&[u8], &[u8]) -> bool,
+        ) -> Result<()> {
+            self.inner.scan(start, end, reverse, &mut |k, v| {
+                if k == self.key.as_slice() {
+                    f(k, b"{")
+                } else {
+                    f(k, v)
+                }
+            })
+        }
+    }
+
+    /// Building the index reads what it read before the chunk ids were kept: the vectors, and no
+    /// chunk record. So a cold search costs no more than it did, and a chunk record that does not
+    /// decode cannot fail a take search, which never reads chunks.
+    #[test]
+    fn building_the_index_reads_no_chunk_record() {
+        let s = store();
+        let main = page(&s, "default", "main", &[axis(0, 2), axis(1, 2)], json!({}));
+        page(&s, "default", "other", &[axis(0, 2)], json!({}));
+        let input: TakeInput = serde_json::from_value(json!({
+            "page_id": main, "row_num": 1, "claim": "a take", "kind": "take",
+            "holder": "garry", "weight": 0.5, "active": true,
+        }))
+        .unwrap();
+        s.add_takes_batch(&[input]).unwrap();
+        let take_id = all_takes(&*s.read().unwrap()).unwrap()[0].id;
+        let row = TakeEmbeddingInput {
+            take_id,
+            embedding: vec![1.0, 0.0],
+            claim: "a take".into(),
+            model: MODEL.to_string(),
+        };
+        assert_eq!(s.update_take_embeddings(&[row]).unwrap(), 1);
+        let read = s.read().unwrap();
+        let counting = CountingRead {
+            inner: &*read,
+            reads: Default::default(),
+            chunk_gets: Default::default(),
+        };
+        let index = VectorIndex::build(&counting, 0).unwrap();
+        assert_eq!(index.chunks.len(), 3);
+        assert_eq!(
+            counting.chunk_gets.get(),
+            0,
+            "chunk records read to build the index"
+        );
+        let damaged = DamagedChunkRead {
+            inner: &*read,
+            key: keys::chunk(main, 0),
+        };
+        let index = load_index(&damaged, None).unwrap();
+        let rows = search_takes(
+            &damaged,
+            &index,
+            &[1.0, 0.0],
+            &TakesVectorOptions::default(),
+        )
+        .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["claim"], json!("a take"));
+    }
+
+    /// A search on a transaction's store that runs while a sibling statement has a chunk deleted,
+    /// and that statement then fails, leaves no index behind built from the dropped writes: the
+    /// next search sees the chunk again.
+    #[test]
+    fn a_failed_statement_leaves_no_index_built_from_its_writes() {
+        let s = store();
+        let near = page(&s, "default", "near", &[axis(0, 4)], json!({}));
+        for i in 0..150 {
+            page(
+                &s,
+                "default",
+                &format!("far-{i:03}"),
+                &[vec![0.5, 1.0, 0.0, 0.0]],
+                json!({}),
+            );
+        }
+        let query = q(&axis(0, 4));
+        let o = opts(json!({"limit": 1}));
+        let bound = s.begin_transaction(false).unwrap();
+        assert_eq!(
+            names(&bound.search_vector(&query, &o).unwrap()),
+            ["near#0 1.0000"]
+        );
+        bound.vectors.clear();
+        let failed = bound.write(|w| {
+            w.delete(&keys::chunk(near, 0))?;
+            let during = bound.search_vector(&query, &o)?;
+            assert_ne!(names(&during), ["near#0 1.0000"]);
+            Err::<(), _>(StoreError::new(
+                crate::error::INVALID_STATE,
+                "the statement fails",
+            ))
+        });
+        assert!(failed.is_err());
+        assert_eq!(
+            names(&bound.search_vector(&query, &o).unwrap()),
+            ["near#0 1.0000"]
+        );
+        bound.rollback_transaction().unwrap();
+    }
+
     mod differential {
         //! Random small brains: the bounded scan's bytes equal the full scan's for every filter,
         //! factor set, limit and offset drawn.
