@@ -25,7 +25,7 @@
 import type { BrainEngine } from '../engine.ts';
 import type { PageReadScope } from '../types.ts';
 import { CONVERSATION_FACTS_SOURCE_PREFIX } from '../facts/audit-sources.ts';
-import { CHANGE_CUE, deriveSlotEnds, isSlotDimension, normalizeSlotScope, SCOPED_SLOT_BASES, SLOT_DIMENSION_ALIASES, SLOT_DIMENSIONS, SLOT_SCOPE_ALIASES, slotBaseDimension, type UnslottedTransitionRow } from '../facts/slots.ts';
+import { CHANGE_CUE, deriveSlotEnds, findPhraseMatches, isSlotDimension, normalizeSlotScope, SCOPED_SLOT_BASES, SLOT_DIMENSION_ALIASES, SLOT_DIMENSIONS, SLOT_SCOPE_ALIASES, slotBaseDimension, type UnslottedTransitionRow } from '../facts/slots.ts';
 import { factEntitySlugs } from '../mentions/siblings.ts';
 import { NAME_KEY_PAGE_DIRS } from '../entities/basename-dirs.ts';
 import { fallbackSlugify } from '../entities/resolve.ts';
@@ -717,10 +717,6 @@ const CROSS_ENTITY_LEAD_RE = new RegExp(
   'iu',
 );
 
-function escapePhraseRe(s: string): string {
-  return s.replace(/[.*+?^$()|[\]\\]/g, '\\$&');
-}
-
 /** Exact surface phrases that identify this entity in fact prose (for cross-entity recovery). */
 function entityMentionPhrases(keys: EntityKeys, entityTitle: string | null): string[] {
   const out: string[] = [];
@@ -759,15 +755,13 @@ function factMentionsEntity(fact: string, phrases: readonly string[]): boolean {
   for (const phrase of phrases) {
     const words = phrase.match(WORD_SPAN_RE) ?? [];
     if (!words.length) continue;
-    const rx = new RegExp('(?<![\\p{L}\\p{N}_-])' + words.map(escapePhraseRe).join('[\\s_-]+') + '(?![\\p{L}\\p{N}_-])', 'giu');
-    let m: RegExpExecArray | null;
-    while ((m = rx.exec(fact)) !== null) {
-      const after = fact.slice(m.index + m[0].length);
+    for (const m of findPhraseMatches(fact, words)) {
+      const after = fact.slice(m.end);
       if (/^\s+\p{Lu}[\p{L}\p{N}'’.-]*/u.test(after) && !TRAILING_CAP_ALLOWED_RE.test(after)) continue;
-      const before = fact.slice(0, m.index);
+      const before = fact.slice(0, m.start);
       const prevCap = /([\p{Lu}][\p{L}\p{N}'’-]+)\s+$/u.exec(before);
       if (prevCap && words.length === 1) {
-        const prevStart = m.index - prevCap[0].length;
+        const prevStart = m.start - prevCap[0].length;
         const beforePrev = fact.slice(0, prevStart).trimEnd();
         const atSentenceStart = beforePrev.length === 0 || /[.!?:"]$/.test(beforePrev);
         if (!atSentenceStart) continue;

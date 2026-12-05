@@ -235,15 +235,60 @@ const KNOWN_SCOPED_SUBFUNCTIONS: Readonly<Record<string, readonly string[]>> = {
   ],
 };
 
-function escapeRegExp(s: string): string {
-  return s.replace(/[.*+?^$()|[\]\\]/g, '\\$&');
+const PHRASE_BOUNDARY_END_RE = /[\p{L}\p{N}_-]$/u;
+const PHRASE_BOUNDARY_START_RE = /^[\p{L}\p{N}_-]/u;
+const PHRASE_SEP_CHAR_RE = /[\s_-]/;
+
+/**
+ * Linear, ReDoS-free case-insensitive word-sequence matcher (word boundaries over Unicode letters/digits/`_`/`-`,
+ * words separated by one or more whitespace, `_`, or `-` characters). Returns exact [start, end) spans in `text`.
+ */
+export function findPhraseMatches(text: string, rawWords: readonly string[]): Array<{ start: number; end: number }> {
+  const words = rawWords.map(w => w.toLowerCase()).filter(Boolean);
+  if (!words.length) return [];
+  const lower = text.toLowerCase();
+  let origIdx: number[] | null = null;
+  if (lower.length !== text.length) {
+    origIdx = [];
+    for (let i = 0; i < text.length; ) {
+      const cp = text.codePointAt(i)!;
+      const step = cp > 0xffff ? 2 : 1;
+      const piece = text.slice(i, i + step).toLowerCase();
+      for (let j = 0; j < piece.length; j++) origIdx.push(i);
+      i += step;
+    }
+    origIdx.push(text.length);
+  }
+  const toOrig = (p: number) => (origIdx ? (origIdx[p] ?? text.length) : p);
+  const out: Array<{ start: number; end: number }> = [];
+  const first = words[0]!;
+  let from = 0;
+  while (from <= lower.length - first.length) {
+    const start = lower.indexOf(first, from);
+    if (start < 0) break;
+    from = start + 1;
+    if (start > 0 && PHRASE_BOUNDARY_END_RE.test(lower.slice(Math.max(0, start - 2), start))) continue;
+    let cur = start + first.length;
+    let matched = true;
+    for (let wi = 1; wi < words.length; wi++) {
+      const sepStart = cur;
+      while (cur < lower.length && PHRASE_SEP_CHAR_RE.test(lower[cur]!)) cur++;
+      if (cur === sepStart) { matched = false; break; }
+      const w = words[wi]!;
+      if (!lower.startsWith(w, cur)) { matched = false; break; }
+      cur += w.length;
+    }
+    if (!matched) continue;
+    if (cur < lower.length && PHRASE_BOUNDARY_START_RE.test(lower.slice(cur, cur + 2))) continue;
+    out.push({ start: toOrig(start), end: toOrig(cur) });
+    from = cur;
+  }
+  return out;
 }
 
 function factHasScopeForm(fact: string, form: string): boolean {
-  const parts = form.replace(/_/g, ' ').trim().split(/\s+/).filter(Boolean).map(escapeRegExp);
-  if (!parts.length) return false;
-  const rx = new RegExp('(?<![\\p{L}\\p{N}_-])' + parts.join('[\\s_-]+') + '(?![\\p{L}\\p{N}_-])', 'iu');
-  return rx.test(fact);
+  const parts = form.replace(/_/g, ' ').trim().split(/\s+/).filter(Boolean);
+  return findPhraseMatches(fact, parts).length > 0;
 }
 
 function unslottedMatchesScope(fact: string, base: string, scope: string): boolean {
@@ -263,12 +308,9 @@ function restatesStintValue(fact: string, stint: readonly SlotRow[]): boolean {
   for (const row of stint) {
     const val = row.value?.trim();
     if (!val) continue;
-    const words = val.split(/\s+/).filter(Boolean).map(escapeRegExp);
-    if (!words.length) continue;
-    const rx = new RegExp('(?<![\\p{L}\\p{N}_-])' + words.join('[\\s_-]+') + '(?![\\p{L}\\p{N}_-])', 'giu');
-    let m: RegExpExecArray | null;
-    while ((m = rx.exec(fact)) !== null) {
-      const prefix = fact.slice(Math.max(0, m.index - 40), m.index);
+    const words = val.split(/[\s_-]+/).filter(Boolean);
+    for (const m of findPhraseMatches(fact, words)) {
+      const prefix = fact.slice(Math.max(0, m.start - 40), m.start);
       if (!DEPARTURE_BEFORE_VALUE_RE.test(prefix)) return true;
     }
   }
