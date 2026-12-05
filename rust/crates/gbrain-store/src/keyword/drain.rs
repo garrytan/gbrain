@@ -18,16 +18,17 @@
 //! pending records, their count, the postings and the cursor record), so it changes no format.
 //!
 //! A fenced store (an engine swap's write fence, `swap_fence.rs`) and a read-only store are not
-//! drained: their first fold, if any, stays as it was.
+//! drained: their first fold, if any, stays as it was. Any other error ends the open, as it
+//! would end a write.
 
-use crate::error::{Result, WRITE_CONFLICT};
+use crate::error::{ENGINE_SWAP_WRITE_FENCED, Result, WRITE_CONFLICT};
 use crate::kv::Kv;
 
 use super::pending::{FOLD_AT, pending_count};
 use super::prefold::{self, Hint, Spent};
 
-/// The most slices one drain runs (and the most conflicts it takes), so a drain that cannot make
-/// progress ends; whatever is left is folded by the next write, as before.
+/// The most slice attempts one drain makes (kept slices and conflicts together), so a drain that
+/// cannot make progress ends; whatever is left is folded by the next write, as before.
 const MAX_SLICES: usize = 100_000;
 
 /// What a drain did.
@@ -60,17 +61,25 @@ pub(crate) fn drain(kv: &dyn Kv) -> Result<Drained> {
     let hint = Hint::default();
     for _ in 0..MAX_SLICES {
         let started = std::time::Instant::now();
-        let mut tx = kv.begin_write()?;
-        if crate::swap_fence::check(&*tx).is_err() || pending_count(&*tx)? <= FOLD_AT {
-            return Ok(done);
-        }
         let ticket = hint.ticket();
-        let outcome = prefold::step(&mut *tx, &hint, ticket).and_then(|spent| {
+        // Every read and write of the slice is in this one attempt, so a conflict on any of them
+        // (a key another writer holds locked, or a commit that lost) drops the slice alone.
+        let attempt = || -> Result<Option<Spent>> {
+            let mut tx = kv.begin_write()?;
+            match crate::swap_fence::check(&*tx) {
+                Err(e) if e.code == ENGINE_SWAP_WRITE_FENCED => return Ok(None),
+                other => other?,
+            }
+            if pending_count(&*tx)? <= FOLD_AT {
+                return Ok(None);
+            }
+            let spent = prefold::step(&mut *tx, &hint, ticket)?;
             tx.commit()?;
-            Ok(spent)
-        });
-        match outcome {
-            Ok(spent) => {
+            Ok(Some(spent))
+        };
+        match attempt() {
+            Ok(None) => return Ok(done),
+            Ok(Some(spent)) => {
                 hint.publish(ticket);
                 done.slices += 1;
                 done.longest_us = done.longest_us.max(started.elapsed().as_micros());
@@ -87,7 +96,8 @@ pub(crate) fn drain(kv: &dyn Kv) -> Result<Drained> {
             Err(e) if e.code == WRITE_CONFLICT => {
                 hint.reset();
                 done.conflicts += 1;
-                std::thread::yield_now();
+                // Give the writer that holds the key the time to finish.
+                std::thread::sleep(std::time::Duration::from_millis(1));
             }
             Err(e) => {
                 hint.reset();
