@@ -108,6 +108,10 @@ pub(crate) const PREFOLD_SLICES: usize = 128;
 /// The smallest visit cap of a step, so a few pending documents still move.
 const MIN_VISITS: usize = 16;
 
+/// The most posting keys the retirement checks of one step may read (a CPU and lock-time bound,
+/// as [`PREFOLD_VISITS`] is for the walk). Not enforced yet.
+pub(crate) const RETIRE_CHECK_READS: usize = PREFOLD_VISITS;
+
 /// The units the walk leaves for retirements.
 const RETIRE_RESERVE: usize = 32;
 

@@ -1329,6 +1329,138 @@ fn step_alone(store: &Store) -> std::collections::BTreeSet<Vec<u8>> {
     posting_keys(store).difference(&before).cloned().collect()
 }
 
+/// A write handle that counts the posting keys read through it: each walk visit and each key a
+/// retirement check compares is one read.
+struct CountedReads<'a> {
+    inner: &'a mut dyn crate::kv::KvWrite,
+    posting_reads: std::cell::Cell<usize>,
+}
+
+impl crate::kv::KvRead for CountedReads<'_> {
+    fn get(&self, key: &[u8]) -> crate::error::Result<Option<Vec<u8>>> {
+        if key.len() > 2
+            && key[0] == keys::TRIGRAM
+            && (keys::KW_CHUNK_POSTING..=keys::KW_BASENAME).contains(&key[1])
+        {
+            self.posting_reads.set(self.posting_reads.get() + 1);
+        }
+        self.inner.get(key)
+    }
+    fn scan(
+        &self,
+        start: &[u8],
+        end: &[u8],
+        reverse: bool,
+        f: &mut dyn FnMut(&[u8], &[u8]) -> bool,
+    ) -> crate::error::Result<()> {
+        self.inner.scan(start, end, reverse, f)
+    }
+}
+
+impl crate::kv::KvWrite for CountedReads<'_> {
+    fn put(&mut self, key: &[u8], value: &[u8]) -> crate::error::Result<()> {
+        self.inner.put(key, value)
+    }
+    fn delete(&mut self, key: &[u8]) -> crate::error::Result<()> {
+        self.inner.delete(key)
+    }
+    fn commit(self: Box<Self>) -> crate::error::Result<u64> {
+        unreachable!("the store commits the write")
+    }
+    fn allocate(&mut self, key: &[u8], count: u64) -> crate::error::Result<u64> {
+        self.inner.allocate(key, count)
+    }
+    fn raise_counter(&mut self, key: &[u8], value: u64) -> crate::error::Result<()> {
+        self.inner.raise_counter(key, value)
+    }
+    fn add_i64(&mut self, key: &[u8], delta: i64) -> crate::error::Result<()> {
+        self.inner.add_i64(key, delta)
+    }
+    fn counter_below(&mut self, key: &[u8], cap: i64) -> crate::error::Result<Option<i64>> {
+        self.inner.counter_below(key, cap)
+    }
+}
+
+/// One step in a write of its own, published as a kept write publishes it: the posting keys it
+/// read.
+fn step_reads(store: &Store) -> usize {
+    let ticket = store.prefold.ticket();
+    let reads = store
+        .write(|w| {
+            let mut counted = CountedReads {
+                inner: w,
+                posting_reads: std::cell::Cell::new(0),
+            };
+            super::step(&mut counted, &store.prefold, ticket)?;
+            Ok(counted.posting_reads.get())
+        })
+        .unwrap();
+    store.prefold.publish(ticket);
+    reads
+}
+
+/// Retirement checks have a read cap of their own (K4): with 200 pending chunks whose every
+/// posting key is already in place and the cursor just before the term they all end with, one
+/// step passes every chunk's last key. Checking all 200 for retirement would read 60,200 posting
+/// keys while the step holds the only writer. A step reads at most its visit cap plus
+/// `RETIRE_CHECK_READS` (or one document's keys, when its first check is larger) and leaves the
+/// rest waiting. The documents still all retire.
+#[test]
+fn retirement_checks_read_within_the_steps_visit_cap() {
+    const DOCS: u64 = 200;
+    const TERMS: usize = 300;
+    let store = indexed(open(&mem_kv(), 0));
+    let term = |t: usize| format!("t{t:04}").into_bytes();
+    let mut last_shared = Vec::new();
+    store
+        .write(|w| {
+            for d in 0..DOCS {
+                let pending_key = keys::chunk_pending(1_000 + d, 0);
+                let (_, doc) = super::doc_keys(&pending_key)?;
+                let mut postings: Vec<super::Posting> = (0..TERMS)
+                    .map(|t| super::Posting {
+                        kind: keys::KW_CHUNK_POSTING,
+                        term: term(t),
+                        value: vec![0, 1],
+                    })
+                    .collect();
+                postings.push(super::Posting {
+                    kind: keys::KW_CHUNK_POSTING,
+                    term: b"zzzz".to_vec(),
+                    value: vec![0, 1],
+                });
+                for p in &postings {
+                    w.put(&super::posting_key(p.kind, &p.term, &doc), &p.value)?;
+                }
+                last_shared = super::posting_key(keys::KW_CHUNK_POSTING, &term(TERMS - 1), &doc);
+                w.put(&pending_key, &super::super::pending::encode(&postings))?;
+                w.add_i64(&keys::keyword_pending_count(), 1)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    set_cursor(&store, Some(last_shared));
+    let one_doc = TERMS + 1;
+    let mut steps = 0;
+    while pending(&store) > 0 {
+        steps += 1;
+        assert!(
+            steps <= 2_000,
+            "{} documents still pending",
+            pending(&store)
+        );
+        let cap = pending_entries(&store)
+            .div_ceil(PREFOLD_SLICES)
+            .max(MIN_VISITS);
+        let reads = step_reads(&store);
+        assert!(
+            reads <= cap + super::RETIRE_CHECK_READS.max(one_doc),
+            "step {steps} read {reads} posting keys (visit cap {cap}, check cap {}, one document {one_doc})",
+            super::RETIRE_CHECK_READS
+        );
+    }
+}
+
 /// A statement of a transaction that steps (the hint takes its cursor), then a rollback of the
 /// transaction or of the savepoint around the statement: no stale key, the keyword records are
 /// those before the statement, the next step puts again every key the rolled-back step put for a
