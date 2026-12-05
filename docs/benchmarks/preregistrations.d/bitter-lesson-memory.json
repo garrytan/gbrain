@@ -6,6 +6,7 @@
       "preregistration": "docs/benchmarks/2026-12-02-bitter-lesson-memory-preregistration.md",
       "results": [
         "docs/benchmarks/bitter-lesson-memory/**",
+        "docs/benchmarks/2026-12-02-bitter-lesson-memory/**",
         "docs/benchmarks/2026-12-02-bitter-lesson-memory.md"
       ],
       "results_page": "docs/benchmarks/2026-12-02-bitter-lesson-memory.md",

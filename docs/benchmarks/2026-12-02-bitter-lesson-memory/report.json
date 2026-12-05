@@ -5,7 +5,8 @@
   "preregistration": "docs/benchmarks/2026-12-02-bitter-lesson-memory-preregistration.md",
   "preregistration_commit": "52c5ca1773d3c4d80116ad38def924218b326588",
   "harness_commit_primary": "52c5ca1773d3c4d80116ad38def924218b326588",
-  "harness_commit_c4": "135608dfd",
+  "harness_commit_c4": "135608dfdeae1439a6d13e845545e8df7b172a27",
+  "aggregation_reclassification_commit": "4c9ace84ba4ffd20868bf52281de7076f71208ed",
   "gbrain_build": {
     "version": "v0.60.799.0",
     "commit": "d54f605582e9719622ec4cc2e8f207f95cad65a5"
@@ -42,8 +43,9 @@
     ]
   },
   "rows": {
-    "scored_rows": 28693,
-    "unscored_rows": 9
+    "counted_rows_after_transient_exclusion": 28693,
+    "transient_rows_excluded": 11,
+    "counted_rows_not_scored_safety_stop_or_turn_cap": 9
   },
   "table1": [
     {
@@ -165,7 +167,7 @@
       "usd_per_question": 0.1217
     }
   ],
-  "primary_confirmatory": [
+  "primary_confirmatory_holm_family": [
     {
       "contrast": "C1",
       "arm_a": "L2-sql",
@@ -184,25 +186,6 @@
       "p_holm": 0.1048,
       "delta_ni_pp": 12.32,
       "verdict": "practically equivalent within Delta_NI"
-    },
-    {
-      "contrast": "C2a",
-      "arm_a": "L2-hybrid",
-      "arm_b": "L1+L2-full",
-      "worlds": 24,
-      "acc_a": 65.8,
-      "acc_b": 77.5,
-      "diff_pp": 11.63,
-      "ci95_pp": [
-        8.19,
-        15.08
-      ],
-      "t": 6.989,
-      "p_two": 0,
-      "z_eff": 5.068,
-      "p_holm": 0,
-      "delta_ni_pp": 12.34,
-      "verdict": "superior (B beats A)"
     },
     {
       "contrast": "C2b",
@@ -259,12 +242,250 @@
       "z_eff": 2.305,
       "p_holm": 0.0636,
       "delta_ni_pp": 8.81,
-      "verdict": "practically equivalent within Delta_NI"
+      "verdict": "not significant after Holm; interval excludes zero but lies inside Delta_NI"
+    },
+    {
+      "contrast": "C2a-S3",
+      "arm_a": "L2-hybrid",
+      "arm_b": "L1+L2-full",
+      "worlds": 24,
+      "acc_a": 55.5,
+      "acc_b": 67.4,
+      "diff_pp": 11.98,
+      "ci95_pp": [
+        7,
+        16.96
+      ],
+      "t": 4.978,
+      "p_two": 0,
+      "z_eff": 4.059,
+      "p_holm": 0,
+      "delta_ni_pp": 12.34,
+      "verdict": "superior (B beats A)"
     }
   ],
+  "c2a_s4_noninferiority": {
+    "contrast": "C2a-S4",
+    "arm_a": "L2-hybrid",
+    "arm_b": "L1+L2-full",
+    "worlds": 24,
+    "acc_a": 76.2,
+    "acc_b": 87.5,
+    "diff_pp": 11.28,
+    "ci95_pp": [
+      8.04,
+      14.53
+    ],
+    "t": 7.184,
+    "p_two": 0,
+    "z_eff": 5.152,
+    "delta_ni_pp": 12.34,
+    "noninferior": true
+  },
+  "c2a_pooled_continuity": {
+    "contrast": "C2a",
+    "arm_a": "L2-hybrid",
+    "arm_b": "L1+L2-full",
+    "worlds": 24,
+    "acc_a": 65.8,
+    "acc_b": 77.5,
+    "diff_pp": 11.63,
+    "ci95_pp": [
+      8.19,
+      15.08
+    ],
+    "t": 6.989,
+    "p_two": 0,
+    "z_eff": 5.068
+  },
+  "s4_changed_vs_control": {
+    "definition": "S4 questions split by whether the asked-about value changed after it was first stated (changed) or stayed the same (control); pooled over the four primary readers; stale = the reader answered with a superseded value",
+    "questions_changed": 48,
+    "questions_control": 48,
+    "by_arm": {
+      "L2-sql": {
+        "changed_pct": 62,
+        "control_pct": 94.3,
+        "stale_answer_on_changed_pct": 38,
+        "by_reader": {
+          "anthropic:claude-opus-5-5": {
+            "changed_pct": 85.4,
+            "stale_answer_on_changed_pct": 14.6,
+            "control_pct": 100
+          },
+          "particle:particle-1": {
+            "changed_pct": 29.2,
+            "stale_answer_on_changed_pct": 70.8,
+            "control_pct": 77.1
+          },
+          "openai:gpt-6.2-sol": {
+            "changed_pct": 33.3,
+            "stale_answer_on_changed_pct": 66.7,
+            "control_pct": 100
+          },
+          "gemini:gemini-4-neon": {
+            "changed_pct": 100,
+            "stale_answer_on_changed_pct": 0,
+            "control_pct": 100
+          }
+        }
+      },
+      "L2-hybrid": {
+        "changed_pct": 53.6,
+        "control_pct": 99,
+        "stale_answer_on_changed_pct": 46.4,
+        "by_reader": {
+          "anthropic:claude-opus-5-5": {
+            "changed_pct": 72.9,
+            "stale_answer_on_changed_pct": 27.1,
+            "control_pct": 100
+          },
+          "particle:particle-1": {
+            "changed_pct": 6.3,
+            "stale_answer_on_changed_pct": 93.8,
+            "control_pct": 95.8
+          },
+          "openai:gpt-6.2-sol": {
+            "changed_pct": 35.4,
+            "stale_answer_on_changed_pct": 64.6,
+            "control_pct": 100
+          },
+          "gemini:gemini-4-neon": {
+            "changed_pct": 100,
+            "stale_answer_on_changed_pct": 0,
+            "control_pct": 100
+          }
+        }
+      },
+      "L1+L2-full": {
+        "changed_pct": 75.5,
+        "control_pct": 99.5,
+        "stale_answer_on_changed_pct": 24.5,
+        "by_reader": {
+          "anthropic:claude-opus-5-5": {
+            "changed_pct": 91.7,
+            "stale_answer_on_changed_pct": 8.3,
+            "control_pct": 100
+          },
+          "particle:particle-1": {
+            "changed_pct": 14.6,
+            "stale_answer_on_changed_pct": 85.4,
+            "control_pct": 97.9
+          },
+          "openai:gpt-6.2-sol": {
+            "changed_pct": 95.8,
+            "stale_answer_on_changed_pct": 4.2,
+            "control_pct": 100
+          },
+          "gemini:gemini-4-neon": {
+            "changed_pct": 100,
+            "stale_answer_on_changed_pct": 0,
+            "control_pct": 100
+          }
+        }
+      },
+      "gbrain-raw": {
+        "changed_pct": 37.5,
+        "control_pct": 98.4,
+        "stale_answer_on_changed_pct": 62.5,
+        "by_reader": {
+          "anthropic:claude-opus-5-5": {
+            "changed_pct": 33.3,
+            "stale_answer_on_changed_pct": 66.7,
+            "control_pct": 100
+          },
+          "particle:particle-1": {
+            "changed_pct": 0,
+            "stale_answer_on_changed_pct": 100,
+            "control_pct": 93.8
+          },
+          "openai:gpt-6.2-sol": {
+            "changed_pct": 22.9,
+            "stale_answer_on_changed_pct": 77.1,
+            "control_pct": 100
+          },
+          "gemini:gemini-4-neon": {
+            "changed_pct": 93.8,
+            "stale_answer_on_changed_pct": 6.3,
+            "control_pct": 100
+          }
+        }
+      },
+      "gbrain-f6": {
+        "changed_pct": 29.7,
+        "control_pct": 97.9,
+        "stale_answer_on_changed_pct": 70.3,
+        "by_reader": {
+          "anthropic:claude-opus-5-5": {
+            "changed_pct": 4.2,
+            "stale_answer_on_changed_pct": 95.8,
+            "control_pct": 100
+          },
+          "particle:particle-1": {
+            "changed_pct": 4.2,
+            "stale_answer_on_changed_pct": 95.8,
+            "control_pct": 91.7
+          },
+          "openai:gpt-6.2-sol": {
+            "changed_pct": 12.5,
+            "stale_answer_on_changed_pct": 87.5,
+            "control_pct": 100
+          },
+          "gemini:gemini-4-neon": {
+            "changed_pct": 97.9,
+            "stale_answer_on_changed_pct": 2.1,
+            "control_pct": 100
+          }
+        }
+      }
+    }
+  },
+  "judge_calibration": {
+    "checked_by": "checked by a model panel, not people",
+    "passed": true,
+    "judges": {
+      "openai:gpt-6.2-astra": {
+        "panel_families": [
+          "google",
+          "anthropic",
+          "xai"
+        ],
+        "items": 197,
+        "counted": 192,
+        "cant_tell_dropped": 5,
+        "drop_rate": 0.0254,
+        "kappa": 1,
+        "kappa_ci95": [
+          1,
+          1
+        ],
+        "passes": true
+      },
+      "gemini:gemini-4-neon": {
+        "panel_families": [
+          "openai",
+          "anthropic",
+          "xai"
+        ],
+        "items": 206,
+        "counted": 206,
+        "cant_tell_dropped": 0,
+        "drop_rate": 0,
+        "kappa": 0.859,
+        "kappa_ci95": [
+          0.736,
+          0.981
+        ],
+        "passes": true
+      }
+    },
+    "note": "Each judge was checked on answers from every reader family except its own; gemini-4-neon graded only OpenAI rows in the counted runs."
+  },
   "delta_ni_pp": {
     "C1": 12.32,
     "C2a": 12.34,
+    "C2a-S3": 12.34,
+    "C2a-S4": 12.34,
     "C2b": 13.62,
     "C3": 13.82,
     "C5a": 8.81
@@ -418,6 +639,22 @@
       "t": 7.184,
       "p_two": 0,
       "z_eff": 5.152
+    },
+    {
+      "contrast": "C5d",
+      "arm_a": "L2-hybrid",
+      "arm_b": "gbrain-raw",
+      "worlds": 24,
+      "acc_a": 81.4,
+      "acc_b": 73.7,
+      "diff_pp": -7.74,
+      "ci95_pp": [
+        -9.12,
+        -6.36
+      ],
+      "t": -11.596,
+      "p_two": 0,
+      "z_eff": -6.591
     }
   ],
   "contrasts_pooled_three_frontier_readers": [
@@ -564,6 +801,22 @@
       "t": 7.254,
       "p_two": 0,
       "z_eff": 5.181
+    },
+    {
+      "contrast": "C5d",
+      "arm_a": "L2-hybrid",
+      "arm_b": "gbrain-raw",
+      "worlds": 24,
+      "acc_a": 85.6,
+      "acc_b": 79.3,
+      "diff_pp": -6.27,
+      "ci95_pp": [
+        -7.73,
+        -4.81
+      ],
+      "t": -8.883,
+      "p_two": 0,
+      "z_eff": -5.796
     }
   ],
   "contrasts_by_reader": {
@@ -711,6 +964,22 @@
         "t": 2.229,
         "p_two": 0.0359,
         "z_eff": 2.098
+      },
+      {
+        "contrast": "C5d",
+        "arm_a": "L2-hybrid",
+        "arm_b": "gbrain-raw",
+        "worlds": 24,
+        "acc_a": 76.6,
+        "acc_b": 71.2,
+        "diff_pp": -5.32,
+        "ci95_pp": [
+          -8.22,
+          -2.43
+        ],
+        "t": -3.808,
+        "p_two": 0.0009,
+        "z_eff": -3.319
       }
     ],
     "particle:particle-1": [
@@ -857,6 +1126,22 @@
         "t": 1.415,
         "p_two": 0.1703,
         "z_eff": 1.371
+      },
+      {
+        "contrast": "C5d",
+        "arm_a": "L2-hybrid",
+        "arm_b": "gbrain-raw",
+        "worlds": 24,
+        "acc_a": 68.9,
+        "acc_b": 56.8,
+        "diff_pp": -12.15,
+        "ci95_pp": [
+          -14.94,
+          -9.36
+        ],
+        "t": -9.011,
+        "p_two": 0,
+        "z_eff": -5.839
       }
     ],
     "openai:gpt-6.2-sol": [
@@ -1003,6 +1288,22 @@
         "t": 7.599,
         "p_two": 0,
         "z_eff": 5.322
+      },
+      {
+        "contrast": "C5d",
+        "arm_a": "L2-hybrid",
+        "arm_b": "gbrain-raw",
+        "worlds": 24,
+        "acc_a": 83.3,
+        "acc_b": 73.6,
+        "diff_pp": -9.66,
+        "ci95_pp": [
+          -12.53,
+          -6.8
+        ],
+        "t": -6.974,
+        "p_two": 0,
+        "z_eff": -5.062
       }
     ],
     "gemini:gemini-4-neon": [
@@ -1149,6 +1450,22 @@
         "t": 0,
         "p_two": 1,
         "z_eff": 0
+      },
+      {
+        "contrast": "C5d",
+        "arm_a": "L2-hybrid",
+        "arm_b": "gbrain-raw",
+        "worlds": 24,
+        "acc_a": 97,
+        "acc_b": 93.1,
+        "diff_pp": -3.88,
+        "ci95_pp": [
+          -5.09,
+          -2.67
+        ],
+        "t": -6.627,
+        "p_two": 0,
+        "z_eff": -4.907
       }
     ]
   },
@@ -1296,6 +1613,22 @@
       "t": 7.184,
       "p_two": 0,
       "z_eff": 5.152
+    },
+    {
+      "contrast": "C5d",
+      "arm_a": "L2-hybrid",
+      "arm_b": "gbrain-raw",
+      "worlds": 24,
+      "acc_a": 81.5,
+      "acc_b": 73.8,
+      "diff_pp": -7.73,
+      "ci95_pp": [
+        -9.11,
+        -6.36
+      ],
+      "t": -11.624,
+      "p_two": 0,
+      "z_eff": -6.598
     }
   ],
   "arm_by_stratum": {
@@ -1822,7 +2155,7 @@
       "contrast": "C4",
       "definition": "(L1+L2-full - L2-sql) for the three C4 tier readers minus the same for the three frontier readers, per world",
       "complete": true,
-      "delta_ni_pp": 13.74,
+      "delta_ni_pp": 15.85,
       "n": 12,
       "mean_pp": 4.51,
       "ci95_pp": [
@@ -1964,7 +2297,7 @@
       "blm-w15-S1-5"
     ],
     "summary_safety_stops": 8,
-    "turn_caps": 0,
+    "turn_caps": 1,
     "safety_stops_by_reader": {
       "anthropic:claude-opus-5-5": 0,
       "particle:particle-1": 0,
