@@ -43,6 +43,9 @@ const FACT_ID_GUARDS: Readonly<Record<string, FactIdGuard>> = {
   readOwnMemberFactIds: { ids: args => args[1], what: 'The own-page fact read' },
 };
 
+/** The members FACT_ID_GUARDS checks, for the test that pins the trust floor classes (remote-trust-floor.ts). */
+export const FACT_ID_GUARD_MEMBERS: readonly string[] = Object.freeze(Object.keys(FACT_ID_GUARDS));
+
 /** The fact-id guarded call target for `member`, or undefined for a member off the table. */
 export function remoteFactIdGuard(engine: object, member: string, plain: Member, isRemote: () => boolean): Member | undefined {
   const guard = Object.hasOwn(FACT_ID_GUARDS, member) ? FACT_ID_GUARDS[member]! : undefined;

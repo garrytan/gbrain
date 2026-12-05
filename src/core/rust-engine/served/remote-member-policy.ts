@@ -26,8 +26,10 @@
  * (served/remote-arg-scope.ts ARG_SCOPES: getPage and the members of the A1 pin file that slices g0 to g3 guard) run with the
  * server's page policy and the claim's source grant instead; a page id or ref outside that grant is left out.
  *
- * The fact reads whose trust floor is an argument the client chose (served/remote-trust-floor.ts TRUST_FLOORS) run
- * with the caller credential's floor raised into those arguments first, before any guard above (follow-up D).
+ * Under a caller credential's trust floor (served/remote-trust-floor.ts, follow-ups D and D2), a remote read the server
+ * cannot run under that floor is refused before every guard above, and the reads whose floor is an argument the client
+ * chose run with the credential's floor raised into the arguments the member itself receives, after every guard above
+ * has rewritten them, so no guard's rewrite can drop it.
  *
  * A local caller's call, and every member off the table, runs unchanged.
  */
@@ -38,7 +40,7 @@ import { retrievalEventPolicy } from './retrieval-event-policy.ts';
 import { nextReadablePage } from './remote-scan-guard.ts';
 import { pageIdRefsInGrant, remoteArgScope, type CallRoute } from './remote-arg-scope.ts';
 import { remoteFactIdGuard } from './remote-fact-guard.ts';
-import { remoteTrustFloor } from './remote-trust-floor.ts';
+import { remoteTrustFloor, remoteTrustFloorGate } from './remote-trust-floor.ts';
 
 type Member = (...args: unknown[]) => Promise<unknown>;
 /** The page ids one call names, read from its arguments; a value that is not a list of safe integers is refused. */
@@ -74,12 +76,12 @@ const PAGE_ID_GUARDS: Readonly<Record<string, PageIdGuard>> = {
  * else the member itself. `route` is how the call came (the served wire unless the owner socket says otherwise).
  */
 export function remoteMemberPolicy(engine: object, member: string, method: Member, route: CallRoute = 'served'): Member {
-  return remoteTrustFloor(member, guardedMember(engine, member, method, route), isRemoteCaller);
+  const floored = remoteTrustFloor(member, (...args) => method.apply(engine, args), isRemoteCaller);
+  return remoteTrustFloorGate(member, guardedMember(engine, member, floored, route), isRemoteCaller);
 }
 
-/** remoteMemberPolicy's guards, after the credential's trust floor is in the arguments. */
-function guardedMember(engine: object, member: string, method: Member, route: CallRoute): Member {
-  const plain: Member = (...args) => method.apply(engine, args);
+/** remoteMemberPolicy's guards, around `plain`: the member with the credential's trust floor raised into its arguments. */
+function guardedMember(engine: object, member: string, plain: Member, route: CallRoute): Member {
   if (member === 'insertRetrievalEvents') return retrievalEventPolicy(engine, plain, isRemoteCaller);
   const scoped = remoteArgScope(engine, member, plain, isRemoteCaller, route);
   if (scoped) return scoped;

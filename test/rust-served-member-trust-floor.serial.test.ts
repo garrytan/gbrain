@@ -22,11 +22,15 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import * as net from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { openRustEngine, type RustEngine } from '../src/core/rust-engine.ts';
 import { listenServed, type ServedListener } from '../src/core/rust-engine/served/listener.ts';
 import { connectServed, type ServedConnection } from '../src/core/rust-engine/served/client.ts';
+import { byteBudget, encodeLengthFrame, readLengthFrames } from '../src/core/rust-engine/served/framing.ts';
+import { decodeError, decodeValue, encodeValue, type Wire } from '../src/core/rust-engine/owner-ipc/codec.ts';
+import { CORRECTION_CUE } from '../src/core/search/saved-facts-match.ts';
 import { addMember, bindCredential } from '../src/core/access/members.ts';
 import { setOwner } from '../src/core/access/owner.ts';
 import { mintLegacyToken } from '../src/core/token-mint.ts';
@@ -52,6 +56,10 @@ const FACTS: ReadonlyArray<[string, string, string, string]> = [
   ['low', 'external_untrusted', 'people/low-example', '2026-05-07T12:00:00Z'],
 ];
 const SCOPE = { sourceId: 'default', worldOnly: true, excludePrivate: true };
+/** [slug, tier]: pages and takes at three tiers; `high` and `mid` are at or above the key's floor, `low` below it. */
+const TIERS: ReadonlyArray<[string, string]> = [['high', 'user_confirmed'], ['mid', 'tool_observed'], ['low', 'external_untrusted']];
+const PAGE = (name: string) => ({ type: 'note', title: `Zebrafinch ${name}`, compiled_truth: `Zebrafinch report ${name}. ${'Long text. '.repeat(40)}`, timeline: '', frontmatter: {} }) as never;
+const MATCH = (minTrust?: string) => ({ sources: ['default'], terms: ['fact'], pats: [null], cue: CORRECTION_CUE, supersede: false, excludePrivate: true, worldOnly: true, ...(minTrust ? { minTrust } : {}) });
 
 type Outcome = { code: string; value: unknown };
 const settle = (p: Promise<unknown>): Promise<Outcome> => p.then(value => ({ code: 'ok', value }), (e: { code?: string; reason?: string; message?: string }) => ({ code: `${e.code ?? String(e.message)}${e.reason ? `:${e.reason}` : ''}`, value: e.message }));
@@ -61,6 +69,8 @@ let owner: RustEngine;
 let listener: ServedListener;
 const keys = { floored: '', plain: '' };
 const id: Record<string, number> = {};
+const pageId: Record<string, number> = {};
+const takeId: Record<string, number> = {};
 const open: ServedConnection[] = [];
 const nameOf = (factId: unknown) => Object.keys(id).find(k => id[k] === Number(factId)) ?? `unknown:${String(factId)}`;
 
@@ -80,6 +90,32 @@ const dates = (o: Outcome) => (o.code !== 'ok' ? o.code
   : Object.fromEntries((o.value as Array<{ id: number | string; d: string }>).map(r => [nameOf(r.id), r.d]).sort(([a], [b]) => a.localeCompare(b))));
 const names = (o: Outcome) => (o.code !== 'ok' ? o.code : (o.value as Array<{ id: number | string }>).map(r => nameOf(r.id)).sort());
 const entities = (o: Outcome) => (o.code !== 'ok' ? o.code : (o.value as Array<{ entity_slug: string }>).map(r => r.entity_slug).sort());
+const pageName = (pid: unknown) => Object.keys(pageId).find(k => pageId[k] === Number(pid)) ?? `unknown:${String(pid)}`;
+const takeName = (tid: unknown) => Object.keys(takeId).find(k => takeId[k] === Number(tid)) ?? `unknown:${String(tid)}`;
+/** The tiered pages a page read answered (other pages left out), by name. */
+const pages = (o: Outcome) => (o.code !== 'ok' ? o.code
+  : (Array.isArray(o.value) ? o.value : [o.value]).filter(Boolean).map(r => pageName((r as { page_id?: unknown; id?: unknown }).page_id ?? (r as { id: unknown }).id))
+    .filter(n => !n.startsWith('unknown:')).sort());
+const takes = (o: Outcome) => (o.code !== 'ok' ? o.code : (o.value as Array<{ id?: unknown; take_id?: unknown }>).map(r => takeName(r.take_id ?? r.id)).sort());
+/** A raw v3 peer that says hello with `token` and sends frames as given (a frame claim the client chose included). */
+async function rawPeer(token: string) {
+  const socket = await new Promise<net.Socket>(resolve => { const s = net.createConnection({ host: '127.0.0.1', port: listener.port }, () => resolve(s)); s.on('error', () => {}); });
+  const queue: Record<string, unknown>[] = [];
+  const waiters: Array<(f: Record<string, unknown>) => void> = [];
+  readLengthFrames(socket, { maxFrameBytes: () => 1 << 26, budget: byteBudget(1 << 30), onFrame: f => { const w = waiters.shift(); if (w) w(f); else queue.push(f); }, onBad: () => {} });
+  const next = () => queue.length ? Promise.resolve(queue.shift()!) : new Promise<Record<string, unknown>>(r => waiters.push(r));
+  socket.write(encodeLengthFrame({ t: 'hello', v: 3, version: 3, caps: [], auth: { scheme: 'bearer', token } })!);
+  await next();
+  let n = 0;
+  const call = async (member: string, args: unknown[], extra: Record<string, unknown> = {}): Promise<Outcome> => {
+    socket.write(encodeLengthFrame({ t: 'call', id: ++n, member, args: encodeValue(args), remote: true, ...extra })!);
+    const result = await next();
+    if (result.ok === true) return { code: 'ok', value: decodeValue(result.value as Wire) };
+    const error = decodeError(result.error as never) as { code?: string; reason?: string };
+    return { code: `${error.code}${error.reason ? `:${error.reason}` : ''}`, value: null };
+  };
+  return { call, close: () => socket.destroy() };
+}
 const day = (name: string) => FACTS.find(f => f[0] === name)![3].slice(0, 10);
 
 describeAddon('a member key\'s trust floor on the served wire', () => {
@@ -108,6 +144,18 @@ describeAddon('a member key\'s trust floor on the served wire', () => {
       }] as never, { source_id: 'default' });
       id[name] = Number(out.ids[0]);
       await setRowTier(owner, { table: 'facts', id: id[name]!, sourceId: 'default', tier: tier as never, ceiling: 'user_confirmed' });
+    }
+    for (const [name, tier] of TIERS) {
+      const page = await owner.putPage(`notes/tier-${name}`, PAGE(name));
+      pageId[name] = Number((page as { id: number }).id);
+      await owner.sealChunks(`notes/tier-${name}`, [{ chunk_index: 0, chunk_text: `Zebrafinch report ${name}.`, chunk_source: 'compiled_truth' }] as never);
+      await setRowTier(owner, { table: 'pages', id: pageId[name]!, sourceId: 'default', tier: tier as never, ceiling: 'user_confirmed' });
+    }
+    await owner.addTakesBatch(TIERS.map(([name], i) => ({ page_id: pageId.high!, row_num: i + 1, claim: `Zebrafinch take ${name}`, kind: 'take', holder: 'world' })));
+    for (const take of await owner.listTakes({ page_id: pageId.high! })) {
+      const name = take.claim.replace('Zebrafinch take ', '');
+      takeId[name] = Number(take.id);
+      await setRowTier(owner, { table: 'takes', id: takeId[name]!, sourceId: 'default', tier: TIERS.find(t => t[0] === name)![1] as never, ceiling: 'user_confirmed' });
     }
     listener = await listenServed(owner.ownerServer()!, { host: '127.0.0.1', port: 0 });
   }, 120_000);
@@ -154,5 +202,83 @@ describeAddon('a member key\'s trust floor on the served wire', () => {
       plain: each(await sendMember(keys.plain, 'listPoolEntityPairs', [SCOPE, {}]), entities),
     };
     expect(got).toEqual({ floored: both(['people/high-example', 'people/mid-example']), plain: both(['people/high-example', 'people/low-example', 'people/mid-example']) });
+  });
+
+  test('a read the server cannot filter by the floor is refused for a floored key and answered for a plain one', async () => {
+    const got = {
+      floored: each(await sendMember(keys.floored, 'getPage', ['notes/tier-high']), o => o.code),
+      flooredVersions: each(await sendMember(keys.floored, 'getVersions', ['notes/tier-high']), o => o.code),
+      plain: each(await sendMember(keys.plain, 'getPage', ['notes/tier-low']), pages),
+    };
+    expect(got).toEqual({ floored: both(REFUSED), flooredVersions: both(REFUSED), plain: both(['low']) });
+  });
+
+  test('a refusal under the floor reaches the client with its one shape', async () => {
+    const c = await connectServed(`gbrain+tcp://127.0.0.1:${listener.port}`, { token: keys.floored });
+    open.push(c);
+    const e = await c.request('call', 'getPage', ['notes/tier-high']).then(() => null, (err: Record<string, unknown>) => err);
+    expect({ code: e?.code, reason: e?.reason, retryable: e?.retryable, why: e?.why, detail: e?.detail }).toEqual({
+      code: 'permission_denied', reason: 'read_out_of_scope', retryable: false, why: 'the Rust engine refuses a floor',
+      detail: 'member=getPage via=served floor=credential read=nothing',
+    });
+  });
+
+  test('the keyword search leaves out a page below the key\'s floor, whatever lower floor the client sends', async () => {
+    const got = {
+      none: each(await sendMember(keys.floored, 'searchKeyword', ['Zebrafinch']), pages),
+      lower: each(await sendMember(keys.floored, 'searchKeyword', ['Zebrafinch', { minTrust: 'external_untrusted' }]), pages),
+      stricter: each(await sendMember(keys.floored, 'searchKeyword', ['Zebrafinch', { minTrust: 'user_confirmed' }]), pages),
+      plain: each(await sendMember(keys.plain, 'searchKeyword', ['Zebrafinch']), pages),
+    };
+    expect(got).toEqual({ none: both(['high', 'mid']), lower: both(['high', 'mid']), stricter: both(['high']), plain: both(['high', 'low', 'mid']) });
+  });
+
+  test('the take reads leave out a take below the key\'s floor, in the options and in a nested eligibility scope', async () => {
+    const list = (key: string, opts?: unknown) => sendMember(key, 'listTakes', opts === undefined ? [] : [opts]);
+    const got = {
+      none: each(await list(keys.floored), takes),
+      lower: each(await list(keys.floored, { page_id: pageId.high, minTrust: 'external_untrusted' }), takes),
+      nestedLower: each(await list(keys.floored, { page_id: pageId.high, eligibility: { floor: 'external_untrusted' } }), takes),
+      search: each(await sendMember(keys.floored, 'searchTakes', ['Zebrafinch', { eligibility: { floor: 'external_untrusted' } }]), takes),
+      plain: each(await list(keys.plain), takes),
+      plainSearch: each(await sendMember(keys.plain, 'searchTakes', ['Zebrafinch']), takes),
+    };
+    expect(got).toEqual({
+      none: both(['high', 'mid']), lower: both(['high', 'mid']), nestedLower: both(['high', 'mid']), search: both(['high', 'mid']),
+      plain: both(['high', 'low', 'mid']), plainSearch: both(['high', 'low', 'mid']),
+    });
+  });
+
+  test('the saved-facts match leaves out a fact below the key\'s floor, whatever lower floor the client sends', async () => {
+    const got = {
+      none: each(await sendMember(keys.floored, 'matchSavedFacts', [MATCH()]), names),
+      lower: each(await sendMember(keys.floored, 'matchSavedFacts', [MATCH('external_untrusted')]), names),
+      plain: each(await sendMember(keys.plain, 'matchSavedFacts', [MATCH()]), names),
+    };
+    expect(got).toEqual({ none: both(['high', 'mid']), lower: both(['high', 'mid']), plain: both(['high', 'low', 'mid']) });
+  });
+
+  test('the long-page size read leaves out a page below the key\'s floor, whatever lower floor the client sends', async () => {
+    const ids = [pageId.high!, pageId.mid!, pageId.low!];
+    const got = {
+      none: each(await sendMember(keys.floored, 'readLongPageSizes', [ids, {}, { includeTimeline: false }]), pages),
+      lower: each(await sendMember(keys.floored, 'readLongPageSizes', [ids, { minTrust: 'external_untrusted' }, { includeTimeline: false }]), pages),
+      plain: each(await sendMember(keys.plain, 'readLongPageSizes', [ids, {}, { includeTimeline: false }]), pages),
+    };
+    expect(got).toEqual({ none: both(['high', 'mid']), lower: both(['high', 'mid']), plain: both(['high', 'low', 'mid']) });
+  });
+
+  test('a frame claim the client chose with a lower floor, or none, never lowers the key\'s floor', async () => {
+    // session.ts prepareCall: a member key's call runs under the stored claim, whatever claim the frame carries.
+    const raw = await rawPeer(keys.floored);
+    try {
+      const base = { clientId: 'bob-floored', sourceId: 'default', allowedSources: ['default'] };
+      const got = {
+        lower: pages(await raw.call('searchKeyword', ['Zebrafinch'], { claim: { ...base, minTrust: 'external_untrusted' } })),
+        none: pages(await raw.call('searchKeyword', ['Zebrafinch'], { claim: base })),
+        refused: pages(await raw.call('getPage', ['notes/tier-high'], { claim: base })),
+      };
+      expect(got).toEqual({ lower: ['high', 'mid'], none: ['high', 'mid'], refused: REFUSED });
+    } finally { raw.close(); }
   });
 });

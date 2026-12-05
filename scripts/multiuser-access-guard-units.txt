@@ -37,6 +37,9 @@ test/engine-sql-caller-raw-sql-pins.test.ts
 # paths. The served file needs the addon, which this job builds; the test lane's serial shard has none and skips it.
 test/member-claim-trust-floor.test.ts
 test/rust-served-member-trust-floor.serial.test.ts
+# D2 (rulings EMBER-mu2-D2scope:0016-PST, EMBER-mu2-D2failclosed:0038-PST): every remote read is classified under a
+# credential floor, pinned to a scan of the BrainEngine types.
+test/rust-served-trust-floor-inventory.test.ts
 # The multi-writer lock proof (ruling EMBER-mu-l0-guards:2010-PST): every lock a multi-user brain skips holds with a
 # concurrent second writer (two-writer reruns, lock-skip-guarantees.ts MULTIUSER_PROVEN). Needs the addon too.
 test/multiuser-lock-skips.serial.test.ts
