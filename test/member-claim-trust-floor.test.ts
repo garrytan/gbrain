@@ -87,10 +87,17 @@ describe('a member claim\'s trust floor', () => {
       await tryCall('listFactsForRelevance', { arm: 'keyword', limit: 5 });
       await tryCall('listFactsForRelevance', 'not-a-query');
       await tryCall('listNearestFacts', { scope: { sourceId: 'default', minTrust: 7 } });
+      // An explicit null or empty floor names no trust tier either (no caller sends one; the wire keeps undefined apart).
+      await tryCall('listPooledFactRows', { sourceId: 'default', minTrust: null });
+      await tryCall('listPooledFactRows', { sourceId: 'default', minTrust: '' });
+      await tryCall('listNearestFacts', { scope: { sourceId: 'default', minTrust: null } });
+      await tryCall('listNearestFacts', { scope: { sourceId: 'default', minTrust: '' } });
+      // An absent floor is the credential's.
+      await tryCall('listPooledFactRows', { sourceId: 'default' });
     });
     // With no credential floor the wrapper leaves the call alone (the member keeps refusing what it refuses today).
     await withMemberClaim(BASE, () => tryCall('listPooledFactRows', undefined));
     const denied = 'permission_denied:read_out_of_scope';
-    expect({ codes, ran }).toEqual({ codes: [denied, denied, denied, denied, denied, 'ran'], ran: 1 });
+    expect({ codes, ran }).toEqual({ codes: [denied, denied, denied, denied, denied, denied, denied, denied, denied, 'ran', 'ran'], ran: 2 });
   });
 });

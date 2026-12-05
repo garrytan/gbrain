@@ -39,14 +39,15 @@ function unfloorable(member: string, why: string): Error {
 }
 
 /**
- * `value` (an object with a `minTrust` field) with that field raised to at least `floor`. An absent or empty floor
- * becomes `floor`. A value that is not an object, or that names no trust tier, is refused (fail closed): the member's
- * own reading of a malformed scope is never trusted to keep the floor.
+ * `value` (an object with a `minTrust` field) with that field raised to at least `floor`. An absent floor (the field
+ * missing or undefined) becomes `floor`. A value that is not an object, or a floor that names no trust tier (null and
+ * the empty string included: no caller sends one, and the wire keeps undefined apart from null), is refused (fail
+ * closed): the member's own reading of a malformed scope is never trusted to keep the floor.
  */
 function raised(value: unknown, floor: TrustTier, member: string): unknown {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw unfloorable(member, 'its trust scope is not an object');
   const sent = (value as { minTrust?: unknown }).minTrust;
-  if (sent !== undefined && sent !== null && sent !== '' && !isTrustTier(sent)) throw unfloorable(member, 'its trust floor names no trust tier');
+  if (sent !== undefined && !isTrustTier(sent)) throw unfloorable(member, 'its trust floor names no trust tier');
   return { ...value, minTrust: strictestFloor(isTrustTier(sent) ? sent : undefined, floor) };
 }
 
