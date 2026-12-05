@@ -24,6 +24,7 @@ import { withPrivateVisibility } from './google-render.ts';
 import { isWriteThroughDisabled } from '../write-through.ts';
 import { isSourceDbOnlySlug } from '../persistence/source-storage.ts';
 import { intentCarriesPurgedContent } from '../persistence/purged-intent.ts';
+import type { ParseOpts } from '../markdown.ts';
 import type { GoogleSourceConfig, GoogleSourceState } from './types.ts';
 import type { LoopsExclusionPolicy } from './loops-exclusion.ts';
 
@@ -125,7 +126,7 @@ export interface GoogleSyncDeps {
   redactCredentials?: boolean;
 }
 
-export type ActivePack = { page_types: ReadonlyArray<{ name: string; path_prefixes: ReadonlyArray<string> }> } | undefined;
+export type ActivePack = ParseOpts['activePack'];
 
 function assertContained(dir: string, path: string): void {
   if (!isWriteTargetContained(path, dir)) {
@@ -181,12 +182,25 @@ export async function importRendered(
   summary: GoogleSyncSummary,
   countedSlugs: Set<string>,
   identity: Record<string, string | readonly string[]> = {},
+  legacyPurgeCheckMarkdown?: string,
 ): Promise<string | null> {
   markdown = connectorRender(markdown, { path: relPath, account: deps.cfg.account, ...identity });
   const slug = slugifyPath(relPath);
   const [labels] = await deps.engine.executeRaw<{ type: string; frontmatter: unknown }>(
     'SELECT type, frontmatter FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL', [deps.sourceId, slug]);
   if (labels && isPrivatePage(labels)) markdown = withPrivateVisibility(markdown);
+  if (legacyPurgeCheckMarkdown) {
+    let legacy = connectorRender(legacyPurgeCheckMarkdown, { path: relPath, account: deps.cfg.account, ...identity });
+    if (labels && isPrivatePage(labels)) legacy = withPrivateVisibility(legacy);
+    const privateLegacy = withPrivateVisibility(legacy);
+    const legacyVariants = privateLegacy === legacy ? [legacy] : [legacy, privateLegacy];
+    for (const candidate of legacyVariants) {
+      if (await intentCarriesPurgedContent(deps.engine, { source_id: deps.sourceId, slug, intent: { content: candidate } }, { facts: false, pages: true, activePack })) {
+        deps.log(`[google] skipped ${slug}: its content matches a page purge tombstone; the rest of the sync continues. To let it back in: gbrain pages unpurge ${slug} --source ${deps.sourceId}`);
+        return null;
+      }
+    }
+  }
   if (deps.managed) {
     const result = await deps.managed.importMarkdown(relPath, markdown);
     if (result.purged) return null;
@@ -206,8 +220,8 @@ export async function importRendered(
   if (existing) assertInlineBody(existing, 'Google connector materialization');
   markdown = await carryStoredFences(deps.sourceId, slug, relPath, existing, markdown, 'Google connector fence carry');
   // #8644: content the owner purged is skipped before any file is touched, as the managed connector skips it (#6831).
-  if (await intentCarriesPurgedContent(deps.engine, { source_id: deps.sourceId, slug, intent: { content: markdown } }, { facts: false, pages: true })) {
-    deps.log(`[google] skipped ${slug}: its content matches a page purge tombstone; the rest of the sync continues. To let it back in: gbrain pages unpurge ${slug}`);
+  if (await intentCarriesPurgedContent(deps.engine, { source_id: deps.sourceId, slug, intent: { content: markdown } }, { facts: false, pages: true, activePack })) {
+    deps.log(`[google] skipped ${slug}: its content matches a page purge tombstone; the rest of the sync continues. To let it back in: gbrain pages unpurge ${slug} --source ${deps.sourceId}`);
     return null;
   }
   const databaseOnly = await isWriteThroughDisabled(deps.engine) || isSourceDbOnlySlug(deps.cfg.dir, slug, 'refuse');
