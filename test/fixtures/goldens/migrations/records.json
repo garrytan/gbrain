@@ -1,6 +1,6 @@
 {
   "golden": {
-    "count": 343,
+    "count": 344,
     "gaps": [
       17,
       18,
@@ -47,6 +47,7 @@
       "PERSISTENCE_COMPACTABLE_INDEX": "25ee657878efb41ba9ea3a7624464ddcf66407d861659456c230366e57f230a0",
       "PERSISTENCE_DATABASE_PENDING_INDEX_SQL": "6e0f618be33d037454933ea4dea11438413d45aef35d3bd4f33e89624d6e199e",
       "PERSISTENCE_EFFECT_PARKED_INDEX_SQL": "0107863883415378d7c0dce7a0cbd5311c2c5a59fc0f81917cc8b767fd235cf2",
+      "PERSISTENCE_EFFECT_UNFINISHED_INDEX": "ed8e81607481d7d0ca8fe891e9b845bf1e09432cc530d1870e83c9ec6867b063",
       "PERSISTENCE_FOREGROUND_COMMITTED_INDEX": "cb6bb9f8e9bcfd2524a04d05e5da865e92c69442bbcd438d8191d311f76d0663",
       "PERSISTENCE_OPEN_INDEX": "7760f2e16960b587e041b19e2eb0b2688831f4a7ca509968a1acc0ca710fcc9c",
       "PERSISTENCE_REQUEST_ATOM_RUN_INDEX": "0095f43f94e0a8ae7047ced3708caad2a31a647d92481df3527723bf400e11f5",
@@ -119,7 +120,7 @@
       "widenIdentityIndex": "86a6176bd7637d964dbc1d3cd3b1bdfa3ca0161e1ee248c37d7380a1471282e6",
       "withSchemaLockTimeout": "95605bd3004955e11e936c7a4aa6889319b401098abf9db18ef3e48da2c3fc59"
     },
-    "latest": 348,
+    "latest": 349,
     "records": [
       {
         "handler": {
@@ -5697,6 +5698,36 @@
         "transaction": "absent",
         "verify": "absent",
         "version": 348
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "PERSISTENCE_EFFECT_UNFINISHED_INDEX",
+            "PLANNER_REPAIR_TABLES",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "buildIndexesOnlineOrStop",
+            "dropInvalidConcurrentIndex",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "quietMigrationNotices",
+            "tableRows"
+          ],
+          "sha256": "fac8da7d9631b7a3e4701d09828f894c699a9fa1b1a1be47dea5b0cb0a91e5b2"
+        },
+        "idempotent": true,
+        "name": "index_unfinished_persistence_effects",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 349
       }
     ],
     "versions": [
@@ -6042,7 +6073,8 @@
       345,
       346,
       347,
-      348
+      348,
+      349
     ]
   },
   "normalizer": "migrations-record-v1"

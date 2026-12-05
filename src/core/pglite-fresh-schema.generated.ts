@@ -1,5 +1,5 @@
 // Generated from full legacy PGLite replays. Regenerate with bun run build:pglite-fresh-schema.
-export const PGLITE_FRESH_SCHEMA_VERSION = 348;
+export const PGLITE_FRESH_SCHEMA_VERSION = 349;
 export const PGLITE_FRESH_SCHEMA_TEMPLATE = `SET LOCAL check_function_bodies = off;
 
 CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;
@@ -5358,7 +5358,7 @@ INSERT INTO public.config (key, value) VALUES ('engine', 'pglite');
 
 INSERT INTO public.config (key, value) VALUES ('trust.backfill_completed_at', to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"'));
 
-INSERT INTO public.config (key, value) VALUES ('version', '348');
+INSERT INTO public.config (key, value) VALUES ('version', '349');
 
 INSERT INTO public.config (key, value) VALUES ('write_gate.scan_baseline', jsonb_set('{"until":{"facts":0,"pages":0,"takes":0,"timeline_entries":0}}'::jsonb, '{detector_version}', to_jsonb(__WRITE_GATE_DETECTOR_VERSION__))::text);
 
@@ -6888,6 +6888,8 @@ CREATE INDEX persistence_effects_pending ON public.persistence_effects USING btr
 
 CREATE INDEX persistence_effects_recovery ON public.persistence_effects USING btree (worktree_id) WHERE (recovery IS NOT NULL);
 
+CREATE INDEX persistence_effects_unfinished ON public.persistence_effects USING btree (request_id) WHERE (state <> 'committed'::text);
+
 CREATE INDEX persistence_requests_atom_run ON public.persistence_requests USING btree (source_id, ((intent ->> 'runKey'::text))) WHERE ((intent ->> 'kind'::text) ~~ 'managed_atom_%'::text);
 
 CREATE INDEX persistence_requests_committed_seen ON public.persistence_requests USING btree (COALESCE(published_at, completed_at)) WHERE (state = 'committed'::text);
@@ -7575,6 +7577,8 @@ ANALYZE public.op_checkpoints;
 ANALYZE public.open_loops;
 
 ANALYZE public.pages;
+
+ANALYZE public.persistence_effects;
 
 ANALYZE public.persistence_requests;
 
