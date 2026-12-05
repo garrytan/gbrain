@@ -124,10 +124,12 @@ function staleCause(lib, catalog) {
 
 function stateOwnsWorker() {
   if (!statePath) return true;
+  let raw;
+  try { raw = readFileSync(statePath, 'utf8'); } catch (e) { return !(e && e.code === 'ENOENT'); }
   try {
-    const st = JSON.parse(readFileSync(statePath, 'utf8'));
+    const st = JSON.parse(raw);
     if (st && typeof st.library_sha256 === 'string' && st.library_sha256 && st.library_sha256 !== sha) return false;
-  } catch { /* fall through */ }
+  } catch { /* torn write keeps worker eligible until next read */ }
   return true;
 }
 
@@ -321,6 +323,7 @@ const BRIEF_LEDGER = join(HOME, 'openclaw-session-briefs.jsonl');
 const STATE_DIR = dirname(STATE_PATH);
 const STATE_BASENAME = basename(STATE_PATH);
 const STATE_WATCH_DEBOUNCE_MS = 15;
+const STATE_ABSENT_RETIRE_MS = 250;
 const STAGING_WARM_TEST_MS = Number(process.env.GBRAIN_TEST_OPENCLAW_STAGING_TIMEOUT_MS) || 0;
 const STAGING_WARM_BASE_MS = 10_000;
 const STAGING_WARM_PER_CATALOG_MS = 2_500;
@@ -339,13 +342,14 @@ let stagingSlot = null;
 const retiredSlots = new Set();
 let stateWatcher = null;
 let stateWatchTimer = null;
+let stateAbsentTimer = null;
 let timeouts = 0;
 let backoffMs = 1000;
 let backoffUntil = 0;
 let stagingBackoffMs = 1000;
 let stagingBackoffUntil = 0;
-let stagingTimeouts = 0;
-let stagingTimeoutFp = '';
+let stagingFailures = 0;
+let stagingFailureFp = '';
 let pendingSkillChanged = false;
 let seq = 0;
 let skewCheckedAt = 0;
@@ -404,16 +408,18 @@ function backoff() {
   backoffMs = Math.min(backoffMs * 2, 60_000);
 }
 
-function stagingBackoff() {
-  stagingBackoffUntil = Date.now() + stagingBackoffMs;
-  stagingBackoffMs = Math.min(stagingBackoffMs * 2, 60_000);
+function stagingBackoff(fp) { stagingFailureFp = fp || stagingFailureFp; stagingBackoffUntil = Date.now() + stagingBackoffMs; stagingBackoffMs = Math.min(stagingBackoffMs * 2, 60_000); }
+function resetStagingBackoff() { stagingBackoffMs = 1000; stagingBackoffUntil = 0; stagingFailures = 0; stagingFailureFp = ''; }
+function detachAndRetirePrimary() { const prev = workerSlot; workerSlot = null; resolvedInWorker.clear(); if (prev) retireSlot(prev); }
+function recordStagingFailure(fp) {
+  stagingFailures = (stagingFailureFp === fp ? stagingFailures : 0) + 1;
+  stagingFailureFp = fp;
+  if (stagingFailures >= STUCK_AFTER) { resetStagingBackoff(); detachAndRetirePrimary(); } else stagingBackoff(fp);
 }
-
-function resetStagingBackoff() {
-  stagingBackoffMs = 1000;
-  stagingBackoffUntil = 0;
-  stagingTimeouts = 0;
-  stagingTimeoutFp = '';
+function drainPendingSkillChanged(s, slot) {
+  if (!pendingSkillChanged || !slot || slot.terminated || !s || slot.fp !== workerFingerprint(s)) return;
+  pendingSkillChanged = false;
+  for (const a of Object.values(s.agents)) if (a && a.mode !== 'off' && a.catalog) try { slot.w.postMessage({ type: 'rebuild', catalog: a.catalog, dirs: a.skill_dirs || [], cause: 'skill_changed_hook' }); } catch { /* best effort */ }
 }
 
 // Only fields baked into the worker thread (today: library_sha256) require a replacement worker.
@@ -458,26 +464,14 @@ function retireSlot(slot) {
   }
 }
 
-function dropWorker() {
-  if (workerSlot) terminateSlot(workerSlot);
-  resolvedInWorker.clear();
-}
-
-function dropStagingWorker() {
-  if (stagingSlot) terminateSlot(stagingSlot);
-}
-
+function dropWorker() { if (workerSlot) terminateSlot(workerSlot); resolvedInWorker.clear(); }
+function dropStagingWorker() { if (stagingSlot) terminateSlot(stagingSlot); }
 function stopStateWatcher() {
   if (stateWatchTimer) { clearTimeout(stateWatchTimer); stateWatchTimer = null; }
+  if (stateAbsentTimer) { clearTimeout(stateAbsentTimer); stateAbsentTimer = null; }
   if (stateWatcher) { try { stateWatcher.close(); } catch { /* best effort */ } stateWatcher = null; }
 }
-
-function dropAllWorkers() {
-  stopStateWatcher();
-  dropStagingWorker();
-  dropWorker();
-  for (const slot of [...retiredSlots]) terminateSlot(slot);
-}
+function dropAllWorkers() { stopStateWatcher(); dropStagingWorker(); dropWorker(); for (const slot of [...retiredSlots]) terminateSlot(slot); }
 
 function activeCatalogsOf(s) {
   if (!s || !s.agents || typeof s.agents !== 'object') return [];
@@ -501,7 +495,8 @@ function spawnSlot(s, fp, warmCatalogs, isStaging) {
     w = new Worker(WORKER_URL, { execArgv: [], env: {}, workerData: { home: HOME, libDir: LIB_DIR, statePath: STATE_PATH, sha: s.library_sha256, rebuildMs, debounceMs } });
   } catch (e) {
     log({ outcome: 'error', code: 'skill_resolver_worker_crash', detail: String((e && e.message) || e).slice(0, 300) });
-    backoff();
+    if (isStaging) recordStagingFailure(fp);
+    else backoff();
     return null;
   }
   w.unref();
@@ -560,7 +555,7 @@ function spawnSlot(s, fp, warmCatalogs, isStaging) {
       log({ outcome: 'error', code: 'skill_resolver_worker_crash', detail: String((e && e.message) || e).slice(0, 300) });
       terminateSlot(slot);
       if (isPrimary) backoff();
-      else stagingBackoff();
+      else recordStagingFailure(slot.fp);
       return;
     }
     terminateSlot(slot);
@@ -571,7 +566,7 @@ function spawnSlot(s, fp, warmCatalogs, isStaging) {
     const isStg = stagingSlot === slot;
     terminateSlot(slot);
     if (isPrimary) backoff();
-    else if (isStg) stagingBackoff();
+    else if (isStg) recordStagingFailure(slot.fp);
   });
   if (isStaging) {
     const stagingTimeoutMs = STAGING_WARM_TEST_MS || (STAGING_WARM_BASE_MS + Math.min(catalogs.length, WARM_CATALOG_MAX) * STAGING_WARM_PER_CATALOG_MS);
@@ -579,10 +574,7 @@ function spawnSlot(s, fp, warmCatalogs, isStaging) {
       if (stagingSlot !== slot || slot.terminated) return;
       log({ outcome: 'error', code: 'skill_resolver_worker_stuck', detail: 'replacement worker warm-up timed out' });
       terminateSlot(slot);
-      stagingTimeouts = (stagingTimeoutFp === slot.fp ? stagingTimeouts : 0) + 1;
-      stagingTimeoutFp = slot.fp;
-      if (stagingTimeouts >= STUCK_AFTER) { resetStagingBackoff(); dropWorker(); }
-      else stagingBackoff();
+      recordStagingFailure(slot.fp);
     }, stagingTimeoutMs);
     if (slot.stagingTimer.unref) slot.stagingTimer.unref();
   }
@@ -601,7 +593,7 @@ function onStagingWarm(slot, m) {
     if (!cur || workerFingerprint(cur) === slot.fp) {
       dropWorker();
       backoff();
-      stagingBackoff();
+      stagingBackoff(slot.fp);
     } else if (workerSlot && workerFingerprint(cur) !== workerSlot.fp) {
       startStagingWorker(cur, workerFingerprint(cur));
     }
@@ -613,6 +605,7 @@ function onStagingWarm(slot, m) {
   if (curFp !== slot.fp) {
     terminateSlot(slot);
     if (workerSlot && workerSlot.fp !== curFp) startStagingWorker(cur, curFp);
+    else if (workerSlot && workerSlot.fp === curFp) drainPendingSkillChanged(cur, workerSlot);
     return;
   }
   const prev = workerSlot;
@@ -625,12 +618,12 @@ function onStagingWarm(slot, m) {
   resolvedInWorker.clear();
   warmNewCatalogs(slot, cur);
   if (prev && prev !== slot) retireSlot(prev);
-  if (pendingSkillChanged) { pendingSkillChanged = false; onSkillChanged(); }
+  drainPendingSkillChanged(cur, slot);
 }
 
 function startStagingWorker(s, fp) {
   if (stagingSlot && !stagingSlot.terminated && stagingSlot.fp === fp) return stagingSlot;
-  if (stagingTimeoutFp && stagingTimeoutFp !== fp) resetStagingBackoff();
+  if (stagingFailureFp && stagingFailureFp !== fp) resetStagingBackoff();
   if (Date.now() < stagingBackoffUntil) return null;
   if (stagingSlot) dropStagingWorker();
   const slot = spawnSlot(s, fp, true, true);
@@ -647,6 +640,7 @@ function reconcileWorker(s) {
       if (stagingSlot) dropStagingWorker();
       resetStagingBackoff();
       warmNewCatalogs(workerSlot, s);
+      drainPendingSkillChanged(s, workerSlot);
       return;
     }
     startStagingWorker(s, fp);
@@ -662,6 +656,7 @@ function ensureWorker(s, bootWarm = false) {
       if (stagingSlot) dropStagingWorker();
       resetStagingBackoff();
       warmNewCatalogs(workerSlot, s);
+      drainPendingSkillChanged(s, workerSlot);
       return workerSlot;
     }
     startStagingWorker(s, fp);
@@ -674,11 +669,12 @@ function ensureWorker(s, bootWarm = false) {
     stagingSlot = null;
     workerSlot = slot;
     resetStagingBackoff();
+    drainPendingSkillChanged(s, slot);
     return slot;
   }
   if (stagingSlot) dropStagingWorker();
   const slot = spawnSlot(s, fp, bootWarm, false);
-  if (slot) workerSlot = slot;
+  if (slot) { workerSlot = slot; drainPendingSkillChanged(s, slot); }
   return slot;
 }
 
@@ -692,8 +688,19 @@ function watchState() {
         stateWatchTimer = null;
         try {
           const s = readState();
-          if (s) reconcileWorker(s);
-          else if (!existsSync(STATE_PATH)) dropStagingWorker();
+          if (s) {
+            if (stateAbsentTimer) { clearTimeout(stateAbsentTimer); stateAbsentTimer = null; }
+            reconcileWorker(s);
+          } else if (!existsSync(STATE_PATH)) {
+            dropStagingWorker();
+            if (!stateAbsentTimer) {
+              stateAbsentTimer = setTimeout(() => {
+                stateAbsentTimer = null;
+                try { if (!existsSync(STATE_PATH)) detachAndRetirePrimary(); } catch { /* best effort */ }
+              }, STATE_ABSENT_RETIRE_MS);
+              if (stateAbsentTimer.unref) stateAbsentTimer.unref();
+            }
+          }
         } catch { /* best effort */ }
       }, STATE_WATCH_DEBOUNCE_MS);
       if (stateWatchTimer.unref) stateWatchTimer.unref();

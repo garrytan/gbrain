@@ -3489,7 +3489,7 @@ process.exit(0);
     writeFileSync(script, [
       "import { pathToFileURL } from 'node:url';",
       "import { createHook } from 'node:async_hooks';",
-      "import { readFileSync, renameSync, writeFileSync } from 'node:fs';",
+      "import { readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';",
       "import { join } from 'node:path';",
       'const aliveWorkers = new Set();',
       'const hook = createHook({',
@@ -3532,22 +3532,31 @@ process.exit(0);
       'await sleep(1100);',
       "await ownerTurn('trigger staging attempt 2', '4');",
       "await waitUntil(() => readEvents().filter((e) => e.op === 'warm_hang').length >= 2);",
+      'const tHang2 = Date.now();',
       'await waitUntil(() => aliveWorkers.size === 1);',
-      '// gstack-timing-ok: verifies 2s backoff is not reset to 1s by old-worker turns',
-      'await sleep(1100);',
+      '// gstack-timing-ok: anchor mid-backoff check to warm_hang #2 timestamp so slow teardown cannot overshoot 2s backoff',
+      'const toMid = Math.max(0, 900 - (Date.now() - tHang2));',
+      'if (toMid > 0) await sleep(toMid);',
       "await ownerTurn('turn inside 2s backoff', '5');",
       '// gstack-timing-ok: brief settle to observe no premature respawn inside 2s backoff',
       'await sleep(80);',
       "const hangsAtMidBackoff = readEvents().filter((e) => e.op === 'warm_hang').length;",
-      '// gstack-timing-ok: waits past the 2s staging backoff window for attempt 3',
-      'await sleep(1100);',
+      '// gstack-timing-ok: waits past the 2s staging backoff window anchored to warm_hang #2',
+      'const toEnd = Math.max(0, 2350 - (Date.now() - tHang2));',
+      'if (toEnd > 0) await sleep(toEnd);',
+      'h.skill_changed();',
       "await ownerTurn('trigger staging attempt 3', '6');",
       "await waitUntil(() => readEvents().filter((e) => e.op === 'warm_hang').length >= 3);",
       'await waitUntil(() => aliveWorkers.size === 0);',
       "const tColdSwap = await ownerTurn('cold swap onto hang lib', '7');",
       "await waitUntil(() => readEvents().some((e) => e.op === 'resolve' && e.tag === 'hang'));",
+      "await waitUntil(() => readEvents().some((e) => e.op === 'rebuild' && e.tag === 'hang'));",
+      '// 3. Deleting the state file (uninstall / --skill-loading off) retires the primary worker after the 250ms confirmation grace.',
+      'unlinkSync(stPath);',
+      'await waitUntil(() => aliveWorkers.size === 0);',
+      'const workersAfterDelete = aliveWorkers.size;',
       'hook.disable();',
-      'console.log(JSON.stringify({ tStale, tOnV2, tDuringBackoff, hangsAtMidBackoff, tColdSwap }));',
+      'console.log(JSON.stringify({ tStale, tOnV2, tDuringBackoff, hangsAtMidBackoff, tColdSwap, workersAfterDelete }));',
       'process.exit(0);',
     ].join('\n'));
 
@@ -3577,6 +3586,8 @@ process.exit(0);
     expect(out.tDuringBackoff?.appendContext).toContain('calendar-sync');
     expect(out.hangsAtMidBackoff).toBe(2);
     expect(out.tColdSwap?.appendContext).toContain('deploy-service');
+    expect(events.some((e) => e.op === 'rebuild' && e.tag === 'hang')).toBe(true);
+    expect(out.workersAfterDelete).toBe(0);
     expect(rows.filter((r) => r.code === 'skill_resolver_worker_stuck').length).toBeGreaterThanOrEqual(3);
   });
 
