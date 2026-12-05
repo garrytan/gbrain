@@ -3378,11 +3378,19 @@ const turn = (text, id) => h.before_prompt_build(
   { prompt: text, messages: [] },
   { ...real.first_turn.ctx, runId: 'rb-' + id, sessionKey: 'agent:main:rb-' + id, trigger: 'user', inputProvenance: { kind: 'external_user' }, hookInvocation: { assertActive() {} } },
 );
-// Wait for initial boot warm-up to finish by probing until the first turn resolves without cold boot delay.
+// Wait for initial real 1.4+ MB bundle load + catalog warm via a readiness probe before measuring steady-state reload turns.
 await waitUntil(() => createdWorkers >= 1);
-// Allow initial real 1.4+ MB bundle load + catalog warm to finish before measuring steady-state reload turns.
-// gstack-timing-ok: boot warm-up is intentionally asynchronous on register() and has no external readiness hook
-await sleep(800);
+let probe = 0;
+let bootReady = false;
+const bootEnd = Date.now() + 8000;
+while (Date.now() < bootEnd) {
+  const res = await turn('triage the email inbox', 'boot-' + (++probe));
+  if (res && typeof res.appendContext === 'string' && res.appendContext.includes('email-triage')) { bootReady = true; break; }
+  await sleep(25);
+}
+if (!bootReady) throw new Error('initial real bundle worker failed to warm within 8s');
+await waitUntil(() => logLineCount() >= Number(targetLogCount) - 3 + probe);
+const steadyBefore = logLineCount();
 const r1 = await turn('triage the email inbox', '1');
 const st = JSON.parse(readFileSync(stPath, 'utf8'));
 st.gbrain_version = '9.9.9.9';
@@ -3394,9 +3402,9 @@ renameSync(tmp, stPath);
 const r2 = await turn('sync the calendar events', '2');
 await waitUntil(() => createdWorkers >= 2 && aliveWorkers.size === 1);
 const r3 = await turn('deploy the service to production', '3');
-await waitUntil(() => logLineCount() >= Number(targetLogCount));
+await waitUntil(() => logLineCount() >= steadyBefore + 3);
 hook.disable();
-console.log(JSON.stringify({ r1, r2, r3, createdWorkers, aliveAfter: aliveWorkers.size }));
+console.log(JSON.stringify({ r1, r2, r3, createdWorkers, aliveAfter: aliveWorkers.size, steadyBefore }));
 process.exit(0);
 `);
     const run = Bun.spawnSync([
@@ -3414,8 +3422,173 @@ process.exit(0);
     expect(out.r3?.appendContext).toContain('deploy-service');
     expect(out.createdWorkers).toBe(2);
     expect(out.aliveAfter).toBe(1);
-    const rows = logLines(b).slice(before).filter((r) => r.session_class !== undefined);
-    expect(rows).toHaveLength(3);
-    expect(rows.filter((r) => r.outcome === 'timeout' || r.code === 'skill_resolve_timeout')).toEqual([]);
+    const steadyRows = logLines(b).slice(out.steadyBefore).filter((r) => r.session_class !== undefined);
+    expect(steadyRows).toHaveLength(3);
+    expect(steadyRows.filter((r) => r.outcome === 'timeout' || r.code === 'skill_resolve_timeout')).toEqual([]);
+  });
+
+  test('async reload fences stale-worker rebuilds, drains slow commits before retirement, and falls back after repeated staging timeouts (GST-5117)', async () => {
+    const b = box();
+    expectExit(await setup(b, ['--skill-loading', 'resolve']), 0);
+    const libDir = join(gbrainHome(b), 'lib');
+    const marker = join(b.root, 'reload-hardening.jsonl');
+    const gateV2 = join(b.root, 'v2-warm.gate');
+
+    const writeFakeLib = (tag: string, skill: string, opts: { commitDelayMs?: number; staleIndex?: boolean; waitGate?: string; hangWarm?: boolean } = {}) => {
+      const src = [
+        "import { appendFileSync, existsSync } from 'node:fs';",
+        "import { threadId } from 'node:worker_threads';",
+        'const TAG = ' + JSON.stringify(tag) + ';',
+        'const SKILL = ' + JSON.stringify(skill) + ';',
+        'const MARKER = ' + JSON.stringify(marker) + ';',
+        'const COMMIT_DELAY = ' + (opts.commitDelayMs ?? 0) + ';',
+        'const STALE_INDEX = ' + (opts.staleIndex ? 'true' : 'false') + ';',
+        'const WAIT_GATE = ' + JSON.stringify(opts.waitGate ?? '') + ';',
+        'const HANG_WARM = ' + (opts.hangWarm ? 'true' : 'false') + ';',
+        "const mark = (op, extra = {}) => appendFileSync(MARKER, JSON.stringify({ op, tag: TAG, threadId, ...extra }) + '\\n');",
+        'const sleep = (ms) => new Promise((r) => setTimeout(r, ms));',
+        "mark('boot');",
+        'export const GBRAIN_VERSION = ' + JSON.stringify('9.9.' + tag) + ';',
+        'export function openCatalog() {',
+        '  return {',
+        '    async resolve(input) {',
+        "      if (input.message === 'ok' && input.shadow) {",
+        "        if (HANG_WARM) { mark('warm_hang'); await new Promise(() => {}); }",
+        '        if (WAIT_GATE) { const end = Date.now() + 4000; while (Date.now() < end && !existsSync(WAIT_GATE)) await sleep(10); }',
+        "        mark('warm');",
+        '        return { output: { suggestions: [], deduped: [], gbrain_version: GBRAIN_VERSION }, shadowOutput: { suggestions: [], deduped: [], gbrain_version: GBRAIN_VERSION } };',
+        '      }',
+        "      mark('resolve', { msg: input.message });",
+        "      const out = { block: '<relevant_skills>\\n- ' + SKILL + '\\n</relevant_skills>', suggestions: [{ name: SKILL, match_strength: 'strong' }], deduped: [], gbrain_version: GBRAIN_VERSION, ...(STALE_INDEX ? { meta: { index_stale: true } } : {}) };",
+        "      return { output: out, shadowOutput: out, pending: { key: 'k-' + TAG, delta: { msg: input.message } } };",
+        '    },',
+        '    close() {},',
+        '  };',
+        '}',
+        'export async function resolveSkills(input) { return openCatalog().resolve(input); }',
+        'export async function commitSessionAsync(_h, key, delta) {',
+        "  mark('commit_start', { key, msg: delta?.msg });",
+        '  if (COMMIT_DELAY > 0) await sleep(COMMIT_DELAY);',
+        "  mark('commit_done', { key, msg: delta?.msg });",
+        '}',
+        "export async function buildSkillIndex(req) { mark('rebuild', { catalog: req?.catalog }); throw Object.assign(new Error('test_stub'), { code: 'test_stub' }); }",
+      ].join('\n');
+      const sha = createHash('sha256').update(src).digest('hex');
+      writeFileSync(join(libDir, sha + '.mjs'), src, { mode: 0o644 });
+      return sha;
+    };
+
+    const shaV1 = writeFakeLib('v1', 'email-triage', { commitDelayMs: 260, staleIndex: true });
+    const shaV2 = writeFakeLib('v2', 'calendar-sync', { waitGate: gateV2 });
+    const shaHang = writeFakeLib('hang', 'deploy-service', { hangWarm: true });
+    const st0 = readState(b);
+    st0.library_sha256 = shaV1;
+    writeFileSync(statePath(b), JSON.stringify(st0, null, 2) + '\n', { mode: 0o600 });
+
+    const script = join(b.root, 'drive-reload-hardening.mjs');
+    writeFileSync(script, [
+      "import { pathToFileURL } from 'node:url';",
+      "import { createHook } from 'node:async_hooks';",
+      "import { readFileSync, renameSync, writeFileSync } from 'node:fs';",
+      "import { join } from 'node:path';",
+      'const aliveWorkers = new Set();',
+      'const hook = createHook({',
+      "  init(id, type) { if (type === 'WORKER') aliveWorkers.add(id); },",
+      '  destroy(id) { aliveWorkers.delete(id); },',
+      '}).enable();',
+      'const [dir, stPath, fixturePath, cfgJson] = process.argv.slice(2);',
+      'const cfg = JSON.parse(cfgJson);',
+      "const real = JSON.parse(readFileSync(fixturePath, 'utf8'));",
+      "const m = (await import(pathToFileURL(join(dir, 'index.js')).href)).default;",
+      'const h = {};',
+      'm.register({ on: (e, f) => { h[e] = f; } });',
+      'const sleep = (ms) => new Promise((r) => setTimeout(r, ms));',
+      "const readEvents = () => { try { return readFileSync(cfg.marker, 'utf8').trim().split('\\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };",
+      "const waitUntil = async (fn, label = '', ms = 5000) => { const end = Date.now() + ms; while (Date.now() < end) { if (fn()) return true; await sleep(15); } throw new Error('waitUntil timeout: ' + label + ' alive=' + aliveWorkers.size + ' ev=' + JSON.stringify(readEvents())); };",
+      "const atomicWriteState = (obj) => { const tmp = stPath + '.tmp-' + Math.random().toString(16).slice(2); writeFileSync(tmp, JSON.stringify(obj, null, 2) + '\\n', { mode: 0o600 }); renameSync(tmp, stPath); };",
+      'const ownerTurn = (text, id) => h.before_prompt_build(',
+      '  { prompt: text, messages: [] },',
+      "  { ...real.first_turn.ctx, runId: 'rh-' + id, sessionKey: 'agent:main:rh-' + id, trigger: 'user', inputProvenance: { kind: 'external_user' }, hookInvocation: { assertActive() {} } },",
+      ');',
+      "await waitUntil(() => readEvents().some((e) => e.op === 'warm' && e.tag === 'v1'));",
+      "const sV2 = JSON.parse(readFileSync(stPath, 'utf8'));",
+      'sV2.library_sha256 = cfg.shaV2;',
+      'atomicWriteState(sV2);',
+      "await waitUntil(() => readEvents().some((e) => e.op === 'boot' && e.tag === 'v2'));",
+      "const tStale = await ownerTurn('stale turn during upgrade', '1');",
+      'h.skill_changed();',
+      "await waitUntil(() => readEvents().some((e) => e.op === 'commit_start' && e.tag === 'v1' && e.msg === 'stale turn during upgrade'));",
+      "writeFileSync(cfg.gateV2, 'go\\n');",
+      "await waitUntil(() => readEvents().some((e) => e.op === 'warm' && e.tag === 'v2') && aliveWorkers.size === 1);",
+      "await waitUntil(() => readEvents().some((e) => e.op === 'rebuild' && e.tag === 'v2'));",
+      "const tOnV2 = await ownerTurn('turn on v2', '2');",
+      "const sHang = JSON.parse(readFileSync(stPath, 'utf8'));",
+      'sHang.library_sha256 = cfg.shaHang;',
+      'atomicWriteState(sHang);',
+      "await waitUntil(() => readEvents().filter((e) => e.op === 'warm_hang').length >= 1);",
+      'await waitUntil(() => aliveWorkers.size === 1);',
+      "const tDuringBackoff = await ownerTurn('turn during staging backoff 1', '3');",
+      '// gstack-timing-ok: exercises real 1s -> 2s exponential staging backoff window',
+      'await sleep(1100);',
+      "await ownerTurn('trigger staging attempt 2', '4');",
+      "await waitUntil(() => readEvents().filter((e) => e.op === 'warm_hang').length >= 2);",
+      'await waitUntil(() => aliveWorkers.size === 1);',
+      '// gstack-timing-ok: verifies 2s backoff is not reset to 1s by old-worker turns',
+      'await sleep(1100);',
+      "await ownerTurn('turn inside 2s backoff', '5');",
+      '// gstack-timing-ok: brief settle to observe no premature respawn inside 2s backoff',
+      'await sleep(80);',
+      "const hangsAtMidBackoff = readEvents().filter((e) => e.op === 'warm_hang').length;",
+      '// gstack-timing-ok: waits past the 2s staging backoff window for attempt 3',
+      'await sleep(1100);',
+      "await ownerTurn('trigger staging attempt 3', '6');",
+      "await waitUntil(() => readEvents().filter((e) => e.op === 'warm_hang').length >= 3);",
+      'await waitUntil(() => aliveWorkers.size === 0);',
+      "const tColdSwap = await ownerTurn('cold swap onto hang lib', '7');",
+      "await waitUntil(() => readEvents().some((e) => e.op === 'resolve' && e.tag === 'hang'));",
+      'hook.disable();',
+      'console.log(JSON.stringify({ tStale, tOnV2, tDuringBackoff, hangsAtMidBackoff, tColdSwap }));',
+      'process.exit(0);',
+    ].join('\n'));
+
+    const beforeLogs = existsSync(join(gbrainHome(b), 'skill-index', 'logs')) ? logLines(b).length : 0;
+    const run = Bun.spawnSync([
+      NODE!, script, pluginDir(b), statePath(b),
+      join(import.meta.dir, 'fixtures', 'openclaw-hook-events.json'),
+      JSON.stringify({ shaV2, shaHang, marker, gateV2 }),
+    ], {
+      env: { PATH: b.env.PATH!, HOME: b.home, GBRAIN_TEST_OPENCLAW_SKILL_DEADLINE_MS: '100', GBRAIN_TEST_OPENCLAW_SKILL_REBUILD_DEBOUNCE_MS: '0', GBRAIN_TEST_OPENCLAW_STAGING_TIMEOUT_MS: '150' },
+      stdout: 'pipe', stderr: 'pipe', timeout: 30_000,
+    });
+    expect(run.exitCode, run.stderr.toString()).toBe(0);
+    const out = JSON.parse(run.stdout.toString().trim().split('\n').at(-1)!);
+    const events = readFileSync(marker, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { op: string; tag: string; msg?: string });
+    const rows = logLines(b).slice(beforeLogs);
+
+    expect(out.tStale?.appendContext).toContain('email-triage');
+    expect(events.filter((e) => e.op === 'rebuild' && e.tag === 'v1')).toEqual([]);
+    expect(events.some((e) => e.op === 'rebuild' && e.tag === 'v2')).toBe(true);
+    const idxV2Warm = events.findIndex((e) => e.op === 'warm' && e.tag === 'v2');
+    const idxV1CommitDone = events.findIndex((e) => e.op === 'commit_done' && e.tag === 'v1' && e.msg === 'stale turn during upgrade');
+    expect(idxV2Warm).toBeGreaterThan(-1);
+    expect(idxV1CommitDone).toBeGreaterThan(idxV2Warm);
+    expect(out.tOnV2?.appendContext).toContain('calendar-sync');
+
+    expect(out.tDuringBackoff?.appendContext).toContain('calendar-sync');
+    expect(out.hangsAtMidBackoff).toBe(2);
+    expect(out.tColdSwap?.appendContext).toContain('deploy-service');
+    expect(rows.filter((r) => r.code === 'skill_resolver_worker_stuck').length).toBeGreaterThanOrEqual(3);
+  });
+
+  test('doctor v16 outdated-plugin warning names async worker reload without claiming the legacy 50 ms deadline (GST-5117)', async () => {
+    const b = box();
+    expectExit(await setup(b, ['--skill-loading', 'resolve']), 0);
+    const index = join(pluginDir(b), 'index.js');
+    const current = 'const PLUGIN_VERSION = "' + OPENCLAW_SKILL_PLUGIN_CODE_VERSION + '";';
+    writeFileSync(index, readFileSync(index, 'utf8').replace(current, 'const PLUGIN_VERSION = "' + OPENCLAW_LARGE_CATALOG_PLUGIN_VERSION + '";'));
+    const d = JSON.parse((await runCli(['doctor', '--only', 'skill_resolver', '--json'], { env: b.env })).stdout).checks.find((c: any) => c.name === 'skill_resolver');
+    expect(d).toMatchObject({ status: 'warn', details: { code: 'skill_resolver_plugin_outdated', openclaw: { loader_version: OPENCLAW_LARGE_CATALOG_PLUGIN_VERSION } } });
+    expect(d.message).toContain('pre-warming replacements asynchronously');
+    expect(d.message).not.toContain(`keeps the ${WARM_DEADLINE_MS} ms deadline`);
   });
 });

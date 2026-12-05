@@ -122,6 +122,15 @@ function staleCause(lib, catalog) {
   return 'index_stale';
 }
 
+function stateOwnsWorker() {
+  if (!statePath) return true;
+  try {
+    const st = JSON.parse(readFileSync(statePath, 'utf8'));
+    if (st && typeof st.library_sha256 === 'string' && st.library_sha256 && st.library_sha256 !== sha) return false;
+  } catch { /* fall through */ }
+  return true;
+}
+
 function currentDirsFor(catalog, fallback) {
   if (!statePath) return fallback;
   try {
@@ -136,6 +145,11 @@ function currentDirsFor(catalog, fallback) {
 
 function runQueued(lib) {
   if (building) return;
+  if (!stateOwnsWorker()) {
+    for (const q of queued.values()) if (q.timer) clearTimeout(q.timer);
+    queued.clear();
+    return;
+  }
   const now = Date.now();
   let pick = null;
   for (const [cat, q] of queued) {
@@ -168,7 +182,7 @@ function runQueued(lib) {
 }
 
 function rebuild(lib, catalog, dirs, cause) {
-  if (!catalog || !Array.isArray(dirs) || dirs.length === 0) return;
+  if (!catalog || !Array.isArray(dirs) || dirs.length === 0 || !stateOwnsWorker()) return;
   const why = typeof cause === 'string' && cause ? cause : 'unknown';
   const now = Date.now();
   const immediate = IMMEDIATE_CAUSES.has(why);
@@ -205,7 +219,9 @@ parentPort.on('message', async (m) => {
   if (m.type === 'commit') {
     const p = pending.get(m.id);
     pending.delete(m.id);
-    if (p && loaded.lib) loaded.lib.commitSessionAsync(home, p.key, p.delta).catch(() => {});
+    const ack = () => { try { parentPort.postMessage({ type: 'committed', id: m.id }); } catch { /* closing */ } };
+    if (p && loaded.lib) Promise.resolve().then(() => loaded.lib.commitSessionAsync(home, p.key, p.delta)).catch(() => {}).finally(ack);
+    else ack();
     return;
   }
   if (m.type === 'rebuild') { if (loaded.lib) rebuild(loaded.lib, m.catalog, m.dirs, m.cause || 'unknown'); return; }
@@ -241,7 +257,7 @@ parentPort.on('message', async (m) => {
     const cause = code === 'skill_index_missing' ? 'missing_index'
       : code === 'skill_index_incompatible' ? 'incompatible_index'
       : out.meta && out.meta.index_stale ? staleCause(lib, m.catalog) : null;
-    if (cause) rebuild(lib, m.catalog, m.dirs, cause);
+    if (!m.skipRebuild && cause) rebuild(lib, m.catalog, m.dirs, cause);
   } catch (e) {
     const rankMs = Math.round(Math.max(0, performance.now() - rankStart) * 10) / 10;
     parentPort.postMessage({ id: m.id, code: (e && e.code) || 'skill_resolver_internal', rank_ms: rankMs, cold });
@@ -305,9 +321,11 @@ const BRIEF_LEDGER = join(HOME, 'openclaw-session-briefs.jsonl');
 const STATE_DIR = dirname(STATE_PATH);
 const STATE_BASENAME = basename(STATE_PATH);
 const STATE_WATCH_DEBOUNCE_MS = 15;
-const STAGING_WARM_TIMEOUT_MS = 10_000;
+const STAGING_WARM_TEST_MS = Number(process.env.GBRAIN_TEST_OPENCLAW_STAGING_TIMEOUT_MS) || 0;
+const STAGING_WARM_BASE_MS = 10_000;
+const STAGING_WARM_PER_CATALOG_MS = 2_500;
+const WARM_CATALOG_MAX = 16;
 const RETIRE_GRACE_MS = 5_000;
-const RETIRE_DRAIN_MS = 100;
 const REFRESH_AFTER_MS = Number(process.env.GBRAIN_TEST_OPENCLAW_SKILL_REFRESH_MS) || 300_000;
 const OWNER_CLASSES = new Set(['owner', 'main']);
 const RULE_MAX = 200;
@@ -324,6 +342,11 @@ let stateWatchTimer = null;
 let timeouts = 0;
 let backoffMs = 1000;
 let backoffUntil = 0;
+let stagingBackoffMs = 1000;
+let stagingBackoffUntil = 0;
+let stagingTimeouts = 0;
+let stagingTimeoutFp = '';
+let pendingSkillChanged = false;
 let seq = 0;
 let skewCheckedAt = 0;
 let skewOpenUntil = 0;
@@ -381,6 +404,18 @@ function backoff() {
   backoffMs = Math.min(backoffMs * 2, 60_000);
 }
 
+function stagingBackoff() {
+  stagingBackoffUntil = Date.now() + stagingBackoffMs;
+  stagingBackoffMs = Math.min(stagingBackoffMs * 2, 60_000);
+}
+
+function resetStagingBackoff() {
+  stagingBackoffMs = 1000;
+  stagingBackoffUntil = 0;
+  stagingTimeouts = 0;
+  stagingTimeoutFp = '';
+}
+
 // Only fields baked into the worker thread (today: library_sha256) require a replacement worker.
 // Volatile metadata (gbrain_version, updated_at, refreshed_at, etc.) and per-turn loader fields
 // (mode, pins, rules, top_k, min_match, exclude_ids, skill_dirs, etc.) keep the warm worker alive.
@@ -391,7 +426,6 @@ function workerFingerprint(s) {
 function clearSlotTimers(slot) {
   if (slot.stagingTimer) { clearTimeout(slot.stagingTimer); slot.stagingTimer = null; }
   if (slot.retireTimer) { clearTimeout(slot.retireTimer); slot.retireTimer = null; }
-  if (slot.drainTimer) { clearTimeout(slot.drainTimer); slot.drainTimer = null; }
 }
 
 function terminateSlot(slot) {
@@ -403,13 +437,13 @@ function terminateSlot(slot) {
   if (stagingSlot === slot) stagingSlot = null;
   for (const [, done] of slot.waiters) done(null);
   slot.waiters.clear();
+  slot.pendingCommits.clear();
   slot.w.terminate().catch(() => {});
 }
 
-function scheduleDrainTerminate(slot) {
-  if (!slot || slot.terminated || !slot.retiring || slot.waiters.size > 0 || slot.drainTimer) return;
-  slot.drainTimer = setTimeout(() => { slot.drainTimer = null; terminateSlot(slot); }, RETIRE_DRAIN_MS);
-  if (slot.drainTimer.unref) slot.drainTimer.unref();
+function maybeFinishRetire(slot) {
+  if (!slot || slot.terminated || !slot.retiring) return;
+  if (slot.waiters.size === 0 && slot.pendingCommits.size === 0) terminateSlot(slot);
 }
 
 function retireSlot(slot) {
@@ -417,11 +451,7 @@ function retireSlot(slot) {
   if (slot.stagingTimer) { clearTimeout(slot.stagingTimer); slot.stagingTimer = null; }
   slot.retiring = true;
   retiredSlots.add(slot);
-  if (slot.waiters.size === 0) {
-    if (slot.lastCommitAt && Date.now() - slot.lastCommitAt < RETIRE_DRAIN_MS) scheduleDrainTerminate(slot);
-    else terminateSlot(slot);
-    return;
-  }
+  if (slot.waiters.size === 0 && slot.pendingCommits.size === 0) { terminateSlot(slot); return; }
   if (!slot.retireTimer) {
     slot.retireTimer = setTimeout(() => { slot.retireTimer = null; terminateSlot(slot); }, RETIRE_GRACE_MS);
     if (slot.retireTimer.unref) slot.retireTimer.unref();
@@ -481,13 +511,12 @@ function spawnSlot(s, fp, warmCatalogs, isStaging) {
     sha: s.library_sha256,
     fp,
     waiters: new Map(),
+    pendingCommits: new Set(),
     warmed: false,
     warmedCatalogs: new Set(catalogs),
     retiring: false,
-    lastCommitAt: 0,
     stagingTimer: null,
     retireTimer: null,
-    drainTimer: null,
     terminated: false,
   };
   w.on('message', (m) => {
@@ -500,6 +529,11 @@ function spawnSlot(s, fp, warmCatalogs, isStaging) {
       }
       return;
     }
+    if (m && m.type === 'committed') {
+      slot.pendingCommits.delete(m.id);
+      maybeFinishRetire(slot);
+      return;
+    }
     if (m && m.type === 'rebuilt') {
       const cause = typeof m.cause === 'string' && m.cause ? m.cause : 'unknown';
       log({ outcome: 'rebuilt', catalog: m.catalog, rebuild_cause: cause, ...(m.coalesced > 0 ? { coalesced: m.coalesced } : {}), ...(Array.isArray(m.causes) && m.causes.length > 1 ? { rebuild_causes: m.causes } : {}), code: m.code || null });
@@ -510,34 +544,46 @@ function spawnSlot(s, fp, warmCatalogs, isStaging) {
     if (done) {
       slot.waiters.delete(m.id);
       done(m);
-      if (slot.retiring && slot.waiters.size === 0) scheduleDrainTerminate(slot);
+      if (slot.retiring && slot.waiters.size === 0 && slot.pendingCommits.size === 0) {
+        const t = setImmediate(() => maybeFinishRetire(slot));
+        if (t.unref) t.unref();
+      }
     } else if (m && m.id !== undefined && !slot.terminated) {
       try { w.postMessage({ type: 'discard', id: m.id }); } catch { /* best effort */ }
     }
   });
   w.on('error', (e) => {
     if (slot.terminated) return;
-    if (workerSlot === slot || stagingSlot === slot) {
+    const isPrimary = workerSlot === slot;
+    const isStg = stagingSlot === slot;
+    if (isPrimary || isStg) {
       log({ outcome: 'error', code: 'skill_resolver_worker_crash', detail: String((e && e.message) || e).slice(0, 300) });
       terminateSlot(slot);
-      backoff();
+      if (isPrimary) backoff();
+      else stagingBackoff();
       return;
     }
     terminateSlot(slot);
   });
   w.on('exit', () => {
     if (slot.terminated) return;
-    const shouldBackoff = workerSlot === slot || stagingSlot === slot;
+    const isPrimary = workerSlot === slot;
+    const isStg = stagingSlot === slot;
     terminateSlot(slot);
-    if (shouldBackoff) backoff();
+    if (isPrimary) backoff();
+    else if (isStg) stagingBackoff();
   });
   if (isStaging) {
+    const stagingTimeoutMs = STAGING_WARM_TEST_MS || (STAGING_WARM_BASE_MS + Math.min(catalogs.length, WARM_CATALOG_MAX) * STAGING_WARM_PER_CATALOG_MS);
     slot.stagingTimer = setTimeout(() => {
       if (stagingSlot !== slot || slot.terminated) return;
-      log({ outcome: 'error', code: 'skill_resolver_worker_crash', detail: 'replacement worker warm-up timed out' });
+      log({ outcome: 'error', code: 'skill_resolver_worker_stuck', detail: 'replacement worker warm-up timed out' });
       terminateSlot(slot);
-      backoff();
-    }, STAGING_WARM_TIMEOUT_MS);
+      stagingTimeouts = (stagingTimeoutFp === slot.fp ? stagingTimeouts : 0) + 1;
+      stagingTimeoutFp = slot.fp;
+      if (stagingTimeouts >= STUCK_AFTER) { resetStagingBackoff(); dropWorker(); }
+      else stagingBackoff();
+    }, stagingTimeoutMs);
     if (slot.stagingTimer.unref) slot.stagingTimer.unref();
   }
   w.postMessage(catalogs.length ? { type: 'warm', catalogs } : { type: 'warm' });
@@ -555,6 +601,7 @@ function onStagingWarm(slot, m) {
     if (!cur || workerFingerprint(cur) === slot.fp) {
       dropWorker();
       backoff();
+      stagingBackoff();
     } else if (workerSlot && workerFingerprint(cur) !== workerSlot.fp) {
       startStagingWorker(cur, workerFingerprint(cur));
     }
@@ -574,14 +621,17 @@ function onStagingWarm(slot, m) {
   timeouts = 0;
   backoffMs = 1000;
   backoffUntil = 0;
+  resetStagingBackoff();
   resolvedInWorker.clear();
   warmNewCatalogs(slot, cur);
   if (prev && prev !== slot) retireSlot(prev);
+  if (pendingSkillChanged) { pendingSkillChanged = false; onSkillChanged(); }
 }
 
 function startStagingWorker(s, fp) {
   if (stagingSlot && !stagingSlot.terminated && stagingSlot.fp === fp) return stagingSlot;
-  if (Date.now() < backoffUntil) return null;
+  if (stagingTimeoutFp && stagingTimeoutFp !== fp) resetStagingBackoff();
+  if (Date.now() < stagingBackoffUntil) return null;
   if (stagingSlot) dropStagingWorker();
   const slot = spawnSlot(s, fp, true, true);
   if (slot) stagingSlot = slot;
@@ -595,6 +645,7 @@ function reconcileWorker(s) {
   if (workerSlot && !workerSlot.terminated) {
     if (workerSlot.fp === fp) {
       if (stagingSlot) dropStagingWorker();
+      resetStagingBackoff();
       warmNewCatalogs(workerSlot, s);
       return;
     }
@@ -609,6 +660,7 @@ function ensureWorker(s, bootWarm = false) {
   if (workerSlot && !workerSlot.terminated) {
     if (workerSlot.fp === fp) {
       if (stagingSlot) dropStagingWorker();
+      resetStagingBackoff();
       warmNewCatalogs(workerSlot, s);
       return workerSlot;
     }
@@ -621,6 +673,7 @@ function ensureWorker(s, bootWarm = false) {
     if (slot.stagingTimer) { clearTimeout(slot.stagingTimer); slot.stagingTimer = null; }
     stagingSlot = null;
     workerSlot = slot;
+    resetStagingBackoff();
     return slot;
   }
   if (stagingSlot) dropStagingWorker();
@@ -640,7 +693,7 @@ function watchState() {
         try {
           const s = readState();
           if (s) reconcileWorker(s);
-          else if (!existsSync(STATE_PATH)) { dropStagingWorker(); dropWorker(); }
+          else if (!existsSync(STATE_PATH)) dropStagingWorker();
         } catch { /* best effort */ }
       }, STATE_WATCH_DEBOUNCE_MS);
       if (stateWatchTimer.unref) stateWatchTimer.unref();
@@ -885,14 +938,14 @@ function ask(slot, msg, ms) {
   return new Promise((resolve) => {
     const t = setTimeout(() => {
       slot.waiters.delete(id);
-      if (slot.retiring && slot.waiters.size === 0) scheduleDrainTerminate(slot);
+      maybeFinishRetire(slot);
       resolve({ id, late: true });
     }, ms);
     slot.waiters.set(id, (m) => { clearTimeout(t); resolve(m ? { ...m, id } : { id, late: true }); });
     try { slot.w.postMessage({ ...msg, id }); } catch {
       clearTimeout(t);
       slot.waiters.delete(id);
-      if (slot.retiring && slot.waiters.size === 0) scheduleDrainTerminate(slot);
+      maybeFinishRetire(slot);
       resolve({ id, late: true });
     }
   });
@@ -1125,7 +1178,9 @@ async function resolveTurn(event, ctx, opts) {
   const routerCfg = opts.selfTest ? ROUTER_OFF : readConfigRouter();
   const deadline = deadlineOf(a, routerCfg);
   const askStart = performance.now();
+  const staleSlot = slot.fp !== workerFingerprint(s);
   const reply = await ask(slot, { type: 'resolve', input, catalog: a.catalog, deadlineMs: deadline - 5, floor: a.min_match || null, dirs: a.skill_dirs || [], readRoot: readRootOf(a),
+    ...(staleSlot ? { skipRebuild: true } : {}),
     ...(routerCfg.on ? { router: true, routerEnv: pickerEnvFor(routerCfg) } : {}),
     audience: tier === 'owner' || groupOwner ? 'owner' : 'others', hidden: [...(Array.isArray(a.exclude_ids) ? a.exclude_ids : []), ...(tier !== 'owner' && !groupOwner && Array.isArray(a.owner_skill_ids) ? [...a.owner_skill_ids, ...Object.keys(a.skill_files || {}).filter((id) => a.owner_skill_ids.some((n) => id.endsWith(':' + n)))] : [])] }, deadline);
   const askMs = Math.max(0, performance.now() - askStart);
@@ -1154,7 +1209,7 @@ async function resolveTurn(event, ctx, opts) {
   const active = isActive(ctx);
   if (!slot.terminated) {
     try {
-      if (active && !opts.selfTest && !automated) { slot.lastCommitAt = Date.now(); slot.w.postMessage({ type: 'commit', id: reply.id }); }
+      if (active && !opts.selfTest && !automated) { slot.w.postMessage({ type: 'commit', id: reply.id }); slot.pendingCommits.add(reply.id); }
       else slot.w.postMessage({ type: 'discard', id: reply.id });
     } catch { /* retiring worker closed */ }
   }
@@ -1237,6 +1292,7 @@ function onSkillChanged() {
     if (!s) return;
     const slot = ensureWorker(s);
     if (!slot) return;
+    if (slot.fp !== workerFingerprint(s)) { pendingSkillChanged = true; return; }
     for (const a of Object.values(s.agents)) if (a && a.mode !== 'off' && a.catalog) slot.w.postMessage({ type: 'rebuild', catalog: a.catalog, dirs: a.skill_dirs || [], cause: 'skill_changed_hook' });
   } catch { /* best effort */ }
 }
