@@ -3,7 +3,7 @@ import { capabilitiesForEngineKind, type EngineCapabilities } from './engine-cap
 import { writerStamp } from './persistence/writer-versions.ts';
 import { assertReservedConfigWrite, BULK_CONFIG_EXCLUDED_WHERE, noteRequestConfigWrite, requestConfigRows, requestConfigValue } from './config-snapshot.ts';
 import { replaceDerivedLinks, replaceDerivedLinksBatch, type DerivedLinkBatchItem, type DerivedLinkOrigin, type DerivedLinkReplacementOptions } from './derived-links.ts';
-import { trackPgliteDatabase, PgliteClosingError, notifyPgliteOpened, snapshotPglitePreOpenLocks, pgliteReconnectState } from './pglite-lifecycle.ts';
+import { trackPgliteDatabase, PgliteClosingError, notifyPgliteOpened, snapshotPglitePreOpenLocks, pgliteReconnectState, runPgliteReconnectRetainingLock } from './pglite-lifecycle.ts';
 import { mutatePageTag } from './page-state/tags.ts';
 import type { PageKey, PageSnapshot, PageSnapshotOptions, PageWriteOptions } from './page-state/types.ts';
 import type { GetVersionsOpts, PageVersionRows } from './page-state/version-types.ts';
@@ -1152,9 +1152,10 @@ export class PGLiteEngine implements BrainEngine {
     if (this._disconnectCall) return this._disconnectCall;
     if (this._closePoison) throw this._closePoison;
     const rState = pgliteReconnectState(this); rState.disconnectSeq++; this._disconnectRequested = true;
-    if (rState.reconnectWork) { try { await rState.reconnectWork; } catch { /* failed reconnect already cleans its lock */ } }
-    if (this._connectPromise) { try { await this._connectPromise; } catch { /* failed open already cleans its lock */ } }
-    if (this._disconnectCall) return this._disconnectCall;
+    if (rState.reconnectWork) { try { await rState.reconnectWork; } catch { /* failed reconnect already retains or releases its lock */ } }
+    if (this._closePoison) throw this._closePoison; if (this._closingWork) throw new PgliteClosingError();
+    if (rState.pendingRelease) { try { await rState.pendingRelease; } catch { /* best-effort lock cleanup */ } }
+    if (this._connectPromise) { try { await this._connectPromise; } catch { /* failed open already cleans its lock */ } if (this._disconnectCall) return this._disconnectCall; }
     if (!this._db && !this._lock) { this._disconnectRequested = false; return; }
     const work = this._closeInternal();
     this._closingWork = work;
@@ -1238,10 +1239,9 @@ export class PGLiteEngine implements BrainEngine {
   async reconnect(_ctx?: { error?: unknown }): Promise<void> {
     if (!this._savedConfig?.database_path) return; // never connected or in-memory — preserve state
     const config = this._savedConfig, rState = pgliteReconnectState(this);
-    if (!this._db || !this._lock?.acquired || this._disconnectCall || this._closingWork || this._connectPromise || rState.reconnectWork) { await this.disconnect(); await this.connect(config); return; }
-    const work = (async () => { const seq = rState.disconnectSeq, lock = await this.closeRetainingLock(); if (rState.disconnectSeq !== seq || this._closePoison) { if (!this._closePoison) await releaseLock(lock); return; } try { await this.connectWithHeldLock(config, lock); } catch (error) { if (!this._closePoison) await releaseLock(lock); throw error; } })();
-    rState.reconnectWork = work;
-    try { await work; } finally { if (rState.reconnectWork === work) rState.reconnectWork = null; }
+    if (rState.reconnectWork) return rState.reconnectWork;
+    if (!this._db || !this._lock?.acquired || this._disconnectCall || this._closingWork || this._connectPromise) { await this.disconnect(); await this.connect(config); return; }
+    return runPgliteReconnectRetainingLock(this, { closeRetainingLock: () => this.closeRetainingLock(), connectWithHeldLock: lock => this.connectWithHeldLock(config, lock), releaseLock, isPoisoned: () => this._closePoison !== null, timeoutMs: pgliteCloseTimeoutMs(), onTimeout: () => warnOncePerProcess('pglite-close-timeout', `[pglite] close exceeded ${pgliteCloseTimeoutMs()}ms; the kernel lock remains held. Await shutdown or terminate this process before reopening the datastore.`) });
   }
 
   async initSchema(opts: { embedding?: { dimensions: number; model: string } } = {}): Promise<void> {

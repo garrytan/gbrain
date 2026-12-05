@@ -23,6 +23,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { PgliteClosingError } from '../src/core/pglite-lifecycle.ts';
 import { inspectLock, tryAcquireDbLock } from '../src/core/db-lock.ts';
 import { acquireLock, inspectLockHolder, LiveServeLockError, peekLock, releaseLock } from '../src/core/pglite-lock.ts';
 import { probeLivePgliteHolder } from '../src/core/bootstrap/uninstall.ts';
@@ -291,5 +292,93 @@ describe('GST-5088 Bug 2: post-SIGKILL stale lock recovery on persistent PGLite'
     } finally {
       await engine.disconnect();
     }
+  }, 120_000);
+
+  test('persistent PGLite reconnect handles concurrency, close timeout, re-entrant stops, and close failure without leaking ownership', async () => {
+    const root = makeRoot('gbrain-reconnect-edge-');
+
+    // A. Two concurrent reconnect() calls share one retained-lock cycle and both resolve with a usable DB.
+    const concDir = join(root, 'conc.pglite');
+    const concEngine = new PGLiteEngine();
+    await concEngine.connect({ engine: 'pglite', database_path: concDir });
+    await concEngine.initSchema();
+    try {
+      const a = concEngine.reconnect().then(() => concEngine.executeRaw<{ n: number }>('SELECT 1 AS n'));
+      const b = concEngine.reconnect().then(() => concEngine.executeRaw<{ n: number }>('SELECT 2 AS n'));
+      const [ra, rb] = await Promise.all([a, b]);
+      expect(ra[0]?.n).toBe(1);
+      expect(rb[0]?.n).toBe(2);
+    } finally {
+      await concEngine.disconnect();
+    }
+
+    // B. A stalled retained close or re-entrant before-disconnect stop rejects at GBRAIN_PGLITE_CLOSE_TIMEOUT_MS
+    //    while keeping the kernel lock held until the underlying close settles, and never reopens after timeout.
+    const prevTimeout = process.env.GBRAIN_PGLITE_CLOSE_TIMEOUT_MS;
+    process.env.GBRAIN_PGLITE_CLOSE_TIMEOUT_MS = '1000';
+    try {
+      const stallDir = join(root, 'stall.pglite');
+      const stallEngine = new PGLiteEngine();
+      await stallEngine.connect({ engine: 'pglite', database_path: stallDir });
+      await stallEngine.initSchema();
+      let releaseGate!: () => void;
+      const gate = new Promise<void>(r => { releaseGate = r; });
+      const unreg = stallEngine.registerBeforeDisconnect(() => gate);
+      try {
+        await expect(stallEngine.reconnect()).rejects.toBeInstanceOf(PgliteClosingError);
+        // Kernel lock stays held while the stalled close is still pending, and a competing disconnect does not hang.
+        expect(inspectLockHolder(stallDir).held).toBe(true);
+        await expect(stallEngine.disconnect()).rejects.toBeInstanceOf(PgliteClosingError);
+      } finally {
+        unreg();
+        releaseGate();
+      }
+      // Once the underlying close finishes, ownership is released and reconnect does not reopen behind the caller's back.
+      const releaseDeadline = performance.now() + 5_000;
+      while (inspectLockHolder(stallDir).held && performance.now() < releaseDeadline) await delay(20);
+      expect(inspectLockHolder(stallDir).held).toBe(false);
+
+      // Re-entrant stop barrier awaiting the work that called reconnect() must reject at deadline instead of deadlocking.
+      const reentDir = join(root, 'reentrant.pglite');
+      const reentEngine = new PGLiteEngine();
+      await reentEngine.connect({ engine: 'pglite', database_path: reentDir });
+      await reentEngine.initSchema();
+      let work!: Promise<void>;
+      const unregReent = reentEngine.registerBeforeDisconnect(async () => { await Promise.resolve(); await work.catch(() => {}); });
+      try {
+        work = reentEngine.reconnect();
+        await expect(Promise.race([work, delay(2_500).then(() => 'hung')])).rejects.toBeInstanceOf(PgliteClosingError);
+      } finally {
+        unregReent();
+      }
+      const reentDeadline = performance.now() + 5_000;
+      while (inspectLockHolder(reentDir).held && performance.now() < reentDeadline) await delay(20);
+      expect(inspectLockHolder(reentDir).held).toBe(false);
+    } finally {
+      if (prevTimeout === undefined) delete process.env.GBRAIN_PGLITE_CLOSE_TIMEOUT_MS;
+      else process.env.GBRAIN_PGLITE_CLOSE_TIMEOUT_MS = prevTimeout;
+    }
+
+    // C. A disconnect racing a failed native close during reconnect propagates _closePoison and retains the kernel lock.
+    const failDir = join(root, 'fail-close.pglite');
+    const failEngine = new PGLiteEngine();
+    await failEngine.connect({ engine: 'pglite', database_path: failDir });
+    await failEngine.initSchema();
+    const rawDb = (failEngine as unknown as { _db: { close: () => Promise<void> } })._db;
+    const origClose = rawDb.close.bind(rawDb);
+    const heldLock = (failEngine as unknown as { _lock: { acquired: boolean } })._lock;
+    let triggerFail!: () => void;
+    const failGate = new Promise<void>(r => { triggerFail = r; });
+    rawDb.close = async () => { await failGate; throw new Error('simulated native close failure'); };
+    const both = Promise.allSettled([failEngine.reconnect(), failEngine.disconnect()]);
+    await delay(20);
+    triggerFail();
+    const settled = await both;
+    expect(settled.map(r => r.status)).toEqual(['rejected', 'rejected']);
+    expect(heldLock.acquired).toBe(true);
+    expect(inspectLockHolder(failDir).held).toBe(true);
+    // Test cleanup: close raw handle and release lock so the temp dir can be removed cleanly.
+    try { await origClose(); } catch {}
+    await releaseLock(heldLock as Parameters<typeof releaseLock>[0]);
   }, 120_000);
 });

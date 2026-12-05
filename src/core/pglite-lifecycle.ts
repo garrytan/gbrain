@@ -95,11 +95,75 @@ interface PreOpenLockHost {
   readCycleLocks?: (filter: { by: 'all' }) => Promise<Array<{ id: string; acquisition_token: string | null }>>;
 }
 
-const reconnectStates = new WeakMap<object, { disconnectSeq: number; reconnectWork: Promise<void> | null }>();
-export function pgliteReconnectState(engine: object): { disconnectSeq: number; reconnectWork: Promise<void> | null } {
+export interface PgliteReconnectState {
+  disconnectSeq: number;
+  reconnectWork: Promise<void> | null;
+  pendingRelease: Promise<void> | null;
+}
+
+const reconnectStates = new WeakMap<object, PgliteReconnectState>();
+export function pgliteReconnectState(engine: object): PgliteReconnectState {
   let state = reconnectStates.get(engine);
-  if (!state) { state = { disconnectSeq: 0, reconnectWork: null }; reconnectStates.set(engine, state); }
+  if (!state) { state = { disconnectSeq: 0, reconnectWork: null, pendingRelease: null }; reconnectStates.set(engine, state); }
   return state;
+}
+
+export async function runPgliteReconnectRetainingLock<TLock>(
+  engine: object,
+  ops: {
+    closeRetainingLock: () => Promise<TLock>;
+    connectWithHeldLock: (lock: TLock) => Promise<void>;
+    releaseLock: (lock: TLock) => Promise<void>;
+    isPoisoned: () => boolean;
+    timeoutMs: number;
+    onTimeout: () => void;
+  },
+): Promise<void> {
+  const state = pgliteReconnectState(engine);
+  if (state.reconnectWork) return state.reconnectWork;
+  const seq = state.disconnectSeq;
+  const work = (async () => {
+    const closePromise = ops.closeRetainingLock();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let timedOut = false;
+    let lock: TLock;
+    try {
+      lock = await Promise.race([
+        closePromise,
+        new Promise<never>((_, reject) => {
+          timer = setTimeout(() => {
+            timedOut = true;
+            ops.onTimeout();
+            reject(new PgliteClosingError());
+          }, ops.timeoutMs);
+        }),
+      ]);
+    } catch (error) {
+      if (timedOut) {
+        const cleanup = closePromise.then(
+          async (settledLock) => { if (!ops.isPoisoned()) await ops.releaseLock(settledLock); },
+          () => { /* failed close already poisoned the engine and retained ownership */ },
+        ).finally(() => { if (state.pendingRelease === cleanup) state.pendingRelease = null; });
+        state.pendingRelease = cleanup;
+      }
+      throw error;
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+    if (state.disconnectSeq !== seq || ops.isPoisoned()) {
+      if (!ops.isPoisoned()) await ops.releaseLock(lock);
+      return;
+    }
+    try {
+      await ops.connectWithHeldLock(lock);
+    } catch (error) {
+      if (!ops.isPoisoned()) await ops.releaseLock(lock);
+      throw error;
+    }
+  })();
+  state.reconnectWork = work;
+  try { await work; }
+  finally { if (state.reconnectWork === work) state.reconnectWork = null; }
 }
 
 const activeProcessLockTokens = new Set<string>();
