@@ -23,8 +23,9 @@ import {
   type ResolveResult, type TurnInput,
 } from '../src/core/skills/resolver/index.ts';
 import { catalogFile } from '../src/core/skills/resolver/paths.ts';
-import { __setPickerTransportForTests } from '../src/core/skills/resolver/router-http.ts';
-import { GC_INTERVAL_MS, SESSION_TTL_MS, sessionGcSettled } from '../src/core/skills/resolver/session.ts';
+import { __setPickerTransportForTests, sessionGcSettled } from '@gskills/core/testing';
+const GC_INTERVAL_MS = 10 * 60 * 1000;
+const SESSION_TTL_MS = 7 * 24 * 3600 * 1000;
 
 const scratch: string[] = [];
 afterEach(() => { __setPickerTransportForTests(null); });

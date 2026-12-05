@@ -21,7 +21,7 @@ import { writeFileDurable } from './resolver/fsutil.ts';
 import { parseSkillDoc } from './resolver/frontmatter.ts';
 import { parsePins } from './resolver/pinned-block.ts';
 import { resolverHome } from './resolver/paths.ts';
-import { readSurfaced } from './surfaced.ts';
+import { dormancyRecorder, readSurfaced } from './surfaced.ts';
 
 export const RETIRE_IDLE_DAYS = 30;
 export const CANDIDATE_KINDS = ['repeat_task', 'repasted_context', 'correction', 'cue', 'retire', 'evolve'] as const;
@@ -103,6 +103,7 @@ export function listCandidates(skillsDir: string, env: NodeJS.ProcessEnv, now = 
   const home = resolverHome(env);
   const lane = laneConfig(home, harness, env);
   const rec = readSurfaced(home);
+  const dormancy = dormancyRecorder.readSync(home);
   const watched = harness ? rec?.harnesses[harness] : undefined;
   const STALE_DAYS = 7;
   const dismissed = readDismissed(env);
@@ -123,11 +124,13 @@ export function listCandidates(skillsDir: string, env: NodeJS.ProcessEnv, now = 
     const pinned = lane.pinned;
     for (const s of liveSkills(skillsDir)) {
       if (!s.observable || s.names.some(n => pinned.has(n))) { unobservable++; continue; }
-      const last = s.names.map(n => rec.skills[n]?.last).filter((d): d is string => !!d).sort().at(-1) ?? null;
-      if (Math.max(Date.parse(last ?? watched.since), Date.parse(watched.since), s.changed.getTime()) > cutoff) continue;
-      const id = createHash('sha256').update('retire\0' + s.dir + '\0' + (last ?? 'never')).digest('hex').slice(0, 16);
+      const lastSurfaced = s.names.map(n => dormancy?.skills[n]?.surfaced_last ?? rec.skills[n]?.last).filter((d): d is string => !!d).sort().at(-1) ?? null;
+      const lastActivated = s.names.map(n => dormancy?.skills[n]?.activated_last).filter((d): d is string => !!d).sort().at(-1) ?? null;
+      const lastActive = [lastSurfaced, lastActivated].filter((d): d is string => !!d).sort().at(-1) ?? null;
+      if (Math.max(Date.parse(lastActive ?? watched.since), Date.parse(watched.since), s.changed.getTime()) > cutoff) continue;
+      const id = createHash('sha256').update('retire\0' + s.dir + '\0' + (lastSurfaced ?? 'never')).digest('hex').slice(0, 16);
       if (dismissed[id]) { hidden++; continue; }
-      candidates.push({ id, kind: 'retire', skill: s.name, dir: s.dir, count: 0, window: RETIRE_IDLE_DAYS + 'd', last_surfaced: last, evidence: [], suggested_name: s.name, command: ['gbrain', 'skills', 'retire', s.name, '--skills-dir', skillsDir, '--harness', harness] });
+      candidates.push({ id, kind: 'retire', skill: s.name, dir: s.dir, count: 0, window: RETIRE_IDLE_DAYS + 'd', last_surfaced: lastSurfaced, evidence: [], suggested_name: s.name, command: ['gbrain', 'skills', 'retire', s.name, '--skills-dir', skillsDir, '--harness', harness] });
     }
   }
   const kinds: KindStatus[] = CANDIDATE_KINDS.map(k => k === 'retire' ? retire : { kind: k, status: 'not_checked', reason: 'not_in_this_release' });

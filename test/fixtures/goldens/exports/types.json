@@ -10726,10 +10726,12 @@
         "members": [
           "block: { token_cap: number; tokenizer: string; }",
           "build: { args: string[]; rebuild_argv: string[] | null; ms: number; built_at: string; generation: number; }",
+          "bundled_content_hash?: string | undefined",
           "catalog: { name: string; catalog_hash: string; source: { kind: \"dir\" | \"bundled\" | \"json\" | \"claude_plugins\"; dirs?: string[]; stdin?: boolean; file?: string; snapshot?: \"source.json\"; bundled_skills?: number; claude_dir?: string; }; fingerprint_sha256: string | null; skill_count: number; skipped: SkippedSkill[]; scope: \"user\" | \"project\"; hints: \"shown\" | \"names_only\"; harness: string | null; routing: { file: string; rows: number; unmatched: number; stat: [string, number, number]; } | null; audiences?: 1; declared_jobs?: number; }",
           "gbrain_commit: string | null",
           "gbrain_version: string",
           "index: { file: \"index.bin\"; index_hash: string; size: number; n_terms: number; n_postings: number; truncated_skills: number; }",
+          "picker_prompt_version?: number | undefined",
           "ranker: { id: string; version: number; variant: Variant; params: (typeof VARIANT_PARAMS)[Variant]; calibration_split_sha256: string; tokenizer: string; k: number; hint_chars: number; trigger_share: number; }",
           "schema_version: 1",
           "vectors: VectorsReceipt | VectorsSkip"
@@ -10748,7 +10750,7 @@
         "kind": "type",
         "name": "CatalogHandleOptions",
         "signature": [
-          "{ home?: string | undefined; failOpen?: boolean | undefined; deadlineMs?: number | undefined; sessionTokenBudget?: number | undefined; loadHint?: string | undefined; readRoot?: string | undefined; audience?: \"owner\" | \"others\" | undefined; hidden?: readonly string[] | undefined; namesOnly?: boolean | undefined; explainTarget?: string | undefined; router?: boolean | \"openclaw\" | undefined; offline?: boolean | undefined; env?: NodeJS.ProcessEnv | undefined; now?: (() => number) | undefined; }"
+          "Omit<CatalogHandleOptions, \"runtime\" | \"adapters\"> & { home?: string; }"
         ]
       },
       {
@@ -10845,25 +10847,11 @@
         ]
       },
       {
-        "kind": "interface",
-        "members": [
-          "audience?: \"owner\" | \"others\" | undefined",
-          "catalogs?: string[] | undefined",
-          "deadlineMs?: number | undefined",
-          "env?: NodeJS.ProcessEnv | undefined",
-          "explainTarget?: string | undefined",
-          "failOpen?: boolean | undefined",
-          "hidden?: readonly string[] | undefined",
-          "home?: string | undefined",
-          "loadHint?: string | undefined",
-          "namesOnly?: boolean | undefined",
-          "now?: (() => number) | undefined",
-          "offline?: boolean | undefined",
-          "readRoot?: string | undefined",
-          "router?: boolean | \"openclaw\" | undefined",
-          "sessionTokenBudget?: number | undefined"
-        ],
-        "name": "ResolveOptions"
+        "kind": "type",
+        "name": "ResolveOptions",
+        "signature": [
+          "Omit<ResolveOptions, \"runtime\" | \"adapters\"> & { home?: string; }"
+        ]
       },
       {
         "kind": "interface",
@@ -10933,6 +10921,7 @@
         "kind": "interface",
         "members": [
           "history?: number | undefined",
+          "picker_cache?: CacheReceipt | undefined",
           "reset: boolean",
           "resuggested: string[]",
           "suggested: string[]",
@@ -11040,6 +11029,13 @@
         ]
       },
       {
+        "kind": "variable",
+        "name": "noteActivated",
+        "signature": [
+          "(home: string, id: string, harness: string, now?: Date) => Promise<boolean>"
+        ]
+      },
+      {
         "kind": "function",
         "name": "openCatalog",
         "signature": [
@@ -11050,7 +11046,7 @@
         "kind": "function",
         "name": "readDeclaredJobs",
         "signature": [
-          "(opts?: { home?: string; env?: NodeJS.ProcessEnv; catalogs?: string[]; audience?: \"owner\" | \"others\"; }) => { jobs: DeclaredJob[]; errors: string[]; }"
+          "(opts?: { home?: string; catalogs?: string[]; audience?: \"owner\" | \"others\"; env?: NodeJS.ProcessEnv; }) => { jobs: DeclaredJob[]; errors: string[]; }"
         ]
       },
       {

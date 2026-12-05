@@ -3602,4 +3602,51 @@ process.exit(0);
     expect(d.message).toContain('pre-warming replacements asynchronously');
     expect(d.message).not.toContain(`keeps the ${WARM_DEADLINE_MS} ms deadline`);
   });
+
+  test('activation observer writes skill-activated.json for known skill reads only and STALE_CAUSE_MAP maps @gskills/core reasons (GST-5215)', async () => {
+    const b = box();
+    expectExit(await setup(b, ['--skill-loading', 'resolve']), 0);
+    // Verify STALE_CAUSE_MAP in generated worker.js carries the three @gskills/core reasons
+    const workerSrc = readFileSync(join(pluginDir(b), 'worker.js'), 'utf8');
+    expect(workerSrc).toContain("bundled_content_changed: 'bundled_content_changed'");
+    expect(workerSrc).toContain("picker_prompt_changed: 'picker_prompt_changed'");
+    expect(workerSrc).toContain("tokenizer_changed: 'tokenizer_changed'");
+
+    const state = JSON.parse(readFileSync(statePath(b), 'utf8')) as { agents: { main: { skill_files: Record<string, string> } } };
+    const skillEntries = Object.entries(state.agents.main.skill_files);
+    expect(skillEntries.length).toBeGreaterThanOrEqual(2);
+    const [knownName1] = skillEntries[0]!;
+    const [knownName2, knownPath2] = skillEntries[1]!;
+    const knownName3 = skillEntries[2]?.[0];
+
+    drive(b, [
+      // Known skill read via skills_read -> recorded
+      ['read', { name: knownName1 }],
+      // Second known skill read via fs read(path) -> recorded
+      ['tool', { event: { toolName: 'read', params: { path: knownPath2 } } }],
+      // Errored call on a REAL known skill (if 3rd exists) or unknown -> ignored
+      ['tool', { event: { toolName: 'skills_read', params: { name: knownName3 ?? 'errored-skill' }, error: 'ENOENT' } }],
+      // Unknown skill / unrelated file -> ignored
+      ['read', { name: 'nonexistent-skill-xyz' }],
+      ['tool', { event: { toolName: 'read', params: { path: '/tmp/unrelated-readme.md' } } }],
+      ['sleep', { ms: 400 }],
+    ]);
+
+    const actFile = join(gbrainHome(b), 'skill-activated.json');
+    expect(existsSync(actFile)).toBe(true);
+    const act = JSON.parse(readFileSync(actFile, 'utf8')) as {
+      skill_activated: number;
+      since: string;
+      harnesses: Record<string, { since: string; last: string; observable: boolean }>;
+      skills: Record<string, { last: string; days: number }>;
+    };
+    expect(act.skill_activated).toBe(1);
+    expect(act.harnesses.openclaw).toMatchObject({ observable: true });
+    expect(act.harnesses.openclaw!.last).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(act.skills[knownName1]).toMatchObject({ days: 1 });
+    expect(act.skills[knownName2]).toMatchObject({ days: 1 });
+    if (knownName3) expect(act.skills[knownName3]).toBeUndefined();
+    expect(act.skills['errored-skill']).toBeUndefined();
+    expect(act.skills['nonexistent-skill-xyz']).toBeUndefined();
+  });
 });

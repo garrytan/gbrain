@@ -39,9 +39,13 @@ import { runCli } from './helpers/cli-spawn.ts';
 import { CLAUDE_PLUGINS_CATALOG, HERMES_HOOK_FIELDS, LANE_DEADLINE_MS, LANE_WORKER_START_MS, projectCatalogPrefix, WORKER_SRC_PATH } from '../src/core/skills/resolver/hook-lane.ts';
 import { cpuMsAsync } from './helpers/cpu-time.ts';
 import { LARGE_CATALOG_DEADLINE_MS, LARGE_CATALOG_SKILLS, WARM_DEADLINE_MS, warmDeadlineMs } from '../src/core/skills/resolver/limits.ts';
-import { HOOK_FIELD_CAP, readHookFields, readJsonFields } from '../src/core/skills/resolver/hook-input.ts';
-import { historyShrank, sessionKey } from '../src/core/skills/resolver/session.ts';
+import { readHookFields } from '@gskills/core/hooks';
 import { MESSAGE_CAP_BYTES } from '../src/core/skills/resolver/resolve.ts';
+const HOOK_FIELD_CAP = MESSAGE_CAP_BYTES;
+const readJsonFields = async (stream: AsyncIterable<Buffer | Uint8Array | string>, paths: string[], cap = HOOK_FIELD_CAP) =>
+  (await readHookFields(stream, { strings: paths }, cap))?.strings ?? null;
+const sessionKey = (scope: 'on' | 'shadow', harness: string | undefined, sessionId: string) =>
+  createHash('sha256').update(JSON.stringify(['gbrain-skill-resolver-session', 1, scope, harness ?? '', sessionId])).digest('hex');
 import { RANKER_VERSION } from '../src/core/skills/resolver/index-format.ts';
 import { dailyLogFile, LANE_LOG } from '../src/core/skills/resolver/daily-log.ts';
 import { renderPinnedBlock } from '../src/core/skills/resolver/pinned-block.ts';
@@ -905,16 +909,21 @@ describe('skill-resolver lane: hermes', () => {
 
   test('a stored session from before the history field, or a turn with no history, never resets', async () => {
     const b = await hermesBox();
-    const home = join(b.home, '.gbrain');
     const key = sessionKey('on', 'hermes', 'h8');
+    const sessFile = join(b.home, '.gbrain', 'skill-index', 'sessions', key + '.json');
     mkdirSync(join(b.home, '.gbrain', 'skill-index', 'sessions'), { recursive: true });
-    writeFileSync(join(b.home, '.gbrain', 'skill-index', 'sessions', key + '.json'), JSON.stringify({ v: 1, turn: 3, spent: 10, last: { 'deploy-widget': 3 }, again: {} }));
-    expect(await historyShrank(home, key, 0)).toBe(false);
-    expect(await historyShrank(home, key, undefined)).toBe(false);
-    expect(await historyShrank(home, sessionKey('on', 'hermes', 'none-yet'), 0)).toBe(false);
-    writeFileSync(join(b.home, '.gbrain', 'skill-index', 'sessions', key + '.json'), JSON.stringify({ v: 1, turn: 3, spent: 10, last: {}, again: {}, history: 5 }));
-    expect(await historyShrank(home, key, 4)).toBe(true);
-    expect(await historyShrank(home, key, 5)).toBe(false);
+    writeFileSync(sessFile, JSON.stringify({ v: 1, turn: 3, spent: 10, last: { 'deploy-widget': 3 }, again: {} }));
+    // Pre-history session with 0-item history or missing history stays deduped (does not reset)
+    expect((await hook(b, hermesCmd(b), { session_id: 'h8', extra: { user_message: 'please deploy the widget to staging', conversation_history: [] } }, WIDE)).stdout).toBe('');
+    writeFileSync(sessFile, JSON.stringify({ v: 1, turn: 3, spent: 10, last: { 'deploy-widget': 3 }, again: {} }));
+    expect((await hook(b, hermesCmd(b), { session_id: 'h8', extra: { user_message: 'please deploy the widget to staging' } }, WIDE)).stdout).toBe('');
+    // Equal history length stays deduped
+    writeFileSync(sessFile, JSON.stringify({ v: 1, turn: 3, spent: 10, last: { 'deploy-widget': 3 }, again: {}, history: 5 }));
+    expect((await hook(b, hermesCmd(b), { session_id: 'h8', extra: { user_message: 'please deploy the widget to staging', conversation_history: [1, 2, 3, 4, 5] } }, WIDE)).stdout).toBe('');
+    // Shrinking history (5 -> 4) triggers in-place compaction reset and re-suggests deploy-widget
+    writeFileSync(sessFile, JSON.stringify({ v: 1, turn: 3, spent: 10, last: { 'deploy-widget': 3 }, again: {}, history: 5 }));
+    const shrank = await hook(b, hermesCmd(b), { session_id: 'h8', extra: { user_message: 'please deploy the widget to staging', conversation_history: [1, 2, 3, 4] } }, WIDE);
+    expect(JSON.parse(shrank.stdout).context).toContain('id: "deploy-widget"');
   });
 
   test('skills.resolver.lane_payload_chars caps the Hermes JSON too', async () => {

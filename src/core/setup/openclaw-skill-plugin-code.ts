@@ -43,6 +43,9 @@ const IMMEDIATE_CAUSES = new Set(['missing_index', 'incompatible_index']);
 const STALE_CAUSE_MAP = {
   source_changed: 'file_mtime_changed',
   gbrain_version_changed: 'version_mismatch',
+  bundled_content_changed: 'bundled_content_changed',
+  picker_prompt_changed: 'picker_prompt_changed',
+  tokenizer_changed: 'tokenizer_changed',
   vectors_changed: 'vectors_changed',
   audiences_missing: 'audiences_missing',
   publishing: 'index_publishing',
@@ -224,6 +227,15 @@ parentPort.on('message', async (m) => {
     const ack = () => { try { parentPort.postMessage({ type: 'committed', id: m.id }); } catch { /* closing */ } };
     if (p && loaded.lib) Promise.resolve().then(() => loaded.lib.commitSessionAsync(home, p.key, p.delta)).catch(() => {}).finally(ack);
     else ack();
+    return;
+  }
+  if (m.type === 'activated') {
+    const ack = () => { try { parentPort.postMessage({ type: 'committed', id: m.id }); } catch { /* closing */ } };
+    if (loaded.lib && typeof loaded.lib.noteActivated === 'function' && Array.isArray(m.names) && m.names.length > 0) {
+      Promise.resolve().then(async () => {
+        for (const n of m.names) if (typeof n === 'string' && n) await loaded.lib.noteActivated(home, n, 'openclaw');
+      }).catch(() => {}).finally(ack);
+    } else ack();
     return;
   }
   if (m.type === 'rebuild') { if (loaded.lib) rebuild(loaded.lib, m.catalog, m.dirs, m.cause || 'unknown'); return; }
@@ -1267,6 +1279,15 @@ function onToolCall(event, ctx) {
     const r = recent.get(agentId + '\0' + sessionKey);
     log({ agent: agentId, outcome: 'read', skill, tool: name === 'read' ? 'read' : 'skills_read', via, source: sourceOf(a, path), session_class: r ? r.cls : 'unknown',
       suggested: !!(r && r.names.has(skill)), pinned: Array.isArray(a.pinned_ids) && a.pinned_ids.includes(skill), ...(Array.isArray(a.brief_ids) && a.brief_ids.includes(skill) ? { brief: true } : {}), arm: r ? r.arm : armFor(a, sessionKey) });
+    const known = path !== null || !!(a.skill_files && Object.prototype.hasOwnProperty.call(a.skill_files, skill));
+    if (known && !(event && event.error) && workerSlot && !workerSlot.terminated && !workerSlot.retiring) {
+      const names = [...new Set([skill, ...(skill.includes(':') ? [skill.slice(skill.lastIndexOf(':') + 1)] : []), ...(path ? [basename(dirname(path))] : [])].filter(Boolean))];
+      if (names.length) {
+        const aid = ++seq;
+        workerSlot.pendingCommits.add(aid);
+        try { workerSlot.w.postMessage({ type: 'activated', id: aid, names }); } catch { workerSlot.pendingCommits.delete(aid); }
+      }
+    }
   } catch { /* observing never fails a turn */ }
 }
 

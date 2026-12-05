@@ -240,6 +240,7 @@
     "@aws-sdk/s3-request-presigner": "3.1028.0",
     "@dqbd/tiktoken": "^1.0.22",
     "@electric-sql/pglite": "0.4.3",
+    "@gskills/core": "https://github.com/garrytan/gskills/releases/download/v1.0.0/gskills-core-1.0.0.tgz",
     "@jsquash/avif": "^2.1.1",
     "@jsquash/png": "^3.1.1",
     "@modelcontextprotocol/sdk": "1.32.1",
