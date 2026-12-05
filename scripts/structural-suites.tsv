@@ -287,7 +287,7 @@ test/openclaw-plugin-manifest.test.ts	bundled-skill reference closure (nothing b
 test/openclaw-plugin-manifest.test.ts	plugin membership curation (skills = plugin ∪ exclusions, disjoint)	9	readFileSync
 test/openclaw-plugin-manifest.test.ts	root OpenClaw plugin manifest	2	readFileSync
 test/openclaw-route.test.ts	OpenClaw route	4	readFileSync
-test/openclaw-skill-plugin.test.ts	(file-level)	108	readFileSync
+test/openclaw-skill-plugin.test.ts	(file-level)	109	readFileSync
 test/owner-widening-census-gst3058.test.ts	(file-level)	1	exec-scan
 test/page-embedding-budget-statements.test.ts	the ledger grant statement writes out page-spend.ts\'s reservation text	1	readFileSync
 test/paid-lanes-switch-5903.test.ts	#5903 e2e-status accepts a skipped tier2 only under GBRAIN_PAID_LANES=0	9	readFileSync
@@ -470,7 +470,7 @@ test/skill-resolver-hook-lane.test.ts	skill-resolver lane: delivery per harness	
 test/skill-resolver-hook-lane.test.ts	skill-resolver lane: fail open	6	readFileSync
 test/skill-resolver-hook-lane.test.ts	skill-resolver lane: session GC before the process exits	1	readFileSync
 test/skill-resolver-hook-lane.test.ts	skill-resolver lane: skill vectors	2	readFileSync
-test/skill-resolver-module-graph.test.ts	the skill resolver module graph	4	readFileSync
+test/skill-resolver-module-graph.test.ts	(file-level)	5	readFileSync
 test/skill-resolver-off-pin.test.ts	(file-level)	1	readFileSync
 test/skill-resolver-packaging.test.ts	skill resolver packaging	4	bun-file,readFileSync
 test/skill-saves.test.ts	gbrain skills save-dir|saved|saves (CLI)	8	readFileSync
@@ -500,7 +500,7 @@ test/skills-loop-follow.test.ts	G2 personal-source provisioning and two-machine 
 test/skills-loop-observe.test.ts	observed capture	16	readFileSync
 test/skills-loop-observe.test.ts	skill-saved hooks	10	readFileSync
 test/skills-loop-retire.test.ts	retire	6	readFileSync
-test/skills-loop-retire.test.ts	review follow-ups	3	readFileSync
+test/skills-loop-retire.test.ts	review follow-ups	4	readFileSync
 test/skills-loop.test.ts	activate	22	readFileSync
 test/skills-loop.test.ts	skill loop review notes: per-folder history, diff, modes, the lock, file and folder swaps, the base record	23	readFileSync
 test/skills-refusal-honesty.test.ts	agent-loaded text reports refusals and asks for narrow access	3	readFileSync

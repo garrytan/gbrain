@@ -33,7 +33,7 @@ import { runCli } from './helpers/cli-spawn.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { OPENCLAW_LOG_READ_CAP, openclawAgentPolicy, openclawCatalogName, readOpenclawLogTail } from '../src/core/setup/openclaw-skill-plugin.ts';
 import { runOpenclawCli } from '../src/core/setup/openclaw-turn-plugin.ts';
-import { OPENCLAW_LARGE_CATALOG_PLUGIN_VERSION, OPENCLAW_ROUTER_PLUGIN_VERSION, OPENCLAW_SKILL_PLUGIN_CODE_VERSION } from '../src/core/setup/openclaw-skill-plugin-code.ts';
+import { OPENCLAW_ASYNC_RELOAD_PLUGIN_VERSION, OPENCLAW_LARGE_CATALOG_PLUGIN_VERSION, OPENCLAW_ROUTER_PLUGIN_VERSION, OPENCLAW_SKILL_PLUGIN_CODE_VERSION } from '../src/core/setup/openclaw-skill-plugin-code.ts';
 import { SEND_GUARD_LIST, SEND_GUARD_LIST_DIGEST } from '../src/core/setup/openclaw-send-guard.ts';
 import { LARGE_CATALOG_DEADLINE_MS, LARGE_CATALOG_SKILLS, WARM_DEADLINE_MS } from '../src/core/skills/resolver/limits.ts';
 
@@ -3052,8 +3052,14 @@ const m = (await import(pathToFileURL(dir + '/index.js').href)).default;
 m.register({ on() {} });
 const doneSync = existsSync(markerPath);
 const deadline = Date.now() + 10_000;
-while (!existsSync(markerPath) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25));
-console.log(JSON.stringify({ doneSync, events: existsSync(markerPath) ? readFileSync(markerPath, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [] }));
+const readReady = () => {
+  if (!existsSync(markerPath)) return null;
+  const raw = readFileSync(markerPath, 'utf8');
+  return raw.endsWith('\n') ? raw.trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : null;
+};
+let events = null;
+while ((events = readReady()) === null && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25));
+console.log(JSON.stringify({ doneSync, events: events ?? [] }));
 process.exit(0);
 `);
     const r = Bun.spawnSync([NODE!, probe, pluginDir(b), marker], { env: { PATH: b.env.PATH!, HOME: b.home }, stdout: 'pipe', stderr: 'pipe', timeout: 30_000 });
@@ -3601,5 +3607,69 @@ process.exit(0);
     expect(d).toMatchObject({ status: 'warn', details: { code: 'skill_resolver_plugin_outdated', openclaw: { loader_version: OPENCLAW_LARGE_CATALOG_PLUGIN_VERSION } } });
     expect(d.message).toContain('pre-warming replacements asynchronously');
     expect(d.message).not.toContain(`keeps the ${WARM_DEADLINE_MS} ms deadline`);
+  });
+
+  test('activation observer writes skill-activated.json for known skill reads only and STALE_CAUSE_MAP maps @gskills/core reasons (GST-5215)', async () => {
+    const b = box();
+    expectExit(await setup(b, ['--skill-loading', 'resolve']), 0);
+    // Verify STALE_CAUSE_MAP in generated worker.js carries the three @gskills/core reasons
+    const workerSrc = readFileSync(join(pluginDir(b), 'worker.js'), 'utf8');
+    expect(workerSrc).toContain("bundled_content_changed: 'bundled_content_changed'");
+    expect(workerSrc).toContain("picker_prompt_changed: 'picker_prompt_changed'");
+    expect(workerSrc).toContain("tokenizer_changed: 'tokenizer_changed'");
+
+    const state = JSON.parse(readFileSync(statePath(b), 'utf8')) as { agents: { main: { skill_files: Record<string, string> } } };
+    const skillEntries = Object.entries(state.agents.main.skill_files);
+    expect(skillEntries.length).toBeGreaterThanOrEqual(2);
+    const [knownName1] = skillEntries[0]!;
+    const [knownName2, knownPath2] = skillEntries[1]!;
+    const knownName3 = skillEntries[2]?.[0];
+
+    drive(b, [
+      // Skipped automated cron/heartbeat turns followed by a known skill read must NOT activate the skill
+      ['turn', { text: 'nightly cron job', session: 'agent:main:cron:nightly', ctx: { trigger: 'cron' } }],
+      ['tool', { session: 'agent:main:cron:nightly', event: { toolName: 'skills_read', params: { name: knownName3 ?? 'errored-skill' } } }],
+      ['turn', { text: 'heartbeat ping', session: 'agent:main:main', ctx: { trigger: 'heartbeat' } }],
+      ['tool', { session: 'agent:main:main', event: { toolName: 'skills_read', params: { name: knownName3 ?? 'errored-skill' } } }],
+      // Tool read on an unrecognized session with no prior human turn must NOT activate
+      ['tool', { session: 'agent:main:unseen', event: { toolName: 'skills_read', params: { name: knownName3 ?? 'errored-skill' } } }],
+      // Subsequent human turn restores human classification on main
+      ['turn', { text: 'hello from human', session: 'agent:main:main' }],
+      // Known skill read via skills_read -> recorded
+      ['read', { session: 'agent:main:main', name: knownName1 }],
+      // Second known skill read via fs read(path) -> recorded
+      ['tool', { session: 'agent:main:main', event: { toolName: 'read', params: { path: knownPath2 } } }],
+      // Errored call on a REAL known skill (if 3rd exists) or unknown -> ignored
+      ['tool', { session: 'agent:main:main', event: { toolName: 'skills_read', params: { name: knownName3 ?? 'errored-skill' }, error: 'ENOENT' } }],
+      // Unknown skill / unrelated file -> ignored
+      ['read', { session: 'agent:main:main', name: 'nonexistent-skill-xyz' }],
+      ['tool', { session: 'agent:main:main', event: { toolName: 'read', params: { path: '/tmp/unrelated-readme.md' } } }],
+      ['sleep', { ms: 400 }],
+    ]);
+
+    const actFile = join(gbrainHome(b), 'skill-activated.json');
+    expect(existsSync(actFile)).toBe(true);
+    const act = JSON.parse(readFileSync(actFile, 'utf8')) as {
+      skill_activated: number;
+      since: string;
+      harnesses: Record<string, { since: string; last: string; observable: boolean }>;
+      skills: Record<string, { last: string; days: number }>;
+    };
+    expect(act.skill_activated).toBe(1);
+    expect(act.harnesses.openclaw).toMatchObject({ observable: true });
+    expect(act.harnesses.openclaw!.last).toMatch(/^\d{4}-\d{2}-\d{2}$/);
+    expect(act.skills[knownName1]).toMatchObject({ days: 1 });
+    expect(act.skills[knownName2]).toMatchObject({ days: 1 });
+    if (knownName3) expect(act.skills[knownName3]).toBeUndefined();
+    expect(act.skills['errored-skill']).toBeUndefined();
+    expect(act.skills['nonexistent-skill-xyz']).toBeUndefined();
+
+    // Doctor flags pre-activation v17 installs as outdated so operators rerun setup & restart
+    const index = join(pluginDir(b), 'index.js');
+    const current = 'const PLUGIN_VERSION = "' + OPENCLAW_SKILL_PLUGIN_CODE_VERSION + '";';
+    writeFileSync(index, readFileSync(index, 'utf8').replace(current, 'const PLUGIN_VERSION = "' + OPENCLAW_ASYNC_RELOAD_PLUGIN_VERSION + '";'));
+    const d = JSON.parse((await runCli(['doctor', '--only', 'skill_resolver', '--json'], { env: b.env })).stdout).checks.find((c: any) => c.name === 'skill_resolver');
+    expect(d).toMatchObject({ status: 'warn', details: { code: 'skill_resolver_plugin_outdated', openclaw: { loader_version: OPENCLAW_ASYNC_RELOAD_PLUGIN_VERSION } } });
+    expect(d.message).toContain('skill-activated.json');
   });
 });
