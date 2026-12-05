@@ -96,9 +96,35 @@ function checkSettingNames(member: string, names: readonly string[]): void {
 }
 
 /**
+ * The settings calls of each open transaction, in the order they were made: the tail of the chain. Each call submits
+ * its one store call (the trust read or write, or `checkTransaction`) before it first awaits, so the store answers the
+ * calls of a transaction in that order (one pool thread); then it reads or changes the transaction's map only after the
+ * calls before it did, with no await between its store answer and that map work. So a read right after an update sees
+ * all of it, two overlapping updates end with the later one, and a call the store refuses (a transaction a panic left
+ * rollback-only) changes nothing. A savepoint waits for the tail before it saves the map.
+ *
+ * `chained` runs `step` with the store's answer `stored` once every earlier settings call of `scope` has finished, and
+ * makes it the tail (`scope.settingsTail`). A rejected step rejects the call only; the chain goes on.
+ */
+function chained<S, T>(scope: RustTransactionScope, stored: Promise<S>, step: (answer: S) => T): Promise<T> {
+  const previous = scope.settingsTail ?? Promise.resolve();
+  // A refusal that comes before an earlier call has finished is read once that call has; it is not unhandled meanwhile.
+  stored.catch(() => undefined);
+  const result = previous.then(() => stored).then(step);
+  scope.settingsTail = result.catch(() => undefined);
+  return result;
+}
+
+/** Waits for the settings calls already made on `scope` (a savepoint saves the map only after them). */
+function settingsSettled(scope: RustTransactionScope): Promise<unknown> {
+  return scope.settingsTail ?? Promise.resolve();
+}
+
+/**
  * `current_setting(name, true)` for each name. Inside a transaction a trust or attribution setting reads from the
  * store's write context and any other from the transaction's own map; a name never set reads null, or '' once it was set before on
- * this engine. Outside a transaction nothing is kept, so every name reads that way.
+ * this engine. Outside a transaction nothing is kept, so every name reads that way. On a transaction a panic left
+ * rollback-only every name refuses with the store's aborted error, as every statement in an aborted SQL transaction does.
  */
 export const readTransactionSettings = async function readTransactionSettings(this: RustEngine, brain: StoreBrain, names: readonly string[]): Promise<Array<string | null>> {
   checkSettingNames('readTransactionSettings', names);
@@ -109,37 +135,50 @@ export const readTransactionSettings = async function readTransactionSettings(th
   if (!scope) return names.map(unset);
   if (scope.ended) throw mapStoreError({ code: 'store_closed' }, { member: 'readTransactionSettings' });
   const trustNames = names.filter((name) => TRUST_SETTINGS.has(name));
-  const trust: Array<string | null> = trustNames.length
-    ? await storeCall({ member: 'readTransactionSettings' }, () => brain.readWriteTrust(trustNames)) : [];
-  const fromStore = new Map(trustNames.map((name, index) => [name, trust[index] ?? null]));
-  return names.map((name) => (TRUST_SETTINGS.has(name) ? fromStore.get(name) : scope.settings.get(name)) ?? unset(name));
+  // Submitted now, before any await: the trust read checks the transaction itself, and a call with no trust name asks
+  // the store to check it.
+  const answer: Promise<Array<string | null>> = trustNames.length
+    ? storeCall({ member: 'readTransactionSettings' }, () => brain.readWriteTrust(trustNames))
+    : storeCall({ member: 'readTransactionSettings' }, () => brain.checkTransaction()).then(() => []);
+  return chained(scope, answer, (trust) => {
+    const fromStore = new Map(trustNames.map((name, index) => [name, trust[index] ?? null]));
+    return names.map((name) => (TRUST_SETTINGS.has(name) ? fromStore.get(name) : scope.settings.get(name)) ?? unset(name));
+  });
 };
 
 /**
  * `set_config(name, value, true)` for each name, for the rest of the transaction. Outside a transaction the setting
- * lasts one statement on PGLite, so nothing is kept. The store checks the trust values first (a tier that is no tier,
- * an origin that is not JSON refuse `invalid_argument`) and nothing changes when it refuses. A request that is not a
- * UUID is kept; the timeline write refuses it, as PGLite's attribution trigger does.
+ * lasts one statement on PGLite, so nothing is kept. The store checks the transaction first (a transaction a panic left
+ * rollback-only refuses every call with its aborted error, a planner value this engine refuses included), then the
+ * trust values (a tier that is no tier, an origin that is not JSON refuse `invalid_argument`); nothing changes when it
+ * refuses. A request that is not a UUID is kept; the timeline write refuses it, as PGLite's attribution trigger does.
  */
 export const applyTransactionSettings = async function applyTransactionSettings(this: RustEngine, brain: StoreBrain, names: readonly string[], values: readonly string[]): Promise<void> {
   checkSettingNames('applyTransactionSettings', names);
   if (names.length === 0) return;
   const planner = names.map((name, index) => [name, (values[index] ?? '').toLowerCase()] as const).filter(([name]) => PLANNER_SETTINGS.has(name));
-  for (const [name, value] of planner) {
-    if (!PLANNER_SETTINGS.get(name)!.values.has(value)) throw new Error(`invalid value for parameter "${name}": "${values[names.indexOf(name)] ?? ''}"`);
-  }
+  const refusedPlanner = planner.find(([name, value]) => !PLANNER_SETTINGS.get(name)!.values.has(value));
+  const plannerError = refusedPlanner && new Error(`invalid value for parameter "${refusedPlanner[0]}": "${values[names.indexOf(refusedPlanner[0])] ?? ''}"`);
+  const known = seen(this);
   const scope = this._txScope;
-  if (scope) {
-    if (scope.ended) throw mapStoreError({ code: 'store_closed' }, { member: 'applyTransactionSettings' });
-    const trust = names.map((name, index) => [name, values[index] ?? ''] as const).filter(([name]) => TRUST_SETTINGS.has(name));
-    if (trust.length) {
-      await storeCall({ member: 'applyTransactionSettings' }, () => brain.applyWriteTrust(trust.map(([n]) => n), trust.map(([, v]) => v)));
-    }
+  if (!scope) {
+    if (plannerError) throw plannerError;
+    for (const name of names) known.add(name);
+    return;
+  }
+  if (scope.ended) throw mapStoreError({ code: 'store_closed' }, { member: 'applyTransactionSettings' });
+  const trust = names.map((name, index) => [name, values[index] ?? ''] as const).filter(([name]) => TRUST_SETTINGS.has(name));
+  // Submitted now, before any await, so a write made after this call runs under it. A refused planner value only asks
+  // the store to check the transaction: the aborted error comes first, as PGLite's 25P02 does, and no trust value is set.
+  const answer: Promise<unknown> = trust.length && !plannerError
+    ? storeCall({ member: 'applyTransactionSettings' }, () => brain.applyWriteTrust(trust.map(([n]) => n), trust.map(([, v]) => v)))
+    : storeCall({ member: 'applyTransactionSettings' }, () => brain.checkTransaction());
+  return chained(scope, answer, () => {
+    if (plannerError) throw plannerError;
     names.forEach((name, index) => { if (SCOPE_SETTINGS.has(name) || keepsCustomSetting(name)) scope.settings.set(name, values[index] ?? ''); });
     for (const [name, value] of planner) scope.settings.set(name, value);
-  }
-  const known = seen(this);
-  for (const name of names) known.add(name);
+    for (const name of names) known.add(name);
+  });
 };
 
 /** What a transaction-bound clone carries on top of the engine it was made from. */
@@ -202,6 +241,9 @@ async function savepoint<T>(engine: BoundEngine, brain: StoreBrain, fn: Transact
     // A write that started on this clone before this call must not land inside the savepoint (clone-calls.ts).
     await cloneWritesSettled(engine);
     if (scope.ended) throw mapStoreError({ code: 'store_closed' }, { member: 'transaction' });
+    // The settings calls made before this one take effect first, as they would on one connection.
+    await settingsSettled(scope);
+    if (scope.ended) throw mapStoreError({ code: 'store_closed' }, { member: 'transaction' });
     const settings = new Map(scope.settings);
     const trust: Array<string | null> = await storeCall({ member: 'transaction' }, () => brain.readWriteTrust([...TRUST_SETTINGS]));
     const depth: number = await storeCall({ member: 'transaction' }, () => brain.savepoint());
@@ -229,7 +271,8 @@ async function savepoint<T>(engine: BoundEngine, brain: StoreBrain, fn: Transact
         }
         // ROLLBACK TO SAVEPOINT restores the settings too; a name first set inside reads '' (its placeholder stays), and a
         // name never set still reads null. A restore the store refuses leaves the savepoint's trust in the transaction,
-        // so the transaction must not commit.
+        // so the transaction must not commit. A settings call `fn` left pending changes the map first, as it ran inside.
+        await settingsSettled(scope);
         scope.settings.clear();
         for (const [name, kept] of settings) scope.settings.set(name, kept);
         await restoreWriteTrust(brain, trust).catch((restoreError: unknown) => { scope.savepointRollbackFailed ??= restoreError; });

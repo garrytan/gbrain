@@ -123,7 +123,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/timeline.ts", "85fa4cf26525d45301cd7a04f9bcbda58b5ef22f7dcb96b052d13fa48ebe11a2"],
 
-  ["store-members/transactions.ts", "a0ebd2e5f8579f4a325962840c99ffbd1dcf3061c36ccb6f0f8d4a613c05751a"],
+  ["store-members/transactions.ts", "80f1c291f69a1b0a3f1599f7d7661dbadfc88787a551bf78522fddf9c9aecf18"],
 
   ["store-members/vectors.ts", "b0aaa286aaf4fded3dc22da773c8e3074b11bd5949e57a6451e497b83b1254de"],
 

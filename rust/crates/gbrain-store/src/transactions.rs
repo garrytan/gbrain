@@ -892,7 +892,8 @@ impl Store {
         // (`FORMAT`, the handle) found nothing committed then. The commit is durable here, so a failure to write `FORMAT`
         // does not fail it: the handle keeps the number `FORMAT` holds and the next writable open repairs `FORMAT`. A
         // panic there does not fail it either: the caller would roll back a commit that is already durable. The panic's
-        // payload is dropped inside its own catch, since a payload's destructor may panic too.
+        // payload is dropped inside its own catch, since a payload's destructor may panic too; the payload that destructor
+        // panics with is forgotten, not dropped, since its destructor may panic again and nothing would catch that one.
         let published = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             #[cfg(test)]
             if let Some(seam) = PUBLISH_AFTER_COMMIT.with(|seam| seam.borrow_mut().take()) {
@@ -900,8 +901,11 @@ impl Store {
             }
             self.publish_seeded_format()
         }));
-        if let Err(payload) = published {
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(payload)));
+        if let Err(payload) = published
+            && let Err(second) =
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(payload)))
+        {
+            std::mem::forget(second);
         }
         Ok(version)
     }
@@ -1666,6 +1670,42 @@ mod tests {
         );
         assert_eq!(
             s.read().unwrap().get(b"pb").unwrap(),
+            Some(b"kept".to_vec())
+        );
+    }
+
+    /// A post-commit panic whose payload panics on drop with a second payload that panics on drop
+    /// too still reports the commit: the second payload is never dropped, so the caller does not
+    /// roll back (or retry) a commit that is already durable.
+    #[test]
+    fn a_post_commit_panic_whose_second_payload_panics_on_drop_still_reports_the_commit() {
+        struct SecondPanicsOnDrop;
+        impl Drop for SecondPanicsOnDrop {
+            fn drop(&mut self) {
+                panic!("the second payload panics when it is dropped");
+            }
+        }
+        struct FirstPanicsOnDrop;
+        impl Drop for FirstPanicsOnDrop {
+            fn drop(&mut self) {
+                std::panic::panic_any(SecondPanicsOnDrop);
+            }
+        }
+        let s = store();
+        let t = s.begin_transaction(false).unwrap();
+        t.write(|tx| tx.put(b"pc", b"kept")).unwrap();
+        PUBLISH_AFTER_COMMIT.with(|seam| {
+            *seam.borrow_mut() = Some(Box::new(|| std::panic::panic_any(FirstPanicsOnDrop)))
+        });
+        let committed =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| t.commit_transaction()));
+        PUBLISH_AFTER_COMMIT.with(|seam| seam.borrow_mut().take());
+        assert!(
+            matches!(committed, Ok(Ok(_))),
+            "a durable commit was not reported as committed"
+        );
+        assert_eq!(
+            s.read().unwrap().get(b"pc").unwrap(),
             Some(b"kept".to_vec())
         );
     }

@@ -24,7 +24,7 @@ import { transactionAborted } from './postgres-engine/transaction-abort.ts';
 import { RUST_ENGINE_MEMBERS } from './rust-engine/members.ts';
 import { isReadMember, SELF_ADMITTED_MEMBERS as SELF_ADMITTED } from './rust-engine/member-access.ts';
 import { openRustStore, storedSeedIdAt, type RustStore, type StoreBrain } from './rust-engine/store.ts';
-import { mapStoreError } from './rust-engine/store-errors.ts';
+import { isAbortedTransaction, mapStoreError } from './rust-engine/store-errors.ts';
 import { runServedCall } from './rust-engine/clone-calls.ts';
 import { STORE_MEMBERS } from './rust-engine/store-members/index.ts';
 import { servedCapabilities } from './rust-engine/store-capabilities.ts';
@@ -123,6 +123,8 @@ export interface RustTransactionScope {
   pendingChildren: number;
   /** The attribution and source-scope settings applied in it (store-members/transactions.ts); trust ones live in the store. */
   readonly settings: Map<string, string>;
+  /** Settles once every settings call made on it so far has (store-members/transactions.ts), so they take effect in order. */
+  settingsTail?: Promise<unknown>;
 }
 
 /** An open transaction as the writer gate holds it (RustEngine `_writer`). */
@@ -704,6 +706,9 @@ export class RustEngine implements BrainEngine {
         // A nested transaction that failed and could not be rolled back alone, or whose release was refused, leaves its
         // writes in this one: it rolls back (the catch below) instead of committing them.
         if (scope.savepointRollbackFailed !== undefined) {
+          // A panic inside the nested transaction left the whole transaction rollback-only, so its savepoint could not
+          // be rolled back alone: the caller gets the aborted error every later call gets, not this one.
+          await Promise.resolve().then(() => brain.checkTransaction()).catch((error: unknown) => { if (isAbortedTransaction(error)) throw mapStoreError(error, { member: 'transaction' }); });
           throw opError('internal_error', 'A nested transaction failed and its writes could not be rolled back on their own, so the whole transaction was rolled back; nothing was written.',
             'Let every nested transaction(fn) finish before its parent ends, then retry.', { reason: 'savepoint_rollback_failed', detail: 'member=transaction' });
         }

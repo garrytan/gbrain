@@ -77,6 +77,16 @@ becomes visible to the brain in one commit, or not at all.
       lower case) or throws `invalid value for parameter "plan_cache_mode": "<value>"`. The store
       has no planner, so the setting changes nothing else.
     - They end with the transaction. A savepoint rollback restores them; a release keeps them.
+    - On a rollback-only transaction every read and apply refuses with the store's aborted error
+      (`invalid_state`, "the transaction is aborted: ..."; 25P02 on PGLite and Postgres), custom
+      and planner names included, and changes nothing. Only a malformed name is refused first, as
+      PGLite and Postgres check the name before they send the statement; an invalid planner value
+      gets the aborted error, as the statement that would check it never runs. A call checks the
+      store (`checkTransaction`, or the write trust members, which check first) and only then reads
+      or changes the settings it keeps, with no wait between the check and the change.
+    - Settings calls on one transaction take effect in the order they were made, as statements on
+      one connection do: a read, apply or savepoint made while an apply runs waits for it, so a
+      read made right after an apply sees all of it and the later of two applies of one name wins.
     - Outside a transaction an apply keeps nothing, as a lone `set_config(..., true)` on PGLite.
     - A name never set reads `null`. A name set before on the engine reads `''`, as Postgres
       keeps a placeholder for it on the connection.
@@ -114,7 +124,7 @@ read-only transaction`. A transaction becomes read-only two ways:
 - Native `txBrain.setTransactionReadOnly()` inside the transaction, Postgres's `SET TRANSACTION READ
   ONLY`. Writes made before it stay and commit; every write after it refuses. The BrainEngine member
   `beginSnapshotRead({ readOnly: true })` still refuses on Rust; Postgres and PGLite serve it
-  (`test/engine-parity/transaction-settings.test.ts`).
+  (`test/engine-landing-members.test.ts`).
 
 ## How it works
 
@@ -124,7 +134,7 @@ read-only transaction`. A transaction becomes read-only two ways:
 | `txBrain.savepoint()` | the new savepoint depth (1, 2, ...) | `SAVEPOINT` |
 | `txBrain.releaseSavepoint(depth)` / `rollbackSavepoint(depth)` | `null`; only the innermost savepoint can end, any other depth is `invalid_state` | `RELEASE` / `ROLLBACK TO` |
 | `txBrain.setTransactionReadOnly()` | `null`; every later write rejects `read_only_transaction`. `store_closed` once the transaction ended | `SET TRANSACTION READ ONLY` |
-| `txBrain.checkTransaction()` | `null` while the transaction can run a statement; `invalid_state` ("the transaction is aborted: ...") once it is rollback-only, `store_closed` once it ended. Memory only. No TypeScript member calls it yet; the write trust members make the same check first. The addon loader refuses an addon without it (`rust_engine_addon_mismatch`, `engine_abi`) | an aborted transaction's refusal (25P02) |
+| `txBrain.checkTransaction()` | `null` while the transaction can run a statement; `invalid_state` ("the transaction is aborted: ...") once it is rollback-only, `store_closed` once it ended. Memory only. Every member on a bound store makes the same check before it runs, except `rollbackTransaction` and `clearWriteTrust`, which end the transaction and its context; the transaction settings and the transaction's end call it. The addon loader refuses an addon without it, or with an `abortedTransactionRevision` below the one its source needs (`rust_engine_addon_mismatch`, `engine_abi`) | an aborted transaction's refusal (25P02) |
 | `txBrain.commitTransaction()` | the new commit version; releases the remaining savepoints | `COMMIT` |
 | `txBrain.rollbackTransaction()` | `null`; a no-op once the transaction ended | `ROLLBACK` |
 | `txBrain.holdPageKeys(keys, hinted)` | every held `[sourceId, slug]`, sorted | `pg_advisory_xact_lock` per key |
@@ -164,7 +174,8 @@ shared counter and any raise it has staged, since the shared counter does not se
 id sequence that has reached the largest id refuses the next id with `invalid_state` and does not
 wrap. A
 panic after the store's commit is durable (while the engine publishes the seeded format) does not
-change the result: the commit is reported, even when the panic's payload panics as it is dropped.
+change the result: the commit is reported, even when the panic's payload panics as it is dropped
+and that second payload panics as well (it is never dropped).
 
 Known limits: if the store's own commit panics, the outcome is unknown, as with a lost Postgres
 COMMIT, and that commit's counter floors can be lost. A plain read on another thread can see a
@@ -173,10 +184,7 @@ running statement's uncommitted writes (only vector search waits for the stateme
 statement on another worker marks the transaction rollback-only. Every shipped path runs the
 transaction on one worker (`TRANSACTION_POOL_THREADS = 1` in `src/core/rust-engine.ts`, pinned by
 `test/rust-engine-transaction-pool-pin.test.ts`); the fix is tracked before the Rust engine can be
-switched on by default and before a multi-user Rust server. On an aborted Rust transaction, custom
-transaction settings can still be read and set in memory, as on master; every store read, write and
-commit is refused, so nothing persists. Refusing them like PGLite and Postgres is tracked in a
-follow-up.
+switched on by default and before a multi-user Rust server.
 
 Page-key locks are kept in memory, per layer. The store has a single writer, so no lock record is
 written; the `w` (lock queue) key tag stays reserved. A scan callback must not call the store
