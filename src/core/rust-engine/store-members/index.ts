@@ -17,6 +17,7 @@ import * as timeline from './timeline.ts';
 // One module per planned family (docs/designs/RUST_ENGINE_INTERFACES.md), each listed once so building one edits
 // only its own file.
 import * as pageOps from './page-ops.ts';
+import * as fenceRepairRecords from './fence-repair-records.ts';
 import * as budgetLedger from './budget-ledger.ts';
 import * as secretStore from './secret-store.ts';
 import * as aliases from './aliases.ts';
@@ -32,6 +33,8 @@ import * as salience from './salience.ts';
 import * as stats from './stats.ts';
 import * as linkQueries from './link-queries.ts';
 import * as timelineQueries from './timeline-queries.ts';
+import * as labelRepairReads from './label-repair-reads.ts';
+import * as factTextRepair from './fact-text-repair.ts';
 import * as lostFenceReads from './lost-fence-reads.ts';
 import * as fenceProjection from './fence-projection.ts';
 import * as chunkQueries from './chunk-queries.ts';
@@ -62,7 +65,10 @@ import * as factsCycle from './facts-cycle.ts';
 import * as factsCycleFence from './facts-cycle-fence.ts';
 import * as factsPhantom from './facts-phantom.ts';
 import * as factsConversation from './facts-conversation.ts';
+import * as factsRepair from './facts-repair.ts';
+import * as repairApplies from './repair-applies.ts';
 import * as visibilityScans from './visibility-scans.ts';
+import * as ontologyRepair from './ontology-repair.ts';
 import * as factsTrust from './facts-trust.ts';
 import * as factsRecall from './facts-recall.ts';
 import * as factsQuoted from './facts-quoted.ts';
@@ -136,8 +142,10 @@ import * as doctorFactsTrust from './doctor-facts-trust.ts';
 import * as fenceCensus from './fence-census.ts';
 import * as doctorSources from './doctor-sources.ts';
 import * as sweepReads from './sweep-reads.ts';
+import * as remediationRecords from './remediation-records.ts';
 import * as cliReadsExport from './cli-reads-export.ts';
 import * as cycleReads from './cycle-reads.ts';
+import * as repairBookkeeping from './repair-bookkeeping.ts';
 import * as aliasOrphans from './alias-orphans.ts';
 import * as synopsisTier from './synopsis-tier.ts';
 import * as remoteLinks from './remote-links.ts';
@@ -171,7 +179,7 @@ export const STORE_MEMBERS = {
   getPage: pages.getPage, readPageSnapshot: pages.readPageSnapshot, putPage: pages.putPage, deletePage: pages.deletePage,
   softDeletePage: pages.softDeletePage, restorePage: pages.restorePage, listPages: pages.listPages, resolveSlugs: pages.resolveSlugs,
   // Planned families: a member is served once its family file exports it.
-  ...pageOps, ...budgetLedger, ...secretStore, ...extraction, ...aliases, ...pageBody, ...segmentedWrites, ...pageSpend, ...pageViewDigests, ...facts, ...ontology, ...takes, ...contradictions, ...dream,
+  ...pageOps, ...fenceRepairRecords, ...budgetLedger, ...secretStore, ...extraction, ...aliases, ...pageBody, ...segmentedWrites, ...pageSpend, ...pageViewDigests, ...facts, ...ontology, ...takes, ...contradictions, ...dream,
   ...evalCapture, ...codeEdges, ...salience, ...stats, ...rawFiles, ...linkQueries, ...timelineQueries, ...keyword,
   ...chunkQueries, ...vectors, ...embeddings, ...embedStaleWork, ...transactions, ...relations, ...wantedLinks, ...trustWithdrawals, ...openLoops, ...loopMutes,
   // The minion queue and its cycle locks (rust/crates/gbrain-store/src/jobs.rs).
@@ -186,7 +194,8 @@ export const STORE_MEMBERS = {
   ...cliReadsExport,
   ...cliEntities, ...adminReads, ...reflexReads, ...briefReads,
   // Group 5 facts statements (docs/research/rust-cli-contract-map.md).
-  ...factsDoctor, ...fenceHolds, ...factsCycle, ...lostFenceReads, ...factsTrust, ...factsTrustReads, ...factRelinkAttempts, ...factsRecall, ...factsWritePath, ...factsProvenance, ...factsQuoted,
+  ...factsDoctor, ...fenceHolds, ...factsCycle, ...factsRepair, ...labelRepairReads, ...factTextRepair, ...lostFenceReads, ...factsTrust, ...factsTrustReads, ...factRelinkAttempts,
+  ...ontologyRepair, ...factsRecall, ...factsWritePath, ...factsProvenance, ...factsQuoted,
   ...factRelinkWrites,
   ...factsCycleFence, ...factsPhantom, ...factsConversation,
   // The `gbrain schema detect` page-shape reads (rust/docs/store/schema_detect.md).
@@ -236,6 +245,8 @@ export const STORE_MEMBERS = {
   // get_write_attribution's receipt and name reads (rust/docs/store/write_attribution.md).
   ...writeAttribution,
   ...opCheckpoint,
+  // Repair bookkeeping: source incarnations, writer bindings, loop facts, connector checkpoints (rust/docs/store/repair-bookkeeping.md).
+  ...repairBookkeeping,
   ...aliasOrphans,
   // The folder-rule policy members access/policy.ts runs (rust/docs/store/access_rules.md).
   ...accessPolicy,
@@ -290,6 +301,7 @@ export const STORE_MEMBERS = {
   ...fenceCensus,
   // Group A: the decide store (rust/docs/store/decide-store.md).
   ...decideStore,
+  ...remediationRecords,
   // The source-side reads of `gbrain migrate --to <engine>` (rust/docs/store/engine-migration.md).
   ...engineMigration,
   // The synopsis tier's configuration read (rust/docs/store/synopsis-tier.md).
@@ -298,6 +310,8 @@ export const STORE_MEMBERS = {
   ...remoteLinks,
   // The facts backstop effect's two extraction reads (rust/docs/store/jobs.md, "Facts extraction reads").
   ...factsBackstop,
+  // The rechecks and writes of the repair applies (rust/docs/store/repair-applies.md).
+  ...repairApplies,
   // The preview reads of gbrain repair visibility (rust/docs/store/repair-applies.md).
   ...visibilityScans,
   // The volunteered-page log insert and usage read (rust/docs/store/volunteer-events.md).

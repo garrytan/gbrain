@@ -253,7 +253,7 @@ export const OWNER_IPC_TYPED_READS: readonly string[] = [
   'readLivePagesByIds', 'readLoopFactState', 'readMaxFactRowNum', 'readMigrationPageColumns',
   'readMigrationRederiveState', 'readMigrationRows', 'readMovedBeliefLifetimes', 'readOpCheckpointRecord', 'readOpenBeliefLifetimes',
   'readOriginIndexState', 'readPageDatabaseOnlyReason', 'readSourceMaxPageId', 'listFileClaimCandidates', 'readProjectionHead', 'readProjectionJobReason',
-  'readPurgeReplaySchema', 'readReceiptCompactionWindow', 'readSourceDeleteImpact',
+  'readPurgeReplaySchema', 'readReceiptCompactionWindow', 'readRepairBusyRows', 'readSourceDeleteImpact',
   'readSourcePurgeEpoch', 'readTakeRowTier', 'readTakeRowTierByClaim', 'readTimelineVersionBody',
   'readVersionContent',
   // Added when the sync and notifier lanes merged: each reads only, as its engine-sql function and the Rust store function it calls

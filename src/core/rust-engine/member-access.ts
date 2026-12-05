@@ -403,7 +403,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'readReferrerPageDetails', 'readReferrerRecordCandidates', 'readReferrerRecordPages', 'readReferrerRows',
   'readReferrerTargetCounts', 'readReferrerTypes', 'readReflexLiveKeys', 'readReflexPages', 'readRefreshTiming',
   'readReindexSpendInputs', 'readRelinkSource', 'readRemirrorEffects', 'readRemoteForgetTier',
-  'readRenameIdentityRows', 'readRepairBrainId', 'readReplacementTarget', 'readRequestEffects',
+  'readRenameIdentityRows', 'readRepairBrainId', 'readRepairBusyRows', 'readReplacementTarget', 'readRequestEffects',
   'readRequestIndexStates', 'readRestorePageHit', 'readRetainedSources', 'readRetiredChunkVectors',
   'readRetiredManagedSyncCursor', 'readRetirementHop', 'readRetrievalEvent', 'readReviewAcceptedMark',
   'readRevisionWriterRequest', 'readRowAttribution', 'readRowSecurityBrainTables', 'readRowSecurityTables',

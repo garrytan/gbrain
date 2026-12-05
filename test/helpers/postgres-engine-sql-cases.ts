@@ -1472,6 +1472,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'listUntiledSegmentedPages': OOS.repairBookkeeping,
   'listSourceHoldRecords': OOS.repairBookkeeping,
   'requestGitHoldRetry': OOS.repairBookkeeping,
+  'readRepairBusyRows': OOS.repairBookkeeping,
   'detachPageOrigin': OOS.writeGuards,
   'readPageDatabaseOnlyReason': OOS.writeGuards,
   'readSourceMaxPageId': OOS.fileClaims,
