@@ -44,11 +44,15 @@ pub(crate) struct Drained {
     pub longest_us: u128,
 }
 
+/// A test's hook, called after each kept slice with the drain so far.
+#[cfg(test)]
+pub(crate) type SliceHook = Box<dyn FnMut(&Drained)>;
+
 #[cfg(test)]
 thread_local! {
     /// Called after each kept slice with the drain so far, for tests (a crash test kills the
     /// process from it).
-    pub(crate) static AFTER_SLICE: std::cell::RefCell<Option<Box<dyn FnMut(&Drained)>>> =
+    pub(crate) static AFTER_SLICE: std::cell::RefCell<Option<SliceHook>> =
         const { std::cell::RefCell::new(None) };
 }
 

@@ -402,8 +402,12 @@ mod tests {
         //   (a meta key, no page) when an existing seeded store opens;
         // - `seed::mark_seeded_at_open`, which writes only the format record (a meta key, no page) when an
         //   existing store that holds a seed manifest opens at the native number;
-        // - the keyword test modules (`index_build/tests.rs`, `index_writer/tests.rs`), which are
-        //   whole files under `#[cfg(test)]`;
+        // - the keyword test modules (`index_build/tests.rs`, `index_writer/tests.rs`,
+        //   `drain/tests.rs`), which are whole files under `#[cfg(test)]`;
+        // - `keyword/drain.rs`, the concurrent-writer open's backlog drain, which writes only keyword
+        //   records under `R` (postings, forward and pending records, the pending count and the
+        //   pre-fold cursor; no page, chunk or link record) in short transactions of its own, after
+        //   checking the engine swap's fence itself;
         // - `keyed_index/tests.rs`, a whole file under `#[cfg(test)]` that writes what a format-8
         //   build leaves (no keyed entries) before the brain opens again;
         // - `facts/owner_only_once_tests.rs`, a whole file under `#[cfg(test)]` whose counting record
@@ -420,6 +424,8 @@ mod tests {
             ("facts/owner_only_once_tests.rs", 2),
             ("fjall_kv.rs", 1),
             ("keyed_index/tests.rs", 1),
+            ("keyword/drain.rs", 1),
+            ("keyword/drain/tests.rs", 1),
             ("keyword/index_build.rs", 1),
             ("keyword/index_build/tests.rs", 1),
             ("keyword/index_writer/tests.rs", 2),
