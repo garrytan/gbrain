@@ -244,13 +244,15 @@ async function phaseCVerify(
     // (chat-log shape is the source of truth). Same cli: exclusion as
     // extract_facts reconciliation. Counting them here fails every brain
     // that ran extract-conversation-facts.
-    const groups = await engine.executeRaw<{ source_id: string; source_markdown_slug: string; row_nums: number[]; all_expired: boolean }>(
-      `SELECT source_id, source_markdown_slug, array_agg(row_num ORDER BY row_num) AS row_nums,
+    const groups = await engine.executeRaw<{ source_id: string; source_markdown_slug: string; row_nums: number[]; cli_row_nums: number[]; all_expired: boolean }>(
+      `SELECT source_id, source_markdown_slug,
+              array_agg(row_num ORDER BY row_num) FILTER (WHERE COALESCE(source, '') NOT LIKE 'cli:%') AS row_nums,
+              coalesce(array_agg(row_num ORDER BY row_num) FILTER (WHERE COALESCE(source, '') LIKE 'cli:%'), '{}') AS cli_row_nums,
               bool_and(expired_at IS NOT NULL) AS all_expired
          FROM facts
         WHERE row_num IS NOT NULL
-          AND COALESCE(source, '') NOT LIKE 'cli:%'
-        GROUP BY source_id, source_markdown_slug`,
+        GROUP BY source_id, source_markdown_slug
+       HAVING bool_or(COALESCE(source, '') NOT LIKE 'cli:%')`,
     );
 
     const mismatches: string[] = [];
@@ -297,8 +299,13 @@ async function phaseCVerify(
         body = readFileSync(target.filePath, 'utf-8');
       }
       const parsed = parseFactsFence(body);
-      const indexed = new Set(g.row_nums.map(Number));
       const fenced = new Set(parsed.facts.map(f => f.rowNum));
+      // A cli: row counts as indexed only when the fence holds its row number;
+      // fence-less conversation-miner rows stay excluded.
+      const indexed = new Set([
+        ...g.row_nums.map(Number),
+        ...(g.cli_row_nums ?? []).map(Number).filter(n => fenced.has(n)),
+      ]);
       // #5814: a duplicate active row may be absent from the index.
       // extract_facts indexes it once (#1781) while the managed publication
       // projection indexes every fence row, so both states are in sync.
