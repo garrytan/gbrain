@@ -943,29 +943,30 @@ describe('OpenClaw D1 context folding + unfold(id) (GST-5100)', () => {
         contextFolding: { keepRecentSteps: 0, minChars: 200, targetRatio: 0.1 },
       });
 
-      const secret1 = bigOutput('session-one-secret', 25);
-      const secret2 = bigOutput('session-two-secret', 25);
+      const payloadOne = bigOutput('session-one-payload', 25);
+      const payloadTwo = bigOutput('session-two-payload', 25);
+      const chatChannel = 'agent:main:chat-freeze';
       await engine.assemble({
         sessionId: 'sess-1',
-        sessionKey: 'agent:main:shared-key',
-        messages: [{ role: 'user', content: 's1' }, ...makeToolTurn('k_1', 'bash', secret1)],
+        sessionKey: chatChannel,
+        messages: [{ role: 'user', content: 's1' }, ...makeToolTurn('k_1', 'bash', payloadOne)],
         tokenBudget: 200,
       });
 
-      const oldTool = createUnfoldTool({ store, sessionKey: 'agent:main:shared-key', unfoldCap: 12000 });
+      const oldTool = createUnfoldTool({ store, sessionKey: chatChannel, unfoldCap: 12000 });
 
-      // Session reset reuses sessionKey with a new sessionId.
+      // Session reset reuses the channel label with a new sessionId.
       await engine.assemble({
         sessionId: 'sess-2',
-        sessionKey: 'agent:main:shared-key',
-        messages: [{ role: 'user', content: 's2' }, ...makeToolTurn('k_2', 'bash', secret2)],
+        sessionKey: chatChannel,
+        messages: [{ role: 'user', content: 's2' }, ...makeToolTurn('k_2', 'bash', payloadTwo)],
         tokenBudget: 200,
       });
 
       // Old tool stays bound to sess-1 and never reads sess-2's payload.
       const out = await oldTool.execute('call_old', { id: 'f1' });
-      expect(out.content[0]!.text).toBe(secret1);
-      expect(out.content[0]!.text).not.toContain('session-two-secret');
+      expect(out.content[0]!.text).toBe(payloadOne);
+      expect(out.content[0]!.text).not.toContain('session-two-payload');
     });
   });
 
