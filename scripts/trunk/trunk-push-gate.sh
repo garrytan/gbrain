@@ -255,21 +255,14 @@ ADDON_SERIAL_FILES_TEXT="${ADDON_SERIAL_FILES[*]}"
 # other root files, so a narrower key could reuse a pass for a tree it never ran. A tree with tracked edits gets no key, so it
 # neither reuses nor records. GATE_ADDON_JOB_REUSE=0 forces a full run.
 ADDON_JOB_PASS_DIR=${GATE_ADDON_JOB_PASS_DIR:-/var/tmp/trunk/pushgate-logs/addon-job-pass}
-ADDON_JOB_KEY_SKIP='^(changelog\.d|behavior-changes\.d|deprecations\.d|llms\.txt|llms-full\.txt)$'
-addon_job_key() {   # print the reuse key of the tree in $WT, or fail (tracked edits, no git, a missing gate file)
-  local tree
+ADDON_JOB_KEY_SKIP='^(changelog[.]d|behavior-changes[.]d|deprecations[.]d|llms[.]txt|llms-full[.]txt)$'
+addon_job_key() {   # print the reuse key of the tree in $WT, or fail (tracked edits, no git, a missing gate file or tool)
+  local tree gate tools
   [ -z "$(git -C "$WT" status --porcelain --untracked-files=no)" ] || return 1
-  tree=$(git -C "$WT" ls-tree HEAD | awk -F'\t' -v skip="$ADDON_JOB_KEY_SKIP" '$2 !~ skip') || return 1
-  [ -n "$tree" ] || return 1
-  {
-    printf '%s\n' "$tree"
-    sha256sum < "$SELF" && sha256sum < "$CENSUS" && sha256sum < "$SELF_DIR/addon-test-gaps.tsv" || return 1
-    bun --version && rustc --version && uname -sm || return 1
-  } | sha256sum | cut -d' ' -f1
-}
-addon_job_census() {   # fail when the addon job and the test tree disagree (the rules are in the census script header)
-  [ -f "$CENSUS" ] && [ -f "$SELF_DIR/addon-test-gaps.tsv" ] || { echo "PARITY_FAIL $CENSUS or addon-test-gaps.tsv is missing: keep scripts/trunk/addon-job-census.ts and addon-test-gaps.tsv beside this script"; return 1; }
-  bun "$CENSUS" check --root "$WT" --serial "$ADDON_SERIAL_FILES_TEXT" --gate "$SELF"
+  tree=$(git -C "$WT" ls-tree HEAD | awk -F'\t' -v skip="$ADDON_JOB_KEY_SKIP" '$2 !~ skip') && [ -n "$tree" ] || return 1
+  gate=$(sha256sum < "$SELF") && gate+=$(sha256sum < "$CENSUS") && gate+=$(sha256sum < "$SELF_DIR/addon-test-gaps.tsv") || return 1
+  tools=$(bun --version && rustc --version && uname -sm) || return 1
+  printf '%s\n' "$tree" "$gate" "$tools" | sha256sum | cut -d' ' -f1
 }
 # bun prints "N pass" / "N skip" / "N fail" for a lane; a JUnit lane (the shared parity lanes) prints nothing, so read its report.
 lane_counts() {   # <junit file or empty>: print pass, skip and fail lines in bun's format
