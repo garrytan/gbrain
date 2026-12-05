@@ -7562,7 +7562,7 @@
         "kind": "variable",
         "name": "RECOVERY_VERSION",
         "signature": [
-          "1"
+          "2"
         ]
       },
       {

@@ -18,7 +18,7 @@
 import { FRONTMATTER_SCHEMA, loadBoundedYaml as load } from './data-frontmatter.ts';
 
 /** Bump when a rule widens; older holds are re-screened. */
-export const RECOVERY_VERSION = 1;
+export const RECOVERY_VERSION = 2;
 
 /**
  * Keys read by access-control and provenance code (`search/private-visibility.ts`,
@@ -100,6 +100,32 @@ function quotedScalarText(value: string): string {
 
 interface Rule { kind: RecoveryKind; replace: Row[]; removeThrough: number }
 
+/**
+ * True when a single-line value starting with `{` or `[` that failed strict
+ * YAML parsing is unambiguously a closed literal scalar rather than a broken
+ * or unclosed YAML flow collection: every `{`/`}` and `[`/`]` balances and
+ * either trailing prose follows the first balanced close (`{@render} tag`,
+ * `[WIP] Fix`, `[Docs](url)`, `{foo} and {bar}`) or the balanced expression
+ * begins with a template/directive sigil (`{@`, `{#`, `{%`, `{{`, `{!`).
+ */
+function isClosedBracketScalar(value: string): boolean {
+  const stack: string[] = [];
+  let firstClose = -1;
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i]!;
+    if (ch === '{') stack.push('}');
+    else if (ch === '[') stack.push(']');
+    else if (ch === '}' || ch === ']') {
+      if (stack.length === 0 || stack[stack.length - 1] !== ch) return false;
+      stack.pop();
+      if (stack.length === 0 && firstClose < 0) firstClose = i;
+    }
+  }
+  if (stack.length !== 0 || firstClose < 0) return false;
+  if (value.slice(firstClose + 1).trim().length > 0) return true;
+  return /^\{(?:[@#%!]|{)/.test(value);
+}
+
 function ruleFor(rows: Row[], k: number, end: number): Rule | null {
   const match = KEY_LINE.exec(rows[k]!.text)!;
   const key = match[1]!;
@@ -117,8 +143,10 @@ function ruleFor(rows: Row[], k: number, end: number): Rule | null {
   }
   if (standaloneOk || content.length > 0) return null;
   if (/^["']/.test(value)) return { kind: 'quote', replace: emit(quotedScalarText(value)), removeThrough: k };
-  if (/^[[{]/.test(value)) return { kind: 'unclosed', replace: emit(value), removeThrough: k };
-  if (value.includes(': ') || value.endsWith(':') || /^[@`]/.test(value)) return { kind: 'quote', replace: emit(value), removeThrough: k };
+  if (/^[[{]/.test(value)) {
+    return { kind: isClosedBracketScalar(value) ? 'quote' : 'unclosed', replace: emit(value), removeThrough: k };
+  }
+  if (value.includes(': ') || value.endsWith(':') || /^[@`%]/.test(value)) return { kind: 'quote', replace: emit(value), removeThrough: k };
   return null;
 }
 
