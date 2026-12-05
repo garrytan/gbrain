@@ -52,11 +52,17 @@ chunk. `TextRefs` (`page_body/purge_sweep.rs`) looks up only the `0x0A` and `0x0
 reads back each record they name: a manifest row deleted earlier in the same statement (its entry is still stored
 until the statement ends) is read as gone. A staging that recorded the text is live when its state is `open`,
 `sealed` or `prepared`; otherwise the request journal is read, once per statement and only then, for the stagings an
-unfinished request holds (the retention purge counts state alone, as before). The walks over a source's texts list
-keys a page at a time (`for_each_key_paged`), so the lookups run between scans of the write transaction.
+unfinished request holds. The retention purge uses the same check, so it keeps a text that a closed staging recorded
+while an unfinished request names that staging (it used to count the staging's state alone and could delete it). Both
+lookups walk their entries a page at a time and stop at the first row or live staging that answers, so a text many rows
+or stagings name costs one page. The walks over a source's texts list keys a page at a time (`for_each_key_paged`),
+so the lookups run between scans of the write transaction. A scan inside a transaction copies its entries in batches
+of at most 256 entries or 4 MiB, so a walk over large texts holds a few MiB, not 256 texts.
 
-The upgrade to format 25 builds only these two kinds (`keyed_index::build_segment_refs`, one scan of the manifest
-rows and recorded texts) for a brain at 12 or later; an older brain gets them from the full rebuild.
+The upgrade to format 25 builds only these two kinds (`keyed_index::build_segment_refs`) for a brain at 12 or later; an
+older brain gets them from the full rebuild, which writes them the same way after the other entries. The upgrade reads
+the manifest rows and recorded texts a page at a time (4,096 records or 8 MiB, whichever comes first) and writes that
+page's entries before it reads the next.
 
 Known whole-family scans that stay (not part of MF-2): the fact purge's segment-text scan
 (`deleteUnreferencedPurgedTexts`), the segment sweep's `sweep_texts`, and `stagings_holding_claim` (the fact purge
