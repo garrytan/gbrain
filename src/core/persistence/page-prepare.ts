@@ -31,6 +31,7 @@ import { tagLengthHold } from '../tag-limit.ts';
 import { ContentSanityBlockError } from '../content-sanity.ts';
 import { assertPageRevision, type PageSnapshot } from '../page-state/types.ts';
 import { GIT_HOLD_OP, gitHoldFingerprint, gitHoldFix, readGitHold } from './sync-holds.ts';
+import { clearDeletedPageHolds } from './sync-hold-delete.ts';
 import { hostOperatorFix, recordRoute } from './held-reads.ts';
 import { heldFileMessage, PAGE_CHANGED_DURING_PREPARATION_MESSAGE, sourceCheckoutMissingRefusal } from './verb-errors.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
@@ -794,7 +795,7 @@ async function assertStillSyncExcluded(tx: BrainEngine, row: WriteRequest, exclu
 
 /** The `delete_page` preparation: soft delete, or purge with its journal sweep (#6511) run under the preparation budget. */
 async function prepareDeletePageMutation(engine: BrainEngine, row: WriteRequest, snapshot: PageSnapshot | null,
-  options: { activePack?: ParseOpts['activePack']; clock?: ClaimPhaseClock; allowMissingFile?: boolean }): Promise<PreparedMutation> {
+  options: { activePack?: ParseOpts['activePack']; clock?: ClaimPhaseClock; allowMissingFile?: boolean; onHoldsCleared?: (count: number) => void }): Promise<PreparedMutation> {
   const p = row.intent!, source = { sourceId: row.source_id }, clock = options.clock;
   assertPurgeParams(p, row.authority.remote);
   if (!snapshot) throw pageRefusal('page_not_found', 'Page not found.', row,
@@ -851,6 +852,19 @@ async function prepareDeletePageMutation(engine: BrainEngine, row: WriteRequest,
     error.detail = 'origin_twin';
     throw error;
   }
+  const holdBinding = !shared && !committedFile ? await getWorktreeBinding(engine, row.source_id) : null;
+  const holdRoot = file?.root ?? (holdBinding?.local_path ? join(holdBinding.local_path, holdBinding.relative_path) : null);
+  const removedPath = !committedFile && file ? relative(file.root, file.path).split(sep).join('/') : null;
+  const relScope = holdBinding?.relative_path ? `${holdBinding.relative_path.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')}/` : '';
+  const holdPaths = [...new Set([removedPath, excludedPath, snapshot.page.source_path, snapshot.page.withheld_source_path,
+    ...(relScope && snapshot.page.source_path?.startsWith(relScope) ? [snapshot.page.source_path.slice(relScope.length)] : []),
+    ...(holdRoot ? [recordedPathFromFileUri(snapshot.page.source_uri, holdRoot)] : [])].filter((v): v is string => !!v))];
+  const clearOrphanedHolds = async (tx: BrainEngine) => {
+    if (shared || committedFile) return;
+    const cleared = await clearDeletedPageHolds(tx, { sourceId: row.source_id, incarnation: row.source_incarnation, pageId: Number(snapshot.page.id),
+      slug: row.slug, paths: holdPaths, checkoutRoot: holdRoot, fileRemoved: !committedFile && file !== undefined, removedPath });
+    if (cleared) options.onHoldsCleared?.(cleared);
+  };
   const prepared: PreparedMutation = { observedRevision, noop, file: committedFile ? undefined : file, ...await pageDatabaseOnlyPublication(engine, row, committedFile ? undefined : file),
     // W1: a purge bumps sources.purge_epoch, so it holds the source row exclusively from the start (retention bumps nothing, #26);
     // the derived rows' and cascaded links' streams are locked with the page.
@@ -875,10 +889,11 @@ async function prepareDeletePageMutation(engine: BrainEngine, row: WriteRequest,
         `Page ${row.slug} of source ${row.source_id} changed after concept synthesis read it.`, pageFix(row.source_id, row.slug));
       // #7311: the tombstone forgets the survivor's file, as an origin_twin page has, so its purge writes no deletion marker for it.
       if (preparedPurge && sharedRetention) return purgePageInTransaction(tx, row, { ...snapshot, page: { ...(bodyUnread(snapshot.page) ? withoutBody(snapshot.page) : snapshot.page), source_path: null, source_uri: null } as Page }, preparedPurge);
-      if (preparedPurge) return purgePageInTransaction(tx, row, snapshot, preparedPurge);
+      if (preparedPurge) { const purged = await purgePageInTransaction(tx, row, snapshot, preparedPurge); await clearOrphanedHolds(tx); return purged; }
       // GST-2518: a soft delete authors no content, so the tombstone keeps its tier (and a write over it the page's label guard).
       if (!noop) { await tx.createVersion(row.slug, source); await withTrustKeep(tx, ['pages'], () => tx.softDeletePage(row.slug, source)); }
       else await releaseHiddenMoment(tx, Number(snapshot.page.id));
+      await clearOrphanedHolds(tx);
       // #9653: a page already deleted keeps its tombstone's date, so its window runs from that date (a released hold included).
       const window = noop ? await tombstoneWindow(tx, Number(snapshot.page.id), retentionHours) : null;
       const until = !window ? `now + ${retentionHours}h` : window.past ? `the next purge (its ${retentionHours}h window ended ${window.until})` : window.until;
@@ -1049,7 +1064,7 @@ async function segmentedContentHash(engine: BrainEngine, snapshot: PageSnapshot,
  */
 export async function preparePageMutation(unbounded: BrainEngine, row: WriteRequest, _config: GBrainConfig,
   preparedIntent?: { content: string; expectedRevision: string; tags?: string[] }, signal?: AbortSignal,
-  options: { allowMissingFile?: boolean; coordinated?: boolean; clock?: ClaimPhaseClock; boundedChunkWrites?: true; unprojected?: true } = {}): Promise<PreparedMutation> {
+  options: { allowMissingFile?: boolean; coordinated?: boolean; clock?: ClaimPhaseClock; boundedChunkWrites?: true; unprojected?: true; onHoldsCleared?: (count: number) => void } = {}): Promise<PreparedMutation> {
   // Wave B (spec 6.2): a committed upload session prepares the put_page its staged parts hold.
   if (row.operation === 'put_page' && isStagingBodyRef(row.intent?.body_ref)) {
     signal?.throwIfAborted();
@@ -1147,7 +1162,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
         'Use capture --file PATH --slug SLUG for file input, or pass allow_empty:true with the expected revision to intentionally clear it.');
     }
   }
-  if (row.operation === 'delete_page') return prepareDeletePageMutation(engine, row, snapshot, { activePack, clock, allowMissingFile: options.allowMissingFile });
+  if (row.operation === 'delete_page') return prepareDeletePageMutation(engine, row, snapshot, { activePack, clock, allowMissingFile: options.allowMissingFile, onHoldsCleared: options.onHoldsCleared });
   // #6188: a trusted local fence repair's receipt (admission refuses it from every other caller) rides the outcome and the file's commit.
   const fenceRepair = row.operation === 'put_page' && !row.authority.remote ? parseFenceRepairReceipt(p.fence_repair) : null;
   const fenceRepairOutcome = fenceRepair ? { fence_repair: fenceRepair } : {};

@@ -50,6 +50,7 @@ import { existingHostIdFor } from './persistence/identity.ts';
 import { getWorktreeBinding } from './persistence/ownership.ts';
 import { sourceMirrorReadOnly } from './persistence/mirror-read-only.ts';
 import { publishesDatabaseOnly } from './persistence/page-prepare.ts';
+import { slugPathFile } from './persistence/unbound-pages.ts';
 import { liveFileDrift } from './persistence/drift-conflicts.ts';
 import { isReservedSkillBundlePath } from './skill-reserved-paths.ts';
 import { sharedPackMember } from './shared-skills/knowledge-guard.ts';
@@ -117,7 +118,7 @@ let scanLimit = GHOST_SCAN_LIMIT;
 export function __setGhostScanLimitForTests(limit: number | null): void { scanLimit = limit ?? GHOST_SCAN_LIMIT; }
 const BATCH = 10_000;
 
-interface PageRow { id: number; slug: string; source_path: string | null; source_uri: string | null }
+interface PageRow { id: number; slug: string; source_path: string | null; source_uri: string | null; withheld_source_path?: string | null }
 export type SourceContext = { ok: true; root: string; owner: GhostOwner; mode: Awaited<ReturnType<typeof scannerSlugRootMode>>; gitScope: string[] | null }
   | { ok: false; status: 'unknown' | 'not_applicable'; reason: string };
 
@@ -152,12 +153,13 @@ function recordedFilePath(context: Extract<SourceContext, { ok: true }>, page: P
  * The path `prepareFileTarget` compares, resolved the same way (recorded source path, captured file URI, then the slug path);
  * #7736: a page recording a non-Markdown file is checked at that file, and null means its recorded path names no file inside the source.
  */
-export function canonicalPath(context: Extract<SourceContext, { ok: true }>, page: Pick<PageRow, 'slug' | 'source_path' | 'source_uri'>): string | null {
+export function canonicalPath(context: Extract<SourceContext, { ok: true }>, page: Pick<PageRow, 'slug' | 'source_path' | 'source_uri' | 'withheld_source_path'>): string | null {
   const recorded = recordedFilePath(context, page);
   if (recorded !== undefined) return recorded;
   const captured = recordedPathFromFileUri(page.source_uri, context.root);
-  return resolveSourceLocalFilePath(context.root, page.source_path, page.slug, page.source_path ? context.mode : undefined, context.gitScope)
-    ?? (captured ? join(context.root, captured) : join(context.root, `${page.slug}.md`));
+  const recordedPath = page.source_path || page.withheld_source_path || null;
+  return resolveSourceLocalFilePath(context.root, recordedPath, page.slug, recordedPath ? context.mode : undefined, context.gitScope)
+    ?? (captured ? join(context.root, captured) : slugPathFile(context.root, page.slug, context.mode));
 }
 
 /** The existence pre-filter: `present`, `database_only`, a `candidate` at its source-relative path, `unresolvable` (#7736) or `ambiguous`. */
@@ -185,7 +187,7 @@ async function confirm(engine: BrainEngine, context: Extract<SourceContext, { ok
   Promise<{ kind: 'ghost'; ghost: GhostPage } | { kind: 'not_ghost'; reason: string } | { kind: 'unknown'; reason: string }> {
   const snapshot: PageSnapshot | null = await engine.readPageSnapshot(slug, { sourceId });
   if (!snapshot || snapshot.page.deleted_at) return { kind: 'not_ghost', reason: 'page_missing' };
-  const page = { slug, source_path: snapshot.page.source_path ?? null, source_uri: snapshot.page.source_uri ?? null };
+  const page = { slug, source_path: snapshot.page.source_path ?? null, source_uri: snapshot.page.source_uri ?? null, withheld_source_path: snapshot.page.withheld_source_path ?? null };
   // #7736: `liveFileDrift` resolves Markdown paths only, so a recorded non-Markdown file is checked here on its own; the
   // page is a ghost only when that file and the write target `liveFileDrift` checks are both missing.
   const recorded = recordedFilePath(context, page);
@@ -232,7 +234,7 @@ export async function scanGhostSource(engine: BrainEngine, sourceId: string, opt
   let unchecked = 0;
   for (;;) {
     opts.signal?.throwIfAborted();
-    const rows = await engine.executeRaw<PageRow>(`SELECT id, slug, source_path, source_uri FROM pages
+    const rows = await engine.executeRaw<PageRow>(`SELECT id, slug, source_path, source_uri, withheld_source_path FROM pages
       WHERE source_id=$1 AND deleted_at IS NULL AND id > $2 ORDER BY id LIMIT ${BATCH}`, [sourceId, after]);
     for (const row of rows) {
       if (scan.inspected >= scanLimit) { scan.truncated = true; break; }
