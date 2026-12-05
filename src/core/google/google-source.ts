@@ -1123,9 +1123,8 @@ async function runGoogleSyncInner(engine: BrainEngine, sourceId: string, cfg: Go
   let activePack: ActivePack;
   if (!opts.noSchemaPack) {
     try {
-      const { loadActivePack } = await import('../schema-pack/load-active.ts');
-      const { loadConfig } = await import('../config.ts');
-      const resolved = await loadActivePack({ cfg: loadConfig(), remote: false, sourceId });
+      const { loadActivePackForEngine } = await import('../schema-pack/engine-resolution.ts');
+      const resolved = await loadActivePackForEngine(engine, { remote: false, sourceId });
       activePack = { page_types: resolved.manifest.page_types };
     } catch { /* legacy prefix typing */ }
   }

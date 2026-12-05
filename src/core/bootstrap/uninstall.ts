@@ -35,7 +35,7 @@ import { existsSync, lstatSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { configDir } from '../config.ts';
 import { isPathContained, realpathOrResolve } from '../path-confine.ts';
-import { isProcessAlive, readBootId, readPidNs } from '../pglite-lock.ts';
+import { inspectLockHolder, readBootId, readPidNs } from '../pglite-lock.ts';
 import { readReceipt, receiptPath, type InstallReceipt } from './format.ts';
 import { BootstrapError } from './lock.ts';
 import type { ExecRunner } from './repo.ts';
@@ -107,9 +107,9 @@ export interface LiveHolder {
 
 /**
  * Probe `<dataDir>/.gbrain-lock/lock` for a LIVE holder. Mirrors
- * pglite-lock.ts's classification (subcommand field with command-string
- * fallback; only an affirmatively-dead PID reads as dead) without acquiring,
- * reaping, or opening anything. Unreadable/absent lock → null (no live holder
+ * pglite-lock.ts's classification (non-blocking kernel-lock check for kernel-v1
+ * metadata, PID liveness for legacy metadata) without reaping metadata or
+ * opening the database. Unreadable/absent lock → null (no live holder
  * provable — uninstall proceeds; a dead holder's stale lock dir is inert).
  *
  * `deps` is test-only injection for the namespace-evidence readers and our
@@ -141,7 +141,7 @@ export function probeLivePgliteHolder(
     return null;
   }
   const pid = typeof raw.pid === 'number' ? raw.pid : NaN;
-  if (!Number.isInteger(pid) || !isProcessAlive(pid)) return null;
+  if (!Number.isInteger(pid) || !inspectLockHolder(dataDir).held) return null;
   let serve = false;
   if (typeof raw.subcommand === 'string') {
     serve = raw.subcommand === 'serve';
