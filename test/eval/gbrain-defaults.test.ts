@@ -442,3 +442,42 @@ describe('POST /trigger', () => {
     expect(o.other).toEqual([]);
   });
 });
+
+describe('MCP request metadata opt-in (#10989)', () => {
+  test('call() sends a fresh _meta { include_meta: true, hot_memory: "off" } only when tools/list advertises query.include_meta', () => {
+    const code = [
+      'import importlib.util, json, types',
+      `spec = importlib.util.spec_from_file_location("gbrain_defaults_shim", ${JSON.stringify(`${ROOT}/${BUNDLE}/shim.py`)})`,
+      'shim = importlib.util.module_from_spec(spec)',
+      'spec.loader.exec_module(shim)',
+      'cls = shim.GbrainDefaultsAdapter',
+      'seen = []',
+      'def request(method, params, timeout_s=60):',
+      '    if "_meta" in params: params["_meta"]["mutated"] = True',
+      '    seen.append({"method": method, "params": params, "timeout_s": timeout_s})',
+      '    return {"content": [{"type": "text", "text": "[]"}], "_meta": {"retrieval": {"returned_count": 0, "vector_enabled": True}}}',
+      'legacy = types.SimpleNamespace(mcp=types.SimpleNamespace(request=request), called_ops=set(), mcp_lean_meta=False)',
+      'cls.call(legacy, "query", {"query": "old"}, timeout_s=45)',
+      'lean = types.SimpleNamespace(mcp=types.SimpleNamespace(request=request), called_ops=set(), mcp_lean_meta=True)',
+      'body, meta, _n, _ms = cls.call(lean, "query", {"query": "new"}, timeout_s=45)',
+      'print(json.dumps({',
+      '    "detect_old": cls.supports_lean_meta([{"name": "query", "inputSchema": {"properties": {"query": {}}}}]),',
+      '    "detect_new": cls.supports_lean_meta([{"name": "query", "inputSchema": {"properties": {"query": {}, "include_meta": {}}}}]),',
+      '    "seen": seen,',
+      '    "const_unmutated": "mutated" not in shim.MCP_REQUEST_META,',
+      '    "meta": meta,',
+      '}))',
+    ].join('\n');
+    const r = Bun.spawnSync(['python3', '-c', code], { cwd: ROOT, env: { ...process.env, GBRAIN_CALL_TIMEOUT_S: '60' } });
+    if (r.exitCode !== 0) throw new Error(r.stderr.toString());
+    const o = JSON.parse(r.stdout.toString());
+    expect(o.detect_old).toBe(false);
+    expect(o.detect_new).toBe(true);
+    expect(o.const_unmutated).toBe(true);
+    expect(o.seen).toEqual([
+      { method: 'tools/call', params: { name: 'query', arguments: { query: 'old' } }, timeout_s: 45 },
+      { method: 'tools/call', params: { name: 'query', arguments: { query: 'new' }, _meta: { include_meta: true, hot_memory: 'off', mutated: true } }, timeout_s: 45 },
+    ]);
+    expect(o.meta).toEqual({ retrieval: { returned_count: 0, vector_enabled: true } });
+  });
+});
