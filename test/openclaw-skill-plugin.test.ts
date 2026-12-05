@@ -33,7 +33,7 @@ import { runCli } from './helpers/cli-spawn.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { OPENCLAW_LOG_READ_CAP, openclawAgentPolicy, openclawCatalogName, readOpenclawLogTail } from '../src/core/setup/openclaw-skill-plugin.ts';
 import { runOpenclawCli } from '../src/core/setup/openclaw-turn-plugin.ts';
-import { OPENCLAW_ROUTER_PLUGIN_VERSION, OPENCLAW_SKILL_PLUGIN_CODE_VERSION } from '../src/core/setup/openclaw-skill-plugin-code.ts';
+import { OPENCLAW_LARGE_CATALOG_PLUGIN_VERSION, OPENCLAW_ROUTER_PLUGIN_VERSION, OPENCLAW_SKILL_PLUGIN_CODE_VERSION } from '../src/core/setup/openclaw-skill-plugin-code.ts';
 import { SEND_GUARD_LIST, SEND_GUARD_LIST_DIGEST } from '../src/core/setup/openclaw-send-guard.ts';
 import { LARGE_CATALOG_DEADLINE_MS, LARGE_CATALOG_SKILLS, WARM_DEADLINE_MS } from '../src/core/skills/resolver/limits.ts';
 
@@ -1999,7 +1999,7 @@ describe.skipIf(!NODE)('doctor skill_resolver: the OpenClaw plugin', () => {
     expect(rebuilt.details.openclaw.agents[0].deadline_ms).toBe(LARGE_CATALOG_DEADLINE_MS);
     // Pre-v16 running gateway (v15) still enforces the legacy 500-skill threshold, so a 201..500 catalog reports 50 ms until upgraded.
     const savedBeforeV15 = readFileSync(file, 'utf8');
-    writeFileSync(file, savedBeforeV15 + JSON.stringify({ at: new Date(Date.now() + 1000).toISOString(), plugin: OPENCLAW_SKILL_PLUGIN_CODE_VERSION - 1, agent: 'main', outcome: 'no_match', ms: 2 }) + '\n');
+    writeFileSync(file, savedBeforeV15 + JSON.stringify({ at: new Date(Date.now() + 1000).toISOString(), plugin: OPENCLAW_LARGE_CATALOG_PLUGIN_VERSION - 1, agent: 'main', outcome: 'no_match', ms: 2 }) + '\n');
     const preUpgrade = await doctor();
     expect(preUpgrade.details.openclaw.agents[0].deadline_ms).toBe(WARM_DEADLINE_MS);
     writeFileSync(file, savedBeforeV15);
@@ -3075,5 +3075,531 @@ process.exit(0);
     const faultOut = drive(b, [['turn', { text: 'triage the email inbox', session: 'agent:main:s-fault' }]], undefined, { DRIVE_LOG_LINES: String(beforeFault + 1) });
     expect(faultOut[0]?.appendContext).toContain('email-triage');
     expect(logLines(b).slice(beforeFault).some((l) => l.code === 'skill_resolver_worker_crash')).toBe(false);
+  });
+
+  test('metadata-only state reload keeps the warm worker (same threadId, zero respawn); worker-affecting library reload pre-warms asynchronously, swaps atomically without timeouts or zombie workers, and preserves fail-open and withdrawal (GST-5117)', async () => {
+    const b = box();
+    expectExit(await setup(b, ['--skill-loading', 'resolve', '--owner-sender', 'owner-1']), 0);
+    const marker = join(b.root, 'reload-events.jsonl');
+    const barrier = join(b.root, 'inflight-entered.flag');
+    const makeLib = (tag: string, skillName: string, opts: { bootDelayMs?: number; warmDelayMs?: number; resolveDelayMs?: number; touchBarrierOnMsg?: string; waitForBarrierInWarm?: boolean } = {}) => {
+      const bootDelay = opts.bootDelayMs ?? 0;
+      const warmDelay = opts.warmDelayMs ?? 0;
+      const resolveDelay = opts.resolveDelayMs ?? 0;
+      const code = 'import { appendFileSync, existsSync, writeFileSync } from "node:fs";\n'
+        + 'import { threadId } from "node:worker_threads";\n'
+        + (bootDelay > 0 ? 'await new Promise((r) => setTimeout(r, ' + bootDelay + '));\n' : '')
+        + 'export const GBRAIN_VERSION = ' + JSON.stringify('test-' + tag) + ';\n'
+        + 'appendFileSync(' + JSON.stringify(marker) + ', JSON.stringify({ op: "boot", tag: ' + JSON.stringify(tag) + ', threadId }) + "\\n");\n'
+        + 'export function openCatalog(catalogs) {\n'
+        + '  return {\n'
+        + '    async resolve(input, turnOpts) {\n'
+        + '      if (turnOpts && turnOpts.offline) {\n'
+        + (opts.waitForBarrierInWarm ? '        const end = Date.now() + 2000; while (!existsSync(' + JSON.stringify(barrier) + ') && Date.now() < end) await new Promise((r) => setTimeout(r, 5));\n' : '')
+        + (warmDelay > 0 ? '        await new Promise((r) => setTimeout(r, ' + warmDelay + '));\n' : '')
+        + '        appendFileSync(' + JSON.stringify(marker) + ', JSON.stringify({ op: "warm", tag: ' + JSON.stringify(tag) + ', threadId, catalogs }) + "\\n");\n'
+        + '        return { output: { block: "", suggestions: [], deduped: [], meta: {} } };\n'
+        + '      }\n'
+        + (opts.touchBarrierOnMsg ? '      if (input && input.message === ' + JSON.stringify(opts.touchBarrierOnMsg) + ') writeFileSync(' + JSON.stringify(barrier) + ', "1");\n' : '')
+        + (resolveDelay > 0 ? '      await new Promise((r) => setTimeout(r, ' + resolveDelay + '));\n' : '')
+        + '      appendFileSync(' + JSON.stringify(marker) + ', JSON.stringify({ op: "resolve", tag: ' + JSON.stringify(tag) + ', threadId, msg: input && input.message }) + "\\n");\n'
+        + '      return { output: { block: "<relevant_skills>" + ' + JSON.stringify(skillName) + ' + "</relevant_skills>", suggestions: [{ name: ' + JSON.stringify(skillName) + ', path: null, match_strength: "name" }], deduped: [], meta: {} }, pending: { key: "k-" + ' + JSON.stringify(tag) + ', delta: {} } };\n'
+        + '    },\n'
+        + '    close() { appendFileSync(' + JSON.stringify(marker) + ', JSON.stringify({ op: "close", tag: ' + JSON.stringify(tag) + ', threadId }) + "\\n"); },\n'
+        + '  };\n'
+        + '}\n'
+        + 'export async function resolveSkills() { return { output: { block: "", suggestions: [], deduped: [], meta: {} } }; }\n'
+        + 'export async function commitSessionAsync(_h, key) { appendFileSync(' + JSON.stringify(marker) + ', JSON.stringify({ op: "commit", tag: ' + JSON.stringify(tag) + ', threadId, key }) + "\\n"); }\nexport async function buildSkillIndex() {}\n';
+      const sha = createHash('sha256').update(code).digest('hex');
+      writeFileSync(join(gbrainHome(b), 'lib', sha + '.mjs'), code, { mode: 0o644 });
+      return sha;
+    };
+
+    const shaV1 = makeLib('v1', 'email-triage');
+    const shaV2 = makeLib('v2', 'calendar-sync', { bootDelayMs: 180, warmDelayMs: 40 });
+    const shaV3 = makeLib('v3', 'deploy-service', { bootDelayMs: 180, warmDelayMs: 40, resolveDelayMs: 60, touchBarrierOnMsg: 'inflight turn during v3 to v4 swap' });
+    const shaV4 = makeLib('v4', 'invoice-draft', { waitForBarrierInWarm: true });
+    const shaV5 = makeLib('v5', 'superseded-mid-warm', { bootDelayMs: 350, warmDelayMs: 50 });
+    const shaV6 = makeLib('v6', 'final-target', { bootDelayMs: 120, warmDelayMs: 20 });
+    const shaMissing = 'f'.repeat(64);
+
+    const st = readState(b);
+    st.library_sha256 = shaV1;
+    writeFileSync(statePath(b), JSON.stringify(st, null, 2));
+
+    const script = join(b.root, 'drive-reload-v17.mjs');
+    writeFileSync(script, String.raw`
+import { pathToFileURL } from 'node:url';
+import { createHook } from 'node:async_hooks';
+import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+const aliveWorkers = new Set();
+const hook = createHook({
+  init(id, type) { if (type === 'WORKER') aliveWorkers.add(id); },
+  destroy(id) { aliveWorkers.delete(id); },
+}).enable();
+
+const [dir, stPath, fixturePath, cfgJson] = process.argv.slice(2);
+const cfg = JSON.parse(cfgJson);
+const real = JSON.parse(readFileSync(fixturePath, 'utf8'));
+const m = (await import(pathToFileURL(join(dir, 'index.js')).href)).default;
+const h = {};
+m.register({ on: (e, f) => { h[e] = f; } });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const atomicWriteState = (obj) => {
+  const tmp = stPath + '.tmp-' + Math.random().toString(16).slice(2);
+  writeFileSync(tmp, JSON.stringify(obj, null, 2) + '\n', { mode: 0o600 });
+  renameSync(tmp, stPath);
+};
+const ownerTurn = (text, id) => h.before_prompt_build(
+  { prompt: text, messages: [] },
+  { ...real.first_turn.ctx, runId: 'r-' + id, sessionKey: 'agent:main:main', senderId: 'owner-1', trigger: 'user', inputProvenance: { kind: 'external_user' }, hookInvocation: { assertActive() {} } },
+);
+const strangerTurn = (text, id) => h.before_prompt_build(
+  { prompt: text, messages: [] },
+  { ...real.first_turn.ctx, runId: 'r-' + id, sessionKey: 'agent:main:main', senderId: 'stranger-1', trigger: 'user', inputProvenance: { kind: 'external_user' }, hookInvocation: { assertActive() {} } },
+);
+const hasMarker = (op, tag) => {
+  try { return readFileSync(cfg.marker, 'utf8').split('\n').some((l) => l && JSON.parse(l).op === op && JSON.parse(l).tag === tag); } catch { return false; }
+};
+const waitUntil = async (fn, ms = 5000) => {
+  const end = Date.now() + ms;
+  while (Date.now() < end) { if (fn()) return true; await sleep(15); }
+  return fn();
+};
+
+await waitUntil(() => hasMarker('warm', 'v1') && aliveWorkers.size === 1);
+
+// 1. Warm turn on v1.
+const t1 = await ownerTurn('triage the inbox one', 't1');
+const t1Warm = await ownerTurn('triage the inbox two', 't1b');
+
+// 2. Metadata-only atomic rewrite (gbrain_version + updated_at + refreshed_at + operator_rule; same library_sha256).
+const sMeta = JSON.parse(readFileSync(stPath, 'utf8'));
+sMeta.gbrain_version = '9.9.9.1';
+sMeta.updated_at = '2026-12-05T00:00:00Z';
+sMeta.refreshed_at = '2026-12-05T00:00:01Z';
+sMeta.agents.main.operator_rule = 'Check notes first.';
+atomicWriteState(sMeta);
+await waitUntil(() => aliveWorkers.size === 1);
+const t2Meta = await ownerTurn('triage after metadata reload', 't2');
+const t2Stranger = await strangerTurn('stranger after metadata reload', 't2s');
+const workersAfterMeta = aliveWorkers.size;
+
+// 3. Worker-affecting rewrite (v1 -> v2 with 220ms boot+warm delay > 100ms deadline):
+//    Immediate hot turn at 0ms must NOT time out (served by warm v1 while v2 pre-warms asynchronously).
+const sV2 = JSON.parse(readFileSync(stPath, 'utf8'));
+sV2.gbrain_version = '9.9.9.2';
+sV2.library_sha256 = cfg.shaV2;
+atomicWriteState(sV2);
+const t3Immediate = await ownerTurn('hot turn during v2 prewarm', 't3');
+await waitUntil(() => hasMarker('warm', 'v2') && aliveWorkers.size === 1);
+const t4AfterV2Swap = await ownerTurn('turn after v2 swap', 't4');
+const workersAfterV2 = aliveWorkers.size;
+
+// 4. Proactive file-watch pre-warm (v2 -> v3 with 220ms boot+warm delay):
+//    Idle wait with NO intervening turn, then first turn lands directly on warm v3 under 100ms.
+const sV3 = JSON.parse(readFileSync(stPath, 'utf8'));
+sV3.gbrain_version = '9.9.9.3';
+sV3.library_sha256 = cfg.shaV3;
+atomicWriteState(sV3);
+await waitUntil(() => hasMarker('warm', 'v3') && aliveWorkers.size === 1);
+const t5ProactiveV3 = await ownerTurn('first turn after watch prewarm v3', 't5');
+const workersAfterV3 = aliveWorkers.size;
+
+// 5. In-flight turn on v3 strictly overlapping v4's atomic swap via barrier:
+//    v4 boots and pauses in warm until v3 starts resolving, then v4 swaps in mid-flight while v3 finishes & commits cleanly.
+const sV4 = JSON.parse(readFileSync(stPath, 'utf8'));
+sV4.library_sha256 = cfg.shaV4;
+atomicWriteState(sV4);
+await waitUntil(() => hasMarker('boot', 'v4'));
+const t6Inflight = await ownerTurn('inflight turn during v3 to v4 swap', 't6-inflight');
+await waitUntil(() => hasMarker('warm', 'v4') && aliveWorkers.size === 1);
+const t7AfterV4 = await ownerTurn('turn on v4 after inflight drain', 't7');
+const t7Stranger = await strangerTurn('stranger after swap', 't7s');
+const workersAfterV4 = aliveWorkers.size;
+
+// 6. Rapid churn (v4 -> v5 -> v6 while v5 is mid-warm):
+//    Superseded v5 must terminate cleanly; v6 wins; active workers === 1.
+const sV5 = JSON.parse(readFileSync(stPath, 'utf8'));
+sV5.library_sha256 = cfg.shaV5;
+atomicWriteState(sV5);
+await waitUntil(() => aliveWorkers.size >= 2);
+const sV6 = JSON.parse(readFileSync(stPath, 'utf8'));
+sV6.library_sha256 = cfg.shaV6;
+atomicWriteState(sV6);
+await waitUntil(() => hasMarker('warm', 'v6') && aliveWorkers.size === 1);
+const t8AfterChurn = await ownerTurn('turn after rapid churn', 't8');
+const workersAfterChurn = aliveWorkers.size;
+
+// 7. Revert while staging (v6 -> v5 mid-warm -> back to v6): keeps warm v6, drops staging v5 cleanly.
+const sBackV5 = JSON.parse(readFileSync(stPath, 'utf8'));
+sBackV5.library_sha256 = cfg.shaV5;
+atomicWriteState(sBackV5);
+await waitUntil(() => aliveWorkers.size >= 2);
+atomicWriteState(sV6);
+await waitUntil(() => aliveWorkers.size === 1);
+const t9AfterRevert = await ownerTurn('turn after revert to v6', 't9');
+const workersAfterRevert = aliveWorkers.size;
+
+// 8. Integrity refusal fail-open on missing replacement library: logs error, drops stale worker, leaks 0 workers.
+const sBad = JSON.parse(readFileSync(stPath, 'utf8'));
+sBad.library_sha256 = cfg.shaMissing;
+atomicWriteState(sBad);
+await waitUntil(() => aliveWorkers.size === 0);
+const t10Bad = await ownerTurn('turn after missing replacement lib', 't10');
+await waitUntil(() => aliveWorkers.size === 0);
+const workersAfterBad = aliveWorkers.size;
+
+// Wait for async daily log appends to flush before exit.
+await waitUntil(() => {
+  try { return readFileSync(cfg.logFile, 'utf8').includes('skill_resolver_library_missing'); } catch { return false; }
+});
+hook.disable();
+console.log(JSON.stringify({
+  t1, t1Warm, t2Meta, t2Stranger, workersAfterMeta,
+  t3Immediate, t4AfterV2Swap, workersAfterV2,
+  t5ProactiveV3, workersAfterV3,
+  t6Inflight, t7AfterV4, t7Stranger, workersAfterV4,
+  t8AfterChurn, workersAfterChurn,
+  t9AfterRevert, workersAfterRevert,
+  t10Bad, workersAfterBad,
+}));
+process.exit(0);
+`);
+
+    const beforeLogs = existsSync(join(gbrainHome(b), 'skill-index', 'logs')) ? logLines(b).length : 0;
+    const run = Bun.spawnSync([
+      NODE!, script, pluginDir(b), statePath(b),
+      join(import.meta.dir, 'fixtures', 'openclaw-hook-events.json'),
+      JSON.stringify({ shaV1, shaV2, shaV3, shaV4, shaV5, shaV6, shaMissing, marker, logFile: join(gbrainHome(b), 'skill-index', 'logs', 'openclaw-' + new Date().toISOString().slice(0, 10) + '.jsonl') }),
+    ], {
+      env: { PATH: b.env.PATH!, HOME: b.home, GBRAIN_TEST_OPENCLAW_SKILL_DEADLINE_MS: '100' },
+      stdout: 'pipe', stderr: 'pipe', timeout: 30_000,
+    });
+    expect(run.exitCode, run.stderr.toString()).toBe(0);
+    const res = JSON.parse(run.stdout.toString().trim().split('\n').at(-1)!);
+    const events = readFileSync(marker, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { op: string; tag: string; threadId: number; msg?: string });
+    const rows = logLines(b).slice(beforeLogs);
+
+    // 1 & 2. Metadata-only rewrite kept the exact same worker threadId (1 boot of v1, zero respawn) and applied operator_rule + non-owner withdrawal.
+    const v1Boots = events.filter((e) => e.op === 'boot' && e.tag === 'v1');
+    expect(v1Boots).toHaveLength(1);
+    const rT1 = events.find((e) => e.op === 'resolve' && e.msg === 'triage the inbox one');
+    const rT2 = events.find((e) => e.op === 'resolve' && e.msg === 'triage after metadata reload');
+    expect(rT1?.threadId).toBeDefined();
+    expect(rT2?.threadId).toBe(rT1!.threadId);
+    expect(res.t2Meta?.appendContext).toContain('email-triage');
+    expect(res.t2Meta?.appendSystemContext).toContain('Check notes first.');
+    expect(res.t2Stranger?.appendSystemContext).toContain('<owner_context_withdrawn>');
+    expect(res.workersAfterMeta).toBe(1);
+
+    // 3. Hot turn during v2 pre-warm succeeded immediately on v1 (no timeout!), then swapped cleanly to v2 with 1 active worker.
+    expect(res.t3Immediate?.appendContext).toContain('email-triage');
+    expect(res.t4AfterV2Swap?.appendContext).toContain('calendar-sync');
+    const rT4 = events.find((e) => e.op === 'resolve' && e.msg === 'turn after v2 swap');
+    expect(rT4?.threadId).not.toBe(rT1!.threadId);
+    expect(res.workersAfterV2).toBe(1);
+
+    // 4. Proactive watch pre-warm swapped v3 off the turn path: first turn hit v3 under 100ms with zero timeout.
+    expect(res.t5ProactiveV3?.appendContext).toContain('deploy-service');
+    expect(res.workersAfterV3).toBe(1);
+
+    // 5. In-flight turn on v3 overlapped v4's swap (v4 warmed before v3 finished resolving), completed + committed cleanly, v4 took over, and v3 terminated cleanly; stranger still withdrawn.
+    const idxV4Warm = events.findIndex((e) => e.op === 'warm' && e.tag === 'v4');
+    const idxV3InflightDone = events.findIndex((e) => e.op === 'resolve' && e.msg === 'inflight turn during v3 to v4 swap');
+    expect(idxV4Warm).toBeGreaterThan(-1);
+    expect(idxV3InflightDone).toBeGreaterThan(idxV4Warm);
+    expect(events.filter((e) => e.op === 'commit' && e.tag === 'v3').length).toBeGreaterThanOrEqual(2);
+    expect(res.t6Inflight?.appendContext).toContain('deploy-service');
+    expect(res.t7AfterV4?.appendContext).toContain('invoice-draft');
+    expect(res.t7Stranger?.appendSystemContext).toContain('<owner_context_withdrawn>');
+    expect(res.workersAfterV4).toBe(1);
+
+    // 6 & 7. Rapid churn (v4 -> v5 -> v6) and mid-warm revert (v6 -> v5 -> v6) left exactly 1 worker on v6.
+    expect(res.t8AfterChurn?.appendContext).toContain('final-target');
+    expect(res.workersAfterChurn).toBe(1);
+    const rT8 = events.find((e) => e.op === 'resolve' && e.msg === 'turn after rapid churn');
+    const rT9 = events.find((e) => e.op === 'resolve' && e.msg === 'turn after revert to v6');
+    expect(rT9?.threadId).toBe(rT8!.threadId);
+    expect(res.t9AfterRevert?.appendContext).toContain('final-target');
+    expect(res.workersAfterRevert).toBe(1);
+
+    // 8. Missing replacement library failed open, logged refusal, dropped stale worker, and leaked 0 workers.
+    expect(res.t10Bad?.appendContext).toBeUndefined();
+    expect(res.workersAfterBad).toBe(0);
+    expect(rows.some((r) => r.code === 'skill_resolver_library_missing')).toBe(true);
+
+    // Zero resolve timeouts across every valid turn (metadata reload, immediate reload, proactive reload, in-flight swap, churn, revert).
+    const timeoutRows = rows.filter((r) => r.outcome === 'timeout' || r.code === 'skill_resolve_timeout');
+    expect(timeoutRows).toEqual([]);
+  });
+
+  test('real bundled resolver library upgrade reload incurs zero 100 ms timeouts on immediate and post-swap turns (GST-5117)', async () => {
+    const b = box();
+    expectExit(await setup(b, ['--skill-loading', 'resolve']), 0);
+    const st0 = readState(b);
+    const origBytes = readFileSync(join(gbrainHome(b), 'lib', st0.library_sha256 + '.mjs'), 'utf8');
+    // Simulate a patch-version rebuild of the real 1.4+ MB bundle whose SHA-256 changes.
+    const nextBytes = origBytes + '\n// simulated version bump\n';
+    const nextSha = createHash('sha256').update(nextBytes).digest('hex');
+    writeFileSync(join(gbrainHome(b), 'lib', nextSha + '.mjs'), nextBytes, { mode: 0o644 });
+
+    const logDir = join(gbrainHome(b), 'skill-index', 'logs');
+    const before = existsSync(logDir) ? logLines(b).length : 0;
+    const script = join(b.root, 'drive-real-bundle-reload.mjs');
+    writeFileSync(script, String.raw`
+import { pathToFileURL } from 'node:url';
+import { createHook } from 'node:async_hooks';
+import { readdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
+const aliveWorkers = new Set();
+let createdWorkers = 0;
+const hook = createHook({
+  init(id, type) { if (type === 'WORKER') { aliveWorkers.add(id); createdWorkers += 1; } },
+  destroy(id) { aliveWorkers.delete(id); },
+}).enable();
+const [dir, stPath, fixturePath, nextSha, logDirPath, targetLogCount] = process.argv.slice(2);
+const real = JSON.parse(readFileSync(fixturePath, 'utf8'));
+const m = (await import(pathToFileURL(join(dir, 'index.js')).href)).default;
+const h = {};
+m.register({ on: (e, f) => { h[e] = f; } });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const waitUntil = async (fn, ms = 5000) => {
+  const end = Date.now() + ms;
+  while (Date.now() < end) { if (fn()) return true; await sleep(15); }
+  return fn();
+};
+const logLineCount = () => {
+  try { return readdirSync(logDirPath).filter((f) => f.startsWith('openclaw-')).reduce((n, f) => n + readFileSync(join(logDirPath, f), 'utf8').split('\n').filter(Boolean).length, 0); } catch { return 0; }
+};
+const turn = (text, id) => h.before_prompt_build(
+  { prompt: text, messages: [] },
+  { ...real.first_turn.ctx, runId: 'rb-' + id, sessionKey: 'agent:main:rb-' + id, trigger: 'user', inputProvenance: { kind: 'external_user' }, hookInvocation: { assertActive() {} } },
+);
+// Wait for initial real 1.4+ MB bundle load + catalog warm via a readiness probe before measuring steady-state reload turns.
+await waitUntil(() => createdWorkers >= 1);
+let probe = 0;
+let bootReady = false;
+const bootEnd = Date.now() + 8000;
+while (Date.now() < bootEnd) {
+  const res = await turn('triage the email inbox', 'boot-' + (++probe));
+  if (res && typeof res.appendContext === 'string' && res.appendContext.includes('email-triage')) { bootReady = true; break; }
+  await sleep(25);
+}
+if (!bootReady) throw new Error('initial real bundle worker failed to warm within 8s');
+await waitUntil(() => logLineCount() >= Number(targetLogCount) - 3 + probe);
+const steadyBefore = logLineCount();
+const r1 = await turn('triage the email inbox', '1');
+const st = JSON.parse(readFileSync(stPath, 'utf8'));
+st.gbrain_version = '9.9.9.9';
+st.library_sha256 = nextSha;
+const tmp = stPath + '.tmp-real';
+writeFileSync(tmp, JSON.stringify(st, null, 2) + '\n', { mode: 0o600 });
+renameSync(tmp, stPath);
+// Immediate hot turn right after atomic state rewrite (0 ms wait), then wait for replacement swap + old-worker exit.
+const r2 = await turn('sync the calendar events', '2');
+await waitUntil(() => createdWorkers >= 2 && aliveWorkers.size === 1);
+const r3 = await turn('deploy the service to production', '3');
+await waitUntil(() => logLineCount() >= steadyBefore + 3);
+hook.disable();
+console.log(JSON.stringify({ r1, r2, r3, createdWorkers, aliveAfter: aliveWorkers.size, steadyBefore }));
+process.exit(0);
+`);
+    const run = Bun.spawnSync([
+      NODE!, script, pluginDir(b), statePath(b),
+      join(import.meta.dir, 'fixtures', 'openclaw-hook-events.json'),
+      nextSha, logDir, String(before + 3),
+    ], {
+      env: { PATH: b.env.PATH!, HOME: b.home, GBRAIN_TEST_OPENCLAW_SKILL_DEADLINE_MS: '100' },
+      stdout: 'pipe', stderr: 'pipe', timeout: 30_000,
+    });
+    expect(run.exitCode, run.stderr.toString()).toBe(0);
+    const out = JSON.parse(run.stdout.toString().trim().split('\n').at(-1)!);
+    expect(out.r1?.appendContext).toContain('email-triage');
+    expect(out.r2?.appendContext).toContain('calendar-sync');
+    expect(out.r3?.appendContext).toContain('deploy-service');
+    expect(out.createdWorkers).toBe(2);
+    expect(out.aliveAfter).toBe(1);
+    const steadyRows = logLines(b).slice(out.steadyBefore).filter((r) => r.session_class !== undefined);
+    expect(steadyRows).toHaveLength(3);
+    expect(steadyRows.filter((r) => r.outcome === 'timeout' || r.code === 'skill_resolve_timeout')).toEqual([]);
+  });
+
+  test('async reload fences stale-worker rebuilds, drains slow commits before retirement, and falls back after repeated staging timeouts (GST-5117)', async () => {
+    const b = box();
+    expectExit(await setup(b, ['--skill-loading', 'resolve']), 0);
+    const libDir = join(gbrainHome(b), 'lib');
+    const marker = join(b.root, 'reload-hardening.jsonl');
+    const gateV2 = join(b.root, 'v2-warm.gate');
+
+    const writeFakeLib = (tag: string, skill: string, opts: { commitDelayMs?: number; staleIndex?: boolean; waitGate?: string; hangWarm?: boolean } = {}) => {
+      const src = [
+        "import { appendFileSync, existsSync } from 'node:fs';",
+        "import { threadId } from 'node:worker_threads';",
+        'const TAG = ' + JSON.stringify(tag) + ';',
+        'const SKILL = ' + JSON.stringify(skill) + ';',
+        'const MARKER = ' + JSON.stringify(marker) + ';',
+        'const COMMIT_DELAY = ' + (opts.commitDelayMs ?? 0) + ';',
+        'const STALE_INDEX = ' + (opts.staleIndex ? 'true' : 'false') + ';',
+        'const WAIT_GATE = ' + JSON.stringify(opts.waitGate ?? '') + ';',
+        'const HANG_WARM = ' + (opts.hangWarm ? 'true' : 'false') + ';',
+        "const mark = (op, extra = {}) => appendFileSync(MARKER, JSON.stringify({ op, tag: TAG, threadId, ...extra }) + '\\n');",
+        'const sleep = (ms) => new Promise((r) => setTimeout(r, ms));',
+        "mark('boot');",
+        'export const GBRAIN_VERSION = ' + JSON.stringify('9.9.' + tag) + ';',
+        'export function openCatalog() {',
+        '  return {',
+        '    async resolve(input) {',
+        "      if (input.message === 'ok' && input.shadow) {",
+        "        if (HANG_WARM) { mark('warm_hang'); await new Promise(() => {}); }",
+        '        if (WAIT_GATE) { const end = Date.now() + 4000; while (Date.now() < end && !existsSync(WAIT_GATE)) await sleep(10); }',
+        "        mark('warm');",
+        '        return { output: { suggestions: [], deduped: [], gbrain_version: GBRAIN_VERSION }, shadowOutput: { suggestions: [], deduped: [], gbrain_version: GBRAIN_VERSION } };',
+        '      }',
+        "      mark('resolve', { msg: input.message });",
+        "      const out = { block: '<relevant_skills>\\n- ' + SKILL + '\\n</relevant_skills>', suggestions: [{ name: SKILL, match_strength: 'strong' }], deduped: [], gbrain_version: GBRAIN_VERSION, ...(STALE_INDEX ? { meta: { index_stale: true } } : {}) };",
+        "      return { output: out, shadowOutput: out, pending: { key: 'k-' + TAG, delta: { msg: input.message } } };",
+        '    },',
+        '    close() {},',
+        '  };',
+        '}',
+        'export async function resolveSkills(input) { return openCatalog().resolve(input); }',
+        'export async function commitSessionAsync(_h, key, delta) {',
+        "  mark('commit_start', { key, msg: delta?.msg });",
+        '  if (COMMIT_DELAY > 0) await sleep(COMMIT_DELAY);',
+        "  mark('commit_done', { key, msg: delta?.msg });",
+        '}',
+        "export async function buildSkillIndex(req) { mark('rebuild', { catalog: req?.catalog }); throw Object.assign(new Error('test_stub'), { code: 'test_stub' }); }",
+      ].join('\n');
+      const sha = createHash('sha256').update(src).digest('hex');
+      writeFileSync(join(libDir, sha + '.mjs'), src, { mode: 0o644 });
+      return sha;
+    };
+
+    const shaV1 = writeFakeLib('v1', 'email-triage', { commitDelayMs: 260, staleIndex: true });
+    const shaV2 = writeFakeLib('v2', 'calendar-sync', { waitGate: gateV2 });
+    const shaHang = writeFakeLib('hang', 'deploy-service', { hangWarm: true });
+    const st0 = readState(b);
+    st0.library_sha256 = shaV1;
+    writeFileSync(statePath(b), JSON.stringify(st0, null, 2) + '\n', { mode: 0o600 });
+
+    const script = join(b.root, 'drive-reload-hardening.mjs');
+    writeFileSync(script, [
+      "import { pathToFileURL } from 'node:url';",
+      "import { createHook } from 'node:async_hooks';",
+      "import { readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';",
+      "import { join } from 'node:path';",
+      'const aliveWorkers = new Set();',
+      'const hook = createHook({',
+      "  init(id, type) { if (type === 'WORKER') aliveWorkers.add(id); },",
+      '  destroy(id) { aliveWorkers.delete(id); },',
+      '}).enable();',
+      'const [dir, stPath, fixturePath, cfgJson] = process.argv.slice(2);',
+      'const cfg = JSON.parse(cfgJson);',
+      "const real = JSON.parse(readFileSync(fixturePath, 'utf8'));",
+      "const m = (await import(pathToFileURL(join(dir, 'index.js')).href)).default;",
+      'const h = {};',
+      'm.register({ on: (e, f) => { h[e] = f; } });',
+      'const sleep = (ms) => new Promise((r) => setTimeout(r, ms));',
+      "const readEvents = () => { try { return readFileSync(cfg.marker, 'utf8').trim().split('\\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; } };",
+      "const waitUntil = async (fn, label = '', ms = 5000) => { const end = Date.now() + ms; while (Date.now() < end) { if (fn()) return true; await sleep(15); } throw new Error('waitUntil timeout: ' + label + ' alive=' + aliveWorkers.size + ' ev=' + JSON.stringify(readEvents())); };",
+      "const atomicWriteState = (obj) => { const tmp = stPath + '.tmp-' + Math.random().toString(16).slice(2); writeFileSync(tmp, JSON.stringify(obj, null, 2) + '\\n', { mode: 0o600 }); renameSync(tmp, stPath); };",
+      'const ownerTurn = (text, id) => h.before_prompt_build(',
+      '  { prompt: text, messages: [] },',
+      "  { ...real.first_turn.ctx, runId: 'rh-' + id, sessionKey: 'agent:main:rh-' + id, trigger: 'user', inputProvenance: { kind: 'external_user' }, hookInvocation: { assertActive() {} } },",
+      ');',
+      "await waitUntil(() => readEvents().some((e) => e.op === 'warm' && e.tag === 'v1'));",
+      "const sV2 = JSON.parse(readFileSync(stPath, 'utf8'));",
+      'sV2.library_sha256 = cfg.shaV2;',
+      'atomicWriteState(sV2);',
+      "await waitUntil(() => readEvents().some((e) => e.op === 'boot' && e.tag === 'v2'));",
+      "const tStale = await ownerTurn('stale turn during upgrade', '1');",
+      'h.skill_changed();',
+      "await waitUntil(() => readEvents().some((e) => e.op === 'commit_start' && e.tag === 'v1' && e.msg === 'stale turn during upgrade'));",
+      "writeFileSync(cfg.gateV2, 'go\\n');",
+      "await waitUntil(() => readEvents().some((e) => e.op === 'warm' && e.tag === 'v2') && aliveWorkers.size === 1);",
+      "await waitUntil(() => readEvents().some((e) => e.op === 'rebuild' && e.tag === 'v2'));",
+      "const tOnV2 = await ownerTurn('turn on v2', '2');",
+      "const sHang = JSON.parse(readFileSync(stPath, 'utf8'));",
+      'sHang.library_sha256 = cfg.shaHang;',
+      'atomicWriteState(sHang);',
+      "await waitUntil(() => readEvents().filter((e) => e.op === 'warm_hang').length >= 1);",
+      'await waitUntil(() => aliveWorkers.size === 1);',
+      "const tDuringBackoff = await ownerTurn('turn during staging backoff 1', '3');",
+      '// gstack-timing-ok: exercises real 1s -> 2s exponential staging backoff window',
+      'await sleep(1100);',
+      "await ownerTurn('trigger staging attempt 2', '4');",
+      "await waitUntil(() => readEvents().filter((e) => e.op === 'warm_hang').length >= 2);",
+      'const tHang2 = Date.now();',
+      'await waitUntil(() => aliveWorkers.size === 1);',
+      '// gstack-timing-ok: anchor mid-backoff check to warm_hang #2 timestamp so slow teardown cannot overshoot 2s backoff',
+      'const toMid = Math.max(0, 900 - (Date.now() - tHang2));',
+      'if (toMid > 0) await sleep(toMid);',
+      "await ownerTurn('turn inside 2s backoff', '5');",
+      '// gstack-timing-ok: brief settle to observe no premature respawn inside 2s backoff',
+      'await sleep(80);',
+      "const hangsAtMidBackoff = readEvents().filter((e) => e.op === 'warm_hang').length;",
+      '// gstack-timing-ok: waits past the 2s staging backoff window anchored to warm_hang #2',
+      'const toEnd = Math.max(0, 2350 - (Date.now() - tHang2));',
+      'if (toEnd > 0) await sleep(toEnd);',
+      'h.skill_changed();',
+      "await ownerTurn('trigger staging attempt 3', '6');",
+      "await waitUntil(() => readEvents().filter((e) => e.op === 'warm_hang').length >= 3);",
+      'await waitUntil(() => aliveWorkers.size === 0);',
+      "const tColdSwap = await ownerTurn('cold swap onto hang lib', '7');",
+      "await waitUntil(() => readEvents().some((e) => e.op === 'resolve' && e.tag === 'hang'));",
+      "await waitUntil(() => readEvents().some((e) => e.op === 'rebuild' && e.tag === 'hang'));",
+      '// 3. Deleting the state file (uninstall / --skill-loading off) retires the primary worker after the 250ms confirmation grace.',
+      'unlinkSync(stPath);',
+      'await waitUntil(() => aliveWorkers.size === 0);',
+      'const workersAfterDelete = aliveWorkers.size;',
+      'hook.disable();',
+      'console.log(JSON.stringify({ tStale, tOnV2, tDuringBackoff, hangsAtMidBackoff, tColdSwap, workersAfterDelete }));',
+      'process.exit(0);',
+    ].join('\n'));
+
+    const beforeLogs = existsSync(join(gbrainHome(b), 'skill-index', 'logs')) ? logLines(b).length : 0;
+    const run = Bun.spawnSync([
+      NODE!, script, pluginDir(b), statePath(b),
+      join(import.meta.dir, 'fixtures', 'openclaw-hook-events.json'),
+      JSON.stringify({ shaV2, shaHang, marker, gateV2 }),
+    ], {
+      env: { PATH: b.env.PATH!, HOME: b.home, GBRAIN_TEST_OPENCLAW_SKILL_DEADLINE_MS: '100', GBRAIN_TEST_OPENCLAW_SKILL_REBUILD_DEBOUNCE_MS: '0', GBRAIN_TEST_OPENCLAW_STAGING_TIMEOUT_MS: '150' },
+      stdout: 'pipe', stderr: 'pipe', timeout: 30_000,
+    });
+    expect(run.exitCode, run.stderr.toString()).toBe(0);
+    const out = JSON.parse(run.stdout.toString().trim().split('\n').at(-1)!);
+    const events = readFileSync(marker, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as { op: string; tag: string; msg?: string });
+    const rows = logLines(b).slice(beforeLogs);
+
+    expect(out.tStale?.appendContext).toContain('email-triage');
+    expect(events.filter((e) => e.op === 'rebuild' && e.tag === 'v1')).toEqual([]);
+    expect(events.some((e) => e.op === 'rebuild' && e.tag === 'v2')).toBe(true);
+    const idxV2Warm = events.findIndex((e) => e.op === 'warm' && e.tag === 'v2');
+    const idxV1CommitDone = events.findIndex((e) => e.op === 'commit_done' && e.tag === 'v1' && e.msg === 'stale turn during upgrade');
+    expect(idxV2Warm).toBeGreaterThan(-1);
+    expect(idxV1CommitDone).toBeGreaterThan(idxV2Warm);
+    expect(out.tOnV2?.appendContext).toContain('calendar-sync');
+
+    expect(out.tDuringBackoff?.appendContext).toContain('calendar-sync');
+    expect(out.hangsAtMidBackoff).toBe(2);
+    expect(out.tColdSwap?.appendContext).toContain('deploy-service');
+    expect(events.some((e) => e.op === 'rebuild' && e.tag === 'hang')).toBe(true);
+    expect(out.workersAfterDelete).toBe(0);
+    expect(rows.filter((r) => r.code === 'skill_resolver_worker_stuck').length).toBeGreaterThanOrEqual(3);
+  });
+
+  test('doctor v16 outdated-plugin warning names async worker reload without claiming the legacy 50 ms deadline (GST-5117)', async () => {
+    const b = box();
+    expectExit(await setup(b, ['--skill-loading', 'resolve']), 0);
+    const index = join(pluginDir(b), 'index.js');
+    const current = 'const PLUGIN_VERSION = "' + OPENCLAW_SKILL_PLUGIN_CODE_VERSION + '";';
+    writeFileSync(index, readFileSync(index, 'utf8').replace(current, 'const PLUGIN_VERSION = "' + OPENCLAW_LARGE_CATALOG_PLUGIN_VERSION + '";'));
+    const d = JSON.parse((await runCli(['doctor', '--only', 'skill_resolver', '--json'], { env: b.env })).stdout).checks.find((c: any) => c.name === 'skill_resolver');
+    expect(d).toMatchObject({ status: 'warn', details: { code: 'skill_resolver_plugin_outdated', openclaw: { loader_version: OPENCLAW_LARGE_CATALOG_PLUGIN_VERSION } } });
+    expect(d.message).toContain('pre-warming replacements asynchronously');
+    expect(d.message).not.toContain(`keeps the ${WARM_DEADLINE_MS} ms deadline`);
   });
 });
