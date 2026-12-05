@@ -24,6 +24,7 @@ import * as pageBody from './page-body.ts';
 import * as pageViewDigests from './page-view-digests.ts';
 import * as segmentedWrites from './segmented-writes.ts';
 import * as pageSpend from './page-spend.ts';
+import * as facts from './facts.ts';
 import * as dream from './dream.ts';
 import * as sessionState from './session-state.ts';
 import * as codeEdges from './code-edges.ts';
@@ -42,6 +43,8 @@ import * as contentSetup from './content-setup.ts';
 import * as dreamConfig from './dream-config.ts';
 import * as dreamCycle from './dream-cycle.ts';
 import * as tailReads from './tail-reads.ts';
+import * as factsHeld from './facts-held.ts';
+import * as factsRest from './facts-rest.ts';
 import * as listReads from './list-reads.ts';
 import * as cliReadsOps from './cli-reads-ops.ts';
 import * as cliReadsSearchPages from './cli-reads-search-pages.ts';
@@ -52,7 +55,13 @@ import * as adminReads from './admin-reads.ts';
 import * as reflexReads from './reflex-reads.ts';
 import * as briefReads from './brief-reads.ts';
 import * as factsDoctor from './facts-doctor.ts';
+import * as factsCycle from './facts-cycle.ts';
+import * as factsCycleFence from './facts-cycle-fence.ts';
+import * as factsPhantom from './facts-phantom.ts';
+import * as factsConversation from './facts-conversation.ts';
 import * as visibilityScans from './visibility-scans.ts';
+import * as factsRecall from './facts-recall.ts';
+import * as factsQuoted from './facts-quoted.ts';
 import * as schemaDetect from './schema-detect.ts';
 import * as accessReadLog from './access-read-log.ts';
 import * as handoverReads from './handover-reads.ts';
@@ -92,6 +101,8 @@ import * as writeGuards from './write-guards.ts';
 import * as ownerOnlyMarks from './owner-only-marks.ts';
 import * as pageVisibility from './page-visibility.ts';
 import * as largePage from './large-page.ts';
+import * as factRelinkAttempts from './fact-relink-attempts.ts';
+import * as factRelinkWrites from './fact-relink-writes.ts';
 import * as connectGate from './connect-gate.ts';
 import * as telemetry from './telemetry.ts';
 // Group C: decide proposals and review proposals (rust/docs/store/decide-proposals.md).
@@ -122,12 +133,12 @@ import * as cycleReads from './cycle-reads.ts';
 import * as aliasOrphans from './alias-orphans.ts';
 import * as synopsisTier from './synopsis-tier.ts';
 import * as remoteLinks from './remote-links.ts';
+import * as factsBackstop from './facts-backstop.ts';
 import * as volunteerEvents from './volunteer-events.ts';
 import * as access from './access.ts';
 import * as sources from './sources.ts';
 import * as versions from './versions.ts';
 import * as extraction from './extraction.ts';
-import * as facts from './facts.ts';
 import * as ontology from './ontology.ts';
 import * as takes from './takes.ts';
 import * as contradictions from './contradictions.ts';
@@ -160,14 +171,16 @@ export const STORE_MEMBERS = {
   // Typed reads that replace raw SQL in CLI paths (rust/crates/gbrain-store/src/cli_reads/).
   // Content-root setup of gbrain init (rust/docs/store/content-setup.md).
   ...contentSetup,
-  ...cliSources, ...dreamConfig, ...dreamCycle, ...tailReads,
+  ...cliSources, ...dreamConfig, ...dreamCycle, ...tailReads, ...factsHeld, ...factsRest,
   // Typed reads that CLI paths ran through executeRaw (docs/research/rust-cli-executeraw-map.md).
   ...cliReadsImport, ...cliReadsOps, ...cliReadsSearchPages, ...sweepReads,
   // The reads gbrain export makes (rust/docs/store/cli-reads-export.md).
   ...cliReadsExport,
   ...cliEntities, ...adminReads, ...reflexReads, ...briefReads,
   // Group 5 facts statements (docs/research/rust-cli-contract-map.md).
-  ...factsDoctor, ...factsProvenance,
+  ...factsDoctor, ...factsCycle, ...factRelinkAttempts, ...factsRecall, ...factsProvenance, ...factsQuoted,
+  ...factRelinkWrites,
+  ...factsCycleFence, ...factsPhantom, ...factsConversation,
   // The `gbrain schema detect` page-shape reads (rust/docs/store/schema_detect.md).
   ...schemaDetect,
   // The access read log (rust/docs/store/telemetry.md, "Access read log").
@@ -274,6 +287,8 @@ export const STORE_MEMBERS = {
   ...synopsisTier,
   // The remote links effect's edge reads and writes and its batch re-arm (rust/docs/store/remote-links.md).
   ...remoteLinks,
+  // The facts backstop effect's two extraction reads (rust/docs/store/jobs.md, "Facts extraction reads").
+  ...factsBackstop,
   // The preview reads of gbrain repair visibility (rust/docs/store/repair-applies.md).
   ...visibilityScans,
   // The volunteered-page log insert and usage read (rust/docs/store/volunteer-events.md).
