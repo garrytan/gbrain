@@ -13,6 +13,7 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -33,8 +34,10 @@ import {
   runConfinedRipgrep,
 } from '../../eval/runner/live-recall/grep-arm.ts';
 import {
+  EXPORT_DIGEST_VERSION_PREFIX,
   REDACTED_SIGNED_URL,
   assertDiskUsageWithinCap,
+  computeExportDigest,
   createConfinedExportDir,
   deleteAndVerifyExportDir,
   exportRemoteAccessiblePages,
@@ -1560,8 +1563,7 @@ describe('round-2 security, fairness and custody regressions (keyless)', () => {
             const wrappedTx = Object.create(realTx);
             wrappedTx.executeRaw = async (sql: string, params?: unknown[]) => {
               if (/FROM pages p WHERE/i.test(sql)) {
-                const lastSlug = String(params?.[1] ?? '');
-                if (lastSlug !== '') return [];
+                if ((params?.length ?? 0) >= 3) return [];
                 return [{
                   id: '99999',
                   source_id: 'default',
@@ -1928,6 +1930,372 @@ describe('round-2 security, fairness and custody regressions (keyless)', () => {
       paid.guard.uninstall();
       paid.run.close({ finish: false });
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('export uses p.id PK-cursor pagination without COLLATE C and produces identical export_sha256 regardless of DB id order', async () => {
+    const workRoot = mkdtempSync(join(tmpdir(), 'lr-grep-pk-cursor-'));
+    try {
+      const pages = [
+        { slug: 'z/zeta', title: 'Zeta', body: 'zeta body' },
+        { slug: 'a/alpha', title: 'Alpha', body: 'alpha body' },
+        { slug: 'notes/a', title: 'Short A', body: 'prefix slug' },
+        { slug: 'notes/a-hyphen', title: 'Hyphen A', body: 'hyphen sorts before dot in relPath' },
+        { slug: 'm/middle', title: 'Middle', body: 'middle body' },
+        { slug: 'notes/u-＀', title: 'BMP High', body: 'UTF-8 0xEF 0xBC 0x80' },
+        { slug: 'notes/u-😀', title: 'Astral Emoji', body: 'UTF-8 0xF0 0x9F 0x98 0x80' },
+      ];
+
+      const seedBrain = async (order: typeof pages, gapBefore: number) => {
+        const b = await buildFixtureBrain(gut, PHASE2_PAGES);
+        await b.engine.executeRaw('SET default_transaction_read_only = off');
+        await b.engine.executeRaw("DELETE FROM pages");
+        for (let i = 0; i < gapBefore; i++) {
+          await b.engine.executeRaw(
+            `INSERT INTO pages (slug, type, title, compiled_truth, timeline, frontmatter, source_id, deleted_at)
+             VALUES ($1, 'note', 'Deleted Gap', 'gone', '', '{}'::jsonb, 'default', now())`,
+            ['deleted/gap-' + i],
+          );
+        }
+        for (const p of order) {
+          await b.engine.executeRaw(
+            `INSERT INTO pages (slug, type, title, compiled_truth, timeline, frontmatter, source_id)
+             VALUES ($1, 'note', $2, $3, '', '{}'::jsonb, 'default')`,
+            [p.slug, p.title, p.body],
+          );
+        }
+        await b.engine.executeRaw('SET default_transaction_read_only = on');
+        installGuards(b.engine, { refusals: {} });
+        await verifyReadOnly(b.engine);
+        return b;
+      };
+
+      const brainA = await seedBrain(pages, 0);
+      try {
+        const brainB = await seedBrain([...pages].reverse(), 17);
+        try {
+          const seenBatchQueries: Array<{ sql: string; params: unknown[] }> = [];
+          const spyEngine = Object.create(brainA.engine);
+          spyEngine.transaction = (fn: any, opts?: any) =>
+            brainA.engine.transaction(async (realTx: any) => {
+              const wrappedTx = Object.create(realTx);
+              wrappedTx.executeRaw = (sql: string, params?: unknown[]) => {
+                if (/FROM pages p WHERE/i.test(sql)) {
+                  seenBatchQueries.push({ sql, params: [...(params ?? [])] });
+                }
+                return realTx.executeRaw(sql, params);
+              };
+              return fn(wrappedTx);
+            }, opts);
+
+          const dryA = await exportRemoteAccessiblePages({
+            gut,
+            engine: spyEngine,
+            sourceId: 'default',
+            exportRoot: workRoot,
+            dryRun: true,
+            batchSize: 2,
+            diskUsagePct: () => 20,
+          });
+
+          expect(seenBatchQueries.length).toBeGreaterThanOrEqual(4);
+          expect(seenBatchQueries[0]!.sql).not.toMatch(/COLLATE\s+"?C"?/i);
+          expect(seenBatchQueries[0]!.sql).toMatch(/ORDER\s+BY\s+p\.id\s+ASC\s+LIMIT\s+\$2/i);
+          expect(seenBatchQueries[0]!.params).toEqual(['default', 2]);
+          let prevCursor: bigint | null = null;
+          for (const q of seenBatchQueries.slice(1)) {
+            expect(q.sql).not.toMatch(/COLLATE\s+"?C"?/i);
+            expect(q.sql).toMatch(/AND\s+p\.id\s*>\s*\$2::bigint\s+ORDER\s+BY\s+p\.id\s+ASC\s+LIMIT\s+\$3/i);
+            expect(q.params).toHaveLength(3);
+            expect(q.params[0]).toBe('default');
+            expect(q.params[2]).toBe(2);
+            const cursor = BigInt(String(q.params[1]));
+            if (prevCursor !== null) expect(cursor).toBeGreaterThan(prevCursor);
+            prevCursor = cursor;
+          }
+
+          const dryB = await exportRemoteAccessiblePages({
+            gut,
+            engine: brainB.engine,
+            sourceId: 'default',
+            exportRoot: workRoot,
+            dryRun: true,
+            batchSize: 2,
+            diskUsagePct: () => 20,
+          });
+
+          const liveA = await openExportedBrain({
+            gut,
+            engine: brainA.engine,
+            sourceId: 'default',
+            exportRoot: workRoot,
+            batchSize: 2,
+            diskUsagePct: () => 20,
+          });
+          try {
+            const liveB = await openExportedBrain({
+              gut,
+              engine: brainB.engine,
+              sourceId: 'default',
+              exportRoot: workRoot,
+              batchSize: 3,
+              diskUsagePct: () => 20,
+            });
+            try {
+              expect(dryA.export_file_count).toBe(pages.length);
+              expect(dryB.export_file_count).toBe(pages.length);
+              expect(dryA.export_bytes).toBe(dryB.export_bytes);
+              expect(dryA.export_sha256).toBe(dryB.export_sha256);
+              expect(liveA.stats.export_sha256).toBe(dryA.export_sha256);
+              expect(liveB.stats.export_sha256).toBe(dryA.export_sha256);
+
+              // Independently compute expected manifest digest in exact UTF-8 / POSIX C byte order:
+              // notes/a-hyphen.md ('-' 0x2D) precedes notes/a.md ('.' 0x2E), and
+              // notes/u-＀.md (0xEF) precedes notes/u-😀.md (0xF0), opposite UTF-16 order.
+              expect('😀' < '＀').toBe(true);
+              const expectedUtf8Order = [
+                'a/alpha.md',
+                'm/middle.md',
+                'notes/a-hyphen.md',
+                'notes/a.md',
+                'notes/u-＀.md',
+                'notes/u-😀.md',
+                'z/zeta.md',
+              ];
+              const entryByPath = new Map(
+                pages.map(p => {
+                  const relPath = slugToRelativeMdPath(p.slug);
+                  const buf = readFileSync(join(liveA.dir, relPath));
+                  return [relPath, { relPath, sha256: createHash('sha256').update(buf).digest('hex'), bytes: buf.length }];
+                }),
+              );
+              const manualUtf8Hash = createHash('sha256').update(EXPORT_DIGEST_VERSION_PREFIX);
+              for (const relPath of expectedUtf8Order) {
+                const e = entryByPath.get(relPath)!;
+                manualUtf8Hash.update(Buffer.from(e.relPath, 'utf8')).update('\0' + e.bytes + '\0' + e.sha256 + '\0');
+              }
+              const expectedHex = manualUtf8Hash.digest('hex');
+
+              const manualUtf16Hash = createHash('sha256').update(EXPORT_DIGEST_VERSION_PREFIX);
+              for (const relPath of [...expectedUtf8Order].sort()) {
+                const e = entryByPath.get(relPath)!;
+                manualUtf16Hash.update(Buffer.from(e.relPath, 'utf8')).update('\0' + e.bytes + '\0' + e.sha256 + '\0');
+              }
+              expect(expectedHex).not.toBe(manualUtf16Hash.digest('hex'));
+
+              const manifestEntries = [...entryByPath.values()];
+              expect(dryA.export_sha256).toBe(expectedHex);
+              expect(computeExportDigest(manifestEntries)).toBe(expectedHex);
+              expect(computeExportDigest([...manifestEntries].reverse())).toBe(expectedHex);
+            } finally {
+              liveB.cleanup();
+            }
+          } finally {
+            liveA.cleanup();
+          }
+
+          // Verify zero and negative primary keys are NOT dropped by the first batch.
+          const brainNonPos = await buildFixtureBrain(gut, PHASE2_PAGES);
+          try {
+            await brainNonPos.engine.executeRaw('SET default_transaction_read_only = off');
+            await brainNonPos.engine.executeRaw('DELETE FROM pages');
+            await brainNonPos.engine.executeRaw(
+              `INSERT INTO pages (id, slug, type, title, compiled_truth, timeline, frontmatter, source_id)
+               VALUES (-5, 'notes/neg', 'note', 'Neg', 'neg body', '', '{}'::jsonb, 'default'),
+                      (0, 'notes/zero', 'note', 'Zero', 'zero body', '', '{}'::jsonb, 'default'),
+                      (1, 'notes/one', 'note', 'One', 'one body', '', '{}'::jsonb, 'default'),
+                      (2, 'notes/two', 'note', 'Two', 'two body', '', '{}'::jsonb, 'default')`,
+            );
+            await brainNonPos.engine.executeRaw('SET default_transaction_read_only = on');
+            installGuards(brainNonPos.engine, { refusals: {} });
+            await verifyReadOnly(brainNonPos.engine);
+
+            const nonPosDry = await exportRemoteAccessiblePages({
+              gut,
+              engine: brainNonPos.engine,
+              sourceId: 'default',
+              exportRoot: workRoot,
+              dryRun: true,
+              batchSize: 2,
+              diskUsagePct: () => 20,
+            });
+            expect(nonPosDry.export_file_count).toBe(4);
+            const nonPosLive = await openExportedBrain({
+              gut,
+              engine: brainNonPos.engine,
+              sourceId: 'default',
+              exportRoot: workRoot,
+              batchSize: 2,
+              diskUsagePct: () => 20,
+            });
+            try {
+              expect(nonPosLive.stats.export_file_count).toBe(4);
+              expect(nonPosLive.stats.export_sha256).toBe(nonPosDry.export_sha256);
+              expect(existsSync(join(nonPosLive.dir, 'notes/neg.md'))).toBe(true);
+              expect(existsSync(join(nonPosLive.dir, 'notes/zero.md'))).toBe(true);
+            } finally {
+              nonPosLive.cleanup();
+            }
+          } finally {
+            await brainNonPos.close();
+          }
+
+          // Verify exclusive file creation ('wx') aborts with LR_EXPORT_UNSAFE_SLUG on an existing-file collision and cleans up.
+          const wxRoot = join(workRoot, 'wx-collision');
+          mkdirSync(wxRoot, { recursive: true, mode: 0o700 });
+          expect(await abortCode(() => openExportedBrain({
+            gut,
+            engine: brainA.engine,
+            sourceId: 'default',
+            exportRoot: wxRoot,
+            batchSize: 2,
+            diskUsagePct: () => 20,
+            onBeforeExport: exportDir => {
+              mkdirSync(join(exportDir, 'a'), { recursive: true, mode: 0o700 });
+              writeFileSync(join(exportDir, 'a/alpha.md'), 'pre-existing collision', { mode: 0o600 });
+            },
+          }))).toBe('LR_EXPORT_UNSAFE_SLUG');
+          expect(readdirSync(wxRoot)).toEqual([]);
+
+          // Verify non-decimal integer syntax (e.g., hex '0x5') is refused with LR_SCHEMA_MISMATCH.
+          const hexIdEngine = Object.create(brainA.engine);
+          hexIdEngine.transaction = (fn: any, opts?: any) =>
+            brainA.engine.transaction(async (realTx: any) => {
+              const wrappedTx = Object.create(realTx);
+              wrappedTx.executeRaw = (sql: string, params?: unknown[]) => {
+                if (/FROM pages p WHERE/i.test(sql)) {
+                  return Promise.resolve([{
+                    id: '0x5',
+                    source_id: 'default',
+                    slug: 'notes/hex-id',
+                    type: 'note',
+                    title: 'Hex',
+                    compiled_truth: 'body',
+                    timeline: '',
+                    frontmatter: {},
+                  }]);
+                }
+                return realTx.executeRaw(sql, params);
+              };
+              return fn(wrappedTx);
+            }, opts);
+          expect(await abortCode(() => exportRemoteAccessiblePages({
+            gut,
+            engine: hexIdEngine,
+            sourceId: 'default',
+            exportRoot: workRoot,
+            dryRun: true,
+            batchSize: 1,
+            diskUsagePct: () => 20,
+          }))).toBe('LR_SCHEMA_MISMATCH');
+
+        // Verify an entire JS-skipped middle batch still advances p.id cursor and exports later rows without dropping or looping.
+        const brainSkip = await buildFixtureBrain(gut, PHASE2_PAGES);
+        try {
+          await brainSkip.engine.executeRaw('SET default_transaction_read_only = off');
+          await brainSkip.engine.executeRaw('DELETE FROM pages');
+          await brainSkip.engine.executeRaw(
+            `INSERT INTO pages (slug, type, title, compiled_truth, timeline, frontmatter, source_id)
+             VALUES ('z/before-skip-1', 'note', 'Before 1', 'ok 1', '', '{}'::jsonb, 'default'),
+                    ('z/before-skip-2', 'note', 'Before 2', 'ok 2', '', '{}'::jsonb, 'default'),
+                    ('m/skip-1', 'note', 'Skip 1', 'skip 1', '', '{"js_skip":true}'::jsonb, 'default'),
+                    ('m/skip-2', 'note', 'Skip 2', 'skip 2', '', '{"js_skip":true}'::jsonb, 'default'),
+                    ('a/after-skip', 'note', 'After', 'ok 3', '', '{}'::jsonb, 'default')`,
+          );
+          await brainSkip.engine.executeRaw('SET default_transaction_read_only = on');
+          installGuards(brainSkip.engine, { refusals: {} });
+          await verifyReadOnly(brainSkip.engine);
+
+          const skipStats = await exportRemoteAccessiblePages({
+            gut,
+            engine: brainSkip.engine,
+            sourceId: 'default',
+            exportRoot: workRoot,
+            dryRun: true,
+            batchSize: 2,
+            diskUsagePct: () => 20,
+            loadGbrainModule: async subpath => {
+              const { importGbrain } = await import('../../eval/runner/gbrain-under-test.ts');
+              const mod = await importGbrain<any>(gut, subpath);
+              if (subpath === 'src/core/search/private-visibility.ts') {
+                return {
+                  ...mod,
+                  isPrivatePage: (p: any) => Boolean(p?.frontmatter?.js_skip) || mod.isPrivatePage(p),
+                };
+              }
+              return mod;
+            },
+          });
+          expect(skipStats.export_file_count).toBe(3);
+          expect(skipStats.skipped_private_or_unsafe).toBe(2);
+        } finally {
+          await brainSkip.close();
+        }
+
+        // Verify file/directory slug collision aborts identically in reverse DB id order (child dir before file).
+        const brainRevCol = await buildFixtureBrain(gut, PHASE2_PAGES);
+        try {
+          await brainRevCol.engine.executeRaw('SET default_transaction_read_only = off');
+          await brainRevCol.engine.executeRaw('DELETE FROM pages');
+          await brainRevCol.engine.executeRaw(
+            `INSERT INTO pages (slug, type, title, compiled_truth, timeline, frontmatter, source_id)
+             VALUES ('collidea.md/child', 'note', 'B', 'text b', '', '{}'::jsonb, 'default'),
+                    ('collidea', 'note', 'A', 'text a', '', '{}'::jsonb, 'default')`,
+          );
+          await brainRevCol.engine.executeRaw('SET default_transaction_read_only = on');
+          installGuards(brainRevCol.engine, { refusals: {} });
+          expect(await abortCode(() => exportRemoteAccessiblePages({
+            gut,
+            engine: brainRevCol.engine,
+            sourceId: 'default',
+            exportRoot: workRoot,
+            dryRun: true,
+            batchSize: 1,
+            diskUsagePct: () => 20,
+          }))).toBe('LR_EXPORT_UNSAFE_SLUG');
+        } finally {
+          await brainRevCol.close();
+        }
+
+        // Verify a non-advancing cursor fails closed with LR_SCHEMA_MISMATCH rather than looping forever.
+        const stalledEngine = Object.create(brainA.engine);
+        stalledEngine.transaction = (fn: any, opts?: any) =>
+          brainA.engine.transaction(async (realTx: any) => {
+            const wrappedTx = Object.create(realTx);
+            wrappedTx.executeRaw = (sql: string, params?: unknown[]) => {
+              if (/FROM pages p WHERE/i.test(sql)) {
+                return Promise.resolve([{
+                  id: '5',
+                  source_id: 'default',
+                  slug: 'notes/stalled',
+                  type: 'note',
+                  title: 'Stalled',
+                  compiled_truth: 'body',
+                  timeline: '',
+                  frontmatter: {},
+                }]);
+              }
+              return realTx.executeRaw(sql, params);
+            };
+            return fn(wrappedTx);
+          }, opts);
+        expect(await abortCode(() => exportRemoteAccessiblePages({
+          gut,
+          engine: stalledEngine,
+          sourceId: 'default',
+          exportRoot: workRoot,
+          dryRun: true,
+          batchSize: 1,
+          diskUsagePct: () => 20,
+        }))).toBe('LR_SCHEMA_MISMATCH');
+        } finally {
+          await brainB.close();
+        }
+      } finally {
+        await brainA.close();
+      }
+    } finally {
+      rmSync(workRoot, { recursive: true, force: true });
     }
   });
 
