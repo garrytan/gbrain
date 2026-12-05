@@ -23,6 +23,7 @@
  *   transport-resolved session id. One-shot CLI calls share the window through
  *   `admitAcrossCliCalls` (GBRAIN_HOME/notices/coverage.json).
  */
+import { randomUUID } from 'node:crypto';
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { gbrainPath } from './config.ts';
@@ -165,6 +166,29 @@ const CLI_COVERAGE_MARKS_MAX = 200;
 
 export function coverageNoticePath(): string {
   return gbrainPath('notices', 'coverage.json');
+}
+
+/** Read a best-effort JSON cache file under `GBRAIN_HOME/notices/`; returns null on missing/corrupt files. */
+export function readNoticeJsonFile(filename: string): unknown {
+  try {
+    return JSON.parse(readFileSync(gbrainPath('notices', filename), 'utf8'));
+  } catch { // silent-read-ok: local notice cache file fails open when missing or corrupt
+    return null;
+  }
+}
+
+/** Atomically write a best-effort JSON cache file under `GBRAIN_HOME/notices/` (mode 0o600). Never throws. */
+export function writeNoticeJsonFile(filename: string, payload: unknown): boolean {
+  try {
+    const path = gbrainPath('notices', filename);
+    mkdirSync(dirname(path), { recursive: true });
+    const tmp = `${path}.tmp-${process.pid}-${randomUUID()}`;
+    writeFileSync(tmp, `${JSON.stringify(payload)}\n`, { mode: 0o600 });
+    renameSync(tmp, path);
+    return true;
+  } catch { // silent-read-ok: read-only home directory never blocks callers of a local cache
+    return false;
+  }
 }
 
 /**

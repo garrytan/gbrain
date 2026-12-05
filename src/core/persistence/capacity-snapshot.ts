@@ -21,10 +21,14 @@
  * leaves the throttle and pause-transition state as it was, so a pause that
  * continues across a slow read is neither cleared nor announced again.
  */
+import { createHash } from 'node:crypto';
+import { resolve } from 'node:path';
 import type { Notice } from '../agent-output.ts';
-import { principalKey, type Principal, type SqlEngine } from './model.ts';
+import { readNoticeJsonFile, writeNoticeJsonFile } from '../notice-ledger.ts';
+import { principalKey, type JournalLimits, type Principal, type SqlEngine } from './model.ts';
 import { BACKGROUND_PRODUCERS } from './admission-origin.ts';
-import { readCapacityConfig, readCapacityForecast } from './capacity-forecast.ts';
+import { readCapacityConfig, readCapacityForecast, type CapacityConfig, type CapacityForecast } from './capacity-forecast.ts';
+import { readJournalLimits, recordForecastRates } from './limits.ts';
 import { CAPACITY_VERIFY } from './capacity-verify.ts';
 import { deadlineBoundEngine, deadlineFailure, engineCacheKey, withStatementDeadline } from '../statement-deadline.ts';
 import { engineKey } from '../engine-key.ts';
@@ -59,34 +63,210 @@ const snapshots = new WeakMap<object, { at: number; value: Promise<CapacitySnaps
 let noticeState = new WeakMap<object, { lowShownAt: Map<string, number>; pausedShown: Set<string> }>();
 
 const UNKNOWN: CapacitySnapshot = { rows: [], low: [], paused: [], pause_pct: 0, status: 'unknown' };
+const DISK_CACHE_VERSION = 1;
+const DISK_CACHE_MAX_ENTRIES = 32;
+
+type RecordedRate = Parameters<typeof recordForecastRates>[3][number];
+interface DiskSnapshotEntry {
+  v: number;
+  at: number;
+  fingerprint: string;
+  snapshot: CapacitySnapshot;
+  firstId: string | null;
+  means: RecordedRate[];
+}
+
+const CAPACITY_SNAPSHOT_CACHE_FILE = 'capacity-snapshot.json';
+
+function asEngineKind(raw: unknown): BrainEngine['kind'] | null {
+  switch (raw) {
+    case 'postgres':
+    case 'pglite':
+    case 'rust':
+      return raw;
+    default:
+      return null;
+  }
+}
+
+function snapshotDiskCacheKey(engine: object): string | null {
+  const root = engineKey(engine) as {
+    kind?: unknown;
+    databasePath?: string;
+    _savedConfig?: { database_url?: string; database_path?: string } | null;
+  };
+  const kind = asEngineKind(root.kind);
+  if (!kind) return null;
+  let identity: string | null = null;
+  switch (kind) {
+    case 'postgres': {
+      const rawUrl = root._savedConfig?.database_url;
+      if (!rawUrl) return null;
+      try {
+        const parsed = new URL(rawUrl);
+        // Strip credentials and unrelated query parameters before hashing; include options so search_path schemas stay isolated.
+        identity = JSON.stringify({
+          kind,
+          host: parsed.hostname.toLowerCase(),
+          port: parsed.port || '5432',
+          db: parsed.pathname,
+          options: parsed.searchParams.get('options') ?? '',
+        });
+      } catch { // silent-read-ok: malformed connection URL skips disk cache and falls through to live DB read
+        return null;
+      }
+      break;
+    }
+    case 'pglite': {
+      const dbPath = root._savedConfig?.database_path;
+      if (!dbPath || dbPath === 'memory://') return null;
+      identity = JSON.stringify({ kind, path: resolve(dbPath) });
+      break;
+    }
+    case 'rust': {
+      const dbPath = root.databasePath ?? root._savedConfig?.database_path;
+      if (!dbPath) return null;
+      identity = JSON.stringify({ kind, path: resolve(dbPath) });
+      break;
+    }
+    default: {
+      const unreachable: never = kind;
+      return unreachable;
+    }
+  }
+  return identity ? createHash('sha256').update(identity).digest('hex') : null;
+}
+
+function snapshotConfigFingerprint(limits: JournalLimits, config: CapacityConfig): string {
+  return [
+    limits.brainLifetimeIds, limits.brainTerminalBytes,
+    limits.principalLifetimeIds, limits.principalTerminalBytes,
+    config.warnDays, config.failDays, config.retentionDays, config.pauseShare,
+  ].map(String).join('|');
+}
+
+function isValidAttention(row: unknown): row is CapacityAttention {
+  if (!row || typeof row !== 'object') return false;
+  const r = row as Record<string, unknown>;
+  return typeof r.scope === 'string'
+    && (r.resource === 'lifetime_ids' || r.resource === 'terminal_bytes')
+    && typeof r.used === 'number' && Number.isFinite(r.used)
+    && typeof r.limit === 'number' && Number.isFinite(r.limit)
+    && typeof r.pct === 'number' && Number.isFinite(r.pct)
+    && (r.days_to_exhaustion === null || (typeof r.days_to_exhaustion === 'number' && Number.isFinite(r.days_to_exhaustion)))
+    && typeof r.config_key === 'string'
+    && typeof r.recommended_limit === 'number' && Number.isFinite(r.recommended_limit)
+    && typeof r.command === 'string';
+}
+
+function isValidDiskEntry(entry: unknown): entry is DiskSnapshotEntry {
+  if (!entry || typeof entry !== 'object') return false;
+  const e = entry as Record<string, unknown>;
+  const snap = e.snapshot as Record<string, unknown> | undefined;
+  if (e.v !== DISK_CACHE_VERSION || typeof e.at !== 'number' || !Number.isFinite(e.at) || typeof e.fingerprint !== 'string') return false;
+  if (!snap || snap.status !== 'ok' || typeof snap.pause_pct !== 'number' || !Number.isFinite(snap.pause_pct)) return false;
+  if (!Array.isArray(snap.rows) || !Array.isArray(snap.low) || !Array.isArray(snap.paused)) return false;
+  if (!snap.rows.every(isValidAttention) || !snap.low.every(isValidAttention) || !snap.paused.every(isValidAttention)) return false;
+  if (e.firstId !== null && typeof e.firstId !== 'string') return false;
+  if (!Array.isArray(e.means)) return false;
+  return e.means.every(m => {
+    if (!m || typeof m !== 'object') return false;
+    const r = m as Record<string, unknown>;
+    return typeof r.scope === 'string'
+      && (r.resource === 'lifetime_ids' || r.resource === 'terminal_bytes')
+      && typeof r.perDay === 'number' && Number.isFinite(r.perDay)
+      && typeof r.netPerDay === 'number' && Number.isFinite(r.netPerDay);
+  });
+}
+
+function readDiskSnapshotStore(): Record<string, DiskSnapshotEntry> {
+  const raw = readNoticeJsonFile(CAPACITY_SNAPSHOT_CACHE_FILE) as { entries?: Record<string, unknown> } | null;
+  if (!raw?.entries || typeof raw.entries !== 'object') return {};
+  const valid: Record<string, DiskSnapshotEntry> = {};
+  for (const [k, v] of Object.entries(raw.entries)) {
+    if (isValidDiskEntry(v)) valid[k] = v;
+  }
+  return valid;
+}
+
+function readDiskCapacitySnapshot(diskKey: string, fingerprint: string, now: number): DiskSnapshotEntry | null {
+  const entry = readDiskSnapshotStore()[diskKey];
+  if (!entry || entry.fingerprint !== fingerprint) return null;
+  if (now < entry.at || now - entry.at >= CAPACITY_SNAPSHOT_TTL_MS) return null;
+  return entry;
+}
+
+function writeDiskCapacitySnapshot(diskKey: string, entry: DiskSnapshotEntry, now: number): void {
+  const existing = readDiskSnapshotStore();
+  const kept = Object.entries({ ...existing, [diskKey]: entry })
+    .filter(([, item]) => item.at > now || now - item.at < CAPACITY_SNAPSHOT_TTL_MS)
+    .sort((a, b) => b[1].at - a[1].at)
+    .slice(0, DISK_CACHE_MAX_ENTRIES);
+  writeNoticeJsonFile(CAPACITY_SNAPSHOT_CACHE_FILE, { v: DISK_CACHE_VERSION, entries: Object.fromEntries(kept) });
+}
+
+function buildSnapshot(forecast: CapacityForecast, share: number): CapacitySnapshot {
+  const attention = (row: CapacityForecast['rows'][number]): CapacityAttention => ({ scope: row.scope, resource: row.resource, used: row.used, limit: row.limit,
+    pct: row.pct, days_to_exhaustion: row.days_to_exhaustion, config_key: row.config_key, recommended_limit: row.recommended_limit,
+    command: `gbrain config set ${row.config_key} ${row.recommended_limit}` });
+  return { rows: forecast.rows.map(attention), low: forecast.rows.filter(row => row.status !== 'ok').map(attention),
+    paused: forecast.rows.filter(row => row.used >= Math.floor(row.limit * share)).map(attention), pause_pct: Math.round(share * 100), status: 'ok' };
+}
 
 /**
  * The snapshot for `engine`, shared by every caller within CAPACITY_SNAPSHOT_TTL_MS (in flight included), keyed on the real
- * engine behind any deadline wrapper. The fetch is bounded at CAPACITY_FETCH_BOUND_MS; a fetch that timed out is dropped from
+ * engine behind any deadline wrapper and persisted across one-shot CLI processes under `GBRAIN_HOME/notices/capacity-snapshot.json`
+ * with zero database writes (#8810). The fetch is bounded at CAPACITY_FETCH_BOUND_MS; a fetch that timed out is dropped from
  * the cache (the next caller fetches again), any other failed read is cached as `unknown`.
  */
 export function cachedCapacitySnapshot(engine: JournalEngine, now: number = Date.now()): Promise<CapacitySnapshot> {
   const cacheKey = engineCacheKey(engine);
   const hit = snapshots.get(cacheKey);
-  if (hit && now - hit.at < CAPACITY_SNAPSHOT_TTL_MS) return hit.value;
+  if (hit && now >= hit.at && now - hit.at < CAPACITY_SNAPSHOT_TTL_MS) return hit.value;
   const bounded = deadlineBoundEngine(engine);
   const startedAt = Date.now();
   const fetch = withStatementDeadline({ startedAt, deadlineAt: startedAt + CAPACITY_FETCH_BOUND_MS, expired: false },
-    () => {
-      const config = readCapacityConfig(bounded);
-      return Promise.all([readCapacityForecast(bounded, { light: true, config }), config]);
+    async () => {
+      const [config, limits] = await Promise.all([readCapacityConfig(bounded), readJournalLimits(bounded)]);
+      const diskKey = snapshotDiskCacheKey(engine);
+      const fingerprint = snapshotConfigFingerprint(limits, config);
+      if (diskKey) {
+        const cached = readDiskCapacitySnapshot(diskKey, fingerprint, now);
+        if (cached) {
+          recordForecastRates(engine, cached.firstId, config.retentionDays, cached.means);
+          return { snapshot: cached.snapshot, at: cached.at };
+        }
+      }
+      let rates: { firstId: string | null; means: RecordedRate[] } | undefined;
+      const forecast = await readCapacityForecast(bounded, {
+        light: true,
+        limits,
+        config: Promise.resolve(config),
+        onRates: info => { rates = info; },
+      });
+      const snapshot = buildSnapshot(forecast, config.pauseShare);
+      if (diskKey) {
+        writeDiskCapacitySnapshot(diskKey, {
+          v: DISK_CACHE_VERSION,
+          at: now,
+          fingerprint,
+          snapshot,
+          firstId: rates?.firstId ?? null,
+          means: rates?.means ?? [],
+        }, now);
+      }
+      return { snapshot, at: now };
     });
-  const value: Promise<CapacitySnapshot> = fetch.then(([forecast, { pauseShare: share }]): CapacitySnapshot => {
-    const attention = (row: typeof forecast.rows[number]): CapacityAttention => ({ scope: row.scope, resource: row.resource, used: row.used, limit: row.limit,
-      pct: row.pct, days_to_exhaustion: row.days_to_exhaustion, config_key: row.config_key, recommended_limit: row.recommended_limit,
-      command: `gbrain config set ${row.config_key} ${row.recommended_limit}` });
-    return { rows: forecast.rows.map(attention), low: forecast.rows.filter(row => row.status !== 'ok').map(attention),
-      paused: forecast.rows.filter(row => row.used >= Math.floor(row.limit * share)).map(attention), pause_pct: Math.round(share * 100), status: 'ok' };
+  const entry: { at: number; value: Promise<CapacitySnapshot> } = { at: now, value: undefined! };
+  const value: Promise<CapacitySnapshot> = fetch.then(({ snapshot, at }): CapacitySnapshot => {
+    entry.at = at;
+    return snapshot;
   }).catch((error: unknown): CapacitySnapshot => {
     if (deadlineFailure(error) && snapshots.get(cacheKey)?.value === value) snapshots.delete(cacheKey);
     return UNKNOWN;
   });
-  snapshots.set(cacheKey, { at: now, value });
+  entry.value = value;
+  snapshots.set(cacheKey, entry);
   return value;
 }
 
