@@ -79,7 +79,9 @@ jobs:
   soak:
     needs: plan
     name: Soak (${{ matrix.rtt }} ms RTT)
-    runs-on: ubicloud-standard-8-ubuntu-2404
+    # 601k-page Postgres Search speed gate (< 3,000 ms p95) needs 16 vCPU:
+    # standard-16 passes at 1.5–1.6s p95 vs 3.2–4.2s p95 on standard-8.
+    runs-on: ubicloud-standard-16-ubuntu-2404
     timeout-minutes: 600
     strategy:
       fail-fast: false
