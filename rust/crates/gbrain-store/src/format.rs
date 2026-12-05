@@ -213,10 +213,11 @@ pub(crate) fn read_in(dir: &Path, known: &[u32]) -> Result<Option<FormatRecord>>
     read_in_as(dir, known, FORMAT_UNKNOWN)
 }
 
-/// `read_in`, with `malformed` as the code for a `FORMAT` this build cannot read at all: not a file, not JSON (no byte,
-/// bytes that are not UTF-8), no `format_version`, or a record of a format this build opens that does not parse. A
-/// plain open reports it as `format_unknown`; an open that keeps the format number as `store_corrupt`. A
-/// well-formed `FORMAT` of a format this build does not open is `format_unknown` either way.
+/// `read_in`, with `malformed` as the code for a `FORMAT` this build cannot read at all: not JSON (no byte, bytes that
+/// are not UTF-8), no `format_version`, or a record of a format this build opens that does not parse. A plain open
+/// reports it as `format_unknown`; an open that keeps the format number as `store_corrupt`. A well-formed `FORMAT` of a
+/// format this build does not open is `format_unknown` either way. A `FORMAT` that is not a file (a directory) is
+/// `store_corrupt` for an open that keeps the format number, and `store_io` for a plain open, as before.
 pub(crate) fn read_in_as(
     dir: &Path,
     known: &[u32],
@@ -226,7 +227,7 @@ pub(crate) fn read_in_as(
     let bytes = match fs::read(&path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(e) if path.is_dir() => {
+        Err(e) if malformed != FORMAT_UNKNOWN && path.is_dir() => {
             return Err(StoreError::new(
                 malformed,
                 format!("FORMAT is not a file: {e}"),

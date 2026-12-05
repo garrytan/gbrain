@@ -341,6 +341,71 @@ fn an_open_that_keeps_the_format_number_refuses_a_held_store_as_locked() {
     }
 }
 
+/// A writer holds the record file when the open's first read-only look runs, then stops without closing it, as a crash
+/// does, before the look tries again. The file then needs redb's recovery and is not damaged: the open recovers it and
+/// opens the healthy store. Before, the second try mapped redb's `RepairAborted` to `store_corrupt`.
+#[test]
+fn an_open_that_keeps_the_format_number_recovers_a_store_whose_writer_crashed_between_two_looks() {
+    for concurrent_writes in [false, true] {
+        let case = format!("concurrent {concurrent_writes}");
+        let healthy = fresh_dir(&format!("retry-healthy-{concurrent_writes}"));
+        drop(Store::open_dir(&healthy, OpenOptions::default()).unwrap());
+        let crashed = crash_left_copy(&healthy, &format!("retry-crashed-{concurrent_writes}"));
+        let dir = fresh_dir(&format!("retry-{concurrent_writes}"));
+        fs::create_dir_all(&dir).unwrap();
+        fs::copy(healthy.join(FORMAT_FILE), dir.join(FORMAT_FILE)).unwrap();
+        fs::copy(healthy.join(RECORDS_FILE), dir.join(RECORDS_FILE)).unwrap();
+        let held = redb::Database::builder()
+            .open(dir.join(RECORDS_FILE))
+            .unwrap();
+        let (from, to) = (crashed.join(RECORDS_FILE), dir.join(RECORDS_FILE));
+        crate::redb_kv::BEFORE_LOOK_RETRY.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || {
+                drop(held);
+                fs::rename(&from, &to).unwrap();
+            }));
+        });
+        let opened = Store::open_dir(&dir, keep_options(concurrent_writes));
+        let ran = crate::redb_kv::BEFORE_LOOK_RETRY.with(|hook| hook.borrow_mut().take().is_none());
+        assert!(ran, "{case}: the first look did not see the writer's lock");
+        let store = opened.unwrap_or_else(|e| panic!("{case}: refused {}: {}", e.code, e.message));
+        assert!(!store.info().created, "{case}");
+        drop(store);
+        for d in [&healthy, &crashed, &dir] {
+            clean(d);
+        }
+    }
+}
+
+/// A directory in the place of `FORMAT` is `store_io` for a plain open, as before this build, and `store_corrupt` for an
+/// open that keeps the format number; neither open writes. Before, the plain open reported it as `format_unknown`.
+#[test]
+fn a_format_directory_is_store_io_for_a_plain_open_and_store_corrupt_for_an_open_that_keeps_the_format_number()
+ {
+    let dir = fresh_dir("format-directory");
+    drop(Store::open_dir(&dir, OpenOptions::default()).unwrap());
+    fs::remove_file(dir.join(FORMAT_FILE)).unwrap();
+    fs::create_dir_all(dir.join(FORMAT_FILE)).unwrap();
+    let before = raw_entries(&dir.join(RECORDS_FILE));
+    for (options, code) in [
+        (OpenOptions::default(), crate::error::STORE_IO),
+        (keep_options(false), crate::error::STORE_CORRUPT),
+        (keep_options(true), crate::error::STORE_CORRUPT),
+    ] {
+        let case = format!(
+            "keep {}, concurrent {}",
+            options.keep_seed_format, options.concurrent_writes
+        );
+        let error = Store::open_dir(&dir, options)
+            .err()
+            .unwrap_or_else(|| panic!("{case}: opened"));
+        assert_eq!(error.code, code, "{case}: {}", error.message);
+        assert_eq!(raw_entries(&dir.join(RECORDS_FILE)), before, "{case}");
+        assert!(dir.join(FORMAT_FILE).is_dir(), "{case}");
+    }
+    clean(&dir);
+}
+
 /// With `create_missing` false too, a `FORMAT` file with no record file is damaged: `store_corrupt`, not `store_missing`,
 /// and nothing is created. Before, the missing record file was reported first.
 #[test]
@@ -534,12 +599,7 @@ fn expect(base: Base, changes: &[Change]) -> Expect {
     use Change::*;
     let has = |c: Change| changes.contains(&c);
     let corrupt = || Expect::Refused(vec![crate::error::STORE_CORRUPT]);
-    let unknown = || {
-        Expect::Refused(vec![
-            crate::error::FORMAT_UNKNOWN,
-            crate::error::STORE_CORRUPT,
-        ])
-    };
+    let unknown = || Expect::Refused(vec![crate::error::FORMAT_UNKNOWN]);
     let format_file = match base {
         Base::Empty => has(FormatPresent),
         Base::Healthy => !has(FormatAbsent),

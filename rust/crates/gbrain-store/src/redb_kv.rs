@@ -341,11 +341,36 @@ impl RecordsSnapshot {
 fn look_open(path: &Path) -> std::result::Result<ReadOnlyDatabase, RecordsLook> {
     match Database::builder().open_read_only(path) {
         Ok(db) => Ok(db),
-        Err(DatabaseError::DatabaseAlreadyOpen | DatabaseError::LockProtocolMismatch) => {
-            Err(RecordsLook::Locked)
-        }
-        Err(e) => Err(RecordsLook::Unreadable(e.to_string())),
+        Err(e) => Err(look_error(e)),
     }
+}
+
+/// The look for a file that redb does not open read-only with error `e`: `Locked` when another handle holds it.
+fn look_error(e: DatabaseError) -> RecordsLook {
+    match e {
+        DatabaseError::DatabaseAlreadyOpen | DatabaseError::LockProtocolMismatch => {
+            RecordsLook::Locked
+        }
+        e => RecordsLook::Unreadable(e.to_string()),
+    }
+}
+
+/// Opens a file that a writer left without closing it (redb's `RepairAborted` on a read-only open): one writable open
+/// runs redb's recovery and closes, then the file opens read-only, as [`look_open`].
+fn look_recovered(path: &Path) -> std::result::Result<ReadOnlyDatabase, RecordsLook> {
+    match Database::builder().open(path) {
+        Ok(db) => drop(db),
+        Err(e) => return Err(look_error(e)),
+    }
+    look_open(path)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Runs once in [`look`] after the first read-only open failed and before the second: the seam a test uses to stop
+    /// the writer that held the file, as a crash does.
+    pub(crate) static BEFORE_LOOK_RETRY: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// Reads the record file at `path` in one read transaction (see [`RecordsLook`]). `store_io` when the file cannot be
@@ -364,25 +389,26 @@ pub(crate) fn look(path: &Path) -> Result<RecordsLook> {
     }
     std::fs::File::open(path)
         .map_err(|e| StoreError::io(format!("reading {}: {e}", path.display())))?;
-    let db = match Database::builder().open_read_only(path) {
-        Ok(db) => db,
-        Err(DatabaseError::RepairAborted) => {
-            match Database::builder().open(path) {
-                Ok(db) => drop(db),
-                Err(DatabaseError::DatabaseAlreadyOpen | DatabaseError::LockProtocolMismatch) => {
-                    return Ok(RecordsLook::Locked);
-                }
-                Err(e) => return Ok(RecordsLook::Unreadable(e.to_string())),
+    let opened = match Database::builder().open_read_only(path) {
+        Ok(db) => Ok(db),
+        Err(DatabaseError::RepairAborted) => look_recovered(path),
+        Err(_) => {
+            #[cfg(test)]
+            if let Some(hook) = BEFORE_LOOK_RETRY.with(|h| h.borrow_mut().take()) {
+                hook();
             }
-            match look_open(path) {
-                Ok(db) => db,
-                Err(look) => return Ok(look),
+            // Once more: the writer whose lock failed the first open may have stopped since, also without closing the
+            // file (a crash), which leaves it for redb's recovery as above, not damaged.
+            match Database::builder().open_read_only(path) {
+                Ok(db) => Ok(db),
+                Err(DatabaseError::RepairAborted) => look_recovered(path),
+                Err(e) => Err(look_error(e)),
             }
         }
-        Err(_) => match look_open(path) {
-            Ok(db) => db,
-            Err(look) => return Ok(look),
-        },
+    };
+    let db = match opened {
+        Ok(db) => db,
+        Err(look) => return Ok(look),
     };
     let tx = match db.begin_read() {
         Ok(tx) => tx,
