@@ -7,7 +7,7 @@ gives the results; this page holds the version detail behind them. Every row of 
 
 ## The pin
 
-This repository installs gbrain v0.60.807.0 ([`deb2571b0`](https://github.com/garrytan/gbrain/tree/deb2571b0a55e39a657da73c90bb92e1af15aafd)), gbrain's newest release on 2026-12-05.
+This repository installs gbrain v0.60.809.0 ([`2006bf8fa`](https://github.com/garrytan/gbrain/tree/2006bf8fa90e10c44f173e8a0519f7d5f7966708)), gbrain's newest release on 2026-12-05.
 It is declared as `gbrain` in `package.json`, and this is the one page that names it: the README and the other hub
 pages link here. Every new run measures gbrain's newest release ([CLAUDE.md, "Choose the gbrain
 build"](../CLAUDE.md#choose-the-gbrain-build)), and `bun eval/runner/gbrain-pin.ts bump` moves the pin there when gbrain
@@ -194,6 +194,11 @@ them ran again at `6ce7195b4`: 9 behave as recorded, and N2-2 (`find-contradicti
 Rows marked `c5fb0201` were measured in the October round at an earlier pin (the paid runs and the attendance world).
 
 ## Changelog
+
+### 2026-12-05: Re-pin to gbrain `2006bf8fa` (v0.60.809.0)
+
+`bun eval/runner/gbrain-pin.ts bump` moved the pin from `deb2571b0` (v0.60.807.0) to `2006bf8fa` (v0.60.809.0),
+2 releases and 19 commits later. Only the pin line changed, and no result was rerun.
 
 ### 2026-12-05: Re-pin to gbrain `deb2571b0` (v0.60.807.0)
 
