@@ -170,4 +170,68 @@ describe('bounded keyword arm (postgres)', () => {
       .reduce((sum, node) => sum + (node['Actual Rows'] ?? 0) * (node['Actual Loops'] ?? 1), 0);
     expect(pagesRead).toBeLessThanOrEqual(RARE_TERM_CHUNK_CAP + 50);
   }, 120_000);
+
+  test('scoped countKeywordPages and searchKeywordPages stay on pageJoin when a small live source is queried alongside a large archived source', async () => {
+    const { buildKeywordCountStatement, buildKeywordPagesStatement } = await import('../../src/core/search/keyword-statement.ts');
+    const rollbackSentinel = Symbol('rollback');
+    let countRead = 0;
+    let countResult = -1;
+    let pagesRead = 0;
+    await engine.transaction(async (tx) => {
+      await tx.executeRaw(`INSERT INTO sources (id, name, archived) VALUES ('tiny-live', 'Tiny Live', false) ON CONFLICT (id) DO NOTHING`);
+      await tx.executeRaw(`UPDATE sources SET archived = true WHERE id = 'default'`);
+      const inserted = await tx.executeRaw<{ id: number }>(`INSERT INTO pages (slug, type, title, compiled_truth, source_id)
+        SELECT 'notes/tiny-' || i, 'note', 'Tiny ' || i, 'tenvarol tiny note ' || i, 'tiny-live'
+        FROM generate_series(1, 3) i RETURNING id`);
+      await tx.executeRaw(`UPDATE pages SET text_projection_revision = knowledge_revision WHERE source_id = 'tiny-live'`);
+      for (const p of inserted) {
+        await tx.executeRaw(`INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source) VALUES ($1, 0, 'tenvarol tiny note', 'compiled_truth')`, [p.id]);
+      }
+      await tx.executeRaw(`ANALYZE pages; ANALYZE content_chunks; ANALYZE sources`);
+      const countStmt = buildKeywordCountStatement('tenvarol', { sourceIds: ['tiny-live'] })!;
+      expect(countStmt.chunkDriven).toBeUndefined();
+      const [cRow] = await tx.executeRaw<{ 'QUERY PLAN': Array<{ Plan: Node }> }>(`EXPLAIN (ANALYZE, FORMAT JSON) ${countStmt.sql}`, countStmt.params);
+      countRead = nodes(cRow!['QUERY PLAN'][0]!.Plan)
+        .filter(n => n['Relation Name'] === 'content_chunks')
+        .reduce((sum, n) => sum + (n['Actual Rows'] ?? 0) * (n['Actual Loops'] ?? 1), 0);
+      const [cVal] = await tx.executeRaw<{ n: number }>(countStmt.sql, countStmt.params);
+      countResult = Number(cVal?.n ?? -1);
+
+      const pageStmt = buildKeywordPagesStatement('tenvarol', { sourceIds: ['tiny-live'] }, { limit: 10 })!;
+      expect(pageStmt.chunkDriven).toBe(false);
+      const [pRow] = await tx.executeRaw<{ 'QUERY PLAN': Array<{ Plan: Node }> }>(`EXPLAIN (ANALYZE, FORMAT JSON) ${pageStmt.sql}`, pageStmt.params);
+      pagesRead = nodes(pRow!['QUERY PLAN'][0]!.Plan)
+        .filter(n => n['Relation Name'] === 'content_chunks')
+        .reduce((sum, n) => sum + (n['Actual Rows'] ?? 0) * (n['Actual Loops'] ?? 1), 0);
+      throw rollbackSentinel;
+    }).catch(e => { if (e !== rollbackSentinel) throw e; });
+    expect(countResult).toBe(3);
+    // Must NOT scan the 40,000+ archived chunks in 'default'
+    expect(countRead).toBeLessThan(100);
+    expect(pagesRead).toBeLessThan(100);
+  }, 120_000);
+
+  test('remote searchKeywordChunks keeps the join unfenced when scoped to a selective source', async () => {
+    const target = engine as unknown as { withScopedReadTransaction: (...args: any[]) => any };
+    const orig = target.withScopedReadTransaction;
+    let capturedSql = '';
+    target.withScopedReadTransaction = function (ids: unknown, id: unknown, callback: (tx: any) => unknown, txOpts: any) {
+      return orig.call(this, ids, id, (tx: any) => callback(Object.assign((...a: unknown[]) => tx(...a), {
+        unsafe: (sql: string, params: unknown[]) => {
+          if (sql.includes('WITH ranked_chunks AS')) capturedSql = sql;
+          return tx.unsafe(sql, params);
+        },
+      })), txOpts);
+    };
+    try {
+      await engine.searchKeywordChunks('tenvarol', { excludePrivate: true, sourceId: 'default', limit: 5 });
+      expect(capturedSql).toContain('WITH ranked_chunks AS');
+      expect(capturedSql).not.toContain('OFFSET 0');
+      capturedSql = '';
+      await engine.searchKeywordChunks('tenvarol', { excludePrivate: true, limit: 5 });
+      expect(capturedSql).toContain('OFFSET 0');
+    } finally {
+      target.withScopedReadTransaction = orig;
+    }
+  }, 120_000);
 });

@@ -184,6 +184,7 @@ describe('local title cut plan (postgres)', () => {
     expect(rareScanRows).toBeLessThanOrEqual(60);
     // And an OR retry pairing a common word with a rare word still ranks the rare word first
     const orRows = await engine.searchTitles('filler zorbex nomatchword', { limit: 50 });
+    expect(orRows.length).toBeGreaterThanOrEqual(4);
     expect(orRows.slice(0, 4).every(r => r.title.startsWith('Zorbex ledger'))).toBe(true);
   });
 });

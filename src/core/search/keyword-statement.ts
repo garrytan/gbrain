@@ -52,7 +52,7 @@ interface KeywordFilterParts {
   chunkFilters: string;
   pageFilters: string;
   pageFiltered: boolean;
-  scope: { idx: number; many: boolean } | null;
+  sourceFiltered: boolean;
 }
 
 interface KeywordMatch {
@@ -65,7 +65,6 @@ interface KeywordMatch {
   chunkFilters: string;
   pageFilters: string;
   chunkDriven: boolean;
-  scope: { idx: number; many: boolean } | null;
   handleWhere?: string;
   handleScore?: string;
   params: unknown[];
@@ -73,10 +72,6 @@ interface KeywordMatch {
 }
 
 const FROM = `content_chunks cc JOIN pages p ON p.id = cc.page_id JOIN sources s ON s.id = p.source_id`;
-
-function allSourcesSql(scope: { idx: number; many: boolean }): string {
-  return `NOT EXISTS (SELECT 1 FROM sources ls WHERE NOT ls.archived AND (ls.id <> ${scope.many ? `ALL($${scope.idx}::text[])` : `$${scope.idx}`}) IS NOT FALSE)`;
-}
 
 /** The shared match: WHERE text (with leading predicate) and the chunk score, or null when nothing can match. */
 export function buildKeywordMatch(query: string, opts: SearchOpts | undefined, handles: readonly string[] | null = slugHandles(query, true), handlesOnly = false): KeywordMatch | null {
@@ -127,8 +122,7 @@ export function buildKeywordMatch(query: string, opts: SearchOpts | undefined, h
     allPositiveBoosts,
     chunkFilters: textParts?.chunkFilters ?? '',
     pageFilters: textParts?.pageFilters ?? '',
-    chunkDriven: !cjk && !handlesOnly && !textParts?.pageFiltered,
-    scope: textParts?.scope ?? null,
+    chunkDriven: !cjk && !handlesOnly && !textParts?.pageFiltered && !textParts?.sourceFiltered,
     params,
     whereParamCount,
     ...(handleWhere ? { handleWhere, handleScore: `((1 + ${rank()}) * ${factor})::float8` } : {}),
@@ -155,13 +149,10 @@ function keywordFilterParts(opts: SearchOpts | undefined, params: unknown[]): Ke
   if (opts?.beforeDate) selectivePageFilters += add(opts.beforeDate, n => `${dated} ${opts.beforeDateInclusive ? '<=' : '<'} ${n}::text::timestamptz`);
 
   let sourceFilter = '';
-  let scope: { idx: number; many: boolean } | null = null;
   if (opts?.sourceIds?.length) {
     sourceFilter = add(opts.sourceIds, n => `p.source_id = ANY(${n}::text[])`);
-    scope = { idx: params.length, many: true };
   } else if (opts?.sourceId) {
     sourceFilter = add(opts.sourceId, n => `p.source_id = ${n}`);
-    scope = { idx: params.length, many: false };
   }
   const hardExclude = buildHardExcludeClause('p.slug', resolveHardExcludes(opts?.exclude_slug_prefixes, opts?.include_slug_prefixes));
   const visibility = buildVisibilityClause('p', 's', { ...opts, chunkAlias: 'cc' });
@@ -171,7 +162,7 @@ function keywordFilterParts(opts: SearchOpts | undefined, params: unknown[]): Ke
     chunkFilters,
     pageFilters,
     pageFiltered: selectivePageFilters.length > 0,
-    scope,
+    sourceFiltered: sourceFilter.length > 0,
   };
 }
 
@@ -222,13 +213,7 @@ export function buildKeywordCountStatement(query: string, opts: SearchOpts | und
       ) full_matched
     ) ELSE (SELECT count(*)::int FROM sample_pages) END
   )`;
-  if (!m.scope) return { sql: `SELECT ${chunkDrivenCount}::int AS n`, params, chunkDriven: true };
-  const allSources = allSourcesSql(m.scope);
-  return {
-    sql: `SELECT CASE WHEN ${allSources} THEN ${chunkDrivenCount} ELSE (${pageJoinSql}) END::int AS n`,
-    params,
-    chunkDriven: false,
-  };
+  return { sql: `SELECT ${chunkDrivenCount}::int AS n`, params, chunkDriven: true };
 }
 
 /** One page of matching pages, best chunk each, in keyset order. */
@@ -280,15 +265,7 @@ function pagesStatement(m: KeywordMatch | null, page: KeywordPageWindow, handles
           WHERE p.id = cc.page_id ${m.pageFilters}
           OFFSET 0
         ) p`;
-    if (m.scope) {
-      const allSources = allSourcesSql(m.scope);
-      arms = [
-        `${chunkArm} WHERE ${allSources}`,
-        `SELECT cc.page_id, cc.id AS chunk_id, ${m.score} AS score FROM ${FROM} WHERE ${m.where} AND NOT ${allSources}`,
-      ];
-    } else {
-      arms = [chunkArm];
-    }
+    arms = [chunkArm];
   } else {
     arms = [
       ...(handlesOnly ? [] : [`SELECT cc.page_id, cc.id AS chunk_id, ${m.score} AS score FROM ${FROM} WHERE ${m.where}`]),
@@ -322,6 +299,6 @@ function pagesStatement(m: KeywordMatch | null, page: KeywordPageWindow, handles
       FROM kept k JOIN pages p ON p.id = k.page_id JOIN content_chunks cc ON cc.id = k.chunk_id -- chunk-visibility-ok: kept holds only chunks the matched arms passed through keywordFilters (buildVisibilityClause with the chunk alias)
       ORDER BY k.score DESC, k.page_id ASC`,
     params,
-    chunkDriven: useChunkDriven && !m.scope,
+    chunkDriven: useChunkDriven,
   };
 }
