@@ -45,7 +45,10 @@ upgrades a store: one this build would upgrade (an older build wrote it, with or
 numbers. That includes an empty store an older build created before it wrote any seed progress;
 `gbrain engine shadow seed --restart` clears it. A store that holds a seed record but no format record is damaged and is
 refused with `store_corrupt`, by the admission's seed check (`storedSeedIdAt`) and by the open that keeps the
-format number, before it would be set up as a new brain. The open judges the format the records are at, never `FORMAT` alone, which can lag them: a record file another
+format number, before it would be set up as a new brain. That open sets up only an empty store (no `FORMAT` file, and
+records that hold nothing): any other store without a format record (a `FORMAT` file, or any record or commit) is
+refused with `store_corrupt` too, and so is one whose `FORMAT` names another brain. Each refusal comes before the open
+writes a record. The open judges the format the records are at, never `FORMAT` alone, which can lag them: a record file another
 handle holds is `store_locked`, and one a crash left open gets redb's own recovery first (it rewrites pages, no record).
 A number of another line is `format_unknown`. The shadow child's
 admission asks which seed the store holds through a read-only open (`storedSeedIdAt` in the addon), and only a store of the

@@ -1343,19 +1343,26 @@ fn every_record(dir: &Path) -> (u64, Records) {
     (kv.version().unwrap(), out)
 }
 
+/// Runs `edit` in one committed write on the closed record file at `dir` (created when missing), as a damaged file or
+/// another build leaves it, without opening the store through this build.
+fn edit_closed(dir: &Path, edit: impl FnOnce(&mut dyn crate::kv::KvWrite)) {
+    let kv = crate::redb_kv::RedbKv::open_path(&dir.join(crate::format::RECORDS_FILE)).unwrap();
+    let mut tx = kv.begin_write().unwrap();
+    edit(&mut *tx);
+    tx.commit().unwrap();
+}
+
 /// A closed store at `dir` that holds a seed record but lost its format record, as a damaged file leaves it.
 fn drop_format_record(dir: &Path, case: &str) {
-    let kv =
-        crate::redb_kv::RedbKv::open_existing_path(&dir.join(crate::format::RECORDS_FILE)).unwrap();
-    let mut tx = kv.begin_write().unwrap();
-    assert!(
-        tx.get(&keys::meta(crate::seed::MANIFEST))
-            .unwrap()
-            .is_some(),
-        "{case}"
-    );
-    tx.delete(&keys::meta("format")).unwrap();
-    tx.commit().unwrap();
+    edit_closed(dir, |tx| {
+        assert!(
+            tx.get(&keys::meta(crate::seed::MANIFEST))
+                .unwrap()
+                .is_some(),
+            "{case}"
+        );
+        tx.delete(&keys::meta("format")).unwrap();
+    });
 }
 
 /// A store that holds a seed record but lost its format record is damaged. An open that keeps the format number refuses
@@ -1485,6 +1492,8 @@ fn an_open_that_keeps_the_format_number_refuses_an_older_store_no_seed_owns() {
         let closed = fresh_dir(&name).join("brain");
         drop(open(&closed));
         set_record_raw(&closed, 20);
+        // Read from the clean store before the copy: a read of the unclean copy would run redb's recovery on it first.
+        let before = every_record(&closed);
         let dir = if unclean {
             unclean_copy(&closed, &format!("{name}-copy"))
         } else {
@@ -1493,7 +1502,6 @@ fn an_open_that_keeps_the_format_number_refuses_an_older_store_no_seed_owns() {
         if !with_format {
             fs::remove_file(dir.join(FORMAT_FILE)).unwrap();
         }
-        let before = every_record(&dir);
         assert!(
             !before
                 .1
@@ -1518,6 +1526,247 @@ fn an_open_that_keeps_the_format_number_refuses_an_older_store_no_seed_owns() {
             "{case}"
         );
         assert_eq!(record_number(&dir), 20, "{case}");
+        clean(&dir);
+        if unclean {
+            clean(&closed);
+        }
+    }
+}
+
+/// A damaged store with no format record, made in the closed directory `dir`.
+#[derive(Clone, Copy, Debug)]
+enum NoFormatRecord {
+    /// `FORMAT` names a brain, and the record file holds nothing.
+    FormatFileEmptyRecords,
+    /// No `FORMAT`, and the record file holds one stray record and no format record.
+    StrayRecordNoFormatFile,
+    /// No `FORMAT`, and the record file holds no record but has a commit (every record was deleted).
+    CommitNoRecordNoFormatFile,
+}
+
+fn make_no_format_record(dir: &Path, damage: NoFormatRecord) {
+    fs::create_dir_all(dir).unwrap();
+    match damage {
+        NoFormatRecord::FormatFileEmptyRecords => {
+            drop(open(dir));
+            fs::remove_file(dir.join(crate::format::RECORDS_FILE)).unwrap();
+            drop(
+                crate::redb_kv::RedbKv::open_path(&dir.join(crate::format::RECORDS_FILE)).unwrap(),
+            );
+        }
+        NoFormatRecord::StrayRecordNoFormatFile => {
+            edit_closed(dir, |tx| {
+                tx.put(&keys::meta("test/stray"), b"kept").unwrap()
+            });
+        }
+        NoFormatRecord::CommitNoRecordNoFormatFile => {
+            edit_closed(dir, |tx| {
+                tx.put(&keys::meta("test/stray"), b"gone").unwrap()
+            });
+            edit_closed(dir, |tx| tx.delete(&keys::meta("test/stray")).unwrap());
+        }
+    }
+}
+
+/// An open that keeps the format number sets a store up as a new brain only when it is empty: no `FORMAT` file and
+/// records that hold nothing. A store with no format record but a `FORMAT` file, a stray record or a commit is damaged:
+/// `store_corrupt`, and the records and the commit sequence stay as they were, with or without the concurrent-writes
+/// layer, and when a crash left the record file open (the read-only look fails, so the writable open judges it).
+/// Before, the open set such a store up as a new brain and then refused it (a `FORMAT` file) or kept it (a stray record).
+fn refuses_a_store_without_a_format_record_that_is_not_empty(damage: NoFormatRecord) {
+    {
+        for (concurrent_writes, unclean) in
+            [(false, false), (true, false), (false, true), (true, true)]
+        {
+            let case = format!("{damage:?}, concurrent {concurrent_writes}, unclean {unclean}");
+            let name = format!("keep-not-empty-{damage:?}-{concurrent_writes}-{unclean}");
+            let closed = fresh_dir(&name).join("brain");
+            make_no_format_record(&closed, damage);
+            let format_before = fs::read(closed.join(FORMAT_FILE)).ok();
+            let before = every_record(&closed);
+            assert!(
+                !before.1.iter().any(|(k, _)| k == &keys::meta("format")),
+                "{case}"
+            );
+            let dir = if unclean {
+                // `unclean_copy` copies `FORMAT` too; a case without one has it removed from the copy.
+                fs::write(closed.join(FORMAT_FILE), b"{}").ok();
+                let copy = unclean_copy(&closed, &format!("{name}-copy"));
+                match &format_before {
+                    Some(bytes) => {
+                        fs::write(closed.join(FORMAT_FILE), bytes).unwrap();
+                        fs::write(copy.join(FORMAT_FILE), bytes).unwrap();
+                    }
+                    None => {
+                        fs::remove_file(closed.join(FORMAT_FILE)).unwrap();
+                        fs::remove_file(copy.join(FORMAT_FILE)).unwrap();
+                    }
+                }
+                copy
+            } else {
+                closed.clone()
+            };
+            let bytes = fs::read(dir.join(crate::format::RECORDS_FILE)).unwrap();
+            let error = Store::open_dir(&dir, keep_options(concurrent_writes))
+                .err()
+                .unwrap_or_else(|| panic!("{case}: set a damaged store up as a new brain"));
+            assert_eq!(
+                error.code,
+                crate::error::STORE_CORRUPT,
+                "{case}: {}",
+                error.message
+            );
+            if !unclean {
+                assert!(
+                    fs::read(dir.join(crate::format::RECORDS_FILE)).unwrap() == bytes,
+                    "{case}"
+                );
+            }
+            assert!(every_record(&dir) == before, "{case}");
+            assert_eq!(
+                fs::read(dir.join(FORMAT_FILE)).ok(),
+                format_before,
+                "{case}"
+            );
+            clean(&dir);
+            if unclean {
+                clean(&closed);
+            }
+        }
+    }
+}
+
+#[test]
+fn an_open_that_keeps_the_format_number_refuses_a_format_file_with_empty_records() {
+    refuses_a_store_without_a_format_record_that_is_not_empty(
+        NoFormatRecord::FormatFileEmptyRecords,
+    );
+}
+
+#[test]
+fn an_open_that_keeps_the_format_number_refuses_a_stray_record_without_a_format_file() {
+    refuses_a_store_without_a_format_record_that_is_not_empty(
+        NoFormatRecord::StrayRecordNoFormatFile,
+    );
+}
+
+#[test]
+fn an_open_that_keeps_the_format_number_refuses_a_store_with_a_commit_and_no_record() {
+    refuses_a_store_without_a_format_record_that_is_not_empty(
+        NoFormatRecord::CommitNoRecordNoFormatFile,
+    );
+}
+
+/// A `FORMAT` file with no record file is damaged too: an open that keeps the format number refuses it with
+/// `store_corrupt` and creates no record file. Before, it created one and set it up as a new brain.
+#[test]
+fn an_open_that_keeps_the_format_number_refuses_a_format_file_without_records() {
+    for concurrent_writes in [false, true] {
+        let dir = fresh_dir(&format!("keep-format-no-records-{concurrent_writes}")).join("brain");
+        drop(open(&dir));
+        fs::remove_file(dir.join(crate::format::RECORDS_FILE)).unwrap();
+        let format_before = fs::read(dir.join(FORMAT_FILE)).unwrap();
+        let error = Store::open_dir(&dir, keep_options(concurrent_writes))
+            .err()
+            .expect("set a FORMAT file without records up as a new brain");
+        assert_eq!(error.code, crate::error::STORE_CORRUPT, "{}", error.message);
+        assert!(!dir.join(crate::format::RECORDS_FILE).exists());
+        assert_eq!(fs::read(dir.join(FORMAT_FILE)).unwrap(), format_before);
+        clean(&dir);
+    }
+}
+
+/// The only store an open that keeps the format number sets up as a new brain: an empty one, with no `FORMAT` file and
+/// a record file that is missing or holds nothing.
+#[test]
+fn an_open_that_keeps_the_format_number_sets_up_an_empty_store() {
+    for (concurrent_writes, empty_file) in
+        [(false, false), (true, false), (false, true), (true, true)]
+    {
+        let dir = fresh_dir(&format!("keep-empty-{concurrent_writes}-{empty_file}")).join("brain");
+        if empty_file {
+            fs::create_dir_all(&dir).unwrap();
+            drop(
+                crate::redb_kv::RedbKv::open_path(&dir.join(crate::format::RECORDS_FILE)).unwrap(),
+            );
+        }
+        let store = Store::open_dir(&dir, keep_options(concurrent_writes)).unwrap();
+        assert!(store.info().created);
+        assert_eq!(store.info().format_version, FORMAT_VERSION);
+        drop(store);
+        assert_eq!(numbers(&dir), (FORMAT_VERSION, FORMAT_VERSION));
+        clean(&dir);
+    }
+}
+
+/// Removes the native-store marker of the closed store at `dir`, so the next writable open writes it again: the open-time
+/// write an open that keeps the format number must not make before it refuses.
+fn drop_native_marker(dir: &Path) {
+    edit_closed(dir, |tx| {
+        tx.delete(&crate::owner_only_marks::native_key()).unwrap()
+    });
+}
+
+/// The refusals a plain open makes after its open-time writes, an open that keeps the format number makes before any:
+/// a `FORMAT` that names another brain, and a keyword index of a newer layout. The records and the commit sequence stay
+/// as they were. Before, the open wrote the native-store marker first.
+#[test]
+fn an_open_that_keeps_the_format_number_refuses_before_its_open_time_writes() {
+    for (other_brain, concurrent_writes, unclean) in [
+        (true, false, false),
+        (true, true, false),
+        (true, false, true),
+        (false, false, false),
+        (false, true, false),
+        (false, true, true),
+    ] {
+        let case =
+            format!("other brain {other_brain}, concurrent {concurrent_writes}, unclean {unclean}");
+        let name = format!("keep-before-writes-{other_brain}-{concurrent_writes}-{unclean}");
+        let closed = fresh_dir(&name).join("brain");
+        drop(open(&closed));
+        drop_native_marker(&closed);
+        if other_brain {
+            let mut json: serde_json::Value =
+                serde_json::from_str(&fs::read_to_string(closed.join(FORMAT_FILE)).unwrap())
+                    .unwrap();
+            json["brain_id"] = "00000000-0000-4000-8000-000000000000".into();
+            fs::write(
+                closed.join(FORMAT_FILE),
+                serde_json::to_string_pretty(&json).unwrap(),
+            )
+            .unwrap();
+        } else {
+            edit_closed(&closed, |tx| {
+                let key = keys::keyword_index_state();
+                let mut state: serde_json::Value =
+                    serde_json::from_slice(&tx.get(&key).unwrap().unwrap()).unwrap();
+                state["version"] = 1_000_000.into();
+                tx.put(&key, &serde_json::to_vec(&state).unwrap()).unwrap();
+            });
+        }
+        let before = every_record(&closed);
+        let format_before = fs::read(closed.join(FORMAT_FILE)).unwrap();
+        let dir = if unclean {
+            unclean_copy(&closed, &format!("{name}-copy"))
+        } else {
+            closed.clone()
+        };
+        let error = Store::open_dir(&dir, keep_options(concurrent_writes))
+            .err()
+            .unwrap_or_else(|| panic!("{case}: opened"));
+        let code = if other_brain {
+            crate::error::STORE_CORRUPT
+        } else {
+            crate::error::FORMAT_UNKNOWN
+        };
+        assert_eq!(error.code, code, "{case}: {}", error.message);
+        assert!(every_record(&dir) == before, "{case}");
+        assert_eq!(
+            fs::read(dir.join(FORMAT_FILE)).unwrap(),
+            format_before,
+            "{case}"
+        );
         clean(&dir);
         if unclean {
             clean(&closed);

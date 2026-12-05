@@ -215,9 +215,11 @@ pub struct OpenOptions {
     /// to the store moves it (`seed::claim`, the follow writers), so no row of this build is stored at the native number.
     /// A store this build would upgrade (an older build wrote it) is refused with `format_upgrade_refused` before any
     /// record of it is written, whether a seed owns it or not: no build resumes a seed another build started, and the
-    /// upgrade would leave a store the older build refuses (`gbrain engine shadow seed --restart` clears it). A store
-    /// that holds a seed record but no format record is damaged and refused with `store_corrupt` before it is set up as
-    /// a new brain. The format is read from the records, never from `FORMAT` alone. A record file a crash left needing
+    /// upgrade would leave a store the older build refuses (`gbrain engine shadow seed --restart` clears it). Only an
+    /// empty store is set up as a new brain: a directory with no `FORMAT` file whose records hold nothing. A store with
+    /// no format record and a `FORMAT` file, a seed record or any other record is damaged and refused with
+    /// `store_corrupt`, and so is one whose `FORMAT` names another brain; every refusal comes before the open writes a
+    /// record. The format is read from the records, never from `FORMAT` alone. A record file a crash left needing
     /// redb's recovery gets that recovery first, which rewrites pages but no record; a clean file keeps every byte.
     pub keep_seed_format: bool,
     /// False: the directory must already hold a brain (its record file); `open_dir` creates no file or folder
@@ -365,6 +367,53 @@ fn kept_store_without_format() -> StoreError {
     )
 }
 
+/// For an open that keeps the format number: the only store it sets up as a new brain is an empty one, a directory with no
+/// `FORMAT` file whose records hold nothing (no record, and no commit). Any other store without a format record is
+/// damaged (the format record is the first record any store gets, and `FORMAT` is written after it), so it is refused
+/// before the open writes a record.
+fn kept_damaged_store() -> StoreError {
+    StoreError::new(
+        error::STORE_CORRUPT,
+        "the store has no format record but is not empty (it has a FORMAT file or holds records), so its records are \
+         damaged; this open keeps the format number, so it did not set the store up as a new brain and wrote no record",
+    )
+}
+
+/// For an open that keeps the format number, on a store whose format record is `stored` and whose `FORMAT` file is
+/// `on_disk`: every refusal the open can make, made before it writes a record. `format_unknown` and
+/// `format_upgrade_refused` (`refuse_kept_upgrade`), `store_corrupt` when `FORMAT` names another brain and the record
+/// does not say it rotated away from it (the check a plain open makes after it opens), and `format_unknown` for a
+/// keyword index of a newer layout (`keyword::open_index` makes it after other open-time writes).
+fn refuse_kept_store(
+    stored: &StoredFormat,
+    on_disk: Option<&format::FormatRecord>,
+    known: &[u32],
+    read: &dyn KvRead,
+) -> Result<()> {
+    refuse_kept_upgrade(stored.format_version, known)?;
+    if let Some(on_disk) = on_disk
+        && on_disk.brain_id != stored.brain_id
+        && stored.rotated_from.as_deref() != Some(on_disk.brain_id.as_str())
+    {
+        return Err(StoreError::new(
+            error::STORE_CORRUPT,
+            "FORMAT names a different brain than the record file; this open keeps the format number, so it wrote \
+             no record",
+        ));
+    }
+    keyword::check_index_state(read).map(|_| ())
+}
+
+/// Whether `read` holds any record.
+fn holds_any(read: &dyn KvRead) -> Result<bool> {
+    let mut any = false;
+    kv::scan_prefix(read, &[], false, &mut |_, _| {
+        any = true;
+        false
+    })?;
+    Ok(any)
+}
+
 /// Runs a pending format upgrade on the record file itself, before the concurrent-writes layer
 /// wraps it. The upgrade is still one write transaction, but its writes go to the record file's
 /// own transaction instead of the concurrent layer's in-memory write set, which would hold every
@@ -480,19 +529,30 @@ impl Store {
             // can lag the records (a crash between the two writes). They are read without opening the file for writing,
             // so a refused store keeps every byte. A file that cannot be read that way (another handle holds it, or a
             // crash left it needing redb's recovery) is judged by the writable open below: `store_locked`, or redb's
-            // recovery (which rewrites pages but no record) and then `open_kv_in`'s check of the same records.
+            // recovery (which rewrites pages but no record) and then `open_kv_in`'s check of the same records. Only a
+            // directory with no `FORMAT` file and records that hold nothing is set up as a new brain.
+            let records = dir.join(format::RECORDS_FILE);
+            if existing.is_some() && !records.is_file() {
+                return Err(kept_damaged_store());
+            }
             let (format_key, manifest_key) = (keys::meta("format"), keys::meta(seed::MANIFEST));
-            let found = redb_kv::peek_many(
-                &dir.join(format::RECORDS_FILE),
-                &[&format_key, &manifest_key],
-            );
+            let found = redb_kv::peek_many(&records, &[&format_key, &manifest_key]);
             match found.as_deref() {
                 Some([Some(format), _]) => {
                     if let Ok(stored) = serde_json::from_slice::<StoredFormat>(format) {
-                        refuse_kept_upgrade(stored.format_version, known)?;
+                        let read = redb_kv::RedbReadOnlyKv::open_path(&records)
+                            .and_then(|kv| kv.snapshot());
+                        if let Ok(read) = read {
+                            refuse_kept_store(&stored, existing.as_ref(), known, &*read)?;
+                        }
                     }
                 }
                 Some([None, Some(_)]) => return Err(kept_store_without_format()),
+                Some([None, None])
+                    if existing.is_some() || redb_kv::peek_holds_any(&records) == Some(true) =>
+                {
+                    return Err(kept_damaged_store());
+                }
                 _ => {}
             }
         }
@@ -503,7 +563,13 @@ impl Store {
             known,
             options.keep_seed_format,
         )?;
-        let mut store = Store::open_kv_in(kv, Arc::new(SystemEnv), options.clone(), known)?;
+        let mut store = Store::open_kv_with(
+            kv,
+            Arc::new(SystemEnv),
+            options.clone(),
+            known,
+            existing.as_ref(),
+        )?;
         store.dir = Some(dir.to_path_buf());
         // FORMAT follows the records: written when missing (a crash before it, or a deleted
         // file) and repaired when it is behind the records.
@@ -570,6 +636,18 @@ impl Store {
         options: OpenOptions,
         known: &[u32],
     ) -> Result<Store> {
+        Store::open_kv_with(kv, env, options, known, None)
+    }
+
+    /// `open_kv_in` for a store whose `FORMAT` file is `on_disk`: an open that keeps the format number judges it before it
+    /// writes a record (`refuse_kept_store`, `kept_damaged_store`).
+    fn open_kv_with(
+        kv: Arc<dyn Kv>,
+        env: Arc<dyn Env>,
+        options: OpenOptions,
+        known: &[u32],
+        on_disk: Option<&format::FormatRecord>,
+    ) -> Result<Store> {
         let snapshot = kv.snapshot()?;
         let stored: Option<StoredFormat> = get_json(&*snapshot, &keys::meta("format"))?;
         drop(snapshot);
@@ -578,13 +656,13 @@ impl Store {
         let (stored, created) = match stored {
             Some(stored) => {
                 format::check_version_in(stored.format_version, known)?;
+                if options.keep_seed_format {
+                    refuse_kept_store(&stored, on_disk, known, &*kv.snapshot()?)?;
+                }
                 // A native store below this build's format is upgraded to `FORMAT_VERSION`; a seeded store is not a step in
                 // that line (`format::SEEDED_FORMAT_VERSION`), and a native store that holds a seed record from an
                 // earlier build moves to the seeded number after the upgrade (`seed::mark_seeded_at_open`).
                 let stored = if format::needs_upgrade(stored.format_version) {
-                    if options.keep_seed_format {
-                        refuse_kept_upgrade(stored.format_version, known)?;
-                    }
                     upgrade_format(&*kv)?
                 } else {
                     stored
@@ -605,16 +683,24 @@ impl Store {
                     created_at_us: env.now_micros(),
                     rotated_from: None,
                 };
+                // An open that keeps the format number sets up only an empty store: no `FORMAT` file and no commit yet.
+                let kept_empty =
+                    !options.keep_seed_format || (on_disk.is_none() && kv.version()? == 0);
                 let mut tx = kv.begin_write()?;
                 // Another handle may have created the brain between the read and this write.
                 if let Some(raced) = get_json::<StoredFormat>(&*tx, &keys::meta("format"))? {
                     format::check_version_in(raced.format_version, known)?;
+                    if options.keep_seed_format {
+                        refuse_kept_store(&raced, on_disk, known, &*tx)?;
+                    }
                     drop(tx);
                     (raced, false)
                 } else if options.keep_seed_format && tx.get(&keys::meta(seed::MANIFEST))?.is_some()
                 {
                     // Dropped uncommitted: nothing of a new brain is written.
                     return Err(kept_store_without_format());
+                } else if options.keep_seed_format && (!kept_empty || holds_any(&*tx)?) {
+                    return Err(kept_damaged_store());
                 } else {
                     put_json(&mut *tx, &keys::meta("format"), &fresh)?;
                     // This build's store: its own source writers hold (`owner_only_marks::mark_native_at_open`).

@@ -289,6 +289,19 @@ pub fn peek_many(path: &Path, keys: &[&[u8]]) -> Option<Vec<Option<Vec<u8>>>> {
         .collect()
 }
 
+/// Whether the file at `path` holds any entry at all (any record, or a commit sequence), read as `peek` reads: without
+/// changing a byte. `None` when the file cannot be read this way (missing, needing recovery, open elsewhere, no record
+/// table).
+pub fn peek_holds_any(path: &Path) -> Option<bool> {
+    if !path.exists() {
+        return None;
+    }
+    let db = Database::builder().open_read_only(path).ok()?;
+    let tx = db.begin_read().ok()?;
+    let table = tx.open_table(TABLE).ok()?;
+    Some(table.iter().ok()?.next().is_some())
+}
+
 /// Reads one record by key, from whichever transaction the caller holds.
 type KeyLookup<'a> = dyn FnMut(&[u8]) -> Result<Option<Vec<u8>>> + 'a;
 
