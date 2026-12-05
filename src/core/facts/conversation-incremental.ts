@@ -52,6 +52,7 @@ import type { Page } from '../types.ts';
 import { deriveDateContext } from '../conversation-parser/parse.ts';
 import { loadPricingOverrides, type PricingOverrides } from '../budget/budget-tracker.ts';
 import { providerItemRefusal } from '../ai/errors.ts';
+import { thinkingOffOutputCap } from '../ai/gateway.ts';
 import { writeDerivedFacts } from '../persistence/derived-facts.ts';
 import { estimateChatCallUsd, estimateFactsExtractionUsd, meterPaidCall, unpricedModelReceipt } from '../page-embedding-budget.ts';
 import { readExtractionReceipt, setExtractionReceipt, type InputTruncated } from '../extraction-watermark.ts';
@@ -407,7 +408,7 @@ export async function processSegmentedConversationPage(run: SegmentedConversatio
         const sha = w.window.window_text_sha;
         let metered: Awaited<ReturnType<typeof meterPaidCall<Awaited<ReturnType<typeof extractConversationWindow>>>>>;
         try {
-          metered = await meterPaidCall(engine, page, `facts:${model}`, estimateFactsExtractionUsd(model, text.length, maxTokens, pricingOverrides) + estimateChatCallUsd(model, SLOT_TAG_INPUT_CHARS, SLOT_TAG_MAX_TOKENS, pricingOverrides),
+          metered = await meterPaidCall(engine, page, `facts:${model}`, estimateFactsExtractionUsd(model, text.length, maxTokens, pricingOverrides) + estimateChatCallUsd(model, SLOT_TAG_INPUT_CHARS, thinkingOffOutputCap(model, SLOT_TAG_MAX_TOKENS), pricingOverrides),
             () => extractConversationWindow(run, page, w.seg, text, 0, entityHints), { pricingOverrides });
         } catch (error) {
           if (!windowFailure(error, run.signal)) throw error;
