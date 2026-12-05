@@ -143,13 +143,26 @@ fn an_open_that_keeps_the_format_number_sets_up_a_file_holding_only_a_commit_seq
 /// record (an empty one moves the commit sequence too), the store is no longer empty: the open must read the sequence
 /// inside its write, and refuse.
 struct CommitsBeforeTheWrite {
-    inner: Arc<RedbKv>,
+    inner: Arc<dyn Kv>,
     fired: AtomicBool,
+    /// Writes a stray record in one commit and deletes it in the next, instead of one empty commit: the
+    /// concurrent-writes layer commits nothing for a write with no change, so its sequence moves only this way.
+    put_then_delete: bool,
 }
 
 impl CommitsBeforeTheWrite {
     fn commit_once(&self) -> crate::error::Result<()> {
-        if !self.fired.swap(true, Ordering::SeqCst) {
+        if self.fired.swap(true, Ordering::SeqCst) {
+            return Ok(());
+        }
+        if self.put_then_delete {
+            let mut tx = self.inner.begin_write()?;
+            tx.put(b"stray", b"1")?;
+            tx.commit()?;
+            let mut tx = self.inner.begin_write()?;
+            tx.delete(b"stray")?;
+            tx.commit()?;
+        } else {
             self.inner.begin_write()?.commit()?;
         }
         Ok(())
@@ -188,6 +201,7 @@ fn an_open_that_keeps_the_format_number_reads_the_commit_sequence_inside_its_wri
     let kv = Arc::new(CommitsBeforeTheWrite {
         inner: inner.clone(),
         fired: AtomicBool::new(false),
+        put_then_delete: false,
     });
     let error = Store::open_kv(kv, Arc::new(crate::SystemEnv), keep_options(false))
         .err()
@@ -206,6 +220,39 @@ fn an_open_that_keeps_the_format_number_reads_the_commit_sequence_inside_its_wri
             .unwrap()
             .is_none()
     );
+    drop(inner);
+    clean(&dir);
+}
+
+/// The same check with the concurrent-writes layer (`GBRAIN_RUST_CONCURRENT_WRITES=1`, `OccKv`): another writer's
+/// commits just before the open's exclusive write leave no record but move the commit sequence, so the open refuses
+/// with `store_corrupt` and writes nothing. The open reads the sequence inside `begin_write_exclusive`, where the
+/// layer has published every commit queued before it.
+#[test]
+fn an_open_that_keeps_the_format_number_reads_the_commit_sequence_inside_its_concurrent_write() {
+    let dir = fresh_dir("sequence-inside-concurrent-write");
+    fs::create_dir_all(&dir).unwrap();
+    let inner: Arc<dyn Kv> = Arc::new(
+        crate::occ_kv::OccKv::new(RedbKv::open_path(&dir.join(RECORDS_FILE)).unwrap()).unwrap(),
+    );
+    let kv = Arc::new(CommitsBeforeTheWrite {
+        inner: inner.clone(),
+        fired: AtomicBool::new(false),
+        put_then_delete: true,
+    });
+    let error = Store::open_kv(kv, Arc::new(crate::SystemEnv), keep_options(true))
+        .err()
+        .expect("set up a store another writer committed to as a new brain");
+    assert_eq!(error.code, crate::error::STORE_CORRUPT, "{}", error.message);
+    assert_eq!(
+        inner.version().unwrap(),
+        2,
+        "only the other writer's two commits"
+    );
+    let snapshot = inner.snapshot().unwrap();
+    assert!(snapshot.get(&keys::meta("format")).unwrap().is_none());
+    assert!(snapshot.get(b"stray").unwrap().is_none());
+    drop(snapshot);
     drop(inner);
     clean(&dir);
 }
