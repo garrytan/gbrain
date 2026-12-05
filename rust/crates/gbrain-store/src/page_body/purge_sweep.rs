@@ -785,13 +785,15 @@ mod tests {
                 .unwrap();
             let want: Vec<String> = if held { vec![] } else { vec![sha.clone()] };
             assert_eq!(swept["deleted"], json!(want), "sweep, held={held}");
-            let left = store.read_segment_texts("default", &[sha.clone()]).unwrap();
+            let left = store
+                .read_segment_texts("default", std::slice::from_ref(&sha))
+                .unwrap();
             assert_eq!(left.len(), usize::from(held), "sweep, held={held}");
 
             let store = crate::test_support::store();
             let sha = closed_staging(&store, "notes/held", body, held);
             let deleted = store
-                .delete_page_segment_texts("default", &[sha.clone()])
+                .delete_page_segment_texts("default", std::slice::from_ref(&sha))
                 .unwrap();
             assert_eq!(deleted, u64::from(!held), "delete, held={held}");
             let left = store.read_segment_texts("default", &[sha]).unwrap();
