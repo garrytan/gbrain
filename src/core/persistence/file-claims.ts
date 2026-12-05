@@ -20,7 +20,7 @@ import { existsSync, realpathSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { BrainEngine } from '../engine.ts';
-import { resolveSourceLocalFilePath } from '../markdown.ts';
+import { resolveRecordedSourceFilePath, resolveSourceLocalFilePath } from '../markdown.ts';
 import { opError } from '../ops/contract.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
 import { recordedPathFromFileUri } from '../write-through.ts';
@@ -30,6 +30,8 @@ export interface FileClaimTarget {
   path: string; canonicalPath: string; recordedUri: string | null;
   /** #6712 wave: the target file is gone (`absentCanonicalPath`), so a candidate whose recorded file is gone too claims it by path. */
   absent?: true;
+  /** #11057: also resolve non-Markdown recorded paths (code/image files) when checking absent hold claimants. */
+  includeNonMarkdown?: boolean;
 }
 export interface FileClaimant { id: number; slug: string }
 
@@ -42,8 +44,10 @@ export function absentCanonicalPath(path: string): string {
 }
 
 export function recordedReconcilePath(root: string, page: { slug: string; source_path?: string | null; source_uri?: string | null },
-  mode: 'git-root' | 'source-root'): string | null {
-  const path = resolveSourceLocalFilePath(root, page.source_path, page.slug, mode);
+  mode: 'git-root' | 'source-root', includeNonMarkdown = false): string | null {
+  const path = includeNonMarkdown
+    ? resolveRecordedSourceFilePath(root, page.source_path, page.slug, mode)
+    : resolveSourceLocalFilePath(root, page.source_path, page.slug, mode);
   if (path) return path;
   const recorded = recordedPathFromFileUri(page.source_uri, root);
   return recorded ? join(root, recorded) : null;
@@ -80,7 +84,7 @@ export function fileClaimCandidatesQuery(window: FileClaimCandidatesWindow, plat
   };
 }
 /** Every other live page of the source whose recorded origin resolves to the target's canonical file, in id order. */
-export async function findLiveFileClaimants(engine: BrainEngine, target: FileClaimTarget): Promise<FileClaimant[]> {
+export async function findLiveFileClaimants(engine: Pick<BrainEngine, 'executeRaw'>, target: FileClaimTarget): Promise<FileClaimant[]> {
   const { sourceId, slug, root, mode, canonicalPath } = target;
   const fileName = basename(target.path), uriName = pathToFileURL(target.path).pathname.split('/').pop()!;
   const uriNames = [...new Set([fileName, uriName, ...(target.recordedUri ? [target.recordedUri.replace(/^.*\//s, '')] : [])])];
@@ -92,7 +96,7 @@ export async function findLiveFileClaimants(engine: BrainEngine, target: FileCla
     const candidates = await engine.executeRaw<{ id: number | string; slug: string; source_path: string | null; source_uri: string | null }>(
       query.sql, query.params);
     for (const candidate of candidates) {
-      const candidatePath = recordedReconcilePath(root, candidate, mode);
+      const candidatePath = recordedReconcilePath(root, candidate, mode, target.includeNonMarkdown);
       if (!candidatePath || !isWriteTargetContained(candidatePath, root)) continue;
       let canonicalCandidate: string;
       try { canonicalCandidate = realpathSync(candidatePath); }
