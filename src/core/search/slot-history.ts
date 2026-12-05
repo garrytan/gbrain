@@ -372,6 +372,7 @@ interface RankedHistoryEntry {
   row: FactCandidate;
   dateTier: number;
   windowIdx: number;
+  matchedCueDims?: string[];
 }
 
 function orderSlotStints(
@@ -861,7 +862,7 @@ function selectTemporalFacts(
     const metricNorm = row.claim_metric ? stemToken(row.claim_metric) : '';
     const metricRaw = row.claim_metric?.toLowerCase() ?? '';
     const claimMatch = !isCrossEntity && !!metricRaw && effectiveTopics.some(t => metricNorm === t || metricRaw === t || metricRaw.includes(t));
-    const dimCueMatch = dims.some(d => {
+    const matchedCueDims = dims.filter(d => {
       if (isCrossEntity && !CROSS_ENTITY_DIMENSIONS.has(d)) return false;
       const re = isCrossEntity && d === 'lead' ? CROSS_ENTITY_LEAD_RE : DIMENSION_FACT_CUES.get(d);
       if (!re) return false;
@@ -876,6 +877,7 @@ function selectTemporalFacts(
       const matcher = narrowedMatchers.get(d);
       return !matcher || factMatchesScopeEvidence(row.fact, stems, matcher);
     });
+    const dimCueMatch = matchedCueDims.length > 0;
     let topicHits = 0;
     for (const t of effectiveTopics) if (stems.has(t)) topicHits++;
     const scopeText = row.claim_metric ? `${row.fact} ${row.claim_metric.replace(/_/g, ' ')}` : row.fact;
@@ -886,7 +888,7 @@ function selectTemporalFacts(
     const direct = isCrossEntity ? dimCueMatch : (dimMatch || dimCueMatch || ((claimMatch || topicHits > 0) && untaggedAllowed));
     const rank = (dimMatch ? 4 : 0) + (claimMatch ? 4 : 0) + (dimCueMatch ? 2 : 0) + Math.min(topicHits, 4);
     const wm = temporalWindowMatch(row.valid_from, row.valid_until, windows);
-    return { row, isCrossEntity, direct, untaggedAllowed, rank, dateTier: wm.tier, windowIdx: wm.windowIdx };
+    return { row, isCrossEntity, matchedCueDims, direct, untaggedAllowed, rank, dateTier: wm.tier, windowIdx: wm.windowIdx };
   });
 
   // Direct matches always stay ahead of co-group additions so sharing a metric/dimension never evicts matching evidence.
@@ -919,7 +921,7 @@ function selectTemporalFacts(
   const tier1 = [
     ...interleaveByWindow(directRows, windows.length),
     ...interleaveByWindow(coGroupRows, windows.length),
-  ].slice(0, MAX_GENERAL_HISTORY_ROWS).map(s => ({ row: s.row, dateTier: s.dateTier, windowIdx: s.windowIdx }));
+  ].slice(0, MAX_GENERAL_HISTORY_ROWS).map(s => ({ row: s.row, dateTier: s.dateTier, windowIdx: s.windowIdx, matchedCueDims: s.matchedCueDims }));
 
   if (hasSlotted || tier1.length >= 2) return { tier1, fallback: [] };
 
@@ -1179,15 +1181,20 @@ export async function readSlotHistory(
     const crossEntityIds = uniqueCross.length ? new Set(uniqueCross.map(r => Number(r.id))) : undefined;
     const unslottedPool = uniqueCross.length ? [...ownUnslotted, ...uniqueCross] : ownUnslotted;
     const { tier1, fallback } = selectTemporalFacts(attrQuery, allDims, keys, page?.title ?? null, unslottedPool, slotRows.length > 0, windows, narrowedScopes, page?.type ?? null, crossEntityIds);
+    const entityPhrases = entityMentionPhrases(keys, page?.title ?? null);
     const isConvRow = (r: FactCandidate) => typeof r.source === 'string' && r.source.startsWith(CONVERSATION_FACTS_SOURCE_PREFIX);
     const unslottedTransitions: UnslottedTransitionRow[] = [
       ...ownUnslotted.filter(r => r.dimension == null && r.valid_from != null && isConvRow(r)).map(r => ({
         id: r.id, source_id: r.source_id, entity_slug: keys.canonical, valid_from: r.valid_from,
         source_markdown_slug: r.source_markdown_slug ?? null, fact: r.fact, attributed_to: r.attributed_to ?? null, kind: r.kind ?? null,
+        entity_phrases: entityPhrases,
       })),
-      ...tier1.filter(e => crossEntityIds?.has(e.row.id) && e.row.valid_from != null && isConvRow(e.row)).map(e => ({
+      ...tier1.filter(e => crossEntityIds?.has(e.row.id) && e.row.valid_from != null && isConvRow(e.row) && (e.matchedCueDims?.length ?? 0) > 0).map(e => ({
         id: e.row.id, source_id: e.row.source_id, entity_slug: keys.canonical, valid_from: e.row.valid_from,
         source_markdown_slug: e.row.source_markdown_slug ?? null, fact: e.row.fact, attributed_to: e.row.attributed_to ?? null, kind: e.row.kind ?? null,
+        allowed_dimensions: e.matchedCueDims!,
+        entity_phrases: entityPhrases,
+        cross_entity: true,
       })),
     ];
     const slotted = orderSlotStints(slotRows, windows, keys.canonical, unslottedTransitions);
@@ -1233,29 +1240,47 @@ export async function slotWindows(engine: BrainEngine, scope: FactPoolScope, rea
     const keys = resolved[entities.findIndex(e => e.source_id === f.source_id && e.entity_slug === f.entity_slug)]!;
     return keys.slugs.map(entity_slug => [[f.source_id, entity_slug, f.dimension].join('\u0000'), { source_id: f.source_id, entity_slug, dimension: f.dimension! }] as const);
   }));
+  const rows = await readSlotRows(engine, scope, [...slots.values()]);
+  if (!rows.length) return new Map();
+  let earliestMs = Infinity;
+  for (const r of rows) {
+    if (r.valid_from == null) continue;
+    const ms = r.valid_from instanceof Date ? r.valid_from.getTime() : Date.parse(r.valid_from);
+    if (!Number.isNaN(ms) && ms < earliestMs) earliestMs = ms;
+  }
   const entityPairs = resolved.flatMap(k => k.slugs.map(entity_slug => ({ source_id: k.source_id, entity_slug })));
-  const [rows, unslottedRows] = await Promise.all([
-    readSlotRows(engine, scope, [...slots.values()]),
-    readUnslottedTransitionRows(engine, scope, entityPairs),
-  ]);
+  const unslottedRows = Number.isFinite(earliestMs)
+    ? await readUnslottedTransitionRows(engine, scope, entityPairs, { minValidFrom: new Date(earliestMs) })
+    : [];
   const transitions: UnslottedTransitionRow[] = unslottedRows.map(r => ({
     ...r,
     entity_slug: canonical.get(r.source_id + '\u0000' + r.entity_slug) ?? r.entity_slug,
   }));
-  // Also let shown cross-entity conversation facts mentioning a slotted lead/vendor entity close prior stints cleanly.
-  const scopedEntities = new Map<string, EntityKeys>();
+  // Also let shown cross-entity conversation facts mentioning a slotted lead/vendor entity close ONLY those scoped dimensions.
+  const scopedEntities = new Map<string, { keys: EntityKeys; dims: Set<string> }>();
   for (let i = 0; i < entities.length; i++) {
     const f = entities[i]!;
     const k = resolved[i]!;
-    if (slotted.some(s => s.source_id === f.source_id && k.slugs.includes(s.entity_slug!) && SCOPED_SLOT_BASES.has(slotBaseDimension(s.dimension!)))) {
-      scopedEntities.set(`${k.source_id}\u0000${k.canonical}`, k);
+    const dims = new Set<string>();
+    for (const s of slotted) {
+      if (s.source_id === f.source_id && k.slugs.includes(s.entity_slug!)) {
+        const base = slotBaseDimension(s.dimension!);
+        if (SCOPED_SLOT_BASES.has(base)) dims.add(base);
+      }
+    }
+    if (dims.size > 0) {
+      const sk = `${k.source_id}\u0000${k.canonical}`;
+      const existing = scopedEntities.get(sk);
+      if (existing) { for (const d of dims) existing.dims.add(d); }
+      else scopedEntities.set(sk, { keys: k, dims });
     }
   }
   if (scopedEntities.size > 0) {
     const seenTransitionIds = new Set(transitions.map(t => `${t.source_id}\u0000${t.entity_slug}\u0000${t.id}`));
-    for (const k of scopedEntities.values()) {
+    for (const { keys: k, dims } of scopedEntities.values()) {
       const phrases = entityMentionPhrases(k, null);
       if (!phrases.length) continue;
+      const allowedDims = [...dims];
       for (const f of facts) {
         if (f.source_id !== k.source_id || f.valid_from == null) continue;
         if (f.entity_slug && k.slugs.includes(f.entity_slug)) continue;
@@ -1268,6 +1293,9 @@ export async function slotWindows(engine: BrainEngine, scope: FactPoolScope, rea
         transitions.push({
           id: Number(f.id), source_id: f.source_id, entity_slug: k.canonical, valid_from: f.valid_from,
           source_markdown_slug: f.source_markdown_slug ?? null, fact: f.fact, attributed_to: f.attributed_to ?? null, kind: f.kind ?? null,
+          allowed_dimensions: allowedDims,
+          entity_phrases: phrases,
+          cross_entity: true,
         });
       }
     }

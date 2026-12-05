@@ -431,26 +431,41 @@ export async function readSlotRows(
  * (including reported updates tagged attributed_to='other') closes the prior slotted stint cleanly instead of letting
  * the older value span across it. Excludes assistant statements and non-fact/event kinds.
  */
+/** Default maximum unslotted transition rows read per slot-window derivation call. */
+export const MAX_UNSLOTTED_TRANSITION_ROWS = 200;
+
 export async function readUnslottedTransitionRows(
   engine: BrainEngine,
   scope: FactPoolScope,
   entities: ReadonlyArray<{ source_id: string; entity_slug: string }>,
+  opts: { minValidFrom?: Date | string | null; limit?: number } = {},
 ): Promise<UnslottedTransitionRow[]> {
   if (!entities.length) return [];
   const dedup = [...new Map(entities.map(e => [`${e.source_id}\u0000${e.entity_slug}`, e])).values()];
   const { where, params } = poolPredicate(scope, { includeExpired: true });
+  const sqlParams: unknown[] = [...params, dedup.map(e => e.source_id), dedup.map(e => e.entity_slug)];
   const n = params.length;
+  let floorSql = '';
+  if (opts.minValidFrom != null) {
+    const d = opts.minValidFrom instanceof Date ? opts.minValidFrom : new Date(opts.minValidFrom);
+    if (!Number.isNaN(d.getTime())) {
+      sqlParams.push(d.toISOString());
+      floorSql = ` AND f.valid_from > $${sqlParams.length}::timestamptz`;
+    }
+  }
+  const limit = Math.max(1, Math.min(opts.limit ?? MAX_UNSLOTTED_TRANSITION_ROWS, 500));
+  sqlParams.push(limit);
   const rows = await engine.executeRaw<UnslottedTransitionRow>(
     `SELECT f.id, f.source_id, f.entity_slug, f.valid_from, f.source_markdown_slug, f.fact, f.attributed_to, f.kind FROM facts f
      WHERE ${where} AND f.expired_at IS NULL AND f.superseded_by IS NULL AND f.dimension IS NULL AND f.valid_from IS NOT NULL
        AND COALESCE(f.dim_status, 'active') = 'active' AND ${CONVERSATION_SLOT_SQL}
        AND (f.attributed_to IS NULL OR f.attributed_to <> 'assistant')
        AND (f.kind IS NULL OR f.kind IN ('fact', 'event'))
-       AND (f.source_id, f.entity_slug) IN (SELECT * FROM unnest($${n + 1}::text[], $${n + 2}::text[]))
-     ORDER BY f.valid_from, f.id`,
-    [...params, dedup.map(e => e.source_id), dedup.map(e => e.entity_slug)],
+       AND (f.source_id, f.entity_slug) IN (SELECT * FROM unnest($${n + 1}::text[], $${n + 2}::text[]))${floorSql}
+     ORDER BY f.valid_from DESC, f.id DESC LIMIT $${sqlParams.length}`,
+    sqlParams,
   );
-  return rows.map(r => ({ ...r, id: Number(r.id) }));
+  return rows.map(r => ({ ...r, id: Number(r.id) })).reverse();
 }
 
 /** Maximum cross-entity mention-matched dated facts read per branch in slot-history recovery. */

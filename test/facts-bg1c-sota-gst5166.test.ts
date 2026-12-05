@@ -16,6 +16,7 @@ import { deriveSlotEnds, type SlotRow, type UnslottedTransitionRow } from '../sr
 import { valueHash } from '../src/core/chronicle/ontology.ts';
 import { readSlotHistory, slotWindows } from '../src/core/search/slot-history.ts';
 import { applySlotEnds } from '../src/core/search/slot-ends.ts';
+import { readUnslottedTransitionRows } from '../src/core/search/fact-relevance.ts';
 import { handleToolCall } from '../src/mcp/server.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { LEGACY_EMBEDDING_CONFIG } from './helpers/legacy-embedding-config.ts';
@@ -227,6 +228,48 @@ describe('Bug 3 (pure deriveSlotEnds): unslotted and attributed_to="other" trans
     const ends = deriveSlotEnds(slottedRows, nonClosing);
     expect(ends.size).toBe(0);
   });
+
+  test('team joins never close employer, month May is not speculation, and third-party/cross-entity subjects never close unrelated stints', () => {
+    for (const teamFact of ['Alice Example joined the Security team.', 'Alice Example joined the Data Platform team.', 'Alice Example joined Project Alpha.']) {
+      const teamEnds = deriveSlotEnds(
+        [row(1, 'employer', 'Org A', '2025-01-01', 'Alice Example works at Org A.')],
+        [unslotted(2, '2025-06-01', teamFact, { attributed_to: 'user', kind: 'event' })],
+      );
+      expect(teamEnds.size).toBe(0);
+    }
+
+    const mayEnds = deriveSlotEnds(
+      [row(1, 'location', 'Paris', '2024-01-01', 'Alice Example lives in Paris.')],
+      [unslotted(2, '2025-05-10', 'Alice moved to Berlin in May.', { attributed_to: 'user', kind: 'event' })],
+    );
+    expect(mayEnds.get(1)?.toISOString().slice(0, 10)).toBe('2025-05-10');
+
+    const modalMayEnds = deriveSlotEnds(
+      [row(1, 'location', 'Paris', '2024-01-01', 'Alice Example lives in Paris.')],
+      [unslotted(2, '2025-05-10', 'Alice may move to Berlin soon.', { attributed_to: 'user', kind: 'event' })],
+    );
+    expect(modalMayEnds.size).toBe(0);
+
+    const thirdPartyCases: Array<[SlotRow, UnslottedTransitionRow]> = [
+      [row(1, 'location', 'San Francisco', '2024-01-01', 'Acme is based in San Francisco.', { entity_slug: 'companies/acme' }),
+       unslotted(2, '2025-01-01', "Carol moved to Acme's Berlin office.", { entity_slug: 'companies/acme', attributed_to: 'user', kind: 'event' })],
+      [row(1, 'location', 'San Francisco', '2024-01-01', 'Acme is based in San Francisco.', { entity_slug: 'companies/acme' }),
+       unslotted(2, '2025-01-01', 'Carol relocated from Acme to Denver.', { entity_slug: 'companies/acme', attributed_to: 'user', kind: 'event' })],
+      [row(1, 'lead', 'Bob Example', '2024-01-01', 'Bob Example leads Project Alpha.', { entity_slug: 'projects/project-alpha' }),
+       unslotted(2, '2025-01-01', 'Carol Example left Project Alpha and now leads Project Beta.', { entity_slug: 'projects/project-alpha', attributed_to: 'user', kind: 'event' })],
+      [row(1, 'vendor', 'Stripe', '2024-01-01', 'Acme uses Stripe.', { entity_slug: 'companies/acme' }),
+       unslotted(2, '2025-01-01', 'Globex, an Acme partner, now uses Adyen.', { entity_slug: 'companies/acme', attributed_to: 'user', kind: 'event' })],
+      [row(1, 'employer', 'Acme', '2024-01-01', 'Alice works at Acme.', { entity_slug: 'people/alice-example' }),
+       unslotted(2, '2025-01-01', "Alice's husband joined Globex.", { entity_slug: 'people/alice-example', attributed_to: 'user', kind: 'event' })],
+      [row(1, 'location', 'Paris', '2024-01-01', 'Alice lives in Paris.', { entity_slug: 'people/alice-example' }),
+       unslotted(2, '2025-01-01', 'Alice helped her sister move; her sister moved to Berlin.', { entity_slug: 'people/alice-example', attributed_to: 'user', kind: 'event' })],
+      [row(1, 'location', 'San Francisco', '2024-01-01', 'Acme is based in San Francisco.', { entity_slug: 'companies/acme' }),
+       { ...unslotted(2, '2025-01-01', 'Acme moved its headquarters to Austin.', { entity_slug: 'companies/acme', attributed_to: 'user', kind: 'event' }), allowed_dimensions: ['lead'], cross_entity: true } as UnslottedTransitionRow],
+    ];
+    for (const [slotRow, transRow] of thirdPartyCases) {
+      expect(deriveSlotEnds([slotRow], [transRow]).size).toBe(0);
+    }
+  });
 });
 
 describe('Bugs 2 & 3 (PGLite integration): cross-entity readSlotHistory, tagSlots thinking:"off", and DB slot windows', () => {
@@ -376,6 +419,21 @@ describe('Bugs 2 & 3 (PGLite integration): cross-entity readSlotHistory, tagSlot
       { id: carolLeadId, source_id: 'default', entity_slug: 'carol-example', dimension: null, value: null, value_hash: null, valid_from: new Date('2026-03-29T10:00:00Z'), valid_until: null, claim_metric: null, claim_period: null, fact: 'Carol Example became the lead on Project Alpha this week.', kind: 'event', source: 'cli:extract-conversation-facts', entity: true },
     ], null);
     expect(leadEnds.get(bobLeadId)?.toISOString().slice(0, 10)).toBe('2026-03-29');
+
+    const alphaLocId = await seedFact({ entity_slug: 'project-alpha', fact: 'Project Alpha is based in Austin.', day: '2025-01-10', dimension: 'location', value: 'Austin' });
+    const crossMoveId = await seedFact({ entity_slug: 'carol-example', fact: "Carol moved to Project Alpha's Berlin office.", day: '2026-04-01' });
+    const mixedEnds = await slotWindows(engine, scope, readScope, [
+      { id: bobLeadId, source_id: 'default', entity_slug: 'project-alpha', dimension: 'lead', value: 'Bob Example', value_hash: valueHash('Bob Example'), valid_from: new Date('2025-09-29T10:00:00Z'), valid_until: null, claim_metric: null, claim_period: null, fact: 'Bob Example took over as lead of Project Alpha.', kind: 'event', source: 'cli:extract-conversation-facts', entity: true },
+      { id: alphaLocId, source_id: 'default', entity_slug: 'project-alpha', dimension: 'location', value: 'Austin', value_hash: valueHash('Austin'), valid_from: new Date('2025-01-10T10:00:00Z'), valid_until: null, claim_metric: null, claim_period: null, fact: 'Project Alpha is based in Austin.', kind: 'fact', source: 'cli:extract-conversation-facts', entity: true },
+      { id: crossMoveId, source_id: 'default', entity_slug: 'carol-example', dimension: null, value: null, value_hash: null, valid_from: new Date('2026-04-01T10:00:00Z'), valid_until: null, claim_metric: null, claim_period: null, fact: "Carol moved to Project Alpha's Berlin office.", kind: 'event', source: 'cli:extract-conversation-facts', entity: true },
+    ], null);
+    expect(mixedEnds.has(alphaLocId)).toBe(false);
+
+    // Bound check: readUnslottedTransitionRows respects minValidFrom and limit
+    await seedFact({ entity_slug: 'alice-example', fact: 'Alice Example moved to Old City.', day: '2024-01-01' });
+    await seedFact({ entity_slug: 'alice-example', fact: 'Alice Example moved to New City.', day: '2026-05-01' });
+    const bounded = await readUnslottedTransitionRows(engine, scope, [{ source_id: 'default', entity_slug: 'alice-example' }], { minValidFrom: '2025-01-01T00:00:00Z', limit: 1 });
+    expect(bounded.map(r => r.fact)).toEqual(['Alice Example moved to New City.']);
   });
 
   test('Bug 3 (DB integration): slotWindows, query facts block, and applySlotEnds close Org B at unslotted attributed_to="other" Org C and respect private visibility', async () => {
