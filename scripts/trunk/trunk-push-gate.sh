@@ -247,6 +247,26 @@ SELF=${BASH_SOURCE[0]}
 SELF_DIR=$(cd "$(dirname "$SELF")" && pwd)
 CENSUS=$SELF_DIR/addon-job-census.ts
 ADDON_SERIAL_FILES_TEXT="${ADDON_SERIAL_FILES[*]}"
+# Reuse (Ember ruling of Dec 4, 9:12 PM PST): a passing pool run is kept under ADDON_JOB_PASS_DIR/<key>, and a later run whose
+# key matches prints that log instead of running the lanes again. The drift check always runs. The key hashes the whole tree under
+# test (every top-level entry of HEAD but the release-note files below, which no lane and no src/ file reads), this script,
+# the census script, the gap list, and the bun, rustc and host versions. It is not narrowed to test/, rust/ and src/: the lanes
+# also read the lane list in .github/workflows/rust-engine.yml, scripts/ (run-with-receipt.sh and more), skills/, VERSION and
+# other root files, so a narrower key could reuse a pass for a tree it never ran. A tree with tracked edits gets no key, so it
+# neither reuses nor records. GATE_ADDON_JOB_REUSE=0 forces a full run.
+ADDON_JOB_PASS_DIR=${GATE_ADDON_JOB_PASS_DIR:-/var/tmp/trunk/pushgate-logs/addon-job-pass}
+ADDON_JOB_KEY_SKIP='^(changelog\.d|behavior-changes\.d|deprecations\.d|llms\.txt|llms-full\.txt)$'
+addon_job_key() {   # print the reuse key of the tree in $WT, or fail (tracked edits, no git, a missing gate file)
+  local tree
+  [ -z "$(git -C "$WT" status --porcelain --untracked-files=no)" ] || return 1
+  tree=$(git -C "$WT" ls-tree HEAD | awk -F'\t' -v skip="$ADDON_JOB_KEY_SKIP" '$2 !~ skip') || return 1
+  [ -n "$tree" ] || return 1
+  {
+    printf '%s\n' "$tree"
+    sha256sum < "$SELF" && sha256sum < "$CENSUS" && sha256sum < "$SELF_DIR/addon-test-gaps.tsv" || return 1
+    bun --version && rustc --version && uname -sm || return 1
+  } | sha256sum | cut -d' ' -f1
+}
 addon_job_census() {   # fail when the addon job and the test tree disagree (the rules are in the census script header)
   [ -f "$CENSUS" ] && [ -f "$SELF_DIR/addon-test-gaps.tsv" ] || { echo "PARITY_FAIL $CENSUS or addon-test-gaps.tsv is missing: keep scripts/trunk/addon-job-census.ts and addon-test-gaps.tsv beside this script"; return 1; }
   bun "$CENSUS" check --root "$WT" --serial "$ADDON_SERIAL_FILES_TEXT" --gate "$SELF"
@@ -265,6 +285,19 @@ lane_counts() {   # <junit file or empty>: print pass, skip and fail lines in bu
 s_addon_job() {
   cd "$WT"
   addon_job_census || return 1
+  local key
+  rm -f "$G/addon-job.key"
+  if key=$(addon_job_key) && [ -n "$key" ]; then
+    if [ "${GATE_ADDON_JOB_REUSE:-1}" = 1 ] && [ -f "$ADDON_JOB_PASS_DIR/$key/addon-job.log" ]; then
+      echo "addon job pool: REUSED the passing run of key $key ($(cat "$ADDON_JOB_PASS_DIR/$key/from.txt" 2>/dev/null)); its log follows"
+      cat "$ADDON_JOB_PASS_DIR/$key/addon-job.log"
+      return 0
+    fi
+    echo "$key" > "$G/addon-job.key"
+    echo "addon job pool: key $key, full run"
+  else
+    echo "addon job pool: no reuse key (tracked edits in $WT), full run, nothing recorded"
+  fi
   link_tmp || return 1
   export GBRAIN_RUST_ENGINE_ADDON=$ADDON
   local run="$G/addon-pool" pool receipts out rc id name cmd xml t0 n=0 secs=0 snapshot=off
@@ -302,7 +335,18 @@ s_addon_job() {
     F bun scripts/require-executed-tests.ts "$receipts" "$id" || { echo "PARITY_FAIL scripts/require-executed-tests.ts $id"; return 1; }
   done < "$run/receipts.txt"
 }
+addon_job_record() {   # after a green addon-job step: keep its log under its key (once per key; written to a temp dir, then renamed)
+  local key dir
+  key=$(cat "$G/addon-job.key" 2>/dev/null) && [ -n "$key" ] || return 0
+  dir=$ADDON_JOB_PASS_DIR/$key
+  [ -e "$dir" ] && return 0
+  mkdir -p "$ADDON_JOB_PASS_DIR" && mkdir "$dir.tmp.$$" || return 0
+  cp "$G/addon-job.log" "$dir.tmp.$$/addon-job.log" && echo "sha $SHA $(date -u +%Y-%m-%dT%H:%M:%SZ)" > "$dir.tmp.$$/from.txt" &&
+    mv -T "$dir.tmp.$$" "$dir" && { echo "addon job pool: recorded pass under $dir"; return 0; }
+  rm -rf "$dir.tmp.$$"
+}
 step addon-job 1 0 s_addon_job
+addon_job_record
 
 # ---- 4 unit lane (subset, see header)
 s_unit() {
