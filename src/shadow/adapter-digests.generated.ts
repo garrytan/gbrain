@@ -467,7 +467,7 @@ export const ADAPTER_FILE_DIGESTS: ReadonlyArray<readonly [string, string]> = [
 
   ["store-members/repair-plan-scans.ts", "2d90a246b01a0f88a762ddc8d12e8dbb55fda4d5f183ab4179b4fafb1d11b6bd"],
 
-  ["store-members/retention-purge.ts", "78d050ed191f5579c2242663497e2e645ce6c3a6a7bad6432754824f512a40a5"],
+  ["store-members/retention-purge.ts", "bc350a39ca97faadec840adb67ed1b6a15bc8af0bbb31c9ea20793c3e779b15e"],
 
   ["store-members/retrieval-feedback.ts", "2c4127516f33a862c0aa496450f9544d24db064dcf87eb19ee1df766174b7b6f"],
 

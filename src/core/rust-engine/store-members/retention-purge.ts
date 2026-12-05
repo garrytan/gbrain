@@ -13,7 +13,7 @@
 import type { BrainEngine } from '../../engine.ts';
 import type { ReleasedPurgeOrigin } from '../../engine-sql/retention-purge.ts';
 import { privacyAliasSql, privateSnapshotFilterFragment } from '../../search/private-visibility.ts';
-import { storeCall, type StoreMember } from './common.ts';
+import { assertStoreSerializedTransactions, storeCall, type StoreMember } from './common.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 
@@ -69,8 +69,16 @@ export const listExpiringOriginPages: Member<'listExpiringOriginPages'> = (brain
 export const listRederiveHeldConceptIds: Member<'listRederiveHeldConceptIds'> = async (brain) =>
   ((await storeCall({ member: 'listRederiveHeldConceptIds' }, () => brain.listRederiveHeldConceptIds())) as unknown[]).map(Number);
 
-export const listExpiredPages: Member<'listExpiredPages'> = (brain, hours) =>
-  storeCall({ member: 'listExpiredPages' }, () => brain.listExpiredPages(hours));
+/**
+ * The SQL engines lock the expired tombstones FOR UPDATE (the purge-set check of purge-deleted.ts), so a page restored or
+ * deleted while a purge runs waits. The store takes no lock: it reads every page row through the caller's handle. Single
+ * user, the store writer serializes the purge; multi-user, those reads are the transaction's read set, so a page restored or
+ * deleted before the commit refuses it and the purge runs again (MULTIUSER_PROVEN).
+ */
+export const listExpiredPages: Member<'listExpiredPages'> = (brain, hours) => {
+  assertStoreSerializedTransactions(brain, 'listExpiredPages');
+  return storeCall({ member: 'listExpiredPages' }, () => brain.listExpiredPages(hours));
+};
 
 export const listExpiredPageIds: Member<'listExpiredPageIds'> = async (brain, hours) =>
   ((await storeCall({ member: 'listExpiredPageIds' }, () => brain.listExpiredPageIds(hours))) as unknown[]).map(Number);
