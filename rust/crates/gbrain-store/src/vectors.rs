@@ -3598,13 +3598,9 @@ mod tests {
         bound.rollback_transaction().unwrap();
     }
 
-    /// A vector search on a transaction's store that another thread shares never reads the state
-    /// of a sibling statement still running: it waits for the statement to end, as statements on
-    /// one Postgres connection run one at a time. So a search never pairs a page or chunk read
-    /// before that statement with one read during it (a page made owner-only, a chunk replaced or
-    /// removed under the window), and never sees writes the statement then takes back.
-    #[test]
-    fn a_search_on_a_shared_transaction_waits_for_a_running_statement() {
+    /// `near` (score 1) and 150 `far` pages (score 0.4472) on a transaction's store, which a
+    /// limit-1 search answers with `near`.
+    fn shared_transaction() -> (Store, Arc<Store>, u64) {
         let s = store();
         let near = page(&s, "default", "near", &[axis(0, 4)], json!({}));
         for i in 0..150 {
@@ -3617,32 +3613,104 @@ mod tests {
             );
         }
         let bound = Arc::new(s.begin_transaction(false).unwrap());
-        let query = q(&axis(0, 4));
-        let o = opts(json!({"limit": 1}));
-        assert_eq!(
-            names(&bound.search_vector(&query, &o).unwrap()),
-            ["near#0 1.0000"]
-        );
-        let (started, mid) = std::sync::mpsc::channel();
-        let writer = {
-            let bound = Arc::clone(&bound);
+        (s, bound, near)
+    }
+
+    fn near_first(bound: &Store) -> Vec<String> {
+        names(
+            &bound
+                .search_vector(&q(&axis(0, 4)), &opts(json!({"limit": 1})))
+                .unwrap(),
+        )
+    }
+
+    /// Runs a vector search on `bound` from another thread while a statement on this thread has
+    /// deleted `near`'s chunk, and ends the statement with `end` only once the search is waiting
+    /// for it (the `WAITING_FOR_STATEMENT` seam: the search found the statement running).
+    /// Returns the search's rows and the statement's result (`Err` when it panicked).
+    fn search_during_statement(
+        bound: &Arc<Store>,
+        near: u64,
+        end: fn() -> Result<()>,
+    ) -> (Vec<String>, std::thread::Result<Result<()>>) {
+        let (waiting_tx, waiting) = std::sync::mpsc::channel::<()>();
+        let (started_tx, started) = std::sync::mpsc::channel::<()>();
+        let reader = {
+            let bound = Arc::clone(bound);
             std::thread::spawn(move || {
-                bound.write(|w| {
-                    w.delete(&keys::chunk(near, 0))?;
-                    started.send(()).unwrap();
-                    std::thread::sleep(std::time::Duration::from_millis(800));
-                    Err::<(), _>(StoreError::new(
-                        crate::error::INVALID_STATE,
-                        "the statement fails",
-                    ))
-                })
+                started.recv().unwrap();
+                crate::transactions::WAITING_FOR_STATEMENT.with(|seam| {
+                    *seam.borrow_mut() = Some(Box::new(move || waiting_tx.send(()).unwrap()));
+                });
+                near_first(&bound)
             })
         };
-        mid.recv().unwrap();
-        let during = bound.search_vector(&query, &o).unwrap();
-        assert!(writer.join().unwrap().is_err());
-        assert_eq!(names(&during), ["near#0 1.0000"]);
+        let statement = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            bound.write(|w| {
+                w.delete(&keys::chunk(near, 0))?;
+                started_tx.send(()).unwrap();
+                // A bound, not a sleep: a search that never waits fails here rather than hangs.
+                waiting
+                    .recv_timeout(std::time::Duration::from_secs(60))
+                    .expect("the search waits for the running statement");
+                end()
+            })
+        }));
+        (reader.join().unwrap(), statement)
+    }
+
+    /// A vector search on a transaction's store that another thread shares never reads the state
+    /// of a sibling statement still running: it waits for the statement to end, as statements on
+    /// one Postgres connection run one at a time. So a search never pairs a page or chunk read
+    /// before that statement with one read during it (a page made owner-only, a chunk replaced or
+    /// removed under the window), and never sees writes the statement then takes back.
+    #[test]
+    fn a_search_on_a_shared_transaction_waits_for_a_running_statement() {
+        let (_s, bound, near) = shared_transaction();
+        assert_eq!(near_first(&bound), ["near#0 1.0000"]);
+        let (during, statement) = search_during_statement(&bound, near, || {
+            Err(StoreError::new(
+                crate::error::INVALID_STATE,
+                "the statement fails",
+            ))
+        });
+        assert!(statement.unwrap().is_err());
+        assert_eq!(during, ["near#0 1.0000"]);
         bound.rollback_transaction().unwrap();
+    }
+
+    /// A statement that panics on a shared transaction leaves nothing of itself behind: a plain
+    /// read after it, and a vector search that waited for it, see the transaction as it was before
+    /// the statement, and the vector cache keeps no index built from the statement's writes.
+    #[test]
+    fn a_statement_that_panics_leaves_no_writes_for_later_reads() {
+        let (_s, bound, near) = shared_transaction();
+        assert_eq!(near_first(&bound), ["near#0 1.0000"]);
+        let (during, statement) =
+            search_during_statement(&bound, near, || panic!("a member panics mid-statement"));
+        assert!(statement.is_err(), "the statement panicked");
+        // A plain read on the same transaction still holds the chunk the statement deleted, and
+        // the search that waited for the statement still finds it.
+        let read_after = bound.read().unwrap().get(&keys::chunk(near, 0)).unwrap();
+        assert_eq!(
+            (read_after.is_some(), during),
+            (true, vec!["near#0 1.0000".to_string()]),
+            "(a plain read after the panic sees the chunk, the waiting search's rows)"
+        );
+        // The cache holds no index built from the failed statement's writes.
+        let cached = bound.vectors.slot.lock().unwrap().clone();
+        if let Some(index) = cached {
+            let read = bound.read().unwrap();
+            let ids = index.chunk_ids(&*read).unwrap();
+            assert!(
+                ids.iter().all(Option::is_some),
+                "a cached chunk id is missing"
+            );
+        }
+        assert_eq!(near_first(&bound), ["near#0 1.0000"]);
+        // The transaction stays usable.
+        bound.set_config("after_panic", "1").unwrap();
+        bound.commit_transaction().unwrap();
     }
 
     mod differential {

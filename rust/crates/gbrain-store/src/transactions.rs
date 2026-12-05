@@ -179,6 +179,10 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 #[cfg(test)]
 thread_local! {
+    /// Test seam: runs on a reader's thread when `Store::statement_turn` finds a statement of the
+    /// transaction running on another thread, just before it waits for it.
+    pub(crate) static WAITING_FOR_STATEMENT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        std::cell::RefCell::new(None);
     /// Test seam: runs on the rolling-back thread right after the rollback releases the writer.
     static ROLLBACK_RELEASED_WRITER: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         std::cell::RefCell::new(None);
@@ -585,6 +589,16 @@ impl Store {
         let tx = self.bound.as_ref()?;
         if tx.statement_thread.load(Ordering::SeqCst) == thread_tag() {
             return None;
+        }
+        #[cfg(test)]
+        match tx.exclusive.try_lock() {
+            Ok(turn) => return Some(turn),
+            Err(std::sync::TryLockError::Poisoned(held)) => return Some(held.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                if let Some(seam) = WAITING_FOR_STATEMENT.with(|seam| seam.borrow_mut().take()) {
+                    seam();
+                }
+            }
         }
         Some(lock(&tx.exclusive))
     }
