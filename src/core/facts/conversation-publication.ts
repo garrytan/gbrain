@@ -525,13 +525,17 @@ export async function publishConversationFacts(tx: BrainEngine, sourceId: string
   const activeScope: RelinkCarryActiveScope = segments
     ? (() => {
         const moveSources = new Set(segments.moves.map(m => m.from));
+        const replaceSet = new Set(segments.replace);
         const displaced = segments.moves.map(m => sourceWindowKey(m.to)).filter(k => !moveSources.has(k));
-        const replace = [...new Set([...displaced, ...segments.replace])];
+        const movedToReplaced = segments.moves.filter(m => replaceSet.has(sourceWindowKey(m.to))).map(m => m.from);
+        const replace = [...new Set([...displaced, ...segments.replace.filter(k => !moveSources.has(k)), ...movedToReplaced])];
         let live: string[] | null = null;
         if (segments.live) {
           const liveSet = new Set(segments.live);
-          const keptMoveSources = segments.moves.filter(m => liveSet.has(sourceWindowKey(m.to))).map(m => m.from);
-          live = [...new Set([...segments.live, ...keptMoveSources])];
+          const keptMoveSources = segments.moves
+            .filter(m => liveSet.has(sourceWindowKey(m.to)) && !replaceSet.has(sourceWindowKey(m.to)))
+            .map(m => m.from);
+          live = [...new Set([...segments.live.filter(k => !moveSources.has(k)), ...keptMoveSources])];
         }
         return { kind: 'windows', replace, live };
       })()

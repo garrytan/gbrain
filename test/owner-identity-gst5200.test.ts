@@ -283,7 +283,7 @@ for (const backend of testBackends()) describe(`[${backend}] GST-5200 Defect 2: 
       'DELETE FROM access_member_sources',
       'DELETE FROM access_members',
       'DELETE FROM pages',
-      "DELETE FROM config WHERE key IN ('access.owner_member', 'facts.entity_inference')",
+      "DELETE FROM config WHERE key IN ('access.owner_member', 'facts.entity_inference', 'facts.default_visibility')",
     ]) await engine.executeRaw(sql);
   });
 
@@ -924,6 +924,126 @@ for (const backend of testBackends()) describe(`[${backend}] GST-5200 Defect 2: 
     );
     expect(w3Rows.map(r => [r.fact, r.entity_slug, !!r.context?.includes('entity relinked from mention')])).toEqual([
       ['Prefers tea', OTHER_SLUG, true],
+    ]);
+  });
+
+  test('keep-quiet private owner withdrawal never widens to world and never resurrects when facts.entity_inference is off', async () => {
+    await seedPeople();
+    await engine.setConfig('facts.default_visibility', 'world');
+    await ingestTranscript(renderTranscript({
+      owned: true,
+      member: 'alice-example',
+      messages: [
+        { role: 'user', text: 'Keep this quiet for now: I prefer dark roast coffee.', timestamp: '2026-01-02T10:00:00.000Z' },
+        { role: 'assistant', text: 'Understood.', timestamp: '2026-01-02T10:00:05.000Z' },
+      ],
+    }));
+
+    // Run 1 (inference ON): binds to owner and narrows to private via keep-quiet
+    const initial = await extract(sessionSlug, [
+      { fact: 'Prefers dark roast coffee', entity_slug: null, attributed_to: 'user' },
+    ]);
+    expect(initial).toHaveLength(1);
+    const vis1 = await engine.executeRaw<{ entity_slug: string | null; visibility: string }>(
+      `SELECT entity_slug, visibility FROM facts WHERE id = $1`, [initial[0]!.id]);
+    expect(vis1).toEqual([{ entity_slug: OWNER_SLUG, visibility: 'private' }]);
+
+    // Withdraw the private owner claim
+    const { recordFactWithdrawal } = await import('../src/core/facts/withdrawal.ts');
+    expect((await recordFactWithdrawal(engine, initial[0]!.id, 'default')).withdrawn).toBe(true);
+
+    // Run 2 (inference ON, re-extract): must stay suppressed (never widen to active world!)
+    await engine.executeRaw('DELETE FROM facts');
+    const afterOn = await extract(sessionSlug, [
+      { fact: 'Prefers dark roast coffee', entity_slug: null, attributed_to: 'user' },
+    ]);
+    expect(afterOn).toEqual([]);
+
+    // Run 3 (inference OFF, re-extract): must stay suppressed (never resurrect as active null private!)
+    await engine.executeRaw('DELETE FROM facts');
+    await engine.setConfig('facts.entity_inference', 'off');
+    const afterOff = await extract(sessionSlug, [
+      { fact: 'Prefers dark roast coffee', entity_slug: null, attributed_to: 'user' },
+    ]);
+    expect(afterOff).toEqual([]);
+  });
+
+  test('segmented move A -> B with A also in replace does not transfer moved-and-retained relink to fresh A or C', async () => {
+    await seedPeople();
+    await ingestTranscript(renderTranscript({ owned: true, member: 'alice-example' }));
+    const convSource = 'cli:extract-conversation-facts';
+    const convKey = convSource + ':' + sessionSlug;
+    const winA = { occurrence_id: 10, window_ordinal: 0, window_text_sha: 'sha-a' };
+    const winB = { occurrence_id: 11, window_ordinal: 0, window_text_sha: 'sha-b' };
+    const winC = { occurrence_id: 12, window_ordinal: 0, window_text_sha: 'sha-c' };
+    const keyA = '10:0:sha-a';
+    const keyB = '11:0:sha-b';
+    const keyC = '12:0:sha-c';
+
+    // Seed active relinked row on A
+    const { ids: aIds } = await engine.insertFacts([{
+      fact: 'Prefers espresso',
+      kind: 'fact',
+      entity_slug: OTHER_SLUG,
+      attributed_to: 'user',
+      source: convSource,
+      source_session: convKey,
+      source_markdown_slug: sessionSlug,
+      row_num: 1,
+      confidence: 0.9,
+      notability: 'high',
+      visibility: 'private',
+      context: `from ${sessionSlug} — entity relinked from mention`,
+    }], { source_id: 'default' });
+    await engine.executeRaw('UPDATE facts SET source_window = $1::text::jsonb WHERE id = $2', [JSON.stringify(winA), aIds[0]]);
+
+    // Move A -> B (retained in live, NOT in replace), while replace also names A and fresh windows A and C publish owner fallback
+    await engine.transaction(tx => publishConversationFacts(tx, 'default', sessionSlug, [
+      {
+        fact: 'Prefers espresso',
+        kind: 'fact',
+        entity_slug: OWNER_SLUG,
+        attributed_to: 'user',
+        source: convSource,
+        source_session: convKey,
+        confidence: 0.9,
+        notability: 'high',
+        visibility: 'private',
+        context: `from ${sessionSlug} — ${OWNER_FALLBACK_NOTE}`,
+      },
+      {
+        fact: 'Prefers espresso',
+        kind: 'fact',
+        entity_slug: OWNER_SLUG,
+        attributed_to: 'user',
+        source: convSource,
+        source_session: convKey,
+        confidence: 0.9,
+        notability: 'high',
+        visibility: 'private',
+        context: `from ${sessionSlug} — ${OWNER_FALLBACK_NOTE}`,
+      },
+    ], {
+      scope: 'window',
+      segments: {
+        windows: [winA, winC],
+        moves: [{ from: keyA, to: winB }],
+        replace: [keyA],
+        live: [keyA, keyB, keyC],
+      },
+    }));
+
+    const activeRows = await engine.executeRaw<{ sha: string; entity_slug: string | null }>(
+      `SELECT source_window->>'window_text_sha' AS sha, entity_slug FROM facts
+        WHERE source_id = 'default' AND source_markdown_slug = $1
+          AND fact = 'Prefers espresso' AND expired_at IS NULL
+        ORDER BY source_window->>'window_text_sha'`,
+      [sessionSlug],
+    );
+    expect(activeRows).toEqual([
+      { sha: 'sha-a', entity_slug: OWNER_SLUG },
+      { sha: 'sha-b', entity_slug: OTHER_SLUG },
+      { sha: 'sha-c', entity_slug: OWNER_SLUG },
     ]);
   });
 });

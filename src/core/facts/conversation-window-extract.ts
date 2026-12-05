@@ -171,14 +171,13 @@ export async function extractConversationWindow(run: ConversationWindowRun, page
     // facts.entity_inference is off), still honor owner-scoped withdrawal/purge tombstones so a forgotten owner claim
     // never resurrects as an active unparented row.
     const ownerFallbackCandidate = fromSelfRef || (ownerSoleHuman && isNullLikeEntity(raws[i]) && next.attributed_to === 'user');
-    if (ownerFallbackCandidate && next.entity_slug === null && (await isFactPurged(run.engine, run.sourceId, visibility, row.fact, owner.entity)
-      || await isFactWithdrawn(run.engine, run.sourceId, visibility, row.fact, owner.entity))) continue;
+    if (ownerFallbackCandidate && next.entity_slug === null && await isFactWithdrawn(run.engine, run.sourceId, null, row.fact, owner.entity)) continue;
     kept.push(i);
     guarded.push(next);
   }
   const quiet = visibility === 'world' ? keepQuietClaims(quietFrom) : [];
   const rows = await Promise.all(guarded.map(async row => keptQuiet(row.fact, quiet)
-    && !await isFactWithdrawn(run.engine, run.sourceId, null, row.fact, row.entity_slug ?? null) ? { ...row, visibility: 'private' as const } : row));
+    && !await isFactWithdrawn(run.engine, run.sourceId, 'world', row.fact, row.entity_slug ?? null) ? { ...row, visibility: 'private' as const } : row));
   // GBRA-574: slots come from a second call over facts whose person was named exactly: by identity evidence alone (an
   // exact slug, a unique basename or alias; never a prefix guess or a near name), by subject inference, which needs
   // one live page named in full, or by a name key this window kept (the full name, by construction). Never on
