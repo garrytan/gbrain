@@ -1586,6 +1586,7 @@ export const RUNNER_HELPERS: Readonly<Record<string, RunnerHelper>> = {
   'lhf-wave-2-attendance-gate.ts': { role: 'keyless scorer for the LHF wave 2 attendance paraphrase gate over base and branch N9 receipts (docs/benchmarks/2026-10-16-lhf-wave-2-attendance-preregistration.md)', part_of: 'multi-hop-paraphrase' },
   'parse-relational-questions.ts': { role: "the relation a gbrain checkout's parser chooses for each question in Query-shaped JSONL, for the attendance gate", part_of: 'multi-hop-paraphrase' },
   'decide.ts': { role: 'held-out decision kit CLI (bun run eval:decide): decision specs, dev runs of baseline vs candidate gbrain builds, paired verdicts' },
+  'e6-locomo-refresh.ts': { role: 'Row 6 LoCoMo10 200-question refresh harness (gbrain v0.60.806.0 vs whole-conversation paste, cross-family judges, blind R138 three-family panel checks; docs/benchmarks/2026-12-05-readme-refresh-v060806-preregistration.md)' },
   'eval-adapter-config.ts': { role: 'typed adapter config for matrix cells' },
   'gbrain-pin.ts': { role: 'moves the gbrain pin in package.json and bun.lock to gbrain\'s newest release tag (bump)' },
   'gbrain-under-test.ts': { role: 'pinned gbrain or a copied --gbrain overlay, with receipt identity' },

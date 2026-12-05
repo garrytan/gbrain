@@ -1,0 +1,186 @@
+{
+  "schema": "gbrain-evals/readme-refresh-v060806-locomo-r138-judge-check/v1",
+  "experiment_id": "readme-refresh-v060806-locomo",
+  "preregistration": "docs/benchmarks/2026-12-05-readme-refresh-v060806-preregistration.md",
+  "preregistration_attestation": {
+    "preregistration": "docs/benchmarks/2026-12-05-readme-refresh-v060806-preregistration.md",
+    "preregistration_commit": "97c4997ba1498998392b863e82feae855694d64a",
+    "runner_commit": "97c4997ba1498998392b863e82feae855694d64a",
+    "worktree_clean_for_preregistration": true,
+    "on_origin": true,
+    "attested_at": "2026-12-05T14:57:45.624Z"
+  },
+  "disclosure": "checked by a model panel, not people",
+  "protocol_deviation": "Seating deepseek:deepseek-v4-pro on openai:gpt-6.2-astra's blind panel (weight 1.0) deviates from the frozen registry's voter list so the panel maintains three independent non-OpenAI, non-Google provider families (anthropic, xai, deepseek) on gemini-4-neon counted rows per R138.",
+  "external_family_routes": {
+    "xai:grok-4.7": "blind Capy subagents labelling shuffled 30-item chunks (4 chunks x 30 items per judge)",
+    "deepseek:deepseek-v4-pro": "blind Capy subagents labelling shuffled 30-item chunks (4 chunks x 30 items for openai:gpt-6.2-astra check on gemini-4-neon rows, seated per R138 after excluding both OpenAI judge and Google reader families so zero Google models touch Neon rows)"
+  },
+  "judges": {
+    "gemini:gemini-4-neon": {
+      "grades": [
+        "anthropic:claude-opus-5-5",
+        "openai:gpt-6.2-sol",
+        "particle:particle-1"
+      ],
+      "schema": "e6-locomo-panel-report/v1",
+      "judge": "gemini:gemini-4-neon",
+      "panel_options": {
+        "minFamilies": 3
+      },
+      "disclosure": "checked by a model panel, not people",
+      "check": {
+        "judge": "gemini:gemini-4-neon",
+        "voters": [
+          "openai:gpt-6.2-astra",
+          "anthropic:claude-opus-5-5",
+          "xai:grok-4.7"
+        ],
+        "items": 120,
+        "counted": 120,
+        "cant_tell": 0,
+        "drop_rate": 0,
+        "no_verdict": 0,
+        "failed_votes": {
+          "openai:gpt-6.2-astra": 0,
+          "anthropic:claude-opus-5-5": 0,
+          "xai:grok-4.7": 0
+        },
+        "kappa": {
+          "n": 120,
+          "kappa": 0.8500000000000001,
+          "po": 0.925,
+          "pe": 0.5,
+          "ci95": [
+            0.7557483492823761,
+            0.9442516507176241
+          ],
+          "counts": [
+            {
+              "label": "yes",
+              "a": 57,
+              "b": 60
+            },
+            {
+              "label": "no",
+              "a": 63,
+              "b": 60
+            }
+          ],
+          "refusal": null,
+          "reason": null
+        },
+        "passes": true,
+        "failures": [],
+        "disclosure": "checked by a model panel, not people"
+      },
+      "per_arm": {
+        "gbrain-v060806": {
+          "drawn": 60,
+          "decided": 60,
+          "cant_tell": 0,
+          "agree": 55,
+          "judge_fp": 4,
+          "judge_fn": 1,
+          "agreement_rate": 0.9166666666666666,
+          "fp_rate": 0.12121212121212122,
+          "fn_rate": 0.037037037037037035
+        },
+        "whole-conversation-paste": {
+          "drawn": 60,
+          "decided": 60,
+          "cant_tell": 0,
+          "agree": 56,
+          "judge_fp": 2,
+          "judge_fn": 2,
+          "agreement_rate": 0.9333333333333333,
+          "fp_rate": 0.06666666666666667,
+          "fn_rate": 0.06666666666666667
+        }
+      }
+    },
+    "openai:gpt-6.2-astra": {
+      "grades": [
+        "gemini:gemini-4-neon"
+      ],
+      "schema": "e6-locomo-panel-report/v1",
+      "judge": "openai:gpt-6.2-astra",
+      "panel_options": {
+        "minFamilies": 3,
+        "excludeFamilies": [
+          "google"
+        ]
+      },
+      "disclosure": "checked by a model panel, not people",
+      "check": {
+        "judge": "openai:gpt-6.2-astra",
+        "voters": [
+          "anthropic:claude-opus-5-5",
+          "xai:grok-4.7",
+          "deepseek:deepseek-v4-pro"
+        ],
+        "items": 120,
+        "counted": 120,
+        "cant_tell": 0,
+        "drop_rate": 0,
+        "no_verdict": 0,
+        "failed_votes": {
+          "anthropic:claude-opus-5-5": 0,
+          "xai:grok-4.7": 0,
+          "deepseek:deepseek-v4-pro": 0
+        },
+        "kappa": {
+          "n": 120,
+          "kappa": 0.9295774647887324,
+          "po": 0.9666666666666667,
+          "pe": 0.5266666666666666,
+          "ci95": [
+            0.8617246097755122,
+            0.9974303198019525
+          ],
+          "counts": [
+            {
+              "label": "yes",
+              "a": 76,
+              "b": 72
+            },
+            {
+              "label": "no",
+              "a": 44,
+              "b": 48
+            }
+          ],
+          "refusal": null,
+          "reason": null
+        },
+        "passes": true,
+        "failures": [],
+        "disclosure": "checked by a model panel, not people"
+      },
+      "per_arm": {
+        "gbrain-v060806": {
+          "drawn": 60,
+          "decided": 60,
+          "cant_tell": 0,
+          "agree": 58,
+          "judge_fp": 0,
+          "judge_fn": 2,
+          "agreement_rate": 0.9666666666666667,
+          "fp_rate": 0,
+          "fn_rate": 0.0625
+        },
+        "whole-conversation-paste": {
+          "drawn": 60,
+          "decided": 60,
+          "cant_tell": 0,
+          "agree": 58,
+          "judge_fp": 0,
+          "judge_fn": 2,
+          "agreement_rate": 0.9666666666666667,
+          "fp_rate": 0,
+          "fn_rate": 0.045454545454545456
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,794 @@
+{
+  "schema": "gbrain-evals/readme-refresh-v060806-locomo/v1",
+  "experiment_id": "readme-refresh-v060806-locomo",
+  "measured_at": "2026-12-05",
+  "preregistration": "docs/benchmarks/2026-12-05-readme-refresh-v060806-preregistration.md",
+  "preregistration_attestation": {
+    "preregistration": "docs/benchmarks/2026-12-05-readme-refresh-v060806-preregistration.md",
+    "preregistration_commit": "97c4997ba1498998392b863e82feae855694d64a",
+    "runner_commit": "97c4997ba1498998392b863e82feae855694d64a",
+    "worktree_clean_for_preregistration": true,
+    "on_origin": true,
+    "attested_at": "2026-12-05T14:57:45.624Z"
+  },
+  "executed_runner": {
+    "path": "eval/runner/e6-locomo-refresh.ts",
+    "note": "Committed on this results branch after preregistration commit 97c4997ba1498998392b863e82feae855694d64a."
+  },
+  "judge_disclosure": "checked by a model panel, not people",
+  "gbrain_build": {
+    "version": "v0.60.806.0",
+    "channel": "stable",
+    "tag": "stable-v0.60.806.0",
+    "commit": "754180980e9f52ea57515e923d8985d6f5aa9bf4",
+    "tree": "0f12178d0ed5d2d2c94975aec77cab2751564abb",
+    "embedder": "openai:text-embedding-3-large",
+    "reranker": "voyage:rerank-3-lite",
+    "native_pack_budget_tokens": 8000,
+    "retrieval_policy": "fixed-evidence (limit=40)"
+  },
+  "benchmark": {
+    "dataset": {
+      "name": "LoCoMo (locomo10.json)",
+      "files": [
+        {
+          "path": "locomo/locomo10.json",
+          "sha256": "79fa87e90f04081343b8c8debecb80a9a6842b76a7aa537dc9fdf651ea698ff4"
+        }
+      ],
+      "revision": "3eb6f2c",
+      "license": "CC BY-NC 4.0"
+    },
+    "selection": {
+      "kind": "stratified",
+      "limit": 200,
+      "stratify": "category",
+      "seed": "q1-locomo",
+      "min": {
+        "adversarial": 40
+      }
+    },
+    "total_questions": 200,
+    "conversations": 10,
+    "by_category": {
+      "open-domain": 32,
+      "temporal": 32,
+      "multi-hop": 32,
+      "single-hop": 32,
+      "adversarial": 72
+    },
+    "paste_fit": {
+      "anthropic:claude-opus-5-5": {
+        "fits": 200,
+        "total": 200,
+        "max_tokens": 37824
+      },
+      "particle:particle-1": {
+        "fits": 200,
+        "total": 200,
+        "max_tokens": 26103
+      },
+      "openai:gpt-6.2-sol": {
+        "fits": 200,
+        "total": 200,
+        "max_tokens": 24911
+      },
+      "gemini:gemini-4-neon": {
+        "fits": 200,
+        "total": 200,
+        "max_tokens": 25716
+      }
+    },
+    "readers": [
+      "anthropic:claude-opus-5-5",
+      "particle:particle-1",
+      "openai:gpt-6.2-sol",
+      "gemini:gemini-4-neon"
+    ],
+    "judges": {
+      "anthropic:claude-opus-5-5": "gemini:gemini-4-neon",
+      "openai:gpt-6.2-sol": "gemini:gemini-4-neon",
+      "particle:particle-1": "gemini:gemini-4-neon",
+      "gemini:gemini-4-neon": "openai:gpt-6.2-astra"
+    },
+    "arms": [
+      "gbrain-v060806",
+      "whole-conversation-paste"
+    ]
+  },
+  "verdict": {
+    "settled_call": "refresh Row 6 of garrytan/gbrain README.md and docs/proof.md plainly reporting that whole-conversation-paste beats single-shot gbrain v0.60.806.0 by 15.0 to 18.0 percentage points across all four current models (pooled -15.9 pp, conversation-clustered 95% CI -21.8 to -10.5 pp, exact sign-flip p = 0.0020; checked by a model panel, not people) and costs 1.8x to 3.1x less per correct answer on Anthropic, OpenAI, and Particle due to prefix prompt caching; keep the honest recommendation to paste short window-sized chats directly and run a follow-up shootout-adapter date-repack ablation (temporal questions account for 66.7% to 76.7% of each reader's net accuracy gap with 0/2,115 packed chunks dated despite 100% temporal recall@10 because GbrainShootoutSystem.retrieve packs chunk_text alone with valid_from: null even though gbrain v0.60.806.0 returns title and effective_date on SearchResult; no repack ablation ran)",
+    "both_judges_passed_r138_panel": true,
+    "safety_filter_stops": 0,
+    "reader_errors": 0,
+    "judge_errors": 0
+  },
+  "retrieval": {
+    "questions": 200,
+    "answerable_with_gold_evidence": 126,
+    "non_adversarial_without_gold_evidence": 2,
+    "recall_all_5": 0.7778,
+    "recall_any_5": 0.9286,
+    "recall_all_10": 0.8571,
+    "recall_any_10": 0.9683,
+    "by_category": {
+      "single-hop": {
+        "n_with_gold_evidence": 32,
+        "recall_all_5": 1,
+        "recall_any_5": 1,
+        "recall_all_10": 1,
+        "recall_any_10": 1
+      },
+      "multi-hop": {
+        "n_with_gold_evidence": 32,
+        "recall_all_5": 0.5313,
+        "recall_any_5": 0.9688,
+        "recall_all_10": 0.6563,
+        "recall_any_10": 0.9688
+      },
+      "temporal": {
+        "n_with_gold_evidence": 32,
+        "recall_all_5": 0.9375,
+        "recall_any_5": 1,
+        "recall_all_10": 1,
+        "recall_any_10": 1
+      },
+      "open-domain": {
+        "n_with_gold_evidence": 30,
+        "recall_all_5": 0.6333,
+        "recall_any_5": 0.7333,
+        "recall_all_10": 0.7667,
+        "recall_any_10": 0.9
+      }
+    },
+    "avg_packed_tokens": 7960.1,
+    "retrieve_cost_per_question_usd": 0.000374,
+    "fidelity": {
+      "embedding_deferred_pages": 0,
+      "rerank_missing_queries": 0,
+      "reranked_queries": 200
+    },
+    "native_chunks_with_session_date": {
+      "dated": 0,
+      "total": 2115,
+      "prompts_with_any_date": 0,
+      "prompts_total": 200
+    }
+  },
+  "pooled_4_readers": {
+    "n_pairs": 800,
+    "n_clusters": 10,
+    "paste_acc": 0.8675,
+    "gbrain_acc": 0.70875,
+    "delta": -0.15875,
+    "ci95": [
+      -0.21787709497206703,
+      -0.10454545454545454
+    ],
+    "p_two_sided_sign_flip": 0.001953125
+  },
+  "pooled_3_frontier_readers": {
+    "n_pairs": 600,
+    "gbrain_correct": 441,
+    "gbrain_accuracy": 0.735,
+    "paste_correct": 532,
+    "paste_accuracy": 0.8867,
+    "delta_pp": -15.17
+  },
+  "particle_minus_opus": {
+    "gbrain-v060806": {
+      "n": 200,
+      "n_clusters": 10,
+      "overall_delta_pp": -15,
+      "cluster_mean_delta_pp": -14.18,
+      "cluster_student_t_ci95_pp": [
+        -19.69,
+        -8.68
+      ]
+    },
+    "whole-conversation-paste": {
+      "n": 200,
+      "n_clusters": 10,
+      "overall_delta_pp": -12,
+      "cluster_mean_delta_pp": -10.82,
+      "cluster_student_t_ci95_pp": [
+        -16.05,
+        -5.59
+      ]
+    }
+  },
+  "per_reader": {
+    "anthropic:claude-opus-5-5": {
+      "judge": "gemini:gemini-4-neon",
+      "judge_disclosure": "checked by a model panel, not people",
+      "arms": {
+        "gbrain-v060806": {
+          "n": 200,
+          "scored": 200,
+          "correct": 156,
+          "accuracy": 0.78,
+          "safety_stops": 0,
+          "reader_errors": 0,
+          "judge_errors": 0,
+          "cost_per_question_reader_usd": 0.04498,
+          "cost_per_correct_reader_usd": 0.05767,
+          "cost_per_correct_e2e_usd": 0.05815,
+          "usage_averages": {
+            "avg_input_tokens": 8287,
+            "avg_cache_write_tokens": 0,
+            "avg_cache_read_tokens": 0,
+            "avg_output_tokens": 592,
+            "cache_read_share": 0,
+            "avg_latency_ms": 6412,
+            "length_truncations": 0,
+            "empty_answers": 0
+          },
+          "adversarial": {
+            "n": 72,
+            "correct": 68,
+            "accuracy": 0.9444444444444444,
+            "qa_trap_count": 37,
+            "qa_trap_rate": 0.5138888888888888
+          },
+          "by_category": {
+            "open-domain": {
+              "n": 32,
+              "correct": 25,
+              "accuracy": 0.78125
+            },
+            "temporal": {
+              "n": 32,
+              "correct": 9,
+              "accuracy": 0.28125
+            },
+            "multi-hop": {
+              "n": 32,
+              "correct": 23,
+              "accuracy": 0.71875
+            },
+            "single-hop": {
+              "n": 32,
+              "correct": 31,
+              "accuracy": 0.96875
+            },
+            "adversarial": {
+              "n": 72,
+              "correct": 68,
+              "accuracy": 0.9444444444444444
+            }
+          }
+        },
+        "whole-conversation-paste": {
+          "n": 200,
+          "scored": 200,
+          "correct": 186,
+          "accuracy": 0.93,
+          "safety_stops": 0,
+          "reader_errors": 0,
+          "judge_errors": 0,
+          "cost_per_question_reader_usd": 0.02618,
+          "cost_per_correct_reader_usd": 0.02815,
+          "cost_per_correct_e2e_usd": 0.02815,
+          "usage_averages": {
+            "avg_input_tokens": 56,
+            "avg_cache_write_tokens": 1665,
+            "avg_cache_read_tokens": 32348,
+            "avg_output_tokens": 558,
+            "cache_read_share": 0.9495,
+            "avg_latency_ms": 6143,
+            "length_truncations": 1,
+            "empty_answers": 0
+          },
+          "adversarial": {
+            "n": 72,
+            "correct": 67,
+            "accuracy": 0.9305555555555556,
+            "qa_trap_count": 39,
+            "qa_trap_rate": 0.5416666666666666
+          },
+          "by_category": {
+            "open-domain": {
+              "n": 32,
+              "correct": 27,
+              "accuracy": 0.84375
+            },
+            "temporal": {
+              "n": 32,
+              "correct": 31,
+              "accuracy": 0.96875
+            },
+            "multi-hop": {
+              "n": 32,
+              "correct": 29,
+              "accuracy": 0.90625
+            },
+            "single-hop": {
+              "n": 32,
+              "correct": 32,
+              "accuracy": 1
+            },
+            "adversarial": {
+              "n": 72,
+              "correct": 67,
+              "accuracy": 0.9305555555555556
+            }
+          }
+        }
+      },
+      "paired_gbrain_minus_paste": {
+        "n_pairs": 200,
+        "n_clusters": 10,
+        "paste_acc": 0.93,
+        "gbrain_acc": 0.78,
+        "delta": -0.15,
+        "ci95": [
+          -0.21621621621621623,
+          -0.0855614973262032
+        ],
+        "p_two_sided_sign_flip": 0.00390625,
+        "p_method": "exact-sign-flip",
+        "gbrain_only": 3,
+        "paste_only": 33,
+        "mcnemar_exact_p": 2.272136043757204e-7
+      },
+      "non_temporal_168_diagnostic": {
+        "n": 168,
+        "gbrain_correct": 147,
+        "gbrain_accuracy": 0.875,
+        "paste_correct": 155,
+        "paste_accuracy": 0.9226,
+        "delta_pp": -4.76
+      },
+      "conversation_win_loss_tie": {
+        "gbrain_wins": 0,
+        "paste_wins": 9,
+        "ties": 1
+      }
+    },
+    "particle:particle-1": {
+      "judge": "gemini:gemini-4-neon",
+      "judge_disclosure": "checked by a model panel, not people",
+      "arms": {
+        "gbrain-v060806": {
+          "n": 200,
+          "scored": 200,
+          "correct": 126,
+          "accuracy": 0.63,
+          "safety_stops": 0,
+          "reader_errors": 0,
+          "judge_errors": 0,
+          "cost_per_question_reader_usd": 0.00251,
+          "cost_per_correct_reader_usd": 0.00399,
+          "cost_per_correct_e2e_usd": 0.00458,
+          "usage_averages": {
+            "avg_input_tokens": 5379,
+            "avg_cache_write_tokens": 0,
+            "avg_cache_read_tokens": 242,
+            "avg_output_tokens": 1160,
+            "cache_read_share": 0.043,
+            "avg_latency_ms": 5095,
+            "length_truncations": 1,
+            "empty_answers": 1
+          },
+          "adversarial": {
+            "n": 72,
+            "correct": 54,
+            "accuracy": 0.75,
+            "qa_trap_count": 35,
+            "qa_trap_rate": 0.4861111111111111
+          },
+          "by_category": {
+            "open-domain": {
+              "n": 32,
+              "correct": 20,
+              "accuracy": 0.625
+            },
+            "temporal": {
+              "n": 32,
+              "correct": 5,
+              "accuracy": 0.15625
+            },
+            "multi-hop": {
+              "n": 32,
+              "correct": 17,
+              "accuracy": 0.53125
+            },
+            "single-hop": {
+              "n": 32,
+              "correct": 30,
+              "accuracy": 0.9375
+            },
+            "adversarial": {
+              "n": 72,
+              "correct": 54,
+              "accuracy": 0.75
+            }
+          }
+        },
+        "whole-conversation-paste": {
+          "n": 200,
+          "scored": 200,
+          "correct": 162,
+          "accuracy": 0.81,
+          "safety_stops": 0,
+          "reader_errors": 0,
+          "judge_errors": 0,
+          "cost_per_question_reader_usd": 0.00182,
+          "cost_per_correct_reader_usd": 0.00224,
+          "cost_per_correct_e2e_usd": 0.00224,
+          "usage_averages": {
+            "avg_input_tokens": 1356,
+            "avg_cache_write_tokens": 0,
+            "avg_cache_read_tokens": 21167,
+            "avg_output_tokens": 843,
+            "cache_read_share": 0.9398,
+            "avg_latency_ms": 3259,
+            "length_truncations": 0,
+            "empty_answers": 0
+          },
+          "adversarial": {
+            "n": 72,
+            "correct": 56,
+            "accuracy": 0.7777777777777778,
+            "qa_trap_count": 40,
+            "qa_trap_rate": 0.5555555555555556
+          },
+          "by_category": {
+            "open-domain": {
+              "n": 32,
+              "correct": 23,
+              "accuracy": 0.71875
+            },
+            "temporal": {
+              "n": 32,
+              "correct": 29,
+              "accuracy": 0.90625
+            },
+            "multi-hop": {
+              "n": 32,
+              "correct": 24,
+              "accuracy": 0.75
+            },
+            "single-hop": {
+              "n": 32,
+              "correct": 30,
+              "accuracy": 0.9375
+            },
+            "adversarial": {
+              "n": 72,
+              "correct": 56,
+              "accuracy": 0.7777777777777778
+            }
+          }
+        }
+      },
+      "paired_gbrain_minus_paste": {
+        "n_pairs": 200,
+        "n_clusters": 10,
+        "paste_acc": 0.81,
+        "gbrain_acc": 0.63,
+        "delta": -0.18,
+        "ci95": [
+          -0.2375,
+          -0.12060301507537688
+        ],
+        "p_two_sided_sign_flip": 0.001953125,
+        "p_method": "exact-sign-flip",
+        "gbrain_only": 8,
+        "paste_only": 44,
+        "mcnemar_exact_p": 4.039321739313127e-7
+      },
+      "non_temporal_168_diagnostic": {
+        "n": 168,
+        "gbrain_correct": 121,
+        "gbrain_accuracy": 0.7202,
+        "paste_correct": 133,
+        "paste_accuracy": 0.7917,
+        "delta_pp": -7.14
+      },
+      "conversation_win_loss_tie": {
+        "gbrain_wins": 0,
+        "paste_wins": 10,
+        "ties": 0
+      }
+    },
+    "openai:gpt-6.2-sol": {
+      "judge": "gemini:gemini-4-neon",
+      "judge_disclosure": "checked by a model panel, not people",
+      "arms": {
+        "gbrain-v060806": {
+          "n": 200,
+          "scored": 200,
+          "correct": 133,
+          "accuracy": 0.665,
+          "safety_stops": 0,
+          "reader_errors": 0,
+          "judge_errors": 0,
+          "cost_per_question_reader_usd": 0.01357,
+          "cost_per_correct_reader_usd": 0.0204,
+          "cost_per_correct_e2e_usd": 0.02096,
+          "usage_averages": {
+            "avg_input_tokens": 3,
+            "avg_cache_write_tokens": 5088,
+            "avg_cache_read_tokens": 267,
+            "avg_output_tokens": 81,
+            "cache_read_share": 0.0499,
+            "avg_latency_ms": 2145,
+            "length_truncations": 0,
+            "empty_answers": 0
+          },
+          "adversarial": {
+            "n": 72,
+            "correct": 62,
+            "accuracy": 0.8611111111111112,
+            "qa_trap_count": 28,
+            "qa_trap_rate": 0.3888888888888889
+          },
+          "by_category": {
+            "open-domain": {
+              "n": 32,
+              "correct": 16,
+              "accuracy": 0.5
+            },
+            "temporal": {
+              "n": 32,
+              "correct": 7,
+              "accuracy": 0.21875
+            },
+            "multi-hop": {
+              "n": 32,
+              "correct": 17,
+              "accuracy": 0.53125
+            },
+            "single-hop": {
+              "n": 32,
+              "correct": 31,
+              "accuracy": 0.96875
+            },
+            "adversarial": {
+              "n": 72,
+              "correct": 62,
+              "accuracy": 0.8611111111111112
+            }
+          }
+        },
+        "whole-conversation-paste": {
+          "n": 200,
+          "scored": 200,
+          "correct": 164,
+          "accuracy": 0.82,
+          "safety_stops": 0,
+          "reader_errors": 0,
+          "judge_errors": 0,
+          "cost_per_question_reader_usd": 0.00533,
+          "cost_per_correct_reader_usd": 0.0065,
+          "cost_per_correct_e2e_usd": 0.0065,
+          "usage_averages": {
+            "avg_input_tokens": 40,
+            "avg_cache_write_tokens": 952,
+            "avg_cache_read_tokens": 20743,
+            "avg_output_tokens": 80,
+            "cache_read_share": 0.9544,
+            "avg_latency_ms": 2103,
+            "length_truncations": 0,
+            "empty_answers": 0
+          },
+          "adversarial": {
+            "n": 72,
+            "correct": 63,
+            "accuracy": 0.875,
+            "qa_trap_count": 31,
+            "qa_trap_rate": 0.4305555555555556
+          },
+          "by_category": {
+            "open-domain": {
+              "n": 32,
+              "correct": 20,
+              "accuracy": 0.625
+            },
+            "temporal": {
+              "n": 32,
+              "correct": 30,
+              "accuracy": 0.9375
+            },
+            "multi-hop": {
+              "n": 32,
+              "correct": 21,
+              "accuracy": 0.65625
+            },
+            "single-hop": {
+              "n": 32,
+              "correct": 30,
+              "accuracy": 0.9375
+            },
+            "adversarial": {
+              "n": 72,
+              "correct": 63,
+              "accuracy": 0.875
+            }
+          }
+        }
+      },
+      "paired_gbrain_minus_paste": {
+        "n_pairs": 200,
+        "n_clusters": 10,
+        "paste_acc": 0.82,
+        "gbrain_acc": 0.665,
+        "delta": -0.155,
+        "ci95": [
+          -0.22404371584699453,
+          -0.09042553191489362
+        ],
+        "p_two_sided_sign_flip": 0.00390625,
+        "p_method": "exact-sign-flip",
+        "gbrain_only": 3,
+        "paste_only": 34,
+        "mcnemar_exact_p": 1.2331292964518076e-7
+      },
+      "non_temporal_168_diagnostic": {
+        "n": 168,
+        "gbrain_correct": 126,
+        "gbrain_accuracy": 0.75,
+        "paste_correct": 134,
+        "paste_accuracy": 0.7976,
+        "delta_pp": -4.76
+      },
+      "conversation_win_loss_tie": {
+        "gbrain_wins": 0,
+        "paste_wins": 9,
+        "ties": 1
+      }
+    },
+    "gemini:gemini-4-neon": {
+      "judge": "openai:gpt-6.2-astra",
+      "judge_disclosure": "checked by a model panel, not people",
+      "arms": {
+        "gbrain-v060806": {
+          "n": 200,
+          "scored": 200,
+          "correct": 152,
+          "accuracy": 0.76,
+          "safety_stops": 0,
+          "reader_errors": 0,
+          "judge_errors": 0,
+          "cost_per_question_reader_usd": 0.03778,
+          "cost_per_correct_reader_usd": 0.04971,
+          "cost_per_correct_e2e_usd": 0.05021,
+          "usage_averages": {
+            "avg_input_tokens": 5648,
+            "avg_cache_write_tokens": 0,
+            "avg_cache_read_tokens": 188,
+            "avg_output_tokens": 1387,
+            "cache_read_share": 0.0322,
+            "avg_latency_ms": 14741,
+            "length_truncations": 0,
+            "empty_answers": 0
+          },
+          "adversarial": {
+            "n": 72,
+            "correct": 68,
+            "accuracy": 0.9444444444444444,
+            "qa_trap_count": 39,
+            "qa_trap_rate": 0.5416666666666666
+          },
+          "by_category": {
+            "open-domain": {
+              "n": 32,
+              "correct": 23,
+              "accuracy": 0.71875
+            },
+            "temporal": {
+              "n": 32,
+              "correct": 7,
+              "accuracy": 0.21875
+            },
+            "multi-hop": {
+              "n": 32,
+              "correct": 22,
+              "accuracy": 0.6875
+            },
+            "single-hop": {
+              "n": 32,
+              "correct": 32,
+              "accuracy": 1
+            },
+            "adversarial": {
+              "n": 72,
+              "correct": 68,
+              "accuracy": 0.9444444444444444
+            }
+          }
+        },
+        "whole-conversation-paste": {
+          "n": 200,
+          "scored": 200,
+          "correct": 182,
+          "accuracy": 0.91,
+          "safety_stops": 0,
+          "reader_errors": 0,
+          "judge_errors": 0,
+          "cost_per_question_reader_usd": 0.06,
+          "cost_per_correct_reader_usd": 0.06593,
+          "cost_per_correct_e2e_usd": 0.06593,
+          "usage_averages": {
+            "avg_input_tokens": 12837,
+            "avg_cache_write_tokens": 0,
+            "avg_cache_read_tokens": 10072,
+            "avg_output_tokens": 1332,
+            "cache_read_share": 0.4396,
+            "avg_latency_ms": 14907,
+            "length_truncations": 0,
+            "empty_answers": 0
+          },
+          "adversarial": {
+            "n": 72,
+            "correct": 68,
+            "accuracy": 0.9444444444444444,
+            "qa_trap_count": 39,
+            "qa_trap_rate": 0.5416666666666666
+          },
+          "by_category": {
+            "open-domain": {
+              "n": 32,
+              "correct": 25,
+              "accuracy": 0.78125
+            },
+            "temporal": {
+              "n": 32,
+              "correct": 30,
+              "accuracy": 0.9375
+            },
+            "multi-hop": {
+              "n": 32,
+              "correct": 27,
+              "accuracy": 0.84375
+            },
+            "single-hop": {
+              "n": 32,
+              "correct": 32,
+              "accuracy": 1
+            },
+            "adversarial": {
+              "n": 72,
+              "correct": 68,
+              "accuracy": 0.9444444444444444
+            }
+          }
+        }
+      },
+      "paired_gbrain_minus_paste": {
+        "n_pairs": 200,
+        "n_clusters": 10,
+        "paste_acc": 0.91,
+        "gbrain_acc": 0.76,
+        "delta": -0.15,
+        "ci95": [
+          -0.21367521367521367,
+          -0.09523809523809523
+        ],
+        "p_two_sided_sign_flip": 0.00390625,
+        "p_method": "exact-sign-flip",
+        "gbrain_only": 3,
+        "paste_only": 33,
+        "mcnemar_exact_p": 2.272136043757204e-7
+      },
+      "non_temporal_168_diagnostic": {
+        "n": 168,
+        "gbrain_correct": 145,
+        "gbrain_accuracy": 0.8631,
+        "paste_correct": 152,
+        "paste_accuracy": 0.9048,
+        "delta_pp": -4.17
+      },
+      "conversation_win_loss_tie": {
+        "gbrain_wins": 0,
+        "paste_wins": 9,
+        "ties": 1
+      }
+    }
+  },
+  "records": {
+    "judgments": "docs/benchmarks/2026-12-05-readme-refresh-v060806-locomo/records/judgments.jsonl",
+    "retrievals": "docs/benchmarks/2026-12-05-readme-refresh-v060806-locomo/records/retrievals.jsonl"
+  }
+}

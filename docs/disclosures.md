@@ -84,8 +84,19 @@ first.
 - The [bitter-lesson memory results](benchmarks/2026-12-02-bitter-lesson-memory.md) carry the Particle, gbrain and
   OpenAI lines in their closing Disclosures section, and their docs index row carries all three, because they report
   gbrain, `particle-1` and OpenAI model results. README's bullet relies on README's closing Disclosures section.
+- The [December 5 role-scoped permissions results (Row 3)](benchmarks/2026-12-05-readme-refresh-v060806-permissions.md)
+  and [December 5 LoCoMo10 window-sized chats results (Row 6)](benchmarks/2026-12-05-readme-refresh-v060806-locomo.md)
+  carry the gbrain, Particle and OpenAI lines in their closing Disclosures sections, and their [docs index](README.md)
+  rows carry all three, because both report gbrain, `particle-1` and `gpt-6.2-sol` results.
 
 ## Changelog
+
+### 2026-12-05: Stable v0.60.806.0 permissions (Row 3) and LoCoMo10 (Row 6) results
+
+"In this repository" lists the [December 5 role-scoped permissions results](benchmarks/2026-12-05-readme-refresh-v060806-permissions.md),
+the [December 5 LoCoMo10 window-sized chats results](benchmarks/2026-12-05-readme-refresh-v060806-locomo.md), and their
+docs index rows, which carry the gbrain, Particle and OpenAI lines because both report gbrain, `particle-1` and
+`gpt-6.2-sol` results.
 
 ### 2026-12-05: Bitter-lesson memory results
 

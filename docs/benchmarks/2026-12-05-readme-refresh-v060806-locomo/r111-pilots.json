@@ -1,0 +1,98 @@
+{
+  "schema": "gbrain-evals/readme-refresh-v060806-locomo-pilots/v1",
+  "experiment_id": "readme-refresh-v060806-locomo",
+  "preregistration": "docs/benchmarks/2026-12-05-readme-refresh-v060806-preregistration.md",
+  "preregistration_attestation": {
+    "preregistration": "docs/benchmarks/2026-12-05-readme-refresh-v060806-preregistration.md",
+    "preregistration_commit": "97c4997ba1498998392b863e82feae855694d64a",
+    "runner_commit": "97c4997ba1498998392b863e82feae855694d64a",
+    "worktree_clean_for_preregistration": true,
+    "on_origin": true,
+    "attested_at": "2026-12-05T14:57:45.624Z"
+  },
+  "gbrain_build": {
+    "version": "v0.60.806.0",
+    "channel": "stable",
+    "tag": "stable-v0.60.806.0",
+    "commit": "754180980e9f52ea57515e923d8985d6f5aa9bf4",
+    "tree": "0f12178d0ed5d2d2c94975aec77cab2751564abb",
+    "embedder": "openai:text-embedding-3-large",
+    "reranker": "voyage:rerank-3-lite",
+    "native_pack_budget_tokens": 8000,
+    "retrieval_policy": "fixed-evidence (limit=40)"
+  },
+  "pilot_questions": 10,
+  "pilot_conversation": "conv-42",
+  "retrieve_pilot": {
+    "questions": 10,
+    "answerable": 8,
+    "recall_all_5": 0.625,
+    "recall_any_5": 0.875,
+    "recall_all_10": 0.75,
+    "recall_any_10": 1,
+    "fidelity": {
+      "embedding_deferred_pages": 0,
+      "rerank_missing_queries": 0,
+      "reranked_queries": 10
+    },
+    "passes": true
+  },
+  "reader_and_judge_pilots": {
+    "particle:particle-1": {
+      "judge": "gemini:gemini-4-neon",
+      "gbrain-v060806": {
+        "n": 10,
+        "scored": 10,
+        "correct": 6
+      },
+      "whole-conversation-paste": {
+        "n": 10,
+        "scored": 10,
+        "correct": 6
+      },
+      "passes": true
+    },
+    "anthropic:claude-opus-5-5": {
+      "judge": "gemini:gemini-4-neon",
+      "gbrain-v060806": {
+        "n": 10,
+        "scored": 10,
+        "correct": 8
+      },
+      "whole-conversation-paste": {
+        "n": 10,
+        "scored": 10,
+        "correct": 8
+      },
+      "passes": true
+    },
+    "openai:gpt-6.2-sol": {
+      "judge": "gemini:gemini-4-neon",
+      "gbrain-v060806": {
+        "n": 10,
+        "scored": 10,
+        "correct": 6
+      },
+      "whole-conversation-paste": {
+        "answers_scored_after_withoutDefaultN_fix": 10,
+        "answers_total": 10,
+        "note": "Initial pilot hit OpenAI HTTP 400 (n: 1 unsupported on gpt-6.2-sol via answerFullContext); fixed with withoutDefaultN() before counted runs, verified 10/10 pilot answers clean and 200/200 counted answers + 200/200 counted judgments clean."
+      },
+      "passes": true
+    },
+    "gemini:gemini-4-neon": {
+      "judge": "openai:gpt-6.2-astra",
+      "gbrain-v060806": {
+        "n": 10,
+        "scored": 10,
+        "correct": 7
+      },
+      "whole-conversation-paste": {
+        "n": 10,
+        "scored": 10,
+        "correct": 8
+      },
+      "passes": true
+    }
+  }
+}
