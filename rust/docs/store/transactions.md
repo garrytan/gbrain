@@ -175,8 +175,8 @@ leaves a transaction after an error ("current transaction is aborted", SQLSTATE 
 While a statement merges into the base, the transaction counts as rollback-only, so a merge that
 stops part way (a store error or a panic) leaves it marked; the mark is cleared when the merge ends.
 From then on every read, write, savepoint and commit on the transaction is refused with
-`invalid_state`, and so is a `readTransactionSettings` or `applyTransactionSettings` call that names a trust
-setting and reaches the write trust members (they check first; a batch with an invalid planner value fails TypeScript validation before that); only `rollbackTransaction` (or dropping the handle) ends it, and the rollback
+`invalid_state`, and so is every `readTransactionSettings` or `applyTransactionSettings` call, an invalid planner
+value or a name this engine does not keep included (item 12 above); only `rollbackTransaction` (or dropping the handle) ends it, and the rollback
 keeps nothing the transaction wrote. A panic changes only memory while it unwinds: the running
 statement's layer is dropped and the transaction is marked, with no store call. The id counters
 the statement raised stay in memory, and the rollback writes them forward, so no id is reused.
