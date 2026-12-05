@@ -366,13 +366,17 @@ describe('engine parity: search', () => {
       const row = (slug: string) => `${slug}#0 1`;
       const wide = await rank({ limit: 50 });
       expect(wide).toEqual(['notes/tie-a', 'notes/tie-b', ...tieC].map(row));
+      // Every arm answers a limit-1 search with one tied chunk at score 1.
+      const one = await rank({ limit: 1 });
+      expect(one).toHaveLength(1);
+      expect(one[0]).toMatch(/^notes\/tie-[a-c][-\d]*#\d+ 1$/);
       // The window cut inside the run: a limit-1 window (100) holds only tie-b; a limit-2 window
       // holds only tie-b too, so it widens to every chunk and tie-a's lower page id ranks first;
       // offset 1 widens past tie-c-00. These need an exact window. Postgres serves this query from
-      // its HNSW index, which returns an arbitrary subset of a tie that long, so its arm answers
-      // only `wide` above, whose window holds every chunk.
+      // its HNSW index (or a fallback that cuts on distance alone), which returns an arbitrary
+      // subset of a tie that long, so its arm checks only the shape of `one` and the `wide` rows.
       if (backend !== 'postgres') {
-        expect(await rank({ limit: 1 })).toEqual([row('notes/tie-b')]);
+        expect(one).toEqual([row('notes/tie-b')]);
         expect(await rank({ limit: 2 })).toEqual([row('notes/tie-a'), row('notes/tie-b')]);
         expect(await rank({ limit: 3, offset: 1 })).toEqual(
           [row('notes/tie-b'), row('notes/tie-c-00'), row('notes/tie-c-01')],
