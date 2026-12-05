@@ -3,7 +3,8 @@
  * from the BrainEngine types (test/rust-served-trust-floor-inventory.test.ts pins served/remote-trust-floor.ts
  * TRUST_FLOOR_PATHS to it). A floor is any parameter or property whose type is a trust tier (trust/tier.ts TrustTier,
  * optionally undefined, or any union of tier literals and nothing else). Every overload is read, a type parameter is read as its
- * constraint, and nesting too deep or a tier index signature fails the scan rather than being skipped. A path is `<argument index>` then each property name down to the floor, joined by `.`; a part
+ * constraint, a mapped type's properties, array elements (`[]`) and index signature values (`[*]`) are walked, and
+ * nesting too deep fails the scan rather than being skipped. A path is `<argument index>` then each property name down to the floor, joined by `.`; a part
  * that may be left out (an optional parameter or property) ends in `?`, and the floor itself carries no mark.
  */
 import ts from 'typescript';
@@ -35,7 +36,7 @@ export function trustFloorInventory(root: string, members: Iterable<string>): Re
   const optional = (sym: ts.Symbol, decl: ts.Declaration | undefined, t: ts.Type): boolean =>
     (sym.flags & ts.SymbolFlags.Optional) !== 0 || (!!decl && ts.isParameter(decl) && (!!decl.questionToken || !!decl.initializer))
     || (t.isUnion() && t.types.some(p => p.flags & (ts.TypeFlags.Undefined | ts.TypeFlags.Null)));
-  const SKIP = /^(Array|ReadonlyArray|Date|Promise|Map|Set|ReadonlyMap|ReadonlySet|Function|Uint8Array|Buffer)$/;
+  const SKIP = /^(Date|Promise|Map|Set|ReadonlyMap|ReadonlySet|Function|Uint8Array|Buffer)$/;
   /** A type parameter read as its constraint, so `T extends { minTrust?: TrustTier }` is walked. */
   const resolved = (t: ts.Type): ts.Type => (t.flags & ts.TypeFlags.TypeParameter ? checker.getBaseConstraintOfType(t) ?? t : t);
   const walk = (raw: ts.Type, prefix: string, depth: number, seen: Set<ts.Type>, out: string[]) => {
@@ -47,13 +48,23 @@ export function trustFloorInventory(root: string, members: Iterable<string>): Re
       if (!(part.flags & ts.TypeFlags.Object)) continue;
       const sym = part.getSymbol();
       if (sym && SKIP.test(sym.name)) continue;
-      // A string index signature can carry a floor under any key: refuse to guess one.
-      const index = checker.getIndexTypeOfType(part, ts.IndexKind.String);
-      if (index && isTier(resolved(index))) throw new Error(`trust floor scan: ${prefix} has a trust tier index signature`);
+      // An array's elements are walked as `<path>[]`, an index signature's values as `<path>[*]`: the server raises
+      // neither, so a floor found there must be classified as not filtered (or the read changed).
+      if (checker.isArrayType(part) || checker.isTupleType(part)) {
+        for (const el of checker.getTypeArguments(part as ts.TypeReference)) {
+          if (isTier(resolved(el))) out.push(`${prefix}[]`); else walk(checker.getNonNullableType(el), `${prefix}[]`, depth + 1, next, out);
+        }
+        continue;
+      }
+      for (const kind of [ts.IndexKind.String, ts.IndexKind.Number]) {
+        const index = checker.getIndexTypeOfType(part, kind);
+        if (!index) continue;
+        if (isTier(resolved(index))) out.push(`${prefix}[*]`); else walk(checker.getNonNullableType(index), `${prefix}[*]`, depth + 1, next, out);
+      }
       for (const p of checker.getPropertiesOfType(part)) {
+        // A mapped type's property (Record<'minTrust', TrustTier>) has no declaration: its type is read from the symbol.
         const decl = p.valueDeclaration ?? p.declarations?.[0];
-        if (!decl) continue;
-        const pt = resolved(checker.getTypeOfSymbolAtLocation(p, decl));
+        const pt = resolved(decl ? checker.getTypeOfSymbolAtLocation(p, decl) : checker.getTypeOfSymbol(p));
         if (isTier(pt)) { out.push(`${prefix}.${p.name}`); continue; }
         walk(checker.getNonNullableType(pt), `${prefix}.${p.name}${optional(p, decl, pt) ? '?' : ''}`, depth + 1, next, out);
       }

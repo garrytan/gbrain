@@ -92,10 +92,9 @@ const names = (o: Outcome) => (o.code !== 'ok' ? o.code : (o.value as Array<{ id
 const entities = (o: Outcome) => (o.code !== 'ok' ? o.code : (o.value as Array<{ entity_slug: string }>).map(r => r.entity_slug).sort());
 const pageName = (pid: unknown) => Object.keys(pageId).find(k => pageId[k] === Number(pid)) ?? `unknown:${String(pid)}`;
 const takeName = (tid: unknown) => Object.keys(takeId).find(k => takeId[k] === Number(tid)) ?? `unknown:${String(tid)}`;
-/** The tiered pages a page read answered (other pages left out), by name. */
+/** Every page a page read answered, by name (a page outside the fixture names itself `unknown:<id>`, so it fails). */
 const pages = (o: Outcome) => (o.code !== 'ok' ? o.code
-  : (Array.isArray(o.value) ? o.value : [o.value]).filter(Boolean).map(r => pageName((r as { page_id?: unknown; id?: unknown }).page_id ?? (r as { id: unknown }).id))
-    .filter(n => !n.startsWith('unknown:')).sort());
+  : (Array.isArray(o.value) ? o.value : [o.value]).filter(Boolean).map(r => pageName((r as { page_id?: unknown; id?: unknown }).page_id ?? (r as { id: unknown }).id)).sort());
 const takes = (o: Outcome) => (o.code !== 'ok' ? o.code : (o.value as Array<{ id?: unknown; take_id?: unknown }>).map(r => takeName(r.take_id ?? r.id)).sort());
 /** A raw v3 peer that says hello with `token` and sends frames as given (a frame claim the client chose included). */
 async function rawPeer(token: string) {

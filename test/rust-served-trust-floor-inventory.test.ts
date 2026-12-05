@@ -10,7 +10,8 @@
  *    a read with no memory text names what it returns and takes no floor; every floor on the table is a floor field
  *    (`minTrust` or `floor`), never some other trust tier field the server would raise;
  *    the scan itself finds a floor in a parameter, an options object, a nested scope, an intersection, a type
- *    parameter's constraint, a narrower tier union and any overload, marks the parts a caller may leave out, and skips
+ *    parameter's constraint, a narrower tier union, any overload, an array element, an index signature value and a
+ *    mapped type's property, marks the parts a caller may leave out, and skips
  *    a string field that is not a trust tier.
  * 2. Fails on: a remote read that takes a client-chosen floor and is missing from the table (it would run under the
  *    client's floor), a stale or wrong path, a read in two classes or none, a read the engine cannot filter that runs
@@ -81,7 +82,7 @@ describe('the served trust floor table', () => {
     expect([...leaves].sort()).toEqual(['floor', 'minTrust']);
   });
 
-  test('the scan finds a floor in a parameter, an options object, a nested scope, an intersection, a type parameter, a narrower tier and an overload', () => {
+  test('the scan finds a floor in a parameter, an options object, a nested scope, an intersection, a type parameter, a narrower tier, an overload, an array, an index signature and a mapped type', () => {
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-trust-floor-scan-'));
     dirs.push(dir);
     mkdirSync(join(dir, 'src/core'), { recursive: true });
@@ -103,9 +104,11 @@ export interface BrainEngine {
   narrow(q: { floor: HighTier }): Promise<void>;
   overloaded(slug: string): Promise<void>;
   overloaded(slug: string, opts: { eligibility: Eligibility }): Promise<void>;
+  byKey(scopes: Record<string, Scope>): Promise<void>;
+  mapped(q: Record<'minTrust', TrustTier>): Promise<void>;
 }
 `);
-    expect(trustFloorInventory(dir, ['bare', 'opts', 'nested', 'mixed', 'arrays', 'plain', 'missing', 'generic', 'narrow', 'overloaded'])).toEqual({
+    expect(trustFloorInventory(dir, ['bare', 'opts', 'nested', 'mixed', 'arrays', 'plain', 'missing', 'generic', 'narrow', 'overloaded', 'byKey', 'mapped'])).toEqual({
       bare: ['0'],
       opts: ['1?.minTrust'],
       nested: ['0.eligibility?.floor', '0.scope.minTrust'],
@@ -113,6 +116,9 @@ export interface BrainEngine {
       generic: ['0.minTrust'],
       narrow: ['0.floor'],
       overloaded: ['1.eligibility.floor'],
+      arrays: ['0[].minTrust'],
+      byKey: ['0[*].minTrust'],
+      mapped: ['0.minTrust'],
     });
   }, 60_000);
 });
