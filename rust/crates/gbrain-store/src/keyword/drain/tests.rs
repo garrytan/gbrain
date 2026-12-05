@@ -356,3 +356,51 @@ fn drain_open_time() {
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&copy);
 }
+
+/// A drain slice that meets a key another writer holds locked (a save that lost a conflict and
+/// runs again with that key locked) gets a retryable conflict on its very first read. The drain
+/// drops that slice and reads again once the lock is gone, so the open does not fail and the
+/// backlog still drains to the threshold.
+#[test]
+fn a_locked_pending_count_delays_the_drain_but_does_not_fail_it() {
+    let dir = brain_dir("locked");
+    let _ = std::fs::create_dir_all(&dir);
+    let kv = crate::open_records_as(&dir, true, true, crate::FORMAT_VERSIONS).unwrap();
+    let store = indexed(
+        Store::open_kv(
+            kv.clone(),
+            std::sync::Arc::new(crate::SystemEnv),
+            options(true),
+        )
+        .unwrap(),
+    );
+    FOLD_AT_OVERRIDE.with(|c| c.set(Some(i64::MAX)));
+    let mut i = 0u64;
+    while pending(&store) < SW_PENDING_LIMIT - 1 {
+        page(&store, &format!("notes/b{i}"), &words(i, 120));
+        i += 1;
+    }
+    FOLD_AT_OVERRIDE.with(|c| c.set(None));
+    let (held_tx, held) = std::sync::mpsc::channel::<()>();
+    let locker = {
+        let kv = kv.clone();
+        std::thread::spawn(move || {
+            let locked: std::collections::BTreeSet<Vec<u8>> =
+                [crate::keys::keyword_pending_count()].into_iter().collect();
+            let tx = kv.begin_write_locked(&locked).unwrap();
+            held_tx.send(()).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            drop(tx);
+        })
+    };
+    held.recv().unwrap();
+    let drained = super::drain(&*kv).expect("a locked key must not fail the drain");
+    locker.join().unwrap();
+    eprintln!("drain: {drained:?}");
+    assert!(drained.conflicts > 0, "the drain met no lock: {drained:?}");
+    assert!(pending(&store) <= FOLD_AT, "{}", pending(&store));
+    assert_consistent(&store);
+    drop(store);
+    drop(kv);
+    let _ = std::fs::remove_dir_all(&dir);
+}
