@@ -112,6 +112,12 @@ function unsupportedSetting(member: string, names: readonly string[]): Error | u
  * all of it, two overlapping updates end with the later one, and a call the store refuses (a transaction a panic left
  * rollback-only) changes nothing. A savepoint waits for the tail before it saves the map.
  *
+ * Two limits are kept on purpose, because PGLite and Postgres have them (rust/docs/store/transactions.md): a call is
+ * ordered by when its store call is sent, so a write that awaits work of its own first (`putPage` with a
+ * `source_path` reads the source; PGLite's `putPage` locks and reads the page) runs after a settings call made while
+ * it waited; and a parent's settings call made while a nested transaction is still opening is ordered before that
+ * transaction's savepoint, whose rollback restores the settings saved when it opened.
+ *
  * `chained` runs `step` with the store's answer `stored` once every earlier settings call of `scope` has finished, and
  * makes it the tail (`scope.settingsTail`). A rejected step rejects the call only; the chain goes on.
  */
