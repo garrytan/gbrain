@@ -26,7 +26,7 @@ import { randomUUID } from 'node:crypto';
 import type { BrainEngine, CycleLockFilter } from './engine.ts';
 import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
 import { isRustEngineKind } from './sql-engine-kind.ts';
-import { consumeAbandonedPgliteLock, isAbandonedPgliteLock } from './pglite-lifecycle.ts';
+import { consumeAbandonedPgliteLock, isAbandonedPgliteLock, trackActiveDbLockToken, untrackActiveDbLockToken } from './pglite-lifecycle.ts';
 
 export interface DbLockHandle {
   id: string;
@@ -260,8 +260,9 @@ export async function tryAcquireDbLock(
     // reports it when a lease is lost) and is never compared (#6028).
     const fence = held.fence;
     const owner = { holderPid: pid, acquisitionToken };
+    trackActiveDbLockToken(acquisitionToken);
     const deregister = registerCleanup(`db-lock:${lockId}`, async () => {
-      await engine.releaseCycleLock(lockId, owner);
+      try { await engine.releaseCycleLock(lockId, owner); } finally { untrackActiveDbLockToken(acquisitionToken); }
     });
     return {
       id: lockId,
@@ -270,10 +271,14 @@ export async function tryAcquireDbLock(
       // v0.41.13.0: bumps BOTH ttl_expires_at AND last_refreshed_at. v0.42.x (#1794): Postgres routes it through the
       // DIRECT session pool, not the transaction pool, so a Supavisor pooler exhaustion (EMAXCONNSESSION) can't kill
       // the heartbeat and let the live lock get stolen.
-      refresh: async (refreshOpts?: { signal?: AbortSignal }) => engine.refreshCycleLock(lockId, { ...owner, ttlMinutes }, refreshOpts),
+      refresh: async (refreshOpts?: { signal?: AbortSignal }) => {
+        const ok = await engine.refreshCycleLock(lockId, { ...owner, ttlMinutes }, refreshOpts);
+        if (!ok) untrackActiveDbLockToken(acquisitionToken);
+        return ok;
+      },
       release: async () => {
         deregister();
-        await engine.releaseCycleLock(lockId, owner);
+        try { await engine.releaseCycleLock(lockId, owner); } finally { untrackActiveDbLockToken(acquisitionToken); }
       },
     };
   };

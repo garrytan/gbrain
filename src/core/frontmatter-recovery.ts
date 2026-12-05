@@ -122,7 +122,8 @@ function isClosedBracketScalar(value: string): boolean {
     }
   }
   if (stack.length !== 0 || firstClose < 0) return false;
-  if (value.slice(firstClose + 1).trim().length > 0) return true;
+  const tail = value.slice(firstClose + 1);
+  if (tail.trim().length > 0 && !/^[ \t]+#/.test(tail)) return true;
   return /^\{(?:[@#%!]|{)/.test(value);
 }
 

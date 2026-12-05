@@ -147,6 +147,17 @@ describe('GST-5088 Bug 1: closed template/bracket YAML frontmatter scalars', () 
   });
 
   test('protected frontmatter keys with template scalars stay held as ambiguous_protected_key, and sibling visibility stays private', async () => {
+    for (const block of [
+      'tags: [a, "b" c] # migrated',
+      'tags: [a, "b" c] # note [x]',
+      'meta: {a: 1, "b" c} # migrated',
+    ]) {
+      const parsed = parseMarkdown(doc(block), 'docs/malformed-comment.md', { validate: true });
+      expect(classifyImportHold(parsed)).toMatchObject({ code: 'invalid_frontmatter', reason: 'needs_interpretation' });
+    }
+    expect(parseMarkdown(doc('title: [WIP] Fix #42'), 'docs/wip-hash.md', { validate: true }).title).toBe('[WIP] Fix #42');
+    expect(parseMarkdown(doc('title: [Docs](https://example.com#section)'), 'docs/anchor.md', { validate: true }).title).toBe('[Docs](https://example.com#section)');
+
     for (const block of ['visibility: {@render ...}', 'readable_by: {#if ...}', 'access: [WIP] private']) {
       const parsed = parseMarkdown(doc(block), 'docs/protected.md', { validate: true });
       expect(classifyImportHold(parsed)).toMatchObject({ code: 'invalid_frontmatter', reason: 'ambiguous_protected_key' });

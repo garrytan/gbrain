@@ -252,7 +252,27 @@ describe('GST-5088 Bug 2: post-SIGKILL stale lock recovery on persistent PGLite'
     expect(broken.exitCode).toBe(0);
     expect(JSON.parse(broken.stdout)).toMatchObject({ status: 'broken', reason: 'pglite_abandoned_pre_open' });
 
-    // 3. Once open on a persistent PGLite engine, an active in-process DB lock is NEVER stolen.
+    // 3. A migrated directory with an explicit legacy holder (no protocol: 'kernel-v1')
+    //    must NOT let a free kernel lock disprove a live legacy PID (protects uninstall).
+    const legacyLockFile = join(dataDir, '.gbrain-lock', 'lock');
+    const savedKernelLockMeta = readFileSync(legacyLockFile, 'utf8');
+    try {
+      writeFileSync(legacyLockFile, JSON.stringify({
+        pid: process.pid,
+        acquired_at: Date.now(),
+        refreshed_at: Date.now(),
+        command: 'gbrain serve',
+        argv: ['gbrain', 'serve'],
+        subcommand: 'serve',
+      }));
+      expect(inspectLockHolder(dataDir)).toMatchObject({ held: true, pid: process.pid, serve: true });
+      expect(probeLivePgliteHolder(dataDir)).toMatchObject({ pid: process.pid, serve: true });
+    } finally {
+      writeFileSync(legacyLockFile, savedKernelLockMeta);
+    }
+
+    // 4. Once open on a persistent PGLite engine, an active in-process DB lock is NEVER stolen,
+    //    even across engine.reconnect().
     const engine = new PGLiteEngine();
     await engine.connect({ engine: 'pglite', database_path: dataDir });
     await engine.initSchema();
@@ -261,6 +281,9 @@ describe('GST-5088 Bug 2: post-SIGKILL stale lock recovery on persistent PGLite'
       expect(first).not.toBeNull();
       const contender = await tryAcquireDbLock(engine, 'gbrain-sync:live-inproc', 30);
       expect(contender).toBeNull();
+      await engine.reconnect();
+      expect(await first!.refresh()).toBe(true);
+      expect(await tryAcquireDbLock(engine, 'gbrain-sync:live-inproc', 30)).toBeNull();
       await first!.release();
       const afterRelease = await tryAcquireDbLock(engine, 'gbrain-sync:live-inproc', 30);
       expect(afterRelease).not.toBeNull();

@@ -229,7 +229,7 @@ function isKernelLockHeldSync(dataDir: string | undefined, metadata: LockMetadat
   if (heldLockFor(dataDir)) return true;
   let canonical: string;
   try { canonical = canonicalPath(dataDir); } catch { return null; }
-  if (metadata?.protocol !== protocol && !hasKernelV1Marker(canonical)) return null;
+  if (metadata ? metadata.protocol !== protocol : !hasKernelV1Marker(canonical)) return null;
   const kernelPath = getPgliteKernelLockPath(canonical);
   if (!kernelPath || !existsSync(kernelPath)) return null;
   try {
