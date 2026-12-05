@@ -33,6 +33,7 @@ import { resolveModelDetailed, type ResolveSource } from '../model-config.ts';
 import { normalizeModelId, splitProviderModelId } from '../model-id.ts';
 import type { BrainEngine, NewFact, FactKind, FactAttribution } from '../engine.ts';
 import { normalizeExtractedMetricLabel } from './extract-from-fence.ts';
+import { CHANGE_CUE } from './slots.ts';
 import { isNullLikeEntity } from './write-single.ts';
 import { isAIInvocationPolicyError } from '../ai/invocation-guard.ts';
 
@@ -387,6 +388,11 @@ function renderExtractorSystem(admitsLow: boolean): string {
     '- "fact": objective claim that doesn\'t fit the above.',
     '- Skip greetings, operational chatter, and questions ("how does X work?" is not a fact).',
     '- One fact per atomic claim. Cap at 10 facts per turn.',
+    '- When a turn has many claims, prioritize durable state changes, updates, and corrections about named',
+    '  people, companies, organizations, projects, teams, or products (moves, relocations, headquarters,',
+    '  employers, jobs, roles, promotions, leadership, owners, vendors, prices, plans, budgets, status)',
+    '  ahead of routine troubleshooting, hobby details, or assistant advice. Never drop a brief or off-topic',
+    '  update about a named entity embedded in an unrelated conversation.',
     '- entity = a canonical slug (e.g. "people/alice-example", "companies/acme", "travel") when known,',
     '  else a display name the caller can canonicalize, else null when no entity is implied.',
     '- Unknown speakers: turns are prefixed "<speaker> (<ts>): <text>". If the speaker is an',
@@ -399,7 +405,8 @@ function renderExtractorSystem(admitsLow: boolean): string {
     '  * "high": Life events (separation, death, birth, hospitalization), major commitments',
     '    ("I\'m leaving YC", "I gave up alcohol"), relationship status changes, health changes,',
     '    emotional breakthroughs, financial decisions. Extract immediately.',
-    '  * "medium": Durable preferences, beliefs, strong opinions that reveal character.',
+    '  * "medium": Durable preferences, beliefs, strong opinions that reveal character, and durable',
+    '    facts or state updates about named entities (moves, jobs, roles, leadership, vendors, pricing, status).',
     '    Can wait for batch processing.',
     '  * "low": Logistical noise, restaurant orders, routine scheduling, "we\'re at X place".',
     admitsLow
@@ -795,7 +802,13 @@ export async function extractFactsFromTurnWithOutcome(
   // never has its fact text sent to the provider.
   const { factEmbeddingDisabled } = await import('../embedding-disabled.ts');
   const embedFacts = input.embedding !== null && (input.embedding !== undefined || !await factEmbeddingDisabled(input.engine));
-  for (const candidate of parsedRaw.slice(0, cap)) {
+  const admittedRaw = input.notabilityAdmission
+    ? parsedRaw.filter(c => {
+        const tier = ['high', 'medium', 'low'].includes(c.notability ?? '') ? c.notability as FactNotability : null;
+        return tier != null && input.notabilityAdmission!.allowed.includes(tier);
+      })
+    : parsedRaw;
+  for (const candidate of selectCandidatesWithinCap(admittedRaw, cap)) {
     if (input.abortSignal?.aborted) {
       const e = new Error('aborted');
       e.name = 'AbortError';
@@ -921,6 +934,38 @@ export async function extractFactsFromTurn(input: ExtractInput): Promise<Extract
     return [];
   }
   return outcome.facts;
+}
+
+const GENERIC_SELF_ENTITY_RE = /^(?:user|assistant|owner|self|me)$/i;
+
+/**
+ * Deterministic salience-preserving cap selection: when the model returns more candidates than `cap`,
+ * keep durable named-entity facts/updates and higher-notability claims ahead of low-notability routine
+ * chatter or assistant advice, while preserving original relative order among kept candidates.
+ * No-op when `candidates.length <= cap`.
+ */
+export function selectCandidatesWithinCap<T extends Pick<RawExtracted, 'fact' | 'entity' | 'notability' | 'attributed_to'>>(
+  candidates: readonly T[],
+  cap: number,
+): T[] {
+  if (candidates.length <= cap) return [...candidates];
+  const score = (c: T): number => {
+    const rawEntity = c.entity?.trim() ?? '';
+    const hasNamedEntity = !!rawEntity
+      && !isUnknownSpeakerLabel(rawEntity)
+      && !isNullLikeEntity(rawEntity)
+      && !GENERIC_SELF_ENTITY_RE.test(rawEntity);
+    const tierBase = c.notability === 'high' ? 16 : c.notability === 'low' ? 0 : 8;
+    const hasChangeCue = CHANGE_CUE.test(c.fact);
+    const assistantPenalty = c.attributed_to === 'assistant' ? 1 : 0;
+    return tierBase
+      + (hasNamedEntity ? 4 : 0)
+      + (hasChangeCue ? 2 : 0)
+      - assistantPenalty;
+  };
+  const ranked = candidates.map((item, idx) => ({ item, idx, s: score(item) }));
+  ranked.sort((a, b) => b.s - a.s || a.idx - b.idx);
+  return ranked.slice(0, cap).sort((a, b) => a.idx - b.idx).map(r => r.item);
 }
 
 interface RawExtracted {
