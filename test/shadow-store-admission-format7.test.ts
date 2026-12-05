@@ -82,7 +82,7 @@ const connectCode = (call: Promise<unknown>): Promise<string> => call.then(() =>
     expect(after.format_file_version).toBe(7);
   }, 120_000);
 
-  test('a store of the right seed is accepted and then moves to format 19', async () => {
+  test('a store of the right seed is accepted and then moves to format 26', async () => {
     const { shadow, store } = await shadowWith(FIXTURE_SEED);
     expect((await verifyStoreDir(addon, store)).engine_format_version).toBe(7);
     const guard = storeGuard(shadow, { waitMs: 150, pollMs: 10 });
@@ -93,8 +93,8 @@ const connectCode = (call: Promise<unknown>): Promise<string> => call.then(() =>
     } finally { await rust.disconnect(); }
     const after = await verifyStoreDir(addon, store);
     expect(after.verdict).toBe('ok');
-    expect(after.engine_format_version).toBe(19);
-    expect(after.format_file_version).toBe(19);
-    expect(JSON.parse(readFileSync(join(store, 'FORMAT'), 'utf8')).format_version).toBe(19);
+    expect(after.engine_format_version).toBe(26);
+    expect(after.format_file_version).toBe(26);
+    expect(JSON.parse(readFileSync(join(store, 'FORMAT'), 'utf8')).format_version).toBe(26);
   }, 120_000);
 });

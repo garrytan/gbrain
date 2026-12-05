@@ -335,10 +335,7 @@ fn open_records_as(
 fn upgrade_before_occ(kv: &dyn Kv, known: &[u32]) -> Result<()> {
     let stored: Option<StoredFormat> = get_json(&*kv.snapshot()?, &keys::meta("format"))?;
     match stored {
-        Some(s)
-            if known.contains(&s.format_version)
-                && format::needs_native_upgrade(s.format_version) =>
-        {
+        Some(s) if known.contains(&s.format_version) && format::needs_upgrade(s.format_version) => {
             upgrade_format(kv).map(|_| ())
         }
         _ => Ok(()),
@@ -523,7 +520,7 @@ impl Store {
                 // A native store below this build's format is upgraded to `FORMAT_VERSION`; a seeded store is not a step in
                 // that line (`format::SEEDED_FORMAT_VERSION`), and a native store that holds a seed record from an
                 // earlier build moves to the seeded number after the upgrade (`seed::mark_seeded_at_open`).
-                let stored = if format::needs_native_upgrade(stored.format_version) {
+                let stored = if format::needs_upgrade(stored.format_version) {
                     upgrade_format(&*kv)?
                 } else {
                     stored
@@ -972,10 +969,13 @@ pub const DEFAULT_WRITE_GATE_DETECTOR_VERSION: u32 = 2;
 /// token secret off the member links' prefix (`access_key_split.rs`), 8 or 9 to 12 builds the keyed
 /// lookups (`keyed_index.rs`), 12 to 13 writes nothing (a brain before 13 has no pending keyword
 /// record, `keyword/pending.rs`), 13 or older to 14 deletes the legacy word postings
-/// (`legacy_postings.rs`) and 14 to 20 writes nothing (a brain before 20 has no pre-folded
-/// keyword key, `keyword/prefold.rs`). The format record is re-read inside the transaction:
-/// another handle on the same records may have upgraded the brain first. A seeded store (`SEEDED_FORMAT_VERSION`) is
-/// not upgraded: the seed moves a store to that number (`seed::mark_seeded_at_open`) after its native upgrade.
+/// (`legacy_postings.rs`), 14 to 20 writes nothing (a brain before 20 has no pre-folded
+/// keyword key, `keyword/prefold.rs`) and 20 to 25 builds the segment-text lookups
+/// (`keyed_index::build_segment_refs`). The format record is re-read inside the transaction:
+/// another handle on the same records may have upgraded the brain first. A store at this build's seeded number
+/// (`SEEDED_FORMAT_VERSION`) is not upgraded: the seed moves a store to that number (`seed::mark_seeded_at_open`) after
+/// its native upgrade. A store at an older seeded number (`format::OLDER_SEEDED_FORMATS`, 19) takes the native steps
+/// from the format its records are at (20) and moves to `SEEDED_FORMAT_VERSION`, in the same one transaction.
 fn upgrade_format(kv: &dyn Kv) -> Result<StoredFormat> {
     upgrade_format_to(kv, FORMAT_VERSION)
 }
@@ -986,12 +986,20 @@ fn upgrade_format(kv: &dyn Kv) -> Result<StoredFormat> {
 /// `FORMAT_VERSION` to act as the next build.
 fn upgrade_format_to(kv: &dyn Kv, target: u32) -> Result<StoredFormat> {
     let mut tx = kv.begin_write_exclusive()?;
-    let mut stored: StoredFormat = get_json(&*tx, &keys::meta("format"))?
+    let stored: StoredFormat = get_json(&*tx, &keys::meta("format"))?
         .ok_or_else(|| StoreError::new(error::STORE_CORRUPT, "the format record went missing"))?;
     format::check_version(stored.format_version)?;
-    if format::is_seeded(stored.format_version) || stored.format_version >= target {
+    // A seeded store holds the records of a native format (`format::records_format`): an older seeded number takes the
+    // native steps from there and moves to `SEEDED_FORMAT_VERSION`; this build's seeded number has nothing to do.
+    let seeded = format::is_seeded(stored.format_version);
+    let from = format::records_format(stored.format_version);
+    if from >= target {
         return Ok(stored);
     }
+    let mut stored = StoredFormat {
+        format_version: from,
+        ..stored
+    };
     if stored.format_version == 1 {
         chunks::fold_format_1_stats(&mut *tx)?;
         journal::fold_format_1_counters(&mut *tx)?;
@@ -1053,6 +1061,10 @@ fn upgrade_format_to(kv: &dyn Kv, target: u32) -> Result<StoredFormat> {
     // this build's shapes: every keyed entry is dropped and rewritten in this one transaction.
     if stored.format_version < keyed_index::REBUILT_AT_FORMAT {
         keyed_index::rebuild(&mut *tx)?;
+    } else if stored.format_version < keyed_index::SEGMENT_REFS_AT_FORMAT {
+        // The segment-text entries (`keyed_index::SEGMENT_NAMED`, `SEGMENT_RECORDED`) are built from the manifest rows and
+        // recorded texts, in this one transaction; the other keyed entries are kept as they are.
+        keyed_index::build_segment_refs(&mut *tx)?;
     }
     // The legacy word postings are gone (`legacy_postings.rs`), deleted in this one transaction,
     // for a brain older than the format that dropped them.
@@ -1062,7 +1074,11 @@ fn upgrade_format_to(kv: &dyn Kv, target: u32) -> Result<StoredFormat> {
     // Format 20 lets the pre-fold (`keyword/prefold.rs`) write a pending document's posting keys
     // ahead of its forward record. A brain before 20 has no such key, so the step writes nothing:
     // only the number moves, and a build that stops at 14 refuses the brain.
-    stored.format_version = target;
+    stored.format_version = if seeded {
+        format::SEEDED_FORMAT_VERSION
+    } else {
+        target
+    };
     put_json(&mut *tx, &keys::meta("format"), &stored)?;
     // A store an earlier build seeded (it holds a seed record) moves to the seeded number in this same transaction,
     // so no commit leaves it at the native number, where a build of the native line would open it and read it
@@ -1505,12 +1521,35 @@ mod older_build_tests {
             assert_refused(&dir, &known, n + 1);
             let _ = fs::remove_dir_all(dir.parent().unwrap());
         }
-        // This build's own list: every format from 1 to 9, then 12, 13, 14, the seeded-store number and its own
-        // (formats 10, 11 and 15 to 18 belong to other lanes and are not opened; 19 is the seeded-store number,
-        // `format::SEEDED_FORMAT_VERSION`, which no build of the native line knows).
+        // This build's own list: every format from 1 to 9, then 12, 13, 14, the previous seeded-store number 19,
+        // the previous native number 20, its own and the seeded-store number (formats 10, 11, 15 to 18 and 21 to
+        // 24 belong to other lanes and are not opened; `format::SEEDED_FORMAT_VERSION` is off the native line).
         let mut own: Vec<u32> = (1..=9).collect();
-        own.extend([12, 13, 14, format::SEEDED_FORMAT_VERSION, FORMAT_VERSION]);
+        own.extend([
+            12,
+            13,
+            14,
+            19,
+            20,
+            FORMAT_VERSION,
+            format::SEEDED_FORMAT_VERSION,
+        ]);
         assert_eq!(FORMAT_VERSIONS, own.as_slice());
+    }
+
+    /// The build before the segment-text index opens formats up to 20 (and the seeded number 19). It must refuse a
+    /// brain this build wrote, because it would write pages without keeping the index up to date, and it must
+    /// change no byte while it refuses.
+    #[test]
+    fn the_build_before_the_segment_text_index_refuses_a_brain_this_build_wrote_and_changes_no_byte()
+     {
+        const PREVIOUS_BUILD_KNOWN: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 19, 20];
+        let dir = brain_at("previous-build-vs-25", FORMAT_VERSION);
+        assert_eq!(FORMAT_VERSION, 25);
+        assert_refused(&dir, PREVIOUS_BUILD_KNOWN, FORMAT_VERSION);
+        fs::remove_file(dir.join(format::FORMAT_FILE)).unwrap();
+        assert_refused(&dir, PREVIOUS_BUILD_KNOWN, FORMAT_VERSION);
+        let _ = fs::remove_dir_all(dir.parent().unwrap());
     }
 }
 

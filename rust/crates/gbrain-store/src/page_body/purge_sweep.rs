@@ -10,14 +10,14 @@
 //! `sweepPageTextsForClaims`.
 
 use super::{
-    MANIFEST, ManifestRow, STAGING, StagingRecord, TEXT, TextRecord, collect, delete_staging,
-    from_hex, kind_key, live_staging_ids, manifest_rows, staging_text_prefix, text_key, to_hex,
+    LIVE_STAGING_STATES, STAGING, StagingRecord, TEXT, TextRecord, collect, delete_staging,
+    from_hex, kind_key, manifest_rows, staging_key, staging_text_prefix, text_key, to_hex,
 };
 use crate::cli_reads::pg_text::pg_lower;
 use crate::journal::request_held_staging_ids;
 use crate::kv::{KvRead, prefix_end};
 use crate::links::no_nul;
-use crate::{Result, Store, StoreError};
+use crate::{Result, Store, StoreError, get_json};
 use serde_json::{Value, json};
 use std::collections::{BTreeSet, HashSet};
 
@@ -46,40 +46,129 @@ fn page_stagings(
         .collect())
 }
 
-/// `(source_id, sha256 hex)` of every text a manifest row names, on any page.
-pub(super) fn named_texts(read: &dyn KvRead) -> Result<HashSet<(String, String)>> {
-    Ok(collect::<ManifestRow>(read, &kind_key(MANIFEST))?
-        .into_iter()
-        .map(|(_, row)| (row.source_id, row.sha256.to_lowercase()))
-        .collect())
+/// The two reference checks of a segment text the purge's deletes and probes make, one text at a time through the keyed
+/// lookups (`keyed_index::segment_text_named`, `keyed_index::segment_text_stagings`): whether a manifest row of any page
+/// names it, and whether a live staging recorded it (`stagingNeedsTextSql`: a staging in a live state, or one an
+/// unfinished request names in `intent.body_ref.staging_id`). Each check reads the records of that text only, never
+/// every manifest row or staging of the store. The request journal is read once, and only when a text was recorded by
+/// a staging that is not in a live state.
+pub(super) struct TextRefs {
+    /// Count a staging an unfinished request holds as live (the purge's sweep and probes); the retention purge counts
+    /// a staging's state alone.
+    with_held: bool,
+    held: Option<HashSet<String>>,
 }
 
-/// `(source_id, sha256 hex)` of every text a live staging recorded.
-pub(super) fn recorded_by_live(read: &dyn KvRead) -> Result<HashSet<(String, String)>> {
-    let live = live_staging_ids(read, &request_held_staging_ids(read)?)?;
-    let mut out = HashSet::new();
-    for (_, staging) in collect::<StagingRecord>(read, &kind_key(STAGING))? {
-        if !live.contains(&staging.id) {
-            continue;
-        }
-        let prefix = staging_text_prefix(&staging.id);
-        for (key, text_source) in collect::<String>(read, &prefix)? {
-            out.insert((text_source, to_hex(&key[prefix.len()..])));
+impl TextRefs {
+    pub(super) fn new() -> Self {
+        TextRefs {
+            with_held: true,
+            held: None,
         }
     }
-    Ok(out)
+
+    /// The checks of the retention purge (`delete_purged_texts`): a staging is live by its state alone.
+    pub(super) fn by_state() -> Self {
+        TextRefs {
+            with_held: false,
+            held: None,
+        }
+    }
+
+    /// Whether a manifest row of any page names text `sha` of `source_id`.
+    pub(super) fn named(&self, read: &dyn KvRead, source_id: &str, sha: &[u8]) -> Result<bool> {
+        crate::keyed_index::segment_text_named(read, source_id, sha)
+    }
+
+    /// Whether a live staging recorded text `sha` of `source_id`.
+    pub(super) fn recorded_by_live(
+        &mut self,
+        read: &dyn KvRead,
+        source_id: &str,
+        sha: &[u8],
+    ) -> Result<bool> {
+        for id in crate::keyed_index::segment_text_stagings(read, source_id, sha)? {
+            let Some(staging) = get_json::<StagingRecord>(read, &staging_key(&id))? else {
+                continue;
+            };
+            if LIVE_STAGING_STATES.contains(&staging.state.as_str()) {
+                return Ok(true);
+            }
+            if !self.with_held {
+                continue;
+            }
+            if self.held.is_none() {
+                self.held = Some(request_held_staging_ids(read)?);
+            }
+            if self
+                .held
+                .as_ref()
+                .is_some_and(|held| held.contains(&staging.id))
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    /// Either check: a manifest row names the text or a live staging needs it.
+    pub(super) fn needed(
+        &mut self,
+        read: &dyn KvRead,
+        source_id: &str,
+        sha: &[u8],
+    ) -> Result<bool> {
+        Ok(self.named(read, source_id, sha)? || self.recorded_by_live(read, source_id, sha)?)
+    }
+}
+
+/// How many keys one scan of [`for_each_key_paged`] hands out before the walk leaves the scan.
+const KEY_PAGE: usize = 256;
+
+/// Calls `f` with each key in `[from, end)` in key order, until it returns false or fails. Keys only: the walk reads the
+/// keys `KEY_PAGE` at a time, each page by its own scan, so `f` runs between scans and may read the store (a write
+/// transaction holds one open table at a time), and no value is held.
+pub(super) fn for_each_key_paged(
+    read: &dyn KvRead,
+    from: &[u8],
+    end: &[u8],
+    f: &mut dyn FnMut(&[u8]) -> Result<bool>,
+) -> Result<()> {
+    let mut start = from.to_vec();
+    loop {
+        let mut keys: Vec<Vec<u8>> = Vec::with_capacity(KEY_PAGE);
+        read.scan(&start, end, false, &mut |k, _| {
+            keys.push(k.to_vec());
+            keys.len() < KEY_PAGE
+        })?;
+        let full = keys.len() == KEY_PAGE;
+        for key in &keys {
+            if !f(key)? {
+                return Ok(());
+            }
+        }
+        match keys.pop() {
+            Some(mut last) if full => {
+                // The smallest key after the last one read.
+                last.push(0);
+                start = last;
+            }
+            _ => return Ok(()),
+        }
+    }
 }
 
 /// One claim-sweep chunk: the source's texts that no manifest row names, after `after` in sha order, at most
-/// `CLAIM_SWEEP_ROWS` of them, ending before the first text at or past `chunk_bytes` bytes of the texts before it. The scan
+/// `CLAIM_SWEEP_ROWS` of them, ending before the first text at or past `chunk_bytes` bytes of the texts before it. The walk
 /// starts at the first key after the cursor and stops at the chunk's end, so it reads the chunk's rows and no record of the
-/// rest of the source (`ORDER BY t.sha256 LIMIT 4096` over `sha256 > cursor`). A record is read when the scan reaches it.
+/// rest of the source (`ORDER BY t.sha256 LIMIT 4096` over `sha256 > cursor`). Whether a manifest row names a text is
+/// looked up for that text alone (`TextRefs::named`), and a text's record is read only once that lookup says no.
 fn claim_chunk(
     read: &dyn KvRead,
     source_id: &str,
     prefix: &[u8],
     after: &[u8],
-    named: &HashSet<(String, String)>,
+    refs: &TextRefs,
     chunk_bytes: i64,
 ) -> Result<Vec<(Vec<u8>, String, TextRecord)>> {
     // The smallest sha above the cursor is the cursor with a zero byte appended.
@@ -89,36 +178,31 @@ fn claim_chunk(
     let end = prefix_end(prefix).unwrap_or_else(|| vec![0xFF; 64]);
     let mut chunk = Vec::new();
     let mut running = 0i64;
-    let mut failure = None;
-    read.scan(&from, &end, false, &mut |key, value| {
+    for_each_key_paged(read, &from, &end, &mut |key| {
         let sha = &key[prefix.len()..];
-        let hex = to_hex(sha);
-        if named.contains(&(source_id.to_string(), hex.clone())) {
-            return true;
+        if refs.named(read, source_id, sha)? {
+            return Ok(true);
         }
         if chunk.len() == CLAIM_SWEEP_ROWS {
-            return false;
+            return Ok(false);
         }
+        let Some(value) = read.get(key)? else {
+            return Ok(true);
+        };
         #[cfg(test)]
         probe::note_text_read();
-        let text = match serde_json::from_slice::<TextRecord>(value) {
-            Ok(text) => text,
-            Err(e) => {
-                failure = Some(StoreError::from(e));
-                return false;
-            }
-        };
+        let text = serde_json::from_slice::<TextRecord>(&value).map_err(StoreError::from)?;
         // `sum(byte_len) OVER (ORDER BY sha256) - byte_len`: the bytes before this text. The sum only grows, so the
         // first text at or past `chunk_bytes` ends the chunk.
         let before = running;
         running += text.byte_len;
         if before >= chunk_bytes {
-            return false;
+            return Ok(false);
         }
-        chunk.push((key.to_vec(), hex, text));
-        true
+        chunk.push((key.to_vec(), to_hex(sha), text));
+        Ok(true)
     })?;
-    failure.map_or(Ok(chunk), Err)
+    Ok(chunk)
 }
 
 /// What the claim sweep read, for the test that bounds it.
@@ -201,12 +285,10 @@ impl Store {
             wanted.insert(from_hex(sha, "deletePageSegmentTexts sha256")?);
         }
         self.write(|tx| {
-            let named = named_texts(&*tx)?;
-            let recorded = recorded_by_live(&*tx)?;
+            let mut refs = TextRefs::new();
             let mut deleted = 0;
             for sha in &wanted {
-                let id = (source_id.to_string(), to_hex(sha));
-                if named.contains(&id) || recorded.contains(&id) {
+                if refs.needed(&*tx, source_id, sha)? {
                     continue;
                 }
                 let key = text_key(source_id, sha);
@@ -237,13 +319,12 @@ impl Store {
         }
         let after = from_hex(cursor, "sweepPageTextsForClaims cursor")?;
         self.write(|tx| {
-            let named = named_texts(&*tx)?;
+            let mut refs = TextRefs::new();
             let mut prefix = kind_key(TEXT);
             prefix.extend_from_slice(source_id.as_bytes());
             prefix.push(0);
-            let chunk = claim_chunk(&*tx, source_id, &prefix, &after, &named, chunk_bytes)?;
+            let chunk = claim_chunk(&*tx, source_id, &prefix, &after, &refs, chunk_bytes)?;
             let last = chunk.last().map(|(_, hex, _)| hex.clone());
-            let recorded = recorded_by_live(&*tx)?;
             let mut deleted = Vec::new();
             for (key, hex, text) in &chunk {
                 let bytes = from_hex(&text.body, "segment body")?;
@@ -252,7 +333,7 @@ impl Store {
                 })?;
                 let lowered = pg_lower(&decoded);
                 if forms.iter().any(|form| lowered.contains(form.as_str()))
-                    && !recorded.contains(&(source_id.to_string(), hex.clone()))
+                    && !refs.recorded_by_live(&*tx, source_id, &key[prefix.len()..])?
                 {
                     deleted.push((key.clone(), hex.clone()));
                 }
@@ -271,6 +352,8 @@ impl Store {
 mod tests {
     use super::*;
     use sha2::{Digest, Sha256};
+
+    mod upgrade;
 
     /// The texts `claim 00000 even` ... of varying lengths, staged in the default source; `(sha bytes, body)` in sha order.
     fn staged(store: &Store, count: usize) -> Vec<(Vec<u8>, String)> {
@@ -427,78 +510,91 @@ mod tests {
 
     /// A source with many manifest rows: `PAGES` segmented pages, each with a live staging that recorded its
     /// `TEXTS_PER_PAGE` texts and `ROWS_PER_PAGE` staged manifest rows naming them (each text several times), plus
-    /// `LOOSE` texts no row names. Returns the store, the counter of reads under `prefix`, and the loose texts' shas.
+    /// `LOOSE` texts no row names. Returns the store, the counter of reads under `prefix`, the loose texts' shas and
+    /// every text's sha (hex).
     const PAGES: usize = 30;
     const TEXTS_PER_PAGE: usize = 4;
     const ROWS_PER_PAGE: usize = 40;
     const LOOSE: usize = 60;
 
-    fn many_rows(
+    fn text_input(body: &str) -> crate::page_body::SegmentTextInput {
+        crate::page_body::SegmentTextInput {
+            sha256: to_hex(&Sha256::digest(body.as_bytes())),
+            body: to_hex(body.as_bytes()),
+            line_count: 1,
+        }
+    }
+
+    /// Segmented page `notes/p{p}` in the default source, with a live staging that recorded `bodies` and
+    /// `ROWS_PER_PAGE` staged manifest rows naming them in turn.
+    pub(super) fn add_page(store: &Store, p: usize, bodies: &[String]) {
+        let slug = format!("notes/p{p}");
+        let id = store
+            .create_segmented_page_shell(
+                &slug,
+                &serde_json::from_value(json!({"type": "note", "title": slug})).unwrap(),
+                &crate::page_body::ShellOptions {
+                    source_id: Some("default".into()),
+                },
+            )
+            .unwrap()["id"]
+            .as_i64()
+            .unwrap();
+        let staging = format!("{p:08x}-1111-4111-8111-111111111111");
+        store
+            .open_body_staging(
+                &serde_json::from_value(json!({
+                    "id": staging, "kind": "put", "principalKind": "local", "principalId": "cli",
+                    "clientRequestId": format!("{p:08x}-4444-4444-8444-444444444444"), "sourceId": "default",
+                    "sourceIncarnation": "33333333-3333-4333-8333-333333333333", "slug": slug,
+                    "pageId": id, "mode": "replace", "declaredBytes": 1, "reservedBytes": 1,
+                    "idleExpiresAt": "2099-01-01T00:00:00Z", "hardExpiresAt": "2099-01-02T00:00:00Z",
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        store
+            .stage_segment_texts(
+                "default",
+                &bodies.iter().map(|b| text_input(b)).collect::<Vec<_>>(),
+                &crate::page_body::StageTextsOptions {
+                    staging_id: Some(staging.clone()),
+                },
+            )
+            .unwrap();
+        let rows: Vec<crate::page_body::ManifestRow> = (0..ROWS_PER_PAGE)
+            .map(|r| {
+                let body = &bodies[r % bodies.len()];
+                serde_json::from_value(json!({
+                    "pageId": id, "occurrenceId": r + 1, "genFrom": 1, "seq": r, "region": "truth",
+                    "sourceId": "default", "sha256": to_hex(&Sha256::digest(body.as_bytes())),
+                    "byteStart": 0, "byteLen": body.len(), "lineStart": 0, "lineCount": 1, "cutKind": "heading",
+                    "entryState": {"depth": 0}, "protectedRegions": [], "factsSlots": [], "outline": [],
+                    "staticProjBytes": body.len(), "staticProjLines": 1,
+                    "hashState": to_hex(&Sha256::digest(b"state")), "stagingId": staging,
+                }))
+                .unwrap()
+            })
+            .collect();
+        store.stage_manifest_rows(&rows).unwrap();
+    }
+
+    pub(super) fn many_rows(
         prefix: &[u8],
     ) -> (
         Store,
         std::sync::Arc<crate::test_support::CountingKv>,
         Vec<String>,
+        Vec<String>,
     ) {
+        let mut all = Vec::new();
         let (store, kv) = crate::test_support::counting_store(prefix);
-        let input = |body: &str| crate::page_body::SegmentTextInput {
-            sha256: to_hex(&Sha256::digest(body.as_bytes())),
-            body: to_hex(body.as_bytes()),
-            line_count: 1,
-        };
         for p in 0..PAGES {
-            let slug = format!("notes/p{p}");
-            let id = store
-                .create_segmented_page_shell(
-                    &slug,
-                    &serde_json::from_value(json!({"type": "note", "title": slug})).unwrap(),
-                    &crate::page_body::ShellOptions {
-                        source_id: Some("default".into()),
-                    },
-                )
-                .unwrap()["id"]
-                .as_i64()
-                .unwrap();
-            let staging = format!("{p:08x}-1111-4111-8111-111111111111");
-            store
-                .open_body_staging(
-                    &serde_json::from_value(json!({
-                        "id": staging, "kind": "put", "principalKind": "local", "principalId": "cli",
-                        "clientRequestId": format!("{p:08x}-4444-4444-8444-444444444444"), "sourceId": "default",
-                        "sourceIncarnation": "33333333-3333-4333-8333-333333333333", "slug": slug,
-                        "pageId": id, "mode": "replace", "declaredBytes": 1, "reservedBytes": 1,
-                        "idleExpiresAt": "2099-01-01T00:00:00Z", "hardExpiresAt": "2099-01-02T00:00:00Z",
-                    }))
-                    .unwrap(),
-                )
-                .unwrap();
             let bodies: Vec<String> = (0..TEXTS_PER_PAGE)
                 .map(|t| format!("page {p} text {t}\n"))
                 .collect();
-            store
-                .stage_segment_texts(
-                    "default",
-                    &bodies.iter().map(|b| input(b)).collect::<Vec<_>>(),
-                    &crate::page_body::StageTextsOptions {
-                        staging_id: Some(staging.clone()),
-                    },
-                )
-                .unwrap();
-            let rows: Vec<crate::page_body::ManifestRow> = (0..ROWS_PER_PAGE)
-                .map(|r| {
-                    let body = &bodies[r % TEXTS_PER_PAGE];
-                    serde_json::from_value(json!({
-                        "pageId": id, "occurrenceId": r + 1, "genFrom": 1, "seq": r, "region": "truth",
-                        "sourceId": "default", "sha256": to_hex(&Sha256::digest(body.as_bytes())),
-                        "byteStart": 0, "byteLen": body.len(), "lineStart": 0, "lineCount": 1, "cutKind": "heading",
-                        "entryState": {"depth": 0}, "protectedRegions": [], "factsSlots": [], "outline": [],
-                        "staticProjBytes": body.len(), "staticProjLines": 1,
-                        "hashState": to_hex(&Sha256::digest(b"state")), "stagingId": staging,
-                    }))
-                    .unwrap()
-                })
-                .collect();
-            store.stage_manifest_rows(&rows).unwrap();
+            all.extend(bodies.iter().map(|b| to_hex(&Sha256::digest(b.as_bytes()))));
+            add_page(&store, p, &bodies);
         }
         let loose: Vec<String> = (0..LOOSE)
             .map(|i| format!("loose {i:03} claim\n"))
@@ -506,16 +602,17 @@ mod tests {
         store
             .stage_segment_texts(
                 "default",
-                &loose.iter().map(|b| input(b)).collect::<Vec<_>>(),
+                &loose.iter().map(|b| text_input(b)).collect::<Vec<_>>(),
                 &Default::default(),
             )
             .unwrap();
         kv.take();
-        let shas = loose
+        let shas: Vec<String> = loose
             .iter()
             .map(|b| to_hex(&Sha256::digest(b.as_bytes())))
             .collect();
-        (store, kv, shas)
+        all.extend(shas.iter().cloned());
+        (store, kv, shas, all)
     }
 
     /// MF-2: a claim-sweep statement, a segment-text delete and the receipt's text probes look up only the texts they
@@ -538,7 +635,7 @@ mod tests {
                 recorded,
             ),
         ] {
-            let (store, kv, loose) = many_rows(&prefix);
+            let (store, kv, loose, all) = many_rows(&prefix);
             // A budget that takes a handful of the 60 loose texts.
             let out = store
                 .sweep_page_texts_for_claims("default", "", &["no such claim".to_string()], 100)
@@ -548,10 +645,15 @@ mod tests {
                 .map(|last| loose.iter().filter(|s| s.as_str() <= last).count())
                 .unwrap();
             assert!((1..LOOSE).contains(&chunk), "{chunk} texts in the chunk");
+            // The walk reaches the texts up to the chunk's last (named ones included) and the one after it: at most one
+            // record of `family` per text it reaches.
+            let last = out["last"].as_str().unwrap();
+            let walked = all.iter().filter(|s| s.as_str() <= last).count() + 1;
+            assert!(walked < all.len() / 4, "{walked} texts walked");
             let read = kv.take();
             assert!(
-                read <= chunk,
-                "a sweep chunk of {chunk} texts read {read} of {total} {family}"
+                read <= walked,
+                "a sweep chunk of {chunk} texts ({walked} walked) read {read} of {total} {family}"
             );
             // Deleting one text looks up that text only.
             assert_eq!(
@@ -565,8 +667,8 @@ mod tests {
                 read <= 1,
                 "a delete of one text read {read} of {total} {family}"
             );
-            // The receipt's probes walk the source's texts (named ones included): at most one lookup per text, and
-            // with each named text named several times over, far fewer reads than rows.
+            // The receipt's probes walk every text of the source (named ones included): at most one record of `family`
+            // per text, not every row once per call.
             let texts = recorded + LOOSE - 1;
             let snapshot = store.read().unwrap();
             super::super::purge_probe::count_page_texts(
@@ -579,7 +681,7 @@ mod tests {
             .unwrap();
             let read = kv.take();
             assert!(
-                read <= texts.min(total) / 4,
+                read <= texts.min(total),
                 "the page text probe read {read} of {total} {family}"
             );
             super::super::purge_probe::count_texts_holding(
@@ -592,8 +694,47 @@ mod tests {
             .unwrap();
             let read = kv.take();
             assert!(
-                read <= texts.min(total) / 4,
+                read <= texts.min(total),
                 "the text probe read {read} of {total} {family}"
+            );
+        }
+    }
+
+    /// MF-2 (the retention purge, `delete_purged_texts`): purging one soft-deleted segmented page reads that page's
+    /// manifest rows and the records of its own texts, not every manifest row and recorded text of the store.
+    #[test]
+    fn a_retention_purge_reads_only_the_purged_pages_text_records() {
+        let rows = PAGES * ROWS_PER_PAGE;
+        let recorded = PAGES * TEXTS_PER_PAGE;
+        for (family, prefix, total, bound) in [
+            (
+                "manifest rows",
+                crate::page_body::kind_key(crate::page_body::MANIFEST),
+                rows,
+                // The removal reads the page's own rows a few times (its texts, its body columns, the delete), plus
+                // one lookup per text: a bound by the page, far under the store's rows.
+                8 * ROWS_PER_PAGE + TEXTS_PER_PAGE,
+            ),
+            (
+                "staging text records",
+                crate::page_body::kind_key(crate::page_body::STAGING_TEXT),
+                recorded,
+                // The page's staging's own texts: listed by its delete and looked up once per text.
+                4 * TEXTS_PER_PAGE,
+            ),
+        ] {
+            let (store, kv, _, _) = many_rows(&prefix);
+            store.soft_delete_page("notes/p0", Some("default")).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            kv.take();
+            let out = store
+                .purge_deleted_pages(0.0, &crate::page_ops::PurgeOptions::default())
+                .unwrap();
+            assert_eq!(out["count"], json!(1), "{out}");
+            let read = kv.take();
+            assert!(
+                read <= bound,
+                "a retention purge of one page read {read} of {total} {family}"
             );
         }
     }

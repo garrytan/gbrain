@@ -101,27 +101,31 @@ fn clean(dir: &Path) {
 #[test]
 fn the_numbers_are_pinned() {
     assert_eq!(
-        FORMAT_VERSION, 20,
+        FORMAT_VERSION, 25,
         "the native line, which this change does not move"
     );
     assert_eq!(
-        SEEDED_FORMAT_VERSION, 19,
+        SEEDED_FORMAT_VERSION, 26,
         "the number reserved for seeded stores"
     );
     assert_eq!(
         FORMAT_VERSIONS,
-        &[1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 19, 20]
+        &[1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 19, 20, 25, 26]
     );
-    assert!(crate::format::is_seeded(19));
-    for &native in FORMAT_VERSIONS
-        .iter()
-        .filter(|&&v| v != SEEDED_FORMAT_VERSION)
-    {
+    assert!(crate::format::is_seeded(26));
+    assert!(
+        crate::format::is_seeded(19),
+        "the number the previous build wrote for a seeded store"
+    );
+    assert_eq!(crate::format::records_format(19), 20);
+    assert!(crate::format::needs_upgrade(19));
+    assert!(!crate::format::needs_upgrade(26));
+    for &native in FORMAT_VERSIONS.iter().filter(|&&v| v != 19 && v != 26) {
         assert!(!crate::format::is_seeded(native));
         assert!(crate::format::needs_native_upgrade(native) == (native < FORMAT_VERSION));
     }
     assert!(
-        !crate::format::needs_native_upgrade(19),
+        !crate::format::needs_native_upgrade(19) && !crate::format::needs_native_upgrade(26),
         "a seeded store is not a native store to upgrade"
     );
 }
@@ -157,11 +161,11 @@ fn a_seed_writes_the_seeded_number_in_the_record_in_format_and_in_the_open_handl
         .import_relation("seed-1", "config", vec![config_row("k", "v")])
         .unwrap();
     assert_eq!(first.imported, 1);
-    assert_eq!(store.info().format_version, 19);
-    assert_eq!(stored_format(&store).format_version, 19);
+    assert_eq!(store.info().format_version, SEEDED_FORMAT_VERSION);
+    assert_eq!(stored_format(&store).format_version, SEEDED_FORMAT_VERSION);
     assert_eq!(
         crate::format::read(&dir).unwrap().unwrap().format_version,
-        19
+        SEEDED_FORMAT_VERSION
     );
     // A retried batch and a later batch keep the number.
     let retry = store
@@ -171,20 +175,23 @@ fn a_seed_writes_the_seeded_number_in_the_record_in_format_and_in_the_open_handl
     store
         .import_relation("seed-1", "config", vec![config_row("k2", "v2")])
         .unwrap();
-    assert_eq!(store.info().format_version, 19);
+    assert_eq!(store.info().format_version, SEEDED_FORMAT_VERSION);
     drop(store);
     // This build opens it as it is: not upgraded, not rewritten to the native number, not refused, not changed.
     let before = fs::read(dir.join(FORMAT_FILE)).unwrap();
     let again = open(&dir);
-    assert_eq!(again.info().format_version, 19);
+    assert_eq!(again.info().format_version, SEEDED_FORMAT_VERSION);
     assert!(!again.info().created);
     assert_eq!(again.stored_seed_id().unwrap().as_deref(), Some("seed-1"));
     drop(again);
     assert_eq!(fs::read(dir.join(FORMAT_FILE)).unwrap(), before);
-    assert_eq!(numbers(&dir), (19, 19));
+    assert_eq!(
+        numbers(&dir),
+        (SEEDED_FORMAT_VERSION, SEEDED_FORMAT_VERSION)
+    );
     // A read-only open, the way a status read or a drill opens it, reads it too.
     let read_only = open_read_only(&dir);
-    assert_eq!(read_only.info().format_version, 19);
+    assert_eq!(read_only.info().format_version, SEEDED_FORMAT_VERSION);
     clean(&dir);
 }
 
@@ -193,9 +200,12 @@ fn the_owner_only_hold_record_alone_also_moves_a_store_to_the_seeded_number() {
     let dir = fresh_dir("hold").join("brain");
     let store = open(&dir);
     assert!(store.seed_owner_only_held("seed-1").unwrap());
-    assert_eq!(store.info().format_version, 19);
+    assert_eq!(store.info().format_version, SEEDED_FORMAT_VERSION);
     drop(store);
-    assert_eq!(numbers(&dir), (19, 19));
+    assert_eq!(
+        numbers(&dir),
+        (SEEDED_FORMAT_VERSION, SEEDED_FORMAT_VERSION)
+    );
     clean(&dir);
 }
 
@@ -212,7 +222,11 @@ fn a_reseed_into_a_new_store_is_written_at_the_seeded_number_too() {
             )
             .unwrap();
         drop(store);
-        assert_eq!(numbers(&dir), (19, 19), "seed {round}");
+        assert_eq!(
+            numbers(&dir),
+            (SEEDED_FORMAT_VERSION, SEEDED_FORMAT_VERSION),
+            "seed {round}"
+        );
         clean(&dir);
     }
 }
@@ -253,9 +267,12 @@ fn a_follow_and_a_digest_pass_on_a_seeded_store_keep_the_number() {
             &[digest(1)],
         )
         .unwrap();
-    assert_eq!(store.info().format_version, 19);
+    assert_eq!(store.info().format_version, SEEDED_FORMAT_VERSION);
     drop(store);
-    assert_eq!(numbers(&dir), (19, 19));
+    assert_eq!(
+        numbers(&dir),
+        (SEEDED_FORMAT_VERSION, SEEDED_FORMAT_VERSION)
+    );
     clean(&dir);
 }
 
@@ -285,7 +302,7 @@ fn a_store_at_a_number_this_build_does_not_know_is_refused_and_changes_no_byte()
             assert!(
                 error
                     .message
-                    .contains("[1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 19, 20]"),
+                    .contains("[1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 19, 20, 25, 26]"),
                 "{}",
                 error.message
             );
@@ -323,7 +340,7 @@ fn an_older_native_store_upgrades_to_the_native_number_not_the_seeded_one() {
     for older in FORMAT_VERSIONS
         .iter()
         .copied()
-        .filter(|&v| v < FORMAT_VERSION && v != SEEDED_FORMAT_VERSION)
+        .filter(|&v| v < FORMAT_VERSION && !crate::format::is_seeded(v))
     {
         let dir = fresh_dir(&format!("older-{older}")).join("brain");
         drop(open(&dir));
@@ -399,7 +416,7 @@ fn a_store_the_previous_build_seeded_at_format_7_moves_to_the_seeded_number_when
     );
     // The writable open moves it, records and FORMAT together, and keeps every record.
     let store = open(&dir);
-    assert_eq!(store.info().format_version, 19);
+    assert_eq!(store.info().format_version, SEEDED_FORMAT_VERSION);
     assert!(!store.info().created);
     assert_eq!(store.stored_seed_id().unwrap().as_deref(), Some("seed-1"));
     let config = store
@@ -409,12 +426,111 @@ fn a_store_the_previous_build_seeded_at_format_7_moves_to_the_seeded_number_when
         .unwrap();
     assert_eq!(config.as_deref(), Some(&b"v3"[..]));
     drop(store);
-    assert_eq!(numbers(&dir), (19, 19));
+    assert_eq!(
+        numbers(&dir),
+        (SEEDED_FORMAT_VERSION, SEEDED_FORMAT_VERSION)
+    );
     // A build before the row marks refuses it from now on.
     let error = Store::open_dir_in(&dir, OpenOptions::default(), &[1, 2, 3, 4, 5, 6, 7])
         .err()
         .expect("refused");
     assert_eq!(error.code, crate::error::FORMAT_UNKNOWN);
+    clean(&dir);
+}
+
+/// (MF-2) A shadow store the build before format 25 seeded carries the seeded number 19. This build opens it, builds
+/// the segment-text index in the upgrade's one transaction and moves it to the seeded number 26, with its owner-only
+/// marks, its seed record and its rows intact. From then on the build that knows 19 but not 26 refuses it and changes
+/// no byte: it would write pages without keeping the new index up to date.
+#[test]
+fn a_store_the_previous_build_seeded_at_19_moves_to_26_with_its_marks_and_the_previous_build_refuses_it()
+ {
+    let dir = seeded_dir("previous-19");
+    let marker = |store: &Store| {
+        store
+            .read()
+            .unwrap()
+            .get(&keys::meta(crate::owner_only_marks::MIRROR_MARKER))
+            .unwrap()
+    };
+    let kept = {
+        let store = open(&dir);
+        assert!(store.seed_owner_only_held("seed-1").unwrap());
+        store
+            .import_relation("seed-1", "config", vec![config_row("k3", "v3")])
+            .unwrap();
+        marker(&store)
+    };
+    assert_eq!(kept.as_deref(), Some(&b"2"[..]));
+    set_record_raw(&dir, 19);
+    assert_eq!(numbers(&dir), (19, 19));
+    // Every record but the format record and the derived index entries, which the upgrade rewrites.
+    let records = || {
+        let kv = crate::redb_kv::RedbKv::open_path(&dir.join(crate::format::RECORDS_FILE)).unwrap();
+        let mut out = Vec::new();
+        kv.snapshot()
+            .unwrap()
+            .scan(&[], &[0xFF; 64], false, &mut |k, v| {
+                if k != keys::meta("format").as_slice() && !k.starts_with(&keys::KEYED_INDEX) {
+                    out.push((k.to_vec(), v.to_vec()));
+                }
+                true
+            })
+            .unwrap();
+        out
+    };
+    let at_19 = records();
+    let store = open(&dir);
+    assert_eq!(store.info().format_version, SEEDED_FORMAT_VERSION);
+    assert_eq!(SEEDED_FORMAT_VERSION, 26);
+    assert_eq!(marker(&store), kept, "the owner-only mark marker");
+    assert!(
+        crate::owner_only_marks::any_marked(&*store.read().unwrap()).unwrap(),
+        "the owner-only hold"
+    );
+    assert_eq!(store.stored_seed_id().unwrap().as_deref(), Some("seed-1"));
+    let read = store.read().unwrap();
+    assert_eq!(
+        read.get(&keys::text(keys::CONFIG, &["k3"]))
+            .unwrap()
+            .as_deref(),
+        Some(&b"v3"[..])
+    );
+    assert_eq!(
+        crate::keyed_index::stored_entries(&*read).unwrap(),
+        crate::keyed_index::expected_entries(&*read).unwrap()
+    );
+    drop(read);
+    drop(store);
+    assert!(
+        records() == at_19,
+        "the upgrade changed a record other than the format and the index"
+    );
+    assert_eq!(
+        numbers(&dir),
+        (SEEDED_FORMAT_VERSION, SEEDED_FORMAT_VERSION)
+    );
+    let files = || -> Vec<_> {
+        ["records.redb", FORMAT_FILE]
+            .iter()
+            .map(|f| fs::read(dir.join(f)).ok())
+            .collect()
+    };
+    let before = files();
+    let error = Store::open_dir_in(
+        &dir,
+        OpenOptions::default(),
+        &[1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 19, 20],
+    )
+    .err()
+    .expect("the build that knows 19 but not 26 must refuse the store");
+    assert_eq!(error.code, crate::error::FORMAT_UNKNOWN);
+    assert!(
+        error.message.contains("store format 26,"),
+        "{}",
+        error.message
+    );
+    assert_eq!(before, files(), "a refused open changed a file");
     clean(&dir);
 }
 
@@ -451,12 +567,15 @@ fn format_write_failure_then_retry(name: &str, call: impl Fn(&Store) -> Result<(
     call(&store).unwrap();
     assert_eq!(
         crate::format::read(&dir).unwrap().unwrap().format_version,
-        19,
+        SEEDED_FORMAT_VERSION,
         "the retry on the same handle writes FORMAT"
     );
-    assert_eq!(store.info().format_version, 19);
+    assert_eq!(store.info().format_version, SEEDED_FORMAT_VERSION);
     drop(store);
-    assert_eq!(numbers(&dir), (19, 19));
+    assert_eq!(
+        numbers(&dir),
+        (SEEDED_FORMAT_VERSION, SEEDED_FORMAT_VERSION)
+    );
     let report = crate::verify::verify_store_dir(&dir, None).unwrap();
     assert_eq!(report.mismatches, Vec::<String>::new());
     assert_eq!(report.verdict, crate::verify::Verdict::Ok);
@@ -481,7 +600,7 @@ fn a_failed_format_write_after_the_hold_record_is_repaired_by_the_retry_on_the_s
 
 /// Many seed calls publishing the seeded number at once on one handle: the handle sat at the native number because an earlier publish
 /// failed (an obstacle where `format::write` puts its temporary file), the seed record is committed, and every call
-/// then finds the native number. Each call must succeed, whichever of them writes `FORMAT`, and `FORMAT` must end at 19.
+/// then finds the native number. Each call must succeed, whichever of them writes `FORMAT`, and `FORMAT` must end at the seeded number.
 #[test]
 fn concurrent_publications_of_the_seeded_number_all_succeed() {
     const THREADS: usize = 8;
@@ -511,16 +630,19 @@ fn concurrent_publications_of_the_seeded_number_all_succeed() {
         }
         assert_eq!(
             crate::format::read(&dir).unwrap().unwrap().format_version,
-            19
+            SEEDED_FORMAT_VERSION
         );
-        assert_eq!(store.info().format_version, 19);
+        assert_eq!(store.info().format_version, SEEDED_FORMAT_VERSION);
         drop(store);
-        assert_eq!(numbers(&dir), (19, 19));
+        assert_eq!(
+            numbers(&dir),
+            (SEEDED_FORMAT_VERSION, SEEDED_FORMAT_VERSION)
+        );
         clean(&dir);
     }
 }
 
-/// Concurrent imports into one seeded store, as the addon runs them: all succeed and the store ends at 19.
+/// Concurrent imports into one seeded store, as the addon runs them: all succeed and the store ends at the seeded number.
 #[test]
 fn concurrent_imports_into_a_new_store_all_succeed() {
     const THREADS: usize = 8;
@@ -549,9 +671,12 @@ fn concurrent_imports_into_a_new_store_all_succeed() {
         for result in results {
             result.unwrap_or_else(|e| panic!("round {round}: {}: {}", e.code, e.message));
         }
-        assert_eq!(store.info().format_version, 19);
+        assert_eq!(store.info().format_version, SEEDED_FORMAT_VERSION);
         drop(store);
-        assert_eq!(numbers(&dir), (19, 19));
+        assert_eq!(
+            numbers(&dir),
+            (SEEDED_FORMAT_VERSION, SEEDED_FORMAT_VERSION)
+        );
         clean(&dir);
     }
 }
@@ -576,9 +701,12 @@ fn a_missing_format_file_fails_the_seed_call_and_leaves_the_handle_at_the_native
     store
         .import_relation("seed-1", "config", vec![config_row("k", "v")])
         .unwrap();
-    assert_eq!(store.info().format_version, 19);
+    assert_eq!(store.info().format_version, SEEDED_FORMAT_VERSION);
     drop(store);
-    assert_eq!(numbers(&dir), (19, 19));
+    assert_eq!(
+        numbers(&dir),
+        (SEEDED_FORMAT_VERSION, SEEDED_FORMAT_VERSION)
+    );
     clean(&dir);
 }
 
@@ -612,12 +740,20 @@ fn a_partial_seed_store_opened_to_resume_it_stays_at_the_native_number() {
         keep_seed_format: true,
         ..OpenOptions::default()
     };
-    drop(Store::open_dir_in(&dir, keep, &[1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, 20]).unwrap());
+    let native_line: Vec<u32> = FORMAT_VERSIONS
+        .iter()
+        .copied()
+        .filter(|&v| v != SEEDED_FORMAT_VERSION)
+        .collect();
+    drop(Store::open_dir_in(&dir, keep, &native_line).unwrap());
     drop(open_to_resume(&dir));
     assert_eq!(numbers(&dir), (FORMAT_VERSION, FORMAT_VERSION));
     // Any other writable open of it, as a follower's or a status check's, moves it.
-    assert_eq!(open(&dir).info().format_version, 19);
-    assert_eq!(numbers(&dir), (19, 19));
+    assert_eq!(open(&dir).info().format_version, SEEDED_FORMAT_VERSION);
+    assert_eq!(
+        numbers(&dir),
+        (SEEDED_FORMAT_VERSION, SEEDED_FORMAT_VERSION)
+    );
     clean(&dir);
 }
 
@@ -680,9 +816,13 @@ fn the_first_write_of_the_resumed_seed_moves_the_store_to_the_seeded_number() {
         let dir = partial_dir(&format!("resume-write-{name}"));
         let store = open_to_resume(&dir);
         call(&store);
-        assert_eq!(store.info().format_version, 19, "{name}");
+        assert_eq!(store.info().format_version, SEEDED_FORMAT_VERSION, "{name}");
         drop(store);
-        assert_eq!(numbers(&dir), (19, 19), "{name}");
+        assert_eq!(
+            numbers(&dir),
+            (SEEDED_FORMAT_VERSION, SEEDED_FORMAT_VERSION),
+            "{name}"
+        );
         clean(&dir);
     }
 }
@@ -706,17 +846,20 @@ fn a_seed_call_in_a_transaction_publishes_the_seeded_number_when_the_transaction
     bound.commit_transaction().unwrap();
     assert_eq!(
         store.info().format_version,
-        19,
+        SEEDED_FORMAT_VERSION,
         "the handle follows the commit"
     );
     assert_eq!(
         crate::format::read(&dir).unwrap().unwrap().format_version,
-        19,
+        SEEDED_FORMAT_VERSION,
         "FORMAT follows the commit"
     );
     drop(bound);
     drop(store);
-    assert_eq!(numbers(&dir), (19, 19));
+    assert_eq!(
+        numbers(&dir),
+        (SEEDED_FORMAT_VERSION, SEEDED_FORMAT_VERSION)
+    );
     let report = crate::verify::verify_store_dir(&dir, None).unwrap();
     assert_eq!(report.mismatches, Vec::<String>::new());
     assert_eq!(report.verdict, crate::verify::Verdict::Ok);
@@ -741,27 +884,27 @@ fn a_seed_call_in_a_transaction_that_rolls_back_leaves_the_native_number() {
 
 /// A snapshot that reads `FORMAT` before it pins the records can see the window of a seed call that committed its
 /// seeded number but has not renamed `FORMAT` yet: `FORMAT` at the native number beside
-/// records at 19. The copy takes the number from
+/// records at the seeded number. The copy takes the number from
 /// the pinned records, so its `FORMAT`, its records and its manifest agree and it verifies.
 #[test]
 fn a_snapshot_taken_while_format_lags_the_records_carries_the_pinned_number() {
     let dir = seeded_dir("snapshot-format-lag");
     let store = open(&dir);
     let mut lagging = crate::format::read(&dir).unwrap().unwrap();
-    assert_eq!(lagging.format_version, 19);
+    assert_eq!(lagging.format_version, SEEDED_FORMAT_VERSION);
     lagging.format_version = FORMAT_VERSION;
     crate::format::write(&dir, &lagging).unwrap();
     let target = dir.parent().unwrap().join("copy");
     let manifest = store
         .snapshot_to(&target, &crate::snapshot::SnapshotOp::new())
         .unwrap();
-    assert_eq!(manifest.engine_format_version, 19);
+    assert_eq!(manifest.engine_format_version, SEEDED_FORMAT_VERSION);
     assert_eq!(
         crate::format::read(&target)
             .unwrap()
             .unwrap()
             .format_version,
-        19,
+        SEEDED_FORMAT_VERSION,
         "the copy's FORMAT follows its records"
     );
     let report = crate::verify::verify_store_dir(&target, None).unwrap();
@@ -855,7 +998,7 @@ fn record_number(dir: &Path) -> u32 {
 /// A store an earlier build seeded at an older native format is upgraded along the native line and moved to the seeded
 /// number. A crash after the first commit of that open must not leave the store at the native number with its seed
 /// record: a build of the native line would open it and read it without its row marks. The move is part of the
-/// upgrade's transaction, so the first commit already holds 19; a reopen finds 19 and the native line refuses it.
+/// upgrade's transaction, so the first commit already holds the seeded number; a reopen finds it and the native line refuses it.
 #[test]
 fn a_crash_after_the_native_upgrade_commits_never_leaves_a_seeded_store_at_the_native_number() {
     for keep_seed_format in [false, true] {
@@ -902,7 +1045,7 @@ fn a_crash_after_the_native_upgrade_commits_never_leaves_a_seeded_store_at_the_n
         .err()
         .expect("a build of the native line must refuse the store");
         assert_eq!(error.code, crate::error::FORMAT_UNKNOWN);
-        // This build's reopen finishes the move: records and FORMAT at 19, the seed record kept.
+        // This build's reopen finishes the move: records and FORMAT at the seeded number, the seed record kept.
         let store = open(&dir);
         assert_eq!(store.info().format_version, SEEDED_FORMAT_VERSION);
         assert_eq!(store.stored_seed_id().unwrap().as_deref(), Some("seed-1"));
