@@ -35,7 +35,9 @@
 //!   document with no pending record writes its postings at once instead.
 //! - Concurrent writers (`occ_kv`): when the counter reaches [`FOLD_AT`] the write folds every
 //!   pending record ([`fold_all`]). A store that one writer left with up to `SW_PENDING_LIMIT`
-//!   records pending folds them on its first such write.
+//!   records pending is drained down to [`FOLD_AT`] by the open, in short slices
+//!   (`drain.rs`), so its first write folds no more than a store with concurrent writers always
+//!   does.
 //!
 //! A rebuild of a document (`index_build.rs`) clears its pre-folded keys, writes its postings
 //! directly and drops its pending record.

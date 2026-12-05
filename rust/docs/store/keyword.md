@@ -216,7 +216,11 @@ What moves the pending records into the postings depends on the store (`lib.rs` 
   statement and redoes the undone work at once.
 - Concurrent writers: the write that brings the count to 64 (`FOLD_AT`) folds every pending record into the postings
   and forward records (a reindex, as above) and deletes the pending records, in the same transaction. A brain opened
-  this way after one-writer use may hold up to 512 pending records and folds them on its first write.
+  this way after one-writer use may hold up to 512 pending records; the open drains them down to 64 before it returns
+  (`keyword/drain.rs`): each slice is one short transaction that runs one budgeted pre-fold step, a slice that loses a
+  conflict to another writer is dropped and read again, and a crash between slices leaves the brain valid, so the next
+  open goes on. The first write then folds at most 64 records. The cost moves to that open: on a debug build a full
+  backlog took about 2.9 s to open (221 slices, the longest 66 ms), against 33 ms with nothing pending.
 
 A pending document's posting keys are the terms its forward record lists plus the pending terms a step put early.
 Readers ignore them while the pending record exists. Whatever replaces or drops a pending record (an edit, a purge, a
