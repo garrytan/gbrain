@@ -29,7 +29,6 @@ const EXEMPT: Record<string, string> = {
   'src/core/cycle/extract-atoms-page-state.ts': 'unchanged-input atom reuse moves existing atoms onto the page\'s new content hash under withTrustKeep; it writes no text',
   'src/core/cycle/grade-takes.ts': 'writes resolution fields on existing takes; no new claim text',
   'src/core/cycle/phantom-redirect.ts': 'slug redirect (placement only)',
-  'src/core/embed-facts.ts': 'embedding columns only',
   'src/core/embedding-dim-check.ts': 'embedding columns only',
   'src/core/extract/receipt-writer.ts': 'gbrain-generated extraction receipt page (counts, cost, model id); no external text',
   'src/core/facts/file-body-guard.ts': 'row-locked compare-and-swap body mirror: fence-write callers gate newly appended rows; forget, proposal-supersede, unfenced-facts and phantom-redirect only strike, adopt or relocate facts already stored; this helper adds no independently sourced text',
