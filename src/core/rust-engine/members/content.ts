@@ -233,6 +233,7 @@ export const CONTENT_MEMBERS = {
   addLinksBatch: 'links',
   replaceDerivedLinks: 'links',
   replaceDerivedLinksBatch: 'links',
+  lockRegisteredSourceIds: 'links',
   replaceWantedLinkRows: 'links',
   removeLink: 'links',
   removeLinksByPagesAndSource: 'links',

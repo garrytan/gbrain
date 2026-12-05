@@ -94,6 +94,7 @@ import type { EntityKeyRow, EntityKeyRowsOpts } from './engine-sql/entity-keys.t
 import * as identityDecisionsImpl from './engine-sql/identity-decisions.ts';
 import * as tagsImpl from './engine-sql/tags.ts';
 import * as linksImpl from './engine-sql/links.ts';
+import * as wantedLinksImpl from './engine-sql/wanted-links.ts';
 import * as timelineImpl from './engine-sql/timeline.ts';
 import * as sourcesImpl from './engine-sql/sources.ts';
 import * as linkSlugReadsImpl from './engine-sql/link-slug-reads.ts';
@@ -290,7 +291,9 @@ import type { RelationshipKey, RelationshipStateWrite } from './link-relationshi
 import type { CoverageRelevance } from './search/retrieval-coverage.ts';
 import type { ProjectionReadinessScope } from './search/projection-readiness.ts';
 import * as chunkReadsImpl from './engine-sql/chunk-reads.ts';
+import * as timelineReadsImpl from './engine-sql/timeline-reads.ts';
 import * as timelineRepairImpl from './engine-sql/timeline-repair-reads.ts';
+import type { TimelineRowDeletion } from './engine-sql/timeline-reads.ts';
 import * as telemetryImpl from './engine-sql/telemetry.ts';
 import * as chatUsageImpl from './engine-sql/chat-usage.ts';
 import * as aliasFanoutReadsImpl from './engine-sql/alias-fanout-reads.ts';
@@ -375,14 +378,11 @@ import { assertPgliteGraduationOpenable } from './persistence/graduation-custody
 import { resolveActiveEmbeddingColumnFromEngine, quoteIdentifier } from './search/embedding-column.ts';
 import * as takesImpl from './engine-sql/takes.ts';
 import * as salienceImpl from './engine-sql/salience.ts';
-import * as wantedLinksImpl from './engine-sql/wanted-links.ts';
 import * as beliefImpl from './engine-sql/belief.ts';
 import * as withdrawalPages from './engine-sql/withdrawal-pages.ts';
 import * as withdrawalFence from './engine-sql/withdrawal-fence.ts';
 import * as filesImpl from './engine-sql/files.ts';
 import { frontmatterWhereSql } from './search/frontmatter-where.ts';
-import * as timelineReadsImpl from './engine-sql/timeline-reads.ts';
-import type { TimelineRowDeletion } from './engine-sql/timeline-reads.ts';
 import * as decideStoreImpl from './engine-sql/decide-store.ts';
 import * as fieldUsageImpl from './engine-sql/field-usage.ts';
 import * as beliefPurgeImpl from './engine-sql/belief-purge.ts';

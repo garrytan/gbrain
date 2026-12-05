@@ -263,7 +263,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'lockEmbeddingSwitch', 'lockFactForWithdrawal', 'lockGenerationKey', 'lockHeldConcept',
   'lockLegacyAccessTokens', 'lockLiveConceptMembers', 'lockLivePagesByKey', 'lockMentionEntries', 'lockMentionSources',
   'lockNoopEmbeddingWindow', 'lockOAuthClient', 'lockOauthClientName', 'lockOverdueHold',
-  'lockPurgeSource', 'lockReconcileRevision', 'lockSegmentedGenerationPage',
+  'lockPurgeSource', 'lockReconcileRevision', 'lockRegisteredSourceIds', 'lockSegmentedGenerationPage',
   'lockSharedSkillBrainId', 'lockSourceForUpdate', 'lockSourceRow', 'lockSourceShared', 'lockWriteRequest',
   'lockWriteRequestsById', 'loopFactDrift', 'markTransactionReadOnly', 'matchHeadStems', 'matchSavedFacts',
   'matchTakeRows', 'maxFenceRowNum', 'maxFenceRowNumOfPage', 'nextLivePageAfter',

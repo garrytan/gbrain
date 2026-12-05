@@ -24,7 +24,6 @@ import { LEDGER_MEMBERS } from './members/ledgers.ts';
 export type MemberClass = 'implemented' | Capability;
 
 export const RUST_ENGINE_MEMBERS = {
-  lockRegisteredSourceIds: 'links',
   ...FOUNDATION_MEMBERS,
   ...PAGES_MEMBERS,
   ...CONTENT_MEMBERS,

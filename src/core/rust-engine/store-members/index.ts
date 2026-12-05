@@ -3,14 +3,17 @@
  * prototype (rust-engine.ts); a member in `RUST_ENGINE_MEMBERS` that is not here refuses with `engine_capability_missing`.
  */
 import type { BrainEngine } from '../../engine.ts';
+import * as mentionPass from './mention-pass.ts';
 import * as guestSources from './guest-sources.ts';
 import * as guestNotes from './guest-notes.ts';
 import * as chunks from './chunks.ts';
 import * as config from './config.ts';
 import * as graph from './graph.ts';
+import * as links from './links.ts';
 import * as pages from './pages.ts';
 import * as search from './search.ts';
 import * as tags from './tags.ts';
+import * as timeline from './timeline.ts';
 // One module per planned family (docs/designs/RUST_ENGINE_INTERFACES.md), each listed once so building one edits
 // only its own file.
 import * as pageOps from './page-ops.ts';
@@ -25,6 +28,7 @@ import * as sessionState from './session-state.ts';
 import * as codeEdges from './code-edges.ts';
 import * as stats from './stats.ts';
 import * as linkQueries from './link-queries.ts';
+import * as timelineQueries from './timeline-queries.ts';
 import * as chunkQueries from './chunk-queries.ts';
 import * as embedStaleWork from './embed-stale-work.ts';
 import * as transactions from './transactions.ts';
@@ -62,6 +66,7 @@ import * as pageMutationReads from './page-mutation-reads.ts';
 import * as writerAdmin from './writer-admin.ts';
 import * as writerRelease from './writer-release.ts';
 import * as publicationJournal from './publication-journal.ts';
+import * as manualLinks from './manual-links.ts';
 import * as writerStatus from './writer-status.ts';
 import * as collateStoreReads from './collate-store-reads.ts';
 import * as writeAttribution from './write-attribution.ts';
@@ -88,11 +93,10 @@ import * as cliReadsExport from './cli-reads-export.ts';
 import * as cycleReads from './cycle-reads.ts';
 import * as aliasOrphans from './alias-orphans.ts';
 import * as synopsisTier from './synopsis-tier.ts';
+import * as remoteLinks from './remote-links.ts';
 import * as access from './access.ts';
 import * as opCheckpoint from './op-checkpoint.ts';
-import * as links from './links.ts';
 import * as sources from './sources.ts';
-import * as timeline from './timeline.ts';
 import * as versions from './versions.ts';
 import * as extraction from './extraction.ts';
 import * as facts from './facts.ts';
@@ -102,7 +106,6 @@ import * as contradictions from './contradictions.ts';
 import * as evalCapture from './eval-capture.ts';
 import * as salience from './salience.ts';
 import * as rawFiles from './raw-files.ts';
-import * as timelineQueries from './timeline-queries.ts';
 import * as keyword from './keyword.ts';
 import * as vectors from './vectors.ts';
 import * as embeddings from './embeddings.ts';
@@ -115,6 +118,8 @@ import * as persistenceIdentity from './persistence-identity.ts';
 const { readBrainMode: _brainModeHelper, ...writerReleaseMembers } = writerRelease;
 
 export const STORE_MEMBERS = {
+  // The mention pass and the gazetteer, extract snapshot and explain reads (rust/docs/store/mention-state.md).
+  ...mentionPass,
   ...guestSources,
   ...guestNotes,
   initSchema,
@@ -166,6 +171,7 @@ export const STORE_MEMBERS = {
   ...writerReleaseMembers,
   // A bound publication's request-row reads and writes around its files (same doc, "Publication journal").
   ...publicationJournal,
+  ...manualLinks,
   ...writerStatus,
   // Reads callers once ran through executeRaw: feedback, pins, credentials (rust/docs/store).
   ...collateStoreReads,
@@ -205,6 +211,8 @@ export const STORE_MEMBERS = {
   ...engineMigration,
   // The synopsis tier's configuration read (rust/docs/store/synopsis-tier.md).
   ...synopsisTier,
+  // The remote links effect's edge reads and writes and its batch re-arm (rust/docs/store/remote-links.md).
+  ...remoteLinks,
   // The preview reads of gbrain repair visibility (rust/docs/store/repair-applies.md).
   ...visibilityScans,
   // The page-list, slug-source, access and connector-status reads (rust/docs/store/list-reads.md).
