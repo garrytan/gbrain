@@ -92,7 +92,9 @@ interface PluginCtx {
 }
 
 export function register(api: PluginApi) {
-  const foldingOpts = foldingOptionsFromPluginConfig(api.pluginConfig);
+  const hostSupportsTools = typeof api.registerTool === 'function';
+  const rawFoldingOpts = foldingOptionsFromPluginConfig(api.pluginConfig);
+  const foldingOpts = hostSupportsTools ? rawFoldingOpts : { ...(rawFoldingOpts ?? {}), enabled: false };
   const foldingCfg = resolveContextFoldingConfig(foldingOpts);
   if (foldingCfg.disabledReason) {
     api.logger?.warn(`GBrain context folding disabled: ${foldingCfg.disabledReason}`);

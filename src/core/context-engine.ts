@@ -1409,7 +1409,7 @@ export function createGBrainContextEngine(ctx: {
       // manifest ⇒ parts untouched ⇒ byte-identical to the pre-cathedral-5
       // output (pinned).
       const activeFoldingCfg = resolveContextFoldingConfig(ctx.contextFolding);
-      const assembledMessages = assembleMessagesWithFolding({ store: activeFoldStore(activeFoldingCfg), config: activeFoldingCfg, sessionId, sessionKey, messages: msgs, tokenBudget });
+      const assembledMessages = assembleMessagesWithFolding({ store: activeFoldStore(activeFoldingCfg), config: activeFoldingCfg, sessionId, sessionKey, messages: msgs, tokenBudget, availableTools });
       const parts = [contextBlock, ...await openClawCoreLane(workspaceDir, CHECKPOINT_POLL_TIMEOUT_MS).additions({
         sessionId: sanitizeEngineSessionId(sessionId ?? sessionKey ?? null), messages: assembledMessages, tokenBudget, availableTools })];
       if (checkpointBlock) parts.push(checkpointBlock);
@@ -1478,7 +1478,7 @@ export function createGBrainContextEngine(ctx: {
       const activeFoldingCfg = resolveContextFoldingConfig(ctx.contextFolding);
       const foldSid = params?.sessionId ?? params?.sessionTarget?.sessionId ?? null;
       const foldKey = (typeof params?.sessionKey === 'string' ? params.sessionKey : null) ?? params?.sessionTarget?.sessionKey ?? null;
-      const plan = planCompactWithFolding({ store: activeFoldStore(activeFoldingCfg), config: activeFoldingCfg, sessionId: foldSid, sessionKey: foldKey, currentTokenCount: params?.currentTokenCount, tokenBudget: params?.tokenBudget, customInstructions: params?.customInstructions, reason: typeof params?.reason === 'string' ? params.reason : undefined, force: params?.force, compactionTarget: typeof params?.compactionTarget === 'string' ? params.compactionTarget : undefined });
+      const plan = planCompactWithFolding({ store: activeFoldStore(activeFoldingCfg), config: activeFoldingCfg, sessionId: foldSid, sessionKey: foldKey, currentTokenCount: params?.currentTokenCount, tokenBudget: params?.tokenBudget, customInstructions: params?.customInstructions, reason: typeof params?.reason === 'string' ? params.reason : undefined, compactionTarget: typeof params?.compactionTarget === 'string' ? params.compactionTarget : undefined });
       if (plan.action === 'fold') {
         return { ok: true, compacted: true, result: { tokensBefore: plan.tokensBefore, gbrain_checkpoint: gbrainCheckpoint, gbrain_fold: { path: 'fold', tokensBefore: plan.tokensBefore, tokenBudget: plan.tokenBudget } } };
       }

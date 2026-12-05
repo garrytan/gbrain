@@ -91,7 +91,7 @@ describe('openclaw-context-engine plugin entry', () => {
 
       expect(engine).toBeDefined();
       expect(engine.info.id).toBe(ENGINE_ID);
-      expect(engine.info.ownsCompaction).toBe(true);
+      expect(engine.info.ownsCompaction).toBe(false);
       expect(engine.info.transcriptSemantics).toEqual({
         currentTurnFence: 'before-current-turn-entry-v1',
         turnAdvancementIdempotency: 'atomic-idempotent-v1',
