@@ -3052,8 +3052,14 @@ const m = (await import(pathToFileURL(dir + '/index.js').href)).default;
 m.register({ on() {} });
 const doneSync = existsSync(markerPath);
 const deadline = Date.now() + 10_000;
-while (!existsSync(markerPath) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25));
-console.log(JSON.stringify({ doneSync, events: existsSync(markerPath) ? readFileSync(markerPath, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : [] }));
+const readReady = () => {
+  if (!existsSync(markerPath)) return null;
+  const raw = readFileSync(markerPath, 'utf8');
+  return raw.endsWith('\n') ? raw.trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : null;
+};
+let events = null;
+while ((events = readReady()) === null && Date.now() < deadline) await new Promise((r) => setTimeout(r, 25));
+console.log(JSON.stringify({ doneSync, events: events ?? [] }));
 process.exit(0);
 `);
     const r = Bun.spawnSync([NODE!, probe, pluginDir(b), marker], { env: { PATH: b.env.PATH!, HOME: b.home }, stdout: 'pipe', stderr: 'pipe', timeout: 30_000 });
