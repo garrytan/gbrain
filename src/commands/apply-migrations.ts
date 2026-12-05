@@ -87,8 +87,6 @@ interface ApplyMigrationsArgs {
   forceOrchestrator?: boolean;
   forceSchema?: boolean;
   forceAll?: boolean;
-  /** v0.30.1 (D6 / X3): bypass verify-hook drift detection on a single run. */
-  skipVerify?: boolean;
   /** #4364: exit 1 when the DB pre-flight probe fails instead of proceeding filesystem-only. */
   requireDb: boolean;
   /** #7108: operator-only statement budget (minutes, 0 = none) for this run's schema migrations. */
@@ -116,6 +114,10 @@ function parseArgs(args: string[]): ApplyMigrationsArgs {
       'Example: gbrain apply-migrations --migration 0.53.0 --accept-reviewed-inventory default=<digest> --yes'), COMMAND);
     accepted[match![1]] = match![2];
   });
+  if (has('--skip-verify')) {
+    exitCliError(usageError('--skip-verify is not supported by apply-migrations; verify hooks always run.',
+      'Rerun without --skip-verify: gbrain apply-migrations --yes'), COMMAND);
+  }
   const budget = val('--statement-timeout');
   if (has('--statement-timeout') && !/^\d+$/.test(budget ?? '')) {
     exitCliError(usageError('--statement-timeout takes whole minutes (0 removes the limit) for this run\'s schema migrations.',
@@ -143,7 +145,6 @@ function parseArgs(args: string[]): ApplyMigrationsArgs {
     forceOrchestrator: has('--force-orchestrator'),
     forceSchema: has('--force-schema'),
     forceAll: has('--force-all') || has('--force'),
-    skipVerify: has('--skip-verify'),
     requireDb: has('--require-db'),
     ...(budget !== undefined && has('--statement-timeout') ? { statementTimeoutMinutes: Number(budget) } : {}),
     help: has('--help') || has('-h'),
@@ -196,8 +197,6 @@ Usage:
                                          runMigrations from current config.version.
   gbrain apply-migrations --force        (alias --force-all) Apply both
                                          --force-orchestrator and --force-schema.
-  gbrain apply-migrations --skip-verify  Bypass post-condition verify hooks on
-                                         non-idempotent migrations (D6 escape hatch).
 
 Flags:
   --require-db                           Exit 1 when the database is unreachable
