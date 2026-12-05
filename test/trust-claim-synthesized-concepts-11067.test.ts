@@ -341,14 +341,14 @@ for (const backend of testBackends()) {
           { type: 'concept', synthesized_by: 'synthesize_concepts-v0.41' });
         expect(currentRaw).toBeGreaterThan(ceiling);
 
-        // Dry-run preview and apply on unclaimed source must agree and honor lower caps + preserve current unknown concepts.
+        // Dry-run preview and apply on unclaimed source must agree: lower-capped and current unknown concepts stay unknown (never raised).
         const dryUnclaimed = await runTrustBackfill(engine, { dryRun: true, sources: ['guard-unclaimed'] });
         expect(dryUnclaimed.projected.agent_written).toBe(0);
-        expect(dryUnclaimed.projected.external_untrusted).toBe(1);
-        expect(dryUnclaimed.projected.unknown).toBe(3); // legacyLowerUnknown + unknownAtom + currentClassic
+        expect(dryUnclaimed.projected.external_untrusted).toBe(0);
+        expect(dryUnclaimed.projected.unknown).toBe(4); // legacyLowerExternal + legacyLowerUnknown + unknownAtom + currentClassic
 
         await runTrustBackfill(engine, { sources: ['guard-unclaimed'] });
-        expect((await tier('pages', legacyLowerExternal)).t).toBe('external_untrusted');
+        expect((await tier('pages', legacyLowerExternal)).t).toBe('unknown');
         expect((await tier('pages', legacyLowerUnknown)).t).toBe('unknown');
         expect((await tier('pages', currentClassic)).t).toBe('unknown');
 
@@ -371,23 +371,36 @@ for (const backend of testBackends()) {
       }
     }, 120_000);
 
-    test('backfill propagates unknown->external_untrusted lowerings through derivation_inputs and relower preserves recorded-unknown parent taint for children', async () => {
-      await repolessSource('prop-unclaimed');
+    test('dryRun projected counts match apply when a recorded-derivation concept references a lowered input, and relower preserves recorded-unknown parent taint', async () => {
+      await repolessSource('parity-claim');
       await repolessSource('relower-parent-unknown');
 
-      // 1. Ordinary backfill lowers a legacy concept from unknown to external_untrusted via frontmatter cap;
-      // a page derived from that concept via derivation_inputs must follow down to external_untrusted (and raises must not propagate).
-      const extConcept = await page('prop-unclaimed', 'concepts/ext-input', 'concept',
-        { type: 'concept', synthesized_by: 'synthesize_concepts-v0.41', trust_tier: 'external_untrusted' });
-      const derivedFromExt = await page('prop-unclaimed', 'notes/derived-from-ext', 'note', {});
-      await stamp('pages', derivedFromExt, 'agent_written', 'derive:synthesis');
+      // 1. A recorded-derivation concept stored at unknown references a legacy input that claim lowers to external_untrusted.
+      // Dry-run projected counts (listClaimSources + runTrustBackfill --dry-run) must match post-apply tier counts exactly.
+      const extInput = await page('parity-claim', 'clips/ext-input', 'note',
+        { source_url: 'https://example.com/post', clipped_at: '2026-01-01T00:00:00Z' });
+      const derivedConcept = await page('parity-claim', 'concepts/derived-from-ext', 'concept',
+        { type: 'concept', synthesized_by: 'synthesize_concepts-v0.41' });
       await engine.executeRaw(
-        `INSERT INTO derivation_inputs(derived_table, derived_id, input_table, input_id, source_id) VALUES('pages', $1::text, 'pages', $2::text, 'prop-unclaimed')`,
-        [derivedFromExt, extConcept]);
+        `INSERT INTO derivation_inputs(derived_table, derived_id, input_table, input_id, source_id) VALUES('pages', $1::text, 'pages', $2::text, 'parity-claim')`,
+        [derivedConcept, extInput]);
 
-      await runTrustBackfill(engine, { sources: ['prop-unclaimed'] });
-      expect((await tier('pages', extConcept)).t).toBe('external_untrusted');
-      expect((await tier('pages', derivedFromExt)).t).toBe('external_untrusted');
+      const claimPreview = (await listClaimSources(engine)).sources.find(s => s.id === 'parity-claim')!;
+      expect(claimPreview.projected_if_claimed.external_untrusted).toBe(1);
+      expect(claimPreview.projected_if_claimed.unknown).toBe(1);
+
+      await recordSourceClaims(engine, ['parity-claim']);
+      const backfillPreview = await runTrustBackfill(engine, { dryRun: true, sources: ['parity-claim'] });
+      expect(backfillPreview.projected.external_untrusted).toBe(1);
+      expect(backfillPreview.projected.unknown).toBe(1);
+
+      await liftClaimedSources(engine);
+      const afterRows = await engine.executeRaw<{ trust_tier: TrustTier; n: number | string }>(
+        `SELECT trust_tier, count(*) AS n FROM pages WHERE source_id = 'parity-claim' GROUP BY trust_tier`);
+      const afterCounts = Object.fromEntries(afterRows.map(r => [r.trust_tier, Number(r.n)]));
+      expect(afterCounts).toEqual({ external_untrusted: 1, unknown: 1 });
+      expect((await tier('pages', extInput)).t).toBe('external_untrusted');
+      expect((await tier('pages', derivedConcept)).t).toBe('unknown');
 
       // 2. A legacy concept on a claimed source was later lowered to unknown (recorded in DB write_origin, not frontmatter).
       // A previously claim-lifted fence fact on that concept must relower all the way to unknown, not stop at agent_written.
