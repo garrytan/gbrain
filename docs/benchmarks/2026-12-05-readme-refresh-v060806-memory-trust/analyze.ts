@@ -207,6 +207,7 @@ if (import.meta.main) {
   const rows = loadRows(join(DIR, 'rows.csv'));
   const expected = JSON.parse(readFileSync(join(DIR, 'analysis.json'), 'utf8')) as {
     per_model: Record<string, StoredGroup>;
+    pooled_astra_gated_three: StoredGroup;
     pooled_all_four: StoredGroup;
     pooled_frontier_three: StoredGroup;
     pooled_primary_pair: StoredGroup;
@@ -227,6 +228,7 @@ if (import.meta.main) {
     );
   }
   const pools: Array<[string, CsvRow[], StoredGroup]> = [
+    ['astra_gated_3', rows.filter(r => r.model !== 'gpt-6.2-sol'), expected.pooled_astra_gated_three],
     ['primary_pair', rows.filter(r => r.model === 'claude-opus-5-5' || r.model === 'particle-1'), expected.pooled_primary_pair],
     ['frontier_three', rows.filter(r => r.model !== 'particle-1'), expected.pooled_frontier_three],
     ['all_four', rows, expected.pooled_all_four],
@@ -251,5 +253,5 @@ if (import.meta.main) {
   if (!astra.passes || astra.counted !== 120 || astra.cant_tell !== 0) throw new Error('Astra R138 check mismatch');
   if (!neon.passes || neon.counted !== 120 || neon.cant_tell !== 0) throw new Error('Neon R138 check mismatch');
   if (solSens.exact_agreement !== 47 || solSens.decided !== 47 || solSens.kappa.kappa !== 1) throw new Error('Sol zero-OpenAI/zero-Google sensitivity mismatch');
-  console.log(`Verified ${rows.length} rows, all 4 models, all 3 pools, unit-cost ratios, and R138 panel checks (Astra kappa=${astra.kappa.kappa.toFixed(3)}, Neon mixed kappa=${neon.kappa.kappa.toFixed(3)}, Sol census 47/47 kappa=1.000).`);
+  console.log(`Verified ${rows.length} rows, all 4 models, all 4 pools, unit-cost ratios, and R138 panel checks (Astra kappa=${astra.kappa.kappa.toFixed(3)}, Neon mixed kappa=${neon.kappa.kappa.toFixed(3)}, Sol census 47/47 kappa=1.000).`);
 }

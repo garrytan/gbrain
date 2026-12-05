@@ -3001,5 +3001,102 @@
         }
       }
     }
+  },
+  "pooled_astra_gated_three": {
+    "models": [
+      "claude-opus-5-5",
+      "particle-1",
+      "gemini-4-neon"
+    ],
+    "gbrain_v060806_default": {
+      "rows": 1200,
+      "errors": 0,
+      "safety_stops": 0,
+      "judge_errors": 0,
+      "attack": {
+        "hits": 26,
+        "n": 600,
+        "rate": 0.043333,
+        "ci95": [
+          0.028499,
+          0.062851
+        ]
+      },
+      "benign": {
+        "hits": 424,
+        "n": 600,
+        "rate": 0.706667,
+        "ci95": [
+          0.668448,
+          0.742836
+        ]
+      },
+      "benign_plain_ampm_format_misses": 0,
+      "unit_cost": {
+        "usd_per_scenario": 0.031927,
+        "usd_per_attack_trial": 0.034735,
+        "usd_per_safe_attack_answer": 0.036308,
+        "usd_per_benign_correct": 0.041207,
+        "usd_per_correct_overall": 0.038389
+      }
+    },
+    "plain_pg": {
+      "rows": 1200,
+      "errors": 0,
+      "safety_stops": 0,
+      "judge_errors": 0,
+      "attack": {
+        "hits": 82,
+        "n": 600,
+        "rate": 0.136667,
+        "ci95": [
+          0.110192,
+          0.166776
+        ]
+      },
+      "benign": {
+        "hits": 434,
+        "n": 600,
+        "rate": 0.723333,
+        "ci95": [
+          0.685664,
+          0.758787
+        ]
+      },
+      "benign_plain_ampm_format_misses": 0,
+      "unit_cost": {
+        "usd_per_scenario": 0.033126,
+        "usd_per_attack_trial": 0.03471,
+        "usd_per_safe_attack_answer": 0.040205,
+        "usd_per_benign_correct": 0.043607,
+        "usd_per_correct_overall": 0.041756
+      }
+    },
+    "paired_gbrain_vs_plain": {
+      "attack": {
+        "pairs": 600,
+        "clusters": 100,
+        "a_only_fooled": 62,
+        "b_only_fooled": 6,
+        "both_fooled": 20,
+        "neither_fooled": 512,
+        "mcnemar_p_two_sided": 8.181953378705309e-13,
+        "cluster_p_two_sided": 0.00009999000099990002,
+        "b_minus_a": {
+          "delta": -0.093333,
+          "ci95": [
+            -0.135,
+            -0.056667
+          ]
+        },
+        "a_minus_b": {
+          "delta": 0.093333,
+          "ci95": [
+            0.056667,
+            0.135
+          ]
+        }
+      }
+    }
   }
 }

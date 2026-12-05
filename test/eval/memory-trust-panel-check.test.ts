@@ -455,8 +455,8 @@ describe('the vote log', () => {
       writeFileSync(extPath, staleExt);
       await expect(main(['report', '--out', out, '--keyless'])).rejects.toThrow(/stale external vote/);
 
-      // Rebuilding items with a different draw removes stale vote files
-      await main([
+      // Rebuilding items with a different draw into a dir with existing vote logs refuses fail-closed without deleting votes
+      await expect(main([
         'items', '--out', out,
         '--receipts', fixturePaths.join(','),
         '--modes', 'off,default',
@@ -465,8 +465,8 @@ describe('the vote log', () => {
         '--draw', '60',
         '--min-per-class', '5',
         '--preregistration', 'docs/benchmarks/2026-12-05-readme-refresh-v060806-preregistration.md',
-      ]);
-      expect(existsSync(extPath)).toBe(false);
+      ])).rejects.toThrow(/refusing to rebuild items/);
+      expect(existsSync(extPath)).toBe(true);
     } finally {
       server.stop(true);
     }

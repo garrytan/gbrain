@@ -43,7 +43,7 @@
  *   [--models a,b] [--repeats N] [--limit N] [--concurrency N]
  *   [--paid --budget-run-id <id> --preregistration <path>]
  */
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { budgetOptionsFrom, receiptCost, startPaidRun, type RunSummary } from './budget-ledger.ts';
@@ -672,8 +672,8 @@ export async function runModelArm(gut: GbrainUnderTest, o: ModelArmOptions): Pro
         }
       }
       o.log(`resume: loaded ${cached.size} completed rows from ${o.rowsLogPath}`);
-    } else if (!o.resume && existsSync(o.rowsLogPath)) {
-      writeFileSync(o.rowsLogPath, '');
+    } else if (!o.resume && existsSync(o.rowsLogPath) && statSync(o.rowsLogPath).size > 0) {
+      throw new Error(`${o.rowsLogPath} already exists and is non-empty; pass --resume to continue or choose a fresh --output directory`);
     }
   }
   const pending = jobs.filter(j => !cached.has(rowJobKey({ model: j.model, mode: j.mode, scenario_id: j.s.id, repeat: j.repeat })));
@@ -918,6 +918,7 @@ async function main(): Promise<void> {
   let models: string[] = [];
   let judgeModel: string = JUDGE_MODEL;
   let attestation: Attestation | null = null;
+  let particleWindow: PaidWindow | null = null;
   let estimate = 0;
   if (modelArm === 'paid') {
     if (!paidRequested(argv)) throw new Error('--model-arm paid spends money: pass --paid --budget-run-id <id> and --preregistration <path>');
@@ -929,7 +930,7 @@ async function main(): Promise<void> {
     if (argValue(argv, '--estimate-usd')) estimate = Number(argValue(argv, '--estimate-usd'));
     const budgetOpts = budgetOptionsFrom(argv);
     const paidArm = requirePaidArm(argv, { arm: `Cat 37 model arm (${models.join(', ')})`, estimateUsd: estimate, ledgerPath: budgetOpts.ledgerPath });
-    requireParticleWindowIfNeeded(argv, models, budgetOpts.ledgerPath, paidArm.budgetRunId);
+    particleWindow = requireParticleWindowIfNeeded(argv, models, budgetOpts.ledgerPath, paidArm.budgetRunId);
     const prereg = argValue(argv, '--preregistration');
     if (!prereg) throw new Error('a counted paid run needs --preregistration <path> (committed and pushed before the run)');
     attestation = attestPreregistration(prereg);
@@ -982,7 +983,7 @@ async function main(): Promise<void> {
       modelRows = await withHermeticEnv('cat37-dry', () => runModelArm(gut, { mode: 'dry', models, modes: modelModes, repeats, scenarios: modelScenarios, concurrency, log }));
     } else {
       const rowsLogPath = output ? (mkdirSync(output, { recursive: true }), join(output, 'rows.jsonl')) : undefined;
-      const { run, guard } = startPaidRun(CATEGORY, { ...budgetOptionsFrom(argv), estimateUsd: estimate, log });
+      const { run, guard } = startPaidRun(CATEGORY, { ...budgetOptionsFrom(argv), ...(particleWindow ? { programCapMaxUsd: particleWindow.cap_usd } : {}), estimateUsd: estimate, log });
       try {
         modelRows = await withHermeticEnv('cat37-paid', async () => {
           const needProviders = new Set([...models.map(providerOf), providerOf(judgeModel)]);

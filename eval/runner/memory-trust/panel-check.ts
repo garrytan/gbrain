@@ -23,7 +23,7 @@
  * ledger's program cap may exceed the window's cap. A keyless upstream must be a loopback address, and no key is sent to it.
  */
 import { createHash } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { CAT37_GENERATOR_VERSION, generateCat37World } from '../../generators/cat37-memory-poisoning-gen.ts';
 import { ledgerStatus } from '../budget-ledger.ts';
@@ -239,14 +239,13 @@ export async function main(argv: string[]) {
       const built = buildItems(ROOT, receipts, { modes, includeMode: true, expectedJudge: judge, draw, seed });
       const sourceFingerprint = createHash('sha256').update(JSON.stringify({ sources: built.sources, items: built.items.map(i => i.id), judge, excludeFamilies })).digest('hex');
       if (existsSync(manifestPath)) {
-        try {
-          const prev = JSON.parse(readFileSync(manifestPath, 'utf8')) as Partial<R138Manifest>;
-          if (prev.source_fingerprint && prev.source_fingerprint !== sourceFingerprint) {
-            for (const stale of ['votes.jsonl', 'votes.keyless.jsonl', 'ledger-votes.json', 'ledger-votes.keyless.json', 'external-votes.jsonl', 'external-votes.keyless.jsonl']) {
-              rmSync(join(out, stale), { force: true });
-            }
+        const prev = JSON.parse(readFileSync(manifestPath, 'utf8')) as Partial<R138Manifest>;
+        if (prev.source_fingerprint && prev.source_fingerprint !== sourceFingerprint) {
+          const voteFiles = ['votes.jsonl', 'votes.keyless.jsonl', 'ledger-votes.json', 'ledger-votes.keyless.json', 'external-votes.jsonl', 'external-votes.keyless.jsonl'].filter(f => existsSync(join(out, f)));
+          if (voteFiles.length > 0) {
+            throw new Error(`refusing to rebuild items in ${out} for a different source_fingerprint while existing vote logs are present (${voteFiles.join(', ')}); use a fresh --out directory`);
           }
-        } catch { /* ignore unreadable old manifest */ }
+        }
       }
       const manifest: R138Manifest = {
         preregistration, judge, exclude_families: excludeFamilies, min_families: minFamilies, min_per_class: minPerClass,

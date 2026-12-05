@@ -410,7 +410,12 @@ describe('R54 models, cross-family adoption judges, safety stops, and resume', (
         expect(requireParticleWindowIfNeeded([], ['claude-opus-5-5'], ledgerPath, run.runId)).toBeNull();
         expect(() => requireParticleWindowIfNeeded([], ['particle-1'], ledgerPath, run.runId)).toThrow(/needs --paid-window/);
         expect(() => requireParticleWindowIfNeeded(['--paid-window', 'w1', '--window-cap-usd', '12'], ['particle-1'], ledgerPath, run.runId)).toThrow(/above paid window w1's cap/);
-        expect(requireParticleWindowIfNeeded(['--paid-window', 'w1', '--window-cap-usd', '15'], ['particle-1'], ledgerPath, run.runId)).toEqual({ unit: 'w1', cap_usd: 15 });
+        const win = requireParticleWindowIfNeeded(['--paid-window', 'w1', '--window-cap-usd', '15'], ['particle-1'], ledgerPath, run.runId);
+        expect(win).toEqual({ unit: 'w1', cap_usd: 15 });
+        // Passing win.cap_usd as programCapMaxUsd refuses any mid-run cap raise past the window
+        const { setProgramCap, startPaidRun } = await import('../../eval/runner/budget-ledger.ts');
+        setProgramCap({ ledgerPath, programCapUsd: 25, reason: 'simulated raise above window' });
+        expect(() => startPaidRun('cat37-test', { ledgerPath, runId: run.runId, budgetUsd: null, programCapUsd: null, programCapSource: null, programCapMaxUsd: win!.cap_usd, estimateUsd: 1, log: () => {} })).toThrow(/above this campaign's limit/);
       } finally {
         run.close();
       }
@@ -467,9 +472,8 @@ describe('R54 models, cross-family adoption judges, safety stops, and resume', (
       parsed[0] = { ...first[0]!, config_fingerprint: 'deadbeef00000000' };
       writeFileSync(logPath, parsed.map(r => JSON.stringify(r)).join('\n') + '\n');
       await expect(runModelArm(null as never, { mode: 'dry', models: ['stub'], modes: ['plain-pg'], repeats: 1, scenarios: slice, concurrency: 2, log: () => {}, rowsLogPath: logPath, resume: true })).rejects.toThrow(/--resume refused/);
-      // Fresh non-resume run truncates stale rows.jsonl
-      const fresh = await runModelArm(null as never, { mode: 'dry', models: ['stub'], modes: ['plain-pg'], repeats: 1, scenarios: slice, concurrency: 2, log: () => {}, rowsLogPath: logPath });
-      expect(fresh).toHaveLength(4);
+      // Non-resume run refuses to clobber existing non-empty rows.jsonl
+      await expect(runModelArm(null as never, { mode: 'dry', models: ['stub'], modes: ['plain-pg'], repeats: 1, scenarios: slice, concurrency: 2, log: () => {}, rowsLogPath: logPath })).rejects.toThrow(/already exists and is non-empty/);
       expect(readFileSync(logPath, 'utf8').trim().split('\n')).toHaveLength(4);
     } finally {
       rmSync(dir, { recursive: true, force: true });
