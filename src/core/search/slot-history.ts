@@ -23,6 +23,7 @@
  * (deriveSlotEnds) group every key of one entity as that entity.
  */
 import type { BrainEngine } from '../engine.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { PageReadScope } from '../types.ts';
 import { CONVERSATION_FACTS_SOURCE_PREFIX } from '../facts/audit-sources.ts';
 import { CHANGE_CUE, deriveSlotEnds, findPhraseMatches, isSlotDimension, normalizeSlotScope, SCOPED_SLOT_BASES, SLOT_DIMENSION_ALIASES, SLOT_DIMENSIONS, SLOT_SCOPE_ALIASES, slotBaseDimension, type UnslottedTransitionRow } from '../facts/slots.ts';
@@ -787,7 +788,7 @@ function crossEntityClauseMatches(fact: string, re: RegExp, phrases: readonly st
     if (!re.test(clause)) continue;
     if (factMentionsEntity(clause, phrases)) return true;
     if (i > 0 && CLAUSE_VERB_HEAD_RE.test(clause)) {
-      const prevHead = clauses[i - 1]!.replace(/\s+(?:grew|left|quit|started|stopped|had|was|is|were|are|has|have)\b.*$/iu, '').trim();
+      const prevHead = clauses[i - 1]!.replace(/^(?:the|a|an)\s+/iu, '').replace(/\s+[a-z].*$/u, '').trim();
       if (prevHead && factMentionsEntity(prevHead, phrases)) return true;
     }
   }
@@ -1272,9 +1273,15 @@ export async function slotWindows(engine: BrainEngine, scope: FactPoolScope, rea
     if (!Number.isNaN(ms) && ms < earliestMs) earliestMs = ms;
   }
   const entityPairs = resolved.flatMap(k => k.slugs.map(entity_slug => ({ source_id: k.source_id, entity_slug })));
-  const unslottedRows = Number.isFinite(earliestMs)
-    ? await readUnslottedTransitionRows(engine, scope, entityPairs, { minValidFrom: new Date(earliestMs) })
-    : [];
+  let unslottedRows: Awaited<ReturnType<typeof readUnslottedTransitionRows>> = [];
+  if (Number.isFinite(earliestMs)) {
+    try {
+      unslottedRows = await readUnslottedTransitionRows(engine, scope, entityPairs, { minValidFrom: new Date(earliestMs) });
+    } catch (err) { // silent-read-ok: auxiliary unslotted transition read falls back to already-fetched slotRows ends
+      rethrowCapabilityRefusal(err);
+      unslottedRows = [];
+    }
+  }
   const transitions: UnslottedTransitionRow[] = unslottedRows.map(r => ({
     ...r,
     entity_slug: canonical.get(r.source_id + '\u0000' + r.entity_slug) ?? r.entity_slug,

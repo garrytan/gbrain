@@ -436,7 +436,7 @@ export async function readSlotRows(
 /** Default maximum unslotted transition rows read per (source_id, entity_slug) for slot-window derivation. */
 export const MAX_UNSLOTTED_TRANSITION_ROWS = 200;
 /** Broad SQL prefilter matching any transition cue stem in UNSLOTTED_TRANSITION_CUES so unrelated chatter never consumes the per-entity cap. */
-const UNSLOTTED_TRANSITION_SQL_RE = '(moved|relocat|joined|hired|employ|work|switched|left|started|took|stepped|promoted|named|appointed|became|leads?|heads?|runs?|oversees?|uses?|buys?|contracts?|replaced|migrated|reports?|manager|transferred|reassigned|upgraded|downgraded|entered|shifted|transitioned|changed|updated|salary|pay|compensation|wage|stipend|budget|spending|spend|valuation|market|based|living|located|headquartered|lives|resides)';
+const UNSLOTTED_TRANSITION_SQL_RE = '\\m(moved|relocat|joined|hired|employ|work|switched|left|started|took|stepped|promoted|named|appointed|became|leads?|heads?|runs?|oversees?|uses?|buys?|contracts?|replaced|migrated|reports?|manager|transferred|reassigned|upgraded|downgraded|entered|shifted|transitioned|changed|updated|salary|pay|compensation|wage|stipend|budget|spending|spend|valuation|market|based|living|located|headquartered|lives|resides)';
 
 export async function readUnslottedTransitionRows(
   engine: BrainEngine,
@@ -465,7 +465,7 @@ export async function readUnslottedTransitionRows(
        SELECT f.id, f.source_id, f.entity_slug, f.valid_from, f.source_markdown_slug, f.fact, f.attributed_to, f.kind,
               ROW_NUMBER() OVER (PARTITION BY f.source_id, f.entity_slug ORDER BY f.valid_from DESC, f.id DESC) AS _rn
        FROM facts f
-       WHERE ${where} AND f.expired_at IS NULL AND f.superseded_by IS NULL AND f.dimension IS NULL AND f.valid_from IS NOT NULL
+       WHERE ${where} AND f.expired_at IS NULL AND f.superseded_by IS NULL AND f.valid_until IS NULL AND f.dimension IS NULL AND f.valid_from IS NOT NULL
          AND COALESCE(f.dim_status, 'active') = 'active' AND ${CONVERSATION_SLOT_SQL}
          AND (f.attributed_to IS NULL OR f.attributed_to <> 'assistant')
          AND (f.kind IS NULL OR f.kind IN ('fact', 'event'))

@@ -563,8 +563,8 @@ describe('Bugs 2 & 3 (PGLite integration): cross-entity readSlotHistory, tagSlot
     );
     expect(clauseJoinEnds.get(1)?.toISOString().slice(0, 10)).toBe('2026-03-05');
     const shortOrgEnds = deriveSlotEnds(
-      [{ id: 1, source_id: 's', entity_slug: 'companies/acme-example', dimension: 'location', value: 'City A', value_hash: valueHash('City A'), valid_from: '2024-01-01', source_markdown_slug: null, fact: 'Acme is based in City A.' }],
-      [{ id: 2, source_id: 's', entity_slug: 'companies/acme-example', valid_from: '2026-03-05', source_markdown_slug: null, fact: 'Acme moved its headquarters to City B.', attributed_to: 'user', kind: 'event' }],
+      [{ id: 1, source_id: 's', entity_slug: 'companies/acme-corp', dimension: 'location', value: 'City A', value_hash: valueHash('City A'), valid_from: '2024-01-01', source_markdown_slug: null, fact: 'Acme Corp is based in City A.' }],
+      [{ id: 2, source_id: 's', entity_slug: 'companies/acme-corp', valid_from: '2026-03-05', source_markdown_slug: null, fact: 'Acme moved its headquarters to City B.', attributed_to: 'user', kind: 'event' }],
     );
     expect(shortOrgEnds.get(1)?.toISOString().slice(0, 10)).toBe('2026-03-05');
   });
@@ -657,5 +657,72 @@ describe('Bugs 2 & 3 (PGLite integration): cross-entity readSlotHistory, tagSlot
       { id: loc2, source_id: 'default', entity_slug: 'people/dana-example', dimension: 'location', valid_until: null as Date | null },
     ], { activeOnly: true });
     expect(resilient.map(r => r.id)).toEqual([loc2]);
+
+    // Astra verification: slotWindows also isolates auxiliary transition read timeouts while preserving slotted ends
+    const swResilient = await slotWindows(flakyEngine, scope, readScope, [
+      { id: loc1, source_id: 'default', entity_slug: 'people/dana-example', dimension: 'location', value: 'Rome', value_hash: valueHash('Rome'), valid_from: new Date('2025-01-01T10:00:00Z'), valid_until: null, claim_metric: null, claim_period: null, fact: 'Dana lives in Rome.', kind: 'fact', source: 'cli:extract-conversation-facts', entity: true },
+      { id: loc2, source_id: 'default', entity_slug: 'people/dana-example', dimension: 'location', value: 'Milan', value_hash: valueHash('Milan'), valid_from: new Date('2025-05-01T10:00:00Z'), valid_until: null, claim_metric: null, claim_period: null, fact: 'Dana moved to Milan.', kind: 'fact', source: 'cli:extract-conversation-facts', entity: true },
+    ], null);
+    expect(swResilient.get(loc1)?.toISOString().slice(0, 10)).toBe('2025-05-01');
+
+    // Astra verification: SQL word-boundary regex rejects 'artwork' matching 'work', and valid_until IS NOT NULL rows are excluded
+    await seedFact({ entity_slug: 'people/art-example', fact: 'Art Example likes artwork.', day: '2025-01-01' });
+    const endedMoveId = await seedFact({ entity_slug: 'people/art-example', fact: 'Art Example moved to Vienna.', day: '2025-02-01' });
+    await engine.executeRaw(`UPDATE facts SET valid_until = '2025-03-01T00:00:00Z'::timestamptz WHERE id = $1`, [endedMoveId]);
+    const artTransitions = await readUnslottedTransitionRows(engine, scope, [{ source_id: 'default', entity_slug: 'people/art-example' }], { minValidFrom: '2024-01-01T00:00:00Z' });
+    expect(artTransitions).toHaveLength(0);
+
+    // Astra verification: inherited subject in crossEntityClauseMatches never accepts object of preceding verb ('mentored Project Omega and now leads Project Beta')
+    await seedFact({ entity_slug: 'people/erin-example', fact: 'Erin Example mentored Project Omega and now leads Project Beta.', day: '2025-07-02' });
+    const omegaHist3 = await readSlotHistory(engine, 'Who has led Project Omega, oldest first?', scope, readScope, '2026-10-01');
+    expect(omegaHist3!.rows.map(r => r.fact)).not.toContain('Erin Example mentored Project Omega and now leads Project Beta.');
+  });
+
+  test('Astra verification: pure deriveSlotEnds precision (not been hired, clause-scoped scope, assistant repeat, Sprint 4/API v2, second joined clause, Quartz Labs vs Quartz Corp)', () => {
+    // Negated passive hiring
+    expect(deriveSlotEnds(
+      [{ id: 1, source_id: 's', entity_slug: 'people/alice-example', dimension: 'employer', value: 'Org A', value_hash: valueHash('Org A'), valid_from: '2024-01-01', source_markdown_slug: null, fact: 'Alice works at Org A.' }],
+      [{ id: 2, source_id: 's', entity_slug: 'people/alice-example', valid_from: '2025-01-01', source_markdown_slug: null, fact: 'Alice has not been hired by Globex.', attributed_to: 'user', kind: 'fact' }],
+    ).size).toBe(0);
+
+    // Scoped lead checked on matched clause only ('leads Project Omega engineering and oversees ops at Project Beta' must NOT end Project Omega lead:ops)
+    expect(deriveSlotEnds(
+      [{ id: 1, source_id: 's', entity_slug: 'projects/project-omega', dimension: 'lead:ops', value: 'Alice Example', value_hash: valueHash('Alice Example'), valid_from: '2024-01-01', source_markdown_slug: null, fact: 'Alice leads ops on Project Omega.' }],
+      [{ id: 2, source_id: 's', entity_slug: 'projects/project-omega', valid_from: '2025-05-01', source_markdown_slug: null, fact: 'Bob now leads Project Omega engineering and oversees ops at Project Beta.', attributed_to: 'user', kind: 'event', cross_entity: true, allowed_dimensions: ['lead'], entity_phrases: ['Project Omega'] }],
+    ).size).toBe(0);
+
+    // Assistant repeat of same value must NOT prematurely terminate the walk before a later user update
+    const repeatAssist = deriveSlotEnds([
+      { id: 1, source_id: 's', entity_slug: 'people/alice-example', dimension: 'location', value: 'Paris', value_hash: valueHash('Paris'), valid_from: '2024-01-01', source_markdown_slug: 'chat/a', fact: 'Alice lives in Paris.', attributed_to: 'user' },
+      { id: 2, source_id: 's', entity_slug: 'people/alice-example', dimension: 'location', value: 'London', value_hash: valueHash('London'), valid_from: '2024-02-01', source_markdown_slug: 'chat/a', fact: 'Assistant mentioned London.', attributed_to: 'assistant' },
+      { id: 3, source_id: 's', entity_slug: 'people/alice-example', dimension: 'location', value: 'Paris', value_hash: valueHash('Paris'), valid_from: '2024-03-01', source_markdown_slug: 'chat/a', fact: 'Assistant mentioned Paris.', attributed_to: 'assistant' },
+      { id: 4, source_id: 's', entity_slug: 'people/alice-example', dimension: 'location', value: 'Rome', value_hash: valueHash('Rome'), valid_from: '2024-04-01', source_markdown_slug: 'chat/a', fact: 'Alice lives in Rome.', attributed_to: 'user' },
+    ]);
+    expect(repeatAssist.get(1)?.toISOString().slice(0, 10)).toBe('2024-04-01');
+
+    // Capitalized non-places ('Sprint 4', 'API v2', 'V2 API') must NOT close location
+    for (const nonPlace of ['Alice moved to Sprint 4.', 'Alice moved to API v2.', 'Alice moved to V2 API.']) {
+      expect(deriveSlotEnds(
+        [{ id: 1, source_id: 's', entity_slug: 'people/alice-example', dimension: 'location', value: 'Paris', value_hash: valueHash('Paris'), valid_from: '2024-01-01', source_markdown_slug: null, fact: 'Alice lives in Paris.' }],
+        [{ id: 2, source_id: 's', entity_slug: 'people/alice-example', valid_from: '2025-01-01', source_markdown_slug: null, fact: nonPlace, attributed_to: 'user', kind: 'event' }],
+      ).size).toBe(0);
+    }
+
+    // Second joined clause still matches when first joined clause is non-org
+    const secondJoined = deriveSlotEnds(
+      [{ id: 1, source_id: 's', entity_slug: 'people/alice-example', dimension: 'employer', value: 'Org A', value_hash: valueHash('Org A'), valid_from: '2024-01-01', source_markdown_slug: null, fact: 'Alice works at Org A.' }],
+      [{ id: 2, source_id: 's', entity_slug: 'people/alice-example', valid_from: '2025-03-01', source_markdown_slug: null, fact: 'Alice joined the Chess Club and joined Globex.', attributed_to: 'user', kind: 'event' }],
+    );
+    expect(secondJoined.get(1)?.toISOString().slice(0, 10)).toBe('2025-03-01');
+
+    // Short company stem must NOT match a different company ('Quartz Labs') or generic noun phrase ('General counsel')
+    expect(deriveSlotEnds(
+      [{ id: 1, source_id: 's', entity_slug: 'companies/quartz-corp', dimension: 'location', value: 'Boston', value_hash: valueHash('Boston'), valid_from: '2024-01-01', source_markdown_slug: null, fact: 'Quartz Corp is based in Boston.' }],
+      [{ id: 2, source_id: 's', entity_slug: 'companies/quartz-corp', valid_from: '2025-04-01', source_markdown_slug: null, fact: 'Quartz Corp heard that Quartz Labs moved its headquarters to London.', attributed_to: 'user', kind: 'event' }],
+    ).size).toBe(0);
+    expect(deriveSlotEnds(
+      [{ id: 1, source_id: 's', entity_slug: 'companies/general-partners', dimension: 'location', value: 'Boston', value_hash: valueHash('Boston'), valid_from: '2024-01-01', source_markdown_slug: null, fact: 'General Partners is based in Boston.' }],
+      [{ id: 2, source_id: 's', entity_slug: 'companies/general-partners', valid_from: '2025-04-01', source_markdown_slug: null, fact: 'General counsel moved to Denver.', attributed_to: 'user', kind: 'event' }],
+    ).size).toBe(0);
   });
 });
