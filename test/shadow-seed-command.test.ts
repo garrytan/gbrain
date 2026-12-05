@@ -21,9 +21,11 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { loadRustAddon, type RustAddon } from '../src/core/rust-engine/addon-loader.ts';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { openRustStore } from '../src/core/rust-engine/store.ts';
+import { exitCodeForCode } from '../src/core/error-catalogue.ts';
 import { runEngineShadow, type EngineShadowDeps } from '../src/commands/engine-shadow.ts';
 import { takeLifecycleLock } from '../src/shadow/lifecycle-lock.ts';
 import { PGLITE_NO_CAP_WARNING } from '../src/shadow/seed-pieces.ts';
+import { seedProgressPath } from '../src/shadow/seed-progress.ts';
 import { readSeedRecord, seedRecordPath } from '../src/shadow/seed.ts';
 import { SHADOW_STATE_VERSION, shadowBrainKey, shadowDirFor, writeShadowState } from '../src/shadow/state.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
@@ -297,6 +299,41 @@ describe('stops', () => {
       expect(seeding.length).toBe(1);
       expect(seeding[0]!.path).toBe(join(dir, 'store'));
       expect(opens.filter(o => o.path === join(dir, 'store') && o.keepSeedFormat !== true)).toEqual([]);
+    });
+  });
+
+  withAddon('a partial store an older build wrote is refused as incompatible_build before any open, and stays at its format byte for byte', async () => {
+    await inHome(async (dir, run) => {
+      // A partial seed of this build: Ctrl-C after the first import call leaves a progress file beside the store.
+      let fire: (() => void) | null = null;
+      const first = await run(['seed'], {
+        seed: { onSignal: h => { fire = h; return () => { fire = null; }; }, exit: () => {}, pieceOptions: { faults: { afterImport: () => { fire?.(); } } } },
+      });
+      expect(first.code).toBe(130);
+      expect(existsSync(seedProgressPath(dir))).toBe(true);
+      // The same store directory now holds what an older build wrote: records at native format 7 (the opens of this
+      // build upgrade a native store in place, which the build that started the seed could then no longer open).
+      const store = join(dir, 'store');
+      const fixture = join(import.meta.dir, 'fixtures', 'shadow-format7-seed');
+      for (const name of ['records.redb', 'FORMAT']) writeFileSync(join(store, name), readFileSync(join(fixture, name)));
+      const files = (): Buffer[] => ['FORMAT', 'records.redb'].map(name => readFileSync(join(store, name)));
+      const before = files();
+      const opens: string[] = [];
+      const r = await run(['seed', '--json'], { openStore: async (a: object, path: string, options?: { keepSeedFormat?: boolean }) => {
+        opens.push(path);
+        return openRustStore(a as never, path, options) as never;
+      } });
+      // The loss this guards: an open first would have upgraded the store to this build's format.
+      expect(JSON.parse(readFileSync(join(store, 'FORMAT'), 'utf8')).format_version).toBe(7);
+      const now = files();
+      expect(now[0]!.equals(before[0]!)).toBe(true); // FORMAT
+      expect(now[1]!.equals(before[1]!)).toBe(true); // records.redb
+      expect(opens.filter(path => path === store)).toEqual([]); // the estimate opens a scratch store of its own
+      const doc = JSON.parse(r.out);
+      expect(doc.error).toMatchObject({ code: 'seed_progress_mismatch', reason: 'incompatible_build' });
+      expect(doc.seed).toMatchObject({ store_format: 7 });
+      expect(r.code).toBe(exitCodeForCode('seed_progress_mismatch', 'incompatible_build'));
+      expect(r.errLines.at(-1)).toContain('--restart');
     });
   });
 
