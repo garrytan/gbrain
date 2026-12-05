@@ -55,6 +55,17 @@ export interface SourceWithPath {
   local_path: string;
 }
 
+/** Active source roots only; archived roots are retained for history, not live routing. */
+export async function loadMultiSourceDriftSources(
+  engine: BrainEngine,
+  sourceIds?: string[],
+): Promise<{ id: string; local_path: string | null }[]> {
+  return engine.executeRaw<{ id: string; local_path: string | null }>(
+    `SELECT id, local_path FROM sources WHERE archived IS NOT TRUE${sourceIds ? ' AND id = ANY($1::text[])' : ''}`,
+    sourceIds ? [sourceIds] : undefined,
+  );
+}
+
 export interface MisroutedSample {
   slug: string;
   intended_source: string;
