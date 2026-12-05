@@ -81,12 +81,20 @@ becomes visible to the brain in one commit, or not at all.
       (`invalid_state`, "the transaction is aborted: ..."; 25P02 on PGLite and Postgres), custom
       and planner names included, and changes nothing. Only a malformed name is refused first, as
       PGLite and Postgres check the name before they send the statement; an invalid planner value
-      gets the aborted error, as the statement that would check it never runs. A call checks the
+      or a name this engine does not keep (`engine_capability_missing`, below) gets the aborted
+      error, as the statement that would check it never runs. A call checks the
       store (`checkTransaction`, or the write trust members, which check first) and only then reads
       or changes the settings it keeps, with no wait between the check and the change.
     - Settings calls on one transaction take effect in the order they were made, as statements on
       one connection do: a read, apply or savepoint made while an apply runs waits for it, so a
       read made right after an apply sees all of it and the later of two applies of one name wins.
+      A call copies its names and values when it is made, so a caller may reuse its arrays.
+      Limits it shares with PGLite and Postgres, not closed here: a write that awaits work of its
+      own before it sends its statement (a `putPage` with a `source_path` reads the source first,
+      and PGLite's `putPage` locks and reads the page first) is ordered by when that statement is
+      sent, so a settings call made while it waits takes effect first; and a settings call made on
+      a parent while a nested transaction is still opening is ordered by when the parent's call was
+      made, so the savepoint's rollback restores the settings saved when it opened.
     - Outside a transaction an apply keeps nothing, as a lone `set_config(..., true)` on PGLite.
     - A name never set reads `null`. A name set before on the engine reads `''`, as Postgres
       keeps a placeholder for it on the connection.

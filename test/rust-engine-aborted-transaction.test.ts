@@ -28,6 +28,7 @@
  *    .github/workflows/rust-addon-required.yml runs every arm.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { randomUUID } from 'node:crypto';
 import { existsSync, mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -88,13 +89,15 @@ const ARMS: Arm[] = [
   },
 ];
 
-/** The four refusals an aborted transaction gives: a custom read and apply, a planner read and an invalid planner value. */
+/** The six refusals an aborted transaction gives: a custom read and apply, a planner read, an invalid planner value, and a name an engine may not keep (a read and an apply). */
 async function abortedSettings(tx: BrainEngine): Promise<Record<string, string>> {
   return {
     readCustom: await outcome(() => tx.readTransactionSettings(['gbrain.aborted_probe'])),
     applyCustom: await outcome(() => tx.applyTransactionSettings(['gbrain.aborted_probe'], ['1'])),
     readPlanner: await outcome(() => tx.readTransactionSettings(['plan_cache_mode'])),
     applyBadPlanner: await outcome(() => tx.applyTransactionSettings(['plan_cache_mode'], ['not_a_mode'])),
+    readUnsupported: await outcome(() => tx.readTransactionSettings(['work_mem'])),
+    applyUnsupported: await outcome(() => tx.applyTransactionSettings(['gbrain.guest_note'], ['x'])),
   };
 }
 
@@ -137,7 +140,7 @@ function stubEngine(brain: StoreBrain, settings: Map<string, string>) {
 }
 
 describe('an aborted transaction refuses the transaction settings', () => {
-  const sqlAborted = { readCustom: '25P02', applyCustom: '25P02', readPlanner: '25P02', applyBadPlanner: '25P02' };
+  const sqlAborted = { readCustom: '25P02', applyCustom: '25P02', readPlanner: '25P02', applyBadPlanner: '25P02', readUnsupported: '25P02', applyUnsupported: '25P02' };
   for (const arm of ARMS.filter((a) => a.name !== 'rust')) {
     test.skipIf(arm.skip)(`${arm.name} refuses every settings call with 25P02 after a failed statement`, async () => {
       const seen = await arm.run(async (engine) => {
@@ -163,15 +166,22 @@ describe('an aborted transaction refuses the transaction settings', () => {
       readPlanner: await outcome(() => engine.read(['plan_cache_mode'])),
       applyBadPlanner: await outcome(() => engine.apply(['plan_cache_mode'], ['not_a_mode'])),
       applyMixed: await outcome(() => engine.apply(['gbrain.aborted_probe', 'gbrain.write_trust_tier'], ['after', 'agent_written'])),
+      // A name the engine does not keep still gets the aborted error first, as PGLite's 25P02 does.
+      readUnsupported: await outcome(() => engine.read(['work_mem'])),
+      applyUnsupported: await outcome(() => engine.apply(['gbrain.guest_note', 'gbrain.write_trust_tier'], ['x', 'agent_written'])),
     };
-    expect(seen).toEqual({ readCustom: 'invalid_state', applyCustom: 'invalid_state', readPlanner: 'invalid_state', applyBadPlanner: 'invalid_state', applyMixed: 'invalid_state' });
-    // Each call asks the store once; a refused planner value never reaches the trust context.
-    expect(calls).toEqual(['checkTransaction', 'checkTransaction', 'checkTransaction', 'checkTransaction', 'applyWriteTrust']);
+    expect(seen).toEqual({ readCustom: 'invalid_state', applyCustom: 'invalid_state', readPlanner: 'invalid_state', applyBadPlanner: 'invalid_state', applyMixed: 'invalid_state', readUnsupported: 'invalid_state', applyUnsupported: 'invalid_state' });
+    // Each call asks the store once; a refused planner value or unsupported name never reaches the trust context.
+    expect(calls).toEqual(['checkTransaction', 'checkTransaction', 'checkTransaction', 'checkTransaction', 'applyWriteTrust', 'checkTransaction', 'checkTransaction']);
     expect([...settings]).toEqual([['gbrain.aborted_probe', 'before']]);
     expect([...engine.root._seenSettings]).toEqual([]);
     // A healthy transaction still refuses the planner value itself, after the check.
     state.poisoned = false;
     expect(await outcome(() => engine.apply(['plan_cache_mode'], ['not_a_mode']))).toBe('invalid value for parameter "plan_cache_mode": "not_a_mode"');
+    // ...and an unsupported name its own refusal, with no trust value from the same call kept.
+    expect(await outcome(() => engine.read(['work_mem']))).toBe('engine_capability_missing');
+    expect(await outcome(() => engine.apply(['gbrain.guest_note', 'gbrain.write_trust_tier'], ['x', 'agent_written']))).toBe('engine_capability_missing');
+    expect(await engine.read(['gbrain.write_trust_tier'])).toEqual([null]);
   });
 
   test.skipIf(!HAVE_ADDON)('rust: the addon checkTransaction resolves on a healthy transaction', async () => {
@@ -221,6 +231,40 @@ describe('settings calls on one transaction take effect in the order they were c
       expect(seen).toEqual(['agent_written', 'outer']);
     }, 60_000);
   }
+
+  for (const arm of ARMS) {
+    test.skipIf(arm.skip)(`${arm.name}: a row written right after a principal change is stored under the new principal`, async () => {
+      for (const awaited of [false, true]) {
+        const seen = await arm.run(async (engine) => {
+          await engine.putPage('notes/principal-probe', { type: 'note', title: 'Principal probe', compiled_truth: 'Body.' } as never);
+          await engine.transaction(async (tx) => {
+            await tx.applyTransactionSettings(['gbrain.write_request', 'gbrain.write_principal_kind', 'gbrain.write_principal_id'], [randomUUID(), 'oauth_client', 'p-old']);
+            const changed = tx.applyTransactionSettings(['gbrain.write_principal_kind', 'gbrain.write_principal_id'], ['oauth_client', 'p-new']);
+            if (awaited) await changed;
+            const written = tx.addTimelineEntry('notes/principal-probe', { date: '2026-01-01', summary: 'principal probe' });
+            await Promise.all([changed, written]);
+          });
+          return (await engine.getTimeline('notes/principal-probe')) as unknown as Array<{ write_principal_id?: string; last_write_principal_id?: string }>;
+        });
+        expect(seen.map((row) => [row.write_principal_id, row.last_write_principal_id])).toEqual([['p-new', 'p-new']]);
+      }
+    }, 60_000);
+  }
+
+  test('rust: a settings call keeps the names and values it was given when the caller reuses its arrays', async () => {
+    const { brain } = fifoBrain({ poisoned: false });
+    const engine = stubEngine(brain, new Map());
+    const names = ['gbrain.order_probe'];
+    const values = ['first'];
+    const applied = engine.apply(names, values);
+    names[0] = 'gbrain.other_probe';
+    values[0] = 'second';
+    const read = engine.read(names);
+    names[0] = 'gbrain.order_probe';
+    await applied;
+    expect(await read).toEqual([null]);
+    expect(await engine.read(['gbrain.order_probe', 'gbrain.other_probe'])).toEqual(['first', null]);
+  });
 
   /**
    * The stub store runs its calls in the order they were made, so the tier a write started right after a tier change

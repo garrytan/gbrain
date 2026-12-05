@@ -83,16 +83,25 @@ const CUSTOM_SETTING_NAME = /^gbrain(\.[a-z_][a-z0-9_]*)+$/;
 /** A custom name no writer or schema SQL reads: the transaction keeps it in its own map, as Postgres keeps it. */
 const keepsCustomSetting = (name: string) => CUSTOM_SETTING_NAME.test(name) && !TRUST_SETTINGS.has(name) && !SCHEMA_READ_SETTINGS.has(name);
 
-/** Checks every name before any work: the alphabet first (PGLite's error), then the names this engine keeps. */
-function checkSettingNames(member: string, names: readonly string[]): void {
+/** Refuses a name outside the alphabet first (PGLite's error): that check comes before any store call. */
+function checkSettingSyntax(names: readonly string[]): void {
   for (const name of names) if (!SETTING_NAME.test(name)) throw new Error(`Invalid transaction setting name: ${name}`);
+}
+
+/**
+ * The refusal for the first name this engine does not keep yet, or undefined when it keeps them all. It is returned,
+ * not thrown: on a transaction a panic left rollback-only the store's aborted error comes before it, as PGLite's 25P02
+ * does for any statement, so a caller throws it only once the store has accepted the transaction.
+ */
+function unsupportedSetting(member: string, names: readonly string[]): Error | undefined {
   for (const name of names) {
     if (TRUST_SETTINGS.has(name) || SCOPE_SETTINGS.has(name) || keepsCustomSetting(name) || PLANNER_SETTINGS.has(name)) continue;
-    throw opError('engine_capability_missing',
+    return opError('engine_capability_missing',
       `This brain's engine does not keep the transaction setting ${name} yet (${member} needs the transactions capability for it), so nothing ran.`,
       'Run it on a pglite or postgres brain, or wait for a gbrain release whose Rust engine keeps that setting.',
       { reason: 'transactions', detail: `member=${member} capability=transactions setting=${name} outcome=none written=nothing` });
   }
+  return undefined;
 }
 
 /**
@@ -126,21 +135,28 @@ function settingsSettled(scope: RustTransactionScope): Promise<unknown> {
  * this engine. Outside a transaction nothing is kept, so every name reads that way. On a transaction a panic left
  * rollback-only every name refuses with the store's aborted error, as every statement in an aborted SQL transaction does.
  */
-export const readTransactionSettings = async function readTransactionSettings(this: RustEngine, brain: StoreBrain, names: readonly string[]): Promise<Array<string | null>> {
-  checkSettingNames('readTransactionSettings', names);
+export const readTransactionSettings = async function readTransactionSettings(this: RustEngine, brain: StoreBrain, requested: readonly string[]): Promise<Array<string | null>> {
+  // Copied at the call: the caller may reuse its array while this call waits its turn.
+  const names = [...requested];
+  checkSettingSyntax(names);
   if (names.length === 0) return [];
+  const unsupported = unsupportedSetting('readTransactionSettings', names);
   const scope = this._txScope;
   const known = seen(this);
   const unset = (name: string) => PLANNER_SETTINGS.get(name)?.unset ?? (known.has(name) ? '' : null);
-  if (!scope) return names.map(unset);
-  if (scope.ended) throw mapStoreError({ code: 'store_closed' }, { member: 'readTransactionSettings' });
+  if (!scope) {
+    if (unsupported) throw unsupported;
+    return names.map(unset);
+  }
+  if (scope.ended) throw unsupported ?? mapStoreError({ code: 'store_closed' }, { member: 'readTransactionSettings' });
   const trustNames = names.filter((name) => TRUST_SETTINGS.has(name));
-  // Submitted now, before any await: the trust read checks the transaction itself, and a call with no trust name asks
-  // the store to check it.
-  const answer: Promise<Array<string | null>> = trustNames.length
+  // Submitted now, before any await: the trust read checks the transaction itself, and a call with no trust name (or a
+  // name this engine does not keep) asks the store to check it.
+  const answer: Promise<Array<string | null>> = trustNames.length && !unsupported
     ? storeCall({ member: 'readTransactionSettings' }, () => brain.readWriteTrust(trustNames))
     : storeCall({ member: 'readTransactionSettings' }, () => brain.checkTransaction()).then(() => []);
   return chained(scope, answer, (trust) => {
+    if (unsupported) throw unsupported;
     const fromStore = new Map(trustNames.map((name, index) => [name, trust[index] ?? null]));
     return names.map((name) => (TRUST_SETTINGS.has(name) ? fromStore.get(name) : scope.settings.get(name)) ?? unset(name));
   });
@@ -153,27 +169,33 @@ export const readTransactionSettings = async function readTransactionSettings(th
  * trust values (a tier that is no tier, an origin that is not JSON refuse `invalid_argument`); nothing changes when it
  * refuses. A request that is not a UUID is kept; the timeline write refuses it, as PGLite's attribution trigger does.
  */
-export const applyTransactionSettings = async function applyTransactionSettings(this: RustEngine, brain: StoreBrain, names: readonly string[], values: readonly string[]): Promise<void> {
-  checkSettingNames('applyTransactionSettings', names);
+export const applyTransactionSettings = async function applyTransactionSettings(this: RustEngine, brain: StoreBrain, requested: readonly string[], valuesIn: readonly string[]): Promise<void> {
+  // Copied at the call: the caller may reuse its arrays while this call waits its turn.
+  const names = [...requested];
+  const values = [...valuesIn];
+  checkSettingSyntax(names);
   if (names.length === 0) return;
+  const unsupported = unsupportedSetting('applyTransactionSettings', names);
   const planner = names.map((name, index) => [name, (values[index] ?? '').toLowerCase()] as const).filter(([name]) => PLANNER_SETTINGS.has(name));
   const refusedPlanner = planner.find(([name, value]) => !PLANNER_SETTINGS.get(name)!.values.has(value));
   const plannerError = refusedPlanner && new Error(`invalid value for parameter "${refusedPlanner[0]}": "${values[names.indexOf(refusedPlanner[0])] ?? ''}"`);
   const known = seen(this);
   const scope = this._txScope;
   if (!scope) {
-    if (plannerError) throw plannerError;
+    if (unsupported ?? plannerError) throw unsupported ?? plannerError;
     for (const name of names) known.add(name);
     return;
   }
-  if (scope.ended) throw mapStoreError({ code: 'store_closed' }, { member: 'applyTransactionSettings' });
+  if (scope.ended) throw unsupported ?? mapStoreError({ code: 'store_closed' }, { member: 'applyTransactionSettings' });
   const trust = names.map((name, index) => [name, values[index] ?? ''] as const).filter(([name]) => TRUST_SETTINGS.has(name));
-  // Submitted now, before any await, so a write made after this call runs under it. A refused planner value only asks
-  // the store to check the transaction: the aborted error comes first, as PGLite's 25P02 does, and no trust value is set.
-  const answer: Promise<unknown> = trust.length && !plannerError
+  // Submitted now, before any await, so a write made after this call runs under it. A refused planner value or a name
+  // this engine does not keep only asks the store to check the transaction: the aborted error comes first, as PGLite's
+  // 25P02 does, and no trust value is set.
+  const answer: Promise<unknown> = trust.length && !plannerError && !unsupported
     ? storeCall({ member: 'applyTransactionSettings' }, () => brain.applyWriteTrust(trust.map(([n]) => n), trust.map(([, v]) => v)))
     : storeCall({ member: 'applyTransactionSettings' }, () => brain.checkTransaction());
   return chained(scope, answer, () => {
+    if (unsupported) throw unsupported;
     if (plannerError) throw plannerError;
     names.forEach((name, index) => { if (SCOPE_SETTINGS.has(name) || keepsCustomSetting(name)) scope.settings.set(name, values[index] ?? ''); });
     for (const [name, value] of planner) scope.settings.set(name, value);
