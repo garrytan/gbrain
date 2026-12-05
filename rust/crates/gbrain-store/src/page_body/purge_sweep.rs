@@ -424,4 +424,177 @@ mod tests {
             .unwrap();
         assert_eq!(left.len(), count - want.len());
     }
+
+    /// A source with many manifest rows: `PAGES` segmented pages, each with a live staging that recorded its
+    /// `TEXTS_PER_PAGE` texts and `ROWS_PER_PAGE` staged manifest rows naming them (each text several times), plus
+    /// `LOOSE` texts no row names. Returns the store, the counter of reads under `prefix`, and the loose texts' shas.
+    const PAGES: usize = 30;
+    const TEXTS_PER_PAGE: usize = 4;
+    const ROWS_PER_PAGE: usize = 40;
+    const LOOSE: usize = 60;
+
+    fn many_rows(
+        prefix: &[u8],
+    ) -> (
+        Store,
+        std::sync::Arc<crate::test_support::CountingKv>,
+        Vec<String>,
+    ) {
+        let (store, kv) = crate::test_support::counting_store(prefix);
+        let input = |body: &str| crate::page_body::SegmentTextInput {
+            sha256: to_hex(&Sha256::digest(body.as_bytes())),
+            body: to_hex(body.as_bytes()),
+            line_count: 1,
+        };
+        for p in 0..PAGES {
+            let slug = format!("notes/p{p}");
+            let id = store
+                .create_segmented_page_shell(
+                    &slug,
+                    &serde_json::from_value(json!({"type": "note", "title": slug})).unwrap(),
+                    &crate::page_body::ShellOptions {
+                        source_id: Some("default".into()),
+                    },
+                )
+                .unwrap()["id"]
+                .as_i64()
+                .unwrap();
+            let staging = format!("{p:08x}-1111-4111-8111-111111111111");
+            store
+                .open_body_staging(
+                    &serde_json::from_value(json!({
+                        "id": staging, "kind": "put", "principalKind": "local", "principalId": "cli",
+                        "clientRequestId": format!("{p:08x}-4444-4444-8444-444444444444"), "sourceId": "default",
+                        "sourceIncarnation": "33333333-3333-4333-8333-333333333333", "slug": slug,
+                        "pageId": id, "mode": "replace", "declaredBytes": 1, "reservedBytes": 1,
+                        "idleExpiresAt": "2099-01-01T00:00:00Z", "hardExpiresAt": "2099-01-02T00:00:00Z",
+                    }))
+                    .unwrap(),
+                )
+                .unwrap();
+            let bodies: Vec<String> = (0..TEXTS_PER_PAGE)
+                .map(|t| format!("page {p} text {t}\n"))
+                .collect();
+            store
+                .stage_segment_texts(
+                    "default",
+                    &bodies.iter().map(|b| input(b)).collect::<Vec<_>>(),
+                    &crate::page_body::StageTextsOptions {
+                        staging_id: Some(staging.clone()),
+                    },
+                )
+                .unwrap();
+            let rows: Vec<crate::page_body::ManifestRow> = (0..ROWS_PER_PAGE)
+                .map(|r| {
+                    let body = &bodies[r % TEXTS_PER_PAGE];
+                    serde_json::from_value(json!({
+                        "pageId": id, "occurrenceId": r + 1, "genFrom": 1, "seq": r, "region": "truth",
+                        "sourceId": "default", "sha256": to_hex(&Sha256::digest(body.as_bytes())),
+                        "byteStart": 0, "byteLen": body.len(), "lineStart": 0, "lineCount": 1, "cutKind": "heading",
+                        "entryState": {"depth": 0}, "protectedRegions": [], "factsSlots": [], "outline": [],
+                        "staticProjBytes": body.len(), "staticProjLines": 1,
+                        "hashState": to_hex(&Sha256::digest(b"state")), "stagingId": staging,
+                    }))
+                    .unwrap()
+                })
+                .collect();
+            store.stage_manifest_rows(&rows).unwrap();
+        }
+        let loose: Vec<String> = (0..LOOSE)
+            .map(|i| format!("loose {i:03} claim\n"))
+            .collect();
+        store
+            .stage_segment_texts(
+                "default",
+                &loose.iter().map(|b| input(b)).collect::<Vec<_>>(),
+                &Default::default(),
+            )
+            .unwrap();
+        kv.take();
+        let shas = loose
+            .iter()
+            .map(|b| to_hex(&Sha256::digest(b.as_bytes())))
+            .collect();
+        (store, kv, shas)
+    }
+
+    /// MF-2: a claim-sweep statement, a segment-text delete and the receipt's text probes look up only the texts they
+    /// test. They read no manifest row and no staging's recorded texts beyond those texts' own, however many rows the
+    /// source holds; a purge on a large source used to read and hold every manifest row of every page (and every live
+    /// staging's recorded texts) once per 4096-row chunk.
+    #[test]
+    fn a_sweep_chunk_reads_manifest_and_staging_records_only_for_its_own_texts() {
+        let rows = PAGES * ROWS_PER_PAGE;
+        let recorded = PAGES * TEXTS_PER_PAGE;
+        for (family, prefix, total) in [
+            (
+                "manifest rows",
+                crate::page_body::kind_key(crate::page_body::MANIFEST),
+                rows,
+            ),
+            (
+                "staging text records",
+                crate::page_body::kind_key(crate::page_body::STAGING_TEXT),
+                recorded,
+            ),
+        ] {
+            let (store, kv, loose) = many_rows(&prefix);
+            // A budget that takes a handful of the 60 loose texts.
+            let out = store
+                .sweep_page_texts_for_claims("default", "", &["no such claim".to_string()], 100)
+                .unwrap();
+            let chunk = out["last"]
+                .as_str()
+                .map(|last| loose.iter().filter(|s| s.as_str() <= last).count())
+                .unwrap();
+            assert!((1..LOOSE).contains(&chunk), "{chunk} texts in the chunk");
+            let read = kv.take();
+            assert!(
+                read <= chunk,
+                "a sweep chunk of {chunk} texts read {read} of {total} {family}"
+            );
+            // Deleting one text looks up that text only.
+            assert_eq!(
+                store
+                    .delete_page_segment_texts("default", &loose[..1])
+                    .unwrap(),
+                1
+            );
+            let read = kv.take();
+            assert!(
+                read <= 1,
+                "a delete of one text read {read} of {total} {family}"
+            );
+            // The receipt's probes walk the source's texts (named ones included): at most one lookup per text, and
+            // with each named text named several times over, far fewer reads than rows.
+            let texts = recorded + LOOSE - 1;
+            let snapshot = store.read().unwrap();
+            super::super::purge_probe::count_page_texts(
+                &*snapshot,
+                "default",
+                &[],
+                &["no such claim".to_string()],
+                10_000,
+            )
+            .unwrap();
+            let read = kv.take();
+            assert!(
+                read <= texts.min(total) / 4,
+                "the page text probe read {read} of {total} {family}"
+            );
+            super::super::purge_probe::count_texts_holding(
+                &*snapshot,
+                "default",
+                &["claim".to_string()],
+                false,
+                10_000,
+            )
+            .unwrap();
+            let read = kv.take();
+            assert!(
+                read <= texts.min(total) / 4,
+                "the text probe read {read} of {total} {family}"
+            );
+        }
+    }
 }
