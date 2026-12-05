@@ -85,8 +85,10 @@ function makeEphemeralKey(notBeforeVersion = '0.60.810.0'): { key: ReleaseMlDsa6
 
 async function withTmp<T>(fn: (dir: string) => Promise<T>): Promise<T> {
   const dir = mkdtempSync(join(tmpdir(), 'gbrain-gst5160-'));
+  const isolatedHome = join(dir, '_isolated-home');
+  mkdirSync(isolatedHome, { recursive: true });
   try {
-    return await fn(dir);
+    return await withEnv({ HOME: isolatedHome }, () => fn(dir));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -565,8 +567,9 @@ describe('GST-5160 item 3: key-recovery-hint points at actual install path + #st
       expect(stableUnknown).toContain('github:garrytan/gbrain#stable');
       expect(stableUnknown).not.toMatch(/github:garrytan\/gbrain(?![#])/);
 
-      // Alpha unknown key resolves symlinks, fetches #stable VERSION independently (so install.sh replaces a newer alpha binary),
-      // never pins the rejected alpha tag, and quotes the exact resolved binary path on follow-up.
+      // Alpha unknown key resolves symlinks, stages #stable in a private sibling temp dir, runs --swap-only there,
+      // and only atomically replaces the live executable after alpha verifies (never downgrading live binary on failure
+      // and never pinning the rejected alpha tag).
       const alphaUnknown = binaryKeyRecoveryHint({
         execPath: linkedExe,
         channel: 'alpha',
@@ -575,9 +578,11 @@ describe('GST-5160 item 3: key-recovery-hint points at actual install path + #st
       });
       expect(alphaUnknown).toContain('https://raw.githubusercontent.com/garrytan/gbrain/stable/VERSION');
       expect(alphaUnknown).toContain('https://raw.githubusercontent.com/garrytan/gbrain/stable/scripts/install.sh');
-      expect(alphaUnknown).toContain(`--no-init --prefix '${resolvedStdBin}' --version "v$v"`);
+      expect(alphaUnknown).toContain(`mktemp -d '${join(resolvedStdBin, '.gbrain-recover.XXXXXX')}'`);
+      expect(alphaUnknown).toContain('--no-init --prefix "$d" --version "v$v"');
+      expect(alphaUnknown).toContain('"$d/gbrain" upgrade --channel alpha --swap-only');
+      expect(alphaUnknown).toContain(`mv -f "$d/gbrain" '${resolvedStdExe}'`);
       expect(alphaUnknown).not.toContain('--version v0.60.811.0');
-      expect(alphaUnknown).toContain(`'${resolvedStdExe}' upgrade --channel alpha --swap-only`);
       expect(alphaUnknown).toContain('github:garrytan/gbrain#stable');
       expect(alphaUnknown).not.toMatch(/github:garrytan\/gbrain(?![#])/);
 
@@ -588,21 +593,21 @@ describe('GST-5160 item 3: key-recovery-hint points at actual install path + #st
         reason: 'pq_key_revoked',
         targetVersion: '0.60.811.0',
       });
-      expect(alphaRevoked).toContain(`--no-init --prefix '${resolvedStdBin}' --version "v$v"`);
+      expect(alphaRevoked).toContain('--no-init --prefix "$d" --version "v$v"');
+      expect(alphaRevoked).toContain(`mv -f "$d/gbrain" '${resolvedStdExe}'`);
       expect(alphaRevoked).not.toContain('--version v0.60.811.0');
       expect(alphaRevoked).toContain('github:garrytan/gbrain#stable');
 
-      // Non-canonical executable basename (e.g. gbrain-linux-x64) calls out the path explicitly and quotes the installed path on alpha follow-up
+      // Non-canonical executable basename (gbrain-linux-x64 and gbrain.exe on Unix) is handled explicitly on both channels
       const nonCanonicalAlpha = binaryKeyRecoveryHint({
         execPath: altExe,
         channel: 'alpha',
         reason: 'pq_key_unknown',
         targetVersion: '0.60.811.0',
       });
-      expect(nonCanonicalAlpha).toContain(resolvedAltExe);
-      expect(nonCanonicalAlpha).toContain('will not replace gbrain-linux-x64');
-      expect(nonCanonicalAlpha).toContain(`'${resolvedAltExe}' upgrade --channel alpha --swap-only`);
-      expect(nonCanonicalAlpha).toContain(`'${join(resolvedToolsDir, 'gbrain')}' upgrade --channel alpha --swap-only`);
+      expect(nonCanonicalAlpha).toContain(`mktemp -d '${join(resolvedToolsDir, '.gbrain-recover.XXXXXX')}'`);
+      expect(nonCanonicalAlpha).toContain('"$d/gbrain" upgrade --channel alpha --swap-only');
+      expect(nonCanonicalAlpha).toContain(`mv -f "$d/gbrain" '${resolvedAltExe}'`);
       expect(nonCanonicalAlpha).not.toContain('--version v0.60.811.0');
 
       const nonCanonicalStable = binaryKeyRecoveryHint({
@@ -614,6 +619,26 @@ describe('GST-5160 item 3: key-recovery-hint points at actual install path + #st
       expect(nonCanonicalStable).toContain(resolvedAltExe);
       expect(nonCanonicalStable).toContain('will not replace gbrain-linux-x64');
       expect(nonCanonicalStable).not.toContain('--version');
+
+      const exeFile = join(toolsDir, 'gbrain.exe');
+      writeFileSync(exeFile, '#!/bin/sh\n', { mode: 0o755 });
+      const resolvedExeFile = realpathSync(exeFile);
+      const exeStable = binaryKeyRecoveryHint({
+        execPath: exeFile,
+        channel: 'stable',
+        reason: 'pq_key_unknown',
+        targetVersion: '0.60.810.0',
+      });
+      expect(exeStable).toContain('will not replace gbrain.exe');
+      expect(exeStable).toContain(resolvedExeFile);
+      const exeAlpha = binaryKeyRecoveryHint({
+        execPath: exeFile,
+        channel: 'alpha',
+        reason: 'pq_key_unknown',
+        targetVersion: '0.60.811.0',
+      });
+      expect(exeAlpha).toContain(`mv -f "$d/gbrain" '${resolvedExeFile}'`);
+      expect(exeAlpha).toContain('"$d/gbrain" upgrade --channel alpha --swap-only');
 
       // Hint helper must NOT leak install.sh flags (--no-init) into upgrade / post-upgrade CLI flag registry
       expect(CLI_FLAG_REGISTRY.upgrade).not.toContain('--no-init');

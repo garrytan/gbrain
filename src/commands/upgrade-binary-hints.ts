@@ -14,11 +14,12 @@ function shellSingleQuote(value: string): string {
  * release because the release signing key was rotated (`pq_key_unknown`) or
  * revoked (`pq_key_revoked`). Always bootstraps trust from `INSTALL_RAW_BASE`
  * (`#stable`, never pinning `--version` to an unauthenticated or revoked release
- * tag), passes the independently fetched `#stable` VERSION on `alpha` so
- * `scripts/install.sh` replaces a newer alpha binary (with `--no-init` +
- * `--swap-only` so no brain database is opened at the older version), quotes
- * the exact binary path on follow-up, handles non-canonical executable filenames
- * explicitly, and offers a pinned `#stable` Bun alternative.
+ * tag). On `alpha`, stages the `#stable` binary inside a private sibling temp
+ * directory, runs `--swap-only` there to verify and upgrade to alpha with the
+ * refreshed keyring, and atomically replaces the live executable only on
+ * success (so a failed alpha fetch never leaves the live binary downgraded).
+ * Treats only `gbrain` as canonical for `scripts/install.sh` (which always
+ * writes `<prefix>/gbrain`) and offers a pinned `#stable` Bun alternative.
  */
 export function binaryKeyRecoveryHint(opts: {
   execPath?: string;
@@ -35,28 +36,21 @@ export function binaryKeyRecoveryHint(opts: {
   }
   const prefix = dirname(resolvedExec);
   const exeName = basename(resolvedExec);
-  const isCanonicalName = exeName === 'gbrain' || exeName === 'gbrain.exe';
-  const canonicalBin = join(prefix, exeName === 'gbrain.exe' ? 'gbrain.exe' : 'gbrain');
-  const installCmd =
-    opts.channel === 'alpha'
-      ? `( f="$(mktemp)"; trap 'rm -f "$f"' EXIT; v="$(curl -fsSL ${INSTALL_RAW_BASE}/VERSION | tr -d '[:space:]')" && curl -fsSL ${INSTALL_RAW_BASE}/scripts/install.sh -o "$f" && bash "$f" --no-init --prefix ${shellSingleQuote(prefix)} --version "v$v" )`
-      : `( f="$(mktemp)"; trap 'rm -f "$f"' EXIT; curl -fsSL ${INSTALL_RAW_BASE}/scripts/install.sh -o "$f" && bash "$f" --no-init --prefix ${shellSingleQuote(prefix)} )`;
-  if (!isCanonicalName) {
-    const manualFollowup =
-      opts.channel === 'alpha'
-        ? `, then run ${shellSingleQuote(resolvedExec)} upgrade --channel alpha --swap-only`
-        : '';
-    const installFollowup =
-      opts.channel === 'alpha'
-        ? ` && ${shellSingleQuote(canonicalBin)} upgrade --channel alpha --swap-only`
-        : '';
-    return `Release signing key rotated or revoked. Your running binary is at non-standard path ${resolvedExec} (scripts/install.sh writes ${canonicalBin}, so running it directly will not replace ${exeName}). Download and verify the latest #${INSTALL_REF} release from https://github.com/garrytan/gbrain/releases to replace ${resolvedExec}${manualFollowup}, or install ${canonicalBin} with: ${installCmd}${installFollowup} (or reinstall with Bun on #${INSTALL_REF}: ${BUN_STABLE_REINSTALL})`;
+  const isCanonicalName = exeName === 'gbrain';
+  const canonicalBin = join(prefix, 'gbrain');
+
+  if (opts.channel === 'alpha') {
+    const recoveryTemplate = shellSingleQuote(join(prefix, '.gbrain-recover.XXXXXX'));
+    const quotedExec = shellSingleQuote(resolvedExec);
+    const alphaRecoveryCmd = `( d=''; f=''; trap '[ -n "$d" ] && rm -rf "$d"; [ -n "$f" ] && rm -f "$f"' EXIT; d="$(mktemp -d ${recoveryTemplate})" && f="$(mktemp)" && v="$(curl -fsSL ${INSTALL_RAW_BASE}/VERSION | tr -d '[:space:]')" && [ -n "$v" ] && curl -fsSL ${INSTALL_RAW_BASE}/scripts/install.sh -o "$f" && bash "$f" --no-init --prefix "$d" --version "v$v" && "$d/gbrain" upgrade --channel alpha --swap-only && mv -f "$d/gbrain" ${quotedExec} )`;
+    return `Release signing key rotated or revoked. Bootstrap from #${INSTALL_REF} in a temporary sibling directory and atomically replace ${resolvedExec} only after alpha verifies: ${alphaRecoveryCmd} (or reinstall with Bun on #${INSTALL_REF}: ${BUN_STABLE_REINSTALL})`;
   }
-  const alphaFollowup =
-    opts.channel === 'alpha'
-      ? ` && ${shellSingleQuote(resolvedExec)} upgrade --channel alpha --swap-only`
-      : '';
-  return `Release signing key rotated or revoked. Reinstall the standalone binary from #${INSTALL_REF} into ${prefix}: ${installCmd}${alphaFollowup} (or reinstall with Bun on #${INSTALL_REF}: ${BUN_STABLE_REINSTALL})`;
+
+  const stableInstallCmd = `( f=''; trap '[ -n "$f" ] && rm -f "$f"' EXIT; f="$(mktemp)" && curl -fsSL ${INSTALL_RAW_BASE}/scripts/install.sh -o "$f" && bash "$f" --no-init --prefix ${shellSingleQuote(prefix)} )`;
+  if (!isCanonicalName) {
+    return `Release signing key rotated or revoked. Your running binary is at non-standard path ${resolvedExec} (scripts/install.sh writes ${canonicalBin}, so running it directly will not replace ${exeName}). Download and verify the latest #${INSTALL_REF} release from https://github.com/garrytan/gbrain/releases to replace ${resolvedExec}, or install ${canonicalBin} with: ${stableInstallCmd} (or reinstall with Bun on #${INSTALL_REF}: ${BUN_STABLE_REINSTALL})`;
+  }
+  return `Release signing key rotated or revoked. Reinstall the standalone binary from #${INSTALL_REF} into ${prefix}: ${stableInstallCmd} (or reinstall with Bun on #${INSTALL_REF}: ${BUN_STABLE_REINSTALL})`;
 }
 
 export interface BinaryFailureOutcome {
