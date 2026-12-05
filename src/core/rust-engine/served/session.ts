@@ -356,8 +356,10 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
       try { claim = frameMemberClaim(member, frame.claim); } catch (error) { replyDirect(id, member, error); return; }
       const scoped = frame.scope && typeof frame.scope === 'object' ? (frame.scope as { sv?: unknown }).sv : undefined;
       const inEngineScope = scoped === undefined ? undefined : <T>(fn: () => T) => withEngineScope(scopeFor(scoped), fn);
-      // A member key's call carries the member-key mark (served/member-key-caller.ts) on both call paths.
-      const txnScope = principal!.kind === 'member_token' ? <T>(fn: () => T) => withMemberKeyCaller(() => (inEngineScope ? inEngineScope(fn) : fn())) : inEngineScope;
+      // A member key's call carries the member-key mark (served/member-key-caller.ts) on both call paths; any other call
+      // runs with the mark cleared.
+      const isMemberKey = principal!.kind === 'member_token';
+      const txnScope = <T>(fn: () => T) => withMemberKeyCaller(isMemberKey, () => (inEngineScope ? inEngineScope(fn) : fn()));
       void runInTransaction(id, member, String(frame.txn), args, remote, txnScope,
         { access, deadlineAt: typeof frame.deadline_at === 'number' ? frame.deadline_at : undefined, claim });
       return;
@@ -428,7 +430,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
         },
         wrapRun: fn => {
           const engineScoped = frame.scope && typeof frame.scope === 'object' ? () => withEngineScope(scopeFor((frame.scope as { sv?: unknown }).sv), fn) : fn;
-          const inScope = principal!.kind === 'member_token' ? () => withMemberKeyCaller(engineScoped) : engineScoped;
+          const inScope = () => withMemberKeyCaller(principal!.kind === 'member_token', engineScoped);
           return remote ? withRemoteCaller(true, inScope) : inScope();
         },
         staleCredential, rebuildFunction: (wire, call) => rebuildFunction(wire, call),

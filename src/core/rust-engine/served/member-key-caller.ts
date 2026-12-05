@@ -9,9 +9,12 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 
 const memberKey = new AsyncLocalStorage<true>();
 
-/** `fn` run with the member-key mark set. */
-export function withMemberKeyCaller<T>(fn: () => T): T {
-  return memberKey.run(true, fn);
+/**
+ * `fn` run with the member-key mark set when `isMemberKey`, and cleared otherwise. The session sets it for every served
+ * call, so an owner token's call never runs under a mark that work started by a member key's call carried forward.
+ */
+export function withMemberKeyCaller<T>(isMemberKey: boolean, fn: () => T): T {
+  return isMemberKey ? memberKey.run(true, fn) : memberKey.exit(fn);
 }
 
 /** True inside a call a member key sent. */

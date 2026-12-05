@@ -98,6 +98,7 @@ async function reads(token: string) {
     approval: each(await send(token, 'getConfig', [APPROVAL]), o => (o.code === 'ok' ? (o.value ? 'read' : null) : o.code)),
     excludedSlugs: each(await send(token, 'getConfig', ['mentions.exclude_slugs']), value),
     defaultSource: each(await send(token, 'getConfig', ['sources.default']), value),
+    listedDefault: each(await send(token, 'listConfigKeys', ['sources.default']), sorted),
     defaultSourceValues: each(await send(token, 'getConfigValues', [['sources.default', 'search.mode']]), valueKeys),
   };
 }
@@ -175,7 +176,7 @@ describeAddon('a member key\'s source-registry and config reads on the served wi
         ownerTokens: both(REFUSED), secretAudience: both(REFUSED),
         openAudience: both(['search.mode=balanced', `${AUDIENCE}team-open=personal`]), openAudienceOne: both('personal'),
         listedAudience: both([`${AUDIENCE}team-open`]), listedServer: both('none'), approval: both(REFUSED), excludedSlugs: both(REFUSED),
-        defaultSource: both(REFUSED), defaultSourceValues: both(REFUSED),
+        defaultSource: both(REFUSED), defaultSourceValues: both(REFUSED), listedDefault: both([]),
       });
     }, 60_000);
   }
@@ -194,7 +195,7 @@ describeAddon('a member key\'s source-registry and config reads on the served wi
       ownerTokens: both('listed'), secretAudience: both([`${AUDIENCE}team-secret=shared`]),
       openAudience: both(['search.mode=balanced', `${AUDIENCE}team-open=personal`]), openAudienceOne: both('personal'),
       listedAudience: both([`${AUDIENCE}team-open`, `${AUDIENCE}team-secret`]), listedServer: both('some'), approval: both('read'), excludedSlugs: both('plans/team-secret-plan'),
-      defaultSource: both('team-secret'), defaultSourceValues: both(['search.mode=balanced', 'sources.default=team-secret']),
+      defaultSource: both('team-secret'), defaultSourceValues: both(['search.mode=balanced', 'sources.default=team-secret']), listedDefault: both(['sources.default']),
     });
   }, 60_000);
 

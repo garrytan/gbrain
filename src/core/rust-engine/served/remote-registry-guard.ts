@@ -20,7 +20,7 @@ import { isRemoteCaller } from '../../remote-caller.ts';
 import type { BrainEngine } from '../../engine.ts';
 import { callerIsMemberKey } from './member-key-caller.ts';
 import { coreGrant, grantedSources } from './remote-arg-scope.ts';
-import { memberMayReadConfig, memberMayReadConfigValue } from './remote-config-classes.ts';
+import { memberMayReadConfig, memberMayReadConfigValue, VALUE_NAMES_SOURCE } from './remote-config-classes.ts';
 
 type Member = (...args: unknown[]) => Promise<unknown>;
 type Grant = ReadonlySet<string>;
@@ -68,7 +68,14 @@ const REGISTRY_GUARDS: Readonly<Record<string, Guard>> = {
     if (!rows.every(row => memberMayReadConfigValue(row.key, row.value, grant))) throw registryReadRefusal('getConfigValues', VALUE_OUTSIDE);
     return rows;
   },
-  listConfigKeys: async (_e, grant, plain, args) => ((await plain(...args)) as string[]).filter(key => memberMayReadConfig(key, grant)),
+  listConfigKeys: async (engine, grant, plain, args) => {
+    const keys = ((await plain(...args)) as string[]).filter(key => memberMayReadConfig(key, grant));
+    const valued = keys.filter(key => VALUE_NAMES_SOURCE.has(key));
+    if (!valued.length) return keys;
+    const rows = await engine.getConfigValues(valued);
+    const hidden = new Set(rows.filter(row => !memberMayReadConfigValue(row.key, row.value, grant)).map(row => row.key));
+    return keys.filter(key => !hidden.has(key));
+  },
 };
 
 /** The members this guard cuts, for the tests that pin it. */
