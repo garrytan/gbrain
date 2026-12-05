@@ -47,7 +47,7 @@ import { VECTOR_EXTENSION_VERSION_SQL } from './vector-statement.ts';
 import { withVectorSettings } from './vector-settings.ts';
 import type { HnswIterativeScanMode } from './hnsw-iterative-scan.ts';
 import { RETRACTION } from './saved-facts-match.ts';
-import { SCOPED_SLOT_BASES, type SlotRow } from '../facts/slots.ts';
+import { SCOPED_SLOT_BASES, type SlotRow, type UnslottedTransitionRow } from '../facts/slots.ts';
 
 const STOPWORDS = new Set(['the', 'and', 'for', 'who', 'what', 'when', 'where', 'which', 'with', 'from', 'that', 'this', 'are', 'was', 'were', 'our', 'your', 'their',
   'now', 'current', 'currently', 'should', 'does', 'did', 'has', 'have', 'how', 'any', 'all', 'about', 'into', 'its', 'next', 'use', 'uses', 'tell']);
@@ -150,10 +150,12 @@ export interface FactCandidate {
   /** The page the fact was taken from (its observation date) and the columns copies collapse on (capture-dedup.ts). */
   source_markdown_slug?: string | null; visibility?: string; attributed_to?: import('../engine.ts').FactAttribution | null;
   /** GBRA-574 B2: the fact's slot (facts/slots.ts), when it carries one. */
-  dimension?: string | null; value_hash?: string | null;
+  dimension?: string | null; value?: string | null; value_hash?: string | null;
   similarity?: number;
   /** Found by the named-entity arm. */
   entity: boolean;
+  /** True when loaded from the ENDED_FACT_SQL (expired/superseded) branch for historical display only. */
+  is_ended?: boolean;
 }
 
 export interface FactPool {
@@ -204,7 +206,7 @@ export const ENDED_FACT_SQL = `(f.superseded_by IS NOT NULL OR (f.expired_at IS 
   AND (f.source_markdown_slug IS NOT NULL OR f.source NOT IN (${PAGE_EXTRACTION_SOURCE_LIST.map(s => `'${s}'`).join(', ')})
     OR EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = f.source_id AND hp.slug = ${contextHeadSql('f')}))`;
 
-const COLS = 'f.id, f.fact, f.kind, f.entity_slug, f.source_id, f.source, f.valid_from, f.valid_until, f.created_at, f.claim_metric, f.claim_period, f.source_markdown_slug, f.visibility, f.attributed_to, f.dimension, f.value_hash';
+const COLS = 'f.id, f.fact, f.kind, f.entity_slug, f.source_id, f.source, f.valid_from, f.valid_until, f.created_at, f.claim_metric, f.claim_period, f.source_markdown_slug, f.visibility, f.attributed_to, f.dimension, f.value, f.value_hash';
 
 /** The facts embedding column's type and declared dimensions, or null when there is none. */
 async function factsEmbeddingColumn(engine: BrainEngine): Promise<{ type: string; dims: number } | null> {
@@ -425,6 +427,162 @@ export async function readSlotRows(
   return rows.map(r => ({ ...r, id: Number(r.id) }));
 }
 
+/**
+ * GST-5166: active, readable, unslotted conversation fact candidates for the given (source_id, entity_slug) pairs,
+ * under the exact same read policy as readSlotRows. Passed to deriveSlotEnds so an unslotted state-change update
+ * (including reported updates tagged attributed_to='other') closes the prior slotted stint cleanly instead of letting
+ * the older value span across it. Excludes assistant statements and non-fact/event kinds.
+ */
+/** Default maximum unslotted transition rows read per (source_id, entity_slug) for slot-window derivation. */
+export const MAX_UNSLOTTED_TRANSITION_ROWS = 200;
+/** Broad SQL prefilter matching any transition cue stem in UNSLOTTED_TRANSITION_CUES so unrelated chatter never consumes the per-entity cap. */
+const UNSLOTTED_TRANSITION_SQL_RE = '\\m(moved|relocat|joined|hired|employ|work|switched|left|started|took|stepped|promoted|named|appointed|became|leads?|heads?|runs?|oversees?|uses?|buys?|contracts?|replaced|migrated|reports?|manager|transferred|reassigned|upgraded|downgraded|entered|shifted|transitioned|changed|updated|salary|pay|compensation|wage|stipend|budget|spending|spend|valuation|market|based|living|located|headquartered|lives|resides)';
+
+export async function readUnslottedTransitionRows(
+  engine: BrainEngine,
+  scope: FactPoolScope,
+  entities: ReadonlyArray<{ source_id: string; entity_slug: string }>,
+  opts: { minValidFrom?: Date | string | null; limit?: number } = {},
+): Promise<UnslottedTransitionRow[]> {
+  if (!entities.length) return [];
+  const dedup = [...new Map(entities.map(e => [`${e.source_id}\u0000${e.entity_slug}`, e])).values()];
+  const { where, params } = poolPredicate(scope, { includeExpired: true });
+  const sqlParams: unknown[] = [...params, dedup.map(e => e.source_id), dedup.map(e => e.entity_slug), UNSLOTTED_TRANSITION_SQL_RE];
+  const n = params.length;
+  const cueParam = n + 3;
+  let floorSql = '';
+  if (opts.minValidFrom != null) {
+    const d = opts.minValidFrom instanceof Date ? opts.minValidFrom : new Date(opts.minValidFrom);
+    if (!Number.isNaN(d.getTime())) {
+      sqlParams.push(d.toISOString());
+      floorSql = ` AND f.valid_from > $${sqlParams.length}::timestamptz`;
+    }
+  }
+  const limit = Math.max(1, Math.min(opts.limit ?? MAX_UNSLOTTED_TRANSITION_ROWS, 500));
+  sqlParams.push(limit);
+  const rows = await engine.executeRaw<UnslottedTransitionRow>(
+    `WITH ranked AS (
+       SELECT f.id, f.source_id, f.entity_slug, f.valid_from, f.source_markdown_slug, f.fact, f.attributed_to, f.kind,
+              ROW_NUMBER() OVER (PARTITION BY f.source_id, f.entity_slug ORDER BY f.valid_from DESC, f.id DESC) AS _rn
+       FROM facts f
+       WHERE ${where} AND f.expired_at IS NULL AND f.superseded_by IS NULL AND f.valid_until IS NULL AND f.dimension IS NULL AND f.valid_from IS NOT NULL
+         AND COALESCE(f.dim_status, 'active') = 'active' AND ${CONVERSATION_SLOT_SQL}
+         AND (f.attributed_to IS NULL OR f.attributed_to <> 'assistant')
+         AND (f.kind IS NULL OR f.kind IN ('fact', 'event'))
+         AND f.fact ~* $${cueParam}
+         AND (f.source_id, f.entity_slug) IN (SELECT * FROM unnest($${n + 1}::text[], $${n + 2}::text[]))${floorSql}
+     )
+     SELECT id, source_id, entity_slug, valid_from, source_markdown_slug, fact, attributed_to, kind
+     FROM ranked WHERE _rn <= $${sqlParams.length}
+     ORDER BY valid_from, id`,
+    sqlParams,
+  );
+  return rows.map(r => ({ ...r, id: Number(r.id) }));
+}
+
+/** Maximum cross-entity mention-matched dated facts read per branch in slot-history recovery. */
+export const MAX_MENTIONED_ENTITY_DATED_FACTS = 100;
+
+/**
+ * GST-5166: readable dated facts stored under OTHER entity_slugs (or NULL) whose text mentions one of `phrases`
+ * (e.g. a person-slug fact "Alice Example became the lead on Project Alpha" when querying Project Alpha),
+ * enforcing the exact same pool read policy and ENDED_FACT_SQL as readEntityDatedFacts. Callers must still verify
+ * exact word-boundary entity mention and dimension-cue relevance in JS.
+ */
+export async function readMentionedEntityDatedFacts(
+  engine: BrainEngine,
+  scope: FactPoolScope,
+  sourceId: string,
+  excludeSlugs: readonly string[],
+  phrases: readonly string[],
+  opts: { limit?: number; targetWindows?: ReadonlyArray<{ start: string; end: string }> } = {},
+): Promise<FactCandidate[]> {
+  const cleanPhrases = [...new Set(phrases.map(p => p.trim()).filter(p => p.length >= 2))].slice(0, 4);
+  if (!cleanPhrases.length) return [];
+  const limit = opts.limit ?? MAX_MENTIONED_ENTITY_DATED_FACTS;
+  const windows = opts.targetWindows?.length ? [...opts.targetWindows] : null;
+  const active = poolPredicate(scope, undefined);
+  const ended = poolPredicate(scope, { includeExpired: true });
+  const doc = factsFtsDocument('f');
+  const lang = getFtsLanguage();
+  const build = (pred: { where: string; params: unknown[] }, extra: string, useFts: boolean) => {
+    const params: unknown[] = [...pred.params, sourceId, [...excludeSlugs]];
+    let nextParam = pred.params.length + 3;
+    const phraseClauses: string[] = [];
+    for (const phrase of cleanPhrases) {
+      const likeParam = nextParam++;
+      const likeWords = phrase.split(/[\s_-]+/).filter(Boolean).map(escapeLikePattern);
+      params.push(`%${likeWords.join('%')}%`);
+      if (useFts) {
+        const ftsParam = nextParam++;
+        params.push(phrase);
+        phraseClauses.push(`((NULLIF(plainto_tsquery('${lang}'::regconfig, $${ftsParam})::text, '') IS NULL OR ${doc} @@ plainto_tsquery('${lang}'::regconfig, $${ftsParam})) AND f.fact ILIKE $${likeParam} ESCAPE '\\')`);
+      } else {
+        phraseClauses.push(`f.fact ILIKE $${likeParam} ESCAPE '\\'`);
+      }
+    }
+    const baseWhere = `${pred.where}${extra} AND COALESCE(f.dim_status, 'active') = 'active'
+         AND f.source_id = $${pred.params.length + 1}
+         AND (f.entity_slug IS NULL OR NOT (f.entity_slug = ANY($${pred.params.length + 2}::text[])))
+         AND f.valid_from IS NOT NULL
+         AND (${phraseClauses.join(' OR ')})`;
+    if (!windows) {
+      params.push(limit);
+      return {
+        sql: `SELECT ${COLS} FROM facts f WHERE ${baseWhere} ORDER BY f.valid_from DESC, f.id DESC LIMIT $${nextParam}`,
+        params,
+      };
+    }
+    const wStartsParam = nextParam++;
+    const wEndsParam = nextParam++;
+    params.push(
+      windows.map(w => `${w.start}T00:00:00Z`),
+      windows.map(w => `${addDays(w.end, 1)}T00:00:00Z`),
+    );
+    params.push(limit);
+    const limParam = `$${nextParam}`;
+    return {
+      sql: `WITH w(idx, s, e) AS (
+         SELECT idx, s, e FROM unnest($${wStartsParam}::timestamptz[], $${wEndsParam}::timestamptz[]) WITH ORDINALITY AS t(s, e, idx)
+       ), matched AS (
+         SELECT ${COLS},
+           COALESCE((SELECT MAX(CASE WHEN f.valid_from >= w.s AND f.valid_from < w.e THEN 2 WHEN f.valid_from < w.s AND (f.valid_until IS NULL OR f.valid_until > w.s) THEN 1 ELSE 0 END) FROM w), 0) AS _wtier,
+           COALESCE(
+             (SELECT MIN(w.idx) FROM w WHERE f.valid_from >= w.s AND f.valid_from < w.e),
+             (SELECT MIN(w.idx) FROM w WHERE f.valid_from < w.s AND (f.valid_until IS NULL OR f.valid_until > w.s)),
+             0
+           ) AS _widx
+         FROM facts f
+         WHERE ${baseWhere}
+       ), ranked AS (
+         SELECT f.*,
+           ROW_NUMBER() OVER (PARTITION BY f._widx ORDER BY f._wtier DESC, f.valid_from DESC, f.id DESC) AS _wrank
+         FROM matched f
+       )
+       SELECT ${COLS} FROM ranked f
+       ORDER BY (CASE WHEN f._wtier > 0 THEN 1 ELSE 0 END) DESC,
+         CASE WHEN f._wtier > 0 THEN f._wrank ELSE 0 END ASC,
+         f._wtier DESC, f.valid_from DESC, f.id DESC
+       LIMIT ${limParam}`,
+      params,
+    };
+  };
+  const a = build(active, '', true);
+  const e = build(ended, ` AND ${ENDED_FACT_SQL} AND NOT (f.dimension IS NOT NULL AND ${CONVERSATION_SLOT_SQL} AND (f.expired_at IS NOT NULL OR f.superseded_by IS NOT NULL))`, false);
+  const runBranch = (q: { sql: string; params: unknown[] }) => engine.executeRaw<FactCandidate>(q.sql, q.params);
+  const [activeRows, endedRows] = await Promise.all([runBranch(a), runBranch(e)]);
+  const byId = new Map<number, FactCandidate>();
+  for (const r of activeRows) {
+    const id = Number(r.id);
+    if (!byId.has(id)) byId.set(id, { ...r, id, entity: true, is_ended: false });
+  }
+  for (const r of endedRows) {
+    const id = Number(r.id);
+    if (!byId.has(id)) byId.set(id, { ...r, id, entity: true, is_ended: true });
+  }
+  return [...byId.values()].sort((x, y) => factRecency(y) - factRecency(x) || y.id - x.id);
+}
+
 /** Maximum dated facts read per branch for one entity in the general temporal-history arm. */
 export const MAX_ENTITY_DATED_FACTS = 200;
 
@@ -505,9 +663,13 @@ export async function readEntityDatedFacts(
   const runBranch = (q: { sql: string; params: unknown[] }) => engine.executeRaw<FactCandidate>(q.sql, q.params);
   const [activeRows, endedRows] = await Promise.all([runBranch(a), runBranch(e)]);
   const byId = new Map<number, FactCandidate>();
-  for (const r of [...activeRows, ...endedRows]) {
+  for (const r of activeRows) {
     const id = Number(r.id);
-    if (!byId.has(id)) byId.set(id, { ...r, id, entity: true });
+    if (!byId.has(id)) byId.set(id, { ...r, id, entity: true, is_ended: false });
+  }
+  for (const r of endedRows) {
+    const id = Number(r.id);
+    if (!byId.has(id)) byId.set(id, { ...r, id, entity: true, is_ended: true });
   }
   return [...byId.values()].sort((x, y) => factRecency(y) - factRecency(x) || y.id - x.id);
 }
