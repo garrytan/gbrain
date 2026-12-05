@@ -1112,6 +1112,7 @@ jobs:
           # each, the addon required (a missing build fails, no test may skip), no database. Two read the Rust arm switch instead.
           # The comment after each lane is its solo run time on Linux in seconds.
           lane doctor-rust-owner-client "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/doctor-rust-owner-client.serial.test.ts"   # 76s
+          lane rust-owner-ipc "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/rust-owner-ipc.test.ts"   # 67s
           lane init-force-engine-preservation "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/init-force-engine-preservation.test.ts"   # 51s
           lane extract-mentions-engines "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/extract-mentions-engines.serial.test.ts"   # 46s
           lane managed-commands-over-owner-socket "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/managed-commands-over-owner-socket.serial.test.ts"   # 36s

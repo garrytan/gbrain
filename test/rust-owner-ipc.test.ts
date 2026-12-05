@@ -32,6 +32,7 @@ import { serveOwnerEngine } from '../src/core/rust-engine/owner-ipc/server.ts';
 import { OWNER_IPC_ROUTES } from '../src/core/rust-engine/owner-ipc/routes.ts';
 import { waitFor } from './helpers/wait-for.ts';
 import { OWNER_IPC_VERSION, ownerLockPath, ownerSocketPath, readFrames } from '../src/core/rust-engine/owner-ipc/protocol.ts';
+import { localIpcSocketPath } from '../src/core/context/ipc-path.ts';
 import { forwardWholeOperation, OWNER_FORWARDED_OPERATIONS } from '../src/core/rust-engine/owner-ipc/whole-op.ts';
 import { importFromContent, type ImportResult } from '../src/core/import-file.ts';
 import { callerAccessRecord, currentCallerAccess, withCallerAccess } from '../src/core/search/private-visibility.ts';
@@ -749,7 +750,9 @@ describe.skipIf(!HAVE_ADDON)('a page write sent whole to a real Rust owner on th
     await owner.connect({ engine: 'rust', database_path: db } as never);
     // The connected engine won the owner election, so it already serves the owner socket with the real whole operations.
     socketPath = ownerSocketPath(db);
-    expect(existsSync(socketPath)).toBe(true);
+    // A temp path over the socket byte budget binds the socket at a private path (localIpcSocketPath), not the
+    // discovery path; clients map the discovery path the same way, so check where the socket really is.
+    expect(existsSync(localIpcSocketPath(socketPath))).toBe(true);
   }, 120_000);
 
   afterAll(async () => {
