@@ -315,41 +315,20 @@ describe('release.yml ↔ ML-DSA-65 offline release signing (GST-5003)', () => {
     expect(createIdx).toBeGreaterThan(verifyIdx);
   });
 
-  test('version completeness check requires SHA256SUMS and conditionally requires SHA256SUMS.mldsa65.sig when signing is active', () => {
-    const versionRun = String(jobs.version.steps[1].run);
+  test('version completeness check requires SHA256SUMS and verifies published digests + ML-DSA-65 signature together', () => {
+    const versionSteps = jobs.version.steps as Array<Record<string, unknown>>;
+    expect(versionSteps.some((s) => String(s.uses ?? '').startsWith('oven-sh/setup-bun@'))).toBe(true);
+    const vStep = versionSteps.find((s) => s.id === 'v');
+    expect(vStep).toBeDefined();
+    const versionRun = String(vStep!.run);
     expect(versionRun).toContain('",SHA256SUMS,"');
     expect(versionRun).toContain('",SHA256SUMS.mldsa65.sig,"');
-    expect(versionRun).toContain('src/core/release-mldsa65-keyring.json');
-
-    const start = versionRun.indexOf('expected="gbrain-darwin-arm64');
-    const end = versionRun.indexOf('# Verify published release asset digests', start);
-    const snippet = versionRun.slice(start, end);
-    const base = [...EXPECTED_ASSETS, ...EXPECTED_ARCHIVES, ...RUST_ADDON_ASSETS, 'gbrain-skill-resolver.mjs', 'gbrain-skill-resolver.mjs.sha256'];
-    const evalComplete = (assets: string[], requireSigning: boolean, keyringObj: unknown) => {
-      const work = mkdtempSync(join(tmpdir(), 'gbrain-rel-complete-'));
-      try {
-        mkdirSync(join(work, 'src', 'core'), { recursive: true });
-        writeFileSync(join(work, 'src', 'core', 'release-mldsa65-keyring.json'), JSON.stringify(keyringObj));
-        return execFileSync(
-          'bash',
-          ['-c', `assets="$1"; REQUIRE_MLDSA65_SIGNING="$2"\n${snippet}\necho "$complete"`, 'bash', assets.sort().join(','), String(requireSigning)],
-          { cwd: work, encoding: 'utf8' },
-        ).trim();
-      } finally {
-        rmSync(work, { recursive: true, force: true });
-      }
-    };
-
-    const emptyKr = { enforcedFromVersion: null, keys: [] };
-    const revokedWithFloorKr = { enforcedFromVersion: '0.60.810.0', keys: [{ status: 'revoked' }] };
-    expect(evalComplete(base, false, emptyKr)).toBe('false'); // missing SHA256SUMS
-    expect(evalComplete([...base, 'SHA256SUMS'], false, emptyKr)).toBe('true'); // Phase 0 unsigned complete
-    expect(evalComplete([...base, 'SHA256SUMS'], true, emptyKr)).toBe('false'); // flag requires .sig
-    expect(evalComplete([...base, 'SHA256SUMS'], false, revokedWithFloorKr)).toBe('false'); // floor requires .sig even if keys revoked
-    expect(evalComplete([...base, 'SHA256SUMS', 'SHA256SUMS.mldsa65.sig'], false, revokedWithFloorKr)).toBe('true');
-    // Digest drift guard is present in version job
     expect(versionRun).toContain('--pattern SHA256SUMS');
-    expect(versionRun).toContain('select(.digest != null');
+    expect(versionRun).toContain('--pattern SHA256SUMS.mldsa65.sig');
+    expect(versionRun).toContain('bun scripts/release-sign-mldsa65.ts --verify-published');
+    expect(versionRun).toContain('--digests-json');
+    expect(versionRun).toContain('--expected-assets');
+    expect(versionRun).toContain('--sig');
   });
 });
 

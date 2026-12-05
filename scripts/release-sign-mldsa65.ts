@@ -3,18 +3,15 @@
  * Generate canonical SHA256SUMS, optionally sign with FIPS 204 ML-DSA-65, and
  * verify offline against the repository's pinned keyring (GST-5003).
  *
- * Rollout & rotation contract:
- * - While src/core/release-mldsa65-keyring.json has NO active keys,
- *   enforcedFromVersion === null, AND GBRAIN_REQUIRE_MLDSA65_SIGNING !== 'true',
- *   writes SHA256SUMS unsigned (signed=false) so existing releases never break
- *   before key pinning — even if the private secret was pre-staged first.
- * - Once at least one active key is pinned, enforcedFromVersion covers the tag,
- *   or GBRAIN_REQUIRE_MLDSA65_SIGNING=true, fails closed if the private key is
- *   missing, if no active key remains (e.g. emergency revocation), if the key
- *   mismatches the pinned public key, or if offline verification fails.
- * - Optional dual-signing during key rotation: set GBRAIN_RELEASE_MLDSA65_ADDITIONAL_PRIVATE_KEY
- *   (or --additional-private-key-file) to co-sign with a retiring/active overlap key
- *   so clients pinned only to the previous key can verify and self-update cleanly.
+ * Modes:
+ * - Default (sign): hashes --file inputs into canonical SHA256SUMS and signs with
+ *   ML-DSA-65 when signing is required (enforcedFromVersion covers --tag or
+ *   GBRAIN_REQUIRE_MLDSA65_SIGNING=true). Embeds any keyring key_endorsements and
+ *   supports dual-signing via GBRAIN_RELEASE_MLDSA65_ADDITIONAL_PRIVATE_KEY.
+ * - --verify-only: verifies existing SHA256SUMS (+ SHA256SUMS.mldsa65.sig) against
+ *   local artifact files and checks retiring/endorsement client continuity.
+ * - --verify-published: verifies a published GitHub release's SHA256SUMS, positive
+ *   GitHub asset SHA-256 digests (--digests-json), and SHA256SUMS.mldsa65.sig together.
  */
 import { createHash } from 'node:crypto';
 import {
@@ -37,6 +34,7 @@ import {
   isValidKeyId,
   isValidReleaseTag,
   parseSha256Sums,
+  parseSignatureEnvelope,
   signReleaseManifest,
   validateKeyringConfig,
   verifyReleaseManifestSignature,
@@ -44,6 +42,8 @@ import {
   type ReleaseMlDsa65Key,
   type ReleaseMlDsa65KeyringConfig,
 } from '../src/core/release-mldsa65.ts';
+
+const DIGEST_FIELD_RE = /^sha256:([0-9a-f]{64})$/i;
 
 function fail(msg: string): never {
   console.error(`error: ${msg}`);
@@ -120,6 +120,131 @@ function matchSigningKey(
   return matched;
 }
 
+/**
+ * Verify that simulated older clients holding ONLY a retiring overlap key (or any
+ * non-revoked issuer key referenced in keyring.endorsements) can still verify this
+ * release offline via either direct co-signature or the embedded endorsement chain.
+ */
+function verifyRotationContinuity(
+  tag: string,
+  tagVersion: string,
+  rawSha256Sums: Buffer,
+  rawSignature: Buffer,
+  keyring: ReleaseMlDsa65KeyringConfig,
+): void {
+  const checkedKeys = new Map<string, ReleaseMlDsa65Key>();
+  for (const k of keyring.keys) {
+    if (k.status === 'retiring' && versionInKeyRange(tagVersion, k)) {
+      checkedKeys.set(k.key_id, k);
+    }
+  }
+  for (const e of keyring.endorsements ?? []) {
+    const issuer = keyring.keys.find((k) => k.key_id === e.issuer_key_id);
+    if (issuer && issuer.status !== 'revoked') {
+      checkedKeys.set(issuer.key_id, issuer);
+    }
+  }
+  for (const legacyKey of checkedKeys.values()) {
+    const legacyResult = verifyReleaseManifestSignature({
+      expectedTag: tag,
+      rawSha256Sums,
+      rawSignature,
+      keyring: {
+        enforcedFromVersion: keyring.enforcedFromVersion,
+        keys: [legacyKey],
+      },
+    });
+    if (!legacyResult.ok) {
+      fail(
+        `Rotation continuity check failed: a client pinned only to key ${legacyKey.key_id} would reject ${tag} (${legacyResult.reason}: ${legacyResult.error}). Provide GBRAIN_RELEASE_MLDSA65_ADDITIONAL_PRIVATE_KEY or commit a valid key_endorsement from ${legacyKey.key_id}.`,
+      );
+    }
+  }
+}
+
+function runVerifyPublished(params: {
+  tag: string;
+  tagVersion: string;
+  sumsPath: string;
+  sigPath: string | null;
+  digestsJsonPath: string;
+  expectedAssets: string[];
+  keyring: ReleaseMlDsa65KeyringConfig;
+  requireSigning: boolean;
+}): void {
+  if (!existsSync(params.sumsPath)) fail(`missing published SHA256SUMS at ${params.sumsPath}`);
+  const rawSums = readFileSync(params.sumsPath);
+  const parsedSums = parseSha256Sums(rawSums);
+  if (!parsedSums.ok) fail(`invalid published SHA256SUMS: ${parsedSums.error}`);
+
+  const rawAssetsJson = JSON.parse(readFileSync(params.digestsJsonPath, 'utf8')) as
+    | { assets?: Array<{ name?: unknown; digest?: unknown }> }
+    | Array<{ name?: unknown; digest?: unknown }>;
+  const assetList = Array.isArray(rawAssetsJson) ? rawAssetsJson : rawAssetsJson.assets;
+  if (!Array.isArray(assetList)) fail('digests-json must contain an assets array');
+
+  const apiDigests = new Map<string, string>();
+  for (const item of assetList) {
+    if (typeof item?.name !== 'string') continue;
+    if (typeof item.digest === 'string') {
+      const m = DIGEST_FIELD_RE.exec(item.digest.trim());
+      if (m) apiDigests.set(item.name, m[1]!.toLowerCase());
+    }
+  }
+
+  for (const name of params.expectedAssets) {
+    const manifestDigest = parsedSums.entries.get(name);
+    if (!manifestDigest) fail(`published SHA256SUMS is missing expected asset ${name}`);
+    const publishedDigest = apiDigests.get(name);
+    if (!publishedDigest) {
+      fail(`published GitHub release asset ${name} is missing positive sha256 digest evidence`);
+    }
+    if (manifestDigest !== publishedDigest) {
+      fail(`digest mismatch for published asset ${name}: SHA256SUMS=${manifestDigest} github=${publishedDigest}`);
+    }
+  }
+
+  const sigExists = params.sigPath !== null && existsSync(params.sigPath);
+  if (params.requireSigning && !sigExists) {
+    fail(`published release ${params.tag} is missing required ${SHA256SUMS_SIG_ASSET_NAME}`);
+  }
+  if (sigExists) {
+    const rawSig = readFileSync(params.sigPath!);
+    const hasConfiguredTrust =
+      params.keyring.keys.length > 0 || params.keyring.enforcedFromVersion !== null || params.requireSigning;
+    if (hasConfiguredTrust) {
+      const res = verifyReleaseManifestSignature({
+        expectedTag: params.tag,
+        rawSha256Sums: rawSums,
+        rawSignature: rawSig,
+        keyring: params.keyring,
+      });
+      if (!res.ok) fail(`published ML-DSA-65 signature verification failed (${res.reason}): ${res.error}`);
+      verifyRotationContinuity(params.tag, params.tagVersion, rawSums, rawSig, params.keyring);
+      console.log(
+        `Verified published ${params.tag}: ${params.expectedAssets.length} asset digests match SHA256SUMS and ML-DSA-65 signature verified (key_id=${res.keyId}).`,
+      );
+    } else {
+      const envParsed = parseSignatureEnvelope(rawSig);
+      if (!envParsed.ok) fail(`published ${SHA256SUMS_SIG_ASSET_NAME} is malformed: ${envParsed.error}`);
+      if (envParsed.envelope.tag !== params.tag) {
+        fail(`published ${SHA256SUMS_SIG_ASSET_NAME} tag ${envParsed.envelope.tag} does not match ${params.tag}`);
+      }
+      const actualSha = createHash('sha256').update(rawSums).digest('hex');
+      if (envParsed.envelope.sha256sums_sha256 !== actualSha) {
+        fail(`published ${SHA256SUMS_SIG_ASSET_NAME} covers a stale SHA256SUMS digest`);
+      }
+      console.log(
+        `Verified published ${params.tag}: ${params.expectedAssets.length} asset digests match SHA256SUMS and envelope metadata matches.`,
+      );
+    }
+  } else {
+    console.log(
+      `Verified published ${params.tag}: ${params.expectedAssets.length} asset digests match SHA256SUMS (unsigned pre-enforcement).`,
+    );
+  }
+}
+
 function main(): void {
   const args = process.argv.slice(2);
   let tag: string | null = null;
@@ -132,6 +257,11 @@ function main(): void {
   let privateKeyStdin = false;
   let requireSigningFlag = process.env.GBRAIN_REQUIRE_MLDSA65_SIGNING?.trim().toLowerCase() === 'true';
   let verifyOnly = false;
+  let verifyPublished = false;
+  let sumsFile: string | null = null;
+  let sigFile: string | null = null;
+  let digestsJsonPath: string | null = null;
+  let expectedAssetsCsv: string | null = null;
   let githubOutput: string | null = null;
   const files: string[] = [];
 
@@ -147,6 +277,11 @@ function main(): void {
     else if (a === '--private-key-stdin') privateKeyStdin = true;
     else if (a === '--require-signing') requireSigningFlag = true;
     else if (a === '--verify-only') verifyOnly = true;
+    else if (a === '--verify-published') verifyPublished = true;
+    else if (a === '--sums') sumsFile = args[++i] ?? null;
+    else if (a === '--sig') sigFile = args[++i] ?? null;
+    else if (a === '--digests-json') digestsJsonPath = args[++i] ?? null;
+    else if (a === '--expected-assets') expectedAssetsCsv = args[++i] ?? null;
     else if (a === '--github-output') githubOutput = args[++i] ?? null;
     else if (a === '--file') {
       const f = args[++i];
@@ -158,16 +293,40 @@ function main(): void {
   }
 
   if (!tag || !isValidReleaseTag(tag)) fail(`valid --tag vX.Y.Z(.W) is required (got ${JSON.stringify(tag)})`);
-  if (!outDir) fail('--out-dir is required');
-  if (files.length === 0) fail('at least one --file <path> is required');
-
   const keyring = loadKeyring(keyringPath);
   const tagVersion = tag.replace(/^v/, '');
   const hasActiveKey = keyring.keys.some((k) => k.status === 'active');
-  // Signer, verifier, and client enforce the exact same floor: revoking the last
-  // active key while enforcedFromVersion covers this tag fails closed rather than
-  // silently publishing an unsigned release.
-  const requireSigning = requireSigningFlag || hasActiveKey || isSignatureRequiredForVersion(tagVersion, keyring);
+  // Signer, verifier, completeness check, and client enforce the exact same floor:
+  // revoking the last active key while enforcedFromVersion covers this tag fails
+  // closed rather than silently publishing unsigned.
+  const requireSigning = requireSigningFlag || isSignatureRequiredForVersion(tagVersion, keyring);
+
+  if (verifyPublished) {
+    if (!sumsFile) fail('--verify-published requires --sums <path>');
+    if (!digestsJsonPath) fail('--verify-published requires --digests-json <path>');
+    if (!expectedAssetsCsv || expectedAssetsCsv.trim().length === 0) {
+      fail('--verify-published requires --expected-assets <comma-list>');
+    }
+    const expectedAssets = expectedAssetsCsv
+      .split(',')
+      .map((s) => s.trim())
+      .filter((s) => s.length > 0);
+    if (expectedAssets.length === 0) fail('--expected-assets must list at least one asset');
+    runVerifyPublished({
+      tag,
+      tagVersion,
+      sumsPath: resolve(sumsFile),
+      sigPath: sigFile ? resolve(sigFile) : null,
+      digestsJsonPath: resolve(digestsJsonPath),
+      expectedAssets,
+      keyring,
+      requireSigning,
+    });
+    return;
+  }
+
+  if (!outDir) fail('--out-dir is required');
+  if (files.length === 0) fail('at least one --file <path> is required');
 
   const entries = files.map((filePath) => ({
     name: basename(filePath),
@@ -195,13 +354,15 @@ function main(): void {
       if (keyring.keys.length === 0) {
         fail(`found ${sigPath} but keyring has no pinned keys to verify it`);
       }
+      const rawSig = readFileSync(sigPath);
       const res = verifyReleaseManifestSignature({
         expectedTag: tag,
         rawSha256Sums: actualSums,
-        rawSignature: readFileSync(sigPath),
+        rawSignature: rawSig,
         keyring,
       });
       if (!res.ok) fail(`ML-DSA-65 verification failed (${res.reason}): ${res.error}`);
+      verifyRotationContinuity(tag, tagVersion, actualSums, rawSig, keyring);
       console.log(`Verified ${SHA256SUMS_ASSET_NAME} (${entries.length} files) and ML-DSA-65 signature (key_id=${res.keyId}) for ${tag}.`);
     } else {
       console.log(`Verified unsigned ${SHA256SUMS_ASSET_NAME} (${entries.length} files) for ${tag} (no active key or floor pinned yet).`);
@@ -255,9 +416,15 @@ function main(): void {
     );
   }
 
+  const hasAdditional = rawAdditionalSecret.trim().length > 0;
+  if (additionalKeyId && !hasAdditional) {
+    fail(
+      `GBRAIN_RELEASE_MLDSA65_ADDITIONAL_KEY_ID is set (${additionalKeyId}), but GBRAIN_RELEASE_MLDSA65_ADDITIONAL_PRIVATE_KEY is unset (refusing to silently skip co-signing).`,
+    );
+  }
+
   const pemBuf = Buffer.from(normalizePrivatePem(rawSecret), 'utf8');
   rawSecret = '';
-  const hasAdditional = rawAdditionalSecret.trim().length > 0;
   const additionalPemBuf = hasAdditional ? Buffer.from(normalizePrivatePem(rawAdditionalSecret), 'utf8') : null;
   rawAdditionalSecret = '';
 
@@ -289,6 +456,7 @@ function main(): void {
       privateKeyPem: pemBuf.toString('utf8'),
       keyId: matchedKey.key_id,
       ...(additionalSigners ? { additionalSigners } : {}),
+      ...(keyring.endorsements && keyring.endorsements.length > 0 ? { keyEndorsements: keyring.endorsements } : {}),
     });
     const sigBytes = Buffer.from(JSON.stringify(envelope, null, 2) + '\n', 'utf8');
 
@@ -315,11 +483,14 @@ function main(): void {
         fail(`CI co-signer self-verification failed for ${additionalKey.key_id} (${overlapVerified.reason}): ${overlapVerified.error}`);
       }
     }
+    // Fail closed if any retiring overlap key or non-revoked endorsement issuer
+    // cannot verify the freshly signed envelope (either via co-signature or endorsement).
+    verifyRotationContinuity(tag, tagVersion, expectedSums, sigBytes, keyring);
 
     writeFileSync(sigPath, sigBytes, { mode: 0o644 });
     writeGithubOutput(githubOutput, { signed: 'true' });
     console.log(
-      `Signed and verified ${SHA256SUMS_ASSET_NAME} (${entries.length} artifacts) for ${tag} with ML-DSA-65 key_id=${matchedKey.key_id}${additionalKey ? ` (+ co-signer ${additionalKey.key_id})` : ''}.`,
+      `Signed and verified ${SHA256SUMS_ASSET_NAME} (${entries.length} artifacts) for ${tag} with ML-DSA-65 key_id=${matchedKey.key_id}${additionalKey ? ` (+ co-signer ${additionalKey.key_id})` : ''}${keyring.endorsements?.length ? ` (+${keyring.endorsements.length} endorsement(s))` : ''}.`,
     );
   } finally {
     pemBuf.fill(0);

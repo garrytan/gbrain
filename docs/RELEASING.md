@@ -707,40 +707,57 @@ Standalone binaries verify `SHA256SUMS` + `SHA256SUMS.mldsa65.sig` offline in
    `vars.GBRAIN_REQUIRE_MLDSA65_SIGNING` is not `true`, releases continue to
    publish `SHA256SUMS` unsigned without failing.)
 3. **Pin the printed public key entry** in `src/core/release-mldsa65-keyring.json`
-   (setting `enforcedFromVersion` to the next release version and adding the
-   `active` key object) in a follow-up PR. Once that PR lands, CI fails closed
-   if `GBRAIN_RELEASE_MLDSA65_PRIVATE_KEY` is missing or mismatches the pinned
+   (setting `enforcedFromVersion` to the next release version — mandatory
+   whenever one or more keys are pinned — and adding the `active` key object)
+   in a follow-up PR. Once that PR lands, CI fails closed if
+   `GBRAIN_RELEASE_MLDSA65_PRIVATE_KEY` is missing or mismatches the pinned
    key, and new binaries require offline ML-DSA-65 verification for all releases
    at or above `enforcedFromVersion` while retaining Sigstore fallback for
    historical pre-enforcement tags.
 
 **Key rotation & emergency revocation:**
 
-- **Rotate without stranding clients (dual-signed overlap):** (1) add the new
-  key `K2` with `status: "active"` alongside `K1` in
-  `src/core/release-mldsa65-keyring.json`; (2) in the `release-signing`
-  environment, set `GBRAIN_RELEASE_MLDSA65_PRIVATE_KEY` to `K2` and set
-  `GBRAIN_RELEASE_MLDSA65_ADDITIONAL_PRIVATE_KEY` to `K1` (with optional
-  `vars.GBRAIN_RELEASE_MLDSA65_KEY_ID` /
-  `vars.GBRAIN_RELEASE_MLDSA65_ADDITIONAL_KEY_ID`) while marking `K1` as
-  `status: "retiring"` with `notAfterVersion` covering the overlap window — CI
-  dual-signs `SHA256SUMS.mldsa65.sig` with both `K2` and `K1` and self-verifies
-  that a `K1`-only client accepts the release, so clients that skipped
-  intermediate releases still self-update smoothly; (3) once the overlap window
-  ends, clear `GBRAIN_RELEASE_MLDSA65_ADDITIONAL_PRIVATE_KEY`.
+- **Planned rotation without stranding offline or `stable` clients
+  (offline key endorsement + dual-signed overlap):**
+  1. Generate `K2` with an offline ML-DSA-65 endorsement signed by `K1`
+     (`bun scripts/release-keygen-mldsa65.ts --out-private <k2.pem> --key-id <k2-id> --not-before <v> --endorse-with <k1.pem> --endorse-issuer-key-id <k1-id>`),
+     add `K2` (`status: "active"`) and the public `key_endorsement` into
+     `src/core/release-mldsa65-keyring.json` (`endorsements` array), and mark
+     `K1` as `status: "retiring"` with `notAfterVersion` covering the overlap
+     window (at least one promoted `stable` release, never alpha-only).
+  2. In the `release-signing` environment, set
+     `GBRAIN_RELEASE_MLDSA65_PRIVATE_KEY` to `K2` and optionally set
+     `GBRAIN_RELEASE_MLDSA65_ADDITIONAL_PRIVATE_KEY` to `K1` (with optional
+     `vars.GBRAIN_RELEASE_MLDSA65_KEY_ID` /
+     `vars.GBRAIN_RELEASE_MLDSA65_ADDITIONAL_KEY_ID`). CI embeds the public
+     `key_endorsements` chain in `SHA256SUMS.mldsa65.sig`, fails closed if an
+     explicitly configured co-signer is missing or if a `K1`-only client would
+     reject the release, and lets even long-offline clients bridge from `K1` to
+     `K2` in a single verified offline hop after the overlap window closes.
+  3. Once the overlap window ends past `K1.notAfterVersion` (including promoted
+     `stable` releases), clear `GBRAIN_RELEASE_MLDSA65_ADDITIONAL_PRIVATE_KEY`
+     (and `GBRAIN_RELEASE_MLDSA65_ADDITIONAL_KEY_ID`); keep the public `K1 -> K2`
+     endorsement in `endorsements` while `K1` clients remain supported.
 - **Revoke a compromised key:** change its `status` to `"revoked"` in
-  `src/core/release-mldsa65-keyring.json` (keep the entry rather than deleting
-  it so clients return `pq_key_revoked` unambiguously for every version). While
-  `enforcedFromVersion` is set, revoking the last active key fails release
-  publication closed until a replacement active key is pinned and provisioned.
+  `src/core/release-mldsa65-keyring.json` and remove any `endorsements` entries
+  referencing it (keep the key entry itself so clients return `pq_key_revoked`
+  unambiguously by both `key_id` and SPKI digest). Because `enforcedFromVersion`
+  is mandatory whenever keys are pinned, revoking the last active key always
+  fails release publication closed until a replacement active key is pinned and
+  provisioned. Clients pinned only to a revoked key intentionally fail closed
+  (`pq_key_unknown` / `pq_key_revoked`) and recover by reinstalling via
+  `scripts/install.sh` or `bun install -g github:garrytan/gbrain#stable`.
 
-**Scope boundary:** the ML-DSA-65 signature authenticates a release's artifacts
-against its exact version tag; moving channel pointers (`latest-stable`,
-`stable`) and initial shell downloads via `scripts/install.sh` remain
-Sigstore-attested. Once a running binary enforces ML-DSA-65, self-update refuses
-unauthenticated rollbacks across the enforcement floor to unsigned
-pre-enforcement binaries (`pq_signature_missing`), and alpha self-updates skip
-downgrades when already running a newer build (`already_newer`).
+**Scope boundary:** the ML-DSA-65 signature and Sigstore build-provenance
+attestation both authenticate built release artifacts against the release tag;
+moving channel discovery pointers (`latest-stable` via HTTPS `VERSION` and
+`stable` via Git refs + HTTPS promotion evidence) and initial shell downloads
+via `scripts/install.sh` are not Sigstore-attested promotions. Once a running
+binary enforces ML-DSA-65, self-update refuses unauthenticated rollbacks across
+the enforcement floor to unsigned pre-enforcement binaries
+(`pq_signature_missing`), alpha self-updates skip downgrades when already
+running a newer build (`already_newer`), and an interprocess lock prevents
+concurrent updaters from clobbering a newer binary (`concurrent_newer`).
 
 ### Release CI gate
 

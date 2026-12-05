@@ -13,7 +13,7 @@
 import { describe, expect, test } from 'bun:test';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash, generateKeyPairSync } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -38,6 +38,7 @@ import {
   isSignatureRequiredForVersion,
   parseSha256Sums,
   parseSignatureEnvelope,
+  signKeyEndorsement,
   signReleaseManifest,
   validateKeyringConfig,
   verifyReleaseManifestSignature,
@@ -771,7 +772,7 @@ describe('runBinarySelfUpdate with offline ML-DSA-65 verification', () => {
         checkVersion: () => true,
       });
       expect(res.ok).toBe(false);
-      expect(res.reason).toBe('already_newer');
+      expect(res.reason).toBe('concurrent_newer');
       expect(execFileSync(target, ['--version'], { encoding: 'utf8' }).trim()).toBe('gbrain 0.60.811.0');
     });
   });
@@ -974,3 +975,540 @@ describe('runBinarySelfUpdate with offline ML-DSA-65 verification', () => {
     expect(isSignatureRequiredForVersion('0.60.810.0', { enforcedFromVersion: null, keys: [] })).toBe(false);
   });
 });
+
+describe('Pass 2 security & rotation hardening regressions (GST-5003)', () => {
+  test('Finding #1: validateKeyringConfig rejects non-empty keys with null enforcedFromVersion and isSignatureRequiredForVersion fails closed', () => {
+    const k1 = makeEphemeralKey({ keyId: 'k1', notBeforeVersion: '0.60.810.0' });
+    expect(validateKeyringConfig({ enforcedFromVersion: null, keys: [k1.key] })).toContain('must set enforcedFromVersion');
+    expect(validateKeyringConfig({ enforcedFromVersion: null, keys: [{ ...k1.key, status: 'revoked' }] })).toContain(
+      'must set enforcedFromVersion',
+    );
+    // Defensive fail-closed even if called directly without validateKeyringConfig:
+    expect(isSignatureRequiredForVersion('0.60.810.0', { enforcedFromVersion: null, keys: [{ ...k1.key, status: 'revoked' }] })).toBe(
+      true,
+    );
+    expect(validateKeyringConfig({ enforcedFromVersion: null, keys: [] })).toBeNull();
+  });
+
+  test('Finding #2: --verify-published requires positive GitHub API digests and catches stale signatures after partial repair', () => {
+    withTmp((dir) => {
+      const k1 = makeEphemeralKey({ keyId: 'k1-pub', notBeforeVersion: '0.60.810.0' });
+      const krPath = join(dir, 'keyring.json');
+      writeFileSync(krPath, JSON.stringify({ enforcedFromVersion: '0.60.810.0', keys: [k1.key] }));
+      const privPath = join(dir, 'k1.pem');
+      writeFileSync(privPath, k1.privateKeyPem, { mode: 0o600 });
+
+      const f1 = join(dir, 'gbrain-linux-x64');
+      const f2 = join(dir, 'gbrain-darwin-arm64');
+      writeFileSync(f1, 'linux-v1');
+      writeFileSync(f2, 'darwin-v1');
+      const outDir = join(dir, 'out1');
+      const rSign = spawnSync(
+        'bun',
+        [
+          join(ROOT, 'scripts', 'release-sign-mldsa65.ts'),
+          '--tag', 'v0.60.810.0',
+          '--out-dir', outDir,
+          '--keyring', krPath,
+          '--private-key-file', privPath,
+          '--file', f1,
+          '--file', f2,
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(rSign.status).toBe(0);
+
+      // Valid positive digests JSON passes
+      const goodAssetsPath = join(dir, 'assets-good.json');
+      writeFileSync(
+        goodAssetsPath,
+        JSON.stringify({
+          assets: [
+            { name: 'gbrain-linux-x64', digest: `sha256:${sha256Hex('linux-v1')}` },
+            { name: 'gbrain-darwin-arm64', digest: `sha256:${sha256Hex('darwin-v1')}` },
+          ],
+        }),
+      );
+      const rOk = spawnSync(
+        'bun',
+        [
+          join(ROOT, 'scripts', 'release-sign-mldsa65.ts'),
+          '--verify-published',
+          '--tag', 'v0.60.810.0',
+          '--keyring', krPath,
+          '--sums', join(outDir, SHA256SUMS_ASSET_NAME),
+          '--sig', join(outDir, SHA256SUMS_SIG_ASSET_NAME),
+          '--digests-json', goodAssetsPath,
+          '--expected-assets', 'gbrain-linux-x64,gbrain-darwin-arm64',
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(rOk.status).toBe(0);
+
+      // Missing API digest (digest: null) MUST fail (no silent match!)
+      const missingDigestPath = join(dir, 'assets-missing-digest.json');
+      writeFileSync(
+        missingDigestPath,
+        JSON.stringify({
+          assets: [
+            { name: 'gbrain-linux-x64', digest: null },
+            { name: 'gbrain-darwin-arm64', digest: `sha256:${sha256Hex('darwin-v1')}` },
+          ],
+        }),
+      );
+      const rMissingDigest = spawnSync(
+        'bun',
+        [
+          join(ROOT, 'scripts', 'release-sign-mldsa65.ts'),
+          '--verify-published',
+          '--tag', 'v0.60.810.0',
+          '--keyring', krPath,
+          '--sums', join(outDir, SHA256SUMS_ASSET_NAME),
+          '--sig', join(outDir, SHA256SUMS_SIG_ASSET_NAME),
+          '--digests-json', missingDigestPath,
+          '--expected-assets', 'gbrain-linux-x64,gbrain-darwin-arm64',
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(rMissingDigest.status).not.toBe(0);
+      expect(rMissingDigest.stderr).toContain('positive sha256 digest evidence');
+
+      // Interrupted repair: rebuilt binaries + fresh SHA256SUMS matching API digests,
+      // but STALE .sig from v1 MUST fail!
+      const rebuiltSums = formatSha256Sums([
+        { name: 'gbrain-linux-x64', sha256: sha256Hex('linux-rebuilt') },
+        { name: 'gbrain-darwin-arm64', sha256: sha256Hex('darwin-v1') },
+      ]);
+      const rebuiltSumsPath = join(dir, 'SHA256SUMS.rebuilt');
+      writeFileSync(rebuiltSumsPath, rebuiltSums);
+      const rebuiltAssetsPath = join(dir, 'assets-rebuilt.json');
+      writeFileSync(
+        rebuiltAssetsPath,
+        JSON.stringify({
+          assets: [
+            { name: 'gbrain-linux-x64', digest: `sha256:${sha256Hex('linux-rebuilt')}` },
+            { name: 'gbrain-darwin-arm64', digest: `sha256:${sha256Hex('darwin-v1')}` },
+          ],
+        }),
+      );
+      const rStaleSig = spawnSync(
+        'bun',
+        [
+          join(ROOT, 'scripts', 'release-sign-mldsa65.ts'),
+          '--verify-published',
+          '--tag', 'v0.60.810.0',
+          '--keyring', krPath,
+          '--sums', rebuiltSumsPath,
+          '--sig', join(outDir, SHA256SUMS_SIG_ASSET_NAME),
+          '--digests-json', rebuiltAssetsPath,
+          '--expected-assets', 'gbrain-linux-x64,gbrain-darwin-arm64',
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(rStaleSig.status).not.toBe(0);
+      expect(rStaleSig.stderr).toContain('verification failed');
+
+      // Missing .sig on enforced version MUST fail, while historical pre-floor tag passes unsigned
+      const rNoSig = spawnSync(
+        'bun',
+        [
+          join(ROOT, 'scripts', 'release-sign-mldsa65.ts'),
+          '--verify-published',
+          '--tag', 'v0.60.810.0',
+          '--keyring', krPath,
+          '--sums', join(outDir, SHA256SUMS_ASSET_NAME),
+          '--digests-json', goodAssetsPath,
+          '--expected-assets', 'gbrain-linux-x64,gbrain-darwin-arm64',
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(rNoSig.status).not.toBe(0);
+
+      const rPreFloor = spawnSync(
+        'bun',
+        [
+          join(ROOT, 'scripts', 'release-sign-mldsa65.ts'),
+          '--verify-published',
+          '--tag', 'v0.60.805.0',
+          '--keyring', krPath,
+          '--sums', join(outDir, SHA256SUMS_ASSET_NAME),
+          '--digests-json', goodAssetsPath,
+          '--expected-assets', 'gbrain-linux-x64,gbrain-darwin-arm64',
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(rPreFloor.status).toBe(0);
+    });
+  });
+
+  test('Finding #3: missing configured co-signer or unbridged retiring overlap key fails signing closed', () => {
+    withTmp((dir) => {
+      const k1 = makeEphemeralKey({ keyId: 'k1-ret', status: 'retiring', notBeforeVersion: '0.60.810.0', notAfterVersion: '0.60.820.0' });
+      const k2 = makeEphemeralKey({ keyId: 'k2-act', status: 'active', notBeforeVersion: '0.60.815.0', notAfterVersion: null });
+      const krPath = join(dir, 'keyring.json');
+      writeFileSync(krPath, JSON.stringify({ enforcedFromVersion: '0.60.810.0', keys: [k1.key, k2.key] }));
+      const k2PrivPath = join(dir, 'k2.pem');
+      writeFileSync(k2PrivPath, k2.privateKeyPem, { mode: 0o600 });
+      const artifact = join(dir, 'gbrain-linux-x64');
+      writeFileSync(artifact, 'payload');
+
+      // Explicit GBRAIN_RELEASE_MLDSA65_ADDITIONAL_KEY_ID without additional private key MUST fail
+      const rExplicit = spawnSync(
+        'bun',
+        [
+          join(ROOT, 'scripts', 'release-sign-mldsa65.ts'),
+          '--tag', 'v0.60.825.0',
+          '--out-dir', join(dir, 'out-a'),
+          '--keyring', krPath,
+          '--private-key-file', k2PrivPath,
+          '--additional-key-id', 'k1-ret',
+          '--file', artifact,
+        ],
+        { encoding: 'utf8', env: { ...process.env, GBRAIN_RELEASE_MLDSA65_ADDITIONAL_PRIVATE_KEY: '' } },
+      );
+      expect(rExplicit.status).not.toBe(0);
+      expect(rExplicit.stderr).toContain('refusing to silently skip co-signing');
+
+      // Retiring overlap key covering v0.60.816.0 with neither co-signer nor endorsement MUST fail
+      const rOverlap = spawnSync(
+        'bun',
+        [
+          join(ROOT, 'scripts', 'release-sign-mldsa65.ts'),
+          '--tag', 'v0.60.816.0',
+          '--out-dir', join(dir, 'out-b'),
+          '--keyring', krPath,
+          '--private-key-file', k2PrivPath,
+          '--file', artifact,
+        ],
+        { encoding: 'utf8', env: { ...process.env, GBRAIN_RELEASE_MLDSA65_ADDITIONAL_PRIVATE_KEY: '' } },
+      );
+      expect(rOverlap.status).not.toBe(0);
+      expect(rOverlap.stderr).toContain('Rotation continuity check failed');
+
+      // Past K1's notAfterVersion (v0.60.825.0) without additional key_id succeeds cleanly
+      const rAfter = spawnSync(
+        'bun',
+        [
+          join(ROOT, 'scripts', 'release-sign-mldsa65.ts'),
+          '--tag', 'v0.60.825.0',
+          '--out-dir', join(dir, 'out-c'),
+          '--keyring', krPath,
+          '--private-key-file', k2PrivPath,
+          '--file', artifact,
+        ],
+        { encoding: 'utf8', env: { ...process.env, GBRAIN_RELEASE_MLDSA65_ADDITIONAL_PRIVATE_KEY: '' } },
+      );
+      expect(rAfter.status).toBe(0);
+    });
+  });
+
+  test('Finding #4: offline ML-DSA-65 key endorsements bridge long-offline clients across rotations and enforce revocation/spoofing guards', () => {
+    withTmp((dir) => {
+      const k1 = makeEphemeralKey({ keyId: 'k1', status: 'retiring', notBeforeVersion: '0.60.810.0', notAfterVersion: '0.60.820.0' });
+      const k2 = makeEphemeralKey({ keyId: 'k2', status: 'active', notBeforeVersion: '0.60.815.0', notAfterVersion: '0.60.900.0' });
+      const k3 = makeEphemeralKey({ keyId: 'k3', status: 'active', notBeforeVersion: '0.60.850.0', notAfterVersion: null });
+
+      const e12 = signKeyEndorsement({
+        issuerPrivateKeyPem: k1.privateKeyPem,
+        issuerKeyId: 'k1',
+        endorsedSpkiPem: k2.key.spkiPem,
+        endorsedKeyId: 'k2',
+        notBeforeVersion: '0.60.815.0',
+        notAfterVersion: '0.60.900.0',
+      });
+      const e23 = signKeyEndorsement({
+        issuerPrivateKeyPem: k2.privateKeyPem,
+        issuerKeyId: 'k2',
+        endorsedSpkiPem: k3.key.spkiPem,
+        endorsedKeyId: 'k3',
+        notBeforeVersion: '0.60.850.0',
+        notAfterVersion: null,
+      });
+
+      const sums = formatSha256Sums([{ name: 'gbrain-linux-x64', sha256: sha256Hex('future-v0.61.0.0') }]);
+      // Signed ONLY by K3, long after K1 expired (v0.61.0.0 > K1.notAfterVersion 0.60.820.0)
+      const envK3 = signReleaseManifest({
+        tag: 'v0.61.0.0',
+        rawSha256Sums: sums,
+        privateKeyPem: k3.privateKeyPem,
+        keyId: 'k3',
+        keyEndorsements: [e12, e23],
+      });
+      const sigBuf = Buffer.from(JSON.stringify(envK3), 'utf8');
+
+      // Long-offline K1-only client verifies v0.61.0.0 in ONE offline hop via K1 -> K2 -> K3!
+      const k1OnlyKeyring: ReleaseMlDsa65KeyringConfig = {
+        enforcedFromVersion: '0.60.810.0',
+        keys: [{ ...k1.key, status: 'active' }],
+      };
+      const verified = verifyReleaseManifestSignature({
+        expectedTag: 'v0.61.0.0',
+        rawSha256Sums: sums,
+        rawSignature: sigBuf,
+        keyring: k1OnlyKeyring,
+      });
+      expect(verified.ok).toBe(true);
+      if (verified.ok) expect(verified.keyId).toBe('k3');
+
+      // Revoked issuer K1 rejects the chain
+      const revokedIssuer = verifyReleaseManifestSignature({
+        expectedTag: 'v0.61.0.0',
+        rawSha256Sums: sums,
+        rawSignature: sigBuf,
+        keyring: { enforcedFromVersion: '0.60.810.0', keys: [{ ...k1.key, status: 'revoked' }] },
+      });
+      expect(revokedIssuer.ok).toBe(false);
+      if (!revokedIssuer.ok) expect(revokedIssuer.reason).toBe('pq_key_revoked');
+
+      // Revoked endorsed key K2 rejects chain by key_id AND even if re-endorsed under an alias key_id (SPKI match!)
+      const revokedMid = verifyReleaseManifestSignature({
+        expectedTag: 'v0.61.0.0',
+        rawSha256Sums: sums,
+        rawSignature: sigBuf,
+        keyring: { enforcedFromVersion: '0.60.810.0', keys: [{ ...k1.key, status: 'active' }, { ...k2.key, status: 'revoked' }] },
+      });
+      expect(revokedMid.ok).toBe(false);
+      if (!revokedMid.ok) expect(revokedMid.reason).toBe('pq_key_revoked');
+
+      const aliasEndorsement = signKeyEndorsement({
+        issuerPrivateKeyPem: k1.privateKeyPem,
+        issuerKeyId: 'k1',
+        endorsedSpkiPem: k2.key.spkiPem,
+        endorsedKeyId: 'k2-alias',
+        notBeforeVersion: '0.60.815.0',
+      });
+      const envAlias = signReleaseManifest({
+        tag: 'v0.60.850.0',
+        rawSha256Sums: sums,
+        privateKeyPem: k2.privateKeyPem,
+        keyId: 'k2-alias',
+        keyEndorsements: [aliasEndorsement],
+      });
+      const aliasBlocked = verifyReleaseManifestSignature({
+        expectedTag: 'v0.60.850.0',
+        rawSha256Sums: sums,
+        rawSignature: Buffer.from(JSON.stringify(envAlias), 'utf8'),
+        keyring: { enforcedFromVersion: '0.60.810.0', keys: [{ ...k1.key, status: 'active' }, { ...k2.key, status: 'revoked' }] },
+      });
+      expect(aliasBlocked.ok).toBe(false);
+      if (!aliasBlocked.ok) expect(aliasBlocked.reason).toBe('pq_key_revoked');
+
+      // Tampered endorsement signature fails closed immediately with pq_signature_invalid
+      const badE12 = { ...e12, signature: Buffer.alloc(MLDSA65_SIGNATURE_BYTES, 7).toString('base64') };
+      const envTampered = { ...envK3, key_endorsements: [badE12, e23] };
+      const tamperedRes = verifyReleaseManifestSignature({
+        expectedTag: 'v0.61.0.0',
+        rawSha256Sums: sums,
+        rawSignature: Buffer.from(JSON.stringify(envTampered), 'utf8'),
+        keyring: k1OnlyKeyring,
+      });
+      expect(tamperedRes.ok).toBe(false);
+      if (!tamperedRes.ok) expect(tamperedRes.reason).toBe('pq_signature_invalid');
+
+      // Endorsement spoofing an existing pinned key_id with a different SPKI fails closed
+      const spoofedEndorsement = signKeyEndorsement({
+        issuerPrivateKeyPem: k1.privateKeyPem,
+        issuerKeyId: 'k1',
+        endorsedSpkiPem: k3.key.spkiPem,
+        endorsedKeyId: 'k2', // collides with pinned k2!
+        notBeforeVersion: '0.60.815.0',
+      });
+      const envSpoof = signReleaseManifest({
+        tag: 'v0.60.850.0',
+        rawSha256Sums: sums,
+        privateKeyPem: k3.privateKeyPem,
+        keyId: 'k2',
+        keyEndorsements: [spoofedEndorsement],
+      });
+      const spoofRes = verifyReleaseManifestSignature({
+        expectedTag: 'v0.60.850.0',
+        rawSha256Sums: sums,
+        rawSignature: Buffer.from(JSON.stringify(envSpoof), 'utf8'),
+        keyring: { enforcedFromVersion: '0.60.810.0', keys: [k1.key, k2.key] },
+      });
+      expect(spoofRes.ok).toBe(false);
+      if (!spoofRes.ok) expect(spoofRes.reason).toBe('pq_signature_invalid');
+
+      // End-to-end keygen --endorse-with + sign script embeds endorsement and passes rotation continuity without K1 private key
+      const k1PrivPath = join(dir, 'k1.pem');
+      const k2GenPrivPath = join(dir, 'k2-gen.pem');
+      writeFileSync(k1PrivPath, k1.privateKeyPem, { mode: 0o600 });
+      const kg = spawnSync(
+        'bun',
+        [
+          join(ROOT, 'scripts', 'release-keygen-mldsa65.ts'),
+          '--out-private', k2GenPrivPath,
+          '--key-id', 'k2-gen',
+          '--not-before', '0.60.815.0',
+          '--endorse-with', k1PrivPath,
+          '--endorse-issuer-key-id', 'k1',
+          '--json',
+        ],
+        { encoding: 'utf8' },
+      );
+      expect(kg.status).toBe(0);
+      expect(kg.stdout).not.toContain('PRIVATE KEY');
+      const kgJson = JSON.parse(kg.stdout);
+      expect(kgJson.key_endorsement.issuer_key_id).toBe('k1');
+      expect(kgJson.key_endorsement.endorsed_key_id).toBe('k2-gen');
+
+      const endorsedKrPath = join(dir, 'endorsed-keyring.json');
+      writeFileSync(
+        endorsedKrPath,
+        JSON.stringify({
+          enforcedFromVersion: '0.60.810.0',
+          keys: [k1.key, kgJson.keyring_entry],
+          endorsements: [kgJson.key_endorsement],
+        }),
+      );
+      const art = join(dir, 'gbrain-linux-x64');
+      writeFileSync(art, 'endorsed-release');
+      const rEndorsedSign = spawnSync(
+        'bun',
+        [
+          join(ROOT, 'scripts', 'release-sign-mldsa65.ts'),
+          '--tag', 'v0.60.816.0',
+          '--out-dir', join(dir, 'endorsed-out'),
+          '--keyring', endorsedKrPath,
+          '--private-key-file', k2GenPrivPath,
+          '--file', art,
+        ],
+        { encoding: 'utf8', env: { ...process.env, GBRAIN_RELEASE_MLDSA65_ADDITIONAL_PRIVATE_KEY: '' } },
+      );
+      expect(rEndorsedSign.status).toBe(0);
+      expect(rEndorsedSign.stdout).toContain('+1 endorsement(s)');
+    });
+  });
+
+  test('Finding #5 & stale stage sweep: swap lock serializes concurrent updates on stable+alpha, preserves intentional stable withdrawal, and sweeps stale stage dirs', async () => {
+    await withTmp(async (dir) => {
+      const target = join(dir, 'gbrain');
+      writeFileSync(target, 'old-binary');
+      const k1 = makeEphemeralKey({ notBeforeVersion: '0.60.810.0' });
+
+      // Stale stage dir (>1h old) is swept; fresh sibling stage dir is kept
+      const staleStage = join(dir, '.gbrain-stage-stale');
+      const freshStage = join(dir, '.gbrain-stage-fresh');
+      mkdirSync(staleStage);
+      mkdirSync(freshStage);
+      const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
+      utimesSync(staleStage, twoHoursAgo, twoHoursAgo);
+
+      const rawPayload = 'SIGNED_BINARY_PAYLOAD_811';
+      const rawSha = sha256Hex(rawPayload);
+      const sums811 = formatSha256Sums([{ name: 'gbrain-linux-x64', sha256: rawSha }]);
+      const sig811 = Buffer.from(JSON.stringify(signReleaseManifest({ tag: 'v0.60.811.0', rawSha256Sums: sums811, privateKeyPem: k1.privateKeyPem, keyId: k1.key.key_id })), 'utf8');
+      const assets811: ReleaseAsset[] = [
+        { name: 'gbrain-linux-x64', url: 'https://example.test/raw-811' },
+        { name: SHA256SUMS_ASSET_NAME, url: 'https://example.test/SHA256SUMS' },
+        { name: SHA256SUMS_SIG_ASSET_NAME, url: 'https://example.test/SHA256SUMS.mldsa65.sig' },
+      ];
+      const fetchText811 = async (url: string) => (url.endsWith('.sig') ? sig811 : sums811);
+      const fetchAtt811 = async (digest: string): Promise<ParsedAttestation[]> => [
+        { subjects: [{ name: 'gbrain-linux-x64', sha256: digest }], builderId: VALID_BUILDER },
+      ];
+
+      // Stable path: concurrent updater moved target from 0.60.810.0 -> 0.60.812.0 while we fetched 0.60.811.0 -> MUST refuse concurrent_newer
+      const resStableRace = await runBinarySelfUpdate(target, {
+        platform: 'linux',
+        arch: 'x64',
+        currentVersion: '0.60.810.0',
+        expectedVersion: '0.60.811.0',
+        keyring: { enforcedFromVersion: '0.60.810.0', keys: [k1.key] },
+        fetchRelease: async () => ({ tag: 'v0.60.811.0', assets: assets811 }),
+        fetchTextAsset: fetchText811,
+        fetchAttestation: fetchAtt811,
+        download: async (_url, dest) => writeFileSync(dest, rawPayload),
+        readInstalledVersion: () => '0.60.812.0',
+        smoke: () => true,
+        checkVersion: () => true,
+      });
+      expect(resStableRace.ok).toBe(false);
+      expect(resStableRace.reason).toBe('concurrent_newer');
+      expect(existsSync(staleStage)).toBe(false);
+      expect(existsSync(freshStage)).toBe(true);
+
+      // Intentional stable withdrawal: on-disk IS still currentVersion (0.60.812.0) and expectedVersion is 0.60.811.0 -> ALLOWED!
+      const resWithdrawal = await runBinarySelfUpdate(target, {
+        platform: 'linux',
+        arch: 'x64',
+        currentVersion: '0.60.812.0',
+        expectedVersion: '0.60.811.0',
+        keyring: { enforcedFromVersion: '0.60.810.0', keys: [k1.key] },
+        fetchRelease: async () => ({ tag: 'v0.60.811.0', assets: assets811 }),
+        fetchTextAsset: fetchText811,
+        fetchAttestation: fetchAtt811,
+        download: async (_url, dest) => writeFileSync(dest, rawPayload),
+        readInstalledVersion: () => '0.60.812.0',
+        smoke: () => true,
+        checkVersion: () => true,
+      });
+      expect(resWithdrawal.ok).toBe(true);
+
+      // Active lock held by live PID causes timeout -> fail closed replace_failed
+      const lockPath = join(dir, '.gbrain.upgrade.lock');
+      writeFileSync(lockPath, JSON.stringify({ pid: process.pid, token: 'other-live', createdAt: Date.now() }), { mode: 0o600 });
+      const resBusy = await runBinarySelfUpdate(target, {
+        platform: 'linux',
+        arch: 'x64',
+        currentVersion: '0.60.810.0',
+        expectedVersion: '0.60.811.0',
+        swapLockTimeoutMs: 60,
+        keyring: { enforcedFromVersion: '0.60.810.0', keys: [k1.key] },
+        fetchRelease: async () => ({ tag: 'v0.60.811.0', assets: assets811 }),
+        fetchTextAsset: fetchText811,
+        fetchAttestation: fetchAtt811,
+        download: async (_url, dest) => writeFileSync(dest, rawPayload),
+        readInstalledVersion: () => '0.60.810.0',
+        smoke: () => true,
+        checkVersion: () => true,
+      });
+      expect(resBusy.ok).toBe(false);
+      expect(resBusy.reason).toBe('replace_failed');
+      expect(existsSync(lockPath)).toBe(true); // live holder's lock was NOT removed
+      rmSync(lockPath, { force: true });
+
+      // Stale lock from dead PID is cleanly reclaimed
+      writeFileSync(lockPath, JSON.stringify({ pid: 999999, token: 'dead-holder', createdAt: Date.now() }), { mode: 0o600 });
+      const resReclaim = await runBinarySelfUpdate(target, {
+        platform: 'linux',
+        arch: 'x64',
+        currentVersion: '0.60.810.0',
+        expectedVersion: '0.60.811.0',
+        keyring: { enforcedFromVersion: '0.60.810.0', keys: [k1.key] },
+        fetchRelease: async () => ({ tag: 'v0.60.811.0', assets: assets811 }),
+        fetchTextAsset: fetchText811,
+        fetchAttestation: fetchAtt811,
+        download: async (_url, dest) => writeFileSync(dest, rawPayload),
+        readInstalledVersion: () => '0.60.810.0',
+        smoke: () => true,
+        checkVersion: () => true,
+      });
+      expect(resReclaim.ok).toBe(true);
+      expect(existsSync(lockPath)).toBe(false);
+
+      // Symlink swap lock is refused fail-closed
+      const decoy = join(dir, 'decoy');
+      writeFileSync(decoy, 'decoy');
+      symlinkSync(decoy, lockPath);
+      const resSymlink = await runBinarySelfUpdate(target, {
+        platform: 'linux',
+        arch: 'x64',
+        currentVersion: '0.60.810.0',
+        expectedVersion: '0.60.811.0',
+        keyring: { enforcedFromVersion: '0.60.810.0', keys: [k1.key] },
+        fetchRelease: async () => ({ tag: 'v0.60.811.0', assets: assets811 }),
+        fetchTextAsset: fetchText811,
+        fetchAttestation: fetchAtt811,
+        download: async (_url, dest) => writeFileSync(dest, rawPayload),
+        readInstalledVersion: () => '0.60.810.0',
+        smoke: () => true,
+        checkVersion: () => true,
+      });
+      expect(resSymlink.ok).toBe(false);
+      expect(resSymlink.reason).toBe('replace_failed');
+      expect(resSymlink.error).toContain('symlink');
+    });
+  });
+});
+

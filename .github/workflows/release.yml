@@ -76,19 +76,26 @@ jobs:
       exists: ${{ steps.v.outputs.exists }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version-file: .bun-version
       - id: v
         name: Read VERSION and check for an existing complete release
         env:
           GH_TOKEN: ${{ github.token }}
-          REQUIRE_MLDSA65_SIGNING: ${{ vars.GBRAIN_REQUIRE_MLDSA65_SIGNING || 'false' }}
+          GBRAIN_REQUIRE_MLDSA65_SIGNING: ${{ vars.GBRAIN_REQUIRE_MLDSA65_SIGNING || 'false' }}
         run: |
           version="$(tr -d '[:space:]' < VERSION)"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           # Complete = release exists AND carries every asset the self-updater
           # can request. A partial release must NOT short-circuit, so a re-run
           # can repair it.
-          assets="$(gh release view "v$version" --repo "$GITHUB_REPOSITORY" \
-            --json assets --jq '[.assets[].name] | sort | join(",")' 2>/dev/null || true)"
+          sums_tmp="$(mktemp -d)"
+          trap 'rm -rf "$sums_tmp"' EXIT
+          assets=""
+          if gh release view "v$version" --repo "$GITHUB_REPOSITORY" --json assets > "$sums_tmp/assets.json" 2>/dev/null; then
+            assets="$(jq -r '[.assets[].name] | sort | join(",")' "$sums_tmp/assets.json" 2>/dev/null || true)"
+          fi
           # A subset check: later jobs may attach more assets (gbrain-eval-gates.pin.json,
           # .github/workflows/eval-gates-pin.yml), and an extra asset must not read as incomplete.
           expected="gbrain-darwin-arm64,gbrain-darwin-arm64.tar.xz,gbrain-engine-rust-darwin-arm64.node,gbrain-engine-rust-linux-x64-glibc.node,gbrain-engine-rust.sha256.json,gbrain-linux-x64,gbrain-linux-x64.tar.xz,gbrain-skill-resolver.mjs,gbrain-skill-resolver.mjs.sha256"
@@ -97,31 +104,37 @@ jobs:
           for name in "${names[@]}"; do
             case ",$assets," in *",$name,"*) ;; *) complete=false ;; esac
           done
-          # Checksum manifest (always published) and ML-DSA-65 detached signature
-          # (required once an active key or enforcedFromVersion is pinned in
-          # src/core/release-mldsa65-keyring.json, or GBRAIN_REQUIRE_MLDSA65_SIGNING=true).
+          # Checksum manifest (always published) plus positive digest evidence and
+          # cryptographic verification of SHA256SUMS.mldsa65.sig (when required by
+          # the keyring floor / GBRAIN_REQUIRE_MLDSA65_SIGNING or present on the release)
+          # so an interrupted partial repair with a stale manifest or stale signature
+          # cannot be skipped as complete.
           case ",$assets," in *",SHA256SUMS,"*) ;; *) complete=false ;; esac
-          if [ "$REQUIRE_MLDSA65_SIGNING" = "true" ] || jq -e '((.keys // []) | any(.status == "active")) or (.enforcedFromVersion != null)' src/core/release-mldsa65-keyring.json >/dev/null 2>&1; then
-            case ",$assets," in *",SHA256SUMS.mldsa65.sig,"*) ;; *) complete=false ;; esac
-          fi
-          # Verify published release asset digests match the published SHA256SUMS
-          # so an interrupted partial repair cannot be skipped as complete.
           if [ "$complete" = "true" ]; then
-            sums_tmp="$(mktemp -d)"
             if gh release download "v$version" --repo "$GITHUB_REPOSITORY" --dir "$sums_tmp" --pattern SHA256SUMS 2>/dev/null && [ -s "$sums_tmp/SHA256SUMS" ]; then
-              digests="$(gh release view "v$version" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[] | select(.digest != null and (.digest | startswith("sha256:"))) | "\(.digest | sub("^sha256:"; ""))  \(.name)"' 2>/dev/null || true)"
-              for name in "${names[@]}"; do
-                want="$(awk -v n="$name" '$2 == n { print $1 }' "$sums_tmp/SHA256SUMS" | head -n 1)"
-                got="$(printf '%s\n' "$digests" | awk -v n="$name" '$2 == n { print $1 }' | head -n 1)"
-                if [ -z "$want" ] || { [ -n "$got" ] && [ "$want" != "$got" ]; }; then
+              sig_args=()
+              case ",$assets," in
+                *",SHA256SUMS.mldsa65.sig,"*)
+                  if gh release download "v$version" --repo "$GITHUB_REPOSITORY" --dir "$sums_tmp" --pattern SHA256SUMS.mldsa65.sig 2>/dev/null && [ -s "$sums_tmp/SHA256SUMS.mldsa65.sig" ]; then
+                    sig_args=(--sig "$sums_tmp/SHA256SUMS.mldsa65.sig")
+                  else
+                    complete=false
+                  fi
+                  ;;
+              esac
+              if [ "$complete" = "true" ]; then
+                if ! bun scripts/release-sign-mldsa65.ts --verify-published \
+                  --tag "v$version" \
+                  --sums "$sums_tmp/SHA256SUMS" \
+                  --digests-json "$sums_tmp/assets.json" \
+                  --expected-assets "$expected" \
+                  "${sig_args[@]}"; then
                   complete=false
-                  break
                 fi
-              done
+              fi
             else
               complete=false
             fi
-            rm -rf "$sums_tmp"
           fi
           if [ "$complete" = "true" ]; then
             echo "exists=true" >> "$GITHUB_OUTPUT"

@@ -25,14 +25,16 @@ export const MLDSA65_ALGORITHM = 'ML-DSA-65' as const;
 export const MLDSA65_SIG_VERSION = 1 as const;
 export const MLDSA65_SIGNATURE_BYTES = 3309;
 export const MLDSA65_PAYLOAD_DOMAIN = 'garrytan/gbrain:release:ML-DSA-65:SHA256SUMS:v1\0';
+export const MLDSA65_ENDORSEMENT_DOMAIN = 'garrytan/gbrain:release:ML-DSA-65:key-endorsement:v1\0';
 
 export const SHA256SUMS_ASSET_NAME = 'SHA256SUMS';
 export const SHA256SUMS_SIG_ASSET_NAME = 'SHA256SUMS.mldsa65.sig';
 
 export const MAX_SHA256SUMS_BYTES = 64 * 1024;
 export const MAX_SHA256SUMS_ENTRIES = 64;
-export const MAX_SIG_BYTES = 32 * 1024;
+export const MAX_SIG_BYTES = 64 * 1024;
 export const MAX_MULTI_SIGNATURES = 4;
+export const MAX_KEY_ENDORSEMENTS = 4;
 
 export type ReleaseKeyStatus = 'active' | 'retiring' | 'revoked';
 
@@ -47,9 +49,28 @@ export interface ReleaseMlDsa65Key {
   notAfterVersion: string | null;
 }
 
+/**
+ * Offline ML-DSA-65 key-rotation endorsement signed by a previously trusted
+ * issuer key authorizing a successor key from notBeforeVersion.
+ * Enables clients that missed a dual-signing overlap window to verify releases
+ * signed by the successor key offline in a single hop without online trust.
+ */
+export interface ReleaseMlDsa65KeyEndorsement {
+  version: typeof MLDSA65_SIG_VERSION;
+  algorithm: typeof MLDSA65_ALGORITHM;
+  issuer_key_id: string;
+  endorsed_key_id: string;
+  endorsed_spki_pem: string;
+  endorsed_spki_sha256: string;
+  notBeforeVersion: string;
+  notAfterVersion: string | null;
+  signature: string;
+}
+
 export interface ReleaseMlDsa65KeyringConfig {
   enforcedFromVersion: string | null;
   keys: readonly ReleaseMlDsa65Key[];
+  endorsements?: readonly ReleaseMlDsa65KeyEndorsement[];
 }
 
 export interface ReleaseMlDsa65SignatureEntry {
@@ -66,6 +87,7 @@ export interface ReleaseMlDsa65SignatureEnvelope {
   sha256sums_sha256: string;
   signature: string;
   signatures?: ReleaseMlDsa65SignatureEntry[];
+  key_endorsements?: ReleaseMlDsa65KeyEndorsement[];
 }
 
 export type PqVerifyReason =
@@ -105,6 +127,12 @@ export const RELEASE_MLDSA65_KEYRING: readonly ReleaseMlDsa65Key[] =
 export const MLDSA65_ENFORCED_FROM_VERSION: string | null =
   (keyringData as ReleaseMlDsa65KeyringConfig).enforcedFromVersion;
 
+/**
+ * Optional offline key-rotation endorsements committed alongside the pinned keyring.
+ */
+export const RELEASE_MLDSA65_ENDORSEMENTS: readonly ReleaseMlDsa65KeyEndorsement[] =
+  (keyringData as ReleaseMlDsa65KeyringConfig).endorsements ?? [];
+
 const RELEASE_TAG_RE = /^v\d+\.\d+\.\d+(?:\.\d+)?$/;
 const KEY_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 const ASSET_BASENAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -113,6 +141,7 @@ const SHA256SUMS_LINE_RE = /^([0-9a-f]{64})  ([A-Za-z0-9][A-Za-z0-9._-]{0,127})$
 const STRICT_BASE64_RE = /^[A-Za-z0-9+/]+={0,2}$/;
 
 const DOMAIN_BYTES = Buffer.from(MLDSA65_PAYLOAD_DOMAIN, 'ascii');
+const ENDORSEMENT_DOMAIN_BYTES = Buffer.from(MLDSA65_ENDORSEMENT_DOMAIN, 'ascii');
 const ALLOWED_ENVELOPE_KEYS = new Set([
   'version',
   'algorithm',
@@ -121,8 +150,20 @@ const ALLOWED_ENVELOPE_KEYS = new Set([
   'sha256sums_sha256',
   'signature',
   'signatures',
+  'key_endorsements',
 ]);
 const ALLOWED_SUB_SIG_KEYS = new Set(['key_id', 'algorithm', 'signature']);
+const ALLOWED_ENDORSEMENT_KEYS = new Set([
+  'version',
+  'algorithm',
+  'issuer_key_id',
+  'endorsed_key_id',
+  'endorsed_spki_pem',
+  'endorsed_spki_sha256',
+  'notBeforeVersion',
+  'notAfterVersion',
+  'signature',
+]);
 
 export function isValidReleaseTag(tag: string): boolean {
   return typeof tag === 'string' && RELEASE_TAG_RE.test(tag);
@@ -323,12 +364,195 @@ export function buildSigningPayload(tag: string, keyId: string, rawSha256Sums: B
   ]);
 }
 
+/**
+ * Build the length-prefixed, domain-separated canonical signing payload for an
+ * offline key-rotation endorsement (distinct domain from release manifest signatures).
+ */
+export function buildKeyEndorsementPayload(params: {
+  issuerKeyId: string;
+  endorsedKeyId: string;
+  endorsedSpkiDer: Buffer | Uint8Array;
+  notBeforeVersion: string;
+  notAfterVersion: string | null;
+}): Buffer {
+  if (!isValidKeyId(params.issuerKeyId)) {
+    throw new Error('Invalid issuer_key_id for key endorsement: ' + JSON.stringify(params.issuerKeyId));
+  }
+  if (!isValidKeyId(params.endorsedKeyId)) {
+    throw new Error('Invalid endorsed_key_id for key endorsement: ' + JSON.stringify(params.endorsedKeyId));
+  }
+  if (params.issuerKeyId === params.endorsedKeyId) {
+    throw new Error('Key endorsement issuer and endorsed key_id must differ (' + params.issuerKeyId + ')');
+  }
+  const nb = parseSemver(params.notBeforeVersion);
+  if (!nb) {
+    throw new Error('Invalid notBeforeVersion for key endorsement: ' + JSON.stringify(params.notBeforeVersion));
+  }
+  const na = params.notAfterVersion !== null ? parseSemver(params.notAfterVersion) : null;
+  if (params.notAfterVersion !== null && !na) {
+    throw new Error('Invalid notAfterVersion for key endorsement: ' + JSON.stringify(params.notAfterVersion));
+  }
+  if (na && !semverLte(nb, na)) {
+    throw new Error('Key endorsement notBeforeVersion must be <= notAfterVersion');
+  }
+  const spkiBuf = toBuffer(params.endorsedSpkiDer);
+  if (spkiBuf.length === 0 || spkiBuf.length > 8192) {
+    throw new Error('Invalid endorsed SPKI DER length (' + spkiBuf.length + ')');
+  }
+  const issuerBuf = Buffer.from(params.issuerKeyId, 'ascii');
+  const endorsedBuf = Buffer.from(params.endorsedKeyId, 'ascii');
+  const spkiHash = createHash('sha256').update(spkiBuf).digest();
+  const nbBuf = Buffer.from(params.notBeforeVersion, 'ascii');
+  const naBuf = Buffer.from(params.notAfterVersion ?? '', 'ascii');
+  return Buffer.concat([
+    ENDORSEMENT_DOMAIN_BYTES,
+    u32be(issuerBuf.length),
+    issuerBuf,
+    u32be(endorsedBuf.length),
+    endorsedBuf,
+    spkiHash,
+    u32be(spkiBuf.length),
+    spkiBuf,
+    u32be(nbBuf.length),
+    nbBuf,
+    u32be(naBuf.length),
+    naBuf,
+  ]);
+}
+
+export function signKeyEndorsement(params: {
+  issuerPrivateKeyPem: string;
+  issuerKeyId?: string;
+  endorsedSpkiPem: string;
+  endorsedKeyId?: string;
+  notBeforeVersion: string;
+  notAfterVersion?: string | null;
+}): ReleaseMlDsa65KeyEndorsement {
+  const issuer = derivePublicKeyFromPrivate(params.issuerPrivateKeyPem);
+  const issuerKeyId = params.issuerKeyId ?? issuer.defaultKeyId;
+  const endorsedFp = computeSpkiFingerprint(params.endorsedSpkiPem);
+  const endorsedKeyId = params.endorsedKeyId ?? endorsedFp.defaultKeyId;
+  const notBeforeVersion = params.notBeforeVersion.replace(/^v/, '').trim();
+  const notAfterVersion = params.notAfterVersion ? params.notAfterVersion.replace(/^v/, '').trim() : null;
+  const endorsedSpkiPem = endorsedFp.publicKey.export({ type: 'spki', format: 'pem' }).toString();
+
+  const payload = buildKeyEndorsementPayload({
+    issuerKeyId,
+    endorsedKeyId,
+    endorsedSpkiDer: endorsedFp.spkiDer,
+    notBeforeVersion,
+    notAfterVersion,
+  });
+  const sigBuf = sign(null, payload, issuer.privateKey);
+  if (sigBuf.length !== MLDSA65_SIGNATURE_BYTES) {
+    throw new Error('Unexpected ML-DSA-65 endorsement signature length: ' + sigBuf.length);
+  }
+  return {
+    version: MLDSA65_SIG_VERSION,
+    algorithm: MLDSA65_ALGORITHM,
+    issuer_key_id: issuerKeyId,
+    endorsed_key_id: endorsedKeyId,
+    endorsed_spki_pem: endorsedSpkiPem,
+    endorsed_spki_sha256: endorsedFp.sha256,
+    notBeforeVersion,
+    notAfterVersion,
+    signature: sigBuf.toString('base64'),
+  };
+}
+
+interface DecodedEndorsement {
+  endorsement: ReleaseMlDsa65KeyEndorsement;
+  publicKey: KeyObject;
+  spkiDer: Buffer;
+  sigBytes: Buffer;
+}
+
+function parseKeyEndorsement(
+  raw: unknown,
+  label: string,
+): { ok: true; decoded: DecodedEndorsement } | { ok: false; error: string } {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return { ok: false, error: 'Malformed ' + label + ' entry' };
+  }
+  const obj = raw as Record<string, unknown>;
+  for (const k of Object.keys(obj)) {
+    if (!ALLOWED_ENDORSEMENT_KEYS.has(k)) {
+      return { ok: false, error: 'Unexpected field in ' + label + ': ' + k };
+    }
+  }
+  if (obj.version !== MLDSA65_SIG_VERSION) {
+    return { ok: false, error: 'Unsupported version in ' + label };
+  }
+  if (obj.algorithm !== MLDSA65_ALGORITHM) {
+    return { ok: false, error: 'Unsupported algorithm in ' + label };
+  }
+  if (typeof obj.issuer_key_id !== 'string' || !isValidKeyId(obj.issuer_key_id)) {
+    return { ok: false, error: 'Invalid issuer_key_id in ' + label };
+  }
+  if (typeof obj.endorsed_key_id !== 'string' || !isValidKeyId(obj.endorsed_key_id)) {
+    return { ok: false, error: 'Invalid endorsed_key_id in ' + label };
+  }
+  if (obj.issuer_key_id === obj.endorsed_key_id) {
+    return { ok: false, error: 'Self-endorsement disallowed in ' + label };
+  }
+  if (typeof obj.endorsed_spki_pem !== 'string' || obj.endorsed_spki_pem.length === 0 || obj.endorsed_spki_pem.length > 8192) {
+    return { ok: false, error: 'Invalid endorsed_spki_pem in ' + label };
+  }
+  if (typeof obj.endorsed_spki_sha256 !== 'string' || !SHA256_HEX_RE.test(obj.endorsed_spki_sha256)) {
+    return { ok: false, error: 'Invalid endorsed_spki_sha256 in ' + label };
+  }
+  if (typeof obj.notBeforeVersion !== 'string' || !parseSemver(obj.notBeforeVersion)) {
+    return { ok: false, error: 'Invalid notBeforeVersion in ' + label };
+  }
+  if (obj.notAfterVersion !== null && (typeof obj.notAfterVersion !== 'string' || !parseSemver(obj.notAfterVersion))) {
+    return { ok: false, error: 'Invalid notAfterVersion in ' + label };
+  }
+  const nb = parseSemver(obj.notBeforeVersion)!;
+  const na = obj.notAfterVersion !== null ? parseSemver(obj.notAfterVersion as string)! : null;
+  if (na && !semverLte(nb, na)) {
+    return { ok: false, error: label + ' has notBeforeVersion > notAfterVersion' };
+  }
+  const sigBytes = parseStrictBase64(obj.signature, MLDSA65_SIGNATURE_BYTES);
+  if (!sigBytes) {
+    return { ok: false, error: 'Invalid base64 signature in ' + label };
+  }
+  let fp: ReturnType<typeof computeSpkiFingerprint>;
+  try {
+    fp = computeSpkiFingerprint(obj.endorsed_spki_pem);
+  } catch (err) {
+    return { ok: false, error: 'Invalid ML-DSA-65 SPKI in ' + label + ': ' + (err instanceof Error ? err.message : String(err)) };
+  }
+  if (fp.sha256 !== obj.endorsed_spki_sha256) {
+    return { ok: false, error: 'endorsed_spki_sha256 mismatch in ' + label };
+  }
+  return {
+    ok: true,
+    decoded: {
+      endorsement: {
+        version: MLDSA65_SIG_VERSION,
+        algorithm: MLDSA65_ALGORITHM,
+        issuer_key_id: obj.issuer_key_id,
+        endorsed_key_id: obj.endorsed_key_id,
+        endorsed_spki_pem: obj.endorsed_spki_pem,
+        endorsed_spki_sha256: obj.endorsed_spki_sha256,
+        notBeforeVersion: obj.notBeforeVersion,
+        notAfterVersion: obj.notAfterVersion as string | null,
+        signature: obj.signature as string,
+      },
+      publicKey: fp.publicKey,
+      spkiDer: fp.spkiDer,
+      sigBytes,
+    },
+  };
+}
+
 export function signReleaseManifest(params: {
   tag: string;
   rawSha256Sums: Buffer | Uint8Array;
   privateKeyPem: string;
   keyId?: string;
   additionalSigners?: ReadonlyArray<{ privateKeyPem: string; keyId?: string }>;
+  keyEndorsements?: ReadonlyArray<ReleaseMlDsa65KeyEndorsement>;
 }): ReleaseMlDsa65SignatureEnvelope {
   if (!isValidReleaseTag(params.tag)) {
     throw new Error(`Invalid release tag: ${JSON.stringify(params.tag)}`);
@@ -387,6 +611,24 @@ export function signReleaseManifest(params: {
     envelope.signatures = extras;
   }
 
+  if (params.keyEndorsements && params.keyEndorsements.length > 0) {
+    if (params.keyEndorsements.length > MAX_KEY_ENDORSEMENTS) {
+      throw new Error('Too many key endorsements (max ' + MAX_KEY_ENDORSEMENTS + ')');
+    }
+    const seenEndorsed = new Set<string>();
+    const validated: ReleaseMlDsa65KeyEndorsement[] = [];
+    for (let i = 0; i < params.keyEndorsements.length; i++) {
+      const parsed = parseKeyEndorsement(params.keyEndorsements[i], 'key_endorsements[' + i + ']');
+      if (!parsed.ok) throw new Error(parsed.error);
+      if (seenEndorsed.has(parsed.decoded.endorsement.endorsed_key_id)) {
+        throw new Error('Duplicate endorsed_key_id in key_endorsements: ' + parsed.decoded.endorsement.endorsed_key_id);
+      }
+      seenEndorsed.add(parsed.decoded.endorsement.endorsed_key_id);
+      validated.push(parsed.decoded.endorsement);
+    }
+    envelope.key_endorsements = validated;
+  }
+
   return envelope;
 }
 
@@ -395,6 +637,7 @@ export function parseSignatureEnvelope(raw: Buffer | Uint8Array):
       ok: true;
       envelope: ReleaseMlDsa65SignatureEnvelope;
       decodedSignatures: Array<{ keyId: string; sigBytes: Buffer }>;
+      decodedEndorsements: DecodedEndorsement[];
     }
   | { ok: false; error: string } {
   const buf = toBuffer(raw);
@@ -483,6 +726,30 @@ export function parseSignatureEnvelope(raw: Buffer | Uint8Array):
     }
   }
 
+  const decodedEndorsements: DecodedEndorsement[] = [];
+  let validatedEndorsements: ReleaseMlDsa65KeyEndorsement[] | undefined;
+
+  if (obj.key_endorsements !== undefined) {
+    if (!Array.isArray(obj.key_endorsements) || obj.key_endorsements.length === 0 || obj.key_endorsements.length > MAX_KEY_ENDORSEMENTS) {
+      return { ok: false, error: 'Signature envelope key_endorsements array must have 1..' + MAX_KEY_ENDORSEMENTS + ' entries' };
+    }
+    const seenEndorsed = new Set<string>();
+    validatedEndorsements = [];
+    for (let i = 0; i < obj.key_endorsements.length; i++) {
+      const parsedEndorsement = parseKeyEndorsement(obj.key_endorsements[i], 'key_endorsements[' + i + ']');
+      if (!parsedEndorsement.ok) return { ok: false, error: parsedEndorsement.error };
+      if (seenEndorsed.has(parsedEndorsement.decoded.endorsement.endorsed_key_id)) {
+        return {
+          ok: false,
+          error: 'Duplicate endorsed_key_id in key_endorsements: ' + parsedEndorsement.decoded.endorsement.endorsed_key_id,
+        };
+      }
+      seenEndorsed.add(parsedEndorsement.decoded.endorsement.endorsed_key_id);
+      decodedEndorsements.push(parsedEndorsement.decoded);
+      validatedEndorsements.push(parsedEndorsement.decoded.endorsement);
+    }
+  }
+
   const envelope: ReleaseMlDsa65SignatureEnvelope = {
     version: MLDSA65_SIG_VERSION,
     algorithm: MLDSA65_ALGORITHM,
@@ -491,9 +758,10 @@ export function parseSignatureEnvelope(raw: Buffer | Uint8Array):
     sha256sums_sha256: obj.sha256sums_sha256,
     signature: obj.signature as string,
     ...(validatedExtras ? { signatures: validatedExtras } : {}),
+    ...(validatedEndorsements ? { key_endorsements: validatedEndorsements } : {}),
   };
 
-  return { ok: true, envelope, decodedSignatures };
+  return { ok: true, envelope, decodedSignatures, decodedEndorsements };
 }
 
 export function versionInKeyRange(version: string, key: ReleaseMlDsa65Key): boolean {
@@ -510,25 +778,93 @@ export function versionInKeyRange(version: string, key: ReleaseMlDsa65Key): bool
   return true;
 }
 
-export function validateKeyringConfig(keyring: ReleaseMlDsa65KeyringConfig): string | null {
-  if (keyring.enforcedFromVersion !== null && !parseSemver(keyring.enforcedFromVersion)) {
-    return `Invalid enforcedFromVersion in keyring: ${keyring.enforcedFromVersion}`;
+function endorsementWithinIssuerBounds(
+  endorsementNotBefore: string,
+  issuer: { notBeforeVersion: string | null; notAfterVersion: string | null },
+): boolean {
+  const eNb = parseSemver(endorsementNotBefore);
+  if (!eNb) return false;
+  if (issuer.notBeforeVersion !== null) {
+    const iNb = parseSemver(issuer.notBeforeVersion);
+    if (!iNb || semverGt(iNb, eNb)) return false;
   }
-  const seen = new Set<string>();
+  if (issuer.notAfterVersion !== null) {
+    const iNa = parseSemver(issuer.notAfterVersion);
+    if (!iNa || semverGt(eNb, iNa)) return false;
+  }
+  return true;
+}
+
+export function validateKeyringConfig(keyring: ReleaseMlDsa65KeyringConfig): string | null {
+  if (keyring.keys.length > 0 && keyring.enforcedFromVersion === null) {
+    return 'Pinned ML-DSA-65 keyring with one or more keys must set enforcedFromVersion (cannot be null)';
+  }
+  if (keyring.enforcedFromVersion !== null && !parseSemver(keyring.enforcedFromVersion)) {
+    return 'Invalid enforcedFromVersion in keyring: ' + keyring.enforcedFromVersion;
+  }
+  const keyMap = new Map<string, { key: ReleaseMlDsa65Key; fp: ReturnType<typeof computeSpkiFingerprint> }>();
   for (const key of keyring.keys) {
-    if (!isValidKeyId(key.key_id)) return `Invalid key_id in keyring: ${key.key_id}`;
-    if (seen.has(key.key_id)) return `Duplicate key_id in keyring: ${key.key_id}`;
-    seen.add(key.key_id);
-    if (key.algorithm !== MLDSA65_ALGORITHM) return `Unsupported algorithm in keyring for ${key.key_id}`;
+    if (!isValidKeyId(key.key_id)) return 'Invalid key_id in keyring: ' + key.key_id;
+    if (keyMap.has(key.key_id)) return 'Duplicate key_id in keyring: ' + key.key_id;
+    if (key.algorithm !== MLDSA65_ALGORITHM) return 'Unsupported algorithm in keyring for ' + key.key_id;
     if (key.status !== 'active' && key.status !== 'retiring' && key.status !== 'revoked') {
-      return `Invalid status in keyring for ${key.key_id}`;
+      return 'Invalid status in keyring for ' + key.key_id;
     }
     const nb = key.notBeforeVersion !== null ? parseSemver(key.notBeforeVersion) : null;
-    if (key.notBeforeVersion !== null && !nb) return `Invalid notBeforeVersion for ${key.key_id}`;
+    if (key.notBeforeVersion !== null && !nb) return 'Invalid notBeforeVersion for ' + key.key_id;
     const na = key.notAfterVersion !== null ? parseSemver(key.notAfterVersion) : null;
-    if (key.notAfterVersion !== null && !na) return `Invalid notAfterVersion for ${key.key_id}`;
+    if (key.notAfterVersion !== null && !na) return 'Invalid notAfterVersion for ' + key.key_id;
     if (nb && na && !semverLte(nb, na)) {
-      return `Key ${key.key_id} has notBeforeVersion > notAfterVersion`;
+      return 'Key ' + key.key_id + ' has notBeforeVersion > notAfterVersion';
+    }
+    let fp: ReturnType<typeof computeSpkiFingerprint>;
+    try {
+      fp = computeSpkiFingerprint(key.spkiPem);
+    } catch (err) {
+      return 'Invalid SPKI public key for ' + key.key_id + ': ' + (err instanceof Error ? err.message : String(err));
+    }
+    keyMap.set(key.key_id, { key, fp });
+  }
+
+  if (keyring.endorsements !== undefined) {
+    if (!Array.isArray(keyring.endorsements) || keyring.endorsements.length > MAX_KEY_ENDORSEMENTS) {
+      return 'Keyring endorsements must be an array of at most ' + MAX_KEY_ENDORSEMENTS + ' entries';
+    }
+    const seenEndorsed = new Set<string>();
+    for (let i = 0; i < keyring.endorsements.length; i++) {
+      const parsed = parseKeyEndorsement(keyring.endorsements[i], 'keyring.endorsements[' + i + ']');
+      if (!parsed.ok) return parsed.error;
+      const { endorsement, spkiDer, sigBytes } = parsed.decoded;
+      if (seenEndorsed.has(endorsement.endorsed_key_id)) {
+        return 'Duplicate endorsed_key_id in keyring.endorsements: ' + endorsement.endorsed_key_id;
+      }
+      seenEndorsed.add(endorsement.endorsed_key_id);
+      const issuerEntry = keyMap.get(endorsement.issuer_key_id);
+      if (!issuerEntry) return 'Keyring endorsement issuer ' + endorsement.issuer_key_id + ' is not in keyring.keys';
+      if (issuerEntry.key.status === 'revoked') {
+        return 'Keyring endorsement issuer ' + endorsement.issuer_key_id + ' is revoked (remove endorsement when revoking)';
+      }
+      const endorsedEntry = keyMap.get(endorsement.endorsed_key_id);
+      if (!endorsedEntry) return 'Keyring endorsement target ' + endorsement.endorsed_key_id + ' is not in keyring.keys';
+      if (endorsedEntry.key.status === 'revoked') {
+        return 'Keyring endorsement target ' + endorsement.endorsed_key_id + ' is revoked (remove endorsement when revoking)';
+      }
+      if (endorsedEntry.fp.sha256 !== endorsement.endorsed_spki_sha256) {
+        return 'Keyring endorsement SPKI does not match pinned key ' + endorsement.endorsed_key_id;
+      }
+      if (!endorsementWithinIssuerBounds(endorsement.notBeforeVersion, issuerEntry.key)) {
+        return 'Keyring endorsement for ' + endorsement.endorsed_key_id + ' starts outside issuer ' + endorsement.issuer_key_id + ' version bounds';
+      }
+      const payload = buildKeyEndorsementPayload({
+        issuerKeyId: endorsement.issuer_key_id,
+        endorsedKeyId: endorsement.endorsed_key_id,
+        endorsedSpkiDer: spkiDer,
+        notBeforeVersion: endorsement.notBeforeVersion,
+        notAfterVersion: endorsement.notAfterVersion,
+      });
+      if (!verify(null, payload, issuerEntry.fp.publicKey, sigBytes)) {
+        return 'Keyring endorsement signature failed verification (' + endorsement.issuer_key_id + ' -> ' + endorsement.endorsed_key_id + ')';
+      }
     }
   }
   return null;
@@ -544,6 +880,7 @@ export function isSignatureRequiredForVersion(
   keyring: ReleaseMlDsa65KeyringConfig = {
     enforcedFromVersion: MLDSA65_ENFORCED_FROM_VERSION,
     keys: RELEASE_MLDSA65_KEYRING,
+    endorsements: RELEASE_MLDSA65_ENDORSEMENTS,
   },
 ): boolean {
   if (keyring.keys.length === 0 && keyring.enforcedFromVersion === null) {
@@ -551,20 +888,23 @@ export function isSignatureRequiredForVersion(
   }
   const v = parseSemver(version);
   if (!v) return true;
-  if (keyring.enforcedFromVersion !== null) {
-    const floor = parseSemver(keyring.enforcedFromVersion);
-    // When an explicit enforcement floor is set, it is the canonical boundary:
-    // versions >= floor require a signature (even if all keys were revoked),
-    // while historical versions < floor retain pre-enforcement compatibility
-    // unless a .sig is present or the running client already enforces PQ.
-    if (!floor) return true;
-    return !semverGt(floor, v);
-  }
-  const hasActive = keyring.keys.some((k) => k.status === 'active');
-  if (hasActive && keyring.keys.some((k) => k.status !== 'revoked' && versionInKeyRange(version, k))) {
+  if (keyring.enforcedFromVersion === null) {
+    // Defensive fail-closed: once any key is present in the keyring, revoking
+    // the last active key can never silently revert to unsigned fallback.
     return true;
   }
-  return false;
+  const floor = parseSemver(keyring.enforcedFromVersion);
+  if (!floor) return true;
+  return !semverGt(floor, v);
+}
+
+interface TrustedKeyState {
+  key_id: string;
+  publicKey: KeyObject;
+  spkiSha256: string;
+  notBeforeVersion: string | null;
+  notAfterVersion: string | null;
+  depth: number;
 }
 
 /**
@@ -579,9 +919,10 @@ export function verifyReleaseManifestSignature(params: {
   const keyring: ReleaseMlDsa65KeyringConfig = params.keyring ?? {
     enforcedFromVersion: MLDSA65_ENFORCED_FROM_VERSION,
     keys: RELEASE_MLDSA65_KEYRING,
+    endorsements: RELEASE_MLDSA65_ENDORSEMENTS,
   };
   if (!isValidReleaseTag(params.expectedTag)) {
-    return { ok: false, reason: 'pq_signature_invalid', error: `Invalid expected release tag: ${params.expectedTag}` };
+    return { ok: false, reason: 'pq_signature_invalid', error: 'Invalid expected release tag: ' + params.expectedTag };
   }
   const keyringErr = validateKeyringConfig(keyring);
   if (keyringErr) {
@@ -592,13 +933,13 @@ export function verifyReleaseManifestSignature(params: {
   if (!parsedEnv.ok) {
     return { ok: false, reason: 'pq_signature_invalid', error: parsedEnv.error };
   }
-  const { envelope, decodedSignatures } = parsedEnv;
+  const { envelope, decodedSignatures, decodedEndorsements } = parsedEnv;
 
   if (envelope.tag !== params.expectedTag) {
     return {
       ok: false,
       reason: 'pq_signature_tag_mismatch',
-      error: `Signed release tag ${envelope.tag} does not match requested tag ${params.expectedTag}`,
+      error: 'Signed release tag ' + envelope.tag + ' does not match requested tag ' + params.expectedTag,
     };
   }
 
@@ -618,58 +959,149 @@ export function verifyReleaseManifestSignature(params: {
   }
 
   const targetVersion = params.expectedTag.replace(/^v/, '');
-  const keyMap = new Map<string, ReleaseMlDsa65Key>(keyring.keys.map((k) => [k.key_id, k]));
+  const revokedKeyIds = new Set<string>();
+  const revokedSpkiShas = new Set<string>();
+  const trustedKeys = new Map<string, TrustedKeyState>();
 
-  let verifiedKeyId: string | null = null;
-  let sawRevoked = false;
-  let sawOutOfRange = false;
-
-  for (const candidate of decodedSignatures) {
-    const key = keyMap.get(candidate.keyId);
-    if (!key) continue;
-    if (key.status === 'revoked') {
-      sawRevoked = true;
-      continue;
-    }
-    if (!versionInKeyRange(targetVersion, key)) {
-      sawOutOfRange = true;
-      continue;
-    }
-
-    let publicKey: KeyObject;
+  for (const key of keyring.keys) {
+    let fp: ReturnType<typeof computeSpkiFingerprint>;
     try {
-      publicKey = createPublicKey(key.spkiPem);
+      fp = computeSpkiFingerprint(key.spkiPem);
     } catch (err) {
       return {
         ok: false,
         reason: 'pq_signature_invalid',
-        error: `Pinned public key ${key.key_id} could not be loaded: ${err instanceof Error ? err.message : String(err)}`,
+        error: 'Pinned public key ' + key.key_id + ' could not be loaded: ' + (err instanceof Error ? err.message : String(err)),
       };
     }
-    if (publicKey.asymmetricKeyType !== 'ml-dsa-65') {
-      return {
-        ok: false,
-        reason: 'pq_signature_invalid',
-        error: `Pinned key ${key.key_id} is not ml-dsa-65`,
-      };
+    if (key.status === 'revoked') {
+      revokedKeyIds.add(key.key_id);
+      revokedSpkiShas.add(fp.sha256);
+    } else {
+      trustedKeys.set(key.key_id, {
+        key_id: key.key_id,
+        publicKey: fp.publicKey,
+        spkiSha256: fp.sha256,
+        notBeforeVersion: key.notBeforeVersion,
+        notAfterVersion: key.notAfterVersion,
+        depth: 0,
+      });
+    }
+  }
+
+  let sawRevoked = false;
+  let sawOutOfRange = false;
+
+  if (decodedEndorsements.length > 0) {
+    const resolved = new Set<number>();
+    let progressed = true;
+    while (progressed) {
+      progressed = false;
+      for (let i = 0; i < decodedEndorsements.length; i++) {
+        if (resolved.has(i)) continue;
+        const item = decodedEndorsements[i]!;
+        const e = item.endorsement;
+        if (revokedKeyIds.has(e.issuer_key_id) || revokedKeyIds.has(e.endorsed_key_id) || revokedSpkiShas.has(e.endorsed_spki_sha256)) {
+          sawRevoked = true;
+          resolved.add(i);
+          continue;
+        }
+        const existingEndorsed = trustedKeys.get(e.endorsed_key_id);
+        if (existingEndorsed) {
+          if (existingEndorsed.spkiSha256 !== e.endorsed_spki_sha256) {
+            return {
+              ok: false,
+              reason: 'pq_signature_invalid',
+              error: 'Key endorsement SPKI for ' + e.endorsed_key_id + ' conflicts with pinned keyring',
+            };
+          }
+          resolved.add(i);
+          continue;
+        }
+        const issuer = trustedKeys.get(e.issuer_key_id);
+        if (!issuer || issuer.depth >= MAX_KEY_ENDORSEMENTS) continue;
+        if (!endorsementWithinIssuerBounds(e.notBeforeVersion, issuer)) {
+          sawOutOfRange = true;
+          resolved.add(i);
+          continue;
+        }
+        const endorsementPayload = buildKeyEndorsementPayload({
+          issuerKeyId: e.issuer_key_id,
+          endorsedKeyId: e.endorsed_key_id,
+          endorsedSpkiDer: item.spkiDer,
+          notBeforeVersion: e.notBeforeVersion,
+          notAfterVersion: e.notAfterVersion,
+        });
+        let endorsementValid = false;
+        try {
+          endorsementValid = verify(null, endorsementPayload, issuer.publicKey, item.sigBytes);
+        } catch (err) {
+          return {
+            ok: false,
+            reason: 'pq_signature_invalid',
+            error: 'ML-DSA-65 endorsement verification error for ' + e.issuer_key_id + ': ' + (err instanceof Error ? err.message : String(err)),
+          };
+        }
+        if (!endorsementValid) {
+          return {
+            ok: false,
+            reason: 'pq_signature_invalid',
+            error: 'ML-DSA-65 key endorsement signature failed verification (' + e.issuer_key_id + ' -> ' + e.endorsed_key_id + ')',
+          };
+        }
+        trustedKeys.set(e.endorsed_key_id, {
+          key_id: e.endorsed_key_id,
+          publicKey: item.publicKey,
+          spkiSha256: e.endorsed_spki_sha256,
+          notBeforeVersion: e.notBeforeVersion,
+          notAfterVersion: e.notAfterVersion,
+          depth: issuer.depth + 1,
+        });
+        resolved.add(i);
+        progressed = true;
+      }
+    }
+  }
+
+  let verifiedKeyId: string | null = null;
+
+  for (const candidate of decodedSignatures) {
+    if (revokedKeyIds.has(candidate.keyId)) {
+      sawRevoked = true;
+      continue;
+    }
+    const key = trustedKeys.get(candidate.keyId);
+    if (!key) continue;
+    if (
+      !versionInKeyRange(targetVersion, {
+        key_id: key.key_id,
+        algorithm: MLDSA65_ALGORITHM,
+        spkiPem: '',
+        status: 'active',
+        notBeforeVersion: key.notBeforeVersion,
+        notAfterVersion: key.notAfterVersion,
+      })
+    ) {
+      sawOutOfRange = true;
+      continue;
     }
 
     const payload = buildSigningPayload(params.expectedTag, candidate.keyId, sumsBuf);
     let valid = false;
     try {
-      valid = verify(null, payload, publicKey, candidate.sigBytes);
+      valid = verify(null, payload, key.publicKey, candidate.sigBytes);
     } catch (err) {
       return {
         ok: false,
         reason: 'pq_signature_invalid',
-        error: `ML-DSA-65 verification error for ${key.key_id}: ${err instanceof Error ? err.message : String(err)}`,
+        error: 'ML-DSA-65 verification error for ' + key.key_id + ': ' + (err instanceof Error ? err.message : String(err)),
       };
     }
     if (!valid) {
       return {
         ok: false,
         reason: 'pq_signature_invalid',
-        error: `ML-DSA-65 signature verification failed for key ${key.key_id}`,
+        error: 'ML-DSA-65 signature verification failed for key ' + key.key_id,
       };
     }
     if (verifiedKeyId === null) {
@@ -684,20 +1116,20 @@ export function verifyReleaseManifestSignature(params: {
     return {
       ok: false,
       reason: 'pq_key_revoked',
-      error: `Release signing key ${envelope.key_id} has been revoked`,
+      error: 'Release signing key ' + envelope.key_id + ' has been revoked',
     };
   }
   if (sawOutOfRange) {
     return {
       ok: false,
       reason: 'pq_signature_invalid',
-      error: `Release signing key ${envelope.key_id} is not valid for version ${targetVersion}`,
+      error: 'Release signing key ' + envelope.key_id + ' is not valid for version ' + targetVersion,
     };
   }
   return {
     ok: false,
     reason: 'pq_key_unknown',
-    error: `Release signing key ${envelope.key_id} is not in the pinned keyring`,
+    error: 'Release signing key ' + envelope.key_id + ' is not in the pinned keyring',
   };
 }
 

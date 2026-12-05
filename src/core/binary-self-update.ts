@@ -47,15 +47,16 @@
  *   linux-x64    → gbrain-linux-x64    (+ gbrain-linux-x64.tar.xz)
  */
 
-import { chmodSync, closeSync, fsyncSync, lstatSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { chmodSync, closeSync, fsyncSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 import { execFileSync } from './spawn.ts';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { parseSemver, semverGt } from './semver.ts';
 import {
   MAX_SHA256SUMS_BYTES,
   MAX_SIG_BYTES,
   MLDSA65_ENFORCED_FROM_VERSION,
+  RELEASE_MLDSA65_ENDORSEMENTS,
   RELEASE_MLDSA65_KEYRING,
   SHA256SUMS_ASSET_NAME,
   SHA256SUMS_SIG_ASSET_NAME,
@@ -68,12 +69,14 @@ import {
   type PqVerifyReason,
   type ReleaseKeyStatus,
   type ReleaseMlDsa65Key,
+  type ReleaseMlDsa65KeyEndorsement,
   type ReleaseMlDsa65KeyringConfig,
   type ReleaseMlDsa65SignatureEnvelope,
 } from './release-mldsa65.ts';
 
 export {
   MLDSA65_ENFORCED_FROM_VERSION,
+  RELEASE_MLDSA65_ENDORSEMENTS,
   RELEASE_MLDSA65_KEYRING,
   SHA256SUMS_ASSET_NAME,
   SHA256SUMS_SIG_ASSET_NAME,
@@ -84,6 +87,7 @@ export {
   type PqVerifyReason,
   type ReleaseKeyStatus,
   type ReleaseMlDsa65Key,
+  type ReleaseMlDsa65KeyEndorsement,
   type ReleaseMlDsa65KeyringConfig,
   type ReleaseMlDsa65SignatureEnvelope,
 };
@@ -120,6 +124,7 @@ export type BinarySelfUpdateReason =
   | 'fetch_failed'
   | 'no_asset'
   | 'already_newer'
+  | 'concurrent_newer'
   | 'download_failed'
   | 'integrity_unavailable'
   | 'integrity_failed'
@@ -233,6 +238,10 @@ export interface BinarySelfUpdateDeps {
   extractArchive?: (archivePath: string, destPath: string) => void;
   /** Whether `targetPath` belongs to a Homebrew install. Default: `isHomebrewManaged`. */
   homebrewManaged?: (targetPath: string) => boolean;
+  /** Read the version currently installed at `swapTarget` under the swap lock. Default runs `--version`. */
+  readInstalledVersion?: (swapTarget: string) => string | null;
+  /** Max milliseconds to wait for the interprocess swap lock. Default: 5000. */
+  swapLockTimeoutMs?: number;
   platform?: NodeJS.Platform;
   arch?: NodeJS.Architecture;
 }
@@ -658,9 +667,12 @@ export async function runBinarySelfUpdate(
   const archiveSupported = deps.archiveSupported ?? defaultArchiveSupported;
   const extractArchive = deps.extractArchive ?? defaultExtractArchive;
   const homebrewManaged = deps.homebrewManaged ?? isHomebrewManaged;
+  const readInstalledVersion = deps.readInstalledVersion ?? readInstalledBinaryVersion;
+  const swapLockTimeoutMs = deps.swapLockTimeoutMs ?? 5_000;
   const keyring: ReleaseMlDsa65KeyringConfig = deps.keyring ?? {
     enforcedFromVersion: MLDSA65_ENFORCED_FROM_VERSION,
     keys: RELEASE_MLDSA65_KEYRING,
+    endorsements: RELEASE_MLDSA65_ENDORSEMENTS,
   };
 
   const assetName = expectedAssetName(platform, arch);
@@ -671,6 +683,7 @@ export async function runBinarySelfUpdate(
     return { ok: false, reason: 'managed_by_homebrew', error: `Homebrew owns this binary; run: ${HOMEBREW_UPGRADE_COMMAND}`, asset: assetName };
   }
   const swapTarget = resolveSwapTarget(targetPath);
+  sweepStaleStageDirs(dirname(swapTarget));
 
   let release: { tag: string; assets: ReleaseAsset[] } | null;
   try {
@@ -894,32 +907,158 @@ export async function runBinarySelfUpdate(
       return { ok: false, reason: 'version_mismatch', asset: assetName, targetVersion };
     }
 
-    // Concurrent-swap race guard: if another updater already installed a strictly
-    // newer release onto swapTarget while we downloaded, do not clobber it.
-    if (deps.currentVersion !== undefined && deps.expectedVersion === undefined) {
-      const onDisk = readInstalledBinaryVersion(swapTarget);
-      const onDiskTuple = onDisk ? parseSemver(onDisk) : null;
-      const tgtTuple = parseSemver(targetVersion);
-      if (onDiskTuple && tgtTuple && semverGt(onDiskTuple, tgtTuple)) {
-        return {
-          ok: false,
-          reason: 'already_newer',
-          error: `Another upgrade already installed newer version ${onDisk}`,
-          asset: assetName,
-          targetVersion,
-        };
-      }
-    }
-
+    // Serialize the final on-disk version check and atomic rename across
+    // concurrent updater processes so two upgrades cannot finish out of order
+    // and clobber a newer binary with an older one. Intentional stable
+    // withdrawal is allowed only when the on-disk binary is still the exact
+    // version the withdrawal started from.
     try {
-      renameSync(staged, swapTarget); // atomic on same fs; old binary intact if this throws
+      return withSwapLock(swapTarget, swapLockTimeoutMs, () => {
+        const onDisk = readInstalledVersion(swapTarget);
+        const onDiskTuple = onDisk ? parseSemver(onDisk) : null;
+        const tgtTuple = parseSemver(targetVersion);
+        const curTuple = deps.currentVersion ? parseSemver(deps.currentVersion) : null;
+        if (onDiskTuple && tgtTuple && semverGt(onDiskTuple, tgtTuple)) {
+          const intentionalWithdrawal =
+            deps.expectedVersion !== undefined &&
+            curTuple !== null &&
+            onDiskTuple.join('.') === curTuple.join('.');
+          if (!intentionalWithdrawal) {
+            return {
+              ok: false,
+              reason: 'concurrent_newer' as const,
+              error: `Another upgrade already installed newer version ${onDisk}`,
+              asset: assetName,
+              targetVersion,
+            };
+          }
+        }
+        renameSync(staged, swapTarget); // atomic on same fs; old binary intact if this throws
+        return { ok: true, asset: assetName, targetVersion };
+      });
     } catch (e) {
       return { ok: false, reason: 'replace_failed', error: errMsg(e), asset: assetName, targetVersion };
     }
-
-    return { ok: true, asset: assetName, targetVersion };
   } finally {
     rmSync(stageDir, { recursive: true, force: true });
+  }
+}
+
+const STALE_STAGE_MAX_AGE_MS = 60 * 60 * 1000;
+const SWAP_LOCK_STALE_MS = 60 * 1000;
+const SWAP_LOCK_RETRY_MS = 25;
+const SYNC_SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
+
+function sweepStaleStageDirs(dir: string): void {
+  let entries: string[];
+  try {
+    entries = readdirSync(dir);
+  } catch { // silent-read-ok: best-effort cleanup of abandoned staging directories
+    return;
+  }
+  const now = Date.now();
+  for (const entry of entries) {
+    if (!entry.startsWith('.gbrain-stage-')) continue;
+    const full = join(dir, entry);
+    try {
+      const st = lstatSync(full);
+      if (st.isDirectory() && !st.isSymbolicLink() && now - st.mtimeMs > STALE_STAGE_MAX_AGE_MS) {
+        rmSync(full, { recursive: true, force: true });
+      }
+    } catch { // silent-read-ok: best-effort cleanup of abandoned staging directories
+    }
+  }
+}
+
+function isProcessDead(pid: number): boolean {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException)?.code === 'ESRCH';
+  }
+}
+
+function tryAcquireSwapLockOnce(lockPath: string, token: string): 'acquired' | 'exists' {
+  try {
+    const fd = openSync(lockPath, 'wx', 0o600);
+    try {
+      writeFileSync(fd, JSON.stringify({ pid: process.pid, token, createdAt: Date.now() }) + '\n', 'utf8');
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    return 'acquired';
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'EEXIST') return 'exists';
+    throw err;
+  }
+}
+
+function inspectAndReclaimStaleSwapLock(lockPath: string): 'reclaimed' | 'busy' {
+  let st: ReturnType<typeof lstatSync>;
+  try {
+    st = lstatSync(lockPath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return 'reclaimed';
+    throw err;
+  }
+  if (st.isSymbolicLink()) {
+    throw new Error(`Refusing symlink upgrade lock at ${lockPath}`);
+  }
+  let stale = Date.now() - st.mtimeMs > SWAP_LOCK_STALE_MS;
+  if (!stale && st.isFile() && st.size > 0 && st.size <= 1024) {
+    try {
+      const parsed = JSON.parse(readFileSync(lockPath, 'utf8')) as { pid?: unknown };
+      if (typeof parsed.pid === 'number' && parsed.pid !== process.pid && isProcessDead(parsed.pid)) {
+        stale = true;
+      }
+    } catch { // silent-read-ok: concurrent lock creator may still be writing JSON; treat as active until stale threshold
+    }
+  }
+  if (!stale) return 'busy';
+  try {
+    const st2 = lstatSync(lockPath);
+    if (!st2.isSymbolicLink() && st2.ino === st.ino && st2.mtimeMs === st.mtimeMs) {
+      safeUnlink(lockPath);
+      return 'reclaimed';
+    }
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return 'reclaimed';
+    throw err;
+  }
+  return 'busy';
+}
+
+function releaseOwnedSwapLock(lockPath: string, token: string): void {
+  try {
+    const st = lstatSync(lockPath);
+    if (!st.isSymbolicLink() && st.isFile() && st.size <= 1024) {
+      const parsed = JSON.parse(readFileSync(lockPath, 'utf8')) as { token?: unknown };
+      if (parsed.token === token) safeUnlink(lockPath);
+    }
+  } catch { // silent-read-ok: lock already released or vanished during finally cleanup
+  }
+}
+
+function withSwapLock<T>(swapTarget: string, timeoutMs: number, fn: () => T): T {
+  const lockPath = join(dirname(swapTarget), `.${basename(swapTarget)}.upgrade.lock`);
+  const token = `${process.pid}-${Date.now()}-${randomBytes(8).toString('hex')}`;
+  const deadline = Date.now() + Math.max(0, timeoutMs);
+
+  while (tryAcquireSwapLockOnce(lockPath, token) !== 'acquired') {
+    if (inspectAndReclaimStaleSwapLock(lockPath) === 'reclaimed') continue;
+    if (Date.now() >= deadline) {
+      throw new Error('Another gbrain upgrade is currently replacing this binary; retry shortly');
+    }
+    Atomics.wait(SYNC_SLEEP_BUF, 0, 0, Math.min(SWAP_LOCK_RETRY_MS, Math.max(1, deadline - Date.now())));
+  }
+
+  try {
+    return fn();
+  } finally {
+    releaseOwnedSwapLock(lockPath, token);
   }
 }
 
