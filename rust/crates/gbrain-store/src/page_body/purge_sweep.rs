@@ -540,12 +540,12 @@ mod tests {
             .unwrap()["id"]
             .as_i64()
             .unwrap();
-        let staging = format!("{p:08x}-1111-4111-8111-111111111111");
+        let staging = format!("{p:08x}-aaaa-4aaa-8aaa-aaaaaaaaaaaa");
         store
             .open_body_staging(
                 &serde_json::from_value(json!({
                     "id": staging, "kind": "put", "principalKind": "local", "principalId": "cli",
-                    "clientRequestId": format!("{p:08x}-4444-4444-8444-444444444444"), "sourceId": "default",
+                    "clientRequestId": format!("{p:08x}-bbbb-4bbb-8bbb-bbbbbbbbbbbb"), "sourceId": "default",
                     "sourceIncarnation": "33333333-3333-4333-8333-333333333333", "slug": slug,
                     "pageId": id, "mode": "replace", "declaredBytes": 1, "reservedBytes": 1,
                     "idleExpiresAt": "2099-01-01T00:00:00Z", "hardExpiresAt": "2099-01-02T00:00:00Z",
