@@ -137,7 +137,7 @@ jobs:
               # Require positive sha256 digest evidence from the release API before
               # accepting a downloaded manifest/signature (size alone or missing
               # metadata cannot distinguish a transient CDN error from a broken release).
-              printf '%s' "$expected_digest" | grep -Eq '^sha256:[0-9a-fA-F]{64}$' || return 1
+              [[ "$expected_digest" =~ ^sha256:[0-9a-fA-F]{64}$ ]] || return 1
               local expected_hex=""
               local actual_hex=""
               expected_hex="$(printf '%s' "${expected_digest#sha256:}" | tr '[:upper:]' '[:lower:]')"
