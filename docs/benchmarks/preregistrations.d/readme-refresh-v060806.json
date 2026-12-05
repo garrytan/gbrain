@@ -69,6 +69,10 @@
           "role": "judge"
         },
         {
+          "model": "deepseek:deepseek-v4-pro",
+          "role": "judge"
+        },
+        {
           "model": "voyage:voyage-4",
           "role": "embedder"
         },
@@ -198,6 +202,10 @@
         },
         {
           "model": "xai:grok-4.7",
+          "role": "judge"
+        },
+        {
+          "model": "deepseek:deepseek-v4-pro",
           "role": "judge"
         },
         {
@@ -399,6 +407,10 @@
           "role": "judge"
         },
         {
+          "model": "deepseek:deepseek-v4-pro",
+          "role": "judge"
+        },
+        {
           "model": "openai:text-embedding-3-large",
           "role": "embedder"
         }
@@ -509,6 +521,10 @@
         },
         {
           "model": "xai:grok-4.7",
+          "role": "judge"
+        },
+        {
+          "model": "deepseek:deepseek-v4-pro",
           "role": "judge"
         },
         {

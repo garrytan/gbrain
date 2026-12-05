@@ -238,30 +238,36 @@ describe('labelling', () => {
     const stage2a = makeR138Dir('r138-stage2a', ['claude-opus-5-5', 'gpt-6.2-sol', 'gemini-4-neon'], { 'claude-opus-5-5': 'gpt-6.2-astra', 'gpt-6.2-sol': 'gemini-4-neon', 'gemini-4-neon': 'gpt-6.2-astra' });
     const stage2b = makeR138Dir('r138-stage2b', ['particle-1'], { 'particle-1': 'gpt-6.2-astra' });
 
-    // 0. Preregistration registry check rejects an unregistered 5th-family voter before exporting prompts
+    // 0. Preregistration registry check rejects an unregistered 6th-family voter before exporting prompts
     const badPreregOut = join(tmp, 'r138-unregistered-out');
     await expect(main([
       'items', '--run', stage2a.dir, '--run', stage2b.dir, '--out', badPreregOut,
       '--judge', 'openai:gpt-6.2-astra', '--models', 'claude-opus-5-5,particle:particle-1,gemini-4-neon', '--total', '120',
-      '--exclude-family', 'google', '--min-families', '3',
+      '--exclude-family', 'google,deepseek', '--min-families', '3',
       '--preregistration', 'docs/benchmarks/2026-12-05-readme-refresh-v060806-preregistration.md',
-    ])).rejects.toThrow(/not listed in preregistration registry readme-refresh-v060806-live-recall: deepseek:deepseek-v4-pro/);
+    ])).rejects.toThrow(/not listed in preregistration registry readme-refresh-v060806-live-recall: meta:muse-spark-1\.3/);
     expect(existsSync(join(badPreregOut, 'prompts.local.jsonl'))).toBe(false);
 
-    // Registered 3-family Astra roster (Opus + Neon + Carbon + Grok) passes registry verification
+    // Registered 3-family Astra rosters (default Opus + Neon + Carbon + Grok, and Neon-excluded Opus + Grok + DeepSeek) pass registry verification
     expect(() => verifyRegisteredVoters('docs/benchmarks/2026-12-05-readme-refresh-v060806-preregistration.md', [
       { model: 'anthropic:claude-opus-5-5', family: 'anthropic' },
       { model: 'gemini:gemini-4-neon', family: 'google' },
       { model: 'gemini:gemini-4-carbon', family: 'google' },
       { model: 'xai:grok-4.7', family: 'xai' },
     ])).not.toThrow();
+    expect(() => verifyRegisteredVoters('docs/benchmarks/2026-12-05-readme-refresh-v060806-preregistration.md', [
+      { model: 'anthropic:claude-opus-5-5', family: 'anthropic' },
+      { model: 'xai:grok-4.7', family: 'xai' },
+      { model: 'deepseek:deepseek-v4-pro', family: 'deepseek' },
+    ])).not.toThrow();
 
-    // 1. Export blind prompts with items subcommand (verifying scorecards before writing prompts)
+    // 1. Export blind prompts with items subcommand (verifying scorecards and amended preregistration before writing prompts)
     const astraOut = join(tmp, 'r138-astra-out');
     await main([
       'items', '--run', stage2a.dir, '--run', stage2b.dir, '--scorecard', stage2a.scPath, '--scorecard', stage2b.scPath, '--out', astraOut,
       '--judge', 'openai:gpt-6.2-astra', '--models', 'claude-opus-5-5,particle:particle-1,gemini-4-neon', '--total', '120',
       '--exclude-family', 'google', '--min-families', '3',
+      '--preregistration', 'docs/benchmarks/2026-12-05-readme-refresh-v060806-preregistration.md',
     ]);
     const promptLines = readFileSync(join(astraOut, 'prompts.local.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l) as { id: string; source_fingerprint: string; prompt_sha256: string; prompt: string });
     expect(promptLines).toHaveLength(120);

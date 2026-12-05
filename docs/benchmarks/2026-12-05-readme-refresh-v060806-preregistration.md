@@ -52,4 +52,4 @@ Disclosure: OpenAI began through YC Research, which was started by Sam Altman, a
 
 ## Amendments
 
-None yet.
+- **Amendment 1 (2026-12-05, pre-results):** Registers `deepseek:deepseek-v4-pro` (`role: "judge"`) in the four model-judged refresh entries (`readme-refresh-v060806-live-recall`, `readme-refresh-v060806-longmemeval`, `readme-refresh-v060806-memory-trust`, and `readme-refresh-v060806-locomo`) before any refresh results merge. Whenever an `openai:gpt-6.2-astra` blind three-family check panel excludes Google so zero Google voters score `gemini-4-neon` rows (whether run on `gemini-4-neon` alone or across a shared Astra draw), excluding both OpenAI and Google seats `anthropic:claude-opus-5-5`, `xai:grok-4.7`, and `deepseek:deepseek-v4-pro` as the three independent non-OpenAI, non-Google voter families.
