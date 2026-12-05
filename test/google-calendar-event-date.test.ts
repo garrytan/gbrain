@@ -6,11 +6,12 @@
  * pre-upgrade `page_purges` tombstones rendered before `event_date` existed.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
+import { withEnv } from './helpers/with-env.ts';
 import { renderCalendarEventPage } from '../src/core/google/google-render.ts';
 import { sweepCalendar } from '../src/core/google/people-calendar-sweep.ts';
 import { connectorRender } from '../src/core/connectors/connector-text.ts';
@@ -22,9 +23,12 @@ import type { CalendarClient } from '../src/core/google/google-clients.ts';
 import type { GoogleSyncDeps, GoogleSyncSummary } from '../src/core/google/sweep-shared.ts';
 import type { CalendarEventData } from '../src/core/google/types.ts';
 import type { ActivePack } from '../src/core/google/sweep-shared.ts';
-import { readGoogleState } from '../src/core/google/google-source.ts';
+import { parseGoogleSourceConfig, readGoogleState, runGoogleSync } from '../src/core/google/google-source.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { operations } from '../src/core/operations.ts';
+import { __setPackLocatorForTests, _resetPackLocatorForTests, _resetPackCacheForTests } from '../src/core/schema-pack/index.ts';
+import { bundledPackPath } from '../src/core/schema-pack/bundled-assets.ts';
+import { loadActivePackForEngine } from '../src/core/schema-pack/engine-resolution.ts';
 
 function makeEvent(over: Partial<CalendarEventData> = {}): CalendarEventData {
   return {
@@ -90,7 +94,11 @@ describe('calendar sweep honors pre-upgrade page_purges tombstones (#11081)', ()
     await engine.initSchema();
   }, 60_000);
 
-  afterAll(async () => { await engine.disconnect(); }, 30_000);
+  afterAll(async () => {
+    _resetPackLocatorForTests();
+    _resetPackCacheForTests();
+    await engine.disconnect();
+  }, 30_000);
 
   beforeEach(async () => {
     await resetPgliteState(engine);
@@ -247,5 +255,89 @@ describe('calendar sweep honors pre-upgrade page_purges tombstones (#11081)', ()
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  test('runGoogleSync resolves per-source DB schema_pack so pre-upgrade purges are suppressed end to end', async () => {
+    const packDir = mkdtempSync(join(tmpdir(), 'gb-cal-db-pack-11081-'));
+    await withEnv({ CAL_SYNC_TEST_TOKEN: 'tok-test-11081' }, async () => {
+    try {
+      const base = (await loadActivePackForEngine(engine, { remote: false })).manifest;
+      const pageTypes = base.page_types.map(pt =>
+        pt.name === 'calendar-event'
+          ? { ...pt, path_prefixes: pt.path_prefixes.filter(p => p !== 'calendar/') }
+          : pt.name === 'meeting'
+            ? {
+                ...pt,
+                path_prefixes: [...new Set([...pt.path_prefixes, 'calendar/'])],
+                subtypes: [...(pt.subtypes ?? []), { name: 'scheduled', when: { path_pattern: '^calendar/' } }],
+              }
+            : pt,
+      );
+      writeFileSync(join(packDir, 'cal-subtype-fixture.json'), JSON.stringify({ ...base, name: 'cal-subtype-fixture', page_types: pageTypes }));
+      __setPackLocatorForTests(name => name === 'cal-subtype-fixture' ? join(packDir, 'cal-subtype-fixture.json') : bundledPackPath(name));
+      _resetPackCacheForTests();
+      await engine.setConfig('schema_pack.source.google-cal', 'cal-subtype-fixture');
+
+      const dbPack = (await loadActivePackForEngine(engine, { remote: false, sourceId: 'google-cal' })).manifest;
+      const ev = { ...freshEvent(), id: 'evtdbpack000001', private: true };
+      const preUpgrade = renderCalendarEventPage(ev, { includeEventDate: false })!;
+      const slug = slugifyPath(preUpgrade.relPath);
+      const preConnector = connectorRender(preUpgrade.markdown, { path: preUpgrade.relPath, account: ev.account });
+
+      const imp = await importFromContent(engine, slug, preConnector, {
+        sourceId: 'google-cal',
+        sourcePath: preUpgrade.relPath,
+        activePack: dbPack,
+        noEmbed: true,
+      });
+      expect(imp.status).toBe('imported');
+      const stored = await engine.getPage(slug, { sourceId: 'google-cal' });
+      expect(stored?.frontmatter.subtype).toBe('scheduled');
+      await engine.executeRaw(
+        "INSERT INTO page_purges(source_id, content_hash, slug) VALUES('google-cal', $1, $2)",
+        [stored!.content_hash, slug],
+      );
+      await engine.executeRaw("DELETE FROM pages WHERE source_id='google-cal' AND slug=$1", [slug]);
+
+      const cfg = parseGoogleSourceConfig({
+        connector: 'google',
+        g_account: 'alice@example.com',
+        g_services: 'calendar',
+        g_calendar_id: 'primary',
+        g_access: 'env',
+        g_token_env: 'CAL_SYNC_TEST_TOKEN',
+      }, dir);
+      const mockFetch = (async (input: string | URL) => {
+        const url = new URL(String(input));
+        if (url.pathname.includes('/calendar/v3/calendars/')) {
+          return new Response(JSON.stringify({
+            items: [{
+              id: ev.id,
+              status: 'confirmed',
+              summary: ev.summary,
+              description: ev.description,
+              start: { dateTime: ev.startIso },
+              end: { dateTime: ev.endIso },
+              organizer: { email: ev.organizer },
+              attendees: [],
+              visibility: 'private',
+            }],
+            nextSyncToken: 'tok-e2e',
+          }), { status: 200, headers: { 'content-type': 'application/json' } });
+        }
+        throw new Error(`Unexpected fetch: ${url}`);
+      }) as typeof fetch;
+
+      await runGoogleSync(engine, 'google-cal', cfg, { full: true, sourceId: 'google-cal', noEmbed: true }, mockFetch);
+      expect(await engine.getPage(slug, { sourceId: 'google-cal' })).toBeNull();
+      expect(existsSync(join(dir, preUpgrade.relPath))).toBe(false);
+    } finally {
+      await engine.setConfig('schema_pack.source.google-cal', '');
+      _resetPackLocatorForTests();
+      _resetPackCacheForTests();
+      rmSync(packDir, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true });
+    }
+    });
   });
 });
