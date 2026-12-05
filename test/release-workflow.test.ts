@@ -280,6 +280,66 @@ describe('release.yml addon_dry_run publishes nothing', () => {
   });
 });
 
+describe('release.yml ↔ ML-DSA-65 offline release signing (GST-5003)', () => {
+  const doc = load(WORKFLOW) as any;
+  const jobs = doc.jobs as Record<string, any>;
+
+  test('sign job is isolated to master release-signing environment with contents: read only and zero bun install', () => {
+    const sign = jobs.sign;
+    expect(sign).toBeDefined();
+    expect(sign.environment).toBe('release-signing');
+    expect(sign.permissions).toEqual({ contents: 'read' });
+    expect(sign.if).toContain("needs.ci-gate.outputs.publish == 'true'");
+    expect(sign.if).toContain('!inputs.addon_dry_run');
+    expect(sign.if).toContain("github.ref == 'refs/heads/master'");
+    const stepsText = JSON.stringify(sign.steps);
+    expect(stepsText).not.toContain('bun install');
+    expect(stepsText).not.toContain('ci-bun-install');
+    expect(stepsText).toContain('scripts/release-sign-mldsa65.ts');
+    // Secret travels via step env, never inlined inside run: command text.
+    const signStep = (sign.steps as any[]).find((s) => s.id === 'sign');
+    expect(signStep.env.GBRAIN_RELEASE_MLDSA65_PRIVATE_KEY).toBe('${{ secrets.GBRAIN_RELEASE_MLDSA65_PRIVATE_KEY }}');
+    expect(signStep.env.GBRAIN_RELEASE_MLDSA65_ADDITIONAL_PRIVATE_KEY).toBe('${{ secrets.GBRAIN_RELEASE_MLDSA65_ADDITIONAL_PRIVATE_KEY }}');
+    expect(String(signStep.run)).not.toContain('secrets.');
+  });
+
+  test('release job depends on sign, verifies SHA256SUMS + .sig before upload, and attaches release-sums/SHA256SUMS*', () => {
+    expect(jobs.release.needs).toContain('sign');
+    const releaseText = JSON.stringify(jobs.release.steps);
+    expect(releaseText).toContain('scripts/release-sign-mldsa65.ts');
+    expect(releaseText).toContain('--verify-only');
+    expect(releaseText).toContain('artifacts/release-sums/SHA256SUMS*');
+    const verifyIdx = (jobs.release.steps as any[]).findIndex((s) => s.name === 'Verify SHA256SUMS and ML-DSA-65 signature before upload');
+    const createIdx = (jobs.release.steps as any[]).findIndex((s) => s.name === 'Create release');
+    expect(verifyIdx).toBeGreaterThan(-1);
+    expect(createIdx).toBeGreaterThan(verifyIdx);
+  });
+
+  test('version completeness check uses pinned Bun, fails closed on transient read errors, and verifies published digests + ML-DSA-65 signature together', () => {
+    const versionSteps = jobs.version.steps as Array<Record<string, unknown>>;
+    const bunStep = versionSteps.find((s) => String(s.uses ?? '').startsWith('oven-sh/setup-bun@'));
+    expect(bunStep).toBeDefined();
+    expect((bunStep!.with as Record<string, unknown>)?.['bun-version']).toBe('1.4.4');
+    const vStep = versionSteps.find((s) => s.id === 'v');
+    expect(vStep).toBeDefined();
+    const versionRun = String(vStep!.run);
+    expect(versionRun).toContain('",SHA256SUMS,"');
+    expect(versionRun).toContain('",SHA256SUMS.mldsa65.sig,"');
+    expect(versionRun).toContain('--pattern SHA256SUMS');
+    expect(versionRun).toContain('--pattern SHA256SUMS.mldsa65.sig');
+    expect(versionRun).toContain('bun scripts/release-sign-mldsa65.ts --verify-published');
+    expect(versionRun).toContain('--digests-json');
+    expect(versionRun).toContain('--expected-assets');
+    expect(versionRun).toContain('--sig');
+    expect(versionRun).toContain('refusing to treat a transient API error as a missing release');
+    expect(versionRun).toContain('aborting instead of rebuilding an existing release');
+    const verifyStep = (jobs.release.steps as Array<Record<string, unknown>>).find(
+      (s) => s.name === 'Verify SHA256SUMS and ML-DSA-65 signature before upload',
+    );
+    expect(String(verifyStep?.run ?? '')).toContain('Refusing unsigned repair');
+  });
+});
+
 describe('scripts/changelog-entry.sh', () => {
   const FIXTURE = `# Changelog
 
