@@ -917,7 +917,7 @@ export class PGLiteEngine implements BrainEngine {
       try {
         await configurePgliteCodecs(this.db);
         if (registerRoots) await registerManagedFilesystemEngine(this, config.database_path);
-        await snapshotPglitePreOpenLocks(this, config.database_path); notifyPgliteOpened(this, config.database_path);
+        await snapshotPglitePreOpenLocks(this, config.database_path, this.db); notifyPgliteOpened(this, config.database_path);
       }
       catch (error) {
         try { await this._closeInternal({ retainLock: this._lock !== null && this._lock === this._adoptedLock }); }

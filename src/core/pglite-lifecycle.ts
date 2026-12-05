@@ -192,28 +192,62 @@ export function isActiveProcessDbLockToken(engine: object, token: string | null 
 }
 
 /**
- * Snapshot any `gbrain_cycle_locks` rows already present when a persistent PGLite
- * datastore opens under its exclusive OS kernel lock. Because no other OS process
- * can open the datastore concurrently, pre-existing rows not held by an active lease
- * on this engine belong to exited prior processes (e.g. SIGKILL / exit 137) and
- * can be reclaimed safely.
+ * Sync, filesystem, and cycle lock namespaces eligible for immediate pre-open
+ * reclamation on persistent PGLite datastores. Matches `reapDeadHolderLocks`'s
+ * blast-radius boundary plus `gbrain-fs:*` (taken by `performSync` around the
+ * source worktree) and legacy bare `gbrain-sync`. Other lock families (such as
+ * `company-brain:*` and `gbrain-embedding-migration`) keep their explicit
+ * grace/TTL/manual-recovery contracts.
  */
-export async function snapshotPglitePreOpenLocks(engine: object, databasePath: string | undefined): Promise<void> {
+function isPgliteReclaimableLockId(lockId: string): boolean {
+  return (
+    lockId === 'gbrain-sync' ||
+    lockId.startsWith('gbrain-sync:') ||
+    lockId.startsWith('gbrain-fs:') ||
+    lockId === 'gbrain-cycle' ||
+    lockId.startsWith('gbrain-cycle:')
+  );
+}
+
+/**
+ * Snapshot reclaimable `gbrain_cycle_locks` rows already present when a
+ * persistent PGLite datastore opens under its exclusive OS kernel lock. Because
+ * no other OS process can open the datastore concurrently, pre-existing sync,
+ * filesystem, and cycle rows not held by an active lease on this engine belong
+ * to exited prior processes (e.g. SIGKILL / exit 137) and can be reclaimed safely.
+ */
+export async function snapshotPglitePreOpenLocks(
+  engine: object,
+  databasePath: string | undefined,
+  db?: { query: <T>(sql: string) => Promise<{ rows: T[] }> },
+): Promise<void> {
   const host = ((engine as PreOpenLockHost)[ENGINE_ROOT] ?? engine) as PreOpenLockHost;
   if (!databasePath || host.holdsDatastoreLock?.() !== true || typeof host.readCycleLocks !== 'function') {
     delete host[PRE_OPEN_LOCKS_SYM];
     return;
   }
+  const preExitCode = process.exitCode;
   try {
-    const rows = (await host.readCycleLocks({ by: 'all' })).filter(row => !isActiveProcessDbLockToken(host, row.acquisition_token));
+    if (db) {
+      const { rows: present } = await db.query<{ present: boolean }>("SELECT to_regclass('gbrain_cycle_locks') IS NOT NULL AS present");
+      if (present[0]?.present !== true) {
+        delete host[PRE_OPEN_LOCKS_SYM];
+        return;
+      }
+    }
+    const rows = (await host.readCycleLocks({ by: 'all' }))
+      .filter(row => isPgliteReclaimableLockId(row.id) && !isActiveProcessDbLockToken(host, row.acquisition_token));
     if (rows.length === 0) delete host[PRE_OPEN_LOCKS_SYM];
     else host[PRE_OPEN_LOCKS_SYM] = new Map(rows.map(row => [row.id, row.acquisition_token ?? null]));
-  } catch { // silent-read-ok: a brand-new datastore before initSchema has no gbrain_cycle_locks table yet
+  } catch { // silent-read-ok: a brand-new or pre-v98 datastore may lack gbrain_cycle_locks or its newer columns
     delete host[PRE_OPEN_LOCKS_SYM];
+  } finally {
+    process.exitCode = typeof preExitCode === 'number' || typeof preExitCode === 'string' ? preExitCode : 0;
   }
 }
 
 export function isAbandonedPgliteLock(engine: object, lockId: string, acquisitionToken: string | null): boolean {
+  if (!isPgliteReclaimableLockId(lockId)) return false;
   const root = (engine as PreOpenLockHost)[ENGINE_ROOT];
   if (!root || root.holdsDatastoreLock?.() !== true) return false;
   if (isActiveProcessDbLockToken(root, acquisitionToken)) return false;

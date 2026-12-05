@@ -272,12 +272,36 @@ describe('GST-5088 Bug 2: post-SIGKILL stale lock recovery on persistent PGLite'
       writeFileSync(legacyLockFile, savedKernelLockMeta);
     }
 
-    // 4. Once open on a persistent PGLite engine, an active in-process DB lock is NEVER stolen,
-    //    even across engine.reconnect().
+    // 4. Opening a brand-new persistent PGLite datastore before initSchema (no gbrain_cycle_locks table)
+    //    must not scribble process.exitCode, and non-sync lock families (company-brain:*, gbrain-embedding-migration)
+    //    must keep their explicit grace/TTL contract on reopen while gbrain-sync:* reclaims immediately.
     const engine = new PGLiteEngine();
-    await engine.connect({ engine: 'pglite', database_path: dataDir });
-    await engine.initSchema();
     try {
+      process.exitCode = 0;
+      await engine.connect({ engine: 'pglite', database_path: dataDir });
+      expect(Number(process.exitCode ?? 0)).toBe(0);
+      await engine.initSchema();
+      await engine.executeRaw(
+        `INSERT INTO gbrain_cycle_locks (id, holder_pid, holder_host, acquired_at, ttl_expires_at, last_refreshed_at)
+         VALUES ('company-brain:wiki', $1, 'prior-container', NOW(), NOW() + INTERVAL '30 minutes', NOW()),
+                ('gbrain-embedding-migration', $1, 'prior-container', NOW(), NOW() + INTERVAL '30 minutes', NOW()),
+                ('gbrain-sync:reopen-check', $1, 'prior-container', NOW(), NOW() + INTERVAL '30 minutes', NOW())`,
+        [process.pid],
+      );
+      await engine.disconnect();
+      await engine.connect({ engine: 'pglite', database_path: dataDir });
+      try {
+        expect(await tryAcquireDbLock(engine, 'company-brain:wiki', 30)).toBeNull();
+        expect(await tryAcquireDbLock(engine, 'gbrain-embedding-migration', 30)).toBeNull();
+        const reclaimedSync = await tryAcquireDbLock(engine, 'gbrain-sync:reopen-check', 30);
+        expect(reclaimedSync).not.toBeNull();
+        await reclaimedSync!.release();
+      } finally {
+        await engine.executeRaw(`DELETE FROM gbrain_cycle_locks WHERE id IN ('company-brain:wiki', 'gbrain-embedding-migration')`);
+      }
+
+      // 5. Once open on a persistent PGLite engine, an active in-process DB lock is NEVER stolen,
+      //    even across engine.reconnect().
       const first = await tryAcquireDbLock(engine, 'gbrain-sync:live-inproc', 30);
       expect(first).not.toBeNull();
       const contender = await tryAcquireDbLock(engine, 'gbrain-sync:live-inproc', 30);
