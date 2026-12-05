@@ -55,8 +55,7 @@ export const CONFIG_CLASS_ROWS: readonly ConfigClassRow[] = Object.freeze([
   memberUnder('think.', READ_SETTING), memberUnder('context.', READ_SETTING), memberUnder('memory.', READ_SETTING),
   memberUnder('feedback.', READ_SETTING), memberUnder('facts.', READ_SETTING), memberUnder('takes.', READ_SETTING),
   memberUnder('entity.', READ_SETTING), memberUnder('entity_identity.', READ_SETTING),
-  memberUnder('mentions.', 'the mention-linking rules search, query and entity read for every caller; mentions.exclude_slugs and '
-    + 'mentions.alias_deny can name slugs and names the owner set (refusing them leaves entity references unread for every member key)'),
+  memberUnder('mentions.', READ_SETTING),
   memberUnder('link_resolution.', READ_SETTING), memberUnder('visibility.', READ_SETTING), memberUnder('write_gate.', READ_SETTING),
   memberUnder('writer.', READ_SETTING), memberUnder('line_grammar.', READ_SETTING), memberUnder('pages.', READ_SETTING),
   memberUnder('versions.', READ_SETTING), memberUnder('extraction.', READ_SETTING), memberUnder('fences.', READ_SETTING),
@@ -91,6 +90,9 @@ export const CONFIG_CLASS_ROWS: readonly ConfigClassRow[] = Object.freeze([
   owner('facts.drain_state', OWNER_JOB), ownerUnder('facts.absorb_retry.', OWNER_JOB),
   owner('trust.backfill_completed_at', OWNER_JOB),
   ownerUnder('ledger.dispatched.', 'the open-hold index of the action ledger, whose values are ledger page slugs'),
+  owner('mentions.exclude_slugs', 'page slugs the owner keeps out of mention linking, which can name pages outside a grant '
+    + '(a member key\'s entity card then reports its references unread)'),
+  owner('mentions.alias_deny', 'names the owner keeps out of mention linking, which can name people or pages outside a grant'),
   owner('orphans.exclude_slugs', 'page slugs the owner keeps out of orphan reports, which can name pages outside a grant'),
   // Owner jobs, ledgers, paths and integrations.
   ...['dream.', 'cycle.', 'chronicle.', 'autopilot.', 'minions.', 'pace.', 'self_upgrade.', 'decide.', 'connectors.', 'backup.',
