@@ -420,7 +420,8 @@ mod tests {
         // - `seed/kept_class_tests.rs`, a whole file under `#[cfg(test)]` that builds damaged record files through redb
         //   itself before any store opens them, and whose `CommitsBeforeTheWrite` wraps a record store to commit on it
         //   just before the open's write (once, or a put and then a delete) and passes every call on, also the
-        //   exclusive write (9 calls and definitions);
+        //   exclusive write, and whose `older_store` writes an older build's format record into a closed store (10
+        //   calls and definitions);
         // - `test_support.rs`'s `FaultyKv`, which wraps a record store in tests to make a write
         //   transaction fail like a disk and passes every call on, and its `CountingKv`, which wraps a record
         //   store in tests to count the reads of one record family and passes every call on (8 calls and
@@ -442,7 +443,7 @@ mod tests {
             ("redb_kv.rs", 7),
             ("seed.rs", 1),
             ("seed/format_tests.rs", 6),
-            ("seed/kept_class_tests.rs", 9),
+            ("seed/kept_class_tests.rs", 10),
             ("seed/v0_60_766_tests.rs", 1),
             ("test_support.rs", 8),
             ("transactions.rs", 1),

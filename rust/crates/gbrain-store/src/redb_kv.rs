@@ -105,6 +105,20 @@ impl RedbKv {
         Self::init(db)
     }
 
+    /// Opens the record file at `path` for writing only while the path still names the file `id` names, the file the
+    /// look of an open that keeps the format number read ([`RecordsSnapshot::file_id`]): `None`, with nothing opened,
+    /// when another file is in its place or none is. Errors as [`RedbKv::open_existing_path`].
+    pub(crate) fn open_kept_path(path: &Path, id: FileId) -> Result<Option<Self>> {
+        let Some(file) = open_same(path, id, true).map_err(|e| map(DatabaseError::from(e)))? else {
+            return Ok(None);
+        };
+        let backend = redb::backends::FileBackend::new(file).map_err(map)?;
+        let db = Database::builder()
+            .create_with_backend(backend)
+            .map_err(map)?;
+        Self::init(db).map(Some)
+    }
+
     /// Opens (creating if absent) a database on any byte file.
     pub fn open_backend(backend: Box<dyn FileBackend>) -> Result<Self> {
         let db = Database::builder()
@@ -307,6 +321,7 @@ pub(crate) struct RecordsSnapshot {
     snapshot: Option<Snapshot>,
     other_tables: Vec<String>,
     _db: LookHandle,
+    file: FileId,
 }
 
 /// The open database a look reads through: read-only, or the writable handle that ran redb's recovery on a file a
@@ -344,6 +359,12 @@ impl RecordsSnapshot {
         }
     }
 
+    /// The file the look read: an open that keeps the format number opens the record file for writing only while its
+    /// path still names this file ([`RedbKv::open_kept_path`]).
+    pub(crate) fn file_id(&self) -> FileId {
+        self.file
+    }
+
     /// Whether the file holds any entry besides the commit sequence (see [`KvRead::holds_entries`]).
     pub(crate) fn holds_entries(&self) -> Result<bool> {
         match &self.snapshot {
@@ -363,16 +384,84 @@ fn look_error(e: DatabaseError) -> RecordsLook {
     }
 }
 
+/// Which file a path named when it was opened: its device and inode number. Off Unix every file reads as the same one,
+/// so there an open by path is not checked.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct FileId(u64, u64);
+
+impl FileId {
+    fn of(file: &std::fs::File) -> std::io::Result<FileId> {
+        let meta = file.metadata()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            Ok(FileId(meta.dev(), meta.ino()))
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = meta;
+            Ok(FileId(0, 0))
+        }
+    }
+}
+
+/// Opens the file at `path` (to read and write when `write`, as redb's writable open does) only when the path still names
+/// the file `id` names and that file holds bytes: `None` when another file is in its place, none is, or it has no byte
+/// (so redb never sets up a new database in it). Each call opens the file anew, so no two redb handles share a lock.
+/// Nothing is written.
+fn open_same(path: &Path, id: FileId, write: bool) -> std::io::Result<Option<std::fs::File>> {
+    let file = match std::fs::OpenOptions::new()
+        .read(true)
+        .write(write)
+        .open(path)
+    {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let same = FileId::of(&file)? == id && file.metadata()?.len() > 0;
+    Ok(same.then_some(file))
+}
+
+/// A read-only open of the record file at `path` while it is still the file the look opened first (`id`): `None` when
+/// another file is in its place ([`open_same`]).
+fn open_read_only_same(
+    path: &Path,
+    id: FileId,
+) -> std::result::Result<Option<ReadOnlyDatabase>, DatabaseError> {
+    let Some(file) = open_same(path, id, false)? else {
+        return Ok(None);
+    };
+    let backend = redb::backends::FileBackend::new(file)?;
+    Database::builder()
+        .open_read_only_with_backend(backend)
+        .map(Some)
+}
+
 /// Opens a file that a writer left without closing it (redb's `RepairAborted` on a read-only open): one writable open
 /// runs redb's recovery, and the look reads through that same handle (no transaction writes), so a writer that opens the
-/// file after the recovery cannot leave it for recovery again before the read.
-fn look_recovered(path: &Path) -> std::result::Result<LookHandle, RecordsLook> {
-    let db = Database::builder().open(path).map_err(look_error)?;
+/// file after the recovery cannot leave it for recovery again before the read. The recovery opens the file only while
+/// `path` still names the file the look opened (`id`); `None` when another file is in its place, which the look then
+/// reads from the start, so a file a restore renames into place is never opened for writing.
+fn look_recovered(path: &Path, id: FileId) -> std::result::Result<Option<LookHandle>, RecordsLook> {
+    #[cfg(test)]
+    if let Some(hook) = BEFORE_LOOK_RECOVERY.with(|h| h.borrow_mut().take()) {
+        hook();
+    }
+    let file = match open_same(path, id, true) {
+        Ok(Some(file)) => file,
+        Ok(None) => return Ok(None),
+        Err(e) => return Err(look_error(e.into())),
+    };
+    let backend = redb::backends::FileBackend::new(file).map_err(look_error)?;
+    let db = Database::builder()
+        .create_with_backend(backend)
+        .map_err(look_error)?;
     #[cfg(test)]
     if let Some(hook) = AFTER_LOOK_RECOVERY.with(|h| h.borrow_mut().take()) {
         hook();
     }
-    Ok(LookHandle::Recovered(db))
+    Ok(Some(LookHandle::Recovered(db)))
 }
 
 #[cfg(test)]
@@ -381,31 +470,52 @@ thread_local! {
     /// the writer that held the file, as a crash does.
     pub(crate) static BEFORE_LOOK_RETRY: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
+    /// Runs once in [`look`] after a read-only open met redb's `RepairAborted` and before the open that runs redb's
+    /// recovery: the seam a test uses to stand for a restore that puts another file in place in between.
+    pub(crate) static BEFORE_LOOK_RECOVERY: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
     /// Runs once in [`look`] after the open that runs redb's recovery and before the look reads the file: the seam a test
     /// uses to stand for a writer that opens the recovered file and crashes again.
     pub(crate) static AFTER_LOOK_RECOVERY: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
 }
 
+/// How many times [`look`] starts over when another file takes the record file's place during it.
+const LOOK_TRIES: usize = 3;
+
 /// Reads the record file at `path` in one read transaction (see [`RecordsLook`]). `store_io` when the file cannot be
-/// read at all (its metadata, or opening it).
+/// read at all (its metadata, or opening it). Every open of the look is of the one file it opened first; when another
+/// file takes that file's place during the look, the look starts over on the new file, up to [`LOOK_TRIES`] times, then
+/// reports the file as held (`Locked`).
 pub(crate) fn look(path: &Path) -> Result<RecordsLook> {
+    for _ in 0..LOOK_TRIES {
+        if let Some(look) = look_once(path)? {
+            return Ok(look);
+        }
+    }
+    Ok(RecordsLook::Locked)
+}
+
+/// One [`look`]: `None` when another file took the record file's place during it.
+fn look_once(path: &Path) -> Result<Option<RecordsLook>> {
     let meta = match std::fs::metadata(path) {
         Ok(meta) => meta,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(RecordsLook::Missing),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(Some(RecordsLook::Missing));
+        }
         Err(e) => return Err(StoreError::io(format!("reading {}: {e}", path.display()))),
     };
     if !meta.is_file() {
-        return Ok(RecordsLook::Unreadable("it is not a file".into()));
+        return Ok(Some(RecordsLook::Unreadable("it is not a file".into())));
     }
     if meta.len() == 0 {
-        return Ok(RecordsLook::NoBytes);
+        return Ok(Some(RecordsLook::NoBytes));
     }
-    std::fs::File::open(path)
-        .map_err(|e| StoreError::io(format!("reading {}: {e}", path.display())))?;
-    let opened = match Database::builder().open_read_only(path) {
-        Ok(db) => Ok(LookHandle::ReadOnly(db)),
-        Err(DatabaseError::RepairAborted) => look_recovered(path),
+    let io = |e: std::io::Error| StoreError::io(format!("reading {}: {e}", path.display()));
+    let id = FileId::of(&std::fs::File::open(path).map_err(io)?).map_err(io)?;
+    let opened = match open_read_only_same(path, id) {
+        Ok(db) => Ok(db.map(LookHandle::ReadOnly)),
+        Err(DatabaseError::RepairAborted) => look_recovered(path, id),
         Err(_) => {
             #[cfg(test)]
             if let Some(hook) = BEFORE_LOOK_RETRY.with(|h| h.borrow_mut().take()) {
@@ -413,20 +523,21 @@ pub(crate) fn look(path: &Path) -> Result<RecordsLook> {
             }
             // Once more: the writer whose lock failed the first open may have stopped since, also without closing the
             // file (a crash), which leaves it for redb's recovery as above, not damaged.
-            match Database::builder().open_read_only(path) {
-                Ok(db) => Ok(LookHandle::ReadOnly(db)),
-                Err(DatabaseError::RepairAborted) => look_recovered(path),
+            match open_read_only_same(path, id) {
+                Ok(db) => Ok(db.map(LookHandle::ReadOnly)),
+                Err(DatabaseError::RepairAborted) => look_recovered(path, id),
                 Err(e) => Err(look_error(e)),
             }
         }
     };
     let db = match opened {
-        Ok(db) => db,
-        Err(look) => return Ok(look),
+        Ok(Some(db)) => db,
+        Ok(None) => return Ok(None),
+        Err(look) => return Ok(Some(look)),
     };
     let tx = match db.begin_read() {
         Ok(tx) => tx,
-        Err(e) => return Ok(RecordsLook::Unreadable(e.to_string())),
+        Err(e) => return Ok(Some(RecordsLook::Unreadable(e.to_string()))),
     };
     let mut other_tables = Vec::new();
     let mut has_table = false;
@@ -440,21 +551,22 @@ pub(crate) fn look(path: &Path) -> Result<RecordsLook> {
                 }
             }
         }
-        Err(e) => return Ok(RecordsLook::Unreadable(e.to_string())),
+        Err(e) => return Ok(Some(RecordsLook::Unreadable(e.to_string()))),
     }
     match tx.list_multimap_tables() {
         Ok(tables) => other_tables.extend(tables.map(|t| t.name().to_string())),
-        Err(e) => return Ok(RecordsLook::Unreadable(e.to_string())),
+        Err(e) => return Ok(Some(RecordsLook::Unreadable(e.to_string()))),
     }
     // A record table of other key or value types is not this store's.
     if has_table && let Err(e) = tx.open_table(TABLE) {
-        return Ok(RecordsLook::Unreadable(e.to_string()));
+        return Ok(Some(RecordsLook::Unreadable(e.to_string())));
     }
-    Ok(RecordsLook::Read(Box::new(RecordsSnapshot {
+    Ok(Some(RecordsLook::Read(Box::new(RecordsSnapshot {
         snapshot: has_table.then_some(Snapshot { tx }),
         other_tables,
         _db: db,
-    })))
+        file: id,
+    }))))
 }
 
 /// Whether `table` holds any entry besides the commit sequence: every key, also those a scan never reaches.

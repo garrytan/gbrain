@@ -312,29 +312,40 @@ pub struct Store {
 /// a build with the `fjall` feature (never the addon's) keeps the records in a fjall database
 /// instead when `GBRAIN_RUST_BAKEOFF_STORE=fjall`.
 /// The record file of `dir`; with `create` false only one that is already there (never created).
+/// `kept_file` is the file the look of an open that keeps the format number read (`classify_kept_dir`): the record file is
+/// opened for writing only while its path still names that file, and `None` comes back, with nothing opened, when another
+/// file took its place. A plain open passes `None` and opens the record file at its path.
 fn open_records_as(
     dir: &Path,
     concurrent: bool,
     create: bool,
     known: &[u32],
     keep_seed_format: bool,
-) -> Result<Arc<dyn Kv>> {
+    kept_file: Option<redb_kv::FileId>,
+) -> Result<Option<Arc<dyn Kv>>> {
+    debug_assert!(
+        kept_file.is_none() || keep_seed_format,
+        "only a kept open looks first"
+    );
     #[cfg(feature = "fjall")]
     if std::env::var("GBRAIN_RUST_BAKEOFF_STORE").is_ok_and(|v| v == "fjall") {
         let kv = fjall_kv::FjallKv::open_dir(&dir.join("records.fjall"))?;
-        return Ok(if concurrent {
+        return Ok(Some(if concurrent {
             Arc::new(occ_kv::OccKv::new_fjall(kv)?)
         } else {
             Arc::new(kv)
-        });
+        }));
     }
     let path = dir.join(format::RECORDS_FILE);
-    let kv = if create {
-        redb_kv::RedbKv::open_path(&path)?
-    } else {
-        redb_kv::RedbKv::open_existing_path(&path)?
+    let kv = match kept_file {
+        Some(id) => match redb_kv::RedbKv::open_kept_path(&path, id)? {
+            Some(kv) => kv,
+            None => return Ok(None),
+        },
+        None if create => redb_kv::RedbKv::open_path(&path)?,
+        None => redb_kv::RedbKv::open_existing_path(&path)?,
     };
-    Ok(if concurrent {
+    Ok(Some(if concurrent {
         // An open that keeps the format number never upgrades; `open_kv_in` refuses such a store.
         if !keep_seed_format {
             upgrade_before_occ(&kv, known)?;
@@ -342,7 +353,7 @@ fn open_records_as(
         Arc::new(occ_kv::OccKv::new(kv)?)
     } else {
         Arc::new(kv)
-    })
+    }))
 }
 
 /// For an open that keeps the format number (`OpenOptions::keep_seed_format`) of a store whose records are at `version`:
@@ -414,19 +425,21 @@ enum KeptClass {
 
 /// Classifies the brain directory `dir` for an open that keeps the format number, from its `FORMAT` file and one read
 /// of its record file (`redb_kv::look`) that changes no record: the file's presence and tables, its commit sequence and
-/// the records the open reads. See [`KeptClass`] for the classes and the refusals.
-fn classify_kept_dir(dir: &Path, known: &[u32]) -> Result<KeptClass> {
+/// the records the open reads. See [`KeptClass`] for the classes and the refusals. With the class comes the record file
+/// the look read (`None` when it found none, or one with no byte): the writable open opens only that file
+/// (`open_records_as`).
+fn classify_kept_dir(dir: &Path, known: &[u32]) -> Result<(KeptClass, Option<redb_kv::FileId>)> {
     let on_disk = format::read_in_as(dir, known, error::STORE_CORRUPT)?;
-    let fresh_unless_format_file = || {
+    let fresh_unless_format_file = |file| {
         if on_disk.is_some() {
             Err(kept_damaged_store())
         } else {
-            Ok(KeptClass::EmptyFresh)
+            Ok((KeptClass::EmptyFresh, file))
         }
     };
     let snapshot = match redb_kv::look(&dir.join(format::RECORDS_FILE))? {
         redb_kv::RecordsLook::Missing | redb_kv::RecordsLook::NoBytes => {
-            return fresh_unless_format_file();
+            return fresh_unless_format_file(None);
         }
         redb_kv::RecordsLook::Locked => {
             return Err(StoreError::new(
@@ -444,8 +457,9 @@ fn classify_kept_dir(dir: &Path, known: &[u32]) -> Result<KeptClass> {
             snapshot.other_tables().join(", ")
         )));
     }
+    let file = Some(snapshot.file_id());
     let Some(read) = snapshot.records() else {
-        return fresh_unless_format_file();
+        return fresh_unless_format_file(file);
     };
     let sequence = snapshot.sequence()?;
     match read.get(&keys::meta("format"))? {
@@ -459,7 +473,7 @@ fn classify_kept_dir(dir: &Path, known: &[u32]) -> Result<KeptClass> {
                 ));
             }
             judge_kept_store(&stored, on_disk.as_ref(), known, read)?;
-            Ok(KeptClass::HealthyCurrent)
+            Ok((KeptClass::HealthyCurrent, file))
         }
         None if read.get(&keys::meta(seed::MANIFEST))?.is_some() => {
             Err(kept_store_without_format())
@@ -467,7 +481,7 @@ fn classify_kept_dir(dir: &Path, known: &[u32]) -> Result<KeptClass> {
         None if on_disk.is_some() || sequence != 0 || snapshot.holds_entries()? => {
             Err(kept_damaged_store())
         }
-        None => Ok(KeptClass::EmptyFresh),
+        None => Ok((KeptClass::EmptyFresh, file)),
     }
 }
 
@@ -544,6 +558,10 @@ fn upgrade_before_occ(kv: &dyn Kv, known: &[u32]) -> Result<()> {
     }
 }
 
+/// How many times an open that keeps the format number looks again when another record file takes the place of the one
+/// its look read before the writable open (`Store::open_dir_in`).
+const KEPT_OPEN_TRIES: usize = 3;
+
 /// How many times `Store::write` runs a transaction that keeps losing conflicts.
 const WRITE_RETRY_LIMIT: u32 = 1_000;
 
@@ -610,11 +628,27 @@ impl Store {
     /// `open_dir` for a build that opens only the formats in `known`: the seam the older-build
     /// tests use (`format::check_version_in`).
     pub(crate) fn open_dir_in(dir: &Path, options: OpenOptions, known: &[u32]) -> Result<Store> {
+        for _ in 0..KEPT_OPEN_TRIES {
+            if let Some(store) = Store::open_dir_once(dir, &options, known)? {
+                return Ok(store);
+            }
+        }
+        Err(StoreError::new(
+            error::STORE_LOCKED,
+            "another record file took the place of the one this open read, each time it looked; this open keeps the \
+             format number, so it wrote no record",
+        ))
+    }
+
+    /// One [`Store::open_dir_in`]: `None` when an open that keeps the format number finds another record file in the
+    /// place of the one its look read, before it opens it for writing (nothing written; the open looks again).
+    fn open_dir_once(dir: &Path, options: &OpenOptions, known: &[u32]) -> Result<Option<Store>> {
         // An open that keeps the format number classifies the store before it creates or writes anything
-        // (`classify_kept_dir`); the writable open below judges the records again (`open_kv_with`), for a store another
-        // handle changed in between.
+        // (`classify_kept_dir`) and opens for writing only the record file it read; the writable open below judges the
+        // records again (`open_kv_with`), for a store another handle changed in place in between.
+        let mut kept_file = None;
         if options.keep_seed_format {
-            classify_kept_dir(dir, known)?;
+            kept_file = classify_kept_dir(dir, known)?.1;
             #[cfg(test)]
             if let Some(hook) = AFTER_KEPT_LOOK.with(|h| h.borrow_mut().take()) {
                 hook();
@@ -648,13 +682,17 @@ impl Store {
                 format::check_version_in(stored.format_version, known)?;
             }
         }
-        let kv = open_records_as(
+        let Some(kv) = open_records_as(
             dir,
             options.concurrent_writes,
             options.create_missing,
             known,
             options.keep_seed_format,
-        )?;
+            kept_file,
+        )?
+        else {
+            return Ok(None);
+        };
         let mut store = Store::open_kv_with(
             kv,
             Arc::new(SystemEnv),
@@ -665,7 +703,7 @@ impl Store {
         store.dir = Some(dir.to_path_buf());
         // FORMAT follows the records: written when missing (a crash before it, or a deleted
         // file) and repaired when it is behind the records.
-        let record = store.format_record(&options)?;
+        let record = store.format_record(options)?;
         match existing {
             // A restore that rotated the brain id committed the record first: FORMAT still names
             // the id the record says it rotated from, and is rebuilt from the record below.
@@ -681,7 +719,7 @@ impl Store {
             Some(on_disk) if on_disk == record => {}
             _ => format::write(dir, &record)?,
         }
-        Ok(store)
+        Ok(Some(store))
     }
 
     /// Opens an existing brain in `dir` only to read: no byte of the record file or of `FORMAT`

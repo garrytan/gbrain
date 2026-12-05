@@ -408,6 +408,159 @@ fn an_open_that_keeps_the_format_number_reads_a_recovered_store_through_the_hand
     }
 }
 
+/// Where a restore puts another store in the place of the record file during an open that keeps the format number.
+#[derive(Clone, Copy, Debug)]
+enum SwapAt {
+    /// After the look ran redb's recovery on a file a crash left, before it reads it.
+    AfterRecovery,
+    /// After a read-only look classed the store, before the writable open.
+    AfterReadOnlyLook,
+    /// After the look's read-only open met redb's `RepairAborted`, before the recovery opens the file.
+    BeforeRecovery,
+}
+
+/// A clean, closed store an older build wrote (format 20 in its format record and in `FORMAT`), in a new directory.
+fn older_store(name: &str) -> PathBuf {
+    let dir = fresh_dir(name);
+    drop(Store::open_dir(&dir, OpenOptions::default()).unwrap());
+    let kv = RedbKv::open_existing_path(&dir.join(RECORDS_FILE)).unwrap();
+    let mut tx = kv.begin_write().unwrap();
+    let mut stored: serde_json::Value =
+        serde_json::from_slice(&tx.get(&keys::meta("format")).unwrap().unwrap()).unwrap();
+    stored["format_version"] = 20.into();
+    tx.put(&keys::meta("format"), &serde_json::to_vec(&stored).unwrap())
+        .unwrap();
+    tx.commit().unwrap();
+    drop(kv);
+    let mut json: serde_json::Value =
+        serde_json::from_slice(&fs::read(dir.join(FORMAT_FILE)).unwrap()).unwrap();
+    json["format_version"] = 20.into();
+    fs::write(
+        dir.join(FORMAT_FILE),
+        serde_json::to_vec_pretty(&json).unwrap(),
+    )
+    .unwrap();
+    dir
+}
+
+/// A restore puts a clean older store (format 20) in the place of the brain while an open that keeps the format number
+/// runs: after the look's recovery, after a read-only look, or between the look's `RepairAborted` and its recovery. The
+/// open refuses the older store with `format_upgrade_refused` and never opens it for writing: its record file and its
+/// `FORMAT` keep every byte. Before, the writable open (or the recovery) opened the record file again by its path,
+/// reached the restored file, and closed it for writing (redb's allocator pages) before the refusal.
+#[test]
+fn an_open_that_keeps_the_format_number_never_opens_a_store_a_restore_puts_in_place_for_writing() {
+    let mut failures = Vec::new();
+    for swap in [
+        SwapAt::AfterRecovery,
+        SwapAt::AfterReadOnlyLook,
+        SwapAt::BeforeRecovery,
+    ] {
+        for concurrent_writes in [false, true] {
+            let case = format!("{swap:?}, concurrent {concurrent_writes}");
+            let name = format!("swap-{swap:?}-{concurrent_writes}");
+            let healthy = fresh_dir(&format!("{name}-healthy"));
+            drop(Store::open_dir(&healthy, OpenOptions::default()).unwrap());
+            let dir = match swap {
+                SwapAt::AfterReadOnlyLook => healthy.clone(),
+                SwapAt::AfterRecovery | SwapAt::BeforeRecovery => {
+                    crash_left_copy(&healthy, &format!("{name}-crashed"))
+                }
+            };
+            let older = older_store(&format!("{name}-older"));
+            let records_want = fs::read(older.join(RECORDS_FILE)).unwrap();
+            let format_want = fs::read(older.join(FORMAT_FILE)).unwrap();
+            let (from, to) = (older.clone(), dir.clone());
+            let restore: Box<dyn FnOnce()> = Box::new(move || {
+                fs::rename(from.join(FORMAT_FILE), to.join(FORMAT_FILE)).unwrap();
+                fs::rename(from.join(RECORDS_FILE), to.join(RECORDS_FILE)).unwrap();
+            });
+            match swap {
+                SwapAt::AfterRecovery => crate::redb_kv::AFTER_LOOK_RECOVERY
+                    .with(|hook| *hook.borrow_mut() = Some(restore)),
+                SwapAt::AfterReadOnlyLook => {
+                    crate::AFTER_KEPT_LOOK.with(|hook| *hook.borrow_mut() = Some(restore))
+                }
+                SwapAt::BeforeRecovery => crate::redb_kv::BEFORE_LOOK_RECOVERY
+                    .with(|hook| *hook.borrow_mut() = Some(restore)),
+            }
+            let opened = Store::open_dir(&dir, keep_options(concurrent_writes));
+            let ran = match swap {
+                SwapAt::AfterRecovery => crate::redb_kv::AFTER_LOOK_RECOVERY
+                    .with(|hook| hook.borrow_mut().take().is_none()),
+                SwapAt::AfterReadOnlyLook => {
+                    crate::AFTER_KEPT_LOOK.with(|hook| hook.borrow_mut().take().is_none())
+                }
+                SwapAt::BeforeRecovery => crate::redb_kv::BEFORE_LOOK_RECOVERY
+                    .with(|hook| hook.borrow_mut().take().is_none()),
+            };
+            let mut wrong = Vec::new();
+            if !ran {
+                wrong.push("the restore did not run".to_string());
+            }
+            match opened {
+                Ok(_) => wrong.push("opened the older store".to_string()),
+                Err(e) if e.code != crate::error::FORMAT_UPGRADE_REFUSED => {
+                    wrong.push(format!("refused {}: {}", e.code, e.message))
+                }
+                Err(_) => {}
+            }
+            if fs::read(dir.join(RECORDS_FILE)).unwrap() != records_want {
+                wrong.push("the restored record file's bytes changed".to_string());
+            }
+            if fs::read(dir.join(FORMAT_FILE)).unwrap() != format_want {
+                wrong.push("the restored FORMAT changed".to_string());
+            }
+            if !wrong.is_empty() {
+                failures.push(format!("{case}: {}", wrong.join("; ")));
+            }
+            for d in [&healthy, &dir, &older] {
+                clean(d);
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// A plain open does not look before it opens: none of the seams of the look of an open that keeps the format number
+/// runs, and it opens the record file at its path as before.
+#[test]
+fn a_plain_open_runs_no_step_of_the_look_of_an_open_that_keeps_the_format_number() {
+    for concurrent_writes in [false, true] {
+        let case = format!("concurrent {concurrent_writes}");
+        let healthy = fresh_dir(&format!("plain-no-look-{concurrent_writes}"));
+        drop(Store::open_dir(&healthy, OpenOptions::default()).unwrap());
+        let dir = crash_left_copy(
+            &healthy,
+            &format!("plain-no-look-crashed-{concurrent_writes}"),
+        );
+        crate::redb_kv::BEFORE_LOOK_RECOVERY
+            .with(|hook| *hook.borrow_mut() = Some(Box::new(|| {})));
+        crate::redb_kv::AFTER_LOOK_RECOVERY.with(|hook| *hook.borrow_mut() = Some(Box::new(|| {})));
+        crate::AFTER_KEPT_LOOK.with(|hook| *hook.borrow_mut() = Some(Box::new(|| {})));
+        let options = OpenOptions {
+            concurrent_writes,
+            ..OpenOptions::default()
+        };
+        let store = Store::open_dir(&dir, options)
+            .unwrap_or_else(|e| panic!("{case}: refused {}: {}", e.code, e.message));
+        assert!(!store.info().created, "{case}");
+        drop(store);
+        let untouched = [
+            crate::redb_kv::BEFORE_LOOK_RECOVERY.with(|hook| hook.borrow_mut().take().is_some()),
+            crate::redb_kv::AFTER_LOOK_RECOVERY.with(|hook| hook.borrow_mut().take().is_some()),
+            crate::AFTER_KEPT_LOOK.with(|hook| hook.borrow_mut().take().is_some()),
+        ];
+        assert_eq!(
+            untouched, [true; 3],
+            "{case}: a plain open ran a step of the look"
+        );
+        for d in [&healthy, &dir] {
+            clean(d);
+        }
+    }
+}
+
 /// A directory in the place of `FORMAT` is `store_io` for a plain open, as before this build, and `store_corrupt` for an
 /// open that keeps the format number; neither open writes. Before, the plain open reported it as `format_unknown`.
 #[test]
