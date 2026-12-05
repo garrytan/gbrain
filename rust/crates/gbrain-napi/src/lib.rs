@@ -17,6 +17,8 @@ pub mod error;
 #[cfg_attr(test, allow(dead_code))]
 mod families;
 pub mod pool;
+#[cfg(test)]
+mod statement_panic_tests;
 mod store_bind;
 #[cfg_attr(test, allow(dead_code))]
 mod store_binding;

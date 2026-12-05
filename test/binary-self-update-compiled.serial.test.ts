@@ -16,14 +16,18 @@ import { join } from 'node:path';
 const HARNESS = join(import.meta.dir, 'helpers', 'binary-self-update-smoke-harness.ts');
 
 describe('binary-self-update integrity verify — compiled binary (offline)', () => {
-  test('real crypto + base64 + JSON verify path runs under bun build --compile', () => {
+  test('real crypto (SHA-256 + ML-DSA-65) + base64 + JSON verify path runs under release bun build --compile flags', () => {
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-smoke-build-'));
     const out = join(dir, 'smoke-harness');
     try {
-      execFileSync('bun', ['build', '--compile', `--outfile=${out}`, HARNESS], {
-        encoding: 'utf-8',
-        timeout: 180_000,
-      });
+      execFileSync(
+        'bun',
+        ['build', '--compile', '--bytecode', '--format=esm', '--no-compile-autoload-bunfig', `--outfile=${out}`, HARNESS],
+        {
+          encoding: 'utf-8',
+          timeout: 180_000,
+        },
+      );
       // No network reachable is fine — the harness crafts the attestation in-process.
       const result = execFileSync(out, [], { encoding: 'utf-8', timeout: 30_000, env: { ...process.env } });
       expect(result).toContain('SMOKE_OK');
