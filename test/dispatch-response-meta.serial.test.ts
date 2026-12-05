@@ -51,6 +51,8 @@ const engineStub = {
   readPageTitle: async () => null,
   readPageAliasRows: async () => [],
   // Readiness and coverage read through typed members: no generation (never cached), nothing pending, no held pages.
+  // The freshness notice reads coverage through a typed member (it was a raw read these stubs answered with no rows): none recorded.
+  hasNotifierCoverage: async () => false,
   readProjectionReadinessGeneration: async () => null,
   readProjectionReadiness: async () => ({ pending: false }),
   countEmbeddingHeldPages: async () => null,
