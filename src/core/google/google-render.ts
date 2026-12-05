@@ -385,6 +385,7 @@ export function renderCalendarEventPage(ev: CalendarEventData): RenderedPage | n
     `account: ${yamlStr(ev.account)}`,
     `start: ${yamlStr(ev.startIso)}`,
     `end: ${yamlStr(ev.endIso)}`,
+    ...(/^\d{4}-\d{2}-\d{2}/.test(ev.startIso) ? [`event_date: ${ev.startIso.slice(0, 10)}`] : []),
     `all_day: ${ev.allDay}`,
     `organizer: ${yamlStr(ev.organizer ?? '')}`,
     `attendees: ${yamlList(attendees.map((a) => a.email))}`,
