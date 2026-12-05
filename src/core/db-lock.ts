@@ -26,6 +26,7 @@ import { randomUUID } from 'node:crypto';
 import type { BrainEngine, CycleLockFilter } from './engine.ts';
 import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
 import { isRustEngineKind } from './sql-engine-kind.ts';
+import { consumeAbandonedPgliteLock, isAbandonedPgliteLock } from './pglite-lifecycle.ts';
 
 export interface DbLockHandle {
   id: string;
@@ -290,9 +291,11 @@ export async function tryAcquireDbLock(
   // through to `return null` (busy), exactly as the pre-takeover behavior.
   try {
     const snap = await inspectLock(engine, lockId);
-    if (snap && !snap.ttl_expired && isHolderDeadLocally(snap.holder_pid, snap.holder_host, snap.age_ms)) {
+    const abandonedPglite = snap ? isAbandonedPgliteLock(engine, lockId, snap.acquisition_token) : false;
+    if (snap && (abandonedPglite || (!snap.ttl_expired && isHolderDeadLocally(snap.holder_pid, snap.holder_host, snap.age_ms)))) {
       const { deleted } = await deleteLockRow(engine, lockId, snap.holder_pid, snap.acquisition_token);
       if (deleted) {
+        if (abandonedPglite) consumeAbandonedPgliteLock(engine, lockId);
         const second = await acquireOnce();
         if (second) return second;
       }
@@ -662,9 +665,13 @@ export async function reapDeadHolderLocks(
     if (!isReapableNamespace(s.id)) continue;
     // isHolderDeadLocally combines same-host + ESRCH + the 60s reuse grace,
     // so pure-PID-liveness (which PID-space wrap defeats) is never used alone.
-    if (!isHolderDeadLocally(s.holder_pid, s.holder_host, s.age_ms, opts)) continue;
+    const abandonedPglite = isAbandonedPgliteLock(engine, s.id, s.acquisition_token);
+    if (!abandonedPglite && !isHolderDeadLocally(s.holder_pid, s.holder_host, s.age_ms, opts)) continue;
     const { deleted } = await deleteLockRowExact(engine, s.id, s.holder_pid, s.acquisition_token);
-    if (deleted) reapedIds.push(s.id);
+    if (deleted) {
+      if (abandonedPglite) consumeAbandonedPgliteLock(engine, s.id);
+      reapedIds.push(s.id);
+    }
   }
   return { reaped: reapedIds.length, reapedIds };
 }

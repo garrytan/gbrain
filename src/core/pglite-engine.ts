@@ -3,7 +3,7 @@ import { capabilitiesForEngineKind, type EngineCapabilities } from './engine-cap
 import { writerStamp } from './persistence/writer-versions.ts';
 import { assertReservedConfigWrite, BULK_CONFIG_EXCLUDED_WHERE, noteRequestConfigWrite, requestConfigRows, requestConfigValue } from './config-snapshot.ts';
 import { replaceDerivedLinks, replaceDerivedLinksBatch, type DerivedLinkBatchItem, type DerivedLinkOrigin, type DerivedLinkReplacementOptions } from './derived-links.ts';
-import { trackPgliteDatabase, PgliteClosingError, notifyPgliteOpened } from './pglite-lifecycle.ts';
+import { trackPgliteDatabase, PgliteClosingError, notifyPgliteOpened, snapshotPglitePreOpenLocks } from './pglite-lifecycle.ts';
 import { mutatePageTag } from './page-state/tags.ts';
 import type { PageKey, PageSnapshot, PageSnapshotOptions, PageWriteOptions } from './page-state/types.ts';
 import type { GetVersionsOpts, PageVersionRows } from './page-state/version-types.ts';
@@ -926,7 +926,7 @@ export class PGLiteEngine implements BrainEngine {
         }
         throw error;
       }
-      notifyPgliteOpened(this, config.database_path);
+      await snapshotPglitePreOpenLocks(this, config.database_path); notifyPgliteOpened(this, config.database_path);
     });
     this._connectPromise = opening;
     try { await opening; }

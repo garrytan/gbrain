@@ -1,3 +1,6 @@
+import { ENGINE_ROOT } from './engine-root.ts';
+
+const PRE_OPEN_LOCKS_SYM: unique symbol = Symbol.for('gbrain.pglite-pre-open-locks');
 const openedDatastores = new WeakMap<object, string | undefined>();
 const reopenListeners = new WeakMap<object, Set<(sameDatastore: boolean) => void>>();
 
@@ -83,4 +86,49 @@ export class PgliteClosingError extends Error {
   constructor(message = 'PGLite datastore is still closing; its kernel lock remains held until close completes or the process exits.') {
     super(message); this.name = 'PgliteClosingError';
   }
+}
+
+interface PreOpenLockHost {
+  [ENGINE_ROOT]?: PreOpenLockHost;
+  [PRE_OPEN_LOCKS_SYM]?: Map<string, string | null>;
+  holdsDatastoreLock?: () => boolean;
+  readCycleLocks?: (filter: { by: 'all' }) => Promise<Array<{ id: string; acquisition_token: string | null }>>;
+}
+
+/**
+ * Snapshot any `gbrain_cycle_locks` rows already present when a persistent PGLite
+ * datastore opens under its exclusive OS kernel lock. Because no other OS process
+ * can open the datastore concurrently, those pre-existing rows belong to exited
+ * prior processes (e.g. SIGKILL / exit 137) and can be reclaimed safely.
+ */
+export async function snapshotPglitePreOpenLocks(engine: object, databasePath: string | undefined): Promise<void> {
+  const host = ((engine as PreOpenLockHost)[ENGINE_ROOT] ?? engine) as PreOpenLockHost;
+  if (!databasePath || host.holdsDatastoreLock?.() !== true || typeof host.readCycleLocks !== 'function') {
+    delete host[PRE_OPEN_LOCKS_SYM];
+    return;
+  }
+  try {
+    const rows = await host.readCycleLocks({ by: 'all' });
+    if (rows.length === 0) delete host[PRE_OPEN_LOCKS_SYM];
+    else host[PRE_OPEN_LOCKS_SYM] = new Map(rows.map(row => [row.id, row.acquisition_token ?? null]));
+  } catch { // silent-read-ok: a brand-new datastore before initSchema has no gbrain_cycle_locks table yet
+    delete host[PRE_OPEN_LOCKS_SYM];
+  }
+}
+
+export function isAbandonedPgliteLock(engine: object, lockId: string, acquisitionToken: string | null): boolean {
+  const root = (engine as PreOpenLockHost)[ENGINE_ROOT];
+  if (!root || root.holdsDatastoreLock?.() !== true) return false;
+  const preOpen = root[PRE_OPEN_LOCKS_SYM];
+  if (!preOpen || !preOpen.has(lockId)) return false;
+  const recorded = preOpen.get(lockId);
+  return recorded === null || recorded === acquisitionToken;
+}
+
+export function consumeAbandonedPgliteLock(engine: object, lockId: string): void {
+  const root = (engine as PreOpenLockHost)[ENGINE_ROOT];
+  const preOpen = root?.[PRE_OPEN_LOCKS_SYM];
+  if (!preOpen) return;
+  preOpen.delete(lockId);
+  if (preOpen.size === 0) delete root![PRE_OPEN_LOCKS_SYM];
 }

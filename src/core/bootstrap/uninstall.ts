@@ -35,7 +35,7 @@ import { existsSync, lstatSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { configDir } from '../config.ts';
 import { isPathContained, realpathOrResolve } from '../path-confine.ts';
-import { isProcessAlive, readBootId, readPidNs } from '../pglite-lock.ts';
+import { inspectLockHolder, readBootId, readPidNs } from '../pglite-lock.ts';
 import { readReceipt, receiptPath, type InstallReceipt } from './format.ts';
 import { BootstrapError } from './lock.ts';
 import type { ExecRunner } from './repo.ts';
@@ -141,7 +141,7 @@ export function probeLivePgliteHolder(
     return null;
   }
   const pid = typeof raw.pid === 'number' ? raw.pid : NaN;
-  if (!Number.isInteger(pid) || !isProcessAlive(pid)) return null;
+  if (!Number.isInteger(pid) || !inspectLockHolder(dataDir).held) return null;
   let serve = false;
   if (typeof raw.subcommand === 'string') {
     serve = raw.subcommand === 'serve';
