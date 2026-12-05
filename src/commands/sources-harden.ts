@@ -59,10 +59,10 @@ async function loadSourceRows(engine: BrainEngine, id: string | undefined, all: 
     // deliberate (recovery ops may target archived rows).
     try {
       return await engine.executeRaw<SourceRow>(
-        `SELECT id, local_path, config FROM sources WHERE local_path IS NOT NULL AND archived IS NOT TRUE ORDER BY id`,
+        `SELECT id, local_path, config FROM sources WHERE local_path IS NOT NULL AND archived IS NOT TRUE ORDER BY id COLLATE "C"`,
       );
     } catch {
-      return engine.executeRaw<SourceRow>(`SELECT id, local_path, config FROM sources WHERE local_path IS NOT NULL ORDER BY id`);
+      return engine.executeRaw<SourceRow>(`SELECT id, local_path, config FROM sources WHERE local_path IS NOT NULL ORDER BY id COLLATE "C"`);
     }
   }
   if (!id) throw hardenUsageError();
@@ -207,5 +207,36 @@ export async function runUnharden(engine: BrainEngine, args: string[]): Promise<
   for (const s of steps) {
     const mark = s.status === 'fixed' ? '+' : '·';
     console.log(`  ${mark} ${s.step}: ${s.detail}`);
+  }
+}
+
+/**
+ * `sources add`: auto-harden a managed clone for git durability the moment a brain
+ * repo is added with a PAT. Best-effort: NEVER fail `add` if hardening fails.
+ * Only managed clones (gbrain owns the working tree); --path repos are unowned.
+ */
+export async function hardenManagedClone(id: string, repoPath: string, patFile: string | undefined): Promise<void> {
+  try {
+    const pat = acceptPat({ patFile });
+    for (const w of pat?.warnings ?? []) console.error(`[gbrain] ${w}`);
+    if (!pat) {
+      console.error('[gbrain] No PAT provided (--pat-file or GBRAIN_GITHUB_PAT) — skipping durability hardening.');
+      console.error(`         Run \`gbrain sources harden ${id} --pat-file <p>\` later to enable auto-push.`);
+    } else {
+      console.error('[gbrain] Hardening brain repo for durability…');
+      const report = await hardenBrainRepo({
+        repoPath, sourceId: id, pat: pat.token,
+        logger: (l) => console.error(`  ${l}`),
+      });
+      if (report.needs_attention.length) {
+        console.error('[gbrain] Durability hardened with warnings:');
+        for (const n of report.needs_attention) console.error(`  - ${n}`);
+      } else {
+        console.error('[gbrain] Durability hardened ✓');
+      }
+    }
+  } catch (e) {
+    console.error(`[gbrain] Durability hardening skipped (non-fatal): ${(e as Error).message}`);
+    console.error(`         Run \`gbrain sources harden ${id}\` to retry.`);
   }
 }

@@ -4,19 +4,12 @@
  * both engines. Both statements run on the executor they are given, so a transaction engine
  * reads and sets them inside its own transaction. The names are code constants, never user
  * input; they are still bound as parameters and checked against the setting-name alphabet.
+ * `beginSnapshotRead` sets the isolation of a read transaction; `beginReadCommitted` sets READ COMMITTED.
  */
+import type { BrainEngine } from '../engine.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
 import type { SqlExecutor } from './executor.ts';
 import { sqlFragment } from './fragment.ts';
-/**
- * Transaction-local settings (`current_setting` / `set_config(..., true)`) that carry write
- * attribution and trust declarations to the database triggers: one SQL implementation for
- * both engines. Both statements run on the executor they are given, so a transaction engine
- * reads and sets them inside its own transaction. The names are code constants, never user
- * input; they are still bound as parameters and checked against the setting-name alphabet.
- * `beginSnapshotRead` sets the isolation of a read transaction.
- */
-import type { BrainEngine } from '../engine.ts';
 
 const SETTING_NAME = /^[a-z_][a-z0-9_.]*$/;
 function assertSettingNames(names: readonly string[]): void {
@@ -30,6 +23,18 @@ export async function readTransactionSettings(exec: LegacyUnscopedRead, names: r
   const { rows } = await exec.run<{ value: string | null }>(sqlFragment`SELECT current_setting(t.name, true) AS value
     FROM unnest(${[...names]}::text[]) WITH ORDINALITY AS t(name, position) ORDER BY t.position`);
   return names.map((_, index) => rows[index]?.value ?? null);
+}
+
+/**
+ * `readCurrentWriteTrust`: the text persistence/context.ts `currentWriteTrust` has always sent, byte for byte. The two
+ * trust settings the tier trigger reads (trust/schema.ts), each null where it was never set.
+ */
+export const CURRENT_WRITE_TRUST_SQL = `SELECT current_setting('gbrain.write_trust_tier',true) AS tier, current_setting('gbrain.write_origin',true) AS origin`;
+
+/** The writer's trust declaration in force on this transaction, as its two raw settings (null where never set). */
+export async function readCurrentWriteTrust(exec: LegacyUnscopedRead): Promise<{ tier: string | null; origin: string | null }> {
+  const [row] = await exec.executeRaw<{ tier: string | null; origin: string | null }>(CURRENT_WRITE_TRUST_SQL);
+  return { tier: row?.tier ?? null, origin: row?.origin ?? null };
 }
 
 /**
@@ -95,4 +100,21 @@ export async function applyTransactionSettings(exec: SqlExecutor, names: readonl
  */
 export async function beginSnapshotRead(tx: Pick<BrainEngine, 'executeRaw'>, opts: { readOnly?: boolean } = {}): Promise<void> {
   await tx.executeRaw(opts.readOnly ? 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY' : 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+}
+
+/**
+ * Starts the current transaction `READ COMMITTED`, whatever the database's default isolation, so each later statement
+ * reads what committed before it. Runs on the transaction engine as its first statement, as beginSnapshotRead does.
+ */
+export async function beginReadCommitted(tx: Pick<BrainEngine, 'executeRaw'>): Promise<void> {
+  await tx.executeRaw('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
+}
+
+/**
+ * `SET LOCAL statement_timeout = <ms>`: bounds every later statement of the current transaction. Runs on the
+ * transaction engine, as beginSnapshotRead does. `ms` must be a non-negative integer, so the statement text is safe.
+ */
+export async function setLocalStatementTimeout(tx: Pick<BrainEngine, 'executeRaw'>, ms: number): Promise<void> {
+  if (!Number.isFinite(ms) || !Number.isSafeInteger(ms) || ms < 0) throw new Error(`setLocalStatementTimeout: ms must be a non-negative integer, got ${ms}`);
+  await tx.executeRaw(`SET LOCAL statement_timeout = ${ms}`);
 }

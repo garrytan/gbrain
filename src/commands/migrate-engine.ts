@@ -9,12 +9,11 @@ import { assertLegacyEngineMigration, assertUnmanagedCanonicalWriter } from '../
  */
 
 import { opError } from '../core/ops/contract.ts';
-import { sqlEngineKind } from '../core/sql-engine-kind.ts';
 import { ItemRun } from '../core/item-failure.ts';
 import { createEngine } from '../core/engine-factory.ts';
 import { loadConfig, saveConfig, toEngineConfig, gbrainPath, effectiveEnvDatabaseUrl, type GBrainConfig } from '../core/config.ts';
 import type { BrainEngine } from '../core/engine.ts';
-import type { EffectiveDateSource, EngineConfig, Page, PageKind } from '../core/types.ts';
+import type { EngineConfig, Page } from '../core/types.ts';
 import { writeFileSync, readFileSync, existsSync, unlinkSync, statSync, mkdirSync, renameSync } from 'fs';
 import { createHash } from 'crypto';
 import { resolve, dirname } from 'path';
@@ -137,12 +136,7 @@ interface MigratedSourceRow {
 }
 
 export async function copyMigrationSources(source: BrainEngine, target: BrainEngine): Promise<number> {
-  const sources = await source.executeRaw<MigratedSourceRow>(`
-    SELECT id, name, local_path, last_commit, last_sync_at, config::text AS config_json, archived,
-           archived_at, archive_expires_at, contextual_retrieval_mode,
-           trust_frontmatter_overrides, newest_content_at, created_at
-      FROM sources
-     ORDER BY (id = 'default') DESC, id`);
+  const sources = ((await source.readMigrationRows('sources'))?.rows ?? []) as unknown as MigratedSourceRow[];
 
   for (const row of sources) {
     await target.executeRaw(`
@@ -267,15 +261,13 @@ export async function copyMigrationSimpleTable(
   table: 'open_loops' | 'loop_suppressions',
   onRow?: () => void,
 ): Promise<MigrateSimpleTableResult> {
-  const sourceCols = await tableColumns(source, table);
-  if (sourceCols.length === 0) return { copied: 0, failed: [], table_missing: true };
+  // The source's rows come typed (evidence as JSON text), so a Rust brain can be the source.
+  const sourceRows = await source.readMigrationRows(table);
+  if (!sourceRows || sourceRows.columns.length === 0) return { copied: 0, failed: [], table_missing: true };
   const targetColSet = new Set(await tableColumns(target, table));
   if (targetColSet.size === 0) return { copied: 0, failed: [], table_missing: true };
-  const cols = sourceCols.filter((c) => targetColSet.has(c));
-
-  const rows = await source.executeRaw<Record<string, unknown>>(
-    `SELECT ${cols.map((c) => (c === 'evidence' ? 'evidence::text AS evidence' : `"${c}"`)).join(', ')} FROM ${table} ORDER BY id`,
-  );
+  const cols = sourceRows.columns.filter((c) => targetColSet.has(c));
+  const rows = sourceRows.rows;
   await target.executeRaw(`DELETE FROM ${table}`);
   const insertSql = `INSERT INTO ${table} (${cols.map((c) => `"${c}"`).join(', ')})
     VALUES (${cols.map((c, i) => (c === 'evidence' ? `$${i + 1}::text::jsonb` : `$${i + 1}`)).join(', ')})`;
@@ -312,18 +304,14 @@ export async function copyMigrationFacts(
   target: BrainEngine,
   onRow?: () => void,
 ): Promise<MigrateFactsResult> {
-  const sourceCols = await tableColumns(source, 'facts');
-  if (sourceCols.length === 0) {
+  // The source's rows come typed (embedding as vector text), so a Rust brain can be the source.
+  const sourceFacts = await source.readMigrationRows('facts');
+  if (!sourceFacts || sourceFacts.columns.length === 0) {
     return { copied: 0, failed: [], embeddings_dropped: 0, table_missing: true };
   }
   const targetColSet = new Set(await tableColumns(target, 'facts'));
-  const cols = sourceCols.filter(c => targetColSet.has(c));
-
-  const selectList = cols
-    .map(c => (c === 'embedding' ? 'embedding::text AS embedding' : `"${c}"`))
-    .join(', ');
-  const rows = await source.executeRaw<Record<string, unknown>>(
-    `SELECT ${selectList} FROM facts ORDER BY id`);
+  const cols = sourceFacts.columns.filter(c => targetColSet.has(c));
+  const rows = sourceFacts.rows;
 
   // The write-side cast must name the target column's physical type
   // (halfvec on pgvector >= 0.7, vector otherwise); text parses into either.
@@ -401,8 +389,8 @@ export async function copyMigrationConfig(
   source: BrainEngine,
   target: BrainEngine,
 ): Promise<{ copied: number; skipped: string[] }> {
-  const rows = await source.executeRaw<{ key: string; value: string }>(
-    'SELECT key, value FROM config ORDER BY key');
+  // Every row, including the archive ledgers `getAllConfig` leaves out (#10900): keys, then their stored values.
+  const rows = (await source.getConfigValues(await source.listConfigKeys(''))).sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   const skipped: string[] = [];
   let copied = 0;
   await withReservedConfigWrite(async () => {
@@ -424,23 +412,10 @@ export async function copyPageLinksToTarget(
   page: MigratePageRef,
   failedKeys: ReadonlySet<string> = new Set(),
 ): Promise<number> {
-  let links: Array<{ from_slug: string; to_slug: string; to_source_id?: string; context?: string | null; link_type: string;
-    link_source?: string | null; origin_slug?: string | null; origin_source_id?: string | null; origin_field?: string | null }>;
-  if (typeof source.executeRaw === 'function') {
-    const [rawPage] = await source.executeRaw<{ links: unknown }>(
-      `SELECT COALESCE((SELECT json_agg(json_build_object('from_slug', f.slug, 'to_slug', t.slug, 'to_source_id', t.source_id, 'context', pl.context, 'link_type', pl.link_type,
-                                  'link_source', pl.link_source, 'origin_slug', o.slug, 'origin_source_id', o.source_id, 'origin_field', pl.origin_field) ORDER BY pl.id)
-                          FROM links pl JOIN pages f ON f.id = pl.from_page_id JOIN pages t ON t.id = pl.to_page_id
-                          LEFT JOIN pages o ON o.id = pl.origin_page_id
-                         WHERE pl.from_page_id = p.id AND t.deleted_at IS NULL AND (pl.origin_page_id IS NULL OR o.deleted_at IS NULL)), '[]'::json) AS links
-         FROM pages p WHERE p.slug = $1 AND p.source_id = $2 AND p.deleted_at IS NULL`,
-      [page.slug, page.source_id],
-    );
-    const parsed = rawPage ? (typeof rawPage.links === 'string' ? JSON.parse(rawPage.links) : rawPage.links) : [];
-    links = Array.isArray(parsed) ? parsed : [];
-  } else {
-    links = await source.getLinks(page.slug, { sourceId: page.source_id });
-  }
+  // The typed read answers each link's origin page (origin_slug, origin_source_id, origin_field) and its link_source,
+  // NULL included, on every source engine: PGLite, Postgres and the Rust store (#10924 keeps the origin through the copy).
+  // A page a needs_rederive mark hides keeps its links in the copy (the mark travels with it and hides them on the target).
+  const links = await source.getLinks(page.slug, { sourceId: page.source_id, includeRederiveHidden: true });
   if (typeof target.executeRaw === 'function') {
     await target.executeRaw(
       `DELETE FROM links WHERE from_page_id = (SELECT id FROM pages WHERE slug = $1 AND source_id = $2)`,
@@ -481,10 +456,7 @@ export async function copyPageLinksToTarget(
   // valid_until) exist only in the database, so they travel with the page.
   // Statements derived from page content re-derive on the target's next
   // extract pass.
-  const manual = await source.executeRaw<{ to_slug: string; to_source_id: string; link_type: string; kind: string; occurred_on: string }>(
-    `SELECT t.slug AS to_slug, t.source_id AS to_source_id, lt.link_type, lt.kind, lt.occurred_on::text AS occurred_on
-       FROM link_transitions lt JOIN pages f ON f.id = lt.from_page_id JOIN pages t ON t.id = lt.to_page_id
-      WHERE f.slug = $1 AND f.source_id = $2 AND lt.producer = 'manual'`, [page.slug, page.source_id]).catch(() => []);
+  const manual = await source.listManualLinkTransitions(page.slug, page.source_id).catch(() => []);
   if (manual.length) {
     const { writeManualTransitions } = await import('../core/link-temporal-apply.ts');
     for (const m of manual) {
@@ -549,15 +521,7 @@ export async function copyPageToTarget(
   // legitimately blank body (image page, deliberate clear) must land even
   // when a re-run's target row already holds an older non-empty body.
   // #6286: the full row travels: origin, kind and provenance columns `Page` does not carry are read from the source row.
-  const [row] = await source.executeRaw<{ page_kind: PageKind | null; source_path: string | null; effective_date: Date | string | null; effective_date_source: EffectiveDateSource | null;
-    import_filename: string | null; source_kind: string | null; source_uri: string | null; ingested_via: string | null; ingested_at: Date | string | null; sealed: boolean;
-    content_author: string | null; raw_timeline: unknown }>(
-    `SELECT page_kind,source_path,effective_date,effective_date_source,import_filename,source_kind,source_uri,ingested_via,ingested_at,
-            CASE WHEN content_author_hash = content_hash AND content_hash = $3 THEN content_author END AS content_author,
-            text_projection_revision IS NOT DISTINCT FROM knowledge_revision AS sealed,
-            COALESCE((SELECT json_agg(json_build_object('date', te.date::text, 'source', te.source, 'summary', te.summary, 'detail', te.detail) ORDER BY te.date DESC, te.id DESC)
-                        FROM timeline_entries te WHERE te.page_id = pages.id AND te.event_page_id IS NULL), '[]'::json) AS raw_timeline
-       FROM pages WHERE slug=$1 AND source_id=$2`, [page.slug, page.source_id ?? 'default', page.content_hash ?? null]);
+  const row = await source.readMigrationPageColumns(page.slug, page.source_id ?? 'default', page.content_hash ?? null);
   const asDate = (value: Date | string | null | undefined) => value == null ? null : value instanceof Date ? value : new Date(value);
   await target.putPage(page.slug, nullifyUndefinedColumns({
     type: page.type,
@@ -897,10 +861,9 @@ export async function quiesceAutopilot(engine?: BrainEngine): Promise<(() => voi
       // active jobs as writers too. Fail-open — a missing queue table (older
       // schema) must not block the migration.
       try {
-        const rows = await engine.executeRaw(
-          `SELECT count(*)::text AS count FROM minion_jobs WHERE status = 'active' AND lock_until > now()`,
-        ) as Array<{ count?: string }>;
-        const activeJobs = Number(rows?.[0]?.count ?? 0);
+        // Every queue's live-lock active rows: the public queues, then the private dream-inline queues.
+        const activeJobs = (await engine.listQueueWedgeCounts()).reduce((n, q) => n + Number(q.active_healthy), 0)
+          + (await engine.listPrivateQueueHealth()).reduce((n, q) => n + Number(q.active_healthy), 0);
         if (Number.isFinite(activeJobs) && activeJobs > 0) {
           live = [...live, { id: `minion-jobs-active:${activeJobs}` } as (typeof live)[number]];
         }
@@ -966,9 +929,9 @@ function reportLoopRowFailures(tables: Record<string, MigrateSimpleTableResult>,
 
 export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]): Promise<void> {
   const opts = parseArgs(args);
-  const sourceKind = sqlEngineKind(sourceEngine.kind, 'gbrain migrate'); // SQL on both sides: a Rust source refuses before any read.
+  // The source may be any engine: every source-side read below is a typed member. The target is SQL.
   await assertWindowsGraduationPlatform(sourceEngine, opts);
-  const migration = { from: sourceKind, to: opts.targetEngine };
+  const migration = { from: sourceEngine.kind, to: opts.targetEngine };
   await assertUnmanagedCanonicalWriter(sourceEngine, 'engine migration', { migration: { side: 'source', ...migration } });
   await assertLegacyEngineMigration(sourceEngine, { side: 'source', ...migration });
   const config = loadConfig();
@@ -1360,7 +1323,7 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
     // counts. Both sides use the identical predicate.
     let sourceTimelineCount: number | undefined;
     try {
-      sourceTimelineCount = await countCopiedTimeline(sourceEngine);
+      sourceTimelineCount = await sourceEngine.countLiveTimelineEntries();
     } catch { /* older schema: skip the timeline parity check */ }
     await verifyTarget(targetEngine, sourceStats.page_count, sourceTimelineCount);
   } catch (e) {
@@ -1370,30 +1333,8 @@ export async function runMigrateEngine(sourceEngine: BrainEngine, args: string[]
   await targetEngine.disconnect();
 }
 
-/**
- * wave-g (#4485 follow-up): timeline parity counts rows over the COPIED page
- * set — timeline entries whose page is live (`deleted_at IS NULL`). The
- * migration copies listPages() output, which excludes soft-deleted pages, so
- * whole-table counts false-WARNed whenever a soft-deleted page still owned
- * timeline rows on the source. Shared by the source read and verifyTarget so
- * the two sides can never drift; an event row whose event page is soft-deleted
- * is not copied (copyMigrationEventTimeline), so it is not counted either;
- * throws on pre-deleted_at schemas, which the
- * callers' try/catch already fail-opens to "skip the parity check".
- * Exported for the test surface only.
- */
-export const COPIED_TIMELINE_COUNT_SQL =
-  `SELECT count(*)::text AS count
-     FROM timeline_entries te
-     JOIN pages p ON p.id = te.page_id
-     LEFT JOIN pages ep ON ep.id = te.event_page_id
-    WHERE p.deleted_at IS NULL AND (te.event_page_id IS NULL OR ep.deleted_at IS NULL)`;
-
-async function countCopiedTimeline(engine: BrainEngine): Promise<number | undefined> {
-  const rows = await engine.executeRaw<{ count: string }>(COPIED_TIMELINE_COUNT_SQL);
-  const count = Number(rows[0]?.count ?? NaN);
-  return Number.isFinite(count) ? count : undefined;
-}
+/** The live-page timeline count both verify sides run (engine-sql/engine-migration.ts); exported for the test surface. */
+export { COPIED_TIMELINE_COUNT_SQL } from '../core/engine-sql/engine-migration.ts';
 
 /**
  * Lightweight doctor-style verify run against the migrated target.
@@ -1414,7 +1355,7 @@ async function verifyTarget(engine: BrainEngine, expectedPages: number, expected
   // the copied (live) page set on BOTH sides — see COPIED_TIMELINE_COUNT_SQL.
   if (expectedTimelineEntries !== undefined) {
     try {
-      const targetTimeline = (await countCopiedTimeline(engine)) ?? NaN;
+      const targetTimeline = await engine.countLiveTimelineEntries();
       if (targetTimeline === expectedTimelineEntries) {
         console.log(`  ok  timeline entries: ${targetTimeline} (matches source)`);
       } else {

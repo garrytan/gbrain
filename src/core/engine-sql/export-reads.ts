@@ -7,6 +7,8 @@
 import type { BrainEngine } from '../engine.ts';
 import type { Page } from '../types.ts';
 import { rowToPage } from '../utils.ts';
+import { FACT_SPACE_CLASS } from '../facts/withdrawal-schema.ts';
+import { liveTilingSql, untiledSql } from '../page-body/schema.ts';
 import { pageHasMarkedTakeSql, rederiveHiddenSql } from '../eligibility/sql.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
 
@@ -57,10 +59,28 @@ export interface ExportWithdrawalRow { visibility: string; fact_hash: string; wi
 
 /** The source's withdrawals and purge tombstones, by visibility, fact hash and subject. */
 export async function listExportWithdrawals(tx: Raw, sourceId: string): Promise<ExportWithdrawalRow[]> {
-  return tx.executeRaw<ExportWithdrawalRow>(`SELECT visibility,fact_hash,withdrawn_at,subject,false AS purged
+  // A UNION's ORDER BY takes only output column names, so the byte order sorts the wrapped union.
+  return tx.executeRaw<ExportWithdrawalRow>(`SELECT * FROM (SELECT visibility,fact_hash,withdrawn_at,subject,false AS purged
     FROM fact_withdrawals WHERE source_id=$1
-    UNION ALL SELECT visibility,fact_hash,purged_at,subject,true FROM fact_purges WHERE source_id=$1
-    ORDER BY visibility,fact_hash,subject`, [sourceId]);
+    UNION ALL SELECT visibility,fact_hash,purged_at,subject,true FROM fact_purges WHERE source_id=$1) w
+    ORDER BY visibility COLLATE "C",fact_hash COLLATE "C",subject COLLATE "C"`, [sourceId]);
+}
+
+/** One fact purge tombstone of a source, as `fact_purges` stores it (the request id as text). */
+export interface FactPurgeTombstone { subject: string; visibility: string; fact_hash: string; request_id: string | null; actor: string | null; reason: string | null }
+/** One take purge tombstone of a source, as `take_purges` stores it (the request id as text). */
+export interface TakePurgeTombstone { subject: string; claim_hash: string; request_id: string | null }
+
+/**
+ * The source's fact purge tombstones by visibility, subject and fact hash, and its take purge tombstones by subject and
+ * claim hash, each in byte order: what a purge stored, with the request, actor and reason it recorded.
+ */
+export async function listPurgeTombstones(tx: Raw, sourceId: string): Promise<{ facts: FactPurgeTombstone[]; takes: TakePurgeTombstone[] }> {
+  const facts = await tx.executeRaw<FactPurgeTombstone>(`SELECT subject, visibility, fact_hash, request_id::text AS request_id, actor, reason FROM fact_purges
+    WHERE source_id = $1 ORDER BY visibility COLLATE "C", subject COLLATE "C", fact_hash COLLATE "C"`, [sourceId]);
+  const takes = await tx.executeRaw<TakePurgeTombstone>(`SELECT subject, claim_hash, request_id::text AS request_id FROM take_purges
+    WHERE source_id = $1 ORDER BY subject COLLATE "C", claim_hash COLLATE "C"`, [sourceId]);
+  return { facts, takes };
 }
 
 /** A page the export writes, with its tags in tag order. */
@@ -74,7 +94,7 @@ export async function readExportPageRows(tx: Raw, ids: readonly string[]): Promi
   const { text, params } = renderFragment(sqlFragment`WITH export_page AS MATERIALIZED (
     SELECT * FROM pages WHERE id = ANY(${ids}::bigint[])
   ) SELECT p.*,
-    COALESCE((SELECT jsonb_agg(t.tag ORDER BY t.tag) FROM tags t WHERE t.page_id=p.id), '[]'::jsonb) AS export_tags
+    COALESCE((SELECT jsonb_agg(t.tag ORDER BY t.tag COLLATE "C") FROM tags t WHERE t.page_id=p.id), '[]'::jsonb) AS export_tags
     FROM export_page p WHERE p.deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'p'))}`);
   const rows = await tx.executeRaw<Record<string, unknown>>(text, params);
   const weighedIds = rows
@@ -96,17 +116,17 @@ export async function readExportPageRows(tx: Raw, ids: readonly string[]): Promi
 export interface NormalizedFenceLines { i: number; body: string | null; timeline: string | null }
 
 /**
- * Each body and timeline lower-cased with every run of `[[:space:]]` made one space, line by line (overlayCanonicalBodies'
- * rule), so a withdrawal overlay can match fact rows the way Postgres compares them.
+ * Each body and timeline lower-cased with every run of FACT_SPACE_CLASS made one space, line by line (overlayCanonicalBodies'
+ * rule), so a withdrawal overlay can match fact rows the way gbrain_fact_fingerprint folds them on every engine.
  */
 export async function normalizeFenceLines(tx: Raw, bodies: readonly string[], timelines: readonly string[]): Promise<NormalizedFenceLines[]> {
   return tx.executeRaw<NormalizedFenceLines>(`SELECT t.i::int AS i,
-    (SELECT string_agg(regexp_replace(lower(line),'[[:space:]]+',' ','g'),chr(10) ORDER BY ord)
+    (SELECT string_agg(regexp_replace(lower(line),$3::text,' ','g'),chr(10) ORDER BY ord)
       FROM unnest(string_to_array(t.body,chr(10))) WITH ORDINALITY AS lines(line,ord)) AS body,
-    (SELECT string_agg(regexp_replace(lower(line),'[[:space:]]+',' ','g'),chr(10) ORDER BY ord)
+    (SELECT string_agg(regexp_replace(lower(line),$3::text,' ','g'),chr(10) ORDER BY ord)
       FROM unnest(string_to_array(t.timeline,chr(10))) WITH ORDINALITY AS lines(line,ord)) AS timeline
     FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS t(body, timeline, i)`,
-  [bodies, timelines]);
+  [bodies, timelines, `${FACT_SPACE_CLASS}+`]);
 }
 
 /** A segmented page's head row. Bigint columns come back as numbers on PGLite and strings on Postgres. */
@@ -182,25 +202,35 @@ export interface BodyManifestOutline {
 
 /** The published rows of generation `generation` of page `pageId` among `occurrenceIds`: their facts slots and stored outline, in no set order. */
 export async function readBodyManifestOutline(tx: Raw, pageId: number, occurrenceIds: readonly number[], generation: number): Promise<BodyManifestOutline[]> {
-  return tx.executeRaw<BodyManifestOutline>(`SELECT occurrence_id, facts_slots, outline FROM page_body_manifest
-    WHERE page_id=$1 AND occurrence_id=ANY($2::bigint[]) AND staging_id IS NULL AND gen_from<=$3 AND (gen_to IS NULL OR gen_to>$3)`,
+  return tx.executeRaw<BodyManifestOutline>(`SELECT occurrence_id, facts_slots, outline
+      FROM page_body_manifest WHERE page_id=$1 AND occurrence_id=ANY($2::bigint[]) AND staging_id IS NULL AND gen_from<=$3 AND (gen_to IS NULL OR gen_to>$3)`,
   [pageId, [...occurrenceIds], generation]);
 }
 
 /** The seqs of generation `generation`'s published rows of page `pageId` that end at a forced cut, in seq order. */
 export async function listForcedCutSeqs(tx: Raw, pageId: number, generation: number): Promise<number[]> {
   return (await tx.executeRaw<{ seq: number }>(`SELECT seq FROM page_body_manifest WHERE page_id=$1 AND staging_id IS NULL
-      AND gen_from<=$2 AND (gen_to IS NULL OR gen_to>$2) AND cut_kind='forced'`, [pageId, generation])).map(row => Number(row.seq)).sort((x, y) => x - y);
+      AND gen_from<=$2 AND (gen_to IS NULL OR gen_to>$2) AND cut_kind='forced' ORDER BY seq`, [pageId, generation])).map(row => Number(row.seq));
+}
+
+/** The seq of generation `generation`'s published row of page `pageId` holding stored byte `byteOffset` (the last row starting at or before it), or null. */
+export async function readManifestSeqAt(tx: Raw, pageId: number, generation: number, byteOffset: number): Promise<number | null> {
+  const [row] = await tx.executeRaw<{ seq: number }>(`SELECT seq FROM page_body_manifest WHERE page_id=$1 AND staging_id IS NULL AND gen_from<=$2
+      AND (gen_to IS NULL OR gen_to>$2) AND byte_start<=$3 ORDER BY byte_start DESC, seq DESC LIMIT 1`, [pageId, generation, byteOffset]);
+  return row ? Number(row.seq) : null;
 }
 
 /** body_bytes of the newest segmented version of page `pageId` that references generation `generation` and records a size, or null. */
 export async function readSegmentedVersionBodyBytes(tx: Raw, pageId: number, generation: number): Promise<number | null> {
   const [row] = await tx.executeRaw<{ body_bytes: number | string }>(`SELECT body_bytes FROM page_versions
-    WHERE page_id=$1 AND body_generation=$2 AND body_storage='segmented' AND body_bytes IS NOT NULL ORDER BY id DESC LIMIT 1`, [pageId, generation]);
+      WHERE page_id=$1 AND body_generation=$2 AND body_storage='segmented' AND body_bytes IS NOT NULL ORDER BY id DESC LIMIT 1`, [pageId, generation]);
   return row ? Number(row.body_bytes) : null;
 }
 
+
+
+
 /** The sources with an access policy (folder rules or pending coverage), in id order: the rulebooks an export of every source carries. */
 export async function listAccessPolicySourceIds(tx: Raw): Promise<string[]> {
-  return (await tx.executeRaw<{ source_id: string }>('SELECT source_id FROM access_policy_state ORDER BY source_id')).map(r => r.source_id);
+  return (await tx.executeRaw<{ source_id: string }>('SELECT source_id FROM access_policy_state ORDER BY source_id COLLATE "C"')).map(r => r.source_id);
 }
