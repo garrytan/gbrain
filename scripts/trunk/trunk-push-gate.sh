@@ -31,10 +31,11 @@
 #                  names must exist and be run by this script or by the pool run; every receipt name needs its
 #                  require-executed-tests.ts run.
 #                  Run: scripts/build-pglite-snapshot.ts (a failure is a warning, as in the workflow), then the pool step of the job
-#                  builds its lane list (a stand-in xargs, so no lane runs there) and this script runs each lane command itself, one
-#                  bun process per lane under the bun lock, with the workflow's own env and flags (run-with-receipt.sh wrappers, a
-#                  receipt dir, snapshot and no-snapshot lanes, GBRAIN_TEST_REQUIRE_RUST_ADDON=1, no database). It stops at the first
-#                  red lane and prints one `lane <id> <name> rc=<rc> <secs>s` line per lane. An addon-required lane with no receipt
+#                  builds its lane list (a stand-in xargs, so no lane runs there) and this script runs the lane commands itself, one
+#                  bun process per lane, 4 at a time (GATE_ADDON_JOB_JOBS) under one hold of the bun lock, then the lanes named in
+#                  ADDON_JOB_SERIAL_LANES one at a time, with the workflow's own env and flags (run-with-receipt.sh wrappers, a
+#                  receipt dir, snapshot and no-snapshot lanes, GBRAIN_TEST_REQUIRE_RUST_ADDON=1, no database). Every lane runs; it
+#                  prints one `lane <id> <name> rc=<rc> <secs>s` line per lane and is red if any lane is. An addon-required lane with no receipt
 #                  wrapper and no Rust arm (token and member parity, MCP receipts, raw read refusal, addon install) also fails when
 #                  it skips a test or runs none. Last, scripts/require-executed-tests.ts for each receipt name the lanes write
 #                  (rust-store, rust-private-reads, rust-cli).
@@ -255,6 +256,8 @@ ADDON_SERIAL_FILES_TEXT="${ADDON_SERIAL_FILES[*]}"
 # other root files, so a narrower key could reuse a pass for a tree it never ran. A tree with tracked edits gets no key, so it
 # neither reuses nor records. GATE_ADDON_JOB_REUSE=0 forces a full run.
 ADDON_JOB_PASS_DIR=${GATE_ADDON_JOB_PASS_DIR:-/var/tmp/trunk/pushgate-logs/addon-job-pass}
+# Lanes (by pool lane name, space-separated) that fail only beside other lanes and so run alone, after the parallel ones.
+ADDON_JOB_SERIAL_LANES=""
 ADDON_JOB_KEY_SKIP='^(changelog[.]d|behavior-changes[.]d|deprecations[.]d|llms[.]txt|llms-full[.]txt)$'
 addon_job_key() {   # print the reuse key of the tree in $WT, or fail (tracked edits, no git, a missing gate file or tool)
   local tree gate tools
@@ -305,26 +308,48 @@ s_addon_job() {
   else echo "warning: the PGLite schema snapshot did not build; the lanes run with a cold PGLite init"; cat "$G/addon-snapshot.out"; fi
   # Every lane of the addon job's pool step, part 1/1 (Linux runs them all): the step builds the list, this runs each command.
   bun "$CENSUS" lanes --root "$WT" --out "$run" || return 1
+  # The lanes run ADDON_JOB_JOBS at a time (default 4; the CI pool runs as many as the runner has cpus), all under one hold
+  # of the bun lock. A lane named in ADDON_JOB_SERIAL_LANES runs alone, after the others: a lane that fails only beside
+  # other lanes goes there (Ember ruling of Dec 4, 9:19 PM PST). Every lane runs; then each is checked in list order.
+  local jobs=${GATE_ADDON_JOB_JOBS:-4} wall0
+  : > "$pool/par.txt"; : > "$pool/ser.txt"
+  while read -r id; do
+    if printf ' %s ' "$ADDON_JOB_SERIAL_LANES" | grep -qF " $(cat "$pool/$id.name") "; then echo "$id" >> "$pool/ser.txt"; else echo "$id" >> "$pool/par.txt"; fi
+  done < "$pool/order.txt"
+  cat > "$pool/gate-lane.sh" <<'LANE'
+id=$1; pool=$2; tmo=$3; t0=$(date +%s)
+# The addon job has no database: its pool step env is GBRAIN_TEST_REQUIRE_RUST_ADDON=1 and nothing else the tests read.
+timeout --kill-after=30 "$tmo" env -u DATABASE_URL -u GBRAIN_DATABASE_URL -u GBRAIN_TEST_ALLOW_DATABASE_URL GBRAIN_TEST_REQUIRE_RUST_ADDON=1 \
+  bash "$pool/$id.cmd" > "$pool/$id.log" 2>&1
+echo "$? $(( $(date +%s) - t0 ))" > "$pool/$id.rc"
+echo "finished lane $id $(cat "$pool/$id.name"): exit $(cut -d' ' -f1 "$pool/$id.rc"), $(cut -d' ' -f2 "$pool/$id.rc")s"
+exit 0
+LANE
+  echo "addon job pool: $(wc -l < "$pool/par.txt") lanes $jobs at once, then $(wc -l < "$pool/ser.txt") serial lanes (${ADDON_JOB_SERIAL_LANES:-none})"
+  wall0=$(date +%s)
+  ( flock 8; echo "[lock waited $(( $(date +%s) - wall0 ))s]"
+    xargs -P "$jobs" -I '{}' bash "$pool/gate-lane.sh" '{}' "$pool" "$STEP_TIMEOUT" < "$pool/par.txt"
+    xargs -P 1 -I '{}' bash "$pool/gate-lane.sh" '{}' "$pool" "$STEP_TIMEOUT" < "$pool/ser.txt" ) 8> "$LOCK"
+  echo "addon job pool wall time: $(( $(date +%s) - wall0 ))s"
+  local red=0
   while read -r id; do
     n=$((n + 1)); name=$(cat "$pool/$id.name"); cmd="$pool/$id.cmd"; out="$pool/$id.log"
     echo "== lane $id $name: $(cat "$cmd")"
-    t0=$(date +%s)
-    # The addon job has no database: its pool step env is GBRAIN_TEST_REQUIRE_RUST_ADDON=1 and nothing else the tests read.
-    F env -u DATABASE_URL -u GBRAIN_DATABASE_URL -u GBRAIN_TEST_ALLOW_DATABASE_URL GBRAIN_TEST_REQUIRE_RUST_ADDON=1 bash "$cmd" > "$out" 2>&1; rc=$?
-    cat "$out"
+    if [ -f "$pool/$id.rc" ]; then read -r rc secs < "$pool/$id.rc"; else rc=1; secs=0; echo "ERROR: lane $name left no exit status"; fi
+    cat "$out" 2>/dev/null
     xml=$(sed -n 's/.*--reporter-outfile=\([^ ]*\).*/\1/p' "$cmd" | head -1)
     lane_counts "${xml//\\/}" || rc=1
-    secs=$(( $(date +%s) - t0 ))
     echo "lane $id $name rc=$rc ${secs}s"
-    [ "$rc" -eq 0 ] || { echo "PARITY_FAIL addon job lane $name (exit $rc)"; return 1; }
+    if [ "$rc" -ne 0 ]; then echo "PARITY_FAIL addon job lane $name (exit $rc)"; red=1; continue; fi
     # An addon-required lane that is no receipt lane and no Rust-arm lane (token and member parity, MCP receipts, raw read refusal,
     # addon install) must not skip a test: with the addon required, nothing may skip, as in the addon-serial step.
     case "$(cat "$cmd")" in
       *run-with-receipt.sh*|*GBRAIN_TEST_RUST_ARM=1*|*--reporter=junit*) ;;
       *GBRAIN_TEST_RUST_ADDON_REQUIRED=1*)
-        if grep -Eq '^ *[1-9][0-9]* skip$' "$out" || ! grep -Eq '^ *[1-9][0-9]* pass$' "$out"; then echo "PARITY_FAIL addon job lane $name skipped or ran no test with the addon required"; return 1; fi ;;
+        if grep -Eq '^ *[1-9][0-9]* skip$' "$out" || ! grep -Eq '^ *[1-9][0-9]* pass$' "$out"; then echo "PARITY_FAIL addon job lane $name skipped or ran no test with the addon required"; red=1; fi ;;
     esac
   done < "$pool/order.txt"
+  [ "$red" -eq 0 ] || return 1
   echo "addon job pool: $n lanes ran, snapshot $snapshot"
   # The addon job's no-test-ran checks, one for each receipt name its lanes write (the census check requires a check for each).
   while read -r id; do
