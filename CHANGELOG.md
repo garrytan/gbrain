@@ -2,6 +2,105 @@
 
 This records what each gbrain-evals release changed and what its measurements meant at the time. Versions follow `VERSION` and `package.json`. Historical scores keep their original dates; later corrections do not turn them into measurements of today's code.
 
+## [0.10.291] - 2026-12-05
+
+### Added
+- Publish counted BEAM-10M 40-turn `GbrainAgentSystem` results on gbrain `v0.60.793.0` (`e463caf11`) across `claude-opus-5-5`, `particle-1`, `gpt-6.2-sol`, and `gemini-4-neon` ([report](docs/benchmarks/2026-12-01-beam10m-agent.md)): `claude-opus-5-5` proves non-inferior to `baseline-file-agent` (`68.14%` vs `66.78%`, `+1.35` pp, exact `df = 9` Student-`t` 95% CI `-3.27` to `+5.98` pp, clearing the `-5.0` pp margin) at `2.81x` lower query cost per correct answer (`$0.4260` vs `$1.1958`) with `0` context overflows vs `6`, moving BEAM-10M out of `README.md`'s "where gbrain loses" caveat while keeping `v0.60.748.0` single-shot `query {}` labelled separately and reporting `event_ordering` (`-12.86` pp) and `summarization` (`-14.60` pp) deficits plainly.
+
+- Publish the counted bitter-lesson memory results on gbrain `v0.60.799.0` (`d54f60558`) across `claude-opus-5-5`, `particle-1`, `gpt-6.2-sol` and `gemini-4-neon` ([report](docs/benchmarks/2026-12-02-bitter-lesson-memory.md)): raw-log keyword search is a strong default, a compact entity-and-claim index on top wins on renamed entities (+12.0 points, Holm `p < 0.001`) and changed facts (75.5% against 53.6% for hybrid search alone), vector search adds nothing on paraphrases, and gbrain with fact extraction on trails plain hybrid search by 6.2 points.
+- Add the preregistered C4 `L1-self` cells on `blm-w07..12`, with an OpenAI Responses extractor so OpenAI readers can write their own index.
+
+### Fixed
+- Skip empty and whitespace-only candidate lines in `extractEventOrderingPairsFromCache` (`eval/runner/bn10/agent-judge-check.ts`) while preserving cache-replay alignment, add `checkIdentity` resume binding on `cross-grade`, pre-draw judge failure/truncation gating, and `--require-arms` enforcement.
+- Harden BEAM-10M agent runners and snapshot reuse by restricting `agent-rejudge.ts --keyless-upstream` to loopback `http:` URLs before loading sealed S1 inputs, require non-keyless producer `receipt.json` provenance and zero dropped/errored judgments for `complete: true`, count only forwarded `ingest:` calls in `agent-pilot.ts`, enforce unique question IDs and cluster floor in `evaluateBn10AgentPrimaryDecision`, serialize `checksums.json` updates with per-conversation `checksums.d/` pins and prior-snapshot resume checks in `cell.ts`, and hash cloned PGLite snapshots after copy in `GbrainAgentSystem.loadVerifiedBrainSnapshot`.
+
+- Record a provider content-filter stop (Gemini `PROHIBITED_CONTENT`) as a counted `safety_stop` instead of a transient `reader_error`, on new rows and on saved rows read at resume.
+
+### Added bitter-lesson-memory preregistration and verified benchmark harness
+
+- Adds the preregistration ([docs/benchmarks/2026-12-02-bitter-lesson-memory-preregistration.md](docs/benchmarks/2026-12-02-bitter-lesson-memory-preregistration.md))
+  and registry entry ([docs/benchmarks/preregistrations.d/bitter-lesson-memory.json](docs/benchmarks/preregistrations.d/bitter-lesson-memory.json))
+  for the `bitter-lesson-memory` category testing Arjun Kumar's
+  [The Bitter Lesson for Agent Memory](https://hatchery.build/blog/the-bitter-lesson-for-agent-memory)
+  (Hatchery, 2026-12-02; repo `github.com/hatchery-build/memory`) across 24 sealed 300-session worlds,
+  eight memory strata (S1-S8), Track A raw-vs-compiled ablations, and Track B shipped `gbrain v0.60.797.0`.
+- Adds the keyless generator, deterministic scorer, corpus audit, power simulator, and live paid
+  MeteringProxy runner (`eval/generators/bitter-lesson-memory-gen.ts`, `eval/runner/blm/*`, and
+  `test/eval/bitter-lesson-memory.test.ts`), including real Voyage `voyage-4` / `rerank-3-lite`
+  retrieval, checkpointed two-pass `claude-opus-5-5` L1 compilation, real `gbrain` PGLite F6 ingestion
+  with `valid_from`/`valid_until` coverage receipts, and two-stage `S7` stale-vs-fresh PGLite clones.
+- Extends `eval/runner/cat40/loop.ts`, `eval/runner/systems/file-agent.ts`, and
+  `eval/runner/systems/gbrain-agent.ts` with opt-in shared-prefix `prompt_cache_key`, symmetric
+  `tool_choice: 'auto'` wrap-up turns, normalized delivery traces, and `BLM_F6_POSTURE` while keeping
+  existing callers unchanged, and registers `bitter-lesson-memory-ci` in `eval/registry.ts` and
+  `eval/runner/brainbench-shard-weights.json`.
+
+### Run CI on free ubuntu-latest and default Ubicloud eval VMs to standard-4
+
+- Moves all 11 jobs in `.github/workflows/ci.yml` from paid Ubicloud runners to GitHub-hosted `ubuntu-latest` (keeping `cancel-in-progress: true`, six sharded test jobs, and all 19 checks intact), tunes the `tests` matrix to `TEST_SHARDS=2` (two shards of 12 per 4-vCPU runner, `timeout-minutes: 20`) to avoid CPU contention on timing-sensitive tests, and updates `test/eval/ci-workflow.test.ts`.
+- Defaults `scripts/ubicloud/ubi-runner.sh` to `standard-4` VMs and a 4-hour owner-age sweep (`UBI_GC_HOURS=4`, with 24-hour unkept TTL guidance), preserving repository-specific `push`/`detach`/`follow`/`stop`/`ttl` commands and vCPU quota lines, and adds tests in `test/eval/ubi-runner-quota.test.ts`.
+- Defaults API-bound eval harnesses (`eval/runner/scoreboard-cli.ts`, `eval/runner/shootout-cell.ts`, `eval/runner/entity-h2h/ubicloud/run.sh`, and `eval/harness-provider/mpw*-vm.sh`) to `standard-4` when no VM size is set, and sets `UBI_GC_HOURS=0` on multi-hour runners (`shootout-cell.ts`, `bg1/dev-loop.ts`, and the documented nightly launch command in `docs/nightly.md`, `scripts/nightly-export.sh`, and `scripts/nightly-vm.sh`) so explicit per-VM `-t<hours>` TTLs govern live waves.
+
+### Vorflux webhook workflow switched to `pull_request`
+
+- Switches `.github/workflows/vorflux-hook.yml` from `pull_request_target` (`types: [closed]`) to `pull_request` (`types: [closed]`) with a same-repository guard (`github.event.pull_request.head.repo.full_name == github.repository`), avoiding GitHub's December 2, 2026 default `pull_request_target` workflow block on public repositories.
+- Removes the unused `zizmor: ignore[dangerous-triggers]` comment on that trigger and updates `test/eval/vorflux-hook-workflow.test.ts` to verify same-repo `pull_request` closed events and confirm fork pull request closures do not start the workflow.
+- Pull request merge and close notices now ring only for branches in this repository (matching `pull_request_review` and `pull_request_review_comment`); fork pull requests and conflicted closures fall back to Vorflux's hourly check.
+
+### Tests run against gbrain v0.60.797.0
+
+- `package.json` and `bun.lock` move the `gbrain` dependency from v0.60.794.0 (`54bee78af`) to v0.60.797.0
+  (`beb6174a1`), gbrain's newest release on 2026-12-02, 3 releases and 19 commits later.
+  [docs/gbrain-under-test.md](docs/gbrain-under-test.md#the-pin) names the new pin. No result was rerun.
+- Adds keyless offline verification tests (`test/eval/gbrain-v060797-verification.test.ts`) proving automatic slot
+  tagging across all 12 single-valued and scoped dimensions (`lead:<scope>`, `vendor:<scope>`, and headquarters to
+  `location`) on non-person entities and unbacked name keys, `NAME_KEY_PAGE_DIRS` TypeScript-to-Rust parity, and
+  derived validity windows in `readSlotHistory`, `query`, and `recall` on BG1-C S8 dev worlds, and updates
+  `test/eval/gbrain-v060794-verification.test.ts` for the widened 12-dimension `SLOT_DIMENSIONS` set.
+
+### Tests run against gbrain v0.60.799.0
+
+- `package.json` and `bun.lock` move the `gbrain` dependency from v0.60.797.0 (`beb6174a1`) to v0.60.799.0
+  (`d54f60558`), gbrain's newest release on 2026-12-03, 2 releases and 16 commits later.
+  [docs/gbrain-under-test.md](docs/gbrain-under-test.md#the-pin) names the new pin. No result was rerun.
+- Adds keyless offline verification tests (`test/eval/gbrain-v060799-verification.test.ts`) covering the four
+  `#10944` temporal-history and slot-tagging fixes on BG1-C dev worlds, including verb-phrased leadership and
+  supplier cues in `slot-history.ts` (`160/160` dev20 and `208/208` all-dev S8 coverage), entity-prefix topic-stem
+  stripping on `Project` and `company` entities, broadened role-transition and correction `CHANGE_CUE` matching in
+  `slots.ts` (`370/370` dev20 `change` and `60/60` `late` lines), and `unbacked` entity index remapping after
+  withdrawal filtering in `conversation-window-extract.ts`.
+
+### Tests run against gbrain v0.60.801.0
+
+- `package.json` and `bun.lock` move the `gbrain` dependency from v0.60.799.0 (`d54f60558`) to v0.60.801.0
+  (`543c719a1`), gbrain's newest release on 2026-12-04, 2 releases and 23 commits later.
+  [docs/gbrain-under-test.md](docs/gbrain-under-test.md#the-pin) names the new pin. No result was rerun.
+- Adds keyless offline verification tests (`test/eval/gbrain-v060801-verification.test.ts`) covering the `#10976`
+  temporal-history and self-correction fixes across all BG1-C dev worlds: `120/120` dev20 (`156/156` all-dev)
+  `CHANGE_CUE` self-correction recall with `0` static false positives, `300/300` dev20 (`392/392` all-dev)
+  single-valued `S6+S7` `DIMENSION_CUES` routing, `0/160` dev20 (`0/208` all-dev) `s5_withdrawn` venue leaks,
+  `13/13` dev20 `in charge of operations` paraphrase queries narrowed to `lead:ops` with `0` scope leaks across
+  `160/160` dev20 unslotted `S8` queries, and structurally gated unslotted fact cues (transitively updating
+  `@ai-sdk/openai` `3.0.105` to `3.0.147` in `bun.lock`).
+- Opts eval harnesses into the MCP metadata each requires under gbrain `v0.60.801.0`'s lean remote MCP payload
+  default (`#10989`): `live-recall`, `scale-latency/probe.ts`, and `person-isolation-fuzz.ts` pass `includeMeta: true`
+  (and HTTP `_meta.include_meta: true`) for `_meta.access`, retrieval `metaHook`, and `_meta.brain_hot_memory`, while
+  `gbrain_provider.py` sends `_meta: { include_meta: true, hot_memory: "off" }` for `_meta.retrieval.delivery` with hot
+  memory disabled.
+
+### Tests run against gbrain v0.60.805.0
+
+- `package.json` and `bun.lock` move the `gbrain` dependency from v0.60.801.0 (`543c719a1`) to v0.60.805.0
+  (`4caeb7a3a`), gbrain's newest release on 2026-12-05, 4 releases and 23 commits later.
+  [docs/gbrain-under-test.md](docs/gbrain-under-test.md#the-pin) names the new pin. No result was rerun.
+- Adds keyless offline verification tests (`test/eval/gbrain-v060805-verification.test.ts`) covering the `#11048`
+  slot-history fixes across all 20 BG1-C dev worlds (`160/160` slotted and unslotted `s6_as_of` including all `7/7`
+  `project-NN.lead|exact` queries across unbacked and page-backed project entities, unslotted `work* as` role cues
+  with idiomatic and generic `work` stem guards, `160/160` `s7_as_known` including all `11/11` `deal-01.price`
+  renewal-price paraphrases and `9/9` exact queries, `160/160` `s8_history`, `0/800` `S1-S5` live leaks, and
+  `72/72` unslotted across the 3 long dev worlds) and `#11047` (`supersede_penalty_survives_rerank` end-to-end on
+  keyless PGLite hybrid search and negative-score-safe `applyRankPriors`).
+
 ## [0.10.290] - 2026-12-02
 
 ### Preregister 18-Papers B1 paragraph citations, full-mode refresh, and starter-surface entity views eval
