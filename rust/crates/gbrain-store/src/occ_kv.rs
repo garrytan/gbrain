@@ -1692,7 +1692,13 @@ impl KvWrite for OccTxn {
 
     fn allocate(&mut self, key: &[u8], count: u64) -> Result<u64> {
         reject_reserved(key)?;
-        let first = {
+        // A raise this transaction already staged is a floor for its own next id: the shared
+        // allocator does not see staged writes, so the start is the larger of the two.
+        let floor = match self.writes.get(key) {
+            Some(Op::Max(m)) => *m,
+            _ => 0,
+        };
+        let (first, end) = {
             let mut sequences = self
                 .shared
                 .sequences
@@ -1717,9 +1723,13 @@ impl KvWrite for OccTxn {
                     }
                 }
             };
-            let next = sequence.next;
+            let next = sequence.next.max(floor);
+            // A sequence at the largest id refuses, as Postgres's nextval does, instead of wrapping.
             let end = next.checked_add(count).ok_or_else(|| {
-                StoreError::new(STORE_CORRUPT, "an id sequence ran past the largest id")
+                StoreError::new(
+                    crate::error::INVALID_STATE,
+                    "an id sequence reached its largest value",
+                )
             })?;
             // Multi-user mode: reserve the range on disk before any id in it is handed out, so a
             // reopen after a crash starts above it. The pipeline never waits on this lock while it
@@ -1735,9 +1745,8 @@ impl KvWrite for OccTxn {
             }
             sequence.next = end;
             sequences.insert(key.to_vec(), sequence);
-            next
+            (next, end)
         };
-        let end = first + count;
         if count > 0 {
             self.taken.push(IdRange {
                 key: key.to_vec(),
