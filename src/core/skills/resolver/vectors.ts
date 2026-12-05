@@ -12,8 +12,8 @@
  * boundary, then one unit-length float32 row per id, in ids order.
  *
  * Only catalogs whose turns may use vectors get them: a catalog built for
- * Claude Code or Codex, or with no harness (a catalog built by hand), in
- * user scope. The OpenClaw plugin, the Pi extension, Hermes, qm and Cursor
+ * Claude Code, Codex or Hermes, or with no harness (a catalog built by hand),
+ * in user scope. The OpenClaw plugin, the Pi extension, qm and Cursor
  * catalogs never do, and neither does a project catalog (a cloned
  * repository's skills stay on this machine).
  */
@@ -24,7 +24,7 @@ import type { SkillRecord } from './sources.ts';
 /** src/core/search/hybrid.ts RRF_K. */
 export const RRF_K = 60;
 /** Harnesses whose catalogs get vectors (plus a catalog built with no harness). */
-export const VECTOR_HARNESSES: readonly string[] = ['claude-code', 'codex'];
+export const VECTOR_HARNESSES: readonly string[] = ['claude-code', 'codex', 'hermes'];
 /** The skill text a vector is made from: name, description, when to use, triggers and the start of the body, capped (chosen over the same text without the body on the gskills bench's dev rows). A new recipe gets a new id, so old files stop matching. */
 export const VECTOR_TEXT_ID = 'v1';
 export const VECTOR_TEXT_CHARS = 6000;

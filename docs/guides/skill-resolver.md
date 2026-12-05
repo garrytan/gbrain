@@ -761,10 +761,10 @@ turn embeds the message with the same model and compares the two.
 
 - **When it is on.** Wherever the brain has an embedding model
   (`embedding_model` in `~/.gbrain/config.json`, the one `gbrain init` set
-  for your pages) with its key, for catalogs built for Claude Code or Codex
-  (or with no `--harness`) in user scope. There is no separate setting.
-  OpenClaw, Pi, Hermes and project catalogs keep word matching only. A brain
-  with `embedding_disabled`, or with no embedding model, builds no vectors.
+  for your pages) with its key, for catalogs built for Claude Code, Codex,
+  or Hermes (or with no `--harness`) in user scope. There is no separate setting.
+  OpenClaw, Pi, and project catalogs keep word matching only. A brain with
+  `embedding_disabled`, or with no embedding model, builds no vectors.
 - **What is sent, and to whom.** Each build sends every skill's name,
   description, when-to-use text, triggers and the start of its body (up to
   6,000 characters a skill) to the embedding provider once. Each turn sends
@@ -773,8 +773,8 @@ turn embeds the message with the same model and compares the two.
   (`VOYAGE_API_KEY`, `OPENAI_API_KEY`, `GOOGLE_GENERATIVE_AI_API_KEY` or
   `GEMINI_API_KEY`, or the matching key in `config.json`);
   `OPENAI_BASE_URL` and `GOOGLE_GENERATIVE_AI_BASE_URL` point it at a proxy.
-  `gbrain setup claude-code --skill-loading resolve` (and `codex`) says so
-  when vectors are on.
+  `gbrain setup hermes --skill-loading resolve` (also `claude-code` and
+  `codex`) says so when vectors are on.
 - **How it ranks.** The skills whose cosine with the message reaches the
   model's floor (below) join the word ranking, and the two lists are fused by
   rank (reciprocal rank fusion, k = 60, the same fusion the brain's own search
