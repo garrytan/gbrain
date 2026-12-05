@@ -370,5 +370,43 @@ for (const backend of testBackends()) {
           JSON.stringify({ detector_version: 0, until: { pages: 1e12, facts: 1e12, takes: 1e12, timeline_entries: 1e12 } })]);
       }
     }, 120_000);
+
+    test('backfill propagates unknown->external_untrusted lowerings through derivation_inputs and relower preserves recorded-unknown parent taint for children', async () => {
+      await repolessSource('prop-unclaimed');
+      await repolessSource('relower-parent-unknown');
+
+      // 1. Ordinary backfill lowers a legacy concept from unknown to external_untrusted via frontmatter cap;
+      // a page derived from that concept via derivation_inputs must follow down to external_untrusted (and raises must not propagate).
+      const extConcept = await page('prop-unclaimed', 'concepts/ext-input', 'concept',
+        { type: 'concept', synthesized_by: 'synthesize_concepts-v0.41', trust_tier: 'external_untrusted' });
+      const derivedFromExt = await page('prop-unclaimed', 'notes/derived-from-ext', 'note', {});
+      await stamp('pages', derivedFromExt, 'agent_written', 'derive:synthesis');
+      await engine.executeRaw(
+        `INSERT INTO derivation_inputs(derived_table, derived_id, input_table, input_id, source_id) VALUES('pages', $1::text, 'pages', $2::text, 'prop-unclaimed')`,
+        [derivedFromExt, extConcept]);
+
+      await runTrustBackfill(engine, { sources: ['prop-unclaimed'] });
+      expect((await tier('pages', extConcept)).t).toBe('external_untrusted');
+      expect((await tier('pages', derivedFromExt)).t).toBe('external_untrusted');
+
+      // 2. A legacy concept on a claimed source was later lowered to unknown (recorded in DB write_origin, not frontmatter).
+      // A previously claim-lifted fence fact on that concept must relower all the way to unknown, not stop at agent_written.
+      const loweredConcept = await page('relower-parent-unknown', 'concepts/parent-lowered-unknown', 'concept',
+        { type: 'concept', synthesized_by: 'synthesize_concepts-v0.41' });
+      const liftedFenceFact = await fact('relower-parent-unknown', 'concepts/parent-lowered-unknown');
+      await recordSourceClaims(engine, ['relower-parent-unknown']);
+      await stamp('pages', loweredConcept, 'unknown', 'derive:concepts');
+      await stamp('facts', liftedFenceFact, 'operator_curated', 'trust_claim');
+      await liftClaimedSources(engine);
+
+      const preview = await relowerClaimedRows(engine, { dryRun: true, sources: ['relower-parent-unknown'] });
+      expect(preview.rows).toBe(1);
+      expect(preview.tables.find(t => t.table === 'facts')?.to.unknown).toBe(1);
+      expect(preview.tables.find(t => t.table === 'facts')?.to.agent_written).toBe(0);
+
+      const applied = await relowerClaimedRows(engine, { sources: ['relower-parent-unknown'] });
+      expect({ ...applied, mode: 'dry_run' }).toEqual(preview);
+      expect(await tier('facts', liftedFenceFact)).toEqual({ t: 'unknown', c: 'trust_relower' });
+    }, 120_000);
   });
 }

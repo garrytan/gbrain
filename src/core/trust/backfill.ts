@@ -191,9 +191,9 @@ function classifier(cols: Columns, assumeClaimed: readonly string[] = [], ceilin
       const notDerived = hasDerivationInputs ? `AND NOT ${recordedDerivation(p)}` : '';
       terms.push(`CASE WHEN ${synthesizedByConcept(p)} AND ${legacyRowSql('pages', p, ceilings)} ${originUnset} ${notDerived}
         THEN ${least([String(rank('agent_written')), ...frontmatterTrustCapsSql(`${p}.frontmatter`)])} END`);
-      if (!relower && cols.has('pages', 'trust_tier') && (cols.has('pages', 'write_origin') || hasDerivationInputs)) {
+      if (cols.has('pages', 'trust_tier') && (cols.has('pages', 'write_origin') || hasDerivationInputs)) {
         const recorded = [
-          ...(cols.has('pages', 'write_origin') ? [`${p}.write_origin IS NOT NULL`] : []),
+          ...(cols.has('pages', 'write_origin') ? [`(${p}.write_origin IS NOT NULL${relower ? ` AND NOT (${relowerableSql(p)})` : ''})`] : []),
           ...(hasDerivationInputs ? [recordedDerivation(p)] : []),
         ].join(' OR ');
         terms.push(`CASE WHEN ${synthesizedByConcept(p)} AND ${p}.trust_tier = 'unknown' AND (${recorded}) THEN ${rank('unknown')} END`);
@@ -388,15 +388,22 @@ export async function runTrustBackfill(engine: BrainEngine, opts: TrustBackfillO
         `SELECT DISTINCT ${src} AS source_id FROM ${from} WHERE x.id = ANY($1::bigint[])`, [ids])).map(r => r.source_id).filter((s): s is string => !!s);
       const publications: string[] = [];
       // W1 #6783 §6.4: each batch's changed subjects are recorded as one summary trust.retiered per stream plus a manifest row each.
-      const apply = (tx: BrainEngine) => withTrustBackfill(tx, async () => {
-        const changed = await tx.executeRaw<{ id: number; tier: string }>(
-          `WITH b AS (SELECT x.id, ${trustTierFromRankSql(rule)} AS tier FROM ${from} WHERE x.id = ANY($1::bigint[]))
-           UPDATE ${table} t SET trust_tier = b.tier, write_origin = COALESCE(t.write_origin, $2::text::jsonb)
-             FROM b WHERE t.id = b.id AND t.trust_tier = 'unknown' AND b.tier <> 'unknown' RETURNING t.id, b.tier`, [ids, origin]);
-        const publication = await appendBulkRetier(tx, changed.map(r => ({ table, id: Number(r.id), from: 'unknown', to: r.tier })), scoped ? 'trust_claim' : 'trust_backfill');
-        if (publication) publications.push(publication);
+      const apply = async (tx: BrainEngine) => {
+        const changed = await withTrustBackfill(tx, async () => {
+          const rows = await tx.executeRaw<{ id: number; tier: string }>(
+            `WITH b AS (SELECT x.id, ${trustTierFromRankSql(rule)} AS tier FROM ${from} WHERE x.id = ANY($1::bigint[]))
+             UPDATE ${table} t SET trust_tier = b.tier, write_origin = COALESCE(t.write_origin, $2::text::jsonb)
+               FROM b WHERE t.id = b.id AND t.trust_tier = 'unknown' AND b.tier <> 'unknown' RETURNING t.id, b.tier`, [ids, origin]);
+          const publication = await appendBulkRetier(tx, rows.map(r => ({ table, id: Number(r.id), from: 'unknown', to: r.tier })), scoped ? 'trust_claim' : 'trust_backfill');
+          if (publication) publications.push(publication);
+          return rows;
+        });
+        const lowered = changed.filter(r => isTrustTier(r.tier) && TRUST_TIER_RANK[r.tier] < TRUST_TIER_RANK.unknown);
+        if (lowered.length && cols.has('derivation_inputs', 'derived_table')) {
+          await propagateTierLowering(tx, lowered.map(r => ({ table, id: Number(r.id) })));
+        }
         return changed.length;
-      });
+      };
       updated += await engine.transaction(tx => managedBrain && sources.length
         ? withCoordinatedWrite(tx, sources, () => apply(tx), attribution)
         : apply(tx));
