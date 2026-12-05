@@ -51,6 +51,13 @@ const ANCESTRY_BUDGET_MS = 300;
  * forging a record. Records are whole, as the live read is; past the cap only whole records are read.
  */
 export const HOOK_ANCESTRY_ENV = 'GBRAIN_HOOK_ANCESTRY';
+/**
+ * Set by Codex CLI on shell tool executions and inherited by child `codex exec` workers; top-level human Codex sessions
+ * do not set it and Codex does not inject it into `SessionEnd` hooks. When a detached or external hook loses process
+ * ancestry under PID 1 (no `GBRAIN_HOOK_ANCESTRY`), an inherited value differing from the current session id proves a
+ * parent Codex thread launched this worker.
+ */
+export const CODEX_THREAD_ID_ENV = 'CODEX_THREAD_ID';
 const ANCESTRY_SNAPSHOT_MAX_BYTES = 16 * 1024 * 1024;
 
 export type SpeakerSource = 'env' | 'detected';
@@ -174,8 +181,27 @@ export function hookAncestry(env: Env): AncestorProcess[] {
   return recorded.length ? recorded : readProcessAncestry();
 }
 
-/** The session's speaker from the launcher env, else detection over the (lazily read) ancestry. */
-export function resolveSessionSpeaker(opts: { env: Env; ancestry?: () => readonly AncestorProcess[] }): SessionSpeaker {
+function inheritedCodexThread(env: Env, sessionId?: string): boolean {
+  const threadId = env[CODEX_THREAD_ID_ENV]?.trim();
+  if (!threadId) return false;
+  const current = sessionId?.trim();
+  if (!current || current.toLowerCase() === 'unknown') return false;
+  return current.toLowerCase() !== threadId.toLowerCase();
+}
+
+function isAgentLaunchedSession(ancestry: readonly AncestorProcess[], env: Env, sessionId?: string): boolean {
+  if (detectAgentLaunched(ancestry)) return true;
+  if (!inheritedCodexThread(env, sessionId)) return false;
+  const at = ancestry.findIndex((p) => harnessOfArgs(p.args) !== null);
+  if (at < 0) return true;
+  const harness = harnessOfArgs(ancestry[at]!.args)!;
+  if (!headless(harness, ancestry[at]!.args)) return false;
+  const hosted = ancestry[at]!.args.some((a) => a === '--sdk-url' || a.startsWith('--sdk-url='));
+  return !(hosted && ancestry.slice(at + 1).some((p) => remoteControlHost(p.args)));
+}
+
+/** The session's speaker from the launcher env, else detection over the (lazily read) ancestry and inherited Codex thread id. */
+export function resolveSessionSpeaker(opts: { env: Env; ancestry?: () => readonly AncestorProcess[]; sessionId?: string }): SessionSpeaker {
   const raw = opts.env[SESSION_AGENT_ENV]?.trim().toLowerCase();
   if (raw) {
     if (raw === 'off') return { kind: 'skip' };
@@ -185,7 +211,9 @@ export function resolveSessionSpeaker(opts: { env: Env; ancestry?: () => readonl
       : { kind: 'agent', principal: 'agent', source: 'env', invalid: true };
   }
   const ancestry = (opts.ancestry ?? (() => hookAncestry(opts.env)))();
-  return detectAgentLaunched(ancestry) ? { kind: 'agent', principal: DETECTED_PRINCIPAL, source: 'detected' } : { kind: 'owner' };
+  return isAgentLaunchedSession(ancestry, opts.env, opts.sessionId)
+    ? { kind: 'agent', principal: DETECTED_PRINCIPAL, source: 'detected' }
+    : { kind: 'owner' };
 }
 
 /** The recorded sidecar, or null when absent or not a valid v1 record (absent means the owner). */
@@ -267,8 +295,10 @@ export function bankAsSpeaker(dir: string, sessionId: string, speaker: SessionSp
  * still runs detection, so an inherited override that hides an agent-launched
  * session is noted (`speaker_owner_override_detected`, #8080).
  */
-export function hookSpeakerDecision(dir: string, sessionId: string, opts: { env: Env; ancestry?: () => readonly AncestorProcess[] }, harness: string): BankDecision {
-  const decision = bankAsSpeaker(dir, sessionId, resolveSessionSpeaker(opts), harness);
-  const overridden = opts.env[SESSION_AGENT_ENV]?.trim().toLowerCase() === 'owner' && detectAgentLaunched((opts.ancestry ?? (() => hookAncestry(opts.env)))());
+export function hookSpeakerDecision(dir: string, sessionId: string, opts: { env: Env; ancestry?: () => readonly AncestorProcess[]; sessionId?: string }, harness: string): BankDecision {
+  const speakerOpts = { ...opts, sessionId: opts.sessionId ?? sessionId };
+  const decision = bankAsSpeaker(dir, sessionId, resolveSessionSpeaker(speakerOpts), harness);
+  const overridden = opts.env[SESSION_AGENT_ENV]?.trim().toLowerCase() === 'owner'
+    && isAgentLaunchedSession((opts.ancestry ?? (() => hookAncestry(opts.env)))(), opts.env, speakerOpts.sessionId);
   return overridden ? { ...decision, reasons: [...decision.reasons, 'speaker_owner_override_detected'] } : decision;
 }
