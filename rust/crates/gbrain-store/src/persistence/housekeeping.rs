@@ -38,7 +38,7 @@ const DAY_US: f64 = 86_400_000_000.0;
 const TERMINAL: &[&str] = &["committed", "conflict", "failed", "cancelled"];
 /// The capacity forecast's window (`CAPACITY_WINDOW_DAYS`).
 const WINDOW_DAYS: f64 = 7.0;
-/// `ORDER BY sequence LIMIT 100` of the compaction listing.
+/// `ORDER BY completed_at, sequence LIMIT 100` of the compaction listing.
 const COMPACTION_BATCH: usize = 100;
 
 fn terminal(r: &RequestRecord) -> bool {
@@ -400,7 +400,8 @@ fn unresolved_caller_refusal(r: &RequestRecord, all: &[RequestRecord]) -> bool {
 }
 
 /// `listCompactableReceipts(retentionDays)`: compactable receipts completed more than
-/// `retentionDays` ago that are not an unresolved caller refusal, oldest first, at most 100.
+/// `retentionDays` ago with all effects committed and not an unresolved caller refusal,
+/// ordered by `(completed_at, sequence)`, at most 100.
 /// The open-sync-cursor and newest-sync-receipt exclusions never match here: this engine has no
 /// managed-sync checkpoint rows and no worktree.
 pub(crate) fn list_compactable_receipts_in(
@@ -410,7 +411,7 @@ pub(crate) fn list_compactable_receipts_in(
 ) -> Result<Vec<Value>> {
     let before = days_before(env, retention_days);
     let all = all_requests(read)?;
-    let mut rows: Vec<&RequestRecord> = all
+    let mut candidates: Vec<&RequestRecord> = all
         .iter()
         .filter(|r| {
             compactable(r)
@@ -418,9 +419,21 @@ pub(crate) fn list_compactable_receipts_in(
                 && !unresolved_caller_refusal(r, &all)
         })
         .collect();
-    rows.sort_by_key(|r| r.sequence);
-    rows.truncate(COMPACTION_BATCH);
-    Ok(rows.iter().map(|r| r.to_row()).collect())
+    candidates.sort_by_key(|r| (r.completed_at_us, r.sequence));
+    let mut rows = Vec::with_capacity(COMPACTION_BATCH.min(candidates.len()));
+    for r in candidates {
+        if request_effects(read, &r.id)?
+            .iter()
+            .any(|e| e.state != "committed")
+        {
+            continue;
+        }
+        rows.push(r.to_row());
+        if rows.len() == COMPACTION_BATCH {
+            break;
+        }
+    }
+    Ok(rows)
 }
 
 // ---------------------------------------------------------------------------------------------

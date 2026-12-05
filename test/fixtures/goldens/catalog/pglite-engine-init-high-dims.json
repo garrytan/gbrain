@@ -1779,6 +1779,7 @@
       "persistence_effects_pkey": "CREATE UNIQUE INDEX persistence_effects_pkey ON public.persistence_effects USING btree (id)",
       "persistence_effects_recovery": "CREATE INDEX persistence_effects_recovery ON public.persistence_effects USING btree (worktree_id) WHERE (recovery IS NOT NULL)",
       "persistence_effects_request_id_kind_key": "CREATE UNIQUE INDEX persistence_effects_request_id_kind_key ON public.persistence_effects USING btree (request_id, kind)",
+      "persistence_effects_unfinished": "CREATE INDEX persistence_effects_unfinished ON public.persistence_effects USING btree (request_id) WHERE (state <> 'committed'::text)",
       "persistence_graduation_pkey": "CREATE UNIQUE INDEX persistence_graduation_pkey ON public.persistence_graduation USING btree (singleton)",
       "persistence_host_bindings_pkey": "CREATE UNIQUE INDEX persistence_host_bindings_pkey ON public.persistence_host_bindings USING btree (worktree_id, host_id)",
       "persistence_local_writers_credential_hash_key": "CREATE UNIQUE INDEX persistence_local_writers_credential_hash_key ON public.persistence_local_writers USING btree (credential_hash)",

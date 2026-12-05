@@ -34,3 +34,7 @@ CREATE INDEX IF NOT EXISTS persistence_effects_recovery ON persistence_effects(w
 /** Effects holding parked Git/withdrawal targets, for the bounded doctor listing. */
 export const PERSISTENCE_EFFECT_PARKED_INDEX_SQL = `CREATE INDEX IF NOT EXISTS persistence_effects_parked
   ON persistence_effects(id) WHERE data ? 'parked'`;
+/** Unfinished effects by request, so receipt compaction's NOT EXISTS check stays an index-only lookup (#11043). */
+export const PERSISTENCE_EFFECT_UNFINISHED_INDEX_SQL = `CREATE INDEX IF NOT EXISTS persistence_effects_unfinished
+  ON persistence_effects(request_id) WHERE state<>'committed'`;
+export const PERSISTENCE_EFFECT_UNFINISHED_INDEX = { name: 'persistence_effects_unfinished', table: 'persistence_effects', sql: PERSISTENCE_EFFECT_UNFINISHED_INDEX_SQL } as const;
