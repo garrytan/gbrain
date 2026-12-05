@@ -339,6 +339,8 @@ fn upgrade_before_occ(kv: &dyn Kv, known: &[u32]) -> Result<()> {
             if known.contains(&s.format_version)
                 && format::needs_native_upgrade(s.format_version) =>
         {
+            // A keyword index this build does not keep is refused before the upgrade writes.
+            keyword::check_index_state(&*kv.snapshot()?)?;
             upgrade_format(kv).map(|_| ())
         }
         _ => Ok(()),
@@ -520,6 +522,11 @@ impl Store {
         let (stored, created) = match stored {
             Some(stored) => {
                 format::check_version_in(stored.format_version, known)?;
+                // Refused before anything below writes (the upgrade, the seed mark, the owner-only
+                // marks): a refused open leaves every record as it was, so a build that keeps that
+                // keyword index still opens the brain at its own format (`keyword::open_index`
+                // checks again after the writes, for the brain this open creates).
+                keyword::check_index_state(&*kv.snapshot()?)?;
                 // A native store below this build's format is upgraded to `FORMAT_VERSION`; a seeded store is not a step in
                 // that line (`format::SEEDED_FORMAT_VERSION`), and a native store that holds a seed record from an
                 // earlier build moves to the seeded number after the upgrade (`seed::mark_seeded_at_open`).
