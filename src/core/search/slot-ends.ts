@@ -3,8 +3,10 @@
  * which derives its own (slot-history.ts slotWindows). No writes.
  */
 import type { BrainEngine } from '../engine.ts';
+import { lacksRawSql } from '../engine-capabilities.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { deriveSlotEnds, isSlotDimension, SLOT_DIMENSIONS } from '../facts/slots.ts';
-import { readSlotRows, type FactPoolScope } from './fact-relevance.ts';
+import { readSlotRows, readUnslottedTransitionRows, type FactPoolScope } from './fact-relevance.ts';
 
 /**
  * The block's read-time ends (deriveSlotEnds) for every other fact reader. One read of the slot rows of the
@@ -17,6 +19,7 @@ import { readSlotRows, type FactPoolScope } from './fact-relevance.ts';
  */
 export async function applySlotEnds<T extends { id: number; source_id: string; entity_slug: string | null; valid_until?: Date | string | null; dimension?: string | null }>(
   engine: BrainEngine, scope: FactPoolScope, rows: T[], opts: { activeOnly: boolean; entities?: ReadonlyArray<{ source_id: string; slugs: readonly string[] }> }): Promise<T[]> {
+  if (lacksRawSql(engine)) return rows;
   const key = (source: string, slug: string) => source + '\u0000' + slug;
   const keyed = new Map<string, { source_id: string; entity_slug: string }>();
   const dimsByKey = new Map<string, Set<string>>();
@@ -62,8 +65,40 @@ export async function applySlotEnds<T extends { id: number; source_id: string; e
   });
   if (!slots.length) return rows;
   const includeScoped = unknownDimKeys.size > 0 || entityUnknownDim.size > 0;
-  const slotRows = await readSlotRows(engine, scope, slots, { includeScoped }).catch(() => []);
-  const ends = deriveSlotEnds(slotRows.map(r => ({ ...r, entity_slug: canonical.get(key(r.source_id, r.entity_slug)) ?? r.entity_slug })));
+  let slotRows: Awaited<ReturnType<typeof readSlotRows>>;
+  try {
+    slotRows = await readSlotRows(engine, scope, slots, { includeScoped });
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    return rows;
+  }
+  if (!slotRows.length) return rows;
+  let unslottedRows: Awaited<ReturnType<typeof readUnslottedTransitionRows>> = [];
+  let earliestMs = Infinity;
+  const activeCanonKeys = new Set<string>();
+  for (const sr of slotRows) {
+    if (sr.valid_from == null) continue;
+    const ms = sr.valid_from instanceof Date ? sr.valid_from.getTime() : Date.parse(sr.valid_from);
+    if (Number.isNaN(ms)) continue;
+    if (ms < earliestMs) earliestMs = ms;
+    const sk = key(sr.source_id, sr.entity_slug);
+    activeCanonKeys.add(key(sr.source_id, canonical.get(sk) ?? sr.entity_slug));
+  }
+  if (Number.isFinite(earliestMs) && activeCanonKeys.size > 0) {
+    const activeEntities = [...keyed.entries()]
+      .filter(([k, e]) => activeCanonKeys.has(key(e.source_id, canonical.get(k) ?? e.entity_slug)))
+      .map(([, e]) => e);
+    try {
+      unslottedRows = await readUnslottedTransitionRows(engine, scope, activeEntities, { minValidFrom: new Date(earliestMs) });
+    } catch (err) { // silent-read-ok: auxiliary unslotted transition read falls back to already-fetched slotRows ends
+      rethrowCapabilityRefusal(err);
+      unslottedRows = [];
+    }
+  }
+  const ends = deriveSlotEnds(
+    slotRows.map(r => ({ ...r, entity_slug: canonical.get(key(r.source_id, r.entity_slug)) ?? r.entity_slug })),
+    unslottedRows.map(r => ({ ...r, entity_slug: canonical.get(key(r.source_id, r.entity_slug)) ?? r.entity_slug })),
+  );
   if (!ends.size) return rows;
   const now = Date.now();
   return rows.flatMap(r => {
