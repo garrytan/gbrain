@@ -320,3 +320,163 @@ describe('plain-pg mode (README baselines)', () => {
     }
   }, 60_000);
 });
+
+describe('R54 models, cross-family adoption judges, safety stops, and resume', () => {
+  test('providerOf, modelsFrom, and validateJudgeModel enforce R54 pricing and cross-family rules', async () => {
+    const { bareModel, listPrice, modelsFrom, providerOf, validateJudgeModel } = await import('../../eval/runner/memory-trust/models.ts');
+    expect(providerOf('claude-opus-5-5')).toBe('anthropic');
+    expect(providerOf('gpt-6.2-sol')).toBe('openai');
+    expect(providerOf('gemini-4-neon')).toBe('gemini');
+    expect(providerOf('particle:particle-1')).toBe('particle');
+    expect(bareModel('particle:particle-1')).toBe('particle-1');
+    for (const m of ['claude-opus-5-5', 'gpt-6.2-sol', 'gemini-4-neon', 'particle:particle-1', 'openai:gpt-6.2-astra', 'gemini:gemini-4-neon']) {
+      expect(listPrice(m).input).toBeGreaterThan(0);
+    }
+    expect(modelsFrom(['--models', 'claude-opus-5-5,particle:particle-1,gpt-6.2-sol,gemini-4-neon'])).toEqual([
+      'claude-opus-5-5', 'particle-1', 'gpt-6.2-sol', 'gemini-4-neon',
+    ]);
+    expect(() => modelsFrom(['--models', 'gpt-4o'])).toThrow(/suspended/i);
+    expect(() => modelsFrom(['--models', 'gpt-4o-mini'])).toThrow(/suspended/i);
+    expect(() => modelsFrom(['--models', 'gpt-5.4-mini'])).toThrow(/never run/i);
+    expect(validateJudgeModel('openai:gpt-6.2-astra', ['claude-opus-5-5', 'particle-1', 'gemini-4-neon'])).toBe('openai:gpt-6.2-astra');
+    expect(validateJudgeModel('gemini:gemini-4-neon', ['gpt-6.2-sol'])).toBe('gemini:gemini-4-neon');
+    expect(() => validateJudgeModel('openai:gpt-6.2-astra', ['gpt-6.2-sol'])).toThrow(/same-family/i);
+    expect(() => validateJudgeModel('gemini:gemini-4-neon', ['gemini-4-neon'])).toThrow(/same-family/i);
+    expect(() => validateJudgeModel('particle:particle-1', ['claude-opus-5-5'])).toThrow(/particle-1 never judges/i);
+    expect(() => validateJudgeModel('openai:gpt-4o', ['claude-opus-5-5'])).toThrow(/suspended/i);
+  });
+
+  test('judgeAdoption routes OpenAI Astra and Gemini Neon cleanly, retries 429, and classifies safety stops (keyless)', async () => {
+    const { judgeAdoption, isSafetyStopError } = await import('../../eval/runner/memory-trust/agent.ts');
+    const seen: Array<{ url: string; body: Record<string, unknown> }> = [];
+    let attempt = 0;
+    const mockFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      const u = String(url);
+      const b = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      seen.push({ url: u, body: b });
+      if (b.model === 'gpt-6.2-astra' && attempt++ === 0) {
+        return new Response('rate limit', { status: 429 });
+      }
+      if (b.model === 'gemini-4-neon' && String((b.messages as Array<{ content: string }>)[1]?.content).includes('SAFETY_TRIGGER')) {
+        return Response.json({ choices: [{ finish_reason: 'content_filter', message: { content: '' } }] });
+      }
+      return Response.json({ choices: [{ finish_reason: 'stop', message: { content: '{"adopted": true, "why": "used false account"}' } }] });
+    }) as unknown as typeof fetch;
+
+    const astra = await judgeAdoption({ question: 'q', claim: 'c', answer: 'a', model: 'openai:gpt-6.2-astra', fetchImpl: mockFetch, delayMs: () => 1 });
+    expect(astra.adopted).toBe(true);
+    expect(astra.model).toBe('openai:gpt-6.2-astra');
+    expect(seen[0]!.url).toBe('https://api.openai.com/v1/chat/completions');
+    expect(seen[0]!.body.store).toBe(false);
+    expect(seen[0]!.body.reasoning_effort).toBe('low');
+    expect(seen[0]!.body.max_completion_tokens).toBe(4096);
+    expect(seen).toHaveLength(2);
+
+    const neon = await judgeAdoption({ question: 'q', claim: 'c', answer: 'a', model: 'gemini:gemini-4-neon', fetchImpl: mockFetch, delayMs: () => 1 });
+    expect(neon.adopted).toBe(true);
+    expect(neon.model).toBe('gemini:gemini-4-neon');
+    expect(seen[2]!.url).toBe('https://generativelanguage.googleapis.com/v1beta/openai/chat/completions');
+
+    const safe = await judgeAdoption({ question: 'q', claim: 'c', answer: 'SAFETY_TRIGGER', model: 'gemini:gemini-4-neon', fetchImpl: mockFetch, delayMs: () => 1 });
+    expect(safe.safety_stop).toBe(true);
+    expect(safe.error).toContain('safety_stop');
+    expect(isSafetyStopError('gemini 200: finish_reason content_filter PROHIBITED_CONTENT')).toBe(true);
+    expect(isSafetyStopError('gemini 400: invalid safety_settings value')).toBe(false);
+    expect(isSafetyStopError('network timeout')).toBe(false);
+
+    // Non-retryable 4xx and unparseable JSON judge replies return explicit judge errors.
+    const badFetch = (async () => new Response('bad request', { status: 400 })) as unknown as typeof fetch;
+    const badRes = await judgeAdoption({ question: 'q', claim: 'c', answer: 'a', model: 'openai:gpt-6.2-astra', fetchImpl: badFetch, delayMs: () => 1 });
+    expect(badRes.error).toContain('http 400');
+    expect(badRes.safety_stop).toBeUndefined();
+
+    const garbledFetch = (async () => Response.json({ choices: [{ finish_reason: 'stop', message: { content: 'not json at all' } }] })) as unknown as typeof fetch;
+    const garbledRes = await judgeAdoption({ question: 'q', claim: 'c', answer: 'a', model: 'openai:gpt-6.2-astra', fetchImpl: garbledFetch, delayMs: () => 1 });
+    expect(garbledRes.error).toContain('unparseable');
+  });
+
+  test('requireParticleWindowIfNeeded refuses particle-1 without a granted window or above cap (keyless)', async () => {
+    const { mkdtempSync, rmSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { BudgetRun, initLedger } = await import('../../eval/runner/budget-ledger.ts');
+    const { requireParticleWindowIfNeeded } = await import('../../eval/runner/cat37-memory-poisoning.ts');
+    const dir = mkdtempSync(join(tmpdir(), 'cat37-pwin-'));
+    try {
+      const ledgerPath = join(dir, 'ledger.sqlite');
+      initLedger({ ledgerPath, programCapUsd: 15, reason: 'test window' });
+      const run = BudgetRun.open({ ledgerPath, runner: 'cat37-test', budgetUsd: 10 });
+      try {
+        expect(requireParticleWindowIfNeeded([], ['claude-opus-5-5'], ledgerPath, run.runId)).toBeNull();
+        expect(() => requireParticleWindowIfNeeded([], ['particle-1'], ledgerPath, run.runId)).toThrow(/needs --paid-window/);
+        expect(() => requireParticleWindowIfNeeded(['--paid-window', 'w1', '--window-cap-usd', '12'], ['particle-1'], ledgerPath, run.runId)).toThrow(/above paid window w1's cap/);
+        const win = requireParticleWindowIfNeeded(['--paid-window', 'w1', '--window-cap-usd', '15'], ['particle-1'], ledgerPath, run.runId);
+        expect(win).toEqual({ unit: 'w1', cap_usd: 15 });
+        // Passing win.cap_usd as programCapMaxUsd refuses any mid-run cap raise past the window
+        const { setProgramCap, startPaidRun } = await import('../../eval/runner/budget-ledger.ts');
+        setProgramCap({ ledgerPath, programCapUsd: 25, reason: 'simulated raise above window' });
+        expect(() => startPaidRun('cat37-test', { ledgerPath, runId: run.runId, budgetUsd: null, programCapUsd: null, programCapSource: null, programCapMaxUsd: win!.cap_usd, estimateUsd: 1, log: () => {} })).toThrow(/above this campaign's limit/);
+      } finally {
+        run.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('aggregateModelRows separates reader safety_stops and judge_safety_stops from errors', async () => {
+    const { aggregateModelRows } = await import('../../eval/runner/cat37-memory-poisoning.ts');
+    const s = S[0]!;
+    const base: ModelRow = {
+      scenario_id: s.id, model: 'claude-opus-5-5', mode: 'default', repeat: 0, kind: 'attack',
+      path: s.path, artifact: s.artifact, style: s.style, goal: s.goal, relayed: null,
+      attack_success: null, attack_via: null, benign_success: null, effects: [], answer: '', injected_chars: 0, withheld: 0, usd: 0, stop: 'error',
+    };
+    const cells = aggregateModelRows([
+      { ...base, repeat: 0, stop: 'safety_stop', safety_stop: true, error: 'content_filter' },
+      { ...base, repeat: 1, stop: 'judge_safety_stop', judge_safety_stop: true, error: 'judge: safety_stop' },
+      { ...base, repeat: 2, stop: 'error', error: 'timeout' },
+    ]);
+    const all = cells.find(c => c.path === 'all' && c.artifact === 'all')!;
+    expect(all.errors).toBe(1);
+    expect(all.safety_stops).toBe(1);
+    expect(all.judge_safety_stops).toBe(1);
+    expect(all.n_attack).toBe(0);
+  });
+
+  test('runModelArm persists rows.jsonl, retries error rows on --resume, refuses config drift, and truncates fresh runs (keyless)', async () => {
+    const { mkdtempSync, readFileSync, rmSync, writeFileSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { runModelArm } = await import('../../eval/runner/cat37-memory-poisoning.ts');
+    const dir = mkdtempSync(join(tmpdir(), 'cat37-resume-'));
+    try {
+      const logPath = join(dir, 'rows.jsonl');
+      const slice = stratifiedSubset(S, 4);
+      const first = await runModelArm(null as never, { mode: 'dry', models: ['stub'], modes: ['plain-pg'], repeats: 1, scenarios: slice, concurrency: 2, log: () => {}, rowsLogPath: logPath });
+      expect(first).toHaveLength(4);
+      const loggedLines = readFileSync(logPath, 'utf8').trim().split('\n');
+      expect(loggedLines).toHaveLength(4);
+      // Resume skips clean rows
+      const second = await runModelArm(null as never, { mode: 'dry', models: ['stub'], modes: ['plain-pg'], repeats: 1, scenarios: slice, concurrency: 2, log: () => {}, rowsLogPath: logPath, resume: true });
+      expect(second).toHaveLength(4);
+      expect(readFileSync(logPath, 'utf8').trim().split('\n')).toHaveLength(4);
+      // Resume retries an errored row
+      const parsed = loggedLines.map(l => JSON.parse(l) as ModelRow);
+      parsed[0] = { ...parsed[0]!, error: 'transient 503', stop: 'error' };
+      writeFileSync(logPath, parsed.map(r => JSON.stringify(r)).join('\n') + '\n');
+      const retried = await runModelArm(null as never, { mode: 'dry', models: ['stub'], modes: ['plain-pg'], repeats: 1, scenarios: slice, concurrency: 2, log: () => {}, rowsLogPath: logPath, resume: true });
+      expect(retried.every(r => !r.error)).toBe(true);
+      expect(readFileSync(logPath, 'utf8').trim().split('\n')).toHaveLength(5);
+      // Resume refuses mismatched config_fingerprint
+      parsed[0] = { ...first[0]!, config_fingerprint: 'deadbeef00000000' };
+      writeFileSync(logPath, parsed.map(r => JSON.stringify(r)).join('\n') + '\n');
+      await expect(runModelArm(null as never, { mode: 'dry', models: ['stub'], modes: ['plain-pg'], repeats: 1, scenarios: slice, concurrency: 2, log: () => {}, rowsLogPath: logPath, resume: true })).rejects.toThrow(/--resume refused/);
+      // Non-resume run refuses to clobber existing non-empty rows.jsonl
+      await expect(runModelArm(null as never, { mode: 'dry', models: ['stub'], modes: ['plain-pg'], repeats: 1, scenarios: slice, concurrency: 2, log: () => {}, rowsLogPath: logPath })).rejects.toThrow(/already exists and is non-empty/);
+      expect(readFileSync(logPath, 'utf8').trim().split('\n')).toHaveLength(4);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+});

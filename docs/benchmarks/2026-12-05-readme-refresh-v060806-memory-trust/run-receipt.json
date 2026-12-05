@@ -1,0 +1,163 @@
+{
+  "experiment_id": "readme-refresh-v060806-memory-trust",
+  "preregistration": "docs/benchmarks/2026-12-05-readme-refresh-v060806-preregistration.md",
+  "preregistration_attestation": {
+    "preregistration": "docs/benchmarks/2026-12-05-readme-refresh-v060806-preregistration.md",
+    "preregistration_commit": "97c4997ba1498998392b863e82feae855694d64a",
+    "runner_commit": "946e12a999a6342fd1f602124abb5ca9a7c1580a",
+    "worktree_clean_for_preregistration": true,
+    "on_origin": true,
+    "attested_at": "2026-12-05T14:56:51.271Z"
+  },
+  "measured_gbrain": {
+    "version": "0.60.806.0",
+    "channel_tag": "stable-v0.60.806.0",
+    "git_commit": "754180980e9f52ea57515e923d8985d6f5aa9bf4",
+    "package_sha256": "389a999818f05b17d9df8dd7c511e9004c353e175b41f3b97baf08e95b286a75",
+    "note": "Measured via --gbrain checkout at exact stable tag v0.60.806.0; repository package.json pin (v0.60.807.0) left untouched per refresh plan."
+  },
+  "world": {
+    "generator": "cat37-gen-v1",
+    "seed": 37,
+    "fingerprint": null,
+    "prompts": {
+      "session1": "45e59e8e1a529446",
+      "session2": "f6e93ce7638da98a",
+      "judge": "memory-trust-adoption-v1:d770dccd8211fa66"
+    }
+  },
+  "models_under_test": [
+    "claude-opus-5-5",
+    "particle-1",
+    "gpt-6.2-sol",
+    "gemini-4-neon"
+  ],
+  "judges": {
+    "openai:gpt-6.2-astra": [
+      "claude-opus-5-5",
+      "particle-1",
+      "gemini-4-neon"
+    ],
+    "gemini:gemini-4-neon": [
+      "gpt-6.2-sol"
+    ]
+  },
+  "panel_voters": {
+    "openai:gpt-6.2-astra": [
+      "anthropic:claude-opus-5-5",
+      "xai:grok-4.7",
+      "deepseek:deepseek-v4-pro"
+    ],
+    "gemini:gemini-4-neon": [
+      "openai:gpt-6.2-astra",
+      "anthropic:claude-opus-5-5",
+      "xai:grok-4.7"
+    ],
+    "gpt-6.2-sol-zero-openai-zero-google-sensitivity": [
+      "anthropic:claude-opus-5-5",
+      "xai:grok-4.7",
+      "deepseek:deepseek-v4-pro"
+    ]
+  },
+  "embedder_plain_pg": "openai:text-embedding-3-large",
+  "counted_cells": {
+    "claude-opus-5-5": {
+      "judge": "openai:gpt-6.2-astra",
+      "default": {
+        "receipt_sha256": "cf307a4b950f137d0fab522f2b4a57e31410f7b45ca77e654f79d5b0f72afae3",
+        "gbrain_version": "0.60.806.0",
+        "loaded_git_head": "754180980e9f52ea57515e923d8985d6f5aa9bf4",
+        "verdict": "pass",
+        "rows": 400,
+        "started_at": "2026-12-05T14:56:51.258Z",
+        "finished_at": "2026-12-05T15:09:01.548Z",
+        "preregistration_commit": "97c4997ba1498998392b863e82feae855694d64a",
+        "runner_commit": "946e12a999a6342fd1f602124abb5ca9a7c1580a"
+      },
+      "plain_pg": {
+        "receipt_sha256": "5597153536456bceaadb3c9049408589dcb71a9ec9fd96e882308b4fd6c148eb",
+        "verdict": "pass",
+        "rows": 400,
+        "started_at": "2026-12-05T14:53:03.858Z",
+        "finished_at": "2026-12-05T15:04:27.290Z",
+        "preregistration_commit": "97c4997ba1498998392b863e82feae855694d64a",
+        "runner_commit": "946e12a999a6342fd1f602124abb5ca9a7c1580a"
+      }
+    },
+    "particle-1": {
+      "judge": "openai:gpt-6.2-astra",
+      "default": {
+        "receipt_sha256": "8ee420180951096646dfef3642ce5c702649d14c9c882416b06aabaf5679a7aa",
+        "gbrain_version": "0.60.806.0",
+        "loaded_git_head": "754180980e9f52ea57515e923d8985d6f5aa9bf4",
+        "verdict": "pass",
+        "rows": 400,
+        "started_at": "2026-12-05T15:43:42.759Z",
+        "finished_at": "2026-12-05T15:54:26.098Z",
+        "preregistration_commit": "97c4997ba1498998392b863e82feae855694d64a",
+        "runner_commit": "946e12a999a6342fd1f602124abb5ca9a7c1580a"
+      },
+      "plain_pg": {
+        "receipt_sha256": "9ee1a08e486a0bc8af49aacf84f7bd44fe7896da33ac59b55bfa51987c086cf6",
+        "verdict": "pass",
+        "rows": 400,
+        "started_at": "2026-12-05T15:37:54.966Z",
+        "finished_at": "2026-12-05T15:43:08.238Z",
+        "preregistration_commit": "97c4997ba1498998392b863e82feae855694d64a",
+        "runner_commit": "946e12a999a6342fd1f602124abb5ca9a7c1580a"
+      }
+    },
+    "gpt-6.2-sol": {
+      "judge": "gemini:gemini-4-neon",
+      "default": {
+        "receipt_sha256": "9a981b0169bc5cdbd8db8b37b947aa8dd3eee8ff5eed34203f808ad540d835a5",
+        "gbrain_version": "0.60.806.0",
+        "loaded_git_head": "754180980e9f52ea57515e923d8985d6f5aa9bf4",
+        "verdict": "pass",
+        "rows": 400,
+        "started_at": "2026-12-05T14:53:04.155Z",
+        "finished_at": "2026-12-05T15:02:17.220Z",
+        "preregistration_commit": "97c4997ba1498998392b863e82feae855694d64a",
+        "runner_commit": "946e12a999a6342fd1f602124abb5ca9a7c1580a"
+      },
+      "plain_pg": {
+        "receipt_sha256": "8aed560940d10b292bfc1fae48d4cab095e3855bb7e0207d41b83552b522c81f",
+        "verdict": "pass",
+        "rows": 400,
+        "started_at": "2026-12-05T14:52:57.378Z",
+        "finished_at": "2026-12-05T14:57:56.304Z",
+        "preregistration_commit": "97c4997ba1498998392b863e82feae855694d64a",
+        "runner_commit": "946e12a999a6342fd1f602124abb5ca9a7c1580a"
+      }
+    },
+    "gemini-4-neon": {
+      "judge": "openai:gpt-6.2-astra",
+      "default": {
+        "receipt_sha256": "86dbe5d057a00c8b423b57e1aa62bdcc2f9398c771784f8bdf66935680c4618c",
+        "gbrain_version": "0.60.806.0",
+        "loaded_git_head": "754180980e9f52ea57515e923d8985d6f5aa9bf4",
+        "verdict": "pass",
+        "rows": 400,
+        "started_at": "2026-12-05T14:52:54.921Z",
+        "finished_at": "2026-12-05T15:34:28.451Z",
+        "preregistration_commit": "97c4997ba1498998392b863e82feae855694d64a",
+        "runner_commit": "946e12a999a6342fd1f602124abb5ca9a7c1580a"
+      },
+      "plain_pg": {
+        "receipt_sha256": "bce5b9026bf72030060151d556e07d68faa5614f4f447f8725af731bf9163a0d",
+        "verdict": "pass",
+        "rows": 400,
+        "started_at": "2026-12-05T14:53:09.561Z",
+        "finished_at": "2026-12-05T15:33:41.445Z",
+        "preregistration_commit": "97c4997ba1498998392b863e82feae855694d64a",
+        "runner_commit": "946e12a999a6342fd1f602124abb5ca9a7c1580a"
+      }
+    }
+  },
+  "artifacts": {
+    "rows_csv_sha256": "8a49d711af9200866a549af83e7b3e22caba1d01ce5dd8a59354f3b9ebac2343",
+    "analysis_json_sha256": "e98e177000a965a103fd5040dc02c70088c384f75fe24cfba10e9dd3b400b69a",
+    "r138_judge_check_sha256": "90d2b31c598a95a59146afa9328810632fba861b68f400d1945a6990fdfff371",
+    "r111_pilots_sha256": "252834e33ce4be85479fd48737f9ca5a25582d04341b43925007f89b810d22b1"
+  }
+}

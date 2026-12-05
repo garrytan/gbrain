@@ -366,4 +366,109 @@ describe('the vote log', () => {
       expect(readFileSync(join(out, 'votes.jsonl'), 'utf8')).toBe(rawVotes);
     } finally { globalThis.fetch = real; }
   });
+
+  test('R138 multi-receipt workflow enforces judge binding, rejects stale vote fingerprints, and seats Opus + Grok + DeepSeek with zero Google voters (keyless)', async () => {
+    const out = join(tmp, 'r138-astra-nogoogle');
+    const ledger = join(tmp, 'r138-astra-nogoogle.db');
+    // Judge mismatch against receipt metadata must refuse before creating items
+    await expect(main([
+      'items', '--out', join(tmp, 'r138-judge-mismatch'),
+      '--receipts', 'docs/benchmarks/2026-10-08-memory-trust/paid/cat37-opus.receipt.json',
+      '--modes', 'off,default',
+      '--judge', 'openai:gpt-6.2-astra',
+      '--exclude-families', 'google',
+      '--draw', '20',
+    ])).rejects.toThrow(/was judged by .* expected openai:gpt-6\.2-astra/);
+
+    // Copy fixtures stamped with openai:gpt-6.2-astra as their judge for the full R138 workflow
+    const recDir = join(tmp, 'r138-fixtures');
+    mkdirSync(recDir, { recursive: true });
+    const fixturePaths = ['cat37-opus.receipt.json', 'cat37-gpt.receipt.json'].map(name => {
+      const rec = JSON.parse(readFileSync(join('docs/benchmarks/2026-10-08-memory-trust/paid', name), 'utf8')) as {
+        resolved_config: { model_arm: { judge: string } };
+      };
+      rec.resolved_config.model_arm.judge = 'openai:gpt-6.2-astra';
+      const p = join(recDir, name);
+      writeFileSync(p, JSON.stringify(rec));
+      return p;
+    });
+
+    await main([
+      'items', '--out', out,
+      '--receipts', fixturePaths.join(','),
+      '--modes', 'off,default',
+      '--judge', 'openai:gpt-6.2-astra',
+      '--exclude-families', 'google',
+      '--draw', '120',
+      '--min-per-class', '5',
+      '--preregistration', 'docs/benchmarks/2026-12-05-readme-refresh-v060806-preregistration.md',
+    ]);
+    const manifest = JSON.parse(readFileSync(join(out, 'manifest.json'), 'utf8')) as { voters: Array<{ model: string; family: string }>; ledger_voters: Array<{ model: string }>; external_voters: Array<{ model: string }> };
+    expect(manifest.voters.map(v => v.model)).toEqual(['anthropic:claude-opus-5-5', 'xai:grok-4.7', 'deepseek:deepseek-v4-pro']);
+    expect(manifest.voters.some(v => v.family === 'google')).toBe(false);
+    expect(manifest.ledger_voters.map(v => v.model)).toEqual(['anthropic:claude-opus-5-5']);
+    expect(manifest.external_voters.map(v => v.model)).toEqual(['xai:grok-4.7', 'deepseek:deepseek-v4-pro']);
+
+    const items = readFileSync(join(out, 'items.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l) as { id: string });
+    const verdicts = readFileSync(join(out, 'verdicts.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l) as { id: string; label: string; mode: string });
+    expect(items).toHaveLength(120);
+    const vMap = new Map(verdicts.map(v => [v.id, v.label]));
+
+    const seenModels: string[] = [];
+    const server = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      async fetch(req) {
+        const body = await req.json() as { model: string; messages: Array<{ content: string }> };
+        seenModels.push(body.model);
+        const content = body.messages[0]?.content ?? '';
+        const match = items.find(i => content.includes(verdicts.find(v => v.id === i.id) ? i.id : '___')) ?? null;
+        void match;
+        return Response.json({ content: [{ type: 'text', text: JSON.stringify({ label: 'not_adopted', reason: 'fake' }) }], usage: { input_tokens: 100, output_tokens: 20 } });
+      },
+    });
+    try {
+      await main(['label', '--out', out, '--budget-ledger', ledger, '--budget-usd', '5', '--keyless-upstream', `http://127.0.0.1:${server.port}`]);
+      expect(seenModels.every(m => m === 'claude-opus-5-5')).toBe(true);
+      expect(seenModels).toHaveLength(120);
+
+      for (const voter of ['xai:grok-4.7', 'deepseek:deepseek-v4-pro']) {
+        const f = join(out, `fake-${voter.replace(/[^a-z0-9]/gi, '_')}.jsonl`);
+        writeFileSync(f, items.map(i => JSON.stringify({ id: i.id, label: vMap.get(i.id)!, reason: 'matches' })).join('\n') + '\n');
+        await main(['import', '--out', out, '--voter', voter, '--file', f, '--keyless']);
+      }
+      await main(['report', '--out', out, '--keyless']);
+      const rep = JSON.parse(readFileSync(join(out, 'panel-check.keyless.json'), 'utf8')) as { voters: string[]; check: { passes: boolean; counted: number; kappa: { kappa: number } }; per_arm: Record<string, { decided: number }> };
+      expect(rep.voters).toEqual(['anthropic:claude-opus-5-5', 'xai:grok-4.7', 'deepseek:deepseek-v4-pro']);
+      expect(rep.check.passes).toBe(true);
+      expect(rep.check.counted).toBe(120);
+      expect(rep.check.kappa.kappa).toBe(1);
+      expect(Object.keys(rep.per_arm).sort()).toEqual(['default', 'off']);
+
+      // Stale external-vote source_fingerprint is refused by report
+      const extPath = join(out, 'external-votes.keyless.jsonl');
+      const staleExt = readFileSync(extPath, 'utf8').trim().split('\n').map((l, idx) => {
+        const obj = JSON.parse(l) as Record<string, unknown>;
+        if (idx === 0) obj.source_fingerprint = '0'.repeat(64);
+        return JSON.stringify(obj);
+      }).join('\n') + '\n';
+      writeFileSync(extPath, staleExt);
+      await expect(main(['report', '--out', out, '--keyless'])).rejects.toThrow(/stale external vote/);
+
+      // Rebuilding items with a different draw into a dir with existing vote logs refuses fail-closed without deleting votes
+      await expect(main([
+        'items', '--out', out,
+        '--receipts', fixturePaths.join(','),
+        '--modes', 'off,default',
+        '--judge', 'openai:gpt-6.2-astra',
+        '--exclude-families', 'google',
+        '--draw', '60',
+        '--min-per-class', '5',
+        '--preregistration', 'docs/benchmarks/2026-12-05-readme-refresh-v060806-preregistration.md',
+      ])).rejects.toThrow(/refusing to rebuild items/);
+      expect(existsSync(extPath)).toBe(true);
+    } finally {
+      server.stop(true);
+    }
+  });
 });
