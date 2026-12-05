@@ -50,19 +50,20 @@ chunks costs far more than scoring a vector, so the store scores first and reads
    process-wide budget (cores minus one), so concurrent searches share the cores.
 2. The window walk (`window_walk`): the vectors are sorted in window order, distance, then chunk id, then
    vector position, a batch at a time (`select_nth_unstable`); each batch is at least as large as all sorted
-   before it, so a walk whose filters keep rejecting a long tie sorts it O(log n) times. The cached index
-   keeps each chunk vector's chunk id (read from its chunk record when the index is built in memory), so the
-   order is total and a run of equal distances is cut at the batch like any other. Each page is read once,
-   with every filter, the model guard and the source factor, when its first vector comes up, without its
-   chunks; each chunk record is read when its own vector comes up. Admitted chunks fill the window; the
-   window widens as above, continuing from where it stopped. Pages and chunks past the window are never
-   read, inside a run of equal distances too: a run of 300 identical vectors under a window of 100 reads 100
-   pages, not 300 (unit test `a_run_of_identical_vectors_loads_only_as_many_pages_as_the_window_takes`), and
-   a limit-1 tie of 10,000 chunks on one page reads what a tie of 400 does (unit test
+   before it, so a walk whose filters keep rejecting a long tie sorts it O(log n) times. The chunk ids come
+   from the cached index: building the index reads no chunk record; the first walk after a build reads each
+   chunk vector's record once, by key, and keeps the ids with the index. So the order is total and a run of
+   equal distances is cut at the batch like any other. Each page is read once, with every filter, the model
+   guard and the source factor, when its first vector comes up, without its chunks; each chunk record is read
+   when its own vector comes up. Admitted chunks fill the window; the window widens as above, continuing
+   from where it stopped. Pages and chunks past the window are never read, inside a run of equal distances
+   too: a run of 300 identical vectors under a window of 100 reads 100 pages, not 300 (unit test
+   `a_run_of_identical_vectors_loads_only_as_many_pages_as_the_window_takes`), and a limit-1 tie of 10,000
+   chunks on one page reads 100 chunk records, what a tie of 400 reads (unit test
    `a_long_tie_reads_no_more_than_a_short_one`). The walk holds a fixed-size entry per page read and each
-   kept page's best chunk record; at the end it reads the page records of the first `offset + limit` hits
-   only, and drops a hit whose page no longer has the terms the walk used (another statement of a shared
-   transaction changed it).
+   kept page's best chunk record. At the end it takes the hits in rank order and reads each one's page
+   again, until `offset + limit` stand: a hit whose page terms or chunk changed since the walk admitted it
+   (another statement of a shared transaction) is dropped and the next takes its place.
 3. The bounded scan, when every vector fits the first window (so the window holds every admitted chunk).
    Each page gets a bound: the largest of `raw * f` over its best and worst raw score and every factor `f`
    the call can apply (1 and each source factor). A product is monotone in the raw for a fixed factor, so
@@ -160,7 +161,15 @@ the shape `searchTakes` returns, with the cosine as `score`.
 per store, keyed by the vector generation (raised by every vector write), so a search after a write
 rebuilds it, and an index built from an older snapshot never replaces a newer one. The `Store` holds
 the cache (`Store::vectors`, made in `open_kv`), and both searches read it, so searches with no vector
-write between them reuse one decoded index. The cache is fed only from committed snapshots.
+write between them reuse one decoded index. The cache is fed only from committed snapshots, and on a
+transaction's store only from the transaction's own state between statements: a transaction's store is one
+handle that native callers can share across threads, and its reads see a running statement's writes, which a
+failed statement takes back. So while a statement of the transaction runs, a search builds an index for the
+call and the cache neither serves nor keeps one, and an index or chunk ids whose read overlapped a statement
+or a rollback are not kept (`CacheGuard`; test `a_failed_statement_leaves_no_index_built_from_its_writes`).
+The index also keeps each chunk vector's chunk id once a window walk read them (16 bytes per chunk vector);
+a statement that changes the chunk id at a place that holds a vector raises the vector generation
+([embeddings.md](embeddings.md)).
 
 ## Where the vectors come from
 
