@@ -30,9 +30,11 @@ import { atomRetirementsRestorableCheck } from '../../src/commands/doctor/checks
 import { personTitleDuplicatesEntry } from '../../src/commands/doctor/checks/entity-duplicates.ts';
 import { factsUndatedLines } from '../../src/commands/doctor/checks/facts-pages.ts';
 import { checkSchemaPackConsistency } from '../../src/commands/doctor/schema-pack-checks.ts';
+import { unchangedBodyAtoms } from '../../src/commands/doctor/checks/atom-body-recheck.ts';
 import { functionSearchPathProblems } from '../../src/commands/doctor/checks/function-search-path.ts';
 import { legacySearchPathFunctions } from '../../src/core/function-search-path.ts';
 import { ATOM_REEXTRACT_RETIRED_BY } from '../../src/core/persistence/atom-retirement-hold.ts';
+import { contentHash } from '../../src/core/utils.ts';
 
 const { parityTest } = parityArms(testBackends());
 
@@ -154,6 +156,66 @@ describe('doctor lists text keys by byte', () => {
     const graded = (check.details as any).per_source.map((g: { source_id: string }) => g.source_id);
     expect(graded).toEqual(SOURCES_BYTES);
     return graded;
+  });
+
+  parityTest('the unchanged-body recheck cuts its 200 groups in byte order', {
+    methods: ['putPage', 'createVersion', 'getPage', 'listBodyRecheckGroups', 'countReusedManagedAtoms', 'readBodyRecheckPage', 'listBodyRecheckVersions'],
+  }, async (engine) => {
+    const body = { type: 'note' as const, title: 'Origin', compiled_truth: 'Origin body.', timeline: '' };
+    // The edition the matching atom was extracted from: a version whose hash starts with a lower-case letter, which
+    // sorts after the upper-case filler hashes below by byte and before them under en_US. The page is written with the
+    // nonce, snapshotted, then written back without it, so no live page holds that hash.
+    let nonce = 0;
+    let edition = contentHash({ ...body, frontmatter: { nonce }, tags: [] });
+    while (!/^[a-f]/.test(edition)) edition = contentHash({ ...body, frontmatter: { nonce: ++nonce }, tags: [] });
+    await engine.putPage('notes/origin', { ...body, frontmatter: { nonce } });
+    await engine.createVersion('notes/origin');
+    await engine.putPage('notes/origin', body);
+    const atom = (slug: string, title: string, hash: string) => engine.putPage(slug, { type: 'atom' as never, title, compiled_truth: `${title}.`, timeline: '',
+      frontmatter: { source_hash: hash, source_slug: 'notes/origin', extracted_at: '2026-01-01T00:00:00Z' } });
+    for (let g = 1; g <= 200; g++) await atom(`atoms/filler-${g}`, `Filler ${g}`, `Fz${String(g).padStart(14, '0')}`);
+    await atom('atoms/match', 'Match', edition.slice(0, 16));
+    // The cut keeps the 200 upper-case filler hashes; the match sorts after them by byte, so it is not rechecked.
+    const cut = (await engine.listBodyRecheckGroups()).map(g => `${g.sh}:${g.n}`);
+    expect(cut).toEqual(Array.from({ length: 200 }, (_, g) => `Fz${String(g + 1).padStart(14, '0')}:1`));
+    // The page and the edition the recheck would compare: the live inline body, and the one snapshot with the nonce.
+    const originId = Number((await engine.getPage('notes/origin'))!.id);
+    const page = await engine.readBodyRecheckPage(originId);
+    expect(page).toEqual({ body_storage: 'inline', compiled_truth: body.compiled_truth, timeline: body.timeline });
+    const versions = (await engine.listBodyRecheckVersions(originId)).map(v => ({ title: v.title, type: v.type, compiled_truth: v.compiled_truth,
+      frontmatter: typeof v.frontmatter === 'string' ? JSON.parse(v.frontmatter) : v.frontmatter }));
+    expect(versions).toEqual([{ title: body.title, type: body.type, compiled_truth: body.compiled_truth, frontmatter: { nonce } }]);
+    const unchanged = await unchangedBodyAtoms(engine);
+    expect(unchanged).toBe(0);
+    return { cut, page, versions, unchanged };
+  });
+
+  parityTest('a managed atom a run reused at the page content is counted, not grouped, and a failed run is not a reuse', {
+    methods: ['putPage', 'getPage', 'readSourceIncarnationArchived', 'insertOpCheckpointIfAbsent', 'listBodyRecheckGroups', 'countReusedManagedAtoms'],
+  }, async (engine) => {
+    await engine.putPage('notes/origin', { type: 'note' as const, title: 'Origin', compiled_truth: 'Origin body.', timeline: '' });
+    const origin = (await engine.getPage('notes/origin'))!;
+    const atom = (slug: string, title: string, hash: string, extra: Record<string, unknown>) => engine.putPage(slug, { type: 'atom' as never, title, compiled_truth: `${title}.`, timeline: '',
+      frontmatter: { source_hash: hash, source_slug: 'notes/origin', extracted_at: '2026-01-01T00:00:00Z', ...extra } });
+    await atom('atoms/reused', 'Reused', 'ffffffffffffffff', { managed_extraction: 'true' });
+    await atom('atoms/other-edition', 'Other edition', 'eeeeeeeeeeeeeeee', { managed_extraction: 'true' });
+    await atom('atoms/unmanaged', 'Unmanaged', 'ffffffffffffffff', {});
+    const incarnation = (await engine.readSourceIncarnationArchived('default'))!.incarnation;
+    const checkpoint = (extra: Record<string, unknown>) => [{ kind: 'page', sourceId: 'default', incarnation, pageId: Number(origin.id),
+      contentHash: origin.content_hash, atomsContentHash: 'ffffffffffffffffzzzz', ...extra }];
+    const groups = async () => (await engine.listBodyRecheckGroups()).map(g => `${g.sh}:${g.n}`);
+    // Before any checkpoint every drifted atom is a group and none is a reuse.
+    const before = { reused: await engine.countReusedManagedAtoms(), groups: await groups() };
+    expect(before).toEqual({ reused: 0, groups: ['eeeeeeeeeeeeeeee:1', 'ffffffffffffffff:2'] });
+    // A failed run is not a reuse.
+    await engine.insertOpCheckpointIfAbsent('managed-atoms', 'failed', checkpoint({ failure: 'x' }));
+    const failed = { reused: await engine.countReusedManagedAtoms(), groups: await groups() };
+    expect(failed).toEqual(before);
+    // A whole run that reused the atoms at the page's current content is one: the managed atom leaves the groups, the unmanaged one stays.
+    await engine.insertOpCheckpointIfAbsent('managed-atoms', 'reused', checkpoint({}));
+    const reused = { reused: await engine.countReusedManagedAtoms(), groups: await groups() };
+    expect(reused).toEqual({ reused: 1, groups: ['eeeeeeeeeeeeeeee:1', 'ffffffffffffffff:1'] });
+    return { before, failed, reused };
   });
 
   parityTest('function-search-path reads list overloads by byte signature', {

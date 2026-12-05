@@ -1,4 +1,9 @@
-
+/**
+ * The doctor and fence census read statements of BrainEngine.
+ * Declarations moved verbatim out of engine.ts; `BrainEngine` extends this interface, so the member set is unchanged.
+ */
+import type * as AtomBacklogSql from '../engine-sql/atom-backlog.ts';
+import type * as RemediationRecordsSql from '../engine-sql/remediation-records.ts';
 import type * as DoctorAccSql from '../engine-sql/doctor-acc.ts';
 import type * as DoctorBrainSql from '../engine-sql/doctor-brain.ts';
 import type * as DoctorCheckpointsSql from '../engine-sql/doctor-checkpoints.ts';
@@ -38,6 +43,10 @@ export interface DoctorMembers {
   readSlugRepairPage(pageId: number, sourceId: string): Promise<SlugSpellingRepairSql.SourceSlugSpellingCandidateRow | null>;
   /** The slug of page `pageId` when it belongs to `sourceId`, or null. */
   readPageSlugInSource(pageId: number, sourceId: string): Promise<string | null>;
+  /** The live markdown pages a reindex would re-chunk (chunker below `chunkerVersion` or no contextual mode), of `type` when named, and their body characters. */
+  readReindexSpendInputs(chunkerVersion: number, type: string | null): Promise<RemediationRecordsSql.ReindexSpendInputs>;
+  /** Writes one remediation step's `migration_impact_log` row. */
+  insertImpactLogRow(row: RemediationRecordsSql.ImpactLogRow): Promise<void>;
   // Doctor reads (engine-sql/doctor-reads.ts): the statements doctor checks ran through executeRaw.
   /** The `schema_pack.source.<id>` config rows: of `sourceIds` when named (`[]` names none), else every source's; unordered. */
   listSchemaPackSourceOverrides(sourceIds: readonly string[] | null): Promise<DoctorReadsSql.SchemaPackSourceOverrideRow[]>;
@@ -47,6 +56,14 @@ export interface DoctorMembers {
   countAbandonedTakes(sourceIds: readonly string[] | null): Promise<number>;
   /** Cached take verdicts with applied = true, on takes of `sourceIds` pages when named. */
   countAppliedTakeGrades(sourceIds: readonly string[] | null): Promise<number>;
+
+  // Doctor reads, second set (engine-sql/doctor-derived.ts): the statements more doctor checks and their repairs ran through executeRaw.
+  /**
+   * The ignored-privacy-label values of live pages by key (at most 1000 values on PGLite and Postgres, 50 on the Rust
+   * engine; 100001 pages scanned); `sourceIds` narrows it, `honorAliases: false` counts alias values too (PGLite and
+   * Postgres; the Rust store still applies the alias rule).
+   */
+  readIgnoredPrivacyLabelCounts(opts: { sourceIds?: string[]; timeoutMs: number; honorAliases?: boolean }): Promise<DoctorDerivedSql.IgnoredPrivacyLabelRow[]>;
   /** Live pages of unarchived sources chunked below the safe-chunk fence: the ones a repair rebuilds and the ones it keeps. */
   countSafeIndexPending(sourceIds?: string[]): Promise<DoctorDerivedSql.RebuildableCounts>;
   /** Live pages whose text projection is behind and whose body holds a private key block: rebuildable and kept. */
@@ -65,6 +82,8 @@ export interface DoctorMembers {
   readPageCompiledTruths(ids: number[], timeoutMs?: number): Promise<Array<{ id: number; body: string | null }>>;
   /** Age of the oldest live chunk with no vector in `column`, the chunks with no pending-since stamp, and whether the oldest predates the backfill. */
   readEmbeddingBacklogAge(column: string): Promise<DoctorDerivedSql.EmbeddingBacklogAgeRow | undefined>;
+  /** Per source among `sourceIds`: the live-body chunks with no vector in `column`, the unstamped ones and the oldest pending-since stamp. */
+  readEmbedBacklogRows(column: string, sourceIds: string[]): Promise<DoctorDerivedSql.EmbedBacklogRow[]>;
   /** Held and capped large pages with chunks still waiting for `column`, by source, state and reason. */
   listBudgetLimitedRows(opts: { column: string; sourceId?: string; signature: string | null }): Promise<DoctorDerivedSql.BudgetLimitedRow[]>;
   /** How many applying budget holds are older than a day, and the oldest update time. */
@@ -89,8 +108,18 @@ export interface DoctorMembers {
   listOrphanGenerationCandidates(sourceIds: readonly string[], kind: string | null): Promise<DoctorDerivedSql.OrphanGenerationCandidateRow[]>;
   /** The atom provenance drift counts (none when the aggregate returned no row). */
   readAtomProvenanceCounts(): Promise<DoctorDerivedSql.AtomProvenanceCounts | undefined>;
+  /** The unchanged-body recheck's drifted atom groups of live inline pages, by page id then source hash (at most 200). */
+  listBodyRecheckGroups(): Promise<DoctorDerivedSql.BodyRecheckGroup[]>;
+  /** The drifted managed atoms of live pages a run reused at the page's current content (#10886): counted as unchanged, not in the groups. */
+  countReusedManagedAtoms(): Promise<number>;
+  /** The body storage and body columns of the page with this id, or null. */
+  readBodyRecheckPage(pageId: number): Promise<DoctorDerivedSql.BodyRecheckPage | null>;
+  /** The newest 20 inline versions of the page that hold a body, newest first. */
+  listBodyRecheckVersions(pageId: number): Promise<DoctorDerivedSql.BodyRecheckVersion[]>;
   /** The 7-day extract rollup per kind; `withExpected: false` is the pre-v141 text. */
   readExtractRollup7d(withExpected: boolean): Promise<DoctorDerivedSql.ExtractRollupRow[]>;
+  /** `extract --explain <kind>`: that kind's 7-day extract rollup aggregate (null columns when it has none). */
+  readExtractKindRollup7d(kind: string): Promise<DoctorDerivedSql.ExtractKindRollupRow | null>;
   /** The recorded halt reasons of the 7-day extract rollup, per kind and reason. */
   listRecordedHaltReasons7d(): Promise<DoctorDerivedSql.RecordedHaltReasonRow[]>;
   // Doctor persistence reads (engine-sql/doctor-persistence.ts): the statements the persistence checks ran through executeRaw.
@@ -171,6 +200,8 @@ export interface DoctorMembers {
   // Doctor page reads (engine-sql/doctor-pages.ts): the page-table statements doctor checks ran through executeRaw.
   /** Live pages without an `embed_skip` marker whose body and timeline are over `minBytes` bytes, largest first (at most 101). */
   listOversizedPages(minBytes: number): Promise<DoctorPagesSql.OversizedPageRow[]>;
+  /** Live pages with title, body and timeline heads and frontmatter, newest update first (`limit` of them), or all of them (`null`). */
+  listScraperJunkCandidates(limit: number | null): Promise<DoctorPagesSql.ScraperJunkRow[]>;
   /** Live pages whose frontmatter holds the key `marker` (`quarantine` or `content_flag`). */
   countMarkedPages(marker: DoctorPagesSql.PageMarker): Promise<number>;
   /** Live `always_load` pages stored in segments with more than `maxBytes` body bytes. */
@@ -205,6 +236,10 @@ export interface DoctorMembers {
   listBracketPathPages(): Promise<DoctorPagesSql.BracketPathPage[]>;
   /** Live pages of an unarchived source whose slug matches the slug-change pattern (in `sourceIds` when given), in id order. */
   listSlugPathCandidates(sourceIds: string[] | null): Promise<DoctorPagesSql.SlugPathCandidate[]>;
+  /** Per candidate slug, each of `default` and `sourceId` with a live page at it (a null `source_id` row: neither), by slug then source (the multi_source_drift probe). */
+  probeSlugSources(slugs: readonly string[], sourceId: string): Promise<DoctorPagesSql.SlugSourceRow[]>;
+  /** Pages awaiting atom extraction (no atom of their current content yet, no held or tombstoned disposition) in the query's source scope; `opts.signal` cancels the count on the SQL engines. */
+  countAtomExtractionBacklog(query: AtomBacklogSql.AtomBacklogQuery, opts?: { signal?: AbortSignal }): Promise<number>;
   /** The sources with a live page, by id in byte order (the extract_atoms_backlog roster). */
   listAtomBacklogSourceIds(): Promise<Array<{ source_id: string }>>;
   /** The projection queue by class (pending text, failed, sealable and reimport images, protected, archived) in a read scope, the age of the oldest job that needs work, and the database time of the count. */
@@ -357,6 +392,10 @@ export interface DoctorMembers {
   listVisibilityCandidatePages(sourceIds: readonly string[] | null): Promise<DoctorBrainSql.VisibilityCandidatePage[]>;
   /** Held files of non-archived sources that a git hold of `holdOp` records as `visibility_noncanonical`. */
   countVisibilityNoncanonicalHolds(holdOp: string, sourceIds: readonly string[] | null): Promise<number>;
+  /** Held files of non-archived sources that a git hold of `holdOp` records as `readers_noncanonical`. */
+  countReadersNoncanonicalHolds(holdOp: string, sourceIds: readonly string[] | null): Promise<number>;
+  /** Live pages of non-archived sources whose frontmatter names readers with a misspelled `readable_by` key. */
+  listReaderCandidatePages(sourceIds: readonly string[] | null): Promise<DoctorBrainSql.VisibilityCandidatePage[]>;
   /** The failed, conflicted or cancelled receipts that unfinished managed-sync cursors wait on. */
   listContentBlockedReceipts(): Promise<DoctorBrainSql.ContentBlockedReceipt[]>;
   /** The failed, conflicted or cancelled receipts a source's sync pass admitted (the receipt intent carries the pass id). */

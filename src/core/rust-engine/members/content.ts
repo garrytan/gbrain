@@ -118,6 +118,7 @@ export const CONTENT_MEMBERS = {
   listSupportedChunkIds: 'chunks',
   listSymbolChunkIds: 'chunks',
   listWalkChunkRows: 'chunks',
+  readReindexSpendInputs: 'chunks',
   listWithdrawalChunks: 'chunks',
   deleteChunksForPages: 'chunks',
   listContextualModeCandidates: 'chunks',

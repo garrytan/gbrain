@@ -145,13 +145,7 @@ async function runExtractionBacklogs(ctx: DoctorContext): Promise<Check[]> {
   if (engine) {
     try {
       const { hasMalformedPathSegment, isPoisonedPath } = await import('../../../core/sync.ts');
-      const candidates = await engine.executeRaw<{ slug: string; source_id: string; source_path: string }>(
-        `SELECT slug, source_id, source_path FROM pages
-          WHERE source_path IS NOT NULL AND deleted_at IS NULL
-            AND (source_path LIKE '%[%' OR source_path LIKE '%]%'
-                 OR source_path ~ '[[:cntrl:]]')`,
-        [],
-      );
+      const candidates = await engine.listBracketPathPages();
       const malformed = candidates.filter(r => hasMalformedPathSegment(r.source_path));
       if (malformed.length > 0) {
         const poisoned = malformed.filter(r => isPoisonedPath(r.source_path)).length;
@@ -568,9 +562,7 @@ async function runDefaultSourcePath(ctx: DoctorContext): Promise<Check[]> {
   // bail silently here when engine is null since the check needs DB access.
   if (engine !== null) try {
     const { findMisroutedPages } = await import('../../../core/multi-source-drift.ts');
-    const sources = await engine!.executeRaw<{ id: string; local_path: string | null }>(
-      `SELECT id, local_path FROM sources`,
-    );
+    const sources = await engine!.listSourceRecords();
     const nonDefaultWithPath = sources.filter(s => s.id !== 'default' && s.local_path);
     if (sources.length > 1 && nonDefaultWithPath.length > 0) {
       const result = await findMisroutedPages(

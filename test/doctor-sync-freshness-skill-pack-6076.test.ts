@@ -11,7 +11,7 @@
  * days) or widened (a git-backed pack hides staleness).
  * Seams: real PGLite (and Postgres through test/postgres-unit-arms.txt) with
  * the pack rows written directly (publication triggers suppressed), plus an
- * engine proxy whose adopted-pack read throws.
+ * engine proxy whose adopted-pack read (listAdoptedSkillPackSourceIds) throws.
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { randomUUID } from 'node:crypto';
@@ -112,11 +112,12 @@ for (const backend of testBackends()) {
       const failing = new Proxy(engine, {
         get(target, prop, receiver) {
           const value = Reflect.get(target, prop, receiver);
-          if (prop !== 'executeRaw') return typeof value === 'function' ? value.bind(target) : value;
-          return async (sql: string, params?: unknown[]) => {
-            if (sql.includes('FROM shared_skill_packs')) throw Object.assign(new Error('permission denied for table shared_skill_packs'), { code: '42501' });
-            return (value as BrainEngine['executeRaw']).call(target, sql, params);
-          };
+          // The adopted-pack read is the typed member listAdoptedSkillPackSourceIds (it runs on the engine's own read
+          // path, not through the proxy's executeRaw), so the failure is injected on that member.
+          if (prop === 'listAdoptedSkillPackSourceIds') {
+            return async () => { throw Object.assign(new Error('permission denied for table shared_skill_packs'), { code: '42501' }); };
+          }
+          return typeof value === 'function' ? value.bind(target) : value;
         },
       }) as BrainEngine;
       const result = await checkSyncFreshness(failing);

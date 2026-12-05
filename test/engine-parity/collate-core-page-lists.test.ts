@@ -26,6 +26,8 @@ import type { BrainEngine } from '../../src/core/engine.ts';
 import type { OperationContext } from '../../src/core/ops/contract.ts';
 import { operations } from '../../src/core/operations.ts';
 import { previewAttendanceRepair } from '../../src/core/attendance-repair.ts';
+import { pendingCoreNotices } from '../../src/core/core-memory.ts';
+import { readCompanyBrainEvidence } from '../../src/core/company-brain/evidence.ts';
 import { chatChannelCensus } from '../../src/core/grants/shared-exposure.ts';
 import { readPageSizeStates } from '../../src/core/page-embedding-budget.ts';
 import { fileLinkOwnership } from '../../src/core/link-reconciliation.ts';
@@ -82,6 +84,43 @@ describe('attendance repair scan window', () => {
     }
     expect(walked).toEqual([...BYTE_SLUGS]);
     return walked;
+  });
+});
+
+describe('core and company-brain lists', () => {
+  parityTest('pendingCoreNotices lists one notice per (source, slug) by byte', { methods: ['executeRaw'], requires: 'raw_sql' }, async (engine, backend) => {
+    for (const id of MIXED_SOURCES) await createSource(engine, backend, id);
+    for (const id of MIXED_SOURCES) {
+      for (const slug of MIXED_SLUGS) {
+        for (const actor of ['one', 'two']) {
+          await engine.executeRaw('INSERT INTO core_edit_notices (source_id, slug, revision, actor) VALUES ($1, $2, $3, $4)', [id, slug, 'r1', actor]);
+        }
+      }
+    }
+    const notices = (await pendingCoreNotices(engine)).map(n => [n.source_id, n.slug]);
+    const expected = BYTE_SOURCES.flatMap(id => BYTE_SLUGS.map(slug => [id, slug]));
+    expect(notices).toEqual(expected);
+    return notices;
+  });
+
+  parityTest('readCompanyBrainEvidence picks the first page, owner and decision by byte', { methods: ['putPage', 'addLinksBatch', 'readCompanyBrainEvidenceRows'] }, async (engine, backend) => {
+    await createSource(engine, backend, 'brain-example');
+    const put = (slug: string, type: string) => engine.putPage(slug, { type, title: `Title ${slug}`, compiled_truth: `${slug} body`, timeline: '' } as never, { sourceId: 'brain-example' });
+    const link = (from: string, to: string, link_type: string) => ({ from_slug: from, to_slug: to, link_type, context: '', link_source: 'markdown',
+      from_source_id: 'brain-example', to_source_id: 'brain-example' });
+    for (const slug of MIXED_SLUGS) await put(slug, 'decision');
+    await put('m-hub', 'decision');
+    await put('z-target', 'decision');
+    // supersedes: the byte-first sender is a-z; a sender with several targets takes its byte-first target.
+    await engine.addLinksBatch([
+      ...MIXED_SLUGS.map(slug => link(slug, 'z-target', 'supersedes')),
+      ...MIXED_SLUGS.map(slug => link('m-hub', slug, 'owned_by')),
+    ]);
+    const evidence = await readCompanyBrainEvidence(engine, 'brain-example');
+    expect(evidence.page?.citation).toBe(`brain-example::${BYTE_SLUGS[0]}`);
+    expect(evidence.supersession).toMatchObject({ status: 'verified', citations: [`brain-example::${BYTE_SLUGS[0]}`, 'brain-example::z-target'] });
+    expect(evidence.ownership).toMatchObject({ status: 'verified', citations: ['brain-example::m-hub', `brain-example::${BYTE_SLUGS[0]}`] });
+    return evidence;
   });
 });
 

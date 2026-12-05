@@ -3,6 +3,8 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const DOCTOR_MEMBERS = {
+  // health: doctor reads, second set (engine-sql/doctor-derived.ts)
+  readIgnoredPrivacyLabelCounts: 'health',
   countSafeIndexPending: 'health',
   countCredentialProjectionPending: 'health',
   countPagesByTypeAndOwner: 'health',
@@ -12,6 +14,7 @@ export const DOCTOR_MEMBERS = {
   listTimelineHistoryBatch: 'health',
   readPageCompiledTruths: 'health',
   readEmbeddingBacklogAge: 'health',
+  readEmbedBacklogRows: 'health',
   listBudgetLimitedRows: 'health',
   readBudgetHoldAge: 'health',
   listImageAssetFiles: 'health',
@@ -24,10 +27,16 @@ export const DOCTOR_MEMBERS = {
   listHeldGenerations: 'health',
   listOrphanGenerationCandidates: 'health',
   readAtomProvenanceCounts: 'health',
+  listBodyRecheckGroups: 'health',
+  countReusedManagedAtoms: 'health',
+  readBodyRecheckPage: 'health',
+  listBodyRecheckVersions: 'health',
   readExtractRollup7d: 'health',
+  readExtractKindRollup7d: 'health',
   listRecordedHaltReasons7d: 'health',
   // doctor page reads (engine-sql/doctor-pages.ts)
   listOversizedPages: 'health',
+  listScraperJunkCandidates: 'health',
   countMarkedPages: 'health',
   countOversizedCorePages: 'health',
   readRawProvenanceGaps: 'health',
@@ -45,10 +54,12 @@ export const DOCTOR_MEMBERS = {
   listFactsPageBodies: 'health',
   listBracketPathPages: 'health',
   listSlugPathCandidates: 'health',
+  probeSlugSources: 'health',
   listSchemaPackSourceOverrides: 'health',
   countContextualCoverage: 'health',
   countAbandonedTakes: 'health',
   countAppliedTakeGrades: 'health',
+  countAtomExtractionBacklog: 'health',
   listAtomBacklogSourceIds: 'health',
   readProjectionBacklog: 'health',
   listGitImageHoldCounts: 'health',
@@ -133,6 +144,8 @@ export const DOCTOR_MEMBERS = {
   readOldestSourceCreatedAt: 'sources',
   listVisibilityCandidatePages: 'health',
   countVisibilityNoncanonicalHolds: 'persistence_journal',
+  countReadersNoncanonicalHolds: 'persistence_journal',
+  listReaderCandidatePages: 'health',
   listContentBlockedReceipts: 'persistence_journal',
   listPassAdmittedReceipts: 'persistence_journal',
   // The legacy_slug_spellings check: row security (the store has none) and the candidate page scan
