@@ -383,8 +383,8 @@ class SeedRun {
     try {
       // A partial store of the build that started the seed stays at its format number until this seed has checked that
       // it may resume it and writes its first row; a build that refuses the resume leaves a store that build still opens.
-      // The store refuses this open, writing no record, when an older build's seed owns it (`format_upgrade_refused`): the
-      // usual open would upgrade it first, and the older build would then refuse its own partial seed. A record file a
+      // The store refuses this open, writing no record, when an older build wrote it (`format_upgrade_refused`): the usual
+      // open would upgrade it first, and the older build would then refuse its own partial seed. A record file a
       // crash left open gets redb's own recovery first, which rewrites pages but no record.
       store = await this.deps.openStore(load.addon, this.storePath, { keepSeedFormat: true });
     } catch (e) {

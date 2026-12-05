@@ -280,7 +280,7 @@ async function openRustStore(
     const notYet = code === 'store_absent' || code === 'seed_absent' || code === 'rust_store_locked' || code === 'owner_unverified';
     if (code === 'store_admission_busy' || code === 'seed_changed') openTimedOut = true;
     else if (notYet && existsSync(journalPath(shadowDir))) openTimedOut = true;
-    // A store that holds no seed, another seed than seed.json names, one this build cannot read (`rust_store_unreadable`), one an older build seeded
+    // A store that holds no seed, another seed than seed.json names, one this build cannot read (`rust_store_unreadable`), one an older build wrote
     // that the admission could ask only through an open that would upgrade it (`format_upgrade_refused`), or one that cannot be asked, is no transient state: the child stays up with no engine (it names no evidence epoch) and answers `unavailable`, and does not ask again until a
     // reseed replaces the store.
     // An open that stayed pending past the deadline is unknown, not new: nothing was verified about the store, so it is refused like an

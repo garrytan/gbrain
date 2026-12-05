@@ -26,6 +26,8 @@ import { storeAdmissionPath, storeGuard } from '../src/shadow/store-admission.ts
 const TARGET = detectAddonTarget();
 const BUILT = process.env.GBRAIN_RUST_ENGINE_ADDON ?? join(import.meta.dir, '..', 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);
 const HAVE_ADDON = TARGET !== null && existsSync(BUILT);
+// The lock-holder case holds the store with util-linux `flock`, which stock macOS lacks: there it is reported skipped, by name.
+const HAVE_FLOCK = Bun.which('flock') !== null;
 if (!HAVE_ADDON && (process.env.GBRAIN_TEST_REQUIRE_RUST_ADDON === '1' || process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1')) {
   throw new Error(`a Rust addon is required here but ${BUILT} does not exist; run bun run rust:build`);
 }
@@ -101,7 +103,7 @@ const connectCode = (call: Promise<unknown>): Promise<string> => call.then(() =>
   // the admission asks through the open that keeps the format number. That open must say the store is held
   // (`rust_store_locked`, which the shadow child asks again), not refuse it for good from FORMAT (`format_upgrade_refused`, which
   // the child would never ask again). The store stays at format 7 and is admitted once the other process lets go.
-  test('a format-7 store another process holds is rust_store_locked, keeps its format, and is admitted once it is let go', async () => {
+  test.skipIf(!HAVE_FLOCK)(`a format-7 store another process holds is rust_store_locked, keeps its format, and is admitted once it is let go${HAVE_FLOCK ? '' : ' (skipped: util-linux flock is not installed)'}`, async () => {
     const { shadow, store } = await shadowWith(FIXTURE_SEED);
     const holder = Bun.spawn(['flock', '-o', '-x', join(store, 'records.redb'), 'cat'], { stdin: 'pipe', stdout: 'pipe' });
     try {
@@ -126,6 +128,35 @@ const connectCode = (call: Promise<unknown>): Promise<string> => call.then(() =>
     try {
       expect(await connectCode(rust.connect({}))).toBe('connected');
     } finally { await rust.disconnect(); }
+    expect((await verifyStoreDir(addon, store)).engine_format_version).toBe(26);
+  }, 120_000);
+
+  // The read-only ask found the store held, and the holder let go before the open that keeps the format number ran. That open
+  // then sees a seeded store of an older build and refuses it (`format_upgrade_refused`), which the shadow child would never
+  // ask again; but the refusal is about the moment, not the store, so it stays `rust_store_locked` and the next ask, which
+  // reads the seed read-only, admits it. The store is held here only for the read-only ask (its pool rejects `store_locked`).
+  test('a store the read-only ask found held stays rust_store_locked when the holder lets go before the open that keeps the format number', async () => {
+    const { shadow, store } = await shadowWith(FIXTURE_SEED);
+    const { Pool } = addon as unknown as { Pool: new (threads: number) => Record<string, unknown> };
+    const heldAtTheAsk = {
+      ...addon,
+      Pool: function HeldAtTheAsk(threads: number) {
+        const pool = new Pool(threads);
+        pool.storedSeedIdAt = () => Promise.reject(Object.assign(new Error('the store is held by another handle'), { code: 'store_locked' }));
+        return pool;
+      },
+    } as unknown as RustAddon;
+    const guard = storeGuard(shadow, { waitMs: 150, pollMs: 10 });
+    const rust = openRustEngine({ addon: heldAtTheAsk, databasePath: store, admit: guard.admit, verifyStore: guard.verifyStore });
+    try {
+      expect(await connectCode(rust.connect({}))).toBe('rust_store_locked');
+    } finally { await rust.disconnect(); }
+    expect((await verifyStoreDir(addon, store)).engine_format_version).toBe(7);
+    const again = storeGuard(shadow, { waitMs: 150, pollMs: 10 });
+    const next = openRustEngine({ addon, databasePath: store, admit: again.admit, verifyStore: again.verifyStore });
+    try {
+      expect(await connectCode(next.connect({}))).toBe('connected');
+    } finally { await next.disconnect(); }
     expect((await verifyStoreDir(addon, store)).engine_format_version).toBe(26);
   }, 120_000);
 });

@@ -1323,26 +1323,77 @@ fn an_open_that_keeps_the_format_number_reports_a_record_of_another_line_as_unkn
     }
 }
 
-/// A store no seed owns (an older build made it and stopped before its seed claimed it) is no partial seed of another
-/// build: an open that keeps the format number upgrades it as the usual open does, and the seed then claims it as new.
-/// Before, it was refused as a partial seed an older build started.
+/// Every record of the store at `dir`, read through a writable open that commits nothing (redb's recovery of a file a
+/// crash left open rewrites pages, not records).
+fn every_record(dir: &Path) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let kv =
+        crate::redb_kv::RedbKv::open_existing_path(&dir.join(crate::format::RECORDS_FILE)).unwrap();
+    let mut out = Vec::new();
+    kv.snapshot()
+        .unwrap()
+        .scan(&[], &[0xFF; 64], false, &mut |k, v| {
+            out.push((k.to_vec(), v.to_vec()));
+            true
+        })
+        .unwrap();
+    out
+}
+
+/// A store that holds a seed record but lost its format record is damaged. An open that keeps the format number refuses
+/// it with `store_corrupt` before it would set it up as a new brain: no brain id, source or config is written, with or
+/// without the concurrent-writes layer, and also when the crash left the record file open (the read-only look fails, so
+/// the writable open judges it). Before, the writable open committed a new brain into the damaged store.
 #[test]
-fn an_open_that_keeps_the_format_number_upgrades_a_store_no_seed_owns() {
-    for (with_format, concurrent_writes) in [(true, false), (false, false), (true, true)] {
-        let case = format!("FORMAT {with_format}, concurrent {concurrent_writes}");
-        let dir =
-            fresh_dir(&format!("keep-unowned-{with_format}-{concurrent_writes}")).join("brain");
-        drop(open(&dir));
-        set_record_raw(&dir, 20);
-        if !with_format {
-            fs::remove_file(dir.join(FORMAT_FILE)).unwrap();
+fn an_open_that_keeps_the_format_number_refuses_a_seeded_store_without_a_format_record() {
+    for (concurrent_writes, unclean) in [(false, false), (true, false), (false, true), (true, true)]
+    {
+        let case = format!("concurrent {concurrent_writes}, unclean {unclean}");
+        let closed = seeded_dir(&format!("keep-no-record-{concurrent_writes}-{unclean}"));
+        {
+            let kv = crate::redb_kv::RedbKv::open_existing_path(
+                &closed.join(crate::format::RECORDS_FILE),
+            )
+            .unwrap();
+            let mut tx = kv.begin_write().unwrap();
+            assert!(
+                tx.get(&keys::meta(crate::seed::MANIFEST))
+                    .unwrap()
+                    .is_some(),
+                "{case}"
+            );
+            tx.delete(&keys::meta("format")).unwrap();
+            tx.commit().unwrap();
         }
-        let store = Store::open_dir(&dir, keep_options(concurrent_writes))
-            .unwrap_or_else(|e| panic!("{case}: {} {}", e.code, e.message));
-        assert_eq!(store.info().format_version, FORMAT_VERSION, "{case}");
-        assert_eq!(store.stored_seed_id().unwrap(), None, "{case}");
-        drop(store);
-        assert_eq!(numbers(&dir), (FORMAT_VERSION, FORMAT_VERSION), "{case}");
+        let before = every_record(&closed);
+        let dir = if unclean {
+            unclean_copy(
+                &closed,
+                &format!("keep-no-record-{concurrent_writes}-{unclean}-copy"),
+            )
+        } else {
+            closed.clone()
+        };
+        let bytes = fs::read(dir.join(crate::format::RECORDS_FILE)).unwrap();
+        let error = Store::open_dir(&dir, keep_options(concurrent_writes))
+            .err()
+            .unwrap_or_else(|| panic!("{case}: opened a seeded store without a format record"));
+        assert_eq!(
+            error.code,
+            crate::error::STORE_CORRUPT,
+            "{case}: {}",
+            error.message
+        );
+        if !unclean {
+            assert!(
+                fs::read(dir.join(crate::format::RECORDS_FILE)).unwrap() == bytes,
+                "{case}"
+            );
+        }
+        // No record was added or changed: no format record (brain id), no source, no config.
+        assert!(every_record(&dir) == before, "{case}");
         clean(&dir);
+        if unclean {
+            clean(&closed);
+        }
     }
 }

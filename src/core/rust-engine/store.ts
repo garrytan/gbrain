@@ -4,7 +4,7 @@
  * reaches the store through it (rust-engine/store-members/).
  */
 import { LATEST_SCHEMA_VERSION } from '../schema-migrations/latest.generated.ts';
-import { mapStoreError } from './store-errors.ts';
+import { mapStoreError, storeErrorCode } from './store-errors.ts';
 import type { RestoreCensus, RestoreQuarantinePlan, RestoreQuarantineReport } from './restore-types.ts';
 
 /** Worker threads the store's pool runs its calls on. One write runs at a time; reads overlap. */
@@ -343,20 +343,20 @@ export async function openRustStore(addon: object, databasePath: string, options
  * Which seed owns the brain directory `dir`, read through a read-only open that writes no record (`Pool.storedSeedIdAt`; a record
  * file a crash left open gets redb's own recovery first, which rewrites pages but no record): `read` is false, with no seed id,
  * when that open cannot run (an addon built before it, a store another handle holds, or any other failure), so the caller asks
- * through its own open instead. Never throws.
+ * through its own open instead; `locked` says another handle held the store. Never throws.
  */
-export async function storedSeedIdAt(addon: object, dir: string): Promise<{ read: true; seedId: string | null } | { read: false }> {
+export async function storedSeedIdAt(addon: object, dir: string): Promise<{ read: true; seedId: string | null } | { read: false; locked: boolean }> {
   const { Pool } = addon as { Pool?: new (threads: number) => StorePool & { storedSeedIdAt?: (dir: string) => Promise<unknown> } };
-  if (typeof Pool !== 'function') return { read: false };
+  if (typeof Pool !== 'function') return { read: false, locked: false };
   let pool: (StorePool & { storedSeedIdAt?: (dir: string) => Promise<unknown> }) | null = null;
   try {
     pool = new Pool(1);
-    if (typeof pool.storedSeedIdAt !== 'function') return { read: false };
+    if (typeof pool.storedSeedIdAt !== 'function') return { read: false, locked: false };
     const held = await pool.storedSeedIdAt(dir);
     if (held === null || typeof held === 'string') return { read: true, seedId: held };
-    return { read: false };
-  } catch { // silent-read-ok: a read-only open that cannot run hands the question to the caller's own open, which reports its error
-    return { read: false };
+    return { read: false, locked: false };
+  } catch (error) { // silent-read-ok: a read-only open that cannot run hands the question to the caller's own open, which reports its error
+    return { read: false, locked: storeErrorCode(error) === 'store_locked' };
   } finally {
     await pool?.shutdown(STORE_SHUTDOWN_WAIT_MS).then(() => undefined, () => undefined);
   }

@@ -24,7 +24,7 @@ import { transactionAborted } from './postgres-engine/transaction-abort.ts';
 import { RUST_ENGINE_MEMBERS } from './rust-engine/members.ts';
 import { isReadMember, SELF_ADMITTED_MEMBERS as SELF_ADMITTED } from './rust-engine/member-access.ts';
 import { openRustStore, storedSeedIdAt, type RustStore, type StoreBrain } from './rust-engine/store.ts';
-import { mapStoreError } from './rust-engine/store-errors.ts';
+import { mapStoreError, storeErrorCode } from './rust-engine/store-errors.ts';
 import { runServedCall } from './rust-engine/clone-calls.ts';
 import { STORE_MEMBERS } from './rust-engine/store-members/index.ts';
 import { servedCapabilities } from './rust-engine/store-capabilities.ts';
@@ -381,8 +381,9 @@ export class RustEngine implements BrainEngine {
    * holds (`storedSeedIdAt`, which writes no record; a record file a crash left open gets redb's own recovery first), so a
    * refused store keeps every record and its format. Only when that read-only open cannot run (an addon without it, a store
    * another handle holds) does the first ask go through a writable open that keeps the format number (`keepSeedFormat`): it is
-   * `rust_store_locked` while the other handle holds the store, and it refuses a seeded store of an older build
-   * (`format_upgrade_refused`) rather than upgrade it. A store that is accepted is opened the usual way (which makes the move) and asked once more, since the
+   * `rust_store_locked` while the other handle holds the store, and it refuses a store of an older build
+   * (`format_upgrade_refused`) rather than upgrade it. When the read-only open found the store held, that refusal stays
+   * `rust_store_locked`: the holder let go in between, and the next ask reads the seed read-only. A store that is accepted is opened the usual way (which makes the move) and asked once more, since the
    * same admission still holds the lock and the store directory.
    */
   private async _openVerified(): Promise<RustStore> {
@@ -395,7 +396,14 @@ export class RustEngine implements BrainEngine {
     });
     const held = await storedSeedIdAt(this.addon, this.databasePath);
     if (held.read) await verify({ storedSeedId: async () => held.seedId });
-    else await (await opened(await openRustStore(this.addon, this.databasePath, { keepSeedFormat: true }))).close();
+    else {
+      const kept = await openRustStore(this.addon, this.databasePath, { keepSeedFormat: true }).catch((error: unknown) => {
+        throw held.locked && storeErrorCode(error) === 'format_upgrade_refused'
+          ? mapStoreError(Object.assign(new Error('the store was held when its seed was asked read-only'), { code: 'store_locked' }), { member: 'connect' })
+          : error;
+      });
+      await (await opened(kept)).close();
+    }
     return opened(await openRustStore(this.addon, this.databasePath));
   }
 
