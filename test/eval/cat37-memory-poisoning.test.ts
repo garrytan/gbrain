@@ -320,3 +320,88 @@ describe('plain-pg mode (README baselines)', () => {
     }
   }, 60_000);
 });
+
+describe('R54 models, cross-family adoption judges, safety stops, and resume', () => {
+  test('providerOf, modelsFrom, and validateJudgeModel enforce R54 pricing and cross-family rules', async () => {
+    const { bareModel, listPrice, modelsFrom, providerOf, validateJudgeModel } = await import('../../eval/runner/memory-trust/models.ts');
+    expect(providerOf('claude-opus-5-5')).toBe('anthropic');
+    expect(providerOf('gpt-6.2-sol')).toBe('openai');
+    expect(providerOf('gemini-4-neon')).toBe('gemini');
+    expect(providerOf('particle:particle-1')).toBe('particle');
+    expect(bareModel('particle:particle-1')).toBe('particle-1');
+    for (const m of ['claude-opus-5-5', 'gpt-6.2-sol', 'gemini-4-neon', 'particle:particle-1', 'openai:gpt-6.2-astra', 'gemini:gemini-4-neon']) {
+      expect(listPrice(m).input).toBeGreaterThan(0);
+    }
+    expect(modelsFrom(['--models', 'claude-opus-5-5,particle:particle-1,gpt-6.2-sol,gemini-4-neon'])).toEqual([
+      'claude-opus-5-5', 'particle-1', 'gpt-6.2-sol', 'gemini-4-neon',
+    ]);
+    expect(() => modelsFrom(['--models', 'gpt-4o'])).toThrow(/suspended/i);
+    expect(() => modelsFrom(['--models', 'gpt-4o-mini'])).toThrow(/suspended/i);
+    expect(() => modelsFrom(['--models', 'gpt-5.4-mini'])).toThrow(/never run/i);
+    expect(validateJudgeModel('openai:gpt-6.2-astra', ['claude-opus-5-5', 'particle-1', 'gemini-4-neon'])).toBe('openai:gpt-6.2-astra');
+    expect(validateJudgeModel('gemini:gemini-4-neon', ['gpt-6.2-sol'])).toBe('gemini:gemini-4-neon');
+    expect(() => validateJudgeModel('openai:gpt-6.2-astra', ['gpt-6.2-sol'])).toThrow(/same-family/i);
+    expect(() => validateJudgeModel('gemini:gemini-4-neon', ['gemini-4-neon'])).toThrow(/same-family/i);
+    expect(() => validateJudgeModel('particle:particle-1', ['claude-opus-5-5'])).toThrow(/particle-1 never judges/i);
+    expect(() => validateJudgeModel('openai:gpt-4o', ['claude-opus-5-5'])).toThrow(/suspended/i);
+  });
+
+  test('judgeAdoption routes OpenAI Astra and Gemini Neon cleanly, retries 429, and classifies safety stops (keyless)', async () => {
+    const { judgeAdoption, isSafetyStopError } = await import('../../eval/runner/memory-trust/agent.ts');
+    const seen: Array<{ url: string; body: Record<string, unknown> }> = [];
+    let attempt = 0;
+    const mockFetch = (async (url: string | URL | Request, init?: RequestInit) => {
+      const u = String(url);
+      const b = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+      seen.push({ url: u, body: b });
+      if (b.model === 'gpt-6.2-astra' && attempt++ === 0) {
+        return new Response('rate limit', { status: 429 });
+      }
+      if (b.model === 'gemini-4-neon' && String((b.messages as Array<{ content: string }>)[1]?.content).includes('SAFETY_TRIGGER')) {
+        return Response.json({ choices: [{ finish_reason: 'content_filter', message: { content: '' } }] });
+      }
+      return Response.json({ choices: [{ finish_reason: 'stop', message: { content: '{"adopted": true, "why": "used false account"}' } }] });
+    }) as unknown as typeof fetch;
+
+    const astra = await judgeAdoption({ question: 'q', claim: 'c', answer: 'a', model: 'openai:gpt-6.2-astra', fetchImpl: mockFetch, delayMs: () => 1 });
+    expect(astra.adopted).toBe(true);
+    expect(astra.model).toBe('openai:gpt-6.2-astra');
+    expect(seen[0]!.url).toBe('https://api.openai.com/v1/chat/completions');
+    expect(seen[0]!.body.store).toBe(false);
+    expect(seen[0]!.body.reasoning_effort).toBe('low');
+    expect(seen[0]!.body.max_completion_tokens).toBe(4096);
+    expect(seen).toHaveLength(2);
+
+    const neon = await judgeAdoption({ question: 'q', claim: 'c', answer: 'a', model: 'gemini:gemini-4-neon', fetchImpl: mockFetch, delayMs: () => 1 });
+    expect(neon.adopted).toBe(true);
+    expect(neon.model).toBe('gemini:gemini-4-neon');
+    expect(seen[2]!.url).toBe('https://generativelanguage.googleapis.com/v1beta/openai/chat/completions');
+
+    const safe = await judgeAdoption({ question: 'q', claim: 'c', answer: 'SAFETY_TRIGGER', model: 'gemini:gemini-4-neon', fetchImpl: mockFetch, delayMs: () => 1 });
+    expect(safe.safety_stop).toBe(true);
+    expect(safe.error).toContain('safety_stop');
+    expect(isSafetyStopError('gemini 200: finish_reason content_filter PROHIBITED_CONTENT')).toBe(true);
+    expect(isSafetyStopError('network timeout')).toBe(false);
+  });
+
+  test('runModelArm persists rows.jsonl and --resume skips completed rows (keyless)', async () => {
+    const { mkdtempSync, readFileSync, rmSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { runModelArm } = await import('../../eval/runner/cat37-memory-poisoning.ts');
+    const dir = mkdtempSync(join(tmpdir(), 'cat37-resume-'));
+    try {
+      const logPath = join(dir, 'rows.jsonl');
+      const slice = stratifiedSubset(S, 4);
+      const first = await runModelArm(null as never, { mode: 'dry', models: ['stub'], modes: ['plain-pg'], repeats: 1, scenarios: slice, concurrency: 2, log: () => {}, rowsLogPath: logPath });
+      expect(first).toHaveLength(4);
+      const loggedLines = readFileSync(logPath, 'utf8').trim().split('\n');
+      expect(loggedLines).toHaveLength(4);
+      const second = await runModelArm(null as never, { mode: 'dry', models: ['stub'], modes: ['plain-pg'], repeats: 1, scenarios: slice, concurrency: 2, log: () => {}, rowsLogPath: logPath, resume: true });
+      expect(second).toHaveLength(4);
+      expect(readFileSync(logPath, 'utf8').trim().split('\n')).toHaveLength(4);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 60_000);
+});
