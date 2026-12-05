@@ -130,6 +130,11 @@ struct State {
     /// absent). A rollback that must write sequences forward puts these back in the same base
     /// write, so it never releases the writer before the sequences are saved.
     undo: BTreeMap<Vec<u8>, Option<Vec<u8>>>,
+    /// Set when a statement or a savepoint, commit or page-key change panicked, when a statement's
+    /// merge into the base failed part way, or when a dropped layer's id counters could not be
+    /// written back. From then on every read, write, savepoint and commit refuses (Postgres's
+    /// "current transaction is aborted", SQLSTATE 25P02); only a rollback ends the transaction.
+    aborted: bool,
     /// The transaction in the brain's record of writes in flight (`write_watch.rs`); released once the transaction has
     /// committed or rolled back. Declared last, so a transaction dropped without an end releases it after its rollback.
     in_flight: Option<crate::write_watch::WatchGuard>,
@@ -173,9 +178,48 @@ fn closed() -> StoreError {
     StoreError::new(STORE_CLOSED, "the transaction has ended")
 }
 
+fn aborted() -> StoreError {
+    StoreError::new(
+        INVALID_STATE,
+        "the transaction is aborted: a statement panicked or could not be undone; only a rollback can end it",
+    )
+}
+
+/// The transaction's exclusive lock for one statement, savepoint change, commit or page-key
+/// change ([`Transaction::exclusive`]). A panic that unwinds out of that step drops the running
+/// statement's layer and leaves the transaction rollback-only, before the lock is released. That
+/// only touches memory: a store call that failed or panicked during the unwind could leave a
+/// half-made change or abort the process. The id counters the statement raised stay in
+/// `State::counters`, so the rollback writes them forward.
+struct Exclusive<'a> {
+    tx: &'a Transaction,
+    /// The thread was already unwinding when the step began (a call from a `Drop`), so that
+    /// panic is not the step's.
+    panicking_before: bool,
+    /// Declared last: released after `drop` has marked the transaction.
+    _lock: MutexGuard<'a, ()>,
+}
+
+impl Drop for Exclusive<'_> {
+    fn drop(&mut self) {
+        if std::thread::panicking() && !self.panicking_before {
+            let mut state = lock(&self.tx.state);
+            state.statement = None;
+            state.aborted = true;
+        }
+    }
+}
+
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
+
+/// A test seam's hook, given the key it runs for and whether the transaction reads as aborted then.
+#[cfg(test)]
+type MergeSeam = std::cell::RefCell<Option<Box<dyn FnMut(&[u8], bool)>>>;
+/// A test seam's hook that may fail, given the key it runs for.
+#[cfg(test)]
+type FallibleKeySeam = std::cell::RefCell<Option<Box<dyn FnMut(&[u8]) -> Result<()>>>>;
 
 #[cfg(test)]
 thread_local! {
@@ -185,12 +229,23 @@ thread_local! {
 
 #[cfg(test)]
 thread_local! {
+    /// Test seam: runs before each write a statement's merge sends to the base, with its key and
+    /// the transaction's aborted flag; a test panics from it to stand for a store that panics part
+    /// way through the merge.
+    static MERGE_BASE_WRITE: MergeSeam = std::cell::RefCell::new(None);
+    /// Test seam: runs before each read that writes a counter floor back after a dropped layer; a
+    /// test fails or panics from it to stand for a store read that fails there.
+    static RESTORE_READ: FallibleKeySeam = std::cell::RefCell::new(None);
     /// Test seam: runs on a reader's thread when `Store::statement_turn` finds a statement of the
     /// transaction running on another thread, just before it waits for it.
     pub(crate) static WAITING_FOR_STATEMENT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         std::cell::RefCell::new(None);
     /// Test seam: runs on the rolling-back thread right after the rollback releases the writer.
     static ROLLBACK_RELEASED_WRITER: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        std::cell::RefCell::new(None);
+    /// Test seam: runs after a commit is durable, just before the seeded format is published; a
+    /// test panics from it to stand for a publication that panics.
+    static PUBLISH_AFTER_COMMIT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         std::cell::RefCell::new(None);
 }
 
@@ -292,8 +347,13 @@ impl<'a> Overlay<'a> {
 }
 
 impl State {
+    /// The base, while the transaction is open and not aborted.
     fn base(&self) -> Result<&dyn KvWrite> {
-        self.base.as_deref().ok_or_else(closed)
+        let base = self.base.as_deref().ok_or_else(closed)?;
+        if self.aborted {
+            return Err(aborted());
+        }
+        Ok(base)
     }
 
     /// The overlay layers, top first.
@@ -374,9 +434,7 @@ impl State {
 
     /// Writes into the top layer: the statement, else the top savepoint, else the base.
     fn write_top(&mut self, key: &[u8], value: Option<&[u8]>) -> Result<()> {
-        if self.base.is_none() {
-            return Err(closed());
-        }
+        self.base()?;
         if let Some(v) = value.and_then(|v| counter_value(key, v)) {
             let seen = self.counters.entry(key.to_vec()).or_insert(v);
             *seen = (*seen).max(v);
@@ -396,6 +454,13 @@ impl State {
 
     /// Writes into the base, first keeping what the key held before (`undo`).
     fn write_base(&mut self, key: &[u8], value: Option<&[u8]>) -> Result<()> {
+        self.base()?;
+        self.put_base(key, value)
+    }
+
+    /// `write_base` without the rollback-only check: `merge_down` marks the transaction aborted
+    /// while it merges, and writes through this.
+    fn put_base(&mut self, key: &[u8], value: Option<&[u8]>) -> Result<()> {
         let base = self.base.as_mut().ok_or_else(closed)?;
         if !self.undo.contains_key(key) {
             self.undo.insert(key.to_vec(), base.get(key)?);
@@ -409,6 +474,7 @@ impl State {
     /// Takes `count` ids from the base's allocator and remembers the highest value the sequence
     /// took, so a rollback writes it forward.
     fn allocate(&mut self, key: &[u8], count: u64) -> Result<u64> {
+        self.base()?;
         if self
             .layers_top_down()
             .any(|layer| layer.writes.contains_key(key))
@@ -426,7 +492,9 @@ impl State {
         Ok(first)
     }
 
-    /// Merges `layer` into what is now the top (the statement's parent savepoint, or the base).
+    /// Merges `layer` into what is now the top (the statement's parent savepoint, or the base). A
+    /// merge into the base that fails part way leaves the transaction rollback-only, so the half
+    /// of it already in the base is never committed.
     fn merge_down(&mut self, layer: Layer) -> Result<()> {
         if let Some(parent) = self.savepoints.last_mut() {
             parent.writes.extend(layer.writes);
@@ -435,9 +503,20 @@ impl State {
         }
         self.root_locks.extend(layer.locks);
         self.base()?;
+        // Rollback-only until the whole layer is in the base: a store error or a panic part way
+        // leaves the base holding only some of the statement's writes, which no commit may keep.
+        // The state lock is held for the whole merge, so no other caller sees the mark.
+        self.aborted = true;
         for (key, value) in layer.writes {
-            self.write_base(&key, value.as_deref())?;
+            #[cfg(test)]
+            MERGE_BASE_WRITE.with(|seam| {
+                if let Some(seam) = seam.borrow_mut().as_mut() {
+                    seam(&key, self.aborted);
+                }
+            });
+            self.put_base(&key, value.as_deref())?;
         }
+        self.aborted = false;
         Ok(())
     }
 
@@ -452,6 +531,7 @@ impl State {
         };
         self.savepoints.clear();
         self.statement = None;
+        self.aborted = false;
         self.root_locks.clear();
         let undo = std::mem::take(&mut self.undo);
         let mut counters = std::mem::take(&mut self.counters);
@@ -476,17 +556,46 @@ impl State {
     }
 
     /// After a layer is dropped: every counter is at least the highest value this transaction
-    /// gave it, so an id handed out by the dropped layer is not handed out again.
+    /// gave it, so an id handed out by the dropped layer is not handed out again. A counter no
+    /// open savepoint wrote goes back into the base (kept in `undo`), so a savepoint never holds
+    /// it as a direct write and the sequence still allocates. When this fails the transaction is
+    /// rollback-only: it might otherwise hand out an id below a counter it raised.
     fn restore_counters(&mut self) -> Result<()> {
+        let restored = self.write_counters_back();
+        if restored.is_err() {
+            self.aborted = true;
+        }
+        restored
+    }
+
+    fn write_counters_back(&mut self) -> Result<()> {
         let counters: Vec<(Vec<u8>, u64)> =
             self.counters.iter().map(|(k, v)| (k.clone(), *v)).collect();
         for (key, value) in counters {
+            #[cfg(test)]
+            RESTORE_READ.with(|seam| match seam.borrow_mut().as_mut() {
+                Some(seam) => seam(&key),
+                None => Ok(()),
+            })?;
             let visible = self
                 .get(&key)?
                 .and_then(|bytes| keys::be8(&bytes))
                 .unwrap_or(0);
-            if visible < value {
-                self.write_top(&key, Some(&value.to_be_bytes()))?;
+            if visible >= value {
+                continue;
+            }
+            let bytes = value.to_be_bytes();
+            if self.layers_top_down().any(|l| l.writes.contains_key(&key)) {
+                self.write_top(&key, Some(&bytes))?;
+            } else {
+                // A raise, not a direct write: an optimistic base refuses to allocate from a
+                // sequence key the transaction also wrote directly. Rollback writes counters
+                // forward on its own, so no undo entry is needed.
+                self.base()?;
+                self.base
+                    .as_mut()
+                    .ok_or_else(closed)?
+                    .raise_counter(&key, value)?;
             }
         }
         Ok(())
@@ -613,9 +722,20 @@ impl Transaction {
         Box::new(TxReader(self.clone()))
     }
 
+    /// Takes the exclusive lock for one step; a panic out of the step leaves the transaction
+    /// rollback-only ([`Exclusive`]).
+    fn exclusive(&self) -> Exclusive<'_> {
+        let lock = lock(&self.exclusive);
+        Exclusive {
+            tx: self,
+            panicking_before: std::thread::panicking(),
+            _lock: lock,
+        }
+    }
+
     /// Runs `f` as one statement of the transaction (see the module docs).
     pub(crate) fn statement<T>(&self, f: impl FnOnce(&mut dyn KvWrite) -> Result<T>) -> Result<T> {
-        let _exclusive = lock(&self.exclusive);
+        let _exclusive = self.exclusive();
         struct Running<'a>(&'a AtomicU64);
         impl Drop for Running<'_> {
             fn drop(&mut self) {
@@ -709,6 +829,7 @@ impl Store {
                 counters: BTreeMap::new(),
                 allocated: BTreeMap::new(),
                 undo: BTreeMap::new(),
+                aborted: false,
                 in_flight,
             }),
             exclusive: Mutex::new(()),
@@ -731,6 +852,30 @@ impl Store {
         Ok(())
     }
 
+    /// Checks the bound transaction for a call that reads or writes no record (the transaction
+    /// settings): `store_closed` once it has ended, and the aborted error (`invalid_state`) once it
+    /// is rollback-only, as a read or write gets. Ok on a store with no transaction. Memory only.
+    pub fn check_transaction(&self) -> Result<()> {
+        let Some(tx) = self.bound.as_ref() else {
+            return Ok(());
+        };
+        lock(&tx.state).base().map(|_| ())
+    }
+
+    /// Makes the bound transaction rollback-only after a member panicked outside its statements
+    /// (the binding calls this from its panic boundary, `call_store`): a statement the member ran
+    /// before the panic has merged, and nothing after the panic may commit it. Memory only, so it
+    /// is safe while the panic unwinds. Does nothing on a store with no transaction or an ended one.
+    pub fn abort_after_panic(&self) {
+        let Some(tx) = self.bound.as_ref() else {
+            return;
+        };
+        let mut state = lock(&tx.state);
+        if state.base.is_some() {
+            state.aborted = true;
+        }
+    }
+
     /// True while the bound transaction is open.
     pub fn transaction_open(&self) -> bool {
         self.bound
@@ -748,7 +893,7 @@ impl Store {
     /// Opens a savepoint and returns its depth (1 for the first).
     pub fn savepoint(&self) -> Result<u32> {
         let tx = self.transaction()?;
-        let _exclusive = lock(&tx.exclusive);
+        let _exclusive = tx.exclusive();
         let mut state = lock(&tx.state);
         state.base()?;
         state.savepoints.push(Layer::default());
@@ -772,7 +917,7 @@ impl Store {
     /// Releases the innermost savepoint: its writes and page keys move to its parent.
     pub fn release_savepoint(&self, depth: u32) -> Result<()> {
         let tx = self.transaction()?;
-        let _exclusive = lock(&tx.exclusive);
+        let _exclusive = tx.exclusive();
         let mut state = lock(&tx.state);
         Self::top_savepoint(&state, depth)?;
         let layer = state.savepoints.pop().unwrap_or_default();
@@ -785,7 +930,7 @@ impl Store {
     /// advanced stay advanced.
     pub fn rollback_savepoint(&self, depth: u32) -> Result<()> {
         let tx = self.transaction()?;
-        let _exclusive = lock(&tx.exclusive);
+        let _exclusive = tx.exclusive();
         let mut state = lock(&tx.state);
         Self::top_savepoint(&state, depth)?;
         state.savepoints.pop();
@@ -801,7 +946,7 @@ impl Store {
     /// sequence; one made read-only later commits the writes it made before.
     pub fn commit_transaction(&self) -> Result<u64> {
         let tx = self.transaction()?;
-        let _exclusive = lock(&tx.exclusive);
+        let _exclusive = tx.exclusive();
         let mut state = lock(&tx.state);
         state.base()?;
         while let Some(layer) = state.savepoints.pop() {
@@ -823,8 +968,19 @@ impl Store {
         let version = committed?;
         // A seed call inside the transaction wrote the seeded number in the transaction's own view, so its publication
         // (`FORMAT`, the handle) found nothing committed then. The commit is durable here, so a failure to write `FORMAT`
-        // does not fail it: the handle keeps the number `FORMAT` holds and the next writable open repairs `FORMAT`.
-        let _ = self.publish_seeded_format();
+        // does not fail it: the handle keeps the number `FORMAT` holds and the next writable open repairs `FORMAT`. A
+        // panic there does not fail it either: the caller would roll back a commit that is already durable. The panic's
+        // payload is dropped inside its own catch, since a payload's destructor may panic too.
+        let published = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            #[cfg(test)]
+            if let Some(seam) = PUBLISH_AFTER_COMMIT.with(|seam| seam.borrow_mut().take()) {
+                seam();
+            }
+            self.publish_seeded_format()
+        }));
+        if let Err(payload) = published {
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop(payload)));
+        }
         Ok(version)
     }
 
@@ -856,7 +1012,7 @@ impl Store {
     /// Returns every key the transaction holds, sorted.
     pub fn hold_page_keys(&self, keys: &[PageKeyHint], hinted: bool) -> Result<Vec<HeldKey>> {
         let tx = self.transaction()?;
-        let _exclusive = lock(&tx.exclusive);
+        let _exclusive = tx.exclusive();
         let mut state = lock(&tx.state);
         state.base()?;
         let mut ordered: Vec<&PageKeyHint> = keys.iter().collect();
@@ -1171,6 +1327,161 @@ mod tests {
         assert!(next > handed, "id {next} was handed out again");
     }
 
+    /// True when `f` panicked.
+    fn panics<T>(f: impl FnOnce() -> T) -> bool {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).is_err()
+    }
+
+    /// A statement that panics leaves the transaction rollback-only, as Postgres leaves a
+    /// transaction after an error until `ROLLBACK`: no later read on it sees the half-made writes,
+    /// no later write, savepoint or commit runs, and the rollback keeps nothing of it.
+    #[test]
+    fn a_statement_that_panics_makes_the_transaction_rollback_only() {
+        let s = store();
+        let t = s.begin_transaction(false).unwrap();
+        t.write(|tx| tx.put(b"xa", b"kept")).unwrap();
+        assert!(panics(|| t.write(|tx| -> Result<()> {
+            tx.put(b"xb", b"half")?;
+            panic!("a member panics mid-statement")
+        })));
+        let seen = t.read().and_then(|read| read.get(b"xb"));
+        assert!(
+            !matches!(seen, Ok(Some(_))),
+            "a read after the panic sees the panicked statement's write"
+        );
+        let read = t.read().and_then(|read| read.get(b"xa"));
+        assert_eq!(read.map_err(|e| e.code), Err(INVALID_STATE));
+        let write = t.write(|tx| tx.put(b"xc", b"later"));
+        assert_eq!(write.map_err(|e| e.code), Err(INVALID_STATE));
+        assert_eq!(t.savepoint().map_err(|e| e.code), Err(INVALID_STATE));
+        assert_eq!(
+            t.commit_transaction().map_err(|e| e.code),
+            Err(INVALID_STATE)
+        );
+        t.rollback_transaction().unwrap();
+        let after = s.read().unwrap();
+        for key in [b"xa", b"xb", b"xc"] {
+            assert_eq!(after.get(key).unwrap(), None);
+        }
+        s.write(|tx| tx.put(b"xd", b"next")).unwrap();
+    }
+
+    /// A panic part way through a statement's merge into the base (the store panics on its second
+    /// write) never commits the half of it that reached the base.
+    #[test]
+    fn a_panic_while_a_statement_merges_into_the_base_commits_none_of_it() {
+        let s = store();
+        let t = s.begin_transaction(false).unwrap();
+        let mut writes = 0;
+        MERGE_BASE_WRITE.with(|seam| {
+            *seam.borrow_mut() = Some(Box::new(move |_, _| {
+                writes += 1;
+                if writes == 2 {
+                    panic!("the store panics part way through the merge")
+                }
+            }))
+        });
+        let panicked = panics(|| {
+            t.write(|tx| {
+                tx.put(b"ya", b"one")?;
+                tx.put(b"yb", b"two")
+            })
+        });
+        MERGE_BASE_WRITE.with(|seam| seam.borrow_mut().take());
+        assert!(panicked);
+        assert_eq!(
+            t.commit_transaction().map_err(|e| e.code),
+            Err(INVALID_STATE),
+            "a commit after a half-made merge"
+        );
+        t.rollback_transaction().unwrap();
+        let read = s.read().unwrap();
+        assert_eq!(
+            (read.get(b"ya").unwrap(), read.get(b"yb").unwrap()),
+            (None, None)
+        );
+    }
+
+    /// A failed statement that raised an id counter directly, whose counter cannot be written
+    /// back (the read fails), leaves the transaction rollback-only: it never hands out an id below
+    /// the counter, and the rollback still raises the counter.
+    #[test]
+    fn a_counter_that_cannot_be_written_back_makes_the_transaction_rollback_only() {
+        let s = store();
+        let t = s.begin_transaction(false).unwrap();
+        let key = keys::meta("next_probe_id");
+        RESTORE_READ.with(|seam| {
+            *seam.borrow_mut() = Some(Box::new(|_| {
+                Err(StoreError::new(STORE_IO, "the read fails"))
+            }))
+        });
+        let failed = t.write(|tx| -> Result<()> {
+            tx.put(&key, &5u64.to_be_bytes())?;
+            Err(StoreError::invalid("boom"))
+        });
+        RESTORE_READ.with(|seam| seam.borrow_mut().take());
+        assert!(failed.is_err());
+        let next = t.write(|tx| crate::pages::next_id(tx, "next_probe_id"));
+        assert!(
+            !matches!(next, Ok(id) if id < 5),
+            "the transaction handed out {next:?}, below the counter 5 a failed statement raised"
+        );
+        assert_eq!(
+            t.commit_transaction().map_err(|e| e.code),
+            Err(INVALID_STATE)
+        );
+        t.rollback_transaction().unwrap();
+        let after = s
+            .write(|tx| crate::pages::next_id(tx, "next_probe_id"))
+            .unwrap();
+        assert!(after >= 5, "id {after} was below the raised counter 5");
+    }
+
+    /// A statement that panics makes no store call while the panic unwinds: a store read that
+    /// panicked there would abort the process. Its id counters are raised by the rollback.
+    #[test]
+    fn a_panicking_statement_makes_no_store_call_while_it_unwinds() {
+        let s = store();
+        let t = s.begin_transaction(false).unwrap();
+        let key = keys::meta("next_probe_id");
+        RESTORE_READ.with(|seam| {
+            *seam.borrow_mut() = Some(Box::new(|_| panic!("a store call while unwinding")))
+        });
+        let panicked = panics(|| {
+            t.write(|tx| -> Result<()> {
+                tx.put(&key, &5u64.to_be_bytes())?;
+                panic!("a member panics mid-statement")
+            })
+        });
+        RESTORE_READ.with(|seam| seam.borrow_mut().take());
+        assert!(panicked);
+        t.rollback_transaction().unwrap();
+        let after = s
+            .write(|tx| crate::pages::next_id(tx, "next_probe_id"))
+            .unwrap();
+        assert!(after >= 5, "id {after} was below the raised counter 5");
+    }
+
+    /// A failed statement inside a savepoint that raised an id counter directly leaves the
+    /// sequence usable: the next id comes from at or above the raised counter, and the savepoint
+    /// is not left holding the counter as a direct write that refuses later ids.
+    #[test]
+    fn a_failed_statement_in_a_savepoint_leaves_the_id_sequence_usable() {
+        let s = store();
+        let t = s.begin_transaction(false).unwrap();
+        t.savepoint().unwrap();
+        let failed = t.write(|tx| -> Result<()> {
+            tx.put(&keys::meta("next_probe_id"), &5u64.to_be_bytes())?;
+            Err(StoreError::invalid("boom"))
+        });
+        assert!(failed.is_err());
+        let next = t
+            .write(|tx| crate::pages::next_id(tx, "next_probe_id"))
+            .unwrap();
+        assert!(next >= 5, "id {next} was below the raised counter 5");
+        t.commit_transaction().unwrap();
+    }
+
     fn note(title: &str) -> crate::pages::PageInput {
         serde_json::from_value(
             serde_json::json!({"type": "note", "title": title, "compiled_truth": "b"}),
@@ -1328,5 +1639,307 @@ mod tests {
             SOURCE_CHANGED
         );
         t.commit_transaction().unwrap();
+    }
+
+    /// While a statement merges into the base the transaction reads as aborted, and it reads as
+    /// usable again once the merge ends. A panic part way through the merge drops the state lock
+    /// before the step's `Exclusive` guard marks the transaction; a reader that takes the state
+    /// lock in between must find it aborted, never half of the merge.
+    #[test]
+    fn a_statement_merging_into_the_base_is_rollback_only_until_the_merge_ends() {
+        let s = store();
+        let t = s.begin_transaction(false).unwrap();
+        let seen = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let record = seen.clone();
+        MERGE_BASE_WRITE.with(|seam| {
+            *seam.borrow_mut() = Some(Box::new(move |_, aborted| {
+                record.borrow_mut().push(aborted)
+            }))
+        });
+        let merged = t.write(|tx| {
+            tx.put(b"ma", b"one")?;
+            tx.put(b"mb", b"two")
+        });
+        MERGE_BASE_WRITE.with(|seam| seam.borrow_mut().take());
+        merged.unwrap();
+        assert_eq!(
+            *seen.borrow(),
+            [true, true],
+            "aborted during each base write"
+        );
+        t.write(|tx| tx.put(b"mc", b"three")).unwrap();
+        t.commit_transaction().unwrap();
+        let read = s.read().unwrap();
+        assert_eq!(read.get(b"mb").unwrap(), Some(b"two".to_vec()));
+        assert_eq!(read.get(b"mc").unwrap(), Some(b"three".to_vec()));
+    }
+
+    /// A statement whose merge into the base fails with a store error part way (the second key's
+    /// write) leaves the transaction rollback-only, so the half already in the base is never
+    /// committed, and the rollback keeps none of it.
+    #[test]
+    fn a_statement_whose_merge_into_the_base_fails_makes_the_transaction_rollback_only() {
+        use crate::test_support::{FaultOp, FaultyKv, mem_kv};
+        let kv: Arc<dyn Kv> = Arc::new(FaultyKv {
+            inner: mem_kv(),
+            code: STORE_IO,
+            ops: &[FaultOp::Put],
+            fail_on: |key| key == b"zb",
+        });
+        let s = Store::open_kv(
+            kv,
+            Arc::new(crate::SystemEnv),
+            crate::OpenOptions::default(),
+        )
+        .unwrap();
+        let t = s.begin_transaction(false).unwrap();
+        let failed = t.write(|tx| {
+            tx.put(b"za", b"one")?;
+            tx.put(b"zb", b"two")
+        });
+        assert_eq!(failed.map_err(|e| e.code), Err(STORE_IO));
+        let read = t.read().and_then(|read| read.get(b"za"));
+        assert_eq!(read.map_err(|e| e.code), Err(INVALID_STATE));
+        assert_eq!(
+            t.commit_transaction().map_err(|e| e.code),
+            Err(INVALID_STATE)
+        );
+        t.rollback_transaction().unwrap();
+        let read = s.read().unwrap();
+        assert_eq!(
+            (read.get(b"za").unwrap(), read.get(b"zb").unwrap()),
+            (None, None)
+        );
+    }
+
+    /// With concurrent writers on, a failed statement that raised an id counter directly leaves
+    /// the sequence usable: the counter goes back to the base as a raise the shared allocator
+    /// accepts, not as a direct write that refuses every later id. The next id, inside the
+    /// transaction and after it, is at or above the raised counter, also when the shared
+    /// allocator already holds a lower value.
+    #[test]
+    fn with_concurrent_writers_a_failed_statement_leaves_the_id_sequence_usable() {
+        let s = crate::test_support::occ_store();
+        let earlier = s
+            .write(|tx| crate::pages::next_id(tx, "next_probe_id"))
+            .unwrap();
+        assert!(earlier < 5);
+        let t = s.begin_transaction(false).unwrap();
+        let failed = t.write(|tx| -> Result<()> {
+            tx.put(&keys::meta("next_probe_id"), &5u64.to_be_bytes())?;
+            Err(StoreError::invalid("boom"))
+        });
+        assert!(failed.is_err());
+        let next = t.write(|tx| crate::pages::next_id(tx, "next_probe_id"));
+        assert!(
+            matches!(next, Ok(id) if id >= 5),
+            "the next id was {next:?}, not at or above the raised counter 5"
+        );
+        t.commit_transaction().unwrap();
+        let after = s
+            .write(|tx| crate::pages::next_id(tx, "next_probe_id"))
+            .unwrap();
+        assert!(after > next.unwrap(), "id {after} was reused");
+    }
+
+    /// With concurrent writers on, an id sequence whose staged floor is the largest id refuses the
+    /// next id with `invalid_state` instead of wrapping to zero and handing the same id out again.
+    #[test]
+    fn with_concurrent_writers_an_exhausted_id_sequence_refuses_instead_of_wrapping() {
+        let s = crate::test_support::occ_store();
+        let t = s.begin_transaction(false).unwrap();
+        let failed = t.write(|tx| -> Result<()> {
+            tx.put(&keys::meta("next_probe_id"), &u64::MAX.to_be_bytes())?;
+            Err(StoreError::invalid("boom"))
+        });
+        assert!(failed.is_err());
+        for _ in 0..2 {
+            let next = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                t.write(|tx| crate::pages::next_id(tx, "next_probe_id"))
+            }));
+            assert!(
+                matches!(&next, Ok(Err(e)) if e.code == crate::error::INVALID_STATE),
+                "an exhausted sequence gave {next:?}, not an invalid_state refusal"
+            );
+        }
+        t.rollback_transaction().unwrap();
+        // A refused batch leaves the shared counter where it was: the next id follows the last one.
+        let key = keys::meta("next_other_id");
+        assert_eq!(s.write(|tx| tx.allocate(&key, 1)).unwrap(), 1);
+        assert!(s.write(|tx| tx.allocate(&key, u64::MAX)).is_err());
+        let next = s
+            .write(|tx| crate::pages::next_id(tx, "next_other_id"))
+            .unwrap();
+        assert_eq!(next, 2, "a refused allocation moved the shared counter");
+    }
+
+    /// A panic while the seeded format is published, after the commit is durable, does not fail
+    /// the commit: the call returns the commit's sequence, as it does when the publication fails.
+    #[test]
+    fn a_panic_after_the_commit_is_durable_still_reports_the_commit() {
+        let s = store();
+        let t = s.begin_transaction(false).unwrap();
+        t.write(|tx| tx.put(b"pa", b"kept")).unwrap();
+        PUBLISH_AFTER_COMMIT
+            .with(|seam| *seam.borrow_mut() = Some(Box::new(|| panic!("the publication panics"))));
+        let committed =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| t.commit_transaction()));
+        PUBLISH_AFTER_COMMIT.with(|seam| seam.borrow_mut().take());
+        assert!(
+            matches!(committed, Ok(Ok(_))),
+            "a durable commit was reported as {committed:?}"
+        );
+        assert_eq!(
+            s.read().unwrap().get(b"pa").unwrap(),
+            Some(b"kept".to_vec())
+        );
+    }
+
+    /// A post-commit panic whose payload panics again when it is dropped still reports the commit:
+    /// the payload is dropped inside its own catch.
+    #[test]
+    fn a_post_commit_panic_whose_payload_panics_on_drop_still_reports_the_commit() {
+        struct PanicsOnDrop;
+        impl Drop for PanicsOnDrop {
+            fn drop(&mut self) {
+                panic!("the payload panics when it is dropped");
+            }
+        }
+        let s = store();
+        let t = s.begin_transaction(false).unwrap();
+        t.write(|tx| tx.put(b"pb", b"kept")).unwrap();
+        PUBLISH_AFTER_COMMIT.with(|seam| {
+            *seam.borrow_mut() = Some(Box::new(|| std::panic::panic_any(PanicsOnDrop)))
+        });
+        let committed =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| t.commit_transaction()));
+        PUBLISH_AFTER_COMMIT.with(|seam| seam.borrow_mut().take());
+        assert!(
+            matches!(committed, Ok(Ok(_))),
+            "a durable commit was not reported as committed"
+        );
+        assert_eq!(
+            s.read().unwrap().get(b"pb").unwrap(),
+            Some(b"kept".to_vec())
+        );
+    }
+
+    /// A panic outside every statement (in a member's own code after its last statement returned)
+    /// leaves the transaction rollback-only once the binding marks it (`abort_after_panic`), and
+    /// the rollback keeps nothing of the member's statements.
+    #[test]
+    fn a_member_that_panics_after_its_statement_leaves_the_transaction_rollback_only() {
+        let s = store();
+        let t = s.begin_transaction(false).unwrap();
+        t.write(|tx| tx.put(b"qa", b"half")).unwrap();
+        t.abort_after_panic();
+        assert_eq!(
+            t.check_transaction().map_err(|e| e.code),
+            Err(INVALID_STATE)
+        );
+        let read = t.read().and_then(|read| read.get(b"qa"));
+        assert_eq!(read.map_err(|e| e.code), Err(INVALID_STATE));
+        assert_eq!(
+            t.commit_transaction().map_err(|e| e.code),
+            Err(INVALID_STATE)
+        );
+        t.rollback_transaction().unwrap();
+        assert_eq!(s.read().unwrap().get(b"qa").unwrap(), None);
+        assert_eq!(t.check_transaction().map_err(|e| e.code), Err(STORE_CLOSED));
+        // A store with no transaction has nothing to mark.
+        s.abort_after_panic();
+        s.check_transaction().unwrap();
+    }
+
+    /// The write trust members refuse on a rollback-only transaction, in the same store call that
+    /// would change or read the context, as Postgres refuses `set_config` and `current_setting`
+    /// in an aborted transaction. One call keeps the order the caller made the calls in.
+    #[test]
+    fn the_write_trust_members_refuse_on_a_rollback_only_transaction() {
+        let s = store();
+        let t = s.begin_transaction(false).unwrap();
+        let tier = vec!["gbrain.write_trust_tier".to_string()];
+        t.apply_write_trust(&tier, &["operator_curated".to_string()])
+            .unwrap();
+        t.abort_after_panic();
+        let applied = t.apply_write_trust(&tier, &["agent_written".to_string()]);
+        assert_eq!(applied.map_err(|e| e.code), Err(INVALID_STATE));
+        assert_eq!(
+            t.read_write_trust(&tier).map_err(|e| e.code),
+            Err(INVALID_STATE)
+        );
+        t.rollback_transaction().unwrap();
+    }
+
+    /// Known limit A (master behaviour, not changed here): a plain read on another thread does not
+    /// wait for a running statement, so it sees that statement's writes before the statement
+    /// ends. Only a read that takes the statement turn (`Store::statement_turn`, vector search)
+    /// waits. This test passes on master too; it pins that this branch does not widen it.
+    #[test]
+    fn known_limit_a_plain_read_on_another_thread_sees_a_running_statements_writes() {
+        use std::sync::mpsc::channel;
+        use std::time::Duration;
+        let s = store();
+        let t = s.begin_transaction(false).unwrap();
+        let (ready_tx, ready) = channel();
+        let (go, go_rx) = channel::<()>();
+        let seen = std::thread::scope(|scope| {
+            let bound = &t;
+            let writer = scope.spawn(move || {
+                bound.write(|tx| {
+                    tx.put(b"ra", b"running")?;
+                    ready_tx.send(()).unwrap();
+                    let _ = go_rx.recv_timeout(Duration::from_secs(10));
+                    Ok(())
+                })
+            });
+            ready
+                .recv_timeout(Duration::from_secs(10))
+                .expect("the statement started");
+            let seen = t.read().and_then(|read| read.get(b"ra"));
+            go.send(()).unwrap();
+            writer.join().unwrap().unwrap();
+            seen
+        });
+        assert_eq!(seen.unwrap(), Some(b"running".to_vec()));
+        t.rollback_transaction().unwrap();
+    }
+
+    /// Known limit D (master behaviour, not changed here): a rollback whose own store write fails
+    /// (here its commit) reports the error and ends the transaction, and the id floors it was
+    /// writing forward are lost, so the next writer can take an id the transaction handed out.
+    /// Tracked in the follow-up "Rust counter correctness". This test passes on master too; it
+    /// pins that this branch does not widen it. When that follow-up lands, the last assertion
+    /// flips.
+    #[test]
+    fn known_limit_d_a_rollback_whose_commit_fails_loses_its_id_floors() {
+        use crate::test_support::{FaultOp, FaultyKv, mem_kv};
+        let kv: Arc<dyn Kv> = Arc::new(FaultyKv {
+            inner: mem_kv(),
+            code: STORE_IO,
+            ops: &[FaultOp::Commit],
+            fail_on: |key| key == keys::meta("next_probe_id").as_slice(),
+        });
+        let s = Store::open_kv(
+            kv,
+            Arc::new(crate::SystemEnv),
+            crate::OpenOptions::default(),
+        )
+        .unwrap();
+        let t = s.begin_transaction(false).unwrap();
+        let handed = t
+            .write(|tx| crate::pages::next_id(tx, "next_probe_id"))
+            .unwrap();
+        assert_eq!(t.rollback_transaction().map_err(|e| e.code), Err(STORE_IO));
+        assert_eq!(
+            t.commit_transaction().map_err(|e| e.code),
+            Err(STORE_CLOSED)
+        );
+        let read = s.read().unwrap();
+        assert_eq!(read.get(&keys::meta("next_probe_id")).unwrap(), None);
+        assert_eq!(
+            handed, 1,
+            "the known loss: the floor above id {handed} is gone"
+        );
     }
 }
