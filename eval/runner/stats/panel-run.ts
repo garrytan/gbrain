@@ -189,7 +189,7 @@ export interface LabelRun {
 export async function labelRun(
   argv: readonly string[],
   out: string,
-  o: { what: string; runner: string; preregistration: string; root: string; labels: readonly string[]; sourceFingerprint: string; voters: readonly PanelMember[]; verifySource?: (ctx: { upstream: string | null }) => void; retries?: number },
+  o: { what: string; runner: string; preregistration: string; root: string; labels: readonly string[]; sourceFingerprint: string; voters: readonly PanelMember[]; externalVoters?: readonly PanelMember[]; verifySource?: (ctx: { upstream: string | null }) => void; retries?: number },
   body: (r: LabelRun) => Promise<void>,
 ): Promise<void> {
   const upstream = flag(argv, '--keyless-upstream') ?? null;
@@ -198,7 +198,8 @@ export async function labelRun(
   const budgetUsd = Number(flag(argv, '--budget-usd'));
   if (!ledgerPath || !(budgetUsd > 0)) throw new Error(`${o.what} needs --budget-ledger <file> and --budget-usd <n>`);
   if (!/^[0-9a-f]{64}$/.test(o.sourceFingerprint)) throw new Error(`${o.what}: sourceFingerprint must be a 64-hex sha256 digest`);
-  assertPanelRoutes(o.voters, upstream);
+  const externalModels = new Set((o.externalVoters ?? []).map(m => m.model));
+  assertPanelRoutes(o.voters.filter(m => !externalModels.has(m.model)), upstream);
   const ledgerExists = existsSync(ledgerPaths(ledgerPath).ledger);
   const preflightCap = ledgerExists ? ledgerCaps(ledgerPath, undefined)[0] : { label: "the ledger's program cap", usd: budgetUsd };
   const window = requireRs1Window(argv, { what: o.what, keyless: upstream !== null, caps: () => [{ label: 'the run budget', usd: budgetUsd }, preflightCap] });

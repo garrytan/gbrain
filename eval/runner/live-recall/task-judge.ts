@@ -15,19 +15,38 @@
 import { provider, type ToolSpec } from '../cat40/loop.ts';
 
 export const MODELS = ['claude-opus-5-5', 'gpt-6.1-sol', 'particle-1'] as const;
-export const SUPPORTED_MODELS = ['claude-opus-5-5', 'gpt-6.1-sol', 'gpt-6.2-sol', 'particle-1'] as const;
+export const SUPPORTED_MODELS = ['claude-opus-5-5', 'gpt-6.1-sol', 'gpt-6.2-sol', 'gemini-4-neon', 'particle-1'] as const;
 export type Model = (typeof SUPPORTED_MODELS)[number];
+export const JUDGE_PROFILES = ['legacy', 'r138'] as const;
+export type JudgeProfile = (typeof JUDGE_PROFILES)[number];
+export const SUPPORTED_JUDGES = ['gpt-6-astra', 'gpt-6.2-astra', 'claude-opus-5-5', 'gemini-4-neon'] as const;
 
-/** The counted judge for a model's rows; throws for a same-family judge or a particle judge. */
-export function judgeFor(model: string): string {
-  const judge = provider(model) === 'openai' ? 'claude-opus-5-5' : 'gpt-6-astra';
+/** Strip an explicit matching provider prefix (`particle:particle-1` -> `particle-1`) when the bare model id is supported. */
+export function normalizeModelId(raw: string): string {
+  const at = raw.indexOf(':');
+  if (at <= 0) return raw;
+  const prefix = raw.slice(0, at).toLowerCase();
+  const bare = raw.slice(at + 1);
+  if ((SUPPORTED_MODELS as readonly string[]).includes(bare) && provider(bare) === prefix) return bare;
+  return raw;
+}
+
+/**
+ * The counted judge for a model's rows; throws for a same-family judge or a particle judge.
+ * - legacy (default, Nov 9 / Dec 1 Phase 2): gpt-6-astra for non-OpenAI rows, claude-opus-5-5 for OpenAI rows.
+ * - r138 (Dec 5+ R54/R138 refresh): gpt-6.2-astra for Anthropic/Particle/Gemini rows, gemini-4-neon for OpenAI rows.
+ */
+export function judgeFor(model: string, profile: JudgeProfile = 'legacy'): string {
+  const judge = profile === 'r138'
+    ? (provider(model) === 'openai' ? 'gemini-4-neon' : 'gpt-6.2-astra')
+    : (provider(model) === 'openai' ? 'claude-opus-5-5' : 'gpt-6-astra');
   assertJudge(judge, model);
   return judge;
 }
 
-/** The descriptive second judge, on particle-1 rows only. */
-export function secondJudgeFor(model: string): string | null {
-  if (model !== 'particle-1') return null;
+/** The descriptive second judge, on particle-1 rows only under the legacy profile; omitted under r138 (R138 panel gates). */
+export function secondJudgeFor(model: string, profile: JudgeProfile = 'legacy'): string | null {
+  if (profile === 'r138' || model !== 'particle-1') return null;
   assertJudge('claude-opus-5-5', model);
   return 'claude-opus-5-5';
 }

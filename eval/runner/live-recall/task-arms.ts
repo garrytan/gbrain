@@ -485,7 +485,8 @@ export async function judgeEpisode(ctx: Pick<EpisodeContext, 'limit' | 'capCheck
   const onAttempt = (a: ProviderAttempt) => {
     const r = a.response;
     if (typeof r?.model === 'string') version = r.model;
-    if (r?.stop_reason === 'max_tokens' || (r?.status === 'incomplete' && (r.incomplete_details as { reason?: unknown } | undefined)?.reason === 'max_output_tokens')) truncated = true;
+    const finishReason = Array.isArray(r?.choices) ? (r.choices as Array<{ finish_reason?: unknown }>)[0]?.finish_reason : undefined;
+    if (r?.stop_reason === 'max_tokens' || finishReason === 'length' || (r?.status === 'incomplete' && (r.incomplete_details as { reason?: unknown } | undefined)?.reason === 'max_output_tokens')) truncated = true;
   };
   const head = { kind, key: rec.key, judge, effort, max_output_tokens: MAX_OUTPUT_TOKENS };
   for (let i = 0; i < 2; i++) {

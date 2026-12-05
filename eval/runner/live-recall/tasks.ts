@@ -53,7 +53,7 @@ import {
   ALL_ARMS, ARMS, EFFORT, FORMS, MAX_ATTEMPTS, MAX_OUTPUT_TOKENS, MAX_TURNS, PASTE_CHARS, PASTE_PAGES, SECOND_JUDGE_ARMS, TOOL_RESULT_CHARS, episodeKey, judgeEpisode, openReader, runEpisode,
   type AnswerRecord, type EpisodeContext, type GbrainReader, type JudgeRecord, type Task, type TaskArm, type TaskForm,
 } from './task-arms.ts';
-import { JUDGE_PAGE_CHARS, LABELLERS, LABEL_EFFORT, MODELS, SUPPORTED_MODELS, judgeFor, secondJudgeFor } from './task-judge.ts';
+import { JUDGE_PAGE_CHARS, JUDGE_PROFILES, LABELLERS, LABEL_EFFORT, MODELS, SUPPORTED_MODELS, judgeFor, normalizeModelId, secondJudgeFor, type JudgeProfile } from './task-judge.ts';
 import { JUDGE_CHECK_KAPPA, JUDGE_CHECK_MIN_LABELS, JUDGE_CHECK_SCHEMA, SEED, TRUNCATION_CAP, TYPES, buildTaskScorecard, checkOutbound, goldClusterSummary, judgeCheck, primaryMdd, renderTaskMarkdown, taskNeedles } from './task-scorecard.ts';
 
 const REPO_ROOT = resolve(import.meta.dir, '../../..');
@@ -445,9 +445,22 @@ function limiter() {
 }
 
 const judgedAfter = (a: AnswerRecord, j: JudgeRecord | undefined) => j !== undefined && j.at >= a.at;
-const needsSecondJudge = (a: AnswerRecord) => a.form === 'paraphrase' && SECOND_JUDGE_ARMS.includes(a.arm) && secondJudgeFor(a.model) !== null;
+const profileOf = (run: RunFile): JudgeProfile => (run.identity.judge_profile === 'r138' ? 'r138' : 'legacy');
+const judgeForRun = (run: RunFile, model: string): string => {
+  const map = run.identity.judges as Record<string, string> | undefined;
+  if (map && typeof map[model] === 'string') return map[model]!;
+  return judgeFor(model, profileOf(run));
+};
+const secondJudgeForRun = (run: RunFile, model: string): string | null => {
+  if (run.identity.second_judge_model === null) return null;
+  return secondJudgeFor(model, profileOf(run));
+};
+const needsSecondJudge = (a: AnswerRecord, profile: JudgeProfile = 'legacy') => a.form === 'paraphrase' && SECOND_JUDGE_ARMS.includes(a.arm) && secondJudgeFor(a.model, profile) !== null;
 /** The labellers for a model's answer, its counted judge first, so that judge's prompt is still in the provider's cache. */
-const labelOrder = (model: string) => [judgeFor(model), ...LABELLERS.filter(l => l !== judgeFor(model))];
+const labelOrder = (model: string, profile: JudgeProfile = 'legacy') => {
+  const j = judgeFor(model, profile);
+  return (LABELLERS as readonly string[]).includes(j) ? [j, ...LABELLERS.filter(l => l !== j)] : [...LABELLERS];
+};
 
 /**
  * The judge calls `tasks.ts judge` still owes one answered episode, in order: its judge, then every labeller on a judge
@@ -456,9 +469,10 @@ const labelOrder = (model: string) => [judgeFor(model), ...LABELLERS.filter(l =>
  */
 function judgeCallsDue(run: RunFile, store: RecordStore, a: AnswerRecord): Array<{ judge: string; kind: JudgeRecord['kind'] }> {
   const due = (x: JudgeRecord | undefined) => !judgedAfter(a, x) || (x!.status === 'judge_error' && !x!.truncated);
-  const calls = due(store.judges.get(a.key)) ? [{ judge: judgeFor(a.model), kind: 'judge' as const }] : [];
-  if (run.identity.labellers) return [...calls, ...labelOrder(a.model).filter(l => due(store.labels.get(a.key + '|' + l))).map(l => ({ judge: l, kind: 'label' as const }))];
-  return needsSecondJudge(a) && due(store.judges2.get(a.key)) ? [...calls, { judge: secondJudgeFor(a.model)!, kind: 'judge2' as const }] : calls;
+  const calls = due(store.judges.get(a.key)) ? [{ judge: judgeForRun(run, a.model), kind: 'judge' as const }] : [];
+  if (run.identity.labellers) return [...calls, ...labelOrder(a.model, profileOf(run)).filter(l => due(store.labels.get(a.key + '|' + l))).map(l => ({ judge: l, kind: 'label' as const }))];
+  const j2 = secondJudgeForRun(run, a.model);
+  return a.form === 'paraphrase' && SECOND_JUDGE_ARMS.includes(a.arm) && j2 !== null && due(store.judges2.get(a.key)) ? [...calls, { judge: j2, kind: 'judge2' as const }] : calls;
 }
 
 /**
@@ -541,8 +555,12 @@ export interface RunOptions {
   judgeCheck?: boolean;
   /** The judge check's own label-floor extension, inside the session that started it, so it needs no new window note. */
   continuing?: boolean;
+  /** Judge routing profile: 'legacy' (default, Nov 9 / Dec 1) or 'r138' (gpt-6.2-astra + gemini-4-neon). */
+  judgeProfile?: JudgeProfile;
   /** A counted run's judge-check.json, and GBEV-3's waiver note when that check did not pass. */
   judgeCheckPath?: string | null; judgeCheckWaiver?: string | null;
+  /** Explicit preregistration/window note deferring judge certification to the post-run R138 blind 3-family panel check. */
+  r138PanelCheck?: string | null;
   /** GBEV-3's note lifting an LR_JUDGE_TRUNCATED stop for the truncations recorded so far. */
   truncationWaiver?: string | null;
   /** Root directory for the confined grep baseline export (defaults to /data/tmp when present, else os.tmpdir()). */
@@ -752,7 +770,7 @@ const NOTE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
  * A counted run's judge check (R78): the judge-check.json `tasks.ts judge-check` wrote for this task file and harness.
  * A check that did not pass stops the run unless GBEV-3 waives it with a note, which the scorecard reports.
  */
-export function readJudgeCheck(path: string | null | undefined, source: string, waiver: string | null | undefined, need: { models: string[]; arms: string[] }) {
+export function readJudgeCheck(path: string | null | undefined, source: string, waiver: string | null | undefined, need: { models: string[]; arms: string[]; judgeProfile?: JudgeProfile }) {
   if (!path) throw new LiveRecallAbort('LR_JUDGE_CHECK', 'a counted run needs --judge-check <judge-check.json>');
   const text = readFileSync(path, 'utf8');
   const c = JSON.parse(text);
@@ -761,6 +779,15 @@ export function readJudgeCheck(path: string | null | undefined, source: string, 
   const covers = (have: unknown, want: string[]) => Array.isArray(have) && want.every(x => have.includes(x));
   if (c.stop !== null || c.complete !== true || !(c.n_tasks_checked >= JUDGE_CHECK_TASKS) || !covers(c.run?.models, need.models) || !covers(c.run?.arms, need.arms)) {
     throw new LiveRecallAbort('LR_JUDGE_CHECK', 'judge-check.json is unfinished or paused at its cap, or does not cover ' + JUDGE_CHECK_TASKS + ' finished tasks and this run\'s models and arms');
+  }
+  const profile: JudgeProfile = need.judgeProfile ?? 'legacy';
+  if (c.run?.judge_profile !== undefined && c.run.judge_profile !== profile) {
+    throw new LiveRecallAbort('LR_JUDGE_CHECK', 'judge-check.json certified profile ' + String(c.run.judge_profile) + ', expected ' + profile);
+  }
+  const wantJudges = [...new Set(need.models.map(m => judgeFor(m, profile)))];
+  const checkedJudges = c.judges && typeof c.judges === 'object' ? Object.keys(c.judges) : [];
+  if ((profile !== 'legacy' || checkedJudges.length > 0) && !wantJudges.every(j => checkedJudges.includes(j))) {
+    throw new LiveRecallAbort('LR_JUDGE_CHECK', 'judge-check.json certified judges [' + checkedJudges.join(', ') + '], missing counted judge(s) for profile ' + profile + ': ' + wantJudges.filter(j => !checkedJudges.includes(j)).join(', '));
   }
   if (waiver !== null && waiver !== undefined && !NOTE.test(waiver)) throw new LiveRecallAbort('LR_JUDGE_CHECK', '--judge-check-waiver takes GBEV-3\'s note id');
   if (c.passed !== true && !waiver) throw new LiveRecallAbort('LR_JUDGE_CHECK', 'the judge check did not pass; send judge-check.json to GBEV-3 before any counted call');
@@ -903,9 +930,20 @@ export async function runTaskSet(o: RunOptions, say: (line: string) => void, sha
       frozen = JSON.parse(readFileSync(o.freezePath, 'utf8'));
       if (frozen?.schema !== FREEZE_SCHEMA || frozen.tasks_sha256 !== sha256(source)) throw new LiveRecallAbort('LR_FREEZE_MISMATCH', 'task file hash differs from the freeze');
     }
+    const profile: JudgeProfile = o.judgeProfile ?? 'legacy';
     const previous = o.resume && existsSync(p.run) ? readRun(o.out) : null;
     if (previous && previous.tasks_sha256 !== sha256(source)) throw new LiveRecallAbort('LR_FREEZE_MISMATCH', 'the resumed run was made on another task file');
-    const judgeCheckRef = o.fixture || o.judgeCheck ? null : previous?.judge_check ?? readJudgeCheck(o.judgeCheckPath, source, o.judgeCheckWaiver, { models: o.models, arms: o.arms });
+    if (o.r138PanelCheck && o.judgeCheckPath) throw new LiveRecallAbort('LR_JUDGE_CHECK', 'pass either --judge-check or --r138-panel-check, not both');
+    if (o.r138PanelCheck && profile !== 'r138') throw new LiveRecallAbort('LR_JUDGE_CHECK', '--r138-panel-check requires --judge-profile r138');
+    if (profile === 'r138' && (o.judgeCheck || (!o.fixture && !previous && !o.r138PanelCheck))) {
+      throw new LiveRecallAbort('LR_JUDGE_CHECK', '--judge-profile r138 cannot use legacy 2-family judge-check; pass --r138-panel-check <note> and run eval/runner/live-recall/panel-check.ts post-run');
+    }
+    if (o.r138PanelCheck && !NOTE.test(o.r138PanelCheck)) throw new LiveRecallAbort('LR_JUDGE_CHECK', '--r138-panel-check takes a preregistration or window note id');
+    const judgeCheckRef = o.fixture || o.judgeCheck
+      ? null
+      : previous?.judge_check ?? (o.r138PanelCheck
+        ? { mode: 'r138-panel', passed: false, waiver: o.r138PanelCheck }
+        : readJudgeCheck(o.judgeCheckPath, source, o.judgeCheckWaiver, { models: o.models, arms: o.arms, judgeProfile: profile }));
     if (!Number.isInteger(o.concurrency) || o.concurrency < 1 || o.concurrency > MAX_CONCURRENCY) throw new Error('concurrency must be an integer between 1 and ' + MAX_CONCURRENCY);
     const usesGrep = o.arms.includes('grep');
     const usesGbrainRetrieval = o.arms.some(a => a === 'B' || a === 'C' || a === 'D');
@@ -962,7 +1000,8 @@ export async function runTaskSet(o: RunOptions, say: (line: string) => void, sha
         search_mode: String(brain.knobs.resolved_mode), reranker_enabled: Boolean(brain.knobs.reranker_enabled), reranker_model: String(brain.knobs.reranker_model), embedding_model: brain.embeddingModel,
         source_scope_default: brain.reader.sourceId === 'default', privacy_posture: 'remote', remote_private_pages: false,
         crag_escalation: brain.crag.escalation, crag_think: brain.crag.think, result_cache: brain.resultCache, tool_defs_digest: sha256(JSON.stringify(usesGrep ? [...brain.reader.tools, ...GREP_TOOLS] : brain.reader.tools)),
-        models: o.models, arms: o.arms, forms: o.forms, judges: Object.fromEntries(o.models.map(m => [m, judgeFor(m)])), second_judge_model: o.judgeCheck ? null : 'claude-opus-5-5',
+        models: o.models, arms: o.arms, forms: o.forms, judges: Object.fromEntries(o.models.map(m => [m, judgeFor(m, profile)])), second_judge_model: o.judgeCheck || profile === 'r138' ? null : 'claude-opus-5-5',
+        ...(profile !== 'legacy' ? { judge_profile: profile } : {}),
         labellers: o.judgeCheck ? [...LABELLERS] : null, label_effort: o.judgeCheck ? LABEL_EFFORT : null,
         effort: EFFORT, max_output_tokens: MAX_OUTPUT_TOKENS, max_turns: MAX_TURNS, tool_result_chars: TOOL_RESULT_CHARS, paste_pages: PASTE_PAGES, paste_chars: PASTE_CHARS,
         budget_usd: previous?.identity.budget_usd ?? o.paid.capUsd, window_note: o.windowNote, concurrency: o.concurrency, openai_store: false,
@@ -1045,10 +1084,10 @@ export async function runTaskSet(o: RunOptions, say: (line: string) => void, sha
         }
         if (a.status !== 'answered') return;
         const judged = (r: JudgeRecord) => { store.write(r); checkTruncation(store.calls, TRUNCATION_FLOOR, waived); };
-        if (!judgedAfter(a, store.judges.get(a.key))) judged(await judgeEpisode(ctx, task, a, judgeFor(model), 'judge'));
+        if (!judgedAfter(a, store.judges.get(a.key))) judged(await judgeEpisode(ctx, task, a, judgeFor(model, profile), 'judge'));
         if (o.judgeCheck) {
-          for (const l of labelOrder(model)) if (!stopped() && !judgedAfter(a, store.labels.get(a.key + '|' + l))) judged(await judgeEpisode(ctx, task, a, l, 'label', LABEL_EFFORT));
-        } else if (needsSecondJudge(a) && !judgedAfter(a, store.judges2.get(a.key))) judged(await judgeEpisode(ctx, task, a, secondJudgeFor(model)!, 'judge2'));
+          for (const l of labelOrder(model, profile)) if (!stopped() && !judgedAfter(a, store.labels.get(a.key + '|' + l))) judged(await judgeEpisode(ctx, task, a, l, 'label', LABEL_EFFORT));
+        } else if (needsSecondJudge(a, profile) && !judgedAfter(a, store.judges2.get(a.key))) judged(await judgeEpisode(ctx, task, a, secondJudgeFor(model, profile)!, 'judge2'));
       };
       for (const form of FORMS.filter(f => o.forms.includes(f))) {
         let done = 0;
@@ -1230,7 +1269,7 @@ function buildJudgeCheck(dir: string) {
   const r4 = (x: number) => Math.round(x * 1e4) / 1e4;
   const steps = (run.judge_check_steps ?? [run.kept_ids.length]).map(n => {
     const ids = new Set(run.kept_ids.slice(0, n));
-    const c = judgeCheck(records.filter(r => ids.has(r.key.split('|')[1]!)), run.models);
+    const c = judgeCheck(records.filter(r => ids.has(r.key.split('|')[1]!)), run.models, profileOf(run));
     return { n_tasks: n, labels: Object.fromEntries(Object.entries(c.judges).map(([j, x]: [string, any]) => [j, { correct: x.correct.n_labelled, correct_grounded: x.correct_grounded.n_labelled }])) };
   });
   const store = new RecordStore(paths(dir).records);
@@ -1240,13 +1279,13 @@ function buildJudgeCheck(dir: string) {
     return a.status !== 'answered' || [store.judges.get(key), ...LABELLERS.map(l => store.labels.get(key + '|' + l))].every(j => judgedAfter(a, j));
   }))));
   const stop = existsSync(paths(dir).capStop) ? 'LR_CAP_STOP' : null, complete = stop === null && finished.length === run.kept_ids.length;
-  const measured = judgeCheck(records, run.models);
+  const measured = judgeCheck(records, run.models, profileOf(run));
   const check = {
     ...measured, passed: measured.passed && complete, tasks_sha256: run.tasks_sha256, n_tasks_checked: finished.length, complete, steps, stop,
     run: {
       started_at: id.started_at, finished_at: id.finished_at, runner_commit: id.runner_commit, runner_dirty: id.runner_dirty, harness_digest: id.harness_digest,
       gbrain_loaded_version: id.gbrain_loaded_version, gbrain_loaded_commit: id.gbrain_loaded_commit, schema_version: id.schema_version, control: id.control,
-      effort: id.effort, labellers: id.labellers, label_effort: id.label_effort, models: id.models, arms: id.arms, truncation_waivers: run.truncation_waivers ?? [],
+      effort: id.effort, judge_profile: profileOf(run), labellers: id.labellers, label_effort: id.label_effort, models: id.models, arms: id.arms, truncation_waivers: run.truncation_waivers ?? [],
     },
     cost: { model_calls_usd: r4(roles.answer + roles.summariser + roles.judge + roles.label), by_role_usd: { answer: r4(roles.answer), summariser: r4(roles.summariser), judge: r4(roles.judge), label: r4(roles.label) }, ledger_usd: (u => (u === null ? null : r4(u)))(ledgerUsd(run.budget)) },
   };
@@ -1344,7 +1383,7 @@ export interface Estimate {
  * page; the judge and the labellers: a cited page); A, C's answerer and every output stay as measured. Each judge's cost
  * is shown on its own line. The smoke must have been judged by today's judges.
  */
-export function estimateCost(smoke: RunRecord[], smokePageChars: number, pageChars: number, n: number, forms: number | readonly TaskForm[], capUsd: number, models: readonly string[] = MODELS, arms: readonly TaskArm[] = ARMS, check: RunRecord[] | null = null): Estimate {
+export function estimateCost(smoke: RunRecord[], smokePageChars: number, pageChars: number, n: number, forms: number | readonly TaskForm[], capUsd: number, models: readonly string[] = MODELS, arms: readonly TaskArm[] = ARMS, check: RunRecord[] | null = null, judgeProfile: JudgeProfile = 'legacy'): Estimate {
   const formsCount = typeof forms === 'number' ? forms : forms.length;
   const hasParaphrase = typeof forms === 'number' ? forms > 0 : forms.includes('paraphrase');
   const nonParaphraseCount = typeof forms === 'number' ? Math.max(0, forms - 1) : forms.filter(f => f !== 'paraphrase').length;
@@ -1365,7 +1404,8 @@ export function estimateCost(smoke: RunRecord[], smokePageChars: number, pageCha
     const rows = answers.filter(a => a.arm === arm && a.model === model);
     const keys = new Set(rows.map(a => a.key));
     const answer = mean(rows.flatMap(a => (a.roles.answer ? [a.roles.answer.usage] : [])));
-    const judge = judgesOf(smoke, 'judge', keys, judgeFor(model));
+    const jModel = judgeFor(model, judgeProfile);
+    const judge = judgesOf(smoke, 'judge', keys, jModel);
     if (!answer || !judge) throw new Error('the smoke has no ' + (answer ? 'judged ' : '') + 'episode for arm ' + arm + ' and ' + model);
     perTaskForm += priceUsage(model, scale(answer, arm === 'B' || arm === 'grep' ? f.tool : arm === 'D' ? f.paste : 1));
     if (arm === 'C') {
@@ -1373,10 +1413,10 @@ export function estimateCost(smoke: RunRecord[], smokePageChars: number, pageCha
       if (!summariser) throw new Error('the smoke has no summariser call for ' + model);
       perTaskForm += priceUsage(model, scale(summariser, f.tool));
     }
-    const judged = priceUsage(judgeFor(model), scale(judge, arm === 'A' ? 1 : f.judge));
+    const judged = priceUsage(jModel, scale(judge, arm === 'A' ? 1 : f.judge));
     perTaskForm += judged;
-    byJudge[judgeFor(model)] = (byJudge[judgeFor(model)] ?? 0) + judged;
-    const second = hasParaphrase ? secondJudgeFor(model) : null;
+    byJudge[jModel] = (byJudge[jModel] ?? 0) + judged;
+    const second = hasParaphrase ? secondJudgeFor(model, judgeProfile) : null;
     if (second && SECOND_JUDGE_ARMS.includes(arm)) {
       const j2 = judgesOf(smoke, 'judge2', keys, second);
       if (!j2) throw new Error('the smoke has no second-judge call for arm ' + arm);
@@ -1418,12 +1458,18 @@ function flag(argv: string[], name: string): string | undefined {
   return at >= 0 ? argv[at + 1] : undefined;
 }
 
-function list<T extends string>(raw: string | undefined, all: readonly T[], name: string, defaults: readonly T[] = all): T[] {
+function list<T extends string>(raw: string | undefined, all: readonly T[], name: string, defaults: readonly T[] = all, normalize?: (s: string) => string): T[] {
   if (raw === undefined) return [...defaults];
-  const xs = raw.split(',').map(s => s.trim()).filter(Boolean);
+  const xs = raw.split(',').map(s => (normalize ? normalize(s.trim()) : s.trim())).filter(Boolean);
   const bad = xs.filter(x => !(all as readonly string[]).includes(x));
   if (bad.length || !xs.length) throw new Error(name + ' takes a comma list of ' + all.join(', '));
   return all.filter(a => xs.includes(a));
+}
+
+function parseJudgeProfile(raw: string | undefined): JudgeProfile {
+  if (raw === undefined) return 'legacy';
+  if ((JUDGE_PROFILES as readonly string[]).includes(raw)) return raw as JudgeProfile;
+  throw new Error('--judge-profile takes one of ' + JUDGE_PROFILES.join(', '));
 }
 
 /** Run one command with the terminal kept to say() lines; everything else goes to the run's local log. */
@@ -1483,8 +1529,16 @@ export async function main(argv: string[]): Promise<number> {
   }
   if (command === 'freeze' || command === 'estimate') {
     const out = flag(argv, '--out');
-    if (!tasksPath || (command === 'freeze' && !out) || (command === 'estimate' && (!flag(argv, '--freeze') || !flag(argv, '--smoke') || !flag(argv, '--smoke-check')))) {
-      console.error('usage: tasks.ts freeze (--fixture | --tasks <file> --gbrain <checkout>@<commit>) --out <freeze.json>\n       tasks.ts estimate --tasks <file> --freeze <freeze.json> --smoke <smoke run dir> --smoke-check <smoke judge-check dir> --gbrain <checkout>@<commit> [--out <estimate.json>]');
+    let estJudgeProfilePre: JudgeProfile = 'legacy';
+    if (command === 'estimate') {
+      try { estJudgeProfilePre = parseJudgeProfile(flag(argv, '--judge-profile')); } catch (err) {
+        console.error('live-recall: ' + (err as Error).message);
+        return 2;
+      }
+    }
+    const needsSmokeCheck = estJudgeProfilePre === 'legacy';
+    if (!tasksPath || (command === 'freeze' && !out) || (command === 'estimate' && (!flag(argv, '--freeze') || !flag(argv, '--smoke') || (needsSmokeCheck && !flag(argv, '--smoke-check'))))) {
+      console.error('usage: tasks.ts freeze (--fixture | --tasks <file> --gbrain <checkout>@<commit>) --out <freeze.json>\n       tasks.ts estimate --tasks <file> --freeze <freeze.json> --smoke <smoke run dir> [--smoke-check <smoke judge-check dir>] [--judge-profile legacy|r138] --gbrain <checkout>@<commit> [--out <estimate.json>]');
       return 2;
     }
     return withLog(join(dirname(resolve(out ?? flag(argv, '--freeze')!)), command + '-log'), async say => {
@@ -1503,18 +1557,20 @@ export async function main(argv: string[]): Promise<number> {
         if (frozen?.schema !== FREEZE_SCHEMA || frozen.tasks_sha256 !== sha256(source)) throw new LiveRecallAbort('LR_FREEZE_MISMATCH', 'task file hash differs from the freeze');
         const lines = new Set<number>(frozen.kept_lines);
         const kept = parsed.filter(t => lines.has(t.line)).map(t => t.task);
-        let estModels: string[], estArms: TaskArm[], estForms: TaskForm[];
+        let estModels: string[], estArms: TaskArm[], estForms: TaskForm[], estJudgeProfile: JudgeProfile;
         try {
-          estModels = list(flag(argv, '--models'), SUPPORTED_MODELS, '--models', MODELS);
+          estModels = list(flag(argv, '--models'), SUPPORTED_MODELS, '--models', MODELS, normalizeModelId);
           estArms = list(flag(argv, '--arms'), ALL_ARMS, '--arms', ARMS);
           estForms = list(flag(argv, '--forms'), FORMS, '--forms');
+          estJudgeProfile = estJudgeProfilePre;
         } catch (err) {
           console.error('live-recall: ' + (err as Error).message);
           return 2;
         }
-        const smokeDir = flag(argv, '--smoke')!, checkDir = flag(argv, '--smoke-check')!;
+        const smokeDir = flag(argv, '--smoke')!, checkDir = flag(argv, '--smoke-check') ?? null;
         const smokeRun = readRun(smokeDir);
-        const e = estimateCost(loadRecords(paths(smokeDir).records).records, smokeRun.gold_page_chars_mean, await goldPageChars(brain.reader, kept), kept.length, estForms, COUNTED_CAP_USD, estModels, estArms, loadRecords(paths(checkDir).records).records);
+        const checkRecords = checkDir ? loadRecords(paths(checkDir).records).records : null;
+        const e = estimateCost(loadRecords(paths(smokeDir).records).records, smokeRun.gold_page_chars_mean, await goldPageChars(brain.reader, kept), kept.length, estForms, COUNTED_CAP_USD, estModels, estArms, checkRecords, estJudgeProfile);
         if (out) writeJson(out, e);
         say('estimate: $' + e.per_task_form_usd.toFixed(2) + ' per task form, of which judges ' + Object.entries(e.judge_per_task_form_usd).map(([j, x]) => j + ' $' + x.toFixed(2)).join(', ') + ' (+$' + e.second_judge_per_task_usd.toFixed(2) + ' second judge per paraphrase task), page factors ' + JSON.stringify(e.page_factor) + '; projected paraphrase pass $' + e.paraphrase_usd.toFixed(2) + ', total $' + e.total_usd.toFixed(2) + ' against the $' + e.cap_usd + ' cap');
         say('judge check: ' + e.judge_check_tasks + ' tasks at $' + (e.judge_check_labels_per_task_usd ?? 0).toFixed(2) + ' of labels per task, projected $' + (e.judge_check_usd ?? 0).toFixed(2) + ' ($' + (e.judge_check_max_usd ?? 0).toFixed(2) + ' if the label floor adds tasks up to ' + JUDGE_CHECK_MAX_TASKS + ') against its $' + e.judge_check_cap_usd + ' cap');
@@ -1592,15 +1648,16 @@ export async function main(argv: string[]): Promise<number> {
   const checking = command === 'judge-check';
   if (!tasksPath) { console.error('usage: tasks.ts ' + command + ' (--fixture | --tasks <file> --freeze <freeze.json> --gbrain <checkout>@<commit>' + (checking ? '' : ' --judge-check <judge-check.json>') + ') --budget-usd <dollars> --budget-ledger <ledger>'); return 2; }
   const out = resolve(flag(argv, '--out') ?? join(REPO_ROOT, 'eval/reports/live-recall-tasks', new Date().toISOString().replace(/[:.]/g, '-') + (checking ? '-judge-check' : '') + (fixture ? '-fixture' : '')));
-  let models: string[], forms: TaskForm[], arms: TaskArm[];
+  let models: string[], forms: TaskForm[], arms: TaskArm[], judgeProfile: JudgeProfile;
   try {
-    models = list(flag(argv, '--models'), SUPPORTED_MODELS, '--models', MODELS);
+    models = list(flag(argv, '--models'), SUPPORTED_MODELS, '--models', MODELS, normalizeModelId);
     forms = checking ? ['paraphrase'] : list(flag(argv, '--forms'), FORMS, '--forms');
     arms = list(flag(argv, '--arms'), ALL_ARMS, '--arms', ARMS);
+    judgeProfile = parseJudgeProfile(flag(argv, '--judge-profile'));
   } catch (e) { console.error('live-recall: ' + (e as Error).message); return 2; }
   const concurrency = flag(argv, '--concurrency') !== undefined ? Number(flag(argv, '--concurrency')) : TASK_CONCURRENCY;
   if (!Number.isInteger(concurrency) || concurrency < 1 || concurrency > MAX_CONCURRENCY) { console.error('live-recall: --concurrency must be an integer between 1 and ' + MAX_CONCURRENCY); return 2; }
-  const missing = [...new Set([...models, ...models.map(judgeFor), ...(checking ? LABELLERS : [])].map(m => KEY_ENV[provider(m)]))].filter(k => !process.env[k]);
+  const missing = [...new Set([...models, ...models.map(m => judgeFor(m, judgeProfile)), ...(checking ? LABELLERS : [])].map(m => KEY_ENV[provider(m)]))].filter(k => !process.env[k]);
   if (missing.length) { console.error('live-recall: set ' + missing.join(', ') + ' (test -n only; never print them)'); return 2; }
   const capUsd = fixture ? SMOKE_CAP_USD : checking ? JUDGE_CHECK_CAP_USD : COUNTED_CAP_USD;
   const budgetUsd = budgetOptionsFrom(argv).budgetUsd;
@@ -1617,7 +1674,9 @@ export async function main(argv: string[]): Promise<number> {
         out, gut, fixture, tasksPath, freezePath: flag(argv, '--freeze') ?? null, databaseUrlEnv, forms, arms, models,
         limit: flag(argv, '--limit') ? Number(flag(argv, '--limit')) : checking ? JUDGE_CHECK_TASKS : null, concurrency,
         resume: argv.includes('--resume'), windowNote: flag(argv, '--window-note') ?? null, paid,
-        judgeCheckPath: flag(argv, '--judge-check') ?? null, judgeCheckWaiver: flag(argv, '--judge-check-waiver') ?? null, truncationWaiver: flag(argv, '--truncation-waiver') ?? null,
+        judgeProfile,
+        judgeCheckPath: flag(argv, '--judge-check') ?? null, judgeCheckWaiver: flag(argv, '--judge-check-waiver') ?? null,
+        r138PanelCheck: flag(argv, '--r138-panel-check') ?? null, truncationWaiver: flag(argv, '--truncation-waiver') ?? null,
         exportRoot, maxExportBytes, maxDiskUsagePct,
       };
       if (checking) {
