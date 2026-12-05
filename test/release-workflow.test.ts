@@ -338,6 +338,149 @@ describe('release.yml ↔ ML-DSA-65 offline release signing (GST-5003)', () => {
     );
     expect(String(verifyStep?.run ?? '')).toContain('Refusing unsigned repair');
   });
+
+  test('version completeness job routes 0-byte published SHA256SUMS/.sig into --verify-published (exists=false) while aborting on real download or tooling errors (GST-5160)', () => {
+    const versionSteps = jobs.version.steps as Array<Record<string, unknown>>;
+    const vStep = versionSteps.find((s) => s.id === 'v');
+    expect(vStep).toBeDefined();
+    const versionRun = String(vStep!.run);
+    expect(versionRun).toContain('[ -f "$sums_tmp/SHA256SUMS" ]');
+    expect(versionRun).toContain('[ -f "$sums_tmp/SHA256SUMS.mldsa65.sig" ]');
+    expect(versionRun).not.toContain('[ -s "$sums_tmp/SHA256SUMS" ]');
+    expect(versionRun).not.toContain('[ -s "$sums_tmp/SHA256SUMS.mldsa65.sig" ]');
+
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-rel-ver-'));
+    try {
+      const bin = join(dir, 'bin');
+      const repo = join(dir, 'repo');
+      mkdirSync(bin, { recursive: true });
+      mkdirSync(join(repo, 'scripts'), { recursive: true });
+      writeFileSync(join(repo, 'VERSION'), '0.60.808.0\n');
+      // Fake sleep so retry paths finish instantaneously
+      writeFileSync(join(bin, 'sleep'), '#!/usr/bin/env bash\nexit 0\n', { mode: 0o755 });
+      // Fake gh driving release view + release download according to MODE env
+      const expected = [
+        'gbrain-darwin-arm64',
+        'gbrain-darwin-arm64.tar.xz',
+        'gbrain-engine-rust-darwin-arm64.node',
+        'gbrain-engine-rust-linux-x64-glibc.node',
+        'gbrain-engine-rust.sha256.json',
+        'gbrain-linux-x64',
+        'gbrain-linux-x64.tar.xz',
+        'gbrain-skill-resolver.mjs',
+        'gbrain-skill-resolver.mjs.sha256',
+      ];
+      const digest = 'a'.repeat(64);
+      const validSums = expected.map((n) => `${digest}  ${n}`).join('\n') + '\n';
+      const validAssetsJson = JSON.stringify({
+        assets: [
+          ...expected.map((n) => ({ name: n, digest: `sha256:${digest}` })),
+          { name: 'SHA256SUMS', digest: 'sha256:' + 'b'.repeat(64) },
+        ],
+      });
+      const validAssetsWithSigJson = JSON.stringify({
+        assets: [
+          ...expected.map((n) => ({ name: n, digest: `sha256:${digest}` })),
+          { name: 'SHA256SUMS', digest: 'sha256:' + 'b'.repeat(64) },
+          { name: 'SHA256SUMS.mldsa65.sig', digest: 'sha256:' + 'c'.repeat(64) },
+        ],
+      });
+      writeFileSync(join(dir, 'assets-valid.json'), validAssetsJson);
+      writeFileSync(join(dir, 'assets-with-sig.json'), validAssetsWithSigJson);
+      writeFileSync(join(dir, 'sums-valid.txt'), validSums);
+      writeFileSync(
+        join(bin, 'gh'),
+        `#!/usr/bin/env bash
+set -euo pipefail
+if [ "$1" = "release" ] && [ "$2" = "view" ]; then
+  case "$MODE" in
+    zero-sig) cat "$FIXTURE_DIR/assets-with-sig.json" ;;
+    bad-json) printf '{corrupt-json' ;;
+    *) cat "$FIXTURE_DIR/assets-valid.json" ;;
+  esac
+  exit 0
+fi
+if [ "$1" = "release" ] && [ "$2" = "download" ]; then
+  out_dir=""
+  pattern=""
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --dir) out_dir="$2"; shift ;;
+      --pattern) pattern="$2"; shift ;;
+    esac
+    shift
+  done
+  case "$MODE:$pattern" in
+    dl-fail:SHA256SUMS) exit 1 ;;
+    zero-sums:SHA256SUMS) : > "$out_dir/SHA256SUMS"; exit 0 ;;
+    zero-sig:SHA256SUMS) cp "$FIXTURE_DIR/sums-valid.txt" "$out_dir/SHA256SUMS"; exit 0 ;;
+    zero-sig:SHA256SUMS.mldsa65.sig) : > "$out_dir/SHA256SUMS.mldsa65.sig"; exit 0 ;;
+    ok:SHA256SUMS|bad-json:SHA256SUMS|verify-crash:SHA256SUMS) cp "$FIXTURE_DIR/sums-valid.txt" "$out_dir/SHA256SUMS"; exit 0 ;;
+    *) exit 1 ;;
+  esac
+fi
+exit 9
+`,
+        { mode: 0o755 },
+      );
+
+      // Run in repo root copy? Just point cwd at ROOT while keeping VERSION/scripts real,
+      // except we want a controlled VERSION — symlink scripts + src into repo dir!
+      const runMode = (mode: string) => {
+        const ghOut = join(dir, `out-${mode}.txt`);
+        writeFileSync(ghOut, '');
+        const res = spawnSync('bash', ['-euo', 'pipefail', '-c', versionRun], {
+          cwd: repo,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            PATH: `${bin}:${process.env.PATH}`,
+            GITHUB_REPOSITORY: 'owner-example/repo-example',
+            GITHUB_OUTPUT: ghOut,
+            GBRAIN_REQUIRE_MLDSA65_SIGNING: 'false',
+            FIXTURE_DIR: dir,
+            MODE: mode,
+          },
+        });
+        return { status: res.status, stdout: res.stdout, stderr: res.stderr, output: readFileSync(ghOut, 'utf8') };
+      };
+
+      // Symlink real scripts/ and src/ into temp repo so bun runs the real verifier script
+      execFileSync('ln', ['-s', join(ROOT, 'scripts', 'release-sign-mldsa65.ts'), join(repo, 'scripts', 'release-sign-mldsa65.ts')]);
+      execFileSync('ln', ['-s', join(ROOT, 'src'), join(repo, 'src')]);
+
+      const rOk = runMode('ok');
+      expect(rOk.status, rOk.stderr).toBe(0);
+      expect(rOk.output).toContain('exists=true');
+
+      const rZeroSums = runMode('zero-sums');
+      expect(rZeroSums.status, rZeroSums.stderr).toBe(0);
+      expect(rZeroSums.output).toContain('exists=false');
+
+      const rZeroSig = runMode('zero-sig');
+      expect(rZeroSig.status, rZeroSig.stderr).toBe(0);
+      expect(rZeroSig.output).toContain('exists=false');
+
+      const rDlFail = runMode('dl-fail');
+      expect(rDlFail.status).toBe(1);
+      expect(rDlFail.stderr).toContain('Failed to download published SHA256SUMS');
+
+      const rBadJson = runMode('bad-json');
+      expect(rBadJson.status).toBe(1);
+      expect(rBadJson.stderr).toContain('Failed to parse assets JSON');
+      expect(rBadJson.output).not.toContain('exists=false');
+
+      // Unexpected verifier crash (exit 1, not exit 2) must abort instead of setting exists=false.
+      rmSync(join(repo, 'scripts', 'release-sign-mldsa65.ts'));
+      writeFileSync(join(repo, 'scripts', 'release-sign-mldsa65.ts'), 'process.exit(1);\n');
+      const rVerifyCrash = runMode('verify-crash');
+      expect(rVerifyCrash.status).toBe(1);
+      expect(rVerifyCrash.stderr).toContain('failed unexpectedly (exit 1)');
+      expect(rVerifyCrash.output).not.toContain('exists=false');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
 });
 
 describe('scripts/changelog-entry.sh', () => {
