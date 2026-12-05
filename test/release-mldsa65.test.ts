@@ -16,7 +16,7 @@ import { createHash, generateKeyPairSync } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { acquireNativeLock } from '../src/core/persistence/native-lock.ts';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import {
   EXPECTED_BUILDER_IDS,
   MLDSA65_ENFORCED_FROM_VERSION,
@@ -565,7 +565,7 @@ describe('runBinarySelfUpdate with offline ML-DSA-65 verification', () => {
       });
       expect(res.ok).toBe(true);
       expect(readFileSync(target, 'utf8')).toBe(RAW_BYTES);
-      expect(readdirSync(dir)).toEqual(['gbrain']);
+      expect(readdirSync(dir).sort()).toEqual([basename(swapLockPathForTarget(target)), 'gbrain'].sort());
     });
   });
 

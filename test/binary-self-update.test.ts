@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test';
 import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import {
   defaultExtractArchive,
   defaultFetchAttestation,
@@ -12,6 +12,7 @@ import {
   parseAttestationBundle,
   resolvePlatformAsset,
   runBinarySelfUpdate,
+  swapLockPathForTarget,
   verifyIntegrity,
   type ParsedAttestation,
   type ReleaseAsset,
@@ -370,7 +371,7 @@ describe('runBinarySelfUpdate: compressed archive', () => {
       expect(res.ok).toBe(true);
       expect([...downloaded.keys()]).toEqual(['https://example.com/linux-x64.tar.xz']);
       expect(readFileSync(target, 'utf8')).toBe('UNPACKED BINARY');
-      expect(readdirSync(dir)).toEqual(['gbrain']);
+      expect(readdirSync(dir).sort()).toEqual([basename(swapLockPathForTarget(target)), 'gbrain'].sort());
     });
   });
 
@@ -414,7 +415,7 @@ describe('runBinarySelfUpdate: compressed archive', () => {
       expect(res.ok).toBe(true);
       expect([...downloaded.keys()]).toEqual(['https://example.com/linux-x64.tar.xz', 'https://example.com/linux-x64']);
       expect(readFileSync(target, 'utf8')).toBe('RAW BINARY');
-      expect(readdirSync(dir)).toEqual(['gbrain']);
+      expect(readdirSync(dir).sort()).toEqual([basename(swapLockPathForTarget(target)), 'gbrain'].sort());
     });
   });
 
@@ -442,7 +443,7 @@ describe('runBinarySelfUpdate: compressed archive', () => {
       expect(res.ok).toBe(true);
       expect([...downloaded.keys()]).toEqual(['https://example.com/linux-x64']);
       expect(readFileSync(target, 'utf8')).toBe('RAW BINARY');
-      expect(readdirSync(dir)).toEqual(['gbrain']);
+      expect(readdirSync(dir).sort()).toEqual([basename(swapLockPathForTarget(target)), 'gbrain'].sort());
     });
   });
 

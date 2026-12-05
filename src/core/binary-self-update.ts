@@ -47,12 +47,12 @@
  *   linux-x64    → gbrain-linux-x64    (+ gbrain-linux-x64.tar.xz)
  */
 
-import { chmodSync, closeSync, fsyncSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, realpathSync, renameSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, constants as fsConstants, fchmodSync, fchownSync, fstatSync, fsyncSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, realpathSync, renameSync, rmdirSync, rmSync, unlinkSync, writeFileSync, type Stats } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { execFileSync } from './spawn.ts';
 import { createHash } from 'node:crypto';
-import { acquireNativeLock } from './persistence/native-lock.ts';
+import { acquireNativeLock, isLockOpenFailure } from './persistence/native-lock.ts';
 import { parseSemver, semverGt } from './semver.ts';
 import {
   MAX_SHA256SUMS_BYTES,
@@ -242,7 +242,9 @@ export interface BinarySelfUpdateDeps {
   homebrewManaged?: (targetPath: string) => boolean;
   /** Read the version currently installed at `swapTarget` under the swap lock. Default runs `--version`. */
   readInstalledVersion?: (swapTarget: string) => string | null;
-  /** Max milliseconds to wait for the interprocess swap lock. Default: 5000. */
+  /** Max milliseconds for the `--version` probe on the installed binary under the swap lock. Default: 10000. */
+  versionProbeTimeoutMs?: number;
+  /** Max milliseconds to wait for the interprocess swap lock. Default: 15000 (DEFAULT_SWAP_LOCK_TIMEOUT_MS). */
   swapLockTimeoutMs?: number;
   platform?: NodeJS.Platform;
   arch?: NodeJS.Architecture;
@@ -402,9 +404,17 @@ export async function defaultDownload(url: string, destPath: string, maxBytes: n
   }
 }
 
+/** Shared timeout for `--version` probes across smoke, version check, and pre-swap inspection. */
+export const VERSION_PROBE_TIMEOUT_MS = 10_000;
+export const DEFAULT_SWAP_LOCK_TIMEOUT_MS = 15_000;
+
 function defaultSmoke(stagedPath: string): boolean {
   try {
-    const out = execFileSync(stagedPath, ['--version'], { encoding: 'utf-8', timeout: 10_000 });
+    const out = execFileSync(stagedPath, ['--version'], {
+      encoding: 'utf-8',
+      timeout: VERSION_PROBE_TIMEOUT_MS,
+      killSignal: 'SIGKILL',
+    });
     return /gbrain\s/i.test(out);
   } catch {
     return false;
@@ -413,7 +423,11 @@ function defaultSmoke(stagedPath: string): boolean {
 
 export function defaultCheckVersion(stagedPath: string, expectedVersion: string): boolean {
   try {
-    const out = execFileSync(stagedPath, ['--version'], { encoding: 'utf-8', timeout: 10_000 });
+    const out = execFileSync(stagedPath, ['--version'], {
+      encoding: 'utf-8',
+      timeout: VERSION_PROBE_TIMEOUT_MS,
+      killSignal: 'SIGKILL',
+    });
     // Exact version token match: prevents prefix collisions such as
     // "gbrain 0.42.67.0" falsely matching expected version "0.42.6".
     const match = /\bgbrain\s+v?(\d+\.\d+\.\d+(?:\.\d+)?)\b/i.exec(out);
@@ -452,8 +466,22 @@ export function defaultExtractArchive(archivePath: string, destPath: string): vo
   }
 }
 
+const DIGEST_CHUNK_BYTES = 512 * 1024;
+
 export function defaultComputeDigest(path: string): string {
-  return createHash('sha256').update(readFileSync(path)).digest('hex');
+  const hash = createHash('sha256');
+  const fd = openSync(path, 'r');
+  const buf = Buffer.allocUnsafe(DIGEST_CHUNK_BYTES);
+  try {
+    while (true) {
+      const bytesRead = readSync(fd, buf, 0, buf.length, null);
+      if (bytesRead === 0) break;
+      hash.update(bytesRead === buf.length ? buf : buf.subarray(0, bytesRead));
+    }
+  } finally {
+    closeSync(fd);
+  }
+  return hash.digest('hex');
 }
 
 /**
@@ -612,14 +640,68 @@ function resolveSwapTarget(targetPath: string): string {
   return targetPath;
 }
 
-function readInstalledBinaryVersion(binaryPath: string): string | null {
+type InstalledVersionProbeResult =
+  | { ok: true; version: string }
+  | { ok: false; timedOut: boolean; detail?: string };
+
+function isExecTimeoutError(err: unknown): boolean {
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  return code === 'ETIMEDOUT' || (err instanceof Error && /\bETIMEDOUT\b/.test(err.message));
+}
+
+function probeInstalledBinaryVersion(
+  binaryPath: string,
+  timeoutMs: number = VERSION_PROBE_TIMEOUT_MS,
+): InstalledVersionProbeResult {
   try {
-    const out = execFileSync(binaryPath, ['--version'], { encoding: 'utf-8', timeout: 5_000 });
-    return /\bgbrain\s+v?(\d+\.\d+\.\d+(?:\.\d+)?)\b/i.exec(out)?.[1] ?? null;
-  } catch {
-    // silent-read-ok: target binary may be a non-executable fixture in unit tests or missing on disk
-    return null;
+    const out = execFileSync(binaryPath, ['--version'], {
+      encoding: 'utf-8',
+      timeout: timeoutMs,
+      killSignal: 'SIGKILL',
+    });
+    const version = /\bgbrain\s+v?(\d+\.\d+\.\d+(?:\.\d+)?)\b/i.exec(out)?.[1] ?? null;
+    if (version) return { ok: true, version };
+    return { ok: false, timedOut: false, detail: 'unrecognized --version output' };
+  } catch (err) {
+    if (isExecTimeoutError(err)) {
+      return { ok: false, timedOut: true, detail: `--version probe timed out after ${timeoutMs}ms` };
+    }
+    return { ok: false, timedOut: false, detail: errMsg(err) };
   }
+}
+
+async function verifyStagedAsset(params: {
+  filePath: string;
+  assetName: string;
+  computeDigest: (path: string) => string;
+  fetchAttestation: (digest: string) => Promise<ParsedAttestation[] | null>;
+  verifiedManifest: ReadonlyMap<string, string> | null;
+}): Promise<{ ok: true } | { ok: false; reason: BinarySelfUpdateReason; error?: string }> {
+  let digest: string;
+  try {
+    digest = params.computeDigest(params.filePath);
+  } catch {
+    return { ok: false, reason: 'integrity_unavailable' };
+  }
+  if (!/^[0-9a-f]{64}$/.test(digest)) {
+    return { ok: false, reason: 'integrity_unavailable' };
+  }
+  const integrityFailure = await verifyIntegrity(
+    params.filePath,
+    params.assetName,
+    () => digest,
+    params.fetchAttestation,
+  );
+  if (integrityFailure) {
+    return { ok: false, reason: integrityFailure };
+  }
+  if (params.verifiedManifest !== null) {
+    const pq = verifyAssetDigestAgainstManifest(params.verifiedManifest, params.assetName, digest);
+    if (!pq.ok) {
+      return { ok: false, reason: pq.reason, error: pq.error };
+    }
+  }
+  return { ok: true };
 }
 
 function hasDuplicateAssetNames(assets: readonly ReleaseAsset[], names: readonly string[]): boolean {
@@ -669,8 +751,9 @@ export async function runBinarySelfUpdate(
   const archiveSupported = deps.archiveSupported ?? defaultArchiveSupported;
   const extractArchive = deps.extractArchive ?? defaultExtractArchive;
   const homebrewManaged = deps.homebrewManaged ?? isHomebrewManaged;
-  const readInstalledVersion = deps.readInstalledVersion ?? readInstalledBinaryVersion;
-  const swapLockTimeoutMs = deps.swapLockTimeoutMs ?? 5_000;
+  const readInstalledVersion = deps.readInstalledVersion;
+  const versionProbeTimeoutMs = deps.versionProbeTimeoutMs ?? VERSION_PROBE_TIMEOUT_MS;
+  const swapLockTimeoutMs = deps.swapLockTimeoutMs ?? DEFAULT_SWAP_LOCK_TIMEOUT_MS;
   const keyring: ReleaseMlDsa65KeyringConfig = deps.keyring ?? {
     enforcedFromVersion: MLDSA65_ENFORCED_FROM_VERSION,
     keys: RELEASE_MLDSA65_KEYRING,
@@ -845,15 +928,21 @@ export async function runBinarySelfUpdate(
       }
 
       if (archiveDownloaded) {
-        const archiveFailure = await verifyIntegrity(stagedArchive, archiveName, computeDigest, fetchAttestation);
-        if (archiveFailure) {
-          return { ok: false, reason: archiveFailure, asset: archiveName, targetVersion };
-        }
-        if (verifiedManifest !== null) {
-          const pqArchive = verifyAgainstSignedManifest(verifiedManifest, stagedArchive, archiveName, computeDigest);
-          if (!pqArchive.ok) {
-            return { ok: false, reason: pqArchive.reason, error: pqArchive.error, asset: archiveName, targetVersion };
-          }
+        const archiveCheck = await verifyStagedAsset({
+          filePath: stagedArchive,
+          assetName: archiveName,
+          computeDigest,
+          fetchAttestation,
+          verifiedManifest,
+        });
+        if (!archiveCheck.ok) {
+          return {
+            ok: false,
+            reason: archiveCheck.reason,
+            ...(archiveCheck.error !== undefined ? { error: archiveCheck.error } : {}),
+            asset: archiveName,
+            targetVersion,
+          };
         }
 
         let unpacked = false;
@@ -888,15 +977,21 @@ export async function runBinarySelfUpdate(
 
       // Integrity BEFORE chmod/exec: never make an unverified binary executable and
       // never run its `--version` smoke test. Fail-closed on unavailable or mismatch.
-      const integrityFailure = await verifyIntegrity(staged, assetName, computeDigest, fetchAttestation);
-      if (integrityFailure) {
-        return { ok: false, reason: integrityFailure, asset: assetName, targetVersion };
-      }
-      if (verifiedManifest !== null) {
-        const pqRaw = verifyAgainstSignedManifest(verifiedManifest, staged, assetName, computeDigest);
-        if (!pqRaw.ok) {
-          return { ok: false, reason: pqRaw.reason, error: pqRaw.error, asset: assetName, targetVersion };
-        }
+      const rawCheck = await verifyStagedAsset({
+        filePath: staged,
+        assetName,
+        computeDigest,
+        fetchAttestation,
+        verifiedManifest,
+      });
+      if (!rawCheck.ok) {
+        return {
+          ok: false,
+          reason: rawCheck.reason,
+          ...(rawCheck.error !== undefined ? { error: rawCheck.error } : {}),
+          asset: assetName,
+          targetVersion,
+        };
       }
     }
 
@@ -924,10 +1019,14 @@ export async function runBinarySelfUpdate(
       currentVersion: deps.currentVersion,
       expectedVersion: deps.expectedVersion,
       readInstalledVersion,
+      versionProbeTimeoutMs,
       swapLockTimeoutMs,
     });
   } finally {
-    rmSync(stageDir, { recursive: true, force: true });
+    try {
+      rmSync(stageDir, { recursive: true, force: true });
+    } catch { // silent-read-ok: best-effort staging cleanup if target dir became unwritable mid-update
+    }
   }
 }
 
@@ -938,21 +1037,39 @@ async function commitStagedBinaryWithLock(params: {
   targetVersion: string;
   currentVersion: string | undefined;
   expectedVersion: string | undefined;
-  readInstalledVersion: (path: string) => string | null;
+  readInstalledVersion: ((path: string) => string | null) | undefined;
+  versionProbeTimeoutMs: number;
   swapLockTimeoutMs: number;
 }): Promise<BinarySelfUpdateResult> {
-  const { staged, swapTarget, assetName, targetVersion, currentVersion, expectedVersion, readInstalledVersion, swapLockTimeoutMs } = params;
+  const { staged, swapTarget, assetName, targetVersion, currentVersion, expectedVersion, readInstalledVersion, versionProbeTimeoutMs, swapLockTimeoutMs } = params;
   // Serialize the final on-disk version check and atomic rename across
   // concurrent updater processes using the kernel-backed OS lock (no TTL
   // takeover, released automatically by the OS if a holder crashes).
   const lockPath = swapLockPathForTarget(swapTarget);
+  const legacyLockPath = legacyHomeSwapLockPathForTarget(swapTarget);
   let lock: Awaited<ReturnType<typeof acquireNativeLock>> = null;
+  let legacyLock: Awaited<ReturnType<typeof acquireNativeLock>> = null;
+  const lockStartMs = Date.now();
   try {
     const lockErr = checkSwapLockPathSafe(lockPath);
     if (lockErr) {
       return { ok: false, reason: 'replace_failed', error: lockErr, asset: assetName, targetVersion };
     }
-    lock = await acquireNativeLock(lockPath, { timeoutMs: swapLockTimeoutMs });
+    prepareSharedSwapLockFile(lockPath);
+    try {
+      lock = await acquireNativeLock(lockPath, { timeoutMs: swapLockTimeoutMs });
+    } catch (err) {
+      if (isLockOpenFailure(err) && (err.osError === 'EACCES' || err.osError === 'EPERM')) {
+        return {
+          ok: false,
+          reason: 'replace_failed',
+          error: formatLockPermissionError(lockPath, err.osError),
+          asset: assetName,
+          targetVersion,
+        };
+      }
+      throw err;
+    }
     if (!lock) {
       return {
         ok: false,
@@ -961,6 +1078,58 @@ async function commitStagedBinaryWithLock(params: {
         asset: assetName,
         targetVersion,
       };
+    }
+    if (legacyLockPath && legacyLockPath !== lockPath) {
+      const legacyPresence = inspectLegacyLockPresence(legacyLockPath);
+      if (legacyPresence === 'inaccessible') {
+        return {
+          ok: false,
+          reason: 'replace_failed',
+          error: formatLockPermissionError(legacyLockPath, 'EACCES'),
+          asset: assetName,
+          targetVersion,
+        };
+      }
+      const legacySafeErr = checkSwapLockPathSafe(legacyLockPath);
+      if (legacySafeErr) {
+        return { ok: false, reason: 'replace_failed', error: legacySafeErr, asset: assetName, targetVersion };
+      }
+      const remainingMs = Math.max(0, swapLockTimeoutMs - (Date.now() - lockStartMs));
+      let legacyContended = false;
+      try {
+        legacyLock = await acquireNativeLock(legacyLockPath, { timeoutMs: remainingMs });
+        if (!legacyLock) legacyContended = true;
+      } catch (err) {
+        // Only skip when the legacy lock is CONFIRMED absent (ENOENT before and after)
+        // inside a read-only/unwritable HOME. If the lock exists (e.g. 0600 held by a
+        // privileged old updater) or its presence cannot be determined, fail closed.
+        if (
+          legacyPresence === 'missing' &&
+          isLegacyHomeLockIgnorableError(err) &&
+          inspectLegacyLockPresence(legacyLockPath) === 'missing'
+        ) {
+          legacyLock = null;
+        } else if (isLockOpenFailure(err) && (err.osError === 'EACCES' || err.osError === 'EPERM')) {
+          return {
+            ok: false,
+            reason: 'replace_failed',
+            error: formatLockPermissionError(legacyLockPath, err.osError),
+            asset: assetName,
+            targetVersion,
+          };
+        } else {
+          throw err;
+        }
+      }
+      if (legacyContended) {
+        return {
+          ok: false,
+          reason: 'replace_failed',
+          error: 'Another gbrain upgrade is currently replacing this binary; retry shortly',
+          asset: assetName,
+          targetVersion,
+        };
+      }
     }
     const targetState = inspectExistingTarget(swapTarget);
     if (targetState === 'error') {
@@ -972,15 +1141,31 @@ async function commitStagedBinaryWithLock(params: {
         targetVersion,
       };
     }
-    const onDisk = targetState === 'exists' ? readInstalledVersion(swapTarget) : null;
+    let onDisk: string | null = null;
+    let probeFailure: { timedOut: boolean; detail?: string } | null = null;
+    if (targetState === 'exists') {
+      if (readInstalledVersion) {
+        onDisk = readInstalledVersion(swapTarget);
+      } else {
+        const probe = probeInstalledBinaryVersion(swapTarget, versionProbeTimeoutMs);
+        if (probe.ok) {
+          onDisk = probe.version;
+        } else {
+          probeFailure = { timedOut: probe.timedOut, detail: probe.detail };
+        }
+      }
+    }
     const onDiskTuple = onDisk ? parseSemver(onDisk) : null;
     const tgtTuple = parseSemver(targetVersion);
     const curTuple = currentVersion ? parseSemver(currentVersion) : null;
     if (targetState === 'exists' && currentVersion !== undefined && !onDiskTuple) {
+      const error = probeFailure?.timedOut
+        ? `Could not verify version of installed binary at ${swapTarget} before swap: ${probeFailure.detail}`
+        : `Could not verify version of installed binary at ${swapTarget} before swap${probeFailure?.detail ? ` (${probeFailure.detail})` : ''}`;
       return {
         ok: false,
         reason: 'replace_failed',
-        error: `Could not verify version of installed binary at ${swapTarget} before swap`,
+        error,
         asset: assetName,
         targetVersion,
       };
@@ -1005,6 +1190,12 @@ async function commitStagedBinaryWithLock(params: {
   } catch (e) {
     return { ok: false, reason: 'replace_failed', error: errMsg(e), asset: assetName, targetVersion };
   } finally {
+    if (legacyLock) {
+      try {
+        await legacyLock.release();
+      } catch { // silent-read-ok: best-effort kernel lock release in finally
+      }
+    }
     if (lock) {
       try {
         await lock.release();
@@ -1018,13 +1209,41 @@ const STALE_STAGE_MAX_AGE_MS = 60 * 60 * 1000;
 const STAGE_OWNER_MARKER = '.gbrain-self-update-stage';
 const STAGE_OWNER_CONTENT = '{"owner":"gbrain-binary-self-update","v":1}\n';
 const STAGE_OWNED_FILE_RE = /^gbrain-[a-z0-9-]+(?:\.tar\.xz)?$/;
+const STAGE_OWNED_UNPACK_DIR_RE = /^\.gbrain-unpack\.[A-Za-z0-9._-]+$/;
+
+function canonicalTargetForLock(swapTarget: string): { dir: string; canonicalPath: string } {
+  const resolved = resolveSwapTarget(swapTarget);
+  let dir = dirname(resolved);
+  try {
+    dir = realpathSync(dir);
+  } catch {
+    // silent-read-ok: target directory may not exist yet in synthetic tests
+    dir = resolve(dir);
+  }
+  return { dir, canonicalPath: join(dir, basename(resolved)) };
+}
 
 /**
- * Resolve the stable, owner-private kernel lock path for serializing swaps of
- * `swapTarget`. Lives under `~/.gbrain/locks/` (keyed by canonical target path
- * SHA-256) so persistent OS lock files never pollute `bin/` directories.
+ * Resolve the stable kernel lock path for serializing swaps of `swapTarget`.
+ * Co-located in the canonical target binary directory and keyed only by the
+ * target basename SHA-256 (mount-path independent so containers mounting the
+ * same install directory at different paths share one lock). Shared across
+ * distinct `HOME` values and group-writable non-sticky prefixes (pre-created
+ * `0660` via `O_CREAT|O_EXCL|O_NOFOLLOW`); single-owner `0600` otherwise.
  */
 export function swapLockPathForTarget(swapTarget: string): string {
+  const { dir, canonicalPath } = canonicalTargetForLock(swapTarget);
+  const digest = createHash('sha256').update(basename(canonicalPath)).digest('hex').slice(0, 32);
+  return join(dir, `.gbrain-swap-${digest}.lock`);
+}
+
+/**
+ * Legacy pre-GST-5160 swap lock path under `~/.gbrain/locks/`. Acquired after
+ * the co-located primary lock during rollout so an older in-flight updater and
+ * a newly installed updater still serialize their version-check-and-rename
+ * critical section when `HOME` is writable; silently skipped on read-only `HOME`.
+ */
+export function legacyHomeSwapLockPathForTarget(swapTarget: string): string {
   const canonical = resolveSwapTarget(swapTarget);
   const digest = createHash('sha256').update(canonical).digest('hex').slice(0, 32);
   const home = homedir();
@@ -1032,10 +1251,90 @@ export function swapLockPathForTarget(swapTarget: string): string {
   return resolve(baseDir, 'locks', `binary-swap-${digest}.lock`);
 }
 
+function inspectLegacyLockPresence(lockPath: string): 'exists' | 'missing' | 'inaccessible' {
+  try {
+    lstatSync(lockPath);
+    return 'exists';
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code;
+    if (code === 'ENOENT') return 'missing';
+    return 'inaccessible';
+  }
+}
+
+function prepareSharedSwapLockFile(lockPath: string): void {
+  if (process.platform === 'win32') return;
+  try {
+    const dirSt = lstatSync(dirname(lockPath));
+    // Only pre-create group-writable lock files inside non-sticky group-writable
+    // directories (e.g. a shared 0775 install prefix); keep single-owner 0600 elsewhere.
+    if (!dirSt.isDirectory() || dirSt.isSymbolicLink()) return;
+    if ((dirSt.mode & 0o020) === 0 || (dirSt.mode & 0o1000) !== 0) return;
+    const flags =
+      fsConstants.O_WRONLY |
+      fsConstants.O_CREAT |
+      fsConstants.O_EXCL |
+      (fsConstants.O_NOFOLLOW ?? 0);
+    const fd = openSync(lockPath, flags, 0o600);
+    try {
+      // On Linux without the setgid bit, a new file inherits the creator's primary
+      // GID instead of the shared directory's GID; align the open fd to dirSt.gid
+      // and only widen to 0660 once the lock's group matches the directory's group.
+      try {
+        fchownSync(fd, -1, dirSt.gid);
+      } catch {
+        // silent-read-ok: caller may not belong to dirSt.gid; verified via fstatSync below
+      }
+      if (fstatSync(fd).gid === dirSt.gid) {
+        fchmodSync(fd, 0o660);
+      }
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    // silent-read-ok: EEXIST (lock already exists) or open error is handled by acquireNativeLock
+  }
+}
+
+function formatLockPermissionError(lockPath: string, osError: string): string {
+  let st: Stats | null = null;
+  try {
+    st = lstatSync(lockPath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') {
+      const dir = dirname(lockPath);
+      return `Cannot create upgrade lock in ${dir} (${osError}): install directory is not writable; re-run with write permission to ${dir} or reinstall into a directory you own`;
+    }
+    return `Cannot access upgrade lock ${lockPath} (${osError}): check directory permissions on ${dirname(lockPath)} or re-run as the directory owner`;
+  }
+  let dirGid: number | null = null;
+  let dirGroupWritable = false;
+  try {
+    const dirSt = lstatSync(dirname(lockPath));
+    dirGid = dirSt.gid;
+    dirGroupWritable = (dirSt.mode & 0o020) !== 0;
+  } catch {
+    // silent-read-ok: best-effort directory metadata lookup for diagnostic message
+  }
+  const ownerDetail = typeof st.uid === 'number' ? `, owned by uid ${st.uid}, gid ${st.gid}` : '';
+  if (dirGroupWritable && dirGid !== null && st.gid !== dirGid) {
+    return `Cannot open upgrade lock ${lockPath} (${osError}${ownerDetail}): lock group (${st.gid}) does not match shared directory group (${dirGid}); re-run as uid ${st.uid} or align group/permissions on ${lockPath} (do not unlink an active lock)`;
+  }
+  return `Cannot open upgrade lock ${lockPath} (${osError}${ownerDetail}): re-run as uid ${st.uid} or fix permissions on ${lockPath} once no other gbrain upgrade is running`;
+}
+
+function isLegacyHomeLockIgnorableError(err: unknown): boolean {
+  const ignorable = new Set(['EACCES', 'EPERM', 'EROFS', 'ENOENT', 'ENOTDIR']);
+  if (isLockOpenFailure(err) && err.osError && ignorable.has(err.osError)) return true;
+  const code = (err as NodeJS.ErrnoException | null)?.code;
+  return typeof code === 'string' && ignorable.has(code);
+}
+
 function checkSwapLockPathSafe(lockPath: string): string | null {
   try {
     const dirSt = lstatSync(dirname(lockPath));
     if (dirSt.isSymbolicLink()) return `Refusing symlink upgrade lock directory at ${dirname(lockPath)}`;
+    if (!dirSt.isDirectory()) return `Refusing non-directory upgrade lock directory at ${dirname(lockPath)}`;
   } catch (err) {
     if ((err as NodeJS.ErrnoException)?.code !== 'ENOENT') throw err;
   }
@@ -1043,6 +1342,7 @@ function checkSwapLockPathSafe(lockPath: string): string | null {
     const st = lstatSync(lockPath);
     if (st.isSymbolicLink()) return `Refusing symlink upgrade lock at ${lockPath}`;
     if (st.isDirectory()) return `Refusing directory at upgrade lock path ${lockPath}`;
+    if (!st.isFile()) return `Refusing non-regular file at upgrade lock path ${lockPath}`;
     return null;
   } catch (err) {
     if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
@@ -1060,9 +1360,26 @@ function inspectExistingTarget(swapTarget: string): 'exists' | 'missing' | 'erro
   }
 }
 
+function isPosixOwnerConfinedDir(st: Stats, myUid: number | null): boolean {
+  if (!st.isDirectory() || st.isSymbolicLink()) return false;
+  if (myUid === null) return true;
+  return st.uid === myUid && (st.mode & 0o022) === 0;
+}
+
+function isPosixOwnedRegularFile(st: Stats, myUid: number | null): boolean {
+  if (!st.isFile() || st.isSymbolicLink()) return false;
+  if (myUid === null) return true;
+  return st.uid === myUid;
+}
+
 function sweepStaleStageDirs(dir: string): void {
+  const myUid = typeof process.getuid === 'function' ? process.getuid() : null;
   let entries: string[];
   try {
+    const dirSt = lstatSync(dir);
+    // Refuse to sweep inside symlinked, non-owned, or group/world-writable
+    // directories where another OS user could race a symlink swap between lstat and unlink.
+    if (!isPosixOwnerConfinedDir(dirSt, myUid)) return;
     entries = readdirSync(dir);
   } catch { // silent-read-ok: best-effort cleanup of abandoned staging directories
     return;
@@ -1073,26 +1390,73 @@ function sweepStaleStageDirs(dir: string): void {
     const full = join(dir, entry);
     try {
       const st = lstatSync(full);
-      if (!st.isDirectory() || st.isSymbolicLink() || now - st.mtimeMs <= STALE_STAGE_MAX_AGE_MS) continue;
+      if (!isPosixOwnerConfinedDir(st, myUid) || now - st.mtimeMs <= STALE_STAGE_MAX_AGE_MS) continue;
       const markerPath = join(full, STAGE_OWNER_MARKER);
       const markerSt = lstatSync(markerPath);
-      if (!markerSt.isFile() || markerSt.isSymbolicLink() || markerSt.size > 256) continue;
+      if (!isPosixOwnedRegularFile(markerSt, myUid) || markerSt.size > 256) continue;
       if (readFileSync(markerPath, 'utf8') !== STAGE_OWNER_CONTENT) continue;
       const children = readdirSync(full);
-      let allOwnedFiles = true;
+      const ownedFiles: string[] = [];
+      const ownedUnpackDirs: Array<{ dirPath: string; files: string[] }> = [];
+      let allOwned = true;
       for (const child of children) {
+        const childPath = join(full, child);
+        if (STAGE_OWNED_UNPACK_DIR_RE.test(child)) {
+          const childSt = lstatSync(childPath);
+          if (!isPosixOwnerConfinedDir(childSt, myUid) || now - childSt.mtimeMs <= STALE_STAGE_MAX_AGE_MS) {
+            allOwned = false;
+            break;
+          }
+          const unpackEntries = readdirSync(childPath);
+          const unpackFiles: string[] = [];
+          for (const unpackChild of unpackEntries) {
+            if (unpackChild !== 'gbrain') {
+              allOwned = false;
+              break;
+            }
+            const grandPath = join(childPath, unpackChild);
+            const grandSt = lstatSync(grandPath);
+            if (!isPosixOwnedRegularFile(grandSt, myUid) || now - grandSt.mtimeMs <= STALE_STAGE_MAX_AGE_MS) {
+              allOwned = false;
+              break;
+            }
+            unpackFiles.push(grandPath);
+          }
+          if (!allOwned) break;
+          ownedUnpackDirs.push({ dirPath: childPath, files: unpackFiles });
+          continue;
+        }
         if (child !== STAGE_OWNER_MARKER && !STAGE_OWNED_FILE_RE.test(child)) {
-          allOwnedFiles = false;
+          allOwned = false;
           break;
         }
-        const childSt = lstatSync(join(full, child));
-        if (!childSt.isFile() || childSt.isSymbolicLink()) {
-          allOwnedFiles = false;
+        const childSt = lstatSync(childPath);
+        if (!isPosixOwnedRegularFile(childSt, myUid)) {
+          allOwned = false;
           break;
         }
+        if (child !== STAGE_OWNER_MARKER) ownedFiles.push(childPath);
       }
-      if (!allOwnedFiles) continue;
-      for (const child of children) safeUnlink(join(full, child));
+      if (!allOwned) continue;
+      for (const unpack of ownedUnpackDirs) {
+        if (!isPosixOwnerConfinedDir(lstatSync(unpack.dirPath), myUid)) {
+          allOwned = false;
+          break;
+        }
+        for (const f of unpack.files) {
+          if (!isPosixOwnedRegularFile(lstatSync(f), myUid)) {
+            allOwned = false;
+            break;
+          }
+          safeUnlink(f);
+        }
+        if (!allOwned) break;
+        rmdirSync(unpack.dirPath);
+      }
+      if (!allOwned) continue;
+      for (const f of ownedFiles) safeUnlink(f);
+      // Unlink the owner marker last so a partial cleanup retains ownership for a future sweep.
+      safeUnlink(markerPath);
       rmdirSync(full);
     } catch { // silent-read-ok: best-effort cleanup of abandoned staging directories
     }
