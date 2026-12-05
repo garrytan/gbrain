@@ -11,6 +11,7 @@
  */
 import { describe, test, expect, beforeAll, afterAll, beforeEach } from 'bun:test';
 import { createHash } from 'node:crypto';
+import { normalizeAIError } from '../src/core/ai/errors.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import {
@@ -88,6 +89,58 @@ async function withStderr<T>(body: () => Promise<T>): Promise<{ result: T; stder
 }
 
 describe('triage unreliable-verdict backoff (#6069)', () => {
+  // A throw used to abort the pool before the returned-refusal backoff path.
+  // Use the existing injected judge seam and verify the stored marker and next pass.
+  test.each([false, true])('a thrown usage-policy refusal backs off only its transcript (gateway wrapped: %s)', async (wrapped) => {
+    const blocked = transcript('blocked');
+    const accepted = transcript('accepted');
+    const refusal = Object.assign(
+      new Error(`claude-cli reported error: API Error: Haiku 5.5 can't help with this. See https://www.anthropic.com/legal/aup. Echo: ${SECRET}`),
+      { name: 'ClaudeCliProcessError' },
+    );
+    const judgeError = wrapped ? normalizeAIError(refusal, 'chat(claude-cli:claude-haiku-5-5)') : refusal;
+    const judge: JudgeClient = {
+      create: async ({ messages }) => {
+        if (String(messages[0].content).startsWith('Transcript blocked:')) throw judgeError;
+        return {
+          content: [{ type: 'text', text: '{"score": 0.8}' }],
+          stop_reason: 'end_turn',
+          usage: { input_tokens: 100, output_tokens: 10 },
+        } as never;
+      },
+    };
+    let ticks = 0;
+    const { result, stderr } = await withStderr(() =>
+      runTriagePass(engine, [blocked, accepted], cfg(judge, { shouldStop: () => { ticks++; return false; } })),
+    );
+    expect(ticks).toBe(2);
+    expect(result.judged).toBe(2);
+    expect(result.tokens).toEqual({ in: 100, out: 10 });
+    expect(result.unreliable).toBe(1);
+    expect(result.reports[0]).toMatchObject({
+      filePath: blocked.filePath, worth: false, score: null, cached: false, unreliable: 'refusal',
+      reasons: ['judge request refused or content-filtered (claude_cli_usage_policy)'],
+    });
+    expect(stderr).toContain('stop_reason=refusal, response_chars=0');
+    expect(stderr).not.toContain(SECRET);
+    expect(stderr).not.toContain(refusal.message);
+    const marker = await engine.getDreamVerdict(blocked.filePath, blocked.contentHash);
+    expect(marker).toMatchObject({
+      score: null, content_type: 'triage_unreliable', reasons: ['unreliable:refusal', 'attempt:1'],
+    });
+    expect(isTriageCacheValid(marker!, MODEL)).toBe(false);
+    expect(result.byPath.has(blocked.filePath)).toBe(false);
+    expect(result.reports[1]).toMatchObject({ filePath: accepted.filePath, worth: true, score: 0.8 });
+    expect((await engine.getDreamVerdict(accepted.filePath, accepted.contentHash))?.score).toBe(0.8);
+
+    const next = countingJudge('{"score": 0.9}');
+    const retry = await runTriagePass(engine, [blocked, accepted], cfg(next));
+    expect(next.calls).toBe(0);
+    expect(retry.backoff).toBe(1);
+    expect(retry.reports[0].code).toBe('triage_unreliable_backoff');
+    expect(retry.reports[1].cached).toBe(true);
+  });
+
   test('an unparseable verdict writes a marker that no reader takes as a verdict', async () => {
     const t = transcript('marker');
     const r = await runTriagePass(engine, [t], cfg(countingJudge(UNPARSEABLE)));
