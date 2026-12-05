@@ -108,8 +108,9 @@ pub(crate) const PREFOLD_SLICES: usize = 128;
 /// The smallest visit cap of a step, so a few pending documents still move.
 const MIN_VISITS: usize = 16;
 
-/// The most posting keys the retirement checks of one step may read (a CPU and lock-time bound,
-/// as [`PREFOLD_VISITS`] is for the walk). Not enforced yet.
+/// The most posting keys the retirement checks of one step read (a CPU and lock-time bound, as
+/// [`PREFOLD_VISITS`] is for the walk). The first check of a step always runs, so a document
+/// with more keys than this still retires.
 pub(crate) const RETIRE_CHECK_READS: usize = PREFOLD_VISITS;
 
 /// The units the walk leaves for retirements.
@@ -296,20 +297,23 @@ pub(crate) fn step(w: &mut dyn KvWrite, hint: &Hint, ticket: Ticket) -> Result<S
         .iter()
         .filter_map(|k| by_key.get(k.as_slice()).copied())
         .collect();
-    // Each waiting document's retirement cost, read once: the walk does not write what it
-    // depends on (a complete document's posting keys and its forward record).
-    let mut costs: HashMap<usize, usize> = HashMap::new();
-    let mut reserve = RETIRE_RESERVE;
-    for &i in &candidates {
-        if let Some(cost) = retire_cost(&*w, &docs[i])? {
-            costs.insert(i, cost);
-            reserve = reserve.max(cost);
-        }
-    }
     // A step visits about 1/PREFOLD_SLICES of the pending entries, so a commit covers a thin key
     // range and the postings it puts share pages (see the module docs).
     let total: usize = docs.iter().map(|d| d.decoded.order.len()).sum();
     let visit_cap = PREFOLD_VISITS.min(total.div_ceil(slices()).max(MIN_VISITS));
+    // Each waiting document's retirement cost, read once and within the checks' cap: the walk
+    // does not write what it depends on (a complete document's posting keys and its forward
+    // record). A document the cap leaves unchecked stays waiting.
+    let mut checks = Checks {
+        cap: RETIRE_CHECK_READS,
+        ..Checks::default()
+    };
+    let mut reserve = RETIRE_RESERVE;
+    for &i in &candidates {
+        if let Some(Some(cost)) = checks.check(&*w, &docs, i)? {
+            reserve = reserve.max(cost);
+        }
+    }
     let walk_budget = (budget.saturating_sub(reserve), visit_cap);
     let starts: Vec<usize> = docs
         .iter()
@@ -347,12 +351,13 @@ pub(crate) fn step(w: &mut dyn KvWrite, hint: &Hint, ticket: Ticket) -> Result<S
     let mut waiting = Vec::new();
     for i in candidates {
         let d = &docs[i];
-        let cost = match costs.get(&i) {
-            Some(&cost) => cost,
-            None => match retire_cost(&*w, d)? {
-                Some(cost) => cost,
-                None => continue,
-            },
+        let cost = match checks.check(&*w, &docs, i)? {
+            Some(Some(cost)) => cost,
+            Some(None) => continue,
+            None => {
+                waiting.push(d.pending.clone());
+                continue;
+            }
         };
         // A retirement over the whole budget runs in a step that put nothing else (see the
         // module docs).
@@ -432,6 +437,42 @@ fn walk(
         }
     }
     Ok(false)
+}
+
+/// The retirement checks of one step: each reads every posting key of its document. Together
+/// they read at most [`RETIRE_CHECK_READS`] keys, except that the first check always runs (so a
+/// document wider than that still retires); a document left unchecked waits for a later step.
+#[derive(Default)]
+struct Checks {
+    /// The posting key reads the checks may make.
+    cap: usize,
+    /// The posting key reads the checks made so far.
+    reads: usize,
+    /// The documents checked, with their cost (`None`: they cannot retire yet).
+    done: HashMap<usize, Option<usize>>,
+}
+
+impl Checks {
+    /// Document `i`'s retirement cost (`Some(None)`: it cannot retire yet), checked at most once
+    /// per step, or `None` when the check does not fit the cap.
+    fn check(
+        &mut self,
+        read: &dyn KvWrite,
+        docs: &[Doc],
+        i: usize,
+    ) -> Result<Option<Option<usize>>> {
+        if let Some(&cost) = self.done.get(&i) {
+            return Ok(Some(cost));
+        }
+        let keys = docs[i].decoded.order.len();
+        if self.reads > 0 && self.reads + keys > self.cap {
+            return Ok(None);
+        }
+        self.reads += keys;
+        let cost = retire_cost(read, &docs[i])?;
+        self.done.insert(i, cost);
+        Ok(Some(cost))
+    }
 }
 
 /// The units retiring `d` costs, or `None` when it cannot retire yet: a posting key lacks its
