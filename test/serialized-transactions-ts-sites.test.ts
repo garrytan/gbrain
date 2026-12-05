@@ -46,6 +46,7 @@ import * as persistenceUpkeep from '../src/core/rust-engine/store-members/persis
 import * as publicationJournal from '../src/core/rust-engine/store-members/publication-journal.ts';
 import * as repairApplies from '../src/core/rust-engine/store-members/repair-applies.ts';
 import * as repairBookkeeping from '../src/core/rust-engine/store-members/repair-bookkeeping.ts';
+import * as retentionPurge from '../src/core/rust-engine/store-members/retention-purge.ts';
 import * as sharedSkillMembers from '../src/core/rust-engine/store-members/shared-skill-members.ts';
 import * as topologyStore from '../src/core/rust-engine/store-members/topology-store.ts';
 import * as trustFence from '../src/core/rust-engine/store-members/trust-fence.ts';
@@ -183,6 +184,7 @@ const CASES: Array<[site: string, run: (brain: StoreBrain) => Promise<unknown>]>
   ['readSharedSkillMember', brain => sharedSkillMembers.readSharedSkillMember(brain, { installationId: 'i', principalKind: 'token', principalId: 'p' } as never)],
   ['readSharedSkillDeliveryBatch', brain => sharedSkillMembers.readSharedSkillDeliveryBatch(brain, 't', 'i', 1)],
   ['listFenceFactRows', brain => trustFence.listFenceFactRows(brain, { sourceId: 's', slug: 'x', incoming: '' })],
+  ['listExpiredPages', brain => retentionPurge.listExpiredPages(brain, '0')],
   ['getTrustProposal', brain => trustProposals.getTrustProposal(brain, 1, true)],
   ['worktreeClaimStore', brain => worktreeClaim.worktreeClaimStore.call(thisEngine, brain)],
   ['worktreeClaim.lockSource', async brain => (await storeOf(worktreeClaim.worktreeClaimStore, brain)).lockSource('s')],

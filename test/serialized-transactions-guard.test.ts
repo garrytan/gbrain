@@ -91,6 +91,7 @@ const SITES: Readonly<Record<string, readonly string[]>> = {
   'src/core/rust-engine/store-members/publication-journal.ts': ['publicationJournal.shareWorktreeOwner', 'publicationJournal.shareWorktree', 'publicationJournal.lockSource', 'publicationJournal.recoveryStaging'],
   'src/core/rust-engine/store-members/repair-applies.ts': ['lockApprovedFacts'],
   'src/core/rust-engine/store-members/repair-bookkeeping.ts': ['readLoopFactState', 'listConnectorSources'],
+  'src/core/rust-engine/store-members/retention-purge.ts': ['listExpiredPages'],
   'src/core/rust-engine/store-members/secret-store.ts': ['listSecretHoldingPages'],
   'src/core/rust-engine/store-members/shared-skill-members.ts': ['readSharedSkillPolicyRow', 'lockSharedSkillBrainId', 'readSharedSkillMember', 'readSharedSkillDeliveryBatch'],
   'src/core/rust-engine/store-members/topology-store.ts': ['topologyStore.lockBrain', 'topologyStore.shareBrain', 'topologyStore.lockSources', 'topologyStore.sharePrincipal', 'topologyStore.shareLocalWriter', 'topologyStore.lockWorktrees', 'topologyStore.lockChange'],
@@ -107,9 +108,6 @@ const SITES: Readonly<Record<string, readonly string[]>> = {
   'src/core/rust-engine/store-members/writer-admin.ts': ['readWriterAdminState', 'writerAdmin.lockBrain', 'writerAdmin.assertAdminUnlocked', 'writerAdmin.lockWorktree'],
   'src/core/rust-engine/store-members/writer-release.ts': ['writerRelease.shareBrain', 'writerRelease.lockWorktreesAndSources', 'writerRelease.lockCycleLocks', 'writerRelease.shareWorktree', 'writerRelease.configuredSources'],
 };
-
-/** The stated gap of a locking member whose lock reads span store calls and that has no proving row yet (listExpiredPages). */
-const UNPROVEN_MULTIUSER = 'UNPROVEN under multi-user: lock reads across store calls inside engine.transaction rely on the optimistic read set, with no assertion and no MULTIUSER_PROVEN row. Single-user is safe: the store writer serializes it. This BLOCKS turning multi-user on, and blocks any multi-user master snapshot that claims multi-writer safety for it, until its proving row lands.';
 
 /** Rust-served members whose SQL takes a lock but that hold no site of their own name: the sites that cover them, or why none is needed. */
 const DISPOSITIONS: Readonly<Record<string, Disposition>> = {
@@ -135,7 +133,6 @@ const DISPOSITIONS: Readonly<Record<string, Disposition>> = {
   installFactEmbeddings: { atomic: 'one store write: the Rust install reads the embedding config rows and writes the fact vectors in the same store write transaction (facts/embed_backfill.rs install_fact_embeddings), atomic in both store modes; each fact is compared by its version token' },
   invalidateContentDriftChunks: { atomic: 'one store write: atomic in both store modes, the SQL lock covers only rows the same statement writes' },
   invalidateStaleSignatureEmbeddings: { atomic: 'one store write: atomic in both store modes, the SQL lock covers only rows the same statement writes' },
-  listExpiredPages: { unproven: UNPROVEN_MULTIUSER },
   killTimedOutJobs: { atomic: 'one store write: atomic in both store modes, the SQL lock covers only rows the same statement writes' },
   killWallClockJobs: { atomic: 'one store write: atomic in both store modes, the SQL lock covers only rows the same statement writes' },
   logEvalCandidate: { atomic: 'one store write: atomic in both store modes, the SQL lock covers only rows the same statement writes' },
@@ -209,7 +206,7 @@ const NOT_A_SKIP: Readonly<Record<string, string>> = {
   'rust/crates/gbrain-store/src/facts/entity_order.rs': 'per-entity commit order is a counter in the write (multi-user lane); names the single-writer store, skips no lock',
   'rust/crates/gbrain-store/src/facts/entity_order_tests.rs': 'tests of the per-entity commit order',
   'rust/crates/gbrain-store/src/facts/loops.rs': 'the `lock` option is dropped by readLoopFactState, which asserts',
-  'rust/crates/gbrain-store/src/persistence/retention_purge.rs': 'list_expired_pages serves listExpiredPages, whose FOR UPDATE (master #10776 purge-set check) is a DISPOSITIONS unproven row; the store fn skips no lock of its own',
+  'rust/crates/gbrain-store/src/persistence/retention_purge.rs': 'list_expired_pages serves listExpiredPages, whose FOR UPDATE (master #10776 purge-set check) the TypeScript member asserts (listExpiredPages, MULTIUSER_PROVEN); the store fn skips no lock of its own',
   'rust/crates/gbrain-store/src/facts/purge_journal.rs': 'its reads take no lock; the FOR UPDATE OF e reads are persistence/purge_effects.rs, which assert',
   'rust/crates/gbrain-store/src/facts/write_path.rs': 'lockSourceShared is served in TypeScript (facts-write-path.ts), which asserts',
   'rust/crates/gbrain-store/src/fjall_kv.rs': 'record store infrastructure (the single-writer turn itself)',

@@ -29,6 +29,7 @@ export interface ProvenLockSkip {
 
 /** The TypeScript-side sites proven under multi-user mode, by site id. */
 export const MULTIUSER_PROVEN: Readonly<Record<string, ProvenLockSkip>> = {
+  listExpiredPages: { guarantee: 'read-set', test: 'test/multiuser-lock-skips.serial.test.ts::expired page rows: a tombstone restored before the commit reruns listExpiredPages and the rerun leaves it out' },
   admitJob: { guarantee: 'read-set', test: 'test/multiuser-lock-skips.serial.test.ts::admitJob: two overlapping delegated admissions at a cap of one never both insert' },
   lockAllSourceRows: { guarantee: 'read-set', test: 'test/multiuser-lock-skips.serial.test.ts::source row, whole table: a source written before the commit reruns lockAllSourceRows' },
   lockSourceRow: { guarantee: 'read-set', test: 'test/multiuser-lock-skips.serial.test.ts::source row: a source written before the commit reruns lockSourceRow and the rerun reads the new row' },
