@@ -29,6 +29,7 @@ import { isSyncDisabledConfig } from '../sync-policy.ts';
 import { managedSyncResumeArgs } from '../sync-reconcile.ts';
 import { readManagedSyncFailures, type ManagedSyncFailure } from './sync-failures.ts';
 import { carriedHolds, type CarriedHolds, outOfAttemptsHold, fenceAutoRepairFor, fileDriftSide, gitHoldFix, mirrorDatabaseOnlyHold, mirrorKeepDeletedHold, holdEscalation, noteHoldEdit, readGitSourceHolds, recordHoldAttempt, requestGitHoldRetry, type GitHoldRecord } from './sync-holds.ts';
+import { findSettledOrphanHolds } from './sync-hold-delete.ts';
 import type { FenceAutoRepair } from '../fence-repair/hold-fix.ts';
 import { classifySyncFault, HOLD_ATTEMPTS_NEEDS_HUMAN, PAGE_BODY_FAULT_CODES, type SyncFaultVerdict } from './sync-fault-class.ts';
 import { CONTENT_REPAIR_KINDS, contentHoldDisposition, runContentLane, type ContentHoldDisposition } from '../repair/content-lane.ts';
@@ -780,7 +781,10 @@ export async function unblockSync(engine: BrainEngine, sourceId: string, opts: U
   const header = (await cursorHeader(engine, sourceId, source.incarnation, failed?.cursor_key ?? null))?.header;
   const passRow = header ? null : await readPassRow(engine, sourceId, source.incarnation);
   const resume = passRow ? passResumeArgs(sourceId, passRow) : managedSyncResumeArgs({ sourceId, processingOptions: header?.processingOptions, syncOptions: header?.syncOptions });
-  const context = holds.some(hold => hold.code === 'worktree_dirty') ? await resolveManagedSyncContext(engine, { sourceId, noPull: true }).catch(() => null) : null;
+  const context = holds.length ? await resolveManagedSyncContext(engine, { sourceId, noPull: true }).catch(() => null) : null;
+  const settledOrphans = context
+    ? await findSettledOrphanHolds(engine, sourceId, context, holds).catch(() => new Set<string>()) // silent-read-ok: fail closed — orphan screen error keeps holds intact for unblock
+    : new Set<string>();
   const auto = await fenceAutoRepairFor(engine, holds);
   const applied: UnblockOutcome['applied'] = [], refused: UnblockOutcome['refused'] = [];
   const repairs = new Map<RepairKind, GitHoldRecord[]>();
@@ -788,6 +792,10 @@ export async function unblockSync(engine: BrainEngine, sourceId: string, opts: U
   const unblockApply: Action = { argv: ['gbrain', 'sync', 'unblock', '--source', sourceId, '--apply', '--json'], consent: [], actor: 'agent', requires_exclusive: false, verify,
     why: 'Runs the lane kind on this path as a hash-bound apply under the fences.repair caps and schedules the re-screen.' };
   for (const hold of holds) {
+    if (settledOrphans.has(hold.path)) {
+      applied.push({ path: hold.path, slug: hold.slug, code: hold.code, action: 'retry', detail: 'page is deleted and file is gone from HEAD and working tree; scheduled for a re-screen' });
+      continue;
+    }
     const status = holdStatus(hold, auto);
     const refuse = (reason: string) => refused.push({ path: hold.path, slug: hold.slug, code: hold.code, reason, needs_human: status.needs_human, fix: status.fix });
     if (status.needs_human && hold.code !== 'worktree_dirty') { refuse(status.human_reason ?? 'needs a person'); continue; }
