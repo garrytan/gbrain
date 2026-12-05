@@ -9,10 +9,14 @@
  *  - `source`: a per-source key (`<prefix><source id>`), readable only when that source is in the caller's grant;
  *  - `owner`: refused.
  * The most specific row wins: an exact key, then the longest prefix. A key no row classes is owner-only (refused), so a
- * new key is closed until it is classed here. test/rust-served-config-classes.test.ts fails when a key the config
+ * new key is closed until it is classed here. A `member` prefix row covers only keys the config registry knows
+ * (src/core/config.ts KNOWN_CONFIG_KEYS, or a KNOWN_CONFIG_KEY_PREFIXES template the table classes `member`); any other
+ * key under it, such as a value an owner stored under an unregistered name, is owner-only too. test/rust-served-config-classes.test.ts fails when a key the config
  * registries list (src/core/config.ts KNOWN_CONFIG_KEYS and KNOWN_CONFIG_KEY_PREFIXES, and the internal state and
  * template prefixes of test/helpers/config-reader-registry.ts) has no row.
  */
+
+import { KNOWN_CONFIG_KEYS, KNOWN_CONFIG_KEY_PREFIXES } from '../../config.ts';
 
 export type ConfigReadClass = 'member' | 'source' | 'owner';
 
@@ -75,6 +79,9 @@ export const CONFIG_CLASS_ROWS: readonly ConfigClassRow[] = Object.freeze([
   memberUnder('_internal.', 'a link extraction generation counter caches key on'),
   memberUnder('code.', 'a code cluster generation counter caches key on'),
   memberUnder('mcp.', 'MCP dispatch behaviour settings'),
+  ...['engine.rust.multiuser', 'access.serves_derived', 'access.serves_since', 'access.restrictions_present',
+    '_internal.link_extraction_generation', 'code.cluster_generation', 'embedding_migration.state', 'embedding_migration.completed',
+    'trust.kill_switch'].map(k => member(k, 'state gbrain writes itself that every caller\'s reads or writes depend on (no rows)')),
   ...['engine', 'embedding_model', 'embedding_dimensions', 'embedding_disabled', 'embedding_multimodal', 'embedding_multimodal_model',
     'embedding_query_prefix', 'embedding_image_ocr', 'embedding_image_ocr_model', 'embedding_columns', 'search_embedding_column',
     'expansion_model', 'chat_model', 'chat_fallback_chain', 'chat_fallback_on_refusal', 'schema_pack', 'link_resolution',
@@ -127,9 +134,17 @@ export function configClassRow(key: string): ConfigClassRow | undefined {
   return best;
 }
 
+const KNOWN_KEYS: ReadonlySet<string> = new Set(KNOWN_CONFIG_KEYS);
+
+/** Whether the config registry knows `key`: a listed key, or a key under a listed template the table classes `member`. */
+function registeredMemberKey(key: string): boolean {
+  return KNOWN_KEYS.has(key) || KNOWN_CONFIG_KEY_PREFIXES.some(p => key.startsWith(p) && configClassRow(p)?.class === 'member');
+}
+
 /** Whether a member key with source grant `grant` may read config key `key`. */
 export function memberMayReadConfig(key: string, grant: ReadonlySet<string>): boolean {
   const row = configClassRow(key);
   if (!row || row.class === 'owner') return false;
-  return row.class === 'member' || grant.has(key.slice(row.key.length));
+  if (row.class === 'source') return grant.has(key.slice(row.key.length));
+  return !row.prefix || registeredMemberKey(key);
 }

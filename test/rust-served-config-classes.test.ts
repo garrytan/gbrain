@@ -54,6 +54,8 @@ describe('config read classes for a member key', () => {
       outOfGrantOnly: read('transcripts.archive.audience.team-secret', new Set(['team-secret'])),
       searchMode: read('search.mode'), enforcement: read('policy.enforcement'), toolMap: read('policy.tool_map'), defaultSource: read('sources.default'),
       otherSourcesKey: read('sources.archive_after_days'), unclassed: read('zz_unclassed.example'),
+      unregisteredUnderMember: read('secrets.connector_token'), unregisteredUnderSearch: read('trust.zz_unregistered_token'),
+      registeredUnderMember: read('secrets.on_write'), templateUnderMember: read('models.zz_task_override'), internalMember: read('access.serves_since'),
     }).toEqual({
       approvalOwner: false, approvalCompany: false, approvalIndex: false,
       ownerTokens: false, ownerTokenExpiry: false, probeTokens: false,
@@ -64,6 +66,8 @@ describe('config read classes for a member key', () => {
       outOfGrantOnly: true,
       searchMode: true, enforcement: true, toolMap: true, defaultSource: true,
       otherSourcesKey: false, unclassed: false,
+      unregisteredUnderMember: false, unregisteredUnderSearch: false,
+      registeredUnderMember: true, templateUnderMember: true, internalMember: true,
     });
     expect(configClassRow('zz_unclassed.example')).toBeUndefined();
   });
