@@ -34,7 +34,7 @@
 import { spawnSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { load } from 'js-yaml';
+import { createRequire } from 'node:module';
 
 export const ADDON_WORKFLOW = '.github/workflows/rust-engine.yml';
 export const ADDON_JOB = 'addon';
@@ -90,7 +90,16 @@ type Step = { id?: string; name?: string; run?: string; env?: Record<string, unk
 type Job = { env?: Record<string, unknown>; steps?: Step[] };
 type Workflow = { env?: Record<string, unknown>; jobs?: Record<string, Job> };
 
+// js-yaml comes from the repo under check (the gate can run this file from a directory with no node_modules), else from beside this file.
+function yamlLoad(root: string): (text: string) => unknown {
+  for (const from of [join(root, 'package.json'), import.meta.url]) {
+    try { return (createRequire(from)('js-yaml') as { load: (text: string) => unknown }).load; } catch { /* try the next place */ }
+  }
+  throw new Error('js-yaml is not installed: run bun install in the repo under check');
+}
+
 export function loadWorkflow(root: string, rel: string): Workflow {
+  const load = yamlLoad(root);
   return load(readFileSync(join(root, rel), 'utf8')) as Workflow;
 }
 
