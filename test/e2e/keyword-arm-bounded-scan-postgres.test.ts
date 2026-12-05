@@ -33,54 +33,141 @@ describe('bounded keyword arm (postgres)', () => {
       SELECT 'bulk/p-' || i, 'default', 'note', 'p' || i, 'x', '00000000-0000-4000-8000-000000000001'::uuid,
         '00000000-0000-4000-8000-000000000001'::uuid, 4 FROM generate_series(1, ${PAGES}) i`);
     await engine.executeRaw(`INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source)
-      SELECT p.id, c, 'tenvarol planning review ' || p.id || '-' || c, 'compiled_truth' FROM pages p CROSS JOIN generate_series(0, ${CHUNKS_PER_PAGE - 1}) c
+      SELECT p.id, c,
+        CASE WHEN p.slug = 'bulk/p-10000' AND c = 0 THEN 'tenvarol zorbexunique planning review ' || p.id || '-' || c
+             ELSE 'tenvarol planning review ' || p.id || '-' || c END,
+        'compiled_truth'
+      FROM pages p CROSS JOIN generate_series(0, ${CHUNKS_PER_PAGE - 1}) c
       WHERE p.slug LIKE 'bulk/p-%'`);
+    await engine.executeRaw(`INSERT INTO needs_rederive (derived_table, derived_id, source_id, reason)
+      SELECT 'pages', (900000 + i)::text, 'default', 'bench' FROM generate_series(1, 50) i`);
     await engine.executeRaw('ANALYZE pages');
     await engine.executeRaw('ANALYZE content_chunks');
+    await engine.executeRaw('ANALYZE needs_rederive');
   }, 600_000);
 
   afterAll(async () => { await close?.(); });
 
-  async function capturedKeywordStatement(): Promise<{ sql: string; params: unknown[]; rows: number; incomplete: boolean }> {
+  async function capturedKeywordStatement(
+    query: string,
+    opts: { excludePrivate: boolean; orFallback?: boolean },
+  ): Promise<{ sql: string; params: unknown[]; settings: Record<string, string>; rows: number; incomplete: boolean }> {
     const target = engine as unknown as Record<string, any>;
     const original = target.withScopedReadTransaction;
-    let captured: { sql: string; params: unknown[] } | undefined;
-    target.withScopedReadTransaction = function (ids: unknown, id: unknown, callback: (tx: any) => unknown, opts: unknown) {
+    let captured: { sql: string; params: unknown[]; settings: Record<string, string> } | undefined;
+    target.withScopedReadTransaction = function (ids: unknown, id: unknown, callback: (tx: any) => unknown, txOpts: any) {
       return original.call(this, ids, id, (tx: any) => callback(new Proxy(tx, {
         get(t, prop, receiver) {
           if (prop !== 'unsafe') return Reflect.get(t, prop, receiver);
           return (sql: string, params: unknown[]) => {
-            if (sql.includes('WITH ranked_chunks AS')) captured = { sql, params };
+            if (sql.includes('WITH ranked_chunks AS')) captured = { sql, params, settings: txOpts?.settings ?? {} };
             return t.unsafe(sql, params);
           };
         },
-      })), opts);
+      })), txOpts);
     };
     let incomplete = false;
     try {
-      const rows = await engine.searchKeyword('tenvarol', { limit: LIMIT, excludePrivate: true, onKeywordIncomplete: () => { incomplete = true; } });
+      const rows = await engine.searchKeyword(query, { limit: LIMIT, ...opts, onKeywordIncomplete: () => { incomplete = true; } });
       return { ...captured!, rows: rows.length, incomplete };
     } finally {
       target.withScopedReadTransaction = original;
     }
   }
 
-  type Node = { 'Node Type': string; 'Relation Name'?: string; 'Actual Rows'?: number; 'Actual Loops'?: number; Plans?: Node[] };
+  type Node = {
+    'Node Type': string;
+    'Relation Name'?: string;
+    'Index Name'?: string;
+    'Join Type'?: string;
+    'Actual Rows'?: number;
+    'Actual Loops'?: number;
+    'Rows Removed by Join Filter'?: number;
+    Plans?: Node[];
+  };
   const nodes = (node: Node): Node[] => [node, ...(node.Plans ?? []).flatMap(nodes)];
 
-  test("a remote caller's keyword arm reads at most the bound of matching chunks", async () => {
-    const { sql, params, rows, incomplete } = await capturedKeywordStatement();
+  for (const excludePrivate of [true, false]) {
+    test(`${excludePrivate ? 'remote' : 'owner-scope'} keyword arm reads at most the bound of matching chunks via GIN`, async () => {
+      const { sql, params, settings, rows, incomplete } = await capturedKeywordStatement('tenvarol', { excludePrivate });
+      expect(rows).toBe(LIMIT);
+      expect(incomplete).toBe(true);
+      expect(settings.enable_seqscan).toBe('off');
+      const [row] = await engine.transaction(async (tx) => {
+        await tx.executeRaw(`SET LOCAL work_mem = '32MB'`);
+        await tx.executeRaw(`SET LOCAL enable_seqscan = off`);
+        return tx.executeRaw<{ 'QUERY PLAN': Array<{ Plan: Node }> }>(`EXPLAIN (ANALYZE, FORMAT JSON) ${sql}`, params);
+      });
+      const planNodes = nodes(row!['QUERY PLAN'][0]!.Plan);
+      const read = planNodes
+        .filter(node => node['Relation Name'] === 'content_chunks')
+        .reduce((sum, node) => sum + (node['Actual Rows'] ?? 0) * (node['Actual Loops'] ?? 1), 0);
+      expect(PAGES * CHUNKS_PER_PAGE).toBeGreaterThan(KEYWORD_RANK_CANDIDATES * 1.5);
+      expect(read - LIMIT * 3).toBeLessThanOrEqual(KEYWORD_RANK_CANDIDATES * 1.05);
+      expect(planNodes.some(node => node['Index Name'] === 'idx_chunks_search_vector')).toBe(true);
+      // needs_rederive anti-check must never degrade to a quadratic join-filter scan across every matched row
+      const quadraticRederive = planNodes.filter(
+        node => node['Node Type'] === 'Nested Loop' && node['Join Type'] === 'Anti'
+          && (node['Rows Removed by Join Filter'] ?? 0) > 1000
+          && nodes(node).some(child => child['Relation Name'] === 'needs_rederive'),
+      );
+      expect(quadraticRederive).toEqual([]);
+    }, 120_000);
+  }
+
+  test("owner-scope OR fallback reads at most the bound of matching chunks via GIN", async () => {
+    const { sql, params, settings, rows, incomplete } = await capturedKeywordStatement('tenvarol zzzmissingterm', { excludePrivate: false, orFallback: true });
     expect(rows).toBe(LIMIT);
     expect(incomplete).toBe(true);
+    expect(settings.enable_seqscan).toBe('off');
     const [row] = await engine.transaction(async (tx) => {
       await tx.executeRaw(`SET LOCAL work_mem = '32MB'`);
       await tx.executeRaw(`SET LOCAL enable_seqscan = off`);
       return tx.executeRaw<{ 'QUERY PLAN': Array<{ Plan: Node }> }>(`EXPLAIN (ANALYZE, FORMAT JSON) ${sql}`, params);
     });
-    const read = nodes(row!['QUERY PLAN'][0]!.Plan)
+    const planNodes = nodes(row!['QUERY PLAN'][0]!.Plan);
+    const read = planNodes
       .filter(node => node['Relation Name'] === 'content_chunks')
       .reduce((sum, node) => sum + (node['Actual Rows'] ?? 0) * (node['Actual Loops'] ?? 1), 0);
-    expect(PAGES * CHUNKS_PER_PAGE).toBeGreaterThan(KEYWORD_RANK_CANDIDATES * 1.5);
     expect(read - LIMIT * 3).toBeLessThanOrEqual(KEYWORD_RANK_CANDIDATES * 1.05);
+    expect(planNodes.some(node => node['Index Name'] === 'idx_chunks_search_vector')).toBe(true);
+  }, 120_000);
+
+  test('countKeywordPages drives from idx_chunks_search_vector for both rare and broad terms without scanning all pages', async () => {
+    const { buildKeywordCountStatement } = await import('../../src/core/search/keyword-statement.ts');
+    for (const excludePrivate of [true, false]) {
+      expect(await engine.countKeywordPages('zorbexunique', { excludePrivate })).toBe(1);
+      expect(await engine.countKeywordPages('tenvarol', { excludePrivate })).toBe(PAGES);
+      const rareStmt = buildKeywordCountStatement('zorbexunique', { excludePrivate })!;
+      const [rareRow] = await engine.transaction(async (tx) => {
+        await tx.executeRaw(`SET LOCAL work_mem = '32MB'`);
+        await tx.executeRaw(`SET LOCAL enable_seqscan = off`);
+        return tx.executeRaw<{ 'QUERY PLAN': Array<{ Plan: Node }> }>(`EXPLAIN (ANALYZE, FORMAT JSON) ${rareStmt.sql}`, rareStmt.params);
+      });
+      const rareNodes = nodes(rareRow!['QUERY PLAN'][0]!.Plan);
+      expect(rareNodes.some(node => node['Index Name'] === 'idx_chunks_search_vector')).toBe(true);
+      const pagesRead = rareNodes
+        .filter(node => node['Relation Name'] === 'pages')
+        .reduce((sum, node) => sum + (node['Actual Rows'] ?? 0) * (node['Actual Loops'] ?? 1), 0);
+      expect(pagesRead).toBeLessThan(50);
+    }
+  }, 120_000);
+
+  test('rareTermPagesSql drives from idx_chunks_search_vector and stops at RARE_TERM_CHUNK_CAP + 1', async () => {
+    const { RARE_TERM_CHUNK_CAP, rareTermPagesSql } = await import('../../src/core/search/keyword-or-rarity.ts');
+    const [row] = await engine.transaction(async (tx) => {
+      await tx.executeRaw(`SET LOCAL work_mem = '32MB'`);
+      await tx.executeRaw(`SET LOCAL enable_seqscan = off`);
+      return tx.executeRaw<{ 'QUERY PLAN': Array<{ Plan: Node }> }>(
+        `EXPLAIN (ANALYZE, FORMAT JSON) ${rareTermPagesSql('english')}`,
+        [['tenvarol', 'zorbexunique', 'zzznomatch'], RARE_TERM_CHUNK_CAP],
+      );
+    });
+    const planNodes = nodes(row!['QUERY PLAN'][0]!.Plan);
+    expect(planNodes.some(node => node['Index Name'] === 'idx_chunks_search_vector')).toBe(true);
+    const pagesRead = planNodes
+      .filter(node => node['Relation Name'] === 'pages')
+      .reduce((sum, node) => sum + (node['Actual Rows'] ?? 0) * (node['Actual Loops'] ?? 1), 0);
+    expect(pagesRead).toBeLessThanOrEqual(RARE_TERM_CHUNK_CAP + 50);
   }, 120_000);
 });

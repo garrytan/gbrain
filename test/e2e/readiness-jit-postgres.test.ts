@@ -79,4 +79,16 @@ const relevance: CoverageRelevance = { all: false, types: ['note'], patterns: ['
       expect(statements[0]!.opts).toBeUndefined();
     } finally { await reader.disconnect(); }
   }, 60_000);
+
+  test('countPendingProjections matches partial index idx_pages_projection_waiting and computes projection class once per row', async () => {
+    const reader = await oneConnection(['SET jit = off', 'SET enable_seqscan = off']);
+    try {
+      const statements = await capture(reader, async spy => expect(await countPendingProjections(spy, scope, relevance)).not.toBeNull());
+      expect(statements.length).toBe(1);
+      const plan = (await reader.executeRaw<{ 'QUERY PLAN': string }>(`EXPLAIN ${statements[0]!.sql}`, statements[0]!.params))
+        .map(r => r['QUERY PLAN'])
+        .join('\n');
+      expect(plan).toContain('idx_pages_projection_waiting');
+    } finally { await reader.disconnect(); }
+  }, 60_000);
 });

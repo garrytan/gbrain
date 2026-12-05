@@ -15,6 +15,7 @@ export function pageReadFilter(
   scope: PageReadScope | undefined,
   params: unknown[],
   live = false,
+  hashedRederive = false,
 ): string {
   const clauses: string[] = [];
   if (scope?.sourceIds?.length) {
@@ -28,7 +29,7 @@ export function pageReadFilter(
   if (scope?.minTrust || scope?.suppressFlagged) clauses.push(pageEligibleSql(alias, { floor: scope.minTrust, suppressFlagged: scope.suppressFlagged }));
   if (live) clauses.push(
     `${alias}.deleted_at IS NULL`,
-    rederiveHiddenSql('pages', alias),
+    rederiveHiddenSql('pages', alias, hashedRederive ? { hashed: true } : undefined),
     quarantineFilterFragment(alias),
     `EXISTS (SELECT 1 FROM sources read_source WHERE read_source.id = ${alias}.source_id AND NOT read_source.archived)`,
   );
