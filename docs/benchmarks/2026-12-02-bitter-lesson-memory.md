@@ -19,7 +19,7 @@ history and four readers: `claude-opus-5-5`, `particle-1`, `gpt-6.2-sol` and `ge
   put the whole history in context, plain keyword search over the raw logs got 83.5% right against 86.2% for full
   context. Adding a small index of entities and dated claims on top of raw search (about 5% of the raw size) added
   **+12.0 points** on renamed entities (95% interval +7.0 to +17.0, Holm-corrected `p < 0.001`) and on quietly
-  changed facts it was right 75.5% of the time against 53.6% (+11.3 points, +8.0 to +14.5, across the changed
+  changed facts it was right 75.5% of the time against 53.6% for hybrid search alone (+11.3 points, +8.0 to +14.5, across the changed
   questions and their unchanged controls). It cost nothing on details nobody anticipated when the index was built (+0.5 points, equivalent within
   the pre-stated 13.6-point margin). A summary without raw access lost verbatim detail, and pointing it back at the raw
   logs recovered **+63.0 points**. **You should keep raw logs searchable, and add a compact entity-and-claim index on top

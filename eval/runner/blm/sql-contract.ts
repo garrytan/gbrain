@@ -152,16 +152,13 @@ export function disambiguateSqlColumns(rawCols: readonly string[]): string[] {
 
 function boundedSqlRows(db: Database, stmt: ReturnType<Database['query']>, sql: string, limit: number): unknown[][] {
   if (/^\s*EXPLAIN\b/i.test(sqlSkeleton(sql))) return stmt.values() as unknown[][];
+  let bounded: ReturnType<Database['query']>;
   try {
-    return db.query(`SELECT * FROM (\n${sql.trim().replace(/;\s*$/, '')}\n) LIMIT ${limit}`).values() as unknown[][];
+    bounded = db.query(`SELECT * FROM (\n${sql.trim().replace(/;\s*$/, '')}\n) LIMIT ${limit}`);
   } catch {
-    const rows: unknown[][] = [];
-    for (const obj of stmt.iterate() as Iterable<Record<string, unknown>>) {
-      rows.push(Object.values(obj));
-      if (rows.length >= limit) break;
-    }
-    return rows;
+    return stmt.values() as unknown[][];
   }
+  return bounded.values() as unknown[][];
 }
 
 export function runBlmSqlInProcess(

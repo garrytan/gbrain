@@ -2509,6 +2509,12 @@ describe('14. Ex 14 hardening regressions (all 16 items)', () => {
         expect(unbounded.result.rows.length).toBeLessThanOrEqual(RUN_SQL_MAX_ROWS);
         expect(unbounded.result.rows[0]).toEqual([1, 1]);
       }
+      const commented = await runBlmSql(stores.raw_db_path, 'SELECT 1 AS x, 2 AS x, 3 AS "1"; -- trailing note');
+      expect(commented.ok).toBe(true);
+      if (commented.ok) {
+        expect(commented.result.columns).toEqual(['x', 'x_2', '1']);
+        expect(commented.result.rows).toEqual([[1, 2, 3]]);
+      }
     } finally {
       stores.close();
     }
