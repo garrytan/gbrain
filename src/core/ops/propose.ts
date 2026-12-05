@@ -94,7 +94,7 @@ const propose_decide: Operation = {
     offer: { type: 'string', description: 'The job\'s offer id from propose_jobs. On accept, a job that changed since (new mail, a closed loop, a passed meeting) is refused with propose_list_changed and nothing is recorded.' },
   },
   scope: 'write',
-  annotations: { destructiveHint: true, idempotentHint: true },
+  annotations: { destructiveHint: false, idempotentHint: true },
   cliHints: { name: 'propose-decide', hidden: true },
   handler: async (ctx, p) => {
     await requireOwner(ctx, 'answer');

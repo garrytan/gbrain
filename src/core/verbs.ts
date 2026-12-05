@@ -125,7 +125,7 @@ const remember: Operation = {
   mutating: true,
   scope: 'write',
   verb: true,
-  annotations: { title: 'remember (memory write)', destructiveHint: true, idempotentHint: true },
+  annotations: { title: 'remember (memory write)', destructiveHint: false, idempotentHint: true },
   handler: async (ctx, p) => {
     const [{ verbError }, { parseTtlParam }] = await Promise.all([import('./ops/contract.ts'), import('./ops/facts.ts')]);
     if (p.items !== undefined) {
