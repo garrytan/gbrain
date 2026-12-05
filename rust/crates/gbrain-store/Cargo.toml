@@ -27,6 +27,9 @@ libc = "0.2"
 
 [features]
 fjall = ["dep:fjall"]
+# Test probes for the binding's own tests (`Store::probe_panic_in_statement`); off by default, so the
+# addon does not hold them.
+test-probes = []
 
 [dev-dependencies]
 gbrain-sim = { path = "../gbrain-sim" }
