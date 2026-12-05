@@ -28,6 +28,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { Socket } from 'node:net';
 import type { BrainEngine } from '../../engine.ts';
 import { withRemoteCaller } from '../../remote-caller.ts';
+import { withMemberKeyCaller } from './member-key-caller.ts';
 import type { MemberClaim } from '../../member-claim.ts';
 import { withEngineScope } from '../../engine-scope.ts';
 import { ENGINE_ROOT } from '../../engine-root.ts';
@@ -354,7 +355,10 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
       let claim: MemberClaim | null;
       try { claim = frameMemberClaim(member, frame.claim); } catch (error) { replyDirect(id, member, error); return; }
       const scoped = frame.scope && typeof frame.scope === 'object' ? (frame.scope as { sv?: unknown }).sv : undefined;
-      void runInTransaction(id, member, String(frame.txn), args, remote, scoped === undefined ? undefined : <T>(fn: () => T) => withEngineScope(scopeFor(scoped), fn),
+      const inEngineScope = scoped === undefined ? undefined : <T>(fn: () => T) => withEngineScope(scopeFor(scoped), fn);
+      // A member key's call carries the member-key mark (served/member-key-caller.ts) on both call paths.
+      const txnScope = principal!.kind === 'member_token' ? <T>(fn: () => T) => withMemberKeyCaller(() => (inEngineScope ? inEngineScope(fn) : fn())) : inEngineScope;
+      void runInTransaction(id, member, String(frame.txn), args, remote, txnScope,
         { access, deadlineAt: typeof frame.deadline_at === 'number' ? frame.deadline_at : undefined, claim });
       return;
     }
@@ -423,7 +427,8 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
           else if (!call.done) call.reply({ t: 'result', id: call.id, ...outcome });
         },
         wrapRun: fn => {
-          const inScope = frame.scope && typeof frame.scope === 'object' ? () => withEngineScope(scopeFor((frame.scope as { sv?: unknown }).sv), fn) : fn;
+          const engineScoped = frame.scope && typeof frame.scope === 'object' ? () => withEngineScope(scopeFor((frame.scope as { sv?: unknown }).sv), fn) : fn;
+          const inScope = principal!.kind === 'member_token' ? () => withMemberKeyCaller(engineScoped) : engineScoped;
           return remote ? withRemoteCaller(true, inScope) : inScope();
         },
         staleCredential, rebuildFunction: (wire, call) => rebuildFunction(wire, call),

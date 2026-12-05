@@ -43,3 +43,7 @@ test/rust-served-trust-floor-inventory.test.ts
 # The multi-writer lock proof (ruling EMBER-mu-l0-guards:2010-PST): every lock a multi-user brain skips holds with a
 # concurrent second writer (two-writer reruns, lock-skip-guarantees.ts MULTIUSER_PROVEN). Needs the addon too.
 test/multiuser-lock-skips.serial.test.ts
+# Source and config reads (ruling EMBER-mu2-srcconfig-A:0335-PST): a member key reads only its granted sources and the
+# config keys its class lets it read, on both served call paths. The served file needs the addon, which this job builds.
+test/rust-served-config-classes.test.ts
+test/rust-served-member-source-config.serial.test.ts

@@ -125,7 +125,7 @@ export function grantedSources(): Grant | null {
  * allowlist (the default core block a bound caller reads in process: core-memory.ts sessionCoreSources). Empty with no
  * claim.
  */
-function coreGrant(): Grant {
+export function coreGrant(): Grant {
   const grant = grantedSources();
   if (!grant) return new Set();
   return currentMemberClaim()?.allowedSources?.length ? grant : new Set([...grant, 'default']);

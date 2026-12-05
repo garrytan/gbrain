@@ -31,6 +31,9 @@
  * chose run with the credential's floor raised into the arguments the member itself receives, after every guard above
  * has rewritten them, so no guard's rewrite can drop it.
  *
+ * A member key's source-registry and config reads (served/remote-registry-guard.ts) are cut to its grant and to the
+ * config keys a member may read.
+ *
  * A local caller's call, and every member off the table, runs unchanged.
  */
 import { opError } from '../../ops/contract.ts';
@@ -41,6 +44,7 @@ import { nextReadablePage } from './remote-scan-guard.ts';
 import { pageIdRefsInGrant, remoteArgScope, type CallRoute } from './remote-arg-scope.ts';
 import { remoteFactIdGuard } from './remote-fact-guard.ts';
 import { remoteTrustFloor, remoteTrustFloorGate } from './remote-trust-floor.ts';
+import { remoteRegistryGuard } from './remote-registry-guard.ts';
 
 type Member = (...args: unknown[]) => Promise<unknown>;
 /** The page ids one call names, read from its arguments; a value that is not a list of safe integers is refused. */
@@ -77,7 +81,8 @@ const PAGE_ID_GUARDS: Readonly<Record<string, PageIdGuard>> = {
  */
 export function remoteMemberPolicy(engine: object, member: string, method: Member, route: CallRoute = 'served'): Member {
   const floored = remoteTrustFloor(member, (...args) => method.apply(engine, args), isRemoteCaller);
-  return remoteTrustFloorGate(member, guardedMember(engine, member, floored, route), isRemoteCaller);
+  const registry = remoteRegistryGuard(engine, member, floored);
+  return remoteTrustFloorGate(member, registry ?? guardedMember(engine, member, floored, route), isRemoteCaller);
 }
 
 /** remoteMemberPolicy's guards, around `plain`: the member with the credential's trust floor raised into its arguments. */

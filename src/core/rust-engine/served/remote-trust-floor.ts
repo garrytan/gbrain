@@ -207,14 +207,14 @@ export const FLOOR_CHECKED_BY_GUARD: Readonly<Record<string, string>> = Object.f
  * one. Each names what it returns. When in doubt a read is left off, so it is refused.
  */
 export const NO_MEMORY_TEXT: Readonly<Record<string, string>> = Object.freeze({
-  getConfig: 'one brain config value by key (brain settings, not memory rows)',
-  getConfigValues: 'brain config key and value rows for the named keys (brain settings, not memory rows)',
-  listConfigKeys: 'the brain config key names under a prefix (brain settings, not memory rows)',
-  readSourceRow: 'one source registry row: its id, local path, raw config and archived flag',
+  getConfig: 'one brain config value by key (brain settings, not memory rows); a member key reads only the keys remote-config-classes.ts lets it read (remote-registry-guard.ts)',
+  getConfigValues: 'brain config key and value rows for the named keys (brain settings, not memory rows); a member key reads only the keys remote-config-classes.ts lets it read (remote-registry-guard.ts)',
+  listConfigKeys: 'the brain config key names under a prefix (brain settings, not memory rows); a member key gets only the keys it may read (remote-registry-guard.ts)',
+  readSourceRow: 'one source registry row: its id, local path, raw config and archived flag; a member key reads only a granted source (remote-registry-guard.ts)',
   readScopeSourceConfigs: 'the id and raw config of each named source registry row',
   readOwnerOnlySourceConfig: 'one source registry row\'s raw config',
-  getSourceStrictness: 'whether a source\'s config names git as canonical (a source registry flag)',
-  hasGuestSource: 'whether any source registry row is a guest source',
+  getSourceStrictness: 'whether a source\'s config names git as canonical (a source registry flag); false to a member key for a source outside its grant (remote-registry-guard.ts)',
+  hasGuestSource: 'whether any source registry row is a guest source; to a member key, whether one of its sources is (remote-registry-guard.ts)',
   sharedSkillPackTablePresent: 'whether the shared skill pack table exists in the schema',
   readManagedModeRows: 'the enabled flag of the persistence_brain singleton row (brain settings)',
   readPersistenceBrainId: 'the brain\'s persistence identity from the persistence_brain singleton row',
@@ -222,7 +222,7 @@ export const NO_MEMORY_TEXT: Readonly<Record<string, string>> = Object.freeze({
   wordLexemes: 'the text search lexemes of the words the caller sends; it reads no table',
   normalizeFenceLines: 'the caller\'s own body and timeline text, normalized line by line; it reads no table',
   getWorktreeBinding: 'a source\'s writer binding paths for one host (source registry settings)',
-  listSourceLocalPaths: 'the local paths of the source registry rows',
+  listSourceLocalPaths: 'the local paths of the source registry rows; a member key gets only its granted sources\' paths (remote-registry-guard.ts)',
 });
 
 /** The members TRUST_FLOOR_PATHS covers, for the tests that pin the table. */
