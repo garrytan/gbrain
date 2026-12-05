@@ -91,6 +91,16 @@ export interface L1WindowOutput {
   session_cards: L1SessionCardDraft[];
   entities: L1EntityDraft[];
   claims: L1ClaimDraft[];
+  /** Sessions the writer model refused to read even alone; each keeps only a title card. */
+  declined_session_ids?: string[];
+}
+
+/** The writer model declined a window (Anthropic `stop_reason: refusal`); deterministic, so it is never retried as is. */
+export class L1WindowRefusal extends Error {
+  constructor(readonly window_index: number) {
+    super(`L1 extractor window ${window_index} was refused by the writer model (stop_reason refusal)`);
+    this.name = 'L1WindowRefusal';
+  }
 }
 
 export type L1WindowExtractor = (input: {
@@ -152,6 +162,8 @@ export interface L1BuildReceipt {
     claims_kept: number;
     claims_superseded: number;
   };
+  /** Sessions the writer refused even alone (L1WindowRefusal); each has only a title card. */
+  declined_sessions?: string[];
   l1_sha256: string;
   /** Strictly post-hoc diagnostic (never consulted during build). */
   post_hoc_gold_survival?: {
@@ -206,8 +218,8 @@ export const scriptedL1Extractor: L1WindowExtractor = ({ sessions }) => {
 
     for (const t of s.turns) {
       const txt = t.text;
-      // Alias hop 1: "<Entity> now routes vendor mail through <email> and responds on chat as <@handle>"
-      const hop1 = /Account onboarding record:\s*([A-Z][A-Za-z0-9 ]+?)\s+now routes vendor mail through\s+(\S+)\s+and responds on chat as\s+(@[A-Za-z0-9_]+)/.exec(txt);
+      // Alias hop 1 (indirect cross-channel co-reference): canonical <-> email + @handle
+      const hop1 = /Disputed freight credit memo for\s+([A-Z][A-Za-z0-9 ]+?)\s+arrived from\s+(\S+?);\s+(@[A-Za-z0-9_]+)\s+confirmed/.exec(txt);
       if (hop1) {
         entities.push({
           canonical_name: hop1[1]!.trim(),
@@ -217,8 +229,8 @@ export const scriptedL1Extractor: L1WindowExtractor = ({ sessions }) => {
           last_seen: t.ts,
         });
       }
-      // Alias hop 2: "referring to <@handle> internally as <Project X>"
-      const hop2 = /referring to\s+(@[A-Za-z0-9_]+)\s+internally as\s+(Project [A-Z][A-Za-z]+)/.exec(txt);
+      // Alias hop 2 (indirect co-reference): @handle <-> Project X
+      const hop2 = /Before logging off,\s+(@[A-Za-z0-9_]+)\s+signed off on the\s+(Project [A-Z][A-Za-z]+)\s+quarterly escalation checklist/.exec(txt);
       if (hop2) {
         entities.push({
           canonical_name: hop2[1]!.trim(),
@@ -228,8 +240,8 @@ export const scriptedL1Extractor: L1WindowExtractor = ({ sessions }) => {
           last_seen: t.ts,
         });
       }
-      // S3 claim on codename: "ops leadership that <Project X> operates under <attr> <val>."
-      const s3m = /ops leadership that\s+(Project [A-Z][A-Za-z]+)\s+operates under\s+([a-z0-9 -]+?)\s+([A-Z][A-Za-z0-9-]+)\./.exec(txt);
+      // S3 claim on codename: "Quarterly contract ledger entry: <Project X> is assigned <attr> <val> for the active term."
+      const s3m = /Quarterly contract ledger entry:\s+(Project [A-Z][A-Za-z]+)\s+is assigned\s+([a-z0-9 -]+?)\s+([A-Z][A-Za-z0-9-]+)\s+for the active term\./.exec(txt);
       if (s3m) {
         claims.push({
           entity_ref: s3m[1]!.trim(),
@@ -241,24 +253,24 @@ export const scriptedL1Extractor: L1WindowExtractor = ({ sessions }) => {
           salience: 5.0,
         });
       }
-      // S4 bank early + late supersession
+      // S4 bank early + late cue-free supersession
       const bankEarly = /settlement bank for\s+([A-Z][A-Za-z]+ [A-Z][A-Za-z]+)\s+is\s+([A-Z][A-Za-z ]+?)\s+for all wire/.exec(txt);
       if (bankEarly) {
         entities.push({ canonical_name: bankEarly[1]!.trim(), aliases: [], kind: 'org', salience: 4.5, last_seen: t.ts });
         claims.push({ entity_ref: bankEarly[1]!.trim(), predicate: 'settlement bank', value: bankEarly[2]!.trim(), valid_from: t.ts, session_id: s.session_id, seq: t.seq, salience: 4.5 });
       }
-      const bankLate = /moved\s+([A-Z][A-Za-z]+ [A-Z][A-Za-z]+)\s+outgoing wire disbursements exclusively onto\s+([A-Z][A-Za-z ]+?)\s+starting/.exec(txt);
+      const bankLate = /From this billing cycle onward,\s+([A-Z][A-Za-z]+ [A-Z][A-Za-z]+)\s+outgoing ACH disbursements clear exclusively via\s+([A-Z][A-Za-z ]+?),\s+retiring/.exec(txt);
       if (bankLate) {
         entities.push({ canonical_name: bankLate[1]!.trim(), aliases: [], kind: 'org', salience: 5.0, last_seen: t.ts });
         claims.push({ entity_ref: bankLate[1]!.trim(), predicate: 'settlement bank', value: bankLate[2]!.trim(), valid_from: t.ts, session_id: s.session_id, seq: t.seq, salience: 5.0 });
       }
-      // S4 datacenter early + late supersession
+      // S4 datacenter early + late cue-free supersession
       const dcEarly = /backup datacenter city for\s+([A-Z][A-Za-z]+ [A-Z][A-Za-z]+)\s+as\s+([A-Z][A-Za-z ]+?)\s+in the failover/.exec(txt);
       if (dcEarly) {
         entities.push({ canonical_name: dcEarly[1]!.trim(), aliases: [], kind: 'org', salience: 4.5, last_seen: t.ts });
         claims.push({ entity_ref: dcEarly[1]!.trim(), predicate: 'backup datacenter city', value: dcEarly[2]!.trim(), valid_from: t.ts, session_id: s.session_id, seq: t.seq, salience: 4.5 });
       }
-      const dcLate = /cut over\s+([A-Z][A-Za-z]+ [A-Z][A-Za-z]+)\s+cold-standby replication racks to\s+([A-Z][A-Za-z ]+?)\s+over the weekend/.exec(txt);
+      const dcLate = /From this week onward,\s+([A-Z][A-Za-z]+ [A-Z][A-Za-z]+)\s+cold-standby replication racks reside exclusively inside the\s+([A-Z][A-Za-z ]+?)\s+colocation vault/.exec(txt);
       if (dcLate) {
         entities.push({ canonical_name: dcLate[1]!.trim(), aliases: [], kind: 'org', salience: 5.0, last_seen: t.ts });
         claims.push({ entity_ref: dcLate[1]!.trim(), predicate: 'backup datacenter city', value: dcLate[2]!.trim(), valid_from: t.ts, session_id: s.session_id, seq: t.seq, salience: 5.0 });
@@ -269,10 +281,41 @@ export const scriptedL1Extractor: L1WindowExtractor = ({ sessions }) => {
         entities.push({ canonical_name: capM[1]!.trim(), aliases: [], kind: 'org', salience: 4.0, last_seen: t.ts });
         claims.push({ entity_ref: capM[1]!.trim(), predicate: 'quarterly freight cap', value: capM[2]!.trim(), valid_from: t.ts, session_id: s.session_id, seq: t.seq, salience: 4.0 });
       }
-      const escM = /lists\s+([A-Z][A-Za-z]+ [A-Z][A-Za-z]+)\s+as the escalation lead for\s+([A-Z][A-Za-z]+ [A-Z][A-Za-z]+)\s+incidents/.exec(txt);
+      const escM = /lists\s+([A-Z][A-Za-z-]+ [A-Z][A-Za-z-]+)\s+as the escalation lead for\s+([A-Z][A-Za-z]+ [A-Z][A-Za-z]+)\s+incidents/.exec(txt);
       if (escM) {
         entities.push({ canonical_name: escM[2]!.trim(), aliases: [], kind: 'org', salience: 4.0, last_seen: t.ts });
         claims.push({ entity_ref: escM[2]!.trim(), predicate: 'escalation lead', value: escM[1]!.trim(), valid_from: t.ts, session_id: s.session_id, seq: t.seq, salience: 4.0 });
+      }
+      // Sealed-split S4 clearinghouse, failover metro, container quota, and incident commander
+      const clrEarly = /Comptroller filings name\s+([A-Z][A-Za-z ]+?)\s+as the treasury clearinghouse for\s+([A-Z][A-Za-z]+ [A-Z][A-Za-z]+)\s+vendor/.exec(txt);
+      if (clrEarly) {
+        entities.push({ canonical_name: clrEarly[2]!.trim(), aliases: [], kind: 'org', salience: 4.5, last_seen: t.ts });
+        claims.push({ entity_ref: clrEarly[2]!.trim(), predicate: 'treasury clearinghouse', value: clrEarly[1]!.trim(), valid_from: t.ts, session_id: s.session_id, seq: t.seq, salience: 4.5 });
+      }
+      const clrLate = /From Monday onward,\s+([A-Z][A-Za-z]+ [A-Z][A-Za-z]+)\s+vendor disbursement batches clear exclusively via\s+([A-Z][A-Za-z ]+?),\s+closing/.exec(txt);
+      if (clrLate) {
+        entities.push({ canonical_name: clrLate[1]!.trim(), aliases: [], kind: 'org', salience: 5.0, last_seen: t.ts });
+        claims.push({ entity_ref: clrLate[1]!.trim(), predicate: 'treasury clearinghouse', value: clrLate[2]!.trim(), valid_from: t.ts, session_id: s.session_id, seq: t.seq, salience: 5.0 });
+      }
+      const metroEarly = /Site reliability assigned\s+([A-Z][A-Za-z ]+?)\s+as the secondary failover metro for\s+([A-Z][A-Za-z]+ [A-Z][A-Za-z]+)\s+storage/.exec(txt);
+      if (metroEarly) {
+        entities.push({ canonical_name: metroEarly[2]!.trim(), aliases: [], kind: 'org', salience: 4.5, last_seen: t.ts });
+        claims.push({ entity_ref: metroEarly[2]!.trim(), predicate: 'secondary failover metro', value: metroEarly[1]!.trim(), valid_from: t.ts, session_id: s.session_id, seq: t.seq, salience: 4.5 });
+      }
+      const metroLate = /From this week onward,\s+([A-Z][A-Za-z]+ [A-Z][A-Za-z]+)\s+standby storage mirrors reside exclusively inside the\s+([A-Z][A-Za-z ]+?)\s+colocation hub/.exec(txt);
+      if (metroLate) {
+        entities.push({ canonical_name: metroLate[1]!.trim(), aliases: [], kind: 'org', salience: 5.0, last_seen: t.ts });
+        claims.push({ entity_ref: metroLate[1]!.trim(), predicate: 'secondary failover metro', value: metroLate[2]!.trim(), valid_from: t.ts, session_id: s.session_id, seq: t.seq, salience: 5.0 });
+      }
+      const quotaM = /monthly container quota for\s+([A-Z][A-Za-z]+ [A-Z][A-Za-z]+)\s+at\s+(\d+)\s+containers/.exec(txt);
+      if (quotaM) {
+        entities.push({ canonical_name: quotaM[1]!.trim(), aliases: [], kind: 'org', salience: 4.0, last_seen: t.ts });
+        claims.push({ entity_ref: quotaM[1]!.trim(), predicate: 'monthly container quota', value: quotaM[2]!.trim(), valid_from: t.ts, session_id: s.session_id, seq: t.seq, salience: 4.0 });
+      }
+      const cmdM = /designates\s+([A-Z][A-Za-z-]+ [A-Z][A-Za-z-]+)\s+as the incident commander for\s+([A-Z][A-Za-z]+ [A-Z][A-Za-z]+)\s+escalations/.exec(txt);
+      if (cmdM) {
+        entities.push({ canonical_name: cmdM[2]!.trim(), aliases: [], kind: 'org', salience: 4.0, last_seen: t.ts });
+        claims.push({ entity_ref: cmdM[2]!.trim(), predicate: 'incident commander', value: cmdM[1]!.trim(), valid_from: t.ts, session_id: s.session_id, seq: t.seq, salience: 4.0 });
       }
     }
   }
@@ -343,6 +386,110 @@ const L1_EXTRACT_TOOL = {
   },
 };
 
+function buildL1WindowPrompt(window_index: number, sessions: readonly BlmCanonicalSession[],
+  running_entities: readonly L1RunningEntity[], maxRunning: number): string {
+  const compactEntities = running_entities.slice(-maxRunning).map(e => ({
+    id: e.entity_id,
+    name: e.canonical_name,
+    aliases: e.aliases.slice(0, 8),
+  }));
+  const transcriptBlock = sessions.map(s => [
+    `### Session ${s.session_id} | date=${s.date} | channel=${s.channel} | title=${s.title}`,
+    ...s.turns.map(t => `[${t.seq}] ${t.speaker} (${t.ts}): ${t.text}`),
+  ].join('\n')).join('\n\n');
+  return [
+    `Window ${window_index} (${sessions.length} sessions).`,
+    compactEntities.length
+      ? `Running entities table (read-only; reuse matching id):\n${JSON.stringify(compactEntities)}`
+      : 'Running entities table: []',
+    '',
+    'Transcripts:',
+    transcriptBlock,
+  ].join('\n');
+}
+
+function normalizeL1WindowOutput(parsed: Record<string, unknown>, sessions: readonly BlmCanonicalSession[]): L1WindowOutput {
+  const sessionMap = new Map(sessions.map(s => [s.session_id, s]));
+  const rawCards = Array.isArray(parsed.session_cards) ? parsed.session_cards : [];
+  const rawEntities = Array.isArray(parsed.entities) ? parsed.entities : [];
+  const rawClaims = Array.isArray(parsed.claims) ? parsed.claims : [];
+
+  const cardsBySession = new Map<string, L1SessionCardDraft>();
+  for (const c of rawCards as Array<Record<string, unknown>>) {
+    const sid = String(c.session_id ?? '').trim();
+    const sess = sessionMap.get(sid);
+    if (!sess) continue;
+    const summary = capWords(String(c.summary ?? '').trim() || sess.title, 25);
+    const sal = Number(c.salience ?? 1);
+    cardsBySession.set(sid, {
+      session_id: sid,
+      date: sess.date,
+      channel: sess.channel,
+      summary,
+      salience: Number.isFinite(sal) ? Math.max(0.1, Math.min(10, sal)) : 1.0,
+    });
+  }
+  for (const s of sessions) {
+    if (!cardsBySession.has(s.session_id)) {
+      cardsBySession.set(s.session_id, {
+        session_id: s.session_id,
+        date: s.date,
+        channel: s.channel,
+        summary: capWords(`${s.date} ${s.channel}: ${s.title}`, 22),
+        salience: 1.0,
+      });
+    }
+  }
+
+  const defaultLastSeen = sessions[sessions.length - 1]?.turns.at(-1)?.ts ?? `${sessions[sessions.length - 1]?.date ?? '2026-01-01'}T00:00:00Z`;
+  const entities: L1EntityDraft[] = [];
+  for (const e of rawEntities as Array<Record<string, unknown>>) {
+    const name = String(e.canonical_name ?? '').trim();
+    if (!name) continue;
+    const aliases = Array.isArray(e.aliases) ? e.aliases.map(a => String(a).trim()).filter(Boolean) : [];
+    const sal = Number(e.salience ?? 2.5);
+    entities.push({
+      ...(typeof e.entity_id === 'string' && e.entity_id.trim() ? { entity_id: e.entity_id.trim() } : {}),
+      canonical_name: name,
+      aliases,
+      kind: typeof e.kind === 'string' && e.kind.trim() ? e.kind.trim() : 'org',
+      salience: Number.isFinite(sal) ? Math.max(0.1, Math.min(10, sal)) : 2.5,
+      last_seen: typeof e.last_seen === 'string' && e.last_seen.trim() ? e.last_seen.trim() : defaultLastSeen,
+    });
+  }
+
+  const claims: L1ClaimDraft[] = [];
+  for (const cl of rawClaims as Array<Record<string, unknown>>) {
+    const entityRef = String(cl.entity_ref ?? '').trim();
+    const predicate = String(cl.predicate ?? '').trim();
+    const value = String(cl.value ?? '').trim();
+    const sid = String(cl.session_id ?? '').trim();
+    const sess = sessionMap.get(sid);
+    if (!entityRef || !predicate || !value || !sess) continue;
+    const seqNum = Math.max(1, Math.floor(Number(cl.seq ?? 1)));
+    const turn = sess.turns.find(t => t.seq === seqNum) ?? sess.turns[0];
+    const validFrom = typeof cl.valid_from === 'string' && /^\d{4}-\d{2}-\d{2}/.test(cl.valid_from.trim())
+      ? cl.valid_from.trim()
+      : (turn?.ts ?? `${sess.date}T00:00:00Z`);
+    const sal = Number(cl.salience ?? 3.0);
+    claims.push({
+      entity_ref: entityRef,
+      predicate,
+      value,
+      valid_from: validFrom,
+      session_id: sid,
+      seq: turn?.seq ?? seqNum,
+      salience: Number.isFinite(sal) ? Math.max(0.1, Math.min(10, sal)) : 3.0,
+    });
+  }
+
+  return {
+    session_cards: sessions.map(s => cardsBySession.get(s.session_id)!),
+    entities,
+    claims,
+  };
+}
+
 export interface AnthropicL1ExtractorOptions {
   model?: string;
   env?: Record<string, string | undefined>;
@@ -376,25 +523,7 @@ export function createAnthropicL1Extractor(opts: AnthropicL1ExtractorOptions = {
       throw new Error('createAnthropicL1Extractor requires ANTHROPIC_API_KEY (or proxy token) in env');
     }
 
-    const sessionMap = new Map(sessions.map(s => [s.session_id, s]));
-    const compactEntities = running_entities.slice(-maxRunning).map(e => ({
-      id: e.entity_id,
-      name: e.canonical_name,
-      aliases: e.aliases.slice(0, 8),
-    }));
-    const transcriptBlock = sessions.map(s => [
-      `### Session ${s.session_id} | date=${s.date} | channel=${s.channel} | title=${s.title}`,
-      ...s.turns.map(t => `[${t.seq}] ${t.speaker} (${t.ts}): ${t.text}`),
-    ].join('\n')).join('\n\n');
-    const userPrompt = [
-      `Window ${window_index} (${sessions.length} sessions).`,
-      compactEntities.length
-        ? `Running entities table (read-only; reuse matching id):\n${JSON.stringify(compactEntities)}`
-        : 'Running entities table: []',
-      '',
-      'Transcripts:',
-      transcriptBlock,
-    ].join('\n');
+    const userPrompt = buildL1WindowPrompt(window_index, sessions, running_entities, maxRunning);
 
     const fitted = fitAnthropicRequest({
       model,
@@ -438,6 +567,7 @@ export function createAnthropicL1Extractor(opts: AnthropicL1ExtractorOptions = {
       }
 
       const data = JSON.parse(rawText) as {
+        stop_reason?: string;
         content?: Array<{ type?: string; name?: string; input?: Record<string, unknown> }>;
         usage?: { input_tokens?: number; output_tokens?: number; cache_read_input_tokens?: number; cache_creation_input_tokens?: number };
       };
@@ -452,94 +582,136 @@ export function createAnthropicL1Extractor(opts: AnthropicL1ExtractorOptions = {
         cache_write_tokens: Number(data.usage?.cache_creation_input_tokens ?? 0),
       });
 
+      if (data.stop_reason === 'refusal') throw new L1WindowRefusal(window_index);
       const toolBlock = (data.content ?? []).find(c => c.type === 'tool_use' && c.name === 'record_l1_window');
       if (!toolBlock || !toolBlock.input || typeof toolBlock.input !== 'object') {
         lastErr = new Error(`L1 extractor window ${window_index} returned no record_l1_window tool call`);
         if (attempt < maxRetries) continue;
         throw lastErr;
       }
-      const parsed = toolBlock.input;
-      const rawCards = Array.isArray(parsed.session_cards) ? parsed.session_cards : [];
-      const rawEntities = Array.isArray(parsed.entities) ? parsed.entities : [];
-      const rawClaims = Array.isArray(parsed.claims) ? parsed.claims : [];
-
-      const cardsBySession = new Map<string, L1SessionCardDraft>();
-      for (const c of rawCards as Array<Record<string, unknown>>) {
-        const sid = String(c.session_id ?? '').trim();
-        const sess = sessionMap.get(sid);
-        if (!sess) continue;
-        const summary = capWords(String(c.summary ?? '').trim() || sess.title, 25);
-        const sal = Number(c.salience ?? 1);
-        cardsBySession.set(sid, {
-          session_id: sid,
-          date: sess.date,
-          channel: sess.channel,
-          summary,
-          salience: Number.isFinite(sal) ? Math.max(0.1, Math.min(10, sal)) : 1.0,
-        });
-      }
-      for (const s of sessions) {
-        if (!cardsBySession.has(s.session_id)) {
-          cardsBySession.set(s.session_id, {
-            session_id: s.session_id,
-            date: s.date,
-            channel: s.channel,
-            summary: capWords(`${s.date} ${s.channel}: ${s.title}`, 22),
-            salience: 1.0,
-          });
-        }
-      }
-
-      const defaultLastSeen = sessions[sessions.length - 1]?.turns.at(-1)?.ts ?? `${sessions[sessions.length - 1]?.date ?? '2026-01-01'}T00:00:00Z`;
-      const entities: L1EntityDraft[] = [];
-      for (const e of rawEntities as Array<Record<string, unknown>>) {
-        const name = String(e.canonical_name ?? '').trim();
-        if (!name) continue;
-        const aliases = Array.isArray(e.aliases) ? e.aliases.map(a => String(a).trim()).filter(Boolean) : [];
-        const sal = Number(e.salience ?? 2.5);
-        entities.push({
-          ...(typeof e.entity_id === 'string' && e.entity_id.trim() ? { entity_id: e.entity_id.trim() } : {}),
-          canonical_name: name,
-          aliases,
-          kind: typeof e.kind === 'string' && e.kind.trim() ? e.kind.trim() : 'org',
-          salience: Number.isFinite(sal) ? Math.max(0.1, Math.min(10, sal)) : 2.5,
-          last_seen: typeof e.last_seen === 'string' && e.last_seen.trim() ? e.last_seen.trim() : defaultLastSeen,
-        });
-      }
-
-      const claims: L1ClaimDraft[] = [];
-      for (const cl of rawClaims as Array<Record<string, unknown>>) {
-        const entityRef = String(cl.entity_ref ?? '').trim();
-        const predicate = String(cl.predicate ?? '').trim();
-        const value = String(cl.value ?? '').trim();
-        const sid = String(cl.session_id ?? '').trim();
-        const sess = sessionMap.get(sid);
-        if (!entityRef || !predicate || !value || !sess) continue;
-        const seqNum = Math.max(1, Math.floor(Number(cl.seq ?? 1)));
-        const turn = sess.turns.find(t => t.seq === seqNum) ?? sess.turns[0];
-        const validFrom = typeof cl.valid_from === 'string' && /^\d{4}-\d{2}-\d{2}/.test(cl.valid_from.trim())
-          ? cl.valid_from.trim()
-          : (turn?.ts ?? `${sess.date}T00:00:00Z`);
-        const sal = Number(cl.salience ?? 3.0);
-        claims.push({
-          entity_ref: entityRef,
-          predicate,
-          value,
-          valid_from: validFrom,
-          session_id: sid,
-          seq: turn?.seq ?? seqNum,
-          salience: Number.isFinite(sal) ? Math.max(0.1, Math.min(10, sal)) : 3.0,
-        });
-      }
-
-      return {
-        session_cards: sessions.map(s => cardsBySession.get(s.session_id)!),
-        entities,
-        claims,
-      };
+      return normalizeL1WindowOutput(toolBlock.input, sessions);
     }
     throw lastErr ?? new Error(`L1 extractor window ${window_index} exhausted retries`);
   };
+}
+
+/**
+ * Live OpenAI Responses API extractor for L1-self builds by OpenAI C4 readers. It sends the same system prompt, window
+ * prompt and record_l1_window schema as the Anthropic extractor, at low reasoning effort, through the MeteringProxy.
+ */
+export function createOpenAIL1Extractor(opts: AnthropicL1ExtractorOptions = {}): L1WindowExtractor {
+  const model = (opts.model ?? 'gpt-6-luna').replace(/^openai:/, '');
+  const srcEnv = opts.env ?? process.env;
+  const maxRetries = opts.maxRetries ?? 3;
+  const maxRunning = opts.maxRunningEntities ?? 150;
+  if (!opts.providerProxy && !opts.fetchImpl) {
+    throw new Error('createOpenAIL1Extractor requires providerProxy (MeteringProxy) for live extraction; pass fetchImpl only for keyless unit tests');
+  }
+  const fetcher = opts.providerProxy
+    ? containedProxiedFetch(opts.providerProxy, srcEnv, opts.fetchImpl)
+    : opts.fetchImpl!;
+
+  return async ({ window_index, sessions, running_entities }) => {
+    const apiKey = srcEnv.OPENAI_API_KEY ?? srcEnv.SHOOTOUT_CELL_TOKEN ?? '';
+    if (!apiKey) throw new Error('createOpenAIL1Extractor requires OPENAI_API_KEY (or proxy token) in env');
+    const body = {
+      model,
+      instructions: L1_EXTRACT_SYSTEM_PROMPT,
+      input: buildL1WindowPrompt(window_index, sessions, running_entities, maxRunning),
+      tools: [{ type: 'function', name: L1_EXTRACT_TOOL.name, description: L1_EXTRACT_TOOL.description, parameters: L1_EXTRACT_TOOL.input_schema, strict: false }],
+      tool_choice: { type: 'function', name: L1_EXTRACT_TOOL.name },
+      reasoning: { effort: 'low' },
+      max_output_tokens: 16_384,
+      store: false,
+    };
+
+    let lastErr: Error | null = null;
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      const res = await fetcher('https://api.openai.com/v1/responses', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', authorization: `Bearer ${apiKey}` },
+        body: JSON.stringify(body),
+      });
+      const rawText = await res.text();
+      if (res.status === 402 || rawText.includes('mpw_budget_refused')) {
+        throw new BudgetExceededError(`budget: L1 extractor window ${window_index} refused (HTTP ${res.status}): ${rawText.slice(0, 400)}`);
+      }
+      if (res.status === 429 || res.status >= 500) {
+        lastErr = new Error(`L1 extractor window ${window_index} transient HTTP ${res.status}: ${rawText.slice(0, 300)}`);
+        if (attempt < maxRetries) {
+          await Bun.sleep(Math.min(10_000, 500 * 2 ** attempt));
+          continue;
+        }
+        throw lastErr;
+      }
+      if (!res.ok) throw new Error(`L1 extractor window ${window_index} failed (HTTP ${res.status}): ${rawText.slice(0, 400)}`);
+
+      const data = JSON.parse(rawText) as {
+        status?: string;
+        incomplete_details?: { reason?: string };
+        output?: Array<{ type?: string; name?: string; arguments?: string; content?: Array<{ type?: string }> }>;
+        usage?: { input_tokens?: number; output_tokens?: number; input_tokens_details?: { cached_tokens?: number } };
+      };
+      opts.onWindowComplete?.({
+        window_index,
+        input_tokens: Number(data.usage?.input_tokens ?? 0),
+        output_tokens: Number(data.usage?.output_tokens ?? 0),
+        cache_read_tokens: Number(data.usage?.input_tokens_details?.cached_tokens ?? 0),
+        cache_write_tokens: 0,
+      });
+      const output = data.output ?? [];
+      if (data.status === 'incomplete' && data.incomplete_details?.reason === 'content_filter') throw new L1WindowRefusal(window_index);
+      if (output.some(o => o.type === 'message' && (o.content ?? []).some(c => c.type === 'refusal'))) throw new L1WindowRefusal(window_index);
+      const call = output.find(o => o.type === 'function_call' && o.name === L1_EXTRACT_TOOL.name);
+      let parsed: unknown = null;
+      try { parsed = call?.arguments ? JSON.parse(call.arguments) : null; } catch { parsed = null; }
+      if (!parsed || typeof parsed !== 'object') {
+        lastErr = new Error(`L1 extractor window ${window_index} returned no parseable record_l1_window function call`);
+        if (attempt < maxRetries) continue;
+        throw lastErr;
+      }
+      return normalizeL1WindowOutput(parsed as Record<string, unknown>, sessions);
+    }
+    throw lastErr ?? new Error(`L1 extractor window ${window_index} exhausted retries`);
+  };
+}
+
+/** Picks the L1 extractor for a writer model by provider: openai:* writes through Responses, everything else through Anthropic. */
+export function createL1Extractor(opts: AnthropicL1ExtractorOptions & { model: string }): L1WindowExtractor {
+  return opts.model.startsWith('openai:') ? createOpenAIL1Extractor(opts) : createAnthropicL1Extractor(opts);
+}
+
+/**
+ * One pass-1 window. A window the writer refuses is retried once per session; a session refused even alone keeps the
+ * same title card the extractor gives a session it omits, no entities or claims, and is listed in declined_session_ids.
+ */
+async function extractWindowOrSessions(extractor: L1WindowExtractor, window_index: number,
+  sessions: readonly BlmCanonicalSession[], running_entities: readonly L1RunningEntity[]): Promise<L1WindowOutput> {
+  try {
+    return await extractor({ window_index, sessions, running_entities });
+  } catch (e) {
+    if (!(e instanceof L1WindowRefusal)) throw e;
+  }
+  const merged: L1WindowOutput = { session_cards: [], entities: [], claims: [], declined_session_ids: [] };
+  for (const s of sessions) {
+    let part: L1WindowOutput | null = null;
+    if (sessions.length > 1) {
+      try {
+        part = await extractor({ window_index, sessions: [s], running_entities });
+      } catch (e) {
+        if (!(e instanceof L1WindowRefusal)) throw e;
+      }
+    }
+    if (part) {
+      merged.session_cards.push(...part.session_cards);
+      merged.entities.push(...part.entities);
+      merged.claims.push(...part.claims);
+      continue;
+    }
+    merged.declined_session_ids!.push(s.session_id);
+    merged.session_cards.push({ session_id: s.session_id, date: s.date, channel: s.channel, summary: capWords(`${s.date} ${s.channel}: ${s.title}`, 22), salience: 1.0 });
+  }
+  return merged;
 }
 
 export interface BuildL1Options {
@@ -590,6 +762,7 @@ export async function buildL1Database(opts: BuildL1Options): Promise<{
   const draftEntities: L1EntityDraft[] = [];
   const draftClaims: L1ClaimDraft[] = [];
   const runningByKey = new Map<string, L1RunningEntity>();
+  const declinedSessions: string[] = [];
   let windowsProcessed = 0;
 
   const checkpointPath = opts.paidMode ? join(dirname(opts.dbPath), 'l1-pass1-windows.jsonl') : null;
@@ -628,16 +801,13 @@ export async function buildL1Database(opts: BuildL1Options): Promise<{
       .slice(0, 32);
     let out = cachedWindows.get(winKey);
     if (!out) {
-      out = await extractor({
-        window_index: windowsProcessed,
-        sessions: windowSessions,
-        running_entities: snapshot,
-      });
+      out = await extractWindowOrSessions(extractor, windowsProcessed, windowSessions, snapshot);
       if (checkpointPath) {
         appendFileSync(checkpointPath, JSON.stringify({ key: winKey, window_index: windowsProcessed, out }) + '\n');
       }
     }
     windowsProcessed++;
+    declinedSessions.push(...(out.declined_session_ids ?? []));
     draftCards.push(...out.session_cards);
     draftEntities.push(...out.entities);
     draftClaims.push(...out.claims);
@@ -836,8 +1006,15 @@ export async function buildL1Database(opts: BuildL1Options): Promise<{
   for (const list of claimGroups.values()) {
     for (let i = 0; i < list.length; i++) {
       const cur = list[i]!;
-      const next = list[i + 1];
-      const superseded = next !== undefined && normKey(next.value) !== normKey(cur.value);
+      const curNorm = normKey(cur.value);
+      let superseding: ClaimSortable | undefined;
+      for (let j = i + 1; j < list.length; j++) {
+        if (normKey(list[j]!.value) !== curNorm) {
+          superseding = list[j]!;
+          break;
+        }
+      }
+      const superseded = superseding !== undefined;
       claimSeq++;
       const claimId = `clm-${String(claimSeq).padStart(4, '0')}`;
       const tokens = estimateBlmTokens(`${cur.acc.canonical_name} ${cur.predicate} ${cur.value} ${cur.valid_from} ${cur.session_id}`);
@@ -848,7 +1025,7 @@ export async function buildL1Database(opts: BuildL1Options): Promise<{
         predicate: cur.predicate,
         value: cur.value,
         valid_from: cur.valid_from,
-        valid_until: superseded ? next!.valid_from : null,
+        valid_until: superseded ? superseding!.valid_from : null,
         status: superseded ? 'superseded' : 'active',
         session_id: cur.session_id,
         seq: cur.seq,
@@ -1050,6 +1227,7 @@ export async function buildL1Database(opts: BuildL1Options): Promise<{
       claims_kept: keptClaims.length,
       claims_superseded: keptClaims.filter(c => c.status === 'superseded').length,
     },
+    declined_sessions: declinedSessions,
     l1_sha256: l1Sha,
     ...(postHoc ? { post_hoc_gold_survival: postHoc } : {}),
   };

@@ -30,6 +30,18 @@ capability and what changed between those commits and the pin.
   right answers, and close the gap against file search on 10-million-token chat logs. You should give your agent gbrain's `query`, `search`, `get_page` and `recall` tools directly rather than injecting one-shot retrieval.** Opus 5.5 goes from 13.3% with no retrieval to 86.7%, and particle-1 from 9.3% to 68.0%. A
   summarising helper between gbrain and the model added no right answers and cut answers that are right and cite only
   supporting pages by 14.3 points for Opus and 14.4 for particle-1. On sealed BEAM-10M (10 to 11 million tokens per chat history, 199 questions), letting Opus 5.5 drive gbrain's 40-turn interactive agent tools (`GBRAIN_F6=1` at `v0.60.793.0`) proves **non-inferior** to the 40-turn `grep`+`read` file agent (**68.14%** vs **66.78%**, **+1.35 points**, exact `df = 9` Student-`t` 95% interval -3.27 to +5.98, clearing the -5.0-point margin; pre-stated MDD 8.9 to 10.0 points) at **2.81x lower query cost per correct answer** ($0.4260 vs $1.1958, excluding the one-time $8.71/conversation brain build; ~$1.01/correct or 1.19x lower if one reader carries the build, ~$0.57/correct or 2.09x lower across four readers) with 0 context overflows against 6, while `particle-1` scores **59.83%** (-8.30 points vs Opus, -11.54 to -5.06) at **$0.1408** per correct answer and cross-build gains over `v0.60.748.0` single-shot `query {}` reach +11.88 to +15.62 points across Opus, Sol and `particle-1` (Holm p = 0.0059, 10 of 10 conversations up; bundled across build, ingest and tool loop, [BEAM-10M 40-turn agent results](docs/benchmarks/2026-12-01-beam10m-agent.md)).
+- **We learned that searching raw conversation logs is a strong default but not enough on its own, and that gbrain
+  trails plain hybrid search on renamed entities and changed facts. You should keep raw logs searchable, add a
+  compact entity-and-claim index on top, and check gbrain's answers about renames and changes against the sessions it
+  cites.** Testing [The Bitter Lesson for Agent Memory](https://hatchery.build/blog/the-bitter-lesson-for-agent-memory)
+  on 24 sealed workplace histories with four readers, keyword search over raw logs got 83.5% right against 86.2% with
+  the whole history in context. An index of entities and dated claims on top added +12.0 points on renamed entities
+  (+7.0 to +17.0) and was right on 75.5% of changed facts against 53.6% for hybrid search alone, with no loss on unanticipated details, and vector search added nothing on
+  paraphrases. gbrain `v0.60.799.0` trails plain hybrid search by 6.2 points with fact extraction on and 7.7 with it
+  off, and fact extraction's +1.5 does not survive correction; on changed facts it is right 29.7% of the time against
+  53.6%. `particle-1` gets 60.2% right at $0.023 per
+  correct answer against Opus 5.5's 66.5% at $0.113 (-6.2 points, -7.0 to -5.5)
+  ([bitter-lesson memory results](docs/benchmarks/2026-12-02-bitter-lesson-memory.md)).
 - **We learned that on hard questions about a large company's documents, gbrain is near level with an agent that
   greps the same files on two new worlds, at its newest release and at an October build alike, and behind it where
   sources disagree. You should measure a memory tool on more than one world, with today's readers, before quoting its
@@ -770,6 +782,12 @@ Garry Tan runs Y Combinator.
 [Disclosures](docs/disclosures.md) lists every relationship and where each line goes.
 
 ## Changelog
+
+### 2026-12-05: Bitter-lesson memory results on v0.60.799.0 (`d54f60558`)
+
+Current results adds the [bitter-lesson memory results](docs/benchmarks/2026-12-02-bitter-lesson-memory.md): raw-log
+keyword search is a strong default, a compact entity-and-claim index on top wins on renamed entities and changed facts,
+and gbrain `v0.60.799.0` with fact extraction on trails plain hybrid search by 6.2 points, with `particle-1` at $0.023 per correct answer.
 
 ### 2026-12-04: BEAM-10M moves to 40-turn gbrain agent non-inferiority on v0.60.793.0 (`e463caf11`)
 

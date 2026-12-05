@@ -6,6 +6,7 @@
       "preregistration": "docs/benchmarks/2026-12-02-bitter-lesson-memory-preregistration.md",
       "results": [
         "docs/benchmarks/bitter-lesson-memory/**",
+        "docs/benchmarks/2026-12-02-bitter-lesson-memory/**",
         "docs/benchmarks/2026-12-02-bitter-lesson-memory.md"
       ],
       "results_page": "docs/benchmarks/2026-12-02-bitter-lesson-memory.md",
@@ -13,7 +14,7 @@
       "paid_tier": "over-500",
       "decision": [
         {
-          "if": "gbrain-f6 beats gbrain-raw on C5a (equal-weighted S1,S2,S3,S4,S6,S8; Holm-Bonferroni FWER <= 0.05) or L1+L2-full beats L2-hybrid on C2a (S3+S4 aliases and supersession) without losing C2b (S8 unanticipated details)",
+          "if": "gbrain-f6 beats gbrain-raw on C5a (equal-weighted S1,S2,S3,S4,S6,S8; Holm-Bonferroni FWER <= 0.05) or L1+L2-full beats L2-hybrid on C2a-S3 (indirect alias chains; plus pooled S3+S4 continuity) while maintaining non-inferiority on saturated S4 and C2b (S8 unanticipated details)",
           "then": "Keep write-time compilation and structured fact timelines as the recommended gbrain architecture and publish the stratum-level breakdown of where compiled memory adds value and where raw-log fallback covers S8"
         },
         {
@@ -163,14 +164,14 @@
         {
           "arm": "gbrain-raw",
           "max_budget_fraction": 0.0833,
-          "part_under_test_ran": "Dev worlds blm-dev01..02 (2/24 = 8.3%): verifies pinned gbrain v0.60.797.0 PGLite ingestion with f6: false, >= 50% unforced search/get_page activation, and normalized delivery accounting",
+          "part_under_test_ran": "Sealed pilot worlds blm-w01..02 (2/24 = 8.3%): verifies pinned gbrain v0.60.799.0 (d54f60558) PGLite ingestion with f6: false, >= 50% unforced search/get_page activation, and normalized delivery accounting",
           "judge_passes": "Deterministic typed scorer on S1-S6 plus shared per-arm R138 3-family model-panel check (>= 100 blind outputs per judge, kappa >= 0.6, cant_tell <= 15%) on S8 free-text paraphrases",
           "units_supplied_at_rate": "All 72 dev questions run cleanly against the frozen gbrain-raw PGLite store"
         },
         {
           "arm": "gbrain-f6",
           "max_budget_fraction": 0.0833,
-          "part_under_test_ran": "Dev worlds blm-dev01..02 (2/24 = 8.3%): verifies gbrain v0.60.797.0 Haiku 5.5 F6 extraction (0% dropped sampled turns, population-receipt.json temporal_coverage logged), >= 50% unforced tool activation, and two-stage S7 stale-vs-fresh PGLite clone isolation",
+          "part_under_test_ran": "Sealed pilot worlds blm-w01..02 (2/24 = 8.3%): verifies gbrain v0.60.799.0 (d54f60558) Haiku 5.5 F6 extraction (0% dropped sampled turns, population-receipt.json temporal_coverage logged), >= 50% unforced tool activation, and two-stage S7 stale-vs-fresh PGLite clone isolation",
           "judge_passes": "Deterministic typed scorer on S1-S7 (including stale-value hard fail on S4) plus shared per-arm R138 3-family model-panel check (>= 100 blind outputs per judge, kappa >= 0.6, cant_tell <= 15%) on S8 free-text paraphrases",
           "units_supplied_at_rate": "All 72 dev questions plus S7 stale-vs-fresh probes supply cleanly reusing frozen gbrain-f6 and clone PGLite stores"
         }

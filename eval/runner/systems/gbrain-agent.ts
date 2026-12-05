@@ -124,6 +124,7 @@ export function renderConversationTranscript(s: SessionInput, eventTime: string 
 const F6_DEFAULT_EXTRACT_PASSES = 3;
 const SAFETY_FILTER_REASONS = new Set(['content_filter', 'refusal']);
 const FAILED_PAGE_REASON = /extraction failed \(([a-z_]+)\)/;
+const DECLINED_EVERY_WINDOW = /declined every window:([^;]*)/;
 const BUDGET_FAILURE_RE = /\bBudgetExceeded(?:Error)?\b|\blease exhausted\b|\bover its \$[\d.]+ budget\b|\bHTTP\s*402\b|\bstatus\s*402\b|\bbudget(?:_| )?(?:cap|exceeded|exhausted|refused|not_run)\b/i;
 const CREDENTIAL_HEADERS = ['authorization', 'x-api-key', 'x-goog-api-key', 'api-key', 'proxy-authorization'];
 const SILENT = { info() {}, warn() {}, error() {}, debug() {} };
@@ -245,11 +246,25 @@ function extractionProblems(run: ExtractPassResult): string[] {
   return out;
 }
 
+/**
+ * The reason a failed F6 page names: `extraction failed (<reason>)`, or, since GST-3251, a page whose every window the
+ * model declined (`declined every window: <start>..<end> (refusal), ...`), which counts as a safety stop only when every
+ * declined span was a refusal or a content filter.
+ */
+export function failedPageReason(error: string): string {
+  const m = FAILED_PAGE_REASON.exec(error);
+  if (m) return m[1]!;
+  const declined = DECLINED_EVERY_WINDOW.exec(error);
+  if (!declined) return 'other';
+  const spans = [...declined[1]!.matchAll(/\(([a-z_]+)\)/g)].map(s => s[1]!);
+  if (spans.length === 0 || !spans.every(s => SAFETY_FILTER_REASONS.has(s))) return 'other';
+  return spans.includes('refusal') ? 'refusal' : 'content_filter';
+}
+
 function failedPageReasons(run: ExtractPassResult): Record<string, number> {
   const out: Record<string, number> = {};
   for (const page of run.failed_pages ?? []) {
-    const m = FAILED_PAGE_REASON.exec(String(page.error ?? ''));
-    const reason = m ? m[1] : 'other';
+    const reason = failedPageReason(String(page.error ?? ''));
     out[reason] = (out[reason] ?? 0) + 1;
   }
   return Object.fromEntries(Object.entries(out).sort(([a], [b]) => (a < b ? -1 : 1)));
@@ -268,6 +283,9 @@ function recordableProblems(run: ExtractPassResult, retry: boolean): string[] {
     out.push(`pages_failed=${failed}`);
     for (const p of run.failed_pages ?? []) out.push(`failed ${p.slug}: ${p.error}`);
     if (run.status === 'partial' || (run.status === 'failed' && retry)) out.push(`extraction status ${JSON.stringify(run.status)}`);
+  }
+  for (const w of run.declined_windows ?? []) {
+    if (SAFETY_FILTER_REASONS.has(String(w.reason))) out.push(`declined ${w.slug} ${w.start}..${w.end} (${w.reason})`);
   }
   return out;
 }

@@ -64,7 +64,7 @@ export interface VoyageEmbedderOptions {
 }
 
 /**
- * Live Voyage dense embedder (default voyage-4, matching gbrain v0.60.797.0).
+ * Live Voyage dense embedder (default voyage-4, matching gbrain v0.60.799.0).
  * Routes strictly through VOYAGE_BASE_URL + containedProxiedFetch when providerProxy is set
  * and stops immediately on HTTP 402 budget refusals.
  */
@@ -79,7 +79,7 @@ export interface VoyageRerankerOptions {
 }
 
 /**
- * Live Voyage reranker (default rerank-3-lite, matching gbrain v0.60.797.0).
+ * Live Voyage reranker (default rerank-3-lite, matching gbrain v0.60.799.0).
  * Fail-closed: requires providerProxy (MeteringProxy) for live calls, or explicit fetchImpl in keyless unit tests.
  */
 export function createVoyageReranker(opts: VoyageRerankerOptions = {}): BlmReranker {

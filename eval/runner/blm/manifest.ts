@@ -32,6 +32,12 @@ export const BLM_PRIMARY_READERS = [
   'particle:particle-1',
 ] as const;
 
+/** Addendum 1b: the upper-reference baseline-full-context arm runs on these pre-designated sealed worlds only. */
+export const BLM_FULL_CONTEXT_WORLDS = ['blm-w01', 'blm-w02', 'blm-w03', 'blm-w13', 'blm-w14', 'blm-w15'] as const;
+
+/** C4 6 + 6 writer split: on these worlds each C4 tier reader reads an L1 it wrote itself (L1-self); blm-w01..06 keep the Opus L1 (L1-distilled). */
+export const BLM_C4_L1_SELF_WORLDS = ['blm-w07', 'blm-w08', 'blm-w09', 'blm-w10', 'blm-w11', 'blm-w12'] as const;
+
 export const BLM_PRIMARY_JUDGES = [
   'openai:gpt-6.2-astra',
   'gemini:gemini-4-neon',
@@ -187,6 +193,9 @@ export function buildBlmManifest(opts: BuildManifestOptions = {}): BlmManifest {
       .filter(m => !(BLM_PRIMARY_READERS as readonly string[]).includes(m))
       .map(m => ({ model: m, role: 'reader-c4' as const, notes: 'Capability-tier reader for C4 intelligence scaling (G=12)' })),
     { model: 'anthropic:claude-opus-5-5', role: 'writer-l1', notes: 'Primary Track A L1 writer and L1-distilled source for C4' },
+    ...c4Readers
+      .filter(m => !(BLM_PRIMARY_READERS as readonly string[]).includes(m))
+      .map(m => ({ model: m, role: 'writer-l1' as const, notes: 'L1-self writer for its own C4 L1+L2-full cells on blm-w07..12' })),
     { model: 'anthropic:claude-haiku-5-5', role: 'system-internal', notes: 'Shipped gbrain F6 conversation fact extraction default pinned in BLM_F6_POSTURE' },
     { model: 'gemini:gemini-4-neon', role: 'judge-primary', notes: 'Cross-family prose paraphrase judge for OpenAI reader rows only' },
     { model: 'openai:gpt-6.2-astra', role: 'judge-primary', notes: 'Cross-family prose paraphrase judge for Anthropic, Google, and Particle rows' },
@@ -322,6 +331,7 @@ export function buildBlmManifest(opts: BuildManifestOptions = {}): BlmManifest {
     for (const reader of BLM_PRIMARY_READERS) {
       const isParticle = reader.startsWith('particle:');
       for (const arm of coreTrackAArms) {
+        if (arm === 'baseline-full-context' && !(BLM_FULL_CONTEXT_WORLDS as readonly string[]).includes(wid)) continue;
         const usesL1 = arm.startsWith('L1');
         cells.push({
           cell_id: `${wid}.${arm}.${reader.replace(':', '_')}`,
@@ -365,7 +375,7 @@ export function buildBlmManifest(opts: BuildManifestOptions = {}): BlmManifest {
           world_id: wid,
           arm,
           reader,
-          writer: arm === 'L1+L2-full' ? 'anthropic:claude-opus-5-5' : null,
+          writer: arm !== 'L1+L2-full' ? null : (BLM_C4_L1_SELF_WORLDS as readonly string[]).includes(wid) ? reader : 'anthropic:claude-opus-5-5',
           l1_budget_pct: arm === 'L1+L2-full' ? 5 : null,
           strata: [...c4Strata],
           question_weights: c4Weights,

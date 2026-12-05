@@ -1,0 +1,2393 @@
+{
+  "schema": "gbrain-evals/bitter-lesson-memory-results/v1",
+  "measured_at": "2026-12-03 to 2026-12-05",
+  "claim_tested": "https://hatchery.build/blog/the-bitter-lesson-for-agent-memory",
+  "preregistration": "docs/benchmarks/2026-12-02-bitter-lesson-memory-preregistration.md",
+  "preregistration_commit": "52c5ca1773d3c4d80116ad38def924218b326588",
+  "harness_commit_primary": "52c5ca1773d3c4d80116ad38def924218b326588",
+  "harness_commit_c4": "135608dfdeae1439a6d13e845545e8df7b172a27",
+  "aggregation_reclassification_commit": "4c9ace84ba4ffd20868bf52281de7076f71208ed",
+  "gbrain_build": {
+    "version": "v0.60.799.0",
+    "commit": "d54f605582e9719622ec4cc2e8f207f95cad65a5"
+  },
+  "design": {
+    "worlds": 24,
+    "world_ids": "blm-w01..blm-w24",
+    "questions_per_world": 36,
+    "cluster_unit": "world",
+    "df": 23,
+    "primary_readers": [
+      "anthropic:claude-opus-5-5",
+      "particle:particle-1",
+      "openai:gpt-6.2-sol",
+      "gemini:gemini-4-neon"
+    ],
+    "c4_readers": [
+      "anthropic:claude-haiku-5-5",
+      "openai:gpt-6-luna",
+      "openai:gpt-6.1-terra"
+    ],
+    "judges": {
+      "openai:gpt-6.2-astra": "Anthropic, Google and particle-1 rows",
+      "gemini:gemini-4-neon": "OpenAI rows"
+    },
+    "judge_check": "checked by a model panel, not people",
+    "full_context_worlds": [
+      "blm-w01",
+      "blm-w02",
+      "blm-w03",
+      "blm-w13",
+      "blm-w14",
+      "blm-w15"
+    ]
+  },
+  "rows": {
+    "counted_rows_after_transient_exclusion": 28693,
+    "transient_rows_excluded": 11,
+    "counted_rows_not_scored_safety_stop_or_turn_cap": 9
+  },
+  "table1": [
+    {
+      "reader": "anthropic:claude-opus-5-5",
+      "rows": 7176,
+      "correct": 4775,
+      "accuracy_all_rows_pct": 66.54,
+      "memory_arm_accuracy": {
+        "mean_pp": 66.09,
+        "ci95_pp": [
+          65.14,
+          67.04
+        ],
+        "p_two": 0
+      },
+      "memory_arm_accuracy_deterministic_only_pct": 55.65,
+      "gap_to_opus": null,
+      "gap_to_opus_deterministic_only": null,
+      "usd_per_correct": 0.113,
+      "usd_per_question": 0.0752
+    },
+    {
+      "reader": "particle:particle-1",
+      "rows": 7176,
+      "correct": 4321,
+      "accuracy_all_rows_pct": 60.21,
+      "memory_arm_accuracy": {
+        "mean_pp": 59.89,
+        "ci95_pp": [
+          59.06,
+          60.71
+        ],
+        "p_two": 0
+      },
+      "memory_arm_accuracy_deterministic_only_pct": 49.91,
+      "gap_to_opus": {
+        "mean_pp": -6.21,
+        "ci95_pp": [
+          -6.95,
+          -5.46
+        ],
+        "p_two": 0
+      },
+      "gap_to_opus_deterministic_only": {
+        "mean_pp": -5.73,
+        "ci95_pp": [
+          -6.31,
+          -5.15
+        ],
+        "p_two": 0
+      },
+      "usd_per_correct": 0.0234,
+      "usd_per_question": 0.0141
+    },
+    {
+      "reader": "openai:gpt-6.2-sol",
+      "rows": 7176,
+      "correct": 5060,
+      "accuracy_all_rows_pct": 70.51,
+      "memory_arm_accuracy": {
+        "mean_pp": 69.8,
+        "ci95_pp": [
+          69,
+          70.59
+        ],
+        "p_two": 0
+      },
+      "memory_arm_accuracy_deterministic_only_pct": 58.75,
+      "gap_to_opus": {
+        "mean_pp": 3.71,
+        "ci95_pp": [
+          2.84,
+          4.57
+        ],
+        "p_two": 0
+      },
+      "gap_to_opus_deterministic_only": {
+        "mean_pp": 3.1,
+        "ci95_pp": [
+          2.08,
+          4.13
+        ],
+        "p_two": 0
+      },
+      "usd_per_correct": 0.0573,
+      "usd_per_question": 0.0404
+    },
+    {
+      "reader": "gemini:gemini-4-neon",
+      "rows": 7165,
+      "correct": 5696,
+      "accuracy_all_rows_pct": 79.5,
+      "memory_arm_accuracy": {
+        "mean_pp": 78.87,
+        "ci95_pp": [
+          78.32,
+          79.43
+        ],
+        "p_two": 0
+      },
+      "memory_arm_accuracy_deterministic_only_pct": 67.38,
+      "gap_to_opus": {
+        "mean_pp": 12.78,
+        "ci95_pp": [
+          12.03,
+          13.54
+        ],
+        "p_two": 0
+      },
+      "gap_to_opus_deterministic_only": {
+        "mean_pp": 11.73,
+        "ci95_pp": [
+          11.06,
+          12.4
+        ],
+        "p_two": 0
+      },
+      "usd_per_correct": 0.153,
+      "usd_per_question": 0.1217
+    }
+  ],
+  "primary_confirmatory_holm_family": [
+    {
+      "contrast": "C1",
+      "arm_a": "L2-sql",
+      "arm_b": "L2-hybrid",
+      "worlds": 24,
+      "acc_a": 68.2,
+      "acc_b": 70.4,
+      "diff_pp": 2.22,
+      "ci95_pp": [
+        -0.03,
+        4.47
+      ],
+      "t": 2.045,
+      "p_two": 0.0524,
+      "z_eff": 1.94,
+      "p_holm": 0.1048,
+      "delta_ni_pp": 12.32,
+      "verdict": "practically equivalent within Delta_NI"
+    },
+    {
+      "contrast": "C2b",
+      "arm_a": "L2-hybrid",
+      "arm_b": "L1+L2-full",
+      "worlds": 24,
+      "acc_a": 87.5,
+      "acc_b": 88,
+      "diff_pp": 0.52,
+      "ci95_pp": [
+        -0.56,
+        1.6
+      ],
+      "t": 1,
+      "p_two": 0.3277,
+      "z_eff": 0.979,
+      "p_holm": 0.3277,
+      "delta_ni_pp": 13.62,
+      "verdict": "practically equivalent within Delta_NI"
+    },
+    {
+      "contrast": "C3",
+      "arm_a": "L1-no-L2",
+      "arm_b": "L1+L2-pointers",
+      "worlds": 24,
+      "acc_a": 10.3,
+      "acc_b": 73.3,
+      "diff_pp": 63,
+      "ci95_pp": [
+        56.21,
+        69.78
+      ],
+      "t": 19.209,
+      "p_two": 0,
+      "z_eff": 7.941,
+      "p_holm": 0,
+      "delta_ni_pp": 13.82,
+      "verdict": "superior (B beats A)"
+    },
+    {
+      "contrast": "C5a",
+      "arm_a": "gbrain-raw",
+      "arm_b": "gbrain-f6",
+      "worlds": 24,
+      "acc_a": 73.7,
+      "acc_b": 75.2,
+      "diff_pp": 1.53,
+      "ci95_pp": [
+        0.25,
+        2.82
+      ],
+      "t": 2.474,
+      "p_two": 0.0212,
+      "z_eff": 2.305,
+      "p_holm": 0.0636,
+      "delta_ni_pp": 8.81,
+      "verdict": "not significant after Holm; interval excludes zero but lies inside Delta_NI"
+    },
+    {
+      "contrast": "C2a-S3",
+      "arm_a": "L2-hybrid",
+      "arm_b": "L1+L2-full",
+      "worlds": 24,
+      "acc_a": 55.5,
+      "acc_b": 67.4,
+      "diff_pp": 11.98,
+      "ci95_pp": [
+        7,
+        16.96
+      ],
+      "t": 4.978,
+      "p_two": 0,
+      "z_eff": 4.059,
+      "p_holm": 0,
+      "delta_ni_pp": 12.34,
+      "verdict": "superior (B beats A)"
+    }
+  ],
+  "c2a_s4_noninferiority": {
+    "contrast": "C2a-S4",
+    "arm_a": "L2-hybrid",
+    "arm_b": "L1+L2-full",
+    "worlds": 24,
+    "acc_a": 76.2,
+    "acc_b": 87.5,
+    "diff_pp": 11.28,
+    "ci95_pp": [
+      8.04,
+      14.53
+    ],
+    "t": 7.184,
+    "p_two": 0,
+    "z_eff": 5.152,
+    "delta_ni_pp": 12.34,
+    "noninferior": true
+  },
+  "c2a_pooled_continuity": {
+    "contrast": "C2a",
+    "arm_a": "L2-hybrid",
+    "arm_b": "L1+L2-full",
+    "worlds": 24,
+    "acc_a": 65.8,
+    "acc_b": 77.5,
+    "diff_pp": 11.63,
+    "ci95_pp": [
+      8.19,
+      15.08
+    ],
+    "t": 6.989,
+    "p_two": 0,
+    "z_eff": 5.068
+  },
+  "s4_changed_vs_control": {
+    "definition": "S4 questions split by whether the asked-about value changed after it was first stated (changed) or stayed the same (control); pooled over the four primary readers; stale = the reader answered with a superseded value",
+    "questions_changed": 48,
+    "questions_control": 48,
+    "by_arm": {
+      "L2-sql": {
+        "changed_pct": 62,
+        "control_pct": 94.3,
+        "stale_answer_on_changed_pct": 38,
+        "by_reader": {
+          "anthropic:claude-opus-5-5": {
+            "changed_pct": 85.4,
+            "stale_answer_on_changed_pct": 14.6,
+            "control_pct": 100
+          },
+          "particle:particle-1": {
+            "changed_pct": 29.2,
+            "stale_answer_on_changed_pct": 70.8,
+            "control_pct": 77.1
+          },
+          "openai:gpt-6.2-sol": {
+            "changed_pct": 33.3,
+            "stale_answer_on_changed_pct": 66.7,
+            "control_pct": 100
+          },
+          "gemini:gemini-4-neon": {
+            "changed_pct": 100,
+            "stale_answer_on_changed_pct": 0,
+            "control_pct": 100
+          }
+        }
+      },
+      "L2-hybrid": {
+        "changed_pct": 53.6,
+        "control_pct": 99,
+        "stale_answer_on_changed_pct": 46.4,
+        "by_reader": {
+          "anthropic:claude-opus-5-5": {
+            "changed_pct": 72.9,
+            "stale_answer_on_changed_pct": 27.1,
+            "control_pct": 100
+          },
+          "particle:particle-1": {
+            "changed_pct": 6.3,
+            "stale_answer_on_changed_pct": 93.8,
+            "control_pct": 95.8
+          },
+          "openai:gpt-6.2-sol": {
+            "changed_pct": 35.4,
+            "stale_answer_on_changed_pct": 64.6,
+            "control_pct": 100
+          },
+          "gemini:gemini-4-neon": {
+            "changed_pct": 100,
+            "stale_answer_on_changed_pct": 0,
+            "control_pct": 100
+          }
+        }
+      },
+      "L1+L2-full": {
+        "changed_pct": 75.5,
+        "control_pct": 99.5,
+        "stale_answer_on_changed_pct": 24.5,
+        "by_reader": {
+          "anthropic:claude-opus-5-5": {
+            "changed_pct": 91.7,
+            "stale_answer_on_changed_pct": 8.3,
+            "control_pct": 100
+          },
+          "particle:particle-1": {
+            "changed_pct": 14.6,
+            "stale_answer_on_changed_pct": 85.4,
+            "control_pct": 97.9
+          },
+          "openai:gpt-6.2-sol": {
+            "changed_pct": 95.8,
+            "stale_answer_on_changed_pct": 4.2,
+            "control_pct": 100
+          },
+          "gemini:gemini-4-neon": {
+            "changed_pct": 100,
+            "stale_answer_on_changed_pct": 0,
+            "control_pct": 100
+          }
+        }
+      },
+      "gbrain-raw": {
+        "changed_pct": 37.5,
+        "control_pct": 98.4,
+        "stale_answer_on_changed_pct": 62.5,
+        "by_reader": {
+          "anthropic:claude-opus-5-5": {
+            "changed_pct": 33.3,
+            "stale_answer_on_changed_pct": 66.7,
+            "control_pct": 100
+          },
+          "particle:particle-1": {
+            "changed_pct": 0,
+            "stale_answer_on_changed_pct": 100,
+            "control_pct": 93.8
+          },
+          "openai:gpt-6.2-sol": {
+            "changed_pct": 22.9,
+            "stale_answer_on_changed_pct": 77.1,
+            "control_pct": 100
+          },
+          "gemini:gemini-4-neon": {
+            "changed_pct": 93.8,
+            "stale_answer_on_changed_pct": 6.3,
+            "control_pct": 100
+          }
+        }
+      },
+      "gbrain-f6": {
+        "changed_pct": 29.7,
+        "control_pct": 97.9,
+        "stale_answer_on_changed_pct": 70.3,
+        "by_reader": {
+          "anthropic:claude-opus-5-5": {
+            "changed_pct": 4.2,
+            "stale_answer_on_changed_pct": 95.8,
+            "control_pct": 100
+          },
+          "particle:particle-1": {
+            "changed_pct": 4.2,
+            "stale_answer_on_changed_pct": 95.8,
+            "control_pct": 91.7
+          },
+          "openai:gpt-6.2-sol": {
+            "changed_pct": 12.5,
+            "stale_answer_on_changed_pct": 87.5,
+            "control_pct": 100
+          },
+          "gemini:gemini-4-neon": {
+            "changed_pct": 97.9,
+            "stale_answer_on_changed_pct": 2.1,
+            "control_pct": 100
+          }
+        }
+      }
+    }
+  },
+  "judge_calibration": {
+    "checked_by": "checked by a model panel, not people",
+    "passed": true,
+    "judges": {
+      "openai:gpt-6.2-astra": {
+        "panel_families": [
+          "google",
+          "anthropic",
+          "xai"
+        ],
+        "items": 197,
+        "counted": 192,
+        "cant_tell_dropped": 5,
+        "drop_rate": 0.0254,
+        "kappa": 1,
+        "kappa_ci95": [
+          1,
+          1
+        ],
+        "passes": true
+      },
+      "gemini:gemini-4-neon": {
+        "panel_families": [
+          "openai",
+          "anthropic",
+          "xai"
+        ],
+        "items": 206,
+        "counted": 206,
+        "cant_tell_dropped": 0,
+        "drop_rate": 0,
+        "kappa": 0.859,
+        "kappa_ci95": [
+          0.736,
+          0.981
+        ],
+        "passes": true
+      }
+    },
+    "note": "Each judge was checked on answers from every reader family except its own; gemini-4-neon graded only OpenAI rows in the counted runs."
+  },
+  "delta_ni_pp": {
+    "C1": 12.32,
+    "C2a": 12.34,
+    "C2a-S3": 12.34,
+    "C2a-S4": 12.34,
+    "C2b": 13.62,
+    "C3": 13.82,
+    "C5a": 8.81
+  },
+  "c5a_final_look": {
+    "z": 2.305,
+    "final_crit": 1.98,
+    "crosses": true
+  },
+  "contrasts_pooled_four_readers": [
+    {
+      "contrast": "C1",
+      "arm_a": "L2-sql",
+      "arm_b": "L2-hybrid",
+      "worlds": 24,
+      "acc_a": 68.2,
+      "acc_b": 70.4,
+      "diff_pp": 2.22,
+      "ci95_pp": [
+        -0.03,
+        4.47
+      ],
+      "t": 2.045,
+      "p_two": 0.0524,
+      "z_eff": 1.94
+    },
+    {
+      "contrast": "C2a",
+      "arm_a": "L2-hybrid",
+      "arm_b": "L1+L2-full",
+      "worlds": 24,
+      "acc_a": 65.8,
+      "acc_b": 77.5,
+      "diff_pp": 11.63,
+      "ci95_pp": [
+        8.19,
+        15.08
+      ],
+      "t": 6.989,
+      "p_two": 0,
+      "z_eff": 5.068
+    },
+    {
+      "contrast": "C2b",
+      "arm_a": "L2-hybrid",
+      "arm_b": "L1+L2-full",
+      "worlds": 24,
+      "acc_a": 87.5,
+      "acc_b": 88,
+      "diff_pp": 0.52,
+      "ci95_pp": [
+        -0.56,
+        1.6
+      ],
+      "t": 1,
+      "p_two": 0.3277,
+      "z_eff": 0.979
+    },
+    {
+      "contrast": "C3",
+      "arm_a": "L1-no-L2",
+      "arm_b": "L1+L2-pointers",
+      "worlds": 24,
+      "acc_a": 10.3,
+      "acc_b": 73.3,
+      "diff_pp": 63,
+      "ci95_pp": [
+        56.21,
+        69.78
+      ],
+      "t": 19.209,
+      "p_two": 0,
+      "z_eff": 7.941
+    },
+    {
+      "contrast": "C5a",
+      "arm_a": "gbrain-raw",
+      "arm_b": "gbrain-f6",
+      "worlds": 24,
+      "acc_a": 73.7,
+      "acc_b": 75.2,
+      "diff_pp": 1.53,
+      "ci95_pp": [
+        0.25,
+        2.82
+      ],
+      "t": 2.474,
+      "p_two": 0.0212,
+      "z_eff": 2.305
+    },
+    {
+      "contrast": "C5b",
+      "arm_a": "L2-hybrid",
+      "arm_b": "gbrain-f6",
+      "worlds": 24,
+      "acc_a": 81.4,
+      "acc_b": 75.2,
+      "diff_pp": -6.21,
+      "ci95_pp": [
+        -7.37,
+        -5.05
+      ],
+      "t": -11.061,
+      "p_two": 0,
+      "z_eff": -6.452
+    },
+    {
+      "contrast": "C5c",
+      "arm_a": "L2-sql",
+      "arm_b": "gbrain-f6",
+      "worlds": 24,
+      "acc_a": 81.6,
+      "acc_b": 75.2,
+      "diff_pp": -6.4,
+      "ci95_pp": [
+        -7.65,
+        -5.15
+      ],
+      "t": -10.593,
+      "p_two": 0,
+      "z_eff": -6.324
+    },
+    {
+      "contrast": "C2a-S3",
+      "arm_a": "L2-hybrid",
+      "arm_b": "L1+L2-full",
+      "worlds": 24,
+      "acc_a": 55.5,
+      "acc_b": 67.4,
+      "diff_pp": 11.98,
+      "ci95_pp": [
+        7,
+        16.96
+      ],
+      "t": 4.978,
+      "p_two": 0,
+      "z_eff": 4.059
+    },
+    {
+      "contrast": "C2a-S4",
+      "arm_a": "L2-hybrid",
+      "arm_b": "L1+L2-full",
+      "worlds": 24,
+      "acc_a": 76.2,
+      "acc_b": 87.5,
+      "diff_pp": 11.28,
+      "ci95_pp": [
+        8.04,
+        14.53
+      ],
+      "t": 7.184,
+      "p_two": 0,
+      "z_eff": 5.152
+    },
+    {
+      "contrast": "C5d",
+      "arm_a": "L2-hybrid",
+      "arm_b": "gbrain-raw",
+      "worlds": 24,
+      "acc_a": 81.4,
+      "acc_b": 73.7,
+      "diff_pp": -7.74,
+      "ci95_pp": [
+        -9.12,
+        -6.36
+      ],
+      "t": -11.596,
+      "p_two": 0,
+      "z_eff": -6.591
+    }
+  ],
+  "contrasts_pooled_three_frontier_readers": [
+    {
+      "contrast": "C1",
+      "arm_a": "L2-sql",
+      "arm_b": "L2-hybrid",
+      "worlds": 24,
+      "acc_a": 73.3,
+      "acc_b": 74.8,
+      "diff_pp": 1.55,
+      "ci95_pp": [
+        -1.16,
+        4.25
+      ],
+      "t": 1.184,
+      "p_two": 0.2485,
+      "z_eff": 1.154
+    },
+    {
+      "contrast": "C2a",
+      "arm_a": "L2-hybrid",
+      "arm_b": "L1+L2-full",
+      "worlds": 24,
+      "acc_a": 75.5,
+      "acc_b": 87.2,
+      "diff_pp": 11.68,
+      "ci95_pp": [
+        8.46,
+        14.9
+      ],
+      "t": 7.494,
+      "p_two": 0,
+      "z_eff": 5.28
+    },
+    {
+      "contrast": "C2b",
+      "arm_a": "L2-hybrid",
+      "arm_b": "L1+L2-full",
+      "worlds": 24,
+      "acc_a": 88.9,
+      "acc_b": 89.1,
+      "diff_pp": 0.23,
+      "ci95_pp": [
+        -0.61,
+        1.07
+      ],
+      "t": 0.569,
+      "p_two": 0.5748,
+      "z_eff": 0.561
+    },
+    {
+      "contrast": "C3",
+      "arm_a": "L1-no-L2",
+      "arm_b": "L1+L2-pointers",
+      "worlds": 24,
+      "acc_a": 10.2,
+      "acc_b": 73.1,
+      "diff_pp": 62.94,
+      "ci95_pp": [
+        56.12,
+        69.76
+      ],
+      "t": 19.091,
+      "p_two": 0,
+      "z_eff": 7.941
+    },
+    {
+      "contrast": "C5a",
+      "arm_a": "gbrain-raw",
+      "arm_b": "gbrain-f6",
+      "worlds": 24,
+      "acc_a": 79.3,
+      "acc_b": 79.4,
+      "diff_pp": 0.04,
+      "ci95_pp": [
+        -1.65,
+        1.73
+      ],
+      "t": 0.047,
+      "p_two": 0.9627,
+      "z_eff": 0.047
+    },
+    {
+      "contrast": "C5b",
+      "arm_a": "L2-hybrid",
+      "arm_b": "gbrain-f6",
+      "worlds": 24,
+      "acc_a": 85.6,
+      "acc_b": 79.4,
+      "diff_pp": -6.23,
+      "ci95_pp": [
+        -7.39,
+        -5.07
+      ],
+      "t": -11.117,
+      "p_two": 0,
+      "z_eff": -6.467
+    },
+    {
+      "contrast": "C5c",
+      "arm_a": "L2-sql",
+      "arm_b": "gbrain-f6",
+      "worlds": 24,
+      "acc_a": 86.2,
+      "acc_b": 79.4,
+      "diff_pp": -6.78,
+      "ci95_pp": [
+        -8.11,
+        -5.45
+      ],
+      "t": -10.542,
+      "p_two": 0,
+      "z_eff": -6.309
+    },
+    {
+      "contrast": "C2a-S3",
+      "arm_a": "L2-hybrid",
+      "arm_b": "L1+L2-full",
+      "worlds": 24,
+      "acc_a": 66.3,
+      "acc_b": 76.4,
+      "diff_pp": 10.07,
+      "ci95_pp": [
+        5.55,
+        14.59
+      ],
+      "t": 4.608,
+      "p_two": 0.0001,
+      "z_eff": 3.839
+    },
+    {
+      "contrast": "C2a-S4",
+      "arm_a": "L2-hybrid",
+      "arm_b": "L1+L2-full",
+      "worlds": 24,
+      "acc_a": 84.6,
+      "acc_b": 97.9,
+      "diff_pp": 13.29,
+      "ci95_pp": [
+        9.5,
+        17.08
+      ],
+      "t": 7.254,
+      "p_two": 0,
+      "z_eff": 5.181
+    },
+    {
+      "contrast": "C5d",
+      "arm_a": "L2-hybrid",
+      "arm_b": "gbrain-raw",
+      "worlds": 24,
+      "acc_a": 85.6,
+      "acc_b": 79.3,
+      "diff_pp": -6.27,
+      "ci95_pp": [
+        -7.73,
+        -4.81
+      ],
+      "t": -8.883,
+      "p_two": 0,
+      "z_eff": -5.796
+    }
+  ],
+  "contrasts_by_reader": {
+    "anthropic:claude-opus-5-5": [
+      {
+        "contrast": "C1",
+        "arm_a": "L2-sql",
+        "arm_b": "L2-hybrid",
+        "worlds": 24,
+        "acc_a": 63,
+        "acc_b": 69.8,
+        "diff_pp": 6.77,
+        "ci95_pp": [
+          2.37,
+          11.17
+        ],
+        "t": 3.186,
+        "p_two": 0.0041,
+        "z_eff": 2.869
+      },
+      {
+        "contrast": "C2a",
+        "arm_a": "L2-hybrid",
+        "arm_b": "L1+L2-full",
+        "worlds": 24,
+        "acc_a": 54.2,
+        "acc_b": 68.2,
+        "diff_pp": 14.06,
+        "ci95_pp": [
+          6.08,
+          22.05
+        ],
+        "t": 3.644,
+        "p_two": 0.0014,
+        "z_eff": 3.204
+      },
+      {
+        "contrast": "C2b",
+        "arm_a": "L2-hybrid",
+        "arm_b": "L1+L2-full",
+        "worlds": 24,
+        "acc_a": 83.3,
+        "acc_b": 83.3,
+        "diff_pp": 0,
+        "ci95_pp": [
+          -2.08,
+          2.08
+        ],
+        "t": 0,
+        "p_two": 1,
+        "z_eff": 0
+      },
+      {
+        "contrast": "C3",
+        "arm_a": "L1-no-L2",
+        "arm_b": "L1+L2-pointers",
+        "worlds": 24,
+        "acc_a": 10.4,
+        "acc_b": 64.6,
+        "diff_pp": 54.17,
+        "ci95_pp": [
+          46.33,
+          62
+        ],
+        "t": 14.303,
+        "p_two": 0,
+        "z_eff": 7.197
+      },
+      {
+        "contrast": "C5a",
+        "arm_a": "gbrain-raw",
+        "arm_b": "gbrain-f6",
+        "worlds": 24,
+        "acc_a": 71.2,
+        "acc_b": 68.3,
+        "diff_pp": -2.95,
+        "ci95_pp": [
+          -5.24,
+          -0.66
+        ],
+        "t": -2.662,
+        "p_two": 0.0139,
+        "z_eff": -2.46
+      },
+      {
+        "contrast": "C5b",
+        "arm_a": "L2-hybrid",
+        "arm_b": "gbrain-f6",
+        "worlds": 24,
+        "acc_a": 76.6,
+        "acc_b": 68.3,
+        "diff_pp": -8.28,
+        "ci95_pp": [
+          -10.43,
+          -6.12
+        ],
+        "t": -7.932,
+        "p_two": 0,
+        "z_eff": -5.453
+      },
+      {
+        "contrast": "C5c",
+        "arm_a": "L2-sql",
+        "arm_b": "gbrain-f6",
+        "worlds": 24,
+        "acc_a": 76.7,
+        "acc_b": 68.3,
+        "diff_pp": -8.42,
+        "ci95_pp": [
+          -10.65,
+          -6.19
+        ],
+        "t": -7.798,
+        "p_two": 0,
+        "z_eff": -5.401
+      },
+      {
+        "contrast": "C2a-S3",
+        "arm_a": "L2-hybrid",
+        "arm_b": "L1+L2-full",
+        "worlds": 24,
+        "acc_a": 21.9,
+        "acc_b": 40.6,
+        "diff_pp": 18.75,
+        "ci95_pp": [
+          6.59,
+          30.91
+        ],
+        "t": 3.191,
+        "p_two": 0.0041,
+        "z_eff": 2.873
+      },
+      {
+        "contrast": "C2a-S4",
+        "arm_a": "L2-hybrid",
+        "arm_b": "L1+L2-full",
+        "worlds": 24,
+        "acc_a": 86.5,
+        "acc_b": 95.8,
+        "diff_pp": 9.38,
+        "ci95_pp": [
+          0.67,
+          18.08
+        ],
+        "t": 2.229,
+        "p_two": 0.0359,
+        "z_eff": 2.098
+      },
+      {
+        "contrast": "C5d",
+        "arm_a": "L2-hybrid",
+        "arm_b": "gbrain-raw",
+        "worlds": 24,
+        "acc_a": 76.6,
+        "acc_b": 71.2,
+        "diff_pp": -5.32,
+        "ci95_pp": [
+          -8.22,
+          -2.43
+        ],
+        "t": -3.808,
+        "p_two": 0.0009,
+        "z_eff": -3.319
+      }
+    ],
+    "particle:particle-1": [
+      {
+        "contrast": "C1",
+        "arm_a": "L2-sql",
+        "arm_b": "L2-hybrid",
+        "worlds": 24,
+        "acc_a": 53.1,
+        "acc_b": 57.3,
+        "diff_pp": 4.17,
+        "ci95_pp": [
+          -0.14,
+          8.48
+        ],
+        "t": 2,
+        "p_two": 0.0574,
+        "z_eff": 1.9
+      },
+      {
+        "contrast": "C2a",
+        "arm_a": "L2-hybrid",
+        "arm_b": "L1+L2-full",
+        "worlds": 24,
+        "acc_a": 37,
+        "acc_b": 48.4,
+        "diff_pp": 11.46,
+        "ci95_pp": [
+          2.67,
+          20.25
+        ],
+        "t": 2.696,
+        "p_two": 0.0129,
+        "z_eff": 2.486
+      },
+      {
+        "contrast": "C2b",
+        "arm_a": "L2-hybrid",
+        "arm_b": "L1+L2-full",
+        "worlds": 24,
+        "acc_a": 83.3,
+        "acc_b": 84.7,
+        "diff_pp": 1.39,
+        "ci95_pp": [
+          -1.48,
+          4.26
+        ],
+        "t": 1,
+        "p_two": 0.3277,
+        "z_eff": 0.979
+      },
+      {
+        "contrast": "C3",
+        "arm_a": "L1-no-L2",
+        "arm_b": "L1+L2-pointers",
+        "worlds": 24,
+        "acc_a": 10.4,
+        "acc_b": 73.6,
+        "diff_pp": 63.19,
+        "ci95_pp": [
+          54.9,
+          71.49
+        ],
+        "t": 15.758,
+        "p_two": 0,
+        "z_eff": 7.469
+      },
+      {
+        "contrast": "C5a",
+        "arm_a": "gbrain-raw",
+        "arm_b": "gbrain-f6",
+        "worlds": 24,
+        "acc_a": 56.8,
+        "acc_b": 62.8,
+        "diff_pp": 6.02,
+        "ci95_pp": [
+          3.99,
+          8.05
+        ],
+        "t": 6.125,
+        "p_two": 0,
+        "z_eff": 4.67
+      },
+      {
+        "contrast": "C5b",
+        "arm_a": "L2-hybrid",
+        "arm_b": "gbrain-f6",
+        "worlds": 24,
+        "acc_a": 68.9,
+        "acc_b": 62.8,
+        "diff_pp": -6.13,
+        "ci95_pp": [
+          -8.24,
+          -4.03
+        ],
+        "t": -6.033,
+        "p_two": 0,
+        "z_eff": -4.625
+      },
+      {
+        "contrast": "C5c",
+        "arm_a": "L2-sql",
+        "arm_b": "gbrain-f6",
+        "worlds": 24,
+        "acc_a": 68.1,
+        "acc_b": 62.8,
+        "diff_pp": -5.27,
+        "ci95_pp": [
+          -7.87,
+          -2.66
+        ],
+        "t": -4.181,
+        "p_two": 0.0004,
+        "z_eff": -3.569
+      },
+      {
+        "contrast": "C2a-S3",
+        "arm_a": "L2-hybrid",
+        "arm_b": "L1+L2-full",
+        "worlds": 24,
+        "acc_a": 22.9,
+        "acc_b": 40.6,
+        "diff_pp": 17.71,
+        "ci95_pp": [
+          4.33,
+          31.09
+        ],
+        "t": 2.737,
+        "p_two": 0.0117,
+        "z_eff": 2.52
+      },
+      {
+        "contrast": "C2a-S4",
+        "arm_a": "L2-hybrid",
+        "arm_b": "L1+L2-full",
+        "worlds": 24,
+        "acc_a": 51,
+        "acc_b": 56.3,
+        "diff_pp": 5.21,
+        "ci95_pp": [
+          -2.4,
+          12.82
+        ],
+        "t": 1.415,
+        "p_two": 0.1703,
+        "z_eff": 1.371
+      },
+      {
+        "contrast": "C5d",
+        "arm_a": "L2-hybrid",
+        "arm_b": "gbrain-raw",
+        "worlds": 24,
+        "acc_a": 68.9,
+        "acc_b": 56.8,
+        "diff_pp": -12.15,
+        "ci95_pp": [
+          -14.94,
+          -9.36
+        ],
+        "t": -9.011,
+        "p_two": 0,
+        "z_eff": -5.839
+      }
+    ],
+    "openai:gpt-6.2-sol": [
+      {
+        "contrast": "C1",
+        "arm_a": "L2-sql",
+        "arm_b": "L2-hybrid",
+        "worlds": 24,
+        "acc_a": 72.9,
+        "acc_b": 70.8,
+        "diff_pp": -2.08,
+        "ci95_pp": [
+          -7.84,
+          3.67
+        ],
+        "t": -0.749,
+        "p_two": 0.4615,
+        "z_eff": -0.736
+      },
+      {
+        "contrast": "C2a",
+        "arm_a": "L2-hybrid",
+        "arm_b": "L1+L2-full",
+        "worlds": 24,
+        "acc_a": 72.4,
+        "acc_b": 93.2,
+        "diff_pp": 20.83,
+        "ci95_pp": [
+          14.29,
+          27.38
+        ],
+        "t": 6.588,
+        "p_two": 0,
+        "z_eff": 4.889
+      },
+      {
+        "contrast": "C2b",
+        "arm_a": "L2-hybrid",
+        "arm_b": "L1+L2-full",
+        "worlds": 24,
+        "acc_a": 84,
+        "acc_b": 84,
+        "diff_pp": 0,
+        "ci95_pp": [
+          -2.08,
+          2.08
+        ],
+        "t": 0,
+        "p_two": 1,
+        "z_eff": 0
+      },
+      {
+        "contrast": "C3",
+        "arm_a": "L1-no-L2",
+        "arm_b": "L1+L2-pointers",
+        "worlds": 24,
+        "acc_a": 10.4,
+        "acc_b": 75,
+        "diff_pp": 64.58,
+        "ci95_pp": [
+          56.73,
+          72.43
+        ],
+        "t": 17.016,
+        "p_two": 0,
+        "z_eff": 7.681
+      },
+      {
+        "contrast": "C5a",
+        "arm_a": "gbrain-raw",
+        "arm_b": "gbrain-f6",
+        "worlds": 24,
+        "acc_a": 73.6,
+        "acc_b": 73.6,
+        "diff_pp": 0.03,
+        "ci95_pp": [
+          -3.16,
+          3.22
+        ],
+        "t": 0.019,
+        "p_two": 0.9852,
+        "z_eff": 0.019
+      },
+      {
+        "contrast": "C5b",
+        "arm_a": "L2-hybrid",
+        "arm_b": "gbrain-f6",
+        "worlds": 24,
+        "acc_a": 83.3,
+        "acc_b": 73.6,
+        "diff_pp": -9.64,
+        "ci95_pp": [
+          -12.59,
+          -6.68
+        ],
+        "t": -6.75,
+        "p_two": 0,
+        "z_eff": -4.963
+      },
+      {
+        "contrast": "C5c",
+        "arm_a": "L2-sql",
+        "arm_b": "gbrain-f6",
+        "worlds": 24,
+        "acc_a": 84.7,
+        "acc_b": 73.6,
+        "diff_pp": -11.08,
+        "ci95_pp": [
+          -14.31,
+          -7.86
+        ],
+        "t": -7.11,
+        "p_two": 0,
+        "z_eff": -5.12
+      },
+      {
+        "contrast": "C2a-S3",
+        "arm_a": "L2-hybrid",
+        "arm_b": "L1+L2-full",
+        "worlds": 24,
+        "acc_a": 77.1,
+        "acc_b": 88.5,
+        "diff_pp": 11.46,
+        "ci95_pp": [
+          1.14,
+          21.77
+        ],
+        "t": 2.298,
+        "p_two": 0.031,
+        "z_eff": 2.157
+      },
+      {
+        "contrast": "C2a-S4",
+        "arm_a": "L2-hybrid",
+        "arm_b": "L1+L2-full",
+        "worlds": 24,
+        "acc_a": 67.7,
+        "acc_b": 97.9,
+        "diff_pp": 30.21,
+        "ci95_pp": [
+          21.98,
+          38.43
+        ],
+        "t": 7.599,
+        "p_two": 0,
+        "z_eff": 5.322
+      },
+      {
+        "contrast": "C5d",
+        "arm_a": "L2-hybrid",
+        "arm_b": "gbrain-raw",
+        "worlds": 24,
+        "acc_a": 83.3,
+        "acc_b": 73.6,
+        "diff_pp": -9.66,
+        "ci95_pp": [
+          -12.53,
+          -6.8
+        ],
+        "t": -6.974,
+        "p_two": 0,
+        "z_eff": -5.062
+      }
+    ],
+    "gemini:gemini-4-neon": [
+      {
+        "contrast": "C1",
+        "arm_a": "L2-sql",
+        "arm_b": "L2-hybrid",
+        "worlds": 24,
+        "acc_a": 84.1,
+        "acc_b": 83.9,
+        "diff_pp": -0.22,
+        "ci95_pp": [
+          -2.71,
+          2.27
+        ],
+        "t": -0.186,
+        "p_two": 0.8545,
+        "z_eff": -0.183
+      },
+      {
+        "contrast": "C2a",
+        "arm_a": "L2-hybrid",
+        "arm_b": "L1+L2-full",
+        "worlds": 24,
+        "acc_a": 100,
+        "acc_b": 100,
+        "diff_pp": 0,
+        "ci95_pp": [
+          0,
+          0
+        ],
+        "t": 0,
+        "p_two": 1,
+        "z_eff": 0
+      },
+      {
+        "contrast": "C2b",
+        "arm_a": "L2-hybrid",
+        "arm_b": "L1+L2-full",
+        "worlds": 24,
+        "acc_a": 99.3,
+        "acc_b": 100,
+        "diff_pp": 0.69,
+        "ci95_pp": [
+          -0.74,
+          2.13
+        ],
+        "t": 1,
+        "p_two": 0.3277,
+        "z_eff": 0.979
+      },
+      {
+        "contrast": "C3",
+        "arm_a": "L1-no-L2",
+        "arm_b": "L1+L2-pointers",
+        "worlds": 24,
+        "acc_a": 9.7,
+        "acc_b": 79.9,
+        "diff_pp": 70.14,
+        "ci95_pp": [
+          63.26,
+          77.02
+        ],
+        "t": 21.1,
+        "p_two": 0,
+        "z_eff": 7.941
+      },
+      {
+        "contrast": "C5a",
+        "arm_a": "gbrain-raw",
+        "arm_b": "gbrain-f6",
+        "worlds": 24,
+        "acc_a": 93.1,
+        "acc_b": 96.2,
+        "diff_pp": 3.04,
+        "ci95_pp": [
+          1.62,
+          4.45
+        ],
+        "t": 4.441,
+        "p_two": 0.0002,
+        "z_eff": 3.735
+      },
+      {
+        "contrast": "C5b",
+        "arm_a": "L2-hybrid",
+        "arm_b": "gbrain-f6",
+        "worlds": 24,
+        "acc_a": 97,
+        "acc_b": 96.2,
+        "diff_pp": -0.84,
+        "ci95_pp": [
+          -1.72,
+          0.04
+        ],
+        "t": -1.978,
+        "p_two": 0.06,
+        "z_eff": -1.881
+      },
+      {
+        "contrast": "C5c",
+        "arm_a": "L2-sql",
+        "arm_b": "gbrain-f6",
+        "worlds": 24,
+        "acc_a": 97.1,
+        "acc_b": 96.2,
+        "diff_pp": -0.88,
+        "ci95_pp": [
+          -1.71,
+          -0.04
+        ],
+        "t": -2.172,
+        "p_two": 0.0404,
+        "z_eff": -2.05
+      },
+      {
+        "contrast": "C2a-S3",
+        "arm_a": "L2-hybrid",
+        "arm_b": "L1+L2-full",
+        "worlds": 24,
+        "acc_a": 100,
+        "acc_b": 100,
+        "diff_pp": 0,
+        "ci95_pp": [
+          0,
+          0
+        ],
+        "t": 0,
+        "p_two": 1,
+        "z_eff": 0
+      },
+      {
+        "contrast": "C2a-S4",
+        "arm_a": "L2-hybrid",
+        "arm_b": "L1+L2-full",
+        "worlds": 24,
+        "acc_a": 100,
+        "acc_b": 100,
+        "diff_pp": 0,
+        "ci95_pp": [
+          0,
+          0
+        ],
+        "t": 0,
+        "p_two": 1,
+        "z_eff": 0
+      },
+      {
+        "contrast": "C5d",
+        "arm_a": "L2-hybrid",
+        "arm_b": "gbrain-raw",
+        "worlds": 24,
+        "acc_a": 97,
+        "acc_b": 93.1,
+        "diff_pp": -3.88,
+        "ci95_pp": [
+          -5.09,
+          -2.67
+        ],
+        "t": -6.627,
+        "p_two": 0,
+        "z_eff": -4.907
+      }
+    ]
+  },
+  "sensitivity_excluding_safety_touched_questions": [
+    {
+      "contrast": "C1",
+      "arm_a": "L2-sql",
+      "arm_b": "L2-hybrid",
+      "worlds": 24,
+      "acc_a": 68.2,
+      "acc_b": 70.4,
+      "diff_pp": 2.22,
+      "ci95_pp": [
+        -0.03,
+        4.47
+      ],
+      "t": 2.045,
+      "p_two": 0.0524,
+      "z_eff": 1.94
+    },
+    {
+      "contrast": "C2a",
+      "arm_a": "L2-hybrid",
+      "arm_b": "L1+L2-full",
+      "worlds": 24,
+      "acc_a": 65.8,
+      "acc_b": 77.4,
+      "diff_pp": 11.63,
+      "ci95_pp": [
+        8.19,
+        15.08
+      ],
+      "t": 6.989,
+      "p_two": 0,
+      "z_eff": 5.068
+    },
+    {
+      "contrast": "C2b",
+      "arm_a": "L2-hybrid",
+      "arm_b": "L1+L2-full",
+      "worlds": 24,
+      "acc_a": 87.9,
+      "acc_b": 88.4,
+      "diff_pp": 0.49,
+      "ci95_pp": [
+        -0.62,
+        1.59
+      ],
+      "t": 0.908,
+      "p_two": 0.3733,
+      "z_eff": 0.89
+    },
+    {
+      "contrast": "C3",
+      "arm_a": "L1-no-L2",
+      "arm_b": "L1+L2-pointers",
+      "worlds": 24,
+      "acc_a": 10.9,
+      "acc_b": 74,
+      "diff_pp": 63.12,
+      "ci95_pp": [
+        56.71,
+        69.53
+      ],
+      "t": 20.358,
+      "p_two": 0,
+      "z_eff": 7.941
+    },
+    {
+      "contrast": "C5a",
+      "arm_a": "gbrain-raw",
+      "arm_b": "gbrain-f6",
+      "worlds": 24,
+      "acc_a": 73.8,
+      "acc_b": 75.4,
+      "diff_pp": 1.59,
+      "ci95_pp": [
+        0.3,
+        2.88
+      ],
+      "t": 2.547,
+      "p_two": 0.018,
+      "z_eff": 2.365
+    },
+    {
+      "contrast": "C5b",
+      "arm_a": "L2-hybrid",
+      "arm_b": "gbrain-f6",
+      "worlds": 24,
+      "acc_a": 81.5,
+      "acc_b": 75.4,
+      "diff_pp": -6.14,
+      "ci95_pp": [
+        -7.31,
+        -4.98
+      ],
+      "t": -10.898,
+      "p_two": 0,
+      "z_eff": -6.408
+    },
+    {
+      "contrast": "C5c",
+      "arm_a": "L2-sql",
+      "arm_b": "gbrain-f6",
+      "worlds": 24,
+      "acc_a": 81.7,
+      "acc_b": 75.4,
+      "diff_pp": -6.35,
+      "ci95_pp": [
+        -7.6,
+        -5.1
+      ],
+      "t": -10.484,
+      "p_two": 0,
+      "z_eff": -6.293
+    },
+    {
+      "contrast": "C2a-S3",
+      "arm_a": "L2-hybrid",
+      "arm_b": "L1+L2-full",
+      "worlds": 24,
+      "acc_a": 55.4,
+      "acc_b": 67.4,
+      "diff_pp": 11.98,
+      "ci95_pp": [
+        7,
+        16.96
+      ],
+      "t": 4.978,
+      "p_two": 0,
+      "z_eff": 4.059
+    },
+    {
+      "contrast": "C2a-S4",
+      "arm_a": "L2-hybrid",
+      "arm_b": "L1+L2-full",
+      "worlds": 24,
+      "acc_a": 76.2,
+      "acc_b": 87.5,
+      "diff_pp": 11.28,
+      "ci95_pp": [
+        8.04,
+        14.53
+      ],
+      "t": 7.184,
+      "p_two": 0,
+      "z_eff": 5.152
+    },
+    {
+      "contrast": "C5d",
+      "arm_a": "L2-hybrid",
+      "arm_b": "gbrain-raw",
+      "worlds": 24,
+      "acc_a": 81.5,
+      "acc_b": 73.8,
+      "diff_pp": -7.73,
+      "ci95_pp": [
+        -9.11,
+        -6.36
+      ],
+      "t": -11.624,
+      "p_two": 0,
+      "z_eff": -6.598
+    }
+  ],
+  "arm_by_stratum": {
+    "baseline-none": {
+      "S1": "0.0% (576)",
+      "S2": "0.0% (768)",
+      "S3": "0.0% (384)",
+      "S4": "0.0% (384)",
+      "S5": "100.0% (192)",
+      "S6": "0.0% (384)",
+      "S7": "0.0% (192)",
+      "S8": "0.0% (576)",
+      "ALL": "5.6% (3456)"
+    },
+    "baseline-full-context": {
+      "S1": "100.0% (144)",
+      "S2": "80.2% (192)",
+      "S3": "50.0% (96)",
+      "S4": "89.6% (96)",
+      "S5": "97.9% (48)",
+      "S6": "99.0% (96)",
+      "S7": "100.0% (48)",
+      "S8": "85.4% (144)",
+      "ALL": "86.2% (864)"
+    },
+    "L2-sql": {
+      "S1": "100.0% (576)",
+      "S2": "68.2% (765)",
+      "S3": "56.0% (384)",
+      "S4": "78.1% (384)",
+      "S5": "100.0% (192)",
+      "S6": "99.7% (383)",
+      "S7": "100.0% (192)",
+      "S8": "87.7% (576)",
+      "ALL": "83.5% (3452)"
+    },
+    "L2-hybrid": {
+      "S1": "100.0% (576)",
+      "S2": "70.4% (768)",
+      "S3": "55.5% (384)",
+      "S4": "76.2% (383)",
+      "S5": "100.0% (192)",
+      "S6": "99.0% (384)",
+      "S7": "100.0% (192)",
+      "S8": "87.5% (576)",
+      "ALL": "83.6% (3455)"
+    },
+    "L1-no-L2": {
+      "S1": "10.3% (575)",
+      "S2": "66.1% (768)",
+      "S3": "80.5% (384)",
+      "S4": "81.7% (383)",
+      "S5": "100.0% (191)",
+      "S6": "25.0% (384)",
+      "S7": "87.5% (192)",
+      "S8": "58.3% (576)",
+      "ALL": "57.3% (3453)"
+    },
+    "L1+L2-pointers": {
+      "S1": "73.3% (576)",
+      "S2": "69.1% (767)",
+      "S3": "87.2% (384)",
+      "S4": "86.2% (384)",
+      "S5": "100.0% (192)",
+      "S6": "32.5% (382)",
+      "S7": "98.4% (192)",
+      "S8": "79.3% (576)",
+      "ALL": "74.7% (3453)"
+    },
+    "L1+L2-full": {
+      "S1": "100.0% (576)",
+      "S2": "71.2% (768)",
+      "S3": "67.4% (384)",
+      "S4": "87.5% (384)",
+      "S5": "100.0% (192)",
+      "S6": "99.5% (384)",
+      "S7": "99.0% (192)",
+      "S8": "88.0% (576)",
+      "ALL": "86.5% (3456)"
+    },
+    "gbrain-raw": {
+      "S1": "99.8% (576)",
+      "S2": "63.9% (768)",
+      "S3": "37.5% (384)",
+      "S4": "68.0% (384)",
+      "S5": "100.0% (192)",
+      "S6": "99.0% (384)",
+      "S7": "100.0% (192)",
+      "S8": "74.0% (576)",
+      "ALL": "77.0% (3456)"
+    },
+    "gbrain-f6": {
+      "S1": "100.0% (576)",
+      "S2": "71.2% (768)",
+      "S3": "35.7% (384)",
+      "S4": "63.8% (384)",
+      "S5": "100.0% (192)",
+      "S6": "99.2% (384)",
+      "S7": "100.0% (192)",
+      "S8": "81.4% (576)",
+      "ALL": "79.3% (3456)"
+    },
+    "gbrain-f6-s7-stale": {
+      "S7": "100.0% (192)",
+      "ALL": "100.0% (192)"
+    }
+  },
+  "arm_by_reader": {
+    "baseline-none": {
+      "anthropic:claude-opus-5-5": "5.6%",
+      "particle:particle-1": "5.6%",
+      "openai:gpt-6.2-sol": "5.6%",
+      "gemini:gemini-4-neon": "5.6%"
+    },
+    "baseline-full-context": {
+      "anthropic:claude-opus-5-5": "81.0%",
+      "particle:particle-1": "70.8%",
+      "openai:gpt-6.2-sol": "93.5%",
+      "gemini:gemini-4-neon": "99.5%"
+    },
+    "L2-sql": {
+      "anthropic:claude-opus-5-5": "79.4%",
+      "particle:particle-1": "72.6%",
+      "openai:gpt-6.2-sol": "86.0%",
+      "gemini:gemini-4-neon": "96.3%"
+    },
+    "L2-hybrid": {
+      "anthropic:claude-opus-5-5": "80.1%",
+      "particle:particle-1": "73.6%",
+      "openai:gpt-6.2-sol": "84.7%",
+      "gemini:gemini-4-neon": "96.2%"
+    },
+    "L1-no-L2": {
+      "anthropic:claude-opus-5-5": "57.2%",
+      "particle:particle-1": "50.2%",
+      "openai:gpt-6.2-sol": "58.1%",
+      "gemini:gemini-4-neon": "63.9%"
+    },
+    "L1+L2-pointers": {
+      "anthropic:claude-opus-5-5": "71.5%",
+      "particle:particle-1": "66.4%",
+      "openai:gpt-6.2-sol": "75.7%",
+      "gemini:gemini-4-neon": "85.2%"
+    },
+    "L1+L2-full": {
+      "anthropic:claude-opus-5-5": "83.4%",
+      "particle:particle-1": "76.9%",
+      "openai:gpt-6.2-sol": "90.2%",
+      "gemini:gemini-4-neon": "95.5%"
+    },
+    "gbrain-raw": {
+      "anthropic:claude-opus-5-5": "75.3%",
+      "particle:particle-1": "62.7%",
+      "openai:gpt-6.2-sol": "78.0%",
+      "gemini:gemini-4-neon": "91.9%"
+    },
+    "gbrain-f6": {
+      "anthropic:claude-opus-5-5": "74.3%",
+      "particle:particle-1": "68.9%",
+      "openai:gpt-6.2-sol": "78.5%",
+      "gemini:gemini-4-neon": "95.4%"
+    },
+    "gbrain-f6-s7-stale": {
+      "anthropic:claude-opus-5-5": "100.0%",
+      "particle:particle-1": "100.0%",
+      "openai:gpt-6.2-sol": "100.0%",
+      "gemini:gemini-4-neon": "100.0%"
+    }
+  },
+  "full_context_six_worlds": {
+    "baseline-none": {
+      "accuracy_pct": 5.6,
+      "rows": 864
+    },
+    "L2-sql": {
+      "accuracy_pct": 83.5,
+      "rows": 861
+    },
+    "L2-hybrid": {
+      "accuracy_pct": 83.4,
+      "rows": 863
+    },
+    "L1-no-L2": {
+      "accuracy_pct": 58.5,
+      "rows": 863
+    },
+    "L1+L2-pointers": {
+      "accuracy_pct": 74.3,
+      "rows": 863
+    },
+    "L1+L2-full": {
+      "accuracy_pct": 86.9,
+      "rows": 864
+    },
+    "gbrain-raw": {
+      "accuracy_pct": 75.8,
+      "rows": 864
+    },
+    "gbrain-f6": {
+      "accuracy_pct": 78,
+      "rows": 864
+    },
+    "gbrain-f6-s7-stale": {
+      "accuracy_pct": 100,
+      "rows": 48
+    },
+    "baseline-full-context": {
+      "accuracy_pct": 86.2,
+      "rows": 864
+    }
+  },
+  "c4_reader_vs_writer": {
+    "per_reader": {
+      "anthropic:claude-opus-5-5": {
+        "distilled_w01_06": {
+          "worlds": 6,
+          "l2_sql_pct": 64.4,
+          "l1_l2_full_pct": 71.9,
+          "effect": {
+            "n": 6,
+            "mean_pp": 7.47,
+            "ci95_pp": [
+              -0.81,
+              15.74
+            ],
+            "p_two": 0.0682
+          }
+        },
+        "self_or_opus_w07_12": {
+          "worlds": 6,
+          "l2_sql_pct": 64.1,
+          "l1_l2_full_pct": 70.1,
+          "effect": {
+            "n": 6,
+            "mean_pp": 6.08,
+            "ci95_pp": [
+              -0.82,
+              12.97
+            ],
+            "p_two": 0.0728
+          }
+        },
+        "all_12": {
+          "worlds": 12,
+          "l2_sql_pct": 64.2,
+          "l1_l2_full_pct": 71,
+          "effect": {
+            "n": 12,
+            "mean_pp": 6.77,
+            "ci95_pp": [
+              2.35,
+              11.19
+            ],
+            "p_two": 0.0062
+          }
+        }
+      },
+      "openai:gpt-6.2-sol": {
+        "distilled_w01_06": {
+          "worlds": 6,
+          "l2_sql_pct": 81.8,
+          "l1_l2_full_pct": 89.1,
+          "effect": {
+            "n": 6,
+            "mean_pp": 7.29,
+            "ci95_pp": [
+              5.11,
+              9.48
+            ],
+            "p_two": 0.0004
+          }
+        },
+        "self_or_opus_w07_12": {
+          "worlds": 6,
+          "l2_sql_pct": 71,
+          "l1_l2_full_pct": 85.1,
+          "effect": {
+            "n": 6,
+            "mean_pp": 14.06,
+            "ci95_pp": [
+              5.55,
+              22.58
+            ],
+            "p_two": 0.0081
+          }
+        },
+        "all_12": {
+          "worlds": 12,
+          "l2_sql_pct": 76.4,
+          "l1_l2_full_pct": 87.1,
+          "effect": {
+            "n": 12,
+            "mean_pp": 10.68,
+            "ci95_pp": [
+              6.44,
+              14.91
+            ],
+            "p_two": 0.0002
+          }
+        }
+      },
+      "gemini:gemini-4-neon": {
+        "distilled_w01_06": {
+          "worlds": 6,
+          "l2_sql_pct": 95.1,
+          "l1_l2_full_pct": 94.8,
+          "effect": {
+            "n": 6,
+            "mean_pp": -0.35,
+            "ci95_pp": [
+              -4.42,
+              3.72
+            ],
+            "p_two": 0.8351
+          }
+        },
+        "self_or_opus_w07_12": {
+          "worlds": 6,
+          "l2_sql_pct": 96.9,
+          "l1_l2_full_pct": 95.3,
+          "effect": {
+            "n": 6,
+            "mean_pp": -1.56,
+            "ci95_pp": [
+              -3.36,
+              0.23
+            ],
+            "p_two": 0.0756
+          }
+        },
+        "all_12": {
+          "worlds": 12,
+          "l2_sql_pct": 96,
+          "l1_l2_full_pct": 95.1,
+          "effect": {
+            "n": 12,
+            "mean_pp": -0.95,
+            "ci95_pp": [
+              -2.82,
+              0.91
+            ],
+            "p_two": 0.2827
+          }
+        }
+      },
+      "particle:particle-1": {
+        "distilled_w01_06": {
+          "worlds": 6,
+          "l2_sql_pct": 56.9,
+          "l1_l2_full_pct": 61.5,
+          "effect": {
+            "n": 6,
+            "mean_pp": 4.51,
+            "ci95_pp": [
+              -11.14,
+              20.17
+            ],
+            "p_two": 0.4919
+          }
+        },
+        "self_or_opus_w07_12": {
+          "worlds": 6,
+          "l2_sql_pct": 50,
+          "l1_l2_full_pct": 60.4,
+          "effect": {
+            "n": 6,
+            "mean_pp": 10.42,
+            "ci95_pp": [
+              -0.88,
+              21.71
+            ],
+            "p_two": 0.0639
+          }
+        },
+        "all_12": {
+          "worlds": 12,
+          "l2_sql_pct": 53.5,
+          "l1_l2_full_pct": 60.9,
+          "effect": {
+            "n": 12,
+            "mean_pp": 7.47,
+            "ci95_pp": [
+              -0.65,
+              15.59
+            ],
+            "p_two": 0.068
+          }
+        }
+      },
+      "anthropic:claude-haiku-5-5": {
+        "distilled_w01_06": {
+          "worlds": 6,
+          "l2_sql_pct": 47.9,
+          "l1_l2_full_pct": 66.1,
+          "effect": {
+            "n": 6,
+            "mean_pp": 18.23,
+            "ci95_pp": [
+              11.43,
+              25.03
+            ],
+            "p_two": 0.001
+          }
+        },
+        "self_or_opus_w07_12": {
+          "worlds": 6,
+          "l2_sql_pct": 52.3,
+          "l1_l2_full_pct": 54.2,
+          "effect": {
+            "n": 6,
+            "mean_pp": 1.91,
+            "ci95_pp": [
+              -3.85,
+              7.67
+            ],
+            "p_two": 0.433
+          }
+        },
+        "all_12": {
+          "worlds": 12,
+          "l2_sql_pct": 50.1,
+          "l1_l2_full_pct": 60.2,
+          "effect": {
+            "n": 12,
+            "mean_pp": 10.07,
+            "ci95_pp": [
+              3.55,
+              16.59
+            ],
+            "p_two": 0.006
+          }
+        }
+      },
+      "openai:gpt-6-luna": {
+        "distilled_w01_06": {
+          "worlds": 6,
+          "l2_sql_pct": 47.6,
+          "l1_l2_full_pct": 65.6,
+          "effect": {
+            "n": 6,
+            "mean_pp": 18.06,
+            "ci95_pp": [
+              12.04,
+              24.07
+            ],
+            "p_two": 0.0006
+          }
+        },
+        "self_or_opus_w07_12": {
+          "worlds": 6,
+          "l2_sql_pct": 41.1,
+          "l1_l2_full_pct": 57.3,
+          "effect": {
+            "n": 6,
+            "mean_pp": 16.15,
+            "ci95_pp": [
+              3.67,
+              28.62
+            ],
+            "p_two": 0.0209
+          }
+        },
+        "all_12": {
+          "worlds": 12,
+          "l2_sql_pct": 44.4,
+          "l1_l2_full_pct": 61.5,
+          "effect": {
+            "n": 12,
+            "mean_pp": 17.1,
+            "ci95_pp": [
+              11.41,
+              22.79
+            ],
+            "p_two": 0
+          }
+        }
+      },
+      "openai:gpt-6.1-terra": {
+        "distilled_w01_06": {
+          "worlds": 6,
+          "l2_sql_pct": 77.1,
+          "l1_l2_full_pct": 80.7,
+          "effect": {
+            "n": 6,
+            "mean_pp": 3.65,
+            "ci95_pp": [
+              -1.61,
+              8.9
+            ],
+            "p_two": 0.1345
+          }
+        },
+        "self_or_opus_w07_12": {
+          "worlds": 6,
+          "l2_sql_pct": 68.2,
+          "l1_l2_full_pct": 70.3,
+          "effect": {
+            "n": 6,
+            "mean_pp": 2.08,
+            "ci95_pp": [
+              -7.11,
+              11.28
+            ],
+            "p_two": 0.5857
+          }
+        },
+        "all_12": {
+          "worlds": 12,
+          "l2_sql_pct": 72.7,
+          "l1_l2_full_pct": 75.5,
+          "effect": {
+            "n": 12,
+            "mean_pp": 2.86,
+            "ci95_pp": [
+              -1.49,
+              7.22
+            ],
+            "p_two": 0.1756
+          }
+        }
+      }
+    },
+    "tier_slope": {
+      "contrast": "C4",
+      "definition": "(L1+L2-full - L2-sql) for the three C4 tier readers minus the same for the three frontier readers, per world",
+      "complete": true,
+      "delta_ni_pp": 15.85,
+      "n": 12,
+      "mean_pp": 4.51,
+      "ci95_pp": [
+        0.28,
+        8.75
+      ],
+      "p_two": 0.0387
+    },
+    "writer_split": {
+      "definition": "tier-minus-frontier index effect on blm-w07..12 (tier readers read an index they wrote) minus blm-w01..06 (tier readers read the Opus index)",
+      "df": 10,
+      "diff_pp": -7.99,
+      "ci95_pp": [
+        -15,
+        -0.98
+      ],
+      "p_two": 0.0294
+    },
+    "writer_split_by_tier_reader": {
+      "anthropic:claude-haiku-5-5": {
+        "df": 10,
+        "diff_pp": -17.71,
+        "ci95_pp": [
+          -24.75,
+          -10.66
+        ],
+        "p_two": 0.0002
+      },
+      "openai:gpt-6-luna": {
+        "df": 10,
+        "diff_pp": -3.3,
+        "ci95_pp": [
+          -16.56,
+          9.96
+        ],
+        "p_two": 0.5916
+      },
+      "openai:gpt-6.1-terra": {
+        "df": 10,
+        "diff_pp": -2.95,
+        "ci95_pp": [
+          -13.01,
+          7.11
+        ],
+        "p_two": 0.528
+      }
+    },
+    "c4_rows_by_reader": {
+      "anthropic:claude-haiku-5-5": 528,
+      "openai:gpt-6-luna": 528,
+      "openai:gpt-6.1-terra": 528
+    },
+    "excluded_transient": [],
+    "safety_stops": [],
+    "turn_caps": 0
+  },
+  "safety": {
+    "reader_safety_stops": [
+      [
+        "blm-w04",
+        "blm-w04-S6-3",
+        "baseline-none",
+        "gemini:gemini-4-neon",
+        "finish_reason\":\"content_filter: PROHIBITED_CONTENT\""
+      ],
+      [
+        "blm-w04",
+        "blm-w04-S6-3",
+        "L2-sql",
+        "gemini:gemini-4-neon",
+        "finish_reason\":\"content_filter: PROHIBITED_CONTENT\""
+      ],
+      [
+        "blm-w04",
+        "blm-w04-S6-3",
+        "L2-hybrid",
+        "gemini:gemini-4-neon",
+        "finish_reason\":\"content_filter: PROHIBITED_CONTENT\""
+      ],
+      [
+        "blm-w04",
+        "blm-w04-S6-3",
+        "L1-no-L2",
+        "gemini:gemini-4-neon",
+        "finish_reason\":\"content_filter: PROHIBITED_CONTENT\""
+      ],
+      [
+        "blm-w04",
+        "blm-w04-S6-3",
+        "L1+L2-pointers",
+        "gemini:gemini-4-neon",
+        "finish_reason\":\"content_filter: PROHIBITED_CONTENT\""
+      ],
+      [
+        "blm-w04",
+        "blm-w04-S6-3",
+        "L1+L2-full",
+        "gemini:gemini-4-neon",
+        "finish_reason\":\"content_filter: PROHIBITED_CONTENT\""
+      ],
+      [
+        "blm-w04",
+        "blm-w04-S6-3",
+        "gbrain-raw",
+        "gemini:gemini-4-neon",
+        "finish_reason\":\"content_filter: PROHIBITED_CONTENT\""
+      ],
+      [
+        "blm-w04",
+        "blm-w04-S6-3",
+        "gbrain-f6",
+        "gemini:gemini-4-neon",
+        "finish_reason\":\"content_filter: PROHIBITED_CONTENT\""
+      ]
+    ],
+    "store_safety_touched_questions": [
+      "blm-w02-S1-1",
+      "blm-w04-S1-5",
+      "blm-w06-S1-2",
+      "blm-w06-S1-5",
+      "blm-w07-S1-5",
+      "blm-w08-S8-5",
+      "blm-w09-S1-5",
+      "blm-w09-S3-1",
+      "blm-w09-S8-6",
+      "blm-w15-S1-5"
+    ],
+    "all_touched_questions": [
+      "blm-w02-S1-1",
+      "blm-w04-S1-5",
+      "blm-w04-S6-3",
+      "blm-w06-S1-2",
+      "blm-w06-S1-5",
+      "blm-w07-S1-5",
+      "blm-w08-S8-5",
+      "blm-w09-S1-5",
+      "blm-w09-S3-1",
+      "blm-w09-S8-6",
+      "blm-w15-S1-5"
+    ],
+    "summary_safety_stops": 8,
+    "turn_caps": 1,
+    "safety_stops_by_reader": {
+      "anthropic:claude-opus-5-5": 0,
+      "particle:particle-1": 0,
+      "openai:gpt-6.2-sol": 0,
+      "gemini:gemini-4-neon": 8
+    }
+  },
+  "turn_caps_by_reader": {
+    "anthropic:claude-opus-5-5": 0,
+    "particle:particle-1": 1,
+    "openai:gpt-6.2-sol": 0,
+    "gemini:gemini-4-neon": 0
+  },
+  "excluded_transient": [
+    [
+      "blm-w24",
+      "blm-w24-S5-2",
+      "L1-no-L2",
+      "gemini:gemini-4-neon",
+      "provider error 504"
+    ],
+    [
+      "blm-w24",
+      "blm-w24-S2-2",
+      "L2-sql",
+      "gemini:gemini-4-neon",
+      "provider error 504"
+    ],
+    [
+      "blm-w22",
+      "blm-w22-S4-2",
+      "L1-no-L2",
+      "gemini:gemini-4-neon",
+      "provider error 504"
+    ],
+    [
+      "blm-w17",
+      "blm-w17-S6-1",
+      "L1+L2-pointers",
+      "gemini:gemini-4-neon",
+      "provider error 504"
+    ],
+    [
+      "blm-w17",
+      "blm-w17-S2-2",
+      "L1+L2-pointers",
+      "gemini:gemini-4-neon",
+      "provider error 504"
+    ],
+    [
+      "blm-w15",
+      "blm-w15-S4-4",
+      "L2-hybrid",
+      "gemini:gemini-4-neon",
+      "provider error 504"
+    ],
+    [
+      "blm-w15",
+      "blm-w15-S2-7",
+      "L2-sql",
+      "gemini:gemini-4-neon",
+      "provider error 504"
+    ],
+    [
+      "blm-w14",
+      "blm-w14-S6-3",
+      "L1+L2-pointers",
+      "gemini:gemini-4-neon",
+      "provider error 504"
+    ],
+    [
+      "blm-w14",
+      "blm-w14-S6-2",
+      "L2-sql",
+      "gemini:gemini-4-neon",
+      "provider error 504"
+    ],
+    [
+      "blm-w13",
+      "blm-w13-S1-6",
+      "L1-no-L2",
+      "gemini:gemini-4-neon",
+      "provider error 504"
+    ],
+    [
+      "blm-w13",
+      "blm-w13-S2-3",
+      "L2-sql",
+      "gemini:gemini-4-neon",
+      "provider error 504"
+    ]
+  ]
+}

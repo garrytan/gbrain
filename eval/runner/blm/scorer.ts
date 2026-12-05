@@ -18,6 +18,8 @@ import { summarizeEvidenceCheckpoints, type EvidenceCheckpoints } from './eviden
 import { isSuspendedModel, modelFamilyOf } from './manifest.ts';
 import { BLM_MAX_EVIDENCE_TOKENS, type BlmQuestion, type BlmStratum } from './types.ts';
 
+export const BLM_SCORER_VERSION = 'blm-scorer/v5.1';
+
 export type BlmFailureClass =
   | 'never_retrieved'
   | 'retrieved_unused'

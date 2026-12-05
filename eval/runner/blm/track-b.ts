@@ -18,11 +18,14 @@
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { BudgetExceededError } from '../budget-ledger.ts';
 import { effectiveMaxOutputTokens, type ScriptedModel } from '../cat40/loop.ts';
-import { importGbrain, resolveGbrainUnderTest, type GbrainUnderTest } from '../gbrain-under-test.ts';
+import { importGbrain, productIdentityFor, resolveGbrainUnderTest, type GbrainUnderTest } from '../gbrain-under-test.ts';
+import { gbrainPin, gbrainVersion } from '../gbrain-version.ts';
 import { hashEmbed } from '../memory-qa/run-systems.ts';
+import type { ProductIdentity } from '../receipt.ts';
 import { AttemptReceipts, answerWithArm, FILE_AGENT_EFFORT, proxiedFetch, type AgentAnswer, type AnswerOptions } from '../systems/file-agent.ts';
-import { assertUnderProxy, BLM_F6_POSTURE, containedProxiedFetch, GbrainAgentSystem } from '../systems/gbrain-agent.ts';
+import { assertUnderProxy, BLM_F6_POSTURE, containedProxiedFetch, failedPageReason, GbrainAgentSystem } from '../systems/gbrain-agent.ts';
 import { mcpToolArm } from '../systems/mcp-tools.ts';
 import type { PublicQuestion, SessionInput } from '../systems/types.ts';
 import { blmSessionSlug, canonicalStreamSha256, renderBlmGbrainPage, verifyGbrainRoundTrip, type RoundTripVerification } from './codec.ts';
@@ -88,13 +91,23 @@ export interface F6TemporalCoverage {
   with_entity_slug: number;
 }
 
-export interface PopulationReceipt {
-  schema_version: 'blm-population-receipt/v5';
+export type TrackBExtractorKind = 'live' | 'custom' | 'none';
+
+export interface TrackBStoreProvenance {
   world_id: string;
-  arm: 'gbrain-raw' | 'gbrain-f6' | 'gbrain-f6-s7-stale';
   stream_sha256: string;
-  f6_enabled: boolean;
+  gbrain_pin: string;
+  gbrain_version: string;
+  product_identity: ProductIdentity;
+  embed_mode: 'hash' | 'real';
+  extractor_kind: TrackBExtractorKind;
   f6_posture: Record<string, string> | null;
+}
+
+export interface PopulationReceipt extends TrackBStoreProvenance {
+  schema_version: 'blm-population-receipt/v5';
+  arm: 'gbrain-raw' | 'gbrain-f6' | 'gbrain-f6-s7-stale';
+  f6_enabled: boolean;
   sessions_ingested: number;
   early_sessions: number;
   late_sessions: number;
@@ -110,6 +123,70 @@ export interface PopulationReceipt {
   temporal_coverage: F6TemporalCoverage | null;
   entity_view_miss_count: number;
   entity_view_misses: EntityViewMissEvent[];
+}
+
+/** Validates an F6 extraction cap as a finite positive number before any store build or API spend. */
+export function assertValidExtractCapUsd(cap: number | undefined, defaultCap: number, label = 'extractCapUsd'): number {
+  const resolved = cap === undefined ? defaultCap : cap;
+  if (typeof resolved !== 'number' || !Number.isFinite(resolved) || resolved <= 0) {
+    throw new Error(`${label} must be a finite positive number, got ${String(resolved)}`);
+  }
+  return resolved;
+}
+
+function resolveTrackBProvenance(opts: {
+  world_id: string;
+  stream_sha256: string;
+  gut: GbrainUnderTest;
+  embed_mode: 'hash' | 'real';
+  f6: boolean;
+  hasCustomExtractor: boolean;
+}): TrackBStoreProvenance {
+  const prodId = productIdentityFor(opts.gut);
+  return {
+    world_id: opts.world_id,
+    stream_sha256: opts.stream_sha256,
+    gbrain_pin: prodId.declared_pin ?? gbrainPin(),
+    gbrain_version: opts.gut.version || prodId.version || gbrainVersion(),
+    product_identity: prodId,
+    embed_mode: opts.embed_mode,
+    extractor_kind: !opts.f6 ? 'none' : (opts.hasCustomExtractor ? 'custom' : 'live'),
+    f6_posture: opts.f6 ? { ...BLM_F6_POSTURE } : null,
+  };
+}
+
+function canonicalPostureJson(posture: Record<string, string> | null | undefined): string {
+  if (!posture) return 'null';
+  const sorted = Object.fromEntries(Object.entries(posture).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)));
+  return JSON.stringify(sorted);
+}
+
+function assertTrackBProvenanceMatches(
+  label: string,
+  saved: Partial<TrackBStoreProvenance & { arm?: string; f6_enabled?: boolean }>,
+  expected: TrackBStoreProvenance & { arm?: string; f6_enabled?: boolean },
+): void {
+  const mismatches: string[] = [];
+  if (saved.world_id !== expected.world_id) mismatches.push(`world_id (${String(saved.world_id)} != ${expected.world_id})`);
+  if (expected.arm !== undefined && saved.arm !== expected.arm) mismatches.push(`arm (${String(saved.arm)} != ${expected.arm})`);
+  if (expected.f6_enabled !== undefined && saved.f6_enabled !== expected.f6_enabled) mismatches.push(`f6_enabled (${String(saved.f6_enabled)} != ${expected.f6_enabled})`);
+  if (saved.stream_sha256 !== expected.stream_sha256) mismatches.push(`stream_sha256 (${String(saved.stream_sha256)} != ${expected.stream_sha256})`);
+  if (saved.gbrain_pin !== expected.gbrain_pin) mismatches.push(`gbrain_pin (${String(saved.gbrain_pin)} != ${expected.gbrain_pin})`);
+  if (saved.gbrain_version !== expected.gbrain_version) mismatches.push(`gbrain_version (${String(saved.gbrain_version)} != ${expected.gbrain_version})`);
+  if (saved.product_identity?.package_sha256 !== expected.product_identity.package_sha256) {
+    mismatches.push(`product_identity.package_sha256 (${String(saved.product_identity?.package_sha256)} != ${String(expected.product_identity.package_sha256)})`);
+  }
+  if ((saved.product_identity?.loaded_git_head ?? null) !== (expected.product_identity.loaded_git_head ?? null)) {
+    mismatches.push(`product_identity.loaded_git_head (${String(saved.product_identity?.loaded_git_head ?? null)} != ${String(expected.product_identity.loaded_git_head ?? null)})`);
+  }
+  if (saved.embed_mode !== expected.embed_mode) mismatches.push(`embed_mode (${String(saved.embed_mode)} != ${expected.embed_mode})`);
+  if (saved.extractor_kind !== expected.extractor_kind) mismatches.push(`extractor_kind (${String(saved.extractor_kind)} != ${expected.extractor_kind})`);
+  if (canonicalPostureJson(saved.f6_posture) !== canonicalPostureJson(expected.f6_posture)) {
+    mismatches.push(`f6_posture (${canonicalPostureJson(saved.f6_posture)} != ${canonicalPostureJson(expected.f6_posture)})`);
+  }
+  if (mismatches.length > 0) {
+    throw new Error(`reuseExisting refused: saved ${label} store provenance mismatch: ${mismatches.join('; ')}`);
+  }
 }
 
 /** Strips dollar cap/spend fields from an F6 build record before public persistence (R79). */
@@ -134,6 +211,8 @@ function toSessionInput(s: BlmCanonicalSession): SessionInput {
   };
 }
 
+const REAL_FACT_PREDICATE = "fact <> 'EXTRACTION_COMPLETE' AND COALESCE(source, '') NOT LIKE '%:terminal:%'";
+
 async function queryTemporalCoverage(engine: any): Promise<F6TemporalCoverage> {
   const [row] = await engine.executeRaw(`
     SELECT
@@ -144,6 +223,7 @@ async function queryTemporalCoverage(engine: any): Promise<F6TemporalCoverage> {
       count(*) FILTER (WHERE superseded_by IS NOT NULL)::int AS superseded_facts,
       count(*) FILTER (WHERE entity_slug IS NOT NULL)::int AS with_entity_slug
     FROM facts
+    WHERE ${REAL_FACT_PREDICATE}
   `);
   const total = Number(row?.total_facts ?? 0);
   const active = Number(row?.active_facts ?? 0);
@@ -271,6 +351,7 @@ export interface BuildTrackBOptions {
 export async function buildTrackBSystem(opts: BuildTrackBOptions): Promise<TrackBSystemHandle> {
   assertSafeWorldId(opts.world.world_id);
   const f6 = opts.arm === 'gbrain-f6';
+  const extractCapUsd = f6 ? assertValidExtractCapUsd(opts.extractCapUsd, 1, 'buildTrackBSystem.extractCapUsd') : undefined;
   const embed: 'hash' | 'real' = opts.embed ?? (opts.paidMode ? 'real' : 'hash');
   if (opts.paidMode) {
     if (!opts.providerProxy) {
@@ -303,8 +384,9 @@ export async function buildTrackBSystem(opts: BuildTrackBOptions): Promise<Track
     env: opts.env,
     f6,
     f6Posture: f6 ? BLM_F6_POSTURE : undefined,
-    extractCapUsd: f6 ? (opts.extractCapUsd ?? 1) : undefined,
+    extractCapUsd,
     extractor: opts.extractor,
+    recordF6Problems: f6,
     tools: f6 ? BLM_GBRAIN_F6_TOOLS : BLM_GBRAIN_RAW_TOOLS,
     systemPrompt: blmGbrainSystemPrompt(f6, evidenceCap),
     maxTurns: opts.maxTurns ?? BLM_DEFAULT_MAX_TURNS,
@@ -338,19 +420,28 @@ export async function buildTrackBSystem(opts: BuildTrackBOptions): Promise<Track
     (system as any).receipts = opts.receipts;
   }
 
+  const gut = opts.gbrain ?? resolveGbrainUnderTest(null);
+  const expectedProvenance = resolveTrackBProvenance({
+    world_id: opts.world.world_id,
+    stream_sha256: streamSha,
+    gut,
+    embed_mode: embed,
+    f6,
+    hasCustomExtractor: Boolean(opts.extractor),
+  });
   const dbPath = join(workDir, opts.world.world_id, 'brain.pglite');
   let populationReceipt: PopulationReceipt;
 
-  if (
-    opts.reuseExisting
-    && existsSync(dbPath)
-    && receiptPath
-    && existsSync(receiptPath)
-  ) {
-    const saved = JSON.parse(readFileSync(receiptPath, 'utf8')) as PopulationReceipt;
-    if (saved.stream_sha256 !== streamSha) {
-      throw new Error(`reuseExisting refused: saved ${opts.arm} stream_sha256 ${saved.stream_sha256} != current ${streamSha}`);
+  if (opts.reuseExisting && existsSync(dbPath)) {
+    if (!receiptPath || !existsSync(receiptPath)) {
+      throw new Error(`reuseExisting refused: existing ${opts.arm} store at ${dbPath} is missing population-receipt.json (delete the incomplete directory or rebuild fresh)`);
     }
+    const saved = JSON.parse(readFileSync(receiptPath, 'utf8')) as PopulationReceipt;
+    assertTrackBProvenanceMatches(opts.arm, saved, {
+      ...expectedProvenance,
+      arm: opts.arm,
+      f6_enabled: f6,
+    });
     const slugMap = new Map<string, string>(opts.world.sessions.map(s => [blmSessionSlug(s.session_id), s.session_id]));
     (system as any).sources.set(opts.world.world_id, slugMap);
     populationReceipt = {
@@ -359,21 +450,7 @@ export async function buildTrackBSystem(opts: BuildTrackBOptions): Promise<Track
       entity_view_miss_count: entityViewMisses.length,
     };
   } else {
-    let resumedPartial = false;
-    if (f6 && opts.workDir && existsSync(dbPath)) {
-      try {
-        const eng = await (system as any).brain(opts.world.world_id);
-        const [cntRow] = await eng.executeRaw("SELECT count(*)::int AS n FROM pages WHERE slug LIKE 'chat/%'");
-        if (Number(cntRow?.n ?? 0) >= opts.world.sessions.length) {
-          const slugMap = new Map<string, string>(opts.world.sessions.map(s => [blmSessionSlug(s.session_id), s.session_id]));
-          (system as any).sources.set(opts.world.world_id, slugMap);
-          resumedPartial = true;
-        }
-      } catch {}
-    }
-    if (resumedPartial) {
-      // Partial F6 brain already has all pages imported; finishIngest resumes remaining unextracted pages.
-    } else if (f6 && opts.seedFromEarlyDb && existsSync(opts.seedFromEarlyDb)) {
+    if (f6 && opts.seedFromEarlyDb && existsSync(opts.seedFromEarlyDb)) {
       const nsDir = assertPathContained(workDir, join(workDir, opts.world.world_id));
       rmSync(nsDir, { recursive: true, force: true });
       mkdirSync(nsDir, { recursive: true });
@@ -435,11 +512,9 @@ export async function buildTrackBSystem(opts: BuildTrackBOptions): Promise<Track
     const f6BuildRaw = (finish.raw as Record<string, unknown> | undefined)?.f6_build as Record<string, unknown> | undefined;
     populationReceipt = {
       schema_version: 'blm-population-receipt/v5',
-      world_id: opts.world.world_id,
+      ...expectedProvenance,
       arm: opts.arm,
-      stream_sha256: streamSha,
       f6_enabled: f6,
-      f6_posture: f6 ? { ...BLM_F6_POSTURE } : null,
       sessions_ingested: opts.world.sessions.length,
       early_sessions: opts.world.sessions.filter(s => s.phase === 'early').length,
       late_sessions: opts.world.sessions.filter(s => s.phase === 'late').length,
@@ -524,6 +599,10 @@ export interface S7StaleCloneResult {
   early_session_count: number;
   late_session_count: number;
   early_facts_count: number;
+  /** Early pages gbrain left unfinished because the extraction model declined every window (recorded, not fatal). */
+  early_pages_declined: string[];
+  /** Early windows the extraction model declined (refusal or content filter), read or not. */
+  early_windows_declined: number;
   stale_facts_count: number;
   late_pages_searchable: boolean;
   late_facts_extracted: number;
@@ -568,6 +647,7 @@ export async function buildS7StaleCloneBrain(opts: {
   extractor?: (input: unknown) => Promise<unknown[]>;
 }): Promise<S7StaleCloneResult> {
   assertSafeWorldId(opts.world.world_id);
+  const extractCapUsd = assertValidExtractCapUsd(opts.extractCapUsd, 3, 'buildS7StaleCloneBrain.extractCapUsd');
   const gut = opts.gbrain ?? resolveGbrainUnderTest(null);
   const embed: 'hash' | 'real' = opts.embed ?? 'hash';
   if (embed === 'real' && !opts.providerProxy) {
@@ -610,6 +690,8 @@ export async function buildS7StaleCloneBrain(opts: {
   const hash = embed === 'hash';
 
   let earlyFactsCount = 0;
+  let earlyPagesDeclined: string[] = [];
+  let earlyWindowsDeclined = 0;
   let staleFactsCount = 0;
   let latePagesSearchable = false;
   let lateFactsExtracted = 0;
@@ -624,19 +706,35 @@ export async function buildS7StaleCloneBrain(opts: {
     with_entity_slug: 0,
   };
 
-  if (opts.reuseExisting && metaPath && existsSync(metaPath) && existsSync(staleDb)) {
-    const saved = JSON.parse(readFileSync(metaPath, 'utf8')) as {
-      stream_sha256: string;
+  const expectedS7Provenance = resolveTrackBProvenance({
+    world_id: opts.world.world_id,
+    stream_sha256: streamSha,
+    gut,
+    embed_mode: embed,
+    f6: true,
+    hasCustomExtractor: Boolean(opts.extractor),
+  });
+
+  if (opts.reuseExisting && existsSync(staleDb)) {
+    if (!metaPath || !existsSync(metaPath)) {
+      throw new Error(`buildS7StaleCloneBrain reuseExisting refused: existing stale clone at ${staleDb} is missing s7-clone-meta.json`);
+    }
+    const saved = JSON.parse(readFileSync(metaPath, 'utf8')) as Partial<TrackBStoreProvenance> & {
       early_facts_count: number;
+      early_pages_declined?: string[];
+      early_windows_declined?: number;
       stale_facts_count: number;
       late_pages_searchable: boolean;
       late_facts_extracted: number;
       temporal_coverage: F6TemporalCoverage;
     };
-    if (saved.stream_sha256 !== streamSha) {
-      throw new Error(`buildS7StaleCloneBrain reuseExisting refused: stream_sha256 mismatch`);
+    assertTrackBProvenanceMatches('gbrain-f6-s7-stale', saved, expectedS7Provenance);
+    if (!(Number(saved.early_facts_count ?? 0) > 0)) {
+      throw new Error(`buildS7StaleCloneBrain reuseExisting refused: saved early_facts_count=${String(saved.early_facts_count)} must be > 0`);
     }
     earlyFactsCount = saved.early_facts_count;
+    earlyPagesDeclined = saved.early_pages_declined ?? [];
+    earlyWindowsDeclined = saved.early_windows_declined ?? 0;
     staleFactsCount = saved.stale_facts_count;
     latePagesSearchable = saved.late_pages_searchable;
     lateFactsExtracted = saved.late_facts_extracted;
@@ -647,25 +745,68 @@ export async function buildS7StaleCloneBrain(opts: {
     // Stage 1: Build T_early F6 brain on disk.
     const engine1 = new pg.PGLiteEngine();
     await engine1.connect({ database_path: earlyDb });
-    await engine1.initSchema();
-    if (hash) await engine1.setConfig('search.reranker.enabled', 'false');
-    for (const [k, v] of Object.entries(BLM_F6_POSTURE)) await engine1.setConfig(k, v);
-    for (const s of earlySessions) {
-      await imp.importFromContent(engine1, blmSessionSlug(s.session_id), renderBlmGbrainPage(s), {});
+    try {
+      await engine1.initSchema();
+      if (hash) await engine1.setConfig('search.reranker.enabled', 'false');
+      for (const [k, v] of Object.entries(BLM_F6_POSTURE)) await engine1.setConfig(k, v);
+      for (const s of earlySessions) {
+        await imp.importFromContent(engine1, blmSessionSlug(s.session_id), renderBlmGbrainPage(s), {});
+      }
+      const extractRes = await extractMod.runExtractConversationFactsCore(engine1, {
+        sourceId: 'default',
+        maxCostUsd: extractCapUsd,
+        sleepMs: 0,
+        workers: 1,
+        ...(opts.extractor ? { extractor: opts.extractor } : {}),
+      });
+      const extractStatus = extractRes?.status
+        ?? (typeof extractMod.extractRunStatus === 'function' ? extractMod.extractRunStatus(extractRes) : 'unknown');
+      const failedPages: Array<{ slug?: string; error?: string }> = Array.isArray(extractRes?.failed_pages) ? extractRes.failed_pages : [];
+      const budgetFailureRe = /\b402\b|budget|mpw_budget_refused|cap exceeded/i;
+      if (extractRes?.budget_exhausted || failedPages.some(p => budgetFailureRe.test(String(p?.error ?? '')))) {
+        throw new BudgetExceededError(
+          `S7 early F6 extraction stopped on budget (status=${String(extractStatus)}, pages_failed=${Number(extractRes?.pages_failed ?? failedPages.length)})`,
+        );
+      }
+      const safetyFailed = failedPages.filter(p => p.slug && ['refusal', 'content_filter'].includes(failedPageReason(String(p.error ?? ''))));
+      earlyPagesDeclined = safetyFailed.map(p => String(p.slug));
+      earlyWindowsDeclined = Number(extractRes?.windows_declined ?? 0);
+      const otherFailed = failedPages.filter(p => !safetyFailed.includes(p));
+      const onlySafetyFailures = safetyFailed.length > 0 && otherFailed.length === 0 && Number(extractRes?.pages_failed ?? 0) === safetyFailed.length;
+      const problemList: string[] = [];
+      if (extractStatus !== 'ok' && !(onlySafetyFailures && extractStatus === 'partial')) problemList.push(`status=${String(extractStatus)}`);
+      for (const key of ['pages_failed', 'pages_pending', 'pages_blocked', 'pages_detection_ambiguous', 'pages_skipped_too_large', 'pages_skipped_unparsed', 'pages_lock_skipped'] as const) {
+        const n = Number(extractRes?.[key] ?? 0);
+        if (n > 0 && !(key === 'pages_failed' && onlySafetyFailures)) problemList.push(`${key}=${n}`);
+      }
+      if (Array.isArray(extractRes?.no_pricing_models) && extractRes.no_pricing_models.length > 0) {
+        problemList.push(`no_pricing_models=${JSON.stringify(extractRes.no_pricing_models)}`);
+      }
+      if (extractRes?.budget_reason === 'no_pricing') {
+        problemList.push(`unpriced extraction model ${String(extractRes.budget_model ?? 'unknown')}`);
+      }
+      for (const p of otherFailed) problemList.push(`failed ${String(p.slug ?? '?')}: ${String(p.error ?? 'unknown')}`);
+      if (Array.isArray(extractRes?.unparsed_pages) && extractRes.unparsed_pages.length > 0) {
+        for (const p of extractRes.unparsed_pages) problemList.push(`unparsed ${String(p.slug ?? '?')}: ${String(p.cause ?? 'unknown')}`);
+      }
+      if (problemList.length > 0) {
+        throw new Error(`S7 early F6 extraction incomplete/failed: ${problemList.join('; ')}`);
+      }
+
+      const scope1 = await repairCore.resolveRepairScope(engine1, 'default');
+      const repairCtx1 = { engine: engine1, config: { engine: 'pglite', database_path: earlyDb }, logger: silent };
+      const rep1 = await repairCore.runRepair(repairCtx1, safeChunks.safeChunksRepair, scope1, { apply: true, embed: true });
+      if (rep1?.stopped || (Array.isArray(rep1?.failed) && rep1.failed.length > 0) || rep1?.complete === false) {
+        throw new Error(`S7 Stage-1 safe-chunks repair incomplete: ${JSON.stringify(rep1?.stopped ?? rep1?.failed ?? 'incomplete').slice(0, 200)}`);
+      }
+      const [earlyCountRow] = await engine1.executeRaw(`SELECT count(*)::int AS n FROM facts WHERE expired_at IS NULL AND ${REAL_FACT_PREDICATE}`);
+      earlyFactsCount = Number(earlyCountRow?.n ?? 0);
+      if (!(earlyFactsCount > 0)) {
+        throw new Error('S7 early F6 extraction produced 0 active facts (early_facts_count must be > 0 for valid S7 stale-index isolation)');
+      }
+    } finally {
+      await engine1.disconnect().catch(() => {});
     }
-    await extractMod.runExtractConversationFactsCore(engine1, {
-      sourceId: 'default',
-      maxCostUsd: opts.extractCapUsd ?? 3,
-      sleepMs: 0,
-      workers: 1,
-      ...(opts.extractor ? { extractor: opts.extractor } : {}),
-    });
-    const scope1 = await repairCore.resolveRepairScope(engine1, 'default');
-    const repairCtx1 = { engine: engine1, config: { engine: 'pglite', database_path: earlyDb }, logger: silent };
-    await repairCore.runRepair(repairCtx1, safeChunks.safeChunksRepair, scope1, { apply: true, embed: true });
-    const [earlyCountRow] = await engine1.executeRaw('SELECT count(*)::int AS n FROM facts WHERE expired_at IS NULL');
-    earlyFactsCount = Number(earlyCountRow?.n ?? 0);
-    await engine1.disconnect();
 
     // Stage 2: Filesystem clone T_early PGLite dir, ingest ONLY late sessions + safe-chunks (ZERO F6 extraction).
     mkdirSync(staleDir, { recursive: true });
@@ -674,45 +815,53 @@ export async function buildS7StaleCloneBrain(opts: {
 
     const engine2 = new pg.PGLiteEngine();
     await engine2.connect({ database_path: staleDb });
-    for (const s of lateSessions) {
-      await imp.importFromContent(engine2, blmSessionSlug(s.session_id), renderBlmGbrainPage(s), {});
+    try {
+      for (const s of lateSessions) {
+        await imp.importFromContent(engine2, blmSessionSlug(s.session_id), renderBlmGbrainPage(s), {});
+      }
+      const scope2 = await repairCore.resolveRepairScope(engine2, 'default');
+      const repairCtx2 = { engine: engine2, config: { engine: 'pglite', database_path: staleDb }, logger: silent };
+      const rep2 = await repairCore.runRepair(repairCtx2, safeChunks.safeChunksRepair, scope2, { apply: true, embed: true });
+      if (rep2?.stopped || (Array.isArray(rep2?.failed) && rep2.failed.length > 0) || rep2?.complete === false) {
+        throw new Error(`S7 Stage-2 safe-chunks repair incomplete: ${JSON.stringify(rep2?.stopped ?? rep2?.failed ?? 'incomplete').slice(0, 200)}`);
+      }
+
+      const [staleCountRow] = await engine2.executeRaw(`SELECT count(*)::int AS n FROM facts WHERE expired_at IS NULL AND ${REAL_FACT_PREDICATE}`);
+      staleFactsCount = Number(staleCountRow?.n ?? 0);
+      const lateSlugs = lateSessions.map(s => blmSessionSlug(s.session_id));
+      const [lateFactRow] = lateSlugs.length
+        ? await engine2.executeRaw(`SELECT count(*)::int AS n FROM facts WHERE source_markdown_slug = ANY($1::text[]) AND ${REAL_FACT_PREDICATE}`, [lateSlugs])
+        : [{ n: 0 }];
+      lateFactsExtracted = Number(lateFactRow?.n ?? 0);
+      temporalCoverage = await queryTemporalCoverage(engine2);
+
+      // Verify a late S7 session is searchable through gbrain's remote search tool under requireSafeChunks.
+      const s7Q = opts.world.questions.find(q => q.stratum === 'S7');
+      const probeQuery = s7Q ? String(s7Q.canonical_answer ?? s7Q.primary_entity ?? 'cold-chain') : (lateSessions[0]?.title ?? 'ops');
+      const searchRes = await disp.dispatchToolCall(engine2, 'search', { query: probeQuery, limit: 10 }, {
+        remote: true,
+        admissionOrigin: 'interactive',
+        transport: 'stdio',
+        inboundFrameBytes: srv.MCP_STDIO_MAX_MESSAGE_BYTES,
+        takesHoldersAllowList: ['world'],
+        sourceId: 'default',
+        surface: 'full',
+        allowedOps: new Set(['search']),
+        config: { engine: 'pglite', database_path: staleDb },
+        logger: silent,
+      });
+      const searchText = (searchRes.content ?? []).map((c: any) => String(c.text ?? '')).join('\n');
+      latePagesSearchable = !searchRes.isError && lateSlugs.some(slug => searchText.includes(slug));
+    } finally {
+      await engine2.disconnect().catch(() => {});
     }
-    const scope2 = await repairCore.resolveRepairScope(engine2, 'default');
-    const repairCtx2 = { engine: engine2, config: { engine: 'pglite', database_path: staleDb }, logger: silent };
-    await repairCore.runRepair(repairCtx2, safeChunks.safeChunksRepair, scope2, { apply: true, embed: true });
-
-    const [staleCountRow] = await engine2.executeRaw('SELECT count(*)::int AS n FROM facts WHERE expired_at IS NULL');
-    staleFactsCount = Number(staleCountRow?.n ?? 0);
-    const lateSlugs = lateSessions.map(s => blmSessionSlug(s.session_id));
-    const [lateFactRow] = lateSlugs.length
-      ? await engine2.executeRaw('SELECT count(*)::int AS n FROM facts WHERE source_markdown_slug = ANY($1::text[])', [lateSlugs])
-      : [{ n: 0 }];
-    lateFactsExtracted = Number(lateFactRow?.n ?? 0);
-    temporalCoverage = await queryTemporalCoverage(engine2);
-
-    // Verify a late S7 session is searchable through gbrain's remote search tool under requireSafeChunks.
-    const s7Q = opts.world.questions.find(q => q.stratum === 'S7');
-    const probeQuery = s7Q ? String(s7Q.canonical_answer ?? s7Q.primary_entity ?? 'cold-chain') : (lateSessions[0]?.title ?? 'ops');
-    const searchRes = await disp.dispatchToolCall(engine2, 'search', { query: probeQuery, limit: 10 }, {
-      remote: true,
-      admissionOrigin: 'interactive',
-      transport: 'stdio',
-      inboundFrameBytes: srv.MCP_STDIO_MAX_MESSAGE_BYTES,
-      takesHoldersAllowList: ['world'],
-      sourceId: 'default',
-      surface: 'full',
-      allowedOps: new Set(['search']),
-      config: { engine: 'pglite', database_path: staleDb },
-      logger: silent,
-    });
-    const searchText = (searchRes.content ?? []).map((c: any) => String(c.text ?? '')).join('\n');
-    latePagesSearchable = !searchRes.isError && lateSlugs.some(slug => searchText.includes(slug));
-    await engine2.disconnect();
 
     if (metaPath) {
       writeFileSync(metaPath, JSON.stringify({
-        stream_sha256: streamSha,
+        ...expectedS7Provenance,
         early_facts_count: earlyFactsCount,
+        early_pages_declined: earlyPagesDeclined,
+        early_windows_declined: earlyWindowsDeclined,
         stale_facts_count: staleFactsCount,
         late_pages_searchable: latePagesSearchable,
         late_facts_extracted: lateFactsExtracted,
@@ -746,6 +895,8 @@ export async function buildS7StaleCloneBrain(opts: {
     early_session_count: earlySessions.length,
     late_session_count: lateSessions.length,
     early_facts_count: earlyFactsCount,
+    early_pages_declined: earlyPagesDeclined,
+    early_windows_declined: earlyWindowsDeclined,
     stale_facts_count: staleFactsCount,
     late_pages_searchable: latePagesSearchable,
     late_facts_extracted: lateFactsExtracted,
