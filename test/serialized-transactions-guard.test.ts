@@ -25,7 +25,7 @@ import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { lockingMembers } from './helpers/lock-inventory.ts';
 import {
-  type Disposition, SINGLE_WRITER, baselineDrift, discovered, duplicateSites, rustMarks, sitesWithoutCases, tsMarks,
+  type Disposition, SINGLE_WRITER, baselineDrift, discovered, duplicateSites, rustMarks, sitesWithoutCases, sitesWithoutProof, tsMarks,
   uncoveredLockingMembers,
 } from './helpers/lock-skip-guard.ts';
 import { STORE_MEMBERS } from '../src/core/rust-engine/store-members/index.ts';
@@ -399,6 +399,11 @@ describe('lock skips that run in multi-user mode name a marked site and a provin
     const { MULTIUSER_PROVEN } = await import('../src/core/rust-engine/lock-skip-guarantees.ts');
     expect(Object.entries(MULTIUSER_PROVEN).filter(([site, row]) => !tsSites.has(site) || !testExists(row.test)).map(([s]) => s)).toEqual([]);
   });
+
+  test('every marked site, TypeScript and Rust, has a proving row for multi-user mode', async () => {
+    const { MULTIUSER_PROVEN } = await import('../src/core/rust-engine/lock-skip-guarantees.ts');
+    expect(sitesWithoutProof(found, new Set(Object.keys(MULTIUSER_PROVEN)), new Set(rustRows.map(([site]) => site)))).toEqual([]);
+  });
 });
 
 describe('the guard checks on fixtures', () => {
@@ -416,6 +421,12 @@ describe('the guard checks on fixtures', () => {
     const rs = `// self.assert_serialized_transactions("inComment")?;\n/* store.assert_serialized_transactions("inBlock") */\nself.assert_serialized_transactions("real")?;\npub fn assert_serialized_transactions(&self, site: &str) {}`;
     expect(rustMarks(rs)).toEqual({ sites: ['real'], stray: 2 });
     expect(sitesWithoutCases({ 'a.ts': ['covered', 'uncovered'], 'b.rs': ['rustSite'] }, "['covered', run]", '')).toEqual(['a.ts: uncovered', 'b.rs: rustSite']);
+  });
+
+  test('a marked site with no proving row is named; a row on the other side of the language line does not count', () => {
+    const found = { 'a.ts': ['proven', 'unproven', 'onlyInRust'], 'b.rs': ['rustProven', 'rustUnproven', 'proven'] };
+    expect(sitesWithoutProof(found, new Set(['proven']), new Set(['rustProven', 'onlyInRust'])))
+      .toEqual(['a.ts: unproven', 'a.ts: onlyInRust', 'b.rs: rustUnproven', 'b.rs: proven']);
   });
 
   test('duplicate ids and baseline drift are reported', () => {

@@ -96,6 +96,18 @@ export function sitesWithoutCases(found: Readonly<Record<string, readonly string
     .map(site => `${file}: ${site}`));
 }
 
+/**
+ * The marked sites with no proving row for multi-user mode: a TypeScript site missing from `tsProven`
+ * (lock-skip-guarantees.ts MULTIUSER_PROVEN), a Rust site missing from `rustProven` (lock_skips.rs MULTIUSER_PROVEN). Such a
+ * site refuses `engine_capability_missing` once multi-user mode is on, so the path behind it stops working there; the
+ * guard asks for its row instead of finding out from a failing multi-user run.
+ */
+export function sitesWithoutProof(found: Readonly<Record<string, readonly string[]>>, tsProven: ReadonlySet<string>, rustProven: ReadonlySet<string>): string[] {
+  return Object.entries(found).flatMap(([file, sites]) => sites
+    .filter(site => !(file.endsWith('.rs') ? rustProven : tsProven).has(site))
+    .map(site => `${file}: ${site}`));
+}
+
 /** How a Rust-served member whose SQL takes a lock is covered. */
 /** `unproven`: a stated gap with no assertion and no proving case; it covers the member here and names the follow-up. */
 export type Disposition = { sites: readonly string[] } | { atomic: string } | { refuses: string } | { notALock: string } | { unproven: string };
