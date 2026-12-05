@@ -10,7 +10,7 @@
  *    whose floor names no tier is refused, never run without the floor; under a credential floor a remote read the
  *    server cannot filter by it is refused before it runs, and a filtered read, a guarded read, a read with no memory
  *    text, a side write, a local call and a call with no floor run; every such refusal has one error shape, the same
- *    for a CLI and an MCP caller.
+ *    for a CLI and an MCP caller; a refused read reads nothing from the engine (the gate runs before every guard).
  * 2. Fails on: a claim that drops the credential's floor, a parser that reads a bad floor as none, a floor taken from
  *    the arguments alone, a dropped table entry or wrong path, a left-out options argument run unfloored, or a malformed
  *    floor argument run unfloored, a read the server cannot filter run under a floor, or a refusal whose shape differs
@@ -21,6 +21,8 @@ import { describe, expect, test } from 'bun:test';
 import { memberClaimOf, parseMemberClaim, withMemberClaim } from '../src/core/member-claim.ts';
 import { credentialFloor, remoteTrustFloor, remoteTrustFloorGate, trustFloorRefusal, TRUST_FLOOR_MEMBERS } from '../src/core/rust-engine/served/remote-trust-floor.ts';
 import { cliRenderContext, toAgentError } from '../src/core/agent-output.ts';
+import { remoteMemberPolicy } from '../src/core/rust-engine/served/remote-member-policy.ts';
+import { withRemoteCaller } from '../src/core/remote-caller.ts';
 import { OWNER_IPC_REMOTE_READS } from '../src/core/rust-engine/owner-ipc/routes.ts';
 
 const BASE = { clientId: 'client-a', sourceId: 'default', allowedSources: null };
@@ -87,6 +89,7 @@ describe('a member claim\'s trust floor', () => {
       await run('searchTitles', 'notes');
       await run('searchKeyword', 'term', null);
       await run('listTakes');
+      await run('getTimeline', 'notes/a');
       await run('searchTakes', 'q', { limit: 3, eligibility: { suppressFlagged: true }, minTrust: 'user_confirmed' });
       await run('listFactsByEntity', 'default', 'people/a', { limit: 2 });
       await run('findPages', { patterns: [] });
@@ -97,6 +100,7 @@ describe('a member claim\'s trust floor', () => {
       searchKeyword: ['term', { minTrust: 'agent_written' }],
       // A take read's floor is its eligibility floor; the engine does not read its `minTrust`, so it is left alone.
       listTakes: [{ eligibility: { floor: 'agent_written' } }],
+      getTimeline: ['notes/a', { eligibility: { floor: 'agent_written' } }],
       searchTakes: ['q', { limit: 3, eligibility: { suppressFlagged: true, floor: 'agent_written' }, minTrust: 'user_confirmed' }],
       listFactsByEntity: ['default', 'people/a', { limit: 2, eligibility: { floor: 'agent_written' } }],
       findPages: [{ patterns: [], untrusted: { minTrust: 'agent_written' } }],
@@ -172,5 +176,19 @@ describe('a member claim\'s trust floor', () => {
     const cli = shape(refusal, 'cli');
     expect({ ...cli, class: undefined }).toEqual({ ...expected, class: undefined, retryable: false });
     expect([shape(refusal, 'stdio'), shape(refusal, 'http')]).toEqual([cli, cli]);
+  });
+
+  test('a refused read touches the engine not at all: the gate runs before every guard', async () => {
+    const touched: string[] = [];
+    const engine = new Proxy({}, { get: (_t, key) => { touched.push(String(key)); return async () => []; } });
+    let ran = 0;
+    const method = async () => { ran++; return null; };
+    const outcome = await withRemoteCaller(true, () => withMemberClaim({ ...BASE, minTrust: 'agent_written' }, () =>
+      remoteMemberPolicy(engine, 'getPage', method)('notes/a', {}).then(() => 'ran', (e: { code?: string }) => e.code)));
+    const touchedRefused = touched.splice(0);
+    const plain = await withRemoteCaller(true, () => withMemberClaim(BASE, () =>
+      remoteMemberPolicy(engine, 'getPage', method)('notes/a', {}).then(() => 'ran', (e: { code?: string }) => e.code)));
+    // The control: the same call with no floor runs, after the guard read the brain's policy from the engine.
+    expect({ outcome, touchedRefused, plain, plainTouched: touched.length > 0, ran }).toEqual({ outcome: 'permission_denied', touchedRefused: [], plain: 'ran', plainTouched: true, ran: 1 });
   });
 });

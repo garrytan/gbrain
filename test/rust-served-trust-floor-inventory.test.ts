@@ -9,8 +9,9 @@
  *    credential floor (filtered, guarded, no memory text, refused), and every read the engine cannot filter is refused;
  *    a read with no memory text names what it returns and takes no floor; every floor on the table is a floor field
  *    (`minTrust` or `floor`), never some other trust tier field the server would raise;
- *    the scan itself finds a floor in a parameter, an options object, a nested scope and an intersection, marks the
- *    parts a caller may leave out, and skips a string field that is not a trust tier.
+ *    the scan itself finds a floor in a parameter, an options object, a nested scope, an intersection, a type
+ *    parameter's constraint, a narrower tier union and any overload, marks the parts a caller may leave out, and skips
+ *    a string field that is not a trust tier.
  * 2. Fails on: a remote read that takes a client-chosen floor and is missing from the table (it would run under the
  *    client's floor), a stale or wrong path, a read in two classes or none, a read the engine cannot filter that runs
  *    under a floor, a non-floor tier field on the table, or a scan that finds nothing.
@@ -80,13 +81,14 @@ describe('the served trust floor table', () => {
     expect([...leaves].sort()).toEqual(['floor', 'minTrust']);
   });
 
-  test('the scan finds a floor in a parameter, an options object, a nested scope and an intersection', () => {
+  test('the scan finds a floor in a parameter, an options object, a nested scope, an intersection, a type parameter, a narrower tier and an overload', () => {
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-trust-floor-scan-'));
     dirs.push(dir);
     mkdirSync(join(dir, 'src/core'), { recursive: true });
     writeFileSync(join(dir, 'src/core/engine.ts'), `
 type TrustTier = 'user_confirmed' | 'tool_observed' | 'agent_written' | 'external_untrusted';
 type Mode = 'user_confirmed' | 'other';
+type HighTier = 'user_confirmed' | 'tool_observed';
 interface Scope { sourceId?: string; minTrust?: TrustTier }
 interface Eligibility { floor?: TrustTier; suppressFlagged?: boolean }
 export interface BrainEngine {
@@ -97,13 +99,20 @@ export interface BrainEngine {
   arrays(rows: Scope[]): Promise<void>;
   plain(slug: string): Promise<void>;
   offList(opts?: Scope): Promise<void>;
+  generic<T extends { minTrust?: TrustTier }>(opts: T): Promise<void>;
+  narrow(q: { floor: HighTier }): Promise<void>;
+  overloaded(slug: string): Promise<void>;
+  overloaded(slug: string, opts: { eligibility: Eligibility }): Promise<void>;
 }
 `);
-    expect(trustFloorInventory(dir, ['bare', 'opts', 'nested', 'mixed', 'arrays', 'plain', 'missing'])).toEqual({
+    expect(trustFloorInventory(dir, ['bare', 'opts', 'nested', 'mixed', 'arrays', 'plain', 'missing', 'generic', 'narrow', 'overloaded'])).toEqual({
       bare: ['0'],
       opts: ['1?.minTrust'],
       nested: ['0.eligibility?.floor', '0.scope.minTrust'],
       mixed: ['0.minTrust'],
+      generic: ['0.minTrust'],
+      narrow: ['0.floor'],
+      overloaded: ['1.eligibility.floor'],
     });
   }, 60_000);
 });
