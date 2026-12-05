@@ -1,5 +1,5 @@
 //! The candidate-pool reads of a fact recall: `readFactsEmbeddingColumn`, `listNearestFacts`, `listSlotRows`,
-//! `listPoolUnbackedKeys`, `listCallOffCueFacts`, `listPoolEntityPairs` and `listPooledFactRows`, and memory_recall's two reads,
+//! `listEntityDatedFacts`, `listPoolUnbackedKeys`, `listCallOffCueFacts`, `listPoolEntityPairs` and `listPooledFactRows`, and memory_recall's two reads,
 //! `readFactWrittenDates` and `readOwnMemberFactIds` (its dates and own-page flag).
 //!
 //! One `#[napi] impl Brain` block; each method runs one `gbrain_store::facts::recall` call on the pool through
@@ -12,6 +12,7 @@ use napi_derive::napi;
 use serde_json::Value;
 
 use crate::store_binding::{Brain, required};
+use gbrain_store::facts::entity_dated::EntityDatedArgs;
 use gbrain_store::facts::recall::{
     CueArgs, NearestArgs, OwnMemberArgs, PairsArgs, PooledRowsArgs, SlotArgs, UnbackedArgs,
 };
@@ -100,6 +101,19 @@ impl Brain {
         self.run(env, move |s| {
             let a: SlotArgs = required(args, "listSlotRows args")?;
             s.list_slot_rows(&a)
+        })
+    }
+
+    /// `listEntityDatedFacts(args)`: resolves `{ active, ended }`, the dated facts of one entity's keys in each branch.
+    #[napi]
+    pub fn list_entity_dated_facts<'env>(
+        &self,
+        env: &'env Env,
+        args: Value,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| {
+            let a: EntityDatedArgs = required(args, "listEntityDatedFacts args")?;
+            s.list_entity_dated_facts(&a)
         })
     }
 

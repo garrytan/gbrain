@@ -104,7 +104,18 @@ export function poolWhere(scope: FactPoolScope, filters: FactPoolFilters | undef
  * withdrawal ledger covers, nor one whose page a purge removed: a purge expires only the page's unexpired facts
  * (gone-page-facts.ts), so a superseded fact filed on or extracted from that page would otherwise come back. Only an
  * ontology observation's page is provenance; a conversation fact's slot (GBRA-574 B2) is filed on its page.
+ * The page-extraction source list is written out (the dynamic-SQL guard allows no computed IN list);
+ * test/facts-entity-dated-sql-pin.test.ts pins it to PAGE_EXTRACTION_SOURCE_LIST.
  */
+export const ENDED_FACT_SQL = `(f.superseded_by IS NOT NULL OR (f.expired_at IS NULL AND f.valid_until <= now()))
+  AND NOT EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = f.source_id AND w.visibility = f.visibility
+    AND w.fact_hash IN (gbrain_fact_fingerprint(f.fact), gbrain_fact_fingerprint_v2(f.fact), gbrain_fact_fingerprint_v1(f.fact)) AND ${withdrawalCoversFactSql('w', 'f')})
+  AND (f.source_markdown_slug IS NULL OR (f.dimension IS NOT NULL AND NOT ${CONVERSATION_SLOT_SQL})
+    OR EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = f.source_id AND hp.slug = f.source_markdown_slug))
+  AND (f.source_markdown_slug IS NOT NULL OR f.source NOT IN ('mcp:put_page', 'sync:import', 'file_upload', 'code_import')
+    OR EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = f.source_id AND hp.slug = ${contextHeadSql('f')}))`;
+
+/** ENDED_FACT_SQL as a fragment (the pool's `entity_ended` arm binds the page-extraction sources instead of listing them). */
 function endedFactSql(): SqlFragment {
   return sqlFragment`(f.superseded_by IS NOT NULL OR (f.expired_at IS NULL AND f.valid_until <= now()))
   AND NOT EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = f.source_id AND w.visibility = f.visibility

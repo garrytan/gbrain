@@ -13,15 +13,16 @@
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { CONVERSATION_SLOT_SQL } from '../chronicle/ontology.ts';
 import { SCOPED_SLOT_BASES, type SlotRow } from '../facts/slots.ts';
+import { addDays } from '../temporal-grammar.ts';
 import type { FactCandidate } from '../search/fact-relevance.ts';
 import type { HnswIterativeScanMode } from '../search/hnsw-iterative-scan.ts';
 import { RETRACTION } from '../search/saved-facts-match.ts';
 import { VECTOR_EXTENSION_VERSION_SQL } from '../search/vector-statement.ts';
 import { withVectorSettings } from '../search/vector-settings.ts';
 import { supportsHnswIterativeScan } from '../vector-index.ts';
-import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
+import { renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 import {
-  FACT_POOL_COLUMNS, poolWhere, relevanceSimilarity,
+  ENDED_FACT_SQL, FACT_POOL_COLUMNS, poolWhere, relevanceSimilarity,
   type EngineRawRead, type EngineRawTransaction, type FactPoolFilters, type FactPoolScope, type RelevanceVector,
 } from './facts-trust.ts';
 import type { FactRowSqlShape } from './facts.ts';
@@ -170,6 +171,82 @@ export async function listSlotRows(raw: EngineRawRead, scope: FactPoolScope,
      ORDER BY f.valid_from, f.id`);
   const rows = await raw<SlotFactRow>(text, params);
   return rows.map(r => ({ ...r, id: Number(r.id) }));
+}
+
+/** One day window of a point-in-time question, `YYYY-MM-DD` to `YYYY-MM-DD` inclusive. */
+export interface DatedFactWindow { start: string; end: string }
+
+/**
+ * What `listEntityDatedFacts` reads: the readable dated facts of one source's entity keys. `dimensions` (non-empty) keeps the
+ * unslotted rows and the slotted rows of those dimensions or their `base:scope` children; `windows` (non-empty) bring the facts
+ * of each window into the `limit` ahead of the rest. Each branch is cut at `limit`.
+ */
+export interface EntityDatedFactsQuery {
+  scope: FactPoolScope;
+  sourceId: string;
+  slugs: readonly string[];
+  dimensions?: readonly string[];
+  windows?: ReadonlyArray<DatedFactWindow>;
+  limit: number;
+}
+
+/** The two branches of the dated-fact read: the pool's active rows, and its ended rows (superseded, or closed by a past valid_until). */
+export interface EntityDatedFactRows { active: FactCandidate[]; ended: FactCandidate[] }
+
+/** The window bounds as timestamptz text: each window's first instant, and the first instant after its last day. */
+export function datedFactWindowBounds(windows: ReadonlyArray<DatedFactWindow>): { starts: string[]; ends: string[] } {
+  return { starts: windows.map(w => `${w.start}T00:00:00Z`), ends: windows.map(w => `${addDays(w.end, 1)}T00:00:00Z`) };
+}
+
+/**
+ * GST-4534: readable dated facts (`valid_from IS NOT NULL`) of one entity across its keys, in two branches under exactly the pool's
+ * read policy and an active dim_status (quarantined ontology rows excluded): the active rows, and the ended rows under
+ * ENDED_FACT_SQL that are not retired conversation slot rows. Each branch is the newest `limit` rows by valid_from, id; with
+ * windows, the rows of each window come first, one window at a time (a row inside a window, then a row still open at its start).
+ * The caller merges the branches. (search/fact-relevance.ts readEntityDatedFacts)
+ */
+export async function listEntityDatedFacts(raw: EngineRawRead, q: EntityDatedFactsQuery): Promise<EntityDatedFactRows> {
+  const dims = q.dimensions?.length ? [...q.dimensions] : null;
+  const windows = q.windows?.length ? datedFactWindowBounds(q.windows) : null;
+  const build = (pool: SqlFragment, extra: SqlFragment): SqlFragment => {
+    const dimSql = dims
+      ? sqlFragment` AND (f.dimension IS NULL OR f.dimension = ANY(${dims}::text[]) OR split_part(f.dimension, ':', 1) = ANY(${dims}::text[]))`
+      : sqlFragment``;
+    const baseWhere = sqlFragment`${pool}${extra} AND COALESCE(f.dim_status, 'active') = 'active'
+         AND f.source_id = ${q.sourceId} AND f.entity_slug = ANY(${[...q.slugs]}::text[])
+         AND f.valid_from IS NOT NULL${dimSql}`;
+    if (!windows) {
+      return sqlFragment`SELECT ${trustedSql(FACT_POOL_COLUMNS)} FROM facts f WHERE ${baseWhere} ORDER BY f.valid_from DESC, f.id DESC LIMIT ${q.limit}`;
+    }
+    return sqlFragment`WITH w(idx, s, e) AS (
+         SELECT idx, s, e FROM unnest(${windows.starts}::timestamptz[], ${windows.ends}::timestamptz[]) WITH ORDINALITY AS t(s, e, idx)
+       ), matched AS (
+         SELECT ${trustedSql(FACT_POOL_COLUMNS)},
+           COALESCE((SELECT MAX(CASE WHEN f.valid_from >= w.s AND f.valid_from < w.e THEN 2 WHEN f.valid_from < w.s AND (f.valid_until IS NULL OR f.valid_until > w.s) THEN 1 ELSE 0 END) FROM w), 0) AS _wtier,
+           COALESCE(
+             (SELECT MIN(w.idx) FROM w WHERE f.valid_from >= w.s AND f.valid_from < w.e),
+             (SELECT MIN(w.idx) FROM w WHERE f.valid_from < w.s AND (f.valid_until IS NULL OR f.valid_until > w.s)),
+             0
+           ) AS _widx
+         FROM facts f
+         WHERE ${baseWhere}
+       ), ranked AS (
+         SELECT f.*,
+           ROW_NUMBER() OVER (PARTITION BY f._widx ORDER BY f._wtier DESC, f.valid_from DESC, f.id DESC) AS _wrank
+         FROM matched f
+       )
+       SELECT ${trustedSql(FACT_POOL_COLUMNS)} FROM ranked f
+       ORDER BY (CASE WHEN f._wtier > 0 THEN 1 ELSE 0 END) DESC,
+         CASE WHEN f._wtier > 0 THEN f._wrank ELSE 0 END ASC,
+         f._wtier DESC, f.valid_from DESC, f.id DESC
+       LIMIT ${q.limit}`;
+  };
+  const active = build(poolWhere(q.scope, undefined), sqlFragment``);
+  const ended = build(poolWhere(q.scope, { includeExpired: true }),
+    sqlFragment` AND ${trustedSql(ENDED_FACT_SQL)} AND NOT (f.dimension IS NOT NULL AND ${trustedSql(conversationSlotSql())} AND (f.expired_at IS NOT NULL OR f.superseded_by IS NOT NULL))`);
+  const run = (fragment: SqlFragment) => { const { text, params } = renderFragment(fragment); return raw<FactCandidate>(text, params); };
+  const [activeRows, endedRows] = await Promise.all([run(active), run(ended)]);
+  return { active: activeRows, ended: endedRows };
 }
 
 /**

@@ -104,7 +104,7 @@ export const OWNER_IPC_TYPED_READS: readonly string[] = [
   'listContextualModeCandidates', 'listConversationBatchRequests', 'listConversationFactRows',
   'listConversationRelinkPages', 'listCorePageRows', 'listPendingCoreEditNotices', 'listCoveredSources', 'listCredentialMemberBindings', 'listDeadFactsAbsorbJobsByKeys',
   'listDeletedPageSlugsWithActiveFacts', 'listDerivedRows', 'listDreamAtomPages', 'listDreamChildJobTimings',
-  'listDreamJobCreatedAt', 'listDreamPageIds', 'listDreamQueueCandidates', 'listDueWakeWatches', 'listEffectRecoveries', 'listEmbeddingStores', 'listEntityHintPages',
+  'listDreamJobCreatedAt', 'listDreamPageIds', 'listDreamQueueCandidates', 'listDueWakeWatches', 'listEffectRecoveries', 'listEmbeddingStores', 'listEntityDatedFacts', 'listEntityHintPages',
   'listEntityIdentityRows', 'listExactIdentityCandidates', 'listExactRescanChunks',
   'listExpirableFactIdsOfDeletedPage', 'listExpiredFactIds', 'listExportPageKeys', 'listExportWithdrawals', 'listPurgeTombstones',
   'listExtractionPendingPages', 'listExtractorFactsForClassification', 'listFactContextsForPurgeProbe',
