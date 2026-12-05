@@ -15,8 +15,8 @@
  * found no proof of its subject, and an earlier link must not restore one.
  */
 import type { BrainEngine } from '../engine.ts';
-import { appendContextNote } from './subject-infer.ts';
-import { OWNER_MOVE_NOTE, OWNER_RELINK_NOTE, SPEAKER_UNKNOWN_NOTE } from './conversation-owner-guard.ts';
+import { appendContextNote, CONTEXT_NOTE_SEPARATOR } from './subject-infer.ts';
+import { OWNER_FALLBACK_NOTE, OWNER_MOVE_NOTE, OWNER_RELINK_NOTE, SPEAKER_UNKNOWN_NOTE } from './conversation-owner-guard.ts';
 
 /** The context note `gbrain people promote` puts on each row it links, followed by the candidate id (#9906). */
 export const PROMOTE_NOTE = 'entity promoted from candidate';
@@ -29,24 +29,88 @@ export const RELINKED_DERIVED_ROW = `f.entity_slug IS NOT NULL AND (COALESCE(f.c
 const NOTE = /entity relinked from ([a-z]+)/;
 const PROMOTED = new RegExp(`${PROMOTE_NOTE} [0-9a-f]+`);
 
-/** `rows` with the entity a cleared relinked row of page `slug` carried for the same claim, when that entity page is still live. */
-export async function inheritRelinkedEntities<T extends { fact: string; entity_slug?: string | null; context?: string | null }>(
-  db: BrainEngine, sourceId: string, slug: string, rows: T[]): Promise<T[]> {
-  if (!rows.some(row => !row.entity_slug)) return rows;
+function stripOwnerFallbackNote(context: string | null | undefined): string | null {
+  if (!context) return null;
+  const parts = context.split(CONTEXT_NOTE_SEPARATOR).filter(part => part.trim() !== OWNER_FALLBACK_NOTE);
+  return parts.length ? parts.join(CONTEXT_NOTE_SEPARATOR) : null;
+}
+
+const WINDOW_KEY_SQL = `(f.source_window->>'occurrence_id') || ':' || (f.source_window->>'window_ordinal') || ':' || (f.source_window->>'window_text_sha')`;
+
+/**
+ * Which active rows of the page are being retired by the enclosing publication (and may therefore transfer their free
+ * relink onto replacement rows). Retained active rows never transfer relinks to newly appended windows, while newer
+ * retained active non-relinked rows still veto stale older expired relinks when no active row is being retired.
+ */
+export type RelinkCarryActiveScope =
+  | { kind: 'none' }
+  | { kind: 'all' }
+  | { kind: 'windows'; replace: readonly string[]; live: readonly string[] | null };
+
+const isRelinkCandidate = (row: { entity_slug?: string | null; context?: string | null }): boolean =>
+  !row.context?.includes(SPEAKER_UNKNOWN_NOTE)
+  && (!row.entity_slug || !!row.context?.includes(OWNER_FALLBACK_NOTE));
+
+/**
+ * `rows` with the entity a prior relinked/promoted row of page `slug` carried for the same claim, when that entity
+ * page is still live. Covers null-entity rows and `OWNER_FALLBACK_NOTE` rows so a prior free relink or promote wins
+ * over owner fallback inside the locked publication transaction (and before duplicate detection).
+ */
+export async function inheritRelinkedEntities<T extends { fact: string; entity_slug?: string | null; context?: string | null; dimension?: string | null; value?: string | null }>(
+  db: BrainEngine, sourceId: string, slug: string, rows: T[], opts: { activeScope?: RelinkCarryActiveScope } = {}): Promise<T[]> {
+  const candidates = [...new Set(rows.filter(isRelinkCandidate).map(row => row.fact))];
+  if (!candidates.length) return rows;
   // #10443: expired rows are kept as history, so only each claim's newest prior row decides; an older relink never overrides a later entity.
+  const params: unknown[] = [sourceId, slug, candidates];
+  let expiryFilter = ' AND f.expired_at IS NOT NULL';
+  let retiringActiveSql = 'FALSE';
+  let carryEligibleSql = 'TRUE';
+  if (opts.activeScope) {
+    expiryFilter = '';
+    if (opts.activeScope.kind === 'all') {
+      retiringActiveSql = 'f.expired_at IS NULL';
+      carryEligibleSql = 'TRUE';
+    } else if (opts.activeScope.kind === 'none') {
+      retiringActiveSql = 'FALSE';
+      carryEligibleSql = 'f.expired_at IS NOT NULL';
+    } else {
+      const activeParts: string[] = [];
+      if (opts.activeScope.replace.length > 0) {
+        params.push([...opts.activeScope.replace]);
+        activeParts.push(`(f.source_window IS NOT NULL AND ${WINDOW_KEY_SQL} = ANY($${params.length}::text[]))`);
+      }
+      if (opts.activeScope.live !== null) {
+        params.push([...opts.activeScope.live]);
+        activeParts.push(`(f.source_window IS NULL OR NOT (${WINDOW_KEY_SQL} = ANY($${params.length}::text[])))`);
+      }
+      retiringActiveSql = activeParts.length > 0
+        ? `(f.expired_at IS NULL AND (${activeParts.join(' OR ')}))`
+        : 'FALSE';
+      carryEligibleSql = `(f.expired_at IS NOT NULL OR ${retiringActiveSql})`;
+    }
+  }
   const prior = await db.executeRaw<{ fact: string; entity_slug: string; context: string; carried: boolean }>(
-    `SELECT f.fact, f.entity_slug, f.context, (${RELINKED_DERIVED_ROW}
+    `SELECT f.fact, f.entity_slug, f.context, (${carryEligibleSql} AND ${RELINKED_DERIVED_ROW}
         AND EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL)) AS carried
       FROM facts f
-      WHERE f.source_id = $1 AND f.source_markdown_slug = $2 AND f.source LIKE 'cli:extract-conversation-facts%' AND f.expired_at IS NOT NULL
-      ORDER BY f.id DESC`, [sourceId, slug]);
+      WHERE f.source_id = $1 AND f.source_markdown_slug = $2 AND f.fact = ANY($3::text[])
+        AND f.source LIKE 'cli:extract-conversation-facts%'${expiryFilter}
+      ORDER BY (CASE WHEN ${retiringActiveSql} THEN 0 ELSE 1 END), f.id DESC`, params);
   if (!prior.length) return rows;
   const byClaim = new Map<string, { entity_slug: string; context: string; carried: boolean }>();
   for (const p of prior) if (!byClaim.has(p.fact)) byClaim.set(p.fact, p);
   return rows.map(row => {
-    const p = row.entity_slug || row.context?.includes(SPEAKER_UNKNOWN_NOTE) ? undefined : byClaim.get(row.fact);
+    if (!isRelinkCandidate(row)) return row;
+    const p = byClaim.get(row.fact);
     if (!p?.carried) return row;
     const note = PROMOTED.exec(p.context)?.[0] ?? `entity relinked from ${NOTE.exec(p.context)?.[1] ?? 'mention'}`;
-    return { ...row, entity_slug: p.entity_slug, context: appendContextNote(row.context ?? null, note) };
+    const baseContext = row.context?.includes(OWNER_FALLBACK_NOTE) ? stripOwnerFallbackNote(row.context) : (row.context ?? null);
+    const entityChanged = !!row.entity_slug && row.entity_slug !== p.entity_slug;
+    return {
+      ...row,
+      entity_slug: p.entity_slug,
+      context: appendContextNote(baseContext, note),
+      ...(entityChanged && (row.dimension !== undefined || row.value !== undefined) ? { dimension: null, value: null } : {}),
+    };
   });
 }

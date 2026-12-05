@@ -443,6 +443,123 @@ describe('runUpgrade target verification (#4366)', () => {
     }
   });
 
+  test('pq_key_unknown on alpha binary prints exact install prefix and #stable hint instead of unpinned bun reinstall (GST-5160)', async () => {
+    const { home, exitCode, stderr } = await runUpgradeAgainstFakeInstall({
+      observedVersion: OLD,
+      binaryResult: { ok: false, reason: 'pq_key_unknown', targetVersion: TARGET, error: 'unknown key_id release-2027' },
+    });
+    try {
+      expect(exitCode).toBe(1);
+      const resolvedExecDir = realpathSync(join(home, 'exec'));
+      expect(stderr).toContain('https://raw.githubusercontent.com/garrytan/gbrain/stable/scripts/install.sh');
+      expect(stderr).toContain(`--no-init --prefix '${resolvedExecDir}'`);
+      expect(stderr).toContain('keeps a newer alpha binary intact');
+      expect(stderr).not.toContain('--version');
+      expect(stderr).not.toContain('mv -f');
+      expect(stderr).toContain(`'${join(resolvedExecDir, 'gbrain')}' upgrade --channel alpha`);
+      expect(stderr).toContain('github:garrytan/gbrain#stable');
+      expect(stderr).not.toMatch(/github:garrytan\/gbrain(?![#])/);
+      expect(stderr).not.toContain('reinstall via scripts/install.sh');
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  test('pq_key_unknown and managed_by_homebrew on stable binary print exact install prefix / Homebrew recovery and exit 1 (GST-5160)', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'gbrain-upgrade-stable-bin-'));
+    try {
+      const home = join(root, 'home');
+      const execDir = join(root, 'stable-bin');
+      const binDir = join(root, 'shim-bin');
+      const driverDir = join(root, 'driver');
+      mkdirSync(home, { recursive: true });
+      mkdirSync(execDir, { recursive: true });
+      mkdirSync(binDir, { recursive: true });
+      mkdirSync(driverDir, { recursive: true });
+      const fakeExec = join(execDir, 'gbrain');
+      copyFileSync(process.execPath, fakeExec);
+      chmodSync(fakeExec, 0o755);
+
+      const repoRoot = fileURLToPath(new URL('..', import.meta.url));
+      const commit = '2'.repeat(40);
+      writeFileSync(
+        join(binDir, 'git'),
+        `#!/bin/sh
+if [ "$1" = "ls-remote" ]; then
+  printf '%s\trefs/tags/v%s\n%s\trefs/tags/stable\n' '${commit}' '${TARGET}' '${commit}'
+  exit 0
+fi
+exit 1
+`,
+        { mode: 0o755 },
+      );
+
+      for (const caseSpec of [
+        { reason: 'pq_key_unknown', error: 'unknown key_id release-2027' },
+        { reason: 'managed_by_homebrew', error: 'Homebrew owns this binary; run: brew upgrade gbrain && gbrain post-upgrade' },
+      ] as const) {
+        const driverPath = join(driverDir, `driver-${caseSpec.reason}.ts`);
+        writeFileSync(
+          driverPath,
+          `import { mock } from 'bun:test';
+mock.module(${JSON.stringify(join(repoRoot, 'src/core/binary-self-update.ts'))}, () => ({
+  fetchReleaseByTag: async () => null,
+  runBinarySelfUpdate: async () => ({
+    ok: false,
+    reason: ${JSON.stringify(caseSpec.reason)},
+    error: ${JSON.stringify(caseSpec.error)},
+    targetVersion: ${JSON.stringify(TARGET)},
+  }),
+}));
+globalThis.fetch = (async () =>
+  new Response(
+    JSON.stringify({
+      schema: 1,
+      channel: 'stable',
+      version: ${JSON.stringify(TARGET)},
+      commit: ${JSON.stringify(commit)},
+      tree: ${JSON.stringify('f'.repeat(40))},
+      soak_run: 'https://github.com/garrytan/gbrain/actions/runs/123456',
+      known_bad: [],
+    }),
+    { status: 200 },
+  )) as unknown as typeof fetch;
+import { runUpgrade } from ${JSON.stringify(join(repoRoot, 'src/commands/upgrade.ts'))};
+import { currentExitCode, _resetCliExitVerdictForTests } from ${JSON.stringify(join(repoRoot, 'src/core/cli-force-exit.ts'))};
+_resetCliExitVerdictForTests();
+await runUpgrade(['--swap-only', '--no-bun-floor-check', '--channel', 'stable']);
+process.exitCode = currentExitCode();
+`,
+        );
+        const proc = Bun.spawn([fakeExec, 'run', driverPath], {
+          cwd: repoRoot,
+          env: {
+            ...process.env,
+            HOME: home,
+            GBRAIN_HOME: home,
+            PATH: `${binDir}:${process.env.PATH}`,
+          },
+          stdout: 'pipe',
+          stderr: 'pipe',
+        });
+        const stderr = await new Response(proc.stderr).text();
+        const exitCode = await proc.exited;
+        expect(exitCode).toBe(1);
+        if (caseSpec.reason === 'pq_key_unknown') {
+          expect(stderr).toContain('https://raw.githubusercontent.com/garrytan/gbrain/stable/scripts/install.sh');
+          expect(stderr).toContain(`--no-init --prefix '${realpathSync(execDir)}'`);
+          expect(stderr).toContain('github:garrytan/gbrain#stable');
+          expect(stderr).not.toMatch(/github:garrytan\/gbrain(?![#])/);
+          expect(stderr).not.toContain('reinstall via scripts/install.sh');
+        } else {
+          expect(stderr).toContain(HOMEBREW_UPGRADE_COMMAND);
+        }
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   // ── install-method detection + upgrade commands (PATH-shimmed) ──────────
 
   // #8464: `clawhub update gbrain` installs whatever skill anyone publishes as gbrain, so a working clawhub CLI on
