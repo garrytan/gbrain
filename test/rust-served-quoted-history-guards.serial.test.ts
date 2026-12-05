@@ -161,6 +161,12 @@ describeAddon('the quoted page matches and the version history page rows on the 
     await owner.putPage('notes/gone', PAGE('Notes gone', 'note'));
     page['notes/gone'] = Number((await owner.getPage('notes/gone', { sourceId: 'default' }))!.id);
     await owner.softDeletePage('notes/gone', { sourceId: 'default' });
+    // A fact that exists but the member may not read: it lives in the source the member key is not granted.
+    const hidden = await owner.insertFacts([{
+      fact: 'fact inOther', kind: 'fact', visibility: 'world', source: 'test', entity_slug: 'people/someone-example',
+      source_markdown_slug: 'chats/shared', row_num: 1, valid_from: new Date('2026-05-06T12:00:00Z'),
+    }] as never, { source_id: 'other' });
+    fact.inOther = Number(hidden.ids[0]);
     for (const [i, [name, holder, writer, session]] of FACTS.entries()) {
       const out = await owner.insertFacts([{
         fact: `fact ${name}`, kind: 'fact', visibility: 'world', source: writer, ...(session ? { source_session: session } : {}),
@@ -191,6 +197,7 @@ describeAddon('the quoted page matches and the version history page rows on the 
       local,
       member: each(await sendMember('listFactQuotedPageMatches', [{ ids, ...spec }]), matches),
       unknownFact: each(await sendMember('listFactQuotedPageMatches', [{ ids: [fact.onOpen!, 987654321], ...spec }]), matches),
+      deniedFact: each(await sendMember('listFactQuotedPageMatches', [{ ids: [fact.onOpen!, fact.inOther!], ...spec }]), matches),
       otherTypes: each(await sendMember('listFactQuotedPageMatches', [{ ids, ...spec, pageTypes: ['chat'] }]), matches),
       otherPrefixes: each(await sendMember('listFactQuotedPageMatches', [{ ids, ...spec, backstop: ['put_page:'] }]), matches),
       // The fact whose quoted page the member may not read answers as a fact whose quoted page does not exist (none).
@@ -211,13 +218,14 @@ describeAddon('the quoted page matches and the version history page rows on the 
       gone: both([]),
       missing: both([]),
       unknownFact: both(REFUSED),
+      deniedFact: both(REFUSED),
       otherTypes: both(REFUSED),
       otherPrefixes: both(REFUSED),
     });
   });
 
   test('the version history page rows answer only the live pages the member may read', async () => {
-    const spec = { ids: [page['chats/open']!, page['chats/secret']!, page['notes/open']!, page['notes/gone']!], slug: 'chats/secret' };
+    const spec = { ids: [page['chats/open']!, page['chats/secret']!, page['notes/open']!, page['notes/gone']!, page['other:chats/shared']!], slug: 'chats/secret' };
     const got = {
       local: pageRows(await owner.readVersionHistoryPageRows(spec) as PageRow[]),
       member: each(await sendMember('readVersionHistoryPageRows', [spec]), history),
@@ -229,7 +237,7 @@ describeAddon('the quoted page matches and the version history page rows on the 
       otherSlug: each(await sendMember('readVersionHistoryPageRows', [{ ids: [], slug: 'chats/shared' }]), history),
     };
     expect(got).toEqual({
-      local: ['notes/open|default|false', 'chats/open|default|false', 'chats/secret|default|false', 'notes/gone|default|true'],
+      local: ['notes/open|default|false', 'chats/open|default|false', 'chats/secret|default|false', 'other:chats/shared|other|false', 'notes/gone|default|true'],
       member: both(['notes/open|default|false', 'chats/open|default|false']),
       bySlug: both([]),
       readableSlug: both(['chats/open|default|false']),
