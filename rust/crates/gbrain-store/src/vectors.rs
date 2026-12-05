@@ -3478,12 +3478,12 @@ mod tests {
     /// A read that answers one chunk record with bytes that do not decode.
     struct DamagedChunkRead<'a> {
         inner: &'a dyn KvRead,
-        key: Vec<u8>,
+        damaged: Vec<u8>,
     }
 
     impl KvRead for DamagedChunkRead<'_> {
         fn get(&self, key: &[u8]) -> Result<Option<Vec<u8>>> {
-            if key == self.key.as_slice() {
+            if key == self.damaged.as_slice() {
                 return Ok(Some(b"{".to_vec()));
             }
             self.inner.get(key)
@@ -3497,7 +3497,7 @@ mod tests {
             f: &mut dyn FnMut(&[u8], &[u8]) -> bool,
         ) -> Result<()> {
             self.inner.scan(start, end, reverse, &mut |k, v| {
-                if k == self.key.as_slice() {
+                if k == self.damaged.as_slice() {
                     f(k, b"{")
                 } else {
                     f(k, v)
@@ -3543,7 +3543,7 @@ mod tests {
         );
         let damaged = DamagedChunkRead {
             inner: &*read,
-            key: keys::chunk(main, 0),
+            damaged: keys::chunk(main, 0),
         };
         let index = load_index(&damaged, None).unwrap();
         let rows = search_takes(
