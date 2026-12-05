@@ -35,6 +35,7 @@
 import {
   getCode,
   getMessage,
+  isFilesystemError,
   isRetryableConnError,
   quotesPath,
 } from './retry-matcher.ts';
@@ -471,14 +472,14 @@ export function classifyPgAccessError(err: unknown, ctx?: PgAccessContext): PgAc
     : undefined;
   const rawMessage = getMessage(err);
   const message = redact(rawMessage);
-  const hasPath = quotesPath(rawMessage);
+  const hasPathOrFs = quotesPath(rawMessage) || isFilesystemError(err);
 
   for (const row of REASON_ROWS) {
     const codeHit =
       (code && row.codes?.includes(code)) ||
       (code && row.codePrefixes?.some((p) => code.startsWith(p))) ||
       (problem !== undefined && row.problems?.includes(problem));
-    const patternHit = !(row.ignorePatternsWithPath && hasPath) && row.patterns?.some((re) => re.test(rawMessage));
+    const patternHit = !(row.ignorePatternsWithPath && hasPathOrFs) && row.patterns?.some((re) => re.test(rawMessage));
     if (!codeHit && !patternHit) continue;
     return {
       reason: row.reason,

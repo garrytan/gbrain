@@ -87,6 +87,22 @@ export function isConnectionCode(code: string | undefined): boolean {
   return code !== undefined && CONNECTION_CODES.has(code);
 }
 
+const FS_ERROR_CODES: ReadonlySet<string> = new Set([
+  'ENOENT', 'EACCES', 'EPERM', 'EISDIR', 'ENOTDIR', 'EEXIST',
+  'EMFILE', 'ENFILE', 'EROFS', 'ENOSPC', 'ENAMETOOLONG', 'ELOOP',
+]);
+
+/** True for a Node/OS filesystem error (even on a bare filename like EMAXCONN.md with no slash). */
+export function isFilesystemError(err: unknown): boolean {
+  const code = getCode(err);
+  if (code !== undefined && FS_ERROR_CODES.has(code)) return true;
+  return Boolean(
+    err && typeof err === 'object' &&
+    typeof (err as { path?: unknown }).path === 'string' &&
+    typeof (err as { syscall?: unknown }).syscall === 'string',
+  );
+}
+
 /**
  * GBRA-133 S-70: does this message name a path? Connection text is only read from a message that names none, so an
  * unexpected error quoting a file such as `notes/connection closed.md` is never taken for a dropped connection.
@@ -194,6 +210,7 @@ export function isRetryableConnError(err: unknown): boolean {
   ) {
     return true;
   }
+  if (isFilesystemError(err)) return false;
   const msg = getMessage(err);
   return !quotesPath(msg) && CONN_PATTERNS.some(p => p.test(msg));
 }

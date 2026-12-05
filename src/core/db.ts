@@ -574,11 +574,9 @@ export async function connect(config: EngineConfig, hooks: PoolHealthHooks = {})
     await setSessionDefaults(created);
     return true; // we created the singleton — caller is the owner
   } catch (e: unknown) {
-    if (created) {
-      if (sql === created) {
-        sql = null;
-        connectedUrl = null;
-      }
+    if (created && sql === created) {
+      sql = null;
+      connectedUrl = null;
       await endFailedPool(created);
     }
     const securityRefusal = await postgresSecurityConnectError(url, e, connectOpts);
