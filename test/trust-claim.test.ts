@@ -146,6 +146,9 @@ describe('trust claim-sources', () => {
       { transcript_import: { harness: '\ufeffclaude-code\u2028' } }, { source_url: '\u00a0', clipper: 'x' }, { source_url: 'https://x', clipped_at: '\u000c' },
       { provenance: 'auto-extracted\u00a0' }, { extracted_by: '\u2009extract_atoms-v0.42' },
       { captured_via: 'life-chronicle:auto' }, { captured_via: '\u00a0life-chronicle:auto ' }, { captured_via: 'life-chronicle:manual' },
+      { synthesized_by: 'synthesize_concepts' }, { synthesized_by: 'synthesize_concepts-v0.41' }, { synthesized_by: ' synthesize_concepts-v1 ' },
+      { synthesized_by: '\u2009synthesize_concepts:v2' }, { synthesized_by: 'synthesizeXconcepts-v0.41' }, { synthesized_by: 'other' },
+      { synthesized_by: 5 }, { synthesized_by: 'synthesize_concepts-v0.41', trust_tier: 'external_untrusted' },
     ];
     const sql = `SELECT LEAST(${frontmatterTrustCapsSql('v.fm').join(', ')}) AS r FROM (SELECT $1::text::jsonb AS fm) v`;
     for (const fm of samples) {
