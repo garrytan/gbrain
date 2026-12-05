@@ -17,7 +17,7 @@ import type { BrainEngine } from '../engine.ts';
 import type { Page } from '../types.ts';
 import { ownerIdentity, RESERVED_OWNER_SLUG, type OwnerIdentity } from '../identity/owner.ts';
 import { MEMBER_PAGE_PREFIX } from '../access/principals.ts';
-import { readSpeakerOwners, sourceSpeakerOwnerStamp, speakerOwnerLabel } from '../identity/speaker-owner.ts';
+import { readSpeakerOwners, sourceSpeakerOwnerStamp, speakerOwnerLabel, type SpeakerOwnerBasis } from '../identity/speaker-owner.ts';
 import type { ConversationSegment } from './conversation-types.ts';
 import type { FactAttribution } from '../engine.ts';
 import { appendContextNote } from './subject-infer.ts';
@@ -26,6 +26,7 @@ import { getMember } from '../access/members.ts';
 export const SPEAKER_UNKNOWN_NOTE = 'speaker unknown';
 export const OWNER_MENTION_UNVERIFIED_NOTE = 'owner mention unverified';
 export const OWNER_RELINK_NOTE = 'owner relinked from speaker_owner';
+export const OWNER_FALLBACK_NOTE = 'owner bound from speaker_owner';
 export const OWNER_MOVE_NOTE = 'owner entity moved';
 
 /**
@@ -34,7 +35,7 @@ export const OWNER_MOVE_NOTE = 'owner entity moved';
  * `names` is the owner card the extractor gets on such a page: the owner's name, aliases and email addresses, so it
  * knows the owner when other speakers name them. It never proves who spoke; only the label does.
  */
-export interface ConversationOwner { entity: string; also: string[]; label: string | null; names?: string[] }
+export interface ConversationOwner { entity: string; also: string[]; label: string | null; basis?: SpeakerOwnerBasis | null; names?: string[] }
 
 /** Names on the owner card at most: a page's aliases list can be long, and the line rides every window. */
 export const OWNER_CARD_NAMES_CAP = 8;
@@ -93,24 +94,57 @@ export async function ownerCardNames(engine: BrainEngine, sourceId: string, iden
   return names;
 }
 
+const GENERIC_OWNER_SELF_REFS = new Set(['user', 'owner', 'self', 'me', 'the user', 'the owner']);
+const ASSISTANT_SPEAKER_LABELS = new Set(['assistant', 'ai', 'system', 'claude', 'codex', 'chatgpt', 'gemini', 'model', 'bot']);
+
 /** Whether a subject is the owner: the owner entity or another page that counts as the owner. */
 export const isOwnerSubject = (owner: Omit<ConversationOwner, 'label'>, slug: string | null | undefined): boolean =>
   !!slug && (slug === owner.entity || owner.also.includes(slug));
 
+/** Whether the page's trusted speaker_owner label spoke in this conversation segment. */
+export const ownerSpokeInSegment = (owner: Pick<ConversationOwner, 'label'>, seg: Pick<ConversationSegment, 'messages'>): boolean =>
+  owner.label !== null && seg.messages.some(m => m.speaker === owner.label);
+
+/**
+ * Whether the page's trusted speaker_owner label spoke in this segment and no other human speaker appeared.
+ * Assistant display-name labels are admitted only on 1-on-1 AI transcript pages (`session_user` and `export_user`);
+ * on multi-sender sources (Gmail, iMessage) every distinct non-owner sender counts as another human.
+ */
+export function ownerIsSoleNonAssistantSpeaker(owner: Pick<ConversationOwner, 'label' | 'basis'>, seg: Pick<ConversationSegment, 'messages'>): boolean {
+  if (!ownerSpokeInSegment(owner, seg)) return false;
+  const allowAssistantLabels = owner.basis === 'session_user' || owner.basis === 'export_user';
+  return seg.messages.every(m => m.speaker === owner.label
+    || (allowAssistantLabels && ASSISTANT_SPEAKER_LABELS.has(m.speaker.trim().toLowerCase())));
+}
+
+/** Whether an extractor-emitted entity_slug is a generic owner self-reference ("user", "owner", "self", "me"). */
+export function isGenericOwnerSelfRef(raw: string | null | undefined): boolean {
+  if (!raw) return false;
+  return GENERIC_OWNER_SELF_REFS.has(raw.trim().toLowerCase());
+}
+
+/** Whether an extractor-emitted entity_slug explicitly names the page's non-generic trusted speaker_owner label. */
+export function isOwnerLabelRef(owner: Pick<ConversationOwner, 'label'>, raw: string | null | undefined): boolean {
+  if (!raw || owner.label === null || isGenericOwnerSelfRef(owner.label)) return false;
+  const trimmed = raw.trim().toLowerCase();
+  return trimmed !== '' && trimmed === owner.label.trim().toLowerCase();
+}
+
 export async function conversationOwner(engine: BrainEngine, sourceId: string, page: Pick<Page, 'slug'>): Promise<ConversationOwner> {
   const [read] = await readSpeakerOwners(engine, [{ source_id: sourceId, slug: page.slug }]);
   const identity = await sourceIdentity(engine, sourceId);
-  if (read?.status !== 'trusted') return { ...ownerOf(identity, sourceId), label: null };
+  if (read?.status !== 'trusted') return { ...ownerOf(identity, sourceId), label: null, basis: null };
   const label = read.marker!.label;
+  const basis = read.marker!.basis;
   const names = await ownerCardNames(engine, sourceId, identity, label);
-  return { ...ownerOf(identity, sourceId), label, ...(names.length ? { names } : {}) };
+  return { ...ownerOf(identity, sourceId), label, basis, ...(names.length ? { names } : {}) };
 }
 
 /** One fact row after the guard; `inferred` marks a subject mention inference supplied. A kept owner fact goes to the owner entity. */
 export function guardOwnerFact<T extends { entity_slug?: string | null; attributed_to?: FactAttribution | null; context?: string | null }>(
   row: T, owner: ConversationOwner, seg: Pick<ConversationSegment, 'messages'>, inferred: boolean): T {
   if (!isOwnerSubject(owner, row.entity_slug)) return row;
-  const spoke = owner.label !== null && seg.messages.some(m => m.speaker === owner.label);
+  const spoke = ownerSpokeInSegment(owner, seg);
   const thirdParty = row.attributed_to === 'assistant' || row.attributed_to === 'other';
   if (!inferred && owner.label !== null && (thirdParty || spoke)) return { ...row, entity_slug: owner.entity };
   const context = appendContextNote(row.context, SPEAKER_UNKNOWN_NOTE);

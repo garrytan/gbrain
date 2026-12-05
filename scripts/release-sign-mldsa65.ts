@@ -12,14 +12,19 @@
  *   local artifact files and checks retiring/endorsement client continuity.
  * - --verify-published: verifies a published GitHub release's SHA256SUMS, positive
  *   GitHub asset SHA-256 digests (--digests-json), and SHA256SUMS.mldsa65.sig together.
+ *   Exits 0 when verified, 2 when published assets are incomplete/corrupt/stale, and
+ *   1 on usage, keyring, or malformed API JSON errors.
  */
 import { createHash } from 'node:crypto';
 import {
   appendFileSync,
+  closeSync,
   existsSync,
   lstatSync,
   mkdirSync,
+  openSync,
   readFileSync,
+  readSync,
   unlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -50,10 +55,29 @@ function fail(msg: string): never {
   process.exit(1);
 }
 
+function failPublished(msg: string): never {
+  console.error(`error: ${msg}`);
+  process.exit(2);
+}
+
+const SHA256_CHUNK_BYTES = 512 * 1024;
+
 function sha256File(path: string): string {
   const st = lstatSync(path);
   if (!st.isFile()) fail(`not a regular file: ${path}`);
-  return createHash('sha256').update(readFileSync(path)).digest('hex');
+  const hash = createHash('sha256');
+  const fd = openSync(path, 'r');
+  const buf = Buffer.allocUnsafe(SHA256_CHUNK_BYTES);
+  try {
+    while (true) {
+      const bytesRead = readSync(fd, buf, 0, buf.length, null);
+      if (bytesRead === 0) break;
+      hash.update(bytesRead === buf.length ? buf : buf.subarray(0, bytesRead));
+    }
+  } finally {
+    closeSync(fd);
+  }
+  return hash.digest('hex');
 }
 
 function normalizePrivatePem(raw: string): string {
@@ -131,6 +155,7 @@ function verifyRotationContinuity(
   rawSha256Sums: Buffer,
   rawSignature: Buffer,
   keyring: ReleaseMlDsa65KeyringConfig,
+  onFail: (msg: string) => never = fail,
 ): void {
   const checkedKeys = new Map<string, ReleaseMlDsa65Key>();
   for (const k of keyring.keys) {
@@ -157,7 +182,7 @@ function verifyRotationContinuity(
       },
     });
     if (!legacyResult.ok) {
-      fail(
+      onFail(
         `Rotation continuity check failed: a client pinned only to key ${legacyKey.key_id} would reject ${tag} (${legacyResult.reason}: ${legacyResult.error}). Provide GBRAIN_RELEASE_MLDSA65_ADDITIONAL_PRIVATE_KEY or commit a valid key_endorsement from ${legacyKey.key_id}.`,
       );
     }
@@ -174,44 +199,75 @@ function runVerifyPublished(params: {
   keyring: ReleaseMlDsa65KeyringConfig;
   requireSigning: boolean;
 }): void {
-  if (!existsSync(params.sumsPath)) fail(`missing published SHA256SUMS at ${params.sumsPath}`);
-  const rawSums = readFileSync(params.sumsPath);
-  const parsedSums = parseSha256Sums(rawSums);
-  if (!parsedSums.ok) fail(`invalid published SHA256SUMS: ${parsedSums.error}`);
-
-  const rawAssetsJson = JSON.parse(readFileSync(params.digestsJsonPath, 'utf8')) as
-    | { assets?: Array<{ name?: unknown; digest?: unknown }> }
-    | Array<{ name?: unknown; digest?: unknown }>;
-  const assetList = Array.isArray(rawAssetsJson) ? rawAssetsJson : rawAssetsJson.assets;
+  // Parse API metadata first so corrupt/unreadable digests-json aborts (exit 1)
+  // rather than being mistaken for an incomplete release (exit 2).
+  let rawAssetsJson:
+    | { assets?: Array<{ name?: unknown; digest?: unknown; size?: unknown }> }
+    | Array<{ name?: unknown; digest?: unknown; size?: unknown }>;
+  try {
+    rawAssetsJson = JSON.parse(readFileSync(params.digestsJsonPath, 'utf8'));
+  } catch (err) {
+    fail(`failed to parse digests-json at ${params.digestsJsonPath}: ${err instanceof Error ? err.message : String(err)}`);
+  }
+  const assetList = Array.isArray(rawAssetsJson) ? rawAssetsJson : rawAssetsJson?.assets;
   if (!Array.isArray(assetList)) fail('digests-json must contain an assets array');
 
   const apiDigests = new Map<string, string>();
+  const apiSizes = new Map<string, number>();
   for (const item of assetList) {
     if (typeof item?.name !== 'string') continue;
     if (typeof item.digest === 'string') {
       const m = DIGEST_FIELD_RE.exec(item.digest.trim());
       if (m) apiDigests.set(item.name, m[1]!.toLowerCase());
     }
+    if (typeof item.size === 'number' && Number.isFinite(item.size) && item.size >= 0) {
+      apiSizes.set(item.name, item.size);
+    }
   }
+
+  function assertDownloadedMatchesApi(assetName: string, raw: Buffer): void {
+    const expectedSize = apiSizes.get(assetName);
+    if (expectedSize !== undefined && raw.length !== expectedSize) {
+      fail(
+        `downloaded ${assetName} size (${raw.length} bytes) does not match release API size (${expectedSize} bytes); refusing to treat a corrupt download as a broken published release`,
+      );
+    }
+    const expectedDigest = apiDigests.get(assetName);
+    if (expectedDigest !== undefined) {
+      const actualDigest = createHash('sha256').update(raw).digest('hex');
+      if (actualDigest !== expectedDigest) {
+        fail(
+          `downloaded ${assetName} sha256 (${actualDigest}) does not match release API digest (${expectedDigest}); refusing to treat a corrupt download as a broken published release`,
+        );
+      }
+    }
+  }
+
+  if (!existsSync(params.sumsPath)) failPublished(`missing published SHA256SUMS at ${params.sumsPath}`);
+  const rawSums = readFileSync(params.sumsPath);
+  assertDownloadedMatchesApi(SHA256SUMS_ASSET_NAME, rawSums);
+  const parsedSums = parseSha256Sums(rawSums);
+  if (!parsedSums.ok) failPublished(`invalid published SHA256SUMS: ${parsedSums.error}`);
 
   for (const name of params.expectedAssets) {
     const manifestDigest = parsedSums.entries.get(name);
-    if (!manifestDigest) fail(`published SHA256SUMS is missing expected asset ${name}`);
+    if (!manifestDigest) failPublished(`published SHA256SUMS is missing expected asset ${name}`);
     const publishedDigest = apiDigests.get(name);
     if (!publishedDigest) {
-      fail(`published GitHub release asset ${name} is missing positive sha256 digest evidence`);
+      failPublished(`published GitHub release asset ${name} is missing positive sha256 digest evidence`);
     }
     if (manifestDigest !== publishedDigest) {
-      fail(`digest mismatch for published asset ${name}: SHA256SUMS=${manifestDigest} github=${publishedDigest}`);
+      failPublished(`digest mismatch for published asset ${name}: SHA256SUMS=${manifestDigest} github=${publishedDigest}`);
     }
   }
 
   const sigExists = params.sigPath !== null && existsSync(params.sigPath);
   if (params.requireSigning && !sigExists) {
-    fail(`published release ${params.tag} is missing required ${SHA256SUMS_SIG_ASSET_NAME}`);
+    failPublished(`published release ${params.tag} is missing required ${SHA256SUMS_SIG_ASSET_NAME}`);
   }
   if (sigExists) {
     const rawSig = readFileSync(params.sigPath!);
+    assertDownloadedMatchesApi(SHA256SUMS_SIG_ASSET_NAME, rawSig);
     const hasConfiguredTrust =
       params.keyring.keys.length > 0 || params.keyring.enforcedFromVersion !== null || params.requireSigning;
     if (hasConfiguredTrust) {
@@ -221,20 +277,20 @@ function runVerifyPublished(params: {
         rawSignature: rawSig,
         keyring: params.keyring,
       });
-      if (!res.ok) fail(`published ML-DSA-65 signature verification failed (${res.reason}): ${res.error}`);
-      verifyRotationContinuity(params.tag, params.tagVersion, rawSums, rawSig, params.keyring);
+      if (!res.ok) failPublished(`published ML-DSA-65 signature verification failed (${res.reason}): ${res.error}`);
+      verifyRotationContinuity(params.tag, params.tagVersion, rawSums, rawSig, params.keyring, failPublished);
       console.log(
         `Verified published ${params.tag}: ${params.expectedAssets.length} asset digests match SHA256SUMS and ML-DSA-65 signature verified (key_id=${res.keyId}).`,
       );
     } else {
       const envParsed = parseSignatureEnvelope(rawSig);
-      if (!envParsed.ok) fail(`published ${SHA256SUMS_SIG_ASSET_NAME} is malformed: ${envParsed.error}`);
+      if (!envParsed.ok) failPublished(`published ${SHA256SUMS_SIG_ASSET_NAME} is malformed: ${envParsed.error}`);
       if (envParsed.envelope.tag !== params.tag) {
-        fail(`published ${SHA256SUMS_SIG_ASSET_NAME} tag ${envParsed.envelope.tag} does not match ${params.tag}`);
+        failPublished(`published ${SHA256SUMS_SIG_ASSET_NAME} tag ${envParsed.envelope.tag} does not match ${params.tag}`);
       }
       const actualSha = createHash('sha256').update(rawSums).digest('hex');
       if (envParsed.envelope.sha256sums_sha256 !== actualSha) {
-        fail(`published ${SHA256SUMS_SIG_ASSET_NAME} covers a stale SHA256SUMS digest`);
+        failPublished(`published ${SHA256SUMS_SIG_ASSET_NAME} covers a stale SHA256SUMS digest`);
       }
       console.log(
         `Verified published ${params.tag}: ${params.expectedAssets.length} asset digests match SHA256SUMS and envelope metadata matches.`,
