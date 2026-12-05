@@ -70,6 +70,15 @@ impl Brain {
         self.run(env, |s| s.set_transaction_read_only())
     }
 
+    /// `checkTransaction()`: resolves `null` while the bound transaction can run a statement.
+    /// Rejects `store_closed` once it has ended and `invalid_state` ("the transaction is aborted:
+    /// ...") once it is rollback-only. The transaction settings call it first, since they read and
+    /// write no record. Memory only.
+    #[napi]
+    pub fn check_transaction<'env>(&self, env: &'env Env) -> napi::Result<Object<'env>> {
+        self.run(env, |s| s.check_transaction())
+    }
+
     /// `commitTransaction()`: commits and resolves the commit sequence.
     #[napi]
     pub fn commit_transaction<'env>(&self, env: &'env Env) -> napi::Result<Object<'env>> {

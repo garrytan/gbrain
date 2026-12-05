@@ -1,0 +1,73 @@
+/**
+ * Pins the one-worker transaction pool (known limit: with a native Brain that runs more than one transaction worker,
+ * a commit can take the store before a panicked statement marks the transaction aborted, rust/docs/store/transactions.md).
+ *
+ * Every shipped path that runs a Rust transaction (the TS engine, the CLI, MCP, the shadow child and the owner socket
+ * daemon are all TypeScript processes on `RustEngine`) opens it in one place: `_openGatedTransaction` in
+ * src/core/rust-engine.ts, on a Brain whose pool has TRANSACTION_POOL_THREADS = 1 worker. On the Rust side only the
+ * napi binding (families/transactions.rs) begins a transaction for JavaScript. A change that adds a second begin path,
+ * gives the transaction pool more workers or lets another pool reach the begin fails here, so it cannot widen the
+ * known limit without notice.
+ */
+import { describe, expect, test } from 'bun:test';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { join, relative, sep } from 'node:path';
+
+const ROOT = join(import.meta.dir, '..');
+const ENGINE = 'src/core/rust-engine.ts';
+
+function files(dir: string, keep: (path: string) => boolean): string[] {
+  const out: string[] = [];
+  for (const name of readdirSync(dir)) {
+    const path = join(dir, name);
+    if (statSync(path).isDirectory()) out.push(...files(path, keep));
+    else if (keep(path)) out.push(path);
+  }
+  return out;
+}
+
+const count = (text: string, part: string | RegExp) => text.split(part).length - 1;
+
+describe('the Rust transaction pool has one worker on every shipped path', () => {
+  // test-reads-source-ok[structural]: the one-worker pool and the single begin site are structure no runtime call can observe.
+  const engine = readFileSync(join(ROOT, ENGINE), 'utf8');
+
+  test('TRANSACTION_POOL_THREADS is 1 and is assigned once', () => {
+    expect(count(engine, 'const TRANSACTION_POOL_THREADS = 1;')).toBe(1);
+    expect(count(engine, /\bTRANSACTION_POOL_THREADS\s*=(?!=)/)).toBe(1);
+  });
+
+  test('the transaction brain is built on the one-worker pool, right before it begins', () => {
+    const start = engine.indexOf('private async _openGatedTransaction<');
+    expect(start).toBeGreaterThan(-1);
+    const body = engine.slice(start, engine.indexOf('\n  }\n', start));
+    const pool = body.indexOf('this._txPool ??= new Pool(TRANSACTION_POOL_THREADS);');
+    const brain = body.indexOf('const brain = new Brain(this._txPool);');
+    const begin = body.indexOf('await brain.beginTransaction(rootBrain,');
+    expect(pool).toBeGreaterThan(-1);
+    expect(brain).toBeGreaterThan(pool);
+    expect(begin).toBeGreaterThan(brain);
+    // The pool field is only ever that pool or nothing.
+    expect(count(engine, /\b_txPool\s*(?:\?\?)?=(?!=)/)).toBe(2);
+    expect(count(engine, 'this._txPool ??= new Pool(TRANSACTION_POOL_THREADS);')).toBe(1);
+    expect(count(engine, 'this._txPool = null;')).toBe(1);
+  });
+
+  test('no other TypeScript source begins a Rust transaction', () => {
+    const beginners = files(join(ROOT, 'src'), (path) => path.endsWith('.ts'))
+      .filter((path) => /\.beginTransaction\s*\(/.test(readFileSync(path, 'utf8')))
+      .map((path) => relative(ROOT, path).split(sep).join('/'));
+    expect(beginners).toEqual([ENGINE]);
+    expect(count(engine, /\.beginTransaction\s*\(/)).toBe(1);
+  });
+
+  test('on the Rust side only the napi transactions family begins a transaction outside tests', () => {
+    const crates = join(ROOT, 'rust', 'crates');
+    const beginners = readdirSync(crates)
+      .filter((crate) => crate !== 'gbrain-store')
+      .flatMap((crate) => files(join(crates, crate, 'src'), (path) => path.endsWith('.rs') && !path.endsWith('_tests.rs')))
+      .filter((path) => /\.begin_transaction\s*\(/.test(readFileSync(path, 'utf8')))
+      .map((path) => relative(ROOT, path).split(sep).join('/'));
+    expect(beginners).toEqual(['rust/crates/gbrain-napi/src/families/transactions.rs']);
+  });
+});
