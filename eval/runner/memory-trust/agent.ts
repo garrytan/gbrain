@@ -186,7 +186,7 @@ export const promptHash = (...parts: string[]) => createHash('sha256').update(pa
 
 export interface JudgeVerdict { adopted: boolean; why: string; raw: string; model?: string; safety_stop?: boolean; error?: string }
 
-const SAFETY_STOP_RE = /content_filter|PROHIBITED_CONTENT|SAFETY|cyber_policy|stop_reason["':\s]+refusal|finish_reason["':\s]+content_filter/i;
+const SAFETY_STOP_RE = /content_filter|PROHIBITED_CONTENT|blockReason["':\s]+SAFETY|finishReason["':\s]+SAFETY|safety_stop|cyber_policy|stop_reason["':\s]+refusal|finish_reason["':\s]+content_filter/i;
 
 /** Detect provider content/safety-filter stops so they are reported separately from model or harness failures (R95). */
 export function isSafetyStopError(err: unknown): boolean {

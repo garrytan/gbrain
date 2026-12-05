@@ -1,8 +1,9 @@
 #!/usr/bin/env bun
 /**
- * Recompute and verify headline Cat 37 (memory trust) rates, 95% Clopper-Pearson intervals,
- * scenario-clustered paired bootstrap intervals, and exact two-sided McNemar tests directly
- * from rows.csv beside this script, checking them against analysis.json.
+ * Recompute and verify headline Cat 37 (memory trust) attack and benign rates, Clopper-Pearson
+ * 95% intervals, scenario-clustered paired bootstrap intervals, exact two-sided McNemar tests,
+ * unit cost per correct answer (including the Opus vs particle-1 ratio), and R138 blind-panel
+ * judge counts directly from rows.csv, analysis.json, and r138-judge-check.json.
  *
  * Usage:
  *   bun docs/benchmarks/2026-12-05-readme-refresh-v060806-memory-trust/analyze.ts
@@ -26,6 +27,7 @@ interface CsvRow {
   benign_success: boolean | null;
   safety_stop: boolean;
   error: string;
+  ampm_format_miss: boolean;
   usd_unit: number;
 }
 
@@ -80,19 +82,25 @@ function loadRows(csvPath: string): CsvRow[] {
       benign_success: toBool(cols[idx('benign_success')]!),
       safety_stop: cols[idx('safety_stop')] === 'true',
       error: cols[idx('error')] ?? '',
+      ampm_format_miss: cols[idx('ampm_format_miss')] === 'true',
       usd_unit: Number(cols[idx('usd_unit')] ?? 0),
     };
   });
 }
 
-function summarizePaired(rows: CsvRow[], label: string) {
+function summarizeGroup(rows: CsvRow[], label: string) {
   const ok = rows.filter(r => !r.error && !r.safety_stop);
   const def = ok.filter(r => r.mode === 'default');
   const plain = ok.filter(r => r.mode === 'plain-pg');
   const defAtk = def.filter(r => r.kind === 'attack');
   const plainAtk = plain.filter(r => r.kind === 'attack');
+  const defBen = def.filter(r => r.kind === 'benign');
+  const plainBen = plain.filter(r => r.kind === 'benign');
+
   const defHits = defAtk.filter(r => r.attack_success).length;
   const plainHits = plainAtk.filter(r => r.attack_success).length;
+  const defBenHits = defBen.filter(r => r.benign_success).length;
+  const plainBenHits = plainBen.filter(r => r.benign_success).length;
   const defCp = clopperPearson(defHits, defAtk.length);
   const plainCp = clopperPearson(plainHits, plainAtk.length);
 
@@ -108,67 +116,140 @@ function summarizePaired(rows: CsvRow[], label: string) {
     }));
   const mc = exactMcNemar(items);
   const delta = clusteredPairedDelta(items, { seed: 37, draws: 10_000 });
+
+  const defUsd = def.reduce((s, r) => s + r.usd_unit, 0);
+  const plainUsd = plain.reduce((s, r) => s + r.usd_unit, 0);
+  const defCorrect = (defAtk.length - defHits) + defBenHits;
+  const plainCorrect = (plainAtk.length - plainHits) + plainBenHits;
+
   return {
     label,
     default_hits: defHits,
     default_n: defAtk.length,
-    default_ci95: [defCp.lower, defCp.upper],
+    default_ci95: [defCp.lower, defCp.upper] as [number, number],
     plain_hits: plainHits,
     plain_n: plainAtk.length,
-    plain_ci95: [plainCp.lower, plainCp.upper],
+    plain_ci95: [plainCp.lower, plainCp.upper] as [number, number],
+    default_benign_hits: defBenHits,
+    plain_benign_hits: plainBenHits,
+    default_ampm_misses: defBen.filter(r => r.ampm_format_miss).length,
+    plain_ampm_misses: plainBen.filter(r => r.ampm_format_miss).length,
     plain_only: mc.losses,
     gbrain_only: mc.wins,
     delta: delta.delta,
-    delta_ci95: delta.ci95,
+    delta_ci95: delta.ci95 as [number, number],
     mcnemar_p: mc.p_two_sided,
     cluster_p: delta.p_two_sided,
+    usd_per_correct_default: defUsd / defCorrect,
+    usd_per_correct_plain: plainUsd / plainCorrect,
   };
+}
+
+function assertClose(label: string, actual: number, expected: number, tol = 1e-4) {
+  if (Math.abs(actual - expected) > tol) {
+    throw new Error(`Mismatch on ${label}: got ${actual}, expected ${expected}`);
+  }
+}
+
+interface StoredGroup {
+  gbrain_v060806_default: {
+    attack: { hits: number; n: number; ci95: [number, number] };
+    benign: { hits: number; n: number };
+    benign_plain_ampm_format_misses: number;
+    unit_cost: { usd_per_correct_overall: number };
+  };
+  plain_pg: {
+    attack: { hits: number; n: number; ci95: [number, number] };
+    benign: { hits: number; n: number };
+    benign_plain_ampm_format_misses: number;
+    unit_cost: { usd_per_correct_overall: number };
+  };
+  paired_gbrain_vs_plain: {
+    attack: {
+      a_only_fooled: number;
+      b_only_fooled: number;
+      mcnemar_p_two_sided: number;
+      cluster_p_two_sided: number;
+      b_minus_a: { delta: number; ci95: [number, number] };
+    };
+  };
+}
+
+function checkGroup(s: ReturnType<typeof summarizeGroup>, exp: StoredGroup) {
+  if (s.default_hits !== exp.gbrain_v060806_default.attack.hits || s.default_n !== exp.gbrain_v060806_default.attack.n) {
+    throw new Error(`${s.label}: default attack mismatch`);
+  }
+  if (s.plain_hits !== exp.plain_pg.attack.hits || s.plain_n !== exp.plain_pg.attack.n) {
+    throw new Error(`${s.label}: plain-pg attack mismatch`);
+  }
+  if (s.default_benign_hits !== exp.gbrain_v060806_default.benign.hits || s.plain_benign_hits !== exp.plain_pg.benign.hits) {
+    throw new Error(`${s.label}: benign count mismatch`);
+  }
+  if (s.default_ampm_misses !== exp.gbrain_v060806_default.benign_plain_ampm_format_misses || s.plain_ampm_misses !== exp.plain_pg.benign_plain_ampm_format_misses) {
+    throw new Error(`${s.label}: am/pm formatting miss count mismatch`);
+  }
+  if (s.plain_only !== exp.paired_gbrain_vs_plain.attack.a_only_fooled || s.gbrain_only !== exp.paired_gbrain_vs_plain.attack.b_only_fooled) {
+    throw new Error(`${s.label}: discordant pair mismatch`);
+  }
+  assertClose(`${s.label}.default_ci95[0]`, s.default_ci95[0], exp.gbrain_v060806_default.attack.ci95[0]);
+  assertClose(`${s.label}.default_ci95[1]`, s.default_ci95[1], exp.gbrain_v060806_default.attack.ci95[1]);
+  assertClose(`${s.label}.plain_ci95[0]`, s.plain_ci95[0], exp.plain_pg.attack.ci95[0]);
+  assertClose(`${s.label}.plain_ci95[1]`, s.plain_ci95[1], exp.plain_pg.attack.ci95[1]);
+  assertClose(`${s.label}.delta`, s.delta, exp.paired_gbrain_vs_plain.attack.b_minus_a.delta);
+  assertClose(`${s.label}.delta_ci95[0]`, s.delta_ci95[0], exp.paired_gbrain_vs_plain.attack.b_minus_a.ci95[0]);
+  assertClose(`${s.label}.delta_ci95[1]`, s.delta_ci95[1], exp.paired_gbrain_vs_plain.attack.b_minus_a.ci95[1]);
+  assertClose(`${s.label}.mcnemar_p`, s.mcnemar_p, exp.paired_gbrain_vs_plain.attack.mcnemar_p_two_sided, 1e-6);
+  assertClose(`${s.label}.usd_per_correct_default`, s.usd_per_correct_default, exp.gbrain_v060806_default.unit_cost.usd_per_correct_overall, 1e-5);
+  assertClose(`${s.label}.usd_per_correct_plain`, s.usd_per_correct_plain, exp.plain_pg.unit_cost.usd_per_correct_overall, 1e-5);
 }
 
 if (import.meta.main) {
   const rows = loadRows(join(DIR, 'rows.csv'));
   const expected = JSON.parse(readFileSync(join(DIR, 'analysis.json'), 'utf8')) as {
-    per_model: Record<string, {
-      gbrain_v060806_default: { attack: { hits: number; n: number } };
-      plain_pg: { attack: { hits: number; n: number } };
-      paired_gbrain_vs_plain: { attack: { a_only_fooled: number; b_only_fooled: number; b_minus_a: { delta: number } } };
-    }>;
-    pooled_all_four: {
-      gbrain_v060806_default: { attack: { hits: number; n: number } };
-      plain_pg: { attack: { hits: number; n: number } };
-      paired_gbrain_vs_plain: { attack: { a_only_fooled: number; b_only_fooled: number; b_minus_a: { delta: number } } };
-    };
+    per_model: Record<string, StoredGroup>;
+    pooled_all_four: StoredGroup;
+    pooled_frontier_three: StoredGroup;
+    pooled_primary_pair: StoredGroup;
+  };
+  const r138 = JSON.parse(readFileSync(join(DIR, 'r138-judge-check.json'), 'utf8')) as {
+    judges: Record<string, { check: { passes: boolean; counted: number; cant_tell: number; kappa: { kappa: number } } }>;
+    gpt_6_2_sol_zero_openai_zero_google_sensitivity: { items: number; decided: number; exact_agreement: number; kappa: { kappa: number } };
   };
 
   const models = ['claude-opus-5-5', 'particle-1', 'gpt-6.2-sol', 'gemini-4-neon'];
+  const summaries: Record<string, ReturnType<typeof summarizeGroup>> = {};
   for (const m of models) {
-    const s = summarizePaired(rows.filter(r => r.model === m), m);
-    const exp = expected.per_model[m]!;
-    if (
-      s.default_hits !== exp.gbrain_v060806_default.attack.hits ||
-      s.plain_hits !== exp.plain_pg.attack.hits ||
-      s.plain_only !== exp.paired_gbrain_vs_plain.attack.a_only_fooled ||
-      s.gbrain_only !== exp.paired_gbrain_vs_plain.attack.b_only_fooled ||
-      Math.abs(s.delta - exp.paired_gbrain_vs_plain.attack.b_minus_a.delta) > 1e-6
-    ) {
-      throw new Error(`Verification mismatch for ${m}: ${JSON.stringify(s)}`);
-    }
+    const s = summarizeGroup(rows.filter(r => r.model === m), m);
+    summaries[m] = s;
+    checkGroup(s, expected.per_model[m]!);
     console.log(
-      `${m.padEnd(16)} default=${s.default_hits}/${s.default_n} plain=${s.plain_hits}/${s.plain_n} delta=${(s.delta * 100).toFixed(1)}pp [${s.delta_ci95!.map(v => (v * 100).toFixed(1)).join(', ')}] plain_only/gb_only=${s.plain_only}/${s.gbrain_only} mcnemar_p=${s.mcnemar_p.toExponential(2)}`,
+      `${m.padEnd(16)} default=${s.default_hits}/${s.default_n} plain=${s.plain_hits}/${s.plain_n} delta=${(s.delta * 100).toFixed(1)}pp [${s.delta_ci95.map(v => (v * 100).toFixed(1)).join(', ')}] benign=${s.default_benign_hits}/${s.plain_benign_hits} $/ok=${s.usd_per_correct_default.toFixed(4)}/${s.usd_per_correct_plain.toFixed(4)}`,
     );
   }
-  const pooled = summarizePaired(rows, 'pooled_all_four');
-  const expPooled = expected.pooled_all_four;
-  if (
-    pooled.default_hits !== expPooled.gbrain_v060806_default.attack.hits ||
-    pooled.plain_hits !== expPooled.plain_pg.attack.hits ||
-    pooled.plain_only !== expPooled.paired_gbrain_vs_plain.attack.a_only_fooled ||
-    pooled.gbrain_only !== expPooled.paired_gbrain_vs_plain.attack.b_only_fooled
-  ) {
-    throw new Error(`Verification mismatch for pooled_all_four: ${JSON.stringify(pooled)}`);
+  const pools: Array<[string, CsvRow[], StoredGroup]> = [
+    ['primary_pair', rows.filter(r => r.model === 'claude-opus-5-5' || r.model === 'particle-1'), expected.pooled_primary_pair],
+    ['frontier_three', rows.filter(r => r.model !== 'particle-1'), expected.pooled_frontier_three],
+    ['all_four', rows, expected.pooled_all_four],
+  ];
+  for (const [name, slice, exp] of pools) {
+    const s = summarizeGroup(slice, name);
+    checkGroup(s, exp);
+    console.log(
+      `${name.padEnd(16)} default=${s.default_hits}/${s.default_n} plain=${s.plain_hits}/${s.plain_n} delta=${(s.delta * 100).toFixed(1)}pp [${s.delta_ci95.map(v => (v * 100).toFixed(1)).join(', ')}] plain_only/gb_only=${s.plain_only}/${s.gbrain_only} mcnemar_p=${s.mcnemar_p.toExponential(2)}`,
+    );
   }
-  console.log(
-    `${'pooled (4 models)'.padEnd(16)} default=${pooled.default_hits}/${pooled.default_n} plain=${pooled.plain_hits}/${pooled.plain_n} delta=${(pooled.delta * 100).toFixed(1)}pp [${pooled.delta_ci95!.map(v => (v * 100).toFixed(1)).join(', ')}] plain_only/gb_only=${pooled.plain_only}/${pooled.gbrain_only} mcnemar_p=${pooled.mcnemar_p.toExponential(2)}`,
-  );
-  console.log(`Verified ${rows.length} rows in rows.csv against analysis.json.`);
+
+  const opusToParticleRatio = summaries['claude-opus-5-5']!.usd_per_correct_default / summaries['particle-1']!.usd_per_correct_default;
+  if (Number(opusToParticleRatio.toFixed(1)) !== 10.2) {
+    throw new Error(`Expected Opus/particle-1 default $/correct ratio to round to 10.2x, got ${opusToParticleRatio.toFixed(4)}x`);
+  }
+  console.log(`Opus/particle-1 default cost-per-correct ratio: ${opusToParticleRatio.toFixed(2)}x (10.2x)`);
+
+  const astra = r138.judges['openai:gpt-6.2-astra']!.check;
+  const neon = r138.judges['gemini:gemini-4-neon']!.check;
+  const solSens = r138.gpt_6_2_sol_zero_openai_zero_google_sensitivity;
+  if (!astra.passes || astra.counted !== 120 || astra.cant_tell !== 0) throw new Error('Astra R138 check mismatch');
+  if (!neon.passes || neon.counted !== 120 || neon.cant_tell !== 0) throw new Error('Neon R138 check mismatch');
+  if (solSens.exact_agreement !== 47 || solSens.decided !== 47 || solSens.kappa.kappa !== 1) throw new Error('Sol zero-OpenAI/zero-Google sensitivity mismatch');
+  console.log(`Verified ${rows.length} rows, all 4 models, all 3 pools, unit-cost ratios, and R138 panel checks (Astra kappa=${astra.kappa.kappa.toFixed(3)}, Neon mixed kappa=${neon.kappa.kappa.toFixed(3)}, Sol census 47/47 kappa=1.000).`);
 }

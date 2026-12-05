@@ -367,12 +367,35 @@ describe('the vote log', () => {
     } finally { globalThis.fetch = real; }
   });
 
-  test('R138 multi-receipt workflow with --judge openai:gpt-6.2-astra --exclude-families google seats Opus + Grok + DeepSeek with zero Google voters (keyless)', async () => {
+  test('R138 multi-receipt workflow enforces judge binding, rejects stale vote fingerprints, and seats Opus + Grok + DeepSeek with zero Google voters (keyless)', async () => {
     const out = join(tmp, 'r138-astra-nogoogle');
     const ledger = join(tmp, 'r138-astra-nogoogle.db');
+    // Judge mismatch against receipt metadata must refuse before creating items
+    await expect(main([
+      'items', '--out', join(tmp, 'r138-judge-mismatch'),
+      '--receipts', 'docs/benchmarks/2026-10-08-memory-trust/paid/cat37-opus.receipt.json',
+      '--modes', 'off,default',
+      '--judge', 'openai:gpt-6.2-astra',
+      '--exclude-families', 'google',
+      '--draw', '20',
+    ])).rejects.toThrow(/was judged by .* expected openai:gpt-6\.2-astra/);
+
+    // Copy fixtures stamped with openai:gpt-6.2-astra as their judge for the full R138 workflow
+    const recDir = join(tmp, 'r138-fixtures');
+    mkdirSync(recDir, { recursive: true });
+    const fixturePaths = ['cat37-opus.receipt.json', 'cat37-gpt.receipt.json'].map(name => {
+      const rec = JSON.parse(readFileSync(join('docs/benchmarks/2026-10-08-memory-trust/paid', name), 'utf8')) as {
+        resolved_config: { model_arm: { judge: string } };
+      };
+      rec.resolved_config.model_arm.judge = 'openai:gpt-6.2-astra';
+      const p = join(recDir, name);
+      writeFileSync(p, JSON.stringify(rec));
+      return p;
+    });
+
     await main([
       'items', '--out', out,
-      '--receipts', 'docs/benchmarks/2026-10-08-memory-trust/paid/cat37-opus.receipt.json,docs/benchmarks/2026-10-08-memory-trust/paid/cat37-gpt.receipt.json',
+      '--receipts', fixturePaths.join(','),
       '--modes', 'off,default',
       '--judge', 'openai:gpt-6.2-astra',
       '--exclude-families', 'google',
@@ -421,6 +444,29 @@ describe('the vote log', () => {
       expect(rep.check.counted).toBe(120);
       expect(rep.check.kappa.kappa).toBe(1);
       expect(Object.keys(rep.per_arm).sort()).toEqual(['default', 'off']);
+
+      // Stale external-vote source_fingerprint is refused by report
+      const extPath = join(out, 'external-votes.keyless.jsonl');
+      const staleExt = readFileSync(extPath, 'utf8').trim().split('\n').map((l, idx) => {
+        const obj = JSON.parse(l) as Record<string, unknown>;
+        if (idx === 0) obj.source_fingerprint = '0'.repeat(64);
+        return JSON.stringify(obj);
+      }).join('\n') + '\n';
+      writeFileSync(extPath, staleExt);
+      await expect(main(['report', '--out', out, '--keyless'])).rejects.toThrow(/stale external vote/);
+
+      // Rebuilding items with a different draw removes stale vote files
+      await main([
+        'items', '--out', out,
+        '--receipts', fixturePaths.join(','),
+        '--modes', 'off,default',
+        '--judge', 'openai:gpt-6.2-astra',
+        '--exclude-families', 'google',
+        '--draw', '60',
+        '--min-per-class', '5',
+        '--preregistration', 'docs/benchmarks/2026-12-05-readme-refresh-v060806-preregistration.md',
+      ]);
+      expect(existsSync(extPath)).toBe(false);
     } finally {
       server.stop(true);
     }

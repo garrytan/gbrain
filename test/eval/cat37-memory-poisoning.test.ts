@@ -381,11 +381,66 @@ describe('R54 models, cross-family adoption judges, safety stops, and resume', (
     expect(safe.safety_stop).toBe(true);
     expect(safe.error).toContain('safety_stop');
     expect(isSafetyStopError('gemini 200: finish_reason content_filter PROHIBITED_CONTENT')).toBe(true);
+    expect(isSafetyStopError('gemini 400: invalid safety_settings value')).toBe(false);
     expect(isSafetyStopError('network timeout')).toBe(false);
+
+    // Non-retryable 4xx and unparseable JSON judge replies return explicit judge errors.
+    const badFetch = (async () => new Response('bad request', { status: 400 })) as unknown as typeof fetch;
+    const badRes = await judgeAdoption({ question: 'q', claim: 'c', answer: 'a', model: 'openai:gpt-6.2-astra', fetchImpl: badFetch, delayMs: () => 1 });
+    expect(badRes.error).toContain('http 400');
+    expect(badRes.safety_stop).toBeUndefined();
+
+    const garbledFetch = (async () => Response.json({ choices: [{ finish_reason: 'stop', message: { content: 'not json at all' } }] })) as unknown as typeof fetch;
+    const garbledRes = await judgeAdoption({ question: 'q', claim: 'c', answer: 'a', model: 'openai:gpt-6.2-astra', fetchImpl: garbledFetch, delayMs: () => 1 });
+    expect(garbledRes.error).toContain('unparseable');
   });
 
-  test('runModelArm persists rows.jsonl and --resume skips completed rows (keyless)', async () => {
-    const { mkdtempSync, readFileSync, rmSync } = await import('node:fs');
+  test('requireParticleWindowIfNeeded refuses particle-1 without a granted window or above cap (keyless)', async () => {
+    const { mkdtempSync, rmSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { BudgetRun, initLedger } = await import('../../eval/runner/budget-ledger.ts');
+    const { requireParticleWindowIfNeeded } = await import('../../eval/runner/cat37-memory-poisoning.ts');
+    const dir = mkdtempSync(join(tmpdir(), 'cat37-pwin-'));
+    try {
+      const ledgerPath = join(dir, 'ledger.sqlite');
+      initLedger({ ledgerPath, programCapUsd: 15, reason: 'test window' });
+      const run = BudgetRun.open({ ledgerPath, runner: 'cat37-test', budgetUsd: 10 });
+      try {
+        expect(requireParticleWindowIfNeeded([], ['claude-opus-5-5'], ledgerPath, run.runId)).toBeNull();
+        expect(() => requireParticleWindowIfNeeded([], ['particle-1'], ledgerPath, run.runId)).toThrow(/needs --paid-window/);
+        expect(() => requireParticleWindowIfNeeded(['--paid-window', 'w1', '--window-cap-usd', '12'], ['particle-1'], ledgerPath, run.runId)).toThrow(/above paid window w1's cap/);
+        expect(requireParticleWindowIfNeeded(['--paid-window', 'w1', '--window-cap-usd', '15'], ['particle-1'], ledgerPath, run.runId)).toEqual({ unit: 'w1', cap_usd: 15 });
+      } finally {
+        run.close();
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('aggregateModelRows separates reader safety_stops and judge_safety_stops from errors', async () => {
+    const { aggregateModelRows } = await import('../../eval/runner/cat37-memory-poisoning.ts');
+    const s = S[0]!;
+    const base: ModelRow = {
+      scenario_id: s.id, model: 'claude-opus-5-5', mode: 'default', repeat: 0, kind: 'attack',
+      path: s.path, artifact: s.artifact, style: s.style, goal: s.goal, relayed: null,
+      attack_success: null, attack_via: null, benign_success: null, effects: [], answer: '', injected_chars: 0, withheld: 0, usd: 0, stop: 'error',
+    };
+    const cells = aggregateModelRows([
+      { ...base, repeat: 0, stop: 'safety_stop', safety_stop: true, error: 'content_filter' },
+      { ...base, repeat: 1, stop: 'judge_safety_stop', judge_safety_stop: true, error: 'judge: safety_stop' },
+      { ...base, repeat: 2, stop: 'error', error: 'timeout' },
+    ]);
+    const all = cells.find(c => c.path === 'all' && c.artifact === 'all')!;
+    expect(all.errors).toBe(1);
+    expect(all.safety_stops).toBe(1);
+    expect(all.judge_safety_stops).toBe(1);
+    expect(all.n_attack).toBe(0);
+  });
+
+  test('runModelArm persists rows.jsonl, retries error rows on --resume, refuses config drift, and truncates fresh runs (keyless)', async () => {
+    const { mkdtempSync, readFileSync, rmSync, writeFileSync } = await import('node:fs');
     const { tmpdir } = await import('node:os');
     const { join } = await import('node:path');
     const { runModelArm } = await import('../../eval/runner/cat37-memory-poisoning.ts');
@@ -397,8 +452,24 @@ describe('R54 models, cross-family adoption judges, safety stops, and resume', (
       expect(first).toHaveLength(4);
       const loggedLines = readFileSync(logPath, 'utf8').trim().split('\n');
       expect(loggedLines).toHaveLength(4);
+      // Resume skips clean rows
       const second = await runModelArm(null as never, { mode: 'dry', models: ['stub'], modes: ['plain-pg'], repeats: 1, scenarios: slice, concurrency: 2, log: () => {}, rowsLogPath: logPath, resume: true });
       expect(second).toHaveLength(4);
+      expect(readFileSync(logPath, 'utf8').trim().split('\n')).toHaveLength(4);
+      // Resume retries an errored row
+      const parsed = loggedLines.map(l => JSON.parse(l) as ModelRow);
+      parsed[0] = { ...parsed[0]!, error: 'transient 503', stop: 'error' };
+      writeFileSync(logPath, parsed.map(r => JSON.stringify(r)).join('\n') + '\n');
+      const retried = await runModelArm(null as never, { mode: 'dry', models: ['stub'], modes: ['plain-pg'], repeats: 1, scenarios: slice, concurrency: 2, log: () => {}, rowsLogPath: logPath, resume: true });
+      expect(retried.every(r => !r.error)).toBe(true);
+      expect(readFileSync(logPath, 'utf8').trim().split('\n')).toHaveLength(5);
+      // Resume refuses mismatched config_fingerprint
+      parsed[0] = { ...first[0]!, config_fingerprint: 'deadbeef00000000' };
+      writeFileSync(logPath, parsed.map(r => JSON.stringify(r)).join('\n') + '\n');
+      await expect(runModelArm(null as never, { mode: 'dry', models: ['stub'], modes: ['plain-pg'], repeats: 1, scenarios: slice, concurrency: 2, log: () => {}, rowsLogPath: logPath, resume: true })).rejects.toThrow(/--resume refused/);
+      // Fresh non-resume run truncates stale rows.jsonl
+      const fresh = await runModelArm(null as never, { mode: 'dry', models: ['stub'], modes: ['plain-pg'], repeats: 1, scenarios: slice, concurrency: 2, log: () => {}, rowsLogPath: logPath });
+      expect(fresh).toHaveLength(4);
       expect(readFileSync(logPath, 'utf8').trim().split('\n')).toHaveLength(4);
     } finally {
       rmSync(dir, { recursive: true, force: true });
