@@ -377,6 +377,37 @@ fn an_open_that_keeps_the_format_number_recovers_a_store_whose_writer_crashed_be
     }
 }
 
+/// The open's look finds the record file crash-left and runs redb's recovery; then another writer opens the recovered
+/// file and crashes again before the look reads it. The look reads the file through the handle that recovered it, so the
+/// second crash does not reach it: the open opens the healthy store (its writable open recovers the file again). Before,
+/// the look closed the recovered file and opened it once more, met redb's `RepairAborted`, and refused with
+/// `store_corrupt`.
+#[test]
+fn an_open_that_keeps_the_format_number_reads_a_recovered_store_through_the_handle_that_recovered_it()
+ {
+    for concurrent_writes in [false, true] {
+        let case = format!("concurrent {concurrent_writes}");
+        let healthy = fresh_dir(&format!("recovered-healthy-{concurrent_writes}"));
+        drop(Store::open_dir(&healthy, OpenOptions::default()).unwrap());
+        let dir = crash_left_copy(&healthy, &format!("recovered-{concurrent_writes}"));
+        let again = crash_left_copy(&healthy, &format!("recovered-again-{concurrent_writes}"));
+        let (from, to) = (again.join(RECORDS_FILE), dir.join(RECORDS_FILE));
+        crate::redb_kv::AFTER_LOOK_RECOVERY.with(|hook| {
+            *hook.borrow_mut() = Some(Box::new(move || fs::rename(&from, &to).unwrap()));
+        });
+        let opened = Store::open_dir(&dir, keep_options(concurrent_writes));
+        let ran =
+            crate::redb_kv::AFTER_LOOK_RECOVERY.with(|hook| hook.borrow_mut().take().is_none());
+        assert!(ran, "{case}: the look did not run redb's recovery");
+        let store = opened.unwrap_or_else(|e| panic!("{case}: refused {}: {}", e.code, e.message));
+        assert!(!store.info().created, "{case}");
+        drop(store);
+        for d in [&healthy, &dir, &again] {
+            clean(d);
+        }
+    }
+}
+
 /// A directory in the place of `FORMAT` is `store_io` for a plain open, as before this build, and `store_corrupt` for an
 /// open that keeps the format number; neither open writes. Before, the plain open reported it as `format_unknown`.
 #[test]
@@ -387,6 +418,7 @@ fn a_format_directory_is_store_io_for_a_plain_open_and_store_corrupt_for_an_open
     fs::remove_file(dir.join(FORMAT_FILE)).unwrap();
     fs::create_dir_all(dir.join(FORMAT_FILE)).unwrap();
     let before = raw_entries(&dir.join(RECORDS_FILE));
+    let bytes_before = fs::read(dir.join(RECORDS_FILE)).unwrap();
     for (options, code) in [
         (OpenOptions::default(), crate::error::STORE_IO),
         (keep_options(false), crate::error::STORE_CORRUPT),
@@ -401,6 +433,10 @@ fn a_format_directory_is_store_io_for_a_plain_open_and_store_corrupt_for_an_open
             .unwrap_or_else(|| panic!("{case}: opened"));
         assert_eq!(error.code, code, "{case}: {}", error.message);
         assert_eq!(raw_entries(&dir.join(RECORDS_FILE)), before, "{case}");
+        assert!(
+            fs::read(dir.join(RECORDS_FILE)).unwrap() == bytes_before,
+            "{case}: the record file's bytes changed"
+        );
         assert!(dir.join(FORMAT_FILE).is_dir(), "{case}");
     }
     clean(&dir);

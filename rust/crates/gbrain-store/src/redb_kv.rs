@@ -306,7 +306,23 @@ pub(crate) struct RecordsSnapshot {
     // Declared before the database, so it ends first.
     snapshot: Option<Snapshot>,
     other_tables: Vec<String>,
-    _db: ReadOnlyDatabase,
+    _db: LookHandle,
+}
+
+/// The open database a look reads through: read-only, or the writable handle that ran redb's recovery on a file a
+/// writer left without closing it ([`look_recovered`]), kept open so no other writer reaches the file before the read.
+enum LookHandle {
+    ReadOnly(ReadOnlyDatabase),
+    Recovered(Database),
+}
+
+impl LookHandle {
+    fn begin_read(&self) -> std::result::Result<ReadTransaction, redb::TransactionError> {
+        match self {
+            LookHandle::ReadOnly(db) => db.begin_read(),
+            LookHandle::Recovered(db) => db.begin_read(),
+        }
+    }
 }
 
 impl RecordsSnapshot {
@@ -337,14 +353,6 @@ impl RecordsSnapshot {
     }
 }
 
-/// Opens the file at `path` read-only, as [`look`] does: `Err` carries the look for a file it cannot read this way.
-fn look_open(path: &Path) -> std::result::Result<ReadOnlyDatabase, RecordsLook> {
-    match Database::builder().open_read_only(path) {
-        Ok(db) => Ok(db),
-        Err(e) => Err(look_error(e)),
-    }
-}
-
 /// The look for a file that redb does not open read-only with error `e`: `Locked` when another handle holds it.
 fn look_error(e: DatabaseError) -> RecordsLook {
     match e {
@@ -356,13 +364,15 @@ fn look_error(e: DatabaseError) -> RecordsLook {
 }
 
 /// Opens a file that a writer left without closing it (redb's `RepairAborted` on a read-only open): one writable open
-/// runs redb's recovery and closes, then the file opens read-only, as [`look_open`].
-fn look_recovered(path: &Path) -> std::result::Result<ReadOnlyDatabase, RecordsLook> {
-    match Database::builder().open(path) {
-        Ok(db) => drop(db),
-        Err(e) => return Err(look_error(e)),
+/// runs redb's recovery, and the look reads through that same handle (no transaction writes), so a writer that opens the
+/// file after the recovery cannot leave it for recovery again before the read.
+fn look_recovered(path: &Path) -> std::result::Result<LookHandle, RecordsLook> {
+    let db = Database::builder().open(path).map_err(look_error)?;
+    #[cfg(test)]
+    if let Some(hook) = AFTER_LOOK_RECOVERY.with(|h| h.borrow_mut().take()) {
+        hook();
     }
-    look_open(path)
+    Ok(LookHandle::Recovered(db))
 }
 
 #[cfg(test)]
@@ -370,6 +380,10 @@ thread_local! {
     /// Runs once in [`look`] after the first read-only open failed and before the second: the seam a test uses to stop
     /// the writer that held the file, as a crash does.
     pub(crate) static BEFORE_LOOK_RETRY: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
+    /// Runs once in [`look`] after the open that runs redb's recovery and before the look reads the file: the seam a test
+    /// uses to stand for a writer that opens the recovered file and crashes again.
+    pub(crate) static AFTER_LOOK_RECOVERY: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -390,7 +404,7 @@ pub(crate) fn look(path: &Path) -> Result<RecordsLook> {
     std::fs::File::open(path)
         .map_err(|e| StoreError::io(format!("reading {}: {e}", path.display())))?;
     let opened = match Database::builder().open_read_only(path) {
-        Ok(db) => Ok(db),
+        Ok(db) => Ok(LookHandle::ReadOnly(db)),
         Err(DatabaseError::RepairAborted) => look_recovered(path),
         Err(_) => {
             #[cfg(test)]
@@ -400,7 +414,7 @@ pub(crate) fn look(path: &Path) -> Result<RecordsLook> {
             // Once more: the writer whose lock failed the first open may have stopped since, also without closing the
             // file (a crash), which leaves it for redb's recovery as above, not damaged.
             match Database::builder().open_read_only(path) {
-                Ok(db) => Ok(db),
+                Ok(db) => Ok(LookHandle::ReadOnly(db)),
                 Err(DatabaseError::RepairAborted) => look_recovered(path),
                 Err(e) => Err(look_error(e)),
             }
