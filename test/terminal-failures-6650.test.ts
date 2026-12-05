@@ -115,7 +115,7 @@ describe('classifyTerminal', () => {
       .toMatchObject({ category: 'writer_guard', defect: true });
   });
 
-  // Ember ruling B: a capability refusal repeats on every attempt, so it is its own category (needs an engine upgrade),
+  // trunk lead ruling B: a capability refusal repeats on every attempt, so it is its own category (needs an engine upgrade),
   // a config fault the user resolves, never a content refusal the caller can rewrite.
   test('engine_capability_missing is needs_engine_upgrade: config, upgrade, needs a human, warns as an unresolved class', () => {
     const verdict = classifyTerminal({ ...base, error_code: 'engine_capability_missing',

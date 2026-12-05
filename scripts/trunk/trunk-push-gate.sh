@@ -179,7 +179,7 @@ say "setup rc=0 $(( $(date +%s) - t0 ))s"
 cd "$WT"
 
 # ---- 1 cargo store tests (the workspace, which holds gbrain-store)
-# Ember ruling Nov 20 ~8:55 PM PST: build and test the whole workspace (every crate's integration tests, not --lib),
+# trunk lead ruling Nov 20 ~8:55 PM PST: build and test the whole workspace (every crate's integration tests, not --lib),
 # and run the dupfn check (one store method defined twice for one type in one crate).
 s_dupfn() { python3 /var/tmp/trunk/dupfn-check.py "$WT/rust"; }
 step dupfn 0 0 s_dupfn
@@ -248,7 +248,7 @@ SELF=${BASH_SOURCE[0]}
 SELF_DIR=$(cd "$(dirname "$SELF")" && pwd)
 CENSUS=$SELF_DIR/addon-job-census.ts
 ADDON_SERIAL_FILES_TEXT="${ADDON_SERIAL_FILES[*]}"
-# Reuse (Ember ruling of Dec 4, 9:12 PM PST): a passing pool run is kept under ADDON_JOB_PASS_DIR/<key>, and a later run whose
+# Reuse (trunk lead ruling of Dec 4, 9:12 PM PST): a passing pool run is kept under ADDON_JOB_PASS_DIR/<key>, and a later run whose
 # key matches prints that log instead of running the lanes again. The drift check always runs. The key hashes the whole tree under
 # test (every top-level entry of HEAD but the release-note files below, which no lane and no src/ file reads), this script,
 # the census script, the gap list, and the bun, rustc and host versions. It is not narrowed to test/, rust/ and src/: the lanes
@@ -310,7 +310,7 @@ s_addon_job() {
   bun "$CENSUS" lanes --root "$WT" --out "$run" || return 1
   # The lanes run ADDON_JOB_JOBS at a time (default 4; the CI pool runs as many as the runner has cpus), all under one hold
   # of the bun lock. A lane named in ADDON_JOB_SERIAL_LANES runs alone, after the others: a lane that fails only beside
-  # other lanes goes there (Ember ruling of Dec 4, 9:19 PM PST). Every lane runs; then each is checked in list order.
+  # other lanes goes there (trunk lead ruling of Dec 4, 9:19 PM PST). Every lane runs; then each is checked in list order.
   local jobs=${GATE_ADDON_JOB_JOBS:-4} wall0
   : > "$pool/par.txt"; : > "$pool/ser.txt"
   while read -r id; do

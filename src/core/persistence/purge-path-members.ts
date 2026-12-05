@@ -44,14 +44,14 @@ export const PURGE_OWNERS = {
   requestIndexes: 'lane 14',
   /** The fact purge's transaction statements and receipt counts: rust-engine/rust-5a bc4cc890fe serves them (not merged here); see fact-purge-path-members.ts. */
   factPurgeTx: 'lane 4 (rust-5a bc4cc890fe)',
-  /** The segmented rewrite statements and their chunk probes, typed and served on Rust by segmented-staging-2 (34fa27c472): Ember's ruling, Nov 21. */
+  /** The segmented rewrite statements and their chunk probes, typed and served on Rust by segmented-staging-2 (34fa27c472): the trunk lead's ruling, Nov 21. */
   segmentedRewrite: 'trunk (segment-pending-stamp f71c844551, contains 34fa27c472)',
   /** The belief-ledger half of a purge (belief/purge.ts, belief/preimages.ts): typed members the Rust store serves (rust-engine/purge-ledger-sites). */
   beliefLedger: 'lane 3 (purge-ledger-sites)',
 } as const;
 
 /**
- * When another lane's stop is due to lift: the date its serving head reaches this branch's base. Ember's rulings, Nov 21:
+ * When another lane's stop is due to lift: the date its serving head reaches this branch's base. The trunk lead's rulings, Nov 21:
  * the fact purge receipt's ledger reads are due Nov 24; the page receipt reads, the slot-end read and the four page purge
  * stops served on other branches (request index, origin twin, publication stamp, generation-ledger scrub) are due Nov 25,
  * the last landing date. The fact purge's transaction statements, served on rust-5a, are due Nov 23 (the step 6 ruling).

@@ -51,7 +51,7 @@ const HOT_CLI = new Set(['put', 'import', 'sync', 'search', 'search-exact', 'que
 const HOT_MCP = new Set(['put_page', 'get_page', 'search', 'query', 'search_exact', 'get_links', 'get_backlinks', 'add_link', 'remove_link', 'list_pages', 'find_pages', 'traverse_graph', 'sync_brain', 'resolve_slugs', 'get_tags', 'add_tag', 'remove_tag', 'get_timeline', 'delete_page', 'restore_page', 'remember', 'recall', 'entity', 'context_pack', 'delta', 'forget', 'synthesize']);
 const weight = (r: CensusRow) => ((r.surface === 'cli' ? HOT_CLI : HOT_MCP).has(r.name) ? 10 : 1);
 
-/** In-flight lanes (Ember, Nov 18). Order matters: the first match wins. */
+/** In-flight lanes (trunk lead, Nov 18). Order matters: the first match wins. */
 const OWNERS: Array<{ lane: string; test: (member: string, site: string, sql: string) => boolean }> = [
   { lane: 'lane 7 (put write path, a22a4d34)', test: (m, s) => /claimNextWrite|queuePublicationEffects|completeWrite|poolCapacity|pool capacity/.test(m) || /^src\/core\/persistence\/(consumer-heartbeat|effect-journal|journal|service|page-state)/.test(s) },
   { lane: 'interfaces a9fd5b22 (recovery scan, probeQuery, deferred writes, worktree refresh, admit-write 4-7)', test: (m, s) => /recoveryScan|recovery_scan|probeQuery|expireDeferredWrites|resumeWorktreeRefreshes/.test(m) || /recovery-scan|admit-write|deferred-write|worktree-refresh/.test(s) },

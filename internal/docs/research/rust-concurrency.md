@@ -23,7 +23,7 @@ cap how much group commit can save.
 
 Headline numbers (this machine, two runs each, 0 errors everywhere):
 
-- **Owner-protocol bench** (the same bench Ember used as the baseline: N client processes,
+- **Owner-protocol bench** (the same bench the trunk lead used as the baseline: N client processes,
   alternate `putPage`/`getPage` through the owner socket, 1000 ops each). Today: 910 / 762 / 602
   / 520 ops/s at 1 / 4 / 16 / 64 clients. Prototype: 886 / 1363 / 976 / 826 ops/s. That is 1.6-1.8x
   at 4-64 clients, with p99 down from 16 / 58 / 249 ms to 10 / 36 / 155 ms.
@@ -85,7 +85,7 @@ varied by up to 10% between runs, p99 by more. Errors were 0 everywhere except w
 says so.
 
 - **Owner tier**: the owner bench `bench-rust-owner.ts` from `rust-engine/owner-protocol` at
-  `e58b0795e8` (Ember's baseline), built twice: once as it is, once with this branch's
+  `e58b0795e8` (the trunk lead's baseline), built twice: once as it is, once with this branch's
   `rust/crates` applied on top (the owner branch changes no Rust). 1000 ops per client.
 - **Store tier**: `rust/concurrency-bench` `store-bench`, 5 s per point, against master's store
   and against the prototype.
@@ -93,9 +93,9 @@ says so.
   crate's engines. One transaction reads a page and a counter and writes about 10 KB over 11 keys
   (page, version, counter, journal, 4 chunks, 3 links).
 
-### Owner tier (the 1-writer row is Ember's baseline bench)
+### Owner tier (the 1-writer row is the trunk lead's baseline bench)
 
-Ember measured today's store at 675 / 640 / 645 ops/s at 1 / 4 / 16 clients, and 568 ops/s with
+The trunk lead measured today's store at 675 / 640 / 645 ops/s at 1 / 4 / 16 clients, and 568 ops/s with
 p99 108 ms at 16 x 1000, on another machine. On this machine the same bench gives:
 
 | Clients | Today ops/s | Today p50 / p99 ms | Prototype ops/s | Prototype p50 / p99 ms | Prototype / today |
