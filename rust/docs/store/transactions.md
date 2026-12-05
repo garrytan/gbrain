@@ -89,7 +89,9 @@ becomes visible to the brain in one commit, or not at all.
       one connection do: a read, apply or savepoint made while an apply runs waits for it, so a
       read made right after an apply sees all of it and the later of two applies of one name wins.
       The names and values are copied when the public call is made, before it waits for admission
-      (and on the owner client's rerun of the election), so a caller may reuse its arrays.
+      (and on the owner client's rerun of the election), so a caller may reuse its arrays. A copy that
+      fails (an array the caller revoked) ends the call as a rejection, not a throw. A read answers the
+      names it copied; PGLite and Postgres size their answer by the array as it is when the read returns.
       Known gaps, unchanged from before this ordering and closed by a follow-up that gives each
       transaction one call queue: on Rust, a write that awaits work of its own before it sends its
       statement (a `putPage` with a `source_path` reads the source first) is ordered by when that

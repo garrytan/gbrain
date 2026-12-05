@@ -855,8 +855,14 @@ for (const [member, impl] of Object.entries(STORE_MEMBERS)) {
     enumerable: false,
     value: function served(this: RustEngine, ...callArgs: unknown[]): Promise<unknown> {
       // A settings call keeps the names and values it was given: the caller may reuse its arrays while the call waits
-      // for admission or its turn, so they are copied here, before the first await.
-      const args = snapshotArrayArgs(member, callArgs);
+      // for admission or its turn, so they are copied here, before the first await. A copy that fails (an array the
+      // caller revoked) ends the call as a rejection, as every other failure of a served member does, not as a throw.
+      let args: unknown[];
+      try {
+        args = snapshotArrayArgs(member, callArgs);
+      } catch (error) {
+        return Promise.reject(error);
+      }
       // On a transaction-bound clone the call keeps its order with the clone's nested transactions (clone-calls.ts).
       const run = () => runServedCall(this, member, async () => {
         const store = this.openStoreIfOpen(member) ?? await this.storeFor(member, args);

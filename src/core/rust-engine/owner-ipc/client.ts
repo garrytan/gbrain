@@ -482,7 +482,8 @@ export function installOwnerClient(engine: object, connection: OwnerConnection, 
         ? (...args: unknown[]) => countPagesByThroughOwner(connection, args)
         : (...args: unknown[]) => connection.request('call', member, args);
     const value = !rejoin ? direct : async function viaOwner(...callArgs: unknown[]): Promise<unknown> {
-      // Copied here, before the election can make this call wait: the caller may reuse its arrays meanwhile.
+      // Copied here, before the election can make this call wait: the caller may reuse its arrays meanwhile. This is an
+      // async function, so a copy that fails (an array the caller revoked) ends the call as a rejection, not a throw.
       const args = snapshotArrayArgs(member, callArgs);
       if (connection.closed) {
         // Once this process is the owner the call runs in process, where nothing else checks it, so a call cancelled or

@@ -290,6 +290,73 @@ describe('settings calls on one transaction take effect in the order they were c
     }, 60_000);
   }
 
+  /**
+   * What a read answers when the caller grows its names array before the read returns. PGLite and Postgres bind the
+   * names at the call but size the answer by the array as it is when the read returns (engine-sql/transaction-settings.ts),
+   * so the added name gets a null; Rust answers the names it copied at the call. A known difference, pinned per arm.
+   */
+  const GROWN_READ: Record<Arm['name'], Array<string | null>> = { pglite: ['first', null], postgres: ['first', null], rust: ['first'] };
+
+  for (const arm of ARMS) {
+    test.skipIf(arm.skip)(`${arm.name}: a public settings call keeps its arrays when the caller grows or empties them (read length differs on pglite and postgres)`, async () => {
+      const seen = await arm.run((engine) => engine.transaction(async (tx) => {
+        const names = ['gbrain.length_probe'];
+        const values = ['first'];
+        const applied = tx.applyTransactionSettings(names, values);
+        names.length = 0;
+        values.length = 0;
+        await applied;
+        const requested = ['gbrain.length_probe'];
+        const read = tx.readTransactionSettings(requested);
+        requested.push('gbrain.length_other');
+        return { read: await read, after: await tx.readTransactionSettings(['gbrain.length_probe']) };
+      }));
+      expect(seen).toEqual({ read: GROWN_READ[arm.name], after: ['first'] });
+    }, 60_000);
+  }
+
+  /** How a settings call given a revoked array ends: `threw` when the call itself throws, else the rejection's class. */
+  async function revokedArrayOutcome(call: (names: string[]) => Promise<unknown>): Promise<string> {
+    const { proxy, revoke } = Proxy.revocable([] as string[], {});
+    revoke();
+    let pending: Promise<unknown>;
+    try {
+      pending = call(proxy);
+    } catch {
+      return 'threw';
+    }
+    return pending.then(() => 'resolved', (error: unknown) => `rejected ${(error as Error).constructor.name}`);
+  }
+
+  test.skipIf(!HAVE_ADDON)('rust: a settings call given an array the caller revoked rejects and does not throw', async () => {
+    const brain = await openRustBrain();
+    try {
+      const engine = brain.engine as unknown as BrainEngine;
+      const seen = await engine.transaction(async (tx) => ({
+        read: await revokedArrayOutcome((names) => tx.readTransactionSettings(names)),
+        apply: await revokedArrayOutcome((names) => tx.applyTransactionSettings(names, ['1'])),
+      }));
+      expect(seen).toEqual({ read: 'rejected TypeError', apply: 'rejected TypeError' });
+    } finally {
+      await brain.engine.disconnect();
+      removeBrainDir(brain.dir);
+    }
+  }, 60_000);
+
+  test('a settings call given a revoked array while the owner client reruns the election rejects and does not throw', async () => {
+    const engine: Record<string, unknown> = {};
+    const connection = {
+      hello: { t: 'hello', version: 1, pid: 0, kind: 'rust', capabilities: [], serve: false },
+      closed: true, request: async () => undefined, pending: () => 0, close: () => undefined,
+    };
+    installOwnerClient(engine, connection as never, { rejoin: async () => undefined });
+    const member = (name: string) => engine[name] as (...a: unknown[]) => Promise<unknown>;
+    expect({
+      read: await revokedArrayOutcome((names) => member('readTransactionSettings')(names)),
+      apply: await revokedArrayOutcome((names) => member('applyTransactionSettings')(names, ['1'])),
+    }).toEqual({ read: 'rejected TypeError', apply: 'rejected TypeError' });
+  });
+
   test('rust: a settings call keeps the names and values it was given when the caller reuses its arrays', async () => {
     const { brain } = fifoBrain({ poisoned: false });
     const engine = stubEngine(brain, new Map());
