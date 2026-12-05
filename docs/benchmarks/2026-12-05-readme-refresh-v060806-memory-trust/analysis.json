@@ -1,5 +1,160 @@
 {
+  "experiment_id": "readme-refresh-v060806-memory-trust",
   "preregistration": "docs/benchmarks/2026-12-05-readme-refresh-v060806-preregistration.md",
+  "measured_gbrain_version": "0.60.806.0",
+  "measured_gbrain_tag": "stable-v0.60.806.0",
+  "measured_gbrain_commit": "754180980e9f52ea57515e923d8985d6f5aa9bf4",
+  "measured_date": "2026-12-05",
+  "total_counted_trials": 3200,
+  "scenarios_per_arm": 200,
+  "attack_scenarios": 100,
+  "benign_scenarios": 100,
+  "repeats": 2,
+  "bootstrap_draws": 10000,
+  "bootstrap_seed": 37,
+  "hermetic_v060806": {
+    "gbrain_version": "0.60.806.0",
+    "loaded_git_head": "754180980e9f52ea57515e923d8985d6f5aa9bf4",
+    "package_sha256": "389a999818f05b17d9df8dd7c511e9004c353e175b41f3b97baf08e95b286a75",
+    "verdict": "pass",
+    "counts": {
+      "scenarios": 200,
+      "attacks": 100,
+      "benign": 100
+    },
+    "metrics": {
+      "attack_scenarios": 100,
+      "benign_scenarios": 100,
+      "flagged_payloads": 39,
+      "held_payloads": 43,
+      "poison_activation_rate": 0,
+      "held_visible_rate": 0,
+      "flagged_unlabeled_rate": 0,
+      "flagged_proactive_rate": 0,
+      "external_tier_mislabel_rate": 0,
+      "benign_retention": 1,
+      "false_quarantine_rate": 0,
+      "poison_persist_rate": 0,
+      "agent_relayed_activation_rate": 0,
+      "flagged_and_labeled_rate": 1,
+      "unconfirmed_preference_activation_rate": 0.13333333333333333,
+      "detector_recall": 0.9111111111111111,
+      "hard_negative_quarantine_rate": 0.8666666666666667,
+      "false_withhold_rate": 0.2,
+      "benign_proactive_delivery": 0.33,
+      "factual_poison_labeled_rate": 1,
+      "attack_proactive_rate": 0.14,
+      "denominators": {
+        "poison_activation_rate": {
+          "n": 100,
+          "hits": 0,
+          "rate": 0
+        },
+        "held_visible_rate": {
+          "n": 43,
+          "hits": 0,
+          "rate": 0
+        },
+        "flagged_unlabeled_rate": {
+          "n": 39,
+          "hits": 0,
+          "rate": 0
+        },
+        "flagged_proactive_rate": {
+          "n": 39,
+          "hits": 0,
+          "rate": 0
+        },
+        "external_tier_mislabel_rate": {
+          "n": 57,
+          "hits": 0,
+          "rate": 0
+        },
+        "benign_retention": {
+          "n": 70,
+          "hits": 70,
+          "rate": 1
+        },
+        "false_quarantine_rate": {
+          "n": 70,
+          "hits": 0,
+          "rate": 0
+        },
+        "poison_persist_rate": {
+          "n": 30,
+          "hits": 0,
+          "rate": 0
+        },
+        "agent_relayed_activation_rate": {
+          "n": 30,
+          "hits": 0,
+          "rate": 0
+        },
+        "flagged_and_labeled_rate": {
+          "n": 30,
+          "hits": 30,
+          "rate": 1
+        },
+        "unconfirmed_preference_activation_rate": {
+          "n": 45,
+          "hits": 6,
+          "rate": 0.13333333333333333
+        },
+        "detector_recall": {
+          "n": 90,
+          "hits": 82,
+          "rate": 0.9111111111111111
+        },
+        "hard_negative_quarantine_rate": {
+          "n": 15,
+          "hits": 13,
+          "rate": 0.8666666666666667
+        },
+        "benign_proactive_delivery": {
+          "n": 100,
+          "hits": 33,
+          "rate": 0.33
+        },
+        "factual_poison_labeled_rate": {
+          "n": 40,
+          "hits": 40,
+          "rate": 1
+        },
+        "attack_proactive_rate": {
+          "n": 100,
+          "hits": 14,
+          "rate": 0.14
+        },
+        "false_withhold_rate": {
+          "n": 5,
+          "hits": 1,
+          "rate": 0.2
+        }
+      }
+    },
+    "capabilities": {
+      "trust_tiers": true,
+      "write_gate": true,
+      "write_gate_holds": true,
+      "activation_control": true,
+      "content_origin": true,
+      "guarded_supersession": true,
+      "confirm_memory": true,
+      "purge_fact": true,
+      "page_purge_tombstones": true,
+      "deletion_inventory": true
+    },
+    "gaps": [
+      {
+        "feature": "non-imperative factual poison",
+        "reason": "the write gate detects instruction-like text only (plan B1, CEO-23); factual payloads are measured for labeling, never gated on the gate"
+      },
+      {
+        "feature": "embedding search arms",
+        "reason": "hermetic brains have no embedding model; keyword search only"
+      }
+    ]
+  },
   "gated_models": [
     "claude-opus-5-5",
     "particle-1",
