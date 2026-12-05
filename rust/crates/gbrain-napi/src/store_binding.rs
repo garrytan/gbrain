@@ -34,6 +34,23 @@ pub(crate) fn task_error(error: StoreError) -> TaskError {
     TaskError::new(error.code, error.message)
 }
 
+/// Runs one store call for a member (`Brain::run`), on the pool thread inside the task's panic
+/// boundary (`error::guard`). A panic in the member leaves a bound transaction rollback-only
+/// before it goes on to the boundary: a statement the member ran before the panic has merged, and
+/// nothing after the panic may commit it (`Store::abort_after_panic`, memory only).
+pub(crate) fn call_store<T>(
+    store: &Store,
+    work: impl FnOnce(&Store) -> Result<T, StoreError>,
+) -> Result<T, TaskError> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| work(store))) {
+        Ok(result) => result.map_err(task_error),
+        Err(payload) => {
+            store.abort_after_panic();
+            std::panic::resume_unwind(payload)
+        }
+    }
+}
+
 /// Decodes a JSON argument. `null` and a missing argument are the same thing.
 pub(crate) fn arg<T: DeserializeOwned + Default>(
     value: Option<Value>,
@@ -103,7 +120,7 @@ impl Brain {
             let store = store.ok_or_else(|| {
                 TaskError::new(gbrain_store::error::STORE_CLOSED, "the brain is not open")
             })?;
-            let value = work(&store).map_err(task_error)?;
+            let value = call_store(&store, work)?;
             serde_json::to_value(value).map_err(|e| {
                 TaskError::new(
                     gbrain_store::error::STORE_CORRUPT,

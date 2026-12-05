@@ -98,7 +98,8 @@ function checkSettingNames(member: string, names: readonly string[]): void {
 /**
  * `current_setting(name, true)` for each name. Inside a transaction a trust or attribution setting reads from the
  * store's write context and any other from the transaction's own map; a name never set reads null, or '' once it was set before on
- * this engine. Outside a transaction nothing is kept, so every name reads that way.
+ * this engine. Outside a transaction nothing is kept, so every name reads that way. A transaction left rollback-only
+ * refuses with the store's aborted error (`invalid_state`), as a read does.
  */
 export const readTransactionSettings = async function readTransactionSettings(this: RustEngine, brain: StoreBrain, names: readonly string[]): Promise<Array<string | null>> {
   checkSettingNames('readTransactionSettings', names);
@@ -108,6 +109,8 @@ export const readTransactionSettings = async function readTransactionSettings(th
   const unset = (name: string) => PLANNER_SETTINGS.get(name)?.unset ?? (known.has(name) ? '' : null);
   if (!scope) return names.map(unset);
   if (scope.ended) throw mapStoreError({ code: 'store_closed' }, { member: 'readTransactionSettings' });
+  // A transaction left rollback-only refuses every call, as Postgres refuses commands in an aborted transaction.
+  await storeCall({ member: 'readTransactionSettings' }, () => brain.checkTransaction());
   const trustNames = names.filter((name) => TRUST_SETTINGS.has(name));
   const trust: Array<string | null> = trustNames.length
     ? await storeCall({ member: 'readTransactionSettings' }, () => brain.readWriteTrust(trustNames)) : [];
@@ -119,7 +122,8 @@ export const readTransactionSettings = async function readTransactionSettings(th
  * `set_config(name, value, true)` for each name, for the rest of the transaction. Outside a transaction the setting
  * lasts one statement on PGLite, so nothing is kept. The store checks the trust values first (a tier that is no tier,
  * an origin that is not JSON refuse `invalid_argument`) and nothing changes when it refuses. A request that is not a
- * UUID is kept; the timeline write refuses it, as PGLite's attribution trigger does.
+ * UUID is kept; the timeline write refuses it, as PGLite's attribution trigger does. A transaction left rollback-only
+ * refuses with the store's aborted error (`invalid_state`) and keeps nothing.
  */
 export const applyTransactionSettings = async function applyTransactionSettings(this: RustEngine, brain: StoreBrain, names: readonly string[], values: readonly string[]): Promise<void> {
   checkSettingNames('applyTransactionSettings', names);
@@ -131,6 +135,7 @@ export const applyTransactionSettings = async function applyTransactionSettings(
   const scope = this._txScope;
   if (scope) {
     if (scope.ended) throw mapStoreError({ code: 'store_closed' }, { member: 'applyTransactionSettings' });
+    await storeCall({ member: 'applyTransactionSettings' }, () => brain.checkTransaction());
     const trust = names.map((name, index) => [name, values[index] ?? ''] as const).filter(([name]) => TRUST_SETTINGS.has(name));
     if (trust.length) {
       await storeCall({ member: 'applyTransactionSettings' }, () => brain.applyWriteTrust(trust.map(([n]) => n), trust.map(([, v]) => v)));

@@ -112,6 +112,17 @@ impl Store {
         })
     }
 
+    /// Writes `key` = `value` in one statement that succeeds, then panics after it, as a bug in a
+    /// member after its last statement would (a publication after an import). The binding's tests
+    /// use it to show that such a panic still leaves the transaction rollback-only.
+    #[cfg(feature = "test-probes")]
+    #[doc(hidden)]
+    pub fn probe_panic_after_statement(&self, key: &str, value: &str) -> Result<()> {
+        let key = config_key(key)?;
+        self.write(|tx| tx.put(&key, value.as_bytes()))?;
+        panic!("probe_panic_after_statement panicked on purpose")
+    }
+
     /// Sets `key` only when it has no value; returns true when it wrote. Mirrors `insertConfigIfAbsent`
     /// (`INSERT ... ON CONFLICT (key) DO NOTHING`).
     pub fn insert_config_if_absent(&self, key: &str, value: &str) -> Result<bool> {
