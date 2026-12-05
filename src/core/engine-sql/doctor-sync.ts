@@ -18,6 +18,8 @@ import type { SyncCursorOptions } from '../persistence/sync-prepare.ts';
 import type { SyncProcessingOptions } from '../persistence/sync-authority.ts';
 import type { WriteRequest } from '../persistence/model.ts';
 
+export type { EngineRawRead } from './cli-reads-ops.ts';
+
 /**
  * The members of this file. Each replaced a statement doctor ran through its deadline-bound executeRaw, so
  * src/core/statement-deadline.ts keeps that bound on them (BOUNDED_TYPED_READS).
@@ -189,3 +191,9 @@ const LIST_DURABLE_MANAGED_SYNC_FAILURE_KEYS_SQL = "SELECT fingerprint FROM op_c
 export async function listDurableManagedSyncFailureKeys(raw: EngineRawRead, keys: readonly string[]): Promise<string[]> {
   return (await raw<{ fingerprint: string }>(LIST_DURABLE_MANAGED_SYNC_FAILURE_KEYS_SQL, [[...keys]])).map(row => row.fingerprint);
 }
+
+/** The statements, for the test that pins them to the text `managed-sync-orphans.ts` and `sync-failures.ts` composed. */
+export const DOCTOR_SYNC_STATEMENTS = {
+  cursorFailureRows: LIST_MANAGED_SYNC_CURSOR_FAILURE_ROWS_SQL, orphanCursors: ORPHAN_CURSORS_SQL, orphanFailures: ORPHAN_FAILURES_SQL,
+  orphanPasses: ORPHAN_PASSES_SQL, orphanRetiredCursors: ORPHAN_RETIRED_CURSORS_SQL, orphanRetiredFailures: ORPHAN_RETIRED_FAILURES_SQL,
+} as const;

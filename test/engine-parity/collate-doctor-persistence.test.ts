@@ -239,6 +239,45 @@ describe('doctor persistence reads sort text keys by byte', () => {
     return out;
   });
 
+  parityTest('git_held_files counts the visibility and readers spelling holds of live sources at their incarnation', {
+    methods: ['readSourceMembership', 'writeOpCheckpointRecord', 'countVisibilityNoncanonicalHolds', 'countReadersNoncanonicalHolds'],
+  }, async (engine, backend) => {
+    const { GIT_HOLD_OP } = await import('../../src/core/engine-sql/persistence-journal.ts');
+    for (const id of SRC) await createSource(engine, backend, id);
+    const hold = async (fingerprint: string, source: string, code: string, incarnation?: string) =>
+      engine.writeOpCheckpointRecord(GIT_HOLD_OP, fingerprint, [{ source_id: source, incarnation: incarnation ?? (await engine.readSourceMembership(source))!.incarnation, code, path: `${fingerprint}.md` }]);
+    for (const [n, id] of SRC.entries()) {
+      await hold(`v-${n}`, id, 'visibility_noncanonical');
+      await hold(`r-${n}`, id, 'readers_noncanonical');
+    }
+    // A hold recorded under another incarnation of its source no longer counts.
+    await hold('v-stale', SRC[0], 'visibility_noncanonical', randomUUID());
+    const out = {
+      visibility: await engine.countVisibilityNoncanonicalHolds(GIT_HOLD_OP, null),
+      readers: await engine.countReadersNoncanonicalHolds(GIT_HOLD_OP, null),
+      scoped: await engine.countReadersNoncanonicalHolds(GIT_HOLD_OP, [SRC[0]]),
+    };
+    expect(out).toEqual({ visibility: 3, readers: 3, scoped: 1 });
+    return out;
+  });
+
+  parityTest('listAtomBacklogSourceIds and listReaderCandidatePages list sources and pages by byte', {
+    methods: ['putPage', 'listAtomBacklogSourceIds', 'listReaderCandidatePages'],
+  }, async (engine, backend) => {
+    for (const id of SRC) {
+      await createSource(engine, backend, id);
+      for (const slug of ['ab', 'a/z', 'a-z']) {
+        await engine.putPage(slug, { type: 'note', title: slug, compiled_truth: 'x', timeline: '', frontmatter: { 'Readable-By': ['member:x'] } }, { sourceId: id });
+      }
+    }
+    const sources = (await engine.listAtomBacklogSourceIds()).map(row => row.source_id).filter(id => (SRC as readonly string[]).includes(id));
+    const pages = (await engine.listReaderCandidatePages([...SRC])).map(row => `${row.source_id}:${row.slug}`);
+    expect(sources).toEqual(SRC_BYTES);
+    // The reader-candidate statement sorts by byte (COLLATE "C") on both keys, as PGLite and the Rust store do.
+    expect(pages).toEqual(SRC_BYTES.flatMap(id => byteOrder(['ab', 'a/z', 'a-z']).map(slug => `${id}:${slug}`)));
+    return { sources, pages };
+  });
+
   parityTest('contentBlockedSources lists the sources a failed content refusal stops by byte id', {
     methods: ['insertWriteRequest', 'completeWriteRow', 'writeOpCheckpointRecord', 'listContentBlockedReceipts'],
   }, async (engine, backend) => {
@@ -286,6 +325,32 @@ describe('doctor persistence reads sort text keys by byte', () => {
     const check = await computeExtractHealthCheck(engine);
     const out = (detailsOf(check).kinds as { kind: string }[]).map(k => k.kind);
     expect(out).toEqual(byteOrder(kinds));
+    return out;
+  });
+
+  parityTest('extract_health sums the 7-day rollup per kind, with its halt reasons, last halt age and write failures', {
+    methods: ['upsertExtractRollupDay', 'readExtractRollup7d', 'listRecordedHaltReasons7d', 'readExtractKindRollup7d'],
+  }, async engine => {
+    const { computeExtractHealthCheck } = await import('../../src/commands/doctor/checks/extraction-sync.ts');
+    // takes: a halt 3 days ago (reason timeout, twice), a clean day today with costs and evals; a day 9 days ago is outside.
+    await rollupDay(engine, 'takes', 3, { halt_count: 2, halt_reason: 'timeout', cost_usd: 0.1 });
+    await rollupDay(engine, 'takes', 3, { halt_count: 1, cost_usd: 0.2 });
+    await rollupDay(engine, 'takes', 0, { round_completed_count: 3, eval_pass_count: 4, eval_fail_count: 1, cost_usd: 0.3, expected_limit_count: 2 });
+    await rollupDay(engine, 'takes', 9, { halt_count: 50, halt_reason: 'old', cost_usd: 5 });
+    await rollupDay(engine, 'atoms', 1, { round_completed_count: 1, rollup_write_failures: 1 });
+    const check = await computeExtractHealthCheck(engine);
+    const kinds: Array<Record<string, unknown>> = (detailsOf(check).kinds as Array<Record<string, unknown>>).map(({ last_updated_at, ...k }) =>
+      ({ ...k, updated: typeof last_updated_at === 'string' && !Number.isNaN(Date.parse(last_updated_at)) }));
+    const takes = await engine.readExtractKindRollup7d('takes');
+    const none = await engine.readExtractKindRollup7d('absent');
+    const one = takes && { ...takes, last_updated_at: takes.last_updated_at !== null };
+    const out = { status: check.status, message: check.message, kinds, failures: detailsOf(check).rollup_write_failures_7d, one, none };
+    expect(out.kinds.map(k => [k.kind, k.halt_count, k.round_completed_count, k.expected_limit_count, k.last_halt_age_days, k.halt_reasons])).toEqual([
+      ['atoms', 0, 1, 0, null, {}],
+      ['takes', 3, 3, 2, 3, { timeout: 2, unknown: 1 }],
+    ]);
+    expect(out.one).toEqual({ cost_7d_usd: 0.6, eval_pass_count: '4', eval_fail_count: '1', halt_count: '3', round_completed_count: '3', last_updated_at: true });
+    expect(out.none).toEqual({ cost_7d_usd: null, eval_pass_count: null, eval_fail_count: null, halt_count: null, round_completed_count: null, last_updated_at: null });
     return out;
   });
 

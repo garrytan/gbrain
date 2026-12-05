@@ -51,6 +51,7 @@ import * as cliEntities from './cli-entities.ts';
 import * as adminReads from './admin-reads.ts';
 import * as reflexReads from './reflex-reads.ts';
 import * as briefReads from './brief-reads.ts';
+import * as factsDoctor from './facts-doctor.ts';
 import * as visibilityScans from './visibility-scans.ts';
 import * as schemaDetect from './schema-detect.ts';
 import * as accessReadLog from './access-read-log.ts';
@@ -102,6 +103,19 @@ import * as engineMigration from './engine-migration.ts';
 import { initSchema } from './init-schema.ts';
 import * as accessGrants from './access-grants.ts';
 import * as accessMembers from './access-members.ts';
+import * as doctorDerived from './doctor-derived.ts';
+import * as doctorPersistence from './doctor-persistence.ts';
+import * as doctorPages from './doctor-pages.ts';
+import * as doctorTallies from './doctor-tallies.ts';
+import * as doctorSearch from './doctor-search.ts';
+import * as doctorAcc from './doctor-acc.ts';
+import * as doctorJoin from './doctor-join.ts';
+import * as doctorCheckpoints from './doctor-checkpoints.ts';
+import * as doctorTerminal from './doctor-terminal.ts';
+import * as doctorBrain from './doctor-brain.ts';
+import * as doctorSync from './doctor-sync.ts';
+import * as doctorFactsTrust from './doctor-facts-trust.ts';
+import * as doctorSources from './doctor-sources.ts';
 import * as sweepReads from './sweep-reads.ts';
 import * as cliReadsExport from './cli-reads-export.ts';
 import * as cycleReads from './cycle-reads.ts';
@@ -151,7 +165,9 @@ export const STORE_MEMBERS = {
   ...cliReadsImport, ...cliReadsOps, ...cliReadsSearchPages, ...sweepReads,
   // The reads gbrain export makes (rust/docs/store/cli-reads-export.md).
   ...cliReadsExport,
-  ...cliEntities, ...adminReads, ...reflexReads, ...briefReads, ...factsProvenance,
+  ...cliEntities, ...adminReads, ...reflexReads, ...briefReads,
+  // Group 5 facts statements (docs/research/rust-cli-contract-map.md).
+  ...factsDoctor, ...factsProvenance,
   // The `gbrain schema detect` page-shape reads (rust/docs/store/schema_detect.md).
   ...schemaDetect,
   // The access read log (rust/docs/store/telemetry.md, "Access read log").
@@ -226,6 +242,30 @@ export const STORE_MEMBERS = {
   ...sessionState,
   // The access member and group writes and the active-member read (rust/docs/store/access-members.md).
   ...accessMembers,
+  // The statements doctor checks ran through executeRaw (rust/docs/store/cli-reads-doctor.md).
+  // The second doctor set: served, answered empty where the store keeps no writer, or left out to refuse (rust/docs/store/cli-reads-doctor-derived.md).
+  ...doctorDerived,
+  // The persistence checks' request journal and counter reads (rust/docs/store/cli-reads-doctor-per.md).
+  ...doctorPersistence,
+  ...doctorPages,
+  ...doctorTallies,
+  // Search and knowledge doctor reads (rust/docs/store/cli-reads-doctor-search.md).
+  ...doctorSearch,
+  ...doctorAcc,
+  // Doctor reads of the checks from the main join (rust/docs/store/cli-reads-doctor-join.md).
+  ...doctorJoin,
+  // The op_checkpoints and ingest_log statements doctor ran through executeRaw (rust/docs/store/cli-reads-doctor-checkpoints.md).
+  ...doctorCheckpoints,
+  // Doctor terminal reads: the grouped terminal write failure aggregate, its drill-down batch and the open-pass blocker statements doctor ran through executeRaw (rust/docs/store/cli-reads-doctor-terminal.md).
+  ...doctorTerminal,
+  // Doctor brain reads: the page, tag, fact, source and checkpoint statements the storage, archive, backup, git-hold and connector checks ran through executeRaw (rust/docs/store/cli-reads-doctor-brain.md).
+  ...doctorBrain,
+  // Doctor sync reads: the managed-sync cursor, failure and orphan statements doctor ran through executeRaw (rust/docs/store/cli-reads-doctor-sync.md).
+  ...doctorSync,
+  // The doctor reads over sources (rust/docs/store/cli-reads-doctor-src.md).
+  ...doctorSources,
+  // The doctor facts, fence and trust reads (rust/docs/store/cli-reads-doctor-facts-trust.md).
+  ...doctorFactsTrust,
   // Group A: the decide store (rust/docs/store/decide-store.md).
   ...decideStore,
   // The source-side reads of `gbrain migrate --to <engine>` (rust/docs/store/engine-migration.md).

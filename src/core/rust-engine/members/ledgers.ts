@@ -95,6 +95,7 @@ export const LEDGER_MEMBERS = {
   listForeignHostBindings: 'persistence_journal',
   hasOAuthBoundSourceColumn: 'access_control',
   listDanglingOAuthClients: 'access_control',
+  insertImpactLogRow: 'raw_sql',
   countMcpResolvedTakes: 'takes',
   listTopResolvedTakesForHolder: 'takes',
   listAbandonedTakes: 'takes',

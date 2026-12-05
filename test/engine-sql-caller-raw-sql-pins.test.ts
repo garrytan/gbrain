@@ -216,6 +216,20 @@ const PINS: Pin[] = [
     texts: () => [`SELECT p.id, p.source_id, p.slug, p.type, p.frontmatter FROM pages p
       WHERE (p.id = ANY($1::int[]) OR (p.source_id, p.slug) IN (SELECT u.s, u.g FROM unnest($2::text[], $3::text[]) AS u(s, g))) AND ${privatePagesFilterForCaller('p')}`],
   },
+  // The refusal-swallow sites (lane 8's triage) whose statements moved verbatim into typed members, at b7b18e5ab3.
+  {
+    from: 'src/commands/extract-explain.ts:169 the kind rollup (at b7b18e5ab3)',
+    case: { method: 'readExtractKindRollup7d', variant: 'default', run: e => e.readExtractKindRollup7d('meeting') },
+    texts: [`SELECT
+         SUM(cost_usd) AS cost_7d_usd,
+         SUM(eval_pass_count)::text AS eval_pass_count,
+         SUM(eval_fail_count)::text AS eval_fail_count,
+         SUM(halt_count)::text AS halt_count,
+         SUM(round_completed_count)::text AS round_completed_count,
+         MAX(updated_at) AS last_updated_at
+       FROM extract_rollup_7d
+       WHERE day >= CURRENT_DATE - 7 AND kind = $1`],
+  },
   {
     from: 'src/core/mentions/siblings.ts:110 siblingCanonical (at b7b18e5ab3)',
     case: { method: 'readSiblingGroupRows', variant: 'default', run: e => e.readSiblingGroupRows('default', ['companies/a', 'companies/b']) },
@@ -2912,6 +2926,17 @@ const PINS: Pin[] = [
     WHERE source_id = $1 ORDER BY visibility COLLATE "C", subject COLLATE "C", fact_hash COLLATE "C"`,
     `SELECT subject, claim_hash, request_id::text AS request_id FROM take_purges
     WHERE source_id = $1 ORDER BY subject COLLATE "C", claim_hash COLLATE "C"`],
+  },
+  {
+    from: 'src/core/sync-pending.ts:168 readEmbedBacklog (the per-source embed backlog; at a597e7a6c6)',
+    case: { method: 'readEmbedBacklogRows', variant: 'default', run: e => e.readEmbedBacklogRows('embedding', ['default']) },
+    // The caller's interpolations (the quoted column and chunkGenerationFilter) are rebuilt from their builders, so a drift in either fails.
+    texts: () => [`SELECT p.source_id, count(*)::int AS pending, count(*) FILTER (WHERE cc.embedding_pending_since IS NULL)::int AS unaged,
+            min(cc.embedding_pending_since) AS oldest
+       FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
+      WHERE cc.${quoteIdentifier('embedding')} IS NULL AND p.deleted_at IS NULL AND p.source_id = ANY($1::text[]) AND ${chunkGenerationFilter('p', 'cc')}
+        AND NOT jsonb_exists(COALESCE(p.frontmatter, '{}'::jsonb), 'embed_skip')
+      GROUP BY p.source_id`],
   },
   {
     from: 'src/core/persistence/concept-rebuild.ts:140 statedKinds (STATED_SQL; at 7c85d5696f)',
