@@ -3,7 +3,8 @@
  * EMBER-mu2-srcconfig-A:0335-PST). A member key may send any read on the remote read list as a raw frame, so these
  * reads, which take no page policy, are cut to what the member may see:
  *  - readSourceRow and getSourceStrictness answer a source outside the caller's grant as missing (null, false);
- *  - listSourceLocalPaths lists only the local paths of granted sources;
+ *  - listSourceLocalPaths lists only the local paths of granted sources, each once (a checkout another source shares
+ *    is not counted twice);
  *  - hasGuestSource answers for the sources whose pages the caller reads (its grant, plus the default core block:
  *    remote-arg-scope.ts coreGrant). Every guest note lives in a guest source and a member's reads are cut to those
  *    sources, so a member whose sources hold no guest source reads no guest note to stamp;
@@ -52,7 +53,7 @@ const REGISTRY_GUARDS: Readonly<Record<string, Guard>> = {
       const row = await engine.readSourceRow(id);
       if (row?.local_path) granted.add(row.local_path);
     }
-    return ((await plain(...args)) as string[]).filter(path => granted.has(path));
+    return [...new Set(((await plain(...args)) as string[]).filter(path => granted.has(path)))];
   },
   hasGuestSource: async engine => (await engine.listGuestSourceIds([...coreGrant()])).length > 0,
   getConfig: async (_e, grant, plain, [key, ...rest]) => {

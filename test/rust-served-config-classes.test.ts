@@ -106,7 +106,7 @@ describe('the source-registry and config guard', () => {
       rowOut: await settle(guard('readSourceRow', { id: 'team-secret' })('team-secret')),
       rowIn: await settle(guard('readSourceRow', { id: 'team-open' })('team-open')),
       strictOut: await settle(guard('getSourceStrictness', true)('team-secret')),
-      paths: await settle(guard('listSourceLocalPaths', ['/srv/team-secret', '/srv/team-open', '/srv/default'])()),
+      paths: await settle(guard('listSourceLocalPaths', ['/srv/team-secret', '/srv/team-open', '/srv/default', '/srv/team-open'])()),
       guest: await settle(guard('hasGuestSource', true)()),
       ownerKey: await settle(guard('getConfig', 'secret')('rust_server.owner_token_ids')),
       approval: await settle(guard('getConfig', 'secret')('policy.approved.owner')),
