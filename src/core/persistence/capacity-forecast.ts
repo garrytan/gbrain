@@ -130,7 +130,7 @@ export async function readCapacityThresholds(engine: SqlEngine): Promise<{ warnD
 }
 
 export async function readCapacityForecast(engine: Pick<BrainEngine, 'readJournalLimitRows' | 'readCapacityForecastInputs' | 'getConfigValues'> & { kind?: string },
-  opts: { limits?: JournalLimits | Promise<JournalLimits>; light?: boolean; config?: Promise<CapacityConfig>; onRates?: (info: { firstId: string | null; means: Parameters<typeof recordForecastRates>[3] }) => void } = {}): Promise<CapacityForecast> {
+  opts: { limits?: JournalLimits; light?: boolean; config?: Promise<CapacityConfig> } = {}): Promise<CapacityForecast> {
   // Every read is independent of the others, so they are issued together in one round trip (GBRA-133, #8810).
   // engine-sql/persistence-housekeeping.ts holds the statements.
   // The typed read is called inside an async function: a member that throws on the call (the deadline wrapper refusing a
@@ -193,9 +193,7 @@ export async function readCapacityForecast(engine: Pick<BrainEngine, 'readJourna
         basis, recommended_limit: recommendedLimit(resource, used, limit, { perDay: mean, netPerDay: netMean }, retention), status });
     }
   }
-  const firstId = historyRow?.first_id ?? null;
-  recordForecastRates(engine, firstId, retention, means);
-  opts.onRates?.({ firstId, means });
+  recordForecastRates(engine, historyRow?.first_id ?? null, retention, means);
   return { rows, thresholds: { warn_days: warnDays, fail_days: failDays, warn_pct: CAPACITY_WARN_PCT, fail_pct: CAPACITY_FAIL_PCT },
     retention_days: retention, table_bytes: Number.isFinite(tableBytes) ? tableBytes : null, window_days: Number(windowDays.toFixed(2)) };
 }

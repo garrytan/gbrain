@@ -107,8 +107,8 @@ const forecastRates = new WeakMap<object, { at: number; brain: string | null; re
  * GST-2107: `readCapacityForecast` records each scope's 7-day mean rates here, per engine, for `oneYearCapacity`; `brain`
  * (the brain's first request) keeps a reused engine on a different brain from reading them.
  */
-export function recordForecastRates(engine:object,brain:string|null,retention:number,rates:Array<{scope:string;resource:CapacityResource;perDay:number;netPerDay:number}>,recordedAt:number=Date.now()):void {
-  forecastRates.set(engineKey(engine),{at:recordedAt,brain,retention,rates:new Map(rates.map(r=>[`${r.scope}|${r.resource}`,{perDay:r.perDay,netPerDay:r.netPerDay}]))});
+export function recordForecastRates(engine:object,brain:string|null,retention:number,rates:Array<{scope:string;resource:CapacityResource;perDay:number;netPerDay:number}>):void {
+  forecastRates.set(engineKey(engine),{at:Date.now(),brain,retention,rates:new Map(rates.map(r=>[`${r.scope}|${r.resource}`,{perDay:r.perDay,netPerDay:r.netPerDay}]))});
 }
 
 /**

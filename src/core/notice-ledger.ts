@@ -23,9 +23,8 @@
  *   transport-resolved session id. One-shot CLI calls share the window through
  *   `admitAcrossCliCalls` (GBRAIN_HOME/notices/coverage.json).
  */
-import { randomUUID } from 'node:crypto';
-import { mkdirSync, promises as fsPromises, readFileSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
 import { gbrainPath } from './config.ts';
 import type { Notice, Transport } from './agent-output.ts';
 
@@ -166,69 +165,6 @@ const CLI_COVERAGE_MARKS_MAX = 200;
 
 export function coverageNoticePath(): string {
   return gbrainPath('notices', 'coverage.json');
-}
-
-export const MAX_NOTICE_CACHE_BYTES = 64 * 1024;
-
-/** Read a bounded, best-effort JSON cache file asynchronously under `GBRAIN_HOME/notices/<subdir>/<filename>`. */
-export async function readNoticeCacheFileAsync(subdir: string, filename: string, maxBytes: number = MAX_NOTICE_CACHE_BYTES): Promise<unknown> {
-  try {
-    const path = gbrainPath('notices', subdir, filename);
-    const info = await fsPromises.stat(path);
-    if (!info.isFile() || info.size > maxBytes) return null;
-    return JSON.parse(await fsPromises.readFile(path, 'utf8'));
-  } catch { // silent-read-ok: local notice cache file fails open when missing, oversized, or corrupt
-    return null;
-  }
-}
-
-/**
- * Atomically write a bounded JSON cache file asynchronously under `GBRAIN_HOME/notices/<subdir>/<filename>`
- * (mode 0o600), cleaning up its temporary file on any write/rename failure and optionally pruning old entries.
- */
-export async function writeNoticeCacheFileAsync(
-  subdir: string,
-  filename: string,
-  payload: unknown,
-  opts: { maxBytes?: number; maxFiles?: number } = {},
-): Promise<boolean> {
-  const maxBytes = opts.maxBytes ?? MAX_NOTICE_CACHE_BYTES;
-  const serialized = `${JSON.stringify(payload)}\n`;
-  if (Buffer.byteLength(serialized, 'utf8') > maxBytes) return false;
-  const dir = gbrainPath('notices', subdir);
-  const path = join(dir, filename);
-  const tmp = `${path}.tmp-${process.pid}-${randomUUID()}`;
-  try {
-    await fsPromises.mkdir(dir, { recursive: true });
-    await fsPromises.writeFile(tmp, serialized, { mode: 0o600 });
-    await fsPromises.rename(tmp, path);
-  } catch { // silent-read-ok: read-only home or failed rename fails open after cleaning up partial temp file
-    await fsPromises.unlink(tmp).catch(() => {});
-    return false;
-  }
-  if (opts.maxFiles && opts.maxFiles > 0) {
-    try {
-      const names = (await fsPromises.readdir(dir)).filter(n => n.endsWith('.json') && !n.includes('.tmp-'));
-      if (names.length > opts.maxFiles) {
-        const dated = await Promise.all(names.map(async name => {
-          const full = join(dir, name);
-          const info = await fsPromises.stat(full).catch(() => null);
-          return info ? { full, mtimeMs: info.mtimeMs } : null;
-        }));
-        const stale = dated.filter((x): x is { full: string; mtimeMs: number } => x !== null)
-          .sort((a, b) => b.mtimeMs - a.mtimeMs)
-          .slice(opts.maxFiles);
-        await Promise.all(stale.map(item => fsPromises.unlink(item.full).catch(() => {})));
-      }
-    } catch { // silent-read-ok: best-effort cache directory pruning never fails a write
-    }
-  }
-  return true;
-}
-
-/** Remove one cached JSON file under `GBRAIN_HOME/notices/<subdir>/<filename>` best-effort. */
-export async function deleteNoticeCacheFileAsync(subdir: string, filename: string): Promise<void> {
-  await fsPromises.unlink(gbrainPath('notices', subdir, filename)).catch(() => {});
 }
 
 /**

@@ -16,7 +16,6 @@ import { getCode } from '../retry-matcher.ts';
 import type { WriteRequest } from './model.ts';
 import { HOUSEKEEPING_FLOOR_DAYS, readCompactableReceiptBytes, readReceiptTargetBytes, RECEIPT_RETENTION_KEY } from './limits.ts';
 import { sweepCompactedReservations } from './receipt-true-up.ts';
-import { invalidateCapacitySnapshotCache } from './capacity-snapshot.ts';
 
 export const LAST_COMPACTION_KEY = 'persistence.maintenance.last_compaction';
 export const COMPACTION_STALE_HOURS_KEY = 'persistence.maintenance.compaction_stale_hours';
@@ -96,7 +95,6 @@ export async function housekeepReceipts(engine: BrainEngine): Promise<ReceiptCom
     if ('skipped' in done) result.skipped_by_reason[done.skipped] = (result.skipped_by_reason[done.skipped] ?? 0) + 1;
     else { result.compacted++; result.freed_bytes += done.freed_bytes; }
   }
-  if (result.compacted > 0) invalidateCapacitySnapshotCache(engine);
   return result;
 }
 
