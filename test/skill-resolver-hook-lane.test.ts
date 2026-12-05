@@ -36,6 +36,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable } from 'node:stream';
 import { runCli } from './helpers/cli-spawn.ts';
+import { withEnv } from './helpers/with-env.ts';
 import { CLAUDE_PLUGINS_CATALOG, HERMES_HOOK_FIELDS, LANE_DEADLINE_MS, LANE_WORKER_START_MS, projectCatalogPrefix, runSkillResolverLane, skillResolverOwner, WORKER_SRC_PATH } from '../src/core/skills/resolver/hook-lane.ts';
 import { cpuMsAsync } from './helpers/cpu-time.ts';
 import { LARGE_CATALOG_DEADLINE_MS, LARGE_CATALOG_SKILLS, WARM_DEADLINE_MS, warmDeadlineMs } from '../src/core/skills/resolver/limits.ts';
@@ -959,17 +960,10 @@ describe('skill-resolver lane: hermes', () => {
     const trust = codexSetupTrustEntry(hooksFile, 'UserPromptSubmit', 1, gbrainGroup);
     writeFileSync(configFile, `[features]\ncodex_hooks = true\n\n[hooks.state."${trust.key}"]\ntrusted_hash = "${trust.trusted_hash}"\n`);
 
-    const prevCodex = process.env.CODEX_HOME;
-    const prevGbrain = process.env.GBRAIN_HOME;
-    process.env.CODEX_HOME = codexHome;
-    process.env.GBRAIN_HOME = gbrainHome;
-    try {
+    await withEnv({ CODEX_HOME: codexHome, GBRAIN_HOME: gbrainHome }, async () => {
       const owner = await skillResolverOwner('codex', 'user-prompt', root);
       expect(owner).toBe(join(gbrainHome, '.gbrain'));
-    } finally {
-      if (prevCodex === undefined) delete process.env.CODEX_HOME; else process.env.CODEX_HOME = prevCodex;
-      if (prevGbrain === undefined) delete process.env.GBRAIN_HOME; else process.env.GBRAIN_HOME = prevGbrain;
-    }
+    });
   });
 
   test('skills.resolver.lane_payload_chars caps the Hermes JSON too', async () => {

@@ -232,11 +232,9 @@ parentPort.on('message', async (m) => {
   }
   if (m.type === 'activated') {
     const ack = () => { try { parentPort.postMessage({ type: 'committed', id: m.id }); } catch { /* closing */ } };
-    if (loaded.lib && typeof loaded.lib.noteActivated === 'function' && Array.isArray(m.names) && m.names.length > 0) {
-      Promise.resolve().then(async () => {
-        for (const n of m.names) if (typeof n === 'string' && n) await loaded.lib.noteActivated(home, n, 'openclaw');
-      }).catch(() => {}).finally(ack);
-    } else ack();
+    if (loaded.lib && typeof loaded.lib.noteActivated === 'function' && Array.isArray(m.names) && m.names.length > 0)
+      Promise.resolve().then(async () => { for (const n of m.names) if (typeof n === 'string' && n) await loaded.lib.noteActivated(home, n, 'openclaw'); }).catch(() => {}).finally(ack);
+    else ack();
     return;
   }
   if (m.type === 'rebuild') { if (loaded.lib) rebuild(loaded.lib, m.catalog, m.dirs, m.cause || 'unknown'); return; }
@@ -1284,15 +1282,11 @@ function onToolCall(event, ctx) {
       suggested: !!(r && r.names.has(skill)), pinned: Array.isArray(a.pinned_ids) && a.pinned_ids.includes(skill), ...(Array.isArray(a.brief_ids) && a.brief_ids.includes(skill) ? { brief: true } : {}), arm: r ? r.arm : armFor(a, sessionKey) });
     const tracked = recentClass.get(agentId + '\0' + sessionKey);
     const fallbackCls = r ? r.cls : sessionClassOf(event, ctx, a, sessionKey).cls;
-    const known = path !== null || !!(a.skill_files && Object.prototype.hasOwnProperty.call(a.skill_files, skill));
     const humanSession = tracked ? tracked.human : (fallbackCls !== 'unknown' && tierOf(fallbackCls) !== 'silent');
+    const known = path !== null || !!(a.skill_files && Object.prototype.hasOwnProperty.call(a.skill_files, skill));
     if (known && humanSession && !(event && event.error) && workerSlot && !workerSlot.terminated && !workerSlot.retiring) {
       const names = [...new Set([skill, ...(skill.includes(':') ? [skill.slice(skill.lastIndexOf(':') + 1)] : []), ...(path ? [basename(dirname(path))] : [])].filter(Boolean))];
-      if (names.length) {
-        const aid = ++seq;
-        workerSlot.pendingCommits.add(aid);
-        try { workerSlot.w.postMessage({ type: 'activated', id: aid, names }); } catch { workerSlot.pendingCommits.delete(aid); }
-      }
+      if (names.length) { const aid = ++seq; workerSlot.pendingCommits.add(aid); try { workerSlot.w.postMessage({ type: 'activated', id: aid, names }); } catch { workerSlot.pendingCommits.delete(aid); } }
     }
   } catch { /* observing never fails a turn */ }
 }
