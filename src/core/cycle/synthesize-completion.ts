@@ -180,6 +180,89 @@ export function resynthesisHoldUntil(recent: Array<{ key: string; at: number }>,
   return latest > 0 ? new Date(latest + hours * 3_600_000).toISOString() : null;
 }
 
+const SYNTH_V2_CHUNK_SUFFIX_RE = /^:c(\d+)of(\d+)$/;
+
+function synthV2Prefix(identity: string, filePath: string, hash16: string): string {
+  return `dream:synth-v2:${encodeURIComponent(identity)}:filename:${encodeURIComponent(basename(filePath))}:${hash16}`;
+}
+
+function parseSynthV2ChunkSuffix(suffix: string): { i: number; n: number } | null {
+  const m = SYNTH_V2_CHUNK_SUFFIX_RE.exec(suffix);
+  if (!m) return null;
+  const i = Number(m[1]);
+  const n = Number(m[2]);
+  if (n < 1 || i < 0 || i >= n) return null;
+  return { i, n };
+}
+
+function synthV2ChildBaseKey(key: string): string | null {
+  const parts = key.split(':');
+  if (parts.length === 6) return key;
+  if (parts.length !== 7) return null;
+  return parseSynthV2ChunkSuffix(`:${parts[6]}`) ? parts.slice(0, 6).join(':') : null;
+}
+
+export interface CompletedSynthChildRow {
+  id: number;
+  idempotency_key: string;
+}
+
+/**
+ * #11044: batch-load completed `minion_jobs` children for every already-
+ * synthesized transcript in a managed Dream synthesize run using one exact-key
+ * `idempotency_key = ANY($1::text[])` lookup (served by
+ * `uniq_minion_jobs_idempotency`), instead of an unindexable per-transcript
+ * `OR left(idempotency_key, ...)` sequential scan. Only exact unchunked keys
+ * and strict `:c<i>of<n>` chunk keys (`0 <= i < n`) are queried.
+ */
+export async function loadCompletedSynthChildren(
+  engine: Pick<BrainEngine, 'executeRaw'>,
+  successfulKeys: string[],
+  transcripts: ReadonlyArray<Pick<DiscoveredTranscript, 'filePath' | 'contentHash'>>,
+  identity: string,
+): Promise<Map<string, CompletedSynthChildRow[]>> {
+  const keysByBase = new Map<string, string[]>();
+  for (const key of successfulKeys) {
+    const baseKey = synthV2ChildBaseKey(key);
+    if (baseKey === null) continue;
+    let bucket = keysByBase.get(baseKey);
+    if (!bucket) keysByBase.set(baseKey, bucket = []);
+    bucket.push(key);
+  }
+  const pathsByPrefix = new Map<string, string[]>();
+  const pathsByKey = new Map<string, string[]>();
+  for (const t of transcripts) {
+    const hash16 = t.contentHash.slice(0, 16);
+    const prefix = synthV2Prefix(identity, t.filePath, hash16);
+    const bucket = keysByBase.get(prefix);
+    if (!bucket || !findSynthV2Completion(bucket, t.filePath, hash16, identity)) continue;
+    let paths = pathsByPrefix.get(prefix);
+    if (!paths) {
+      paths = [t.filePath];
+      pathsByPrefix.set(prefix, paths);
+      for (const key of bucket) pathsByKey.set(key, paths);
+    } else if (!paths.includes(t.filePath)) {
+      paths.push(t.filePath);
+    }
+  }
+  if (pathsByKey.size === 0) return new Map();
+  const rows = await engine.executeRaw<CompletedSynthChildRow>(
+    "SELECT id, idempotency_key FROM minion_jobs WHERE status = 'completed' AND idempotency_key = ANY($1::text[]) ORDER BY id",
+    [[...pathsByKey.keys()]],
+  );
+  const byPath = new Map<string, CompletedSynthChildRow[]>();
+  for (const paths of pathsByPrefix.values()) {
+    for (const path of paths) if (!byPath.has(path)) byPath.set(path, []);
+  }
+  for (const row of rows) {
+    const paths = pathsByKey.get(row.idempotency_key);
+    if (!paths) continue;
+    const child: CompletedSynthChildRow = { id: Number(row.id), idempotency_key: row.idempotency_key };
+    for (const path of paths) byPath.get(path)!.push(child);
+  }
+  return byPath;
+}
+
 /**
  * Mirror of findLegacyCompletion for the synth-v2 key family (grammar as
  * produced by the submit loop / parsed by `parseSynthV2Key`): `'single'` when
@@ -192,21 +275,16 @@ export function findSynthV2Completion(
   hash16: string,
   sourceId: string,
 ): 'single' | 'chunked' | null {
-  const prefix =
-    `dream:synth-v2:${encodeURIComponent(sourceId)}` +
-    `:filename:${encodeURIComponent(basename(filePath))}:${hash16}`;
+  const prefix = synthV2Prefix(sourceId, filePath, hash16);
   const chunkSets = new Map<number, Set<number>>();
   for (const key of successfulKeys) {
     if (key === prefix) return 'single';
-    if (!key.startsWith(prefix + ':c')) continue;
-    const chunk = /:c(\d+)of(\d+)$/.exec(key);
+    if (!key.startsWith(prefix)) continue;
+    const chunk = parseSynthV2ChunkSuffix(key.slice(prefix.length));
     if (!chunk) continue;
-    const i = Number(chunk[1]);
-    const n = Number(chunk[2]);
-    if (n < 1 || i < 0 || i >= n) continue;
-    let seen = chunkSets.get(n);
-    if (!seen) chunkSets.set(n, seen = new Set());
-    seen.add(i);
+    let seen = chunkSets.get(chunk.n);
+    if (!seen) chunkSets.set(chunk.n, seen = new Set());
+    seen.add(chunk.i);
   }
   for (const [n, seen] of chunkSets) {
     if (seen.size === n) return 'chunked';
