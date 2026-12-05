@@ -151,7 +151,7 @@ getPage	pages	yes	335	yes	yes	yes	serves
 readPageSnapshot	pages	yes	155	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	12	no	yes	yes	serves
 lockPageKeys	pages	yes	17	no	yes	yes	serves
-putPage	pages	yes	1576	yes	yes	yes	serves
+putPage	pages	yes	1578	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	60	yes	yes	yes	serves
@@ -687,9 +687,9 @@ readFactTrustTier	facts	yes	2	no	yes	yes	serves
 listFenceFactRowNums	facts	yes	2	no	yes	yes	serves
 readLiveFactRowTier	facts	yes	1	no	yes	yes	serves
 insertFact	facts	yes	208	yes	yes	yes	serves
-insertFacts	facts	yes	355	no	yes	yes	serves
+insertFacts	facts	yes	357	no	yes	yes	serves
 deleteFactsForPage	facts	yes	8	no	yes	yes	serves
-expireFact	facts	yes	103	no	yes	yes	serves
+expireFact	facts	yes	104	no	yes	yes	serves
 listFactsByEntity	facts	yes	74	yes	yes	yes	serves
 listFactsSince	facts	yes	61	yes	yes	yes	serves
 listFactsKeyset	facts	yes	12	no	yes	yes	serves
@@ -1865,7 +1865,7 @@ listNearestFacts	facts_recall	yes	5	no	yes	yes	serves
 listFactSourcePages	facts_recall	yes	1	no	yes	yes	serves
 listTypedClaimFactsAtPages	facts_recall	yes	1	no	yes	yes	serves
 listFactHoldingRefs	facts_recall	yes	2	no	yes	yes	serves
-listSlotRows	facts_recall	yes	10	no	yes	yes	serves
+listSlotRows	facts_recall	yes	11	no	yes	yes	serves
 listPoolUnbackedKeys	facts_recall	yes	6	no	yes	yes	serves
 listCallOffCueFacts	facts_recall	yes	5	no	yes	yes	serves
 listPoolEntityPairs	facts_recall	yes	6	no	yes	yes	serves
@@ -1882,7 +1882,7 @@ readPrincipalCounters	facts_conversation	yes	2	no	yes	yes	serves
 countConversationPagesToExtract	facts_conversation	yes	1	no	yes	yes	serves
 listMergedEntityAliases	facts_conversation	yes	1	no	yes	yes	serves
 moveConversationSourceWindows	facts_conversation	yes	1	no	yes	yes	serves
-stampConversationSourceWindows	facts_conversation	yes	2	no	yes	yes	serves
+stampConversationSourceWindows	facts_conversation	yes	3	no	yes	yes	serves
 countActiveConversationFacts	facts_conversation	yes	2	no	yes	yes	serves
 readConversationSlotValueHash	facts_conversation	yes	1	no	yes	yes	serves
 deleteConversationOutcomeRows	facts_conversation	yes	1	no	yes	yes	serves
@@ -1903,7 +1903,7 @@ listUnbackedConversationRows	facts_conversation	yes	1	no	yes	yes	serves
 listUnlinkedConversationRows	facts_conversation	yes	1	no	yes	yes	serves
 listEntityHintPages	facts_conversation	yes	1	no	yes	yes	serves
 lockPageById	facts_conversation	yes	1	no	yes	yes	serves
-listClearedRelinkedFacts	facts_conversation	yes	1	no	yes	yes	serves
+listClearedRelinkedFacts	facts_conversation	yes	2	no	yes	yes	serves
 countEmbeddedFactsAmong	facts_conversation	yes	1	no	yes	yes	serves
 readBeliefTombstones	belief_ledger	yes	8	no	yes	yes	serves
 readLegacyClaimFingerprints	belief_ledger	yes	1	no	yes	yes	serves
