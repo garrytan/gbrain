@@ -192,7 +192,7 @@ export async function runPhasePatterns(
   const external = reflections.filter(r => isExternalTier(r.taint?.tier ?? 'unknown'));
   const owner = await runPatternsPass(engine, opts, config, reflections.filter(r => !external.includes(r)), { evidence: evidenceKey, cadence: cadenceKey });
   if (!external.length) return withAppendRetry(owner, retried);
-  const externalPass = external.length >= config.minEvidence
+  const externalPass = distinctOrigins(external) >= config.minEvidence
     ? await runPatternsPass(engine, opts, config, external, { evidence: `${evidenceKey}.external`, cadence: `${cadenceKey}.external` }) : null;
   return withAppendRetry(mergeExternalPass(owner, externalPass, external.length), retried);
 }
@@ -203,10 +203,10 @@ async function runPatternsPass(engine: BrainEngine, opts: PatternsPhaseOpts, con
   const start = Date.now();
   let ownedPrivateQueue: { queue: MinionQueue; name: string } | null = null;
   try {
-    if (reflections.length < config.minEvidence) {
+    if (distinctOrigins(reflections) < config.minEvidence) {
       return skipped(
         'insufficient_evidence',
-        `${reflections.length} reflections in last ${config.lookbackDays}d (need ≥${config.minEvidence})`,
+        `${reflections.length} reflections (${distinctOrigins(reflections)} distinct transcripts) in last ${config.lookbackDays}d (need ≥${config.minEvidence})`,
       );
     }
 
@@ -592,6 +592,21 @@ async function loadPatternsConfig(engine: BrainEngine): Promise<PatternsConfig> 
  *  `dream.synthesize.last_completion_ts`; `dream.` is already a known prefix. */
 const LAST_EVIDENCE_KEY = 'dream.patterns.last_evidence_ts';
 
+/**
+ * Synthesize writes several reflections per transcript, each slug ending in the
+ * transcript's 6-hex content hash (plus `-cN` for chunks). Reflections sharing
+ * that suffix come from one conversation and count once toward min_evidence.
+ * Slugs without the suffix count individually.
+ */
+export function reflectionOrigin(slug: string): string {
+  const m = /-([0-9a-f]{6})(?:-c\d+)?$/.exec(slug);
+  return m ? `hash:${m[1]}` : `slug:${slug}`;
+}
+
+export function distinctOrigins(reflections: ReadonlyArray<{ slug: string }>): number {
+  return new Set(reflections.map(r => reflectionOrigin(r.slug))).size;
+}
+
 export interface ReflectionRef {
   slug: string;
   title: string;
@@ -668,7 +683,7 @@ function buildPatternsPrompt(
   return `You are surfacing recurring themes across the user's recent reflections.
 
 OUTPUT POLICY
-- Only name a pattern if it appears in at least ${minEvidence} DISTINCT reflections.
+- Only name a pattern if it appears in at least ${minEvidence} DISTINCT reflections (reflections sharing a trailing 6-hex transcript hash in the slug come from one conversation and count once).
 - Each pattern page MUST cite the reflections that constitute its evidence (use [[${sourceSlugPrefix}/...]] wikilinks).
 - Use \`search\` to check whether a similar pattern page already exists. If no, create a new one.
 - If one exists, keep its slug. Skip it when its cited evidence already covers the pattern. Otherwise read it with \`get_page\` and write the merged page back with \`put_page\`, passing the \`revision\` get_page returned as \`expected_revision\` (a \`put_page\` without it is refused \`revision_required\`). When the read comes back summarized (\`read_budget_exhausted\`), do not rewrite the page: append the new evidence with \`add_timeline_entry\` or skip it.
