@@ -518,6 +518,9 @@ async function stampSourceWindows(tx: BrainEngine, ids: readonly number[], windo
  */
 export async function publishConversationFacts(tx: BrainEngine, sourceId: string, slug: string, rows: UnnumberedFact[],
   opts: { scope: ConversationScope; requestId?: string; segments?: ConversationSegmentsPublication }): Promise<{ deleted: number; facts_inserted: number; duplicates_skipped: number; purged_skipped: number }> {
+  // GST-5200: resolve carried free relinks/promotes under the page lock BEFORE write-gate and capture dedup, so a
+  // prior third-party relink wins over owner fallback and is never falsely deduplicated against an unparented row.
+  rows = await inheritRelinkedEntities(tx, sourceId, slug, rows, { includeActive: true });
   const derivation = await conversationDerivation(tx, sourceId, slug);
   const cfg = await derivedGateConfig(tx);
   const gated = rows.map((row, index) => ({ row, index, decision: OUTCOME_SOURCES.has(row.source) ? null : decideFactWrite(row,

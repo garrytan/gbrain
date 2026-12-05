@@ -475,18 +475,45 @@ for (const backend of testBackends()) describe(`[${backend}] GST-5200 Defect 2: 
       noEmbed: true, sourceId: 'default', ingested_via: 'cli:transcripts-ingest',
     });
     // Multi-human Gmail window (Alice Example + Bob Example): explicit non-generic owner.label
-    // ("Alice Example") binds cleanly to Alice, while unparented/generic claims stay unbound so
-    // another human's first-person turn cannot be misattributed to Alice.
+    // ("Alice Example") binds cleanly to Alice, while unparented and generic claims ("me", "the user",
+    // "the owner") stay null (never misbound to Alice and never saved as phantom unbacked keys "the-user").
     const withGeneric = await extract('conversations/gmail-no-person-page', [
       { fact: 'Booked the cabin for Friday', entity_slug: 'Alice Example', attributed_to: 'user' },
       { fact: 'Prefers early flights', entity_slug: null, attributed_to: 'user' },
       { fact: 'Likes quiet cafes', entity_slug: 'me', attributed_to: 'user' },
+      { fact: 'Drinks green tea', entity_slug: 'the user', attributed_to: 'user' },
+      { fact: 'Reads history books', entity_slug: 'the owner', attributed_to: 'user' },
     ]);
     expect(withGeneric.map(r => [r.entity_slug, !!r.context?.includes(SPEAKER_UNKNOWN_NOTE)])).toEqual([
       ['memory/members/alice-example', false],
       [null, false],
       [null, false],
+      [null, false],
+      [null, false],
     ]);
+
+    // Gmail thread whose other human correspondent is displayed as "Claude": assistant display-name
+    // allowlist applies only to session_user transcript pages, never gmail_sent.
+    const gmailWithClaude = [
+      '---',
+      'type: conversation',
+      'title: Lunch with Claude',
+      'date: 2026-08-03',
+      'speaker_owner: {"label":"Alice Example","basis":"gmail_sent","turns":1,"member":"alice-example"}',
+      '---',
+      '',
+      '**Alice Example** (2026-08-03 10:00): Are we still on for lunch?',
+      '**Claude** (2026-08-03 10:05): Yes, I prefer early flights.',
+      '',
+    ].join('\n');
+    await importFromContent(engine, 'conversations/gmail-with-claude', gmailWithClaude, {
+      noEmbed: true, sourceId: 'default', ingested_via: 'cli:transcripts-ingest',
+    });
+    const claudeRows = await extract('conversations/gmail-with-claude', [
+      { fact: 'Prefers aisle seats', entity_slug: null, attributed_to: 'user' },
+      { fact: 'Drinks iced matcha', entity_slug: 'me', attributed_to: 'user' },
+    ]);
+    expect(claudeRows.map(r => r.entity_slug)).toEqual([null, null]);
   });
 
   test('withdrawn owner claim is not resurrected when attributed_to="user" + null binds to people/<owner>', async () => {
@@ -538,7 +565,7 @@ for (const backend of testBackends()) describe(`[${backend}] GST-5200 Defect 2: 
     expect(third.map(r => [r.fact, r.entity_slug])).toEqual([['Bob Example loves tennis', null]]);
   });
 
-  test('generic self-ref naming an active third party resolves to that third party, and ambiguous multi-entity claims stay unbound while no_page owner facts bind', async () => {
+  test('generic self-ref naming an active third party resolves to that third party, while ambiguous and unresolved-name (no_page) claims stay unbound', async () => {
     await seedPeople();
     await importFromContent(engine, 'companies/acme-example', [
       '---', 'type: company', 'title: Acme Example', '---', '', 'Software company.', '',
@@ -551,36 +578,71 @@ for (const backend of testBackends()) describe(`[${backend}] GST-5200 Defect 2: 
       // Ambiguous multi-entity mentions -> never misbound to owner
       { fact: 'Acme Example is buying Widget Co', entity_slug: null, attributed_to: 'user' },
       { fact: 'Alice Example and Bob Example cofounded Acme Example', entity_slug: null, attributed_to: 'user' },
-      // Owner fact mentioning a place with no page (reason: no_page, resolved: []) -> binds to owner
-      { fact: 'Lives in Lisbon', entity_slug: null, attributed_to: 'user' },
+      // Unresolved third-party person names with no page (reason: no_page) -> fail-closed null, never bound to owner
+      { fact: 'Dana Example is moving to Berlin', entity_slug: null, attributed_to: 'user' },
+      { fact: 'Robin Example lives in Lisbon', entity_slug: null, attributed_to: 'user' },
+      // Clean owner claim with no competing name (reason: no_mention) -> binds to owner
+      { fact: 'Works remotely every week', entity_slug: null, attributed_to: 'user' },
     ]);
     expect(rows.map(r => [r.fact, r.entity_slug])).toEqual([
       ['Bob Example loves tennis', OTHER_SLUG],
       ['Acme Example is buying Widget Co', null],
       ['Alice Example and Bob Example cofounded Acme Example', null],
-      ['Lives in Lisbon', OWNER_SLUG],
+      ['Dana Example is moving to Berlin', null],
+      ['Robin Example lives in Lisbon', null],
+      ['Works remotely every week', OWNER_SLUG],
     ]);
   });
 
-  test('when facts.entity_inference is off, null-entity fallback stays disabled so third-party mentions are never misbound to owner', async () => {
+  test('when facts.entity_inference is off, null-entity fallback stays disabled and a withdrawn owner claim with generic self-ref is not resurrected', async () => {
     await seedPeople();
-    await engine.setConfig('facts.entity_inference', 'off');
     await ingestTranscript(renderTranscript({ owned: true, member: 'alice-example' }));
+    // Bind and withdraw an owner claim first while inference is on
+    const initial = await extract(sessionSlug, [
+      { fact: 'Prefers dark roast coffee', entity_slug: null, attributed_to: 'user' },
+    ]);
+    expect(initial.map(r => [r.fact, r.entity_slug])).toEqual([['Prefers dark roast coffee', OWNER_SLUG]]);
+    const { recordFactWithdrawal } = await import('../src/core/facts/withdrawal.ts');
+    expect((await recordFactWithdrawal(engine, initial[0]!.id, 'default')).withdrawn).toBe(true);
+
+    // Disable inference and re-extract: third-party mention stays null, and withdrawn owner self-ref is dropped (never resurrected as null)
+    await engine.executeRaw('DELETE FROM facts');
+    await engine.setConfig('facts.entity_inference', 'off');
     const rows = await extract(sessionSlug, [
       { fact: 'Bob Example loves tennis', entity_slug: null, attributed_to: 'user' },
-      { fact: 'Prefers dark roast coffee', entity_slug: null, attributed_to: 'user' },
+      { fact: 'Prefers dark roast coffee', entity_slug: 'user', attributed_to: 'user' },
+      { fact: 'Likes quiet mornings', entity_slug: null, attributed_to: 'user' },
     ]);
     expect(rows.map(r => [r.fact, r.entity_slug])).toEqual([
       ['Bob Example loves tennis', null],
-      ['Prefers dark roast coffee', null],
+      ['Likes quiet mornings', null],
     ]);
   });
 
-  test('re-extraction with --force preserves a prior free-relinked third-party entity instead of overwriting it with owner', async () => {
+  test('re-extraction with --force preserves a prior free-relinked third-party entity under lock even when another page holds an unparented copy', async () => {
     await seedPeople();
     await ingestTranscript(renderTranscript({ owned: true, member: 'alice-example' }));
-    // Seed an existing derived row that free conversation relink previously linked to Bob Example.
+    // Seed an identical unparented claim on another page to verify carried relink resolves BEFORE capture dedup.
+    await importFromContent(engine, 'conversations/other-page', [
+      '---', 'type: conversation', 'title: Other chat', 'date: 2026-01-01', '---', '', '**Other** (2026-01-01 10:00): Enjoys weekend sailing.', '',
+    ].join('\n'), { noEmbed: true, sourceId: 'default' });
     const convSource = 'cli:extract-conversation-facts';
+    const otherKey = `${convSource}:conversations/other-page`;
+    await engine.insertFacts([{
+      fact: 'Enjoys weekend sailing',
+      kind: 'fact',
+      entity_slug: null,
+      attributed_to: 'user',
+      source: convSource,
+      source_session: otherKey,
+      source_markdown_slug: 'conversations/other-page',
+      row_num: 1,
+      confidence: 0.9,
+      notability: 'high',
+      visibility: 'private',
+      context: 'from conversations/other-page',
+    }], { source_id: 'default' });
+    // Seed an existing derived row on sessionSlug that free conversation relink previously linked to Bob Example.
     const convKey = `${convSource}:${sessionSlug}`;
     await engine.insertFacts([{
       fact: 'Enjoys weekend sailing',
