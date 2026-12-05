@@ -932,7 +932,7 @@ impl KvWrite for OccTxn {
             Some(Op::Max(m)) => *m,
             _ => 0,
         };
-        let first = {
+        let (first, end) = {
             let mut sequences = self
                 .shared
                 .sequences
@@ -948,10 +948,16 @@ impl KvWrite for OccTxn {
                 }
             }
             .max(floor);
-            sequences.insert(key.to_vec(), next + count);
-            next
+            // A sequence at the largest id refuses, as Postgres's nextval does, instead of wrapping.
+            let end = next.checked_add(count).ok_or_else(|| {
+                StoreError::new(
+                    crate::error::INVALID_STATE,
+                    "an id sequence reached its largest value",
+                )
+            })?;
+            sequences.insert(key.to_vec(), end);
+            (next, end)
         };
-        let end = first + count;
         let op = match self.writes.get(key) {
             Some(Op::Max(m)) => Op::Max((*m).max(end)),
             Some(Op::Put(_) | Op::Delete | Op::Add(_)) => {

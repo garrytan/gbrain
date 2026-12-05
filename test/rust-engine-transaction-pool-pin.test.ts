@@ -11,7 +11,7 @@
  */
 import { describe, expect, test } from 'bun:test';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
-import { join, relative } from 'node:path';
+import { join, relative, sep } from 'node:path';
 
 const ROOT = join(import.meta.dir, '..');
 const ENGINE = 'src/core/rust-engine.ts';
@@ -55,7 +55,7 @@ describe('the Rust transaction pool has one worker on every shipped path', () =>
   test('no other TypeScript source begins a Rust transaction', () => {
     const beginners = files(join(ROOT, 'src'), (path) => path.endsWith('.ts'))
       .filter((path) => /\.beginTransaction\s*\(/.test(readFileSync(path, 'utf8')))
-      .map((path) => relative(ROOT, path));
+      .map((path) => relative(ROOT, path).split(sep).join('/'));
     expect(beginners).toEqual([ENGINE]);
     expect(count(engine, /\.beginTransaction\s*\(/)).toBe(1);
   });
@@ -66,7 +66,7 @@ describe('the Rust transaction pool has one worker on every shipped path', () =>
       .filter((crate) => crate !== 'gbrain-store')
       .flatMap((crate) => files(join(crates, crate, 'src'), (path) => path.endsWith('.rs') && !path.endsWith('_tests.rs')))
       .filter((path) => /\.begin_transaction\s*\(/.test(readFileSync(path, 'utf8')))
-      .map((path) => relative(ROOT, path));
+      .map((path) => relative(ROOT, path).split(sep).join('/'));
     expect(beginners).toEqual(['rust/crates/gbrain-napi/src/families/transactions.rs']);
   });
 });

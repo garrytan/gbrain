@@ -1588,6 +1588,29 @@ mod tests {
         assert!(after > next.unwrap(), "id {after} was reused");
     }
 
+    /// With concurrent writers on, an id sequence whose staged floor is the largest id refuses the
+    /// next id with `invalid_state` instead of wrapping to zero and handing the same id out again.
+    #[test]
+    fn with_concurrent_writers_an_exhausted_id_sequence_refuses_instead_of_wrapping() {
+        let s = crate::test_support::occ_store();
+        let t = s.begin_transaction(false).unwrap();
+        let failed = t.write(|tx| -> Result<()> {
+            tx.put(&keys::meta("next_probe_id"), &u64::MAX.to_be_bytes())?;
+            Err(StoreError::invalid("boom"))
+        });
+        assert!(failed.is_err());
+        for _ in 0..2 {
+            let next = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                t.write(|tx| crate::pages::next_id(tx, "next_probe_id"))
+            }));
+            assert!(
+                matches!(&next, Ok(Err(e)) if e.code == crate::error::INVALID_STATE),
+                "an exhausted sequence gave {next:?}, not an invalid_state refusal"
+            );
+        }
+        t.rollback_transaction().unwrap();
+    }
+
     /// A panic while the seeded format is published, after the commit is durable, does not fail
     /// the commit: the call returns the commit's sequence, as it does when the publication fails.
     #[test]
