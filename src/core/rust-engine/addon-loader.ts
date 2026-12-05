@@ -160,7 +160,7 @@ function load(path: string, expected: Expected, deps: RustAddonLoaderDeps, befor
     throw addonMismatch('engine_abi', `The Rust engine addon at ${path} reports engine_abi ${RUST_ENGINE_ABI} but its Brain has no checkTransaction member, so it was built from older source than this gbrain.`);
   }
   const revision = addon.abortedTransactionRevision;
-  if (typeof revision !== 'number' || revision < RUST_ABORTED_TRANSACTION_REVISION) {
+  if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < RUST_ABORTED_TRANSACTION_REVISION) {
     throw addonMismatch('engine_abi', `The Rust engine addon at ${path} reports engine_abi ${RUST_ENGINE_ABI} but abortedTransactionRevision ${String(revision)}; this gbrain needs ${RUST_ABORTED_TRANSACTION_REVISION}, so it was built from older source than this gbrain.`);
   }
   const after = addonFileIdentity(path); // a file that changed while it was loaded (or since it was checked, or since this process first opened the path) names no identity: its bytes may not be the code loaded

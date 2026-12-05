@@ -112,11 +112,16 @@ function unsupportedSetting(member: string, names: readonly string[]): Error | u
  * all of it, two overlapping updates end with the later one, and a call the store refuses (a transaction a panic left
  * rollback-only) changes nothing. A savepoint waits for the tail before it saves the map.
  *
- * Two limits are kept on purpose, because PGLite and Postgres have them (rust/docs/store/transactions.md): a call is
- * ordered by when its store call is sent, so a write that awaits work of its own first (`putPage` with a
- * `source_path` reads the source; PGLite's `putPage` locks and reads the page) runs after a settings call made while
- * it waited; and a parent's settings call made while a nested transaction is still opening is ordered before that
- * transaction's savepoint, whose rollback restores the settings saved when it opened.
+ * A savepoint saves and restores the map and the trust settings on this chain as well, so a settings call made while
+ * a nested transaction opens or rolls back is in both the saved state and the restored one, or in neither.
+ *
+ * A write that awaits work of its own before it sends its statement (`putPage` with a `source_path` reads the source;
+ * PGLite's `putPage` locks and reads the page) would otherwise be overtaken by a settings call made while it waited,
+ * so a settings call is held back until the writes running when it was called have settled (clone-calls.ts).
+ *
+ * One limit is kept on purpose, because PGLite and Postgres have it (rust/docs/store/transactions.md): a parent's
+ * settings call made while a nested transaction is still opening is ordered before that transaction's savepoint,
+ * whose rollback restores the settings saved when it opened.
  *
  * `chained` runs `step` with the store's answer `stored` once every earlier settings call of `scope` has finished, and
  * makes it the tail (`scope.settingsTail`). A rejected step rejects the call only; the chain goes on.
@@ -128,11 +133,6 @@ function chained<S, T>(scope: RustTransactionScope, stored: Promise<S>, step: (a
   const result = previous.then(() => stored).then(step);
   scope.settingsTail = result.catch(() => undefined);
   return result;
-}
-
-/** Waits for the settings calls already made on `scope` (a savepoint saves the map only after them). */
-function settingsSettled(scope: RustTransactionScope): Promise<unknown> {
-  return scope.settingsTail ?? Promise.resolve();
 }
 
 /**
@@ -197,6 +197,7 @@ export const applyTransactionSettings = async function applyTransactionSettings(
   // Submitted now, before any await, so a write made after this call runs under it. A refused planner value or a name
   // this engine does not keep only asks the store to check the transaction: the aborted error comes first, as PGLite's
   // 25P02 does, and no trust value is set.
+  if (trust.length && !plannerError && !unsupported) for (const [name] of trust) (scope.trustApplied ??= new Set()).add(name);
   const answer: Promise<unknown> = trust.length && !plannerError && !unsupported
     ? storeCall({ member: 'applyTransactionSettings' }, () => brain.applyWriteTrust(trust.map(([n]) => n), trust.map(([, v]) => v)))
     : storeCall({ member: 'applyTransactionSettings' }, () => brain.checkTransaction());
@@ -269,12 +270,14 @@ async function savepoint<T>(engine: BoundEngine, brain: StoreBrain, fn: Transact
     // A write that started on this clone before this call must not land inside the savepoint (clone-calls.ts).
     await cloneWritesSettled(engine);
     if (scope.ended) throw mapStoreError({ code: 'store_closed' }, { member: 'transaction' });
-    // The settings calls made before this one take effect first, as they would on one connection.
-    await settingsSettled(scope);
-    if (scope.ended) throw mapStoreError({ code: 'store_closed' }, { member: 'transaction' });
-    const settings = new Map(scope.settings);
-    const trust: Array<string | null> = await storeCall({ member: 'transaction' }, () => brain.readWriteTrust([...TRUST_SETTINGS]));
-    const depth: number = await storeCall({ member: 'transaction' }, () => brain.savepoint());
+    // The trust read and the savepoint are submitted together, and the settings map is copied on the settings chain once
+    // the calls made before this one have finished: a settings call made before this point is in all three, one made
+    // after it in none, so the saved trust and the saved map are one state.
+    const trustRead = storeCall({ member: 'transaction' }, () => brain.readWriteTrust([...TRUST_SETTINGS]));
+    const opened = storeCall({ member: 'transaction' }, () => brain.savepoint());
+    const { trust, depth, settings } = await chained(scope, Promise.all([trustRead, opened]), ([trustSaved, depthOpened]) => ({
+      trust: trustSaved as Array<string | null>, depth: depthOpened as number, settings: new Map(scope.settings),
+    }));
     return await withHeldPageKeys(engine._heldPageKeys, async (held) => {
       const inner = boundEngine(engine, scope, held);
       // A nested transaction `fn` started and left unsettled may not have opened its savepoint yet, so neither the
@@ -290,20 +293,19 @@ async function savepoint<T>(engine: BoundEngine, brain: StoreBrain, fn: Transact
         leftPending();
         // A call `fn` made and left pending ends inside this savepoint, so the rollback drops its writes.
         await settleLeftCalls(scope, inner);
-        try {
-          await brain.rollbackSavepoint(depth);
-        } catch (rollbackError) {
-          // The store refused to roll back (a nested savepoint is still open, for one): the failed savepoint's writes are
-          // still in the transaction, so it must not commit. The caller still gets the original error.
-          scope.savepointRollbackFailed ??= rollbackError;
-        }
         // ROLLBACK TO SAVEPOINT restores the settings too; a name first set inside reads '' (its placeholder stays), and a
-        // name never set still reads null. A restore the store refuses leaves the savepoint's trust in the transaction,
-        // so the transaction must not commit. A settings call `fn` left pending changes the map first, as it ran inside.
-        await settingsSettled(scope);
-        scope.settings.clear();
-        for (const [name, kept] of settings) scope.settings.set(name, kept);
-        await restoreWriteTrust(brain, trust).catch((restoreError: unknown) => { scope.savepointRollbackFailed ??= restoreError; });
+        // name never set still reads null. The rollback and the trust write-back are submitted together, and the settings
+        // map is restored on the settings chain: a settings call made before them is undone in both, one made after in
+        // neither. A refused rollback or write-back leaves the savepoint's writes or trust in the transaction, so the
+        // transaction must not commit; the caller still gets the original error. A settings call `fn` left pending
+        // changes the map first, as it ran inside.
+        const rolledBack = (async () => brain.rollbackSavepoint(depth))();
+        const restored = (async () => restoreWriteTrust(brain, trust, scope.trustApplied))();
+        await chained(scope, Promise.allSettled([rolledBack, restored]), (results) => {
+          for (const result of results) if (result.status === 'rejected') scope.savepointRollbackFailed ??= result.reason;
+          scope.settings.clear();
+          for (const [name, kept] of settings) scope.settings.set(name, kept);
+        });
         throw error;
       }
       leftPending();
@@ -336,15 +338,16 @@ async function settleLeftCalls(scope: RustTransactionScope, inner: BoundEngine):
 }
 
 /**
- * Writes back the trust settings a savepoint rollback must restore: each name whose value changed since `saved` was
- * read. A name set before gets its value back; a name first set inside gets '' (Postgres keeps its placeholder); a name
- * still unset is left alone, so it reads null.
+ * Writes back the trust settings a savepoint rollback must restore, in one store call: a name that was set when
+ * `saved` was read gets its value back, and a name that was unset gets '' when an apply on the transaction has set it
+ * since (Postgres keeps its placeholder); a name nothing has set is left alone, so it reads null.
  */
-async function restoreWriteTrust(brain: StoreBrain, saved: ReadonlyArray<string | null>): Promise<void> {
-  const names = [...TRUST_SETTINGS];
-  const now: Array<string | null> = await brain.readWriteTrust(names);
-  const changed = names.flatMap((name, index) => ((now[index] ?? null) === (saved[index] ?? null) ? [] : [[name, saved[index] ?? ''] as const]));
-  if (changed.length) await brain.applyWriteTrust(changed.map(([name]) => name), changed.map(([, value]) => value));
+async function restoreWriteTrust(brain: StoreBrain, saved: ReadonlyArray<string | null>, applied: ReadonlySet<string> | undefined): Promise<void> {
+  const writes = [...TRUST_SETTINGS].flatMap((name, index) => {
+    const kept = saved[index] ?? null;
+    return kept !== null ? [[name, kept] as const] : applied?.has(name) ? [[name, ''] as const] : [];
+  });
+  if (writes.length) await brain.applyWriteTrust(writes.map(([name]) => name), writes.map(([, value]) => value));
 }
 
 export const transaction = async function transaction<T>(this: RustEngine, brain: StoreBrain, fn: TransactionFn<T>, opts?: TransactionOptions): Promise<T> {

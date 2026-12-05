@@ -288,7 +288,9 @@ describe('GBRAIN_RUST_ENGINE_ADDON (development override)', () => {
     const env = { GBRAIN_RUST_ENGINE_ADDON: dummy };
     const Brain = class { checkTransaction() { return Promise.resolve(); } };
     const exports = (extra: Record<string, unknown>) => () => ({ target: h.deps.target, engineAbi: RUST_ENGINE_ABI, engineBuild: 'e'.repeat(64), catalogVersion: 1, formatVersions: [], Brain, ...extra });
-    for (const extra of [{}, { abortedTransactionRevision: RUST_ABORTED_TRANSACTION_REVISION - 1 }, { abortedTransactionRevision: String(RUST_ABORTED_TRANSACTION_REVISION) }]) {
+    for (const extra of [{}, { abortedTransactionRevision: RUST_ABORTED_TRANSACTION_REVISION - 1 }, { abortedTransactionRevision: String(RUST_ABORTED_TRANSACTION_REVISION) },
+      // Not a whole number: a revision must be a safe integer at least the one this source needs.
+      { abortedTransactionRevision: Number.NaN }, { abortedTransactionRevision: Number.POSITIVE_INFINITY }, { abortedTransactionRevision: RUST_ABORTED_TRANSACTION_REVISION + 0.5 }]) {
       const refused = await refusal(loadRustAddon({ ...h.deps, env, dlopen: exports(extra) }));
       expect(refused).toMatchObject({ code: 'rust_engine_addon_mismatch', reason: 'engine_abi' });
       expect(refused.message).toContain('abortedTransactionRevision');

@@ -89,6 +89,16 @@ const ARMS: Arm[] = [
   },
 ];
 
+/** The trust tier a page was stored under: PGLite's and Postgres's trust scan, and the store's own page head on Rust. */
+async function storedPageTier(engine: BrainEngine, slug: string, title: string): Promise<string | undefined> {
+  if ('openStore' in engine) {
+    const head = await (engine as unknown as RustEngine).openStore('putPage').brain.readStoredPageHead('default', slug);
+    return (head as { trust_tier?: string } | null)?.trust_tier;
+  }
+  const rows = await engine.listTrustScanRows({ table: 'pages', afterId: 0, limit: 1000, tiers: ['operator_curated', 'agent_written', 'unknown'] } as never);
+  return (rows as Array<{ title?: string; trust_tier?: string }>).find((row) => row.title === title)?.trust_tier;
+}
+
 /** The six refusals an aborted transaction gives: a custom read and apply, a planner read, an invalid planner value, and a name an engine may not keep (a read and an apply). */
 async function abortedSettings(tx: BrainEngine): Promise<Record<string, string>> {
   return {
@@ -219,36 +229,99 @@ describe('settings calls on one transaction take effect in the order they were c
     }, 60_000);
 
     test.skipIf(arm.skip)(`${arm.name}: a savepoint opened right after an update starts from it`, async () => {
+      const rollback = new Error('roll the savepoint back');
       const seen = await arm.run((engine) => engine.transaction(async (tx) => {
         const applied = tx.applyTransactionSettings(['gbrain.write_trust_tier', 'gbrain.order_probe'], ['agent_written', 'outer']);
-        await tx.transaction(async (inner) => {
+        let inside: Array<string | null> | undefined;
+        // The savepoint must open and run its callback, and end by the error the callback throws to roll it back.
+        const ended = await tx.transaction(async (inner) => {
+          inside = await inner.readTransactionSettings(['gbrain.write_trust_tier', 'gbrain.order_probe']);
           await inner.applyTransactionSettings(['gbrain.order_probe'], ['inner']);
-          throw new Error('roll the savepoint back');
-        }).catch(() => undefined);
+          throw rollback;
+        }).then(() => 'resolved', (error: unknown) => (error === rollback ? 'rolled back' : `failed: ${String(error)}`));
         await applied;
-        return tx.readTransactionSettings(['gbrain.write_trust_tier', 'gbrain.order_probe']);
+        return { ended, inside, after: await tx.readTransactionSettings(['gbrain.write_trust_tier', 'gbrain.order_probe']) };
       }));
-      expect(seen).toEqual(['agent_written', 'outer']);
+      expect(seen).toEqual({ ended: 'rolled back', inside: ['agent_written', 'outer'], after: ['agent_written', 'outer'] });
     }, 60_000);
   }
 
   for (const arm of ARMS) {
     test.skipIf(arm.skip)(`${arm.name}: a row written right after a principal change is stored under the new principal`, async () => {
-      for (const awaited of [false, true]) {
-        const seen = await arm.run(async (engine) => {
-          await engine.putPage('notes/principal-probe', { type: 'note', title: 'Principal probe', compiled_truth: 'Body.' } as never);
-          await engine.transaction(async (tx) => {
+      await arm.run(async (engine) => {
+        await engine.putPage('notes/principal-probe', { type: 'note', title: 'Principal probe', compiled_truth: 'Body.' } as never);
+        // Each round writes its own row (its own summary): a repeated row would be deduplicated and never inserted.
+        for (const awaited of [false, true]) {
+          const summary = `principal probe, change awaited: ${awaited}`;
+          const inserted = await engine.transaction(async (tx) => {
             await tx.applyTransactionSettings(['gbrain.write_request', 'gbrain.write_principal_kind', 'gbrain.write_principal_id'], [randomUUID(), 'oauth_client', 'p-old']);
             const changed = tx.applyTransactionSettings(['gbrain.write_principal_kind', 'gbrain.write_principal_id'], ['oauth_client', 'p-new']);
             if (awaited) await changed;
-            const written = tx.addTimelineEntry('notes/principal-probe', { date: '2026-01-01', summary: 'principal probe' });
-            await Promise.all([changed, written]);
+            const written = tx.addTimelineEntry('notes/principal-probe', { date: '2026-01-01', summary });
+            const [, wasInserted] = await Promise.all([changed, written]);
+            return wasInserted;
           });
-          return (await engine.getTimeline('notes/principal-probe')) as unknown as Array<{ write_principal_id?: string; last_write_principal_id?: string }>;
-        });
-        expect(seen.map((row) => [row.write_principal_id, row.last_write_principal_id])).toEqual([['p-new', 'p-new']]);
-      }
+          expect(inserted).toBe(true);
+          const rows = (await engine.getTimeline('notes/principal-probe')) as unknown as Array<{ summary: string; write_principal_id?: string; last_write_principal_id?: string }>;
+          expect(rows.filter((row) => row.summary === summary).map((row) => [row.write_principal_id, row.last_write_principal_id])).toEqual([['p-new', 'p-new']]);
+        }
+      });
     }, 60_000);
+  }
+
+  for (const arm of ARMS) {
+    test.skipIf(arm.skip)(`${arm.name}: a public settings call keeps the names and values it was given when the caller reuses its arrays`, async () => {
+      const seen = await arm.run((engine) => engine.transaction(async (tx) => {
+        const names = ['gbrain.snapshot_probe'];
+        const values = ['first'];
+        const applied = tx.applyTransactionSettings(names, values);
+        names[0] = 'gbrain.snapshot_other';
+        values[0] = 'second';
+        await applied;
+        const requested = ['gbrain.snapshot_probe'];
+        const read = tx.readTransactionSettings(requested);
+        requested[0] = 'gbrain.snapshot_other';
+        return { read: await read, both: await tx.readTransactionSettings(['gbrain.snapshot_probe', 'gbrain.snapshot_other']) };
+      }));
+      expect(seen).toEqual({ read: ['first'], both: ['first', null] });
+    }, 60_000);
+  }
+
+  /**
+   * A parent's settings call made while a nested transaction opens or rolls back leaves the principal and a custom
+   * setting from one call, never one of each: the savepoint saves and restores both on the settings chain. The call
+   * starts after each of a run of turns, so some of them land in the savepoint's gaps. Either the call is kept or the
+   * rollback undid it; it is never half there.
+   */
+  for (const arm of ARMS) {
+    test.skipIf(arm.skip)(`${arm.name}: a parent settings call during a nested transaction's opening or rollback is never half applied`, async () => {
+      const principal = 'gbrain.write_principal_id';
+      const custom = 'gbrain.pair_probe';
+      const seen = await arm.run(async (engine) => {
+        const pairs = new Set<string>();
+        for (const phase of ['opening', 'rollback'] as const) {
+          for (let turns = 0; turns < 24; turns++) {
+            const pair = await engine.transaction(async (tx) => {
+              await tx.applyTransactionSettings([principal, custom], ['p-old', 'old']);
+              let begun!: () => void;
+              const inside = new Promise<void>((resolve) => { begun = resolve; });
+              const nested = tx.transaction(async () => {
+                begun();
+                throw new Error('roll the savepoint back');
+              }).catch(() => undefined);
+              if (phase === 'rollback') await inside;
+              for (let turn = 0; turn < turns; turn++) await Promise.resolve();
+              const applied = tx.applyTransactionSettings([principal, custom], ['p-new', 'new']);
+              await Promise.all([nested, applied]);
+              return (await tx.readTransactionSettings([principal, custom])).join(',');
+            });
+            pairs.add(pair);
+          }
+        }
+        return [...pairs].sort();
+      });
+      expect(seen.every((pair) => pair === 'p-old,old' || pair === 'p-new,new')).toBe(true);
+    }, 120_000);
   }
 
   test('rust: a settings call keeps the names and values it was given when the caller reuses its arrays', async () => {
@@ -278,6 +351,120 @@ describe('settings calls on one transaction take effect in the order they were c
     const [, stored] = await Promise.all([engine.apply(['gbrain.write_trust_tier', 'gbrain.write_principal_id'], ['agent_written', 'p-new']), brain.putPage()]);
     expect(stored).toBe('agent_written');
   });
+
+  /**
+   * A write that waits on work of its own before it sends its statement (`putPage` with a `source_path` reads the
+   * source first on Rust, and locks and reads the page first on PGLite and Postgres) is stored under the trust tier
+   * that was current when it was called, even when a trust change is called while it waits: PGLite and Postgres queue
+   * the change behind it on one connection, and the Rust engine holds the change back until the write has settled
+   * (rust-engine/clone-calls.ts). The control is a write with no await of its own, which keeps its order everywhere.
+   */
+  for (const arm of ARMS) {
+    test.skipIf(arm.skip)(`${arm.name}: a page write that waits on its own work is stored under the tier current when it was called`, async () => {
+      const seen = await arm.run(async (engine) => {
+        await engine.transaction(async (tx) => {
+          await tx.applyTransactionSettings(['gbrain.write_trust_tier'], ['operator_curated']);
+          const written = tx.putPage('notes/late-trust', { type: 'note', title: 'Late trust', compiled_truth: 'Late trust body.', source_path: 'late-trust.md' } as never);
+          const changed = tx.applyTransactionSettings(['gbrain.write_trust_tier'], ['agent_written']);
+          await Promise.all([written, changed]);
+        });
+        return await storedPageTier(engine, 'notes/late-trust', 'Late trust');
+      });
+      expect(seen).toBe('operator_curated');
+    }, 60_000);
+
+    test.skipIf(arm.skip)(`${arm.name}: a timeline write with no await of its own is stored under the tier current when it was called`, async () => {
+      const seen = await arm.run(async (engine) => {
+        await engine.putPage('notes/control', { type: 'note', title: 'Control', compiled_truth: 'Control body.' } as never);
+        await engine.transaction(async (tx) => {
+          await tx.applyTransactionSettings(['gbrain.write_trust_tier'], ['operator_curated']);
+          const written = tx.addTimelineEntry('notes/control', { date: '2026-01-02', summary: 'control entry' });
+          const changed = tx.applyTransactionSettings(['gbrain.write_trust_tier'], ['agent_written']);
+          await Promise.all([written, changed]);
+        });
+        return ((await engine.getTimeline('notes/control')) as unknown as Array<{ summary: string; trust_tier?: string }>).find((row) => row.summary === 'control entry')?.trust_tier;
+      });
+      expect(seen).toBe('operator_curated');
+    }, 60_000);
+
+    test.skipIf(arm.skip)(`${arm.name}: a nested transaction opened while a write waits on its own work neither hangs nor reorders the write`, async () => {
+      const seen = await arm.run(async (engine) => {
+        const inside = await engine.transaction(async (tx) => {
+          await tx.applyTransactionSettings(['gbrain.write_trust_tier'], ['operator_curated']);
+          const written = tx.putPage('notes/nested-trust', { type: 'note', title: 'Nested trust', compiled_truth: 'Body.', source_path: 'nested-trust.md' } as never);
+          const changed = tx.applyTransactionSettings(['gbrain.write_trust_tier'], ['agent_written']);
+          const nested = tx.transaction(async (inner) => {
+            await inner.applyTransactionSettings(['gbrain.order_probe'], ['inner']);
+            return inner.readTransactionSettings(['gbrain.write_trust_tier', 'gbrain.order_probe']);
+          });
+          await Promise.all([written, changed]);
+          return { nested: await nested, parent: await tx.readTransactionSettings(['gbrain.write_trust_tier', 'gbrain.order_probe']) };
+        });
+        return { ...inside, tier: await storedPageTier(engine, 'notes/nested-trust', 'Nested trust') };
+      });
+      expect(seen.parent[0]).toBe('agent_written');
+      expect(seen.tier).toBe('operator_curated');
+      expect(seen.nested[1]).toBe('inner');
+    }, 60_000);
+
+    test.skipIf(arm.skip)(`${arm.name}: a settings call awaited inside a nested transaction does not wait for a write that nested transaction holds back`, async () => {
+      const seen = await arm.run((engine) => engine.transaction(async (tx) => {
+        let applied: Promise<void> | undefined;
+        let written: Promise<unknown> | undefined;
+        const nested = tx.transaction(async () => {
+          written = tx.putPage('notes/held-back', { type: 'note', title: 'Held back', compiled_truth: 'Body.' } as never).catch(() => undefined);
+          applied = tx.applyTransactionSettings(['gbrain.order_probe'], ['parent']);
+          await Promise.race([applied, new Promise((resolve) => setTimeout(resolve, 5_000))]);
+          return 'callback done';
+        }).catch((error: unknown) => `failed: ${String(error)}`);
+        const ended = await Promise.race([nested, new Promise((resolve) => setTimeout(() => resolve('hung'), 20_000))]);
+        await Promise.all([applied, written]);
+        return ended;
+      }));
+      expect(seen).not.toBe('hung');
+    }, 60_000);
+  }
+
+  /**
+   * The hold on a settings call ends when the write ends, however it ends: a write refused before its store call (an
+   * option the engine refuses), and a write the store refuses because the transaction is aborted, both leave the
+   * settings call to go on. Rust-only: PGLite and Postgres have no hold.
+   */
+  test.skipIf(!HAVE_ADDON)('rust: a write refused before its store call releases the settings call held behind it', async () => {
+    const seen = await (await ARMS[2]!.run(async (engine) => engine.transaction(async (tx) => {
+      await tx.applyTransactionSettings(['gbrain.write_trust_tier'], ['operator_curated']);
+      const refused = outcome(() => tx.putPage('notes/refused', { type: 'note', title: 'Refused', compiled_truth: 'Body.' }, { notAnOption: true } as never));
+      const applied = tx.applyTransactionSettings(['gbrain.write_trust_tier', 'gbrain.order_probe'], ['agent_written', 'after']);
+      const settled = await Promise.race([Promise.all([refused, applied]).then(([why]) => why), new Promise((resolve) => setTimeout(() => resolve('hung'), 10_000))]);
+      return { settled, settings: await tx.readTransactionSettings(['gbrain.write_trust_tier', 'gbrain.order_probe']) };
+    })));
+    expect(seen.settled).not.toBe('hung');
+    expect(seen.settled).not.toBe('ok');
+    expect(seen.settings).toEqual(['agent_written', 'after']);
+  }, 60_000);
+
+  test.skipIf(!HAVE_ADDON)('rust: a write the store refuses on an aborted transaction releases the settings call held behind it', async () => {
+    const addon = await loadRustArmAddon();
+    const Real = (addon as unknown as { Brain: new (pool: unknown) => Record<string, (...args: unknown[]) => Promise<unknown>> }).Brain;
+    class AbortedBrain extends Real {}
+    Object.defineProperty(AbortedBrain.prototype, 'putPage', {
+      value() { return new Promise((_, reject) => setTimeout(() => reject(aborted()), 20)); },
+    });
+    const engine = openRustEngine({ addon: Object.create(addon, { Brain: { value: AbortedBrain } }), databasePath: mkdtempSync(join(tmpdir(), 'gbrain-held-abort-')) });
+    await engine.connect({ engine: 'pglite', database_path: engine.databasePath } as never);
+    try {
+      const seen = await (engine as unknown as BrainEngine).transaction(async (tx) => {
+        const written = outcome(() => tx.putPage('notes/aborted-write', { type: 'note', title: 'Aborted', compiled_truth: 'Body.' } as never));
+        const applied = outcome(() => tx.applyTransactionSettings(['gbrain.order_probe'], ['after']));
+        return await Promise.race([Promise.all([written, applied]), new Promise((resolve) => setTimeout(() => resolve('hung'), 10_000))]);
+      });
+      expect(seen).toEqual(['invalid_state', 'ok']);
+    } finally {
+      await engine.disconnect();
+      removeBrainDir(engine.databasePath);
+    }
+  }, 60_000);
+
 
   test('pglite: a page written right after a trust change is stored under it', async () => {
     await pglite.transaction(async (tx) => {

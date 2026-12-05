@@ -125,6 +125,8 @@ export interface RustTransactionScope {
   readonly settings: Map<string, string>;
   /** Settles once every settings call made on it so far has (store-members/transactions.ts), so they take effect in order. */
   settingsTail?: Promise<unknown>;
+  /** The trust settings an apply on it has set so far, so a savepoint rollback knows which unset names to write back as ''. */
+  trustApplied?: Set<string>;
 }
 
 /** An open transaction as the writer gate holds it (RustEngine `_writer`). */
@@ -847,12 +849,18 @@ export function rustMemberCapability(member: string): Capability | null {
   return cls === undefined || cls === 'implemented' || member in STORE_MEMBERS ? null : (cls as Capability);
 }
 
+/** The members whose array arguments the served wrapper copies at the call (`readTransactionSettings`, `applyTransactionSettings`). */
+const SNAPSHOT_ARRAY_ARGS: ReadonlySet<string> = new Set(['readTransactionSettings', 'applyTransactionSettings']);
+
 for (const [member, impl] of Object.entries(STORE_MEMBERS)) {
   Object.defineProperty(RustEngine.prototype, member, {
     configurable: true,
     writable: true,
     enumerable: false,
-    value: function served(this: RustEngine, ...args: unknown[]): Promise<unknown> {
+    value: function served(this: RustEngine, ...callArgs: unknown[]): Promise<unknown> {
+      // A settings call keeps the names and values it was given: the caller may reuse its arrays while the call waits
+      // for admission or its turn, so they are copied here, before the first await.
+      const args = SNAPSHOT_ARRAY_ARGS.has(member) ? callArgs.map((arg) => (Array.isArray(arg) ? [...arg] : arg)) : callArgs;
       // On a transaction-bound clone the call keeps its order with the clone's nested transactions (clone-calls.ts).
       const run = () => runServedCall(this, member, async () => {
         const store = this.openStoreIfOpen(member) ?? await this.storeFor(member, args);

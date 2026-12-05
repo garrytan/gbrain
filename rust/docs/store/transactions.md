@@ -89,12 +89,19 @@ becomes visible to the brain in one commit, or not at all.
       one connection do: a read, apply or savepoint made while an apply runs waits for it, so a
       read made right after an apply sees all of it and the later of two applies of one name wins.
       A call copies its names and values when it is made, so a caller may reuse its arrays.
-      Limits it shares with PGLite and Postgres, not closed here: a write that awaits work of its
-      own before it sends its statement (a `putPage` with a `source_path` reads the source first,
-      and PGLite's `putPage` locks and reads the page first) is ordered by when that statement is
-      sent, so a settings call made while it waits takes effect first; and a settings call made on
-      a parent while a nested transaction is still opening is ordered by when the parent's call was
-      made, so the savepoint's rollback restores the settings saved when it opened.
+      A settings call is held back until the writes that were running on the transaction (or nested
+      transaction) when it was called have settled, so a write that awaits work of its own before it
+      sends its statement (a `putPage` with a `source_path` reads the source first, and PGLite's
+      `putPage` locks and reads the page first) is stored under the trust tier that was current when
+      it was called, as on PGLite and Postgres. The hold ends when the write ends, whether it
+      succeeds, fails, is refused or meets an aborted transaction. A write that a pending nested
+      transaction holds back is not waited for, because the nested transaction's callback may be
+      waiting on the settings call. A call copies its names and values when it is made, and a
+      savepoint saves and restores the settings map and the trust settings on the same chain as the
+      settings calls, so a parent's call made while a nested transaction opens or rolls back is kept
+      or undone whole, never half. A limit shared with PGLite and Postgres, not closed here: a
+      parent's settings call made while a nested transaction is still opening is ordered by when the
+      parent's call was made, so the savepoint's rollback restores the settings saved when it opened.
     - Outside a transaction an apply keeps nothing, as a lone `set_config(..., true)` on PGLite.
     - A name never set reads `null`. A name set before on the engine reads `''`, as Postgres
       keeps a placeholder for it on the connection.
