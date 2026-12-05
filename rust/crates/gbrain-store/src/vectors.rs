@@ -2804,6 +2804,59 @@ mod tests {
         chunk.chunk_text.push_str(" more");
         s.write(|tx| crate::put_json(tx, &key, &chunk)).unwrap();
         assert_eq!(vector_generation(&*s.read().unwrap()).unwrap(), before + 1);
+        // A statement that changes the id and writes the vector too moves it once, by its vector
+        // write: the guard adds nothing then.
+        chunk.id += 1000;
+        s.write(|tx| {
+            crate::put_json(tx, &key, &chunk)?;
+            crate::embeddings::put_chunk_vector(tx, page_id, 0, "m", 0, &axis(1, 4))
+        })
+        .unwrap();
+        let read = s.read().unwrap();
+        assert_eq!(vector_generation(&*read).unwrap(), before + 2);
+        let index = load_index(&*read, Some(&s.vectors)).unwrap();
+        assert_eq!(index.chunks[0].chunk_id, Some(chunk.id));
+    }
+
+    /// Chunk writes with no vector involved leave the vector generation alone: new chunks with no
+    /// embedding (new chunk ids at places that hold no vector), on a new page and on a page that
+    /// already holds vectors, and a page write.
+    #[test]
+    fn a_chunk_write_without_a_vector_leaves_the_vector_generation_alone() {
+        let s = store();
+        page(&s, "default", "kept", &[axis(0, 4)], json!({}));
+        let before = vector_generation(&*s.read().unwrap()).unwrap();
+        page(&s, "default", "plain", &[vec![], vec![]], json!({}));
+        assert_eq!(vector_generation(&*s.read().unwrap()).unwrap(), before);
+        let read = s.read().unwrap();
+        let kept = crate::pages::read_page(&*read, "default", "kept")
+            .unwrap()
+            .unwrap()
+            .id;
+        let mut extra: ChunkRecord = crate::get_json(&*read, &keys::chunk(kept, 0))
+            .unwrap()
+            .unwrap();
+        drop(read);
+        extra.chunk_index = 7;
+        extra.id += 5000;
+        s.write(|tx| crate::put_json(tx, &keys::chunk(kept, 7), &extra))
+            .unwrap();
+        assert_eq!(vector_generation(&*s.read().unwrap()).unwrap(), before);
+        // A page write with the same body keeps its chunks and vectors: nothing moves. A body edit
+        // drops the stale vector, which moves the generation once, as it did before the guard.
+        let put = |body: &str| {
+            let input: PageInput = serde_json::from_value(
+                json!({"type": "note", "title": "kept", "compiled_truth": body}),
+            )
+            .unwrap();
+            let opts: PutPageOptions =
+                serde_json::from_value(json!({"sourceId": "default"})).unwrap();
+            s.put_page("kept", &input, &opts).unwrap();
+            vector_generation(&*s.read().unwrap()).unwrap()
+        };
+        assert_eq!(put("body kept"), before);
+        assert_eq!(put("body kept, edited"), before + 1);
+        assert_eq!(put("body kept, edited"), before + 1);
     }
 
     /// A unit vector at `angle` radians from axis 0 toward axis 1: a larger angle is farther from
