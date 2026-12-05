@@ -139,6 +139,19 @@ describe('the source-registry and config guard', () => {
     expect(calls).toEqual(['getConfig(["rust_server.owner_token_ids"])', 'getConfig(["rust_server.owner_token_ids"])', 'getConfig(["policy.approved.owner"])', 'readSourceRow(["team-secret"])']);
   });
 
+  test('the key list keeps a default-source key only when its value was read and names a granted source', async () => {
+    const run = (values: Array<{ key: string; value: string }>) => {
+      const engine = { getConfigValues: async () => values };
+      const listed = remoteRegistryGuard(engine, 'listConfigKeys', async () => ['sources.default', 'search.mode'])!;
+      return asMemberKey(() => listed('') as Promise<string[]>);
+    };
+    expect({
+      granted: await run([{ key: 'sources.default', value: 'team-open' }]),
+      outside: await run([{ key: 'sources.default', value: 'team-secret' }]),
+      goneMeanwhile: await run([]),
+    }).toEqual({ granted: ['sources.default', 'search.mode'], outside: ['search.mode'], goneMeanwhile: ['search.mode'] });
+  });
+
   test('a call run with the mark cleared runs unchanged, even inside a member key\'s call', async () => {
     const { engine, plain } = recorder();
     const guarded = remoteRegistryGuard(engine, 'getConfig', plain('getConfig', 'secret'))!;

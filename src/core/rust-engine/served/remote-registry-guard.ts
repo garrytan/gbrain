@@ -72,9 +72,9 @@ const REGISTRY_GUARDS: Readonly<Record<string, Guard>> = {
     const keys = ((await plain(...args)) as string[]).filter(key => memberMayReadConfig(key, grant));
     const valued = keys.filter(key => VALUE_NAMES_SOURCE.has(key));
     if (!valued.length) return keys;
-    const rows = await engine.getConfigValues(valued);
-    const hidden = new Set(rows.filter(row => !memberMayReadConfigValue(row.key, row.value, grant)).map(row => row.key));
-    return keys.filter(key => !hidden.has(key));
+    // A value-checked key stays only when its value was read and names a granted source (a row gone meanwhile is left out).
+    const shown = new Set((await engine.getConfigValues(valued)).filter(row => memberMayReadConfigValue(row.key, row.value, grant)).map(row => row.key));
+    return keys.filter(key => !VALUE_NAMES_SOURCE.has(key) || shown.has(key));
   },
 };
 
