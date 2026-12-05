@@ -23,7 +23,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { PgliteClosingError } from '../src/core/pglite-lifecycle.ts';
+import { PgliteClosingError, registerPgliteReopen } from '../src/core/pglite-lifecycle.ts';
 import { inspectLock, tryAcquireDbLock } from '../src/core/db-lock.ts';
 import { acquireLock, inspectLockHolder, LiveServeLockError, peekLock, releaseLock } from '../src/core/pglite-lock.ts';
 import { probeLivePgliteHolder } from '../src/core/bootstrap/uninstall.ts';
@@ -380,5 +380,20 @@ describe('GST-5088 Bug 2: post-SIGKILL stale lock recovery on persistent PGLite'
     // Test cleanup: close raw handle and release lock so the temp dir can be removed cleanly.
     try { await origClose(); } catch {}
     await releaseLock(heldLock as Parameters<typeof releaseLock>[0]);
+
+    // D. A throwing reopen listener during reconnect() must close the reopened DB before releasing the kernel lock.
+    const listenerDir = join(root, 'listener-throw.pglite');
+    const listenerEngine = new PGLiteEngine();
+    await listenerEngine.connect({ engine: 'pglite', database_path: listenerDir });
+    await listenerEngine.initSchema();
+    const unregThrow = registerPgliteReopen(listenerEngine, () => { throw new Error('reopen listener failed'); });
+    try {
+      await expect(listenerEngine.reconnect()).rejects.toThrow('reopen listener failed');
+      expect(inspectLockHolder(listenerDir).held).toBe(false);
+      await expect(listenerEngine.executeRaw('SELECT 1')).rejects.toThrow(/not connected/i);
+    } finally {
+      unregThrow();
+      await listenerEngine.disconnect().catch(() => {});
+    }
   }, 120_000);
 });

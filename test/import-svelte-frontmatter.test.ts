@@ -151,12 +151,18 @@ describe('GST-5088 Bug 1: closed template/bracket YAML frontmatter scalars', () 
       'tags: [a, "b" c] # migrated',
       'tags: [a, "b" c] # note [x]',
       'meta: {a: 1, "b" c} # migrated',
+      'tags: [one, two # ] to be closed later',
+      'tags: [one, "two] three" four',
+      "tags: [one, 'two] three' four",
+      'tags: [one, "two\\" ] three" four',
+      'title: {@render hero()} # TODO rename',
     ]) {
       const parsed = parseMarkdown(doc(block), 'docs/malformed-comment.md', { validate: true });
       expect(classifyImportHold(parsed)).toMatchObject({ code: 'invalid_frontmatter', reason: 'needs_interpretation' });
     }
     expect(parseMarkdown(doc('title: [WIP] Fix #42'), 'docs/wip-hash.md', { validate: true }).title).toBe('[WIP] Fix #42');
     expect(parseMarkdown(doc('title: [Docs](https://example.com#section)'), 'docs/anchor.md', { validate: true }).title).toBe('[Docs](https://example.com#section)');
+    expect(parseMarkdown(doc("title: [Don't panic] Guide"), 'docs/apostrophe.md', { validate: true }).title).toBe("[Don't panic] Guide");
 
     for (const block of ['visibility: {@render ...}', 'readable_by: {#if ...}', 'access: [WIP] private']) {
       const parsed = parseMarkdown(doc(block), 'docs/protected.md', { validate: true });
@@ -252,5 +258,47 @@ describe('GST-5088 Bug 1: closed template/bracket YAML frontmatter scalars', () 
       expect(renderPage?.page.title).toBe('{@render ...}');
       expect(ifPage?.page.title).toBe('{#if ...}');
     });
+
+    // Managed git-backed gbrain import also reports recovered YAML frontmatter on stderr.
+    const managedHome = mkdtempSync(join(tmpdir(), 'gbrain-svelte-managed-cli-'));
+    const managedRepo = join(managedHome, 'repo');
+    const importDocs = join(managedHome, 'incoming');
+    try {
+      mkdirSync(join(managedHome, '.gbrain'), { recursive: true });
+      writeFileSync(
+        join(managedHome, '.gbrain', 'config.json'),
+        JSON.stringify({
+          engine: 'pglite',
+          database_path: join(managedHome, '.gbrain', 'brain.pglite'),
+          embedding_dimensions: 1536,
+        }) + '\n',
+      );
+      mkdirSync(managedRepo, { recursive: true });
+      await makeGitFixture(managedRepo);
+      mkdirSync(importDocs, { recursive: true });
+      writeFileSync(join(importDocs, 'snippet.md'), doc('title: {#snippet row()}\ntype: concept', 'Snippet docs.\n'));
+
+      const env = { HOME: managedHome, GBRAIN_HOME: managedHome };
+      expect((await runCli(['init', '--migrate-only'], env)).exitCode).toBe(0);
+      const setupEng = new PGLiteEngine();
+      await setupEng.connect({ engine: 'pglite', database_path: join(managedHome, '.gbrain', 'brain.pglite') });
+      try {
+        await setupEng.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+        await setupEng.executeRaw("INSERT INTO sources(id,name,local_path,config) VALUES($1,$1,$2,'{}')", ['managed-svelte', managedRepo]);
+        await setupEng.setConfig('sync.write_through', 'true');
+        await withEnv({ HOME: managedHome, GBRAIN_HOME: managedHome }, () => claimWorktree(setupEng, 'managed-svelte', managedRepo));
+        await setupEng.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+      } finally {
+        await setupEng.disconnect();
+      }
+
+      const managedImp = await runCli(['import', importDocs, '--source', 'managed-svelte', '--no-embed', '--json'], env);
+      expect(managedImp.exitCode).toBe(0);
+      const payload = JSON.parse(managedImp.stdout);
+      expect(payload).toMatchObject({ status: 'success', imported: 1, errors: 0 });
+      expect(managedImp.stderr).toContain('recovered unquoted YAML frontmatter');
+    } finally {
+      rmSync(managedHome, { recursive: true, force: true });
+    }
   }, 180_000);
 });

@@ -111,8 +111,23 @@ interface Rule { kind: RecoveryKind; replace: Row[]; removeThrough: number }
 function isClosedBracketScalar(value: string): boolean {
   const stack: string[] = [];
   let firstClose = -1;
+  let quote: '"' | "'" | null = null;
   for (let i = 0; i < value.length; i++) {
     const ch = value[i]!;
+    if (quote) {
+      if (quote === '"' && ch === '\\') { i++; continue; }
+      if (quote === "'" && ch === "'" && value[i + 1] === "'") { i++; continue; }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '#' && i > 0 && (value[i - 1] === ' ' || value[i - 1] === '\t')) {
+      if (stack.length !== 0) return false;
+      break;
+    }
+    if (ch === '"' || ch === "'") {
+      if (stack.length > 0 && (i === 1 || /[\s,:\[{]/.test(value[i - 1]!))) quote = ch;
+      continue;
+    }
     if (ch === '{') stack.push('}');
     else if (ch === '[') stack.push(']');
     else if (ch === '}' || ch === ']') {
@@ -121,9 +136,10 @@ function isClosedBracketScalar(value: string): boolean {
       if (stack.length === 0 && firstClose < 0) firstClose = i;
     }
   }
-  if (stack.length !== 0 || firstClose < 0) return false;
+  if (quote !== null || stack.length !== 0 || firstClose < 0) return false;
   const tail = value.slice(firstClose + 1);
-  if (tail.trim().length > 0 && !/^[ \t]+#/.test(tail)) return true;
+  if (/^[ \t]+#/.test(tail)) return false;
+  if (tail.trim().length > 0) return true;
   return /^\{(?:[@#%!]|{)/.test(value);
 }
 

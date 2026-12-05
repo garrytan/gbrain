@@ -107,9 +107,9 @@ export interface LiveHolder {
 
 /**
  * Probe `<dataDir>/.gbrain-lock/lock` for a LIVE holder. Mirrors
- * pglite-lock.ts's classification (subcommand field with command-string
- * fallback; only an affirmatively-dead PID reads as dead) without acquiring,
- * reaping, or opening anything. Unreadable/absent lock → null (no live holder
+ * pglite-lock.ts's classification (non-blocking kernel-lock check for kernel-v1
+ * metadata, PID liveness for legacy metadata) without reaping metadata or
+ * opening the database. Unreadable/absent lock → null (no live holder
  * provable — uninstall proceeds; a dead holder's stale lock dir is inert).
  *
  * `deps` is test-only injection for the namespace-evidence readers and our
