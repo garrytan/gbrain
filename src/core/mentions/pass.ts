@@ -686,8 +686,12 @@ export async function runMentionPass(engine: BrainEngine, opts: MentionPassOpts 
     return result;
   }
   if (opts.maxPages !== undefined && opts.maxPages <= 0) {
-    result.remaining = await countMentionDuePages(engine, opts.sourceId);
-    result.state = result.remaining > 0 ? 'pending' : 'complete';
+    let due = 0;
+    for (const sourceId of sources) {
+      due += await countIndexDuePages(engine, sourceId, linkableTypesFor(await loadSourcePack(engine, sourceId), policy));
+    }
+    result.remaining = due;
+    result.state = due > 0 ? 'pending' : 'complete';
     return result;
   }
   const allowCrossSource = await isCrossSourceLinksEnabled(engine);

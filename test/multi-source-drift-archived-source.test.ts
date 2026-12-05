@@ -69,4 +69,16 @@ describe('multi_source_drift skips archived sources (#11076)', () => {
     const remote = await doctorReportRemote(engine);
     expect(remote.checks.find(c => c.name === 'multi_source_drift')?.status).toBe('warn');
   });
+
+  test('an unrelated source with historical malformed string config does not break scoped multi_source_drift', async () => {
+    await engine.executeRaw(
+      "INSERT INTO sources(id,name,local_path,archived,config) VALUES('corrupt-other','corrupt-other',NULL,FALSE,to_jsonb('not-valid-json'::text))",
+    );
+    const all = await engine.listAllSources();
+    expect(all.find(s => s.id === 'corrupt-other')?.config).toEqual({});
+
+    const scoped = await doctorReportRemote(engine, { sourceIds: ['default', 'active-src'] });
+    const scopedDrift = scoped.checks.find(c => c.name === 'multi_source_drift');
+    expect(scopedDrift?.status).toBe('ok');
+  });
 });

@@ -2157,8 +2157,20 @@ export async function extractStaleFromDB(
   const grammar = await readLineGrammarSettings(engine), lineGrammar = { enabled: grammar.enabled, allowUndeclaredTypes: grammar.allowUndeclaredTypes };
   const versionTs = linkExtractorWatermarkFor(grammar.generation);
 
-  // Pre-flight count — cheap indexed COUNT. dry-run reports and returns.
   const managed = await managedPersistenceEnabled(engine), wantedProducers = managed || includeFrontmatter ? undefined : ['body']; // #9295
+  // Managed brains: the writer guard owns canonical rows, so both dry-run previews
+  // (which exclude held link failures unless --retry-held) and real sweeps run on the one managed path.
+  if (managed) {
+    const { runManagedStaleExtraction, formatManagedStaleExtraction } = await import('../core/persistence/links-maintenance.ts');
+    const r = await runManagedStaleExtraction(engine, { sourceId: sourceIdFilter, dryRun, catchUp, timeBudgetMs, maxPages: opts.maxPages, counts: !opts.quiet, retryHeld: opts.retryHeld, signal: opts.signal, mentions: opts.mentions, slugs: opts.slugs });
+    if (!jsonMode) log(formatManagedStaleExtraction(r, dryRun, false));
+    else if (!opts.quiet) process.stdout.write(formatManagedStaleExtraction(r, dryRun, true) + '\n');
+    return { linksCreated: r.created, timelineCreated: r.timeline, pagesProcessed: r.pages, staleRemaining: r.remaining + (dryRun ? (r.mention_due ?? 0) : (r.mentions?.remaining ?? 0)),
+      ...(r.skipped > (r.attendance_skipped ?? 0) ? { skippedChanged: r.skipped - (r.attendance_skipped ?? 0) } : {}), ...(r.attendance_skipped ? { skippedAttendanceIncomplete: r.attendance_skipped } : {}), ...(r.mentions ? { mentions: r.mentions } : {}),
+      ...(r.failed ? { linkFailed: r.failed, linkFailures: r.failures } : {}), ...(r.systemic?.length ? { linkSystemic: r.systemic } : {}) };
+  }
+
+  // Pre-flight count — cheap indexed COUNT. dry-run reports and returns.
   const totalStale = await engine.countStalePagesForExtraction({ sourceId: sourceIdFilter, versionTs, wantedProducers });
   if (dryRun) {
     const m = await previewMentionPass(engine, sourceIdFilter), counts = opts.quiet ? null : await staleExtractionCounts(engine, sourceIdFilter);
@@ -2170,18 +2182,6 @@ export async function extractStaleFromDB(
       log(`(dry run) ${totalStale} page(s) need link/timeline extraction${limitNote}; ${m.due} page(s) need a mention pass (last pass: ${m.last_pass_at ?? 'never'}). Run without --dry-run to extract.${counts ? `\n${formatStaleCounts(counts)}` : ''}`);
     }
     return { linksCreated: 0, timelineCreated: 0, pagesProcessed: 0, staleRemaining: totalStale + m.due };
-  }
-  // Managed brains: the writer guard owns canonical rows, so links, missing
-  // canonical timeline rows and the watermark publish on the one managed path
-  // (the mention pass runs inside it).
-  if (managed) {
-    const { runManagedStaleExtraction, formatManagedStaleExtraction } = await import('../core/persistence/links-maintenance.ts');
-    const r = await runManagedStaleExtraction(engine, { sourceId: sourceIdFilter, catchUp, timeBudgetMs, maxPages: opts.maxPages, counts: !opts.quiet, retryHeld: opts.retryHeld, signal: opts.signal, mentions: opts.mentions, slugs: opts.slugs });
-    if (!jsonMode) log(formatManagedStaleExtraction(r, false, false));
-    else if (!opts.quiet) process.stdout.write(formatManagedStaleExtraction(r, false, true) + '\n');
-    return { linksCreated: r.created, timelineCreated: r.timeline, pagesProcessed: r.pages, staleRemaining: r.remaining + (r.mentions?.remaining ?? 0),
-      ...(r.skipped > (r.attendance_skipped ?? 0) ? { skippedChanged: r.skipped - (r.attendance_skipped ?? 0) } : {}), ...(r.attendance_skipped ? { skippedAttendanceIncomplete: r.attendance_skipped } : {}), ...(r.mentions ? { mentions: r.mentions } : {}),
-      ...(r.failed ? { linkFailed: r.failed, linkFailures: r.failures } : {}), ...(r.systemic?.length ? { linkSystemic: r.systemic } : {}) };
   }
 
   // Resolver + cross-source resolution map built ONCE before the loop (the

@@ -603,15 +603,43 @@ const LAST_EVIDENCE_KEY = 'dream.patterns.last_evidence_ts';
  * provenance; falls back to the trailing 6-hex transcript hash suffix
  * (`-<hash6>` or `-<hash6>-c<idx>`), else treats the slug as its own origin.
  */
+const SLUG_HASH_RE = /-([0-9a-f]{6})(?:-c\d+)?$/;
+
 export function reflectionOrigin(reflection: Pick<ReflectionRef, 'slug' | 'rawSource'>): string {
   const raw = reflection.rawSource?.trim();
   if (raw) return `raw:${raw}`;
-  const m = /-([0-9a-f]{6})(?:-c\d+)?$/.exec(reflection.slug);
+  const m = SLUG_HASH_RE.exec(reflection.slug);
   return m ? `hash:${m[1]}` : `slug:${reflection.slug}`;
 }
 
+function buildCohortOriginResolver(
+  reflections: ReadonlyArray<Pick<ReflectionRef, 'slug' | 'rawSource'>>,
+): (reflection: Pick<ReflectionRef, 'slug' | 'rawSource'>) => string {
+  const hashToRaws = new Map<string, Set<string>>();
+  for (const r of reflections) {
+    const raw = r.rawSource?.trim();
+    if (!raw) continue;
+    const m = SLUG_HASH_RE.exec(r.slug);
+    if (!m) continue;
+    let set = hashToRaws.get(m[1]!);
+    if (!set) { set = new Set(); hashToRaws.set(m[1]!, set); }
+    set.add(`raw:${raw}`);
+  }
+  const unambiguous = new Map<string, string>();
+  for (const [hash, raws] of hashToRaws) {
+    if (raws.size === 1) unambiguous.set(hash, [...raws][0]!);
+  }
+  return (r) => {
+    const raw = r.rawSource?.trim();
+    if (raw) return `raw:${raw}`;
+    const m = SLUG_HASH_RE.exec(r.slug);
+    return m ? (unambiguous.get(m[1]!) ?? `hash:${m[1]}`) : `slug:${r.slug}`;
+  };
+}
+
 export function distinctOrigins(reflections: ReadonlyArray<Pick<ReflectionRef, 'slug' | 'rawSource'>>): number {
-  return new Set(reflections.map(reflectionOrigin)).size;
+  const resolve = buildCohortOriginResolver(reflections);
+  return new Set(reflections.map(resolve)).size;
 }
 
 /**
@@ -625,11 +653,12 @@ export function selectReflectionsForBudget<T extends Pick<ReflectionRef, 'slug' 
   limit: number,
 ): T[] {
   if (reflections.length <= limit) return [...reflections];
+  const resolve = buildCohortOriginResolver(reflections);
   const selected: T[] = [];
   const taken = new Set<number>();
   const seenOrigins = new Set<string>();
   for (let i = 0; i < reflections.length && selected.length < limit; i++) {
-    const origin = reflectionOrigin(reflections[i]!);
+    const origin = resolve(reflections[i]!);
     if (seenOrigins.has(origin)) continue;
     seenOrigins.add(origin);
     taken.add(i);
@@ -714,9 +743,10 @@ export function buildPatternsPrompt(
   outputSlugPrefix = 'wiki/personal/patterns',
   today: string,
 ): string {
+  const resolveOrigin = buildCohortOriginResolver(reflections);
   const originLabels = new Map<string, string>();
   const labelFor = (r: ReflectionRef): string => {
-    const key = reflectionOrigin(r);
+    const key = resolveOrigin(r);
     let label = originLabels.get(key);
     if (!label) {
       label = `origin-${originLabels.size + 1}`;

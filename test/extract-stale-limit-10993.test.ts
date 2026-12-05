@@ -14,6 +14,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runPersistenceAdministration } from '../src/core/persistence/administration.ts';
 import { registerLocalWriter, withVerifiedLocalRegistration } from '../src/core/persistence/identity.ts';
+import { MENTION_EXTRACTOR_VERSION, runMentionPass } from '../src/core/mentions/pass.ts';
+import { recordLinkExtractionFailures, LINK_HOLD_THRESHOLD_RUNS } from '../src/core/persistence/links-extraction-holds.ts';
+import { effectiveLinkExtractorWatermark } from '../src/core/link-extraction-watermark.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 let engine: PGLiteEngine;
@@ -139,5 +142,45 @@ describe('extract --stale --limit (#10993)', () => {
     } finally {
       rmSync(tmpHome, { recursive: true, force: true });
     }
+  });
+
+  test('runMentionPass with maxPages=0 reports index-due alias backlog as pending (matching --dry-run)', async () => {
+    await engine.executeRaw(
+      `INSERT INTO pages (slug, source_id, type, title, compiled_truth, timeline, links_extracted_at)
+       VALUES ('companies/acme-example', 'default', 'company', 'Acme Example', 'Company page.', '', now() + interval '1 hour')`,
+    );
+    // Mark every page's mention_revision current, leaving only the entity's alias_revision stale (NULL).
+    await engine.executeRaw(
+      `INSERT INTO page_mention_state (page_id, source_id, mention_revision, mention_version, mentions_scanned_at)
+       SELECT id, source_id, knowledge_revision, $1, now() FROM pages`,
+      [MENTION_EXTRACTOR_VERSION],
+    );
+    const res = await runMentionPass(engine, { sourceId: 'default', maxPages: 0 });
+    expect(res.remaining).toBeGreaterThanOrEqual(1);
+    expect(res.state).toBe('pending');
+  });
+
+  test('managed dry-run excludes held link failures unless --retry-held is passed', async () => {
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+    // Leave only notes/p0 stale for link extraction, and hold it via LINK_HOLD_THRESHOLD_RUNS failures.
+    await engine.executeRaw(
+      `UPDATE pages SET links_extracted_at = now() + interval '1 hour' WHERE slug <> 'notes/p0'`,
+    );
+    const generation = await effectiveLinkExtractorWatermark(engine);
+    for (let i = 0; i < LINK_HOLD_THRESHOLD_RUNS; i++) {
+      await recordLinkExtractionFailures(engine, generation, [
+        { slug: 'notes/p0', source_id: 'default', revision: null, code: 'parse_error', message: 'broken' },
+      ]);
+    }
+
+    const dry = JSON.parse((await captureRun(['--stale', '--limit', '1', '--dry-run', '--json'])).trim()) as Record<string, unknown>;
+    expect(dry.stale_pages).toBe(0);
+    expect(dry.selected_stale_pages).toBe(0);
+    expect(dry.selected_mention_due_pages).toBe(1);
+
+    const retryDry = JSON.parse((await captureRun(['--stale', '--limit', '1', '--retry-held', '--dry-run', '--json'])).trim()) as Record<string, unknown>;
+    expect(retryDry.stale_pages).toBe(1);
+    expect(retryDry.selected_stale_pages).toBe(1);
+    expect(retryDry.selected_mention_due_pages).toBe(0);
   });
 });

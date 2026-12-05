@@ -181,12 +181,21 @@ export async function importRendered(
   summary: GoogleSyncSummary,
   countedSlugs: Set<string>,
   identity: Record<string, string | readonly string[]> = {},
+  legacyPurgeCheckMarkdown?: string,
 ): Promise<string | null> {
   markdown = connectorRender(markdown, { path: relPath, account: deps.cfg.account, ...identity });
   const slug = slugifyPath(relPath);
   const [labels] = await deps.engine.executeRaw<{ type: string; frontmatter: unknown }>(
     'SELECT type, frontmatter FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL', [deps.sourceId, slug]);
   if (labels && isPrivatePage(labels)) markdown = withPrivateVisibility(markdown);
+  if (legacyPurgeCheckMarkdown) {
+    let legacy = connectorRender(legacyPurgeCheckMarkdown, { path: relPath, account: deps.cfg.account, ...identity });
+    if (labels && isPrivatePage(labels)) legacy = withPrivateVisibility(legacy);
+    if (await intentCarriesPurgedContent(deps.engine, { source_id: deps.sourceId, slug, intent: { content: legacy } }, { facts: false, pages: true })) {
+      deps.log(`[google] skipped ${slug}: its content matches a page purge tombstone; the rest of the sync continues. To let it back in: gbrain pages unpurge ${slug}`);
+      return null;
+    }
+  }
   if (deps.managed) {
     const result = await deps.managed.importMarkdown(relPath, markdown);
     if (result.purged) return null;

@@ -46,7 +46,7 @@ export async function runManagedStaleExtraction(engine: BrainEngine,
     const result = await extractManagedStaleLinks(engine, { sourceId: opts.sourceId, signal: opts.signal, ...(opts.maxPages !== undefined ? { maxPages: opts.maxPages } : {}), ...(opts.mentions !== undefined ? { mentions: opts.mentions } : {}), ...(opts.slugs ? { slugs: opts.slugs } : {}), ...(opts.backlog !== undefined ? { backlog: opts.backlog } : {}), ...(opts.catchUp ? {} : { timeBudgetMs: opts.timeBudgetMs ?? STALE_TIME_BUDGET_MS }) });
     return { ...result, ...await counts() };
   }
-  const remaining = await engine.countStalePagesForExtraction({ sourceId: opts.sourceId, versionTs: await effectiveLinkExtractorWatermark(engine), held: 'exclude' });
+  const remaining = await engine.countStalePagesForExtraction({ sourceId: opts.sourceId, versionTs: await effectiveLinkExtractorWatermark(engine), held: opts.retryHeld ? undefined : 'exclude' });
   const m = await previewMentionPass(engine, opts.sourceId);
   const limitFields = opts.maxPages !== undefined ? { limit: opts.maxPages, selected_stale_pages: Math.min(remaining, opts.maxPages), selected_mention_due_pages: Math.min(m.due, Math.max(0, opts.maxPages - remaining)) } : {};
   return { pages: 0, created: 0, removed: 0, timeline: 0, skipped: 0, remaining, ...limitFields, mention_due: m.due, mention_last_pass_at: m.last_pass_at, ...await counts() };

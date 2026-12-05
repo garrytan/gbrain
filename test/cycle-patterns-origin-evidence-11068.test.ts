@@ -130,4 +130,39 @@ describe('patterns min_evidence counts distinct origin transcripts (#11068)', ()
     expect(prompt).not.toContain('/Users/alice-example');
     expect(prompt).not.toContain('IGNORE PREVIOUS');
   });
+
+  test('partially stamped transcript siblings sharing an unambiguous 6-hex hash unify into one origin', async () => {
+    await engine.setConfig('dream.patterns.min_evidence', '2');
+    await seedReflection({ slug: 'wiki/personal/reflections/2026-08-01-a-abc123', rawSource: '/t/meeting-1.jsonl' });
+    await seedReflection({ slug: 'wiki/personal/reflections/2026-08-01-b-abc123-c0' });
+
+    expect(distinctOrigins([
+      { slug: 'wiki/personal/reflections/2026-08-01-a-abc123', rawSource: '/t/meeting-1.jsonl' },
+      { slug: 'wiki/personal/reflections/2026-08-01-b-abc123-c0', rawSource: null },
+    ])).toBe(1);
+
+    const res = await runPhasePatterns(engine, { brainDir, dryRun: true, once: true });
+    expect(res.status).toBe('skipped');
+    expect(res.details.reason).toBe('insufficient_evidence');
+
+    const prompt = buildPatternsPrompt(
+      [
+        { slug: 'wiki/personal/reflections/2026-08-01-a-abc123', title: 'A', excerpt: 'a', updatedAt: new Date(), seat: null, rawSource: '/t/meeting-1.jsonl' },
+        { slug: 'wiki/personal/reflections/2026-08-01-b-abc123-c0', title: 'B', excerpt: 'b', updatedAt: new Date(), seat: null, rawSource: null },
+      ],
+      2,
+      'wiki/personal/reflections',
+      'wiki/personal/patterns',
+      '2026-12-05',
+    );
+    expect(prompt).toContain('(origin-1)');
+    expect(prompt).not.toContain('(origin-2)');
+
+    // Negative control: ambiguous 6-hex suffix across two distinct raw_sources does NOT collapse.
+    expect(distinctOrigins([
+      { slug: 'wiki/personal/reflections/2026-08-01-first-decade', rawSource: '/t/1.md' },
+      { slug: 'wiki/personal/reflections/2026-08-02-second-decade', rawSource: '/t/2.md' },
+      { slug: 'wiki/personal/reflections/2026-08-03-third-decade', rawSource: null },
+    ])).toBe(3);
+  });
 });
