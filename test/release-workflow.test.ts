@@ -8,6 +8,7 @@
  * to notify-only (`no_asset`) for everyone — this test is the guard.
  */
 import { describe, expect, test } from 'bun:test';
+import { createHash } from 'node:crypto';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -339,13 +340,13 @@ describe('release.yml ↔ ML-DSA-65 offline release signing (GST-5003)', () => {
     expect(String(verifyStep?.run ?? '')).toContain('Refusing unsigned repair');
   });
 
-  test('version completeness job routes 0-byte published SHA256SUMS/.sig into --verify-published (exists=false) while aborting on real download or tooling errors (GST-5160)', () => {
+  test('version completeness job routes 0-byte published SHA256SUMS/.sig into --verify-published (exists=false) while aborting on CDN mismatch, malformed JSON, or tooling errors (GST-5160)', () => {
     const versionSteps = jobs.version.steps as Array<Record<string, unknown>>;
     const vStep = versionSteps.find((s) => s.id === 'v');
     expect(vStep).toBeDefined();
     const versionRun = String(vStep!.run);
-    expect(versionRun).toContain('[ -f "$sums_tmp/SHA256SUMS" ]');
-    expect(versionRun).toContain('[ -f "$sums_tmp/SHA256SUMS.mldsa65.sig" ]');
+    expect(versionRun).toContain('downloaded_asset_matches SHA256SUMS');
+    expect(versionRun).toContain('downloaded_asset_matches SHA256SUMS.mldsa65.sig');
     expect(versionRun).not.toContain('[ -s "$sums_tmp/SHA256SUMS" ]');
     expect(versionRun).not.toContain('[ -s "$sums_tmp/SHA256SUMS.mldsa65.sig" ]');
 
@@ -356,9 +357,7 @@ describe('release.yml ↔ ML-DSA-65 offline release signing (GST-5003)', () => {
       mkdirSync(bin, { recursive: true });
       mkdirSync(join(repo, 'scripts'), { recursive: true });
       writeFileSync(join(repo, 'VERSION'), '0.60.808.0\n');
-      // Fake sleep so retry paths finish instantaneously
       writeFileSync(join(bin, 'sleep'), '#!/usr/bin/env bash\nexit 0\n', { mode: 0o755 });
-      // Fake gh driving release view + release download according to MODE env
       const expected = [
         'gbrain-darwin-arm64',
         'gbrain-darwin-arm64.tar.xz',
@@ -372,21 +371,38 @@ describe('release.yml ↔ ML-DSA-65 offline release signing (GST-5003)', () => {
       ];
       const digest = 'a'.repeat(64);
       const validSums = expected.map((n) => `${digest}  ${n}`).join('\n') + '\n';
+      const sumsHash = createHash('sha256').update(validSums).digest('hex');
+      const emptyHash = createHash('sha256').update('').digest('hex');
       const validAssetsJson = JSON.stringify({
         assets: [
-          ...expected.map((n) => ({ name: n, digest: `sha256:${digest}` })),
-          { name: 'SHA256SUMS', digest: 'sha256:' + 'b'.repeat(64) },
+          ...expected.map((n) => ({ name: n, size: 123, digest: `sha256:${digest}` })),
+          { name: 'SHA256SUMS', size: Buffer.byteLength(validSums), digest: `sha256:${sumsHash}` },
         ],
       });
-      const validAssetsWithSigJson = JSON.stringify({
+      const zeroSumsAssetsJson = JSON.stringify({
         assets: [
-          ...expected.map((n) => ({ name: n, digest: `sha256:${digest}` })),
-          { name: 'SHA256SUMS', digest: 'sha256:' + 'b'.repeat(64) },
-          { name: 'SHA256SUMS.mldsa65.sig', digest: 'sha256:' + 'c'.repeat(64) },
+          ...expected.map((n) => ({ name: n, size: 123, digest: `sha256:${digest}` })),
+          { name: 'SHA256SUMS', size: 0, digest: `sha256:${emptyHash}` },
+        ],
+      });
+      const zeroSigAssetsJson = JSON.stringify({
+        assets: [
+          ...expected.map((n) => ({ name: n, size: 123, digest: `sha256:${digest}` })),
+          { name: 'SHA256SUMS', size: Buffer.byteLength(validSums), digest: `sha256:${sumsHash}` },
+          { name: 'SHA256SUMS.mldsa65.sig', size: 0, digest: `sha256:${emptyHash}` },
+        ],
+      });
+      const healthySigAssetsJson = JSON.stringify({
+        assets: [
+          ...expected.map((n) => ({ name: n, size: 123, digest: `sha256:${digest}` })),
+          { name: 'SHA256SUMS', size: Buffer.byteLength(validSums), digest: `sha256:${sumsHash}` },
+          { name: 'SHA256SUMS.mldsa65.sig', size: 512, digest: `sha256:${'c'.repeat(64)}` },
         ],
       });
       writeFileSync(join(dir, 'assets-valid.json'), validAssetsJson);
-      writeFileSync(join(dir, 'assets-with-sig.json'), validAssetsWithSigJson);
+      writeFileSync(join(dir, 'assets-zero-sums.json'), zeroSumsAssetsJson);
+      writeFileSync(join(dir, 'assets-zero-sig.json'), zeroSigAssetsJson);
+      writeFileSync(join(dir, 'assets-healthy-sig.json'), healthySigAssetsJson);
       writeFileSync(join(dir, 'sums-valid.txt'), validSums);
       writeFileSync(
         join(bin, 'gh'),
@@ -394,8 +410,14 @@ describe('release.yml ↔ ML-DSA-65 offline release signing (GST-5003)', () => {
 set -euo pipefail
 if [ "$1" = "release" ] && [ "$2" = "view" ]; then
   case "$MODE" in
-    zero-sig) cat "$FIXTURE_DIR/assets-with-sig.json" ;;
+    zero-sums) cat "$FIXTURE_DIR/assets-zero-sums.json" ;;
+    zero-sig) cat "$FIXTURE_DIR/assets-zero-sig.json" ;;
+    cdn-zero-sig) cat "$FIXTURE_DIR/assets-healthy-sig.json" ;;
     bad-json) printf '{corrupt-json' ;;
+    empty-json) printf '' ;;
+    obj-assets) printf '{"assets":{}}' ;;
+    bad-item-assets) printf '{"assets":[{}]}' ;;
+    empty-array-assets) printf '{"assets":[]}' ;;
     *) cat "$FIXTURE_DIR/assets-valid.json" ;;
   esac
   exit 0
@@ -412,10 +434,10 @@ if [ "$1" = "release" ] && [ "$2" = "download" ]; then
   done
   case "$MODE:$pattern" in
     dl-fail:SHA256SUMS) exit 1 ;;
-    zero-sums:SHA256SUMS) : > "$out_dir/SHA256SUMS"; exit 0 ;;
-    zero-sig:SHA256SUMS) cp "$FIXTURE_DIR/sums-valid.txt" "$out_dir/SHA256SUMS"; exit 0 ;;
-    zero-sig:SHA256SUMS.mldsa65.sig) : > "$out_dir/SHA256SUMS.mldsa65.sig"; exit 0 ;;
-    ok:SHA256SUMS|bad-json:SHA256SUMS|verify-crash:SHA256SUMS) cp "$FIXTURE_DIR/sums-valid.txt" "$out_dir/SHA256SUMS"; exit 0 ;;
+    zero-sums:SHA256SUMS|cdn-zero-sums:SHA256SUMS) : > "$out_dir/SHA256SUMS"; exit 0 ;;
+    zero-sig:SHA256SUMS|cdn-zero-sig:SHA256SUMS) cp "$FIXTURE_DIR/sums-valid.txt" "$out_dir/SHA256SUMS"; exit 0 ;;
+    zero-sig:SHA256SUMS.mldsa65.sig|cdn-zero-sig:SHA256SUMS.mldsa65.sig) : > "$out_dir/SHA256SUMS.mldsa65.sig"; exit 0 ;;
+    ok:SHA256SUMS|verify-crash:SHA256SUMS) cp "$FIXTURE_DIR/sums-valid.txt" "$out_dir/SHA256SUMS"; exit 0 ;;
     *) exit 1 ;;
   esac
 fi
@@ -424,8 +446,6 @@ exit 9
         { mode: 0o755 },
       );
 
-      // Run in repo root copy? Just point cwd at ROOT while keeping VERSION/scripts real,
-      // except we want a controlled VERSION — symlink scripts + src into repo dir!
       const runMode = (mode: string) => {
         const ghOut = join(dir, `out-${mode}.txt`);
         writeFileSync(ghOut, '');
@@ -445,7 +465,6 @@ exit 9
         return { status: res.status, stdout: res.stdout, stderr: res.stderr, output: readFileSync(ghOut, 'utf8') };
       };
 
-      // Symlink real scripts/ and src/ into temp repo so bun runs the real verifier script
       execFileSync('ln', ['-s', join(ROOT, 'scripts', 'release-sign-mldsa65.ts'), join(repo, 'scripts', 'release-sign-mldsa65.ts')]);
       execFileSync('ln', ['-s', join(ROOT, 'src'), join(repo, 'src')]);
 
@@ -453,6 +472,7 @@ exit 9
       expect(rOk.status, rOk.stderr).toBe(0);
       expect(rOk.output).toContain('exists=true');
 
+      // Published 0-byte SHA256SUMS / .sig (confirmed by assets.json size=0) -> verifier exit 2 -> exists=false
       const rZeroSums = runMode('zero-sums');
       expect(rZeroSums.status, rZeroSums.stderr).toBe(0);
       expect(rZeroSums.output).toContain('exists=false');
@@ -461,14 +481,33 @@ exit 9
       expect(rZeroSig.status, rZeroSig.stderr).toBe(0);
       expect(rZeroSig.output).toContain('exists=false');
 
+      // Transient CDN 0-byte download when assets.json reports a healthy non-zero asset -> MUST abort exit 1
+      const rCdnZeroSums = runMode('cdn-zero-sums');
+      expect(rCdnZeroSums.status).toBe(1);
+      expect(rCdnZeroSums.stderr).toContain('Failed to download published SHA256SUMS matching release API metadata');
+      expect(rCdnZeroSums.output).not.toContain('exists=false');
+
+      const rCdnZeroSig = runMode('cdn-zero-sig');
+      expect(rCdnZeroSig.status).toBe(1);
+      expect(rCdnZeroSig.stderr).toContain('Failed to download published SHA256SUMS.mldsa65.sig matching release API metadata');
+      expect(rCdnZeroSig.output).not.toContain('exists=false');
+
       const rDlFail = runMode('dl-fail');
       expect(rDlFail.status).toBe(1);
       expect(rDlFail.stderr).toContain('Failed to download published SHA256SUMS');
 
-      const rBadJson = runMode('bad-json');
-      expect(rBadJson.status).toBe(1);
-      expect(rBadJson.stderr).toContain('Failed to parse assets JSON');
-      expect(rBadJson.output).not.toContain('exists=false');
+      // Malformed / empty / structurally invalid assets JSON payloads MUST abort exit 1
+      for (const badMode of ['bad-json', 'empty-json', 'obj-assets', 'bad-item-assets'] as const) {
+        const rBad = runMode(badMode);
+        expect(rBad.status, badMode).toBe(1);
+        expect(rBad.stderr, badMode).toContain('Failed to parse assets JSON');
+        expect(rBad.output, badMode).not.toContain('exists=false');
+      }
+
+      // Genuinely empty assets array (empty draft/new release) -> exists=false so release can populate it
+      const rEmptyArr = runMode('empty-array-assets');
+      expect(rEmptyArr.status, rEmptyArr.stderr).toBe(0);
+      expect(rEmptyArr.output).toContain('exists=false');
 
       // Unexpected verifier crash (exit 1, not exit 2) must abort instead of setting exists=false.
       rmSync(join(repo, 'scripts', 'release-sign-mldsa65.ts'));

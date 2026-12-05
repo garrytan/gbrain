@@ -202,8 +202,8 @@ function runVerifyPublished(params: {
   // Parse API metadata first so corrupt/unreadable digests-json aborts (exit 1)
   // rather than being mistaken for an incomplete release (exit 2).
   let rawAssetsJson:
-    | { assets?: Array<{ name?: unknown; digest?: unknown }> }
-    | Array<{ name?: unknown; digest?: unknown }>;
+    | { assets?: Array<{ name?: unknown; digest?: unknown; size?: unknown }> }
+    | Array<{ name?: unknown; digest?: unknown; size?: unknown }>;
   try {
     rawAssetsJson = JSON.parse(readFileSync(params.digestsJsonPath, 'utf8'));
   } catch (err) {
@@ -212,19 +212,42 @@ function runVerifyPublished(params: {
   const assetList = Array.isArray(rawAssetsJson) ? rawAssetsJson : rawAssetsJson?.assets;
   if (!Array.isArray(assetList)) fail('digests-json must contain an assets array');
 
-  if (!existsSync(params.sumsPath)) failPublished(`missing published SHA256SUMS at ${params.sumsPath}`);
-  const rawSums = readFileSync(params.sumsPath);
-  const parsedSums = parseSha256Sums(rawSums);
-  if (!parsedSums.ok) failPublished(`invalid published SHA256SUMS: ${parsedSums.error}`);
-
   const apiDigests = new Map<string, string>();
+  const apiSizes = new Map<string, number>();
   for (const item of assetList) {
     if (typeof item?.name !== 'string') continue;
     if (typeof item.digest === 'string') {
       const m = DIGEST_FIELD_RE.exec(item.digest.trim());
       if (m) apiDigests.set(item.name, m[1]!.toLowerCase());
     }
+    if (typeof item.size === 'number' && Number.isFinite(item.size) && item.size >= 0) {
+      apiSizes.set(item.name, item.size);
+    }
   }
+
+  function assertDownloadedMatchesApi(assetName: string, raw: Buffer): void {
+    const expectedSize = apiSizes.get(assetName);
+    if (expectedSize !== undefined && raw.length !== expectedSize) {
+      fail(
+        `downloaded ${assetName} size (${raw.length} bytes) does not match release API size (${expectedSize} bytes); refusing to treat a corrupt download as a broken published release`,
+      );
+    }
+    const expectedDigest = apiDigests.get(assetName);
+    if (expectedDigest !== undefined) {
+      const actualDigest = createHash('sha256').update(raw).digest('hex');
+      if (actualDigest !== expectedDigest) {
+        fail(
+          `downloaded ${assetName} sha256 (${actualDigest}) does not match release API digest (${expectedDigest}); refusing to treat a corrupt download as a broken published release`,
+        );
+      }
+    }
+  }
+
+  if (!existsSync(params.sumsPath)) failPublished(`missing published SHA256SUMS at ${params.sumsPath}`);
+  const rawSums = readFileSync(params.sumsPath);
+  assertDownloadedMatchesApi(SHA256SUMS_ASSET_NAME, rawSums);
+  const parsedSums = parseSha256Sums(rawSums);
+  if (!parsedSums.ok) failPublished(`invalid published SHA256SUMS: ${parsedSums.error}`);
 
   for (const name of params.expectedAssets) {
     const manifestDigest = parsedSums.entries.get(name);
@@ -244,6 +267,7 @@ function runVerifyPublished(params: {
   }
   if (sigExists) {
     const rawSig = readFileSync(params.sigPath!);
+    assertDownloadedMatchesApi(SHA256SUMS_SIG_ASSET_NAME, rawSig);
     const hasConfiguredTrust =
       params.keyring.keys.length > 0 || params.keyring.enforcedFromVersion !== null || params.requireSigning;
     if (hasConfiguredTrust) {
