@@ -35,6 +35,7 @@
  */
 import { randomUUIDv7 } from 'bun';
 import { spawn, spawnSync } from '../../spawn.ts';
+import { abortableSleep } from '../../retry.ts';
 import { mkdirSync } from 'node:fs';
 import {
   claudeCliConfigDir,
@@ -142,6 +143,30 @@ export class ClaudeCliProcessError extends Error {
     this.apiErrorStatus = opts.apiErrorStatus;
     this.exitCode = opts.exitCode;
   }
+}
+
+/** #10892: `claude` could not be started, so nothing ran. `code` is the spawn errno (ENOENT, ENOEXEC, ...). */
+export class ClaudeCliSpawnError extends Error {
+  readonly code: string | undefined;
+
+  constructor(cause: unknown) {
+    super(`claude-cli spawn failed: ${cause instanceof Error ? cause.message : String(cause)}`);
+    this.name = 'ClaudeCliSpawnError';
+    this.code = (cause as NodeJS.ErrnoException | undefined)?.code;
+  }
+}
+
+/**
+ * #10892: Claude Code installed through npm updates itself by rewriting its
+ * binary in place, so a spawn in that window fails with ENOENT ("Executable not
+ * found in $PATH") or ENOEXEC before the child starts. Nothing ran, so the call
+ * is retried after these pauses. They add up to 18 s, so a missing install
+ * still fails quickly. Tests shorten `delaysMs`.
+ */
+export const claudeCliSpawnRetry = { delaysMs: [1_000, 2_000, 5_000, 10_000] };
+
+function abortError(signal?: AbortSignal): Error {
+  return signal?.reason instanceof Error && signal.reason.name === 'TimeoutError' ? signal.reason : new Error('claude-cli adapter aborted');
 }
 
 /** The result envelope plus the session's event array when stdout carried one (`--verbose`, #6791). */
@@ -495,11 +520,19 @@ function runClaude(
     // keeps the subscription login. GBRAIN_CLAUDE_CLI_USER_SETTINGS=1 opts
     // back in (no flag, no version probe).
     if (process.env.GBRAIN_CLAUDE_CLI_USER_SETTINGS !== '1' && takesNoSettingSources(env)) args.push('--setting-sources', '');
-    const child = spawn(claudeBin(), args, {
+    const start = () => spawn(claudeBin(), args, {
       stdio: ['pipe', 'pipe', 'pipe'],
       cwd: ensureCleanCwd(),
       env,
     });
+    let child: ReturnType<typeof start>;
+    try {
+      child = start();
+    } catch (err) {
+      // Bun throws ENOEXEC from spawn itself instead of emitting 'error'.
+      reject(new ClaudeCliSpawnError(err));
+      return;
+    }
 
     let stdout = '';
     let stderr = '';
@@ -508,7 +541,7 @@ function runClaude(
 
     const onAbort = () => {
       child.kill('SIGTERM');
-      reject(signal?.reason instanceof Error && signal.reason.name === 'TimeoutError' ? signal.reason : new Error('claude-cli adapter aborted'));
+      reject(abortError(signal));
     };
     if (signal) {
       if (signal.aborted) {
@@ -520,7 +553,7 @@ function runClaude(
 
     child.on('error', err => {
       if (signal) signal.removeEventListener('abort', onAbort);
-      reject(new Error(`claude-cli spawn failed: ${err instanceof Error ? err.message : String(err)}`));
+      reject(new ClaudeCliSpawnError(err));
     });
 
     child.on('close', code => {
@@ -592,6 +625,26 @@ function runClaude(
       reject(new Error(`claude-cli stdin write failed (is the claude binary installed?): ${e instanceof Error ? e.message : String(e)}`));
     }
   });
+}
+
+/** The spawn failed the way it does while npm rewrites `claude` in place (#10892). */
+function isClaudeUpdateRace(err: unknown): err is ClaudeCliSpawnError {
+  return err instanceof ClaudeCliSpawnError && (err.code === 'ENOENT' || err.code === 'ENOEXEC');
+}
+
+/** `runClaude`, retried while the spawn fails with ENOENT or ENOEXEC (#10892). */
+async function runClaudeRetryingSpawn(...args: Parameters<typeof runClaude>): Promise<ClaudeRun> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await runClaude(...args);
+    } catch (err) {
+      const delay = claudeCliSpawnRetry.delaysMs[attempt];
+      if (!isClaudeUpdateRace(err) || delay === undefined) throw err;
+      process.stderr.write(`[claude-cli] spawn failed with ${err.code} (claude may be updating itself), retrying in ${delay} ms\n`);
+      const signal = args[3];
+      await abortableSleep(delay, signal).catch(() => { throw abortError(signal); });
+    }
+  }
 }
 
 interface ParsedToolCall {
@@ -780,7 +833,7 @@ export class ClaudeCliLanguageModel implements LanguageModelV2 {
     const toolInstructions = buildToolUseInstructions(options.tools);
     const systemPrompt = [systemText, toolInstructions].filter(s => s.length > 0).join('\n');
 
-    const result = await runClaude(systemPrompt, userBlocks, this.modelId, options.abortSignal, options.maxOutputTokens);
+    const result = await runClaudeRetryingSpawn(systemPrompt, userBlocks, this.modelId, options.abortSignal, options.maxOutputTokens);
     // The CLI reports Anthropic's separate buckets; LanguageModelV2Usage wants
     // the TOTAL input with the cache read as a subset (what every SDK provider
     // reports), so the gateway prices cache tokens once. Cache creation has no
