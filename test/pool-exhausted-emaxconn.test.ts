@@ -12,6 +12,7 @@ import { connectWithRetry, isRetryableDbConnectError } from '../src/core/db.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { opError } from '../src/core/ops/contract.ts';
 import { markOneShotCommand } from '../src/core/persistence/claim-phase.ts';
+import { connectionCapFailure } from '../src/core/persistence/transient-retry.ts';
 import { classifyPgAccessError } from '../src/core/pg-access-classify.ts';
 import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import { isRetryableConnError } from '../src/core/retry-matcher.ts';
@@ -91,6 +92,37 @@ describe('pooler client cap: transaction-mode EMAXCONN matching and classificati
     const verbEnv = toAgentError(wrapped, { transport: 'stdio', op: 'recall', render: { ...render, surface: 'verbs' as const } });
     expect(verbEnv.code).toBe('unavailable');
     expect(verbEnv.reason).toBe('pool_exhausted');
+  });
+
+  test('path-quoting ENOENT naming EMAXCONN is never misclassified as pool_exhausted, retried, or treated as persistence contention', async () => {
+    const fsErr = Object.assign(new Error("ENOENT: no such file or directory, open 'notes/EMAXCONN.md'"), { code: 'ENOENT' });
+    expect(isRetryableConnError(fsErr)).toBe(false);
+    expect(classifyPgAccessError(fsErr).reason).toBe('unknown');
+    expect(connectionCapFailure(fsErr)).toBe(false);
+
+    await withEnv({ GBRAIN_NO_RETRY_CONNECT: undefined }, async () => {
+      const { engine, calls } = scriptedEngine([fsErr, undefined]);
+      await expect(connectWithRetry(engine, CFG, { baseDelayMs: 1, log: () => {}, random: () => 0 })).rejects.toBe(fsErr);
+      expect(calls.n).toBe(1);
+    });
+  });
+
+  test('SQLSTATE 53300 role-limit wording preserves pool_exhausted and SQLSTATE after GBrainError wrapping', () => {
+    const raw = pgFailure('53300', 'FATAL: too many connections for role "app"');
+    const diagnosis = classifyPgAccessError(raw);
+    expect(diagnosis.reason).toBe('pool_exhausted');
+    expect(diagnosis.sqlstate).toBe('53300');
+
+    const wrapped = new GBrainError('Cannot connect to database (pool exhausted)', raw.message, diagnosis.remediation);
+    (wrapped as Error & { code?: string }).code = diagnosis.sqlstate;
+    const reclassified = classifyPgAccessError(wrapped);
+    expect(reclassified.reason).toBe('pool_exhausted');
+    expect(reclassified.sqlstate).toBe('53300');
+
+    const render = { transport: 'stdio' as const, surface: 'full' as const, isCallable: () => true, preapproved: () => false };
+    const env = toAgentError(wrapped, { transport: 'stdio', op: 'query', render });
+    expect(env.code).toBe('database_error');
+    expect(env.reason).toBe('pool_exhausted');
   });
 });
 
@@ -342,4 +374,129 @@ describe('real PostgresEngine against a pooler at its client cap', () => {
       // Every failed attempt must have terminated its pool rather than leaving sockets open until idle_timeout.
       expect(await waitUntilZero(pooler.openCount)).toBe(0);
     }), 15_000);
+
+  function startHoldablePgServer(onHealthProbe?: (socket: Socket) => void) {
+    const sockets = new Set<Socket>();
+    const okSimple = Buffer.concat([pgMsg('C', Buffer.from('SELECT 0\0')), pgMsg('Z', Buffer.from('I'))]);
+    const okExtended = Buffer.concat([
+      pgMsg('1', Buffer.alloc(0)),
+      pgMsg('2', Buffer.alloc(0)),
+      pgMsg('C', Buffer.from('SELECT 0\0')),
+      pgMsg('Z', Buffer.from('I')),
+    ]);
+    const server = createServer((socket: Socket) => {
+      sockets.add(socket);
+      socket.on('close', () => sockets.delete(socket));
+      socket.on('error', () => {});
+      let started = false;
+      let buf = Buffer.alloc(0);
+      socket.on('data', (chunk: Buffer) => {
+        buf = Buffer.concat([buf, chunk]);
+        while (buf.length > 0) {
+          if (!started) {
+            if (buf.length < 8) return;
+            const len = buf.readInt32BE(0);
+            if (buf.length < len) return;
+            const code = buf.readInt32BE(4);
+            buf = buf.subarray(len);
+            if (code === 80877103) { socket.write(Buffer.from('N')); continue; }
+            started = true;
+            socket.write(authOkAndReady());
+            continue;
+          }
+          if (buf.length < 5) return;
+          const msgType = String.fromCharCode(buf[0]!);
+          const msgLen = buf.readInt32BE(1);
+          if (buf.length < 1 + msgLen) return;
+          const payload = buf.subarray(5, 1 + msgLen);
+          buf = buf.subarray(1 + msgLen);
+          if (msgType === 'Q' && payload.toString('utf8').includes('server_version_num') && onHealthProbe) {
+            onHealthProbe(socket);
+          } else if (msgType === 'Q') {
+            socket.write(okSimple);
+          } else if (msgType === 'S') {
+            socket.write(okExtended);
+          } else if (msgType === 'X') {
+            socket.end();
+          }
+        }
+      });
+    });
+    return new Promise<{ port: number; sockets: Set<Socket>; close: () => Promise<void> }>(resolve =>
+      server.listen(0, '127.0.0.1', () => resolve({
+        port: (server.address() as AddressInfo).port,
+        sockets,
+        close: async () => { for (const s of sockets) s.destroy(); await new Promise<void>(r => server.close(() => r())); },
+      })));
+  }
+
+  test('module connect failure after concurrent disconnect + replacement never tears down the replacement singleton', async () => {
+    const gateA = { release: null as (() => void) | null };
+    let probeASeen!: () => void;
+    const probeAPromise = new Promise<void>(r => { probeASeen = r; });
+    const serverA = await startHoldablePgServer((socket) => {
+      gateA.release = () => {
+        if (!socket.destroyed) socket.write(Buffer.concat([errorResponse('XX000', SUPAVISOR_EMAXCONN, 'ERROR'), pgMsg('Z', Buffer.from('I'))]));
+      };
+      probeASeen();
+    });
+    closers.push(serverA.close);
+    const serverB = await startHoldablePgServer();
+    closers.push(serverB.close);
+
+    // Start connect A and pause while its health probe is in flight.
+    const connectA = db.connect({ database_url: `postgresql://gbrain@127.0.0.1:${serverA.port}/postgres?sslmode=disable`, pool_max: 2 }).catch(e => e);
+    await probeAPromise;
+
+    // Detach A via disconnect(), wait until the singleton slot is cleared, then connect replacement B.
+    const discA = db.disconnect();
+    const waitClearDeadline = performance.now() + 2000;
+    while (performance.now() < waitClearDeadline) {
+      try { db.getConnection(); } catch { break; }
+      await new Promise(r => setImmediate(r));
+    }
+    await db.connect({ database_url: `postgresql://gbrain@127.0.0.1:${serverB.port}/postgres?sslmode=disable`, pool_max: 2 });
+    const liveB = db.getConnection();
+
+    // Fail A's probe now that B is published.
+    gateA.release?.();
+    await Promise.all([connectA, discA]);
+
+    // Replacement singleton B must remain published and healthy.
+    expect(db.getConnection()).toBe(liveB);
+    expect(serverB.sockets.size).toBeGreaterThanOrEqual(1);
+    await liveB.unsafe('SELECT 1');
+  }, 15_000);
+
+  test('disconnect during an in-flight instance connect closes the pending pool and blocks late publication', async () => {
+    const gate = { release: null as (() => void) | null };
+    let probeSeen!: () => void;
+    const probeReady = new Promise<void>(r => { probeSeen = r; });
+    const server = await startHoldablePgServer((socket) => {
+      gate.release = () => {
+        if (!socket.destroyed) socket.write(Buffer.concat([pgMsg('C', Buffer.from('SELECT 0\0')), pgMsg('Z', Buffer.from('I'))]));
+      };
+      probeSeen();
+    });
+    closers.push(server.close);
+
+    const engine = new PostgresEngine();
+    const pendingConnect = engine.connect({
+      database_url: `postgresql://gbrain@127.0.0.1:${server.port}/postgres?sslmode=disable`,
+      poolSize: 2,
+    }).then(() => null, e => e);
+
+    await probeReady;
+    const disc = engine.disconnect();
+    // Wait until disconnectInternal clears _sql (no fixed sleep), then release the probe cleanly.
+    const waitDetachDeadline = performance.now() + 2000;
+    while (performance.now() < waitDetachDeadline && (engine as unknown as { _sql: unknown })._sql !== null) {
+      await new Promise(r => setImmediate(r));
+    }
+    gate.release?.();
+    const [err] = await Promise.all([pendingConnect, disc]);
+
+    expect(err).not.toBeNull();
+    expect(await waitUntilZero(() => server.sockets.size)).toBe(0);
+  }, 15_000);
 });

@@ -610,10 +610,10 @@ export class PostgresEngine implements BrainEngine {
         opts.prepare = prepare;
       }
       const instanceOpts = embedded ? { ...opts, ...settingsConnectionOptions(url) } : opts;
-      const pool = postgres(url, traceSqlOptions(withPgTls(url, instanceOpts), 'instance'));
+      const pool = postgres(url, traceSqlOptions(withPgTls(url, instanceOpts), 'instance')); this._sql = pool;
       try { await db.checkPoolAndLoadSharedTypes(pool, url, { persisted: !embedded }); await db.setSessionDefaults(pool); }
-      catch (e: unknown) { await db.endFailedPool(pool); throw (await postgresSecurityConnectError(url, e, instanceOpts)) ?? e; }
-      this._sql = pool; this._connectionStyle = 'instance';
+      catch (e: unknown) { if (this._sql === pool) this._sql = null; await db.endFailedPool(pool); throw (await postgresSecurityConnectError(url, e, instanceOpts)) ?? e; }
+      if (this._sql !== pool) { await db.endFailedPool(pool); throw Object.assign(new Error('Database engine disconnected during connect'), { code: 'CONNECTION_ENDED' }); } this._connectionStyle = 'instance';
 
       // v0.30.1: instance-owned ConnectionManager wraps the read pool we just
       // built. Parent inheritance (T5/X1): worker engines pass their parent's
@@ -688,8 +688,8 @@ export class PostgresEngine implements BrainEngine {
     if (this._sql) {
       // #1972: gbrain-owned hard bound so a PgBouncer drain that never settles
       // can't block teardown until the CLI's 10s force-exit truncates stdout.
-      await db.endPoolBounded(this._sql);
-      this._sql = null;
+      const s = this._sql; this._sql = null;
+      await db.endPoolBounded(s);
       // After this point, _connectionStyle stays 'instance' so a second
       // disconnect() is a no-op rather than falling through and clearing
       // the unrelated module-level db singleton.

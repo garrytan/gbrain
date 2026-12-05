@@ -527,6 +527,7 @@ export async function connect(config: EngineConfig, hooks: PoolHealthHooks = {})
   }
 
   let connectOpts: Record<string, unknown> = {};
+  let created: ReturnType<typeof postgres> | null = null;
   try {
     const prepare = resolvePrepare(url);
     const timeouts = resolveSessionTimeouts();
@@ -557,28 +558,37 @@ export async function connect(config: EngineConfig, hooks: PoolHealthHooks = {})
       if (!prepare) warnPoolerPrepareOffOnce(url);
     }
     connectOpts = opts;
-    sql = postgres(url, traceSqlOptions(withPgTls(url, opts), 'module'));
+    created = postgres(url, traceSqlOptions(withPgTls(url, opts), 'module'));
+    sql = created;
 
     // GBRA-156: a one-shot command's startup reads its retired-marker state beside its persistence row, which opened the
     // pool's second connection on the critical path (about three round trips behind a pooler); it opens beside the first.
-    if (isOneShotCommand() && Number(opts.max) >= 3) sql`SELECT 1`.catch(() => undefined);
+    if (isOneShotCommand() && Number(opts.max) >= 3) created`SELECT 1`.catch(() => undefined);
     // Test connection
-    await checkPoolAndLoadSharedTypes(sql, url);
+    await checkPoolAndLoadSharedTypes(created, url);
+    if (sql !== created) {
+      throw Object.assign(new Error('Database singleton disconnected during connect'), { code: 'CONNECTION_ENDED' });
+    }
     connectedUrl = url;
 
-    await setSessionDefaults(sql);
+    await setSessionDefaults(created);
     return true; // we created the singleton — caller is the owner
   } catch (e: unknown) {
-    const failed = sql;
-    sql = null;
-    connectedUrl = null;
-    if (failed) await endFailedPool(failed);
+    if (created) {
+      if (sql === created) {
+        sql = null;
+        connectedUrl = null;
+      }
+      await endFailedPool(created);
+    }
     const securityRefusal = await postgresSecurityConnectError(url, e, connectOpts);
     if (securityRefusal) throw securityRefusal;
     const msg = e instanceof Error ? e.message : String(e);
     const diagnosis = classifyPgAccessError(e, { url });
     if (diagnosis.reason === 'pool_exhausted') {
-      throw new GBrainError('Cannot connect to database (pool exhausted)', msg, diagnosis.remediation);
+      const wrapped = new GBrainError('Cannot connect to database (pool exhausted)', msg, diagnosis.remediation);
+      if (diagnosis.sqlstate) (wrapped as Error & { code?: string }).code = diagnosis.sqlstate;
+      throw wrapped;
     }
     throw new GBrainError(
       'Cannot connect to database',

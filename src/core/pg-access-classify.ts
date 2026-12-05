@@ -36,6 +36,7 @@ import {
   getCode,
   getMessage,
   isRetryableConnError,
+  quotesPath,
 } from './retry-matcher.ts';
 import { redactConnectionInfo } from './audit/redact-connection-info.ts';
 import { redactUrlsInText } from './url-redact.ts';
@@ -169,7 +170,11 @@ interface ReasonRow {
   codes?: string[];
   /** Code-prefix matches (e.g. every 08xxx connection SQLSTATE). */
   codePrefixes?: string[];
+  /** Exact GBrainError.problem matches (survive wrapping even when SQLSTATE is absent or docs paths appear in fix). */
+  problems?: string[];
   patterns?: RegExp[];
+  /** Ignore regex pattern hits when the message quotes a filesystem path (S-70, e.g. ENOENT notes/EMAXCONN.md). */
+  ignorePatternsWithPath?: boolean;
   /** Left out only on a row for a gbrain-coded error (or one naming `advice`): its advice is that code's error-registry suggestion. */
   remediation?: string;
   /** The error-registry code whose suggestion advises a row matched on a raw Postgres message, whose SQLSTATE has no registry entry. */
@@ -307,7 +312,9 @@ const REASON_ROWS: ReadonlyArray<ReasonRow> = [
     reason: 'pool_exhausted',
     transient: true,
     codes: ['53300'],
+    problems: ['Cannot connect to database (pool exhausted)'],
     patterns: [/EMAXCONNSESSION/i, /\bEMAXCONN\b/i, /max client connections reached/i, /too many clients already/i, /max.*clients?.*in session mode/i, /remaining connection slots are reserved/i],
+    ignorePatternsWithPath: true,
     remediation: `Connection slots are exhausted: the pooler client limit is below the sum of every gbrain process's pool (GBRAIN_POOL_SIZE, plus GBRAIN_DIRECT_POOL_SIZE where a direct route is configured). Keep each long-running process (serve, autopilot, jobs work) at export GBRAIN_POOL_SIZE=${RESIDENT_POOL_FLOOR} or more and run fewer of them (share one gbrain serve --http), or raise the pooler limit; one-shot CLI commands may use GBRAIN_POOL_SIZE=2. See docs/ENGINES.md#pool-sizing.`,
     fix: { kind: 'set_env', name: 'GBRAIN_POOL_SIZE', value: String(RESIDENT_POOL_FLOOR), why: `the floor for a long-running process; when processes x ${RESIDENT_POOL_FLOOR} exceeds the pooler limit, run fewer processes instead of going lower` },
   },
@@ -459,14 +466,19 @@ function looksLikeSqlstate(code: string | undefined): string | undefined {
 /** Classify a THROWN error into a redacted, remediable diagnosis. Never throws. */
 export function classifyPgAccessError(err: unknown, ctx?: PgAccessContext): PgAccessDiagnosis {
   const code = getCode(err);
+  const problem = err && typeof err === 'object' && typeof (err as { problem?: unknown }).problem === 'string'
+    ? (err as { problem: string }).problem
+    : undefined;
   const rawMessage = getMessage(err);
   const message = redact(rawMessage);
+  const hasPath = quotesPath(rawMessage);
 
   for (const row of REASON_ROWS) {
     const codeHit =
       (code && row.codes?.includes(code)) ||
-      (code && row.codePrefixes?.some((p) => code.startsWith(p)));
-    const patternHit = row.patterns?.some((re) => re.test(rawMessage));
+      (code && row.codePrefixes?.some((p) => code.startsWith(p))) ||
+      (problem !== undefined && row.problems?.includes(problem));
+    const patternHit = !(row.ignorePatternsWithPath && hasPath) && row.patterns?.some((re) => re.test(rawMessage));
     if (!codeHit && !patternHit) continue;
     return {
       reason: row.reason,
