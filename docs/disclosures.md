@@ -81,8 +81,17 @@ first.
 - The [December 4 BEAM-10M 40-turn gbrain agent results](benchmarks/2026-12-01-beam10m-agent.md) carries the gbrain,
   Particle and OpenAI lines in its closing Disclosures section, and its [docs index](README.md) row carries all three,
   because it reports gbrain, `particle-1` and `gpt-6.2-sol` results.
+- The [bitter-lesson memory results](benchmarks/2026-12-02-bitter-lesson-memory.md) carry the Particle, gbrain and
+  OpenAI lines in their closing Disclosures section, and their docs index row carries all three, because they report
+  gbrain, `particle-1` and OpenAI model results. README's bullet relies on README's closing Disclosures section.
 
 ## Changelog
+
+### 2026-12-05: Bitter-lesson memory results
+
+"In this repository" lists the [bitter-lesson memory results](benchmarks/2026-12-02-bitter-lesson-memory.md) and its
+docs index row, which carry the Particle, gbrain and OpenAI lines because they report gbrain, `particle-1` and OpenAI
+model results.
 
 ### 2026-12-04: BEAM-10M 40-turn gbrain agent results
 
