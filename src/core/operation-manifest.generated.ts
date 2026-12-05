@@ -136,7 +136,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "verb": true,
     "annotations": {
       "title": "remember (memory write)",
-      "destructiveHint": true,
+      "destructiveHint": false,
       "idempotentHint": true
     },
     "cliHints": {
@@ -147,7 +147,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "area": "memory-verbs",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "entity",
@@ -567,7 +567,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "area": "pages",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "delete_page",
@@ -739,7 +739,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "area": "pages",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "purge_deleted_pages",
@@ -888,7 +888,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "hidden": true
     },
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "fetch",
@@ -1049,7 +1049,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "write",
     "area": "pages",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "append_page",
@@ -1179,7 +1179,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "put-pages"
     },
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "begin_page_upload",
@@ -1326,7 +1326,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "write",
     "area": "pages",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "abort_page_upload",
@@ -2271,7 +2271,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "area": "links",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "remove_link",
@@ -3072,7 +3072,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "write",
     "area": "memory",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "promote_guest_note",
@@ -3404,7 +3404,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "area": "skills",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "delete_skill",
@@ -3702,7 +3702,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "area": "skills",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "join_brain",
@@ -3732,7 +3732,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "area": "skills",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "sync_brain_skills",
@@ -3768,7 +3768,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "area": "skills",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "leave_brain",
@@ -3840,7 +3840,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "area": "sync",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "put_raw_data",
@@ -3868,7 +3868,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "write",
     "area": "pages",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "get_raw_data",
@@ -4143,7 +4143,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "localOnly": true,
     "area": "files",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "file_url",
@@ -4207,7 +4207,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "area": "files",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "file_verify",
@@ -4593,12 +4593,12 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "annotations": {
       "title": "correct",
-      "destructiveHint": true,
+      "destructiveHint": false,
       "idempotentHint": true
     },
     "area": "correct",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "policy_check",
@@ -4907,11 +4907,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "annotations": {
       "title": "log_action (action ledger)",
-      "destructiveHint": true
+      "destructiveHint": false
     },
     "area": "action-ledger",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "ledger",
@@ -5218,7 +5218,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "admin",
     "area": "jobs",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "get_job",
@@ -5352,7 +5352,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "admin",
     "area": "jobs",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "get_job_progress",
@@ -5413,7 +5413,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "admin",
     "area": "jobs",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "replay_job",
@@ -5438,7 +5438,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "mutating": true,
     "area": "jobs",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "send_job_message",
@@ -5518,7 +5518,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "agent",
     "area": "jobs",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "get_agent_job",
@@ -6026,7 +6026,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "area": "takes",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "takes_scorecard",
@@ -6223,7 +6223,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "mutating": true,
     "area": "takes",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "takes_resolve",
@@ -6372,7 +6372,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "mutating": true,
     "area": "takes",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "takes_remove",
@@ -6439,7 +6439,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "localOnly": true,
     "area": "takes",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "whoami",
@@ -6496,7 +6496,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "area": "sources",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "sources_list",
@@ -6704,7 +6704,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "read",
     "mutating": true,
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "get_recent_salience",
@@ -6881,7 +6881,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "hidden": true
     },
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "chronicle_day",
@@ -7097,7 +7097,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "area": "ontology",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "ontology_dimensions",
@@ -7205,7 +7205,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "area": "chronicle",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "volunteer_context",
@@ -7305,7 +7305,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "area": "entities",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "extraction_pending",
@@ -7444,7 +7444,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "area": "entities",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "entity_identity_unlink",
@@ -7552,7 +7552,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "write",
     "area": "memory",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "recall",
@@ -8946,7 +8946,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "admin",
     "area": "admin",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "run_skillopt",
@@ -9039,7 +9039,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "localOnly": false,
     "area": "admin",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "open_loops",
@@ -9438,7 +9438,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "write",
     "area": "household",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "household_mark",
@@ -9500,7 +9500,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "write",
     "area": "household",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "household_replace",
@@ -9678,12 +9678,12 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "annotations": {
       "title": "questions_pin",
-      "destructiveHint": true,
+      "destructiveHint": false,
       "idempotentHint": true
     },
     "area": "questions",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "questions_list",
@@ -9767,11 +9767,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "annotations": {
       "title": "questions_refresh",
-      "destructiveHint": true
+      "destructiveHint": false
     },
     "area": "questions",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   },
   {
     "name": "questions_unpin",
@@ -10016,7 +10016,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "scope": "write",
     "annotations": {
-      "destructiveHint": true,
+      "destructiveHint": false,
       "idempotentHint": true
     },
     "cliHints": {
@@ -10025,6 +10025,6 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "area": "onboarding",
     "effect": "brain",
-    "destructive": true
+    "destructive": false
   }
 ];

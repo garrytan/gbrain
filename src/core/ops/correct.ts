@@ -31,7 +31,7 @@ const correct: Operation = {
   callShape: '{"rule":"Never call alice-example the CTO.","fact_id":"42","corrected_fact":"Alice-example is VP Engineering.","entity":"people/alice-example"}',
   scope: 'write',
   cliHints: { hidden: true },
-  annotations: { title: 'correct', destructiveHint: true, idempotentHint: true },
+  annotations: { title: 'correct', destructiveHint: false, idempotentHint: true },
   handler: async (ctx, p) => (await import('../rules/correct.ts')).runCorrect(ctx, p),
 };
 
