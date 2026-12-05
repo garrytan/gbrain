@@ -280,6 +280,64 @@ describe('release.yml addon_dry_run publishes nothing', () => {
   });
 });
 
+describe('release.yml ↔ ML-DSA-65 offline release signing (GST-5003)', () => {
+  const doc = load(WORKFLOW) as any;
+  const jobs = doc.jobs as Record<string, any>;
+
+  test('sign job is isolated to master release-signing environment with contents: read only and zero bun install', () => {
+    const sign = jobs.sign;
+    expect(sign).toBeDefined();
+    expect(sign.environment).toBe('release-signing');
+    expect(sign.permissions).toEqual({ contents: 'read' });
+    expect(sign.if).toContain("needs.ci-gate.outputs.publish == 'true'");
+    expect(sign.if).toContain('!inputs.addon_dry_run');
+    expect(sign.if).toContain("github.ref == 'refs/heads/master'");
+    const stepsText = JSON.stringify(sign.steps);
+    expect(stepsText).not.toContain('bun install');
+    expect(stepsText).not.toContain('ci-bun-install');
+    expect(stepsText).toContain('scripts/release-sign-mldsa65.ts');
+    // Secret travels via step env, never inlined inside run: command text.
+    const signStep = (sign.steps as any[]).find((s) => s.id === 'sign');
+    expect(signStep.env.GBRAIN_RELEASE_MLDSA65_PRIVATE_KEY).toBe('${{ secrets.GBRAIN_RELEASE_MLDSA65_PRIVATE_KEY }}');
+    expect(String(signStep.run)).not.toContain('secrets.');
+  });
+
+  test('release job depends on sign, verifies SHA256SUMS + .sig before upload, and attaches release-sums/SHA256SUMS*', () => {
+    expect(jobs.release.needs).toContain('sign');
+    const releaseText = JSON.stringify(jobs.release.steps);
+    expect(releaseText).toContain('scripts/release-sign-mldsa65.ts');
+    expect(releaseText).toContain('--verify-only');
+    expect(releaseText).toContain('artifacts/release-sums/SHA256SUMS*');
+    const verifyIdx = (jobs.release.steps as any[]).findIndex((s) => s.name === 'Verify SHA256SUMS and ML-DSA-65 signature before upload');
+    const createIdx = (jobs.release.steps as any[]).findIndex((s) => s.name === 'Create release');
+    expect(verifyIdx).toBeGreaterThan(-1);
+    expect(createIdx).toBeGreaterThan(verifyIdx);
+  });
+
+  test('version completeness check requires SHA256SUMS and conditionally requires SHA256SUMS.mldsa65.sig when signing is active', () => {
+    const versionRun = String(jobs.version.steps[1].run);
+    expect(versionRun).toContain('",SHA256SUMS,"');
+    expect(versionRun).toContain('",SHA256SUMS.mldsa65.sig,"');
+    expect(versionRun).toContain('src/core/release-mldsa65-keyring.json');
+
+    const start = versionRun.indexOf('expected="gbrain-darwin-arm64');
+    const end = versionRun.indexOf('if [ "$complete" = "true" ]', start);
+    const snippet = versionRun.slice(start, end);
+    const base = [...EXPECTED_ASSETS, ...EXPECTED_ARCHIVES, ...RUST_ADDON_ASSETS, 'gbrain-skill-resolver.mjs', 'gbrain-skill-resolver.mjs.sha256'];
+    const evalComplete = (assets: string[], requireSigning: boolean) =>
+      execFileSync(
+        'bash',
+        ['-c', `assets="$1"; REQUIRE_MLDSA65_SIGNING="$2"\n${snippet}\necho "$complete"`, 'bash', assets.sort().join(','), String(requireSigning)],
+        { cwd: ROOT, encoding: 'utf8' },
+      ).trim();
+
+    expect(evalComplete(base, false)).toBe('false'); // missing SHA256SUMS
+    expect(evalComplete([...base, 'SHA256SUMS'], false)).toBe('true'); // Phase 0 unsigned complete
+    expect(evalComplete([...base, 'SHA256SUMS'], true)).toBe('false'); // signing required -> missing .sig
+    expect(evalComplete([...base, 'SHA256SUMS', 'SHA256SUMS.mldsa65.sig'], true)).toBe('true');
+  });
+});
+
 describe('scripts/changelog-entry.sh', () => {
   const FIXTURE = `# Changelog
 

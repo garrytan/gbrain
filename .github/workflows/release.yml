@@ -80,6 +80,7 @@ jobs:
         name: Read VERSION and check for an existing complete release
         env:
           GH_TOKEN: ${{ github.token }}
+          REQUIRE_MLDSA65_SIGNING: ${{ vars.GBRAIN_REQUIRE_MLDSA65_SIGNING || 'false' }}
         run: |
           version="$(tr -d '[:space:]' < VERSION)"
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -96,6 +97,13 @@ jobs:
           for name in "${names[@]}"; do
             case ",$assets," in *",$name,"*) ;; *) complete=false ;; esac
           done
+          # Checksum manifest (always published) and ML-DSA-65 detached signature
+          # (required once an active key is pinned in src/core/release-mldsa65-keyring.json
+          # or GBRAIN_REQUIRE_MLDSA65_SIGNING=true).
+          case ",$assets," in *",SHA256SUMS,"*) ;; *) complete=false ;; esac
+          if [ "$REQUIRE_MLDSA65_SIGNING" = "true" ] || jq -e '(.keys // []) | any(.status == "active")' src/core/release-mldsa65-keyring.json >/dev/null 2>&1; then
+            case ",$assets," in *",SHA256SUMS.mldsa65.sig,"*) ;; *) complete=false ;; esac
+          fi
           if [ "$complete" = "true" ]; then
             echo "exists=true" >> "$GITHUB_OUTPUT"
             echo "Release v$version already published with all assets — nothing to do."
@@ -467,8 +475,61 @@ jobs:
             bundle/gbrain-skill-resolver.mjs
             bundle/gbrain-skill-resolver.mjs.sha256
 
-  release:
+  # Isolated ML-DSA-65 release manifest signing job (GST-5003).
+  # Runs with contents: read only, no id-token, no bun install (uses Bun's built-in
+  # node:crypto exclusively), and inside the master-restricted release-signing
+  # environment so workflow_dispatch from arbitrary branches cannot read the secret.
+  sign:
     needs: [version, ci-gate, build, skill-resolver-bundle, rust-addon-package]
+    if: needs.version.outputs.exists == 'false' && needs.ci-gate.outputs.publish == 'true' && !inputs.addon_dry_run && github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release-signing
+    permissions:
+      contents: read
+    outputs:
+      signed: ${{ steps.sign.outputs.signed }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          ref: ${{ needs.ci-gate.outputs.sha }}
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        with:
+          path: artifacts
+      - id: sign
+        name: Build SHA256SUMS, sign with ML-DSA-65, and verify against pinned keyring
+        env:
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
+          GBRAIN_RELEASE_MLDSA65_PRIVATE_KEY: ${{ secrets.GBRAIN_RELEASE_MLDSA65_PRIVATE_KEY }}
+          GBRAIN_RELEASE_MLDSA65_KEY_ID: ${{ vars.GBRAIN_RELEASE_MLDSA65_KEY_ID }}
+          GBRAIN_REQUIRE_MLDSA65_SIGNING: ${{ vars.GBRAIN_REQUIRE_MLDSA65_SIGNING }}
+        run: |
+          set -euo pipefail
+          bun scripts/release-sign-mldsa65.ts \
+            --tag "v$RELEASE_VERSION" \
+            --out-dir release-sums \
+            --github-output "$GITHUB_OUTPUT" \
+            --file artifacts/gbrain-darwin-arm64/gbrain-darwin-arm64 \
+            --file artifacts/gbrain-darwin-arm64/gbrain-darwin-arm64.tar.xz \
+            --file artifacts/gbrain-linux-x64/gbrain-linux-x64 \
+            --file artifacts/gbrain-linux-x64/gbrain-linux-x64.tar.xz \
+            --file artifacts/gbrain-engine-rust/gbrain-engine-rust-linux-x64-glibc.node \
+            --file artifacts/gbrain-engine-rust/gbrain-engine-rust-darwin-arm64.node \
+            --file artifacts/gbrain-engine-rust/gbrain-engine-rust.sha256.json \
+            --file artifacts/gbrain-skill-resolver.mjs/gbrain-skill-resolver.mjs \
+            --file artifacts/gbrain-skill-resolver.mjs/gbrain-skill-resolver.mjs.sha256
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: release-sums
+          path: release-sums/
+          if-no-files-found: error
+
+  release:
+    needs: [version, ci-gate, build, skill-resolver-bundle, rust-addon-package, sign]
     if: needs.version.outputs.exists == 'false' && needs.ci-gate.outputs.publish == 'true' && !inputs.addon_dry_run
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -481,12 +542,41 @@ jobs:
           # Full history and tags: the notes list reads the fragments every
           # release commit since the previous v* tag folded.
           fetch-depth: 0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
         with:
           path: artifacts
       - name: Check the skill resolver bundle against its sha256
         working-directory: artifacts/gbrain-skill-resolver.mjs
         run: sha256sum -c gbrain-skill-resolver.mjs.sha256
+      - name: Verify SHA256SUMS and ML-DSA-65 signature before upload
+        env:
+          RELEASE_VERSION: ${{ needs.version.outputs.version }}
+          RELEASE_SIGNED: ${{ needs.sign.outputs.signed }}
+          GBRAIN_REQUIRE_MLDSA65_SIGNING: ${{ vars.GBRAIN_REQUIRE_MLDSA65_SIGNING }}
+        run: |
+          set -euo pipefail
+          test -f artifacts/release-sums/SHA256SUMS
+          if [ "$RELEASE_SIGNED" = "true" ]; then
+            test -s artifacts/release-sums/SHA256SUMS.mldsa65.sig
+          else
+            test ! -e artifacts/release-sums/SHA256SUMS.mldsa65.sig
+          fi
+          bun scripts/release-sign-mldsa65.ts \
+            --verify-only \
+            --tag "v$RELEASE_VERSION" \
+            --out-dir artifacts/release-sums \
+            --file artifacts/gbrain-darwin-arm64/gbrain-darwin-arm64 \
+            --file artifacts/gbrain-darwin-arm64/gbrain-darwin-arm64.tar.xz \
+            --file artifacts/gbrain-linux-x64/gbrain-linux-x64 \
+            --file artifacts/gbrain-linux-x64/gbrain-linux-x64.tar.xz \
+            --file artifacts/gbrain-engine-rust/gbrain-engine-rust-linux-x64-glibc.node \
+            --file artifacts/gbrain-engine-rust/gbrain-engine-rust-darwin-arm64.node \
+            --file artifacts/gbrain-engine-rust/gbrain-engine-rust.sha256.json \
+            --file artifacts/gbrain-skill-resolver.mjs/gbrain-skill-resolver.mjs \
+            --file artifacts/gbrain-skill-resolver.mjs/gbrain-skill-resolver.mjs.sha256
       - name: Extract CHANGELOG entry for release notes
         # env-bound, not inlined into the script: VERSION comes from master so
         # it isn't attacker-reachable today, but a `${{ }}` inside `run:` is
@@ -531,6 +621,7 @@ jobs:
             artifacts/gbrain-engine-rust/gbrain-engine-rust.sha256.json
             artifacts/gbrain-skill-resolver.mjs/gbrain-skill-resolver.mjs
             artifacts/gbrain-skill-resolver.mjs/gbrain-skill-resolver.mjs.sha256
+            artifacts/release-sums/SHA256SUMS*
       # [C1 = D6-A] `latest-stable` is the alpha channel's ref: the alpha
       # update check follows it, and so does anyone who pins it by hand. The
       # install surfaces (the README paste block, the BOOTSTRAP_FOR_AGENTS.md

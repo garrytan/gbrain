@@ -672,6 +672,67 @@ two flags and requires the same stdout, stderr and exit code from a fixed set
 of commands on a temporary PGLite brain; only clock, ids and timings are
 masked. Installs through `bun install -g` run the source and are unaffected.
 
+### Offline ML-DSA-65 release signing & key-pinning runbook
+
+`.github/workflows/release.yml` generates a canonical sorted `SHA256SUMS`
+manifest covering all nine release assets in its isolated `sign` job (running in
+the `release-signing` GitHub environment with `contents: read`, no `id-token`,
+and no `bun install`), signs it with Bun 1.4.4's built-in FIPS 204 `ML-DSA-65`
+(`scripts/release-sign-mldsa65.ts`), verifies the signature against
+`src/core/release-mldsa65-keyring.json` before upload, and publishes
+`SHA256SUMS` and `SHA256SUMS.mldsa65.sig` alongside Sigstore build provenance.
+Standalone binaries verify `SHA256SUMS` + `SHA256SUMS.mldsa65.sig` offline in
+`src/core/binary-self-update.ts` before unpacking, `chmod +x`, or swapping.
+
+**Rollout & 1-step secret provisioning (zero downtime):**
+
+1. **Generate the keypair locally** (the private key is written with mode `0600`
+   and never printed to stdout):
+   ```bash
+   bun scripts/release-keygen-mldsa65.ts \
+     --out-private ~/.secrets/gbrain-release-mldsa65.pem \
+     --key-id gbrain-release-2026-01 \
+     --not-before <next-release-version>
+   ```
+2. **Create the `release-signing` GitHub environment restricted to `master`**
+   (Settings → Environments → `release-signing` → Deployment branches: Selected
+   branches → `master`) and upload the private key secret:
+   ```bash
+   gh secret set GBRAIN_RELEASE_MLDSA65_PRIVATE_KEY \
+     --repo garrytan/gbrain \
+     --env release-signing < ~/.secrets/gbrain-release-mldsa65.pem
+   ```
+   (Staging the secret before pinning the public key is safe: while
+   `src/core/release-mldsa65-keyring.json` has no `active` keys and
+   `vars.GBRAIN_REQUIRE_MLDSA65_SIGNING` is not `true`, releases continue to
+   publish `SHA256SUMS` unsigned without failing.)
+3. **Pin the printed public key entry** in `src/core/release-mldsa65-keyring.json`
+   (setting `enforcedFromVersion` to the next release version and adding the
+   `active` key object) in a follow-up PR. Once that PR lands, CI fails closed
+   if `GBRAIN_RELEASE_MLDSA65_PRIVATE_KEY` is missing or mismatches the pinned
+   key, and new binaries require offline ML-DSA-65 verification for all releases
+   at or above `enforcedFromVersion` while retaining Sigstore fallback for
+   historical pre-enforcement tags.
+
+**Key rotation & emergency revocation:**
+
+- **Rotate without stranding clients:** (1) add the new key `K2` with
+  `status: "active"` alongside `K1` in `src/core/release-mldsa65-keyring.json`
+  and ship a release so clients pick up `K2`; (2) replace
+  `GBRAIN_RELEASE_MLDSA65_PRIVATE_KEY` in the `release-signing` environment
+  with `K2` (and set `vars.GBRAIN_RELEASE_MLDSA65_KEY_ID` if multiple active
+  keys exist); (3) mark `K1` as `status: "retiring"` with `notAfterVersion` set
+  to the final version `K1` signed.
+- **Revoke a compromised key:** change its `status` to `"revoked"` in
+  `src/core/release-mldsa65-keyring.json` (keep the entry rather than deleting
+  it so clients return `pq_key_revoked` unambiguously for every version).
+
+**Scope boundary:** the ML-DSA-65 signature authenticates a release's artifacts
+against its exact version tag; moving channel pointers (`latest-stable`,
+`stable`) and initial shell downloads via `scripts/install.sh` remain
+Sigstore-attested (alpha self-updates also enforce a pre-download floor against
+downgrading below the currently running binary version).
+
 ### Release CI gate
 
 The `ci-gate` job (`scripts/release-gate.ts`) holds build, publication and the
