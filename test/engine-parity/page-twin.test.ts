@@ -15,14 +15,16 @@
  *  - Why existing coverage misses it: test/duplicate-import-and-search-source-gst4957.test.ts runs on the SQL engines only
  *    and sets up its brain through executeRaw.
  *  - Seam: none. Typed methods and the twin-resolving code only. Page ids are engine-dependent, so every case maps to slugs
- *    and source ids; the sync stamp is `markSourceSynced`; sources come from the harness fixtures. The get_page operation
+ *    and source ids; the sync stamp is `markSourceSynced`; sources come from the harness fixtures; the private-twin pair's
+ *    `updated_at` comes from the harness fixture `stampUpdatedAt` (the SQL arms; the Rust arm keeps its write order).
+ *    The get_page operation
  *    itself stops on a Rust brain at its first snapshot read (option resolveAlias, a refusal this file does not own), so the
  *    get_page cases run `resolvePreferredPageSnapshot` (the operation's twin step) on a snapshot read without that option.
  *    A Rust twin switch then meets later refusals the pages and trust lanes own (a snapshot read with `resolveAlias: false`,
  *    the trust check's raw SQL); those end the case on their typed refusal, but a refusal of the TWIN read itself is a failure
  *    (`twinReadsAreTyped`).
  */
-import { describe, expect } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { PageInput } from '../../src/core/types.ts';
 import { operationsByName, type OperationContext } from '../../src/core/operations.ts';
@@ -31,7 +33,7 @@ import { resolvePreferredPageSnapshot } from '../../src/core/ops/get-page-twin.t
 import { recallKeylessKeywordRows } from '../../src/core/ops/recall-collapse.ts';
 import { isCapabilityRefusal } from './arm-capabilities.ts';
 import { hybridSearch } from '../../src/core/search/hybrid.ts';
-import { archiveSource, createSource, parityArms, type ParityBackend } from './harness.ts';
+import { archiveSource, createSource, parityArms, stampUpdatedAt, type ParityBackend } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { chunk, seedPage } from './chunk-fixtures.ts';
 
@@ -83,6 +85,25 @@ async function twinReadsAreTyped<T>(run: () => Promise<T>, answered: () => boole
   }
 }
 
+type Stamped = { source_id: string; updated_at: Date | string | null };
+
+/**
+ * The source of the freshest row, by source id on a tie. Timestamps are Date (milliseconds) on a SQL engine and
+ * microsecond ISO text on the Rust store, so the stamps compare in microseconds: two Rust writes in one millisecond keep
+ * their order instead of tying.
+ */
+function freshestSource(rows: readonly Stamped[]): string | null {
+  const stamp = (r: Stamped): number => {
+    if (r.updated_at instanceof Date) return r.updated_at.getTime() * 1000;
+    const text = r.updated_at ?? '';
+    const ms = Date.parse(text);
+    if (!Number.isFinite(ms)) return 0;
+    const micros = /\.\d{3}(\d{1,3})/.exec(text)?.[1]?.padEnd(3, '0') ?? '000';
+    return ms * 1000 + Number(micros);
+  };
+  return rows.length === 0 ? null : rows.reduce((a, b) => (stamp(b) > stamp(a) ? b : a)).source_id;
+}
+
 type Got = { source_id: string; compiled_truth: string } | null;
 
 /** The operation's twin step: the primary snapshot under the caller's scope, then the fresher proven copy if any. */
@@ -104,6 +125,22 @@ async function getTwin(engine: BrainEngine, slug: string, remote: boolean, sourc
   return snapshot?.page ? { source_id: snapshot.page.source_id ?? 'default', compiled_truth: snapshot.page.compiled_truth } : null;
 }
 
+describe('page twin freshest helper', () => {
+  test('two Rust stamps in one millisecond: the later microsecond is the freshest', () => {
+    // The Rust store answers microsecond ISO text; two writes can land in one millisecond (CI run 47372633023, shard 2).
+    expect(freshestSource([
+      { source_id: 'default', updated_at: '2026-03-01T12:00:00.000200Z' },
+      { source_id: 'notes', updated_at: '2026-03-01T12:00:00.000700Z' },
+    ])).toBe('notes');
+  });
+  test('an exact tie keeps the first row by source id, on Date and ISO stamps alike', () => {
+    const at = '2026-03-01T12:00:00.000200Z';
+    expect(freshestSource([{ source_id: 'default', updated_at: at }, { source_id: 'notes', updated_at: at }])).toBe('default');
+    const d = new Date('2026-03-01T12:00:00.000Z');
+    expect(freshestSource([{ source_id: 'default', updated_at: d }, { source_id: 'notes', updated_at: new Date(d) }])).toBe('default');
+  });
+});
+
 describe('engine parity: page twin reads', () => {
   parityTest(
     'readPageTwinCandidates and readPageTwinMeta: live pages of a slug in live sources with their source facts, scoped by source and by caller policy',
@@ -120,6 +157,9 @@ describe('engine parity: page twin reads', () => {
       await engine.softDeletePage('people/ghost', { sourceId: 'default' });
       await engine.putPage('people/hush', note('Hush', 'A public page.'));
       await engine.putPage('people/hush', note('Hush', 'A private twin.', { frontmatter: { visibility: 'private' } } as never), { sourceId: 'notes' });
+      // The private twin is the fresher. The SQL arms take exact times; the Rust arm keeps its microsecond write times, in this order.
+      await stampUpdatedAt(engine, backend, 'default', 'people/hush', '2026-03-01T12:00:00.000200Z');
+      await stampUpdatedAt(engine, backend, 'notes', 'people/hush', '2026-03-01T12:00:00.005700Z');
       await archiveSource(engine, backend, 'old');
 
       // One slug at a time: ids never leave the arm, so each case answers by source id and the facts the twin logic reads.
@@ -131,9 +171,7 @@ describe('engine parity: page twin reads', () => {
           source_id: r.source_id, source_path: r.source_path ?? null, source_uri: r.source_uri ?? null, local_path: r.local_path ?? null,
           synced: r.last_sync_at != null || r.last_commit != null,
         }));
-        // Timestamps are Date on a SQL engine and ISO text on the Rust store; compare what the twin logic reads: which is freshest.
-        const stamp = (r: { updated_at: Date | string | null }) => (r.updated_at instanceof Date ? r.updated_at : new Date(r.updated_at ?? 0)).getTime();
-        const freshest = bySource.length === 0 ? null : bySource.reduce((a, b) => (stamp(b) > stamp(a) ? b : a)).source_id;
+        const freshest = freshestSource(bySource);
         expect(meta.map((m) => m.id).sort()).toEqual(bySource.map((r) => r.id).sort());
         return { shown, freshest };
       };
@@ -153,6 +191,7 @@ describe('engine parity: page twin reads', () => {
       expect(none.shown).toEqual([]);
       expect(deleted.shown.map((r) => r.source_id)).toEqual(['notes']);
       expect(hushOpen.shown.map((r) => r.source_id)).toEqual(['default', 'notes']);
+      expect(hushOpen.freshest).toBe('notes');
       expect(hushRemote.shown.map((r) => r.source_id)).toEqual(['default']);
       expect(noMeta).toEqual([]);
       expect(unknownMeta).toEqual([]);
