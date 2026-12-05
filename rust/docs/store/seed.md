@@ -31,12 +31,12 @@ moves aside under `retired/` and nothing is deleted), or `gbrain engine shadow s
 
 ### The store format a seed writes
 
-A store the seed writes is at store format 19 (`SEEDED_FORMAT_VERSION`), not at the native format (`FORMAT_VERSION`, 20 today). The same
+A store the seed writes is at store format 26 (`SEEDED_FORMAT_VERSION`), not at the native format (`FORMAT_VERSION`, 25 today). The same
 transaction that writes the manifest (or the owner-only hold) also moves the format record, and the call
 then rewrites `FORMAT` to match (one call at a time, so concurrent calls on a store all succeed; a `FORMAT` that is missing from
-the directory fails the call with `store_io` and leaves the open handle at its native number, and the next open rebuilds it), so a build that does not list 19 refuses the store and cannot read it
-without the row marks the seed writes. A reseed into a new store directory writes 19 too. A store the
-previous build seeded at a native format is upgraded to `FORMAT_VERSION` and moved to 19 by the next writable open of this build, except the open the
+the directory fails the call with `store_io` and leaves the open handle at its native number, and the next open rebuilds it), so a build that does not list 26 refuses the store and cannot read it
+without the row marks the seed writes. A reseed into a new store directory writes 26 too. A store the
+previous build seeded at a native format is upgraded to `FORMAT_VERSION` and moved to 26 by the next writable open of this build (a store the previous build seeded at 19 is upgraded and moved to 26 the same way), except the open the
 seed makes to resume a partial store (`OpenOptions::keep_seed_format`, `keepSeedFormat` in the addon): that open
 leaves the number, the seed checks that the build and schema match the ones that started it, and its first write
 moves the store. A refused resume therefore leaves a partial store the original build still opens. That open never

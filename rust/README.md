@@ -123,7 +123,7 @@ Rules for every method:
 - One process owns a brain. A second `open`, from this process or another, rejects `store_locked`
   while the first is open; nothing is waited for.
 - `FORMAT` is read before the records are opened. A `format_version` this build does not read
-  (`addon.formatVersions` lists them: the native line, with the one number 19, which only a seeded shadow store carries, below its newest) rejects `format_unknown` and nothing is written. A missing
+  (`addon.formatVersions` lists them: the native line, the older seeded number 19, which is opened only to upgrade it, and, highest, the one number 26 that only a seeded shadow store carries) rejects `format_unknown` and nothing is written. A missing
   `FORMAT` is rebuilt from the records. Every format number, its upgrade and what an older build
   does with a newer brain are in [`docs/store/format.md`](docs/store/format.md).
 
@@ -145,7 +145,7 @@ are config entries a fresh brain records ([docs/store/config.md](docs/store/conf
 `writeGateDetectorVersion` is the detector version of the write gate's scan baseline;
 `concurrentWrites` lets many write transactions run at once (off unless true or
 `GBRAIN_RUST_CONCURRENT_WRITES=1`). `keepSeedFormat` leaves a store that holds a seed record at its format number
-instead of moving it to 19 on open; only the shadow seed's resume uses it ([docs/store/format.md](docs/store/format.md)). `close` waits for calls already running, then gives up the lock.
+instead of moving it to 26 on open, and refuses a store this build would upgrade (`format_upgrade_refused`) instead of upgrading it; only the shadow seed's resume uses it ([docs/store/format.md](docs/store/format.md)). `close` waits for calls already running, then gives up the lock.
 
 ### Methods by family
 
