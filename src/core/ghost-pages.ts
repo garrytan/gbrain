@@ -165,7 +165,18 @@ export function canonicalPath(context: Extract<SourceContext, { ok: true }>, pag
 /** The existence pre-filter: `present`, `database_only`, a `candidate` at its source-relative path, `unresolvable` (#7736) or `ambiguous`. */
 function prefilter(context: Extract<SourceContext, { ok: true }>, page: PageRow): { kind: 'present' | 'database_only' | 'unresolvable' | 'ambiguous' } | { kind: 'candidate'; path: string } {
   if (!isOpPageSlug(page.slug)) return { kind: 'database_only' };
-  const path = canonicalPath(context, page);
+  let path: string | null;
+  try {
+    path = canonicalPath(context, page);
+  } catch {
+    // #11057: slugPathFile throws slug_path_ambiguous when multiple files match an unrecorded slug; a database-only page still skips cleanly instead of aborting the scan.
+    try {
+      if (publishesDatabaseOnly(context.root, page.slug, { page: { deleted_at: null, source_path: page.source_path, source_uri: page.source_uri } })) return { kind: 'database_only' };
+    } catch {
+      return { kind: 'ambiguous' };
+    }
+    return { kind: 'ambiguous' };
+  }
   if (path !== null) {
     try {
       statSync(path);
@@ -202,7 +213,10 @@ async function confirm(engine: BrainEngine, context: Extract<SourceContext, { ok
   }
   const live = await liveFileDrift(engine, sourceId, slug, snapshot);
   if (live.reason === 'canonical_file_missing') {
-    return { kind: 'ghost', ghost: { source_id: sourceId, slug, path: relative(context.root, recorded ?? canonicalPath(context, page)!).split(sep).join('/'),
+    let resolvedPath: string | null;
+    try { resolvedPath = recorded ?? canonicalPath(context, page); } catch { return { kind: 'unknown', reason: 'ambiguous_storage' }; }
+    if (!resolvedPath) return { kind: 'unknown', reason: 'ambiguous_storage' };
+    return { kind: 'ghost', ghost: { source_id: sourceId, slug, path: relative(context.root, resolvedPath).split(sep).join('/'),
       revision: snapshot.revision, page_id: Number(snapshot.page.id) } };
   }
   if (['agrees', 'file_database_drift', 'database_only', 'page_missing'].includes(live.reason)) return { kind: 'not_ghost', reason: live.reason };

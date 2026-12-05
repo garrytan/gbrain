@@ -169,7 +169,7 @@ export async function readDeletedDriftTarget(engine: BrainEngine, sourceId: stri
   return { state: 'purged_differs', ...pin, tombstone: null, marker_digest: digest(marker.value) };
 }
 /** Whether `root` or an ancestor holds a `.git` entry (a checkout Git should answer for). */
-function insideGitCheckout(root: string): boolean {
+export function insideGitCheckout(root: string): boolean {
   for (let dir = root; ; dir = dirname(dir)) {
     if (existsSync(join(dir, '.git'))) return true;
     if (dirname(dir) === dir) return false;

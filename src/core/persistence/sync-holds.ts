@@ -491,20 +491,6 @@ export async function clearDeletionHold(tx: Exec, input: { sourceId: string; inc
   return clearGitHold(tx, { ...input, observedAt: hold.observed_at });
 }
 
-/** GBRA-133 / #11057: a held path whose file is gone from the level and the disk (sync-pass.ts `deletionCandidates`). */
-export interface DeletionCandidate { path: string; source_path?: string; page_id: number | null; slug: string | null }
-
-/** GBRA-133 / #11057: candidates whose page is no longer live (no live page has its id, slug or source_path), so the stamp releases the hold. */
-export async function settledDeletionHolds(tx: Exec, sourceId: string, candidates: readonly DeletionCandidate[] | undefined): Promise<string[]> {
-  if (!candidates?.length) return [];
-  const paths = [...new Set(candidates.flatMap(c => [c.path, ...(c.source_path && c.source_path !== c.path ? [c.source_path] : [])]))];
-  const live = await tx.executeRaw<{ id: string; slug: string; source_path: string | null }>(
-    'SELECT id::text AS id, slug, source_path FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND (id = ANY($2::bigint[]) OR slug = ANY($3::text[]) OR source_path = ANY($4::text[]))',
-    [sourceId, candidates.flatMap(c => c.page_id === null ? [] : [c.page_id]), candidates.flatMap(c => c.slug === null ? [] : [c.slug]), paths]);
-  const ids = new Set(live.map(r => r.id)), slugs = new Set(live.map(r => r.slug)), sp = new Set(live.flatMap(r => r.source_path ? [r.source_path] : []));
-  return candidates.filter(c => (c.page_id === null || !ids.has(String(c.page_id))) && (c.slug === null || !slugs.has(c.slug)) && !sp.has(c.path) && (!c.source_path || !sp.has(c.source_path))).map(c => c.path);
-}
-
 /** GST-2568: the fingerprints of a source's holds; a managed pass reads them before it runs to count the holds it released (`releasedHoldCount`). */
 export async function sourceHoldFingerprints(engine: Exec, sourceId: string): Promise<Set<string>> {
   const rows = await engine.executeRaw<{ fingerprint: string }>("SELECT fingerprint FROM op_checkpoints WHERE op=$1 AND completed_keys->0->>'source_id'=$2", [GIT_HOLD_OP, sourceId]);

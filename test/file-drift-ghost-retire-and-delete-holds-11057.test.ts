@@ -18,7 +18,8 @@
 import { describe, expect, test } from 'bun:test';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
@@ -33,10 +34,15 @@ import { registerLocalWriter, withVerifiedLocalRegistration } from '../src/core/
 import { claimWorktree } from '../src/core/persistence/ownership.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
-import { GIT_HOLD_OP, GIT_HOLD_SUMMARY_OP, readGitHold, writeGitHold, type GitHoldCode } from '../src/core/persistence/sync-holds.ts';
+import { scanGhostSource } from '../src/core/ghost-pages.ts';
+import { GIT_HOLD_OP, GIT_HOLD_SUMMARY_OP, readGitHold, readGitHoldRetryPaths, writeGitHold, type GitHoldCode } from '../src/core/persistence/sync-holds.ts';
+import { settledDeletionHolds } from '../src/core/persistence/sync-hold-delete.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { unblockSync } from '../src/core/persistence/sync-status.ts';
 import { resolveRepairScope } from '../src/core/repair/core.ts';
+import { prepareGhostPageRetirement } from '../src/core/repair/ghost-pages.ts';
+import { getWorktreeBinding } from '../src/core/persistence/ownership.ts';
+import { maintenancePreflight } from '../src/core/persistence/prepared-maintenance.ts';
 import { repairRunner } from '../src/core/repair/registry.ts';
 import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
 import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
@@ -362,12 +368,143 @@ for (const backend of testBackends()) {
       const unblocked = await unblockSync(engine, 'default', { apply: true });
       expect(unblocked.applied.map(a => a.path).sort()).toEqual(['notes/stuck-dirty.md', 'notes/stuck-unreadable.md']);
       expect(unblocked.refused.map(r => r.path).sort()).toEqual(['notes/deleted-symlink-present.md', 'notes/live-gone-dirty.md']);
+      expect(unblocked.next?.argv?.slice(0, 2)).toEqual(['gbrain', 'sync']);
+      const inc = (await engine.executeRaw<{ incarnation: string }>("SELECT incarnation::text AS incarnation FROM sources WHERE id='default'"))[0]!.incarnation;
+      expect([...(await readGitHoldRetryPaths(engine, 'default', inc))].sort()).toEqual(['notes/stuck-dirty.md', 'notes/stuck-unreadable.md']);
 
       // Next sync --no-pull clears the 2 orphaned holds while keeping the still-present symlink and live page holds.
       await performManagedSync(engine, OPTS);
       const after = await holdRows(engine);
       expect(after.map(r => r.path).sort()).toEqual(['notes/deleted-symlink-present.md', 'notes/live-gone-dirty.md']);
       expect((await engine.readPageSnapshot('notes/live-gone-dirty', { sourceId: 'default' }))!.page.deleted_at).toBeFalsy();
+      await settleManagedGitEffects(engine);
+    }, { databaseUrl, setup: ({ root }) => { git(root, 'init', '-q'); } }), 180_000);
+
+    test('Pass 1 hardening: root metafile restored in HEAD refuses, Markdown ghost ignores unrelated <slug>.md dir, and slug_path_ambiguous does not crash ghost scan', () => managedBrain(async ({ engine, root }) => {
+      mkdirSync(join(root, 'notes'), { recursive: true });
+      writeFileSync(join(root, 'README.md'), note('Readme', 'Root readme body.'));
+      writeFileSync(join(root, 'notes/Recorded_MD.md'), note('Recorded', 'Recorded markdown body.'));
+      for (let i = 1; i <= 4; i++) writeFileSync(join(root, 'notes/keep-' + i + '.md'), note('Keep ' + i, 'Healthy body ' + i + '.'));
+      git(root, 'add', '-A');
+      git(root, 'commit', '-qm', 'seed');
+      expect((await performManagedSync(engine, OPTS)).status).toBe('first_sync');
+
+      const readmeSha = git(root, 'rev-parse', 'HEAD');
+      // Seed root README page and backdate pages before the deletion commit so ghostBacking treats them as file_backed.
+      await coordinated(engine, 'default', "INSERT INTO pages(source_id, slug, type, title, compiled_truth, source_path, content_hash) VALUES('default', 'readme', 'concept', 'Readme', 'Root readme body.', 'README.md', 'h-readme-hard')");
+      await coordinated(engine, 'default', "UPDATE pages SET updated_at = now() - interval '1 hour' WHERE source_id='default'");
+      git(root, 'rm', '-q', 'README.md', 'notes/Recorded_MD.md');
+      git(root, 'commit', '-qm', 'delete readme and Recorded_MD', '--date=' + new Date(Date.now() + 2000).toISOString());
+
+      // Unrelated directory at <slug>.md must not break retiring notes/recorded_md (whose recorded path is notes/Recorded_MD.md).
+      mkdirSync(join(root, 'notes/recorded_md.md'), { recursive: true });
+
+      const scope = await resolveRepairScope(engine, 'default');
+      const runGhost = async (opts: Record<string, unknown> & { expect?: string }) =>
+        withVerifiedLocalRegistration(engine, await registerLocalWriter(engine, 'cli'), async () =>
+          (await repairRunner(engine, { apply: opts.expect !== undefined, logger })).run('ghost-pages', scope, { explicit: true, sourceFlag: 'default', ...opts }));
+      const preview = await runGhost({});
+      expect(preview.affected).toBe(2);
+
+      // Also prove post-preparation TOCTOU protection directly: prepare retirement while README.md is gone,
+      // then restore README.md in HEAD only (working copy still missing) and verify validate() refuses it.
+      const readmeSnap = (await engine.readPageSnapshot('readme', { sourceId: 'default' }))!;
+      const binding = (await getWorktreeBinding(engine, 'default'))!;
+      const owner = { host_id: binding.owner_host_id!, worktree_id: binding.worktree_id, owner_epoch: String(binding.owner_epoch), source_incarnation: binding.source_incarnation };
+      const ghost = { source_id: 'default', slug: 'readme', path: 'README.md', revision: readmeSnap.revision, page_id: Number(readmeSnap.page.id) };
+      const prepared = await withVerifiedLocalRegistration(engine, await registerLocalWriter(engine, 'cli'), async () => {
+        const auth = (await maintenancePreflight(engine, 'default'))!;
+        return prepareGhostPageRetirement(engine, {
+          id: randomUUID(), request_id: randomUUID(), source_id: 'default', source_incarnation: binding.source_incarnation,
+          operation: 'managed_maintenance_retire_ghost_page', slug: 'readme', page_id: Number(readmeSnap.page.id),
+          worktree_id: binding.worktree_id, authority: auth.writer,
+          intent: { kind: 'managed_maintenance_retire_ghost_page', expected_revision: readmeSnap.revision, ghost, owner },
+        } as never, { engine: databaseUrl ? 'postgres' : 'pglite' } as never);
+      });
+
+      // Restore README.md in Git HEAD only (working copy still absent) after preview AND after preparation.
+      git(root, 'checkout', readmeSha, '--', 'README.md');
+      git(root, 'commit', '-qm', 'restore readme in HEAD', '--date=' + new Date(Date.now() + 4000).toISOString());
+      unlinkSync(join(root, 'README.md'));
+      await expect(prepared.validate!(engine)).rejects.toThrow(/Ghost retirement refused \(ghost_worktree_only\)/);
+
+      const applied = await runGhost({ expect: preview.preview_hash!, yes: true });
+      const outcomes = Object.fromEntries((applied.outcome_items ?? []).map(o => [o.item, o]));
+      expect(outcomes['default:readme']?.outcome).toBe('refused');
+      expect(outcomes['default:readme']?.reason).toBe('ghost_worktree_only');
+      expect((await engine.readPageSnapshot('readme', { sourceId: 'default' }))!.page.deleted_at).toBeFalsy();
+      expect(outcomes['default:notes/recorded_md']?.outcome).toBe('soft_deleted');
+      expect((await engine.readPageSnapshot('notes/recorded_md', { sourceId: 'default', includeDeleted: true }))!.page.deleted_at).toBeTruthy();
+
+      // slug_path_ambiguous on a case-sensitive filesystem: db_only page skips cleanly, regular page returns unknown/ambiguous_storage (never throws).
+      mkdirSync(join(root, 'atoms'), { recursive: true });
+      writeFileSync(join(root, 'atoms/Atom.md'), note('Atom', 'One.'));
+      writeFileSync(join(root, 'atoms/ATOM.md'), note('ATOM', 'Two.'));
+      if (existsSync(join(root, 'atoms/Atom.md')) && existsSync(join(root, 'atoms/ATOM.md')) && git(root, 'status', '--porcelain').includes('ATOM.md')) {
+        await coordinated(engine, 'default', "INSERT INTO pages(source_id, slug, type, title, compiled_truth, source_path, content_hash) VALUES('default', 'atoms/atom', 'concept', 'Atom', 'DB-only.', NULL, 'h-atom-amb')");
+        const dbOnlyScan = await scanGhostSource(engine, 'default');
+        expect(dbOnlyScan.status).toBe('known');
+        writeFileSync(join(root, 'Foo.md'), note('Foo', 'Upper-lower.'));
+        writeFileSync(join(root, 'FOO.md'), note('FOO', 'All-caps.'));
+        await coordinated(engine, 'default', "INSERT INTO pages(source_id, slug, type, title, compiled_truth, source_path, content_hash) VALUES('default', 'foo', 'concept', 'Foo', 'Ambiguous.', NULL, 'h-foo-amb')");
+        const ambScan = await scanGhostSource(engine, 'default');
+        expect(ambScan.status).toBe('unknown');
+        expect(ambScan.reason).toBe('ambiguous_storage');
+      }
+      await settleManagedGitEffects(engine);
+    }, { databaseUrl, setup: ({ root }) => { git(root, 'init', '-q'); } }), 180_000);
+
+    test('Pass 1 hardening: repeated noop delete, unmounted checkout root, and live file: URI / ./path claimants preserve holds', () => managedBrain(async ({ engine, root }) => {
+      mkdirSync(join(root, 'notes'), { recursive: true });
+      writeFileSync(join(root, 'notes/noop-file.md'), note('Noop', 'Still on disk.'));
+      writeFileSync(join(root, 'notes/unmounted.md'), note('Unmounted', 'Checkout will move.'));
+      writeFileSync(join(root, 'notes/uri-shared.md'), note('UriShared', 'Shared via file URI.'));
+      writeFileSync(join(root, 'notes/dot-shared.md'), note('DotShared', 'Shared via ./ path.'));
+      git(root, 'add', '-A');
+      git(root, 'commit', '-qm', 'seed');
+      expect((await performManagedSync(engine, OPTS)).status).toBe('first_sync');
+
+      const ctx = { engine, sourceId: 'default', remote: false, config: { engine: databaseUrl ? 'postgres' : 'pglite', embedding_disabled: true } as never, dryRun: false, logger } as OperationContext;
+      const idOf = async (slug: string) => Number((await engine.readPageSnapshot(slug, { sourceId: 'default', includeDeleted: true }))!.page.id);
+
+      await seedHold(engine, { path: 'notes/noop-file.md', slug: 'notes/noop-file', pageId: await idOf('notes/noop-file'), code: 'worktree_dirty' });
+      await engine.setConfig('sync.write_through', 'false');
+      await submitPageMutation(ctx, { operation: 'delete_page', params: { slug: 'notes/noop-file', source_id: 'default', force: true, request_id: randomUUID() } });
+      await engine.setConfig('sync.write_through', 'true');
+      const repeat = await submitPageMutation(ctx, { operation: 'delete_page', params: { slug: 'notes/noop-file', source_id: 'default', force: true, request_id: randomUUID() } });
+      expect(repeat.noop).toBe(true);
+      expect(existsSync(join(root, 'notes/noop-file.md'))).toBe(true);
+      expect((await holdRows(engine)).some(r => r.path === 'notes/noop-file.md')).toBe(true);
+
+      git(root, 'rm', '-q', 'notes/uri-shared.md', 'notes/dot-shared.md');
+      git(root, 'commit', '-qm', 'remove shared files');
+      const uriClaim = pathToFileURL(join(root, 'notes/uri-shared.md')).href;
+      await coordinated(engine, 'default', "INSERT INTO pages(source_id, slug, type, title, compiled_truth, source_path, source_uri, content_hash) VALUES('default', 'notes/uri-survivor', 'concept', 'UriSurvivor', 'Body.', NULL, $1, 'h-us'), ('default', 'notes/dot-survivor', 'concept', 'DotSurvivor', 'Body.', './notes/dot-shared.md', NULL, 'h-ds')", [uriClaim]);
+      const uriId = await idOf('notes/uri-shared');
+      const dotId = await idOf('notes/dot-shared');
+      await seedHold(engine, { path: 'notes/uri-shared.md', slug: 'notes/uri-shared', pageId: uriId, code: 'worktree_dirty' });
+      await seedHold(engine, { path: 'notes/dot-shared.md', slug: 'notes/dot-shared', pageId: dotId, code: 'worktree_dirty' });
+
+      await submitPageMutation(ctx, { operation: 'delete_page', params: { slug: 'notes/uri-shared', source_id: 'default', force: true, purge: true, request_id: randomUUID() } });
+      await submitPageMutation(ctx, { operation: 'delete_page', params: { slug: 'notes/dot-shared', source_id: 'default', force: true, purge: true, request_id: randomUUID() } });
+      expect((await holdRows(engine)).filter(r => r.path === 'notes/uri-shared.md' || r.path === 'notes/dot-shared.md').map(r => r.path).sort())
+        .toEqual(['notes/dot-shared.md', 'notes/uri-shared.md']);
+      expect(await settledDeletionHolds(engine, 'default', [
+        { path: 'notes/uri-shared.md', source_path: 'notes/uri-shared.md', page_id: uriId, slug: 'notes/uri-shared' },
+        { path: 'notes/dot-shared.md', source_path: 'notes/dot-shared.md', page_id: dotId, slug: 'notes/dot-shared' },
+      ], { root, slugMode: 'source-root' })).toEqual([]);
+
+      await seedHold(engine, { path: 'notes/unmounted.md', slug: 'notes/unmounted', pageId: await idOf('notes/unmounted'), code: 'worktree_dirty' });
+      const movedRoot = root + '-moved-' + randomUUID().slice(0, 6);
+      await engine.setConfig('sync.write_through', 'false');
+      renameSync(root, movedRoot);
+      try {
+        await submitPageMutation(ctx, { operation: 'delete_page', params: { slug: 'notes/unmounted', source_id: 'default', force: true, request_id: randomUUID() } });
+      } finally {
+        renameSync(movedRoot, root);
+        await engine.setConfig('sync.write_through', 'true');
+      }
+      expect((await holdRows(engine)).some(r => r.path === 'notes/unmounted.md')).toBe(true);
       await settleManagedGitEffects(engine);
     }, { databaseUrl, setup: ({ root }) => { git(root, 'init', '-q'); } }), 180_000);
   });

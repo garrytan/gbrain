@@ -50,6 +50,7 @@ import { digest, sha256 } from './digest.ts';
 import { replaceableFile } from '../facts/file-body-guard.ts';
 import { releaseHiddenMoment } from '../facts/derivation-inputs.ts';
 import { tombstoneWindow } from './concept-rebuild.ts';
+import { existingHostIdFor } from './identity.ts';
 import { getWorktreeBinding } from './ownership.ts';
 import type { PreparedContentImport } from './prepared-import.ts';
 import type { PreparedMutation } from './coordinator.ts';
@@ -852,17 +853,23 @@ async function prepareDeletePageMutation(engine: BrainEngine, row: WriteRequest,
     error.detail = 'origin_twin';
     throw error;
   }
-  const holdBinding = !shared && !committedFile ? await getWorktreeBinding(engine, row.source_id) : null;
-  const holdRoot = file?.root ?? (holdBinding?.local_path ? join(holdBinding.local_path, holdBinding.relative_path) : null);
-  const removedPath = !committedFile && file ? relative(file.root, file.path).split(sep).join('/') : null;
-  const relScope = holdBinding?.relative_path ? `${holdBinding.relative_path.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')}/` : '';
+  const hostId = (() => { try { return existingHostIdFor(engine); } catch { return null; } })(); // silent-read-ok: embedded engine without host id skips immediate database-only hold cleanup
+  const rawHoldBinding = !shared && !committedFile && hostId ? await getWorktreeBinding(engine, row.source_id, hostId) : null;
+  const verifiedBinding = rawHoldBinding && rawHoldBinding.local_path && rawHoldBinding.owner_host_id === hostId && rawHoldBinding.state === 'active'
+    ? rawHoldBinding : null;
+  const fileRemoved = !committedFile && file !== undefined && !noop;
+  const holdRoot = file?.root ?? (verifiedBinding ? join(verifiedBinding.local_path!, verifiedBinding.relative_path) : null);
+  const holdGitRoot = verifiedBinding?.local_path ?? null;
+  const removedPath = fileRemoved && file ? relative(file.root, file.path).split(sep).join('/') : null;
+  const relScope = verifiedBinding?.relative_path ? `${verifiedBinding.relative_path.replace(/\\/g, '/').replace(/^\/+|\/+$/g, '')}/` : '';
   const holdPaths = [...new Set([removedPath, excludedPath, snapshot.page.source_path, snapshot.page.withheld_source_path,
     ...(relScope && snapshot.page.source_path?.startsWith(relScope) ? [snapshot.page.source_path.slice(relScope.length)] : []),
     ...(holdRoot ? [recordedPathFromFileUri(snapshot.page.source_uri, holdRoot)] : [])].filter((v): v is string => !!v))];
   const clearOrphanedHolds = async (tx: BrainEngine) => {
     if (shared || committedFile) return;
+    if (!fileRemoved && !holdRoot) return;
     const cleared = await clearDeletedPageHolds(tx, { sourceId: row.source_id, incarnation: row.source_incarnation, pageId: Number(snapshot.page.id),
-      slug: row.slug, paths: holdPaths, checkoutRoot: holdRoot, fileRemoved: !committedFile && file !== undefined, removedPath });
+      slug: row.slug, paths: holdPaths, checkoutRoot: holdRoot, gitRoot: holdGitRoot, fileRemoved, removedPath });
     if (cleared) options.onHoldsCleared?.(cleared);
   };
   const prepared: PreparedMutation = { observedRevision, noop, file: committedFile ? undefined : file, ...await pageDatabaseOnlyPublication(engine, row, committedFile ? undefined : file),

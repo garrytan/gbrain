@@ -237,21 +237,28 @@ export async function assessFileGoneDeletion(
 
 function fileGoneCompareWhy(sourceId: string, slug: string, hold: GitHoldRecord | undefined, side: string | undefined, assessment: FileGoneAssessment): string {
   const heldFileGone = isHeldFileGoneTarget(hold);
+  const slugDb = shellQuote(['gbrain', 'repair', 'file-drift', '--source', sourceId, '--slug', slug, '--prefer', 'database']);
+  const slugFile = shellQuote(['gbrain', 'repair', 'file-drift', '--source', sourceId, '--slug', slug, '--prefer', 'file']);
+  const syncCmd = shellQuote(['gbrain', 'sync', '--source', sourceId, '--no-pull']);
+  const deleteCmd = shellQuote(['gbrain', 'delete', slug, '--source-id', sourceId]);
   if (heldFileGone) {
     if (assessment.eligible) {
-      return 'the page has no file at the last commit, so letting the file win would delete the page; that is never the default here. Keep it with --prefer database (recreates the file), or preview --held --side deleted --state file_gone --prefer file for a deletion you intend';
+      const keepDb = assessment.provenance.kind === 'deleted_by_commit' ? slugDb : '--prefer database';
+      return `the page has no file at the last commit, so letting the file win would delete the page; that is never the default here. Keep it with ${keepDb} (recreates the file), or preview --held --side deleted --state file_gone --prefer file for a deletion you intend`;
+    }
+    if (assessment.skip === 'ghost_never_committed' && assessment.provenance?.kind === 'never_committed') {
+      const detachCmd = shellQuote(['gbrain', 'repair', 'file-drift', '--source', sourceId, '--held', '--side', 'deleted', '--state', 'file_gone', '--provenance', 'never_committed', '--prefer', 'database']);
+      return `${assessment.detail}; or keep it database-only with ${detachCmd}, or delete it by hand (${deleteCmd})`;
     }
     if (assessment.skip === 'ghost_never_committed') {
-      return `${assessment.detail}; or keep it database-only with gbrain repair file-drift --source ${sourceId} --held --side deleted --state file_gone --provenance never_committed --prefer database, or delete it by hand (gbrain delete ${slug} --source-id ${sourceId})`;
+      return `${assessment.detail}; or recreate its file with ${slugDb}, or delete it by hand (${deleteCmd})`;
     }
     return assessment.detail;
   }
-  const slugDb = `gbrain repair file-drift --source ${sourceId} --slug ${slug} --prefer database`;
-  const slugFile = `gbrain repair file-drift --source ${sourceId} --slug ${slug} --prefer file`;
   if (hold && side) {
     return assessment.eligible
-      ? `its hold is still recorded as side=${side} while its canonical file is now missing, so --held --side deleted --state file_gone does not select it yet; run gbrain sync --source ${sourceId} --no-pull to re-classify the hold, or preview this page alone with ${slugDb} (recreates the file) or ${slugFile} (soft-deletes the page)`
-      : `its hold is still recorded as side=${side} while its canonical file is now missing, so --held --side deleted --state file_gone does not select it; run gbrain sync --source ${sourceId} --no-pull to re-classify the hold. ${assessment.detail}`;
+      ? `its hold is still recorded as side=${side} while its canonical file is now missing, so --held --side deleted --state file_gone does not select it yet; run ${syncCmd} to re-classify the hold, or preview this page alone with ${slugDb} (recreates the file) or ${slugFile} (soft-deletes the page)`
+      : `its hold is still recorded as side=${side} while its canonical file is now missing, so --held --side deleted --state file_gone does not select it; run ${syncCmd} to re-classify the hold. ${assessment.detail}`;
   }
   return assessment.eligible
     ? `the page has no file at the last commit, so letting the file win would delete the page; that is never the default here. Keep it with ${slugDb} (recreates the file), or preview ${slugFile} for a deletion you intend`

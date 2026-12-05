@@ -28,8 +28,8 @@ import type { Action } from '../agent-output.ts';
 import { isSyncDisabledConfig } from '../sync-policy.ts';
 import { managedSyncResumeArgs } from '../sync-reconcile.ts';
 import { readManagedSyncFailures, type ManagedSyncFailure } from './sync-failures.ts';
-import { carriedHolds, type CarriedHolds, outOfAttemptsHold, fenceAutoRepairFor, fileDriftSide, gitHoldFix, mirrorDatabaseOnlyHold, mirrorKeepDeletedHold, holdEscalation, noteHoldEdit, readGitSourceHolds, recordHoldAttempt, requestGitHoldRetry, settledDeletionHolds, type GitHoldRecord } from './sync-holds.ts';
-import { isFileGoneFromCheckout, UNSETTLEABLE_DELETION_HOLD_CODES } from './sync-hold-delete.ts';
+import { carriedHolds, type CarriedHolds, outOfAttemptsHold, fenceAutoRepairFor, fileDriftSide, gitHoldFix, mirrorDatabaseOnlyHold, mirrorKeepDeletedHold, holdEscalation, noteHoldEdit, readGitSourceHolds, recordHoldAttempt, requestGitHoldRetry, type GitHoldRecord } from './sync-holds.ts';
+import { findSettledOrphanHolds } from './sync-hold-delete.ts';
 import type { FenceAutoRepair } from '../fence-repair/hold-fix.ts';
 import { classifySyncFault, HOLD_ATTEMPTS_NEEDS_HUMAN, PAGE_BODY_FAULT_CODES, type SyncFaultVerdict } from './sync-fault-class.ts';
 import { CONTENT_REPAIR_KINDS, contentHoldDisposition, runContentLane, type ContentHoldDisposition } from '../repair/content-lane.ts';
@@ -782,9 +782,7 @@ export async function unblockSync(engine: BrainEngine, sourceId: string, opts: U
   const passRow = header ? null : await readPassRow(engine, sourceId, source.incarnation);
   const resume = passRow ? passResumeArgs(sourceId, passRow) : managedSyncResumeArgs({ sourceId, processingOptions: header?.processingOptions, syncOptions: header?.syncOptions });
   const context = holds.length ? await resolveManagedSyncContext(engine, { sourceId, noPull: true }).catch(() => null) : null;
-  const orphanCandidates = context ? holds.filter(hold => !UNSETTLEABLE_DELETION_HOLD_CODES.has(hold.code) && isFileGoneFromCheckout(context, hold.path))
-    .map(hold => ({ path: hold.path, source_path: hold.source_path, page_id: hold.page_id ?? null, slug: hold.slug ?? null })) : [];
-  const settledOrphans = new Set(await settledDeletionHolds(engine, sourceId, orphanCandidates));
+  const settledOrphans = context ? await findSettledOrphanHolds(engine, sourceId, context, holds) : new Set<string>();
   const auto = await fenceAutoRepairFor(engine, holds);
   const applied: UnblockOutcome['applied'] = [], refused: UnblockOutcome['refused'] = [];
   const repairs = new Map<RepairKind, GitHoldRecord[]>();
