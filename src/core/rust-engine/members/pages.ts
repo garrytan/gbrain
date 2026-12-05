@@ -366,6 +366,10 @@ export const PAGES_MEMBERS = {
   listFileTombstones: 'pages',
   listUnreviewedSyncTombstones: 'pages',
   listTwinMergeLosers: 'pages',
+  listContactRowPages: 'pages',
+  listSplitFactsPages: 'pages',
+  listAtomFenceCandidates: 'pages',
+  listPageTruths: 'pages',
   // The plan reads of repair frontmatter and segmented-tiling and the source hold listing (engine-sql/repair-plan-scans.ts).
   listPagesByOriginPath: 'pages',
   countSegmentedOriginPages: 'pages',
