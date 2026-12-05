@@ -557,7 +557,24 @@ impl Transaction {
             }
             state.statement = Some(Layer::default());
         }
+        // A statement that panics takes back its writes as one that fails does: the guard drops
+        // the statement layer and restores the counters as the panic unwinds, before `exclusive`
+        // (declared earlier, so dropped later) lets a sibling statement or a waiting read in.
+        // Without it, the next read on the transaction would see the half-made writes.
+        struct Unwinding<'a>(Option<&'a Transaction>);
+        impl Drop for Unwinding<'_> {
+            fn drop(&mut self) {
+                if let Some(tx) = self.0 {
+                    let mut state = lock(&tx.state);
+                    if state.statement.take().is_some() && state.base.is_some() {
+                        let _ = state.restore_counters();
+                    }
+                }
+            }
+        }
+        let mut unwinding = Unwinding(Some(self));
         let result = f(&mut StatementWriter(self));
+        unwinding.0 = None;
         let mut state = lock(&self.state);
         let Some(layer) = state.statement.take() else {
             return Err(closed());

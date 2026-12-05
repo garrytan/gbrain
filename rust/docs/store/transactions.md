@@ -134,7 +134,11 @@ savepoint and one for the statement (a single member call) that is running. A re
 statement layer, then the savepoints from the innermost out, then the base write transaction; a
 scan merges the layers with the base in key order, in both directions, and a pending delete hides a
 stored record. A statement that fails drops only its own layer, so the caller can catch the error
-and carry on, as with a Postgres statement inside a transaction. A statement that succeeds merges
+and carry on, as with a Postgres statement inside a transaction. A statement that panics does the
+same: a guard drops its layer and restores the counters as the panic unwinds, before the next
+statement or a waiting read can start, and the binding returns the panic as `internal_error` (tests
+`a_statement_that_panics_leaves_no_writes_for_later_reads`,
+`a_statement_that_panics_reaches_javascript_as_internal_error_and_leaves_no_writes`). A statement that succeeds merges
 into the innermost savepoint, or into the base when there is none.
 
 Page-key locks are kept in memory, per layer. The store has a single writer, so no lock record is
