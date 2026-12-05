@@ -13,8 +13,12 @@
  * fenced by this read for that caller (a remote reader's fence by trust tier still applies, transcript-quote.ts quoteFacts).
  *
  * `readVersionHistoryPageRows` (ops/admin.ts get_versions with hideDeleted): the rows are the pages the version history
- * keeps. A row comes back only when its page is a live page the caller may read; every other row is left out, so the
- * history drops that page's versions, the same as a deleted page.
+ * keeps. Its slug match reaches the store scoped to the sources the caller may read (the claim's grant, plus the default
+ * source for a claim with no allowlist, whose core pages it reads): a member's source scope is narrowed to those
+ * sources, and a scope naming none of them becomes one that matches nothing, so the store never matches the slug in a
+ * source outside the grant. The ids it names are looked up by id, as the page check itself does. A row comes back only
+ * when its page is a live page the caller may read; every other row is left out, so the history drops that page's
+ * versions, the same as a deleted page.
  *
  * "A page the caller may read": its source is in the call's member claim grant (remote-arg-scope.ts pageIdRefsInGrant)
  * and persistence/page-visibility.ts remotePageAccess admits it under the caller's access record and remote mark, which
@@ -25,7 +29,7 @@
  */
 import { opError } from '../../ops/contract.ts';
 import type { BrainEngine } from '../../engine.ts';
-import { coreGrant, grantedSources } from './remote-arg-scope.ts';
+import { coreGrant, grantedSources, narrowSources } from './remote-arg-scope.ts';
 
 type Member = (...args: unknown[]) => Promise<unknown>;
 
@@ -36,6 +40,8 @@ type Member = (...args: unknown[]) => Promise<unknown>;
  */
 const PAD_ID = 2_147_483_647;
 const PAD_PAGE = { source_id: 'default', slug: 'gbrain-guard-pad/none' };
+/** A source scope that matches no source (no source id has a slash), for a member scope naming no source it may read. */
+const PAD_SOURCE = 'gbrain-guard-pad/none';
 
 /**
  * The live pages among `ids` the caller may read: its source is in the claim's grant, or it is a core page of the
@@ -60,9 +66,8 @@ export async function readablePageIds(engine: BrainEngine, ids: readonly number[
 
 interface QuotedMatch { id: number; page_id: number; source_id: string; slug: string; type: string; changed: boolean }
 
-function refused(member: string, why: string): Error {
-  return opError('permission_denied', `${member} was refused: ${why}, so nothing was read.`,
-    'A remote caller asks for the quoted pages with the server\'s own page types; this is a client bug if it repeats.',
+function refused(member: string, why: string, hint = 'A remote caller asks for the quoted pages with the server\'s own page types; this is a client bug if it repeats.'): Error {
+  return opError('permission_denied', `${member} was refused: ${why}, so nothing was read.`, hint,
     { reason: 'read_out_of_scope', retryable: false, detail: `member=${member} via=served read=nothing` });
 }
 
@@ -84,10 +89,25 @@ function quotedMatches(engine: object, member: string, factGuarded: Member): Mem
   };
 }
 
+/**
+ * The version history's page spec with its slug match scoped to the sources the caller may read (see the header): the
+ * member's scope narrowed to them, or a scope that matches nothing when it names none of them.
+ */
+function specInGrant(member: string, spec: unknown): Record<string, unknown> {
+  if (!spec || typeof spec !== 'object' || Array.isArray(spec)) {
+    throw refused(member, 'its page spec is not an object', 'A remote caller sends the version history a page spec object; this is a client bug if it repeats.');
+  }
+  const asked = spec as Record<string, unknown>;
+  const narrowed = narrowSources({ ...asked }, coreGrant());
+  if (narrowed) return narrowed;
+  const { sourceId: _one, sourceIds: _list, ...rest } = asked;
+  return { ...rest, sourceIds: [PAD_SOURCE] };
+}
+
 /** The version history's page rows, only the live pages the caller may read. */
-function versionHistoryRows(engine: object, plain: Member): Member {
-  return async (...args) => {
-    const rows = await plain(...args) as Array<{ id: number; deleted: boolean }>;
+function versionHistoryRows(engine: object, member: string, plain: Member): Member {
+  return async (spec, ...rest) => {
+    const rows = await plain(specInGrant(member, spec), ...rest) as Array<{ id: number; deleted: boolean }>;
     const readable = await readablePageIds(engine as BrainEngine, rows.filter(r => !r.deleted).map(r => r.id));
     return rows.filter(r => !r.deleted && readable.has(r.id));
   };
@@ -102,7 +122,7 @@ export const OUTPUT_GUARDED_MEMBERS: readonly string[] = Object.freeze(['listFac
  */
 export function remoteOutputGuard(engine: object, member: string, base: Member, plain: Member, isRemote: () => boolean): Member | undefined {
   const guarded = member === 'listFactQuotedPageMatches' ? quotedMatches(engine, member, base)
-    : member === 'readVersionHistoryPageRows' ? versionHistoryRows(engine, base) : undefined;
+    : member === 'readVersionHistoryPageRows' ? versionHistoryRows(engine, member, base) : undefined;
   if (!guarded) return undefined;
   return (...args) => (isRemote() ? guarded(...args) : plain(...args));
 }

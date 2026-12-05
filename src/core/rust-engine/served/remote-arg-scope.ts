@@ -163,7 +163,7 @@ const empty = (answer: unknown): Verdict => ({ empty: answer });
  * `sourceIds` with no `sourceId` names no source (null); a scope with neither (or a null list) reads every source, so it
  * is given the grant.
  */
-function narrowSources(opts: Raw, grant: Grant): Raw | null {
+export function narrowSources(opts: Raw, grant: Grant): Raw | null {
   const { sourceId, sourceIds, ...rest } = opts;
   if (Array.isArray(sourceIds) && sourceIds.length > 0) {
     const kept = [...new Set((sourceIds as unknown[]).filter((id): id is string => typeof id === 'string' && grant.has(id)))];

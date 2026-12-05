@@ -14,7 +14,10 @@
  *      a quoted page the member may not read is left out, so the answer equals the one with that page deleted (nothing
  *      about the page, its existence included, crosses); a fact id the member may not read refuses the whole call;
  *      page types or session prefixes other than the server's refuse the call;
- *    - readVersionHistoryPageRows answers only the live pages the member may read, of the ids and the slug it names;
+ *    - readVersionHistoryPageRows answers only the live pages the member may read, of the ids and the slug it names (a
+ *      deleted page is left out); its slug match reaches the store scoped to the sources the member may read, whatever
+ *      source scope the member sent (one it may not read becomes a scope that matches nothing), so the store never
+ *      reads a slug in a source outside the grant;
  *    - the in-process owner read answers every row (the control: the guard, not the data, hides the page);
  *    - constant work (coordinator ruling EMBER-mu2-D-done:1644-PST): for each read, the engine members the brain server
  *      calls to answer a page the member may not read are exactly those it calls to answer a missing page, by name and
@@ -38,7 +41,7 @@ import { setOwner } from '../src/core/access/owner.ts';
 import { mintLegacyToken } from '../src/core/token-mint.ts';
 import { quotedPageMatchSpec } from '../src/core/search/transcript-quote.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
-import { loadRustArmAddon, rustArmAddonPath } from './engine-parity/rust-arm.ts';
+import { createRustSource, loadRustArmAddon, rustArmAddonPath } from './engine-parity/rust-arm.ts';
 
 const HAVE_ADDON = existsSync(rustArmAddonPath());
 if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${rustArmAddonPath()} does not exist`);
@@ -103,6 +106,19 @@ async function countMembers(run: () => Promise<unknown>): Promise<{ calls: strin
   try { await run(); } finally { for (const [name, d] of saved) Object.defineProperty(proto, name, d); }
   return { calls: [...counts].map(([n, c]) => `${n}x${c}`).sort(), empty: [...new Set(empty)].sort() };
 }
+/** The specs the owner's store got for readVersionHistoryPageRows while `run` ran (the engine member, wrapped for the run). */
+async function storeSpecs(run: () => Promise<unknown>): Promise<Array<Record<string, unknown>>> {
+  const proto = RustEngine.prototype as unknown as Record<string, unknown>;
+  const d = Object.getOwnPropertyDescriptor(proto, 'readVersionHistoryPageRows')!;
+  const original = d.value as (...a: unknown[]) => unknown;
+  const seen: Array<Record<string, unknown>> = [];
+  Object.defineProperty(proto, 'readVersionHistoryPageRows', { ...d, value: function recorded(this: unknown, ...a: unknown[]) {
+    seen.push({ ...(a[0] as Record<string, unknown>) });
+    return original.apply(this, a);
+  } });
+  try { await run(); } finally { Object.defineProperty(proto, 'readVersionHistoryPageRows', d); }
+  return seen;
+}
 /** The member calls of one served call with `args`, on a frame and in a held transaction. */
 async function memberCalls(member: string, args: unknown[]) {
   const c = await connectServed(`gbrain+tcp://127.0.0.1:${listener.port}`, { token: key });
@@ -138,6 +154,13 @@ describeAddon('the quoted page matches and the version history page rows on the 
     await owner.putPage('chats/open', PAGE('Chat open', 'chat'));
     await owner.putPage('chats/secret', PAGE('Chat secret', 'chat', { readable_by: [OWNER] }));
     for (const slug of ['notes/open', 'chats/open', 'chats/secret']) page[slug] = Number((await owner.getPage(slug, { sourceId: 'default' }))!.id);
+    // A page in a source the member key is not granted, and a deleted page in its granted source.
+    await createRustSource(owner, 'other', {});
+    await owner.putPage('chats/shared', PAGE('Chat shared', 'chat'), { sourceId: 'other' });
+    page['other:chats/shared'] = Number((await owner.getPage('chats/shared', { sourceId: 'other' }))!.id);
+    await owner.putPage('notes/gone', PAGE('Notes gone', 'note'));
+    page['notes/gone'] = Number((await owner.getPage('notes/gone', { sourceId: 'default' }))!.id);
+    await owner.softDeletePage('notes/gone', { sourceId: 'default' });
     for (const [i, [name, holder, writer, session]] of FACTS.entries()) {
       const out = await owner.insertFacts([{
         fact: `fact ${name}`, kind: 'fact', visibility: 'world', source: writer, ...(session ? { source_session: session } : {}),
@@ -169,6 +192,7 @@ describeAddon('the quoted page matches and the version history page rows on the 
       member: each(await sendMember('listFactQuotedPageMatches', [{ ids, ...spec }]), matches),
       unknownFact: each(await sendMember('listFactQuotedPageMatches', [{ ids: [fact.onOpen!, 987654321], ...spec }]), matches),
       otherTypes: each(await sendMember('listFactQuotedPageMatches', [{ ids, ...spec, pageTypes: ['chat'] }]), matches),
+      otherPrefixes: each(await sendMember('listFactQuotedPageMatches', [{ ids, ...spec, backstop: ['put_page:'] }]), matches),
       // The fact whose quoted page the member may not read answers as a fact whose quoted page does not exist (none).
       gone: each(await sendMember('listFactQuotedPageMatches', [{ ids: [fact.viaSecret!], ...spec }]), matches),
       // The control: a fact whose session names a page that does not exist.
@@ -188,22 +212,52 @@ describeAddon('the quoted page matches and the version history page rows on the 
       missing: both([]),
       unknownFact: both(REFUSED),
       otherTypes: both(REFUSED),
+      otherPrefixes: both(REFUSED),
     });
   });
 
   test('the version history page rows answer only the live pages the member may read', async () => {
-    const spec = { ids: [page['chats/open']!, page['chats/secret']!, page['notes/open']!], slug: 'chats/secret' };
+    const spec = { ids: [page['chats/open']!, page['chats/secret']!, page['notes/open']!, page['notes/gone']!], slug: 'chats/secret' };
     const got = {
       local: pageRows(await owner.readVersionHistoryPageRows(spec) as PageRow[]),
       member: each(await sendMember('readVersionHistoryPageRows', [spec]), history),
       bySlug: each(await sendMember('readVersionHistoryPageRows', [{ ids: [], slug: 'chats/secret' }]), history),
+      readableSlug: each(await sendMember('readVersionHistoryPageRows', [{ ids: [], slug: 'chats/open' }]), history),
       missingSlug: each(await sendMember('readVersionHistoryPageRows', [{ ids: [], slug: 'chats/missing' }]), history),
+      // The control: the owner's in-process read finds the slug in the source the member is not granted.
+      localOther: pageRows(await owner.readVersionHistoryPageRows({ ids: [], slug: 'chats/shared' }) as PageRow[]),
+      otherSlug: each(await sendMember('readVersionHistoryPageRows', [{ ids: [], slug: 'chats/shared' }]), history),
     };
     expect(got).toEqual({
-      local: ['notes/open|default|false', 'chats/open|default|false', 'chats/secret|default|false'],
+      local: ['notes/open|default|false', 'chats/open|default|false', 'chats/secret|default|false', 'notes/gone|default|true'],
       member: both(['notes/open|default|false', 'chats/open|default|false']),
       bySlug: both([]),
+      readableSlug: both(['chats/open|default|false']),
       missingSlug: both([]),
+      localOther: ['other:chats/shared|other|false'],
+      otherSlug: both([]),
+    });
+  });
+
+  test('the version history slug match reaches the store scoped to the member grant, whatever scope the member sent', async () => {
+    const scopes = async (spec: Record<string, unknown>) => {
+      const seen = await storeSpecs(() => sendMember('readVersionHistoryPageRows', [spec]));
+      return seen.map(s => ({ sourceId: s.sourceId ?? null, sourceIds: s.sourceIds ?? null }));
+    };
+    const granted = { sourceId: null, sourceIds: ['default'] };
+    const nothing = { sourceId: null, sourceIds: ['gbrain-guard-pad/none'] };
+    const ownSource = { sourceId: 'default', sourceIds: null };
+    expect({
+      unscoped: await scopes({ ids: [], slug: 'chats/shared' }),
+      other: await scopes({ ids: [], slug: 'chats/shared', sourceId: 'other' }),
+      mixed: await scopes({ ids: [], slug: 'chats/shared', sourceIds: ['other', 'default'] }),
+      own: await scopes({ ids: [], slug: 'chats/open', sourceId: 'default' }),
+    }).toEqual({
+      // One spec per path: the frame call and the held-transaction call.
+      unscoped: [granted, granted],
+      other: [nothing, nothing],
+      mixed: [granted, granted],
+      own: [ownSource, ownSource],
     });
   });
 
