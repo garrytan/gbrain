@@ -12,6 +12,7 @@ import type { BrainEngine } from '../../../core/engine.ts';
 import { configDir } from '../../../core/config.ts';
 import { purgeMirrorPath, readPurgeMirror } from '../../../core/belief/purge-mirror.ts';
 import { checkError, doctorVerify } from '../check-fix.ts';
+import { boundUnknownDetails } from '../bounded-unknown.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
 
 const NAME = 'purge_mirror';
@@ -21,24 +22,32 @@ const REQUEST_CAP = 10_000;
 const DOCS = 'docs/guides/memory-boundaries.md#purge-mirror';
 
 export async function checkPurgeMirror(engine: BrainEngine, home = configDir()): Promise<Check> {
-  let requests: string[];
+  let rows: string[];
   try {
-    requests = (await engine.executeRaw<{ request: string }>(`SELECT DISTINCT request FROM (
+    rows = (await engine.executeRaw<{ request: string }>(`SELECT DISTINCT request FROM (
         SELECT request_id::text AS request FROM page_purges WHERE request_id IS NOT NULL AND purged_at > now() - make_interval(days => $1)
         UNION SELECT request_id::text FROM fact_purges WHERE request_id IS NOT NULL AND purged_at > now() - make_interval(days => $1)
         UNION SELECT request_id::text FROM take_purges WHERE request_id IS NOT NULL AND purged_at > now() - make_interval(days => $1)) r LIMIT $2`,
-    [WINDOW_DAYS, REQUEST_CAP])).map(row => row.request);
+    [WINDOW_DAYS, REQUEST_CAP + 1])).map(row => row.request);
   } catch (error) {
     return checkError(NAME, 'read the recent purge tombstones', error);
   }
+  const capped = rows.length > REQUEST_CAP;
+  const requests = capped ? rows.slice(0, REQUEST_CAP) : rows;
   const path = purgeMirrorPath(home);
   if (!requests.length) return { name: NAME, status: 'ok', message: `No purge in the last ${WINDOW_DAYS} days to check against the purge mirror at ${path}.`, details: { path, recent: 0, missing: 0 } };
   const lines = readPurgeMirror(path);
   const mirrored = new Set((lines ?? []).filter(line => line.kind === 'intent').map(line => line.request));
   const missing = requests.filter(request => !mirrored.has(request)).length;
-  const capped = requests.length >= REQUEST_CAP;
   const details = { path, recent: requests.length, missing, window_days: WINDOW_DAYS, readable: lines !== null, ...(capped ? { capped: true } : {}) };
-  if (!missing) return { name: NAME, status: 'ok', message: `The purge mirror at ${path} holds all ${requests.length} purge(s) of the last ${WINDOW_DAYS} days, so a restore from an older backup replays them.`, details };
+  if (!missing && !capped) return { name: NAME, status: 'ok', message: `The purge mirror at ${path} holds all ${requests.length} purge(s) of the last ${WINDOW_DAYS} days, so a restore from an older backup replays them.`, details };
+  if (!missing) {
+    return {
+      name: NAME, status: 'warn', fix_unavailable_reason: 'no_safe_automatic_fix',
+      details: { ...details, ...boundUnknownDetails('rows'), limit: REQUEST_CAP },
+      message: `Purge mirror coverage is unknown: the purge mirror at ${path} holds all ${requests.length} purge(s) scanned, but more than ${REQUEST_CAP} purge(s) occurred in the last ${WINDOW_DAYS} days so the rest were not checked.`,
+    };
+  }
   return {
     name: NAME, status: 'warn', details,
     message: `${missing} of the ${capped ? 'first ' : ''}${requests.length} purge(s) this brain recorded in the last ${WINDOW_DAYS} days have no line in the purge mirror at ${path}`
