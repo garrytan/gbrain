@@ -4,7 +4,7 @@ import { join } from "node:path";
 
 import { buildLlmsFiles, INTERNAL_ARTIFACT_PREFIXES, isInternalArtifactPath } from "../scripts/build-llms";
 import { PROJECT, SECTIONS, FULL_SIZE_BUDGET } from "../scripts/llms-config";
-import { INSTALL_RAW_BASE } from "../src/core/install-ref";
+import { INSTALL_PIN, INSTALL_RAW_BASE } from "../src/core/install-ref";
 
 const repoRoot = join(import.meta.dir, "..");
 
@@ -191,5 +191,267 @@ describe("CLAUDE.md restructure content contracts", () => {
     expect(claudeBytes, `CLAUDE.md is ${claudeBytes} bytes`).toBeLessThan(16_000);
     expect(installBytes, `INSTALL_FOR_AGENTS.md is ${installBytes} bytes`).toBeLessThan(22_000);
     expect(combined, `combined agent docs are ${combined} bytes`).toBeLessThan(54_000);
+  });
+});
+
+interface InstallCanaryContract {
+  id: string;
+  marker: string;
+  requireFence: boolean;
+  expectedPatterns: readonly RegExp[];
+}
+
+const escapedInstallPin = INSTALL_PIN.replace(/[.*+?^$()|[\]\\]/g, "\\$&");
+
+const INSTALL_CANARY_MARKERS: readonly InstallCanaryContract[] = [
+  {
+    id: "step1-default",
+    marker: "<!-- install-canary:step1-default -->",
+    requireFence: true,
+    expectedPatterns: [
+      /^curl\b.*https:\/\/bun\.sh\/install/,
+      /^export PATH=/,
+      new RegExp("bun install -g " + escapedInstallPin + "\\b.*\\bgbrain --version"),
+    ],
+  },
+  {
+    id: "step3-claude-code-codex",
+    marker: "<!-- install-canary:step3-claude-code-codex -->",
+    requireFence: true,
+    expectedPatterns: [
+      /^gbrain setup claude-code --dry-run --json$/,
+      /^gbrain setup claude-code --json$/,
+    ],
+  },
+  {
+    id: "step3-otherwise",
+    marker: "<!-- install-canary:step3-otherwise -->",
+    requireFence: false,
+    expectedPatterns: [
+      /\bgbrain init --pglite --no-embedding\b/,
+      /\bgbrain doctor --json\b/,
+    ],
+  },
+  {
+    id: "release-binary",
+    marker: "<!-- install-canary:release-binary -->",
+    requireFence: true,
+    expectedPatterns: [
+      /^curl\b.*https:\/\/github\.com\/garrytan\/gbrain\/releases\/latest\/download\/gbrain-linux-x64$/,
+      /^chmod \+x ~\/\.local\/bin\/gbrain$/,
+      /^~\/\.local\/bin\/gbrain --version$/,
+      /^~\/\.local\/bin\/gbrain init --pglite --no-embedding$/,
+    ],
+  },
+  {
+    id: "if-openclaw",
+    marker: "<!-- install-canary:if-openclaw -->",
+    requireFence: true,
+    expectedPatterns: [
+      /^openclaw mcp add gbrain\b.*--arg serve\b/,
+      /^gbrain setup openclaw$/,
+    ],
+  },
+  {
+    id: "if-hermes",
+    marker: "<!-- install-canary:if-hermes -->",
+    requireFence: false,
+    expectedPatterns: [
+      /^~\/\.local\/bin\/gbrain setup hermes$/,
+    ],
+  },
+];
+
+const CANARY_HEADING_RE = /^[ ]{0,3}#{1,6}(?:\s|$)/;
+const CANARY_MARKER_RE = /<!--\s*install-canary:([^\s>]+)\s*-->/g;
+const CANARY_MARKER_LINE_RE = /<!--\s*install-canary:[^>]+-->/;
+const CANARY_SHELL_FENCE_RE = /^(\s*)```(?:bash|sh|shell)?\s*$/i;
+const CANARY_ANY_FENCE_RE = /^\s*```/;
+const CANARY_CLOSE_FENCE_RE = /^\s*```\s*$/;
+
+function extractInlineBacktickCommand(line: string): string | null {
+  const withoutCodeLinks = line.replace(/\[`[^`\r\n]+`\]\([^)\r\n]*\)/g, "");
+  const match = /(?<!`)`([^`\r\n]+)`(?!`)/.exec(withoutCodeLinks);
+  const cmd = match?.[1]?.trim() ?? "";
+  return cmd ? cmd : null;
+}
+
+function extractCanaryCommandAfterMarker(
+  doc: string,
+  marker: string,
+): { kind: "fence" | "inline"; lines: string[] } | null {
+  const at = doc.indexOf(marker);
+  if (at < 0) return null;
+  const lines = doc.slice(at + marker.length).split(/\r?\n/);
+
+  const sameLine = lines[0]!.trim();
+  if (sameLine) {
+    if (CANARY_HEADING_RE.test(sameLine) || CANARY_MARKER_LINE_RE.test(sameLine)) return null;
+    const inlineCmd = extractInlineBacktickCommand(sameLine);
+    return inlineCmd ? { kind: "inline", lines: [inlineCmd] } : null;
+  }
+
+  let firstIdx = -1;
+  for (let i = 1; i < lines.length; i++) {
+    const line = lines[i]!;
+    if (CANARY_HEADING_RE.test(line) || CANARY_MARKER_LINE_RE.test(line)) return null;
+    if (line.trim() === "") continue;
+    firstIdx = i;
+    break;
+  }
+  if (firstIdx < 0) return null;
+
+  const firstLine = lines[firstIdx]!;
+  const openFence = CANARY_SHELL_FENCE_RE.exec(firstLine);
+  if (openFence) {
+    const indent = openFence[1]!;
+    const closeIdx = lines.findIndex((line, idx) => idx > firstIdx && CANARY_CLOSE_FENCE_RE.test(line));
+    if (closeIdx < 0) return null;
+    const body = lines
+      .slice(firstIdx + 1, closeIdx)
+      .map((line) => {
+        const trimmedRight = line.replace(/\s+$/, "");
+        if (!indent) return trimmedRight;
+        if (trimmedRight.startsWith(indent)) return trimmedRight.slice(indent.length);
+        return trimmedRight.replace(/^[ \t]+/, (prefix) => prefix.slice(indent.length));
+      })
+      .filter((line) => line.trim() !== "" && !/^\s*#/.test(line));
+    return body.length > 0 ? { kind: "fence", lines: body } : null;
+  }
+  if (CANARY_ANY_FENCE_RE.test(firstLine)) return null;
+
+  const inlineCmd = extractInlineBacktickCommand(firstLine);
+  return inlineCmd ? { kind: "inline", lines: [inlineCmd] } : null;
+}
+
+function validateInstallCanaryMarkers(doc: string): string[] {
+  const errors: string[] = [];
+  const expectedIds = new Set(INSTALL_CANARY_MARKERS.map((entry) => entry.id));
+  const seenIds = [...doc.matchAll(CANARY_MARKER_RE)].map((match) => match[1]!);
+
+  for (const id of seenIds) {
+    if (!expectedIds.has(id)) errors.push(`unexpected install-canary marker id: ${id}`);
+  }
+
+  for (const spec of INSTALL_CANARY_MARKERS) {
+    const exactMatches = doc.split(spec.marker).length - 1;
+    const idMatches = seenIds.filter((id) => id === spec.id).length;
+    if (exactMatches !== 1 || idMatches !== 1) {
+      errors.push(`${spec.marker} must appear exactly once (found ${exactMatches} exact, ${idMatches} total)`);
+      continue;
+    }
+    const extracted = extractCanaryCommandAfterMarker(doc, spec.marker);
+    if (!extracted || extracted.lines.length === 0) {
+      errors.push(`${spec.marker} must be immediately followed by a fenced bash block or inline backtick command`);
+      continue;
+    }
+    if (spec.requireFence && extracted.kind !== "fence") {
+      errors.push(`${spec.marker} must be immediately followed by a fenced bash block (found ${extracted.kind})`);
+    }
+    const joined = extracted.lines.join("\n");
+    for (const pattern of spec.expectedPatterns) {
+      if (!extracted.lines.some((line) => pattern.test(line)) && !pattern.test(joined)) {
+        errors.push(`${spec.marker} extracted command missing expected entrypoint ${pattern}: ${JSON.stringify(extracted.lines)}`);
+      }
+    }
+  }
+
+  return errors;
+}
+
+describe("INSTALL_FOR_AGENTS.md install-canary markers", () => {
+  test("every required install-canary HTML marker exists once and precedes an extractable command", () => {
+    const doc = readFileSync(join(repoRoot, "INSTALL_FOR_AGENTS.md"), "utf8");
+    expect(validateInstallCanaryMarkers(doc)).toEqual([]);
+  });
+
+  test("validator catches missing, duplicate, unknown, empty, or detached markers", () => {
+    const validDoc = [
+      "<!-- install-canary:step1-default -->",
+      "```bash",
+      "curl -fsSL https://bun.sh/install | bash",
+      'export PATH="$HOME/.bun/bin:$PATH"',
+      `bun install -g ${INSTALL_PIN} && gbrain --version`,
+      "```",
+      "<!-- install-canary:step3-claude-code-codex -->",
+      "```bash",
+      "gbrain setup claude-code --dry-run --json",
+      "gbrain setup claude-code --json",
+      "```",
+      "<!-- install-canary:step3-otherwise -->",
+      "**Other harnesses:** `gbrain init --pglite --no-embedding && gbrain doctor --json`.",
+      "<!-- install-canary:release-binary -->",
+      "```bash",
+      "curl -fL --create-dirs -o ~/.local/bin/gbrain https://github.com/garrytan/gbrain/releases/latest/download/gbrain-linux-x64",
+      "chmod +x ~/.local/bin/gbrain",
+      "~/.local/bin/gbrain --version",
+      "~/.local/bin/gbrain init --pglite --no-embedding",
+      "```",
+      "- **OpenClaw:** run both lines:",
+      "  <!-- install-canary:if-openclaw -->",
+      "  ```bash",
+      '  openclaw mcp add gbrain --command "$(command -v gbrain)" --arg serve --arg --surface --arg full',
+      "  gbrain setup openclaw",
+      "  ```",
+      "<!-- install-canary:if-hermes -->",
+      "- **Hermes:** `~/.local/bin/gbrain setup hermes` ([HERMES.md](docs/mcp/HERMES.md)).",
+    ].join("\n");
+
+    expect(validateInstallCanaryMarkers(validDoc)).toEqual([]);
+
+    const missingOne = validDoc.replace("<!-- install-canary:if-hermes -->", "");
+    expect(validateInstallCanaryMarkers(missingOne)).toContain(
+      "<!-- install-canary:if-hermes --> must appear exactly once (found 0 exact, 0 total)",
+    );
+
+    const duplicated = `${validDoc}\n<!-- install-canary:if-hermes -->\n`;
+    expect(validateInstallCanaryMarkers(duplicated)).toContain(
+      "<!-- install-canary:if-hermes --> must appear exactly once (found 2 exact, 2 total)",
+    );
+
+    const paddedDuplicate = `${validDoc}\n<!--  install-canary:if-hermes  -->\n`;
+    expect(validateInstallCanaryMarkers(paddedDuplicate)).toContain(
+      "<!-- install-canary:if-hermes --> must appear exactly once (found 1 exact, 2 total)",
+    );
+
+    const unknown = `${validDoc}\n<!-- install-canary:typo-route -->\n`;
+    expect(validateInstallCanaryMarkers(unknown)).toContain(
+      "unexpected install-canary marker id: typo-route",
+    );
+
+    expect(
+      extractCanaryCommandAfterMarker(
+        "<!-- install-canary:step1-default -->\n## Next Heading\n```bash\necho no\n```",
+        "<!-- install-canary:step1-default -->",
+      ),
+    ).toBeNull();
+
+    expect(
+      extractCanaryCommandAfterMarker(
+        "<!-- install-canary:step1-default -->\n<!-- install-canary:step3-otherwise -->\n```bash\necho no\n```",
+        "<!-- install-canary:step1-default -->",
+      ),
+    ).toBeNull();
+
+    expect(
+      extractCanaryCommandAfterMarker(
+        '<!-- install-canary:step1-default -->\n```json\n{"a": 1}\n```',
+        "<!-- install-canary:step1-default -->",
+      ),
+    ).toBeNull();
+
+    expect(
+      extractCanaryCommandAfterMarker(
+        "<!-- install-canary:step1-default -->\n```bash\n# comment only\n```",
+        "<!-- install-canary:step1-default -->",
+      ),
+    ).toBeNull();
+
+    expect(
+      extractCanaryCommandAfterMarker(
+        "<!-- install-canary:if-hermes -->\nRead [`HERMES.md`](docs/mcp/HERMES.md) for details.",
+        "<!-- install-canary:if-hermes -->",
+      ),
+    ).toBeNull();
   });
 });
