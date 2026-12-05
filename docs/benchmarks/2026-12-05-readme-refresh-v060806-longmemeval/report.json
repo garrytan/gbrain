@@ -39,6 +39,7 @@
     "sha256": "d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442",
     "questions_total": 500,
     "answerable_retrieval_n": 470,
+    "top5_ceiling_impossible_gt5_gold_n": 3,
     "abstention_n": 30,
     "whole_history_paste_n": 150,
     "whole_history_paste_seed": 42,
@@ -47,7 +48,11 @@
       "plain-pg-hybrid": "5b0c1af7dbe6a14fcf20a7b3fc982eeff13b83ea751fb34806e137e4584185bc",
       "whole-history-paste": "9f4a55e3135f714895ba5f51c3b3de0e82bcc1402ecdb909627af1544a31738e"
     },
-    "verdicts_jsonl_sha256": "5caba5ab6ff246863a4bd770bf5f9bec49d4ce6e445e9de0cf63a867b3df9fdb"
+    "records_sha256": {
+      "records/verdicts.jsonl": "15273594a6942f9e213ddf662bc832e4bda01bced090bc3ce2d5d49f6b3bfac0",
+      "records/panel1-votes.jsonl": "223f0fc6825b1b1c233186007c4f1a07ebf9a9f0ba5c6465576e8d77f6fe9ca1",
+      "records/panel2-votes.jsonl": "5239ae9ae86c2b17483e799e0fd6da892937c73e15e835440589871b03f9b2a6"
+    }
   },
   "retrieval_470": {
     "recall_all_at5": {
@@ -66,7 +71,6 @@
       "both_yes": 405,
       "both_no": 15,
       "p_mcnemar": 0.000005614100093254137,
-      "mdd_pp": null,
       "mdd_80_pp": 4.21
     },
     "recall_any_at5": {
@@ -85,8 +89,39 @@
       "both_yes": 452,
       "both_no": 0,
       "p_mcnemar": 0.00014495849609375,
-      "mdd_pp": null,
       "mdd_80_pp": 2.53
+    },
+    "gbrain_strict_miss_breakdown": {
+      "total_misses": 24,
+      "impossible_gt5_gold_sessions": [
+        {
+          "question_id": "a3838d2b",
+          "question_type": "temporal-reasoning",
+          "gold_total": 6,
+          "gold_found": 4
+        },
+        {
+          "question_id": "gpt4_7abb270c",
+          "question_type": "temporal-reasoning",
+          "gold_total": 6,
+          "gold_found": 2
+        },
+        {
+          "question_id": "gpt4_a1b77f9c",
+          "question_type": "temporal-reasoning",
+          "gold_total": 6,
+          "gold_found": 5
+        }
+      ],
+      "single_gold_session_misses": [
+        {
+          "question_id": "71017277",
+          "question_type": "temporal-reasoning",
+          "gold_total": 1,
+          "gold_found": 0
+        }
+      ],
+      "multi_gold_2_to_5_ranking_misses_count": 20
     },
     "by_type": {
       "single-session-user": {
@@ -151,8 +186,22 @@
       "judge": "gemini:gemini-4-neon",
       "transport": "direct-1.0x",
       "effort": "low",
-      "paste_to_gbrain_reader_cost_per_correct_ratio": 7.02,
-      "paste_to_gbrain_list_cost_per_correct_ratio": 7.02,
+      "matched_150_cost_comparison": {
+        "n": 150,
+        "seed": 42,
+        "gbrain_correct": 145,
+        "paste_correct": 147,
+        "gbrain_mean_input_tokens": 21876,
+        "gbrain_mean_output_tokens": 307,
+        "gbrain_reader_cost_per_correct_usd": 0.09688,
+        "paste_reader_cost_per_correct_usd": 0.7037,
+        "gbrain_list_cost_per_correct_usd": 0.09688,
+        "paste_list_cost_per_correct_usd": 0.7037,
+        "gbrain_all_in_cost_per_correct_usd": 0.11283,
+        "paste_to_gbrain_reader_cost_per_correct_ratio": 7.26,
+        "paste_to_gbrain_list_cost_per_correct_ratio": 7.26,
+        "paste_to_gbrain_all_in_cost_per_correct_ratio": 6.24
+      },
       "arms": {
         "gbrain-v060806": {
           "n": 500,
@@ -318,7 +367,6 @@
         "both_yes": 431,
         "both_no": 14,
         "p_mcnemar": 0.002667262382859803,
-        "mdd_pp": null,
         "mdd_80_pp": 4.16
       },
       "paired_gbrain_vs_paste_150": {
@@ -337,7 +385,6 @@
         "both_yes": 144,
         "both_no": 2,
         "p_mcnemar": 0.625,
-        "mdd_pp": null,
         "mdd_80_pp": 3.74
       },
       "paired_gbrain_vs_paste_excl_safety": {
@@ -356,7 +403,6 @@
         "both_yes": 144,
         "both_no": 1,
         "p_mcnemar": 0.25,
-        "mdd_pp": null,
         "mdd_80_pp": 3.28
       },
       "paired_plain_vs_paste_150": {
@@ -375,7 +421,6 @@
         "both_yes": 136,
         "both_no": 2,
         "p_mcnemar": 0.00634765625,
-        "mdd_pp": null,
         "mdd_80_pp": 6.47
       }
     },
@@ -384,8 +429,22 @@
       "judge": "gemini:gemini-4-neon",
       "transport": "direct-1.0x",
       "effort": "high",
-      "paste_to_gbrain_reader_cost_per_correct_ratio": 6.68,
-      "paste_to_gbrain_list_cost_per_correct_ratio": 6.68,
+      "matched_150_cost_comparison": {
+        "n": 150,
+        "seed": 42,
+        "gbrain_correct": 142,
+        "paste_correct": 144,
+        "gbrain_mean_input_tokens": 13847,
+        "gbrain_mean_output_tokens": 391,
+        "gbrain_reader_cost_per_correct_usd": 0.00406,
+        "paste_reader_cost_per_correct_usd": 0.0286,
+        "gbrain_list_cost_per_correct_usd": 0.00406,
+        "paste_list_cost_per_correct_usd": 0.0286,
+        "gbrain_all_in_cost_per_correct_usd": 0.02035,
+        "paste_to_gbrain_reader_cost_per_correct_ratio": 7.04,
+        "paste_to_gbrain_list_cost_per_correct_ratio": 7.04,
+        "paste_to_gbrain_all_in_cost_per_correct_ratio": 1.41
+      },
       "arms": {
         "gbrain-v060806": {
           "n": 500,
@@ -548,7 +607,6 @@
         "both_yes": 413,
         "both_no": 26,
         "p_mcnemar": 0.009853448195259264,
-        "mdd_pp": null,
         "mdd_80_pp": 4.38
       },
       "paired_gbrain_vs_paste_150": {
@@ -567,7 +625,6 @@
         "both_yes": 139,
         "both_no": 3,
         "p_mcnemar": 0.7265625,
-        "mdd_pp": null,
         "mdd_80_pp": 5.28
       },
       "paired_plain_vs_paste_150": {
@@ -586,7 +643,6 @@
         "both_yes": 132,
         "both_no": 2,
         "p_mcnemar": 0.076812744140625,
-        "mdd_pp": null,
         "mdd_80_pp": 7.47
       }
     },
@@ -595,8 +651,22 @@
       "judge": "gemini:gemini-4-neon",
       "transport": "openai-batch-0.5x",
       "effort": "medium",
-      "paste_to_gbrain_reader_cost_per_correct_ratio": 7.32,
-      "paste_to_gbrain_list_cost_per_correct_ratio": 7.32,
+      "matched_150_cost_comparison": {
+        "n": 150,
+        "seed": 42,
+        "gbrain_correct": 141,
+        "paste_correct": 146,
+        "gbrain_mean_input_tokens": 13590,
+        "gbrain_mean_output_tokens": 50,
+        "gbrain_reader_cost_per_correct_usd": 0.0181,
+        "paste_reader_cost_per_correct_usd": 0.13697,
+        "gbrain_list_cost_per_correct_usd": 0.03619,
+        "paste_list_cost_per_correct_usd": 0.27394,
+        "gbrain_all_in_cost_per_correct_usd": 0.0345,
+        "paste_to_gbrain_reader_cost_per_correct_ratio": 7.57,
+        "paste_to_gbrain_list_cost_per_correct_ratio": 7.57,
+        "paste_to_gbrain_all_in_cost_per_correct_ratio": 3.97
+      },
       "arms": {
         "gbrain-v060806": {
           "n": 500,
@@ -759,7 +829,6 @@
         "both_yes": 424,
         "both_no": 27,
         "p_mcnemar": 0.001402688503695515,
-        "mdd_pp": null,
         "mdd_80_pp": 3.92
       },
       "paired_gbrain_vs_paste_150": {
@@ -778,7 +847,6 @@
         "both_yes": 141,
         "both_no": 4,
         "p_mcnemar": 0.0625,
-        "mdd_pp": null,
         "mdd_80_pp": 4.18
       },
       "paired_plain_vs_paste_150": {
@@ -797,7 +865,6 @@
         "both_yes": 133,
         "both_no": 4,
         "p_mcnemar": 0.000244140625,
-        "mdd_pp": null,
         "mdd_80_pp": 6.73
       }
     },
@@ -806,8 +873,22 @@
       "judge": "openai:gpt-6.2-astra",
       "transport": "direct-1.0x",
       "effort": "medium",
-      "paste_to_gbrain_reader_cost_per_correct_ratio": 6.09,
-      "paste_to_gbrain_list_cost_per_correct_ratio": 6.09,
+      "matched_150_cost_comparison": {
+        "n": 150,
+        "seed": 42,
+        "gbrain_correct": 145,
+        "paste_correct": 148,
+        "gbrain_mean_input_tokens": 14406,
+        "gbrain_mean_output_tokens": 188,
+        "gbrain_reader_cost_per_correct_usd": 0.05733,
+        "paste_reader_cost_per_correct_usd": 0.36217,
+        "gbrain_list_cost_per_correct_usd": 0.05733,
+        "paste_list_cost_per_correct_usd": 0.36217,
+        "gbrain_all_in_cost_per_correct_usd": 0.07328,
+        "paste_to_gbrain_reader_cost_per_correct_ratio": 6.32,
+        "paste_to_gbrain_list_cost_per_correct_ratio": 6.32,
+        "paste_to_gbrain_all_in_cost_per_correct_ratio": 4.94
+      },
       "arms": {
         "gbrain-v060806": {
           "n": 500,
@@ -970,7 +1051,6 @@
         "both_yes": 430,
         "both_no": 20,
         "p_mcnemar": 0.0026021714567221466,
-        "mdd_pp": null,
         "mdd_80_pp": 3.96
       },
       "paired_gbrain_vs_paste_150": {
@@ -989,7 +1069,6 @@
         "both_yes": 144,
         "both_no": 1,
         "p_mcnemar": 0.375,
-        "mdd_pp": null,
         "mdd_80_pp": 4.18
       },
       "paired_plain_vs_paste_150": {
@@ -1008,20 +1087,21 @@
         "both_yes": 137,
         "both_no": 1,
         "p_mcnemar": 0.00634765625,
-        "mdd_pp": null,
         "mdd_80_pp": 6.47
       }
     }
   },
   "judge_panel_checks": {
     "disclosure": "checked by a model panel, not people",
+    "sampling_note": "Both 120-item blind draws were stratified by arm (40 per arm) AND enriched on judge=no verdicts to guarantee >=10 reference items per class for Cohen kappa (minPerClass=10). Both enriched-sample error rates and inverse-probability-weighted (IPW) population error rates are reported below; full per-item votes are committed under records/.",
     "panel1_gemini_4_neon": {
       "readers_covered": [
         "anthropic:claude-opus-5-5",
         "openai:gpt-6.2-sol",
         "particle:particle-1"
       ],
-      "sampling": "120-item seeded draw (seed 42), stratified 40/arm and 40/reader across all 9 reader-arm cells",
+      "sampling": "120-item seeded draw (seed 42), stratified 40/arm and 40/reader across all 9 reader-arm cells, verdict-enriched (43 judge=no, 77 judge=yes: 5 no per reader on gbrain and plain, plus all 3/4/6 no items on Opus/Sol/Particle paste)",
+      "votes_record": "records/panel1-votes.jsonl",
       "primary_check": {
         "judge": "gemini:gemini-4-neon",
         "voters": [
@@ -1068,6 +1148,7 @@
         "disclosure": "checked by a model panel, not people"
       },
       "strict_reader_family_excluded_sensitivity": {
+        "note": "Deviation/sensitivity using deepseek:deepseek-v4-pro (from eval/runner/stats/panel.ts R138_BACKUP_PANEL) to exclude both judge family and reader family on every item",
         "items": 120,
         "decided": 120,
         "cant_tell": 0,
@@ -1099,32 +1180,38 @@
         "passes": true
       },
       "by_arm": {
+        "gbrain-v060806": {
+          "sample_items": 40,
+          "sample_yes": 25,
+          "sample_no": 15,
+          "pop_yes": 1384,
+          "pop_no": 116,
+          "judge_fp": 0,
+          "judge_fn": 0,
+          "enriched_sample_error_rate_pct": 0,
+          "ipw_population_error_rate_pct": 0
+        },
         "plain-pg-hybrid": {
-          "items": 40,
-          "decided": 40,
-          "cant_tell": 0,
-          "agree": 39,
+          "sample_items": 40,
+          "sample_yes": 25,
+          "sample_no": 15,
+          "pop_yes": 1317,
+          "pop_no": 183,
           "judge_fp": 0,
           "judge_fn": 1,
-          "error_rate_pct": 2.5
-        },
-        "gbrain-v060806": {
-          "items": 40,
-          "decided": 40,
-          "cant_tell": 0,
-          "agree": 40,
-          "judge_fp": 0,
-          "judge_fn": 0,
-          "error_rate_pct": 0
+          "enriched_sample_error_rate_pct": 2.5,
+          "ipw_population_error_rate_pct": 0.81
         },
         "whole-history-paste": {
-          "items": 40,
-          "decided": 40,
-          "cant_tell": 0,
-          "agree": 39,
+          "sample_items": 40,
+          "sample_yes": 27,
+          "sample_no": 13,
+          "pop_yes": 437,
+          "pop_no": 13,
           "judge_fp": 1,
           "judge_fn": 0,
-          "error_rate_pct": 2.5
+          "enriched_sample_error_rate_pct": 2.5,
+          "ipw_population_error_rate_pct": 3.6
         }
       },
       "by_reader": {
@@ -1166,7 +1253,9 @@
         "openai",
         "google"
       ],
-      "sampling": "120-item seeded draw (seed 42), stratified 40/arm across all 3 Neon arms",
+      "roster_deviation_note": "The frozen registry listed xai:grok-4.7 as the single backup family; because Astra (openai) judges Neon (google), excluding both judge and reader families leaves only one core voter (claude-opus-5-5), requiring a second independent backup family (deepseek:deepseek-v4-pro from eval/runner/stats/panel.ts R138_BACKUP_PANEL) to maintain >=3 distinct provider families under R138.",
+      "sampling": "120-item seeded draw (seed 42), stratified 40/arm across all 3 Neon arms, verdict-enriched (32 judge=no, 88 judge=yes: 15 no + 25 yes on gbrain, 15 no + 25 yes on plain, all 2 no + 38 yes on paste)",
+      "votes_record": "records/panel2-votes.jsonl",
       "primary_check": {
         "judge": "openai:gpt-6.2-astra",
         "voters": [
@@ -1213,39 +1302,48 @@
         "disclosure": "checked by a model panel, not people"
       },
       "by_arm": {
+        "gbrain-v060806": {
+          "sample_items": 40,
+          "sample_yes": 25,
+          "sample_no": 15,
+          "pop_yes": 466,
+          "pop_no": 34,
+          "judge_fp": 0,
+          "judge_fn": 1,
+          "enriched_sample_error_rate_pct": 2.5,
+          "ipw_population_error_rate_pct": 0.45
+        },
         "plain-pg-hybrid": {
-          "items": 40,
-          "decided": 40,
-          "cant_tell": 0,
-          "agree": 40,
+          "sample_items": 40,
+          "sample_yes": 25,
+          "sample_no": 15,
+          "pop_yes": 444,
+          "pop_no": 56,
           "judge_fp": 0,
           "judge_fn": 0,
-          "error_rate_pct": 0
-        },
-        "gbrain-v060806": {
-          "items": 40,
-          "decided": 40,
-          "cant_tell": 0,
-          "agree": 39,
-          "judge_fp": 0,
-          "judge_fn": 1,
-          "error_rate_pct": 2.5
+          "enriched_sample_error_rate_pct": 0,
+          "ipw_population_error_rate_pct": 0
         },
         "whole-history-paste": {
-          "items": 40,
-          "decided": 40,
-          "cant_tell": 0,
-          "agree": 39,
+          "sample_items": 40,
+          "sample_yes": 38,
+          "sample_no": 2,
+          "pop_yes": 148,
+          "pop_no": 2,
           "judge_fp": 0,
           "judge_fn": 1,
-          "error_rate_pct": 2.5
+          "enriched_sample_error_rate_pct": 2.5,
+          "ipw_population_error_rate_pct": 0.67
         }
       },
       "disagreements_count": 2
     }
   },
   "verdict": {
-    "decision": "publish_refresh",
-    "rationale": "gbrain v0.60.806.0 beats plain-pg-hybrid on strict 470-Q recall_all@5 (+6.81 pp, p=5.61e-6) and on 500-Q reader accuracy across all four R54 models (+4.20 to +4.60 pp, p<=0.0099), matches whole-history-paste within 1.33 to 3.33 pp on 150 Q at 6.1x to 7.3x lower reader cost per correct answer, and both cross-family judges pass R138 blind 3-family panel checks (kappa 0.964 and 0.957, 0% drop rate, 0% voter fail)."
+    "retrieval_and_hybrid_vs_postgres": "win_publishable",
+    "paste_comparison_150q": "accuracy_cost_tradeoff_no_proven_parity",
+    "judge_calibration": "pass_both_judges",
+    "decision": "publish_postgres_win_with_measured_paste_tradeoff",
+    "rationale": "gbrain v0.60.806.0 beats plain-pg-hybrid on strict 470-Q recall_all@5 (+6.81 pp, p=5.61e-6) and on 500-Q reader accuracy across all four R54 models (+4.20 to +4.60 pp, p<=0.0099), and both cross-family judges pass blind 3-family calibration (kappa 0.964 and 0.957). Against whole-history-paste on the matched 150-Q slice, no numerical parity margin was preregistered and all four point estimates favor paste by 1.33 to 3.33 pp (with Sol 95% CI [-6.67, -0.67] below zero, McNemar p=0.0625), so parity is NOT claimed; instead we publish the win over plain Postgres hybrid alongside the measured 1.33 to 3.33 pp paste gap and 6.32x to 7.57x matched 150-Q reader cost savings."
   }
 }
