@@ -371,6 +371,7 @@ let refreshing = false;
 const resolvedInWorker = new Set();
 const memo = new Map();
 const recent = new Map();
+const recentClass = new Map();
 const resetNext = new Set();
 const rebrief = new Set();
 let briefed = null;
@@ -1134,6 +1135,7 @@ async function resolveTurn(event, ctx, opts) {
   const arm = armFor(a, sessionKey);
   const { cls, audience, rejected } = sessionClassOf(event, ctx, a, sessionKey);
   const tier = tierOf(cls);
+  remember(recentClass, agentId + '\0' + sessionKey, { cls, human: tier !== 'silent' }, SESSIONS_MAX);
   const owners = Array.isArray(a.owner_sender_ids) ? a.owner_sender_ids : [];
   const ownerSender = tier === 'silent' ? false : ownerSenderOf(owners, event, ctx);
   const groupOwner = cls === 'group' && ownerSender;
@@ -1280,9 +1282,10 @@ function onToolCall(event, ctx) {
     const r = recent.get(agentId + '\0' + sessionKey);
     log({ agent: agentId, outcome: 'read', skill, tool: name === 'read' ? 'read' : 'skills_read', via, source: sourceOf(a, path), session_class: r ? r.cls : 'unknown',
       suggested: !!(r && r.names.has(skill)), pinned: Array.isArray(a.pinned_ids) && a.pinned_ids.includes(skill), ...(Array.isArray(a.brief_ids) && a.brief_ids.includes(skill) ? { brief: true } : {}), arm: r ? r.arm : armFor(a, sessionKey) });
-    const cls = r ? r.cls : 'unknown';
+    const tracked = recentClass.get(agentId + '\0' + sessionKey);
+    const fallbackCls = r ? r.cls : sessionClassOf(event, ctx, a, sessionKey).cls;
     const known = path !== null || !!(a.skill_files && Object.prototype.hasOwnProperty.call(a.skill_files, skill));
-    const humanSession = cls !== 'heartbeat' && cls !== 'cron' && cls !== 'relay';
+    const humanSession = tracked ? tracked.human : (fallbackCls !== 'unknown' && tierOf(fallbackCls) !== 'silent');
     if (known && humanSession && !(event && event.error) && workerSlot && !workerSlot.terminated && !workerSlot.retiring) {
       const names = [...new Set([skill, ...(skill.includes(':') ? [skill.slice(skill.lastIndexOf(':') + 1)] : []), ...(path ? [basename(dirname(path))] : [])].filter(Boolean))];
       if (names.length) {

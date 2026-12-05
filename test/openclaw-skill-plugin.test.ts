@@ -3620,15 +3620,24 @@ process.exit(0);
     const knownName3 = skillEntries[2]?.[0];
 
     drive(b, [
+      // Skipped automated cron/heartbeat turns followed by a known skill read must NOT activate the skill
+      ['turn', { text: 'nightly cron job', session: 'agent:main:cron:nightly', ctx: { trigger: 'cron' } }],
+      ['tool', { session: 'agent:main:cron:nightly', event: { toolName: 'skills_read', params: { name: knownName3 ?? 'errored-skill' } } }],
+      ['turn', { text: 'heartbeat ping', session: 'agent:main:main', ctx: { trigger: 'heartbeat' } }],
+      ['tool', { session: 'agent:main:main', event: { toolName: 'skills_read', params: { name: knownName3 ?? 'errored-skill' } } }],
+      // Tool read on an unrecognized session with no prior human turn must NOT activate
+      ['tool', { session: 'agent:main:unseen', event: { toolName: 'skills_read', params: { name: knownName3 ?? 'errored-skill' } } }],
+      // Subsequent human turn restores human classification on main
+      ['turn', { text: 'hello from human', session: 'agent:main:main' }],
       // Known skill read via skills_read -> recorded
-      ['read', { name: knownName1 }],
+      ['read', { session: 'agent:main:main', name: knownName1 }],
       // Second known skill read via fs read(path) -> recorded
-      ['tool', { event: { toolName: 'read', params: { path: knownPath2 } } }],
+      ['tool', { session: 'agent:main:main', event: { toolName: 'read', params: { path: knownPath2 } } }],
       // Errored call on a REAL known skill (if 3rd exists) or unknown -> ignored
-      ['tool', { event: { toolName: 'skills_read', params: { name: knownName3 ?? 'errored-skill' }, error: 'ENOENT' } }],
+      ['tool', { session: 'agent:main:main', event: { toolName: 'skills_read', params: { name: knownName3 ?? 'errored-skill' }, error: 'ENOENT' } }],
       // Unknown skill / unrelated file -> ignored
-      ['read', { name: 'nonexistent-skill-xyz' }],
-      ['tool', { event: { toolName: 'read', params: { path: '/tmp/unrelated-readme.md' } } }],
+      ['read', { session: 'agent:main:main', name: 'nonexistent-skill-xyz' }],
+      ['tool', { session: 'agent:main:main', event: { toolName: 'read', params: { path: '/tmp/unrelated-readme.md' } } }],
       ['sleep', { ms: 400 }],
     ]);
 

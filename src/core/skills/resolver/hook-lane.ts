@@ -148,7 +148,7 @@ export async function runSkillResolverLane(event: string, harness: LaneHarness, 
       },
     },
   };
-  const stdin = io.stdin ?? (harness === 'hermes' && typeof Bun !== 'undefined'
+  const stdin = io.stdin ?? (harness === 'hermes' && typeof Bun !== 'undefined' && !process.stdin.isTTY
     ? (Bun.stdin.stream() as unknown as NodeJS.ReadableStream & { isTTY?: boolean })
     : undefined);
   return coreRunSkillResolverLane(event, harness, {

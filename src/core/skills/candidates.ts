@@ -30,6 +30,12 @@ const NAME_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const DISMISSED_MAX = 1000;
 export const CANDIDATE_ID_RE = /^[0-9a-f]{16}$/;
 
+function isValidIsoDay(d: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) return false;
+  const ms = Date.parse(d + 'T00:00:00Z');
+  return Number.isFinite(ms) && new Date(ms).toISOString().slice(0, 10) === d;
+}
+
 export interface Candidate { id: string; kind: 'retire'; skill: string; dir: string; count: number; window: string; last_surfaced: string | null; evidence: string[]; suggested_name: string; command: string[] }
 export interface KindStatus { kind: CandidateKind; status: 'checked' | 'partial' | 'unavailable' | 'not_checked'; reason?: string; why?: string; fix?: { argv: string[] } }
 export interface CandidatesResult { schema_version: 1; status: 'unavailable' | 'partial' | 'complete'; skills_dir: string; kinds: KindStatus[]; candidates: Candidate[]; dismissed: number; unobservable: number }
@@ -103,7 +109,11 @@ export function listCandidates(skillsDir: string, env: NodeJS.ProcessEnv, now = 
   const home = resolverHome(env);
   const lane = laneConfig(home, harness, env);
   const rec = readSurfaced(home);
-  const dormancy = dormancyRecorder.readSync(home);
+  const rawDormancy = dormancyRecorder.readSync(home);
+  const dormancyValid = rawDormancy !== null && Object.values(rawDormancy.skills).every(
+    e => (e.surfaced_last == null || isValidIsoDay(e.surfaced_last)) && (e.activated_last == null || isValidIsoDay(e.activated_last)),
+  );
+  const dormancy = dormancyValid ? rawDormancy : null;
   const watched = harness ? rec?.harnesses[harness] : undefined;
   const STALE_DAYS = 7;
   const dismissed = readDismissed(env);
@@ -129,7 +139,7 @@ export function listCandidates(skillsDir: string, env: NodeJS.ProcessEnv, now = 
       const lastActivated = s.names.map(n => dormancy?.skills[n]?.activated_last).filter((d): d is string => !!d).sort().at(-1) ?? null;
       const lastActive = [lastSurfaced, lastActivated].filter((d): d is string => !!d).sort().at(-1) ?? null;
       if (Math.max(Date.parse(lastActive ?? watched.since), Date.parse(watched.since), s.changed.getTime()) > cutoff) continue;
-      const id = createHash('sha256').update('retire\0' + s.dir + '\0' + (lastSurfaced ?? 'never')).digest('hex').slice(0, 16);
+      const id = createHash('sha256').update('retire\0' + s.dir + '\0' + (lastActive ?? 'never')).digest('hex').slice(0, 16);
       if (dismissed[id]) { hidden++; continue; }
       candidates.push({ id, kind: 'retire', skill: s.name, dir: s.dir, count: 0, window: RETIRE_IDLE_DAYS + 'd', last_surfaced: lastSurfaced, evidence: [], suggested_name: s.name, command: ['gbrain', 'skills', 'retire', s.name, '--skills-dir', skillsDir, '--harness', harness] });
     }

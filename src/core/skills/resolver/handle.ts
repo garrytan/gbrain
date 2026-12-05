@@ -15,9 +15,27 @@ export type CatalogHandleOptions = Omit<CoreCatalogHandleOptions, 'runtime' | 'a
 
 export function openCatalog(catalogs: string[], opts: CatalogHandleOptions = {}): CatalogHandle {
   const { home, ...rest } = opts;
-  return coreOpenCatalog(catalogs, {
-    ...rest,
-    runtime: gbrainRuntimeOrThrow({ home, env: opts.env }),
-    adapters: gbrainAdapters(),
-  });
+  const adapters = gbrainAdapters();
+  const initialRuntime = gbrainRuntimeOrThrow({ home, env: opts.env });
+  if (home !== undefined) {
+    return coreOpenCatalog(catalogs, { ...rest, runtime: initialRuntime, adapters });
+  }
+  const byRoot = new Map<string, CatalogHandle>([
+    [initialRuntime.paths.stateRoot, coreOpenCatalog(catalogs, { ...rest, runtime: initialRuntime, adapters })],
+  ]);
+  return {
+    async resolve(input, turn) {
+      const runtime = turn?.env ? gbrainRuntimeOrThrow({ env: turn.env }) : initialRuntime;
+      let inner = byRoot.get(runtime.paths.stateRoot);
+      if (!inner) {
+        inner = coreOpenCatalog(catalogs, { ...rest, env: turn?.env ?? opts.env, runtime, adapters });
+        byRoot.set(runtime.paths.stateRoot, inner);
+      }
+      return inner.resolve(input, turn);
+    },
+    close() {
+      for (const inner of byRoot.values()) inner.close();
+      byRoot.clear();
+    },
+  };
 }

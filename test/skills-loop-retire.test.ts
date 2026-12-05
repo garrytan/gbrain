@@ -352,6 +352,17 @@ describe('review follow-ups', () => {
     const surfaced = readSurfaced(home);
     expect(surfaced?.skills['deploy-prod']?.last).toBe('2026-01-01');
 
+    // Invalid calendar date (e.g. 2026-99-99 -> NaN) must fail closed instead of treating recently edited/surfaced skills as dormant
+    writeFileSync(join(home, 'skill-activated.json'), JSON.stringify({
+      skill_activated: 1,
+      since: '2026-01-01',
+      harnesses: { 'claude-code': { since: '2026-01-01', last: '2026-03-01', observable: true } },
+      skills: { 'deploy-prod': { last: '2026-99-99', days: 1 } },
+    }));
+    const badDate = listCandidates(userSkills, env, nowDate, 'claude-code');
+    expect(badDate.candidates).toEqual([]);
+    expect(badDate.kinds.find(k => k.kind === 'retire')).toMatchObject({ status: 'unavailable', reason: 'activation_record_unreadable' });
+
     // Corrupt/unreadable skill-activated.json must fail closed (withhold retire offers instead of treating active skills as dormant)
     writeFileSync(join(home, 'skill-activated.json'), '{broken-json');
     const corrupt = listCandidates(userSkills, env, nowDate, 'claude-code');
