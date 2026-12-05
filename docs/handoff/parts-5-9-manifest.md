@@ -53,7 +53,7 @@ Level = longest chain of part PRs under it (0 = needs nothing but master). Dates
 | 8.1 | Rust engine derived generations and rebuilds | 13 | PR-8, 7.3 | 99 | 1788 (1998) | 4111 | - | 2026-12-12 / 2026-12-23 |
 | 8.2 | Rust engine search, embeddings, slot history and eval harness | 11 | 7.1 | 159 | 1771 (1979) | 7378 | yes | 2026-12-11 / 2026-12-21 |
 | 8.3 | Rust engine managed sync, sources and topology (1 of 2) | 13 | 7.5 | 169 | 2079 (2323) | 7195 | - | 2026-12-12 / 2026-12-23 |
-| 8.4 | Rust engine managed sync, sources and topology (2 of 2) | 14 | 7.3, 8.2, 8.3 | 88 | 1675 (1872) | 3858 | - | 2026-12-13 / 2026-12-24 |
+| 8.4 | Rust engine managed sync, sources and topology (2 of 2) | 14 | 7.3, 8.2, 8.3 | 87 | 1675 (1872) | 3304 | - | 2026-12-13 / 2026-12-24 |
 | 8.5 | Rust engine trust tiers, beliefs, contradictions, decide store and withdrawals | 15 | 7.4, 8.4 | 238 | 3482 (3891) | 15587 | yes | 2026-12-13 / 2026-12-25 |
 | 8.6 | Rust engine takes reads and take proposals | 2 | 5.9 | 35 | 947 (1058) | 2142 | - | 2026-12-07 / 2026-12-11 |
 | 8.7 | Rust engine shared skills and group publish | 16 | 7.6, 8.5 | 60 | 774 (865) | 3349 | - | 2026-12-13 / 2026-12-26 |
@@ -61,10 +61,14 @@ Level = longest chain of part PRs under it (0 = needs nothing but master). Dates
 | 9.2 | Engine swap and shadow writes on the Rust engine (2 of 2) | 17 | 8.6, 8.7, 9.1, MF-1, MF-2 | 50 | 491 (549) | 4487 | yes | 2026-12-14 / 2026-12-27 |
 | 9.3 | Rust owner-process IPC, serve and CLI member enforcement | 12 | 8.2, 9.1 | 97 | 1024 (1144) | 8292 | - | 2026-12-12 / 2026-12-22 |
 | 9.4 | Remaining Rust engine callers, the Rust census and research docs | 14 | 8.3 | 321 | 371 (415) | 4752 | - | 2026-12-13 / 2026-12-24 |
+| C1-proof | Fresh `gbrain init --rust` proof test and its CI step (test and CI only) | last | the last fresh-init path PR | 1 + 3 hunks | 0 | 554 | - | after the last path PR |
+| PS | Projection status read through a typed member, so Rust no longer refuses it silently | 14 | 8.1 | small | under 100 | new | - | after 8.1 |
 | MF-1 | Rust vector search keeps memory bounded on a long run of equal distances | 0 | - (cut on master) | 1-2 | new work | new | is the must-fix | 2026-12-09 / 2026-12-11 |
 | MF-2 | Rust page-body purge stops reading every manifest row once per purge chunk | 0 | - (cut on master) | 2-3 | new work | new | is the must-fix | 2026-12-09 / 2026-12-12 |
 
-Totals: 37 part PRs + MF-1 + MF-2 + PR-A + PR-B + PR-8 + 11064 = 43 PRs. A1 in part PRs: 83598.
+Totals: 37 part PRs + MF-1 + MF-2 + PR-A + PR-B + PR-8 + 11064 + C1-proof + PS = 45 PRs. A1 in part PRs: 83598.
+
+C1-proof and PS are owned by the fresh-init session. C1-proof was taken out of 8.4 because in 8.4 its CI step would stay red on master until 8.5 and 8.7 land; no gap file imports the proof file (two test files and scripts/serial-files.tsv name it in comments or rows only). PS (src/core/page-state/projection-status.ts reads through executeRaw, which Rust refuses silently) is new work stacked on 8.1.
 
 ## 3. Must-fix and must-check items (full text)
 
@@ -123,6 +127,16 @@ Totals: 37 part PRs + MF-1 + MF-2 + PR-A + PR-B + PR-8 + 11064 = 43 PRs. A1 in p
 ## 6. Per-PR file lists
 
 Columns: path, A1 lines added (source), test lines added. Files with neither are docs, scripts, fixtures or config.
+
+### C1-proof: fresh-init proof test and CI step
+
+Lands after the last PR of the fresh `gbrain init --rust` path. Files and hunks:
+
+```
+test/rust-fresh-init-e2e.serial.test.ts	554
+```
+
+Hunks it owns in shared files: in .github/workflows/rust-engine.yml, the step "A fresh gbrain init brain answers first-day commands the same on PGLite, PostgreSQL and Rust", the `require-executed-tests.ts ... rust-cli-fresh-init` line of the "Fail the ... lanes when no test ran" step (and that step's name), and the two `paths:` entries for the test file; in scripts/serial-files.tsv, the row for the test file.
 
 ### 11064: page-twin test fix (open)
 
@@ -3366,7 +3380,7 @@ test/sync-waiver-unreadable-6712.test.ts	0
 
 ### 8.4: Rust engine managed sync, sources and topology (2 of 2)
 
-Depends on: 7.3,8.2,8.3. Files 88: source 57 (A1 1675; Rust files also hold #[cfg(test)] lines), tests 28 (3858 test lines), other 3. Pulled forward from a later topic: 0 files.
+Depends on: 7.3,8.2,8.3. Files 87: source 57 (A1 1675; Rust files also hold #[cfg(test)] lines), tests 27 (3304 test lines), other 3. Pulled forward from a later topic: 0 files.
 
 Source:
 
@@ -3452,7 +3466,6 @@ test/mcp-sources-not-readable.test.ts	3
 test/postgres-source-lock-contention.test.ts	140
 test/purge-scrub-followups-9068.test.ts	11
 test/read-shared-sources-sql-pin.test.ts	36
-test/rust-fresh-init-e2e.serial.test.ts	554
 test/slack-source.test.ts	4
 test/source-resolver-sole-non-default.test.ts	30
 test/sources.test.ts	102
