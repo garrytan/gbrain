@@ -150,7 +150,10 @@ describe('the loaded file is the file that was checked and the code that runs (p
       const file = addonPath(rustDir, eb, RELEASE_T, digest);
       mkdirSync(dirname(file), { recursive: true });
       writeFileSync(file, b);
-      writeFileSync(cachedManifestPath(rustDir, '9.9.9.9'), JSON.stringify({ gbrain_version: '9.9.9.9', engine_abi: RUST_ENGINE_ABI, engine_build: eb, targets: { [RELEASE_T]: { asset: `gbrain-engine-rust-${RELEASE_T}.node`, sha256: digest, bytes: b.length } } }));
+      const manifestPath = cachedManifestPath(rustDir, '9.9.9.9');
+      const stagedManifest = `${manifestPath}.tmp`;
+      writeFileSync(stagedManifest, JSON.stringify({ gbrain_version: '9.9.9.9', engine_abi: RUST_ENGINE_ABI, engine_build: eb, targets: { [RELEASE_T]: { asset: `gbrain-engine-rust-${RELEASE_T}.node`, sha256: digest, bytes: b.length } } }));
+      renameSync(stagedManifest, manifestPath);
       return file;
     };
     const file = install(bytes, build);
