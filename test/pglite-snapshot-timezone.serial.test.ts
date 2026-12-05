@@ -14,9 +14,13 @@
  * and a snapshot engine created by the same process must report the same
  * session TimeZone. Serial file: it mutates GBRAIN_PGLITE_SNAPSHOT (R1).
  */
-import { describe, test, expect, afterAll } from 'bun:test';
-import { existsSync } from 'fs';
+import { describe, test, expect } from 'bun:test';
+import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { readLocalWriter, registerLocalWriter } from '../src/core/persistence/identity.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 const SNAPSHOT = 'test/fixtures/pglite-snapshot.tar';
 
@@ -78,6 +82,49 @@ describe('PGLite snapshot creation-time parity', () => {
       expect(new Date(rows[0].at).getTime()).toBeGreaterThanOrEqual(t0 - 500);
     } finally {
       await engine.disconnect?.();
+      if (prev === undefined) delete process.env.GBRAIN_PGLITE_SNAPSHOT;
+      else process.env.GBRAIN_PGLITE_SNAPSHOT = prev;
+    }
+  }, 120_000);
+});
+
+describe('PGLite snapshot brain_id parity', () => {
+  test('each snapshot-restored engine gets a fresh persistence_brain.brain_id and never collides on shared GBRAIN_HOME writer files', async () => {
+    const prev = process.env.GBRAIN_PGLITE_SNAPSHOT;
+    process.env.GBRAIN_PGLITE_SNAPSHOT = SNAPSHOT;
+    const sharedHome = mkdtempSync(join(tmpdir(), 'gbrain-snapshot-brain-id-'));
+    const first = new PGLiteEngine();
+    const second = new PGLiteEngine();
+    try {
+      await withEnv({ GBRAIN_HOME: sharedHome }, async () => {
+        await first.connect({} as never);
+        await first.initSchema();
+        expect((first as unknown as { _snapshotLoaded: boolean })._snapshotLoaded).toBe(true);
+        const firstBrainId = await first.readPersistenceBrainId();
+        expect(firstBrainId).toBeTruthy();
+        await registerLocalWriter(first, 'stdio');
+
+        await second.connect({} as never);
+        await second.initSchema();
+        expect((second as unknown as { _snapshotLoaded: boolean })._snapshotLoaded).toBe(true);
+        const secondBrainId = await second.readPersistenceBrainId();
+        expect(secondBrainId).toBeTruthy();
+        expect(secondBrainId).not.toBe(firstBrainId);
+
+        // Second restored DB must not see the first DB's .stdio.json credential file.
+        let readError: { code?: string } | null = null;
+        try { await readLocalWriter(second, 'stdio'); } catch (err) { readError = err as { code?: string }; }
+        expect(readError?.code).toBe('writer_registration_required');
+
+        // Registering the second DB writes its own distinct <brain_id>.stdio.json file.
+        await registerLocalWriter(second, 'stdio');
+        const files = readdirSync(join(sharedHome, '.gbrain', 'persistence')).filter(f => f.endsWith('.stdio.json')).sort();
+        expect(files).toEqual([`${firstBrainId}.stdio.json`, `${secondBrainId}.stdio.json`].sort());
+      });
+    } finally {
+      await first.disconnect?.().catch(() => {});
+      await second.disconnect?.().catch(() => {});
+      rmSync(sharedHome, { recursive: true, force: true });
       if (prev === undefined) delete process.env.GBRAIN_PGLITE_SNAPSHOT;
       else process.env.GBRAIN_PGLITE_SNAPSHOT = prev;
     }
