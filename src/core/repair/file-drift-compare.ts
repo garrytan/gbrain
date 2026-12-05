@@ -196,8 +196,14 @@ export function isHeldFileGoneTarget(hold: Pick<GitHoldRecord, 'code' | 'meta'> 
  * #9576 / #11057: the single predicate for whether a page's live check classifies its canonical file as gone
  * (including stale-mirror `file_gone` holds whose missing file reads as `database_only`).
  */
-export function isLiveFileGone(live: Pick<LiveDrift, 'reason' | 'still_present'>, hold?: Pick<GitHoldRecord, 'code' | 'meta'>): boolean {
-  return live.reason === 'canonical_file_missing' || (isHeldFileGoneTarget(hold) && live.reason === 'database_only' && live.still_present === false);
+export function isLiveFileGone(
+  live: Pick<LiveDrift, 'reason' | 'still_present'>,
+  hold?: Pick<GitHoldRecord, 'code' | 'meta'>,
+  opts?: { mirror?: boolean },
+): boolean {
+  if (live.reason === 'canonical_file_missing') return true;
+  if (opts?.mirror === true) return false;
+  return isHeldFileGoneTarget(hold) && live.reason === 'database_only' && live.still_present === false;
 }
 
 export type FileGoneAssessment =
@@ -241,19 +247,21 @@ function fileGoneCompareWhy(sourceId: string, slug: string, hold: GitHoldRecord 
   const slugFile = shellQuote(['gbrain', 'repair', 'file-drift', '--source', sourceId, '--slug', slug, '--prefer', 'file']);
   const syncCmd = shellQuote(['gbrain', 'sync', '--source', sourceId, '--no-pull']);
   const deleteCmd = shellQuote(['gbrain', 'delete', slug, '--source-id', sourceId]);
+  const prefix = 'the page has no file at the last commit, so letting the file win would delete the page; that is never the default here';
+  const goneFromCommit = assessment.eligible || (!['deletion_uncommitted', 'unknown_deletion_state'].includes(assessment.skip) && !assessment.skip.startsWith('unknown_'));
   if (heldFileGone) {
     if (assessment.eligible) {
       const keepDb = assessment.provenance.kind === 'deleted_by_commit' ? slugDb : '--prefer database';
-      return `the page has no file at the last commit, so letting the file win would delete the page; that is never the default here. Keep it with ${keepDb} (recreates the file), or preview --held --side deleted --state file_gone --prefer file for a deletion you intend`;
+      return `${prefix}. Keep it with ${keepDb} (recreates the file), or preview --held --side deleted --state file_gone --prefer file for a deletion you intend`;
     }
     if (assessment.skip === 'ghost_never_committed' && assessment.provenance?.kind === 'never_committed') {
       const detachCmd = shellQuote(['gbrain', 'repair', 'file-drift', '--source', sourceId, '--held', '--side', 'deleted', '--state', 'file_gone', '--provenance', 'never_committed', '--prefer', 'database']);
-      return `${assessment.detail}; or keep it database-only with ${detachCmd}, or delete it by hand (${deleteCmd})`;
+      return `${prefix}. ${assessment.detail}; or keep it database-only with ${detachCmd}, or delete it by hand (${deleteCmd})`;
     }
     if (assessment.skip === 'ghost_never_committed') {
-      return `${assessment.detail}; or recreate its file with ${slugDb}, or delete it by hand (${deleteCmd})`;
+      return `${prefix}. ${assessment.detail}; or recreate its file with ${slugDb}, or delete it by hand (${deleteCmd})`;
     }
-    return assessment.detail;
+    return goneFromCommit ? `${prefix}. ${assessment.detail}` : assessment.detail;
   }
   if (hold && side) {
     return assessment.eligible
@@ -261,8 +269,8 @@ function fileGoneCompareWhy(sourceId: string, slug: string, hold: GitHoldRecord 
       : `its hold is still recorded as side=${side} while its canonical file is now missing, so --held --side deleted --state file_gone does not select it; run ${syncCmd} to re-classify the hold. ${assessment.detail}`;
   }
   return assessment.eligible
-    ? `the page has no file at the last commit, so letting the file win would delete the page; that is never the default here. Keep it with ${slugDb} (recreates the file), or preview ${slugFile} for a deletion you intend`
-    : assessment.detail;
+    ? `${prefix}. Keep it with ${slugDb} (recreates the file), or preview ${slugFile} for a deletion you intend`
+    : goneFromCommit ? `${prefix}. ${assessment.detail}` : assessment.detail;
 }
 
 /** One selected page, compared: a held page by its hold, any other by its slug. Never writes. */
@@ -279,7 +287,7 @@ export async function comparePage(engine: BrainEngine, sourceId: string, target:
   if (slug === null) return { item, slug, ...held, would: 'unknown', why: 'the hold names no page; the next sync re-classifies it' };
   try {
     const live = await heldLiveDrift(engine, sourceId, slug, target);
-    if (isLiveFileGone(live, hold)) {
+    if (isLiveFileGone(live, hold, { mirror: target.mirror })) {
       const assessment = await assessFileGoneDeletion(engine, sourceId, slug, { prefer: 'file', provenance: target.provenance });
       return { item, slug, ...held, would: 'needs_human', why: fileGoneCompareWhy(sourceId, slug, hold, side, assessment) };
     }

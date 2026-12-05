@@ -14,6 +14,7 @@ import { scannerSlugRootMode } from '../write-through.ts';
 import { absentCanonicalPath, findLiveFileClaimants, recordedReconcilePath } from './file-claims.ts';
 import { readTreeBlobs } from './sync-blobs.ts';
 import { isExistingSyncRoot, syncFilePath, syncGitPath, type SyncDiscovery } from './sync-discovery.ts';
+import { PAGE_BODY_FAULT_CODES } from './sync-fault-class.ts';
 import { clearGitHold, GIT_HOLD_OP, type GitHoldRecord } from './sync-holds.ts';
 
 type Exec = Pick<BrainEngine, 'executeRaw'>;
@@ -200,6 +201,7 @@ export async function findSettledOrphanHolds(
 ): Promise<Set<string>> {
   const candidates: DeletionCandidate[] = holds
     .filter(hold => !UNSETTLEABLE_DELETION_HOLD_CODES.has(hold.code))
+    .filter(hold => !(hold.code === 'page_write_failed' && PAGE_BODY_FAULT_CODES.has(hold.meta.write_failure?.code ?? '')))
     .map(hold => ({ path: hold.path, source_path: hold.source_path, page_id: hold.page_id ?? null, slug: hold.slug ?? null }));
   if (!candidates.length) return new Set();
   const nonLivePaths = new Set(await settledDeletionHolds(engine, sourceId, candidates));
