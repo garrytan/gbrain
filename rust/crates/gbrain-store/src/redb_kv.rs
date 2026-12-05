@@ -295,8 +295,8 @@ pub(crate) enum RecordsLook {
     Locked,
     /// A file redb does not read as a record file, and why.
     Unreadable(String),
-    /// The file, read in one read transaction.
-    Read(RecordsSnapshot),
+    /// The file, read in one read transaction (boxed: it holds the open database).
+    Read(Box<RecordsSnapshot>),
 }
 
 /// One read transaction on a record file ([`look`]). The records are read through [`RecordsSnapshot::records`]; the
@@ -410,11 +410,11 @@ pub(crate) fn look(path: &Path) -> Result<RecordsLook> {
     if has_table && let Err(e) = tx.open_table(TABLE) {
         return Ok(RecordsLook::Unreadable(e.to_string()));
     }
-    Ok(RecordsLook::Read(RecordsSnapshot {
+    Ok(RecordsLook::Read(Box::new(RecordsSnapshot {
         snapshot: has_table.then_some(Snapshot { tx }),
         other_tables,
         _db: db,
-    }))
+    })))
 }
 
 /// Whether `table` holds any entry besides the commit sequence: every key, also those a scan never reaches.
