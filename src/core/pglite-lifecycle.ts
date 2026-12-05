@@ -1,6 +1,8 @@
 import { ENGINE_ROOT } from './engine-root.ts';
 
 const PRE_OPEN_LOCKS_SYM: unique symbol = Symbol.for('gbrain.pglite-pre-open-locks');
+const ACTIVE_LOCKS_SYM: unique symbol = Symbol.for('gbrain.pglite-active-lock-tokens');
+const RECONNECT_STATE_SYM: unique symbol = Symbol.for('gbrain.pglite-reconnect-state');
 const openedDatastores = new WeakMap<object, string | undefined>();
 const reopenListeners = new WeakMap<object, Set<(sameDatastore: boolean) => void>>();
 
@@ -91,6 +93,8 @@ export class PgliteClosingError extends Error {
 interface PreOpenLockHost {
   [ENGINE_ROOT]?: PreOpenLockHost;
   [PRE_OPEN_LOCKS_SYM]?: Map<string, string | null>;
+  [ACTIVE_LOCKS_SYM]?: Set<string>;
+  [RECONNECT_STATE_SYM]?: PgliteReconnectState;
   holdsDatastoreLock?: () => boolean;
   readCycleLocks?: (filter: { by: 'all' }) => Promise<Array<{ id: string; acquisition_token: string | null }>>;
 }
@@ -101,10 +105,10 @@ export interface PgliteReconnectState {
   pendingRelease: Promise<void> | null;
 }
 
-const reconnectStates = new WeakMap<object, PgliteReconnectState>();
 export function pgliteReconnectState(engine: object): PgliteReconnectState {
-  let state = reconnectStates.get(engine);
-  if (!state) { state = { disconnectSeq: 0, reconnectWork: null, pendingRelease: null }; reconnectStates.set(engine, state); }
+  const host = engine as PreOpenLockHost;
+  let state = host[RECONNECT_STATE_SYM];
+  if (!state) { state = { disconnectSeq: 0, reconnectWork: null, pendingRelease: null }; host[RECONNECT_STATE_SYM] = state; }
   return state;
 }
 
@@ -166,18 +170,32 @@ export async function runPgliteReconnectRetainingLock<TLock>(
   finally { if (state.reconnectWork === work) state.reconnectWork = null; }
 }
 
-const activeProcessLockTokens = new Set<string>();
-export function trackActiveDbLockToken(token: string): void { activeProcessLockTokens.add(token); }
-export function untrackActiveDbLockToken(token: string): void { activeProcessLockTokens.delete(token); }
-export function isActiveProcessDbLockToken(token: string | null | undefined): boolean {
-  return typeof token === 'string' && activeProcessLockTokens.has(token);
+function activeTokensFor(engine: object): Set<string> | undefined {
+  const host = ((engine as PreOpenLockHost)[ENGINE_ROOT] ?? engine) as PreOpenLockHost;
+  return host[ACTIVE_LOCKS_SYM];
+}
+export function trackActiveDbLockToken(engine: object, token: string): void {
+  const host = ((engine as PreOpenLockHost)[ENGINE_ROOT] ?? engine) as PreOpenLockHost;
+  let tokens = host[ACTIVE_LOCKS_SYM];
+  if (!tokens) { tokens = new Set(); host[ACTIVE_LOCKS_SYM] = tokens; }
+  tokens.add(token);
+}
+export function untrackActiveDbLockToken(engine: object, token: string): void {
+  const host = ((engine as PreOpenLockHost)[ENGINE_ROOT] ?? engine) as PreOpenLockHost;
+  const tokens = host[ACTIVE_LOCKS_SYM];
+  if (!tokens) return;
+  tokens.delete(token);
+  if (tokens.size === 0) delete host[ACTIVE_LOCKS_SYM];
+}
+export function isActiveProcessDbLockToken(engine: object, token: string | null | undefined): boolean {
+  return typeof token === 'string' && activeTokensFor(engine)?.has(token) === true;
 }
 
 /**
  * Snapshot any `gbrain_cycle_locks` rows already present when a persistent PGLite
  * datastore opens under its exclusive OS kernel lock. Because no other OS process
  * can open the datastore concurrently, pre-existing rows not held by an active lease
- * in this process belong to exited prior processes (e.g. SIGKILL / exit 137) and
+ * on this engine belong to exited prior processes (e.g. SIGKILL / exit 137) and
  * can be reclaimed safely.
  */
 export async function snapshotPglitePreOpenLocks(engine: object, databasePath: string | undefined): Promise<void> {
@@ -187,7 +205,7 @@ export async function snapshotPglitePreOpenLocks(engine: object, databasePath: s
     return;
   }
   try {
-    const rows = (await host.readCycleLocks({ by: 'all' })).filter(row => !isActiveProcessDbLockToken(row.acquisition_token));
+    const rows = (await host.readCycleLocks({ by: 'all' })).filter(row => !isActiveProcessDbLockToken(host, row.acquisition_token));
     if (rows.length === 0) delete host[PRE_OPEN_LOCKS_SYM];
     else host[PRE_OPEN_LOCKS_SYM] = new Map(rows.map(row => [row.id, row.acquisition_token ?? null]));
   } catch { // silent-read-ok: a brand-new datastore before initSchema has no gbrain_cycle_locks table yet
@@ -196,9 +214,9 @@ export async function snapshotPglitePreOpenLocks(engine: object, databasePath: s
 }
 
 export function isAbandonedPgliteLock(engine: object, lockId: string, acquisitionToken: string | null): boolean {
-  if (isActiveProcessDbLockToken(acquisitionToken)) return false;
   const root = (engine as PreOpenLockHost)[ENGINE_ROOT];
   if (!root || root.holdsDatastoreLock?.() !== true) return false;
+  if (isActiveProcessDbLockToken(root, acquisitionToken)) return false;
   const preOpen = root[PRE_OPEN_LOCKS_SYM];
   if (!preOpen || !preOpen.has(lockId)) return false;
   const recorded = preOpen.get(lockId);

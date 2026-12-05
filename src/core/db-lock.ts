@@ -260,9 +260,9 @@ export async function tryAcquireDbLock(
     // reports it when a lease is lost) and is never compared (#6028).
     const fence = held.fence;
     const owner = { holderPid: pid, acquisitionToken };
-    trackActiveDbLockToken(acquisitionToken);
+    trackActiveDbLockToken(engine, acquisitionToken);
     const deregister = registerCleanup(`db-lock:${lockId}`, async () => {
-      try { await engine.releaseCycleLock(lockId, owner); } finally { untrackActiveDbLockToken(acquisitionToken); }
+      try { await engine.releaseCycleLock(lockId, owner); } finally { untrackActiveDbLockToken(engine, acquisitionToken); }
     });
     return {
       id: lockId,
@@ -273,12 +273,12 @@ export async function tryAcquireDbLock(
       // the heartbeat and let the live lock get stolen.
       refresh: async (refreshOpts?: { signal?: AbortSignal }) => {
         const ok = await engine.refreshCycleLock(lockId, { ...owner, ttlMinutes }, refreshOpts);
-        if (!ok) untrackActiveDbLockToken(acquisitionToken);
+        if (!ok) untrackActiveDbLockToken(engine, acquisitionToken);
         return ok;
       },
       release: async () => {
         deregister();
-        try { await engine.releaseCycleLock(lockId, owner); } finally { untrackActiveDbLockToken(acquisitionToken); }
+        try { await engine.releaseCycleLock(lockId, owner); } finally { untrackActiveDbLockToken(engine, acquisitionToken); }
       },
     };
   };

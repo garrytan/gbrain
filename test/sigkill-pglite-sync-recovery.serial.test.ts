@@ -368,10 +368,12 @@ describe('GST-5088 Bug 2: post-SIGKILL stale lock recovery on persistent PGLite'
     const origClose = rawDb.close.bind(rawDb);
     const heldLock = (failEngine as unknown as { _lock: { acquired: boolean } })._lock;
     let triggerFail!: () => void;
+    let markCloseEntered!: () => void;
+    const closeEntered = new Promise<void>(r => { markCloseEntered = r; });
     const failGate = new Promise<void>(r => { triggerFail = r; });
-    rawDb.close = async () => { await failGate; throw new Error('simulated native close failure'); };
+    rawDb.close = async () => { markCloseEntered(); await failGate; throw new Error('simulated native close failure'); };
     const both = Promise.allSettled([failEngine.reconnect(), failEngine.disconnect()]);
-    await delay(20);
+    await closeEntered;
     triggerFail();
     const settled = await both;
     expect(settled.map(r => r.status)).toEqual(['rejected', 'rejected']);
