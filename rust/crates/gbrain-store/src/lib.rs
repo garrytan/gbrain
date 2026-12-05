@@ -215,7 +215,7 @@ pub struct OpenOptions {
     /// to the store moves it (`seed::claim`, the follow writers), so no row of this build is stored at the native number.
     /// A store this build would upgrade (an older build wrote it) is refused with `format_upgrade_refused` before any
     /// record of it is written, whether a seed owns it or not: no build resumes a seed another build started, and the
-    /// upgrade would leave a store the older build refuses (`gbrain engine shadow start --restart` clears it). A store
+    /// upgrade would leave a store the older build refuses (`gbrain engine shadow seed --restart` clears it). A store
     /// that holds a seed record but no format record is damaged and refused with `store_corrupt` before it is set up as
     /// a new brain. The format is read from the records, never from `FORMAT` alone. A record file a crash left needing
     /// redb's recovery gets that recovery first, which rewrites pages but no record; a clean file keeps every byte.

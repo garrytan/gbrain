@@ -1323,9 +1323,13 @@ fn an_open_that_keeps_the_format_number_reports_a_record_of_another_line_as_unkn
     }
 }
 
-/// Every record of the store at `dir`, read through a writable open that commits nothing (redb's recovery of a file a
-/// crash left open rewrites pages, not records).
-fn every_record(dir: &Path) -> Vec<(Vec<u8>, Vec<u8>)> {
+/// Every record of a store, key and value.
+type Records = Vec<(Vec<u8>, Vec<u8>)>;
+
+/// The commit sequence and every record of the store at `dir`, read through a writable open that commits nothing
+/// (redb's recovery of a file a crash left open rewrites pages, not records). The commit sequence moves on every commit,
+/// an empty one too, so an unchanged pair says nothing was committed.
+fn every_record(dir: &Path) -> (u64, Records) {
     let kv =
         crate::redb_kv::RedbKv::open_existing_path(&dir.join(crate::format::RECORDS_FILE)).unwrap();
     let mut out = Vec::new();
@@ -1336,7 +1340,22 @@ fn every_record(dir: &Path) -> Vec<(Vec<u8>, Vec<u8>)> {
             true
         })
         .unwrap();
-    out
+    (kv.version().unwrap(), out)
+}
+
+/// A closed store at `dir` that holds a seed record but lost its format record, as a damaged file leaves it.
+fn drop_format_record(dir: &Path, case: &str) {
+    let kv =
+        crate::redb_kv::RedbKv::open_existing_path(&dir.join(crate::format::RECORDS_FILE)).unwrap();
+    let mut tx = kv.begin_write().unwrap();
+    assert!(
+        tx.get(&keys::meta(crate::seed::MANIFEST))
+            .unwrap()
+            .is_some(),
+        "{case}"
+    );
+    tx.delete(&keys::meta("format")).unwrap();
+    tx.commit().unwrap();
 }
 
 /// A store that holds a seed record but lost its format record is damaged. An open that keeps the format number refuses
@@ -1349,21 +1368,7 @@ fn an_open_that_keeps_the_format_number_refuses_a_seeded_store_without_a_format_
     {
         let case = format!("concurrent {concurrent_writes}, unclean {unclean}");
         let closed = seeded_dir(&format!("keep-no-record-{concurrent_writes}-{unclean}"));
-        {
-            let kv = crate::redb_kv::RedbKv::open_existing_path(
-                &closed.join(crate::format::RECORDS_FILE),
-            )
-            .unwrap();
-            let mut tx = kv.begin_write().unwrap();
-            assert!(
-                tx.get(&keys::meta(crate::seed::MANIFEST))
-                    .unwrap()
-                    .is_some(),
-                "{case}"
-            );
-            tx.delete(&keys::meta("format")).unwrap();
-            tx.commit().unwrap();
-        }
+        drop_format_record(&closed, &case);
         let before = every_record(&closed);
         let dir = if unclean {
             unclean_copy(
@@ -1389,8 +1394,130 @@ fn an_open_that_keeps_the_format_number_refuses_a_seeded_store_without_a_format_
                 "{case}"
             );
         }
-        // No record was added or changed: no format record (brain id), no source, no config.
+        // Nothing was committed, and no record was added or changed: no format record (brain id), no source, no config.
         assert!(every_record(&dir) == before, "{case}");
+        clean(&dir);
+        if unclean {
+            clean(&closed);
+        }
+    }
+}
+
+/// The seed check the shadow admission runs before its usual open (`Store::stored_seed_id_at`) refuses a store that holds
+/// a seed record but lost its format record with `store_corrupt`, and commits nothing, also when a crash left the record
+/// file open. Before, it answered with the seed id, so the admission went on to the usual open, which set the damaged
+/// store up as a new brain.
+#[test]
+fn the_seed_check_refuses_a_seeded_store_without_a_format_record() {
+    for unclean in [false, true] {
+        let case = format!("unclean {unclean}");
+        let closed = seeded_dir(&format!("seed-check-no-record-{unclean}"));
+        drop_format_record(&closed, &case);
+        let before = every_record(&closed);
+        let dir = if unclean {
+            unclean_copy(&closed, &format!("seed-check-no-record-{unclean}-copy"))
+        } else {
+            closed.clone()
+        };
+        let error = Store::stored_seed_id_at(&dir).err().unwrap_or_else(|| {
+            panic!("{case}: answered for a seeded store without a format record")
+        });
+        assert_eq!(
+            error.code,
+            crate::error::STORE_CORRUPT,
+            "{case}: {}",
+            error.message
+        );
+        assert!(every_record(&dir) == before, "{case}");
+        clean(&dir);
+        if unclean {
+            clean(&closed);
+        }
+    }
+}
+
+/// `test/fixtures/shadow-seed-without-format-record` is what its README says: a store with the seed record of `seed-1`
+/// and no format record, so the seed check refuses it as damaged.
+#[test]
+fn the_fixture_without_a_format_record_is_a_seeded_store_the_seed_check_refuses() {
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../../test/fixtures/shadow-seed-without-format-record");
+    let dir = fresh_dir("fixture-no-format-record").join("brain");
+    fs::create_dir_all(&dir).unwrap();
+    for name in [crate::format::RECORDS_FILE, FORMAT_FILE] {
+        fs::copy(fixture.join(name), dir.join(name)).unwrap();
+    }
+    let (_, records) = every_record(&dir);
+    let value = |key: &[u8]| {
+        records
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.clone())
+    };
+    assert!(value(&keys::meta("format")).is_none());
+    let manifest: SeedManifest =
+        serde_json::from_slice(&value(&keys::meta(crate::seed::MANIFEST)).unwrap()).unwrap();
+    assert_eq!(manifest.seed_id, "seed-1");
+    assert_eq!(
+        Store::stored_seed_id_at(&dir).err().map(|e| e.code),
+        Some(crate::error::STORE_CORRUPT)
+    );
+    clean(&dir);
+}
+
+/// An older store no seed owns (format 20, no seed record) is refused by an open that keeps the format number, like a
+/// seeded one: `format_upgrade_refused`, nothing committed, no record and no `FORMAT` changed, with or without `FORMAT`,
+/// with or without the concurrent-writes layer, and when a crash left the record file open. An older build's seed writes
+/// its progress before it claims the store, so such a store can be one a stopped seed left.
+#[test]
+fn an_open_that_keeps_the_format_number_refuses_an_older_store_no_seed_owns() {
+    for (with_format, concurrent_writes, unclean) in [
+        (true, false, false),
+        (false, false, false),
+        (true, true, false),
+        (false, true, false),
+        (true, false, true),
+        (true, true, true),
+    ] {
+        let case =
+            format!("FORMAT {with_format}, concurrent {concurrent_writes}, unclean {unclean}");
+        let name = format!("keep-unowned-{with_format}-{concurrent_writes}-{unclean}");
+        let closed = fresh_dir(&name).join("brain");
+        drop(open(&closed));
+        set_record_raw(&closed, 20);
+        let dir = if unclean {
+            unclean_copy(&closed, &format!("{name}-copy"))
+        } else {
+            closed.clone()
+        };
+        if !with_format {
+            fs::remove_file(dir.join(FORMAT_FILE)).unwrap();
+        }
+        let before = every_record(&dir);
+        assert!(
+            !before
+                .1
+                .iter()
+                .any(|(k, _)| k == &keys::meta(crate::seed::MANIFEST)),
+            "{case}"
+        );
+        let format_before = fs::read(dir.join(FORMAT_FILE)).ok();
+        let error = Store::open_dir(&dir, keep_options(concurrent_writes))
+            .err()
+            .unwrap_or_else(|| panic!("{case}: upgraded an older store no seed owns"));
+        assert_eq!(
+            error.code,
+            crate::error::FORMAT_UPGRADE_REFUSED,
+            "{case}: {}",
+            error.message
+        );
+        assert!(every_record(&dir) == before, "{case}");
+        assert_eq!(
+            fs::read(dir.join(FORMAT_FILE)).ok(),
+            format_before,
+            "{case}"
+        );
+        assert_eq!(record_number(&dir), 20, "{case}");
         clean(&dir);
         if unclean {
             clean(&closed);

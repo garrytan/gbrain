@@ -336,6 +336,30 @@ describe('stops', () => {
     });
   }
 
+  // The known loss the PR names: an empty store an older build created before it wrote any seed progress is refused (the
+  // seed's open keeps the format number and never upgrades), and the refusal's fix, `gbrain engine shadow seed --restart`,
+  // clears it. This runs that exact command and shows the seed it starts then finishes.
+  withAddon('an empty store an older build created before any seed progress is refused, and seed --restart clears it and the seed then finishes', async () => {
+    await inHome(async (dir, run) => {
+      const store = join(dir, 'store');
+      mkdirSync(store, { recursive: true });
+      const fixture = join(import.meta.dir, 'fixtures', 'shadow-empty-store-format20');
+      for (const name of ['records.redb', 'FORMAT']) writeFileSync(join(store, name), readFileSync(join(fixture, name)));
+      expect(existsSync(seedProgressPath(dir))).toBe(false);
+      const records = readFileSync(join(store, 'records.redb'));
+      const refused = await run(['seed', '--json']);
+      expect(JSON.parse(refused.out).error).toMatchObject({ code: 'seed_progress_mismatch', reason: 'incompatible_build' });
+      expect(JSON.parse(refused.out).seed).toMatchObject({ store_format: 20, build_format: 25 });
+      expect(refused.errLines.at(-1)).toContain('gbrain engine shadow seed --restart');
+      expect(readFileSync(join(store, 'records.redb')).equals(records)).toBe(true);
+      const restarted = await run(['seed', '--restart']);
+      expect(restarted.code).toBe(0);
+      expect(restarted.err).toContain('--restart deleted the partial Rust store');
+      expect(readSeedRecord(dir)).not.toBeNull();
+      expect(JSON.parse(readFileSync(join(store, 'FORMAT'), 'utf8')).format_version).toBe(26);
+    });
+  });
+
   withAddon('two budget stops in a row that copy nothing say so and name the budget, not "run again"', async () => {
     await inHome(async (_dir, run) => {
       // The budget clock stands still until the first progress write, then jumps past the budget: preflight passes, no row is copied.
