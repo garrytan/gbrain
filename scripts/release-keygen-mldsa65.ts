@@ -66,6 +66,9 @@ function main(): void {
     }
   }
 
+  if (process.platform === 'win32') {
+    usage('refusing to generate release signing private key on Windows where POSIX 0600 does not restrict inherited NTFS ACLs; run on macOS or Linux');
+  }
   if (!outPrivate || outPrivate.trim().length === 0) {
     usage('--out-private <path> is required (private keys are never printed to stdout)');
   }

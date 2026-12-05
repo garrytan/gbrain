@@ -145,13 +145,15 @@ function verifyRotationContinuity(
     }
   }
   for (const legacyKey of checkedKeys.values()) {
+    // Simulate a legacy client built before rotation: it pinned legacyKey as 'active'
+    // and does not yet know the successor key directly.
     const legacyResult = verifyReleaseManifestSignature({
       expectedTag: tag,
       rawSha256Sums,
       rawSignature,
       keyring: {
         enforcedFromVersion: keyring.enforcedFromVersion,
-        keys: [legacyKey],
+        keys: [{ ...legacyKey, status: 'active' }],
       },
     });
     if (!legacyResult.ok) {

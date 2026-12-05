@@ -315,9 +315,11 @@ describe('release.yml ↔ ML-DSA-65 offline release signing (GST-5003)', () => {
     expect(createIdx).toBeGreaterThan(verifyIdx);
   });
 
-  test('version completeness check requires SHA256SUMS and verifies published digests + ML-DSA-65 signature together', () => {
+  test('version completeness check uses pinned Bun, fails closed on transient read errors, and verifies published digests + ML-DSA-65 signature together', () => {
     const versionSteps = jobs.version.steps as Array<Record<string, unknown>>;
-    expect(versionSteps.some((s) => String(s.uses ?? '').startsWith('oven-sh/setup-bun@'))).toBe(true);
+    const bunStep = versionSteps.find((s) => String(s.uses ?? '').startsWith('oven-sh/setup-bun@'));
+    expect(bunStep).toBeDefined();
+    expect((bunStep!.with as Record<string, unknown>)?.['bun-version']).toBe('1.4.4');
     const vStep = versionSteps.find((s) => s.id === 'v');
     expect(vStep).toBeDefined();
     const versionRun = String(vStep!.run);
@@ -329,6 +331,12 @@ describe('release.yml ↔ ML-DSA-65 offline release signing (GST-5003)', () => {
     expect(versionRun).toContain('--digests-json');
     expect(versionRun).toContain('--expected-assets');
     expect(versionRun).toContain('--sig');
+    expect(versionRun).toContain('refusing to treat a transient API error as a missing release');
+    expect(versionRun).toContain('aborting instead of rebuilding an existing release');
+    const verifyStep = (jobs.release.steps as Array<Record<string, unknown>>).find(
+      (s) => s.name === 'Verify SHA256SUMS and ML-DSA-65 signature before upload',
+    );
+    expect(String(verifyStep?.run ?? '')).toContain('Refusing unsigned repair');
   });
 });
 

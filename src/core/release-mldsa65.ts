@@ -803,6 +803,7 @@ export function validateKeyringConfig(keyring: ReleaseMlDsa65KeyringConfig): str
     return 'Invalid enforcedFromVersion in keyring: ' + keyring.enforcedFromVersion;
   }
   const keyMap = new Map<string, { key: ReleaseMlDsa65Key; fp: ReturnType<typeof computeSpkiFingerprint> }>();
+  const spkiOwners = new Map<string, string>();
   for (const key of keyring.keys) {
     if (!isValidKeyId(key.key_id)) return 'Invalid key_id in keyring: ' + key.key_id;
     if (keyMap.has(key.key_id)) return 'Duplicate key_id in keyring: ' + key.key_id;
@@ -823,6 +824,11 @@ export function validateKeyringConfig(keyring: ReleaseMlDsa65KeyringConfig): str
     } catch (err) {
       return 'Invalid SPKI public key for ' + key.key_id + ': ' + (err instanceof Error ? err.message : String(err));
     }
+    const existingOwner = spkiOwners.get(fp.sha256);
+    if (existingOwner) {
+      return 'Duplicate SPKI public key fingerprint across keyring entries: ' + existingOwner + ' and ' + key.key_id;
+    }
+    spkiOwners.set(fp.sha256, key.key_id);
     keyMap.set(key.key_id, { key, fp });
   }
 
@@ -904,6 +910,8 @@ interface TrustedKeyState {
   spkiSha256: string;
   notBeforeVersion: string | null;
   notAfterVersion: string | null;
+  /** Only pinned status==='active' keys (and successors transitively endorsed by them) may authorize unpinned successors. */
+  canAnchorEndorsement: boolean;
   depth: number;
 }
 
@@ -961,7 +969,7 @@ export function verifyReleaseManifestSignature(params: {
   const targetVersion = params.expectedTag.replace(/^v/, '');
   const revokedKeyIds = new Set<string>();
   const revokedSpkiShas = new Set<string>();
-  const trustedKeys = new Map<string, TrustedKeyState>();
+  const loadedKeys: Array<{ key: ReleaseMlDsa65Key; fp: ReturnType<typeof computeSpkiFingerprint> }> = [];
 
   for (const key of keyring.keys) {
     let fp: ReturnType<typeof computeSpkiFingerprint>;
@@ -974,19 +982,28 @@ export function verifyReleaseManifestSignature(params: {
         error: 'Pinned public key ' + key.key_id + ' could not be loaded: ' + (err instanceof Error ? err.message : String(err)),
       };
     }
+    loadedKeys.push({ key, fp });
     if (key.status === 'revoked') {
       revokedKeyIds.add(key.key_id);
       revokedSpkiShas.add(fp.sha256);
-    } else {
-      trustedKeys.set(key.key_id, {
-        key_id: key.key_id,
-        publicKey: fp.publicKey,
-        spkiSha256: fp.sha256,
-        notBeforeVersion: key.notBeforeVersion,
-        notAfterVersion: key.notAfterVersion,
-        depth: 0,
-      });
     }
+  }
+
+  const trustedKeys = new Map<string, TrustedKeyState>();
+  for (const { key, fp } of loadedKeys) {
+    if (key.status === 'revoked' || revokedSpkiShas.has(fp.sha256)) {
+      revokedKeyIds.add(key.key_id);
+      continue;
+    }
+    trustedKeys.set(key.key_id, {
+      key_id: key.key_id,
+      publicKey: fp.publicKey,
+      spkiSha256: fp.sha256,
+      notBeforeVersion: key.notBeforeVersion,
+      notAfterVersion: key.notAfterVersion,
+      canAnchorEndorsement: key.status === 'active',
+      depth: 0,
+    });
   }
 
   let sawRevoked = false;
@@ -1019,7 +1036,7 @@ export function verifyReleaseManifestSignature(params: {
           continue;
         }
         const issuer = trustedKeys.get(e.issuer_key_id);
-        if (!issuer || issuer.depth >= MAX_KEY_ENDORSEMENTS) continue;
+        if (!issuer || !issuer.canAnchorEndorsement || issuer.depth >= MAX_KEY_ENDORSEMENTS) continue;
         if (!endorsementWithinIssuerBounds(e.notBeforeVersion, issuer)) {
           sawOutOfRange = true;
           resolved.add(i);
@@ -1055,6 +1072,7 @@ export function verifyReleaseManifestSignature(params: {
           spkiSha256: e.endorsed_spki_sha256,
           notBeforeVersion: e.notBeforeVersion,
           notAfterVersion: e.notAfterVersion,
+          canAnchorEndorsement: true,
           depth: issuer.depth + 1,
         });
         resolved.add(i);

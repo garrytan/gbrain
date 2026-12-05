@@ -14,6 +14,7 @@ import { describe, expect, test } from 'bun:test';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash, generateKeyPairSync } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { acquireNativeLock } from '../src/core/persistence/native-lock.ts';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -27,6 +28,7 @@ import {
   fetchAlphaRelease,
   fetchReleaseByTag,
   runBinarySelfUpdate,
+  swapLockPathForTarget,
   type ParsedAttestation,
   type ReleaseAsset,
 } from '../src/core/binary-self-update.ts';
@@ -1377,22 +1379,66 @@ describe('Pass 2 security & rotation hardening regressions (GST-5003)', () => {
       );
       expect(rEndorsedSign.status).toBe(0);
       expect(rEndorsedSign.stdout).toContain('+1 endorsement(s)');
+
+      // Retired issuer guard: a newer client that already knows K1 is 'retiring' and pins K2 as 'active'
+      // MUST NOT accept an unpinned K3 endorsed by retiring K1 past K1's expiry!
+      const rogueE13 = signKeyEndorsement({
+        issuerPrivateKeyPem: k1.privateKeyPem,
+        issuerKeyId: 'k1',
+        endorsedSpkiPem: k3.key.spkiPem,
+        endorsedKeyId: 'k3-rogue',
+        notBeforeVersion: '0.60.820.0',
+        notAfterVersion: null,
+      });
+      const rogueEnv = signReleaseManifest({
+        tag: 'v9.0.0.0',
+        rawSha256Sums: sums,
+        privateKeyPem: k3.privateKeyPem,
+        keyId: 'k3-rogue',
+        keyEndorsements: [rogueE13],
+      });
+      const retiringBlocked = verifyReleaseManifestSignature({
+        expectedTag: 'v9.0.0.0',
+        rawSha256Sums: sums,
+        rawSignature: Buffer.from(JSON.stringify(rogueEnv), 'utf8'),
+        keyring: { enforcedFromVersion: '0.60.810.0', keys: [k1.key, k2.key] }, // k1 is 'retiring', k2 is 'active'
+      });
+      expect(retiringBlocked.ok).toBe(false);
+      if (!retiringBlocked.ok) expect(retiringBlocked.reason).toBe('pq_key_unknown');
+
+      // Duplicate SPKI alias in keyring is rejected by validateKeyringConfig (blocks alias bypass of revocation)
+      const aliasDupErr = validateKeyringConfig({
+        enforcedFromVersion: '0.60.810.0',
+        keys: [
+          { ...k1.key, key_id: 'k1-revoked', status: 'revoked' },
+          { ...k1.key, key_id: 'k1-alias', status: 'active' },
+        ],
+      });
+      expect(aliasDupErr).toContain('Duplicate SPKI public key fingerprint');
     });
   });
 
-  test('Finding #5 & stale stage sweep: swap lock serializes concurrent updates on stable+alpha, preserves intentional stable withdrawal, and sweeps stale stage dirs', async () => {
+  test('Finding #5 & stale stage sweep: kernel swap lock serializes concurrent updates, preserves intentional stable withdrawal, fails closed on unreadable target, and only sweeps owned stage dirs', async () => {
     await withTmp(async (dir) => {
       const target = join(dir, 'gbrain');
       writeFileSync(target, 'old-binary');
       const k1 = makeEphemeralKey({ notBeforeVersion: '0.60.810.0' });
 
-      // Stale stage dir (>1h old) is swept; fresh sibling stage dir is kept
+      // Updater-owned stale stage dir (>1h old, valid marker + owned files) is swept;
+      // unmarked operator dir (.gbrain-stage-backup) and fresh stage dir are preserved!
       const staleStage = join(dir, '.gbrain-stage-stale');
+      const operatorStage = join(dir, '.gbrain-stage-backup');
       const freshStage = join(dir, '.gbrain-stage-fresh');
       mkdirSync(staleStage);
+      writeFileSync(join(staleStage, '.gbrain-self-update-stage'), '{"owner":"gbrain-binary-self-update","v":1}\n');
+      writeFileSync(join(staleStage, 'gbrain-linux-x64'), 'abandoned');
+      mkdirSync(operatorStage);
+      writeFileSync(join(operatorStage, 'important.txt'), 'keep-me');
       mkdirSync(freshStage);
+      writeFileSync(join(freshStage, '.gbrain-self-update-stage'), '{"owner":"gbrain-binary-self-update","v":1}\n');
       const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
       utimesSync(staleStage, twoHoursAgo, twoHoursAgo);
+      utimesSync(operatorStage, twoHoursAgo, twoHoursAgo);
 
       const rawPayload = 'SIGNED_BINARY_PAYLOAD_811';
       const rawSha = sha256Hex(rawPayload);
@@ -1426,7 +1472,28 @@ describe('Pass 2 security & rotation hardening regressions (GST-5003)', () => {
       expect(resStableRace.ok).toBe(false);
       expect(resStableRace.reason).toBe('concurrent_newer');
       expect(existsSync(staleStage)).toBe(false);
+      expect(existsSync(operatorStage)).toBe(true);
+      expect(readFileSync(join(operatorStage, 'important.txt'), 'utf8')).toBe('keep-me');
       expect(existsSync(freshStage)).toBe(true);
+
+      // Unreadable installed binary version fails closed instead of disabling rollback protection
+      const resUnreadable = await runBinarySelfUpdate(target, {
+        platform: 'linux',
+        arch: 'x64',
+        currentVersion: '0.60.810.0',
+        expectedVersion: '0.60.811.0',
+        keyring: { enforcedFromVersion: '0.60.810.0', keys: [k1.key] },
+        fetchRelease: async () => ({ tag: 'v0.60.811.0', assets: assets811 }),
+        fetchTextAsset: fetchText811,
+        fetchAttestation: fetchAtt811,
+        download: async (_url, dest) => writeFileSync(dest, rawPayload),
+        readInstalledVersion: () => null,
+        smoke: () => true,
+        checkVersion: () => true,
+      });
+      expect(resUnreadable.ok).toBe(false);
+      expect(resUnreadable.reason).toBe('replace_failed');
+      expect(resUnreadable.error).toContain('Could not verify version');
 
       // Intentional stable withdrawal: on-disk IS still currentVersion (0.60.812.0) and expectedVersion is 0.60.811.0 -> ALLOWED!
       const resWithdrawal = await runBinarySelfUpdate(target, {
@@ -1445,36 +1512,41 @@ describe('Pass 2 security & rotation hardening regressions (GST-5003)', () => {
       });
       expect(resWithdrawal.ok).toBe(true);
 
-      // Active lock held by live PID causes timeout -> fail closed replace_failed
-      const lockPath = join(dir, '.gbrain.upgrade.lock');
-      writeFileSync(lockPath, JSON.stringify({ pid: process.pid, token: 'other-live', createdAt: Date.now() }), { mode: 0o600 });
-      const resBusy = await runBinarySelfUpdate(target, {
-        platform: 'linux',
-        arch: 'x64',
-        currentVersion: '0.60.810.0',
-        expectedVersion: '0.60.811.0',
-        swapLockTimeoutMs: 60,
-        keyring: { enforcedFromVersion: '0.60.810.0', keys: [k1.key] },
-        fetchRelease: async () => ({ tag: 'v0.60.811.0', assets: assets811 }),
-        fetchTextAsset: fetchText811,
-        fetchAttestation: fetchAtt811,
-        download: async (_url, dest) => writeFileSync(dest, rawPayload),
-        readInstalledVersion: () => '0.60.810.0',
-        smoke: () => true,
-        checkVersion: () => true,
-      });
-      expect(resBusy.ok).toBe(false);
-      expect(resBusy.reason).toBe('replace_failed');
-      expect(existsSync(lockPath)).toBe(true); // live holder's lock was NOT removed
+      // Real kernel-backed OS lock held by another opener blocks cleanly until timeout (no TTL takeover)
+      const lockPath = swapLockPathForTarget(target);
+      const heldLock = await acquireNativeLock(lockPath, { timeoutMs: 500 });
+      expect(heldLock).not.toBeNull();
+      try {
+        const resBusy = await runBinarySelfUpdate(target, {
+          platform: 'linux',
+          arch: 'x64',
+          currentVersion: '0.60.810.0',
+          expectedVersion: '0.60.811.0',
+          swapLockTimeoutMs: 60,
+          keyring: { enforcedFromVersion: '0.60.810.0', keys: [k1.key] },
+          fetchRelease: async () => ({ tag: 'v0.60.811.0', assets: assets811 }),
+          fetchTextAsset: fetchText811,
+          fetchAttestation: fetchAtt811,
+          download: async (_url, dest) => writeFileSync(dest, rawPayload),
+          readInstalledVersion: () => '0.60.810.0',
+          smoke: () => true,
+          checkVersion: () => true,
+        });
+        expect(resBusy.ok).toBe(false);
+        expect(resBusy.reason).toBe('replace_failed');
+      } finally {
+        await heldLock!.release();
+      }
       rmSync(lockPath, { force: true });
 
-      // Stale lock from dead PID is cleanly reclaimed
-      writeFileSync(lockPath, JSON.stringify({ pid: 999999, token: 'dead-holder', createdAt: Date.now() }), { mode: 0o600 });
-      const resReclaim = await runBinarySelfUpdate(target, {
+      // Directory at lockPath fails closed immediately without busy-looping
+      mkdirSync(lockPath);
+      const resDirLock = await runBinarySelfUpdate(target, {
         platform: 'linux',
         arch: 'x64',
         currentVersion: '0.60.810.0',
         expectedVersion: '0.60.811.0',
+        swapLockTimeoutMs: 200,
         keyring: { enforcedFromVersion: '0.60.810.0', keys: [k1.key] },
         fetchRelease: async () => ({ tag: 'v0.60.811.0', assets: assets811 }),
         fetchTextAsset: fetchText811,
@@ -1484,8 +1556,10 @@ describe('Pass 2 security & rotation hardening regressions (GST-5003)', () => {
         smoke: () => true,
         checkVersion: () => true,
       });
-      expect(resReclaim.ok).toBe(true);
-      expect(existsSync(lockPath)).toBe(false);
+      expect(resDirLock.ok).toBe(false);
+      expect(resDirLock.reason).toBe('replace_failed');
+      expect(resDirLock.error).toContain('directory');
+      rmSync(lockPath, { recursive: true, force: true });
 
       // Symlink swap lock is refused fail-closed
       const decoy = join(dir, 'decoy');
@@ -1508,6 +1582,7 @@ describe('Pass 2 security & rotation hardening regressions (GST-5003)', () => {
       expect(resSymlink.ok).toBe(false);
       expect(resSymlink.reason).toBe('replace_failed');
       expect(resSymlink.error).toContain('symlink');
+      rmSync(lockPath, { force: true });
     });
   });
 });
