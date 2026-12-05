@@ -198,6 +198,7 @@ test/extract-all-stamp-intersection.serial.test.ts	global-state	global-state: sp
 test/extract-conversation-facts-diagnostics.serial.test.ts	global-state	global-state: process-wide test seams __setChatTransportForTests, __setEmbedTransportForTests; configureGateway changes the process-wide AI gateway; spyOn console.log, process.exit, concurrency.resolveWorkersWithClamp, console.error (+2 more)
 test/extract-cross-source-links-db.serial.test.ts	R1	R1: mutates process.env (bracket or computed key)
 test/extract-endpoint-revision.serial.test.ts	global-state	global-state: spyOn console.error, process.exit
+test/sigkill-pglite-sync-recovery.serial.test.ts	global-state	global-state: spawns real SIGKILL'd child processes holding on-disk PGLite kernel locks and constructs per-case on-disk PGLiteEngine instances in temp homes
 test/extract-facts-embed-unavailable.serial.test.ts	R2	R2: mock.module(../src/core/ai/gateway.ts) replaces modules for every file in the process
 test/extract-facts-embed-warn.serial.test.ts	R2	R2: mock.module(../src/core/ai/gateway.ts) replaces modules for every file in the process
 test/extract-include-frontmatter-config.serial.test.ts	global-state	global-state: R3: constructs PGLiteEngine outside beforeAll; R4: PGLiteEngine without an afterAll disconnect
