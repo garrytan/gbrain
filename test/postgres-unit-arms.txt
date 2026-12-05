@@ -987,6 +987,7 @@ test/transcripts-accept-fences-9427.test.ts
 test/trust-channel-writes.test.ts
 test/trust-claim-chronicle-9284.test.ts
 test/trust-claim-chronicle-timeline-10176.test.ts
+test/trust-claim-synthesized-concepts-11067.test.ts
 test/trust-guarded-supersession.test.ts
 test/trust-held-removals.test.ts
 test/trust-keep-maintenance-reimport-8352.test.ts
