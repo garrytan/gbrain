@@ -77,6 +77,7 @@ mod vector_cache;
 mod walk;
 
 pub use cjk::{CjkBound, CjkKeywordResult, CjkRun, CjkTerm};
+pub(crate) use drain::drain as drain_backlog;
 pub use filters::{AfterKey, DateBound, KeywordOptions};
 pub(crate) use filters::{DateWindow, frontmatter_holds, parse_trust_floor};
 pub(crate) use index::read_state as read_index_state;

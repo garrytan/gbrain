@@ -573,6 +573,11 @@ impl Store {
         // Sweep records kept before their source index existed get it.
         page_body::purge_record::backfill_source_index(&*kv)?;
         let index = keyword::open_index(&*kv)?;
+        // A store with concurrent writers folds every pending record once 64 are pending; a
+        // backlog one writer left is drained first in short slices (`keyword/drain.rs`).
+        if kv.occ_stats().is_some() {
+            keyword::drain_backlog(&*kv)?;
+        }
         let flag_assumed = !created && access_flag::scan_at_open(&*kv)?;
         // The schema version is the config the TypeScript migrations keep; a brain that has none
         // (it never was seeded) reports 0.
