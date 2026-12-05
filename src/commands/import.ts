@@ -693,6 +693,7 @@ export async function runImport(
   let lastCheckpointMs = Date.now();
   let lastCheckpointSize = completed.size;
   let chunksCreated = 0;
+  let recoveredFrontmatter = 0;
   const resealed = { pages: 0, pendingChunks: 0, pendingChars: 0 };
   const importedSlugs: string[] = [];
   const errorCounts: Record<string, number> = {};
@@ -768,6 +769,7 @@ export async function runImport(
       } else if (result.status === 'imported') {
         imported++;
         chunksCreated += result.chunks;
+        if ('frontmatter_recovery' in result && result.frontmatter_recovery?.quoted) recoveredFrontmatter++;
         importedSlugs.push(result.slug);
         recordF6SyncCommitted(result.slug);
         // v0.33.2: path-based checkpoint — record only on success.
@@ -1194,6 +1196,9 @@ export async function runImport(
   // Only a fully completed run removes resume state, including async metadata.
   if (errors === 0 && !company) clearCheckpoint(checkpointPath);
   else if (existsSync(checkpointPath)) info(`  Checkpoint preserved (${errors} errors). Run again to retry failed files.`);
+  if (recoveredFrontmatter > 0) {
+    console.error(`  Note: recovered unquoted YAML frontmatter in ${recoveredFrontmatter} file(s) by quoting scalar values.`);
+  }
 
   const totalTime = ((Date.now() - startTime) / 1000).toFixed(1);
   const privacyLabelNotice = await ignoredPrivacyLabelRunNotice(engine, sourceId ?? 'default', { slugs: importedSlugs }, opts.noticeRun ?? 'import');

@@ -97,7 +97,7 @@ src/commands/doctor/checks/knowledge-health.ts	execute_raw	7
 src/commands/doctor/checks/landing-gaps.ts	execute_raw	1
 src/commands/doctor/checks/legacy-job-authority.ts	execute_raw	5
 src/commands/doctor/checks/legacy-token-grants.ts	execute_raw	1
-src/commands/doctor/checks/local-audits.ts	execute_raw	2
+src/commands/doctor/checks/local-audits.ts	execute_raw	1
 src/commands/doctor/checks/local-edit-adoptions.ts	execute_raw	1
 src/commands/doctor/checks/loop-facts.ts	execute_raw	1
 src/commands/doctor/checks/maintenance-drift.ts	execute_raw	4
@@ -163,7 +163,7 @@ src/commands/doctor/checks/write-gate-holds-stranded.ts	execute_raw	5	read-only 
 src/commands/doctor/checks/writer-version.ts	execute_raw	1
 src/commands/doctor/last-known.ts	execute_raw	2
 src/commands/doctor/registry.ts	execute_raw	1
-src/commands/doctor/report-remote.ts	execute_raw	2
+src/commands/doctor/report-remote.ts	execute_raw	1
 src/commands/doctor/schema-pack-checks.ts	execute_raw	3
 src/commands/doctor/skill-checks.ts	execute_raw	5
 src/commands/dream-retriage.ts	execute_raw	3
@@ -946,6 +946,7 @@ src/core/persistence/sync-freshness.ts	execute_raw	3
 src/core/persistence/sync-ghosts.ts	execute_raw	3
 src/core/persistence/sync-group.ts	execute_raw	1
 src/core/persistence/sync-held-deletions.ts	execute_raw	1
+src/core/persistence/sync-hold-reconcile.ts	execute_raw	3	#11032: sibling of ratchet-capped sync-holds.ts (31 raw-SQL sites); locks summary row FOR UPDATE, verifies zero sync-hold rows, and zeroes counters in one transaction; converts with sync-holds.ts
 src/core/persistence/sync-holds-carried.ts	execute_raw	1
 src/core/persistence/sync-holds.ts	execute_raw	31
 src/core/persistence/sync-idle-skips.ts	execute_raw	1

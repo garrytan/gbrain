@@ -66,6 +66,12 @@ const SELECT_BY_ID_SQL = `SELECT id, holder_pid, holder_host, acquired_at, ttl_e
 const SELECT_BY_IDS_SQL = `SELECT id, holder_pid, holder_host, acquired_at, ttl_expires_at, last_refreshed_at, acquisition_token, now() AS db_now FROM gbrain_cycle_locks WHERE id = ANY($1::text[])`;
 const SELECT_STALE_SQL = `SELECT id, holder_pid, holder_host, acquired_at, ttl_expires_at, last_refreshed_at, acquisition_token, now() AS db_now FROM gbrain_cycle_locks WHERE ttl_expires_at < NOW() ORDER BY acquired_at`;
 const SELECT_ALL_SQL = `SELECT id, holder_pid, holder_host, acquired_at, ttl_expires_at, last_refreshed_at, acquisition_token, now() AS db_now FROM gbrain_cycle_locks ORDER BY acquired_at`;
+const TABLE_PRESENT_SQL = "SELECT to_regclass('gbrain_cycle_locks') IS NOT NULL AS present";
+
+export async function hasCycleLocksTable(exec: LegacyUnscopedRead): Promise<boolean> {
+  const { rows } = await exec.query<{ present: boolean }>(TABLE_PRESENT_SQL);
+  return rows[0]?.present === true;
+}
 
 export async function acquireCycleLock(exec: SqlExecutor, lockId: string, opts: {
   holderPid: number;
