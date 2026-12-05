@@ -272,6 +272,8 @@ struct Touch {
 pub(crate) struct KeyedWriter<'a> {
     inner: &'a mut dyn KvWrite,
     touched: BTreeMap<Vec<u8>, Touch>,
+    /// Whether the statement wrote the vector generation.
+    vector_generation_written: bool,
 }
 
 impl<'a> KeyedWriter<'a> {
@@ -279,6 +281,7 @@ impl<'a> KeyedWriter<'a> {
         KeyedWriter {
             inner,
             touched: BTreeMap::new(),
+            vector_generation_written: false,
         }
     }
 
@@ -300,7 +303,28 @@ impl<'a> KeyedWriter<'a> {
 
     /// Ends the statement's index work: deletes the entries no record derives any more and puts
     /// the new ones. An entry one touched record dropped and another now derives stays as it is.
+    ///
+    /// The vector search keeps each chunk vector's chunk id in memory, rebuilt when the vector
+    /// generation moves (`vectors.rs`). Every member that changes the chunk at a place holding a
+    /// vector also writes or deletes that vector, which moves the generation; when a statement
+    /// changes a chunk id at such a place and does not, the generation moves here, so the search
+    /// never orders a tie by a chunk id the store no longer holds.
     pub(crate) fn flush(self) -> Result<()> {
+        if !self.vector_generation_written {
+            let mut moved = false;
+            for (key, touch) in &self.touched {
+                if let Some(Family::Chunk { page_id, index }) = family_of(key)
+                    && touch.before != touch.after
+                    && crate::embeddings::has_chunk_vector(&*self.inner, page_id, index)?
+                {
+                    moved = true;
+                    break;
+                }
+            }
+            if moved {
+                crate::embeddings::bump_generation(self.inner)?;
+            }
+        }
         let mut removed: BTreeSet<Vec<u8>> = BTreeSet::new();
         let mut added: BTreeSet<Vec<u8>> = BTreeSet::new();
         for touch in self.touched.values() {
@@ -336,11 +360,13 @@ impl KvRead for KeyedWriter<'_> {
 impl KvWrite for KeyedWriter<'_> {
     fn put(&mut self, key: &[u8], value: &[u8]) -> Result<()> {
         self.track(key, Some(value))?;
+        self.vector_generation_written |= crate::embeddings::is_generation_key(key);
         self.inner.put(key, value)
     }
 
     fn delete(&mut self, key: &[u8]) -> Result<()> {
         self.track(key, None)?;
+        self.vector_generation_written |= crate::embeddings::is_generation_key(key);
         self.inner.delete(key)
     }
 
@@ -623,6 +649,30 @@ pub(crate) fn unserved_pages(read: &dyn KvRead) -> Result<Vec<PageRecord>> {
     let mut ids = BTreeSet::new();
     page_ids_under(read, &prefix, &mut ids)?;
     pages_by_ids(read, ids)
+}
+
+/// Every chunk-id entry as (page id, chunk index, chunk id), in chunk id order. Under the test
+/// switch it returns none, so a caller reads each chunk record instead.
+pub(crate) fn chunk_id_places(read: &dyn KvRead) -> Result<Vec<(u64, u32, u64)>> {
+    let mut out = Vec::new();
+    if full_scan() {
+        return Ok(out);
+    }
+    let prefix = kind_prefix(CHUNK_ID);
+    scan_prefix(read, &prefix, false, &mut |k, _| {
+        let ids = &k[prefix.len()..];
+        if ids.len() == 20
+            && let (Some(id), Some(page_id), Some(index)) = (
+                keys::be8(&ids[..8]),
+                keys::be8(&ids[8..16]),
+                keys::be4(&ids[16..]),
+            )
+        {
+            out.push((page_id, index, id));
+        }
+        true
+    })?;
+    Ok(out)
 }
 
 /// The ids of the pages that hold a chunk record with one of `chunk_ids`, in id order.

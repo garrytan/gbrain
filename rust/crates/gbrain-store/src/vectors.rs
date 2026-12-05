@@ -16,8 +16,8 @@
 //!   window x4 (at most three times, to at most `max(initial, 20000)`) while it is full and holds
 //!   fewer than `offset + limit` pages, as `searchVectorPool` does.
 //! - `searchVector` walks the chunks nearest first, reading each page once, until the window is
-//!   full (`window_walk`); a run of equal distances is ordered by chunk id from the chunk records and its pages are read
-//!   one at a time, only as far as the window takes them. When every vector fits the first window, the window holds every
+//!   full (`window_walk`); equal distances are ordered by the chunk id the index keeps, a batch at a time, so a run of
+//!   equal distances reads its pages one at a time, only as far as the window takes them. When every vector fits the first window, the window holds every
 //!   admitted chunk, so it reads pages in order of the best score each can reach and stops once
 //!   the result is settled (`bounded_scan`). The full scan (`full_scan`) reads every page and is
 //!   the reference both answer as.
@@ -145,6 +145,9 @@ struct IndexedVector {
     /// The page id of a chunk vector, the take id of a take vector.
     id: u64,
     chunk_index: u32,
+    /// The chunk id of a chunk vector (`content_chunks.id`, the window's tie-break), `None` for a
+    /// take vector and for a chunk vector with no chunk record (no page read finds a chunk for it).
+    chunk_id: Option<u64>,
     norm_sq: f64,
     vector: Box<[f32]>,
 }
@@ -154,10 +157,46 @@ impl IndexedVector {
         IndexedVector {
             id: stored.id,
             chunk_index: stored.chunk_index,
+            chunk_id: None,
             norm_sq: dot(&stored.vector, &stored.vector),
             vector: stored.vector.clone().into_boxed_slice(),
         }
     }
+}
+
+/// Sets each chunk vector's `chunk_id` (`chunks` is in (page id, chunk index) order). The ids come
+/// from the keyed chunk-id entries (one key-only scan, no chunk record decoded); a vector whose
+/// place has no entry, or more than one, reads its chunk record. The index lives only in memory
+/// and is rebuilt when the vector generation moves; a statement that changes the chunk id at a
+/// place that holds a vector moves the generation (`keyed_index::KeyedWriter::flush`).
+fn fill_chunk_ids(read: &dyn KvRead, chunks: &mut [IndexedVector]) -> Result<()> {
+    #[derive(Deserialize)]
+    struct ChunkId {
+        id: u64,
+    }
+    let mut places = crate::keyed_index::chunk_id_places(read)?;
+    places.sort_unstable();
+    let mut next = 0;
+    for stored in chunks.iter_mut() {
+        let place = (stored.id, stored.chunk_index);
+        while next < places.len() && (places[next].0, places[next].1) < place {
+            next += 1;
+        }
+        let mut end = next;
+        while end < places.len() && (places[end].0, places[end].1) == place {
+            end += 1;
+        }
+        stored.chunk_id = if end == next + 1 {
+            Some(places[next].2)
+        } else {
+            match read.get(&keys::chunk(stored.id, stored.chunk_index))? {
+                Some(bytes) => Some(serde_json::from_slice::<ChunkId>(&bytes)?.id),
+                None => None,
+            }
+        };
+        next = end;
+    }
+    Ok(())
 }
 
 /// Every stored vector of one snapshot: chunk vectors in (page id, chunk index) order, take
@@ -181,6 +220,7 @@ impl VectorIndex {
             chunks.push(IndexedVector::new(v));
             true
         })?;
+        fill_chunk_ids(read, &mut chunks)?;
         let mut takes = Vec::new();
         scan_take_vectors(read, &mut |v| {
             takes.push(IndexedVector::new(v));
@@ -989,21 +1029,27 @@ impl WindowPages {
     }
 }
 
-/// The vector positions in window order, sorted a batch at a time: `order[..sorted]` is in
-/// distance order and holds every vector at its last distance, so each run of equal distances
-/// lies whole inside it.
+/// The chunk vectors in window order, `(distance, chunk id)` as Postgres orders `dist, id`, sorted
+/// a batch at a time: `order[..sorted]` is in window order and every position after it ranks
+/// later. The chunk id makes the order total, so a run of equal distances is cut at the batch like
+/// any other run: no batch reads or holds more than its own vectors. A vector with no chunk record
+/// is left out (no page read would find a chunk for it).
 struct NearestFirst<'a> {
     dists: &'a [f64],
+    index: &'a VectorIndex,
     order: Vec<usize>,
     sorted: usize,
     next: usize,
 }
 
 impl<'a> NearestFirst<'a> {
-    fn new(dists: &'a [f64]) -> Self {
+    fn new(dists: &'a [f64], index: &'a VectorIndex) -> Self {
         NearestFirst {
             dists,
-            order: (0..dists.len()).collect(),
+            index,
+            order: (0..dists.len())
+                .filter(|&i| index.chunks[i].chunk_id.is_some())
+                .collect(),
             sorted: 0,
             next: 0,
         }
@@ -1011,76 +1057,31 @@ impl<'a> NearestFirst<'a> {
 
     /// Sorts at least `more` further positions (fewer at the end).
     fn extend(&mut self, more: usize) {
-        let dists = self.dists;
-        let by = |a: &usize, b: &usize| distance_order(dists[*a], dists[*b]);
+        let (dists, chunks) = (self.dists, &self.index.chunks);
+        let by = |a: &usize, b: &usize| {
+            distance_order(dists[*a], dists[*b]).then(chunks[*a].chunk_id.cmp(&chunks[*b].chunk_id))
+        };
         let rest = &mut self.order[self.sorted..];
-        let mut take = more.min(rest.len());
+        let take = more.min(rest.len());
         if take == 0 {
             return;
         }
         if take < rest.len() {
             rest.select_nth_unstable_by(take - 1, by);
-            // Pull every vector at the batch's last distance into the batch.
-            let last = dists[rest[take - 1]];
-            let mut filled = take;
-            for i in take..rest.len() {
-                if distance_order(dists[rest[i]], last) == Ordering::Equal {
-                    rest.swap(i, filled);
-                    filled += 1;
-                }
-            }
-            take = filled;
         }
         rest[..take].sort_unstable_by(by);
         self.sorted += take;
     }
 
-    /// The next run of vectors at one distance, or `None` after the last vector.
-    fn next_run(&mut self, batch: usize) -> Option<&[usize]> {
+    /// The next vector in window order, sorting `batch` more when the sorted ones are used up.
+    fn next(&mut self, batch: usize) -> Option<usize> {
         if self.next == self.sorted {
             self.extend(batch);
         }
-        if self.next == self.sorted {
-            return None;
-        }
-        let start = self.next;
-        let at = self.dists[self.order[start]];
-        let mut end = start + 1;
-        while end < self.sorted
-            && distance_order(self.dists[self.order[end]], at) == Ordering::Equal
-        {
-            end += 1;
-        }
-        self.next = end;
-        Some(&self.order[start..end])
+        let vector = *self.order.get(self.next)?;
+        self.next += 1;
+        Some(vector)
     }
-}
-
-/// One run of equal distances in window order: by chunk id, as Postgres orders `dist, id`. A chunk's id is in its record, so
-/// a run of more than one vector reads those records (not their pages). A vector with no chunk record is left out: no page
-/// read would find a chunk for it.
-fn in_chunk_id_order(
-    read: &dyn KvRead,
-    index: &VectorIndex,
-    run: &[usize],
-) -> Result<Vec<(u64, usize)>> {
-    if let [only] = run {
-        return Ok(vec![(0, *only)]);
-    }
-    #[derive(Deserialize)]
-    struct ChunkId {
-        id: u64,
-    }
-    let mut ordered = Vec::with_capacity(run.len());
-    for &vector in run {
-        let stored = &index.chunks[vector];
-        if let Some(bytes) = read.get(&keys::chunk(stored.id, stored.chunk_index))? {
-            let ChunkId { id } = serde_json::from_slice(&bytes)?;
-            ordered.push((id, vector));
-        }
-    }
-    ordered.sort_unstable();
-    Ok(ordered)
 }
 
 /// The window walk: take admitted chunks nearest first (equal distances by chunk id), reading each
@@ -1096,25 +1097,20 @@ fn window_walk(
     let keep = offset.saturating_add(limit);
     let initial = initial_window(offset, limit);
     let cap = initial.max(WINDOW_CAP);
-    let mut nearest = NearestFirst::new(dists);
+    let mut nearest = NearestFirst::new(dists, index);
     let mut pages: HashMap<u64, Option<ScannedPage>> = HashMap::new();
     let mut window_pages = WindowPages::default();
     // Pages that are gone, filtered out, or have no chunk the filters admit: only their ids are kept.
     let mut dead: std::collections::HashSet<u64> = std::collections::HashSet::new();
-    // The vectors of the current run not yet resolved, by chunk id: (chunk id, vector position). A page is read only when
-    // its vector is next, so a long run of equal distances reads as many pages as the window takes, not the whole run.
-    let mut unresolved: std::collections::VecDeque<(u64, usize)> = Default::default();
     let mut window = initial;
     let mut escalations = 0;
     loop {
+        // A page is read only when its vector is next, so a long run of equal distances reads as many pages as the window
+        // takes, not the whole run.
         while window_pages.admitted < window {
-            let Some((_, vector)) = unresolved.pop_front() else {
-                let batch = (window - window_pages.admitted).saturating_mul(2).max(1024);
-                let Some(run) = nearest.next_run(batch) else {
-                    break;
-                };
-                unresolved.extend(in_chunk_id_order(scan.read, index, run)?);
-                continue;
+            let batch = (window - window_pages.admitted).saturating_mul(2).max(1024);
+            let Some(vector) = nearest.next(batch) else {
+                break;
             };
             let stored = &index.chunks[vector];
             if dead.contains(&stored.id) {
@@ -2758,6 +2754,56 @@ mod tests {
             long_reads, short_reads,
             "a tie 4x longer read {long_reads} records against {short_reads}"
         );
+    }
+
+    /// The index's chunk ids are the chunk records' ids, from the keyed entries and, under the
+    /// keyed index's test switch, from the records; a vector with no chunk record has none.
+    #[test]
+    fn the_index_holds_each_vectors_chunk_id() {
+        let s = store();
+        page(&s, "default", "two", &[axis(0, 4), axis(1, 4)], json!({}));
+        page(&s, "default", "one", &[axis(0, 4)], json!({}));
+        let read = s.read().unwrap();
+        let expected: Vec<Option<u64>> = VectorIndex::build(&*read, 0)
+            .unwrap()
+            .chunks
+            .iter()
+            .map(|v| {
+                crate::get_json::<ChunkRecord>(&*read, &keys::chunk(v.id, v.chunk_index))
+                    .unwrap()
+                    .map(|c| c.id)
+            })
+            .collect();
+        assert_eq!(expected.len(), 3);
+        assert!(expected.iter().all(Option::is_some));
+        for full in [false, true] {
+            crate::keyed_index::FULL_SCAN.with(|f| f.set(full));
+            let index = VectorIndex::build(&*read, 0).unwrap();
+            crate::keyed_index::FULL_SCAN.with(|f| f.set(false));
+            let ids: Vec<Option<u64>> = index.chunks.iter().map(|v| v.chunk_id).collect();
+            assert_eq!(ids, expected, "test switch {full}");
+        }
+    }
+
+    /// A statement that puts another chunk id at a place holding a vector, and writes no vector,
+    /// moves the vector generation, so the cached index (and its chunk ids) is rebuilt.
+    #[test]
+    fn a_new_chunk_id_under_a_kept_vector_moves_the_vector_generation() {
+        let s = store();
+        let page_id = page(&s, "default", "kept", &[axis(0, 4)], json!({}));
+        let before = vector_generation(&*s.read().unwrap()).unwrap();
+        let key = keys::chunk(page_id, 0);
+        let mut chunk: ChunkRecord = crate::get_json(&*s.read().unwrap(), &key).unwrap().unwrap();
+        chunk.id += 1000;
+        s.write(|tx| crate::put_json(tx, &key, &chunk)).unwrap();
+        let read = s.read().unwrap();
+        assert_eq!(vector_generation(&*read).unwrap(), before + 1);
+        let index = load_index(&*read, Some(&s.vectors)).unwrap();
+        assert_eq!(index.chunks[0].chunk_id, Some(chunk.id));
+        // A chunk write that leaves the id alone moves nothing.
+        chunk.chunk_text.push_str(" more");
+        s.write(|tx| crate::put_json(tx, &key, &chunk)).unwrap();
+        assert_eq!(vector_generation(&*s.read().unwrap()).unwrap(), before + 1);
     }
 
     /// A unit vector at `angle` radians from axis 0 toward axis 1: a larger angle is farther from
