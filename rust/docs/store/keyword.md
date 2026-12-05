@@ -196,8 +196,10 @@ What moves the pending records into the postings depends on the store (`lib.rs` 
   and spends at most 256 units in the commit (`PREFOLD_BUDGET`: 1 per key put, 1 for a changed cursor record, and for
   a retirement 1 plus 1 per started 4 KB of the forward record plus 2). A document retires when every one of its
   posting keys holds its pending value: its full forward record is put and its pending record dropped
-  (`drop_pending`). A retirement that costs more than the whole budget runs in a step that put no key, so no record
-  waits forever. The step writes the cursor record in the same commit: after the last key it visited, or deleted
+  (`drop_pending`). Checking a document reads each of its posting keys, so the checks of one step read at most
+  8,192 keys (`RETIRE_CHECK_READS`) on top of the walk's visits, and a document left unchecked waits for a later step;
+  the first check of a step always runs, so a document with more keys than that still retires. A retirement that
+  costs more than the whole budget runs in a step that put no key, so no record waits forever. The step writes the cursor record in the same commit: after the last key it visited, or deleted
   when the walk took every entry. A full fold and a rebuild delete it too. A document that loses the term of the posting key
   it holds deletes it, and once the write has staged every touched document it is put back at the largest pending
   posting key before it (deleted when there is none), with one scan of the pending records per write however many

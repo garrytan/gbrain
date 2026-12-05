@@ -22,7 +22,9 @@
 //! 3. Retires documents: each document whose last key the walk passed, and each one an earlier
 //!    step found complete but had no budget to retire, is checked key by key. A document whose
 //!    every posting key holds its pending value gets its full forward record and loses its
-//!    pending record (`drop_pending`), when that fits the budget.
+//!    pending record (`drop_pending`), when that fits the budget. The checks of one step read at
+//!    most [`RETIRE_CHECK_READS`] posting keys (the first always runs); a document left unchecked
+//!    waits for a later step.
 //!
 //! The cursor is the last posting key the walk passed; the next step starts after it. It is a
 //! record of its own (`R 0x0A`, [`keys::keyword_prefold_cursor`]) that each step reads and writes

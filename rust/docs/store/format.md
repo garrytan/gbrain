@@ -9,7 +9,8 @@ from 1 to `FORMAT_VERSION` except the `allotted` ones in the registry below, wit
 place (formats 1 to 9, 12, 13, 14, 19 and 20 today; `crates/gbrain-store/src/format.rs`). A brain at an older
 native format is upgraded to `FORMAT_VERSION` when it opens, every step in one write transaction
 (`upgrade_format` in `crates/gbrain-store/src/lib.rs`); a brain at a newer format, or at a format the build
-does not list, is refused.
+does not list, is refused. So is a brain whose keyword index state (`R 0x00`) has a newer layout, and that check runs
+before the upgrade, so a refused open writes no record.
 
 A store the seed writes is moved to 19 in the transaction that writes its seed manifest or its
 owner-only hold (`seed::claim`, `seed_owner_only_held`, `import_rows`), so a reseed into a new store
