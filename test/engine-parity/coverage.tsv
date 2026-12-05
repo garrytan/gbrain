@@ -309,7 +309,7 @@ searchKeyword	search	yes	59	yes	yes	yes	serves
 countKeywordPages	search	yes	13	no	yes	yes	serves
 searchKeywordPages	search	yes	18	no	yes	yes	serves
 searchTitles	search	yes	23	yes	yes	yes	serves
-searchVector	search	yes	21	yes	yes	yes	serves
+searchVector	search	yes	22	yes	yes	yes	serves
 getEmbeddingsByChunkIds	search	yes	1	no	yes	yes	serves
 searchKeywordChunks	search	yes	18	yes	yes	yes	serves
 filterPageIdsByFrontmatter	search	yes	3	no	yes	yes	serves

@@ -441,6 +441,7 @@ test/engine-parity/shared-skill-members.test.ts	10	1
 test/engine-parity/skill-pack-roots.test.ts	2	0
 test/engine-parity/slot-ends-callers.test.ts	3	0
 test/engine-parity/slot-ends-refusal.test.ts	1	0
+test/engine-parity/slot-ends-unslotted-gap.test.ts	0	0
 test/engine-parity/slug-normalize.test.ts	4	13
 test/engine-parity/slug-spelling-repair-reads.test.ts	1	1
 test/engine-parity/snapshot-body-generation.test.ts	3	0
