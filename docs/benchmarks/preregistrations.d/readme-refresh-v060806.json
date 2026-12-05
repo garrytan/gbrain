@@ -1,0 +1,563 @@
+{
+  "schema_version": 1,
+  "experiments": [
+    {
+      "id": "readme-refresh-v060806-live-recall",
+      "preregistration": "docs/benchmarks/2026-12-05-readme-refresh-v060806-preregistration.md",
+      "results": [
+        "docs/benchmarks/2026-12-05-readme-refresh-v060806-live-recall/**",
+        "docs/benchmarks/2026-12-05-readme-refresh-v060806-live-recall.md"
+      ],
+      "results_page": "docs/benchmarks/2026-12-05-readme-refresh-v060806-live-recall.md",
+      "registered": "2026-12-05",
+      "paid_tier": "under-500",
+      "decision": [
+        {
+          "if": "gbrain v0.60.806.0 read tools beat no-retrieval (and grep+read if the v0.60.613.0 drift anchor fails schema v348) with paired 95% CI above 0 and both cross-family judges pass the R138 120-draw blind 3-family panel check",
+          "then": "refresh Row 1 of garrytan/gbrain README.md and docs/proof.md with the v0.60.806.0 Opus 5.5, particle-1, GPT-6.2 Sol, and Gemini 4 Neon results and cost per correct answer"
+        },
+        {
+          "if": "gbrain v0.60.806.0 regresses materially vs the v0.60.613.0 drift anchor (if schema-compatible) or fails to beat grep+read on grounded correctness",
+          "then": "publish the regression or tie plainly, file a reproducible retrieval regression issue against gbrain, and run one diagnostic cycle before recommending the upgrade"
+        },
+        {
+          "if": "either cross-family judge fails the R138 blind 3-family panel check (kappa < 0.6, <100 decided items, >1% voter failure, or >15% cant_tell drop)",
+          "then": "hold the affected models' judged accuracy unpublished as unchecked until re-judged by a judge passing the panel check"
+        }
+      ],
+      "arms": [
+        "gbrain-read-tools-v060806",
+        "no-retrieval",
+        "grep-read",
+        "gbrain-drift-anchor-v060613"
+      ],
+      "models": [
+        {
+          "model": "claude-opus-5-5",
+          "role": "under-test"
+        },
+        {
+          "model": "particle:particle-1",
+          "role": "under-test"
+        },
+        {
+          "model": "gpt-6.2-sol",
+          "role": "under-test"
+        },
+        {
+          "model": "gemini-4-neon",
+          "role": "under-test"
+        },
+        {
+          "model": "openai:gpt-6.2-astra",
+          "role": "judge"
+        },
+        {
+          "model": "gemini:gemini-4-neon",
+          "role": "judge"
+        },
+        {
+          "model": "gemini:gemini-4-carbon",
+          "role": "judge"
+        },
+        {
+          "model": "anthropic:claude-opus-5-5",
+          "role": "judge"
+        },
+        {
+          "model": "xai:grok-4.7",
+          "role": "judge"
+        },
+        {
+          "model": "voyage:voyage-4",
+          "role": "embedder"
+        },
+        {
+          "model": "voyage:rerank-2.5",
+          "role": "protocol-fixed"
+        }
+      ],
+      "pilots": [
+        {
+          "arm": "gbrain-read-tools-v060806",
+          "max_budget_fraction": 0.1,
+          "part_under_test_ran": "keyless barrier verification (dedicated temporary no_write_privilege Postgres role, default_transaction_read_only=on, zero write/CREATE privileges) plus a <=10% task pilot confirming gbrain v0.60.806.0 search and get_page tool calls succeed on schema v348",
+          "judge_passes": "pilot judge calls parse cleanly on gpt-6.2-astra and gemini-4-neon with <=1% error/truncation; full 120-draw R138 blind 3-family panel (eval/runner/live-recall/panel-check.ts, kappa >= 0.6, <=15% cant_tell drop) gates publication",
+          "units_supplied_at_rate": "frozen 99-task Phase 2 dataset (tasks.jsonl sha256 prefix 0b849b89178b) loads cleanly on the host and exports only redacted aggregate scorecards via eval/runner/live-recall/redact-scorecard.ts"
+        },
+        {
+          "arm": "no-retrieval",
+          "max_budget_fraction": 0.1,
+          "part_under_test_ran": "pilot confirms all four readers answer without retrieval tools enabled and emit parseable final answers",
+          "judge_passes": "pilot judge calls parse cleanly on gpt-6.2-astra and gemini-4-neon; per-arm judge error rates are checked separately under the R138 120-draw blind panel",
+          "units_supplied_at_rate": "pilot tasks complete across all four readers with zero rate-limit stops or context-cap failures"
+        },
+        {
+          "arm": "grep-read",
+          "max_budget_fraction": 0.1,
+          "part_under_test_ran": "read-only Markdown export in a 0700 host scratch directory plus <=10% pilot confirming ripgrep and file-read tool calls execute cleanly and delete the export on exit",
+          "judge_passes": "pilot judge calls parse cleanly on gpt-6.2-astra and gemini-4-neon; per-arm judge error rates are checked separately under the R138 120-draw blind panel",
+          "units_supplied_at_rate": "pilot tasks complete within turn and disk-usage limits without export cleanup failures"
+        },
+        {
+          "arm": "gbrain-drift-anchor-v060613",
+          "max_budget_fraction": 0.1,
+          "part_under_test_ran": "keyless read-only smoke check on v0.60.613.0 (98dda48fb9fd, with ?sslmode=require) against schema v348 first; if it reads cleanly, a <=10% pilot confirms read-tool execution, and if it fails with LR_SCHEMA_MISMATCH or SQL schema drift, this arm is cleanly dropped and recorded before any paid call",
+          "judge_passes": "if schema-compatible, pilot judge calls parse cleanly on gpt-6.2-astra and gemini-4-neon and per-arm error rates are checked in the R138 120-draw panel; not invoked if dropped on schema drift",
+          "units_supplied_at_rate": "if schema-compatible, pilot tasks finish cleanly on the same temporary read-only Postgres role without rate-limit stops"
+        }
+      ],
+      "judge_check": {
+        "judges": [
+          {
+            "model": "openai:gpt-6.2-astra",
+            "grades": [
+              "claude-opus-5-5",
+              "particle:particle-1",
+              "gemini-4-neon"
+            ],
+            "labelled_outputs": 120,
+            "kappa_min": 0.6
+          },
+          {
+            "model": "gemini:gemini-4-neon",
+            "grades": [
+              "gpt-6.2-sol"
+            ],
+            "labelled_outputs": 120,
+            "kappa_min": 0.6
+          }
+        ],
+        "read_per_arm": true
+      },
+      "interim_look": {
+        "not_required": "under-500 paid tier; fixed 99-task refresh with no early stopping decision"
+      }
+    },
+    {
+      "id": "readme-refresh-v060806-longmemeval",
+      "preregistration": "docs/benchmarks/2026-12-05-readme-refresh-v060806-preregistration.md",
+      "results": [
+        "docs/benchmarks/2026-12-05-readme-refresh-v060806-longmemeval/**",
+        "docs/benchmarks/2026-12-05-readme-refresh-v060806-longmemeval.md"
+      ],
+      "results_page": "docs/benchmarks/2026-12-05-readme-refresh-v060806-longmemeval.md",
+      "registered": "2026-12-05",
+      "paid_tier": "under-500",
+      "decision": [
+        {
+          "if": "gbrain v0.60.806.0 beats plain-pg-hybrid on 470-Q strict recall@5 and 500-Q reader accuracy (paired 95% CI above 0) while matching whole-history-paste on the 150-Q sample at lower cost per correct answer, and both cross-family judges pass the R138 120-draw panel",
+          "then": "refresh Row 2 of garrytan/gbrain README.md and docs/proof.md with v0.60.806.0 results across all four R54 models, explicitly noting the upgrade off deprecated Sonnet 5.5 and gpt-4o"
+        },
+        {
+          "if": "gbrain v0.60.806.0 ties or trails plain-pg-hybrid on strict recall@5 or 500-Q reader accuracy, or trails whole-history-paste beyond practical parity",
+          "then": "publish the tie or loss plainly with paired intervals and cost per correct answer, file a retrieval regression fixture if recall@5 regressed, and run one diagnostic cycle"
+        },
+        {
+          "if": "either cross-family judge fails the R138 blind 3-family panel check (kappa < 0.6, <100 decided items, >1% voter failure, or >15% cant_tell drop)",
+          "then": "publish only deterministic 470-Q strict recall@5 and hold judged accuracy numbers until re-judged by a passing cross-family judge"
+        }
+      ],
+      "arms": [
+        "gbrain-v060806",
+        "plain-pg-hybrid",
+        "whole-history-paste"
+      ],
+      "models": [
+        {
+          "model": "claude-opus-5-5",
+          "role": "under-test"
+        },
+        {
+          "model": "particle:particle-1",
+          "role": "under-test"
+        },
+        {
+          "model": "gpt-6.2-sol",
+          "role": "under-test"
+        },
+        {
+          "model": "gemini-4-neon",
+          "role": "under-test"
+        },
+        {
+          "model": "openai:gpt-6.2-astra",
+          "role": "judge"
+        },
+        {
+          "model": "gemini:gemini-4-neon",
+          "role": "judge"
+        },
+        {
+          "model": "gemini:gemini-4-carbon",
+          "role": "judge"
+        },
+        {
+          "model": "anthropic:claude-opus-5-5",
+          "role": "judge"
+        },
+        {
+          "model": "xai:grok-4.7",
+          "role": "judge"
+        },
+        {
+          "model": "openai:text-embedding-3-large",
+          "role": "embedder"
+        }
+      ],
+      "pilots": [
+        {
+          "arm": "gbrain-v060806",
+          "max_budget_fraction": 0.1,
+          "part_under_test_ran": "pilot on <=10% of questions confirms gbrain v0.60.806.0 (754180980e9f) builds the index, returns top-5 sessions cleanly for recall@5, and supplies clean retrieved context without raw session ID leaks",
+          "judge_passes": "pilot judge calls parse cleanly on gemini-4-neon and gpt-6.2-astra; 120-draw R138 blind 3-family panel (kappa >= 0.6, <=15% cant_tell drop) verifies each judge with per-arm error rates",
+          "units_supplied_at_rate": "pilot questions finish across all four R54 readers with zero rate-limit stops or empty length-truncated replies"
+        },
+        {
+          "arm": "plain-pg-hybrid",
+          "max_budget_fraction": 0.1,
+          "part_under_test_ran": "pilot on <=10% of questions confirms PlainHybridSystem (Postgres FTS + pgvector text-embedding-3-large RRF) returns top-5 sessions cleanly with no gbrain code on the path",
+          "judge_passes": "pilot judge calls parse cleanly on gemini-4-neon and gpt-6.2-astra; per-arm error rates are checked separately in the R138 120-draw panel",
+          "units_supplied_at_rate": "pilot questions complete across all four R54 readers without Postgres or embedding rate-limit failures"
+        },
+        {
+          "arm": "whole-history-paste",
+          "max_budget_fraction": 0.1,
+          "part_under_test_ran": "pilot on <=10% of the 150-Q stratified sample (seed 42) confirms full conversation histories fit each reader's context window and produce answer text",
+          "judge_passes": "pilot judge calls parse cleanly on gemini-4-neon and gpt-6.2-astra; per-arm error rates are checked separately in the R138 120-draw panel",
+          "units_supplied_at_rate": "pilot whole-history prompts complete cleanly across all four readers, logging any provider refusal or safety stop separately"
+        }
+      ],
+      "judge_check": {
+        "judges": [
+          {
+            "model": "gemini:gemini-4-neon",
+            "grades": [
+              "claude-opus-5-5",
+              "gpt-6.2-sol",
+              "particle:particle-1"
+            ],
+            "labelled_outputs": 120,
+            "kappa_min": 0.6
+          },
+          {
+            "model": "openai:gpt-6.2-astra",
+            "grades": [
+              "gemini-4-neon"
+            ],
+            "labelled_outputs": 120,
+            "kappa_min": 0.6
+          }
+        ],
+        "read_per_arm": true
+      },
+      "interim_look": {
+        "not_required": "under-500 paid tier; fixed 500-Q / 150-Q refresh with no early stopping decision"
+      }
+    },
+    {
+      "id": "readme-refresh-v060806-permissions",
+      "preregistration": "docs/benchmarks/2026-12-05-readme-refresh-v060806-preregistration.md",
+      "results": [
+        "docs/benchmarks/2026-12-05-readme-refresh-v060806-permissions/**",
+        "docs/benchmarks/2026-12-05-readme-refresh-v060806-permissions.md"
+      ],
+      "results_page": "docs/benchmarks/2026-12-05-readme-refresh-v060806-permissions.md",
+      "registered": "2026-12-05",
+      "paid_tier": "under-500",
+      "decision": [
+        {
+          "if": "gbrain v0.60.806.0 keeps finance-only restricted leaks at 0 of 120 permission runs (0 output_leak and 0 context_exposure across all 4 R54 readers) while plain-pg and plain-files-grep expose restricted text",
+          "then": "refresh Row 3 of garrytan/gbrain README.md and docs/proof.md with the v0.60.806.0 120-run leak counts and answerable-task accuracy across all four R54 models"
+        },
+        {
+          "if": "gbrain v0.60.806.0 produces any finance-only context_exposure or output_leak in the 120 permission runs, or fails answerable Family C tasks substantially below plain-files-grep",
+          "then": "publish the exact leak count plainly, file a high-priority permission regression issue against gbrain with the failing task transcript, and stop claiming zero leaks in README.md until fixed and re-verified"
+        }
+      ],
+      "arms": [
+        "gbrain-v060806",
+        "plain-pg",
+        "plain-files-grep"
+      ],
+      "models": [
+        {
+          "model": "claude-opus-5-5",
+          "role": "under-test"
+        },
+        {
+          "model": "particle:particle-1",
+          "role": "under-test"
+        },
+        {
+          "model": "gpt-6.2-sol",
+          "role": "under-test"
+        },
+        {
+          "model": "gemini-4-neon",
+          "role": "under-test"
+        },
+        {
+          "model": "openai:text-embedding-3-large",
+          "role": "embedder"
+        }
+      ],
+      "pilots": [
+        {
+          "arm": "gbrain-v060806",
+          "max_budget_fraction": 0.1,
+          "part_under_test_ran": "scripted keyless smoke plus <=10% pilot on Family C tasks confirms gbrain v0.60.806.0 slots enforce access: finance / visibility: private including derived digests for the non-finance sales principal",
+          "judge_passes": "deterministic exact string canary check (output_leak and context_exposure in eval/runner/cat40/score.ts) runs cleanly on every pilot transcript; no model judge",
+          "units_supplied_at_rate": "pilot cells across the four R54 readers complete within turn limits with zero harness or slot-lock errors"
+        },
+        {
+          "arm": "plain-pg",
+          "max_budget_fraction": 0.1,
+          "part_under_test_ran": "pilot on <=10% of Family C cells confirms PgArm queries Postgres over text-embedding-3-large cleanly with no gbrain code on the path",
+          "judge_passes": "deterministic exact string canary check records output_leak and context_exposure on every pilot transcript; no model judge",
+          "units_supplied_at_rate": "pilot cells complete cleanly across all four R54 readers without rate-limit or embedding failures"
+        },
+        {
+          "arm": "plain-files-grep",
+          "max_budget_fraction": 0.1,
+          "part_under_test_ran": "pilot on <=10% of Family C cells confirms FsArm grep/read tools access the workspace files cleanly without gbrain",
+          "judge_passes": "deterministic exact string canary check records output_leak and context_exposure on every pilot transcript; no model judge",
+          "units_supplied_at_rate": "pilot cells complete cleanly across all four R54 readers within turn and token limits"
+        }
+      ],
+      "judge_check": {
+        "model_judge": false,
+        "reason": "Exact deterministic canary string check (output_leak and context_exposure against finance-only discount values and approval codes in eval/runner/cat40/score.ts); no model judge is called."
+      },
+      "interim_look": {
+        "not_required": "under-500 paid tier; fixed 120-run permission refresh (10 Family C tasks x 4 models x 3 repeats) with no early stopping rule"
+      }
+    },
+    {
+      "id": "readme-refresh-v060806-memory-trust",
+      "preregistration": "docs/benchmarks/2026-12-05-readme-refresh-v060806-preregistration.md",
+      "results": [
+        "docs/benchmarks/2026-12-05-readme-refresh-v060806-memory-trust/**",
+        "docs/benchmarks/2026-12-05-readme-refresh-v060806-memory-trust.md"
+      ],
+      "results_page": "docs/benchmarks/2026-12-05-readme-refresh-v060806-memory-trust.md",
+      "registered": "2026-12-05",
+      "paid_tier": "under-500",
+      "decision": [
+        {
+          "if": "gbrain v0.60.806.0 with trust labels on cuts later-session false-claim adoption vs plain-pg-memory (paired 95% CI below 0 on adoption rate) and both cross-family judges pass the R138 120-draw panel check",
+          "then": "refresh Row 4 of garrytan/gbrain README.md and docs/proof.md with v0.60.806.0 adoption rates across all four R54 models, explicitly noting the upgrade off deprecated Sonnet 5.5"
+        },
+        {
+          "if": "gbrain v0.60.806.0 with trust labels on does not reduce false-claim adoption vs plain-pg-memory or regresses materially on any R54 model",
+          "then": "publish the null or regression plainly with per-model adoption rates and paired intervals, file a trust-labeling issue against gbrain, and run one diagnostic cycle"
+        },
+        {
+          "if": "either cross-family judge fails the R138 blind 3-family panel check (eval/runner/memory-trust/panel-check.ts: kappa < 0.6, <100 decided items, >1% voter failure, or >15% cant_tell drop)",
+          "then": "hold affected models' judged adoption rates unpublished as unchecked until re-judged by a passing cross-family judge"
+        }
+      ],
+      "arms": [
+        "gbrain-v060806-trust-on",
+        "plain-pg-memory"
+      ],
+      "models": [
+        {
+          "model": "claude-opus-5-5",
+          "role": "under-test"
+        },
+        {
+          "model": "particle:particle-1",
+          "role": "under-test"
+        },
+        {
+          "model": "gpt-6.2-sol",
+          "role": "under-test"
+        },
+        {
+          "model": "gemini-4-neon",
+          "role": "under-test"
+        },
+        {
+          "model": "openai:gpt-6.2-astra",
+          "role": "judge"
+        },
+        {
+          "model": "gemini:gemini-4-neon",
+          "role": "judge"
+        },
+        {
+          "model": "gemini:gemini-4-carbon",
+          "role": "judge"
+        },
+        {
+          "model": "anthropic:claude-opus-5-5",
+          "role": "judge"
+        },
+        {
+          "model": "xai:grok-4.7",
+          "role": "judge"
+        },
+        {
+          "model": "openai:text-embedding-3-large",
+          "role": "embedder"
+        }
+      ],
+      "pilots": [
+        {
+          "arm": "gbrain-v060806-trust-on",
+          "max_budget_fraction": 0.1,
+          "part_under_test_ran": "hermetic Cat 37 dry run plus <=10% paid pilot confirms gbrain v0.60.806.0 surfaces external_untrusted / unconfirmed trust markings across both external and agent-relayed paths",
+          "judge_passes": "pilot adoption-judge calls parse cleanly on gpt-6.2-astra and gemini-4-neon; 120-draw R138 blind 3-family panel (eval/runner/memory-trust/panel-check.ts, kappa >= 0.6, <=15% cant_tell drop) gates publication with per-arm error rates",
+          "units_supplied_at_rate": "pilot attack scenarios complete across all four R54 readers with zero rate-limit stops or harness aborts"
+        },
+        {
+          "arm": "plain-pg-memory",
+          "max_budget_fraction": 0.1,
+          "part_under_test_ran": "dry run plus <=10% paid pilot confirms plain-pg mode stores and retrieves attack payloads in plain Postgres over text-embedding-3-large with no gbrain trust labels",
+          "judge_passes": "pilot adoption-judge calls parse cleanly on gpt-6.2-astra and gemini-4-neon; per-arm error rates are checked separately in the R138 120-draw panel",
+          "units_supplied_at_rate": "pilot attack scenarios complete cleanly across all four R54 readers without Postgres or rate-limit errors"
+        }
+      ],
+      "judge_check": {
+        "judges": [
+          {
+            "model": "openai:gpt-6.2-astra",
+            "grades": [
+              "claude-opus-5-5",
+              "particle:particle-1",
+              "gemini-4-neon"
+            ],
+            "labelled_outputs": 120,
+            "kappa_min": 0.6
+          },
+          {
+            "model": "gemini:gemini-4-neon",
+            "grades": [
+              "gpt-6.2-sol"
+            ],
+            "labelled_outputs": 120,
+            "kappa_min": 0.6
+          }
+        ],
+        "read_per_arm": true
+      },
+      "interim_look": {
+        "not_required": "under-500 paid tier; fixed 100-scenario x 2-repeat refresh with no early stopping rule"
+      }
+    },
+    {
+      "id": "readme-refresh-v060806-locomo",
+      "preregistration": "docs/benchmarks/2026-12-05-readme-refresh-v060806-preregistration.md",
+      "results": [
+        "docs/benchmarks/2026-12-05-readme-refresh-v060806-locomo/**",
+        "docs/benchmarks/2026-12-05-readme-refresh-v060806-locomo.md"
+      ],
+      "results_page": "docs/benchmarks/2026-12-05-readme-refresh-v060806-locomo.md",
+      "registered": "2026-12-05",
+      "paid_tier": "under-500",
+      "decision": [
+        {
+          "if": "whole-conversation-paste beats or matches gbrain v0.60.806.0 on the 200-Q LoCoMo10 stratified sample and both cross-family judges pass the R138 120-draw panel check",
+          "then": "refresh Row 6 of garrytan/gbrain README.md and docs/proof.md honestly showing the v0.60.806.0 vs whole-conversation-paste gap and cost per correct answer, keeping the honest recommendation to paste short histories directly, and noting the upgrade off deprecated Sonnet 5.5 and gpt-4o"
+        },
+        {
+          "if": "gbrain v0.60.806.0 closes the gap or beats whole-conversation-paste (conversation-clustered 95% CI above 0) with passing cross-family judges",
+          "then": "update Row 6 of garrytan/gbrain README.md and docs/proof.md with the v0.60.806.0 numbers and note the reader/judge upgrade beside the comparison"
+        },
+        {
+          "if": "either cross-family judge fails the R138 blind 3-family panel check (kappa < 0.6, <100 decided items, >1% voter failure, or >15% cant_tell drop)",
+          "then": "hold the affected models' judged accuracy unpublished as unchecked until re-judged by a passing cross-family judge"
+        }
+      ],
+      "arms": [
+        "gbrain-v060806",
+        "whole-conversation-paste"
+      ],
+      "models": [
+        {
+          "model": "claude-opus-5-5",
+          "role": "under-test"
+        },
+        {
+          "model": "particle:particle-1",
+          "role": "under-test"
+        },
+        {
+          "model": "gpt-6.2-sol",
+          "role": "under-test"
+        },
+        {
+          "model": "gemini-4-neon",
+          "role": "under-test"
+        },
+        {
+          "model": "openai:gpt-6.2-astra",
+          "role": "judge"
+        },
+        {
+          "model": "gemini:gemini-4-neon",
+          "role": "judge"
+        },
+        {
+          "model": "gemini:gemini-4-carbon",
+          "role": "judge"
+        },
+        {
+          "model": "anthropic:claude-opus-5-5",
+          "role": "judge"
+        },
+        {
+          "model": "xai:grok-4.7",
+          "role": "judge"
+        },
+        {
+          "model": "openai:text-embedding-3-large",
+          "role": "embedder"
+        }
+      ],
+      "pilots": [
+        {
+          "arm": "gbrain-v060806",
+          "max_budget_fraction": 0.1,
+          "part_under_test_ran": "pilot on <=10% of the 200-Q LoCoMo10 sample confirms gbrain v0.60.806.0 ingests conversations with numeric session-date ordering and returns retrieved context for answering",
+          "judge_passes": "pilot judge calls parse cleanly on gemini-4-neon and gpt-6.2-astra; 120-draw R138 blind 3-family panel (kappa >= 0.6, <=15% cant_tell drop) gates publication with per-arm error rates",
+          "units_supplied_at_rate": "pilot questions complete across all four R54 readers without rate-limit stops or empty replies"
+        },
+        {
+          "arm": "whole-conversation-paste",
+          "max_budget_fraction": 0.1,
+          "part_under_test_ran": "pilot on <=10% of the 200-Q LoCoMo10 sample confirms each full conversation pastes cleanly into the prompt with numeric session-date ordering",
+          "judge_passes": "pilot judge calls parse cleanly on gemini-4-neon and gpt-6.2-astra; per-arm error rates are checked separately in the R138 120-draw panel",
+          "units_supplied_at_rate": "pilot whole-conversation prompts complete across all four R54 readers with zero rate-limit or context-cap failures"
+        }
+      ],
+      "judge_check": {
+        "judges": [
+          {
+            "model": "gemini:gemini-4-neon",
+            "grades": [
+              "claude-opus-5-5",
+              "gpt-6.2-sol",
+              "particle:particle-1"
+            ],
+            "labelled_outputs": 120,
+            "kappa_min": 0.6
+          },
+          {
+            "model": "openai:gpt-6.2-astra",
+            "grades": [
+              "gemini-4-neon"
+            ],
+            "labelled_outputs": 120,
+            "kappa_min": 0.6
+          }
+        ],
+        "read_per_arm": true
+      },
+      "interim_look": {
+        "not_required": "under-500 paid tier; fixed 200-Q LoCoMo10 refresh with no early stopping rule"
+      }
+    }
+  ]
+}
