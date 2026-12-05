@@ -142,10 +142,27 @@ for (const backend of testBackends()) describe(`#7506: a held file-drift apply o
   const run = async (sourceId: string, expectHash?: string, progress?: ProgressReporter) => (await repairRunner(engine, { apply: expectHash !== undefined, logger })).run('file-drift',
     await resolveRepairScope(engine, sourceId), { explicit: true, sourceFlag: sourceId, prefer: 'file', held: true, side: 'unknown', ...(expectHash ? { expect: expectHash } : {}),
       ...(progress ? { progress } : {}) });
-  /** The live heap after a full collection at each applied item, in MB. */
+  const pgliteWasmBytes = () =>
+    (engine as { db?: { Module?: { wasmMemory?: { buffer?: { byteLength?: number } } } } }).db?.Module?.wasmMemory?.buffer?.byteLength ?? 0;
+  // Bun/JSC heapSize includes extraMemorySize and counts WebAssembly.Memory twice; isolate JS heap + strings.
+  const liveHeapMb = () => {
+    Bun.gc(true);
+    return (heapStats().heapSize - 2 * pgliteWasmBytes()) / 1e6;
+  };
+  async function settleHeap(): Promise<void> {
+    let prev = Infinity;
+    for (let i = 0; i < 6; i++) {
+      await new Promise<void>(resolve => setTimeout(resolve, 0));
+      const cur = liveHeapMb();
+      if (cur >= prev) return;
+      prev = cur;
+    }
+  }
+  /** The live JS heap after a full collection at each applied item, in MB. */
   async function applyHeap(sourceId: string, expectHash: string, env: Record<string, string | undefined>): Promise<{ result: Awaited<ReturnType<typeof run>>; heap: number[] }> {
+    await settleHeap();
     const heap: number[] = [];
-    const progress = { start() {}, tick() { Bun.gc(true); heap.push(heapStats().heapSize / 1e6); }, heartbeat() {}, finish() {}, child: () => progress } as unknown as ProgressReporter;
+    const progress = { start() {}, tick() { heap.push(liveHeapMb()); }, heartbeat() {}, finish() {}, child: () => progress } as unknown as ProgressReporter;
     const result = await withEnv(env, () => run(sourceId, expectHash, progress));
     return { result, heap };
   }
