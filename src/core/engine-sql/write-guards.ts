@@ -17,6 +17,9 @@ import type { PageKind } from '../types.ts';
 /** The page an origin check is about: its id, slug, recorded origin and tombstone time (null while live). */
 export interface PageOriginRow { id: number; slug: string; source_path: string | null; deleted_at: Date | string | null }
 
+/** A live page that records one of the origin spellings a check asked about. */
+export interface OriginClaimRow { }
+
 /** Which page: by id within the source when `pageId` is given, else by slug. */
 export interface PageOriginTarget { sourceId: string; pageId?: number | null; slug?: string | null }
 
@@ -26,6 +29,23 @@ export async function readPageOrigin(exec: LegacyUnscopedRead, target: PageOrigi
     ? await exec.executeRaw<PageOriginRow>('SELECT id, slug, source_path, deleted_at FROM pages WHERE id=$1 AND source_id=$2', [target.pageId, target.sourceId])
     : target.slug ? await exec.executeRaw<PageOriginRow>('SELECT id, slug, source_path, deleted_at FROM pages WHERE source_id=$1 AND slug=$2', [target.sourceId, target.slug]) : [];
   return row ?? null;
+}
+
+/**
+ * Takes the transaction advisory lock of each origin key in `lockKeys` (in the order given), then returns the live
+ * pages of `sourceId`, other than page `excludePageId`, whose origin is one of `spellings`, in slug order. On Windows
+ * a stored origin is compared with `\` read as `/` and case folded, as the caller folds `spellings`.
+ */
+const ORIGIN_CLAIMS_SQL = 'SELECT slug, source_path FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND source_path=ANY($2::text[]) AND id<>$3 ORDER BY slug COLLATE "C"';
+const ORIGIN_CLAIMS_WIN32_SQL = "SELECT slug, source_path FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND lower(replace(source_path,chr(92),'/'))=ANY($2::text[]) AND id<>$3 ORDER BY slug COLLATE \"C\"";
+
+export async function listOriginClaims(exec: SqlExecutor, sourceId: string, spellings: readonly string[],
+  opts: { lockKeys: readonly string[]; excludePageId?: number | null }): Promise<OriginClaimRow[]> {
+  for (const key of opts.lockKeys) {
+    await exec.executeRaw('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`gbrain:origin:${JSON.stringify([sourceId, key])}`]);
+  }
+  return exec.executeRaw<OriginClaimRow>(process.platform === 'win32' ? ORIGIN_CLAIMS_WIN32_SQL : ORIGIN_CLAIMS_SQL,
+  [sourceId, [...spellings], opts.excludePageId ?? -1]);
 }
 
 /** The closing seal of a coordinated import (page-state/projections.ts `sealImportedPage`). */
@@ -51,6 +71,16 @@ export function sealImportedPageStatement(slug: string, seal: ImportedPageSeal):
     WHERE pages.source_id=${seal.sourceId} AND pages.slug=${slug} RETURNING pages.id`;
 }
 
+/** What a write's valid-time advisory compares of a page: its frontmatter and stored body, or a segmented body's content hash. */
+export interface LivePageBodyRow { }
+
+/** The body columns of live page `slug` of `opts.sourceId` (persistence/valid-time-advisory.ts), or null when it is not live. */
+export async function readLivePageBody(exec: LegacyUnscopedRead, slug: string, opts: { sourceId: string }): Promise<LivePageBodyRow | null> {
+  const [row] = await exec.executeRaw<LivePageBodyRow>(`SELECT frontmatter, compiled_truth, timeline, body_storage, content_hash FROM pages
+      WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL`, [opts.sourceId, slug]);
+  return row ?? null;
+}
+
 /** The page row columns a text projection is keyed on (page-state/projections.ts indexingContext). */
 export interface PageIndexingState { chunker_version: number | null; corpus_generation: string | null; page_kind: PageKind }
 
@@ -71,4 +101,10 @@ export async function hasSegmentStorage(exec: LegacyUnscopedRead): Promise<boole
   const [row] = await exec.executeRaw<{ present: boolean }>(
     'SELECT EXISTS (SELECT 1 FROM page_body_stagings) OR EXISTS (SELECT 1 FROM page_segment_texts) AS present');
   return row?.present === true;
+}
+
+/** The `database_only_reason` of the page `slug` names in the source, live or a tombstone, or null (also for no such page). */
+export async function readPageDatabaseOnlyReason(exec: LegacyUnscopedRead, sourceId: string, slug: string): Promise<string | null> {
+  const [row] = await exec.executeRaw<{ database_only_reason: string | null }>('SELECT database_only_reason FROM pages WHERE source_id=$1 AND slug=$2', [sourceId, slug]);
+  return row?.database_only_reason ?? null;
 }

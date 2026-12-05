@@ -1,9 +1,11 @@
-import { fenceClaimHashes, overlayWithdrawalBody } from '../facts/withdrawal-overlay.ts';
+import { fenceClaimHashes, overlayWithdrawalBody, withLegacyLedgerRows } from '../facts/withdrawal-overlay.ts';
 import { privatePagesFilterForCaller } from '../search/private-visibility.ts';
 import type { ReadQuery } from '../search/read-enrichment.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { pageHasMarkedTakeSql } from '../eligibility/sql.ts';
 import { rowToPage } from '../utils.ts';
+import type { BrainEngine } from '../engine.ts';
+import { hasCapability } from '../engine-capabilities.ts';
 import type { GlobalPurgeMarker, PageSnapshot, PageSnapshotOptions, PageWithdrawal } from './types.ts';
 import { PageSnapshotAmbiguousError, REVISION_BACKFILL_PENDING } from './types.ts';
 
@@ -33,7 +35,9 @@ export async function resolveGlobalPurges(query: ReadQuery, sourceId: string, ma
 
 /**
  * Normalize filesystem bytes with the exact ledger fingerprint rules before comparing them. `global` names the
- * snapshot's source and '*' purge marker, resolved against this text's fence rows (not the stored page's).
+ * snapshot's source and '*' purge marker, resolved against this text's fence rows (not the stored page's). On a SQL
+ * query the lines fold the explicit whitespace list (FACT_SPACE_CLASS, as every fingerprint does) and a withdrawal or
+ * purge stored under a fence claim's pre-v353 Postgres fingerprint is aliased in (withLegacyLedgerRows).
  */
 export async function overlayCanonicalBodies(query: ReadQuery, body: string, timeline: string, withdrawals: PageWithdrawal[],
   global?: { sourceId: string; marker?: GlobalPurgeMarker }): Promise<{ compiled_truth: string; timeline: string }> {
@@ -47,6 +51,44 @@ export async function overlayCanonicalBodies(query: ReadQuery, body: string, tim
       FROM unnest(string_to_array($2::text,chr(10))) WITH ORDINALITY AS lines(line,ord)) AS timeline`, [body, timeline]);
   const resolved = pending ? await resolveGlobalPurges(query, pending.sourceId, pending.marker, [normalized.body ?? '', normalized.timeline ?? '']) : [];
   const all = resolved.length ? [...withdrawals, ...resolved] : withdrawals;
+  return { compiled_truth: overlayWithdrawalBody(body, normalized.body ?? '', all),
+    timeline: overlayWithdrawalBody(timeline, normalized.timeline ?? '', all) };
+}
+
+/**
+ * `overlayCanonicalBodies` through typed engine members: the line normalization is `normalizeFenceLines` and the `*`
+ * purge lookup is `listGlobalPurgeWithdrawals`, so an engine without raw SQL (the Rust engine) overlays the same way. An
+ * engine with raw SQL also aliases the pre-v353 Postgres fingerprints in, as the SQL form does; the Rust store never held
+ * one.
+ */
+export async function overlayCanonicalBodiesTyped(engine: Pick<BrainEngine, 'normalizeFenceLines' | 'listGlobalPurgeWithdrawals'>
+  & Partial<Pick<BrainEngine, 'executeRaw' | 'capabilities'>>, body: string, timeline: string,
+  withdrawals: PageWithdrawal[], global?: { sourceId: string; marker?: GlobalPurgeMarker }): Promise<{ compiled_truth: string; timeline: string }> {
+  const sql = engine.capabilities && engine.executeRaw && hasCapability(engine as Pick<BrainEngine, 'capabilities'>, 'raw_sql')
+    ? engine.executeRaw.bind(engine) as ReadQuery : undefined;
+  return overlayWith({
+    normalize: async () => (await engine.normalizeFenceLines([body], [timeline]))[0],
+    purges: async (sourceId, marker, texts) => {
+      if (!marker || marker.count <= 0) return [];
+      const hashes = fenceClaimHashes(texts);
+      return hashes.length ? engine.listGlobalPurgeWithdrawals(sourceId, hashes, marker.world_only === true) : [];
+    },
+    ...(sql ? { legacy: (ledger: PageWithdrawal[], pending?: { sourceId: string; marker?: GlobalPurgeMarker }) => withLegacyLedgerRows(sql, [body, timeline], ledger, pending) } : {}),
+  }, body, timeline, withdrawals, global);
+}
+
+interface OverlayReads {
+}
+
+async function overlayWith(reads: OverlayReads, body: string, timeline: string, withdrawals: PageWithdrawal[],
+  global?: { sourceId: string; marker?: GlobalPurgeMarker }): Promise<{ compiled_truth: string; timeline: string }> {
+  const pending = global?.marker && global.marker.count > 0 ? global : undefined;
+  if (!withdrawals.length && !pending) return { compiled_truth: body, timeline };
+  if (!body.includes('gbrain:facts:begin') && !timeline.includes('gbrain:facts:begin')) return { compiled_truth: body, timeline };
+  const normalized = (await reads.normalize()) ?? { body: '', timeline: '' };
+  const resolved = pending ? await reads.purges(pending.sourceId, pending.marker!, [normalized.body ?? '', normalized.timeline ?? '']) : [];
+  const ledger = resolved.length ? [...withdrawals, ...resolved] : withdrawals;
+  const all = reads.legacy ? await reads.legacy(ledger, pending) : ledger;
   return { compiled_truth: overlayWithdrawalBody(body, normalized.body ?? '', all),
     timeline: overlayWithdrawalBody(timeline, normalized.timeline ?? '', all) };
 }

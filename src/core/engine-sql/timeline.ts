@@ -125,14 +125,6 @@ export async function getTimeline(exec: LegacyUnscopedRead, slug: string, opts?:
       ORDER BY te.date DESC, te.id DESC LIMIT ${limit}`)).rows;
     return rows as unknown as TimelineEntry[];
   }
-
-
-  // ── v0.42.x Life Chronicle (#2390) timeline reads ───────────────────────
-  // Shared shape: timeline_entries JOIN depth page (deleted_at IS NULL) LEFT
-  // JOIN event page; hide soft-deleted event projections (read-time, not just
-  // doctor); order by COALESCE(event effective_date, date) for intra-day
-  // sequence. Source scope: federated sourceIds[] > scalar sourceId > unscoped.
-  // ep=true: the ep LEFT JOIN carries the same scope so out-of-scope event fields null out (#2200 origin-join shape).
 function chronicleSourceCond(opts?: PageReadScope, ep = false) {
     const privacy = opts?.excludePrivate && !ep
       ? trustedSql(`AND ${privatePagesFilterForCaller('p')} AND ${privateTimelineEventFilterForCaller('te')}`)
@@ -294,6 +286,17 @@ const UPDATE_TIMELINE_DETAILS_SQL = `UPDATE timeline_entries t SET detail=r.next
  */
 export async function removeTimelineRows(exec: SqlExecutor, pageId: number, rows: readonly TimelineRowRemoval[]): Promise<Array<{ date: string; removed: boolean }>> {
   return exec.executeRaw<{ date: string; removed: boolean }>(REMOVE_TIMELINE_ROWS_SQL, [pageId, JSON.stringify(rows)]);
+}
+
+/**
+ * The id of the newest timeline row of the page (deleted or not) at `slug` in `sourceId` on `date` whose summary is
+ * `summary`, event rows included, or null (`BrainEngine.readNewestTimelineEntryId`): the row add_timeline_entry just
+ * wrote, whose write-gate receipt it records (persistence/semantic-pages.ts). Runs in the caller's transaction.
+ */
+export async function readNewestTimelineEntryId(exec: SqlExecutor, sourceId: string, slug: string, date: string, summary: string): Promise<number | null> {
+  const [row] = await exec.executeRaw<{ id: number | string }>(`SELECT t.id FROM timeline_entries t JOIN pages p ON p.id = t.page_id
+      WHERE p.source_id = $1 AND p.slug = $2 AND t.date = $3::date AND t.summary = $4 ORDER BY t.id DESC LIMIT 1`, [sourceId, slug, date, summary]);
+  return row ? Number(row.id) : null;
 }
 
 /** Replaces the detail of the page's own (non-event) rows named in `rows` with `next` when the stored detail still equals `detail` (`BrainEngine.updateTimelineDetails`). */

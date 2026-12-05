@@ -13,23 +13,19 @@ import type { ProgressOptions } from '../progress.ts';
 import { detectManifestScope, storedManifestScope, worktreeManifest, type StoredWorktreeManifest, type WorktreeManifest } from './worktree-manifest.ts';
 import { hostIdFor } from './identity.ts';
 import { repairWedgedReservation, resolveCoordinationLock } from './coordination-lock.ts';
-import type { SqlEngine, WriteRequest } from './model.ts';
+import type { RawSqlEngine, SqlEngine, WriteRequest } from './model.ts';
 import { acquireNativeLock, tryAcquireNativeLock, type NativeLockHandle } from './native-lock.ts';
 import { acquireShared, deferToLease, exclusiveAcquired, foreignWaiterAhead, joinLease, noteWaiting, yieldLease } from './worktree-lease.ts';
 import { managedFilesystemDatastorePath, refreshManagedFilesystemRoots } from './filesystem-guard.ts';
 import { assertPhysicalRoot, claimPhysicalRoot, preparePhysicalRootTransfer, readPhysicalRootReservation, restampPhysicalRoot } from './physical-root.ts';
-import { assertPhysicalRootReservation, isNewDeviceDirectoryMessage, readPhysicalRootStamp, relocatedRootTransferFix } from './physical-root-record.ts';
+import { assertPhysicalRootReservation, isNewDeviceDirectoryMessage, readPhysicalRootStamp, readWedgedPhysicalRootReservation, relocatedRootTransferFix } from './physical-root-record.ts';
 import { checkoutGitMetadata, nativeFilesystemPath } from './root-registry.ts';
-import { assertWriterAdminState } from './admin-intent.ts';
 import { readGraduationRow } from './graduation-schema.ts';
 import { checkoutGitMissingError, ownerMarkerMissingError, ownershipReservationMissingError } from './owner-marker.ts';
 import { hardenedGitSync } from '../hardened-git.ts';
-import { assertWriterAdminUnlocked } from './admin-lock.ts';
 import { inspectPhysicalRootRecovery, repairPhysicalRoot, type PhysicalRootRecovery } from './physical-root-recovery.ts';
 import type { ContentReceiptRebind } from '../shared-skills/receipt-root.ts';
-import type { RawSqlEngine } from './model.ts';
-import { readWedgedPhysicalRootReservation } from './physical-root-record.ts';
-import { getWorktreeBindingRaw, type GitDurabilitySetting, type WorktreeBinding } from '../engine-sql/write-misc.ts';
+import type { GitDurabilitySetting, WorktreeBinding } from '../engine-sql/write-misc.ts';
 import { claimWorktreeBinding } from '../engine-sql/worktree-claim.ts';
 import { writerAdminTransaction } from '../engine-sql/writer-admin.ts';
 
@@ -86,13 +82,9 @@ export async function graduationVerifyInheritsPersistence(engine: BrainEngine): 
 export async function persistenceEnabledForHealth(engine: BrainEngine): Promise<boolean> {
   return await managedPersistenceEnabled(engine) || await graduationVerifyInheritsPersistence(engine);
 }
-/**
- * The source's binding as this host sees it (`BrainEngine.getWorktreeBinding`); null when the source has none. An engine
- * that carries the typed member answers it (a Rust brain does); an `executeRaw`-only handle runs the same statement.
- */
-export async function getWorktreeBinding(engine: SqlEngine | (SqlEngine & Pick<BrainEngine, 'getWorktreeBinding'>), sourceId: string, hostId: string | null = hostIdFor(engine)): Promise<WorktreeBinding | null> {
-  if ('getWorktreeBinding' in engine && typeof engine.getWorktreeBinding === 'function') return engine.getWorktreeBinding(sourceId, hostId);
-  return getWorktreeBindingRaw(engine, sourceId, hostId);
+/** The source's binding as this host sees it (`BrainEngine.getWorktreeBinding`); null when the source has none. */
+export async function getWorktreeBinding(engine: SqlEngine, sourceId: string, hostId: string | null = hostIdFor(engine)): Promise<WorktreeBinding | null> {
+  return (engine as unknown as Pick<BrainEngine, 'getWorktreeBinding'>).getWorktreeBinding(sourceId, hostId);
 }
 /** `automatic` is only the ordinary first-write claim; the writer admin lock never blocks it. */
 export async function claimWorktree(engine: BrainEngine, sourceId: string, path: string, hostId = hostIdFor(engine), expectedAdminState?: string,
@@ -284,6 +276,13 @@ export async function probeWorktreeWriter(binding: WorktreeBinding, engine?: Bra
   await lock.release();
   return true;
 }
+/**
+ * The live owner binding of a bound request, checked under the worktree row's share lock. `journal` is the
+ * transaction's publication journal store, opened by the caller before it starts sending: a caller that pipelines this
+ * with its source locks (group-publish.ts) relies on the worktree lock going out synchronously, first, so worktrees
+ * stay locked before sources (scripts/persistence/lock-order.ts `worktrees_before_sources`). Opening the store here
+ * would yield before the lock and let the caller's source locks go out ahead of it.
+ */
 export async function guardOwnership(tx: SqlEngine, row: WriteRequest, hostId: string): Promise<WorktreeBinding | null> {
   if (!row.worktree_id) return null;
   // The worktree lock and the binding read are sent together; the server takes the lock first.

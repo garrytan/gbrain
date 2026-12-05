@@ -22,6 +22,7 @@ import type { managedSyncResumeArgs } from '../sync-reconcile.ts';
 import type { IdentityDowngrade } from '../sync-identity-downgrades.ts';
 import type { HeldManagedAtom } from '../persistence/atom-maintenance.ts';
 import type { CredentialResealHold } from '../page-state/credential-reseal.ts';
+export type { CandidateRecord, DerivedOriginPark };
 
 /**
  * The members of this file. Each replaced a statement doctor ran through its deadline-bound executeRaw, so

@@ -11,6 +11,23 @@
 import type { BrainEngine } from '../engine.ts';
 
 type Direct = Pick<BrainEngine, 'executeRawDirect'>;
+type Raw = Pick<BrainEngine, 'executeRaw'>;
+
+/**
+ * Replaces a checkpoint parent's JSON records and stamps it now, or with `null` deletes the parent (its paths go with it
+ * by the foreign key). Unlike the statements above it runs on `executeRaw`, so it joins the caller's transaction: the
+ * preview-approval clear runs inside the legacy-job cancel's transaction (minions/legacy-cancel.ts).
+ */
+export async function writeOpCheckpointRecord(exec: Pick<BrainEngine, 'executeRaw'>, op: string, fingerprint: string,
+  completedKeys: readonly unknown[] | null): Promise<void> {
+  if (completedKeys === null) {
+    await exec.executeRaw('DELETE FROM op_checkpoints WHERE op=$1 AND fingerprint=$2', [op, fingerprint]);
+    return;
+  }
+  await exec.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES($1,$2,$3::text::jsonb)
+    ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys,updated_at=now()`,
+  [op, fingerprint, JSON.stringify(completedKeys)]);
+}
 
 /** Deletes the parent; the foreign key's `ON DELETE CASCADE` deletes its paths. A missing row is a no-op. */
 export async function deleteOpCheckpoint(direct: Direct, op: string, fingerprint: string): Promise<void> {
@@ -20,7 +37,18 @@ export async function deleteOpCheckpoint(direct: Direct, op: string, fingerprint
   );
 }
 
-type Raw = Pick<BrainEngine, 'executeRaw'>;
+/**
+ * The first element of each named parent's completed keys (`completed_keys->0`, NULL for an empty array), one row per
+ * parent found, in no stated order. The sync import provenance read (persistence/sync-holds.ts
+ * readSyncImportProvenances) keeps one record per page this way. Runs on the engine's own `executeRaw`, so a caller
+ * inside `transaction()` reads its own writes; the text is the statement sync-holds.ts ran, byte for byte.
+ */
+export async function readOpCheckpointRecords(raw: Raw, op: string, fingerprints: readonly string[]): Promise<unknown[]> {
+  if (!fingerprints.length) return [];
+  const rows = await raw.executeRaw<{ record: unknown }>('SELECT completed_keys->0 AS record FROM op_checkpoints WHERE op=$1 AND fingerprint = ANY($2::text[])',
+    [op, [...fingerprints]]);
+  return rows.map(row => row.record);
+}
 
 /**
  * The applied-capture records (`ingest_applied_captures`) older than `ttlDays` days deleted; how many. The dream

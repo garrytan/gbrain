@@ -16,6 +16,9 @@
 import type { BrainEngine } from '../engine.ts';
 
 export const MANAGED_SYNC_PASS_OP = 'managed-sync-pass';
+import { MANAGED_SYNC_PASS_OP } from '../engine-sql/sync-hold-store.ts';
+
+export { MANAGED_SYNC_PASS_OP } from '../engine-sql/sync-hold-store.ts';
 export const SYNC_ORIGIN_DELETED_OP = 'sync-origin-deleted';
 export const SYNC_DELETES_WITHHELD_OP = 'sync-deletes-withheld';
 export const SYNC_PASS_COST_OP = 'sync-pass-cost';

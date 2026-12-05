@@ -69,7 +69,6 @@ test/belief-ledger-page-at-time.test.ts
 test/belief-ledger-privacy.test.ts
 test/belief-ledger-purge-review.test.ts
 test/belief-ledger-purge.test.ts
-test/belief-ledger-restore.test.ts
 test/belief-ledger-touched.test.ts
 test/belief-ledger-trust.test.ts
 test/belief-ledger-w5-time-model.test.ts
@@ -84,7 +83,6 @@ test/cjk-or-offset-paging-4037.test.ts
 test/claim-fifo-foreground-waiting.test.ts
 test/claim-lease-holder-only-6712.test.ts
 test/claude-cli-output-cap.test.ts
-test/cli-page-writes.test.ts
 test/code-edges-parity.test.ts
 test/colon-slug-windows-5032.test.ts
 test/company-brain-policy.test.ts
@@ -129,6 +127,7 @@ test/direct-pool-profile.test.ts
 test/doctor-access-pages-read-by-nobody.test.ts
 test/doctor-access-reach.test.ts
 test/doctor-attest-read-shared-scope.test.ts
+test/doctor-catalog-probes.test.ts
 test/doctor-database-encoding.test.ts
 test/doctor-frontmatter-holds.test.ts
 test/doctor-guard-ledger-checks.test.ts
@@ -156,6 +155,7 @@ test/enforced-member-writes.serial.test.ts
 test/enforced-member.serial.test.ts
 test/engine-parity/alias-fanout-reads.test.ts
 test/engine-parity/backlinks-hidden-target.test.ts
+test/engine-parity/checkpoint-validation.test.ts
 test/engine-parity/chunk-page-segmented.test.ts
 test/engine-parity/chunk-safe-fence.test.ts
 test/engine-parity/chunk-vector-overflow.test.ts
@@ -163,9 +163,11 @@ test/engine-parity/chunks.test.ts
 test/engine-parity/cli-reads-export.test.ts
 test/engine-parity/code-eval-salience.test.ts
 test/engine-parity/config-ingest.test.ts
+test/engine-parity/connect-gate.test.ts
 test/engine-parity/cycle-locks.test.ts
 test/engine-parity/decide-proposals.test.ts
 test/engine-parity/decide-store.test.ts
+test/engine-parity/doctor-terminal.test.ts
 test/engine-parity/duplicate-import.test.ts
 test/engine-parity/extraction.test.ts
 test/engine-parity/facts.test.ts
@@ -181,6 +183,7 @@ test/engine-parity/large-page.test.ts
 test/engine-parity/ledger-reads.test.ts
 test/engine-parity/lifecycle.test.ts
 test/engine-parity/links.test.ts
+test/engine-parity/migrate-engine-source.test.ts
 test/engine-parity/needs-rederive-pages.test.ts
 test/engine-parity/open-loops.test.ts
 test/engine-parity/owner-only-marks.test.ts
@@ -195,6 +198,7 @@ test/engine-parity/raw-sql.test.ts
 test/engine-parity/reads-privacy.test.ts
 test/engine-parity/repair-frontmatter-holds.test.ts
 test/engine-parity/repair-slug-spelling.test.ts
+test/engine-parity/schema-detect.test.ts
 test/engine-parity/search-deep-query.test.ts
 test/engine-parity/search-privacy-retention.test.ts
 test/engine-parity/search-privacy.test.ts
@@ -213,6 +217,7 @@ test/engine-parity/timeline-reads.test.ts
 test/engine-parity/timeline.test.ts
 test/engine-parity/title-fuzzy-like-bound.test.ts
 test/engine-parity/title-fuzzy-unicode.test.ts
+test/engine-parity/transaction-settings.test.ts
 test/engine-parity/traversal-cache.test.ts
 test/engine-parity/trust-floor-refusal.test.ts
 test/engine-parity/trust-tier-reads.test.ts
@@ -385,6 +390,7 @@ test/large-pages/projection-claim-ownership.test.ts
 test/large-pages/projection-demotion-race.test.ts
 test/large-pages/projection-lock-hold.test.ts
 test/large-pages/projection-parity.test.ts
+test/large-pages/projection-queue-byte-order-index.test.ts
 test/large-pages/publication-seal-bounded.test.ts
 test/large-pages/purge-fact-inflight-staging.test.ts
 test/large-pages/purge-fact-segmented-preimage.test.ts
@@ -726,6 +732,8 @@ test/policy-enforcement.test.ts
 test/policy-hook-serve.test.ts
 test/policy-hooks-b2.test.ts
 test/privacy-label-ignored.test.ts
+test/projection-readiness-postgres.test.ts
+test/projection-readiness-repeatable-read-postgres.test.ts
 test/projection-rebuild-progress-9192.test.ts
 test/provenance-drift-7891.test.ts
 test/provenance-stamps-7873.test.ts
@@ -1015,3 +1023,6 @@ test/write-through-leak-guard-alias-7203.test.ts
 test/writer-admin-state-embed-lease.test.ts
 test/writer-status-movement-not-read-gbra130.test.ts
 test/writer-status-owner-backends.test.ts
+
+test/belief-ledger-restore.test.ts
+test/cli-page-writes.test.ts

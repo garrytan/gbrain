@@ -53,20 +53,20 @@ export interface WriteGateHoldRowInput {
   payload: Record<string, unknown>;
   write_origin: Record<string, unknown> | null;
   request_id: string | null;
-  /** The page's permanent id when the producer read it before gating; else the page at (source, slug) is looked up in the INSERT. */
+  /** The permanent id of the page the producer already read (null: the page at the slug is looked up inside the INSERT, else the hold stays unbound). */
   page_id?: number | null;
 }
 
 /** A hold row. */
 export interface WriteGateHoldRow {
   id: number;
-  kind: 'fact' | 'take';
-  source_id: string;
-  slug: string;
   /** The page's permanent id; null for a hold no page was tied to (it matches by slug, or by `page_candidates`). */
   page_id: number | null;
   /** Pages an upgrade could not choose between; null for every hold a writer recorded. */
   page_candidates: number[] | null;
+  kind: 'fact' | 'take';
+  source_id: string;
+  slug: string;
   tier: string;
   detector_version: number;
   detector_error: boolean;
@@ -128,6 +128,14 @@ export async function upsertPageWriteGateReceipt(exec: SqlExecutor, sourceId: st
   return rows[0] ? Number(rows[0].id) : null;
 }
 
+/** The one statement `deleteStalePageWriteGateReceipts` sends (write_gate_receipts only): the shadow write sampler judges the member by it (shadow/write-capture.ts). */
+export const DELETE_STALE_PAGE_WRITE_GATE_RECEIPTS_SQL = `DELETE FROM write_gate_receipts r USING pages p
+    WHERE r.target_table = 'pages' AND r.target_id = p.id::text AND p.source_id = $1 AND p.slug = $2 AND r.content_hash IS DISTINCT FROM $3`;
+
+export async function deleteStalePageWriteGateReceipts(exec: SqlExecutor, sourceId: string, slug: string, contentHash: string | null): Promise<void> {
+  await exec.executeRaw(DELETE_STALE_PAGE_WRITE_GATE_RECEIPTS_SQL, [sourceId, slug, contentHash]);
+}
+
 export async function listWriteGateReceiptsFor(exec: LegacyUnscopedRead, targetTable: string, targetId: string, limit: number): Promise<WriteGateReceiptRow[]> {
   const rows = await exec.executeRaw<Record<string, unknown>>(
     `SELECT id::text AS id, verdict, reason_families, detector_version, tier, created_at, last_seen_at
@@ -138,10 +146,7 @@ export async function listWriteGateReceiptsFor(exec: LegacyUnscopedRead, targetT
     detector_version: Number(r.detector_version), tier: String(r.tier), created_at: asDate(r.created_at), last_seen_at: asDate(r.last_seen_at),
   }));
 }
-
-// The three statements of write-gate-store.ts `recordWriteGateHold`, as the same text master's #10200 sends (each is one literal: $1..$12 are the hold's own
-// values, the last column is the page id or NULL; a reopened hold takes the slug with the payload; the two dedupe keys are disjoint, write-gate-schema.ts).
-const HOLD_BOUND_BY_ID = `INSERT INTO write_gate_holds (kind, source_id, slug, fingerprint, detector_version, tier, reason_families, reasons, detector_error, payload, write_origin, request_id, page_id) SELECT $1::text, $2::text, $3::text, $4::text, $5::integer, $6::text, $7::text[], $8::text[], $9::boolean, $10::text::jsonb, $11::text::jsonb, $12::text, p.id FROM pages p WHERE p.id = $13::bigint AND p.source_id = $2 ON CONFLICT (source_id, page_id, fingerprint, detector_version) WHERE page_id IS NOT NULL DO UPDATE
+const HOLD_UNBOUND = `INSERT INTO write_gate_holds (kind, source_id, slug, fingerprint, detector_version, tier, reason_families, reasons, detector_error, payload, write_origin, request_id, page_id) VALUES ($1::text, $2::text, $3::text, $4::text, $5::integer, $6::text, $7::text[], $8::text[], $9::boolean, $10::text::jsonb, $11::text::jsonb, $12::text, NULL) ON CONFLICT (source_id, slug, fingerprint, detector_version) WHERE page_id IS NULL AND page_candidates IS NULL DO UPDATE
        SET status = 'held', decided_at = NULL, decided_by = NULL, last_seen_at = now(), seen_count = write_gate_holds.seen_count + 1,
            slug = EXCLUDED.slug, tier = EXCLUDED.tier, reason_families = EXCLUDED.reason_families, reasons = EXCLUDED.reasons, payload = EXCLUDED.payload,
            write_origin = EXCLUDED.write_origin, request_id = COALESCE(EXCLUDED.request_id, write_gate_holds.request_id)
@@ -151,13 +156,29 @@ const HOLD_BOUND_BY_SLUG = `INSERT INTO write_gate_holds (kind, source_id, slug,
            slug = EXCLUDED.slug, tier = EXCLUDED.tier, reason_families = EXCLUDED.reason_families, reasons = EXCLUDED.reasons, payload = EXCLUDED.payload,
            write_origin = EXCLUDED.write_origin, request_id = COALESCE(EXCLUDED.request_id, write_gate_holds.request_id)
      RETURNING id::text AS id`;
-const HOLD_UNBOUND = `INSERT INTO write_gate_holds (kind, source_id, slug, fingerprint, detector_version, tier, reason_families, reasons, detector_error, payload, write_origin, request_id, page_id) VALUES ($1::text, $2::text, $3::text, $4::text, $5::integer, $6::text, $7::text[], $8::text[], $9::boolean, $10::text::jsonb, $11::text::jsonb, $12::text, NULL) ON CONFLICT (source_id, slug, fingerprint, detector_version) WHERE page_id IS NULL AND page_candidates IS NULL DO UPDATE
+
+// The three statements of write-gate-store.ts `recordWriteGateHold`, as the same text master's #10200 sends (each is one literal: $1..$12 are the hold's own
+// values, the last column is the page id or NULL; a reopened hold takes the slug with the payload; the two dedupe keys are disjoint, write-gate-schema.ts).
+const HOLD_BOUND_BY_ID = `INSERT INTO write_gate_holds (kind, source_id, slug, fingerprint, detector_version, tier, reason_families, reasons, detector_error, payload, write_origin, request_id, page_id) SELECT $1::text, $2::text, $3::text, $4::text, $5::integer, $6::text, $7::text[], $8::text[], $9::boolean, $10::text::jsonb, $11::text::jsonb, $12::text, p.id FROM pages p WHERE p.id = $13::bigint AND p.source_id = $2 ON CONFLICT (source_id, page_id, fingerprint, detector_version) WHERE page_id IS NOT NULL DO UPDATE
        SET status = 'held', decided_at = NULL, decided_by = NULL, last_seen_at = now(), seen_count = write_gate_holds.seen_count + 1,
            slug = EXCLUDED.slug, tier = EXCLUDED.tier, reason_families = EXCLUDED.reason_families, reasons = EXCLUDED.reasons, payload = EXCLUDED.payload,
            write_origin = EXCLUDED.write_origin, request_id = COALESCE(EXCLUDED.request_id, write_gate_holds.request_id)
      RETURNING id::text AS id`;
 
-/** The statements of write-gate-store.ts `recordWriteGateHold`, in the same order: bound by the given page id, bound by the page at (source, slug), else unbound. */
+export async function deleteStaleWriteGateReceipts(exec: SqlExecutor, olderThanDays: number): Promise<number> {
+  const rows = await exec.executeRaw<{ id: string }>(
+    `DELETE FROM write_gate_receipts r
+      WHERE r.last_seen_at < now() - make_interval(days => $1)
+        AND NOT (r.target_table = 'write_gate_holds' AND EXISTS (SELECT 1 FROM write_gate_holds h WHERE h.id::text = r.target_id AND h.status = 'held'))
+      RETURNING r.id::text AS id`, [olderThanDays]);
+  return rows.length;
+}
+
+/**
+ * Records a held write for its page: bound to the page id the producer passed, else to the page at (source, slug) found inside the
+ * INSERT, else left unbound until a page is created at the slug (engine-sql/hold-binding.ts). The same content arriving again for the
+ * same page (bound) or slug (unbound) re-opens the hold.
+ */
 export async function upsertWriteGateHold(exec: SqlExecutor, input: WriteGateHoldRowInput): Promise<number> {
   const values = [input.kind, input.source_id, input.slug, input.fingerprint, input.detector_version, input.tier, [...input.reason_families], [...input.reasons],
     input.detector_error, JSON.stringify(input.payload), input.write_origin ? JSON.stringify(input.write_origin) : null, input.request_id];
@@ -200,5 +221,12 @@ export async function listWriteGateHoldRows(exec: LegacyUnscopedRead, opts: Writ
 export async function getWriteGateHoldRow(exec: LegacyUnscopedRead, id: number): Promise<WriteGateHoldRow | null> {
   const { rows } = await exec.run<Record<string, unknown>>(sqlFragment`${HOLD_SELECT} WHERE id = ${id}`);
   return rows[0] ? toHoldRow(rows[0]) : null;
+}
+
+export async function decideWriteGateHold(exec: SqlExecutor, id: number, status: 'released' | 'dropped', decidedBy: string): Promise<boolean> {
+  const rows = await exec.executeRaw<{ id: string }>(
+    `UPDATE write_gate_holds SET status = $2, decided_at = now(), decided_by = $3 WHERE id = $1 AND status = 'held' RETURNING id::text AS id`,
+    [id, status, decidedBy]);
+  return rows.length > 0;
 }
 

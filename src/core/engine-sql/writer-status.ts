@@ -33,3 +33,33 @@ export interface BlockingEffectRow {
   effect_id: string; kind: string; state: string; recovering: boolean; source_id: string; slug: string; request_id: string;
   attempts: number | string; next_attempt_at: Time | null;
 }
+
+/** The source bindings (one source, or all) with `hostId`'s root, and the stopped retire requests (newest first, at most 20). */
+export async function readWriterStatusRows(engine: RawSql, hostId: string | null, sourceId: string | null): Promise<WriterStatusRows> {
+  const bindings = await engine.executeRaw<WriterStatusBindingRow>(`SELECT b.source_id,b.source_incarnation,b.worktree_id,b.relative_path,b.topology_generation::text AS topology_generation,
+      w.owner_host_id,w.owner_epoch::text AS owner_epoch,w.state,w.manifest->>'digest' AS manifest_digest,w.manifest->>'prepared_at' AS prepared_at,h.local_path,h.git_durability,
+      CASE h.git_durability WHEN 'enabled' THEN 'on' WHEN 'disabled' THEN 'off' ELSE 'unknown' END AS git_durability_state FROM persistence_source_bindings b
+      JOIN persistence_worktrees w ON w.id=b.worktree_id
+      LEFT JOIN persistence_host_bindings h ON h.worktree_id=b.worktree_id AND h.host_id=$1::uuid
+      WHERE ($2::text IS NULL OR b.source_id=$2) ORDER BY b.source_id COLLATE "C"`, [hostId, sourceId]);
+  const topology_requests = await engine.executeRaw<WriterStatusTopologyRow>(`SELECT request_id::text AS request_id,operation,source_id,source_incarnation::text AS source_incarnation,state,outcome->>'error' AS error,created_at::text AS created_at
+      FROM persistence_topology_changes WHERE ($1::text IS NULL OR source_id=$1) AND operation IN ('remove','purge') AND recovery IS NULL
+      AND (state='recovering' OR state='failed' AND outcome->>'error'='source_retire_superseded') ORDER BY created_at DESC LIMIT 20`, [sourceId]);
+  return { bindings, topology_requests };
+}
+
+/** The active sources (one, or all), by id in byte order. */
+export async function listOnboardingSources(engine: RawSql, sourceId: string | null): Promise<OnboardingSourceRow[]> {
+  return engine.executeRaw<OnboardingSourceRow>(
+    `SELECT id,local_path,incarnation,config->>'kind' AS kind FROM sources WHERE NOT archived AND ($1::text IS NULL OR id=$1) ORDER BY id COLLATE "C"`, [sourceId]);
+}
+
+/** Effects in state queued or running (unless `recoveringOnly`), or holding a recovery record, by id; at most `limit`. */
+export async function listBlockingEffectRows(engine: RawSql, sourceId: string | null, limit: number, recoveringOnly: boolean): Promise<BlockingEffectRow[]> {
+  return engine.executeRaw<BlockingEffectRow>(`SELECT e.id::text AS effect_id,e.kind,e.state,(e.recovery IS NOT NULL) AS recovering,
+    COALESCE(e.source_id,r.source_id) AS source_id,r.slug,r.request_id::text AS request_id,e.attempts,e.next_attempt_at
+    FROM persistence_effects e JOIN persistence_requests r ON r.id=e.request_id
+    WHERE (e.recovery IS NOT NULL OR (NOT $3::boolean AND e.state IN ('queued','running')))
+      AND ($1::text IS NULL OR COALESCE(e.source_id,r.source_id)=$1)
+    ORDER BY e.id LIMIT $2`, [sourceId, limit, recoveringOnly]);
+}

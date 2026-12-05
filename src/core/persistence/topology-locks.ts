@@ -111,7 +111,7 @@ export function claimedWorktreeRoot(path: string): string | null {
  * local binding encloses it (otherwise it reuses that worktree's root), so only then does this predict the refusal.
  */
 export async function inspectClaimedPhysicalRoot(engine: BrainEngine, sourceId: string, root: string, operation: 'add' | 'claim', hostId: string | null, requestedPath?: string): Promise<void> {
-  const local = hostId ? await engine.executeRaw<{ local_path: string | null }>('SELECT local_path FROM persistence_host_bindings WHERE host_id=$1::uuid', [hostId]) : [];
+  const local = hostId ? await (await engine.topologyStore()).hostBindingPaths(hostId) : [];
   if (local.some(row => row.local_path && containsPath(row.local_path, root))) return;
   const foreign = await foreignPhysicalRootRefusalFor(engine, root, { sourceId, operation, requestedPath });
   if (foreign) throw foreign;

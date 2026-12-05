@@ -2,7 +2,8 @@ import type { BrainEngine } from './engine.ts';
 import { opError } from './ops/contract.ts';
 import { readFix } from './ops/op-fix.ts';
 import { scrubCapturedSource } from './persistence/capture-scrub.ts';
-import { rehomeNeedsRederiveSql } from './facts/purge-schema.ts';
+export const UNVERIFIED_ARCHIVE_SQL = `archived = true AND (archived_at IS NULL OR archived_at <= '1970-01-02'::timestamptz
+  OR archive_expires_at IS NULL OR archive_expires_at <= '1970-01-02'::timestamptz)`;
 
 /**
  * An archived source is purge-eligible only when both archive timestamps are real
@@ -11,8 +12,6 @@ import { rehomeNeedsRederiveSql } from './facts/purge-schema.ts';
  */
 export const EXPIRED_ARCHIVE_SQL = `archived = true AND archived_at > '1970-01-02'::timestamptz
   AND archive_expires_at > '1970-01-02'::timestamptz AND archive_expires_at <= now()`;
-export const UNVERIFIED_ARCHIVE_SQL = `archived = true AND (archived_at IS NULL OR archived_at <= '1970-01-02'::timestamptz
-  OR archive_expires_at IS NULL OR archive_expires_at <= '1970-01-02'::timestamptz)`;
 export const unverifiedArchiveReason = (id: string) =>
   `archive timestamps are missing or invalid, so the 72h recovery window cannot be verified; run gbrain sources restore ${id}, then gbrain sources archive ${id} to restart it`;
 
@@ -31,49 +30,19 @@ const PAGES_CASCADE_SQL = `EXISTS (
      AND (t.tgenabled = 'A' OR (t.tgenabled = 'O' AND current_setting('session_replication_role') <> 'replica')))`;
 
 /**
- * Delete a `sources` row together with that incarnation's persistence source
- * binding (#5732). `persistence_source_bindings` has no FK to `sources`, so a
- * delete that leaves the binding would make a same-id replacement read as
- * claimed. A binding of another incarnation is never touched here; `gbrain
- * repair orphan-bindings` removes those. The source's managed-sync cursors
- * (`op_checkpoints`, also no FK) go too (#8741): nothing can resume them, and doctor `managed_sync_backlog` would warn with a resume command
- * that fails `unknown_source`. The same statement runs
- * removedSourceScrubCtes, and a second statement repeats it once the row is
- * gone, unless a source with this id exists again by then: a replacement
- * created between the two statements keeps its rows. A source that still has
- * pages is deleted only when the pages cascade (#7072), in the same statement;
- * otherwise nothing is deleted and `source_pages_remain` is thrown. #10924: the statement first moves a
- * `needs_rederive` mark filed under this source for a row another source owns to that source
- * (rehomeNeedsRederiveSql), so the delete's cascade never removes another source's mark. Returns whether a row
- * was deleted.
+ * Delete a `sources` row with what is keyed by it (`engine.deleteSourceRecord`, contract in engine-sql/sources.ts:
+ * the incarnation's persistence binding, managed-sync cursors and the removedSourceScrubCtes rows). A source whose
+ * pages would not cascade (#7072) is not deleted and `source_pages_remain` is thrown. Returns whether a row was deleted.
  */
 export async function deleteSourceRow(
-  engine: Pick<BrainEngine, 'executeRaw'>,
+  engine: Pick<BrainEngine, 'deleteSourceRecord' | 'executeRaw'>,
   id: string,
   opts: { expiredArchiveOnly?: boolean } = {},
 ): Promise<boolean> {
-  const expired = opts.expiredArchiveOnly
-    ? `AND ${EXPIRED_ARCHIVE_SQL}`
-    : '';
-  const rows = await engine.executeRaw<{ id: string | null; stranded: number }>(
-    `WITH rehomed AS (${rehomeNeedsRederiveSql('$1')}),
-       stranded AS (SELECT count(*)::int AS n FROM pages WHERE source_id = $1 AND NOT ${PAGES_CASCADE_SQL}),
-       gone AS (DELETE FROM sources WHERE id = $1 ${expired} AND (SELECT n FROM stranded) = 0 RETURNING id, incarnation),
-       unbound AS (DELETE FROM persistence_source_bindings b USING gone
-                    WHERE b.source_id = gone.id AND b.source_incarnation = gone.incarnation),
-       cursors AS (DELETE FROM op_checkpoints c USING gone
-                    WHERE c.op = 'managed-sync' AND c.completed_keys->0->>'sourceId' = gone.id),
-       ${removedSourceScrubCtes('EXISTS (SELECT 1 FROM gone)')}
-     SELECT id, 0 AS stranded FROM gone
-     UNION ALL SELECT NULL, n FROM stranded WHERE n > 0 AND EXISTS (SELECT 1 FROM sources WHERE id = $1 ${expired})`,
-    [id],
-  );
-  const stranded = rows.find(row => row.id === null);
-  if (stranded) throw sourcePagesRemain(id, Number(stranded.stranded));
-  if (!rows.length) return false;
-  await scrubCapturedSource(engine, id); // the cascade's capture images hold the pages' bodies (shadow write capture)
-  await engine.executeRaw(`WITH ${removedSourceScrubCtes('NOT EXISTS (SELECT 1 FROM sources WHERE id = $1)')} SELECT 1`, [id]);
-  return true;
+  const { deleted, stranded } = await engine.deleteSourceRecord(id, opts);
+  if (stranded > 0) throw sourcePagesRemain(id, stranded);
+  if (deleted) await scrubCapturedSource(engine, id); // the cascade's capture images hold the pages' bodies (shadow write capture)
+  return deleted;
 }
 
 /**

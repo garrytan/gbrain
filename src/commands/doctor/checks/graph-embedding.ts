@@ -4,15 +4,16 @@
  * under its original name (tests and external callers import them from
  * doctor.ts) and buildChecks / doctorReportRemote consume them.
  */
-import { sqlEngineKind } from '../../../core/sql-engine-kind.ts';
 import { loadConfigFileOnly } from '../../../core/config.ts';
 import { DEFAULT_MAX_COST_USD, findUnpricedBrainstormChatModel } from '../../../core/brainstorm/cost-gate.ts';
 import { pricingSetCommand } from '../../../core/budget/no-pricing.ts';
 import type { BrainEngine } from '../../../core/engine.ts';
 import type { Check } from '../../doctor.ts';
 import { checkError } from '../check-fix.ts';
-import { CONNECTOR_KINDS_SQL, isConnectorSourceKind } from '../../../core/persistence/connector-identity.ts';
+import { answersFromCatalog, catalogSkipCheck } from '../../../core/rust-engine/store-members/catalog.ts';
+import { isConnectorSourceKind, CONNECTOR_KINDS_SQL } from '../../../core/persistence/connector-identity.ts';
 import { isCrossSourceLinksEnabled } from '../../../core/link-extraction.ts';
+import { sqlEngineKind } from '../../../core/sql-engine-kind.ts';
 
 /**
  * v0.40.4 graph_signals_coverage doctor check.
@@ -152,6 +153,8 @@ export async function checkGraphSignalsCoverage(engine: BrainEngine, opts: { sou
  * signal.
  */
 export async function checkBrainstormHealth(engine: BrainEngine, opts: { sourceIds?: string[] } = {}): Promise<Check> {
+  // Rust: the column probe needs the relation catalog (rust/catalog/relations.json), which does not exist yet.
+  if (answersFromCatalog(engine)) return catalogSkipCheck('brainstorm_health', 'no_relation_catalog');
   // (1) Column probe — fast, single-query.
   try {
     const probeRows = await engine.executeRaw<{ exists: boolean }>(
@@ -216,21 +219,15 @@ export async function checkBrainstormHealth(engine: BrainEngine, opts: { sourceI
   // (4) Calibration cold-start — empty active_bias_tags. Profiles are per
   // source; a remote caller's grant reads only its own sources' profiles.
   try {
-    const calibRows = await engine.executeRaw<{ active_bias_tags: string[] | null }>(
-      `SELECT active_bias_tags
-         FROM calibration_profiles${opts.sourceIds ? '\n         WHERE source_id = ANY($1::text[])' : ''}
-         ORDER BY generated_at DESC
-         LIMIT 1`,
-      opts.sourceIds ? [opts.sourceIds] : []
-    );
-    if (calibRows.length === 0) {
+    const calibRow = await engine.getLatestCalibrationProfile({ ...(opts.sourceIds ? { sourceIds: opts.sourceIds } : {}) });
+    if (!calibRow) {
       return {
         name: 'brainstorm_health',
         status: 'ok',
         message: `Migration v79 applied; tracking enabled. Calibration profile not yet generated — brainstorm/lsd will run unbiased until enough takes are resolved.`,
       };
     }
-    const tags = calibRows[0].active_bias_tags;
+    const tags: string[] | null = calibRow.active_bias_tags;
     if (!Array.isArray(tags) || tags.length === 0) {
       return {
         name: 'brainstorm_health',

@@ -926,3 +926,6 @@ function toPgVectorLiteral(v: Float32Array | number[]): string {
   if (v instanceof Float32Array) return '[' + Array.from(v).join(',') + ']';
   return '[' + v.join(',') + ']';
 }
+
+/** A fact's before-state: `FACT_PREIMAGE_SQL` as read back (the times are `timestamptz` JSON text). */
+export type FactPreimage = { };

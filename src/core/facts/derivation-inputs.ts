@@ -36,9 +36,7 @@ export async function recordDerivationInputs(tx: BrainEngine, row: DerivationRef
   const derived = refKey(row);
   if (inputs.length > DERIVATION_EDGE_LIMIT) throw new RangeError(`A derivation records at most ${DERIVATION_EDGE_LIMIT} inputs.`);
   const edges = inputs.map(refKey);
-  await tx.executeRaw(`INSERT INTO derivation_inputs(derived_table,derived_id,input_table,input_id,source_id)
-    SELECT $1,$2,e.input_table,e.input_id,$3 FROM jsonb_to_recordset($4::text::jsonb) AS e(input_table text,input_id text)
-    ON CONFLICT DO NOTHING`, [derived.table, derived.id, row.sourceId ?? null, JSON.stringify(edges.map(e => ({ input_table: e.table, input_id: e.id })))]);
+  await tx.recordDerivationEdges(derived, row.sourceId ?? null, edges);
 }
 
 export interface DerivedRow { table: string; id: string; depth: number }
@@ -83,7 +81,9 @@ export const KEEP_HIDDEN_AT = `CASE WHEN needs_rederive.derived_table='pages' AN
 
 /**
  * The mark's whole statement (the engine-sql member markNeedsRederive sends it as it is): constant text plus KEEP_HIDDEN_AT, no
- * value in the text. $1 table, $2 ids, $3 source, $4 request, $5 reason, $6 the pages this transaction just hid (used twice).
+ * value in the text. $1 table, $2 ids, $3 source, $4 request, $5 reason, $6 the pages this transaction just hid (used twice), $7 the
+ * ids as row ids (null for an id that is not a canonical non-negative signed 64-bit one). A row that exists is filed under its own
+ * source (#10924: a page's and a fact's own, a take's and a timeline row's their page's); `$3` only files a row that is gone.
  */
 export const MARK_NEEDS_REDERIVE_SQL = `INSERT INTO needs_rederive(derived_table,derived_id,source_id,request_id,reason,marked_at)
       SELECT $1,d.id,$3,$4::uuid,$5,COALESCE((SELECT p.deleted_at FROM pages p WHERE d.id=ANY($6::text[]) AND p.id::text=d.id),now()) FROM unnest($2::text[]) AS d(id)

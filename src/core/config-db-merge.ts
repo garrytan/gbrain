@@ -181,11 +181,16 @@ export function _resetDbPlaneMergeMemoForTests(now?: () => number): void {
 }
 
 /**
- * Fetch every DB-plane value this module merges, in ONE round trip when the
- * engine exposes `executeRaw` (`key = ANY($1) OR key LIKE 'cycle.%'`), else
- * via the legacy per-key `getConfig` walk. Empty-string values are treated
- * as unset (dbStr semantics). Quiet-failure: a missing config table
- * (pre-v36 brain mid-migration) yields an empty map and file/env wins.
+ * Fetch every DB-plane value this module merges. With the engine's typed
+ * reads (`getConfigValues` + `listConfigKeys`, which every BrainEngine has,
+ * Rust included) that is the scalar keys and the two prefix listings at
+ * once, then one keyed read of the prefixed keys when any exist: the same
+ * rows the old `key = ANY($1) OR key LIKE 'cycle.%' OR key LIKE
+ * 'provider\_chat\_options.%'` statement returned, read from the table
+ * itself. A narrow reader without them uses the per-key `getConfig` walk.
+ * Empty-string values are treated as unset (dbStr semantics). Quiet-failure:
+ * a missing config table (pre-v36 brain mid-migration) yields an empty map
+ * and file/env wins.
  */
 async function readDbPlaneMergeValues(
   engine: DbPlaneEngineReader,

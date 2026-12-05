@@ -16,13 +16,21 @@
 import { executeRawJsonb } from '../sql-query.ts';
 import { renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 import { privatePagesFilterFragment } from '../search/private-visibility.ts';
+import { temporalLinkTypes } from '../link-validity.ts';
 import {
   buildRelationshipStateWrite, temporalKeys,
   type AssertionRow, type ExistingRow, type RelationshipEvidence, type RelationshipKey, type RelationshipStateWrite, type TransitionRow,
 } from '../link-relationships.ts';
+import { pipelined } from '../page-state/transactions.ts';
 import type { SqlExecutor } from './executor.ts';
 
 type Exec = Pick<SqlExecutor, 'executeRaw'>;
+
+const keyRows = (rows: RelationshipKey[]) =>
+  rows.map(r => ({ from_page_id: Number(r.from_page_id), to_page_id: Number(r.to_page_id), link_type: r.link_type }));
+
+/** The derived transition producers an origin's evidence replacement owns (manual rows are left alone). */
+export const DERIVED_TRANSITION_PRODUCERS = [];
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Relationship state (link-relationships.ts refreshRelationships)
@@ -113,4 +121,99 @@ export async function refreshRelationshipsSql(exec: Exec, keys: Iterable<Relatio
   const rows = temporalKeys(keys);
   if (rows.length === 0) return 0;
   return writeLinkRelationshipState(exec, buildRelationshipStateWrite(rows, await readLinkRelationshipEvidence(exec, rows)));
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// One origin's temporal evidence (link-temporal-apply.ts)
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** Relationship keys whose evidence this origin page owns (links rows + derived transitions + state rows it starts). */
+export async function linkRelationshipKeysForOrigin(exec: Exec, pageId: number): Promise<RelationshipKey[]> {
+  const rows = await exec.executeRaw<RelationshipKey>(
+    `SELECT from_page_id, to_page_id, link_type FROM links
+      WHERE (origin_page_id = $1 OR (origin_page_id IS NULL AND from_page_id = $1)) AND link_type = ANY($2::text[])
+     UNION
+     SELECT from_page_id, to_page_id, link_type FROM link_transitions WHERE origin_page_id = $1
+     UNION
+     SELECT from_page_id, to_page_id, link_type FROM link_relationships WHERE from_page_id = $1 AND scope = 'all'`,
+    [pageId, temporalLinkTypes()]);
+  return keyRows(rows);
+}
+
+/** What `applyLinkTemporalRows` writes for one origin page. */
+export interface LinkTemporalRows {
+}
+
+export interface LinkTemporalApplied {
+}
+
+/**
+ * Stamp the origin's tense, replace its derived transitions, check its explicit targets and read its keys after,
+ * sent together in this order. The caller refreshes the relationship state. On Postgres the statements are pipelined,
+ * which keeps their order only on one connection, so the caller holds a transaction (the engine member opens one).
+ */
+export async function applyLinkTemporalRows(exec: Exec & Pick<SqlExecutor, 'dialect'>, input: LinkTemporalRows): Promise<LinkTemporalApplied> {
+  const { pageId, sourceId, tenseRows, transitions, explicitTargets } = input;
+  const tense = tenseRows.length ? () => executeRawJsonb(exec,
+      `UPDATE links l SET assertion_tense = v.tense
+         FROM jsonb_to_recordset(($2::jsonb)->'rows') AS v(from_slug text, to_slug text, link_type text, link_source text,
+           from_source_id text, to_source_id text, tense text)
+         JOIN pages f ON f.slug = v.from_slug AND f.source_id = v.from_source_id
+         JOIN pages t ON t.slug = v.to_slug AND t.source_id = v.to_source_id
+        WHERE l.from_page_id = f.id AND l.to_page_id = t.id AND l.link_type = v.link_type AND l.link_source = v.link_source
+          AND (l.origin_page_id = $1 OR (l.origin_page_id IS NULL AND l.from_page_id = $1))
+          AND l.assertion_tense IS DISTINCT FROM v.tense`,
+      [pageId], [{ rows: tenseRows }]) : async () => undefined;
+  const insert = transitions.length ? () => executeRawJsonb<RelationshipKey>(exec,
+      `INSERT INTO link_transitions (source_id, from_page_id, to_page_id, link_type, kind, occurred_on, date_precision, producer, origin_page_id, line_hash)
+       SELECT $2, f.id, t.id, v.link_type, v.kind, v.occurred_on::date, v.date_precision, v.producer, $1, v.line_hash
+         FROM jsonb_to_recordset(($3::jsonb)->'rows') AS v(from_slug text, to_slug text, link_type text, kind text,
+           occurred_on text, date_precision text, producer text, line_hash text)
+         JOIN pages f ON f.slug = v.from_slug AND f.source_id = $2 AND f.deleted_at IS NULL
+         JOIN pages t ON t.slug = v.to_slug AND t.source_id = $2 AND t.deleted_at IS NULL
+       ON CONFLICT DO NOTHING
+       RETURNING from_page_id, to_page_id, link_type`,
+      [pageId, sourceId], [{ rows: transitions }]) : async () => [] as RelationshipKey[];
+  const [, , inserted, live, keysAfter] = await pipelined({ kind: exec.dialect }, [
+    tense,
+    () => exec.executeRaw(`DELETE FROM link_transitions WHERE origin_page_id = $1 AND producer = ANY($2::text[])`, [pageId, DERIVED_TRANSITION_PRODUCERS]),
+    insert,
+    () => explicitTargets.length ? exec.executeRaw<{ slug: string }>(
+      `SELECT slug FROM pages WHERE source_id = $1 AND slug = ANY($2::text[]) AND deleted_at IS NULL`, [sourceId, explicitTargets]) : Promise.resolve([]),
+    () => linkRelationshipKeysForOrigin(exec, pageId),
+  ]) as [unknown, unknown, RelationshipKey[], Array<{ slug: string }>, RelationshipKey[]];
+  return { inserted: keyRows(inserted), liveTargets: live.map(r => r.slug), keysAfter };
+}
+
+/** The relationship of a manual (database-only) dated statement. */
+export interface ManualLinkRelationship { }
+
+/** Insert manual transitions; returns how many were inserted and the relationship key (null when an endpoint is missing). */
+export async function writeManualLinkTransitions(exec: Exec, rel: ManualLinkRelationship,
+  rows: ReadonlyArray<{ kind: 'start' | 'end'; occurred_on: string }>): Promise<{ inserted: number; key: RelationshipKey | null }> {
+  const inserted = await executeRawJsonb<RelationshipKey>(exec,
+    `INSERT INTO link_transitions (source_id, from_page_id, to_page_id, link_type, kind, occurred_on, producer, origin_page_id)
+     SELECT $1, f.id, t.id, $4, v.kind, v.occurred_on::date, 'manual', NULL
+       FROM jsonb_to_recordset(($5::jsonb)->'rows') AS v(kind text, occurred_on text)
+       JOIN pages f ON f.slug = $2 AND f.source_id = $1 AND f.deleted_at IS NULL
+       JOIN pages t ON t.slug = $3 AND t.source_id = $1 AND t.deleted_at IS NULL
+     ON CONFLICT DO NOTHING
+     RETURNING from_page_id, to_page_id, link_type`,
+    [rel.sourceId, rel.from, rel.to, rel.linkType], [{ rows }]);
+  const [key] = await exec.executeRaw<RelationshipKey>(
+    `SELECT f.id AS from_page_id, t.id AS to_page_id, $4::text AS link_type FROM pages f, pages t
+      WHERE f.slug = $2 AND f.source_id = $1 AND t.slug = $3 AND t.source_id = $1`, [rel.sourceId, rel.from, rel.to, rel.linkType]);
+  return { inserted: inserted.length, key: key ? keyRows([key])[0]! : null };
+}
+
+/** Delete manual transitions of a relationship (all types when `linkType` is absent); returns the keys they belonged to. */
+export async function removeManualLinkTransitions(exec: Exec,
+  rel: { from: string; to: string; linkType?: string; sourceId: string; databaseOnly?: boolean }): Promise<RelationshipKey[]> {
+  const keys = await exec.executeRaw<RelationshipKey>(
+    `DELETE FROM link_transitions lt USING pages f, pages t
+      WHERE f.id = lt.from_page_id AND t.id = lt.to_page_id AND f.slug = $1 AND t.slug = $2
+        AND f.source_id = $3 AND t.source_id = $3 AND lt.producer = 'manual'
+        AND ($4::text IS NULL OR lt.link_type = $4) AND (NOT $5::boolean OR lt.origin_page_id IS NULL)
+      RETURNING lt.from_page_id, lt.to_page_id, lt.link_type`, [rel.from, rel.to, rel.sourceId, rel.linkType ?? null, rel.databaseOnly === true]);
+  return keyRows(keys);
 }

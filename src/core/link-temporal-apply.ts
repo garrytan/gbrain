@@ -11,18 +11,23 @@
  *    before or after the change.
  *
  * Zero LLM. Explicit-grammar targets must be live pages in the same source;
- * unusable lines are returned so callers can report them.
+ * unusable lines are returned so callers can report them. The evidence is
+ * computed here; the rows are written through engine members
+ * (engine-sql/link-temporal.ts, or the Rust store).
  */
 import type { BrainEngine, LinkBatchInput } from './engine.ts';
 import type { Page } from './types.ts';
-import { executeRawJsonb } from './sql-query.ts';
 import { datedLines, deriveTemporalEvidence, narrativeRefs, rowKey, temporalEvidenceFrom, type TemporalEvidence, type TemporalInputs } from './link-temporal-evidence.ts';
-import { refreshRelationships, type RelationshipKey } from './link-relationships.ts';
-import { temporalLinkTypes } from './link-validity.ts';
+import { refreshRelationships, type RelationshipKey, type RelationshipStateStore } from './link-relationships.ts';
 import { inlineTransitions, inlineTransitionsFrom, rangedRelationLines, type RangedRelationLine } from './link-effective.ts';
 import { pipelined } from './page-state/transactions.ts';
+import { temporalLinkTypes } from './link-validity.ts';
+import { executeRawJsonb } from './sql-query.ts';
 
-type Tx = Pick<BrainEngine, 'executeRaw'>;
+/** The engine members one origin's temporal evidence is written and refreshed through. */
+export type TemporalTx = Pick<BrainEngine, 'applyLinkTemporalRows' | 'writeManualLinkTransitions' | 'removeManualLinkTransitions'>
+  & RelationshipStateStore;
+type Tx = TemporalTx;
 
 const DERIVED_PRODUCERS = ['timeline', 'explicit', 'frontmatter', 'dream', 'inline'];
 
@@ -132,24 +137,13 @@ export async function writeManualTransitions(
   dates: { validFrom?: string; validUntil?: string },
 ): Promise<number> {
   const rows = [
-    ...(dates.validFrom ? [{ kind: 'start', occurred_on: dates.validFrom }] : []),
-    ...(dates.validUntil ? [{ kind: 'end', occurred_on: dates.validUntil }] : []),
+    ...(dates.validFrom ? [{ kind: 'start' as const, occurred_on: dates.validFrom }] : []),
+    ...(dates.validUntil ? [{ kind: 'end' as const, occurred_on: dates.validUntil }] : []),
   ];
   if (!rows.length) return 0;
-  const inserted = await executeRawJsonb<RelationshipKey>(tx,
-    `INSERT INTO link_transitions (source_id, from_page_id, to_page_id, link_type, kind, occurred_on, producer, origin_page_id)
-     SELECT $1, f.id, t.id, $4, v.kind, v.occurred_on::date, 'manual', NULL
-       FROM jsonb_to_recordset(($5::jsonb)->'rows') AS v(kind text, occurred_on text)
-       JOIN pages f ON f.slug = $2 AND f.source_id = $1 AND f.deleted_at IS NULL
-       JOIN pages t ON t.slug = $3 AND t.source_id = $1 AND t.deleted_at IS NULL
-     ON CONFLICT DO NOTHING
-     RETURNING from_page_id, to_page_id, link_type`,
-    [rel.sourceId, rel.from, rel.to, rel.linkType], [{ rows }]);
-  const [key] = await tx.executeRaw<RelationshipKey>(
-    `SELECT f.id AS from_page_id, t.id AS to_page_id, $4::text AS link_type FROM pages f, pages t
-      WHERE f.slug = $2 AND f.source_id = $1 AND t.slug = $3 AND t.source_id = $1`, [rel.sourceId, rel.from, rel.to, rel.linkType]);
+  const { inserted, key } = await tx.writeManualLinkTransitions(rel, rows);
   if (key) await refreshRelationships(tx, [key]);
-  return inserted.length;
+  return inserted;
 }
 
 /**

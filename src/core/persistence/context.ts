@@ -4,9 +4,9 @@ import { opError, OperationError } from '../ops/contract.ts';
 import type { WriteAttribution } from './attribution.ts';
 import { readPersistenceBrain } from './managed-mode.ts';
 import { settleAtCommit } from '../page-state/transactions.ts';
-import { isTrustTier, nestWriteTrust, trustRankSql, type TrustTier, type WriteTrust } from '../trust/tier.ts';
-import type { TrustTable } from '../trust/schema.ts';
+import { isTrustTier, nestWriteTrust, type TrustTier, type WriteTrust } from '../trust/tier.ts';
 import { WRITE_CONTEXT_SETTINGS } from '../engine-sql/transaction-settings.ts';
+import type { TrustTable } from '../trust/schema.ts';
 
 /** What the transaction-setting scopes need from the engine: typed reads and writes of `current_setting` / `set_config`. */
 type SettingsEngine = Pick<BrainEngine, 'readTransactionSettings' | 'applyTransactionSettings'>;
@@ -118,10 +118,9 @@ export function withWriteTrust<T>(engine: SettingsEngine, trust: WriteTrust, fn:
   return withTransactionSettings(engine, TRUST_SETTINGS, outer => nestedTrustValues(outer, trust), fn);
 }
 /** The trust declaration in force on this transaction, or null (rows would be stamped `unknown`). */
-export async function currentWriteTrust(engine: Pick<BrainEngine, 'executeRaw'>): Promise<WriteTrust | null> {
-  const [row] = await engine.executeRaw<{ tier: string | null; origin: string | null }>(
-    `SELECT current_setting('gbrain.write_trust_tier',true) AS tier, current_setting('gbrain.write_origin',true) AS origin`);
-  return storedWriteTrust(row?.tier ?? '', row?.origin ?? '');
+export async function currentWriteTrust(engine: Pick<BrainEngine, 'readCurrentWriteTrust'>): Promise<WriteTrust | null> {
+  const row = await engine.readCurrentWriteTrust();
+  return storedWriteTrust(row.tier ?? '', row.origin ?? '');
 }
 /**
  * The owner-confirmation capability (CEO-9): inside `fn`, an UPDATE may raise

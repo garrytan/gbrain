@@ -20,12 +20,31 @@
  * - `readFactWithdrawalClaim`: the claim a withdrawal of a fact changes (planFactWithdrawal, src/core/facts/withdrawal.ts);
  *   `lock` reads it FOR UPDATE (recordFactWithdrawal's row lock).
  */
-import type { BrainEngine } from '../engine.ts';
-import { renderFragment, type SqlFragment } from './fragment.ts';
+import type { BrainEngine, ForgetTargetRow, ForgetTargetSpec } from '../engine.ts';
+import { MEMBER_PAGE_PREFIX } from '../access/member-facts.ts';
+import { remoteProvenanceFloorSql } from '../search/private-visibility.ts';
+import { renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
 
 type Raw = Pick<BrainEngine, 'executeRaw'>;
 
 async function rows<T>(exec: Raw, fragment: SqlFragment): Promise<T[]> {
   const { text, params } = renderFragment(fragment);
   return exec.executeRaw<T>(text, params);
+}
+
+/**
+ * The fact `id` of `sourceId` a forget names, or null when the caller does not see it. With `ownPage` (a member's
+ * withdrawal on its own member page) only a private fact on that page while the live page names the member among its
+ * readers; otherwise any fact, only a world one with `worldOnly`, and with `remoteFloor` only one that passes the
+ * remote provenance floor (remoteProvenanceFloorSql, rendered for the caller in context). `lock` adds FOR UPDATE.
+ * The text is the one forget-prepare.ts ran, except that the member page's slug binds twice ($3 and $4), not once.
+ */
+export async function readForgetTarget(exec: Raw, spec: ForgetTargetSpec): Promise<ForgetTargetRow | null> {
+  const own = spec.ownPage;
+  const scope = own
+    ? sqlFragment`visibility='private' AND source_markdown_slug=${own} AND EXISTS (SELECT 1 FROM pages member_page\n      WHERE member_page.source_id=facts.source_id AND member_page.slug=${own} AND member_page.deleted_at IS NULL AND member_page.page_readers && ARRAY[${`member:${own.slice(MEMBER_PAGE_PREFIX.length)}`}::text])`
+    : sqlFragment`(${spec.worldOnly}::boolean=false OR visibility='world')${trustedSql(spec.remoteFloor ? ` AND ${remoteProvenanceFloorSql('facts')}` : '')}`;
+  const [row] = await rows<ForgetTargetRow>(exec,
+    sqlFragment`SELECT id,entity_slug,source_markdown_slug,row_num,expired_at,trust_tier FROM facts\n    WHERE id=${spec.id} AND source_id=${spec.sourceId} AND ${scope}${trustedSql(spec.lock ? ' FOR UPDATE' : '')}`);
+  return row ?? null;
 }

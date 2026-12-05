@@ -1,11 +1,38 @@
-
-import { activationSuppressedSql } from '../eligibility/sql.ts';
-import { heldRowSql } from '../eligibility/fence-overlay.ts';
+/**
+ * Read-command statements that ran through `engine.executeRaw` from the ops
+ * layer (internal/docs/research/rust-cli-executeraw-map.md, "Read-command queries"):
+ * search-exact (with its held-snippet chunk reads), wanted, whois,
+ * rank-entities (with its remote coverage), extraction-pending and the held
+ * fence cells of a world-only fact read (eligibility/stamp.ts heldFenceLines).
+ *
+ * Every function takes the engine's own `executeRaw`, so each statement runs
+ * on exactly the path it ran on before it moved here: on Postgres a
+ * `timeoutMs` read runs under a transaction-local statement_timeout and a
+ * `jitOff` read with JIT disabled; PGLite runs every read as one statement.
+ * The statements and their parameters are unchanged; only their home moved.
+ */
 import { holdAppliesToPageSql } from '../write-gate-binding.ts';
+import { buildExactBatchStatement, type ExactBatchRow, type ExactScanOpts } from '../search/exact-scan.ts';
+import { activationSuppressedSql, rederiveHiddenSql } from '../eligibility/sql.ts';
+import { heldRowSql } from '../eligibility/fence-overlay.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
 
 /** The engine's `executeRaw` (bound), with the two bounds these reads use. */
 export type EngineRawRead = <R = Record<string, unknown>>(sql: string, params?: unknown[], opts?: { timeoutMs?: number; jitOff?: boolean; prepare?: boolean }) => Promise<R[]>;
+
+/** One batch of the exact-phrase scan; null when the phrase has no searchable word (the statement builder's null). */
+export async function scanExactBatch(raw: EngineRawRead, opts: ExactScanOpts, afterPageId: number, batchPages: number, timeoutMs: number): Promise<ExactBatchRow[] | null> {
+  const stmt = buildExactBatchStatement(opts, afterPageId, batchPages);
+  if (!stmt) return null;
+  return raw<ExactBatchRow>(stmt.sql, stmt.params, { timeoutMs, jitOff: true });
+}
+
+/** The first live page after `afterPageId` in id order, in any source (the scan's step past a page that timed out alone). */
+export async function nextLivePageAfter(raw: EngineRawRead, afterPageId: number): Promise<{ id: number; slug: string; source_id: string } | null> {
+  const { text, params } = renderFragment(sqlFragment`SELECT id, slug, source_id FROM pages WHERE id > ${afterPageId}::int AND deleted_at IS NULL AND ${trustedSql(rederiveHiddenSql('pages', 'pages'))} ORDER BY id LIMIT 1`);
+  const [next] = await raw<{ id: number; slug: string; source_id: string }>(text, params);
+  return next ?? null;
+}
 
 /** One facts-fence cell of a page's text: its row number (-1 for a fragment), its claim, and whether a chunk boundary cut it. */
 export interface HeldFenceCellKey { sourceId: string; slug: string; rowNum: number; claim: string; partial: boolean }

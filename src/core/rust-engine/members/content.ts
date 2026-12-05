@@ -3,24 +3,92 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const CONTENT_MEMBERS = {
-  readStoredConfigValue: 'pages', // held: no Rust store member yet; served later as 'config'
+  readStoredConfigValue: 'pages',
+  readLatestVersionId: 'page_versions',
+  readLatestVersionIdAtTier: 'page_versions',
+  stampVersionChangeReason: 'page_versions',
+  listVersionsByChangeReason: 'page_versions',
+  replaceVersionChangeReasons: 'page_versions',
+  listRetainedVersionBodies: 'page_versions',
+  readArchivedVersionBody: 'page_versions',
   readSegmentedEmbedPage: 'page_body',
+  hasSegmentStorage: 'page_body',
   deleteRewrittenSegmentDerivations: 'page_body',
+  findCodeDefinitions: 'chunks',
+  listSymbolTypesForName: 'chunks',
+  findCodeRefChunks: 'chunks',
+  countOversizedEmbedSkips: 'chunks',
+  countOrphanChunks: 'chunks',
+  countCodeChunkPages: 'chunks',
+  codeChunksExist: 'chunks',
   hasUnsealedPages: 'chunks',
-  readPageEmbeddingBudget: 'pages', // held: no Rust store member yet; served later as 'embeddings'
-  recordPageEmbeddingHold: 'pages', // held: no Rust store member yet; served later as 'embeddings'
-  openPageEmbeddingHold: 'pages', // held: no Rust store member yet; served later as 'embeddings'
-  reservePageEmbedding: 'pages', // held: no Rust store member yet; served later as 'embeddings'
-  settlePageEmbeddingReservation: 'pages', // held: no Rust store member yet; served later as 'embeddings'
-  readEmbeddingCompletion: 'pages', // held: no Rust store member yet; served later as 'embeddings'
-  lockEffectClaimRow: 'pages', // held: no Rust store member yet; served later as 'embeddings'
-  lockEmbeddingSwitch: 'pages', // held: no Rust store member yet; served later as 'embeddings'
-  installChunkEmbeddings: 'pages', // held: no Rust store member yet; served later as 'embeddings'
+  currentCodeChunksExist: 'chunks',
+  listQualifiedSymbolNames: 'chunks',
+  listSymbolLanguages: 'chunks',
+  listSupportedChunkIds: 'chunks',
+  listSymbolChunkIds: 'chunks',
+  listWalkChunkRows: 'chunks',
+  listWithdrawalChunks: 'chunks',
+  deleteChunksForPages: 'chunks',
+  listContextualModeCandidates: 'chunks',
+  resolveFrozenHits: 'chunks',
+  // embed --stale reads and writes (engine-sql/embed-stale-work.ts; rust/docs/store/embed-stale-work.md).
+  countArchivedEmbeddingWork: 'embeddings',
+  countEmbedPendingProjections: 'embeddings',
+  listEmbedPendingProjections: 'embeddings',
+  listEmbedProjectionRepairPages: 'embeddings',
+  readPageIsSegmented: 'pages',
+  hasEmbeddingSignatureDrift: 'embeddings',
+  lockContentDriftState: 'config',
+  listUnembeddedChunkIndexes: 'embeddings',
+  invalidateContentDriftChunks: 'embeddings',
+  sumEmbedBackfillChars: 'embeddings',
+  readPageEmbeddingBudget: 'pages',
+  recordPageEmbeddingHold: 'pages',
+  openPageEmbeddingHold: 'pages',
+  reservePageEmbedding: 'pages',
+  settlePageEmbeddingReservation: 'pages',
+  readEmbeddingCompletion: 'pages',
+  lockEffectClaimRow: 'pages',
+  lockEmbeddingSwitch: 'pages',
+  installChunkEmbeddings: 'pages',
+  scanExactBatch: 'keyword_search',
   readLinkContextMatches: 'links',
   readLinkContextOriginPages: 'links',
+  // link temporal state (engine-sql/link-temporal.ts; rust/docs/store/link_temporal.md)
+  readLinkRelationshipEvidence: 'links',
+  writeLinkRelationshipState: 'links',
+  linkRelationshipKeysForOrigin: 'links',
+  applyLinkTemporalRows: 'links',
+  writeManualLinkTransitions: 'links',
+  removeManualLinkTransitions: 'links',
   // reindex-search-vector's steps (engine-sql/search-vector.ts): no-ops under the store's one language
-  countSearchVectorRows: 'pages', // held: no Rust store member yet; served later as 'keyword_search'
+  countSearchVectorRows: 'pages',
+  // retrieval coverage counts and the readiness probe (engine-sql/retrieval-coverage.ts)
+  countPendingProjectionPages: 'health',
+  countEmbeddingHeldPages: 'health',
+  projectionRebuildProgress: 'health',
+  readProjectionReadinessGeneration: 'health',
+  readProjectionReadiness: 'health',
   readRowTrustRows: 'timeline',
+  readNewestTimelineEntryId: 'timeline',
   listStoredTimelineRowsOrdered: 'timeline',
   deleteTimelineRows: 'timeline',
+
+  // embeddings: the vector catalog (engine-sql/embedding-catalog.ts), read from the per-vector records
+  readChunkVectorColumn: 'embeddings',
+  readEmbeddingColumnTypmod: 'embeddings',
+  readEmbeddingSignatureCensus: 'embeddings',
+  countUnembeddedLiveFacts: 'embeddings',
+  countSynopsisTierPages: 'embeddings',
+  countEmbedSkipNullChunks: 'embeddings',
+  readFalseStampedChunkCounts: 'embeddings',
+  readEmbeddingIdentity: 'embeddings',
+  listEmbeddingStores: 'embeddings',
+  hasStoredVectors: 'embeddings',
+  hasChunkImageVectors: 'embeddings',
+  countChunkVectorCoverage: 'embeddings',
+  readChunkColumnTypes: 'embeddings',
+  countChunkColumnCoverage: 'embeddings',
+  readRequestIndexStates: 'persistence_journal',
 } as const satisfies Partial<Record<keyof BrainEngine, MemberClass>>;

@@ -3,21 +3,37 @@ import type { BrainEngine } from '../../engine.ts';
 import type { MemberClass } from '../members.ts';
 
 export const LEDGER_MEMBERS = {
+  readTakeTrustRef: 'takes',
   readLivePageIdBySlug: 'pages',
   findTakeId: 'takes',
+  deletePurgedSlugStoreRows: 'pages',
+  listPageSecretOccurrences: 'pages',
+  deletePurgedSlugHolds: 'pages',
+  // the held-concept rebuild's reads and link carry (engine-sql/concept-rebuild.ts)
+  readHeldConcept: 'pages',
+  isConceptStillHeld: 'pages',
+  lockHeldConcept: 'pages',
+  lockLiveConceptMembers: 'pages',
+  listLiveConceptMemberRevisions: 'pages',
+  listConceptIncomingLinks: 'pages',
+  carryConceptIncomingLinks: 'pages',
+  readTombstoneWindow: 'pages',
+  readConceptStatedKinds: 'pages',
+  readRebuildAccess: 'pages',
+  readHeldConceptRows: 'pages',
   // Decide family, group B: calibration profiles (the eval_capture capability serves the decide family's Z-tag records).
-  getLatestCalibrationProfile: 'pages', // held: no Rust store member yet; served later as 'eval_capture'
-  insertCalibrationProfile: 'pages', // held: no Rust store member yet; served later as 'eval_capture'
-  purgeCalibrationProfilesByWave: 'pages', // held: no Rust store member yet; served later as 'eval_capture'
+  getLatestCalibrationProfile: 'pages',
+  insertCalibrationProfile: 'pages',
+  purgeCalibrationProfilesByWave: 'pages',
 
   // Group D (trust tier reads)
   listCorePageRows: 'pages',
-  listTrustScanRows: 'pages', // held: no Rust store member yet; served later as 'facts'
-  countUnscannedTrustRows: 'pages', // held: no Rust store member yet; served later as 'facts'
-  readTrustScanCursor: 'pages', // held: no Rust store member yet; served later as 'facts'
-  writeTrustScanCursor: 'pages', // held: no Rust store member yet; served later as 'facts'
-  listClaimPendingSourceIds: 'pages', // held: no Rust store member yet; served later as 'facts'
-  readTrustScanCeilings: 'pages', // held: no Rust store member yet; served later as 'facts'
+  listTrustScanRows: 'pages',
+  countUnscannedTrustRows: 'pages',
+  readTrustScanCursor: 'pages',
+  writeTrustScanCursor: 'pages',
+  listClaimPendingSourceIds: 'pages',
+  readTrustScanCeilings: 'pages',
   readBeliefHistoryRows: 'belief_ledger',
   listVisibleBeliefLifetimes: 'belief_ledger',
   insertBeliefEvents: 'belief_ledger',
@@ -26,16 +42,39 @@ export const LEDGER_MEMBERS = {
   endBeliefLifetime: 'belief_ledger',
   readBeliefStateRows: 'belief_ledger',
   readBeliefFactsById: 'belief_ledger',
-  bumpSourcePurgeEpoch: 'pages', // held: no Rust store member yet; served later as 'facts'
+  bumpSourcePurgeEpoch: 'pages',
   hasBeliefEvents: 'belief_ledger',
-  listVersionTrustTiers: 'pages', // held: no Rust store member yet; served later as 'page_versions'
+  // The belief-ledger half of a purge (engine-sql/belief-purge-ledger.ts; store-members/belief-purge-ledger.ts).
+  listDerivedStreamSlugs: 'belief_ledger',
+  listMissingPreimages: 'belief_ledger',
+  redactPurgedBeliefKeys: 'belief_ledger',
+  listBeliefCarrierEvents: 'belief_ledger',
+  readBeliefEventValue: 'belief_ledger',
+  rewriteBeliefEventFields: 'belief_ledger',
+  rechainBeliefPriorHash: 'belief_ledger',
+  listBeliefQuotingRows: 'belief_ledger',
+  listPageBeliefLifetimes: 'belief_ledger',
+  listPagePurgeLiveClaims: 'belief_ledger',
+  listPageVersionFenceBodies: 'belief_ledger',
+  listLifetimeClaimEvents: 'belief_ledger',
+  listPurgeCarrierVersions: 'belief_ledger',
+  listKnownBeliefSubjectKeys: 'belief_ledger',
+  listVersionTrustTiers: 'pages',
   listPageRefsByIds: 'pages',
   listPageTrustTiersByKey: 'pages',
   lockLivePagesByKey: 'pages',
   listValidTimeIdentities: 'pages',
-  pickValidTimeEdition: 'pages', // held: no Rust store member yet; served later as 'page_versions'
+  pickValidTimeEdition: 'pages',
   listAmendmentsNotApplied: 'links',
-  readPageVersionEdition: 'pages', // held: no Rust store member yet; served later as 'page_versions'
-  readCursorEdition: 'pages', // held: no Rust store member yet; served later as 'page_versions'
+  readPageVersionEdition: 'pages',
+  readCursorEdition: 'pages',
   pageAwaitsRederive: 'pages',
+  readForgetTarget: 'facts',
+  // The source-side reads of `gbrain migrate --to <engine>` (rust/docs/store/engine-migration.md).
+  readEngineMigrationHistory: 'persistence_journal',
+  readMigrationRows: 'sources',
+  readMigrationPageColumns: 'pages',
+  listManualLinkTransitions: 'links',
+  countLiveTimelineEntries: 'timeline',
+  readMigrationRederiveState: 'timeline',
 } as const satisfies Partial<Record<keyof BrainEngine, MemberClass>>;

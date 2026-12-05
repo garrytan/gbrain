@@ -302,6 +302,21 @@ export async function listOrphanBindingRows(raw: EngineRawRead, limit: number | 
   return raw<OrphanBindingRow>(ORPHAN_BINDINGS_SQL);
 }
 
+export interface RequestIndexRow { }
+// One statement on both engines (moved from persistence/checkpoint-validation.ts, the Postgres arm, unchanged): PGLite has
+// pg_index and an always-empty pg_stat_progress_create_index, so it reads a present index as valid and a dropped one as
+// missing, as its former to_regclass probe did.
+const REQUEST_INDEX_SQL = `SELECT n.name, i.indisvalid AS valid, p.phase, p.blocks_done::text, p.blocks_total::text
+       FROM unnest($1::text[]) WITH ORDINALITY AS n(name, position)
+       LEFT JOIN pg_index i ON i.indexrelid = to_regclass(n.name)
+       LEFT JOIN LATERAL (SELECT phase, blocks_done, blocks_total FROM pg_stat_progress_create_index p
+         WHERE p.relid = i.indrelid AND p.index_relid IN (i.indexrelid, 0) LIMIT 1) p ON true
+      ORDER BY n.position`;
+/** The online-built request indexes, one row per name in the given order: `valid` null when missing; `phase` set while built. */
+export async function readRequestIndexStates(raw: EngineRawRead, names: readonly string[]): Promise<RequestIndexRow[]> {
+  return raw<RequestIndexRow>(REQUEST_INDEX_SQL, [[...names]]);
+}
+
 const BRAIN_ID_TEXT_SQL = `SELECT brain_id::text AS brain_id FROM persistence_brain WHERE singleton=1`;
 /** The persistence identity as text, or null when the schema has no `persistence_brain` row. */
 export async function readPersistenceBrainIdText(raw: EngineRawRead): Promise<string | null> {

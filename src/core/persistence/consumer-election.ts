@@ -73,6 +73,15 @@ export function ownConsumerForcedReason(): string | null { return ownConsumerFor
 /** Test seam. */
 export function resetOwnConsumerForTest(): void { ownConsumerForced = null; }
 
+/**
+ * The owner-socket role of an engine that has one (the Rust engine: `owner` when this process opened the store,
+ * `client` when it reaches the owner over its socket, null mid-election), or undefined for an engine with no owner
+ * socket (PGLite, Postgres).
+ */
+export function ownerSocketRole(engine: object): 'owner' | 'client' | null | undefined {
+  return 'ownerRole' in engine ? (engine as { ownerRole: 'owner' | 'client' | null }).ownerRole : undefined;
+}
+
 /** The owner a waiter defers to, as its status and the `writer_pending` envelope name it. */
 export interface ElectedOwner { kind: string; pid: number; nonce: string; pid_ns: string | null; version: string; started_at: string; renewed_age_ms: number;
   restart_required: boolean; root_barrier_age_ms: number | null; mode: string }
