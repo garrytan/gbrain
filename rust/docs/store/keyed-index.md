@@ -8,7 +8,7 @@ change: each member reads the records an index names and applies its own test to
 
 | Kind | Entry | Derived from | Read by |
 |---|---|---|---|
-| `0x01` | chunk id, page id, chunk index | each chunk record (`K page_id index`), by its `id` | `cosinesByChunkIds`, `getEmbeddingsByChunkIds`, the vector index's chunk ids (`vectors.rs`) |
+| `0x01` | chunk id, page id, chunk index | each chunk record (`K page_id index`), by its `id` | `cosinesByChunkIds`, `getEmbeddingsByChunkIds` |
 | `0x02` | lower-cased title, NUL, page id | each page record: `title.to_lowercase()` and `pg_lower(title)`, each when at most 512 bytes | `findPagesByTitles`, `listPagesTitledIn` |
 | `0x03` | page id | each page record whose text projection is not served (`served` in `link_queries/retrieval_coverage.rs`) | `readProjectionReadiness` |
 | `0x04` | from page id, link id | each link record (`L from link`) with `link_type = 'supersedes'` | `hasSupersedeEdges` |

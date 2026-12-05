@@ -164,41 +164,22 @@ impl IndexedVector {
     }
 }
 
-/// Sets each chunk vector's `chunk_id` (`chunks` is in (page id, chunk index) order). The ids come
-/// from the keyed chunk-id entries (one key-only scan, no chunk record decoded), keeping only the
-/// entries at a place that holds a vector, so the work held is bounded by the vectors, not by every
-/// chunk of the store. A vector whose place has no entry, or more than one, reads its chunk record.
-/// The index lives only in memory and is rebuilt when the vector generation moves; a statement that
-/// changes the chunk id at a place that holds a vector moves the generation
+/// Sets each chunk vector's `chunk_id` from its chunk record, read by key: one read per vector,
+/// so the work follows the vectors, not every chunk of the store, and no range is scanned (a scan
+/// inside a transaction copies the staged entries of its range). A vector with no chunk record
+/// has none. The index lives only in memory and is rebuilt when the vector generation moves; a
+/// statement that changes the chunk id at a place that holds a vector moves the generation
 /// (`keyed_index::KeyedWriter::flush`).
 fn fill_chunk_ids(read: &dyn KvRead, chunks: &mut [IndexedVector]) -> Result<()> {
     #[derive(Deserialize)]
     struct ChunkId {
         id: u64,
     }
-    if chunks.is_empty() {
-        return Ok(());
-    }
-    let places: HashMap<(u64, u32), usize> = chunks
-        .iter()
-        .enumerate()
-        .map(|(i, v)| ((v.id, v.chunk_index), i))
-        .collect();
-    // How many entries each vector's place has: exactly one gives the id.
-    let mut entries = vec![0u8; chunks.len()];
-    crate::keyed_index::for_each_chunk_id_place(read, &mut |page_id, index, id| {
-        if let Some(&i) = places.get(&(page_id, index)) {
-            entries[i] = entries[i].saturating_add(1);
-            chunks[i].chunk_id = Some(id);
-        }
-    })?;
-    for (stored, found) in chunks.iter_mut().zip(entries) {
-        if found != 1 {
-            stored.chunk_id = match read.get(&keys::chunk(stored.id, stored.chunk_index))? {
-                Some(bytes) => Some(serde_json::from_slice::<ChunkId>(&bytes)?.id),
-                None => None,
-            };
-        }
+    for stored in chunks.iter_mut() {
+        stored.chunk_id = match read.get(&keys::chunk(stored.id, stored.chunk_index))? {
+            Some(bytes) => Some(serde_json::from_slice::<ChunkId>(&bytes)?.id),
+            None => None,
+        };
     }
     Ok(())
 }
@@ -682,6 +663,11 @@ impl ChunkScan<'_> {
     fn page_terms(&mut self, page_id: u64) -> Result<Option<(f64, u64)>> {
         #[cfg(test)]
         tests::PAGES_READ.with(|n| n.set(n.get() + 1));
+        Ok(self.page_view(page_id)?.map(|(_, terms)| terms))
+    }
+
+    /// The page record with its terms (`page_terms`).
+    fn page_view(&mut self, page_id: u64) -> Result<Option<(PageRecord, (f64, u64))>> {
         let Some(page) = read_page_by_id(self.read, page_id)? else {
             return Ok(None);
         };
@@ -695,11 +681,9 @@ impl ChunkScan<'_> {
         )? {
             return Ok(None);
         }
-        let generation = crate::chunks::read_segment_view(self.read, page_id)?.generation;
-        Ok(Some((
-            source_factor(&page, &self.options.source_factors),
-            generation,
-        )))
+        let generation = crate::chunks::read_segment_generation(self.read, page_id)?;
+        let factor = source_factor(&page, &self.options.source_factors);
+        Ok(Some((page, (factor, generation))))
     }
 
     /// The generation filter of the candidate window: the named model wrote the chunk, or no model
@@ -995,11 +979,12 @@ const WINDOW_ESCALATIONS: usize = 3;
 const WINDOW_CAP: usize = 20_000;
 
 /// The pages of a window: each page's best fresh chunk among the window's admitted chunks, which
-/// are fed in window order.
+/// are fed in window order. It holds that chunk's record (the one the filters admitted) and no
+/// page record.
 #[derive(Default)]
 struct WindowPages {
-    /// page id -> (score, chunk id, vector position)
-    best: HashMap<u64, (f64, u64, usize)>,
+    /// page id -> (score, best chunk)
+    best: HashMap<u64, (f64, ChunkRecord)>,
     admitted: usize,
 }
 
@@ -1011,41 +996,51 @@ impl WindowPages {
         (page_id, factor): (u64, f64),
         chunk: &ChunkRecord,
         raw: f64,
-        vector: usize,
     ) {
         self.admitted += 1;
         if !scan.fresh(chunk) {
             return;
         }
         let score = if raw.is_nan() { f64::NAN } else { raw * factor };
-        let entry = self.best.entry(page_id);
-        match entry {
+        match self.best.entry(page_id) {
             std::collections::hash_map::Entry::Vacant(slot) => {
-                slot.insert((score, chunk.id, vector));
+                slot.insert((score, chunk.clone()));
             }
             std::collections::hash_map::Entry::Occupied(mut slot) => {
-                let (current, kept, _) = *slot.get();
-                let replace = match score_desc(score, current) {
+                let (current, kept) = slot.get();
+                let replace = match score_desc(score, *current) {
                     Ordering::Less => true,
-                    Ordering::Equal => chunk.id < kept,
+                    Ordering::Equal => chunk.id < kept.id,
                     Ordering::Greater => false,
                 };
                 if replace {
-                    slot.insert((score, chunk.id, vector));
+                    slot.insert((score, chunk.clone()));
                 }
             }
         }
     }
 
-    /// The window's hits: `resolve` gives each kept page's record and the chunk record at a vector
-    /// position (`None` drops the hit; the readers here always find both).
+    /// The window's first `keep` hits in `hit_order` (score, page id, chunk id): only those pages'
+    /// records are read, by `page` (`None` drops the hit).
     fn hits(
         self,
-        mut resolve: impl FnMut(u64, usize) -> Result<Option<(PageRecord, ChunkRecord)>>,
+        keep: usize,
+        mut page: impl FnMut(u64) -> Result<Option<PageRecord>>,
     ) -> Result<Vec<Hit>> {
-        let mut hits = Vec::with_capacity(self.best.len());
-        for (page_id, (score, _, vector)) in self.best {
-            if let Some((page, chunk)) = resolve(page_id, vector)? {
+        let mut best: Vec<(u64, f64, ChunkRecord)> = self
+            .best
+            .into_iter()
+            .map(|(page_id, (score, chunk))| (page_id, score, chunk))
+            .collect();
+        best.sort_by(|a, b| {
+            score_desc(a.1, b.1)
+                .then(a.0.cmp(&b.0))
+                .then(a.2.id.cmp(&b.2.id))
+        });
+        best.truncate(keep);
+        let mut hits = Vec::with_capacity(best.len());
+        for (page_id, score, chunk) in best {
+            if let Some(page) = page(page_id)? {
                 hits.push(Hit { page, chunk, score });
             }
         }
@@ -1120,8 +1115,9 @@ impl<'a> NearestFirst<'a> {
 /// is full; keep each page's best fresh chunk; widen the window as the pool does. Each page is read
 /// once for its filters and factor, and each chunk record only when its vector comes up, so what
 /// the walk reads and holds follows the window, not the pages or chunks behind it: a page's other
-/// chunks are never read, and only each kept page's best chunk is held. Every vector has the
-/// query's width (the caller checks).
+/// chunks are never read, and only each kept page's best chunk record is held; page records are
+/// read at the end for the first `offset + limit` hits only. Every vector has the query's width
+/// (the caller checks).
 fn window_walk(
     scan: &mut ChunkScan<'_>,
     index: &VectorIndex,
@@ -1134,7 +1130,8 @@ fn window_walk(
     let cap = initial.max(WINDOW_CAP);
     let mut nearest = NearestFirst::new(dists, index);
     // page id -> (source factor, body generation), or `None` for a page that is gone or filtered
-    // out: a fixed-size entry per page read, no record.
+    // out: a fixed-size entry per page read and no record, like the ids of rejected pages a walk
+    // must remember to read each page once.
     let mut pages: HashMap<u64, Option<(f64, u64)>> = HashMap::new();
     let mut window_pages = WindowPages::default();
     let mut window = initial;
@@ -1168,13 +1165,7 @@ fn window_walk(
                 && chunk_passes(&chunk, scan.options)
                 && scan.admits(&chunk)?
             {
-                window_pages.take(
-                    scan,
-                    (stored.id, factor),
-                    &chunk,
-                    1.0 - dists[vector],
-                    vector,
-                );
+                window_pages.take(scan, (stored.id, factor), &chunk, 1.0 - dists[vector]);
             }
             #[cfg(test)]
             tests::note_retained(window_pages.best.len());
@@ -1186,13 +1177,17 @@ fn window_walk(
         window = window.saturating_mul(4).min(cap);
         escalations += 1;
     }
-    let read = scan.read;
-    window_pages.hits(|page_id, vector| {
-        let stored = &index.chunks[vector];
-        let page = read_page_by_id(read, page_id)?;
-        let chunk =
-            crate::get_json::<ChunkRecord>(read, &keys::chunk(stored.id, stored.chunk_index))?;
-        Ok(page.zip(chunk))
+    // Only the kept pages' records are read, each with the terms the walk used for its chunk: a
+    // page whose terms moved since (another statement of a shared transaction) drops its hit
+    // rather than pair its record with a chunk admitted under other terms.
+    window_pages.hits(keep, |page_id| {
+        let used = pages.get(&page_id).copied().flatten();
+        Ok(scan
+            .page_view(page_id)?
+            .and_then(|(page, (factor, generation))| {
+                used.is_some_and(|(f, g)| f.to_bits() == factor.to_bits() && g == generation)
+                    .then_some(page)
+            }))
     })
 }
 
@@ -1252,17 +1247,12 @@ fn full_scan(
                 (scanned.page.id, scanned.factor),
                 chunk,
                 1.0 - distance,
-                vector,
             );
         }
         let full = admitted.len() >= window;
         if window_pages.best.len() >= keep || !full || escalations >= WINDOW_ESCALATIONS {
-            return window_pages.hits(|page_id, vector| {
-                let scanned = pages[&page_id]
-                    .as_ref()
-                    .expect("a page with a hit was read");
-                let chunk = scanned.chunks[&index.chunks[vector].chunk_index].clone();
-                Ok(Some((scanned.page.clone(), chunk)))
+            return window_pages.hits(keep, |page_id| {
+                Ok(pages[&page_id].as_ref().map(|scanned| scanned.page.clone()))
             });
         }
         window = window.saturating_mul(4).min(cap);
@@ -1550,7 +1540,8 @@ mod tests {
     }
 
     /// Records what the window walk holds after a vector, for the retention tests: the pages it
-    /// keeps a candidate for, each with one chunk (the walk holds no other page or chunk record).
+    /// keeps a candidate for, each with one chunk record. The walk holds no page record and no other
+    /// chunk record; its fixed-size entry per page read (factor and generation) is not counted.
     pub(super) fn note_retained(kept: usize) {
         let now = (kept, kept);
         WALK_RETAINED.with(|peak| {
@@ -2871,17 +2862,23 @@ mod tests {
         );
     }
 
-    /// The index's chunk ids are the chunk records' ids, from the keyed entries and, under the
-    /// keyed index's test switch, from the records; a vector with no chunk record has none.
+    /// The index's chunk ids are the chunk records' ids, read by key: one read per chunk vector and
+    /// no scan of the chunk records or the chunk-id entries, however many chunks hold no vector
+    /// (a scan inside a transaction copies its range's staged entries).
     #[test]
     fn the_index_holds_each_vectors_chunk_id() {
         let s = store();
         page(&s, "default", "two", &[axis(0, 4), axis(1, 4)], json!({}));
         page(&s, "default", "one", &[axis(0, 4)], json!({}));
+        page(&s, "default", "bare", &vec![Vec::new(); 50], json!({}));
         let read = s.read().unwrap();
-        let expected: Vec<Option<u64>> = VectorIndex::build(&*read, 0)
-            .unwrap()
-            .chunks
+        let mut chunks = Vec::new();
+        scan_chunk_vectors(&*read, &mut |v| {
+            chunks.push(IndexedVector::new(v));
+            true
+        })
+        .unwrap();
+        let expected: Vec<Option<u64>> = chunks
             .iter()
             .map(|v| {
                 crate::get_json::<ChunkRecord>(&*read, &keys::chunk(v.id, v.chunk_index))
@@ -2891,13 +2888,82 @@ mod tests {
             .collect();
         assert_eq!(expected.len(), 3);
         assert!(expected.iter().all(Option::is_some));
-        for full in [false, true] {
-            crate::keyed_index::FULL_SCAN.with(|f| f.set(full));
-            let index = VectorIndex::build(&*read, 0).unwrap();
-            crate::keyed_index::FULL_SCAN.with(|f| f.set(false));
-            let ids: Vec<Option<u64>> = index.chunks.iter().map(|v| v.chunk_id).collect();
-            assert_eq!(ids, expected, "test switch {full}");
+        let counting = CountingRead {
+            inner: &*read,
+            reads: Default::default(),
+            chunk_gets: Default::default(),
+        };
+        fill_chunk_ids(&counting, &mut chunks).unwrap();
+        let ids: Vec<Option<u64>> = chunks.iter().map(|v| v.chunk_id).collect();
+        assert_eq!(ids, expected);
+        assert_eq!(
+            (counting.reads.get(), counting.chunk_gets.get()),
+            (3, 3),
+            "one chunk record read per vector, nothing scanned"
+        );
+        let index = VectorIndex::build(&*read, 0).unwrap();
+        let ids: Vec<Option<u64>> = index.chunks.iter().map(|v| v.chunk_id).collect();
+        assert_eq!(ids, expected);
+    }
+
+    /// The window's hits are its first `offset + limit` in hit order (score, page id, chunk id),
+    /// with the chunk record each page's best chunk was admitted with; only those pages' records
+    /// are read.
+    #[test]
+    fn window_hits_read_only_the_pages_they_return() {
+        let s = store();
+        let ids: Vec<u64> = (0..101)
+            .map(|i| {
+                page(
+                    &s,
+                    "default",
+                    &format!("w-{i:03}"),
+                    &[axis(0, 4)],
+                    json!({}),
+                )
+            })
+            .collect();
+        let read = s.read().unwrap();
+        let chunk = |page_id: u64| {
+            crate::get_json::<ChunkRecord>(&*read, &keys::chunk(page_id, 0))
+                .unwrap()
+                .unwrap()
+        };
+        let mut window = WindowPages::default();
+        let options = opts(json!({}));
+        let scan = ChunkScan {
+            read: &*read,
+            options: &options,
+            bounds: ScanBounds::parse(&options).unwrap(),
+            query_len: 4,
+            migrating: None,
+            archived: HashMap::new(),
+            owner_only: OwnerOnlyCache::default(),
+        };
+        // Every page ties at score 1 but the last, which scores 2 (a source factor).
+        for (n, &id) in ids.iter().enumerate() {
+            let factor = if n == 100 { 2.0 } else { 1.0 };
+            window.take(&scan, (id, factor), &chunk(id), 1.0);
         }
+        let mut read_pages = Vec::new();
+        let hits = window
+            .hits(2, |page_id| {
+                read_pages.push(page_id);
+                read_page_by_id(&*read, page_id)
+            })
+            .unwrap();
+        assert_eq!(read_pages, [ids[100], ids[0]]);
+        let got: Vec<(u64, u64, f64)> = hits
+            .iter()
+            .map(|h| (h.page.id, h.chunk.id, h.score))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (ids[100], chunk(ids[100]).id, 2.0),
+                (ids[0], chunk(ids[0]).id, 1.0)
+            ]
+        );
     }
 
     /// A statement that puts another chunk id at a place holding a vector, and writes no vector,
