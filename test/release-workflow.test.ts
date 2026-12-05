@@ -299,6 +299,7 @@ describe('release.yml ↔ ML-DSA-65 offline release signing (GST-5003)', () => {
     // Secret travels via step env, never inlined inside run: command text.
     const signStep = (sign.steps as any[]).find((s) => s.id === 'sign');
     expect(signStep.env.GBRAIN_RELEASE_MLDSA65_PRIVATE_KEY).toBe('${{ secrets.GBRAIN_RELEASE_MLDSA65_PRIVATE_KEY }}');
+    expect(signStep.env.GBRAIN_RELEASE_MLDSA65_ADDITIONAL_PRIVATE_KEY).toBe('${{ secrets.GBRAIN_RELEASE_MLDSA65_ADDITIONAL_PRIVATE_KEY }}');
     expect(String(signStep.run)).not.toContain('secrets.');
   });
 
@@ -321,20 +322,34 @@ describe('release.yml ↔ ML-DSA-65 offline release signing (GST-5003)', () => {
     expect(versionRun).toContain('src/core/release-mldsa65-keyring.json');
 
     const start = versionRun.indexOf('expected="gbrain-darwin-arm64');
-    const end = versionRun.indexOf('if [ "$complete" = "true" ]', start);
+    const end = versionRun.indexOf('# Verify published release asset digests', start);
     const snippet = versionRun.slice(start, end);
     const base = [...EXPECTED_ASSETS, ...EXPECTED_ARCHIVES, ...RUST_ADDON_ASSETS, 'gbrain-skill-resolver.mjs', 'gbrain-skill-resolver.mjs.sha256'];
-    const evalComplete = (assets: string[], requireSigning: boolean) =>
-      execFileSync(
-        'bash',
-        ['-c', `assets="$1"; REQUIRE_MLDSA65_SIGNING="$2"\n${snippet}\necho "$complete"`, 'bash', assets.sort().join(','), String(requireSigning)],
-        { cwd: ROOT, encoding: 'utf8' },
-      ).trim();
+    const evalComplete = (assets: string[], requireSigning: boolean, keyringObj: unknown) => {
+      const work = mkdtempSync(join(tmpdir(), 'gbrain-rel-complete-'));
+      try {
+        mkdirSync(join(work, 'src', 'core'), { recursive: true });
+        writeFileSync(join(work, 'src', 'core', 'release-mldsa65-keyring.json'), JSON.stringify(keyringObj));
+        return execFileSync(
+          'bash',
+          ['-c', `assets="$1"; REQUIRE_MLDSA65_SIGNING="$2"\n${snippet}\necho "$complete"`, 'bash', assets.sort().join(','), String(requireSigning)],
+          { cwd: work, encoding: 'utf8' },
+        ).trim();
+      } finally {
+        rmSync(work, { recursive: true, force: true });
+      }
+    };
 
-    expect(evalComplete(base, false)).toBe('false'); // missing SHA256SUMS
-    expect(evalComplete([...base, 'SHA256SUMS'], false)).toBe('true'); // Phase 0 unsigned complete
-    expect(evalComplete([...base, 'SHA256SUMS'], true)).toBe('false'); // signing required -> missing .sig
-    expect(evalComplete([...base, 'SHA256SUMS', 'SHA256SUMS.mldsa65.sig'], true)).toBe('true');
+    const emptyKr = { enforcedFromVersion: null, keys: [] };
+    const revokedWithFloorKr = { enforcedFromVersion: '0.60.810.0', keys: [{ status: 'revoked' }] };
+    expect(evalComplete(base, false, emptyKr)).toBe('false'); // missing SHA256SUMS
+    expect(evalComplete([...base, 'SHA256SUMS'], false, emptyKr)).toBe('true'); // Phase 0 unsigned complete
+    expect(evalComplete([...base, 'SHA256SUMS'], true, emptyKr)).toBe('false'); // flag requires .sig
+    expect(evalComplete([...base, 'SHA256SUMS'], false, revokedWithFloorKr)).toBe('false'); // floor requires .sig even if keys revoked
+    expect(evalComplete([...base, 'SHA256SUMS', 'SHA256SUMS.mldsa65.sig'], false, revokedWithFloorKr)).toBe('true');
+    // Digest drift guard is present in version job
+    expect(versionRun).toContain('--pattern SHA256SUMS');
+    expect(versionRun).toContain('select(.digest != null');
   });
 });
 

@@ -141,6 +141,9 @@ export async function runUpgrade(args: string[], opts: { targetVersion?: string 
       const result = await runBinarySelfUpdate(process.execPath, { currentVersion: oldVersion });
       if (result.ok) {
         upgraded = true;
+      } else if (result.reason === 'already_newer') {
+        console.log(`Already running gbrain ${oldVersion}, which is newer than the latest published release${result.targetVersion ? ` (${result.targetVersion})` : ''}; existing binary unchanged.`);
+        return;
       } else if (result.reason === 'unsupported_platform' || result.reason === 'no_asset') {
         console.log('No published binary for this platform/arch.');
         console.log('Download the latest binary from GitHub Releases:');
@@ -168,6 +171,7 @@ export async function runUpgrade(args: string[], opts: { targetVersion?: string 
           error: `${result.reason}${result.error ? `: ${result.error}` : ''}`,
           recover: brew ? 'brew upgrade gbrain && gbrain post-upgrade' : 'Download from https://github.com/garrytan/gbrain/releases',
         });
+        setCliExitVerdict(1);
       }
       break;
     }
@@ -361,7 +365,7 @@ async function installStableRelease(method: string, target: { version: string; c
   if (ctx.checkBunFloor && method !== 'binary' && refuseForBunFloor(await readPackageTarget(spec), target.version)) return 'refused';
   if (method === 'binary') {
     const { runBinarySelfUpdate, fetchReleaseByTag } = await import('../core/binary-self-update.ts');
-    const result = await runBinarySelfUpdate(process.execPath, { expectedVersion: target.version, fetchRelease: () => fetchReleaseByTag(`v${target.version}`) });
+    const result = await runBinarySelfUpdate(process.execPath, { currentVersion: ctx.oldVersion, expectedVersion: target.version, fetchRelease: () => fetchReleaseByTag(`v${target.version}`) });
     if (result.ok) return 'installed';
     console.error(`Binary self-update to the stable release ${target.version} failed (${result.reason}${result.error ? `: ${result.error}` : ''}). Your existing binary is unchanged.`);
     recordUpgradeError({ phase: 'binary-self-update', fromVersion: ctx.oldVersion, toVersion: target.version, error: `${result.reason}`, recover: 'Retry gbrain upgrade --channel stable, or download the release asset manually.' });

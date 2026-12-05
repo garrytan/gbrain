@@ -553,7 +553,12 @@ export function isSignatureRequiredForVersion(
   if (!v) return true;
   if (keyring.enforcedFromVersion !== null) {
     const floor = parseSemver(keyring.enforcedFromVersion);
-    if (!floor || !semverGt(floor, v)) return true;
+    // When an explicit enforcement floor is set, it is the canonical boundary:
+    // versions >= floor require a signature (even if all keys were revoked),
+    // while historical versions < floor retain pre-enforcement compatibility
+    // unless a .sig is present or the running client already enforces PQ.
+    if (!floor) return true;
+    return !semverGt(floor, v);
   }
   const hasActive = keyring.keys.some((k) => k.status === 'active');
   if (hasActive && keyring.keys.some((k) => k.status !== 'revoked' && versionInKeyRange(version, k))) {

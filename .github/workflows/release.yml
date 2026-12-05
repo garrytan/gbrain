@@ -98,11 +98,30 @@ jobs:
             case ",$assets," in *",$name,"*) ;; *) complete=false ;; esac
           done
           # Checksum manifest (always published) and ML-DSA-65 detached signature
-          # (required once an active key is pinned in src/core/release-mldsa65-keyring.json
-          # or GBRAIN_REQUIRE_MLDSA65_SIGNING=true).
+          # (required once an active key or enforcedFromVersion is pinned in
+          # src/core/release-mldsa65-keyring.json, or GBRAIN_REQUIRE_MLDSA65_SIGNING=true).
           case ",$assets," in *",SHA256SUMS,"*) ;; *) complete=false ;; esac
-          if [ "$REQUIRE_MLDSA65_SIGNING" = "true" ] || jq -e '(.keys // []) | any(.status == "active")' src/core/release-mldsa65-keyring.json >/dev/null 2>&1; then
+          if [ "$REQUIRE_MLDSA65_SIGNING" = "true" ] || jq -e '((.keys // []) | any(.status == "active")) or (.enforcedFromVersion != null)' src/core/release-mldsa65-keyring.json >/dev/null 2>&1; then
             case ",$assets," in *",SHA256SUMS.mldsa65.sig,"*) ;; *) complete=false ;; esac
+          fi
+          # Verify published release asset digests match the published SHA256SUMS
+          # so an interrupted partial repair cannot be skipped as complete.
+          if [ "$complete" = "true" ]; then
+            sums_tmp="$(mktemp -d)"
+            if gh release download "v$version" --repo "$GITHUB_REPOSITORY" --dir "$sums_tmp" --pattern SHA256SUMS 2>/dev/null && [ -s "$sums_tmp/SHA256SUMS" ]; then
+              digests="$(gh release view "v$version" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[] | select(.digest != null and (.digest | startswith("sha256:"))) | "\(.digest | sub("^sha256:"; ""))  \(.name)"' 2>/dev/null || true)"
+              for name in "${names[@]}"; do
+                want="$(awk -v n="$name" '$2 == n { print $1 }' "$sums_tmp/SHA256SUMS" | head -n 1)"
+                got="$(printf '%s\n' "$digests" | awk -v n="$name" '$2 == n { print $1 }' | head -n 1)"
+                if [ -z "$want" ] || { [ -n "$got" ] && [ "$want" != "$got" ]; }; then
+                  complete=false
+                  break
+                fi
+              done
+            else
+              complete=false
+            fi
+            rm -rf "$sums_tmp"
           fi
           if [ "$complete" = "true" ]; then
             echo "exists=true" >> "$GITHUB_OUTPUT"
@@ -506,6 +525,8 @@ jobs:
           RELEASE_VERSION: ${{ needs.version.outputs.version }}
           GBRAIN_RELEASE_MLDSA65_PRIVATE_KEY: ${{ secrets.GBRAIN_RELEASE_MLDSA65_PRIVATE_KEY }}
           GBRAIN_RELEASE_MLDSA65_KEY_ID: ${{ vars.GBRAIN_RELEASE_MLDSA65_KEY_ID }}
+          GBRAIN_RELEASE_MLDSA65_ADDITIONAL_PRIVATE_KEY: ${{ secrets.GBRAIN_RELEASE_MLDSA65_ADDITIONAL_PRIVATE_KEY }}
+          GBRAIN_RELEASE_MLDSA65_ADDITIONAL_KEY_ID: ${{ vars.GBRAIN_RELEASE_MLDSA65_ADDITIONAL_KEY_ID }}
           GBRAIN_REQUIRE_MLDSA65_SIGNING: ${{ vars.GBRAIN_REQUIRE_MLDSA65_SIGNING }}
         run: |
           set -euo pipefail

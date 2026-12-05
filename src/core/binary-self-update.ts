@@ -119,6 +119,7 @@ export type BinarySelfUpdateReason =
   | 'unsupported_platform'
   | 'fetch_failed'
   | 'no_asset'
+  | 'already_newer'
   | 'download_failed'
   | 'integrity_unavailable'
   | 'integrity_failed'
@@ -337,23 +338,56 @@ export async function defaultFetchTextAsset(url: string, maxBytes: number): Prom
   return buf;
 }
 
-export async function defaultDownload(url: string, destPath: string): Promise<void> {
+export async function defaultDownload(url: string, destPath: string, maxBytes: number = MAX_BINARY_DOWNLOAD_BYTES): Promise<void> {
   const res = await fetch(url, {
     headers: { 'User-Agent': 'gbrain-self-upgrade' },
     redirect: 'follow',
     signal: AbortSignal.timeout(120_000),
   });
   if (!res.ok) throw new Error(`download HTTP ${res.status}`);
-  const buf = await readResponseBounded(res, MAX_BINARY_DOWNLOAD_BYTES);
-  if (buf.length === 0) throw new Error('downloaded asset is empty');
-  // Exclusive create (wx, 0600) refuses symlinks and pre-existing files; fsync
-  // on the writable descriptor prevents torn files on crash and works on Windows.
+  const lenHeader = res.headers.get('content-length');
+  if (lenHeader !== null) {
+    const declared = Number(lenHeader);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      throw new Error(`downloaded asset exceeds maximum allowed size (${maxBytes} bytes)`);
+    }
+  }
+  // Stream chunks directly into the exclusive (wx, 0600) descriptor so large
+  // binaries never double memory in Buffer.concat; fsync on the writable fd
+  // prevents torn files on crash and satisfies Windows FlushFileBuffers.
   const fd = openSync(destPath, 'wx', 0o600);
+  let total = 0;
+  let succeeded = false;
   try {
-    writeFileSync(fd, buf);
+    if (!res.body) {
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (buf.length > maxBytes) throw new Error(`downloaded asset exceeds maximum allowed size (${maxBytes} bytes)`);
+      if (buf.length > 0) writeFileSync(fd, buf);
+      total = buf.length;
+    } else {
+      const reader = res.body.getReader();
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value || value.byteLength === 0) continue;
+          total += value.byteLength;
+          if (total > maxBytes) {
+            await reader.cancel();
+            throw new Error(`downloaded asset exceeds maximum allowed size (${maxBytes} bytes)`);
+          }
+          writeFileSync(fd, value);
+        }
+      } finally {
+        reader.releaseLock();
+      }
+    }
+    if (total === 0) throw new Error('downloaded asset is empty');
     fsyncSync(fd);
+    succeeded = true;
   } finally {
     closeSync(fd);
+    if (!succeeded) safeUnlink(destPath);
   }
 }
 
@@ -567,6 +601,16 @@ function resolveSwapTarget(targetPath: string): string {
   return targetPath;
 }
 
+function readInstalledBinaryVersion(binaryPath: string): string | null {
+  try {
+    const out = execFileSync(binaryPath, ['--version'], { encoding: 'utf-8', timeout: 5_000 });
+    return /\bgbrain\s+v?(\d+\.\d+\.\d+(?:\.\d+)?)\b/i.exec(out)?.[1] ?? null;
+  } catch {
+    // silent-read-ok: target binary may be a non-executable fixture in unit tests or missing on disk
+    return null;
+  }
+}
+
 function hasDuplicateAssetNames(assets: readonly ReleaseAsset[], names: readonly string[]): boolean {
   const watched = new Set(names);
   const seen = new Set<string>();
@@ -665,8 +709,8 @@ export async function runBinarySelfUpdate(
     if (curTuple && tgtTuple && semverGt(curTuple, tgtTuple)) {
       return {
         ok: false,
-        reason: 'version_mismatch',
-        error: `Refusing downgrade from ${deps.currentVersion} to ${targetVersion}`,
+        reason: 'already_newer',
+        error: `Running version ${deps.currentVersion} is already newer than ${targetVersion}`,
         asset: assetName,
         targetVersion,
       };
@@ -694,15 +738,24 @@ export async function runBinarySelfUpdate(
   const hasConfiguredTrust = keyring.keys.length > 0 || keyring.enforcedFromVersion !== null;
   const sigAsset = release.assets.find((a) => a.name === SHA256SUMS_SIG_ASSET_NAME);
   const sumsAsset = release.assets.find((a) => a.name === SHA256SUMS_ASSET_NAME);
-  const sigRequired = isSignatureRequiredForVersion(targetVersion, keyring);
+  // Once a running binary enforces ML-DSA-65, an unauthenticated channel rollback
+  // cannot downgrade it across the floor to an unsigned pre-enforcement build.
+  const callerEnforcesPq =
+    hasConfiguredTrust &&
+    deps.currentVersion !== undefined &&
+    isSignatureRequiredForVersion(deps.currentVersion, keyring);
+  const sigRequired = isSignatureRequiredForVersion(targetVersion, keyring) || callerEnforcesPq;
   let verifiedManifest: ReadonlyMap<string, string> | null = null;
 
   if (hasConfiguredTrust && (sigRequired || sigAsset !== undefined)) {
     if (!sigAsset || !sumsAsset) {
+      const crossingFloor = callerEnforcesPq && !isSignatureRequiredForVersion(targetVersion, keyring);
       return {
         ok: false,
         reason: 'pq_signature_missing',
-        error: `Release ${rawTag} is missing ${!sigAsset ? SHA256SUMS_SIG_ASSET_NAME : SHA256SUMS_ASSET_NAME}`,
+        error: crossingFloor
+          ? `Refusing unsigned downgrade to ${rawTag} across the ML-DSA-65 enforcement floor`
+          : `Release ${rawTag} is missing ${!sigAsset ? SHA256SUMS_SIG_ASSET_NAME : SHA256SUMS_ASSET_NAME}`,
         asset: assetName,
         targetVersion,
       };
@@ -839,6 +892,23 @@ export async function runBinarySelfUpdate(
     // version of the release tag it was verified against.
     if (!checkVersion(staged, targetVersion)) {
       return { ok: false, reason: 'version_mismatch', asset: assetName, targetVersion };
+    }
+
+    // Concurrent-swap race guard: if another updater already installed a strictly
+    // newer release onto swapTarget while we downloaded, do not clobber it.
+    if (deps.currentVersion !== undefined && deps.expectedVersion === undefined) {
+      const onDisk = readInstalledBinaryVersion(swapTarget);
+      const onDiskTuple = onDisk ? parseSemver(onDisk) : null;
+      const tgtTuple = parseSemver(targetVersion);
+      if (onDiskTuple && tgtTuple && semverGt(onDiskTuple, tgtTuple)) {
+        return {
+          ok: false,
+          reason: 'already_newer',
+          error: `Another upgrade already installed newer version ${onDisk}`,
+          asset: assetName,
+          targetVersion,
+        };
+      }
     }
 
     try {

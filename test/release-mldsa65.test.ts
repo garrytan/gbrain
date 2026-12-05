@@ -23,6 +23,7 @@ import {
   SHA256SUMS_ASSET_NAME,
   SHA256SUMS_SIG_ASSET_NAME,
   defaultCheckVersion,
+  defaultDownload,
   fetchAlphaRelease,
   fetchReleaseByTag,
   runBinarySelfUpdate,
@@ -38,6 +39,7 @@ import {
   parseSha256Sums,
   parseSignatureEnvelope,
   signReleaseManifest,
+  validateKeyringConfig,
   verifyReleaseManifestSignature,
   type ReleaseMlDsa65Key,
   type ReleaseMlDsa65KeyringConfig,
@@ -420,6 +422,54 @@ describe('scripts/release-keygen-mldsa65.ts & scripts/release-sign-mldsa65.ts', 
       ], { encoding: 'utf8', input: privPem, env: { ...process.env, GBRAIN_RELEASE_MLDSA65_PRIVATE_KEY: '' } });
       expect(rStdin.status).toBe(0);
 
+      // 4e. Revoking the last active key while enforcedFromVersion covers the tag FAILS CLOSED (never resumes unsigned publication!)
+      const revokedFloorKeyringPath = join(dir, 'revoked-floor-keyring.json');
+      writeFileSync(revokedFloorKeyringPath, JSON.stringify({
+        enforcedFromVersion: '0.60.810.0',
+        keys: [{ key_id: 'gbrain-2026-01', algorithm: 'ML-DSA-65', spkiPem: kgOut.spki_pem, status: 'revoked', notBeforeVersion: '0.60.810.0', notAfterVersion: null }],
+      }));
+      const rRevokedFloor = spawnSync('bun', [
+        join(ROOT, 'scripts/release-sign-mldsa65.ts'),
+        '--tag', 'v0.60.810.0', '--keyring', revokedFloorKeyringPath, '--out-dir', join(dir, 'outRevokedFloor'),
+        '--file', binFile, '--file', arcFile,
+      ], { encoding: 'utf8', env: { ...process.env, GBRAIN_RELEASE_MLDSA65_PRIVATE_KEY: '', GBRAIN_REQUIRE_MLDSA65_SIGNING: '' } });
+      expect(rRevokedFloor.status).not.toBe(0);
+
+      // 4f. Production dual-signing during key rotation (K2 active + K1 retiring): K1-only client verifies the K2+K1 release!
+      const k2PrivPath = join(dir, 'k2.pem');
+      const kg2 = spawnSync('bun', [join(ROOT, 'scripts/release-keygen-mldsa65.ts'), '--out-private', k2PrivPath, '--key-id', 'gbrain-2026-02', '--json'], { encoding: 'utf8' });
+      expect(kg2.status).toBe(0);
+      const kg2Out = JSON.parse(kg2.stdout);
+      const k2PrivPem = readFileSync(k2PrivPath, 'utf8');
+      const rotationKeyringPath = join(dir, 'rotation-keyring.json');
+      const k1RetiringEntry: ReleaseMlDsa65Key = { key_id: 'gbrain-2026-01', algorithm: 'ML-DSA-65', spkiPem: kgOut.spki_pem, status: 'retiring', notBeforeVersion: '0.60.810.0', notAfterVersion: '0.60.820.0' };
+      const k2ActiveEntry: ReleaseMlDsa65Key = { key_id: 'gbrain-2026-02', algorithm: 'ML-DSA-65', spkiPem: kg2Out.spki_pem, status: 'active', notBeforeVersion: '0.60.815.0', notAfterVersion: null };
+      writeFileSync(rotationKeyringPath, JSON.stringify({ enforcedFromVersion: '0.60.810.0', keys: [k1RetiringEntry, k2ActiveEntry] }));
+      const outDual = join(dir, 'outDual');
+      const rDual = spawnSync('bun', [
+        join(ROOT, 'scripts/release-sign-mldsa65.ts'),
+        '--tag', 'v0.60.816.0', '--keyring', rotationKeyringPath, '--out-dir', outDual,
+        '--file', binFile, '--file', arcFile,
+      ], {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          GBRAIN_RELEASE_MLDSA65_PRIVATE_KEY: k2PrivPem,
+          GBRAIN_RELEASE_MLDSA65_KEY_ID: 'gbrain-2026-02',
+          GBRAIN_RELEASE_MLDSA65_ADDITIONAL_PRIVATE_KEY: privPem,
+          GBRAIN_RELEASE_MLDSA65_ADDITIONAL_KEY_ID: 'gbrain-2026-01',
+        },
+      });
+      expect(rDual.status).toBe(0);
+      // Verify older K1-only client accepts the dual-signed K2+K1 release produced by scripts/release-sign-mldsa65.ts
+      const k1OnlyVerify = verifyReleaseManifestSignature({
+        expectedTag: 'v0.60.816.0',
+        rawSha256Sums: readFileSync(join(outDual, 'SHA256SUMS')),
+        rawSignature: readFileSync(join(outDual, 'SHA256SUMS.mldsa65.sig')),
+        keyring: { enforcedFromVersion: '0.60.810.0', keys: [k1RetiringEntry] },
+      });
+      expect(k1OnlyVerify.ok).toBe(true);
+
       // 5. --verify-only passes on authentic outputs, fails on tampered artifact
       const rVerifyOk = spawnSync('bun', [
         join(ROOT, 'scripts/release-sign-mldsa65.ts'),
@@ -631,12 +681,39 @@ describe('runBinarySelfUpdate with offline ML-DSA-65 verification', () => {
         checkVersion: () => true,
       });
       expect(res.ok).toBe(true);
-      expect(RELEASE_MLDSA65_KEYRING).toEqual([]);
-      expect(MLDSA65_ENFORCED_FROM_VERSION).toBeNull();
+      // Production keyring config is always structurally valid regardless of rollout phase.
+      expect(validateKeyringConfig({ enforcedFromVersion: MLDSA65_ENFORCED_FROM_VERSION, keys: RELEASE_MLDSA65_KEYRING })).toBeNull();
     });
   });
 
-  test('pre-download tag pinning & downgrade guard reject mismatched/older tags before downloading anything', async () => {
+  test('enforcing client refuses unsigned rollback across enforcement floor even when expectedVersion is supplied', async () => {
+    await withTmp(async (dir) => {
+      const target = join(dir, 'gbrain');
+      writeFileSync(target, 'ENFORCING_BINARY');
+      const k1 = makeEphemeralKey({ notBeforeVersion: '0.60.810.0' });
+      const keyring: ReleaseMlDsa65KeyringConfig = { enforcedFromVersion: '0.60.810.0', keys: [k1.key] };
+      const histUnsigned = buildSignedRelease('v0.60.805.0', k1, { includeArchive: false, includeSig: false, includeSums: false });
+      let downloaded = false;
+
+      const res = await runBinarySelfUpdate(target, {
+        platform: 'linux',
+        arch: 'x64',
+        keyring,
+        currentVersion: '0.60.812.0',
+        expectedVersion: '0.60.805.0',
+        fetchRelease: async () => ({ tag: 'v0.60.805.0', assets: histUnsigned.assets }),
+        fetchAttestation: histUnsigned.fetchAttestation,
+        download: async () => { downloaded = true; },
+      });
+      expect(res.ok).toBe(false);
+      expect(res.reason).toBe('pq_signature_missing');
+      expect(res.error).toContain('enforcement floor');
+      expect(downloaded).toBe(false);
+      expect(readFileSync(target, 'utf8')).toBe('ENFORCING_BINARY');
+    });
+  });
+
+  test('pre-download tag pinning rejects mismatched tag with version_mismatch and newer running alpha returns already_newer without downloading', async () => {
     await withTmp(async (dir) => {
       const target = join(dir, 'gbrain');
       writeFileSync(target, 'OLD');
@@ -654,7 +731,7 @@ describe('runBinarySelfUpdate with offline ML-DSA-65 verification', () => {
       expect(r1.reason).toBe('version_mismatch');
       expect(downloaded).toBe(false);
 
-      // currentVersion downgrade refusal
+      // currentVersion already newer than published alpha release -> already_newer (not integrity error)
       const r2 = await runBinarySelfUpdate(target, {
         platform: 'linux',
         arch: 'x64',
@@ -663,8 +740,81 @@ describe('runBinarySelfUpdate with offline ML-DSA-65 verification', () => {
         download: async () => { downloaded = true; },
       });
       expect(r2.ok).toBe(false);
-      expect(r2.reason).toBe('version_mismatch');
+      expect(r2.reason).toBe('already_newer');
       expect(downloaded).toBe(false);
+    });
+  });
+
+  test('concurrent swap race: slower updater refuses to overwrite a newer binary that landed on disk mid-download', async () => {
+    await withTmp(async (dir) => {
+      const target = join(dir, 'gbrain');
+      writeFileSync(target, '#!/bin/sh\necho "gbrain 0.60.809.0"\n');
+      chmodSync(target, 0o755);
+      const k1 = makeEphemeralKey({ notBeforeVersion: '0.60.810.0' });
+      const rel = buildSignedRelease('v0.60.810.0', k1, { includeArchive: false });
+
+      const res = await runBinarySelfUpdate(target, {
+        platform: 'linux',
+        arch: 'x64',
+        currentVersion: '0.60.809.0',
+        keyring: { enforcedFromVersion: '0.60.810.0', keys: [k1.key] },
+        fetchRelease: async () => ({ tag: 'v0.60.810.0', assets: rel.assets }),
+        fetchTextAsset: rel.fetchTextAsset,
+        fetchAttestation: rel.fetchAttestation,
+        download: async (_url, dest) => {
+          writeFileSync(dest, RAW_BYTES);
+          // Simulate a faster concurrent updater swapping v0.60.811.0 onto target mid-flight
+          writeFileSync(target, '#!/bin/sh\necho "gbrain 0.60.811.0"\n');
+          chmodSync(target, 0o755);
+        },
+        smoke: () => true,
+        checkVersion: () => true,
+      });
+      expect(res.ok).toBe(false);
+      expect(res.reason).toBe('already_newer');
+      expect(execFileSync(target, ['--version'], { encoding: 'utf8' }).trim()).toBe('gbrain 0.60.811.0');
+    });
+  });
+
+  test('streaming defaultDownload writes chunked body to 0600 file and unlinks on size cap overflow', async () => {
+    const realFetch = globalThis.fetch;
+    await withTmp(async (dir) => {
+      try {
+        // Multi-chunk stream succeeds
+        globalThis.fetch = (async () =>
+          new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.enqueue(new TextEncoder().encode('chunk1-'));
+                controller.enqueue(new TextEncoder().encode('chunk2'));
+                controller.close();
+              },
+            }),
+            { status: 200 },
+          )) as unknown as typeof fetch;
+        const okPath = join(dir, 'ok.bin');
+        await defaultDownload('https://example.test/ok', okPath, 64);
+        expect(readFileSync(okPath, 'utf8')).toBe('chunk1-chunk2');
+        expect(statSync(okPath).mode & 0o777).toBe(0o600);
+
+        // Overflow stream fails and cleans up partial file
+        globalThis.fetch = (async () =>
+          new Response(
+            new ReadableStream({
+              start(controller) {
+                controller.enqueue(new Uint8Array(40));
+                controller.enqueue(new Uint8Array(40));
+                controller.close();
+              },
+            }),
+            { status: 200 },
+          )) as unknown as typeof fetch;
+        const bigPath = join(dir, 'too-big.bin');
+        await expect(defaultDownload('https://example.test/big', bigPath, 64)).rejects.toThrow('maximum allowed size');
+        expect(existsSync(bigPath)).toBe(false);
+      } finally {
+        globalThis.fetch = realFetch;
+      }
     });
   });
 
@@ -811,12 +961,16 @@ describe('runBinarySelfUpdate with offline ML-DSA-65 verification', () => {
     });
   });
 
-  test('isSignatureRequiredForVersion enforces floor and active key coverage cleanly', () => {
-    const k1 = makeEphemeralKey({ notBeforeVersion: '0.60.810.0' });
-    const kr: ReleaseMlDsa65KeyringConfig = { enforcedFromVersion: '0.60.810.0', keys: [k1.key] };
+  test('isSignatureRequiredForVersion treats enforcedFromVersion as canonical floor even when active key omits notBeforeVersion or all keys are revoked', () => {
+    const kUnbounded = makeEphemeralKey({ notBeforeVersion: null });
+    const kr: ReleaseMlDsa65KeyringConfig = { enforcedFromVersion: '0.60.810.0', keys: [kUnbounded.key] };
     expect(isSignatureRequiredForVersion('0.60.810.0', kr)).toBe(true);
     expect(isSignatureRequiredForVersion('0.60.811.0', kr)).toBe(true);
+    // Key with notBeforeVersion: null must NOT override explicit enforcedFromVersion on historical pre-enforcement tags
     expect(isSignatureRequiredForVersion('0.60.809.0', kr)).toBe(false);
+    // Revoking the last active key while enforcedFromVersion is set STILL requires a signature (fails closed)
+    const krAllRevoked: ReleaseMlDsa65KeyringConfig = { enforcedFromVersion: '0.60.810.0', keys: [{ ...kUnbounded.key, status: 'revoked' }] };
+    expect(isSignatureRequiredForVersion('0.60.810.0', krAllRevoked)).toBe(true);
     expect(isSignatureRequiredForVersion('0.60.810.0', { enforcedFromVersion: null, keys: [] })).toBe(false);
   });
 });

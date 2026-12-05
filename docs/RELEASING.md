@@ -716,22 +716,31 @@ Standalone binaries verify `SHA256SUMS` + `SHA256SUMS.mldsa65.sig` offline in
 
 **Key rotation & emergency revocation:**
 
-- **Rotate without stranding clients:** (1) add the new key `K2` with
-  `status: "active"` alongside `K1` in `src/core/release-mldsa65-keyring.json`
-  and ship a release so clients pick up `K2`; (2) replace
-  `GBRAIN_RELEASE_MLDSA65_PRIVATE_KEY` in the `release-signing` environment
-  with `K2` (and set `vars.GBRAIN_RELEASE_MLDSA65_KEY_ID` if multiple active
-  keys exist); (3) mark `K1` as `status: "retiring"` with `notAfterVersion` set
-  to the final version `K1` signed.
+- **Rotate without stranding clients (dual-signed overlap):** (1) add the new
+  key `K2` with `status: "active"` alongside `K1` in
+  `src/core/release-mldsa65-keyring.json`; (2) in the `release-signing`
+  environment, set `GBRAIN_RELEASE_MLDSA65_PRIVATE_KEY` to `K2` and set
+  `GBRAIN_RELEASE_MLDSA65_ADDITIONAL_PRIVATE_KEY` to `K1` (with optional
+  `vars.GBRAIN_RELEASE_MLDSA65_KEY_ID` /
+  `vars.GBRAIN_RELEASE_MLDSA65_ADDITIONAL_KEY_ID`) while marking `K1` as
+  `status: "retiring"` with `notAfterVersion` covering the overlap window — CI
+  dual-signs `SHA256SUMS.mldsa65.sig` with both `K2` and `K1` and self-verifies
+  that a `K1`-only client accepts the release, so clients that skipped
+  intermediate releases still self-update smoothly; (3) once the overlap window
+  ends, clear `GBRAIN_RELEASE_MLDSA65_ADDITIONAL_PRIVATE_KEY`.
 - **Revoke a compromised key:** change its `status` to `"revoked"` in
   `src/core/release-mldsa65-keyring.json` (keep the entry rather than deleting
-  it so clients return `pq_key_revoked` unambiguously for every version).
+  it so clients return `pq_key_revoked` unambiguously for every version). While
+  `enforcedFromVersion` is set, revoking the last active key fails release
+  publication closed until a replacement active key is pinned and provisioned.
 
 **Scope boundary:** the ML-DSA-65 signature authenticates a release's artifacts
 against its exact version tag; moving channel pointers (`latest-stable`,
 `stable`) and initial shell downloads via `scripts/install.sh` remain
-Sigstore-attested (alpha self-updates also enforce a pre-download floor against
-downgrading below the currently running binary version).
+Sigstore-attested. Once a running binary enforces ML-DSA-65, self-update refuses
+unauthenticated rollbacks across the enforcement floor to unsigned
+pre-enforcement binaries (`pq_signature_missing`), and alpha self-updates skip
+downgrades when already running a newer build (`already_newer`).
 
 ### Release CI gate
 
