@@ -3732,7 +3732,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "area": "skills",
     "effect": "brain",
-    "destructive": false
+    "destructive": true
   },
   {
     "name": "sync_brain_skills",
@@ -3840,7 +3840,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "area": "sync",
     "effect": "brain",
-    "destructive": false
+    "destructive": true
   },
   {
     "name": "put_raw_data",
@@ -3868,7 +3868,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "write",
     "area": "pages",
     "effect": "brain",
-    "destructive": false
+    "destructive": true
   },
   {
     "name": "get_raw_data",
@@ -4143,7 +4143,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "localOnly": true,
     "area": "files",
     "effect": "brain",
-    "destructive": false
+    "destructive": true
   },
   {
     "name": "file_url",
@@ -4207,7 +4207,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "area": "files",
     "effect": "brain",
-    "destructive": false
+    "destructive": true
   },
   {
     "name": "file_verify",
@@ -4907,11 +4907,11 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "annotations": {
       "title": "log_action (action ledger)",
-      "destructiveHint": false
+      "destructiveHint": true
     },
     "area": "action-ledger",
     "effect": "brain",
-    "destructive": false
+    "destructive": true
   },
   {
     "name": "ledger",
@@ -5218,7 +5218,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "admin",
     "area": "jobs",
     "effect": "brain",
-    "destructive": false
+    "destructive": true
   },
   {
     "name": "get_job",
@@ -5352,7 +5352,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "admin",
     "area": "jobs",
     "effect": "brain",
-    "destructive": false
+    "destructive": true
   },
   {
     "name": "get_job_progress",
@@ -5413,7 +5413,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "admin",
     "area": "jobs",
     "effect": "brain",
-    "destructive": false
+    "destructive": true
   },
   {
     "name": "replay_job",
@@ -5438,7 +5438,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "mutating": true,
     "area": "jobs",
     "effect": "brain",
-    "destructive": false
+    "destructive": true
   },
   {
     "name": "send_job_message",
@@ -6439,7 +6439,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "localOnly": true,
     "area": "takes",
     "effect": "brain",
-    "destructive": false
+    "destructive": true
   },
   {
     "name": "whoami",
@@ -9438,7 +9438,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "write",
     "area": "household",
     "effect": "brain",
-    "destructive": false
+    "destructive": true
   },
   {
     "name": "household_mark",
@@ -9500,7 +9500,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "write",
     "area": "household",
     "effect": "brain",
-    "destructive": false
+    "destructive": true
   },
   {
     "name": "household_replace",

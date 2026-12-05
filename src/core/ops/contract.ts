@@ -904,7 +904,8 @@ export interface Operation {
   idempotent?: boolean;
   /**
    * Whether this mutating op performs a genuinely destructive, irreversible,
-   * removal, cancellation, revocation, undo/revert, cache-wipe, migration, or
+   * unversioned-overwrite, removal, cancellation, revocation, spend-reversal,
+   * undo/revert, page-deleting sync/job, cache-wipe, migration, or
    * policy-override action (GST-4935, refined in GST-5199). Routine versioned,
    * git-backed, or additive memory writes are `false`. Drives MCP
    * `annotations.destructiveHint` on mutating tools (`readOnlyHint: false`).
