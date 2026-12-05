@@ -264,6 +264,10 @@ addon_job_key() {   # print the reuse key of the tree in $WT, or fail (tracked e
   tools=$(bun --version && rustc --version && uname -sm) || return 1
   printf '%s\n' "$tree" "$gate" "$tools" | sha256sum | cut -d' ' -f1
 }
+addon_job_census() {   # fail when the addon job and the test tree disagree (the rules are in the census script header)
+  [ -f "$CENSUS" ] && [ -f "$SELF_DIR/addon-test-gaps.tsv" ] || { echo "PARITY_FAIL $CENSUS or addon-test-gaps.tsv is missing: keep scripts/trunk/addon-job-census.ts and addon-test-gaps.tsv beside this script"; return 1; }
+  bun "$CENSUS" check --root "$WT" --serial "$ADDON_SERIAL_FILES_TEXT" --gate "$SELF"
+}
 # bun prints "N pass" / "N skip" / "N fail" for a lane; a JUnit lane (the shared parity lanes) prints nothing, so read its report.
 lane_counts() {   # <junit file or empty>: print pass, skip and fail lines in bun's format
   local xml=$1 t f s
