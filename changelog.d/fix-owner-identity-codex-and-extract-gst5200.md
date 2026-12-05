@@ -1,0 +1,6 @@
+**Codex worker capture now falls back to inherited `CODEX_THREAD_ID` when detached hooks lack process ancestry, and conversation fact extraction binds unparented owner claims on verified owner transcripts.**
+
+### Fixed
+- Codex worker sessions run under detached or external `SessionEnd` hooks without `GBRAIN_HOOK_ANCESTRY` are now classified as `agent-launched` when an inherited `CODEX_THREAD_ID` differs from the current session id, while top-level human sessions, self-matching thread ids, interactive sessions, and hosted `claude remote-control` sessions remain attributed to the owner (GST-5200).
+- `CODEX_THREAD_ID` is now quarantined from cwd `.env` files in `env-trust.ts` so an untrusted repository checkout cannot spoof worker detection to suppress owner capture (GST-5200).
+- During `extract-conversation-facts`, pages carrying a trusted `speaker_owner` marker where the owner speaker has a turn in the window now bind user-attributed facts (`attributed_to="user"`) with a null or generic self-reference entity (`user`, `owner`, `self`, `me`, or the owner speaker label) to the resolved owner entity strictly after third-party entity resolution and mention inference, while unmarked pages and windows without an owner turn remain fail-closed (GST-5200).

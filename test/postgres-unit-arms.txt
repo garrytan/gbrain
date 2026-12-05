@@ -554,6 +554,7 @@ test/overwritten-edits-6712.test.ts
 test/owned-folder-guards.test.ts
 test/owner-facts-d1-gst2346.test.ts
 test/owner-facts-review-gst3216.test.ts
+test/owner-identity-gst5200.test.ts
 test/owner-identity.test.ts
 test/owner-label-guard.test.ts
 test/owner-member-boundary.test.ts

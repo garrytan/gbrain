@@ -93,9 +93,24 @@ export async function ownerCardNames(engine: BrainEngine, sourceId: string, iden
   return names;
 }
 
+const GENERIC_OWNER_SELF_REFS = new Set(['user', 'owner', 'self', 'me', 'the user', 'the owner']);
+
 /** Whether a subject is the owner: the owner entity or another page that counts as the owner. */
 export const isOwnerSubject = (owner: Omit<ConversationOwner, 'label'>, slug: string | null | undefined): boolean =>
   !!slug && (slug === owner.entity || owner.also.includes(slug));
+
+/** Whether the page's trusted speaker_owner label spoke in this conversation segment. */
+export const ownerSpokeInSegment = (owner: Pick<ConversationOwner, 'label'>, seg: Pick<ConversationSegment, 'messages'>): boolean =>
+  owner.label !== null && seg.messages.some(m => m.speaker === owner.label);
+
+/** Whether an extractor-emitted entity_slug is a generic owner self-reference or the page's trusted speaker_owner label. */
+export function isOwnerSelfRef(owner: Pick<ConversationOwner, 'label'>, raw: string | null | undefined): boolean {
+  if (!raw) return false;
+  const trimmed = raw.trim().toLowerCase();
+  if (!trimmed) return false;
+  if (GENERIC_OWNER_SELF_REFS.has(trimmed)) return true;
+  return owner.label !== null && trimmed === owner.label.trim().toLowerCase();
+}
 
 export async function conversationOwner(engine: BrainEngine, sourceId: string, page: Pick<Page, 'slug'>): Promise<ConversationOwner> {
   const [read] = await readSpeakerOwners(engine, [{ source_id: sourceId, slug: page.slug }]);
@@ -110,7 +125,7 @@ export async function conversationOwner(engine: BrainEngine, sourceId: string, p
 export function guardOwnerFact<T extends { entity_slug?: string | null; attributed_to?: FactAttribution | null; context?: string | null }>(
   row: T, owner: ConversationOwner, seg: Pick<ConversationSegment, 'messages'>, inferred: boolean): T {
   if (!isOwnerSubject(owner, row.entity_slug)) return row;
-  const spoke = owner.label !== null && seg.messages.some(m => m.speaker === owner.label);
+  const spoke = ownerSpokeInSegment(owner, seg);
   const thirdParty = row.attributed_to === 'assistant' || row.attributed_to === 'other';
   if (!inferred && owner.label !== null && (thirdParty || spoke)) return { ...row, entity_slug: owner.entity };
   const context = appendContextNote(row.context, SPEAKER_UNKNOWN_NOTE);

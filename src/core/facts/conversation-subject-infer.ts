@@ -63,12 +63,13 @@ export async function inferSubjectFromHints(engine: BrainEngine, sourceId: strin
 }
 
 export async function inferConversationSubjects<T extends { fact: string; entity_slug?: string | null; context?: string | null }>(
-  engine: BrainEngine, sourceId: string, visibility: FactVisibility, rows: T[]): Promise<T[]> {
+  engine: BrainEngine, sourceId: string, visibility: FactVisibility, rows: T[], withdrawnIndexes?: Set<number>): Promise<T[]> {
   if (!rows.length || !(await isEntityInferenceEnabled(engine))) return rows;
   const out: T[] = [];
-  for (const row of rows) {
+  for (const [i, row] of rows.entries()) {
     if (!isNullLikeEntity(row.entity_slug)) { out.push(row); continue; }
     const inferred = await inferConversationSubject(engine, sourceId, visibility, row.fact);
+    if (inferred.slug === null && inferred.reason === 'withdrawn') withdrawnIndexes?.add(i);
     out.push(inferred.slug === null ? row : { ...row, entity_slug: inferred.slug, context: appendContextNote(row.context, inferenceNote(inferred.via)) });
   }
   return out;
