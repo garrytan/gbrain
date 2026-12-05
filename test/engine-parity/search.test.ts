@@ -364,21 +364,21 @@ describe('engine parity: search', () => {
       const rank = async (opts: Parameters<BrainEngine['searchVector']>[1]) =>
         (await engine.searchVector(same(), opts)).map((r) => `${r.slug}#${r.chunk_index} ${round(r.score)}`);
       const row = (slug: string) => `${slug}#0 1`;
-      const one = await rank({ limit: 1 });
-      expect(one).toEqual([row('notes/tie-b')]);
       const wide = await rank({ limit: 50 });
       expect(wide).toEqual(['notes/tie-a', 'notes/tie-b', ...tieC].map(row));
-      // The window cut inside the run: a limit-2 window (100) holds only tie-b, so it widens to
-      // every chunk and tie-a's lower page id ranks first; offset 1 widens past tie-c-00. These
-      // need an exact window. Postgres serves this query from its HNSW index, which returns an
-      // arbitrary subset of a tie that long, so its arm answers only `one` and `wide` above.
+      // The window cut inside the run: a limit-1 window (100) holds only tie-b; a limit-2 window
+      // holds only tie-b too, so it widens to every chunk and tie-a's lower page id ranks first;
+      // offset 1 widens past tie-c-00. These need an exact window. Postgres serves this query from
+      // its HNSW index, which returns an arbitrary subset of a tie that long, so its arm answers
+      // only `wide` above, whose window holds every chunk.
       if (backend !== 'postgres') {
+        expect(await rank({ limit: 1 })).toEqual([row('notes/tie-b')]);
         expect(await rank({ limit: 2 })).toEqual([row('notes/tie-a'), row('notes/tie-b')]);
         expect(await rank({ limit: 3, offset: 1 })).toEqual(
           [row('notes/tie-b'), row('notes/tie-c-00'), row('notes/tie-c-01')],
         );
       }
-      return { one, wide };
+      return { wide };
     },
   );
 
