@@ -167,7 +167,7 @@ describe('engine parity: dream-cycle statements', () => {
 
   parityTest('synthesis reads the completed jobs of a key, the keys that still count, the daily submissions, and the child timings', {
     methods: [
-      'admitJob', 'claimNextJob', 'completeJob', 'cancelJobs', 'listCompletedSynthJobs', 'countCoalescibleSynthJobs',
+      'admitJob', 'claimNextJob', 'completeJob', 'cancelJobs', 'listCompletedSynthJobs', 'listCompletedSynthJobsByKeys', 'countCoalescibleSynthJobs',
       'countRecentDreamSynthSubmissions', 'listDreamChildJobTimings', 'listDreamJobCreatedAt',
     ],
   }, async (engine) => {
@@ -184,6 +184,12 @@ describe('engine parity: dream-cycle statements', () => {
     const completed = (await engine.listCompletedSynthJobs(KEY)).map(row => ({ id: rel(Number(row.id)), key: row.idempotency_key }));
     expect(completed.map(row => row.id)).toEqual([rel(first), rel(c0), rel(c1)]);
     const none = await engine.listCompletedSynthJobs('dream:synth-v2:nobody');
+    // Exact keys only: the cancelled `y`, the uncompleted sibling `x` and a bare prefix never match.
+    const byKeys = (await engine.listCompletedSynthJobsByKeys([`${KEY}:c1of2`, KEY, `${KEY}x`, `${KEY}y`, 'dream:synth-v2', `${KEY}:c1of2`]))
+      .map(row => ({ id: rel(Number(row.id)), key: row.idempotency_key.slice(KEY.length) }));
+    expect(byKeys).toEqual([{ id: rel(first), key: '' }, { id: rel(c1), key: ':c1of2' }]);
+    const byNoKeys = await engine.listCompletedSynthJobsByKeys([]);
+    expect(byNoKeys).toEqual([]);
     const keys = [KEY, `${KEY}:c0of2`, `${KEY}:c1of2`, `${KEY}x`, `${KEY}y`, 'dream:synth-v2:nobody'];
     const counting = await engine.countCoalescibleSynthJobs(keys);
     const noKeys = await engine.countCoalescibleSynthJobs([]);
@@ -202,7 +208,7 @@ describe('engine parity: dream-cycle statements', () => {
     const createdAt = (await engine.listDreamJobCreatedAt([c0, c1, released + 1000])).map(row => ({ id: rel(Number(row.id)), present: row.created_at != null }))
       .sort((a, b) => a.id - b.id);
     expect(createdAt).toEqual([{ id: rel(c0), present: true }, { id: rel(c1), present: true }]);
-    return { completed: completed.map(row => ({ id: row.id, key: row.key.slice(KEY.length) })), none, counting, noKeys, recent, timings, createdAt };
+    return { completed: completed.map(row => ({ id: row.id, key: row.key.slice(KEY.length) })), none, byKeys, byNoKeys, counting, noKeys, recent, timings, createdAt };
   });
 
   parityTest('the config map is created, locked, written back and merged with a breaker reset', {

@@ -1,40 +1,18 @@
-/**
- * TLS for every postgres() pool gbrain opens (one resolver, every call site).
- *
- * The vendored postgres.js defaults to `ssl: false`, so a URL without an
- * sslmode connected in plaintext even to a database across the internet. Each
- * call site now builds its options through `withPgTls(url, opts)`:
- *
- *   1. An explicit setting wins and is never changed: an `ssl` option the call
- *      site passes, `sslmode` / `ssl` / `sslrootcert=system` in the URL, or
- *      the driver's own PGSSL environment variable (which it reads itself).
- *   2. Otherwise a host on this machine keeps the driver default (no TLS):
- *      localhost, 127.0.0.0/8, ::1 (and ::ffff:127.x) or a Unix socket path.
- *   3. Otherwise TLS is required (`ssl: 'require'`). That includes private
- *      addresses and Docker service names: gbrain cannot tell a trusted network
- *      from an untrusted one by name, so they opt out like any other host.
- *
- * The one opt-out is `sslmode=disable` in the URL. `require` encrypts the
- * connection but does not verify the server certificate (postgres.js sets
- * rejectUnauthorized=false for it); `sslmode=verify-full` with the server's CA
- * also verifies it. PGLite opens no network connection, so none of this
- * applies to it.
- *
- * When a default-required connection fails, `tlsRequiredDefaultError` asks
- * the server directly (the protocol's 8-byte SSLRequest) whether it speaks
- * TLS; a plain "no" becomes the coded `postgres_tls_required` error instead
- * of the driver's unreadable TLS handshake failure.
- */
-
 import { connect as netConnect, isIP } from 'node:net';
+import tls from 'node:tls';
+import postgres from '#postgres';
+import { getSupabaseMergedCaCerts } from './pg-tls-roots.ts';
 import type { OperationError } from './ops/contract.ts';
 
 export type PgTlsSource = 'option' | 'url' | 'env' | 'loopback' | 'default';
 
 export interface PgTlsResolution {
   source: PgTlsSource;
-  /** The mode in effect as text: the URL's sslmode, 'require' for the default, 'driver-default' on loopback. */
   mode: string;
+  caSource: 'none' | 'system' | 'supabase-bundled+system' | 'sslrootcert' | 'custom';
+  minVersion: 'TLSv1.2' | 'TLSv1.3';
+  channelBinding: 'prefer' | 'require' | 'disable';
+  allowMd5Auth: boolean;
 }
 
 type Env = Record<string, string | undefined>;
@@ -65,12 +43,13 @@ function stripPort(entry: string): string {
 /** The hosts the driver will dial, read the way postgres.js reads them (options, URL host list, PGHOST, localhost). */
 export function pgConnectHosts(url: string, opts: Record<string, unknown> = {}, env: Env = processEnv()): string[] {
   if (typeof opts.path === 'string' && opts.path) return [opts.path];
-  const optHost = typeof opts.hostname === 'string' ? opts.hostname : typeof opts.host === 'string' ? opts.host : '';
+  const optHost = opts.hostname || opts.host;
+  if (Array.isArray(optHost)) return optHost.map(String).map(stripPort);
   let urlHost = '';
   const afterScheme = url.indexOf('://') >= 0 ? url.slice(url.indexOf('://') + 3) : '';
-  const authority = afterScheme.split(/[?/]/)[0] ?? '';
+  const authority = afterScheme.split(/[?/#]/)[0] ?? '';
   try { urlHost = decodeURIComponent(authority.slice(authority.lastIndexOf('@') + 1)); } catch { urlHost = authority.slice(authority.lastIndexOf('@') + 1); }
-  const raw = optHost || urlHost || env.PGHOST || 'localhost';
+  const raw = (typeof optHost === 'string' && optHost) || urlHost || env.PGHOST || 'localhost';
   if (raw.startsWith('/')) return [raw];
   return raw.split(',').map(stripPort).filter(Boolean);
 }
@@ -82,20 +61,126 @@ function urlQuery(url: string): Record<string, string> {
   return Object.fromEntries(new URLSearchParams(q >= 0 ? withoutFragment.slice(q + 1) : ''));
 }
 
-export function resolvePgTls(url: string, opts: Record<string, unknown> = {}, env: Env = processEnv()): PgTlsResolution {
-  if ('ssl' in opts && opts.ssl !== undefined) return { source: 'option', mode: typeof opts.ssl === 'string' ? opts.ssl : String(opts.ssl === false ? 'disable' : 'custom') };
-  const query = urlQuery(url);
-  const explicit = query.sslrootcert === 'system' ? 'verify-full' : query.sslmode || query.ssl;
-  if (explicit) return { source: 'url', mode: explicit === 'false' ? 'disable' : explicit };
-  if (!('ssl' in query) && env.PGSSL) return { source: 'env', mode: env.PGSSL };
-  const hosts = pgConnectHosts(url, opts, env);
-  if (hosts.length > 0 && hosts.every(isLoopbackPgHost)) return { source: 'loopback', mode: 'driver-default' };
-  return { source: 'default', mode: 'require' };
+const GBRAIN_PG_TLS_META = Symbol('GBRAIN_PG_TLS_META');
+type GeneratedTlsMeta = { [GBRAIN_PG_TLS_META]?: Pick<PgTlsResolution, 'source' | 'mode' | 'caSource'> };
+
+const label = '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?';
+const supabase = new RegExp(`^(?:(?:${label}\\.)+pooler\\.supabase\\.(?:com|co)|db\\.${label}\\.supabase\\.co)\\.?$`, 'i');
+const neon = new RegExp(`^(?:${label}\\.)+neon\\.tech\\.?$`, 'i');
+
+export function isSupabasePgHost(host: string): boolean { return supabase.test(host); }
+export function isPublicCaCloudPgHost(host: string): boolean { return neon.test(host); }
+
+type ParsedSecurity = ReturnType<typeof postgres.parseSecurityOptions>;
+type HostTlsDecision = PgTlsResolution & { sslOption: unknown; needsOverride: boolean };
+
+function resolveHostTls(host: string, parsed: ParsedSecurity): HostTlsDecision {
+  const { ssl, sslrootcert, source, ssl_explicit, ssl_min_protocol_version, channel_binding, allow_md5_auth } = parsed;
+  const custom = typeof ssl === 'object' && ssl ? ssl as tls.ConnectionOptions : undefined;
+  const minVersion = custom?.minVersion === 'TLSv1.2' || custom?.minVersion === 'TLSv1.3' ? custom.minVersion : ssl_min_protocol_version;
+  const policy = { minVersion, channelBinding: channel_binding, allowMd5Auth: allow_md5_auth };
+  const isSupa = isSupabasePgHost(host);
+  const isCloud = isSupa || isPublicCaCloudPgHost(host);
+
+  if (ssl_explicit && source) {
+    const mode = ssl === false ? 'disable' : custom ? 'custom' : ssl === true || ssl === 'true' || ssl === 'disable' || ssl === 'false' ? 'verify-full' : String(ssl);
+    const implicitSupabaseBundle = !custom && !sslrootcert && (mode === 'verify-full' || mode === 'verify-ca') && isSupa;
+    const caSource: PgTlsResolution['caSource'] = mode === 'disable' ? 'none' : custom?.ca ? 'custom' : sslrootcert && sslrootcert !== 'system' ? 'sslrootcert'
+      : implicitSupabaseBundle ? 'supabase-bundled+system'
+      : mode === 'verify-full' || mode === 'verify-ca' || (custom && custom.rejectUnauthorized !== false) ? 'system' : 'none';
+    const sslOption = implicitSupabaseBundle
+      ? {
+          rejectUnauthorized: true,
+          ca: getSupabaseMergedCaCerts(),
+          minVersion,
+          ...(mode === 'verify-ca' ? { checkServerIdentity: () => undefined } : {}),
+        }
+      : (ssl ?? false);
+    return { source, mode, caSource, ...policy, sslOption, needsOverride: implicitSupabaseBundle };
+  }
+
+  if (sslrootcert && source) {
+    if (sslrootcert === 'system') {
+      return { source, mode: 'verify-full', caSource: 'system', ...policy, sslOption: 'verify-full', needsOverride: false };
+    }
+    if (isCloud) {
+      return { source, mode: 'verify-full', caSource: 'sslrootcert', ...policy, sslOption: 'verify-full', needsOverride: true };
+    }
+    return { source, mode: 'verify-ca', caSource: 'sslrootcert', ...policy, sslOption: 'verify-ca', needsOverride: false };
+  }
+
+  if (isLoopbackPgHost(host)) {
+    return { source: 'loopback', mode: 'driver-default', caSource: 'none', ...policy, sslOption: false, needsOverride: false };
+  }
+  if (isSupa) {
+    return {
+      source: 'default', mode: 'verify-full', caSource: 'supabase-bundled+system', ...policy,
+      sslOption: { rejectUnauthorized: true, ca: getSupabaseMergedCaCerts(), minVersion }, needsOverride: true,
+    };
+  }
+  if (isPublicCaCloudPgHost(host)) {
+    return { source: 'default', mode: 'verify-full', caSource: 'system', ...policy, sslOption: 'verify-full', needsOverride: true };
+  }
+  return { source: 'default', mode: 'require', caSource: 'none', ...policy, sslOption: 'require', needsOverride: true };
 }
 
-/** The options to hand postgres(): unchanged unless the TLS default applies, then with `ssl: 'require'`. */
+export function resolvePgTlsForHost(
+  host: string,
+  url: string,
+  opts: Record<string, unknown> = {},
+  env: Env = processEnv(),
+): PgTlsResolution {
+  const parsed = postgres.parseSecurityOptions(opts, urlQuery(url), env);
+  const custom = typeof parsed.ssl === 'object' && parsed.ssl ? parsed.ssl as tls.ConnectionOptions : undefined;
+  const generated = (custom as GeneratedTlsMeta | undefined)?.[GBRAIN_PG_TLS_META] ?? (opts as GeneratedTlsMeta)[GBRAIN_PG_TLS_META];
+  const minVersion = custom?.minVersion === 'TLSv1.2' || custom?.minVersion === 'TLSv1.3' ? custom.minVersion : parsed.ssl_min_protocol_version;
+  const policy = { minVersion, channelBinding: parsed.channel_binding, allowMd5Auth: parsed.allow_md5_auth };
+  if (generated) return { ...generated, ...policy };
+  const { source, mode, caSource } = resolveHostTls(host, parsed);
+  return { source, mode, caSource, ...policy };
+}
+
+export function resolvePgTls(url: string, opts: Record<string, unknown> = {}, env: Env = processEnv()): PgTlsResolution {
+  const parsed = postgres.parseSecurityOptions(opts, urlQuery(url), env);
+  const custom = typeof parsed.ssl === 'object' && parsed.ssl ? parsed.ssl as tls.ConnectionOptions : undefined;
+  const generated = (custom as GeneratedTlsMeta | undefined)?.[GBRAIN_PG_TLS_META] ?? (opts as GeneratedTlsMeta)[GBRAIN_PG_TLS_META];
+  const minVersion = custom?.minVersion === 'TLSv1.2' || custom?.minVersion === 'TLSv1.3' ? custom.minVersion : parsed.ssl_min_protocol_version;
+  const policy = { minVersion, channelBinding: parsed.channel_binding, allowMd5Auth: parsed.allow_md5_auth };
+  if (generated) return { ...generated, ...policy };
+  const hosts = pgConnectHosts(url, opts, env);
+  const target = hosts.length === 0 || hosts.every(isLoopbackPgHost)
+    ? (hosts[0] ?? 'localhost')
+    : (parsed.ssl_explicit ? hosts[0]! : (hosts.find(h => !isLoopbackPgHost(h)) ?? hosts[0]!));
+  const { source, mode, caSource } = resolveHostTls(target, parsed);
+  return { source, mode, caSource, ...policy };
+}
+
 export function withPgTls<T extends Record<string, unknown>>(url: string, opts: T, env: Env = processEnv()): T {
-  return resolvePgTls(url, opts, env).source === 'default' ? { ...opts, ssl: 'require' } : opts;
+  if ((opts as GeneratedTlsMeta)[GBRAIN_PG_TLS_META]
+    || (opts.ssl as GeneratedTlsMeta | undefined)?.[GBRAIN_PG_TLS_META]
+    || typeof opts.ssl_for_host === 'function') return opts;
+  const parsed = postgres.parseSecurityOptions(opts, urlQuery(url), env);
+  const hosts = pgConnectHosts(url, opts, env);
+  if (hosts.length === 0) return opts;
+  const decisions = hosts.map(h => resolveHostTls(h, parsed));
+  const first = decisions[0]!;
+  const homogeneous = decisions.every(d => d.source === first.source && d.mode === first.mode && d.caSource === first.caSource && d.needsOverride === first.needsOverride);
+  if (homogeneous) {
+    if (!first.needsOverride) return opts;
+    const meta = { source: first.source, mode: first.mode, caSource: first.caSource };
+    const ssl = first.sslOption && typeof first.sslOption === 'object'
+      ? Object.defineProperty({ ...(first.sslOption as Record<string, unknown>) }, GBRAIN_PG_TLS_META, { value: meta })
+      : first.sslOption;
+    return Object.defineProperty({ ...opts, ssl }, GBRAIN_PG_TLS_META, { value: meta });
+  }
+  if (!decisions.some(d => d.needsOverride)) return opts;
+  const primary = parsed.ssl_explicit ? first : (decisions.find((_, i) => !isLoopbackPgHost(hosts[i]!)) ?? first);
+  const meta = { source: primary.source, mode: primary.mode, caSource: primary.caSource };
+  const ssl = primary.sslOption && typeof primary.sslOption === 'object'
+    ? Object.defineProperty({ ...(primary.sslOption as Record<string, unknown>) }, GBRAIN_PG_TLS_META, { value: meta })
+    : primary.sslOption;
+  const ssl_for_host = (dialedHost: string) => resolveHostTls(dialedHost, parsed).sslOption;
+  return Object.defineProperty({ ...opts, ...(primary.needsOverride ? { ssl } : {}), ssl_for_host }, GBRAIN_PG_TLS_META, { value: meta });
 }
 
 /** Ask a Postgres server whether it accepts TLS: 'S' yes, 'N' no, null when it could not be asked. */
@@ -106,9 +191,39 @@ export function probeServerTls(host: string, port: number, timeoutMs = 3000): Pr
     const socket = netConnect({ host, port });
     const timer = setTimeout(() => finish(null), timeoutMs);
     socket.once('connect', () => socket.write(Buffer.from([0, 0, 0, 8, 0x04, 0xd2, 0x16, 0x2f])));
-    socket.once('data', d => finish(d[0] === 0x53 ? 'S' : d[0] === 0x4e ? 'N' : null));
+    socket.once('data', d => finish(d.length !== 1 ? null : d[0] === 0x53 ? 'S' : d[0] === 0x4e ? 'N' : null));
     socket.once('error', () => finish(null));
     socket.once('close', () => finish(null));
+  });
+}
+
+export function probeServerTls12(host: string, port: number, timeoutMs = 3000): Promise<boolean> {
+  return new Promise(resolve => {
+    const socket = netConnect({ host, port });
+    let secured: tls.TLSSocket | undefined;
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      secured?.destroy();
+      socket.destroy();
+      resolve(ok);
+    };
+    const timer = setTimeout(() => finish(false), timeoutMs);
+    socket.once('error', () => finish(false));
+    socket.once('close', () => finish(false));
+    socket.once('connect', () => socket.write(Buffer.from([0, 0, 0, 8, 0x04, 0xd2, 0x16, 0x2f])));
+    socket.once('data', reply => {
+      if (reply.length !== 1 || reply[0] !== 0x53) return finish(false);
+      try {
+        // nosemgrep: problem-based-packs.insecure-transport.js-node.bypass-tls-verification.bypass-tls-verification -- diagnostic TLS 1.2 handshake-only probe after a failed connect; sends zero credentials or queries and destroys the socket immediately on secureConnect
+        secured = tls.connect({ socket, servername: isIP(host) ? undefined : host, minVersion: 'TLSv1.2', maxVersion: 'TLSv1.2', rejectUnauthorized: false });
+        secured.once('secureConnect', () => finish(true));
+        secured.once('error', () => finish(false));
+        secured.once('close', () => finish(false));
+      } catch { finish(false); }
+    });
   });
 }
 
@@ -120,34 +235,62 @@ export function pgFirstHostPort(url: string, opts: Record<string, unknown> = {},
   const host = pgConnectHosts(url, opts, env)[0];
   if (!host || host.startsWith('/')) return null;
   if (typeof opts.port === 'number') return { host, port: opts.port };
-  const authority = (url.slice(url.indexOf('://') + 3).split(/[?/]/)[0] ?? '').split('@').pop() ?? '';
+  const authority = (url.slice(url.indexOf('://') + 3).split(/[?/#]/)[0] ?? '').split('@').pop() ?? '';
   const first = authority.split(',')[0] ?? '';
   const port = first.startsWith('[') ? first.slice(first.indexOf(']') + 2) : first.includes(':') ? first.slice(first.lastIndexOf(':') + 1) : '';
   return { host, port: Number(port) || Number(env.PGPORT) || 5432 };
 }
 
-/** The coded refusal; its text, why and fix live once, in the error registry entry. */
-export async function postgresTlsRequiredError(): Promise<OperationError> {
+type SecurityCode = 'postgres_tls_required' | 'postgres_tls_cert_untrusted' | 'postgres_tls13_unsupported' | 'postgres_md5_auth_refused' | 'postgres_channel_binding_required';
+
+async function securityError(code: SecurityCode): Promise<OperationError> {
   const [{ opError }, { CODES }] = await Promise.all([import('./ops/contract.ts'), import('./error-registry.ts')]);
-  const entry = CODES.postgres_tls_required;
-  return opError('postgres_tls_required', entry.summary, entry.suggestion, { why: entry.why, fix: { ...entry.fix, docs: 'docs/guides/error-codes.md#postgres_tls_required' } });
+  const entry = CODES[code];
+  return opError(code, entry.summary, entry.suggestion, { why: entry.why, fix: { ...entry.fix, docs: 'docs/guides/error-codes.md#' + code } });
 }
 
-/**
- * After a connect failure: the coded error when the TLS default applied and the
- * server answers the SSLRequest with "no"; null otherwise (the original error stands).
- */
-export async function tlsRequiredDefaultError(
+export function postgresTlsRequiredError(): Promise<OperationError> {
+  return securityError('postgres_tls_required');
+}
+
+const CERT_ERRORS = new Set(['SELF_SIGNED_CERT_IN_CHAIN', 'DEPTH_ZERO_SELF_SIGNED_CERT', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE',
+  'UNABLE_TO_GET_ISSUER_CERT_LOCALLY', 'CERT_HAS_EXPIRED', 'CERT_NOT_YET_VALID', 'ERR_TLS_CERT_ALTNAME_INVALID', 'HOSTNAME_MISMATCH']);
+
+export async function postgresSecurityConnectError(
   url: string,
   error: unknown,
   opts: Record<string, unknown> = {},
-  probe: (host: string, port: number) => Promise<'S' | 'N' | null> = probeServerTls,
+  probes: { probeServerTls?: typeof probeServerTls; probeServerTls12?: typeof probeServerTls12 } = {},
   env: Env = processEnv(),
 ): Promise<OperationError | null> {
-  if (resolvePgTls(url, opts, env).source !== 'default') return null;
-  const code = String((error as { code?: unknown } | null)?.code ?? '');
+  const errObj = (error ?? {}) as { code?: string; message?: string; cause?: { code?: string; message?: string } };
+  const code = String(errObj.code ?? errObj.cause?.code ?? '');
+  const message = String(errObj.message ?? errObj.cause?.message ?? '');
+  if (code === 'POSTGRES_MD5_AUTH_REFUSED') return securityError('postgres_md5_auth_refused');
+  if (code === 'POSTGRES_CHANNEL_BINDING_REQUIRED') return securityError('postgres_channel_binding_required');
+  if (CERT_ERRORS.has(code)) return securityError('postgres_tls_cert_untrusted');
   if (NOT_A_TLS_REFUSAL.has(code) || /^[0-9A-Z]{5}$/.test(code)) return null;
+  const r = resolvePgTls(url, opts, env);
+  if (r.mode === 'disable' || r.mode === 'driver-default') return null;
+  if (r.minVersion === 'TLSv1.3' && /^(ERR_SSL_)?(TLSV1_ALERT_PROTOCOL_VERSION|UNSUPPORTED_PROTOCOL)$/.test(code))
+    return securityError('postgres_tls13_unsupported');
   const target = pgFirstHostPort(url, opts, env);
   if (!target) return null;
-  return (await probe(target.host, target.port)) === 'N' ? await postgresTlsRequiredError() : null;
+  try {
+    if (r.minVersion === 'TLSv1.3' && /protocol[_ ]version|unsupported[_ ]protocol|wrong[_ ]version|handshake[_ ]?fail/i.test(code + ' ' + message)
+      && await (probes.probeServerTls12 ?? probeServerTls12)(target.host, target.port)) return securityError('postgres_tls13_unsupported');
+    if (r.source === 'default' && await (probes.probeServerTls ?? probeServerTls)(target.host, target.port) === 'N')
+      return securityError('postgres_tls_required');
+  } catch { /* A failed diagnostic probe does not replace the connection error. */ }
+  return null;
+}
+
+export function tlsRequiredDefaultError(
+  url: string,
+  error: unknown,
+  opts: Record<string, unknown> = {},
+  probe: typeof probeServerTls = probeServerTls,
+  env: Env = processEnv(),
+): Promise<OperationError | null> {
+  return postgresSecurityConnectError(url, error, opts, { probeServerTls: probe }, env);
 }

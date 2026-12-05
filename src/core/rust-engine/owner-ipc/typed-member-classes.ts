@@ -103,7 +103,7 @@ export const OWNER_IPC_TYPED_READS: readonly string[] = [
   'listAudienceAccessMembers', 'listAwaitingMemoryProposals', 'listBeliefEventsForPurgeProbe',
   'listBuildSkewStacktraceLines', 'listCallOffCueFacts', 'listCanonicalFenceRowNums',
   'listCaptureDuplicateCandidates', 'listCapturedFactsForClassification', 'listClaimConflictPairs',
-  'listClearedRelinkedFacts', 'listCommittedOutputRequests', 'listCompactableReceipts', 'listCompletedSynthJobs',
+  'listClearedRelinkedFacts', 'listCommittedOutputRequests', 'listCompactableReceipts', 'listCompletedSynthJobs', 'listCompletedSynthJobsByKeys',
   'listConsolidationClaimShapes', 'listConsolidationClaimValues', 'listContestedProposalPairs',
   'listContextualModeCandidates', 'listConversationBatchRequests', 'listConversationFactRows',
   'listConversationRelinkPages', 'listCorePageRows', 'listPendingCoreEditNotices', 'listCoveredSources', 'listCredentialMemberBindings', 'listDeadFactsAbsorbJobsByKeys',

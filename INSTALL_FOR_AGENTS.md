@@ -25,6 +25,7 @@ Raw companion URLs: [AGENTS.md](https://raw.githubusercontent.com/garrytan/gbrai
 
 **Default (Bun 1.4.4+; needs `unzip` for the Bun installer):**
 
+<!-- install-canary:step1-default -->
 ```bash
 curl -fsSL https://bun.sh/install | bash   # skip if Bun 1.4.4+ is installed
 export PATH="$HOME/.bun/bin:$PATH"
@@ -51,6 +52,7 @@ bun install -g github:garrytan/gbrain#stable && bash -lc 'gbrain --version'
 <a id="release-binary"></a>
 **Command scanner blocks Bun (Hermes):** run each line alone (no `2>&1`, `$(...)`, or `{ ...; }`; always invoke `~/.local/bin/gbrain` instead of editing shell profiles; `gbrain-darwin-arm64` on Apple Silicon), then `~/.local/bin/gbrain setup hermes` (or [HERMES.md](docs/mcp/HERMES.md#register-by-hand)):
 
+<!-- install-canary:release-binary -->
 ```bash
 curl -fL --create-dirs -o ~/.local/bin/gbrain https://github.com/garrytan/gbrain/releases/latest/download/gbrain-linux-x64
 chmod +x ~/.local/bin/gbrain
@@ -68,6 +70,7 @@ Skip for keyless memory (keyword search + typed graph need no keys). Cloud provi
 
 **Claude Code or Codex** (one command initializes keyless PGLite if needed, wires MCP + hooks, and verifies; swap `codex` for `claude-code`):
 
+<!-- install-canary:step3-claude-code-codex -->
 ```bash
 gbrain setup claude-code --dry-run --json
 gbrain setup claude-code --json
@@ -75,6 +78,7 @@ gbrain setup claude-code --json
 
 Multi-user bots pass `--members <id,...>` (relay key paths, never keys); `--stdio-member <member>` is only for a single-person Claude Code/Codex harness (never a shared bot, because it binds every stdio session to that member's private pages). `--remove` undoes setup ([setup.md](docs/guides/setup.md), [shared-brain-skills.md](docs/guides/shared-brain-skills.md)).
 
+<!-- install-canary:step3-otherwise -->
 **Other harnesses:** `gbrain init --pglite --no-embedding && gbrain doctor --json`. Keep user Markdown outside the install dir ([recommended schema](docs/GBRAIN_RECOMMENDED_SCHEMA.md)). For concurrency, multi-machine sync, or 1000+ pages, run `gbrain init --prefer-postgres [--allow-docker] [--allow-create-db] [--local-postgres] [--json]` (5-rung ladder: `GBRAIN_DATABASE_URL` → Supabase discovery via `SUPABASE_ACCESS_TOKEN`/`SUPABASE_DB_PASSWORD`/`SUPABASE_PROJECT_REF` → local Postgres → `--allow-docker` → PGLite; bare `DATABASE_URL` is adopted only if empty or already gbrain, never cwd `.env` or foreign tables; [ENGINES.md](docs/ENGINES.md), [move-to-postgres.md](docs/guides/move-to-postgres.md)) in the agent host's region.
 
 <a id="switching-a-database"></a>
@@ -145,8 +149,10 @@ and read a degraded notice before concluding the brain has nothing.
 
 > **PGLite is single-process:** one live `gbrain serve` holds the lock; for concurrent clients run `gbrain serve --http` or move to Postgres ([serve-sync-concurrency.md](docs/architecture/serve-sync-concurrency.md)).
 
+<!-- install-canary:if-hermes -->
 - **Hermes:** `~/.local/bin/gbrain setup hermes` ([HERMES.md](docs/mcp/HERMES.md)).
 - **OpenClaw:** run both lines ([OPENCLAW.md](docs/mcp/OPENCLAW.md)):
+  <!-- install-canary:if-openclaw -->
   ```bash
   openclaw mcp add gbrain --command "$(command -v gbrain)" --arg serve --arg --surface --arg full --env GBRAIN_HOME=$HOME
   gbrain setup openclaw

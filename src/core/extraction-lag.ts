@@ -7,6 +7,8 @@
  * cron default) plus the decision between both routes, with an estimate stated at its basis.
  */
 import type { BrainEngine } from './engine.ts';
+import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
+import { StatementDeadlineError, deadlineFailure } from './statement-deadline.ts';
 import { withRequestConfigSnapshot } from './config-snapshot.ts';
 import { AGENT_TOOL_LIMIT_MS, type Action, type Decision } from './agent-output.ts';
 import { cliRouting, pinRouting, type FixRouting } from './fix-routing.ts';
@@ -49,7 +51,20 @@ export interface ExtractionLag {
  * GBRA-133: one config snapshot answers the watermark, the mention policy and the schema pack (one statement instead
  * of five), and the lag count and the mention preview are issued together, so the whole read is two round trips.
  */
-export async function readExtractionLag(engine: BrainEngine, opts: { sourceId?: string; timeoutMs?: number } = {}): Promise<ExtractionLag> {
+const DEFAULT_LAG_TIMEOUT_MS = 10_000;
+const DEADLINE_REPORT_RESERVE_MS = 250;
+const USER_CANCEL_RE = /due to user request/i;
+
+function resolveLagTimeoutMs(opts: { timeoutMs?: number; deadlineAt?: number }): number {
+  if (opts.timeoutMs !== undefined) return opts.timeoutMs;
+  if (opts.deadlineAt === undefined) return DEFAULT_LAG_TIMEOUT_MS;
+  const remaining = opts.deadlineAt - Date.now();
+  if (remaining <= 0) throw new StatementDeadlineError(0);
+  const reserve = Math.min(DEADLINE_REPORT_RESERVE_MS, Math.floor(remaining / 4));
+  return Math.max(1, remaining - reserve);
+}
+
+export async function readExtractionLag(engine: BrainEngine, opts: { sourceId?: string; timeoutMs?: number; deadlineAt?: number } = {}): Promise<ExtractionLag> {
   return withRequestConfigSnapshot(engine, async () => {
     const [row, mention] = await Promise.all([readLagRow(engine, opts),
       readMentionPolicy(engine).then(policy => policy.enabled ? previewMentionPass(engine, opts.sourceId) : null)]);
@@ -58,13 +73,30 @@ export async function readExtractionLag(engine: BrainEngine, opts: { sourceId?: 
   });
 }
 
-async function readLagRow(engine: BrainEngine, opts: { sourceId?: string; timeoutMs?: number }) {
+async function readLagRow(engine: BrainEngine, opts: { sourceId?: string; timeoutMs?: number; deadlineAt?: number }) {
   // #9295: count the wanted rows the configured sweep re-resolves (a managed or frontmatter sweep: every producer). The
   // managed-mode read needs no config, so it goes out with the config read rather than one round trip before the count.
+  const startedAt = Date.now();
   const [versionTs, managed] = await Promise.all([effectiveLinkExtractorWatermark(engine), readManagedModeTyped(engine)]);
   const wantedProducers = managed || await resolveIncludeFrontmatter(engine) ? undefined : ['body'];
-  const read = (attendance: boolean, held: boolean, guests: boolean) =>
-    engine.readExtractionLagCounts({ sourceId: opts.sourceId, versionTs, attendance, held, guests, wantedProducers, timeoutMs: opts.timeoutMs });
+  const read = async (attendance: boolean, held: boolean, guests: boolean) => {
+    const callStartedAt = Date.now();
+    const timeoutMs = resolveLagTimeoutMs(opts);
+    const effectiveDeadlineAt = opts.deadlineAt !== undefined ? Math.min(opts.deadlineAt, callStartedAt + timeoutMs) : undefined;
+    const slackMs = Math.min(100, Math.floor(timeoutMs / 2));
+    try {
+      return await engine.readExtractionLagCounts({ sourceId: opts.sourceId, versionTs, attendance, held, guests, wantedProducers, timeoutMs });
+    } catch (error) {
+      rethrowCapabilityRefusal(error);
+      if (error instanceof StatementDeadlineError) throw error;
+      const msg = String((error as { message?: unknown } | null)?.message ?? '');
+      if (effectiveDeadlineAt !== undefined && opts.timeoutMs === undefined && deadlineFailure(error)
+        && !USER_CANCEL_RE.test(msg) && Date.now() >= effectiveDeadlineAt - slackMs) {
+        throw new StatementDeadlineError(Math.max(0, Date.now() - startedAt));
+      }
+      throw error;
+    }
+  };
   const readShape = async (guests: boolean) => {
     try { return await read(true, true, guests); } catch (e) {
       if (isMissingSchemaObject(e, 'column', 'links_extract_failure')) return read(true, false, guests).catch(async inner => {

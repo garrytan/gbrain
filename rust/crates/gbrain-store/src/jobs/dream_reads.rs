@@ -143,6 +143,26 @@ impl Store {
             .collect())
     }
 
+    /// `listCompletedSynthJobsByKeys(keys)`: `{ id, idempotency_key }` of each completed job whose
+    /// key is exactly one of `keys` (no prefix match), by id.
+    pub fn list_completed_synth_jobs_by_keys(&self, keys: &[String]) -> Result<Vec<Value>> {
+        if keys.is_empty() {
+            return Ok(Vec::new());
+        }
+        let wanted: HashSet<&str> = keys.iter().map(String::as_str).collect();
+        let mut rows = rows_with_status(&*self.read()?, "completed")?;
+        rows.sort_by_key(|r| r.id);
+        Ok(rows
+            .into_iter()
+            .filter_map(|r| {
+                let k = r.idempotency_key?;
+                wanted
+                    .contains(k.as_str())
+                    .then(|| json!({ "id": r.id, "idempotency_key": k }))
+            })
+            .collect())
+    }
+
     /// `countCoalescibleSynthJobs(keys)`: the jobs under `keys` that are not cancelled or dead.
     pub fn count_coalescible_synth_jobs(&self, keys: &[String]) -> Result<i64> {
         if keys.is_empty() {

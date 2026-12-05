@@ -10,6 +10,135 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.808.0] - 2026-12-05
+
+**Isolate snapshot-restored PGLite brain IDs and fix three intermittent test flakes.**
+
+**Added six HTML comment markers to `INSTALL_FOR_AGENTS.md` and a unit test guard so automated install checks keep finding each setup command when the guide is edited.**
+
+**The OpenClaw skill resolver plugin now pre-warms replacement workers asynchronously on library updates so active turns do not hit a cold respawn inside the 100 ms deadline.**
+
+**Standalone binary updates now support offline post-quantum ML-DSA-65 release signatures alongside Sigstore provenance.**
+
+<!-- behavior-change: binary_self_update_exit_and_downgrade_gst5003 -->
+
+**Restored the release scale validation workflow to 16-vCPU Ubicloud runners so the 600,000-page Postgres search latency check stays under its 3-second p95 limit.**
+
+**The page-twin parity test no longer fails when two Rust writes land in the same millisecond.**
+
+### Fixed
+- Re-randomized `persistence_brain.brain_id` when restoring an in-memory PGLite snapshot so separate test brains no longer collide on shared local-writer files.
+- Replaced the in-place manifest overwrite in the Rust addon identity test with an atomic rename so fast Linux filesystems always record a distinct file inode.
+- Used a deterministic high-entropy token ID in the guest-note output redaction test so random low-entropy UUIDs no longer skip the high-entropy redaction rule.
+- Subtracted PGLite's double-counted WebAssembly linear memory from the file-drift repair heap test so WASM memory growth is not misread as a JavaScript memory leak.
+
+- Added proactive state-file watching, explicit worker-affecting fingerprinting (`library_sha256`), and asynchronous replacement worker pre-warming in the `gbrain-skill-resolver` OpenClaw plugin (code version 17). When the resolver library updates, active turns keep running on the existing warm worker with catalog rebuilds fenced off until the replacement warms up and swaps in atomically.
+- Added commit-acknowledged retirement for replaced workers, per-catalog staging warm budgets, and isolated staging backoff with cold-swap fallback so replaced workers finish in-flight session commits before exiting and slow multi-catalog hosts never loop on staging timeouts.
+- Preserved the 200-skill large-catalog deadline floor at plugin code version 16 (`OPENCLAW_LARGE_CATALOG_PLUGIN_VERSION`) in `gbrain doctor` and updated the version 16 outdated-plugin warning so gateways still running version 16 report accurate deadlines after the bump to version 17.
+
+- Switched the `soak` job in `.github/workflows/production-soak.yml` back from `ubicloud-standard-8-ubuntu-2404` to `ubicloud-standard-16-ubuntu-2404` after 8-vCPU runs measured 3.2 to 4.2 second p95 search latency against the 3-second release gate while 16-vCPU runs pass at 1.5 to 1.6 seconds.
+- Kept the daily release-validation schedule, `ubuntu-latest` planning job, `cancel-in-progress` concurrency setting, and 4-vCPU default in `ubi-runner.sh` unchanged, and updated the workflow tests and runner sizing docs.
+
+- The page-twin parity test (`test/engine-parity/page-twin.test.ts`) picked the fresher of two twin pages by comparing millisecond stamps. The Rust engine can write both pages inside one millisecond, so the test read a tie and kept the wrong page, and the Rust run failed while PGLite passed. The test now compares the twin times in microseconds, and the PGLite and Postgres runs stamp the private-twin pair with exact times through a new test fixture. No product behavior changes, and the twin choice that `gbrain get`, search and recall make is the same.
+
+### Added
+- Marked the six install and harness setup routes in `INSTALL_FOR_AGENTS.md` with stable HTML comments (`step1-default`, `step3-claude-code-codex`, `step3-otherwise`, `release-binary`, `if-openclaw`, and `if-hermes`) and regenerated `llms-full.txt`.
+- Added deterministic verification in `test/build-llms.test.ts` (run by `bun run verify`) asserting that every marker appears once, precedes an extractable shell or inline command, and matches the expected CLI or installer entrypoints.
+
+- Release builds now generate a canonical `SHA256SUMS` manifest covering all release artifacts and sign it with Bun's built-in FIPS 204 `ML-DSA-65` inside a master-restricted signing job once a release key is provisioned and pinned.
+- Added `scripts/release-keygen-mldsa65.ts` and `scripts/release-sign-mldsa65.ts` for key generation, offline key-rotation endorsements, deterministic manifest signing, and pre-upload / published-release verification with zero new npm dependencies.
+- Added an offline `ML-DSA-65` verifier, endorsement chain resolver, and pinned keyring in binary self-update that validates signed manifests, tag bindings, archive hashes before extraction, and extracted binary hashes before execution, while preserving Sigstore fallback for historical pre-enforcement tags.
+- Added provisioning, rotation, and revocation steps in `docs/RELEASING.md`.
+
+### Security
+- Binary self-update now stages downloads in private `0700` directories with exclusive `0600` file creation, serializes the final version check and swap under an interprocess lock, enforces download size caps, checks exact `--version` tokens instead of substrings, and rejects mismatched or downgraded tags before downloading assets.
+
+## [0.60.807.0] - 2026-12-05
+
+**A new nightly check on master runs each storage engine (PGLite, Postgres, Rust) from a fresh `gbrain init` and reports import, memory-verb and retrieval results, so a Rust engine break shows up before the counted engine benchmark.**
+
+**The optional Rust store engine gains keyword search, vector search, guest pages and more of its shared store code. The Rust engine stays off by default.**
+
+### Added
+- `scripts/engine-pregate.ts` and the `Engine pre-gate nightly` workflow. Per engine, from a fresh `gbrain init` brain (`--pglite`, `--url`, or a config that names the `rust` engine, which `gbrain init` keeps): an import smoke test, the 32 checks of the existing memory-verb conformance suite over the CLI and over MCP (each marked pass, refuse with the error text, differ, expected-difference for the remote-caller fence case over the trusted CLI, or skip), managed storage per engine as information, and 48 LongMemEval-S questions through keyword, vector and hybrid search with P@5, R@5, MRR and nDCG@5 against a stored baseline. Report only: no quality threshold. The workflow fails when the Rust addon is missing, when this run did not build it, or when the Rust engine did not get a working brain (its import and read-back failed, or retrieval was not whole: an errored, degraded or cut-short question, or a search arm not scored on every question); the report then shows `Rust engine: FAIL` with the reason. While master's Rust engine refuses every import for its missing `persistence_journal` capability, the report and the workflow error say so in plain words and call it expected until the Rust engine parts land; the run still fails. It is named as expected only when nothing else in the Rust run failed: a retrieval failure or a verb-suite stop beside it is reported as its own failure. nightly-watch does not watch this workflow, so a failure shows only as a red scheduled run; no issue is filed. All of an engine's LongMemEval questions share a 15-minute budget, and an engine that would start after 60 minutes is reported as not run, and every gbrain call (init, the import smoke test, both verb suites) ends by one run deadline, so the report and the Rust check are always written inside the 90-minute step. Each question's restore compares file contents, so a store file changed in the same second at the same size is put back. The scratch brains are removed when a run fails, too. A gbrain call that runs past its 180 s limit stops that engine's checks with a recorded failure, and the other engines and the report still run; so does a gbrain call that cannot start. A keyword search that finds nothing scores 0 and counts in the mean. The embedding cache keeps only a whole response: one finite vector of the expected width per input; a malformed response caches nothing. Deltas are shown only against a baseline of the same sample, and only when every question ran; a sample the time budget cut short gets no delta and is never written as the baseline. The run removes provider keys and embedding overrides from its environment, so no benchmark text reaches a paid provider. A pull request that changes the pre-gate runs it too. Embeddings use a local Ollama model, so a run costs nothing.
+
+### Changed
+- The Rust store now carries its own keyword search index, which folds new writes in small steps so that a page save does not wait for a full index rebuild.
+- The Rust store now stores and searches page vectors.
+- The Rust store now keeps guest pages and their promotions, and the read paths that the doctor, export and import commands use.
+- The Postgres and PGLite engines gain a few read-only helpers that the Rust store's checks use. They do not change what a brain on either engine returns.
+- `gbrain engine shadow seed` now stops with the reason `null_array_element` when a Chronicle ledger row holds an array with a NULL element, which Postgres allows but no gbrain writer makes. The message names the row by its key and says how to fix that one row (an SQL line for a flat array, a hand edit otherwise), where it used to stop with a generic store error.
+- Nothing else changes for a brain on PGLite or Postgres.
+
+## [0.60.806.0] - 2026-12-05
+
+**Postgres connections now default to TLS 1.3, verify certificates on Supabase and Neon cloud hosts, negotiate SCRAM-SHA-256-PLUS channel binding, and refuse legacy MD5 password authentication by default.**
+
+<!-- behavior-change: postgres_tls_hardening_gst5004 -->
+
+### Security
+- Default TLS connections in the vendored Postgres driver to `TLSv1.3` minimum with explicit `ssl_min_protocol_version=TLSv1.2` and `PGSSLMINPROTOCOLVERSION=TLSv1.2` opt-out for older endpoints.
+- Default Supabase (`*.pooler.supabase.com`, `*.pooler.supabase.co`, `db.*.supabase.co`) and Neon (`*.neon.tech`) connections to `sslmode=verify-full`, merging runtime root certificates with the bundled Supabase Root 2021 CA for Supabase hosts while preserving `sslmode=require` for AWS RDS without `sslrootcert`, Render internal hosts, and self-hosted private-CA servers.
+- Add `sslrootcert` file and `PGSSLROOTCERT` / `PGSSLMODE` support, distinguish `verify-ca` from hostname-checked `verify-full` (including IP SANs), and strip client-only TLS and auth query parameters from Postgres startup parameters.
+- Refuse legacy `AuthenticationMD5Password` challenges before reading credentials unless explicitly enabled via `allow_md5_auth=true` or `GBRAIN_PG_ALLOW_MD5_AUTH=1`, and add `SCRAM-SHA-256-PLUS` (`tls-server-end-point`) channel binding controlled by `channel_binding` and `PGCHANNELBINDING`.
+- Surface coded connect errors (`postgres_tls_cert_untrusted`, `postgres_tls13_unsupported`, `postgres_md5_auth_refused`, `postgres_channel_binding_required`), prevent `gbrain db-repair` from downgrading TLS verification failures to `sslmode=require`, and warn in `gbrain doctor --only postgres_tls` on explicit `sslmode=require`, TLS 1.2 downgrades, or MD5 opt-in.
+
+## [0.60.805.0] - 2026-12-05
+
+**Ten community fixes improve entity batch text output, synthesis prompting, role-verb link inference, segmented NER extraction, health migration reporting, reranked supersession order, isolated minion scoping, doctor deadlines, managed path guidance, and writer transfer documentation.**
+
+<!-- behavior-change: supersede_penalty_survives_rerank -->
+
+**Cut CI runner costs across workflow routing, soak cadence, full-suite reuse, and VM defaults.**
+
+**Isolate GBRAIN_HOME in shard-60 persistence and starter-pack tests so local writer credentials never leak across tests.**
+
+**Historical slot queries now keep leadership, role, and deal renewal price matches intact across date prepositions and paraphrases.**
+
+**Password-protected published pages now use 600,000-iteration PBKDF2-SHA256 key derivation and unbiased random passwords, Ubicloud SSH pins hybrid post-quantum key exchange and 256-bit AEAD ciphers, and fresh macOS helper installs mint ECDSA P-384 signing identities without legacy PKCS#12.**
+
+<!-- behavior-change: publish_pbkdf2_600k_gst5005 -->
+
+**Every pull request now builds the optional Rust engine and runs the tests that load it, so a change anywhere in the repository that breaks the Rust engine fails a check before merge.**
+
+### Fixed
+- `gbrain entity --names` now renders its batch envelope cleanly in human text output, showing hits, misses, ambiguous suggestions, name-variant warnings, and multi-source prefixes instead of crashing with `internal_error` (#10913, supersedes #10917).
+- Dream synthesis prompts now wrap the transcript in escaped `<transcript>` tags and close on the task instruction instead of raw transcript text, keeping both oneshot and agentic fallback runs focused on synthesis rather than replying mid-conversation (#10908, supersedes #10911 and #10912).
+- Role-verb link inference now excludes built-in document, media, temporal, Slack, concept, and event subjects across attached, window, and NER paths, excludes Slack pages as role targets (also keeping them out of employer contradiction candidates), and guards the company-prefix person prior against known non-employer target types; `gbrain extract links --source db` refreshes markdown and wikilink edges (add `--include-frontmatter` to refresh frontmatter links too), while pre-existing `typed_ner` mention edges are not rewritten by a plain re-extract (#10921, supersedes #10927).
+- `extract-ner` now skips pages stored in segments (`page_body_segmented`) and reports `skipped_segmented` in minion job results and `gbrain extract links --source db --ner --json` output while continuing to link remaining pages and still propagating other errors (#10926, supersedes #10928).
+- `get_health` now checks `upgradeLedgerApplies` before listing pending host migrations, matching `gbrain doctor` on current-schema brains with an empty local ledger (#10947, supersedes #10950).
+- Post-rerank rank priors now apply a superseded page's stamped `supersede_penalty` when a current rerank-scored row is present, with negative-score-safe demotion so stale results never move upward (supersedes #10952).
+- Isolated minion job children (`--job-isolation process`) now run inside `withEngineScope(engine, ...)` to match the inline worker, so `synthesize.postprocess` sees the brain schema version when owner-only sources exist while preserving owner-only and private-page refusals (#10988, supersedes #11010).
+- Doctor's `links_extraction_lag` check now threads the entry deadline into the census query (leaving a report reserve and refusing expired deadlines before running SQL, including longer bounds in scheduled doctor refresh runs) while keeping the 10-second default outside doctor deadlines (#10994, supersedes #11011).
+- Doctor's `default_source_local_path` check now gives managed-mode guidance when `default` shares a named source's checkout (and avoids recommending unmanaged `sources set-path` when persistence mode is unreadable), preserving duplicate-page warnings and pointing to read-only inspection and `docs/guides/shared-checkout-git.md#untrack` (addresses #11025 ask 1, supersedes #11026).
+
+- Retry mid-body network resets and transient artifact download failures in `scripts/lib/gh-issue.ts`, accept carried-over `full-suite` artifacts across rerun attempts, and widen parallel fallback head lookup in `scripts/ci-reuse.ts`.
+- Fix `scripts/ci-cost-ledger.ts` sampling so high-volume weeks never silently report `$0.00/week` when the request budget is tight, and track `workflow_dispatch` medians for Test and E2E Tests.
+
+- Isolate `GBRAIN_HOME` in `test/correct-rules-c2-followup.test.ts` (both across the suite and around its stdio local-writer registration) and `test/derived-origin-carry-private.test.ts` so snapshot-restored PGLite runs no longer write shared local-writer credential files into the shard home directory.
+- Isolate `GBRAIN_HOME` for the `request_tools` stdio and HTTP suite in `test/mcp-starter-packs.test.ts` so `list_skills` and other starter-pack checks stay immune to stale local-writer registrations from preceding tests in the same shard.
+
+- Stripping a named entity from historical leadership queries such as `Who led Project Heron on August 1, 2025?` now leaves a neutral token during dimension matching instead of collapsing adjacent words into phrasal verbs like `led on`, preventing project lead history from dropping out under distractor facts while preserving determiner-noun cues for team, project, and employer queries.
+- Unslotted role history now matches present and progressive `works as`, `working as`, and `work as` phrasing while ignoring idiomatic phrases such as `works as expected`, preserves `work as before` historical role queries, and prevents generic `work` verb stems from promoting unrelated facts on role, employer, and location queries.
+- Deal and contract renewal price paraphrases such as `On August 1, 2025, what did I think the Cinder Deal renewed for each year?` and transitive `renew ... for` / `bill ... for` queries now route to pricing history, stem `renewal` with `renewed`, and strip adjacent `deal` kind words on deal pages without firing on renewal dates or multi-year duration clauses.
+
+### Documentation
+- Documented in `docs/architecture/topologies.md` that each Git repository keeps its own commit ledger during a writer transfer between separate repositories (supersedes #10916).
+
+### Changed
+- Move low-concurrency GitHub Actions workflows and helper jobs to standard `ubuntu-latest` runners while preserving all required checks and dedicated heavy test shards.
+- Run the production soak daily on the newest unsoaked release tag on `ubicloud-standard-8-ubuntu-2404` and trigger immediate release soaks only when a release includes an important fix.
+- Guard `full-ci` and `scripts/ship-remote-tests.sh` against draft pull requests, failed cheap-tier runs, and duplicate active or passed full-suite dispatches.
+- Default `scripts/ubicloud/ubi-runner.sh` to `standard-4` VMs and a 4-hour stale-VM sweep that spares VMs with an unexpired TTL.
+
+### Security
+- `gbrain publish --password` now encrypts new pages with a version 2 envelope at 600,000 PBKDF2-SHA256 iterations while preserving decryption of legacy 100,000-iteration version 1 payloads, fixes empty-plaintext unlock and form-submit listener ordering in the embedded browser decryptor, and replaces modulo-biased password generation with `crypto.randomInt`.
+- `scripts/ubicloud/ubi-runner.sh` now probes local OpenSSH capabilities (failing closed when `ssh -Q` fails or lacks supported algorithms), isolates multiplexed SSH control sockets by policy within `sun_path` limits, fails fast on KEX or cipher negotiation mismatches, and pins hybrid post-quantum key exchange (`mlkem768x25519-sha256`, `sntrup761x25519-sha512`, and `sntrup761x25519-sha512@openssh.com`, with `UBI_SSH_ALLOW_CLASSICAL_KEX=1` for legacy images) alongside 256-bit AEAD ciphers (`aes256-gcm@openssh.com`, `chacha20-poly1305@openssh.com`).
+- `apple/helper/scripts/install.sh` and `apple/helper/scripts/signing-probe.sh` now mint `ECDSA P-384` (`SHA-384`) signing identities imported directly as PEM into the signing keychain (eliminating `RSA-2048` and legacy `RC2`/`3DES`/`SHA-1` PKCS#12 export) and verify the imported certificate's `SHA-256` digest and private key before finalizing minting, leaving already-installed helper identities untouched.
+
+### Added
+- A new check, `rust-addon-required` (`.github/workflows/rust-addon-required.yml`), runs on every pull request and every push to master with no path filter. It reuses the addon built for the same `rust/` tree or builds it, fails when the addon is missing, and runs the 15 addon test files no other workflow ran plus the Rust arm of every engine parity file and of four more parity files. A file passes only on its own finished run whose report counts match its test results, and only with proof that its addon tests or its Rust arm ran. It takes about 4 to 5 minutes per head on a cache hit.
+
 ## [0.60.804.0] - 2026-12-04
 
 **Pull requests that delete a large share of `CHANGELOG.md` or markdown documentation now fail CI unless the `allow-large-doc-deletion` label is applied.**

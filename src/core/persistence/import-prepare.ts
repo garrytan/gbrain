@@ -121,7 +121,7 @@ export function reservedSkillPathRefusal(path: string): OperationError | null {
     `${path} is a reserved skill path, so import skipped it. Publish skills with put_skill (CLI: gbrain put-skill) and the catalog expected_revision; skill text imported as knowledge is never published as instructions.`);
 }
 
-export function managedImportContent(sourcePath: string, bytes: Buffer, activePack?: ImportPack): { slug: string; content: string } {
+export function managedImportContent(sourcePath: string, bytes: Buffer, activePack?: ImportPack): { slug: string; content: string; frontmatter_recovery?: { quoted: boolean; comment_value: boolean } } {
   managedImportPathChecks(sourcePath);
   if (isImageFilePath(sourcePath)) return { slug: sourcePath.replaceAll('\\', '/').toLowerCase(), content: bytes.toString('base64') };
   let content = bytes.toString('utf8').replace(/^\uFEFF/, '');
@@ -137,7 +137,12 @@ export function managedImportContent(sourcePath: string, bytes: Buffer, activePa
   const slug = parsed.slug || expected;
   if (!slug) throw opError('invalid_params', 'The filename produces no usable slug; add a slug in frontmatter.',
     `Rename ${sourcePath} to a name with letters or digits, or add a slug: line to its frontmatter, then import again.`);
-  return { slug, content };
+  const recovery = screen.status === 'importable' && screen.parsed
+    ? { quoted: !!screen.parsed.errors?.some(e => e.code === 'YAML_PARSE' && e.recoverable),
+        comment_value: !!screen.parsed.warnings?.some(w => w.code === 'FRONTMATTER_COMMENT_VALUE') }
+    : null;
+  const frontmatter_recovery = recovery && (recovery.quoted || recovery.comment_value) ? recovery : undefined;
+  return { slug, content, ...(frontmatter_recovery ? { frontmatter_recovery } : {}) };
 }
 
 /**

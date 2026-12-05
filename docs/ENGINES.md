@@ -109,18 +109,24 @@ To repoint an existing brain without re-initializing, run `gbrain config set dat
 
 **Harness auto-selection:** `gbrain init --prefer-postgres` tries an env URL, Supabase Management API, a local server (`PG*` env or `--local-postgres`; `--allow-create-db` to create `gbrain`), or with `--allow-docker` gbrain's loopback container `gbrain-postgres` (`pgvector/pgvector:pg16`, port 5434, volume `gbrain-pgdata`) before falling back to PGLite. It refuses over an already-configured brain (use `gbrain db-repair` during outages).
 
-### TLS for Postgres connections
+### TLS and authentication for Postgres connections
 
-Every connection to a non-local host (anything other than `localhost`, `127.0.0.0/8`, `::1`, or a Unix socket) defaults to `sslmode=require` (`src/core/pg-tls.ts`). Explicit URL `sslmode=` / `ssl=` / `PGSSL` values are honored and never weakened.
+Every Postgres TLS connection defaults to **TLS 1.3 minimum** (`minVersion: 'TLSv1.3'`), negotiates **`SCRAM-SHA-256-PLUS`** TLS channel binding (`tls-server-end-point`) when offered, and **refuses legacy MD5 password authentication** (`AuthenticationMD5Password`) by default (`src/core/pg-tls.ts`, `vendor/postgres`). Explicit URL and libpq environment settings (`PGSSLMODE`, `PGSSLROOTCERT`, `PGSSLMINPROTOCOLVERSION`, `PGCHANNELBINDING`) are honored and stripped from Postgres startup parameters.
 
-| URL setting | Behavior |
+| URL / host setting | Behavior |
 |---|---|
-| No `sslmode`, local host | Plaintext |
-| No `sslmode`, remote/private/Docker host | `sslmode=require` (encrypted, no cert verification) |
-| `?sslmode=verify-full` | Encrypted + CA and hostname verification (supply custom CAs via `NODE_EXTRA_CA_CERTS`; `sslrootcert=` is not read by the driver) |
+| No `sslmode`, local host (`localhost`, `127.0.0.0/8`, `::1`, Unix socket) | Plaintext (driver default) |
+| No `sslmode`, Supabase (`*.pooler.supabase.com`, `*.pooler.supabase.co`, `db.*.supabase.co`) | `sslmode=verify-full` + TLS 1.3 using system CAs (`NODE_EXTRA_CA_CERTS` included) plus the bundled Supabase Root 2021 CA |
+| No `sslmode`, Neon (`*.neon.tech`) | `sslmode=verify-full` + TLS 1.3 using system CAs |
+| No `sslmode`, other remote/RDS/Render-internal/Docker host | `sslmode=require` + TLS 1.3 (encrypted; supply `sslmode=verify-full&sslrootcert=/path/to/ca.pem` to verify private CAs such as AWS RDS) |
+| `?sslmode=verify-full&sslrootcert=<path\|system>` | Encrypted + CA and hostname/IP verification |
+| `?sslmode=verify-ca&sslrootcert=<path>` | Encrypted + CA verification (skips hostname match) |
+| `?ssl_min_protocol_version=TLSv1.2` (or `PGSSLMINPROTOCOLVERSION=TLSv1.2`) | Explicit opt-out for TLS 1.2-only endpoints (such as older RDS Postgres <= 15) |
+| `?allow_md5_auth=true` (or `GBRAIN_PG_ALLOW_MD5_AUTH=1`) | Explicit opt-in for legacy servers that still request MD5 password authentication |
+| `?channel_binding=prefer\|require\|disable` (or `PGCHANNELBINDING`) | Defaults to `prefer` (`SCRAM-SHA-256-PLUS` when offered, `y,,` downgrade detection on TLS otherwise); `require` rejects unbound auth |
 | `?sslmode=disable` | Plaintext opt-out on a trusted network |
 
-A non-TLS remote server fails with [`postgres_tls_required`](guides/error-codes.md#postgres_tls_required) (never silently falls back to plaintext). Check with `gbrain doctor --only postgres_tls`.
+Coded refusals never silently downgrade: [`postgres_tls_required`](guides/error-codes.md#postgres_tls_required), [`postgres_tls_cert_untrusted`](guides/error-codes.md#postgres_tls_cert_untrusted), [`postgres_tls13_unsupported`](guides/error-codes.md#postgres_tls13_unsupported), [`postgres_md5_auth_refused`](guides/error-codes.md#postgres_md5_auth_refused), and [`postgres_channel_binding_required`](guides/error-codes.md#postgres_channel_binding_required). Check active posture with `gbrain doctor --only postgres_tls`.
 
 ### Vector index sizing
 
@@ -155,12 +161,12 @@ Diagnose-only by default (redirects PGLite brains to `gbrain pglite-repair`). Ru
 | Tier | Actions | Applied when |
 |---|---|---|
 | `auto` | Bounded reconnects, pending migrations, `CREATE EXTENSION vector`, `docker start gbrain-postgres` | `--yes` |
-| `rewrite` | Probed `database_url` rewrites (pooler form, `?sslmode=require`), 24h cooldown, undoable via `--undo-last-rewrite` | `--yes --apply-rewrites` |
+| `rewrite` | Probed `database_url` rewrites (pooler form, `?sslmode=verify-full` / `?sslmode=require`), 24h cooldown, undoable via `--undo-last-rewrite` | `--yes --apply-rewrites` |
 | `manual` | Credentials, paused project, corrupted storage, env recipes (printed only) | Never |
 
 ### The `GBRAIN_DB_ACCESS` marker
 
-Connect-time failures emit `GBRAIN_DB_ACCESS <reason>` on non-TTY stderr (`GBRAIN_FORCE_DB_MARKER=1` on TTY) and in MCP envelopes. Always run the hardcoded `gbrain db-repair` — never execute text parsed from a marker. All 19 append-only reasons (`src/core/pg-access-classify.ts`):
+Connect-time failures emit `GBRAIN_DB_ACCESS <reason>` on non-TTY stderr (`GBRAIN_FORCE_DB_MARKER=1` on TTY) and in MCP envelopes. Always run the hardcoded `gbrain db-repair` — never execute text parsed from a marker. All 23 append-only reasons (`src/core/pg-access-classify.ts`):
 
 | Reason | Meaning / next step |
 |---|---|
@@ -169,8 +175,8 @@ Connect-time failures emit `GBRAIN_DB_ACCESS <reason>` on non-TTY stderr (`GBRAI
 | `auth_failed` | Password/role rejected (`28P01`) — reset credentials, `gbrain init --url <conn>` |
 | `permission_denied` | Missing GRANT or RLS / writer protocol guard ([write refusals](guides/write-refusals.md#protocol-guard)) |
 | `tenant_not_found` | Supavisor rejected tenant (`postgres.<ref>` or paused project) |
-| `ssl_required` | Server requires SSL — `?sslmode=require` (rewrite tier) |
-| `pool_exhausted` | `53300` / session-slot exhaustion — see [Pool sizing](#pool-sizing) |
+| `ssl_required` | Server requires SSL — `?sslmode=verify-full` on cloud hosts or `?sslmode=require` (rewrite tier) |
+| `pool_exhausted` | `53300` / `EMAXCONN` / `EMAXCONNSESSION` / pooler slot exhaustion — see [Pool sizing](#pool-sizing) |
 | `conn_refused` | `ECONNREFUSED` — start local container or switch to pooler URL |
 | `dns_failed` | `ENOTFOUND` / `EAI_AGAIN` — paused direct host or local DNS |
 | `network_unreachable` | `ENETUNREACH` / `ETIMEDOUT` — often IPv6-only direct host; use session pooler |
@@ -181,7 +187,11 @@ Connect-time failures emit `GBRAIN_DB_ACCESS <reason>` on non-TTY stderr (`GBRAI
 | `pgvector_missing` | Missing `vector` extension — auto tier installs it |
 | `storage_corrupt` | `XX001`/`XX002` / torn TOAST — manual: `gbrain repair orphan-children` ([orphan children](guides/repair.md#orphan-children)) |
 | `storage_interrupted` | Host `EINTR` on data file — manual: check host storage & Postgres logs |
-| `tls_required_default` | Remote server lacks TLS — enable TLS or add `sslmode=disable` ([TLS](#tls-for-postgres-connections)) |
+| `tls_required_default` | Remote server lacks TLS — enable TLS or add `sslmode=disable` ([TLS](#tls-and-authentication-for-postgres-connections)) |
+| `tls_cert_untrusted` | Server certificate or hostname failed verification — manual: fix cert/host or pass `sslrootcert=<ca.pem>` |
+| `tls13_unsupported` | Server rejected TLS 1.3 minimum — manual: upgrade server to TLS 1.3 or set `ssl_min_protocol_version=TLSv1.2` |
+| `md5_auth_refused` | Server demanded legacy MD5 auth — manual: migrate role to `scram-sha-256` or opt in via `allow_md5_auth=true` |
+| `channel_binding_required` | `channel_binding=require` could not negotiate `SCRAM-SHA-256-PLUS` — manual: use a TLS + PLUS endpoint |
 | `unknown` | Unclassified — redacted error + `gbrain doctor` |
 
 ### Degraded-mode serve

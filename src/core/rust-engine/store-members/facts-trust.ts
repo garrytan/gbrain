@@ -3,8 +3,9 @@
  * (rust/crates/gbrain-store/src/facts/trust.rs and facts/saved_match.rs). A member not exported here refuses with
  * `engine_capability_missing`.
  *
- * Served: `listFactsForRelevance` (the keyword and entity arms, and the `entity_ended` and `entity_dated` history arms, which
- * read the withdrawal ledger: rust/crates/gbrain-store/src/facts/relevance_history.rs), `countUncomparableFacts`, `matchSavedFacts` and `countDerivedFactTaint`. The pool's trust floor and
+ * Served: `listFactsForRelevance` (the keyword and entity arms, the `entity_ended`, `entity_dated` and `mentioned_dated` history
+ * arms, which read the withdrawal ledger: rust/crates/gbrain-store/src/facts/relevance_history.rs, and the `unslotted_transition`
+ * arm: facts/relevance_mentions.rs), `countUncomparableFacts`, `matchSavedFacts` and `countDerivedFactTaint`. The pool's trust floor and
  * flagged-fact suppression go to the store, which reads each fact's stamped `trust_tier` and its write-gate receipts. The
  * store answers the rest of the pool's read policy exactly when the world-only rule is the plain `world` one or a
  * widening the store models (fact-visibility.ts), the privacy policy is one the store models (private-provenance.ts),
@@ -41,7 +42,8 @@ type Row = Record<string, unknown>;
 
 export const listFactsForRelevance: Member<'listFactsForRelevance'> = async (brain, q) => {
   const member = 'listFactsForRelevance';
-  const ftsConfig = q.arm === 'keyword' ? storeFtsConfig(member, 'the keyword arm in FTS language') : undefined;
+  const ftsConfig = q.arm === 'keyword' ? storeFtsConfig(member, 'the keyword arm in FTS language')
+    : q.arm === 'mentioned_dated' ? storeFtsConfig(member, 'the mentioned_dated arm in FTS language') : undefined;
   if (q.vector && q.vector.type !== 'halfvec') refuseMember(member, 'a vector-typed facts embedding column');
   const pool = poolArgs(member, q.scope, q.filters);
   const rows: Row[] = await storeCall({ member }, () => brain.listFactsForRelevance({
@@ -50,7 +52,12 @@ export const listFactsForRelevance: Member<'listFactsForRelevance'> = async (bra
     ...(q.vector ? { vector: { literal: q.vector.literal, model: q.vector.model, dims: q.vector.dims } } : {}),
     terms: q.terms ?? '',
     ...(q.entity ? { entity: { sourceId: q.entity.sourceId, slug: q.entity.slug } } : {}),
-    ...(q.arm === 'entity_dated' && q.dated ? { dated: storeDated(q.dated) } : {}),
+    ...((q.arm === 'entity_dated' || q.arm === 'mentioned_dated') && q.dated ? { dated: storeDated(q.dated) } : {}),
+    ...(q.arm === 'mentioned_dated' && q.mentioned ? { mentioned: { excludeSlugs: [...q.mentioned.excludeSlugs], phrases: [...q.mentioned.phrases] } } : {}),
+    ...(q.arm === 'unslotted_transition' && q.unslotted ? { unslotted: {
+      entities: q.unslotted.entities.map(e => ({ sourceId: e.sourceId, slug: e.slug })),
+      ...(q.unslotted.minValidFrom ? { minValidFrom: q.unslotted.minValidFrom } : {}),
+    } } : {}),
     limit: q.limit,
     ...(ftsConfig ? { ftsConfig } : {}),
   }));

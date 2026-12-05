@@ -690,7 +690,7 @@ export interface FactsStatementMembers {
   rehomeEntityFacts(sourceId: string, fromSlug: string, toSlug: string): Promise<void>;
 
   // Facts statements, search relevance and trust reads (engine-sql/facts-trust.ts). Each runs the statement its caller ran through executeRaw.
-  /** One arm of the search fact pool: the keyword arm, a named entity's active (`entity`) or ended (`entity_ended`) facts, or the dated facts of an entity's keys (`entity_dated`), under the caller's read policy; `similarity` is the cosine to `vector` where comparable. */
+  /** One arm of the search fact pool: the keyword arm, a named entity's active (`entity`) or ended (`entity_ended`) facts, the dated facts of an entity's keys (`entity_dated`), dated facts of other keys that mention the entity (`mentioned_dated`), or an entity's unslotted conversation transitions (`unslotted_transition`), under the caller's read policy; `similarity` is the cosine to `vector` where comparable. */
   listFactsForRelevance(q: FactsTrustSql.FactRelevanceQuery): Promise<FactsTrustSql.FactRelevanceRow[]>;
   /** Facts in the pool the cosine arm cannot compare (no vector, another model, stale text hash or other dimensions), per source, the most first. */
   countUncomparableFacts(q: FactsTrustSql.UncomparableFactsQuery): Promise<Array<{ source_id: string; n: number }>>;

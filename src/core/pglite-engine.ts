@@ -3,7 +3,7 @@ import { capabilitiesForEngineKind, type EngineCapabilities } from './engine-cap
 import { writerStamp } from './persistence/writer-versions.ts';
 import { assertReservedConfigWrite, BULK_CONFIG_EXCLUDED_WHERE, noteRequestConfigWrite, requestConfigRows, requestConfigValue } from './config-snapshot.ts';
 import { replaceDerivedLinks, replaceDerivedLinksBatch, type DerivedLinkBatchItem, type DerivedLinkOrigin, type DerivedLinkReplacementOptions } from './derived-links.ts';
-import { trackPgliteDatabase, PgliteClosingError, notifyPgliteOpened } from './pglite-lifecycle.ts';
+import { trackPgliteDatabase, PgliteClosingError, notifyPgliteOpened, snapshotPglitePreOpenLocks, pgliteReconnectState, runPgliteReconnectRetainingLock } from './pglite-lifecycle.ts';
 import { mutatePageTag } from './page-state/tags.ts';
 import type { PageKey, PageSnapshot, PageSnapshotOptions, PageWriteOptions } from './page-state/types.ts';
 import type { GetVersionsOpts, PageVersionRows } from './page-state/version-types.ts';
@@ -1078,6 +1078,7 @@ export class PGLiteEngine implements BrainEngine {
       try {
         await configurePgliteCodecs(this.db);
         if (registerRoots) await registerManagedFilesystemEngine(this, config.database_path);
+        await preservingProcessExitCode(() => snapshotPglitePreOpenLocks(this, config.database_path, () => cycleLocksImpl.hasCycleLocksTable(unscopedExecutor(this.cycleLockSql, 'cycle locks: table existence probe before pre-open snapshot')))); notifyPgliteOpened(this, config.database_path);
       }
       catch (error) {
         try { await this._closeInternal({ retainLock: this._lock !== null && this._lock === this._adoptedLock }); }
@@ -1087,7 +1088,6 @@ export class PGLiteEngine implements BrainEngine {
         }
         throw error;
       }
-      notifyPgliteOpened(this, config.database_path);
     });
     this._connectPromise = opening;
     try { await opening; }
@@ -1200,17 +1200,15 @@ export class PGLiteEngine implements BrainEngine {
           ...embedded,
         }),
       ));
-      // Snapshot parity: dumpDataDir bakes the BUILD process's TimeZone into
-      // the cluster defaults (date-dependent tests failed only in the evening,
-      // only under the snapshot) and the BUILD time into the seeded sources'
-      // created_at (a CI-cached snapshot over an hour old made every fresh
-      // test brain fail the behavior_changes fresh-install grace, which reads
-      // MIN(sources.created_at)). Pin the RUNTIME zone and stamp now(), so
-      // restored engines behave like cold ones (bun test pins TZ=UTC).
+      // Snapshot parity: dumpDataDir bakes the build TimeZone, seeded sources'
+      // created_at, and persistence_brain.brain_id into the tar. Re-pin the
+      // runtime zone, stamp created_at = now(), and roll a fresh brain_id so
+      // restored engines match cold init and never collide on local-writer files.
       if (this._snapshotLoaded && this._db) {
         const runtimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
         await this._db.query(`SELECT set_config('TimeZone', $1, false)`, [runtimeZone]);
         await this._db.query(`UPDATE sources SET created_at = now()`);
+        await this._db.query(`UPDATE persistence_brain SET brain_id = $1::uuid WHERE singleton = 1`, [crypto.randomUUID()]);
       }
       // Healthy open: close any repair episode left open by a prior failed
       // attempt (red-team: episodes otherwise stayed open forever — doctor
@@ -1312,11 +1310,11 @@ export class PGLiteEngine implements BrainEngine {
     this.vectorIterativeScan = undefined;
     if (this._disconnectCall) return this._disconnectCall;
     if (this._closePoison) throw this._closePoison;
-    this._disconnectRequested = true;
-    if (this._connectPromise) {
-      try { await this._connectPromise; } catch { /* failed open already cleans its lock */ }
-      if (this._disconnectCall) return this._disconnectCall;
-    }
+    const rState = pgliteReconnectState(this); rState.disconnectSeq++; this._disconnectRequested = true;
+    if (rState.reconnectWork) { try { await rState.reconnectWork; } catch { /* failed reconnect already retains or releases its lock */ } }
+    if (this._closePoison) throw this._closePoison; if (this._closingWork) throw new PgliteClosingError();
+    if (rState.pendingRelease) { try { await rState.pendingRelease; } catch { /* best-effort lock cleanup */ } }
+    if (this._connectPromise) { try { await this._connectPromise; } catch { /* failed open already cleans its lock */ } if (this._disconnectCall) return this._disconnectCall; }
     if (!this._db && !this._lock) { this._disconnectRequested = false; return; }
     const work = this._closeInternal();
     this._closingWork = work;
@@ -1398,11 +1396,11 @@ export class PGLiteEngine implements BrainEngine {
    * engine genuinely re-opens the same data dir (state persists on disk).
    */
   async reconnect(_ctx?: { error?: unknown }): Promise<void> {
-    if (!this._savedConfig) return; // never connected — nothing to restore
-    if (!this._savedConfig.database_path) return; // in-memory — no-op, preserve state
-    const config = this._savedConfig;
-    await this.disconnect();
-    await this.connect(config);
+    if (!this._savedConfig?.database_path) return; // never connected or in-memory — preserve state
+    const config = this._savedConfig, rState = pgliteReconnectState(this);
+    if (rState.reconnectWork) return rState.reconnectWork;
+    if (!this._db || !this._lock?.acquired || this._disconnectCall || this._closingWork || this._connectPromise) { await this.disconnect(); await this.connect(config); return; }
+    return runPgliteReconnectRetainingLock(this, { closeRetainingLock: () => this.closeRetainingLock(), connectWithHeldLock: lock => this.connectWithHeldLock(config, lock), releaseLock, isPoisoned: () => this._closePoison !== null, timeoutMs: pgliteCloseTimeoutMs(), onTimeout: () => warnOncePerProcess('pglite-close-timeout', `[pglite] close exceeded ${pgliteCloseTimeoutMs()}ms; the kernel lock remains held. Await shutdown or terminate this process before reopening the datastore.`) });
   }
 
   async initSchema(opts: { embedding?: { dimensions: number; model: string } } = {}): Promise<void> {
@@ -4763,6 +4761,7 @@ export class PGLiteEngine implements BrainEngine {
   listDreamJobCreatedAt(ids: number[]) { return dreamCycleImpl.listDreamJobCreatedAt(this.rawRead, ids); }
   readDreamPreRunRevision(slug: string, sourceId: string, sinceIso: string) { return dreamCycleImpl.readDreamPreRunRevision(this.rawRead, slug, sourceId, sinceIso); }
   listCompletedSynthJobs(key: string) { return dreamCycleImpl.listCompletedSynthJobs(this.rawRead, key); }
+  listCompletedSynthJobsByKeys(keys: string[]) { return dreamCycleImpl.listCompletedSynthJobsByKeys(this.rawRead, keys); }
   countCoalescibleSynthJobs(keys: string[]) { return dreamCycleImpl.countCoalescibleSynthJobs(this.rawRead, keys); }
   listWaitingChildJobIds(queue: string) { return dreamCycleImpl.listWaitingChildJobIds(this.rawRead, queue); }
   listDreamChildJobTimings(ids: number[]) { return dreamCycleImpl.listDreamChildJobTimings(this.rawRead, ids); }

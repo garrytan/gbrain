@@ -849,6 +849,7 @@
           "listCommittedRestorePages: (sourceIds: readonly string[], slugs: readonly string[], hash: string, requestIds: readonly string[]) => Promise<Array<{ source_id: string; slug: string; }>>",
           "listCompactableReceipts: <R = Record<string, unknown>>(retentionDays: number) => Promise<R[]>",
           "listCompletedSynthJobs: (key: string) => Promise<Array<{ id: number; idempotency_key: string; }>>",
+          "listCompletedSynthJobsByKeys: (keys: string[]) => Promise<Array<{ id: number; idempotency_key: string; }>>",
           "listConceptIncomingLinks: (pageId: number) => Promise<unknown[]>",
           "listConceptInputRows: (conceptIds: number[], timeoutMs: number) => Promise<ConceptInputRow[]>",
           "listConceptLineageRows: (sourceIds: string[], conceptIds: number[] | null, timeoutMs: number) => Promise<VisibilityPageRow[]>",
@@ -4322,6 +4323,7 @@
           "listCommittedRestorePages: (sourceIds: readonly string[], slugs: readonly string[], hash: string, requestIds: readonly string[]) => Promise<{ source_id: string; slug: string; }[]>",
           "listCompactableReceipts: <R = Record<string, unknown>>(retentionDays: number) => Promise<R[]>",
           "listCompletedSynthJobs: (key: string) => Promise<{ id: number; idempotency_key: string; }[]>",
+          "listCompletedSynthJobsByKeys: (keys: string[]) => Promise<{ id: number; idempotency_key: string; }[]>",
           "listConceptIncomingLinks: (pageId: number) => Promise<unknown[]>",
           "listConceptInputRows: (conceptIds: number[], timeoutMs: number) => Promise<ConceptInputRow[]>",
           "listConceptLineageRows: (sourceIds: string[], conceptIds: number[] | null, timeoutMs: number) => Promise<VisibilityPageRow[]>",
@@ -7726,6 +7728,7 @@
           "chat_model?: string | undefined",
           "consent?: { preapprove?: { paid?: { max_usd_per_run?: number; }; persistent_install?: boolean; }; } | undefined",
           "content_sanity?: { bytes_warn?: number; bytes_block?: number; junk_patterns_enabled?: boolean; disabled_patterns?: string[]; disabled?: boolean; junk_disposition?: \"quarantine\" | \"reject\"; max_markup_ratio?: number; prose_check_enabled?: boolean; } | undefined",
+          "context_folding?: boolean | { enabled?: boolean; target_ratio?: number; keep_steps?: number; min_chars?: number; unfold_cap?: number; dir?: string; } | undefined",
           "cycle?: Record<string, string> | undefined",
           "dashscope_api_key?: string | undefined",
           "database_path?: string | undefined",
@@ -9401,6 +9404,7 @@
           "listCommittedRestorePages: (sourceIds: readonly string[], slugs: readonly string[], hash: string, requestIds: readonly string[]) => Promise<Array<{ source_id: string; slug: string; }>>",
           "listCompactableReceipts: <R = Record<string, unknown>>(retentionDays: number) => Promise<R[]>",
           "listCompletedSynthJobs: (key: string) => Promise<Array<{ id: number; idempotency_key: string; }>>",
+          "listCompletedSynthJobsByKeys: (keys: string[]) => Promise<Array<{ id: number; idempotency_key: string; }>>",
           "listConceptIncomingLinks: (pageId: number) => Promise<unknown[]>",
           "listConceptInputRows: (conceptIds: number[], timeoutMs: number) => Promise<ConceptInputRow[]>",
           "listConceptLineageRows: (sourceIds: string[], conceptIds: number[] | null, timeoutMs: number) => Promise<VisibilityPageRow[]>",
@@ -13730,7 +13734,7 @@
         "kind": "variable",
         "name": "RECOVERY_VERSION",
         "signature": [
-          "1"
+          "2"
         ]
       },
       {
@@ -15604,6 +15608,7 @@
           "listCommittedRestorePages: (sourceIds: readonly string[], slugs: readonly string[], hash: string, requestIds: readonly string[]) => Promise<{ source_id: string; slug: string; }[]>",
           "listCompactableReceipts: <R = Record<string, unknown>>(retentionDays: number) => Promise<R[]>",
           "listCompletedSynthJobs: (key: string) => Promise<{ id: number; idempotency_key: string; }[]>",
+          "listCompletedSynthJobsByKeys: (keys: string[]) => Promise<{ id: number; idempotency_key: string; }[]>",
           "listConceptIncomingLinks: (pageId: number) => Promise<unknown[]>",
           "listConceptInputRows: (conceptIds: number[], timeoutMs: number) => Promise<factsRepairImpl.ConceptInputRow[]>",
           "listConceptLineageRows: (sourceIds: string[], conceptIds: number[] | null, timeoutMs: number) => Promise<factsRepairImpl.VisibilityPageRow[]>",

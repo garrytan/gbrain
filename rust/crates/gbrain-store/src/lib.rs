@@ -1291,6 +1291,8 @@ impl Store {
             } else {
                 keyword::Upkeep::Fold
             };
+            // Nothing the vector cache reads while the statement runs is kept (`vectors::CacheGuard`).
+            let _statement = self.vectors.statement();
             let out = tx.statement(|w| {
                 let fence = fencer.fence(&*w)?;
                 // Each statement reads the scope and the lease fences again.

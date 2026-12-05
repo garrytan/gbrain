@@ -101,6 +101,7 @@ pub mod quoted;
 pub mod recall;
 pub mod reconcile;
 pub mod relevance_history;
+pub mod relevance_mentions;
 pub mod relink;
 pub mod relink_writes;
 pub mod remember_reads;

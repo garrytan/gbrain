@@ -3404,6 +3404,8 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   readDreamPreRunRevision(slug: string, sourceId: string, sinceIso: string): Promise<DreamCycleSql.DreamPreRunRevision | null>;
   /** The id and idempotency key of each completed job under the synthesis key `key` or one of its chunks, by id. Reads minion_jobs. */
   listCompletedSynthJobs(key: string): Promise<Array<{ id: number; idempotency_key: string }>>;
+  /** The id and idempotency key of each completed job whose key is exactly one of `keys`, by id (one indexed lookup). Reads minion_jobs. */
+  listCompletedSynthJobsByKeys(keys: string[]): Promise<Array<{ id: number; idempotency_key: string }>>;
   /** How many jobs under `keys` still count as existing (not cancelled or dead). Reads minion_jobs. */
   countCoalescibleSynthJobs(keys: string[]): Promise<number>;
   /** The ids of the jobs waiting or delayed in `queue`. Reads minion_jobs. */

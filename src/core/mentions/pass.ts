@@ -112,6 +112,8 @@ export interface MentionPassOpts {
   sourceId?: string;
   /** Epoch ms; the pass stops between batches after it. Absent = run to completion. */
   deadline?: number;
+  /** Maximum pages to reconcile in this pass (absent = unbounded). */
+  maxPages?: number;
   signal?: AbortSignal;
   /** Test seam: runs after a batch is scanned and before it is published. */
   beforePublish?: (pageIds: number[]) => Promise<void>;
@@ -535,7 +537,9 @@ async function reconcileSource(engine: BrainEngine, sourceId: string, gazetteer:
   for (;;) {
     opts.signal?.throwIfAborted();
     if (Date.now() > deadline) return;
-    const pages = await engine.listMentionDuePages(sourceId, MENTION_EXTRACTOR_VERSION, after, RECONCILE_BATCH);
+    const remainingBudget = opts.maxPages === undefined ? RECONCILE_BATCH : Math.max(0, opts.maxPages - (result.pages + result.skipped + (result.failed ?? 0)));
+    if (remainingBudget <= 0) return;
+    const pages = await engine.listMentionDuePages(sourceId, MENTION_EXTRACTOR_VERSION, after, Math.min(RECONCILE_BATCH, remainingBudget));
     if (!pages.length) return;
     after = pages[pages.length - 1]!.id;
     const found = new Map<number, Mention[]>();
@@ -622,6 +626,15 @@ export async function runMentionPass(engine: BrainEngine, opts: MentionPassOpts 
       result.removed += await disableSource(engine, managed, sourceId);
     }
     result.state = 'disabled';
+    return result;
+  }
+  if (opts.maxPages !== undefined && opts.maxPages <= 0) {
+    let due = 0;
+    for (const sourceId of sources) {
+      due += await countIndexDuePages(engine, sourceId, linkableTypesFor(await loadSourcePack(engine, sourceId), policy));
+    }
+    result.remaining = due;
+    result.state = due > 0 ? 'pending' : 'complete';
     return result;
   }
   const allowCrossSource = await isCrossSourceLinksEnabled(engine);

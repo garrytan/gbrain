@@ -27,6 +27,9 @@
 
 use super::embedding::{cosine_distance, md5_hex, parse_vector, to_halfvec};
 use super::relevance_history::{DatedArg, entity_dated_rows, entity_ended_rows};
+use super::relevance_mentions::{
+    MentionedArg, UnslottedArg, mentioned_dated_rows, unslotted_transition_rows,
+};
 use super::widen::world_admits;
 use super::{
     AUDIT_ROW_SOURCES, FactRecord, OwnerOnlyCache, count_arg, entity_rows, hidden_by_deleted_page,
@@ -94,7 +97,7 @@ pub struct VectorArg {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct RelevanceQuery {
-    /// `keyword`, `entity`, `entity_ended` or `entity_dated`.
+    /// `keyword`, `entity`, `entity_ended`, `entity_dated`, `mentioned_dated` or `unslotted_transition`.
     pub arm: String,
     pub pool: PoolArgs,
     pub vector: Option<VectorArg>,
@@ -102,8 +105,12 @@ pub struct RelevanceQuery {
     pub terms: String,
     /// The entity arms' named entity (`entity_dated` reads only its source).
     pub entity: Option<EntityRef>,
-    /// The `entity_dated` arm's keys, dimensions and windows.
+    /// The `entity_dated` arm's keys, dimensions and windows (the `mentioned_dated` arm reads only its windows).
     pub dated: Option<DatedArg>,
+    /// The `mentioned_dated` arm's excluded keys and phrases.
+    pub mentioned: Option<MentionedArg>,
+    /// The `unslotted_transition` arm's entity keys and date floor.
+    pub unslotted: Option<UnslottedArg>,
     pub limit: f64,
     /// The text search configuration (`GBRAIN_FTS_LANGUAGE`): absent is `english`; `german` is
     /// the other one ported, and any other name refuses.
@@ -239,7 +246,7 @@ pub(super) fn similarity(row: &FactRecord, vector: &Option<(Vec<f32>, &VectorArg
     }
 }
 
-/// One pool row as the SQL returns it: the sixteen `FACT_POOL_COLUMNS`, then `similarity`.
+/// One pool row as the SQL returns it: the seventeen `FACT_POOL_COLUMNS`, then `similarity`.
 pub(super) fn pool_row(row: &FactRecord, similarity: Value) -> Value {
     json!({
         "id": row.id,
@@ -257,6 +264,7 @@ pub(super) fn pool_row(row: &FactRecord, similarity: Value) -> Value {
         "visibility": row.visibility,
         "attributed_to": row.attributed_to,
         "dimension": row.dimension,
+        "value": row.value,
         "value_hash": row.value_hash,
         "similarity": similarity,
     })
@@ -297,7 +305,11 @@ impl Store {
         const OP: &str = "listFactsForRelevance";
         let keyword = match q.arm.as_str() {
             "keyword" => true,
-            "entity" | "entity_ended" | "entity_dated" => false,
+            "entity"
+            | "entity_ended"
+            | "entity_dated"
+            | "mentioned_dated"
+            | "unslotted_transition" => false,
             other => return Err(invalid(format!("{OP}: no store read for the {other} arm"))),
         };
         let mut texts = vec![("terms", q.terms.as_str())];
@@ -327,6 +339,13 @@ impl Store {
             (None, None)
         };
         let read = self.read()?;
+        if q.arm == "unslotted_transition" {
+            let unslotted = q.unslotted.as_ref().ok_or_else(|| {
+                invalid(format!("{OP}: the unslotted_transition arm needs its keys"))
+            })?;
+            let now = self.env.now_micros();
+            return unslotted_transition_rows(&*read, &q.pool, unslotted, limit, now);
+        }
         if q.arm != "keyword" && q.arm != "entity" {
             let now = self.env.now_micros();
             let entity = q
@@ -335,6 +354,21 @@ impl Store {
                 .ok_or_else(|| invalid(format!("{OP}: the {} arm needs an entity", q.arm)))?;
             if q.arm == "entity_ended" {
                 return entity_ended_rows(&*read, &q.pool, entity, &target, limit, now);
+            }
+            if q.arm == "mentioned_dated" {
+                let mentioned = q.mentioned.as_ref().ok_or_else(|| {
+                    invalid(format!("{OP}: the mentioned_dated arm needs its phrases"))
+                })?;
+                return mentioned_dated_rows(
+                    &*read,
+                    &q.pool,
+                    entity,
+                    q.dated.as_ref(),
+                    mentioned,
+                    config,
+                    limit,
+                    now,
+                );
             }
             let dated = q
                 .dated

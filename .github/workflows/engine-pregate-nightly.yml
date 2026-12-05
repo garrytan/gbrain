@@ -1,0 +1,217 @@
+name: Engine pre-gate nightly
+
+# A small nightly check on master that each storage engine (PGLite, Postgres, Rust) still works from a fresh
+# `gbrain init` (`--pglite`, `--url` or `--rust`), so the counted engine-bench wave in gbrain-evals is never the first
+# signal that the Rust engine broke. scripts/engine-pregate.ts runs, per engine: the import smoke test, the 32 checks of
+# the memory-verb conformance suite (src/core/verbs/conformance.ts) over the CLI and over MCP, and 48 (8 per type)
+# LongMemEval-S questions through keyword, vector and hybrid search (P@5, R@5, MRR, nDCG@5 against
+# scripts/engine-pregate-baseline.json).
+#
+# Report only: no metric, verb check, init refusal or smoke result fails this workflow. The one failing step is the last: it fails
+# when the Rust addon is missing or this run did not build it, so the Rust arm never silently reports "not run". It overlaps the required addon job
+# the Rust engine owner plans; when that job lands, this step can go.
+#
+# Cost: $0. Embeddings come from a local Ollama all-minilm (384 dimensions) in a service container, through an
+# embedding cache kept between nights. No secret is read.
+
+on:
+  schedule:
+    - cron: '41 8 * * *'
+  # A pull request that changes the pre-gate itself runs it, so a change is checked on a GitHub runner before it
+  # merges (workflow_dispatch only works once this file is on master). No other pull request runs it.
+  pull_request:
+    paths:
+      - .github/workflows/engine-pregate-nightly.yml
+      - scripts/engine-pregate.ts
+      - scripts/engine-pregate-baseline.json
+  workflow_dispatch:
+    inputs:
+      per_type:
+        description: LongMemEval-S questions per question type (6 types)
+        type: string
+        default: '8'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # gbrain-evals at a pinned commit: eval/runner/metrics.ts and eval/runner/longmemeval-cache.ts come from it.
+  GBRAIN_EVALS_SHA: 0cb37826cbb23ee5d0374fdd3a8f60bdddb8fd1a
+  LME_S_URL: https://huggingface.co/datasets/xiaowu0162/longmemeval-cleaned/resolve/98d7416c24c778c2fee6e6f3006e7a073259d48f/longmemeval_s_cleaned.json
+  LME_S_SHA256: d6f21ea9d60a0d56f34a05b609c79c88a451d2ae03597821ea3d5a9678c3a442
+
+jobs:
+  pregate:
+    name: Engine pre-gate (PGLite, Postgres, Rust)
+    runs-on: ubicloud-standard-4-ubuntu-2404
+    timeout-minutes: 120
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+      ollama:
+        image: ollama/ollama:0.40.19
+        ports: ['11434:11434']
+    env:
+      OUT: ${{ github.workspace }}/.context/engine-pregate
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          persist-credentials: false
+      - name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        timeout-minutes: 3
+        with:
+          persist-credentials: false
+      - id: evals
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          repository: garrytan/gbrain-evals
+          ref: ${{ env.GBRAIN_EVALS_SHA }}
+          path: .context/gbrain-evals
+          sparse-checkout: eval/runner
+          persist-credentials: false
+      - name: Check out gbrain-evals again after a stalled first attempt
+        if: steps.evals.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        timeout-minutes: 3
+        with:
+          repository: garrytan/gbrain-evals
+          ref: ${{ env.GBRAIN_EVALS_SHA }}
+          path: .context/gbrain-evals
+          sparse-checkout: eval/runner
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with:
+          bun-version: '1.4.4'
+      - name: Install dependencies (bounded, retried once)
+        timeout-minutes: 8
+        run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
+      # The Rust build may fail; the run continues so PGLite and Postgres still report, and the last step fails.
+      - name: Install the pinned Rust toolchain
+        id: toolchain
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v rustup >/dev/null 2>&1; then
+            echo "::error::rustup is not installed on this runner. Use a runner image that ships rustup."
+            exit 1
+          fi
+          channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$GITHUB_WORKSPACE/rust/rust-toolchain.toml")"
+          test -n "$channel"
+          rustup toolchain install "$channel" --profile minimal
+          rustup default "$channel"
+      # The cache name is built in a step so the cache key line holds no long literal value.
+      - name: Name the caches
+        id: cachename
+        run: |
+          echo "cargo=rust-pregate-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('rust/Cargo.lock', 'rust/rust-toolchain.toml') }}" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: ${{ steps.cachename.outputs.cargo }}
+          restore-keys: |
+            rust-pregate-${{ runner.os }}-${{ runner.arch }}-
+      # The cache restores rust/target, which can hold an addon an older commit built. Remove it
+      # first, so a failed build leaves no addon and the last step fails.
+      - name: Remove a cached addon
+        run: rm -rf rust/target/addon
+      - name: Build the Rust addon
+        id: rustbuild
+        if: steps.toolchain.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 30
+        run: bun run rust:build
+      - name: Restore the LongMemEval-S dataset
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: ~/datasets/longmemeval/longmemeval_s_cleaned.json
+          key: ${{ format('longmemeval-s-cleaned-{0}', env.LME_S_SHA256) }}
+      # A stalled download once held this step for 30 minutes: each try is bounded, and so is the step.
+      - name: Download the LongMemEval-S dataset (when not cached) and check its sha256
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          f="$HOME/datasets/longmemeval/longmemeval_s_cleaned.json"
+          mkdir -p "$(dirname "$f")"
+          [ -s "$f" ] || curl -fsSL --connect-timeout 30 --max-time 300 --retry 2 -o "$f" "$LME_S_URL"
+          echo "$LME_S_SHA256  $f" | sha256sum -c -
+      # The all-minilm tag can move to other weights. The pulled model's digest keys the embedding cache here, and the
+      # script keys its cache namespace and the baseline on it too, so other weights never reuse old vectors or numbers.
+      - name: Pull the local embedding model
+        id: model
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          timeout 120 bash -c 'until curl -sf http://localhost:11434/api/version >/dev/null; do sleep 2; done'
+          curl -fsS http://localhost:11434/api/pull -d '{"model":"all-minilm","stream":false}'
+          digest="$(curl -fsS http://localhost:11434/api/tags | jq -r '.models[] | select(.name == "all-minilm:latest") | .digest')"
+          [[ "$digest" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::Ollama did not report a digest for all-minilm."; exit 1; }
+          echo "all-minilm digest sha256:$digest"
+          echo "embed=engine-pregate-embed-all-minilm-384-${digest:0:12}-" >> "$GITHUB_OUTPUT"
+      # The embedding cache rolls forward: each night restores the newest one for this model digest and saves its own.
+      - name: Restore the embedding cache
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684
+        with:
+          path: ~/.cache/gbrain-engine-pregate
+          key: ${{ format('{0}{1}', steps.model.outputs.embed, github.run_id) }}
+          restore-keys: |
+            ${{ steps.model.outputs.embed }}
+      - name: Run the engine pre-gate
+        timeout-minutes: 90
+        env:
+          OLLAMA_BASE_URL: http://localhost:11434/v1
+          ENGINE_PREGATE_PG_URL: postgres://postgres:postgres@localhost:5432/postgres
+          PER_TYPE: ${{ inputs.per_type || '8' }}
+        run: bun --no-env-file scripts/engine-pregate.ts --evals .context/gbrain-evals --out "$OUT" --per-type "$PER_TYPE"
+      - name: Write the report to the step summary
+        if: always()
+        run: cat "$OUT/report.md" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || echo "No report was written." >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: engine-pregate
+          # The report sits under .context/. The named files uploaded without this, but upload-artifact v4.4+ can skip
+          # hidden paths; this keeps the report from depending on that rule.
+          include-hidden-files: true
+          path: |
+            .context/engine-pregate/report.json
+            .context/engine-pregate/report.md
+            .context/engine-pregate/lme-rows-*.json
+          if-no-files-found: warn
+      - name: Fail when the Rust addon is missing or the Rust engine was not checked
+        env:
+          BUILD_OUTCOME: ${{ steps.rustbuild.outcome }}
+        run: |
+          present="$(jq -r .addon.present "$OUT/report.json" 2>/dev/null || echo unknown)"
+          if [ "$BUILD_OUTCOME" != "success" ] || [ "$present" != "true" ]; then
+            echo "::error::The Rust addon is missing (bun run rust:build failed or did not run), so the Rust engine was not checked."
+            exit 1
+          fi
+          rust="$(jq -r '.rust.status // "unknown"' "$OUT/report.json" 2>/dev/null || echo unknown)"
+          if [ "$rust" != "pass" ]; then
+            echo "::error::$(jq -r 'if .rust.expected then .rust.expected + ". Rust engine: FAIL. " + .rust.detail else "Rust engine: FAIL. " + (.rust.detail // "report.json has no Rust status") end' "$OUT/report.json" 2>/dev/null || echo 'Rust engine: FAIL. no report was written')"
+            exit 1
+          fi

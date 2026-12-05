@@ -277,6 +277,12 @@ const PINS: Pin[] = [
       params: ['dream:synth-v2:x:filename:t.txt:abc'] }],
   },
   {
+    from: 'src/core/cycle/synthesize-completion.ts:222 loadCompletedSynthChildren',
+    run: e => e.listCompletedSynthJobsByKeys(['dream:synth-v2:x:filename:t.txt:abc', 'dream:synth-v2:x:filename:t.txt:abc:c0of2']),
+    sent: [{ text: "SELECT id, idempotency_key FROM minion_jobs WHERE status = 'completed' AND idempotency_key = ANY($1::text[]) ORDER BY id",
+      params: [['dream:synth-v2:x:filename:t.txt:abc', 'dream:synth-v2:x:filename:t.txt:abc:c0of2']] }],
+  },
+  {
     from: 'src/core/cycle/synthesize.ts:836 runPhaseSynthesizeInner',
     run: e => e.countCoalescibleSynthJobs(['k1', 'k2']),
     sent: [{ text: `SELECT COUNT(*)::int AS n FROM minion_jobs

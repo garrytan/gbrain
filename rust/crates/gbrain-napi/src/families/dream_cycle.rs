@@ -67,6 +67,16 @@ impl Brain {
         self.run(env, move |s| s.list_completed_synth_jobs(&key))
     }
 
+    /// `listCompletedSynthJobsByKeys(keys)`: `[{ id, idempotency_key }]`.
+    #[napi]
+    pub fn list_completed_synth_jobs_by_keys<'env>(
+        &self,
+        env: &'env Env,
+        keys: Vec<String>,
+    ) -> napi::Result<Object<'env>> {
+        self.run(env, move |s| s.list_completed_synth_jobs_by_keys(&keys))
+    }
+
     /// `countCoalescibleSynthJobs(keys)`: a count.
     #[napi]
     pub fn count_coalescible_synth_jobs<'env>(

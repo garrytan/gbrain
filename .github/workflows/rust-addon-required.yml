@@ -1,0 +1,310 @@
+name: Rust addon required
+
+# A required check for the optional Rust engine: every pull request and every push to master builds the Linux x64
+# addon (or reuses one built from the same rust/ tree), then runs, each in its own Bun process, the test files that
+# load it:
+#   - the files that load the addon and that no other workflow runs (listed in the test step), with the PostgreSQL
+#     files run against the service container below;
+#   - every test/engine-parity/*.test.ts file with the Rust arm added (GBRAIN_TEST_RUST_ARM=1).
+# A missing addon fails the job instead of skipping: GBRAIN_TEST_RUST_ADDON_REQUIRED and
+# GBRAIN_TEST_REQUIRE_RUST_ADDON are set, and a step checks the .node file before any test runs. A file passes only
+# when its own run exits 0 and leaves a complete JUnit report whose counts match its tests, with no failure, at least
+# one test run, and proof that its addon or Rust-arm tests ran (scripts/ci-rust-addon-lane-verdict.ts).
+#
+# Event parity (docs/ci-event-parity.md): named exception. This workflow has no path filter, unlike
+# rust-engine.yml, so it runs on every pull request and every push to master (about 4 to 5 minutes on an addon cache hit,
+# about 12 to 15 on a cold build). The merge queue and the schedules do not run it; every push to master does, with the
+# same file list.
+# The parity files repeat on rust-engine.yml's addon job, which runs them on pull requests and pushes that touch its
+# path filter.
+
+on:
+  pull_request:
+    branches: [master]
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  # A new pull request head cancels the old run; every push to master keeps its own run and result.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: '0'
+
+jobs:
+  rust-addon-required:
+    name: rust-addon-required
+    runs-on: ubicloud-standard-4-ubuntu-2404
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: gbrain_test
+        ports:
+          - 5432:5432
+        options: >-
+          --shm-size=1g
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - id: checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        continue-on-error: true
+        with:
+          persist-credentials: false
+      - name: Check out again after a stalled first attempt
+        if: steps.checkout.outcome == 'failure'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        timeout-minutes: 3
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6  # v2
+        with:
+          bun-version: 1.4.4
+      # Two names for the same addon. The first is the key rust-engine.yml's addon job saves after its smoke test
+      # passes (the rust/ tree, the rust:build scripts in package.json and that workflow file), so a head whose rust/
+      # tree matches a recent master push reuses that build. The second is this workflow's own key, saved below after
+      # every test here passes, for a rust/ tree rust-engine.yml has not built.
+      - name: Name the built addon from the rust/ tree
+        id: addonkey
+        shell: bash
+        run: |
+          set -euo pipefail
+          tree="$(git rev-parse HEAD:rust)"
+          # Bun runs prerust:build and postrust:build around rust:build, so all three are build inputs.
+          build="$(bun -e 'const s = require("./package.json").scripts; if (!s["rust:build"]) process.exit(1);
+            console.log(JSON.stringify(["prerust:build", "rust:build", "postrust:build"].map((k) => s[k] ?? null)))')"
+          recipe="$(printf '%s' "$build" | git hash-object --stdin | cut -c1-12)"
+          engine="$(git rev-parse HEAD:.github/workflows/rust-engine.yml | cut -c1-12)"
+          own="$(git rev-parse HEAD:.github/workflows/rust-addon-required.yml | cut -c1-12)"
+          echo "rust/ tree: $tree; build scripts: $build ($recipe); rust-engine.yml: $engine; this workflow: $own"
+          echo "engine=rust-addon-node-v1-linux-x64-glibc-${{ runner.os }}-${{ runner.arch }}-$tree-$recipe-$engine" >> "$GITHUB_OUTPUT"
+          echo "own=rust-addon-required-v1-linux-x64-glibc-${{ runner.os }}-${{ runner.arch }}-$tree-$recipe-$own" >> "$GITHUB_OUTPUT"
+      # Every cache transfer is optional: each has its own deadline, and a failed or slow one is a warning
+      # (continue-on-error), so the job builds from scratch after a failed restore.
+      - name: Reuse the addon rust-engine.yml built from the same rust/ tree
+        id: enginecache
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: rust/target/addon/gbrain_engine.linux-x64-glibc.node
+          key: ${{ steps.addonkey.outputs.engine }}
+      - name: Reuse the addon this workflow built from the same rust/ tree
+        id: owncache
+        if: steps.enginecache.outputs.cache-hit != 'true'
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: rust/target/addon/gbrain_engine.linux-x64-glibc.node
+          key: ${{ steps.addonkey.outputs.own }}
+      # rustup reads the pinned version from rust/rust-toolchain.toml; a runner without rustup fails here rather
+      # than piping an installer into sh.
+      - name: Install the pinned Rust toolchain
+        if: steps.enginecache.outputs.cache-hit != 'true' && steps.owncache.outputs.cache-hit != 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v rustup > /dev/null 2>&1; then
+            echo "::error::rustup is not installed on this runner. Use a runner image that ships rustup."
+            exit 1
+          fi
+          channel="$(sed -n 's/^channel = "\(.*\)"$/\1/p' "$GITHUB_WORKSPACE/rust/rust-toolchain.toml")"
+          test -n "$channel"
+          rustup toolchain install "$channel" --profile minimal
+          rustup default "$channel"
+          rustc --version
+          cargo --version
+      # The Cargo registry and build directory rust-engine.yml saves, read only: this workflow never saves it.
+      - name: Restore the Cargo registry and build directory
+        if: steps.enginecache.outputs.cache-hit != 'true' && steps.owncache.outputs.cache-hit != 'true'
+        timeout-minutes: 5
+        continue-on-error: true
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: ${{ format('rust-addon-{0}-{1}-{2}', runner.os, runner.arch, hashFiles('rust/Cargo.lock', 'rust/rust-toolchain.toml')) }}
+          restore-keys: |
+            ${{ format('rust-addon-{0}-{1}-', runner.os, runner.arch) }}
+      - name: Install dependencies (bounded, retried once)
+        timeout-minutes: 8
+        run: bun scripts/ci-bun-install.ts --frozen-lockfile --ignore-scripts
+      - name: Build the addon (skipped when reused)
+        if: steps.enginecache.outputs.cache-hit != 'true' && steps.owncache.outputs.cache-hit != 'true'
+        timeout-minutes: 25
+        shell: bash
+        # The restored build directory can hold an addon from an earlier tree; remove it so only this build's output
+        # can pass the next step.
+        run: |
+          rm -f rust/target/addon/gbrain_engine.linux-x64-glibc.node
+          bun run rust:build
+      - name: Fail when the addon is missing
+        shell: bash
+        run: |
+          set -euo pipefail
+          addon=rust/target/addon/gbrain_engine.linux-x64-glibc.node
+          if [ ! -s "$addon" ]; then
+            echo "::error::$addon is missing after the build, so no addon test could run."
+            exit 1
+          fi
+          ls -l "$addon"
+      # One Bun process per file, as many at once as the runner has CPUs, longest files first. Each process writes a JUnit
+      # report, and scripts/ci-rust-addon-lane-verdict.ts passes a file only when its process exits 0 and its own report
+      # shows the file finished with no failure and at least one test run, and the lane's proof that its addon tests or
+      # its Rust arm ran holds.
+      # Every file's log is printed in its own group after the pool ends.
+      - name: Addon tests (files no other workflow runs, parity suite Rust arm)
+        timeout-minutes: 25
+        shell: bash
+        env:
+          GBRAIN_TEST_RUST_ADDON_REQUIRED: '1'
+          GBRAIN_TEST_REQUIRE_RUST_ADDON: '1'
+          PG_URL: postgresql://postgres:postgres@localhost:5432/gbrain_test
+        run: |
+          # Any setup or bookkeeping error stops the step. Only a lane's own exit code is collected instead.
+          set -euo pipefail
+          pool="$RUNNER_TEMP/test-pool"
+          mkdir -p "$pool"
+          : > "$pool/order.txt"
+          # lane <name> <Rust proof> <test file> <command before the file>. A lane is a numbered set of files (<id>.name,
+          # .file, .proof, .cmd); only the digit ids pass through xargs. The proof (scripts/ci-rust-addon-lane-verdict.ts)
+          # is all:<n> (no test skipped and at least <n>, the file's test count, ran; lower <n> in the commit that
+          # removes a test), test:<n>:<name> (every run of an addon test, at least <n>, in a file that skips other
+          # tests by engine kind; clauses join with " && "), suite:<a describe block that runs only on the Rust arm,
+          # with a test run>, harness (the parity harness's "[rust arm] <file>:" line counts at least one case) or none
+          # (coverage.test.ts only).
+          lanes=0
+          lane() {
+            lanes=$((lanes + 1)); id="$(printf '%03d' "$lanes")"
+            printf '%s\n' "$1" > "$pool/$id.name"; printf '%s\n' "$2" > "$pool/$id.proof"; printf '%s\n' "$3" > "$pool/$id.file"
+            printf '%s --reporter=junit --reporter-outfile=%q %q\n' "$4" "$pool/$id.xml" "$3" > "$pool/$id.cmd"
+            echo "$id" >> "$pool/order.txt"
+          }
+          t='timeout 900 bun test --timeout=240000'
+          pg="env DATABASE_URL=$(printf '%q' "$PG_URL") GBRAIN_TEST_ALLOW_DATABASE_URL=1"
+          # Files that load the addon and that no other workflow runs, longest first (measured).
+          lane shadow-seed-pieces all:23 test/shadow-seed-pieces.test.ts "$t"
+          lane shadow-replay all:3 test/shadow-replay.serial.test.ts "$t"
+          # The follower files register both addon tests once per engine; on Postgres once in each pool block (1 and 4).
+          lane e2e-shadow-follow-no-delay "test:1:Postgres pool of 1 > with the real follower, the Rust copy agrees with the primary after reconcile && test:1:Postgres pool of 1 > a page deleted and recreated before a recheck leaves nothing of the old page once the dirty passes run && test:1:Postgres pool of 4 > with the real follower, the Rust copy agrees with the primary after reconcile && test:1:Postgres pool of 4 > a page deleted and recreated before a recheck leaves nothing of the old page once the dirty passes run" \
+            test/e2e/shadow-follow-no-delay.test.ts "$pg $t"
+          lane shadow-follow-no-delay "test:1:with the real follower, the Rust copy agrees with the primary after reconcile && test:1:a page deleted and recreated before a recheck leaves nothing of the old page once the dirty passes run" \
+            test/shadow-follow-no-delay.test.ts "$t"
+          # 106 of this file's tests run without the addon, so its one addon test is named too.
+          lane rust-engine-shadow "all:107 && test:1:with the built addon the run is refused up front, before any work, and leaves no store behind" \
+            test/rust-engine-shadow.test.ts "$t"
+          lane e2e-shadow-seed-state all:8 test/e2e/shadow-seed-state.test.ts "$pg $t"
+          lane backup-rust-restore-interrupt all:14 test/backup-rust-restore-interrupt.test.ts "$t"
+          lane shadow-seed-state all:9 test/shadow-seed-state.test.ts "$t"
+          lane backup-restore-brain-id all:3 test/backup-restore-brain-id.test.ts "$t"
+          lane backup-restore-brain-id-postgres all:3 test/backup-restore-brain-id.test.ts "$pg $t"
+          lane rust-engine-restore-safety all:12 test/rust-engine-restore-safety.test.ts "$t"
+          lane engine-status all:15 test/engine-status.test.ts "$t"
+          lane whoami-shared-owner-change 'suite:whoami shared on a real rust brain while the owner changes' \
+            test/whoami-shared-owner-change.test.ts "$t"
+          lane backup-rust-preflight all:6 test/backup-rust-preflight.test.ts "$t"
+          lane rust-engine-addon-loader all:16 test/rust-engine-addon-loader.test.ts "$t"
+          lane backup-rust-cli all:6 test/backup-rust-cli.serial.test.ts "$t"
+          # Parity files outside test/engine-parity whose Rust arm no other workflow runs (the unit suite runs them
+          # without it).
+          r="env GBRAIN_TEST_RUST_ARM=1 timeout 900 bun test --timeout=60000"
+          lane st-write-move-parity "suite:the Rust write members before and after: master's statements on PGLite against Rust" \
+            test/st-write-move-parity.test.ts "$r"
+          lane vector-embedding-parity "suite:vectors and embeddings (rust)" \
+            test/vector-embedding-parity.test.ts "$r"
+          lane ns-read-move-parity "suite:the Rust members before and after: master's loop reads on PGLite against Rust" \
+            test/ns-read-move-parity.test.ts "$r"
+          lane loop-members-request-abort "suite:rust" \
+            test/loop-members-request-abort.test.ts "$r"
+          # Every parity file with the Rust arm. The lifecycle file checks that initSchema on an existing brain keeps
+          # its data, so it runs without the PGLite snapshot. coverage.test.ts checks the suite's wiring and opens no
+          # engine, so it is the one file with no Rust proof. A discovery that finds no parity file fails the step.
+          parity=0
+          while IFS= read -r file; do
+            parity=$((parity + 1))
+            cold=''; proof=harness
+            [ "$(basename "$file")" = lifecycle.test.ts ] && cold='GBRAIN_NO_SNAPSHOT=1'
+            [ "$(basename "$file")" = coverage.test.ts ] && proof=none
+            lane "parity-$(basename "$file" .test.ts)" "$proof" "$file" "env $cold GBRAIN_TEST_RUST_ARM=1 timeout 900 bun test --timeout=60000"
+          done < <(ls -S test/engine-parity/*.test.ts)
+          if [ "$parity" -eq 0 ]; then
+            echo "::error::No test/engine-parity/*.test.ts file was found, so the parity suite's Rust arm would not run."
+            exit 1
+          fi
+          # One lane: run its command, keep its log, record "<exit> <seconds>". Always exits 0 so xargs runs every lane.
+          cat > "$pool/run-lane.sh" << 'LANE'
+          id="$1"; pool="$2"; started=$(date +%s)
+          bash "$pool/$id.cmd" > "$pool/$id.log" 2>&1
+          rc=$?
+          secs=$(( $(date +%s) - started ))
+          echo "$rc $secs" > "$pool/$id.rc"
+          echo "finished $(cat "$pool/$id.name"): exit $rc, ${secs}s"
+          exit 0
+          LANE
+          cpus="$(getconf _NPROCESSORS_ONLN)"
+          total="$(wc -l < "$pool/order.txt" | tr -d ' ')"
+          echo "pool: $total files ($parity parity), $cpus at once"
+          started=$(date +%s)
+          xargs -P "$cpus" -I '{}' bash "$pool/run-lane.sh" '{}' "$pool" < "$pool/order.txt"
+          echo "pool wall time: $(( $(date +%s) - started ))s"
+          ran=0
+          failed=()
+          while read -r id; do
+            name="$(cat "$pool/$id.name")"
+            if [ ! -f "$pool/$id.rc" ]; then
+              echo "::error::$name did not finish"; failed+=("$name"); continue
+            fi
+            ran=$((ran + 1))
+            read -r rc secs < "$pool/$id.rc"
+            if verdict="$(bun scripts/ci-rust-addon-lane-verdict.ts "$(cat "$pool/$id.file")" "$rc" "$pool/$id.xml" \
+                "$pool/$id.log" "$(cat "$pool/$id.proof")" 2>&1)"; then
+              echo "::group::$name (${secs}s, $verdict)"; cat "$pool/$id.log"; echo "::endgroup::"
+            else
+              echo "::error::$name failed (${secs}s): $verdict: $(cat "$pool/$id.cmd")"
+              cat "$pool/$id.log"
+              failed+=("$name")
+            fi
+          done < "$pool/order.txt"
+          echo "ran $ran of $total files; ${#failed[@]} failed"
+          if [ "${#failed[@]}" -gt 0 ]; then
+            printf 'failed: %s\n' "${failed[@]}"
+            exit 1
+          fi
+          # A lane list that lost entries would report no failure, so the counts must agree.
+          if [ "$lanes" -eq 0 ] || [ "$total" -ne "$lanes" ] || [ "$ran" -ne "$lanes" ]; then
+            echo "::error::$lanes lanes were defined, $total were scheduled and $ran finished."
+            exit 1
+          fi
+      # A lane that hangs until the step's or the job's timeout never reaches the printout above, so keep every
+      # lane's log (<id>.name names the lane of <id>.log). A job timeout cancels the job, hence cancelled().
+      - name: Keep the test logs when the pool fails or times out
+        if: failure() || cancelled()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: rust-addon-required-logs
+          path: ${{ runner.temp }}/test-pool/
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Keep the addon for runs with the same rust/ tree
+        if: steps.enginecache.outputs.cache-hit != 'true' && steps.owncache.outputs.cache-hit != 'true'
+        timeout-minutes: 3
+        continue-on-error: true
+        uses: actions/cache/save@5a3ec84eff668545956fd18022155c47e93e2684  # v4.2.3
+        with:
+          path: rust/target/addon/gbrain_engine.linux-x64-glibc.node
+          key: ${{ steps.addonkey.outputs.own }}

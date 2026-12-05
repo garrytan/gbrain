@@ -6,7 +6,7 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 2599/2630
+# covered: 2600/2631
 # lifecycle: 21/22
 # pages: 157/158
 # search: 8/8
@@ -23,7 +23,7 @@
 # ontology: 9/9
 # raw_files: 25/25
 # takes: 77/77
-# dream: 37/37
+# dream: 38/38
 # contradictions: 28/28
 # facts: 42/42
 # segmented_body: 47/47
@@ -337,7 +337,7 @@ searchKeyword	search	yes	59	yes	yes	yes	serves
 countKeywordPages	search	yes	13	no	yes	yes	serves
 searchKeywordPages	search	yes	18	no	yes	yes	serves
 searchTitles	search	yes	23	yes	yes	yes	serves
-searchVector	search	yes	21	yes	yes	yes	serves
+searchVector	search	yes	22	yes	yes	yes	serves
 getEmbeddingsByChunkIds	search	yes	2	no	yes	yes	serves
 searchKeywordChunks	search	yes	18	yes	yes	yes	serves
 filterPageIdsByFrontmatter	search	yes	3	no	yes	yes	serves
@@ -678,6 +678,7 @@ readDreamVerifyEpoch	dream	yes	1	no	yes	yes	serves
 listDreamJobCreatedAt	dream	yes	1	no	yes	yes	serves
 readDreamPreRunRevision	dream	yes	1	no	yes	yes	serves
 listCompletedSynthJobs	dream	yes	1	no	yes	yes	serves
+listCompletedSynthJobsByKeys	dream	yes	1	no	yes	yes	serves
 countCoalescibleSynthJobs	dream	yes	1	no	yes	yes	serves
 listWaitingChildJobIds	dream	yes	1	no	yes	yes	serves
 listDreamChildJobTimings	dream	yes	1	no	yes	yes	serves
@@ -910,20 +911,20 @@ readFenceHoldFiles	persistence_journal	yes	1	no	yes	yes	serves
 readLiveGenerationRow	persistence_journal	yes	7	no	yes	yes	serves
 activateGenerationRows	persistence_journal	yes	23	no	yes	yes	serves
 recordHeldGenerationRow	persistence_journal	yes	14	no	yes	yes	serves
-readGitHoldRecords	persistence_journal	yes	3	no	yes	yes	serves
+readGitHoldRecords	persistence_journal	yes	4	no	yes	yes	serves
 readGitHoldRetryRequest	persistence_journal	yes	2	no	yes	yes	serves
 readGitHoldReportInputs	persistence_journal	yes	2	no	yes	yes	serves
 readSourcePurgeEpoch	persistence_journal	yes	5	no	yes	yes	serves
-lockGitHoldSummary	persistence_journal	yes	1	no	yes	yes	serves
-adjustGitHoldSummary	persistence_journal	yes	1	no	yes	yes	serves
+lockGitHoldSummary	persistence_journal	yes	2	no	yes	yes	serves
+adjustGitHoldSummary	persistence_journal	yes	2	no	yes	yes	serves
 readGitHoldRow	persistence_journal	yes	2	no	yes	yes	serves
 writeGitHoldRow	persistence_journal	yes	6	no	yes	yes	serves
 replaceGitHoldRow	persistence_journal	yes	2	no	yes	yes	serves
-deleteGitHoldRow	persistence_journal	yes	1	no	yes	yes	serves
-countGitHolds	persistence_journal	yes	2	no	yes	yes	serves
+deleteGitHoldRow	persistence_journal	yes	2	no	yes	yes	serves
+countGitHolds	persistence_journal	yes	3	no	yes	yes	serves
 readGitHoldListingRows	persistence_journal	yes	1	no	yes	yes	serves
 readGitHoldCodeCountRows	persistence_journal	yes	1	no	yes	yes	serves
-readGitImageHoldCountRows	persistence_journal	yes	1	no	yes	yes	serves
+readGitImageHoldCountRows	persistence_journal	yes	2	no	yes	yes	serves
 readSyncConversionRows	persistence_journal	yes	3	no	yes	yes	serves
 recordSyncConversion	persistence_journal	yes	2	no	yes	yes	serves
 readSyncPassRow	persistence_journal	yes	1	no	yes	yes	serves
@@ -1832,7 +1833,7 @@ hasDatabaseOnlyClaim	facts_repair	yes	1	no	yes	yes	serves
 readSourceCloneRow	facts_repair	yes	1	no	yes	yes	serves
 listFactProvenance	facts_trust	yes	5	no	yes	yes	serves
 listDerivedRows	facts_trust	yes	6	no	yes	yes	serves
-listFactsForRelevance	facts_trust	yes	15	no	yes	yes	serves
+listFactsForRelevance	facts_trust	yes	17	no	yes	yes	serves
 countUncomparableFacts	facts_trust	yes	8	no	yes	yes	serves
 matchSavedFacts	facts_trust	yes	13	no	yes	yes	serves
 readEntityNewestFacts	facts_trust	yes	5	no	yes	yes	serves

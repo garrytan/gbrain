@@ -10660,6 +10660,7 @@
         "listCommittedRestorePages": "none",
         "listCompactableReceipts": "none",
         "listCompletedSynthJobs": "none",
+        "listCompletedSynthJobsByKeys": "none",
         "listConceptIncomingLinks": "none",
         "listConceptInputRows": "none",
         "listConceptLineageRows": "none",

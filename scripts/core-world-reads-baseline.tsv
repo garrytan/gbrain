@@ -266,6 +266,9 @@ src/core/context/corpus-source.ts	fs_import	1	W7: filesystem boundary moves to t
 src/core/context/corpus-source.ts	process_env	1	W6: settings plane out of the core
 src/core/context/corpus-windows.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/context/corpus-windows.ts	process_env	1	W6: settings plane out of the core
+src/core/context/folding.ts	fs_import	1	GST-5100: OpenClaw context folding persists bounded per-session folded tool outputs under ~/.gbrain/context-folds/ without a DB
+src/core/context/folding.ts	module_collection	1	GST-5100: shared per-storeDir ContextFoldStore registry linking the OpenClaw context engine and unfold(id) tool
+src/core/context/folding.ts	process_env	1	GST-5100: incident kill-switch GBRAIN_CONTEXT_FOLDING for OpenClaw context folding
 src/core/context/hook-heartbeat.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/context/hook-heartbeat.ts	process_env	4	W6: settings plane out of the core
 src/core/context/hook-heartbeat.ts	spawn_import	1	W7: process-wide effects move to src/cli
@@ -492,7 +495,6 @@ src/core/google/base-url.ts	process_env	1	W6: loopback-only DTU test override (G
 src/core/google/file-modes.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/google/gbrainio-gmail.ts	spawn_import	1	W7: process-wide effects move to src/cli (runs the gbrainio command line the source names, as access.ts runs --token-command)
 src/core/google/google-source.ts	fs_import	1	W7: filesystem boundary moves to the local app
-src/core/google/google-source.ts	load_config	1	W6: settings plane out of the core
 src/core/google/loop-detect.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/google/loops-reciprocity.ts	module_collection	1	W6: per-engine state, or mark as a constant table
 src/core/google/people-calendar-sweep.ts	fs_import	1	W7: filesystem boundary moves to the local app

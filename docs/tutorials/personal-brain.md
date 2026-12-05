@@ -166,7 +166,7 @@ You want the **Transaction pooler** string. Format looks like:
 postgresql://postgres.YOUR-PROJECT:YOUR-PASSWORD@aws-0-us-west-1.pooler.supabase.com:6543/postgres?sslmode=require
 ```
 
-Keep the `?sslmode=require` on the end. It makes the connection encrypted, which gbrain requires for any database that isn't on your own machine (it adds it for you if you leave it off). It does not check the server's certificate, though. To check it too, download Supabase's CA certificate (**Project Settings → Database → SSL Configuration**), set `NODE_EXTRA_CA_CERTS` to its path in `~/.gbrain/env`, and use `?sslmode=verify-full` instead ([details](../ENGINES.md#tls-for-postgres-connections)).
+You can omit `?sslmode=require` or use `?sslmode=verify-full`. For Supabase hosts, gbrain defaults to `sslmode=verify-full` over TLS 1.3 using system CAs plus the bundled Supabase Root 2021 CA (explicit `?sslmode=require` encrypts without verifying the server certificate and triggers a `gbrain doctor --only postgres_tls` warning). To supply a custom CA bundle, pass `sslrootcert=/path/to/ca.pem` or set `NODE_EXTRA_CA_CERTS` in `~/.gbrain/env` ([details](../ENGINES.md#tls-and-authentication-for-postgres-connections)).
 
 Configure it via:
 

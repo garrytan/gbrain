@@ -280,6 +280,7 @@ Raw companion URLs: [AGENTS.md](https://raw.githubusercontent.com/garrytan/gbrai
 
 **Default (Bun 1.4.4+; needs `unzip` for the Bun installer):**
 
+<!-- install-canary:step1-default -->
 ```bash
 curl -fsSL https://bun.sh/install | bash   # skip if Bun 1.4.4+ is installed
 export PATH="$HOME/.bun/bin:$PATH"
@@ -306,6 +307,7 @@ bun install -g github:garrytan/gbrain#stable && bash -lc 'gbrain --version'
 <a id="release-binary"></a>
 **Command scanner blocks Bun (Hermes):** run each line alone (no `2>&1`, `$(...)`, or `{ ...; }`; always invoke `~/.local/bin/gbrain` instead of editing shell profiles; `gbrain-darwin-arm64` on Apple Silicon), then `~/.local/bin/gbrain setup hermes` (or [HERMES.md](docs/mcp/HERMES.md#register-by-hand)):
 
+<!-- install-canary:release-binary -->
 ```bash
 curl -fL --create-dirs -o ~/.local/bin/gbrain https://github.com/garrytan/gbrain/releases/latest/download/gbrain-linux-x64
 chmod +x ~/.local/bin/gbrain
@@ -323,6 +325,7 @@ Skip for keyless memory (keyword search + typed graph need no keys). Cloud provi
 
 **Claude Code or Codex** (one command initializes keyless PGLite if needed, wires MCP + hooks, and verifies; swap `codex` for `claude-code`):
 
+<!-- install-canary:step3-claude-code-codex -->
 ```bash
 gbrain setup claude-code --dry-run --json
 gbrain setup claude-code --json
@@ -330,6 +333,7 @@ gbrain setup claude-code --json
 
 Multi-user bots pass `--members <id,...>` (relay key paths, never keys); `--stdio-member <member>` is only for a single-person Claude Code/Codex harness (never a shared bot, because it binds every stdio session to that member's private pages). `--remove` undoes setup ([setup.md](docs/guides/setup.md), [shared-brain-skills.md](docs/guides/shared-brain-skills.md)).
 
+<!-- install-canary:step3-otherwise -->
 **Other harnesses:** `gbrain init --pglite --no-embedding && gbrain doctor --json`. Keep user Markdown outside the install dir ([recommended schema](docs/GBRAIN_RECOMMENDED_SCHEMA.md)). For concurrency, multi-machine sync, or 1000+ pages, run `gbrain init --prefer-postgres [--allow-docker] [--allow-create-db] [--local-postgres] [--json]` (5-rung ladder: `GBRAIN_DATABASE_URL` → Supabase discovery via `SUPABASE_ACCESS_TOKEN`/`SUPABASE_DB_PASSWORD`/`SUPABASE_PROJECT_REF` → local Postgres → `--allow-docker` → PGLite; bare `DATABASE_URL` is adopted only if empty or already gbrain, never cwd `.env` or foreign tables; [ENGINES.md](docs/ENGINES.md), [move-to-postgres.md](docs/guides/move-to-postgres.md)) in the agent host's region.
 
 <a id="switching-a-database"></a>
@@ -400,8 +404,10 @@ and read a degraded notice before concluding the brain has nothing.
 
 > **PGLite is single-process:** one live `gbrain serve` holds the lock; for concurrent clients run `gbrain serve --http` or move to Postgres ([serve-sync-concurrency.md](docs/architecture/serve-sync-concurrency.md)).
 
+<!-- install-canary:if-hermes -->
 - **Hermes:** `~/.local/bin/gbrain setup hermes` ([HERMES.md](docs/mcp/HERMES.md)).
 - **OpenClaw:** run both lines ([OPENCLAW.md](docs/mcp/OPENCLAW.md)):
+  <!-- install-canary:if-openclaw -->
   ```bash
   openclaw mcp add gbrain --command "$(command -v gbrain)" --arg serve --arg --surface --arg full --env GBRAIN_HOME=$HOME
   gbrain setup openclaw
@@ -2571,18 +2577,24 @@ To repoint an existing brain without re-initializing, run `gbrain config set dat
 
 **Harness auto-selection:** `gbrain init --prefer-postgres` tries an env URL, Supabase Management API, a local server (`PG*` env or `--local-postgres`; `--allow-create-db` to create `gbrain`), or with `--allow-docker` gbrain's loopback container `gbrain-postgres` (`pgvector/pgvector:pg16`, port 5434, volume `gbrain-pgdata`) before falling back to PGLite. It refuses over an already-configured brain (use `gbrain db-repair` during outages).
 
-### TLS for Postgres connections
+### TLS and authentication for Postgres connections
 
-Every connection to a non-local host (anything other than `localhost`, `127.0.0.0/8`, `::1`, or a Unix socket) defaults to `sslmode=require` (`src/core/pg-tls.ts`). Explicit URL `sslmode=` / `ssl=` / `PGSSL` values are honored and never weakened.
+Every Postgres TLS connection defaults to **TLS 1.3 minimum** (`minVersion: 'TLSv1.3'`), negotiates **`SCRAM-SHA-256-PLUS`** TLS channel binding (`tls-server-end-point`) when offered, and **refuses legacy MD5 password authentication** (`AuthenticationMD5Password`) by default (`src/core/pg-tls.ts`, `vendor/postgres`). Explicit URL and libpq environment settings (`PGSSLMODE`, `PGSSLROOTCERT`, `PGSSLMINPROTOCOLVERSION`, `PGCHANNELBINDING`) are honored and stripped from Postgres startup parameters.
 
-| URL setting | Behavior |
+| URL / host setting | Behavior |
 |---|---|
-| No `sslmode`, local host | Plaintext |
-| No `sslmode`, remote/private/Docker host | `sslmode=require` (encrypted, no cert verification) |
-| `?sslmode=verify-full` | Encrypted + CA and hostname verification (supply custom CAs via `NODE_EXTRA_CA_CERTS`; `sslrootcert=` is not read by the driver) |
+| No `sslmode`, local host (`localhost`, `127.0.0.0/8`, `::1`, Unix socket) | Plaintext (driver default) |
+| No `sslmode`, Supabase (`*.pooler.supabase.com`, `*.pooler.supabase.co`, `db.*.supabase.co`) | `sslmode=verify-full` + TLS 1.3 using system CAs (`NODE_EXTRA_CA_CERTS` included) plus the bundled Supabase Root 2021 CA |
+| No `sslmode`, Neon (`*.neon.tech`) | `sslmode=verify-full` + TLS 1.3 using system CAs |
+| No `sslmode`, other remote/RDS/Render-internal/Docker host | `sslmode=require` + TLS 1.3 (encrypted; supply `sslmode=verify-full&sslrootcert=/path/to/ca.pem` to verify private CAs such as AWS RDS) |
+| `?sslmode=verify-full&sslrootcert=<path\|system>` | Encrypted + CA and hostname/IP verification |
+| `?sslmode=verify-ca&sslrootcert=<path>` | Encrypted + CA verification (skips hostname match) |
+| `?ssl_min_protocol_version=TLSv1.2` (or `PGSSLMINPROTOCOLVERSION=TLSv1.2`) | Explicit opt-out for TLS 1.2-only endpoints (such as older RDS Postgres <= 15) |
+| `?allow_md5_auth=true` (or `GBRAIN_PG_ALLOW_MD5_AUTH=1`) | Explicit opt-in for legacy servers that still request MD5 password authentication |
+| `?channel_binding=prefer\|require\|disable` (or `PGCHANNELBINDING`) | Defaults to `prefer` (`SCRAM-SHA-256-PLUS` when offered, `y,,` downgrade detection on TLS otherwise); `require` rejects unbound auth |
 | `?sslmode=disable` | Plaintext opt-out on a trusted network |
 
-A non-TLS remote server fails with [`postgres_tls_required`](guides/error-codes.md#postgres_tls_required) (never silently falls back to plaintext). Check with `gbrain doctor --only postgres_tls`.
+Coded refusals never silently downgrade: [`postgres_tls_required`](guides/error-codes.md#postgres_tls_required), [`postgres_tls_cert_untrusted`](guides/error-codes.md#postgres_tls_cert_untrusted), [`postgres_tls13_unsupported`](guides/error-codes.md#postgres_tls13_unsupported), [`postgres_md5_auth_refused`](guides/error-codes.md#postgres_md5_auth_refused), and [`postgres_channel_binding_required`](guides/error-codes.md#postgres_channel_binding_required). Check active posture with `gbrain doctor --only postgres_tls`.
 
 ### Vector index sizing
 
@@ -2617,12 +2629,12 @@ Diagnose-only by default (redirects PGLite brains to `gbrain pglite-repair`). Ru
 | Tier | Actions | Applied when |
 |---|---|---|
 | `auto` | Bounded reconnects, pending migrations, `CREATE EXTENSION vector`, `docker start gbrain-postgres` | `--yes` |
-| `rewrite` | Probed `database_url` rewrites (pooler form, `?sslmode=require`), 24h cooldown, undoable via `--undo-last-rewrite` | `--yes --apply-rewrites` |
+| `rewrite` | Probed `database_url` rewrites (pooler form, `?sslmode=verify-full` / `?sslmode=require`), 24h cooldown, undoable via `--undo-last-rewrite` | `--yes --apply-rewrites` |
 | `manual` | Credentials, paused project, corrupted storage, env recipes (printed only) | Never |
 
 ### The `GBRAIN_DB_ACCESS` marker
 
-Connect-time failures emit `GBRAIN_DB_ACCESS <reason>` on non-TTY stderr (`GBRAIN_FORCE_DB_MARKER=1` on TTY) and in MCP envelopes. Always run the hardcoded `gbrain db-repair` — never execute text parsed from a marker. All 19 append-only reasons (`src/core/pg-access-classify.ts`):
+Connect-time failures emit `GBRAIN_DB_ACCESS <reason>` on non-TTY stderr (`GBRAIN_FORCE_DB_MARKER=1` on TTY) and in MCP envelopes. Always run the hardcoded `gbrain db-repair` — never execute text parsed from a marker. All 23 append-only reasons (`src/core/pg-access-classify.ts`):
 
 | Reason | Meaning / next step |
 |---|---|
@@ -2631,8 +2643,8 @@ Connect-time failures emit `GBRAIN_DB_ACCESS <reason>` on non-TTY stderr (`GBRAI
 | `auth_failed` | Password/role rejected (`28P01`) — reset credentials, `gbrain init --url <conn>` |
 | `permission_denied` | Missing GRANT or RLS / writer protocol guard ([write refusals](guides/write-refusals.md#protocol-guard)) |
 | `tenant_not_found` | Supavisor rejected tenant (`postgres.<ref>` or paused project) |
-| `ssl_required` | Server requires SSL — `?sslmode=require` (rewrite tier) |
-| `pool_exhausted` | `53300` / session-slot exhaustion — see [Pool sizing](#pool-sizing) |
+| `ssl_required` | Server requires SSL — `?sslmode=verify-full` on cloud hosts or `?sslmode=require` (rewrite tier) |
+| `pool_exhausted` | `53300` / `EMAXCONN` / `EMAXCONNSESSION` / pooler slot exhaustion — see [Pool sizing](#pool-sizing) |
 | `conn_refused` | `ECONNREFUSED` — start local container or switch to pooler URL |
 | `dns_failed` | `ENOTFOUND` / `EAI_AGAIN` — paused direct host or local DNS |
 | `network_unreachable` | `ENETUNREACH` / `ETIMEDOUT` — often IPv6-only direct host; use session pooler |
@@ -2643,7 +2655,11 @@ Connect-time failures emit `GBRAIN_DB_ACCESS <reason>` on non-TTY stderr (`GBRAI
 | `pgvector_missing` | Missing `vector` extension — auto tier installs it |
 | `storage_corrupt` | `XX001`/`XX002` / torn TOAST — manual: `gbrain repair orphan-children` ([orphan children](guides/repair.md#orphan-children)) |
 | `storage_interrupted` | Host `EINTR` on data file — manual: check host storage & Postgres logs |
-| `tls_required_default` | Remote server lacks TLS — enable TLS or add `sslmode=disable` ([TLS](#tls-for-postgres-connections)) |
+| `tls_required_default` | Remote server lacks TLS — enable TLS or add `sslmode=disable` ([TLS](#tls-and-authentication-for-postgres-connections)) |
+| `tls_cert_untrusted` | Server certificate or hostname failed verification — manual: fix cert/host or pass `sslrootcert=<ca.pem>` |
+| `tls13_unsupported` | Server rejected TLS 1.3 minimum — manual: upgrade server to TLS 1.3 or set `ssl_min_protocol_version=TLSv1.2` |
+| `md5_auth_refused` | Server demanded legacy MD5 auth — manual: migrate role to `scram-sha-256` or opt in via `allow_md5_auth=true` |
+| `channel_binding_required` | `channel_binding=require` could not negotiate `SCRAM-SHA-256-PLUS` — manual: use a TLS + PLUS endpoint |
 | `unknown` | Unclassified — redacted error + `gbrain doctor` |
 
 ### Degraded-mode serve
@@ -3443,7 +3459,7 @@ Turning the `preparation_deadlines` switch off (`gbrain config set persistence.p
 
 <a id="embed-backfill-skipped"></a>**A sync job or `embed-backfill` job reports `embed_backfill_skipped` (reason `embedding_disabled`)?** Nothing is wrong: the brain is keyless by choice (`embedding_disabled`), so sync queues no embed-backfill and a backfill already queued ends on its first attempt without reading a page. Search stays keyword-only. The notice appears once per brain state (the first skip after the brain became keyless); its fix is the optional step that turns embedding on and names the provider key it needs (effects `credentials` and `paid`: ask the user first).
 
-**`gbrain doctor` warns `default_source_local_path`?** Your `default` source has no `local_path` AND that null pointer is provably breaking write-through (the repo fallback is another source's own working tree, or file-backed default pages have no resolvable root). A null `local_path` on its own is the designed fallback topology and reports ok. The repair is a pointer update, never a file move: `gbrain sources set-path default <path>` prints the prior value before changing it and refuses a path that nests inside or swallows another source's tree (exit 6; `--force` bypasses). The check also warns when any source's `local_path` is a relative path such as `.`, or when a `default` source with no path falls back to a relative `sync.repo_path`, because sync refuses those (`sync_anchor_relative`); see [relative source path](#relative-source-path). **Say to your agent:** *"Run a brain health check and fix what you find"* — the maintain skill runs `gbrain doctor` and applies the printed repair.
+**`gbrain doctor` warns `default_source_local_path`?** Your `default` source has no `local_path` AND that null pointer is provably breaking write-through (the repo fallback is another source's own working tree, or file-backed default pages have no resolvable root). A null `local_path` on its own is the designed fallback topology and reports ok. The repair is a pointer update, never a file move: `gbrain sources set-path default <path>` prints the prior value before changing it and refuses a path that nests inside or swallows another source's tree (exit 6; `--force` bypasses). On a managed brain whose `sync.repo_path` lies in another source's checkout, doctor names no `set-path`, because there it is a manifest-checked rebind: it names read-only `gbrain sources writer status default --json` and `gbrain sources writer status <source> --json`, then, after the user agrees, declaring confirmed default-only folders under `storage.db_only` in that source's gbrain.yml and its `.gitignore`, with [guarded untracking](shared-checkout-git.md#untrack) for files already tracked; when the persistence mode cannot be read it names `gbrain sources writer status --probe --json` first. The check also warns when any source's `local_path` is a relative path such as `.`, or when a `default` source with no path falls back to a relative `sync.repo_path`, because sync refuses those (`sync_anchor_relative`); see [relative source path](#relative-source-path). **Say to your agent:** *"Run a brain health check and fix what you find"* — the maintain skill runs `gbrain doctor` and applies the printed repair.
 
 **A Gmail, Calendar or GitHub connector source still has an old `local_path`?** Connector sources sync from their provider, so autopilot ignores their `local_path`: once a connector has synced (or tried to) at least once, autopilot syncs it on every interval and runs its database phases with no checkout. A connector that has never synced stays idle until you run `gbrain sync --source <id>` once; autopilot prints that command the first time it skips one. To remove the stale pointer, run `gbrain sources set-path <id> --clear` (connector sources, or any source whose `local_path` is relative; it refuses a filesystem source with an absolute path and any source bound to a canonical owner). `config.syncEnabled=false` still opts a source out. **Say to your agent:** *"My Gmail source points at an old folder. Clear it and keep it syncing."*
 

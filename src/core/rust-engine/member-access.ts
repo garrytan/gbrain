@@ -125,7 +125,7 @@ export const READ_MEMBERS: ReadonlySet<string> = new Set([
   'listChronicleEventSlotRows', 'listChronicleEventVisibilityRows', 'listChronicleOwnedHashes',
   'listChunkTextsForRedaction', 'listChunkedOccurrences', 'listChunklessPagesWithContent', 'listClaimConflictPairs',
   'listClaimPendingSourceIds', 'listClearDependents', 'listClearedRelinkedFacts', 'listClosedConsolidationTies',
-  'listCommittedOutputRequests', 'listCommittedRestorePages', 'listCompactableReceipts', 'listCompletedSynthJobs',
+  'listCommittedOutputRequests', 'listCommittedRestorePages', 'listCompactableReceipts', 'listCompletedSynthJobs', 'listCompletedSynthJobsByKeys',
   'listConceptIncomingLinks', 'listConceptInputRows', 'listConceptLineageRows', 'listConfigKeys',
   'listConnectorFencePages', 'listConnectorSources', 'listConsolidationClaimShapes', 'listConsolidationClaimValues',
   'listConsumerOwners', 'listContactRowPages', 'listContentBlockedReceipts', 'listContentHashDuplicates',

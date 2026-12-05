@@ -633,6 +633,18 @@ pub struct OpenTransaction {
     /// The primary fence of the store it began on (`primary.rs`): judged again at its commit, and carried by the
     /// id-sequence write of a refusal or a rollback.
     fencer: crate::primary::Fencer,
+    /// The tag (`thread_tag`) of the thread running a statement, 0 when none runs: a read that
+    /// waits for statements to end (`Store::statement_turn`) does not wait for its own.
+    statement_thread: AtomicU64,
+}
+
+/// A number for the current thread, never 0 and never reused.
+fn thread_tag() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    thread_local! {
+        static TAG: u64 = NEXT.fetch_add(1, Ordering::SeqCst);
+    }
+    TAG.with(|tag| *tag)
 }
 
 /// A transaction whose handles all went away without a commit or a rollback rolls back the same
@@ -658,6 +670,10 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 #[cfg(test)]
 thread_local! {
+    /// Test seam: runs on a reader's thread when `Store::statement_turn` finds a statement of the
+    /// transaction running on another thread, just before it waits for it.
+    pub(crate) static WAITING_FOR_STATEMENT: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        std::cell::RefCell::new(None);
     /// Test seam: runs on the rolling-back thread right after the rollback releases the writer.
     static ROLLBACK_RELEASED_WRITER: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         std::cell::RefCell::new(None);
@@ -1427,6 +1443,14 @@ impl OpenTransaction {
     /// Runs `f` as one statement of the transaction (see the module docs).
     pub(crate) fn statement<T>(&self, f: impl FnOnce(&mut dyn KvWrite) -> Result<T>) -> Result<T> {
         let _exclusive = lock(&self.exclusive);
+        struct Running<'a>(&'a AtomicU64);
+        impl Drop for Running<'_> {
+            fn drop(&mut self) {
+                self.0.store(0, Ordering::SeqCst);
+            }
+        }
+        self.statement_thread.store(thread_tag(), Ordering::SeqCst);
+        let _running = Running(&self.statement_thread);
         {
             let mut state = lock(&self.state);
             state.base()?;
@@ -1484,6 +1508,30 @@ impl OpenTransaction {
 }
 
 impl Store {
+    /// On a transaction's store, waits until no statement of the transaction runs on another
+    /// thread and holds that turn until the guard drops: statements on one Postgres connection run
+    /// one at a time, so a read made of several reads (a vector search) never sees a sibling
+    /// statement's writes half made, or writes it then takes back. A read inside a statement on
+    /// the statement's own thread does not wait (it sees its own writes, as Postgres does).
+    /// `None` on a store with no transaction, whose reads are snapshots.
+    pub(crate) fn statement_turn(&self) -> Option<MutexGuard<'_, ()>> {
+        let tx = self.bound.as_ref()?;
+        if tx.statement_thread.load(Ordering::SeqCst) == thread_tag() {
+            return None;
+        }
+        #[cfg(test)]
+        match tx.exclusive.try_lock() {
+            Ok(turn) => return Some(turn),
+            Err(std::sync::TryLockError::Poisoned(held)) => return Some(held.into_inner()),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                if let Some(seam) = WAITING_FOR_STATEMENT.with(|seam| seam.borrow_mut().take()) {
+                    seam();
+                }
+            }
+        }
+        Some(lock(&tx.exclusive))
+    }
+
     fn transaction(&self) -> Result<&Arc<OpenTransaction>> {
         self.bound.as_ref().ok_or_else(|| {
             StoreError::new(INVALID_STATE, "this store is not bound to a transaction")
@@ -1596,6 +1644,7 @@ impl Store {
             origin: options.origin,
             registration,
             fencer: self.fencer(),
+            statement_thread: AtomicU64::new(0),
         });
         Ok(self.bound_to(tx))
     }
