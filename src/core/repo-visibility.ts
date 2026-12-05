@@ -51,17 +51,17 @@ export interface ExecResult {
 }
 
 /** Injectable subprocess seam. argv[0] is the binary; never a shell string. */
-export type ExecRunner = (argv: string[]) => Promise<ExecResult>;
+export type ExecRunner = (argv: string[], opts?: { env?: Record<string, string> }) => Promise<ExecResult>;
 
 /** Default runner: bunSpawn (src/core/spawn.ts), both streams piped, spawn failure → code 127.
  * GIT_TERMINAL_PROMPT=0 so an unauthenticated git can never hang on a prompt. */
-export const defaultRunner: ExecRunner = async (argv: string[]): Promise<ExecResult> => {
+export const defaultRunner: ExecRunner = async (argv: string[], opts): Promise<ExecResult> => {
   try {
     const proc = bunSpawn(argv, {
       stdout: 'pipe',
       stderr: 'pipe',
       stdin: 'ignore',
-      env: gitChildEnv({ GIT_TERMINAL_PROMPT: '0' }),
+      env: gitChildEnv({ GIT_TERMINAL_PROMPT: '0', ...(opts?.env ?? {}) }),
     });
     const [stdout, stderr, code] = await Promise.all([
       new Response(proc.stdout).text(),
