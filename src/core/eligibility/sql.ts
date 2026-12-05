@@ -93,11 +93,9 @@ const REDERIVE_READABLE_SQL = `(NOT pg_catalog.row_security_active('needs_rederi
  * Marks fail closed until an explicit rebuild or re-derivation removes or
  * replaces the row; ordinary `put_page` edits do not clear them.
  */
-export function rederiveHiddenSql(table: EligibilityTable, alias: string, opts?: { hashed?: boolean }): string {
+export function rederiveHiddenSql(table: EligibilityTable, alias: string): string {
   const unmarked = (relation: EligibilityTable, id: string) =>
-    opts?.hashed
-      ? `${id}::text NOT IN (SELECT elig_nr.derived_id FROM needs_rederive elig_nr WHERE elig_nr.derived_table = '${relation}')`
-      : `NOT EXISTS (SELECT 1 FROM needs_rederive elig_nr WHERE elig_nr.derived_table = '${relation}' AND elig_nr.derived_id = ${id}::text)`;
+    `NOT EXISTS (SELECT 1 FROM needs_rederive elig_nr WHERE elig_nr.derived_table = '${relation}' AND elig_nr.derived_id = ${id}::text)`;
   const direct = unmarked(table, `${alias}.id`);
   if (table === 'pages') return `(${REDERIVE_READABLE_SQL} AND ${direct})`;
   if (table === 'facts') return `(${REDERIVE_READABLE_SQL} AND ${direct} AND NOT EXISTS (SELECT 1 FROM pages elig_nrp

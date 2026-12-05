@@ -217,7 +217,7 @@ export function buildVisibilityClause(
   const trustClause = opts?.minTrust || opts?.suppressFlagged
     ? ` AND ${pageEligibleSql(pageAlias, { floor: opts.minTrust, suppressFlagged: opts.suppressFlagged })}` : '';
   const projection = opts?.chunkAlias ? chunkVisibleFilter(pageAlias, opts.chunkAlias) : servedTextProjectionFilter(pageAlias);
-  return `AND ${pageAlias}.deleted_at IS NULL AND ${rederiveHiddenSql('pages', pageAlias, { hashed: true })} AND ${projection} AND NOT ${sourceAlias}.archived AND ${quarantine}${pinnedQuestion}${privateClause}${chunksClause}${trustClause}`;
+  return `AND ${pageAlias}.deleted_at IS NULL AND ${rederiveHiddenSql('pages', pageAlias)} AND ${projection} AND NOT ${sourceAlias}.archived AND ${quarantine}${pinnedQuestion}${privateClause}${chunksClause}${trustClause}`;
 }
 
 // ============================================================

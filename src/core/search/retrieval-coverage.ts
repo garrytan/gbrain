@@ -94,7 +94,7 @@ export function coverageRelevance(
 
 /** The readiness probe's scope predicates over `pages p` (sources, visibility, kind, types, excluded prefixes), binding into `params`. */
 export function coverageScopeFilters(scope: ProjectionReadinessScope, params: unknown[]): string[] {
-  const filters = [pageReadFilter('p', scope, params, true, true)];
+  const filters = [pageReadFilter('p', scope, params, true)];
   if (scope.sourceIds?.length === 0) filters.push('FALSE');
   if (scope.pageKind) {
     params.push(scope.pageKind);

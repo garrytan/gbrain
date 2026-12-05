@@ -54,7 +54,7 @@ export function rareTermPagesSql(ftsLang: string): string {
       ) cc
       CROSS JOIN LATERAL (
         SELECT p.id FROM pages p
-        WHERE p.id = cc.page_id AND p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p', { hashed: true })} AND ${chunkVisibleFilter('p', 'cc')}
+        WHERE p.id = cc.page_id AND p.deleted_at IS NULL AND ${rederiveHiddenSql('pages', 'p')} AND ${chunkVisibleFilter('p', 'cc')}
         LIMIT 1
       ) p
       LIMIT $2::int + 1) x) m

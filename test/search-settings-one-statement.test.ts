@@ -141,17 +141,25 @@ describe('PostgresEngine.searchKeyword: statements per search transaction', () =
     return { engine, transactions, options };
   }
 
-  test('strict attempt: settings then query; OR fallback: the same two, with enable_seqscan off in the one settings statement (work_mem in both, GBRA-156)', async () => {
+  test('strict attempt, OR fallback, and rarity probe: settings then query with enable_seqscan off for chunk-driven reads; page-filtered strict omits enable_seqscan (GBRA-156, #7082)', async () => {
     const { engine, transactions } = recordingEngine();
     expect(await engine.searchKeyword('alpha beta', { orFallback: true })).toEqual([]);
-    expect(transactions).toHaveLength(2);
-    const [strict, relaxed] = transactions.map(statements => statements.map(s => s.sql.trim().split('\n')[0]!.slice(0, 60)));
+    expect(transactions).toHaveLength(3);
+    const [strict, relaxed, rarity] = transactions.map(statements => statements.map(s => s.sql.trim().split('\n')[0]!.slice(0, 60)));
     expect(strict).toEqual(["SELECT set_config('jit', $1, true), set_config('statement_ti", 'WITH ranked_chunks AS (']);
     expect(relaxed).toEqual(["SELECT set_config('jit', $1, true), set_config('statement_ti", 'WITH ranked_chunks AS (']);
-    expect(transactions[0]![0]!.sql).toBe("SELECT set_config('jit', $1, true), set_config('statement_timeout', $2, true), set_config('work_mem', $3, true)");
-    expect(transactions[0]![0]!.params).toEqual(['off', '8000ms', '32MB']);
-    expect(transactions[1]![0]!.sql).toBe("SELECT set_config('jit', $1, true), set_config('statement_timeout', $2, true), set_config('enable_seqscan', $3, true), set_config('work_mem', $4, true)");
-    expect(transactions[1]![0]!.params).toEqual(['off', '8000ms', 'off', '32MB']);
+    expect(rarity).toEqual(["SELECT set_config('jit', $1, true), set_config('statement_ti", "SELECT u.term, m.chunks, COALESCE(m.page_ids, '{}') AS page_"]);
+    const chunkDrivenSettings = "SELECT set_config('jit', $1, true), set_config('statement_timeout', $2, true), set_config('enable_seqscan', $3, true), set_config('work_mem', $4, true)";
+    for (const tx of [transactions[0]!, transactions[1]!, transactions[2]!]) {
+      expect(tx[0]!.sql).toBe(chunkDrivenSettings);
+      expect(tx[0]!.params).toEqual(['off', '8000ms', 'off', '32MB']);
+    }
+
+    const filtered = recordingEngine();
+    expect(await filtered.engine.searchKeyword('alpha beta', { types: ['note'] })).toEqual([]);
+    expect(filtered.transactions).toHaveLength(1);
+    expect(filtered.transactions[0]![0]!.sql).toBe("SELECT set_config('jit', $1, true), set_config('statement_timeout', $2, true), set_config('work_mem', $3, true)");
+    expect(filtered.transactions[0]![0]!.params).toEqual(['off', '8000ms', '32MB']);
   });
 
   test('GBRA-156: every search read transaction sends its settings and its read behind BEGIN, before BEGIN\'s answer', async () => {

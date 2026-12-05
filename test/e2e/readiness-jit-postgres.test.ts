@@ -85,7 +85,13 @@ const relevance: CoverageRelevance = { all: false, types: ['note'], patterns: ['
     try {
       const statements = await capture(reader, async spy => expect(await countPendingProjections(spy, scope, relevance)).not.toBeNull());
       expect(statements.length).toBe(1);
-      const plan = (await reader.executeRaw<{ 'QUERY PLAN': string }>(`EXPLAIN ${statements[0]!.sql}`, statements[0]!.params))
+      const sql = statements[0]!.sql;
+      expect(sql).toContain('CROSS JOIN LATERAL (SELECT');
+      expect(sql).toContain("cls.class NOT IN ('protected','archived')");
+      const { projectionClassSql } = await import('../../src/core/page-state/projection-class.ts');
+      const classExpr = projectionClassSql('p', 's');
+      expect(sql.split(classExpr).length - 1).toBe(1);
+      const plan = (await reader.executeRaw<{ 'QUERY PLAN': string }>(`EXPLAIN ${sql}`, statements[0]!.params))
         .map(r => r['QUERY PLAN'])
         .join('\n');
       expect(plan).toContain('idx_pages_projection_waiting');
