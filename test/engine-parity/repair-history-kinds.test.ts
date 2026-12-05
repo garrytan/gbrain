@@ -46,6 +46,7 @@ import { withCoordinatedWrite } from '../../src/core/persistence/context.ts';
 import { registerLocalWriter } from '../../src/core/persistence/identity.ts';
 import { claimWorktree } from '../../src/core/persistence/ownership.ts';
 import { renderTakesFence, type ParsedTake } from '../../src/core/takes-fence.ts';
+import { delayCommitsHoldingOnly, holdPageKeyFor } from './rust-commit-delay.ts';
 
 const { parityTest } = parityArms(testBackends());
 
@@ -342,16 +343,30 @@ describe('engine parity: the history repair kinds of batch 6a', () => {
     methods: ['putPage', 'insertFacts', 'listRedactedFactCandidates', 'listRetainedVersionBodies', 'listProjectedFenceRows'],
     timeout: 60_000,
   }, async (engine, backend) => withDir(async () => {
+    // GBRAIN_TEST_RHK_HOLD_MS=<ms> (Rust arm only, test-only forcing): a background transaction that holds only the
+    // source page's key commits that much later, so the restore's page write (which also locks the source page as a link
+    // endpoint) loses wait-die on every rerun and ends revision_conflict. See rust-commit-delay.ts.
+    const restoreCommits = backend === 'rust' ? delayCommitsHoldingOnly(engine, NOTES, Number(process.env.GBRAIN_TEST_RHK_HOLD_MS ?? 0)) : () => undefined;
+    try {
     await seedRedactedSource(engine);
     const fence = renderFactsTable([{ rowNum: 1, claim: ABS_DAMAGED, kind: 'fact', confidence: 1, visibility: 'private', notability: 'high', active: true, context: NOTES }] as never);
     await engine.putPage(ACME, { type: 'company', title: 'Acme Example', compiled_truth: `Acme Example notes.\n\n## Facts\n\n${fence}\n`, timeline: '' }, { sourceId: 'default' });
     const res = await engine.insertFacts([{ fact: ABS_DAMAGED, kind: 'fact', entity_slug: ACME, visibility: 'private', source: 'fence', context: NOTES,
       row_num: 1, source_markdown_slug: ACME }] as never, { source_id: 'default' });
     const id = Number(res.ids[0]);
+    // GBRAIN_TEST_RHK_KEY_HOLD_MS=<ms> (Rust arm only, test-only forcing, deterministic): an older transaction holds the
+    // source page's key while the apply runs, as the source page's background projection rebuild does under load.
+    const holdMs = Number(process.env.GBRAIN_TEST_RHK_KEY_HOLD_MS ?? 0);
+    const holder = backend === 'rust' && holdMs > 0 ? holdPageKeyFor(engine, 'default', NOTES, holdMs) : null;
+    if (holder) await holder.held;
     const run = await previewThenApply(engine, backend, 'redacted-facts', null);
+    await holder?.done;
     const after = await factTexts(engine, { abs: id });
     expect(after).toEqual({ abs: 'restored-or-inactive' });
     return { run, after };
+    } finally {
+      restoreCommits();
+    }
   }));
   parityTest('the fact-text repair members answer and write the same rows on every arm', {
     methods: ['putPage', 'insertFacts', 'listRedactedFactCandidates', 'restoreRedactedFactTexts', 'listProjectedFenceRows', 'listUnexpiredFactIds',
