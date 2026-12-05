@@ -1,0 +1,451 @@
+/**
+ * GST-5166: BG1-C SOTA regression tests covering:
+ *   1. Buried off-topic entity-update prioritization in fact extraction prompt + deterministic cap selection.
+ *   2. Cross-entity entity_slug split recovery in readSlotHistory (with strict near-name, scope, privacy, and withdrawal isolation).
+ *   3. Unslotted / attributed_to='other' state-change closure in deriveSlotEnds / slotWindows / applySlotEnds,
+ *      plus thinking:'off' and assistant exclusion in tagSlots.
+ *
+ * Uses fresh synthetic placeholders only. Keyless, no network, PGLite with no git repository.
+ */
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { __setChatTransportForTests, configureGateway, resetGateway, type ChatOpts, type ChatResult } from '../src/core/ai/gateway.ts';
+import { buildExtractorSystem, extractFactsFromTurnWithOutcome, selectCandidatesWithinCap } from '../src/core/facts/extract.ts';
+import { SLOT_TAG_SYSTEM, tagSlots } from '../src/core/facts/slot-tagging.ts';
+import { deriveSlotEnds, type SlotRow, type UnslottedTransitionRow } from '../src/core/facts/slots.ts';
+import { valueHash } from '../src/core/chronicle/ontology.ts';
+import { readSlotHistory, slotWindows } from '../src/core/search/slot-history.ts';
+import { applySlotEnds } from '../src/core/search/slot-ends.ts';
+import { handleToolCall } from '../src/mcp/server.ts';
+import { resetPgliteState } from './helpers/reset-pglite.ts';
+import { LEGACY_EMBEDDING_CONFIG } from './helpers/legacy-embedding-config.ts';
+
+const reply = (text: string): ChatResult => ({
+  text,
+  blocks: [{ type: 'text', text }],
+  stopReason: 'end',
+  model: 'anthropic:claude-haiku-5-5',
+  providerId: 'anthropic',
+  usage: { input_tokens: 10, output_tokens: 10, cache_read_tokens: 0, cache_creation_tokens: 0 },
+}) as ChatResult;
+
+describe('Bug 1: extractor prompt priority and deterministic cap selection', () => {
+  afterEach(() => {
+    __setChatTransportForTests(null);
+    resetGateway();
+  });
+
+  test('buildExtractorSystem prioritizes durable named-entity updates ahead of routine hobby/assistant chatter while staying slot-free', () => {
+    for (const admitsLow of [true, false]) {
+      const prompt = buildExtractorSystem(admitsLow, { dateGrounding: true, attribution: true });
+      expect(prompt).not.toContain('slot');
+      expect(prompt).toMatch(/prioritize durable state changes/i);
+      expect(prompt).toMatch(/off-topic/i);
+      expect(prompt).toMatch(/named entities/i);
+    }
+    const admitLines = buildExtractorSystem(true).split('\n');
+    const skipLines = buildExtractorSystem(false).split('\n');
+    expect(admitLines.length).toBe(skipLines.length);
+    const diffs = admitLines.filter((line, i) => line !== skipLines[i]);
+    expect(diffs).toHaveLength(1);
+  });
+
+  test('selectCandidatesWithinCap keeps buried named-entity state updates past index cap while preserving relative order', () => {
+    const candidates = [
+      ...Array.from({ length: 10 }, (_, i) => ({
+        fact: `Assistant recommended routine hobby step ${i + 1}.`,
+        kind: 'fact',
+        entity: null,
+        notability: 'low',
+        attributed_to: (i % 2 === 0 ? 'user' : 'assistant') as 'user' | 'assistant',
+      })),
+      {
+        fact: 'Alice Example moved to City B.',
+        kind: 'event',
+        entity: 'Alice Example',
+        notability: 'medium',
+        attributed_to: 'user' as const,
+      },
+      {
+        fact: 'Project Alpha switched its vendor to Vendor B.',
+        kind: 'event',
+        entity: 'Project Alpha',
+        notability: 'low',
+        attributed_to: 'user' as const,
+      },
+    ];
+
+    const selected = selectCandidatesWithinCap(candidates, 10);
+    expect(selected).toHaveLength(10);
+    expect(selected.map(c => c.fact)).toContain('Alice Example moved to City B.');
+    expect(selected.map(c => c.fact)).toContain('Project Alpha switched its vendor to Vendor B.');
+    // Relative order of kept items is preserved (both buried updates remain after the kept earlier items).
+    const idxAlice = selected.findIndex(c => c.fact === 'Alice Example moved to City B.');
+    const idxProject = selected.findIndex(c => c.fact === 'Project Alpha switched its vendor to Vendor B.');
+    expect(idxAlice).toBeLessThan(idxProject);
+  });
+
+  test('extractFactsFromTurnWithOutcome preserves buried entity updates when model emits >cap candidates', async () => {
+    configureGateway({ chat_model: 'anthropic:claude-haiku-5-5', env: { ANTHROPIC_API_KEY: 'sk-ant-test' } });
+    const rawFacts = [
+      ...Array.from({ length: 10 }, (_, i) => ({
+        fact: `User noted routine household check ${i + 1}.`,
+        kind: 'fact',
+        entity: null,
+        confidence: 0.9,
+        notability: 'low',
+        metric: null,
+        value: null,
+        unit: null,
+        period: null,
+        valid_from: '2026-02-09',
+        attributed_to: i >= 6 ? 'assistant' : 'user',
+      })),
+      {
+        fact: 'Alice Example moved to City B.',
+        kind: 'event',
+        entity: 'Alice Example',
+        confidence: 0.95,
+        notability: 'medium',
+        metric: null,
+        value: null,
+        unit: null,
+        period: null,
+        valid_from: '2026-02-09',
+        attributed_to: 'user',
+      },
+    ];
+    __setChatTransportForTests(async () => reply(JSON.stringify({ facts: rawFacts })));
+    const outcome = await extractFactsFromTurnWithOutcome({
+      turnText: 'user (2026-02-09T10:00:00Z): Household chat with Alice Example moved to City B.',
+      source: 'cli:extract-conversation-facts',
+      embedding: null,
+      maxFactsPerTurn: 10,
+      variant: { dateGrounding: true, attribution: true },
+      observationDate: { date: '2026-02-09', source: 'caller' },
+    });
+    expect(outcome.ok).toBe(true);
+    if (!outcome.ok) return;
+    expect(outcome.facts).toHaveLength(10);
+    expect(outcome.facts.some(f => f.fact === 'Alice Example moved to City B.')).toBe(true);
+  });
+});
+
+describe('Bug 3 (pure deriveSlotEnds): unslotted and attributed_to="other" transitions', () => {
+  const row = (
+    id: number,
+    dimension: string,
+    value: string,
+    day: string,
+    fact: string,
+    extra: Partial<SlotRow> = {},
+  ): SlotRow => ({
+    id,
+    source_id: 'default',
+    entity_slug: 'alice-example',
+    dimension,
+    value,
+    value_hash: valueHash(value),
+    valid_from: new Date(`${day}T00:00:00Z`),
+    source_markdown_slug: `conversations/${day}/chat`,
+    fact,
+    attributed_to: 'user',
+    ...extra,
+  });
+
+  const unslotted = (
+    id: number,
+    day: string,
+    fact: string,
+    extra: Partial<UnslottedTransitionRow> = {},
+  ): UnslottedTransitionRow => ({
+    id,
+    source_id: 'default',
+    entity_slug: 'alice-example',
+    valid_from: new Date(`${day}T00:00:00Z`),
+    source_markdown_slug: `conversations/${day}/chat`,
+    fact,
+    attributed_to: 'other',
+    kind: 'event',
+    ...extra,
+  });
+
+  test('closes prior employer stint when an unslotted attributed_to="other" job-change update sits between two slotted stints', () => {
+    const slottedRows: SlotRow[] = [
+      row(1, 'employer', 'Org A', '2025-06-06', 'Alice Example works at Org A.'),
+      row(2, 'employer', 'Org B', '2025-12-30', "User's cousin reported that Alice Example started a new job at Org B."),
+      row(4, 'employer', 'Org D', '2026-06-15', 'Alice Example started a new job at Org D.'),
+    ];
+    const transitions: UnslottedTransitionRow[] = [
+      unslotted(3, '2026-03-30', 'User heard in office chatter on 2026-03-30 that Alice Example started a new job at Org C.'),
+    ];
+
+    const ends = deriveSlotEnds(slottedRows, transitions);
+    expect(ends.get(1)?.toISOString().slice(0, 10)).toBe('2025-12-30');
+    expect(ends.get(2)?.toISOString().slice(0, 10)).toBe('2026-03-30');
+    expect(ends.has(4)).toBe(false);
+  });
+
+  test('closes an open trailing stint when an unslotted location/role/employer update follows it', () => {
+    const slottedRows: SlotRow[] = [
+      row(10, 'location', 'City A', '2025-07-08', 'Alice Example lives in City A.'),
+      row(20, 'role', 'Senior Engineer', '2025-07-08', 'Alice Example works as Senior Engineer.'),
+    ];
+    const transitions: UnslottedTransitionRow[] = [
+      unslotted(11, '2026-02-09', 'Alice Example moved to City B.', { attributed_to: 'user' }),
+      unslotted(21, '2026-07-15', 'Alice Example was promoted to Principal Architect.', { attributed_to: 'user' }),
+    ];
+    const ends = deriveSlotEnds(slottedRows, transitions);
+    expect(ends.get(10)?.toISOString().slice(0, 10)).toBe('2026-02-09');
+    expect(ends.get(20)?.toISOString().slice(0, 10)).toBe('2026-07-15');
+  });
+
+  test('preserves genuine third-party hearsay/speculation/quote separation, assistant exclusion, G4 static conflicts, same-value restatements, and scope boundaries', () => {
+    const slottedRows: SlotRow[] = [
+      row(1, 'employer', 'Org B', '2025-12-30', 'Alice Example joined Org B.'),
+      row(2, 'location', 'City A', '2025-07-08', 'Alice Example lives in City A.'),
+      row(3, 'lead:ops', 'Bob Example', '2025-06-16', 'Bob Example runs operations at Harbor Retail.', { entity_slug: 'harbor-retail' }),
+    ];
+    const nonClosing: UnslottedTransitionRow[] = [
+      // Assistant recommendation never closes a user slot
+      unslotted(101, '2026-02-01', 'Assistant recommended Alice Example started a new job at Org C.', { attributed_to: 'assistant' }),
+      // Speculation / rumour / third-party conjecture never closes a slot
+      unslotted(102, '2026-02-02', 'Unconfirmed rumor: Alice Example might have started a new job at Org C.', { attributed_to: 'other' }),
+      unslotted(103, '2026-02-03', 'Carol speculated that Alice Example joined Org C.', { attributed_to: 'other' }),
+      unslotted(104, '2026-02-04', 'Dave thinks Alice Example moved to City B.', { attributed_to: 'other' }),
+      // Static G4 statement with no change verb never closes a slot
+      unslotted(105, '2026-02-05', 'Bob said Alice Example works at Org C.', { attributed_to: 'other' }),
+      // Same-value restatement never closes Org B
+      unslotted(106, '2026-02-06', 'Alice Example joined Org B in December and enjoys the office.', { attributed_to: 'user' }),
+      // Non-relocation object movement never closes location
+      unslotted(107, '2026-02-07', 'Alice Example moved her desk to the window where she lives.', { attributed_to: 'user' }),
+      // Different-scope leadership change never closes lead:ops
+      unslotted(108, '2026-02-08', 'Carol Example took over security at Harbor Retail.', { entity_slug: 'harbor-retail', attributed_to: 'user' }),
+      // Preference/belief kind never closes a slot
+      unslotted(109, '2026-02-09', 'Alice Example wants to move to City B.', { kind: 'preference', attributed_to: 'user' }),
+    ];
+    const ends = deriveSlotEnds(slottedRows, nonClosing);
+    expect(ends.size).toBe(0);
+  });
+});
+
+describe('Bugs 2 & 3 (PGLite integration): cross-entity readSlotHistory, tagSlots thinking:"off", and DB slot windows', () => {
+  let engine: PGLiteEngine;
+  const scope = { sourceIds: ['default'], worldOnly: false, excludePrivate: false };
+  const readScope = { sourceIds: ['default'], excludePrivate: false };
+  const remoteScope = { sourceIds: ['default'], worldOnly: true, excludePrivate: true };
+  const remoteReadScope = { sourceIds: ['default'], excludePrivate: true };
+
+  beforeAll(async () => {
+    engine = new PGLiteEngine();
+    await engine.connect({});
+    await engine.initSchema();
+  }, 60_000);
+  afterAll(async () => {
+    await engine.disconnect();
+  });
+  beforeEach(async () => {
+    await resetPgliteState(engine);
+    configureGateway({ ...LEGACY_EMBEDDING_CONFIG, env: { ANTHROPIC_API_KEY: 'sk-ant-test' } });
+    await engine.setConfig('facts.extraction_enabled', 'true');
+    await engine.setConfig('facts.default_visibility', 'world');
+  }, 60_000);
+  afterEach(() => {
+    __setChatTransportForTests(null);
+    resetGateway();
+  });
+
+  async function seedFact(opts: {
+    entity_slug: string | null;
+    fact: string;
+    day: string;
+    kind?: string;
+    visibility?: 'world' | 'private';
+    dimension?: string | null;
+    value?: string | null;
+    attributed_to?: 'user' | 'assistant' | 'other' | null;
+    source_markdown_slug?: string;
+    expired_at?: string | null;
+  }): Promise<number> {
+    const slug = opts.source_markdown_slug ?? `conversations/${opts.day}/chat`;
+    const exists = await engine.executeRaw('SELECT 1 FROM pages WHERE source_id = $1 AND slug = $2 LIMIT 1', ['default', slug]);
+    if (exists.length === 0) {
+      await engine.putPage(slug, {
+        type: 'conversation' as never,
+        title: `Chat ${opts.day}`,
+        compiled_truth: `**user** (${opts.day} 10:00 AM): ${opts.fact}\n**assistant** (${opts.day} 10:01 AM): Noted.`,
+        timeline: '',
+        frontmatter: { date: opts.day, ...(opts.visibility === 'private' ? { visibility: 'private' } : {}) },
+      });
+    }
+    const [inserted] = await engine.executeRaw<{ id: number }>(
+      `INSERT INTO facts (source_id, entity_slug, fact, kind, visibility, confidence, notability, source, source_markdown_slug, valid_from, dimension, value, value_hash, dim_status, attributed_to, expired_at)
+       VALUES ('default', $1, $2, $3, $4, 0.9, 'medium', 'cli:extract-conversation-facts', $5, $6::timestamptz, $7, $8, $9, $10, $11, $12::timestamptz)
+       RETURNING id`,
+      [
+        opts.entity_slug,
+        opts.fact,
+        opts.kind ?? 'event',
+        opts.visibility ?? 'world',
+        slug,
+        `${opts.day}T10:00:00Z`,
+        opts.dimension ?? null,
+        opts.value ?? null,
+        opts.value ? valueHash(opts.value) : null,
+        opts.dimension ? 'active' : null,
+        opts.attributed_to ?? 'user',
+        opts.expired_at ?? null,
+      ],
+    );
+    return Number(inserted!.id);
+  }
+
+  test('Bug 2a: readSlotHistory recovers cross-entity lead facts filed under person slugs while excluding distractors, near-names, private, and withdrawn rows', async () => {
+    await seedFact({ entity_slug: 'alice-example', fact: 'Alice Example leads Project Alpha.', day: '2025-06-18' });
+    await seedFact({ entity_slug: 'project-alpha', fact: 'Bob Example took over as lead of Project Alpha.', day: '2025-09-29', dimension: 'lead', value: 'Bob Example' });
+    await seedFact({ entity_slug: 'carol-example', fact: 'Carol Example became the lead on Project Alpha this week.', day: '2026-03-29', dimension: 'role', value: 'Lead on Project Alpha' });
+    await seedFact({ entity_slug: 'dave-example', fact: 'Dave Example took over as lead of Project Alpha.', day: '2026-07-28' });
+    // Distractors that MUST be excluded:
+    await seedFact({ entity_slug: 'vendor-one', fact: 'Vendor One shipped the next batch for Project Alpha.', day: '2025-10-01' });
+    await seedFact({ entity_slug: 'vendor-one', fact: 'Project Alpha had a review call with Vendor One.', day: '2025-11-01' });
+    await seedFact({ entity_slug: 'erin-example', fact: 'Erin Example leads Project Alphabeta.', day: '2026-01-10' });
+    await seedFact({ entity_slug: 'frank-example', fact: 'Frank Example secretly leads Project Alpha.', day: '2026-04-01', visibility: 'private' });
+    await seedFact({ entity_slug: 'grace-example', fact: 'Grace Example took over as lead of Project Alpha.', day: '2026-05-01', expired_at: '2026-05-02T00:00:00Z' });
+
+    const local = await readSlotHistory(engine, 'List the people who have led Project Alpha, oldest first.', scope, readScope, '2026-10-01');
+    expect(local).not.toBeNull();
+    const localTexts = local!.rows.map(r => r.fact);
+    expect(localTexts).toContain('Alice Example leads Project Alpha.');
+    expect(localTexts).toContain('Bob Example took over as lead of Project Alpha.');
+    expect(localTexts).toContain('Carol Example became the lead on Project Alpha this week.');
+    expect(localTexts).toContain('Dave Example took over as lead of Project Alpha.');
+    expect(localTexts).not.toContain('Vendor One shipped the next batch for Project Alpha.');
+    expect(localTexts).not.toContain('Project Alpha had a review call with Vendor One.');
+    expect(localTexts).not.toContain('Erin Example leads Project Alphabeta.');
+    expect(localTexts).not.toContain('Grace Example took over as lead of Project Alpha.');
+
+    const remote = await readSlotHistory(engine, 'List the people who have led Project Alpha, oldest first.', remoteScope, remoteReadScope, '2026-10-01');
+    expect(remote).not.toBeNull();
+    const remoteTexts = remote!.rows.map(r => r.fact);
+    expect(remoteTexts).toContain('Carol Example became the lead on Project Alpha this week.');
+    expect(remoteTexts).not.toContain('Frank Example secretly leads Project Alpha.');
+  });
+
+  test('Bug 2b: readSlotHistory recovers scoped cross-entity ops leads under person slugs without leaking engineering leads', async () => {
+    await seedFact({ entity_slug: 'harbor-retail', fact: 'Harbor Retail is headquartered in City A.', day: '2025-05-01', dimension: 'location', value: 'City A' });
+    await seedFact({ entity_slug: 'alice-example', fact: 'Alice Example runs operations at Harbor Retail.', day: '2025-06-16' });
+    await seedFact({ entity_slug: 'bob-example', fact: 'Bob Example took over operations at Harbor Retail.', day: '2025-10-06' });
+    await seedFact({ entity_slug: 'carol-example', fact: 'Carol Example took over operations at Harbor Retail.', day: '2026-04-29' });
+    await seedFact({ entity_slug: 'dave-example', fact: 'Dave Example runs engineering at Harbor Retail.', day: '2026-01-15' });
+
+    const res = await readSlotHistory(engine, 'Who has run operations at Harbor Retail, oldest first?', scope, readScope, '2026-10-01');
+    expect(res).not.toBeNull();
+    const texts = res!.rows.map(r => r.fact);
+    expect(texts).toContain('Alice Example runs operations at Harbor Retail.');
+    expect(texts).toContain('Bob Example took over operations at Harbor Retail.');
+    expect(texts).toContain('Carol Example took over operations at Harbor Retail.');
+    expect(texts).not.toContain('Dave Example runs engineering at Harbor Retail.');
+  });
+
+  test('Bug 2c: single-word backed entity avoids compound proper-noun false positives ("Nova" vs "Nova Labs")', async () => {
+    await engine.putPage('companies/nova', { type: 'company' as never, title: 'Nova', compiled_truth: '# Nova', timeline: '', frontmatter: {} });
+    await seedFact({ entity_slug: 'alice-example', fact: 'Alice Example leads Nova.', day: '2025-06-01' });
+    await seedFact({ entity_slug: 'bob-example', fact: 'Bob Example leads Nova Labs.', day: '2025-09-01' });
+
+    const res = await readSlotHistory(engine, 'List the people who have led Nova, oldest first.', scope, readScope, '2026-10-01');
+    expect(res).not.toBeNull();
+    const texts = res!.rows.map(r => r.fact);
+    expect(texts).toContain('Alice Example leads Nova.');
+    expect(texts).not.toContain('Bob Example leads Nova Labs.');
+  });
+
+  test('Bug 2d: cross-entity vendor recovery respects supply-subject veto, and cross-entity lead transition closes prior slotted lead stint', async () => {
+    const bobLeadId = await seedFact({ entity_slug: 'project-alpha', fact: 'Bob Example took over as lead of Project Alpha.', day: '2025-09-29', dimension: 'lead', value: 'Bob Example' });
+    const carolLeadId = await seedFact({ entity_slug: 'carol-example', fact: 'Carol Example became the lead on Project Alpha this week.', day: '2026-03-29' });
+    await seedFact({ entity_slug: 'vendor-two', fact: 'Project Alpha switched its vendor to Vendor Two.', day: '2026-02-15' });
+    await seedFact({ entity_slug: 'customer-zeta', fact: 'Project Alpha supplies Customer Zeta with widgets.', day: '2026-03-01' });
+
+    const vendors = await readSlotHistory(engine, 'List the vendors Project Alpha used, oldest first.', scope, readScope, '2026-10-01');
+    expect(vendors).not.toBeNull();
+    const vendorTexts = vendors!.rows.map(r => r.fact);
+    expect(vendorTexts).toContain('Project Alpha switched its vendor to Vendor Two.');
+    expect(vendorTexts).not.toContain('Project Alpha supplies Customer Zeta with widgets.');
+
+    const leadEnds = await slotWindows(engine, scope, readScope, [
+      { id: bobLeadId, source_id: 'default', entity_slug: 'project-alpha', dimension: 'lead', value: 'Bob Example', value_hash: valueHash('Bob Example'), valid_from: new Date('2025-09-29T10:00:00Z'), valid_until: null, claim_metric: null, claim_period: null, fact: 'Bob Example took over as lead of Project Alpha.', kind: 'event', source: 'cli:extract-conversation-facts', entity: true },
+      { id: carolLeadId, source_id: 'default', entity_slug: 'carol-example', dimension: null, value: null, value_hash: null, valid_from: new Date('2026-03-29T10:00:00Z'), valid_until: null, claim_metric: null, claim_period: null, fact: 'Carol Example became the lead on Project Alpha this week.', kind: 'event', source: 'cli:extract-conversation-facts', entity: true },
+    ], null);
+    expect(leadEnds.get(bobLeadId)?.toISOString().slice(0, 10)).toBe('2026-03-29');
+  });
+
+  test('Bug 3 (DB integration): slotWindows, query facts block, and applySlotEnds close Org B at unslotted attributed_to="other" Org C and respect private visibility', async () => {
+    const idA = await seedFact({ entity_slug: 'alice-example', fact: 'Alice Example works at Org A.', day: '2025-06-06', dimension: 'employer', value: 'Org A' });
+    const idB = await seedFact({ entity_slug: 'alice-example', fact: "User's cousin reported that Alice Example started a new job at Org B.", day: '2025-12-30', dimension: 'employer', value: 'Org B' });
+    await seedFact({ entity_slug: 'alice-example', fact: 'User heard in office chatter on 2026-03-30 that Alice Example started a new job at Org C.', day: '2026-03-30', dimension: null, value: null, attributed_to: 'other' });
+    const idD = await seedFact({ entity_slug: 'alice-example', fact: 'Alice Example started a new job at Org D.', day: '2026-06-15', dimension: 'employer', value: 'Org D' });
+
+    const shownFacts = [
+      { id: idA, source_id: 'default', entity_slug: 'alice-example', dimension: 'employer', value: 'Org A', value_hash: valueHash('Org A'), valid_from: new Date('2025-06-06T10:00:00Z'), valid_until: null, claim_metric: null, claim_period: null, fact: 'Alice Example works at Org A.', kind: 'event', source: 'cli:extract-conversation-facts', entity: true },
+      { id: idB, source_id: 'default', entity_slug: 'alice-example', dimension: 'employer', value: 'Org B', value_hash: valueHash('Org B'), valid_from: new Date('2025-12-30T10:00:00Z'), valid_until: null, claim_metric: null, claim_period: null, fact: "User's cousin reported that Alice Example started a new job at Org B.", kind: 'event', source: 'cli:extract-conversation-facts', entity: true },
+      { id: idD, source_id: 'default', entity_slug: 'alice-example', dimension: 'employer', value: 'Org D', value_hash: valueHash('Org D'), valid_from: new Date('2026-06-15T10:00:00Z'), valid_until: null, claim_metric: null, claim_period: null, fact: 'Alice Example started a new job at Org D.', kind: 'event', source: 'cli:extract-conversation-facts', entity: true },
+    ];
+    const ends = await slotWindows(engine, scope, readScope, shownFacts, null);
+    expect(ends.get(idA)?.toISOString().slice(0, 10)).toBe('2025-12-30');
+    expect(ends.get(idB)?.toISOString().slice(0, 10)).toBe('2026-03-30');
+    expect(ends.has(idD)).toBe(false);
+
+    // applySlotEnds agrees with slotWindows
+    const ended = await applySlotEnds(engine, scope, shownFacts.map(f => ({ ...f, valid_until: null as Date | null })), { activeOnly: false });
+    expect(ended.find(r => r.id === idB)?.valid_until?.toISOString().slice(0, 10)).toBe('2026-03-30');
+
+    // Query facts block renders valid 2025-12-30 to 2026-03-30 (never spanning to 2026-06-15!)
+    const queryRows = await handleToolCall(engine, 'query', {
+      query: 'List the employers Alice Example has worked for, oldest first.',
+      expand: false,
+      use_cache: false,
+      limit: 50,
+      token_budget: 5500,
+    }) as Array<{ result_type?: string; chunk_text?: string }>;
+    const orgBRow = queryRows.find(r => r.result_type === 'fact' && r.chunk_text?.includes('Org B'));
+    expect(orgBRow?.chunk_text).toContain('valid 2025-12-30 to 2026-03-30');
+    expect(orgBRow?.chunk_text).not.toContain('2026-06-15');
+
+    // As-of query in May 2026: Org B ended on 2026-03-30, so Org C leads the May 2026 window match.
+    const asOf = await readSlotHistory(engine, 'Where did Alice Example work as of May 2026?', scope, readScope, '2026-10-01');
+    expect(asOf).not.toBeNull();
+    expect(asOf!.rows[0]!.fact).toContain('Org C');
+
+    // Privacy check: if Org C is private, a remote caller must NOT see Org B closed at 2026-03-30
+    await engine.executeRaw("UPDATE facts SET visibility = 'private' WHERE fact LIKE '%Org C%'");
+    const remoteEnds = await slotWindows(engine, remoteScope, remoteReadScope, shownFacts, null);
+    expect(remoteEnds.get(idB)?.toISOString().slice(0, 10)).toBe('2026-06-15');
+  });
+
+  test('Bug 3 (tagSlots): passes thinking:"off", keeps attributed_to="other" reported updates, and skips assistant recommendations', async () => {
+    await engine.putPage('people/alice-example', { type: 'person' as never, title: 'Alice Example', compiled_truth: '# Alice Example', timeline: '', frontmatter: {} });
+    const seen: ChatOpts[] = [];
+    __setChatTransportForTests(async opts => {
+      seen.push(opts);
+      return reply(JSON.stringify({ slots: [{ i: 1, dimension: 'employer', value: 'Org C' }] }));
+    });
+    const rows = [
+      { fact: 'User heard in office chatter on 2026-03-30 that Alice Example started a new job at Org C.', kind: 'event', entity_slug: 'people/alice-example', attributed_to: 'other' as const },
+      { fact: 'Assistant recommended Alice Example join Org D.', kind: 'fact', entity_slug: 'people/alice-example', attributed_to: 'assistant' as const },
+    ];
+    const out = await tagSlots(engine, 'default', rows, [true, true]);
+    expect(out.called).toBe(true);
+    expect(out.failed).toBe(false);
+    expect(seen).toHaveLength(1);
+    expect(seen[0]!.thinking).toBe('off');
+    expect(seen[0]!.messages[0]!.content).toContain('Org C');
+    expect(seen[0]!.messages[0]!.content).not.toContain('Org D');
+    expect((out.rows[0] as { dimension?: string; value?: string }).dimension).toBe('employer');
+    expect((out.rows[0] as { dimension?: string; value?: string }).value).toBe('Org C');
+    expect((out.rows[1] as { dimension?: string }).dimension).toBeUndefined();
+    expect(SLOT_TAG_SYSTEM).toMatch(/Reported/i);
+    // Self-referential lead/vendor slot on the person/vendor entity itself is rejected.
+    __setChatTransportForTests(async () => reply(JSON.stringify({ slots: [{ i: 1, dimension: 'lead', value: 'Alice Example' }] })));
+    const selfOut = await tagSlots(engine, 'default', [{ fact: 'Alice Example became the lead on Project Alpha.', kind: 'event', entity_slug: 'people/alice-example' }], [true]);
+    expect((selfOut.rows[0] as { dimension?: string }).dimension).toBeUndefined();
+  });
+});

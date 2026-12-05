@@ -3,8 +3,9 @@
  * which derives its own (slot-history.ts slotWindows). No writes.
  */
 import type { BrainEngine } from '../engine.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { deriveSlotEnds, isSlotDimension, SLOT_DIMENSIONS } from '../facts/slots.ts';
-import { readSlotRows, type FactPoolScope } from './fact-relevance.ts';
+import { readSlotRows, readUnslottedTransitionRows, type FactPoolScope } from './fact-relevance.ts';
 
 /**
  * The block's read-time ends (deriveSlotEnds) for every other fact reader. One read of the slot rows of the
@@ -62,8 +63,21 @@ export async function applySlotEnds<T extends { id: number; source_id: string; e
   });
   if (!slots.length) return rows;
   const includeScoped = unknownDimKeys.size > 0 || entityUnknownDim.size > 0;
-  const slotRows = await readSlotRows(engine, scope, slots, { includeScoped }).catch(() => []);
-  const ends = deriveSlotEnds(slotRows.map(r => ({ ...r, entity_slug: canonical.get(key(r.source_id, r.entity_slug)) ?? r.entity_slug })));
+  let slotRows: Awaited<ReturnType<typeof readSlotRows>>;
+  let unslottedRows: Awaited<ReturnType<typeof readUnslottedTransitionRows>>;
+  try {
+    [slotRows, unslottedRows] = await Promise.all([
+      readSlotRows(engine, scope, slots, { includeScoped }),
+      readUnslottedTransitionRows(engine, scope, [...keyed.values()]),
+    ]);
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
+    return rows;
+  }
+  const ends = deriveSlotEnds(
+    slotRows.map(r => ({ ...r, entity_slug: canonical.get(key(r.source_id, r.entity_slug)) ?? r.entity_slug })),
+    unslottedRows.map(r => ({ ...r, entity_slug: canonical.get(key(r.source_id, r.entity_slug)) ?? r.entity_slug })),
+  );
   if (!ends.size) return rows;
   const now = Date.now();
   return rows.flatMap(r => {

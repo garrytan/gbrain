@@ -176,16 +176,136 @@ export const CHANGE_CUE = new RegExp(`(?:${CHANGE_CUE_PARTS.join('|')})`, 'iu');
 export interface SlotRow {
   id: number; source_id: string; entity_slug: string; dimension: string; value_hash: string;
   valid_from: Date | string | null; source_markdown_slug: string | null; fact: string;
+  value?: string | null;
+  attributed_to?: string | null;
+  kind?: string | null;
+}
+
+export interface UnslottedTransitionRow {
+  id: number; source_id: string; entity_slug: string;
+  valid_from: Date | string | null; source_markdown_slug: string | null; fact: string;
+  attributed_to?: string | null;
+  kind?: string | null;
+}
+
+const SPECULATIVE_OR_NEGATED_TRANSITION_RE = /\b(?:might|may|could|possibly|probably|perhaps|maybe|rumou?r(?:ed|s)?|unconfirmed|allegedly|supposedly|gossip|speculat(?:ed|es|ing|ion)|wonder(?:ed|s|ing)|guess(?:ed|es|ing)|think(?:s|ing)?|thought|believ(?:e|es|ed|ing)|assum(?:e|es|ed|ing)|planning\s+to|plans\s+to|thinking\s+about|considering|hopes?\s+to|wants?\s+to|intends?\s+to|unlikely|not\s+true|never\s+(?:joined|moved|relocated|worked|started|became|switched|led|took\s+over|ran|promoted)|did(?:n['’]t|\s+not)\s+(?:join|move|relocate|work|start|become|switch|lead|take\s+over|run)|called\s+off|cancell?ed|fell\s+through|retracted|asked\s+(?:whether|if))\b|\?\s*$/iu;
+
+const DEPARTURE_BEFORE_VALUE_RE = /\b(?:left|quit|resigned\s+from|departed(?:\s+from)?|stepped\s+down\s+from|moved\s+from|relocated\s+from|switched\s+from|migrated\s+from|replaced|instead\s+of|rather\s+than|no\s+longer\s+(?:at|in|with|using|leading|running|the)|formerly\s+(?:at|in|with|the)|used\s+to\s+(?:work\s+at|live\s+in|be\s+(?:at|in|the)))\s*$/iu;
+
+const UNSLOTTED_TRANSITION_CUES: Readonly<Record<string, RegExp>> = {
+  employer: new RegExp(
+    String.raw`\b(?:started\s+(?:(?:a|an|the|his|her|their)\s+(?:new\s+)?)?(?:job|position|role)\s+(?:at|with)\s+|took\s+(?:a|the)\s+(?:new\s+)?job\s+(?:at|with)\s+|joined\s+(?:the\s+)?(?!(?:us|me|them|him|her|in|up|forces|together|book|club|gym|chat|call|meeting|session|dinner|lunch|trip|walk|hike|group|class|choir|band|league)\b)(?-i:\p{Lu})[\p{L}\p{N}&.'’-]+(?:\s+(?-i:\p{Lu})[\p{L}\p{N}&.'’-]+){0,4}(?!\s+(?:team|department|division|squad|group|club|board|committee|panel|band|choir|class|call|meeting|trip)\b)|hired\s+(?:by|at)\s+(?-i:\p{Lu})|(?:is|was)\s+now\s+(?:employed\s+(?:by|at)|working\s+(?:at|for))\s+|now\s+works?\s+(?:at|for)\s+|switched\s+(?:employers?|companies|jobs)\s+to\s+|left\s+(?-i:\p{Lu})[^.!?\n]{0,40}\b(?:to\s+join|for)\s+(?-i:\p{Lu}))`,
+    'iu',
+  ),
+  location: new RegExp(
+    String.raw`\b(?:(?:moved|relocated)\s+(?:(?:his|her|their|its)\s+(?:home|family|residence|office|headquarters|hq|base)\s+)?(?:from\s+(?-i:\p{Lu})[^.!?\n]{0,30}\s+)?to\s+(?!the\s+(?:window|corner|back|front|side|top|bottom|left|right|next|other|kitchen|bedroom|hallway|garage)\b)(?-i:\p{Lu})|(?:is|was)\s+now\s+(?:based|living|located|headquartered)\s+in\s+(?-i:\p{Lu})|now\s+(?:lives|resides)\s+in\s+(?-i:\p{Lu}))`,
+    'iu',
+  ),
+  role: new RegExp(
+    String.raw`\b(?:promoted\s+to\s+|(?:was|were|been)\s+(?:named|appointed)\s+(?:as\s+)?(?:the\s+|a\s+|an\s+)?(?!lead\s+(?:on|of|for)\b)(?-i:\p{Lu})|became\s+(?:the\s+|a\s+|an\s+)?(?:new\s+)?(?!lead\s+(?:on|of|for)\b)(?:chief|ceo|cto|cfo|coo|vp|svp|evp|director|head|principal|staff|senior|manager|architect|partner|president|founder|chair|engineer|analyst|designer|officer)\b|(?:took\s+(?:on|over)|stepped\s+into)\s+(?:the|a|an|his|her|their)\s+(?:[\p{L}\p{N}&/'-]+\s+){0,4}(?:role|position|title)\b|now\s+works?\s+as\s+|changed\s+(?:his|her|their\s+)?(?:role|title|position)s?\s+to\s+)`,
+    'iu',
+  ),
+  lead: new RegExp(
+    String.raw`\b(?:took\s+over\s+(?:as\s+)?(?:the\s+)?(?:[\p{L}\p{N}&/'-]+\s+){0,3}(?:lead|leader|head|operations|ops|engineering|product|security|finance|accounting|design|marketing|sales|infra(?:structure)?|support|logistics|hr|comms)\b|became\s+(?:the\s+)?(?:new\s+)?(?:[\p{L}\p{N}&/'-]+\s+){0,2}(?:lead|leader|head)\s+(?:of|on|for|at)\b|(?:was|were|been)\s+(?:named|appointed)\s+(?:as\s+)?(?:the\s+)?(?:new\s+)?(?:[\p{L}\p{N}&/'-]+\s+){0,2}(?:lead|leader|head)\s+(?:of|on|for|at)\b|now\s+(?:leads|heads|runs|oversees)\s+)`,
+    'iu',
+  ),
+  vendor: new RegExp(
+    String.raw`\b(?:switched\s+(?:its|their|our|the)\s+(?:[\p{L}\p{N}&/'-]+\s+){0,2}(?:vendor|supplier|provider|contractor)\s+to\s+|moved\s+(?:its|their|our|the)\s+contracts?\s+(?:over\s+)?to\s+|replaced\s+(?:its|their|our|the)\s+(?:[\p{L}\p{N}&/'-]+\s+){0,2}(?:vendor|supplier|provider|contractor)\s+with\s+|migrated\s+(?:its|their|our|the)\s+(?:[\p{L}\p{N}&/'-]+\s+){0,2}(?:vendor|supplier|provider)\s+to\s+|now\s+(?:uses|buys\s+from|contracts\s+with)\s+(?-i:\p{Lu}))`,
+    'iu',
+  ),
+  manager: /\b(?:now\s+reports?\s+to\s+|switched\s+(?:his|her|their\s+)?managers?\s+to\s+|reassigned\s+to\s+report\s+to\s+|new\s+manager\s+is\s+)/iu,
+  team: /\b(?:(?:switched|transferred|moved|reassigned)\s+to\s+(?:the\s+)?[\p{L}\p{N}&/'-]+(?:\s+[\p{L}\p{N}&/'-]+){0,3}\s+(?:team|department|division|squad)\b|joined\s+(?:the\s+)?[\p{L}\p{N}&/'-]+(?:\s+[\p{L}\p{N}&/'-]+){0,3}\s+(?:team|department|division|squad)\b)/iu,
+  plan: /\b(?:(?:upgraded|downgraded|switched|moved|migrated)\s+(?:its|their|our|his|her\s+)?(?:subscription\s+|plan\s+|tier\s+)?to\s+(?:the\s+)?[\p{L}\p{N}_-]+(?:\s+[\p{L}\p{N}_-]+){0,2}\s+(?:plan|tier|package|subscription)\b|(?:upgraded|downgraded|switched)\s+to\s+(?:free|starter|basic|pro|team|business|enterprise)\b)/iu,
+  status: /\b(?:(?:entered|moved\s+to|shifted\s+to|transitioned\s+to|changed\s+status\s+to|updated\s+status\s+to)\s+(?:seed|series\s+[a-z]|active|paused|closed|archived|beta|ga|launched|deprecated|retired|on\s+hold)\b)/iu,
+  compensation: /\b(?:(?:salary|pay|compensation|wage|stipend)\s+(?:was\s+)?(?:raised|increased|cut|reduced|lowered|updated|changed|adjusted)\s+to\s+)/iu,
+  budget: /\b(?:(?:budget|spending\s+limit|spend\s+cap|spending\s+cap)\s+(?:was\s+)?(?:raised|increased|cut|reduced|lowered|updated|changed|adjusted)\s+to\s+)/iu,
+  valuation: /\b(?:(?:valuation|market\s+cap)\s+(?:reached|rose\s+to|dropped\s+to|increased\s+to|updated\s+to|changed\s+to)\s+)/iu,
+};
+
+const KNOWN_SCOPED_SUBFUNCTIONS: Readonly<Record<string, readonly string[]>> = {
+  lead: [
+    'operations', 'operational', 'ops', 'engineering', 'eng', 'product', 'prod', 'security', 'infosec', 'sec',
+    'finance', 'accounting', 'fin', 'marketing', 'mktg', 'infrastructure', 'infra', 'support', 'customer support',
+    'communications', 'comms', 'hr', 'people ops', 'human resources', 'logistics', 'shipping', 'freight', 'design', 'ux',
+    'sales', 'legal', 'data', 'growth', 'research', 'analytics', 'billing', 'payroll', 'compliance', 'recruiting',
+  ],
+  vendor: [
+    'cloud', 'cloud hosting', 'hosting', 'payroll', 'logistics', 'shipping', 'freight', 'billing', 'security', 'infosec',
+    'analytics', 'infra', 'infrastructure', 'support', 'hr', 'marketing', 'finance', 'accounting', 'design', 'legal',
+  ],
+};
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^$()|[\]\\]/g, '\\$&');
+}
+
+function factHasScopeForm(fact: string, form: string): boolean {
+  const parts = form.replace(/_/g, ' ').trim().split(/\s+/).filter(Boolean).map(escapeRegExp);
+  if (!parts.length) return false;
+  const rx = new RegExp('(?<![\\p{L}\\p{N}_-])' + parts.join('[\\s_-]+') + '(?![\\p{L}\\p{N}_-])', 'iu');
+  return rx.test(fact);
+}
+
+function unslottedMatchesScope(fact: string, base: string, scope: string): boolean {
+  if (scope) {
+    if (factHasScopeForm(fact, scope)) return true;
+    for (const [alias, canon] of Object.entries(SLOT_SCOPE_ALIASES)) {
+      if (canon === scope && factHasScopeForm(fact, alias)) return true;
+    }
+    return false;
+  }
+  const subfunctions = KNOWN_SCOPED_SUBFUNCTIONS[base];
+  if (!subfunctions) return true;
+  return !subfunctions.some(fn => factHasScopeForm(fact, fn));
+}
+
+function restatesStintValue(fact: string, stint: readonly SlotRow[]): boolean {
+  for (const row of stint) {
+    const val = row.value?.trim();
+    if (!val) continue;
+    const words = val.split(/\s+/).filter(Boolean).map(escapeRegExp);
+    if (!words.length) continue;
+    const rx = new RegExp('(?<![\\p{L}\\p{N}_-])' + words.join('[\\s_-]+') + '(?![\\p{L}\\p{N}_-])', 'giu');
+    let m: RegExpExecArray | null;
+    while ((m = rx.exec(fact)) !== null) {
+      const prefix = fact.slice(Math.max(0, m.index - 40), m.index);
+      if (!DEPARTURE_BEFORE_VALUE_RE.test(prefix)) return true;
+    }
+  }
+  return false;
+}
+
+function unslottedTransitionMatchesSlot(u: UnslottedTransitionRow, stint: readonly SlotRow[]): boolean {
+  if (u.attributed_to === 'assistant') return false;
+  if (u.kind != null && u.kind !== 'fact' && u.kind !== 'event') return false;
+  if (!u.fact || SPECULATIVE_OR_NEGATED_TRANSITION_RE.test(u.fact)) return false;
+  const dim = stint[0]!.dimension;
+  const base = slotBaseDimension(dim);
+  const cue = UNSLOTTED_TRANSITION_CUES[base];
+  if (!cue || !cue.test(u.fact)) return false;
+  if (SCOPED_SLOT_BASES.has(base)) {
+    const colon = dim.indexOf(':');
+    const scope = colon >= 0 ? dim.slice(colon + 1) : '';
+    if (!unslottedMatchesScope(u.fact, base, scope)) return false;
+  }
+  if (restatesStintValue(u.fact, stint)) return false;
+  return true;
 }
 
 /**
  * Derived ends by fact id. Rows of one (source, entity, dimension) are walked in valid_from order; consecutive rows of
  * one value are one stint (a restatement continues it). A stint ends where the next distinct value starts when that
  * value's first row is on a page one of the stint's rows came from, or its fact matches CHANGE_CUE, and only when it
- * starts later than the stint. A row with no event date (#10288) has no place in the walk and is skipped. Callers pass
- * only rows the reader may see.
+ * starts later than the stint. When `unslottedTransitions` are provided (active, readable, unslotted conversation facts
+ * on the same entity), an earlier non-assistant, non-speculative transition that unambiguously updates the same
+ * dimension (and scope, without restating the stint's value) also closes the stint so an older slotted value never
+ * spans across an unslotted update. A row with no event date (#10288) has no place in the walk and is skipped. Callers
+ * pass only rows the reader may see.
  */
-export function deriveSlotEnds(rows: readonly SlotRow[]): Map<number, Date> {
+export function deriveSlotEnds(
+  rows: readonly SlotRow[],
+  unslottedTransitions?: readonly UnslottedTransitionRow[],
+): Map<number, Date> {
   const ends = new Map<number, Date>();
   const groups = new Map<string, SlotRow[]>();
   for (const r of rows) {
@@ -195,7 +315,21 @@ export function deriveSlotEnds(rows: readonly SlotRow[]): Map<number, Date> {
     if (group) group.push(r);
     else groups.set(key, [r]);
   }
-  const time = (r: SlotRow) => new Date(r.valid_from!).getTime();
+  const time = (r: { valid_from: Date | string | null }) => new Date(r.valid_from!).getTime();
+  const unslottedByEntity = new Map<string, UnslottedTransitionRow[]>();
+  if (unslottedTransitions?.length) {
+    for (const u of unslottedTransitions) {
+      if (u.valid_from == null || u.attributed_to === 'assistant') continue;
+      if (u.kind != null && u.kind !== 'fact' && u.kind !== 'event') continue;
+      const eKey = [u.source_id, u.entity_slug].join('\u0000');
+      const list = unslottedByEntity.get(eKey);
+      if (list) list.push(u);
+      else unslottedByEntity.set(eKey, [u]);
+    }
+    for (const list of unslottedByEntity.values()) {
+      list.sort((a, b) => time(a) - time(b) || Number(a.id) - Number(b.id));
+    }
+  }
   for (const group of groups.values()) {
     group.sort((a, b) => time(a) - time(b) || a.value_hash.localeCompare(b.value_hash) || Number(a.id) - Number(b.id));
     const stints: SlotRow[][] = [];
@@ -204,13 +338,37 @@ export function deriveSlotEnds(rows: readonly SlotRow[]): Map<number, Date> {
       if (last && last[0]!.value_hash === r.value_hash) last.push(r);
       else stints.push([r]);
     }
-    for (let i = 0; i + 1 < stints.length; i++) {
+    const entityKey = [group[0]!.source_id, group[0]!.entity_slug].join('\u0000');
+    const entityUnslotted = unslottedByEntity.get(entityKey);
+    for (let i = 0; i < stints.length; i++) {
       const stint = stints[i]!;
-      const next = stints[i + 1]![0]!;
-      if (time(next) <= time(stint[0]!)) continue;
-      const samePage = next.source_markdown_slug != null && stint.some(r => r.source_markdown_slug === next.source_markdown_slug);
-      if (!samePage && !CHANGE_CUE.test(next.fact)) continue;
-      for (const r of stint) ends.set(Number(r.id), new Date(next.valid_from!));
+      const stintStart = time(stint[0]!);
+      let endTime: Date | null = null;
+      if (i + 1 < stints.length) {
+        const next = stints[i + 1]![0]!;
+        const assistantClosingNonAssistant = next.attributed_to === 'assistant' && stint.some(r => r.attributed_to !== 'assistant');
+        if (!assistantClosingNonAssistant && time(next) > stintStart) {
+          const samePage = next.source_markdown_slug != null && stint.some(r => r.source_markdown_slug === next.source_markdown_slug);
+          if (samePage || CHANGE_CUE.test(next.fact)) {
+            endTime = new Date(next.valid_from!);
+          }
+        }
+      }
+      if (entityUnslotted?.length) {
+        const endMs = endTime?.getTime() ?? Number.POSITIVE_INFINITY;
+        for (const u of entityUnslotted) {
+          const uMs = time(u);
+          if (uMs <= stintStart) continue;
+          if (uMs >= endMs) break;
+          if (unslottedTransitionMatchesSlot(u, stint)) {
+            endTime = new Date(u.valid_from!);
+            break;
+          }
+        }
+      }
+      if (endTime) {
+        for (const r of stint) ends.set(Number(r.id), endTime);
+      }
     }
   }
   return ends;
