@@ -21,6 +21,8 @@
 //!   #10225), in id order.
 //! - `readFactWrittenDates`: memory_recall's date column, the UTC day (`YYYY-MM-DD`) each named fact is valid from.
 //! - `readOwnMemberFactIds`: memory_recall's `own_page` flag, the named facts that sit on the caller's own member page.
+//!
+//! `listEntityDatedFacts` (the dated-fact history read of one entity) is in `entity_dated.rs`.
 
 use super::embedding::{cosine_distance, parse_vector, to_halfvec};
 use super::forget::fact_number;
@@ -180,7 +182,7 @@ fn has_call_off_cue(text: &str) -> bool {
 }
 
 /// A pool row as `FACT_POOL_COLUMNS` selects it, without the `similarity` column.
-fn plain_row(row: &FactRecord) -> Value {
+pub(super) fn plain_row(row: &FactRecord) -> Value {
     let mut value = pool_row(row, Value::Null);
     if let Value::Object(map) = &mut value {
         map.remove("similarity");
