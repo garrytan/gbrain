@@ -156,6 +156,59 @@ describe('nightly-watch incidents', () => {
     expect(fresh.plan.labels).toEqual(['nightly-red']);
   });
 
+  test('the engine pre-gate incident is keyed on the failure signature: the known Rust refusal keeps one standing known-red issue, any other failure opens a new one', async () => {
+    const JOB = 'Engine pre-gate (PGLite, Postgres, Rust)';
+    const RUST = 'Rust: import refused on master (engine_capability_missing persistence_journal) — expected until the Rust engine parts land. Rust engine: FAIL. the brain did not work';
+    const ADDON = 'The Rust addon is missing (bun run rust:build failed or did not run), so the Rust engine was not checked.';
+    const pregateRun = (...messages: string[]) => ({
+      run: { ...load<RunInfo>('run-heavy.json'), name: 'Engine pre-gate nightly', path: '.github/workflows/engine-pregate-nightly.yml' },
+      jobs: { total_count: 1, jobs: [{ id: 1, name: JOB, conclusion: 'failure', steps: [{ number: 20, name: 'Fail when the Rust addon is missing or the Rust engine was not checked', conclusion: 'failure' }] }] },
+      annotations: { 1: messages.map(message => ({ annotation_level: 'failure', message })) },
+    });
+    const posted = (calls: Call[]) => calls.filter(c => c.method === 'POST' && c.path === 'repos/{repo}/issues').map(c => c.body!.title);
+    const patched = (calls: Call[], n: number) => calls.filter(c => c.method === 'PATCH' && c.path === `repos/{repo}/issues/${n}`).map(c => c.body!);
+
+    // The known refusal opens the standing known-red issue.
+    const first = fakeClient(pregateRun(RUST));
+    const known = await watchRun({ client: first.client, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: false });
+    expect(known.assessment.state).toBe('known-red');
+    expect(posted(first.calls)).toEqual(['Nightly known-red: Engine pre-gate nightly']);
+    const standing: Issue = { ...issueWith('open', known.plan.record!, ['nightly-red', 'known-red']), number: 41, title: 'Nightly known-red: Engine pre-gate nightly' };
+
+    // The same refusal the next night updates it quietly.
+    const again = fakeClient({ ...pregateRun(RUST), issues: [standing] });
+    await watchRun({ client: again.client, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: false });
+    expect(posted(again.calls)).toEqual([]);
+    expect(again.calls.some(c => c.path.endsWith('/comments'))).toBe(false);
+
+    // An addon build break is a different signature: a NEW incident, and the standing issue is not touched.
+    const broke = fakeClient({ ...pregateRun(ADDON), issues: [standing] });
+    const fresh = await watchRun({ client: broke.client, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: false });
+    expect(fresh.assessment.state).toBe('red');
+    expect(posted(broke.calls)).toEqual(['Nightly red: Engine pre-gate nightly']);
+    expect(patched(broke.calls, 41)).toEqual([]);
+
+    // Another error beside the known one is also a new failure, not the known gap.
+    const both = fakeClient({ ...pregateRun(RUST, 'report.json was not written'), issues: [standing] });
+    expect((await watchRun({ client: both.client, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: false })).assessment.state).toBe('red');
+    expect(posted(both.calls)).toEqual(['Nightly red: Engine pre-gate nightly']);
+
+    // Once only the known refusal remains, the red incident closes and the standing issue carries on.
+    const redIssue: Issue = { ...issueWith('open', fresh.plan.record!), number: 42, title: 'Nightly red: Engine pre-gate nightly' };
+    const fixed = fakeClient({ ...pregateRun(RUST), issues: [redIssue, standing] });
+    const back = await watchRun({ client: fixed.client, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: false });
+    expect(back.plan.issue).toBe(41);
+    expect(patched(fixed.calls, 42)).toContainEqual({ state: 'closed' });
+    expect(posted(fixed.calls)).toEqual([]);
+
+    // A standing known-red issue opened under the old shared title is found and moved to its own title.
+    const legacy: Issue = { ...standing, title: 'Nightly red: Engine pre-gate nightly' };
+    const moved = fakeClient({ ...pregateRun(RUST), issues: [legacy] });
+    await watchRun({ client: moved.client, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: false });
+    expect(posted(moved.calls)).toEqual([]);
+    expect(patched(moved.calls, 41)[0]!.title).toBe('Nightly known-red: Engine pre-gate nightly');
+  });
+
   test('a passed review-by date asks for a fix once, then stays quiet', async () => {
     const watchdog = '[scale] FAIL phase watchdog: vectors ran 676 s';
     const late = '2026-11-01';

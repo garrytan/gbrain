@@ -61,6 +61,9 @@
  *     each stay under the per-call limit can not use up the step; a question counts as scored only with a scored arm,
  *     so a Rust run with no usable score fails retrieval.
  *     Regression: a cut-short sample stored as the full baseline, a run with no report, or a false green Rust check.
+ * 20. Protects: Rust retrieval passes only with no error, no degraded arm and every arm scored on every question; the
+ *     embedding proxy caches nothing from a response that is not exactly one finite vector of the expected width per
+ *     input. Regression: one keyword score hides a broken vector path, or a malformed response poisons later nights.
  * Existing coverage: none; the script is new and runs only in the nightly workflow. No production seam is added.
  */
 import { describe, expect, test } from 'bun:test';
@@ -70,6 +73,7 @@ import { join } from 'node:path';
 import { ADMIN_DDL_TIMEOUT, ADMIN_DDL_TIMEOUT_MS, STORE_CLOSE_FAILED, withStore, adminDdl, ollamaModelDigest, snapshotBrain, type Brain } from '../../scripts/engine-pregate.ts';
 import { LME_BUDGET_MS, RUN_BUDGET_MS, RUST_IMPORT_GAP, lmeBudgetMs, withWorkDir } from '../../scripts/engine-pregate.ts';
 import { CALL_TIMEOUT_MS, RUN_DEADLINE_MS, baselineCandidates, callBudgetMs, lmeIncomplete, scoredCount } from '../../scripts/engine-pregate.ts';
+import { allArmsCount, embedResponseProblem } from '../../scripts/engine-pregate.ts';
 import { PAGE_NAMES, PAID_ENV, PROXY_IDLE_S, armOutcome, armScored, baselineFor, baselineMismatch, cleanup, databaseUrlFor, engineSettings, localEndpoint, pageName, runQuestions, sessionPages, classifyCases, lmeComplete, compareToBaseline, endpointLabel, nextBaseline, settlesWithin, workParent, startEmbedProxy, type BaselineFile, type EmbedCacheLike } from '../../scripts/engine-pregate.ts';
 import { CLI_TIMEOUT, checkEngines, meanMetrics, renderMarkdown, rustInitPlan, rustInitProblem, rustStatus, spawnBounded, stopOnTimeout, type EngineReport } from '../../scripts/engine-pregate.ts';
 import { CONFORMANCE_CASES } from '../../src/core/verbs/conformance-fixtures.ts';
@@ -109,7 +113,51 @@ describe('classifyCases', () => {
   });
 });
 
+const wholeLme = () => {
+  const m = { p_at_5: 0.2, r_at_5: 1, mrr: 1, ndcg_at_5: 1 };
+  const arms = { keyword: m, vector: m, hybrid: m };
+  return { questions: 2, scored: 2, answered: 2, scoreable: 2, all_arms: 2, errors: 0, degraded: {}, arms, ms: 1, vs_baseline: compareToBaseline(arms, undefined) };
+};
+
 describe('startEmbedProxy', () => {
+  test('caches nothing from a malformed upstream response: each index once, at the expected width, finite numbers', async () => {
+    let reply: unknown = null;
+    const upstream = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch() { return Response.json(reply); } });
+    const store = new Map<string, number[]>();
+    const cache: EmbedCacheLike = { get: t => store.get(t) ?? null, put: (t, v) => { store.set(t, v); }, stats: { hits: 0, misses: 0, inserts: 0 } };
+    const proxy = startEmbedProxy(`http://127.0.0.1:${upstream.port}/v1`, cache, undefined, undefined, 3);
+    try {
+      const post = () => fetch(`${proxy.url}/embeddings`, { method: 'POST', body: JSON.stringify({ model: 'm', input: ['a', 'b'] }) });
+      const bad: Array<[unknown, string]> = [
+        [{ data: [{ index: 0, embedding: [1, 2, 3] }, { index: 0, embedding: [4, 5, 6] }] }, 'index 0 appears twice'],
+        [{ data: [{ index: 0, embedding: [1, 2, 3] }] }, '1 vectors for 2 inputs'],
+        [{ data: [{ index: 0, embedding: [1, 2, 3] }, { index: 2, embedding: [4, 5, 6] }] }, 'index 2 is not an input position'],
+        [{ data: [{ index: 0, embedding: [1, 2, 3] }, { index: 1, embedding: [4, 5] }] }, 'index 1 has width 2, not 3'],
+        [{ data: [{ index: 0, embedding: [1, 2, 3] }, { index: 1, embedding: [4, null, 6] }] }, 'not a finite number'],
+        [{ data: [{ index: 1, embedding: [1, 2, 3] }, { index: 0, embedding: [1, 2, 3, 4] }] }, 'index 0 has width 4, not 3'],
+        [{ nothing: true }, 'no data array'],
+      ];
+      for (const [r, why] of bad) {
+        reply = r;
+        const res = await post();
+        expect(res.status).toBe(502);
+        expect(await res.text()).toContain(why);
+        expect(store.size).toBe(0);
+      }
+      // Out of order but whole: each vector goes to its own input.
+      reply = { data: [{ index: 1, embedding: [4, 5, 6] }, { index: 0, embedding: [1, 2, 3] }] };
+      expect((await post()).status).toBe(200);
+      expect(store.get('a')).toEqual([1, 2, 3]);
+      expect(store.get('b')).toEqual([4, 5, 6]);
+    } finally {
+      proxy.stop();
+      upstream.stop(true);
+    }
+    // Without an expected width, every vector in a response must still share one width.
+    expect(embedResponseProblem({ data: [{ index: 0, embedding: [1] }, { index: 1, embedding: [1, 2] }] }, 2)).toBe('index 1 has width 2, not 1');
+    expect(embedResponseProblem({ data: [{ index: 0, embedding: [Infinity] }] }, 1)).toContain('not a finite number');
+  });
+
   test('answers cached texts locally and sends only misses upstream', async () => {
     const sent: string[][] = [];
     const upstream = Bun.serve({
@@ -739,7 +787,7 @@ describe('the Rust arm', () => {
 
   test('passes only when it ran, its init passed and the brain worked; anything else is a visible FAIL', () => {
     const ok = { status: 'pass' as const, detail: '' };
-    const lme = { questions: 2, scored: 2, answered: 2, errors: 0, degraded: {}, arms: { keyword: { p_at_5: 0.2, r_at_5: 1, mrr: 1, ndcg_at_5: 1 } }, ms: 1, vs_baseline: compareToBaseline({ keyword: { p_at_5: 0.2, r_at_5: 1, mrr: 1, ndcg_at_5: 1 } }, undefined) };
+    const lme = wholeLme();
     const base: EngineReport = { engine: 'rust', ran: true, init_path: 'p', init: ok, ms: 1, import_smoke: { import: ok, get: ok, search: ok, list: ok, pages_listed: 20, ms: 1 }, lme };
     expect(rustStatus([base]).status).toBe('pass');
     expect(rustStatus([]).status).toBe('not_requested');
@@ -753,7 +801,7 @@ describe('the Rust arm', () => {
   test('a config-only init is not a working brain: a store that never opens or a retrieval that never ran fails', () => {
     const ok = { status: 'pass' as const, detail: '' };
     const refused = { status: 'refuse' as const, detail: 'rust_engine_addon_mismatch: load_failed' };
-    const lme = { questions: 2, scored: 2, answered: 2, errors: 0, degraded: {}, arms: { keyword: { p_at_5: 0.2, r_at_5: 1, mrr: 1, ndcg_at_5: 1 } }, ms: 1, vs_baseline: compareToBaseline({ keyword: { p_at_5: 0.2, r_at_5: 1, mrr: 1, ndcg_at_5: 1 } }, undefined) };
+    const lme = wholeLme();
     const base: EngineReport = { engine: 'rust', ran: true, init_path: 'p', init: ok, ms: 1, import_smoke: { import: ok, get: ok, search: ok, list: ok, pages_listed: 20, ms: 1 }, lme };
     expect(rustStatus([{ ...base, import_smoke: undefined }])).toEqual({ status: 'fail', detail: 'the import smoke did not run' });
     expect(rustStatus([{ ...base, import_smoke: { import: refused, get: refused, search: refused, list: refused, pages_listed: null, ms: 1 } }]).detail)
@@ -779,14 +827,32 @@ describe('the Rust arm', () => {
     // A report that claims scored questions but has no arm mean is still a FAIL: never a false green.
     const ok = { status: 'pass' as const, detail: '' };
     const base: EngineReport = { engine: 'rust', ran: true, init_path: 'p', init: ok, ms: 1, import_smoke: { import: ok, get: ok, search: ok, list: ok, pages_listed: 20, ms: 1 },
-      lme: { questions: 2, scored: 2, answered: 2, errors: 0, degraded: { hybrid: 2, vector: 2 }, arms: {}, ms: 1, vs_baseline: {} } };
+      lme: { questions: 2, scored: 2, answered: 2, scoreable: 2, all_arms: 0, errors: 0, degraded: { hybrid: 2, vector: 2 }, arms: {}, ms: 1, vs_baseline: {} } };
     expect(rustStatus([base])).toEqual({ status: 'fail', detail: 'LongMemEval retrieval gave no usable score: every search arm was degraded or unscored' });
+  });
+
+  test('Rust retrieval passes only with no error, no degraded arm and every arm scored on every question', () => {
+    const ok = { status: 'pass' as const, detail: '' };
+    const base: EngineReport = { engine: 'rust', ran: true, init_path: 'p', init: ok, ms: 1, import_smoke: { import: ok, get: ok, search: ok, list: ok, pages_listed: 20, ms: 1 }, lme: wholeLme() };
+    expect(rustStatus([base])).toEqual({ status: 'pass', detail: 'init, import, get and retrieval passed (p); 2 question(s) scored' });
+    const m = { p_at_5: 0.2, r_at_5: 1, mrr: 1, ndcg_at_5: 1 };
+    // One question scored on keyword only, the other errored, vector and hybrid degraded: this passed before.
+    const broken = { ...wholeLme(), scored: 1, errors: 1, first_error: 'x', degraded: { vector: 1, hybrid: 1 }, all_arms: 0, arms: { keyword: m } };
+    expect(rustStatus([{ ...base, lme: broken }]).status).toBe('fail');
+    expect(rustStatus([{ ...base, lme: { ...wholeLme(), errors: 1 } }]).detail).toBe('LongMemEval retrieval was not whole: this run has an errored question');
+    expect(rustStatus([{ ...base, lme: { ...wholeLme(), degraded: { vector: 1 } } }]).detail).toBe('LongMemEval retrieval was not whole: this run has a degraded question');
+    // A missing arm (no row for it at all) is not counted as degraded, so the every-arm count catches it.
+    expect(rustStatus([{ ...base, lme: { ...wholeLme(), all_arms: 1 } }]).detail).toBe('LongMemEval retrieval scored every arm on 1 of 2 questions');
+    expect(rustStatus([{ ...base, lme: { ...wholeLme(), arms: { keyword: m, hybrid: m } } }]).detail).toBe('LongMemEval retrieval scored every arm on 2 of 2 questions (no vector score)');
+    const row = (id: string, arms: string[]) => ({ question_id: id, question_type: 't', ms: { restore: 0, import: 0, embed: 0, search: 0 },
+      arms: Object.fromEntries(arms.map(a => [a, { retrieved: [], mode_ran: a, degraded: [], ...m }])) }) as any;
+    expect(allArmsCount([row('q1', ['keyword', 'vector', 'hybrid']), row('q2', ['keyword']), row('q3_abs', ['keyword', 'vector', 'hybrid'])])).toBe(1);
   });
 
   test('the known import gap on master stays a FAIL and says plainly that it is expected', () => {
     const ok = { status: 'pass' as const, detail: '' };
     const gap = { status: 'refuse' as const, detail: 'engine_capability_missing: readLedgerSource needs the persistence_journal capability' };
-    const lme = { questions: 2, scored: 0, answered: 2, errors: 2, degraded: {}, arms: {}, ms: 1, vs_baseline: {} };
+    const lme = { questions: 2, scored: 0, answered: 2, scoreable: 2, all_arms: 0, errors: 2, degraded: {}, arms: {}, ms: 1, vs_baseline: {} };
     const base: EngineReport = { engine: 'rust', ran: true, init_path: 'p', init: ok, ms: 1, import_smoke: { import: gap, get: gap, search: gap, list: gap, pages_listed: null, ms: 1 }, lme };
     const s = rustStatus([base]);
     expect(s.status).toBe('fail');

@@ -653,7 +653,7 @@ export async function snapshotBrain(b: Brain, admin: Pick<SQL, 'unsafe'> | null)
 /** One arm's result for one question. `mode_ran` is the search that actually ran; `degraded` lists what fell back. */
 export type ArmRow = { retrieved: string[]; mode_ran: Arm | 'unknown'; degraded: string[] } & Metrics;
 export interface QuestionRow { question_id: string; question_type: string; arms: Partial<Record<Arm, ArmRow>>; error?: string; ms: { restore: number; import: number; embed: number; search: number } }
-export interface LmeResult { questions: number; scored: number; answered: number; errors: number; first_error?: string; stopped_early?: string; cleanup_errors?: string[]; degraded: Partial<Record<Arm, number>>; arms: Partial<Record<Arm, Metrics>>; rows: QuestionRow[]; ms: number }
+export interface LmeResult { questions: number; scored: number; answered: number; scoreable: number; all_arms: number; errors: number; first_error?: string; stopped_early?: string; cleanup_errors?: string[]; degraded: Partial<Record<Arm, number>>; arms: Partial<Record<Arm, Metrics>>; rows: QuestionRow[]; ms: number }
 
 /**
  * Which search a keyword or hybrid call actually ran, from hybridSearch's meta. A hybrid call whose vector arm did not
@@ -862,6 +862,11 @@ async function lmeQuestion(b: Brain, snap: Snapshot, q: Question, work: string, 
   return row;
 }
 
+/** Questions scored on every arm: no error, not an abstention, and each arm ran whole and was scored. */
+export function allArmsCount(rows: readonly QuestionRow[]): number {
+  return rows.filter(r => !r.error && !isAbs(r.question_id) && ARMS.every(arm => armScored(arm, r.arms[arm]))).length;
+}
+
 /** Questions that count as scored: no error, not an abstention, and at least one arm that ran whole and was scored. */
 export function scoredCount(rows: readonly QuestionRow[]): number {
   return rows.filter(r => !r.error && !isAbs(r.question_id) && ARMS.some(arm => armScored(arm, r.arms[arm]))).length;
@@ -908,6 +913,8 @@ async function lmeRetrieval(b: Brain, questions: Question[], admin: SQL | null, 
     questions: questions.length,
     scored: scoredCount(rows),
     answered: rows.length,
+    scoreable: questions.filter(q => !isAbs(q.question_id)).length,
+    all_arms: allArmsCount(rows),
     errors: errors.length,
     ...(errors[0] ? { first_error: errors[0].error } : {}),
     ...(stopped ? { stopped_early: stopped } : {}),
@@ -941,13 +948,38 @@ export async function ollamaModelDigest(ollamaUrl: string, model: string): Promi
 }
 
 /**
+ * Why an upstream embedding response cannot be cached, or null when it can: it must hold exactly one vector for each
+ * of the `count` inputs (each index once), every vector the same width (`width` when given), all finite numbers.
+ */
+export function embedResponseProblem(got: unknown, count: number, width?: number): string | null {
+  const data = (got as { data?: unknown } | null)?.data;
+  if (!Array.isArray(data)) return 'no data array';
+  if (data.length !== count) return `${data.length} vectors for ${count} inputs`;
+  const seen = new Set<number>();
+  let want = width;
+  for (const d of data as Array<{ index?: unknown; embedding?: unknown }>) {
+    const i = d?.index;
+    if (typeof i !== 'number' || !Number.isInteger(i) || i < 0 || i >= count) return `index ${String(i)} is not an input position`;
+    if (seen.has(i)) return `index ${i} appears twice`;
+    seen.add(i);
+    const v = d.embedding;
+    if (!Array.isArray(v) || v.length === 0) return `index ${i} has no vector`;
+    want ??= v.length;
+    if (v.length !== want) return `index ${i} has width ${v.length}, not ${want}`;
+    if (!v.every(x => typeof x === 'number' && Number.isFinite(x))) return `index ${i} has a value that is not a finite number`;
+  }
+  return null;
+}
+
+/**
  * An OpenAI-compatible /v1/embeddings endpoint on loopback that answers from the shared embedding cache and sends
  * only misses to the local Ollama. Every gbrain child (init's embedding check, import, serve) and the in-process
  * query embedding go through it as OLLAMA_BASE_URL, so a text is embedded once across engines and nights.
  * Given the model's digest, it checks that digest before and after each miss batch and refuses the batch, caching
- * nothing, when the local model changed during the run: the cache namespace names that digest.
+ * nothing, when the local model changed during the run: the cache namespace names that digest. It checks the whole
+ * upstream response before it caches any vector (embedResponseProblem); a malformed response caches nothing.
  */
-export function startEmbedProxy(ollamaUrl: string, cache: EmbedCacheLike, model?: string, digest?: string): { url: string; stop(): void; misses(): number; dims(): number[] } {
+export function startEmbedProxy(ollamaUrl: string, cache: EmbedCacheLike, model?: string, digest?: string, width?: number): { url: string; stop(): void; misses(): number; dims(): number[] } {
   const upstream = ollamaUrl.replace(/\/+$/, '');
   const modelMoved = async (): Promise<string | null> => {
     if (!digest || !model) return null;
@@ -987,6 +1019,8 @@ export function startEmbedProxy(ollamaUrl: string, cache: EmbedCacheLike, model?
         if (isRedirect(res)) return redirectRefused(res);
         if (!res.ok) return new Response(await res.text(), { status: res.status, headers: { 'content-type': 'application/json' } });
         const got = (await res.json()) as { data: Array<{ embedding: number[]; index: number }> };
+        const malformed = embedResponseProblem(got, missing.length, width);
+        if (malformed) return Response.json({ error: { message: `the local Ollama sent a malformed embedding response (${malformed}); the embedding proxy caches nothing from it` } }, { status: 502 });
         const movedAfter = await modelMoved();
         if (movedAfter) return Response.json({ error: { message: movedAfter } }, { status: 502 });
         for (const d of got.data) {
@@ -1165,6 +1199,13 @@ export function rustStatus(engines: readonly EngineReport[]): RustStatus {
   if (e.lme.stopped_early) return { status: 'fail', detail: `LongMemEval retrieval stopped early: ${e.lme.stopped_early}` };
   // A question counts as scored only with a scored arm; an engine with no arm mean has no usable score, so it fails.
   if (Object.keys(e.lme.arms).length === 0) return { status: 'fail', detail: 'LongMemEval retrieval gave no usable score: every search arm was degraded or unscored' };
+  // A pass needs the whole sample: no error, no degraded arm, and every arm scored on every question.
+  const gap = lmeIncomplete(e.lme);
+  if (gap) return { status: 'fail', detail: `LongMemEval retrieval was not whole: ${gap}` };
+  const missingArms = ARMS.filter(arm => !e.lme!.arms[arm]);
+  if (missingArms.length || e.lme.all_arms !== e.lme.scoreable) {
+    return { status: 'fail', detail: `LongMemEval retrieval scored every arm on ${e.lme.all_arms} of ${e.lme.scoreable} questions${missingArms.length ? ` (no ${missingArms.join(', ')} score)` : ''}` };
+  }
   return { status: 'pass', detail: `init, import, get and retrieval passed (${e.init_path}); ${e.lme.scored} question(s) scored` };
 }
 
@@ -1282,7 +1323,7 @@ async function runInWork(o: Options, work: string, started: Date, t0: number, lo
   const embedDigest = await ollamaModelDigest(ollamaUpstream, modelName);
   log(`${modelName} digest ${embedDigest}`);
   const cache = new mods.cache.EmbeddingCache(o.cache, `${EMBED_MODEL}@${embedDigest}:${EMBED_DIMS}`);
-  const proxy = startEmbedProxy(ollamaUpstream, cache, modelName, embedDigest);
+  const proxy = startEmbedProxy(ollamaUpstream, cache, modelName, embedDigest, EMBED_DIMS);
   o.ollamaUrl = proxy.url;
 
   const bytes = readFileSync(o.dataset);
@@ -1320,7 +1361,7 @@ async function runInWork(o: Options, work: string, started: Date, t0: number, lo
           // A second fresh init for retrieval, so the smoke and verb writes never reach the LongMemEval stores.
           const lmeBrain = await initBrain(kind, o, join(work, 'lme'), admin, `${tag}_lme`, deadline);
           if (lmeBrain.init.status !== 'pass') {
-            rep.lme = { questions: questions.length, scored: 0, answered: 0, errors: questions.length, first_error: `init: ${lmeBrain.init.detail}`, degraded: {}, arms: {}, ms: 0, vs_baseline: {} };
+            rep.lme = { questions: questions.length, scored: 0, answered: 0, scoreable: questions.filter(q => !isAbs(q.question_id)).length, all_arms: 0, errors: questions.length, first_error: `init: ${lmeBrain.init.detail}`, degraded: {}, arms: {}, ms: 0, vs_baseline: {} };
           } else {
             const lme = await lmeRetrieval(lmeBrain, questions, admin, o, work, mods, log, lmeBudgetMs(performance.now() - t0));
             const { rows, ...rest } = lme;

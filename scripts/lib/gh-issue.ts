@@ -202,7 +202,7 @@ export async function createIssue(client: GitHubClient, title: string, body: str
   return client.request<Issue>('POST', 'repos/{repo}/issues', { title, body, labels: [...new Set([...labels, AGENT_FILED_LABEL])] });
 }
 
-export async function updateIssue(client: GitHubClient, number: number, patch: { body?: string; state?: 'open' | 'closed'; labels?: string[] }): Promise<Issue> {
+export async function updateIssue(client: GitHubClient, number: number, patch: { title?: string; body?: string; state?: 'open' | 'closed'; labels?: string[] }): Promise<Issue> {
   return client.request<Issue>('PATCH', `repos/{repo}/issues/${number}`, patch);
 }
 

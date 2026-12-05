@@ -7,9 +7,10 @@ name: Nightly watch
 # - Scheduled runs of every watched workflow keep one `nightly-red` issue per
 #   workflow: open on red, update while red, reopen on a flap, close only when
 #   a later scheduled run is green with complete evidence and every
-#   previously failing job executed. Cells listed in
-#   .github/nightly-known-red.tsv keep the issue open with the `known-red`
-#   label instead of counting as green.
+#   previously failing job executed. Failures matching cells listed in
+#   .github/nightly-known-red.tsv go to a separate standing
+#   `Nightly known-red: <workflow>` issue (label `known-red`) instead of
+#   counting as green; any other failure is its own `Nightly red` incident.
 # - Push-to-master runs of Test and E2E Tests (the allowlist below and in
 #   scripts/lib/master-red.ts) keep one `master-red` issue per workflow with
 #   the suspect range (last green push SHA -> first red SHA + merged PRs).

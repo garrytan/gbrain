@@ -76,7 +76,8 @@ that need Postgres are named in its output with their own command.
 
 `.github/workflows/nightly-watch.yml` runs `scripts/nightly-issue.ts` after every
 scheduled workflow and keeps one issue per workflow titled `Nightly red: <workflow>`
-(label `nightly-red`). The issue body lists the failing job and step pairs, the
+(label `nightly-red`), plus one standing `Nightly known-red: <workflow>` issue for
+failures that match `.github/nightly-known-red.tsv` rows. The issue body lists the failing job and step pairs, the
 first red run and the commits since the last green one, the `gh workflow run`
 re-check, and a "Next step for the agent" block plus a JSON block.
 
@@ -85,8 +86,9 @@ re-check, and a "Next step for the agent" block plus a JSON block.
 - **Response within 24 hours:** a repair PR, or a row in
   `.github/nightly-known-red.tsv` (job, failure signature, the owning TODOS.md entry,
   a review-by date). The file holds at most 3 rows; fix one before adding another.
-  A matching cell keeps the issue open with the `known-red` label; a new failure in
-  the same job opens a new incident; a passed review-by date asks for a fix again.
+  A matching cell keeps the standing known-red issue open with the `known-red` label;
+  any failure that matches no row, even in the same job, opens its own `Nightly red`
+  incident and leaves the standing issue alone; a passed review-by date asks for a fix again.
 - **Closing:** nightly-watch closes the issue only when a later scheduled run is
   green with complete evidence and every previously failing job executed. A
   skipped job never closes it.
