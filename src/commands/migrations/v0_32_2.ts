@@ -51,6 +51,7 @@ import { isWriteThroughDisabled, resolvePageWriteTarget } from '../../core/write
 import { serializePageToMarkdown } from '../../core/markdown.ts';
 import { managedPersistenceEnabled } from '../../core/persistence/ownership.ts';
 import { isSourceDbOnlySlug } from '../../core/persistence/source-storage.ts';
+import { openSegmentedBody, readBodyRange } from '../../core/page-body/read-range.ts';
 import { OperationError } from '../../core/ops/contract.ts';
 import { fenceableRowCount, fenceUnfencedFacts, planUnfencedFacts, type UnfencedFactsOutcome } from '../../core/facts/unfenced-facts.ts';
 
@@ -223,6 +224,28 @@ function listDriftRows(rows: number[]): string {
   return rows.length > DRIFT_ROWS_SHOWN ? `${shown}, +${rows.length - DRIFT_ROWS_SHOWN} more` : shown;
 }
 
+/**
+ * A segmented page's whole canonical body (truth, then timeline) through the bounded ranged reader, pinned to the
+ * generation it opened. A generation retired mid-read, or an incomplete read, throws, so the
+ * phase fails rather than comparing a partial body.
+ */
+async function readSegmentedBodyText(engine: BrainEngine, page: { id: number }): Promise<string> {
+  const body = await openSegmentedBody(engine, { pageId: Number(page.id) });
+  const parts: string[] = [];
+  for (const region of ['truth', 'timeline'] as const) {
+    const rows = body.rows.filter(row => row.region === region);
+    if (!rows.length) continue;
+    const start = rows[0]!.byteStart;
+    const end = rows[rows.length - 1]!.byteStart + rows[rows.length - 1]!.byteLen;
+    const chunks: Buffer[] = [];
+    for await (const piece of readBodyRange(engine, { pageId: body.pageId, generation: body.generation, space: 'stored', start, end, audience: 'trusted', region, body })) chunks.push(piece.bytes);
+    const bytes = Buffer.concat(chunks);
+    if (bytes.length !== end - start) throw new Error(`page_body_incomplete: ${body.slug} read ${bytes.length} of ${end - start} bytes`);
+    parts.push(bytes.toString('utf8'));
+  }
+  return parts.join('\n\n');
+}
+
 async function phaseCVerify(
   engine: BrainEngine | null,
   opts: OrchestratorOpts,
@@ -282,11 +305,9 @@ async function phaseCVerify(
           else mismatches.push(`${g.source_markdown_slug} (page missing)`);
           continue;
         }
-        if (snapshot.page.body_storage === 'segmented') {
-          mismatches.push(`${g.source_markdown_slug} (page_body_segmented: verify cannot read its whole body; read it with gbrain get --source ${g.source_id} --body auto -- ${g.source_markdown_slug})`);
-          continue;
-        }
-        body = serializePageToMarkdown(snapshot.page, snapshot.tags);
+        body = snapshot.page.body_storage === 'segmented'
+          ? await readSegmentedBodyText(engine, snapshot.page)
+          : serializePageToMarkdown(snapshot.page, snapshot.tags);
       } else {
         if (!target?.ok || !fileExists) {
           // Skip only an absent file; an unresolvable target is still drift.
