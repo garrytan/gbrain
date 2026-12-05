@@ -782,7 +782,9 @@ export async function unblockSync(engine: BrainEngine, sourceId: string, opts: U
   const passRow = header ? null : await readPassRow(engine, sourceId, source.incarnation);
   const resume = passRow ? passResumeArgs(sourceId, passRow) : managedSyncResumeArgs({ sourceId, processingOptions: header?.processingOptions, syncOptions: header?.syncOptions });
   const context = holds.length ? await resolveManagedSyncContext(engine, { sourceId, noPull: true }).catch(() => null) : null;
-  const settledOrphans = context ? await findSettledOrphanHolds(engine, sourceId, context, holds) : new Set<string>();
+  const settledOrphans = context
+    ? await findSettledOrphanHolds(engine, sourceId, context, holds).catch(() => new Set<string>()) // silent-read-ok: fail closed — orphan screen error keeps holds intact for unblock
+    : new Set<string>();
   const auto = await fenceAutoRepairFor(engine, holds);
   const applied: UnblockOutcome['applied'] = [], refused: UnblockOutcome['refused'] = [];
   const repairs = new Map<RepairKind, GitHoldRecord[]>();

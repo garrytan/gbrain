@@ -527,8 +527,7 @@ export async function prepareGhostPageRetirement(engine: BrainEngine, row: Write
   const skip = await stillApproved(engine, ghost, owner);
   if (skip) throw refuse(skip);
   await authorizeWrite(engine, row.authority, 'delete_page', row.slug);
-  let holdsCleared = 0;
-  const page = await preparePageMutation(engine, { ...row, operation: 'delete_page' }, config, undefined, undefined, { allowMissingFile: true, onHoldsCleared: n => { holdsCleared += n; } });
+  const page = await preparePageMutation(engine, { ...row, operation: 'delete_page' }, config, undefined, undefined, { allowMissingFile: true, skipHoldCleanup: true });
   if (page.target === 'skill_bundle') throw refuse(changed('its canonical file target moved'));
   const binding = await getWorktreeBinding(engine, row.source_id, owner.host_id);
   const checkoutRoot = page.file?.root ?? (binding?.local_path ? join(binding.local_path, binding.relative_path) : null);
@@ -537,15 +536,16 @@ export async function prepareGhostPageRetirement(engine: BrainEngine, row: Write
   // #8920 / #11057: root metafiles (README.md, AGENTS.md, ...) publish delete_page database-only (page.file is undefined,
   // databaseOnlyReason === 'sync_excluded') even though liveFileDrift classified their missing file as a ghost.
   const excludedMetafile = !page.file && page.databaseOnlyReason === 'sync_excluded' && !ghost.path.includes('/') && isSyncMetafile(ghost.path);
-  const assertExcludedMetafileGone = () => {
-    if (!checkoutRoot || !expectedPath || existsSync(expectedPath)) throw refuse(restored(ghost));
+  const assertGhostAbsentFromHead = () => {
+    if (!checkoutRoot || !expectedPath) throw refuse(changed('no_checkout'));
+    if (existsSync(expectedPath)) throw refuse(restored(ghost));
     const deletion = canonicalDeletionState(checkoutRoot, expectedPath);
     if (deletion === 'in_head') throw refuse({ applied: false, outcome: 'refused', reason: 'ghost_worktree_only', detail: { message: ghostKeptDetail('ghost_worktree_only', ghost, checkoutRoot) } });
     if (deletion !== 'gone') throw refuse(changed('deletion_state_unknown'));
   };
   let file: PreparedMutation['file'];
   if (excludedMetafile) {
-    assertExcludedMetafileGone();
+    assertGhostAbsentFromHead();
     file = undefined;
   } else {
     const target = page.file ? relative(page.file.root, page.file.path).split(sep).join('/') : null;
@@ -572,18 +572,18 @@ export async function prepareGhostPageRetirement(engine: BrainEngine, row: Write
   return { ...page, ...(file ? { file } : {}), validate: async tx => {
     await page.validate?.(tx);
     await authorizeWrite(tx, row.authority, 'delete_page', row.slug);
-    if (excludedMetafile) assertExcludedMetafileGone();
-    // A commit since the preparer's move check can show the file moved: the check runs again before the delete is published.
+    if (excludedMetafile) assertGhostAbsentFromHead();
+    // A commit since preparation can restore the file in HEAD (even with working copy absent) or move it.
     if (head !== null && await ghostCheckoutHead(tx, ghost, owner) === head) return;
+    if (!excludedMetafile) assertGhostAbsentFromHead();
     const veto = await ghostMoveVeto(tx, ghost, owner);
     if (veto) throw refuse(veto);
   },
-    // GBRA-133 / #11057: the soft delete is the decision any held deletion or orphaned hold on this path waited for.
+    // GBRA-133 / #11057: run hold cleanup once using the final published target (never a redirected slug-derived target).
     apply: async (tx, preimage) => {
-      holdsCleared = 0;
       const outcome = await page.apply(tx, preimage);
-      const extra = await clearDeletedPageHolds(tx, { sourceId: row.source_id, incarnation: row.source_incarnation, pageId: ghost.page_id, slug: row.slug,
-        paths: [ghost.path], checkoutRoot, gitRoot: localRoot, fileRemoved: !excludedMetafile, removedPath: ghost.path });
-      return (holdsCleared + extra) > 0 ? { ...outcome, hold_cleared: true } : outcome;
+      const cleared = await clearDeletedPageHolds(tx, { sourceId: row.source_id, incarnation: row.source_incarnation, pageId: ghost.page_id, slug: row.slug,
+        paths: [ghost.path], checkoutRoot, gitRoot: localRoot, fileRemoved: !excludedMetafile, removedPath: excludedMetafile ? null : ghost.path });
+      return cleared > 0 ? { ...outcome, hold_cleared: true } : outcome;
     } };
 }

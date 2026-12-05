@@ -796,7 +796,7 @@ async function assertStillSyncExcluded(tx: BrainEngine, row: WriteRequest, exclu
 
 /** The `delete_page` preparation: soft delete, or purge with its journal sweep (#6511) run under the preparation budget. */
 async function prepareDeletePageMutation(engine: BrainEngine, row: WriteRequest, snapshot: PageSnapshot | null,
-  options: { activePack?: ParseOpts['activePack']; clock?: ClaimPhaseClock; allowMissingFile?: boolean; onHoldsCleared?: (count: number) => void }): Promise<PreparedMutation> {
+  options: { activePack?: ParseOpts['activePack']; clock?: ClaimPhaseClock; allowMissingFile?: boolean; skipHoldCleanup?: boolean }): Promise<PreparedMutation> {
   const p = row.intent!, source = { sourceId: row.source_id }, clock = options.clock;
   assertPurgeParams(p, row.authority.remote);
   if (!snapshot) throw pageRefusal('page_not_found', 'Page not found.', row,
@@ -866,11 +866,10 @@ async function prepareDeletePageMutation(engine: BrainEngine, row: WriteRequest,
     ...(relScope && snapshot.page.source_path?.startsWith(relScope) ? [snapshot.page.source_path.slice(relScope.length)] : []),
     ...(holdRoot ? [recordedPathFromFileUri(snapshot.page.source_uri, holdRoot)] : [])].filter((v): v is string => !!v))];
   const clearOrphanedHolds = async (tx: BrainEngine) => {
-    if (shared || committedFile) return;
+    if (options.skipHoldCleanup || shared || committedFile) return;
     if (!fileRemoved && !holdRoot) return;
-    const cleared = await clearDeletedPageHolds(tx, { sourceId: row.source_id, incarnation: row.source_incarnation, pageId: Number(snapshot.page.id),
+    await clearDeletedPageHolds(tx, { sourceId: row.source_id, incarnation: row.source_incarnation, pageId: Number(snapshot.page.id),
       slug: row.slug, paths: holdPaths, checkoutRoot: holdRoot, gitRoot: holdGitRoot, fileRemoved, removedPath });
-    if (cleared) options.onHoldsCleared?.(cleared);
   };
   const prepared: PreparedMutation = { observedRevision, noop, file: committedFile ? undefined : file, ...await pageDatabaseOnlyPublication(engine, row, committedFile ? undefined : file),
     // W1: a purge bumps sources.purge_epoch, so it holds the source row exclusively from the start (retention bumps nothing, #26);
@@ -1071,7 +1070,7 @@ async function segmentedContentHash(engine: BrainEngine, snapshot: PageSnapshot,
  */
 export async function preparePageMutation(unbounded: BrainEngine, row: WriteRequest, _config: GBrainConfig,
   preparedIntent?: { content: string; expectedRevision: string; tags?: string[] }, signal?: AbortSignal,
-  options: { allowMissingFile?: boolean; coordinated?: boolean; clock?: ClaimPhaseClock; boundedChunkWrites?: true; unprojected?: true; onHoldsCleared?: (count: number) => void } = {}): Promise<PreparedMutation> {
+  options: { allowMissingFile?: boolean; coordinated?: boolean; clock?: ClaimPhaseClock; boundedChunkWrites?: true; unprojected?: true; skipHoldCleanup?: boolean } = {}): Promise<PreparedMutation> {
   // Wave B (spec 6.2): a committed upload session prepares the put_page its staged parts hold.
   if (row.operation === 'put_page' && isStagingBodyRef(row.intent?.body_ref)) {
     signal?.throwIfAborted();
@@ -1169,7 +1168,7 @@ async function prepareInlineOrSegmentedMutation(unbounded: BrainEngine, row: Wri
         'Use capture --file PATH --slug SLUG for file input, or pass allow_empty:true with the expected revision to intentionally clear it.');
     }
   }
-  if (row.operation === 'delete_page') return prepareDeletePageMutation(engine, row, snapshot, { activePack, clock, allowMissingFile: options.allowMissingFile, onHoldsCleared: options.onHoldsCleared });
+  if (row.operation === 'delete_page') return prepareDeletePageMutation(engine, row, snapshot, { activePack, clock, allowMissingFile: options.allowMissingFile, skipHoldCleanup: options.skipHoldCleanup });
   // #6188: a trusted local fence repair's receipt (admission refuses it from every other caller) rides the outcome and the file's commit.
   const fenceRepair = row.operation === 'put_page' && !row.authority.remote ? parseFenceRepairReceipt(p.fence_repair) : null;
   const fenceRepairOutcome = fenceRepair ? { fence_repair: fenceRepair } : {};

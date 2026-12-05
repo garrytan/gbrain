@@ -11,8 +11,8 @@ import { hardenedGitSync } from '../hardened-git.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
 import { resolveSlugForPath } from '../sync.ts';
 import { scannerSlugRootMode } from '../write-through.ts';
+import { sourceGitScope } from '../markdown.ts';
 import { absentCanonicalPath, findLiveFileClaimants } from './file-claims.ts';
-import { insideGitCheckout } from './reconcile-state.ts';
 import { readTreeBlobs } from './sync-blobs.ts';
 import { isExistingSyncRoot, syncFilePath, syncGitPath, type SyncDiscovery } from './sync-discovery.ts';
 import { clearGitHold, GIT_HOLD_OP, type GitHoldRecord } from './sync-holds.ts';
@@ -44,22 +44,24 @@ function isAbsentOnDisk(root: string, rel: string): boolean {
  * and checks all disk-absent paths in one chunked `readTreeBlobs` call (never one git process per file).
  */
 export function pathsGoneFromCheckout(context: Pick<SyncDiscovery, 'root' | 'gitRoot'>, paths: readonly string[]): Set<string> {
-  if (!paths.length || !isExistingSyncRoot(context.root)) return new Set();
+  if (!paths.length || !isExistingSyncRoot(context.root) || !context.gitRoot) return new Set();
   const diskAbsent = [...new Set(paths)].filter(path => isAbsentOnDisk(context.root, path));
   if (!diskAbsent.length) return new Set();
-  if (!context.gitRoot) return new Set(diskAbsent);
+  // Fail closed when rev-parse fails: an unmounted volume leaves an empty directory with no .git; sync holds exist only for Git checkouts.
   const top = hardenedGitSync(context.gitRoot, ['rev-parse', '--show-toplevel'], GIT_PROBE_LIMITS);
-  if (!top.ok) return insideGitCheckout(context.gitRoot) ? new Set() : new Set(diskAbsent);
+  if (!top.ok) return new Set();
   const head = hardenedGitSync(context.gitRoot, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'], GIT_PROBE_LIMITS);
   if (!head.ok) return head.reason === 'exit' && head.status === 1 ? new Set(diskAbsent) : new Set();
   const commit = head.stdout.toString('utf8').trim();
   if (!commit) return new Set();
   const gitRoot = (() => { try { return absentCanonicalPath(top.stdout.toString('utf8').trim()); } catch { return context.gitRoot; } })(); // silent-read-ok: fallback to configured gitRoot
-  const byGitPath = diskAbsent.map(path => ({ path, gitPath: syncGitPath({ root: context.root, gitRoot }, path) }));
-  let present: Map<string, unknown>;
-  try { present = readTreeBlobs(gitRoot, commit, [...new Set(byGitPath.map(entry => entry.gitPath))]); }
-  catch { return new Set(); } // silent-read-ok: fail closed — unreadable Git HEAD keeps holds
-  return new Set(byGitPath.filter(entry => !present.has(entry.gitPath)).map(entry => entry.path));
+  try {
+    const byGitPath = diskAbsent.map(path => ({ path, gitPath: syncGitPath({ root: context.root, gitRoot }, path) }));
+    const present = readTreeBlobs(gitRoot, commit, [...new Set(byGitPath.map(entry => entry.gitPath))]);
+    return new Set(byGitPath.filter(entry => !present.has(entry.gitPath)).map(entry => entry.path));
+  } catch { // silent-read-ok: fail closed — unreadable checkout or Git HEAD keeps holds
+    return new Set();
+  }
 }
 
 export function isFileGoneFromCheckout(context: Pick<SyncDiscovery, 'root' | 'gitRoot'>, path: string): boolean {
@@ -113,6 +115,22 @@ function candidateDerivedSlugs(candidate: Pick<DeletionCandidate, 'path' | 'sour
  * recorded source_path, derived null-origin slug, or canonical file origin via file-claims.ts),
  * so the stamp releases the hold.
  */
+function expandClaimPathSpellings(paths: readonly string[], root?: string | null): string[] {
+  const scope = root ? sourceGitScope(root) : null;
+  const prefix = scope?.length ? `${scope.join('/')}/` : '';
+  const out = new Set<string>();
+  for (const raw of paths) {
+    if (!raw) continue;
+    out.add(raw);
+    out.add(raw.startsWith('./') ? raw.slice(2) : `./${raw}`);
+    if (prefix) {
+      if (raw.startsWith(prefix)) out.add(raw.slice(prefix.length));
+      else out.add(`${prefix}${raw.replace(/^\.\//, '')}`);
+    }
+  }
+  return [...out];
+}
+
 export async function settledDeletionHolds(
   tx: Exec,
   sourceId: string,
@@ -120,17 +138,18 @@ export async function settledDeletionHolds(
   context?: HoldClaimantContext,
 ): Promise<string[]> {
   if (!candidates?.length) return [];
-  const paths = [...new Set(candidates.flatMap(c => [c.path, ...(c.source_path && c.source_path !== c.path ? [c.source_path] : [])]))];
+  const rawPaths = [...new Set(candidates.flatMap(c => [c.path, ...(c.source_path && c.source_path !== c.path ? [c.source_path] : [])]))];
+  const paths = expandClaimPathSpellings(rawPaths, context?.root);
   const derivedSlugs = [...new Set(candidates.flatMap(candidateDerivedSlugs))];
   const liveSlugs = [...new Set([...candidates.flatMap(c => c.slug == null ? [] : [c.slug]), ...derivedSlugs])];
-  const live = await tx.executeRaw<{ id: string; slug: string; source_path: string | null; source_uri: string | null }>(
-    'SELECT id::text AS id, slug, source_path, source_uri FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND (id = ANY($2::bigint[]) OR slug = ANY($3::text[]) OR source_path = ANY($4::text[]))',
+  const live = await tx.executeRaw<{ id: string; slug: string; source_path: string | null; source_uri: string | null; withheld_source_path: string | null }>(
+    'SELECT id::text AS id, slug, source_path, source_uri, withheld_source_path FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND (id = ANY($2::bigint[]) OR slug = ANY($3::text[]) OR source_path = ANY($4::text[]) OR withheld_source_path = ANY($4::text[]))',
     [sourceId, candidates.flatMap(c => c.page_id == null ? [] : [c.page_id]), liveSlugs, paths],
   );
   const ids = new Set(live.map(r => r.id));
   const slugs = new Set(live.map(r => r.slug));
-  const nullOriginSlugs = new Set(live.filter(r => !r.source_path && !r.source_uri).map(r => r.slug));
-  const sp = new Set(live.flatMap(r => r.source_path ? [r.source_path] : []));
+  const nullOriginSlugs = new Set(live.filter(r => !r.source_path && !r.source_uri && !r.withheld_source_path).map(r => r.slug));
+  const sp = new Set(expandClaimPathSpellings(live.flatMap(r => [r.source_path, r.withheld_source_path].filter((v): v is string => !!v)), context?.root));
   const survivors = candidates.filter(c =>
     (c.page_id == null || !ids.has(String(c.page_id)))
     && (c.slug == null || !slugs.has(c.slug))
@@ -141,6 +160,8 @@ export async function settledDeletionHolds(
   if (!survivors.length || !context) return survivors.map(c => c.path);
   const settled: string[] = [];
   for (const c of survivors) {
+    // Recheck stat-only disk absence at settlement time so a file restored after discovery keeps its hold.
+    if (!isAbsentOnDisk(context.root, c.path)) continue;
     if (await hasCanonicalFileClaimant(tx, { sourceId, excludePageId: 0, path: c.path, context })) continue;
     settled.push(c.path);
   }
@@ -239,18 +260,18 @@ export async function clearDeletedPageHolds(tx: BrainEngine, input: ClearDeleted
     ...candidates.flatMap(h => h.slug ? [h.slug] : []),
     ...candidates.flatMap(candidateDerivedSlugs),
   ])];
-  const otherPaths = [...new Set(candidates.flatMap(h => [h.path, ...(h.source_path && h.source_path !== h.path ? [h.source_path] : [])]))];
+  const otherPaths = expandClaimPathSpellings(candidates.flatMap(h => [h.path, ...(h.source_path && h.source_path !== h.path ? [h.source_path] : [])]), input.checkoutRoot);
   const liveClaimants = (otherSlugs.length || otherPaths.length)
-    ? await tx.executeRaw<{ slug: string; source_path: string | null; source_uri: string | null }>(
-      `SELECT slug, source_path, source_uri FROM pages
+    ? await tx.executeRaw<{ slug: string; source_path: string | null; source_uri: string | null; withheld_source_path: string | null }>(
+      `SELECT slug, source_path, source_uri, withheld_source_path FROM pages
         WHERE source_id=$1 AND deleted_at IS NULL AND id <> $2::bigint
-          AND (slug = ANY($3::text[]) OR source_path = ANY($4::text[]))`,
+          AND (slug = ANY($3::text[]) OR source_path = ANY($4::text[]) OR withheld_source_path = ANY($4::text[]))`,
       [input.sourceId, input.pageId, otherSlugs, otherPaths],
     )
     : [];
   const claimedSlugs = new Set(liveClaimants.map(r => r.slug));
-  const claimedNullOriginSlugs = new Set(liveClaimants.filter(r => !r.source_path && !r.source_uri).map(r => r.slug));
-  const claimedPaths = new Set(liveClaimants.flatMap(r => r.source_path ? [r.source_path] : []));
+  const claimedNullOriginSlugs = new Set(liveClaimants.filter(r => !r.source_path && !r.source_uri && !r.withheld_source_path).map(r => r.slug));
+  const claimedPaths = new Set(expandClaimPathSpellings(liveClaimants.flatMap(r => [r.source_path, r.withheld_source_path].filter((v): v is string => !!v)), input.checkoutRoot));
 
   const nonRemovedPaths = candidates
     .filter(hold => !(input.fileRemoved === true && !!input.removedPath && hold.path === input.removedPath))

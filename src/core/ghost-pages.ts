@@ -149,6 +149,12 @@ function recordedFilePath(context: Extract<SourceContext, { ok: true }>, page: P
   return resolveRecordedSourceFilePath(context.root, recorded, page.slug, context.mode, context.gitScope);
 }
 
+function directSlugPath(context: Extract<SourceContext, { ok: true }>, slug: string): string {
+  const scope = context.mode === 'git-root' && context.gitScope?.length ? `${context.gitScope.join('/')}/` : '';
+  const rel = scope && slug.startsWith(scope) ? slug.slice(scope.length) : slug;
+  return join(context.root, `${rel}.md`);
+}
+
 /**
  * The path `prepareFileTarget` compares, resolved the same way (recorded source path, captured file URI, then the slug path);
  * #7736: a page recording a non-Markdown file is checked at that file, and null means its recorded path names no file inside the source.
@@ -158,8 +164,18 @@ export function canonicalPath(context: Extract<SourceContext, { ok: true }>, pag
   if (recorded !== undefined) return recorded;
   const captured = recordedPathFromFileUri(page.source_uri, context.root);
   const recordedPath = page.source_path || page.withheld_source_path || null;
-  return resolveSourceLocalFilePath(context.root, recordedPath, page.slug, recordedPath ? context.mode : undefined, context.gitScope)
-    ?? (captured ? join(context.root, captured) : slugPathFile(context.root, page.slug, context.mode));
+  const resolved = resolveSourceLocalFilePath(context.root, recordedPath, page.slug, recordedPath ? context.mode : undefined, context.gitScope);
+  if (resolved) return resolved;
+  if (captured) return join(context.root, captured);
+  // #11057: fast-path exact <slug>.md stat before calling slugPathFile (which enumerates the directory with readdirSync).
+  const direct = directSlugPath(context, page.slug);
+  try {
+    statSync(direct);
+    return direct;
+  } catch (error) {
+    if (!missing(error)) return direct;
+  }
+  return slugPathFile(context.root, page.slug, context.mode);
 }
 
 /** The existence pre-filter: `present`, `database_only`, a `candidate` at its source-relative path, `unresolvable` (#7736) or `ambiguous`. */

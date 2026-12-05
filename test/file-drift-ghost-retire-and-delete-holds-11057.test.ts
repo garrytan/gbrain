@@ -460,6 +460,7 @@ for (const backend of testBackends()) {
       writeFileSync(join(root, 'notes/unmounted.md'), note('Unmounted', 'Checkout will move.'));
       writeFileSync(join(root, 'notes/uri-shared.md'), note('UriShared', 'Shared via file URI.'));
       writeFileSync(join(root, 'notes/dot-shared.md'), note('DotShared', 'Shared via ./ path.'));
+      writeFileSync(join(root, 'notes/withheld-shared.md'), note('WithheldShared', 'Shared with private page.'));
       git(root, 'add', '-A');
       git(root, 'commit', '-qm', 'seed');
       expect((await performManagedSync(engine, OPTS)).status).toBe('first_sync');
@@ -505,6 +506,97 @@ for (const backend of testBackends()) {
         await engine.setConfig('sync.write_through', 'true');
       }
       expect((await holdRows(engine)).some(r => r.path === 'notes/unmounted.md')).toBe(true);
+
+      // 4. Empty mountpoint (directory exists with NO .git, simulating an unmounted volume) must also fail closed.
+      const emptyMountRoot = root + '-moved2-' + randomUUID().slice(0, 6);
+      await engine.setConfig('sync.write_through', 'false');
+      renameSync(root, emptyMountRoot);
+      mkdirSync(root, { recursive: true });
+      try {
+        await submitPageMutation(ctx, { operation: 'delete_page', params: { slug: 'notes/unmounted', source_id: 'default', force: true, purge: true, request_id: randomUUID() } });
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+        renameSync(emptyMountRoot, root);
+        await engine.setConfig('sync.write_through', 'true');
+      }
+      expect((await holdRows(engine)).some(r => r.path === 'notes/unmounted.md')).toBe(true);
+
+      // 5. withheld_source_path claimant (strict page made private) keeps hold on both delete_page and settledDeletionHolds.
+      git(root, 'rm', '-q', 'notes/withheld-shared.md');
+      git(root, 'commit', '-qm', 'remove withheld-shared');
+      await coordinated(engine, 'default', "INSERT INTO pages(source_id, slug, type, title, compiled_truth, source_path, source_uri, withheld_source_path, content_hash) VALUES('default', 'notes/private-owner', 'concept', 'PrivateOwner', 'Private.', NULL, NULL, 'notes/withheld-shared.md', 'h-priv')");
+      const whId = await idOf('notes/withheld-shared');
+      await seedHold(engine, { path: 'notes/withheld-shared.md', slug: 'notes/withheld-shared', pageId: whId, code: 'worktree_dirty' });
+      await submitPageMutation(ctx, { operation: 'delete_page', params: { slug: 'notes/withheld-shared', source_id: 'default', force: true, purge: true, request_id: randomUUID() } });
+      expect((await holdRows(engine)).some(r => r.path === 'notes/withheld-shared.md')).toBe(true);
+      expect(await settledDeletionHolds(engine, 'default', [{ path: 'notes/withheld-shared.md', source_path: 'notes/withheld-shared.md', page_id: whId, slug: 'notes/withheld-shared' }], { root, slugMode: 'source-root' })).toEqual([]);
+
+      // 6. File restored on disk before settledDeletionHolds runs must keep its hold.
+      writeFileSync(join(root, 'notes/reappeared.md'), note('Reappeared', 'Restored before stamp.'));
+      expect(await settledDeletionHolds(engine, 'default', [{ path: 'notes/reappeared.md', source_path: 'notes/reappeared.md', page_id: 999999, slug: 'notes/reappeared' }], { root, slugMode: 'source-root' })).toEqual([]);
+      await settleManagedGitEffects(engine);
+    }, { databaseUrl, setup: ({ root }) => { git(root, 'init', '-q'); } }), 180_000);
+
+    test('Pass 2 hardening: non-Markdown ghost validate refuses HEAD restore and retirement never clears unrelated <slug>.md hold', () => managedBrain(async ({ engine, root }) => {
+      mkdirSync(join(root, 'scripts'), { recursive: true });
+      mkdirSync(join(root, 'notes'), { recursive: true });
+      for (let i = 1; i <= 4; i++) writeFileSync(join(root, 'notes/base-' + i + '.md'), note('Base ' + i, 'Body ' + i + '.'));
+      writeFileSync(join(root, 'scripts/tool.ts'), 'export const tool = 1;\n');
+      git(root, 'add', '-A');
+      git(root, 'commit', '-qm', 'seed');
+      expect((await performManagedSync(engine, OPTS)).status).toBe('first_sync');
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+      await importCodeFile(engine, 'scripts/tool.ts', 'export const tool = 1;\n', { noEmbed: true, sourceId: 'default' });
+      await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+      const toolSlug = slugifyCodePath('scripts/tool.ts');
+      // Also commit a Markdown file at <toolSlug>.md so HEAD holds it, remove it only from working tree, and seed a hold on it.
+      writeFileSync(join(root, toolSlug + '.md'), note('Shadow Md', 'Unrelated markdown file at slug path.'));
+      git(root, 'add', toolSlug + '.md');
+      git(root, 'commit', '-qm', 'add unrelated slug md');
+      const headWithTool = git(root, 'rev-parse', 'HEAD');
+      await coordinated(engine, 'default', "UPDATE pages SET updated_at = now() - interval '1 hour' WHERE source_id='default'");
+      git(root, 'rm', '-q', 'scripts/tool.ts');
+      git(root, 'commit', '-qm', 'delete tool.ts', '--date=' + new Date(Date.now() + 2000).toISOString());
+      // Remove <toolSlug>.md from working tree only (still in HEAD!) and seed a hold on it.
+      unlinkSync(join(root, toolSlug + '.md'));
+      const toolSnap = (await engine.readPageSnapshot(toolSlug, { sourceId: 'default' }))!;
+      await seedHold(engine, { path: toolSlug + '.md', slug: toolSlug, pageId: Number(toolSnap.page.id), code: 'worktree_dirty' });
+      await seedHold(engine, { path: 'scripts/tool.ts', slug: toolSlug, pageId: Number(toolSnap.page.id), code: 'worktree_dirty' });
+
+      // 1. Prepare non-Markdown retirement, then restore scripts/tool.ts in HEAD only (working copy still absent): validate() must refuse!
+      const binding = (await getWorktreeBinding(engine, 'default'))!;
+      const owner = { host_id: binding.owner_host_id!, worktree_id: binding.worktree_id, owner_epoch: String(binding.owner_epoch), source_incarnation: binding.source_incarnation };
+      const ghost = { source_id: 'default', slug: toolSlug, path: 'scripts/tool.ts', revision: toolSnap.revision, page_id: Number(toolSnap.page.id) };
+      const prepared = await withVerifiedLocalRegistration(engine, await registerLocalWriter(engine, 'cli'), async () => {
+        const auth = (await maintenancePreflight(engine, 'default'))!;
+        return prepareGhostPageRetirement(engine, {
+          id: randomUUID(), request_id: randomUUID(), source_id: 'default', source_incarnation: binding.source_incarnation,
+          operation: 'managed_maintenance_retire_ghost_page', slug: toolSlug, page_id: Number(toolSnap.page.id),
+          worktree_id: binding.worktree_id, authority: auth.writer,
+          intent: { kind: 'managed_maintenance_retire_ghost_page', expected_revision: toolSnap.revision, ghost, owner },
+        } as never, { engine: databaseUrl ? 'postgres' : 'pglite' } as never);
+      });
+      const headBeforeRestore = git(root, 'rev-parse', 'HEAD');
+      git(root, 'checkout', headWithTool, '--', 'scripts/tool.ts');
+      git(root, 'commit', '-qm', 'restore tool.ts in HEAD', '--date=' + new Date(Date.now() + 4000).toISOString());
+      unlinkSync(join(root, 'scripts/tool.ts'));
+      await expect(prepared.validate!(engine)).rejects.toThrow(/Ghost retirement refused \(ghost_worktree_only\)/);
+
+      // 2. Delete scripts/tool.ts again in HEAD, retire the non-Markdown ghost: scripts/tool.ts hold clears, but <toolSlug>.md hold (still in HEAD) MUST stay!
+      git(root, 'rm', '-q', '--cached', 'scripts/tool.ts');
+      git(root, 'commit', '-qm', 'delete tool.ts again', '--date=' + new Date(Date.now() + 6000).toISOString());
+      const scope = await resolveRepairScope(engine, 'default');
+      const runGhost = async (opts: Record<string, unknown> & { expect?: string }) =>
+        withVerifiedLocalRegistration(engine, await registerLocalWriter(engine, 'cli'), async () =>
+          (await repairRunner(engine, { apply: opts.expect !== undefined, logger })).run('ghost-pages', scope, { explicit: true, sourceFlag: 'default', ...opts }));
+      const preview = await runGhost({});
+      expect(preview.affected).toBe(1);
+      const applied = await runGhost({ expect: preview.preview_hash!, yes: true });
+      expect(applied.outcomes).toEqual({ soft_deleted: 1 });
+      const remaining = (await holdRows(engine)).map(r => r.path);
+      expect(remaining).toContain(toolSlug + '.md');
+      expect(remaining).not.toContain('scripts/tool.ts');
+      void headBeforeRestore;
       await settleManagedGitEffects(engine);
     }, { databaseUrl, setup: ({ root }) => { git(root, 'init', '-q'); } }), 180_000);
   });
