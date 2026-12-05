@@ -51,7 +51,7 @@ export const COMPACTABLE_RECEIPTS_SQL = `SELECT * FROM persistence_requests r
     AND NOT (r.state='committed' AND r.worktree_id IS NOT NULL AND (r.intent ? 'runId' OR r.intent ? 'passId')
       AND COALESCE(r.intent->>'kind','') LIKE 'managed_sync_%' AND r.id=(SELECT n.id FROM persistence_requests n WHERE n.worktree_id=r.worktree_id
         AND n.state='committed' AND COALESCE(n.intent->>'kind','') LIKE 'managed_sync_%' ORDER BY n.completed_at DESC, n.sequence DESC LIMIT 1))
-    ORDER BY sequence LIMIT 100`;
+    ORDER BY completed_at, sequence LIMIT 100`;
 
 export function listCompactableReceipts<R = Record<string, unknown>>(exec: LegacyUnscopedRead, retentionDays: number): Promise<R[]> {
   return exec.executeRaw<R>(COMPACTABLE_RECEIPTS_SQL, [retentionDays]);
