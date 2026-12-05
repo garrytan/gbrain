@@ -17,10 +17,15 @@
  *    Postgres store it under the one current when `putPage` was called. A write settles on every path (its error, a
  *    refusal and an aborted transaction included), so the wait always ends. A write a pending nested transaction holds
  *    back is not waited for: it has not started, and the nested transaction's own callback may be waiting on this call.
+ *  - A held settings call holds a gate (`scope.settingsGate`, one for the whole transaction) until it has finished. A
+ *    write made after it waits for the gate before it sends its store call, so it runs under the new settings; a
+ *    settings call made after it, on this clone or another one of the transaction, waits for it too, so the settings
+ *    calls keep the order they were made in; and a savepoint waits for it before it saves the settings.
  *
  * Reads and the other transaction-control members (`OWN_ORDER`) do not wait: they write nothing a savepoint could
  * lose. A nested `transaction` call is not counted here; the savepoint counts it (`_nestedPending`).
  */
+import type { RustTransactionScope } from '../rust-engine.ts';
 import { isReadMember } from './member-access.ts';
 
 /** The counts one clone keeps; made by `newCloneCalls` for each clone. */
@@ -33,12 +38,11 @@ export interface CloneCalls {
   waiters: Array<() => void>;
   /** One promise per running write, settled when it ends however it ends: what a settings call called now waits for. */
   writes: Set<Promise<void>>;
-  /** Settles when the settings call last held back may send its store call; later settings calls queue behind it. */
-  settingsGate: Promise<void> | null;
 }
 
 /** What a transaction-bound clone carries for this module (store-members/transactions.ts `BoundEngine`). */
 interface Clone {
+  _txScope: RustTransactionScope;
   _cloneCalls: CloneCalls;
   _savepoints: Promise<unknown>;
   _nestedPending: { count: number };
@@ -50,7 +54,7 @@ const OWN_ORDER: ReadonlySet<string> = new Set([
 ]);
 
 export function newCloneCalls(): CloneCalls {
-  return { pending: 0, running: 0, waiters: [], writes: new Set(), settingsGate: null };
+  return { pending: 0, running: 0, waiters: [], writes: new Set() };
 }
 
 function cloneOf(engine: object): Clone | null {
@@ -83,30 +87,36 @@ export function runServedCall<T>(engine: object, member: string, call: () => Pro
 const SETTINGS_MEMBERS: ReadonlyMap<string, boolean> = new Map([['applyTransactionSettings', true], ['readTransactionSettings', false]]);
 
 /**
- * The wait a settings call called now must make, or null when it may send its store call at once. It is read in the
- * call's first synchronous step: a write called after it is not waited for, and one called before it is.
+ * A settings call that has something to wait for (a running write, or the call held back before it, on any clone of
+ * the transaction) takes the transaction's gate in its first synchronous step, and releases it when it has finished
+ * however it ends. The writes and settings calls made after it wait for the gate, so nothing overtakes it and the
+ * settings calls keep the order they were made in, whichever clone of the transaction made them.
  */
-function heldBehind(calls: CloneCalls, forWrites: boolean): Promise<void> | null {
+async function heldSettings<T>(calls: CloneCalls, scope: RustTransactionScope, forWrites: boolean, call: () => Promise<T>): Promise<T> {
   const waits: Array<Promise<unknown>> = forWrites ? [...calls.writes] : [];
-  if (calls.settingsGate) waits.push(calls.settingsGate);
-  if (waits.length === 0) return null;
-  const gate = Promise.all(waits).then(() => undefined);
-  calls.settingsGate = gate;
-  return gate;
+  if (scope.settingsGate) waits.push(scope.settingsGate);
+  if (waits.length === 0) return call();
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  scope.settingsGate = gate;
+  try {
+    await Promise.all(waits);
+    return await call();
+  } finally {
+    if (scope.settingsGate === gate) scope.settingsGate = null;
+    release();
+  }
 }
 
 async function counted<T>(clone: Clone, write: boolean, call: () => Promise<T>, settingsWaitsForWrites?: boolean): Promise<T> {
   const calls = clone._cloneCalls;
+  const scope = clone._txScope;
   calls.pending++;
   try {
-    if (!write) {
-      const gate = settingsWaitsForWrites === undefined ? null : heldBehind(calls, settingsWaitsForWrites);
-      if (gate) {
-        await gate;
-        if (calls.settingsGate === gate) calls.settingsGate = null;
-      }
-      return await call();
-    }
+    if (!write) return await (settingsWaitsForWrites === undefined ? call() : heldSettings(calls, scope, settingsWaitsForWrites, call));
+    // Read in the call's first synchronous step: a settings call held back before this write is waited for, one made
+    // after it is not (it waits for this write).
+    const behind = scope.settingsGate;
     // `_savepoints` settles when the newest nested transaction does; one started during the wait is waited for too.
     while (clone._nestedPending.count > 0) await clone._savepoints.catch(() => undefined);
     calls.running++;
@@ -114,6 +124,7 @@ async function counted<T>(clone: Clone, write: boolean, call: () => Promise<T>, 
     const settled = new Promise<void>((resolve) => { settle = resolve; });
     calls.writes.add(settled);
     try {
+      if (behind) await behind;
       return await call();
     } finally {
       calls.running--;

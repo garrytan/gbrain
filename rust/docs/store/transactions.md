@@ -96,10 +96,15 @@ becomes visible to the brain in one commit, or not at all.
       it was called, as on PGLite and Postgres. The hold ends when the write ends, whether it
       succeeds, fails, is refused or meets an aborted transaction. A write that a pending nested
       transaction holds back is not waited for, because the nested transaction's callback may be
-      waiting on the settings call. A call copies its names and values when it is made, and a
-      savepoint saves and restores the settings map and the trust settings on the same chain as the
+      waiting on the settings call. While a held settings call waits, a write or settings call made
+      after it waits for it too (one gate for the whole transaction, a parent and its nested
+      transactions alike), so nothing overtakes it and the settings calls keep the order they were
+      made in; a nested transaction opened after it saves the settings once it has run. The names
+      and values are copied when the call is made, on the owner client's rerun of the election too.
+      A savepoint saves and restores the settings map and the trust settings on the same chain as the
       settings calls, so a parent's call made while a nested transaction opens or rolls back is kept
-      or undone whole, never half. A limit shared with PGLite and Postgres, not closed here: a
+      or undone whole, never half. A savepoint rollback writes '' only over a trust name an apply the
+      store accepted has set. A limit shared with PGLite and Postgres, not closed here: a
       parent's settings call made while a nested transaction is still opening is ordered by when the
       parent's call was made, so the savepoint's rollback restores the settings saved when it opened.
     - Outside a transaction an apply keeps nothing, as a lone `set_config(..., true)` on PGLite.

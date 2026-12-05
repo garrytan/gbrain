@@ -35,6 +35,7 @@ import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { openRustEngine, type RustEngine } from '../src/core/rust-engine.ts';
+import { installOwnerClient } from '../src/core/rust-engine/owner-ipc/client.ts';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import type { StoreBrain } from '../src/core/rust-engine/store.ts';
 import { updateSlug } from '../src/core/rust-engine/store-members/aliases.ts';
@@ -68,6 +69,16 @@ async function outcome(run: () => Promise<unknown>): Promise<string> {
     return 'ok';
   } catch (error) {
     return String((error as { code?: unknown }).code ?? (error as Error).message);
+  }
+}
+
+/** `promise`, or a rejection with `why` when it has not settled within `ms`. */
+async function within<T>(promise: Promise<T>, ms: number, why: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([promise, new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new Error(why)), ms); })]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -414,16 +425,127 @@ describe('settings calls on one transaction take effect in the order they were c
         const nested = tx.transaction(async () => {
           written = tx.putPage('notes/held-back', { type: 'note', title: 'Held back', compiled_truth: 'Body.' } as never).catch(() => undefined);
           applied = tx.applyTransactionSettings(['gbrain.order_probe'], ['parent']);
-          await Promise.race([applied, new Promise((resolve) => setTimeout(resolve, 5_000))]);
+          // The call must end before the callback does: a stall rejects, and is not hidden by a timer that resolves.
+          await within(applied, 5_000, 'the settings call stalled behind the held-back write');
           return 'callback done';
         }).catch((error: unknown) => `failed: ${String(error)}`);
-        const ended = await Promise.race([nested, new Promise((resolve) => setTimeout(() => resolve('hung'), 20_000))]);
+        const ended = await within(nested, 20_000, 'the nested transaction hung');
         await Promise.all([applied, written]);
         return ended;
       }));
-      expect(seen).not.toBe('hung');
+      expect(seen).toBe('callback done');
+    }, 60_000);
+
+    /**
+     * A write called after a settings call that was held back must not overtake it: it is stored under the settings
+     * that call set, as on PGLite and Postgres, where the statements of one connection run in the order they were made.
+     */
+    test.skipIf(arm.skip)(`${arm.name}: a write called after a held settings call runs under the settings it set`, async () => {
+      const seen = await arm.run(async (engine) => {
+        await engine.putPage('notes/later-target', { type: 'note', title: 'Later target', compiled_truth: 'Body.' } as never);
+        await engine.transaction(async (tx) => {
+          await tx.applyTransactionSettings(['gbrain.write_trust_tier'], ['operator_curated']);
+          const first = tx.putPage('notes/later-first', { type: 'note', title: 'Later first', compiled_truth: 'Body.', source_path: 'later-first.md' } as never);
+          const changed = tx.applyTransactionSettings(['gbrain.write_trust_tier'], ['agent_written']);
+          const second = tx.addTimelineEntry('notes/later-target', { date: '2026-02-03', summary: 'later entry' });
+          const third = tx.putPage('notes/later-third', { type: 'note', title: 'Later third', compiled_truth: 'Body.', source_path: 'later-third.md' } as never);
+          await Promise.all([first, changed, second, third]);
+        });
+        return {
+          entry: ((await engine.getTimeline('notes/later-target')) as unknown as Array<{ summary: string; trust_tier?: string }>).find((row) => row.summary === 'later entry')?.trust_tier,
+          first: await storedPageTier(engine, 'notes/later-first', 'Later first'),
+          third: await storedPageTier(engine, 'notes/later-third', 'Later third'),
+        };
+      });
+      expect(seen).toEqual({ entry: 'agent_written', first: 'operator_curated', third: 'agent_written' });
+    }, 60_000);
+
+    /**
+     * Settings calls keep the order they were made in across a parent and its nested transaction: an inner call held
+     * back behind an inner write, then a parent call made after it, end with the parent's values.
+     */
+    test.skipIf(arm.skip)(`${arm.name}: settings calls made on a parent and its nested transaction keep the order they were made in`, async () => {
+      const seen = await arm.run((engine) => engine.transaction(async (tx) => {
+        await tx.applyTransactionSettings(['gbrain.write_trust_tier'], ['operator_curated']);
+        await tx.transaction(async (inner) => {
+          const written = inner.putPage('notes/shared-order', { type: 'note', title: 'Shared order', compiled_truth: 'Body.', source_path: 'shared-order.md' } as never);
+          const innerApplied = inner.applyTransactionSettings(['gbrain.write_trust_tier', 'gbrain.order_probe'], ['unknown', 'inner']);
+          const parentApplied = tx.applyTransactionSettings(['gbrain.write_trust_tier', 'gbrain.order_probe'], ['agent_written', 'parent']);
+          await Promise.all([written, innerApplied, parentApplied]);
+        });
+        return tx.readTransactionSettings(['gbrain.write_trust_tier', 'gbrain.order_probe']);
+      }));
+      expect(seen).toEqual(['agent_written', 'parent']);
+    }, 60_000);
+
+    /**
+     * A savepoint saves the settings once the calls held back before it have run: a nested transaction opened after a
+     * held downgrade and rolled back leaves the downgrade in place, not the tier from before it.
+     */
+    test.skipIf(arm.skip)(`${arm.name}: a nested transaction opened after a held settings call rolls back to the settings it set`, async () => {
+      const seen = await arm.run((engine) => engine.transaction(async (tx) => {
+        await tx.applyTransactionSettings(['gbrain.write_trust_tier'], ['operator_curated']);
+        const written = tx.putPage('notes/before-savepoint', { type: 'note', title: 'Before savepoint', compiled_truth: 'Body.', source_path: 'before-savepoint.md' } as never);
+        const changed = tx.applyTransactionSettings(['gbrain.write_trust_tier'], ['agent_written']);
+        const nested = tx.transaction(async () => { throw new Error('roll the savepoint back'); }).catch(() => undefined);
+        await Promise.all([written, changed, nested]);
+        return tx.readTransactionSettings(['gbrain.write_trust_tier']);
+      }));
+      expect(seen).toEqual(['agent_written']);
     }, 60_000);
   }
+
+  /**
+   * A trust apply the store refuses (a tier that is no tier) changes nothing, so a savepoint rollback must not write ''
+   * over a name that apply never set: the parent still reads null. Rust-only: PGLite and Postgres keep any tier text.
+   */
+  test.skipIf(!HAVE_ADDON)('rust: a refused trust apply inside a rolled back nested transaction leaves an unset name unset', async () => {
+    const seen = await ARMS[2]!.run((engine) => engine.transaction(async (tx) => {
+      const refusal = await tx.transaction(async (inner) => {
+        const why = await outcome(() => inner.applyTransactionSettings(['gbrain.write_trust_tier', 'gbrain.write_origin'], ['not_a_tier', '{}']));
+        throw Object.assign(new Error('roll the savepoint back'), { why });
+      }).catch((error: { why?: string }) => error.why);
+      return { refusal, origin: await tx.readTransactionSettings(['gbrain.write_origin']) };
+    }));
+    expect(seen.refusal).toBe('invalid_argument');
+    expect(seen.origin).toEqual([null]);
+  }, 60_000);
+
+  /**
+   * The owner client reruns the election when the owner has gone, and a settings call made then waits for it: it keeps
+   * the arrays it was given, not the ones the caller reuses meanwhile. The owner connection is a stand-in that is
+   * already closed; the rerun hands the call to the member the election installs.
+   */
+  test('a settings call made while the owner client reruns the election keeps the names and values it was given', async () => {
+    const engine: Record<string, unknown> = {};
+    const received: Array<{ member: string; args: unknown[] }> = [];
+    const connection = {
+      hello: { t: 'hello', version: 1, pid: 0, kind: 'rust', capabilities: [], serve: false },
+      closed: true, request: async () => undefined, pending: () => 0, close: () => undefined,
+    };
+    let finish!: () => void;
+    const election = new Promise<void>((resolve) => { finish = resolve; });
+    installOwnerClient(engine, connection as never, {
+      rejoin: async () => {
+        await election;
+        for (const member of ['readTransactionSettings', 'applyTransactionSettings']) {
+          Object.defineProperty(engine, member, { configurable: true, writable: true, value: async (...args: unknown[]) => { received.push({ member, args }); } });
+        }
+      },
+    });
+    const names = ['gbrain.order_probe'];
+    const values = ['first'];
+    const read = (engine.readTransactionSettings as (...a: unknown[]) => Promise<unknown>)(names);
+    const apply = (engine.applyTransactionSettings as (...a: unknown[]) => Promise<unknown>)(names, values);
+    names[0] = 'gbrain.other_probe';
+    values[0] = 'second';
+    finish();
+    await Promise.all([read, apply]);
+    expect(received).toEqual([
+      { member: 'readTransactionSettings', args: [['gbrain.order_probe']] },
+      { member: 'applyTransactionSettings', args: [['gbrain.order_probe'], ['first']] },
+    ]);
+  });
 
   /**
    * The hold on a settings call ends when the write ends, however it ends: a write refused before its store call (an

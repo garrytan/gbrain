@@ -117,7 +117,9 @@ function unsupportedSetting(member: string, names: readonly string[]): Error | u
  *
  * A write that awaits work of its own before it sends its statement (`putPage` with a `source_path` reads the source;
  * PGLite's `putPage` locks and reads the page) would otherwise be overtaken by a settings call made while it waited,
- * so a settings call is held back until the writes running when it was called have settled (clone-calls.ts).
+ * so a settings call is held back until the writes running when it was called have settled, and the writes and settings
+ * calls made after it wait for it, on this clone and on the nested ones (clone-calls.ts). A savepoint waits for it
+ * before it saves the settings.
  *
  * One limit is kept on purpose, because PGLite and Postgres have it (rust/docs/store/transactions.md): a parent's
  * settings call made while a nested transaction is still opening is ordered before that transaction's savepoint,
@@ -197,13 +199,15 @@ export const applyTransactionSettings = async function applyTransactionSettings(
   // Submitted now, before any await, so a write made after this call runs under it. A refused planner value or a name
   // this engine does not keep only asks the store to check the transaction: the aborted error comes first, as PGLite's
   // 25P02 does, and no trust value is set.
-  if (trust.length && !plannerError && !unsupported) for (const [name] of trust) (scope.trustApplied ??= new Set()).add(name);
   const answer: Promise<unknown> = trust.length && !plannerError && !unsupported
     ? storeCall({ member: 'applyTransactionSettings' }, () => brain.applyWriteTrust(trust.map(([n]) => n), trust.map(([, v]) => v)))
     : storeCall({ member: 'applyTransactionSettings' }, () => brain.checkTransaction());
   return chained(scope, answer, () => {
     if (unsupported) throw unsupported;
     if (plannerError) throw plannerError;
+    // Recorded once the store accepted the apply: a refused one (an invalid tier) changed nothing, so a rollback must
+    // not write '' over a name it never set.
+    for (const [name] of trust) (scope.trustApplied ??= new Set()).add(name);
     names.forEach((name, index) => { if (SCOPE_SETTINGS.has(name) || keepsCustomSetting(name)) scope.settings.set(name, values[index] ?? ''); });
     for (const [name, value] of planner) scope.settings.set(name, value);
     for (const name of names) known.add(name);
@@ -268,7 +272,13 @@ async function savepoint<T>(engine: BoundEngine, brain: StoreBrain, fn: Transact
     await previous.catch(() => undefined);
     if (scope.ended) throw mapStoreError({ code: 'store_closed' }, { member: 'transaction' });
     // A write that started on this clone before this call must not land inside the savepoint (clone-calls.ts).
-    await cloneWritesSettled(engine);
+    // A settings call held back behind one of those writes is waited for as well, so the trust read below sees it.
+    for (;;) {
+      await cloneWritesSettled(engine);
+      const gate = scope.settingsGate;
+      if (!gate) break;
+      await gate;
+    }
     if (scope.ended) throw mapStoreError({ code: 'store_closed' }, { member: 'transaction' });
     // The trust read and the savepoint are submitted together, and the settings map is copied on the settings chain once
     // the calls made before this one have finished: a settings call made before this point is in all three, one made
@@ -299,6 +309,8 @@ async function savepoint<T>(engine: BoundEngine, brain: StoreBrain, fn: Transact
         // neither. A refused rollback or write-back leaves the savepoint's writes or trust in the transaction, so the
         // transaction must not commit; the caller still gets the original error. A settings call `fn` left pending
         // changes the map first, as it ran inside.
+        // Submitted once every settings call made so far has finished, so `scope.trustApplied` names each name an apply set.
+        for (let tail = scope.settingsTail; tail;) { await tail; if (scope.settingsTail === tail) break; tail = scope.settingsTail; }
         const rolledBack = (async () => brain.rollbackSavepoint(depth))();
         const restored = (async () => restoreWriteTrust(brain, trust, scope.trustApplied))();
         await chained(scope, Promise.allSettled([rolledBack, restored]), (results) => {
