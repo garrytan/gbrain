@@ -45,6 +45,7 @@ import { MESSAGE_CAP_BYTES } from '../src/core/skills/resolver/resolve.ts';
 import { RANKER_VERSION } from '../src/core/skills/resolver/index-format.ts';
 import { dailyLogFile, LANE_LOG } from '../src/core/skills/resolver/daily-log.ts';
 import { renderPinnedBlock } from '../src/core/skills/resolver/pinned-block.ts';
+import { inspectHermesResolverHook } from '../src/core/setup/hermes-turn-hook.ts';
 
 setDefaultTimeout(60_000);
 const CLI = join(import.meta.dir, '..', 'src', 'cli.ts');
@@ -1258,21 +1259,26 @@ describe('skill-resolver lane: pins and session_start at SessionStart', () => {
 describe('skill-resolver lane: skill vectors', () => {
   const AXES: [RegExp, number][] = [[/deploy|ship|release|production|go live/i, 0], [/changelog|release notes/i, 1], [/bug|crash|broken/i, 2]];
   const vec = (text: string) => { const v = [0, 0, 0, 0.05]; for (const [re, i] of AXES) if (re.test(text)) v[i] = 1; return v; };
-  /** An OpenAI-shaped embeddings endpoint on localhost: skill texts answer at once, a message's vector after queryDelayMs. */
-  function fakeEmbedder(queryDelayMs: number) {
+  function fakeEmbedder(queryDelayMs: number, slowQuery?: string) {
     const queries: string[] = [];
-    const server = Bun.serve({ port: 0, async fetch(req) {
+    const server = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(req) {
       const body = await req.json() as { input: string[] };
-      if (!body.input.some(t => t.includes('Steps for'))) { queries.push(...body.input); await Bun.sleep(queryDelayMs); }
+      if (!body.input.some(t => t.includes('Steps for'))) {
+        queries.push(...body.input);
+        await Bun.sleep(slowQuery && body.input.includes(slowQuery) ? 30_000 : queryDelayMs);
+      }
       return Response.json({ data: body.input.map((t, index) => ({ index, embedding: vec(t) })) });
     } });
     return { server, queries };
   }
-  async function withVectors(b: Box, harness: 'claude-code' | 'codex', port: number) {
+  function configureEmbedder(b: Box, port: number) {
     b.env.OPENAI_BASE_URL = `http://127.0.0.1:${port}/v1`;
     b.env.OPENAI_API_KEY = 'test-key';
     const cfgPath = join(b.home, '.gbrain', 'config.json');
     writeFileSync(cfgPath, JSON.stringify({ ...readJson(cfgPath), embedding_model: 'openai:text-embedding-3-small', embedding_dimensions: 4 }));
+  }
+  async function withVectors(b: Box, harness: 'claude-code' | 'codex', port: number) {
+    configureEmbedder(b, port);
     await buildCatalog(b, `${harness}-user`, harness === 'codex' ? codexSkills(b) : claudeSkills(b), harness);
     expect(readJson(join(b.home, '.gbrain', 'skill-index', `${harness}-user`, 'receipt.json')).vectors).toEqual({ model: 'openai:text-embedding-3-small', dims: 4, count: 3 });
   }
@@ -1309,6 +1315,42 @@ describe('skill-resolver lane: skill vectors', () => {
       expect(contextOf(r)).toContain('write-changelog');
       expect(r.wallMs).toBeLessThan(3000);
       expect(laneLog(b).at(-1)).toMatchObject({ outcome: 'delivered', vectors: { used: false, code: 'timeout' } });
+    } finally { fake.server.stop(true); }
+  });
+
+  test('hermes: the wired hook waits for meaning, then falls back to the same words block on timeout', async () => {
+    const meaning = 'can we go live with it today?';
+    const lexical = 'write the changelog for this release';
+    const fake = fakeEmbedder(300, lexical);
+    try {
+      const b = box();
+      const hermes = join(b.home, '.hermes');
+      const dir = join(hermes, 'skills');
+      b.env.HERMES_HOME = hermes;
+      seedSkills(dir);
+      await setup(b, 'hermes');
+      const { state, command } = inspectHermesResolverHook(hermes);
+      expect(state).toBe('approved');
+      if (!command) throw new Error('Hermes resolver hook was not installed');
+      const turn = (session_id: string, user_message: string, env = {}) =>
+        hook(b, command, { session_id, extra: { user_message, conversation_history: [] } }, env);
+      const words = await turn('words', lexical, WIDE);
+      expect(words.exitCode).toBe(0);
+      expect(JSON.parse(words.stdout).context).toContain('id: "write-changelog"');
+
+      configureEmbedder(b, fake.server.port!);
+      await buildCatalog(b, 'hermes-user', dir, 'hermes');
+      const semantic = await turn('vectors', meaning);
+      expect(semantic.exitCode).toBe(0);
+      expect(laneLog(b).at(-1)).toMatchObject({ harness: 'hermes', outcome: 'delivered', vectors: { used: true } });
+      expect(JSON.parse(semantic.stdout).context).toContain('id: "deploy-widget"');
+
+      const slow = await turn('timeout', lexical);
+      expect(slow.exitCode).toBe(0);
+      expect(slow.stdout).toBe(words.stdout);
+      expect(slow.wallMs).toBeLessThan(3000);
+      expect(laneLog(b).at(-1)).toMatchObject({ harness: 'hermes', outcome: 'delivered', vectors: { used: false, code: 'timeout' } });
+      expect(fake.queries).toEqual([meaning, lexical]);
     } finally { fake.server.stop(true); }
   });
 });

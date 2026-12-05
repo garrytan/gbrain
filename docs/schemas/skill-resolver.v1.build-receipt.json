@@ -353,7 +353,7 @@
       }
     },
     "vectors": {
-      "description": "The skill vectors beside the index (vectors.bin), made by the brain's embedding model (config.json embedding_model) when the catalog is built for Claude Code, Codex or by hand in user scope; otherwise the reason it has none. A receipt from before vectors has no vectors key.",
+      "description": "The skill vectors beside the index (vectors.bin), made by the brain's embedding model (config.json embedding_model) when the catalog is built for Claude Code, Codex, Hermes or by hand in user scope; otherwise the reason it has none. A receipt from before vectors has no vectors key.",
       "anyOf": [
         {
           "type": "object",

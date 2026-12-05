@@ -2,8 +2,8 @@
  * Skill vectors (V1, src/core/skills/resolver/vectors.ts) in builds and turns.
  *
  * 1. Protects: a catalog gets vectors only when the brain has an embedding
- *    model with a key and the catalog is a Claude Code, Codex or hand-built
- *    one in user scope; a failed or keyless embed still publishes the index;
+ *    model with a key and the catalog is a Claude Code, Codex, Hermes or
+ *    harness-less one in user scope; a failed or keyless embed still publishes the index;
  *    a turn fuses words and vectors by rank, shows a skill that shares no
  *    word with the message, gates on the cosine floor, and falls back to the
  *    word matcher's exact output on every failure; with no embedder nothing
@@ -74,23 +74,26 @@ describe('building vectors', () => {
     expect(calls).toHaveLength(0);
   });
 
-  test('an embedder with a key: one document vector per skill, tied to the model and the width', async () => {
+  test.each([undefined, 'claude-code', 'codex', 'hermes'])('user catalog (%s) with an embedder and key publishes one vector per skill', async harness => {
     embedder();
-    const h = await home(CONFIG);
+    const catalog = harness ? `${harness}-user` : 'c';
+    const h = await home(CONFIG, { catalog, harness });
     const { readReceipt } = await import('../src/core/skills/resolver/build.ts');
-    expect(readReceipt(h, 'c')!.vectors).toEqual({ model: 'voyage:voyage-4', dims: 4, count: 3 });
-    expect(existsSync(join(h, 'skill-index', 'c', 'vectors.bin'))).toBe(true);
+    expect(readReceipt(h, catalog)!.vectors).toEqual({ model: 'voyage:voyage-4', dims: 4, count: 3 });
+    expect(existsSync(catalogFile(h, catalog, 'vectors.bin'))).toBe(true);
     expect(calls).toHaveLength(1);
     expect(calls[0]).toMatchObject({ provider: 'voyage', id: 'voyage-4', dims: 1024, inputType: 'document' });
     expect(calls[0]!.texts[0]).toBe(skillVectorText({ name: 'deploy', description: 'Ship the service to production', triggers: [], body: '' }));
   });
 
-  test('catalogs whose turns never read vectors get none: OpenClaw, Pi, Hermes, project scope, disabled embeddings, an unmeasured model', async () => {
+  test('ineligible catalogs publish no vectors and send no skill text', async () => {
     embedder();
     const { readReceipt } = await import('../src/core/skills/resolver/build.ts');
     for (const [config, build, code] of [
-      [CONFIG, { harness: 'openclaw' }, 'not_this_harness'], [CONFIG, { harness: 'pi' }, 'not_this_harness'], [CONFIG, { harness: 'hermes' }, 'not_this_harness'],
-      [CONFIG, { harness: 'claude-code', scope: 'project' }, 'project_scope'], [{ ...CONFIG, embedding_disabled: true }, {}, 'embedding_disabled'],
+      [CONFIG, { harness: 'openclaw' }, 'not_this_harness'], [CONFIG, { harness: 'pi' }, 'not_this_harness'],
+      [CONFIG, { harness: 'cursor' }, 'not_this_harness'], [CONFIG, { harness: 'qm' }, 'not_this_harness'],
+      [CONFIG, { harness: 'claude-code', scope: 'project' }, 'project_scope'], [CONFIG, { harness: 'hermes', scope: 'project' }, 'project_scope'],
+      [{ ...CONFIG, embedding_disabled: true }, {}, 'embedding_disabled'],
       [{ embedding_model: 'voyage:voyage-code-4' }, {}, 'unmeasured_model'], [{ embedding_model: 'ollama:nomic-embed-text' }, {}, 'unsupported_provider'],
     ] as const) {
       const h = await home(config, build);
