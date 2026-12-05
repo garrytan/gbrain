@@ -226,7 +226,6 @@ export async function snapshotPglitePreOpenLocks(
     delete host[PRE_OPEN_LOCKS_SYM];
     return;
   }
-  const preExitCode = process.exitCode;
   try {
     if (hasTable && !(await hasTable())) {
       delete host[PRE_OPEN_LOCKS_SYM];
@@ -238,8 +237,6 @@ export async function snapshotPglitePreOpenLocks(
     else host[PRE_OPEN_LOCKS_SYM] = new Map(rows.map(row => [row.id, row.acquisition_token ?? null]));
   } catch { // silent-read-ok: a brand-new or pre-v98 datastore may lack gbrain_cycle_locks or its newer columns
     delete host[PRE_OPEN_LOCKS_SYM];
-  } finally {
-    process.exitCode = typeof preExitCode === 'number' || typeof preExitCode === 'string' ? preExitCode : 0;
   }
 }
 
