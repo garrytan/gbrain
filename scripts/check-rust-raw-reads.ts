@@ -42,6 +42,9 @@ export const SURFACE = [
   /^src\/core\/(ops|search)\//, /^src\/core\/operations\.ts$/, /^src\/mcp\//,
   /^src\/commands\/(sources|sync|import|search|query|get|serve|init)[^/]*\.ts$/,
   /^src\/core\/(page|sync|import|duplicate-import|source|search)[^/]*\.ts$/,
+  // The projection-status cache every page read consults. The rest of src/core/page-state/ and src/core/persistence/ joins
+  // in its own commit with every row classified (trunk lead ruling rawread-silent-A).
+  /^src\/core\/page-state\/projection-status\.ts$/,
 ];
 const KINDS = new Set(['refusal-handled', 'sql-only', 'refuse-ok', 'known-gap']);
 const EXTRA_ENTRIES = ['executeRawJsonb', 'scopedRawRead'];

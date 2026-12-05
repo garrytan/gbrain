@@ -175,8 +175,9 @@ there. The raw-SQL ratchet above accepts a raised row with any note and so
 cannot stop that. This guard parses the Rust-served surface (`src/core/ops/`,
 `src/core/search/`, `src/core/operations.ts`, `src/mcp/`, the
 `src/commands/{sources,sync,import,search,query,get,serve,init}*.ts` files and the
-`src/core/{page,sync,import,duplicate-import,source,search}*.ts` files; never the
-engine files the raw-SQL ratchet skips) and fails on every call to a raw entry
+`src/core/{page,sync,import,duplicate-import,source,search}*.ts` files, plus
+`src/core/page-state/projection-status.ts`, the projection-status cache a stdio
+serve starts; never the engine files the raw-SQL ratchet skips) and fails on every call to a raw entry
 point: `executeRaw`, `executeRawDirect`, `executeRawJsonb`, `scopedRawRead`, and
 each member the Rust member table (`src/core/rust-engine/members/`) classes
 `raw_sql`. Imports are not followed, because nearly every module is reachable
