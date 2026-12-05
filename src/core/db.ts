@@ -11,6 +11,7 @@ import type { BrainEngine } from './engine.ts';
 import { verifySchema } from './schema-verify.ts';
 import { POOL_END_TIMEOUT_SECONDS } from './pool-end-timeout.ts';
 import { isConnectTimeoutError, isRetryableConnError } from './retry-matcher.ts';
+import { classifyPgAccessError } from './pg-access-classify.ts';
 import { loadSharedParameterTypes, sharedArrayTypes, sharedParameterTypes, type SharedArrayTypes, type SharedParameterTypes } from './pg-type-cache.ts';
 
 let sql: ReturnType<typeof postgres> | null = null;
@@ -51,6 +52,14 @@ export async function endPoolBounded(
   } finally {
     if (timer) clearTimeout(timer);
   }
+}
+
+/** Terminate a pool whose startup probe failed so opened sockets do not hold pooler slots until idle_timeout. */
+export async function endFailedPool(
+  pool: { end: (opts?: { timeout?: number }) => Promise<void> },
+): Promise<void> {
+  // silent-read-ok: tearing down a failed connect pool; caller rethrows the original connect error
+  await pool.end({ timeout: 0 }).catch(() => {});
 }
 
 /**
@@ -560,11 +569,17 @@ export async function connect(config: EngineConfig, hooks: PoolHealthHooks = {})
     await setSessionDefaults(sql);
     return true; // we created the singleton — caller is the owner
   } catch (e: unknown) {
+    const failed = sql;
     sql = null;
     connectedUrl = null;
+    if (failed) await endFailedPool(failed);
     const securityRefusal = await postgresSecurityConnectError(url, e, connectOpts);
     if (securityRefusal) throw securityRefusal;
     const msg = e instanceof Error ? e.message : String(e);
+    const diagnosis = classifyPgAccessError(e, { url });
+    if (diagnosis.reason === 'pool_exhausted') {
+      throw new GBrainError('Cannot connect to database (pool exhausted)', msg, diagnosis.remediation);
+    }
     throw new GBrainError(
       'Cannot connect to database',
       msg,
@@ -644,6 +659,8 @@ export interface ConnectWithRetryOpts {
    * keeps failing fast on a timeout, which usually means a bad route.
    */
   retryConnectTimeout?: boolean;
+  /** Jitter source in [0, 1); test seam, defaults to Math.random. */
+  random?: () => number;
 }
 
 export async function connectWithRetry(
@@ -663,12 +680,16 @@ export async function connectWithRetry(
       return;
     } catch (e: unknown) {
       lastErr = e;
-      const retryable = isRetryableDbConnectError(e) || (opts.retryConnectTimeout === true && isConnectTimeoutError(e));
+      const retryable = isRetryableDbConnectError(e)
+        || classifyPgAccessError(e).reason === 'pool_exhausted'
+        || (opts.retryConnectTimeout === true && isConnectTimeoutError(e));
       const isLast = i === attempts - 1;
       if (!retryable || isLast) {
         throw e;
       }
-      const delay = baseDelayMs * Math.pow(2, i);
+      const rawRand = (opts.random ?? Math.random)();
+      const jitter = Number.isFinite(rawRand) ? Math.min(1, Math.max(0, rawRand)) : 0.5;
+      const delay = Math.round(baseDelayMs * Math.pow(2, i) * (0.5 + 0.5 * jitter));
       const msg = e instanceof Error ? e.message : String(e);
       log(`[connect] attempt ${i + 1} failed (${msg.slice(0, 80)}), retrying in ${delay}ms`);
       await new Promise(resolve => setTimeout(resolve, delay));

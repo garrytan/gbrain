@@ -57,6 +57,9 @@ const CONN_PATTERNS = [
   /too many clients already/i,
   /max.*clients?.*in session mode/i,
   /remaining connection slots are reserved/i,
+  // Supavisor transaction-mode client cap: "(EMAXCONN) max client connections reached, limit: 200".
+  /\bEMAXCONN\b/i,
+  /max client connections reached/i,
 ];
 
 interface PgError {
@@ -186,7 +189,8 @@ export function isRetryableConnError(err: unknown): boolean {
   // when the error wrapper is gbrain-internal.
   if (
     err && typeof err === 'object' &&
-    (err as PgError).problem === 'No database connection'
+    ((err as PgError).problem === 'No database connection' ||
+      (err as PgError).problem === 'Cannot connect to database (pool exhausted)')
   ) {
     return true;
   }

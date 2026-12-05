@@ -610,10 +610,10 @@ export class PostgresEngine implements BrainEngine {
         opts.prepare = prepare;
       }
       const instanceOpts = embedded ? { ...opts, ...settingsConnectionOptions(url) } : opts;
-      this._sql = postgres(url, traceSqlOptions(withPgTls(url, instanceOpts), 'instance'));
-      await db.checkPoolAndLoadSharedTypes(this._sql, url, { persisted: !embedded }).catch(async (e: unknown) => { throw (await postgresSecurityConnectError(url, e, instanceOpts)) ?? e; });
-      await db.setSessionDefaults(this._sql);
-      this._connectionStyle = 'instance';
+      const pool = postgres(url, traceSqlOptions(withPgTls(url, instanceOpts), 'instance'));
+      try { await db.checkPoolAndLoadSharedTypes(pool, url, { persisted: !embedded }); await db.setSessionDefaults(pool); }
+      catch (e: unknown) { await db.endFailedPool(pool); throw (await postgresSecurityConnectError(url, e, instanceOpts)) ?? e; }
+      this._sql = pool; this._connectionStyle = 'instance';
 
       // v0.30.1: instance-owned ConnectionManager wraps the read pool we just
       // built. Parent inheritance (T5/X1): worker engines pass their parent's

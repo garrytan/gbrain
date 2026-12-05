@@ -59,7 +59,7 @@ export type PgAccessReason =
   | 'permission_denied'   // 28000 / 42501 (RLS or missing GRANT)
   | 'tenant_not_found'    // Supavisor "Tenant or user not found"
   | 'ssl_required'        // server demands SSL / pg_hba no-encryption reject
-  | 'pool_exhausted'      // 53300 / EMAXCONNSESSION / slot exhaustion
+  | 'pool_exhausted'      // 53300 / EMAXCONN / EMAXCONNSESSION / slot exhaustion
   | 'conn_refused'        // ECONNREFUSED
   | 'dns_failed'          // ENOTFOUND / EAI_AGAIN
   | 'network_unreachable' // ENETUNREACH / EHOSTUNREACH / ETIMEDOUT / CONNECT_TIMEOUT
@@ -307,8 +307,8 @@ const REASON_ROWS: ReadonlyArray<ReasonRow> = [
     reason: 'pool_exhausted',
     transient: true,
     codes: ['53300'],
-    patterns: [/EMAXCONNSESSION/i, /too many clients already/i, /max.*clients?.*in session mode/i, /remaining connection slots are reserved/i],
-    remediation: `Connection slots are exhausted: the pooler client limit is below the sum of every gbrain process's pool. Keep each long-running process (serve, autopilot, jobs work) at export GBRAIN_POOL_SIZE=${RESIDENT_POOL_FLOOR} or more and run fewer of them (share one gbrain serve --http), or raise the pooler limit; one-shot CLI commands may use GBRAIN_POOL_SIZE=2. See docs/ENGINES.md#pool-sizing.`,
+    patterns: [/EMAXCONNSESSION/i, /\bEMAXCONN\b/i, /max client connections reached/i, /too many clients already/i, /max.*clients?.*in session mode/i, /remaining connection slots are reserved/i],
+    remediation: `Connection slots are exhausted: the pooler client limit is below the sum of every gbrain process's pool (GBRAIN_POOL_SIZE, plus GBRAIN_DIRECT_POOL_SIZE where a direct route is configured). Keep each long-running process (serve, autopilot, jobs work) at export GBRAIN_POOL_SIZE=${RESIDENT_POOL_FLOOR} or more and run fewer of them (share one gbrain serve --http), or raise the pooler limit; one-shot CLI commands may use GBRAIN_POOL_SIZE=2. See docs/ENGINES.md#pool-sizing.`,
     fix: { kind: 'set_env', name: 'GBRAIN_POOL_SIZE', value: String(RESIDENT_POOL_FLOOR), why: `the floor for a long-running process; when processes x ${RESIDENT_POOL_FLOOR} exceeds the pooler limit, run fewer processes instead of going lower` },
   },
   {
