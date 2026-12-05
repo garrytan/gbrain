@@ -15,6 +15,7 @@
         "@aws-sdk/s3-request-presigner": "3.1028.0",
         "@dqbd/tiktoken": "^1.0.22",
         "@electric-sql/pglite": "0.4.3",
+        "@gskills/core": "https://github.com/garrytan/gskills/releases/download/v1.0.0/gskills-core-1.0.0.tgz",
         "@jsquash/avif": "^2.1.1",
         "@jsquash/png": "^3.1.1",
         "@modelcontextprotocol/sdk": "1.32.1",
@@ -174,6 +175,8 @@
     "@dqbd/tiktoken": ["@dqbd/tiktoken@1.0.22", "", {}, "sha512-RYhO8xeHkMNX5Ixqf4M1Ve3siCYJY/dI0yLnlX4M4oIEDOvjMIQ+E+3OUpAaZcWTaMtQJzGcDAghYfllpx3i/w=="],
 
     "@electric-sql/pglite": ["@electric-sql/pglite@0.4.3", "", {}, "sha512-ichuWTgtd4mOM1G4SpyGJa5trT03lWbMypDV0fUXUCXg5hiHqVAz/bZyV68NqmkLB7WcYmj1RMJVSp8HV/v/ZQ=="],
+
+    "@gskills/core": ["@gskills/core@https://github.com/garrytan/gskills/releases/download/v1.0.0/gskills-core-1.0.0.tgz", { "dependencies": { "js-yaml": "4.3.2" } }, "sha512-2m0Hf5wwZXy+0kfm1fO8+vnDLs4D9HZUhfnTXsRB+uN7xytXE4IexcUhGGQgLu6LAXqUrZdC86kTwwAVbwj/1w=="],
 
     "@hono/node-server": ["@hono/node-server@2.1.8", "", { "peerDependencies": { "hono": "^4 || ^5.0.0-0" } }, "sha512-jdf7FHh6A1lzjpHHQUgxsg2GeER2vMetnAOfeActzcoli6jamlK+NAwL6Dsr5Fl3BS3tYUQzCdtZjU8Qxv7bEA=="],
 
