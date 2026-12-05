@@ -141,7 +141,7 @@ async function countInScope(engine: Pick<BrainEngine, 'executeRaw'>, scope: Proj
         EXISTS (SELECT 1 FROM pages p JOIN sources s ON s.id = p.source_id ${join} WHERE p.id = $${n + 1}::int AND p.deleted_at IS NULL AND ${where}${classGuard}) AS top_counted`}
       FROM (SELECT p.id, p.type, p.page_kind, lower(COALESCE(p.title, '') || ' ' || p.slug) AS haystack${classed ? `, cls.class AS class` : ''}
         FROM pages p JOIN sources s ON s.id = p.source_id ${join}${classed ? `
-        CROSS JOIN LATERAL (SELECT ${projectionClassSql('p', 's')} AS class) cls` : ''}
+        CROSS JOIN LATERAL (SELECT ${projectionClassSql('p', 's')} AS class OFFSET 0) cls` : ''}
         WHERE p.deleted_at IS NULL AND ${where}${classed ? ` AND cls.class NOT IN ('protected','archived')` : ''} AND ${filters.join(' AND ')}
         LIMIT ${COVERAGE_COUNT_CAP}) x`,
       params,

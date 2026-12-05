@@ -1797,7 +1797,6 @@ export class PostgresEngine implements BrainEngine {
       params.push(opts.sourceId);
       sourceClause = `AND p.source_id = $${params.length}`;
     }
-    const scope = sourceClause ? { idx: params.length, many: !!opts?.sourceIds?.length } : null;
     params.push(limit);
     const limitParam = `$${params.length}`;
     params.push(offset);
@@ -1810,33 +1809,33 @@ export class PostgresEngine implements BrainEngine {
     const ftsLang = getFtsLanguage();
     const chunkFilters = `${detailLow ? `AND cc.chunk_source = 'compiled_truth'` : ''} ${languageClause} ${symbolKindClause}`;
     const score = `ts_rank(cc.search_vector, websearch_to_tsquery('${ftsLang}', $1)) * ${sourceFactorCase}`;
-    const pageJoin = `SELECT p.id AS page_id, cc.id AS chunk_id, ${score} AS score
-      FROM content_chunks cc
+    // Unbounded chunk-grain ranking has no candidate cap, so keep the page join planner-selectable
+    // (only fence the FTS chunk scan under excludePrivate so visibility subplans cannot flip it to a seq scan).
+    const chunkFrom = opts?.excludePrivate
+      ? `(-- chunk-visibility-ok: joined to pages p under visibilityClause (chunkAlias: 'cc') immediately below
+          SELECT cc.id, cc.page_id, cc.search_vector, cc.body_generation FROM content_chunks cc
+          WHERE cc.search_vector @@ websearch_to_tsquery('${ftsLang}', $1) ${chunkFilters} OFFSET 0) cc`
+      : `content_chunks cc`;
+    const candidates = `SELECT p.id AS page_id, cc.id AS chunk_id, ${score} AS score
+      FROM ${chunkFrom}
       JOIN pages p ON p.id = cc.page_id
       JOIN sources s ON s.id = p.source_id
-      WHERE cc.search_vector @@ websearch_to_tsquery('${ftsLang}', $1)
+      WHERE ${opts?.excludePrivate ? '1=1' : `cc.search_vector @@ websearch_to_tsquery('${ftsLang}', $1) ${chunkFilters}`}
         ${typeClause}
         ${typesClause}
         ${excludeSlugsClause}
-        ${chunkFilters}
         ${afterDateClause}
         ${beforeDateClause}
         ${sourceClause}
         ${hardExcludeClause}
         ${visibilityClause}`;
-    const candidates = keywordCandidatesSql(ftsLang, {
-      excludePrivate: opts?.excludePrivate, pageFiltered: !!(typeClause || typesClause || afterDateClause || beforeDateClause),
-      score, pageJoin, chunkFilters, pageFilters: `${excludeSlugsClause} ${sourceClause} ${hardExcludeClause} ${visibilityClause}`, scope, textOnly: false,
-    });
     const rawQuery = keywordChunksQuerySql(candidates, limitParam, offsetParam);
 
     // RLS scope binding + search-only timeout. alwaysTransaction: master
     // already wrapped this in sql.begin() for the transaction-local timeout;
     // scope, JIT off and the timeout are one settings statement.
     const statementTimeout = await this.keywordStatementTimeoutSetting();
-    const settings = candidates !== pageJoin
-      ? { statement_timeout: statementTimeout, enable_seqscan: 'off', ...KEYWORD_STATEMENT_SETTINGS }
-      : { statement_timeout: statementTimeout, ...KEYWORD_STATEMENT_SETTINGS };
+    const settings = { statement_timeout: statementTimeout, ...KEYWORD_STATEMENT_SETTINGS };
     const rows = await this.withScopedReadTransaction(opts?.sourceIds, opts?.sourceId,
       tx => tx.unsafe(rawQuery, params as Parameters<typeof tx.unsafe>[1]),
       { alwaysTransaction: true, jitOff: true, settings });

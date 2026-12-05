@@ -227,7 +227,7 @@ export function buildKeywordCountStatement(query: string, opts: SearchOpts | und
   return {
     sql: `SELECT CASE WHEN ${allSources} THEN ${chunkDrivenCount} ELSE (${pageJoinSql}) END::int AS n`,
     params,
-    chunkDriven: true,
+    chunkDriven: false,
   };
 }
 
@@ -322,6 +322,6 @@ function pagesStatement(m: KeywordMatch | null, page: KeywordPageWindow, handles
       FROM kept k JOIN pages p ON p.id = k.page_id JOIN content_chunks cc ON cc.id = k.chunk_id -- chunk-visibility-ok: kept holds only chunks the matched arms passed through keywordFilters (buildVisibilityClause with the chunk alias)
       ORDER BY k.score DESC, k.page_id ASC`,
     params,
-    chunkDriven: useChunkDriven,
+    chunkDriven: useChunkDriven && !m.scope,
   };
 }

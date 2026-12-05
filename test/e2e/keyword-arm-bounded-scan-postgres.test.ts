@@ -108,7 +108,7 @@ describe('bounded keyword arm (postgres)', () => {
       // needs_rederive anti-check must never degrade to a quadratic join-filter scan across every matched row
       const quadraticRederive = planNodes.filter(
         node => node['Node Type'] === 'Nested Loop' && node['Join Type'] === 'Anti'
-          && (node['Rows Removed by Join Filter'] ?? 0) > 1000
+          && (node['Rows Removed by Join Filter'] ?? 0) * (node['Actual Loops'] ?? 1) > 1000
           && nodes(node).some(child => child['Relation Name'] === 'needs_rederive'),
       );
       expect(quadraticRederive).toEqual([]);

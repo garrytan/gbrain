@@ -128,16 +128,14 @@ export function buildKeywordChunkMatch(ftsLang: string, excludePrivate: boolean 
 export function keywordCandidatesSql(ftsLang: string, c: {
   excludePrivate?: boolean; pageFiltered: boolean; score: string; pageJoin: string; chunkFilters: string; pageFilters: string;
   scope: { idx: number; many: boolean } | null;
-  textOnly?: boolean;
 }): string {
   if (c.pageFiltered) return c.pageJoin;
-  const modalityFilter = c.textOnly === false ? '' : `AND cc.modality = 'text'`;
   // chunk-visibility-ok: pageFilters carries buildVisibilityClause(..., { chunkAlias: 'cc' }), applied to every candidate in the page probe
   const chunkDriven = `SELECT p.id AS page_id, cc.id AS chunk_id, ${c.score} AS score
         FROM (
           SELECT cc.id, cc.page_id, cc.search_vector, cc.body_generation
           FROM content_chunks cc
-          WHERE cc.search_vector @@ websearch_to_tsquery('${ftsLang}', $1) ${modalityFilter} ${c.chunkFilters}
+          WHERE cc.search_vector @@ websearch_to_tsquery('${ftsLang}', $1) AND cc.modality = 'text' ${c.chunkFilters}
           OFFSET 0
         ) cc
         CROSS JOIN LATERAL (

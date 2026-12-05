@@ -36,6 +36,7 @@ import {
   parseKeywordTimeoutStats,
 } from '../../../core/postgres-engine/keyword-timeout-cache.ts';
 import { isStatementTimeoutError } from '../../../core/retry-matcher.ts';
+import { KEYWORD_STATEMENT_SETTINGS } from '../../../core/search/keyword-chunk-match.ts';
 import { buildKeywordCountStatement } from '../../../core/search/keyword-statement.ts';
 
 const name = 'keyword_plan';
@@ -93,7 +94,13 @@ export function engineKeywordPlanProbe(engine: BrainEngine): KeywordPlanProbe {
     async explain(term) {
       const statement = buildKeywordCountStatement(term, undefined);
       if (!statement) return [];
-      const rows = await engine.executeRaw<Record<string, unknown>>(`EXPLAIN (FORMAT JSON) ${statement.sql}`, statement.params);
+      const rows = await engine.transaction(async tx => {
+        for (const [key, value] of Object.entries(KEYWORD_STATEMENT_SETTINGS)) {
+          await tx.executeRaw(`SELECT set_config($1, $2, true)`, [key, value]);
+        }
+        if (statement.chunkDriven) await tx.executeRaw(`SELECT set_config('enable_seqscan', 'off', true)`);
+        return tx.executeRaw<Record<string, unknown>>(`EXPLAIN (FORMAT JSON) ${statement.sql}`, statement.params);
+      });
       const plan = rows[0] ? (Object.values(rows[0])[0] as PlanNode[] | string) : undefined;
       const parsed = typeof plan === 'string' ? (JSON.parse(plan) as PlanNode[]) : plan;
       return chunkScans(parsed?.[0]?.Plan);
