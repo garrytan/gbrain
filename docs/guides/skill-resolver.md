@@ -332,7 +332,10 @@ loads the library only from `~/.gbrain/lib`, owned by the gateway's user, not
 writable by others and matching the recorded sha256.
 
 Flipping modes or knobs only rewrites the state file, which the plugin reads
-on its next turn, so no OpenClaw command runs and the gateway does not reload:
+without restarting OpenClaw or tearing down its warm worker thread. Metadata-only
+state rewrites keep the existing warm worker running, and library updates pre-warm
+a replacement worker asynchronously before swapping atomically with bounded
+cleanup of the old worker so active turns never hit a cold respawn inside the deadline:
 
 - `--skill-loading shadow`: rank and log what would have been suggested
   (`would_suggest`), inject nothing. Use it to measure before going live.

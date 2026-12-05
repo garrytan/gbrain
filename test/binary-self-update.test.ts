@@ -34,8 +34,11 @@ const OTHER_DIGEST = 'b'.repeat(64);
  * SLSA-provenance attestation. Used to isolate the non-integrity behaviors that
  * predate this gate.
  */
+const LEGACY_UNPINNED_KEYRING = { enforcedFromVersion: null, keys: [] } as const;
+
 function passingIntegrity(assetName: string, digest = FAKE_DIGEST) {
   return {
+    keyring: LEGACY_UNPINNED_KEYRING,
     computeDigest: () => digest,
     fetchAttestation: async (): Promise<ParsedAttestation[]> => [
       { subjects: [{ name: assetName, sha256: digest }], builderId: VALID_BUILDER },
@@ -142,6 +145,7 @@ describe('runBinarySelfUpdate', () => {
       const res = await runBinarySelfUpdate(target, {
         platform: 'darwin',
         arch: 'arm64',
+        keyring: LEGACY_UNPINNED_KEYRING,
         fetchRelease: async () => ({ tag: 'v9.9.9', assets: ASSETS }),
         download: async () => {
           throw new Error('disk full');
@@ -202,6 +206,7 @@ describe('runBinarySelfUpdate', () => {
       const res = await runBinarySelfUpdate(target, {
         platform: 'darwin',
         arch: 'arm64',
+        keyring: LEGACY_UNPINNED_KEYRING,
         fetchRelease: async () => ({ tag: 'v9.9.9', assets: ASSETS }),
         download: async (_url, dest) => writeFileSync(dest, 'TAMPERED'),
         computeDigest: () => FAKE_DIGEST,
@@ -228,6 +233,7 @@ describe('runBinarySelfUpdate', () => {
       const res = await runBinarySelfUpdate(target, {
         platform: 'darwin',
         arch: 'arm64',
+        keyring: LEGACY_UNPINNED_KEYRING,
         fetchRelease: async () => ({ tag: 'v9.9.9', assets: ASSETS }),
         download: async (_url, dest) => writeFileSync(dest, 'NEW'),
         computeDigest: () => FAKE_DIGEST,
@@ -252,6 +258,7 @@ describe('runBinarySelfUpdate', () => {
       const res = await runBinarySelfUpdate(target, {
         platform: 'darwin',
         arch: 'arm64',
+        keyring: LEGACY_UNPINNED_KEYRING,
         fetchRelease: async () => ({ tag: 'v9.9.9', assets: ASSETS }),
         download: async (_url, dest) => writeFileSync(dest, 'NEW'),
         computeDigest: () => FAKE_DIGEST,
@@ -275,6 +282,7 @@ describe('runBinarySelfUpdate', () => {
       const res = await runBinarySelfUpdate(target, {
         platform: 'darwin',
         arch: 'arm64',
+        keyring: LEGACY_UNPINNED_KEYRING,
         fetchRelease: async () => ({ tag: 'v9.9.9', assets: ASSETS }),
         download: async (_url, dest) => writeFileSync(dest, 'NEW'),
         computeDigest: () => FAKE_DIGEST,
@@ -300,6 +308,7 @@ describe('runBinarySelfUpdate', () => {
       const res = await runBinarySelfUpdate(target, {
         platform: 'darwin',
         arch: 'arm64',
+        keyring: LEGACY_UNPINNED_KEYRING,
         fetchRelease: async () => ({ tag: 'v9.9.9', assets: ASSETS }),
         download: async (_url, dest) => writeFileSync(dest, 'NEW'),
         computeDigest: () => FAKE_DIGEST,
@@ -325,6 +334,7 @@ describe('runBinarySelfUpdate: compressed archive', () => {
   /** The archive and the raw binary are attested separately; digests are keyed by what was downloaded. */
   function archiveAware(downloaded: Map<string, string>) {
     return {
+      keyring: LEGACY_UNPINNED_KEYRING,
       computeDigest: (p: string) => (p.endsWith('.tar.xz') ? ARCHIVE_DIGEST : FAKE_DIGEST),
       fetchAttestation: async (digest: string): Promise<ParsedAttestation[]> => [
         { subjects: [{ name: digest === ARCHIVE_DIGEST ? 'gbrain-linux-x64.tar.xz' : 'gbrain-linux-x64', sha256: digest }], builderId: VALID_BUILDER },

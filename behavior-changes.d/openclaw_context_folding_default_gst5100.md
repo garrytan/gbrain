@@ -1,0 +1,4 @@
+---
+kind: default
+---
+OpenClaw's gbrain-context-engine plugin now owns compaction by default using context folding with unfold(id) instead of immediately delegating to OpenClaw's summary compaction. Older finished tool outputs outside the last two tool-calling steps are replaced with short labelled notes (fold id, tool name, byte/char/line size, first and last lines), full payloads are stored per session under ~/.gbrain/context-folds/ (0700/0600, bounded with automatic FIFO eviction), and the agent can expand any retained note on demand via the unfold(id) tool. If folding cannot fit the remaining token room, or if custom /compact instructions are supplied, compaction automatically falls back to OpenClaw's runtime compactor. To restore legacy pass-through compaction, set plugins.entries.gbrain-context-engine.config.contextFolding to false in openclaw.json, context_folding to false in ~/.gbrain/config.json, or GBRAIN_CONTEXT_FOLDING=0 in the gateway environment.
