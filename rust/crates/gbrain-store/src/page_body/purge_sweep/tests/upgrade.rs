@@ -245,6 +245,11 @@ fn after_the_upgrade_a_text_a_page_still_names_survives_the_sweep_and_the_delete
     );
 }
 
+/// The brain the measurement builds and reads: `brain` inside the directory the build step made.
+fn measured_brain(dir: &str) -> std::path::PathBuf {
+    std::path::Path::new(dir).join("brain")
+}
+
 /// The cost of the format 25 upgrade on a large brain, run by hand in two processes (ignored in the suite):
 /// `GBRAIN_MF2_MEASURE=build:<rows>:<dir>` writes a format-20 brain with `<rows>` manifest rows (each text named by
 /// 10 rows, and one recorded text per text) under `<dir>`; `GBRAIN_MF2_MEASURE=upgrade:<dir>` then runs the upgrade's
@@ -267,13 +272,13 @@ fn measure_the_format_25_upgrade() {
     match parts.as_slice() {
         ["build", rows, dir] => {
             let rows: usize = rows.parse().unwrap();
-            let dir = std::path::Path::new(dir);
-            // The fixture overwrites manifest rows and stamps the records as format 20: only a directory made for it.
-            assert!(
-                !dir.exists() || dir.read_dir().unwrap().next().is_none(),
-                "{} is not empty: the fixture builder writes only into a new directory",
-                dir.display()
-            );
+            // The fixture overwrites manifest rows and stamps the records as format 20, so it writes only into a
+            // directory it makes itself: `create_dir` fails when the path exists, in the same call that makes it, so no
+            // existing brain can be opened in its place. The brain is the `brain` directory inside it.
+            std::fs::create_dir(dir).unwrap_or_else(|e| {
+                panic!("{dir}: the fixture builder writes only into a directory it makes ({e})")
+            });
+            let dir = &measured_brain(dir);
             let store = Store::open_dir(dir, OpenOptions::default()).unwrap();
             add_page(&store, 0, &["template text\n".to_string()]);
             drop(store);
@@ -348,7 +353,7 @@ fn measure_the_format_25_upgrade() {
             println!("MEASURE built {rows} manifest rows at format {PREVIOUS_FORMAT}");
         }
         ["upgrade", dir] => {
-            let path = std::path::Path::new(dir).join(crate::format::RECORDS_FILE);
+            let path = measured_brain(dir).join(crate::format::RECORDS_FILE);
             let kv = crate::redb_kv::RedbKv::open_existing_path(&path).unwrap();
             let before = peak_kib();
             let started = std::time::Instant::now();
@@ -368,7 +373,7 @@ fn measure_the_format_25_upgrade() {
         }
         ["read", dir] => {
             // The baseline: one write transaction that reads every record the upgrade reads and writes nothing.
-            let path = std::path::Path::new(dir).join(crate::format::RECORDS_FILE);
+            let path = measured_brain(dir).join(crate::format::RECORDS_FILE);
             let kv = crate::redb_kv::RedbKv::open_existing_path(&path).unwrap();
             let started = std::time::Instant::now();
             let tx = kv.begin_write_exclusive().unwrap();
