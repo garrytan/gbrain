@@ -248,6 +248,7 @@ src/core/connectors/providers/claude.ts	module_collection	3	W6: per-engine state
 src/core/connectors/spool.ts	fs_import	1	W7: filesystem boundary moves to the local app
 src/core/consent-cli.ts	process_global	1	W7: process-wide effects move to src/cli
 src/core/consent.ts	fs_import	1	W7: filesystem boundary moves to the local app
+src/core/consent.ts	process_global	1	W7: process-wide effects move to src/cli
 src/core/console-prefix.ts	als_store	3	W2: engine scope (decision E) replaces ad hoc async context
 src/core/content-repair/llm.ts	load_config	1	W6: settings plane out of the core
 src/core/content-repair/llm.ts	process_env	1	W6: settings plane out of the core
