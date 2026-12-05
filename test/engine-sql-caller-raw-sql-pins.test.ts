@@ -3287,6 +3287,26 @@ const PINS: Pin[] = [
     texts: ['SELECT value FROM config WHERE key=$1'],
   },
   {
+    from: 'src/core/persistence/sync-pass.ts:460 readPages (a confirm round: the named page ids)',
+    case: { method: 'readSyncImportPageRows', variant: 'ids', run: e => e.readSyncImportPageRows(SYNC_PASS_Q, { ids: ['1', '2'] }) },
+    texts: () => [`${syncPassSelect(false)} AND p.id = ANY($5::bigint[]) ORDER BY p.id`],
+  },
+  {
+    from: 'src/core/persistence/sync-pass.ts:488 readPages (PGLite\'s keyset page)',
+    case: { method: 'readSyncImportPageRows', variant: 'keyset', run: e => e.readSyncImportPageRows(SYNC_PASS_Q, { after: 0, limit: 2_000 }) },
+    texts: () => [`${syncPassSelect(false)} AND p.id>$5 ORDER BY p.id LIMIT 2000`],
+  },
+  {
+    from: 'src/core/persistence/sync-pass.ts:468 readPages (Postgres\'s whole-source cursor, the record subquery kept by OFFSET 0)',
+    case: { method: 'declareSyncImportPageCursor', variant: 'default', run: e => e.declareSyncImportPageCursor(SYNC_PASS_Q) },
+    texts: () => ['SET LOCAL cursor_tuple_fraction = 1', `DECLARE sync_pass_pages NO SCROLL CURSOR FOR ${syncPassSelect(true)}`],
+  },
+  {
+    from: 'src/core/persistence/sync-pass.ts:472 readPages (a cursor fetch)',
+    case: { method: 'fetchSyncImportPageCursor', variant: 'default', run: e => e.fetchSyncImportPageCursor(4_000) },
+    texts: ['FETCH 4000 FROM sync_pass_pages'],
+  },
+  {
     from: 'src/core/persistence/sync-admission.ts:98 writeSyncAdmission (the dating row)',
     case: { method: 'writeSyncAdmissionStamp', variant: 'default', run: e => e.writeSyncAdmissionStamp('sync-admission', 'brain', 'imports_only'),
       rows: [[/^INSERT INTO op_checkpoints\(op,fingerprint,completed_keys,updated_at\)/, [{ set_at: '2026-01-01T00:00:00+00:00' }]]] },

@@ -59,23 +59,29 @@ import * as chronicleEvents from './chronicle-events.ts';
 import * as chronicleReads from './chronicle-reads.ts';
 import * as factsProvenance from './facts-provenance.ts';
 import * as trustTierReads from './trust-tier-reads.ts';
+import * as checkpointValidation from './checkpoint-validation.ts';
 import * as jobs from './jobs.ts';
 import * as housekeeping from './housekeeping.ts';
 import * as notifier from './notifier.ts';
+import * as effectScans from './effect-scans.ts';
 import * as ownerScans from './owner-scans.ts';
 import * as effectWorker from './effect-worker.ts';
 import * as noopSettle from './noop-settle.ts';
 import * as pageEmbeddingBudget from './page-embedding-budget.ts';
+import * as persistenceIdentity from './persistence-identity.ts';
 import * as writeMisc from './write-misc.ts';
 import * as chronicleLedger from './chronicle-ledger.ts';
 import * as pageMutationReads from './page-mutation-reads.ts';
 import * as writerAdmin from './writer-admin.ts';
 import * as writerRelease from './writer-release.ts';
 import * as publicationJournal from './publication-journal.ts';
+import * as persistenceUpkeep from './persistence-upkeep.ts';
+import * as gitDurability from './git-durability.ts';
 import * as manualLinks from './manual-links.ts';
 import * as writerStatus from './writer-status.ts';
 import * as collateStoreReads from './collate-store-reads.ts';
 import * as writeAttribution from './write-attribution.ts';
+import * as opCheckpoint from './op-checkpoint.ts';
 import * as accessPolicy from './access-policy.ts';
 import * as accessSetup from './access-setup.ts';
 import * as linkTemporal from './link-temporal.ts';
@@ -104,7 +110,6 @@ import * as synopsisTier from './synopsis-tier.ts';
 import * as remoteLinks from './remote-links.ts';
 import * as volunteerEvents from './volunteer-events.ts';
 import * as access from './access.ts';
-import * as opCheckpoint from './op-checkpoint.ts';
 import * as sources from './sources.ts';
 import * as versions from './versions.ts';
 import * as extraction from './extraction.ts';
@@ -120,7 +125,6 @@ import * as embeddings from './embeddings.ts';
 import * as cliSources from './cli-sources.ts';
 import * as cliReadsImport from './cli-reads-import.ts';
 import * as importMembers from './import-members.ts';
-import * as persistenceIdentity from './persistence-identity.ts';
 
 const { readBrainMode: _brainModeHelper, ...writerReleaseMembers } = writerRelease;
 
@@ -158,6 +162,7 @@ export const STORE_MEMBERS = {
   ...chronicleEvents, ...chronicleReads,
   // Typed reads of stamped trust tiers (rust/docs/store/trust.md, "Tier reads").
   ...trustTierReads, ...cycleReads,
+  ...checkpointValidation,
   // The persistence brain identity the store already keeps (rust/docs/store/journal.md).
   ...persistenceIdentity,
   // Search telemetry (rust/docs/store/telemetry.md).
@@ -167,7 +172,7 @@ export const STORE_MEMBERS = {
   // Alias fan-out reads (rust/docs/store/alias_fanout_reads.md).
   ...aliasFanoutReads,
   ...entityIdentities,
-  ...persistence, ...housekeeping, ...ownerScans, ...effectWorker, ...noopSettle,
+  ...persistence, ...housekeeping, ...effectScans, ...ownerScans, ...effectWorker, ...noopSettle,
   // The commit notifier's host lease and host source list (rust/docs/store/persistence.md, "Commit notifier").
   ...notifier,
   // The page embedding ledger on the paid path (rust/docs/store/embeddings.md).
@@ -184,6 +189,9 @@ export const STORE_MEMBERS = {
   ...writerReleaseMembers,
   // A bound publication's request-row reads and writes around its files (same doc, "Publication journal").
   ...publicationJournal,
+  // The write journal's upkeep statements (rust/docs/store/persistence.md, "Upkeep").
+  ...persistenceUpkeep,
+  ...gitDurability,
   ...manualLinks,
   ...writerStatus,
   // Reads callers once ran through executeRaw: feedback, pins, credentials (rust/docs/store).

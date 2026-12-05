@@ -24,6 +24,7 @@ export const CONTENT_MEMBERS = {
   readArchivedVersionBody: 'page_versions',
   listOverwriteCandidates: 'page_versions',
   listVersionsAfter: 'page_versions',
+  moveTwinRelationships: 'links',
   listOverwriteLivePages: 'page_versions',
   readVersionContent: 'page_versions',
   readPageVersionRow: 'page_versions',

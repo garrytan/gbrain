@@ -58,6 +58,8 @@ export const PAGES_MEMBERS = {
   readSeedTitleSlugs: 'pages',
   readPageBodySizes: 'pages',
   getPage: 'pages',
+  moveTwinPageChildren: 'pages',
+  movePageVersions: 'pages',
   recordRenameAlias: 'pages',
   readPageSnapshot: 'pages',
   // the chronicle decision's stored truth lead and a page write's pre-admission reads (engine-sql/page-mutation-reads.ts)
@@ -289,8 +291,15 @@ export const PAGES_MEMBERS = {
   readOpCheckpointRecords: 'persistence_journal',
   listPreviewHashCheckpoints: 'persistence_journal',
   writeOpCheckpointRecords: 'persistence_journal',
+  readAtomGeneration: 'persistence_journal',
+  recordAtomGenerationBump: 'persistence_journal',
+  readSyncImportPageRows: 'persistence_journal',
   writeSyncAdmissionStamp: 'persistence_journal',
   readSyncAdmissionEffects: 'persistence_journal',
+  // Postgres's whole-source sync pass cursor (persistence/sync-pass.ts readPages). The store has no cursor; a Rust sync
+  // pass stops before it, at the round snapshot's raw SET TRANSACTION. Both refuse by name.
+  declareSyncImportPageCursor: 'persistence_journal',
+  fetchSyncImportPageCursor: 'persistence_journal',
   readOpCheckpointRecord: 'persistence_journal',
   writeOpCheckpointRecord: 'persistence_journal',
   // Repair bookkeeping (engine-sql/repair-bookkeeping.ts): source incarnations, writer bindings and connector
@@ -351,6 +360,9 @@ export const PAGES_MEMBERS = {
   // Writer administration (the reviewed --expected-state digest, the operator lock, transfer prepare and cancel).
   readWriterAdminState: 'persistence_journal',
   writerAdminStore: 'persistence_journal',
+  // The head-blocker probe (engine-sql/head-blocker.ts).
+  readHeadBlockerRows: 'persistence_journal',
+  readRecoveringHeadRow: 'persistence_journal',
   // The managed sync checkpoint's validation reads (engine-sql/checkpoint-validation.ts).
   readIncompleteSyncReceipt: 'persistence_journal',
   readOpenPassWork: 'persistence_journal',

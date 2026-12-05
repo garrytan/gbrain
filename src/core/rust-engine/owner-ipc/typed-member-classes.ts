@@ -269,21 +269,23 @@ export const OWNER_IPC_TYPED_READS: readonly string[] = [
   'readOwnedLinks', 'readOwnerHostBinding', 'readPageSizeRows',
   'readPageSynopses', 'readPagePrivacyHidden', 'readPrefixCandidates', 'readPrefixDirs', 'readPrefixTitleMatches',
   'readReasonPurgeTombstones', 'readRefreshTiming', 'readRenameIdentityRows', 'readRetiredManagedSyncCursor', 'readSeedTitleSlugs', 'readSegmentRegions', 'readSegmentedGateEvidence',
-  'readSourceCheckoutRoot', 'readSourceMovementRows', 'readStoredConfigValue', 'readSyncAdmissionEffects', 'readSyncConversionRows', 'readSyncHeadRequestRow', 'readSyncPassRow',
+  'readSourceCheckoutRoot', 'readSourceMovementRows', 'readStoredConfigValue', 'readSyncAdmissionEffects', 'readSyncConversionRows', 'readSyncHeadRequestRow', 'readSyncImportPageRows', 'readSyncPassRow',
   'readSyncRecoveryProbeRow', 'readSyncStatusCommittedRow', 'readSyncStatusSourceRow', 'readSynopsisTierSources',
   'readTrigramCandidates', 'readUnembeddedPageSummary', 'readUnfinishedAccessMigration', 'readWantedMarkers',
   'readWorktreeAdmission', 'readWriteRequestsByRequestIds', 'readWriteWatermarkRow', 'readWriterAdminState',
   // The derived-generation ledger, its fence evidence and repair, the chronicle event, atom and take/fact preimage
   // reads (SELECTs only; the Rust store answers each from a read snapshot).
-  'countDerivedRowTaint', 'hasChronicleSkipDecision', 'heldGenerationRowsForInput',
+  'countDerivedRowTaint', 'hasBodylessPageVersion', 'hasChronicleSkipDecision', 'heldGenerationRowsForInput',
   'listAtomWriteReceipts', 'listChronicleCoverageGapRows', 'listChronicleEventSlotRows', 'listChronicleOwnedHashes', 'listEventProjectionRows',
-  'listFactIdsBySourcePrefix', 'listLiveGenerationItems',
-  'listOrphanedChronicleOwners', 'listPageContentHashes',
-  'listProducerVersionRows',
-  'listRetiredGenerationItemKeys', 'liveGenerationForOperation', 'pageSlugExists',
+  'listFactIdsBySourcePrefix', 'listFenceVersionBodies', 'listGenerationOrphanCandidates',
+  'listGenerationSourceIncarnations', 'listHeldGenerationRows', 'listLiveGenerationItems',
+  'listOrphanedChronicleOwners', 'listOwnedGenerationItems', 'listPageContentHashes', 'listPendingGenerationMembers',
+  'listProducerVersionRows', 'listRecordedFenceItemKeys', 'listRestorableGenerationRows',
+  'listRetiredGenerationItemKeys', 'listUnmatchedGenerationRows', 'liveGenerationForOperation', 'pageSlugExists',
   'readAtomOriginInput', 'readChronicleDepthRow', 'readEventProjectionId', 'readFactPreimages', 'readFenceHoldFiles',
-  'readFenceOriginGone',
-  'readGenerationPageRows', 'readGenerationRestored', 'readGenerationValve', 'readHeldGenerationContext', 'readLiveGenerationRow', 'readTakePreimages',
+  'readFenceOriginGone', 'readGenerationActivationState', 'readGenerationFenceBlocks', 'readGenerationItemsByIds',
+  'readGenerationPageRows', 'readGenerationRestored', 'readGenerationValve', 'readHeldGenerationContext',
+  'readHeldGenerationProposal', 'readLiveGenerationId', 'readLiveGenerationRow', 'readTakePreimages',
   // the write-time chronicle decision's reads (engine-sql/chronicle-ledger.ts) and a page write's pre-admission reads
   // (engine-sql/page-mutation-reads.ts): SELECTs only
   'countRecentChronicleReservations', 'hasPendingAutoChronicleRow', 'readChronicleRow', 'readPageTruthLead', 'readStoredPageHead', 'readVersionSourcePath',
@@ -382,7 +384,7 @@ export const OWNER_IPC_TYPED_READS: readonly string[] = [
   'readRowTrustTier', 'readTierProjectionPage', 'readPageInlineBody',
 
   // The repair applies' rechecks (engine-sql/repair-applies.ts).
-  'listLiveDuplicateRows', 'listCommittedRestorePages', 'listActivePositionedFactIds', 'readFactRestorePage', 'readSourceCloneRow', 'readPageVersionRow', 'hasDatabaseOnlyClaim', 'listPageAccessKeys',
+  'listLiveDuplicateRows', 'listCommittedRestorePages', 'listActivePositionedFactIds', 'readFactRestorePage', 'readSourceCloneRow', 'readPageVersionRow', 'hasDatabaseOnlyClaim', 'readAtomGeneration', 'listPageAccessKeys',
   'listAtomLineageRows', 'listChronicleEventVisibilityRows', 'listAliasOnlyPrivatePages', 'listOpenTwinRows', 'listOpenFactsWindow', 'countOpenFactReasons',
   'listLabelledPages', 'listLiveLabelRows', 'listClearDependents', 'listContextualRetrievalModes', 'listUnembeddedChunkPages',
   // The page purge port's own typed reads (each reads only: its engine-sql function and the store function it calls):
@@ -394,8 +396,9 @@ export const OWNER_IPC_TYPED_READS: readonly string[] = [
   'listPurgeClaimTakes', 'listPurgeOrigins', 'listOwedPurgeRecords', 'listReleasedPurgeOrigins', 'listManagedPurgeCandidates', 'listExpiringOriginPages', 'listRederiveHeldConceptIds', 'listExpiredPages', 'listExpiredPageIds', 'listOwedExpiredPages', 'listPurgeSegmentClaims', 'listQueuedPagePurges', 'listRejectedTakeProposalClaims', 'listRequestsForSlugs',
   'listTakeHorizons', 'listTakeProposalTombstones', 'listWaveAppliedTakeIds', 'listWriteRequestsByRequestId', 'lockHeldConcept', 'lockLiveConceptMembers',
   'lockSourceForUpdate', 'readCatalogSchemaVersion', 'readDerivationPurgeState', 'readEffectBytes', 'readExtractReceiptSeal',
-  'readExtractReceiptSlot', 'readHeldConcept', 'readConceptStatedKinds', 'readRebuildAccess', 'readHeldConceptRows', 'readIncompleteSyncReceipt', 'readIncompleteSyncReceiptRows', 'readJournalCeiling',
-  'readLiveTakePage', 'readOpCheckpointDoc', 'readOpenPassWork', 'readLabelGuardTiers', 'readPageLabelRow', 'readPrivacyOrigin', 'readPurgePageBody', 'readStrandedTakeProposalClaim', 'readTakeClaim', 'readTakeGrade', 'readTakeProposal', 'readTombstoneWindow',
+  'readExtractReceiptSlot', 'readHeadBlockerRows', 'readHeldConcept', 'readConceptStatedKinds', 'readRebuildAccess', 'readHeldConceptRows', 'readIncompleteSyncReceipt', 'readIncompleteSyncReceiptRows', 'readJournalCeiling',
+  'readLiveTakePage', 'readOpCheckpointDoc', 'readOpenPassWork', 'readLabelGuardTiers', 'readPageLabelRow', 'readPrivacyOrigin', 'readPurgePageBody',
+  'readRecoveringHeadRow', 'readStrandedTakeProposalClaim', 'readTakeClaim', 'readTakeGrade', 'readTakeProposal', 'readTombstoneWindow',
   'relationExists', 'sweepJournalChunk', 'takeProposalCached',
   // the write-time chronicle decision's reads (engine-sql/chronicle-ledger.ts): SELECTs only
   'countRecentChronicleReservations', 'hasPendingAutoChronicleRow', 'readChronicleRow', 'readPageTruthLead',
@@ -433,6 +436,12 @@ const nothingLock = 'nothing: the lock is released when the call ends, so runnin
 /** Typed writes and the read that confirms each. */
 export const OWNER_IPC_TYPED_CONFIRMING_READS: Readonly<Record<string, string>> = {
   invalidateQueryCacheRows: 'nothing: the delete removes cached search results only, so running it again deletes none of what the first run removed',
+  // repair-rust batches 6b and 6c: the twin merge's moves, the rename alias, the segmented chunk retire, the code edge clear, the secret store writes and
+  // the secret-spans page rewrites. Each is one store write (`self.write`).
+  moveTwinRelationships: 'getLinks and getBacklinks for the survivor page (the twin\'s derived links and transitions are on it)',
+  moveTwinPageChildren: 'getTimeline, getRawData, getTags and listFilesForPage for the survivor page',
+  moveTwinFacts: 'listFactsByEntity for the survivor slug',
+  movePageVersions: 'getVersions for the page the versions moved to',
   recordRenameAlias: 'listSlugAliases for the new slug',
   retireStaleSegmentChunks: 'hasStaleSegmentChunks for that page generation',
   clearCodeEdgesLeavingChunks: 'getEdgesByChunk for those chunks',
@@ -607,6 +616,8 @@ export const OWNER_IPC_TYPED_CONFIRMING_READS: Readonly<Record<string, string>> 
   tightenDatabaseFactVisibility: 'listWorldFactsFromPrivateSources for those facts (a tightened fact is no longer world)',
   tightenFencedFactVisibility: 'readFactLiveVisibility for that fact',
   expireApprovedFacts: 'listActivePositionedFactIds for those facts (an expired fact is no longer active)',
+  // Additive: a rerun bumps the generation once more, which only re-keys the page's next atom extraction (a rebuildable run key).
+  recordAtomGenerationBump: 'readAtomGeneration for that page (the generation moved on)',
   closeOpenLoop: 'listOpenLoops for that source', upsertOpenLoop: 'listOpenLoops for that source',
   completeSubagentToolExecution: 'summarizeSubagentToolExecutions for that job',
   failSubagentToolExecution: 'summarizeSubagentToolExecutions for that job',
@@ -769,6 +780,8 @@ export const OWNER_IPC_TYPED_CONFIRMING_READS: Readonly<Record<string, string>> 
   switchAccessMigration: 'readUnfinishedAccessMigration for that source',
   setEffectTransactionLimits: nothingSetting,
   lockAccessPolicy: nothingLock,
+  declareSyncImportPageCursor: nothingCursor,
+  fetchSyncImportPageCursor: nothingCursor,
   // The derived-generation ledger writes, the fence-evidence renumbering, the derived-row trust writes and the chronicle
   // event projection writes, each with the read that shows its row.
   activateGenerationRows: 'readLiveGenerationRow for that generation key',
@@ -781,12 +794,16 @@ export const OWNER_IPC_TYPED_CONFIRMING_READS: Readonly<Record<string, string>> 
   expireFactRows: 'readFactPreimages for those fact ids (their expired_at)',
   lockGenerationKey: nothingLock,
   lowerTrustTier: 'readStoredPageTier for each page id (a take or timeline row: readTakePreimages or listEventProjectionRows of its page)',
+  markGenerationActivated: 'readGenerationActivationState for that activation',
+  moveKeptFactRows: 'readFactPreimages for those fact ids (their row numbers)',
   recordConnectorSyncAttempt: 'readOpCheckpointRecord for that source\'s connector state row',
+  recordGenerationActivation: 'readGenerationActivationState for that activation',
   recordHeldGenerationRow: 'heldGenerationRowsForInput for that key and input pin',
   restoreEventProjection: 'readEventProjectionId for that depth page and date',
   restoreFactPreimage: 'readFactPreimages for those fact ids',
   scrubGenerationPageRows: 'listHeldGenerationRows for that source and readLiveGenerationRow for each key',
   scrubGenerationTextRows: 'listHeldGenerationRows for that source and readLiveGenerationRow for each key',
+  settleGenerationMember: 'listPendingGenerationMembers for that activation',
   stampPageFrontmatter: 'getPage for each stamped slug (its frontmatter)',
   // The repair, purge, rebuild, belief and archive members the batch 9 merge brought together, each with the read that tells whether it committed.
   detachPageOrigin: 'getPage for that slug and source',
