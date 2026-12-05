@@ -36,7 +36,7 @@ capability and what changed between those commits and the pin.
   cites.** Testing [The Bitter Lesson for Agent Memory](https://hatchery.build/blog/the-bitter-lesson-for-agent-memory)
   on 24 sealed workplace histories with four readers, keyword search over raw logs got 83.5% right against 86.2% with
   the whole history in context. An index of entities and dated claims on top added +12.0 points on renamed entities
-  (+7.0 to +17.0) and +11.3 on changed facts with no loss on unanticipated details, and vector search added nothing on
+  (+7.0 to +17.0) and was right on 75.5% of changed facts against 53.6%, with no loss on unanticipated details, and vector search added nothing on
   paraphrases. gbrain `v0.60.799.0` trails plain hybrid search by 6.2 points with fact extraction on and 7.7 with it
   off, and fact extraction's +1.5 does not survive correction; on changed facts it is right 29.7% of the time against
   53.6%. `particle-1` gets 60.2% right at $0.023 per

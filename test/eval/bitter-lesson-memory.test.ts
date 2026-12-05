@@ -85,7 +85,7 @@ import {
   selectJudgeForReader,
   summarizeArmTelemetry,
 } from '../../eval/runner/blm/scorer.ts';
-import { checkBlmReadOnlySql, disambiguateSqlColumns, runBlmSql } from '../../eval/runner/blm/sql-contract.ts';
+import { checkBlmReadOnlySql, disambiguateSqlColumns, RUN_SQL_MAX_ROWS, runBlmSql } from '../../eval/runner/blm/sql-contract.ts';
 import { answerTrackAQuestion, buildTrackAWorldStores, createVoyageEmbedder, createVoyageReranker } from '../../eval/runner/blm/track-a.ts';
 import { startStubUpstream } from '../../eval/runner/stub-upstream.ts';
 import {
@@ -1970,6 +1970,8 @@ describe('13. Step-11 voice audit regressions (17 findings)', () => {
 
     const refusing = createOpenAIL1Extractor({ env: { OPENAI_API_KEY: 'dummy' }, fetchImpl: respond([{ type: 'message', content: [{ type: 'refusal', refusal: 'no' }] }]) });
     await expect(refusing({ window_index: 3, sessions: [session], running_entities: [] })).rejects.toThrow(/refus/i);
+    const filtered = createOpenAIL1Extractor({ env: { OPENAI_API_KEY: 'dummy' }, maxRetries: 0, fetchImpl: (async () => new Response(JSON.stringify({ status: 'incomplete', incomplete_details: { reason: 'content_filter' }, output: [] }), { status: 200 })) as unknown as typeof fetch });
+    await expect(filtered({ window_index: 5, sessions: [session], running_entities: [] })).rejects.toThrow(/refus/i);
     const noCall = createOpenAIL1Extractor({ env: { OPENAI_API_KEY: 'dummy' }, maxRetries: 0, fetchImpl: respond([{ type: 'message', content: [{ type: 'output_text' }] }]) });
     await expect(noCall({ window_index: 4, sessions: [session], running_entities: [] })).rejects.toThrow(/no parseable record_l1_window/);
     expect(() => createOpenAIL1Extractor({ env: { OPENAI_API_KEY: 'dummy' } })).toThrow(/requires providerProxy/i);
@@ -2499,6 +2501,14 @@ describe('14. Ex 14 hardening regressions (all 16 items)', () => {
         expect(out.result.columns).toEqual(['seq', 'seq_3', 'seq_2']);
         expect(out.result.rows).toEqual([[1, 2, 3]]);
       }
+      const unbounded = await runBlmSql(stores.raw_db_path, 'WITH RECURSIVE inf(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM inf) SELECT x, x FROM inf;');
+      expect(unbounded.ok).toBe(true);
+      if (unbounded.ok) {
+        expect(unbounded.result.truncated).toBe(true);
+        expect(unbounded.result.columns).toEqual(['x', 'x_2']);
+        expect(unbounded.result.rows.length).toBeLessThanOrEqual(RUN_SQL_MAX_ROWS);
+        expect(unbounded.result.rows[0]).toEqual([1, 1]);
+      }
     } finally {
       stores.close();
     }
@@ -2566,6 +2576,10 @@ describe('14. Ex 14 hardening regressions (all 16 items)', () => {
     expect(stopped.timed_out).toBeUndefined();
     expect(stopped.error).toBe(geminiStop);
     expect(applyProviderSafetyStop(stopped)).toEqual(stopped);
+
+    const policy = applyProviderSafetyStop({ ...base, question_id: 'q-policy', reader: 'openai:gpt-6.2-sol', error: 'provider error 400: {"error":{"code":"cyber_policy"}}' });
+    expect(policy.outcome).toBe('safety_stop');
+    expect(policy.stop_reason).toBe('refusal');
 
     const proxyLost = { ...base, question_id: 'q-504', error: 'provider error 504: {"error":{"code":"MPW_PROXY_UPSTREAM_LOST"}}' };
     expect(applyProviderSafetyStop(proxyLost)).toEqual(proxyLost);

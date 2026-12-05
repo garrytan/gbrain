@@ -18,8 +18,9 @@ history and four readers: `claude-opus-5-5`, `particle-1`, `gpt-6.2-sol` and `ge
 - **We learned that raw-log search is a strong default, but not enough on its own.** On the six histories where we also
   put the whole history in context, plain keyword search over the raw logs got 83.5% right against 86.2% for full
   context. Adding a small index of entities and dated claims on top of raw search (about 5% of the raw size) added
-  **+12.0 points** on renamed entities (95% interval +7.0 to +17.0, Holm-corrected `p < 0.001`) and +11.3 points on
-  quietly changed facts (+8.0 to +14.5). It cost nothing on details nobody anticipated when the index was built (+0.5 points, equivalent within
+  **+12.0 points** on renamed entities (95% interval +7.0 to +17.0, Holm-corrected `p < 0.001`) and on quietly
+  changed facts it was right 75.5% of the time against 53.6% (+11.3 points, +8.0 to +14.5, across the changed
+  questions and their unchanged controls). It cost nothing on details nobody anticipated when the index was built (+0.5 points, equivalent within
   the pre-stated 13.6-point margin). A summary without raw access lost verbatim detail, and pointing it back at the raw
   logs recovered **+63.0 points**. **You should keep raw logs searchable, and add a compact entity-and-claim index on top
   for questions about who is who and what changed.**
@@ -64,8 +65,9 @@ equivalent.
 | `C3`: does a summary lose verbatim detail? (`S1`) | `L1+L2-pointers` vs `L1-no-L2` | 10.3% | 73.3% | **+63.0** (+56.2 to +69.8) | < 0.001 | 13.82 | **raw pointers win** |
 | `C5a`: does gbrain's fact extraction help? (six kinds) | `gbrain-f6` vs `gbrain-raw` | 73.7% | 75.2% | +1.5 (+0.3 to +2.8) | 0.064 | 8.81 | not significant after correction |
 
-On changed facts (`S4`) the index is non-inferior and in fact ahead: +11.3 points (+8.0 to +14.5), well above the
--12.34 bound. Renamed entities and changed facts pooled, the original `C2a` comparison, give +11.6 (+8.2 to +15.1).
+On the changed-fact stratum (`S4`, 48 changed questions and 48 unchanged controls) the index is non-inferior and in
+fact ahead: +11.3 points (+8.0 to +14.5), well above the -12.34 bound. On the changed questions alone it is 75.5%
+against 53.6%; the controls are near the ceiling for both. Renamed entities and changed facts pooled, the original `C2a` comparison, give +11.6 (+8.2 to +15.1).
 `C5a`'s interval excludes zero but its corrected `p` is 0.064, so we report a small gain that does not survive the
 correction, inside the 8.81-point margin.
 

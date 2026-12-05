@@ -768,7 +768,7 @@ export async function buildS7StaleCloneBrain(opts: {
           `S7 early F6 extraction stopped on budget (status=${String(extractStatus)}, pages_failed=${Number(extractRes?.pages_failed ?? failedPages.length)})`,
         );
       }
-      const safetyFailed = failedPages.filter(p => p.slug && failedPageReason(String(p.error ?? '')) !== 'other');
+      const safetyFailed = failedPages.filter(p => p.slug && ['refusal', 'content_filter'].includes(failedPageReason(String(p.error ?? ''))));
       earlyPagesDeclined = safetyFailed.map(p => String(p.slug));
       earlyWindowsDeclined = Number(extractRes?.windows_declined ?? 0);
       const otherFailed = failedPages.filter(p => !safetyFailed.includes(p));

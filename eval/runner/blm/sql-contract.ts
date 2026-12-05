@@ -150,6 +150,20 @@ export function disambiguateSqlColumns(rawCols: readonly string[]): string[] {
   });
 }
 
+function boundedSqlRows(db: Database, stmt: ReturnType<Database['query']>, sql: string, limit: number): unknown[][] {
+  if (/^\s*EXPLAIN\b/i.test(sqlSkeleton(sql))) return stmt.values() as unknown[][];
+  try {
+    return db.query(`SELECT * FROM (\n${sql.trim().replace(/;\s*$/, '')}\n) LIMIT ${limit}`).values() as unknown[][];
+  } catch {
+    const rows: unknown[][] = [];
+    for (const obj of stmt.iterate() as Iterable<Record<string, unknown>>) {
+      rows.push(Object.values(obj));
+      if (rows.length >= limit) break;
+    }
+    return rows;
+  }
+}
+
 export function runBlmSqlInProcess(
   dbPath: string,
   sql: string,
@@ -163,7 +177,7 @@ export function runBlmSqlInProcess(
     db = openBlmSqliteReadOnly(dbPath);
     const stmt = db.query(sql);
     const cols = disambiguateSqlColumns(stmt.columnNames);
-    const allRows = stmt.values() as unknown[][];
+    const allRows = boundedSqlRows(db, stmt, sql, maxRows + 1);
     const more = allRows.length > maxRows;
     const rows = more ? allRows.slice(0, maxRows) : allRows;
     return { ok: true, result: capBlmSqlResult(cols, rows, more, maxRows, maxChars) };

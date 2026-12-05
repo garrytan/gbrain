@@ -647,6 +647,8 @@ export function createOpenAIL1Extractor(opts: AnthropicL1ExtractorOptions = {}):
       if (!res.ok) throw new Error(`L1 extractor window ${window_index} failed (HTTP ${res.status}): ${rawText.slice(0, 400)}`);
 
       const data = JSON.parse(rawText) as {
+        status?: string;
+        incomplete_details?: { reason?: string };
         output?: Array<{ type?: string; name?: string; arguments?: string; content?: Array<{ type?: string }> }>;
         usage?: { input_tokens?: number; output_tokens?: number; input_tokens_details?: { cached_tokens?: number } };
       };
@@ -658,6 +660,7 @@ export function createOpenAIL1Extractor(opts: AnthropicL1ExtractorOptions = {}):
         cache_write_tokens: 0,
       });
       const output = data.output ?? [];
+      if (data.status === 'incomplete' && data.incomplete_details?.reason === 'content_filter') throw new L1WindowRefusal(window_index);
       if (output.some(o => o.type === 'message' && (o.content ?? []).some(c => c.type === 'refusal'))) throw new L1WindowRefusal(window_index);
       const call = output.find(o => o.type === 'function_call' && o.name === L1_EXTRACT_TOOL.name);
       let parsed: unknown = null;

@@ -922,10 +922,13 @@ const EXCLUDED_ACCURACY_OUTCOMES = new Set(['reader_error', 'judge_error', 'budg
  * "content_filter: PROHIBITED_CONTENT" and no message) is a safety stop, not a transient reader_error: it stays in the
  * denominator as incorrect, is reported separately, and is never re-asked. Records already in that state pass through.
  */
+const PROVIDER_SAFETY_STOP_RE = /\b(content_filter|PROHIBITED_CONTENT|safety filter|policy_refusal|cyber_policy)\b/i;
+
 export function applyProviderSafetyStop(rec: BlmPaidItemRecord): BlmPaidItemRecord {
-  if (rec.outcome !== 'reader_error' || !/content_filter|PROHIBITED_CONTENT/.test(rec.error ?? '')) return rec;
+  const m = rec.outcome === 'reader_error' ? PROVIDER_SAFETY_STOP_RE.exec(rec.error ?? '') : null;
+  if (!m) return rec;
   const { timed_out: _billedTurn, ...rest } = rec;
-  return { ...rest, outcome: 'safety_stop', stop_reason: 'content_filter' };
+  return { ...rest, outcome: 'safety_stop', stop_reason: /content_filter|PROHIBITED_CONTENT|safety filter/i.test(m[1]!) ? 'content_filter' : 'refusal' };
 }
 
 /**
@@ -953,7 +956,8 @@ export function summarizeBlmArmReaderStats(items: readonly BlmPaidItemRecord[]):
       g => g.outcome === 'safety_stop'
         || g.stop_reason === 'refusal'
         || g.stop_reason === 'content_filter'
-        || /\b(content_filter|safety_stop|safety filter|policy_refusal|cyber_policy)\b/i.test(g.error ?? ''),
+        || /\bsafety_stop\b/i.test(g.error ?? '')
+        || PROVIDER_SAFETY_STOP_RE.test(g.error ?? ''),
     ).length;
     const turnCaps = grp.filter(g => g.outcome === 'turn_cap' || g.stop_reason === 'turn_cap').length;
     const correct = eligible.reduce((s, g) => s + g.final_score, 0);
