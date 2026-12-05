@@ -18,7 +18,7 @@
  */
 
 import type { BrainEngine } from '../engine.ts';
-import type { Notice } from '../agent-output.ts';
+import type { Action, Notice } from '../agent-output.ts';
 import { linkableTypesFor, loadSourcePack, readMentionPolicy } from './policy.ts';
 import { INDEX_VERSION_STAMP, MENTION_EXTRACTOR_VERSION, countIndexDuePages, splitStoredFingerprint } from './pass.ts';
 
@@ -30,6 +30,10 @@ export interface MentionCoverage {
   last_pass_at: string | null;
   degraded?: true;
 }
+
+/** Sources that contributed pending pages to a coverage read (internal; not part of the serialized coverage). */
+const PENDING_SOURCES = Symbol('pendingSources');
+const pendingSourcesOf = (c: MentionCoverage): string[] | undefined => (c as { [PENDING_SOURCES]?: string[] })[PENDING_SOURCES];
 
 const toIso = (v: unknown): string | null => {
   if (v == null) return null;
@@ -55,10 +59,15 @@ export async function readMentionCoverage(engine: Pick<BrainEngine, 'executeRaw'
     `SELECT source_id, state, pending, ${COUNTED_AT_MICROS} AS counted_at, last_pass_at, policy_fingerprint FROM mention_index_status WHERE source_id = ANY($1::text[])`, [sourceIds]);
   const bySource = new Map(rows.map(r => [r.source_id, r]));
   let pending = 0;
+  const pendingSources: string[] = [];
   let failed = false;
   let unsettled = false;
   let last: string | null = null;
+  let prev: { id: string; pending: number } | null = null;
+  const flush = () => { if (prev && pending > prev.pending) pendingSources.push(prev.id); };
   for (const sourceId of sourceIds) {
+    flush();
+    prev = { id: sourceId, pending };
     const row = bySource.get(sourceId);
     const lastPass = toIso(row?.last_pass_at);
     if (lastPass && (!last || lastPass > last)) last = lastPass;
@@ -91,8 +100,11 @@ export async function readMentionCoverage(engine: Pick<BrainEngine, 'executeRaw'
       [sourceId, countedSince(row.counted_at) ?? '-infinity', MENTION_EXTRACTOR_VERSION]);
     pending += Number(row.pending ?? 0) + Number(since?.n ?? 0);
   }
+  flush();
   const state: CoverageState = !policy.enabled ? 'disabled' : failed ? 'failed' : pending > 0 || unsettled ? 'pending' : 'complete';
-  return { state, pending_pages: policy.enabled ? pending : 0, last_pass_at: last, ...(state === 'complete' ? {} : { degraded: true as const }) };
+  const coverage: MentionCoverage = { state, pending_pages: policy.enabled ? pending : 0, last_pass_at: last, ...(state === 'complete' ? {} : { degraded: true as const }) };
+  Object.defineProperty(coverage, PENDING_SOURCES, { value: pendingSources, enumerable: false });
+  return coverage;
 }
 
 const WHY: Record<Exclude<CoverageState, 'complete'>, (c: MentionCoverage) => string> = {
@@ -124,10 +136,16 @@ export function mentionCoverageNotice(coverage: MentionCoverage, entityType?: st
       consent: [], actor: 'user', requires_exclusive: false, why: 'Makes this page type linkable; the next `gbrain extract --stale` links pages that name it.',
       verify: { argv: ['gbrain', 'config', 'get', 'mentions.entity_types'] } } };
   }
+  // The count spans every readable source, so the fix names each source with pending pages (an explicit
+  // --source-id keeps the render-time routing pin from narrowing it to one source).
+  const sources = pendingSourcesOf(coverage) ?? [];
+  const catchUp = (id?: string): string[] => ['gbrain', 'extract', '--stale', '--catch-up', ...(id ? ['--source-id', id] : [])];
+  const fixBase = { consent: [] as Action['consent'], actor: 'agent' as const, requires_exclusive: false,
+    why: 'Scans the pending pages for entity names and links them; free (no model calls). Then call entity again.' };
+  const chain = (ids: string[]): Pick<Action, 'argv' | 'then'> => ({ argv: catchUp(ids[0]), ...(ids.length > 1 ? { then: { ...fixBase, ...chain(ids.slice(1)) } } : {}) });
   return {
     code: 'mention_index', kind: 'degraded', why,
-    fix: { argv: ['gbrain', 'extract', '--stale', '--catch-up'], consent: [], actor: 'agent', requires_exclusive: false,
-      verify: { argv: ['gbrain', 'doctor', '--only', 'links_extraction_lag', '--json'] },
-      why: 'Scans the pending pages for entity names and links them; free (no model calls). Then call entity again.' },
+    fix: { ...fixBase, ...(sources.length > 0 ? chain(sources) : { argv: catchUp() }),
+      verify: { argv: ['gbrain', 'doctor', '--only', 'links_extraction_lag', '--json'] } },
   };
 }
