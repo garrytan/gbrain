@@ -126,13 +126,6 @@ export interface RustTransactionScope {
   readonly settings: Map<string, string>;
   /** Settles once every settings call made on it so far has (store-members/transactions.ts), so they take effect in order. */
   settingsTail?: Promise<unknown>;
-  /** The trust settings an apply on it has set so far (once the store accepted it), so a savepoint rollback knows which unset names to write back as ''. */
-  trustApplied?: Set<string>;
-  /**
-   * Settles when the settings call held back last (rust-engine/clone-calls.ts) has finished, so the settings calls and
-   * the writes made after it wait for it: one gate for the whole transaction, shared by a parent and its nested clones.
-   */
-  settingsGate?: Promise<void> | null;
 }
 
 /** An open transaction as the writer gate holds it (RustEngine `_writer`). */

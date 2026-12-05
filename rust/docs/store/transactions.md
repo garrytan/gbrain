@@ -88,25 +88,16 @@ becomes visible to the brain in one commit, or not at all.
     - Settings calls on one transaction take effect in the order they were made, as statements on
       one connection do: a read, apply or savepoint made while an apply runs waits for it, so a
       read made right after an apply sees all of it and the later of two applies of one name wins.
-      A call copies its names and values when it is made, so a caller may reuse its arrays.
-      A settings call is held back until the writes that were running on the transaction (or nested
-      transaction) when it was called have settled, so a write that awaits work of its own before it
-      sends its statement (a `putPage` with a `source_path` reads the source first, and PGLite's
-      `putPage` locks and reads the page first) is stored under the trust tier that was current when
-      it was called, as on PGLite and Postgres. The hold ends when the write ends, whether it
-      succeeds, fails, is refused or meets an aborted transaction. A write that a pending nested
-      transaction holds back is not waited for, because the nested transaction's callback may be
-      waiting on the settings call. While a held settings call waits, a write or settings call made
-      after it waits for it too (one gate for the whole transaction, a parent and its nested
-      transactions alike), so nothing overtakes it and the settings calls keep the order they were
-      made in; a nested transaction opened after it saves the settings once it has run. The names
-      and values are copied when the call is made, on the owner client's rerun of the election too.
-      A savepoint saves and restores the settings map and the trust settings on the same chain as the
-      settings calls, so a parent's call made while a nested transaction opens or rolls back is kept
-      or undone whole, never half. A savepoint rollback writes '' only over a trust name an apply the
-      store accepted has set. A limit shared with PGLite and Postgres, not closed here: a
-      parent's settings call made while a nested transaction is still opening is ordered by when the
-      parent's call was made, so the savepoint's rollback restores the settings saved when it opened.
+      The names and values are copied when the public call is made, before it waits for admission
+      (and on the owner client's rerun of the election), so a caller may reuse its arrays.
+      Known gaps, unchanged from before this ordering and closed by a follow-up that gives each
+      transaction one call queue: on Rust, a write that awaits work of its own before it sends its
+      statement (a `putPage` with a `source_path` reads the source first) is ordered by when that
+      statement is sent, so a trust change made while it waits takes effect first and the page is
+      stored under the later tier, where PGLite and Postgres keep the tier from when the write was
+      called; and a parent's settings call made while a nested transaction opens or rolls back can
+      be saved or restored in part, because the savepoint saves and restores the trust settings
+      and the settings map in separate steps.
     - Outside a transaction an apply keeps nothing, as a lone `set_config(..., true)` on PGLite.
     - A name never set reads `null`. A name set before on the engine reads `''`, as Postgres
       keeps a placeholder for it on the connection.
