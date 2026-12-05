@@ -29,7 +29,7 @@ import { join } from 'node:path';
 import { catalogStatus } from '../../../core/skills/resolver/build.ts';
 import { LARGE_CATALOG_DEADLINE_MS, LARGE_CATALOG_SKILLS, WARM_DEADLINE_MS, warmDeadlineMs } from '../../../core/skills/resolver/limits.ts';
 import { logsDir } from '../../../core/skills/resolver/paths.ts';
-import { OPENCLAW_ROUTER_MARGIN_MS, OPENCLAW_ROUTER_PLUGIN_VERSION, OPENCLAW_SKILL_PLUGIN_CODE_VERSION } from '../../../core/setup/openclaw-skill-plugin-code.ts';
+import { OPENCLAW_LARGE_CATALOG_PLUGIN_VERSION, OPENCLAW_ROUTER_MARGIN_MS, OPENCLAW_ROUTER_PLUGIN_VERSION, OPENCLAW_SKILL_PLUGIN_CODE_VERSION } from '../../../core/setup/openclaw-skill-plugin-code.ts';
 import { readResolverSection, routerSettings } from '../../../core/skills/resolver/config.ts';
 import { routerTimeoutMs } from '../../../core/skills/resolver/router.ts';
 import { OPENCLAW_LOG_WINDOW_MS, readOpenclawLogTail, openclawAgentPolicy, openclawGuardRuns, openclawHostDrift, openclawLoaderVersion, openclawOwnerUnverified, openclawSkillLibDir, openclawSkillPluginDir, openclawSkillPluginRegistered, readOpenclawSkillState, type OpenclawPathReads } from '../../../core/setup/openclaw-skill-plugin.ts';
@@ -203,7 +203,7 @@ export async function openclawSkillView(home: string, now = Date.now()): Promise
   const routerLive = rs.on && loader !== null && loader >= OPENCLAW_ROUTER_PLUGIN_VERSION && (recent.running_version === null || recent.running_version >= OPENCLAW_ROUTER_PLUGIN_VERSION);
   const routerExtra = routerLive ? routerTimeoutMs('openclaw', rs) + OPENCLAW_ROUTER_MARGIN_MS : 0;
   const legacyLargeThreshold = 500; // pregate-literal: LARGE_CATALOG_SKILLS=500 pre-v16 OpenClaw plugin threshold
-  const largeThresholdV16 = loader !== null && loader >= OPENCLAW_SKILL_PLUGIN_CODE_VERSION && (recent.running_version === null || recent.running_version >= OPENCLAW_SKILL_PLUGIN_CODE_VERSION);
+  const largeThresholdV16 = loader !== null && loader >= OPENCLAW_LARGE_CATALOG_PLUGIN_VERSION && (recent.running_version === null || recent.running_version >= OPENCLAW_LARGE_CATALOG_PLUGIN_VERSION);
   const baseDeadlineMs = (skills: number) => (largeThresholdV16 ? warmDeadlineMs(skills) : (skills > legacyLargeThreshold ? LARGE_CATALOG_DEADLINE_MS : WARM_DEADLINE_MS));
   for (const [id, a] of Object.entries(state?.agents ?? {})) {
     const s = existsSync(join(home, 'skill-index', a.catalog, 'receipt.json')) ? await catalogStatus(a.catalog, { home }) : null;
