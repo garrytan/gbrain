@@ -21,7 +21,10 @@ import { slugifyPath } from '../src/core/sync.ts';
 import type { CalendarClient } from '../src/core/google/google-clients.ts';
 import type { GoogleSyncDeps, GoogleSyncSummary } from '../src/core/google/sweep-shared.ts';
 import type { CalendarEventData } from '../src/core/google/types.ts';
+import type { ActivePack } from '../src/core/google/sweep-shared.ts';
 import { readGoogleState } from '../src/core/google/google-source.ts';
+import { importFromContent } from '../src/core/import-file.ts';
+import { operations } from '../src/core/operations.ts';
 
 function makeEvent(over: Partial<CalendarEventData> = {}): CalendarEventData {
   return {
@@ -159,12 +162,88 @@ describe('calendar sweep honors pre-upgrade page_purges tombstones (#11081)', ()
       expect(managedCalls).toBe(0);
       expect(managedLogs.some(l => l.includes('page purge tombstone'))).toBe(true);
 
-      // 3. Negative control: after unpurge (removing tombstone), the event imports with event_date.
-      await engine.executeRaw("DELETE FROM page_purges WHERE source_id='google-cal'");
+      // 3. Negative control: after real unpurge_page op, the event imports with event_date.
+      const unpurgeOp = operations.find(o => o.name === 'unpurge_page')!;
+      const unpurged = await unpurgeOp.handler(
+        { engine, config: { engine: engine.kind }, remote: false as const, dryRun: false, sourceId: 'google-cal', logger: { info() {}, warn() {}, error() {} } },
+        { slug, source_id: 'google-cal' },
+      ) as { cleared: number };
+      expect(unpurged.cleared).toBe(1);
       await sweepCalendar(makeDeps([]), calendar, readGoogleState(dir), undefined, makeSummary(), new Set());
       const imported = await engine.getPage(slug, { sourceId: 'google-cal' });
       expect(imported).not.toBeNull();
       expect(imported!.frontmatter.event_date).toBe(ev.startIso.slice(0, 10));
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test('pre-upgrade purge under a custom schema pack subtype is suppressed on managed and unmanaged sweeps until unpurged', async () => {
+    try {
+      const customPack: ActivePack = {
+        page_types: [{
+          name: 'meeting',
+          path_prefixes: ['calendar/'],
+          subtypes: [{ name: 'scheduled', when: { path_pattern: '^calendar/' } }],
+        }],
+      };
+      const ev = { ...freshEvent(), id: 'evtpackpurged001', private: true };
+      const preUpgrade = renderCalendarEventPage(ev, { includeEventDate: false })!;
+      const slug = slugifyPath(preUpgrade.relPath);
+      const preConnector = connectorRender(preUpgrade.markdown, { path: preUpgrade.relPath, account: ev.account });
+
+      // Real pre-upgrade import with customPack so pages.content_hash includes pack-inferred subtype: scheduled.
+      const imp = await importFromContent(engine, slug, preConnector, {
+        sourceId: 'google-cal',
+        sourcePath: preUpgrade.relPath,
+        activePack: customPack,
+        noEmbed: true,
+      });
+      expect(imp.status).toBe('imported');
+      const stored = await engine.getPage(slug, { sourceId: 'google-cal' });
+      expect(stored?.frontmatter.subtype).toBe('scheduled');
+      const storedHash = stored!.content_hash;
+
+      // Record the real stored content_hash in page_purges and remove the page (same tombstone purge writes).
+      await engine.executeRaw(
+        "INSERT INTO page_purges(source_id, content_hash, slug) VALUES('google-cal', $1, $2)",
+        [storedHash, slug],
+      );
+      await engine.executeRaw("DELETE FROM pages WHERE source_id='google-cal' AND slug=$1", [slug]);
+
+      const calendar = {
+        listEvents: async () => ({ events: [ev], nextSyncToken: 'tok-pack' }),
+      } as unknown as CalendarClient;
+
+      // 1. Unmanaged sweep with customPack must suppress.
+      const unmanagedLogs: string[] = [];
+      await sweepCalendar(makeDeps(unmanagedLogs), calendar, readGoogleState(dir), customPack, makeSummary(), new Set());
+      expect(await engine.getPage(slug, { sourceId: 'google-cal' })).toBeNull();
+      expect(existsSync(join(dir, preUpgrade.relPath))).toBe(false);
+      expect(unmanagedLogs.some(l => l.includes(`gbrain pages unpurge ${slug} --source google-cal`))).toBe(true);
+
+      // 2. Managed sweep with customPack must also suppress before admission.
+      const managedLogs: string[] = [];
+      let managedCalls = 0;
+      await sweepCalendar(
+        makeDeps(managedLogs, async () => { managedCalls++; return { slug, chunks: 1, status: 'imported', created: true }; }),
+        calendar, readGoogleState(dir), customPack, makeSummary(), new Set(),
+      );
+      expect(managedCalls).toBe(0);
+      expect(managedLogs.some(l => l.includes(`gbrain pages unpurge ${slug} --source google-cal`))).toBe(true);
+
+      // 3. Real unpurge_page clears tombstone; next sweep imports with event_date and subtype: scheduled.
+      const unpurgeOp = operations.find(o => o.name === 'unpurge_page')!;
+      const unpurged = await unpurgeOp.handler(
+        { engine, config: { engine: engine.kind }, remote: false as const, dryRun: false, sourceId: 'google-cal', logger: { info() {}, warn() {}, error() {} } },
+        { slug, source_id: 'google-cal' },
+      ) as { cleared: number };
+      expect(unpurged.cleared).toBe(1);
+      await sweepCalendar(makeDeps([]), calendar, readGoogleState(dir), customPack, makeSummary(), new Set());
+      const reimported = await engine.getPage(slug, { sourceId: 'google-cal' });
+      expect(reimported).not.toBeNull();
+      expect(reimported!.frontmatter.event_date).toBe(ev.startIso.slice(0, 10));
+      expect(reimported!.frontmatter.subtype).toBe('scheduled');
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

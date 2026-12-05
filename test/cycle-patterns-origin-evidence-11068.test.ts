@@ -165,4 +165,35 @@ describe('patterns min_evidence counts distinct origin transcripts (#11068)', ()
       { slug: 'wiki/personal/reflections/2026-08-03-third-decade', rawSource: null },
     ])).toBe(3);
   });
+
+  test('budgeted slicing over [raw A, unstamped, raw B] sharing a colliding 6-hex hash preserves 2 distinct origins', () => {
+    const cohort = [
+      { slug: 'wiki/personal/reflections/2026-12-05-a-abc123', rawSource: '/t/a.jsonl' },
+      { slug: 'wiki/personal/reflections/2026-12-04-u-abc123-c2', rawSource: null },
+      { slug: 'wiki/personal/reflections/2026-12-03-b-abc123', rawSource: '/t/b.jsonl' },
+    ];
+    expect(distinctOrigins(cohort)).toBe(3);
+    const sliced = selectReflectionsForBudget(cohort, 2);
+    expect(sliced.map(r => r.slug)).toEqual([
+      'wiki/personal/reflections/2026-12-05-a-abc123',
+      'wiki/personal/reflections/2026-12-03-b-abc123',
+    ]);
+    expect(distinctOrigins(sliced)).toBe(2);
+    const prompt = buildPatternsPrompt(
+      sliced.map((r, i) => ({
+        slug: r.slug,
+        title: `R${i + 1}`,
+        excerpt: `body ${i + 1}`,
+        updatedAt: new Date(Date.now() - i * 1000),
+        seat: null,
+        rawSource: r.rawSource,
+      })),
+      2,
+      'wiki/personal/reflections',
+      'wiki/personal/patterns',
+      '2026-12-05',
+    );
+    expect(prompt).toContain('(origin-1)');
+    expect(prompt).toContain('(origin-2)');
+  });
 });

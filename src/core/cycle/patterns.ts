@@ -197,8 +197,13 @@ export async function runPhasePatterns(
   return withAppendRetry(mergeExternalPass(owner, externalPass, external.length), retried);
 }
 
-function insufficientOriginsSkip(reflections: ReadonlyArray<Pick<ReflectionRef, 'slug' | 'rawSource'>>, config: PatternsConfig, scope = ''): PhaseResult | null {
-  const origins = distinctOrigins(reflections);
+function insufficientOriginsSkip(
+  reflections: ReadonlyArray<Pick<ReflectionRef, 'slug' | 'rawSource'>>,
+  config: PatternsConfig,
+  scope = '',
+  resolveOrigin?: CohortOriginResolver,
+): PhaseResult | null {
+  const origins = distinctOrigins(reflections, resolveOrigin);
   if (origins >= config.minEvidence) return null;
   return skipped('insufficient_evidence', `${reflections.length} reflections${scope} (${origins} distinct origin transcripts) in last ${config.lookbackDays}d (need ≥${config.minEvidence})`);
 }
@@ -209,7 +214,8 @@ async function runPatternsPass(engine: BrainEngine, opts: PatternsPhaseOpts, con
   const start = Date.now();
   let ownedPrivateQueue: { queue: MinionQueue; name: string } | null = null;
   try {
-    const initialSkip = insufficientOriginsSkip(reflections, config);
+    const resolveOrigin = buildCohortOriginResolver(reflections);
+    const initialSkip = insufficientOriginsSkip(reflections, config, '', resolveOrigin);
     if (initialSkip) return initialSkip;
 
     // #4879: evidence watermark. Autopilot re-dispatches this phase every
@@ -291,8 +297,8 @@ async function runPatternsPass(engine: BrainEngine, opts: PatternsPhaseOpts, con
     // #6177: size an in-cycle run from the recorded cost of recent runs; a run that cannot fit is skipped before any spend.
     const sized = await sizePatternsRun(engine, { budgetMs: opts.deadlineAtMs == null ? null : budgets.timeoutMs, reflections: reflections.length, minEvidence: config.minEvidence });
     if (sized.kind === 'skip') return sized.result;
-    const { plan } = sized, selected = reflections.length, submitted = selectReflectionsForBudget(reflections, plan.n);
-    const sliceSkip = insufficientOriginsSkip(submitted, config, ' in cycle slice');
+    const { plan } = sized, selected = reflections.length, submitted = selectReflectionsForBudget(reflections, plan.n, resolveOrigin);
+    const sliceSkip = insufficientOriginsSkip(submitted, config, ' in cycle slice', resolveOrigin);
     if (sliceSkip) return sliceSkip;
 
     const queue = new MinionQueue(engine);
@@ -314,7 +320,7 @@ async function runPatternsPass(engine: BrainEngine, opts: PatternsPhaseOpts, con
     // #5575 ENG-3: decided at prompt-build time from exactly the reflections in the prompt.
     const derivation = patternsDerivation(submitted);
     const data: SubagentHandlerData = {
-      prompt: buildPatternsPrompt(submitted, config.minEvidence, config.sourceSlugPrefix, config.outputSlugPrefix, cycleDate),
+      prompt: buildPatternsPrompt(submitted, config.minEvidence, config.sourceSlugPrefix, config.outputSlugPrefix, cycleDate, resolveOrigin),
       model: config.model,
       max_turns: 30,
       // #4217/CDX-12: a patterns child whose every put_page failed must
@@ -612,9 +618,11 @@ export function reflectionOrigin(reflection: Pick<ReflectionRef, 'slug' | 'rawSo
   return m ? `hash:${m[1]}` : `slug:${reflection.slug}`;
 }
 
-function buildCohortOriginResolver(
+export type CohortOriginResolver = (reflection: Pick<ReflectionRef, 'slug' | 'rawSource'>) => string;
+
+function buildCohortOriginIndex(
   reflections: ReadonlyArray<Pick<ReflectionRef, 'slug' | 'rawSource'>>,
-): (reflection: Pick<ReflectionRef, 'slug' | 'rawSource'>) => string {
+): { resolve: CohortOriginResolver; ambiguousHashes: Set<string> } {
   const hashToRaws = new Map<string, Set<string>>();
   for (const r of reflections) {
     const raw = r.rawSource?.trim();
@@ -626,19 +634,31 @@ function buildCohortOriginResolver(
     set.add(`raw:${raw}`);
   }
   const unambiguous = new Map<string, string>();
+  const ambiguousHashes = new Set<string>();
   for (const [hash, raws] of hashToRaws) {
     if (raws.size === 1) unambiguous.set(hash, [...raws][0]!);
+    else if (raws.size > 1) ambiguousHashes.add(hash);
   }
-  return (r) => {
+  const resolve: CohortOriginResolver = (r) => {
     const raw = r.rawSource?.trim();
     if (raw) return `raw:${raw}`;
     const m = SLUG_HASH_RE.exec(r.slug);
     return m ? (unambiguous.get(m[1]!) ?? `hash:${m[1]}`) : `slug:${r.slug}`;
   };
+  return { resolve, ambiguousHashes };
 }
 
-export function distinctOrigins(reflections: ReadonlyArray<Pick<ReflectionRef, 'slug' | 'rawSource'>>): number {
-  const resolve = buildCohortOriginResolver(reflections);
+export function buildCohortOriginResolver(
+  reflections: ReadonlyArray<Pick<ReflectionRef, 'slug' | 'rawSource'>>,
+): CohortOriginResolver {
+  return buildCohortOriginIndex(reflections).resolve;
+}
+
+export function distinctOrigins(
+  reflections: ReadonlyArray<Pick<ReflectionRef, 'slug' | 'rawSource'>>,
+  resolveOrigin?: CohortOriginResolver,
+): number {
+  const resolve = resolveOrigin ?? buildCohortOriginResolver(reflections);
   return new Set(reflections.map(resolve)).size;
 }
 
@@ -651,18 +671,28 @@ export function distinctOrigins(reflections: ReadonlyArray<Pick<ReflectionRef, '
 export function selectReflectionsForBudget<T extends Pick<ReflectionRef, 'slug' | 'rawSource'>>(
   reflections: readonly T[],
   limit: number,
+  resolveOrigin?: CohortOriginResolver,
 ): T[] {
   if (reflections.length <= limit) return [...reflections];
-  const resolve = buildCohortOriginResolver(reflections);
+  const { resolve: cohortResolve, ambiguousHashes } = buildCohortOriginIndex(reflections);
+  const resolve = resolveOrigin ?? cohortResolve;
+  const isAmbiguous = (r: Pick<ReflectionRef, 'slug' | 'rawSource'>): boolean => {
+    if (r.rawSource?.trim()) return false;
+    const m = SLUG_HASH_RE.exec(r.slug);
+    return m !== null && ambiguousHashes.has(m[1]!);
+  };
   const selected: T[] = [];
   const taken = new Set<number>();
   const seenOrigins = new Set<string>();
-  for (let i = 0; i < reflections.length && selected.length < limit; i++) {
-    const origin = resolve(reflections[i]!);
-    if (seenOrigins.has(origin)) continue;
-    seenOrigins.add(origin);
-    taken.add(i);
-    selected.push(reflections[i]!);
+  for (const allowAmbiguous of [false, true]) {
+    for (let i = 0; i < reflections.length && selected.length < limit; i++) {
+      if (taken.has(i) || isAmbiguous(reflections[i]!) !== allowAmbiguous) continue;
+      const origin = resolve(reflections[i]!);
+      if (seenOrigins.has(origin)) continue;
+      seenOrigins.add(origin);
+      taken.add(i);
+      selected.push(reflections[i]!);
+    }
   }
   for (let i = 0; i < reflections.length && selected.length < limit; i++) {
     if (taken.has(i)) continue;
@@ -742,11 +772,12 @@ export function buildPatternsPrompt(
   sourceSlugPrefix = 'wiki/personal/reflections',
   outputSlugPrefix = 'wiki/personal/patterns',
   today: string,
+  resolveOrigin?: CohortOriginResolver,
 ): string {
-  const resolveOrigin = buildCohortOriginResolver(reflections);
+  const resolve = resolveOrigin ?? buildCohortOriginResolver(reflections);
   const originLabels = new Map<string, string>();
   const labelFor = (r: ReflectionRef): string => {
-    const key = resolveOrigin(r);
+    const key = resolve(r);
     let label = originLabels.get(key);
     if (!label) {
       label = `origin-${originLabels.size + 1}`;
