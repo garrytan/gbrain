@@ -18,22 +18,43 @@
  *
  * "A page the caller may read": its source is in the call's member claim grant (remote-arg-scope.ts pageIdRefsInGrant)
  * and persistence/page-visibility.ts remotePageAccess admits it under the caller's access record and remote mark, which
- * the served session set for this call. The same check guards the page-id reads in remote-member-policy.ts. A local
- * caller's call runs unchanged.
+ * the served session set for this call (the rule the page-id reads in remote-member-policy.ts use). The check makes the
+ * same store lookups whether or not a page the caller may not read is among the rows (`readablePageIds`), so the time
+ * it takes does not tell a hidden page from a missing one. A local caller's call runs unchanged.
  */
 import { opError } from '../../ops/contract.ts';
 import type { BrainEngine } from '../../engine.ts';
-import { pageIdRefsInGrant } from './remote-arg-scope.ts';
+import { coreGrant, grantedSources } from './remote-arg-scope.ts';
 
 type Member = (...args: unknown[]) => Promise<unknown>;
 
-/** The live pages among `ids` the caller may read (grant and page policy). */
+/**
+ * The padding a check with nothing to look up sends instead, so every check makes the same store reads whatever rows
+ * the read answered (constant work: a page the caller may not read costs what a missing page costs). Each padded answer
+ * is dropped. The pad id is the largest 32-bit id (a larger number reaches the store as a float and is refused).
+ */
+const PAD_ID = 2_147_483_647;
+const PAD_PAGE = { source_id: 'default', slug: 'gbrain-guard-pad/none' };
+
+/**
+ * The live pages among `ids` the caller may read: its source is in the claim's grant, or it is a core page of the
+ * default source for a claim with no allowlist (remote-arg-scope.ts pageIdRefsInGrant's rule), and remotePageAccess
+ * admits it. Always exactly three store lookups (page refs, the core-page filter, the caller's page access), padded
+ * when there is nothing to ask, so the work does not depend on whether a hidden page exists.
+ */
 export async function readablePageIds(engine: BrainEngine, ids: readonly number[]): Promise<Set<number>> {
-  if (ids.length === 0) return new Set();
-  const refs = await pageIdRefsInGrant(engine, await engine.listPageRefsByIds([...new Set(ids)]));
+  const asked = [...new Set(ids)];
+  const wanted = new Set(asked);
+  const refs = (await engine.listPageRefsByIds(asked.length ? asked : [PAD_ID])).filter(r => wanted.has(Number(r.id)));
+  const grant = grantedSources() ?? new Set<string>();
+  const extra = new Set([...coreGrant()].filter(id => !grant.has(id)));
+  const coreAsked = refs.filter(r => extra.has(r.source_id)).map(r => Number(r.id));
+  const core = new Set(await engine.filterPageIdsByFrontmatter(coreAsked.length ? coreAsked : [PAD_ID], { always_load: [true] }));
+  const inGrant = refs.filter(r => grant.has(r.source_id) || (extra.has(r.source_id) && core.has(Number(r.id))));
+  const pages = inGrant.map(r => ({ source_id: r.source_id, slug: r.slug }));
   const { remotePageAccess } = await import('../../persistence/page-visibility.ts');
-  const { readable } = await remotePageAccess(engine, refs.map(r => ({ source_id: r.source_id, slug: r.slug })));
-  return new Set(refs.filter(r => readable.has(`${r.source_id}\u0000${r.slug}`)).map(r => Number(r.id)));
+  const { readable } = await remotePageAccess(engine, pages.length ? pages : [PAD_PAGE]);
+  return new Set(inGrant.filter(r => readable.has(`${r.source_id}\u0000${r.slug}`)).map(r => Number(r.id)));
 }
 
 interface QuotedMatch { id: number; page_id: number; source_id: string; slug: string; type: string; changed: boolean }

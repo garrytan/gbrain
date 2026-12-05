@@ -15,16 +15,22 @@
  *      about the page, its existence included, crosses); a fact id the member may not read refuses the whole call;
  *      page types or session prefixes other than the server's refuse the call;
  *    - readVersionHistoryPageRows answers only the live pages the member may read, of the ids and the slug it names;
- *    - the in-process owner read answers every row (the control: the guard, not the data, hides the page).
+ *    - the in-process owner read answers every row (the control: the guard, not the data, hides the page);
+ *    - constant work (coordinator ruling EMBER-mu2-D-done:1644-PST): for each read, the engine members the brain server
+ *      calls to answer a page the member may not read are exactly those it calls to answer a missing page, by name and
+ *      count, so the time a call takes does not tell a hidden page from a missing one. Every guard lookup is sent with
+ *      ids or pages (padded when there is nothing to ask), so each engine member call reaches the store.
  * 2. Fails on: a server that refuses either read to a member (the old deny), or answers a row that names a page the
  *    member may not read.
- * 3. Seam: none below the engine: a real owner, a real v3 listener, real served connections. Synthetic data only.
+ * 3. Seam: none below the engine: a real owner, a real v3 listener, real served connections. Synthetic data only. The
+ *    constant-work case counts engine member calls by wrapping RustEngine.prototype members for the one call and
+ *    restoring them after.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { openRustEngine, type RustEngine } from '../src/core/rust-engine.ts';
+import { openRustEngine, RustEngine } from '../src/core/rust-engine.ts';
 import { listenServed, type ServedListener } from '../src/core/rust-engine/served/listener.ts';
 import { connectServed, type ServedConnection } from '../src/core/rust-engine/served/client.ts';
 import { addMember, bindCredential } from '../src/core/access/members.ts';
@@ -76,6 +82,37 @@ async function sendMember(member: string, args: unknown[]): Promise<{ frame: Out
   } finally { await c.txn('rollback', { txn: ref }).catch(() => undefined); }
 }
 const both = (answer: unknown) => ({ frame: answer, txn: answer });
+
+/** The engine members the owner calls while `run` runs, by name with their counts (sorted), and how many got no input. */
+async function countMembers(run: () => Promise<unknown>): Promise<{ calls: string[]; empty: string[] }> {
+  const proto = RustEngine.prototype as unknown as Record<string, unknown>;
+  const counts = new Map<string, number>();
+  const empty: string[] = [];
+  const saved: Array<[string, PropertyDescriptor]> = [];
+  for (const name of Object.getOwnPropertyNames(proto)) {
+    const d = Object.getOwnPropertyDescriptor(proto, name)!;
+    if (name === 'constructor' || typeof d.value !== 'function' || !d.configurable) continue;
+    const original = d.value as (...a: unknown[]) => unknown;
+    saved.push([name, d]);
+    Object.defineProperty(proto, name, { ...d, value: function counted(this: unknown, ...a: unknown[]) {
+      counts.set(name, (counts.get(name) ?? 0) + 1);
+      if (Array.isArray(a[0]) && a[0].length === 0) empty.push(name);
+      return original.apply(this, a);
+    } });
+  }
+  try { await run(); } finally { for (const [name, d] of saved) Object.defineProperty(proto, name, d); }
+  return { calls: [...counts].map(([n, c]) => `${n}x${c}`).sort(), empty: [...new Set(empty)].sort() };
+}
+/** The member calls of one served call with `args`, on a frame and in a held transaction. */
+async function memberCalls(member: string, args: unknown[]) {
+  const c = await connectServed(`gbrain+tcp://127.0.0.1:${listener.port}`, { token: key });
+  open.push(c);
+  const frame = await countMembers(() => c.request('call', member, args));
+  const ref = await c.txn('begin', { readOnly: true }) as string;
+  try {
+    return { frame, txn: await countMembers(() => c.request('call', member, args, { txn: ref })) };
+  } finally { await c.txn('rollback', { txn: ref }).catch(() => undefined); }
+}
 const each = (out: { frame: Outcome; txn: Outcome }, read: (o: Outcome) => unknown) => ({ frame: read(out.frame), txn: read(out.txn) });
 type Match = { id: number; page_id: number; source_id: string; slug: string; type: string; changed: boolean };
 const matchRows = (rows: Match[]) => rows.map(r => `${factName(r.id)}>${pageName(r.page_id)}|${r.source_id}|${r.slug}|${r.type}|${r.changed}`);
@@ -168,5 +205,25 @@ describeAddon('the quoted page matches and the version history page rows on the 
       bySlug: both([]),
       missingSlug: both([]),
     });
+  });
+
+  test('a page the member may not read costs the same engine member calls as a missing page, on both reads', async () => {
+    const spec = quotedPageMatchSpec();
+    // Warm both paths once so a first-call cache does not count.
+    await memberCalls('listFactQuotedPageMatches', [{ ids: [fact.viaSecret!], ...spec }]);
+    await memberCalls('readVersionHistoryPageRows', [{ ids: [], slug: 'chats/secret' }]);
+    const quotedHidden = await memberCalls('listFactQuotedPageMatches', [{ ids: [fact.viaSecret!], ...spec }]);
+    const quotedMissing = await memberCalls('listFactQuotedPageMatches', [{ ids: [fact.viaMissing!], ...spec }]);
+    const historyHidden = await memberCalls('readVersionHistoryPageRows', [{ ids: [], slug: 'chats/secret' }]);
+    const historyMissing = await memberCalls('readVersionHistoryPageRows', [{ ids: [], slug: 'chats/missing' }]);
+    expect({ quoted: quotedHidden, history: historyHidden }).toEqual({ quoted: quotedMissing, history: historyMissing });
+    // The guard's lookups all ran, with input, on both paths (so each one reached the store).
+    for (const out of [quotedHidden, quotedMissing, historyHidden, historyMissing]) {
+      for (const path of [out.frame, out.txn]) {
+        expect(path.calls.filter(c => /^(listPageRefsByIds|filterPageIdsByFrontmatter|readCallerPageAccess)x/.test(c))).toEqual(
+          ['filterPageIdsByFrontmatterx1', 'listPageRefsByIdsx1', 'readCallerPageAccessx1']);
+        expect(path.empty.filter(n => ['listPageRefsByIds', 'filterPageIdsByFrontmatter', 'readCallerPageAccess'].includes(n))).toEqual([]);
+      }
+    }
   });
 });
