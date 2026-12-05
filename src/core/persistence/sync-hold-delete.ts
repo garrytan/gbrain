@@ -5,14 +5,13 @@
  *
  * Extracted from sync-holds.ts to stay within the module-size ratchet.
  */
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { hardenedGitSync } from '../hardened-git.ts';
 import { isWriteTargetContained } from '../path-confine.ts';
 import { resolveSlugForPath } from '../sync.ts';
 import { scannerSlugRootMode } from '../write-through.ts';
-import { sourceGitScope } from '../markdown.ts';
-import { absentCanonicalPath, findLiveFileClaimants } from './file-claims.ts';
+import { absentCanonicalPath, findLiveFileClaimants, recordedReconcilePath } from './file-claims.ts';
 import { readTreeBlobs } from './sync-blobs.ts';
 import { isExistingSyncRoot, syncFilePath, syncGitPath, type SyncDiscovery } from './sync-discovery.ts';
 import { clearGitHold, GIT_HOLD_OP, type GitHoldRecord } from './sync-holds.ts';
@@ -115,20 +114,36 @@ function candidateDerivedSlugs(candidate: Pick<DeletionCandidate, 'path' | 'sour
  * recorded source_path, derived null-origin slug, or canonical file origin via file-claims.ts),
  * so the stamp releases the hold.
  */
-function expandClaimPathSpellings(paths: readonly string[], root?: string | null): string[] {
-  const scope = root ? sourceGitScope(root) : null;
-  const prefix = scope?.length ? `${scope.join('/')}/` : '';
-  const out = new Set<string>();
-  for (const raw of paths) {
-    if (!raw) continue;
-    out.add(raw);
-    out.add(raw.startsWith('./') ? raw.slice(2) : `./${raw}`);
-    if (prefix) {
-      if (raw.startsWith(prefix)) out.add(raw.slice(prefix.length));
-      else out.add(`${prefix}${raw.replace(/^\.\//, '')}`);
+function pathBasenames(paths: readonly string[]): string[] {
+  return [...new Set(paths.map(p => basename(p.replace(/\\/g, '/'))).filter(Boolean))];
+}
+
+function matchesWithheldOrigin(
+  rows: ReadonlyArray<{ slug: string; withheld_source_path: string | null }>,
+  targetPath: string,
+  targetSourcePath: string | undefined,
+  context: HoldClaimantContext | null,
+): boolean {
+  const withheld = rows.filter(r => r.withheld_source_path);
+  if (!withheld.length) return false;
+  if (withheld.some(r => r.withheld_source_path === targetPath || (targetSourcePath !== undefined && r.withheld_source_path === targetSourcePath))) return true;
+  if (!context) return false;
+  if (!isExistingSyncRoot(context.root)) return true;
+  const targetAbs = join(context.root, ...targetPath.split('/'));
+  if (!isWriteTargetContained(targetAbs, context.root)) return true;
+  let targetCanonical: string;
+  try { targetCanonical = absentCanonicalPath(targetAbs); }
+  catch { return true; } // silent-read-ok: fail closed — unverifiable target path keeps the hold
+  for (const row of withheld) {
+    const candidateAbs = recordedReconcilePath(context.root, { slug: row.slug, source_path: row.withheld_source_path, source_uri: null }, context.slugMode, true);
+    if (!candidateAbs || !isWriteTargetContained(candidateAbs, context.root)) continue;
+    try {
+      if (absentCanonicalPath(candidateAbs) === targetCanonical) return true;
+    } catch { // silent-read-ok: fail closed — unverifiable withheld origin keeps the hold
+      return true;
     }
   }
-  return [...out];
+  return false;
 }
 
 export async function settledDeletionHolds(
@@ -139,23 +154,27 @@ export async function settledDeletionHolds(
 ): Promise<string[]> {
   if (!candidates?.length) return [];
   const rawPaths = [...new Set(candidates.flatMap(c => [c.path, ...(c.source_path && c.source_path !== c.path ? [c.source_path] : [])]))];
-  const paths = expandClaimPathSpellings(rawPaths, context?.root);
+  const baseNames = pathBasenames(rawPaths);
   const derivedSlugs = [...new Set(candidates.flatMap(candidateDerivedSlugs))];
   const liveSlugs = [...new Set([...candidates.flatMap(c => c.slug == null ? [] : [c.slug]), ...derivedSlugs])];
   const live = await tx.executeRaw<{ id: string; slug: string; source_path: string | null; source_uri: string | null; withheld_source_path: string | null }>(
-    'SELECT id::text AS id, slug, source_path, source_uri, withheld_source_path FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND (id = ANY($2::bigint[]) OR slug = ANY($3::text[]) OR source_path = ANY($4::text[]) OR withheld_source_path = ANY($4::text[]))',
-    [sourceId, candidates.flatMap(c => c.page_id == null ? [] : [c.page_id]), liveSlugs, paths],
+    `SELECT id::text AS id, slug, source_path, source_uri, withheld_source_path FROM pages
+      WHERE source_id=$1 AND deleted_at IS NULL
+        AND (id = ANY($2::bigint[]) OR slug = ANY($3::text[]) OR source_path = ANY($4::text[])
+          OR (withheld_source_path IS NOT NULL AND regexp_replace(replace(btrim(withheld_source_path), chr(92), '/'), '^.*/', '') = ANY($5::text[])))`,
+    [sourceId, candidates.flatMap(c => c.page_id == null ? [] : [c.page_id]), liveSlugs, rawPaths, baseNames],
   );
   const ids = new Set(live.map(r => r.id));
   const slugs = new Set(live.map(r => r.slug));
   const nullOriginSlugs = new Set(live.filter(r => !r.source_path && !r.source_uri && !r.withheld_source_path).map(r => r.slug));
-  const sp = new Set(expandClaimPathSpellings(live.flatMap(r => [r.source_path, r.withheld_source_path].filter((v): v is string => !!v)), context?.root));
+  const sp = new Set(live.flatMap(r => r.source_path ? [r.source_path] : []));
   const survivors = candidates.filter(c =>
     (c.page_id == null || !ids.has(String(c.page_id)))
     && (c.slug == null || !slugs.has(c.slug))
     && !sp.has(c.path)
     && (!c.source_path || !sp.has(c.source_path))
-    && !candidateDerivedSlugs(c).some(s => nullOriginSlugs.has(s)),
+    && !candidateDerivedSlugs(c).some(s => nullOriginSlugs.has(s))
+    && !matchesWithheldOrigin(live, c.path, c.source_path, context ?? null),
   );
   if (!survivors.length || !context) return survivors.map(c => c.path);
   const settled: string[] = [];
@@ -171,7 +190,7 @@ export async function settledDeletionHolds(
 /**
  * #11057: fast orphan-hold pre-screen for `unblockSync`.
  * Eliminates holds with live pages in one SQL query before touching disk or Git,
- * then checks stat-only disk absence + one batched Git HEAD check + canonical file claimants.
+ * then checks stat-only disk absence + one batched Git HEAD check + full canonical claimants (including withheld origins).
  */
 export async function findSettledOrphanHolds(
   engine: BrainEngine,
@@ -187,13 +206,9 @@ export async function findSettledOrphanHolds(
   if (!nonLivePaths.size) return new Set();
   const gone = pathsGoneFromCheckout(context, [...nonLivePaths]);
   if (!gone.size) return new Set();
+  const goneCandidates = candidates.filter(c => gone.has(c.path));
   const claimantContext: HoldClaimantContext = { root: context.root, slugMode: await scannerSlugRootMode(engine, sourceId, context.root) };
-  const settled = new Set<string>();
-  for (const path of gone) {
-    if (await hasCanonicalFileClaimant(engine, { sourceId, excludePageId: 0, path, context: claimantContext })) continue;
-    settled.add(path);
-  }
-  return settled;
+  return new Set(await settledDeletionHolds(engine, sourceId, goneCandidates, claimantContext));
 }
 
 export interface ClearDeletedPageHoldsInput {
@@ -260,18 +275,20 @@ export async function clearDeletedPageHolds(tx: BrainEngine, input: ClearDeleted
     ...candidates.flatMap(h => h.slug ? [h.slug] : []),
     ...candidates.flatMap(candidateDerivedSlugs),
   ])];
-  const otherPaths = expandClaimPathSpellings(candidates.flatMap(h => [h.path, ...(h.source_path && h.source_path !== h.path ? [h.source_path] : [])]), input.checkoutRoot);
+  const otherPaths = [...new Set(candidates.flatMap(h => [h.path, ...(h.source_path && h.source_path !== h.path ? [h.source_path] : [])]))];
+  const otherBaseNames = pathBasenames(otherPaths);
   const liveClaimants = (otherSlugs.length || otherPaths.length)
     ? await tx.executeRaw<{ slug: string; source_path: string | null; source_uri: string | null; withheld_source_path: string | null }>(
       `SELECT slug, source_path, source_uri, withheld_source_path FROM pages
         WHERE source_id=$1 AND deleted_at IS NULL AND id <> $2::bigint
-          AND (slug = ANY($3::text[]) OR source_path = ANY($4::text[]) OR withheld_source_path = ANY($4::text[]))`,
-      [input.sourceId, input.pageId, otherSlugs, otherPaths],
+          AND (slug = ANY($3::text[]) OR source_path = ANY($4::text[])
+            OR (withheld_source_path IS NOT NULL AND regexp_replace(replace(btrim(withheld_source_path), chr(92), '/'), '^.*/', '') = ANY($5::text[])))`,
+      [input.sourceId, input.pageId, otherSlugs, otherPaths, otherBaseNames],
     )
     : [];
   const claimedSlugs = new Set(liveClaimants.map(r => r.slug));
   const claimedNullOriginSlugs = new Set(liveClaimants.filter(r => !r.source_path && !r.source_uri && !r.withheld_source_path).map(r => r.slug));
-  const claimedPaths = new Set(expandClaimPathSpellings(liveClaimants.flatMap(r => [r.source_path, r.withheld_source_path].filter((v): v is string => !!v)), input.checkoutRoot));
+  const claimedPaths = new Set(liveClaimants.flatMap(r => r.source_path ? [r.source_path] : []));
 
   const nonRemovedPaths = candidates
     .filter(hold => !(input.fileRemoved === true && !!input.removedPath && hold.path === input.removedPath))
@@ -290,6 +307,7 @@ export async function clearDeletedPageHolds(tx: BrainEngine, input: ClearDeleted
       || claimedPaths.has(hold.path)
       || (hold.source_path && claimedPaths.has(hold.source_path))
       || candidateDerivedSlugs(hold).some(s => claimedNullOriginSlugs.has(s))
+      || matchesWithheldOrigin(liveClaimants, hold.path, hold.source_path, claimantContext)
     ) {
       continue;
     }

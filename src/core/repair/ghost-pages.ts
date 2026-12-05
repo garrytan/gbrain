@@ -572,9 +572,11 @@ export async function prepareGhostPageRetirement(engine: BrainEngine, row: Write
   return { ...page, ...(file ? { file } : {}), validate: async tx => {
     await page.validate?.(tx);
     await authorizeWrite(tx, row.authority, 'delete_page', row.slug);
+    const currentHead = await ghostCheckoutHead(tx, ghost, owner);
+    if (head !== null && currentHead === null) throw refuse(changed('no_checkout'));
     if (excludedMetafile) assertGhostAbsentFromHead();
     // A commit since preparation can restore the file in HEAD (even with working copy absent) or move it.
-    if (head !== null && await ghostCheckoutHead(tx, ghost, owner) === head) return;
+    if (head !== null && currentHead === head) return;
     if (!excludedMetafile) assertGhostAbsentFromHead();
     const veto = await ghostMoveVeto(tx, ghost, owner);
     if (veto) throw refuse(veto);

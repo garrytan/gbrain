@@ -422,6 +422,17 @@ for (const backend of testBackends()) {
         } as never, { engine: databaseUrl ? 'postgres' : 'pglite' } as never);
       });
 
+      // Empty mountpoint (volume unmounted leaving empty dir with no .git) after preparation must refuse validate() with no_checkout.
+      const unmountedReadmeRoot = root + '-unmount-readme-' + randomUUID().slice(0, 6);
+      renameSync(root, unmountedReadmeRoot);
+      mkdirSync(root, { recursive: true });
+      try {
+        await expect(prepared.validate!(engine)).rejects.toThrow(/no_checkout/);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+        renameSync(unmountedReadmeRoot, root);
+      }
+
       // Restore README.md in Git HEAD only (working copy still absent) after preview AND after preparation.
       git(root, 'checkout', readmeSha, '--', 'README.md');
       git(root, 'commit', '-qm', 'restore readme in HEAD', '--date=' + new Date(Date.now() + 4000).toISOString());
@@ -521,15 +532,17 @@ for (const backend of testBackends()) {
       }
       expect((await holdRows(engine)).some(r => r.path === 'notes/unmounted.md')).toBe(true);
 
-      // 5. withheld_source_path claimant (strict page made private) keeps hold on both delete_page and settledDeletionHolds.
+      // 5. withheld_source_path claimant (including embedded ./ spelling) keeps hold across delete_page, settledDeletionHolds, and unblockSync.
       git(root, 'rm', '-q', 'notes/withheld-shared.md');
       git(root, 'commit', '-qm', 'remove withheld-shared');
-      await coordinated(engine, 'default', "INSERT INTO pages(source_id, slug, type, title, compiled_truth, source_path, source_uri, withheld_source_path, content_hash) VALUES('default', 'notes/private-owner', 'concept', 'PrivateOwner', 'Private.', NULL, NULL, 'notes/withheld-shared.md', 'h-priv')");
+      await coordinated(engine, 'default', "INSERT INTO pages(source_id, slug, type, title, compiled_truth, source_path, source_uri, withheld_source_path, content_hash) VALUES('default', 'notes/private-owner', 'concept', 'PrivateOwner', 'Private.', NULL, NULL, 'notes/./withheld-shared.md', 'h-priv')");
       const whId = await idOf('notes/withheld-shared');
       await seedHold(engine, { path: 'notes/withheld-shared.md', slug: 'notes/withheld-shared', pageId: whId, code: 'worktree_dirty' });
       await submitPageMutation(ctx, { operation: 'delete_page', params: { slug: 'notes/withheld-shared', source_id: 'default', force: true, purge: true, request_id: randomUUID() } });
       expect((await holdRows(engine)).some(r => r.path === 'notes/withheld-shared.md')).toBe(true);
       expect(await settledDeletionHolds(engine, 'default', [{ path: 'notes/withheld-shared.md', source_path: 'notes/withheld-shared.md', page_id: whId, slug: 'notes/withheld-shared' }], { root, slugMode: 'source-root' })).toEqual([]);
+      const unblockCheck = await unblockSync(engine, 'default', { apply: false });
+      expect(unblockCheck.applied.some(a => a.path === 'notes/withheld-shared.md')).toBe(false);
 
       // 6. File restored on disk before settledDeletionHolds runs must keep its hold.
       writeFileSync(join(root, 'notes/reappeared.md'), note('Reappeared', 'Restored before stamp.'));
