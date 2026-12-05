@@ -71,16 +71,20 @@ describe('nightly-watch incidents', () => {
     const { plan, assessment } = await watchRun({ client, repo: REPO, runId: 37195155240, rows: realRows, today: TODAY, dryRun: false });
     expect(assessment.state).toBe('red');
     expect(plan.action).toBe('create');
-    const create = calls.find(c => c.method === 'POST' && c.path === 'repos/{repo}/issues')!;
-    expect(create.body!.title).toBe('Nightly red: Heavy Tests — Heavy tests / Bootstrap offline Docker e2e (placeholder)');
+    // Each failure signature is its own incident: three failing jobs open three issues.
+    const creates = calls.filter(c => c.method === 'POST' && c.path === 'repos/{repo}/issues');
+    expect(creates.map(c => String(c.body!.title).split(' — ')[1]!.split(' / ')[0]).sort()).toEqual(['Heavy tests', 'Hermes door e2e (credentialed, real binary, loud-fail)', 'Plugin doors (codex + claude, install tier)']);
+    const create = creates.find(c => String(c.body!.title).startsWith('Nightly red: Heavy Tests — Heavy tests / Bootstrap offline Docker e2e (placeholder)'))!;
     expect(create.body!.labels).toEqual(['nightly-red', 'agent-filed']);
     const body = String(create.body!.body);
     expect(body).toContain('| `Heavy tests` | `Bootstrap offline Docker e2e (placeholder)` | failure | no |');
     expect(body).toContain('### Next step for the agent');
-    expect(body).toContain('owner action');
+    // The failure whose error names an owner-only fix gets an owner-action next step in its own issue.
+    expect(creates.map(c => recordOf(c.body!.body).next_step).sort()).toEqual(['code_fix', 'code_fix', 'owner_action']);
+    expect(creates.map(c => String(c.body!.body)).join('\n')).toContain('Owner action (not a code fix)');
     expect(body).toContain('https://github.com/garrytan/gbrain/compare/');
     const record = recordOf(body);
-    expect(record.failing.map(f => f.job).sort()).toEqual(['Heavy tests', 'Hermes door e2e (credentialed, real binary, loud-fail)', 'Plugin doors (codex + claude, install tier)']);
+    expect(record.failing.map(f => f.job)).toEqual(['Heavy tests']);
     expect(record.first_red).toEqual({ run_id: 37195155240, sha: record.head_sha });
     expect(record.dispatch_argv).toEqual(['gh', 'workflow', 'run', 'heavy-tests.yml', '--ref', 'master']);
     expect(record.next_step).toBe('code_fix');
@@ -166,7 +170,9 @@ describe('nightly-watch incidents', () => {
       annotations: { 1: messages.map(message => ({ annotation_level: 'failure', message })) },
     });
     const STEP = 'Fail when the Rust addon is missing or the Rust engine was not checked';
-    const ADDON_TITLE = `Nightly red: Engine pre-gate nightly — ${JOB} / ${STEP}`;
+    const BASE = 'Nightly red: Engine pre-gate nightly';
+    const ADDON_TITLE = `${BASE} — ${JOB} / ${STEP} / ${ADDON.slice(0, 60).trim()}`;
+    const later = <T extends { run: RunInfo }>(r: T, by = 1): T => ({ ...r, run: { ...r.run, id: r.run.id + by } });
     const posted = (calls: Call[]) => calls.filter(c => c.method === 'POST' && c.path === 'repos/{repo}/issues').map(c => c.body!.title);
     const patched = (calls: Call[], n: number) => calls.filter(c => c.method === 'PATCH' && c.path === `repos/{repo}/issues/${n}`).map(c => c.body!);
 
@@ -193,7 +199,7 @@ describe('nightly-watch incidents', () => {
     // Another error beside the known one is also a new failure, not the known gap.
     const both = fakeClient({ ...pregateRun(RUST, 'report.json was not written'), issues: [standing] });
     expect((await watchRun({ client: both.client, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: false })).assessment.state).toBe('red');
-    expect(posted(both.calls)).toEqual([ADDON_TITLE]);
+    expect(posted(both.calls)).toEqual([`${BASE} — ${JOB} / ${STEP} / ${RUST.slice(0, 60).trim()}`]);
 
     // While that red incident is open, a failure with another signature (a crash in another step) opens its own.
     const addonIssue: Issue = { ...issueWith('open', fresh.plan.record!), number: 42, title: ADDON_TITLE };
@@ -201,7 +207,7 @@ describe('nightly-watch incidents', () => {
     crashRun.jobs.jobs[0]!.steps = [{ number: 18, name: 'Run the engine pre-gate', conclusion: 'failure' }];
     const crash = fakeClient({ ...crashRun, issues: [addonIssue, standing] });
     await watchRun({ client: crash.client, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: false });
-    expect(posted(crash.calls)).toEqual([`Nightly red: Engine pre-gate nightly — ${JOB} / Run the engine pre-gate`]);
+    expect(posted(crash.calls)).toEqual([`${BASE} — ${JOB} / Run the engine pre-gate / report.json was not written`]);
     expect(patched(crash.calls, 42)).toEqual([]);
     // The same signature again updates its own incident instead of opening another.
     const repeat = fakeClient({ ...pregateRun(ADDON), issues: [addonIssue, standing] });
@@ -209,7 +215,7 @@ describe('nightly-watch incidents', () => {
     expect(posted(repeat.calls)).toEqual([]);
 
     // Once only the known refusal remains, the red incident closes and the standing issue carries on.
-    const fixed = fakeClient({ ...pregateRun(RUST), issues: [addonIssue, standing] });
+    const fixed = fakeClient({ ...later(pregateRun(RUST)), issues: [addonIssue, standing] });
     const back = await watchRun({ client: fixed.client, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: false });
     expect(back.plan.issue).toBe(41);
     expect(patched(fixed.calls, 42)).toContainEqual({ state: 'closed' });
@@ -217,10 +223,39 @@ describe('nightly-watch incidents', () => {
     // ...but not when the job it recorded did not run: a skipped job is not a fix.
     const skippedRun = pregateRun(RUST);
     skippedRun.jobs.jobs.push({ id: 2, name: 'Other job', conclusion: 'success', steps: [] } as never);
-    const otherIssue: Issue = { ...issueWith('open', { ...fresh.plan.record!, failing: [{ job: 'Other job (skipped)', job_id: 9, step: 's', errors: [] }] }), number: 43, title: `${ADDON_TITLE.split(' — ')[0]} — Other job (skipped) / s` };
-    const notRun = fakeClient({ ...skippedRun, issues: [otherIssue, standing] });
+    const otherIssue: Issue = { ...issueWith('open', { ...fresh.plan.record!, failing: [{ job: 'Other job (skipped)', job_id: 9, step: 's', errors: [] }] }), number: 43, title: `${BASE} — Other job (skipped) / s` };
+    const notRun = fakeClient({ ...later(skippedRun), issues: [otherIssue, standing] });
     await watchRun({ client: notRun.client, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: false });
     expect(patched(notRun.calls, 43)).toEqual([]);
+    // An older run (a replayed or late watch) never closes a newer incident, even with only the known refusal.
+    const stale = fakeClient({ ...later(pregateRun(RUST), -1), issues: [addonIssue, standing] });
+    await watchRun({ client: stale.client, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: false });
+    expect(patched(stale.calls, 42)).toEqual([]);
+    // A Rust retrieval failure ends in the same step as an addon break but is its own incident.
+    const RETRIEVAL = 'Rust engine: FAIL. LongMemEval retrieval was not whole: this run has an errored question';
+    const retr = fakeClient({ ...later(pregateRun(RETRIEVAL)), issues: [addonIssue, standing] });
+    await watchRun({ client: retr.client, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: false });
+    expect(posted(retr.calls)).toEqual([`${BASE} — ${JOB} / ${STEP} / ${RETRIEVAL.slice(0, 60).trim()}`]);
+    expect(patched(retr.calls, 42).filter(p => p.body)).toEqual([]);
+    // While the addon incident stays red, a new failure in another job gets its own incident and first red run.
+    const twoRun = later(pregateRun(ADDON));
+    twoRun.jobs.jobs.push({ id: 2, name: 'Second job', conclusion: 'failure', steps: [{ number: 3, name: 'Check B', conclusion: 'failure' }] } as never);
+    const two = fakeClient({ ...twoRun, annotations: { ...twoRun.annotations, 2: [{ annotation_level: 'failure', message: 'B broke' }] }, issues: [addonIssue, standing] });
+    const twoOut = await watchRun({ client: two.client, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: false });
+    expect(posted(two.calls)).toEqual([`${BASE} — Second job / Check B / B broke`]);
+    expect(recordOf(patched(two.calls, 42).find(p => p.body)!.body).failing.map(f => f.job)).toEqual([JOB]);
+    expect([twoOut.plan, ...(twoOut.others ?? [])].find(p => p.action === 'create')!.record!.first_red.run_id).toBe(twoRun.run.id);
+    // An incident past the first 300 nightly-red issues is still found: no duplicate.
+    const filler = (n: number): Issue[] => Array.from({ length: n }, (_, k) => ({ number: 1000 + k, title: `Nightly red: Other ${k}`, state: 'closed', labels: [{ name: 'nightly-red' }], body: '' }));
+    const pages = [filler(100), filler(100), filler(100), [addonIssue, standing]];
+    const deep = fakeClient(later(pregateRun(ADDON)));
+    const paged: GitHubClient = { request: (m, path, b) => {
+      const page = /[?&]labels=.*[?&]page=(\d+)/.exec(path);
+      return page ? Promise.resolve((pages[Number(page[1]) - 1] ?? []) as never) : deep.client.request(m, path, b);
+    } };
+    await watchRun({ client: paged, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: false });
+    expect(posted(deep.calls)).toEqual([]);
+    expect(patched(deep.calls, 42).length).toBeGreaterThan(0);
 
     // A standing known-red issue opened under the old shared title is found and moved to its own title.
     const legacy: Issue = { ...standing, title: 'Nightly red: Engine pre-gate nightly' };
@@ -283,8 +318,10 @@ describe('nightly-watch incidents', () => {
     const jobs = h.jobs.jobs.map(j => (j.id === 111415376248 ? { ...j, name: hostile } : j));
     const annotations = { ...h.annotations, 111415376248: [{ annotation_level: 'failure', message: `boom @maintainer [click](https://evil.example)\n~~~\n\`\`\`` }] };
     const { client } = fakeClient({ ...h, jobs: { ...h.jobs, jobs }, annotations });
-    const { plan } = await watchRun({ client, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: true });
-    const body = plan.body!;
+    const { plan, others } = await watchRun({ client, repo: REPO, runId: 1, rows: realRows, today: TODAY, dryRun: true });
+    const all = [plan, ...(others ?? [])];
+    for (const p of all) expect(p.title).not.toMatch(/@attacker|@maintainer|https:\/\/evil|`/);
+    const body = all.map(p => p.body ?? '').find(b => b.includes('attacker'))!;
     expect(body).not.toMatch(/@attacker|@maintainer/);
     expect(body).not.toContain('https://evil');
     expect(body).not.toContain('`rm -rf ~`');
@@ -1011,7 +1048,7 @@ describe('master-red: push-to-master runs', () => {
     expect(push.track).toBe('push');
     expect(nightly.track).toBe('schedule');
     expect(w.labeled('master-red').map(i => i.title)).toEqual(['Master red: Test']);
-    expect(w.labeled('nightly-red').map(i => i.title)).toEqual(['Nightly red: Test — persistence-validation / Unit-lane PostgreSQL arms 2/2 / Bun 1.4.0 / Require PostgreSQL arms of unit-lane suites']);
+    expect(w.labeled('nightly-red').map(i => i.title.split(' / ').slice(0, 4).join(' / ')).sort()).toEqual(['Nightly red: Test — persistence-validation / Unit-lane PostgreSQL arms 2/2 / Bun 1.4.0 / Require PostgreSQL arms of unit-lane suites', 'Nightly red: Test — test-status / Aggregate result']);
   });
 
   test('a dispatch and an automatic watch of the same target resolve to one serialization key; a write that moved the issue makes the watch re-plan', async () => {

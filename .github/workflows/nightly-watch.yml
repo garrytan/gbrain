@@ -5,7 +5,7 @@ name: Nightly watch
 # docs/ci-red-runbook.md#ci-issue-labels):
 #
 # - Scheduled runs of every watched workflow keep one `nightly-red` issue per
-#   workflow and failure signature (first unmatched job / step): open on red, update while red, reopen on a flap, close only when
+#   workflow and failure signature (job / step / error start): open on red, update while red, reopen on a flap, close only when
 #   a later scheduled run is green with complete evidence and every
 #   previously failing job executed. Failures matching cells listed in
 #   .github/nightly-known-red.tsv go to a separate standing

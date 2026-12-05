@@ -76,7 +76,7 @@ that need Postgres are named in its output with their own command.
 
 `.github/workflows/nightly-watch.yml` runs `scripts/nightly-issue.ts` after every
 scheduled workflow and keeps one issue per failure signature titled
-`Nightly red: <workflow> — <job> / <step>` (label `nightly-red`), plus one standing
+`Nightly red: <workflow> — <job> / <step> / <error start>` (label `nightly-red`), plus one standing
 `Nightly known-red: <workflow>` issue for failures that match
 `.github/nightly-known-red.tsv` rows. The issue body lists the failing job and step pairs, the
 first red run and the commits since the last green one, the `gh workflow run`
