@@ -28,7 +28,6 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { Socket } from 'node:net';
 import type { BrainEngine } from '../../engine.ts';
 import { withRemoteCaller } from '../../remote-caller.ts';
-import { withMemberKeyCaller } from './member-key-caller.ts';
 import type { MemberClaim } from '../../member-claim.ts';
 import { withEngineScope } from '../../engine-scope.ts';
 import { ENGINE_ROOT } from '../../engine-root.ts';
@@ -122,6 +121,8 @@ export interface ServedHooks {
   wrapRun<T>(fn: () => T): T;
   /** True on a network connection (served/listener.ts); false on the owner's local socket. */
   network?: boolean;
+  /** True when a member key sent the call (served/remote-registry-guard.ts cuts its source and config reads). */
+  memberKey?: boolean;
   /** The refusal for a call whose connection's credential stopped working, or null. */
   staleCredential?(): Error | null;
   rebuildFunction?(wire: { [key: string]: Wire }, call: ServedCall): unknown;
@@ -355,13 +356,8 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
       let claim: MemberClaim | null;
       try { claim = frameMemberClaim(member, frame.claim); } catch (error) { replyDirect(id, member, error); return; }
       const scoped = frame.scope && typeof frame.scope === 'object' ? (frame.scope as { sv?: unknown }).sv : undefined;
-      const inEngineScope = scoped === undefined ? undefined : <T>(fn: () => T) => withEngineScope(scopeFor(scoped), fn);
-      // A member key's call carries the member-key mark (served/member-key-caller.ts) on both call paths; any other call
-      // runs with the mark cleared.
-      const isMemberKey = principal!.kind === 'member_token';
-      const txnScope = <T>(fn: () => T) => withMemberKeyCaller(isMemberKey, () => (inEngineScope ? inEngineScope(fn) : fn()));
-      void runInTransaction(id, member, String(frame.txn), args, remote, txnScope,
-        { access, deadlineAt: typeof frame.deadline_at === 'number' ? frame.deadline_at : undefined, claim });
+      void runInTransaction(id, member, String(frame.txn), args, remote, scoped === undefined ? undefined : <T>(fn: () => T) => withEngineScope(scopeFor(scoped), fn),
+        { access, deadlineAt: typeof frame.deadline_at === 'number' ? frame.deadline_at : undefined, claim, memberKey: principal!.kind === 'member_token' });
       return;
     }
     // Request ids (decision 6).
@@ -429,11 +425,10 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
           else if (!call.done) call.reply({ t: 'result', id: call.id, ...outcome });
         },
         wrapRun: fn => {
-          const engineScoped = frame.scope && typeof frame.scope === 'object' ? () => withEngineScope(scopeFor((frame.scope as { sv?: unknown }).sv), fn) : fn;
-          const inScope = () => withMemberKeyCaller(principal!.kind === 'member_token', engineScoped);
+          const inScope = frame.scope && typeof frame.scope === 'object' ? () => withEngineScope(scopeFor((frame.scope as { sv?: unknown }).sv), fn) : fn;
           return remote ? withRemoteCaller(true, inScope) : inScope();
         },
-        staleCredential, rebuildFunction: (wire, call) => rebuildFunction(wire, call),
+        staleCredential, rebuildFunction: (wire, call) => rebuildFunction(wire, call), memberKey: principal!.kind === 'member_token',
       };
       // A write that would wait for a replica past the budget is refused before it runs.
       const busy = await replica.busy(member, req, !ownerMemberOnlyReads(member) || kind === 'fn'); if (busy) { replyDirect(id, member, busy); return; }

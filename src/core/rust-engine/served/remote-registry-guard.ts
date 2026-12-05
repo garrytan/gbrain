@@ -12,14 +12,14 @@
  *    getConfig and getConfigValues refuse a key it may not read (permission_denied, read_out_of_scope; nothing is
  *    read), and a key whose value is a source id (VALUE_NAMES_SOURCE: sources.default) when that value names a
  *    source outside the grant (nothing is returned); listConfigKeys leaves such keys out.
- * Only a member-key caller (served/member-key-caller.ts) is cut; a local caller, the owner's own process and an owner
- * token run every read unchanged. getWorktreeBinding, readOwnerOnlySourceConfig and readScopeSourceConfigs are scoped
+ * Only a call a member key sent is cut: the served session tells remote-member-policy.ts so for each call it wraps
+ * (the `memberKey` flag of the frame path and the held-transaction path), and the cut also needs the remote mark. A
+ * local caller, the owner's own process and an owner token run every read unchanged. getWorktreeBinding, readOwnerOnlySourceConfig and readScopeSourceConfigs are scoped
  * for every remote caller by remote-arg-scope.ts.
  */
 import { opError } from '../../ops/contract.ts';
 import { isRemoteCaller } from '../../remote-caller.ts';
 import type { BrainEngine } from '../../engine.ts';
-import { callerIsMemberKey } from './member-key-caller.ts';
 import { coreGrant, grantedSources } from './remote-arg-scope.ts';
 import { memberMayReadConfig, memberMayReadConfigValue, VALUE_NAMES_SOURCE } from './remote-config-classes.ts';
 
@@ -82,11 +82,14 @@ const REGISTRY_GUARDS: Readonly<Record<string, Guard>> = {
 /** The members this guard cuts, for the tests that pin it. */
 export const REGISTRY_GUARD_MEMBERS: readonly string[] = Object.freeze(Object.keys(REGISTRY_GUARDS));
 
-/** `plain` cut for a member-key caller when `member` is a source-registry or config read; undefined for any other member. */
-export function remoteRegistryGuard(engine: object, member: string, plain: Member): Member | undefined {
+/**
+ * `plain` cut for a call a member key sent (`memberKey`) when `member` is a source-registry or config read; undefined
+ * for any other member.
+ */
+export function remoteRegistryGuard(engine: object, member: string, plain: Member, memberKey: boolean): Member | undefined {
   const guard = Object.hasOwn(REGISTRY_GUARDS, member) ? REGISTRY_GUARDS[member]! : undefined;
   if (!guard) return undefined;
-  return (...args) => (isRemoteCaller() && callerIsMemberKey()
+  return (...args) => (memberKey && isRemoteCaller()
     ? guard(engine as BrainEngine, grantedSources() ?? new Set(), plain, args)
     : plain(...args));
 }

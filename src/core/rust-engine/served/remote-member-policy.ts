@@ -79,9 +79,9 @@ const PAGE_ID_GUARDS: Readonly<Record<string, PageIdGuard>> = {
  * The owner's call target for `member` on `engine` (the engine or a transaction handle): the remote caller's check first,
  * else the member itself. `route` is how the call came (the served wire unless the owner socket says otherwise).
  */
-export function remoteMemberPolicy(engine: object, member: string, method: Member, route: CallRoute = 'served'): Member {
+export function remoteMemberPolicy(engine: object, member: string, method: Member, route: CallRoute = 'served', memberKey = false): Member {
   const floored = remoteTrustFloor(member, (...args) => method.apply(engine, args), isRemoteCaller);
-  const registry = remoteRegistryGuard(engine, member, floored);
+  const registry = remoteRegistryGuard(engine, member, floored, memberKey);
   return remoteTrustFloorGate(member, registry ?? guardedMember(engine, member, floored, route), isRemoteCaller);
 }
 

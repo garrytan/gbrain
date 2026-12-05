@@ -12,7 +12,7 @@
  *      own process run every read unchanged;
  *    - a refused read never reaches the engine, and its refusal has one shape for a CLI and an MCP caller.
  * 2. Fails on: a registered key with no class, a widened owner-only class, a guard that runs for a caller without
- *    the member-key mark, or a refused read that still touches the engine.
+ *    member-key flag, or a refused read that still touches the engine.
  * 3. Seam: none: the class table, the guard and the ambient caller marks, with a recording engine stand-in.
  *    The served wire proof is test/rust-served-member-source-config.serial.test.ts.
  */
@@ -21,7 +21,6 @@ import { KNOWN_CONFIG_KEYS, KNOWN_CONFIG_KEY_PREFIXES } from '../src/core/config
 import { ENUMERATED_TEMPLATE_PREFIXES, INTERNAL_CONFIG_STATE } from './helpers/config-reader-registry.ts';
 import { CONFIG_CLASS_ROWS, configClassRow, memberMayReadConfig, memberMayReadConfigValue } from '../src/core/rust-engine/served/remote-config-classes.ts';
 import { REGISTRY_GUARD_MEMBERS, registryReadRefusal, remoteRegistryGuard } from '../src/core/rust-engine/served/remote-registry-guard.ts';
-import { withMemberKeyCaller } from '../src/core/rust-engine/served/member-key-caller.ts';
 import { withMemberClaim } from '../src/core/member-claim.ts';
 import { withRemoteCaller } from '../src/core/remote-caller.ts';
 import { cliRenderContext, toAgentError } from '../src/core/agent-output.ts';
@@ -88,20 +87,20 @@ describe('the source-registry and config guard', () => {
     const plain = (member: string, answer: unknown) => async (...args: unknown[]) => { calls.push(`${member}(${JSON.stringify(args)})`); return answer; };
     return { calls, engine, plain };
   };
-  const asMemberKey = <T>(fn: () => Promise<T>) => withRemoteCaller(true, () => withMemberClaim(CLAIM, () => withMemberKeyCaller(true, fn)));
+  const asMemberKey = <T>(fn: () => Promise<T>) => withRemoteCaller(true, () => withMemberClaim(CLAIM, fn));
   const settle = (p: Promise<unknown>) => p.then(v => ({ ok: v }), (e: { code?: string; reason?: string }) => ({ err: `${e.code}:${e.reason}` }));
 
   test('cuts exactly the seven source-registry and config reads', () => {
     expect([...REGISTRY_GUARD_MEMBERS].sort()).toEqual(['getConfig', 'getConfigValues', 'getSourceStrictness', 'hasGuestSource', 'listConfigKeys', 'listSourceLocalPaths', 'readSourceRow']);
     const { engine, plain } = recorder();
     for (const member of ['getWorktreeBinding', 'readOwnerOnlySourceConfig', 'readScopeSourceConfigs', 'getPage']) {
-      expect(remoteRegistryGuard(engine, member, plain(member, null))).toBeUndefined();
+      expect(remoteRegistryGuard(engine, member, plain(member, null), true)).toBeUndefined();
     }
   });
 
   test('a member key: out-of-grant sources read as missing and owner-only keys are refused before the engine', async () => {
     const { calls, engine, plain } = recorder();
-    const guard = (member: string, answer: unknown) => remoteRegistryGuard(engine, member, plain(member, answer))!;
+    const guard = (member: string, answer: unknown) => remoteRegistryGuard(engine, member, plain(member, answer), true)!;
     const got = await asMemberKey(async () => ({
       rowOut: await settle(guard('readSourceRow', { id: 'team-secret' })('team-secret')),
       rowIn: await settle(guard('readSourceRow', { id: 'team-open' })('team-open')),
@@ -125,15 +124,16 @@ describe('the source-registry and config guard', () => {
     expect(calls).toContain('listGuestSourceIds:default,team-open');
   });
 
-  test('a caller without the member-key mark runs every read unchanged', async () => {
+  test('a call that is not a member key\'s, or not remote, runs every read unchanged', async () => {
     const { calls, engine, plain } = recorder();
-    const guarded = remoteRegistryGuard(engine, 'getConfig', plain('getConfig', 'secret'))!;
-    const rows = remoteRegistryGuard(engine, 'readSourceRow', plain('readSourceRow', { id: 'team-secret' }))!;
+    const memberLocal = remoteRegistryGuard(engine, 'getConfig', plain('getConfig', 'secret'), true)!;
+    const guarded = remoteRegistryGuard(engine, 'getConfig', plain('getConfig', 'secret'), false)!;
+    const rows = remoteRegistryGuard(engine, 'readSourceRow', plain('readSourceRow', { id: 'team-secret' }), false)!;
     const got = {
-      local: await withRemoteCaller(false, () => withMemberKeyCaller(true, () => settle(guarded('rust_server.owner_token_ids')))),
-      remoteOwner: await withRemoteCaller(true, () => withMemberClaim(CLAIM, () => settle(guarded('rust_server.owner_token_ids')))),
+      local: await withRemoteCaller(false, () => withMemberClaim(CLAIM, () => settle(memberLocal('rust_server.owner_token_ids')))),
+      remoteOwner: await asMemberKey(() => settle(guarded('rust_server.owner_token_ids'))),
       inProcess: await settle(guarded('policy.approved.owner')),
-      rowRemoteOwner: await withRemoteCaller(true, () => settle(rows('team-secret'))),
+      rowRemoteOwner: await asMemberKey(() => settle(rows('team-secret'))),
     };
     expect(got).toEqual({ local: { ok: 'secret' }, remoteOwner: { ok: 'secret' }, inProcess: { ok: 'secret' }, rowRemoteOwner: { ok: { id: 'team-secret' } } });
     expect(calls).toEqual(['getConfig(["rust_server.owner_token_ids"])', 'getConfig(["rust_server.owner_token_ids"])', 'getConfig(["policy.approved.owner"])', 'readSourceRow(["team-secret"])']);
@@ -142,7 +142,7 @@ describe('the source-registry and config guard', () => {
   test('the key list keeps a default-source key only when its value was read and names a granted source', async () => {
     const run = (values: Array<{ key: string; value: string }>) => {
       const engine = { getConfigValues: async () => values };
-      const listed = remoteRegistryGuard(engine, 'listConfigKeys', async () => ['sources.default', 'search.mode'])!;
+      const listed = remoteRegistryGuard(engine, 'listConfigKeys', async () => ['sources.default', 'search.mode'], true)!;
       return asMemberKey(() => listed('') as Promise<string[]>);
     };
     expect({
@@ -150,16 +150,6 @@ describe('the source-registry and config guard', () => {
       outside: await run([{ key: 'sources.default', value: 'team-secret' }]),
       goneMeanwhile: await run([]),
     }).toEqual({ granted: ['sources.default', 'search.mode'], outside: ['search.mode'], goneMeanwhile: ['search.mode'] });
-  });
-
-  test('a call run with the mark cleared runs unchanged, even inside a member key\'s call', async () => {
-    const { engine, plain } = recorder();
-    const guarded = remoteRegistryGuard(engine, 'getConfig', plain('getConfig', 'secret'))!;
-    const got = await asMemberKey(async () => ({
-      member: await settle(guarded('rust_server.owner_token_ids')),
-      cleared: await withMemberKeyCaller(false, () => settle(guarded('rust_server.owner_token_ids'))),
-    }));
-    expect(got).toEqual({ member: { err: 'permission_denied:read_out_of_scope' }, cleared: { ok: 'secret' } });
   });
 
   test('a refused read has one shape, the same for a CLI and an MCP caller', () => {
