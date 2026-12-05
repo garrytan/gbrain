@@ -555,6 +555,7 @@ test/overwritten-edits-6712.test.ts
 test/owned-folder-guards.test.ts
 test/owner-facts-d1-gst2346.test.ts
 test/owner-facts-review-gst3216.test.ts
+test/owner-identity-gst5200.test.ts
 test/owner-identity.test.ts
 test/owner-label-guard.test.ts
 test/owner-member-boundary.test.ts
@@ -987,6 +988,7 @@ test/transcripts-accept-fences-9427.test.ts
 test/trust-channel-writes.test.ts
 test/trust-claim-chronicle-9284.test.ts
 test/trust-claim-chronicle-timeline-10176.test.ts
+test/trust-claim-synthesized-concepts-11067.test.ts
 test/trust-guarded-supersession.test.ts
 test/trust-held-removals.test.ts
 test/trust-keep-maintenance-reimport-8352.test.ts
