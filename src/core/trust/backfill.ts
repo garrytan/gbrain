@@ -12,8 +12,9 @@
  *   (ingestion captures) external_untrusted; mcp:* / put_page / capture-cli
  *   agent_written;
  * - frontmatter transcript_import, provenance: auto-extracted, dream_generated,
- *   extracted_by: extract_atoms-* (legacy atoms, #6533): agent_written (model-
- *   or session-derived);
+ *   extracted_by: extract_atoms-* (legacy atoms, #6533), synthesized_by:
+ *   synthesize_concepts* (legacy synthesized concepts, #11067): agent_written
+ *   (model- or session-derived);
  * - on a claimed source, a Life Chronicle event (`captured_via`
  *   life-chronicle:auto, #9284) is also capped at the tier of its depth page
  *   (`event.depth`, same source): that page's stored tier and its own
@@ -51,7 +52,7 @@ import { markBeliefCommits } from '../belief/append.ts';
 import { maintenanceAttribution } from '../persistence/attribution.ts';
 import { readManagedMode } from '../persistence/managed-mode.ts';
 import { edgeTrimSql } from '../edge-whitespace.ts';
-import { CHRONICLE_CAPTURED_VIA, EXTRACT_ATOMS_EXTRACTOR_PREFIX, frontmatterTrustCapsSql } from './channel.ts';
+import { CHRONICLE_CAPTURED_VIA, EXTRACT_ATOMS_EXTRACTOR_PREFIX, SYNTHESIZE_CONCEPTS_PREFIX, frontmatterTrustCapsSql } from './channel.ts';
 import { claimedSourceSql, legacyRowSql, notConnectorSourceSql, readLegacyCeilings, type LegacyCeilings } from './claim-state.ts';
 import { TRUST_BACKFILL_COMPLETED_KEY, type TrustTable } from './schema.ts';
 import { TRUST_TIER_RANK, TRUST_TIERS, isTrustTier, trustRankSql, trustTierFromRankSql, type TrustTier } from './tier.ts';
@@ -177,7 +178,9 @@ function classifier(cols: Columns, assumeClaimed: readonly string[] = [], ceilin
       terms.push(`CASE WHEN ${p}.frontmatter ? 'transcript_import' OR ${p}.frontmatter->>'provenance' = 'auto-extracted'
         OR ${p}.frontmatter->>'dream_generated' = 'true'
         OR (CASE WHEN jsonb_typeof(${p}.frontmatter->'extracted_by') = 'string' THEN ${edgeTrimSql(`${p}.frontmatter->>'extracted_by'`)} END)
-          LIKE '${EXTRACT_ATOMS_EXTRACTOR_PREFIX.replace(/_/g, '\\_')}%' THEN ${rank('agent_written')} END`);
+          LIKE '${EXTRACT_ATOMS_EXTRACTOR_PREFIX.replace(/_/g, '\\_')}%'
+        OR (CASE WHEN jsonb_typeof(${p}.frontmatter->'synthesized_by') = 'string' THEN ${edgeTrimSql(`${p}.frontmatter->>'synthesized_by'`)} END)
+          LIKE '${SYNTHESIZE_CONCEPTS_PREFIX.replace(/_/g, '\\_')}%' THEN ${rank('agent_written')} END`);
     }
     if (cols.has('pages', 'revision_write_request_id')) { const q = request(r); if (q) terms.push(q); }
     return terms;
@@ -415,8 +418,8 @@ export interface TrustRelowerReport {
 
 /**
  * #6533 repair, lower only: rows a claim lifted (`write_origin.channel` `trust_claim`) whose own page rule
- * now ranks below their stored tier (legacy extract_atoms atoms the claim made "your notes" before
- * `extracted_by` was a signal) are lowered to that rule, pages first so facts, takes and timeline rows on a
+ * now ranks below their stored tier (legacy extract_atoms atoms, synthesize_concepts pages, and Life
+ * Chronicle events the claim made "your notes" before those signals were recorded) are lowered to that rule, pages first so facts, takes and timeline rows on a
  * lowered page follow it. Each lowered row's `write_origin.channel` becomes `trust_relower`, so a rerun finds
  * nothing. Nothing is ever raised, and rows a person or a later write classified are not touched. The dry
  * run is read-only and reports the same rows the apply lowers. #9284: named `sources` also cover a
