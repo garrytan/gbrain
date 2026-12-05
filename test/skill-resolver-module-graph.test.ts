@@ -89,4 +89,21 @@ describe('the skill resolver module graph', () => {
     expect(loaded).toContain('src/commands/skill-resolver.ts');
     expect(loaded.filter(f => FORBIDDEN.test(f))).toEqual([]);
   }, 60_000);
+
+  test('superseded duplicated resolver modules stay deleted now that @gskills/core owns them (GST-5215)', () => {
+    const deleted = [
+      'src/core/skills/resolver/block.ts',
+      'src/core/skills/resolver/embed-http.ts',
+      'src/core/skills/resolver/hook-input.ts',
+      'src/core/skills/resolver/lock.ts',
+      'src/core/skills/resolver/rank.ts',
+      'src/core/skills/resolver/router-http.ts',
+      'src/core/skills/resolver/routing.ts',
+      'src/core/skills/resolver/session.ts',
+      'src/core/skills/resolver/vectors.ts',
+    ];
+    for (const rel of deleted) {
+      expect(existsSync(join(REPO_ROOT, rel)), `expected deleted module to stay removed: ${rel}`).toBe(false);
+    }
+  });
 });
