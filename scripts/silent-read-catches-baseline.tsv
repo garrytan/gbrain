@@ -6,6 +6,7 @@
 # Generated from the tree at its own commit (`bun scripts/check-silent-read-catches.ts --print`); the note column names the audit
 # finding (docs/research/gbrain-behavior-audit.md "The silent-failure class") that the fix for the row deletes.
 # Counts only fall; a raise edits the row in the same PR with a note saying why. --prune lowers stale rows.
+# promise_catch_raw_closure: a .catch(fn) that answers empty on a call to a local function whose body runs raw SQL; baselined once at 15 rows, shrink only.
 src/cli/commands/doctor.ts#runLocalDoctor	catch_empty	1
 src/cli/commands/notability-eval.ts#run	catch_empty	1
 src/cli/db-plane-config.ts#mergeDbPlaneConfig	catch_empty	1
@@ -340,6 +341,7 @@ src/commands/setup-openclaw-wakeshift.ts#openclawGatewayBind	catch_empty	1
 src/commands/setup-serves.ts#isScript	catch_empty	1
 src/commands/setup.ts#exposureServesVia	catch_empty	1
 src/commands/shared-exposure-local.ts#claudeCodeChannelPlugins	catch_empty	1
+src/commands/skill-share.ts#approveShareProposal	promise_catch_raw_closure	2	raw read behind a local closure, baselined once at 15 rows (trunk lead ruling rawread-silent-A); shrink only
 src/commands/skillify-check.ts#recentlyModified	catch_empty	1
 src/commands/skillify-check.ts#runSkillifyCheckTarget	catch_empty	1
 src/commands/skillpack.ts#cmdRegistry	catch_empty	1
@@ -762,6 +764,7 @@ src/core/embedding-restamp.ts#restampCurrentSpaceSignatures	capability_refusal_s
 src/core/embedding-state.ts#keylessFix	catch_empty	1
 src/core/engine-sql/chunks.ts#upsertChunksOnce	catch_empty	1
 src/core/engine-sql/embedding-catalog.ts#readEmbeddingIdentity	promise_catch_empty	1	sync 13b: the read is a typed engine member on the Rust trunk; master's tree reads it through the sql tag or executeRaw, which this guard counts under another metric or not at all; the handler is unchanged from master
+src/core/engine-sql/link-temporal.ts#listRecordMetadataRows	promise_catch_raw_closure	1	raw read behind a local closure, baselined once at 15 rows (trunk lead ruling rawread-silent-A); shrink only
 src/core/enrichment-service.ts#writeManagedEntities<anon@4>	capability_refusal_swallowed	1
 src/core/entities/identity-decisions.ts#parseDecisionFile	catch_empty	1
 src/core/entities/resolve-on-save.ts#resolveExtractedEntitiesForSave	capability_refusal_swallowed	1
@@ -811,6 +814,7 @@ src/core/fence-repair/uncommitted.ts#uncommittedFenceRepairsBySource	promise_cat
 src/core/filing-audit.ts#parseFrontmatter	catch_empty	1
 src/core/friction.ts#readTranscriptAt	catch_empty	1
 src/core/function-search-path.ts#pinTempLast	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
+src/core/function-search-path.ts#pinTempLast	promise_catch_raw_closure	1	raw read behind a local closure, baselined once at 15 rows (trunk lead ruling rawread-silent-A); shrink only
 src/core/funnel.ts#recordFunnelEvent	catch_empty	1
 src/core/gbrain-env-file.ts#loadGbrainEnvFile	catch_empty	1
 src/core/generations/config.ts#readGenerationsConfig>read	promise_catch_empty	1
@@ -988,6 +992,7 @@ src/core/ops/loops.ts#deepLinksFor	catch_empty	1
 src/core/ops/loops.ts#open_loops.handler	catch_empty	1
 src/core/ops/loops.ts#sourceHasGoogleContent	catch_empty	1
 src/core/ops/loops.ts#withheldNoise	catch_empty	1
+src/core/ops/page-upload.ts#commit_page_upload.handler	promise_catch_raw_closure	2	raw read behind a local closure, baselined once at 15 rows (trunk lead ruling rawread-silent-A); shrink only
 src/core/ops/pages.ts#get_page.handler	catch_empty	1
 src/core/ops/pages.ts#get_page.handler	promise_catch_empty	1	audit pages-13: readHeldPages fails open (file_held silently omitted); the other get_page catches are not named
 src/core/ops/persistence.ts#handler	promise_catch_empty	1
@@ -1022,6 +1027,8 @@ src/core/page-embedding-lease.ts#acquirePageEmbeddingLease>[Symbol.asyncDispose]
 src/core/page-lock.ts#tryAcquireOnce>refresh	catch_empty	1
 src/core/page-lock.ts#tryAcquireOnce>release	catch_empty	1
 src/core/page-spend.ts#resolvePageDerivationCapUsd	promise_catch_empty	1
+src/core/page-state/projection-status.ts#startProjectionStatusCache	promise_catch_raw_closure	1	raw read behind a local closure, baselined once at 15 rows (trunk lead ruling rawread-silent-A); shrink only
+src/core/page-state/projection-status.ts#startProjectionStatusCache<anon@1>	promise_catch_raw_closure	1	raw read behind a local closure, baselined once at 15 rows (trunk lead ruling rawread-silent-A); shrink only
 src/core/page-state/projections.ts#continueDeferredProjection>release	promise_catch_empty	1
 src/core/page-state/projections.ts#embeddingWriteTarget	catch_empty	1
 src/core/page-state/rename-alias.ts#recordSlugLineAlias	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
@@ -1055,6 +1062,7 @@ src/core/persistence/drift-conflicts.ts#recordDriftSkip	capability_refusal_swall
 src/core/persistence/drift-conflicts.ts#releaseDriftSkip	capability_refusal_swallowed	1
 src/core/persistence/drift-conflicts.ts#twinReading	capability_refusal_swallowed	1
 src/core/persistence/effect-git.ts#restoreIndex	catch_empty	1
+src/core/persistence/effect-recovery.ts#stageStreamedMirror	promise_catch_raw_closure	1	raw read behind a local closure, baselined once at 15 rows (trunk lead ruling rawread-silent-A); shrink only
 src/core/persistence/effect-retry.ts#retryIndexLockParks	capability_refusal_swallowed	1
 src/core/persistence/effect-retry.ts#retryIndexLockParks	catch_empty	1
 src/core/persistence/effects.ts#runPersistenceEffects	promise_catch_empty	1
@@ -1094,6 +1102,7 @@ src/core/persistence/local-edit-adoption.ts#landedAdoptionCommit	catch_empty	1
 src/core/persistence/local-edit-adoption.ts#quietMs	promise_catch_empty	1
 src/core/persistence/managed-sync-orphans.ts#mirrorOnlyManagedFailures	catch_empty	1
 src/core/persistence/memory-proposals.ts#readProposalLimits<anon@1>	promise_catch_empty	1
+src/core/persistence/page-advisories.ts#preparePageAdvisories	promise_catch_raw_closure	1	raw read behind a local closure, baselined once at 15 rows (trunk lead ruling rawread-silent-A); shrink only
 src/core/persistence/page-advisories.ts#similarPagesAdvisory	promise_catch_empty	1
 src/core/persistence/page-append.ts#prepareSegmentedSpliceMutation	promise_catch_empty	1
 src/core/persistence/page-prepare.ts#prepareInlineOrSegmentedMutation<anon@3>	promise_catch_empty	1
@@ -1157,6 +1166,7 @@ src/core/persistence/sync-prepare.ts#prepareSyncMutation	promise_catch_empty	2
 src/core/persistence/sync-prescreen.ts#prescreenSyncEntries	promise_catch_empty	1
 src/core/persistence/sync-prescreen.ts#releaseKeepDbDrift	catch_empty	1
 src/core/persistence/sync-reasons.ts#withManagedReasonNotices	promise_catch_empty	1
+src/core/persistence/sync-run.ts#admitAhead	promise_catch_raw_closure	1	raw read behind a local closure, baselined once at 15 rows (trunk lead ruling rawread-silent-A); shrink only
 src/core/persistence/sync-run.ts#admitWindowGroup	capability_refusal_swallowed	1	seen once the rule counts executeRawDirect, bare executeRawJsonb and awaited callbacks (PR review); fix by rethrowCapabilityRefusal(err)
 src/core/persistence/sync-run.ts#admitWindowGroup	promise_catch_empty	1
 src/core/persistence/sync-run.ts#deferChangedEntry	catch_empty	1
@@ -1208,8 +1218,11 @@ src/core/pglite-repair.ts#listRepairBackups	catch_empty	1
 src/core/pglite-repair.ts#repairPgliteWal>pruneEmptyBackup	catch_empty	1
 src/core/pglite-repair.ts#validateWalRepairTarget	catch_empty	1
 src/core/pid1-reaper.ts#scanZombieChildren	catch_empty	2
+src/core/planner-stats.ts#beforePlannerRead<anon@1>	promise_catch_raw_closure	1	raw read behind a local closure, baselined once at 15 rows (trunk lead ruling rawread-silent-A); shrink only
 src/core/planner-stats.ts#plannerAutoAnalyzeEnabled	catch_empty	1
 src/core/planner-stats.ts#plannerStatsForLinkDrain	promise_catch_empty	1
+src/core/planner-stats.ts#plannerStatsForLinkDrain	promise_catch_raw_closure	1	raw read behind a local closure, baselined once at 15 rows (trunk lead ruling rawread-silent-A); shrink only
+src/core/planner-stats.ts#plannerStatsForLinkDrain<anon@4>	promise_catch_raw_closure	1	raw read behind a local closure, baselined once at 15 rows (trunk lead ruling rawread-silent-A); shrink only
 src/core/post-upgrade-notice.ts#lastUpgrade	catch_empty	1
 src/core/post-upgrade-notice.ts#takePostUpgradeMcpNotice	catch_empty	2
 src/core/postgres-engine.ts#PostgresEngine.initSchema	catch_empty	1
@@ -1281,6 +1294,7 @@ src/core/schema-migrations/v045-facts-hot-memory-v0-31.ts#v045.handler	catch_emp
 src/core/schema-migrations/v055-query-cache-search-lite.ts#v055.handler	catch_empty	2
 src/core/schema-pack/best-effort.ts#loadActivePackForLocalEngine	catch_empty	1
 src/core/schema-pack/candidate-audit.ts#readRecentCandidates	catch_empty	1
+src/core/schema-pack/entity-types.ts#resolveTypeFilter	promise_catch_raw_closure	1	raw read behind a local closure, baselined once at 15 rows (trunk lead ruling rawread-silent-A); shrink only
 src/core/schema-pack/lint-rules.ts#mutationCountAnomaly	catch_empty	1
 src/core/schema-pack/pack-lock.ts#readLockFile	catch_empty	1
 src/core/schema-pack/review.ts#runReviewCandidates	catch_empty	1
@@ -1558,6 +1572,7 @@ src/core/verbs/entity-card.ts#nearMissSuggestions	catch_empty	1
 src/core/verbs/entity-names.ts#attachReferences	promise_catch_empty	1
 src/core/verbs/entity-names.ts#lookupOne	promise_catch_empty	1
 src/core/verbs/entity-references.ts#readRowReferences	promise_catch_empty	1
+src/core/verbs/entity-references.ts#readRowReferences<anon@3>	promise_catch_raw_closure	1	raw read behind a local closure, baselined once at 15 rows (trunk lead ruling rawread-silent-A); shrink only
 src/core/verbs/entity-text-mentions.ts#probe	promise_catch_empty	1
 src/core/verbs/entity-variants.ts#nameVariantsEnabled	promise_catch_empty	1
 src/core/verbs/entity-variants.ts#readPossibleDuplicates	catch_empty	1
@@ -1608,6 +1623,7 @@ src/mcp/surface.ts#sessionWidenAllowed	catch_empty	1
 src/shadow/fingerprints.ts#probeOnPrimary	capability_refusal_swallowed	1	added on the shadow follow branch (rust-engine/shadow-follow) before it merged this guard; known debt, fix by a typed degraded marker
 src/shadow/fingerprints.ts#probeOnPrimary	promise_catch_empty	1	added on the shadow follow branch (rust-engine/shadow-follow) before it merged this guard; known debt, fix by a typed degraded marker
 src/shadow/follow-status.ts#readFollowerFile	catch_empty	1	added on the shadow follow branch (rust-engine/shadow-follow) before it merged this guard; known debt, fix by a typed degraded marker
+src/shadow/pg-capture.ts#newReader>once	promise_catch_raw_closure	1	raw read behind a local closure, baselined once at 15 rows (trunk lead ruling rawread-silent-A); shrink only
 src/shadow/reconcile.ts#Reconciler.tick	catch_empty	1	added on the shadow follow branch (rust-engine/shadow-follow) before it merged this guard; known debt, fix by a typed degraded marker
 src/shadow/seed.ts#readSeedRecord	catch_empty	1	added on the shadow seed branch (rust-engine/shadow-s3) before it merged this guard; known debt, fix by a typed degraded marker
 src/shadow/state.ts#readShadowState	catch_empty	1	shadow mode code written before master added this guard; known debt, fix by a typed degraded marker

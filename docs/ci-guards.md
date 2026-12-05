@@ -276,7 +276,14 @@ reason per entry, never a name prefix). A leading `rethrowCapabilityRefusal(err)
 the truth is "I could not look", and the Rust engine copies that answer. The
 header of the script lists the shapes it does not count.
 
-A third metric, `capability_refusal_swallowed` (rule in
+A third metric, `promise_catch_raw_closure`, counts the `.catch(fn)` that
+answers empty on a call to a local function with no read-verb name whose body
+runs raw SQL (`executeRaw`, `executeRawDirect`, `executeRawJsonb`,
+`scopedRawRead`), as in `refresh().catch(() => undefined)`. The two metrics
+above do not look through the call, so a Rust brain's refusal of that read was
+hidden. It was baselined once, at 15 rows; its rows only shrink.
+
+A fourth metric, `capability_refusal_swallowed` (rule in
 `scripts/capability-refusal-rule.ts`), counts a catch around a raw-SQL engine
 call (`executeRaw`, `executeRawDirect`, `executeRawJsonb`, including the bare
 `executeRawJsonb(engine, ...)` helper and a call inside a callback the try
