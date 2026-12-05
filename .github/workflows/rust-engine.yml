@@ -1108,6 +1108,38 @@ jobs:
           lane addon-install "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 $t test/rust-engine-addon-install.test.ts"
           lane mcp-receipts "env $nosnap GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=150000 test/rust-mcp-receipts.serial.test.ts"
           lane raw-read-refusal "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=150000 test/rust-raw-read-refusal.serial.test.ts"
+          # Addon test files that no job ran with the addon before (scripts/trunk/addon-test-gaps.tsv held them): one Bun process
+          # each, the addon required (a missing build fails, no test may skip), no database. Two read the Rust arm switch instead.
+          # The comment after each lane is its solo run time on Linux in seconds.
+          lane doctor-rust-owner-client "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/doctor-rust-owner-client.serial.test.ts"   # 76s
+          lane init-force-engine-preservation "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/init-force-engine-preservation.test.ts"   # 51s
+          lane extract-mentions-engines "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/extract-mentions-engines.serial.test.ts"   # 46s
+          lane managed-commands-over-owner-socket "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/managed-commands-over-owner-socket.serial.test.ts"   # 36s
+          lane rust-missing-store-read-commands "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/rust-missing-store-read-commands.test.ts"   # 11s
+          lane rust-owner-clients "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/rust-owner-clients.test.ts"   # 10s
+          lane doctor-missing-brain-rust "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/doctor-missing-brain-rust.test.ts"   # 8s
+          lane rust-cli-register-client "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/rust-cli-register-client.serial.test.ts"   # 8s
+          lane rust-brain-migrate-commands "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/rust-brain-migrate-commands.serial.test.ts"   # 6s
+          lane rust-embedding-effect "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/rust-embedding-effect.test.ts"   # 4s
+          lane rust-withdrawal-effects "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/rust-withdrawal-effects.test.ts"   # 4s
+          lane refusal-swallow-oneshot "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/minions/refusal-swallow-oneshot.test.ts"   # 3s
+          lane refusal-swallow-worker "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/minions/refusal-swallow-worker.test.ts"   # 3s
+          lane questions-rust-stops "env $arm bun test --timeout=120000 test/questions-rust-stops.test.ts"   # 3s
+          lane refusal-swallow-ops "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/refusal-swallow-ops.test.ts"   # 3s
+          lane rust-fence-holds "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/rust-fence-holds.test.ts"   # 3s
+          lane bench-rust-owner-cleanup "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/bench-rust-owner-cleanup.test.ts"   # 2s
+          lane refusal-swallow-autopilot "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/refusal-swallow-autopilot.test.ts"   # 2s
+          lane serve-transport-application-name "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/serve-transport-application-name.test.ts"   # 2s
+          lane engine-swap-store-fence-owner "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/engine-swap-store-fence-owner.test.ts"   # 1s
+          lane page-purge-rust-refusal "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/page-purge-rust-refusal.test.ts"   # 1s
+          lane rust-embedding-vector-presence "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/rust-embedding-vector-presence.test.ts"   # 1s
+          lane rust-engine-snapshot-overlay "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/rust-engine-snapshot-overlay.test.ts"   # 1s
+          lane rust-init-embedding-config "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/rust-init-embedding-config.test.ts"   # 1s
+          lane rust-managed-refresh-hold "env $arm bun test --timeout=120000 test/rust-managed-refresh-hold.test.ts"   # 1s
+          lane rust-owner-failover "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/rust-owner-failover.test.ts"   # 1s
+          lane shadow-rechunk-chunk-ids "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/shadow-rechunk-chunk-ids.test.ts"   # 1s
+          lane rust-engine-spend-rollback "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/rust-engine-spend-rollback.test.ts"   # 0s
+          lane rust-store-newer-format-refusal "env GBRAIN_TEST_RUST_ADDON_REQUIRED=1 bun test --timeout=120000 test/rust-store-newer-format-refusal.test.ts"   # 0s
           # One lane: run its command, keep its log, record "<exit> <seconds>". Always exits 0 so xargs runs every lane.
           cat > "$pool/run-lane.sh" <<'LANE'
           id="$1"; pool="$2"; started=$(date +%s)

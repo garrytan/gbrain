@@ -90,3 +90,34 @@ write-path-arm	3
 write-drain	2
 addon-install	1
 withdrawn-lead	1
+# Lanes added from scripts/trunk/addon-test-gaps.tsv: solo-ish seconds measured on Linux (4 lanes at once, 8 CPUs), not on the macOS runner; a
+# macOS run should replace them. Minimum 2 s.
+doctor-rust-owner-client	75
+init-force-engine-preservation	42
+extract-mentions-engines	39
+managed-commands-over-owner-socket	34
+rust-missing-store-read-commands	11
+rust-owner-clients	8
+doctor-missing-brain-rust	7
+rust-cli-register-client	7
+rust-brain-migrate-commands	6
+rust-embedding-effect	4
+rust-fence-holds	4
+questions-rust-stops	3
+refusal-swallow-ops	3
+rust-withdrawal-effects	3
+refusal-swallow-oneshot	2
+refusal-swallow-worker	2
+refusal-swallow-autopilot	2
+rust-init-embedding-config	2
+rust-owner-failover	2
+bench-rust-owner-cleanup	2
+page-purge-rust-refusal	2
+rust-embedding-vector-presence	2
+rust-managed-refresh-hold	2
+rust-store-newer-format-refusal	2
+serve-transport-application-name	2
+shadow-rechunk-chunk-ids	2
+engine-swap-store-fence-owner	2
+rust-engine-snapshot-overlay	2
+rust-engine-spend-rollback	2
