@@ -15,7 +15,7 @@
  *   while a missing newly submitted child still fails the phase.
  */
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -27,6 +27,7 @@ import * as postprocess from '../src/core/cycle/synthesize-postprocess.ts';
 import { emptyQuoteVerifyStats } from '../src/core/cycle/synthesize-verify.ts';
 import { MinionQueue } from '../src/core/minions/queue.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import { managedSynthesisFixture } from './helpers/managed-synthesis-fixture.ts';
@@ -444,11 +445,13 @@ for (const missing of ['re-attached', 'submitted'] as const) {
       expect(outcomes).toEqual([[newId!, 'completed']]);
       expect(outcomes.map(([id]) => id)).not.toContain(Number(oldId));
       expect(result.details.children_submitted).toBe(1);
+      expect(result.details.transcripts_processed).toBe(1);
+      expect(result.details.skips).toContainEqual({ filePath: join(corpus, done), reason: 'reattach_pruned' });
     });
   }, 240_000);
 }
 
-test('#11044 when every re-attached child is pruned before the wait loop with no fresh submits, the phase succeeds cleanly', async () => {
+test('#11044 when every re-attached child is pruned before the wait loop, routes through no-work path without cooldown or empty summary', async () => {
   await managedSynthesisFixture(engines, async ({ engine, sourceId, root, calls }) => {
     const [{ incarnation }] = await engine.executeRaw<{ incarnation: string }>(
       'SELECT incarnation::text AS incarnation FROM sources WHERE id = $1',
@@ -458,8 +461,9 @@ test('#11044 when every re-attached child is pruned before the wait loop with no
     const corpus = join(root, '..', 'corpus');
     mkdirSync(corpus);
     const name = '2026-09-22-only-reattached.txt';
+    const filePath = join(corpus, name);
     const content = `User: only re-attached fixture.\n${'Assistant: Discuss the long term roadmap.\n'.repeat(15)}`;
-    writeFileSync(join(corpus, name), content);
+    writeFileSync(filePath, content);
     const key = v2Key(identity, name, createHash('sha256').update(content, 'utf8').digest('hex').slice(0, 16));
     await engine.executeRaw<{ id: number }>(
       `INSERT INTO minion_jobs (submission_authority, name, queue, status, data, idempotency_key, finished_at, updated_at)
@@ -469,7 +473,9 @@ test('#11044 when every re-attached child is pruned before the wait loop with no
       [sourceId, key],
     );
     freezeCorpusSessions(corpus, sourceId);
+    await engine.executeRaw("DELETE FROM config WHERE key = 'dream.synthesize.last_completion_ts'");
     await engine.setConfig('dream.synthesize.session_corpus_dir', corpus);
+    await engine.setConfig('dream.synthesize.cooldown_hours', '12');
 
     const runKeysPrefix = `dream:synth-v2:${encodeURIComponent(identity)}:filename:`;
     let prunedOnce = false;
@@ -502,11 +508,193 @@ test('#11044 when every re-attached child is pruned before the wait loop with no
     expect(prunedOnce).toBe(true);
     expect(result.error?.message).toBeUndefined();
     expect(result.status).toBe('ok');
-    expect(result.details.child_outcomes).toEqual([]);
+    expect(result.summary).toContain('no synthesis submitted');
+    expect(result.details.transcripts_processed).toBe(0);
     expect(result.details.children_submitted).toBe(0);
+    expect(result.details.skips).toContainEqual({ filePath, reason: 'reattach_pruned' });
+    expect(await engine.getConfig('dream.synthesize.last_completion_ts')).toBeNull();
+    expect(
+      await engine.executeRaw(
+        "SELECT slug FROM pages WHERE source_id = $1 AND slug LIKE 'dream-cycle-summaries/%'",
+        [sourceId],
+      ),
+    ).toEqual([]);
     expect(calls()).toBe(0);
     expect(
       await engine.executeRaw('SELECT 1 FROM dream_synthesis_completions WHERE idempotency_key = $1', [key]),
     ).toHaveLength(1);
+  });
+}, 240_000);
+
+test('#11044 partial-prune of a chunked re-attached transcript marks its synthesis generation partial instead of complete', async () => {
+  await managedSynthesisFixture(engines, async ({ engine, sourceId, root }) => {
+    const [{ incarnation }] = await engine.executeRaw<{ incarnation: string }>(
+      'SELECT incarnation::text AS incarnation FROM sources WHERE id = $1',
+      [sourceId],
+    );
+    const identity = `${sourceId}/${incarnation}`;
+    const corpus = join(root, '..', 'corpus');
+    mkdirSync(corpus);
+    const name = '2026-09-23-partial-prune.txt';
+    const filePath = join(corpus, name);
+    const content = `User: partial prune chunked transcript.\n${'Assistant: Discuss the long term roadmap.\n'.repeat(15)}`;
+    writeFileSync(filePath, content);
+    const hash = createHash('sha256').update(content, 'utf8').digest('hex');
+    const prefix = v2Key(identity, name, hash.slice(0, 16));
+
+    // Chunk 0 is old (pruned mid-run); chunk 1 is fresh (survives).
+    await engine.executeRaw(
+      `INSERT INTO minion_jobs (submission_authority, name, queue, status, data, idempotency_key, finished_at, updated_at)
+       VALUES ('{"version":1,"kind":"application"}'::jsonb, 'subagent', 'done', 'completed',
+               jsonb_build_object('source_id', $1::text), $2, '2020-01-01', '2020-01-01')`,
+      [sourceId, `${prefix}:c0of2`],
+    );
+    const [{ id: chunk1Id }] = await engine.executeRaw<{ id: number }>(
+      `INSERT INTO minion_jobs (submission_authority, name, queue, status, data, idempotency_key, finished_at, updated_at)
+       VALUES ('{"version":1,"kind":"application"}'::jsonb, 'subagent', 'done', 'completed',
+               jsonb_build_object('source_id', $1::text), $2, now(), now())
+       RETURNING id`,
+      [sourceId, `${prefix}:c1of2`],
+    );
+    const survivingSlug = `wiki/personal/reflections/part-1-${hash.slice(0, 6)}-c1`;
+    await engine.executeRaw(
+      `INSERT INTO subagent_tool_executions (job_id, message_idx, tool_use_id, tool_name, status, input)
+       VALUES ($1, 0, 'tool-c1', 'brain_put_page', 'complete', $2::jsonb)`,
+      [chunk1Id, JSON.stringify({ slug: survivingSlug })],
+    );
+    await submitPageMutation(
+      {
+        engine,
+        sourceId,
+        remote: false as const,
+        config: { engine: engine.kind, embedding_disabled: true },
+        dryRun: false,
+        logger: { info() {}, warn() {}, error() {} },
+      },
+      {
+        operation: 'put_page',
+        params: {
+          slug: survivingSlug,
+          content: '---\ntitle: Surviving chunk\ntype: note\n---\nSurviving chunk notes.',
+          request_id: randomUUID(),
+        },
+      },
+    );
+    freezeCorpusSessions(corpus, sourceId);
+    await engine.setConfig('dream.synthesize.session_corpus_dir', corpus);
+
+    const runKeysPrefix = `dream:synth-v2:${encodeURIComponent(identity)}:filename:`;
+    let prunedOnce = false;
+    const origExecuteRaw = engine.executeRaw as (this: unknown, ...args: unknown[]) => unknown;
+    const rawSpy = spyOn(engine, 'executeRaw').mockImplementation((async function (
+      this: unknown,
+      sql: string,
+      params?: unknown[],
+      ...rest: unknown[]
+    ) {
+      const rows = await origExecuteRaw.call(this, sql, params, ...rest);
+      if (
+        !prunedOnce
+        && /\bminion_jobs\b/.test(sql)
+        && flatParams(params).some(p => typeof p === 'string' && p.startsWith(runKeysPrefix))
+      ) {
+        prunedOnce = true;
+        await new MinionQueue(engine).prune({ status: ['completed'], olderThan: new Date('2021-01-01') });
+      }
+      return rows;
+    }) as typeof engine.executeRaw);
+
+    const postSpy = spyOn(postprocess, 'postprocessManagedSynthesis').mockImplementation((async (
+      _e: unknown,
+      _a: unknown,
+      refs: Array<{ slug: string; source_id: string; raw_source?: string }>,
+    ) => ({
+      writtenRefs: refs,
+      finalizedRefs: refs,
+      stats: emptyQuoteVerifyStats(),
+      pending: 0,
+      conflicts: [],
+      deferral: null,
+    })) as never);
+
+    let result: Awaited<ReturnType<typeof runPhaseSynthesize>>;
+    try {
+      result = await runPhaseSynthesize(engine, { brainDir: root, sourceId, dryRun: false });
+    } finally {
+      rawSpy.mockRestore();
+      postSpy.mockRestore();
+    }
+
+    expect(prunedOnce).toBe(true);
+    expect(result.status).toBe('ok');
+    const gens = result.details.synthesis_generations as { activated: number; partial: number; retired: string[] };
+    expect(gens.activated).toBe(1);
+    expect(gens.partial).toBe(1);
+    expect(gens.retired).toEqual([]);
+  });
+}, 240_000);
+
+test('#11044 a coalesced already-completed partial chunk pruned during sibling submission is dropped cleanly', async () => {
+  await managedSynthesisFixture(engines, async ({ engine, sourceId, root }) => {
+    const [{ incarnation }] = await engine.executeRaw<{ incarnation: string }>(
+      'SELECT incarnation::text AS incarnation FROM sources WHERE id = $1',
+      [sourceId],
+    );
+    const identity = `${sourceId}/${incarnation}`;
+    const corpus = join(root, '..', 'corpus');
+    mkdirSync(corpus);
+    const name = '2026-09-24-coalesced-chunk.txt';
+    // >350k chars so max_prompt_tokens=100000 splits deterministically into 2 chunks.
+    const content = `User: long multi-chunk session.\n${'Assistant: Discuss the long term roadmap and architecture notes.\n'.repeat(6500)}`;
+    writeFileSync(join(corpus, name), content);
+    const hash16 = createHash('sha256').update(content, 'utf8').digest('hex').slice(0, 16);
+    const prefix = v2Key(identity, name, hash16);
+
+    // Seed only chunk 0 as already completed (old) so the transcript is NOT complete yet,
+    // causing submit loop to coalesce onto chunk 0 and submit fresh chunk 1.
+    const [{ id: oldChunk0Id }] = await engine.executeRaw<{ id: number }>(
+      `INSERT INTO minion_jobs (submission_authority, name, queue, status, data, idempotency_key, finished_at, updated_at)
+       VALUES ('{"version":1,"kind":"application"}'::jsonb, 'subagent', 'done', 'completed',
+               jsonb_build_object('source_id', $1::text), $2, '2020-01-01', '2020-01-01')
+       RETURNING id`,
+      [sourceId, `${prefix}:c0of2`],
+    );
+    freezeCorpusSessions(corpus, sourceId);
+    await engine.setConfig('dream.synthesize.session_corpus_dir', corpus);
+    await engine.setConfig('dream.synthesize.max_prompt_tokens', '100000');
+
+    let chunk1Id: number | undefined;
+    const origAdd = MinionQueue.prototype.add;
+    const addSpy = spyOn(MinionQueue.prototype, 'add').mockImplementation((async function (
+      this: MinionQueue,
+      ...args: Parameters<MinionQueue['add']>
+    ) {
+      const [jobName, , opts] = args;
+      const isChunk1 = jobName === 'subagent' && opts?.idempotency_key === `${prefix}:c1of2`;
+      if (isChunk1) {
+        await new MinionQueue(engine).prune({ status: ['completed'], olderThan: new Date('2021-01-01') });
+      }
+      const job = await origAdd.apply(this, args);
+      if (isChunk1) chunk1Id = Number(job.id);
+      return job;
+    }) as typeof MinionQueue.prototype.add);
+
+    let result: Awaited<ReturnType<typeof runPhaseSynthesize>>;
+    try {
+      result = await runPhaseSynthesize(engine, { brainDir: root, sourceId, dryRun: false });
+    } finally {
+      addSpy.mockRestore();
+    }
+
+    expect(chunk1Id).toBeDefined();
+    expect(result.error?.message).toBeUndefined();
+    expect(result.status).toBe('ok');
+    const outcomes = (result.details.child_outcomes as Array<{ jobId: number | string; status: string }>).map(o => [
+      Number(o.jobId),
+      o.status,
+    ]);
+    expect(outcomes).toEqual([[chunk1Id!, 'completed']]);
+    expect(outcomes.map(([id]) => id)).not.toContain(Number(oldChunk0Id));
+    expect(result.details.children_submitted).toBe(1);
   });
 }, 240_000);

@@ -1020,7 +1020,7 @@ async function runPhaseSynthesizeInner(
           submittedToday++;
           transcriptFreshIds.push(child.id);
         }
-        children.push({ id: child.id, origin: 'submitted' });
+        children.push({ id: child.id, origin: child.coalesced === true && child.status === 'completed' ? 'reattached' : 'submitted' });
         jobRawSource.set(child.id, t.filePath);
         if (isChunked) {
           chunkInfo.set(child.id, { idx: i, hash6 });
@@ -1032,21 +1032,12 @@ async function runPhaseSynthesizeInner(
     // legacy completion, or chunk-cap). Return WITHOUT stamping the cooldown:
     // a run that did no synthesis must not suppress the retry window that
     // would pick these files up.
-    if (children.length === 0) {
-      return ok(`no synthesis submitted (${skipReports.length} passing file(s) skipped)${resynthesisHoldSuffix(skipReports)}${deferralSuffix}`, {
-        transcripts_discovered: transcripts.length,
-        transcripts_processed: 0,
-        pages_written: 0,
-        children_submitted: 0,
-        budget_deferred_transcripts: budgetExhaustedDeferrals,
-        budget_usd: config.budgetUsd,
-        estimated_spend_usd: synthMeter.totalSpent,
-        skips: skipReports,
-        verdicts,
-        triage: triageDetails,
-        synthesis_state: synthesisState,
-      });
-    }
+    const noSynthesisResult = () => ok(`no synthesis submitted (${skipReports.length} passing file(s) skipped)${resynthesisHoldSuffix(skipReports)}${deferralSuffix}`, {
+      transcripts_discovered: transcripts.length, transcripts_processed: 0, pages_written: 0, children_submitted: 0,
+      budget_deferred_transcripts: budgetExhaustedDeferrals, budget_usd: config.budgetUsd,
+      estimated_spend_usd: synthMeter.totalSpent, skips: skipReports, verdicts, triage: triageDetails, synthesis_state: synthesisState,
+    });
+    if (children.length === 0) return noSynthesisResult();
 
     // Drain this phase's private child queue inline so the parent observes
     // terminal child states instead of polling waiters until
@@ -1093,8 +1084,10 @@ async function runPhaseSynthesizeInner(
     // Wait for every child to reach a terminal state. Tick yieldDuringPhase
     // every 5 min so the cycle lock TTL refreshes.
     const childOutcomes: Array<{ jobId: number; status: string; turns?: number; synth_mode_used?: string; fallback_reason?: string }> = [];
+    const prunedReattachedPaths = new Set<string>();
     for (const { id: jobId, origin } of children) {
       try {
+        // #4168: bound each wait by remaining parent budget (floored at 1s so already-terminal children still resolve).
         const remainingParentMs = opts.deadlineAtMs != null
           ? Math.max(1000, opts.deadlineAtMs - CYCLE_DEADLINE_RESERVE_MS - Date.now())
           : config.subagentWaitTimeoutMs;
@@ -1104,16 +1097,19 @@ async function runPhaseSynthesizeInner(
           renew: renewPrivateQueueLease,
           signal: opts.signal,
         });
+        // #4077: on abort waitForCompletion returns its last snapshot; unwind before recording an outcome.
         throwIfAborted(opts.signal, '[dream] synthesize completion wait');
         if (job === null) {
+          const prunedPath = jobRawSource.get(jobId);
+          if (prunedPath) prunedReattachedPaths.add(prunedPath);
           if (!childOutcomes.some(o => o.jobId === jobId)) { jobRawSource.delete(jobId); chunkInfo.delete(jobId); }
           continue;
         }
+        // #4216: surface turn count and oneshot vs fallback execution markers in details.synthesis.
         const jr = job.result as { turns_count?: unknown; synth_mode_used?: unknown; fallback_reason?: unknown } | null | undefined;
         const turns = jr?.turns_count;
         childOutcomes.push({
-          jobId,
-          status: job.status,
+          jobId, status: job.status,
           ...(typeof turns === 'number' && Number.isFinite(turns) ? { turns } : {}),
           ...(typeof jr?.synth_mode_used === 'string' ? { synth_mode_used: jr.synth_mode_used } : {}),
           ...(typeof jr?.fallback_reason === 'string' ? { fallback_reason: jr.fallback_reason } : {}),
@@ -1122,11 +1118,14 @@ async function runPhaseSynthesizeInner(
         if (origin === 'submitted' && e instanceof TimeoutError) childOutcomes.push({ jobId, status: 'timeout' });
         else throw e;
       }
-      if (opts.yieldDuringPhase) {
-        try { await opts.yieldDuringPhase(); } catch { /* best-effort */ }
-      }
+      if (opts.yieldDuringPhase) { try { await opts.yieldDuringPhase(); } catch { /* best-effort */ } }
+    }
+    const survivingSources = new Set(jobRawSource.values());
+    for (const filePath of prunedReattachedPaths) {
+      if (!survivingSources.has(filePath)) skipReports.push({ filePath, reason: 'reattach_pruned' });
     }
     const childIds = childOutcomes.map(outcome => outcome.jobId);
+    if (childIds.length === 0) return noSynthesisResult();
 
     // Collect slugs from put_page tool executions across the children
     // (codex finding #2: deterministic provenance, NOT pages.updated_at).
@@ -1190,8 +1189,9 @@ async function runPhaseSynthesizeInner(
     // #4077: nothing below runs for a cancelled cycle — no phase-end embed
     // spend, no cooldown stamp (the next run must retry these transcripts).
     throwIfAborted(opts.signal, '[dream] synthesize completion');
+    const prunedDeferred = worthProcessing.filter(t => prunedReattachedPaths.has(t.filePath)).map(t => t.basename);
     const synthesisGenerations = await activateSynthesisGenerations(engine, { sourceId: cycleSourceId, maintenance, brainDir,
-      transcripts: worthProcessing, refs: writtenRefs, outcomes: childOutcomes, jobRawSource, deferred: new Set(budgetExhaustedDeferrals),
+      transcripts: worthProcessing, refs: writtenRefs, outcomes: childOutcomes, jobRawSource, deferred: new Set([...budgetExhaustedDeferrals, ...prunedDeferred]),
       publicationIncomplete: publishPending > 0 || postprocessConflicts.length > 0 || postprocessDeferral !== null,
       corpusDir: config.corpusDir, meetingDir: config.meetingTranscriptsDir });
     fileHolds.push(...synthesisGenerations.file_holds);
