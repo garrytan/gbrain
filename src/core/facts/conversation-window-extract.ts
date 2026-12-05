@@ -167,9 +167,11 @@ export async function extractConversationWindow(run: ConversationWindowRun, page
     const from = preGuardSlug;
     if (from && from !== next.entity_slug && (await isFactPurged(run.engine, run.sourceId, visibility, row.fact, from)
       || await isFactWithdrawn(run.engine, run.sourceId, visibility, row.fact, from))) continue;
-    // If a generic self-ref stayed unbound (e.g. facts.entity_inference is off), still honor owner-scoped
-    // withdrawal/purge tombstones so a forgotten owner claim never resurrects as an active unparented row.
-    if (fromSelfRef && next.entity_slug === null && (await isFactPurged(run.engine, run.sourceId, visibility, row.fact, owner.entity)
+    // If an owner-fallback candidate (generic self-ref or raw-null on a sole-human window) stayed unbound (e.g.
+    // facts.entity_inference is off), still honor owner-scoped withdrawal/purge tombstones so a forgotten owner claim
+    // never resurrects as an active unparented row.
+    const ownerFallbackCandidate = fromSelfRef || (ownerSoleHuman && isNullLikeEntity(raws[i]) && next.attributed_to === 'user');
+    if (ownerFallbackCandidate && next.entity_slug === null && (await isFactPurged(run.engine, run.sourceId, visibility, row.fact, owner.entity)
       || await isFactWithdrawn(run.engine, run.sourceId, visibility, row.fact, owner.entity))) continue;
     kept.push(i);
     guarded.push(next);
@@ -180,13 +182,13 @@ export async function extractConversationWindow(run: ConversationWindowRun, page
   // GBRA-574: slots come from a second call over facts whose person was named exactly: by identity evidence alone (an
   // exact slug, a unique basename or alias; never a prefix guess or a near name), by subject inference, which needs
   // one live page named in full, or by a name key this window kept (the full name, by construction). Never on
-  // BrainBench's injected extractor.
+  // BrainBench's injected extractor, and never on GST-5200 owner-fallback rows (which had no explicit subject name).
   if (run.extractor) return { extracted: extracted.length, rows, resolution };
   const exact: boolean[] = [];
   const remappedUnbacked = unbacked ? new Map<number, string>() : undefined;
   for (const [k, row] of rows.entries()) {
     const i = kept[k]!;
-    exact.push(!!row.entity_slug && (ownerLabelRef.has(i) || ownerSelfRef.has(i) || ownerBound.has(i) || !extracted[i]!.entity_slug
+    exact.push(!!row.entity_slug && !ownerBound.has(i) && (ownerLabelRef.has(i) || !extracted[i]!.entity_slug
       || (await resolveStrictEntityReference(run.engine, run.sourceId, raws[i]!)).slug === row.entity_slug));
     const unbackedName = unbacked?.get(i);
     if (unbackedName !== undefined && row.entity_slug && row.entity_slug === extracted[i]!.entity_slug) {

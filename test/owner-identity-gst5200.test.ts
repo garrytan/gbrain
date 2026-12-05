@@ -21,7 +21,10 @@ import type { ExtractedFact } from '../src/core/facts/extract.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { importFromContent } from '../src/core/import-file.ts';
 import { runExtractConversationFactsCore } from '../src/commands/extract-conversation-facts.ts';
-import { OWNER_MENTION_UNVERIFIED_NOTE, SPEAKER_UNKNOWN_NOTE } from '../src/core/facts/conversation-owner-guard.ts';
+import { __setChatTransportForTests, resetGateway, type ChatOpts, type ChatResult } from '../src/core/ai/gateway.ts';
+import { OWNER_FALLBACK_NOTE, OWNER_MENTION_UNVERIFIED_NOTE, SPEAKER_UNKNOWN_NOTE } from '../src/core/facts/conversation-owner-guard.ts';
+import { publishConversationFacts } from '../src/core/facts/conversation-publication.ts';
+import { SLOT_TAG_SYSTEM } from '../src/core/facts/slot-tagging.ts';
 import { RESERVED_OWNER_SLUG } from '../src/core/identity/owner.ts';
 import { addMember } from '../src/core/access/members.ts';
 import { setOwner } from '../src/core/access/owner.ts';
@@ -605,12 +608,13 @@ for (const backend of testBackends()) describe(`[${backend}] GST-5200 Defect 2: 
     const { recordFactWithdrawal } = await import('../src/core/facts/withdrawal.ts');
     expect((await recordFactWithdrawal(engine, initial[0]!.id, 'default')).withdrawn).toBe(true);
 
-    // Disable inference and re-extract: third-party mention stays null, and withdrawn owner self-ref is dropped (never resurrected as null)
+    // Disable inference and re-extract: third-party mention stays null, and withdrawn owner claims (both generic self-ref AND raw-null) are dropped (never resurrected as null)
     await engine.executeRaw('DELETE FROM facts');
     await engine.setConfig('facts.entity_inference', 'off');
     const rows = await extract(sessionSlug, [
       { fact: 'Bob Example loves tennis', entity_slug: null, attributed_to: 'user' },
       { fact: 'Prefers dark roast coffee', entity_slug: 'user', attributed_to: 'user' },
+      { fact: 'Prefers dark roast coffee', entity_slug: null, attributed_to: 'user' },
       { fact: 'Likes quiet mornings', entity_slug: null, attributed_to: 'user' },
     ]);
     expect(rows.map(r => [r.fact, r.entity_slug])).toEqual([
@@ -685,6 +689,241 @@ for (const backend of testBackends()) describe(`[${backend}] GST-5200 Defect 2: 
     expect(rows.map(r => [r.fact, r.entity_slug, !!r.context?.includes('entity relinked from mention')])).toEqual([
       ['Enjoys weekend sailing', OTHER_SLUG, true],
       ['Prefers dark roast coffee', OWNER_SLUG, false],
+    ]);
+  });
+
+  test('export_user ChatGPT/Claude transcripts with User and Assistant turns bind user-attributed owner facts', async () => {
+    await seedPeople();
+    const exportPart = renderSessionParts({
+      session: {
+        meta: { harness: 'chatgpt', sessionId: 'gst5200-export-1', ownerBasis: 'export_user' },
+        messages: [
+          { role: 'user', text: 'I prefer quiet mornings and Bob Example plays chess.', timestamp: '2026-04-01T09:00:00.000Z' },
+          { role: 'assistant', text: 'Noted.', timestamp: '2026-04-01T09:00:05.000Z' },
+        ],
+      },
+      redactionCount: 0,
+      imperativesFlagged: 0,
+    }, { sourcePath: '', owner: { member: 'alice-example' } }).parts[0]!;
+    const exportSlug = exportPart.slug;
+    expect(exportPart.frontmatter.speaker_owner).toMatchObject({ basis: 'export_user' });
+    await importFromContent(engine, exportSlug, exportPart.content, {
+      noEmbed: true, sourceId: 'default', ingested_via: 'cli:transcripts-ingest', source_kind: 'transcript:chatgpt',
+    });
+    const rows = await extract(exportSlug, [
+      { fact: 'Prefers quiet mornings', entity_slug: null, attributed_to: 'user' },
+      { fact: 'Bob Example plays chess', entity_slug: null, attributed_to: 'user' },
+      { fact: 'Assistant noted the schedule', entity_slug: null, attributed_to: 'assistant' },
+    ]);
+    expect(rows.map(r => [r.fact, r.entity_slug])).toEqual([
+      ['Prefers quiet mornings', OWNER_SLUG],
+      ['Bob Example plays chess', OTHER_SLUG],
+      ['Assistant noted the schedule', null],
+    ]);
+  });
+
+  test('owner-fallback rows are never marked exact for slot tagging so subjectless user statements cannot overwrite owner profile slots', async () => {
+    await seedPeople();
+    await ingestTranscript(renderTranscript({ owned: true, member: 'alice-example' }));
+    const reply = (text: string): ChatResult => ({
+      text,
+      blocks: [{ type: 'text', text }],
+      stopReason: 'end',
+      model: 'test:stub',
+      providerId: 'test',
+      usage: { input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_creation_tokens: 0 },
+    }) as ChatResult;
+    const slotPrompts: string[] = [];
+    __setChatTransportForTests(async (opts: ChatOpts) => {
+      if (opts.system === SLOT_TAG_SYSTEM) {
+        slotPrompts.push(opts.messages.map(m => m.content).join('\n'));
+        return reply('{"slots":[{"i":1,"dimension":"role","value":"founder"}]}');
+      }
+      return reply(JSON.stringify({
+        facts: [
+          { fact: 'Lives on the west side of town.', kind: 'fact', entity: null, attributed_to: 'user', confidence: 0.9, notability: 'high' },
+          { fact: 'Works on distributed systems.', kind: 'fact', entity: 'user', attributed_to: 'user', confidence: 0.9, notability: 'high' },
+          { fact: 'Serves as founder.', kind: 'fact', entity: OWNER_SLUG, attributed_to: 'user', confidence: 0.9, notability: 'high' },
+        ],
+      }));
+    });
+    const spy = spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      await runExtractConversationFactsCore(engine, {
+        sourceId: 'default',
+        slugs: [sessionSlug],
+        sleepMs: 0,
+        overrideDisabled: true,
+        noEmbed: true,
+      });
+    } finally {
+      spy.mockRestore();
+      __setChatTransportForTests(null);
+      resetGateway();
+    }
+    const rows = await engine.executeRaw<{ fact: string; entity_slug: string | null; dimension: string | null; value: string | null }>(
+      `SELECT fact, entity_slug, dimension, value FROM facts
+        WHERE source_id = 'default' AND source_markdown_slug = $1
+          AND fact NOT IN ('EXTRACTION_COMPLETE', 'EXTRACTION_NOT_APPLICABLE') AND expired_at IS NULL
+        ORDER BY row_num`,
+      [sessionSlug],
+    );
+    expect(slotPrompts).toHaveLength(1);
+    expect(slotPrompts[0]).toContain('Serves as founder.');
+    expect(slotPrompts[0]).not.toContain('Lives on the west side of town.');
+    expect(slotPrompts[0]).not.toContain('Works on distributed systems.');
+    expect(rows).toEqual([
+      { fact: 'Lives on the west side of town.', entity_slug: OWNER_SLUG, dimension: null, value: null },
+      { fact: 'Works on distributed systems.', entity_slug: OWNER_SLUG, dimension: null, value: null },
+      { fact: 'Serves as founder.', entity_slug: OWNER_SLUG, dimension: 'role', value: 'founder' },
+    ]);
+  });
+
+  test('segmented append never copies an active relink from another window and never lets an older expired relink override a newer active row', async () => {
+    await seedPeople();
+    await ingestTranscript(renderTranscript({ owned: true, member: 'alice-example' }));
+    const convSource = 'cli:extract-conversation-facts';
+    const convKey = convSource + ':' + sessionSlug;
+    const w1 = { occurrence_id: 1, window_ordinal: 0, window_text_sha: 'sha-w1' };
+    const w2 = { occurrence_id: 2, window_ordinal: 0, window_text_sha: 'sha-w2' };
+    const w3 = { occurrence_id: 3, window_ordinal: 0, window_text_sha: 'sha-w3' };
+    const w1Key = '1:0:sha-w1';
+    const w2Key = '2:0:sha-w2';
+    const w3Key = '3:0:sha-w3';
+
+    // Case A: Window 1 holds an active free-relinked row for 'Prefers tea'. Appending Window 2 (not replacing Window 1)
+    // must keep Window 2's owner binding instead of transferring Window 1's active relink across windows.
+    const { ids: w1Ids } = await engine.insertFacts([{
+      fact: 'Prefers tea',
+      kind: 'fact',
+      entity_slug: OTHER_SLUG,
+      attributed_to: 'user',
+      source: convSource,
+      source_session: convKey,
+      source_markdown_slug: sessionSlug,
+      row_num: 1,
+      confidence: 0.9,
+      notability: 'high',
+      visibility: 'private',
+      context: `from ${sessionSlug} — entity relinked from mention`,
+    }], { source_id: 'default' });
+    await engine.executeRaw('UPDATE facts SET source_window = $1::text::jsonb WHERE id = $2', [JSON.stringify(w1), w1Ids[0]]);
+
+    // Case B: Older expired relinked row for 'Enjoys hiking' + newer active non-relinked row in retained Window 1.
+    // Appending Window 2 must NOT let the older expired relink override the newer active non-relinked row during insert.
+    const { ids: expIds } = await engine.insertFacts([{
+      fact: 'Enjoys hiking',
+      kind: 'fact',
+      entity_slug: OTHER_SLUG,
+      attributed_to: 'user',
+      source: convSource,
+      source_session: convKey,
+      source_markdown_slug: sessionSlug,
+      row_num: 2,
+      confidence: 0.9,
+      notability: 'high',
+      visibility: 'private',
+      expired_at: new Date('2026-01-01T00:00:00Z'),
+      context: `from ${sessionSlug} — entity relinked from mention`,
+    }], { source_id: 'default' });
+    expect(expIds).toHaveLength(1);
+    const { ids: actIds } = await engine.insertFacts([{
+      fact: 'Enjoys hiking',
+      kind: 'fact',
+      entity_slug: 'people/other-retained',
+      attributed_to: 'user',
+      source: convSource,
+      source_session: convKey,
+      source_markdown_slug: sessionSlug,
+      row_num: 3,
+      confidence: 0.9,
+      notability: 'high',
+      visibility: 'private',
+      context: `from ${sessionSlug}`,
+    }], { source_id: 'default' });
+    await engine.executeRaw('UPDATE facts SET source_window = $1::text::jsonb WHERE id = $2', [JSON.stringify(w1), actIds[0]]);
+
+    // Segmented append of Window 2 (Window 1 stays active and retained, NOT in replace)
+    await engine.transaction(tx => publishConversationFacts(tx, 'default', sessionSlug, [
+      {
+        fact: 'Prefers tea',
+        kind: 'fact',
+        entity_slug: OWNER_SLUG,
+        attributed_to: 'user',
+        source: convSource,
+        source_session: convKey,
+        confidence: 0.9,
+        notability: 'high',
+        visibility: 'private',
+        context: `from ${sessionSlug} — ${OWNER_FALLBACK_NOTE}`,
+      },
+      {
+        fact: 'Enjoys hiking',
+        kind: 'fact',
+        entity_slug: OWNER_SLUG,
+        attributed_to: 'user',
+        source: convSource,
+        source_session: convKey,
+        confidence: 0.9,
+        notability: 'high',
+        visibility: 'private',
+        context: `from ${sessionSlug} — ${OWNER_FALLBACK_NOTE}`,
+      },
+    ], {
+      scope: 'window',
+      segments: {
+        windows: [w2, w2],
+        moves: [],
+        replace: [],
+        live: [w1Key, w2Key],
+      },
+    }));
+
+    const w2Rows = await engine.executeRaw<{ fact: string; entity_slug: string | null }>(
+      `SELECT fact, entity_slug FROM facts
+        WHERE source_id = 'default' AND source_markdown_slug = $1
+          AND expired_at IS NULL AND source_window->>'window_text_sha' = 'sha-w2'
+        ORDER BY row_num`,
+      [sessionSlug],
+    );
+    expect(w2Rows).toEqual([
+      { fact: 'Prefers tea', entity_slug: OWNER_SLUG },
+      { fact: 'Enjoys hiking', entity_slug: OWNER_SLUG },
+    ]);
+
+    // Case C: Replacing Window 1 itself (w1Key in replace) DOES carry Window 1's active relink to the replacement row.
+    await engine.transaction(tx => publishConversationFacts(tx, 'default', sessionSlug, [
+      {
+        fact: 'Prefers tea',
+        kind: 'fact',
+        entity_slug: OWNER_SLUG,
+        attributed_to: 'user',
+        source: convSource,
+        source_session: convKey,
+        confidence: 0.9,
+        notability: 'high',
+        visibility: 'private',
+        context: `from ${sessionSlug} — ${OWNER_FALLBACK_NOTE}`,
+      },
+    ], {
+      scope: 'window',
+      segments: {
+        windows: [w3],
+        moves: [],
+        replace: [w1Key],
+        live: [w2Key, w3Key],
+      },
+    }));
+
+    const w3Rows = await engine.executeRaw<{ fact: string; entity_slug: string | null; context: string | null }>(
+      `SELECT fact, entity_slug, context FROM facts
+        WHERE source_id = 'default' AND source_markdown_slug = $1
+          AND expired_at IS NULL AND source_window->>'window_text_sha' = 'sha-w3'
+        ORDER BY row_num`,
+      [sessionSlug],
+    );
+    expect(w3Rows.map(r => [r.fact, r.entity_slug, !!r.context?.includes('entity relinked from mention')])).toEqual([
+      ['Prefers tea', OTHER_SLUG, true],
     ]);
   });
 });

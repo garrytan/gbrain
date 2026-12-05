@@ -107,12 +107,12 @@ export const ownerSpokeInSegment = (owner: Pick<ConversationOwner, 'label'>, seg
 
 /**
  * Whether the page's trusted speaker_owner label spoke in this segment and no other human speaker appeared.
- * Assistant display-name labels are admitted only on `session_user` transcript pages (1-on-1 harness sessions); on
- * multi-sender sources (Gmail, iMessage) every distinct non-owner sender counts as another human.
+ * Assistant display-name labels are admitted only on 1-on-1 AI transcript pages (`session_user` and `export_user`);
+ * on multi-sender sources (Gmail, iMessage) every distinct non-owner sender counts as another human.
  */
 export function ownerIsSoleNonAssistantSpeaker(owner: Pick<ConversationOwner, 'label' | 'basis'>, seg: Pick<ConversationSegment, 'messages'>): boolean {
   if (!ownerSpokeInSegment(owner, seg)) return false;
-  const allowAssistantLabels = owner.basis === 'session_user';
+  const allowAssistantLabels = owner.basis === 'session_user' || owner.basis === 'export_user';
   return seg.messages.every(m => m.speaker === owner.label
     || (allowAssistantLabels && ASSISTANT_SPEAKER_LABELS.has(m.speaker.trim().toLowerCase())));
 }

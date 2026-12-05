@@ -35,6 +35,18 @@ function stripOwnerFallbackNote(context: string | null | undefined): string | nu
   return parts.length ? parts.join(CONTEXT_NOTE_SEPARATOR) : null;
 }
 
+const WINDOW_KEY_SQL = `(f.source_window->>'occurrence_id') || ':' || (f.source_window->>'window_ordinal') || ':' || (f.source_window->>'window_text_sha')`;
+
+/**
+ * Which active rows of the page are being retired by the enclosing publication (and may therefore transfer their free
+ * relink onto replacement rows). Retained active rows never transfer relinks to newly appended windows, while newer
+ * retained active non-relinked rows still veto stale older expired relinks when no active row is being retired.
+ */
+export type RelinkCarryActiveScope =
+  | { kind: 'none' }
+  | { kind: 'all' }
+  | { kind: 'windows'; replace: readonly string[]; live: readonly string[] | null };
+
 const isRelinkCandidate = (row: { entity_slug?: string | null; context?: string | null }): boolean =>
   !row.context?.includes(SPEAKER_UNKNOWN_NOTE)
   && (!row.entity_slug || !!row.context?.includes(OWNER_FALLBACK_NOTE));
@@ -45,18 +57,45 @@ const isRelinkCandidate = (row: { entity_slug?: string | null; context?: string 
  * over owner fallback inside the locked publication transaction (and before duplicate detection).
  */
 export async function inheritRelinkedEntities<T extends { fact: string; entity_slug?: string | null; context?: string | null; dimension?: string | null; value?: string | null }>(
-  db: BrainEngine, sourceId: string, slug: string, rows: T[], opts: { includeActive?: boolean } = {}): Promise<T[]> {
+  db: BrainEngine, sourceId: string, slug: string, rows: T[], opts: { activeScope?: RelinkCarryActiveScope } = {}): Promise<T[]> {
   const candidates = [...new Set(rows.filter(isRelinkCandidate).map(row => row.fact))];
   if (!candidates.length) return rows;
   // #10443: expired rows are kept as history, so only each claim's newest prior row decides; an older relink never overrides a later entity.
-  const expiryFilter = opts.includeActive ? '' : ' AND f.expired_at IS NOT NULL';
+  const params: unknown[] = [sourceId, slug, candidates];
+  let expiryFilter = ' AND f.expired_at IS NOT NULL';
+  let retiringActiveSql = 'FALSE';
+  let carryEligibleSql = 'TRUE';
+  if (opts.activeScope) {
+    expiryFilter = '';
+    if (opts.activeScope.kind === 'all') {
+      retiringActiveSql = 'f.expired_at IS NULL';
+      carryEligibleSql = 'TRUE';
+    } else if (opts.activeScope.kind === 'none') {
+      retiringActiveSql = 'FALSE';
+      carryEligibleSql = 'f.expired_at IS NOT NULL';
+    } else {
+      const activeParts: string[] = [];
+      if (opts.activeScope.replace.length > 0) {
+        params.push([...opts.activeScope.replace]);
+        activeParts.push(`(f.source_window IS NOT NULL AND ${WINDOW_KEY_SQL} = ANY($${params.length}::text[]))`);
+      }
+      if (opts.activeScope.live !== null) {
+        params.push([...opts.activeScope.live]);
+        activeParts.push(`(f.source_window IS NULL OR NOT (${WINDOW_KEY_SQL} = ANY($${params.length}::text[])))`);
+      }
+      retiringActiveSql = activeParts.length > 0
+        ? `(f.expired_at IS NULL AND (${activeParts.join(' OR ')}))`
+        : 'FALSE';
+      carryEligibleSql = `(f.expired_at IS NOT NULL OR ${retiringActiveSql})`;
+    }
+  }
   const prior = await db.executeRaw<{ fact: string; entity_slug: string; context: string; carried: boolean }>(
-    `SELECT f.fact, f.entity_slug, f.context, (${RELINKED_DERIVED_ROW}
+    `SELECT f.fact, f.entity_slug, f.context, (${carryEligibleSql} AND ${RELINKED_DERIVED_ROW}
         AND EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL)) AS carried
       FROM facts f
       WHERE f.source_id = $1 AND f.source_markdown_slug = $2 AND f.fact = ANY($3::text[])
         AND f.source LIKE 'cli:extract-conversation-facts%'${expiryFilter}
-      ORDER BY f.id DESC`, [sourceId, slug, candidates]);
+      ORDER BY (CASE WHEN ${retiringActiveSql} THEN 0 ELSE 1 END), f.id DESC`, params);
   if (!prior.length) return rows;
   const byClaim = new Map<string, { entity_slug: string; context: string; carried: boolean }>();
   for (const p of prior) if (!byClaim.has(p.fact)) byClaim.set(p.fact, p);
