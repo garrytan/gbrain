@@ -55,6 +55,7 @@
 mod arm;
 mod chunk_search;
 mod cjk;
+mod drain;
 mod entity_fuzzy;
 mod filters;
 mod frontmatter_ids;
