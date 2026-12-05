@@ -189,13 +189,13 @@ function classifier(cols: Columns, assumeClaimed: readonly string[] = [], ceilin
         ? `AND (${p}.write_origin IS NULL${relower ? ` OR ${relowerableSql(p)}` : ''})`
         : '';
       const notDerived = hasDerivationInputs ? `AND NOT ${recordedDerivation(p)}` : '';
-      const noLowerCap = `AND COALESCE(${least(frontmatterTrustCapsSql(`${p}.frontmatter`))}, ${rank('agent_written')}) >= ${rank('agent_written')}`;
-      terms.push(`CASE WHEN ${synthesizedByConcept(p)} AND ${legacyRowSql('pages', p, ceilings)} ${originUnset} ${notDerived} ${noLowerCap}
-        THEN ${rank('agent_written')} END`);
-      if (cols.has('pages', 'trust_tier') && (cols.has('pages', 'write_origin') || hasDerivationInputs)) {
+      terms.push(`CASE WHEN ${synthesizedByConcept(p)} AND ${legacyRowSql('pages', p, ceilings)} ${originUnset} ${notDerived}
+        THEN GREATEST(${rank('unknown')}, ${least([String(rank('agent_written')), ...frontmatterTrustCapsSql(`${p}.frontmatter`)])}) END`);
+      if (cols.has('pages', 'trust_tier') && (cols.has('pages', 'write_origin') || hasDerivationInputs || ceilings)) {
         const recorded = [
           ...(cols.has('pages', 'write_origin') ? [`(${p}.write_origin IS NOT NULL${relower ? ` AND NOT (${relowerableSql(p)})` : ''})`] : []),
           ...(hasDerivationInputs ? [recordedDerivation(p)] : []),
+          ...(ceilings ? [`NOT (${legacyRowSql('pages', p, ceilings)})`] : []),
         ].join(' OR ');
         terms.push(`CASE WHEN ${synthesizedByConcept(p)} AND ${p}.trust_tier = 'unknown' AND (${recorded}) THEN ${rank('unknown')} END`);
       }

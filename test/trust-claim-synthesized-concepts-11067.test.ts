@@ -421,5 +421,60 @@ for (const backend of testBackends()) {
       expect({ ...applied, mode: 'dry_run' }).toEqual(preview);
       expect(await tier('facts', liftedFenceFact)).toEqual({ t: 'unknown', c: 'trust_relower' });
     }, 120_000);
+
+    test('unclaimed backfill preserves lower-marker and post-baseline unknown ceilings against competing managed_file_import requests', async () => {
+      await repolessSource('import-ceiling');
+      const [inc] = await engine.executeRaw<{ i: string }>(`SELECT incarnation::text AS i FROM sources WHERE id = 'import-ceiling'`);
+      const makeImportReq = async (slug: string) => {
+        const [row] = await engine.executeRaw<{ id: string }>(`INSERT INTO persistence_requests
+          (principal_kind, principal_id, request_id, operation, source_id, source_incarnation, slug, digest, authority, intent,
+           intent_bytes, terminal_reservation, state, outcome)
+          VALUES('local_cli', 'cli:example', gen_random_uuid(), 'put_page', 'import-ceiling', $1::uuid, $2, 'd',
+            '{"version":1,"remote":false,"sourceId":"import-ceiling"}'::jsonb, '{"kind":"managed_file_import"}'::jsonb,
+            1, 16384, 'committed', '{}'::jsonb) RETURNING id::text AS id`, [inc!.i, slug]);
+        return row!.id;
+      };
+      const attachImportReq = async (pageId: number, slug: string) => {
+        const reqId = await makeImportReq(slug);
+        await engine.executeRaw('UPDATE pages SET revision_write_request_id = $2::uuid WHERE id = $1', [pageId, reqId]);
+      };
+
+      const legacyPlain = await page('import-ceiling', 'concepts/import-plain', 'concept',
+        { type: 'concept', synthesized_by: 'synthesize_concepts-v0.41' });
+      const legacyUnknownMarker = await page('import-ceiling', 'concepts/import-unknown-marker', 'concept',
+        { type: 'concept', synthesized_by: 'synthesize_concepts-v0.41', trust_tier: 'unknown' });
+      const legacyExternalMarker = await page('import-ceiling', 'concepts/import-external-marker', 'concept',
+        { type: 'concept', synthesized_by: 'synthesize_concepts-v0.41', trust_tier: 'external_untrusted' });
+      await attachImportReq(legacyPlain, 'concepts/import-plain');
+      await attachImportReq(legacyUnknownMarker, 'concepts/import-unknown-marker');
+      await attachImportReq(legacyExternalMarker, 'concepts/import-external-marker');
+
+      const [{ max_id }] = await engine.executeRaw<{ max_id: number | string }>('SELECT COALESCE(MAX(id), 0) AS max_id FROM pages');
+      const ceiling = Number(max_id);
+      await engine.executeRaw('UPDATE config SET value = $2 WHERE key = $1', [WRITE_GATE_SCAN_BASELINE_KEY,
+        JSON.stringify({ detector_version: 0, until: { pages: ceiling, facts: 1e12, takes: 1e12, timeline_entries: 1e12 } })]);
+
+      try {
+        const postBaselineConcept = await page('import-ceiling', 'concepts/import-post-baseline', 'concept',
+          { type: 'concept', synthesized_by: 'synthesize_concepts-v0.41' });
+        expect(postBaselineConcept).toBeGreaterThan(ceiling);
+        await attachImportReq(postBaselineConcept, 'concepts/import-post-baseline');
+
+        const dry = await runTrustBackfill(engine, { dryRun: true, sources: ['import-ceiling'] });
+        expect(dry.projected.operator_curated).toBe(0);
+        expect(dry.projected.agent_written).toBe(1); // legacyPlain only
+        expect(dry.projected.unknown).toBe(3); // legacyUnknownMarker + legacyExternalMarker + postBaselineConcept
+        expect(dry.projected.external_untrusted).toBe(0);
+
+        await runTrustBackfill(engine, { sources: ['import-ceiling'] });
+        expect((await tier('pages', legacyPlain)).t).toBe('agent_written');
+        expect((await tier('pages', legacyUnknownMarker)).t).toBe('unknown');
+        expect((await tier('pages', legacyExternalMarker)).t).toBe('unknown');
+        expect((await tier('pages', postBaselineConcept)).t).toBe('unknown');
+      } finally {
+        await engine.executeRaw('UPDATE config SET value = $2 WHERE key = $1', [WRITE_GATE_SCAN_BASELINE_KEY,
+          JSON.stringify({ detector_version: 0, until: { pages: 1e12, facts: 1e12, takes: 1e12, timeline_entries: 1e12 } })]);
+      }
+    }, 120_000);
   });
 }
