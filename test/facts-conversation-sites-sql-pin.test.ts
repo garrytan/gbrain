@@ -122,7 +122,7 @@ const CASES: Case[] = [
   { name: 'listClearedRelinkedFacts (none)', rows: [], run: e => e.listClearedRelinkedFacts(SRC, SLUG, ['f'], { kind: 'none' }),
     sends: [{ text: BASE_SQL.listClearedRelinkedFactsNone!, params: [SRC, SLUG, ['f']] }], returns: [] },
   { name: 'listClearedRelinkedFacts (windows)', rows: [], run: e => e.listClearedRelinkedFacts(SRC, SLUG, ['f'], { kind: 'windows', replace: ['r1'], live: ['l1'] }),
-    sends: [{ text: BASE_SQL.listClearedRelinkedFactsWindows!, params: [SRC, SLUG, ['f'], ['r1'], ['l1']] }], returns: [] },
+    sends: [{ text: BASE_SQL.listClearedRelinkedFactsWindows!, params: [['r1'], ['l1'], SRC, SLUG, ['f'], ['r1'], ['l1']] }], returns: [] },
   { name: 'narrowConversationExpiredCopies', rows: [], run: e => e.narrowConversationExpiredCopies(SRC, SLUG, ['a claim', 'another claim']),
     sends: [{ text: BASE_SQL.narrowConversationExpiredCopies!, params: [SRC, SLUG, ['a claim', 'another claim']] }], returns: undefined },
   { name: 'countEmbeddedFactsAmong', rows: [{ n: '2' }], run: e => e.countEmbeddedFactsAmong(SRC, [1, 2, 3]),
