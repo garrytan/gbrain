@@ -21,16 +21,18 @@ export async function reconcileEmptyHoldSummary(
   const fingerprint = summaryFingerprint(sourceId, incarnation);
   const holdPrefix = `${fingerprint}:`;
   const zeroed = SUMMARY_COUNTERS.map(name => `'${name}',0`).join(',');
+  const subCounterCols = SUMMARY_COUNTERS.map(name => `COALESCE((completed_keys->0->>'${name}')::int, 0) AS ${name}`).join(', ');
   return engine.transaction(async tx => {
-    const [summary] = await tx.executeRaw<{ count: number | string }>(
-      `SELECT COALESCE((completed_keys->0->>'count')::int, 0) AS count
+    const [summary] = await tx.executeRaw<Record<string, number | string>>(
+      `SELECT COALESCE((completed_keys->0->>'count')::int, 0) AS count, ${subCounterCols}
          FROM op_checkpoints
         WHERE op = $1 AND fingerprint = $2
         FOR UPDATE`,
       [GIT_HOLD_SUMMARY_OP, fingerprint],
     );
     const before = Number(summary?.count ?? 0);
-    if (before === 0) return 0;
+    const subSum = SUMMARY_COUNTERS.reduce((sum, name) => sum + Number(summary?.[name] ?? 0), 0);
+    if (before === 0 && subSum === 0) return 0;
     const [liveHold] = await tx.executeRaw<{ one: number }>(
       `SELECT 1 AS one
          FROM op_checkpoints
@@ -46,6 +48,6 @@ export async function reconcileEmptyHoldSummary(
         WHERE op = $1 AND fingerprint = $2`,
       [GIT_HOLD_SUMMARY_OP, fingerprint],
     );
-    return before;
+    return before > 0 ? before : subSum;
   });
 }

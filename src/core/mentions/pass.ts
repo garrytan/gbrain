@@ -578,7 +578,7 @@ async function reconcileSource(engine: BrainEngine, sourceId: string, gazetteer:
   for (;;) {
     opts.signal?.throwIfAborted();
     if (Date.now() > deadline) return;
-    const remainingBudget = opts.maxPages === undefined ? RECONCILE_BATCH : Math.max(0, opts.maxPages - (result.pages + result.skipped));
+    const remainingBudget = opts.maxPages === undefined ? RECONCILE_BATCH : Math.max(0, opts.maxPages - (result.pages + result.skipped + (result.failed ?? 0)));
     if (remainingBudget <= 0) return;
     const pages = await engine.executeRaw<DuePage>(
       `SELECT p.id, p.slug, p.source_id, p.knowledge_revision::text AS revision, p.title, p.type, p.compiled_truth, p.timeline,

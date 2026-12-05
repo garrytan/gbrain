@@ -291,7 +291,7 @@ async function runPatternsPass(engine: BrainEngine, opts: PatternsPhaseOpts, con
     // #6177: size an in-cycle run from the recorded cost of recent runs; a run that cannot fit is skipped before any spend.
     const sized = await sizePatternsRun(engine, { budgetMs: opts.deadlineAtMs == null ? null : budgets.timeoutMs, reflections: reflections.length, minEvidence: config.minEvidence });
     if (sized.kind === 'skip') return sized.result;
-    const { plan } = sized, selected = reflections.length, submitted = reflections.slice(0, plan.n);
+    const { plan } = sized, selected = reflections.length, submitted = selectReflectionsForBudget(reflections, plan.n);
     const sliceSkip = insufficientOriginsSkip(submitted, config, ' in cycle slice');
     if (sliceSkip) return sliceSkip;
 
@@ -614,6 +614,34 @@ export function distinctOrigins(reflections: ReadonlyArray<Pick<ReflectionRef, '
   return new Set(reflections.map(reflectionOrigin)).size;
 }
 
+/**
+ * #11068: Select up to `limit` reflections while preserving origin diversity so
+ * tight cycle slices / probe runs (where `limit === minEvidence`) do not pick
+ * multiple reflections from one newest transcript and falsely skip on
+ * `insufficient_evidence`.
+ */
+export function selectReflectionsForBudget<T extends Pick<ReflectionRef, 'slug' | 'rawSource'>>(
+  reflections: readonly T[],
+  limit: number,
+): T[] {
+  if (reflections.length <= limit) return [...reflections];
+  const selected: T[] = [];
+  const taken = new Set<number>();
+  const seenOrigins = new Set<string>();
+  for (let i = 0; i < reflections.length && selected.length < limit; i++) {
+    const origin = reflectionOrigin(reflections[i]!);
+    if (seenOrigins.has(origin)) continue;
+    seenOrigins.add(origin);
+    taken.add(i);
+    selected.push(reflections[i]!);
+  }
+  for (let i = 0; i < reflections.length && selected.length < limit; i++) {
+    if (taken.has(i)) continue;
+    selected.push(reflections[i]!);
+  }
+  return selected;
+}
+
 export interface ReflectionRef {
   slug: string;
   title: string;
@@ -687,7 +715,7 @@ function buildPatternsPrompt(
   today: string,
 ): string {
   const corpus = reflections
-    .map((r, i) => `### ${i + 1}. [[${r.slug}]] — ${r.title}\n${r.excerpt}`)
+    .map((r, i) => `### ${i + 1}. [[${r.slug}]] — ${r.title} (origin: ${reflectionOrigin(r)})\n${r.excerpt}`)
     .join('\n\n---\n\n');
 
   return `You are surfacing recurring themes across the user's recent reflections.
@@ -702,7 +730,7 @@ OUTPUT POLICY
 
 DO NOT WRITE
 - A "patterns from today" digest (that's the dream-cycle-summaries page; not your job).
-- Patterns with <${minEvidence} reflections cited.
+- Patterns with <${minEvidence} distinct origin conversations cited.
 - Anything outside ${outputSlugPrefix}/.
 
 CONTEXT

@@ -11,17 +11,21 @@ import { readFix } from '../core/ops/op-fix.ts';
 import { reportPersistenceCliError } from './persistence-delegate.ts';
 import { writeStdoutFinal } from '../core/cli-force-exit.ts';
 import { formatManagedStaleExtraction, type ManagedLinkExtraction } from '../core/persistence/links-maintenance.ts';
-import { parseStaleSourceArgs, type StaleSourceSelection } from './extract-stale-options.ts';
+import { parseStaleLimitArg, parseStaleSourceArgs, type StaleSourceSelection } from './extract-stale-options.ts';
 
 /**
  * A live PGLite owner holds the database; `extract --stale` runs inside it instead of failing on the lock. Every
- * `extract --stale` passes through here before connecting, so the source options are validated (#6803 D2) before
- * direct and owner dispatch alike.
+ * `extract --stale` passes through here before connecting, so the source and limit options are validated (#6803 D2,
+ * #10993) before direct and owner dispatch alike.
  */
 export async function maybeDelegateExtractStale(hostConfig: GBrainConfig | null, args: string[]): Promise<boolean> {
   const json = args.includes('--json');
   let selection: StaleSourceSelection;
-  try { selection = parseStaleSourceArgs(args); } catch (error) {
+  let limit: number | undefined;
+  try {
+    selection = parseStaleSourceArgs(args);
+    limit = parseStaleLimitArg(args);
+  } catch (error) {
     if (!(error instanceof OperationError)) throw error;
     setCliExitVerdict(writeCliError(error, 'extract', { json }));
     return true;
@@ -44,12 +48,8 @@ export async function maybeDelegateExtractStale(hostConfig: GBrainConfig | null,
         if (arg === '--source') i++;
         params.source_mode = selection.mode;
       } else if (arg === '--limit' || arg.startsWith('--limit=')) {
-        const raw = arg === '--limit' ? args[++i] : arg.slice('--limit='.length);
-        if (!raw || !/^[1-9][0-9]*$/.test(raw) || !Number.isSafeInteger(Number(raw))) {
-          throw invalid(`--limit requires a positive whole number of pages (got ${raw ?? 'nothing'}).`,
-            'Pass a positive integer to --limit, e.g. gbrain extract --stale --limit 10.');
-        }
-        params.limit = Number(raw);
+        if (arg === '--limit') i++;
+        if (limit !== undefined) params.limit = limit;
       } else if (arg === '--catch-up') params.catch_up = true;
       else if (arg === '--retry-held') params.retry_held = true;
       else if (!['--stale', '--json', '--include-frontmatter', 'all'].includes(arg)) {

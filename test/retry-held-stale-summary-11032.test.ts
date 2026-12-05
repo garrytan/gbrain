@@ -74,4 +74,27 @@ describe('retry-held stale sync-hold-summary reconciliation (#11032)', () => {
     expect(receipt.items).toHaveLength(1);
     expect(await countGitHolds(engine, id, incarnation)).toBe(18);
   });
+
+  test('zeroes drifted category sub-counters even when top-level count is already 0', async () => {
+    const id = 'drifted-subcounter-src';
+    await engine.executeRaw("INSERT INTO sources(id,name,config) VALUES($1,$1,'{}')", [id]);
+    const [{ incarnation }] = await engine.executeRaw<{ incarnation: string }>(
+      'SELECT incarnation::text AS incarnation FROM sources WHERE id=$1',
+      [id],
+    );
+    await engine.executeRaw(
+      `INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES($1,$2,
+        jsonb_build_array(jsonb_build_object('source_id',$3::text,'incarnation',$4::text,'count',0,'images',3,'stale',0,'fences',1)))`,
+      [GIT_HOLD_SUMMARY_OP, summaryFingerprint(id, incarnation), id, incarnation],
+    );
+
+    await retryHeld(engine, id);
+    const [row] = await engine.executeRaw<{ v: Record<string, unknown> }>(
+      'SELECT completed_keys->0 AS v FROM op_checkpoints WHERE op=$1 AND fingerprint=$2',
+      [GIT_HOLD_SUMMARY_OP, summaryFingerprint(id, incarnation)],
+    );
+    expect(Number(row?.v?.count)).toBe(0);
+    expect(Number(row?.v?.images)).toBe(0);
+    expect(Number(row?.v?.fences)).toBe(0);
+  });
 });

@@ -98,4 +98,13 @@ describe('#11031 harness_wiring honors CLAUDE_CONFIG_DIR', () => {
     const registrations = (c.details as { registrations?: Array<{ config: string }> }).registrations ?? [];
     expect(registrations[0]?.config).toBe(join(b.cdir, '.claude.json'));
   });
+
+  test('when CLAUDE_CONFIG_DIR is set and has no .claude.json yet, ~/.claude.json does not leak into the profile', async () => {
+    const b = makeBox({
+      homeJson: { mcpServers: { gbrain: { command: '/opt/example/bin/gbrain', args: ['serve'] } } },
+    });
+    const c = await b.run();
+    expect(c.status).toBe('warn');
+    expect(c.message).toContain('has no gbrain MCP registration');
+  });
 });

@@ -46,6 +46,8 @@ export const EQUALS_READERS: Readonly<Record<string, readonly string[]>> = {
   'eval takes-quality': ['--limit', '--cycles', '--budget-usd', '--slug-prefix', '--models', '--source', '--rubric-version', '--against', '--threshold'],
   // export.ts:18 option() (:95-99).
   export: ['--dir', '--source', '--type', '--slug-prefix', '--repo'],
+  // extract-stale-options.ts parseStaleLimitArg reads --limit=N (also validated on extract-stale-delegate.ts).
+  'extract --stale': ['--limit'],
   // core/consent.ts:126 via requireEmbedBackfillConsent (features.ts:306, --auto-fix paid fixes only).
   features: ['--max-usd', '--max-cost'],
   // recall.ts:1183-1188 runForget (plain) and forget-purge.ts:44 flagValue (:114-123, purge); --match is purge-only, ignored by plain forget in any form.

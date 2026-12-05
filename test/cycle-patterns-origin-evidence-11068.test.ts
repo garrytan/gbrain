@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
-import { runPhasePatterns } from '../src/core/cycle/patterns.ts';
+import { distinctOrigins, runPhasePatterns, selectReflectionsForBudget } from '../src/core/cycle/patterns.ts';
 
 let engine: PGLiteEngine;
 let brainDir: string;
@@ -92,5 +92,24 @@ describe('patterns min_evidence counts distinct origin transcripts (#11068)', ()
     expect(res.status).toBe('skipped');
     expect(res.details.reason).toBe('insufficient_evidence');
     expect(res.details.external_pass).toBeUndefined();
+  });
+
+  test('selectReflectionsForBudget picks origin-diverse reflections first so probe slices do not livelock', () => {
+    const reflections = [
+      { slug: 'wiki/personal/reflections/2026-08-05-a-aaa111', rawSource: '/t/a.md' },
+      { slug: 'wiki/personal/reflections/2026-08-05-b-aaa111-c0', rawSource: '/t/a.md' },
+      { slug: 'wiki/personal/reflections/2026-08-05-c-aaa111-c1', rawSource: '/t/a.md' },
+      { slug: 'wiki/personal/reflections/2026-08-04-d-bbb222', rawSource: '/t/b.md' },
+      { slug: 'wiki/personal/reflections/2026-08-03-e-ccc333', rawSource: '/t/c.md' },
+    ];
+    const probe = selectReflectionsForBudget(reflections, 3);
+    expect(probe).toHaveLength(3);
+    expect(distinctOrigins(probe)).toBe(3);
+    expect(probe.map(r => r.rawSource)).toEqual(['/t/a.md', '/t/b.md', '/t/c.md']);
+
+    const four = selectReflectionsForBudget(reflections, 4);
+    expect(four).toHaveLength(4);
+    expect(distinctOrigins(four)).toBe(3);
+    expect(four[3]!.slug).toBe('wiki/personal/reflections/2026-08-05-b-aaa111-c0');
   });
 });

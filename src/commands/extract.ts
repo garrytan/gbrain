@@ -2230,7 +2230,7 @@ export async function extractStaleFromDB(
   let afterPageId = 0;
   let linksCreated = 0, timelineCreated = 0, pagesProcessed = 0;
   let skippedAttendanceIncomplete = 0;
-  let budgetHit = false;
+  let budgetHit = false, limitHit = false;
   let packUnavailable = false;
   // #2576: candidates whose endpoint pages don't exist are skipped, not
   // persisted. Counted so a dropped reference is observable in the summary
@@ -2328,10 +2328,11 @@ export async function extractStaleFromDB(
       for (const p of batch) done.add(`${p.source_id}\0${p.slug}`);
       attempted += batch.length;
       await processBatch(batch);
-      if (attempted >= maxPages || Date.now() > linkDeadline || opts.signal?.aborted) { budgetHit = true; break; }
+      if (Date.now() > linkDeadline || opts.signal?.aborted) { budgetHit = true; break; }
+      if (attempted >= maxPages) { limitHit = true; break; }
     }
   }
-  while (!budgetHit && attempted < maxPages) {
+  while (!budgetHit && !limitHit && attempted < maxPages) {
     await plannerTick(pagesProcessed);
     const rows = await engine.listStalePagesForExtraction({ batchSize: STALE_BATCH_SIZE, afterPageId, sourceId: sourceIdFilter, versionTs, wantedProducers });
     if (rows.length === 0) break;
@@ -2342,7 +2343,8 @@ export async function extractStaleFromDB(
     for (const p of take) done.add(`${p.source_id}\0${p.slug}`);
     attempted += take.length;
     await processBatch(take.map(p => ({ slug: p.slug, source_id: p.source_id, stampIso: p.updated_at.getTime() >= Date.parse(versionTs) ? p.updated_at_iso : versionTs })));
-    if (attempted >= maxPages || Date.now() > linkDeadline || opts.signal?.aborted) { budgetHit = true; break; }
+    if (Date.now() > linkDeadline || opts.signal?.aborted) { budgetHit = true; break; }
+    if (attempted >= maxPages) { limitHit = true; break; }
   }
 
   progress.finish();
