@@ -55,6 +55,18 @@ export interface SourceWithPath {
   local_path: string;
 }
 
+/** Active (non-archived) sources for drift checks; archived folders are retained for history, not live routing. */
+export async function loadMultiSourceDriftSources(
+  engine: Pick<BrainEngine, 'listAllSources'>,
+  sourceIds?: string[],
+): Promise<Array<{ id: string; local_path: string | null }>> {
+  const rows = await engine.listAllSources();
+  const allowed = sourceIds ? new Set(sourceIds) : null;
+  return rows
+    .filter(source => !allowed || allowed.has(source.id))
+    .map(source => ({ id: source.id, local_path: source.local_path ?? null }));
+}
+
 export interface MisroutedSample {
   slug: string;
   intended_source: string;

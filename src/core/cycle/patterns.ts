@@ -192,9 +192,20 @@ export async function runPhasePatterns(
   const external = reflections.filter(r => isExternalTier(r.taint?.tier ?? 'unknown'));
   const owner = await runPatternsPass(engine, opts, config, reflections.filter(r => !external.includes(r)), { evidence: evidenceKey, cadence: cadenceKey });
   if (!external.length) return withAppendRetry(owner, retried);
-  const externalPass = external.length >= config.minEvidence
+  const externalPass = distinctOrigins(external) >= config.minEvidence
     ? await runPatternsPass(engine, opts, config, external, { evidence: `${evidenceKey}.external`, cadence: `${cadenceKey}.external` }) : null;
   return withAppendRetry(mergeExternalPass(owner, externalPass, external.length), retried);
+}
+
+function insufficientOriginsSkip(
+  reflections: ReadonlyArray<Pick<ReflectionRef, 'slug' | 'rawSource'>>,
+  config: PatternsConfig,
+  scope = '',
+  resolveOrigin?: CohortOriginResolver,
+): PhaseResult | null {
+  const origins = distinctOrigins(reflections, resolveOrigin);
+  if (origins >= config.minEvidence) return null;
+  return skipped('insufficient_evidence', `${reflections.length} reflections${scope} (${origins} distinct origin transcripts) in last ${config.lookbackDays}d (need ≥${config.minEvidence})`);
 }
 
 /** One patterns child over one partition of the reflections; `keys` are that partition's evidence watermark and cadence stamp. */
@@ -203,12 +214,9 @@ async function runPatternsPass(engine: BrainEngine, opts: PatternsPhaseOpts, con
   const start = Date.now();
   let ownedPrivateQueue: { queue: MinionQueue; name: string } | null = null;
   try {
-    if (reflections.length < config.minEvidence) {
-      return skipped(
-        'insufficient_evidence',
-        `${reflections.length} reflections in last ${config.lookbackDays}d (need ≥${config.minEvidence})`,
-      );
-    }
+    const resolveOrigin = buildCohortOriginResolver(reflections);
+    const initialSkip = insufficientOriginsSkip(reflections, config, '', resolveOrigin);
+    if (initialSkip) return initialSkip;
 
     // #4879: evidence watermark. Autopilot re-dispatches this phase every
     // global tick (~60 min); without a consumed-marker it re-paid a Sonnet
@@ -289,7 +297,9 @@ async function runPatternsPass(engine: BrainEngine, opts: PatternsPhaseOpts, con
     // #6177: size an in-cycle run from the recorded cost of recent runs; a run that cannot fit is skipped before any spend.
     const sized = await sizePatternsRun(engine, { budgetMs: opts.deadlineAtMs == null ? null : budgets.timeoutMs, reflections: reflections.length, minEvidence: config.minEvidence });
     if (sized.kind === 'skip') return sized.result;
-    const { plan } = sized, selected = reflections.length, submitted = reflections.slice(0, plan.n);
+    const { plan } = sized, selected = reflections.length, submitted = selectReflectionsForBudget(reflections, plan.n, resolveOrigin);
+    const sliceSkip = insufficientOriginsSkip(submitted, config, ' in cycle slice', resolveOrigin);
+    if (sliceSkip) return sliceSkip;
 
     const queue = new MinionQueue(engine);
     // #2050: children drain inline on BOTH engines (see runSubagentsInline),
@@ -310,7 +320,7 @@ async function runPatternsPass(engine: BrainEngine, opts: PatternsPhaseOpts, con
     // #5575 ENG-3: decided at prompt-build time from exactly the reflections in the prompt.
     const derivation = patternsDerivation(submitted);
     const data: SubagentHandlerData = {
-      prompt: buildPatternsPrompt(submitted, config.minEvidence, config.sourceSlugPrefix, config.outputSlugPrefix, cycleDate),
+      prompt: buildPatternsPrompt(submitted, config.minEvidence, config.sourceSlugPrefix, config.outputSlugPrefix, cycleDate, resolveOrigin),
       model: config.model,
       max_turns: 30,
       // #4217/CDX-12: a patterns child whose every put_page failed must
@@ -592,6 +602,105 @@ async function loadPatternsConfig(engine: BrainEngine): Promise<PatternsConfig> 
  *  `dream.synthesize.last_completion_ts`; `dream.` is already a known prefix. */
 const LAST_EVIDENCE_KEY = 'dream.patterns.last_evidence_ts';
 
+/**
+ * #11068: Identify which conversation/transcript produced a reflection page so
+ * multiple reflections synthesized from one transcript count once toward
+ * `dream.patterns.min_evidence`. Prefers stored `frontmatter.raw_source`
+ * provenance; falls back to the trailing 6-hex transcript hash suffix
+ * (`-<hash6>` or `-<hash6>-c<idx>`), else treats the slug as its own origin.
+ */
+const SLUG_HASH_RE = /-([0-9a-f]{6})(?:-c\d+)?$/;
+
+export function reflectionOrigin(reflection: Pick<ReflectionRef, 'slug' | 'rawSource'>): string {
+  const raw = reflection.rawSource?.trim();
+  if (raw) return `raw:${raw}`;
+  const m = SLUG_HASH_RE.exec(reflection.slug);
+  return m ? `hash:${m[1]}` : `slug:${reflection.slug}`;
+}
+
+export type CohortOriginResolver = (reflection: Pick<ReflectionRef, 'slug' | 'rawSource'>) => string;
+
+function buildCohortOriginIndex(
+  reflections: ReadonlyArray<Pick<ReflectionRef, 'slug' | 'rawSource'>>,
+): { resolve: CohortOriginResolver; ambiguousHashes: Set<string> } {
+  const hashToRaws = new Map<string, Set<string>>();
+  for (const r of reflections) {
+    const raw = r.rawSource?.trim();
+    if (!raw) continue;
+    const m = SLUG_HASH_RE.exec(r.slug);
+    if (!m) continue;
+    let set = hashToRaws.get(m[1]!);
+    if (!set) { set = new Set(); hashToRaws.set(m[1]!, set); }
+    set.add(`raw:${raw}`);
+  }
+  const unambiguous = new Map<string, string>();
+  const ambiguousHashes = new Set<string>();
+  for (const [hash, raws] of hashToRaws) {
+    if (raws.size === 1) unambiguous.set(hash, [...raws][0]!);
+    else if (raws.size > 1) ambiguousHashes.add(hash);
+  }
+  const resolve: CohortOriginResolver = (r) => {
+    const raw = r.rawSource?.trim();
+    if (raw) return `raw:${raw}`;
+    const m = SLUG_HASH_RE.exec(r.slug);
+    return m ? (unambiguous.get(m[1]!) ?? `hash:${m[1]}`) : `slug:${r.slug}`;
+  };
+  return { resolve, ambiguousHashes };
+}
+
+export function buildCohortOriginResolver(
+  reflections: ReadonlyArray<Pick<ReflectionRef, 'slug' | 'rawSource'>>,
+): CohortOriginResolver {
+  return buildCohortOriginIndex(reflections).resolve;
+}
+
+export function distinctOrigins(
+  reflections: ReadonlyArray<Pick<ReflectionRef, 'slug' | 'rawSource'>>,
+  resolveOrigin?: CohortOriginResolver,
+): number {
+  const resolve = resolveOrigin ?? buildCohortOriginResolver(reflections);
+  return new Set(reflections.map(resolve)).size;
+}
+
+/**
+ * #11068: Select up to `limit` reflections while preserving origin diversity so
+ * tight cycle slices / probe runs (where `limit === minEvidence`) do not pick
+ * multiple reflections from one newest transcript and falsely skip on
+ * `insufficient_evidence`.
+ */
+export function selectReflectionsForBudget<T extends Pick<ReflectionRef, 'slug' | 'rawSource'>>(
+  reflections: readonly T[],
+  limit: number,
+  resolveOrigin?: CohortOriginResolver,
+): T[] {
+  if (reflections.length <= limit) return [...reflections];
+  const { resolve: cohortResolve, ambiguousHashes } = buildCohortOriginIndex(reflections);
+  const resolve = resolveOrigin ?? cohortResolve;
+  const isAmbiguous = (r: Pick<ReflectionRef, 'slug' | 'rawSource'>): boolean => {
+    if (r.rawSource?.trim()) return false;
+    const m = SLUG_HASH_RE.exec(r.slug);
+    return m !== null && ambiguousHashes.has(m[1]!);
+  };
+  const selected: T[] = [];
+  const taken = new Set<number>();
+  const seenOrigins = new Set<string>();
+  for (const allowAmbiguous of [false, true]) {
+    for (let i = 0; i < reflections.length && selected.length < limit; i++) {
+      if (taken.has(i) || isAmbiguous(reflections[i]!) !== allowAmbiguous) continue;
+      const origin = resolve(reflections[i]!);
+      if (seenOrigins.has(origin)) continue;
+      seenOrigins.add(origin);
+      taken.add(i);
+      selected.push(reflections[i]!);
+    }
+  }
+  for (let i = 0; i < reflections.length && selected.length < limit; i++) {
+    if (taken.has(i)) continue;
+    selected.push(reflections[i]!);
+  }
+  return selected;
+}
+
 export interface ReflectionRef {
   slug: string;
   title: string;
@@ -599,6 +708,8 @@ export interface ReflectionRef {
   updatedAt: Date;
   /** #4618: the seat the reflection was synthesized from, when stamped. */
   seat: string | null;
+  /** #11068: stored transcript provenance (`frontmatter.raw_source`); never part of the submission key. */
+  rawSource?: string | null;
   /** #5575: the reflection page's stored tier; never part of the submission key. */
   taint?: TaintInput;
 }
@@ -625,9 +736,9 @@ async function gatherReflections(
   // Reflections live under the configured source slug prefix (bound as a
   // parameter; see PatternsConfig.sourceSlugPrefix / dream.patterns.source_slug_prefix).
   const rows = await engine.executeRaw<{
-    id: number | string; slug: string; title: string | null; compiled_truth: string | null; updated_at: string | Date; seat: string | null; trust_tier: string | null;
+    id: number | string; slug: string; title: string | null; compiled_truth: string | null; updated_at: string | Date; seat: string | null; raw_source: string | null; trust_tier: string | null;
   }>(
-    `SELECT id, slug, title, ${boundedBodyPrefixSql('pages')} AS compiled_truth, updated_at, frontmatter->>'seat' AS seat, trust_tier
+    `SELECT id, slug, title, ${boundedBodyPrefixSql('pages')} AS compiled_truth, updated_at, frontmatter->>'seat' AS seat, frontmatter->>'raw_source' AS raw_source, trust_tier
        FROM pages
       WHERE slug LIKE $2
         AND source_id = $3 AND deleted_at IS NULL AND COALESCE(frontmatter->>'visibility','') <> 'private'
@@ -648,27 +759,40 @@ async function gatherReflections(
     // reflection containing emoji cannot abort the entire patterns phase.
     excerpt: truncateUtf8(publicBody(r.compiled_truth ?? ''), 600),
     seat: r.seat ?? null,
+    rawSource: r.raw_source ?? null,
     taint: { table: 'pages', id: Number(r.id), tier: storedTrustTier(r.trust_tier) },
   }));
 }
 
 // ── Prompt ────────────────────────────────────────────────────────────
 
-function buildPatternsPrompt(
+export function buildPatternsPrompt(
   reflections: ReflectionRef[],
   minEvidence: number,
   sourceSlugPrefix = 'wiki/personal/reflections',
   outputSlugPrefix = 'wiki/personal/patterns',
   today: string,
+  resolveOrigin?: CohortOriginResolver,
 ): string {
+  const resolve = resolveOrigin ?? buildCohortOriginResolver(reflections);
+  const originLabels = new Map<string, string>();
+  const labelFor = (r: ReflectionRef): string => {
+    const key = resolve(r);
+    let label = originLabels.get(key);
+    if (!label) {
+      label = `origin-${originLabels.size + 1}`;
+      originLabels.set(key, label);
+    }
+    return label;
+  };
   const corpus = reflections
-    .map((r, i) => `### ${i + 1}. [[${r.slug}]] — ${r.title}\n${r.excerpt}`)
+    .map((r, i) => `### ${i + 1}. [[${r.slug}]] — ${r.title} (${labelFor(r)})\n${r.excerpt}`)
     .join('\n\n---\n\n');
 
   return `You are surfacing recurring themes across the user's recent reflections.
 
 OUTPUT POLICY
-- Only name a pattern if it appears in at least ${minEvidence} DISTINCT reflections.
+- Only name a pattern if it recurs across at least ${minEvidence} DISTINCT origin conversations (multiple reflections synthesized from the same transcript share an origin and count as one piece of evidence).
 - Each pattern page MUST cite the reflections that constitute its evidence (use [[${sourceSlugPrefix}/...]] wikilinks).
 - Use \`search\` to check whether a similar pattern page already exists. If no, create a new one.
 - If one exists, keep its slug. Skip it when its cited evidence already covers the pattern. Otherwise read it with \`get_page\` and write the merged page back with \`put_page\`, passing the \`revision\` get_page returned as \`expected_revision\` (a \`put_page\` without it is refused \`revision_required\`). When the read comes back summarized (\`read_budget_exhausted\`), do not rewrite the page: append the new evidence with \`add_timeline_entry\` or skip it.
@@ -677,7 +801,7 @@ OUTPUT POLICY
 
 DO NOT WRITE
 - A "patterns from today" digest (that's the dream-cycle-summaries page; not your job).
-- Patterns with <${minEvidence} reflections cited.
+- Patterns with <${minEvidence} distinct origin conversations cited.
 - Anything outside ${outputSlugPrefix}/.
 
 CONTEXT

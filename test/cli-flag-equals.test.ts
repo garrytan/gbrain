@@ -381,7 +381,7 @@ describe('#7619 split rules', () => {
       'src/core/minions/spend-authorization.ts': 'resume argv rebuild strips --max-*=', // *
       'src/commands/connect.ts': 'consent argv strips --token= so a token is never echoed; parser reads exact tokens',
       'src/commands/dream.ts': 'message text only; collectFlagValues reads exact tokens',
-      'src/commands/extract-stale-options.ts': 'validation only; the extract --stale run reads --source-id exact (extract.ts:969), so keeping --source-id= would sweep every source',
+      'src/commands/extract-stale-options.ts': ['extract --stale'],
       'src/commands/extract-stale-delegate.ts': 'literal --source=db mode token; refuses other = forms',
       'src/commands/thin-client-routing.ts': 'thin-client beliefs changes refuses --source and --source= alike; flagValue reads exact tokens',
       'src/core/persistence/soak-counters.ts': 'telemetry presence check of sync flags',
