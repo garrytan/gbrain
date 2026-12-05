@@ -9,7 +9,8 @@ import {
   type TurnOutput,
 } from '@gskills/core/resolver';
 import { VERSION } from '../../../version.ts';
-import { gbrainAdapters, gbrainRuntime } from './host.ts';
+import { gbrainRuntimeOrThrow } from './errors.ts';
+import { gbrainAdapters } from './host.ts';
 
 export {
   normalizeTurnInput,
@@ -38,11 +39,11 @@ export function errorTurnOutput(err: ResolverError, opts: { shadow?: boolean; ca
   return coreErrorTurnOutput(err, { hostVersion: VERSION, ...opts });
 }
 
-export function resolveSkills(rawInput: TurnInput | unknown, opts: ResolveOptions = {}): Promise<ResolveResult> {
+export async function resolveSkills(rawInput: TurnInput | unknown, opts: ResolveOptions = {}): Promise<ResolveResult> {
   const { home, ...rest } = opts;
   return coreResolveSkills(rawInput, {
     ...rest,
-    runtime: gbrainRuntime({ home, env: opts.env }),
+    runtime: gbrainRuntimeOrThrow({ home, env: opts.env }),
     adapters: gbrainAdapters(),
   });
 }

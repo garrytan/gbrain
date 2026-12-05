@@ -28,7 +28,7 @@ import { commitSessionAsync, gcSkillSessions } from '@gskills/core/resolver';
 import { sessionGcSettled } from '@gskills/core/testing';
 import { CJK_SLUG_CHARS } from '../src/core/cjk.ts';
 import { dirFingerprintSlice, fingerprintChanged } from '../src/core/skills/resolver/catalog-files.ts';
-import { gbrainRuntime } from '../src/core/skills/resolver/host.ts';
+import { gbrainBundledSource, gbrainRuntime } from '../src/core/skills/resolver/host.ts';
 import { catalogFile } from '../src/core/skills/resolver/paths.ts';
 import { createHash } from 'node:crypto';
 import { BODY_CAP_BYTES, parseReferenceDoc, parseSkillDoc } from '../src/core/skills/resolver/frontmatter.ts';
@@ -914,7 +914,18 @@ describe('catalog sources and bounds', () => {
     expect(r.output.suggestions[0]!.reason).toContain('routing: ');
   });
 
-  test('the bundled catalog builds engine-free', async () => {
+  test('the bundled catalog builds engine-free, trims frontmatter/bodies to 4 KiB, isolates mutations, and preserves recall (GST-5215)', async () => {
+    const srcA = await gbrainBundledSource();
+    expect(srcA.skills.length).toBeGreaterThan(20);
+    for (const s of srcA.skills) {
+      expect(s.body.startsWith('---\n'), `bundled body must strip frontmatter: ${s.id}`).toBe(false);
+      expect(Buffer.byteLength(s.body), `bundled body must stay <= 4 KiB: ${s.id}`).toBeLessThanOrEqual(BODY_CAP_BYTES);
+    }
+    // Mutating returned records (as applyRouting does) must never contaminate subsequent callers
+    srcA.skills[0]!.routing.push('contaminated-phrase-sentinel');
+    const srcB = await gbrainBundledSource();
+    expect(srcB.skills[0]!.routing).toEqual([]);
+
     const home = tmp();
     const rec = await buildSkillIndex({ catalog: 'gb', bundled: true }, { home });
     expect(rec.catalog.skill_count).toBeGreaterThan(20);
@@ -922,6 +933,11 @@ describe('catalog sources and bounds', () => {
     const r = await resolveSkills({ message: 'prepare my daily briefing' }, { home });
     expect(r.output.suggestions.length).toBeGreaterThan(0);
     expect(r.output.suggestions.every(s => s.id.startsWith('gbrain:'))).toBe(true);
+    expect((await resolveSkills({ message: 'write a daily briefing' }, { home })).output.suggestions[0]?.id).toBe('gbrain:briefing');
+    expect((await resolveSkills({ message: 'upgrade gbrain' }, { home })).output.suggestions[0]?.id).toBe('gbrain:gbrain-upgrade');
+
+    // Relative GBRAIN_HOME rejects asynchronously with typed ResolverError (not a synchronous plain Error)
+    await expect(resolveSkills({ message: 'daily briefing' }, { env: { GBRAIN_HOME: 'relative/path' } })).rejects.toMatchObject({ code: 'skill_resolver_config_invalid' });
   });
 
   test('the index bytes are identical for identical inputs', async () => {

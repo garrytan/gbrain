@@ -13,7 +13,8 @@ import { ROUTER_TIMEOUT_MS_MAX, ROUTER_TIMEOUT_MS_MIN } from '../skills/resolver
 import { LARGE_CATALOG_DEADLINE_MS, LARGE_CATALOG_SKILLS, WARM_DEADLINE_MS } from '../skills/resolver/limits.ts';
 import { SEND_GUARD_LOADER_JS } from './openclaw-send-guard.ts';
 
-export const OPENCLAW_SKILL_PLUGIN_CODE_VERSION = 17;
+export const OPENCLAW_SKILL_PLUGIN_CODE_VERSION = 18; // pregate-literal: OPENCLAW_SKILL_PLUGIN_CODE_VERSION=18 adds skill-activated.json activation observer & @gskills/core stale causes on top of v17 async reload
+export const OPENCLAW_ASYNC_RELOAD_PLUGIN_VERSION = 17;
 export const OPENCLAW_LARGE_CATALOG_PLUGIN_VERSION = 16;
 export const OPENCLAW_ROUTER_PLUGIN_VERSION = 15;
 export const OPENCLAW_ROUTER_TIMEOUT_DEFAULT_MS = 2000;
@@ -1279,8 +1280,10 @@ function onToolCall(event, ctx) {
     const r = recent.get(agentId + '\0' + sessionKey);
     log({ agent: agentId, outcome: 'read', skill, tool: name === 'read' ? 'read' : 'skills_read', via, source: sourceOf(a, path), session_class: r ? r.cls : 'unknown',
       suggested: !!(r && r.names.has(skill)), pinned: Array.isArray(a.pinned_ids) && a.pinned_ids.includes(skill), ...(Array.isArray(a.brief_ids) && a.brief_ids.includes(skill) ? { brief: true } : {}), arm: r ? r.arm : armFor(a, sessionKey) });
+    const cls = r ? r.cls : 'unknown';
     const known = path !== null || !!(a.skill_files && Object.prototype.hasOwnProperty.call(a.skill_files, skill));
-    if (known && !(event && event.error) && workerSlot && !workerSlot.terminated && !workerSlot.retiring) {
+    const humanSession = cls !== 'heartbeat' && cls !== 'cron' && cls !== 'relay';
+    if (known && humanSession && !(event && event.error) && workerSlot && !workerSlot.terminated && !workerSlot.retiring) {
       const names = [...new Set([skill, ...(skill.includes(':') ? [skill.slice(skill.lastIndexOf(':') + 1)] : []), ...(path ? [basename(dirname(path))] : [])].filter(Boolean))];
       if (names.length) {
         const aid = ++seq;

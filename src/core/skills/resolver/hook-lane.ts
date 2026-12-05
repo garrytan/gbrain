@@ -1,9 +1,9 @@
 /**
  * Thin wrapper over @gskills/core/hook-lane wiring gbrain's host-specs paths,
- * Codex hooks.json reader, detached gbrain spawn, SessionStart saves refresh,
- * and compiled-aware hook-worker entry URL.
+ * detached gbrain spawn, SessionStart saves refresh, and compiled-aware
+ * hook-worker entry URL. Uses @gskills/core's config.toml-aware Codex inventory.
  */
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
+import { mkdir, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { dormancyRecorder } from '@gskills/core/dormancy';
 import {
@@ -13,7 +13,7 @@ import {
   type LaneHarness,
   type LaneIo as CoreLaneIo,
 } from '@gskills/core/hook-lane';
-import type { EffectiveCodexHook, HostAdapters } from '@gskills/core/resolver';
+import type { HostAdapters } from '@gskills/core/resolver';
 import { assertCatalogName, logsDir } from '@gskills/core/resolver/paths';
 import {
   claudeManagedSettingsPaths,
@@ -48,7 +48,6 @@ export { startLaneWorker, WORKER_SRC_PATH };
 export type { LaneWorkerPins, LaneWorkerTurn } from './hook-worker.ts';
 
 const SPAWN_INTERVAL_MS = 60_000;
-const HOOKS_CAP_BYTES = 1024 * 1024;
 
 function selfArgv(args: readonly string[]): string[] {
   const exec = process.execPath;
@@ -79,27 +78,6 @@ async function scheduleObserveRefresh(
   } catch { /* best effort */ }
 }
 
-async function readCodexHooksDirect(hooksFile: string, eventKey: 'SessionStart' | 'UserPromptSubmit'): Promise<readonly EffectiveCodexHook[]> {
-  try {
-    if ((await stat(hooksFile)).size > HOOKS_CAP_BYTES) return [];
-    const doc = JSON.parse(await readFile(hooksFile, 'utf8')) as { hooks?: Record<string, unknown> } | null;
-    const groups = doc?.hooks?.[eventKey];
-    if (!Array.isArray(groups)) return [];
-    const out: EffectiveCodexHook[] = [];
-    for (const g of groups) {
-      const hooks = (g as { hooks?: unknown } | null)?.hooks;
-      if (!Array.isArray(hooks)) continue;
-      for (const e of hooks) {
-        const command = (e as { command?: unknown } | null)?.command;
-        if (typeof command === 'string') out.push({ command });
-      }
-    }
-    return out;
-  } catch { /* silent-read-ok: missing or unreadable Codex hooks.json means no Codex carrier */
-    return [];
-  }
-}
-
 function laneRuntime(env: NodeJS.ProcessEnv | undefined, managedDir: string | undefined) {
   const paths = env
     ? gbrainHostPaths({ env, managedDir })
@@ -124,16 +102,18 @@ export async function skillResolverOwner(
   cwd: string,
   managedDir?: string,
 ): Promise<string | undefined> {
-  const runtime = laneRuntime(undefined, managedDir);
+  let runtime;
+  try {
+    runtime = laneRuntime(undefined, managedDir);
+  } catch {
+    return undefined; /* silent-read-ok: invalid GBRAIN_HOME fails open in owner election */
+  }
   return coreSkillResolverOwner(
     harness,
     event,
     cwd,
     runtime,
-    {
-      effectiveCodexHooks: (eventKey) => readCodexHooksDirect(runtime.paths.codexHooksFile, eventKey),
-      resolveForeignConfigFile: (root) => join(root, 'config.json'),
-    },
+    { resolveForeignConfigFile: (root) => join(root, 'config.json') },
     defaultEnv(),
   );
 }
@@ -144,11 +124,15 @@ export interface LaneIo extends Omit<CoreLaneIo, 'runtime' | 'adapters' | 'worke
 }
 
 export async function runSkillResolverLane(event: string, harness: LaneHarness, io: LaneIo = {}): Promise<number> {
-  const runtime = laneRuntime(io.env, io.managedDir);
+  let runtime;
+  try {
+    runtime = laneRuntime(io.env, io.managedDir);
+  } catch {
+    return 0; /* silent-read-ok: invalid GBRAIN_HOME fails open with exit 0 */
+  }
   const env = io.env ?? defaultEnv();
   const spawnWithIo = (argv: string[]) => (io.spawn ? io.spawn(argv) : spawnDetachedRaw(argv, env));
   const adapters: HostAdapters = {
-    effectiveCodexHooks: (eventKey) => readCodexHooksDirect(runtime.paths.codexHooksFile, eventKey),
     resolveForeignConfigFile: (root) => join(root, 'config.json'),
     dormancy: dormancyRecorder,
     onSessionStartRefresh: (h, home) => scheduleObserveRefresh(home, h, spawnWithIo),

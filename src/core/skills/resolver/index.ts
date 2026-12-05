@@ -9,7 +9,7 @@ import {
   gcSkillSessions as coreGcSkillSessions,
   resetSkillSession as coreResetSkillSession,
 } from '@gskills/core/resolver';
-import { gbrainRuntime } from './host.ts';
+import { gbrainRuntimeOrThrow } from './errors.ts';
 
 export { buildSkillIndex, catalogStatus, listCatalogs, removeSkillIndex, sessionStatus, type BuildInput, type BuildReceipt, type CatalogStatus } from './build.ts';
 export { resolveSkills, normalizeTurnInput, errorTurnOutput, SCHEMA_VERSION, EXCLUDE_MAX, MATCH_STRENGTHS, type Explain, type MatchStrength, type ResolveOptions, type ResolveResult, type Suggestion, type TurnInput, type TurnOutput } from './resolve.ts';
@@ -23,12 +23,12 @@ export { ResolverError, type ResolverErrorCode } from './errors.ts';
 export { resolverHome } from './paths.ts';
 
 export async function gcSkillSessions(opts: { home?: string; now?: number } = {}): Promise<number> {
-  return coreGcSkillSessions({ runtime: gbrainRuntime({ home: opts.home }), now: opts.now });
+  return coreGcSkillSessions({ runtime: gbrainRuntimeOrThrow({ home: opts.home }), now: opts.now });
 }
 
 export async function resetSkillSession(sessionId: string, opts: { home?: string; harness?: string; shadow?: boolean } = {}): Promise<void> {
   await coreResetSkillSession(sessionId, {
-    runtime: gbrainRuntime({ home: opts.home }),
+    runtime: gbrainRuntimeOrThrow({ home: opts.home }),
     harness: opts.harness,
     shadow: opts.shadow,
   });

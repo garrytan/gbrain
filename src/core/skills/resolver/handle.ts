@@ -5,7 +5,8 @@ import {
   type CatalogHandleOptions as CoreCatalogHandleOptions,
   type CatalogTurnOptions,
 } from '@gskills/core/resolver';
-import { gbrainAdapters, gbrainRuntime } from './host.ts';
+import { gbrainRuntimeOrThrow } from './errors.ts';
+import { gbrainAdapters } from './host.ts';
 
 export type { CatalogHandle, CatalogTurnOptions };
 export type CatalogHandleOptions = Omit<CoreCatalogHandleOptions, 'runtime' | 'adapters'> & {
@@ -16,7 +17,7 @@ export function openCatalog(catalogs: string[], opts: CatalogHandleOptions = {})
   const { home, ...rest } = opts;
   return coreOpenCatalog(catalogs, {
     ...rest,
-    runtime: gbrainRuntime({ home, env: opts.env }),
+    runtime: gbrainRuntimeOrThrow({ home, env: opts.env }),
     adapters: gbrainAdapters(),
   });
 }

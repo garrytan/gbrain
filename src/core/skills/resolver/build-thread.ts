@@ -9,14 +9,15 @@ import {
   type BuildInput,
   type BuildReceipt,
 } from '@gskills/core/resolver';
-import { gbrainAdapters, gbrainRuntime } from './host.ts';
+import { gbrainRuntimeOrThrow } from './errors.ts';
+import { gbrainAdapters } from './host.ts';
 
-export function buildSkillIndexOffThread(
+export async function buildSkillIndexOffThread(
   input: BuildInput,
   opts: { home?: string } = {},
 ): Promise<BuildReceipt> {
   return coreBuildSkillIndexOffThread(input, {
-    runtime: gbrainRuntime({ home: opts.home }),
+    runtime: gbrainRuntimeOrThrow({ home: opts.home }),
     workerEntryUrl: new URL(import.meta.url),
   });
 }

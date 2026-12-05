@@ -10,7 +10,7 @@ import { dormancyRecorder } from '@gskills/core/dormancy';
 import { gbrainStateRoot, type HostPathsData } from '@gskills/core/paths';
 import type { HostAdapters, HostRuntimeData } from '@gskills/core/resolver';
 import { bundledContentHash } from '@gskills/core/resolver/catalog-files';
-import { parseSkillDoc } from '@gskills/core/resolver/frontmatter';
+import { boundBody, parseSkillDoc } from '@gskills/core/resolver/frontmatter';
 import type { SkillRecord, SourceRead } from '@gskills/core/resolver/sources';
 import { VERSION } from '../../../version.ts';
 
@@ -51,8 +51,12 @@ export function resolveGbrainHome(env: NodeJS.ProcessEnv = hostProcessEnv()): st
   const override = env.GBRAIN_HOME;
   if (override && override.trim()) {
     const trimmed = override.trim();
-    if (!isAbsolute(trimmed)) throw new Error(`GBRAIN_HOME must be an absolute path; got: ${trimmed}`);
-    if (trimmed.split(/[\\/]/).includes('..')) throw new Error(`GBRAIN_HOME must not contain '..' segments; got: ${trimmed}`);
+    if (!isAbsolute(trimmed)) {
+      throw new Error(`GBRAIN_HOME must be an absolute path; got: ${trimmed}`);
+    }
+    if (trimmed.split(/[\\/]/).includes('..')) {
+      throw new Error(`GBRAIN_HOME must not contain '..' segments; got: ${trimmed}`);
+    }
     return gbrainStateRoot(env, homedir());
   }
   return gbrainStateRoot(env, env.HOME || env.USERPROFILE || homedir());
@@ -112,14 +116,26 @@ export function gbrainRuntime(opts: GbrainRuntimeOpts = {}): HostRuntimeData {
 
 const cleanText = (s: unknown): string => String(s ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').replace(/\s+/g, ' ').trim();
 const cut = (s: string, max: number): string => (s.length <= max ? s : s.slice(0, max));
-const MAX_TRIGGER_LEN = 128;
-const MAX_TRIGGERS = 32;
+const MAX_TRIGGER_LEN = 512;
+const MAX_TRIGGERS = 256;
 const MAX_ID = 160;
 const MAX_DESCRIPTION = 8192;
 const boundTriggers = (list: readonly string[]): string[] => list.map(t => cut(cleanText(t), MAX_TRIGGER_LEN)).filter(Boolean).slice(0, MAX_TRIGGERS);
-const boundBody = (s: string): string => s.slice(0, 65_536);
 
-/** gbrain's own bundled skills (owner audience), ids `gbrain:<name>`. Memoized across turns. */
+function cloneSourceRead(src: SourceRead): SourceRead {
+  return {
+    ...src,
+    skills: src.skills.map(s => ({
+      ...s,
+      triggers: [...s.triggers],
+      routing: [...s.routing],
+      ...(s.jobs ? { jobs: s.jobs.map(j => ({ ...j, requires: [...j.requires] })) } : {}),
+    })),
+    skipped: [...src.skipped],
+  };
+}
+
+/** gbrain's own bundled skills (owner audience), ids `gbrain:<name>`. Caches immutable read; returns fresh cloned records per caller. */
 export async function gbrainBundledSource(): Promise<SourceRead> {
   if (!cachedBundledPromise) {
     cachedBundledPromise = (async () => {
@@ -143,10 +159,13 @@ export async function gbrainBundledSource(): Promise<SourceRead> {
         };
       });
       cachedBundledHash = bundledContentHash(skills);
-      return { kind: 'bundled', skills, skipped: [] };
-    })();
+      return { kind: 'bundled' as const, skills, skipped: [] };
+    })().catch((err) => {
+      cachedBundledPromise = null;
+      throw err;
+    });
   }
-  return cachedBundledPromise;
+  return cloneSourceRead(await cachedBundledPromise);
 }
 
 export function gbrainAdapters(extra: Partial<HostAdapters> = {}): HostAdapters {

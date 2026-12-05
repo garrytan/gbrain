@@ -8,7 +8,8 @@ import {
   type BuildReceipt,
   type CatalogStatus,
 } from '@gskills/core/resolver/build';
-import { gbrainAdapters, gbrainRuntime } from './host.ts';
+import { gbrainRuntimeOrThrow } from './errors.ts';
+import { gbrainAdapters } from './host.ts';
 
 export {
   RECEIPT_SCHEMA_VERSION,
@@ -26,31 +27,31 @@ export {
   type CatalogStatus,
 } from '@gskills/core/resolver/build';
 
-export function buildSkillIndex(
+export async function buildSkillIndex(
   input: BuildInput,
   opts: { home?: string; now?: () => number; env?: NodeJS.ProcessEnv } = {},
 ): Promise<BuildReceipt> {
   return coreBuildSkillIndex(input, {
-    runtime: gbrainRuntime({ home: opts.home, env: opts.env }),
+    runtime: gbrainRuntimeOrThrow({ home: opts.home, env: opts.env }),
     adapters: gbrainAdapters(),
     now: opts.now,
     env: opts.env,
   });
 }
 
-export function removeSkillIndex(
+export async function removeSkillIndex(
   name: string,
   opts: { home?: string } = {},
 ): Promise<{ catalog: string; removed: boolean }> {
-  return coreRemoveSkillIndex(name, { runtime: gbrainRuntime({ home: opts.home }) });
+  return coreRemoveSkillIndex(name, { runtime: gbrainRuntimeOrThrow({ home: opts.home }) });
 }
 
-export function catalogStatus(
+export async function catalogStatus(
   name: string,
   opts: { home?: string } = {},
 ): Promise<CatalogStatus> {
   return coreCatalogStatus(name, {
-    runtime: gbrainRuntime({ home: opts.home }),
+    runtime: gbrainRuntimeOrThrow({ home: opts.home }),
     adapters: gbrainAdapters(),
   });
 }
@@ -60,7 +61,7 @@ export function sessionStatus(
   opts: { home?: string; harness?: string; shadow?: boolean } = {},
 ) {
   return coreSessionStatus(sessionId, {
-    runtime: gbrainRuntime({ home: opts.home }),
+    runtime: gbrainRuntimeOrThrow({ home: opts.home }),
     harness: opts.harness,
     shadow: opts.shadow,
   });

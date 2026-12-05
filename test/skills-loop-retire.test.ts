@@ -351,5 +351,11 @@ describe('review follow-ups', () => {
     // readSurfaced still preserves last_surfaced independently of skill-activated.json
     const surfaced = readSurfaced(home);
     expect(surfaced?.skills['deploy-prod']?.last).toBe('2026-01-01');
+
+    // Corrupt/unreadable skill-activated.json must fail closed (withhold retire offers instead of treating active skills as dormant)
+    writeFileSync(join(home, 'skill-activated.json'), '{broken-json');
+    const corrupt = listCandidates(userSkills, env, nowDate, 'claude-code');
+    expect(corrupt.candidates).toEqual([]);
+    expect(corrupt.kinds.find(k => k.kind === 'retire')).toMatchObject({ status: 'unavailable', reason: 'activation_record_unreadable' });
   });
 });
