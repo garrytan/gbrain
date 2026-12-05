@@ -94,6 +94,7 @@ export async function ownerCardNames(engine: BrainEngine, sourceId: string, iden
 }
 
 const GENERIC_OWNER_SELF_REFS = new Set(['user', 'owner', 'self', 'me', 'the user', 'the owner']);
+const ASSISTANT_SPEAKER_LABELS = new Set(['assistant', 'ai', 'system', 'claude', 'codex', 'chatgpt', 'gemini', 'model', 'bot']);
 
 /** Whether a subject is the owner: the owner entity or another page that counts as the owner. */
 export const isOwnerSubject = (owner: Omit<ConversationOwner, 'label'>, slug: string | null | undefined): boolean =>
@@ -103,13 +104,26 @@ export const isOwnerSubject = (owner: Omit<ConversationOwner, 'label'>, slug: st
 export const ownerSpokeInSegment = (owner: Pick<ConversationOwner, 'label'>, seg: Pick<ConversationSegment, 'messages'>): boolean =>
   owner.label !== null && seg.messages.some(m => m.speaker === owner.label);
 
-/** Whether an extractor-emitted entity_slug is a generic owner self-reference or the page's trusted speaker_owner label. */
-export function isOwnerSelfRef(owner: Pick<ConversationOwner, 'label'>, raw: string | null | undefined): boolean {
+/**
+ * Whether the page's trusted speaker_owner label spoke in this segment and no other non-assistant speaker appeared.
+ * Prevents multi-human threads (e.g. Gmail or group messaging) from binding another human's unparented turn to the owner.
+ */
+export function ownerIsSoleNonAssistantSpeaker(owner: Pick<ConversationOwner, 'label'>, seg: Pick<ConversationSegment, 'messages'>): boolean {
+  if (!ownerSpokeInSegment(owner, seg)) return false;
+  return seg.messages.every(m => m.speaker === owner.label || ASSISTANT_SPEAKER_LABELS.has(m.speaker.trim().toLowerCase()));
+}
+
+/** Whether an extractor-emitted entity_slug is a generic owner self-reference ("user", "owner", "self", "me"). */
+export function isGenericOwnerSelfRef(raw: string | null | undefined): boolean {
   if (!raw) return false;
+  return GENERIC_OWNER_SELF_REFS.has(raw.trim().toLowerCase());
+}
+
+/** Whether an extractor-emitted entity_slug explicitly names the page's non-generic trusted speaker_owner label. */
+export function isOwnerLabelRef(owner: Pick<ConversationOwner, 'label'>, raw: string | null | undefined): boolean {
+  if (!raw || owner.label === null || isGenericOwnerSelfRef(owner.label)) return false;
   const trimmed = raw.trim().toLowerCase();
-  if (!trimmed) return false;
-  if (GENERIC_OWNER_SELF_REFS.has(trimmed)) return true;
-  return owner.label !== null && trimmed === owner.label.trim().toLowerCase();
+  return trimmed !== '' && trimmed === owner.label.trim().toLowerCase();
 }
 
 export async function conversationOwner(engine: BrainEngine, sourceId: string, page: Pick<Page, 'slug'>): Promise<ConversationOwner> {

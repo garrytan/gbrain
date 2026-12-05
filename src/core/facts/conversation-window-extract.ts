@@ -15,8 +15,9 @@ import { emptySaveTimeResolutionCounts, mergeSaveTimeResolutionCounts, resolveEx
 import { NON_EXTRACTABLE_AUDIT_SOURCE, TERMINAL_AUDIT_SOURCE, stampExtractorVersion } from './audit-sources.ts';
 import { CONVERSATION_ENTITY_HINTS_CAP } from './conversation-entity-hints.ts';
 import { CONVERSATION_FACTS_SOURCE_PREFIX, type ConversationFactRow } from './conversation-publication.ts';
-import { inferConversationSubjects } from './conversation-subject-infer.ts';
-import { conversationOwner, guardOwnerFact, isOwnerSelfRef, isOwnerSubject, ownerSpokeInSegment } from './conversation-owner-guard.ts';
+import { carriedRelinkedClaims } from './conversation-relink-carry.ts';
+import { inferConversationSubjects, type ConversationInferMiss } from './conversation-subject-infer.ts';
+import { conversationOwner, guardOwnerFact, isGenericOwnerSelfRef, isOwnerLabelRef, isOwnerSubject, ownerIsSoleNonAssistantSpeaker, ownerSpokeInSegment } from './conversation-owner-guard.ts';
 import { isNullLikeEntity } from './write-single.ts';
 import type { ConversationSegment } from './conversation-types.ts';
 import { renderSegmentForExtraction, segmentOf } from './conversation-windows.ts';
@@ -94,10 +95,15 @@ export async function extractConversationWindow(run: ConversationWindowRun, page
   // name with no page keeps its name key (facts.unbacked_entity_keys); no page is created.
   const raws = extracted.map(fact => fact.entity_slug);
   const ownerSpoke = ownerSpokeInSegment(owner, seg);
+  const ownerSoleHuman = ownerIsSoleNonAssistantSpeaker(owner, seg);
+  const ownerLabelRef = new Set<number>();
   const ownerSelfRef = new Set<number>();
   for (let i = 0; i < extracted.length; i++) {
     const fact = extracted[i]!;
-    if (ownerSpoke && fact.attributed_to === 'user' && isOwnerSelfRef(owner, fact.entity_slug)) {
+    if (ownerSpoke && fact.attributed_to === 'user' && isOwnerLabelRef(owner, fact.entity_slug)) {
+      ownerLabelRef.add(i);
+      extracted[i] = { ...fact, entity_slug: null };
+    } else if (ownerSoleHuman && fact.attributed_to === 'user' && isGenericOwnerSelfRef(fact.entity_slug)) {
       ownerSelfRef.add(i);
       extracted[i] = { ...fact, entity_slug: null };
     }
@@ -109,7 +115,7 @@ export async function extractConversationWindow(run: ConversationWindowRun, page
   }, unbacked);
   // GST-3216: the owner entity is the one the owner line names, whether or not its page exists yet; the guard below decides.
   for (const [i, raw] of raws.entries()) {
-    if (ownerSelfRef.has(i)) {
+    if (ownerLabelRef.has(i)) {
       extracted[i] = { ...extracted[i]!, entity_slug: owner.entity };
       unbacked?.delete(i);
     } else if (isOwnerSubject(owner, raw)) {
@@ -119,7 +125,7 @@ export async function extractConversationWindow(run: ConversationWindowRun, page
   }
   if (extracted.length === 0) return { extracted: 0, rows: [], resolution };
   const visibility = await tightenToStoredPage(run.engine, run.sourceId, run.factVisibility, page);
-  const inferredWithdrawn = new Set<number>();
+  const inferredMisses = new Map<number, ConversationInferMiss>();
   const inferred = await inferConversationSubjects(run.engine, run.sourceId, visibility, extracted.map((fact, i) => ({ // #6764
     ...fact, visibility,
     row_num: rowNum + i,
@@ -128,30 +134,38 @@ export async function extractConversationWindow(run: ConversationWindowRun, page
     source_session: sessionId,
     ...segmentValidFrom(fact.valid_from, seg.startIso),
     context: fact.context ?? `from ${page.slug} segment ${seg.startIso}..${seg.endIso}`,
-  })), inferredWithdrawn);
+  })), inferredMisses);
   // GST-3170: a fact restating a claim its speaker asked to keep quiet is stored private, unless the claim was withdrawn
   // or purged at any visibility: the guards match the row's own visibility, so narrowing must never bring one back.
   // GST-3216: a claim withdrawn or purged under the subject the extractor named stays gone when the guard moves it.
   const kept: number[] = [];
   const guarded: typeof inferred = [];
   const ownerBound = new Set<number>();
+  let carriedRelinked: Set<string> | undefined;
   for (const [i, row] of inferred.entries()) {
+    const fromSelfRef = ownerSelfRef.has(i);
     const preGuardSlug = row.entity_slug ?? null;
-    let next = guardOwnerFact(row, owner, seg, isNullLikeEntity(extracted[i]!.entity_slug));
-    // GST-5200: on a page with a trusted speaker_owner marker where owner.label spoke in this window, an
-    // owner-attributed fact that had no entity from the extractor (not an unresolved third-party name, not a
-    // withdrawn mention target, and not stripped by guardOwnerFact) binds to owner.entity strictly after third-party
-    // resolution and mention inference.
+    const treatAsInferred = isNullLikeEntity(extracted[i]!.entity_slug) && !fromSelfRef;
+    let next = guardOwnerFact(row, owner, seg, treatAsInferred);
+    // GST-5200: on a page with a trusted speaker_owner marker where owner.label is the sole non-assistant speaker in
+    // this window, a user-attributed fact with no entity or a generic self-reference binds to owner.entity strictly
+    // after third-party resolution, mention inference (skipped when inference is off, ambiguous, unverified, or
+    // withdrawn), guardOwnerFact, and any carried free-relink/promote entity.
+    const miss = inferredMisses.get(i);
+    const safeMiss = miss !== undefined && miss.resolved.length === 0 && (miss.reason === 'no_mention' || miss.reason === 'no_page');
     if (
-      ownerSpoke
-      && isNullLikeEntity(raws[i])
-      && !inferredWithdrawn.has(i)
+      ownerSoleHuman
+      && (isNullLikeEntity(raws[i]) || fromSelfRef)
+      && safeMiss
       && preGuardSlug === null
       && next.entity_slug === null
       && next.attributed_to === 'user'
     ) {
-      next = { ...next, entity_slug: owner.entity };
-      ownerBound.add(i);
+      carriedRelinked ??= await carriedRelinkedClaims(run.engine, run.sourceId, page.slug);
+      if (!carriedRelinked.has(row.fact)) {
+        next = { ...next, entity_slug: owner.entity };
+        ownerBound.add(i);
+      }
     }
     const from = preGuardSlug;
     if (from && from !== next.entity_slug && (await isFactPurged(run.engine, run.sourceId, visibility, row.fact, from)
@@ -171,7 +185,7 @@ export async function extractConversationWindow(run: ConversationWindowRun, page
   const remappedUnbacked = unbacked ? new Map<number, string>() : undefined;
   for (const [k, row] of rows.entries()) {
     const i = kept[k]!;
-    exact.push(!!row.entity_slug && (ownerSelfRef.has(i) || ownerBound.has(i) || !extracted[i]!.entity_slug
+    exact.push(!!row.entity_slug && (ownerLabelRef.has(i) || ownerSelfRef.has(i) || ownerBound.has(i) || !extracted[i]!.entity_slug
       || (await resolveStrictEntityReference(run.engine, run.sourceId, raws[i]!)).slug === row.entity_slug));
     const unbackedName = unbacked?.get(i);
     if (unbackedName !== undefined && row.entity_slug && row.entity_slug === extracted[i]!.entity_slug) {

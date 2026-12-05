@@ -185,7 +185,8 @@ function inheritedCodexThread(env: Env, sessionId?: string): boolean {
   const threadId = env[CODEX_THREAD_ID_ENV]?.trim();
   if (!threadId) return false;
   const current = sessionId?.trim();
-  return !current || current.toLowerCase() !== threadId.toLowerCase();
+  if (!current || current.toLowerCase() === 'unknown') return false;
+  return current.toLowerCase() !== threadId.toLowerCase();
 }
 
 function isAgentLaunchedSession(ancestry: readonly AncestorProcess[], env: Env, sessionId?: string): boolean {

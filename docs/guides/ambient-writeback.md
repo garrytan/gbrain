@@ -323,7 +323,7 @@ is still agent-launched). Codex runs gbrain's session-end hook detached, so
 the hook's shell records its process ancestry before it lets go, and the npm
 `codex` wrapper above the native binary does not count as a launcher. When a
 detached or external hook has no recorded ancestry, an inherited
-`CODEX_THREAD_ID` that differs from the current session id also marks the
+`CODEX_THREAD_ID` that differs from a known current session id also marks the
 worker as agent-launched (a cwd `.env` cannot set `CODEX_THREAD_ID`).
 Detection reads the
 process table and can miss a launcher that detaches its workers, and it never
