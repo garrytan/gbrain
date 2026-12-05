@@ -32,6 +32,8 @@ import * as salience from './salience.ts';
 import * as stats from './stats.ts';
 import * as linkQueries from './link-queries.ts';
 import * as timelineQueries from './timeline-queries.ts';
+import * as lostFenceReads from './lost-fence-reads.ts';
+import * as fenceProjection from './fence-projection.ts';
 import * as chunkQueries from './chunk-queries.ts';
 import * as embedStaleWork from './embed-stale-work.ts';
 import * as transactions from './transactions.ts';
@@ -55,18 +57,22 @@ import * as adminReads from './admin-reads.ts';
 import * as reflexReads from './reflex-reads.ts';
 import * as briefReads from './brief-reads.ts';
 import * as factsDoctor from './facts-doctor.ts';
+import * as fenceHolds from './fence-holds.ts';
 import * as factsCycle from './facts-cycle.ts';
 import * as factsCycleFence from './facts-cycle-fence.ts';
 import * as factsPhantom from './facts-phantom.ts';
 import * as factsConversation from './facts-conversation.ts';
 import * as visibilityScans from './visibility-scans.ts';
+import * as factsTrust from './facts-trust.ts';
 import * as factsRecall from './facts-recall.ts';
 import * as factsQuoted from './facts-quoted.ts';
 import * as schemaDetect from './schema-detect.ts';
 import * as accessReadLog from './access-read-log.ts';
 import * as handoverReads from './handover-reads.ts';
+import * as factsWritePath from './facts-write-path.ts';
 import * as chronicleEvents from './chronicle-events.ts';
 import * as chronicleReads from './chronicle-reads.ts';
+import * as factsTrustReads from './facts-trust-reads.ts';
 import * as factsProvenance from './facts-provenance.ts';
 import * as trustTierReads from './trust-tier-reads.ts';
 import * as checkpointValidation from './checkpoint-validation.ts';
@@ -101,6 +107,7 @@ import * as writeGuards from './write-guards.ts';
 import * as ownerOnlyMarks from './owner-only-marks.ts';
 import * as pageVisibility from './page-visibility.ts';
 import * as largePage from './large-page.ts';
+import * as trustFence from './trust-fence.ts';
 import * as factRelinkAttempts from './fact-relink-attempts.ts';
 import * as factRelinkWrites from './fact-relink-writes.ts';
 import * as connectGate from './connect-gate.ts';
@@ -126,6 +133,7 @@ import * as doctorTerminal from './doctor-terminal.ts';
 import * as doctorBrain from './doctor-brain.ts';
 import * as doctorSync from './doctor-sync.ts';
 import * as doctorFactsTrust from './doctor-facts-trust.ts';
+import * as fenceCensus from './fence-census.ts';
 import * as doctorSources from './doctor-sources.ts';
 import * as sweepReads from './sweep-reads.ts';
 import * as cliReadsExport from './cli-reads-export.ts';
@@ -178,7 +186,7 @@ export const STORE_MEMBERS = {
   ...cliReadsExport,
   ...cliEntities, ...adminReads, ...reflexReads, ...briefReads,
   // Group 5 facts statements (docs/research/rust-cli-contract-map.md).
-  ...factsDoctor, ...factsCycle, ...factRelinkAttempts, ...factsRecall, ...factsProvenance, ...factsQuoted,
+  ...factsDoctor, ...fenceHolds, ...factsCycle, ...lostFenceReads, ...factsTrust, ...factsTrustReads, ...factRelinkAttempts, ...factsRecall, ...factsWritePath, ...factsProvenance, ...factsQuoted,
   ...factRelinkWrites,
   ...factsCycleFence, ...factsPhantom, ...factsConversation,
   // The `gbrain schema detect` page-shape reads (rust/docs/store/schema_detect.md).
@@ -234,7 +242,7 @@ export const STORE_MEMBERS = {
   // The access setup and policy-store members outside access/policy.ts (rust/docs/store/access_rules.md).
   ...accessSetup,
   // The page write guards a page write runs around the page row (rust/docs/store/write-guards.md).
-  ...writeGuards,
+  ...writeGuards, ...trustFence,
   // The page visibility guards a remote page write runs (rust/docs/store/page-visibility.md).
   ...pageVisibility,
   // The owner-only mark state; the store marks in code and has no SQL triggers (rust/docs/store/keyword.md).
@@ -279,6 +287,7 @@ export const STORE_MEMBERS = {
   ...doctorSources,
   // The doctor facts, fence and trust reads (rust/docs/store/cli-reads-doctor-facts-trust.md).
   ...doctorFactsTrust,
+  ...fenceCensus,
   // Group A: the decide store (rust/docs/store/decide-store.md).
   ...decideStore,
   // The source-side reads of `gbrain migrate --to <engine>` (rust/docs/store/engine-migration.md).
@@ -295,6 +304,9 @@ export const STORE_MEMBERS = {
   ...volunteerEvents,
   // The page-list, slug-source, access and connector-status reads (rust/docs/store/list-reads.md).
   ...listReads,
+  // The dream cycle's persistence journal reads (rust/docs/store/dream.md, "Dream cycle statements").
+  // A page publication's fence projection and fence guard statements, tier-only row changes and the unwithdrawn-facts restore (rust/docs/store/facts.md, "The fence projection's statements").
+  ...fenceProjection,
   // Access reads the store answers (rust/docs/store/access-members.md).
   ...access,
 } as const satisfies { [K in keyof BrainEngine]?: (brain: never, ...args: never[]) => Promise<unknown> };
