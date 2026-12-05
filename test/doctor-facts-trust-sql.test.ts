@@ -89,7 +89,7 @@ describe('doctor facts, fence and trust SQL text', () => {
     const { raw, calls } = recorder([{ table_name: 'pages', column_name: 'trust_tier' }]);
     expect(await listTrustColumns(raw)).toEqual([{ table_name: 'pages', column_name: 'trust_tier' }]);
     expect(calls).toEqual([{ sql: `SELECT table_name, column_name FROM information_schema.columns
-      WHERE table_schema = current_schema() AND table_name = ANY($1::text[])`, params: [['pages', 'facts', 'takes', 'timeline_entries', 'sources', 'persistence_requests']] }]);
+      WHERE table_schema = current_schema() AND table_name = ANY($1::text[])`, params: [['pages', 'facts', 'takes', 'timeline_entries', 'sources', 'persistence_requests', 'derivation_inputs']] }]);
   });
 
   test('trust claim targets: the three source reads of trust_sources_unclaimed and relowerClaimedRows', async () => {
