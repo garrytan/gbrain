@@ -427,17 +427,23 @@ enum KeptClass {
 /// of its record file (`redb_kv::look`) that changes no record: the file's presence and tables, its commit sequence and
 /// the records the open reads. See [`KeptClass`] for the classes and the refusals. With the class comes the record file
 /// the look read (`None` when it found none, or one with no byte): the writable open opens only that file
-/// (`open_records_as`).
-fn classify_kept_dir(dir: &Path, known: &[u32]) -> Result<(KeptClass, Option<redb_kv::FileId>)> {
+/// (`open_records_as`). `None`, with nothing written, when another record file took the place of the one the look
+/// opened (`redb_kv::look`): the open then reads `FORMAT` again and looks at the new file (`Store::open_dir_in`).
+type KeptLook = Option<(KeptClass, Option<redb_kv::FileId>)>;
+
+fn classify_kept_dir(dir: &Path, known: &[u32]) -> Result<KeptLook> {
     let on_disk = format::read_in_as(dir, known, error::STORE_CORRUPT)?;
     let fresh_unless_format_file = |file| {
         if on_disk.is_some() {
             Err(kept_damaged_store())
         } else {
-            Ok((KeptClass::EmptyFresh, file))
+            Ok(Some((KeptClass::EmptyFresh, file)))
         }
     };
-    let snapshot = match redb_kv::look(&dir.join(format::RECORDS_FILE))? {
+    let Some(look) = redb_kv::look(&dir.join(format::RECORDS_FILE))? else {
+        return Ok(None);
+    };
+    let snapshot = match look {
         redb_kv::RecordsLook::Missing | redb_kv::RecordsLook::NoBytes => {
             return fresh_unless_format_file(None);
         }
@@ -473,7 +479,7 @@ fn classify_kept_dir(dir: &Path, known: &[u32]) -> Result<(KeptClass, Option<red
                 ));
             }
             judge_kept_store(&stored, on_disk.as_ref(), known, read)?;
-            Ok((KeptClass::HealthyCurrent, file))
+            Ok(Some((KeptClass::HealthyCurrent, file)))
         }
         None if read.get(&keys::meta(seed::MANIFEST))?.is_some() => {
             Err(kept_store_without_format())
@@ -481,7 +487,7 @@ fn classify_kept_dir(dir: &Path, known: &[u32]) -> Result<(KeptClass, Option<red
         None if on_disk.is_some() || sequence != 0 || snapshot.holds_entries()? => {
             Err(kept_damaged_store())
         }
-        None => Ok((KeptClass::EmptyFresh, file)),
+        None => Ok(Some((KeptClass::EmptyFresh, file))),
     }
 }
 
@@ -558,8 +564,8 @@ fn upgrade_before_occ(kv: &dyn Kv, known: &[u32]) -> Result<()> {
     }
 }
 
-/// How many times an open that keeps the format number looks again when another record file takes the place of the one
-/// its look read before the writable open (`Store::open_dir_in`).
+/// How many times an open that keeps the format number reads `FORMAT` and looks again when another record file takes the
+/// place of the one its look opened, during the look or before the writable open (`Store::open_dir_in`).
 const KEPT_OPEN_TRIES: usize = 3;
 
 /// How many times `Store::write` runs a transaction that keeps losing conflicts.
@@ -641,14 +647,18 @@ impl Store {
     }
 
     /// One [`Store::open_dir_in`]: `None` when an open that keeps the format number finds another record file in the
-    /// place of the one its look read, before it opens it for writing (nothing written; the open looks again).
+    /// place of the one its look opened, during the look or before it opens it for writing (nothing written; the open
+    /// reads `FORMAT` and looks again).
     fn open_dir_once(dir: &Path, options: &OpenOptions, known: &[u32]) -> Result<Option<Store>> {
         // An open that keeps the format number classifies the store before it creates or writes anything
         // (`classify_kept_dir`) and opens for writing only the record file it read; the writable open below judges the
         // records again (`open_kv_with`), for a store another handle changed in place in between.
         let mut kept_file = None;
         if options.keep_seed_format {
-            kept_file = classify_kept_dir(dir, known)?.1;
+            let Some((_, file)) = classify_kept_dir(dir, known)? else {
+                return Ok(None);
+            };
+            kept_file = file;
             #[cfg(test)]
             if let Some(hook) = AFTER_KEPT_LOOK.with(|h| h.borrow_mut().take()) {
                 hook();
