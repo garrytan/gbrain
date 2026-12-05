@@ -1581,6 +1581,7 @@ impl Store {
         query: &[f64],
         options: &VectorSearchOptions,
     ) -> Result<Vec<Value>> {
+        let _turn = self.statement_turn();
         let read = self.read()?;
         let index = load_index(&*read, Some(&self.vectors))?;
         search_chunks(&*read, &index, query, options)
@@ -1592,6 +1593,7 @@ impl Store {
         query: &[f64],
         options: &TakesVectorOptions,
     ) -> Result<Vec<Value>> {
+        let _turn = self.statement_turn();
         let read = self.read()?;
         let index = load_index(&*read, Some(&self.vectors))?;
         search_takes(&*read, &index, query, options)
@@ -2883,6 +2885,12 @@ mod tests {
         let (short_rows, short_reads, short_chunk_gets) = tied_walk(1, 4 * window);
         assert_eq!(rows, ["same-0000#0 1.0000"]);
         assert_eq!(short_rows, rows);
+        // The window's 100 chunk records, and the returned hit's once more to recheck it.
+        assert_eq!(
+            chunk_gets,
+            window + 1,
+            "chunk records read for the 10,000 tie"
+        );
         assert!(
             chunk_gets <= bound && short_chunk_gets <= bound,
             "chunk records read: {chunk_gets} for a tie of 10000 chunks, {short_chunk_gets} for {}, window {window}",
@@ -3587,6 +3595,53 @@ mod tests {
             names(&bound.search_vector(&query, &o).unwrap()),
             ["near#0 1.0000"]
         );
+        bound.rollback_transaction().unwrap();
+    }
+
+    /// A vector search on a transaction's store that another thread shares never reads the state
+    /// of a sibling statement still running: it waits for the statement to end, as statements on
+    /// one Postgres connection run one at a time. So a search never pairs a page or chunk read
+    /// before that statement with one read during it (a page made owner-only, a chunk replaced or
+    /// removed under the window), and never sees writes the statement then takes back.
+    #[test]
+    fn a_search_on_a_shared_transaction_waits_for_a_running_statement() {
+        let s = store();
+        let near = page(&s, "default", "near", &[axis(0, 4)], json!({}));
+        for i in 0..150 {
+            page(
+                &s,
+                "default",
+                &format!("far-{i:03}"),
+                &[vec![0.5, 1.0, 0.0, 0.0]],
+                json!({}),
+            );
+        }
+        let bound = Arc::new(s.begin_transaction(false).unwrap());
+        let query = q(&axis(0, 4));
+        let o = opts(json!({"limit": 1}));
+        assert_eq!(
+            names(&bound.search_vector(&query, &o).unwrap()),
+            ["near#0 1.0000"]
+        );
+        let (started, mid) = std::sync::mpsc::channel();
+        let writer = {
+            let bound = Arc::clone(&bound);
+            std::thread::spawn(move || {
+                bound.write(|w| {
+                    w.delete(&keys::chunk(near, 0))?;
+                    started.send(()).unwrap();
+                    std::thread::sleep(std::time::Duration::from_millis(800));
+                    Err::<(), _>(StoreError::new(
+                        crate::error::INVALID_STATE,
+                        "the statement fails",
+                    ))
+                })
+            })
+        };
+        mid.recv().unwrap();
+        let during = bound.search_vector(&query, &o).unwrap();
+        assert!(writer.join().unwrap().is_err());
+        assert_eq!(names(&during), ["near#0 1.0000"]);
         bound.rollback_transaction().unwrap();
     }
 
