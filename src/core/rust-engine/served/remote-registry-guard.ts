@@ -3,8 +3,8 @@
  * EMBER-mu2-srcconfig-A:0335-PST). A member key may send any read on the remote read list as a raw frame, so these
  * reads, which take no page policy, are cut to what the member may see:
  *  - readSourceRow and getSourceStrictness answer a source outside the caller's grant as missing (null, false);
- *  - listSourceLocalPaths lists only the local paths of granted sources, each once (a checkout another source shares
- *    is not counted twice);
+ *  - listSourceLocalPaths lists the local paths of the granted sources' own rows, each once (the brain-wide list is not
+ *    read, so no other source shapes the answer);
  *  - hasGuestSource answers for the sources whose pages the caller reads (its grant, plus the default core block:
  *    remote-arg-scope.ts coreGrant). Every guest note lives in a guest source and a member's reads are cut to those
  *    sources, so a member whose sources hold no guest source reads no guest note to stamp;
@@ -47,13 +47,14 @@ function configKeys(member: string, keys: unknown): string[] {
 const REGISTRY_GUARDS: Readonly<Record<string, Guard>> = {
   readSourceRow: async (_e, grant, plain, [sourceId, ...rest]) => (inGrant(grant, sourceId) ? plain(sourceId, ...rest) : null),
   getSourceStrictness: async (_e, grant, plain, [sourceId, ...rest]) => (inGrant(grant, sourceId) ? plain(sourceId, ...rest) : false),
-  listSourceLocalPaths: async (engine, grant, plain, args) => {
-    const granted = new Set<string>();
-    for (const id of grant) {
-      const row = await engine.readSourceRow(id);
-      if (row?.local_path) granted.add(row.local_path);
+  // Built from the granted rows alone, never intersected with the brain-wide list, so no other source shapes the answer.
+  listSourceLocalPaths: async (engine, grant) => {
+    const paths = new Set<string>();
+    for (const id of [...grant].sort()) {
+      const path = (await engine.readSourceRow(id))?.local_path;
+      if (path) paths.add(path);
     }
-    return [...new Set(((await plain(...args)) as string[]).filter(path => granted.has(path)))];
+    return [...paths];
   },
   hasGuestSource: async engine => (await engine.listGuestSourceIds([...coreGrant()])).length > 0,
   getConfig: async (_e, grant, plain, [key, ...rest]) => {

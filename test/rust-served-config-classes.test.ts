@@ -116,11 +116,11 @@ describe('the source-registry and config guard', () => {
     const REFUSED = 'permission_denied:read_out_of_scope';
     expect(got).toEqual({
       rowOut: { ok: null }, rowIn: { ok: { id: 'team-open' } }, strictOut: { ok: false },
-      paths: { ok: ['/srv/team-open', '/srv/default'] }, guest: { ok: false },
+      paths: { ok: ['/srv/default', '/srv/team-open'] }, guest: { ok: false },
       ownerKey: { err: REFUSED }, approval: { err: REFUSED }, valuesOut: { err: REFUSED }, valuesBad: { err: REFUSED },
       listed: { ok: ['transcripts.archive.audience.team-open'] },
     });
-    expect(calls.filter(c => /^(getConfig|getConfigValues|readSourceRow|getSourceStrictness|hasGuestSource)\(/.test(c))).toEqual(['readSourceRow(["team-open"])']);
+    expect(calls.filter(c => /^(getConfig|getConfigValues|readSourceRow|getSourceStrictness|hasGuestSource|listSourceLocalPaths)\(/.test(c))).toEqual(['readSourceRow(["team-open"])']);
     expect(calls).toContain('listGuestSourceIds:default,team-open');
   });
 
