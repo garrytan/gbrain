@@ -177,7 +177,7 @@
     "particle_only": 4,
     "opus_only": 20,
     "p_mcnemar": 0.001543879508972168,
-    "opus_to_particle_reader_cost_per_correct_ratio": 23.44,
+    "opus_to_particle_reader_cost_per_correct_ratio": 23.45,
     "opus_to_particle_all_in_cost_per_correct_ratio": 5.49
   },
   "readers": {
@@ -1200,7 +1200,7 @@
           "judge_fp": 0,
           "judge_fn": 1,
           "enriched_sample_error_rate_pct": 2.5,
-          "ipw_population_error_rate_pct": 0.81
+          "ipw_population_error_rate_pct": 0.89
         },
         "whole-history-paste": {
           "sample_items": 40,
@@ -1211,7 +1211,7 @@
           "judge_fp": 1,
           "judge_fn": 0,
           "enriched_sample_error_rate_pct": 2.5,
-          "ipw_population_error_rate_pct": 3.6
+          "ipw_population_error_rate_pct": 3.27
         }
       },
       "by_reader": {
@@ -1344,6 +1344,6 @@
     "paste_comparison_150q": "accuracy_cost_tradeoff_no_proven_parity",
     "judge_calibration": "pass_both_judges",
     "decision": "publish_postgres_win_with_measured_paste_tradeoff",
-    "rationale": "gbrain v0.60.806.0 beats plain-pg-hybrid on strict 470-Q recall_all@5 (+6.81 pp, p=5.61e-6) and on 500-Q reader accuracy across all four R54 models (+4.20 to +4.60 pp, p<=0.0099), and both cross-family judges pass blind 3-family calibration (kappa 0.964 and 0.957). Against whole-history-paste on the matched 150-Q slice, no numerical parity margin was preregistered and all four point estimates favor paste by 1.33 to 3.33 pp (with Sol 95% CI [-6.67, -0.67] below zero, McNemar p=0.0625), so parity is NOT claimed; instead we publish the win over plain Postgres hybrid alongside the measured 1.33 to 3.33 pp paste gap and 6.32x to 7.57x matched 150-Q reader cost savings."
+    "rationale": "gbrain v0.60.806.0 beats plain-pg-hybrid on strict 470-Q recall_all@5 (+6.81 pp, p=5.61e-6) and on 500-Q reader accuracy across all four tested models (+4.20 to +4.60 pp, p<=0.0099), and both cross-family judges pass blind 3-family calibration (kappa 0.964 and 0.957). Because the preregistered publish branch paired that Postgres win with matching whole-history-paste without a numerical parity margin and all four matched 150-Q point estimates favor paste by 1.33 to 3.33 pp (Sol 95% CI [-6.67, -0.67], McNemar p=0.0625), paste parity is NOT claimed; we publish the win over plain Postgres hybrid alongside the measured paste trade-off (6.32x to 7.57x matched 150-Q reader cost savings) and note both the paste gap and the 5-question build-to-build recall drop (446 vs 451 on the earlier Nov 17 build) for follow-up diagnostic work under GST-4916."
   }
 }
