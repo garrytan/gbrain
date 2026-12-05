@@ -12,8 +12,9 @@
  *   (ingestion captures) external_untrusted; mcp:* / put_page / capture-cli
  *   agent_written;
  * - frontmatter transcript_import, provenance: auto-extracted, dream_generated,
- *   extracted_by: extract_atoms-* (legacy atoms, #6533): agent_written (model-
- *   or session-derived);
+ *   extracted_by: extract_atoms-* (legacy atoms, #6533), synthesized_by:
+ *   synthesize_concepts* (legacy synthesized concepts, #11067): agent_written
+ *   (model- or session-derived);
  * - on a claimed source, a Life Chronicle event (`captured_via`
  *   life-chronicle:auto, #9284) is also capped at the tier of its depth page
  *   (`event.depth`, same source): that page's stored tier and its own
@@ -51,7 +52,7 @@ import { markBeliefCommits } from '../belief/append.ts';
 import { maintenanceAttribution } from '../persistence/attribution.ts';
 import { readManagedMode } from '../persistence/managed-mode.ts';
 import { edgeTrimSql } from '../edge-whitespace.ts';
-import { CHRONICLE_CAPTURED_VIA, EXTRACT_ATOMS_EXTRACTOR_PREFIX, frontmatterTrustCapsSql } from './channel.ts';
+import { CHRONICLE_CAPTURED_VIA, EXTRACT_ATOMS_EXTRACTOR_PREFIX, SYNTHESIZE_CONCEPTS_PREFIX, frontmatterTrustCapsSql } from './channel.ts';
 import { claimedSourceSql, legacyRowSql, notConnectorSourceSql, readLegacyCeilings, type LegacyCeilings } from './claim-state.ts';
 import { TRUST_BACKFILL_COMPLETED_KEY, type TrustTable } from './schema.ts';
 import { TRUST_TIER_RANK, TRUST_TIERS, isTrustTier, trustRankSql, trustTierFromRankSql, type TrustTier } from './tier.ts';
@@ -118,7 +119,7 @@ async function readColumns(engine: BrainEngine): Promise<Columns> {
   const rows = await engine.executeRaw<{ table_name: string; column_name: string }>(
     `SELECT table_name, column_name FROM information_schema.columns
       WHERE table_schema = current_schema() AND table_name = ANY($1::text[])`,
-    [['pages', 'facts', 'takes', 'timeline_entries', 'sources', 'persistence_requests']]);
+    [['pages', 'facts', 'takes', 'timeline_entries', 'sources', 'persistence_requests', 'derivation_inputs']]);
   const set = new Set(rows.map(r => `${r.table_name}.${r.column_name}`));
   const tables = new Set(rows.map(r => r.table_name));
   return { has: (table, column) => set.has(`${table}.${column}`), table: name => tables.has(name) };
@@ -164,6 +165,12 @@ function classifier(cols: Columns, assumeClaimed: readonly string[] = [], ceilin
   };
   const requestJoin = (table: string, column: string, alias: string, row: string) =>
     requests && cols.has(table, column) ? `LEFT JOIN persistence_requests ${alias} ON ${alias}.id = ${row}.${column}` : '';
+  const least = (terms: string[]) => (terms.length ? `LEAST(${terms.join(', ')})` : 'NULL::int');
+  const hasDerivationInputs = cols.has('derivation_inputs', 'derived_table') && cols.has('derivation_inputs', 'derived_id');
+  const synthesizedByConcept = (p: string) =>
+    `(CASE WHEN jsonb_typeof(${p}.frontmatter->'synthesized_by') = 'string' THEN ${edgeTrimSql(`${p}.frontmatter->>'synthesized_by'`)} END) LIKE '${SYNTHESIZE_CONCEPTS_PREFIX.replace(/_/g, '\\_')}%'`;
+  const recordedDerivation = (p: string) =>
+    `EXISTS (SELECT 1 FROM derivation_inputs di WHERE di.derived_table = 'pages' AND di.derived_id = ${p}.id::text)`;
   const pageTerms = (p: string, s: string, r: string): string[] => {
     const terms: string[] = [];
     const c = connector(s); if (c) terms.push(c);
@@ -178,11 +185,24 @@ function classifier(cols: Columns, assumeClaimed: readonly string[] = [], ceilin
         OR ${p}.frontmatter->>'dream_generated' = 'true'
         OR (CASE WHEN jsonb_typeof(${p}.frontmatter->'extracted_by') = 'string' THEN ${edgeTrimSql(`${p}.frontmatter->>'extracted_by'`)} END)
           LIKE '${EXTRACT_ATOMS_EXTRACTOR_PREFIX.replace(/_/g, '\\_')}%' THEN ${rank('agent_written')} END`);
+      const originUnset = cols.has('pages', 'write_origin')
+        ? `AND (${p}.write_origin IS NULL${relower ? ` OR ${relowerableSql(p)}` : ''})`
+        : '';
+      const notDerived = hasDerivationInputs ? `AND NOT ${recordedDerivation(p)}` : '';
+      terms.push(`CASE WHEN ${synthesizedByConcept(p)} AND ${legacyRowSql('pages', p, ceilings)} ${originUnset} ${notDerived}
+        THEN GREATEST(${rank('unknown')}, ${least([String(rank('agent_written')), ...frontmatterTrustCapsSql(`${p}.frontmatter`)])}) END`);
+      if (cols.has('pages', 'trust_tier') && (cols.has('pages', 'write_origin') || hasDerivationInputs || ceilings)) {
+        const recorded = [
+          ...(cols.has('pages', 'write_origin') ? [`(${p}.write_origin IS NOT NULL${relower ? ` AND NOT (${relowerableSql(p)})` : ''})`] : []),
+          ...(hasDerivationInputs ? [recordedDerivation(p)] : []),
+          ...(ceilings ? [`NOT (${legacyRowSql('pages', p, ceilings)})`] : []),
+        ].join(' OR ');
+        terms.push(`CASE WHEN ${synthesizedByConcept(p)} AND ${p}.trust_tier = 'unknown' AND (${recorded}) THEN ${rank('unknown')} END`);
+      }
     }
     if (cols.has('pages', 'revision_write_request_id')) { const q = request(r); if (q) terms.push(q); }
     return terms;
   };
-  const least = (terms: string[]) => (terms.length ? `LEAST(${terms.join(', ')})` : 'NULL::int');
   /**
    * #9284: a legacy Life Chronicle event is model-extracted from its depth page (`event.depth`, a live page in the
    * same source), so it ranks no higher than that page: its stored tier and frontmatter caps when classified, else
@@ -415,8 +435,8 @@ export interface TrustRelowerReport {
 
 /**
  * #6533 repair, lower only: rows a claim lifted (`write_origin.channel` `trust_claim`) whose own page rule
- * now ranks below their stored tier (legacy extract_atoms atoms the claim made "your notes" before
- * `extracted_by` was a signal) are lowered to that rule, pages first so facts, takes and timeline rows on a
+ * now ranks below their stored tier (legacy extract_atoms atoms, synthesize_concepts pages, and Life
+ * Chronicle events the claim made "your notes" before those signals were recorded) are lowered to that rule, pages first so facts, takes and timeline rows on a
  * lowered page follow it. Each lowered row's `write_origin.channel` becomes `trust_relower`, so a rerun finds
  * nothing. Nothing is ever raised, and rows a person or a later write classified are not touched. The dry
  * run is read-only and reports the same rows the apply lowers. #9284: named `sources` also cover a

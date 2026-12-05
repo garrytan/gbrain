@@ -7,7 +7,8 @@
  * (`gbrain trust claim-sources`, trust/claim.ts). A fresh or empty brain, or a
  * brain before the trust migration, is ok. #6533: once claims finished, it also
  * warns while claim-lifted rows rank above their own signals (legacy
- * extract_atoms atoms, #9284 legacy Life Chronicle events) and names the
+ * extract_atoms atoms, #9284 legacy Life Chronicle events, #11067 legacy
+ * synthesize_concepts pages) and names the
  * lower-only `claim-sources --relower`, with `--source` flags when a source
  * whose claim has since ended holds such rows. Read-only.
  */
@@ -40,7 +41,7 @@ async function runTrustSourcesUnclaimed(ctx: DoctorContext): Promise<Check[]> {
       const ended = relower.sources.filter(id => !owned.find(s => s.id === id)?.claimed);
       const named = ended.length ? relower.sources.flatMap(id => ['--source', id]) : [];
       checks.push({ name: 'trust_sources_unclaimed', status: 'warn', details: { ...details, relower: { rows: relower.rows, sources: relower.sources, sample: relower.sample.slice(0, 5) } },
-        message: `${relower.rows} row(s) a claim lifted to "your notes" say they were written by an agent (atoms extracted, or Life Chronicle events, from before gbrain recorded that). `
+        message: `${relower.rows} row(s) a claim lifted to "your notes" say they were written by an agent (atoms extracted, synthesized concepts, or Life Chronicle events, from before gbrain recorded that). `
           + `Preview with ${[...TRUST_RELOWER_COMMAND, '--dry-run', ...named].join(' ')}, then run ${[...TRUST_RELOWER_COMMAND, ...named].join(' ')}; it only lowers.`,
         fix: { argv: [...TRUST_RELOWER_COMMAND, ...named], consent: [], actor: 'agent', requires_exclusive: false, verify: VERIFY,
           preview_argv: [...TRUST_RELOWER_COMMAND, '--dry-run', '--json', ...named],
