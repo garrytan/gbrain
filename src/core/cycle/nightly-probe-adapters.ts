@@ -95,12 +95,14 @@ export async function runLongMemEvalForProbe(args: LongMemEvalProbeArgs): Promis
  * `--model` and the extractor `RunOpts.extractorModel`. `--no-embed-cache`
  * (C-N5): the cache swaps the gateway's process-global embed transport for
  * the run, which inside the daemon would also catch every other embed call.
- * `--reader-mode direct` (#6627): the judge grades DIRECTNESS, and the notes
- * reader's whole notes-plus-reasoning text becomes the hypothesis, so the
- * probe uses the original terse reader. The shared reader prompts stay as-is.
+ * `--reader-mode terse` (#6627, #7501): the judge grades DIRECTNESS, the notes
+ * reader's whole notes-plus-reasoning text becomes the hypothesis, and the
+ * direct reader still adds history or citations the question did not ask
+ * for. The probe uses the terse reader; the shared direct and notes prompts
+ * stay as-is.
  */
 export function buildLongMemEvalProbeCall(args: LongMemEvalProbeArgs): { argv: string[]; runOpts: RunOpts } {
-  const argv = [args.fixturePath, '--output', args.outputPath, '--no-embed-cache', '--reader-mode', 'direct'];
+  const argv = [args.fixturePath, '--output', args.outputPath, '--no-embed-cache', '--reader-mode', 'terse'];
   const runOpts: RunOpts = { searchConfigSnapshot: args.searchConfigSnapshot, exitOnError: false };
   if (args.modelRoutes) {
     argv.push('--model', args.modelRoutes.reader.model);
@@ -128,7 +130,11 @@ export const PROBE_QA_DIMENSIONS: string[] = [
   // as "invented" and correct answers fail (verified empirically — a
   // correct "before + dates" answer scored 4/10 on such a dimension).
   'CORRECTNESS — Does the hypothesis state the same fact as the expected answer? A terse direct answer is ideal.',
-  'DIRECTNESS — Does it answer THIS question without hedging or padding or answering something else?',
+  // #7501: a full-sentence answer, or a clause that anchors a relative date
+  // or names the fact the answer rests on, is part of a correct answer, not
+  // padding (a judge scored "alice-example said she lived in widget-co last
+  // year." 5/10 for not being the bare label).
+  'DIRECTNESS — Does it answer THIS question without hedging or padding or answering something else? A full sentence that restates the subject is direct. One short clause that anchors a relative date to the question date or names the fact the answer rests on is not padding.',
 ];
 
 /**

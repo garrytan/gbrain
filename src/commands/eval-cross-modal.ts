@@ -540,6 +540,20 @@ export async function runEvalCrossModal(args: string[], opts: RunCrossModalOpts 
 // at end of run (per D10 — keeps ~/.gbrain/eval-receipts/ clean).
 // ---------------------------------------------------------------------------
 
+/**
+ * The task text the judges see for one batch row. With a gold answer the
+ * judges can actually verify correctness; without one they see only
+ * {question, hypothesis} and cannot. With a question date they grade
+ * relative dates ("last month", "now") against the day the question was
+ * asked, not against today (#7501).
+ */
+export function batchJudgeTask(row: Pick<BatchRow, 'question' | 'answer' | 'question_date'>): string {
+  const parts = [row.question];
+  if (row.question_date) parts.push(`Question date (grade "now", "last month" and other relative dates against this day): ${row.question_date}`);
+  if (row.answer) parts.push(`Expected answer (gold label from the benchmark dataset): ${row.answer}`);
+  return parts.join('\n\n');
+}
+
 interface BatchRow {
   question_id: string;
   question: string;
@@ -552,6 +566,12 @@ interface BatchRow {
    * a haystack it never saw.
    */
   answer?: string;
+  /**
+   * The date the question was asked on, when the eval emits it (#7501).
+   * Without it a judge reads "last month" or "now" against today's clock and
+   * marks a correctly dated answer down.
+   */
+  question_date?: string;
 }
 
 /**
@@ -732,6 +752,7 @@ function readBatchRows(path: string): BatchReadResult {
       question: obj.question,
       hypothesis: obj.hypothesis,
       ...(typeof obj.answer === 'string' && obj.answer.length > 0 ? { answer: obj.answer } : {}),
+      ...(typeof obj.question_date === 'string' && obj.question_date.length > 0 ? { question_date: obj.question_date } : {}),
     });
   }
   if (summarySkipped > 0) {
@@ -855,11 +876,7 @@ async function runBatchMode(parsed: ParsedArgs, opts: RunCrossModalOpts): Promis
       fn: async (row, idx) => {
         process.stderr.write(`[eval cross-modal batch] ${idx + 1}/${rows.length} ${row.question_id} starting...\n`);
         return await runEvalFn({
-          // With a gold answer the judges can actually verify correctness;
-          // without one they see only {question, hypothesis} and cannot.
-          task: row.answer
-            ? `${row.question}\n\nExpected answer (gold label from the benchmark dataset): ${row.answer}`
-            : row.question,
+          task: batchJudgeTask(row),
           output: row.hypothesis,
           slug: row.question_id,
           dimensions,

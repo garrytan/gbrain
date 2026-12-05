@@ -66,7 +66,22 @@ export const READER_NOTES_SYSTEM_TEXT = READER_SYSTEM_TEXT.replace(
   'First extract all the relevant information, then reason over the information to get the answer. Keep the notes brief and end with a concise final answer.',
 );
 export const READER_NOTES_PROMPT_VERSION = 'gbrain-lme-reader-v4-notes-fullsessions';
-export type ReaderMode = 'direct' | 'notes';
+
+/**
+ * `terse` (#7501): the direct prompt with its last sentence made explicit
+ * about what to leave out. The nightly probe's DIRECTNESS judge fails an
+ * answer for an extra sentence of history ("Before that, ... was CEO at ..."),
+ * a qualifier the question did not ask for, or a source citation. `direct`
+ * and `notes` stay byte-identical, so benchmark receipts pinned by their
+ * prompt sha are unaffected.
+ */
+const READER_TERSE_SYSTEM_TEXT = READER_SYSTEM_TEXT.replace(
+  'Answer concisely with only the information needed to answer the question.',
+  'Answer with only what the question asks, in one short sentence. Leave out earlier history, ' +
+  'background, extra qualifiers and source citations that the question did not ask for.',
+);
+const READER_TERSE_PROMPT_VERSION = 'gbrain-lme-reader-v5-terse-fullsessions';
+export type ReaderMode = 'direct' | 'notes' | 'terse';
 
 export interface ReaderConfig {
   mode: ReaderMode;
@@ -78,13 +93,13 @@ export interface ReaderConfig {
 
 export function resolveReaderConfig(input: { mode?: string; maxTokens?: number } = {}): ReaderConfig {
   const mode = input.mode ?? 'notes';
-  if (mode !== 'direct' && mode !== 'notes') throw new Error(`--reader-mode must be direct|notes (got: ${mode})`);
+  if (mode !== 'direct' && mode !== 'notes' && mode !== 'terse') throw new Error(`--reader-mode must be direct|notes|terse (got: ${mode})`);
   const maxTokens = input.maxTokens ?? (mode === 'notes' ? 1024 : READER_MAX_TOKENS);
   if (!Number.isSafeInteger(maxTokens) || maxTokens < 1) throw new Error(`--reader-max-tokens must be a positive integer (got: ${maxTokens})`);
-  const system = mode === 'notes' ? READER_NOTES_SYSTEM_TEXT : READER_SYSTEM_TEXT;
+  const system = mode === 'notes' ? READER_NOTES_SYSTEM_TEXT : mode === 'terse' ? READER_TERSE_SYSTEM_TEXT : READER_SYSTEM_TEXT;
   return {
     mode, maxTokens, system,
-    promptVersion: mode === 'notes' ? READER_NOTES_PROMPT_VERSION : READER_PROMPT_VERSION,
+    promptVersion: mode === 'notes' ? READER_NOTES_PROMPT_VERSION : mode === 'terse' ? READER_TERSE_PROMPT_VERSION : READER_PROMPT_VERSION,
     promptSha: sha256Hex(system),
   };
 }
