@@ -9,7 +9,7 @@
 import { chat, isAvailable } from '../ai/gateway.ts';
 import { BudgetExhausted } from '../budget/budget-tracker.ts';
 import type { BrainEngine } from '../engine.ts';
-import { isFactEntityPage, retiredPageSql } from '../entities/resolve.ts';
+import { fallbackSlugify, isFactEntityPage, retiredPageSql } from '../entities/resolve.ts';
 import { privatePagesFilterFragment, withoutCallerAccess } from '../search/private-visibility.ts';
 import { getFactsExtractionModel } from './extract.ts';
 import { normalizeSlot, slotBaseDimension } from './slots.ts';
@@ -41,7 +41,7 @@ export const SLOT_TAG_SYSTEM = [
   '- plan: a subscription plan, tier, or package (e.g. Starter, Pro, Enterprise).',
   '- valuation: a company\'s valuation or market cap.',
   '- budget: an entity, project, or team budget or spending cap.',
-  '- lead: who leads a project/team or a specific function (set "scope" to the function, e.g. "ops", "engineering",',
+  '- lead: who leads, heads, or runs a project/team/organization or a specific function (set "scope" to the function, e.g. "ops", "engineering",',
   '  "security", "design"; omit "scope" only for the entity\'s single overall lead).',
   '- vendor: an entity\'s primary vendor, supplier, or provider (set "scope" to the category/function when stated,',
   '  e.g. "cloud", "payroll", "logistics", "billing"; omit "scope" only for a single entity-level primary vendor).',
@@ -51,10 +51,13 @@ export const SLOT_TAG_SYSTEM = [
   '- The value must belong to the bracketed entity and be stated by the fact.',
   '- A fact saying the value changed (moved, relocated, joined, promoted, switched, took over, replaced, upgraded)',
   '  carries the new value. A fact that only ends a value ("left the company") or states a past one ("used to ...") has no slot.',
-  '- No slot for plans, wishes, trips, visits, guesses, branch offices, street addresses, policies, advisors, board seats,',
-  '  concurrent projects, or multi-valued lists.',
-  '- For lead or vendor, ALWAYS set "scope" when the fact names a specific function or category (e.g. operations lead ->',
-  '  dimension "lead", scope "ops"; cloud hosting vendor -> dimension "vendor", scope "cloud") so distinct functions stay separate.',
+  '- Reported state updates ("heard that X moved to Y", "colleague reported X joined Y", "office news: X took over")',
+  '  still carry their slot. No slot for unconfirmed speculation, guesses, plans, wishes, trips, visits, branch offices,',
+  '  street addresses, policies, advisors, board seats, concurrent projects, or multi-valued lists.',
+  '- For lead or vendor, tag ONLY when the bracketed entity is the project, team, or organization being led or supplied',
+  '  (not the person leading it or the vendor supplying it), and ALWAYS set "scope" when the fact names a specific function',
+  '  or category (e.g. operations lead -> dimension "lead", scope "ops"; cloud hosting vendor -> dimension "vendor", scope "cloud")',
+  '  so distinct functions stay separate.',
   '- At most one slot per fact.',
 ].join('\n');
 
@@ -88,6 +91,7 @@ type TaggableRow = {
   dimension?: string | null;
   value?: string | null;
   visibility?: string | null;
+  attributed_to?: string | null;
 };
 
 interface EntityPageRow {
@@ -108,7 +112,7 @@ interface EntityPageRow {
 export async function tagSlots<T extends TaggableRow>(engine: BrainEngine, sourceId: string, rows: T[], exact: readonly boolean[],
   abortSignal?: AbortSignal, unbacked?: ReadonlyMap<number, string>): Promise<{ rows: T[]; called: boolean; failed: boolean }> {
   const picked = rows.map((row, i) => ({ row, i }))
-    .filter(({ row, i }) => (exact[i] || unbacked?.has(i)) && row.entity_slug && SLOT_KINDS.has(row.kind ?? 'fact'));
+    .filter(({ row, i }) => (exact[i] || unbacked?.has(i)) && row.entity_slug && SLOT_KINDS.has(row.kind ?? 'fact') && row.attributed_to !== 'assistant');
   if (!picked.length) return { rows, called: false, failed: false };
   const exactSlugs = [...new Set(picked.filter(p => exact[p.i]).map(p => p.row.entity_slug!))];
   const entityPages = new Map<string, { label: string; restricted: boolean }>();
@@ -143,7 +147,7 @@ export async function tagSlots<T extends TaggableRow>(engine: BrainEngine, sourc
   let text: string;
   try {
     const result = await chat({ model, system: SLOT_TAG_SYSTEM, messages: [{ role: 'user', content: lines.join('\n') }],
-      maxTokens: SLOT_TAG_MAX_TOKENS, abortSignal, responseSchema: SLOT_TAG_SCHEMA, cacheSystem: true });
+      maxTokens: SLOT_TAG_MAX_TOKENS, thinking: 'off', abortSignal, responseSchema: SLOT_TAG_SCHEMA, cacheSystem: true });
     if (result.stopReason === 'length') return { rows, called: true, failed: true };
     text = result.text;
   } catch (err) {
@@ -157,13 +161,20 @@ export async function tagSlots<T extends TaggableRow>(engine: BrainEngine, sourc
     return { rows, called: true, failed: true };
   }
   if (!Array.isArray(slots)) return { rows, called: true, failed: true };
+  const NON_SELF_RELATIONS: ReadonlySet<string> = new Set(['lead', 'vendor', 'manager', 'employer']);
   const out = [...rows];
   const tagged = new Set<number>();
   for (const s of slots as Array<{ i?: unknown; dimension?: unknown; value?: unknown; scope?: unknown }>) {
     const c = typeof s?.i === 'number' && Number.isInteger(s.i) ? candidates[s.i - 1] : undefined;
     if (!c || tagged.has(c.i)) continue;
     const slot = normalizeSlot(s.dimension, s.value, c.row.entity_slug, s.scope);
-    if (!slot || !TAGGED_SLOT_SET.has(slotBaseDimension(slot.dimension))) continue;
+    const base = slot ? slotBaseDimension(slot.dimension) : '';
+    if (!slot || !TAGGED_SLOT_SET.has(base)) continue;
+    if (NON_SELF_RELATIONS.has(base)) {
+      const entityTail = c.row.entity_slug!.split('/').pop() ?? '';
+      const valSlug = fallbackSlugify(slot.value) ?? '';
+      if (valSlug && entityTail && valSlug === entityTail) continue;
+    }
     tagged.add(c.i);
     out[c.i] = { ...c.row, ...slot };
   }

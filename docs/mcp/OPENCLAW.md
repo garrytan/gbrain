@@ -48,6 +48,31 @@ workspace path; on multi-agent hosts prefer the host-supplied workspace. An
 unbound or ambiguous workspace warns and reads no source rather than selecting
 an arbitrary agent's memory.
 
+### Context folding and `unfold(id)`
+
+When `plugins.slots.contextEngine` is set to `gbrain-context-engine`, the
+plugin owns compaction by default using deterministic context folding. When
+OpenClaw triggers compaction (or when assembled messages exceed the turn's
+token budget), older finished tool outputs outside the last two tool-calling
+steps are replaced with compact labelled notes carrying the fold id, tool name,
+byte/line size, and first and last lines. Full payloads are kept in a bounded,
+owner-only per-session store under `~/.gbrain/context-folds/` (works on both
+Postgres and repo-less PGLite brains, survives gateway restarts, and isolates
+sessions strictly). The plugin registers the `unfold` tool so the agent can
+reopen any retained output on demand (`unfold({ id: "f1" })`, capped at
+12,000 characters by default). If folding cannot fit the available token room,
+or when manual `/compact` includes custom instructions, compaction falls back
+automatically to OpenClaw's built-in summary compactor.
+
+**Say to your agent:** *"Reopen folded tool output f1 with unfold and inspect the exact stack trace."*
+
+To disable context folding and delegate every compaction straight to OpenClaw's
+runtime compactor, set any of:
+
+- `plugins.entries.gbrain-context-engine.config.contextFolding: false` in `openclaw.json` (optional tuning knobs: `contextFoldingTargetRatio`, `contextFoldingKeepSteps`, `contextFoldingMinChars`, `contextFoldingUnfoldCap`, `contextFoldingDir`)
+- `"context_folding": false` in `~/.gbrain/config.json`
+- `GBRAIN_CONTEXT_FOLDING=0` in the OpenClaw gateway environment
+
 The factory also accepts zero arguments from current hosts. Its `assemble`
 keeps the current prompt separate from fenced stored transcript history; an
 identical trailing legacy user message is already the current turn. The

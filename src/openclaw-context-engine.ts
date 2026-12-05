@@ -22,6 +22,7 @@
 
 import { isAbsolute } from 'node:path';
 import { createGBrainContextEngine, ENGINE_ID, ENGINE_NAME, ENGINE_API_VERSION, type ContextEngine } from './core/context-engine.ts';
+import { createUnfoldTool, foldingOptionsFromPluginConfig, getSharedFoldStore, resolveContextFoldingConfig, type PluginFoldingConfigInput, type UnfoldToolDefinition } from './core/context/folding.ts';
 import type { ResolveEntitiesFn } from './core/context/reflex.ts';
 
 /**
@@ -43,9 +44,21 @@ interface PluginEntry {
   register(api: PluginApi): void;
 }
 
+interface PluginToolCtx {
+  sessionId?: string;
+  sessionKey?: string;
+  workspaceDir?: string;
+  agentId?: string;
+  [key: string]: unknown;
+}
+
 interface PluginApi {
   registerContextEngine(id: string, factory: (ctx?: PluginCtx) => PluginContextEngine): void;
-  pluginConfig?: { workspaceDir?: string };
+  registerTool?(
+    tool: UnfoldToolDefinition | ((ctx?: PluginToolCtx) => UnfoldToolDefinition | null | undefined),
+    opts?: { name?: string; names?: string[]; optional?: boolean },
+  ): void;
+  pluginConfig?: { workspaceDir?: string } & PluginFoldingConfigInput;
   config?: { agents?: { defaults?: { workspace?: string }; list?: unknown[]; entries?: Record<string, unknown> } };
   logger?: { warn(message: string): void };
 }
@@ -79,6 +92,14 @@ interface PluginCtx {
 }
 
 export function register(api: PluginApi) {
+  const hostSupportsTools = typeof api.registerTool === 'function';
+  const rawFoldingOpts = foldingOptionsFromPluginConfig(api.pluginConfig);
+  const foldingOpts = hostSupportsTools ? rawFoldingOpts : { ...(rawFoldingOpts ?? {}), enabled: false };
+  const foldingCfg = resolveContextFoldingConfig(foldingOpts);
+  if (foldingCfg.disabledReason) {
+    api.logger?.warn(`GBrain context folding disabled: ${foldingCfg.disabledReason}`);
+  }
+  const foldStore = getSharedFoldStore(foldingCfg) ?? undefined;
   const factory = (ctx: PluginCtx = {}): ContextEngine => {
     const configuredWorkspace = api.pluginConfig?.workspaceDir
       ?? ((api.config?.agents?.list?.length ?? 0) === 0 && Object.keys(api.config?.agents?.entries ?? {}).length === 0
@@ -103,6 +124,10 @@ export function register(api: PluginApi) {
           };
         },
         async compact() { return { ok: false, compacted: false, reason: 'workspace-unavailable' }; },
+        async unfold(params) {
+          const id = typeof params?.id === 'string' ? params.id : '';
+          return { ok: false, code: 'fold_not_found', id, message: reason };
+        },
       };
     }
     const hostResolver =
@@ -114,6 +139,8 @@ export function register(api: PluginApi) {
     return createGBrainContextEngine({
       workspaceDir,
       resolveEntities: hostResolver,
+      contextFolding: foldingOpts,
+      foldStore,
     });
   };
   for (const id of [ENGINE_ID, 'gbrain-context-engine']) {
@@ -132,6 +159,22 @@ export function register(api: PluginApi) {
         async commitTurn() { return { status: 'committed' }; },
       };
     });
+  }
+  if (typeof api.registerTool === 'function' && foldingCfg.enabled) {
+    api.registerTool(
+      (toolCtx = {}) => {
+        const activeCfg = resolveContextFoldingConfig(foldingOpts);
+        const activeStore = foldStore ?? getSharedFoldStore(activeCfg);
+        if (!activeCfg.enabled || !activeStore) return null;
+        return createUnfoldTool({
+          store: activeStore,
+          sessionId: toolCtx?.sessionId,
+          sessionKey: toolCtx?.sessionKey,
+          unfoldCap: activeCfg.unfoldCap,
+        });
+      },
+      { name: 'unfold', names: ['unfold'] },
+    );
   }
 }
 

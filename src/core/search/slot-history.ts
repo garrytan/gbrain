@@ -23,14 +23,17 @@
  * (deriveSlotEnds) group every key of one entity as that entity.
  */
 import type { BrainEngine } from '../engine.ts';
+import { lacksRawSql } from '../engine-capabilities.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { PageReadScope } from '../types.ts';
-import { CHANGE_CUE, deriveSlotEnds, isSlotDimension, normalizeSlotScope, SCOPED_SLOT_BASES, SLOT_DIMENSION_ALIASES, SLOT_DIMENSIONS, SLOT_SCOPE_ALIASES, slotBaseDimension } from '../facts/slots.ts';
+import { CONVERSATION_FACTS_SOURCE_PREFIX } from '../facts/audit-sources.ts';
+import { CHANGE_CUE, deriveSlotEnds, findPhraseMatches, isSlotDimension, normalizeSlotScope, SCOPED_SLOT_BASES, SLOT_DIMENSION_ALIASES, SLOT_DIMENSIONS, SLOT_SCOPE_ALIASES, slotBaseDimension, type UnslottedTransitionRow } from '../facts/slots.ts';
 import { factEntitySlugs } from '../mentions/siblings.ts';
 import { NAME_KEY_PAGE_DIRS } from '../entities/basename-dirs.ts';
 import { fallbackSlugify } from '../entities/resolve.ts';
 import { namedEntity } from './entity-anchor.ts';
 import { pageReadFilter } from './read-policy-sql.ts';
-import { factRecency, poolUnbackedKeys, queryTerms, readEntityDatedFacts, readSlotRows, type FactCandidate, type FactPoolScope } from './fact-relevance.ts';
+import { factRecency, poolUnbackedKeys, queryTerms, readEntityDatedFacts, readMentionedEntityDatedFacts, readSlotRows, readUnslottedTransitionRows, type FactCandidate, type FactPoolScope } from './fact-relevance.ts';
 import { extractTemporalWindows, hasHistoryCue, isCurrentValueQuery } from './facts-arm.ts';
 import type { DayRange } from '../temporal-grammar.ts';
 
@@ -371,12 +374,14 @@ interface RankedHistoryEntry {
   row: FactCandidate;
   dateTier: number;
   windowIdx: number;
+  matchedCueDims?: string[];
 }
 
 function orderSlotStints(
   rows: ReadonlyArray<Omit<FactCandidate, 'entity'>>,
   windows: readonly DayRange[] = [],
   canonicalSlug?: string,
+  unslottedTransitions?: readonly UnslottedTransitionRow[],
 ): RankedHistoryEntry[] {
   const values = rows.map(r => ({ ...r, id: Number(r.id), entity: true }));
   const lastHashByDim = new Map<string, string | null | undefined>();
@@ -394,20 +399,26 @@ function orderSlotStints(
   if (!windows.length) {
     return [...heads.reverse(), ...restatements.reverse()].map(row => ({ row, dateTier: 0, windowIdx: -1 }));
   }
-  const derivedEnds = deriveSlotEnds(values.flatMap(r =>
-    r.entity_slug && r.dimension && r.value_hash
-      ? [{
-          id: r.id,
-          source_id: r.source_id,
-          entity_slug: canonicalSlug ?? r.entity_slug,
-          dimension: r.dimension,
-          value_hash: r.value_hash,
-          valid_from: r.valid_from,
-          source_markdown_slug: r.source_markdown_slug ?? null,
-          fact: r.fact,
-        }]
-      : [],
-  ));
+  const derivedEnds = deriveSlotEnds(
+    values.flatMap(r =>
+      r.entity_slug && r.dimension && r.value_hash
+        ? [{
+            id: r.id,
+            source_id: r.source_id,
+            entity_slug: canonicalSlug ?? r.entity_slug,
+            dimension: r.dimension,
+            value: r.value ?? null,
+            value_hash: r.value_hash,
+            valid_from: r.valid_from,
+            source_markdown_slug: r.source_markdown_slug ?? null,
+            fact: r.fact,
+            attributed_to: r.attributed_to ?? null,
+            kind: r.kind ?? null,
+          }]
+        : [],
+    ),
+    unslottedTransitions,
+  );
   const scoreRow = (row: FactCandidate): RankedHistoryEntry => {
     const effectiveUntil = row.valid_until ?? derivedEnds.get(row.id) ?? null;
     const m = temporalWindowMatch(row.valid_from, effectiveUntil, windows);
@@ -698,6 +709,104 @@ function filterScopedSlotRows<T extends { dimension?: string | null; fact: strin
   return { rows: rows.filter(r => kept.has(r)), narrowedScopes };
 }
 
+/** Relational dimensions where a fact may be filed under the counterpart entity's slug (e.g. person vs project). */
+const CROSS_ENTITY_DIMENSIONS: ReadonlySet<string> = new Set([
+  'lead', 'vendor', 'owner', 'manager', 'employer', 'role', 'team', 'project', 'advisor', 'board', 'relation',
+]);
+
+/** Tighter lead cue for cross-entity facts so unrelated employee promotions ('named Senior Engineer at Org') never leak into 'who led Org'. */
+const CROSS_ENTITY_LEAD_RE = new RegExp(
+  String.raw`\b(leads?(?!\s+time\b)|leaders?|[\p{L}]+_leads?(?!\s+time\b)|led\s+by|(?<![-/–])(?-i:[Ll]ed)\s+${LEAD_OBJECT_GUARD}|(?:is|are|was|were|been|started|began|to)\s+leading(?!\s+(?:to|up\s+to|into|away|astray|off|out|on)\b)|leading\s+${LEAD_OBJECT_GUARD}|headed\s+by|(?:headed|heading)(?:\s+up)?\s+${LEAD_OBJECT_GUARD}|head\s+of|in\s+charge\s+of|(?:runs?|ran|running)\s+${LEAD_OBJECT_GUARD}|oversees?|oversaw|overseen|overseeing|dris?|took\s+over|handed\s+(?:off|over))\b`,
+  'iu',
+);
+
+/** Exact surface phrases that identify this entity in fact prose (for cross-entity recovery). */
+function entityMentionPhrases(keys: EntityKeys, entityTitle: string | null): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const add = (raw: string | null | undefined, requireMultiWord = false) => {
+    const trimmed = raw?.trim();
+    if (!trimmed) return;
+    const words = trimmed.match(WORD_SPAN_RE) ?? [];
+    if (!words.length) return;
+    if (requireMultiWord && words.length < 2) return;
+    if (words.length === 1 && (words[0]!.length < 3 || SCOPE_STOPWORDS.has(words[0]!.toLowerCase()))) return;
+    const phrase = words.join(' ');
+    const norm = phrase.toLowerCase();
+    if (seen.has(norm)) return;
+    seen.add(norm);
+    out.push(phrase);
+  };
+  add(entityTitle, false);
+  const isBacked = keys.canonical.includes('/');
+  const canonicalTail = isBacked ? keys.canonical.slice(keys.canonical.lastIndexOf('/') + 1) : keys.canonical;
+  add(canonicalTail.replace(/-/g, ' '), !entityTitle && !isBacked);
+  for (const slug of keys.slugs) {
+    const tail = slug.includes('/') ? slug.slice(slug.lastIndexOf('/') + 1) : slug;
+    add(tail.replace(/-/g, ' '), true);
+  }
+  return out;
+}
+
+const TRAILING_CAP_ALLOWED_RE = /^\s+(?:I\b|Q[1-4]\b|(?:Mon|Tue|Tues|Wed|Thu|Thur|Thurs|Fri|Sat|Sun|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday|Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec|January|February|March|April|June|July|August|September|October|November|December)\b)/u;
+
+/**
+ * Strict word-boundary entity mention check. Multi-word names never match near-names ('Project Sandpiper' vs
+ * 'Project Sandpaper'), and trailing/leading proper-noun continuations ('Alice Example Jr', 'Nova Labs',
+ * 'Project Alpha Two') are vetoed so an extended entity name never leaks into its prefix entity.
+ */
+function factMentionsEntity(fact: string, phrases: readonly string[]): boolean {
+  for (const phrase of phrases) {
+    const words = phrase.match(WORD_SPAN_RE) ?? [];
+    if (!words.length) continue;
+    for (const m of findPhraseMatches(fact, words)) {
+      const after = fact.slice(m.end);
+      if (/^\s+\p{Lu}[\p{L}\p{N}'’.-]*/u.test(after) && !TRAILING_CAP_ALLOWED_RE.test(after)) continue;
+      const before = fact.slice(0, m.start);
+      const prevCap = /([\p{Lu}][\p{L}\p{N}'’-]+)\s+$/u.exec(before);
+      if (prevCap && words.length === 1) {
+        const prevStart = m.start - prevCap[0].length;
+        const beforePrev = fact.slice(0, prevStart).trimEnd();
+        const atSentenceStart = beforePrev.length === 0 || /[.!?:"]$/.test(beforePrev);
+        if (!atSentenceStart) continue;
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+const CLAUSE_SPLIT_RE = /(?:[.;!?\n]+|\s+\b(?:and|but|while|whereas)\b\s+)/iu;
+const CLAUSE_VERB_HEAD_RE = /^(?:(?:now|also|then|recently|later)\s+)?(?:leads?|led|leading|heads?|headed|heading|runs?|ran|running|oversees?|oversaw|took\s+over|switched|replaced|migrated|moved|uses?|buys?|contracts?)\b/iu;
+
+/** True when `re` matches in a clause of `fact` that also mentions one of `phrases` (or inherits a subject clause mentioning it). */
+function crossEntityClauseMatches(fact: string, re: RegExp, phrases: readonly string[]): boolean {
+  if (!phrases.length) return re.test(fact);
+  const clauses = fact.split(CLAUSE_SPLIT_RE).map(c => c.trim()).filter(Boolean);
+  if (clauses.length <= 1) return re.test(fact) && factMentionsEntity(fact, phrases);
+  for (let i = 0; i < clauses.length; i++) {
+    const clause = clauses[i]!;
+    if (!re.test(clause)) continue;
+    if (factMentionsEntity(clause, phrases)) return true;
+    if (i > 0 && CLAUSE_VERB_HEAD_RE.test(clause)) {
+      const prevHead = clauses[i - 1]!.replace(/^(?:the|a|an)\s+/iu, '').replace(/\s+[a-z].*$/u, '').trim();
+      if (prevHead && factMentionsEntity(prevHead, phrases)) return true;
+    }
+  }
+  return false;
+}
+
+/** True when `otherSlug` is a strict extension of one of `ownSlugs` (e.g. 'alice-example-jr' vs 'alice-example'). */
+function isExtendedEntitySlug(otherSlug: string | null | undefined, ownSlugs: readonly string[]): boolean {
+  if (!otherSlug) return false;
+  const otherTail = otherSlug.includes('/') ? otherSlug.slice(otherSlug.lastIndexOf('/') + 1) : otherSlug;
+  for (const own of ownSlugs) {
+    const ownTail = own.includes('/') ? own.slice(own.lastIndexOf('/') + 1) : own;
+    if (otherTail.length > ownTail.length && ('-' + otherTail + '-').includes('-' + ownTail + '-')) return true;
+  }
+  return false;
+}
+
 function selectTemporalFacts(
   attrQuery: string,
   dims: readonly string[],
@@ -708,6 +817,7 @@ function selectTemporalFacts(
   windows: readonly DayRange[] = [],
   narrowedScopes?: ReadonlyMap<string, ReadonlySet<string>>,
   entityType?: string | null,
+  crossEntityIds?: ReadonlySet<number>,
 ): { tier1: RankedHistoryEntry[]; fallback: FactCandidate[] } {
   if (!datedRows.length) return { tier1: [], fallback: [] };
   const topics = extractTopicStems(attrQuery, keys, entityTitle);
@@ -744,7 +854,7 @@ function selectTemporalFacts(
 
   const eligibleRows = narrowedScopes?.size
     ? datedRows.filter(row => {
-        if (!row.dimension) return true;
+        if (crossEntityIds?.has(row.id) || !row.dimension) return true;
         const base = slotBaseDimension(row.dimension);
         let narrow = narrowedScopes.get(base);
         let matcher = narrowedMatchers.get(base);
@@ -768,16 +878,19 @@ function selectTemporalFacts(
 
   const dimSet = new Set(expandAllowedDimensions(dims));
   const scored = eligibleRows.map(row => {
+    const isCrossEntity = crossEntityIds?.has(row.id) ?? false;
     const stems = factStems(row.fact);
-    const rowBase = row.dimension != null ? slotBaseDimension(row.dimension) : null;
-    const dimMatch = row.dimension != null && (dimSet.has(row.dimension) || (rowBase != null && dimSet.has(rowBase)));
+    const rowBase = !isCrossEntity && row.dimension != null ? slotBaseDimension(row.dimension) : null;
+    const dimMatch = !isCrossEntity && row.dimension != null && (dimSet.has(row.dimension) || (rowBase != null && dimSet.has(rowBase)));
     const metricNorm = row.claim_metric ? stemToken(row.claim_metric) : '';
     const metricRaw = row.claim_metric?.toLowerCase() ?? '';
-    const claimMatch = !!metricRaw && effectiveTopics.some(t => metricNorm === t || metricRaw === t || metricRaw.includes(t));
-    const dimCueMatch = dims.some(d => {
-      const re = DIMENSION_FACT_CUES.get(d);
+    const claimMatch = !isCrossEntity && !!metricRaw && effectiveTopics.some(t => metricNorm === t || metricRaw === t || metricRaw.includes(t));
+    const crossPhrases = isCrossEntity ? entityMentionPhrases(keys, entityTitle) : [];
+    const matchedCueDims = dims.filter(d => {
+      if (isCrossEntity && !CROSS_ENTITY_DIMENSIONS.has(d)) return false;
+      const re = isCrossEntity && d === 'lead' ? CROSS_ENTITY_LEAD_RE : DIMENSION_FACT_CUES.get(d);
       if (!re) return false;
-      let matched = re.test(row.fact);
+      let matched = isCrossEntity ? crossEntityClauseMatches(row.fact, re, crossPhrases) : re.test(row.fact);
       if (!matched && d === 'lead') {
         matched = stripEntityName(row.fact, keys.canonical ?? keys.slugs[0] ?? '', entityTitle, entityType).entityIsLeadObject;
       }
@@ -788,17 +901,18 @@ function selectTemporalFacts(
       const matcher = narrowedMatchers.get(d);
       return !matcher || factMatchesScopeEvidence(row.fact, stems, matcher);
     });
+    const dimCueMatch = matchedCueDims.length > 0;
     let topicHits = 0;
     for (const t of effectiveTopics) if (stems.has(t)) topicHits++;
     const scopeText = row.claim_metric ? `${row.fact} ${row.claim_metric.replace(/_/g, ' ')}` : row.fact;
     const scopeStems = row.claim_metric ? factStems(scopeText) : stems;
     const matchesAnyNarrowedScope = !allDimsNarrowed
       || [...narrowedMatchers.values()].some(m => factMatchesScopeEvidence(scopeText, scopeStems, m));
-    const untaggedAllowed = !allDimsNarrowed || row.dimension != null || matchesAnyNarrowedScope;
-    const direct = dimMatch || dimCueMatch || ((claimMatch || topicHits > 0) && untaggedAllowed);
+    const untaggedAllowed = !allDimsNarrowed || (!isCrossEntity && row.dimension != null) || matchesAnyNarrowedScope;
+    const direct = isCrossEntity ? dimCueMatch : (dimMatch || dimCueMatch || ((claimMatch || topicHits > 0) && untaggedAllowed));
     const rank = (dimMatch ? 4 : 0) + (claimMatch ? 4 : 0) + (dimCueMatch ? 2 : 0) + Math.min(topicHits, 4);
     const wm = temporalWindowMatch(row.valid_from, row.valid_until, windows);
-    return { row, direct, untaggedAllowed, rank, dateTier: wm.tier, windowIdx: wm.windowIdx };
+    return { row, isCrossEntity, matchedCueDims, direct, untaggedAllowed, rank, dateTier: wm.tier, windowIdx: wm.windowIdx };
   });
 
   // Direct matches always stay ahead of co-group additions so sharing a metric/dimension never evicts matching evidence.
@@ -808,10 +922,10 @@ function selectTemporalFacts(
   for (const s of scored) {
     if (!s.direct) continue;
     directRows.push(s);
-    if (s.row.claim_metric) matchedMetrics.add(s.row.claim_metric.toLowerCase());
-    if (s.row.dimension) matchedDims.add(s.row.dimension);
+    if (!s.isCrossEntity && s.row.claim_metric) matchedMetrics.add(s.row.claim_metric.toLowerCase());
+    if (!s.isCrossEntity && s.row.dimension) matchedDims.add(s.row.dimension);
   }
-  const coGroupRows = scored.filter(s => !s.direct && s.untaggedAllowed && (
+  const coGroupRows = scored.filter(s => !s.direct && !s.isCrossEntity && s.untaggedAllowed && (
     (s.row.claim_metric != null && matchedMetrics.has(s.row.claim_metric.toLowerCase()))
     || (s.row.dimension != null && matchedDims.has(s.row.dimension))
   ));
@@ -831,14 +945,14 @@ function selectTemporalFacts(
   const tier1 = [
     ...interleaveByWindow(directRows, windows.length),
     ...interleaveByWindow(coGroupRows, windows.length),
-  ].slice(0, MAX_GENERAL_HISTORY_ROWS).map(s => ({ row: s.row, dateTier: s.dateTier, windowIdx: s.windowIdx }));
+  ].slice(0, MAX_GENERAL_HISTORY_ROWS).map(s => ({ row: s.row, dateTier: s.dateTier, windowIdx: s.windowIdx, matchedCueDims: s.matchedCueDims }));
 
   if (hasSlotted || tier1.length >= 2) return { tier1, fallback: [] };
 
   const tier1Ids = new Set(tier1.map(r => r.row.id));
   const cap = tier1.length === 0 ? MAX_FALLBACK_EMPTY_ROWS : MAX_FALLBACK_SPARSE_ROWS;
   const fallback = eligibleRows
-    .filter(r => !tier1Ids.has(r.id))
+    .filter(r => !tier1Ids.has(r.id) && !crossEntityIds?.has(r.id))
     .map(row => {
       const m = temporalWindowMatch(row.valid_from, row.valid_until, windows);
       return { row, dateTier: m.tier, windowIdx: m.windowIdx };
@@ -1066,19 +1180,49 @@ export async function readSlotHistory(
   const keys = await entityKeys(engine, named.source_id, named.entity_slug, readScope);
   const windows = extractTemporalWindows(query, asOf);
   const targetWindows = windows.length ? windows : undefined;
+  const wantCrossEntity = allDims.some(d => CROSS_ENTITY_DIMENSIONS.has(d));
+  const mentionPhrases = wantCrossEntity ? entityMentionPhrases(keys, page?.title ?? null) : [];
+
+  const loadCrossEntity = async (): Promise<FactCandidate[]> => {
+    if (!mentionPhrases.length) return [];
+    const raw = await readMentionedEntityDatedFacts(engine, scope, keys.source_id, keys.slugs, mentionPhrases, { targetWindows });
+    return raw.filter(r => !isExtendedEntitySlug(r.entity_slug, keys.slugs) && factMentionsEntity(r.fact, mentionPhrases));
+  };
 
   if (slotDims.length > 0) {
     const slotTargets = keys.slugs.flatMap(entity_slug => slotDims.map(dimension => ({ source_id: keys.source_id, entity_slug, dimension })));
     const includeScoped = slotDims.some(d => SCOPED_SLOT_BASES.has(d));
-    const [rawSlotRows, datedRows] = await Promise.all([
+    const [rawSlotRows, datedRows, crossRows] = await Promise.all([
       readSlotRows(engine, scope, slotTargets, { includeScoped }),
       readEntityDatedFacts(engine, scope, keys.source_id, keys.slugs, { allowedDimensions: expandAllowedDimensions(allDims), targetWindows }),
+      loadCrossEntity(),
     ]);
     const { rows: slotRows, narrowedScopes } = filterScopedSlotRows(rawSlotRows, slotDims, attrQuery, keys, page?.title ?? null);
-    const slotted = orderSlotStints(slotRows, windows, keys.canonical);
     const evaluatedSlotIds = new Set(rawSlotRows.map(r => Number(r.id)));
-    const unslottedPool = datedRows.filter(r => !evaluatedSlotIds.has(Number(r.id)));
-    const { tier1, fallback } = selectTemporalFacts(attrQuery, allDims, keys, page?.title ?? null, unslottedPool, slotted.length > 0, windows, narrowedScopes, page?.type ?? null);
+    const ownUnslotted = datedRows.filter(r => !evaluatedSlotIds.has(Number(r.id)));
+    const ownIds = new Set([...evaluatedSlotIds, ...ownUnslotted.map(r => Number(r.id))]);
+    const uniqueCross = crossRows.filter(r => !ownIds.has(Number(r.id)));
+    const crossEntityIds = uniqueCross.length ? new Set(uniqueCross.map(r => Number(r.id))) : undefined;
+    const unslottedPool = uniqueCross.length ? [...ownUnslotted, ...uniqueCross] : ownUnslotted;
+    const { tier1, fallback } = selectTemporalFacts(attrQuery, allDims, keys, page?.title ?? null, unslottedPool, slotRows.length > 0, windows, narrowedScopes, page?.type ?? null, crossEntityIds);
+    const entityPhrases = entityMentionPhrases(keys, page?.title ?? null);
+    const isConvRow = (r: FactCandidate) => typeof r.source === 'string' && r.source.startsWith(CONVERSATION_FACTS_SOURCE_PREFIX);
+    const isActiveRow = (r: FactCandidate) => !r.is_ended && r.valid_until == null;
+    const unslottedTransitions: UnslottedTransitionRow[] = [
+      ...ownUnslotted.filter(r => r.dimension == null && r.valid_from != null && isActiveRow(r) && isConvRow(r)).map(r => ({
+        id: r.id, source_id: r.source_id, entity_slug: keys.canonical, valid_from: r.valid_from,
+        source_markdown_slug: r.source_markdown_slug ?? null, fact: r.fact, attributed_to: r.attributed_to ?? null, kind: r.kind ?? null,
+        entity_phrases: entityPhrases,
+      })),
+      ...tier1.filter(e => crossEntityIds?.has(e.row.id) && e.row.valid_from != null && isActiveRow(e.row) && isConvRow(e.row) && (e.matchedCueDims?.length ?? 0) > 0).map(e => ({
+        id: e.row.id, source_id: e.row.source_id, entity_slug: keys.canonical, valid_from: e.row.valid_from,
+        source_markdown_slug: e.row.source_markdown_slug ?? null, fact: e.row.fact, attributed_to: e.row.attributed_to ?? null, kind: e.row.kind ?? null,
+        allowed_dimensions: e.matchedCueDims!,
+        entity_phrases: entityPhrases,
+        cross_entity: true,
+      })),
+    ];
+    const slotted = orderSlotStints(slotRows, windows, keys.canonical, unslottedTransitions);
     if (!windows.length) {
       return { keys, rows: [...slotted.map(e => e.row), ...tier1.map(e => e.row)], fallbackRows: fallback };
     }
@@ -1090,19 +1234,28 @@ export async function readSlotHistory(
     return { keys, rows: interleaveByWindow(merged, windows.length).map(e => e.row), fallbackRows: fallback };
   }
 
-  const datedRows = await readEntityDatedFacts(engine, scope, keys.source_id, keys.slugs, {
-    allowedDimensions: allDims.length ? expandAllowedDimensions(allDims) : undefined,
-    targetWindows,
-  });
-  const { tier1, fallback } = selectTemporalFacts(attrQuery, allDims, keys, page?.title ?? null, datedRows, false, windows, undefined, page?.type ?? null);
+  const [datedRows, crossRows] = await Promise.all([
+    readEntityDatedFacts(engine, scope, keys.source_id, keys.slugs, {
+      allowedDimensions: allDims.length ? expandAllowedDimensions(allDims) : undefined,
+      targetWindows,
+    }),
+    loadCrossEntity(),
+  ]);
+  const ownIds = new Set(datedRows.map(r => Number(r.id)));
+  const uniqueCross = crossRows.filter(r => !ownIds.has(Number(r.id)));
+  const crossEntityIds = uniqueCross.length ? new Set(uniqueCross.map(r => Number(r.id))) : undefined;
+  const combined = uniqueCross.length ? [...datedRows, ...uniqueCross] : datedRows;
+  const { tier1, fallback } = selectTemporalFacts(attrQuery, allDims, keys, page?.title ?? null, combined, false, windows, undefined, page?.type ?? null, crossEntityIds);
   return { keys, rows: tier1.map(e => e.row), fallbackRows: fallback };
 }
 
 /**
  * Read-time windows (deriveSlotEnds) for the slot facts shown, by fact id: each fact's slot is read across its entity's
- * keys (entityKeys; `known` skips the lookup for an entity already resolved), grouped as that one entity.
+ * keys (entityKeys; `known` skips the lookup for an entity already resolved), grouped as that one entity, along with any
+ * readable unslotted conversation transitions on the same entity (plus shown cross-entity mentions for scoped lead/vendor).
  */
 export async function slotWindows(engine: BrainEngine, scope: FactPoolScope, readScope: PageReadScope, facts: readonly FactCandidate[], known: EntityKeys | null): Promise<Map<number, Date>> {
+  if (lacksRawSql(engine)) return new Map();
   const slotted = facts.filter(f => f.entity_slug && f.dimension && f.value_hash && isSlotDimension(f.dimension));
   if (!slotted.length) return new Map();
   const entities = [...new Map(slotted.map(f => [f.source_id + '\u0000' + f.entity_slug, f])).values()];
@@ -1114,5 +1267,73 @@ export async function slotWindows(engine: BrainEngine, scope: FactPoolScope, rea
     return keys.slugs.map(entity_slug => [[f.source_id, entity_slug, f.dimension].join('\u0000'), { source_id: f.source_id, entity_slug, dimension: f.dimension! }] as const);
   }));
   const rows = await readSlotRows(engine, scope, [...slots.values()]);
-  return deriveSlotEnds(rows.map(r => ({ ...r, entity_slug: canonical.get(r.source_id + '\u0000' + r.entity_slug) ?? r.entity_slug })));
+  if (!rows.length) return new Map();
+  let earliestMs = Infinity;
+  for (const r of rows) {
+    if (r.valid_from == null) continue;
+    const ms = r.valid_from instanceof Date ? r.valid_from.getTime() : Date.parse(r.valid_from);
+    if (!Number.isNaN(ms) && ms < earliestMs) earliestMs = ms;
+  }
+  const entityPairs = resolved.flatMap(k => k.slugs.map(entity_slug => ({ source_id: k.source_id, entity_slug })));
+  let unslottedRows: Awaited<ReturnType<typeof readUnslottedTransitionRows>> = [];
+  if (Number.isFinite(earliestMs)) {
+    try {
+      unslottedRows = await readUnslottedTransitionRows(engine, scope, entityPairs, { minValidFrom: new Date(earliestMs) });
+    } catch (err) { // silent-read-ok: auxiliary unslotted transition read falls back to already-fetched slotRows ends
+      rethrowCapabilityRefusal(err);
+      unslottedRows = [];
+    }
+  }
+  const transitions: UnslottedTransitionRow[] = unslottedRows.map(r => ({
+    ...r,
+    entity_slug: canonical.get(r.source_id + '\u0000' + r.entity_slug) ?? r.entity_slug,
+  }));
+  // Also let shown cross-entity conversation facts mentioning a slotted lead/vendor entity close ONLY those scoped dimensions.
+  const scopedEntities = new Map<string, { keys: EntityKeys; dims: Set<string> }>();
+  for (let i = 0; i < entities.length; i++) {
+    const f = entities[i]!;
+    const k = resolved[i]!;
+    const dims = new Set<string>();
+    for (const s of slotted) {
+      if (s.source_id === f.source_id && k.slugs.includes(s.entity_slug!)) {
+        const base = slotBaseDimension(s.dimension!);
+        if (SCOPED_SLOT_BASES.has(base)) dims.add(base);
+      }
+    }
+    if (dims.size > 0) {
+      const sk = `${k.source_id}\u0000${k.canonical}`;
+      const existing = scopedEntities.get(sk);
+      if (existing) { for (const d of dims) existing.dims.add(d); }
+      else scopedEntities.set(sk, { keys: k, dims });
+    }
+  }
+  if (scopedEntities.size > 0) {
+    const seenTransitionIds = new Set(transitions.map(t => `${t.source_id}\u0000${t.entity_slug}\u0000${t.id}`));
+    for (const { keys: k, dims } of scopedEntities.values()) {
+      const phrases = entityMentionPhrases(k, null);
+      if (!phrases.length) continue;
+      const allowedDims = [...dims];
+      for (const f of facts) {
+        if (f.source_id !== k.source_id || f.valid_from == null || f.is_ended || f.valid_until != null) continue;
+        if (f.entity_slug && k.slugs.includes(f.entity_slug)) continue;
+        if (typeof f.source !== 'string' || !f.source.startsWith(CONVERSATION_FACTS_SOURCE_PREFIX)) continue;
+        if (f.attributed_to === 'assistant') continue;
+        if (f.kind != null && f.kind !== 'fact' && f.kind !== 'event') continue;
+        const tKey = `${k.source_id}\u0000${k.canonical}\u0000${f.id}`;
+        if (seenTransitionIds.has(tKey) || !factMentionsEntity(f.fact, phrases)) continue;
+        seenTransitionIds.add(tKey);
+        transitions.push({
+          id: Number(f.id), source_id: f.source_id, entity_slug: k.canonical, valid_from: f.valid_from,
+          source_markdown_slug: f.source_markdown_slug ?? null, fact: f.fact, attributed_to: f.attributed_to ?? null, kind: f.kind ?? null,
+          allowed_dimensions: allowedDims,
+          entity_phrases: phrases,
+          cross_entity: true,
+        });
+      }
+    }
+  }
+  return deriveSlotEnds(
+    rows.map(r => ({ ...r, entity_slug: canonical.get(r.source_id + '\u0000' + r.entity_slug) ?? r.entity_slug })),
+    transitions,
+  );
 }
