@@ -167,6 +167,12 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 #[cfg(test)]
 thread_local! {
+    /// Test probe: the most bytes one batch of a merged scan copied on this thread.
+    static MAX_BATCH_BYTES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+thread_local! {
     /// Test seam: runs on the rolling-back thread right after the rollback releases the writer.
     static ROLLBACK_RELEASED_WRITER: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
         std::cell::RefCell::new(None);
@@ -417,6 +423,9 @@ impl State {
 
 /// Entries a scan copies out under the state lock before it hands them to the caller.
 const SCAN_BATCH: usize = 256;
+/// The most bytes of entries one batch of a merged scan copies (a batch always holds at least one entry): a scan over
+/// large values, such as segment texts, would otherwise copy `SCAN_BATCH` of them at once.
+const SCAN_BATCH_BYTES: usize = 4 * 1024 * 1024;
 
 /// A merged scan that holds the state lock only while it copies a batch of entries, never while
 /// `f` runs, so `f` may read through the same transaction (a vector scan reads each take's row).
@@ -431,11 +440,16 @@ fn scan_unlocked(
     let (mut lo, mut hi) = (start.to_vec(), end.to_vec());
     loop {
         let mut batch: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+        let mut bytes = 0usize;
+        let mut full = false;
         lock(state).scan(&lo, &hi, reverse, &mut |k, v| {
+            bytes += k.len() + v.len();
             batch.push((k.to_vec(), v.to_vec()));
-            batch.len() < SCAN_BATCH
+            full = batch.len() >= SCAN_BATCH || bytes >= SCAN_BATCH_BYTES;
+            #[cfg(test)]
+            MAX_BATCH_BYTES.with(|m| m.set(m.get().max(bytes)));
+            !full
         })?;
-        let full = batch.len() == SCAN_BATCH;
         let Some((last, _)) = batch.last() else {
             return Ok(());
         };
@@ -808,6 +822,34 @@ mod tests {
         })
         .unwrap();
         out
+    }
+
+    /// MF-2: a scan inside a transaction copies a batch of entries at a time; over large values (segment texts of up to
+    /// 1 MiB, twice that as stored hex) a batch of 256 entries would be hundreds of MiB. A batch stops at its byte bound.
+    #[test]
+    fn a_merged_scan_over_large_values_copies_a_bounded_batch_and_still_visits_every_entry() {
+        let s = store();
+        let value = vec![7u8; 1024 * 1024];
+        s.write(|tx| {
+            for i in 0..20u8 {
+                tx.put(&[b'y', i], &value)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        let t = s.begin_transaction(false).unwrap();
+        t.write(|tx| tx.put(b"yz", b"overlay")).unwrap();
+        MAX_BATCH_BYTES.with(|m| m.set(0));
+        let read = t.read().unwrap();
+        let keys = collect(&*read, b"y", b"z", false);
+        assert_eq!(keys.len(), 21);
+        assert!(keys.windows(2).all(|w| w[0] < w[1]), "in key order");
+        let most = MAX_BATCH_BYTES.with(|m| m.get());
+        assert!(
+            most <= SCAN_BATCH_BYTES + value.len() + 16,
+            "a batch copied {most} bytes"
+        );
+        assert!(most >= SCAN_BATCH_BYTES, "the bound was reached: {most}");
     }
 
     #[test]

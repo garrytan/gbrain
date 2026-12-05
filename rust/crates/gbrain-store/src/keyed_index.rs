@@ -421,18 +421,29 @@ impl KvWrite for KeyedWriter<'_> {
 // Building and checking the whole index.
 
 /// Every entry the stored records derive: what the index must hold.
+#[cfg(test)]
 pub(crate) fn expected_entries(read: &dyn KvRead) -> Result<BTreeSet<Vec<u8>>> {
-    let mut out = BTreeSet::new();
-    let mut failure = None;
-    for prefix in [
+    let mut prefixes = record_families();
+    prefixes.extend(segment_ref_families());
+    expected_entries_of(read, &prefixes)
+}
+
+/// The record families every keyed entry but the segment-text ones derive from.
+fn record_families() -> Vec<Vec<u8>> {
+    vec![
         vec![keys::PAGE],
         vec![keys::CHUNK],
         vec![keys::LINK],
         vec![keys::LINK_QUERIES],
-        segment_ref_families()[0].clone(),
-        segment_ref_families()[1].clone(),
-    ] {
-        scan_prefix(read, &prefix, false, &mut |k, v| {
+    ]
+}
+
+/// The entries the records under `prefixes` derive.
+fn expected_entries_of(read: &dyn KvRead, prefixes: &[Vec<u8>]) -> Result<BTreeSet<Vec<u8>>> {
+    let mut out = BTreeSet::new();
+    let mut failure = None;
+    for prefix in prefixes {
+        scan_prefix(read, prefix, false, &mut |k, v| {
             if let Some(family) = family_of(k) {
                 match entries_of(family, k, Some(v)) {
                     Ok(entries) => out.extend(entries),
@@ -473,8 +484,9 @@ pub(crate) const REBUILT_AT_FORMAT: u32 = 12;
 
 /// The store format whose upgrade built the segment-text entries (`SEGMENT_NAMED`, `SEGMENT_RECORDED`). A brain
 /// older than `REBUILT_AT_FORMAT` gets them from [`rebuild`]; one from there up to this format gets only them from
-/// [`build_segment_refs`].
-pub(crate) const SEGMENT_REFS_AT_FORMAT: u32 = crate::format::FORMAT_VERSION;
+/// [`build_segment_refs`]. It is the number 25, not `FORMAT_VERSION`: a later format's upgrade must not build the
+/// entries again for a brain that has them.
+pub(crate) const SEGMENT_REFS_AT_FORMAT: u32 = 25;
 
 /// Writes the segment-text entries the stored manifest rows and recorded texts derive, after dropping any of those
 /// kinds (the format upgrade, in its one write transaction). The other kinds are left as they are. It reads the records
@@ -505,13 +517,15 @@ pub(crate) fn build_segment_refs(tx: &mut dyn KvWrite) -> Result<()> {
     Ok(())
 }
 
-/// How many records [`build_segment_refs`] reads before it writes their entries.
+/// How many records [`build_segment_refs`] reads before it writes their entries, and the most bytes of records it holds
+/// at once (a page ends at whichever it reaches first; a record is never split).
 const BUILD_PAGE: usize = 4096;
+const BUILD_PAGE_BYTES: usize = 8 * 1024 * 1024;
 
 /// One page of records, key and value, in key order.
 type RecordPage = Vec<(Vec<u8>, Vec<u8>)>;
 
-/// Calls `f` with the records under `prefix`, `BUILD_PAGE` at a time in key order. `f` may write to the transaction
+/// Calls `f` with the records under `prefix`, `BUILD_PAGE` records or `BUILD_PAGE_BYTES` bytes at a time in key order. `f` may write to the transaction
 /// between pages (a scan callback cannot), but must not write under `prefix` past the page it was given.
 fn for_each_page(
     tx: &mut dyn KvWrite,
@@ -524,11 +538,14 @@ fn for_each_page(
     let mut from = prefix.to_vec();
     loop {
         let mut page = Vec::new();
+        let mut bytes = 0usize;
+        let mut full = false;
         tx.scan(&from, &end, false, &mut |k, v| {
+            bytes += k.len() + v.len();
             page.push((k.to_vec(), v.to_vec()));
-            page.len() < BUILD_PAGE
+            full = page.len() >= BUILD_PAGE || bytes >= BUILD_PAGE_BYTES;
+            !full
         })?;
-        let full = page.len() == BUILD_PAGE;
         if let Some((last, _)) = page.last() {
             from = last.clone();
             from.push(0);
@@ -546,10 +563,11 @@ pub(crate) fn rebuild(tx: &mut dyn KvWrite) -> Result<()> {
     for key in stored_entries(&*tx)? {
         tx.delete(&key)?;
     }
-    for key in expected_entries(&*tx)? {
+    for key in expected_entries_of(&*tx, &record_families())? {
         tx.put(&key, &[])?;
     }
-    Ok(())
+    // The segment-text entries are written a page of records at a time, not held whole (`build_segment_refs`).
+    build_segment_refs(tx)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -933,34 +951,55 @@ pub(crate) fn segment_text_named(read: &dyn KvRead, source_id: &str, sha: &[u8])
         return failed.map_or(Ok(found), Err);
     }
     let prefix = segment_prefix(SEGMENT_NAMED, source_id, sha);
-    let mut rows = Vec::new();
-    scan_prefix(read, &prefix, false, &mut |k, _| {
+    // The entries are walked a page at a time and the walk stops at the first row that names the text, so a text
+    // many rows name costs one page, not a copy of every key.
+    let mut found = false;
+    crate::kv::for_each_prefix_paged(read, &prefix, LOOKUP_PAGE, &mut |k, _| {
         if k.len() == prefix.len() + MANIFEST_KEY_LEN - 2 {
-            rows.push(k[prefix.len()..].to_vec());
+            let mut key = vec![keys::PAGE_BODY, crate::page_body::MANIFEST];
+            key.extend_from_slice(&k[prefix.len()..]);
+            if let Some(value) = read.get(&key)?
+                && matches(&value)?
+            {
+                found = true;
+                return Ok(false);
+            }
         }
-        true
+        Ok(true)
     })?;
-    for tail in rows {
-        let mut key = vec![keys::PAGE_BODY, crate::page_body::MANIFEST];
-        key.extend_from_slice(&tail);
-        if let Some(value) = read.get(&key)?
-            && matches(&value)?
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    Ok(found)
 }
+
+/// How many entries one scan of a text lookup reads ([`segment_text_named`], [`for_each_segment_text_staging`]).
+const LOOKUP_PAGE: usize = 64;
 
 /// The ids of the stagings that recorded text `sha` of `source_id` (`page_body_staging_texts`), in byte order. Each
 /// entry's record is read back and checked, as in [`segment_text_named`].
+#[cfg(test)]
 pub(crate) fn segment_text_stagings(
     read: &dyn KvRead,
     source_id: &str,
     sha: &[u8],
 ) -> Result<Vec<String>> {
+    let mut out = BTreeSet::new();
+    for_each_segment_text_staging(read, source_id, sha, &mut |id| {
+        out.insert(id);
+        Ok(true)
+    })?;
+    Ok(out.into_iter().collect())
+}
+
+/// Calls `f` with the id of each staging that recorded text `sha` of `source_id`, in byte order, until it returns false
+/// or fails. The entries are read a page at a time, so a stop leaves the rest unread: a text many stagings recorded costs
+/// the pages `f` asks for, not every id.
+pub(crate) fn for_each_segment_text_staging(
+    read: &dyn KvRead,
+    source_id: &str,
+    sha: &[u8],
+    f: &mut dyn FnMut(String) -> Result<bool>,
+) -> Result<()> {
     if sha.len() != SHA_LEN {
-        return Ok(Vec::new());
+        return Ok(());
     }
     let family = vec![keys::PAGE_BODY, crate::page_body::STAGING_TEXT];
     let recorded = |key: &[u8], value: &[u8]| -> Result<Option<String>> {
@@ -970,37 +1009,43 @@ pub(crate) fn segment_text_stagings(
                 .then(|| String::from_utf8_lossy(staging).into_owned()),
         )
     };
-    let mut out = BTreeSet::new();
     if full_scan() {
+        let mut ids = BTreeSet::new();
         let mut failed = None;
         scan_prefix(read, &family, false, &mut |k, v| {
             if k.len() > family.len() + SHA_LEN {
                 match recorded(k, v) {
-                    Ok(hit) => out.extend(hit),
+                    Ok(hit) => ids.extend(hit),
                     Err(e) => failed = Some(e),
                 }
             }
             failed.is_none()
         })?;
-        return failed.map_or(Ok(out.into_iter().collect()), Err);
+        if let Some(e) = failed {
+            return Err(e);
+        }
+        for id in ids {
+            if !f(id)? {
+                break;
+            }
+        }
+        return Ok(());
     }
     let prefix = segment_prefix(SEGMENT_RECORDED, source_id, sha);
-    let mut stagings = Vec::new();
-    scan_prefix(read, &prefix, false, &mut |k, _| {
+    crate::kv::for_each_prefix_paged(read, &prefix, LOOKUP_PAGE, &mut |k, _| {
         if k.len() > prefix.len() {
-            stagings.push(k[prefix.len()..].to_vec());
+            let mut key = family.clone();
+            key.extend_from_slice(&k[prefix.len()..]);
+            key.extend_from_slice(sha);
+            if let Some(value) = read.get(&key)?
+                && let Some(id) = recorded(&key, &value)?
+                && !f(id)?
+            {
+                return Ok(false);
+            }
         }
-        true
-    })?;
-    for staging in stagings {
-        let mut key = family.clone();
-        key.extend_from_slice(&staging);
-        key.extend_from_slice(sha);
-        if let Some(value) = read.get(&key)? {
-            out.extend(recorded(&key, &value)?);
-        }
-    }
-    Ok(out.into_iter().collect())
+        Ok(true)
+    })
 }
 
 #[cfg(test)]

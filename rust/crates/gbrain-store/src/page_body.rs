@@ -939,15 +939,16 @@ pub(crate) fn delete_slug_stagings(
 
 /// Retention purge: deletes each text in `refs` that no manifest row still names and no live
 /// staging recorded, in the purge's transaction, as PGLite's `purgeDeletedPages` deletes them
-/// (`NOT EXISTS` a manifest row, `NOT stagingNeedsTextSql`). A text another page shares stays.
-/// This store has no persistence requests, so a staging is live by its state alone. Each text is
-/// looked up on its own (`purge_sweep::TextRefs`), so the purge reads the manifest rows and recorded
+/// (`NOT EXISTS` a manifest row, `NOT stagingNeedsTextSql`). A text another page shares stays, and so does one a
+/// staging recorded that is live: in a live state, or named by a request that has not finished
+/// (`journal::request_held_staging_ids`, read once and only when a staging that is not live by state recorded a text).
+/// Each text is looked up on its own (`purge_sweep::TextRefs`), so the purge reads the manifest rows and recorded
 /// texts of the purged pages' texts only.
 pub(crate) fn delete_purged_texts(
     tx: &mut dyn KvWrite,
     refs: &BTreeSet<(String, Vec<u8>)>,
 ) -> Result<()> {
-    let mut checks = purge_sweep::TextRefs::by_state();
+    let mut checks = purge_sweep::TextRefs::new();
     for (source_id, sha) in refs {
         if !checks.needed(&*tx, source_id, sha)? {
             tx.delete(&text_key(source_id, sha))?;

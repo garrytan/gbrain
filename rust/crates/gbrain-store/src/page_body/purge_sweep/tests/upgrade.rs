@@ -268,6 +268,12 @@ fn measure_the_format_25_upgrade() {
         ["build", rows, dir] => {
             let rows: usize = rows.parse().unwrap();
             let dir = std::path::Path::new(dir);
+            // The fixture overwrites manifest rows and stamps the records as format 20: only a directory made for it.
+            assert!(
+                !dir.exists() || dir.read_dir().unwrap().next().is_none(),
+                "{} is not empty: the fixture builder writes only into a new directory",
+                dir.display()
+            );
             let store = Store::open_dir(dir, OpenOptions::default()).unwrap();
             add_page(&store, 0, &["template text\n".to_string()]);
             drop(store);

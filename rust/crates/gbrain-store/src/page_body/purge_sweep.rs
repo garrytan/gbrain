@@ -53,26 +53,13 @@ fn page_stagings(
 /// every manifest row or staging of the store. The request journal is read once, and only when a text was recorded by
 /// a staging that is not in a live state.
 pub(super) struct TextRefs {
-    /// Count a staging an unfinished request holds as live (the purge's sweep and probes); the retention purge counts
-    /// a staging's state alone.
-    with_held: bool,
+    /// The staging ids an unfinished request holds, read on the first staging that is not live by state.
     held: Option<HashSet<String>>,
 }
 
 impl TextRefs {
     pub(super) fn new() -> Self {
-        TextRefs {
-            with_held: true,
-            held: None,
-        }
-    }
-
-    /// The checks of the retention purge (`delete_purged_texts`): a staging is live by its state alone.
-    pub(super) fn by_state() -> Self {
-        TextRefs {
-            with_held: false,
-            held: None,
-        }
+        TextRefs { held: None }
     }
 
     /// Whether a manifest row of any page names text `sha` of `source_id`.
@@ -80,35 +67,33 @@ impl TextRefs {
         crate::keyed_index::segment_text_named(read, source_id, sha)
     }
 
-    /// Whether a live staging recorded text `sha` of `source_id`.
+    /// Whether a live staging recorded text `sha` of `source_id`. The stagings are walked a page at a time and the walk
+    /// ends at the first live one.
     pub(super) fn recorded_by_live(
         &mut self,
         read: &dyn KvRead,
         source_id: &str,
         sha: &[u8],
     ) -> Result<bool> {
-        for id in crate::keyed_index::segment_text_stagings(read, source_id, sha)? {
+        let mut live = false;
+        crate::keyed_index::for_each_segment_text_staging(read, source_id, sha, &mut |id| {
             let Some(staging) = get_json::<StagingRecord>(read, &staging_key(&id))? else {
-                continue;
+                return Ok(true);
             };
             if LIVE_STAGING_STATES.contains(&staging.state.as_str()) {
-                return Ok(true);
-            }
-            if !self.with_held {
-                continue;
+                live = true;
+                return Ok(false);
             }
             if self.held.is_none() {
                 self.held = Some(request_held_staging_ids(read)?);
             }
-            if self
+            live = self
                 .held
                 .as_ref()
-                .is_some_and(|held| held.contains(&staging.id))
-            {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+                .is_some_and(|held| held.contains(&staging.id));
+            Ok(!live)
+        })?;
+        Ok(live)
     }
 
     /// Either check: a manifest row names the text or a live staging needs it.
@@ -736,6 +721,101 @@ mod tests {
                 read <= bound,
                 "a retention purge of one page read {read} of {total} {family}"
             );
+        }
+    }
+
+    /// A staging that recorded `body`, is closed (aborted: not live by its state), and, when `held`, is named by a write
+    /// request that has not finished (`intent.body_ref.staging_id`): `stagingNeedsTextSql` keeps its texts. Returns the
+    /// text's sha256 (hex).
+    fn closed_staging(store: &Store, slug: &str, body: &str, held: bool) -> String {
+        let staging = "99999999-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+        store
+            .open_body_staging(
+                &serde_json::from_value(json!({
+                    "id": staging, "kind": "put", "principalKind": "local", "principalId": "cli",
+                    "clientRequestId": "99999999-bbbb-4bbb-8bbb-bbbbbbbbbbbb", "sourceId": "default",
+                    "sourceIncarnation": "33333333-3333-4333-8333-333333333333", "slug": slug,
+                    "mode": "replace", "declaredBytes": 1, "reservedBytes": 1,
+                    "idleExpiresAt": "2099-01-01T00:00:00Z", "hardExpiresAt": "2099-01-02T00:00:00Z",
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        store
+            .stage_segment_texts(
+                "default",
+                &[text_input(body)],
+                &crate::page_body::StageTextsOptions {
+                    staging_id: Some(staging.to_string()),
+                },
+            )
+            .unwrap();
+        store
+            .set_body_staging_state(
+                staging,
+                "aborted",
+                &crate::page_body::StagingStateOptions::default(),
+            )
+            .unwrap();
+        if held {
+            let admission: crate::journal::WriteAdmission = serde_json::from_value(json!({
+                "principal": {"kind": "local_cli", "id": "cli"}, "operation": "put_page",
+                "sourceId": "default", "slug": slug,
+                "requestId": "66666666-6666-4666-8666-666666666666",
+                "callerIntent": {"slug": slug},
+                "intent": {"body_ref": {"staging_id": staging}},
+            }))
+            .unwrap();
+            store.admit_write(&admission, None).unwrap();
+        }
+        to_hex(&Sha256::digest(body.as_bytes()))
+    }
+
+    /// MF-2: the request journal is read only for a text a closed staging recorded. A text such a staging recorded and a
+    /// request that has not finished names is kept by the claim sweep and the segment-text delete, and goes when no
+    /// request names the staging (the control).
+    #[test]
+    fn a_closed_staging_a_queued_request_holds_keeps_its_text_from_the_sweep_and_the_delete() {
+        let body = "held claim text\n";
+        for held in [true, false] {
+            let store = crate::test_support::store();
+            let sha = closed_staging(&store, "notes/held", body, held);
+            let swept = store
+                .sweep_page_texts_for_claims("default", "", &["held claim".to_string()], i64::MAX)
+                .unwrap();
+            let want: Vec<String> = if held { vec![] } else { vec![sha.clone()] };
+            assert_eq!(swept["deleted"], json!(want), "sweep, held={held}");
+            let left = store.read_segment_texts("default", &[sha.clone()]).unwrap();
+            assert_eq!(left.len(), usize::from(held), "sweep, held={held}");
+
+            let store = crate::test_support::store();
+            let sha = closed_staging(&store, "notes/held", body, held);
+            let deleted = store
+                .delete_page_segment_texts("default", &[sha.clone()])
+                .unwrap();
+            assert_eq!(deleted, u64::from(!held), "delete, held={held}");
+            let left = store.read_segment_texts("default", &[sha]).unwrap();
+            assert_eq!(left.len(), usize::from(held), "delete, held={held}");
+        }
+    }
+
+    /// MF-2: the retention purge keeps a text a closed staging of another page recorded while a request that has not
+    /// finished names that staging (as `purgeDeletedPages`' `NOT stagingNeedsTextSql` does), and deletes it otherwise.
+    #[test]
+    fn a_retention_purge_keeps_a_text_a_queued_request_still_holds() {
+        let body = "held claim text\n";
+        for held in [true, false] {
+            let store = crate::test_support::store();
+            add_page(&store, 0, &[body.to_string()]);
+            let sha = closed_staging(&store, "notes/other", body, held);
+            store.soft_delete_page("notes/p0", Some("default")).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(2));
+            let out = store
+                .purge_deleted_pages(0.0, &crate::page_ops::PurgeOptions::default())
+                .unwrap();
+            assert_eq!(out["count"], json!(1), "{out}");
+            let left = store.read_segment_texts("default", &[sha]).unwrap();
+            assert_eq!(left.len(), usize::from(held), "held={held}");
         }
     }
 }
