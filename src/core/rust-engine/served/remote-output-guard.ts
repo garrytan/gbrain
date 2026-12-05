@@ -19,8 +19,9 @@
  * "A page the caller may read": its source is in the call's member claim grant (remote-arg-scope.ts pageIdRefsInGrant)
  * and persistence/page-visibility.ts remotePageAccess admits it under the caller's access record and remote mark, which
  * the served session set for this call (the rule the page-id reads in remote-member-policy.ts use). The check makes the
- * same store lookups whether or not a page the caller may not read is among the rows (`readablePageIds`), so the time
- * it takes does not tell a hidden page from a missing one. A local caller's call runs unchanged.
+ * same sequence of store lookups (by name and count, each with input) whether or not a page the caller may not read is
+ * among the rows (`readablePageIds`). That removes the extra lookups a hidden page cost; it does not claim the call's
+ * time carries no signal at all (a batched lookup's own cost can still vary by row). A local caller's call runs unchanged.
  */
 import { opError } from '../../ops/contract.ts';
 import type { BrainEngine } from '../../engine.ts';
