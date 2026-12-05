@@ -54,7 +54,7 @@ export function codeOnly(text: string): string {
 const READS_ADDON_ENV = new RegExp(`\\b(?:process\\.env|Bun\\.env|env)(?:\\.|\\[\\s*['"\`])(${ADDON_ENV.join('|')})\\b`);
 // The HAVE_ADDON guard: a file that looks for the built addon (rust/target/addon/gbrain_engine.<target>.node) through
 // the parity harness helpers or by path, or opens a Rust brain.
-const LOOKS_FOR_BUILT_ADDON = /\b(rustArmAddonPath|rustArmRequested|openRustBrain)\s*\(|['"`]target['"`]\s*,\s*['"`]addon['"`]|rust\/target\/addon|\bgbrain_engine\.\$?\{?/;
+const LOOKS_FOR_BUILT_ADDON = /\b(rustArmAddonPath|rustArmRequested|openRustBrain)\s*\(|['"`]target['"`]\s*,\s*['"`]addon['"`]|rust\/target\/addon\/|\bgbrain_engine\.\$?\{?/;
 
 /**
  * Why a test file is an addon test, or null. The rule (docs/TESTING.md "Rust parity arm", the HAVE_ADDON guards):

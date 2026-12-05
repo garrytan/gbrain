@@ -57,6 +57,12 @@ describe('the rule that makes a test file an addon test', () => {
     expect(isAddonTest('test/x.test.ts', text)).toBeNull();
     expect(codeOnly(`a(); // ${read('GBRAIN_TEST_RUST_ARM')}\n  * b\nc()`)).not.toContain('GBRAIN_TEST_RUST_ARM');
   });
+
+  test('a workflow-text test that names the addon directory in a shell command is not one; the addon file path is', () => {
+    expect(isAddonTest('test/x.test.ts', `const i = wf.indexOf('rm -rf ${'rust/tar' + 'get/addon'}');`)).toBeNull();
+    const addonDir = 'rust/tar' + 'get/addon'; // split so this file does not name the addon path itself
+    expect(isAddonTest('test/x.test.ts', `const p = '${addonDir}/x.node';`)).toContain('HAVE_ADDON');
+  });
 });
 
 describe('the addon job against the test tree', () => {
