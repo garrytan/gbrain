@@ -23,9 +23,11 @@ import * as aliases from './aliases.ts';
 import * as pageBody from './page-body.ts';
 import * as pageViewDigests from './page-view-digests.ts';
 import * as segmentedWrites from './segmented-writes.ts';
+import * as pageSpend from './page-spend.ts';
 import * as dream from './dream.ts';
 import * as sessionState from './session-state.ts';
 import * as codeEdges from './code-edges.ts';
+import * as salience from './salience.ts';
 import * as stats from './stats.ts';
 import * as linkQueries from './link-queries.ts';
 import * as timelineQueries from './timeline-queries.ts';
@@ -59,9 +61,11 @@ import * as factsProvenance from './facts-provenance.ts';
 import * as trustTierReads from './trust-tier-reads.ts';
 import * as jobs from './jobs.ts';
 import * as housekeeping from './housekeeping.ts';
+import * as notifier from './notifier.ts';
 import * as ownerScans from './owner-scans.ts';
 import * as effectWorker from './effect-worker.ts';
 import * as noopSettle from './noop-settle.ts';
+import * as pageEmbeddingBudget from './page-embedding-budget.ts';
 import * as writeMisc from './write-misc.ts';
 import * as chronicleLedger from './chronicle-ledger.ts';
 import * as pageMutationReads from './page-mutation-reads.ts';
@@ -82,6 +86,7 @@ import * as ownerOnlyMarks from './owner-only-marks.ts';
 import * as pageVisibility from './page-visibility.ts';
 import * as largePage from './large-page.ts';
 import * as connectGate from './connect-gate.ts';
+import * as telemetry from './telemetry.ts';
 // Group C: decide proposals and review proposals (rust/docs/store/decide-proposals.md).
 import * as decideProposals from './decide-proposals.ts';
 import * as fieldUsage from './field-usage.ts';
@@ -91,11 +96,13 @@ import * as engineMigration from './engine-migration.ts';
 import { initSchema } from './init-schema.ts';
 import * as accessGrants from './access-grants.ts';
 import * as accessMembers from './access-members.ts';
+import * as sweepReads from './sweep-reads.ts';
 import * as cliReadsExport from './cli-reads-export.ts';
 import * as cycleReads from './cycle-reads.ts';
 import * as aliasOrphans from './alias-orphans.ts';
 import * as synopsisTier from './synopsis-tier.ts';
 import * as remoteLinks from './remote-links.ts';
+import * as volunteerEvents from './volunteer-events.ts';
 import * as access from './access.ts';
 import * as opCheckpoint from './op-checkpoint.ts';
 import * as sources from './sources.ts';
@@ -106,7 +113,6 @@ import * as ontology from './ontology.ts';
 import * as takes from './takes.ts';
 import * as contradictions from './contradictions.ts';
 import * as evalCapture from './eval-capture.ts';
-import * as salience from './salience.ts';
 import * as rawFiles from './raw-files.ts';
 import * as keyword from './keyword.ts';
 import * as vectors from './vectors.ts';
@@ -128,7 +134,7 @@ export const STORE_MEMBERS = {
   getPage: pages.getPage, readPageSnapshot: pages.readPageSnapshot, putPage: pages.putPage, deletePage: pages.deletePage,
   softDeletePage: pages.softDeletePage, restorePage: pages.restorePage, listPages: pages.listPages, resolveSlugs: pages.resolveSlugs,
   // Planned families: a member is served once its family file exports it.
-  ...pageOps, ...budgetLedger, ...secretStore, ...extraction, ...aliases, ...pageBody, ...segmentedWrites, ...pageViewDigests, ...facts, ...ontology, ...takes, ...contradictions, ...dream,
+  ...pageOps, ...budgetLedger, ...secretStore, ...extraction, ...aliases, ...pageBody, ...segmentedWrites, ...pageSpend, ...pageViewDigests, ...facts, ...ontology, ...takes, ...contradictions, ...dream,
   ...evalCapture, ...codeEdges, ...salience, ...stats, ...rawFiles, ...linkQueries, ...timelineQueries, ...keyword,
   ...chunkQueries, ...vectors, ...embeddings, ...embedStaleWork, ...transactions, ...relations, ...wantedLinks, ...trustWithdrawals, ...openLoops, ...loopMutes,
   // The minion queue and its cycle locks (rust/crates/gbrain-store/src/jobs.rs).
@@ -138,7 +144,7 @@ export const STORE_MEMBERS = {
   ...contentSetup,
   ...cliSources, ...dreamConfig, ...dreamCycle, ...tailReads,
   // Typed reads that CLI paths ran through executeRaw (docs/research/rust-cli-executeraw-map.md).
-  ...cliReadsImport, ...cliReadsOps, ...cliReadsSearchPages,
+  ...cliReadsImport, ...cliReadsOps, ...cliReadsSearchPages, ...sweepReads,
   // The reads gbrain export makes (rust/docs/store/cli-reads-export.md).
   ...cliReadsExport,
   ...cliEntities, ...adminReads, ...reflexReads, ...briefReads, ...factsProvenance,
@@ -154,12 +160,18 @@ export const STORE_MEMBERS = {
   ...trustTierReads, ...cycleReads,
   // The persistence brain identity the store already keeps (rust/docs/store/journal.md).
   ...persistenceIdentity,
+  // Search telemetry (rust/docs/store/telemetry.md).
+  ...telemetry,
   // Link temporal state, reindex-search-vector's steps and the embedding-held coverage count (rust/docs/store/link_temporal.md).
   ...linkTemporal,
   // Alias fan-out reads (rust/docs/store/alias_fanout_reads.md).
   ...aliasFanoutReads,
   ...entityIdentities,
   ...persistence, ...housekeeping, ...ownerScans, ...effectWorker, ...noopSettle,
+  // The commit notifier's host lease and host source list (rust/docs/store/persistence.md, "Commit notifier").
+  ...notifier,
+  // The page embedding ledger on the paid path (rust/docs/store/embeddings.md).
+  ...pageEmbeddingBudget,
   ...writeMisc,
   // The write-time chronicle ledger decision (rust/docs/store/chronicle-ledger.md).
   ...chronicleLedger,
@@ -216,6 +228,8 @@ export const STORE_MEMBERS = {
   ...remoteLinks,
   // The preview reads of gbrain repair visibility (rust/docs/store/repair-applies.md).
   ...visibilityScans,
+  // The volunteered-page log insert and usage read (rust/docs/store/volunteer-events.md).
+  ...volunteerEvents,
   // The page-list, slug-source, access and connector-status reads (rust/docs/store/list-reads.md).
   ...listReads,
   // Access reads the store answers (rust/docs/store/access-members.md).

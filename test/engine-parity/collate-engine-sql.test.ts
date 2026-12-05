@@ -535,6 +535,19 @@ describe('entity, graph, salience and enrich reads sort by byte', () => {
 });
 
 describe('hold, notifier and withdrawal reads sort by byte', () => {
+  parityTest('listSourceWantedMarkers keeps its order for markers of one due time', {
+    methods: ['transaction', 'upsertWantedMarker', 'listSourceWantedMarkers'],
+  }, async (engine) => {
+    // One transaction stamps every marker with its start time (now()), so the due times tie.
+    await engine.transaction(async (tx) => {
+      for (const intent of ['full', 'pull', 'freshness'] as const) {
+        await tx.upsertWantedMarker({ sourceId: 'default', intent, wantedHead: intent === 'freshness' ? 'abc' : null, requestedBy: 'webhook' });
+      }
+    });
+    const out = (await engine.listSourceWantedMarkers('default')).map((m) => m.intent);
+    expect(out).toEqual(['freshness', 'full', 'pull']);
+    return out;
+  });
 
   parityTest('readGitHoldRecords and readHeldPageRows list hold rows by byte source id then fingerprint', {
     methods: ['putPage', 'getPage', 'readSourceState', 'writeGitHoldRow', 'readGitHoldRecords', 'readHeldPageRows'],

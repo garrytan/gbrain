@@ -165,6 +165,8 @@ export const PAGES_MEMBERS = {
   getSource: 'sources',
   listSourceLocalPaths: 'sources',
   countRepoBoundSources: 'sources',
+  // The commit notifier's host source list (engine-sql/notifier.ts).
+  listNotifierHostSourceRows: 'sources',
   listLocalPathSources: 'sources',
   listSourcePathRows: 'sources',
   readPlainSyncSource: 'sources',
