@@ -110,7 +110,7 @@ TOOLS
         [--workers N|--concurrency N] [--dry-run] [--json]
   extract links --by-mention [--ner] --source db
   extract timeline --from-meetings [--infer-dates] --source db
-  extract --stale [--source-id ID] [--catch-up] [--dry-run] [--json]
+  extract --stale [--source-id ID] [--limit N] [--catch-up] [--dry-run] [--json]
   extract links --source db --repair-attendance --source-id ID
         [--limit 250] [--after-slug SLUG] [--json]
         Apply: --apply-preview FILE --confirm DIGEST --yes --backup-verified --checkpoint FILE

@@ -153,6 +153,14 @@ async function writerClaim(engine: BrainEngine, params: Record<string, unknown>)
   }
 }
 
+function optionalPositiveInt(value: unknown, flag: string): number | undefined {
+  if (value === undefined) return undefined;
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) {
+    throw invalid(`${flag} requires a positive whole number of pages.`, `Pass a positive integer to ${flag}, e.g. gbrain extract --stale ${flag} 10.`);
+  }
+  return value;
+}
+
 export async function runPersistenceAdministration(engine: BrainEngine, operation: PersistenceAdminOperation,
   params: Record<string, unknown>, config?: GBrainConfig, embeddingRetryPolicy: 'owner' | 'mounted_database' = 'owner'): Promise<Record<string, unknown>> {
   if (operation === 'writer_reconcile_preview') return (await import('./reconcile.ts')).runReconcilePreview(engine, params);
@@ -203,16 +211,17 @@ export async function runPersistenceAdministration(engine: BrainEngine, operatio
       ...(waitDrainMs !== undefined ? { waitDrainMs } : {}), ...(fetchTimeoutMs !== undefined ? { fetchTimeoutMs } : {}) }) };
   }
   if (operation === 'writer_extract_stale') {
-    keys(params, ['source_id', 'dry_run', 'catch_up', 'source_mode', 'retry_held']);
+    keys(params, ['source_id', 'dry_run', 'catch_up', 'source_mode', 'retry_held', 'limit']);
     const writer = currentVerifiedLocalWriter();
     if (!writer || writer.remote || writer.principal.kind !== 'local_cli') throw trustedCliRequired('Stale extraction requires a trusted CLI registration.');
     const { managedPersistenceEnabled } = await import('./ownership.ts');
     if (!await managedPersistenceEnabled(engine)) throw new OperationError('writer_coordinator_required', 'Owner-delegated stale extraction requires activated managed persistence.', WRITER_INSPECTION_HINT);
     const sourceId = params.source_id === undefined ? undefined : source(params.source_id);
+    const maxPages = optionalPositiveInt(params.limit, '--limit');
     // #6803 (D2): the CLI validated --source before the hand-off; only the owner can see whether a source is named db.
     if (params.source_mode === 'db') await (await import('../../commands/extract-stale-options.ts')).assertStaleSourceModeUnambiguous(engine, ['--stale', '--source', 'db', ...(sourceId ? ['--source-id', sourceId] : [])]);
     return { ...await (await import('./links-maintenance.ts')).runManagedStaleExtraction(engine,
-      { sourceId, dryRun: params.dry_run === true, catchUp: params.catch_up === true, retryHeld: params.retry_held === true }) };
+      { sourceId, dryRun: params.dry_run === true, catchUp: params.catch_up === true, retryHeld: params.retry_held === true, ...(maxPages !== undefined ? { maxPages } : {}) }) };
   }
   if (operation === 'writer_reindex_code') return (await import('./reindex-administration.ts')).runAuthenticatedCodeReindex(engine, params);
   if (operation === 'writer_embed_facts') return (await import('./embed-facts-administration.ts')).runAuthenticatedFactEmbedding(engine, params, config);
