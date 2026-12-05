@@ -35,6 +35,13 @@ let mock: MockUbicloud | null = null;
 // the fixture root script the command and setup phases.
 const FAKE_SSH = [
   "#!/usr/bin/env bash",
+  'if [ "${1:-}" = "-Q" ]; then',
+  '  case "${2:-}" in',
+  '    kex) echo "sntrup761x25519-sha512@openssh.com" ;;',
+  '    cipher) echo "aes256-gcm@openssh.com" ;;',
+  "  esac",
+  "  exit 0",
+  "fi",
   "root=${UBI_FAKE_ROOT:?}",
   "cmd=${*: -1}",
   "printf '%s\\n' \"$cmd\" >> \"$root/ssh.log\"",

@@ -44,7 +44,12 @@ interface BaseOptions<T extends Record<string, postgres.PostgresType>> {
    * How to deal with ssl (can be a tls.connect option object)
    * @default false
   */
-  ssl: 'require' | 'allow' | 'prefer' | 'verify-full' | boolean | object;
+  ssl: 'require' | 'allow' | 'prefer' | 'verify-ca' | 'verify-full' | boolean | object;
+  ssl_for_host?: (host: string) => 'require' | 'allow' | 'prefer' | 'verify-ca' | 'verify-full' | boolean | object;
+  ssl_min_protocol_version?: 'TLSv1.2' | 'TLSv1.3';
+  sslrootcert?: string;
+  channel_binding?: 'prefer' | 'require' | 'disable';
+  allow_md5_auth?: boolean;
   /**
    * Max number of connections
    * @default 10
@@ -255,6 +260,15 @@ type Return<T, K extends readonly any[]> =
   postgres.Helper<T, K>
 
 declare namespace postgres {
+  function parseSecurityOptions(options: Record<string, unknown>, query: Record<string, string>, env: Record<string, string | undefined>): {
+    source: 'option' | 'url' | 'env' | null;
+    ssl_explicit: boolean;
+    ssl: string | boolean | object | undefined;
+    sslrootcert: string | null;
+    ssl_min_protocol_version: 'TLSv1.2' | 'TLSv1.3';
+    channel_binding: 'prefer' | 'require' | 'disable';
+    allow_md5_auth: boolean;
+  };
   class PostgresError extends Error {
     name: 'PostgresError';
     severity_local: string;

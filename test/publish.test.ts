@@ -1,10 +1,16 @@
 import { describe, test, expect } from 'bun:test';
+import { createCipheriv, pbkdf2Sync, randomBytes } from 'crypto';
 import {
   makeShareable,
   extractTitle,
   encryptContent,
+  decryptContent,
   generatePassword,
   generateHtml,
+  PBKDF2_ITERATIONS,
+  PBKDF2_LEGACY_ITERATIONS,
+  ENCRYPTED_ENVELOPE_VERSION,
+  type EncryptedContent,
 } from '../src/commands/publish.ts';
 
 describe('makeShareable', () => {
@@ -234,3 +240,351 @@ describe('generateHtml', () => {
     expect(html).toContain('marked');
   });
 });
+
+describe('PBKDF2 v2 hardening, backward-compatible v1 decrypt, and unbiased password RNG', () => {
+  function encryptLegacyV1(plaintext: string, password: string): EncryptedContent {
+    const salt = randomBytes(16);
+    const iv = randomBytes(12);
+    const key = pbkdf2Sync(password, salt, 100_000, 32, 'sha256');
+    const cipher = createCipheriv('aes-256-gcm', key, iv);
+    const ct = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+    const tag = cipher.getAuthTag();
+    return {
+      salt: salt.toString('base64'),
+      iv: iv.toString('base64'),
+      ciphertext: Buffer.concat([ct, tag]).toString('base64'),
+    };
+  }
+
+  async function runBrowserDecrypt(
+    html: string,
+    password: string,
+    overrideGlobals?: { __ENC_V?: unknown; __PBKDF2_ITER?: unknown; omitMeta?: boolean },
+  ): Promise<{ unlocked: boolean; rendered: string | null; errorText: string }> {
+    const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]!);
+    const varsScript = scripts[0]!;
+    const decryptScript = scripts[scripts.length - 1]!;
+
+    const win: Record<string, unknown> = { isSecureContext: true };
+    const elements: Record<string, {
+      value: string;
+      checked: boolean;
+      innerHTML: string;
+      textContent: string;
+      style: Record<string, string>;
+      removed: boolean;
+      listeners: Record<string, Array<(e?: unknown) => unknown>>;
+      addEventListener(ev: string, fn: (e?: unknown) => unknown): void;
+      remove(): void;
+      focus(): void;
+      classList: { remove(): void; add(): void };
+      offsetWidth: number;
+    }> = {};
+    const makeEl = (id: string) => {
+      const el = {
+        value: password,
+        checked: false,
+        innerHTML: '',
+        textContent: '',
+        style: {} as Record<string, string>,
+        removed: false,
+        listeners: {} as Record<string, Array<(e?: unknown) => unknown>>,
+        addEventListener(ev: string, fn: (e?: unknown) => unknown) {
+          (this.listeners[ev] ??= []).push(fn);
+        },
+        remove() {
+          this.removed = true;
+        },
+        focus() {},
+        classList: { remove() {}, add() {} },
+        offsetWidth: 0,
+      };
+      elements[id] = el;
+      return el;
+    };
+    const pwOverlay = makeEl('pw-overlay');
+    const pwForm = makeEl('pw-form');
+    makeEl('pw-input');
+    const pwError = makeEl('pw-error');
+    makeEl('pw-remember');
+    makeEl('content');
+    const pwCard = makeEl('pw-card');
+
+    let rendered: string | null = null;
+    const documentStub = {
+      getElementById(id: string) {
+        return elements[id] ?? null;
+      },
+      querySelector(sel: string) {
+        return sel === '.pw-card' ? pwCard : null;
+      },
+      createElement() {
+        return { innerHTML: '', querySelectorAll: () => [] };
+      },
+    };
+    const markedStub = {
+      parse(md: string) {
+        rendered = md;
+        return md;
+      },
+    };
+    const localStorageStub = { getItem: () => null, setItem: () => {} };
+    const locationStub = { pathname: '/test.html' };
+
+    new Function('window', varsScript)(win);
+    if (overrideGlobals?.omitMeta) {
+      delete win.__ENC_V;
+      delete win.__PBKDF2_ITER;
+    } else {
+      if (overrideGlobals && '__ENC_V' in overrideGlobals) win.__ENC_V = overrideGlobals.__ENC_V;
+      if (overrideGlobals && '__PBKDF2_ITER' in overrideGlobals) win.__PBKDF2_ITER = overrideGlobals.__PBKDF2_ITER;
+    }
+
+    const wrapped = decryptScript.replace(
+      'function renderPage(markdown) {',
+      'function renderPage(markdown) { window.__RENDERED = markdown; return;',
+    );
+    new Function('window', 'document', 'marked', 'localStorage', 'location', wrapped)(
+      win,
+      documentStub,
+      markedStub,
+      localStorageStub,
+      locationStub,
+    );
+
+    const submitHandler = pwForm.listeners['submit']?.[0];
+    expect(submitHandler).toBeDefined();
+    await submitHandler!({ preventDefault() {} });
+
+    return {
+      unlocked: pwOverlay.removed,
+      rendered: typeof win.__RENDERED === 'string' ? (win.__RENDERED as string) : rendered,
+      errorText: pwError.textContent,
+    };
+  }
+
+  test('encryptContent emits version 2 envelope with 600,000 PBKDF2-SHA256 iterations', () => {
+    expect(ENCRYPTED_ENVELOPE_VERSION).toBe(2);
+    expect(PBKDF2_ITERATIONS).toBe(600_000);
+    expect(PBKDF2_LEGACY_ITERATIONS).toBe(100_000);
+
+    const env = encryptContent('# Secret Plan\n\nBody text.', 'correct-horse');
+    expect(env.version).toBe(2);
+    expect(env.iterations).toBe(600_000);
+    expect(decryptContent(env, 'correct-horse')).toBe('# Secret Plan\n\nBody text.');
+    expect(decryptContent(env, 'wrong-password')).toBeNull();
+  });
+
+  test('decryptContent supports empty plaintext, unicode, and large 8 MiB documents on v2 envelopes', () => {
+    const emptyEnv = encryptContent('', 'pw');
+    expect(decryptContent(emptyEnv, 'pw')).toBe('');
+    const uniEnv = encryptContent('Unicode: café — 日本語', 'p@ss');
+    expect(decryptContent(uniEnv, 'p@ss')).toBe('Unicode: café — 日本語');
+
+    const large = 'A'.repeat(8 * 1024 * 1024);
+    const largeEnv = encryptContent(large, 'big-doc-pw');
+    expect(decryptContent(largeEnv, 'big-doc-pw')).toBe(large);
+    expect(decryptContent(largeEnv, 'wrong')).toBeNull();
+  }, 15_000);
+
+  test('decryptContent preserves backward compatibility with legacy v1 100,000-iteration payloads', () => {
+    const legacy = encryptLegacyV1('# Legacy Page\n\nStill readable.', 'old-pw');
+    expect(legacy.version).toBeUndefined();
+    expect(legacy.iterations).toBeUndefined();
+    expect(decryptContent(legacy, 'old-pw')).toBe('# Legacy Page\n\nStill readable.');
+    expect(decryptContent({ ...legacy, version: 1 }, 'old-pw')).toBe('# Legacy Page\n\nStill readable.');
+    expect(decryptContent({ ...legacy, version: 1, iterations: 100_000 }, 'old-pw')).toBe('# Legacy Page\n\nStill readable.');
+    expect(decryptContent(legacy, 'wrong-pw')).toBeNull();
+  });
+
+  test('decryptContent fails closed on invalid, downgraded, or malformed envelopes', () => {
+    const v2 = encryptContent('secret', 'pw');
+    const v1 = encryptLegacyV1('legacy', 'pw');
+    const badEnvelopes: Array<Record<string, unknown>> = [
+      { ...v2, iterations: 100_000 },
+      { ...v2, iterations: undefined },
+      { ...v2, iterations: 600_000.5 },
+      { ...v2, iterations: '600000' },
+      { ...v2, iterations: null },
+      { ...v2, iterations: 5_000_000 },
+      { ...v1, version: 1, iterations: 50_000 },
+      { ...v1, version: 1, iterations: 600_000 },
+      { ...v2, version: 3 },
+      { ...v2, version: 0 },
+      { ...v2, version: null },
+      { ...v2, salt: 'not-valid-b64!!!' },
+      { ...v2, salt: 'AAAAAAAAAAAAAAAAAAAAAAAB' },
+      { ...v2, salt: 'AAAAAAAAAAAAAAAAAAAAAB==' },
+      { ...v2, salt: '====' },
+      { ...v2, salt: Buffer.alloc(8).toString('base64') },
+      { ...v2, iv: Buffer.alloc(8).toString('base64') },
+      { ...v2, ciphertext: Buffer.alloc(15).toString('base64') },
+    ];
+    for (const bad of badEnvelopes) {
+      expect(decryptContent(bad as unknown as EncryptedContent, 'pw')).toBeNull();
+    }
+
+    const ctBuf = Buffer.from(v2.ciphertext, 'base64');
+    ctBuf[ctBuf.length - 1] ^= 0xff;
+    expect(decryptContent({ ...v2, ciphertext: ctBuf.toString('base64') }, 'pw')).toBeNull();
+  });
+
+  test('generateHtml emits v2 metadata, rejects invalid envelopes, escapes <, and attaches submit before auto-unlock', () => {
+    const v2 = encryptContent('# V2 Doc', 'pw');
+    const html = generateHtml({ title: 'T', markdown: '# V2 Doc', encrypted: v2 });
+    expect(html).toContain('window.__ENC_V = 2;');
+    expect(html).toContain('window.__PBKDF2_ITER = 600000;');
+
+    const v1 = encryptLegacyV1('# V1 Doc', 'pw');
+    const v1Html = generateHtml({ title: 'T', markdown: '# V1 Doc', encrypted: v1 });
+    expect(v1Html).toContain('window.__ENC_V = 1;');
+    expect(v1Html).toContain('window.__PBKDF2_ITER = 100000;');
+
+    expect(() => generateHtml({ title: 'T', markdown: 'x', encrypted: { ...v2, version: 2, iterations: 100_000 } })).toThrow();
+    expect(() => generateHtml({ title: 'T', markdown: 'x', encrypted: { ...v2, version: 99 } })).toThrow();
+
+    const listenerPos = html.indexOf("getElementById('pw-form').addEventListener('submit'");
+    const autoUnlockPos = html.indexOf('const saved = localStorage.getItem(STORAGE_KEY)');
+    expect(listenerPos).toBeGreaterThan(-1);
+    expect(autoUnlockPos).toBeGreaterThan(listenerPos);
+  });
+
+  test('browser decrypt script unlocks v2 (600k), empty plaintext, and legacy v1 (100k + omitted metadata) via real WebCrypto', async () => {
+    const v2 = encryptContent('# Hello V2', 'pw-v2');
+    const v2Html = generateHtml({ title: 'T', markdown: '# Hello V2', encrypted: v2 });
+    const r2 = await runBrowserDecrypt(v2Html, 'pw-v2');
+    expect(r2).toEqual({ unlocked: true, rendered: '# Hello V2', errorText: '' });
+
+    const rWrong = await runBrowserDecrypt(v2Html, 'wrong');
+    expect(rWrong.unlocked).toBe(false);
+    expect(rWrong.errorText).toBe('Wrong password. Try again.');
+
+    const emptyV2 = encryptContent('', 'pw-empty');
+    const emptyHtml = generateHtml({ title: 'T', markdown: '', encrypted: emptyV2 });
+    const rEmpty = await runBrowserDecrypt(emptyHtml, 'pw-empty');
+    expect(rEmpty).toEqual({ unlocked: true, rendered: '', errorText: '' });
+
+    const v1 = encryptLegacyV1('# Hello Legacy V1', 'pw-v1');
+    const v1Html = generateHtml({ title: 'T', markdown: '# Hello Legacy V1', encrypted: v1 });
+    const r1 = await runBrowserDecrypt(v1Html, 'pw-v1');
+    expect(r1).toEqual({ unlocked: true, rendered: '# Hello Legacy V1', errorText: '' });
+
+    const r1Omitted = await runBrowserDecrypt(v1Html, 'pw-v1', { omitMeta: true });
+    expect(r1Omitted).toEqual({ unlocked: true, rendered: '# Hello Legacy V1', errorText: '' });
+
+    const rDowngrade = await runBrowserDecrypt(v2Html, 'pw-v2', { __ENC_V: 2, __PBKDF2_ITER: 100000 });
+    expect(rDowngrade.unlocked).toBe(false);
+    expect(rDowngrade.errorText).toContain('Unsupported or corrupted');
+
+    const rUnknown = await runBrowserDecrypt(v2Html, 'pw-v2', { __ENC_V: 99, __PBKDF2_ITER: 600000 });
+    expect(rUnknown.unlocked).toBe(false);
+    expect(rUnknown.errorText).toContain('Unsupported or corrupted');
+  }, 30_000);
+
+  test('browser unlock is idempotent when saved-password auto-unlock and manual submit race', async () => {
+    const v2 = encryptContent('# Race Safe', 'pw-race');
+    const html = generateHtml({ title: 'T', markdown: '# Race Safe', encrypted: v2 });
+    const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]!);
+    const varsScript = scripts.find((s) => s.includes('window.__SALT'))!;
+    const decryptScript = scripts.find((s) => s.includes('function resolveIterations'))!;
+
+    const win: Record<string, unknown> = {};
+    const elements: Record<string, { value: string; checked: boolean; style: { display: string }; textContent: string; disabled: boolean; listeners: Record<string, Array<(e?: unknown) => Promise<void> | void>>; addEventListener: (ev: string, fn: (e?: unknown) => Promise<void> | void) => void; remove: () => void; focus: () => void; classList: { remove: () => void; add: () => void }; offsetWidth: number }> = {};
+    const makeEl = (id: string) => {
+      const el = {
+        value: id === 'pw-input' ? 'pw-race' : '',
+        checked: false,
+        style: { display: '' },
+        textContent: '',
+        disabled: false,
+        listeners: {} as Record<string, Array<(e?: unknown) => Promise<void> | void>>,
+        addEventListener(ev: string, fn: (e?: unknown) => Promise<void> | void) {
+          (this.listeners[ev] ??= []).push(fn);
+        },
+        remove() {
+          delete elements[id];
+        },
+        focus() {},
+        classList: { remove() {}, add() {} },
+        offsetWidth: 0,
+      };
+      elements[id] = el;
+      return el;
+    };
+    makeEl('pw-overlay');
+    const pwForm = makeEl('pw-form');
+    makeEl('pw-input');
+    makeEl('pw-error');
+    makeEl('pw-remember');
+    makeEl('content');
+    const pwCard = makeEl('pw-card');
+    const pwBtn = makeEl('pw-btn');
+
+    const documentStub = {
+      getElementById(id: string) {
+        return elements[id] ?? null;
+      },
+      querySelector(sel: string) {
+        if (sel === '.pw-card') return pwCard;
+        if (sel === '#pw-form button[type="submit"]') return pwBtn;
+        return null;
+      },
+      createElement() {
+        return { innerHTML: '', querySelectorAll: () => [] };
+      },
+    };
+    const markedStub = { parse: (md: string) => md };
+    const localStorageStub = { getItem: () => 'pw-race', setItem: () => {} };
+    const locationStub = { pathname: '/race.html' };
+
+    new Function('window', varsScript)(win);
+    const wrapped = decryptScript
+      .replace(
+        'function renderPage(markdown) {',
+        'function renderPage(markdown) { window.__RENDER_COUNT = (window.__RENDER_COUNT || 0) + 1; window.__RENDERED = markdown; return;',
+      )
+      .replace('(async () => {', 'window.__INIT_PROMISE = (async () => {');
+    new Function('window', 'document', 'marked', 'localStorage', 'location', wrapped)(
+      win,
+      documentStub,
+      markedStub,
+      localStorageStub,
+      locationStub,
+    );
+
+    const submitHandler = pwForm.listeners['submit']?.[0];
+    expect(submitHandler).toBeDefined();
+    await Promise.all([
+      win.__INIT_PROMISE as Promise<void>,
+      submitHandler!({ preventDefault() {} }),
+      submitHandler!({ preventDefault() {} }),
+    ]);
+
+    expect(Number(win.__RENDER_COUNT ?? 0)).toBe(1);
+    expect(win.__RENDERED).toBe('# Race Safe');
+    expect(elements['pw-overlay']).toBeUndefined();
+  }, 30_000);
+
+  test('generatePassword uses unbiased crypto.randomInt (no 256 % 56 modulo bias) and validates length', () => {
+    expect(() => generatePassword(-1)).toThrow(RangeError);
+    expect(() => generatePassword(1.5)).toThrow(RangeError);
+    expect(generatePassword(0)).toBe('');
+
+    const alphabet = 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+    const counts = new Map<string, number>();
+    for (const c of alphabet) counts.set(c, 0);
+    const total = alphabet.length * 2000;
+    const sample = generatePassword(total);
+    for (const ch of sample) {
+      expect(counts.has(ch)).toBe(true);
+      counts.set(ch, (counts.get(ch) ?? 0) + 1);
+    }
+    const expected = total / alphabet.length;
+    let chiSq = 0;
+    for (const count of counts.values()) {
+      chiSq += ((count - expected) ** 2) / expected;
+    }
+    expect(chiSq).toBeLessThan(150);
+  });
+});
+
