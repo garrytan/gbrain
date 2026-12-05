@@ -50,13 +50,17 @@
 //! - `listUnbackedConversationRows` / `listUnlinkedConversationRows(sourceId, slugs)`: the live
 //!   derived conversation rows of the pages on an unbacked name key / with no entity, by page then
 //!   id.
-//! - `listClearedRelinkedFacts(sourceId, slug)`: the page's expired conversation rows, newest
-//!   first, `{ fact, entity_slug, context, carried }` (#10443); `carried` is true for a relinked
-//!   row whose entity page is live.
+//! - `listClearedRelinkedFacts(sourceId, slug, facts, activeScope?)`: the page's conversation rows
+//!   stating one of the claims `facts`, `{ fact, entity_slug, context, carried }` (#10443,
+//!   GST-5200). With no `activeScope` only expired rows; with one, active rows too, the rows the
+//!   scope retires first, then newest first. `carried` is a carry-eligible relinked row whose
+//!   entity page is live, NULL when the scope's window test is NULL (a missing window-key part).
 //! - `countEmbeddedFactsAmong(sourceId, ids)`: how many of the distinct `ids` are rows of the
 //!   source with an embedding.
 
-use super::conversation::{ConversationPageArgs, derived_row, relinked, speaker_unknown};
+use super::conversation::{
+    ConversationPageArgs, derived_row, key_in, relinked, speaker_unknown, window_key,
+};
 use super::purge::unbacked;
 use super::purge_ledger::purge_hash_under;
 use super::{
@@ -87,6 +91,84 @@ const TERMINAL_SOURCE: &str = "cli:extract-conversation-facts:terminal:v2";
 const NON_EXTRACTABLE_SOURCE: &str = "cli:extract-conversation-facts:non-extractable:v2";
 /// `OUTCOME_MARKER_FACTS`.
 const OUTCOME_MARKERS: [&str; 2] = ["EXTRACTION_COMPLETE", "EXTRACTION_NOT_APPLICABLE"];
+
+/// The active rows a publication retires (`RelinkCarryActiveScope`, GST-5200).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "kind", rename_all = "lowercase", deny_unknown_fields)]
+pub enum RelinkCarryActiveScope {
+    None,
+    All,
+    Windows {
+        #[serde(default)]
+        replace: Vec<String>,
+        #[serde(default)]
+        live: Option<Vec<String>>,
+    },
+}
+
+/// `listClearedRelinkedFacts(sourceId, slug, facts, activeScope?)`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct ClearedRelinkedArgs {
+    pub source_id: String,
+    pub slug: String,
+    pub facts: Vec<String>,
+    pub active_scope: Option<RelinkCarryActiveScope>,
+}
+
+/// SQL three-valued `AND`.
+fn and3(a: Option<bool>, b: Option<bool>) -> Option<bool> {
+    match (a, b) {
+        (Some(false), _) | (_, Some(false)) => Some(false),
+        (Some(true), Some(true)) => Some(true),
+        _ => None,
+    }
+}
+
+/// SQL three-valued `OR`.
+fn or3(a: Option<bool>, b: Option<bool>) -> Option<bool> {
+    match (a, b) {
+        (Some(true), _) | (_, Some(true)) => Some(true),
+        (Some(false), Some(false)) => Some(false),
+        _ => None,
+    }
+}
+
+/// The scope's `retiringActiveSql` and `carryEligibleSql` of a row, with SQL NULL as `None`.
+fn retiring_and_eligible(
+    f: &FactRecord,
+    scope: Option<&RelinkCarryActiveScope>,
+) -> (Option<bool>, Option<bool>) {
+    let expired = f.expired_at_us.is_some();
+    match scope {
+        None => (Some(false), Some(true)),
+        Some(RelinkCarryActiveScope::All) => (Some(!expired), Some(true)),
+        Some(RelinkCarryActiveScope::None) => (Some(false), Some(expired)),
+        Some(RelinkCarryActiveScope::Windows { replace, live }) => {
+            let anchored = f.source_window.as_ref().is_some_and(|w| !w.is_null());
+            let key = window_key(f);
+            let mut parts: Vec<Option<bool>> = Vec::new();
+            if !replace.is_empty() {
+                // `(f.source_window IS NOT NULL AND key = ANY(replace))`
+                parts.push(and3(Some(anchored), key_in(key.as_deref(), replace)));
+            }
+            if let Some(live) = live {
+                // `(f.source_window IS NULL OR NOT (key = ANY(live)))`
+                parts.push(or3(
+                    Some(!anchored),
+                    key_in(key.as_deref(), live).map(|hit| !hit),
+                ));
+            }
+            let retiring = if parts.is_empty() {
+                Some(false)
+            } else {
+                let any = parts.into_iter().fold(Some(false), or3);
+                and3(Some(!expired), any)
+            };
+            (retiring, or3(Some(expired), retiring))
+        }
+    }
+}
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
@@ -670,24 +752,39 @@ impl Store {
             .collect())
     }
 
-    /// `listClearedRelinkedFacts(sourceId, slug)`.
-    pub fn list_cleared_relinked_facts(&self, a: &ConversationPageArgs) -> Result<Vec<Value>> {
-        a.check("listClearedRelinkedFacts")?;
+    /// `listClearedRelinkedFacts(sourceId, slug, facts, activeScope?)`.
+    pub fn list_cleared_relinked_facts(&self, a: &ClearedRelinkedArgs) -> Result<Vec<Value>> {
+        no_nul(
+            "listClearedRelinkedFacts",
+            &[("sourceId", &a.source_id), ("slug", &a.slug)],
+        )?;
+        let scope = a.active_scope.as_ref();
+        let facts: BTreeSet<&str> = a.facts.iter().map(String::as_str).collect();
         let read = self.read()?;
         let mut out = Vec::new();
         for f in page_rows(&*read, &a.source_id, &a.slug)?.into_iter().rev() {
-            if !(f.conversation_slot() && f.expired_at_us.is_some()) {
+            if !(f.conversation_slot() && facts.contains(f.fact.as_str())) {
                 continue;
             }
-            // `carried`: a relink had linked the row to an entity page that is still live.
+            if scope.is_none() && f.expired_at_us.is_none() {
+                continue;
+            }
+            let (retiring, eligible) = retiring_and_eligible(&f, scope);
+            // `carried`: a carry-eligible row a relink had linked to an entity page that is still live.
             let entity = f.entity_slug.as_deref().unwrap_or_default();
-            let carried = relinked(&f) && live_page(&*read, &a.source_id, entity)?;
-            out.push(json!({
-                "fact": f.fact, "entity_slug": f.entity_slug, "context": f.context,
-                "carried": carried,
-            }));
+            let linked = relinked(&f) && live_page(&*read, &a.source_id, entity)?;
+            let carried = and3(eligible, Some(linked));
+            out.push((
+                retiring != Some(true),
+                json!({
+                    "fact": f.fact, "entity_slug": f.entity_slug, "context": f.context,
+                    "carried": carried,
+                }),
+            ));
         }
-        Ok(out)
+        // `ORDER BY (CASE WHEN retiring THEN 0 ELSE 1 END), f.id DESC`: rows are already newest first.
+        out.sort_by_key(|(rank, _)| *rank);
+        Ok(out.into_iter().map(|(_, row)| row).collect())
     }
 
     /// `countEmbeddedFactsAmong(sourceId, ids)`.

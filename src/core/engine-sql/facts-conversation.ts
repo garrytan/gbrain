@@ -359,16 +359,60 @@ export async function lockPageById(raw: EngineRawRead, pageId: number): Promise<
 export interface ClearedRelinkedFactRow { fact: string; entity_slug: string; context: string; carried: boolean }
 
 /**
- * The page's expired conversation facts, newest first (#10443: expired rows are kept as history, so the caller takes each claim's
- * newest prior row). `carried` marks a row a relink had linked to a still-live entity page, whose entity a replacement inherits.
+ * Which active rows of the page are being retired by the enclosing publication (and may therefore transfer their free
+ * relink onto replacement rows). Retained active rows never transfer relinks to newly appended windows, while newer
+ * retained active non-relinked rows still veto stale older expired relinks when no active row is being retired.
  */
-export async function listClearedRelinkedFacts(raw: EngineRawRead, sourceId: string, slug: string): Promise<ClearedRelinkedFactRow[]> {
-  const { text, params } = renderFragment(sqlFragment`SELECT f.fact, f.entity_slug, f.context, (${trustedSql(RELINKED_DERIVED_ROW)}
+export type RelinkCarryActiveScope =
+  | { kind: 'none' }
+  | { kind: 'all' }
+  | { kind: 'windows'; replace: readonly string[]; live: readonly string[] | null };
+
+/**
+ * The page's prior conversation rows stating one of the claims `facts`, the rows the publication retires first, then newest
+ * first (#10443: expired rows are kept as history, so the caller takes each claim's first row). With no `activeScope` only
+ * expired rows are read; with one, active rows are read too and `retiring` decides which active rows rank first and may
+ * carry (GST-5200). `carried` marks a carry-eligible row a relink had linked to a still-live entity page, whose entity a
+ * replacement inherits (a stored window always has all three key parts, facts_source_window_chk, so the window test is
+ * never NULL on a real row). The text is master's caller text, a static string because the retiring parameters appear twice.
+ */
+export async function listClearedRelinkedFacts(raw: EngineRawRead, sourceId: string, slug: string, facts: readonly string[],
+  activeScope?: RelinkCarryActiveScope): Promise<ClearedRelinkedFactRow[]> {
+  const params: unknown[] = [sourceId, slug, [...facts]];
+  let expiryFilter = ' AND f.expired_at IS NOT NULL';
+  let retiringActiveSql = 'FALSE';
+  let carryEligibleSql = 'TRUE';
+  if (activeScope) {
+    expiryFilter = '';
+    if (activeScope.kind === 'all') {
+      retiringActiveSql = 'f.expired_at IS NULL';
+      carryEligibleSql = 'TRUE';
+    } else if (activeScope.kind === 'none') {
+      retiringActiveSql = 'FALSE';
+      carryEligibleSql = 'f.expired_at IS NOT NULL';
+    } else {
+      const activeParts: string[] = [];
+      if (activeScope.replace.length > 0) {
+        params.push([...activeScope.replace]);
+        activeParts.push(`(f.source_window IS NOT NULL AND ${WINDOW_KEY_SQL} = ANY($${params.length}::text[]))`);
+      }
+      if (activeScope.live !== null) {
+        params.push([...activeScope.live]);
+        activeParts.push(`(f.source_window IS NULL OR NOT (${WINDOW_KEY_SQL} = ANY($${params.length}::text[])))`);
+      }
+      retiringActiveSql = activeParts.length > 0
+        ? `(f.expired_at IS NULL AND (${activeParts.join(' OR ')}))`
+        : 'FALSE';
+      carryEligibleSql = `(f.expired_at IS NOT NULL OR ${retiringActiveSql})`;
+    }
+  }
+  return raw<ClearedRelinkedFactRow>(
+    `SELECT f.fact, f.entity_slug, f.context, (${carryEligibleSql} AND ${RELINKED_DERIVED_ROW}
         AND EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL)) AS carried
       FROM facts f
-      WHERE f.source_id = ${sourceId} AND f.source_markdown_slug = ${slug} AND f.source LIKE 'cli:extract-conversation-facts%' AND f.expired_at IS NOT NULL
-      ORDER BY f.id DESC`);
-  return raw<ClearedRelinkedFactRow>(text, params);
+      WHERE f.source_id = $1 AND f.source_markdown_slug = $2 AND f.fact = ANY($3::text[])
+        AND f.source LIKE 'cli:extract-conversation-facts%'${expiryFilter}
+      ORDER BY (CASE WHEN ${retiringActiveSql} THEN 0 ELSE 1 END), f.id DESC`, params);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------

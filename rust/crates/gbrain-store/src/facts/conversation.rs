@@ -182,7 +182,7 @@ fn anchored(row: &FactRecord) -> bool {
 }
 
 /// `key = ANY(keys)`: false for an empty list, NULL (`None`) for a NULL key, else membership.
-fn key_in(key: Option<&str>, keys: &[String]) -> Option<bool> {
+pub(crate) fn key_in(key: Option<&str>, keys: &[String]) -> Option<bool> {
     if keys.is_empty() {
         return Some(false);
     }

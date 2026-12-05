@@ -179,7 +179,7 @@ getPage	pages	yes	396	yes	yes	yes	serves
 readPageSnapshot	pages	yes	169	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	12	no	yes	yes	serves
 lockPageKeys	pages	yes	20	no	yes	yes	serves
-putPage	pages	yes	1725	yes	yes	yes	serves
+putPage	pages	yes	1726	yes	yes	yes	serves
 findDuplicatePage	pages	yes	2	no	yes	yes	serves
 findDuplicatePages	pages	yes	2	no	yes	yes	serves
 deletePage	pages	yes	60	yes	yes	yes	serves
@@ -716,9 +716,9 @@ readFactTrustTier	facts	yes	2	no	yes	yes	serves
 listFenceFactRowNums	facts	yes	2	no	yes	yes	serves
 readLiveFactRowTier	facts	yes	1	no	yes	yes	serves
 insertFact	facts	yes	219	yes	yes	yes	serves
-insertFacts	facts	yes	375	no	yes	yes	serves
+insertFacts	facts	yes	376	no	yes	yes	serves
 deleteFactsForPage	facts	yes	8	no	yes	yes	serves
-expireFact	facts	yes	106	no	yes	yes	serves
+expireFact	facts	yes	107	no	yes	yes	serves
 listFactsByEntity	facts	yes	78	yes	yes	yes	serves
 listFactsSince	facts	yes	61	yes	yes	yes	serves
 listFactsKeyset	facts	yes	13	no	yes	yes	serves
@@ -1912,7 +1912,7 @@ readPrincipalCounters	facts_conversation	yes	2	no	yes	yes	serves
 countConversationPagesToExtract	facts_conversation	yes	1	no	yes	yes	serves
 listMergedEntityAliases	facts_conversation	yes	1	no	yes	yes	serves
 moveConversationSourceWindows	facts_conversation	yes	1	no	yes	yes	serves
-stampConversationSourceWindows	facts_conversation	yes	2	no	yes	yes	serves
+stampConversationSourceWindows	facts_conversation	yes	3	no	yes	yes	serves
 countActiveConversationFacts	facts_conversation	yes	2	no	yes	yes	serves
 readConversationSlotValueHash	facts_conversation	yes	1	no	yes	yes	serves
 deleteConversationOutcomeRows	facts_conversation	yes	1	no	yes	yes	serves
@@ -1933,7 +1933,7 @@ listUnbackedConversationRows	facts_conversation	yes	1	no	yes	yes	serves
 listUnlinkedConversationRows	facts_conversation	yes	1	no	yes	yes	serves
 listEntityHintPages	facts_conversation	yes	1	no	yes	yes	serves
 lockPageById	facts_conversation	yes	1	no	yes	yes	serves
-listClearedRelinkedFacts	facts_conversation	yes	1	no	yes	yes	serves
+listClearedRelinkedFacts	facts_conversation	yes	2	no	yes	yes	serves
 countEmbeddedFactsAmong	facts_conversation	yes	1	no	yes	yes	serves
 readBeliefTombstones	belief_ledger	yes	8	no	yes	yes	serves
 readLegacyClaimFingerprints	belief_ledger	yes	1	no	yes	yes	serves
