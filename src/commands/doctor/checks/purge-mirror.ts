@@ -38,7 +38,8 @@ export async function checkPurgeMirror(engine: BrainEngine, home = configDir()):
   const missing = requests.filter(request => !mirrored.has(request)).length;
   const capped = requests.length >= REQUEST_CAP;
   const details = { path, recent: requests.length, missing, window_days: WINDOW_DAYS, readable: lines !== null, ...(capped ? { capped: true } : {}) };
-  if (!missing) return { name: NAME, status: 'ok', message: `The purge mirror at ${path} holds all ${requests.length} purge(s) of the last ${WINDOW_DAYS} days, so a restore from an older backup replays them.`, details };
+  if (!missing && !capped) return { name: NAME, status: 'ok', message: `The purge mirror at ${path} holds all ${requests.length} purge(s) of the last ${WINDOW_DAYS} days, so a restore from an older backup replays them.`, details };
+  if (!missing) return { name: NAME, status: 'warn', message: `The purge mirror at ${path} holds all ${requests.length} purge(s) read, but the ${WINDOW_DAYS}-day scan reached its ${REQUEST_CAP}-request cap, so purges beyond it were not checked.`, details };
   return {
     name: NAME, status: 'warn', details,
     message: `${missing} of the ${capped ? 'first ' : ''}${requests.length} purge(s) this brain recorded in the last ${WINDOW_DAYS} days have no line in the purge mirror at ${path}`
