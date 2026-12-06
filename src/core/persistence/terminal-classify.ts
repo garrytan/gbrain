@@ -519,12 +519,16 @@ export interface SupersessionCarryColumn {
  * #11104: set-based CTE equivalent of `supersessionSql` for the grouped terminal-failure aggregate
  * (`readTerminalFailureSummary`). Replaces the per-failed-row correlated `EXISTS` scan (which grew as failed × later
  * receipts per slug and hit the 5 s statement timeout at ~5,000 failed rows) with:
- * - one `OFFSET 0`-fenced indexed sweep per affected `(source_id, slug)` over `persistence_requests_slug_sequence`,
+ * - a single bounded sweep over `persistence_requests` (`sequence > min_seq` and active sources, with a `<= 64`
+ *   distinct-slug prefilter so small backlogs avoid sorting unrelated receipts) folded against `slugs` via
+ *   `UNION ALL` + `WindowAgg OVER (PARTITION BY source_id, slug)` — eliminating per-slug nested loops over
+ *   `persistence_requests` so skewed or stale `pg_stats` (e.g. a hot slug + an unanalyzed burst) can never fall back
+ *   to repeated sequence-range or sequential scans,
+ * - primary-key `persistence_requests_pkey` (`id = l.id`, guarded by `needs_intent`) lookups only on matched rows
+ *   whose supersession branch needs `intent`, preserving #8729's TOAST discipline,
  * - zero CTE-to-CTE joins: `base UNION ALL later` evaluated via single-sort window functions over `(source_id, slug, digest)`
- *   and `(source_id, slug)`, plus `connector_lineage` folded via `UNION ALL` + `bool_or(...) OVER (PARTITION BY id)`,
- *   so stale `pg_stats` during an unanalyzed failure burst can never degenerate into O(N²) Nested Loops,
- * - an on-demand reverse walk of committed connector retries (executed zero times when no failed row is a connector write).
- * Preserves #8729's TOAST discipline by reading `c.intent` only when the slug carries a failed row whose branch needs it.
+ *   and `(source_id, slug)`, plus `connector_lineage` seeded from `later_matched` via PK lookup and walked back on the
+ *   unique `(principal_kind, principal_id, request_id)` key before folding via `UNION ALL` + `bool_or(...) OVER (PARTITION BY id)`.
  */
 export function supersessionAggregateCtes(
   baseCte: string,
@@ -547,53 +551,83 @@ export function supersessionAggregateCtes(
       FROM ${baseCte}
       WHERE NOT has_recovery AND error_code IS DISTINCT FROM '${syncedPassCode}'
       GROUP BY source_id, slug
-    ), later AS (
-      SELECT c.source_id, c.slug, c.sequence, c.digest, c.state, c.operation,
-        CASE WHEN s.has_put_page AND c.state='failed' AND c.operation='put_page'
-          THEN COALESCE(NOT (c.intent ? 'kind'), false) ELSE false END AS is_failed_caller_put,
-        CASE WHEN s.has_checkpoint AND c.state='committed' AND c.operation='submit_job'
-          THEN COALESCE(c.intent->>'kind','managed_sync_checkpoint')='managed_sync_checkpoint' ELSE false END AS is_committed_checkpoint,
-        CASE WHEN s.has_sync_page AND c.state='committed'
-          AND (c.operation IN (${PAGE_CONTENT_WRITES}) OR (c.operation='submit_job' AND c.worktree_id IS NOT NULL
-            AND (s.slug<>'__managed_sync_checkpoint__' OR c.intent->>'kind' IN (${SYNC_PAGE_WRITE_KINDS}))))
-          THEN true ELSE false END AS is_committed_sync_page_write
+    ), slug_bounds AS MATERIALIZED (
+      SELECT min(min_seq) AS min_seq,
+        array_agg(DISTINCT source_id) AS source_ids,
+        (ARRAY(SELECT DISTINCT slug FROM slugs LIMIT 65)) AS small_slugs
+      FROM slugs
+    ), later_pool AS (
+      SELECT true AS _is_slug, NULL::uuid AS id, s.source_id, s.slug, s.min_seq AS sequence,
+        NULL::text AS digest, NULL::text AS state, NULL::text AS operation, NULL::uuid AS worktree_id,
+        s.min_seq, s.has_put_page, s.has_checkpoint, s.has_sync_page, s.min_connector_seq
       FROM slugs s
-      JOIN LATERAL (
-        SELECT c.source_id, c.slug, c.sequence, c.digest, c.state, c.operation, c.worktree_id, c.intent
-        FROM persistence_requests c
-        WHERE c.source_id=s.source_id AND c.slug=s.slug AND c.sequence>s.min_seq
-          AND c.state IN ('committed','failed','queued','running','recovering')
-        OFFSET 0
-      ) c ON true
-    ), connector_slugs AS MATERIALIZED (
-      SELECT source_id, slug, min_connector_seq AS min_seq FROM slugs WHERE min_connector_seq IS NOT NULL
+      UNION ALL
+      SELECT false AS _is_slug, c.id, c.source_id, c.slug, c.sequence,
+        c.digest, c.state, c.operation, c.worktree_id,
+        NULL::bigint, false, false, false, NULL::bigint
+      FROM persistence_requests c
+      WHERE c.sequence > (SELECT min_seq FROM slug_bounds)
+        AND c.source_id = ANY(((SELECT source_ids FROM slug_bounds)::text[]))
+        AND (cardinality((SELECT small_slugs FROM slug_bounds)) > 64 OR c.slug = ANY(((SELECT small_slugs FROM slug_bounds)::text[])))
+        AND c.state IN ('committed','failed','queued','running','recovering')
+    ), later_matched AS MATERIALIZED (
+      SELECT id, source_id, slug, sequence, digest, state, operation, worktree_id,
+        slug_has_put_page, slug_has_checkpoint, slug_has_sync_page, slug_min_connector_seq,
+        ((slug_has_put_page AND state='failed' AND operation='put_page')
+          OR (slug_has_checkpoint AND state='committed' AND operation='submit_job')
+          OR (slug_has_sync_page AND state='committed' AND operation='submit_job' AND worktree_id IS NOT NULL AND slug='__managed_sync_checkpoint__')) AS needs_intent
+      FROM (
+        SELECT _is_slug, id, source_id, slug, sequence, digest, state, operation, worktree_id,
+          min(CASE WHEN _is_slug THEN min_seq END) OVER (PARTITION BY source_id, slug) AS slug_min_seq,
+          bool_or(CASE WHEN _is_slug THEN has_put_page END) OVER (PARTITION BY source_id, slug) AS slug_has_put_page,
+          bool_or(CASE WHEN _is_slug THEN has_checkpoint END) OVER (PARTITION BY source_id, slug) AS slug_has_checkpoint,
+          bool_or(CASE WHEN _is_slug THEN has_sync_page END) OVER (PARTITION BY source_id, slug) AS slug_has_sync_page,
+          min(CASE WHEN _is_slug THEN min_connector_seq END) OVER (PARTITION BY source_id, slug) AS slug_min_connector_seq
+        FROM later_pool
+      ) m
+      WHERE NOT _is_slug AND slug_min_seq IS NOT NULL AND sequence > slug_min_seq
+    ), later AS (
+      SELECT l.source_id, l.slug, l.sequence, l.digest, l.state, l.operation,
+        CASE WHEN l.slug_has_put_page AND l.state='failed' AND l.operation='put_page'
+          THEN COALESCE(NOT (k.intent ? 'kind'), false) ELSE false END AS is_failed_caller_put,
+        CASE WHEN l.slug_has_checkpoint AND l.state='committed' AND l.operation='submit_job'
+          THEN COALESCE(k.intent->>'kind','managed_sync_checkpoint')='managed_sync_checkpoint' ELSE false END AS is_committed_checkpoint,
+        CASE WHEN l.slug_has_sync_page AND l.state='committed'
+          AND (l.operation IN (${PAGE_CONTENT_WRITES}) OR (l.operation='submit_job' AND l.worktree_id IS NOT NULL
+            AND (l.slug<>'__managed_sync_checkpoint__' OR k.intent->>'kind' IN (${SYNC_PAGE_WRITE_KINDS}))))
+          THEN true ELSE false END AS is_committed_sync_page_write
+      FROM later_matched l
+      LEFT JOIN LATERAL (
+        SELECT k.intent FROM persistence_requests k WHERE l.needs_intent AND k.id=l.id OFFSET 0
+      ) k ON true
     ), connector_lineage(id, principal_kind, principal_id, source_id, source_incarnation, operation, slug, intent_kind, sequence, intent, depth) AS (
       SELECT cc.id, cc.principal_kind, cc.principal_id, cc.source_id, cc.source_incarnation, cc.operation, cc.slug,
         cc.intent->>'kind', cc.sequence, cc.intent, 0
-      FROM connector_slugs cs
+      FROM later_matched lm
       JOIN LATERAL (
         SELECT cc.id, cc.principal_kind, cc.principal_id, cc.source_id, cc.source_incarnation, cc.operation, cc.slug,
           cc.sequence, cc.intent
         FROM persistence_requests cc
-        WHERE cc.source_id=cs.source_id AND cc.slug=cs.slug AND cc.sequence>cs.min_seq
-          AND cc.operation='submit_job' AND cc.state='committed'
+        WHERE cc.id=lm.id
         OFFSET 0
       ) cc ON true
-      WHERE cc.intent->>'kind' IN (${CONNECTOR_WRITE_KINDS}) AND COALESCE(cc.intent ? 'retryOf', false)
+      WHERE lm.slug_min_connector_seq IS NOT NULL AND lm.sequence>lm.slug_min_connector_seq
+        AND lm.operation='submit_job' AND lm.state='committed'
+        AND cc.intent->>'kind' IN (${CONNECTOR_WRITE_KINDS}) AND COALESCE(cc.intent ? 'retryOf', false)
       UNION ALL
       SELECT p.id, l.principal_kind, l.principal_id, l.source_id, l.source_incarnation, l.operation, l.slug,
         l.intent_kind, p.sequence, p.intent, l.depth+1
       FROM connector_lineage l
       JOIN LATERAL (
-        SELECT p.id, p.sequence, p.intent
+        SELECT p.id, p.sequence, p.source_id, p.source_incarnation, p.operation, p.slug, p.intent
         FROM persistence_requests p
         WHERE p.principal_kind=l.principal_kind AND p.principal_id=l.principal_id
           AND p.request_id=CASE WHEN l.intent->>'retryOf' ~ ${UUID_TEXT} THEN (l.intent->>'retryOf')::uuid END
-          AND p.sequence<l.sequence AND p.source_id=l.source_id
-          AND p.source_incarnation=l.source_incarnation AND p.operation=l.operation AND p.slug=l.slug
         OFFSET 0
       ) p ON true
-      WHERE l.depth<${CONNECTOR_RETRY_LINEAGE_MAX_DEPTH} AND p.intent->>'kind'=l.intent_kind
+      WHERE l.depth<${CONNECTOR_RETRY_LINEAGE_MAX_DEPTH} AND p.sequence<l.sequence
+        AND p.source_id=l.source_id AND p.source_incarnation=l.source_incarnation
+        AND p.operation=l.operation AND p.slug=l.slug AND p.intent->>'kind'=l.intent_kind
     ), sup_combined AS (
       SELECT true AS _is_base, b.id, b.source_id, b.slug, b.digest, b.sequence, b.operation, b.intent_kind, b.state, b.error_code, b.has_recovery,
         false AS is_failed_caller_put, false AS is_committed_checkpoint, false AS is_committed_sync_page_write${carrySelect}

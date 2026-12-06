@@ -270,6 +270,84 @@ for (const kind of testBackends()) describe(`#11105 repair fences reapply idempo
     expect(deletedAfter.page.deleted_at).not.toBeNull();
   }), 120_000);
 
+  test('saved mirror DB-only preview is refused as changed_since_preview after switching source to mirror-writable instead of writing checkout', () => withEnv(env, async () => {
+    const { id, root } = await managedSource(engine, 'mirror-flip', { 'people/clean.md': CLEAN_PAGE }, { mirror: true });
+    await performManagedSync(engine, { sourceId: id, noPull: true, noEmbed: true, noExtract: true });
+    writeFileSync(join(root, 'people/mirror-flip.md'), BROKEN_FENCE);
+    const [src0] = await engine.executeRaw<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources WHERE id=$1', [id]);
+    await writeGitHold(engine, {
+      source_id: id,
+      incarnation: src0!.incarnation,
+      path: 'people/mirror-flip.md',
+      source_path: 'people/mirror-flip.md',
+      slug: 'people/mirror-flip',
+      page_id: null,
+      code: 'invalid_fence',
+      message: 'malformed fence',
+      upstream_version: 'held-v1',
+      observed_at: new Date().toISOString(),
+      run_id: null,
+      mode: 'managed',
+      meta: { recovery_version: 1 },
+    });
+
+    const scope = await resolveRepairScope(engine, id);
+    const previewRunner = await repairRunner(engine, { apply: false, noEmbed: true, logger: quiet });
+    const applyRunner = await repairRunner(engine, { apply: true, noEmbed: true, logger: quiet });
+
+    // Commit initial mirror DB-only repair; malformed checkout file stays unchanged.
+    const r1 = await applyRunner.run('fences', scope, { explicit: true, sourceFlag: id, only: ['people/mirror-flip.md'], noLlm: true });
+    expect(r1.failed).toEqual([]);
+    expect(r1.applied).toBe(1);
+    expect(readFileSync(join(root, 'people/mirror-flip.md'), 'utf8')).toBe(BROKEN_FENCE);
+
+    // Preview the unchanged malformed file again while source is still read-only mirror (entry.mode === 'mirror').
+    const mirrorPreview = await previewRunner.run('fences', scope, { explicit: true, sourceFlag: id, only: ['people/mirror-flip.md'], noLlm: true });
+    expect(mirrorPreview.preview_hash).toBeTruthy();
+    const headBeforeFlip = git(root, 'rev-parse', 'HEAD');
+    const [{ n: receiptsBefore }] = await engine.executeRaw<{ n: number }>(
+      "SELECT count(*)::int AS n FROM persistence_requests WHERE source_id=$1 AND slug='people/mirror-flip'",
+      [id],
+    );
+
+    // Flip source from read-only mirror to mirror-writable (target.mode becomes 'managed').
+    await engine.executeRaw("UPDATE sources SET config='{}'::jsonb WHERE id=$1", [id]);
+
+    // Applying the saved mirror DB-only approval must return changed_since_preview and leave checkout + Git untouched.
+    const staleApply = await applyRunner.run('fences', scope, {
+      explicit: true,
+      sourceFlag: id,
+      only: ['people/mirror-flip.md'],
+      expect: mirrorPreview.preview_hash!,
+      noLlm: true,
+    });
+    expect(staleApply.applied).toBe(0);
+    expect(staleApply.failed).toEqual([]);
+    expect(staleApply.outcomes).toMatchObject({ skipped: 1 });
+    expect(staleApply.remaining).toMatchObject({ changed_since_preview: 1 });
+    expect(readFileSync(join(root, 'people/mirror-flip.md'), 'utf8')).toBe(BROKEN_FENCE);
+    expect(git(root, 'rev-parse', 'HEAD')).toBe(headBeforeFlip);
+    const [{ n: receiptsAfterStale }] = await engine.executeRaw<{ n: number }>(
+      "SELECT count(*)::int AS n FROM persistence_requests WHERE source_id=$1 AND slug='people/mirror-flip'",
+      [id],
+    );
+    expect(receiptsAfterStale).toBe(receiptsBefore);
+
+    // A fresh preview taken under mirror-writable (entry.mode === 'managed') applies cleanly to the checkout.
+    const managedPreview = await previewRunner.run('fences', scope, { explicit: true, sourceFlag: id, only: ['people/mirror-flip.md'], noLlm: true });
+    expect(managedPreview.preview_hash).toBeTruthy();
+    const freshApply = await applyRunner.run('fences', scope, {
+      explicit: true,
+      sourceFlag: id,
+      only: ['people/mirror-flip.md'],
+      expect: managedPreview.preview_hash!,
+      noLlm: true,
+    });
+    expect(freshApply.failed).toEqual([]);
+    expect(freshApply.applied).toBe(1);
+    expect(readFileSync(join(root, 'people/mirror-flip.md'), 'utf8')).toContain('<!--- gbrain:facts:end -->');
+  }), 120_000);
+
   test('db-only mode: applying, reverting the stored page, and re-applying succeeds without idempotency_conflict', () => withEnv(env, async () => {
     const id = `dbonly-${randomUUID().slice(0, 8)}`;
     await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');

@@ -275,6 +275,47 @@ for (const kind of testBackends()) describe(`#11104 terminal failure aggregate (
       expect(summary.sources[0]!.unresolved.rows).toBe(0);
       expect(summary.sources[0]!.historical_rows).toBe(2500);
     }, 120_000);
+
+    test('skewed hot-slug stale-stats burst (50,000 receipts on one slug + 5,000 unanalyzed new-slug failures) stays under TERMINAL_STATEMENT_MS on PGLite', async () => {
+      const [src] = await engine.executeRaw<{ incarnation: string }>("SELECT incarnation::text AS incarnation FROM sources WHERE id='source-a'");
+      await engine.executeRaw(`INSERT INTO persistence_requests (principal_kind, principal_id, request_id, operation, source_id, source_incarnation, slug, digest, authority, intent_bytes, terminal_reservation, state, intent, completed_at, updated_at)
+        SELECT 'local_cli', 'example', gen_random_uuid(), 'remember', 'source-a', $1::uuid, 'hot-slug', md5('skh-' || g::text), '{}'::jsonb, 10, 1, 'committed', '{}'::jsonb, now() - interval '10 days', now() - interval '10 days'
+        FROM generate_series(1, 50000) g`, [src!.incarnation]);
+      await engine.executeRaw('ANALYZE sources');
+      await engine.executeRaw('ANALYZE persistence_requests');
+
+      // 5,000 unanalyzed failures + matching commits on 5,000 new slugs WITHOUT ANALYZE.
+      await engine.executeRaw(`INSERT INTO persistence_requests (principal_kind, principal_id, request_id, operation, source_id, source_incarnation, slug, digest, authority, intent_bytes, terminal_reservation, state, error_code, error_message, intent, completed_at, updated_at)
+        SELECT 'local_cli', 'example', gen_random_uuid(), 'remember', 'source-a', $1::uuid, 'skew-burst/' || g, md5('skb-' || g::text), '{}'::jsonb, 10, 1, 'failed', 'storage_error', 'timeout', '{}'::jsonb, now() - interval '1 hour', now() - interval '1 hour'
+        FROM generate_series(1, 5000) g`, [src!.incarnation]);
+      await engine.executeRaw(`INSERT INTO persistence_requests (principal_kind, principal_id, request_id, operation, source_id, source_incarnation, slug, digest, authority, intent_bytes, terminal_reservation, state, intent, completed_at, updated_at)
+        SELECT 'local_cli', 'example', gen_random_uuid(), 'remember', 'source-a', $1::uuid, 'skew-burst/' || g, md5('skb-' || g::text), '{}'::jsonb, 10, 1, 'committed', '{}'::jsonb, now() - interval '1 minute', now() - interval '1 minute'
+        FROM generate_series(1, 5000) g`, [src!.incarnation]);
+
+      const started = performance.now();
+      const summary = await readTerminalFailureSummary(engine, { sourceIds: ['source-a'] });
+      const elapsedMs = performance.now() - started;
+
+      expect(summary.status).toBe('ok');
+      // gstack-timing-ok: #11104 contract verifies skewed hot-slug + unanalyzed burst stays well under the 5 s statement timeout
+      expect(elapsedMs).toBeLessThan(TERMINAL_STATEMENT_MS);
+      if (summary.status !== 'ok') return;
+      expect(summary.sources[0]!.unresolved.rows).toBe(0);
+      expect(summary.sources[0]!.historical_rows).toBe(5000);
+
+      // Also guard early hot-slug failure at min(sequence) alongside the 5,000-slug burst (must scan once, never 5,001x).
+      await engine.executeRaw(`UPDATE persistence_requests SET state='failed', error_code='storage_error', error_message='timeout', completed_at=now() - interval '1 hour', updated_at=now() - interval '1 hour' WHERE sequence=(SELECT min(sequence) FROM persistence_requests)`);
+      const startedEarly = performance.now();
+      const earlySummary = await readTerminalFailureSummary(engine, { sourceIds: ['source-a'] });
+      const elapsedEarlyMs = performance.now() - startedEarly;
+
+      expect(earlySummary.status).toBe('ok');
+      // gstack-timing-ok: #11104 contract verifies early hot-slug failure + 5k burst stays under the 5 s statement timeout
+      expect(elapsedEarlyMs).toBeLessThan(TERMINAL_STATEMENT_MS);
+      if (earlySummary.status !== 'ok') return;
+      expect(earlySummary.sources[0]!.unresolved.rows).toBe(1);
+      expect(earlySummary.sources[0]!.historical_rows).toBe(5000);
+    }, 120_000);
   }
 
   if (kind === 'postgres') {
@@ -332,7 +373,7 @@ for (const kind of testBackends()) describe(`#11104 terminal failure aggregate (
       expect(summary.sources[0]!.unresolved.distinct_slugs).toBe(1);
     }, 120_000);
 
-    test('mixed connector failure + 5,000 other failures + 10,000 unrelated committed submit_jobs keeps connector_lineage on slug index', async () => {
+    test('mixed connector failure + 5,000 other failures + 10,000 unrelated committed submit_jobs avoids committed_seen scan and unrelated TOAST detoast', async () => {
       const [src] = await engine.executeRaw<{ incarnation: string }>("SELECT incarnation::text AS incarnation FROM sources WHERE id='source-a'");
       await engine.executeRaw(`INSERT INTO persistence_requests (principal_kind, principal_id, request_id, operation, source_id, source_incarnation, slug, digest, authority, intent_bytes, terminal_reservation, state, intent, error_code, error_message, completed_at, updated_at)
         VALUES ('local_cli', 'example', gen_random_uuid(), 'submit_job', 'source-a', $1::uuid, 'conn/one', 'd-conn-one', '{}'::jsonb, 100, 1, 'failed', '{"kind":"connector_v2_import"}'::jsonb, 'storage_error', 'timeout', now() - interval '2 hours', now() - interval '2 hours')`,
@@ -361,7 +402,8 @@ for (const kind of testBackends()) describe(`#11104 terminal failure aggregate (
       const planRows = await engine.executeRaw<Record<string, string>>(`EXPLAIN (ANALYZE) ${productionSql()}`, [8, ['source-a'], 7]);
       const planText = planRows.map(r => Object.values(r)[0]).join('\n');
       expect(planText).not.toContain('persistence_requests_committed_seen');
-      expect(planText).toContain('persistence_requests_slug_sequence');
+      expect(planText).toContain('WindowAgg');
+      expect(planText).not.toContain('SubPlan');
     }, 120_000);
 
     test('unanalyzed 5,000-failure burst after 100,000 analyzed healthy receipts stays under TERMINAL_STATEMENT_MS with zero CTE joins', async () => {
@@ -390,6 +432,50 @@ for (const kind of testBackends()) describe(`#11104 terminal failure aggregate (
       if (summary.status !== 'ok') return;
       expect(summary.sources[0]!.unresolved.rows).toBe(0);
       expect(summary.sources[0]!.historical_rows).toBe(5000);
+
+      const planRows = await engine.executeRaw<Record<string, string>>(`EXPLAIN (ANALYZE) ${productionSql()}`, [8, ['source-a'], 7]);
+      const planText = planRows.map(r => Object.values(r)[0]).join('\n');
+      expect(planText).toContain('WindowAgg');
+      expect(planText).not.toContain('SubPlan');
+    }, 120_000);
+
+    test('skewed hot-slug stale-stats burst (50,000 receipts on one slug + 5,000 unanalyzed new-slug failures) stays under TERMINAL_STATEMENT_MS on Postgres', async () => {
+      const [src] = await engine.executeRaw<{ incarnation: string }>("SELECT incarnation::text AS incarnation FROM sources WHERE id='source-a'");
+      await engine.executeRaw(`INSERT INTO persistence_requests (principal_kind, principal_id, request_id, operation, source_id, source_incarnation, slug, digest, authority, intent_bytes, terminal_reservation, state, intent, completed_at, updated_at)
+        SELECT 'local_cli', 'example', gen_random_uuid(), 'remember', 'source-a', $1::uuid, 'hot-slug', md5('pgskh-' || g::text), '{}'::jsonb, 10, 1, 'committed', '{}'::jsonb, now() - interval '10 days', now() - interval '10 days'
+        FROM generate_series(1, 50000) g`, [src!.incarnation]);
+      await engine.executeRaw('ANALYZE sources');
+      await engine.executeRaw('ANALYZE persistence_requests');
+
+      await engine.executeRaw(`INSERT INTO persistence_requests (principal_kind, principal_id, request_id, operation, source_id, source_incarnation, slug, digest, authority, intent_bytes, terminal_reservation, state, error_code, error_message, intent, completed_at, updated_at)
+        SELECT 'local_cli', 'example', gen_random_uuid(), 'remember', 'source-a', $1::uuid, 'skew-burst/' || g, md5('pgskb-' || g::text), '{}'::jsonb, 10, 1, 'failed', 'storage_error', 'timeout', '{}'::jsonb, now() - interval '1 hour', now() - interval '1 hour'
+        FROM generate_series(1, 5000) g`, [src!.incarnation]);
+      await engine.executeRaw(`INSERT INTO persistence_requests (principal_kind, principal_id, request_id, operation, source_id, source_incarnation, slug, digest, authority, intent_bytes, terminal_reservation, state, intent, completed_at, updated_at)
+        SELECT 'local_cli', 'example', gen_random_uuid(), 'remember', 'source-a', $1::uuid, 'skew-burst/' || g, md5('pgskb-' || g::text), '{}'::jsonb, 10, 1, 'committed', '{}'::jsonb, now() - interval '1 minute', now() - interval '1 minute'
+        FROM generate_series(1, 5000) g`, [src!.incarnation]);
+
+      const started = performance.now();
+      const summary = await readTerminalFailureSummary(engine, { sourceIds: ['source-a'] });
+      const elapsedMs = performance.now() - started;
+
+      expect(summary.status).toBe('ok');
+      // gstack-timing-ok: #11104 contract verifies skewed hot-slug burst stays well under the 5 s statement timeout
+      expect(elapsedMs).toBeLessThan(TERMINAL_STATEMENT_MS);
+      if (summary.status !== 'ok') return;
+      expect(summary.sources[0]!.unresolved.rows).toBe(0);
+      expect(summary.sources[0]!.historical_rows).toBe(5000);
+
+      await engine.executeRaw(`UPDATE persistence_requests SET state='failed', error_code='storage_error', error_message='timeout', completed_at=now() - interval '1 hour', updated_at=now() - interval '1 hour' WHERE sequence=(SELECT min(sequence) FROM persistence_requests)`);
+      const startedEarly = performance.now();
+      const earlySummary = await readTerminalFailureSummary(engine, { sourceIds: ['source-a'] });
+      const elapsedEarlyMs = performance.now() - startedEarly;
+
+      expect(earlySummary.status).toBe('ok');
+      // gstack-timing-ok: #11104 contract verifies early hot-slug failure + 5k burst stays under the 5 s statement timeout
+      expect(elapsedEarlyMs).toBeLessThan(TERMINAL_STATEMENT_MS);
+      if (earlySummary.status !== 'ok') return;
+      expect(earlySummary.sources[0]!.unresolved.rows).toBe(1);
+      expect(earlySummary.sources[0]!.historical_rows).toBe(5000);
 
       const planRows = await engine.executeRaw<Record<string, string>>(`EXPLAIN (ANALYZE) ${productionSql()}`, [8, ['source-a'], 7]);
       const planText = planRows.map(r => Object.values(r)[0]).join('\n');
