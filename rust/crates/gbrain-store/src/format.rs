@@ -5,7 +5,7 @@
 use crate::error::{FORMAT_UNKNOWN, Result, STORE_IO, StoreError};
 use serde::{Deserialize, Serialize};
 use std::fs;
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::Path;
 
 /// The store format this build reads and writes.
@@ -75,29 +75,47 @@ use std::path::Path;
 ///   change takes the next free number above the census maximum when it was pushed; the
 ///   trunk may renumber it at merge by landing order: change this constant only; every test and
 ///   the upgrade read it.
-pub const FORMAT_VERSION: u32 = 20;
+/// - 25 (the trunk's allotment; formats 21 to 24 are claimed by held branches that are not on the trunk, and 23,
+///   though unclaimed, is skipped too so that no claim can collide; this build does not open any of them): the keyed
+///   lookups gain the segment-text entries (`keyed_index::SEGMENT_NAMED`, `keyed_index::SEGMENT_RECORDED`), keyed by
+///   (source, text sha256), derived from each segmented-body manifest row and each text a body staging recorded. A
+///   page purge's claim sweep, segment-text delete and receipt probes, and the retention purge, look up the texts they
+///   test instead of reading every manifest row and staging of the store once per statement. The upgrade builds those
+///   entries in its one write transaction (`keyed_index::build_segment_refs`). A build that stops at format 20 would
+///   write a manifest row without its entry, and a purge of this build would then read the text as unnamed and delete
+///   a text a page still names, so it refuses a format-25 brain.
+pub const FORMAT_VERSION: u32 = 25;
 
 /// The format number of a store a shadow seed made (a record `M shadow_seed` is in it). Reserved for seeded stores:
-/// it is not a step in the native line above, no upgrade leads to it, and no native format bump may take it (the
-/// native line skips it: formats 15 to 18 are held by other branches; `rust/docs/store/format.md` registers 19 as
-/// `seeded`). Never add 19 to a native `FORMAT_VERSIONS` list: a build of the native line that listed it would open a
-/// seeded store and read it without its row marks. A seeded store holds the records of the native format, `FORMAT_VERSION`: the open runs
-/// the native upgrade and moves the number in that one write transaction (`upgrade_format_to` in `lib.rs`), so a native format bump that
-/// changes the records must also upgrade a seeded store.
+/// it is not a step in the native line above, and no native format bump may take it (the native line skips it:
+/// `rust/docs/store/format.md` registers 26 as `seeded`). Never add 26 to a native `FORMAT_VERSIONS` list of another
+/// build: a build of the native line that listed it would open a seeded store and read it without its row marks. A
+/// seeded store holds the records of the native format, `FORMAT_VERSION`: the open runs the native upgrade and moves
+/// the number in that one write transaction (`upgrade_format_to` in `lib.rs`), so a native format bump that changes
+/// the records must also upgrade a seeded store, and must give seeded stores a new number of their own (the older
+/// seeded number then joins `OLDER_SEEDED_FORMATS`), so that a build that knows only the older seeded number refuses
+/// the upgraded store.
 ///
 /// Why a number of its own: a seeded store carries the owner-only marks of rows (`owner_only_marks.rs`), and a build
 /// before them reads a store whose marker `M owner_only_mirror` exists without judging the marks, so after a
 /// rollback it could serve a marked fact. The one thing such a build refuses on open is the format number, so a
-/// seeded store is written at a number that build does not know (no build of the native line opens 19), and a native
+/// seeded store is written at a number that build does not know (no build of the native line opens 26), and a native
 /// store stays at `FORMAT_VERSION`, where every build of that format still opens it. A reseed makes a new seeded store.
 ///
 /// The seed writes it in the transaction that claims the store (`seed::claim`); an existing store at a native
 /// format whose seed record is stored is moved to it by the next writable open (`seed::mark_seeded_at_open`).
-pub const SEEDED_FORMAT_VERSION: u32 = 19;
+pub const SEEDED_FORMAT_VERSION: u32 = 26;
 
-/// Every format version this build can open, ascending: the native line (1 to 9, then 12, 13, 14 and
-/// `FORMAT_VERSION`), with the seeded-store number in its place below `FORMAT_VERSION`. Addon exports list these as
-/// `formatVersions`.
+/// The earlier seeded-store numbers this build opens, each with the native format whose records such a store holds.
+/// A store at one of them is upgraded on its next writable open: the native steps from that records format to
+/// `FORMAT_VERSION` run and the number moves to `SEEDED_FORMAT_VERSION`, all in one exclusive write transaction
+/// (`upgrade_format_to` in `lib.rs`). A build that knows only the older number refuses the upgraded store
+/// (`format_unknown`, nothing written). 19 was the seeded number of the format-20 line.
+pub const OLDER_SEEDED_FORMATS: &[(u32, u32)] = &[(19, 20)];
+
+/// Every format version this build can open, ascending: the native line (1 to 9, then 12, 13, 14, 20 and
+/// `FORMAT_VERSION`), the older seeded number 19 (opened to upgrade it) and the seeded-store number. Addon exports list
+/// these as `formatVersions`.
 pub const FORMAT_VERSIONS: &[u32] = &[
     1,
     2,
@@ -111,19 +129,41 @@ pub const FORMAT_VERSIONS: &[u32] = &[
     12,
     13,
     14,
-    SEEDED_FORMAT_VERSION,
+    19,
+    20,
     FORMAT_VERSION,
+    SEEDED_FORMAT_VERSION,
 ];
 
-/// Whether `version` is the number of a seeded store (`SEEDED_FORMAT_VERSION`).
+/// Whether `version` is the number of a seeded store: `SEEDED_FORMAT_VERSION` or an older seeded number
+/// (`OLDER_SEEDED_FORMATS`).
 pub fn is_seeded(version: u32) -> bool {
-    version == SEEDED_FORMAT_VERSION
+    version == SEEDED_FORMAT_VERSION || OLDER_SEEDED_FORMATS.iter().any(|(s, _)| *s == version)
+}
+
+/// The native format whose records a store at `version` holds: an older seeded number's records format, this build's
+/// format for its own seeded number, and `version` itself for a native store.
+pub fn records_format(version: u32) -> u32 {
+    if version == SEEDED_FORMAT_VERSION {
+        return FORMAT_VERSION;
+    }
+    OLDER_SEEDED_FORMATS
+        .iter()
+        .find(|(s, _)| *s == version)
+        .map_or(version, |(_, records)| *records)
 }
 
 /// Whether a store at `version` is a native store older than this build's format, which the open upgrades in place
-/// (`upgrade_format`). A seeded store is never one: it is not upgraded, rewritten to the native number or refused.
+/// (`upgrade_format`). A seeded store is never one (see [`needs_upgrade`]).
 pub fn needs_native_upgrade(version: u32) -> bool {
     !is_seeded(version) && version < FORMAT_VERSION
+}
+
+/// Whether the open upgrades a store at `version`: a native store older than this build's format, or a seeded store at
+/// an older seeded number (`OLDER_SEEDED_FORMATS`), which moves to `SEEDED_FORMAT_VERSION`. A store at
+/// `SEEDED_FORMAT_VERSION` is not upgraded, rewritten to the native number or refused.
+pub fn needs_upgrade(version: u32) -> bool {
+    records_format(version) < FORMAT_VERSION
 }
 
 pub const FORMAT_FILE: &str = "FORMAT";
@@ -170,41 +210,100 @@ pub fn read(dir: &Path) -> Result<Option<FormatRecord>> {
 
 /// `read` for a build that opens only the formats in `known` (see `check_version_in`).
 pub(crate) fn read_in(dir: &Path, known: &[u32]) -> Result<Option<FormatRecord>> {
+    read_in_as(dir, known, FORMAT_UNKNOWN)
+}
+
+/// `read_in`, with `malformed` as the code for a `FORMAT` this build cannot read at all: not JSON (no byte, bytes that
+/// are not UTF-8), no `format_version`, or a record of a format this build opens that does not parse. A plain open
+/// reports it as `format_unknown`; an open that keeps the format number as `store_corrupt`. A well-formed `FORMAT` of a
+/// format this build does not open is `format_unknown` either way. A `FORMAT` that is not a file (a directory) is
+/// `store_corrupt` for an open that keeps the format number, and `store_io` for a plain open, as before.
+pub(crate) fn read_in_as(
+    dir: &Path,
+    known: &[u32],
+    malformed: &'static str,
+) -> Result<Option<FormatRecord>> {
     let path = dir.join(FORMAT_FILE);
     let bytes = match fs::read(&path) {
         Ok(bytes) => bytes,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) if malformed != FORMAT_UNKNOWN && path.is_dir() => {
+            return Err(StoreError::new(
+                malformed,
+                format!("FORMAT is not a file: {e}"),
+            ));
+        }
         Err(e) => return Err(StoreError::new(STORE_IO, format!("reading FORMAT: {e}"))),
     };
     let value: serde_json::Value = serde_json::from_slice(&bytes)
-        .map_err(|e| StoreError::new(FORMAT_UNKNOWN, format!("FORMAT is not valid JSON: {e}")))?;
+        .map_err(|e| StoreError::new(malformed, format!("FORMAT is not valid JSON: {e}")))?;
     // The version is judged before the rest of the record is parsed, so a future record with new
     // required fields still reads as "newer", not "malformed".
     let version = value
         .get("format_version")
         .and_then(|v| v.as_u64())
         .and_then(|v| u32::try_from(v).ok())
-        .ok_or_else(|| StoreError::new(FORMAT_UNKNOWN, "FORMAT has no format_version"))?;
+        .ok_or_else(|| StoreError::new(malformed, "FORMAT has no format_version"))?;
     check_version_in(version, known)?;
     serde_json::from_value(value)
         .map(Some)
-        .map_err(|e| StoreError::new(FORMAT_UNKNOWN, format!("FORMAT is malformed: {e}")))
+        .map_err(|e| StoreError::new(malformed, format!("FORMAT is malformed: {e}")))
 }
 
 /// Writes `FORMAT` by temporary file and atomic rename, so a reader sees the old or the new file.
 pub fn write(dir: &Path, record: &FormatRecord) -> Result<()> {
-    let io = |what: &str, e: std::io::Error| StoreError::new(STORE_IO, format!("{what}: {e}"));
+    let temp = write_temp(dir, record)?;
+    fs::rename(&temp, dir.join(FORMAT_FILE)).map_err(|e| io("renaming FORMAT", e))?;
+    sync_dir(dir);
+    Ok(())
+}
+
+/// Publishes `FORMAT` only where none is: a hard link never replaces a file, so a `FORMAT` another process put in place
+/// keeps every byte. Returns false when one was there. A file system without hard links gets the plain rename.
+pub fn write_new(dir: &Path, record: &FormatRecord) -> Result<bool> {
+    let temp = write_temp(dir, record)?;
+    let linked = fs::hard_link(&temp, dir.join(FORMAT_FILE));
+    if matches!(&linked, Err(e) if matches!(e.kind(), ErrorKind::Unsupported | ErrorKind::PermissionDenied))
+    {
+        return write(dir, record).map(|()| true);
+    }
+    let _ = fs::remove_file(&temp);
+    match linked {
+        Ok(()) => sync_dir(dir),
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => return Ok(false),
+        Err(e) => return Err(io("linking FORMAT", e)),
+    }
+    Ok(true)
+}
+
+fn io(what: &str, e: std::io::Error) -> StoreError {
+    StoreError::new(STORE_IO, format!("{what}: {e}"))
+}
+
+fn write_temp(dir: &Path, record: &FormatRecord) -> Result<std::path::PathBuf> {
     let temp = dir.join("FORMAT.tmp");
-    let mut file = fs::File::create(&temp).map_err(|e| io("creating FORMAT.tmp", e))?;
+    // A crash between `write_new`'s link and its unlink leaves `FORMAT.tmp` as a second name of `FORMAT`: unlink it,
+    // never truncate it, so the live `FORMAT` keeps its bytes until the new one replaces it.
+    match fs::remove_file(&temp) {
+        Err(e) if e.kind() != ErrorKind::NotFound => return Err(io("removing FORMAT.tmp", e)),
+        _ => {}
+    }
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+        .map_err(|e| io("creating FORMAT.tmp", e))?;
     let mut body = serde_json::to_vec_pretty(record)?;
     body.push(b'\n');
     file.write_all(&body)
         .map_err(|e| io("writing FORMAT.tmp", e))?;
     file.sync_all().map_err(|e| io("syncing FORMAT.tmp", e))?;
-    fs::rename(&temp, dir.join(FORMAT_FILE)).map_err(|e| io("renaming FORMAT", e))?;
+    Ok(temp)
+}
+
+fn sync_dir(dir: &Path) {
     // Make the rename itself durable. A platform that cannot open a directory skips this.
     if let Ok(handle) = fs::File::open(dir) {
         let _ = handle.sync_all();
     }
-    Ok(())
 }
