@@ -9,7 +9,7 @@
 //! Deleting a source removes its withdrawals (`ON DELETE CASCADE`, [`remove_source_rows`]). A slug
 //! rename does not move them; the rename callers move them with `moveFactWithdrawalSubject`.
 
-use super::fingerprint::{fact_fingerprint, fact_fingerprint_v1};
+use super::fingerprint::{fact_fingerprint, fact_fingerprint_v1, fact_fingerprint_v2};
 use crate::access_rules::{AccessRuleRecord, COVERAGE, PendingCoverageRecord, RULE, each};
 use crate::env::{iso, parse_iso};
 use crate::error::{Result, StoreError};
@@ -186,7 +186,35 @@ pub(crate) fn withdrawals_of(
     visibility: &str,
     claim: &str,
 ) -> Result<Vec<(String, i64)>> {
-    let hashes = [fact_fingerprint(claim), fact_fingerprint_v1(claim)];
+    withdrawals_under(
+        read,
+        source_id,
+        visibility,
+        &[fact_fingerprint(claim), fact_fingerprint_v1(claim)],
+    )
+}
+
+/// [`withdrawals_of`] that also matches the claim's v2 fingerprint ([`fact_fingerprint_v2`]): the hash a Postgres
+/// primary on `en_US.utf8` stores for a claim holding U+0085, which a shadow seed copies as it is. The primary's
+/// `gbrain_preserve_fact_withdrawal` matches that row, so the store's twin of it ([`crate::facts::purge`]'s
+/// `earliest_withdrawal`) must too, or a forgotten claim saved again comes back active.
+pub(crate) fn withdrawals_of_with_v2(
+    read: &dyn KvRead,
+    source_id: &str,
+    visibility: &str,
+    claim: &str,
+) -> Result<Vec<(String, i64)>> {
+    let mut hashes = vec![fact_fingerprint(claim), fact_fingerprint_v1(claim)];
+    hashes.extend(fact_fingerprint_v2(claim));
+    withdrawals_under(read, source_id, visibility, &hashes)
+}
+
+fn withdrawals_under(
+    read: &dyn KvRead,
+    source_id: &str,
+    visibility: &str,
+    hashes: &[String],
+) -> Result<Vec<(String, i64)>> {
     let mut prefix = key(&[source_id, visibility]);
     prefix.push(0);
     let mut found = Vec::new();

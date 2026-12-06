@@ -439,6 +439,55 @@ fn a_withdrawal_needs_a_source_and_a_visibility() {
     assert_eq!(err.code, INVALID_ARGUMENT);
 }
 
+/// A Postgres primary on glibc `en_US.utf8` folds whitespace by its locale, which leaves U+0085 in a claim, so it
+/// stores `aa0b..` as the withdrawal hash of "Alpha\u{85}Beta." (probed on Postgres 16: `gbrain_fact_fingerprint`
+/// before v353, the v2 fingerprint). The seed copies that hash as it is. A later insert of the claim must still be
+/// saved expired at the withdrawal time, as the primary's `facts_preserve_withdrawal` trigger saves it; it must not
+/// come back active because the store's own fingerprint of the claim is a different hash.
+#[test]
+fn a_seeded_v2_withdrawal_still_expires_a_new_row_of_its_claim() {
+    const CLAIM: &str = "Alpha\u{85}Beta.";
+    const PG_EN_US_HASH: &str = "aa0ba198c62bb24a1ec70caff7f8a53d7e423117ac7cb452e1d5e77251bba9ec";
+    const AT: &str = "2026-03-04 05:06:07.123456+00";
+    let s = crate::test_support::store();
+    let r = import(
+        &s,
+        "fact_withdrawals",
+        vec![row(&[
+            ("source_id", "default"),
+            ("visibility", "private"),
+            ("subject", "*"),
+            ("fact_hash", PG_EN_US_HASH),
+            ("withdrawn_at", AT),
+        ])],
+    );
+    assert_eq!((r.imported, r.skipped), (1, 0));
+    let expiry = |id: u64| {
+        let read = s.read().unwrap();
+        let row = crate::facts::read_fact(&*read, id).unwrap().unwrap();
+        (row.expired_at_us, row.valid_until_us)
+    };
+    let withdrawn = Some(us(AT));
+    // insertFact: write_fact runs the trigger's twin.
+    let one: crate::facts::InsertFactArgs = serde_json::from_value(json!({
+        "input": { "fact": CLAIM, "visibility": "private", "source": "chat" },
+        "sourceId": "default",
+    }))
+    .unwrap();
+    let id = s.insert_fact(&one).unwrap()["id"].as_u64().unwrap();
+    assert_eq!(expiry(id), (withdrawn, withdrawn), "insertFact row");
+    // insertFacts: the fence batch runs the same guard.
+    let batch: InsertFactsArgs = serde_json::from_value(json!({
+        "rows": [{ "fact": CLAIM, "visibility": "private", "source": "mcp:put_page", "row_num": 1,
+            "source_markdown_slug": "notes/a" }],
+        "sourceId": "default",
+    }))
+    .unwrap();
+    let ids: Vec<u64> =
+        serde_json::from_value(s.insert_facts(&batch).unwrap()["ids"].clone()).unwrap();
+    assert_eq!(expiry(ids[0]), (withdrawn, withdrawn), "insertFacts row");
+}
+
 #[test]
 fn page_purges_keep_the_tombstone_the_purge_count_reads() {
     let s = crate::test_support::store();
