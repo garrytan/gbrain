@@ -10,6 +10,69 @@ credits are retained; no result has been reassigned to another provider. Origina
 identifiers and attribution are available in the pre-removal Git revision
 `6040075c6cb95be5881cc2e1b76ef7d71f4e5d29` (retained on 2026-09-23).
 
+## [0.60.811.0] - 2026-12-06
+
+**Eight community-reported bug fixes across synthesis prompts, callout timeline citations, bootstrap Claude hooks, propose-takes caching, mention coverage notices, Hermes transcript import, protocol conformance cleanup, and doctor sync freshness.**
+
+<!-- readme-edit: Refresh README.md benchmark table with five v0.60.806.0 rows, carried-forward v0.60.793.0 BEAM-10M row, and required public disclosures -->
+**Refresh benchmark tables across README, proof page, and guidance docs with five freshly measured rows on promoted stable v0.60.806.0 and carried-forward BEAM-10M results on frozen v0.60.793.0.**
+
+**Postgres keyword search, title search, and pending-projection counts now stay on their indexes on large brains instead of falling back to slow scans or timing out.**
+
+**Fix migration 0.32.2 verification for CLI-origin fenced facts and segmented pages, and refuse unsupported `--skip-verify` on `gbrain apply-migrations`.**
+
+**The upgrade-matrix GitHub fixture now serves pinned external GitHub release tarballs declared in active commits, unblocking upgrades to releases that depend on packages like `@gskills/core`.**
+
+**Remote MCP catalogs now hide suspended code-read tools and MCP-only machines no longer tell agents to auto-initialize an empty local brain.**
+
+<!-- behavior-change: mcp_remote_catalog_and_no_brain_guidance -->
+
+**Purging a page from a large Rust brain no longer reads every page body record of the brain for each step.**
+
+<!-- behavior-change: rust_store_format_25_segment_text_index -->
+
+### Fixed
+- Dream synthesis now labels the cycle date as the processing date rather than today when summarizing an undated captured transcript (#10696, #10698).
+- Inline dated citations inside Markdown callouts and blockquotes now summarize only their own line with callout markers stripped, while retiring older whole-callout rows through superseded timeline readings (#10831, #10834).
+- Subprocess probes of `claude` from `gbrain bootstrap harness` and `gbrain connect --install` now pass `GBRAIN_HOOKS=0` (including resolved binary paths) so short-lived probes stop logging false `transcript_unreadable` SessionEnd heartbeats (#10849, #10851).
+- `propose_takes` now hashes only the prose outside managed fences as its cache key, stopping the accept-then-repropose loop while keeping legacy full-body cache hits on unchanged fenced pages (#10763, #10764).
+- Degraded `mention_index` notices now list every pending, unsettled, or failed source in chained `gbrain extract --stale --catch-up --source-id <id>` fixes so render-time routing pins no longer drop other sources (#10919, #10920).
+- Hermes transcript import now strips slash-skill scaffolding using the last user-instruction marker and drops automated cron skill prompts instead of attributing skill rules to the user (#10828, #10832).
+- `gbrain protocol conformance` now forgets its remaining world fact and soft-deletes its synthetic `people/conformance-<marker>` page using the revision tracked from its own writes (#10049).
+- `gbrain doctor` `sync_freshness` now treats tracked uncommitted edits as pending sync work only when sync would import them (detached HEAD or `sync.include_working_tree=true`) (#10907).
+
+- Owner-scope Postgres keyword search and OR retries now stream bounded candidates from the chunk full-text index with primary-key page probes, avoiding full table scans and page-to-chunk loops on common or skewed terms.
+- Strict keyword page counts and paged keyword reads now drive from the chunk full-text index instead of walking every page in the brain, with an exact bounded first phase for counts and per-page pre-deduplication for paged reads.
+- Chunk-grain keyword search now runs with the keyword work-memory setting and narrow candidate ranking before hydrating full page and chunk columns.
+- Keyword OR rarity probes now run inside bounded, JIT-off read transactions using chunk-driven index probes, staying fast even when table statistics are stale or missing.
+- Local title cut ranking now probes candidate pages by primary key instead of re-scanning the pages table, and per-word title rarity probes stop at the result limit instead of ranking every match of a common word.
+- Pending-projection coverage counts now match the partial waiting index and fence projection classification so each pending row is classified once.
+- The doctor keyword-plan canary now explains the strict count statement with the same keyword settings used at runtime.
+
+- Migration 0.32.2 verification now compares live `cli:`-origin fenced facts like-for-like against indexed rows (including `cli:`-only fenced pages) while keeping fence-less conversation-miner rows excluded and deleted-page `all_expired` semantics intact (#10995).
+- Migration 0.32.2 verification now reads segmented canonical pages through the bounded generation-pinned segmented reader instead of rejecting them with `page_body_segmented`, failing loudly if a read is incomplete or races with a revision change (#10996).
+- `gbrain apply-migrations` now refuses the unimplemented `--skip-verify` flag with exit 2 (`unknown_flag`) and removes it from help and public-surface docs instead of silently ignoring it (#10997).
+
+<!-- behavior-change: apply_migrations_refuse_skip_verify_10997 -->
+
+- The upgrade-matrix TLS proxy discovers non-`garrytan/gbrain` pinned GitHub release tarball URLs from active refs' `package.json` and `bun.lock`, fetches each asset once server-side across GitHub release-asset hosts, verifies SHA-512 integrity against `bun.lock` when present, and serves cached `200` responses over the local proxy.
+- Unlisted `github.com` URLs, floating release paths, and `garrytan/gbrain` paths on `github.com` still return `404`, while every `garrytan/gbrain` tarball and raw-file request continues to resolve exclusively from the local mirror and external tarball fetches are logged distinctly with `external_dep`.
+
+- Marked the six suspended code-read operations (`code_callers`, `code_callees`, `code_def`, `code_refs`, `code_blast`, `code_flow`) as local-only and regenerated the operation manifest and tool catalogs so HTTP MCP `tools/list`, `request_tools`, remote bridges, and token grant builders never advertise or accept them while trusted local CLI callers keep working and the in-handler remote guard stays in place.
+- Updated `no_brain` guidance in `src/core/engine-connect.ts` to detect enabled remote HTTP gbrain MCP registrations in Claude Code, Codex, and opencode and omit the automatic `gbrain init` fix so agents use remote MCP tools instead of initializing an empty local shadow brain.
+
+- On the optional Rust store engine, a page purge, the cleanup of purged pages and the purge receipt's checks used to read and hold every page body row and every open upload's text list of the brain, once per 4,096 texts swept. On a brain with about 100,000 body rows that made a purge slow and its memory grow with the whole brain. The Rust store now keeps a small lookup from each stored text to the rows and open uploads that name it, so each step reads only the texts it checks. What a purge deletes and returns does not change, with one fix. The cleanup of purged pages now keeps a text that a closed upload recorded while a queued write still names that upload, as the PGLite and Postgres engines do.
+
+### Changed
+- Updated `README.md`, `docs/proof.md`, `docs/guides/what-youd-build.md`, and generated `llms.txt` / `llms-full.txt` to pin `garrytan/gbrain-evals` commit `d0f77efb9ff2` across all six benchmark rows (Live Recall Phase 2, LongMemEval-S, Cat 40 permissions, Cat 37 memory trust, BEAM-10M 40-turn agent, and LoCoMo10).
+- Added the model-generation upgrade note (retiring deprecated `claude-sonnet-5-5` and suspended `gpt-4o` in favor of `claude-opus-5-5`, `gpt-6.2-sol`, `gemini-4-neon`, and `particle-1`), blind three-family model-panel disclosures on judged rows, per-row honest losses and caveats, and verbatim public disclosures.
+
+- The Rust store's format moves to 25 (a shadow store's to 26). The first writable open by this build adds the lookup in one transaction; until it commits, the store stays as it was.
+- After this build opens a Rust brain or a shadow store, an older gbrain build refuses to open it (format 25, seeded 26); roll back by restoring a backup or reseeding the shadow.
+- A shadow seed that an older gbrain build started and that was stopped part way is no longer resumed by this build. The seed now refuses it as `incompatible_build` before it opens the store, so the older build can still open and finish it. To continue with this build instead, run `gbrain engine shadow seed --restart`.
+- When a shadow seed resumes a store, it now checks the whole store once, read-only, before it writes anything. It sets up only an empty store and opens only a healthy one at this build's format; any other damaged store is refused with `store_corrupt` and is left as it was. A healthy store at this build's format that a crashed gbrain process left behind gets the usual recovery and opens; it is not refused. The resume opens for writing only the record file it checked. If a restore puts another store in its place during the resume, the resume reads its `FORMAT` file again and checks the new store instead. An older, newer or damaged one is refused with no record changed; a cleanly closed one also keeps every byte.
+- Nothing changes for a brain on PGLite or Postgres.
+
 ## [0.60.810.0] - 2026-12-06
 
 **Adopted the shared `@gskills/core@1.0.0` package for skill routing, dormancy tracking, and optimizer safety checks, removing duplicated internal implementations while keeping all CLI and on-disk formats compatible.**
