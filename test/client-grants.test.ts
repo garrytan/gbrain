@@ -5,7 +5,9 @@ import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
 import { sqlQueryForEngine } from '../src/core/sql-query.ts';
 import { hashToken } from '../src/core/utils.ts';
 import { hasScope } from '../src/core/scope.ts';
-import { readClientGrant, rescopeClientGrant, resolveGrantProfile, intersectGrantedScopes, grantValidationContext, delegationReasons } from '../src/core/grants/service.ts';
+import { readClientGrant, recordFirstConsentInTransaction, rescopeClientGrant, resolveGrantProfile, intersectGrantedScopes, grantValidationContext, delegationReasons } from '../src/core/grants/service.ts';
+import { parseRescopeTokenArgs, rescopeLegacyToken } from '../src/core/grants/legacy-token.ts';
+import { mintLegacyToken } from '../src/core/token-mint.ts';
 import { repairLegacyClientGrants } from '../src/core/grants/migration.ts';
 import { parseClientRescopeArgs, parseRescopeGrantArgs } from '../src/core/grants/cli.ts';
 import type { AuthInfo } from '../src/core/ops/contract.ts';
@@ -415,5 +417,39 @@ describe('OAuth code and refresh grant boundaries', () => {
     await rescopeClientGrant(engine, client.client_id, { scopes: ['read', 'write', 'admin'] }, { actor: 'test' });
     const again = await provider.exchangeRefreshToken(client, refreshed.refresh_token!);
     expect(again.scope).toBe('read');
+  });
+
+  test('existing OAuth clients and legacy tokens with retired localOnly code_* ops still allow deny-all rescope, consent, and valid refresh while rejecting new grants (#11018)', async () => {
+    const sql = sqlQueryForEngine(engine);
+    // Simulate a pre-upgrade profile-backed OAuth client whose historical snapshot includes retired code_* ops.
+    const created = await memoryClient('retired-ops-rescope-example');
+    const prior = await readClientGrant(engine, created.clientId);
+    const historicalOps = [...(prior.allowedOperations ?? []), 'code_callers', 'code_def'];
+    await sql`UPDATE oauth_clients SET allowed_operations = ARRAY(SELECT jsonb_array_elements_text(${JSON.stringify(historicalOps)}::text::jsonb)), grant_revision = 0 WHERE client_id = ${created.clientId}`;
+
+    // First owner consent must succeed without choking on unchanged historical code_* names.
+    const consented = await engine.transaction(tx => recordFirstConsentInTransaction(tx, created.clientId, 'default', 'test'));
+    expect(consented.revision).toBe(1);
+
+    // Emergency deny-all rescope (--sources none) must succeed and persist!
+    const denied = await rescopeClientGrant(engine, created.clientId, { sourcesNone: true, sourceId: null, federatedRead: [] }, { actor: 'test' });
+    expect(denied.after.sourcesNone).toBe(true);
+    expect(denied.after.sourceId).toBeNull();
+    expect(denied.after.federatedRead).toEqual([]);
+
+    // Explicit --operations addition of a retired localOnly op must still be rejected.
+    await expect(
+      rescopeClientGrant(engine, created.clientId, { allowedOperations: ['search', 'code_callers'] }, { actor: 'test' }),
+    ).rejects.toThrow('operations_unavailable');
+
+    // Legacy bearer token with historical code_callers in allowed_operations must allow --refresh-operations --add <valid>.
+    const minted = await mintLegacyToken(engine, { name: 'retired-ops-token-example', scopes: ['read'], takesHolders: ['world'], allowedOperations: ['search'] });
+    await sql`UPDATE access_tokens SET allowed_operations = ARRAY['search', 'code_callers']::text[], permissions = jsonb_set(COALESCE(permissions, '{}'::jsonb), '{allowed_operations}', '["search","code_callers"]'::jsonb) WHERE id = ${minted.id}`;
+    const refreshed = await rescopeLegacyToken(engine, parseRescopeTokenArgs(['retired-ops-token-example', '--refresh-operations', '--add', 'get_page']));
+    expect(refreshed.after.operations).toContain('get_page');
+    expect(refreshed.refresh?.unregistered).toEqual(['code_callers']);
+    await expect(
+      rescopeLegacyToken(engine, parseRescopeTokenArgs(['retired-ops-token-example', '--operations', 'search,code_callers'])),
+    ).rejects.toThrow('Unknown remote operation: code_callers');
   });
 });

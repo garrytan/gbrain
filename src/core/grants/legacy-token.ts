@@ -318,7 +318,10 @@ async function rescopeInTransaction(tx: BrainEngine, args: RescopeTokenArgs): Pr
     ...current, ...next,
     sources: args.sources !== undefined ? next.sources : { kind: 'default' },
     allowedOperations: opsEdited ? next.allowedOperations : null,
-  }, { operationNames: all });
+  }, {
+    operationNames: all,
+    ...(args.operations === undefined && base.allowedOperations ? { retainedOperationNames: new Set(base.allowedOperations) } : {}),
+  });
 
   const privatePages = args.privatePages ?? current.privatePages;
   const privateFacts = args.privateFacts ?? current.privateFacts;

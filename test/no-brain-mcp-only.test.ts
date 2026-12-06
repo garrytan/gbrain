@@ -9,6 +9,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { noBrainError } from '../src/core/engine-connect.ts';
+import { planGraduation } from '../src/core/persistence/engine-graduation.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { runCli } from './helpers/cli-spawn.ts';
 
@@ -454,6 +455,88 @@ describe('noBrainError on MCP-only machines (#10975)', () => {
       expect(err.fix).toBeUndefined();
       expect(err.suggestion).toContain('gbrain init --pglite --no-embedding');
       expect(err.message).toContain('opencode');
+    });
+  });
+
+  test('resolves Claude same-name stdio user entry overridden by local-scope HTTP entry as whole entry (Astra #2)', async () => {
+    await withIsolatedMachine(({ home, cwd }) => {
+      writeFileSync(
+        join(home, '.claude.json'),
+        JSON.stringify({
+          mcpServers: { gbrain: { type: 'stdio', command: 'gbrain', args: ['serve'] } },
+          projects: { [cwd]: { mcpServers: { gbrain: { type: 'http', url: 'https://brain.example.test/mcp' } } } },
+        }),
+      );
+      const err = noBrainError(cwd);
+      expect(err.code).toBe('no_brain');
+      expect(err.fix).toBeUndefined();
+      expect(err.message).toContain('Claude Code');
+    });
+  });
+
+  test('handles env-backed MCP URLs without echoing values and marks unresolved refs inconclusive (Astra #3)', async () => {
+    await withIsolatedMachine(async ({ home, cwd }) => {
+      writeFileSync(
+        join(cwd, '.mcp.json'),
+        JSON.stringify({ mcpServers: { gbrain: { type: 'http', url: '${GBRAIN_TEST_MCP_ENDPOINT}' } } }),
+      );
+      writeFileSync(
+        join(home, '.claude.json'),
+        JSON.stringify({ projects: { [cwd]: { enabledMcpjsonServers: ['gbrain'] } } }),
+      );
+      // Unset env var -> inconclusive (no automatic gbrain init fix, no env var leak).
+      const unsetErr = noBrainError(cwd);
+      expect(unsetErr.code).toBe('no_brain');
+      expect(unsetErr.fix).toBeUndefined();
+      expect(JSON.stringify(unsetErr.toJSON())).not.toContain('GBRAIN_TEST_MCP_ENDPOINT');
+
+      // Set env var -> expanded in memory and confirmed detected (no URL/secret leak).
+      const expandedEndpoint = ['https://', 'user:secret-probe', '@', 'brain.example.test/mcp'].join('');
+      await withEnv({ GBRAIN_TEST_MCP_ENDPOINT: expandedEndpoint }, () => {
+        const setErr = noBrainError(cwd);
+        expect(setErr.code).toBe('no_brain');
+        expect(setErr.fix).toBeUndefined();
+        expect(setErr.message).toContain('remote MCP');
+        expect(JSON.stringify(setErr.toJSON())).not.toContain('secret-probe');
+        expect(JSON.stringify(setErr.toJSON())).not.toContain('brain.example.test');
+      });
+    });
+  });
+
+  test('engine graduation planning uses noBrainError and omits automatic init fix on MCP-only machines (Astra #4)', async () => {
+    await withIsolatedMachine(async ({ home, cwd }) => {
+      writeFileSync(
+        join(home, '.claude.json'),
+        JSON.stringify({ mcpServers: { gbrain: { type: 'http', url: 'https://brain.example.test/mcp' } } }),
+      );
+      const prev = process.cwd();
+      process.chdir(cwd);
+      try {
+        await expect(
+          planGraduation({ to: 'postgres', url: 'postgres://localhost:5432/gbrain', drainTimeoutMs: 1000, force: false, yes: false }),
+        ).rejects.toMatchObject({ code: 'no_brain', fix: undefined });
+      } finally {
+        process.chdir(prev);
+      }
+    });
+  });
+
+  test('contains deeply nested opencode JSONC exceptions and short-circuits on earlier Claude match (Astra #6)', async () => {
+    await withIsolatedMachine(({ home, cwd }) => {
+      const deep = '['.repeat(20_000) + ']'.repeat(20_000);
+      writeFileSync(join(cwd, 'opencode.json'), deep);
+      // Alone: deeply nested opencode JSONC does not throw uncaught RangeError.
+      expect(noBrainError(cwd).code).toBe('no_brain');
+
+      // Alongside valid Claude remote MCP: Claude match wins without being discarded by opencode.
+      writeFileSync(
+        join(home, '.claude.json'),
+        JSON.stringify({ mcpServers: { gbrain: { type: 'http', url: 'https://brain.example.test/mcp' } } }),
+      );
+      const err = noBrainError(cwd);
+      expect(err.code).toBe('no_brain');
+      expect(err.fix).toBeUndefined();
+      expect(err.message).toContain('Claude Code');
     });
   });
 
