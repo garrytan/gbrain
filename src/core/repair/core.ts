@@ -339,16 +339,34 @@ function embeddingUsd(chars: number, model: string | undefined): number | null {
   return price.kind === 'known' ? estimateCostFromChars(chars, price.pricePerMTok) : null;
 }
 
+export interface RepairRequestIdOptions {
+  /**
+   * Reuse an already-committed request id instead of advancing to a new attempt.
+   * Only for repairs that explicitly inspect and replay a committed receipt to
+   * finish a post-commit step (such as `overwritten-edits` writing its file hold).
+   */
+  reuseCommitted?: boolean;
+}
+
 /**
- * Deterministic per-item request id: a rerun after a crash replays the same
- * admission (and waits for it if still pending). An attempt that ended in a
- * terminal failure is not replayed forever; the next attempt gets a new id.
- * An item's cursor is part of the id, so two items that write the same page at
- * the same revision (two facts of one page) never share one: the second item
- * of a run is admitted while the first is still pending, and reusing the
- * first's id for a different write is refused as idempotency_conflict.
+ * Deterministic per-item request id: a rerun after a crash while a write is
+ * still in flight replays the same admission (and waits for it). Once an
+ * attempt reaches any terminal state (failed, conflict, cancelled, or
+ * committed), the next call advances to a new attempt id by default (#11105),
+ * so a later repair on the same revision or before:after hash pair never reuses
+ * a committed id with changed intent fields and trips `idempotency_conflict`.
+ * Callers that deliberately replay a committed receipt opt in with
+ * `{ reuseCommitted: true }`. An item's cursor is part of the id, so two items
+ * that write the same page at the same revision (two facts of one page) never
+ * share one.
  */
-export async function repairRequestId(ctx: OperationContext, kind: RepairKind, item: Pick<RepairItem, 'source_id' | 'slug'> & { cursor?: RepairCursor }, revision: string): Promise<string> {
+export async function repairRequestId(
+  ctx: OperationContext,
+  kind: RepairKind,
+  item: Pick<RepairItem, 'source_id' | 'slug'> & { cursor?: RepairCursor },
+  revision: string,
+  opts?: RepairRequestIdOptions,
+): Promise<string> {
   await initializeLocalPersistence(ctx);
   const principal = await requestPrincipalForContext(ctx);
   for (let attempt = 0; ; attempt++) {
@@ -356,7 +374,7 @@ export async function repairRequestId(ctx: OperationContext, kind: RepairKind, i
       : ['repair-request-v1', kind, item.source_id, item.slug, revision, attempt]);
     const id = `${h.slice(0, 8)}-${h.slice(8, 12)}-4${h.slice(13, 16)}-a${h.slice(17, 20)}-${h.slice(20, 32)}`;
     const prior = await getWriteRequest(ctx.engine, principal, id);
-    if (!prior || !isTerminal(prior) || prior.state === 'committed') return id;
+    if (!prior || !isTerminal(prior) || (opts?.reuseCommitted === true && prior.state === 'committed')) return id;
   }
 }
 

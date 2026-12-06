@@ -1,0 +1,251 @@
+/**
+ * #11105: `gbrain repair fences --apply` must not fail with `idempotency_conflict` after an earlier repair committed.
+ *
+ * 1. Protects: `repairRequestId` advances past terminal `committed` priors by default (while still reusing in-flight
+ *    `queued`/`running`/`recovering` requests and letting explicit opt-in callers like `overwritten-edits` reuse
+ *    committed receipts); `repair fences --apply` re-applies cleanly across managed, mirror, and db-only modes when an
+ *    earlier committed repair exists for the same `(source, slug, before:after)` hash pair; and direct
+ *    `assertReplayIntent` strict `idempotency_conflict` enforcement on mismatched reused request IDs stays intact.
+ * 2. Fails when: `repairRequestId` returns an already-committed request id by default, causing `repair fences --apply`
+ *    to fail with `idempotency_conflict` whenever `expected_revision`, `ownerEpoch`, `noEmbed`, or receipt fields differ.
+ * 3. Backends: PGLite in-memory and isolated Postgres when DATABASE_URL is set (test/postgres-unit-arms.txt).
+ */
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { OperationError, type OperationContext } from '../src/core/ops/contract.ts';
+import { claimWorktree } from '../src/core/persistence/ownership.ts';
+import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { performManagedSync } from '../src/core/persistence/sync-run.ts';
+import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
+import { repairRequestId, resolveRepairScope } from '../src/core/repair/core.ts';
+import { repairRunner } from '../src/core/repair/registry.ts';
+import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
+import { testBackends } from './helpers/test-backends.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+const home = mkdtempSync(join(tmpdir(), 'gbrain-repair-fences-11105-'));
+const env = {
+  GBRAIN_HOME: home,
+  GBRAIN_SYNC_FAILURES_DIR: home,
+  OPENAI_API_KEY: undefined,
+  VOYAGE_API_KEY: undefined,
+  GBRAIN_FENCE_REPAIR_SCAN_MS: '60000',
+};
+const quiet = { info() {}, warn() {}, error() {} };
+const git = (root: string, ...args: string[]) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+const commit = (root: string, message = 'content') => {
+  git(root, 'add', '-A');
+  git(root, 'commit', '-qm', message);
+  return git(root, 'rev-parse', 'HEAD');
+};
+
+const FB = '<!--- gbrain:facts:begin -->';
+const FH = '| # | claim | kind | confidence | visibility | notability | valid_from | valid_until | source | context |\n|---|---|---|---|---|---|---|---|---|---|';
+const BROKEN_FENCE_SECTION = `Synthetic page.\n\n${FB}\n${FH}\n| 1 | Synthetic vendor partnership | partnership | 0.9 | private | high | 2026-01-01 |  | chat |  |\n`;
+const BROKEN_FENCE = `---\ntitle: Alice Example\n---\n${BROKEN_FENCE_SECTION}`;
+const CLEAN_PAGE = `---\ntitle: Clean Page\n---\nClean body.\n`;
+
+function newGitRoot(prefix: string, files: Record<string, string>) {
+  const id = `${prefix}-${randomUUID().replace(/-/g, '').slice(0, 12)}`;
+  const root = join(home, id);
+  mkdirSync(root, { recursive: true });
+  git(root, 'init', '-q');
+  git(root, 'config', 'user.email', 'example@example.invalid');
+  git(root, 'config', 'user.name', 'Example');
+  for (const [rel, body] of Object.entries(files)) {
+    const abs = join(root, rel);
+    mkdirSync(join(abs, '..'), { recursive: true });
+    writeFileSync(abs, body);
+  }
+  commit(root, 'fixture');
+  return { id, root };
+}
+
+async function managedSource(engine: BrainEngine, prefix: string, files: Record<string, string>, opts: { mirror?: boolean } = {}) {
+  const { id, root } = newGitRoot(prefix, files);
+  writeFileSync(join(root, '.git', 'hooks', 'post-commit'), '#!/bin/sh\n# gbrain brain-durability post-commit hook (v0.42.44+)\n');
+  chmodSync(join(root, '.git', 'hooks', 'post-commit'), 0o755);
+  await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+  await engine.executeRaw(
+    'INSERT INTO sources(id, name, local_path, config) VALUES ($1, $1, $2, $3::text::jsonb)',
+    [id, root, JSON.stringify(opts.mirror ? { mirror_read_only: true } : {})],
+  );
+  await claimWorktree(engine, id, root);
+  await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+  return { id, root };
+}
+
+for (const kind of testBackends()) describe(`#11105 repair fences reapply idempotency (${kind})`, () => {
+  let engine: BrainEngine;
+  let close: () => Promise<void>;
+
+  beforeAll(async () => {
+    if (kind === 'postgres') {
+      const pg = await isolatedPersistencePostgres(process.env.DATABASE_URL!);
+      engine = pg.engine;
+      close = pg.close;
+    } else {
+      const lite = new PGLiteEngine();
+      await lite.connect({});
+      await lite.initSchema();
+      engine = lite;
+      close = () => lite.disconnect();
+    }
+  }, 120_000);
+
+  afterAll(async () => {
+    await withEnv(env, async () => {
+      await disposePersistenceConsumer(engine);
+      await close?.();
+    });
+    if (kind === testBackends().at(-1)) rmSync(home, { recursive: true, force: true });
+  });
+
+  const ctxFor = (sourceId: string): OperationContext => ({
+    engine,
+    sourceId,
+    remote: false,
+    dryRun: false,
+    config: { engine: engine.kind, embedding_disabled: true },
+    logger: quiet,
+  }) as unknown as OperationContext;
+
+  test('repairRequestId advances past committed priors by default, reuses in-flight priors, and supports reuseCommitted opt-in', () => withEnv(env, async () => {
+    const { id: srcId } = await managedSource(engine, 'reqid', { 'notes/clean.md': CLEAN_PAGE });
+    const ctx = ctxFor(srcId);
+    const item = { source_id: srcId, slug: 'notes/example' };
+
+    const id0 = await repairRequestId(ctx, 'fences', item, 'before:after');
+    await submitPageMutation(ctx, { operation: 'put_page', params: { slug: item.slug, source_id: srcId, content: CLEAN_PAGE, request_id: id0 } });
+
+    // Default: advances past committed attempt=0 to attempt=1.
+    const id1 = await repairRequestId(ctx, 'fences', item, 'before:after');
+    expect(id1).not.toBe(id0);
+
+    // Explicit opt-in: reuses committed attempt=0 (overwritten-edits contract).
+    const reused = await repairRequestId(ctx, 'fences', item, 'before:after', { reuseCommitted: true });
+    expect(reused).toBe(id0);
+
+    // In-flight prior (queued) is still reused so crash-resume waits for it.
+    const [src] = await engine.executeRaw<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources WHERE id=$1', [srcId]);
+    const [priorRow] = await engine.executeRaw<{ principal_kind: string; principal_id: string }>(
+      'SELECT principal_kind, principal_id FROM persistence_requests WHERE request_id=$1::uuid', [id0],
+    );
+    await engine.executeRaw(
+      `INSERT INTO persistence_requests (principal_kind, principal_id, request_id, operation, source_id, source_incarnation, slug, digest, authority, intent_bytes, terminal_reservation, state, intent)
+       VALUES ($1, $2, $3::uuid, 'put_page', $4, $5::uuid, $6, 'pending-digest', '{}'::jsonb, 1, 1, 'queued', '{}'::jsonb)`,
+      [priorRow!.principal_kind, priorRow!.principal_id, id1, srcId, src!.incarnation, item.slug],
+    );
+    expect(await repairRequestId(ctx, 'fences', item, 'before:after')).toBe(id1);
+
+    // Clean up synthetic queued row so consumer shutdown stays clean.
+    await engine.executeRaw("UPDATE persistence_requests SET state='cancelled' WHERE request_id=$1::uuid", [id1]);
+
+    // Direct strict idempotency_conflict on mismatched reused request_id remains intact.
+    let err: unknown;
+    try {
+      await submitPageMutation(ctx, { operation: 'put_page', params: { slug: item.slug, source_id: srcId, content: `${CLEAN_PAGE}\nDifferent body.\n`, request_id: id0 } });
+    } catch (e) { err = e; }
+    expect(err).toBeInstanceOf(OperationError);
+    expect((err as OperationError).code).toBe('idempotency_conflict');
+  }), 120_000);
+
+  test('managed mode: preview -> apply -> revert/re-apply commits cleanly with a fresh request_id and zero idempotency_conflict', () => withEnv(env, async () => {
+    const { id, root } = await managedSource(engine, 'managed', { 'people/clean.md': CLEAN_PAGE });
+    await performManagedSync(engine, { sourceId: id, noPull: true, noEmbed: true, noExtract: true });
+    writeFileSync(join(root, 'people/alice-example.md'), BROKEN_FENCE);
+
+    const scope = await resolveRepairScope(engine, id);
+    const previewRunner = await repairRunner(engine, { apply: false, noEmbed: true, logger: quiet });
+    const applyRunner = await repairRunner(engine, { apply: true, noEmbed: true, logger: quiet });
+
+    // First preview + apply commits.
+    const p1 = await previewRunner.run('fences', scope, { explicit: true, sourceFlag: id, only: ['people/alice-example.md'], noLlm: true });
+    expect(p1.preview_hash).toBeTruthy();
+    const a1 = await applyRunner.run('fences', scope, { explicit: true, sourceFlag: id, only: ['people/alice-example.md'], expect: p1.preview_hash, noLlm: true });
+    expect(a1.failed).toEqual([]);
+    expect(a1.applied).toBe(1);
+    expect(readFileSync(join(root, 'people/alice-example.md'), 'utf8')).toContain('<!--- gbrain:facts:end -->');
+
+    // Revert file back to exact same malformed bytes (page now exists, so expected_revision differs from apply #1!).
+    writeFileSync(join(root, 'people/alice-example.md'), BROKEN_FENCE);
+    const p2 = await previewRunner.run('fences', scope, { explicit: true, sourceFlag: id, only: ['people/alice-example.md'], noLlm: true });
+    expect(p2.preview_hash).toBeTruthy();
+    const a2 = await applyRunner.run('fences', scope, { explicit: true, sourceFlag: id, only: ['people/alice-example.md'], expect: p2.preview_hash, noLlm: true });
+    expect(a2.failed).toEqual([]);
+    expect(a2.applied).toBe(1);
+    expect(readFileSync(join(root, 'people/alice-example.md'), 'utf8')).toContain('<!--- gbrain:facts:end -->');
+
+    const committed = await engine.executeRaw<{ request_id: string }>(
+      "SELECT request_id::text AS request_id FROM persistence_requests WHERE source_id=$1 AND slug='people/alice-example' AND operation='put_page' AND state='committed' ORDER BY sequence",
+      [id],
+    );
+    expect(committed.length).toBeGreaterThanOrEqual(2);
+    expect(new Set(committed.map(r => r.request_id)).size).toBe(committed.length);
+  }), 120_000);
+
+  test('mirror mode: re-running repair fences --apply on the same mirror file advances request_id instead of idempotency_conflict', () => withEnv(env, async () => {
+    const { id, root } = await managedSource(engine, 'mirror', { 'people/clean.md': CLEAN_PAGE, 'people/mirror-example.md': BROKEN_FENCE }, { mirror: true });
+    await performManagedSync(engine, { sourceId: id, noPull: true, noEmbed: true, noExtract: true });
+
+    const scope = await resolveRepairScope(engine, id);
+    const applyRunner = await repairRunner(engine, { apply: true, noEmbed: true, logger: quiet });
+
+    // Run 1 repairs database-only; mirror file on disk keeps its malformed bytes.
+    const r1 = await applyRunner.run('fences', scope, { explicit: true, sourceFlag: id, only: ['people/mirror-example.md'], noLlm: true });
+    expect(r1.failed).toEqual([]);
+    expect(r1.applied).toBe(1);
+    expect(readFileSync(join(root, 'people/mirror-example.md'), 'utf8')).toBe(BROKEN_FENCE);
+
+    // Run 2 on the exact same mirror file & before:after pair (with updated page revision) must not hit idempotency_conflict.
+    const r2 = await applyRunner.run('fences', scope, { explicit: true, sourceFlag: id, only: ['people/mirror-example.md'], noLlm: true });
+    expect(r2.failed).toEqual([]);
+    expect(r2.applied).toBe(1);
+
+    const committed = await engine.executeRaw<{ request_id: string }>(
+      "SELECT request_id::text AS request_id FROM persistence_requests WHERE source_id=$1 AND slug='people/mirror-example' AND operation='put_page' AND state='committed' ORDER BY sequence",
+      [id],
+    );
+    expect(committed.length).toBe(2);
+    expect(committed[0]!.request_id).not.toBe(committed[1]!.request_id);
+  }), 120_000);
+
+  test('db-only mode: applying, reverting the stored page, and re-applying succeeds without idempotency_conflict', () => withEnv(env, async () => {
+    const id = `dbonly-${randomUUID().slice(0, 8)}`;
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+    await engine.executeRaw("INSERT INTO sources(id, name, local_path, config) VALUES ($1, $1, NULL, '{}')", [id]);
+    await engine.putPage('people/db-example', { type: 'note', title: 'Alice Example', compiled_truth: BROKEN_FENCE_SECTION, timeline: '' }, { sourceId: id });
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+
+    const scope = await resolveRepairScope(engine, id);
+    const applyRunner = await repairRunner(engine, { apply: true, noEmbed: true, logger: quiet });
+
+    const r1 = await applyRunner.run('fences', scope, { explicit: true, sourceFlag: id, slugs: ['people/db-example'], noLlm: true });
+    expect(r1.failed).toEqual([]);
+    expect(r1.applied).toBe(1);
+
+    // Revert stored page back to the exact same malformed fence (new page revision).
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=false WHERE singleton=1');
+    await engine.putPage('people/db-example', { type: 'note', title: 'Alice Example', compiled_truth: BROKEN_FENCE_SECTION, timeline: '' }, { sourceId: id });
+    await engine.executeRaw('UPDATE persistence_brain SET enabled=true WHERE singleton=1');
+
+    const r2 = await applyRunner.run('fences', scope, { explicit: true, sourceFlag: id, slugs: ['people/db-example'], noLlm: true });
+    expect(r2.failed).toEqual([]);
+    expect(r2.applied).toBe(1);
+    const repaired = (await engine.readPageSnapshot('people/db-example', { sourceId: id }))!;
+    expect(repaired.page.compiled_truth).toContain('<!--- gbrain:facts:end -->');
+
+    const committed = await engine.executeRaw<{ request_id: string }>(
+      "SELECT request_id::text AS request_id FROM persistence_requests WHERE source_id=$1 AND slug='people/db-example' AND operation='put_page' AND state='committed' ORDER BY sequence",
+      [id],
+    );
+    expect(committed.length).toBe(2);
+    expect(committed[0]!.request_id).not.toBe(committed[1]!.request_id);
+  }), 120_000);
+});
