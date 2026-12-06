@@ -618,6 +618,108 @@ fn a_member_page_save_meets_a_seeded_en_us_withdrawal_only_through_a_row_of_its_
 }
 
 #[test]
+fn a_member_page_save_meets_a_withdrawal_backed_by_a_row_the_locale_folds_to_its_claim() {
+    // "Alpha\u{1680}Beta." folds to "alpha beta" on an en_US primary, so a withdrawal under the plain-space hash
+    // withdrew it; a member saving "Alpha Beta." meets that withdrawal through it.
+    let s = crate::test_support::store();
+    let hash = sha256_hex("alpha beta");
+    let r = import(
+        &s,
+        "fact_withdrawals",
+        vec![row(&[
+            ("source_id", "default"),
+            ("visibility", "world"),
+            ("subject", "*"),
+            ("fact_hash", &hash),
+            ("withdrawn_at", "2026-03-04 05:06:07.123456+00"),
+        ])],
+    );
+    assert_eq!((r.imported, r.skipped), (1, 0));
+    let one: crate::facts::InsertFactArgs = serde_json::from_value(json!({
+        "input": { "fact": "Alpha\u{1680}Beta.", "visibility": "world", "source": "chat",
+            "entity_slug": "people/e-example" },
+        "sourceId": "default",
+    }))
+    .unwrap();
+    let id = s.insert_fact(&one).unwrap()["id"].as_u64().unwrap();
+    let read = s.read().unwrap();
+    assert!(
+        crate::facts::read_fact(&*read, id)
+            .unwrap()
+            .unwrap()
+            .expired_at_us
+            .is_some()
+    );
+    drop(read);
+    let args: crate::facts::remember_reads::MemberWithdrawalArgs = serde_json::from_value(json!({
+        "sourceId": "default", "visibility": "world", "fact": "Alpha Beta.",
+        "page": "memory/members/m-example",
+        "policy": { "honorAliases": true, "entityPrivacy": false },
+    }))
+    .unwrap();
+    let hit = s
+        .read_member_page_withdrawal(&args)
+        .unwrap()
+        .expect("the U+1680 row backs it");
+    assert_eq!(hit["subject"], json!("*"));
+}
+
+#[test]
+fn a_hidden_row_reports_only_a_withdrawal_its_claim_shares() {
+    // aa0ba198...: the en_US current fingerprint of "Alpha\u{85}Beta.", which keeps U+0085. "Alpha Beta." shares the
+    // row's store fingerprint, not that withdrawal.
+    const HASH: &str = "aa0ba198c62bb24a1ec70caff7f8a53d7e423117ac7cb452e1d5e77251bba9ec";
+    let s = crate::test_support::store();
+    let r = import(
+        &s,
+        "fact_withdrawals",
+        vec![row(&[
+            ("source_id", "default"),
+            ("visibility", "world"),
+            ("subject", "*"),
+            ("fact_hash", HASH),
+            ("withdrawn_at", "2026-03-04 05:06:07.123456+00"),
+        ])],
+    );
+    assert_eq!((r.imported, r.skipped), (1, 0));
+    let input: crate::pages::PageInput = serde_json::from_value(json!({
+        "type": "note", "title": "secret", "compiled_truth": "body",
+        "frontmatter": { "visibility": "private" },
+    }))
+    .unwrap();
+    let options: crate::pages::PutPageOptions =
+        serde_json::from_value(json!({ "sourceId": "default" })).unwrap();
+    s.put_page("notes/secret", &input, &options).unwrap();
+    s.insert_facts(
+        &serde_json::from_value::<InsertFactsArgs>(json!({
+            "rows": [{ "fact": "Alpha\u{85}Beta.", "entity_slug": null, "source_markdown_slug": "notes/secret",
+                "row_num": 1, "kind": "fact", "visibility": "world", "source": "fence" }],
+            "sourceId": "default",
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let claim = |fact: &str| {
+        let args: crate::facts::remember_reads::ClaimWithdrawalArgs =
+            serde_json::from_value(json!({
+                "sourceId": "default", "visibility": "world", "fact": fact,
+                "excludePrivate": { "honorAliases": true, "entityPrivacy": false },
+            }))
+            .unwrap();
+        s.read_claim_withdrawal(&args).unwrap()
+    };
+    assert_eq!(
+        claim("Alpha\u{85}Beta.")["hidden"],
+        json!(true),
+        "the control"
+    );
+    assert_eq!(
+        claim("Alpha Beta."),
+        json!({ "hidden": false, "row": null })
+    );
+}
+
+#[test]
 fn page_purges_keep_the_tombstone_the_purge_count_reads() {
     let s = crate::test_support::store();
     let facts: Vec<Value> = ["early", "purged", "notes/gone"]

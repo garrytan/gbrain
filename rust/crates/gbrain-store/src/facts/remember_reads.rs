@@ -534,8 +534,8 @@ impl Store {
         )?;
         let read = self.read()?;
         let hashes = withdrawal_fingerprints(&args.fact);
-        // A ledger row under one of the store's own fingerprints is backed by a row of the same current fingerprint; one
-        // under a hash only an `en_US.utf8` primary computes is backed by a row that fingerprints to that hash.
+        // A ledger row is backed by a row of the claim's current fingerprint when it is under one of the claim's own
+        // fingerprints, and by any row that fingerprints (in either fold) to the ledger row's hash.
         let own = [hashes[0].clone(), fact_fingerprint_v1(&args.fact)];
         let mut subjects = vec![args.page.clone()];
         for s in std::iter::once("*").chain(args.entity_slug.as_deref()) {
@@ -591,11 +591,8 @@ impl Store {
                     }
                     let mut found = false;
                     for (f, prints) in backing.iter().flatten() {
-                        let backs = if own.contains(hash) {
-                            prints[0] == hashes[0]
-                        } else {
-                            prints.contains(hash)
-                        };
+                        let backs =
+                            (own.contains(hash) && prints[0] == hashes[0]) || prints.contains(hash);
                         if backs && withdrawal_covers(&*read, f, subject)? && readable(f)? {
                             found = true;
                             break;
@@ -670,9 +667,15 @@ impl Store {
         if let Some(policy) = &args.exclude_private {
             let (mut visible, mut hidden) = (false, false);
             for (f, hashes) in rows.iter().filter(|(_, h)| h[0] == claim[0]) {
+                // The row's own fingerprints, and the locale ones the claim shares: a ledger row under a locale hash of
+                // another claim does not reach this claim.
+                let v1 = fact_fingerprint_v1(&f.fact);
+                let probes = hashes
+                    .iter()
+                    .filter(|h| **h == hashes[0] || **h == v1 || claim.contains(h));
                 let mut reached = false;
                 for subject in &subjects {
-                    for hash in hashes {
+                    for hash in probes.clone() {
                         if at(subject, hash)?.is_some() && withdrawal_covers(&*read, f, subject)? {
                             reached = true;
                         }

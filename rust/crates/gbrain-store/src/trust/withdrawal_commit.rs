@@ -19,7 +19,7 @@
 //! that is not an integer and a remote provenance floor the store does not model, as
 //! `memory_mutation_reads` does.
 
-use super::fingerprint::{fact_fingerprint, withdrawal_fingerprints};
+use super::fingerprint::{fact_fingerprint, fact_fingerprint_v1, withdrawal_fingerprints};
 use super::withdrawals::{at, check_visibility};
 use crate::Store;
 use crate::embeddings::signature_key;
@@ -334,6 +334,7 @@ impl Store {
         };
         let read = self.read()?;
         let print = fact_fingerprint(&q.fact);
+        let claim = withdrawal_fingerprints(&q.fact);
         let (mut visible, mut hidden) = (false, false);
         for f in source_rows(&*read, &q.source_id)? {
             if f.visibility != q.visibility
@@ -343,9 +344,15 @@ impl Store {
                 continue;
             }
             let mut joined = false;
+            // The row's own fingerprints, and the locale ones the claim shares.
+            let own = [print.clone(), fact_fingerprint_v1(&f.fact)];
+            let probes: Vec<String> = prints(&f.fact)
+                .into_iter()
+                .filter(|h| own.contains(h) || claim.contains(h))
+                .collect();
             'w: for subject in q.subjects() {
-                for hash in prints(&f.fact) {
-                    if at(&*read, &[&q.source_id, &f.visibility, subject, &hash])?.is_some()
+                for hash in &probes {
+                    if at(&*read, &[&q.source_id, &f.visibility, subject, hash])?.is_some()
                         && reached(&*read, &f, subject)?
                     {
                         joined = true;

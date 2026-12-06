@@ -182,7 +182,7 @@ fn page_reads_by_id_keep_to_the_source_and_sample_in_byte_order() {
 }
 
 #[test]
-fn a_seeded_en_us_hash_with_no_claim_text_finds_its_fact_and_page() {
+fn a_seeded_en_us_hash_with_no_claim_text_keeps_an_open_key_and_finds_its_page() {
     // The en_US current fingerprint of "Alpha\u{85}Beta." (U+0085 kept), as a shadow seed copies it.
     const HASH: &str = "aa0ba198c62bb24a1ec70caff7f8a53d7e423117ac7cb452e1d5e77251bba9ec";
     let b = brain("wd-en-us");
@@ -198,15 +198,45 @@ fn a_seeded_en_us_hash_with_no_claim_text_finds_its_fact_and_page() {
         json!({ "kind": "claim_keys", "sourceId": "default", "claims": [
             { "visibility": "world", "fact_hash": HASH, "subject": null, "claim": null }] }),
     );
+    // No store fingerprint of a fact gives the hash, so the key keeps no text and the shortlist stays open.
     assert_eq!(keys.len(), 1);
-    assert!(
-        !keys[0]["norm"].is_null(),
-        "the source fact gives the key its text: {keys:?}"
-    );
+    assert!(keys[0]["norm"].is_null(), "{keys:?}");
     let pages = read(
         &b,
         json!({ "kind": "provenance_pages", "sourceId": "default", "keys": [
             { "visibility": "world", "fact_hash": HASH, "subject": "*", "norm": null, "patterns": [] }] }),
     );
     assert_eq!(pages, vec![json!({ "id": id })]);
+}
+
+#[test]
+fn provenance_pages_find_every_fact_the_locale_folds_to_the_key() {
+    // On an en_US primary "Alpha\u{1680}Beta." and "Alpha Beta." are one claim.
+    let b = brain("wd-en-us-fold");
+    let plain = page(&b, "notes/plain", "x");
+    let ogham = page(&b, "notes/ogham", "x");
+    b.insert_facts(&args::<InsertFactsArgs>(json!({
+        "rows": [
+            { "fact": "Alpha Beta.", "entity_slug": null, "source_markdown_slug": "notes/plain",
+                "row_num": 1, "kind": "fact", "visibility": "world", "source": "fence" },
+            { "fact": "Alpha\u{1680}Beta.", "entity_slug": null, "source_markdown_slug": "notes/ogham",
+                "row_num": 2, "kind": "fact", "visibility": "world", "source": "fence" }],
+        "sourceId": "default",
+    })))
+    .unwrap();
+    let keys = read(
+        &b,
+        json!({ "kind": "claim_keys", "sourceId": "default", "claims": [
+            { "visibility": "world", "fact_hash": sha("alpha beta"), "subject": null, "claim": null }] }),
+    );
+    assert_eq!(keys[0]["norm"], json!("alpha beta"));
+    let pages = read(
+        &b,
+        json!({ "kind": "provenance_pages", "sourceId": "default", "keys": [
+            { "visibility": "world", "fact_hash": sha("alpha beta"), "subject": "*", "norm": "alpha beta",
+                "patterns": [] }] }),
+    );
+    let mut want = vec![json!({ "id": plain }), json!({ "id": ogham })];
+    want.sort_by_key(|v| v["id"].as_i64());
+    assert_eq!(pages, want);
 }

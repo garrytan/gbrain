@@ -247,16 +247,6 @@ fn fact_text(
         .map(|f| f.fact.clone())
 }
 
-/// `claim_keys`' last fallback text: the first source fact of `visibility` that a Postgres primary on `en_US.utf8`
-/// fingerprints to `hash` ([`en_us_fingerprints`]), for a hash a shadow seed copied.
-fn en_us_fact_text(rows: &[FactRecord], visibility: &str, hash: &str) -> Option<String> {
-    rows.iter()
-        .find(|f| {
-            f.visibility == visibility && en_us_fingerprints(&f.fact).iter().any(|h| h == hash)
-        })
-        .map(|f| f.fact.clone())
-}
-
 fn claim_keys(read: &dyn KvRead, source_id: &str, claims: &[DiscoveryClaim]) -> Result<Vec<Value>> {
     let mut rows = source_rows(read, source_id)?;
     rows.sort_by_key(|f| f.id);
@@ -267,8 +257,7 @@ fn claim_keys(read: &dyn KvRead, source_id: &str, claims: &[DiscoveryClaim]) -> 
                 .claim
                 .clone()
                 .or_else(|| fact_text(&rows, &c.visibility, &c.fact_hash, fact_fingerprint))
-                .or_else(|| fact_text(&rows, &c.visibility, &c.fact_hash, fact_fingerprint_v1))
-                .or_else(|| en_us_fact_text(&rows, &c.visibility, &c.fact_hash));
+                .or_else(|| fact_text(&rows, &c.visibility, &c.fact_hash, fact_fingerprint_v1));
             json!({
                 "visibility": c.visibility,
                 "fact_hash": c.fact_hash,
@@ -296,9 +285,12 @@ fn provenance_pages(
                 || f.entity_slug.as_deref() == Some(key.subject.as_str())
                 || (f.on_owned_memory_page()
                     && f.source_markdown_slug.as_deref() == Some(key.subject.as_str()));
-            let print_hit = fact_fingerprint(&f.fact) == hash
-                || (key.norm.is_none() && en_us_fingerprints(&f.fact).contains(&hash));
-            if f.visibility != key.visibility || !subject_hit || !print_hit {
+            // A Postgres primary on `en_US.utf8` may have hashed the claim by its locale ([`en_us_fingerprints`]).
+            if f.visibility != key.visibility
+                || !subject_hit
+                || (fact_fingerprint(&f.fact) != hash
+                    && !en_us_fingerprints(&f.fact).contains(&hash))
+            {
                 continue;
             }
             let Some(slug) = f
