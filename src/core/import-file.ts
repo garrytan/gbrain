@@ -736,7 +736,10 @@ export async function importFromContent(
       const demote = !segmented && bodyStorageOf(existing) === 'segmented';
       // Before the page write: an unpinned version reads the page itself, a demoted one references the generation it retires, a segmented one (#8729) sweeps segment rows so never beside the flip.
       if (existing && (!preimage || demote || segmented)) await tx.createVersion(slug, preimage ? { ...txOpts, ...opts.history, preimage } : { ...txOpts, ...opts.history });
-      if (demote) await demoteSegmentedPage(tx, Number(existing!.id));
+      // The demotion moves the page's revision inside this transaction: the expected base is checked before it, and the
+      // page write then expects the revision the demotion left.
+      let expectedRevision = opts.expectedBaseRevision;
+      if (demote) expectedRevision = await demotedRevision(tx, slug, txOpts.sourceId, Number(existing!.id), expectedRevision);
       // Every import keeps each stored row that is identical to its new chunk and
       // writes only the rest, so an edit rewrites only the chunks it changed. The
       // reuse is re-read here, under the page lock, so a kept row is one this
@@ -782,7 +785,7 @@ export async function importFromContent(
             // import / explicit allow_empty); otherwise the engine guard stays on.
           }, { ...txOpts, ...(opts.allowEmptyOverwrite === true ? { allowEmptyOverwrite: true } : {}), inline: true,
             // The base check above read before the write; the store checks the row it writes against the same base.
-            ...(opts.expectedBaseRevision !== undefined ? { expectedRevision: opts.expectedBaseRevision } : {}),
+            ...(expectedRevision !== undefined ? { expectedRevision } : {}),
             ...(effectiveCRMode !== 'none' ? { contextualRetrieval: { mode: effectiveCRMode, corpusGeneration } } : {}) });
           // v0.40.3.0: the contextual retrieval state is stamped with the page write (the `none` tier's
           // stamp, which also clears tier vectors, follows it). Deferred embedders reproduce it; every
@@ -2071,3 +2074,11 @@ export function isImageFilePath(relativePath: string): boolean {
 }
 // Re-export for sync.ts consumers (import-file is the single source of truth).
 void NEEDS_DECODE;
+
+/** Demotes a segmented page in `tx`; with an expected base, checks it first and returns the revision the demotion left. */
+async function demotedRevision(tx: BrainEngine, slug: string, sourceId: string, pageId: number, expected: string | null | undefined): Promise<string | null | undefined> {
+  const revisionNow = async () => { const page = await tx.getPage(slug, { sourceId, includeDeleted: true }); return page ? { revision: page.knowledge_revision! } : null; };
+  if (expected !== undefined) assertPageRevision(await revisionNow(), { expectedRevision: expected });
+  await demoteSegmentedPage(tx, pageId);
+  return expected === undefined ? undefined : (await revisionNow())?.revision ?? expected;
+}
