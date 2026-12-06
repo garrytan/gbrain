@@ -7,6 +7,8 @@
  *  - Create only: the write names the base it expects (no page, or the soft-deleted page's revision) at the storage write
  *    itself, so a page that appeared after the call looked is never replaced, even one the caller's own reads cannot see.
  *  - A truthful result: an import that refused the stub stops here with its refusal; it never reports a stub it did not write.
+ *  - Checked again at the write: a remote member's grant and source are read again inside the write transaction, as
+ *    put_page does at publish, so a grant revoked or a source archived while the call ran stores nothing.
  */
 import type { BrainEngine } from './engine.ts';
 import type { OperationContext } from './ops/contract.ts';
@@ -17,7 +19,8 @@ import { serializeMarkdown } from './markdown.ts';
 import { ContentSanityBlockError } from './content-sanity.ts';
 import { isContentRefusal } from './import-screen.ts';
 import { isAvailable } from './ai/gateway.ts';
-import { submissionAuthority } from './persistence/authority.ts';
+import { authorizeWrite, submissionAuthority } from './persistence/authority.ts';
+import type { WriteAuthority } from './persistence/model.ts';
 import { defaultSourceMemberWriter, defaultSourceWriterFolderShared, defaultSourceWriterIsOwner, defaultSourceWriterReaders,
   remoteLabelsChecked } from './persistence/page-visibility.ts';
 import { deriveTrust, derivedMaintenanceTransaction, lowerDerivedPage } from './trust/taint.ts';
@@ -55,9 +58,15 @@ export async function writeEntityStub(engine: BrainEngine, w: StubWrite): Promis
   const tombstone = base && base.page.deleted_at != null ? base.page : null;
   // The grant and readers checks run first, so a page that appeared meanwhile never lets a key past its grant. They
   // see a soft-deleted page as put_page does, so reviving it never removes the readable_by line it carries.
-  try { await stubWriterReaders(engine, w.ctx, sourceId, slug, frontmatter, tombstone); }
+  let authority: WriteAuthority | null;
+  try { authority = await stubWriterReaders(engine, w.ctx, sourceId, slug, frontmatter, tombstone); }
   // A page the caller cannot see appeared since the call looked (put_page's own refusal): planned again, so it reads as missing.
   catch (error) { throw codeOf(error) === 'page_not_found' ? new EntityCreateRaced(error) : error; }
+  // A refusal at the write stays terminal: it never reaches the direct-write fallback.
+  let refusedAtWrite: unknown = null;
+  const recheck = authority ? async (tx: BrainEngine) => {
+    try { await authorityStillHolds(tx, authority!, slug); } catch (error) { refusedAtWrite = error; throw error; }
+  } : undefined;
   if (base && !tombstone) throw new EntityCreateRaced(null);
   const expectedRevision = base ? base.revision : null;
   let result: ImportResult;
@@ -65,9 +74,10 @@ export async function writeEntityStub(engine: BrainEngine, w: StubWrite): Promis
     // #3994: canonical import pipeline so the stub is chunked (+ embedded when a provider is configured) and reachable by the recall arms.
     result = await importFromContent(engine, slug, serializeMarkdown(frontmatter, content, '', { type, title, tags: [] }), {
       noEmbed: !isAvailable('embedding'), writeGate: derivedGateInput(derivation.trust), expectedBaseRevision: expectedRevision,
-      ...(scope ? { sourceId: scope.sourceId } : {}),
+      ...(scope ? { sourceId: scope.sourceId } : {}), ...(recheck ? { beforeCommit: recheck } : {}),
     });
   } catch (e) {
+    if (refusedAtWrite) throw refusedAtWrite;
     if (raced(e)) throw new EntityCreateRaced(e);
     // A source refusal or a content refusal (the write gate, junk under junk_disposition=reject) stays terminal: the
     // direct write below would store content the import refused.
@@ -81,10 +91,11 @@ export async function writeEntityStub(engine: BrainEngine, w: StubWrite): Promis
     );
     try {
       await derivedMaintenanceTransaction(engine, derivation, async tx => {
+        await recheck?.(tx);
         const page = await tx.putPage(slug, { title, type, compiled_truth: content, timeline: '', frontmatter }, { sourceId, expectedRevision });
         return { result: page, rows: [{ table: 'pages', id: page.id, sourceId }] };
       });
-    } catch (error) { throw raced(error) ? new EntityCreateRaced(error) : error; }
+    } catch (error) { throw raced(error) && !refusedAtWrite ? new EntityCreateRaced(error) : error; }
     return;
   }
   if (!importWrote(result, slug)) throw importRefusal(slug, result);
@@ -108,11 +119,12 @@ function importRefusal(slug: string, result: ImportResult): OperationError {
 /**
  * The readers put_page gives a page a remote member creates, and its readers and labelled-only checks (page-prepare.ts
  * runs the same three steps for put_page). A local caller, and a remote caller with no credential of its own (stdio),
- * are left as before: put_page stamps no reader for them either.
+ * are left as before: put_page stamps no reader for them either. Returns the caller's write authority, which the write
+ * checks again (null for a caller left as before).
  */
 async function stubWriterReaders(engine: BrainEngine, ctx: OperationContext | undefined, sourceId: string, slug: string,
-  frontmatter: Record<string, unknown>, stored: { frontmatter?: unknown; deleted_at?: unknown } | null): Promise<void> {
-  if (!ctx || ctx.remote === false || !ctx.auth?.principal) return;
+  frontmatter: Record<string, unknown>, stored: { frontmatter?: unknown; deleted_at?: unknown } | null): Promise<WriteAuthority | null> {
+  if (!ctx || ctx.remote === false || !ctx.auth?.principal) return null;
   const source = await engine.readSourceIncarnationArchived(sourceId);
   // The page write checks only that the source exists, so an inactive source refuses here, before any write or fallback.
   if (!source || source.archived) {
@@ -124,4 +136,18 @@ async function stubWriterReaders(engine: BrainEngine, ctx: OperationContext | un
   const owner = await defaultSourceWriterIsOwner(engine, writer) || await defaultSourceWriterFolderShared(engine, authority, sourceId, slug, writer);
   defaultSourceWriterReaders(writer, frontmatter, stored, owner);
   await remoteLabelsChecked(engine, authority, slug, stored, { parsedPage: { frontmatter } });
+  return authority;
+}
+
+/**
+ * Inside the write transaction: the source is still the one the call was granted (not archived or replaced) and the
+ * caller's grant still allows this write, read under lock as put_page's publish reads them (persistence/journal.ts).
+ */
+async function authorityStillHolds(tx: BrainEngine, authority: WriteAuthority, slug: string): Promise<void> {
+  const source = await tx.readSourceMembership(authority.sourceId, { lock: true });
+  if (!source || source.archived || source.incarnation !== authority.sourceIncarnation) {
+    throw opError('source_changed', `The source ${authority.sourceId} was archived or replaced while extract_entities ran, so it wrote no stub page ${slug}.`,
+      'Write to an active source (sources_list shows them), then run extract_entities again.');
+  }
+  await authorizeWrite(tx, authority, 'extract_entities', slug, true);
 }

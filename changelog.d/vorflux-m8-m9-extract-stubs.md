@@ -8,6 +8,7 @@
 - A labelled-only member can now read back the new page that name extraction creates for it. On a source where no reader label applies, a labelled-only member gets the same `access_labelled_only_unnamed` refusal that put_page gives.
 - A key limited to some slug prefixes or sources is now refused for a new page from name extraction outside its grant, as put_page refuses it.
 - Name extraction on a source that is archived or not registered now refuses with `source_changed` and saves nothing. Before, it could save the new page without the reader and grant checks.
+- If a key's grant is revoked, or its source is archived or replaced, while name extraction saves a new page, the call now refuses (`permission_denied` or `source_changed`) and saves nothing, as put_page checks the grant again when it saves.
 - When the content check refuses a new page from name extraction (the write gate under `write_gate.external_mode: reject`, or junk text under `content_sanity.junk_disposition: reject`), extract_entities now returns that refusal. Before, it saved the same text another way.
 - Name extraction no longer brings back a deleted page that named readers as a page with no readers line. If a member's key would do that, the call is refused with `readable_by_invalid`, as put_page refuses removing the readers line, and the deleted page stays as it was.
 
