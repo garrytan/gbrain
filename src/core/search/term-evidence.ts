@@ -156,7 +156,7 @@ function isUrlLikeToken(tok: string): boolean {
   if (protoIdx === 0 || (protoIdx > 0 && protoIdx <= 260 && /[([<=:"'`]/.test(tok[protoIdx - 1]!))) {
     const after = tok.slice(protoIdx + 2, protoIdx + 264);
     const sep = after.search(/[/?#]/);
-    const authority = sep > 0 ? after.slice(0, sep) : after.replace(OUTER_PUNCT_END_RE, '');
+    const authority = sep > 0 ? after.slice(0, sep) : after.replace(/["'`)}>」,;:!?。，、？！；：…]+$/u, '');
     if (authority.length > 0) {
       const at = authority.lastIndexOf('@');
       const host = at >= 0 ? authority.slice(at + 1) : authority;
@@ -444,8 +444,8 @@ export function extractQueryContentTerms(query: string): QueryContentTerm[] {
         if (!pushIdentifier(wholeTokId)) return false;
         continue;
       }
-      // Discard any entire URL-bearing token rejected by parseIdentifier so ambiguous boundaries (apostrophes, ports, long paths) never leak into word extraction.
-      if (isUrlLikeToken(stripped)) continue;
+      // Discard any entire URL-bearing token rejected by parseIdentifier (check rawToken before stripping structural brackets like IPv6 `]`).
+      if (isUrlLikeToken(rawToken) || isUrlLikeToken(stripped)) continue;
 
       const parts = /[,;]/.test(stripped) ? stripped.split(/[,;]+/) : [stripped];
       for (const partRaw of parts) {
@@ -488,7 +488,7 @@ export function extractQueryContentTerms(query: string): QueryContentTerm[] {
   for (const tm of trimmed.matchAll(/\S+/g)) {
     const tok = tm[0].replace(OUTER_PUNCT_START_RE, '').replace(OUTER_PUNCT_END_RE, '');
     if (!tok) continue;
-    if (isUrlLikeToken(tok)) {
+    if (isUrlLikeToken(tm[0]) || isUrlLikeToken(tok)) {
       const s = tm.index ?? 0;
       protectedSpans.push([s, s + tm[0].length]);
       continue;
@@ -656,13 +656,13 @@ function fieldContainsUrl(field: string, id: Identifier): boolean {
     if (hostStart >= 0 && field.slice(hostStart, pos).toLowerCase() === hostNeedle) {
       const prev = hostStart > 0 ? field[hostStart - 1]! : '';
       const hostLeftOk = !prev || (prev === '.' ? hostStart >= 4 && field.slice(hostStart - 4, hostStart).toLowerCase() === 'www.' && (hostStart === 4 || !/[a-z0-9.-]/i.test(field[hostStart - 5]!)) : !/[a-z0-9.-]/i.test(prev));
-      const endPos = pos + exactSuffix.length;
-      const nextCh = endPos < field.length ? field[endPos]! : '';
-      const nextNext = endPos + 1 < field.length ? field[endPos + 1]! : '';
-      const isBoundaryDelim = (ch: string) => ch === '' || /^[\s"'`<>()[\]{}。，、？！；：…「」『』（）【】《》“”‘’]$/.test(ch);
-      const rightOk = isBoundaryDelim(nextCh)
-        || (nextCh === '/' && (isBoundaryDelim(nextNext) || /^[.,;:!?]$/.test(nextNext)))
-        || (/^[.,;:!?]$/.test(nextCh) && isBoundaryDelim(nextNext));
+      let tail = pos + exactSuffix.length;
+      if (tail < field.length && field[tail] === '/') tail++;
+      let p = tail;
+      while (p < field.length && /[.,;:!?]/.test(field[p]!)) p++;
+      const afterPunct = p < field.length ? field[p]! : '';
+      const isClosingDelim = (ch: string) => ch === '' || /^[\s"'`*<>()[\]{}。，、？！；：…「」『』（）【】《》“”‘’]$/.test(ch);
+      const rightOk = isClosingDelim(afterPunct);
       if (hostLeftOk && rightOk) return true;
     }
     pos = field.indexOf(exactSuffix, pos + 1);
