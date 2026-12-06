@@ -143,7 +143,7 @@ const changed = (reason: string, detail: Record<string, unknown> = {}): RepairIt
 
 async function restoreEdit(ctx: OperationContext, entry: RepairItem, edit: ApprovedEdit): Promise<RepairItemOutcome> {
   const engine = ctx.engine;
-  const requestId = await repairRequestId(ctx, 'overwritten-edits', entry, edit.page_revision, { reuseCommitted: true });
+  const requestId = await repairRequestId(ctx, 'overwritten-edits', entry, edit.page_revision);
   const replayed = (await engine.executeRaw("SELECT 1 FROM persistence_requests WHERE request_id=$1::uuid AND operation='revert_version' AND state='committed'", [requestId])).length > 0;
   if (!replayed) {
     const snapshot = await engine.readPageSnapshot(edit.slug, { sourceId: edit.source_id });

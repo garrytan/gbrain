@@ -1,12 +1,13 @@
 /**
  * #11105: `gbrain repair fences --apply` must not fail with `idempotency_conflict` after an earlier repair committed.
  *
- * 1. Protects: `repairRequestId` advances past terminal `committed` priors by default (while still reusing in-flight
- *    `queued`/`running`/`recovering` requests and letting explicit opt-in callers like `overwritten-edits` reuse
- *    committed receipts); `repair fences --apply` re-applies cleanly across managed, mirror, and db-only modes when an
- *    earlier committed repair exists for the same `(source, slug, before:after)` hash pair; and direct
- *    `assertReplayIntent` strict `idempotency_conflict` enforcement on mismatched reused request IDs stays intact.
- * 2. Fails when: `repairRequestId` returns an already-committed request id by default, causing `repair fences --apply`
+ * 1. Protects: `repairRequestId` keeps default committed-receipt replay for revision-bound repairs and idempotent creates,
+ *    advances past `committed` priors when `{ advanceOnCommitted: true }` is passed (while still reusing in-flight
+ *    `queued`/`running`/`recovering` requests and preserving deterministic attempt order across batch probe boundaries),
+ *    `repair fences --apply` re-applies cleanly across managed, mirror, and db-only modes when an earlier committed repair
+ *    exists for the same `(source, slug, before:after)` hash pair, and direct `assertReplayIntent` strict
+ *    `idempotency_conflict` enforcement on mismatched reused request IDs stays intact.
+ * 2. Fails when: `writeFenceRepair` reuses an already-committed request id on re-apply, causing `repair fences --apply`
  *    to fail with `idempotency_conflict` whenever `expected_revision`, `ownerEpoch`, `noEmbed`, or receipt fields differ.
  * 3. Backends: PGLite in-memory and isolated Postgres when DATABASE_URL is set (test/postgres-unit-arms.txt).
  */
@@ -116,23 +117,22 @@ for (const kind of testBackends()) describe(`#11105 repair fences reapply idempo
     logger: quiet,
   }) as unknown as OperationContext;
 
-  test('repairRequestId advances past committed priors by default, reuses in-flight priors, and supports reuseCommitted opt-in', () => withEnv(env, async () => {
+  test('repairRequestId keeps default committed reuse, advances past committed on opt-in across batch boundaries, and reuses in-flight priors', () => withEnv(env, async () => {
     const { id: srcId } = await managedSource(engine, 'reqid', { 'notes/clean.md': CLEAN_PAGE });
     const ctx = ctxFor(srcId);
     const item = { source_id: srcId, slug: 'notes/example' };
 
-    const id0 = await repairRequestId(ctx, 'fences', item, 'before:after');
+    const id0 = await repairRequestId(ctx, 'fences', item, 'before:after', { advanceOnCommitted: true });
     await submitPageMutation(ctx, { operation: 'put_page', params: { slug: item.slug, source_id: srcId, content: CLEAN_PAGE, request_id: id0 } });
 
-    // Default: advances past committed attempt=0 to attempt=1.
-    const id1 = await repairRequestId(ctx, 'fences', item, 'before:after');
+    // Default preserves crash-resume replay on committed receipts for revision-bound repairs and idempotent creates.
+    expect(await repairRequestId(ctx, 'fences', item, 'before:after')).toBe(id0);
+
+    // Opt-in advances past committed attempt=0 to attempt=1.
+    const id1 = await repairRequestId(ctx, 'fences', item, 'before:after', { advanceOnCommitted: true });
     expect(id1).not.toBe(id0);
 
-    // Explicit opt-in: reuses committed attempt=0 (overwritten-edits contract).
-    const reused = await repairRequestId(ctx, 'fences', item, 'before:after', { reuseCommitted: true });
-    expect(reused).toBe(id0);
-
-    // In-flight prior (queued) is still reused so crash-resume waits for it.
+    // In-flight prior (queued) is still reused under advanceOnCommitted so crash-resume waits for it.
     const [src] = await engine.executeRaw<{ incarnation: string }>('SELECT incarnation::text AS incarnation FROM sources WHERE id=$1', [srcId]);
     const [priorRow] = await engine.executeRaw<{ principal_kind: string; principal_id: string }>(
       'SELECT principal_kind, principal_id FROM persistence_requests WHERE request_id=$1::uuid', [id0],
@@ -142,10 +142,25 @@ for (const kind of testBackends()) describe(`#11105 repair fences reapply idempo
        VALUES ($1, $2, $3::uuid, 'put_page', $4, $5::uuid, $6, 'pending-digest', '{}'::jsonb, 1, 1, 'queued', '{}'::jsonb)`,
       [priorRow!.principal_kind, priorRow!.principal_id, id1, srcId, src!.incarnation, item.slug],
     );
-    expect(await repairRequestId(ctx, 'fences', item, 'before:after')).toBe(id1);
+    expect(await repairRequestId(ctx, 'fences', item, 'before:after', { advanceOnCommitted: true })).toBe(id1);
 
-    // Clean up synthetic queued row so consumer shutdown stays clean.
-    await engine.executeRaw("UPDATE persistence_requests SET state='cancelled' WHERE request_id=$1::uuid", [id1]);
+    // Mark attempt=1 committed, then fill attempts 2..17 committed to cross the 16-id batch probe boundary.
+    await engine.executeRaw("UPDATE persistence_requests SET state='committed' WHERE request_id=$1::uuid", [id1]);
+    const seen = new Set([id0, id1]);
+    for (let i = 2; i < 18; i++) {
+      const nextId = await repairRequestId(ctx, 'fences', item, 'before:after', { advanceOnCommitted: true });
+      expect(seen.has(nextId)).toBe(false);
+      seen.add(nextId);
+      await engine.executeRaw(
+        `INSERT INTO persistence_requests (principal_kind, principal_id, request_id, operation, source_id, source_incarnation, slug, digest, authority, intent_bytes, terminal_reservation, state, intent)
+         VALUES ($1, $2, $3::uuid, 'put_page', $4, $5::uuid, $6, $7, '{}'::jsonb, 1, 1, 'committed', '{}'::jsonb)`,
+        [priorRow!.principal_kind, priorRow!.principal_id, nextId, srcId, src!.incarnation, item.slug, `committed-${i}`],
+      );
+    }
+    const id18 = await repairRequestId(ctx, 'fences', item, 'before:after', { advanceOnCommitted: true });
+    expect(seen.has(id18)).toBe(false);
+    // Still deterministic: repeating the call returns the exact same attempt=18 id.
+    expect(await repairRequestId(ctx, 'fences', item, 'before:after', { advanceOnCommitted: true })).toBe(id18);
 
     // Direct strict idempotency_conflict on mismatched reused request_id remains intact.
     let err: unknown;
