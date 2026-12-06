@@ -83,6 +83,10 @@ describe('matchesAnyGlob regex memoization (#11092)', () => {
 
   test('retains cached patterns without thrashing on repeated scans just above the 4096 cap', () => {
     const runTag = `cache-overcap-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    // Seed an unrelated full working set inside this test so it stays order-independent under `-t`.
+    for (let i = 0; i < 4200; i++) {
+      matchesAnyGlob('non-matching-path.md', [`${runTag}/seed-${i}.md`]);
+    }
     const patterns = Array.from({ length: 4097 }, (_, i) => `${runTag}/over-${i}/*.md`);
 
     const firstScan = countRegExpCompiles(() => matchesAnyGlob('unrelated/path-1.md', patterns));
