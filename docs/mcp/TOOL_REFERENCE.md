@@ -18,7 +18,7 @@ Search and query rows are lean for remote callers by default; see [Search and qu
 | `verbs` | 7 | Frozen [MEMORY_VERBS v1](../protocol/MEMORY_VERBS_v1.md) quickstart verbs only. |
 | `core` | 25 | Pure memory tools (<5K tokens, Codex default; no `request_tools`). |
 | `starter` | 35 | Daily-driver memory tools plus `request_tools` discovery (documented below). |
-| `full` | 205 | Every non-localOnly operation, including `search_exact`, `append_page`, and upload sessions (see [MCP tool catalog](../TOOL_CATALOG.md)). |
+| `full` | 199 | Every non-localOnly operation, including `search_exact`, `append_page`, and upload sessions (see [MCP tool catalog](../TOOL_CATALOG.md)). |
 
 ## Opt-in packs
 
