@@ -108,7 +108,7 @@ describe('extract_entities stubs by a member key on a repo-less brain', () => {
     }, 120_000);
   }
 
-  test('a page the member can read that appears meanwhile keeps its body and label and takes the timeline entry', async () => {
+  test('a page the member can read that appears meanwhile keeps its body and label, takes no timeline entry, and the name skips as not found', async () => {
     const slug = 'people/wes-example';
     const text = 'Wes Example notes everyone reads';
     const race = pageAppearsAfterImportRead(engine, slug, { team: 'example' }, text, 'Wes Example');
@@ -119,7 +119,7 @@ describe('extract_entities stubs by a member key on a repo-less brain', () => {
       const page = await engine.getPage(slug);
       expect({ reply: entitiesOf(reply), text: page?.compiled_truth, frontmatter: page?.frontmatter,
         timeline: (await engine.getTimeline(slug)).map(t => t.source ?? null) }).toEqual({
-        reply: [{ slug, action: 'updated', skipped: null }], text, frontmatter: { team: 'example' }, timeline: [OPEN] });
+        reply: [{ slug, action: 'skipped', skipped: 'page_not_found' }], text, frontmatter: { team: 'example' }, timeline: [] });
     } finally { race.restore(); await live.close(); }
   }, 120_000);
 
@@ -219,12 +219,12 @@ describe('extract_entities stubs by a member key on a repo-less brain', () => {
       .toEqual({ raced: true, outcome: { code: 'permission_denied' }, text, timeline: 0 });
   }, 120_000);
 
-  test('a local call whose stub slug is taken twice while it runs is refused with revision_conflict and writes nothing', async () => {
+  test('a local call whose stub slug is taken while it runs is refused with revision_conflict and writes nothing', async () => {
     const slug = 'people/ivy-example';
     const original = engine.getPage;
     let races = 0;
     // Each time the import reads the slug, another writer purges any row there, creates a new page and deletes it
-    // again, so the next plan still finds no live page and the import's write finds a page it did not read.
+    // again, so the import's write finds a page it did not read. A second try would race again; races stays 1.
     const spy = spyOn(engine, 'getPage').mockImplementation(async function (this: unknown, s: string, opts?: any) {
       const found = await original.call(this, s, opts);
       if (races >= 2 || this !== engine || s !== slug || opts?.includeDeleted !== true) return found;
@@ -241,10 +241,10 @@ describe('extract_entities stubs by a member key on a repo-less brain', () => {
     } catch (e) { outcome = { code: (e as { code?: string }).code }; } finally { spy.mockRestore(); }
     const page = await engine.getPage(slug, { includeDeleted: true } as never);
     expect({ races, outcome, deleted: page?.deleted_at != null, text: page?.compiled_truth })
-      .toEqual({ races: 2, outcome: { code: 'revision_conflict' }, deleted: true, text: 'Ivy Example notes, round 2' });
+      .toEqual({ races: 1, outcome: { code: 'revision_conflict' }, deleted: true, text: 'Ivy Example notes, round 1' });
   }, 120_000);
 
-  test('a member\'s stub slug taken twice while the call runs skips as not found and writes nothing', async () => {
+  test('a member\'s stub slug taken while the call runs skips as not found and writes nothing', async () => {
     const slug = 'people/ida-example';
     const original = engine.getPage;
     let races = 0;
@@ -261,9 +261,10 @@ describe('extract_entities stubs by a member key on a repo-less brain', () => {
     const live = await startServeHttp(engine, { surface: 'full' });
     try {
       const reply = await rawCall(live.base, 'extract_entities', { text: 'Lunch with Ida Example went well.', source_slug: OPEN });
+      spy.mockRestore(); // the read below is the test's own, not a race
       const page = await engine.getPage(slug, { includeDeleted: true } as never);
       expect({ races, reply: entitiesOf(reply), deleted: page?.deleted_at != null, text: page?.compiled_truth })
-        .toEqual({ races: 2, reply: [{ slug, action: 'skipped', skipped: 'page_not_found' }], deleted: true, text: 'Ida Example notes, round 2' });
+        .toEqual({ races: 1, reply: [{ slug, action: 'skipped', skipped: 'page_not_found' }], deleted: true, text: 'Ida Example notes, round 1' });
     } finally { spy.mockRestore(); await live.close(); }
   }, 120_000);
 
@@ -475,6 +476,18 @@ describe('extract_entities stubs by a member key on a repo-less brain', () => {
     const links = await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM links l JOIN pages p ON p.id = l.to_page_id WHERE p.slug = $1`, [slug]);
     expect({ changed: race.state.changed, outcome, text: page?.compiled_truth, timeline: (await engine.getTimeline(slug)).length, backlinks: links[0].n })
       .toEqual({ changed: true, outcome: { actions: ['skipped'] }, text, timeline: 0, backlinks: 0 });
+  }, 120_000);
+
+  test('a member\'s stub under a folder rule that lists the member is stored with the rule deciding its readers, as put_page stores it', async () => {
+    const slug = 'people/jo-example';
+    await engine.executeRaw(`INSERT INTO access_policy_state (source_id) VALUES ('default') ON CONFLICT (source_id) DO NOTHING`);
+    await engine.executeRaw(`INSERT INTO access_rules (source_id, rule_id, prefix, readable_by, revision, covers_derived) VALUES ('default', 'jo-rule', $1, $2::text[], 1, true)`, [slug, [STAMP]]);
+    const live = await startServeHttp(engine, { surface: 'full' });
+    try {
+      const reply = await rawCall(live.base, 'extract_entities', { text: 'Lunch with Jo Example went well.', source_slug: OPEN });
+      expect({ reply: entitiesOf(reply), readers: (await stored(engine, slug))?.readers })
+        .toEqual({ reply: [{ slug, action: 'created', skipped: null }], readers: null });
+    } finally { await live.close(); await engine.executeRaw(`DELETE FROM access_rules WHERE source_id = 'default' AND rule_id = 'jo-rule'`); }
   }, 120_000);
 
   test('a member\'s stub whose folder rule is removed while it is imported is refused, never stored with no reader limit', async () => {

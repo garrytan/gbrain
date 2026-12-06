@@ -216,16 +216,15 @@ interface ManagedEntity {
 
 /**
  * Everything enrichEntity decides and, on an unmanaged brain, writes; a managed entity comes back as its planned write.
- * A stub whose slug a page took while the call ran (EntityCreateRaced) is planned once more against that page: a page
- * the caller reads takes the timeline entry, and one it cannot read skips as not found. A page that appears again
- * skips as not found for a remote caller and refuses with the conflict for a local one.
+ * A stub whose slug a page took while the call ran (EntityCreateRaced) is never planned again inside the call, so no
+ * second try runs on a source or grant that changed meanwhile: the name skips as not found for a remote caller and
+ * refuses with the conflict for a local one, and the caller runs the whole call again.
  */
 async function planEntity(engine: BrainEngine, request: EnrichmentRequest, opts?: EnrichmentTrustOptions): Promise<EnrichmentResult | ManagedEntity> {
-  try { return await planEntityOnce(engine, request, opts); } catch (e) { if (!(e instanceof EntityCreateRaced)) throw e; }
   try { return await planEntityOnce(engine, request, opts); } catch (e) {
     if (!(e instanceof EntityCreateRaced)) throw e;
     if (opts?.ctx && opts.ctx.remote !== false && e.skip) return e.skip as EnrichmentResult;
-    throw opError('revision_conflict', `A page appeared at ${request.entityName}'s slug twice while extract_entities ran; nothing was written for it.`,
+    throw opError('revision_conflict', `A page appeared at ${request.entityName}'s slug while extract_entities ran; nothing was written for it.`,
       'Read the page that holds the slug now, then run extract_entities again.');
   }
 }
@@ -370,7 +369,7 @@ async function planEntityOnce(
         result: { slug, action: 'created', ...(!trusted ? { quarantined: true } : {}), tier, backlinkCreated: false, timelineAdded: false,
           mentionCount, mentionSources, suggestedTier, tierEscalated } }, request.context);
     }
-    // A page that appeared at the slug since the call looked plans the entity again (planEntity): never written over.
+    // A page that appeared at the slug since the call looked is never written over: the name skips or refuses (planEntity).
     try { await writeEntityStub(engine, { ctx, derivation, sourceId, scope, slug, stub: { frontmatter, content, type, title }, plannedIncarnation }); }
     catch (e) { if (e instanceof EntityCreateRaced) e.skip = notFound(); throw e; }
     action = 'created';

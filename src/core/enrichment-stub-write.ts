@@ -10,6 +10,8 @@
  *  - Checked again at the write: a remote member's grant and source are read again inside the write transaction, as
  *    put_page does at publish, so a grant revoked or a source archived while the call ran stores nothing. The source
  *    is the one the call planned against (stubPlanSource): a source removed and created again under its id refuses.
+ *    A stub whose readers folder rules decide is checked against those rules again, so a removed rule refuses.
+ *  - One try: a page that appeared at the slug ends the name (EntityCreateRaced); the call never plans it again.
  *  - Gated as the import gates: the direct-write fallback applies the import's content and write-gate checks and saves
  *    their receipt in its own transaction, so a stub is never stored without its quarantine or flag record.
  */
@@ -29,9 +31,9 @@ import { defaultSourceMemberWriter, defaultSourceWriterFolderShared, defaultSour
 import { deriveTrust, derivedMaintenanceTransaction, lowerDerivedPage } from './trust/taint.ts';
 import { derivedGateInput } from './trust/derived-gate.ts';
 
-/** A page appeared at the stub's slug after the call looked: the entity is planned again, never written over that page. */
+/** A page appeared at the stub's slug after the call looked: the stub is never written over that page. */
 export class EntityCreateRaced extends Error {
-  /** The entity's not-found skip, which planEntity answers a remote caller with when the page appears again. */
+  /** The entity's not-found skip, which planEntity answers a remote caller with. */
   skip: unknown = undefined;
   constructor(readonly original: unknown) { super('A page appeared at the entity slug while extract_entities ran.'); this.name = 'EntityCreateRaced'; }
 }
@@ -81,14 +83,14 @@ export async function writeEntityStub(engine: BrainEngine, w: StubWrite): Promis
   const tombstone = base && base.page.deleted_at != null ? base.page : null;
   // The grant and readers checks run first, so a page that appeared meanwhile never lets a key past its grant. They
   // see a soft-deleted page as put_page does, so reviving it never removes the readable_by line it carries.
-  let authority: WriteAuthority | null;
-  try { authority = await stubWriterReaders(engine, w.ctx, sourceId, slug, frontmatter, tombstone, w.plannedIncarnation); }
-  // A page the caller cannot see appeared since the call looked (put_page's own refusal): planned again, so it reads as missing.
+  let writer: StubWriter | null;
+  try { writer = await stubWriterReaders(engine, w.ctx, sourceId, slug, frontmatter, tombstone, w.plannedIncarnation); }
+  // A page the caller cannot see appeared since the call looked (put_page's own refusal): it reads as missing.
   catch (error) { throw codeOf(error) === 'page_not_found' ? new EntityCreateRaced(error) : error; }
   // A refusal at the write stays terminal: it never reaches the direct-write fallback.
   let refusedAtWrite: unknown = null;
-  const recheck = authority ? async (tx: BrainEngine) => {
-    try { await authorityStillHolds(tx, authority!, slug); } catch (error) { refusedAtWrite = error; throw error; }
+  const recheck = writer ? async (tx: BrainEngine) => {
+    try { await authorityStillHolds(tx, writer!, slug); } catch (error) { refusedAtWrite = error; throw error; }
   } : undefined;
   if (base && !tombstone) throw new EntityCreateRaced(null);
   const expectedRevision = base ? base.revision : null;
@@ -157,7 +159,7 @@ function importRefusal(slug: string, result: ImportResult): OperationError {
  */
 async function stubWriterReaders(engine: BrainEngine, ctx: OperationContext | undefined, sourceId: string, slug: string,
   frontmatter: Record<string, unknown>, stored: { frontmatter?: unknown; deleted_at?: unknown } | null,
-  plannedIncarnation: string | null): Promise<WriteAuthority | null> {
+  plannedIncarnation: string | null): Promise<StubWriter | null> {
   if (!checksWriter(ctx)) return null;
   const source = await engine.readSourceIncarnationArchived(sourceId);
   // The page write checks only that the source exists, so an inactive source, or one replaced since the call planned,
@@ -168,21 +170,34 @@ async function stubWriterReaders(engine: BrainEngine, ctx: OperationContext | un
   }
   const authority = await submissionAuthority(ctx, 'extract_entities', sourceId, source.incarnation, slug);
   const writer = await defaultSourceMemberWriter(engine, authority);
-  const owner = await defaultSourceWriterIsOwner(engine, writer) || await defaultSourceWriterFolderShared(engine, authority, sourceId, slug, writer);
-  defaultSourceWriterReaders(writer, frontmatter, stored, owner);
+  const isOwner = await defaultSourceWriterIsOwner(engine, writer);
+  const folderShared = !isOwner && await defaultSourceWriterFolderShared(engine, authority, sourceId, slug, writer);
+  defaultSourceWriterReaders(writer, frontmatter, stored, isOwner || folderShared);
   await remoteLabelsChecked(engine, authority, slug, stored, { parsedPage: { frontmatter } });
-  return authority;
+  // A stub left with no readers because folder rules decide them is checked against those rules again at the write.
+  return { authority, folderWriter: folderShared && frontmatter.readable_by === undefined ? writer : null };
 }
+
+/** The caller's write authority, and the member whose folder rules decide the stub's readers (null when they do not). */
+interface StubWriter { authority: WriteAuthority; folderWriter: string | null }
 
 /**
  * Inside the write transaction: the source is still the one the call was granted (not archived or replaced) and the
  * caller's grant still allows this write, read under lock as put_page's publish reads them (persistence/journal.ts).
+ * A stub whose readers folder rules decide still lands under rules that list its writer: the source lock above is the
+ * one a folder-rule change takes (access/policy.ts lockSource), so a removed rule refuses here and never leaves a stub
+ * with no reader limit.
  */
-async function authorityStillHolds(tx: BrainEngine, authority: WriteAuthority, slug: string): Promise<void> {
+async function authorityStillHolds(tx: BrainEngine, writer: StubWriter, slug: string): Promise<void> {
+  const { authority, folderWriter } = writer;
   const source = await tx.readSourceMembership(authority.sourceId, { lock: true });
   if (!source || source.archived || source.incarnation !== authority.sourceIncarnation) {
     throw opError('source_changed', `The source ${authority.sourceId} was archived or replaced while extract_entities ran, so it wrote no stub page ${slug}.`,
       'Write to an active source (sources_list shows them), then run extract_entities again.');
   }
   await authorizeWrite(tx, authority, 'extract_entities', slug, true);
+  if (folderWriter && !await defaultSourceWriterFolderShared(tx, authority, authority.sourceId, slug, folderWriter)) {
+    throw opError('revision_conflict', `The folder rules that decide who reads ${slug} changed while extract_entities ran, so it wrote no stub page there.`,
+      'Run extract_entities again: the stub then takes the readers the folder rules give it now.');
+  }
 }
