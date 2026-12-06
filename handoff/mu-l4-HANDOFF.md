@@ -1,0 +1,269 @@
+# Handoff: per-user access lane and extract_entities member stubs
+
+Written 2026-12-06 about 12:00 PM PST (Sun Dec 6). This file is the one complete
+handoff for the successor session. It names people only by role: "the
+coordinator" (who sends rulings) and "the owner" (who approves plans).
+Ruling references below use the coordinator's message time, not its thread code.
+
+## 1. Current state
+
+- The extract_entities member-stub work is shipped to its lane branch and is
+  NOT in any trunk yet.
+  - Branch `vorflux/m8-m9-extract-stubs`, pushed head
+    `23610edb6abff68ec6eb964c165f69bae24f851e` (tree `42d4cab9eb`).
+  - The push was a plain fast-forward from `11326280a2`.
+  - The /ship run `ship-20261206T112749-dd3224` finished:
+    `GSTACK_RESULT: skill=ship status=complete head=23610edb6abf...`.
+  - Receipt line: `SHIP_RECEIPT: pr=- head=23610edb6abf version=0.60.809.0
+    base=vorflux/l4-final session_kind=unattended calls=198 depth=full passes=5
+    blocking_found=35 deferred=0 rounds=5`.
+  - No PR is open. Open one only when the coordinator asks.
+- Base of the branch: `vorflux/l4-final` = `e373bd9b59`.
+  - `rust-engine/multiuser` is now `7b24fb40ad`, 3 commits ahead of
+    `e373bd9b59`: `a9d3c40d2d` (doctor link-extraction backlog),
+    `0b73f46452` (merge of `e373bd9b59`) and `7b24fb40ad` (the owner-only
+    read fix for the household self-check red).
+  - `git merge-tree --write-tree HEAD origin/rust-engine/multiuser` is clean,
+    and the two sides change no common file.
+- Plan of record: approval `a-75ff3b16d012` (owner plan approval, recorded
+  with gstack-approvals).
+
+## 2. Branches and heads (origin, 2026-12-06)
+
+| Branch | Head | In rust-engine/multiuser |
+|---|---|---|
+| vorflux/l4-final | e373bd9b59 | yes (merge 0b73f46452) |
+| vorflux/l4-final-wip | e373bd9b59 | yes |
+| vorflux/l4-port0 | fb89f44245 | yes |
+| vorflux/l4-ci-http-gates | 698dfba701 | yes |
+| vorflux/m8-m9-extract-stubs | 23610edb6a | no |
+| vorflux/handoff-mu-l4 | this commit (parent 23610edb6a) | no, handoff only |
+| rust-engine/multiuser | 7b24fb40ad | (trunk) |
+
+Local worktrees on the old machine (gone with it): `/code/garrytan/gbrain-l4f`
+on `vorflux/l4-final-wip`, `/code/garrytan/gbrain-m8m9` on
+`vorflux/m8-m9-extract-stubs`.
+
+## 3. Next step for the successor: base plan before any PR
+
+1. Merge `origin/rust-engine/multiuser` (`7b24fb40ad`) into
+   `vorflux/m8-m9-extract-stubs` with one plain `git merge --no-ff`.
+   Never rebase. Never force-push.
+2. Run the gate again (section 8) at the merge head.
+   The household self-check red (section 6) must then pass.
+3. Open the PR against `rust-engine/multiuser` only when the coordinator asks.
+   Use gstack /ship for the PR. The master PR is a separate later step.
+
+## 4. Must-fix before the master PR (due Tue Dec 15)
+
+These do not block the lane push. They block the multi-user master PR.
+
+- **A. Removed folder rule, labelled-only member, non-default source
+  (privacy).** On a non-default source, the labelled-only member check passes
+  because a folder rule lists the member. The default-source writer helper
+  returns null there, so the in-transaction authority check does not look at
+  the rule again. If the rule is removed during the call, the stub lands with
+  no reader limit. Base put_page has the same gap: it checks only at
+  preparation (`src/core/persistence/page-prepare.ts:1290` on `e373bd9b59`).
+  - Fix: re-check the folder rule inside the write transaction, for put_page
+    and for the stub path (`src/core/enrichment-stub-write.ts` near line 199).
+  - Fail-first test on PGLite, Postgres and Rust.
+  - Due Tue Dec 15, with note A's follow-up (section 5).
+  - Docs owed with it: the changelog fragment line "If the folder rule that
+    decides who reads a member's new page is removed while name extraction
+    saves it, the call now refuses" is true only for the folder-writer case.
+    Correct it when the fix lands (or narrow it before the master PR).
+- **B. Trust and source-link step finds the page by name again.** After the
+  commit, the derived-page trust step and the source links look the slug up
+  again. An owner who replaces the stub with a private page in that window
+  can get the lowered trust and the source links on that page. The base does
+  the same lookup (`src/core/enrichment-service.ts:364` on `e373bd9b59`).
+  - Fix: carry the saved page's id, not its name, into the trust and links
+    step, in the base path and the stub path
+    (`src/core/enrichment-stub-write.ts:137`,
+    `src/core/enrichment-service.ts:387`).
+  - Fail-first test. Due Tue Dec 15, with the item-4 follow-up.
+
+## 5. Named notes and follow-ups (all due Tue Dec 15 unless stated)
+
+Each note is a recorded ruling (gstack-approvals, file
+`~/.gstack/projects/garrytan-gbrain/approvals/vorflux-m8-m9-extract-stubs-24ddc9aaa1.jsonl`
+on the old machine; the receipt's `ruled_notes` holds the same rows).
+
+| Name | What | Base has the same gap at (e373bd9b59) | Follow-up |
+|---|---|---|---|
+| Note A | Owner change during the call can leave the former owner's stub with no reader limit | page-prepare.ts:1244 | Tue Dec 15, fix both paths |
+| Note B | A page created and deleted during the call can come back; the pinned deleted-slug rule covers it | n/a | none (ruled no follow-up) |
+| Note C (timeline/backlinks) | Timeline and backlink writes after an access change; the read-path test passes | n/a | Tue Dec 15 |
+| Item 4 | If saving the source link fails, the stub stays and later source trust drops do not reach it | enrichment-service.ts:360-364 | Tue Dec 15, fix both paths |
+| B-new | One call can write names into two versions of a source if the source is replaced and the key granted again between names | enrichment-service.ts:360 | Tue Dec 15 |
+| C-new | The direct-write fallback screens text before NUL bytes are removed | enrichment-service.ts:376 | Tue Dec 15 |
+| Blocker 3 | A member disabled during the call can still save | put_page has the same gap | Tue Dec 15 |
+| Pass-5 C | A failed database step after the import (`markBeliefCommits` in `withUnmanagedBeliefs`, `import-file.ts:877`) makes the fallback hit a revision conflict, reported as a create race (remote: skipped/page_not_found; local: revision_conflict). The stub exists with the right readers and markers; the timeline entry and source links are skipped; a rerun adds the timeline entry. No privacy or data loss. | base skipped the trust step on its fallback too | Tue Dec 15 |
+| Managed-race loss | On a brain with managed persistence, a page saved at the same name while name extraction runs still stops the whole call with a refusal, as before (changelog "Known limit") | same as base | Tue Dec 15 (proposed date; confirm with the coordinator) |
+
+Pass-5 outside-voice items #2 and #4 are repeats of notes B and B-new.
+
+## 6. Gate results at 23610edb6a (before the multiuser merge)
+
+- Full unit (`bun run test`, `GBRAIN_TEST_SHARD_TIMEOUT=14400`):
+  73615 pass, 51 fail, 1391 skip, 11584 s.
+  - Every fail also fails at base `e373bd9b59`, or is the embed-facts
+    write-gate exemption that trunk dropped in `bcac1512c7` (rust-engine/main).
+  - Base-red files, same counts at head and base: effect-git-secret-gate,
+    facts-rest-sites-sql-pin, owner-widening-census-gst3058,
+    mcp-param-naming-b5, doctor-purge-mirror-cap,
+    doctor-secret-store-read-failure, doctor-hot-checks-golden,
+    doctor-content-golden, setup-codex-bare-path,
+    extraction-lag-statement-budget-10994, multi-writer-cases,
+    multi-source-drift-archived-source, legacy-token-grant-conversion,
+    contacts-phone-only-groups-6324, migrations-above-master-v334,
+    persistence-journal-statements, test-reads-source-smell,
+    sync-partial-clone-2331, link-typing-units-subsets (base skips it without
+    an evals dir; with `GBRAIN_TEST_TYPING_EVALS_DIR` set the base gives the
+    same 2 fails).
+  - The first full run used the old 9000 s shard timeout and was killed at
+    the 2 h job cap; the second used 14400 s.
+- Self-check mode proof: 2 pass, 0 fail.
+- Self-check shard 1 of 2: 1 fail,
+  `test/engine-parity/member-writes-hidden-entities.test.ts`
+  (`access_self_check_mismatch`, first difference at `$.ownerOnly`,
+  household_add/household_mark). Trunk-owned; fixed by `7b24fb40ad`, which the
+  base does not contain.
+- Self-check shard 2 of 2: 1 fail,
+  `test/engine-parity/member-writes-on-hidden-pages.test.ts` ("put_page over
+  the page on a private page the member cannot read",
+  `unpinned: executeRaw@src/core/persistence/page-visibility.ts`). Trunk-owned.
+- Serial reruns, head and base the same: rust-access-derive 17/0,
+  rust-access-record 10/0, rust-access-selfcheck-mode 2/0,
+  rust-owner-ipc-remote-check 11/0, rust-session-owner-reads 4/0,
+  dispatch-response-meta 6 pass 1 fail ("clean miss -> second block says
+  retrieval healthy", trunk-owned).
+- Path-pin sweep: 24 of 25 pass; the fail is the embed-facts exemption.
+  The 25: write-attribution-legacy, import-private-hold-callers-7897,
+  drain-lease-key-share-7442, page-row-deleters-guard-6712,
+  readiness-advice-lint, receipt-coverage, refresh-barrier-state-audit,
+  remote-read-floor, rust-multiuser-switch-callers, rust-raw-sql-inventory,
+  telemetry-capability-refusal, write-refusals-coverage,
+  trust-write-gate-drift, coordinated-write-census, write-attribution-misc,
+  canonical-writer-inventory, write-attribution-facts-takes,
+  system-of-record-invariant, write-attribution-schema-pack,
+  write-attribution-cycle, serial-files, put-page-write-through-failure,
+  write-attribution-import, write-attribution-timeline,
+  write-attribution-sync.
+  Lesson: any new writer file must be added to these path pins before review.
+- /ship targeted lane (11 files): 118 pass, 0 fail.
+- CI: `test.yml` runs only for master, and workflow dispatch is not allowed on
+  this lane, so no CI run exists at `23610edb6a`. `gstack-ship-release accept`
+  stopped with "no test.yml run"; the receipt records the full lane as skip
+  with the local counts.
+
+## 7. Review history (5 passes)
+
+- Passes 1-4: full rounds on earlier heads (2-round cap reached earlier;
+  passes 3 and 4 were granted extra rounds).
+- Pass 5: one read-only full review of `23610edb6a`, granted as a third round
+  past the 2-round cap, because a 4-line refactor after pass 4 changed
+  `src/core/enrichment-stub-write.ts`. No code was written after it.
+  - Four readers (specialist, adversarial, red-team, targeted): no findings.
+  - The outside reviewer (codex-cli, gpt-6.2-sol, another model family) marked
+    5 items blocking. Rulings: #2 and #4 repeat notes B and B-new; #1 (A) and
+    #3 (B) are must-fix before master; #5 (C) is a named note.
+- Pass 2's first outside-voice run was refused by the provider's content
+  filter; a verbatim rerun completed.
+- Totals in the receipt: passes=5, blocking_found=35, fixed=21, noted=17.
+
+## 8. Gate commands
+
+Environment (recreate on a new machine):
+
+```bash
+export PATH=$HOME/.gstack/runtimes/bun/1.4.4:$HOME/.cargo/bin:$HOME/.local/share/gstack/bin:$PATH
+# load the gstack install-verdict env file with set -a (path differs per machine)
+export CARGO_TARGET_DIR=/var/tmp/<lane>-target CARGO_INCREMENTAL=0   # never under /code
+export TMPDIR=/var/tmp/<lane>/tmp
+# Rust addon: build once, copy to /var/tmp/<lane>/addon.node
+export GBRAIN_TEST_RUST_ENGINE_ADDON=/var/tmp/<lane>/addon.node GBRAIN_TEST_RUST_ADDON_REQUIRED=1 GBRAIN_TEST_RUST_ARM=1
+```
+
+One test file:
+
+```bash
+env -u MCP_AUTH_SECRET_KEY -u MCP_HTTP_PORT -u DATABASE_URL bun test --timeout=120000 ./test/<file> > log 2>&1
+```
+
+Full gate (run detached with `setsid nohup ... &` and a done-marker file;
+tool jobs die at 2 h):
+
+```bash
+env -u MCP_AUTH_SECRET_KEY -u MCP_HTTP_PORT -u DATABASE_URL GBRAIN_TEST_SHARD_TIMEOUT=14400 bun run test > full-unit.log 2>&1
+env -u MCP_AUTH_SECRET_KEY -u MCP_HTTP_PORT -u DATABASE_URL GBRAIN_TEST_RUST_ENGINE_ADDON=$A GBRAIN_TEST_RUST_ADDON_REQUIRED=1 \
+  bun test --timeout=120000 test/rust-access-selfcheck-mode.serial.test.ts
+for s in 1 2; do
+  env -u MCP_AUTH_SECRET_KEY -u MCP_HTTP_PORT -u DATABASE_URL GBRAIN_TEST_RUST_ENGINE_ADDON=$A GBRAIN_TEST_KEEP_AMBIENT_ENV=1 \
+    GBRAIN_RUST_MULTIUSER=1 GBRAIN_RUST_ACCESS_SELF_CHECK=1 GBRAIN_TEST_RUST_ADDON_REQUIRED=1 GBRAIN_TEST_RUST_ARM=1 \
+    SELFCHECK_LOG=selfcheck-shard$s.combined.log bash scripts/ci-rust-multiuser-selfcheck.sh $s 2
+done
+```
+
+Serial reruns: each `test/<name>.serial.test.ts` alone with the addon env, at
+head and at a base worktree, `timeout 1200`.
+
+Targeted /ship lane: run each of these alone with the Rust env and sum the
+counts: test/extract-entities-member-stubs, engine-parity/plain-member-writes,
+rust-host-member-entity-stubs.serial, engine-parity/member-writes-hidden-entities,
+access-hidden-page-writes, enrichment-service, extract-entities-managed,
+access-ungranted-member-writes, canonical-writer-inventory,
+scripts/serial-files, import-expected-revision-demotion.
+
+Path-pin sweep: the 25 tests named in section 6, each alone.
+
+A red in the gate is BLOCKED with a cause and a size, never a note, except
+the trunk-owned reds listed in section 6.
+
+## 9. Principal session wrap for resource reads (shipped)
+
+Shipped in `e373bd9b59`, in `rust-engine/multiuser` through `0b73f46452`.
+
+- `resources/list` and `resources/read` run in the member's own principal
+  session.
+- The resource gate checks only that the key is live, bound and allowed on
+  the session; each resource read keeps its own scope check.
+- Commits: `4042f4c2fa`, `45b6f593f4`, `4426ea7cad`, merge `d5084a19c9`
+  (trunk `6fef8d2567`: shared skill resource reads apply room, guest and
+  on-behalf-of declarations like tool calls).
+- Related trunk finding id: aa30c23c.
+
+## 10. Other open items
+
+- READY for this lane was due 6 PM PST Tue Dec 8; it was sent Sun Dec 6.
+- Plan audit left T2, T3, T4, T6, T7 and T9 PARTIAL; I9 (the dated
+  follow-up list) is owed: sections 4 and 5 of this file are that list.
+- Docs debt: the refusal codes `source_changed`, `readable_by_invalid`,
+  `content_rejected` and `revision_conflict` have no how-to page for
+  extract_entities; the tool catalog has only a one-line row.
+- Changelog correction: an earlier report said item 4 was in the changelog in
+  the coordinator's exact words. That was false. Item 4 is not in the
+  changelog fragment.
+- One early ruling was recorded with a placeholder thread code ending in `-1`
+  because the gstack-approvals owner-ref format needs one. The words and time
+  are the coordinator's.
+- Privacy: the owner reads lane work the same day; keep real names out of
+  public files.
+
+## 11. Standing rules (short form)
+
+- Keep going; ask only for access, credentials or a product decision.
+- Every code change starts with gstack /autoplan and an approved plan; bug
+  fixes carry a fail-first test.
+- Ship every push with the real gstack /ship and keep its SHIP_RECEIPT line.
+- Someone other than the author merges, at the exact checked commit.
+- Plain English in titles, commits and notes; no internal shorthand or
+  private names in commits, PR text, docs or changelog.
+- Tell the truth, losses included. Never print an environment or a secret.
+- Report only ready, blocked, a decision, or done; one lettered line per ask
+  with a recommendation.
+- Git: never merge to trunk, master or multiuser yourself; never force-push,
+  rebase or stash; merge, never rebase; push only to your own lane branch.
+- Cargo builds use `CARGO_TARGET_DIR` outside `/code`; prune `rust/target`.
+- Clean up every machine and worktree you start.
