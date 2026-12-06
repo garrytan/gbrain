@@ -229,7 +229,7 @@ Every non-localOnly operation on the MCP surface: 199 tools across 32 areas. **S
 | `capture` | Quick note ("just remember this"): slugged under inbox/ by date + hash (idempotent). | write | yes |  |
 | `commit_page_upload` | Write an upload's page once every part is sent; returns put_page's receipt. | write |  |  |
 | `delete_page` | Soft-delete a page and remove its markdown file from the source working tree (the source local_path, or sync.repo_path when the source has none). | write |  |  |
-| `edit_page` | Change part of a page: prefer this over put_page for small changes. | write | yes |  |
+| `edit_page` | Partial edit: prefer this over put_page for small changes. | write | yes |  |
 | `fetch` | Fetch the full text of one search result by its opaque, source-qualified `id` (OpenAI deep-research contract: the search/fetch pair). | read |  |  |
 | `find_pages` | Find pages by name or path (what ls/find would answer), sorted by slug. | read |  |  |
 | `get_chunks` | Return a page's indexed content chunks (the units search ranks), in chunk_index order, 50 at a time by default. | read |  |  |

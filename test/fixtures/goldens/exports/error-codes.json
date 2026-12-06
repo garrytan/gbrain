@@ -585,6 +585,7 @@
     "propose_nothing_found",
     "propose_owner_only",
     "propose_unexpected",
+    "protected_fence_in_section",
     "provenance_required",
     "provider_response_unparseable",
     "publication_pending",

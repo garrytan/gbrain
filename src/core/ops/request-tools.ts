@@ -583,8 +583,14 @@ const request_tools: Operation = {
       // Registry definitions less the params dispatch refuses on this connection's surface (#9669): a starter op keeps the
       // full-surface-only params on its reviewed list (STARTER_CALLABLE_PARAMS) and drops the rest.
       const { operations } = await import('../operations.ts');
-      const { paramCallable } = await import('../../mcp/surface.ts');
-      const surfaceParams = (op: Operation): Operation => ({ ...op, params: Object.fromEntries(Object.entries(op.params).filter(([key]) => paramCallable(op, key, ctx.surface ?? 'full'))) });
+      const { filterCallableNestedParamDef, paramCallable } = await import('../../mcp/surface.ts');
+      const callerSurface = ctx.surface ?? 'full';
+      const surfaceParams = (op: Operation): Operation => ({
+        ...op,
+        params: Object.fromEntries(Object.entries(op.params)
+          .filter(([key]) => paramCallable(op, key, callerSurface))
+          .map(([key, def]) => [key, filterCallableNestedParamDef(op, def, key, callerSurface)])),
+      });
       const visibleSet = new Set(visible.map(o => o.name));
       const byName = new Map(operations.filter(o => visibleSet.has(o.name)).map(o => [o.name, o]));
       const picked: Operation[] = [];

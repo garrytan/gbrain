@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 349477,
-    "stdoutSha256": "a9a2c3554c106f5a07435ce2ee6965b0e74e1881659d8e07f1aeb2b31c2eb33d",
+    "stdoutBytes": 350629,
+    "stdoutSha256": "af32b2fd5db463c8187fb877b29ae5f485a1a342981c5aaeaf5971697ba9737c",
     "toolNames": [
       "remember",
       "entity",
@@ -662,7 +662,7 @@
               "type": "number"
             },
             "section": {
-              "description": "Only the section under this heading (case-insensitive, first match), with its heading_path.",
+              "description": "Heading section (first match), with heading_path and edit_target.",
               "type": "string"
             },
             "slug": {
@@ -1209,16 +1209,17 @@
         "scope": "read"
       },
       {
-        "description": "Change part of a page: prefer this over put_page for small changes. expected_revision: from get_page include_content:true. Each old_text must match exactly once (in `within` if set); applied in order, all or none. Stale revision: revision_conflict.",
+        "description": "Partial edit: prefer this over put_page for small changes. Pass edits (each old_text matches exactly once, all or none) or section. expected_revision: from get_page. Stale: revision_conflict.",
         "idempotent": true,
         "local_only": false,
         "mutating": true,
         "name": "edit_page",
         "parameters": {
-          "edits": "array",
+          "edits": "array?",
           "expected_revision": "string",
           "reason": "string?",
           "request_id": "string?",
+          "section": "object?",
           "slug": "string",
           "source_id": "string?",
           "within": "object?"
@@ -1227,10 +1228,14 @@
         "schema": {
           "properties": {
             "edits": {
-              "description": "1-50 replacements.",
+              "description": "1-50 replacements (or use section).",
               "items": {
                 "additionalProperties": false,
                 "properties": {
+                  "expect_matches": {
+                    "description": "Expected non-overlapping match count (1-100, default 1); replaces all if exact.",
+                    "type": "integer"
+                  },
                   "new_text": {
                     "description": "Replacement; empty deletes.",
                     "type": "string"
@@ -1249,7 +1254,7 @@
               "type": "array"
             },
             "expected_revision": {
-              "description": "From get_page include_content:true.",
+              "description": "From get_page.",
               "type": "string"
             },
             "reason": {
@@ -1259,6 +1264,43 @@
             "request_id": {
               "description": "Reuse only to retry.",
               "type": "string"
+            },
+            "section": {
+              "additionalProperties": false,
+              "description": "Heading section edit (not with edits).",
+              "properties": {
+                "content": {
+                  "description": "Markdown body.",
+                  "type": "string"
+                },
+                "create_if_missing": {
+                  "description": "Append if missing.",
+                  "type": "boolean"
+                },
+                "heading": {
+                  "description": "Heading text.",
+                  "type": "string"
+                },
+                "mode": {
+                  "description": "Edit mode.",
+                  "enum": [
+                    "replace",
+                    "append",
+                    "prepend"
+                  ],
+                  "type": "string"
+                },
+                "occurrence": {
+                  "description": "1-based index.",
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "heading",
+                "mode",
+                "content"
+              ],
+              "type": "object"
             },
             "slug": {
               "description": "Page slug.",
@@ -1290,8 +1332,7 @@
           },
           "required": [
             "slug",
-            "expected_revision",
-            "edits"
+            "expected_revision"
           ],
           "type": "object"
         },
