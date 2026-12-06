@@ -5,36 +5,55 @@
  *
  * Keyless repo-less PGLite brain, no model calls (tripwire). Synthetic names only.
  */
-import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { dispatchToolCall } from '../src/mcp/dispatch.ts';
+import { __resetBackupNoticeForTests, dispatchToolCall } from '../src/mcp/dispatch.ts';
+import { __resetBackupRefreshForTests } from '../src/core/backup/coverage.ts';
+import { __resetFactsDrainNoticesForTests } from '../src/core/facts/drain.ts';
 import { handleToolCall } from '../src/mcp/server.ts';
 import { operations } from '../src/core/operations.ts';
 import { allowedOpNames, filterOpsForSurface } from '../src/mcp/surface.ts';
 import { installTripwire, type Tripwire } from './helpers/ai-tripwire.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 let engine: PGLiteEngine;
 let tripwire: Tripwire;
+let home = '';
 
 const starter = async (op: string, params: Record<string, unknown>) => {
-  const out = await dispatchToolCall(engine, op, params,
-    { remote: true, transport: 'stdio', surface: 'starter', allowedOps: allowedOpNames(operations, 'starter'), sourceId: 'default' });
-  const text = out.content.map((c: { text: string }) => c.text).join('\n');
-  let json: any = {};
-  try { json = JSON.parse(text); } catch { /* prose */ }
+  const out = await withEnv({ GBRAIN_HOME: home, GBRAIN_BACKUP_CHECK: '0' }, () =>
+    dispatchToolCall(engine, op, params,
+      { remote: true, transport: 'stdio', surface: 'starter', allowedOps: allowedOpNames(operations, 'starter'), sourceId: 'default' }),
+  );
+  expect(out.content[0]?.text).toBeDefined();
+  const json: any = JSON.parse(out.content[0]!.text);
   return { isError: out.isError === true, json };
 };
 
+const resetNoticeState = () => {
+  __resetBackupNoticeForTests();
+  __resetBackupRefreshForTests();
+  __resetFactsDrainNoticesForTests();
+};
+
 beforeAll(async () => {
+  home = mkdtempSync(join(tmpdir(), 'gbrain-correct-starter-'));
   tripwire = installTripwire();
   engine = new PGLiteEngine();
   await engine.connect({});
   await engine.initSchema();
 }, 120_000);
 
+beforeEach(resetNoticeState);
+afterEach(resetNoticeState);
+
 afterAll(async () => {
   tripwire.dispose();
   await engine.disconnect();
+  if (home) rmSync(home, { recursive: true, force: true });
 });
 
 describe('correct without a rule on the starter surface', () => {

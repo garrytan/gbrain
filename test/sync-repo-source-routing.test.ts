@@ -25,11 +25,13 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { runSources } from '../src/commands/sources.ts';
 import { resolveSourceForRepoPath } from '../src/core/source-resolver.ts';
 import { operationsByName, OperationError, type OperationContext } from '../src/core/operations.ts';
+import { withEnv } from './helpers/with-env.ts';
 
 const SRC_A = 'vault-a-3765';
 const SRC_B = 'vault-b-3765';
 
 let engine: PGLiteEngine;
+let gbrainHome: string;
 let repoA: string;
 let repoB: string;
 let unregistered: string;
@@ -66,6 +68,7 @@ beforeAll(async () => {
   await engine.connect({});
   await engine.initSchema();
 
+  gbrainHome = mkdtempSync(join(tmpdir(), 'gbrain-3765-home-'));
   repoA = makeGitRepo('gbrain-3765-a-', 'alpha-note');
   repoB = makeGitRepo('gbrain-3765-b-', 'beta-note');
   unregistered = makeGitRepo('gbrain-3765-u-', 'unreg-note');
@@ -78,7 +81,7 @@ beforeAll(async () => {
 
 afterAll(async () => {
   if (engine) await engine.disconnect();
-  for (const d of [repoA, repoB, unregistered]) {
+  for (const d of [gbrainHome, repoA, repoB, unregistered]) {
     if (d) rmSync(d, { recursive: true, force: true });
   }
 }, 60_000);
@@ -199,7 +202,9 @@ describe('#3765 CLI runSync --repo routing', () => {
     }) as typeof process.exit;
     const before = await pagesIn('default');
     try {
-      await runSync(engine, ['--full', '--no-embed', '--no-pull', '--repo', repoA]);
+      await withEnv({ GBRAIN_HOME: gbrainHome }, () =>
+        runSync(engine, ['--full', '--no-embed', '--no-pull', '--repo', repoA]),
+      );
     } catch (e) {
       if ((e as Error).message !== '__exit__') throw e;
     } finally {
