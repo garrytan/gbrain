@@ -31,7 +31,7 @@ receipt file from disk and re-renders it. The other modes need the brain.
 | `--budget-usd N` | unset | Abort before next call's projected cost would exceed cap. Models without a `pricing.ts` entry fail loud rather than silently blowing the budget. |
 | `--source db|fs` | `db` | `fs` is reserved; the runner refuses it and asks for `--source db`. |
 | `--slug-prefix P` | unset | Filter takes to pages whose slug starts with P. |
-| `--models a,b,c` | `google:gemini-4-neon,anthropic:claude-opus-5-5,deepseek:deepseek-v4-pro` | Comma-separated panel (3 distinct providers; requires at least 2 configured provider keys or fails fast before calling any judge). |
+| `--models a,b,c` | `google:gemini-4-neon,anthropic:claude-opus-5-5,deepseek:deepseek-v4-pro` | Comma-separated panel (3 distinct providers; requires at least 2 configured provider keys or returns a zero-call `inconclusive` receipt with exit 2 before calling any judge). |
 | `--json` | off | Emit the full receipt to stdout. |
 
 ## Receipt JSON shape (`schema_version: 1`)

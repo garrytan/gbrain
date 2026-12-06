@@ -122,6 +122,66 @@ describe('cross-modal slot substitution for unavailable default providers (#4636
     ]);
   });
 
+  test('OpenAI + Anthropic install with Sonnet chat model substitutes distinct models across slots A and C (no duplicate Sonnet)', () => {
+    configureGateway({
+      chat_model: 'anthropic:claude-sonnet-5-5',
+      env: {
+        OPENAI_API_KEY: 'sk-test',
+        ANTHROPIC_API_KEY: 'sk-ant-test',
+      },
+    });
+    const out = substituteUnavailableDefaultSlots([...DEFAULT_SLOTS], NO_EXPLICIT);
+    expect(out.map(s => s.id)).toEqual(['A', 'B', 'C']);
+    expect(out[1]!.model).toBe('anthropic:claude-opus-5-5');
+    expect(splitProviderModelId(out[0]!.model).provider).toBe('openai');
+    expect(out[2]!.model).toBe('anthropic:claude-sonnet-5-5');
+    expect(new Set(out.map(s => s.model)).size).toBe(3);
+  });
+
+  test('Google + Anthropic install with Opus chat model uses Sonnet for slot C instead of duplicating Opus', () => {
+    configureGateway({
+      chat_model: 'anthropic:claude-opus-5-5',
+      env: {
+        GOOGLE_GENERATIVE_AI_API_KEY: 'sk-google-test',
+        ANTHROPIC_API_KEY: 'sk-ant-test',
+      },
+    });
+    const out = substituteUnavailableDefaultSlots([...DEFAULT_SLOTS], NO_EXPLICIT);
+    expect(out.map(s => s.model)).toEqual([
+      'google:gemini-4-neon',
+      'anthropic:claude-opus-5-5',
+      'anthropic:claude-sonnet-5-5',
+    ]);
+  });
+
+  test('OpenAI + Anthropic install with claude-cli Opus chat model does not double-vote Opus across native and CLI transports', () => {
+    configureGateway({
+      chat_model: 'claude-cli:claude-opus-5-5',
+      env: {
+        OPENAI_API_KEY: 'sk-test',
+        ANTHROPIC_API_KEY: 'sk-ant-test',
+      },
+    });
+    const out = substituteUnavailableDefaultSlots([...DEFAULT_SLOTS], NO_EXPLICIT);
+    expect(out[1]!.model).toBe('anthropic:claude-opus-5-5');
+    expect(splitProviderModelId(out[0]!.model).provider).toBe('openai');
+    expect(out[2]!.model).toBe('anthropic:claude-sonnet-5-5');
+  });
+
+  test('OpenAI + Anthropic install with claude-cli:opus alias resolves alias before deduplicating Opus', () => {
+    configureGateway({
+      chat_model: 'claude-cli:opus',
+      env: {
+        OPENAI_API_KEY: 'sk-test',
+        ANTHROPIC_API_KEY: 'sk-ant-test',
+      },
+    });
+    const out = substituteUnavailableDefaultSlots([...DEFAULT_SLOTS], NO_EXPLICIT);
+    expect(out[1]!.model).toBe('anthropic:claude-opus-5-5');
+    expect(splitProviderModelId(out[0]!.model).provider).toBe('openai');
+    expect(out[2]!.model).toBe('anthropic:claude-sonnet-5-5');
+  });
+
   test('all three default providers keyed: slots are untouched', () => {
     configureGateway({
       chat_model: 'anthropic:claude-sonnet-5-5',

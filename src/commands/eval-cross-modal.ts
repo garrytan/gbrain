@@ -22,7 +22,9 @@ import { tmpdir } from 'os';
 import { createHash } from 'crypto';
 
 import { gbrainPath, loadConfig } from '../core/config.ts';
-import { configureGateway, getChatModel, isAvailable } from '../core/ai/gateway.ts';
+import { configureGateway, getChatFallbackChain, getChatModel, isAvailable } from '../core/ai/gateway.ts';
+import { getRecipe } from '../core/ai/recipes/index.ts';
+import { PROVIDER_TIER_DEFAULTS } from '../core/model-config.ts';
 import { buildGatewayConfig } from '../core/ai/build-gateway-config.ts';
 import { runWithLimit } from '../core/worker-pool.ts';
 import { resolveCycleDefault, cycleDefaultSuffix } from '../core/eval/cycle-default.ts';
@@ -311,20 +313,97 @@ export function substituteUnavailableDefaultSlots(
   log: (line: string) => void = line => { process.stderr.write(line); },
 ): SlotConfig[] {
   let fallback: string | null = null;
+  let fallbackChain: string[] = [];
   try {
     const configured = getChatModel();
     if (isAvailable('chat', configured)) fallback = configured;
+    fallbackChain = getChatFallbackChain().filter(m => isAvailable('chat', m));
   } catch {
     /* gateway unconfigured — leave the defaults in place */
   }
   if (!fallback) return slots;
+
+  const providerFamily = (modelId: string): string | null => {
+    const p = splitProviderModelId(modelId).provider;
+    return p === 'claude-cli' ? 'anthropic' : p;
+  };
+  const canonicalModelKey = (modelId: string): string => {
+    const { provider, model } = splitProviderModelId(modelId);
+    const resolvedModel = (provider ? getRecipe(provider)?.aliases?.[model] : undefined) ?? model;
+    const fam = providerFamily(modelId);
+    return fam ? `${fam}:${resolvedModel}` : resolvedModel;
+  };
+
+  const usedModelKeys = new Set<string>();
+  const usedProviders = new Set<string>();
+  for (const s of slots) {
+    if (explicit[s.id] || isAvailable('chat', s.model)) {
+      usedModelKeys.add(canonicalModelKey(s.model));
+      const p = providerFamily(s.model);
+      if (p) usedProviders.add(p);
+    }
+  }
+
+  const providerDeepDefaults: string[] = [];
+  const providerReasoningDefaults: string[] = [];
+  const availableFamilies = new Set<string>();
+  for (const s of slots) {
+    if (isAvailable('chat', s.model)) {
+      const fam = providerFamily(s.model);
+      if (fam) availableFamilies.add(fam);
+    }
+  }
+  for (const entry of PROVIDER_TIER_DEFAULTS) {
+    const deep = entry.tiers('deep');
+    if (isAvailable('chat', deep)) {
+      providerDeepDefaults.push(deep);
+      const fam = providerFamily(deep);
+      if (fam) availableFamilies.add(fam);
+    }
+    const reasoning = entry.tiers('reasoning');
+    if (isAvailable('chat', reasoning)) providerReasoningDefaults.push(reasoning);
+  }
+  const hasMultiKeyedProviders = availableFamilies.size >= 2;
+
+  const pickSubstitute = (): { model: string; viaConfigured: boolean } => {
+    // 1. Prefer an available model from a provider family not yet on the panel
+    //    so multi-provider installs (e.g. OpenAI + Anthropic) keep distinct
+    //    judges instead of duplicating the configured chat model across slots.
+    for (const candidate of [fallback!, ...fallbackChain, ...providerDeepDefaults]) {
+      const p = providerFamily(candidate);
+      if (p && !usedProviders.has(p) && !usedModelKeys.has(canonicalModelKey(candidate))) {
+        return { model: candidate, viaConfigured: candidate === fallback };
+      }
+    }
+    // 2. Next, prefer a configured/fallback model (and secondary tier when
+    //    multiple provider families are keyed, e.g. Google + Anthropic) whose
+    //    canonical model is not yet assigned to another slot.
+    const distinctCandidates = hasMultiKeyedProviders
+      ? [fallback!, ...fallbackChain, ...providerDeepDefaults, ...providerReasoningDefaults]
+      : [fallback!, ...fallbackChain];
+    for (const candidate of distinctCandidates) {
+      if (!usedModelKeys.has(canonicalModelKey(candidate))) {
+        return { model: candidate, viaConfigured: candidate === fallback };
+      }
+    }
+    // 3. Single-provider last resort: use the configured chat model (#4636).
+    return { model: fallback!, viaConfigured: true };
+  };
+
   return slots.map(s => {
     if (explicit[s.id] || isAvailable('chat', s.model)) return s;
+    const chosen = pickSubstitute();
+    usedModelKeys.add(canonicalModelKey(chosen.model));
+    const chosenProvider = providerFamily(chosen.model);
+    if (chosenProvider) usedProviders.add(chosenProvider);
+    const desc = chosen.viaConfigured
+      ? `the configured chat model ${chosen.model}`
+      : `available provider model ${chosen.model}`;
     log(
       `[eval cross-modal] slot ${s.id} default ${s.model} has no usable provider here; ` +
-      `using the configured chat model ${fallback} instead (#4636).\n`,
+      `using ${desc} instead (#4636).\n`,
     );
-    return { ...s, model: fallback as string };
+    return { ...s, model: chosen.model };
   });
 }
 
@@ -829,8 +908,14 @@ async function runBatchMode(parsed: ParsedArgs, opts: RunCrossModalOpts): Promis
   // while explicit --limit and --yes runs such as the nightly probe keep 10).
   const perQuestion = estimateCost(slots, cycles, maxTokens);
   if (parsed.limit === undefined && !parsed.yes && perQuestion.perRunMaxUSD > 0) {
-    let budgetFit = Math.floor(maxUsd / perQuestion.perRunMaxUSD);
-    while (budgetFit > 0 && budgetFit * perQuestion.perRunMaxUSD > maxUsd) budgetFit--;
+    const perQMicros = Math.round(perQuestion.perRunMaxUSD * 1e6);
+    const maxMicros = Math.floor(maxUsd * 1e6 + 1e-6);
+    let budgetFit = Number.isFinite(maxMicros) && perQMicros > 0
+      ? Math.min(limit, Math.floor(maxMicros / perQMicros))
+      : limit;
+    while (budgetFit > 0 && Math.round(budgetFit * perQuestion.perRunMaxUSD * 1e6) / 1e6 > maxUsd) {
+      budgetFit--;
+    }
     if (budgetFit >= 1 && budgetFit < limit) {
       if (rows.length > budgetFit) {
         process.stderr.write(
@@ -843,7 +928,7 @@ async function runBatchMode(parsed: ParsedArgs, opts: RunCrossModalOpts): Promis
   }
   if (limit < rows.length) rows = rows.slice(0, limit);
 
-  const estTotal = perQuestion.perRunMaxUSD * rows.length;
+  const estTotal = Math.round(perQuestion.perRunMaxUSD * rows.length * 1e6) / 1e6;
   process.stderr.write(
     `[eval cross-modal batch] estimated cost: ~$${estTotal.toFixed(2)} ` +
     `for ${rows.length} questions x ${cycles} cycle(s) x 3 slots ` +

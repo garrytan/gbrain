@@ -371,6 +371,68 @@ describe('runEvalCrossModal --batch end-to-end (v0.40.1.0 Track D / T3, per D5+D
     }
   });
 
+  test('exact multiple --max-usd (13.02 at 3 cycles = $1.86/q) keeps all 7 affordable rows without float drift', async () => {
+    const tenRows = Array.from({ length: 10 }, (_, i) => ({
+      question_id: `q${i + 1}`, question: `q${i + 1}`, hypothesis: `a${i + 1}`,
+    }));
+    const fixturePath = writeBatchFixture(tenRows);
+    const summaryPath = join(mkdtempSync(join(tmpdir(), 'cm-summary-')), 'summary.json');
+    try {
+      const exit = await runEvalCrossModal(
+        ['--batch', fixturePath, '--output', summaryPath, '--cycles', '3', '--max-usd', '13.02'],
+        { runEval: makeStubRunEval(Array(10).fill('pass')) },
+      );
+      expect(exit).toBe(0);
+      const summary = JSON.parse(readFileSync(summaryPath, 'utf8')) as BatchSummary;
+      expect(summary.total).toBe(7);
+      expect(summary.est_cost_usd).toBeLessThanOrEqual(13.02);
+    } finally {
+      rmSync(fixturePath, { recursive: true, force: true });
+      rmSync(summaryPath, { force: true });
+    }
+  });
+
+  test('cap just below an exact multiple (--max-usd 13.0199999 at 3 cycles) fits 6 rows instead of rounding up and refusing', async () => {
+    const tenRows = Array.from({ length: 10 }, (_, i) => ({
+      question_id: `q${i + 1}`, question: `q${i + 1}`, hypothesis: `a${i + 1}`,
+    }));
+    const fixturePath = writeBatchFixture(tenRows);
+    const summaryPath = join(mkdtempSync(join(tmpdir(), 'cm-summary-')), 'summary.json');
+    try {
+      const exit = await runEvalCrossModal(
+        ['--batch', fixturePath, '--output', summaryPath, '--cycles', '3', '--max-usd', '13.0199999'],
+        { runEval: makeStubRunEval(Array(10).fill('pass')) },
+      );
+      expect(exit).toBe(0);
+      const summary = JSON.parse(readFileSync(summaryPath, 'utf8')) as BatchSummary;
+      expect(summary.total).toBe(6);
+      expect(summary.est_cost_usd).toBeLessThanOrEqual(13.0199999);
+    } finally {
+      rmSync(fixturePath, { recursive: true, force: true });
+      rmSync(summaryPath, { force: true });
+    }
+  });
+
+  test('huge finite --max-usd (Number.MAX_VALUE) terminates cleanly at default 10-row limit without looping', async () => {
+    const tenRows = Array.from({ length: 10 }, (_, i) => ({
+      question_id: `q${i + 1}`, question: `q${i + 1}`, hypothesis: `a${i + 1}`,
+    }));
+    const fixturePath = writeBatchFixture(tenRows);
+    const summaryPath = join(mkdtempSync(join(tmpdir(), 'cm-summary-')), 'summary.json');
+    try {
+      const exit = await runEvalCrossModal(
+        ['--batch', fixturePath, '--output', summaryPath, '--max-usd', String(Number.MAX_VALUE)],
+        { runEval: makeStubRunEval(Array(10).fill('pass')) },
+      );
+      expect(exit).toBe(0);
+      const summary = JSON.parse(readFileSync(summaryPath, 'utf8')) as BatchSummary;
+      expect(summary.total).toBe(10);
+    } finally {
+      rmSync(fixturePath, { recursive: true, force: true });
+      rmSync(summaryPath, { force: true });
+    }
+  });
+
   test('--max-usd refusal without --yes', async () => {
     const fixturePath = writeBatchFixture([
       { question_id: 'q1', question: 'a', hypothesis: 'a-ans' },

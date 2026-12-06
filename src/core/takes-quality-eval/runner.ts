@@ -111,29 +111,43 @@ function formatUnavailableJudgeHint(modelId: string): string {
   return required && required.length > 0 ? `${modelId} (set ${required.join(', ')})` : modelId;
 }
 
+export interface JudgePanelQuorumResult {
+  ok: boolean;
+  usable: string[];
+  unavailable: string[];
+  message?: string;
+}
+
 /**
- * Fail fast before any paid call when a multi-model panel cannot reach the
- * aggregate quorum (`MIN_SUCCESSES_FOR_VERDICT`, 2) on the configured gateway.
+ * Partition panel models into usable vs unavailable providers before any paid
+ * call so missing quorum returns a zero-call inconclusive receipt (exit 2) and
+ * partial 2/3 panels only price and call their usable slots.
  */
 export function checkJudgePanelQuorum(
   models: readonly string[],
   available: (modelId: string) => boolean = (m) => isAvailable('chat', m),
-): void {
-  if (models.length < MIN_SUCCESSES_FOR_VERDICT) return;
+): JudgePanelQuorumResult {
   const usable: string[] = [];
   const unavailable: string[] = [];
   for (const m of models) {
     if (available(m)) usable.push(m);
     else unavailable.push(m);
   }
-  if (usable.length >= MIN_SUCCESSES_FOR_VERDICT) return;
+  const required = Math.min(models.length, MIN_SUCCESSES_FOR_VERDICT);
+  if (usable.length >= required) {
+    return { ok: true, usable, unavailable };
+  }
   const usableDesc = usable.length > 0 ? usable.join(', ') : 'none';
   const missingDesc = unavailable.map(formatUnavailableJudgeHint).join(', ');
-  throw new Error(
-    `eval takes-quality requires at least ${MIN_SUCCESSES_FOR_VERDICT} usable judge models for quorum, ` +
-    `but only ${usable.length}/${models.length} can run (usable: ${usableDesc}). ` +
-    `Unavailable: ${missingDesc}. Configure the missing provider key(s) or pass --models <a,b,c> with at least ${MIN_SUCCESSES_FOR_VERDICT} configured models.`,
-  );
+  return {
+    ok: false,
+    usable,
+    unavailable,
+    message:
+      `INCONCLUSIVE: eval takes-quality requires at least ${required} usable judge model${required === 1 ? '' : 's'} for quorum, ` +
+      `but only ${usable.length}/${models.length} can run (usable: ${usableDesc}). ` +
+      `Unavailable: ${missingDesc}. Configure the missing provider key(s) or pass --models <a,b,c> with at least ${required} configured model${required === 1 ? '' : 's'}.`,
+  };
 }
 
 export interface RunOpts {
@@ -259,14 +273,23 @@ export async function runEval(engine: BrainEngine, opts: RunOpts = {}): Promise<
     throw new Error('fs source not yet wired in v0.32; use --source db');
   }
 
-  // Pre-flight pricing: a cap is enforceable only when every model is priced.
+  // Check panel quorum up front so unavailable slots on a multi-model panel
+  // are never priced, noted, or invoked. Single-model panels keep full pricing
+  // enforcement for all requested models.
+  const quorum = checkJudgePanelQuorum(models);
+  const unavailableSet = new Set(quorum.unavailable);
+  const pricedModels = models.length >= MIN_SUCCESSES_FOR_VERDICT
+    ? (quorum.ok ? quorum.usable : [])
+    : [...models];
+
+  // Pre-flight pricing: a cap is enforceable only when every runnable model is priced.
   const overrides = await loadPricingOverrides(engine);
-  for (const m of models) {
+  for (const m of pricedModels) {
     if (getPricing(m, overrides)) continue;
     if (budgetUsd !== null) throw unpricedUnderCapError(m, budgetUsd);
     process.stderr.write(`${unpricedWarning(m)}\n`);
   }
-  for (const m of models) {
+  for (const m of pricedModels) {
     const cap = resolveTakesJudgeCallOptions(m).budgetedOutputTokens;
     if (cap === JUDGE_MAX_TOKENS) continue;
     process.stderr.write(
@@ -280,17 +303,43 @@ export async function runEval(engine: BrainEngine, opts: RunOpts = {}): Promise<
     throw new Error('no takes to evaluate (empty corpus). Run `gbrain extract takes` first or check --slug-prefix.');
   }
 
-  // Fail fast before any paid judge call when fewer than MIN_SUCCESSES_FOR_VERDICT
-  // panel models have usable providers (avoids billing a single model for a
-  // guaranteed INCONCLUSIVE receipt).
-  checkJudgePanelQuorum(models);
-
   const corpus_sha8 = corpusSha8(takesText);
   const { prompt, sha8: prompt_sha8 } = renderJudgePrompt(takesText);
   const models_sha8 = modelSetSha8(models);
   const rubric_sha8 = rubricSha8();
 
   const ts = new Date().toISOString();
+
+  // When fewer than MIN_SUCCESSES_FOR_VERDICT panel models have usable providers,
+  // return a zero-call inconclusive receipt (exit 2) naming missing keys and --models.
+  if (!quorum.ok) {
+    const receipt: TakesQualityReceipt = {
+      schema_version: 1,
+      ts,
+      rubric_version: RUBRIC_VERSION,
+      rubric_sha8,
+      corpus: { source, n_takes: nTakes, slug_prefix: opts.slugPrefix ?? null, corpus_sha8 },
+      prompt_sha8,
+      models_sha8,
+      models: [...models],
+      cycles_run: 0,
+      successes_per_cycle: [],
+      verdict: 'inconclusive',
+      scores: {},
+      overall_score: null,
+      cost_usd: 0,
+      improvements: [],
+      errors: quorum.unavailable.map(m => ({
+        modelId: m,
+        error: `provider_unavailable: ${formatUnavailableJudgeHint(m)}`,
+      })),
+      verdictMessage: quorum.message,
+      protocol_version: TAKES_QUALITY_PROTOCOL_VERSION,
+      correction_selection_rule: 'corrected_if_valid',
+    };
+    return { receipt, budgetAborted: false };
+  }
+
   const successes_per_cycle: number[] = [];
   let cumulativeCost = 0;
   let budgetAborted = false;
@@ -303,13 +352,13 @@ export async function runEval(engine: BrainEngine, opts: RunOpts = {}): Promise<
       break;
     }
 
-    // Project the worst-case spend for this cycle if budget is set: ~5k
-    // input tokens plus the output cap each call sends. The cap fires before
-    // the call if the projection would exceed remaining budget. (Real usage
-    // is captured post-call from result.usage.)
+    // Project the worst-case spend for runnable judges in this cycle if budget
+    // is set (~5k input tokens plus each runnable judge's output cap). Unavailable
+    // slots are not called and are recorded as provider_unavailable in the receipt.
     if (budgetUsd !== null) {
       let projected = 0;
       for (const m of models) {
+        if (unavailableSet.has(m)) continue;
         projected += judgeCallCostUsd(m, overrides) ?? 0;
       }
       if (cumulativeCost + projected > budgetUsd) {
@@ -323,7 +372,15 @@ export async function runEval(engine: BrainEngine, opts: RunOpts = {}): Promise<
     }
 
     const settled = await Promise.allSettled(
-      models.map(m => callOneModel(m, prompt, opts.abortSignal)),
+      models.map(m =>
+        unavailableSet.has(m)
+          ? Promise.resolve<SlotResult>({
+              ok: false,
+              modelId: m,
+              error: `provider_unavailable: ${formatUnavailableJudgeHint(m)}`,
+            })
+          : callOneModel(m, prompt, opts.abortSignal),
+      ),
     );
     const slots: SlotResult[] = [];
     for (let i = 0; i < settled.length; i++) {
