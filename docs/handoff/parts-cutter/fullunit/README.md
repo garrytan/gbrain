@@ -18,7 +18,6 @@ git clone https://github.com/garrytan/gbrain gbrain-fu && cd gbrain-fu
 git checkout vorflux/fullunit-driver
 git fetch origin master rust-engine/main vorflux/part5-1-review-fixes
 bun install --frozen-lockfile                                  # cut.ts needs node_modules/typescript here
-sudo mkdir -p -m 1777 /fut                                     # trap 3: a 4-character TMPDIR
 sudo npm rm -g bun 2>/dev/null; sudo rm -f /usr/bin/bun        # trap 2: no bun in /usr/bin or /bin
 # trap 4: when `git --version` is older than 2.51, build one and set FU_GIT_DIR (see below)
 FU_OUT=$PWD/../fu-out FU_TARGET=/var/tmp/trunk-target \
@@ -55,7 +54,7 @@ Each setting is an environment variable with a default.
 | `FU_CUTS` | the 8 end cuts | the cuts main.sh runs when no argument is given |
 | `FU_COMPARE` | 1 | set to 0 to skip the G and master reruns |
 | `FU_NODE_MODULES` | unset | link this node_modules instead of running `bun install` in each tree |
-| `FU_TMP` | `/fut` | TMPDIR for every test process |
+| `FU_TMP` | `/tmp` | TMPDIR for every test process (anything else fails trap 3's check) |
 | `FU_GIT_DIR` | unset | a directory with a newer git, put first on PATH |
 | `FU_SHARD_LIST` | all | for example `"1 2"`: a smoke run of those shards only |
 
@@ -79,9 +78,8 @@ The scripts check for each trap before they start. Each `FU_ALLOW_*` variable ma
 2. **/usr/bin/bun breaks setup-codex-bare-path.** The test runs Codex entries under the bare PATH `/usr/bin:/bin` and asserts that no bun is there. npm's global bun links /usr/bin/bun, so the file fails on every tree.
    - Fix: run `sudo npm rm -g bun` or `sudo rm /usr/bin/bun` before the run.
    - Measured on the merged head: 4/4 with no fix, 4/4 with fix 1 only, 8/0 with both fixes.
-3. **A TMPDIR that is not 4 characters long breaks the doctor goldens.** doctor-content-golden and doctor-hot-checks-golden compare used_bytes with a capture made under /tmp. used_bytes moves 6 bytes for each character of TMPDIR length: a 21-character TMPDIR gives +102 and a 10-character one gives +36.
-   - Fix: run `sudo mkdir -m 1777 /fut` and keep `FU_TMP=/fut`.
-   - Measured: doctor-content-golden gives 1/0 under /fut.
+3. **A TMPDIR other than /tmp breaks four files.** doctor-content-golden and doctor-hot-checks-golden compare used_bytes with a capture made under /tmp. used_bytes moves 6 bytes for each character of TMPDIR length: a 21-character TMPDIR gives +102 and a 10-character one gives +36. A different 4-character directory fixes the goldens but not path redaction, which knows /tmp: under /fut, test/doctor-remote-parity.test.ts and test/owner-refusal.test.ts fail on every tree (master: 1/1 and 4/1 under /fut, 2/0 and 5/0 under /tmp).
+   - Fix: keep the default, TMPDIR=/tmp. Do not set FU_TMP.
 4. **Git older than 2.51 breaks two files.** effect-git-secret-gate needs `git maintenance run --detach`. sync-partial-clone-2331 needs newer partial-clone behaviour.
    - Measured on the merged head: git 2.43.0 gives 28/1 and 10/2; git 2.51.0 gives 29/0 and 12/0.
    - Fix: install a newer git, or build one and set `FU_GIT_DIR`:

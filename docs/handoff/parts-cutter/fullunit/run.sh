@@ -69,9 +69,11 @@ T0=$(date +%s)
 printf '%s\n' ${FU_SHARD_LIST:-$(seq 1 "$FU_SHARDS")} | xargs -P"$FU_P" -I{} bash -c 'cd "$W" && timeout -k 30 3600 $FU_CLEAN bash scripts/test-shard.sh {} '"$FU_SHARDS"' > "$D/shards/{}.log" 2>&1; echo -e "{}\t$?" >> "$D/shards.rc"'
 say "shards done in $(( $(date +%s)-T0 ))s; rc!=0: $(awk '$2!=0' "$D/shards.rc" | wc -l)"
 # failing files: bun prints the file path line before its tests
-for l in "$D"/shards/*.log; do awk '/^(\.\/)?(test|evals)\/.*\.test\.ts:$/{f=substr($0,1,length($0)-1); sub(/^\.\//,"",f)} /^\(fail\)/{if(f!="")print f}' "$l"; done | sort | uniq -c | awk '{print $2"\t"$1}' > "$D/failing.tsv"
+for l in "$D"/shards/*.log; do awk '/^[0-9]+ tests? failed:$/{exit} /^(\.\/)?(test|evals)\/.*\.test\.ts:$/{f=substr($0,1,length($0)-1); sub(/^\.\//,"",f)} /^\(fail\)/{if(f!="")print f}' "$l"; done | sort | uniq -c | awk '{print $2"\t"$1}' > "$D/failing.tsv"
 tot(){ grep -hE '^ *[0-9]+ (pass|fail|skip)$' "$D"/shards/*.log | awk '{a[$2]+=$1}END{print a["pass"]" pass / "a["fail"]" fail / "a["skip"]" skip"}'; }
 say "suite: $(tot); failing files $(wc -l < "$D/failing.tsv")"
+pf=$(awk -F'\t' '{s+=$2}END{print s+0}' "$D/failing.tsv"); sf=$(grep -hE '^ *[0-9]+ fail$' "$D"/shards/*.log | awk '{s+=$1}END{print s+0}')
+[ "$pf" = "$sf" ] && say "parse check: failing.tsv holds all $sf fails" || say "parse check MISMATCH: failing.tsv holds $pf fails, the shard totals say $sf (a load error counts no (fail) line)"
 
 # compare trees: the merged head (G) and master, each a detached worktree with node_modules and its own addon
 G=; M=

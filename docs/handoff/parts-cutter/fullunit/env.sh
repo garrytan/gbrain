@@ -17,11 +17,13 @@ fu_die(){ echo "fullunit: $*" >&2; return 1; }
 
 # Machine trap 3 (TMPDIR length and the doctor goldens): test/doctor-content-golden and doctor-hot-checks-golden compare
 # the brain's used_bytes with a capture made under TMPDIR=/tmp. The stored paths hold TMPDIR, so every character more
-# or less moves used_bytes by 6 bytes (measured: 21 characters +102, 10 characters +36). Fix: a 4-character TMPDIR.
-# The default is /fut (`sudo mkdir -m 1777 /fut` once); FU_TMP picks another; FU_ALLOW_TMP_LEN=1 runs anyway.
-export TMPDIR=${FU_TMP:-/fut}
-[ -d "$TMPDIR" ] && [ -w "$TMPDIR" ] || { fu_die "TMPDIR $TMPDIR is missing or not writable (sudo mkdir -m 1777 /fut, or set FU_TMP)" || return 1 2>/dev/null || exit 1; }
-if [ ${#TMPDIR} != 4 ] && [ "${FU_ALLOW_TMP_LEN:-0}" != 1 ]; then fu_die "TMPDIR $TMPDIR is not 4 characters long; the doctor goldens fail on every tree (set FU_ALLOW_TMP_LEN=1 to run anyway)" || return 1 2>/dev/null || exit 1; fi
+# or less moves used_bytes by 6 bytes (measured: 21 characters +102, 10 characters +36). Another 4-character directory
+# is not enough: path redaction knows /tmp, so test/doctor-remote-parity.test.ts and test/owner-refusal.test.ts fail
+# under /fut on every tree (master: 1/1 and 4/1 under /fut, 2/0 and 5/0 under /tmp). Fix: TMPDIR=/tmp, the default.
+# FU_TMP picks another directory; FU_ALLOW_TMP=1 runs anyway when it is not /tmp.
+export TMPDIR=${FU_TMP:-/tmp}
+[ -d "$TMPDIR" ] && [ -w "$TMPDIR" ] || { fu_die "TMPDIR $TMPDIR is missing or not writable (unset FU_TMP to use /tmp)" || return 1 2>/dev/null || exit 1; }
+if [ "$TMPDIR" != /tmp ] && [ "${FU_ALLOW_TMP:-0}" != 1 ]; then fu_die "TMPDIR $TMPDIR is not /tmp; the doctor goldens, doctor-remote-parity and owner-refusal fail on every tree (set FU_ALLOW_TMP=1 to run anyway)" || return 1 2>/dev/null || exit 1; fi
 
 # Machine trap 4 (old git): test/effect-git-secret-gate needs `git maintenance run --detach`, and
 # test/sync-partial-clone-2331 needs a newer partial-clone behaviour. Measured: git 2.43.0 fails both on every tree,
