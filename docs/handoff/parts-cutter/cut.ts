@@ -49,7 +49,9 @@ function readAll(sha: string): Map<string, string | null> {
   for (const p of paths) {
     const nl = buf.indexOf(10, at); const head = buf.subarray(at, nl).toString(); at = nl + 1;
     if (head.endsWith(' missing')) { res.set(p, null); continue; }
-    const size = +head.split(' ')[2]; res.set(p, buf.subarray(at, at + size).toString('utf8')); at += size + 1;
+    const size = +head.split(' ')[2]; const raw = buf.subarray(at, at + size); const txt = raw.toString('utf8');
+    // a blob that is not UTF-8 (a binary fixture) is kept as bytes: decoding it would replace invalid sequences with U+FFFD
+    res.set(p, Buffer.from(txt, 'utf8').equals(raw) ? txt : (Buffer.from(raw) as unknown as string)); at += size + 1;
   }
   return res;
 }
@@ -99,7 +101,7 @@ let wrote = 0, removed = 0;
 for (const p of paths) {
   const c = contentAt(p, k); const f = join(out!, p);
   if (c == null) { if (existsSync(f)) { rmSync(f); removed++; } continue; }
-  if (existsSync(f) && readFileSync(f, 'utf8') === c) continue;
+  if (existsSync(f) && (typeof c === 'string' ? readFileSync(f, 'utf8') === c : readFileSync(f).equals(c as unknown as Buffer))) continue;
   mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, c); wrote++;
 }
 console.log(`cut ${id}: master ${plan.master.slice(0, 10)} + ${k + 1} PRs (${plan.prs.slice(0, k + 1).join(' ')}) -> ${out} (${wrote} written, ${removed} removed)`);

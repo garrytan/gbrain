@@ -13,14 +13,14 @@ Owner go-ahead 6:36 PM PST Sat Dec 5, relayed by the coordinator: a new Rust PR 
 | PR-A | PR-A | - | 0 | 12 | 0.0 MB, 2 files | no | +0 / -0 / 0 | 0 / cached / 0/1/tdz0 / 2/0/tdz0 / none | none | Mon Dec 07 10:00 PST / Tue Dec 08 13:00 PST / Thu Dec 10 18:00 PST / Fri Dec 11 8:00 PST |
 | PR-B | PR-B | - | 90 | 28 | 0.0 MB, 3 files | no | +0 / -0 / 0 | 0 / cached / 0/1/tdz0 / 2/0/tdz0 / none | none | Mon Dec 07 13:00 PST / Tue Dec 08 15:00 PST / Fri Dec 11 8:00 PST / Fri Dec 11 12:00 PST |
 | PR-8 | PR-8 | - | 58 | 3 | 0.0 MB, 4 files | no | +0 / -0 / 0 | 0 / cached / 0/1/tdz0 / 2/0/tdz0 / none | none | Mon Dec 07 15:00 PST / Tue Dec 08 17:00 PST / Fri Dec 11 12:00 PST / Fri Dec 11 15:00 PST |
-| 5.1a-5.1c | 5.1a 5.1b 5.1c | - | 14525 | 347 | 1.8 MB, 207 files | no | +69 / -0 / 69 | 0 / cached / 0/1/tdz0 / 2/0/tdz0 / none (all member cuts: none) | exports/error-codes.json, exports/runtime.json, exports/types.json, sql-text/_classification.json, sql-text/_driver.json, sql-text/facts.json, sql-text/sources.json | Thu Dec 10 8:00 PST / Fri Dec 11 10:00 PST / Mon Dec 14 15:00 PST / Mon Dec 14 18:00 PST |
+| 5.1a-5.1c | 5.1a 5.1b 5.1c | - | 14528 | 347 | 1.8 MB, 207 files | no | +69 / -0 / 69 | 0 / cached / 0/1/tdz0 / 2/0/tdz0 / none (all member cuts: none) | exports/error-codes.json, exports/runtime.json, exports/types.json, sql-text/_classification.json, sql-text/_driver.json, sql-text/facts.json, sql-text/sources.json | Thu Dec 10 8:00 PST / Fri Dec 11 10:00 PST / Mon Dec 14 15:00 PST / Mon Dec 14 18:00 PST |
 | 5.1d-5.1f | 5.1d 5.1e 5.1f | 5.1a-5.1c | 14218 | 758 | 1.8 MB, 207 files | no | +151 / -0 / 220 | 0 / cached / 0/1/tdz0 / 2/0/tdz0 / none (all member cuts: none) | exports/runtime.json, exports/types.json, sql-text/_classification.json, sql-text/_driver.json, sql-text/pages.json, sql-text/sources.json, sql-text/timeline.json | Thu Dec 10 10:00 PST / Fri Dec 11 13:00 PST / Mon Dec 14 18:00 PST / Tue Dec 15 8:00 PST |
 | 5.1g-5.3 | 5.1g 5.1h 5.1i 5.2 5.3 | PR-B,5.1d-5.1f | 14497 | 26002 | 5.1 MB, 631 files | yes | +239 / -22 / 437 | 0 / cached / 0/1/tdz0 / 0/1/tdz0 / 0(121pass/0fail) (all member cuts: 1(270pass/2fail)) | exports/runtime.json, exports/types.json, sql-text/_classification.json, sql-text/_driver.json, sql-text/chunks.json, sql-text/facts.json, sql-text/links.json, sql-text/pages.json, sql-text/salience.json, sql-text/sources.json | Thu Dec 10 13:00 PST / Fri Dec 11 15:00 PST / Tue Dec 15 8:00 PST / Tue Dec 15 12:00 PST |
 | 5.4-5.10 | 5.4 5.5 5.6 5.7 5.8 5.9 5.10 | 5.1d-5.1f,5.1g-5.3 | 13263 | 12231 | 3.8 MB, 541 files | yes | +182 / -80 / 539 | 0 / cached / 0/1/tdz0 / 0/1/tdz0 / 0(55pass/0fail) (all member cuts: 0(307pass/0fail)) | exports/runtime.json, exports/types.json, sql-text/_classification.json, sql-text/_driver.json, sql-text/chunks.json, sql-text/code-edges.json, sql-text/links.json, sql-text/pages.json, sql-text/sources.json, sql-text/tags.json | Thu Dec 10 15:00 PST / Fri Dec 11 17:00 PST / Tue Dec 15 12:00 PST / Tue Dec 15 15:00 PST |
 | 6.1-6.8 | 6.1 6.2 6.3 6.4 6.5 6.6 6.7 6.8 | PR-8,5.4-5.10 | 13421 | 28772 | 5.7 MB, 825 files | yes | +197 / -197 / 539 | 0 / cached / 0/1/tdz0 / 0/1/tdz0 / 0(76pass/0fail) (all member cuts: 0(487pass/0fail)) | exports/runtime.json, exports/types.json, sql-text/_classification.json, sql-text/_driver.json, sql-text/links.json, sql-text/pages.json, sql-text/salience.json, sql-text/sources.json | Thu Dec 10 17:00 PST / Fri Dec 11 20:00 PST / Tue Dec 15 15:00 PST / Tue Dec 15 18:00 PST |
 | 7.1-7.6 | 7.1 7.2 7.3 7.4 7.5 7.6 | 6.1-6.8 | 4979 | 20946 | 3.2 MB, 419 files | yes | +102 / -238 / 403 | 0 / cached / 0/1/tdz0 / 0/1/tdz0 / 0(3pass/0fail) (all member cuts: 0(574pass/0fail)) | exports/runtime.json, exports/types.json, sql-text/_classification.json, sql-text/_driver.json, sql-text/sources.json | Thu Dec 10 20:00 PST / Sat Dec 12 8:00 PST / Tue Dec 15 18:00 PST / Wed Dec 16 8:00 PST |
 | 8.1-8.7 | 8.1 8.2 8.3 8.4 8.5 8.6 8.7 | 6.1-6.8,7.1-7.6 | 5764 | 71546 | 8.3 MB, 856 files | yes | +6 / -329 / 80 | 0 / cached / 0/1/tdz0 / 0/1/tdz0 / 0(444pass/0fail) (all member cuts: 0(1813pass/0fail)) | exports/runtime.json, exports/types.json, sql-text/_classification.json, sql-text/_driver.json, sql-text/chunks.json, sql-text/files.json, sql-text/sources.json, sql-text/takes.json | Fri Dec 11 8:00 PST / Sat Dec 12 10:00 PST / Wed Dec 16 8:00 PST / Wed Dec 16 12:00 PST |
-| 9.1-9.4 | 9.1 9.2 9.3 9.4 | 6.1-6.8,8.1-8.7 | 7129 | 34157 | 6.6 MB, 511 files | yes | +0 / -80 / 0 | 0 / cached / 0/1/tdz0 / 0/1/tdz0 / 0(345pass/0fail) (all member cuts: 0(631pass/0fail)) | none | Fri Dec 11 10:00 PST / Sat Dec 12 13:00 PST / Wed Dec 16 12:00 PST / Wed Dec 16 15:00 PST |
+| 9.1-9.4 | 9.1 9.2 9.3 9.4 | 6.1-6.8,8.1-8.7 | 7126 | 34157 | 6.6 MB, 511 files | yes | +0 / -80 / 0 | 0 / cached / 0/1/tdz0 / 0/1/tdz0 / 0(345pass/0fail) (all member cuts: 0(631pass/0fail)) | none | Fri Dec 11 10:00 PST / Sat Dec 12 13:00 PST / Wed Dec 16 12:00 PST / Wed Dec 16 15:00 PST |
 | C1-proof | C1-proof | - | 0 | 554 | 0.0 MB, 1 files | no | +0 / -0 / 0 | 0 / cached / 0/1/tdz0 / 0/1/tdz0 / none | none | Fri Dec 11 13:00 PST / Sat Dec 12 15:00 PST / Wed Dec 16 15:00 PST / Wed Dec 16 18:00 PST |
 
 End cut columns: rc of tsc / cargo check (cached = passed earlier on the same rust/ tree hash) / init --pglite (rc/x/tdz) / init --rust (rc 2 before 5.1i is accepted by ruling A) / the end cut's own parity tests; "all member cuts" runs the parity tests of every member cut on the end-cut tree, PGLite and Rust arms, addon required (cutter/pargroup.sh).
@@ -54,6 +54,30 @@ Dates (cutter/sim3.py on the merged prdeps; 8 open PRs at most; arguments open d
 | size-scaled worst, one more round per PR | Wed Dec 16 15:00 PST | Wed Dec 16 18:00 PST |
 | worst, 3 merges per day, one more day per PR | Sat Dec 19 13:00 PST | Sat Dec 19 17:00 PST |
 
+Placement moves (Ember's ruling A, EMBER-cutter-p5-A:2116-PST; round p12). These move files only; no unit and no merged-PR boundary moves:
+
+- test/held-embedding-approval.test.ts: deleted in 5.1i (was 5.1a), where its `.serial` replacement lands. A1 change 0 (test file).
+- scripts/build-pglite-fresh-schema.ts: the fresh-schema activation-revision hunk lands in 5.1a (was 9.4). A1: 5.1a-5.1c +3 (14525 -> 14528), 9.1-9.4 -3 (7129 -> 7126).
+- test/openclaw-skill-plugin.test.ts: deleted in 9.3 (was 5.1i), where its `.serial` replacements land (part 6 gap 4). A1 change 0 (test file).
+- Guard rows (engine-sql-dynamic entries, orphan held rows, ratchet baseline rows, module-size ceilings) are per-PR rows written by `parts-cutter/generator/guards.ts`; each wiring PR removes its own held rows, and the step fails if a row outlives its wiring PR. On 5.1a-5.1c the cutter output equals part 5's guard commit 314a3c8ae9 byte for byte (`parts-cutter/proof/p5-guards-5.1a-5.1c.md`).
+
+Gap 1 triage (finished 10:05 PM PST Sat Dec 5; table `parts-cutter/proof/gap1-triage.tsv`). Cut 6.8 has 18 failing files and cut 5.1c has 2. None is a flake; each has a proved fix. Fixed now (tooling, no plan change): cut.ts decoded every blob as UTF-8, which corrupted the one binary fixture (format-7.gbrain-backup, 5.1i, 66597 -> 73829 bytes); the cutter now writes non-UTF-8 blobs byte for byte, checked against b8820dcf10. Pending decision (round p13, not applied):
+
+- Tests that land later, no source moves: member-families-unique -> 8.6; shadow-process-bookkeeping-map -> 9.2; rust-fence-generations -> 8.1; extract-mentions-engines.serial -> 8.5; doctor-unknown-reads-7145 -> 8.3; search-entity-resolve-concurrency -> 8.2; surface-audit -> 9.4; rust-engine-admission-and-derived-links and rust-managed-recovery-hold -> 8.6; doctor-missing-brain-rust -> 8.4.
+- Source that lands earlier, all moving from 8.1-8.7 into 6.1-6.8 (about +34 A1 to 6.1-6.8, about -34 to 8.1-8.7): knowledge-guard.ts 8.7 -> 6.5 (+14); sources-load.ts 8.4 -> 6.4 (+9), with scripts/check-schema-error-predicates.ts 9.4 -> 6.4; adopted-packs.ts 8.7 -> 6.8 (+4); keyword-statement-timeout.ts and its keywordStatementTimeoutSetting unit 8.2 -> 6.7 (about +7).
+- 5.1c: five member-access.ts rows move to their members' PRs (lockRegisteredSourceIds 6.2 -> 5.1a; replaceWantedLinkRows 5.1i -> 5.1a; replaceDerivedAliases and setWriteContext 5.1i -> 5.1b; readRefreshTiming 5.1c -> 5.1e); the cleanupSql getter (5.1h) and setBodyStagingState's use of it (5.1i) move to 5.1a (about +5 A1 to 5.1a-5.1c, 14528 -> about 14533).
+- Open: rust-engine-member-access also fails on the other cuts 5.1a-5.2 for other members; the section 11 unit step finds and places them by Mon Dec 7 10:00 AM PST.
+
+A1 method. A1 = lines added in non-test source files under src/, rust/, scripts/ and admin/ (paths under a `test/` or `tests/` folder, `.md` files and `*.generated.ts` excluded). For a whole file it is git's added-line count against master. For a hub file cut by unit it counts, per unit, the lines whose trimmed text is not already in master's copy of that unit, so a moved or re-indented line does not count. Raw = `git diff --numstat` added lines between the previous merged PR's end-cut tree and this one, under src/ and rust/ only, test folders excluded (every changed line counts as added, moved lines count). Both per merged PR (A1 / raw): 5.1a-5.1c 14528 / 16595; 5.1d-5.1f 14218 / 15580; 5.1g-5.3 14497 / 16736; 5.4-5.10 13263 / 14327; 6.1-6.8 13421 / 15177; 7.1-7.6 4979 / 5816; 8.1-8.7 5764 / 6811; 9.1-9.4 7126 / 4990. Four PRs are over 15K by the raw count. Ember's ruling A (EMBER-cap-method-A:2148-PST, Ember's ruling, not Garry's): the cap stays measured by A1. No PR may go over 15,000 A1 after any later addition, and a PR whose raw count goes over 17,000 comes back as a decision. Each PR body gives both numbers and names the method in one line.
+
+Additions beyond the cut (taken into the cutter plan 9:50 PM PST Sat Dec 5; applied per PR on top of that PR's end cut; mechanism due with the Mon Dec 7 10:00 AM PST ready):
+
+- 7.1-7.6 (EMBER-cutter-p7-input:2135-PST): part 7's commits 2ce50e5eb3 (tests only, three-engine tests for the dated history reads) and 8e5b6e4db8 (source: typed members listEntityDatedFacts and listMentionedEntityDatedFacts) from vorflux/part7-1-6 head e6c9d5059b. A1 4979 -> about 5590 (+611/-163). pglite-engine.ts and postgres-engine.ts each grow 2 lines; the module-size rows cover them at the measured size.
+- 5.1a-5.1c and every later cut (EMBER-p5-branchwide:2145-PST): part 5's two branch-wide Rust fixes, one commit each with a fail-first test: (1) Rust readSyncAdmissionSettingRow keeps the set_at that writeSyncAdmissionStamp stores; (2) a Rust fact-embedding batch on a shared transaction handle can no longer pair old text with a new version. They also go into rust-engine/main at sync 9 by plain merge. SHAs: pending from part 5.
+- Registries (EMBER-cutter-registries:2210-PST, taken 10:15 PM PST Sat Dec 5): test/engine-parity/rust-tally.tsv and collate-rust-stops.md (absent on master) and test/engine-parity/coverage.tsv and test/postgres-unit-arms.txt (master's copy) are in the plan's masterOnly list, so no cut carries their part rows, and the Rust-arm parity files throw 'has no row' unless GBRAIN_TEST_PARITY_TALLY_OUT is set. Fix: guards.ts writes them as per-PR rows for every part PR in the Mon Dec 7 10:00 AM PST guard-row drop; lanes do not hand-roll them.
+- Goldens (same message): test/fixtures/goldens/sql-text/fact-cache-watermark.json and trust-generation.json are absent on master and in masterOnly, so 7.2's test/engine-sql-fact-cache-watermark.test.ts has no golden on any cut. Fix: both move from masterOnly to 7.1-7.6 (7.2), taken from part 7's commit when it arrives; the 7.1-7.6 golden list gains both. Confirmed with the manifest SHA in the Mon 10:00 AM ready.
+- Outside-review items that part 5 assigns to members outside 5.1a-5.1c: recorded against the owning PR in section 3 when the list arrives.
+
 ## 1. Refs and rules
 
 - master: e5bdba554e633c1412118a60ae6ca473e8baa35b. rust-engine/main: b8820dcf10524cd0e27a5f38de3e4b07009617f4.
@@ -76,7 +100,7 @@ Chain order is the order of this table. `cut <id>` builds master + every PR up t
 | PR-A | Backup round-trip test fix (test only) | 0 | - | 2 | 0 | 0 | 12 | fail | Mon Dec 7 10:00 PST / Tue Dec 8 13:00 PST / Thu Dec 10 18:00 PST |
 | PR-B | Split the macOS Rust addon pool into two parallel cells (CI only) | 0 | - | 2 | 5 | 90 | 28 | fail | Mon Dec 7 13:00 PST / Tue Dec 8 15:00 PST / Fri Dec 11 08:00 PST |
 | PR-8 | Doctor search skips purge-marked pages on every engine (nightly #8) | 0 | - | 3 | 1 | 58 | 3 | fail | Mon Dec 7 15:00 PST / Tue Dec 8 17:00 PST / Fri Dec 11 12:00 PST |
-| 5.1a | Rust engine groundwork: schema v350-v354, store errors, catalog and connect gate (5.1 part 1 of 9) | 0 | - | 56 | 345 | 4893 | 95 | fail | Thu Dec 10 08:00 PST / Fri Dec 11 10:00 PST / Mon Dec 14 15:00 PST |
+| 5.1a | Rust engine groundwork: schema v350-v354, store errors, catalog and connect gate (5.1 part 1 of 9) | 0 | - | 56 | 345 | 4896 | 95 | fail | Thu Dec 10 08:00 PST / Fri Dec 11 10:00 PST / Mon Dec 14 15:00 PST |
 | 5.1b | Rust engine persistence: claims, effects, checkpoints and their callers (5.1 part 2 of 9) | 1 | 5.1a | 43 | 581 | 4852 | 150 | fail | Thu Dec 10 08:00 PST / Fri Dec 11 10:00 PST / Mon Dec 14 15:00 PST |
 | 5.1c | Rust engine persistence: claims, effects, checkpoints and their callers (5.1 part 3 of 9) | 2 | 5.1b | 29 | 419 | 4780 | 102 | fail | Thu Dec 10 08:00 PST / Fri Dec 11 10:00 PST / Mon Dec 14 15:00 PST |
 | 5.1d | Rust engine persistence: claims, effects, checkpoints and their callers (5.1 part 4 of 9) | 3 | 5.1c | 35 | 441 | 4542 | 133 | fail | Thu Dec 10 10:00 PST / Fri Dec 11 13:00 PST / Mon Dec 14 18:00 PST |
@@ -117,8 +141,8 @@ Chain order is the order of this table. `cut <id>` builds master + every PR up t
 | 8.7 | Rust engine shared skills and group publish | 30 | 7.6, 8.6 | 103 | 143 | 211 | 16278 | pass | Fri Dec 11 08:00 PST / Sat Dec 12 10:00 PST / Wed Dec 16 08:00 PST |
 | 9.1 | Engine swap and shadow writes on the Rust engine | 20 | 6.7 | 60 | 14 | 3879 | 1046 | not run | Fri Dec 11 10:00 PST / Sat Dec 12 13:00 PST / Wed Dec 16 12:00 PST |
 | 9.2 | Engine swap and shadow writes on the Rust engine | 31 | 8.7, 9.1 | 66 | 0 | 491 | 7092 | not run | Fri Dec 11 10:00 PST / Sat Dec 12 13:00 PST / Wed Dec 16 12:00 PST |
-| 9.3 | Rust owner-process IPC, serve and CLI member enforcement | 31 | 8.7 | 86 | 125 | 442 | 14274 | not run | Fri Dec 11 10:00 PST / Sat Dec 12 13:00 PST / Wed Dec 16 12:00 PST |
-| 9.4 | Remaining Rust engine callers, the Rust census and research docs | 32 | 9.2, 9.3 | 286 | 127 | 2317 | 11857 | pass | Fri Dec 11 10:00 PST / Sat Dec 12 13:00 PST / Wed Dec 16 12:00 PST |
+| 9.3 | Rust owner-process IPC, serve and CLI member enforcement | 31 | 8.7 | 87 | 125 | 442 | 14274 | not run | Fri Dec 11 10:00 PST / Sat Dec 12 13:00 PST / Wed Dec 16 12:00 PST |
+| 9.4 | Remaining Rust engine callers, the Rust census and research docs | 32 | 9.2, 9.3 | 285 | 127 | 2314 | 11857 | pass | Fri Dec 11 10:00 PST / Sat Dec 12 13:00 PST / Wed Dec 16 12:00 PST |
 | C1-proof | Fresh `gbrain init --rust` proof test and its CI step (test and CI only) | 33 | 9.4 | 1 | 0 | 0 | 554 | pass | Fri Dec 11 13:00 PST / Sat Dec 12 15:00 PST / Wed Dec 16 15:00 PST |
 | 11064 | Page-twin parity test: same-millisecond write tie (test only; open, waiting for its slot) | 0 | - | 3 | 0 | 0 | 56 | not cut here | Sat Dec 5 10:00 PST / Sat Dec 5 13:00 PST / Sat Dec 5 18:00 PST |
 | MF-1 | Rust vector search keeps memory bounded on a long run of equal distances | 0 | - (cut on master) | 1-2 | 0 | new work | new | not cut here | Wed Dec 9 08:00 PST / Thu Dec 10 08:00 PST / Sat Dec 12 08:00 PST |
@@ -218,7 +242,7 @@ Hub units: test/doctor.test.ts (1)
 
 ### 5.1a: Rust engine groundwork: schema v350-v354, store errors, catalog and connect gate (5.1 part 1 of 9)
 
-Depends on: master only. Files 56, hub units 345, A1 4893, test lines 95.
+Depends on: master only. Files 56, hub units 345, A1 4896, test lines 95.
 
 ```
 rust/crates/gbrain-napi/src/families/embedding_catalog.rs	42	0
@@ -227,6 +251,7 @@ rust/crates/gbrain-store/src/facts/doctor.rs	59	0
 rust/crates/gbrain-store/src/facts/embed_backfill.rs	313	0
 rust/crates/gbrain-store/src/trust/fingerprint.rs	24	0
 rust/crates/gbrain-store/src/trust/withdrawals.rs	29	0
+scripts/build-pglite-fresh-schema.ts	3	0
 src/core/engine-capabilities.ts	9	0
 src/core/engine-sql/belief-ledger.ts	178	0
 src/core/engine-sql/cli-reads-import.ts	161	0
@@ -276,7 +301,6 @@ src/core/search/private-visibility.ts	34	0
 src/core/search/relational-chain.ts	2	0
 src/core/sql-binds.ts	21	0
 src/core/wanted-links-store.ts	12	0
-test/held-embedding-approval.test.ts	0	0
 ```
 
 Hub units: src/core/engine-members/facts-statements.ts (2); src/core/engine-members/governance.ts (1); src/core/engine-members/ledgers.ts (1); src/core/engine-members/list-reads.ts (3); src/core/engine-members/persistence.ts (5); src/core/engine-members/read-statements.ts (5); src/core/engine-sql/write-misc.ts (1); src/core/engine.ts (10); src/core/pglite-engine.ts (23); src/core/postgres-engine.ts (26); src/core/rust-engine/member-access.ts (24); src/core/rust-engine/members.ts (1); src/core/rust-engine/members/access.ts (1); src/core/rust-engine/members/content.ts (2); src/core/rust-engine/members/doctor.ts (1); src/core/rust-engine/members/facts.ts (9); src/core/rust-engine/members/pages.ts (7); src/core/rust-engine/members/persistence.ts (5); src/core/rust-engine/owner-ipc/typed-member-classes.ts (33); src/core/rust-engine/store-members/cli-reads-import.ts (1); src/core/rust-engine/store-members/cli-reads-ops.ts (2); src/core/rust-engine/store-members/derived-generations.ts (3); src/core/rust-engine/store-members/fact-visibility.ts (8); src/core/rust-engine/store-members/fence-holds.ts (2); src/core/rust-engine/store-members/index.ts (8); src/core/rust-engine/store-members/list-reads.ts (3); src/core/rust-engine/store-members/page-visibility.ts (3); src/core/rust-engine/store-members/private-provenance.ts (37); src/core/rust-engine/store-members/sync-hold-store.ts (13); src/core/rust-engine/store-members/transactions.ts (6); src/core/rust-engine/store-members/trust-withdrawals.ts (2); src/core/rust-engine/store-members/write-misc.ts (3); src/core/schema-migrations/latest.generated.ts (1); src/core/schema-migrations/registry.generated.ts (5); test/engine-parity/coverage.ts (23); test/engine-surface-coverage.test.ts (23); test/helpers/postgres-engine-sql-cases.ts (42)
@@ -801,6 +825,7 @@ test/fixtures/guards/check-silent-read-catches.ts/bad-raw-closure/scripts/silent
 test/fixtures/guards/check-silent-read-catches.ts/bad-raw-closure/src/core/closure.ts	0	12
 test/fixtures/managed-import-crash-worker.ts	0	11
 test/fixtures/oauth-token-response-bytes.json	0	14
+test/held-embedding-approval.test.ts	0	0
 test/helpers/amends-link-postgres-cases.ts	0	41
 test/helpers/byte-order.ts	0	23
 test/helpers/cli-spawn.ts	0	28
@@ -836,7 +861,6 @@ test/large-pages/streamed-content-sanity.test.ts	0	0
 test/migrate-engine-completeness.serial.test.ts	0	2
 test/migrate-engine-page-copy-failure.serial.test.ts	0	4
 test/migrate-engine-raw-include-deleted.test.ts	0	2
-test/openclaw-skill-plugin.test.ts	0	0
 test/persistence-crash-robot.test.ts	0	0
 test/projection-readiness-postgres.test.ts	0	109
 test/projection-readiness-repeatable-read-postgres.test.ts	0	91
@@ -3592,7 +3616,7 @@ test/surfaced-reads-refusals.test.ts	0	53
 
 ### 9.3: Rust owner-process IPC, serve and CLI member enforcement
 
-Depends on: 8.7. Files 86, hub units 125, A1 442, test lines 14274.
+Depends on: 8.7. Files 87, hub units 125, A1 442, test lines 14274.
 
 ```
 .github/workflows/rust-cli-parity.yml	0	0
@@ -3654,6 +3678,7 @@ test/mcp-stdio-source-preflight.test.ts	0	7
 test/openclaw-skill-plugin-session-classes.serial.test.ts	0	607
 test/openclaw-skill-plugin-session-state.serial.test.ts	0	452
 test/openclaw-skill-plugin.serial.test.ts	0	2417
+test/openclaw-skill-plugin.test.ts	0	0
 test/page-trust-stamp-refusal.test.ts	0	82
 test/refusal-swallow-self-upgrade.test.ts	0	86
 test/repair-refusal-swallow.test.ts	0	68
@@ -3687,7 +3712,7 @@ Hub units: src/core/rust-engine.ts (3); test/engine-parity/chunks.test.ts (6); t
 
 ### 9.4: Remaining Rust engine callers, the Rust census and research docs
 
-Depends on: 9.2, 9.3. Files 286, hub units 127, A1 2317, test lines 11857.
+Depends on: 9.2, 9.3. Files 285, hub units 127, A1 2314, test lines 11857.
 
 ```
 .gstack/pregate.json	0	0
@@ -3761,7 +3786,6 @@ internal/docs/research/rust-refusal-swallow-triage.md	0	0
 internal/docs/research/rust-refusal-swallow-triage.tsv	0	0
 internal/docs/research/rust-repair-swap-report.md	0	0
 rust/smoke/addon.ts	1	0
-scripts/build-pglite-fresh-schema.ts	3	0
 scripts/check-engine-sql-dynamic.ts	161	0
 scripts/check-orphan-modules.mjs	0	0
 scripts/check-schema-error-predicates.ts	0	0
@@ -4466,7 +4490,7 @@ Result: agree 164, differ 31, split 37, absent 0. Agree = the file lands in (or,
 
 ## 11. Runtime proof of every cut
 
-Run: `cutter/proofrun.sh` (three lanes; round directory p11). Per id in chain order: `bun docs/handoff/parts-cutter/cut.ts <id> --out <dir>`, then in that dir:
+Run: `cutter/proofrun.sh` (three lanes; round directory p12). Per id in chain order: `bun docs/handoff/parts-cutter/cut.ts <id> --out <dir>`, then in that dir:
 - tsc: `node --max-old-space-size=12288 node_modules/typescript/bin/tsc --noEmit` (count of `error TS`).
 - check: `cargo check -p gbrain-store -p gbrain-napi --all-targets` in rust/ (exit code; `cached` = the same rust/ tree already passed).
 - build: `cargo build --release -p gbrain-napi` (the addon the next columns load; `cached` as above).
@@ -4525,6 +4549,8 @@ Run: `cutter/proofrun.sh` (three lanes; round directory p11). Per id in chain or
 | C1-proof | 0 | cached | cached | 0/1/tdz0 | 0/1/tdz0 | none | 0(6pass/0fail) | yes |
 
 5.1e tsc: re-run on the tf18 cut, finished 9:06 PM PST Sat Dec 5 (`node --max-old-space-size=12288 node_modules/typescript/bin/tsc --noEmit`, 218 s): 0 errors. The 74 in earlier publishes was a stale row from round p9 (plan tf17), before the 5.1e/5.1f re-proof.
+
+Steps to add for all 12 merged PRs by Mon Dec 7 10:00 AM PST (EMBER-part6-gaps and EMBER-p5-branchwide:2145-PST): (a) non-parity: each PR's own non-parity test files on its end cut; (b) unit: the full unit suite on each end cut, by file, DATABASE_URL unset. Step (b) would have caught the 2 tests that fail at 5.1c and pass at 9.4: test/rust-engine-member-access.test.ts and test/abort-cleanup-writes.test.ts.
 
 Green: 29 of 47.
 

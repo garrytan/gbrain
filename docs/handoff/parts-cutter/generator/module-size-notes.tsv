@@ -1,0 +1,4 @@
+5.1a-5.1c	src/core/engine.ts	the BrainEngine declarations of the page, list, chunk, segmented-write and persistence members and their imports (a BrainEngine signature cannot move)
+5.1a-5.1c	src/core/pglite-engine.ts	the one-line delegates of the same members and their imports (engine methods cannot move)
+5.1a-5.1c	src/core/postgres-engine.ts	the one-line delegates of the same members and their imports (engine methods cannot move)
+5.1a-5.1c	src/core/error-registry.ts	the engine_swap_write_fenced registry row (one row per code; rows cannot move)
