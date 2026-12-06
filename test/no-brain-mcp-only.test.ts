@@ -553,14 +553,16 @@ describe('noBrainError on MCP-only machines (#10975)', () => {
       expect(detected.message).toContain('Claude Code');
       expect(detected.message).toContain('remote MCP');
 
-      chmodSync(managedPath, 0o000);
-      try {
-        const unreadable = noBrainError(cwd, { claudeManagedMcpPath: managedPath });
-        expect(unreadable.code).toBe('no_brain');
-        expect(unreadable.fix).toBeUndefined();
-        expect(unreadable.message).toContain('could not be fully inspected');
-      } finally {
-        chmodSync(managedPath, 0o600);
+      if (process.platform !== 'win32' && typeof process.getuid === 'function' && process.getuid() !== 0) {
+        chmodSync(managedPath, 0o000);
+        try {
+          const unreadable = noBrainError(cwd, { claudeManagedMcpPath: managedPath });
+          expect(unreadable.code).toBe('no_brain');
+          expect(unreadable.fix).toBeUndefined();
+          expect(unreadable.message).toContain('could not be fully inspected');
+        } finally {
+          chmodSync(managedPath, 0o600);
+        }
       }
     });
   });
@@ -626,7 +628,7 @@ describe('noBrainError on MCP-only machines (#10975)', () => {
     });
   });
 
-  test('treats EACCES config read failure as inconclusive rather than offering consent-free gbrain init (Astra #6)', async () => {
+  test.skipIf(process.platform === 'win32' || process.getuid?.() === 0)('treats EACCES config read failure as inconclusive rather than offering consent-free gbrain init (Astra #6)', async () => {
     await withIsolatedMachine(({ home, cwd }) => {
       const userCfg = join(home, '.claude.json');
       writeFileSync(
