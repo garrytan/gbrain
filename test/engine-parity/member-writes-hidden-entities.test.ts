@@ -48,9 +48,9 @@ function stopOnMultiuserRefusal(result: { isError?: boolean; content: Array<{ te
   if (refusal.code === AUDIENCE_HEADER_STOP.code && refusal.detail === 'reason=session_identity_header') throw new MultiuserStopError(refusal.code, refusal.message ?? '');
   if (refusal.code === SERVED_TEAM_MEMBERS_STOP.code && String(refusal.detail ?? '').startsWith('member=listActiveAccessMembers ')) throw new MultiuserStopError(refusal.code, refusal.message ?? '');
 }
-/** Nothing the owner-lineage case files exists: no household record about the child, in the kids folder or the team's. */
+/** Nothing the owner-lineage case files exists: no household record about the child, in the household folders or the team's. */
 const noLineageRecord = async (engine: import('../../src/core/engine.ts').BrainEngine) => {
-  const slugs = [...await engine.getAllSlugs()].filter(slug => slug.startsWith('household/'));
+  const slugs = [...await engine.getAllSlugs()].filter(slug => slug.startsWith('household/') || slug.startsWith('team/'));
   expect(slugs).toEqual([]);
 };
 /** A household record stored as written (no placement), so twin records differ only in what they are about. */
