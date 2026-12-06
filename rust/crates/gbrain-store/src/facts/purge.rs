@@ -30,7 +30,7 @@ use crate::keys;
 use crate::kv::KvRead;
 use crate::links::no_nul;
 use crate::pages::read_page;
-use crate::trust::withdrawals::withdrawals_of_with_v2;
+use crate::trust::withdrawals::withdrawals_of;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
@@ -649,13 +649,13 @@ impl Store {
 }
 
 /// The earliest withdrawal `gbrain_preserve_fact_withdrawal` finds for `row`, as the time it was
-/// made: a withdrawal of the same source and visibility, with the claim's fingerprint (or its v1
-/// fingerprint, or the v2 fingerprint a Postgres primary on `en_US.utf8` stored and a shadow seed
-/// copied: [`withdrawals_of_with_v2`]), and a subject that reaches the row. A row on a member page (`memory/members/..`)
+/// made: a withdrawal of the same source and visibility, with one of the claim's fingerprints (its
+/// v1 fingerprint and the hashes a Postgres primary on `en_US.utf8` stored and a shadow seed copied
+/// included: [`withdrawals_of`]), and a subject that reaches the row. A row on a member page (`memory/members/..`)
 /// matches only that page's own withdrawals (GST-2346); any other row matches subject `*`, its
 /// entity, or, on an unbacked name key, any subject but an owned memory page (GBRA-574).
 pub(crate) fn earliest_withdrawal(read: &dyn KvRead, row: &FactRecord) -> Result<Option<i64>> {
-    let ledger = withdrawals_of_with_v2(read, &row.source_id, &row.visibility, &row.fact)?;
+    let ledger = withdrawals_of(read, &row.source_id, &row.visibility, &row.fact)?;
     if ledger.is_empty() {
         return Ok(None);
     }

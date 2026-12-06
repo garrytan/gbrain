@@ -19,7 +19,7 @@
 //! that is not an integer and a remote provenance floor the store does not model, as
 //! `memory_mutation_reads` does.
 
-use super::fingerprint::{fact_fingerprint, fact_fingerprint_v1};
+use super::fingerprint::{fact_fingerprint, withdrawal_fingerprints};
 use super::withdrawals::{at, check_visibility};
 use crate::Store;
 use crate::embeddings::signature_key;
@@ -111,10 +111,9 @@ impl WithdrawnClaimQuery {
     }
 }
 
-/// The two fingerprints of `text` (`gbrain_fact_fingerprint`, `gbrain_fact_fingerprint_v1`), once each.
+/// The fingerprints of `text` a withdrawal can carry ([`withdrawal_fingerprints`]), once each.
 fn prints(text: &str) -> Vec<String> {
-    let (a, b) = (fact_fingerprint(text), fact_fingerprint_v1(text));
-    if a == b { vec![a] } else { vec![a, b] }
+    withdrawal_fingerprints(text)
 }
 
 /// The expired facts of the claim's source and visibility whose claim has the fingerprint `hash`

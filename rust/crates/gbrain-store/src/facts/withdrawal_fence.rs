@@ -12,7 +12,7 @@ use crate::Store;
 use crate::error::Result;
 use crate::facts::purge_ledger::purge_hash_under;
 use crate::links::no_nul;
-use crate::trust::fingerprint::{fact_fingerprint, fact_fingerprint_v1};
+use crate::trust::fingerprint::withdrawal_fingerprints;
 use crate::trust::withdrawals::withdrawal_hash_under;
 use serde::Deserialize;
 
@@ -58,7 +58,7 @@ impl Store {
         }
         let read = self.read()?;
         for c in claims {
-            let hashes = [fact_fingerprint(&c.claim), fact_fingerprint_v1(&c.claim)];
+            let hashes = withdrawal_fingerprints(&c.claim);
             let visibilities: Vec<&str> = match c.visibility.as_deref() {
                 Some(v) => vec![v],
                 None => VISIBILITIES.to_vec(),

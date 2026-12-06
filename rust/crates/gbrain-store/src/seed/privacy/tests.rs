@@ -439,15 +439,12 @@ fn a_withdrawal_needs_a_source_and_a_visibility() {
     assert_eq!(err.code, INVALID_ARGUMENT);
 }
 
-/// A Postgres primary on glibc `en_US.utf8` folds whitespace by its locale, which leaves U+0085 in a claim, so it
-/// stores `aa0b..` as the withdrawal hash of "Alpha\u{85}Beta." (probed on Postgres 16: `gbrain_fact_fingerprint`
-/// before v353, the v2 fingerprint). The seed copies that hash as it is. A later insert of the claim must still be
-/// saved expired at the withdrawal time, as the primary's `facts_preserve_withdrawal` trigger saves it; it must not
-/// come back active because the store's own fingerprint of the claim is a different hash.
-#[test]
-fn a_seeded_v2_withdrawal_still_expires_a_new_row_of_its_claim() {
-    const CLAIM: &str = "Alpha\u{85}Beta.";
-    const PG_EN_US_HASH: &str = "aa0ba198c62bb24a1ec70caff7f8a53d7e423117ac7cb452e1d5e77251bba9ec";
+/// A Postgres primary on glibc `en_US.utf8` folds whitespace and case by its locale: it leaves U+0085 in a claim, folds
+/// U+1680, and lowercases code points PGLite keeps (U+24B6 and others). Its `gbrain_fact_fingerprint` and
+/// `gbrain_fact_fingerprint_v1` of such a claim differ from the store's, and the seed copies its ledger hashes as they
+/// are. A later insert of the claim must still be saved expired at the withdrawal time, as the primary's
+/// `facts_preserve_withdrawal` trigger saves it, and the withdrawal reads must report it, as the primary's do.
+fn assert_seeded_withdrawal_covers(claim: &str, primary_hash: &str) {
     const AT: &str = "2026-03-04 05:06:07.123456+00";
     let s = crate::test_support::store();
     let r = import(
@@ -457,11 +454,29 @@ fn a_seeded_v2_withdrawal_still_expires_a_new_row_of_its_claim() {
             ("source_id", "default"),
             ("visibility", "private"),
             ("subject", "*"),
-            ("fact_hash", PG_EN_US_HASH),
+            ("fact_hash", primary_hash),
             ("withdrawn_at", AT),
         ])],
     );
-    assert_eq!((r.imported, r.skipped), (1, 0));
+    assert_eq!((r.imported, r.skipped), (1, 0), "{claim:?}");
+    // The reads the primary answers from the same ledger row.
+    assert!(
+        s.is_fact_withdrawn("default", Some("private"), claim, None, None)
+            .unwrap(),
+        "isFactWithdrawn {claim:?}"
+    );
+    let dates = s
+        .list_fact_withdrawal_dates(
+            "default",
+            &[WithdrawalClaim {
+                row_num: 1,
+                claim: claim.to_string(),
+                visibility: "private".into(),
+            }],
+            None,
+        )
+        .unwrap();
+    assert_eq!(dates.len(), 1, "listFactWithdrawalDates {claim:?}");
     let expiry = |id: u64| {
         let read = s.read().unwrap();
         let row = crate::facts::read_fact(&*read, id).unwrap().unwrap();
@@ -470,22 +485,76 @@ fn a_seeded_v2_withdrawal_still_expires_a_new_row_of_its_claim() {
     let withdrawn = Some(us(AT));
     // insertFact: write_fact runs the trigger's twin.
     let one: crate::facts::InsertFactArgs = serde_json::from_value(json!({
-        "input": { "fact": CLAIM, "visibility": "private", "source": "chat" },
+        "input": { "fact": claim, "visibility": "private", "source": "chat" },
         "sourceId": "default",
     }))
     .unwrap();
     let id = s.insert_fact(&one).unwrap()["id"].as_u64().unwrap();
-    assert_eq!(expiry(id), (withdrawn, withdrawn), "insertFact row");
+    assert_eq!(
+        expiry(id),
+        (withdrawn, withdrawn),
+        "insertFact row {claim:?}"
+    );
     // insertFacts: the fence batch runs the same guard.
     let batch: InsertFactsArgs = serde_json::from_value(json!({
-        "rows": [{ "fact": CLAIM, "visibility": "private", "source": "mcp:put_page", "row_num": 1,
+        "rows": [{ "fact": claim, "visibility": "private", "source": "mcp:put_page", "row_num": 1,
             "source_markdown_slug": "notes/a" }],
         "sourceId": "default",
     }))
     .unwrap();
     let ids: Vec<u64> =
         serde_json::from_value(s.insert_facts(&batch).unwrap()["ids"].clone()).unwrap();
-    assert_eq!(expiry(ids[0]), (withdrawn, withdrawn), "insertFacts row");
+    assert_eq!(
+        expiry(ids[0]),
+        (withdrawn, withdrawn),
+        "insertFacts row {claim:?}"
+    );
+}
+
+/// The hashes were probed on Postgres 16 in a database with `datcollate` and `datctype` `en_US.utf8` (glibc 2.39).
+#[test]
+fn a_seeded_en_us_withdrawal_still_expires_a_new_row_of_its_claim() {
+    for (claim, primary_hash) in [
+        // gbrain_fact_fingerprint: U+0085 kept, the sentence dot dropped.
+        (
+            "Alpha\u{85}Beta.",
+            "aa0ba198c62bb24a1ec70caff7f8a53d7e423117ac7cb452e1d5e77251bba9ec",
+        ),
+        // gbrain_fact_fingerprint_v1 (a ledger row from before v174): U+0085 and the dot kept.
+        (
+            "Alpha\u{85}Beta.",
+            "1307b1a4c5c4075976f02e9a9e958d15637aef9411454ed9b48008db1507d28d",
+        ),
+        // U+1680 folds to a space.
+        (
+            "Alpha\u{1680}Beta.",
+            "1a989ea86150171c687b0727f218eedbb94c4665a7da9b0add1bf5de607f2bf1",
+        ),
+        (
+            "Alpha\u{1680}Beta.",
+            "1764b1b906e9be477ba15605fb175e52ddfd4126ced91a4382af71b2c0f6207a",
+        ),
+        // U+24B6 lowercases to U+24D0, which PGLite keeps.
+        (
+            "\u{24B6}lpha Beta.",
+            "cd57259eaff5d4e5cfd1628ed5da065f1b98afdfb79ca296b57174dbbe95d0f9",
+        ),
+        (
+            "\u{24B6}lpha Beta.",
+            "ff67afe19b76c13047c36475d91c269a5c98758715e019622ee2776fe78dffe2",
+        ),
+        // Code points above the BMP and the single-code-point ranges of the table.
+        (
+            "\u{10570} x \u{2C2F}\u{A7F5}.",
+            "763524609a0e26f9481506a683b146e0fa639745b01a39b3d456303acacf8dc0",
+        ),
+        (
+            " \u{10570}\u{85}x\u{2C2F}\u{1680}\u{A7C0} ",
+            "2a983942761ba688ca70423a16b670931c8357ffa7dda9655d0bc40d846ea0e7",
+        ),
+    ] {
+        assert_seeded_withdrawal_covers(claim, primary_hash);
+    }
 }
 
 #[test]

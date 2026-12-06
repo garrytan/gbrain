@@ -28,7 +28,7 @@ use crate::env::iso;
 use crate::error::Result;
 use crate::links::no_nul;
 use crate::pages::read_page;
-use crate::trust::fingerprint::fact_fingerprint_v1;
+use crate::trust::fingerprint::withdrawal_fingerprints;
 use crate::trust::withdrawals::withdrawal_time;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -487,7 +487,7 @@ impl Store {
                 return Ok(None);
             }
         }
-        let hashes = [fact_fingerprint(&f.fact), fact_fingerprint_v1(&f.fact)];
+        let hashes = withdrawal_fingerprints(&f.fact);
         let mut withdrawn = false;
         for key in self.list_fact_withdrawal_keys(&f.source_id, i64::MAX)? {
             if key.visibility == f.visibility
@@ -533,10 +533,7 @@ impl Store {
             ],
         )?;
         let read = self.read()?;
-        let hashes = [
-            fact_fingerprint(&args.fact),
-            fact_fingerprint_v1(&args.fact),
-        ];
+        let hashes = withdrawal_fingerprints(&args.fact);
         let mut subjects = vec![args.page.clone()];
         for s in std::iter::once("*").chain(args.entity_slug.as_deref()) {
             if !subjects.iter().any(|t| t == s) {
@@ -628,10 +625,7 @@ impl Store {
             ],
         )?;
         let read = self.read()?;
-        let claim = [
-            fact_fingerprint(&args.fact),
-            fact_fingerprint_v1(&args.fact),
-        ];
+        let claim = withdrawal_fingerprints(&args.fact);
         let mut subjects = vec!["*"];
         for s in [args.entity_slug.as_deref(), args.own_page.as_deref()]
             .into_iter()
@@ -645,13 +639,13 @@ impl Store {
             withdrawal_time(&*read, &args.source_id, &args.visibility, subject, hash)
         };
         // The rows a withdrawal may have withdrawn (expired, this visibility), each with its two fingerprints.
-        let rows: Vec<(FactRecord, [String; 2])> = match &args.exclude_private {
+        let rows: Vec<(FactRecord, Vec<String>)> = match &args.exclude_private {
             None => Vec::new(),
             Some(_) => source_rows(&*read, &args.source_id)?
                 .into_iter()
                 .filter(|f| f.visibility == args.visibility && f.expired_at_us.is_some())
                 .map(|f| {
-                    let hashes = [fact_fingerprint(&f.fact), fact_fingerprint_v1(&f.fact)];
+                    let hashes = withdrawal_fingerprints(&f.fact);
                     (f, hashes)
                 })
                 .collect(),
@@ -688,7 +682,7 @@ impl Store {
         }
         let mut groups: Vec<(&str, i64, Vec<&String>)> = Vec::new();
         for subject in &subjects {
-            for hash in claim.iter().take(if claim[0] == claim[1] { 1 } else { 2 }) {
+            for hash in &claim {
                 let Some(when) = at(subject, hash)? else {
                     continue;
                 };

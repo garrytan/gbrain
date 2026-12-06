@@ -30,7 +30,7 @@ use crate::keys;
 use crate::kv::{KvRead, scan_prefix};
 use crate::links::no_nul;
 use crate::pages::read_page;
-use crate::trust::fingerprint::{fact_fingerprint, fact_fingerprint_v1};
+use crate::trust::fingerprint::{fact_fingerprint, withdrawal_fingerprints};
 use crate::trust::withdrawals::withdrawal_hash_under;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -91,7 +91,7 @@ fn receipts(
 /// The fact's withdrawal: either fingerprint, at its visibility, under `*` or its entity.
 pub(super) fn withdrawn(read: &dyn KvRead, row: &FactRecord) -> Result<bool> {
     let subject = row.entity_slug.as_deref().unwrap_or("*");
-    for hash in [fact_fingerprint(&row.fact), fact_fingerprint_v1(&row.fact)] {
+    for hash in withdrawal_fingerprints(&row.fact) {
         if withdrawal_hash_under(read, &row.source_id, &row.visibility, Some(subject), &hash)? {
             return Ok(true);
         }

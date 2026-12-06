@@ -9,7 +9,9 @@
 //! Deleting a source removes its withdrawals (`ON DELETE CASCADE`, [`remove_source_rows`]). A slug
 //! rename does not move them; the rename callers move them with `moveFactWithdrawalSubject`.
 
-use super::fingerprint::{fact_fingerprint, fact_fingerprint_v1, fact_fingerprint_v2};
+use super::fingerprint::{
+    en_us_fingerprints, fact_fingerprint, fact_fingerprint_v1, withdrawal_fingerprints,
+};
 use crate::access_rules::{AccessRuleRecord, COVERAGE, PendingCoverageRecord, RULE, each};
 use crate::env::{iso, parse_iso};
 use crate::error::{Result, StoreError};
@@ -177,36 +179,17 @@ pub(crate) fn source_withdrawals(read: &dyn KvRead, source_id: &str) -> Result<V
     }
 }
 
-/// Every withdrawal of `source_id` at `visibility` whose fingerprint is `claim`'s fingerprint or
-/// its v1 fingerprint, as its subject and the time it was made: the rows
-/// `gbrain_preserve_fact_withdrawal` reads.
+/// Every withdrawal of `source_id` at `visibility` whose hash is one of `claim`'s
+/// [`withdrawal_fingerprints`], as its subject and the time it was made: the rows
+/// `gbrain_preserve_fact_withdrawal` reads. A Postgres primary on `en_US.utf8` matches its own
+/// locale's fingerprints, and a shadow seed copies those hashes as they are, so they match here too.
 pub(crate) fn withdrawals_of(
     read: &dyn KvRead,
     source_id: &str,
     visibility: &str,
     claim: &str,
 ) -> Result<Vec<(String, i64)>> {
-    withdrawals_under(
-        read,
-        source_id,
-        visibility,
-        &[fact_fingerprint(claim), fact_fingerprint_v1(claim)],
-    )
-}
-
-/// [`withdrawals_of`] that also matches the claim's v2 fingerprint ([`fact_fingerprint_v2`]): the hash a Postgres
-/// primary on `en_US.utf8` stores for a claim holding U+0085, which a shadow seed copies as it is. The primary's
-/// `gbrain_preserve_fact_withdrawal` matches that row, so the store's twin of it ([`crate::facts::purge`]'s
-/// `earliest_withdrawal`) must too, or a forgotten claim saved again comes back active.
-pub(crate) fn withdrawals_of_with_v2(
-    read: &dyn KvRead,
-    source_id: &str,
-    visibility: &str,
-    claim: &str,
-) -> Result<Vec<(String, i64)>> {
-    let mut hashes = vec![fact_fingerprint(claim), fact_fingerprint_v1(claim)];
-    hashes.extend(fact_fingerprint_v2(claim));
-    withdrawals_under(read, source_id, visibility, &hashes)
+    withdrawals_under(read, source_id, visibility, &withdrawal_fingerprints(claim))
 }
 
 fn withdrawals_under(
@@ -240,7 +223,8 @@ fn withdrawals_under(
 
 /// `EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = $source AND w.visibility =
 /// $visibility AND w.fact_hash IN (gbrain_fact_fingerprint(claim), gbrain_fact_fingerprint_v1(claim))
-/// AND (w.subject = '*' OR w.subject = entity))`: a NULL entity matches only `*`.
+/// AND (w.subject = '*' OR w.subject = entity))`, over every [`withdrawal_fingerprints`] hash: a NULL
+/// entity matches only `*`.
 pub(crate) fn withdrawn_claim(
     read: &dyn KvRead,
     source_id: &str,
@@ -248,7 +232,7 @@ pub(crate) fn withdrawn_claim(
     claim: &str,
     entity: Option<&str>,
 ) -> Result<bool> {
-    for hash in [fact_fingerprint(claim), fact_fingerprint_v1(claim)] {
+    for hash in withdrawal_fingerprints(claim) {
         for who in std::iter::once("*").chain(entity) {
             if at(read, &[source_id, visibility, who, &hash])?.is_some() {
                 return Ok(true);
@@ -379,7 +363,8 @@ pub(crate) fn remove_source_rows(tx: &mut dyn KvWrite, source_id: &str) -> Resul
 
 impl Store {
     /// `hasCoveringFactWithdrawal`: whether a withdrawal at `visibility` with fingerprint
-    /// `fact_hash` or the v1 fingerprint of `claim`, and subject `*` or `subject`, exists.
+    /// `fact_hash`, the v1 fingerprint of `claim` or one of its [`en_us_fingerprints`], and subject
+    /// `*` or `subject`, exists.
     pub fn has_covering_fact_withdrawal(
         &self,
         source_id: &str,
@@ -400,8 +385,9 @@ impl Store {
             ],
         )?;
         let read = self.read()?;
-        let v1 = fact_fingerprint_v1(claim);
-        for hash in [fact_hash, v1.as_str()] {
+        let mut hashes = vec![fact_hash.to_string(), fact_fingerprint_v1(claim)];
+        hashes.extend(en_us_fingerprints(claim));
+        for hash in hashes.iter().map(String::as_str) {
             for who in ["*", subject] {
                 if at(&*read, &[source_id, visibility, who, hash])?.is_some() {
                     return Ok(true);
@@ -412,7 +398,7 @@ impl Store {
     }
 
     /// `isFactWithdrawn` (src/core/engine-sql/trust-withdrawals.ts): whether a withdrawal of the
-    /// source (fingerprint or v1 fingerprint of `claim`; subject `*`, `entity_slug` or
+    /// source (any of `claim`'s [`withdrawal_fingerprints`]; subject `*`, `entity_slug` or
     /// `member_page`) or a purge tombstone (fingerprint; subject `*` or `entity_slug`) covers the
     /// claim. A None `visibility` matches either visibility; a None subject matches nothing.
     pub fn is_fact_withdrawn(
@@ -435,7 +421,7 @@ impl Store {
         )?;
         let read = self.read()?;
         let visibilities: Vec<&str> = visibility.map_or(VISIBILITIES.to_vec(), |v| vec![v]);
-        let hashes = [fact_fingerprint(claim), fact_fingerprint_v1(claim)];
+        let hashes = withdrawal_fingerprints(claim);
         for vis in &visibilities {
             for hash in &hashes {
                 for who in std::iter::once("*").chain(entity_slug).chain(member_page) {
@@ -515,7 +501,7 @@ impl Store {
         let read = self.read()?;
         let mut earliest: BTreeMap<i64, i64> = BTreeMap::new();
         for c in claims {
-            let hashes = [fact_fingerprint(&c.claim), fact_fingerprint_v1(&c.claim)];
+            let hashes = withdrawal_fingerprints(&c.claim);
             let mut seen: Vec<i64> = Vec::new();
             match subject {
                 Some(subject) => {
