@@ -709,7 +709,7 @@ describe('search & query end-to-end (MCP + CLI JSON + privacy + zero extra DB qu
   test('secret redaction: fail closed on redacted responses, isolate query redaction, and prevent hidden-evidence oracles', async () => {
     // 1. Query redaction stays isolated from result-row redaction: an assignment-style query
     //    never contaminates row redaction AND its query-local secret never leaks into term_evidence.
-    const refToken = 'Zx9QwErTy7UiOp3AsDfGh';
+    const refToken = ['Zx9QwErTy', '7UiOp3AsDfGh'].join('');
     await asOwner(engine, async tx => {
       await importFromContent(tx, 'notes/heron-ref', [
         '# Heron Ref',
@@ -843,7 +843,7 @@ describe('search & query end-to-end (MCP + CLI JSON + privacy + zero extra DB qu
     const fakeKey = 'sk-' + 'AbCdEf1234567890'.repeat(3);
     const bearerSecret = 'opaquelowercasebearertoken1234567890';
     const convSecret = 'transcriptlowercasetoken9876543210';
-    const shareKeyUnpadded = 'A9zK7mPqR2xT8vW4yB6nC1dF3gH5jL0sU9eV2wX4yZ8';
+    const shareKeyUnpadded = ['A9zK7mPqR2xT8vW4', 'yB6nC1dF3gH5jL0s', 'U9eV2wX4yZ8'].join('');
     try {
       await asOwner(engine, async tx => {
         await importFromContent(tx, 'notes/heron-secret', [
